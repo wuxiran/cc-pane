@@ -3,6 +3,7 @@
 // 远端运行时禁用本机登录账号、失效的选择退回默认账号。
 import type { Provider } from "@/types";
 import { isDefaultLoginAccount } from "@/types/provider";
+import { maskSensitive, type SensitiveHide } from "@/lib/sensitiveText";
 import { selectableAccounts, type SelectableAccount } from "@/utils/providerAccounts";
 
 /**
@@ -48,11 +49,17 @@ export function profileAccountIdForSave(
   return account.id;
 }
 
-/** 账号显示名：默认登录没有落盘名字，用调用方给的 i18n 文案；名字为空时退回 id。 */
+/**
+ * 账号显示名：默认登录没有落盘名字，用调用方给的 i18n 文案；名字为空时退回 id。
+ * `hide`：「截图隐藏账号」开着时传 `{}`（下拉里传 `{ ordinal }` 区分选项），名字换成占位；
+ * 「默认登录」是通用文案，不遮。
+ */
 export function accountDisplayName(
   account: { id: string; name?: string | null },
   defaultLoginLabel: string,
+  hide?: SensitiveHide,
 ): string {
   if (isDefaultLoginAccount(account.id)) return defaultLoginLabel;
-  return account.name?.trim() || account.id;
+  const name = account.name?.trim() || account.id;
+  return hide ? maskSensitive(name, "text", hide.ordinal) : name;
 }

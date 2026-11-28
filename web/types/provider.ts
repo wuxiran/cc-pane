@@ -269,7 +269,7 @@ export interface ProviderEnvPreviewEntry {
   name: string;
   value: string;
   sensitive: boolean;
-  layer: "generated" | "provider" | "account";
+  layer: "generated" | "provider" | "account" | "privacy";
   /** 用户填的值盖掉了自动生成的同名变量。 */
   overridesGenerated: boolean;
 }

@@ -434,7 +434,8 @@
       "layer": {
         "generated": "自动生成",
         "provider": "供应商",
-        "account": "账号"
+        "account": "账号",
+        "privacy": "隐私设置"
       },
       "overrides": "盖掉了自动生成的值"
     },

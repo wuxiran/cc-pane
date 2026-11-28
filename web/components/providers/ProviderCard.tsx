@@ -10,6 +10,8 @@ import { PROVIDER_PRESETS } from "@/constants/providerPresets";
 import { Badge } from "@/components/ui/badge";
 import PurityBadge from "./PurityBadge";
 import MagpieQuotaCard from "./MagpieQuotaCard";
+import SensitiveText from "@/components/privacy/SensitiveText";
+import { useSensitive } from "@/hooks/useSensitive";
 
 /** 列表上的密钥存放标记：有密钥在文件里（钥匙串不可用时的回退）就标「未进钥匙串」。 */
 function secretStorageBadge(provider: Provider): "keychain" | "file" | null {
@@ -22,6 +24,7 @@ function secretStorageBadge(provider: Provider): "keychain" | "file" | null {
 
 function AccountSummary({ provider }: { provider: Provider }) {
   const { t } = useTranslation("providers");
+  const mask = useSensitive();
   const accounts = provider.accounts ?? [];
   const envCount = provider.env?.length ?? 0;
   const badge = secretStorageBadge(provider);
@@ -30,7 +33,7 @@ function AccountSummary({ provider }: { provider: Provider }) {
     <div className="flex flex-wrap items-center gap-1.5 text-xs mb-1" style={{ color: "var(--app-text-tertiary)" }}>
       {accounts.length > 1 && (
         <span className="truncate max-w-[320px]">
-          {t("providerAccounts.card.accounts", { count: accounts.length, names: accounts.map((account) => account.name).join(t("providerAccounts.card.nameSeparator")) })}
+          {t("providerAccounts.card.accounts", { count: accounts.length, names: accounts.map((account) => mask(account.name)).join(t("providerAccounts.card.nameSeparator")) })}
         </span>
       )}
       {envCount > 0 && <span>{t("providerAccounts.card.envCount", { count: envCount })}</span>}
@@ -264,7 +267,7 @@ export default function ProviderCard({
               className="flex items-center gap-1 text-xs hover:underline mt-0.5 p-0 text-[var(--app-text-tertiary)] hover:bg-transparent"
               onClick={handleCopyUrl}
             >
-              <span className="truncate max-w-[300px]">{provider.baseUrl}</span>
+              <SensitiveText kind="url" value={provider.baseUrl} className="truncate max-w-[300px]" />
               <Copy size={11} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
             </IconTooltipButton>
           )}

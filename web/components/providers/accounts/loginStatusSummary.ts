@@ -3,6 +3,7 @@
 import type { TFunction } from "i18next";
 import type { LoginAccountCliTool, LoginAccountStatus } from "@/types/provider";
 import { maskEmail } from "@/utils/maskEmail";
+import { maskSensitive } from "@/lib/sensitiveText";
 
 /** 提示用户在终端里跑的登录命令（只是提示文案，不执行）。 */
 const LOGIN_COMMAND_HINT: Record<LoginAccountCliTool, string> = {
@@ -23,12 +24,15 @@ export function loginStatusSummary(
   status: LoginAccountStatus,
   cliTool: LoginAccountCliTool,
   t: TFunction<"providers">,
+  /** 「截图隐藏账号」：邮箱整段遮掉（平时只遮本地部分）。 */
+  hideAccounts = false,
 ): { text: string; tone: LoginSummaryTone } {
   if (status.state === "logged_in") {
     const head = status.plan
       ? t("providerAccounts.login.state.authenticatedPlan", { plan: status.plan })
       : t("providerAccounts.login.state.authenticated");
-    const text = status.identity ? `${head} · ${maskEmail(status.identity)}` : head;
+    const identity = status.identity && (hideAccounts ? maskSensitive(status.identity) : maskEmail(status.identity));
+    const text = identity ? `${head} · ${identity}` : head;
     return { text, tone: "ok" };
   }
   if (status.state === "not_logged_in") {

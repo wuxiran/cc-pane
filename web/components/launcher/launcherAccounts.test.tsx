@@ -3,12 +3,15 @@ import { useState } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useLaunchProfilesStore, useProvidersStore } from "@/stores";
+import { useLaunchProfilesStore, useProvidersStore, useSettingsStore } from "@/stores";
 import type { OpenTerminalOptions, Provider } from "@/types";
 import { DEFAULT_LOGIN_ACCOUNT_ID } from "@/types/provider";
 import LauncherProviderRow from "./LauncherProviderRow";
 import { buildPendingLaunch, createDefaultDraft, type LauncherDraft } from "./launcherModel";
-import { effectiveLaunchAccountId, profileAccountIdForSave } from "./launcherAccounts";
+import { accountDisplayName, effectiveLaunchAccountId, profileAccountIdForSave } from "./launcherAccounts";
+import { createTestSettings } from "@/test/utils/testData";
+import { DEFAULT_PRIVACY_SETTINGS } from "@/types/settings";
+import { SENSITIVE_MASK } from "@/lib/sensitiveText";
 
 vi.mock("@/hooks/useCliTools", () => ({ useCliTools: () => ({ tools: [] }) }));
 
@@ -63,6 +66,13 @@ describe("launcher account rules", () => {
     expect(effectiveLaunchAccountId(multiAccountProvider, "claude", "acc-login", true)).toBeUndefined();
     expect(effectiveLaunchAccountId(multiAccountProvider, "claude", DEFAULT_LOGIN_ACCOUNT_ID, true)).toBe(DEFAULT_LOGIN_ACCOUNT_ID);
     expect(effectiveLaunchAccountId(multiAccountProvider, "claude", "acc-personal", true)).toBe("acc-personal");
+  });
+
+  it("截图隐藏账号：名字换成占位（可带序号），「默认登录」是通用文案不遮", () => {
+    expect(accountDisplayName({ id: "acc-work", name: "工作号" }, "默认登录", {})).toBe(SENSITIVE_MASK);
+    expect(accountDisplayName({ id: "acc-work", name: "工作号" }, "默认登录", { ordinal: 2 })).toBe(`${SENSITIVE_MASK} 2`);
+    expect(accountDisplayName({ id: DEFAULT_LOGIN_ACCOUNT_ID }, "默认登录", {})).toBe("默认登录");
+    expect(accountDisplayName({ id: "acc-work", name: "工作号" }, "默认登录", false)).toBe("工作号");
   });
 });
 
@@ -151,6 +161,21 @@ describe("LauncherProviderRow · 账号选择", () => {
     expect(latest.providerId).toBe("p-single");
     expect(latest.providerAccountId).toBeUndefined();
     expect(screen.queryByRole("combobox", { name: "账号" })).toBeNull();
+  });
+
+  it("截图隐藏账号开着时，下拉里看不到账号名，选项用序号区分", () => {
+    useSettingsStore.setState({
+      settings: createTestSettings({ privacy: { ...DEFAULT_PRIVACY_SETTINGS, hideAccounts: true } }),
+    });
+    try {
+      render(<ControlledRow initial={explicitDraft({ providerId: "p-multi" })} onDraft={vi.fn()} />);
+      expect(screen.queryByText(/工作号|个人号|登录号/)).toBeNull();
+      expect(document.body.innerHTML).not.toMatch(/工作号|个人号|登录号/);
+      expect(screen.getByRole("option", { name: `${SENSITIVE_MASK} 2` })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: "默认登录" })).toBeInTheDocument();
+    } finally {
+      useSettingsStore.setState({ settings: null } as never);
+    }
   });
 
   it("远端运行时本机登录账号禁用并给出说明；已选的登录账号退回默认", () => {

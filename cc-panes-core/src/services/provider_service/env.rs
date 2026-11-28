@@ -1,9 +1,11 @@
 //! 「供应商 + 账号 + 目标 CLI → 这次启动要注入的环境变量」的统一入口。
 //!
 //! 合并顺序：按类型自动生成 → 供应商填的 → 账号填的，后者覆盖前者。
+//! 隐私设置的关遥测变量最后补上，但只补缺、不覆盖前三层的同名变量。
 //! 读密钥只发生在这里（启动）和 [`ProviderService::resolve_api_credentials`]
 //! （测试连接 / 拉模型列表）；预览不读钥匙串，敏感值一律打码。
 
+use super::telemetry::{telemetry_env_for_launch, LaunchEnvOptions};
 use super::ProviderService;
 use crate::models::provider::{
     AccountKind, Provider, ProviderAccount, ProviderEnvVar, SecretStorage, SYSTEM_PROVIDER_ID,
@@ -31,6 +33,9 @@ pub enum ProviderEnvLayer {
     Provider,
     /// 账号填的。
     Account,
+    /// 「设置 → 隐私」补的（关遥测）。单独成层：预览里能看出来源，也不会被当成
+    /// 用户填的变量去盖适配器的值。
+    Privacy,
 }
 
 /// 解析出的一个变量。值是明文；`Debug` 对敏感值打码。
@@ -112,7 +117,12 @@ impl ProviderLaunchEnv {
     pub fn custom_env_map(&self) -> HashMap<String, String> {
         self.vars
             .iter()
-            .filter(|var| var.layer != ProviderEnvLayer::Generated)
+            .filter(|var| {
+                matches!(
+                    var.layer,
+                    ProviderEnvLayer::Provider | ProviderEnvLayer::Account
+                )
+            })
             .map(|var| (var.name.clone(), var.value.clone()))
             .collect()
     }
@@ -179,7 +189,18 @@ impl ProviderService {
         account_id: Option<&str>,
         cli_tool: &str,
     ) -> Result<ProviderLaunchEnv> {
-        self.build_launch_env(provider, account_id, cli_tool, SecretMode::Read)
+        self.resolve_launch_env_with(provider, account_id, cli_tool, LaunchEnvOptions::default())
+    }
+
+    /// 同 [`Self::resolve_launch_env`]，带上用户设置（如隐私 → 关遥测）。启动路径用这个。
+    pub fn resolve_launch_env_with(
+        &self,
+        provider: &Provider,
+        account_id: Option<&str>,
+        cli_tool: &str,
+        options: LaunchEnvOptions,
+    ) -> Result<ProviderLaunchEnv> {
+        self.build_launch_env(provider, account_id, cli_tool, SecretMode::Read, options)
     }
 
     /// 预览：将要注入的变量列表，敏感值打码。不读钥匙串。
@@ -188,6 +209,7 @@ impl ProviderService {
         provider_id: &str,
         account_id: Option<&str>,
         cli_tool: Option<&str>,
+        options: LaunchEnvOptions,
     ) -> Result<Vec<ProviderEnvPreviewEntry>> {
         if provider_id == SYSTEM_PROVIDER_ID {
             return Ok(Vec::new());
@@ -199,7 +221,8 @@ impl ProviderService {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| Self::native_cli_for(&provider));
-        let resolved = self.build_launch_env(&provider, account_id, cli_tool, SecretMode::Mask)?;
+        let resolved =
+            self.build_launch_env(&provider, account_id, cli_tool, SecretMode::Mask, options)?;
         Ok(resolved
             .vars
             .into_iter()
@@ -408,6 +431,7 @@ impl ProviderService {
         account_id: Option<&str>,
         cli_tool: &str,
         mode: SecretMode,
+        options: LaunchEnvOptions,
     ) -> Result<ProviderLaunchEnv> {
         let account = Self::account_or_error(provider, account_id, Some(cli_tool))?;
         let account = account.as_ref();
@@ -461,6 +485,21 @@ impl ProviderService {
                     None => vars.push(resolved),
                 }
             }
+        }
+
+        // 隐私 → 关遥测：只补缺，用户在供应商 / 账号上显式填的同名变量优先。
+        for (name, value) in telemetry_env_for_launch(options, &provider.id, account.kind, cli_tool)
+        {
+            if vars.iter().any(|var| var.name == *name) {
+                continue;
+            }
+            vars.push(ResolvedEnvVar {
+                name: (*name).to_string(),
+                value: (*value).to_string(),
+                sensitive: false,
+                layer: ProviderEnvLayer::Privacy,
+                overrides: None,
+            });
         }
 
         let login_dir = account

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useProvidersStore } from "@/stores";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { createTestSettings } from "@/test/utils/testData";
+import { DEFAULT_PRIVACY_SETTINGS } from "@/types/settings";
 import type { Tab } from "@/types";
 import type { Provider } from "@/types/provider";
 import { useTabPurityProvider } from "./tabPurity";
@@ -26,7 +27,7 @@ function tab(overrides: Partial<Tab>): Tab {
 
 beforeEach(() => {
   useProvidersStore.setState({ providers: [relay] });
-  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true } }) });
+  useSettingsStore.setState({ settings: createTestSettings({ privacy: { ...DEFAULT_PRIVACY_SETTINGS, channelPurity: true } }) });
 });
 
 describe("useTabPurityProvider", () => {

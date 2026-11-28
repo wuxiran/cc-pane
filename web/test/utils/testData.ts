@@ -281,6 +281,8 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
     },
     privacy: {
       channelPurity: false,
+      disableTelemetry: false,
+      hideAccounts: false,
     },
     ...overrides,
   };

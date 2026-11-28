@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSensitive } from "@/hooks/useSensitive";
 import { useTranslation } from "react-i18next";
 import { KeyRound, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -59,6 +60,7 @@ export default function ProviderAccountsSection({
   onPersisted,
 }: ProviderAccountsSectionProps) {
   const { t } = useTranslation("providers");
+  const mask = useSensitive();
   const loginTools = loginCliToolsForProviderType(providerType);
   const login = useLoginAccounts(providerId, loginTools.length > 0);
   const runLogin = useLoginTerminal();
@@ -221,7 +223,7 @@ export default function ProviderAccountsSection({
       />
       <DeleteAccountDialog
         open={!!pendingDelete}
-        name={pendingDelete?.name ?? ""}
+        name={mask(pendingDelete?.name)}
         isLogin={pendingDelete?.kind === "login"}
         configDir={pendingDelete?.configDir}
         busy={deleting}

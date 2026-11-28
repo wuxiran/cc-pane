@@ -4,6 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
 import { useMagpieSessionRoute } from "@/hooks/useMagpieSessionRoute";
 import type { MagpieRoute } from "@/types/magpie";
+import { useSensitive } from "@/hooks/useSensitive";
 
 interface MagpieRouteIndicatorProps {
   terminalContext: ActiveTerminalContext;
@@ -33,6 +34,9 @@ export default function MagpieRouteIndicator({
   enabled = true,
 }: MagpieRouteIndicatorProps) {
   const { t } = useTranslation("common");
+  // 「截图隐藏账号」：成员 `账号/模型` 只遮账号部分。
+  const mask = useSensitive();
+  const member = (value: string) => mask(value, "member");
   const { cliTool, ssh } = terminalContext;
   const supported = !ssh && (cliTool === "claude" || cliTool === "codex");
   const sessionId = supported ? terminalContext.sessionId ?? null : null;
@@ -40,7 +44,7 @@ export default function MagpieRouteIndicator({
   const route = status?.route;
   if (!status?.available || !route) return null;
 
-  const model = currentMagpieModel(route);
+  const model = member(currentMagpieModel(route));
   const switched = status.switchCount > 0
     ? ` · ${t("magpieRoute.switched", { n: status.switchCount })}`
     : "";
@@ -65,17 +69,17 @@ export default function MagpieRouteIndicator({
         className="w-[280px] space-y-1 rounded-sm border border-[var(--app-border)] bg-[var(--app-overlay)] px-2.5 py-2 text-left text-[11px] text-[var(--app-text-secondary)] shadow-lg text-pretty"
       >
         <p className="font-semibold text-[var(--app-text-primary)]">{t("magpieRoute.title")}</p>
-        <DetailRow label={t("magpieRoute.asked")} value={withEffort(route.asked, route.askedEffort)} />
+        <DetailRow label={t("magpieRoute.asked")} value={withEffort(member(route.asked), route.askedEffort)} />
         {route.group ? <DetailRow label={t("magpieRoute.group")} value={route.group} /> : null}
         {route.rule && route.rule.n > 0 ? (
           <DetailRow
             label={t("magpieRoute.rule", { n: route.rule.n })}
-            value={[route.rule.useMember, route.rule.pick].filter(Boolean).join(" · ") || "—"}
+            value={[route.rule.useMember, route.rule.pick].filter((item): item is string => Boolean(item)).map(member).join(" · ") || "—"}
           />
         ) : null}
         <DetailRow label={t("magpieRoute.current")} value={withEffort(model, route.effort)} />
-        {route.served && route.served !== model ? (
-          <DetailRow label={t("magpieRoute.served")} value={route.served} />
+        {route.served && member(route.served) !== model ? (
+          <DetailRow label={t("magpieRoute.served")} value={member(route.served)} />
         ) : null}
         {route.tries.length > 1 ? (
           <div data-testid="magpie-route-tries">
@@ -83,7 +87,7 @@ export default function MagpieRouteIndicator({
             <ol className="list-decimal ps-4">
               {route.tries.map((attempt, index) => (
                 <li key={`${attempt.model}-${index}`} className="truncate" title={attempt.fail ?? undefined}>
-                  {attempt.model}
+                  {member(attempt.model)}
                   {attempt.fail ? (
                     <span style={{ color: "var(--app-status-warning)" }}>
                       {` · ${attempt.status ? `${attempt.status} ` : ""}${attempt.fail}`}

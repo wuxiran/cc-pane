@@ -11,16 +11,19 @@ import AccountColorPicker from "./AccountColorPicker";
 import EnvVarsEditor from "./EnvVarsEditor";
 import { secretDisplay, type AccountDraft } from "./drafts";
 import { maskEmail } from "@/utils/maskEmail";
+import { maskSensitive } from "@/lib/sensitiveText";
+import { useHideAccounts, useSensitive } from "@/hooks/useSensitive";
 
 export function LoginStatusText({ status, checking }: { status?: LoginAccountStatus; checking?: boolean }) {
   const { t } = useTranslation("providers");
+  const hideAccounts = useHideAccounts();
   if (checking) return <span>{t("providerAccounts.login.checking")}</span>;
   if (!status) return <span>{t("providerAccounts.login.state.unknown")}</span>;
   if (status.state === "logged_in") {
     return (
       <span style={{ color: "var(--app-status-success, var(--app-text-secondary))" }}>
         {status.identity
-          ? t("providerAccounts.login.state.loggedInAs", { identity: maskEmail(status.identity) })
+          ? t("providerAccounts.login.state.loggedInAs", { identity: hideAccounts ? maskSensitive(status.identity) : maskEmail(status.identity) })
           : t("providerAccounts.login.state.loggedIn")}
         {status.plan && <span className="ml-1 opacity-80">· {status.plan}</span>}
       </span>
@@ -87,9 +90,11 @@ export default function AccountRow({
   onRelogin,
 }: AccountRowProps) {
   const { t } = useTranslation("providers");
+  const mask = useSensitive();
   const isDefaultLogin = !draft;
   const isLogin = isDefaultLogin || draft.kind === "login";
-  const name = draft ? draft.name : t("providerAccounts.account.defaultLogin");
+  // 行头展示用名字走「截图隐藏账号」打码；展开后的编辑框（AccountEditor）照常显示原文。
+  const name = draft ? mask(draft.name) : t("providerAccounts.account.defaultLogin");
   const secretState = draft && draft.kind === "api_key" ? secretDisplay(draft) : null;
 
   return (

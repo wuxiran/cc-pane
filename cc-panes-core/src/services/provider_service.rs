@@ -4,11 +4,13 @@ mod account_tests;
 mod accounts;
 mod env;
 mod migration;
+mod telemetry;
 
 pub use env::{
     ProviderApiCredentials, ProviderEnvLayer, ProviderEnvPreviewEntry, ProviderLaunchEnv,
     ResolvedEnvVar, MASKED_SECRET,
 };
+pub use telemetry::LaunchEnvOptions;
 
 use crate::models::provider::{
     AccountKind, Provider, ProviderAccount, ProviderConfig, ProviderModel, ProviderType,

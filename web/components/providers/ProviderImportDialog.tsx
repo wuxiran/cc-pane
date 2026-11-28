@@ -4,6 +4,7 @@
 // 已导入过的中转站若片段还空着，可选「补充原生配置」：只填空的，绝不覆盖已有内容。
 // Magpie 路由组 / cc-switch 本地代理导入成指向本地网关的中转站，行内说明路由方式与依赖。
 import { useEffect, useMemo, useState } from "react";
+import { useSensitive } from "@/hooks/useSensitive";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ interface ProviderImportDialogProps {
 
 export default function ProviderImportDialog({ source, onClose }: ProviderImportDialogProps) {
   const { t } = useTranslation(["providers", "common"]);
+  const mask = useSensitive();
   const importProviders = useProvidersStore((s) => s.importExternalProviders);
   const providers = useProvidersStore((s) => s.providers);
   const profiles = useLaunchProfilesStore((s) => s.profiles);
@@ -243,7 +245,7 @@ export default function ProviderImportDialog({ source, onClose }: ProviderImport
                     label={item.name}
                     description={(
                       <>
-                        {[FAMILY_LABEL[item.providerType] ?? item.providerType, item.baseUrl].filter(Boolean).join(" · ")}
+                        {[FAMILY_LABEL[item.providerType] ?? item.providerType, mask(item.baseUrl, "url")].filter(Boolean).join(" · ")}
                         {item.relay ? <RelaySummary relay={item.relay} /> : null}
                         {native && state !== "exists" ? <span className="block truncate" data-testid="import-native-summary">{native}</span> : null}
                         {state === "supplement" ? <span className="block">{t("importDialog.supplementDetail")}</span> : null}

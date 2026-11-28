@@ -434,7 +434,8 @@
       "layer": {
         "generated": "Generated",
         "provider": "Provider",
-        "account": "Account"
+        "account": "Account",
+        "privacy": "Privacy"
       },
       "overrides": "Overrides a generated value"
     },

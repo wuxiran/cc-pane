@@ -1,5 +1,5 @@
 // 设置 → 隐私与安全：每个开关对应 PrivacySettings 的一个字段。全部默认关闭（Dev 也一样），
-// 打开后相关入口才出现；只作用于 API key 供应商，不碰订阅登录账号。
+// 打开后相关入口才出现；改动请求 / 启动环境的只作用于 API key 账号，不碰订阅登录账号。
 // 版式走 ./layout 原语（page → section → row），搜索锚点 privacy-root 由 SettingsPaneContent 外层提供。
 import { Shield } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -11,13 +11,11 @@ interface PrivacySectionProps {
   onChange: (value: PrivacySettings) => void;
 }
 
-const FEATURES: {
-  id: keyof PrivacySettings;
-  labelKey: "privacy.channelPurity";
-  descKey: "privacy.channelPurityDesc";
-}[] = [
+const FEATURES = [
   { id: "channelPurity", labelKey: "privacy.channelPurity", descKey: "privacy.channelPurityDesc" },
-];
+  { id: "disableTelemetry", labelKey: "privacy.disableTelemetry", descKey: "privacy.disableTelemetryDesc" },
+  { id: "hideAccounts", labelKey: "privacy.hideAccounts", descKey: "privacy.hideAccountsDesc" },
+] as const satisfies readonly { id: keyof PrivacySettings; labelKey: string; descKey: string }[];
 
 export default function PrivacySection({ value, onChange }: PrivacySectionProps) {
   const { t } = useTranslation("settings");

@@ -5,15 +5,17 @@ import { Card } from "@/components/ui/card";
 import type { LaunchProfileDraft, Provider } from "@/types";
 import type { KnownCliTool } from "@/types/terminal";
 import { credentialOptions, selectedCredential } from "./launchProfileCredential";
+import { useHideAccounts } from "@/hooks/useSensitive";
 
 type RowSource = Pick<LaunchProfileDraft, "providerId" | "providerAccountId" | "mcpPolicy" | "skillPolicy" | "yoloMode">;
 
 export function useProfileRowSummary(providers: readonly Provider[], tool: KnownCliTool) {
   const { t } = useTranslation(["providers", "launcher"]);
+  const hideAccounts = useHideAccounts();
   return (source: RowSource): string => {
     let credential = t("credentialKind.cli");
     if (source.providerId) {
-      const options = credentialOptions(providers, tool, t("launcher:account.defaultLogin"));
+      const options = credentialOptions(providers, tool, t("launcher:account.defaultLogin"), hideAccounts);
       const selected = selectedCredential(options, providers, source.providerId, source.providerAccountId);
       credential = selected
         ? `${t(`credentialKind.${selected.kind}`)} · ${selected.label}`

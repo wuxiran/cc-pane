@@ -48,12 +48,14 @@ export interface AgentChatSettings {
 export interface PrivacySettings {
   /** 中转纯度检测：供应商卡片 / 首页的标记、标签页右键入口。只测 API key 账号。 */
   channelPurity: boolean;
+  /** 统一关闭 Agent 遥测：只在用 API key 账号启动时注入各 CLI 官方的关遥测变量；登录账号不碰。 */
+  disableTelemetry: boolean;
+  /** 截图隐藏账号：账号名、邮箱、中转域名等打码。只影响本机界面显示。 */
+  hideAccounts: boolean;
 }
 
 /** 隐私开关全部默认关闭——不跟实验功能走 Dev 默认全开。 */
-export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
-  channelPurity: false,
-};
+export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = { channelPurity: false, disableTelemetry: false, hideAccounts: false };
 
 /** 实验功能开关（镜像 cc-panes-core ExperimentalSettings）。默认全关；入口组件经 `useExperimentalFeature(id)` 读取，未勾选时不渲染入口。 */
 export interface ExperimentalSettings {

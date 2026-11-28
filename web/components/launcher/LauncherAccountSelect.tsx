@@ -5,6 +5,7 @@ import AccountColorDot from "@/components/providers/accounts/AccountColorDot";
 import type { Provider } from "@/types";
 import { defaultAccountId, selectableAccounts } from "@/utils/providerAccounts";
 import { accountDisplayName, isLocalOnlyAccount } from "./launcherAccounts";
+import { useHideAccounts } from "@/hooks/useSensitive";
 
 interface LauncherAccountSelectProps {
   provider: Provider | null | undefined;
@@ -23,6 +24,7 @@ export default function LauncherAccountSelect({
   provider, cliTool, value, onChange, remote = false, disabled, ariaLabel, className = "",
 }: LauncherAccountSelectProps) {
   const { t } = useTranslation("launcher");
+  const hideAccounts = useHideAccounts();
   const accounts = selectableAccounts(provider, cliTool);
   if (!provider || accounts.length <= 1) return null;
 
@@ -31,8 +33,10 @@ export default function LauncherAccountSelect({
   const selected = accounts.find((account) => account.id === selectedId);
   const defaultLoginLabel = t("account.defaultLogin");
   const anyLocalOnlyDisabled = remote && accounts.some(isLocalOnlyAccount);
+  const hideFor = (account: (typeof accounts)[number]) =>
+    hideAccounts && { ordinal: accounts.indexOf(account) + 1 };
   const optionLabel = (account: (typeof accounts)[number]) => {
-    const name = accountDisplayName(account, defaultLoginLabel);
+    const name = accountDisplayName(account, defaultLoginLabel, hideFor(account));
     if (remote && isLocalOnlyAccount(account)) return t("account.loginLocalOnlyOption", { name });
     return account.isDefault ? t("account.defaultSuffix", { name }) : name;
   };
@@ -40,7 +44,7 @@ export default function LauncherAccountSelect({
   return (
     <div className={`flex flex-col gap-1 ${className}`}>
       <div className="flex items-center gap-1.5">
-        <AccountColorDot color={selected?.color} title={selected ? accountDisplayName(selected, defaultLoginLabel) : undefined} />
+        <AccountColorDot color={selected?.color} title={selected ? accountDisplayName(selected, defaultLoginLabel, hideFor(selected)) : undefined} />
         <select
           className="h-8 min-w-[140px] rounded-md border bg-background px-2 text-xs"
           value={selectedId}

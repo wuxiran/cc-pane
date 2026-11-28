@@ -210,8 +210,8 @@ pub use provider_secret_service::{
     ProviderSecretStore,
 };
 pub use provider_service::{
-    ProviderApiCredentials, ProviderEnvLayer, ProviderEnvPreviewEntry, ProviderLaunchEnv,
-    ProviderService, ResolvedEnvVar, MASKED_SECRET,
+    LaunchEnvOptions, ProviderApiCredentials, ProviderEnvLayer, ProviderEnvPreviewEntry,
+    ProviderLaunchEnv, ProviderService, ResolvedEnvVar, MASKED_SECRET,
 };
 pub use quick_command_service::QuickCommandService;
 pub use resume_identity::{should_replace_source, should_retain_incoming, source_priority};

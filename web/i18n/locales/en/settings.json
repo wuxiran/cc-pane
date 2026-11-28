@@ -66,7 +66,7 @@
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
-    "privacy": "privacy security purity relay injection proxy channel"
+    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account"
   },
   "groups": {
     "application": "Application",
@@ -1876,8 +1876,12 @@
   "privacy": {
     "title": "Privacy & security",
     "description": "Features that call models or change how CLIs reach them live here. All are off by default.",
-    "notice": "Everything here is off by default; entry points appear only after you turn a feature on. They apply only to API-key providers you configured and never touch subscription sign-ins such as Claude or Codex.",
+    "notice": "Everything here is off by default and takes effect only after you turn it on. Features that change requests or launch environments apply only to API-key accounts you configured and never touch subscription sign-ins such as Claude or Codex.",
     "channelPurity": "Channel purity checks",
-    "channelPurityDesc": "Shows a purity badge on provider cards, the home Agent list and the CLI tab menu, to check whether a relay adds hidden prompts, wraps identities or substitutes models. A check calls the models for real and costs a little; it only runs when you start it."
+    "channelPurityDesc": "Shows a purity badge on provider cards, the home Agent list and the CLI tab menu, to check whether a relay adds hidden prompts, wraps identities or substitutes models. A check calls the models for real and costs a little; it only runs when you start it.",
+    "disableTelemetry": "Turn off agent telemetry",
+    "disableTelemetryDesc": "When a session starts with a provider's API-key account, adds each CLI's official environment variables that turn off telemetry and error reporting (currently Claude Code, Gemini CLI and Grok). Subscription sign-ins and System default are not affected, and variables you set yourself on the provider or account win. Shown in the provider's environment preview.",
+    "hideAccounts": "Hide accounts for screenshots",
+    "hideAccountsDesc": "Masks anything that identifies you, such as account names, sign-in emails, Magpie route accounts and relay URL domains, so screenshots are safe to share. Only changes what this device displays; no settings are changed, and account fields you are editing stay visible."
   }
 }

@@ -20,6 +20,7 @@ import {
 } from "@/types/provider";
 import { loginStatusSummary, type LoginSummaryTone } from "./accounts/loginStatusSummary";
 import { HintIcon } from "./launchProfileParts";
+import { useHideAccounts } from "@/hooks/useSensitive";
 import {
   credentialOptions,
   selectedCredential,
@@ -49,8 +50,9 @@ function isLoginCli(tool: string): tool is LoginAccountCliTool {
 /** 凭证字段下方的一行登录状态（邮箱打码）。还没查到时不占位。 */
 function LoginStatusLine({ status, cliTool }: { status?: LoginAccountStatus; cliTool: LoginAccountCliTool }) {
   const { t } = useTranslation("providers");
+  const hideAccounts = useHideAccounts();
   if (!status) return null;
-  const summary = loginStatusSummary(status, cliTool, t);
+  const summary = loginStatusSummary(status, cliTool, t, hideAccounts);
   return (
     <p data-testid="credential-login-status" className="text-[length:var(--text-caption)]" style={{ color: TONE_COLOR[summary.tone] }}>
       {summary.text}
@@ -68,9 +70,10 @@ function loginStatusSuffix(status: LoginAccountStatus | undefined, t: (key: stri
 
 export default function LaunchProfileCredentialField({ draft, setDraft, providers, activeTool, onManage }: LaunchProfileCredentialFieldProps) {
   const { t } = useTranslation(["providers", "launcher"]);
+  const hideAccounts = useHideAccounts();
   const options = useMemo(
-    () => credentialOptions(providers, activeTool, t("launcher:account.defaultLogin")),
-    [activeTool, providers, t],
+    () => credentialOptions(providers, activeTool, t("launcher:account.defaultLogin"), hideAccounts),
+    [activeTool, providers, t, hideAccounts],
   );
   const selected = selectedCredential(options, providers, draft.providerId, draft.providerAccountId);
   const kind: CredentialKind = !draft.providerId ? "cli" : selected?.kind ?? "relay";

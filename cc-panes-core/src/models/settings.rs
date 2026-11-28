@@ -94,6 +94,13 @@ pub struct PrivacySettings {
     /// 只测 API key 账号，订阅登录账号永不探测。
     #[serde(default)]
     pub channel_purity: bool,
+    /// 统一关闭 Agent 遥测：用供应商的 API key 账号启动时注入各 CLI 官方的关遥测 /
+    /// 错误上报变量（见 `provider_service::telemetry`）。登录账号、系统默认不注入。
+    #[serde(default)]
+    pub disable_telemetry: bool,
+    /// 截图隐藏账号：账号名、邮箱、中转域名等一律打码。只影响本机界面显示。
+    #[serde(default)]
+    pub hide_accounts: bool,
 }
 
 /// 实验功能开关。Release 默认全关，用户在「设置 → 实验功能」显式勾选后入口才
@@ -1676,12 +1683,21 @@ mod tests {
     /// 隐私开关全部默认关闭，Dev 构建也一样；老配置没有这一节时读进来也是关的。
     #[test]
     fn privacy_switches_default_off_in_every_build() {
-        assert!(!AppSettings::default().privacy.channel_purity);
+        let defaults = AppSettings::default().privacy;
+        assert!(!defaults.channel_purity);
+        assert!(!defaults.disable_telemetry);
+        assert!(!defaults.hide_accounts);
         let missing_section: AppSettings = toml::from_str("").expect("empty config parses");
         assert_eq!(missing_section.privacy, PrivacySettings::default());
         let enabled: AppSettings =
             toml::from_str("[privacy]\nchannelPurity = true\n").expect("privacy parses");
         assert!(enabled.privacy.channel_purity);
+        assert!(!enabled.privacy.disable_telemetry);
+        let both: AppSettings =
+            toml::from_str("[privacy]\ndisableTelemetry = true\nhideAccounts = true\n")
+                .expect("privacy parses");
+        assert!(both.privacy.disable_telemetry);
+        assert!(both.privacy.hide_accounts);
     }
 
     /// 实验功能默认值跟随 Dev/Release 隔离：debug 全开、release 全关；老配置缺

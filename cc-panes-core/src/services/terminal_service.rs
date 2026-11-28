@@ -2605,10 +2605,13 @@ impl TerminalService {
         cli_tool: CliTool,
     ) -> Result<ProviderLaunchEnv> {
         match plan.provider.as_ref() {
-            Some(provider) => self.provider_service.resolve_launch_env(
+            Some(provider) => self.provider_service.resolve_launch_env_with(
                 provider,
                 plan.account_id.as_deref(),
                 cli_tool.as_id(),
+                crate::services::LaunchEnvOptions::from_privacy(
+                    &self.settings_service.get_settings().privacy,
+                ),
             ),
             None => Ok(ProviderLaunchEnv::default()),
         }
