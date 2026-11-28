@@ -167,6 +167,14 @@ pub trait TerminalBackend: Send + Sync {
     fn get_terminal_flow_diagnostics(&self, _session_id: &str) -> Option<OutputFlowDiagnostics> {
         None
     }
+    /// 脱敏网关的会话统计（docs/117）。`None` = 该会话不经网关。默认 None：
+    /// 网关跟会话在同一进程，本地没有会话的后端也就没有账。
+    fn get_redaction_stats(
+        &self,
+        _session_id: &str,
+    ) -> Option<crate::services::redact_gateway::RedactionStats> {
+        None
+    }
     /// 设置共享 MCP running URL 覆盖表（control 通道推送而来）。
     ///
     /// 默认 no-op：daemon 客户端后端的会话活在 daemon 进程，推送经 control WS 直达
@@ -599,6 +607,13 @@ impl TerminalBackend for TerminalService {
             .flatten()
     }
 
+    fn get_redaction_stats(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::redact_gateway::RedactionStats> {
+        crate::services::redact_gateway::RedactGateway::global().session_stats(session_id)
+    }
+
     fn apply_scrollback_setting(&self, scrollback_rows: u32) {
         let _ = TerminalService::apply_scrollback_setting(self, scrollback_rows);
     }
@@ -810,6 +825,13 @@ impl TerminalBackend for InProcessTerminalBackend {
             session_id,
         )
     }
+
+    fn get_redaction_stats(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::redact_gateway::RedactionStats> {
+        <TerminalService as TerminalBackend>::get_redaction_stats(self.service.as_ref(), session_id)
+    }
 }
 
 impl TerminalBackend for DaemonTerminalBackend {
@@ -818,6 +840,19 @@ impl TerminalBackend for DaemonTerminalBackend {
             .get_terminal_flow_diagnostics(session_id)
             .inspect_err(
                 |error| tracing::warn!(%session_id, %error, "daemon flow diagnostics unavailable"),
+            )
+            .ok()
+            .flatten()
+    }
+
+    fn get_redaction_stats(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::redact_gateway::RedactionStats> {
+        self.client
+            .get_redaction_stats(session_id)
+            .inspect_err(
+                |error| tracing::debug!(%session_id, %error, "daemon redaction stats unavailable"),
             )
             .ok()
             .flatten()

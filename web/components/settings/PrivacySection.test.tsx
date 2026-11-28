@@ -33,4 +33,20 @@ describe("PrivacySection", () => {
     await user.click(toggle);
     expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_PRIVACY_SETTINGS, [id]: true });
   });
+
+  it("打开密钥脱敏网关，描述写明覆盖范围", async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    render(<PrivacySection value={DEFAULT_PRIVACY_SETTINGS} onChange={onChange} />);
+    const toggle = screen.getByRole("switch", { name: String(i18n.t("settings:privacy.redactGateway")) });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_PRIVACY_SETTINGS, redactGateway: true });
+    for (const lng of ["zh-CN", "en"]) {
+      const desc = String(i18n.t("settings:privacy.redactGatewayDesc", { lng }));
+      expect(desc).toMatch(/Claude Code/);
+      expect(desc).toMatch(/Codex/);
+      expect(desc).toMatch(/WSL/);
+    }
+  });
 });

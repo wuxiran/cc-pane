@@ -1882,6 +1882,8 @@
     "disableTelemetry": "统一关闭 Agent 遥测",
     "disableTelemetryDesc": "用供应商的 API key 账号启动会话时，自动加上各 CLI 官方的关遥测、关错误上报环境变量（目前支持 Claude Code、Gemini CLI、Grok）。订阅登录账号和「系统默认」不受影响；你在供应商或账号上自己填的同名变量优先。可在供应商的环境变量预览里看到。",
     "hideAccounts": "截图隐藏账号",
-    "hideAccountsDesc": "把账号名、登录邮箱、Magpie 路由账号、中转地址的域名等能认出你是谁的信息打码，方便截图分享。只影响本机界面显示，不改任何配置；正在编辑的账号输入框照常显示。"
+    "hideAccountsDesc": "把账号名、登录邮箱、Magpie 路由账号、中转地址的域名等能认出你是谁的信息打码，方便截图分享。只影响本机界面显示，不改任何配置；正在编辑的账号输入框照常显示。",
+    "redactGateway": "密钥脱敏网关",
+    "redactGatewayDesc": "发给模型的请求先经过本机网关，把其中的 API key、令牌、私钥、URL 里的密码、.env 里的密钥值等换成占位符再转发；不处理邮箱等个人信息。只覆盖本机终端里启动、使用 API key 账号的 Claude Code 和 Codex（含本机网关类供应商）；订阅登录账号、WSL / SSH 会话、Agent Chat 标签和其他 CLI 不经过网关。网关不可用时会话会拒绝启动，不会悄悄直连。只对之后新启动的会话生效。"
   }
 }

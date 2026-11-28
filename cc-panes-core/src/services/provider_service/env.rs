@@ -82,6 +82,8 @@ pub struct ProviderLaunchEnv {
     pub config_dir: Option<String>,
     /// Codex 实际使用的 wire API。
     pub codex_wire_api: Option<String>,
+    /// 实际账号的类型（脱敏网关据此排除登录账号，docs/117）。
+    pub account_kind: Option<AccountKind>,
 }
 
 impl std::fmt::Debug for ProviderLaunchEnv {
@@ -99,6 +101,7 @@ impl std::fmt::Debug for ProviderLaunchEnv {
             .field("has_api_key", &self.api_key.is_some())
             .field("base_url", &self.base_url)
             .field("config_dir", &self.config_dir)
+            .field("account_kind", &self.account_kind)
             .finish()
     }
 }
@@ -138,6 +141,10 @@ pub struct ProviderEnvPreviewEntry {
     pub layer: ProviderEnvLayer,
     /// 用户填的值盖掉了自动生成的同名变量（界面据此提示）。
     pub overrides_generated: bool,
+    /// 脱敏网关开着且这次会走网关时，这一行的地址会被改写成本机网关；这里给出原上游
+    /// （docs/117）。不走网关时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redact_gateway_upstream: Option<String>,
 }
 
 /// 测试连接 / 拉模型列表用的凭据。只在内存里传递。
@@ -211,6 +218,7 @@ impl ProviderService {
         cli_tool: Option<&str>,
         options: LaunchEnvOptions,
     ) -> Result<Vec<ProviderEnvPreviewEntry>> {
+        // 脱敏网关开着且这次（按本机会话算）会走网关时，地址那一行显示网关占位并带上原上游（docs/117）。
         if provider_id == SYSTEM_PROVIDER_ID {
             return Ok(Vec::new());
         }
@@ -221,14 +229,37 @@ impl ProviderService {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| Self::native_cli_for(&provider));
-        let resolved =
+        let mut resolved =
             self.build_launch_env(&provider, account_id, cli_tool, SecretMode::Mask, options)?;
+        let gateway = options
+            .redact_gateway
+            .then(|| {
+                crate::services::redact_gateway::plan_gateway_route(
+                    provider.provider_type,
+                    cli_tool,
+                    true,
+                    &resolved,
+                )
+            })
+            .flatten();
+        if let Some(plan) = gateway.as_ref() {
+            crate::services::redact_gateway::apply_gateway_base_url(
+                &mut resolved,
+                plan,
+                crate::services::redact_gateway::PREVIEW_GATEWAY_URL,
+            );
+        }
+        let rewritten = gateway.as_ref().and_then(|plan| plan.base_url_var);
         Ok(resolved
             .vars
             .into_iter()
             .map(|var| ProviderEnvPreviewEntry {
                 overrides_generated: var.layer != ProviderEnvLayer::Generated
                     && var.overrides == Some(ProviderEnvLayer::Generated),
+                redact_gateway_upstream: gateway
+                    .as_ref()
+                    .filter(|_| rewritten == Some(var.name.as_str()))
+                    .map(|plan| plan.upstream.clone()),
                 value: if var.sensitive {
                     MASKED_SECRET.to_string()
                 } else {
@@ -239,6 +270,23 @@ impl ProviderService {
                 layer: var.layer,
             })
             .collect())
+    }
+
+    /// 打码版的启动环境（不读钥匙串）。app 侧判断「这次是否该走脱敏网关」用。
+    pub fn masked_launch_env(
+        &self,
+        provider: &Provider,
+        account_id: Option<&str>,
+        cli_tool: &str,
+    ) -> Result<ProviderLaunchEnv> {
+        // 只用来判断路由（base URL），隐私层的遥测变量与此无关。
+        self.build_launch_env(
+            provider,
+            account_id,
+            cli_tool,
+            SecretMode::Mask,
+            LaunchEnvOptions::default(),
+        )
     }
 
     /// 测试连接 / 拉模型列表用：读出账号密钥和接口地址（会读钥匙串）。
@@ -514,6 +562,7 @@ impl ProviderService {
                 .map(|(_, url)| url.to_string()),
             config_dir: login_dir.map(str::to_string),
             codex_wire_api: provider.effective_codex_wire_api(),
+            account_kind: Some(account.kind),
         })
     }
 

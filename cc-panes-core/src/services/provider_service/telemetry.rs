@@ -20,12 +20,15 @@ use crate::models::settings::PrivacySettings;
 pub struct LaunchEnvOptions {
     /// 「统一关闭 Agent 遥测」开关。
     pub disable_telemetry: bool,
+    /// 「脱敏网关」开关（docs/117）：只影响预览里地址行的展示；启动路径另有网关接入。
+    pub redact_gateway: bool,
 }
 
 impl LaunchEnvOptions {
     pub fn from_privacy(privacy: &PrivacySettings) -> Self {
         Self {
             disable_telemetry: privacy.disable_telemetry,
+            redact_gateway: privacy.redact_gateway,
         }
     }
 }
@@ -71,6 +74,7 @@ mod tests {
 
     const ON: LaunchEnvOptions = LaunchEnvOptions {
         disable_telemetry: true,
+        redact_gateway: false,
     };
 
     #[test]

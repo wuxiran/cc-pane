@@ -1287,6 +1287,74 @@ fn preview_masks_sensitive_values_and_never_reads_the_credential_store() {
         .is_empty());
 }
 
+/// 脱敏网关开着时，预览里地址那一行显示网关占位并带上原上游（docs/117）；没有 key 的账号不走。
+#[test]
+fn preview_marks_the_redact_gateway_rewrite_only_when_the_launch_would_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = owner(&dir, &memory_store());
+    let mut provider = new_provider("p1", ProviderType::Proxy);
+    provider.endpoints.anthropic = Some("https://relay.example/api".to_string());
+    provider.accounts = vec![
+        key_account("work", "工作号", Some("sk-work-SECRET")),
+        key_account("empty", "空号", None),
+    ];
+    service.add_provider(provider).unwrap();
+
+    let off = service
+        .preview_env(
+            "p1",
+            Some("work"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(off
+        .iter()
+        .all(|entry| entry.redact_gateway_upstream.is_none()));
+
+    let on = service
+        .preview_env(
+            "p1",
+            Some("work"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let base = on
+        .iter()
+        .find(|entry| entry.name == "ANTHROPIC_BASE_URL")
+        .unwrap();
+    assert_eq!(
+        base.value,
+        crate::services::redact_gateway::PREVIEW_GATEWAY_URL
+    );
+    assert_eq!(
+        base.redact_gateway_upstream.as_deref(),
+        Some("https://relay.example/api")
+    );
+
+    let keyless = service
+        .preview_env(
+            "p1",
+            Some("empty"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(keyless
+        .iter()
+        .all(|entry| entry.redact_gateway_upstream.is_none()));
+}
+
 #[test]
 fn api_credentials_are_read_per_account() {
     let dir = tempfile::tempdir().unwrap();
@@ -1458,6 +1526,7 @@ fn debug_output_never_contains_secret_values() {
 fn disable_telemetry_injects_only_for_api_key_accounts_without_overriding_user_vars() {
     let on = LaunchEnvOptions {
         disable_telemetry: true,
+        ..Default::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let service = owner(&dir, &memory_store());

@@ -1,0 +1,466 @@
+//! 请求体改写：只动文本字段，结构保持不变（docs/117 §4）。
+//!
+//! - Anthropic Messages：`system`、`messages[].content` 的 text / tool_result / tool_use.input /
+//!   纯文本 document。
+//! - OpenAI Responses：`instructions`、`input`（message / function_call(_output) /
+//!   custom_tool_call(_output) / local_shell_call）。OpenAI Chat：`messages[].content`、
+//!   `tool_calls[].function.arguments`。
+//! - **`thinking` / `redacted_thinking` / `reasoning` 块与所有签名字段一律不动**（改了 API 会 400）。
+//!
+//! 用自带的有序 JSON 树（[`Json`]）解析：对象键顺序、重复键都原样保留，只换字符串值。
+//! 没有命中时调用方转发原始字节，一个字节都不动。
+
+use super::rules::{RedactionHit, Redactor};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
+use std::borrow::Cow;
+use std::fmt;
+
+/// 保序 JSON 树。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+        match self {
+            Json::Object(entries) => entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn type_tag(&self) -> Option<&str> {
+        self.get("type").and_then(Json::as_str)
+    }
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct JsonVisitor;
+        impl<'de> Visitor<'de> for JsonVisitor {
+            type Value = Json;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+            fn visit_none<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+                Ok(Json::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Json, E> {
+                serde_json::Number::from_f64(v)
+                    .map(Json::Number)
+                    .ok_or_else(|| E::custom("non-finite number"))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+                Ok(Json::String(v.to_string()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Json, E> {
+                Ok(Json::String(v))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Json::Array(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some((key, value)) = map.next_entry::<String, Json>()? {
+                    entries.push((key, value));
+                }
+                Ok(Json::Object(entries))
+            }
+        }
+        deserializer.deserialize_any(JsonVisitor)
+    }
+}
+
+impl Serialize for Json {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Json::Null => serializer.serialize_unit(),
+            Json::Bool(v) => serializer.serialize_bool(*v),
+            Json::Number(v) => v.serialize(serializer),
+            Json::String(v) => serializer.serialize_str(v),
+            Json::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(item)?;
+                }
+                seq.end()
+            }
+            Json::Object(entries) => {
+                let mut map = serializer.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+/// 一次请求体改写的结果。
+#[derive(Debug, PartialEq)]
+pub enum BodyOutcome {
+    /// 认出了格式，没有命中：原样转发原始字节。
+    Unchanged,
+    /// 命中并改写：转发这份新字节。
+    Changed(Vec<u8>),
+    /// 不是 JSON，或不是认得的请求形状：原样转发并记一条日志（不是失败关闭，
+    /// 见 docs/117 §5：没有识别出敏感内容，就不存在「放过了识别出的密钥」）。
+    Unrecognized(&'static str),
+    /// 识别出了密钥却没法生成改写后的字节：拒绝转发（失败关闭）。
+    Rejected,
+}
+
+struct Walker<'a> {
+    redactor: &'a Redactor,
+    hits: &'a mut Vec<RedactionHit>,
+}
+
+impl Walker<'_> {
+    fn text(&mut self, value: &mut Json) {
+        if let Json::String(text) = value {
+            if let Cow::Owned(next) = self.redactor.redact(text, self.hits) {
+                *text = next;
+            }
+        }
+    }
+
+    fn field(&mut self, parent: &mut Json, key: &str) {
+        if let Some(value) = parent.get_mut(key) {
+            self.text(value);
+        }
+    }
+
+    /// 任意深度的字符串叶子（tool_use.input 这类模型给出的参数对象）。键不动。
+    fn deep(&mut self, value: &mut Json) {
+        match value {
+            Json::String(_) => self.text(value),
+            Json::Array(items) => items.iter_mut().for_each(|item| self.deep(item)),
+            Json::Object(entries) => entries.iter_mut().for_each(|(_, v)| self.deep(v)),
+            _ => {}
+        }
+    }
+
+    /// 字符串，或内容块数组。
+    fn content(&mut self, value: &mut Json) {
+        match value {
+            Json::String(_) => self.text(value),
+            Json::Array(blocks) => blocks.iter_mut().for_each(|block| self.block(block)),
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &mut Json) {
+        match block.type_tag() {
+            Some("text" | "input_text" | "output_text") => self.field(block, "text"),
+            Some("tool_result") => {
+                if let Some(content) = block.get_mut("content") {
+                    self.content(content);
+                }
+            }
+            Some("tool_use") => {
+                if let Some(input) = block.get_mut("input") {
+                    self.deep(input);
+                }
+            }
+            Some("document") => {
+                let is_text = block
+                    .get("source")
+                    .and_then(Json::type_tag)
+                    .is_some_and(|kind| kind == "text");
+                if is_text {
+                    if let Some(source) = block.get_mut("source") {
+                        self.field(source, "data");
+                    }
+                }
+            }
+            // thinking / redacted_thinking / reasoning / image / 服务器工具 / 未知：一律不动。
+            _ => {}
+        }
+    }
+
+    /// Anthropic Messages / OpenAI Chat 的一条消息。
+    fn message(&mut self, message: &mut Json) {
+        if let Some(content) = message.get_mut("content") {
+            self.content(content);
+        }
+        if let Some(Json::Array(calls)) = message.get_mut("tool_calls") {
+            for call in calls {
+                if let Some(function) = call.get_mut("function") {
+                    self.field(function, "arguments");
+                }
+            }
+        }
+    }
+
+    /// OpenAI Responses `input[]` 的一项。
+    fn response_item(&mut self, item: &mut Json) {
+        match item.type_tag() {
+            Some("message") | None if item.get("role").is_some() => self.message(item),
+            Some("function_call") => self.field(item, "arguments"),
+            Some("custom_tool_call") => self.field(item, "input"),
+            Some("function_call_output" | "custom_tool_call_output") => {
+                if let Some(output) = item.get_mut("output") {
+                    self.content(output);
+                }
+            }
+            Some("local_shell_call") => {
+                if let Some(Json::Array(command)) = item
+                    .get_mut("action")
+                    .and_then(|action| action.get_mut("command"))
+                {
+                    command.iter_mut().for_each(|part| self.text(part));
+                }
+            }
+            // reasoning（带 encrypted_content）/ compaction / 未知：不动。
+            _ => {}
+        }
+    }
+
+    fn request(&mut self, root: &mut Json) -> bool {
+        let Json::Object(_) = root else {
+            return false;
+        };
+        let mut recognized = false;
+        if let Some(system) = root.get_mut("system") {
+            recognized = true;
+            self.content(system);
+        }
+        if let Some(instructions) = root.get_mut("instructions") {
+            recognized = true;
+            self.text(instructions);
+        }
+        if let Some(Json::Array(messages)) = root.get_mut("messages") {
+            recognized = true;
+            messages
+                .iter_mut()
+                .for_each(|message| self.message(message));
+        }
+        match root.get_mut("input") {
+            Some(input @ Json::String(_)) => {
+                recognized = true;
+                self.text(input);
+            }
+            Some(Json::Array(items)) => {
+                recognized = true;
+                items.iter_mut().for_each(|item| self.response_item(item));
+            }
+            _ => {}
+        }
+        recognized
+    }
+}
+
+/// 改写一份请求体（已解压）。
+pub fn redact_request_body(
+    bytes: &[u8],
+    redactor: &Redactor,
+    hits: &mut Vec<RedactionHit>,
+) -> BodyOutcome {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return BodyOutcome::Unchanged;
+    }
+    let mut root: Json = match serde_json::from_slice(bytes) {
+        Ok(root) => root,
+        Err(_) => return BodyOutcome::Unrecognized("body is not JSON"),
+    };
+    let before = hits.len();
+    let recognized = Walker { redactor, hits }.request(&mut root);
+    if !recognized {
+        return BodyOutcome::Unrecognized("JSON shape not recognized");
+    }
+    if hits.len() == before {
+        return BodyOutcome::Unchanged;
+    }
+    match serde_json::to_vec(&root) {
+        Ok(out) => BodyOutcome::Changed(out),
+        // 序列化自己解析出的树不会失败；万一失败也不能放行已识别出密钥的原文。
+        Err(_) => BodyOutcome::Rejected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const KEY: &str = "sk-ant-api03-AbCdEf0123456789abcdefGHIJ";
+
+    fn run(value: serde_json::Value) -> (BodyOutcome, Vec<RedactionHit>) {
+        let redactor = Redactor::new([3; 32]);
+        let mut hits = Vec::new();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        (redact_request_body(&bytes, &redactor, &mut hits), hits)
+    }
+
+    fn changed(outcome: BodyOutcome) -> serde_json::Value {
+        match outcome {
+            BodyOutcome::Changed(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            other => panic!("expected change, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anthropic_text_and_tool_results_are_redacted_but_thinking_is_untouched() {
+        let thinking =
+            json!({"type": "thinking", "thinking": format!("saw {KEY}"), "signature": "sig=="});
+        let redacted_thinking = json!({"type": "redacted_thinking", "data": format!("{KEY}")});
+        let body = json!({
+            "model": "claude",
+            "system": [{"type": "text", "text": format!("sys {KEY}"), "cache_control": {"type": "ephemeral"}}],
+            "messages": [
+                {"role": "user", "content": format!("hi {KEY}")},
+                {"role": "assistant", "content": [
+                    thinking.clone(),
+                    redacted_thinking.clone(),
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": format!("echo {KEY}")}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": format!("out {KEY}")}]},
+                    {"type": "tool_result", "tool_use_id": "t2", "content": format!("plain {KEY}")}
+                ]}
+            ]
+        });
+        let (outcome, hits) = run(body.clone());
+        assert_eq!(hits.len(), 5);
+        let out = changed(outcome);
+        let text = out.to_string();
+        // 只有 thinking 两块里还留着原文。
+        assert_eq!(out["messages"][1]["content"][0], thinking);
+        assert_eq!(out["messages"][1]["content"][1], redacted_thinking);
+        assert_eq!(text.matches(KEY).count(), 2);
+        assert!(out["system"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("sys [REDACTED:anthropic_key:"));
+        assert_eq!(
+            out["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+    }
+
+    #[test]
+    fn json_structure_and_key_order_are_preserved() {
+        let raw = format!(
+            r#"{{"z":1,"model":"m","messages":[{{"role":"user","content":"k {KEY}"}}],"a":{{"y":2.5,"b":[true,null]}},"stream":true}}"#
+        );
+        let redactor = Redactor::new([3; 32]);
+        let mut hits = Vec::new();
+        let BodyOutcome::Changed(out) = redact_request_body(raw.as_bytes(), &redactor, &mut hits)
+        else {
+            panic!("expected change");
+        };
+        let out = String::from_utf8(out).unwrap();
+        let placeholder = &hits[0];
+        let expected = raw.replace(
+            KEY,
+            &format!(
+                "[REDACTED:{}:{}]",
+                placeholder.kind, placeholder.fingerprint
+            ),
+        );
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn same_body_redacts_to_identical_bytes() {
+        let body = json!({"messages": [{"role": "user", "content": format!("{KEY} and {KEY}")}]});
+        let (first, _) = run(body.clone());
+        let (second, _) = run(body);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn openai_responses_and_chat_fields_are_covered() {
+        let body = json!({
+            "instructions": format!("i {KEY}"),
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("u {KEY}")}]},
+                {"type": "reasoning", "encrypted_content": format!("{KEY}"), "summary": []},
+                {"type": "function_call", "call_id": "c", "name": "shell", "arguments": format!("{{\"cmd\":\"echo {KEY}\"}}")},
+                {"type": "function_call_output", "call_id": "c", "output": format!("o {KEY}")}
+            ]
+        });
+        let (outcome, hits) = run(body);
+        assert_eq!(hits.len(), 4);
+        let out = changed(outcome);
+        assert_eq!(out["input"][1]["encrypted_content"], json!(KEY));
+        let args: serde_json::Value =
+            serde_json::from_str(out["input"][2]["arguments"].as_str().unwrap()).unwrap();
+        assert!(args["cmd"].as_str().unwrap().contains("[REDACTED:"));
+
+        let chat = json!({"messages": [
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "x", "type": "function", "function": {"name": "f", "arguments": format!("{{\"k\":\"{KEY}\"}}")}}]},
+            {"role": "tool", "tool_call_id": "x", "content": format!("r {KEY}")}
+        ]});
+        let (outcome, hits) = run(chat);
+        assert_eq!(hits.len(), 2);
+        assert!(!changed(outcome).to_string().contains(KEY));
+    }
+
+    #[test]
+    fn unrecognized_and_clean_bodies_pass_through() {
+        let redactor = Redactor::new([3; 32]);
+        let mut hits = Vec::new();
+        assert_eq!(
+            redact_request_body(b"not json", &redactor, &mut hits),
+            BodyOutcome::Unrecognized("body is not JSON")
+        );
+        assert!(matches!(
+            redact_request_body(
+                br#"{"foo": "sk-ant-api03-AbCdEf0123456789abcdefGHIJ"}"#,
+                &redactor,
+                &mut hits
+            ),
+            BodyOutcome::Unrecognized(_)
+        ));
+        assert_eq!(
+            redact_request_body(
+                br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+                &redactor,
+                &mut hits
+            ),
+            BodyOutcome::Unchanged
+        );
+        assert_eq!(
+            redact_request_body(b"", &redactor, &mut hits),
+            BodyOutcome::Unchanged
+        );
+        assert!(hits.is_empty());
+    }
+}

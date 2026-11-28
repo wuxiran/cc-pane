@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
@@ -155,6 +155,19 @@ export default function EnvPreviewSection({
                 {entry.overridesGenerated && (
                   <Badge variant="secondary" className="px-1 py-0 font-sans text-[length:var(--text-nano)]">
                     {t("providers:providerAccounts.preview.overrides")}
+                  </Badge>
+                )}
+                {entry.redactGatewayUpstream && (
+                  <Badge
+                    variant="outline"
+                    data-testid="provider-env-preview-redact-gateway"
+                    title={t("providers:providerAccounts.preview.redactGatewayHint")}
+                    className="max-w-full px-1 py-0 font-sans text-[length:var(--text-nano)]"
+                  >
+                    <ShieldCheck size={10} aria-hidden="true" className="mr-0.5 shrink-0" />
+                    <span className="truncate">
+                      {t("providers:providerAccounts.preview.redactGateway", { upstream: entry.redactGatewayUpstream })}
+                    </span>
                   </Badge>
                 )}
               </li>

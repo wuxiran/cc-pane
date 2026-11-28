@@ -49,6 +49,11 @@ ssh2 = "0.9.6"
 # 抓取器因此从 src-tauri 挪进 core。版本与特性和 src-tauri 对齐，工作区内不会多编一份。
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 futures-util = "0.3"
+# 脱敏网关（docs/117）：本机 HTTP 入口 + 规则 + 请求体解压。axum 只开 tokio/http1，
+# 版本与 daemon / src-tauri 对齐，工作区内不多编一份。
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+regex = "1"
+brotli-decompressor = "5"
 
 [features]
 default = ["secret-service"]

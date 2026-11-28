@@ -15,6 +15,7 @@ const FEATURES = [
   { id: "channelPurity", labelKey: "privacy.channelPurity", descKey: "privacy.channelPurityDesc" },
   { id: "disableTelemetry", labelKey: "privacy.disableTelemetry", descKey: "privacy.disableTelemetryDesc" },
   { id: "hideAccounts", labelKey: "privacy.hideAccounts", descKey: "privacy.hideAccountsDesc" },
+  { id: "redactGateway", labelKey: "privacy.redactGateway", descKey: "privacy.redactGatewayDesc" },
 ] as const satisfies readonly { id: keyof PrivacySettings; labelKey: string; descKey: string }[];
 
 export default function PrivacySection({ value, onChange }: PrivacySectionProps) {

@@ -1032,6 +1032,19 @@ pub async fn get_terminal_flow_diagnostics(
         .map_err(|error| AppError::from(error.to_string()))
 }
 
+/// 脱敏网关的会话统计（docs/117）：只有计数，不含原文。`None` = 该会话不经网关
+/// （或旧 daemon 没有这条路由）。
+#[tauri::command]
+pub async fn get_terminal_redaction_stats(
+    service: State<'_, Arc<TerminalBackendState>>,
+    session_id: String,
+) -> AppResult<Option<cc_panes_core::services::redact_gateway::RedactionStats>> {
+    let backend = service.backend();
+    tauri::async_runtime::spawn_blocking(move || backend.get_redaction_stats(&session_id))
+        .await
+        .map_err(|error| AppError::from(error.to_string()))
+}
+
 /// checkpoint+delta 结构化恢复快照（M3b-3）。
 ///
 /// **照抄旧 get_terminal_replay_snapshot 的两件副作用**（M3b 设计红线）：
