@@ -22,6 +22,8 @@ import {
   beginTerminalRestoreBarrier,
   finishTerminalRestoreBarrier,
 } from "./terminalRestoreBarrier";
+// 静态导入：panes store 依赖树冷加载约 4s，放在用例里动态 import 会吃掉单测 10s 超时，满载 CI 上偶发超时。
+import { usePanesStore } from "@/stores/usePanesStore";
 
 describe("terminalService", () => {
   beforeEach(() => {
@@ -263,7 +265,6 @@ describe("terminalService", () => {
     it("closes the tab for mcp / legacy no-reason kills", async () => {
       const { handler } = await registerKilledListenerAndSession("s-mcp");
       const closeTabBySessionId = vi.fn();
-      const { usePanesStore } = await import("@/stores/usePanesStore");
       const getStateSpy = vi
         .spyOn(usePanesStore, "getState")
         .mockReturnValue({ closeTabBySessionId } as never);
@@ -278,7 +279,6 @@ describe("terminalService", () => {
     it("keeps the tab and drives the exit callback for reclaim kills", async () => {
       const { handler, exitCallback } = await registerKilledListenerAndSession("s-reclaim");
       const closeTabBySessionId = vi.fn();
-      const { usePanesStore } = await import("@/stores/usePanesStore");
       const getStateSpy = vi
         .spyOn(usePanesStore, "getState")
         .mockReturnValue({ closeTabBySessionId } as never);
@@ -298,7 +298,6 @@ describe("terminalService", () => {
       await terminalService.killSession("s-self", "orphan-reclaim");
 
       const closeTabBySessionId = vi.fn();
-      const { usePanesStore } = await import("@/stores/usePanesStore");
       const getStateSpy = vi
         .spyOn(usePanesStore, "getState")
         .mockReturnValue({ closeTabBySessionId } as never);

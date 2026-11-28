@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { AppSettings } from "@/types";
 import type { CCChanSettings } from "@/ccchan/types";
@@ -34,6 +34,11 @@ vi.mock("./settings/SettingsPaneContent", () => ({
   },
 }));
 vi.mock("@/lib/feedback", () => ({ toastOk: vi.fn(), toastErr: vi.fn(), toastInfo: vi.fn() }));
+
+// CI 抖动：分区面板走 React.lazy，首个用例要付冷加载；自动保存另有 500ms 防抖。
+// 默认 1s 的 findBy/waitFor 上限在满载 runner 上不够（v0.13.5 release CI 实测踩到）。
+configure({ asyncUtilTimeout: 5000 });
+beforeAll(async () => { await import("./settings/SettingsPaneContent"); });
 
 async function renderReady(onOpenChange = vi.fn()) {
   render(<SettingsPanel open onOpenChange={onOpenChange} />);
