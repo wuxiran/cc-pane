@@ -148,15 +148,18 @@ describe("useProviderAlerts", () => {
 });
 
 describe("ProviderAlertIndicator", () => {
-  it("状态栏显示缓存比例和注入图标；没有问题时什么都不渲染", () => {
+  it("缓存偏低和检出注入合成一个红色感叹号；没有问题时什么都不渲染", () => {
     const { container, rerender } = render(<TooltipProvider><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
     expect(container).toBeEmptyDOMElement();
     useSessionCostStore.setState({ sessions: new Map([["s1", { snapshot: snapshot(150_000, 20_000, 30_000), loading: false, requestId: 1 }]]) });
     useChannelPurityStore.setState({ reports: { relay: injected } });
     rerender(<TooltipProvider><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
-    expect(screen.getByTestId("provider-alert-cache")).toHaveTextContent("10%");
+    const alert = screen.getByTestId("provider-alert");
+    expect(alert).toHaveAttribute("data-cache-low", "true");
+    expect(alert).toHaveAttribute("data-injection", "true");
+    expect(alert.style.color).toBe("var(--app-status-danger)");
     // 隐私里没开检测时只提示，不能点开检测弹窗
-    expect(screen.getByTestId("provider-alert-injection")).toBeDisabled();
+    expect(alert).toBeDisabled();
   });
 });
 

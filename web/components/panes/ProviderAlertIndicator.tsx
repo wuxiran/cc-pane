@@ -1,6 +1,7 @@
-// 状态栏上的供应商提醒（缓存命中率偏低 / 上次检测发现提示词注入）。只是小图标，不弹窗、不横幅。
+// 状态栏上的供应商提醒（缓存命中率偏低 / 上次检测发现提示词注入）。
+// 两种都收成同一个红色感叹号，紧跟上下文用量显示；悬停看具体问题。只是小图标，不弹窗、不横幅。
 import { Suspense, useState } from "react";
-import { DatabaseZap, ShieldX } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
@@ -19,52 +20,48 @@ export default function ProviderAlertIndicator({ terminalContext }: { terminalCo
   const [dialogOpen, setDialogOpen] = useState(false);
   if (!alerts || (!alerts.cacheLow && !alerts.injection)) return null;
   const { provider, cacheLow, injection } = alerts;
+  // 只有检出注入、且隐私里开了检测时才能点开检测弹窗；否则只是提示。
+  const clickable = Boolean(injection) && purityEnabled;
+  const label = [
+    injection ? t("providerAlert.injectionTitle") : null,
+    cacheLow ? t("providerAlert.cacheLowTitle") : null,
+  ].filter(Boolean).join(" · ");
 
   return (
     <>
-      {cacheLow ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span
-              data-testid="provider-alert-cache"
-              aria-label={t("providerAlert.cacheLowTitle")}
-              className="flex shrink-0 items-center gap-0.5 tabular-nums"
-              style={{ color: "var(--app-status-warning)" }}
-            >
-              <DatabaseZap className="size-3.5" aria-hidden="true" />
-              {Math.round(cacheLow.ratio * 100)}%
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={8} className={TOOLTIP_CLASS}>
-            <p className="font-semibold text-[var(--app-text-primary)]">{t("providerAlert.cacheLowTitle")}</p>
-            <p>{t("providerAlert.cacheLowBody", { name: provider.name, ratio: Math.round(cacheLow.ratio * 100) })}</p>
-            <p className="text-[var(--app-text-tertiary)]">{t("providerAlert.settingsHint")}</p>
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-      {injection ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              data-testid="provider-alert-injection"
-              aria-label={t("providerAlert.injectionTitle")}
-              disabled={!purityEnabled}
-              className="flex shrink-0 items-center rounded p-0.5 enabled:hover:bg-[var(--app-hover)]"
-              style={{ color: "var(--app-status-danger)" }}
-              onClick={() => setDialogOpen(true)}
-            >
-              <ShieldX className="size-3.5" aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={8} className={TOOLTIP_CLASS}>
-            <p className="font-semibold text-[var(--app-text-primary)]">{t("providerAlert.injectionTitle")}</p>
-            <p>{t("providerAlert.injectionBody", { name: provider.name, date: new Date(injection.checkedAt).toLocaleString() })}</p>
-            <p className="text-[var(--app-text-tertiary)]">{t("providerAlert.settingsHint")}</p>
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-      {dialogOpen && purityEnabled ? (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="provider-alert"
+            data-cache-low={cacheLow ? "true" : undefined}
+            data-injection={injection ? "true" : undefined}
+            aria-label={label}
+            disabled={!clickable}
+            className="flex shrink-0 items-center rounded p-0.5 enabled:hover:bg-[var(--app-hover)]"
+            style={{ color: "var(--app-status-danger)" }}
+            onClick={() => setDialogOpen(true)}
+          >
+            <CircleAlert className="size-3.5" aria-hidden="true" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top" sideOffset={8} className={TOOLTIP_CLASS}>
+          {injection ? (
+            <>
+              <p className="font-semibold text-[var(--app-text-primary)]">{t("providerAlert.injectionTitle")}</p>
+              <p>{t("providerAlert.injectionBody", { name: provider.name, date: new Date(injection.checkedAt).toLocaleString() })}</p>
+            </>
+          ) : null}
+          {cacheLow ? (
+            <>
+              <p className="font-semibold text-[var(--app-text-primary)]">{t("providerAlert.cacheLowTitle")}</p>
+              <p>{t("providerAlert.cacheLowBody", { name: provider.name, ratio: Math.round(cacheLow.ratio * 100) })}</p>
+            </>
+          ) : null}
+          <p className="text-[var(--app-text-tertiary)]">{t("providerAlert.settingsHint")}</p>
+        </TooltipContent>
+      </Tooltip>
+      {dialogOpen && clickable ? (
         <Suspense fallback={null}>
           <PurityDialog provider={provider} accountId={alerts.accountId} onClose={() => setDialogOpen(false)} />
         </Suspense>
