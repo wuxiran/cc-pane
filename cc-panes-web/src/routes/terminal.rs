@@ -15,6 +15,7 @@ use cc_panes_core::{
         session_provenance_persist::persist_created_session_or_cleanup,
         terminal_service::SessionOutput, CreateSessionOutcome, CreatedLaunchHistory,
         ResolvedTerminalPathLink, SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend,
+        FORCE_CLAIM_UNSUPPORTED,
     },
     utils::{error::AppError, normalize_session_request_for_current_host, AppResult},
 };
@@ -43,6 +44,9 @@ fn terminal_operation_error(error: impl ToString) -> (StatusCode, String) {
     let message = error.to_string();
     let status = if message.contains("SESSION_CLAIMED") {
         StatusCode::CONFLICT
+    } else if message.contains(FORCE_CLAIM_UNSUPPORTED) {
+        // 运行中的 daemon 过旧、不认识强制抢占：能力缺失而非服务端故障。
+        StatusCode::NOT_IMPLEMENTED
     } else if message.contains("not found") || message.contains("Not found") {
         StatusCode::NOT_FOUND
     } else {
@@ -525,14 +529,27 @@ pub async fn get_adoption_snapshot(
         .map_err(terminal_operation_error)
 }
 
+/// `POST /api/sessions/:id/adopt` 的请求体。整个 body 与各字段都可缺失（旧前端发 `{}`）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptSessionRequest {
+    /// 强制抢回写权限（用户确认后）：无视另一个实例仍持有的租约。
+    #[serde(default)]
+    pub force: bool,
+}
+
 pub async fn adopt_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<AdoptSessionRequest>>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
-    let granted = state
-        .terminal_backend
-        .adopt_session(&id)
-        .map_err(terminal_operation_error)?;
+    let force = body.map(|Json(req)| req.force).unwrap_or(false);
+    let granted = if force {
+        state.terminal_backend.force_adopt_session(&id)
+    } else {
+        state.terminal_backend.adopt_session(&id)
+    }
+    .map_err(terminal_operation_error)?;
     if !granted || !state.terminal_backend.claims_supported() {
         return Ok(Json(granted));
     }
@@ -807,6 +824,7 @@ mod tests {
         adoption_snapshot_error: Mutex<Option<AppError>>,
         adoption_owner: Mutex<Option<String>>,
         adopted: Mutex<Vec<String>>,
+        force_adopted: Mutex<Vec<String>>,
         releases: Mutex<Vec<String>>,
         provenance: Mutex<Option<cc_panes_core::models::TerminalSessionProvenance>>,
     }
@@ -941,6 +959,14 @@ mod tests {
 
         fn adopt_session(&self, session_id: &str) -> AppResult<bool> {
             self.adopted.lock().unwrap().push(session_id.to_string());
+            Ok(true)
+        }
+
+        fn force_adopt_session(&self, session_id: &str) -> AppResult<bool> {
+            self.force_adopted
+                .lock()
+                .unwrap()
+                .push(session_id.to_string());
             Ok(true)
         }
 
@@ -1374,6 +1400,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adopt_session_routes_force_body_to_force_adopt() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend.clone());
+
+        let granted = adopt_session(
+            State(state.clone()),
+            Path("session-1".to_string()),
+            Some(Json(AdoptSessionRequest { force: true })),
+        )
+        .await
+        .expect("force adopt");
+        assert!(granted.0);
+        assert_eq!(
+            backend.force_adopted.lock().unwrap().as_slice(),
+            &["session-1".to_string()]
+        );
+        assert!(backend.adopted.lock().unwrap().is_empty());
+
+        // 缺省 body / `{}` 仍走普通认领
+        let normal = adopt_session(
+            State(state),
+            Path("session-2".to_string()),
+            Some(Json(AdoptSessionRequest::default())),
+        )
+        .await
+        .expect("normal adopt");
+        assert!(normal.0);
+        assert_eq!(
+            backend.adopted.lock().unwrap().as_slice(),
+            &["session-2".to_string()]
+        );
+    }
+
+    #[test]
+    fn force_claim_unsupported_maps_to_not_implemented() {
+        let error =
+            terminal_operation_error(AppError::coded(FORCE_CLAIM_UNSUPPORTED, "daemon too old"));
+        assert_eq!(error.0, StatusCode::NOT_IMPLEMENTED);
+        assert!(error.1.contains(FORCE_CLAIM_UNSUPPORTED));
+    }
+
+    #[tokio::test]
     async fn adopt_session_releases_claim_when_snapshot_fails() {
         let backend = Arc::new(MockTerminalBackend {
             claims_supported: true,
@@ -1382,7 +1450,7 @@ mod tests {
         });
         let state = test_state(backend.clone());
 
-        let error = adopt_session(State(state), Path("session-1".to_string()))
+        let error = adopt_session(State(state), Path("session-1".to_string()), None)
             .await
             .expect_err("snapshot error must be returned");
 
@@ -1408,7 +1476,7 @@ mod tests {
             .execute_batch("DROP TABLE terminal_sessions")
             .expect("drop terminal sessions table");
 
-        let error = adopt_session(State(state), Path("session-1".to_string()))
+        let error = adopt_session(State(state), Path("session-1".to_string()), None)
             .await
             .expect_err("observation transfer error must be returned");
 

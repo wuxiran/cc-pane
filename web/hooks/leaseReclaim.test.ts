@@ -86,6 +86,14 @@ describe("reclaimSessionLease", () => {
     expect(setSessionLeaseReadOnly).not.toHaveBeenCalled();
   });
 
+  it("daemon 过旧拒绝 force 时返回 force-unsupported，而不是误报已抢回", async () => {
+    adoptSession.mockResolvedValue(false);
+    forceAdoptSession.mockRejectedValue({ code: "FORCE_CLAIM_UNSUPPORTED", message: "daemon too old" });
+
+    await expect(reclaimSessionLease("s1")).resolves.toBe("force-unsupported");
+    expect(setSessionLeaseReadOnly).not.toHaveBeenCalled();
+  });
+
   it("其它强制抢占错误返回 failed", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     adoptSession.mockResolvedValue(false);
@@ -101,6 +109,14 @@ describe("isForceAdoptUnsupported", () => {
     expect(isForceAdoptUnsupported("command force_adopt_terminal_session not found")).toBe(true);
     expect(isForceAdoptUnsupported(new Error("SESSION_NOT_FOUND"))).toBe(false);
     expect(isForceAdoptUnsupported("command adopt_terminal_session not found")).toBe(false);
+  });
+
+  it("运行中的 daemon 不认识 force 时（FORCE_CLAIM_UNSUPPORTED）判为不支持", () => {
+    // Tauri：AppError 序列化为 { code, message }
+    expect(isForceAdoptUnsupported({ code: "FORCE_CLAIM_UNSUPPORTED", message: "daemon too old" })).toBe(true);
+    // Web：HTTP 错误体文本带 `[CODE]`
+    expect(isForceAdoptUnsupported(new Error("[FORCE_CLAIM_UNSUPPORTED] daemon too old"))).toBe(true);
+    expect(isForceAdoptUnsupported({ code: "SESSION_CLAIMED", message: "held" })).toBe(false);
   });
 });
 

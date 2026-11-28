@@ -459,6 +459,9 @@ impl TerminalBackend for RoutingTerminalBackend {
     fn adopt_session(&self, session_id: &str) -> AppResult<bool> {
         self.route(session_id).adopt_session(session_id)
     }
+    fn force_adopt_session(&self, session_id: &str) -> AppResult<bool> {
+        self.route(session_id).force_adopt_session(session_id)
+    }
     fn release_session(&self, session_id: &str) -> AppResult<()> {
         self.route(session_id).release_session(session_id)
     }

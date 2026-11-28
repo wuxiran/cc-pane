@@ -221,6 +221,15 @@ pub trait TerminalBackend: Send + Sync {
         Ok(true)
     }
 
+    /// **强制**接管写权限：无视另一个实例仍持有的租约（用户显式「抢回写权限」）。
+    ///
+    /// 只能由用户显式操作触发，绝不能用于自动认领（docs/61「用户显式点击 ≠ 自动认领」）。
+    /// `Ok(false)` = 会话已不存在；所连 daemon 不支持强制抢占时返回
+    /// `FORCE_CLAIM_UNSUPPORTED` 错误。默认委托 `adopt_session`：进程内后端不存在跨实例竞争。
+    fn force_adopt_session(&self, session_id: &str) -> AppResult<bool> {
+        self.adopt_session(session_id)
+    }
+
     /// 放弃写权限但**不杀 PTY**（detach）。默认 no-op。
     fn release_session(&self, _session_id: &str) -> AppResult<()> {
         Ok(())
@@ -900,6 +909,14 @@ impl TerminalBackend for DaemonTerminalBackend {
 
     fn adopt_session(&self, session_id: &str) -> AppResult<bool> {
         let granted = self.client.claim_session(session_id, None)?;
+        if granted {
+            self.remember_owned(session_id);
+        }
+        Ok(granted)
+    }
+
+    fn force_adopt_session(&self, session_id: &str) -> AppResult<bool> {
+        let granted = self.client.force_claim_session(session_id)?;
         if granted {
             self.remember_owned(session_id);
         }

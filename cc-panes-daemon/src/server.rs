@@ -223,6 +223,34 @@ impl DaemonConfig {
         Ok(claim)
     }
 
+    /// **强制**把写租约转给 `owner`，无视当前持有者（用户在只读横幅上显式点「抢回」）。
+    ///
+    /// 返回被顶掉的前任持有者（仅当它是**另一个**实例且租约仍在有效期内）。
+    /// 前任不另行通知：它的续租线程下一轮（≤10s）拿到 409 会经 `report_claim_lost`
+    /// 自行降为只读，写入也会立即被 `ensure_may_write` / WS 入站闸门拒绝——
+    /// 复用既有丢租语义，不新开通道。
+    pub(crate) fn force_claim_session(
+        &self,
+        session_id: &str,
+        owner: &str,
+        ttl_ms: Option<u64>,
+    ) -> Option<String> {
+        let ttl = ttl_ms
+            .unwrap_or(CLAIM_TTL_DEFAULT_MS)
+            .clamp(CLAIM_TTL_MIN_MS, CLAIM_TTL_MAX_MS);
+        let now = Instant::now();
+        let claim = SessionClaim {
+            owner: owner.to_string(),
+            expires_at: now + Duration::from_millis(ttl),
+        };
+        self.inner
+            .session_claims
+            .write()
+            .insert(session_id.to_string(), claim)
+            .filter(|previous| previous.is_live(now) && previous.owner != owner)
+            .map(|previous| previous.owner)
+    }
+
     /// 释放租约。只有持有者能释放；过期租约任何人都可以清掉。
     pub(crate) fn release_session_claim(&self, session_id: &str, owner: &str) -> bool {
         let now = Instant::now();
@@ -615,6 +643,13 @@ pub struct ClaimRequest {
     /// 租约时长，缺省 30s，服务端 clamp 到 [5s, 300s]
     #[serde(default)]
     pub ttl_ms: Option<u64>,
+    /// 强制抢占：无视现持有者直接转移写租约。字段可缺失（旧客户端 = false）。
+    ///
+    /// 兼容：旧 daemon 不认识此字段会静默忽略、按普通 claim 裁决——被他人持有时回 409。
+    /// 新 daemon 对 force 请求**永不回 409**，所以客户端把「force 请求得到 409」判为
+    /// daemon 不支持强制抢占（`FORCE_CLAIM_UNSUPPORTED`），而不是误报成功。
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -623,6 +658,12 @@ pub struct ClaimResponse {
     pub session_id: String,
     pub owner: String,
     pub granted: bool,
+    /// 仅 force 请求回填：被顶掉的前任持有者（无人持有/过期/本就是自己 = None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_owner: Option<String>,
+    /// 仅 force 请求回填 `true`，证明 daemon 认识并执行了 force（旧 daemon 不会有此字段）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
 }
 
 #[derive(Deserialize)]
@@ -1446,6 +1487,26 @@ async fn claim_session(
     }
     config.prune_expired_claims();
 
+    if req.force {
+        let previous_owner = config.force_claim_session(&id, &owner, req.ttl_ms);
+        if let Some(previous) = previous_owner.as_deref() {
+            tracing::warn!(
+                session_id = %id,
+                previous_owner = %previous,
+                new_owner = %owner,
+                "session write claim force-transferred; previous owner drops to read-only on next renewal"
+            );
+        }
+        config.touch_session(&id);
+        return Ok(Json(ClaimResponse {
+            session_id: id,
+            owner,
+            granted: true,
+            previous_owner,
+            forced: true,
+        }));
+    }
+
     match config.try_claim_session(&id, &owner, req.ttl_ms) {
         Ok(_) => {
             config.touch_session(&id);
@@ -1453,6 +1514,8 @@ async fn claim_session(
                 session_id: id,
                 owner,
                 granted: true,
+                previous_owner: None,
+                forced: false,
             }))
         }
         Err(existing_owner) => Err((
@@ -3071,6 +3134,131 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(renew.status(), StatusCode::OK);
+    }
+
+    async fn claim_body(response: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json body")
+    }
+
+    /// 用户显式「抢回写权限」：force 无视现持有者转移租约，前任随即失去写权限。
+    #[tokio::test]
+    async fn force_claim_takes_over_a_live_claim() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        mark_session_live(&backend);
+        let config = test_config("secret", "127.0.0.1:18097", backend.clone());
+        let app = router(config.clone());
+
+        let first = app
+            .clone()
+            .oneshot(claim_request("session-1", r#"{"appInstanceId":"inst-a"}"#))
+            .await
+            .expect("response");
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_body = claim_body(first).await;
+        assert!(
+            first_body.get("forced").is_none() && first_body.get("previousOwner").is_none(),
+            "普通 claim 的响应形状不变：{first_body}"
+        );
+
+        let forced = app
+            .clone()
+            .oneshot(claim_request(
+                "session-1",
+                r#"{"appInstanceId":"inst-b","force":true}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(forced.status(), StatusCode::OK);
+        let body = claim_body(forced).await;
+        assert_eq!(body["granted"], true);
+        assert_eq!(body["forced"], true);
+        assert_eq!(body["owner"], "inst-b");
+        assert_eq!(body["previousOwner"], "inst-a");
+        assert_eq!(
+            config.session_claim_owner("session-1").as_deref(),
+            Some("inst-b")
+        );
+
+        // 前任写入立即被挡；新持有者可写
+        let old_owner_write = app
+            .clone()
+            .oneshot(write_request("session-1", Some("inst-a")))
+            .await
+            .expect("response");
+        assert_eq!(old_owner_write.status(), StatusCode::CONFLICT);
+        let new_owner_write = app
+            .clone()
+            .oneshot(write_request("session-1", Some("inst-b")))
+            .await
+            .expect("response");
+        assert_eq!(new_owner_write.status(), StatusCode::NO_CONTENT);
+
+        // 前任的续租（普通 claim）拿到 409 → 客户端走既有 report_claim_lost 降只读，且不会反抢
+        let old_owner_renew = app
+            .oneshot(claim_request("session-1", r#"{"appInstanceId":"inst-a"}"#))
+            .await
+            .expect("response");
+        assert_eq!(old_owner_renew.status(), StatusCode::CONFLICT);
+        assert_eq!(backend.writes.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn force_claim_on_unclaimed_session_reports_no_previous_owner() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        mark_session_live(&backend);
+        let app = router(test_config("secret", "127.0.0.1:18098", backend));
+
+        let response = app
+            .oneshot(claim_request(
+                "session-1",
+                r#"{"appInstanceId":"inst-a","force":true}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = claim_body(response).await;
+        assert_eq!(body["forced"], true);
+        assert!(body.get("previousOwner").is_none(), "{body}");
+    }
+
+    /// force 不放宽「只能 claim 真实存在的会话」。
+    #[tokio::test]
+    async fn force_claim_still_rejects_missing_sessions() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let app = router(test_config("secret", "127.0.0.1:18099", backend));
+
+        let response = app
+            .oneshot(claim_request(
+                "missing-session",
+                r#"{"appInstanceId":"inst-a","force":true}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn force_claim_ignores_expired_or_self_previous_owner() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18100", backend);
+
+        config
+            .try_claim_session("s1", "inst-a", None)
+            .expect("claim");
+        assert_eq!(config.force_claim_session("s1", "inst-a", None), None);
+
+        config.inner.session_claims.write().insert(
+            "s1".to_string(),
+            SessionClaim {
+                owner: "inst-b".to_string(),
+                expires_at: Instant::now() - Duration::from_secs(1),
+            },
+        );
+        assert_eq!(config.force_claim_session("s1", "inst-a", None), None);
+        assert_eq!(config.session_claim_owner("s1").as_deref(), Some("inst-a"));
     }
 
     #[tokio::test]

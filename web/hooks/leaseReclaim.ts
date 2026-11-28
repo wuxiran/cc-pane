@@ -19,21 +19,37 @@ export type LeaseReclaimResult =
   | "reclaimed"
   /** 强制抢占仍被拒（对侧在抢占瞬间续租成功，或会话已不存在）。 */
   | "held-by-other"
-  /** 后端尚未提供强制抢占接口（`force_adopt_terminal_session` 未注册）。 */
+  /**
+   * 后端不支持强制抢占：`force_adopt_terminal_session` 未注册（旧 app），或正在运行的
+   * 终端 daemon 过旧、不认识 `force`（后端回 `FORCE_CLAIM_UNSUPPORTED`）。
+   */
   | "force-unsupported"
   /** IPC/网络等其它失败。 */
   | "failed";
 
 const FORCE_COMMAND = "force_adopt_terminal_session";
+/** 后端对「daemon 不认识 force」的结构化错误码（Tauri 拒绝体 `code` / web 错误文本里的 `[CODE]`）。 */
+const FORCE_UNSUPPORTED_CODE = "FORCE_CLAIM_UNSUPPORTED";
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
-  return typeof error === "string" ? error : String(error);
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    const parts = [code, message].filter((part): part is string => typeof part === "string");
+    if (parts.length > 0) return parts.join(" ");
+  }
+  return String(error);
 }
 
-/** Tauri 对未注册命令的拒绝形如 `command force_adopt_terminal_session not found`。 */
+/**
+ * 两种「不支持」：
+ * - Tauri 对未注册命令的拒绝形如 `command force_adopt_terminal_session not found`；
+ * - 运行中的 daemon 过旧：后端回 `FORCE_CLAIM_UNSUPPORTED`（绝不当成功）。
+ */
 export function isForceAdoptUnsupported(error: unknown): boolean {
   const text = errorText(error);
+  if (text.includes(FORCE_UNSUPPORTED_CODE)) return true;
   return text.includes(FORCE_COMMAND) && /not found/i.test(text);
 }
 

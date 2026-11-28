@@ -161,12 +161,24 @@ struct HookStatusRequest {
     status: SessionStatus,
 }
 
+/// 强制抢占被运行中的 daemon 拒绝（旧 daemon 不认识 `force`）。前端据此降级为「暂不支持」。
+pub const FORCE_CLAIM_UNSUPPORTED: &str = "FORCE_CLAIM_UNSUPPORTED";
+
+fn response_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("code")?.as_str().map(str::to_string))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaimSessionRequest<'a> {
     app_instance_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     ttl_ms: Option<u64>,
+    /// 强制抢占（只在 true 时序列化，普通 claim/续租的请求体保持原样）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    force: bool,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +402,7 @@ impl TerminalDaemonClient {
         let body = serde_json::to_string(&ClaimSessionRequest {
             app_instance_id: &self.instance_id,
             ttl_ms,
+            force: false,
         })
         .map_err(|error| AppError::from(error.to_string()))?;
         let response = self.request(
@@ -417,11 +430,61 @@ impl TerminalDaemonClient {
         }
     }
 
+    /// **强制**抢占会话写权限：无视现持有者（用户显式「抢回写权限」）。
+    ///
+    /// 返回 `Ok(true)` = 已持有；`Ok(false)` = 会话已不存在（新 daemon 的
+    /// `SESSION_NOT_FOUND`）。前任持有者由其续租线程在下一轮拿到 409 后自行降只读。
+    ///
+    /// 兼容旧 daemon（不认识 `force` 字段、静默按普通 claim 裁决）：
+    /// - 409：新 daemon 对 force **永不回 409**，所以这必然是旧 daemon → 明确报错
+    ///   `FORCE_CLAIM_UNSUPPORTED`，绝不当成功（否则终端仍只读却显示「已抢回」）；
+    /// - 2xx 但响应缺 `forced`：旧 daemon 按普通 claim 批准（对侧租约已过期），
+    ///   写权限是真的拿到了，照常返回 true；
+    /// - 未结构化 404 / 405：daemon 根本没有租约裁决，写入本就放行，与普通 claim 同口径。
+    pub fn force_claim_session(&self, session_id: &str) -> AppResult<bool> {
+        let body = serde_json::to_string(&ClaimSessionRequest {
+            app_instance_id: &self.instance_id,
+            ttl_ms: None,
+            force: true,
+        })
+        .map_err(|error| AppError::from(error.to_string()))?;
+        let response = self.request(
+            "POST",
+            &session_path(session_id, "/claim"),
+            true,
+            Some(&body),
+        )?;
+        let (status, body) = split_http_response(&response)?;
+        match status {
+            409 => Err(AppError::coded(
+                FORCE_CLAIM_UNSUPPORTED,
+                "running terminal daemon does not support force-claiming a session; restart the daemon after upgrading",
+            )),
+            404 => Ok(response_code(body).as_deref() != Some("SESSION_NOT_FOUND")),
+            405 => Ok(true),
+            code if (200..300).contains(&code) => {
+                let forced = serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|value| value.get("forced")?.as_bool())
+                    .unwrap_or(false);
+                if !forced {
+                    tracing::warn!(
+                        session_id,
+                        "daemon granted force claim without `forced` marker (legacy daemon, lease was free)"
+                    );
+                }
+                Ok(true)
+            }
+            code => Err(daemon_http_error(code, body)),
+        }
+    }
+
     /// 释放写权限租约。老 daemon 无此路由时静默成功。
     pub fn release_session_claim(&self, session_id: &str) -> AppResult<()> {
         let body = serde_json::to_string(&ClaimSessionRequest {
             app_instance_id: &self.instance_id,
             ttl_ms: None,
+            force: false,
         })
         .map_err(|error| AppError::from(error.to_string()))?;
         let response = self.request(
@@ -1983,6 +2046,89 @@ mod tests {
         assert!(request.starts_with("POST /api/sessions/s1/claim HTTP/1.1"));
         assert!(request.contains(r#""appInstanceId":"inst-a""#));
         assert!(request.contains(r#""ttlMs":45000"#));
+    }
+
+    #[test]
+    fn force_claim_sends_force_flag_and_accepts_forced_grant() {
+        let response = http_json_response(
+            "200 OK",
+            r#"{"sessionId":"s1","owner":"inst-a","granted":true,"forced":true,"previousOwner":"inst-b"}"#,
+        );
+        let (addr, rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+
+        assert!(client.force_claim_session("s1").expect("force claim"));
+
+        let request = rx.recv().expect("captured request");
+        assert!(request.starts_with("POST /api/sessions/s1/claim HTTP/1.1"));
+        assert!(request.contains(r#""appInstanceId":"inst-a""#));
+        assert!(request.contains(r#""force":true"#));
+    }
+
+    /// 普通 claim/续租的请求体不得带 force（旧 daemon 忽略也无妨，但续租绝不能变成抢占）。
+    #[test]
+    fn normal_claim_never_sends_force_flag() {
+        let response = http_json_response(
+            "200 OK",
+            r#"{"sessionId":"s1","owner":"inst-a","granted":true}"#,
+        );
+        let (addr, rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+
+        assert!(client.claim_session("s1", None).expect("claim"));
+        let request = rx.recv().expect("captured request");
+        assert!(!request.contains("force"), "{request}");
+    }
+
+    /// 旧 daemon 忽略 force、按普通 claim 回 409：必须明确报不支持，不能静默返回 false/true。
+    #[test]
+    fn force_claim_conflict_means_daemon_lacks_force_support() {
+        let response = http_json_response(
+            "409 Conflict",
+            r#"{"code":"SESSION_CLAIMED","owner":"inst-b"}"#,
+        );
+        let (addr, _rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+
+        let error = client
+            .force_claim_session("s1")
+            .expect_err("legacy daemon must surface an explicit error");
+        assert_eq!(error.code(), Some(FORCE_CLAIM_UNSUPPORTED));
+    }
+
+    #[test]
+    fn force_claim_returns_false_for_missing_session() {
+        let response = http_json_response(
+            "404 Not Found",
+            r#"{"code":"SESSION_NOT_FOUND","message":"gone"}"#,
+        );
+        let (addr, _rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+
+        assert!(!client.force_claim_session("s1").expect("force claim"));
+    }
+
+    /// 旧 daemon 在对侧租约已过期时按普通 claim 批准：写权限真的拿到了，照常成功。
+    #[test]
+    fn force_claim_accepts_legacy_grant_without_forced_marker() {
+        let response = http_json_response(
+            "200 OK",
+            r#"{"sessionId":"s1","owner":"inst-a","granted":true}"#,
+        );
+        let (addr, _rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+
+        assert!(client.force_claim_session("s1").expect("force claim"));
     }
 
     #[test]
