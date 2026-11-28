@@ -350,10 +350,15 @@ mod tests {
 
     #[test]
     fn tcp_probe_hits_own_ephemeral_listener_and_misses_after_close() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(tcp_reachable("127.0.0.1", port, RELAY_PROBE_TIMEOUT));
-        drop(listener);
-        assert!(!tcp_reachable("127.0.0.1", port, RELAY_PROBE_TIMEOUT));
+        // 关掉后的临时端口可能被并行测试立刻复用（网关测试也在绑临时端口）：换端口重试几次，
+        // 只要有一次观察到「关了就连不上」即可，避免 CI 偶发失败。
+        let missed_after_close = (0..5).any(|_| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(tcp_reachable("127.0.0.1", port, RELAY_PROBE_TIMEOUT));
+            drop(listener);
+            !tcp_reachable("127.0.0.1", port, RELAY_PROBE_TIMEOUT)
+        });
+        assert!(missed_after_close);
     }
 }
