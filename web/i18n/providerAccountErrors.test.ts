@@ -24,6 +24,7 @@ const PROVIDER_ACCOUNT_ERROR_CODES = [
   // 脱敏网关（docs/117）的两个启动失败码
   "REDACT_GATEWAY_UNAVAILABLE",
   "REDACT_GATEWAY_DAEMON_UNSUPPORTED",
+  "REDACT_GATEWAY_AGENT_CHAT_UNSUPPORTED",
 ] as const;
 
 describe("provider account error copy", () => {

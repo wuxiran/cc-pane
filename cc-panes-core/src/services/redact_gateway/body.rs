@@ -139,9 +139,11 @@ pub enum BodyOutcome {
     Unchanged,
     /// 命中并改写：转发这份新字节。
     Changed(Vec<u8>),
-    /// 不是 JSON，或不是认得的请求形状：原样转发并记一条日志（不是失败关闭，
-    /// 见 docs/117 §5：没有识别出敏感内容，就不存在「放过了识别出的密钥」）。
+    /// 是 JSON，但不是认得的请求形状：原样转发并记一条日志。
     Unrecognized(&'static str),
+    /// 解析不了（已容忍孤立代理字符后仍失败，如 `1e400` 这类溢出数字）。是否放行由调用方
+    /// 按端点决定：模型端点 / JSON 请求必须拒绝，否则含密钥的请求体会原样发出去。
+    NotJson,
     /// 识别出了密钥却没法生成改写后的字节：拒绝转发（失败关闭）。
     Rejected,
 }
@@ -286,6 +288,65 @@ impl Walker<'_> {
     }
 }
 
+fn hex_value(bytes: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    u16::from_str_radix(text, 16).ok()
+}
+
+/// 把 JSON 字符串里的孤立 UTF-16 代理转义（`\ud83d` 后面没有低位代理，或孤立的低位代理）
+/// 换成 `\ufffd`。截断的 emoji 很常见，serde_json 拒收它们；等长替换，不动其余字节。
+/// 没有孤立代理时返回原切片。
+pub fn sanitize_lone_surrogates(bytes: &[u8]) -> Cow<'_, [u8]> {
+    const REPLACEMENT: &[u8; 6] = b"\\ufffd";
+    let mut out: Option<Vec<u8>> = None;
+    let mut in_string = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if !in_string {
+            in_string = byte == b'"';
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' => {
+                in_string = false;
+                index += 1;
+            }
+            b'\\' if bytes.get(index + 1) == Some(&b'u') => {
+                let unit = bytes.get(index + 2..index + 6).and_then(hex_value);
+                let Some(unit) = unit else {
+                    index += 2;
+                    continue;
+                };
+                let is_high = (0xD800..=0xDBFF).contains(&unit);
+                let is_low = (0xDC00..=0xDFFF).contains(&unit);
+                let paired_low = is_high
+                    && bytes.get(index + 6..index + 8) == Some(b"\\u".as_slice())
+                    && bytes
+                        .get(index + 8..index + 12)
+                        .and_then(hex_value)
+                        .is_some_and(|next| (0xDC00..=0xDFFF).contains(&next));
+                if paired_low {
+                    index += 12;
+                } else if is_high || is_low {
+                    out.get_or_insert_with(|| bytes.to_vec())[index..index + 6]
+                        .copy_from_slice(REPLACEMENT);
+                    index += 6;
+                } else {
+                    index += 6;
+                }
+            }
+            b'\\' => index += 2,
+            _ => index += 1,
+        }
+    }
+    match out {
+        Some(out) => Cow::Owned(out),
+        None => Cow::Borrowed(bytes),
+    }
+}
+
 /// 改写一份请求体（已解压）。
 pub fn redact_request_body(
     bytes: &[u8],
@@ -295,9 +356,10 @@ pub fn redact_request_body(
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return BodyOutcome::Unchanged;
     }
-    let mut root: Json = match serde_json::from_slice(bytes) {
+    let sanitized = sanitize_lone_surrogates(bytes);
+    let mut root: Json = match serde_json::from_slice(&sanitized) {
         Ok(root) => root,
-        Err(_) => return BodyOutcome::Unrecognized("body is not JSON"),
+        Err(_) => return BodyOutcome::NotJson,
     };
     let before = hits.len();
     let recognized = Walker { redactor, hits }.request(&mut root);
@@ -439,7 +501,7 @@ mod tests {
         let mut hits = Vec::new();
         assert_eq!(
             redact_request_body(b"not json", &redactor, &mut hits),
-            BodyOutcome::Unrecognized("body is not JSON")
+            BodyOutcome::NotJson
         );
         assert!(matches!(
             redact_request_body(
@@ -462,5 +524,42 @@ mod tests {
             BodyOutcome::Unchanged
         );
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn lone_surrogates_are_tolerated_and_secrets_still_redacted() {
+        // 截断的 emoji（孤立高位代理）、孤立低位代理、正常代理对、被转义的反斜杠各一个。
+        let raw = format!(
+            r#"{{"messages":[{{"role":"user","content":"cut \ud83d here {KEY} \ude00 ok \ud83d\ude00 lit \\ud83d"}}]}}"#
+        );
+        let redactor = Redactor::new([3; 32]);
+        let mut hits = Vec::new();
+        let BodyOutcome::Changed(out) = redact_request_body(raw.as_bytes(), &redactor, &mut hits)
+        else {
+            panic!("expected the secret to be redacted despite lone surrogates");
+        };
+        let out: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let text = out["messages"][0]["content"].as_str().unwrap();
+        assert!(!text.contains(KEY));
+        assert!(text.contains("cut \u{fffd} here"));
+        assert!(text.contains("\u{fffd} ok \u{1f600} lit \\ud83d"), "{text}");
+    }
+
+    #[test]
+    fn sanitizer_leaves_valid_json_untouched() {
+        let raw = br#"{"a":"\ud83d\ude00 \\ud83d","b":"\u0041"}"#;
+        assert!(matches!(sanitize_lone_surrogates(raw), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn overflowing_numbers_are_reported_as_not_json() {
+        let redactor = Redactor::new([3; 32]);
+        let mut hits = Vec::new();
+        let raw =
+            format!(r#"{{"temperature":1e400,"messages":[{{"role":"user","content":"{KEY}"}}]}}"#);
+        assert_eq!(
+            redact_request_body(raw.as_bytes(), &redactor, &mut hits),
+            BodyOutcome::NotJson
+        );
     }
 }

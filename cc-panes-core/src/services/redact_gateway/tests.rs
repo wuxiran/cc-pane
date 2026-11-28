@@ -51,6 +51,15 @@ async fn sse(AxumState(state): AxumState<Upstream>) -> Response {
         .unwrap()
 }
 
+/// 上游回 302：网关必须原样交回，不能自己跟过去（会把 x-api-key 带走、把 POST 变 GET）。
+async fn moved() -> Response {
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header("location", "/api/v1/elsewhere")
+        .body(Body::empty())
+        .unwrap()
+}
+
 async fn start_upstream() -> (
     String,
     mpsc::UnboundedReceiver<(String, HeaderMap, Bytes)>,
@@ -65,6 +74,8 @@ async fn start_upstream() -> (
     let app = Router::new()
         .route("/api/v1/messages", post(echo))
         .route("/api/v1/stream", post(sse))
+        .route("/api/v1/moved", post(moved))
+        .route("/api/v1/elsewhere", axum::routing::any(echo))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -75,7 +86,11 @@ async fn start_upstream() -> (
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -215,4 +230,102 @@ fn bad_upstreams_fail_with_the_launch_error_code() {
         !gateway.is_running(),
         "bad upstream must not start the listener"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn redirects_are_returned_to_the_cli_not_followed() {
+    let (upstream, mut received, _release) = start_upstream().await;
+    let gateway = RedactGateway::new();
+    let route = gateway.register_route(&upstream, None, None).unwrap();
+    let response = client()
+        .post(format!("{}/v1/moved", route.base_url))
+        .header("x-api-key", "real-key-123")
+        .json(&serde_json::json!({"messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()["location"], "/api/v1/elsewhere");
+    assert!(
+        received.try_recv().is_err(),
+        "gateway must not follow the redirect"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unparseable_model_bodies_are_refused_not_forwarded() {
+    let (upstream, mut received, _release) = start_upstream().await;
+    let gateway = RedactGateway::new();
+    let route = gateway.register_route(&upstream, None, None).unwrap();
+    let body =
+        format!(r#"{{"temperature":1e400,"messages":[{{"role":"user","content":"{KEY}"}}]}}"#);
+    let response = client()
+        .post(format!("{}/v1/messages", route.base_url))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        received.try_recv().is_err(),
+        "nothing may reach the upstream"
+    );
+
+    // 截断的 emoji（孤立代理）照常解析并脱敏转发。
+    let body = format!(r#"{{"messages":[{{"role":"user","content":"\ud83d {KEY}"}}]}}"#);
+    let response = client()
+        .post(format!("{}/v1/messages", route.base_url))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (_, _, bytes) = received.recv().await.unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(KEY));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zstd_request_bodies_are_decoded_and_redacted() {
+    let (upstream, mut received, _release) = start_upstream().await;
+    let gateway = RedactGateway::new();
+    let route = gateway.register_route(&upstream, None, None).unwrap();
+    let raw = format!(r#"{{"input":"{KEY}"}}"#);
+    let frame = super::server::tests::zstd_raw_frame(raw.as_bytes());
+    let response = client()
+        .post(format!("{}/v1/messages", route.base_url))
+        .header("content-encoding", "zstd")
+        .header("content-type", "application/json")
+        .body(frame)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (_, headers, bytes) = received.recv().await.unwrap();
+    assert!(headers.get("content-encoding").is_none());
+    assert!(!String::from_utf8_lossy(&bytes).contains(KEY));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persisted_key_keeps_placeholders_stable_across_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_path = dir.path().join("redact-gateway.key");
+    let (upstream, mut received, _release) = start_upstream().await;
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        // 两个网关实例 = 两次进程生命周期。
+        let gateway = RedactGateway::new();
+        gateway.use_key_file(&key_path);
+        let route = gateway.register_route(&upstream, None, None).unwrap();
+        client()
+            .post(format!("{}/v1/messages", route.base_url))
+            .json(&serde_json::json!({"messages": [{"role": "user", "content": KEY}]}))
+            .send()
+            .await
+            .unwrap();
+        let (_, _, bytes) = received.recv().await.unwrap();
+        seen.push(bytes);
+    }
+    assert_eq!(seen[0], seen[1]);
 }

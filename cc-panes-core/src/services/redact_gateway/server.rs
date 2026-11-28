@@ -10,14 +10,15 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use std::borrow::Cow;
 use std::io::Read;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// 请求体上限（含图片的长对话可以很大）。
-const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
+/// 请求体上限（解压前后都按它卡）。Anthropic Messages 本身上限 32MB，留一倍余量。
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// 起监听：同步 bind（端口立刻可知、失败立刻可报），在自有线程 + 自有 runtime 里跑，
 /// 不依赖调用方在不在 tokio 上下文里。返回端口与存活标记（线程退出时置 false）。
@@ -97,42 +98,68 @@ fn target_url(upstream: &str, rest: &str, query: Option<&str>) -> String {
 }
 
 /// 按 `Content-Encoding`（可叠加，逆序解）解压。认不得的编码返回错误——
-/// 看不见内容就不能放行（失败关闭）。
-fn decode_body(raw: &[u8], encodings: &[String]) -> Result<Vec<u8>, String> {
-    let mut data = raw.to_vec();
+/// 看不见内容就不能放行（失败关闭）。没有压缩时直接借用原字节，不复制。
+fn decode_body<'a>(raw: &'a [u8], encodings: &[String]) -> Result<Cow<'a, [u8]>, String> {
+    let mut data: Cow<'a, [u8]> = Cow::Borrowed(raw);
     for encoding in encodings.iter().rev() {
+        if encoding == "identity" {
+            continue;
+        }
         let mut out = Vec::new();
         let limit = MAX_BODY_BYTES as u64 + 1;
+        let input: &[u8] = &data;
         let read = match encoding.as_str() {
-            "identity" => continue,
-            "gzip" | "x-gzip" => flate2::read::MultiGzDecoder::new(data.as_slice())
+            "gzip" | "x-gzip" => flate2::read::MultiGzDecoder::new(input)
                 .take(limit)
                 .read_to_end(&mut out),
             "deflate" => {
-                let zlib = flate2::read::ZlibDecoder::new(data.as_slice())
+                let zlib = flate2::read::ZlibDecoder::new(input)
                     .take(limit)
                     .read_to_end(&mut out);
                 if zlib.is_err() {
                     out.clear();
-                    flate2::read::DeflateDecoder::new(data.as_slice())
+                    flate2::read::DeflateDecoder::new(input)
                         .take(limit)
                         .read_to_end(&mut out)
                 } else {
                     zlib
                 }
             }
-            "br" => brotli_decompressor::Decompressor::new(data.as_slice(), 4096)
+            "br" => brotli_decompressor::Decompressor::new(input, 4096)
                 .take(limit)
                 .read_to_end(&mut out),
+            "zstd" => match ruzstd::streaming_decoder::StreamingDecoder::new(input) {
+                Ok(decoder) => decoder.take(limit).read_to_end(&mut out),
+                Err(error) => Err(std::io::Error::other(error.to_string())),
+            },
             other => return Err(format!("unsupported request Content-Encoding '{other}'")),
         };
         read.map_err(|error| format!("cannot decode {encoding} request body: {error}"))?;
         if out.len() > MAX_BODY_BYTES {
             return Err("decoded request body is too large".to_string());
         }
-        data = out;
+        data = Cow::Owned(out);
     }
     Ok(data)
+}
+
+/// 发给模型的端点（或声明为 JSON 的请求）：解析不了就不能原样放行。
+fn must_inspect(rest: &str, headers: &HeaderMap) -> bool {
+    let path = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
+    let model_endpoint = [
+        "/messages",
+        "/messages/count_tokens",
+        "/responses",
+        "/chat/completions",
+        "/completions",
+    ]
+    .iter()
+    .any(|suffix| path.ends_with(suffix));
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("json"));
+    model_endpoint || json
 }
 
 fn content_encodings(headers: &HeaderMap) -> Vec<String> {
@@ -165,7 +192,7 @@ fn prepare_body(
         error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, &reason)
     })?;
     let mut hits = Vec::new();
-    match redact_request_body(&decoded, &shared.redactor, &mut hits) {
+    match redact_request_body(&decoded, shared.redactor(), &mut hits) {
         BodyOutcome::Unchanged => {
             route.record(&[], false);
             Ok(raw)
@@ -182,6 +209,26 @@ fn prepare_body(
                 bytes = raw.len(),
                 reason,
                 "[redact-gateway] request body not recognized; forwarded unchanged"
+            );
+            Ok(raw)
+        }
+        BodyOutcome::NotJson if must_inspect(rest, headers) => {
+            warn!(
+                path = rest,
+                bytes = raw.len(),
+                "[redact-gateway] refusing a model request body it cannot parse"
+            );
+            Err(error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "request body could not be parsed as JSON, so it was not forwarded unredacted",
+            ))
+        }
+        BodyOutcome::NotJson => {
+            route.record(&[], true);
+            info!(
+                path = rest,
+                bytes = raw.len(),
+                "[redact-gateway] non-JSON body on a non-model endpoint; forwarded unchanged"
             );
             Ok(raw)
         }
@@ -291,7 +338,7 @@ fn stream_response(response: reqwest::Response) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -311,10 +358,50 @@ mod tests {
         encoder.write_all(b"{\"a\":1}").unwrap();
         let gz = encoder.finish().unwrap();
         assert_eq!(
-            decode_body(&gz, &["gzip".to_string()]).unwrap(),
+            decode_body(&gz, &["gzip".to_string()]).unwrap().as_ref(),
             b"{\"a\":1}"
         );
-        assert_eq!(decode_body(b"x", &["identity".to_string()]).unwrap(), b"x");
-        assert!(decode_body(b"x", &["zstd".to_string()]).is_err());
+        assert!(matches!(
+            decode_body(b"x", &["identity".to_string()]).unwrap(),
+            Cow::Borrowed(b"x")
+        ));
+        assert!(matches!(decode_body(b"x", &[]).unwrap(), Cow::Borrowed(_)));
+        assert!(decode_body(b"x", &["compress".to_string()]).is_err());
+        assert!(decode_body(b"not zstd", &["zstd".to_string()]).is_err());
+    }
+
+    /// 手工拼一个 zstd 帧（单段、Raw 块）：ruzstd 只有解码器，测试不引编码器。
+    pub(in crate::services::redact_gateway) fn zstd_raw_frame(content: &[u8]) -> Vec<u8> {
+        assert!(content.len() < 256);
+        let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, content.len() as u8];
+        let header = 1_u32 | ((content.len() as u32) << 3);
+        frame.extend_from_slice(&header.to_le_bytes()[..3]);
+        frame.extend_from_slice(content);
+        frame
+    }
+
+    #[test]
+    fn zstd_request_bodies_decode() {
+        let frame = zstd_raw_frame(b"{\"a\":1}");
+        assert_eq!(
+            decode_body(&frame, &["zstd".to_string()]).unwrap().as_ref(),
+            b"{\"a\":1}"
+        );
+    }
+
+    #[test]
+    fn model_endpoints_and_json_requests_must_be_inspected() {
+        let empty = HeaderMap::new();
+        assert!(must_inspect("/v1/messages", &empty));
+        assert!(must_inspect("/v1/messages/count_tokens", &empty));
+        assert!(must_inspect("/responses", &empty));
+        assert!(must_inspect("/v1/chat/completions", &empty));
+        assert!(!must_inspect("/v1/files", &empty));
+        let mut json = HeaderMap::new();
+        json.insert(
+            header::CONTENT_TYPE,
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert!(must_inspect("/v1/files", &json));
     }
 }

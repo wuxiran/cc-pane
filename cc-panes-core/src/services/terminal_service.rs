@@ -3049,11 +3049,14 @@ impl TerminalService {
         // 统一入口：供应商 + 账号 + 目标 CLI → 环境变量。密钥在这里读出，只进本次启动。
         let mut provider_launch_env = self.resolve_provider_launch_env(&provider_plan, cli_tool)?;
         // docs/117：脱敏网关。开关开着且这次该走网关时改写上游地址；网关不可用直接报错拒绝启动。
+        // 出站代理按子进程最终环境解析（设置 → runner extra_env → 供应商 / 账号），先合并再取。
+        let gateway_proxy_env =
+            redact_gateway_launch::gateway_proxy_env(&env_vars, extra_env, &provider_launch_env);
         let mut redact_route = self.route_through_redact_gateway(
             &provider_plan,
             cli_tool,
             runtime == LaunchRuntime::Local,
-            &env_vars,
+            &gateway_proxy_env,
             &mut provider_launch_env,
         )?;
         let provider_vars = provider_launch_env.env_map();

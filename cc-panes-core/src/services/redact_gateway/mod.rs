@@ -10,6 +10,7 @@
 //! - 鉴权头原样透传，网关不读也不存。
 
 pub mod body;
+pub mod key_file;
 pub mod plan;
 pub mod rules;
 mod server;
@@ -119,13 +120,18 @@ type ClientKey = (Option<String>, Option<String>);
 struct Shared {
     routes: RwLock<HashMap<String, Arc<Route>>>,
     sessions: RwLock<HashMap<String, String>>,
-    redactor: Redactor,
+    /// 第一次登记路由时定下（持久化密钥优先，见 [`RedactGateway::use_key_file`]），之后不变。
+    redactor: OnceLock<Redactor>,
     clients: Mutex<HashMap<ClientKey, reqwest::Client>>,
 }
 
 impl Shared {
     fn route(&self, token: &str) -> Option<Arc<Route>> {
         self.routes.read().get(token).cloned()
+    }
+
+    fn redactor(&self) -> &Redactor {
+        self.redactor.get_or_init(Redactor::random)
     }
 }
 
@@ -158,7 +164,7 @@ impl RedactGateway {
             shared: Arc::new(Shared {
                 routes: RwLock::new(HashMap::new()),
                 sessions: RwLock::new(HashMap::new()),
-                redactor: Redactor::random(),
+                redactor: OnceLock::new(),
                 clients: Mutex::new(HashMap::new()),
             }),
             server: Mutex::new(None),
@@ -169,6 +175,21 @@ impl RedactGateway {
     pub fn global() -> &'static RedactGateway {
         static GLOBAL: OnceLock<RedactGateway> = OnceLock::new();
         GLOBAL.get_or_init(RedactGateway::new)
+    }
+
+    /// 用数据目录里的持久化指纹密钥（只在第一次生效）。读写失败退回进程内随机密钥并记日志。
+    pub fn use_key_file(&self, path: &std::path::Path) {
+        if self.shared.redactor.get().is_some() {
+            return;
+        }
+        let redactor = match key_file::load_or_create(path) {
+            Ok(key) => Redactor::new(key),
+            Err(error) => {
+                tracing::warn!(error = %error, "[redact-gateway] key file unavailable; using an in-memory key");
+                Redactor::random()
+            }
+        };
+        let _ = self.shared.redactor.set(redactor);
     }
 
     /// 网关是否在监听。
@@ -208,6 +229,8 @@ impl RedactGateway {
             .no_brotli()
             .no_deflate()
             .no_zstd()
+            // 3xx 原样交回 CLI：跟随跨域跳转会把 x-api-key 带过去，302 还会把 POST 改成 GET。
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(90));
         builder = match proxy {

@@ -47,6 +47,7 @@ describe("PrivacySection", () => {
       expect(desc).toMatch(/Claude Code/);
       expect(desc).toMatch(/Codex/);
       expect(desc).toMatch(/WSL/);
+      expect(desc).toMatch(/Agent Chat/);
     }
   });
 });

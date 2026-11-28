@@ -166,7 +166,7 @@ export default function EnvPreviewSection({
                   >
                     <ShieldCheck size={10} aria-hidden="true" className="mr-0.5 shrink-0" />
                     <span className="truncate">
-                      {t("providers:providerAccounts.preview.redactGateway", { upstream: entry.redactGatewayUpstream })}
+                      {t("providers:providerAccounts.preview.redactGateway", { upstream: mask(entry.redactGatewayUpstream, "url") })}
                     </span>
                   </Badge>
                 )}

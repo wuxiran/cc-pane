@@ -54,6 +54,8 @@ futures-util = "0.3"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 regex = "1"
 brotli-decompressor = "5"
+# Codex 的请求压缩用 zstd；纯 Rust 解码器，工作区已在用。
+ruzstd = "0.7"
 
 [features]
 default = ["secret-service"]

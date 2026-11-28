@@ -94,6 +94,7 @@
   "PROVIDER_SECRETS_UNAVAILABLE": "后台终端服务没有接收密钥的通道，无法用供应商启动。请重启 CC-Panes 后再试。",
   "INVALID_PROVIDER_SECRETS": "要交给后台终端服务的密钥条目不合规（数量或长度超限），没有启动。请检查供应商里的密钥和敏感环境变量是否异常地长或多。",
   "REDACT_GATEWAY_UNAVAILABLE": "已开启「密钥脱敏网关」，但这次网关不可用，为避免请求绕过脱敏直连上游，会话已拒绝启动。可以稍后重试，或在 设置 → 隐私与安全 里关闭它。",
+  "REDACT_GATEWAY_AGENT_CHAT_UNSUPPORTED": "已开启「密钥脱敏网关」，但 Claude 的 Agent Chat 读不了 CC-Panes 的启动设置，无法保证请求经过网关，已拒绝启动。请改用终端会话，或在 设置 → 隐私与安全 里关闭网关。",
   "REDACT_GATEWAY_DAEMON_UNSUPPORTED": "已开启「密钥脱敏网关」，但正在运行的后台终端服务是旧版本，不认识脱敏网关、会直连上游，所以拒绝启动。请关闭现有的终端会话（或重启 CC-Panes），让后台服务换成新版本后再试。",
   "DAEMON_PROVIDER_ACCOUNTS_UNSUPPORTED": "正在运行的后台终端服务是旧版本，看不懂新的供应商账号格式，为避免用错凭据已拒绝启动。请关闭现有的终端会话（或重启 CC-Panes），让后台服务换成新版本后再试。",
   "LOGIN_ACCOUNT_CLI_UNSUPPORTED": "{{cliTool}} 不支持登录账号。目前支持 Claude Code、Codex、Gemini CLI、Antigravity 和 Grok。",
