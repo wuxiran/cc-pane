@@ -13,10 +13,11 @@ interface PrivacySectionProps {
 
 const FEATURES: {
   id: keyof PrivacySettings;
-  labelKey: "privacy.channelPurity";
-  descKey: "privacy.channelPurityDesc";
+  labelKey: "privacy.channelPurity" | "privacy.redactGateway";
+  descKey: "privacy.channelPurityDesc" | "privacy.redactGatewayDesc";
 }[] = [
   { id: "channelPurity", labelKey: "privacy.channelPurity", descKey: "privacy.channelPurityDesc" },
+  { id: "redactGateway", labelKey: "privacy.redactGateway", descKey: "privacy.redactGatewayDesc" },
 ];
 
 export default function PrivacySection({ value, onChange }: PrivacySectionProps) {

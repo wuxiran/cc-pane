@@ -405,6 +405,12 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
       descriptionKey: "privacy.channelPurityDesc",
       keywordsKey: "searchKeywords.privacy",
       targetSectionId: "privacy-root",
+    }, {
+      id: "redact-gateway",
+      titleKey: "privacy.redactGateway",
+      descriptionKey: "privacy.redactGatewayDesc",
+      keywordsKey: "searchKeywords.privacy",
+      targetSectionId: "privacy-root",
     }],
   },
   {

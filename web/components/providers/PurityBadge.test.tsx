@@ -78,7 +78,7 @@ beforeEach(() => {
   purity.start.mockResolvedValue(undefined);
   toastErr.mockClear();
   useChannelPurityStore.setState({ reports: {}, job: null, loaded: false });
-  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true } }) });
+  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true, redactGateway: false } }) });
 });
 
 describe("PurityBadge", () => {

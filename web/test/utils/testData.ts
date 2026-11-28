@@ -281,6 +281,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
     },
     privacy: {
       channelPurity: false,
+      redactGateway: false,
     },
     ...overrides,
   };

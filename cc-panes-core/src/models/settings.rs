@@ -94,6 +94,10 @@ pub struct PrivacySettings {
     /// 只测 API key 账号，订阅登录账号永不探测。
     #[serde(default)]
     pub channel_purity: bool,
+    /// 脱敏网关（docs/117）：本机 Claude Code / Codex 的 API key 会话先经本机网关，请求体里的
+    /// 密钥类内容换成占位符再转发。订阅登录账号、WSL / SSH、其他 CLI 一律不走。
+    #[serde(default)]
+    pub redact_gateway: bool,
 }
 
 /// 实验功能开关。Release 默认全关，用户在「设置 → 实验功能」显式勾选后入口才
@@ -1677,11 +1681,16 @@ mod tests {
     #[test]
     fn privacy_switches_default_off_in_every_build() {
         assert!(!AppSettings::default().privacy.channel_purity);
+        assert!(!AppSettings::default().privacy.redact_gateway);
         let missing_section: AppSettings = toml::from_str("").expect("empty config parses");
         assert_eq!(missing_section.privacy, PrivacySettings::default());
         let enabled: AppSettings =
             toml::from_str("[privacy]\nchannelPurity = true\n").expect("privacy parses");
         assert!(enabled.privacy.channel_purity);
+        assert!(!enabled.privacy.redact_gateway, "missing key stays off");
+        let gateway: AppSettings =
+            toml::from_str("[privacy]\nredactGateway = true\n").expect("privacy parses");
+        assert!(gateway.privacy.redact_gateway);
     }
 
     /// 实验功能默认值跟随 Dev/Release 隔离：debug 全开、release 全关；老配置缺

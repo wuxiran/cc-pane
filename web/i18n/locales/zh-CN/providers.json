@@ -436,7 +436,9 @@
         "provider": "供应商",
         "account": "账号"
       },
-      "overrides": "盖掉了自动生成的值"
+      "overrides": "盖掉了自动生成的值",
+      "redactGateway": "本机会话经脱敏网关 → {{upstream}}",
+      "redactGatewayHint": "密钥脱敏网关已开启：本机启动时这个地址会换成本机网关，网关脱敏后再转发到原地址。"
     },
     "card": {
       "accounts": "{{count}} 个账号：{{names}}",

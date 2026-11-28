@@ -77,6 +77,7 @@ mod provider_secret_service;
 mod provider_service;
 mod quick_command_service;
 mod rate_limit_snapshot;
+pub mod redact_gateway;
 pub mod relay_gateway_probe;
 pub mod remote_terminal;
 pub mod resume_identity;

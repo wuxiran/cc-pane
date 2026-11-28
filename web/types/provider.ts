@@ -270,8 +270,8 @@ export interface ProviderEnvPreviewEntry {
   value: string;
   sensitive: boolean;
   layer: "generated" | "provider" | "account";
-  /** 用户填的值盖掉了自动生成的同名变量。 */
-  overridesGenerated: boolean;
+  overridesGenerated: boolean; // 用户填的值盖掉了自动生成的同名变量
+  redactGatewayUpstream?: string | null; // 脱敏网关会把这一行改写成本机网关时的原上游（docs/117）
 }
 
 /** 测试连接 / 拉模型列表 / 一次性补全用的凭据（`resolve_provider_api_credentials`）。只在内存里用。 */

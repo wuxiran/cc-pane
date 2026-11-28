@@ -40,8 +40,16 @@ pub fn preview_provider_env(
     account_id: Option<String>,
     cli_tool: Option<String>,
     service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
 ) -> AppResult<Vec<ProviderEnvPreviewEntry>> {
-    Ok(service.preview_env(&provider_id, account_id.as_deref(), cli_tool.as_deref())?)
+    // 脱敏网关开着时，预览里能看出这次会话走不走网关（docs/117）。
+    let redact_gateway = settings.get_settings().privacy.redact_gateway;
+    Ok(service.preview_env_with_gateway(
+        &provider_id,
+        account_id.as_deref(),
+        cli_tool.as_deref(),
+        redact_gateway,
+    )?)
 }
 
 /// 测试连接 / 拉模型列表 / 一次性补全用：读出某个账号的密钥与接口地址。

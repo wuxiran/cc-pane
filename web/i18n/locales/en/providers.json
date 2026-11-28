@@ -436,7 +436,9 @@
         "provider": "Provider",
         "account": "Account"
       },
-      "overrides": "Overrides a generated value"
+      "overrides": "Overrides a generated value",
+      "redactGateway": "Local sessions go through the redaction gateway → {{upstream}}",
+      "redactGatewayHint": "The secret redaction gateway is on: for local launches this address is replaced by the gateway on this computer, which redacts requests and forwards them to the original address."
     },
     "card": {
       "accounts": "{{count}} accounts: {{names}}",

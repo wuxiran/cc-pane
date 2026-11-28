@@ -26,7 +26,7 @@ function tab(overrides: Partial<Tab>): Tab {
 
 beforeEach(() => {
   useProvidersStore.setState({ providers: [relay] });
-  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true } }) });
+  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true, redactGateway: false } }) });
 });
 
 describe("useTabPurityProvider", () => {

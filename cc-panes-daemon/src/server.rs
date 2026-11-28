@@ -146,6 +146,22 @@ impl DaemonConfig {
         true
     }
 
+    /// 立刻重读设置（不受 2 s 限频），返回重读后的设置服务。脱敏网关启动预检用：
+    /// app 刚打开开关就建会话时，daemon 不能拿 2 s 前的旧值决定「直连还是走网关」。
+    pub(crate) fn force_reload_settings(&self) -> Option<Arc<SettingsService>> {
+        let service = {
+            let mut gate = self.inner.settings_reload.lock();
+            gate.last_reload_at = Some(Instant::now());
+            gate.service.clone()?
+        };
+        if service.config_path().exists() {
+            if let Err(error) = service.reload_from_disk() {
+                tracing::warn!(error = %error, "redact gateway prepare: settings reload failed");
+            }
+        }
+        Some(service)
+    }
+
     fn restore_creation_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.inner.restore_creation_locks.lock();
         locks.retain(|_, lock| lock.strong_count() > 0);
@@ -671,6 +687,8 @@ pub fn router(config: DaemonConfig) -> Router {
             get(find_session_by_launch),
         )
         .route("/api/sessions/{id}/hook-status", post(hook_status))
+        .route("/api/sessions/{id}/redactions", get(get_redaction_stats))
+        .route("/api/redact-gateway/prepare", post(prepare_redact_gateway))
         .route(
             "/api/sessions/{id}/resource-policy",
             post(set_resource_policy),
@@ -1217,6 +1235,36 @@ async fn get_terminal_flow_diagnostics(
     Ok(Json(
         config.terminal_backend().get_terminal_flow_diagnostics(&id),
     ))
+}
+
+/// 脱敏网关的会话统计（docs/117）。不经网关的会话返回 `null`；旧 daemon 无此路由（404）。
+async fn get_redaction_stats(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<
+    Json<Option<cc_panes_core::services::redact_gateway::RedactionStats>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    authorize(&headers, config.token())?;
+    Ok(Json(config.terminal_backend().get_redaction_stats(&id)))
+}
+
+/// 启动前预检（docs/117）：立刻重读设置，回答「开关是否已开」。app 据此确认 daemon
+/// 不会拿旧值直连；旧 daemon 没有这条路由（404），app 会拒绝启动。
+async fn prepare_redact_gateway(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    authorize(&headers, config.token())?;
+    let enabled = config
+        .force_reload_settings()
+        .is_some_and(|settings| settings.get_settings().privacy.redact_gateway);
+    Ok(Json(serde_json::json!({
+        "supported": true,
+        "enabled": enabled,
+        "running": cc_panes_core::services::redact_gateway::RedactGateway::global().is_running(),
+    })))
 }
 
 async fn get_session_status(
@@ -3214,6 +3262,64 @@ mod tests {
         assert_eq!(health.service, "cc-panes-daemon");
         assert_eq!(health.pid, std::process::id());
         assert_eq!(health.started_at, expected_started_at);
+    }
+
+    /// 脱敏网关（docs/117）：预检路由立刻重读设置并如实回答开关状态；统计路由对不经网关的
+    /// 会话返回 null。两条都要鉴权。
+    #[tokio::test]
+    async fn redact_gateway_routes_require_auth_and_report_the_fresh_setting() {
+        let config = test_config(
+            "secret",
+            "127.0.0.1:18082",
+            Arc::new(MockTerminalBackend::default()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let writer = SettingsService::new_with_config_path(config_path.clone());
+        let settings = Arc::new(SettingsService::new_with_config_path(config_path));
+        config.set_settings_service(settings.clone());
+        // 先触发一次限频重读：之后 2 s 内普通路径不会再读文件。
+        assert!(config.reload_settings_if_due());
+        let mut on = writer.get_settings();
+        on.privacy.redact_gateway = true;
+        writer.update_settings(on).unwrap();
+
+        let app = router(config);
+        let prepare = |auth: bool| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/api/redact-gateway/prepare");
+            if auth {
+                builder = builder.header(header::AUTHORIZATION, "Bearer secret");
+            }
+            builder.body(Body::from("{}")).unwrap()
+        };
+        let unauthorized = app.clone().oneshot(prepare(false)).await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let response = app.clone().oneshot(prepare(true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["supported"], true);
+        assert_eq!(
+            body["enabled"], true,
+            "prepare must bypass the 2 s reload window"
+        );
+
+        let stats = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sessions/session-1/redactions")
+                    .header(header::AUTHORIZATION, "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.status(), StatusCode::OK);
+        let body = to_bytes(stats.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], b"null");
     }
 
     #[tokio::test]

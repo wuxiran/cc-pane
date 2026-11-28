@@ -48,11 +48,14 @@ export interface AgentChatSettings {
 export interface PrivacySettings {
   /** 中转纯度检测：供应商卡片 / 首页的标记、标签页右键入口。只测 API key 账号。 */
   channelPurity: boolean;
+  /** 密钥脱敏网关（docs/117）：本机 Claude/Codex 的 API key 会话经本机网关脱敏后转发；订阅登录不走。 */
+  redactGateway: boolean;
 }
 
 /** 隐私开关全部默认关闭——不跟实验功能走 Dev 默认全开。 */
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   channelPurity: false,
+  redactGateway: false,
 };
 
 /** 实验功能开关（镜像 cc-panes-core ExperimentalSettings）。默认全关；入口组件经 `useExperimentalFeature(id)` 读取，未勾选时不渲染入口。 */

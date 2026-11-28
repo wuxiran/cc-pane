@@ -355,6 +355,41 @@ impl TerminalDaemonClient {
         serde_json::from_str(body).map_err(|error| AppError::from(error.to_string()))
     }
 
+    /// 脱敏网关的会话统计（docs/117）。`None` = 不经网关，或旧 daemon 没有这条路由。
+    pub fn get_redaction_stats(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Option<crate::services::redact_gateway::RedactionStats>> {
+        let response = self.request("GET", &session_path(session_id, "/redactions"), true, None)?;
+        let (status, body) = split_http_response(&response)?;
+        if status == 404 || status == 405 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            return Err(daemon_http_error(status, body));
+        }
+        serde_json::from_str(body).map_err(|error| AppError::from(error.to_string()))
+    }
+
+    /// 启动前确认 daemon 能做脱敏网关（docs/117）：让它立刻重读设置，回答它是否看到开关已开。
+    ///
+    /// `Ok(None)` = 旧 daemon 没有这条路由——它会无视开关直连上游，调用方必须拒绝启动。
+    pub fn prepare_redact_gateway(&self) -> AppResult<Option<bool>> {
+        let response = self.request("POST", "/api/redact-gateway/prepare", true, Some("{}"))?;
+        let (status, body) = split_http_response(&response)?;
+        if status == 404 || status == 405 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            return Err(daemon_http_error(status, body));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(body).map_err(|error| AppError::from(error.to_string()))?;
+        Ok(Some(
+            parsed.get("enabled").and_then(serde_json::Value::as_bool) == Some(true),
+        ))
+    }
+
     pub fn get_session_status(&self, session_id: &str) -> AppResult<Option<SessionStatusInfo>> {
         let response = self.request("GET", &session_path(session_id, "/status"), true, None)?;
         let (status, body) = split_http_response(&response)?;
