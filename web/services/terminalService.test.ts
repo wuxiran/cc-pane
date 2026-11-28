@@ -23,6 +23,19 @@ import {
   finishTerminalRestoreBarrier,
 } from "./terminalRestoreBarrier";
 
+// terminalService 对 usePanesStore 是延迟 import（session-killed / claim-lost 分支）。
+// 真实 store 的依赖图很大，冷转换在慢机器/无缓存时可超过 10s，曾让
+// 「session-killed reason 分流」用例整组超时。这里只需要 getState() 上的两个方法，
+// 用轻量桩替换；各用例仍可 vi.spyOn(usePanesStore, "getState") 覆写返回值。
+vi.mock("@/stores/usePanesStore", () => ({
+  usePanesStore: {
+    getState: () => ({
+      closeTabBySessionId: vi.fn(),
+      setSessionLeaseReadOnly: vi.fn(),
+    }),
+  },
+}));
+
 describe("terminalService", () => {
   beforeEach(() => {
     resetTauriInvoke();

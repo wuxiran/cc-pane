@@ -3,14 +3,16 @@ import type { SettingsPaneDefinition } from "./settingsRegistry";
 import { searchSettings } from "./settingsSearch";
 import { Terminal } from "lucide-react";
 
-const dictionary: Record<string, string> = {
+// 冻结：用例不得改写共享字典（曾有用例直接改 fontKeywords，导致乱序时
+// "cjk" 用例失败）。需要不同文案的用例用 translateWith 局部覆写。
+const dictionary: Readonly<Record<string, string>> = Object.freeze({
   terminal: "Terminal",
   fontSize: "Font size",
   fontHint: "Choose a readable terminal font",
   fontKeywords: "typography CJK",
   notification: "Notifications",
   notifyExit: "Notify on exit",
-};
+});
 
 const panes: SettingsPaneDefinition[] = [
   {
@@ -39,7 +41,11 @@ const panes: SettingsPaneDefinition[] = [
   },
 ];
 
-const translate = (key: string) => dictionary[key] ?? key;
+const translateWith = (overrides: Record<string, string>) => {
+  const merged: Record<string, string> = { ...dictionary, ...overrides };
+  return (key: string) => merged[key] ?? key;
+};
+const translate = translateWith({});
 
 describe("settings search", () => {
   it("returns no results for an empty query", () => {
@@ -56,8 +62,11 @@ describe("settings search", () => {
   });
 
   it("orders stronger layers before weaker layers", () => {
-    dictionary.fontKeywords = "notifications";
-    const results = searchSettings(panes, translate, "notifications");
+    const results = searchSettings(
+      panes,
+      translateWith({ fontKeywords: "notifications" }),
+      "notifications",
+    );
     expect(results.map((result) => result.layer)).toEqual(["pane", "keywords"]);
   });
 });
