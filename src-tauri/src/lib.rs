@@ -403,6 +403,7 @@ use commands::{
     lookup_session_index,
     maximize_window,
     mesh_clear_outbox,
+    mesh_confirm_peer_address,
     mesh_contacts,
     mesh_discover,
     mesh_outbox,
@@ -3044,6 +3045,8 @@ pub fn run() {
                         settings_svc.inner().clone(),
                     ));
                     app.manage(mesh.clone());
+                    // 移动桥事件环：Web 访问没开时不记录（没有读者）。
+                    commands::sync_acp_event_log(app.handle());
                     tauri::async_runtime::spawn_blocking(move || mesh.sync_advertisement());
                 }
                 // IM 入站（批次2）：Telegram 长轮询，把消息交给 Bot 联系人。
@@ -3370,6 +3373,7 @@ pub fn run() {
             mesh_peers,
             mesh_discover,
             mesh_pair_peer,
+            mesh_confirm_peer_address,
             mesh_remove_peer,
             mesh_send,
             mesh_outbox,

@@ -9,6 +9,28 @@ use crate::services::bot_service::BOT_CHAT_PREFIX;
 
 /// 手机端新建的 chat id 前缀（`origin=mobile` 的判据）。
 pub const MOBILE_CHAT_PREFIX: &str = "mobile-";
+/// 手机建的 chat 空闲多久回收：没有 WS 订阅、没有进行中的回合、事件环这么久没动。
+/// 手机常常直接杀 app，不会来调 DELETE，留着就是一个常驻的 agent 进程。
+pub const MOBILE_CHAT_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 回收判定（纯函数）：只回收手机建的、不在跑回合、没人在看、且空闲够久的 chat。
+pub fn mobile_chat_reclaimable(
+    chat_id: &str,
+    phase: AcpChatPhase,
+    subscribers: usize,
+    updated_at: Option<i64>,
+    now: i64,
+    idle: std::time::Duration,
+) -> bool {
+    if !chat_id.starts_with(MOBILE_CHAT_PREFIX) || subscribers > 0 {
+        return false;
+    }
+    if matches!(phase, AcpChatPhase::Generating | AcpChatPhase::Starting) {
+        return false;
+    }
+    // 不知道最后活动时间（事件环没开 / 已被淘汰）就不动它。
+    updated_at.is_some_and(|at| now.saturating_sub(at) >= idle.as_millis() as i64)
+}
 
 /// chat 的创建来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -125,6 +147,51 @@ impl AcpChatService {
         }
     }
 
+    /// 回收空闲的手机 chat（[`mobile_chat_reclaimable`]），返回回收掉的 chatId。
+    pub async fn reclaim_idle_mobile_chats(&self, idle: std::time::Duration) -> Vec<String> {
+        let now = now_millis_i64();
+        let hub = self.event_tap.hub();
+        let idle_ids: Vec<String> = self
+            .list_live_chats()
+            .await
+            .into_iter()
+            .filter(|chat| {
+                mobile_chat_reclaimable(
+                    &chat.chat_id,
+                    chat.status,
+                    hub.subscriber_count(&chat.chat_id),
+                    hub.info(&chat.chat_id).map(|info| info.updated_at),
+                    now,
+                    idle,
+                )
+            })
+            .map(|chat| chat.chat_id)
+            .collect();
+        let mut reclaimed = Vec::new();
+        for chat_id in idle_ids {
+            match self.stop(&chat_id).await {
+                Ok(()) => reclaimed.push(chat_id),
+                Err(error) => {
+                    tracing::warn!(chat = %chat_id, %error, "idle mobile chat reclaim failed")
+                }
+            }
+        }
+        reclaimed
+    }
+
+    /// 还有没有手机建的活 chat（回收任务据此退出，不常驻）。
+    pub async fn has_mobile_chats(&self) -> bool {
+        self.list_live_chats()
+            .await
+            .iter()
+            .any(|chat| chat.origin == ChatOrigin::Mobile)
+    }
+
+    /// 移动桥事件环开关（Web 访问没开时关掉，见 `sync_acp_event_log`）。
+    pub fn set_event_log_enabled(&self, enabled: bool) {
+        self.event_tap.hub().set_enabled(enabled);
+    }
+
     /// 当前事件环最后一条 seq（chat 尚无事件时 0）。
     pub fn last_event_seq(&self, chat_id: &str) -> u64 {
         self.event_tap
@@ -153,9 +220,59 @@ impl AcpChatService {
     }
 }
 
+fn now_millis_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_mobile_chats_are_reclaimable_only_when_unwatched_and_quiet() {
+        let idle = MOBILE_CHAT_IDLE;
+        let now = 10 * 60 * 60 * 1000;
+        let old = Some(now - idle.as_millis() as i64);
+        let fresh = Some(now - 1000);
+        let ready = AcpChatPhase::Ready;
+        assert!(mobile_chat_reclaimable(
+            "mobile-1", ready, 0, old, now, idle
+        ));
+        assert!(!mobile_chat_reclaimable(
+            "mobile-1", ready, 0, fresh, now, idle
+        ));
+        assert!(
+            !mobile_chat_reclaimable("mobile-1", ready, 1, old, now, idle),
+            "someone is watching"
+        );
+        assert!(!mobile_chat_reclaimable(
+            "mobile-1",
+            AcpChatPhase::Generating,
+            0,
+            old,
+            now,
+            idle
+        ));
+        assert!(
+            !mobile_chat_reclaimable("tab-1", ready, 0, old, now, idle),
+            "desktop chats untouched"
+        );
+        assert!(!mobile_chat_reclaimable("bot-a", ready, 0, old, now, idle));
+        assert!(!mobile_chat_reclaimable(
+            "mobile-1", ready, 0, None, now, idle
+        ));
+        assert!(mobile_chat_reclaimable(
+            "mobile-1",
+            AcpChatPhase::Exited,
+            0,
+            old,
+            now,
+            idle
+        ));
+    }
 
     #[test]
     fn origin_follows_chat_id_prefix() {

@@ -251,8 +251,16 @@ impl Session {
             return Err(AppError::from("Too many pending native server requests"));
         }
         let snapshot = self.snapshot().await;
+        // 本回合覆盖（Bot 组网远程策略）优先于会话级设置。
+        let kinds = self
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|active| active.auto_approve_override.clone())
+            .unwrap_or(snapshot.auto_approve_kinds);
         if let Some(tool_kind) = auto_kind {
-            if auto_approves(&snapshot.auto_approve_kinds, Some(tool_kind)) {
+            if auto_approves(&kinds, Some(tool_kind)) {
                 if let RequestKind::Approval { choices, .. } = &request.kind {
                     if let Some(result) = choices.get("accept") {
                         self.client

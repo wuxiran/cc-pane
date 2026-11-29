@@ -336,15 +336,9 @@ impl BotService {
         loop {
             match self.chat_phase(chat_id).await {
                 Some(AcpChatPhase::Ready) => {
-                    // 远程策略只罩住本回合：占回合前换上，结束（或没占到）就换回。
-                    let restore = match turn.auto_approve_override {
-                        Some(kinds) => Some(self.swap_auto_approve(chat_id, kinds).await?),
-                        None => None,
-                    };
+                    // 远程策略挂在被接纳的这一回合上（Admission），随回合结束失效：
+                    // 不改会话级设置，超时取消后剩下的那段回合也仍受约束。
                     let attempt = self.drive_turn(chat_id, turn, tap, cancel).await;
-                    if let Some(previous) = restore {
-                        let _ = self.acp.set_auto_approve(chat_id, previous).await;
-                    }
                     match attempt {
                         Err(error) if error.code() == Some("ACP_TURN_IN_PROGRESS") => {}
                         other => return other,
@@ -383,11 +377,12 @@ impl BotService {
         cancel: &mut CancelRx,
     ) -> AppResult<String> {
         let prompt_id = request.prompt_id;
-        let turn = self.acp.prompt_and_wait_from(
+        let turn = self.acp.prompt_and_wait_with(
             chat_id,
             request.blocks.clone(),
             Some(request.announce.clone()),
             request.user.clone(),
+            request.auto_approve_override.map(<[String]>::to_vec),
         );
         tokio::pin!(turn);
         let turn_deadline = Instant::now() + TURN_TIMEOUT;
@@ -418,18 +413,6 @@ impl BotService {
                 _ = tokio::time::sleep(CANCEL_POLL), if cancel_wanted && !cancel_sent => {}
             }
         }
-    }
-
-    /// 换上新的自动放行集合，返回原来的（供回合结束后恢复）。
-    async fn swap_auto_approve(&self, chat_id: &str, kinds: &[String]) -> AppResult<Vec<String>> {
-        let previous = self
-            .acp
-            .snapshot(chat_id)
-            .await
-            .map(|snapshot| snapshot.auto_approve_kinds)
-            .unwrap_or_default();
-        self.acp.set_auto_approve(chat_id, kinds.to_vec()).await?;
-        Ok(previous)
     }
 }
 

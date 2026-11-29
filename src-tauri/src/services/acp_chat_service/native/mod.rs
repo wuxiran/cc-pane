@@ -19,6 +19,9 @@ struct ActiveTurn {
     turn_id: Option<String>,
     cancelled: bool,
     done: Option<oneshot::Sender<AppResult<String>>>,
+    /// 本回合专用的自动放行集合（Bot 组网远程策略），随回合（`finish_turn` 取走
+    /// ActiveTurn）一起失效。
+    auto_approve_override: Option<Vec<String>>,
 }
 
 pub(super) struct Session {

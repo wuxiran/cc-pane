@@ -34,13 +34,49 @@ use crate::services::bot_service::{bot_chat_id, Bot};
 use crate::services::{AcpChatService, BotService};
 
 pub use policy::RemotePolicy;
-pub use records::{MeshFrom, MeshMessage, MeshMessageStatus, OutboxEntry};
+pub use records::{MeshFrom, MeshMessage, MeshMessageStatus, MeshRelay, OutboxEntry};
 
 pub const OUTBOX_CHANGED_EVENT: &str = "bot-mesh-outbox-changed";
 /// 联系人分组里本机的 deviceId。
 pub const LOCAL_DEVICE: &str = "local";
 const CONTACTS_CACHE_TTL: Duration = Duration::from_secs(8);
 const PERSONA_SUMMARY_MAX: usize = 80;
+
+/// 一个 Bot 正在服务的组网消息。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveTrace {
+    pub prompt_id: String,
+    pub trace_id: String,
+    pub hops: u32,
+    /// 链路的原始来源（远程链路是 `mobile` / `device:<名>`；纯本机为 None）。
+    pub relay: Option<MeshRelay>,
+}
+
+/// botId → 正在跑的组网消息。写入只在回合被接纳时，清除按 promptId 配对。
+#[derive(Default)]
+pub struct ActiveTraces(Mutex<HashMap<String, ActiveTrace>>);
+
+impl ActiveTraces {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, ActiveTrace>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn get(&self, bot_id: &str) -> Option<ActiveTrace> {
+        self.lock().get(bot_id).cloned()
+    }
+
+    pub fn set(&self, bot_id: &str, trace: ActiveTrace) {
+        self.lock().insert(bot_id.to_string(), trace);
+    }
+
+    /// 只清自己那条：后一条消息已经接上时不误删它的。
+    pub fn clear(&self, bot_id: &str, prompt_id: &str) {
+        let mut map = self.lock();
+        if map.get(bot_id).is_some_and(|t| t.prompt_id == prompt_id) {
+            map.remove(bot_id);
+        }
+    }
+}
 
 /// 对外（`/api/bots`）的 Bot 摘要：不含完整人设。
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
@@ -127,8 +163,9 @@ pub struct BotMeshService {
     guard: trace::TraceGuard,
     inbound: records::BoundedMap<MeshMessage>,
     outbox: records::BoundedMap<OutboxEntry>,
-    /// botId → 它正在服务的远程消息的 (traceId, hops)，MCP 接力用。
-    active_traces: Mutex<HashMap<String, (String, u32)>>,
+    /// botId → 它**正在跑**的那条组网消息（回合被接纳时写入、按 promptId 配对清除），
+    /// MCP `message_contact` 接力 trace / hops / 原始来源用。
+    active_traces: ActiveTraces,
     mdns: discovery::MdnsHub,
     contacts_cache: Mutex<HashMap<String, (Instant, ContactGroup)>>,
 }
@@ -153,7 +190,7 @@ impl BotMeshService {
             guard: trace::TraceGuard::default(),
             inbound: records::inbound_store(),
             outbox: records::outbox_store(),
-            active_traces: Mutex::new(HashMap::new()),
+            active_traces: ActiveTraces::default(),
             mdns: discovery::MdnsHub::default(),
             contacts_cache: Mutex::new(HashMap::new()),
         }
@@ -177,24 +214,17 @@ impl BotMeshService {
         }
     }
 
-    pub fn active_trace(&self, bot_id: &str) -> Option<(String, u32)> {
-        self.active_traces
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(bot_id)
-            .cloned()
+    pub fn active_trace(&self, bot_id: &str) -> Option<ActiveTrace> {
+        self.active_traces.get(bot_id)
     }
 
-    fn set_active_trace(&self, bot_id: &str, value: Option<(String, u32)>) {
-        let mut map = self.active_traces.lock().unwrap_or_else(|p| p.into_inner());
-        match value {
-            Some(value) => {
-                map.insert(bot_id.to_string(), value);
-            }
-            None => {
-                map.remove(bot_id);
-            }
-        }
+    /// 回合真正被接纳时调用（同一 Bot 的回合是串行的，此刻只有它在跑）。
+    fn set_active_trace(&self, bot_id: &str, trace: ActiveTrace) {
+        self.active_traces.set(bot_id, trace);
+    }
+
+    fn clear_active_trace(&self, bot_id: &str, prompt_id: &str) {
+        self.active_traces.clear(bot_id, prompt_id);
     }
 
     /// 本机 Bot 目录。`include_private` = 本机桌面视角（含未共享的）。
@@ -233,7 +263,7 @@ impl BotMeshService {
         if let Some(shared) = patch.remote_shared {
             bot.remote_shared = shared;
         }
-        let saved = self.bots.save(bot).await?;
+        let saved = self.bots.save_remote_settings(bot).await?;
         crate::services::bot_service::emit_changed(&self.app);
         let phase = self
             .acp
@@ -371,7 +401,8 @@ impl BotMeshService {
         self.mdns.sync(self.wanted_advertisement());
     }
 
-    /// 按需发现：mDNS 浏览 + Tailscale 节点探测；顺带把对上的地址记到已配对对端。
+    /// 按需发现：mDNS 浏览 + Tailscale 节点探测；标出哪些地址已属于已配对对端、
+    /// 哪些只是实例 id 对上的候选（不自动并入，见 [`peers::PeerDirectory::attach_address`]）。
     pub async fn discover(self: &Arc<Self>) -> discovery::DiscoveryReport {
         let this = self.clone();
         let own = self.instance_id();
@@ -396,18 +427,22 @@ impl BotMeshService {
             Err(state) => state.to_string(),
         };
         for node in nodes.iter_mut() {
-            for url in node.addresses.clone() {
-                if !node.reachable {
-                    continue;
+            if !node.reachable {
+                continue;
+            }
+            for url in &node.addresses {
+                match self.peers.attach_address(node.instance_id.as_deref(), url) {
+                    peers::AttachOutcome::Known(device_id) => {
+                        node.paired_device_id = Some(device_id);
+                    }
+                    peers::AttachOutcome::Candidate(device_id) => {
+                        node.candidate_device_id.get_or_insert(device_id);
+                    }
+                    peers::AttachOutcome::None => {}
                 }
-                if let Some(device_id) = self.peers.attach_address(
-                    node.instance_id.as_deref(),
-                    Some(node.name.as_str()),
-                    &url,
-                    node.source,
-                ) {
-                    node.paired_device_id = Some(device_id);
-                }
+            }
+            if node.paired_device_id.is_some() {
+                node.candidate_device_id = None;
             }
         }
         discovery::DiscoveryReport {
@@ -456,6 +491,7 @@ impl BotMeshService {
                     online: peer.online,
                     reachable: ok,
                     paired_device_id: None,
+                    candidate_device_id: None,
                 }
             }
         });
@@ -551,6 +587,27 @@ pub fn error_json(error: &crate::utils::AppError) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn active(prompt: &str, hops: u32) -> ActiveTrace {
+        ActiveTrace {
+            prompt_id: prompt.into(),
+            trace_id: format!("tr-{prompt}"),
+            hops,
+            relay: None,
+        }
+    }
+
+    #[test]
+    fn active_traces_are_cleared_only_by_their_own_prompt() {
+        let traces = ActiveTraces::default();
+        traces.set("bot", active("p1", 1));
+        // p1 的回合结束得晚、p2 已被接纳：p1 的清除不能抹掉 p2。
+        traces.set("bot", active("p2", 2));
+        traces.clear("bot", "p1");
+        assert_eq!(traces.get("bot").unwrap().prompt_id, "p2");
+        traces.clear("bot", "p2");
+        assert!(traces.get("bot").is_none());
+    }
 
     #[test]
     fn persona_summary_takes_first_meaningful_line() {

@@ -873,7 +873,10 @@ pub fn build_router(state: AppState) -> Router {
         );
 
     // ACP 移动桥（docs/112 §3）：鉴权与只读守卫同其他 /api/*，之后原样转给桌面 app。
-    let api = api.route("/api/acp/{*rest}", any(acp::proxy_rest));
+    let api = api.route(
+        "/api/acp/{*rest}",
+        any(acp::proxy_rest).layer(axum::extract::DefaultBodyLimit::max(acp::ACP_BODY_LIMIT)),
+    );
     // Bot 组网（docs/112 §5）：同上，原样转给桌面 app 的 /mesh/*。
     let api = api
         .route("/api/bots", get(mesh::bots_root))
@@ -890,6 +893,7 @@ pub fn build_router(state: AppState) -> Router {
             get(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
         )
         .route("/api/device/pair", post(device::pair_device))
+        .route("/api/device/challenge", post(device::mesh_challenge))
         .route("/api/auth/status", get(crate::web_auth::status))
         .route("/api/auth/login", post(crate::web_auth::login))
         .route("/api/auth/logout", post(crate::web_auth::logout));

@@ -439,3 +439,61 @@ async fn lan_host_header_is_allowed_for_device_clients_only() {
     let response = app.oneshot(with_host(None, None)).await.expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+fn challenge_request(key_id: &str, nonce: &str) -> Request<Body> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/device/challenge")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"keyId": key_id, "nonce": nonce}).to_string(),
+        ))
+        .expect("request");
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::from([192, 168, 1, 20]),
+        40000,
+    )));
+    request
+}
+
+/// Bot 组网持有证明：免鉴权，只对本机签发过的令牌给出正确 HMAC。
+#[tokio::test]
+async fn mesh_challenge_proves_token_possession_without_auth() {
+    use cc_panes_core::services::mesh_proof::{expected_proof, proof_matches};
+    let (state, tokens) = headless_state("dev-challenge");
+    let (_, token) = tokens.create("peer").expect("token");
+    let app = super::super::build_router(state);
+    let nonce = "abcdefghijklmnop0123";
+    let (key_id, expected) = expected_proof(&token, nonce);
+
+    let response = app
+        .clone()
+        .oneshot(challenge_request(&key_id, nonce))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert!(proof_matches(
+        &expected,
+        json["proof"].as_str().expect("proof")
+    ));
+    assert!(json.get("token").is_none());
+
+    let (unknown, _) = expected_proof("ccp_dev_someone_else", nonce);
+    let response = app
+        .clone()
+        .oneshot(challenge_request(&unknown, nonce))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error_code(response).await, "MESH_CHALLENGE_UNKNOWN");
+
+    let response = app
+        .oneshot(challenge_request(&key_id, "short"))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

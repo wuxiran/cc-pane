@@ -33,6 +33,8 @@ impl AcpChatService {
             session.emit_state().await;
             return Err(error);
         }
+        // 回合级权限覆盖：在 turn_control 下挂上，run_turn 收尾时清掉。
+        session.set_turn_auto_approve(admission.take_auto_approve_override());
         session.pending_permissions.begin_turn().await;
         session.pending_elicitations.begin_turn().await;
         if let Some(text) = title {

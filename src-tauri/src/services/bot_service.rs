@@ -103,6 +103,10 @@ pub struct BotSummary {
     pub effective_cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<AcpChatPhase>,
+    /// 引擎不弹权限请求（`grok` / `claudeBypass`）：非 full 的远程策略执行不了，
+    /// 远程消息会被拒绝。策略对话框据此明示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_policy_unenforceable: Option<&'static str>,
 }
 
 /// 外部消息的来源，进 `external_prompt` 事件载荷：IM 入站，或另一个
@@ -155,7 +159,8 @@ impl BotMessageOrigin {
 pub struct ExternalTurnOptions {
     /// `user_prompt.origin`；None = 按 `BotMessageOrigin` 的默认值。
     pub prompt_origin: Option<String>,
-    /// 本回合期间临时替换的自动放行集合（远程权限策略），回合结束恢复。
+    /// 本回合专用的自动放行集合（远程权限策略）：挂在被接纳的回合上，随回合结束
+    /// 失效（`AcpChatService::prompt_and_wait_with`），会话级设置不动。
     pub auto_approve_override: Option<Vec<String>>,
     /// 本条公告的额外字段（来源设备 / Bot、traceId 等），进 `external_prompt` 载荷。
     pub announce_extra: Option<Value>,
@@ -360,11 +365,14 @@ impl BotService {
                 .await
                 .map(|snapshot| snapshot.phase);
             let effective_cwd = self.effective_cwd(&bot).unwrap_or_default();
+            let remote_policy_unenforceable =
+                crate::services::bot_mesh::policy::unenforceable_reason(&bot.engine_id);
             out.push(BotSummary {
                 bot,
                 chat_id,
                 effective_cwd,
                 phase,
+                remote_policy_unenforceable,
             });
         }
         out
@@ -421,7 +429,20 @@ impl BotService {
     /// 新建（id 为空）或更新。只接受用户可编辑字段；线程 id 与时间戳以磁盘为准。
     /// 改了引擎或工作目录时，旧线程属于别的引擎 / 目录，不能再续接：忘掉线程 id
     /// 并停掉正在跑的会话，下次启动是全新会话。
+    ///
+    /// 远程设置（`remoteShared` / `remotePolicy` / `remoteAllowKinds`）也以磁盘为准：
+    /// 只能经 [`Self::save_remote_settings`]（`update_remote_settings`，带 full 二次确认）
+    /// 修改，编辑器整体回写或旧客户端带来的值不生效。新建时 full 降为 ask_origin。
     pub async fn save(&self, draft: Bot) -> AppResult<Bot> {
+        self.save_with(draft, RemoteFields::FromDisk).await
+    }
+
+    /// 只给 `BotMeshService::update_remote_settings` 用：远程设置取 `bot` 里的值。
+    pub(crate) async fn save_remote_settings(&self, bot: Bot) -> AppResult<Bot> {
+        self.save_with(bot, RemoteFields::FromDraft).await
+    }
+
+    async fn save_with(&self, draft: Bot, remote: RemoteFields) -> AppResult<Bot> {
         let name = draft.name.trim();
         if name.is_empty() {
             return Err(AppError::coded(
@@ -472,15 +493,11 @@ impl BotService {
         } else {
             let existing = self.get(&draft.id)?;
             reset_thread = thread_identity_changed(&existing, &draft);
-            Bot {
-                id: existing.id.clone(),
-                created_at: existing.created_at,
-                acp_session_id: existing.acp_session_id.clone(),
-                // 自动 / 手建身份以磁盘为准，编辑器改不了。
-                auto_created: existing.auto_created,
-                ..draft.clone()
-            }
+            merge_existing(&existing, &draft, remote)
         };
+        if is_new && remote == RemoteFields::FromDisk {
+            bot.remote_policy = downgrade_unconfirmed_full(bot.remote_policy);
+        }
         bot.name = name.to_string();
         bot.cwd = bot
             .cwd
@@ -639,6 +656,42 @@ fn normalized_cwd(cwd: Option<&str>) -> Option<&str> {
 fn thread_identity_changed(existing: &Bot, draft: &Bot) -> bool {
     existing.engine_id.trim() != draft.engine_id.trim()
         || normalized_cwd(existing.cwd.as_deref()) != normalized_cwd(draft.cwd.as_deref())
+}
+
+/// 保存时远程设置取哪一份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemoteFields {
+    /// 编辑器 / IM 等普通保存：以磁盘为准。
+    FromDisk,
+    /// `update_remote_settings`：取草稿里的。
+    FromDraft,
+}
+
+/// 更新已有 Bot：身份、线程、时间戳以磁盘为准；远程设置按 `remote` 取。
+fn merge_existing(existing: &Bot, draft: &Bot, remote: RemoteFields) -> Bot {
+    let mut bot = Bot {
+        id: existing.id.clone(),
+        created_at: existing.created_at,
+        acp_session_id: existing.acp_session_id.clone(),
+        // 自动 / 手建身份以磁盘为准，编辑器改不了。
+        auto_created: existing.auto_created,
+        ..draft.clone()
+    };
+    if remote == RemoteFields::FromDisk {
+        bot.remote_shared = existing.remote_shared;
+        bot.remote_policy = existing.remote_policy;
+        bot.remote_allow_kinds = existing.remote_allow_kinds.clone();
+    }
+    bot
+}
+
+/// 新建时没有经过 full 二次确认：降为默认档。
+fn downgrade_unconfirmed_full(policy: RemotePolicy) -> RemotePolicy {
+    if policy == RemotePolicy::Full {
+        RemotePolicy::AskOrigin
+    } else {
+        policy
+    }
 }
 
 pub fn emit_changed(app: &AppHandle) {

@@ -4,7 +4,8 @@
 //! 1. 鉴权——请求已过 `access_control` + `read_only_guard`（与其他 `/api/*` 同一套
 //!    Cookie / 设备令牌策略；远程只读时写操作 403 `READ_ONLY`，设备令牌视同本机主人
 //!    不受限，docs/111）；
-//! 2. 透传——读 `<data-dir>/mcp-orchestrator.json` 拿 port+token，反向代理到桌面
+//! 2. 透传——读 `<data-dir>/mcp-orchestrator.json` 拿 port + **桥令牌**（`bridge.token`，
+//!    不注入任何 CLI 会话；只有它能让上游信任来源头），反向代理到桌面
 //!    app 内 orchestrator 的 `/acp/*`。app 不在 → 503 `ACP_HOST_UNAVAILABLE`。
 //!
 //! 响应体与事件帧原样转发：未知 kind 不解析也不丢弃。请求来源经
@@ -37,6 +38,12 @@ const ORIGIN_HEADER: &str = "x-ccpanes-origin";
 /// 新建 chat 要等适配器握手（首启可能经 npx 下载，orchestrator 侧上限 180 s）。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(240);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// `/api/acp/*` 请求体上限：与 orchestrator 的全局 `DefaultBodyLimit` 一致（10 MB，
+/// 图片块是 base64）。超出 → 413 `ACP_PROMPT_TOO_LARGE`，不再落到 axum 默认的 2 MB 纯文本。
+pub const ACP_BODY_LIMIT: usize = 10 * 1024 * 1024;
+/// `/ws/acp` 对客户端的 ping 间隔：手机切后台 / 网络切换后的半开连接靠它尽早发现，
+/// 也让中间的 NAT / 反向代理不因空闲掐断长连接。
+const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 /// 合法的 `{action}` 段：与 orchestrator `/acp/chats/{id}/{action}` 一一对应。
 const CHAT_ACTIONS: &[&str] = &[
     "prompt",
@@ -93,7 +100,9 @@ impl AcpHost {
             return Some(fixed.clone());
         }
         let dir = self.data_dir.as_ref()?;
-        let (port, token) = cc_panes_core::utils::orchestrator_manifest::read_active_endpoint(dir)?;
+        // 桥令牌（不注入会话）：只有它能让上游信任 `x-ccpanes-origin`。
+        let (port, token) =
+            cc_panes_core::utils::orchestrator_manifest::read_active_bridge_endpoint(dir)?;
         Some((format!("http://127.0.0.1:{port}"), token))
     }
 }
@@ -166,11 +175,28 @@ pub async fn proxy_rest(
     RawQuery(query): RawQuery,
     device: Option<Extension<DeviceTokenAuth>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
     if !is_allowed_path(&rest) {
         return error(StatusCode::NOT_FOUND, "NOT_FOUND", "Unknown ACP route");
     }
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "ACP_PROMPT_TOO_LARGE",
+                "Request body exceeds the 10 MB limit (shrink or remove attachments)",
+            );
+        }
+        Err(rejection) => {
+            return error(
+                rejection.status(),
+                "ACP_BAD_REQUEST",
+                &rejection.body_text(),
+            );
+        }
+    };
     let origin = request_origin(&state, device.as_ref().map(|Extension(auth)| auth));
     forward(
         &state,
@@ -231,7 +257,8 @@ pub(crate) async fn forward(
     if status == StatusCode::UNAUTHORIZED {
         return host_unavailable("CC-Panes desktop app rejected the bridge credentials");
     }
-    // 旧版桌面 app 没有该路由（axum 默认 404 空体）：按 app 不支持处理。
+    // 其余状态原样透传。旧版桌面 app 没有该路由时是 axum 默认的 404 空体——也原样
+    // 交给调用方（组网对端据此判「不支持」，见 src-tauri bot_mesh/peers.rs）。
     let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let bytes = match upstream.bytes().await {
         Ok(bytes) => bytes,
@@ -349,7 +376,22 @@ async fn relay(client: WebSocket, upstream: Upstream, state: AppState, access: A
     let (mut client_tx, mut client_rx) = client.split();
     let (mut upstream_tx, mut upstream_rx) = upstream.split();
     let down = async {
-        while let Some(Ok(message)) = upstream_rx.next().await {
+        let mut ping = tokio::time::interval_at(
+            tokio::time::Instant::now() + WS_PING_INTERVAL,
+            WS_PING_INTERVAL,
+        );
+        loop {
+            let message = tokio::select! {
+                message = upstream_rx.next() => message,
+                _ = ping.tick() => {
+                    // 心跳：发不出去 = 客户端已断。
+                    if client_tx.send(Message::Ping(Bytes::new())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = message else { break };
             if access.permissions(&state).is_none() {
                 break;
             }

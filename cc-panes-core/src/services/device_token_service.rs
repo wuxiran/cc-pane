@@ -362,6 +362,26 @@ impl DeviceTokenService {
             .filter(|record| !record.is_expired_at(now))
     }
 
+    /// Bot 组网持有证明（[`super::mesh_proof`]）：按 keyId 找到未过期的令牌记录，
+    /// 用它的摘要回答 challenge。找不到 / nonce 不合法 → None。
+    pub fn answer_mesh_challenge(&self, key_id: &str, nonce: &str) -> Option<String> {
+        use super::mesh_proof::{mesh_key_id, mesh_proof, valid_nonce};
+        if !valid_nonce(nonce) {
+            return None;
+        }
+        let now = chrono::Utc::now();
+        self.load()
+            .into_iter()
+            .filter(|record| !record.is_expired_at(now))
+            .find(|record| {
+                constant_time_eq(
+                    mesh_key_id(&record.token_sha256).as_bytes(),
+                    key_id.trim().as_bytes(),
+                )
+            })
+            .map(|record| mesh_proof(&record.token_sha256, nonce))
+    }
+
     /// 校验令牌并记录活跃度（同一令牌每分钟至多落盘一次）。落盘失败只告警，不影响鉴权。
     pub fn verify_and_touch(&self, token: &str, ip: Option<&str>) -> Option<DeviceTokenRecord> {
         let record = self.verify(token)?;
@@ -555,6 +575,21 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         DeviceTokenService::in_data_dir(&dir)
+    }
+
+    #[test]
+    fn mesh_challenge_is_answered_only_for_issued_tokens() {
+        let service = temp_service("mesh-proof");
+        let (_record, token) = service.create("peer").unwrap();
+        let nonce = "n".repeat(super::super::mesh_proof::NONCE_MIN);
+        let (key_id, expected) = super::super::mesh_proof::expected_proof(&token, &nonce);
+        let answer = service.answer_mesh_challenge(&key_id, &nonce).unwrap();
+        assert!(super::super::mesh_proof::proof_matches(&expected, &answer));
+        let (other, _) = super::super::mesh_proof::expected_proof("ccp_dev_never", &nonce);
+        assert!(service.answer_mesh_challenge(&other, &nonce).is_none());
+        assert!(service
+            .answer_mesh_challenge(&key_id, "bad nonce")
+            .is_none());
     }
 
     #[test]

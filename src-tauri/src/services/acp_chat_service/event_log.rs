@@ -5,12 +5,17 @@
 //! 广播在同一把锁里完成；订阅方也在同一把锁里「先订阅实时、再读环」，所以
 //! 环覆盖 `seq <= lastSeq`、接收端覆盖之后的全部，不缺不重。
 //!
+//! 锁按 chat 拆分：外层表锁只做查找 / 插入，写环与广播在各 chat 自己的锁里——
+//! 一个会话刷 token 不会挡住别的会话的 emit。字节数按 JSON 结构估算（不再为每条
+//! 事件序列化一遍）。移动桥（Web 访问）没开时不记录（[`AcpEventHub::set_enabled`]）。
+//!
 //! 环语义：per-chat 单调 `seq`（从 1 起），条数 + 字节双上限，头部裁剪。
 //! `floorSeq` = **环内保留的最小 seq**（空环时 = `lastSeq + 1`）。读者已见到
 //! `afterSeq` 时：`floorSeq - 1 <= afterSeq <= lastSeq` 可无缺口续传；否则
 //! （已被裁掉，或大于 lastSeq——app 重启后 seq 重新计数）回 `reset`。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -120,7 +125,7 @@ impl EventRing {
 
     pub fn push(&mut self, kind: &str, payload: Value) -> Arc<LoggedEvent> {
         self.last_seq += 1;
-        let bytes = kind.len() + serde_json::to_vec(&payload).map_or(0, |raw| raw.len());
+        let bytes = kind.len() + estimate_json_bytes(&payload);
         let event = Arc::new(LoggedEvent {
             seq: self.last_seq,
             kind: kind.to_string(),
@@ -155,6 +160,35 @@ impl EventRing {
                 .cloned()
                 .collect(),
         )
+    }
+}
+
+/// JSON 序列化后大小的估算（只走一遍结构，不分配）。字符串按 UTF-8 字节数 + 引号，
+/// 不计转义；用于环的字节上限，精确到量级即可。
+pub fn estimate_json_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(flag) => {
+            if *flag {
+                4
+            } else {
+                5
+            }
+        }
+        Value::Number(_) => 8,
+        Value::String(text) => text.len() + 2,
+        Value::Array(items) => {
+            2 + items
+                .iter()
+                .map(|item| estimate_json_bytes(item) + 1)
+                .sum::<usize>()
+        }
+        Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(key, item)| key.len() + 4 + estimate_json_bytes(item))
+                .sum::<usize>()
+        }
     }
 }
 
@@ -210,9 +244,13 @@ pub struct ChatLogInfo {
     pub updated_at: i64,
 }
 
+type SharedLog = Arc<Mutex<ChatLog>>;
+
 pub struct AcpEventHub {
-    logs: Mutex<HashMap<String, ChatLog>>,
+    logs: Mutex<HashMap<String, SharedLog>>,
     limits: RingLimits,
+    /// 移动桥开着才记录（关着时没有读者，环纯属开销）。
+    enabled: AtomicBool,
 }
 
 impl Default for AcpEventHub {
@@ -221,68 +259,98 @@ impl Default for AcpEventHub {
     }
 }
 
+fn lock_log(log: &SharedLog) -> std::sync::MutexGuard<'_, ChatLog> {
+    log.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl AcpEventHub {
     pub fn new(limits: RingLimits) -> Self {
         Self {
             logs: Mutex::new(HashMap::new()),
             limits,
+            enabled: AtomicBool::new(true),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, ChatLog>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SharedLog>> {
         self.logs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 追加 + 广播（同一临界区）。返回分配到的 seq；`user_prompt` 的
-    /// promptId 已出现过时不入环、返回 None（调用方据此不再转发）。
+    fn get(&self, chat_id: &str) -> Option<SharedLog> {
+        self.lock().get(chat_id).cloned()
+    }
+
+    /// 开关记录。关掉时丢弃全部已有日志（WS 读者随之收到断流，客户端重连得 404）。
+    pub fn set_enabled(&self, enabled: bool) {
+        let was = self.enabled.swap(enabled, Ordering::AcqRel);
+        if was && !enabled {
+            self.lock().clear();
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    /// 追加 + 广播（同一 chat 锁内）。返回分配到的 seq（不记录时 0）；`user_prompt`
+    /// 的 promptId 已出现过时不入环、返回 None（调用方据此不再转发）。
     pub fn publish(&self, chat_id: &str, kind: &str, payload: &Value) -> Option<u64> {
+        if !self.enabled() {
+            return Some(0);
+        }
         let now = now_millis();
-        let mut logs = self.lock();
-        let limits = self.limits;
-        let log = logs
-            .entry(chat_id.to_string())
-            .or_insert_with(|| ChatLog::new(limits, now));
-        if kind == USER_PROMPT_KIND {
-            if let Some(prompt_id) = payload.get("promptId").and_then(Value::as_str) {
-                if !log.remember_prompt(prompt_id) {
-                    return None;
+        let log = {
+            let mut logs = self.lock();
+            let limits = self.limits;
+            logs.entry(chat_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(ChatLog::new(limits, now))))
+                .clone()
+        };
+        let (seq, became_closed) = {
+            let mut log = lock_log(&log);
+            if kind == USER_PROMPT_KIND {
+                if let Some(prompt_id) = payload.get("promptId").and_then(Value::as_str) {
+                    if !log.remember_prompt(prompt_id) {
+                        return None;
+                    }
                 }
             }
-        }
-        let event = log.ring.push(kind, payload.clone());
-        log.updated_at = now;
-        let mut became_closed = false;
-        if kind == "state" {
-            let finished = matches!(
-                payload.get("phase").and_then(Value::as_str),
-                Some("exited" | "failed")
-            );
-            became_closed = finished && !log.closed;
-            log.closed = finished;
-            log.last_state = Some(payload.clone());
-        }
-        let seq = event.seq;
-        // 没有订阅者时 send 返回 Err，属正常情况。
-        let _ = log.tx.send(event);
+            let event = log.ring.push(kind, payload.clone());
+            log.updated_at = now;
+            let mut became_closed = false;
+            if kind == "state" {
+                let finished = matches!(
+                    payload.get("phase").and_then(Value::as_str),
+                    Some("exited" | "failed")
+                );
+                became_closed = finished && !log.closed;
+                log.closed = finished;
+                log.last_state = Some(payload.clone());
+            }
+            let seq = event.seq;
+            // 没有订阅者时 send 返回 Err，属正常情况。
+            let _ = log.tx.send(event);
+            (seq, became_closed)
+        };
         if became_closed {
-            prune_closed(&mut logs);
+            // 先放掉 chat 锁再拿表锁（表锁 → chat 锁是唯一的嵌套顺序）。
+            prune_closed(&mut self.lock());
         }
         Some(seq)
     }
 
     /// 该 chat 是否已见过这个 promptId（幂等重试判定）。
     pub fn has_prompt(&self, chat_id: &str, prompt_id: &str) -> bool {
-        self.lock()
-            .get(chat_id)
-            .is_some_and(|log| log.prompt_id_set.contains(prompt_id))
+        self.get(chat_id)
+            .is_some_and(|log| lock_log(&log).prompt_id_set.contains(prompt_id))
     }
 
-    /// 先订阅实时、再读环（同一把锁），保证无缺口无重复。chat 无日志时 None。
+    /// 先订阅实时、再读环（同一把 chat 锁），保证无缺口无重复。chat 无日志时 None。
     pub fn subscribe(&self, chat_id: &str, after_seq: u64) -> Option<Subscription> {
-        let logs = self.lock();
-        let log = logs.get(chat_id)?;
+        let log = self.get(chat_id)?;
+        let log = lock_log(&log);
         Some(Subscription {
             receiver: log.tx.subscribe(),
             plan: log.ring.replay(after_seq),
@@ -293,24 +361,34 @@ impl AcpEventHub {
 
     /// Lagged 之后重读环：只给出续传计划，不新建接收端。
     pub fn replay(&self, chat_id: &str, after_seq: u64) -> Option<(ReplayPlan, Option<Value>)> {
-        let logs = self.lock();
-        let log = logs.get(chat_id)?;
+        let log = self.get(chat_id)?;
+        let log = lock_log(&log);
         Some((log.ring.replay(after_seq), log.last_state.clone()))
     }
 
     pub fn info(&self, chat_id: &str) -> Option<ChatLogInfo> {
-        self.lock().get(chat_id).map(|log| ChatLogInfo {
+        let log = self.get(chat_id)?;
+        let log = lock_log(&log);
+        Some(ChatLogInfo {
             last_seq: log.ring.last_seq(),
             updated_at: log.updated_at,
         })
     }
+
+    /// 当前在读这个 chat 实时流的订阅者数（WS 连接）。
+    pub fn subscriber_count(&self, chat_id: &str) -> usize {
+        self.get(chat_id)
+            .map_or(0, |log| lock_log(&log).tx.receiver_count())
+    }
 }
 
-fn prune_closed(logs: &mut HashMap<String, ChatLog>) {
+fn prune_closed(logs: &mut HashMap<String, SharedLog>) {
     let mut closed: Vec<(i64, String)> = logs
         .iter()
-        .filter(|(_, log)| log.closed)
-        .map(|(id, log)| (log.updated_at, id.clone()))
+        .filter_map(|(id, log)| {
+            let log = lock_log(log);
+            log.closed.then(|| (log.updated_at, id.clone()))
+        })
         .collect();
     if closed.len() <= MAX_CLOSED_LOGS {
         return;

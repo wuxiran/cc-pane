@@ -70,6 +70,44 @@ pub async fn get_environment(
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChallengeRequest {
+    pub key_id: String,
+    pub nonce: String,
+}
+
+/// Bot 组网持有证明（免鉴权，docs/112 §5.1）：对端从自动发现的地址连过来时，先让
+/// 本机证明「这枚令牌是我签发的」，通过后它才把令牌发过来。只回 HMAC，不回任何
+/// 令牌信息；keyId 对不上与 nonce 不合法同样回 404，不区分。
+pub async fn mesh_challenge(
+    State(state): State<AppState>,
+    Json(request): Json<ChallengeRequest>,
+) -> Result<Json<serde_json::Value>, PairError> {
+    let not_found = || {
+        pair_error(
+            StatusCode::NOT_FOUND,
+            "MESH_CHALLENGE_UNKNOWN",
+            "No matching device token",
+        )
+    };
+    let Some(tokens) = state.web_auth.device_tokens().cloned() else {
+        return Err(not_found());
+    };
+    let proof = tokio::task::spawn_blocking(move || {
+        tokens.answer_mesh_challenge(&request.key_id, &request.nonce)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(not_found)?;
+    let mut body = serde_json::json!({"proof": proof});
+    if let Some(id) = instance_id(&state) {
+        body["instanceId"] = serde_json::Value::String(id);
+    }
+    Ok(Json(body))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairRequest {
     pub code: String,
     /// 发起配对的设备名（对端主机名），记在令牌上方便日后辨认和吊销

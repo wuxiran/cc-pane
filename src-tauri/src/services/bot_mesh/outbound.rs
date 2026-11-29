@@ -9,15 +9,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::warn;
 
-use super::deliver::InboundRequest;
+use super::deliver::{is_remote_origin, InboundRequest};
 use super::peers::{self, PeerEndpoint};
-use super::records::{MeshError, MeshFrom, MeshMessage, MeshMessageStatus, OutboxEntry};
+use super::records::{MeshError, MeshFrom, MeshMessage, MeshMessageStatus, MeshRelay, OutboxEntry};
 use super::{trace, BotMeshService, LOCAL_DEVICE, OUTBOX_CHANGED_EVENT};
 use crate::services::bot_service::bot_chat_id;
 use crate::utils::{AppError, AppResult};
 
 const MAX_TRACKED: usize = 16;
-const POLL_EVERY: Duration = Duration::from_millis(1200);
+/// 回复跟踪的轮询间隔：有变化就回到最短，连续没变化逐次翻倍到上限。
+const POLL_MIN: Duration = Duration::from_millis(1200);
+const POLL_MAX: Duration = Duration::from_secs(10);
 const TRACK_LIMIT: Duration = Duration::from_secs(65 * 60);
 const MAX_POLL_FAILURES: u32 = 10;
 
@@ -60,21 +62,19 @@ fn is_local(device_id: Option<&str>) -> bool {
 }
 
 impl BotMeshService {
-    /// 本条消息的 trace / hops：调用方 Bot 正在服务某条远程消息就接力，否则开新 trace。
-    pub fn next_hop(&self, sender: &Sender) -> AppResult<(String, u32)> {
+    /// 本条消息的 trace / hops / 链路来源：调用方 Bot 正在服务某条组网消息就接力
+    /// （原始来源与策略一并沿用，下游取更严一档），否则开新 trace。
+    pub fn next_hop(&self, sender: &Sender) -> AppResult<Hop> {
         let inherited = sender
             .caller_bot
             .as_deref()
             .and_then(|bot| self.active_trace(bot));
-        let (trace_id, hops) = match inherited {
-            Some((trace_id, hops)) => (trace_id, hops + 1),
-            None => (trace::new_trace_id(), u32::from(sender.agent)),
-        };
-        trace::check_hops(hops)?;
+        let hop = plan_hop(inherited, sender);
+        trace::check_hops(hop.hops)?;
         if let Some(bot) = &sender.caller_bot {
-            self.guard.mark(&trace_id, bot);
+            self.guard.mark(&hop.trace_id, bot);
         }
-        Ok((trace_id, hops))
+        Ok(hop)
     }
 
     pub async fn send(
@@ -88,7 +88,11 @@ impl BotMeshService {
                 "Too many messages waiting for replies; retry later",
             ));
         }
-        let (trace_id, hops) = self.next_hop(&sender)?;
+        let Hop {
+            trace_id,
+            hops,
+            relay,
+        } = self.next_hop(&sender)?;
         let device_id = request.device_id.clone().filter(|id| !is_local(Some(id)));
         let prompt_id = request
             .prompt_id
@@ -112,6 +116,7 @@ impl BotMeshService {
             trace_id: Some(trace_id.clone()),
             hops: Some(hops),
             from,
+            relay,
         };
         let (device_name, bot_name, accepted_prompt) = match &device_id {
             None => {
@@ -225,11 +230,19 @@ impl BotMeshService {
         }
     }
 
-    async fn fetch_status(&self, entry: &OutboxEntry) -> AppResult<MeshMessage> {
+    /// 远程状态用缓存的端点；只有调用失败才在下一轮重新解析（探测 + 持有证明）。
+    async fn fetch_status(
+        &self,
+        entry: &OutboxEntry,
+        cached: &mut Option<PeerEndpoint>,
+    ) -> AppResult<MeshMessage> {
         if entry.device_id == LOCAL_DEVICE {
             return self.inbound_message(&entry.bot_id, &entry.id);
         }
-        let endpoint = self.peers.endpoint(&entry.device_id).await?;
+        let endpoint = match cached.take() {
+            Some(endpoint) => endpoint,
+            None => self.peers.endpoint(&entry.device_id).await?,
+        };
         let path = format!(
             "/api/bots/{}/messages/{}",
             urlencoding::encode(&entry.bot_id),
@@ -238,6 +251,7 @@ impl BotMeshService {
         let value = peers::peer_get(&endpoint, &path)
             .await
             .map_err(|e| e.into_app_error())?;
+        *cached = Some(endpoint);
         serde_json::from_value(value)
             .map_err(|e| AppError::coded("MESH_PEER_ERROR", format!("Bad status payload: {e}")))
     }
@@ -245,12 +259,14 @@ impl BotMeshService {
     async fn track(self: Arc<Self>, id: String) {
         let deadline = tokio::time::Instant::now() + TRACK_LIMIT;
         let mut failures = 0;
+        let mut endpoint: Option<PeerEndpoint> = None;
+        let mut delay = POLL_MIN;
         loop {
-            tokio::time::sleep(POLL_EVERY).await;
+            tokio::time::sleep(delay).await;
             let Some(entry) = self.outbox.get(&id) else {
                 return;
             };
-            let next = match self.fetch_status(&entry).await {
+            let next = match self.fetch_status(&entry, &mut endpoint).await {
                 Ok(message) => {
                     failures = 0;
                     apply_status(entry.clone(), &message)
@@ -260,6 +276,7 @@ impl BotMeshService {
                     if failures < MAX_POLL_FAILURES
                         && error.code() != Some("MESH_MESSAGE_NOT_FOUND")
                     {
+                        delay = next_poll_delay(delay, false);
                         continue;
                     }
                     warn!(id = %id, error = %error, "bot mesh: reply tracking gave up");
@@ -274,13 +291,18 @@ impl BotMeshService {
             } else {
                 next
             };
-            if next != entry {
-                self.outbox.insert(id.clone(), next.clone());
+            let changed = next != entry;
+            // 只覆盖仍在发件箱里的条目：用户在轮询期间清掉的不复活。
+            if changed && !self.outbox.replace_if_present(&id, next.clone()) {
+                return;
+            }
+            if changed {
                 self.emit(OUTBOX_CHANGED_EVENT, next.clone());
             }
             if next.status.is_terminal() {
                 return;
             }
+            delay = next_poll_delay(delay, changed);
         }
     }
 
@@ -315,6 +337,43 @@ impl BotMeshService {
     }
 }
 
+/// 下一条消息的接力信息。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hop {
+    pub trace_id: String,
+    pub hops: u32,
+    pub relay: Option<MeshRelay>,
+}
+
+/// 接力规则（纯函数）：调用方 Bot 正在服务组网消息 → 沿用 trace、hops+1、原始来源
+/// 与链路策略；否则开新 trace，人经手机 / 已配对设备代发时原始来源就是它。
+pub fn plan_hop(inherited: Option<super::ActiveTrace>, sender: &Sender) -> Hop {
+    match inherited {
+        Some(active) => Hop {
+            trace_id: active.trace_id,
+            hops: active.hops + 1,
+            relay: active.relay,
+        },
+        None => Hop {
+            trace_id: trace::new_trace_id(),
+            hops: u32::from(sender.agent),
+            relay: is_remote_origin(&sender.label).then(|| MeshRelay {
+                origin: sender.label.clone(),
+                ..Default::default()
+            }),
+        },
+    }
+}
+
+/// 有变化回到最短间隔，否则翻倍直到上限。
+fn next_poll_delay(current: Duration, changed: bool) -> Duration {
+    if changed {
+        POLL_MIN
+    } else {
+        (current * 2).min(POLL_MAX)
+    }
+}
+
 /// 发往对端的请求体（`InboundRequest` 只实现了 Deserialize）。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,6 +383,9 @@ struct RemoteBody<'a> {
     trace_id: Option<&'a str>,
     hops: Option<u32>,
     from: &'a MeshFrom,
+    /// 原始来源与链路策略：对端取它与自身策略中更严的一档。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay: Option<&'a MeshRelay>,
 }
 
 impl<'a> From<&'a InboundRequest> for RemoteBody<'a> {
@@ -334,6 +396,7 @@ impl<'a> From<&'a InboundRequest> for RemoteBody<'a> {
             trace_id: request.trace_id.as_deref(),
             hops: request.hops,
             from: &request.from,
+            relay: request.relay.as_ref(),
         }
     }
 }
@@ -385,10 +448,68 @@ mod tests {
                 bot: Some("b".into()),
                 ..Default::default()
             },
+            relay: Some(MeshRelay {
+                origin: "mobile".into(),
+                policy: Some(super::super::RemotePolicy::AskOrigin),
+                allow_kinds: vec![],
+            }),
         };
         let value = serde_json::to_value(RemoteBody::from(&request)).unwrap();
         assert_eq!(value["traceId"], "t");
         assert_eq!(value["hops"], 2);
         assert_eq!(value["from"]["bot"], "b");
+        assert_eq!(value["relay"]["origin"], "mobile");
+        assert_eq!(value["relay"]["policy"], "ask_origin");
+        // 对端按同一形状解析回来。
+        let parsed = super::super::deliver::parse_inbound(value).unwrap();
+        assert_eq!(parsed.relay, request.relay);
+    }
+
+    #[test]
+    fn relayed_hops_keep_the_remote_origin_and_policy() {
+        let bot_sender = Sender {
+            label: "bot:a".into(),
+            caller_bot: Some("a".into()),
+            agent: true,
+        };
+        // Bot A 正在服务手机发来的消息（ask_origin）→ 转给 Bot B 时原始来源与策略沿用。
+        let chain = MeshRelay {
+            origin: "mobile".into(),
+            policy: Some(super::super::RemotePolicy::AskOrigin),
+            allow_kinds: vec![],
+        };
+        let hop = plan_hop(
+            Some(super::super::ActiveTrace {
+                prompt_id: "p".into(),
+                trace_id: "tr-1".into(),
+                hops: 1,
+                relay: Some(chain.clone()),
+            }),
+            &bot_sender,
+        );
+        assert_eq!(hop.trace_id, "tr-1");
+        assert_eq!(hop.hops, 2);
+        assert_eq!(hop.relay, Some(chain));
+        // 本机桌面上的 Bot 自发：新 trace、1 跳、无远程来源。
+        let fresh = plan_hop(None, &bot_sender);
+        assert_eq!(fresh.hops, 1);
+        assert!(fresh.relay.is_none());
+        // 手机经本机代发给其他电脑：来源随请求带过去。
+        let phone = Sender {
+            label: "mobile".into(),
+            caller_bot: None,
+            agent: false,
+        };
+        let hop = plan_hop(None, &phone);
+        assert_eq!(hop.hops, 0);
+        assert_eq!(hop.relay.unwrap().origin, "mobile");
+    }
+
+    #[test]
+    fn poll_delay_backs_off_and_resets_on_change() {
+        assert_eq!(next_poll_delay(POLL_MIN, false), POLL_MIN * 2);
+        assert_eq!(next_poll_delay(POLL_MAX, false), POLL_MAX);
+        assert_eq!(next_poll_delay(Duration::from_secs(8), false), POLL_MAX);
+        assert_eq!(next_poll_delay(POLL_MAX, true), POLL_MIN);
     }
 }

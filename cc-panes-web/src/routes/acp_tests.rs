@@ -432,3 +432,28 @@ async fn websocket_handshake_errors_keep_http_status() {
         .unwrap_err();
     assert_eq!(http_status(error), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// 请求体上限与 orchestrator 一致（10 MB）：超过 axum 默认 2 MB 的图片 prompt 照常转发，
+/// 超过 10 MB 回 JSON 413 `ACP_PROMPT_TOO_LARGE`。
+#[tokio::test]
+async fn acp_body_limit_matches_orchestrator_and_answers_json_413() {
+    let app = super::super::build_router(state_with_host("acp-limit", AcpHost::unavailable()));
+    let post = |size: usize| {
+        local(
+            Request::post("/api/acp/chats/mobile-1/prompt")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; size]))
+                .unwrap(),
+        )
+    };
+    // 3 MB：过了 web 的上限，落到「app 不在」的 503（说明没被 2 MB 默认值截掉）。
+    let response = app.clone().oneshot(post(3 * 1024 * 1024)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let response = app
+        .oneshot(post(crate::routes::acp::ACP_BODY_LIMIT + 1))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body_json(response).await["code"], "ACP_PROMPT_TOO_LARGE");
+}

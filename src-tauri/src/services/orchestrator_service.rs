@@ -1100,6 +1100,8 @@ pub struct AppState {
     retry_gate: Arc<dispatch_retry::RetryGate>,
     /// 共享句柄：「更换令牌」后旧令牌在下一个请求即失效。
     pub token: crate::services::OrchestratorToken,
+    /// cc-panes-web 代理专用的桥令牌（不注入任何会话，见 `bridge_auth`）。
+    pub bridge_token: crate::services::OrchestratorToken,
     pub started_at: u64,
     pub local_terminal_service: Arc<TerminalService>,
     pub terminal_backend: Arc<TerminalBackendState>,
@@ -1915,6 +1917,9 @@ pub struct OrchestratorService {
     retry_gate: Arc<dispatch_retry::RetryGate>,
     status: Arc<Mutex<OrchestratorStatus>>,
     token: crate::services::OrchestratorToken,
+    /// 桥令牌：每次启动新生成，只写进 manifest 的 `bridge.token`（cc-panes-web 读），
+    /// 不进任何 CLI 会话的环境或 MCP 配置。
+    bridge_token: crate::services::OrchestratorToken,
     /// 串行化「更换令牌」（写 manifest + 换内存值）。
     rotate_lock: Mutex<()>,
     started_at: u64,
@@ -1957,6 +1962,7 @@ impl OrchestratorService {
             retry_gate: Arc::new(dispatch_retry::RetryGate::default()),
             status: Arc::new(Mutex::new(OrchestratorStatus::default())),
             token: crate::services::OrchestratorToken::new(token),
+            bridge_token: crate::services::OrchestratorToken::new(generate_token()),
             rotate_lock: Mutex::new(()),
             started_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2174,6 +2180,7 @@ impl OrchestratorService {
         let state = AppState {
             retry_gate: self.retry_gate.clone(),
             token: self.token.clone(),
+            bridge_token: self.bridge_token.clone(),
             started_at: self.started_at,
             local_terminal_service,
             terminal_backend,
@@ -2434,6 +2441,7 @@ impl OrchestratorService {
 
         let listen_port = self.listen_port;
         let token = self.token.current();
+        let bridge_token = self.bridge_token.current();
         let started_at = self.started_at;
         let status = self.status.clone();
         let status_for_spawn_error = status.clone();
@@ -2545,7 +2553,9 @@ impl OrchestratorService {
                                     "Authorization": format!("Bearer {}", token)
                                 }
                             }
-                        }
+                        },
+                        // cc-panes-web 代理专用（不注入会话）：只有它能声明请求来源。
+                        "bridge": { "token": bridge_token }
                     });
                     let config_path = app_paths_for_config
                         .data_dir()
@@ -2674,6 +2684,10 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
     };
+    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
+        state.token.clone(),
+        state.bridge_token.clone(),
+    );
 
     // M1: 收紧 CORS — 仅允许本地 Origin
     let cors = tower_http::cors::CorsLayer::new()
@@ -2769,7 +2783,7 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             "/acp",
             crate::services::acp_bridge_routes::router(
                 crate::services::acp_bridge_routes::AcpBridgeState::new(
-                    state.token.clone(),
+                    bridge_creds.clone(),
                     state.app_handle.clone(),
                 ),
             ),
@@ -2779,7 +2793,7 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             "/mesh",
             crate::services::bot_mesh::routes::router(
                 crate::services::bot_mesh::routes::MeshRouteState::new(
-                    state.token.clone(),
+                    bridge_creds.clone(),
                     state.app_handle.clone(),
                 ),
             ),
@@ -2789,7 +2803,7 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             "/provider-export",
             crate::services::provider_export_routes::router(
                 crate::services::provider_export_routes::ProviderExportRouteState::new(
-                    state.token.clone(),
+                    bridge_creds.clone(),
                     state.app_handle.clone(),
                 ),
             ),

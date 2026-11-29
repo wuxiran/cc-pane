@@ -155,3 +155,54 @@ fn closed_logs_are_pruned_beyond_cap() {
     assert!(logs.len() <= MAX_CLOSED_LOGS + 1);
     assert!(logs.contains_key("live"));
 }
+
+#[test]
+fn byte_estimate_tracks_serialized_size() {
+    for value in [
+        json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello world"}}}),
+        json!([1, true, null, "x", {"k": [false]}]),
+        json!({"blocks": [{"type": "text", "text": "y".repeat(5000)}]}),
+    ] {
+        let exact = serde_json::to_vec(&value).unwrap().len();
+        let estimate = estimate_json_bytes(&value);
+        assert!(
+            estimate >= exact / 2 && estimate <= exact * 2,
+            "estimate {estimate} vs exact {exact}"
+        );
+    }
+}
+
+#[test]
+fn disabled_hub_records_nothing_and_drops_existing_logs() {
+    let hub = AcpEventHub::default();
+    hub.publish("c", "update", &json!(1));
+    hub.set_enabled(false);
+    assert!(hub.info("c").is_none(), "existing logs are dropped");
+    assert_eq!(hub.publish("c", "update", &json!(2)), Some(0));
+    let prompt = json!({"promptId": "p"});
+    assert_eq!(hub.publish("c", USER_PROMPT_KIND, &prompt), Some(0));
+    assert!(hub.subscribe("c", 0).is_none());
+    hub.set_enabled(true);
+    assert_eq!(hub.publish("c", "update", &json!(3)), Some(1));
+}
+
+#[test]
+fn subscriber_count_follows_live_receivers() {
+    let hub = AcpEventHub::default();
+    assert_eq!(hub.subscriber_count("c"), 0);
+    hub.publish("c", "update", &json!(1));
+    let sub = hub.subscribe("c", 0).unwrap();
+    assert_eq!(hub.subscriber_count("c"), 1);
+    drop(sub);
+    assert_eq!(hub.subscriber_count("c"), 0);
+}
+
+/// 锁按 chat 拆分：一个 chat 的锁被占着时，别的 chat 照常写入。
+#[test]
+fn a_busy_chat_does_not_block_other_chats() {
+    let hub = AcpEventHub::default();
+    hub.publish("busy", "update", &json!(1));
+    let busy = hub.get("busy").unwrap();
+    let _held = lock_log(&busy);
+    assert_eq!(hub.publish("other", "update", &json!(1)), Some(1));
+}

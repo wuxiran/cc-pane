@@ -219,3 +219,37 @@ fn prompt_origin_per_message_origin() {
     // 界面 `@Bot` 不是移动端来源：桌面 user_prompt 处理器忽略，气泡由 external_prompt 画。
     assert_eq!(chat.as_prompt_origin(), "chat");
 }
+
+/// 编辑器整体回写（或旧客户端）带来的远程设置不生效：只能经 update_remote_settings 改。
+#[tokio::test]
+async fn editor_save_cannot_change_remote_settings() {
+    let (_temp, service) = service();
+    let mut b = bot("a", "");
+    b.remote_shared = false;
+    b.remote_policy = RemotePolicy::Deny;
+    service.write(&b).unwrap();
+    let mut draft = b.clone();
+    draft.name = "renamed".into();
+    draft.remote_shared = true;
+    draft.remote_policy = RemotePolicy::Full;
+    draft.remote_allow_kinds = vec!["execute".into()];
+    let saved = service.save(draft.clone()).await.unwrap();
+    assert_eq!(saved.name, "renamed");
+    assert!(!saved.remote_shared);
+    assert_eq!(saved.remote_policy, RemotePolicy::Deny);
+    assert!(saved.remote_allow_kinds.is_empty());
+
+    let changed = service.save_remote_settings(draft).await.unwrap();
+    assert!(changed.remote_shared);
+    assert_eq!(changed.remote_policy, RemotePolicy::Full);
+}
+
+#[tokio::test]
+async fn new_bots_cannot_start_with_unconfirmed_full_policy() {
+    let (_temp, service) = service();
+    let mut draft = bot("fresh", "");
+    draft.id = String::new();
+    draft.remote_policy = RemotePolicy::Full;
+    let saved = service.save(draft).await.unwrap();
+    assert_eq!(saved.remote_policy, RemotePolicy::AskOrigin);
+}

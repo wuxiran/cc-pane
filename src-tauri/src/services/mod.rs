@@ -9,6 +9,7 @@ mod acp_client_ops;
 mod automation_service;
 pub mod bot_mesh;
 pub mod bot_service;
+pub mod bridge_auth;
 pub mod browser_cookie_import;
 mod browser_service;
 pub mod bundled_skills;

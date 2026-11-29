@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 地址从哪来。探测择优时按 `priority` 升序（局域网最快，Tailscale 兜底，手填最后）。
+/// 地址从哪来。探测择优时按 `priority` 升序：手填（用户亲自确认过）最先，局域网 /
+/// Tailscale 自动发现的地址在后——它们谁都能广播，发令牌前还要过持有证明
+/// （`requires_proof`，见 `services::mesh_proof`）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum MeshAddressSource {
@@ -17,10 +19,15 @@ pub enum MeshAddressSource {
 impl MeshAddressSource {
     pub fn priority(self) -> u8 {
         match self {
-            Self::Lan => 0,
-            Self::Tailscale => 1,
-            Self::Manual => 2,
+            Self::Manual => 0,
+            Self::Lan => 1,
+            Self::Tailscale => 2,
         }
+    }
+
+    /// 自动发现的地址：向它发设备令牌前必须先验证对端持有该令牌。
+    pub fn requires_proof(self) -> bool {
+        self != Self::Manual
     }
 }
 
@@ -84,6 +91,15 @@ impl MeshPeerRecord {
         true
     }
 
+    /// 某个地址记录的来源（不在候选里 → None）。
+    pub fn source_of(&self, url: &str) -> Option<MeshAddressSource> {
+        let url = normalize_mesh_url(url)?;
+        self.addresses
+            .iter()
+            .find(|a| a.url == url)
+            .map(|a| a.source)
+    }
+
     /// 探测顺序：上次成功的地址最先，其余按来源优先级。
     pub fn probe_order(&self) -> Vec<String> {
         let mut addresses = self.addresses.clone();
@@ -108,12 +124,26 @@ mod tests {
     #[test]
     fn merge_dedupes_and_upgrades_source() {
         let mut peer = MeshPeerRecord::default();
-        assert!(peer.merge_address("http://10.0.0.2:18080/", MeshAddressSource::Manual));
-        assert!(!peer.merge_address("http://10.0.0.2:18080", MeshAddressSource::Manual));
-        assert!(peer.merge_address("http://10.0.0.2:18080", MeshAddressSource::Lan));
+        assert!(peer.merge_address("http://10.0.0.2:18080/", MeshAddressSource::Lan));
+        assert!(!peer.merge_address("http://10.0.0.2:18080", MeshAddressSource::Lan));
+        assert!(peer.merge_address("http://10.0.0.2:18080", MeshAddressSource::Manual));
         assert_eq!(peer.addresses.len(), 1);
-        assert_eq!(peer.addresses[0].source, MeshAddressSource::Lan);
+        assert_eq!(peer.addresses[0].source, MeshAddressSource::Manual);
+        // 手填之后再被「发现」不会降级成需要证明的来源。
+        assert!(!peer.merge_address("http://10.0.0.2:18080", MeshAddressSource::Tailscale));
+        assert_eq!(
+            peer.source_of("http://10.0.0.2:18080/"),
+            Some(MeshAddressSource::Manual)
+        );
         assert!(!peer.merge_address("ftp://x", MeshAddressSource::Lan));
+    }
+
+    #[test]
+    fn manual_addresses_are_trusted_and_probed_first() {
+        assert!(!MeshAddressSource::Manual.requires_proof());
+        assert!(MeshAddressSource::Lan.requires_proof());
+        assert!(MeshAddressSource::Tailscale.requires_proof());
+        assert!(MeshAddressSource::Manual.priority() < MeshAddressSource::Lan.priority());
     }
 
     #[test]
@@ -125,13 +155,13 @@ mod tests {
         assert_eq!(
             peer.probe_order(),
             vec![
+                "http://manual:1",
                 "http://192.168.1.2:1",
-                "http://100.64.0.2:1",
-                "http://manual:1"
+                "http://100.64.0.2:1"
             ]
         );
-        peer.preferred_url = Some("http://manual:1".into());
-        assert_eq!(peer.probe_order()[0], "http://manual:1");
+        peer.preferred_url = Some("http://100.64.0.2:1".into());
+        assert_eq!(peer.probe_order()[0], "http://100.64.0.2:1");
         assert_eq!(peer.probe_order().len(), 3);
     }
 }

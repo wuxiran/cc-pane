@@ -50,9 +50,13 @@ pub struct DiscoveredNode {
     pub online: bool,
     /// `/api/health` 是否通（Tailscale 节点探测端口后填）。
     pub reachable: bool,
-    /// 已与本机配对的设备 id（按实例 id / 主机名归并）。
+    /// 这个地址已经是某个已配对设备的候选（手填 / 配对 / 用户确认过）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_device_id: Option<String>,
+    /// 实例 id 对上了某个已配对设备、但地址是新的：等用户在「其他电脑」里确认
+    /// 后才记为它的地址（mDNS / Tailscale 广播可伪造，绝不自动并入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -228,6 +232,7 @@ impl MdnsHub {
                     online: true,
                     reachable: true,
                     paired_device_id: None,
+                    candidate_device_id: None,
                 });
                 for address in addresses {
                     if !entry.addresses.contains(&address) {

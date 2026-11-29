@@ -1,6 +1,7 @@
 //! orchestrator 的 `/mesh/*`（docs/112 §5.2/§5.5）。cc-panes-web 把 `/api/bots*`、
 //! `/api/contacts*` 反向代理到这里，并用 `x-ccpanes-origin` 告知来源
-//! （设备令牌 = `device:<名>`，Cookie 会话 = `mobile`）。鉴权 = orchestrator Bearer。
+//! （设备令牌 = `device:<名>`，Cookie 会话 = `mobile`）。鉴权见 `bridge_auth`：只有
+//! 桥令牌能声明来源，会话令牌的请求按 `mobile` 处理。
 
 use std::sync::Arc;
 
@@ -20,18 +21,18 @@ use super::deliver::parse_inbound;
 use super::outbound::{SendRequest, Sender};
 use super::{error_json, BotMeshService, RemotePatch};
 use crate::services::acp_bridge_routes::request_origin;
-use crate::services::OrchestratorToken;
+use crate::services::bridge_auth::BridgeCredentials;
 use crate::utils::{AppError, AppResult};
 
 #[derive(Clone)]
 pub struct MeshRouteState {
-    token: OrchestratorToken,
+    creds: BridgeCredentials,
     app: AppHandle,
 }
 
 impl MeshRouteState {
-    pub fn new(token: OrchestratorToken, app: AppHandle) -> Self {
-        Self { token, app }
+    pub fn new(creds: BridgeCredentials, app: AppHandle) -> Self {
+        Self { creds, app }
     }
 
     fn service(&self) -> Option<Arc<BotMeshService>> {
@@ -69,16 +70,11 @@ pub fn router(state: MeshRouteState) -> Router {
 
 async fn require_bearer(
     State(state): State<MeshRouteState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let ok = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|token| state.token.matches(token));
-    if !ok {
+    // 会话令牌也放行，但剥掉来源头（见 bridge_auth）。
+    if !state.creds.authorize(&mut request) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"code": "UNAUTHORIZED", "message": "Invalid or missing Bearer token"})),
@@ -93,7 +89,7 @@ pub fn status_for_code(code: &str) -> StatusCode {
         "BOT_NOT_FOUND" | "MESH_MESSAGE_NOT_FOUND" | "MESH_PEER_NOT_FOUND" | "BOT_BAD_ID" => {
             StatusCode::NOT_FOUND
         }
-        "BOT_REMOTE_DENIED" => StatusCode::FORBIDDEN,
+        "BOT_REMOTE_DENIED" | "BOT_REMOTE_POLICY_UNENFORCEABLE" => StatusCode::FORBIDDEN,
         "MESH_HOPS_EXCEEDED"
         | "MESH_BAD_REQUEST"
         | "ACP_PROMPT_REQUIRED"
@@ -272,6 +268,10 @@ mod tests {
     fn mesh_error_codes_map_to_status() {
         assert_eq!(status_for_code("BOT_NOT_FOUND"), StatusCode::NOT_FOUND);
         assert_eq!(status_for_code("BOT_REMOTE_DENIED"), StatusCode::FORBIDDEN);
+        assert_eq!(
+            status_for_code("BOT_REMOTE_POLICY_UNENFORCEABLE"),
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(
             status_for_code("MESH_HOPS_EXCEEDED"),
             StatusCode::BAD_REQUEST

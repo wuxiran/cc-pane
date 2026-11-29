@@ -112,6 +112,10 @@ pub(crate) struct Admission {
     /// 并入前言之前的用户原文（`user_prompt` 载荷不含隐藏前言）。
     original: Option<Vec<Value>>,
     taken: Option<String>,
+    /// 本回合专用的自动放行集合（Bot 组网远程策略）。占到回合后挂到回合上、随
+    /// 回合结束失效，**不**改会话级设置——不会被并发的设置修改冲掉，超时取消后
+    /// 剩余的那段回合也仍受它约束。
+    auto_approve_override: Option<Vec<String>>,
 }
 
 impl Admission {
@@ -128,7 +132,24 @@ impl Admission {
             user,
             original: None,
             taken: None,
+            auto_approve_override: None,
         }
+    }
+
+    pub(crate) fn with_auto_approve_override(mut self, kinds: Option<Vec<String>>) -> Self {
+        self.auto_approve_override = kinds.map(|kinds| {
+            kinds
+                .into_iter()
+                .map(|kind| kind.trim().to_string())
+                .filter(|kind| !kind.is_empty())
+                .collect()
+        });
+        self
+    }
+
+    /// 占到回合后取走，挂到本回合上。
+    pub(crate) fn take_auto_approve_override(&mut self) -> Option<Vec<String>> {
+        self.auto_approve_override.take()
     }
 
     /// 已占到回合之后调用。
@@ -254,6 +275,25 @@ mod tests {
             UserPrompt::new(Some("A-b ".into()), "mobile").prompt_id,
             "A-b ",
             "kept verbatim"
+        );
+    }
+
+    #[test]
+    fn auto_approve_override_is_normalized_and_taken_once() {
+        let store = Arc::new(Preambles::default());
+        let mut admission = Admission::new(store.clone(), "c", None, None)
+            .with_auto_approve_override(Some(vec![" read ".into(), "".into()]));
+        assert_eq!(
+            admission.take_auto_approve_override(),
+            Some(vec!["read".into()])
+        );
+        assert_eq!(admission.take_auto_approve_override(), None);
+        let mut deny =
+            Admission::new(store, "c", None, None).with_auto_approve_override(Some(Vec::new()));
+        assert_eq!(
+            deny.take_auto_approve_override(),
+            Some(Vec::new()),
+            "an empty override (deny / ask) still replaces the session set"
         );
     }
 

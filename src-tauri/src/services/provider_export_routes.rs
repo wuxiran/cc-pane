@@ -1,6 +1,7 @@
 //! orchestrator 的 `/provider-export/*`（docs/112 §6）。cc-panes-web 的
 //! `POST /api/providers/export` 在核实**设备令牌**后转发到这里，并用
-//! `x-ccpanes-origin: device:<设备名>` 告知来源。鉴权 = orchestrator Bearer。
+//! `x-ccpanes-origin: device:<设备名>` 告知来源。鉴权见 `bridge_auth`：只有桥令牌能
+//! 声明来源，会话令牌（每个 CLI 会话都有）的请求来源头被剥掉 → 这里一律 403。
 //!
 //! 这里再做一道来源校验：只认 `device:` 来源（Cookie / 本机无令牌一律 403），
 //! 防止将来有别的转发路径漏掉 web 层的设备令牌检查。
@@ -21,20 +22,20 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::services::acp_bridge_routes::request_origin;
-use crate::services::OrchestratorToken;
+use crate::services::bridge_auth::BridgeCredentials;
 
 /// 导出成功 / 失败时推给桌面导出对话框的事件。
 pub const PROVIDER_EXPORT_EVENT: &str = "provider-export-changed";
 
 #[derive(Clone)]
 pub struct ProviderExportRouteState {
-    token: OrchestratorToken,
+    creds: BridgeCredentials,
     app: AppHandle,
 }
 
 impl ProviderExportRouteState {
-    pub fn new(token: OrchestratorToken, app: AppHandle) -> Self {
-        Self { token, app }
+    pub fn new(creds: BridgeCredentials, app: AppHandle) -> Self {
+        Self { creds, app }
     }
 
     fn service(&self) -> Option<Arc<ProviderExportService>> {
@@ -61,16 +62,11 @@ pub fn router(state: ProviderExportRouteState) -> Router {
 
 async fn require_bearer(
     State(state): State<ProviderExportRouteState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let ok = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|token| state.token.matches(token));
-    if !ok {
+    // 会话令牌也放行，但剥掉来源头（见 bridge_auth）。
+    if !state.creds.authorize(&mut request) {
         return error(
             StatusCode::UNAUTHORIZED,
             "UNAUTHORIZED",

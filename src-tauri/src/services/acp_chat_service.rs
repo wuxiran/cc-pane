@@ -271,6 +271,9 @@ struct AcpChatSession {
     /// 自动放行策略（ToolKind 集合，`*` = 全部）。会话中可改，读写都在
     /// 微秒级临界区里，用同步锁即可。
     auto_approve_kinds: std::sync::RwLock<Vec<String>>,
+    /// 本回合专用的自动放行集合（[`admission::Admission`] 带进来），优先于会话级
+    /// 设置；占回合时挂上，回合收尾（`run_turn` 拿到 turn_control 后）清掉。
+    turn_auto_approve: std::sync::Mutex<Option<Vec<String>>>,
     /// toolCallId → kind，从 `tool_call` / `tool_call_update` 流里记下来，供
     /// 权限请求自身不带 kind 时回查（有界，满了整体清空）。
     tool_kinds: std::sync::Mutex<HashMap<String, String>>,
@@ -452,6 +455,29 @@ impl AcpChatSession {
         snapshot.exit_code = exit_code;
         snapshot.error = error;
         true
+    }
+
+    /// 当前生效的自动放行集合：本回合覆盖优先，否则会话级设置。
+    fn effective_auto_approve(&self) -> Vec<String> {
+        if let Some(kinds) = self
+            .turn_auto_approve
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return kinds;
+        }
+        self.auto_approve_kinds
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_turn_auto_approve(&self, kinds: Option<Vec<String>>) {
+        *self
+            .turn_auto_approve
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = kinds;
     }
 
     async fn set_phase(&self, phase: AcpChatPhase) {
@@ -790,6 +816,7 @@ impl AcpChatService {
             pending_elicitations: elicitation::PendingElicitations::default(),
             stderr_tail: Mutex::new(VecDeque::new()),
             auto_approve_kinds: std::sync::RwLock::new(spec.auto_approve_kinds.clone()),
+            turn_auto_approve: std::sync::Mutex::new(None),
             tool_kinds: std::sync::Mutex::new(HashMap::new()),
             edits: std::sync::Mutex::new(edits::ObservedEdits::default()),
             chats_dir: self.chats_dir.clone(),
@@ -1135,7 +1162,23 @@ impl AcpChatService {
         announce: Option<PromptAnnouncement>,
         user: UserPrompt,
     ) -> AppResult<String> {
-        let admission = self.admission(chat_id, announce, user);
+        self.prompt_and_wait_with(chat_id, blocks, announce, user, None)
+            .await
+    }
+
+    /// 同 `prompt_and_wait_from`，并给**本回合**一个自动放行集合（Bot 组网远程策略）：
+    /// 只罩住被接纳的这一回合，随回合结束失效，会话级设置不动。
+    pub async fn prompt_and_wait_with(
+        self: &Arc<Self>,
+        chat_id: &str,
+        blocks: Vec<Value>,
+        announce: Option<PromptAnnouncement>,
+        user: UserPrompt,
+        auto_approve_override: Option<Vec<String>>,
+    ) -> AppResult<String> {
+        let admission = self
+            .admission(chat_id, announce, user)
+            .with_auto_approve_override(auto_approve_override);
         if let Some(session) = self.native_session(chat_id).await {
             return tokio::spawn(async move {
                 session
@@ -1760,10 +1803,7 @@ async fn route_message(session: &Arc<AcpChatSession>, message: Value) {
                             .map(str::to_string)
                     });
                 let (approved, wildcard) = {
-                    let kinds = session
-                        .auto_approve_kinds
-                        .read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let kinds = session.effective_auto_approve();
                     (
                         auto_approves(&kinds, tool_kind.as_deref()),
                         kinds.iter().any(|kind| kind == AUTO_APPROVE_ALL),
@@ -1963,6 +2003,8 @@ async fn run_turn(
     };
     // Completion cannot overwrite a newly admitted turn or overtake cancel.
     let _turn = session.turn_control.lock().await;
+    // 回合级权限覆盖随回合结束失效（下一回合在 turn_control 下才可能挂新的）。
+    session.set_turn_auto_approve(None);
     elicitation::cancel_all(session).await;
     let engine_id = session.snapshot.read().await.engine_id.clone();
     let notify = |detail: String, is_error: bool| {

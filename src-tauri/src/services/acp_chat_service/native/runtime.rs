@@ -18,7 +18,9 @@ impl Session {
         admission.apply(&mut blocks);
         let input = protocol::input(&blocks)?;
         let thread = self.thread_id().await?;
-        let receiver = self.begin_run(&thread, &blocks).await?;
+        let receiver = self
+            .begin_run(&thread, &blocks, admission.take_auto_approve_override())
+            .await?;
         let params = self.turn_params(&thread, input).await?;
         for announce in admission.take_events() {
             self.emit_live(&announce.kind, announce.payload);
@@ -33,6 +35,7 @@ impl Session {
         &self,
         thread: &str,
         blocks: &[Value],
+        auto_approve_override: Option<Vec<String>>,
     ) -> AppResult<oneshot::Receiver<AppResult<String>>> {
         let run_id = uuid::Uuid::new_v4().to_string();
         let checkpoints = self.checkpoints.clone();
@@ -52,6 +55,7 @@ impl Session {
             turn_id: None,
             cancelled: false,
             done: Some(done),
+            auto_approve_override,
         });
         self.stream
             .lock()

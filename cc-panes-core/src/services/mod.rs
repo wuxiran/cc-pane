@@ -58,6 +58,7 @@ pub mod magpie_live;
 pub mod mcp_config_service;
 pub mod mcp_hub;
 mod memory_service;
+pub mod mesh_proof;
 pub mod native_config;
 pub mod opencode_session_service;
 pub mod pi_rpc_service;

@@ -1,10 +1,10 @@
 //! ACP 移动桥 REST/WS 面（docs/112 §3.3/§3.4），挂在 orchestrator 的 `/acp/*`。
 //!
 //! 唯一属主仍是 app 进程里的 `AcpChatService`：这里只做参数校验与转发，
-//! 手机与桌面标签驱动的是同一个 chat。鉴权 = orchestrator Bearer token（与
-//! `/mcp`、`/api/heavy-jobs` 共用句柄，换令牌即时生效）。cc-panes-web 的
-//! `/api/acp/*`、`/ws/acp/*` 反向代理到这里，并用 `x-ccpanes-origin` 头告知
-//! 请求来自哪一端（`mobile` / `device:<name>`），进 `user_prompt` / `*_resolved`。
+//! 手机与桌面标签驱动的是同一个 chat。鉴权见 [`crate::services::bridge_auth`]：
+//! cc-panes-web 用**桥令牌**反向代理 `/api/acp/*`、`/ws/acp/*` 到这里，并用
+//! `x-ccpanes-origin` 头告知请求来自哪一端（`mobile` / `device:<name>`），进
+//! `user_prompt` / `*_resolved`；持会话令牌的本机进程也能调，但来源头被剥掉。
 //!
 //! 改状态的调用放到 Tauri 运行时上执行：`start` / `prompt` 内部会 `tokio::spawn`
 //! 读写任务，它们应与桌面发起的会话同处一个运行时。
@@ -29,7 +29,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::services::acp_bridge_ws::{pump, AcpEventSource, FrameSink};
 use crate::services::acp_chat_service::bridge::MOBILE_CHAT_PREFIX;
-use crate::services::{AcpChatService, OrchestratorToken, UserPrompt};
+use crate::services::bridge_auth::BridgeCredentials;
+use crate::services::{AcpChatService, UserPrompt};
 use crate::utils::{AppError, AppResult};
 
 /// web 代理告知请求来源的头。缺失 / 不合法时按 `mobile`。
@@ -38,13 +39,13 @@ const DEFAULT_ORIGIN: &str = "mobile";
 
 #[derive(Clone)]
 pub struct AcpBridgeState {
-    token: OrchestratorToken,
+    creds: BridgeCredentials,
     app: AppHandle,
 }
 
 impl AcpBridgeState {
-    pub fn new(token: OrchestratorToken, app: AppHandle) -> Self {
-        Self { token, app }
+    pub fn new(creds: BridgeCredentials, app: AppHandle) -> Self {
+        Self { creds, app }
     }
 
     /// 惰性取服务：orchestrator 路由可能先于 `manage()` 构建。
@@ -86,16 +87,11 @@ pub fn router(state: AcpBridgeState) -> Router {
 
 async fn require_bearer(
     State(state): State<AcpBridgeState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let ok = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| state.token.matches(token));
-    if !ok {
+    // 会话令牌也放行，但剥掉来源头（见 bridge_auth）。
+    if !state.creds.authorize(&mut request) {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "UNAUTHORIZED",
@@ -242,6 +238,7 @@ async fn create_chat(
     }
     let app = state.app.clone();
     let chat_id = format!("{MOBILE_CHAT_PREFIX}{}", uuid::Uuid::new_v4());
+    ensure_mobile_reaper(service.clone());
     run_on_app(async move {
         // 与桌面「新建 Agent Chat」同一条命令：引擎只能来自受信注册表，
         // 不接受可执行路径；远端机器 / 运行配置不对手机开放。
@@ -265,6 +262,38 @@ async fn create_chat(
         Ok(chat_envelope(&service, snapshot))
     })
     .await
+}
+
+/// 手机建的 chat 的空闲回收：有手机 chat 时才跑（每 5 分钟一轮），全部回收完就退出，
+/// 下次新建再起。不按 chat 起常驻任务。
+fn ensure_mobile_reaper(service: Arc<AcpChatService>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(SWEEP_EVERY).await;
+            let reclaimed = service
+                .reclaim_idle_mobile_chats(
+                    crate::services::acp_chat_service::bridge::MOBILE_CHAT_IDLE,
+                )
+                .await;
+            if !reclaimed.is_empty() {
+                tracing::info!(count = reclaimed.len(), "reclaimed idle mobile ACP chats");
+            }
+            if !service.has_mobile_chats().await {
+                RUNNING.store(false, Ordering::Release);
+                // 退出窗口里又建了新 chat（其 ensure 看到的还是 running）：接着跑。
+                if service.has_mobile_chats().await && !RUNNING.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                return;
+            }
+        }
+    });
 }
 
 async fn get_chat(

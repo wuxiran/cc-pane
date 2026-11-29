@@ -47,6 +47,20 @@ pub struct MeshFrom {
     pub user: Option<String>,
 }
 
+/// 链路上游的原始来源与策略（docs/112 §5.3）：Bot A 在服务一条远程消息时再
+/// 转给 Bot B，B 的回合要按「最初是谁发起的」与「A 那条链路的策略」取更严一档。
+/// 本机接力由本机填；跨电脑时随请求体带给对端——它只会让结果更严。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshRelay {
+    /// 原始来源：`mobile` / `device:<名>`。
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<RemotePolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_kinds: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingPermission {
@@ -144,6 +158,18 @@ impl<T: Clone + Terminal> BoundedMap<T> {
         let value = guard.0.get_mut(key)?;
         f(value);
         Some(value.clone())
+    }
+
+    /// 只覆盖仍在表里的条目（期间被清除的不复活）。返回是否写入。
+    pub fn replace_if_present(&self, key: &str, value: T) -> bool {
+        let mut guard = self.lock();
+        match guard.0.get_mut(key) {
+            Some(slot) => {
+                *slot = value;
+                true
+            }
+            None => false,
+        }
     }
 
     /// 插入序（新 → 旧）。
@@ -251,6 +277,18 @@ mod tests {
         map.update("a", |m| m.status = MeshMessageStatus::Done);
         assert_eq!(map.get("a").unwrap().status, MeshMessageStatus::Done);
         assert_eq!(map.count_where(|m| !m.terminal()), 1);
+    }
+
+    #[test]
+    fn replace_if_present_does_not_resurrect_cleared_entries() {
+        let map = BoundedMap::new(4);
+        map.insert("a".into(), message("a", MeshMessageStatus::Running));
+        assert!(map.replace_if_present("a", message("a", MeshMessageStatus::Done)));
+        assert_eq!(map.get("a").unwrap().status, MeshMessageStatus::Done);
+        map.remove("a");
+        assert!(!map.replace_if_present("a", message("a", MeshMessageStatus::Done)));
+        assert!(map.get("a").is_none());
+        assert!(map.list().is_empty());
     }
 
     #[test]
