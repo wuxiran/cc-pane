@@ -182,8 +182,11 @@ struct IPadHomeView: View {
                             launching = nil
                             open(card.deckItem(computerId: link.id))
                         }) { tool, resumeId in
+                // 直接按窗格网格创建，并默认「适配本机尺寸」（TerminalLaunchFit）
+                let grid = launchGrid()
                 let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name,
-                                                 tool: tool, resumeId: resumeId)
+                                                 tool: tool, resumeId: resumeId, grid: grid)
+                TerminalLaunchFit.register(sessionId: id, grid: grid)
                 launching = nil
                 open(DeckItem(terminal: TerminalRoute(sessionId: id, title: target.project.displayName,
                                                       computerId: link.id)))
@@ -191,6 +194,13 @@ struct IPadHomeView: View {
         } else {
             ProgressView("正在连接电脑…").padding()
         }
+    }
+
+    private func launchGrid() -> TerminalGeometry {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let size = window?.bounds.size ?? .zero
+        let scale = window?.screen.scale ?? 2
+        return TerminalLaunchFit.launchGrid(window: size, cell: TerminalCellMetrics.cell(fontSize: 15, scale: scale))
     }
 
     // MARK: - 恢复

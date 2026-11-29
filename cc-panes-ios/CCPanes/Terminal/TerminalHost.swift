@@ -70,8 +70,9 @@ enum TerminalFocusGate {
 ///
 /// 共享 PTY 的网格属于 PTY（通常由电脑端决定）：本端终端的列数 / 行数**恒等于**
 /// PTY 网格，绝不按窗格宽度重新折行——否则 Ink 等 TUI 的光标相对定位、擦行、
-/// 分隔线全部错位。窗格放不下时先缩字号（不低于 `minFontSize`），再放不下就在
-/// 外层 viewport 里横向 / 纵向滚动。「适配本机」则反过来把 PTY 改成本机网格。
+/// 分隔线全部错位。字号取能完整放下 PTY 网格的最大值：窗格大就放大（不超过 `fitMaxFontSize`），
+/// 窗格小就缩小（不低于 `minFontSize`），再放不下就在外层 viewport 里横向 / 纵向滚动。
+/// 「适配本机」则反过来把 PTY 改成本机网格。
 @MainActor
 final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     var onInput: ((String) -> Void)?
@@ -108,12 +109,20 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     }()
     private var appliedFontSize: CGFloat = 0
     private var appliedGrid: TerminalGeometry?
+    /// 上次算字号的输入（网格 + 区域）：没变就沿用，免得每次 layout 都逐档试字号。
+    private var fitKey: FitKey?
     private var reportedLocalGrid: TerminalGeometry?
     /// SwiftTerm 实际生效的网格（sizeChanged 回报），用于核对是否与 PTY 一致。
     private(set) var renderedGrid: TerminalGeometry?
 
-    private var maxFontSize: CGFloat {
+    /// 舒适字号：「适配本机」网格与未知网格时用。
+    private var comfortableFontSize: CGFloat {
         traitCollection.horizontalSizeClass == .regular ? 15 : 13
+    }
+
+    /// 跟随 PTY 网格时可放大到的上限（iPad 22pt / iPhone 18pt）。
+    private var fitMaxFontSize: CGFloat {
+        traitCollection.userInterfaceIdiom == .pad ? 22 : 18
     }
 
     private var minFontSize: CGFloat {
@@ -154,6 +163,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView = TerminalView(frame: .zero)
         appliedFontSize = 0
         appliedGrid = nil
+        fitKey = nil
         renderedGrid = nil
         ptyGeometry = geometry
         installTerminalView()
@@ -206,7 +216,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         guard let grid = ptyGeometry else {
             // 网格未知（旧服务端）：按窗格自适应
             guard hasBounds else { return }
-            setFontSize(maxFontSize)
+            setFontSize(comfortableFontSize)
             setTerminalFrame(bounds.size)
             viewport.contentSize = bounds.size
             terminalView.layoutIfNeeded()
@@ -215,19 +225,19 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         // 窗格还没尺寸（快照先于首次布局到达）也要先把网格定成 PTY 网格：否则 SwiftTerm
         // 按默认 80 列解析回放，等布局落定再 resize 时整屏已经折乱
         let size = hasBounds
-            ? TerminalCellMetrics.fittingFontSize(
-                cols: grid.cols, rows: grid.rows, in: bounds.size,
-                maxSize: maxFontSize, minSize: minFontSize, scale: scale)
-            : (appliedFontSize > 0 ? appliedFontSize : maxFontSize)
+            ? fittedFontSize(grid: grid, area: bounds.size, scale: scale)
+            : (appliedFontSize > 0 ? appliedFontSize : comfortableFontSize)
         let cell = TerminalCellMetrics.cell(fontSize: size, scale: scale)
         // 恰好 cols×rows 格 + 半格余量：SwiftTerm 按 floor(边长 / 格) 取网格，余量吸收浮点误差
         let content = CGSize(width: CGFloat(grid.cols) * cell.width + cell.width / 2,
                              height: CGFloat(grid.rows) * cell.height + cell.height / 2)
         let regrid = grid != appliedGrid || abs(size - appliedFontSize) > 0.01
+        // 放得下时横向居中（纵向贴顶，和普通终端一致）；放不下时贴左，交给 viewport 滚动
+        let inset = hasBounds ? max(0, ((bounds.width - content.width) / 2).rounded(.down)) : 0
         // 先定 frame 再换字号：换字号时 SwiftTerm 按当前 frame 重算网格，一步到位不经过中间网格
-        setTerminalFrame(content)
+        setTerminalFrame(content, x: inset)
         setFontSize(size)
-        viewport.contentSize = content
+        viewport.contentSize = CGSize(width: content.width + inset, height: content.height)
         terminalView.layoutIfNeeded()
         if regrid, hasBounds {
             appliedGrid = grid
@@ -246,14 +256,31 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.font = TerminalCellMetrics.font(size)
     }
 
-    private func setTerminalFrame(_ size: CGSize) {
-        let frame = CGRect(origin: .zero, size: size)
+    private func fittedFontSize(grid: TerminalGeometry, area: CGSize, scale: CGFloat) -> CGFloat {
+        let key = FitKey(grid: grid, area: area, scale: scale, max: fitMaxFontSize, min: minFontSize)
+        if key == fitKey, appliedFontSize > 0 { return appliedFontSize }
+        fitKey = key
+        return TerminalCellMetrics.fittingFontSize(cols: grid.cols, rows: grid.rows, in: area,
+                                                   maxSize: key.max, minSize: key.min, scale: scale)
+    }
+
+    private struct FitKey: Equatable {
+        var grid: TerminalGeometry
+        var area: CGSize
+        var scale: CGFloat
+        var max: CGFloat
+        var min: CGFloat
+    }
+
+    private func setTerminalFrame(_ size: CGSize, x: CGFloat = 0) {
+        let frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
         if terminalView.frame != frame { terminalView.frame = frame }
     }
 
     private func reportLocalGrid() {
         guard let grid = comfortableGrid(), grid != reportedLocalGrid else { return }
         reportedLocalGrid = grid
+        if keyBarPlacement.isInline { TerminalLaunchFit.notePaneGrid(grid) }
         onLocalGrid?(grid)
     }
 
@@ -261,7 +288,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     func comfortableGrid() -> TerminalGeometry? {
         let height = bounds.height - reservedKeyBarHeight
         guard bounds.width > 0, height > 0 else { return nil }
-        let cell = TerminalCellMetrics.cell(fontSize: maxFontSize, scale: window?.screen.scale ?? UIScreen.main.scale)
+        let cell = TerminalCellMetrics.cell(fontSize: comfortableFontSize, scale: window?.screen.scale ?? UIScreen.main.scale)
         let cols = Int(bounds.width / cell.width)
         let rows = Int(height / cell.height)
         return TerminalGeometry(cols: max(cols, 20), rows: max(rows, 5))

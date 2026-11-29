@@ -45,6 +45,11 @@ final class TerminalSession {
         self.sessionId = sessionId
         self.api = api
         self.canWrite = canWrite
+        // iPad 新建的会话：按窗格网格创建，默认适配本机（创建网格算本端发出的，不算电脑端收回）
+        if canWrite, let grid = TerminalLaunchFit.launchGrid(for: sessionId) {
+            fitsLocal = true
+            lastSentGrid = grid
+        }
     }
 
     var isInteractive: Bool { canWrite && phase == .connected }
@@ -93,7 +98,11 @@ final class TerminalSession {
                 self.apply(restored)
                 // 不在这里清退避：REST 通 ≠ WS 通（WS 握不上时快照照样成功，会退化成 1s 热循环）
                 // WS 可能在快照途中已收到 exit；那时保持 exited
-                if case .exited = self.phase {} else { self.phase = .connected }
+                if case .exited = self.phase {} else {
+                    self.phase = .connected
+                    // apply() 时还没连上（isInteractive 为假），适配本机要在这里补一次
+                    self.applyLocalFit()
+                }
             } catch let error as APIError where !error.isNetwork {
                 guard self.generation == gen, self.resyncToken == token else { return }
                 self.phase = .failed(error.localizedDescription)
@@ -165,6 +174,7 @@ final class TerminalSession {
 
     private func applyLocalFit() {
         guard fitsLocal, isInteractive, let grid = localGrid else { return }
+        TerminalLaunchFit.consume(sessionId)
         if grid == ptyGeometry {
             lastSentGrid = grid
             return

@@ -42,6 +42,50 @@ final class TerminalGridTests: XCTestCase {
                                                            maxSize: 15, minSize: 5, scale: 2, cell: cell), 5)
     }
 
+    /// 窗格比 PTY 网格大：放大到能完整放下的最大字号，但不超过上限。
+    func testFittingFontGrowsUpToMaximum() {
+        let cell: (CGFloat, CGFloat) -> CGSize = { size, _ in CGSize(width: size * 0.6, height: size * 1.2) }
+        // 60 列 × 0.6 × 20pt = 720 ≤ 720；行 20 × 1.2 × 20 = 480 ≤ 1000
+        XCTAssertEqual(TerminalCellMetrics.fittingFontSize(cols: 60, rows: 20, in: CGSize(width: 720, height: 1000),
+                                                           maxSize: 22, minSize: 6, scale: 2, cell: cell), 20)
+        // 窗格极大 → 封顶 22
+        XCTAssertEqual(TerminalCellMetrics.fittingFontSize(cols: 40, rows: 10, in: CGSize(width: 4000, height: 4000),
+                                                           maxSize: 22, minSize: 6, scale: 2, cell: cell), 22)
+        // 行数决定：30 行 × 1.2 × s ≤ 540 → s = 15
+        XCTAssertEqual(TerminalCellMetrics.fittingFontSize(cols: 40, rows: 30, in: CGSize(width: 4000, height: 540),
+                                                           maxSize: 22, minSize: 6, scale: 2, cell: cell), 15)
+    }
+
+    /// 真实字号：iPad 大窗格里小网格的终端铺满（字号大于舒适字号 15），不再只占左上角。
+    @MainActor
+    func testSmallPtyGridFillsLargePane() {
+        let container = TerminalContainer(frame: CGRect(x: 0, y: 0, width: 1100, height: 900))
+        container.reset(geometry: g(64, 30))
+        container.layoutIfNeeded()
+        XCTAssertEqual(container.renderedGrid, g(64, 30))
+        let size = TerminalCellMetrics.fittingFontSize(cols: 64, rows: 30, in: CGSize(width: 1100, height: 900),
+                                                       maxSize: 22, minSize: 6, scale: 2)
+        XCTAssertGreaterThan(size, 15)
+    }
+
+    func testLaunchGridEstimateSubtractsSidebar() {
+        let cell = CGSize(width: 10, height: 20)
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 1300, height: 1000), cell: cell), g(100, 40))
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 600, height: 1000), cell: cell), g(60, 40))
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: .zero, cell: cell), g(20, 5))
+    }
+
+    /// iPad 新建的会话默认开启「适配本机」。
+    @MainActor
+    func testRegisteredLaunchDefaultsToFitLocal() {
+        TerminalLaunchFit.register(sessionId: "fit-1", grid: g(100, 40))
+        defer { TerminalLaunchFit.consume("fit-1") }
+        let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
+        XCTAssertTrue(TerminalSession(sessionId: "fit-1", api: api, canWrite: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "fit-1", api: api, canWrite: false).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "other", api: api, canWrite: true).fitsLocal)
+    }
+
     /// 回归：iPad 窗格宽度与 PTY 列数无关，SwiftTerm 实际网格必须恰好等于 PTY 网格。
     @MainActor
     func testRenderedGridMatchesPtyGeometry() {
