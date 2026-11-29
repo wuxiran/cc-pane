@@ -37,10 +37,13 @@ export default function ProviderAlertIndicator({ terminalContext }: { terminalCo
             data-cache-low={cacheLow ? "true" : undefined}
             data-injection={injection ? "true" : undefined}
             aria-label={label}
-            disabled={!clickable}
-            className="flex shrink-0 items-center rounded p-0.5 enabled:hover:bg-[var(--app-hover)]"
+            // 不用原生 disabled：WebKit 对 disabled 按钮不派发 hover，tooltip 弹不出来，键盘也聚焦不到。
+            aria-disabled={!clickable}
+            className="flex shrink-0 items-center rounded p-0.5 aria-[disabled=false]:hover:bg-[var(--app-hover)] aria-disabled:cursor-default"
             style={{ color: "var(--app-status-danger)" }}
-            onClick={() => setDialogOpen(true)}
+            onClick={() => {
+              if (clickable) setDialogOpen(true);
+            }}
           >
             <CircleAlert className="size-3.5" aria-hidden="true" />
           </button>
