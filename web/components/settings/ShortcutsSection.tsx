@@ -35,6 +35,7 @@ const actionI18nKeys: Record<string, string> = {
   "terminal-zoom-reset": "terminal-zoom-reset",
   "terminal-rebuild-display": "terminal-rebuild-display",
   "voice-input": "voice-input",
+  "copy-ccp-id": "copy-ccp-id",
   "toggle-right-dock": "toggle-right-dock",
 };
 

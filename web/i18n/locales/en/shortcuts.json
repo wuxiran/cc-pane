@@ -57,5 +57,9 @@
   "palettePreviewMessages": "{{count}} messages",
   "palettePreviewNoContent": "No content has been read for this session yet.",
   "palettePreviewChatOnly": "Agent chats only preview their title and folder for now. Open one to see the full conversation.",
-  "relaunch-claude-sessions": "Restart all Claude sessions (after switching rec account)"
+  "relaunch-claude-sessions": "Restart all Claude sessions (after switching rec account)",
+  "copy-ccp-id": "Copy CCP ID",
+  "copyCcpIdDone": "Copied CCP ID: {{id}}",
+  "copyCcpIdEmpty": "No active tab — nothing to copy",
+  "copyCcpIdFailed": "Failed to copy CCP ID: {{error}}"
 }

@@ -1454,45 +1454,6 @@ impl Default for TerminalSettings {
     }
 }
 
-impl Default for ShortcutSettings {
-    fn default() -> Self {
-        let mut bindings = HashMap::new();
-        bindings.insert("toggle-sidebar".to_string(), "Ctrl+B".to_string());
-        bindings.insert("toggle-fullscreen".to_string(), "F11".to_string());
-        bindings.insert("new-tab".to_string(), "Ctrl+T".to_string());
-        bindings.insert("close-tab".to_string(), "Ctrl+W".to_string());
-        bindings.insert("reopen-closed-tab".to_string(), "Ctrl+Shift+T".to_string());
-        bindings.insert("settings".to_string(), "Ctrl+,".to_string());
-        bindings.insert("command-palette".to_string(), "Ctrl+K".to_string());
-        bindings.insert("shortcut-cheatsheet".to_string(), "Ctrl+/".to_string());
-        bindings.insert("toggle-layouts".to_string(), "Ctrl+Alt+L".to_string());
-        bindings.insert("split-right".to_string(), "Ctrl+\\".to_string());
-        bindings.insert("split-down".to_string(), "Ctrl+-".to_string());
-        bindings.insert("focus-pane-left".to_string(), "Alt+Left".to_string());
-        bindings.insert("focus-pane-right".to_string(), "Alt+Right".to_string());
-        bindings.insert("focus-pane-up".to_string(), "Alt+Up".to_string());
-        bindings.insert("focus-pane-down".to_string(), "Alt+Down".to_string());
-        bindings.insert("next-tab".to_string(), "Ctrl+Tab".to_string());
-        bindings.insert("prev-tab".to_string(), "Ctrl+Shift+Tab".to_string());
-        bindings.insert("terminal-zoom-in".to_string(), "Ctrl+=".to_string());
-        bindings.insert("terminal-zoom-out".to_string(), "Ctrl+-".to_string());
-        bindings.insert("terminal-zoom-reset".to_string(), "Ctrl+0".to_string());
-        bindings.insert("voice-input".to_string(), "Ctrl+Alt+M".to_string());
-        for i in 1..=9 {
-            bindings.insert(format!("switch-tab-{}", i), format!("Ctrl+{}", i));
-        }
-        for i in 1..=9 {
-            bindings.insert(format!("switch-layout-{}", i), format!("Alt+{}", i));
-        }
-        // 右侧面板：显示/隐藏 + 按竖栏顺序切视图（mac 上即 ⌘⌥B / ⌘⌥1..9）。
-        bindings.insert("toggle-right-dock".to_string(), "Ctrl+Alt+B".to_string());
-        for i in 1..=9 {
-            bindings.insert(format!("focus-dock-view-{}", i), format!("Ctrl+Alt+{}", i));
-        }
-        Self { bindings }
-    }
-}
-
 impl Default for NotificationSettings {
     fn default() -> Self {
         Self {

@@ -12,10 +12,10 @@ import {
   useFileBrowserStore,
   useEditorTabsStore,
   useSettingsStore,
+  useTerminalStatusStore,
 } from "@/stores";
 import { isTauriRuntime } from "@/services/runtime";
-import { computeGlobalTabNumbers } from "@/lib/tabNumbering";
-import { collectPanels } from "@/lib/paneTree";
+import { buildPanesQueryPayload } from "./orchestratorPanesQuery";
 import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
 import {
   notifyOpenedInOtherLayout,
@@ -389,43 +389,11 @@ export function useOrchestratorListener() {
             event.payload
           );
           const panesStore = usePanesStore.getState();
-          const currentLayoutId = panesStore.currentLayoutId;
-          const layouts = panesStore.listLayouts().map((layout) => {
-            const panels = collectPanels(layout.rootPane);
-            const tabNumbers = computeGlobalTabNumbers(layout.rootPane);
-            const panes = panels.map((p) => ({
-              paneId: p.id,
-              layoutId: layout.id,
-              tabCount: p.tabs.length,
-              isActive: layout.id === currentLayoutId && p.id === layout.activePaneId,
-              tabs: p.tabs.map((t) => ({
-                id: t.id,
-                displayNumber: tabNumbers.get(t.id) ?? null,
-                title: t.title,
-                contentType: t.contentType,
-                projectPath: t.projectPath,
-                sessionId: t.sessionId,
-              })),
-            }));
-            return {
-              id: layout.id,
-              name: layout.name,
-              isCurrent: layout.id === currentLayoutId,
-              activePaneId: layout.activePaneId,
-              panes,
-              total: panes.length,
-            };
-          });
-          const currentLayout = layouts.find((layout) => layout.id === currentLayoutId);
-          const panes = currentLayout?.panes ?? [];
-          const total = panes.length;
-          const data = JSON.stringify({
-            panes,
-            total,
-            layouts,
-            currentLayoutId,
-            layoutCount: layouts.length,
-          });
+          const data = JSON.stringify(buildPanesQueryPayload({
+            layouts: panesStore.listLayouts(),
+            currentLayoutId: panesStore.currentLayoutId,
+            liveness: useTerminalStatusStore.getState().statusMap,
+          }));
           await invoke("respond_orchestrator_query", {
             requestId: event.payload.requestId,
             data,
