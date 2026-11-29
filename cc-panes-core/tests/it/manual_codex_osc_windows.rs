@@ -3,7 +3,7 @@
 //! 这是确定性 resume id 绑定（osc_resume_capture）的 Windows 侧前提验证，
 //! 走与运行时完全相同的 PTY 栈（portable-pty → ConPTY）。需要本机已安装并登录 codex。
 //!
-//! 运行：cargo test -p cc-panes-core --test manual_codex_osc_windows -- --ignored --nocapture
+//! 运行：cargo test -p cc-panes-core --test it manual_codex_osc_windows -- --ignored --nocapture
 
 #![cfg(windows)]
 

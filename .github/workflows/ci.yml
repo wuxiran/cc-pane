@@ -76,17 +76,13 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # rust-cache 而非裸 actions/cache：①缓存键含 rustc 版本——旧键只看 Cargo.lock，
+      # stable 升版后恢复出的 target/ 全部作废、却因键命中永不重存，每次都全量重编依赖；
+      # ②保存前剪掉本仓库 crate 的产物与 incremental/，只留依赖，缓存体积可控
+      # （曾因恢复缓存写满系统盘）；③自动设 CARGO_INCREMENTAL=0，CI 不需要增量。
+      # target 目录与上面的 CARGO_TARGET_DIR 一致（仓库根 target/）。
       - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+        uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -112,11 +108,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
 
-      # --no-fail-fast：单个测试二进制失败不得掩盖其余包的结果——实测
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # nextest：每个测试独立进程、跨二进制统一调度，慢测试不再把同一二进制里的
+      # 其余测试拖成串行尾巴。--no-fail-fast：单个测试失败不得掩盖其余结果——实测
       # start_runner_integration flaky 时曾把 cc-panes-core 的整组集成测试
       # 挡在 fail-fast 后面，真实失败（terminal_path_link 意图锁）随之漏网。
       - name: Run tests
-        run: cargo test --workspace --no-fail-fast
+        run: cargo nextest run --workspace --no-fail-fast
+
+      # nextest 不跑 doctest，单独补上以保持与原 cargo test --workspace 同等覆盖。
+      - name: Run doctests
+        run: cargo test --workspace --doc --no-fail-fast
 
   tauri-build-check:
     name: Tauri Build Check (${{ matrix.os }})
@@ -150,17 +156,13 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # rust-cache 而非裸 actions/cache：①缓存键含 rustc 版本——旧键只看 Cargo.lock，
+      # stable 升版后恢复出的 target/ 全部作废、却因键命中永不重存，每次都全量重编依赖；
+      # ②保存前剪掉本仓库 crate 的产物与 incremental/，只留依赖，缓存体积可控
+      # （曾因恢复缓存写满系统盘）；③自动设 CARGO_INCREMENTAL=0，CI 不需要增量。
+      # target 目录与上面的 CARGO_TARGET_DIR 一致（仓库根 target/）。
       - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+        uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
         run: npm ci
