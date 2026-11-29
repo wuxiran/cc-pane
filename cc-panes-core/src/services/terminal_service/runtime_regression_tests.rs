@@ -273,3 +273,108 @@ fn submitted_input_releases_hook_idle_guard() {
         (SessionStatus::Active, false),
     );
 }
+
+#[test]
+fn enter_coalesced_with_focus_report_releases_hook_idle_guard() {
+    // 前端 terminalInputQueue 会把回车与紧随的焦点上报拼成一次写入。
+    let (service, _dir) = terminal_service_for_test();
+    install_recording_session(&service, "coalesced", Arc::new(Mutex::new(Vec::new())));
+    let (status, hook) = session_status_handles(&service, "coalesced");
+    service.apply_hook_status("coalesced", SessionStatus::Idle);
+    *hook.lock().unwrap() = Some(Instant::now() - Duration::from_secs(120));
+    service.write("coalesced", "x\r\x1b[O").unwrap();
+    assert!(hook.lock().unwrap().is_none());
+    assert_eq!(
+        update_pty_status(&status, &hook, false, SessionStatus::Active, Instant::now()),
+        (SessionStatus::Active, false),
+    );
+}
+
+#[test]
+fn submit_text_releases_hook_idle_guard() {
+    let (service, _dir) = terminal_service_for_test();
+    install_recording_session(&service, "submit", Arc::new(Mutex::new(Vec::new())));
+    let (status, hook) = session_status_handles(&service, "submit");
+    service.apply_hook_status("submit", SessionStatus::Idle);
+    *hook.lock().unwrap() = Some(Instant::now() - Duration::from_secs(120));
+    service.submit_text_to_session("submit", "hello").unwrap();
+    assert!(hook.lock().unwrap().is_none());
+    assert_eq!(*status.lock().unwrap(), SessionStatus::Idle);
+    assert_eq!(
+        update_pty_status(&status, &hook, false, SessionStatus::Active, Instant::now()),
+        (SessionStatus::Active, false),
+    );
+}
+
+#[test]
+fn single_redraw_burst_does_not_release_hook_idle_guard() {
+    let status = Mutex::new(SessionStatus::Idle);
+    let hook = Mutex::new(Some(Instant::now()));
+    let mut streak = IdleOutputStreak::default();
+    let start = Instant::now();
+    // 聚焦重绘：几十毫秒内的几个 chunk，然后安静。
+    for ms in [0u64, 20, 40, 80, 150] {
+        assert!(!release_hook_idle_on_sustained_output(
+            &status,
+            &hook,
+            &mut streak,
+            start + Duration::from_millis(ms),
+        ));
+    }
+    // 间隔超过 1 秒后的又一次突发重新计时，不与上一段累加。
+    for ms in [3_000u64, 3_050, 3_200, 5_000, 5_100] {
+        assert!(!release_hook_idle_on_sustained_output(
+            &status,
+            &hook,
+            &mut streak,
+            start + Duration::from_millis(ms),
+        ));
+    }
+    assert!(hook.lock().unwrap().is_some());
+    assert_eq!(
+        update_pty_status(&status, &hook, false, SessionStatus::Active, start).0,
+        SessionStatus::Idle
+    );
+}
+
+#[test]
+fn sustained_output_releases_hook_idle_guard() {
+    let status = Mutex::new(SessionStatus::Idle);
+    let hook = Mutex::new(Some(Instant::now()));
+    let mut streak = IdleOutputStreak::default();
+    let start = Instant::now();
+    let mut released_at = None;
+    // 每 500ms 一个 chunk，持续 5 秒（例如 shell 里跑 build）。
+    for step in 0..=10u64 {
+        let now = start + Duration::from_millis(step * 500);
+        if release_hook_idle_on_sustained_output(&status, &hook, &mut streak, now) {
+            released_at = Some(step * 500);
+            break;
+        }
+    }
+    assert_eq!(released_at, Some(4_000));
+    assert!(hook.lock().unwrap().is_none());
+    let later = start + Duration::from_secs(5) + Duration::from_secs(60);
+    assert_eq!(
+        update_pty_status(&status, &hook, false, SessionStatus::Active, later),
+        (SessionStatus::Active, false),
+    );
+}
+
+#[test]
+fn sustained_output_streak_ignores_non_idle_status() {
+    // 非 Idle（例如 hook Thinking）期间的输出不计入，也不碰 hook 时间戳。
+    let status = Mutex::new(SessionStatus::Thinking);
+    let hook = Mutex::new(Some(Instant::now()));
+    let mut streak = IdleOutputStreak::default();
+    let start = Instant::now();
+    for step in 0..=20u64 {
+        assert!(!release_hook_idle_on_sustained_output(
+            &status,
+            &hook,
+            &mut streak,
+            start + Duration::from_millis(step * 500),
+        ));
+    }
+    assert!(hook.lock().unwrap().is_some());
+}
