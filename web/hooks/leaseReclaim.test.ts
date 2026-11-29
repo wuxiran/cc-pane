@@ -94,6 +94,14 @@ describe("reclaimSessionLease", () => {
     expect(setSessionLeaseReadOnly).not.toHaveBeenCalled();
   });
 
+  it("Web 远程来源被拒（设置未开启）时返回 remote-denied", async () => {
+    adoptSession.mockResolvedValue(false);
+    forceAdoptSession.mockRejectedValue(new Error("[FORCE_ADOPT_REMOTE_DENIED] disabled"));
+
+    await expect(reclaimSessionLease("s1")).resolves.toBe("remote-denied");
+    expect(setSessionLeaseReadOnly).not.toHaveBeenCalled();
+  });
+
   it("其它强制抢占错误返回 failed", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     adoptSession.mockResolvedValue(false);

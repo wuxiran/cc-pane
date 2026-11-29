@@ -24,12 +24,16 @@ export type LeaseReclaimResult =
    * 终端 daemon 过旧、不认识 `force`（后端回 `FORCE_CLAIM_UNSUPPORTED`）。
    */
   | "force-unsupported"
+  /** Web 远程来源（浏览器 / 手机）请求强制抢占，但设置未开启「允许远程强制抢占」。 */
+  | "remote-denied"
   /** IPC/网络等其它失败。 */
   | "failed";
 
 const FORCE_COMMAND = "force_adopt_terminal_session";
 /** 后端对「daemon 不认识 force」的结构化错误码（Tauri 拒绝体 `code` / web 错误文本里的 `[CODE]`）。 */
 const FORCE_UNSUPPORTED_CODE = "FORCE_CLAIM_UNSUPPORTED";
+/** Web 后端对远程来源强制抢占的拒绝码（设置默认关）。 */
+const REMOTE_DENIED_CODE = "FORCE_ADOPT_REMOTE_DENIED";
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -70,6 +74,7 @@ export async function reclaimSessionLease(sessionId: string): Promise<LeaseRecla
       granted = await terminalService.forceAdoptSession(sessionId);
     } catch (error) {
       if (isForceAdoptUnsupported(error)) return "force-unsupported";
+      if (errorText(error).includes(REMOTE_DENIED_CODE)) return "remote-denied";
       console.warn("[lease-reclaim] force adopt failed", { sessionId, error: errorText(error) });
       return "failed";
     }

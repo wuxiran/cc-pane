@@ -310,6 +310,35 @@ fn report_claim_lost(session_id: &str) {
     }
 }
 
+type OwnedLeases = std::sync::Mutex<std::collections::HashMap<String, Arc<OwnedSessionLease>>>;
+
+/// 续租判定丢租后的移除：只有表里**仍是本轮续租用的那份租约**才移除并上报。
+///
+/// 续租请求在途时用户可能刚强制抢回（`force_adopt_session` 换入新租约）：
+/// 旧租约的 409 是抢回之前的裁决，若照删就会把刚抢到的写权限从续租表里摘掉，
+/// 30s 后真掉租，且前端被错误地打回只读。`Arc::ptr_eq` 复核挡住这一手。
+fn remove_lost_lease(
+    owned: &OwnedLeases,
+    session_id: &str,
+    lease: &Arc<OwnedSessionLease>,
+) -> bool {
+    let Ok(mut guard) = owned.lock() else {
+        return false;
+    };
+    if !guard
+        .get(session_id)
+        .is_some_and(|current| Arc::ptr_eq(current, lease))
+    {
+        tracing::debug!(
+            session_id = %session_id,
+            "stale renewal verdict ignored; lease was replaced (force adopt)"
+        );
+        return false;
+    }
+    guard.remove(session_id);
+    true
+}
+
 #[derive(Clone)]
 pub struct DaemonTerminalBackend {
     client: TerminalDaemonClient,
@@ -318,8 +347,7 @@ pub struct DaemonTerminalBackend {
     ///
     /// 续租线程只持 `Weak`：本类型是 `Clone` 的，用 `Drop` 停线程会让任意一个克隆
     /// 析构就掐掉所有实例的续租。改成最后一个 backend 释放时 upgrade 失败自然退出。
-    owned_sessions:
-        Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<OwnedSessionLease>>>>,
+    owned_sessions: Arc<OwnedLeases>,
 }
 
 /// Per-session cancellation fence. Release and renewal serialize on this gate, so a renewal that
@@ -390,7 +418,7 @@ impl DaemonTerminalBackend {
                                             return (session_id, None);
                                         }
                                         let outcome = client.claim_session(&session_id, None);
-                                        (session_id, Some(outcome))
+                                        (session_id, Some((lease.clone(), outcome)))
                                     }).map_err(|error| {
                                         tracing::warn!(%error, "claim renewal thread unavailable; retrying on next bounded sweep");
                                     }).ok()
@@ -398,7 +426,7 @@ impl DaemonTerminalBackend {
                                 .collect();
 
                             for handle in handles {
-                                let Ok((session_id, Some(outcome))) = handle.join() else {
+                                let Ok((session_id, Some((lease, outcome)))) = handle.join() else {
                                     continue;
                                 };
                                 match outcome {
@@ -406,14 +434,13 @@ impl DaemonTerminalBackend {
                                     Ok(false) => {
                                         // 被别的实例接手, 或会话已消失。不重试抢占：
                                         // 两个实例交替抢租约会让输入交错。
-                                        tracing::warn!(
-                                            session_id = %session_id,
-                                            "lost session write claim; dropping to read-only"
-                                        );
-                                        if let Ok(mut guard) = owned.lock() {
-                                            guard.remove(&session_id);
+                                        if remove_lost_lease(&owned, &session_id, &lease) {
+                                            tracing::warn!(
+                                                session_id = %session_id,
+                                                "lost session write claim; dropping to read-only"
+                                            );
+                                            report_claim_lost(&session_id);
                                         }
-                                        report_claim_lost(&session_id);
                                     }
                                     Err(error) => {
                                         tracing::debug!(
@@ -444,6 +471,17 @@ impl DaemonTerminalBackend {
             owned
                 .entry(session_id.to_string())
                 .or_insert_with(|| Arc::new(OwnedSessionLease::default()));
+        }
+    }
+
+    /// 强制抢回后**换入新租约**（而不是沿用旧的）：在途续租拿着旧租约的 409 裁决，
+    /// 回来时经 `remove_lost_lease` 的 `Arc::ptr_eq` 复核认出自己已过期，不会误删。
+    fn replace_owned(&self, session_id: &str) {
+        if let Ok(mut owned) = self.owned_sessions.lock() {
+            owned.insert(
+                session_id.to_string(),
+                Arc::new(OwnedSessionLease::default()),
+            );
         }
     }
 
@@ -918,7 +956,7 @@ impl TerminalBackend for DaemonTerminalBackend {
     fn force_adopt_session(&self, session_id: &str) -> AppResult<bool> {
         let granted = self.client.force_claim_session(session_id)?;
         if granted {
-            self.remember_owned(session_id);
+            self.replace_owned(session_id);
         }
         Ok(granted)
     }
@@ -1140,6 +1178,64 @@ mod tests {
             TerminalDaemonClient::new(addr.to_string(), "secret")
                 .with_timeout(Duration::from_secs(1)),
         )
+    }
+
+    #[test]
+    fn force_adopt_replaces_lease_so_stale_renewal_verdict_cannot_drop_it() {
+        let (addr, requests) = spawn_response_server(http_json_response(
+            "200 OK",
+            r#"{"sessionId":"s1","owner":"me","granted":true,"forced":true,"previousOwner":"other"}"#,
+        ));
+        let backend = backend_for(addr);
+        backend.remember_owned("s1");
+        // 续租线程本轮拿着的旧租约快照，其 claim 请求在途。
+        let stale = backend
+            .owned_sessions
+            .lock()
+            .unwrap()
+            .get("s1")
+            .cloned()
+            .unwrap();
+
+        assert!(backend.force_adopt_session("s1").expect("force adopt"));
+        assert!(requests.recv().unwrap().contains(r#""force":true"#));
+        let fresh = backend
+            .owned_sessions
+            .lock()
+            .unwrap()
+            .get("s1")
+            .cloned()
+            .unwrap();
+        assert!(
+            !Arc::ptr_eq(&stale, &fresh),
+            "force adopt must swap in a new lease"
+        );
+
+        // 旧租约的 409 裁决（抢回之前做出的）回来了：不得摘掉新租约，也不得上报丢租。
+        assert!(!remove_lost_lease(&backend.owned_sessions, "s1", &stale));
+        assert!(backend
+            .owned_sessions
+            .lock()
+            .unwrap()
+            .get("s1")
+            .is_some_and(|current| Arc::ptr_eq(current, &fresh)));
+    }
+
+    #[test]
+    fn renewal_verdict_for_current_lease_still_drops_it() {
+        let backend = backend_for("127.0.0.1:9".parse().unwrap());
+        backend.remember_owned("s1");
+        let current = backend
+            .owned_sessions
+            .lock()
+            .unwrap()
+            .get("s1")
+            .cloned()
+            .unwrap();
+        assert!(remove_lost_lease(&backend.owned_sessions, "s1", &current));
+        assert!(backend.owned_sessions.lock().unwrap().is_empty());
+        // 已移除后重复裁决是 no-op。
+        assert!(!remove_lost_lease(&backend.owned_sessions, "s1", &current));
     }
 
     #[test]

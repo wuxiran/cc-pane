@@ -40,7 +40,7 @@ import { cancelTerminalLaunch, isTerminalReclaimKillReason, withTerminalLaunchDe
 import {
   addSubscriber, assertCreateSessionRequest, compactCreateSessionRequest,
   countTerminalInputChars, debugTerminalService, disposeTerminalSessionResources,
-  isSessionClaimedError, isWebSocketDesyncMessage, parseWebSocketOutput,
+  isSessionClaimedError, webSocketControlType, parseWebSocketOutput,
   removeSubscriber, summarizeTerminalInput,
 } from "./terminalServiceShared";
 export { isSessionClaimedError };import type {
@@ -431,10 +431,9 @@ function ensureWebSocket(sessionId: string): void {
 
   socket.onmessage = (event) => {
     if (killedSessions.has(sessionId)) return;
-    if (isWebSocketDesyncMessage(event.data)) {
-      dispatchDaemonDesync(sessionId);
-      return;
-    }
+    const control = webSocketControlType(event.data);
+    if (control === "desync") return dispatchDaemonDesync(sessionId);
+    if (control === "claim-lost") return notifySessionClaimLost(sessionId);
     const { data, endSeq } = parseWebSocketOutput(event.data);
     if (!data) return;
     if (dispatchOutput(sessionId, data, endSeq)) return;

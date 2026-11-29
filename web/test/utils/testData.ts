@@ -220,6 +220,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       lockOnIdleMinutes: 30,
       remoteReadOnly: false,
       remoteAuthenticatedWrite: false,
+      allowRemoteForceAdopt: false,
     },
     orchestrator: {
       bindMode: "auto",

@@ -11,7 +11,7 @@ use std::{net::SocketAddr, path::PathBuf, process::Command, sync::Arc};
 
 use cc_cli_adapters::CliToolRegistry;
 use cc_panes_core::{
-    events::NoopNotifier,
+    events::{EventEmitter, NoopNotifier},
     repository::{
         Database, HistoryRepository, ProjectRepository, RunnerRepository, SessionIndexRepository,
         SpecRepository, TaskBindingRepository, TodoRepository, UsageStatsRepository,
@@ -672,6 +672,21 @@ struct BackendState {
     output_mode: TerminalOutputMode,
 }
 
+/// 本进程的续租线程丢租时（另一个实例强制抢占 / 租约过期被接手），经既有 per-session
+/// WS 推 `{"type":"claim-lost"}` 给浏览器/手机端，与 Tauri 端的 `terminal-claim-lost` 同义。
+/// 事件产生于本进程、不跨 daemon 边界，不进 `boundary_events` 契约表。
+fn register_claim_lost_push(ws_emitter: Arc<WsEmitter>) {
+    cc_panes_core::services::set_claim_lost_hook(Box::new(move |session_id| {
+        if session_id.is_empty() {
+            return;
+        }
+        let _ = ws_emitter.emit(
+            "terminal-claim-lost",
+            serde_json::json!({ "sessionId": session_id }),
+        );
+    }));
+}
+
 fn create_terminal_backend(
     config: BackendConfig,
     ws_emitter: Arc<WsEmitter>,
@@ -689,6 +704,7 @@ fn create_terminal_backend(
             manifest = manifest_path,
             "using cc-panes daemon terminal backend"
         );
+        register_claim_lost_push(ws_emitter);
         return Ok(BackendState {
             backend: Arc::new(DaemonTerminalBackend::new(client)),
             owns_sessions: false,

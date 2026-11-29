@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use cc_panes_core::{
     models::{
@@ -23,6 +24,10 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::state::AppState;
+use crate::web_auth::RequestOrigin;
+
+/// 远程来源请求强制抢占被拒（设置「允许远程强制抢占」未开启）。前端据此给出可读提示。
+pub const FORCE_ADOPT_REMOTE_DENIED: &str = "FORCE_ADOPT_REMOTE_DENIED";
 
 const WEB_CREATE_DEADLINE: Duration = Duration::from_secs(45);
 
@@ -538,12 +543,55 @@ pub struct AdoptSessionRequest {
     pub force: bool,
 }
 
+/// 手动解析请求体：空 body / 无 Content-Type 一律按缺省处理（旧客户端可能什么都不带），
+/// 只有「非空且不是合法 JSON」才 400。`Json` 提取器会把缺 Content-Type 判成 415/400。
+fn parse_adopt_body(body: &[u8]) -> Result<AdoptSessionRequest, (StatusCode, String)> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(AdoptSessionRequest::default());
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid adopt body: {error}"),
+        )
+    })
+}
+
+/// 强制抢占会把另一个实例（多半是用户本人的桌面端）打成只读，只对本机来源默认放行；
+/// 远程来源（浏览器 / 手机，含 Tailscale Serve 转发）需在设置里显式开启。
+/// 缺失来源标记按远程处理（与 `read_only_guard` 同口径，fail-safe）。
+fn ensure_force_adopt_allowed(
+    origin: Option<RequestOrigin>,
+    allow_remote: bool,
+) -> Result<(), (StatusCode, String)> {
+    if origin == Some(RequestOrigin::Local) || allow_remote {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        AppError::coded(
+            FORCE_ADOPT_REMOTE_DENIED,
+            "force-adopting a terminal from a remote client is disabled; enable it in Web access settings",
+        )
+        .to_string(),
+    ))
+}
+
 pub async fn adopt_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Option<Json<AdoptSessionRequest>>,
+    origin: Option<Extension<RequestOrigin>>,
+    body: Bytes,
 ) -> Result<Json<bool>, (StatusCode, String)> {
-    let force = body.map(|Json(req)| req.force).unwrap_or(false);
+    let force = parse_adopt_body(&body)?.force;
+    if force {
+        let allow_remote = state
+            .settings_service
+            .get_settings()
+            .web_access
+            .allow_remote_force_adopt;
+        ensure_force_adopt_allowed(origin.map(|Extension(origin)| origin), allow_remote)?;
+    }
     let granted = if force {
         state.terminal_backend.force_adopt_session(&id)
     } else {
@@ -1399,6 +1447,14 @@ mod tests {
         assert!(error.1.contains("/missing/repo"));
     }
 
+    fn local() -> Option<Extension<RequestOrigin>> {
+        Some(Extension(RequestOrigin::Local))
+    }
+
+    fn force_body() -> Bytes {
+        Bytes::from_static(br#"{"force":true}"#)
+    }
+
     #[tokio::test]
     async fn adopt_session_routes_force_body_to_force_adopt() {
         let backend = Arc::new(MockTerminalBackend::default());
@@ -1407,7 +1463,8 @@ mod tests {
         let granted = adopt_session(
             State(state.clone()),
             Path("session-1".to_string()),
-            Some(Json(AdoptSessionRequest { force: true })),
+            local(),
+            force_body(),
         )
         .await
         .expect("force adopt");
@@ -1418,18 +1475,114 @@ mod tests {
         );
         assert!(backend.adopted.lock().unwrap().is_empty());
 
-        // 缺省 body / `{}` 仍走普通认领
-        let normal = adopt_session(
-            State(state),
-            Path("session-2".to_string()),
-            Some(Json(AdoptSessionRequest::default())),
-        )
-        .await
-        .expect("normal adopt");
-        assert!(normal.0);
+        // 缺省 body / `{}` / 纯空白仍走普通认领
+        for (id, body) in [
+            ("session-2", Bytes::new()),
+            ("session-3", Bytes::from_static(b"{}")),
+            ("session-4", Bytes::from_static(b" \n")),
+        ] {
+            let normal = adopt_session(State(state.clone()), Path(id.to_string()), None, body)
+                .await
+                .expect("normal adopt");
+            assert!(normal.0);
+        }
         assert_eq!(
             backend.adopted.lock().unwrap().as_slice(),
-            &["session-2".to_string()]
+            &["session-2", "session-3", "session-4"].map(str::to_string)
+        );
+    }
+
+    #[tokio::test]
+    async fn adopt_session_rejects_malformed_body() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend.clone());
+        let error = adopt_session(
+            State(state),
+            Path("session-1".to_string()),
+            local(),
+            Bytes::from_static(b"{not json"),
+        )
+        .await
+        .expect_err("malformed body");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(backend.adopted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_force_adopt_is_denied_unless_enabled() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend.clone());
+
+        // 远程来源 / 缺失来源标记：默认拒绝，且不触达后端。
+        for origin in [Some(Extension(RequestOrigin::Remote)), None] {
+            let error = adopt_session(
+                State(state.clone()),
+                Path("session-1".to_string()),
+                origin,
+                force_body(),
+            )
+            .await
+            .expect_err("remote force must be denied by default");
+            assert_eq!(error.0, StatusCode::FORBIDDEN);
+            assert!(error.1.contains(FORCE_ADOPT_REMOTE_DENIED));
+        }
+        assert!(backend.force_adopted.lock().unwrap().is_empty());
+
+        // 远程的普通认领不受影响。
+        let normal = adopt_session(
+            State(state.clone()),
+            Path("session-2".to_string()),
+            Some(Extension(RequestOrigin::Remote)),
+            Bytes::new(),
+        )
+        .await
+        .expect("remote normal adopt");
+        assert!(normal.0);
+
+        // 开启「允许远程强制抢占」后放行。
+        let mut settings = state.settings_service.get_settings();
+        assert!(!settings.web_access.allow_remote_force_adopt);
+        settings.web_access.allow_remote_force_adopt = true;
+        state
+            .settings_service
+            .update_settings(settings)
+            .expect("enable remote force adopt");
+        let granted = adopt_session(
+            State(state),
+            Path("session-3".to_string()),
+            Some(Extension(RequestOrigin::Remote)),
+            force_body(),
+        )
+        .await
+        .expect("remote force allowed when enabled");
+        assert!(granted.0);
+        assert_eq!(
+            backend.force_adopted.lock().unwrap().as_slice(),
+            &["session-3".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn adopt_route_accepts_empty_body_without_content_type() {
+        use axum::{body::Body, http::Request, routing::post, Router};
+        use tower::ServiceExt;
+
+        let backend = Arc::new(MockTerminalBackend::default());
+        let app = Router::new()
+            .route("/adopt/{id}", post(adopt_session))
+            .with_state(test_state(backend.clone()));
+        let response = app
+            .oneshot(
+                Request::post("/adopt/session-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            backend.adopted.lock().unwrap().as_slice(),
+            &["session-1".to_string()]
         );
     }
 
@@ -1450,9 +1603,14 @@ mod tests {
         });
         let state = test_state(backend.clone());
 
-        let error = adopt_session(State(state), Path("session-1".to_string()), None)
-            .await
-            .expect_err("snapshot error must be returned");
+        let error = adopt_session(
+            State(state),
+            Path("session-1".to_string()),
+            None,
+            Bytes::new(),
+        )
+        .await
+        .expect_err("snapshot error must be returned");
 
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(error.1.contains("snapshot failed"));
@@ -1476,9 +1634,14 @@ mod tests {
             .execute_batch("DROP TABLE terminal_sessions")
             .expect("drop terminal sessions table");
 
-        let error = adopt_session(State(state), Path("session-1".to_string()), None)
-            .await
-            .expect_err("observation transfer error must be returned");
+        let error = adopt_session(
+            State(state),
+            Path("session-1".to_string()),
+            None,
+            Bytes::new(),
+        )
+        .await
+        .expect_err("observation transfer error must be returned");
 
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(error
