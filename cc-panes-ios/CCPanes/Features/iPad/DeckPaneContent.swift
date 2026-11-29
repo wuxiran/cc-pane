@@ -24,8 +24,8 @@ struct DeckPaneContent: View {
 
     @ViewBuilder private var terminal: some View {
         if let link = terminalLink, let api = link.api {
-            TerminalScreen(sessionId: item.targetId, title: item.title, api: api, canWrite: link.canWrite,
-                           focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
+            SessionScreen(sessionId: item.targetId, title: item.title, api: api, canWrite: link.canWrite,
+                          focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
         } else {
             waiting("正在连接电脑…")
         }

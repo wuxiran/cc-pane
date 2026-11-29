@@ -23,7 +23,7 @@ struct WorkspaceTabView: View {
                 .homeTabChrome()
                 .navigationDestination(for: TerminalRoute.self) { route in
                     if let link = hub.link(route.computerId), let api = link.api {
-                        TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
+                        SessionScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
                     } else {
                         ProgressView()
                     }

@@ -112,11 +112,17 @@ final class APIClient: Sendable {
             let cliTool: String; let launchClaude: Bool
             let resumeId: String?
             let cols: Int; let rows: Int
+            /// 启动记录 id：服务端据此落 launch_history（会话 → CLI / resume id），对话视图靠它找记录。
+            let launchId: String
         }
         struct Created: Decodable { let sessionId: String }
+        let launchId = "ios-\(UUID().uuidString.lowercased())"
+        // 与桌面同序：先登记启动记录再建会话，服务端建完即可把 PTY 绑上这一行（不走 1s 重试兜底）。
+        await addLaunchRecord(launchId: launchId, projectPath: projectPath,
+                              workspaceName: workspaceName, cliTool: cliTool)
         let body = Body(projectPath: projectPath, workspaceName: workspaceName,
                         cliTool: cliTool.rawValue, launchClaude: cliTool != .none,
-                        resumeId: resumeId, cols: cols, rows: rows)
+                        resumeId: resumeId, cols: cols, rows: rows, launchId: launchId)
         let created: Created = try await send("POST", "/api/sessions", body: body)
         return created.sessionId
     }
@@ -176,11 +182,11 @@ final class APIClient: Sendable {
     private struct EmptyBody: Encodable {}
     private struct EmptyResponse: Decodable {}
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await send("GET", path, query: query, body: Optional<EmptyBody>.none)
     }
 
-    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
+    func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
         var components = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
