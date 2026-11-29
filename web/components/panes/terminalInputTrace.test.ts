@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   attachTerminalInputTrace,
-  isMacPlatform,
   isTerminalInputTraceEnabled,
   summarizeTerminalInputData,
   TERMINAL_INPUT_TRACE_STORAGE_KEY,
@@ -16,13 +15,6 @@ function storageWith(value: string | null): Pick<Storage, "getItem"> {
 }
 
 describe("terminal input trace", () => {
-  it("detects mac platforms", () => {
-    expect(isMacPlatform("MacIntel")).toBe(true);
-    expect(isMacPlatform("iPad")).toBe(true);
-    expect(isMacPlatform("Win32")).toBe(false);
-    expect(isMacPlatform("Linux x86_64")).toBe(false);
-  });
-
   it("requires dev mode and an enabled storage flag", () => {
     expect(isTerminalInputTraceEnabled({
       isDev: true,

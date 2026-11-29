@@ -3,10 +3,8 @@ import {
   decideTerminalRenderer,
   isMacDesktopWebKitTerminalRendererHost,
   isWebKitTerminalRendererHost,
-  isWindowsTerminalRendererHost,
   normalizeTerminalRendererMode,
   resolveTerminalRendererModeForSession,
-  shouldUseTerminalWebglRenderer,
   type TerminalRendererEnvironment,
 } from "./terminalRenderer";
 
@@ -29,18 +27,19 @@ const LLVMPIPE = { webglRenderer: "llvmpipe (LLVM 15.0.7, 256 bits)", webglVendo
 
 describe("terminal renderer host detection", () => {
   it.each([
-    // [ua, webkit, macDesktopWebKit, windows, shouldUseWebgl]
-    ["macOS desktop WKWebView", SAFARI, true, true, false, true],
-    ["iOS Safari", IOS_SAFARI, true, false, false, false],
-    ["iPad desktop mode", IPAD_DESKTOP_MODE, true, false, false, false],
-    ["iOS Chrome (still WebKit)", IOS_CHROME, true, false, false, false],
-    ["Windows WebView2", WEBVIEW2, false, false, true, true],
-    ["Linux Chrome (no GPU identity → DOM)", LINUX_CHROME, false, false, false, false],
-  ])("%s", (_label, ua, webkit, macDesktop, windows, webgl) => {
+    // [ua, webkit, macDesktopWebKit, autoWebgl]
+    ["macOS desktop WKWebView", SAFARI, true, true, true],
+    ["iOS Safari", IOS_SAFARI, true, false, false],
+    ["iPad desktop mode", IPAD_DESKTOP_MODE, true, false, false],
+    ["iOS Chrome (still WebKit)", IOS_CHROME, true, false, false],
+    ["Windows WebView2", WEBVIEW2, false, false, true],
+    ["Linux Chrome (no GPU identity → DOM)", LINUX_CHROME, false, false, false],
+  ])("%s", (_label, ua, webkit, macDesktop, webgl) => {
     expect(isWebKitTerminalRendererHost(ua)).toBe(webkit);
     expect(isMacDesktopWebKitTerminalRendererHost(ua)).toBe(macDesktop);
-    expect(isWindowsTerminalRendererHost(ua)).toBe(windows);
-    expect(shouldUseTerminalWebglRenderer(ua)).toBe(webgl);
+    expect(
+      decideTerminalRenderer("auto", { userAgent: ua, webgl2Supported: true }).renderer === "webgl",
+    ).toBe(webgl);
   });
 });
 

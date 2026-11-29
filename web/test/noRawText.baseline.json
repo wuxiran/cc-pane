@@ -8,8 +8,6 @@
   "components/panes/terminalFont.ts": 5,
   "components/selfchat/SelfChatManager.tsx": 1,
   "components/settings/AboutSection.tsx": 1,
-  "components/sidebar/ProjectListItem.tsx": 3,
-  "components/sidebar/ProjectListView.tsx": 1,
   "components/sidebar/WorkspaceEnvironmentPanel.tsx": 55,
   "components/sidebar/WorkspaceItem.tsx": 23,
   "components/sidebar/WorkspaceWallpaperCard.tsx": 31,
