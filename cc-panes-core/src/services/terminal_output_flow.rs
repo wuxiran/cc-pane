@@ -38,7 +38,7 @@
 //! SSH 走 `OutputFlowGate::disabled()`，只记账、不 park，超水位靠有界通道整段丢弃。
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tracing::warn;
@@ -156,6 +156,13 @@ pub struct OutputFlowGate {
     last_park_warn_at: Mutex<Option<Instant>>,
     /// 仅诊断日志用；没有也不影响闸门。
     session_id: Mutex<Option<String>>,
+    /// PTY resize 后待随下一批输出下发的网格（`cols << 16 | rows`，0 = 无）。
+    ///
+    /// 镜像客户端（iPad / 手机）必须按 PTY 的实际网格回放 VT 流——Ink 的光标
+    /// 上移/擦行依赖列宽。尺寸随输出走而不是另起一个事件：SIGWINCH 后 TUI 的
+    /// 重绘字节本就紧跟着到，客户端在写这批字节前换网格，顺序天然正确；也不
+    /// 新增跨 daemon 事件名（契约表不变，旧客户端忽略多出的字段）。
+    pending_geometry: AtomicU32,
 }
 
 impl Default for OutputFlowGate {
@@ -201,6 +208,26 @@ impl OutputFlowGate {
             last_input_at: Mutex::new(None),
             last_park_warn_at: Mutex::new(None),
             session_id: Mutex::new(None),
+            pending_geometry: AtomicU32::new(0),
+        }
+    }
+
+    /// PTY resize 成功后调用：下一批 emit 的输出带上新网格。连续 resize 只留最后一次。
+    pub fn note_geometry(&self, cols: u16, rows: u16) {
+        let packed = (u32::from(cols) << 16) | u32::from(rows);
+        if packed != 0 {
+            self.pending_geometry.store(packed, Ordering::Release);
+        }
+    }
+
+    /// 合批线程 emit 前取走待下发的网格（取一次即清）。
+    pub fn take_geometry(&self) -> Option<crate::models::TerminalGeometry> {
+        match self.pending_geometry.swap(0, Ordering::AcqRel) {
+            0 => None,
+            packed => Some(crate::models::TerminalGeometry {
+                cols: (packed >> 16) as u16,
+                rows: (packed & 0xFFFF) as u16,
+            }),
         }
     }
 
@@ -463,6 +490,17 @@ impl OutputFlowGate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_geometry_is_taken_once_and_keeps_latest() {
+        let gate = super::OutputFlowGate::new();
+        assert!(gate.take_geometry().is_none());
+        gate.note_geometry(120, 40);
+        gate.note_geometry(200, 61);
+        let geometry = gate.take_geometry().expect("geometry pending");
+        assert_eq!((geometry.cols, geometry.rows), (200, 61));
+        assert!(gate.take_geometry().is_none());
+    }
+
     use super::*;
     use std::sync::Arc;
 

@@ -122,6 +122,9 @@ impl EventEmitter for WsEmitter {
                 if let Some(sequence) = payload.get("endSeq").and_then(Value::as_u64) {
                     message["endSeq"] = sequence.into();
                 }
+                if let Some(geometry) = payload.get("geometry").filter(|v| v.is_object()) {
+                    message["geometry"] = geometry.clone();
+                }
                 self.publish(session_id, message.to_string(), true);
             }
             "terminal-exit" => {

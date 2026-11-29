@@ -9,6 +9,7 @@ use axum::{
     },
     response::IntoResponse,
 };
+use cc_panes_core::models::{TerminalGeometry, TerminalRecoverySnapshot};
 use cc_panes_core::services::terminal_output_cursor::{CursorDelta, OutputCursor};
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
@@ -96,6 +97,7 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                     }
                 }
                 let mut cursor = OutputCursor::default();
+                let mut sent_geometry = None;
                 let mut interval = time::interval(Duration::from_millis(100));
                 loop {
                     tokio::select! {
@@ -136,7 +138,14 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                         CursorDelta::Unchanged => continue,
                         CursorDelta::Resync => serde_json::json!({"type":"desync"}),
                         CursorDelta::Data(data) => {
-                            serde_json::json!({"type":"output", "data":data, "endSeq":snapshot.end_seq})
+                            let mut message = serde_json::json!({"type":"output", "data":data, "endSeq":snapshot.end_seq});
+                            // 与实时流同口径：网格变了就随这批输出下发（镜像客户端换网格）。
+                            let geometry = current_geometry(&snapshot);
+                            if geometry.is_some() && geometry != sent_geometry {
+                                sent_geometry = geometry;
+                                message["geometry"] = serde_json::json!(geometry);
+                            }
+                            message
                         }
                     };
                     if access.permissions(&state).is_none() {
@@ -194,6 +203,18 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
     drop(output);
     state.ws_emitter.cleanup_session(&session_id);
     debug!(session_id, "WebSocket disconnected");
+}
+
+/// 快照末尾的 PTY 网格：delta 窗口内最后一次 resize，否则 delta 起点网格。
+fn current_geometry(snapshot: &TerminalRecoverySnapshot) -> Option<TerminalGeometry> {
+    snapshot
+        .delta_resizes
+        .last()
+        .map(|resize| TerminalGeometry {
+            cols: resize.cols,
+            rows: resize.rows,
+        })
+        .or(snapshot.delta_geometry)
 }
 
 #[derive(Debug, PartialEq)]

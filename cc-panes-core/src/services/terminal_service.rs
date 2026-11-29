@@ -4567,6 +4567,7 @@ impl TerminalService {
                                                 session_id: batch_sid.clone(),
                                                 data: std::mem::take(&mut batch),
                                                 end_seq,
+                                                geometry: batch_flow.take_geometry(),
                                             })
                                             .unwrap_or_default(),
                                         )
@@ -4591,6 +4592,7 @@ impl TerminalService {
                                                 session_id: batch_sid.clone(),
                                                 data: std::mem::take(&mut batch),
                                                 end_seq,
+                                                geometry: batch_flow.take_geometry(),
                                             })
                                             .unwrap_or_default(),
                                         )
@@ -4615,6 +4617,7 @@ impl TerminalService {
                                                 session_id: batch_sid.clone(),
                                                 data: batch,
                                                 end_seq,
+                                                geometry: batch_flow.take_geometry(),
                                             })
                                             .unwrap_or_default(),
                                         )
@@ -6060,6 +6063,7 @@ impl TerminalService {
                 .lock()
                 .map_err(|_| anyhow!("replay_buffer lock poisoned"))?
                 .record_geometry(cols, rows);
+            session.output_flow.note_geometry(cols, rows);
         }
         Ok(())
     }

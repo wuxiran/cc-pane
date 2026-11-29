@@ -8,7 +8,6 @@ struct TerminalScreen: View {
     var onFocusConsumed: ((Int) -> Void)?
     var onTouch: (() -> Void)?
     @State private var session: TerminalSession
-    @State private var fitRequest = 0
     /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
     @Environment(\.paneChromeSuppressed) private var chromeSuppressed
     @Environment(\.scenePhase) private var scenePhase
@@ -30,7 +29,7 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            TerminalHost(session: session, fitRequest: fitRequest, focusRequest: focusRequest,
+            TerminalHost(session: session, focusRequest: focusRequest,
                          onFocusConsumed: onFocusConsumed, onTouch: onTouch)
                 .ignoresSafeArea(.container, edges: .bottom)
         }
@@ -44,11 +43,15 @@ struct TerminalScreen: View {
             if !chromeSuppressed {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("适配手机尺寸", systemImage: "arrow.up.left.and.arrow.down.right") { fitRequest += 1 }
-                        .disabled(!session.isInteractive)
+                    // 开：PTY 改成本机窗格网格（CLI 在本机原生排版，电脑端同会话随之变窄）；
+                    // 电脑端重新聚焦该会话会按它的尺寸改回，此时自动关闭。关：不主动改回。
+                    Toggle(isOn: Binding(get: { session.fitsLocal }, set: { session.setFitsLocal($0) })) {
+                        Label("适配本机尺寸", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .disabled(!session.isInteractive)
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
                     if let g = session.ptyGeometry {
-                        Text("PTY \(g.cols)×\(g.rows)")
+                        Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -62,13 +65,13 @@ struct TerminalScreen: View {
         }
         .task {
             #if DEBUG
-            // 调试：`-fitOnOpen YES` 连上后自动「适配手机尺寸」（无界面验证用）
+            // 调试：`-fitOnOpen YES` 连上后自动打开「适配本机尺寸」（无界面验证用）
             guard UserDefaults.standard.bool(forKey: "fitOnOpen") else { return }
             while !Task.isCancelled && !session.isInteractive { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            fitRequest += 1
+            session.setFitsLocal(true)
             #endif
         }
         .onDisappear {

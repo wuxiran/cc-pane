@@ -95,6 +95,13 @@ struct TerminalGeometry: Decodable, Sendable, Equatable {
     var rows: Int
 }
 
+/// delta 窗口内的 PTY resize：`offset` 为 delta 字符串的 UTF-16 下标，重放到此处前换网格。
+struct TerminalDeltaResize: Decodable, Sendable, Equatable {
+    var offset: Int
+    var cols: Int
+    var rows: Int
+}
+
 struct TerminalCheckpoint: Decodable, Sendable {
     var snapshotAnsi: String
     var cols: Int
@@ -107,10 +114,16 @@ struct RecoverySnapshot: Decodable, Sendable {
     var delta: String
     var endSeq: UInt64
     var deltaGeometry: TerminalGeometry?
+    var deltaResizes: [TerminalDeltaResize]?
 
-    /// 当前 PTY 网格：优先 delta 起点尺寸，其次照片尺寸。
+    /// 照片拍摄时的网格（照片必须按它写入）。
+    var photoGeometry: TerminalGeometry? {
+        checkpoint.map { TerminalGeometry(cols: $0.cols, rows: $0.rows) }
+    }
+
+    /// delta 起点网格：优先 delta 起点尺寸，其次照片尺寸。
     var geometry: TerminalGeometry? {
-        deltaGeometry ?? checkpoint.map { TerminalGeometry(cols: $0.cols, rows: $0.rows) }
+        deltaGeometry ?? photoGeometry
     }
 }
 

@@ -16,8 +16,13 @@ final class TerminalSession {
     let sessionId: String
     let canWrite: Bool
     private(set) var phase: Phase = .connecting
-    /// 共享 PTY 当前网格（来自快照几何；本端 resize 后更新）。
+    /// 共享 PTY 当前网格（快照几何 + 实时流里随输出下发的 resize；本端 resize 后更新）。
+    /// 本端终端网格恒等于它——窗格放不下时缩字号 / 滚动，绝不按窗格宽度重新折行。
     private(set) var ptyGeometry: TerminalGeometry?
+    /// 「适配本机」：把共享 PTY 改成本机窗格网格，窗格尺寸变化时跟随。
+    /// 电脑端改回尺寸（重新聚焦该会话会按电脑尺寸 resize）即视为收回，自动关闭；
+    /// 关闭 / 离开时不主动改回。
+    private(set) var fitsLocal = false
 
     /// 终端渲染接收端：reset 清屏，write 写入 VT 文本。由 TerminalHost 绑定。
     @ObservationIgnored var sink: TerminalSink?
@@ -30,6 +35,11 @@ final class TerminalSession {
     @ObservationIgnored private var backoff = ReconnectBackoff()
     @ObservationIgnored private var resyncToken = 0
     @ObservationIgnored private var sequencer = OutputSequencer()
+    /// 本机窗格以舒适字号能容纳的网格（TerminalContainer 布局时上报）。
+    @ObservationIgnored private var localGrid: TerminalGeometry?
+    /// 最近一次由本端发出的 PTY 尺寸：回声不算电脑端收回。
+    @ObservationIgnored private var lastSentGrid: TerminalGeometry?
+    @ObservationIgnored private var localFitTask: Task<Void, Never>?
 
     init(sessionId: String, api: APIClient, canWrite: Bool) {
         self.sessionId = sessionId
@@ -120,50 +130,110 @@ final class TerminalSession {
         socket?.sendInput(text)
     }
 
-    /// 「适配手机」：把共享 PTY 改成本端网格（会影响电脑端同一会话的排版）。
+    /// 把共享 PTY 改成指定网格（会影响电脑端同一会话的排版）。只读 / 未连上时忽略。
     func resizePty(cols: Int, rows: Int) {
         guard isInteractive, cols >= 2, rows >= 1 else { return }
         log.info("resize pty to \(cols, privacy: .public)x\(rows, privacy: .public)")
+        let grid = TerminalGeometry(cols: cols, rows: rows)
         socket?.sendResize(cols: cols, rows: rows)
-        ptyGeometry = TerminalGeometry(cols: cols, rows: rows)
+        lastSentGrid = grid
+        if grid != ptyGeometry {
+            ptyGeometry = grid
+            sink?.resize(geometry: grid)
+        }
+    }
+
+    /// 打开 / 关闭「适配本机」。关闭不改回 PTY（电脑端重新聚焦时自会按它的尺寸 resize）。
+    func setFitsLocal(_ on: Bool) {
+        fitsLocal = on && canWrite
+        localFitTask?.cancel()
+        if fitsLocal { applyLocalFit() }
+    }
+
+    /// 本机窗格网格变化（旋转 / 分栏 / 键盘）。适配本机时去抖后跟随。
+    func localGridChanged(_ grid: TerminalGeometry) {
+        guard grid != localGrid else { return }
+        localGrid = grid
+        guard fitsLocal else { return }
+        localFitTask?.cancel()
+        localFitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.applyLocalFit()
+        }
+    }
+
+    private func applyLocalFit() {
+        guard fitsLocal, isInteractive, let grid = localGrid else { return }
+        if grid == ptyGeometry {
+            lastSentGrid = grid
+            return
+        }
+        resizePty(cols: grid.cols, rows: grid.rows)
+    }
+
+    /// 服务端告知的 PTY 网格（快照末尾 / 实时流）。与本端发出的不一致 = 电脑端收回了尺寸。
+    private func adoptRemoteGeometry(_ geometry: TerminalGeometry, sinkAlreadyApplied: Bool = false) {
+        if fitsLocal, geometry != lastSentGrid, geometry != localGrid {
+            log.info("pty resized elsewhere to \(geometry.cols, privacy: .public)x\(geometry.rows, privacy: .public): stop fitting local")
+            fitsLocal = false
+            localFitTask?.cancel()
+        }
+        let changed = geometry != ptyGeometry
+        ptyGeometry = geometry
+        if changed, !sinkAlreadyApplied { sink?.resize(geometry: geometry) }
     }
 
     // MARK: - Internals
 
     private struct Restored {
-        var photo: String?
-        var delta: String
+        var plan: TerminalReplayPlan.Input
         var endSeq: UInt64?
-        var geometry: TerminalGeometry?
     }
 
     private func loadSnapshot() async throws -> Restored {
         do {
             if let r = try await api.recoverySnapshot(sessionId) {
-                return Restored(photo: r.checkpoint?.snapshotAnsi, delta: r.delta, endSeq: r.endSeq, geometry: r.geometry)
+                return Restored(plan: .init(photo: r.checkpoint?.snapshotAnsi, photoGeometry: r.photoGeometry,
+                                            delta: r.delta, deltaGeometry: r.geometry,
+                                            deltaResizes: r.deltaResizes ?? []),
+                                endSeq: r.endSeq)
             }
-            return Restored(photo: nil, delta: "", endSeq: nil, geometry: nil)
+            return Restored(plan: .init(delta: ""), endSeq: nil)
         } catch APIError.http(404, _) {
             let legacy = try await api.replaySnapshot(sessionId)
-            return Restored(photo: nil, delta: legacy?.data ?? "", endSeq: nil, geometry: nil)
+            return Restored(plan: .init(delta: legacy?.data ?? ""), endSeq: nil)
         }
     }
 
     private func apply(_ restored: Restored) {
-        if let geometry = restored.geometry { ptyGeometry = geometry }
-        sink?.reset(geometry: ptyGeometry)
-        if let photo = restored.photo, !photo.isEmpty { sink?.write(photo) }
-        if !restored.delta.isEmpty { sink?.write(restored.delta) }
+        let plan = restored.plan
+        // 旧服务端不带尺寸：沿用已知网格（无则回落按窗格自适应）
+        let initial = TerminalReplayPlan.initialGeometry(plan) ?? ptyGeometry
+        ptyGeometry = initial
+        sink?.reset(geometry: initial)
+        for step in TerminalReplayPlan.steps(plan) {
+            switch step {
+            case .resize(let geometry): sink?.resize(geometry: geometry)
+            case .write(let text): sink?.write(text)
+            }
+        }
+        if let final = TerminalReplayPlan.finalGeometry(plan) {
+            adoptRemoteGeometry(final, sinkAlreadyApplied: true)
+        }
         let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
         if !backlog.isEmpty { sink?.write(backlog) }
+        applyLocalFit()
     }
 
     private func handle(_ event: TerminalEvent, generation gen: Int) {
         switch event {
         case .opened:
             backoff.reset() // WS 握手成功才算连上
-        case .output(let data, let endSeq):
+        case .output(let data, let endSeq, let geometry):
             backoff.reset()
+            // 快照前缓冲的帧不换网格：快照末尾网格已含这些 resize
+            if let geometry, sequencer.snapshotEnd != nil { adoptRemoteGeometry(geometry) }
             if let text = sequencer.accept(.init(data: data, endSeq: endSeq)), !text.isEmpty {
                 sink?.write(text)
             }
@@ -209,8 +279,26 @@ final class TerminalSession {
 extension TerminalSession {
     /// 调试：`-mockMirror YES` 时样例布局里的会话不连 WS，直接把样例输出写进终端（离线截图 / UI 调试）。
     fileprivate func attachMockIfNeeded() -> Bool {
-        guard UserDefaults.standard.bool(forKey: "mockMirror"),
-              let lines = MirrorFixture.terminalScreen(sessionId) else { return false }
+        guard UserDefaults.standard.bool(forKey: "mockMirror") else { return false }
+        // `-mockTermCols N`：模拟电脑端 N 列的宽 PTY（含窗口内 resize），验证镜像不折行 / 不错位
+        let wide = UserDefaults.standard.integer(forKey: "mockTermCols")
+        if wide >= 20, let plan = MirrorFixture.wideTerminalReplay(sessionId, cols: wide) {
+            apply(Restored(plan: plan, endSeq: nil))
+            phase = .connected
+            // `-mockTermResizeAfter S`：S 秒后模拟电脑端把 PTY 改成 60% 宽（尺寸随输出下发）
+            let after = UserDefaults.standard.double(forKey: "mockTermResizeAfter")
+            if after > 0 {
+                let target = TerminalGeometry(cols: max(20, wide * 6 / 10), rows: MirrorFixture.wideRows)
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(after))
+                    guard let self else { return }
+                    self.adoptRemoteGeometry(target)
+                    self.sink?.write(MirrorFixture.wideRedraw(cols: target.cols))
+                }
+            }
+            return true
+        }
+        guard let lines = MirrorFixture.terminalScreen(sessionId) else { return false }
         ptyGeometry = TerminalGeometry(cols: 64, rows: 30)
         sink?.reset(geometry: ptyGeometry)
         sink?.write(lines.joined(separator: "\r\n"))
@@ -224,6 +312,8 @@ extension TerminalSession {
 @MainActor
 protocol TerminalSink: AnyObject {
     func reset(geometry: TerminalGeometry?)
+    /// 换网格（必须同步生效：紧随其后的 write 按新网格解析）。
+    func resize(geometry: TerminalGeometry)
     func write(_ text: String)
 }
 
