@@ -39,4 +39,33 @@ final class ConversationShotUITests: XCTestCase {
         sleep(2)
         try shot("conversation-ipad-deck")
     }
+
+    /// iPad 横屏单格：对话铺满整格（正文限宽居中，不留大块空白）。
+    func testIPadSingleConversation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "t:s-run,t:s-wait", "-ipadSplit", "1", "-acpMock", "YES"])
+        XCTAssertTrue(app.staticTexts["等待你确认"].waitForExistence(timeout: 20))
+        sleep(2)
+        try shot("conversation-ipad-single")
+    }
+
+    /// iPad 横屏单格 Agent 对话（ACP mock）。
+    func testIPadSingleAgentChat() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "t:s-run,c:mock-live", "-ipadSplit", "1", "-acpMock", "YES"])
+        sleep(6)
+        try shot("chat-ipad-single")
+    }
+
+    /// iPad 横屏四格：对话 + Agent 对话混排。
+    func testIPadFourSplitConversations() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "t:s-wait,c:mock-live,t:s-run,t:s-idle", "-ipadSplit", "4", "-acpMock", "YES"])
+        XCTAssertTrue(app.staticTexts["等待你确认"].waitForExistence(timeout: 20))
+        sleep(3)
+        try shot("conversation-ipad-split4")
+    }
 }

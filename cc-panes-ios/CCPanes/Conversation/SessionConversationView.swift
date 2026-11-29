@@ -40,7 +40,7 @@ struct SessionConversationView: View {
                     if model.isBusy { GeneratingIndicator() }
                     Color.clear.frame(height: 1).id(Self.bottomId)
                 }
-                .padding(.horizontal, DK.gutter)
+                .chatColumn(gutter: DK.gutter)
                 .padding(.vertical, 12)
             }
             .background(DK.canvas)
@@ -76,6 +76,9 @@ struct SessionConversationView: View {
             }
             composer
         }
+        // 与正文列同宽对齐（子视图各自带 12pt 边距）
+        .frame(maxWidth: ChatColumn.maxWidth + 24)
+        .frame(maxWidth: .infinity)
         .padding(.top, 6)
         .background(DK.canvas)
         .animation(.snappy, value: model.isWaitingInput)
