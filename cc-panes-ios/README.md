@@ -7,7 +7,7 @@ iPhone 与 iPad 是**两个独立 App**，共用一份共享源码组：
 
 | 目录 | 进哪个 target | 内容 |
 |------|---------------|------|
-| `CCPanes/`（共享层，CCPanesKit） | 两个都进 | App 基础（AppModel / ConnectionHub / HomeRouter / `AppShell`）、Core、Terminal、Conversation、Chat、Contacts、Local、各 tab 视图（iPad 在面板里复用）、`Features/Deck/`（DeckItem / DeckOpener 桥） |
+| `CCPanes/`（共享层，CCPanesKit） | 两个都进 | App 基础（AppModel / ConnectionHub / HomeRouter / `AppShell`）、Core、Terminal、Chat、Contacts、Local、各 tab 视图（iPad 在面板里复用）、`Features/Deck/`（DeckItem / DeckOpener 桥） |
 | `CCPanes/Features/iPad/` | 只进 iPad | 工作台、侧栏树、标签栏、分屏、命令面板、⌘ 快捷键、会话窗口 |
 | `CCPanesPhone/` | 只进 iPhone | `@main` + 底部 tab 外壳 `HomeView`、Info.plist |
 | `CCPanesPad/` | 只进 iPad | `@main`（主窗口 + 会话窗口 + 菜单命令）、Info.plist |
@@ -117,7 +117,7 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   项目行「+」= 新建会话（启动 sheet）。底部只出现一次当前电脑与连接状态（多台时点按切换）+「更多」菜单
   （Agent 对话 / 通讯录 / 本机会话面板、设置）。可收起：⌘\、头部按钮、侧栏左滑收起 / 左边缘右滑呼出。
 - **主区**：顶部会话标签栏（关闭、＋新建、分屏 1 / 2 / 4 分段控件；在其他分屏显示的标签带格号）+ 分屏（`WorkbenchGrid`）。
-  每格一个会话、各有紧凑导航栏：终端会话的「对话 / 终端」切换在栏左侧（`sessionModeInToolbar`），终端菜单在栏右侧；聚焦格描边高亮。
+  每格一个会话、各有紧凑导航栏：终端标签一律是终端视图、Agent 对话标签是原生对话页（与桌面同口径，不做终端转对话），终端菜单在栏右侧；聚焦格描边高亮。
   按键栏嵌在**聚焦的终端分屏**底部、与分屏同宽（`TerminalKeyBarPlacement.inline`；iPhone 仍挂在软键盘上方）。
   两格在宽区域左右排、竖屏上下排；四格田字。状态逻辑全在 `WorkbenchState`（纯值，`CCPanesPadTests/WorkbenchStateTests`）。
 - **命令面板**（⌘K，`CommandPalette`）：已打开标签 + 统一搜索（会话 / 项目 / 对话 / Bot，空查询 = 需要你处理）+ 命令
@@ -129,7 +129,7 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
 - 调试：`-ipadTabs t:<sessionId>,c:<chatId>,b:<电脑id/botId>,l:latest`（依次开标签）、`-ipadSplit 1|2|4`、
   `-ipadMirror <layoutId>`（配 `-mockMirror`，按桌面布局分屏）、`-ipadFocus <n>`、`-ipadSidebar hidden`、
   `-ipadPalette all|new`（`-ipadPaletteQuery` 预填）；`-mockMirror` 同时提供样例工作空间（与样例布局同一批项目路径）。
-  截图 / 快捷键验证：`CCPanesPadUIShots` 的 `IPadShotUITests` / `PadConversationShotUITests`（地址只需应答 `/api/health`、`/api/auth/status`）。
+  截图 / 快捷键验证：`CCPanesPadUIShots` 的 `IPadShotUITests`（地址只需应答 `/api/health`、`/api/auth/status`）。
 
 ## 配对与电脑地址簿（docs/112 §4）
 

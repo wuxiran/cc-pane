@@ -83,7 +83,7 @@ struct MirrorTabView: View {
         switch route {
         case .terminal(let route):
             if let link = link(for: route), let api = link.api {
-                SessionScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
+                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
             } else {
                 ProgressView()
             }

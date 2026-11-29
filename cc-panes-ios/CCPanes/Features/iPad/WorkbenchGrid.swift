@@ -43,7 +43,6 @@ struct WorkbenchGrid: View {
             }
         }
         .id(tab?.id)
-        .environment(\.sessionModeInToolbar, true)
         .environment(\.terminalKeyBarPlacement, .inline(visible: focused))
         .clipShape(RoundedRectangle(cornerRadius: multi ? 12 : 0, style: .continuous))
         .overlay {

@@ -15,7 +15,7 @@ packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     from: "1.99.4"
-# 两个 App 共用一份共享源码组（`CCPanes/`，即 CCPanesKit：连接 / 镜像 / 终端 / 对话 / 本机会话 / 通讯录 / 各 tab 视图），
+# 两个 App 共用一份共享源码组（`CCPanes/`，即 CCPanesKit：连接 / 镜像 / 终端 / Agent 对话 / 本机会话 / 通讯录 / 各 tab 视图），
 # 各自只加外壳：iPhone = `CCPanesPhone/`（底部 tab），iPad = `CCPanesPad/` + `CCPanes/Features/iPad/`（桌面式工作台）。
 # 没做成 framework：共享层 2 万多行全是 internal，抽 framework 要全量补 public，收益只有「编一次」。
 # iPad App 带编译条件 `CCPANES_PAD`，共享层需要按设备取值时用 `#if CCPANES_PAD`，不再做运行时 sizeClass / idiom 判断。
