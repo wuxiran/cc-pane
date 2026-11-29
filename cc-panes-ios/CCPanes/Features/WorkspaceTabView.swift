@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 「工作区」tab：按电脑分组（多台时）→ 最近启动（横滑卡）+ 可折叠的工作空间分组 → 项目行。
-/// 点项目 → 启动 sheet（含该项目正在运行的会话）；行尾「+」/ 左滑 / 长按 = 一键启动，启动在项目所在的电脑上。
+/// 工作空间首行「在工作空间启动」/ 长按工作空间头 = 在工作空间上启动（工作空间路径作 cwd，与电脑端一致）；
+/// 点项目 → 启动 sheet（落点默认该项目，可改回工作空间）；行尾「+」/ 左滑 / 长按 = 一键启动，启动在项目所在的电脑上。
 /// 顶部搜索已并入统一搜索 tab（项目 / 工作空间名都能搜到，点结果直接打开启动 sheet）。
 struct WorkspaceTabView: View {
     let hub: ConnectionHub
@@ -48,8 +49,9 @@ struct WorkspaceTabView: View {
 
     @ViewBuilder private func launchSheet(_ target: LaunchTarget) -> some View {
         if let link = hub.link(target.computerId), let workspaces = link.workspaces, let mirror = link.mirror {
-            LaunchSheet(target: target, records: workspaces.resumable(for: target.project),
-                        running: sessions(link)[normalizeProjectPath(target.project.path)] ?? [],
+            let live = sessions(link)
+            LaunchSheet(target: target, records: { workspaces.resumable(for: $0) },
+                        running: { t in t.request.flatMap { live[normalizeProjectPath($0.cwd)] } ?? [] },
                         previews: mirror.previews, canWrite: link.canWrite,
                         onOpen: { card in
                             launching = nil
@@ -59,11 +61,11 @@ struct WorkspaceTabView: View {
                             } else {
                                 push(card.terminalRoute(computerId: link.id))
                             }
-                        }) { tool, resumeId in
-                let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name,
-                                                 tool: tool, resumeId: resumeId)
+                        }) { chosen, tool, resumeId in
+                let request = try chosen.requireRequest()
+                let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
                 launching = nil
-                push(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: link.id))
+                push(TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
             }
         }
     }
@@ -105,7 +107,7 @@ struct WorkspaceTabView: View {
 
     @ViewBuilder private func computerBlock(_ link: ComputerLink) -> some View {
         let live = sessions(link)
-        let workspaces = (link.workspaces?.workspaces ?? []).filter { !$0.projects.isEmpty }
+        let workspaces = (link.workspaces?.workspaces ?? []).filter { !$0.projects.isEmpty || $0.trimmedPath != nil }
         if multi {
             Section {
                 if let issue = link.issue {
@@ -154,6 +156,7 @@ struct WorkspaceTabView: View {
         let isOpen = expanded.contains(id)
         return Section {
             if isOpen {
+                workspaceLaunchRow(link, workspace)
                 ForEach(workspace.projects) { project in projectRow(link, workspace, project, live: live) }
             }
         } header: {
@@ -163,7 +166,26 @@ struct WorkspaceTabView: View {
                     if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
                 }
             }
+            .contextMenu { quickItems(LaunchTarget(computerId: link.id, workspace: workspace), canWrite: link.canWrite) }
         }
+    }
+
+    /// 工作空间首行：在工作空间上启动（桌面侧栏工作空间行同口径），点按打开启动 sheet。
+    private func workspaceLaunchRow(_ link: ComputerLink, _ workspace: Workspace) -> some View {
+        let target = LaunchTarget(computerId: link.id, workspace: workspace)
+        return Button {
+            launching = target
+        } label: {
+            Label("在工作空间启动", systemImage: "square.stack.3d.up")
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .tint(.primary)
+        .overlay(alignment: .trailing) { quickMenu(target, canWrite: link.canWrite) }
+        .contextMenu { quickItems(target, canWrite: link.canWrite) }
+        .disabled(target.request == nil)
     }
 
     private func projectRow(_ link: ComputerLink, _ workspace: Workspace, _ project: WorkspaceProject,
@@ -196,15 +218,15 @@ struct WorkspaceTabView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .disabled(!canWrite)
-        .accessibilityLabel("快速启动 \(target.project.displayName)")
+        .disabled(!canWrite || target.request == nil)
+        .accessibilityLabel("快速启动 \(target.title)")
     }
 
     @ViewBuilder private func quickItems(_ target: LaunchTarget, canWrite: Bool) -> some View {
-        Section("在 \(target.project.displayName) 启动") {
+        Section("在 \(target.title) 启动") {
             ForEach(CliTool.allCases) { tool in
                 Button(tool.label, systemImage: tool.systemImage) { quickLaunch(target, tool) }
-                    .disabled(!canWrite)
+                    .disabled(!canWrite || target.request == nil)
             }
         }
         Button("更多选项…", systemImage: "ellipsis.circle") { launching = target }
@@ -214,8 +236,9 @@ struct WorkspaceTabView: View {
         Task {
             guard let mirror = hub.link(target.computerId)?.mirror else { return }
             do {
-                let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name, tool: tool)
-                push(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: target.computerId))
+                let request = try target.requireRequest()
+                let id = try await mirror.launch(request, tool: tool)
+                push(TerminalRoute(sessionId: id, title: request.title, computerId: target.computerId))
             } catch APIError.forbidden {
                 quickError = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
             } catch {
@@ -256,13 +279,6 @@ struct WorkspaceTabView: View {
                                    description: Text("在电脑端 CC-Panes 新建工作空间并添加项目"))
         }
     }
-}
-
-struct LaunchTarget: Identifiable {
-    var computerId: String = ""
-    let workspace: Workspace
-    let project: WorkspaceProject
-    var id: String { computerId + "|" + workspace.id + "/" + project.id }
 }
 
 /// 多电脑时的电脑分组头：状态点 + 名称 + 线路 + 项目 / 会话数。

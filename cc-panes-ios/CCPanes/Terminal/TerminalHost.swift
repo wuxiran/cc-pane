@@ -91,6 +91,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     }
     /// 嵌入式按键栏（`.inline(visible: true)` 时）。
     private var inlineKeyBar: TerminalKeyBar?
+    /// 按键栏是否该出现（设置「按键栏」× 实体键盘在场，HardwareKeyboard.swift）。
+    private var keyBarAllowed = TerminalKeyBarMode.current.showsKeyBar(hardwareKeyboard: HardwareKeyboard.isConnected)
     /// 触摸终端时回调（不吞触摸，SwiftTerm 照常处理选择 / 弹键盘）。
     var onTouch: (() -> Void)? {
         didSet { touchRecognizer.isEnabled = onTouch != nil }
@@ -141,6 +143,19 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         addSubview(viewport)
         installTerminalView()
         addGestureRecognizer(touchRecognizer)
+        // selector 式观察者随对象释放自动注销
+        for name in HardwareKeyboard.changeNotifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyBarConditionsChanged), name: name, object: nil)
+        }
+    }
+
+    /// 实体键盘接入 / 断开、或设置里改了「按键栏」：重算显隐（嵌入模式下终端高度随之变化）。
+    @objc private func keyBarConditionsChanged() {
+        let allowed = TerminalKeyBarMode.current.showsKeyBar(hardwareKeyboard: HardwareKeyboard.isConnected)
+        guard allowed != keyBarAllowed else { return }
+        keyBarAllowed = allowed
+        installKeyBar()
+        setNeedsLayout()
     }
 
     @objc private func touched() { onTouch?() }
@@ -193,9 +208,10 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         if keyBarPlacement.isInline { setNeedsLayout() }
     }
 
-    /// 嵌入式按键栏的高度：只要是嵌入模式就预留（按焦点显隐时「适配本机」网格不变，PTY 不会来回改尺寸）。
+    /// 嵌入式按键栏的高度：只要是嵌入模式就预留（按焦点显隐时「适配本机」网格不变，PTY 不会来回改尺寸）；
+    /// 按键栏整体关掉（实体键盘 / 设置）时不预留。
     private var reservedKeyBarHeight: CGFloat {
-        keyBarPlacement.isInline ? TerminalKeyBar.inlineHeight + safeAreaInsets.bottom : 0
+        keyBarPlacement.isInline && keyBarAllowed ? TerminalKeyBar.inlineHeight + safeAreaInsets.bottom : 0
     }
 
     /// 终端可用区域：嵌入按键栏显示时让出底部（含 Home 指示条的安全区）。
@@ -306,15 +322,16 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
 
     /// 换掉 SwiftTerm 默认按键栏：⌃C / ⇧Tab / ⌃O / ⌃R 一键可达，F 键收进「更多」（TerminalKeyBar.swift）。
     /// iPad 工作台改为嵌在本分屏底部，软键盘上方不再挂一条横跨全屏的栏。
+    /// 有实体键盘（设置为「自动」时）或设置为「始终隐藏」：两种放置都不挂栏。
     private func installKeyBar() {
         inlineKeyBar?.removeFromSuperview()
         inlineKeyBar = nil
         switch keyBarPlacement {
         case .keyboardAccessory:
-            terminalView.inputAccessoryView = TerminalKeyBar(terminalView: terminalView)
+            terminalView.inputAccessoryView = keyBarAllowed ? TerminalKeyBar(terminalView: terminalView) : nil
         case .inline(let visible):
             terminalView.inputAccessoryView = nil
-            if visible {
+            if visible, keyBarAllowed {
                 let bar = TerminalKeyBar(terminalView: terminalView, inline: true)
                 addSubview(bar)
                 inlineKeyBar = bar

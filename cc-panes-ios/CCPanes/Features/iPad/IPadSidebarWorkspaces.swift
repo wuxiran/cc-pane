@@ -134,11 +134,8 @@ struct SidebarWorkspaceSection: View {
     private func emptyTerminals(_ node: SidebarWorkspaceNode) -> some View {
         HStack(spacing: 8) {
             Text("暂无运行中的终端").font(.caption).foregroundStyle(.tertiary)
-            if let project = node.launchProject {
-                Button("启动终端") {
-                    context.actions.launch(LaunchTarget(computerId: context.computerId, workspace: node.workspace,
-                                                        project: project))
-                }
+            if let request = LaunchTarget(workspace: node.workspace).request {
+                Button("启动终端") { Task { await context.launch(request, .none, nil) } }
                 .font(.caption)
                 .buttonStyle(.borderless)
                 .disabled(!context.canWrite)
@@ -206,28 +203,28 @@ struct SidebarWorkspaceRow: View {
 
     // MARK: - 长按菜单（桌面右键：常用启动项 → 新建 Agent 对话 → 更多启动方式 ▸）
 
+    /// 在工作空间上启动（工作空间路径作 cwd，桌面同口径）；启动器里可再选项目。
+    private var target: LaunchTarget { LaunchTarget(computerId: context.computerId, workspace: ws) }
+
     @ViewBuilder private var menu: some View {
-        if let project = node.launchProject {
+        if let request = target.request {
             Group {
-                Button("打开终端", systemImage: "terminal") { launch(project, .none) }
-                Button("Claude Code", systemImage: CLIGlyph.symbol("claude")) { launch(project, .claude) }
-                Button("Codex CLI", systemImage: CLIGlyph.symbol("codex")) { launch(project, .codex) }
+                Button("打开终端", systemImage: "terminal") { launch(request, .none) }
+                Button("Claude Code", systemImage: CLIGlyph.symbol("claude")) { launch(request, .claude) }
+                Button("Codex CLI", systemImage: CLIGlyph.symbol("codex")) { launch(request, .codex) }
             }
             .disabled(!context.canWrite)
         }
         Button("新建 Agent 对话", systemImage: "bubble.left.and.bubble.right", action: context.actions.newChat)
-        if let project = node.launchProject {
-            Menu {
-                Button("打开启动器…", systemImage: "terminal") {
-                    context.actions.launch(LaunchTarget(computerId: context.computerId, workspace: ws, project: project))
-                }
-            } label: {
-                Label("更多启动方式", systemImage: "arrow.up.forward.app")
-            }
+        Menu {
+            Button("打开启动器…", systemImage: "terminal") { context.actions.launch(target) }
+        } label: {
+            Label("更多启动方式", systemImage: "arrow.up.forward.app")
         }
+        .disabled(!context.canWrite)
     }
 
-    private func launch(_ project: WorkspaceProject, _ tool: CliTool) {
-        Task { await context.launch(project, ws.name, tool, nil) }
+    private func launch(_ request: LaunchRequest, _ tool: CliTool) {
+        Task { await context.launch(request, tool, nil) }
     }
 }

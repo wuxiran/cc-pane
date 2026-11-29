@@ -170,6 +170,7 @@ struct LinkStatusDot: View {
 struct SettingsView: View {
     var hub: ConnectionHub?
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
+    @AppStorage(TerminalKeyBarMode.key) private var keyBarMode = TerminalKeyBarMode.auto.rawValue
 
     var body: some View {
         Form {
@@ -177,6 +178,15 @@ struct SettingsView: View {
                 Picker("主题", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.label).tag($0.rawValue) }
                 }
+            }
+            Section {
+                Picker("按键栏", selection: $keyBarMode) {
+                    ForEach(TerminalKeyBarMode.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+            } header: {
+                Text("终端")
+            } footer: {
+                Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。")
             }
             Section("本机模型") {
                 NavigationLink {

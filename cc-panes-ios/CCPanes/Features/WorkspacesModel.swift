@@ -46,8 +46,13 @@ final class WorkspacesModel {
     }
 
     /// 某项目最近可恢复的启动记录（最多 5 条）。
-    func resumable(for project: WorkspaceProject) -> [LaunchRecord] {
-        let key = normalizeProjectPath(project.path)
+    func resumable(for target: LaunchTarget) -> [LaunchRecord] {
+        guard let cwd = target.request?.cwd else { return [] }
+        return resumable(path: cwd)
+    }
+
+    func resumable(path: String) -> [LaunchRecord] {
+        let key = normalizeProjectPath(path)
         return Array(history.filter { $0.canResume && normalizeProjectPath($0.projectPath ?? "") == key }.prefix(5))
     }
 

@@ -151,6 +151,8 @@ struct PaletteRow: Identifiable {
                 PaletteRow(id: "new-chat", title: "新建 Agent 对话", subtitle: "Claude / Codex / Gemini … 结构化对话",
                            symbol: "bubble.left.and.text.bubble.right", action: .newChat),
             ].filter { matches($0.title) }))
+            // 与桌面一致：默认在工作空间上启动，项目作为可选落点
+            groups.append(("在工作空间中新建会话", workspaces(hub).filter { matches($0.title) || matches($0.subtitle ?? "") }))
             groups.append(("在项目中新建会话", projects(hub).filter { matches($0.title) || matches($0.subtitle ?? "") }))
         case .all:
             groups.append(("已打开的标签", bench.tabs.enumerated().compactMap { index, tab in
@@ -179,6 +181,20 @@ struct PaletteRow: Identifiable {
             }
         }
         return rows
+    }
+
+    @MainActor
+    private static func workspaces(_ hub: ConnectionHub) -> [PaletteRow] {
+        hub.links.filter { $0.status.isOnline && $0.canWrite }.flatMap { link in
+            (link.workspaces?.workspaces ?? []).compactMap { ws -> PaletteRow? in
+                let target = LaunchTarget(computerId: link.id, workspace: ws)
+                guard let request = target.request, ws.archivedAt == nil, !ws.isAgentChat else { return nil }
+                return PaletteRow(id: "workspace:\(link.id)/\(ws.id)", title: ws.displayName,
+                                  subtitle: [hub.links.count > 1 ? hub.name(link.id) : nil, "工作空间",
+                                             abbreviatePath(request.cwd)].compactMap { $0 }.joined(separator: " · "),
+                                  symbol: "square.stack.3d.up", action: .launch(target))
+            }
+        }
     }
 
     @MainActor

@@ -44,15 +44,6 @@ struct SidebarWorkspaceNode: Identifiable, Equatable {
         guard let root = workspace.projects.first(where: { $0.ssh == nil }) else { return false }
         return !(root.wslRemotePath ?? "").trimmingCharacters(in: .whitespaces).isEmpty || isWslUncPath(root.path)
     }
-
-    /// 「打开终端」的落点：工作空间路径 > 第一个本地项目（`resolveWorkspaceLaunchOptions` 的本机口径）。
-    var launchProject: WorkspaceProject? {
-        if let path = nonEmpty(workspace.path?.trimmingCharacters(in: .whitespaces)) {
-            return workspace.projects.first { normalizeProjectPath($0.path) == normalizeProjectPath(path) }
-                ?? WorkspaceProject(id: "workspace-root:" + workspace.id, path: path, alias: workspace.displayName)
-        }
-        return workspace.projects.first { $0.ssh == nil }
-    }
 }
 
 struct SidebarSection: Identifiable, Equatable {

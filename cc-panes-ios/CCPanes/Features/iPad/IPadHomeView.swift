@@ -172,22 +172,24 @@ struct IPadHomeView: View {
 
     @ViewBuilder private func launchSheet(_ target: LaunchTarget) -> some View {
         if let link = hub.link(target.computerId), let workspaces = link.workspaces, let mirror = link.mirror {
-            let key = normalizeProjectPath(target.project.path)
-            let running = (mirror.state.groups.flatMap(\.cards)).filter { normalizeProjectPath($0.projectPath ?? "") == key }
-            LaunchSheet(target: target, records: workspaces.resumable(for: target.project), running: running,
+            let cards = mirror.state.groups.flatMap(\.cards)
+            LaunchSheet(target: target, records: { workspaces.resumable(for: $0) },
+                        running: { t in
+                            guard let key = t.request.map({ normalizeProjectPath($0.cwd) }) else { return [] }
+                            return cards.filter { normalizeProjectPath($0.projectPath ?? "") == key }
+                        },
                         previews: mirror.previews, canWrite: link.canWrite,
                         onOpen: { card in
                             launching = nil
                             open(card.deckItem(computerId: link.id))
-                        }) { tool, resumeId in
+                        }) { chosen, tool, resumeId in
                 // 直接按窗格网格创建，并默认「适配本机尺寸」（TerminalLaunchFit）
+                let request = try chosen.requireRequest()
                 let grid = launchGrid()
-                let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name,
-                                                 tool: tool, resumeId: resumeId, grid: grid)
+                let id = try await mirror.launch(request, tool: tool, resumeId: resumeId, grid: grid)
                 TerminalLaunchFit.register(sessionId: id, grid: grid)
                 launching = nil
-                open(DeckItem(terminal: TerminalRoute(sessionId: id, title: target.project.displayName,
-                                                      computerId: link.id)))
+                open(DeckItem(terminal: TerminalRoute(sessionId: id, title: request.title, computerId: link.id)))
             }
         } else {
             ProgressView("正在连接电脑…").padding()

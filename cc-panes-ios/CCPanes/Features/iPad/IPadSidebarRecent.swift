@@ -100,7 +100,9 @@ struct SidebarRecentSection: View {
             let project = owner?.projects.first { normalizeProjectPath($0.path) == key }
                 ?? WorkspaceProject(id: "cwd:" + entry.cwd, path: entry.cwd,
                                     alias: nonEmpty(entry.projectName) ?? pathBasename(entry.cwd))
-            Task { await context.launch(project, owner?.name ?? entry.workspaceName, tool, entry.sessionId) }
+            let request = LaunchRequest(project: project, workspaceName: owner?.name ?? entry.workspaceName,
+                                        workspacePath: owner?.trimmedPath)
+            Task { await context.launch(request, tool, entry.sessionId) }
         }
     }
 

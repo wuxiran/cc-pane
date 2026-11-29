@@ -62,9 +62,7 @@ struct IPadSidebar: View {
             activeItem: bench.activeTab?.item,
             actions: actions,
             open: { item, placement in withAnimation(.snappy(duration: 0.2)) { bench.open(item, placement: placement) } },
-            launch: { project, workspaceName, tool, resumeId in
-                await launch(project: project, workspaceName: workspaceName, tool: tool, resumeId: resumeId)
-            },
+            launch: { request, tool, resumeId in await launch(request, tool: tool, resumeId: resumeId) },
             close: { row in await close(row) },
             resumeChat: { entry in
                 guard let link else { return }
@@ -78,12 +76,11 @@ struct IPadSidebar: View {
     }
 
     /// 直接启动（常用启动项 / 恢复「最近」里的会话）：成功后在聚焦分屏打开。
-    private func launch(project: WorkspaceProject, workspaceName: String?, tool: CliTool, resumeId: String?) async {
+    private func launch(_ request: LaunchRequest, tool: CliTool, resumeId: String?) async {
         guard let link, let mirror = link.mirror else { return }
         do {
-            let id = try await mirror.launch(project: project, workspaceName: workspaceName, tool: tool,
-                                             resumeId: resumeId)
-            let item = DeckItem(terminal: TerminalRoute(sessionId: id, title: project.displayName, computerId: link.id))
+            let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
+            let item = DeckItem(terminal: TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
             withAnimation(.snappy(duration: 0.2)) { bench.open(item) }
         } catch {
             failure = error.localizedDescription
@@ -119,7 +116,8 @@ struct SidebarContext {
     var activeItem: DeckItem?
     var actions: IPadSidebarActions
     var open: (DeckItem, WorkbenchState.Placement) -> Void
-    var launch: (WorkspaceProject, String?, CliTool, String?) async -> Void
+    /// 直接启动（落点 · CLI · 恢复 id）。
+    var launch: (LaunchRequest, CliTool, String?) async -> Void
     var close: (SidebarRow) async -> Void
     var resumeChat: (AcpHistoryEntry) -> Void
     var mirror: (MirrorGroup) -> Void
