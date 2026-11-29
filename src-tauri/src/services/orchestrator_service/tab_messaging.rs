@@ -345,7 +345,7 @@ fn provenance_candidates(
         }
     }
     let mut picked: Vec<&TerminalSessionProvenance> = newest.into_values().collect();
-    picked.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    picked.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
     picked
         .into_iter()
         .map(|provenance| SessionCandidate {
