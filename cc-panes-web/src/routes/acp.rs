@@ -289,6 +289,7 @@ type Upstream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// 先连上游：握手失败按 HTTP 状态码回（升级前），不进 WS。
+#[allow(clippy::result_large_err)] // Err 是直接回给客户端的 axum Response，只走一次，不值得装箱
 async fn connect_upstream(
     state: &AppState,
     chat_id: &str,

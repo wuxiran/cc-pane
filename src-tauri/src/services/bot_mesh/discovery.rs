@@ -101,7 +101,7 @@ fn host_label(name: &str, instance_id: &str) -> String {
     if label.is_empty() {
         label = format!(
             "ccpanes-{}",
-            &instance_id.chars().take(8).collect::<String>()
+            instance_id.chars().take(8).collect::<String>()
         );
     }
     format!("{label}.local.")
@@ -155,7 +155,7 @@ impl MdnsHub {
             &format!(
                 "{}-{}",
                 ad.name,
-                &ad.instance_id.chars().take(6).collect::<String>()
+                ad.instance_id.chars().take(6).collect::<String>()
             ),
             &host_label(&ad.name, &ad.instance_id),
             "",
