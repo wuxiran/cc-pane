@@ -27,7 +27,7 @@ final class TerminalSession {
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var retryAttempt = 0
+    @ObservationIgnored private var backoff = ReconnectBackoff()
     @ObservationIgnored private var resyncToken = 0
     @ObservationIgnored private var sequencer = OutputSequencer()
 
@@ -47,7 +47,7 @@ final class TerminalSession {
         let gen = generation
         log.info("attach gen=\(gen, privacy: .public)")
         teardown()
-        phase = retryAttempt == 0 ? .connecting : .reconnecting
+        phase = backoff.attempt == 0 ? .connecting : .reconnecting
         sequencer.reset()
 
         // 1) 先连 WS 并缓冲，保证快照与实时流之间没有缺口
@@ -78,15 +78,15 @@ final class TerminalSession {
                 guard self.generation == gen, self.resyncToken == token else { return }
                 log.info("snapshot applied gen=\(gen, privacy: .public) endSeq=\(restored.endSeq ?? 0, privacy: .public)")
                 self.apply(restored)
-                self.retryAttempt = 0
+                // 不在这里清退避：REST 通 ≠ WS 通（WS 握不上时快照照样成功，会退化成 1s 热循环）
                 // WS 可能在快照途中已收到 exit；那时保持 exited
                 if case .exited = self.phase {} else { self.phase = .connected }
             } catch let error as APIError where !error.isNetwork {
-                guard self.generation == gen else { return }
+                guard self.generation == gen, self.resyncToken == token else { return }
                 self.phase = .failed(error.localizedDescription)
                 self.teardown()
             } catch {
-                guard self.generation == gen else { return }
+                guard self.generation == gen, self.resyncToken == token else { return }
                 self.scheduleRetry()
             }
         }
@@ -101,7 +101,7 @@ final class TerminalSession {
 
     func resume() {
         guard phase == .suspended else { return }
-        retryAttempt = 0
+        backoff.reset()
         attach()
     }
 
@@ -157,7 +157,10 @@ final class TerminalSession {
 
     private func handle(_ event: TerminalEvent, generation gen: Int) {
         switch event {
+        case .opened:
+            backoff.reset() // WS 握手成功才算连上
         case .output(let data, let endSeq):
+            backoff.reset()
             if let text = sequencer.accept(.init(data: data, endSeq: endSeq)), !text.isEmpty {
                 sink?.write(text)
             }
@@ -179,8 +182,7 @@ final class TerminalSession {
         generation += 1
         let gen = generation
         teardown()
-        let seconds = min(30, 1 << min(retryAttempt, 5))
-        retryAttempt += 1
+        let seconds = backoff.next()
         phase = .reconnecting
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
@@ -205,4 +207,18 @@ final class TerminalSession {
 protocol TerminalSink: AnyObject {
     func reset(geometry: TerminalGeometry?)
     func write(_ text: String)
+}
+
+/// 终端重连退避：1、2、4…封顶 30s。只有 WS 真正连上（didOpen / 收到首帧）才清零——
+/// 快照（REST）成功不算，否则「REST 通、WS 不通」时每次都从 1s 起跳，形成热循环。
+struct ReconnectBackoff: Equatable, Sendable {
+    private(set) var attempt = 0
+
+    /// 本次重试前要等的秒数，并推进计数。
+    mutating func next() -> Int {
+        defer { attempt += 1 }
+        return min(30, 1 << min(attempt, 5))
+    }
+
+    mutating func reset() { attempt = 0 }
 }

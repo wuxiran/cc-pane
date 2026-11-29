@@ -105,7 +105,7 @@ struct ProviderImportView: View {
         defer { busy = false }
         do {
             let payload = try await ProviderExportClient.redeem(target: target, code: code)
-            summary = try env.providers.importPayload(payload, computerName: target.name)
+            summary = try env.providers.importPayload(payload, computerId: target.id, computerName: target.name)
             code = ""
             focused = false
         } catch {

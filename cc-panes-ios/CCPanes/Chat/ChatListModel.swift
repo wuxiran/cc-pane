@@ -13,6 +13,8 @@ final class ChatListModel {
     /// 电脑端版本没有 `/api/acp/*`（404）：对话能力不可用，但终端 / 工作区照常。
     private(set) var unsupported = false
     private(set) var error: String?
+    /// 最近一轮活会话拉取的结果（连接健康度信号，ConnectionHub 据此降级）。
+    private(set) var lastOutcome: RefreshOutcome = .skipped
 
     let service: any AcpService
 
@@ -37,16 +39,21 @@ final class ChatListModel {
         do {
             chats = try await list
             hostUnavailable = false
+            unsupported = false // 电脑端升级后恢复对话能力
             error = nil
+            lastOutcome = .ok
         } catch AcpError.hostUnavailable {
             hostUnavailable = true
             chats = []
-        } catch AcpError.other("HTTP 404") {
+            lastOutcome = .ok // 电脑可达，只是桌面端没开
+        } catch AcpError.http(status: 404, _) {
             unsupported = true
             chats = []
             loaded = true
+            lastOutcome = .ok
             return
         } catch {
+            lastOutcome = .of(error)
             if chats.isEmpty { self.error = error.localizedDescription }
         }
         history = (try? await past) ?? history

@@ -53,6 +53,8 @@ struct ProviderExportPayload: Decodable, Sendable, CustomStringConvertible {
 
 enum ProviderImportError: LocalizedError, Equatable {
     case invalidCode
+    /// 公网明文地址：明文密钥不能走（见 AddressBook.isInsecurePublic）。
+    case insecureAddress
     case wrongCode(attemptsLeft: Int?)
     case expired
     case locked
@@ -68,6 +70,7 @@ enum ProviderImportError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidCode: "导出码应为 6 位数字"
+        case .insecureAddress: "这台电脑当前走的是公网明文 HTTP，API Key 会被窃听。请改用局域网、Tailscale 或 https 连接后再导入"
         case .wrongCode(let left):
             if let left, left > 0 { "导出码不正确（还可再试 \(left) 次）" } else { "导出码不正确，或电脑上没有进行中的导出" }
         case .expired: "导出码已过期，请在电脑上重新生成"
@@ -108,6 +111,7 @@ struct ProviderImportTarget: Identifiable, Hashable, Sendable {
 /// 导入请求：请求构建与响应映射是纯函数，便于单测。
 enum ProviderExportClient {
     static func request(target: ProviderImportTarget, code: String) throws -> URLRequest {
+        guard !AddressBook.isInsecurePublic(target.baseURL) else { throw ProviderImportError.insecureAddress }
         guard let code = DevicePairing.normalizeCode(code) else { throw ProviderImportError.invalidCode }
         var request = URLRequest(url: target.baseURL.appending(path: "/api/providers/export"))
         request.httpMethod = "POST"

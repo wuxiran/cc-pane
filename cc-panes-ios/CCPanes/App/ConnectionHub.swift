@@ -44,7 +44,14 @@ final class ComputerLink: Identifiable {
     /// 连续失败次数（退避用）与下次重试时间。
     private(set) var failures = 0
     private(set) var nextAttempt = Date.distantPast
+    /// 在线期间连续刷新失败（非网络错）的次数；到 `maxRefreshFailures` 即降级重连。
+    private(set) var refreshFailures = 0
+    /// 在线连接被要求重新择优（refreshAll 遇到 linkFailing）。
+    private(set) var reconnectRequested = false
     @ObservationIgnored private var connecting = false
+
+    /// 在线时连续几轮刷新失败就判离线、重新择优地址。
+    nonisolated static let maxRefreshFailures = 3
 
     init(id: String) { self.id = id }
 
@@ -65,7 +72,10 @@ final class ComputerLink: Identifiable {
                  mocks: ConnectionHub.Mocks, onInfo: @escaping @MainActor (String, URL, DeviceInfo?) -> Void) async {
         guard !connecting else { return }
         connecting = true
-        defer { connecting = false }
+        defer {
+            connecting = false
+            reconnectRequested = false
+        }
         if status != .online { status = .connecting }
         guard let url = await AddressProbe.pickBest(computer.addresses, probe: probe) else {
             fail(.offline)
@@ -95,6 +105,8 @@ final class ComputerLink: Identifiable {
             }
             status = .online
             failures = 0
+            refreshFailures = 0
+            reconnectRequested = false
             nextAttempt = .distantFuture
             info = try? await client.deviceInfo()
             onInfo(id, url, info)
@@ -104,16 +116,58 @@ final class ComputerLink: Identifiable {
     }
 
     /// 按 tab 刷新该电脑的数据。
+    /// 刷新后按结果判健康度：网络错立即降级，其他失败连续 `maxRefreshFailures` 轮降级。
     func refresh(_ parts: Set<ConnectionHub.Part>) async {
         guard status == .online else { return }
+        let chats = parts.contains(.chats) ? self.chats : nil
+        let workspaces = parts.contains(.workspaces) ? self.workspaces : nil
+        let mirror = parts.contains(.mirror) ? self.mirror : nil
         await withTaskGroup(of: Void.self) { group in
-            if parts.contains(.chats), let chats { group.addTask { await chats.reload() } }
-            if parts.contains(.workspaces), let workspaces { group.addTask { await workspaces.reload() } }
-            if parts.contains(.mirror), let mirror { group.addTask { await mirror.refresh() } }
+            if let chats { group.addTask { await chats.reload() } }
+            if let workspaces { group.addTask { await workspaces.reload() } }
+            if let mirror { group.addTask { await mirror.refresh() } }
+        }
+        let outcomes = [chats?.lastOutcome, workspaces?.lastOutcome, mirror?.lastOutcome].compactMap { $0 }
+        recordRefresh(RefreshOutcome.combine(outcomes))
+    }
+
+    /// 在线连接的健康度记账。降级 = 置 offline 并立即到期，下一轮 reconnectDue 重新择优地址
+    /// （局域网 ↔ Tailscale 切换、电脑休眠后都靠这一步回到正确线路）。
+    func recordRefresh(_ outcome: RefreshOutcome) {
+        guard status == .online else { return } // 令牌失效等已在别处改了状态
+        switch outcome {
+        case .skipped: return
+        case .ok: refreshFailures = 0
+        case .network: demote()
+        case .failed:
+            refreshFailures += 1
+            if refreshFailures >= Self.maxRefreshFailures { demote() }
         }
     }
 
+    /// 是否该在这一轮（重新）连接：离线到期，或在线但被要求重新择优。
+    func isDue(at now: Date) -> Bool {
+        (!status.isOnline || reconnectRequested) && nextAttempt <= now
+    }
+
     func markDue() { nextAttempt = .distantPast }
+
+    /// 在线但链路可疑：保留当前模型（画面不清空），下一轮强制重新择优。
+    func requestReconnect() {
+        reconnectRequested = true
+        markDue()
+    }
+
+    #if DEBUG
+    /// 单测：不经网络直接置状态。
+    func setStatusForTesting(_ next: Status) { status = next }
+    #endif
+
+    private func demote() {
+        refreshFailures = 0
+        status = .offline
+        markDue()
+    }
 
     private func fail(_ next: Status) {
         status = next
@@ -211,7 +265,9 @@ final class ConnectionHub {
 
     /// 下拉刷新 / 回前台：立即重连所有离线电脑并刷新全部数据。
     func refreshAll() async {
-        for link in links where !link.status.isOnline { link.markDue() }
+        for link in links {
+            if !link.status.isOnline { link.markDue() } else if link.linkFailing { link.requestReconnect() }
+        }
         await reconnectDue()
         await refresh([.chats, .workspaces, .mirror], contacts: true)
     }
@@ -235,7 +291,7 @@ final class ConnectionHub {
 
     private func reconnectDue() async {
         let now = Date()
-        let due = links.filter { !$0.status.isOnline && $0.nextAttempt <= now }
+        let due = links.filter { $0.isDue(at: now) }
         let tasks = due.compactMap { link -> Task<Void, Never>? in
             guard let computer = computer(link.id) else { return nil }
             return Task { await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo) }
@@ -276,4 +332,24 @@ final class ConnectionHub {
 /// 打破 hub ↔ 通讯录服务的初始化环。
 private final class HubBox: @unchecked Sendable {
     @MainActor weak var hub: ConnectionHub?
+}
+
+/// 一轮刷新的结果（连接健康度）。`.network` = 传输层失败（超时 / 断网 / 拒连），
+/// `.failed` = 服务端可达但请求失败（5xx、解码错…），`.skipped` = 本轮没拉任何东西。
+enum RefreshOutcome: Equatable, Sendable {
+    case ok, failed, network, skipped
+
+    static func of(_ error: any Error) -> RefreshOutcome {
+        if let api = error as? APIError, api.isNetwork { return .network }
+        if error is URLError { return .network }
+        return .failed
+    }
+
+    /// 多个部分合并：任一网络错 → network；否则任一成功 → ok（链路是通的）；否则有失败 → failed。
+    static func combine(_ outcomes: [RefreshOutcome]) -> RefreshOutcome {
+        if outcomes.contains(.network) { return .network }
+        if outcomes.contains(.ok) { return .ok }
+        if outcomes.contains(.failed) { return .failed }
+        return .skipped
+    }
 }

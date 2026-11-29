@@ -38,9 +38,15 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: 连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。
+        # 不要加 NSAllowsArbitraryLoads：与 NSAllowsLocalNetworking 同时出现时会被系统忽略，
+        # 且会放开公网明文。局域网（私网 IP / .local）靠 NSAllowsLocalNetworking；
+        # Tailscale MagicDNS（*.ts.net，WireGuard 已加密）走例外域放行明文 HTTP。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          NSAllowsArbitraryLoads: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ccpanes.ios
