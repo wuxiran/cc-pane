@@ -1968,6 +1968,62 @@ fn should_apply_pty_status_fallback(hook_active: bool, current: SessionStatus) -
     !hook_active && !matches!(current, SessionStatus::Exited | SessionStatus::Error)
 }
 
+/// hook Idle 保护的持续输出释放阈值：连续输出（相邻 chunk 间隔 < `IDLE_OUTPUT_GAP`）
+/// 累计超过该时长，视为会话确实在跑（例如 shell 标签里 agent 退出后跑起了 build），
+/// 清掉 hook 时间戳回到 PTY 推断。聚焦 / resize 重绘是单次突发，远到不了这个时长。
+const IDLE_SUSTAINED_OUTPUT_RELEASE: Duration = Duration::from_secs(4);
+const IDLE_OUTPUT_GAP: Duration = Duration::from_secs(1);
+
+/// 只看输出时间、不看文本的连续输出计时（见 `release_hook_idle_on_sustained_output`）。
+#[derive(Debug, Default)]
+struct IdleOutputStreak {
+    started_at: Option<Instant>,
+    last_at: Option<Instant>,
+}
+
+impl IdleOutputStreak {
+    /// 记录一个输出 chunk，返回当前这段连续输出已持续的时长。
+    fn observe(&mut self, now: Instant) -> Duration {
+        let continues = self
+            .last_at
+            .is_some_and(|last| now.saturating_duration_since(last) < IDLE_OUTPUT_GAP);
+        if !continues {
+            self.started_at = Some(now);
+        }
+        self.last_at = Some(now);
+        self.started_at
+            .map_or(Duration::ZERO, |start| now.saturating_duration_since(start))
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// hook Idle 结构化保护的第二条释放规则（第一条是用户提交输入，见 `note_user_input`）：
+/// Idle 且有 hook 时间戳期间，持续输出超过 `IDLE_SUSTAINED_OUTPUT_RELEASE` 即清时间戳。
+/// 不看文本，只看输出节奏，避免保护无上限地压住真实运行。返回是否发生了释放。
+fn release_hook_idle_on_sustained_output(
+    status: &Mutex<SessionStatus>,
+    hook_updated_at: &Mutex<Option<Instant>>,
+    streak: &mut IdleOutputStreak,
+    now: Instant,
+) -> bool {
+    // 与 update_pty_status / apply_hook_status 同样的加锁顺序：先 status 后 hook。
+    let current = status.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hook = hook_updated_at.lock().unwrap_or_else(|e| e.into_inner());
+    if *current != SessionStatus::Idle || hook.is_none() {
+        streak.reset();
+        return false;
+    }
+    if streak.observe(now) < IDLE_SUSTAINED_OUTPUT_RELEASE {
+        return false;
+    }
+    *hook = None;
+    streak.reset();
+    true
+}
+
 fn update_pty_status(
     status: &Mutex<SessionStatus>,
     hook_updated_at: &Mutex<Option<Instant>>,
@@ -1982,9 +2038,19 @@ fn update_pty_status(
     // Permission dialogs have no periodic hook heartbeat. A structured wait remains
     // authoritative until the next hook or explicit input; spinner output is not a reply.
     let structured_wait = *current == SessionStatus::WaitingInput && last_remote_hook.is_some();
+    // hook 上报的 Idle 同样是结构化状态：空闲会话没有心跳，聚焦（`?1004` 焦点上报）、
+    // resize 等都会让 TUI 重绘一帧，最后一行是输入框边框就被推成 Active，表现为
+    // 「点一下空闲面板就变运行中」。离开 Idle 只能靠下一个 hook（PromptBefore 等），
+    // 或两条释放规则：用户输入含回车（`note_user_input`），或持续输出超过约 4 秒
+    // （`release_hook_idle_on_sustained_output`）——两者都清掉 hook 时间戳恢复 PTY 推断。
+    // 强等待推断（审批文案 / `[Y/n]`）也不放行：有 hook 的 CLI 审批走 Notification hook，
+    // 回合已结束的 Idle 画面里能匹配到的只会是历史文本被重绘。
+    // HTTP（apply_hook_status）与 OSC（状态机 listener / daemon fallback）两路都会写
+    // hook_updated_at，没有 hook 的 CLI 它恒为 None，纯 PTY 推断行为不变。
+    let structured_idle = *current == SessionStatus::Idle && last_remote_hook.is_some();
     let recent_remote_hook = last_remote_hook
         .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30));
-    let hook_active = hook_active || recent_remote_hook || structured_wait;
+    let hook_active = hook_active || recent_remote_hook || structured_wait || structured_idle;
     if should_apply_pty_status_fallback(hook_active, *current) {
         *current = inferred;
     }
@@ -4651,6 +4717,7 @@ impl TerminalService {
             // 连续确认计数（issue #61）：Codex 强判据需连续 2 个 chunk 复现，
             // 单个 chunk 或弱提示不改变状态，也不触发 WaitingInput 通知。
             let mut codex_waiting_strong_streak = 0u8;
+            let mut idle_output_streak = IdleOutputStreak::default();
             let mut utf8_carry: Vec<u8> = Vec::new();
             let mut first_output = true;
             let mut last_emitted_status = SessionStatus::Active;
@@ -4812,6 +4879,14 @@ impl TerminalService {
                             .and_then(|sm| sm.seconds_since_last_hook(&sid))
                             .map(|secs| secs < 30)
                             .unwrap_or(false);
+                        if release_hook_idle_on_sustained_output(
+                            &read_status,
+                            &read_hook_updated_at,
+                            &mut idle_output_streak,
+                            Instant::now(),
+                        ) {
+                            debug!(session_id = %sid, "hook idle guard released by sustained output");
+                        }
                         let (new_status, hook_active) = update_pty_status(
                             &read_status,
                             &read_hook_updated_at,
@@ -5827,6 +5902,17 @@ impl TerminalService {
                 if let Ok(mut status) = session.status.lock() {
                     if *status == SessionStatus::WaitingInput {
                         *status = SessionStatus::Active;
+                        *session
+                            .hook_updated_at
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = None;
+                    } else if *status == SessionStatus::Idle && data.contains(['\r', '\n']) {
+                        // 提交输入后释放 hook Idle 的结构化保护（见 update_pty_status）：
+                        // 只有部分 hook 的场景（shell 标签里 agent 退出经 OSC 133;D 落 Idle，
+                        // 之后用户在 shell 里跑别的命令）不会再有 hook 把它带离 Idle。
+                        // 状态本身不改，交给后续输出推断；有 PromptBefore 的 CLI 很快被 hook 接管。
+                        // 判「包含」而非「结尾」：前端 terminalInputQueue 会把回车与紧随的
+                        // 焦点上报 / 后续字符拼成一次写入（如 `x\r\x1b[O`）。
                         *session
                             .hook_updated_at
                             .lock()

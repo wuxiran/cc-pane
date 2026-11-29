@@ -12,6 +12,7 @@ import type { CliLauncherSettings, ExperimentalSettings, ImSettings, LayoutSwitc
 import { canonicalThemeShape, DEFAULT_THEME_SHAPE } from "@/theme/themeShapes";
 import { registerExperimentalGate } from "@/lib/experimentalGate";
 import { stripRetiredShortcutBindings } from "./retiredShortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS } from "./shortcutDefaults";
 
 const defaultCloseToTray = () => {
   if (typeof navigator === "undefined") {
@@ -23,7 +24,6 @@ const defaultCloseToTray = () => {
 /** 托盘待处理列表条数域：与设置页 Select 的 1-10 选项同口径。 */
 // 供 settingsDraft 等与其它默认值同一出处取用（真源在 types/performanceSettings.ts）。
 export { DEFAULT_PERFORMANCE_SETTINGS };
-
 export const TRAY_MAX_PENDING_ENTRIES_MIN = 1;
 export const TRAY_MAX_PENDING_ENTRIES_MAX = 10;
 export const TRAY_MAX_PENDING_ENTRIES_DEFAULT = 5;
@@ -94,6 +94,7 @@ const DEFAULT_WEB_ACCESS_SETTINGS: WebAccessSettings = {
   lockOnIdleMinutes: 30,
   remoteReadOnly: false,
   remoteAuthenticatedWrite: false,
+  allowRemoteForceAdopt: false,
 };
 
 const DEFAULT_CLI_LAUNCHER_SETTINGS: CliLauncherSettings = {
@@ -365,60 +366,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       splitShortcutPassthrough: false,
       inlineImagesEnabled: false,
     },
-    shortcuts: {
-      bindings: {
-        "toggle-sidebar": "Ctrl+B",
-        "toggle-fullscreen": "F11",
-        "new-tab": "Ctrl+T",
-        "close-tab": "Ctrl+W",
-        "reopen-closed-tab": "Ctrl+Shift+T",
-        settings: "Ctrl+,",
-        "command-palette": "Ctrl+K",
-        "shortcut-cheatsheet": "Ctrl+/",
-        "terminal-zoom-in": "Ctrl+=",
-        "terminal-zoom-out": "Ctrl+-",
-        "terminal-zoom-reset": "Ctrl+0",
-        "terminal-rebuild-display": "Ctrl+Shift+R",
-        "toggle-layouts": "Ctrl+Alt+L",
-        "split-right": "Ctrl+\\",
-        "split-down": "Ctrl+-",
-        "focus-pane-left": "Alt+Left",
-        "focus-pane-right": "Alt+Right",
-        "focus-pane-up": "Alt+Up",
-        "focus-pane-down": "Alt+Down",
-        "next-tab": "Ctrl+Tab",
-        "prev-tab": "Ctrl+Shift+Tab",
-        "voice-input": "Ctrl+Alt+M",
-        "switch-tab-1": "Ctrl+1",
-        "switch-tab-2": "Ctrl+2",
-        "switch-tab-3": "Ctrl+3",
-        "switch-tab-4": "Ctrl+4",
-        "switch-tab-5": "Ctrl+5",
-        "switch-tab-6": "Ctrl+6",
-        "switch-tab-7": "Ctrl+7",
-        "switch-tab-8": "Ctrl+8",
-        "switch-tab-9": "Ctrl+9",
-        "switch-layout-1": "Alt+1",
-        "switch-layout-2": "Alt+2",
-        "switch-layout-3": "Alt+3",
-        "switch-layout-4": "Alt+4",
-        "switch-layout-5": "Alt+5",
-        "switch-layout-6": "Alt+6",
-        "switch-layout-7": "Alt+7",
-        "switch-layout-8": "Alt+8",
-        "switch-layout-9": "Alt+9",
-        "toggle-right-dock": "Ctrl+Alt+B",
-        "focus-dock-view-1": "Ctrl+Alt+1",
-        "focus-dock-view-2": "Ctrl+Alt+2",
-        "focus-dock-view-3": "Ctrl+Alt+3",
-        "focus-dock-view-4": "Ctrl+Alt+4",
-        "focus-dock-view-5": "Ctrl+Alt+5",
-        "focus-dock-view-6": "Ctrl+Alt+6",
-        "focus-dock-view-7": "Ctrl+Alt+7",
-        "focus-dock-view-8": "Ctrl+Alt+8",
-        "focus-dock-view-9": "Ctrl+Alt+9",
-      },
-    },
+    shortcuts: { bindings: { ...DEFAULT_SHORTCUT_BINDINGS } },
     general: {
       closeToTray: defaultCloseToTray(),
       autoStart: false,

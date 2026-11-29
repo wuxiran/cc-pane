@@ -34,6 +34,7 @@ pub mod session_index;
 pub mod session_restore;
 pub mod settings;
 pub mod shared_mcp;
+mod shortcut_defaults;
 pub mod skill_library;
 pub mod spec;
 pub mod ssh_machine;

@@ -78,7 +78,7 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
     markTabReclaimed(tabId);
   }
 
-  return focusTab(asTabId(tabId), { switchAppView: true });
+  return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
 }
 
 export function jumpToNotificationTask(taskBindingId: string): void {
@@ -160,7 +160,7 @@ export async function adoptQuickTerminalSession(
   // 用户大不了自己按热键把那个窗口收起来。
   await destroyQuickTerminal().catch(() => {});
 
-  focusTab(asTabId(adoptedTabId), { switchAppView: true });
+  focusTab(asTabId(adoptedTabId), { switchAppView: true, focusContent: true });
   return "adopted";
 }
 

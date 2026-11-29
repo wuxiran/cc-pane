@@ -243,7 +243,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
         data-kind={item.kind}
         data-task-kind={item.taskKind}
         className={item.taskKind === "settled" ? "opacity-70" : undefined}
-        onClick={() => focusTab(asTabId(item.tabId))}
+        onClick={() => focusTab(asTabId(item.tabId), { focusContent: true })}
       />
       </WorkspaceTerminalRowMenu>
     );

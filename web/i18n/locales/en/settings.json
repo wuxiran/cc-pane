@@ -337,6 +337,8 @@
     "remoteAuthenticatedWrite": "Allow authenticated remote sessions to write",
     "remoteAuthenticatedWriteHint": "Exception to read-only mode: remote devices logged in with account credentials (such as phones) can enter terminal input and perform write operations. Confirm that the remote link is trusted (Tailscale is recommended). Restart the Web service after saving.",
     "remoteAuthenticatedWriteRequiresAuthHint": "Enable account login and set a password first; this switch has no effect without a configured password.",
+    "allowRemoteForceAdopt": "Allow remote force takeover of terminal write access",
+    "allowRemoteForceAdoptHint": "Lets remote devices (browser / phone) force-take write access of a read-only terminal from another instance (usually the desktop app), which becomes read-only. Off by default: remote clients can only adopt normally. Local requests are not affected.",
     "ipWhitelist": "IP allowlist",
     "ipWhitelistHint": "Leave blank to allow any LAN client; separate multiple entries with newlines or commas.",
     "orchestrator": {
@@ -695,6 +697,8 @@
   "shortcutsTitle": "Keyboard Shortcuts",
   "shortcutsHint": "Click a shortcut then press a new key combination to change it, press Esc to cancel",
   "pressNewKey": "Press new shortcut...",
+  "shortcutUnbound": "Not set",
+  "clearShortcut": "Clear shortcut for \"{{label}}\"",
   "shortcutConflict": "Shortcut {{combo}} is already used by \"{{label}}\"",
   "proxyGroups": {
     "server": "Proxy server"

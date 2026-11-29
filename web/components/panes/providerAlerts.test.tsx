@@ -1,5 +1,6 @@
-import "@/i18n";
-import { render, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "@/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { formFromProvider } from "@/components/providers/providerFormState";
@@ -148,15 +149,43 @@ describe("useProviderAlerts", () => {
 });
 
 describe("ProviderAlertIndicator", () => {
-  it("状态栏显示缓存比例和注入图标；没有问题时什么都不渲染", () => {
+  it("缓存偏低和检出注入合成一个红色感叹号；没有问题时什么都不渲染", () => {
     const { container, rerender } = render(<TooltipProvider><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
     expect(container).toBeEmptyDOMElement();
     useSessionCostStore.setState({ sessions: new Map([["s1", { snapshot: snapshot(150_000, 20_000, 30_000), loading: false, requestId: 1 }]]) });
     useChannelPurityStore.setState({ reports: { relay: injected } });
     rerender(<TooltipProvider><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
-    expect(screen.getByTestId("provider-alert-cache")).toHaveTextContent("10%");
-    // 隐私里没开检测时只提示，不能点开检测弹窗
-    expect(screen.getByTestId("provider-alert-injection")).toBeDisabled();
+    const alert = screen.getByTestId("provider-alert");
+    expect(alert).toHaveAttribute("data-cache-low", "true");
+    expect(alert).toHaveAttribute("data-injection", "true");
+    expect(alert.style.color).toBe("var(--app-status-danger)");
+    // 隐私里没开检测时只提示，不能点开检测弹窗；但不能用原生 disabled（WebKit 下 hover/聚焦都没了）
+    expect(alert).not.toBeDisabled();
+    expect(alert).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("只是提示时仍可聚焦、悬停弹出 tooltip，两段文案都在；点击不打开检测弹窗", async () => {
+    useSessionCostStore.setState({ sessions: new Map([["s1", { snapshot: snapshot(150_000, 20_000, 30_000), loading: false, requestId: 1 }]]) });
+    useChannelPurityStore.setState({ reports: { relay: injected } });
+    render(<TooltipProvider delayDuration={0}><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
+    const alert = screen.getByTestId("provider-alert");
+    act(() => alert.focus());
+    expect(alert).toHaveFocus();
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent(i18n.t("providerAlert.cacheLowTitle"));
+    expect(tooltip).toHaveTextContent(i18n.t("providerAlert.injectionTitle"));
+    fireEvent.click(alert);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("悬停也能弹出 tooltip", async () => {
+    useSessionCostStore.setState({ sessions: new Map([["s1", { snapshot: snapshot(150_000, 20_000, 30_000), loading: false, requestId: 1 }]]) });
+    useChannelPurityStore.setState({ reports: { relay: injected } });
+    render(<TooltipProvider delayDuration={0}><ProviderAlertIndicator terminalContext={context()} /></TooltipProvider>);
+    await userEvent.hover(screen.getByTestId("provider-alert"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent(i18n.t("providerAlert.cacheLowTitle"));
+    expect(tooltip).toHaveTextContent(i18n.t("providerAlert.injectionTitle"));
   });
 });
 

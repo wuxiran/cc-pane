@@ -1,5 +1,5 @@
 import "@/i18n";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "@/components/ui/toast";
@@ -14,6 +14,10 @@ vi.mock("@/components/ui/toast", () => ({
 
 function createValue(bindings: Record<string, string>): ShortcutSettings {
   return { bindings };
+}
+
+function editingButton() {
+  return screen.getByRole("button", { name: /按下新快捷键|Press new shortcut/ });
 }
 
 describe("ShortcutsSection", () => {
@@ -45,7 +49,7 @@ describe("ShortcutsSection", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Ctrl+T" }));
-    fireEvent.keyDown(screen.getByRole("button"), { key: "n", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(editingButton(), { key: "n", ctrlKey: true, shiftKey: true });
 
     expect(onChange).toHaveBeenCalledWith({ bindings: { "new-tab": "Ctrl+Shift+N" } });
   });
@@ -58,7 +62,7 @@ describe("ShortcutsSection", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Ctrl+T" }));
-    fireEvent.keyDown(screen.getByRole("button"), { key: "Escape" });
+    fireEvent.keyDown(editingButton(), { key: "Escape" });
 
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Ctrl+T" })).toBeInTheDocument();
@@ -109,5 +113,36 @@ describe("ShortcutsSection", () => {
     // 参数化文案里必须包含序号
     expect(screen.getByText(/^(切换到标签|Switch to Tab) 3$/)).toBeInTheDocument();
     expect(screen.getByText(/^(切换到布局|Switch to Layout) 2$/)).toBeInTheDocument();
+  });
+
+  it("clears a binding to an empty string via the clear button", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <ShortcutsSection value={createValue({ "copy-ccp-id": "F1", "new-tab": "Ctrl+T" })} onChange={onChange} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /CCP/ }));
+
+    expect(onChange).toHaveBeenCalledWith({ bindings: { "copy-ccp-id": "", "new-tab": "Ctrl+T" } });
+  });
+
+  it("renders unbound default actions as settable rows", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    // copy-ccp-id 已解绑（空串）；toggle-sidebar 在老配置里缺键
+    render(
+      <ShortcutsSection value={createValue({ "copy-ccp-id": "", "new-tab": "Ctrl+T" })} onChange={onChange} />,
+    );
+
+    const unbound = screen.getAllByRole("button", { name: /^(未设置|Not set)$/ });
+    expect(unbound.length).toBeGreaterThan(1);
+    // 解绑的动作没有清除按钮
+    expect(screen.queryByRole("button", { name: /CCP/ })).not.toBeInTheDocument();
+
+    await user.click(within(screen.getByTestId("shortcut-row-copy-ccp-id")).getByRole("button"));
+    fireEvent.keyDown(editingButton(), { key: "F2" });
+
+    expect(onChange).toHaveBeenCalledWith({ bindings: { "copy-ccp-id": "F2", "new-tab": "Ctrl+T" } });
   });
 });

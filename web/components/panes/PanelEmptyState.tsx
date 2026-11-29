@@ -22,7 +22,8 @@ export default function PanelEmptyState({
   return (
     <div
       ref={attachRef}
-      className="absolute inset-0 flex flex-col items-center justify-center select-none overflow-hidden"
+      data-pane-empty-state
+      className="absolute inset-0 flex flex-col items-center justify-center select-none overflow-hidden outline-none"
       style={{ background: "var(--app-panel-bg-effective)", paddingTop: tabBarHeight }}
     >
       {/* 不铺点阵背景：原生空态是素底 + 图标 + 一行字（docs/46 原生手感），点阵是网页式装饰，

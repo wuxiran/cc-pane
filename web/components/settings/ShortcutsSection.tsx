@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { X } from "lucide-react";
 import { toastWarn } from "@/lib/feedback";
 import { parseKeyEvent, formatKeyCombo, findConflict } from "@/stores";
+import { DEFAULT_SHORTCUT_BINDINGS } from "@/stores/shortcutDefaults";
 import type { ShortcutSettings } from "@/types";
 import { cn } from "@/lib/utils";
 import { SearchableSetting } from "./SettingsSearchContext";
@@ -35,8 +37,19 @@ const actionI18nKeys: Record<string, string> = {
   "terminal-zoom-reset": "terminal-zoom-reset",
   "terminal-rebuild-display": "terminal-rebuild-display",
   "voice-input": "voice-input",
+  "copy-ccp-id": "copy-ccp-id",
   "toggle-right-dock": "toggle-right-dock",
 };
+
+/**
+ * 设置页要列出的动作：默认表里的全部动作（含已解绑 / 老配置被抢键而缺失的）+
+ * 用户配置里的其余动作。空串 = 用户主动解绑，Rust 合并默认值时不会回填。
+ */
+function listedActions(bindings: Record<string, string>): string[] {
+  const actions = Object.keys(DEFAULT_SHORTCUT_BINDINGS);
+  const known = new Set(actions);
+  return [...actions, ...Object.keys(bindings).filter((action) => !known.has(action))];
+}
 
 export default function ShortcutsSection({ value, onChange }: ShortcutsSectionProps) {
   const { t } = useTranslation(["settings", "shortcuts"]);
@@ -94,26 +107,42 @@ export default function ShortcutsSection({ value, onChange }: ShortcutsSectionPr
     <div className="outline-none" tabIndex={-1} onKeyDown={handleKeyDown}>
       <SearchableSetting sectionId="shortcuts-list">
         <SettingsSection title={t("settings:shortcutsTitle")} description={t("settings:shortcutsHint")}>
-          {Object.entries(value.bindings).map(([action, combo]) => {
+          {listedActions(value.bindings).map((action) => {
+            const combo = value.bindings[action] ?? "";
             const editing = editingAction === action;
+            const label = getActionLabel(action);
             return (
               <SettingsRow
                 key={action}
+                data-testid={`shortcut-row-${action}`}
                 className="py-2"
-                title={getActionLabel(action)}
+                title={label}
                 control={(
-                  <button
-                    type="button"
-                    className={cn(
-                      "shape-control min-w-[80px] cursor-default rounded-md border px-2.5 py-[3px] text-center font-mono text-xs transition-colors duration-[var(--dur-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]",
-                      editing
-                        ? "border-[var(--app-accent)] bg-[var(--app-active-bg)] text-[var(--app-accent)]"
-                        : "border-[var(--app-border)] bg-[var(--app-hover)] text-[var(--app-text-primary)]",
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className={cn(
+                        "shape-control min-w-[80px] cursor-default rounded-md border px-2.5 py-[3px] text-center font-mono text-xs transition-colors duration-[var(--dur-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]",
+                        editing
+                          ? "border-[var(--app-accent)] bg-[var(--app-active-bg)] text-[var(--app-accent)]"
+                          : "border-[var(--app-border)] bg-[var(--app-hover)] text-[var(--app-text-primary)]",
+                      )}
+                      onClick={() => setEditingAction(action)}
+                    >
+                      {editing ? t("settings:pressNewKey") : combo ? formatKeyCombo(combo) : t("settings:shortcutUnbound")}
+                    </button>
+                    {combo && !editing && (
+                      <button
+                        type="button"
+                        aria-label={t("settings:clearShortcut", { label })}
+                        title={t("settings:clearShortcut", { label })}
+                        className="rounded p-0.5 text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+                        onClick={() => onChange({ bindings: { ...value.bindings, [action]: "" } })}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
                     )}
-                    onClick={() => setEditingAction(action)}
-                  >
-                    {editing ? t("settings:pressNewKey") : formatKeyCombo(combo)}
-                  </button>
+                  </div>
                 )}
               />
             );

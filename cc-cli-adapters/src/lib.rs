@@ -1362,6 +1362,7 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "write_to_session",
     "kill_session",
     "list_panes",
+    "message_tab",
     "create_task_binding",
     "update_task_binding",
     "query_task_bindings",

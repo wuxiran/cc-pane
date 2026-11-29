@@ -348,6 +348,8 @@ export interface WebAccessSettings {
   remoteReadOnly: boolean;
   /** 远程只读的例外：已通过密码登录的远程会话允许写入；未配置密码时不生效 */
   remoteAuthenticatedWrite: boolean;
+  /** 允许远程来源强制抢占终端写权限（默认关，与 Rust `allow_remote_force_adopt` 同口径） */
+  allowRemoteForceAdopt?: boolean;
   allowDevices?: boolean; // 允许其他 CC-Panes 设备凭令牌连接本机（docs/111）
 }
 

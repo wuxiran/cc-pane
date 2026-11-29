@@ -65,7 +65,8 @@ export default function UsageStatsHoverPreview({
       aria-label={t("usage.title")}
       className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[400px] max-w-[calc(100vw-16px)] rounded-lg border p-3 shadow-xl"
       style={{
-        background: "var(--app-home-surface)",
+        // home-surface 在暗色主题只有 2% 不透明度，浮层压在终端上会透字，改用不透明的 popover 底色。
+        background: "var(--popover)",
         borderColor: "var(--app-home-border)",
         color: "var(--app-text-primary)",
       }}

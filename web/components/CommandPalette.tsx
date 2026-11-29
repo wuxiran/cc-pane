@@ -38,6 +38,7 @@ import {
 } from "@/lib/quickCommandExecution";
 import type { OpenTerminalOptions, ScopedQuickCommand } from "@/types";
 import { COMMAND_PALETTE_TOGGLE_EVENT } from "@/lib/commands/paletteEvents";
+import { preventCloseAutoFocusForPaneFocus } from "@/lib/paneContentFocus";
 import { findSessionByValue, PaletteQuickActions, PaletteSessionPreview, PaletteSessionsGroup, RECENT_SESSION_LIMIT, usePaletteSessions } from "@/components/commandPalette/PaletteSessions";
 
 export { COMMAND_PALETTE_TOGGLE_EVENT };
@@ -179,7 +180,7 @@ export default function CommandPalette({ onOpenTerminal }: CommandPaletteProps =
     .filter(({ items }) => items.length > 0);
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen} selectedValue={selectedValue} onSelectedChange={setSelectedValue} title={t("command-palette", { ns: "shortcuts", defaultValue: "命令面板" })}>
+    <CommandDialog open={open} onOpenChange={setOpen} onCloseAutoFocus={preventCloseAutoFocusForPaneFocus} selectedValue={selectedValue} onSelectedChange={setSelectedValue} title={t("command-palette", { ns: "shortcuts", defaultValue: "命令面板" })}>
       <CommandInput
         value={query}
         onValueChange={setQuery}

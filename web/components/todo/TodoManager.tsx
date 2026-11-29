@@ -121,7 +121,7 @@ export default function TodoManager({
       const panes = usePanesStore.getState();
       const location = panes.findTabBySessionAcrossLayouts(sessionId);
       if (location) {
-        focusTab(asTabId(location.tab.id), { switchAppView: true });
+        focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
       }
     });
   }, []);

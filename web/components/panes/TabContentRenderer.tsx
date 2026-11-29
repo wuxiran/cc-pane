@@ -36,7 +36,8 @@ interface TabContentRendererProps {
 
 function LoadingFallback() {
   return (
-    <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
+    // data-pane-content-loading：lib/paneContentFocus 据此判「内容还没挂载」，继续重试
+    <div data-pane-content-loading className="flex items-center justify-center h-full text-sm text-muted-foreground">
       Loading...
     </div>
   );

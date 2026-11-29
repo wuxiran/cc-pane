@@ -170,8 +170,8 @@ export default function TerminalStatusBar({
           {showContextUsage && (
             <ContextUsageIndicator terminalContext={terminalContext} enabled={enabled} />
           )}
-          <SessionCostIndicator terminalContext={terminalContext} enabled={enabled} />
           <ProviderAlertIndicator terminalContext={terminalContext} />
+          <SessionCostIndicator terminalContext={terminalContext} enabled={enabled} />
           <RateLimitIndicator terminalContext={terminalContext} />
           {isTauriRuntime() ? (
             <RedactionIndicator terminalContext={terminalContext} enabled={enabled} />

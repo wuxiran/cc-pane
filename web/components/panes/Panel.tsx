@@ -20,6 +20,7 @@ import { popOutTerminalTab } from "./popOutTerminalTab";
 import { computeGlobalTabNumbers } from "@/lib/tabNumbering";
 import { LayoutVisibilityContext } from "@/contexts/LayoutVisibilityContext";
 import { collectPanels } from "@/lib/paneTree";
+import { registerPaneTerminalFocuser } from "@/lib/paneContentFocus";
 import TabBar from "./TabBar";
 import PanelEmptyState from "./PanelEmptyState";
 import PaneEdgeDropZones from "./PaneEdgeDropZones";
@@ -82,6 +83,10 @@ export default memo(function Panel({ pane }: PanelProps) {
   })));
 
   const terminalRefs = useRef<Map<string, TerminalViewHandle>>(new Map());
+  // 键盘切面板 / 跳转后的内容聚焦入口（lib/paneContentFocus）按 tabId+leafId 找 xterm
+  useEffect(() => registerPaneTerminalFocuser(pane.id, (tabId, leafId) => {
+    terminalRefs.current.get(`${tabId}:${leafId}`)?.focus();
+  }), [pane.id]);
 
   // 关闭标签（含 pinned 保护、dirty 确认、会话回收）；close-tab 快捷键也走这里
   const {
@@ -439,7 +444,8 @@ export default memo(function Panel({ pane }: PanelProps) {
         {pane.tabs.map((tab) => (
           <div
             key={tab.id}
-            className="absolute inset-0"
+            data-pane-tab-id={tab.id}
+            className="absolute inset-0 outline-none"
             style={{
               display: tab.id === pane.activeTabId ? "flex" : "none",
               flexDirection: "column",

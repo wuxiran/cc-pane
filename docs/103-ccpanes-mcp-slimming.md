@@ -51,7 +51,7 @@ agent 通过 shell 敲 `cc-panes-ctl call <tool> --json '{…}'`，用法写在�
 | 组 | 工具 | 说明 |
 |---|---|---|
 | 启动 | `dispatch_task` | 带 TaskBinding 的持久化派发（`parentBindingId` / `parentSessionId`）。`launch_task` 只留 full |
-| 会话 | `list_sessions` `get_session_status` `get_session_output` `wait_for_session` `submit_to_session` `write_to_session` `kill_session` `list_panes` | |
+| 会话 | `list_sessions` `get_session_status` `get_session_output` `wait_for_session` `submit_to_session` `write_to_session` `kill_session` `list_panes` `message_tab` | `message_tab` 按 tabId 寻址（跨重启稳定），复用 send_to_worker 的排队补投引擎 |
 | 编排 | `create_task_binding` `update_task_binding` `query_task_bindings` `get_task_status` `find_task_binding_by_session` `delete_task_binding` `report_to_leader` `send_to_worker` | `get_task_dispatch` 并入 `get_task_status`（加 `includeDispatch`） |
 | todo | `create_todo` `update_todo` `query_todos` | |
 | plan | `register_plan_leader` `register_plan_worker` `reconcile_plan_collaboration` `get_plan_collaboration` `list_recent_plans` `search_plans` `set_plan_archived` | `register_plan_child` 旧别名删除 |

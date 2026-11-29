@@ -155,6 +155,12 @@ impl EventEmitter for WsEmitter {
                 self.publish(session_id, msg, false);
                 self.drop_session_subscribers(session_id);
             }
+            "terminal-claim-lost" => {
+                // 本进程（daemon 模式）的续租线程判定丢租：推给浏览器/手机端把该会话切只读。
+                // 低频、必达语义：满不置 desynced（它不是输出，不走 desync 补救）。
+                let msg = serde_json::json!({ "type": "claim-lost" }).to_string();
+                self.publish(session_id, msg, false);
+            }
             "terminal-desync" => {
                 // reader 线程经 emit 发的 desync（合批通道满整段丢弃；Stage 4
                 // 看门狗在 web 模式不会触发——无 ACK 通道则闸门永不 park，但
@@ -173,5 +179,25 @@ impl EventEmitter for WsEmitter {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn claim_lost_is_forwarded_to_session_subscribers() {
+        let emitter = WsEmitter::new();
+        let mut rx = emitter.subscribe("s1");
+        let mut other = emitter.subscribe("s2");
+        emitter
+            .emit(
+                "terminal-claim-lost",
+                serde_json::json!({ "sessionId": "s1" }),
+            )
+            .unwrap();
+        assert_eq!(rx.recv().await.unwrap(), r#"{"type":"claim-lost"}"#);
+        assert!(other.try_recv().is_err());
     }
 }
