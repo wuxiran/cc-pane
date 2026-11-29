@@ -3329,6 +3329,7 @@ mod tests {
                 config_dir: None,
                 codex_wire_api: None,
                 is_default: false,
+                disable_telemetry: false,
             }),
             executable_override: Some(format!("{provider_type}-test")),
             adapter_options: HashMap::new(),
