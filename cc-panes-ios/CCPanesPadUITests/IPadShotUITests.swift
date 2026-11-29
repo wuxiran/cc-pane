@@ -59,6 +59,24 @@ final class IPadShotUITests: XCTestCase {
         try shot("ipad-landscape-single-terminal-dark")
     }
 
+    /// 横屏两分屏都是终端：核对终端内边距与分屏间距。
+    func testLandscapeTwoTerminalsDark() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "t:s-run,t:s-wait", "-ipadSplit", "2"])
+        XCTAssertTrue(cell(app, 2).waitForExistence(timeout: 15))
+        sleep(4)
+        try shot("ipad-landscape-split2-terminals-dark")
+    }
+
+    /// 横屏单屏 Agent 对话：消息列与输入框同一条左右边距线。
+    func testLandscapeSingleChatDark() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "c:mock-live"])
+        XCTAssertTrue(tab(app, 1).waitForExistence(timeout: 15))
+        sleep(4)
+        try shot("ipad-landscape-single-chat-dark")
+    }
+
     /// 横屏四分屏（按桌面布局 infra · k8s），浅色，聚焦第 2 格（按键栏只在它下面）。
     func testLandscapeFourSplitLight() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

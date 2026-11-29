@@ -24,7 +24,8 @@ struct WorkbenchTabBar: View {
             splitPicker
         }
         .font(.body.weight(.medium))
-        .padding(.horizontal, 8)
+        // 左右 12：首个标签与下方终端文字（TerminalPadding 左 12）对齐
+        .padding(.horizontal, 12)
         .frame(height: 46)
         .background(.bar, ignoresSafeAreaEdges: .top)
         .overlay(alignment: .bottom) { Divider() }

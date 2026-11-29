@@ -64,7 +64,8 @@ struct ChatComposer: View {
                 return true
             }
         }
-        .padding(.horizontal, 12)
+        // 与消息列同一条边距线（ChatScreen 的 chatColumn(gutter: DK.gutter)）
+        .padding(.horizontal, DK.gutter)
         .padding(.bottom, 8)
         .photosPicker(isPresented: pickerPresented, selection: $pickerItems,
                       maxSelectionCount: max(1, remainingSlots),

@@ -8,7 +8,8 @@ struct WorkbenchGrid: View {
     @Binding var bench: WorkbenchState
     let onNewSession: () -> Void
 
-    private static let spacing: CGFloat = 6
+    /// 分屏间距与外圈留白（8pt 网格）。
+    private static let spacing: CGFloat = 8
 
     var body: some View {
         let multi = bench.split != .one

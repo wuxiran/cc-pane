@@ -70,9 +70,45 @@ final class TerminalGridTests: XCTestCase {
 
     func testLaunchGridEstimateSubtractsSidebar() {
         let cell = CGSize(width: 10, height: 20)
-        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 1300, height: 1000), cell: cell), g(100, 40))
-        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 600, height: 1000), cell: cell), g(60, 40))
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 1300, height: 1000), cell: cell, padding: .zero), g(100, 40))
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 600, height: 1000), cell: cell, padding: .zero), g(60, 40))
         XCTAssertEqual(TerminalLaunchFit.estimate(window: .zero, cell: cell), g(20, 5))
+        // iPad 内边距 12 / 8：宽 1000 − 24 = 976 → 97 列；高 800 − 16 = 784 → 39 行
+        let pad = TerminalPadding.insets(isPad: true)
+        XCTAssertEqual(TerminalLaunchFit.estimate(window: CGSize(width: 1300, height: 1000), cell: cell, padding: pad), g(97, 39))
+    }
+
+    /// 内边距：网格按扣边距后的区域算，不多出一列被裁。
+    func testPaddingContentAreaAndGrid() {
+        let pad = TerminalPadding.insets(isPad: true)
+        let area = TerminalPadding.content(of: CGRect(x: 0, y: 0, width: 500, height: 300), insets: pad)
+        XCTAssertEqual(area, CGRect(x: 12, y: 8, width: 476, height: 284))
+        // 不扣边距 500 / 10 = 50 列；扣了 476 / 10 = 47 列
+        XCTAssertEqual(TerminalPadding.grid(in: area.size, cell: CGSize(width: 10, height: 20)), g(47, 14))
+        XCTAssertEqual(TerminalPadding.content(of: CGRect(x: 0, y: 0, width: 10, height: 6), insets: pad).size, .zero)
+        let phone = TerminalPadding.insets(isPad: false)
+        XCTAssertLessThan(phone.left, pad.left)
+    }
+
+    /// 真实布局：终端视图整体落在内边距以内，PTY 网格仍完整放下；「适配本机」网格也扣了边距。
+    @MainActor
+    func testTerminalLaidOutInsidePadding() {
+        let bounds = CGRect(x: 0, y: 0, width: 560, height: 900)
+        let container = TerminalContainer(frame: bounds)
+        container.reset(geometry: g(80, 30))
+        container.layoutIfNeeded()
+        XCTAssertEqual(container.renderedGrid, g(80, 30))
+        let inner = TerminalPadding.content(of: bounds, insets: container.padding)
+        let frame = container.terminalFrame
+        XCTAssertGreaterThanOrEqual(frame.minX, inner.minX)
+        XCTAssertGreaterThanOrEqual(frame.minY, inner.minY)
+        // 字号按扣边距后的区域选：网格（不含半格余量）不超出右边距线
+        let size = TerminalCellMetrics.fittingFontSize(cols: 80, rows: 30, in: inner.size, maxSize: BuildTarget.isPad ? 22 : 18,
+                                                       minSize: BuildTarget.isPad ? 6 : 5, scale: UIScreen.main.scale)
+        XCTAssertLessThanOrEqual(frame.minX + 80 * TerminalCellMetrics.cell(fontSize: size, scale: UIScreen.main.scale).width,
+                                 inner.maxX + 0.5)
+        let cell = TerminalCellMetrics.cell(fontSize: BuildTarget.isPad ? 15 : 13, scale: UIScreen.main.scale)
+        XCTAssertEqual(container.comfortableGrid(), TerminalPadding.grid(in: inner.size, cell: cell))
     }
 
     /// iPad 新建的会话默认开启「适配本机」。

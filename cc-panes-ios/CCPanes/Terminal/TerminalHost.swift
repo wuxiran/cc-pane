@@ -214,14 +214,21 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         keyBarPlacement.isInline && keyBarAllowed ? TerminalKeyBar.inlineHeight + safeAreaInsets.bottom : 0
     }
 
-    /// 终端可用区域：嵌入按键栏显示时让出底部（含 Home 指示条的安全区）。
+    /// 终端内边距（边距区是容器自己的黑底，见 `TerminalPadding`）。
+    let padding = TerminalPadding.current
+
+    /// 终端可用区域：先让出嵌入按键栏（含 Home 指示条的安全区），再扣内边距。
+    /// 按键栏贴底、与窗格同宽，不受内边距影响。
     private var terminalBounds: CGRect {
-        guard let inlineKeyBar else { return bounds }
+        guard let inlineKeyBar else { return TerminalPadding.content(of: bounds, insets: padding) }
         let barHeight = TerminalKeyBar.inlineHeight
         let bottom = max(0, bounds.height - safeAreaInsets.bottom - barHeight)
         inlineKeyBar.frame = CGRect(x: 0, y: bottom, width: bounds.width, height: barHeight)
-        return CGRect(x: 0, y: 0, width: bounds.width, height: bottom)
+        return TerminalPadding.content(of: CGRect(x: 0, y: 0, width: bounds.width, height: bottom), insets: padding)
     }
+
+    /// 终端视图在容器坐标系里的位置（测试核对内边距用）。
+    var terminalFrame: CGRect { terminalView.convert(terminalView.bounds, to: self) }
 
     private func applyLayout() {
         let bounds = terminalBounds
@@ -304,10 +311,9 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     func comfortableGrid() -> TerminalGeometry? {
         let height = bounds.height - reservedKeyBarHeight
         guard bounds.width > 0, height > 0 else { return nil }
+        let area = TerminalPadding.content(of: CGRect(x: 0, y: 0, width: bounds.width, height: height), insets: padding)
         let cell = TerminalCellMetrics.cell(fontSize: comfortableFontSize, scale: window?.screen.scale ?? UIScreen.main.scale)
-        let cols = Int(bounds.width / cell.width)
-        let rows = Int(height / cell.height)
-        return TerminalGeometry(cols: max(cols, 20), rows: max(rows, 5))
+        return TerminalPadding.grid(in: area.size, cell: cell)
     }
 
     private func installTerminalView() {

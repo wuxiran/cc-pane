@@ -102,8 +102,8 @@ struct ChatScreen: View {
             dockedCard
             ChatComposer(session: session, draft: $draft)
         }
-        // 与正文列同宽对齐（子视图各自带 12pt 边距）
-        .frame(maxWidth: ChatColumn.maxWidth + 24)
+        // 与正文列同宽对齐（子视图各自带 DK.gutter 边距，和消息列两侧边距一致）
+        .frame(maxWidth: ChatColumn.maxWidth + DK.gutter * 2)
         .frame(maxWidth: .infinity)
         .padding(.top, 6)
         .background(DK.canvas)
@@ -118,14 +118,14 @@ struct ChatScreen: View {
                            readOnly: session.readOnly) { optionId in
                 Task { await session.respondPermission(request.requestKey, optionId: optionId) }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, DK.gutter)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case .question(let request):
             QuestionCardView(request: request, readOnly: session.readOnly) { response in
                 Task { await session.respondQuestion(request.requestKey, response: response) }
             }
             .id(request.requestKey)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, DK.gutter)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case nil:
             EmptyView()

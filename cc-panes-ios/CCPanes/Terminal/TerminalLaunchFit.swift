@@ -1,4 +1,5 @@
 import CoreGraphics
+import UIKit
 
 /// iPad 发起创建的会话：建会话时直接用窗格网格，并默认开启「适配本机尺寸」。
 ///
@@ -18,14 +19,12 @@ enum TerminalLaunchFit {
         lastPaneGrid ?? estimate(window: window, cell: cell)
     }
 
-    /// 按窗口估算单格终端区：宽窗口扣掉侧栏，高度扣掉标签栏 / 导航栏 / 按键栏。
-    nonisolated static func estimate(window: CGSize, cell: CGSize) -> TerminalGeometry {
+    /// 按窗口估算单格终端区：宽窗口扣掉侧栏，高度扣掉标签栏 / 导航栏 / 按键栏，再扣终端内边距。
+    nonisolated static func estimate(window: CGSize, cell: CGSize,
+                                     padding: UIEdgeInsets = TerminalPadding.current) -> TerminalGeometry {
         let sidebar: CGFloat = window.width >= 900 ? 300 : 0
-        let width = max(0, window.width - sidebar)
-        let height = max(0, window.height - 200)
-        let cols = cell.width > 0 ? Int(width / cell.width) : 0
-        let rows = cell.height > 0 ? Int(height / cell.height) : 0
-        return TerminalGeometry(cols: max(cols, 20), rows: max(rows, 5))
+        let pane = CGRect(x: 0, y: 0, width: max(0, window.width - sidebar), height: max(0, window.height - 200))
+        return TerminalPadding.grid(in: TerminalPadding.content(of: pane, insets: padding).size, cell: cell)
     }
 
     static func register(sessionId: String, grid: TerminalGeometry) { pending[sessionId] = grid }
