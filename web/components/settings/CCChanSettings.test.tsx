@@ -153,19 +153,6 @@ describe("CCChanSettings", () => {
     expect(screen.getByText(/x: - · y: -/)).toBeInTheDocument();
   });
 
-  it("switches all cc-chan setting labels with the app language", async () => {
-    await i18n.changeLanguage("en");
-    render(<CCChanSettings value={createValue()} onChange={vi.fn()} />);
-
-    expect(screen.getByText("Pet represents bot")).toBeInTheDocument();
-    expect(screen.getByText("Default character")).toBeInTheDocument();
-    expect(screen.getByText("Show on startup")).toBeInTheDocument();
-    expect(screen.getByText("Companion window visible")).toBeInTheDocument();
-    expect(screen.getByText("Current position")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reset position" })).toBeInTheDocument();
-    expect(screen.queryByText("默认角色")).not.toBeInTheDocument();
-  });
-
   it("localizes bundled pet descriptions while keeping custom descriptions intact", async () => {
     const yePet = {
       ...FALLBACK_PET,

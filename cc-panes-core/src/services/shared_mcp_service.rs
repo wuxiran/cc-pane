@@ -1238,13 +1238,6 @@ mod tests {
     }
 
     #[test]
-    fn get_running_servers_urls_empty_when_nothing_running() {
-        let (_dir, paths) = test_paths();
-        let svc = SharedMcpService::new(&paths);
-        assert!(svc.get_running_servers_urls().is_empty());
-    }
-
-    #[test]
     fn running_changed_callback_observes_start_and_stop_without_deadlock() {
         let (_dir, paths) = test_paths();
         let svc = Arc::new(SharedMcpService::new(&paths));

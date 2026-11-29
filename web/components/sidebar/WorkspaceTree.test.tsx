@@ -61,7 +61,6 @@ vi.mock("@/stores/useSettingsStore", () => ({
 // --- 子组件全部 stub 成轻量占位 ---
 vi.mock("@/components/WorktreeManager", () => ({ default: () => null }));
 vi.mock("./WorkspaceDialogs", () => ({ default: () => null }));
-vi.mock("./ProjectListView", () => ({ default: () => null }));
 vi.mock("./WorkspaceItem", () => ({
   default: ({ ws, availableCliToolIds, dragListeners }: { ws: Workspace; availableCliToolIds?: ReadonlySet<string>; dragListeners?: Record<string, unknown> }) => (
     <div

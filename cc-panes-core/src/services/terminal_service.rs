@@ -9627,11 +9627,6 @@ mod tests {
     }
 
     #[test]
-    fn test_infer_status_empty() {
-        assert_eq!(infer_status(""), SessionStatus::Active);
-    }
-
-    #[test]
     fn pty_fallback_recovers_stale_non_terminal_status_when_hooks_are_silent() {
         assert!(should_apply_pty_status_fallback(
             false,
@@ -9911,11 +9906,6 @@ mod tests {
             Some("uvx")
         );
         assert!(!servers.contains_key("Playwright"));
-    }
-
-    #[test]
-    fn test_infer_status_waiting_prompt() {
-        assert_eq!(infer_status("Continue? [Y/n]"), SessionStatus::WaitingInput);
     }
 
     // 强/弱分级：只有强判据（显式等待文案 / Y/n 确认）才弹通知；
@@ -10727,273 +10717,202 @@ mod tests {
     // --- strip_ansi_escapes 单元测试 ---
 
     #[test]
-    fn test_strip_ansi_escapes_plain_text() {
-        assert_eq!(strip_ansi_escapes("hello world"), "hello world");
-    }
-
-    #[test]
-    fn test_strip_ansi_escapes_csi_color() {
-        // ESC[38;5;14m (256色前景) + ">" + ESC[0m (重置)
-        assert_eq!(strip_ansi_escapes("\x1b[38;5;14m>\x1b[0m"), ">");
-    }
-
-    #[test]
-    fn test_strip_ansi_escapes_claude_prompt() {
-        // Claude Code ink UI 实际输出的 ">" 提示符
-        let raw = "\x1b[?25l\x1b[2K\x1b[G\x1b[38;5;14m>\x1b[0m \x1b[?25h";
-        assert_eq!(strip_ansi_escapes(raw), "> ");
-    }
-
-    #[test]
-    fn test_strip_ansi_escapes_osc_sequence() {
-        // OSC 序列：ESC]0;title BEL
-        let input = "\x1b]0;window title\x07some text";
-        assert_eq!(strip_ansi_escapes(input), "some text");
-    }
-
-    #[test]
-    fn test_strip_ansi_escapes_osc_st_terminator() {
-        // OSC 序列以 ST (ESC\) 终止
-        let input = "\x1b]0;title\x1b\\text";
-        assert_eq!(strip_ansi_escapes(input), "text");
-    }
-
-    #[test]
-    fn test_strip_ansi_escapes_mixed() {
-        let input = "\x1b[1mBold\x1b[0m \x1b[32mGreen\x1b[0m Normal";
-        assert_eq!(strip_ansi_escapes(input), "Bold Green Normal");
+    fn test_strip_ansi_escapes() {
+        let cases = [
+            // 纯文本
+            ("hello world", "hello world"),
+            // ESC[38;5;14m (256色前景) + ">" + ESC[0m (重置)
+            ("\x1b[38;5;14m>\x1b[0m", ">"),
+            // Claude Code ink UI 实际输出的 ">" 提示符
+            (
+                "\x1b[?25l\x1b[2K\x1b[G\x1b[38;5;14m>\x1b[0m \x1b[?25h",
+                "> ",
+            ),
+            // OSC 序列：ESC]0;title BEL
+            ("\x1b]0;window title\x07some text", "some text"),
+            // OSC 序列以 ST (ESC\) 终止
+            ("\x1b]0;title\x1b\\text", "text"),
+            // 混合
+            (
+                "\x1b[1mBold\x1b[0m \x1b[32mGreen\x1b[0m Normal",
+                "Bold Green Normal",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(strip_ansi_escapes(input), expected, "input: {input:?}");
+        }
     }
 
     // --- infer_status 增强测试 ---
 
     #[test]
-    fn test_infer_status_claude_ansi_prompt() {
-        // Claude Code ink UI 渲染的 ">" 提示符（含 ANSI 转义）
-        let raw = "\x1b[?25l\x1b[2K\x1b[G\x1b[38;5;14m>\x1b[0m \x1b[?25h";
-        assert_eq!(infer_status(raw), SessionStatus::WaitingInput);
+    fn test_infer_status_waiting_input() {
+        let cases = [
+            // 显式 Y/n 确认
+            "Continue? [Y/n]",
+            // Claude Code ink UI 渲染的 ">" 提示符（含 ANSI 转义）
+            "\x1b[?25l\x1b[2K\x1b[G\x1b[38;5;14m>\x1b[0m \x1b[?25h",
+            // 剥离 ANSI 后只剩 ">"
+            ">",
+            "user@host:~$ ",
+            "Do you want to continue?",
+            // Cursor workspace trust
+            "Workspace Trust\nTrust this workspace to enable agent tools?\n  [a] Trust",
+            // Cursor run everything
+            "Shell command needs approval\n  npm test\n  [y] Allow  [tab] allowlist  [shift+tab] Run Everything",
+        ];
+        for raw in cases {
+            assert_eq!(
+                infer_status(raw),
+                SessionStatus::WaitingInput,
+                "raw: {raw:?}"
+            );
+        }
     }
 
     #[test]
-    fn test_infer_status_bare_angle_bracket() {
-        // 剥离 ANSI 后只剩 ">"
-        assert_eq!(infer_status(">"), SessionStatus::WaitingInput);
-    }
-
-    #[test]
-    fn test_infer_status_shell_dollar() {
-        assert_eq!(infer_status("user@host:~$ "), SessionStatus::WaitingInput);
-    }
-
-    #[test]
-    fn test_infer_status_question() {
-        assert_eq!(
-            infer_status("Do you want to continue?"),
-            SessionStatus::WaitingInput
-        );
-    }
-
-    #[test]
-    fn test_infer_status_cursor_workspace_trust() {
-        let raw = "Workspace Trust\nTrust this workspace to enable agent tools?\n  [a] Trust";
-        assert_eq!(infer_status(raw), SessionStatus::WaitingInput);
-    }
-
-    #[test]
-    fn test_infer_status_cursor_run_everything() {
-        let raw = "Shell command needs approval\n  npm test\n  [y] Allow  [tab] allowlist  [shift+tab] Run Everything";
-        assert_eq!(infer_status(raw), SessionStatus::WaitingInput);
-    }
-
-    #[test]
-    fn test_infer_status_cursor_thinking_and_tool() {
-        assert_eq!(
-            infer_status("Still working\nThinking..."),
-            SessionStatus::Thinking
-        );
-        assert_eq!(
-            infer_status("Calling tool Shell\nrunning tool: Bash"),
-            SessionStatus::ToolRunning
-        );
-    }
-
-    #[test]
-    fn test_infer_status_cursor_markers_do_not_fire_on_unrelated() {
-        // 普通工作输出不应被 Cursor chrome 短语误判
-        assert_eq!(
-            infer_status("compiling cursor module...\nrunning tests"),
-            SessionStatus::Active
-        );
+    fn test_infer_status_non_waiting() {
+        let cases = [
+            ("", SessionStatus::Active),
+            ("Still working\nThinking...", SessionStatus::Thinking),
+            (
+                "Calling tool Shell\nrunning tool: Bash",
+                SessionStatus::ToolRunning,
+            ),
+            // 普通工作输出不应被 Cursor chrome 短语误判
+            (
+                "compiling cursor module...\nrunning tests",
+                SessionStatus::Active,
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(infer_status(raw), expected, "raw: {raw:?}");
+        }
     }
 
     // --- strip_conpty_artifacts 单元测试 (不依赖 cfg(windows)) ---
 
     #[test]
-    fn test_strip_pattern_a_backspace_char_cursor() {
-        // 模式 A: \x08 <char> \x1b[7m <space>
-        // 实际场景: ConPTY 光标重绘 → 退格 + 重绘字符 '2' + 反显空格
-        let input = b"\x08\x32\x1b\x5b\x37\x6d\x20";
-        let output = strip_conpty_artifacts(input);
-        assert!(output.is_empty(), "pattern A should be fully stripped");
-    }
-
-    #[test]
-    fn test_strip_pattern_a_with_surrounding_data() {
-        // 有效数据 + 模式 A + 有效数据
-        let mut input = Vec::new();
-        input.extend_from_slice(b"hello");
-        input.extend_from_slice(b"\x08\x32\x1b\x5b\x37\x6d\x20"); // 模式 A
-        input.extend_from_slice(b"world");
-        let output = strip_conpty_artifacts(&input);
-        assert_eq!(output, b"helloworld");
-    }
-
-    #[test]
-    fn test_strip_pattern_d_style_only() {
-        // 模式 D: style-only 空闲帧
-        let output = strip_conpty_artifacts(CONPTY_STYLE_ONLY);
-        assert!(
-            output.is_empty(),
-            "pattern D (style-only) should be stripped"
-        );
-    }
-
-    #[test]
-    fn test_strip_full_cursor_redraw_sequence() {
-        // 光标重绘: \x1b[27m + \x08 '2' \x1b[7m ' '
-        // \x1b[27m 不再被剥离（它是合法的 SGR "关闭反显"），模式 A 仍会被剥离
-        let mut input = Vec::new();
-        input.extend_from_slice(b"\x1b\x5b\x32\x37\x6d"); // \x1b[27m — 透传
-        input.extend_from_slice(b"\x08\x32\x1b\x5b\x37\x6d\x20"); // \x08 '2' \x1b[7m ' ' (模式 A — 剥离)
-        let output = strip_conpty_artifacts(&input);
-        assert_eq!(
-            output, b"\x1b[27m",
-            "ESC[27m should pass through, only pattern A stripped"
-        );
-    }
-
-    #[test]
-    fn test_strip_preserves_normal_data() {
-        let input = b"echo hello world\r\n";
-        let output = strip_conpty_artifacts(input);
-        assert_eq!(output, input.to_vec());
-    }
-
-    #[test]
-    fn test_strip_csi_with_cursor_style_suffix() {
-        // ESC[21;6H + '2' + \x1b[7m + ' ' + style-only
-        // \x1b[7m + ' ' 不再被剥离（合法 SGR 反显+空格），模式 D 仍会被剥离
-        let mut input = Vec::new();
-        input.extend_from_slice(b"\x1b[21;6H2");
-        input.extend_from_slice(b"\x1b\x5b\x37\x6d\x20"); // 合法的 SGR 7 + 空格 — 透传
-        input.extend_from_slice(CONPTY_STYLE_ONLY); // 模式 D — 剥离
-        let output = strip_conpty_artifacts(&input);
-        assert_eq!(output, b"\x1b[21;6H2\x1b[7m ");
-    }
-
-    #[test]
-    fn test_strip_multiple_artifacts_in_sequence() {
-        // 多个伪影连续出现，\x1b[27m 透传，模式 A 剥离
-        let mut input = Vec::new();
-        input.extend_from_slice(b"\x1b\x5b\x32\x37\x6d"); // \x1b[27m — 透传
-        input.extend_from_slice(b"\x08\x61\x1b\x5b\x37\x6d\x20"); // 模式 A (char='a') — 剥离
-        input.extend_from_slice(b"\x1b\x5b\x32\x37\x6d"); // \x1b[27m — 透传
-        input.extend_from_slice(b"\x08\x62\x1b\x5b\x37\x6d\x20"); // 模式 A (char='b') — 剥离
-        let output = strip_conpty_artifacts(&input);
-        assert_eq!(output, b"\x1b[27m\x1b[27m");
-    }
-
-    #[test]
-    fn test_preserve_legitimate_reverse_video() {
-        // 合法反显序列不应被破坏：\x1b[7m text \x1b[27m
-        // 这是 vim/less/htop 等 TUI 应用的标准用法
-        let input = b"\x1b[7m highlighted text \x1b[27m normal text";
-        let output = strip_conpty_artifacts(input);
-        assert_eq!(
-            output,
-            input.to_vec(),
-            "legitimate reverse video sequences must pass through unchanged"
-        );
+    fn test_strip_conpty_artifacts() {
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+            // 模式 A: \x08 <char> \x1b[7m <space>
+            // 实际场景: ConPTY 光标重绘 → 退格 + 重绘字符 '2' + 反显空格
+            (
+                "pattern A should be fully stripped",
+                b"\x08\x32\x1b\x5b\x37\x6d\x20".to_vec(),
+                vec![],
+            ),
+            // 有效数据 + 模式 A + 有效数据
+            (
+                "pattern A with surrounding data",
+                cat(&[b"hello", b"\x08\x32\x1b\x5b\x37\x6d\x20", b"world"]),
+                b"helloworld".to_vec(),
+            ),
+            // 模式 D: style-only 空闲帧
+            (
+                "pattern D (style-only) should be stripped",
+                CONPTY_STYLE_ONLY.to_vec(),
+                vec![],
+            ),
+            // 光标重绘: \x1b[27m + \x08 '2' \x1b[7m ' '
+            // \x1b[27m 不再被剥离（它是合法的 SGR "关闭反显"），模式 A 仍会被剥离
+            (
+                "ESC[27m should pass through, only pattern A stripped",
+                cat(&[b"\x1b\x5b\x32\x37\x6d", b"\x08\x32\x1b\x5b\x37\x6d\x20"]),
+                b"\x1b[27m".to_vec(),
+            ),
+            (
+                "normal data preserved",
+                b"echo hello world\r\n".to_vec(),
+                b"echo hello world\r\n".to_vec(),
+            ),
+            // ESC[21;6H + '2' + \x1b[7m + ' ' + style-only
+            // \x1b[7m + ' ' 不再被剥离（合法 SGR 反显+空格），模式 D 仍会被剥离
+            (
+                "CSI with cursor style suffix",
+                cat(&[b"\x1b[21;6H2", b"\x1b\x5b\x37\x6d\x20", CONPTY_STYLE_ONLY]),
+                b"\x1b[21;6H2\x1b[7m ".to_vec(),
+            ),
+            // 多个伪影连续出现，\x1b[27m 透传，模式 A 剥离
+            (
+                "multiple artifacts in sequence",
+                cat(&[
+                    b"\x1b\x5b\x32\x37\x6d",
+                    b"\x08\x61\x1b\x5b\x37\x6d\x20",
+                    b"\x1b\x5b\x32\x37\x6d",
+                    b"\x08\x62\x1b\x5b\x37\x6d\x20",
+                ]),
+                b"\x1b[27m\x1b[27m".to_vec(),
+            ),
+            // 合法反显序列不应被破坏：\x1b[7m text \x1b[27m
+            // 这是 vim/less/htop 等 TUI 应用的标准用法
+            (
+                "legitimate reverse video sequences must pass through unchanged",
+                b"\x1b[7m highlighted text \x1b[27m normal text".to_vec(),
+                b"\x1b[7m highlighted text \x1b[27m normal text".to_vec(),
+            ),
+        ];
+        for (label, input, expected) in cases {
+            assert_eq!(strip_conpty_artifacts(&input), expected, "{label}");
+        }
     }
 
     // --- trailing_partial_len 单元测试 ---
 
     #[test]
-    fn test_trailing_partial_none() {
-        assert_eq!(trailing_partial_len(b"hello"), 0);
-    }
-
-    #[test]
-    fn test_trailing_partial_esc_start() {
-        // 末尾是 \x1b — 可能是模式 B/C/D 的开头
-        assert_eq!(trailing_partial_len(b"hello\x1b"), 1);
-    }
-
-    #[test]
-    fn test_trailing_partial_backspace() {
-        // 末尾 \x08 — 模式 A 的开头
-        assert_eq!(trailing_partial_len(b"hello\x08"), 1);
-    }
-
-    #[test]
-    fn test_trailing_partial_pattern_d_prefix() {
-        // 末尾 \x1b[39m — 模式 D 的前 5 字节
-        let mut input = Vec::new();
-        input.extend_from_slice(b"data");
-        input.extend_from_slice(b"\x1b\x5b\x33\x39\x6d");
-        assert_eq!(trailing_partial_len(&input), 5);
+    fn test_trailing_partial_len() {
+        let cases: [(&[u8], usize); 4] = [
+            (b"hello", 0),
+            // 末尾是 \x1b — 可能是模式 B/C/D 的开头
+            (b"hello\x1b", 1),
+            // 末尾 \x08 — 模式 A 的开头
+            (b"hello\x08", 1),
+            // 末尾 \x1b[39m — 模式 D 的前 5 字节
+            (b"data\x1b\x5b\x33\x39\x6d", 5),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(trailing_partial_len(input), expected, "input: {input:?}");
+        }
     }
 
     // --- UTF-8 安全处理测试 ---
 
     #[test]
-    fn test_utf8_safe_ascii() {
-        let mut carry = Vec::new();
-        let result = utf8_safe_process(b"hello", &mut carry);
-        assert_eq!(result, Some("hello".to_string()));
-        assert!(carry.is_empty());
+    fn test_utf8_safe_complete_chunks() {
+        let cases: [(&[u8], &str); 3] = [
+            (b"hello", "hello"),
+            ("你好".as_bytes(), "你好"),
+            // GBK 输出解码
+            (b"\xd6\xd0\xce\xc4 ABC", "中文 ABC"),
+        ];
+        for (input, expected) in cases {
+            let mut carry = Vec::new();
+            let result = utf8_safe_process(input, &mut carry);
+            assert_eq!(result, Some(expected.to_string()));
+            assert!(carry.is_empty());
+        }
     }
 
     #[test]
-    fn test_utf8_safe_complete_multibyte() {
-        let mut carry = Vec::new();
-        let input = "你好".as_bytes();
-        let result = utf8_safe_process(input, &mut carry);
-        assert_eq!(result, Some("你好".to_string()));
-        assert!(carry.is_empty());
-    }
-
-    #[test]
-    fn test_utf8_safe_split_multibyte() {
+    fn test_utf8_safe_split_chunks() {
+        // UTF-8 多字节被拆开
         let mut carry = Vec::new();
         let full = "你".as_bytes(); // 3 bytes: E4 BD A0
                                     // 只发送前 2 字节
-        let part1 = &full[..2];
-        let result1 = utf8_safe_process(part1, &mut carry);
+        let result1 = utf8_safe_process(&full[..2], &mut carry);
         assert_eq!(result1, None);
         assert_eq!(carry.len(), 2);
-
         // 发送剩余 1 字节
-        let part2 = &full[2..];
-        let result2 = utf8_safe_process(part2, &mut carry);
+        let result2 = utf8_safe_process(&full[2..], &mut carry);
         assert_eq!(result2, Some("你".to_string()));
         assert!(carry.is_empty());
-    }
 
-    #[test]
-    fn test_utf8_safe_decodes_gbk_output() {
-        let mut carry = Vec::new();
-        let result = utf8_safe_process(b"\xd6\xd0\xce\xc4 ABC", &mut carry);
-        assert_eq!(result, Some("中文 ABC".to_string()));
-        assert!(carry.is_empty());
-    }
-
-    #[test]
-    fn test_utf8_safe_decodes_split_gbk_output() {
+        // GBK 双字节被拆开
         let mut carry = Vec::new();
         let result1 = utf8_safe_process(b"\xd6", &mut carry);
         assert_eq!(result1, None);
         assert_eq!(carry, b"\xd6");
-
         let result2 = utf8_safe_process(b"\xd0\xce\xc4", &mut carry);
         assert_eq!(result2, Some("中文".to_string()));
         assert!(carry.is_empty());

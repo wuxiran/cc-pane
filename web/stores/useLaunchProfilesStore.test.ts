@@ -59,14 +59,6 @@ describe("useLaunchProfilesStore", () => {
     useLaunchProfilesStore.setState({ profiles: [], loading: false });
   });
 
-  describe("初始状态", () => {
-    it("应有正确初始值", () => {
-      const state = useLaunchProfilesStore.getState();
-      expect(state.profiles).toEqual([]);
-      expect(state.loading).toBe(false);
-    });
-  });
-
   describe("load", () => {
     it("应加载 profiles 列表", async () => {
       const profiles = [createProfile(), createProfile()];

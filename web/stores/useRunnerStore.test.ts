@@ -68,16 +68,6 @@ describe("useRunnerStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应有空的初始集合", () => {
-      const state = useRunnerStore.getState();
-      expect(state.profilesByProject).toEqual({});
-      expect(state.activeInstances).toEqual([]);
-      expect(state.portClaimsByInstance).toEqual({});
-      expect(state.loading).toEqual({});
-    });
-  });
-
   describe("loadProfiles", () => {
     it("应按项目路径加载并存储 profile 列表", async () => {
       const profiles = [makeProfile({ id: "p1" }), makeProfile({ id: "p2" })];

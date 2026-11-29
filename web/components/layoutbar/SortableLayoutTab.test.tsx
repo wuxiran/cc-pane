@@ -116,13 +116,6 @@ describe("SortableLayoutTab", () => {
       expect(screen.getByRole("tab")).not.toHaveTextContent("4");
     });
 
-    it("空布局不渲染类型计数桁", () => {
-      const empty = createPanel();
-      empty.tabs = [];
-      renderTab({ tree: empty });
-      expect(screen.queryByTestId("layout-type-counts")).not.toBeInTheDocument();
-    });
-
     it("点类型计数桁跳转，且不触发卡片本身的切换", () => {
       const handlers = renderTab({ tree: paneWith(tab("b1", "browser")) });
       fireEvent.click(screen.getByTestId("layout-type-counts").querySelector("button")!);

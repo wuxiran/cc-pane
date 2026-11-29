@@ -73,16 +73,6 @@ describe("DndPaneProvider", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders children inside the DnD context", () => {
-    render(
-      <DndPaneProvider>
-        <div data-testid="child" />
-      </DndPaneProvider>
-    );
-
-    expect(screen.getByTestId("child")).toBeInTheDocument();
-  });
-
   it("shows the dragged tab title in the overlay on drag start and hides it on cancel", () => {
     render(<DndPaneProvider>{null}</DndPaneProvider>);
     const tab = makeTab("tab-1", "Alpha Tab");

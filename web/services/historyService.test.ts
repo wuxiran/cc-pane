@@ -129,14 +129,6 @@ describe("historyService", () => {
       expect(invoke).toHaveBeenCalledWith("list_launch_history", { limit: 50 });
       expect(result).toEqual([]);
     });
-
-    it("应该在空列表时返回空数组", async () => {
-      mockTauriInvoke({ list_launch_history: [] });
-
-      const result = await historyService.list();
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("clear", () => {

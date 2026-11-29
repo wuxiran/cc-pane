@@ -314,6 +314,10 @@ autoplay = true
         // 视频的失焦暂停保持原样，音乐的新字段落到 false
         assert!(settings.wallpaper.video.pause_when_unfocused);
         assert!(!settings.wallpaper.music.pause_when_unfocused);
+        // 老配置没有 glassBlur：落 0，壁纸之上不再叠面板玻璃模糊
+        assert_eq!(settings.wallpaper.glass_blur, 0.0);
+        // 老配置没有 useVideoAudio：落 false，仍走 music.file
+        assert!(!settings.wallpaper.music.use_video_audio);
     }
 
     #[test]

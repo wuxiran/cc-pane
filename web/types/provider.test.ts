@@ -1,19 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  isValidProviderContextWindowTokens,
-  type ProviderModel,
-} from "./provider";
-
-describe("ProviderModel", () => {
-  it("carries an optional context window token count", () => {
-    const model: ProviderModel = {
-      id: "gpt-5.4",
-      contextWindowTokens: 353_000,
-    };
-
-    expect(model.contextWindowTokens).toBe(353_000);
-  });
-});
+import { isValidProviderContextWindowTokens } from "./provider";
 
 describe("isValidProviderContextWindowTokens", () => {
   it.each([

@@ -26,14 +26,6 @@ describe("providerService", () => {
       expect(invoke).toHaveBeenCalledWith("list_providers");
       expect(result).toEqual(providers);
     });
-
-    it("应该在空列表时返回空数组", async () => {
-      mockTauriInvoke({ list_providers: [] });
-
-      const result = await providerService.listProviders();
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("getProvider", () => {

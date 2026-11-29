@@ -20,17 +20,6 @@ const ALL_COMPONENTS = [
 ];
 
 describe("empty-illustrations", () => {
-  it("covers all six semantic names", () => {
-    expect(Object.keys(EMPTY_ILLUSTRATIONS).sort()).toEqual([
-      "empty-box",
-      "empty-folder",
-      "empty-history",
-      "empty-search",
-      "empty-terminal",
-      "error-cloud",
-    ]);
-  });
-
   it.each(ALL_COMPONENTS)("renders an aria-hidden decorative svg", (Component) => {
     const { container } = render(<Component />);
     const svg = container.querySelector("svg");

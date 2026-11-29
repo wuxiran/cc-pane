@@ -486,40 +486,32 @@ mod tests {
     use std::process::Command;
 
     #[test]
-    fn parse_git_progress_extracts_phase_and_percent() {
-        let progress = parse_git_progress("Receiving objects:  45% (123/274)");
-        assert_eq!(progress.phase, "receiving objects");
-        assert_eq!(progress.percent, Some(45));
-        assert_eq!(progress.message, "Receiving objects:  45% (123/274)");
-    }
-
-    #[test]
-    fn parse_git_progress_handles_completed_phase() {
-        let progress = parse_git_progress("Resolving deltas: 100% (10/10), done.");
-        assert_eq!(progress.phase, "resolving deltas");
-        assert_eq!(progress.percent, Some(100));
-    }
-
-    #[test]
-    fn parse_git_progress_without_colon_falls_back_to_cloning() {
-        let progress = parse_git_progress("Cloning into 'repo'...");
-        assert_eq!(progress.phase, "cloning");
-        assert_eq!(progress.percent, None);
-    }
-
-    #[test]
-    fn parse_git_progress_without_percent_keeps_phase_only() {
-        let progress = parse_git_progress("remote: Enumerating objects, done.");
-        assert_eq!(progress.phase, "remote");
-        assert_eq!(progress.percent, None);
-    }
-
-    #[test]
-    fn parse_git_progress_empty_line_falls_back_to_cloning() {
-        let progress = parse_git_progress("");
-        assert_eq!(progress.phase, "cloning");
-        assert_eq!(progress.percent, None);
-        assert_eq!(progress.message, "");
+    fn parse_git_progress_cases() {
+        let cases = [
+            (
+                "Receiving objects:  45% (123/274)",
+                "receiving objects",
+                Some(45),
+            ),
+            // 已完成阶段
+            (
+                "Resolving deltas: 100% (10/10), done.",
+                "resolving deltas",
+                Some(100),
+            ),
+            // 无冒号回落 cloning
+            ("Cloning into 'repo'...", "cloning", None),
+            // 无百分比只保留阶段
+            ("remote: Enumerating objects, done.", "remote", None),
+            // 空行回落 cloning
+            ("", "cloning", None),
+        ];
+        for (line, phase, percent) in cases {
+            let progress = parse_git_progress(line);
+            assert_eq!(progress.phase, phase, "line: {line:?}");
+            assert_eq!(progress.percent, percent, "line: {line:?}");
+            assert_eq!(progress.message, line);
+        }
     }
 
     #[test]

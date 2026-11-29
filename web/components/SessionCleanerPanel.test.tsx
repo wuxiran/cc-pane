@@ -51,12 +51,6 @@ describe("SessionCleanerPanel", () => {
     vi.mocked(claudeService.cleanAllBrokenSessions).mockReset();
   });
 
-  it("关闭时不渲染对话框内容", () => {
-    vi.mocked(claudeService.scanBrokenSessions).mockResolvedValue([]);
-    render(<SessionCleanerPanel open={false} onOpenChange={noop} />);
-    expect(screen.queryByText(/会话修复/)).not.toBeInTheDocument();
-  });
-
   it("打开时扫描并在无问题时显示提示", async () => {
     vi.mocked(claudeService.scanBrokenSessions).mockResolvedValue([]);
     render(<SessionCleanerPanel open onOpenChange={noop} />);

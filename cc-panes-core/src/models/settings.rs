@@ -1725,8 +1725,8 @@ mod tests {
     }
 
     #[test]
-    fn terminal_settings_without_orphan_ttl_defaults_to_24h() {
-        // 老 config.toml 无该键时不报错，回落到默认 24h；禁用开关默认关闭。
+    fn legacy_terminal_toml_without_newer_keys_falls_back_to_defaults() {
+        // 老 config.toml 只含早期五个键：后加的字段逐个回落默认，不能整段失败。
         let toml_str = r#"
             fontSize = 15
             fontFamily = "monospace"
@@ -1735,12 +1735,18 @@ mod tests {
             scrollback = 20000
         "#;
         let settings: TerminalSettings = toml::from_str(toml_str).expect("parse legacy config");
+        // daemon 孤儿 TTL：回落默认 24h；禁用开关默认关闭。
         assert_eq!(
             settings.daemon_orphan_ttl_minutes,
             DEFAULT_DAEMON_ORPHAN_TTL_MINUTES
         );
         assert!(!settings.daemon_orphan_reaper_disabled);
         assert!(settings.show_context_usage);
+        assert!(settings.show_status_bar);
+        assert!(settings.task_queue_enabled);
+        assert!(settings.path_links_enabled);
+        assert!(!settings.inline_images_enabled);
+        assert!(!TerminalSettings::default().inline_images_enabled);
     }
 
     #[test]
@@ -1750,49 +1756,6 @@ mod tests {
         assert!(!TerminalSettings::default().auto_trust_registered_projects);
         assert!(TerminalSettings::default().show_status_bar);
         assert!(TerminalSettings::default().path_links_enabled);
-    }
-
-    #[test]
-    fn terminal_settings_without_show_status_bar_defaults_to_true() {
-        // 老 config.toml 不含 showStatusBar：回落 true，不能整段失败。
-        let toml_str = r#"
-            fontSize = 15
-            fontFamily = "monospace"
-            cursorStyle = "block"
-            cursorBlink = false
-            scrollback = 20000
-        "#;
-        let settings: TerminalSettings = toml::from_str(toml_str).expect("parse legacy config");
-        assert!(settings.show_status_bar);
-    }
-
-    #[test]
-    fn terminal_settings_without_task_queue_enabled_defaults_to_true() {
-        let settings: TerminalSettings = toml::from_str(
-            r#"
-            fontSize = 15
-            fontFamily = "monospace"
-            cursorStyle = "block"
-            cursorBlink = false
-            scrollback = 20000
-        "#,
-        )
-        .expect("parse legacy terminal settings");
-
-        assert!(settings.task_queue_enabled);
-    }
-
-    #[test]
-    fn terminal_settings_task_queue_false_round_trips() {
-        let settings = TerminalSettings {
-            task_queue_enabled: false,
-            ..Default::default()
-        };
-
-        let encoded = toml::to_string(&settings).expect("serialize terminal settings");
-        let decoded: TerminalSettings = toml::from_str(&encoded).expect("deserialize settings");
-
-        assert!(!decoded.task_queue_enabled);
     }
 
     #[test]
@@ -1815,33 +1778,6 @@ mod tests {
         assert_eq!(settings.cursor_style, "bar");
         assert!(settings.cursor_blink);
         assert_eq!(settings.scrollback, 32100);
-    }
-
-    #[test]
-    fn terminal_settings_without_path_links_enabled_defaults_to_true() {
-        let toml_str = r#"
-            fontSize = 15
-            fontFamily = "monospace"
-            cursorStyle = "block"
-            cursorBlink = false
-            scrollback = 20000
-        "#;
-        let settings: TerminalSettings = toml::from_str(toml_str).expect("parse legacy config");
-        assert!(settings.path_links_enabled);
-    }
-
-    #[test]
-    fn terminal_settings_without_inline_images_enabled_defaults_to_false() {
-        let toml_str = r#"
-            fontSize = 15
-            fontFamily = "monospace"
-            cursorStyle = "block"
-            cursorBlink = false
-            scrollback = 20000
-        "#;
-        let settings: TerminalSettings = toml::from_str(toml_str).expect("parse legacy config");
-        assert!(!settings.inline_images_enabled);
-        assert!(!TerminalSettings::default().inline_images_enabled);
     }
 
     #[test]
@@ -2043,45 +1979,23 @@ mod tests {
     }
 
     #[test]
-    fn terminal_merge_missing_defaults_preserves_legacy_scrollback() {
-        let mut settings = TerminalSettings {
-            scrollback: crate::constants::terminal::LEGACY_DEFAULT_SCROLLBACK,
-            ..Default::default()
-        };
+    fn terminal_merge_missing_defaults_preserves_existing_scrollback() {
+        use crate::constants::terminal::{LEGACY_DEFAULT_SCROLLBACK, PREVIOUS_DEFAULT_SCROLLBACK};
+        // 历次默认值与用户自定义值都不能被 merge 改写。
+        for scrollback in [
+            LEGACY_DEFAULT_SCROLLBACK,
+            5_000,
+            PREVIOUS_DEFAULT_SCROLLBACK,
+        ] {
+            let mut settings = TerminalSettings {
+                scrollback,
+                ..Default::default()
+            };
 
-        settings.merge_missing_defaults();
+            settings.merge_missing_defaults();
 
-        assert_eq!(
-            settings.scrollback,
-            crate::constants::terminal::LEGACY_DEFAULT_SCROLLBACK
-        );
-    }
-
-    #[test]
-    fn terminal_merge_missing_defaults_preserves_custom_scrollback() {
-        let mut settings = TerminalSettings {
-            scrollback: 5_000,
-            ..Default::default()
-        };
-
-        settings.merge_missing_defaults();
-
-        assert_eq!(settings.scrollback, 5_000);
-    }
-
-    #[test]
-    fn terminal_merge_missing_defaults_preserves_previous_default_scrollback() {
-        let mut settings = TerminalSettings {
-            scrollback: crate::constants::terminal::PREVIOUS_DEFAULT_SCROLLBACK,
-            ..Default::default()
-        };
-
-        settings.merge_missing_defaults();
-
-        assert_eq!(
-            settings.scrollback,
-            crate::constants::terminal::PREVIOUS_DEFAULT_SCROLLBACK
-        );
+            assert_eq!(settings.scrollback, scrollback);
+        }
     }
 
     /// 旧 config.toml 里没有这两个键，反序列化必须补默认而不是整段失败。
@@ -2336,20 +2250,29 @@ mod tests {
     }
 
     #[test]
-    fn app_settings_deserializes_cli_launchers_default_for_legacy_config() {
-        let settings: AppSettings = toml::from_str("").unwrap();
+    fn empty_legacy_app_settings_fall_back_to_section_defaults() {
+        // 老 config.toml 完全没有这些节：整块回落默认，不能报错。
+        let settings: AppSettings = toml::from_str("").expect("parse legacy settings");
 
         assert!(settings.cli_launchers.overrides.is_empty());
-    }
 
-    #[test]
-    fn app_settings_deserializes_wallpaper_default_for_legacy_config() {
-        // 老 config.toml 完全没有 [wallpaper]：整块回落默认，不能报错。
-        let settings: AppSettings = toml::from_str("").unwrap();
         assert!(!settings.wallpaper.enabled);
         assert_eq!(settings.wallpaper.kind, "none");
         assert_eq!(settings.wallpaper.video.power_saver, "auto");
         assert_eq!(settings.wallpaper.music.volume, 0.5);
+
+        assert!(settings.update.notify_enabled);
+        assert_eq!(settings.update.skipped_version, None);
+        assert_eq!(settings.update.last_notified_at, None);
+
+        assert!(settings.tips.enabled);
+        assert!(settings.tips.seen.is_empty());
+        assert!(settings.tips.tried.is_empty());
+        assert_eq!(settings.tips.dismiss_run, 0);
+        assert_eq!(settings.tips.session_count, 0);
+
+        assert!(settings.local_history.enabled);
+        assert!(AppSettings::default().local_history.enabled);
     }
 
     #[test]
@@ -2366,42 +2289,6 @@ mod tests {
         assert_eq!(settings.fit, "cover");
         assert!(settings.video.autoplay);
         assert!(settings.music.loop_playback);
-    }
-
-    #[test]
-    fn legacy_config_without_music_pause_when_unfocused_deserializes_to_false() {
-        // 老用户的 config.toml：[wallpaper.music] 存在但没有 pauseWhenUnfocused 字段。
-        // 反序列化不能崩，且新字段落到 false（BGM 不随失焦暂停）。
-        let toml_str = r#"
-            [wallpaper]
-            enabled = true
-            kind = "image"
-            file = "old.png"
-
-            [wallpaper.video]
-            autoplay = true
-            playbackRate = 1.0
-            pauseWhenUnfocused = true
-            powerSaver = "auto"
-
-            [wallpaper.music]
-            enabled = true
-            file = "bgm.mp3"
-            volume = 0.4
-            loopPlayback = true
-            autoplay = true
-        "#;
-        let mut settings: AppSettings = toml::from_str(toml_str).expect("legacy config");
-        settings.merge_missing_defaults();
-
-        assert!(settings.wallpaper.music.enabled);
-        assert_eq!(settings.wallpaper.music.volume, 0.4);
-        assert!(settings.wallpaper.video.pause_when_unfocused);
-        assert!(!settings.wallpaper.music.pause_when_unfocused);
-        // 老配置没有 glassBlur：落 0，壁纸之上不再叠面板玻璃模糊
-        assert_eq!(settings.wallpaper.glass_blur, 0.0);
-        // 老配置没有 useVideoAudio：落 false，仍走 music.file
-        assert!(!settings.wallpaper.music.use_video_audio);
     }
 
     #[test]
@@ -2539,7 +2426,7 @@ mod tests {
     }
 
     #[test]
-    fn general_disable_wsl_usage_scan_defaults_false_for_legacy_config() {
+    fn legacy_general_settings_fall_back_for_newer_keys() {
         let toml_str = r#"
             closeToTray = true
             autoStart = false
@@ -2548,48 +2435,8 @@ mod tests {
         let settings: GeneralSettings = toml::from_str(toml_str).expect("parse legacy general");
         assert!(!settings.disable_wsl_usage_scan);
         assert!(!GeneralSettings::default().disable_wsl_usage_scan);
-    }
-
-    #[test]
-    fn general_show_system_resources_defaults_true_for_legacy_config() {
-        let settings: GeneralSettings = toml::from_str(
-            r#"
-                closeToTray = true
-                autoStart = false
-                language = "zh-CN"
-            "#,
-        )
-        .expect("parse legacy general");
-
         assert!(settings.show_system_resources);
         assert!(GeneralSettings::default().show_system_resources);
-    }
-
-    #[test]
-    fn update_notifications_default_enabled_for_legacy_config() {
-        let settings: AppSettings = toml::from_str("").expect("parse legacy settings");
-
-        assert!(settings.update.notify_enabled);
-        assert_eq!(settings.update.skipped_version, None);
-        assert_eq!(settings.update.last_notified_at, None);
-    }
-
-    #[test]
-    fn feature_tips_default_enabled_for_legacy_config() {
-        let settings: AppSettings = toml::from_str("").expect("parse legacy settings");
-
-        assert!(settings.tips.enabled);
-        assert!(settings.tips.seen.is_empty());
-        assert!(settings.tips.tried.is_empty());
-        assert_eq!(settings.tips.dismiss_run, 0);
-        assert_eq!(settings.tips.session_count, 0);
-    }
-
-    #[test]
-    fn local_history_defaults_enabled_for_legacy_settings() {
-        let settings: AppSettings = toml::from_str("").expect("parse legacy settings");
-        assert!(settings.local_history.enabled);
-        assert!(AppSettings::default().local_history.enabled);
     }
 
     #[test]

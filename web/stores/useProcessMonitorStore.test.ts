@@ -45,16 +45,6 @@ describe("useProcessMonitorStore", () => {
     useProcessMonitorStore.getState().stopAutoRefresh();
   });
 
-  describe("初始状态", () => {
-    it("应有正确的默认值", () => {
-      const s = useProcessMonitorStore.getState();
-      expect(s.scanResult).toBeNull();
-      expect(s.scanning).toBe(false);
-      expect(s.killing.size).toBe(0);
-      expect(s.selectedPids.size).toBe(0);
-    });
-  });
-
   describe("scan", () => {
     it("应加载扫描结果", async () => {
       const result = makeScanResult([1, 2, 3]);

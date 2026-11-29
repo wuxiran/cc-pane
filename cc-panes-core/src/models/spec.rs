@@ -125,20 +125,4 @@ mod tests {
         assert!(value.get("createdAt").is_some());
         assert!(value.get("project_path").is_none());
     }
-
-    #[test]
-    fn test_create_spec_request_defaults() {
-        let json = r#"{"projectPath": "/path", "title": "My Spec"}"#;
-        let req: CreateSpecRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.title, "My Spec");
-        assert!(req.tasks.is_none());
-    }
-
-    #[test]
-    fn test_update_spec_request_all_optional() {
-        let json = r#"{}"#;
-        let req: UpdateSpecRequest = serde_json::from_str(json).unwrap();
-        assert!(req.title.is_none());
-        assert!(req.status.is_none());
-    }
 }

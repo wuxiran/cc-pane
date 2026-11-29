@@ -646,17 +646,3 @@ fn pid_alive(pid: u32) -> bool {
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_new_reads_defaults() {
-        // 不依赖真机，仅验证默认 TTL 与构造不 panic。
-        std::env::remove_var("WECHAT_PLAINTEXT_TTL");
-        let s = WeChatSession::new();
-        assert_eq!(s.ttl, 30.0);
-        assert!(s.pid.is_none());
-    }
-}

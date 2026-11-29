@@ -525,22 +525,33 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_memory_add_missing_title() {
+    fn test_handle_tool_call_missing_required_args() {
         let handler = create_test_handler();
-        let result = handler.handle_tool_call(
-            "memory_add",
-            &serde_json::json!({"content": "test content"}),
-        );
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.content[0].text.contains("title"));
-    }
-
-    #[test]
-    fn test_handle_memory_add_missing_content() {
-        let handler = create_test_handler();
-        let result = handler.handle_tool_call("memory_add", &serde_json::json!({"title": "test"}));
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.content[0].text.contains("content"));
+        // (工具, 参数, 错误信息须提及的字段)
+        let cases = [
+            (
+                "memory_add",
+                serde_json::json!({"content": "test content"}),
+                "title",
+            ),
+            (
+                "memory_add",
+                serde_json::json!({"title": "test"}),
+                "content",
+            ),
+            (
+                "memory_update",
+                serde_json::json!({"title": "new title"}),
+                "id",
+            ),
+            ("memory_delete", serde_json::json!({}), "id"),
+            ("memory_daily_report", serde_json::json!({}), "date"),
+        ];
+        for (tool, args, field) in cases {
+            let result = handler.handle_tool_call(tool, &args);
+            assert_eq!(result.is_error, Some(true), "{tool} {args}");
+            assert!(result.content[0].text.contains(field), "{tool} {args}");
+        }
     }
 
     #[test]
@@ -549,31 +560,6 @@ mod tests {
         let result = handler.handle_tool_call("memory_search", &serde_json::json!({}));
         assert!(result.is_error.is_none());
         assert!(result.content[0].text.contains("No memories found"));
-    }
-
-    #[test]
-    fn test_handle_memory_update_missing_id() {
-        let handler = create_test_handler();
-        let result =
-            handler.handle_tool_call("memory_update", &serde_json::json!({"title": "new title"}));
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.content[0].text.contains("id"));
-    }
-
-    #[test]
-    fn test_handle_memory_delete_missing_id() {
-        let handler = create_test_handler();
-        let result = handler.handle_tool_call("memory_delete", &serde_json::json!({}));
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.content[0].text.contains("id"));
-    }
-
-    #[test]
-    fn test_handle_memory_daily_report_missing_date() {
-        let handler = create_test_handler();
-        let result = handler.handle_tool_call("memory_daily_report", &serde_json::json!({}));
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.content[0].text.contains("date"));
     }
 
     #[test]

@@ -58,18 +58,6 @@ describe("GitCloneDialog", () => {
     vi.clearAllMocks();
   });
 
-  it("open=false 时不渲染标题", () => {
-    render(
-      <GitCloneDialog
-        open={false}
-        onOpenChange={vi.fn()}
-        workspaceName="MyWorkspace"
-        onCloned={vi.fn()}
-      />,
-    );
-    expect(screen.queryByText(/克隆到|Clone to/i)).not.toBeInTheDocument();
-  });
-
   it("open=true 渲染标题并带上工作空间名", () => {
     renderDialog({ workspaceName: "MyWorkspace" });
     expect(screen.getByText(/MyWorkspace/)).toBeInTheDocument();

@@ -36,14 +36,6 @@ describe("mcpService", () => {
       expect(result).toEqual(servers);
     });
 
-    it("应该在无服务器时返回空对象", async () => {
-      mockTauriInvoke({ list_mcp_servers: {} });
-
-      const result = await mcpService.listServers({ projectPath: "/tmp/project" });
-
-      expect(result).toEqual({});
-    });
-
     it("工作空间层只传 workspaceName，不带 projectPath", async () => {
       mockTauriInvoke({ list_mcp_servers: {} });
 

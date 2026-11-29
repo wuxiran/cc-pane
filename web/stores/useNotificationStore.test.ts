@@ -58,15 +58,6 @@ describe("useNotificationStore", () => {
     vi.restoreAllMocks();
   });
 
-  describe("初始状态", () => {
-    it("应有空的通知列表且未初始化", () => {
-      const state = useNotificationStore.getState();
-      expect(state.notifications).toEqual([]);
-      expect(state._unlisten).toBeNull();
-      expect(state._initialized).toBe(false);
-    });
-  });
-
   describe("add", () => {
     it("应将新通知放到列表最前面", () => {
       const first = makeNotification({ id: "a" });

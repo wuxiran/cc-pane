@@ -17166,38 +17166,32 @@ mod tests {
     }
 
     #[test]
-    fn decode_terminal_escapes_restores_control_bytes() {
-        // 模型写 "\\x03" 时到达的是字面 \ x 0 3。
-        assert_eq!(decode_terminal_escapes("\\x03"), "\u{3}");
-        assert_eq!(decode_terminal_escapes("\\u001b[Z"), "\u{1b}[Z");
-        assert_eq!(decode_terminal_escapes("\\e"), "\u{1b}");
-        assert_eq!(decode_terminal_escapes("\\r"), "\r");
-        assert_eq!(decode_terminal_escapes("\\n\\t\\0"), "\n\t\u{0}");
-    }
+    fn decode_terminal_escapes_cases() {
+        let cases = [
+            // 模型写 "\\x03" 时到达的是字面 \ x 0 3。
+            ("\\x03", "\u{3}"),
+            ("\\u001b[Z", "\u{1b}[Z"),
+            ("\\e", "\u{1b}"),
+            ("\\r", "\r"),
+            ("\\n\\t\\0", "\n\t\u{0}"),
+            // 想发字面 \x03 的用户写 \\x03（JSON 里是 "\\\\x03"）。
+            ("\\\\x03", "\\x03"),
+            ("C:\\\\tmp", "C:\\tmp"),
+            // 非转义序列原样保留，不吞字符。
+            ("\\q", "\\q"),
+            ("\\xZZ", "\\xZZ"),
+            ("\\u12", "\\u12"),
+            ("trailing\\", "trailing\\"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(decode_terminal_escapes(input), expected, "input: {input:?}");
+        }
 
-    #[test]
-    fn decode_terminal_escapes_honors_doubled_backslash() {
-        // 想发字面 \x03 的用户写 \\x03（JSON 里是 "\\\\x03"）。
-        assert_eq!(decode_terminal_escapes("\\\\x03"), "\\x03");
-        assert_eq!(decode_terminal_escapes("C:\\\\tmp"), "C:\\tmp");
-    }
-
-    #[test]
-    fn decode_terminal_escapes_is_idempotent_on_real_control_bytes() {
         // 已经是真控制字节的输入不受影响（不含反斜杠）。
         for raw in ["\u{1b}", "\u{1b}[Z", "\u{3}", "\r", "hello world"] {
             assert_eq!(decode_terminal_escapes(raw), raw);
             assert_eq!(decode_terminal_escapes(&decode_terminal_escapes(raw)), raw);
         }
-    }
-
-    #[test]
-    fn decode_terminal_escapes_preserves_unknown_and_truncated_escapes() {
-        // 非转义序列原样保留，不吞字符。
-        assert_eq!(decode_terminal_escapes("\\q"), "\\q");
-        assert_eq!(decode_terminal_escapes("\\xZZ"), "\\xZZ");
-        assert_eq!(decode_terminal_escapes("\\u12"), "\\u12");
-        assert_eq!(decode_terminal_escapes("trailing\\"), "trailing\\");
     }
 
     #[test]
@@ -17720,47 +17714,56 @@ mod tests {
     }
 
     #[test]
-    fn decide_bind_explicit_modes_ignore_wsl_signal() {
-        let loopback = decide_bind("loopback", None, Some(false));
-        assert_eq!(loopback.host, "127.0.0.1");
-        let all = decide_bind("all", None, Some(true));
-        assert_eq!(all.host, "0.0.0.0");
-    }
-
-    #[test]
-    fn decide_bind_auto_without_wsl_usage_stays_loopback() {
-        let decision = decide_bind("auto", Some(Ok(None)), None);
-        assert_eq!(decision.host, "127.0.0.1");
-    }
-
-    #[test]
-    fn decide_bind_auto_with_wsl_usage_and_mirrored_stays_loopback() {
-        let decision = decide_bind(
-            "auto",
-            Some(Ok(Some("workspace 'x'".to_string()))),
-            Some(true),
-        );
-        assert_eq!(decision.host, "127.0.0.1");
-        assert!(decision.reason.contains("mirrored"));
-    }
-
-    #[test]
-    fn decide_bind_auto_with_wsl_usage_and_nat_opens_all_interfaces() {
-        for mirrored in [Some(false), None] {
-            let decision = decide_bind(
+    fn decide_bind_cases() {
+        let wsl_used = |source: &str| Some(Ok(Some(source.to_string())));
+        // (mode, wsl 使用探测, mirrored, 期望 host, reason 须包含)
+        let cases: Vec<(
+            &str,
+            Option<Result<Option<String>, String>>,
+            Option<bool>,
+            &str,
+            &str,
+        )> = vec![
+            // 显式模式忽略 WSL 信号
+            ("loopback", None, Some(false), "127.0.0.1", ""),
+            ("all", None, Some(true), "0.0.0.0", ""),
+            // auto 且没有 WSL 使用：保持 loopback
+            ("auto", Some(Ok(None)), None, "127.0.0.1", ""),
+            // auto + WSL 使用 + mirrored 网络：保持 loopback
+            (
                 "auto",
-                Some(Ok(Some("launch history".to_string()))),
-                mirrored,
+                wsl_used("workspace 'x'"),
+                Some(true),
+                "127.0.0.1",
+                "mirrored",
+            ),
+            // auto + WSL 使用 + NAT（或未知）：开放全部网卡
+            (
+                "auto",
+                wsl_used("launch history"),
+                Some(false),
+                "0.0.0.0",
+                "",
+            ),
+            ("auto", wsl_used("launch history"), None, "0.0.0.0", ""),
+            // 探测失败 fail-open
+            (
+                "auto",
+                Some(Err("boom".to_string())),
+                Some(true),
+                "0.0.0.0",
+                "fail-open",
+            ),
+        ];
+        for (mode, wsl_usage, mirrored, host, reason) in cases {
+            let decision = decide_bind(mode, wsl_usage, mirrored);
+            assert_eq!(decision.host, host, "mode={mode} mirrored={mirrored:?}");
+            assert!(
+                decision.reason.contains(reason),
+                "reason: {}",
+                decision.reason
             );
-            assert_eq!(decision.host, "0.0.0.0");
         }
-    }
-
-    #[test]
-    fn decide_bind_auto_detection_failure_fails_open() {
-        let decision = decide_bind("auto", Some(Err("boom".to_string())), Some(true));
-        assert_eq!(decision.host, "0.0.0.0");
-        assert!(decision.reason.contains("fail-open"));
     }
 
     #[test]

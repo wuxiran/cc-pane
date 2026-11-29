@@ -2,33 +2,17 @@ import { describe, it, expect } from "vitest";
 import { getFileName, stripVerbatimPrefix, getDirName, getProjectName, getWslUncRemotePath, isWslUncPath, toWslPath } from "./path";
 
 describe("getFileName", () => {
-  it("正斜杠路径提取文件名", () => {
-    expect(getFileName("/home/user/file.txt")).toBe("file.txt");
-  });
-
-  it("反斜杠路径提取文件名", () => {
-    expect(getFileName("C:\\Users\\file.txt")).toBe("file.txt");
-  });
-
-  it("仅文件名直接返回", () => {
-    expect(getFileName("file.txt")).toBe("file.txt");
-  });
-
-  it("空字符串返回空字符串", () => {
-    expect(getFileName("")).toBe("");
-  });
-
-  it("多级目录路径", () => {
-    expect(getFileName("/a/b/c/d/test.rs")).toBe("test.rs");
-  });
-
-  it("Windows 多级目录路径", () => {
-    expect(getFileName("D:\\workspace\\project\\src\\main.rs")).toBe("main.rs");
-  });
-
-  it("尾部斜杠 - pop 为空字符串时返回原始路径", () => {
+  it.each([
+    ["正斜杠路径", "/home/user/file.txt", "file.txt"],
+    ["反斜杠路径", "C:\\Users\\file.txt", "file.txt"],
+    ["仅文件名直接返回", "file.txt", "file.txt"],
+    ["空字符串", "", ""],
+    ["多级目录路径", "/a/b/c/d/test.rs", "test.rs"],
+    ["Windows 多级目录路径", "D:\\workspace\\project\\src\\main.rs", "main.rs"],
     // 实现中 "" || path 返回原始 path
-    expect(getFileName("/home/user/")).toBe("/home/user/");
+    ["尾部斜杠 - pop 为空字符串时返回原始路径", "/home/user/", "/home/user/"],
+  ])("%s", (_label, input, expected) => {
+    expect(getFileName(input)).toBe(expected);
   });
 });
 
@@ -63,29 +47,16 @@ describe("getDirName", () => {
 });
 
 describe("getProjectName", () => {
-  it("正斜杠路径提取最后一段", () => {
-    expect(getProjectName("/home/user/my-project")).toBe("my-project");
-  });
-
-  it("反斜杠路径提取最后一段", () => {
-    expect(getProjectName("C:\\Users\\my-project")).toBe("my-project");
-  });
-
-  it("仅名称直接返回", () => {
-    expect(getProjectName("my-project")).toBe("my-project");
-  });
-
-  it("多级目录取最后一段", () => {
-    expect(getProjectName("/a/b/c/awesome-app")).toBe("awesome-app");
-  });
-
-  it("Windows 深层路径", () => {
-    expect(getProjectName("D:\\workspace\\rust\\cc-panes")).toBe("cc-panes");
-  });
-
-  it("空字符串返回空字符串", () => {
+  it.each([
+    ["正斜杠路径提取最后一段", "/home/user/my-project", "my-project"],
+    ["反斜杠路径提取最后一段", "C:\\Users\\my-project", "my-project"],
+    ["仅名称直接返回", "my-project", "my-project"],
+    ["多级目录取最后一段", "/a/b/c/awesome-app", "awesome-app"],
+    ["Windows 深层路径", "D:\\workspace\\rust\\cc-panes", "cc-panes"],
     // "".split("/") = [""], pop = "", "" || "" = ""
-    expect(getProjectName("")).toBe("");
+    ["空字符串返回空字符串", "", ""],
+  ])("%s", (_label, input, expected) => {
+    expect(getProjectName(input)).toBe(expected);
   });
 });
 

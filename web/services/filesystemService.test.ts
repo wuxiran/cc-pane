@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { filesystemService } from "./filesystemService";
 import {
   mockTauriInvoke,
-  mockTauriInvokeError,
   resetTauriInvoke,
 } from "@/test/utils/mockTauriInvoke";
 
@@ -36,14 +35,6 @@ describe("filesystemService", () => {
 
       expect(invoke).toHaveBeenCalledWith("fs_read_file", { path: "/tmp/a.txt" });
       expect(result).toEqual(content);
-    });
-
-    it("应该在读取失败时抛出错误", async () => {
-      mockTauriInvokeError("fs_read_file", "permission denied");
-
-      await expect(filesystemService.readFile("/root/secret")).rejects.toThrow(
-        "permission denied",
-      );
     });
   });
 

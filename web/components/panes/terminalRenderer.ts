@@ -65,12 +65,6 @@ export function isMacDesktopWebKitTerminalRendererHost(userAgent: string): boole
   );
 }
 
-/// Windows/WebView2 host 判定。Orca 的策略是在支持 WebGL2 时让 auto 先走 GPU，
-/// 运行时 context-loss / addon 初始化失败再由 controller 回退到 DOM。
-export function isWindowsTerminalRendererHost(userAgent: string): boolean {
-  return userAgent.toLowerCase().includes("windows nt");
-}
-
 export function normalizeTerminalRendererMode(
   mode: string | null | undefined,
 ): TerminalRendererMode {
@@ -295,15 +289,4 @@ export function resolveTerminalRendererModeForSession(
   _context: TerminalRendererSessionContext = {},
 ): TerminalRendererMode {
   return normalizeTerminalRendererMode(requestedMode);
-}
-
-export function shouldUseTerminalWebglRenderer(
-  userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent,
-  requestedMode: string | null | undefined = "auto",
-  webgl2Supported = true,
-): boolean {
-  return decideTerminalRenderer(requestedMode, {
-    userAgent,
-    webgl2Supported,
-  }).renderer === "webgl";
 }

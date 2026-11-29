@@ -2427,24 +2427,19 @@ mod tests {
     }
 
     #[test]
-    fn count_plain_ascii() {
-        assert_eq!(count_input_chars("hello"), 5);
-    }
-
-    #[test]
-    fn count_unicode_chars() {
-        assert_eq!(count_input_chars("中文"), 2);
-    }
-
-    #[test]
-    fn strip_ansi_sequences() {
-        assert_eq!(count_input_chars("a\x1b[31mred\x1b[0m"), 4);
-    }
-
-    #[test]
-    fn strip_control_chars_except_tab() {
-        assert_eq!(count_input_chars("a\x03b"), 2);
-        assert_eq!(count_input_chars("a\tb"), 3);
+    fn count_input_chars_cases() {
+        for (raw, expected) in [
+            ("hello", 5),
+            // unicode 按字符计
+            ("中文", 2),
+            // 剥离 ANSI 序列
+            ("a\x1b[31mred\x1b[0m", 4),
+            // 剥离控制字符，tab 除外
+            ("a\x03b", 2),
+            ("a\tb", 3),
+        ] {
+            assert_eq!(count_input_chars(raw), expected, "raw: {raw:?}");
+        }
     }
 
     #[test]

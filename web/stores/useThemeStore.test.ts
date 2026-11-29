@@ -46,54 +46,28 @@ describe("useThemeStore", () => {
   });
 
   describe("toggleTheme", () => {
-    it("从 light 切换到 dark", () => {
+    it("从 light 切换到 dark：更新 localStorage 并在 DOM 添加 dark class", () => {
       useThemeStore.setState({ isDark: false });
 
       useThemeStore.getState().toggleTheme();
 
       expect(useThemeStore.getState().isDark).toBe(true);
-    });
+      expect(window.localStorage.getItem("theme")).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
 
-    it("从 dark 切换到 light", () => {
-      useThemeStore.setState({ isDark: true });
-
+      // 连续切换两次应回到原始状态
       useThemeStore.getState().toggleTheme();
-
       expect(useThemeStore.getState().isDark).toBe(false);
     });
 
-    it("应更新 localStorage", () => {
-      useThemeStore.setState({ isDark: false });
-
-      useThemeStore.getState().toggleTheme();
-
-      expect(window.localStorage.getItem("theme")).toBe("dark");
-    });
-
-    it("切换到 dark 时应在 DOM 添加 dark class", () => {
-      useThemeStore.setState({ isDark: false });
-
-      useThemeStore.getState().toggleTheme();
-
-      expect(document.documentElement.classList.contains("dark")).toBe(true);
-    });
-
-    it("切换到 light 时应从 DOM 移除 dark class", () => {
+    it("从 dark 切换到 light：从 DOM 移除 dark class", () => {
       useThemeStore.setState({ isDark: true });
       document.documentElement.classList.add("dark");
 
       useThemeStore.getState().toggleTheme();
 
-      expect(document.documentElement.classList.contains("dark")).toBe(false);
-    });
-
-    it("连续切换两次应回到原始状态", () => {
-      useThemeStore.setState({ isDark: false });
-
-      useThemeStore.getState().toggleTheme();
-      useThemeStore.getState().toggleTheme();
-
       expect(useThemeStore.getState().isDark).toBe(false);
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
     });
   });
 

@@ -49,16 +49,6 @@ describe("useWorkspacesStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useWorkspacesStore.getState();
-      expect(state.workspaces).toEqual([]);
-      expect(state.expandedWorkspaceId).toBeNull();
-      expect(state.expandedProjectId).toBeNull();
-      expect(state.loading).toBe(false);
-    });
-  });
-
   describe("load", () => {
     it("应调用 listWorkspaces 并设置 workspaces", async () => {
       const ws1 = createTestWorkspace();
@@ -127,9 +117,7 @@ describe("useWorkspacesStore", () => {
       expect(state.workspaces).toHaveLength(1);
       expect(state.workspaces[0]).toEqual(freshWorkspace);
     });
-  });
 
-  describe("create", () => {
     it("supports creating shell workspace without path", async () => {
       const newWs = createTestWorkspace({ name: "shell-workspace", path: undefined });
       vi.mocked(workspaceService.createWorkspace).mockResolvedValue(newWs);

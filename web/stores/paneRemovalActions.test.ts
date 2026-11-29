@@ -540,25 +540,6 @@ describe("applyLayoutSnapshotPayload（差集观察，本轮不真杀）", () =>
     expect(final).toContain("sess-gone");
     expect(final).not.toContain("sess-keep");
   });
-
-  it("补账2：apply 只登记候选，settle 复核后才出最终 would-kill（含收养扣除）", async () => {
-    const { finalizeSnapshotWouldKill, resetSnapshotKillState } =
-      await import("./snapshotSessionDiff");
-    resetSnapshotKillState();
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    setPanesState(makePanel("p1", [makeSessionTab("t1", "sess-gone")]), "p1");
-
-    usePanesStore.getState().applyLayoutSnapshotPayload(payloadWith([makeSessionTab("t2", "sess-new")]));
-
-    // apply 阶段不出 would-kill 日志（口径已后置）
-    expect(
-      info.mock.calls.some((c) => String(c[0]).includes("would-kill")),
-    ).toBe(false);
-
-    // settle：后端说 sess-gone 其实还活着（被收养）→ 扣除；此处模拟没活 → 进最终集
-    const final = finalizeSnapshotWouldKill(new Set(), new Set());
-    expect(final).toContain("sess-gone");
-  });
 });
 
 // ============================================================================

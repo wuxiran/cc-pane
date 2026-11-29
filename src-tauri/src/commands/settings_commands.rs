@@ -813,6 +813,8 @@ mod tests {
             first_non_empty(["", "   ", "value", "later"]),
             Some("value".to_string())
         );
+        // 全部空白时返回 None
+        assert_eq!(first_non_empty(["", "  ", "\t"]), None);
     }
 
     #[test]
@@ -837,30 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn first_non_empty_returns_none_when_all_blank() {
-        assert_eq!(first_non_empty(["", "  ", "\t"]), None);
-    }
-
-    #[test]
-    fn truncate_cli_launcher_output_keeps_short_text() {
+    fn truncate_cli_launcher_output_limits_by_chars() {
+        // 上限以内原样保留
         let text = "a".repeat(600);
         assert_eq!(truncate_cli_launcher_output(&text), text);
-    }
 
-    #[test]
-    fn truncate_cli_launcher_output_appends_ellipsis_beyond_limit() {
-        let text = "a".repeat(601);
-        let truncated = truncate_cli_launcher_output(&text);
-        assert_eq!(truncated.chars().count(), 603);
-        assert!(truncated.ends_with("..."));
-    }
-
-    #[test]
-    fn truncate_cli_launcher_output_counts_chars_not_bytes() {
-        let text = "汉".repeat(601);
-        let truncated = truncate_cli_launcher_output(&text);
-        assert!(truncated.ends_with("..."));
-        assert_eq!(truncated.chars().count(), 603);
+        // 超出上限追加省略号；按字符而非字节计数
+        for unit in ["a", "汉"] {
+            let truncated = truncate_cli_launcher_output(&unit.repeat(601));
+            assert_eq!(truncated.chars().count(), 603, "unit: {unit}");
+            assert!(truncated.ends_with("..."));
+        }
     }
 
     #[test]
@@ -899,20 +888,13 @@ mod tests {
     }
 
     #[test]
-    fn verify_copy_fails_when_target_missing() {
+    fn verify_copy_fails_when_target_missing_or_size_mismatch() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("src.db");
-        std::fs::write(&src, "data").unwrap();
-        let result = verify_copy(&src, &temp.path().join("missing.db"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn verify_copy_fails_on_size_mismatch() {
-        let temp = tempfile::tempdir().unwrap();
-        let src = temp.path().join("src.db");
-        let dst = temp.path().join("dst.db");
         std::fs::write(&src, "1234").unwrap();
+        assert!(verify_copy(&src, &temp.path().join("missing.db")).is_err());
+
+        let dst = temp.path().join("dst.db");
         std::fs::write(&dst, "12").unwrap();
         let result = verify_copy(&src, &dst);
         assert!(result.is_err());

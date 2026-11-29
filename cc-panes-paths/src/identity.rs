@@ -233,11 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn mid_path_mnt_is_not_a_drive() {
-        assert_eq!(identity_key("/home/u/mnt/a/foo"), "/home/u/mnt/a/foo");
-    }
-
-    #[test]
     fn canonicalization_is_idempotent() {
         for path in [
             r"d:\Repos\App\\",

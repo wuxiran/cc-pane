@@ -26,14 +26,6 @@ describe("projectService", () => {
       expect(invoke).toHaveBeenCalledWith("list_projects");
       expect(result).toEqual(projects);
     });
-
-    it("应该在空列表时返回空数组", async () => {
-      mockTauriInvoke({ list_projects: [] });
-
-      const result = await projectService.list();
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("add", () => {

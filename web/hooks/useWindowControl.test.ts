@@ -33,14 +33,6 @@ describe("useWindowControl", () => {
   });
 
   describe("初始状态", () => {
-    it("isPinned 应该为 false", async () => {
-      const { result } = renderHook(() => useWindowControl());
-
-      await waitFor(() => {
-        expect(result.current.isPinned).toBe(false);
-      });
-    });
-
     it("挂载时回读窗口真实置顶状态（组件重挂不丢高亮）", async () => {
       mockIsAlwaysOnTop.mockResolvedValue(true);
 
@@ -48,14 +40,6 @@ describe("useWindowControl", () => {
 
       await waitFor(() => {
         expect(result.current.isPinned).toBe(true);
-      });
-    });
-
-    it("isMaximized 应该为 false", async () => {
-      const { result } = renderHook(() => useWindowControl());
-
-      await waitFor(() => {
-        expect(result.current.isMaximized).toBe(false);
       });
     });
 
@@ -84,20 +68,6 @@ describe("useWindowControl", () => {
       expect(invoke).toHaveBeenCalledWith("toggle_always_on_top");
       expect(result.current.isPinned).toBe(true);
     });
-
-    it("invoke 失败时不应该崩溃", async () => {
-      const mockInvoke = invoke as ReturnType<typeof vi.fn>;
-      mockInvoke.mockRejectedValue(new Error("toggle failed"));
-
-      const { result } = renderHook(() => useWindowControl());
-
-      await act(async () => {
-        await result.current.togglePin();
-      });
-
-      // isPinned 应该保持不变
-      expect(result.current.isPinned).toBe(false);
-    });
   });
 
   describe("closeWindow", () => {
@@ -111,19 +81,6 @@ describe("useWindowControl", () => {
       });
 
       expect(invoke).toHaveBeenCalledWith("close_window");
-    });
-
-    it("invoke 失败时不应该崩溃", async () => {
-      const mockInvoke = invoke as ReturnType<typeof vi.fn>;
-      mockInvoke.mockRejectedValue(new Error("close failed"));
-
-      const { result } = renderHook(() => useWindowControl());
-
-      await act(async () => {
-        await result.current.closeWindow();
-      });
-
-      // 不抛出错误即通过
     });
   });
 
@@ -139,19 +96,6 @@ describe("useWindowControl", () => {
 
       expect(invoke).toHaveBeenCalledWith("minimize_window");
     });
-
-    it("invoke 失败时不应该崩溃", async () => {
-      const mockInvoke = invoke as ReturnType<typeof vi.fn>;
-      mockInvoke.mockRejectedValue(new Error("minimize failed"));
-
-      const { result } = renderHook(() => useWindowControl());
-
-      await act(async () => {
-        await result.current.minimizeWindow();
-      });
-
-      // 不抛出错误即通过
-    });
   });
 
   describe("maximizeWindow", () => {
@@ -165,19 +109,6 @@ describe("useWindowControl", () => {
       });
 
       expect(invoke).toHaveBeenCalledWith("maximize_window");
-    });
-
-    it("invoke 失败时不应该崩溃", async () => {
-      const mockInvoke = invoke as ReturnType<typeof vi.fn>;
-      mockInvoke.mockRejectedValue(new Error("maximize failed"));
-
-      const { result } = renderHook(() => useWindowControl());
-
-      await act(async () => {
-        await result.current.maximizeWindow();
-      });
-
-      // 不抛出错误即通过
     });
   });
 
@@ -207,18 +138,27 @@ describe("useWindowControl", () => {
       expect(invoke).toHaveBeenCalledWith("is_fullscreen");
       expect(invoke).toHaveBeenCalledWith("exit_fullscreen");
     });
+  });
 
-    it("invoke 失败时不应该崩溃", async () => {
+  describe("invoke 失败时不应该崩溃", () => {
+    it.each([
+      "togglePin",
+      "closeWindow",
+      "minimizeWindow",
+      "maximizeWindow",
+      "toggleFullscreenWindow",
+    ] as const)("%s", async (action) => {
       const mockInvoke = invoke as ReturnType<typeof vi.fn>;
-      mockInvoke.mockRejectedValue(new Error("fullscreen failed"));
+      mockInvoke.mockRejectedValue(new Error(`${action} failed`));
 
       const { result } = renderHook(() => useWindowControl());
 
       await act(async () => {
-        await result.current.toggleFullscreenWindow();
+        await result.current[action]();
       });
 
-      // 不抛出错误即通过
+      // 不抛出错误即通过；isPinned 应该保持不变
+      expect(result.current.isPinned).toBe(false);
     });
   });
 

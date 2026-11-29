@@ -280,29 +280,24 @@ mod tests {
     // ---------- paths_equivalent ----------
 
     #[test]
-    fn paths_equal_normalizes_separators() {
-        assert!(paths_equivalent("D:/proj/app", "D:\\proj\\app"));
-    }
-
-    #[test]
-    fn paths_equal_ignores_trailing_slash() {
-        assert!(paths_equivalent("D:/proj/app/", "D:/proj/app"));
-    }
-
-    #[test]
-    fn paths_equal_case_insensitive_for_drive_paths() {
-        assert!(paths_equivalent("d:/Proj/App", "D:/proj/app"));
+    fn paths_equal_equivalent_forms() {
+        for (a, b) in [
+            // 分隔符归一
+            ("D:/proj/app", "D:\\proj\\app"),
+            // 忽略结尾斜杠
+            ("D:/proj/app/", "D:/proj/app"),
+            // 盘符路径大小写不敏感
+            ("d:/Proj/App", "D:/proj/app"),
+        ] {
+            assert!(paths_equivalent(a, b), "{a} vs {b}");
+        }
+        assert!(!paths_equivalent("D:/proj/a", "D:/proj/b"));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn paths_equal_case_sensitive_on_unix() {
         assert!(!paths_equivalent("/proj/App", "/proj/app"));
-    }
-
-    #[test]
-    fn paths_equal_rejects_different_paths() {
-        assert!(!paths_equivalent("D:/proj/a", "D:/proj/b"));
     }
 
     // ---------- parse_worktree_list ----------

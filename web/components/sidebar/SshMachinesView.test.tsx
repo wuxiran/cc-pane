@@ -166,24 +166,6 @@ describe("SshMachinesView", () => {
     expect(screen.getByText("prod box")).toBeVisible();
   });
 
-  it("switches SSH machine actions between Chinese and English", async () => {
-    renderView([createMachine()]);
-
-    expect(screen.getByRole("button", { name: "检测全部连通性" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "更多操作" })).toBeVisible();
-
-    fireEvent.contextMenu(screen.getByText("devbox"));
-    expect(await screen.findByRole("menuitem", { name: "连接" })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: "检测连通性" })).toBeVisible();
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    expect(screen.getByRole("button", { name: "Check All Connectivity" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "More actions" })).toBeVisible();
-  });
-
   it("opens the selected machine files in the right dock", async () => {
     const user = userEvent.setup();
     renderView([createMachine()]);

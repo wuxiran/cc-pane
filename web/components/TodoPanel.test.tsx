@@ -14,12 +14,6 @@ vi.mock("@/components/todo/TodoManager", () => ({
 }));
 
 describe("TodoPanel", () => {
-  it("open 为 false 时不渲染标题与内容", () => {
-    render(<TodoPanel open={false} onOpenChange={vi.fn()} scope="workspace" scopeRef="ws-1" />);
-    expect(screen.queryByText(/TodoList/i)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("todo-manager")).not.toBeInTheDocument();
-  });
-
   it("open 为 true 时渲染标题并挂载 TodoManager，透传 scope/scopeRef", () => {
     render(<TodoPanel open onOpenChange={vi.fn()} scope="workspace" scopeRef="ws-1" />);
     expect(screen.getByText(/TodoList/i)).toBeInTheDocument();

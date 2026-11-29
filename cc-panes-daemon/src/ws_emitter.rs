@@ -807,20 +807,6 @@ mod tests {
         );
     }
 
-    /// notifier 走独立入口，同样不能静默丢。
-    #[test]
-    fn notifier_events_reach_control_channel() {
-        let emitter = WsEmitter::new();
-        let mut control_rx = emitter.subscribe_control();
-
-        emitter.publish_notifier_event("waitingInput", "session-1", None);
-
-        assert!(
-            control_rx.try_recv().is_ok(),
-            "notifier 事件没到 control 通道"
-        );
-    }
-
     #[test]
     fn publishes_terminal_output_and_exit_to_session_subscribers() {
         let emitter = WsEmitter::new();

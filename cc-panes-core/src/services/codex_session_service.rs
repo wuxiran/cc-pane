@@ -937,93 +937,42 @@ mod tests {
     }
 
     #[test]
-    fn normalize_cross_platform_drive_to_mnt() {
-        assert_eq!(
-            normalize_cross_platform_compare_path("I:\\Proj"),
-            "/mnt/i/proj"
-        );
-        assert_eq!(
-            normalize_cross_platform_compare_path("D:/Code/App"),
-            "/mnt/d/code/app"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_wsl_unc_variants() {
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\wsl.localhost\Ubuntu\mnt\d\cc-book"),
-            "/mnt/d/cc-book"
-        );
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\wsl$\Ubuntu\mnt\i\x"),
-            "/mnt/i/x"
-        );
-        // 兼容 \\wsl\<distro> 历史写法。
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\wsl\Ubuntu\mnt\d\x"),
-            "/mnt/d/x"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_extended_length_prefixes() {
-        // \\?\D:\x 与 \\?\UNC\wsl.localhost\... 扩展前缀须先剥离再归一。
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\?\D:\x"),
-            "/mnt/d/x"
-        );
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\?\UNC\wsl.localhost\Ubuntu\mnt\d\x"),
-            "/mnt/d/x"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_posix_passthrough() {
-        assert_eq!(
-            normalize_cross_platform_compare_path("/mnt/i/x"),
-            "/mnt/i/x"
-        );
-        // POSIX 大小写敏感，不 lowercase；去尾斜杠。
-        assert_eq!(
-            normalize_cross_platform_compare_path("/home/dev/Repo/"),
-            "/home/dev/Repo"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_non_wsl_unc_not_mounted() {
-        // 纯网络共享不转 /mnt，仅保守归一（lowercase + 去尾斜杠）。
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\server\share\X"),
-            "//server/share/x"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_drive_relative_not_absolute() {
-        // C:relative（: 后非分隔符）不当绝对盘符，仅兜底归一。
-        assert_eq!(
-            normalize_cross_platform_compare_path("C:relative"),
-            "c:relative"
-        );
-    }
-
-    #[test]
-    fn normalize_cross_platform_folds_mounted_drive_posix() {
+    fn normalize_cross_platform_compare_path_cases() {
+        let cases = [
+            // 盘符 → /mnt/<x>，整体小写
+            ("I:\\Proj", "/mnt/i/proj"),
+            ("D:/Code/App", "/mnt/d/code/app"),
+            // WSL UNC 各变体
+            (r"\\wsl.localhost\Ubuntu\mnt\d\cc-book", "/mnt/d/cc-book"),
+            (r"\\wsl$\Ubuntu\mnt\i\x", "/mnt/i/x"),
+            // 兼容 \\wsl\<distro> 历史写法。
+            (r"\\wsl\Ubuntu\mnt\d\x", "/mnt/d/x"),
+            // \\?\D:\x 与 \\?\UNC\wsl.localhost\... 扩展前缀须先剥离再归一。
+            (r"\\?\D:\x", "/mnt/d/x"),
+            (r"\\?\UNC\wsl.localhost\Ubuntu\mnt\d\x", "/mnt/d/x"),
+            // POSIX 透传
+            ("/mnt/i/x", "/mnt/i/x"),
+            // POSIX 大小写敏感，不 lowercase；去尾斜杠。
+            ("/home/dev/Repo/", "/home/dev/Repo"),
+            // 纯网络共享不转 /mnt，仅保守归一（lowercase + 去尾斜杠）。
+            (r"\\server\share\X", "//server/share/x"),
+            // C:relative（: 后非分隔符）不当绝对盘符，仅兜底归一。
+            ("C:relative", "c:relative"),
+            (r"\\wsl.localhost\Ubuntu\mnt\d\foo", "/mnt/d/foo"),
+            // 路径中部的 /mnt/ 不是挂载盘，保持大小写。
+            ("/home/u/mnt/a/Foo", "/home/u/mnt/a/Foo"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_cross_platform_compare_path(input),
+                expected,
+                "input: {input:?}"
+            );
+        }
         // /mnt/<x>/ 开头的 rollout cwd 也整体小写，才能与盘符候选同键。
         assert_eq!(
             normalize_cross_platform_compare_path("/mnt/d/Foo"),
             normalize_cross_platform_compare_path(r"D:\Foo")
-        );
-        assert_eq!(
-            normalize_cross_platform_compare_path(r"\\wsl.localhost\Ubuntu\mnt\d\foo"),
-            "/mnt/d/foo"
-        );
-        // 路径中部的 /mnt/ 不是挂载盘，保持大小写。
-        assert_eq!(
-            normalize_cross_platform_compare_path("/home/u/mnt/a/Foo"),
-            "/home/u/mnt/a/Foo"
         );
     }
 

@@ -263,16 +263,4 @@ mod tests {
         assert_eq!(chrome.keychain_service, "Chrome Safe Storage");
         assert!(find_browser("firefox").is_none());
     }
-
-    /// 仅本机手动跑：`cargo test -p cc-panes --lib browser_lists_local -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn browser_lists_local_sources() {
-        let app_support = dirs::home_dir()
-            .unwrap()
-            .join("Library/Application Support");
-        let sources = list_sources(&app_support);
-        println!("{sources:#?}");
-        assert!(!sources.is_empty());
-    }
 }

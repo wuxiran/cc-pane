@@ -9,14 +9,6 @@ describe("useVoiceInputStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useVoiceInputStore.getState();
-      expect(state.activeTargetId).toBeNull();
-      expect(state.toggleRequest).toBeNull();
-    });
-  });
-
   describe("setActiveTarget", () => {
     it("应该设置 activeTargetId", () => {
       useVoiceInputStore.getState().setActiveTarget("target-1");

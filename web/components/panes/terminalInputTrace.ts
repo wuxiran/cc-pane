@@ -22,10 +22,6 @@ interface TerminalInputTraceOptions {
   storage?: TraceStorage | null;
 }
 
-export function isMacPlatform(platform: string | undefined): boolean {
-  return /Mac|iPhone|iPad|iPod/.test(platform ?? "");
-}
-
 function getDefaultStorage(): TraceStorage | null {
   if (typeof window === "undefined") return null;
   try {

@@ -3313,30 +3313,28 @@ bearer_token_env_var = "USER_TOKEN"
     }
 
     #[test]
-    fn build_command_screen_mode_option_overrides_default() {
-        let args = screen_mode_args(Some("scrollback"));
-
-        assert!(args
-            .iter()
-            .any(|arg| arg == "tui.fullscreen_transcript=false"));
-    }
-
-    #[test]
-    fn build_command_screen_mode_inherit_skips_injection() {
-        let args = screen_mode_args(Some("inherit"));
-
-        assert!(!args
-            .iter()
-            .any(|arg| arg.starts_with("tui.fullscreen_transcript")));
-    }
-
-    #[test]
-    fn build_command_invalid_screen_mode_falls_back_to_fullscreen() {
-        let args = screen_mode_args(Some("bogus"));
-
-        assert!(args
-            .iter()
-            .any(|arg| arg == "tui.fullscreen_transcript=true"));
+    fn build_command_screen_mode_option_variants() {
+        // (screenMode 选项, 期望注入的 override；None = 不注入)
+        let cases = [
+            // 显式选项覆盖默认
+            ("scrollback", Some("tui.fullscreen_transcript=false")),
+            // inherit 跳过注入
+            ("inherit", None),
+            // 非法值回落 fullscreen
+            ("bogus", Some("tui.fullscreen_transcript=true")),
+        ];
+        for (mode, expected) in cases {
+            let args = screen_mode_args(Some(mode));
+            match expected {
+                Some(arg) => assert!(args.iter().any(|a| a == arg), "{mode}: {args:?}"),
+                None => assert!(
+                    !args
+                        .iter()
+                        .any(|a| a.starts_with("tui.fullscreen_transcript")),
+                    "{mode}: {args:?}"
+                ),
+            }
+        }
     }
 
     #[test]

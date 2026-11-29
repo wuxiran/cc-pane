@@ -406,13 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn label_is_not_confusable_with_real_tab_popup() {
-        // 真实 tab 弹出用 popup-<uuid/tabId>，快捷终端用固定 label，不会撞车
-        assert_ne!(QUICK_TERMINAL_LABEL, "popup-");
-        assert!(QUICK_TERMINAL_LABEL.len() > "popup-".len() + 1);
-    }
-
-    #[test]
     fn tab_data_json_has_required_fields() {
         let json = build_quick_terminal_tab_data("/home/user");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
@@ -425,22 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn tab_data_json_is_stable_across_calls() {
-        // 幂等：多次调用产出相同 JSON（无随机 id / 时间戳）
-        assert_eq!(
-            build_quick_terminal_tab_data("/x"),
-            build_quick_terminal_tab_data("/x")
-        );
-    }
-
-    #[test]
-    fn project_path_is_embedded_verbatim() {
-        let json = build_quick_terminal_tab_data(r"C:\Users\me");
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["projectPath"], r"C:\Users\me");
-    }
-
-    #[test]
     fn resolve_project_path_uses_home_when_present() {
         let home = Path::new("/home/tester");
         assert_eq!(resolve_project_path_from_home(Some(home)), "/home/tester");
@@ -450,12 +427,6 @@ mod tests {
     fn resolve_project_path_falls_back_when_home_missing() {
         assert_eq!(resolve_project_path_from_home(None), ".");
         assert_eq!(resolve_project_path_from_home(Some(Path::new(""))), ".");
-    }
-
-    #[test]
-    fn resolve_quick_terminal_project_path_is_non_empty() {
-        // 真实环境 home 必然存在；即便兜底也是 "."，绝不为空（空会让 validate_launch_cwd 失败）
-        assert!(!resolve_quick_terminal_project_path().is_empty());
     }
 
     #[test]

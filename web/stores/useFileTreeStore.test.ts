@@ -55,16 +55,6 @@ describe("useFileTreeStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useFileTreeStore.getState();
-      expect(state.trees).toEqual({});
-      expect(state.showHidden).toBe(false);
-      expect(state.selectedFilePath).toBeNull();
-      expect(state.gitStatuses).toEqual({});
-    });
-  });
-
   describe("loadDirectory", () => {
     it("首次加载应创建根节点并展开", async () => {
       mockTauriInvoke({

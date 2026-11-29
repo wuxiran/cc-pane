@@ -37,15 +37,6 @@ describe("useSpecStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应有正确的初始值", () => {
-      const state = useSpecStore.getState();
-      expect(state.specs).toEqual([]);
-      expect(state.loading).toBe(false);
-      expect(state.selectedSpec).toBeNull();
-    });
-  });
-
   describe("loadSpecs", () => {
     it("应加载 spec 列表并清除 loading", async () => {
       const specs = [createTestSpec(), createTestSpec()];

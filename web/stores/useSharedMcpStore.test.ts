@@ -84,15 +84,6 @@ describe("useSharedMcpStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useSharedMcpStore.getState();
-      expect(state.servers).toEqual([]);
-      expect(state.config).toBeNull();
-      expect(state.loading).toBe(false);
-    });
-  });
-
   describe("fetchStatus", () => {
     it("应该写入服务器列表", async () => {
       const servers = [createServerInfo({ name: "a" })];

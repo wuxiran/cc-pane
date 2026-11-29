@@ -76,13 +76,6 @@ describe("terminalBufferMode", () => {
   });
 
   describe("跨分片截断", () => {
-    it("strips a sequence split across two chunks", () => {
-      const stripper = createAlternateBufferStripper();
-      expect(stripper.push("a\x1b[?10")).toBe("a");
-      expect(stripper.push("49hb")).toBe("b");
-      expect(stripper.flush()).toBe("");
-    });
-
     it("strips a sequence split byte by byte", () => {
       const stripper = createAlternateBufferStripper();
       const input = "a\x1b[?1049hb\x1b[?1049lc";

@@ -34,21 +34,6 @@ describe("useBorderlessStore", () => {
 
       expect(useBorderlessStore.getState().isBorderless).toBe(true);
     });
-
-    it("invoke 失败时不应崩溃且状态不变", async () => {
-      const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      mockTauriInvoke({
-        set_decorations: () => {
-          throw new Error("fail");
-        },
-      });
-
-      await useBorderlessStore.getState().toggleBorderless();
-
-      // invoke 失败，set 未执行，保持原始值
-      expect(useBorderlessStore.getState().isBorderless).toBe(true);
-      consoleSpy.mockRestore();
-    });
   });
 
   describe("exitBorderless", () => {
@@ -69,8 +54,12 @@ describe("useBorderlessStore", () => {
 
       expect(useBorderlessStore.getState().isBorderless).toBe(false);
     });
+  });
 
-    it("invoke 失败时不应崩溃", async () => {
+  // invoke 失败，set 未执行，保持原始值
+  it.each(["toggleBorderless", "exitBorderless"] as const)(
+    "%s：invoke 失败时不应崩溃且状态不变",
+    async (action) => {
       const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       mockTauriInvoke({
         set_decorations: () => {
@@ -78,10 +67,10 @@ describe("useBorderlessStore", () => {
         },
       });
 
-      await useBorderlessStore.getState().exitBorderless();
+      await useBorderlessStore.getState()[action]();
 
       expect(useBorderlessStore.getState().isBorderless).toBe(true);
       consoleSpy.mockRestore();
-    });
-  });
+    },
+  );
 });

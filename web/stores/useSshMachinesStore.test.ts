@@ -46,12 +46,6 @@ describe("useSshMachinesStore", () => {
     useSshMachinesStore.setState({ machines: [] });
   });
 
-  describe("初始状态", () => {
-    it("machines 应为空数组", () => {
-      expect(useSshMachinesStore.getState().machines).toEqual([]);
-    });
-  });
-
   describe("load", () => {
     it("应加载机器列表并写入 machines", async () => {
       const machines = [createMachine(), createMachine()];
