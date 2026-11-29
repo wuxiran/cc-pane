@@ -1,0 +1,15 @@
+# cargo-nextest 配置（CI 的 Rust 测试走 nextest，见 .github/workflows/ci.yml）。
+
+# 已知的长测试优先启动。nextest 默认按二进制/名字顺序排队，这几条恰好排在最后，
+# CI 实测它们在末尾单独拖出 20~70 s 的尾巴（Windows 上 fork_review_shapes 一条 77 s，
+# Ubuntu 上 cc-wechat-mcp 两条 30 s + 18 s 是最后启动的两个测试）。先启动它们，
+# 其余短测试就能填满剩下的核，墙钟接近「总耗时 / 核数」。
+# 只影响调度顺序，不改并发度、不改隔离、不重试。
+[[profile.default.overrides]]
+filter = """
+    (package(cc-panes-core) & binary(it) & test(/^fork_review/))
+    | (package(cc-wechat-mcp) & test(/sqlcipher::tests::roundtrip|key_extractor::tests::verify_candidates/))
+    | (package(cc-panes-core) & test(=services::pi_rpc_service::tests::stdout_closure_does_not_clean_state_while_process_is_running))
+    | (package(cc-panes) & binary(start_runner_integration))
+"""
+priority = 100
