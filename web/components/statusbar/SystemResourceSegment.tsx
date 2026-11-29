@@ -387,7 +387,7 @@ export default function SystemResourceSegment() {
       setOpen(false);
       return;
     }
-    focusTab(asTabId(location.tab.id), { switchAppView: true });
+    focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
     setOpen(false);
   };
 

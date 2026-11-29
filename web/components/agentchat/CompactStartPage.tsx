@@ -80,6 +80,7 @@ export default function CompactStartPage({
         {attachments}
         <textarea
           ref={textareaRef}
+          data-pane-focus-target
           value={draft}
           onChange={(event) => onDraft(event.target.value)}
           onPaste={onPaste}

@@ -135,7 +135,7 @@ export default function WorkspaceTerminalList({ workspaceName, rows }: Props) {
               tooltip={tooltip}
               aria-label={[name, row.projectName, statusLabel].filter(Boolean).join(" · ")}
               data-kind={row.kind}
-              onClick={() => focusTab(asTabId(row.tabId))}
+              onClick={() => focusTab(asTabId(row.tabId), { focusContent: true })}
             />
           </WorkspaceTerminalRowMenu>
         );

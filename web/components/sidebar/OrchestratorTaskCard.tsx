@@ -45,7 +45,7 @@ function focusSessionTab(sessionId: string): void {
   const panes = usePanesStore.getState();
   const location = panes.findTabBySessionAcrossLayouts(sessionId);
   if (!location) return;
-  focusTab(asTabId(location.tab.id), { switchAppView: true });
+  focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
 }
 
 /** 懒读分支：metadata 里没有时才问一次 git。 */

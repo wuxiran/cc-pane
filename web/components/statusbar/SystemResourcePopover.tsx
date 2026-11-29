@@ -12,6 +12,7 @@ import { useResourcePopoverStore } from "@/stores/useResourcePopoverStore";
 import { Button } from "@/components/ui/button";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { PopoverContent } from "@/components/ui/popover";
+import { preventCloseAutoFocusForPaneFocus } from "@/lib/paneContentFocus";
 import type {
   CliTool,
   ResourceTree,
@@ -111,7 +112,16 @@ export function SystemResourcePopover({
   useEffect(() => () => useResourcePopoverStore.getState().clearHighlight(), []);
 
   return (
-    <PopoverContent ref={panelRef} side="top" align="end" sideOffset={6} className="relative p-0" style={{ width, maxWidth: "calc(100vw - 16px)" }}>
+    <PopoverContent
+      ref={panelRef}
+      side="top"
+      align="end"
+      sideOffset={6}
+      className="relative p-0"
+      style={{ width, maxWidth: "calc(100vw - 16px)" }}
+      // 点会话行跳转时焦点要进目标终端，别让 Popover 关闭时还给状态栏按钮
+      onCloseAutoFocus={preventCloseAutoFocusForPaneFocus}
+    >
       <div role="separator" aria-label={t("resourceResize")} aria-orientation="vertical" tabIndex={0}
         aria-valuemin={430} aria-valuemax={960} aria-valuenow={width}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-[var(--app-active-bg)]"
