@@ -11,6 +11,8 @@ struct LocalChatScreen: View {
     @State private var newTitle = ""
     @State private var confirmDelete = false
     @FocusState private var focused: Bool
+    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
+    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
 
     private var store: LocalChatStore { env.chats }
     private var chat: LocalChat? { store.chat(chatId) }
@@ -26,12 +28,14 @@ struct LocalChatScreen: View {
             }
         }
         .background(DK.canvas)
-        .navigationTitle(chat?.title ?? "本机对话")
+        .paneNavigationTitle(chat?.title ?? "本机对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .principal) { titleView }
-            ToolbarItem(placement: .topBarTrailing) { menu }
+            if !chromeSuppressed {
+                ToolbarItem(placement: .principal) { titleView }
+                ToolbarItem(placement: .topBarTrailing) { menu }
+            }
         }
         .alert("重命名", isPresented: $renaming) {
             TextField("标题", text: $newTitle)

@@ -11,6 +11,8 @@ enum ContactRoute: Hashable {
 struct ContactsTabView: View {
     let hub: ConnectionHub
     @Environment(HomeRouter.self) private var router
+    /// iPad 三栏：Bot 对话交给右侧窗格组，详情留在本栏（nil = iPhone 原有导航）。
+    @Environment(\.deckOpener) private var opener
     @State private var path: [ContactRoute]
     /// 顶部搜索框已并入统一搜索 tab；保留空查询以复用分组逻辑。
     private let query = ""
@@ -39,8 +41,19 @@ struct ContactsTabView: View {
         .onChange(of: path) { old, new in markPoppedChatsSeen(old: old, new: new) }
         .onChange(of: router.pending, initial: true) { _, _ in
             guard case .contact(let id, let detail)? = router.take(for: .contacts) else { return }
-            path = [detail ? .detail(id) : .chat(id)]
+            if !detail, let opener { opener.open(deckItem(id)) } else { path = [detail ? .detail(id) : .chat(id)] }
         }
+        .deckForwarding($path) { route in
+            if case .chat(let id) = route { deckItem(id) } else { nil }
+        }
+    }
+
+    private func deckItem(_ id: String) -> DeckItem {
+        .bot(id, title: model.contact(id)?.name ?? "Bot")
+    }
+
+    private func openChat(_ id: String) {
+        if let opener { opener.open(deckItem(id)) } else { path.append(.chat(id)) }
     }
 
     private func reload() async {
@@ -59,7 +72,7 @@ struct ContactsTabView: View {
             }
         case .detail(let id):
             if let contact = model.contact(id) {
-                BotDetailView(contactId: id, model: model) { path.append(.chat(contact.id)) }
+                BotDetailView(contactId: id, model: model) { openChat(contact.id) }
             } else {
                 loadingOrMissing
             }
@@ -119,7 +132,7 @@ struct ContactsTabView: View {
     private func row(_ contact: BotContact, online: Bool) -> some View {
         Button {
             model.markSeen(contact)
-            path.append(.chat(contact.id))
+            openChat(contact.id)
         } label: {
             ContactRow(contact: contact, online: online, unread: model.isUnread(contact))
         }
@@ -130,7 +143,7 @@ struct ContactsTabView: View {
                 .tint(.gray)
         }
         .contextMenu {
-            Button("发消息", systemImage: "bubble.left") { path.append(.chat(contact.id)) }
+            Button("发消息", systemImage: "bubble.left") { openChat(contact.id) }
                 .disabled(!online)
             Button("查看详情", systemImage: "info.circle") { path.append(.detail(contact.id)) }
         } preview: {

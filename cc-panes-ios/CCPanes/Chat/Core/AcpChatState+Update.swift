@@ -66,6 +66,7 @@ extension AcpChatState {
     /// 用户消息回显：先抵消本地乐观插入的同文本（避免重复气泡），
     /// 其余（桌面端发出的 prompt、session/load 历史回放）按正常用户气泡收下。
     private mutating func appendUserChunk(_ block: JSONValue?) {
+        if let image = ChatImage(block: block) { return appendUserImage(image) }
         var text = Self.contentText(block)
         guard !text.isEmpty else { return }
         if replay == nil, let i = items.lastIndex(where: { ($0.echoRemaining ?? "").isEmpty == false }) {
@@ -88,6 +89,28 @@ extension AcpChatState {
             appended = true
         }
         if !appended { push(.user(text)) }
+    }
+
+    /// 用户消息里的图片块（适配器回显 / session/load 历史回放）：
+    /// 紧跟在一条已带图片的结构化用户消息（`user_prompt`）后面 → 视为回显吞掉；
+    /// 否则并进最后一条用户气泡，没有就新起一条只有图片的气泡。
+    private mutating func appendUserImage(_ image: ChatImage) {
+        var handled = false
+        mutateContent { items in
+            guard let last = items.indices.last, case .user = items[last].kind else { return }
+            if items[last].promptId != nil, !items[last].images.isEmpty {
+                handled = true // 回显
+                return
+            }
+            if items[last].echoRemaining == nil || items[last].echoRemaining?.isEmpty == true {
+                items[last].images.append(image)
+                handled = true
+            }
+        }
+        guard !handled else { return }
+        closeOpenThought()
+        let item = ChatItem(id: makeId(), kind: .user(""), images: [image])
+        mutateContent { $0.append(item) }
     }
 
     private mutating func upsertToolCall(_ update: JSONValue, parent: String?) {

@@ -81,10 +81,17 @@ struct AcpChatState: Sendable, Equatable {
 
     /// 本地乐观插入用户消息（发送时调用）。服务端的 `user_prompt`（同 promptId）只做确认不重复插入；
     /// 适配器若再回显 user_message_chunk 也会被 echoRemaining 吞掉。
-    mutating func addLocalUser(_ text: String, promptId: String? = nil) {
+    mutating func addLocalUser(_ text: String, promptId: String? = nil, images: [ChatImage] = []) {
         closeOpenThought()
         items.append(ChatItem(id: makeId(), kind: .user(text), echoRemaining: text,
-                              promptId: promptId, origin: "mobile", promptPending: promptId != nil))
+                              promptId: promptId, origin: "mobile", promptPending: promptId != nil, images: images))
+    }
+
+    /// 本机发送的 POST 失败：对应气泡停止「发送中」，改标失败原因（草稿仍留在输入框供重发）。
+    mutating func markPromptFailed(promptId: String, error: String) {
+        guard let i = items.lastIndex(where: { $0.promptId == promptId }), items[i].promptPending else { return }
+        items[i].promptPending = false
+        items[i].promptError = error
     }
 
     /// `user_prompt {promptId, blocks, origin}`：任一入口发出的用户消息。
@@ -94,12 +101,15 @@ struct AcpChatState: Sendable, Equatable {
             items[i].promptPending = false
             return
         }
-        let text = (payload["blocks"]?.array ?? []).map { Self.contentText($0) }.joined()
-        guard !text.isEmpty else { return }
+        let blocks = payload["blocks"]?.array ?? []
+        // 图片块单独收进 images（历史里字节被省略的也保留占位），不再降级成「[image]」文本
+        let images = blocks.compactMap { ChatImage(block: $0) }
+        let text = blocks.filter { $0["type"]?.string != "image" }.map { Self.contentText($0) }.joined()
+        guard !text.isEmpty || !images.isEmpty else { return }
         closeOpenThought()
         // echoRemaining：同一 prompt 若再经 user_message_chunk 回显，按文本吞掉不重复。
         let item = ChatItem(id: makeId(), kind: .user(text), echoRemaining: replay == nil ? text : nil,
-                            promptId: promptId, origin: payload["origin"]?.string)
+                            promptId: promptId, origin: payload["origin"]?.string, images: images)
         mutateContent { $0.append(item) }
     }
 

@@ -17,6 +17,8 @@ enum MockAcpScript {
         .from([
             "chatId": chatId, "engineId": engine, "cwd": cwd, "phase": phase,
             "acpSessionId": "acp-\(chatId)", "protocolVersion": 1,
+            // mock：codex 演示「不支持图片」，其余引擎支持
+            "agentCapabilities": ["promptCapabilities": ["image": engine != "codex"]],
             "modes": ["currentModeId": "default", "availableModes": [
                 ["id": "default", "name": "默认"], ["id": "acceptEdits", "name": "自动接受编辑"],
                 ["id": "plan", "name": "计划模式"],
@@ -35,8 +37,12 @@ enum MockAcpScript {
     }
 
     /// `user_prompt` 事件 payload（§3.2）。
-    static func userPrompt(_ text: String, promptId: String, origin: String) -> JSONValue {
-        .from(["promptId": promptId, "origin": origin, "blocks": [["type": "text", "text": text]]])
+    static func userPrompt(_ text: String, promptId: String, origin: String, images: [PromptImage] = []) -> JSONValue {
+        let imageBlocks: [Any] = images.map {
+            ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()]
+        }
+        let textBlocks: [Any] = text.isEmpty && !images.isEmpty ? [] : [["type": "text", "text": text]]
+        return .from(["promptId": promptId, "origin": origin, "blocks": imageBlocks + textBlocks])
     }
 
     /// 按字符数切片模拟 token 流。
@@ -139,13 +145,15 @@ enum MockAcpScript {
     }
 
     /// 用户在 mock 对话里发的新消息：`user_prompt` 回显（同 promptId，客户端据此去重）+ 简短回复。
-    static func reply(chatId: String, engine: String, cwd: String, prompt: String,
+    static func reply(chatId: String, engine: String, cwd: String, prompt: String, images: [PromptImage] = [],
                       promptId: String, config: [String: String] = [:]) -> [Step] {
         var steps: [Step] = [
-            .emit(delayMs: 0, kind: "user_prompt", payload: userPrompt(prompt, promptId: promptId, origin: "mobile")),
+            .emit(delayMs: 0, kind: "user_prompt",
+                  payload: userPrompt(prompt, promptId: promptId, origin: "mobile", images: images)),
             .emit(delayMs: 0, kind: "state", payload: state(chatId, engine: engine, cwd: cwd, phase: "generating", config: config)),
         ]
-        steps += stream("收到：「\(prompt)」。这是 mock 模式下的演示回复，没有连接真实 agent。", variant: "agent_message_chunk", delayMs: 40)
+        let echo = images.isEmpty ? prompt : "\(images.count) 张图片" + (prompt.isEmpty ? "" : " + \(prompt)")
+        steps += stream("收到：「\(echo)」。这是 mock 模式下的演示回复，没有连接真实 agent。", variant: "agent_message_chunk", delayMs: 40)
         steps += [
             .emit(delayMs: 50, kind: "turn_ended", payload: .from(["stopReason": "end_turn"])),
             .emit(delayMs: 0, kind: "state", payload: state(chatId, engine: engine, cwd: cwd, phase: "ready", config: config)),

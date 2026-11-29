@@ -139,6 +139,10 @@ struct AcpChatSnapshot: Sendable, Equatable {
     var title: String? { raw["title"]?.string }
     var phase: AcpChatPhase { AcpChatPhase(raw["phase"]?.string ?? raw["status"]?.string) }
     var error: String? { raw["error"]?.string }
+    /// initialize 完成后快照才带 `agentCapabilities`（启动中 / 旧版后端为 nil）。
+    var agentCapabilitiesKnown: Bool { raw["agentCapabilities"]?.object != nil }
+    /// ACP `promptCapabilities.image`：缺省 false，只认显式 true（同桌面 ChatComposer）。
+    var supportsImagePrompt: Bool { raw["agentCapabilities"]?["promptCapabilities"]?["image"]?.bool == true }
 
     var currentModeId: String? { raw["modes"]?["currentModeId"]?.string }
     var modes: [AcpChoice] {

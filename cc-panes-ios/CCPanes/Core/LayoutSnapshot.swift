@@ -96,12 +96,26 @@ struct LayoutTab: Decodable, Sendable {
     var cliTool: String?
     var terminalRootPane: TerminalNode?
     var activeTerminalPaneId: String?
+    /// agent-chat 标签的引擎**预选**（web `Tab.agentEngineId`）：只在新建标签时有值，
+    /// 真正在跑的引擎以 `/api/acp/chats` 的 engineId 为准。
+    var agentEngineId: String?
 
-    var isTerminal: Bool { contentType == "terminal" }
+    /// 终端标签。contentType 缺失（解码回落 ""）时按终端字段兜底：带 terminalRootPane / 会话 id 的才算，
+    /// 免得字段演进期的旧快照把终端整页丢掉；空壳标签仍然不算。
+    var isTerminal: Bool {
+        if contentType == "terminal" { return true }
+        guard contentType.isEmpty else { return false }
+        return terminalRootPane != nil || nonEmpty(sessionId) != nil || nonEmpty(savedSessionId) != nil
+    }
+
+    /// ACP Agent Chat 标签：chatId = 标签 id（web `AgentChatTabContent` 以 `tab.id` 作 chatId）。
+    /// 必须显式 `agent-chat`，contentType 缺失不猜。
+    var isAgentChat: Bool { contentType == "agent-chat" }
 
     init(id: String, title: String, contentType: String = "terminal", projectPath: String,
          sessionId: String? = nil, savedSessionId: String? = nil, cliTool: String? = nil,
-         terminalRootPane: TerminalNode? = nil, activeTerminalPaneId: String? = nil) {
+         terminalRootPane: TerminalNode? = nil, activeTerminalPaneId: String? = nil,
+         agentEngineId: String? = nil) {
         self.id = id
         self.title = title
         self.contentType = contentType
@@ -111,10 +125,12 @@ struct LayoutTab: Decodable, Sendable {
         self.cliTool = cliTool
         self.terminalRootPane = terminalRootPane
         self.activeTerminalPaneId = activeTerminalPaneId
+        self.agentEngineId = agentEngineId
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, contentType, projectPath, sessionId, savedSessionId, cliTool, terminalRootPane, activeTerminalPaneId
+        case agentEngineId
     }
 
     init(from decoder: Decoder) throws {
@@ -128,6 +144,7 @@ struct LayoutTab: Decodable, Sendable {
         cliTool = try? c.decodeIfPresent(String.self, forKey: .cliTool)
         terminalRootPane = try? c.decodeIfPresent(TerminalNode.self, forKey: .terminalRootPane)
         activeTerminalPaneId = try? c.decodeIfPresent(String.self, forKey: .activeTerminalPaneId)
+        agentEngineId = try? c.decodeIfPresent(String.self, forKey: .agentEngineId)
     }
 }
 

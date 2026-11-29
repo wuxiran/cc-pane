@@ -2,31 +2,46 @@ import SwiftUI
 
 struct TerminalScreen: View {
     let title: String
+    /// iPad 多窗格用（默认值 = iPhone 原行为）：见 `TerminalHost.focusRequest` / `onTouch`。
+    var focusRequest = 0
+    /// 接住键盘后回报消费了哪个请求序号（iPad：清掉一次性请求）。
+    var onFocusConsumed: ((Int) -> Void)?
+    var onTouch: (() -> Void)?
     @State private var session: TerminalSession
     @State private var fitRequest = 0
+    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
+    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
 
-    init(sessionId: String, title: String, api: APIClient, canWrite: Bool) {
+    init(sessionId: String, title: String, api: APIClient, canWrite: Bool,
+         focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
         self.title = title
+        self.focusRequest = focusRequest
+        self.onFocusConsumed = onFocusConsumed
+        #if DEBUG
+        // 调试：`-terminalFocus YES` 进页即弹键盘（截图验证按键栏）
+        if focusRequest == 0, UserDefaults.standard.bool(forKey: "terminalFocus") { self.focusRequest = 1 }
+        #endif
+        self.onTouch = onTouch
         _session = State(initialValue: TerminalSession(sessionId: sessionId, api: api, canWrite: canWrite))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            TerminalHost(session: session, fitRequest: fitRequest)
+            TerminalHost(session: session, fitRequest: fitRequest, focusRequest: focusRequest,
+                         onFocusConsumed: onFocusConsumed, onTouch: onTouch)
                 .ignoresSafeArea(.container, edges: .bottom)
         }
         .background(Color.black)
-        .navigationTitle(title)
+        .paneNavigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         // 终端恒为黑底：导航栏也固定深色，浅色模式下不出现白条压黑屏
-        .toolbarBackground(Color.black, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .modifier(TerminalNavBarStyle(enabled: !chromeSuppressed))
         .toolbar {
+            if !chromeSuppressed {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("适配手机尺寸", systemImage: "arrow.up.left.and.arrow.down.right") { fitRequest += 1 }
@@ -38,6 +53,7 @@ struct TerminalScreen: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+            }
             }
         }
         .onAppear {
@@ -94,5 +110,18 @@ struct TerminalScreen: View {
             .padding(.vertical, 4)
             .background(color.opacity(0.25))
             .foregroundStyle(.white)
+    }
+}
+
+/// 终端页导航栏固定深色（iPad 多窗格中非获焦格不设，免得覆盖获焦格的栏样式）。
+private struct TerminalNavBarStyle: ViewModifier {
+    let enabled: Bool
+
+    // 只改值不改结构：分支切换会让终端视图换身份、重建后黑屏。
+    func body(content: Content) -> some View {
+        content
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarBackground(enabled ? .visible : .automatic, for: .navigationBar)
+            .toolbarColorScheme(enabled ? .dark : nil, for: .navigationBar)
     }
 }

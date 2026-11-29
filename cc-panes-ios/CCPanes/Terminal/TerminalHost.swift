@@ -6,6 +6,13 @@ import UIKit
 struct TerminalHost: UIViewRepresentable {
     let session: TerminalSession
     let fitRequest: Int
+    /// iPad 多窗格：一次性键盘请求的序号（⌘[ / ⌘] 切窗格后接住键盘）。0 = 没有发给本格的请求。
+    /// 只在出现**新的非零序号**时抢焦点；回到 0 不算新请求（点按切窗格不弹软键盘）。
+    var focusRequest = 0
+    /// 抢到焦点后回报消费的序号，外层据此清掉请求（不随窗口恢复重放）。
+    var onFocusConsumed: ((Int) -> Void)?
+    /// iPad 多窗格：点到终端（不拦截触摸）时通知外层把本窗格设为获焦。
+    var onTouch: (() -> Void)?
 
     func makeUIView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
@@ -17,6 +24,17 @@ struct TerminalHost: UIViewRepresentable {
     func updateUIView(_ container: TerminalContainer, context: Context) {
         container.ptyGeometry = session.ptyGeometry
         container.isEditable = session.isInteractive
+        container.onTouch = onTouch
+        if TerminalFocusGate.shouldFocus(request: focusRequest, last: context.coordinator.lastFocus) {
+            context.coordinator.lastFocus = focusRequest
+            let serial = focusRequest
+            let consumed = onFocusConsumed
+            // 等本轮布局落定再抢焦点（窗格刚出现时视图还没进窗口）
+            DispatchQueue.main.async {
+                container.focusTerminal()
+                consumed?(serial)
+            }
+        }
         if context.coordinator.lastFit != fitRequest {
             context.coordinator.lastFit = fitRequest
             if fitRequest > 0, let grid = container.comfortableGrid() {
@@ -27,7 +45,15 @@ struct TerminalHost: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator { var lastFit = 0 }
+    final class Coordinator {
+        var lastFit = 0
+        var lastFocus = 0
+    }
+}
+
+/// 键盘请求闸门：只认新出现的非零序号。
+enum TerminalFocusGate {
+    static func shouldFocus(request: Int, last: Int) -> Bool { request > 0 && request != last }
 }
 
 /// 承载 TerminalView 的容器。
@@ -42,8 +68,20 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         didSet { if oldValue != ptyGeometry { setNeedsLayout() } }
     }
     var isEditable = true
+    /// 触摸终端时回调（不吞触摸，SwiftTerm 照常处理选择 / 弹键盘）。
+    var onTouch: (() -> Void)? {
+        didSet { touchRecognizer.isEnabled = onTouch != nil }
+    }
 
     private var terminalView: TerminalView
+    private lazy var touchRecognizer: UITapGestureRecognizer = {
+        let recognizer = UITapGestureRecognizer(target: self, action: #selector(touched))
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delegate = self
+        recognizer.isEnabled = false
+        return recognizer
+    }()
     private var appliedFontSize: CGFloat = 0
 
     private var maxFontSize: CGFloat {
@@ -55,6 +93,15 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         super.init(frame: frame)
         backgroundColor = .black
         installTerminalView()
+        addGestureRecognizer(touchRecognizer)
+    }
+
+    @objc private func touched() { onTouch?() }
+
+    /// 让终端接住硬件键盘输入。
+    func focusTerminal() {
+        guard window != nil, !terminalView.isFirstResponder else { return }
+        _ = terminalView.becomeFirstResponder()
     }
 
     @available(*, unavailable)
@@ -117,6 +164,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.nativeBackgroundColor = .black
         terminalView.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
         terminalView.optionAsMetaKey = true
+        // 换掉 SwiftTerm 默认按键栏：⌃C / ⇧Tab / ⌃O / ⌃R 一键可达，F 键收进「更多」（TerminalKeyBar.swift）
+        terminalView.inputAccessoryView = TerminalKeyBar(terminalView: terminalView)
         addSubview(terminalView)
         setNeedsLayout()
     }
@@ -155,4 +204,9 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+extension TerminalContainer: UIGestureRecognizerDelegate {
+    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                       shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }

@@ -60,6 +60,11 @@ final class ComputerLink: Identifiable {
     var chatsUnsupported: Bool { chats?.unsupported == true }
     /// 电脑可达，但桌面端 CC-Panes 没在运行（对话 503）。
     var hostDown: Bool { chats?.hostUnavailable == true }
+    /// 电脑端布局里有这个 chatId 的 Agent 对话标签（镜像卡）——用来区分「还没开始」与「真的不在了」。
+    func hasDesktopChatTab(_ chatId: String) -> Bool {
+        mirror?.state.groups.contains { $0.cards.contains { $0.chat?.chatId == chatId } } == true
+    }
+
     /// 已连上但最近一轮镜像拉取失败（网络抖动 / 电脑休眠）。
     var linkFailing: Bool { status == .online && mirror?.lastRefreshFailed == true }
 
@@ -101,7 +106,7 @@ final class ComputerLink: Identifiable {
                 chats.computerId = id
                 self.chats = chats
                 workspaces = WorkspacesModel(api: client)
-                mirror = MirrorModel(api: client, mock: mocks.mirror && mocks.ownerId == id)
+                mirror = MirrorModel(api: client, chatService: chats.service, mock: mocks.mirror && mocks.ownerId == id)
             }
             status = .online
             failures = 0
@@ -206,6 +211,10 @@ final class ConnectionHub {
     @ObservationIgnored var onInfo: @MainActor (String, URL, DeviceInfo?) -> Void = { _, _, _ in }
     @ObservationIgnored private var tick = 0
     @ObservationIgnored private let mockAddress: String?
+    /// 多窗口（iPad Stage Manager / 分屏）：每个窗口各自 `run`，但只有一个窗口驱动轮询，别的窗口待命。
+    @ObservationIgnored private var loopOwner: UUID?
+    /// 各窗口当前可见的 tab（刷新哪些数据按并集算）。
+    @ObservationIgnored private var sceneTabs: [UUID: HomeTab] = [:]
 
     init(vault: TokenVault, probe: @escaping AddressProbe.Probe, defaults: UserDefaults = .standard,
          contactsService: (any ContactsService)? = nil) {
@@ -243,23 +252,42 @@ final class ConnectionHub {
         links = wanted.map { existing[$0] ?? ComputerLink(id: $0) }
     }
 
-    /// 常驻循环（HomeView 存活期间）。
-    func run() async {
+    /// 常驻循环（首页 / 会话窗口存活期间）。多个窗口同时调用时只有一个真正轮询（连接全局共享、不重复建连），
+    /// 它关掉后下一轮由别的窗口接手。
+    func run(scene: UUID = UUID()) async {
+        defer {
+            if loopOwner == scene { loopOwner = nil }
+            sceneTabs[scene] = nil
+        }
         while !Task.isCancelled {
-            await cycle()
+            if loopOwner == nil { loopOwner = scene }
+            if loopOwner == scene { await cycle() }
             try? await Task.sleep(for: .seconds(5))
         }
     }
+
+    /// 某个窗口切到了哪个 tab（iPhone 只有一个窗口，等价于直接设 visibleTab）。
+    func setVisible(_ tab: HomeTab, scene: UUID) {
+        sceneTabs[scene] = tab
+        visibleTab = tab
+    }
+
+    /// 当前驱动轮询的窗口（测试用）。
+    var pollingScene: UUID? { loopOwner }
+
+    /// 全部窗口可见 tab 的并集；还没有窗口登记时用 visibleTab。
+    var visibleTabs: Set<HomeTab> { sceneTabs.isEmpty ? [visibleTab] : Set(sceneTabs.values) }
 
     /// 一轮：到期的离线电脑重连；在线电脑刷新可见 tab 的数据。
     func cycle() async {
         tick += 1
         await reconnectDue()
-        var parts = Self.parts(for: visibleTab)
+        let visible = visibleTabs
+        var parts = Self.parts(for: visible)
         if tick % 6 == 1 { parts.formUnion([.chats, .mirror]) } // 角标数据 30s 兜底
-        if visibleTab == .workspace, tick % 6 != 1 { parts.remove(.workspaces) }
+        if visible.contains(.workspace), tick % 6 != 1 { parts.remove(.workspaces) }
         if tick == 1 { parts.insert(.workspaces) }
-        let contactsEvery = visibleTab == .contacts || visibleTab == .search ? 2 : 6
+        let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
         await refresh(parts, contacts: tick == 1 || tick % contactsEvery == 0)
     }
 
@@ -277,6 +305,10 @@ final class ConnectionHub {
         link.markDue()
         await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo)
         await link.refresh([.chats, .workspaces, .mirror])
+    }
+
+    nonisolated static func parts(for tabs: Set<HomeTab>) -> Set<Part> {
+        tabs.reduce(into: Set<Part>()) { $0.formUnion(parts(for: $1)) }
     }
 
     nonisolated static func parts(for tab: HomeTab) -> Set<Part> {
