@@ -148,48 +148,60 @@ mod tests {
     }
 
     #[test]
-    fn own_manifest_keeps_running() {
-        let m = manifest(42, "tok");
-        let action = decide_manifest_action(Some(&m), 42, "tok", false, |_| {
-            panic!("must not probe own manifest")
-        });
-        assert_eq!(action, ManifestAction::KeepRunning);
-    }
-
-    #[test]
-    fn live_foreign_manifest_shuts_down() {
-        let m = manifest(99, "other");
-        let action = decide_manifest_action(Some(&m), 42, "tok", false, |_| true);
-        assert_eq!(action, ManifestAction::Shutdown);
-    }
-
-    #[test]
-    fn live_foreign_manifest_keeps_old_daemon_when_it_has_sessions() {
-        let m = manifest(99, "other");
-        let action = decide_manifest_action(Some(&m), 42, "tok", true, |_| true);
-        assert_eq!(action, ManifestAction::KeepRunning);
-    }
-
-    #[test]
-    fn dead_foreign_manifest_rewrites() {
-        let m = manifest(99, "other");
-        let action = decide_manifest_action(Some(&m), 42, "tok", false, |_| false);
-        assert_eq!(action, ManifestAction::Rewrite);
-    }
-
-    #[test]
-    fn missing_manifest_rewrites() {
-        let action = decide_manifest_action(None, 42, "tok", false, |_| panic!("nothing to probe"));
-        assert_eq!(action, ManifestAction::Rewrite);
-    }
-
-    #[test]
-    fn same_pid_different_token_rewrites_without_probe() {
-        let m = manifest(42, "stale-token");
-        let action = decide_manifest_action(Some(&m), 42, "tok", false, |_| {
-            panic!("must not probe pid-reuse manifest")
-        });
-        assert_eq!(action, ManifestAction::Rewrite);
+    fn decide_manifest_action_table() {
+        // (场景, manifest, 本进程有活会话, 探活结果——None 表示绝不允许探活, 期望动作)
+        let cases = [
+            (
+                "own manifest keeps running",
+                Some(manifest(42, "tok")),
+                false,
+                None,
+                ManifestAction::KeepRunning,
+            ),
+            (
+                "live foreign manifest shuts down",
+                Some(manifest(99, "other")),
+                false,
+                Some(true),
+                ManifestAction::Shutdown,
+            ),
+            // 有活会话推迟换代：保住会话，旧 daemon 继续跑
+            (
+                "live foreign manifest keeps old daemon when it has sessions",
+                Some(manifest(99, "other")),
+                true,
+                Some(true),
+                ManifestAction::KeepRunning,
+            ),
+            (
+                "dead foreign manifest rewrites",
+                Some(manifest(99, "other")),
+                false,
+                Some(false),
+                ManifestAction::Rewrite,
+            ),
+            (
+                "missing manifest rewrites",
+                None,
+                false,
+                None,
+                ManifestAction::Rewrite,
+            ),
+            // pid 复用：同 pid 不同 token，不探活直接重写
+            (
+                "same pid different token rewrites without probe",
+                Some(manifest(42, "stale-token")),
+                false,
+                None,
+                ManifestAction::Rewrite,
+            ),
+        ];
+        for (label, m, has_sessions, probe, expected) in cases {
+            let action = decide_manifest_action(m.as_ref(), 42, "tok", has_sessions, |_| {
+                probe.unwrap_or_else(|| panic!("{label}: must not probe"))
+            });
+            assert_eq!(action, expected, "{label}");
+        }
     }
 
     #[test]

@@ -102,33 +102,20 @@ mod tests {
     }
 
     #[test]
-    fn height_fraction_is_clamped_high() {
-        let mut s = QuickTerminalSettings {
-            height_fraction: 5.0,
-            ..Default::default()
-        };
-        s.merge_missing_defaults();
-        assert_eq!(s.height_fraction, MAX_HEIGHT_FRACTION);
-    }
-
-    #[test]
-    fn height_fraction_is_clamped_low() {
-        let mut s = QuickTerminalSettings {
-            height_fraction: 0.01,
-            ..Default::default()
-        };
-        s.merge_missing_defaults();
-        assert_eq!(s.height_fraction, MIN_HEIGHT_FRACTION);
-    }
-
-    #[test]
-    fn non_finite_height_fraction_is_repaired() {
-        let mut s = QuickTerminalSettings {
-            height_fraction: f64::NAN,
-            ..Default::default()
-        };
-        s.merge_missing_defaults();
-        assert_eq!(s.height_fraction, default_height_fraction());
+    fn height_fraction_is_clamped_or_repaired() {
+        for (input, expected) in [
+            (5.0, MAX_HEIGHT_FRACTION),
+            (0.01, MIN_HEIGHT_FRACTION),
+            // 非有限值回落默认
+            (f64::NAN, default_height_fraction()),
+        ] {
+            let mut s = QuickTerminalSettings {
+                height_fraction: input,
+                ..Default::default()
+            };
+            s.merge_missing_defaults();
+            assert_eq!(s.height_fraction, expected, "input: {input}");
+        }
     }
 
     #[test]

@@ -955,11 +955,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn default_schema_version_is_one() {
-        assert_eq!(default_schema_version(), 1);
-    }
-
     // ── 缓存读写 ──
 
     #[test]

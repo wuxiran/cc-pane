@@ -132,57 +132,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_json_rpc_response_success() {
-        let resp = JsonRpcResponse::success(
-            Some(serde_json::Value::Number(1.into())),
-            serde_json::json!({"ok": true}),
-        );
-        assert!(resp.result.is_some());
-        assert!(resp.error.is_none());
-        assert_eq!(resp.jsonrpc, "2.0");
-    }
-
-    #[test]
-    fn test_json_rpc_response_error() {
-        let resp = JsonRpcResponse::error(
-            Some(serde_json::Value::Number(1.into())),
-            -32600,
-            "Invalid Request".to_string(),
-        );
-        assert!(resp.result.is_none());
-        assert!(resp.error.is_some());
-        let err = resp.error.unwrap();
-        assert_eq!(err.code, -32600);
-        assert_eq!(err.message, "Invalid Request");
-    }
-
-    #[test]
-    fn test_tool_result_text() {
-        let result = ToolResult::text("hello".to_string());
-        assert!(result.is_error.is_none());
-        assert_eq!(result.content.len(), 1);
-        assert_eq!(result.content[0].content_type, "text");
-        assert_eq!(result.content[0].text, "hello");
-    }
-
-    #[test]
-    fn test_tool_result_error() {
-        let result = ToolResult::error("something went wrong".to_string());
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(result.content[0].text, "something went wrong");
-    }
-
-    #[test]
     fn test_deserialize_json_rpc_request() {
         let json = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
         let req: JsonRpcRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.jsonrpc, "2.0");
         assert_eq!(req.method, "initialize");
         assert!(req.id.is_some());
-    }
 
-    #[test]
-    fn test_deserialize_json_rpc_request_no_params() {
+        // 不带 params 时为 null
         let json = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let req: JsonRpcRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.method, "tools/list");

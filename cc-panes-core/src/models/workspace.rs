@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_group_and_color_round_trip() {
+    fn workspace_group_and_color_round_trip_and_skip_when_empty() {
         let mut workspace = Workspace::new("workspace-1".to_string(), None);
         workspace.group = Some("客户端".to_string());
         workspace.color = Some("blue".to_string());
@@ -451,48 +451,33 @@ mod tests {
             serde_json::from_value(value).expect("workspace should deserialize");
         assert_eq!(restored.group.as_deref(), Some("客户端"));
         assert_eq!(restored.color.as_deref(), Some("blue"));
-    }
 
-    #[test]
-    fn serialize_workspace_skips_empty_group_and_color() {
-        let workspace = Workspace::new("workspace-1".to_string(), None);
-
-        let value = serde_json::to_value(&workspace).expect("serialize workspace");
-
+        // 未设置时不写这两个键
+        let empty = Workspace::new("workspace-1".to_string(), None);
+        let value = serde_json::to_value(&empty).expect("serialize workspace");
         assert!(value.get("group").is_none());
         assert!(value.get("color").is_none());
     }
 
     #[test]
-    fn workspace_archived_at_round_trips() {
+    fn archived_at_round_trips_for_workspace_and_project() {
+        const ARCHIVED_AT: &str = "2026-08-12T03:04:05+00:00";
+
         let mut workspace = Workspace::new("workspace-1".to_string(), None);
-        workspace.archived_at = Some("2026-08-12T03:04:05+00:00".to_string());
-
+        workspace.archived_at = Some(ARCHIVED_AT.to_string());
         let value = serde_json::to_value(&workspace).expect("serialize workspace");
-        assert_eq!(value["archivedAt"], "2026-08-12T03:04:05+00:00");
-
+        assert_eq!(value["archivedAt"], ARCHIVED_AT);
         let restored: Workspace =
             serde_json::from_value(value).expect("workspace should deserialize");
-        assert_eq!(
-            restored.archived_at.as_deref(),
-            Some("2026-08-12T03:04:05+00:00")
-        );
-    }
+        assert_eq!(restored.archived_at.as_deref(), Some(ARCHIVED_AT));
 
-    #[test]
-    fn workspace_project_archived_at_round_trips() {
         let mut project = WorkspaceProject::new("D:/code/demo".to_string());
-        project.archived_at = Some("2026-08-12T03:04:05+00:00".to_string());
-
+        project.archived_at = Some(ARCHIVED_AT.to_string());
         let value = serde_json::to_value(&project).expect("serialize project");
-        assert_eq!(value["archivedAt"], "2026-08-12T03:04:05+00:00");
-
+        assert_eq!(value["archivedAt"], ARCHIVED_AT);
         let restored: WorkspaceProject =
             serde_json::from_value(value).expect("project should deserialize");
-        assert_eq!(
-            restored.archived_at.as_deref(),
-            Some("2026-08-12T03:04:05+00:00")
-        );
+        assert_eq!(restored.archived_at.as_deref(), Some(ARCHIVED_AT));
     }
 
     /// 存量 workspace.json 不得被污染：未归档时 `archivedAt` 键根本不出现。

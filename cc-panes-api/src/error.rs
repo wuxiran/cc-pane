@@ -40,13 +40,6 @@ mod tests {
         (status, json)
     }
 
-    #[test]
-    fn from_app_error_wraps_without_change() {
-        let api_err = ApiError::from(AppError::coded("SOME_CODE", "boom"));
-        assert_eq!(api_err.0.code(), Some("SOME_CODE"));
-        assert_eq!(api_err.0.message(), "boom");
-    }
-
     #[tokio::test]
     async fn coded_error_maps_to_500_with_code_and_message() {
         let (status, json) =

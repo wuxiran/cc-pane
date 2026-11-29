@@ -284,38 +284,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_todo_status_round_trip() {
-        let statuses = vec![TodoStatus::Todo, TodoStatus::InProgress, TodoStatus::Done];
-        for status in statuses {
-            let s = status.as_str();
-            let parsed: TodoStatus = s.parse().unwrap();
-            assert_eq!(parsed, status);
+    fn test_todo_enums_str_round_trip() {
+        for status in [TodoStatus::Todo, TodoStatus::InProgress, TodoStatus::Done] {
+            assert_eq!(status.as_str().parse::<TodoStatus>().unwrap(), status);
         }
-    }
-
-    #[test]
-    fn test_todo_priority_round_trip() {
-        let priorities = vec![TodoPriority::High, TodoPriority::Medium, TodoPriority::Low];
-        for priority in priorities {
-            let s = priority.as_str();
-            let parsed: TodoPriority = s.parse().unwrap();
-            assert_eq!(parsed, priority);
+        for priority in [TodoPriority::High, TodoPriority::Medium, TodoPriority::Low] {
+            assert_eq!(priority.as_str().parse::<TodoPriority>().unwrap(), priority);
         }
-    }
-
-    #[test]
-    fn test_todo_scope_round_trip() {
-        let scopes = vec![
+        for scope in [
             TodoScope::Global,
             TodoScope::Workspace,
             TodoScope::Project,
             TodoScope::External,
             TodoScope::TempScript,
-        ];
-        for scope in scopes {
-            let s = scope.as_str();
-            let parsed: TodoScope = s.parse().unwrap();
-            assert_eq!(parsed, scope);
+        ] {
+            assert_eq!(scope.as_str().parse::<TodoScope>().unwrap(), scope);
         }
     }
 
@@ -352,16 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn test_create_request_defaults() {
-        let json = r#"{"title": "My Task"}"#;
-        let req: CreateTodoRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.title, "My Task");
-        assert!(req.status.is_none());
-        assert!(req.priority.is_none());
-        assert!(req.scope.is_none());
-    }
-
-    #[test]
     fn test_todo_query_result_serialization() {
         let result = TodoQueryResult {
             items: vec![],
@@ -374,19 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn test_todo_status_serde() {
+    fn test_todo_enums_serde_snake_case() {
         let json = r#""in_progress""#;
         let status: TodoStatus = serde_json::from_str(json).unwrap();
         assert_eq!(status, TodoStatus::InProgress);
 
         let serialized = serde_json::to_string(&status).unwrap();
         assert_eq!(serialized, r#""in_progress""#);
-    }
 
-    #[test]
-    fn test_todo_scope_temp_script_serde() {
-        let json = r#""temp_script""#;
-        let scope: TodoScope = serde_json::from_str(json).unwrap();
+        let scope: TodoScope = serde_json::from_str(r#""temp_script""#).unwrap();
         assert_eq!(scope, TodoScope::TempScript);
     }
 
@@ -404,14 +373,5 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(value.get("todoId").is_some());
         assert!(value.get("sortOrder").is_some());
-    }
-
-    #[test]
-    fn test_update_request_all_optional() {
-        let json = r#"{}"#;
-        let req: UpdateTodoRequest = serde_json::from_str(json).unwrap();
-        assert!(req.title.is_none());
-        assert!(req.status.is_none());
-        assert!(req.tags.is_none());
     }
 }

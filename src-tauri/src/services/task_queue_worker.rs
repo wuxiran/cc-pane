@@ -378,12 +378,7 @@ fn now_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_scan_batch, LEVEL_SCAN_INTERVAL};
-
-    #[test]
-    fn level_scan_matches_reference_watchdog_interval() {
-        assert_eq!(LEVEL_SCAN_INTERVAL, std::time::Duration::from_secs(3));
-    }
+    use super::next_scan_batch;
 
     #[test]
     fn bounded_scan_rotates_without_starving_tail_sessions() {

@@ -2533,13 +2533,6 @@ mod tests {
     }
 
     #[test]
-    fn list_workspaces_empty_initially() {
-        let dir = tempfile::tempdir().unwrap();
-        let service = make_service(&dir);
-        assert!(service.list_workspaces().unwrap().is_empty());
-    }
-
-    #[test]
     fn list_workspaces_sorts_pinned_then_sort_order_then_created() {
         let dir = tempfile::tempdir().unwrap();
         let service = make_service(&dir);

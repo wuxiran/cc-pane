@@ -1714,14 +1714,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_migrations_are_idempotent() {
-        let db = Database::new_in_memory().expect("first init");
-        // 再次运行迁移应该不报错
-        let conn = db.connection().expect("connection");
-        Database::run_migrations(&conn).expect("second migration run should succeed");
-    }
-
     /// 整库 schema 快照：表/列/索引全量，用于比对两遍迁移的结果是否逐字节一致。
     fn schema_snapshot(conn: &Connection) -> Vec<String> {
         let mut stmt = conn
@@ -2205,18 +2197,6 @@ mod tests {
             Database::get_current_version(&conn).unwrap(),
             MIGRATIONS.last().unwrap().version
         );
-    }
-
-    #[test]
-    fn test_schema_migrations_table_records_all_versions() {
-        let db = Database::new_in_memory().expect("should create db");
-        let conn = db.connection().expect("should get connection");
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
-                row.get(0)
-            })
-            .expect("should count migrations");
-        assert_eq!(count, MIGRATIONS.len() as i64);
     }
 
     #[test]

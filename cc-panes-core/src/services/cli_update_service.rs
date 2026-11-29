@@ -417,25 +417,6 @@ mod tests {
         );
     }
 
-    /// 真联网查一次本机已装的 CLI：`cargo test cli_update_service -- --ignored --nocapture`。
-    #[tokio::test]
-    #[ignore]
-    async fn live_check_against_local_install() {
-        let installed = ["claude", "codex", "opencode"]
-            .iter()
-            .filter_map(|id| {
-                which::which(id).ok().map(|path| InstalledCli {
-                    id: (*id).to_string(),
-                    path: path.to_string_lossy().into_owned(),
-                    version: None,
-                })
-            })
-            .collect();
-        for info in check_updates(installed).await {
-            println!("{info:?}");
-        }
-    }
-
     #[test]
     fn cask_build_suffix_is_dropped() {
         assert_eq!(clean_brew_version("0.171.0,abc123"), "0.171.0");

@@ -976,24 +976,17 @@ mod tests {
     }
 
     #[test]
-    fn kill_terminal_idempotent_treats_missing_session_as_success() {
-        let error = AppError::NotFound("Session not found: missing".into());
-
-        assert!(is_idempotent_kill_error(&error));
-    }
-
-    #[test]
-    fn kill_terminal_idempotent_treats_already_exited_as_success() {
-        let error = AppError::from("process already exited");
-
-        assert!(is_idempotent_kill_error(&error));
-    }
-
-    #[test]
-    fn kill_terminal_idempotent_rejects_other_errors() {
-        let error = AppError::from("permission denied");
-
-        assert!(!is_idempotent_kill_error(&error));
+    fn kill_terminal_idempotent_error_classification() {
+        // 会话不存在 / 已退出视为成功，其他错误照常上报
+        assert!(is_idempotent_kill_error(&AppError::NotFound(
+            "Session not found: missing".into()
+        )));
+        assert!(is_idempotent_kill_error(&AppError::from(
+            "process already exited"
+        )));
+        assert!(!is_idempotent_kill_error(&AppError::from(
+            "permission denied"
+        )));
     }
 
     #[test]

@@ -2230,30 +2230,18 @@ mod tests {
     }
 
     #[test]
-    fn get_env_vars_none_id_injects_nothing() {
+    fn get_env_vars_without_a_real_provider_injects_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let service = new_service(&dir);
+        // 即便存了个默认 provider：不选、选不存在的 id、选「系统」都不注入。
         service.add_provider(make_provider("a", true)).unwrap();
-        assert!(service.get_env_vars(None).is_empty());
-    }
-
-    #[test]
-    fn get_env_vars_unknown_id_returns_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let service = new_service(&dir);
-        service.add_provider(make_provider("a", true)).unwrap();
-        assert!(service.get_env_vars(Some("ghost")).is_empty());
-    }
-
-    #[test]
-    fn get_env_vars_system_sentinel_injects_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let service = new_service(&dir);
-        // 即便存了个默认 provider，选「系统」也不注入。
-        service.add_provider(make_provider("a", true)).unwrap();
-        assert!(service
-            .get_env_vars(Some(crate::models::provider::SYSTEM_PROVIDER_ID))
-            .is_empty());
+        for id in [
+            None,
+            Some("ghost"),
+            Some(crate::models::provider::SYSTEM_PROVIDER_ID),
+        ] {
+            assert!(service.get_env_vars(id).is_empty(), "id: {id:?}");
+        }
     }
 
     #[test]
@@ -2346,39 +2334,27 @@ mod tests {
     }
 
     #[test]
-    fn config_profile_file_without_env_field_returns_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_file = dir.path().join("profile.json");
-        std::fs::write(&config_file, r#"{"other": true}"#).unwrap();
-        let service = new_service(&dir);
-        service
-            .add_provider(make_config_profile_provider(
-                "p",
-                Some(config_file.to_string_lossy().to_string()),
-            ))
-            .unwrap();
+    fn config_profile_unusable_file_returns_empty() {
+        // 文件没有 env 字段 / 不是合法 JSON：都回落空集。
+        for (name, content) in [
+            ("no-env.json", r#"{"other": true}"#),
+            ("invalid.json", "not json at all"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config_file = dir.path().join(name);
+            std::fs::write(&config_file, content).unwrap();
+            let service = new_service(&dir);
+            service
+                .add_provider(make_config_profile_provider(
+                    "p",
+                    Some(config_file.to_string_lossy().to_string()),
+                ))
+                .unwrap();
 
-        assert!(service.get_env_vars(Some("p")).is_empty());
-    }
+            assert!(service.get_env_vars(Some("p")).is_empty(), "{name}");
+        }
 
-    #[test]
-    fn config_profile_invalid_json_file_returns_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_file = dir.path().join("profile.json");
-        std::fs::write(&config_file, "not json at all").unwrap();
-        let service = new_service(&dir);
-        service
-            .add_provider(make_config_profile_provider(
-                "p",
-                Some(config_file.to_string_lossy().to_string()),
-            ))
-            .unwrap();
-
-        assert!(service.get_env_vars(Some("p")).is_empty());
-    }
-
-    #[test]
-    fn config_profile_missing_path_returns_empty() {
+        // 路径不存在 / 未配置路径
         let dir = tempfile::tempdir().unwrap();
         let service = new_service(&dir);
         service

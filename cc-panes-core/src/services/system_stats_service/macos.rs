@@ -138,31 +138,4 @@ mod tests {
         // One single-threaded child cannot consume many cores.
         assert!(cpu.is_finite() && (0.0..=150.0).contains(&cpu), "cpu={cpu}");
     }
-
-    #[test]
-    #[ignore = "manual macOS sampling benchmark; prints timings without a noisy CI threshold"]
-    fn benchmark_topology() {
-        use std::hint::black_box;
-        use std::time::Instant;
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut system = System::new();
-        let mut old = Vec::new();
-        let mut new = Vec::new();
-        for _ in 0..31 {
-            let started = Instant::now();
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing(),
-            );
-            black_box(super::super::capture_processes(&system));
-            old.push(started.elapsed().as_micros());
-            let started = Instant::now();
-            black_box(capture_topology().unwrap());
-            new.push(started.elapsed().as_micros());
-        }
-        old.sort_unstable();
-        new.sort_unstable();
-        println!("macos topology processes={} samples=31 old_p50_us={} old_p95_us={} new_p50_us={} new_p95_us={}", system.processes().len(), old[15], old[29], new[15], new[29]);
-    }
 }
