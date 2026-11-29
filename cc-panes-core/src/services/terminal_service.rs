@@ -1980,9 +1980,18 @@ fn update_pty_status(
     // Permission dialogs have no periodic hook heartbeat. A structured wait remains
     // authoritative until the next hook or explicit input; spinner output is not a reply.
     let structured_wait = *current == SessionStatus::WaitingInput && last_remote_hook.is_some();
+    // hook 上报的 Idle 同样是结构化状态：空闲会话没有心跳，聚焦（`?1004` 焦点上报）、
+    // resize 等都会让 TUI 重绘一帧，最后一行是输入框边框就被推成 Active，表现为
+    // 「点一下空闲面板就变运行中」。离开 Idle 只能靠下一个 hook（PromptBefore 等），
+    // 或用户提交输入（`note_user_input` 清掉 hook 时间戳后恢复 PTY 推断）。
+    // 强等待推断（审批文案 / `[Y/n]`）也不放行：有 hook 的 CLI 审批走 Notification hook，
+    // 回合已结束的 Idle 画面里能匹配到的只会是历史文本被重绘。
+    // HTTP（apply_hook_status）与 OSC（状态机 listener / daemon fallback）两路都会写
+    // hook_updated_at，没有 hook 的 CLI 它恒为 None，纯 PTY 推断行为不变。
+    let structured_idle = *current == SessionStatus::Idle && last_remote_hook.is_some();
     let recent_remote_hook = last_remote_hook
         .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30));
-    let hook_active = hook_active || recent_remote_hook || structured_wait;
+    let hook_active = hook_active || recent_remote_hook || structured_wait || structured_idle;
     if should_apply_pty_status_fallback(hook_active, *current) {
         *current = inferred;
     }
@@ -5789,6 +5798,15 @@ impl TerminalService {
                 if let Ok(mut status) = session.status.lock() {
                     if *status == SessionStatus::WaitingInput {
                         *status = SessionStatus::Active;
+                        *session
+                            .hook_updated_at
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = None;
+                    } else if *status == SessionStatus::Idle && data.ends_with('\r') {
+                        // 提交输入后释放 hook Idle 的结构化保护（见 update_pty_status）：
+                        // 只有部分 hook 的场景（shell 标签里 agent 退出经 OSC 133;D 落 Idle，
+                        // 之后用户在 shell 里跑别的命令）不会再有 hook 把它带离 Idle。
+                        // 状态本身不改，交给后续输出推断；有 PromptBefore 的 CLI 很快被 hook 接管。
                         *session
                             .hook_updated_at
                             .lock()

@@ -152,3 +152,124 @@ fn issue64_pi_cwd_override_does_not_rewrite_workspace_identity() {
     request.launch_cwd = Some(dir.path().join("missing").to_string_lossy().into_owned());
     assert!(service.build_pi_rpc_launch_spec(&request).is_err());
 }
+
+/// 聚焦空闲 Claude 面板时 TUI 重绘的一帧：最后一行是输入框下边框，推断为 Active。
+const IDLE_INPUT_BOX_REDRAW: &str =
+    "\x1b[?25l\x1b[2K\x1b[1A\x1b[2K╭────────────────────╮\r\n│ >                  │\r\n╰────────────────────╯";
+
+fn session_status_handles(
+    service: &TerminalService,
+    id: &str,
+) -> (Arc<Mutex<SessionStatus>>, Arc<Mutex<Option<Instant>>>) {
+    let sessions = service.sessions.lock().unwrap();
+    let session = sessions.get(id).unwrap();
+    (session.status.clone(), session.hook_updated_at.clone())
+}
+
+#[test]
+fn hook_idle_survives_focus_redraw_after_authority_window() {
+    assert_eq!(infer_status(IDLE_INPUT_BOX_REDRAW), SessionStatus::Active);
+    let (service, _dir) = terminal_service_for_test();
+    install_recording_session(&service, "idle", Arc::new(Mutex::new(Vec::new())));
+    let (status, hook) = session_status_handles(&service, "idle");
+    // HTTP 通道：TurnEnd → Idle。
+    service.apply_hook_status("idle", SessionStatus::Idle);
+    let received_at = hook.lock().unwrap().unwrap();
+    let inferred = infer_status(IDLE_INPUT_BOX_REDRAW);
+    assert_eq!(
+        update_pty_status(
+            &status,
+            &hook,
+            false,
+            inferred,
+            received_at + Duration::from_secs(31 * 60)
+        ),
+        (SessionStatus::Idle, true),
+    );
+    // 强等待推断同样不得把 hook Idle 改成 WaitingInput。
+    assert_eq!(
+        update_pty_status(
+            &status,
+            &hook,
+            false,
+            SessionStatus::WaitingInput,
+            received_at + Duration::from_secs(31 * 60)
+        )
+        .0,
+        SessionStatus::Idle,
+    );
+    // 焦点上报不是提交，不释放保护。
+    service.write("idle", "\x1b[I").unwrap();
+    service.write("idle", "abc").unwrap();
+    assert_eq!(
+        update_pty_status(&status, &hook, false, inferred, Instant::now()).0,
+        SessionStatus::Idle
+    );
+}
+
+#[test]
+fn osc_hook_idle_survives_redraw_and_prompt_before_enters_thinking() {
+    let (service, _dir) = terminal_service_for_test();
+    install_recording_session(&service, "osc-idle", Arc::new(Mutex::new(Vec::new())));
+    let (status, hook) = session_status_handles(&service, "osc-idle");
+    let machine = osc_fallback_state_machine(
+        status.clone(),
+        hook.clone(),
+        Arc::new(crate::events::NoopNotifier),
+    );
+    let mut detector = osc_state_detect::OscStateDetector::new();
+    let mut feed = |marker: &str| {
+        detector.process(marker.as_bytes(), |signal| {
+            apply_osc_signal(&machine, "osc-idle", signal)
+        });
+    };
+    feed("\x1b]777;notify;CCPanes;claude;turn-end\x07");
+    assert_eq!(*status.lock().unwrap(), SessionStatus::Idle);
+    *hook.lock().unwrap() = Some(Instant::now() - Duration::from_secs(120));
+    let inferred = infer_status(IDLE_INPUT_BOX_REDRAW);
+    assert_eq!(
+        update_pty_status(&status, &hook, false, inferred, Instant::now()),
+        (SessionStatus::Idle, true),
+    );
+    // 离开 Idle 靠下一个 hook：PromptBefore → Thinking，随后重绘仍受 30s 窗口保护。
+    feed("\x1b]777;notify;CCPanes;claude;prompt-before\x07");
+    assert_eq!(*status.lock().unwrap(), SessionStatus::Thinking);
+    assert_eq!(
+        update_pty_status(&status, &hook, false, inferred, Instant::now()).0,
+        SessionStatus::Thinking
+    );
+}
+
+#[test]
+fn pty_only_session_still_follows_inference_from_idle() {
+    // 没有 hook 的 CLI：hook_updated_at 恒为 None，推断照常生效。
+    let status = Mutex::new(SessionStatus::Idle);
+    let hook = Mutex::new(None);
+    assert_eq!(
+        update_pty_status(
+            &status,
+            &hook,
+            false,
+            infer_status(IDLE_INPUT_BOX_REDRAW),
+            Instant::now()
+        ),
+        (SessionStatus::Active, false),
+    );
+}
+
+#[test]
+fn submitted_input_releases_hook_idle_guard() {
+    // shell 标签里 agent 退出（OSC 133;D → Idle）后用户跑别的命令：没有 hook 再来，
+    // 提交输入后必须恢复 PTY 推断，否则永远卡在 Idle。
+    let (service, _dir) = terminal_service_for_test();
+    install_recording_session(&service, "shell", Arc::new(Mutex::new(Vec::new())));
+    let (status, hook) = session_status_handles(&service, "shell");
+    service.apply_hook_status("shell", SessionStatus::Idle);
+    *hook.lock().unwrap() = Some(Instant::now() - Duration::from_secs(120));
+    service.write("shell", "cargo build\r").unwrap();
+    assert_eq!(*status.lock().unwrap(), SessionStatus::Idle);
+    assert_eq!(
+        update_pty_status(&status, &hook, false, SessionStatus::Active, Instant::now()),
+        (SessionStatus::Active, false),
+    );
+}
