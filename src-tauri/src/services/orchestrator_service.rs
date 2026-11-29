@@ -25,6 +25,8 @@ mod replay_account;
 mod report_delivery_cache;
 #[path = "orchestrator_service/ssh_machine_tools.rs"]
 mod ssh_machine_tools;
+#[path = "orchestrator_service/tab_message_recovery.rs"]
+mod tab_message_recovery;
 #[path = "orchestrator_service/tab_messaging.rs"]
 mod tab_messaging;
 #[path = "orchestrator_service/worker_report_requests.rs"]
@@ -8691,7 +8693,7 @@ impl McpToolHandler {
         }
     }
 
-    /// 按 tabId 给另一个面板发消息（tabId 跨重启/恢复不变，自动跟到当前会话；用户可按 F1 复制当前标签的 CCP ID 即 tabId）；目标忙时排队，空闲后补投。
+    /// 按 tabId 给另一个面板的 agent 发消息（tabId 跨重启/恢复不变，自动跟到当前会话；用户可按 F1 复制当前标签的 CCP ID 即 tabId；分屏只投 agent leaf，纯 shell 拒绝）。返回 directiveId；目标忙时 delivery=queued，空闲后补投——queued 不保证送达：目标会话终止会按 tabId 转投新会话，仍失败则向发送方标签回投「未送达」说明。
     #[tool]
     async fn message_tab(
         &self,
@@ -9424,6 +9426,7 @@ impl McpToolHandler {
                 submit,
                 attempt: 0,
                 queued_at: std::time::Instant::now(),
+                tab_route: None,
             };
             match dispatch_directive(runtime.clone(), directive, DirectiveDeliverySource::Initial)
                 .await
@@ -13531,8 +13534,24 @@ enum DirectiveKind {
     /// 事件记进 leader TaskBinding 的 `directiveEvents`。
     LeaderDirective,
     /// message_tab：按 tabId 寻址的跨面板消息。来源头已由调用方拼进 `message`，
-    /// 无 TaskBinding 可记账（两个 binding id 均为空串）。
+    /// 无 TaskBinding 可记账（两个 binding id 均为空串），寻址信息在 `tab_route`。
     TabMessage,
+}
+
+/// TabMessage 的寻址与回执信息：目标会话终止/不存在时按 `tab_id` 重新解析转投，
+/// 仍投不了就给发送方 tab 回投一条「未送达」说明（见 `tab_message_recovery`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TabMessageRoute {
+    /// 目标标签（跨重启稳定）
+    tab_id: String,
+    /// 发送方标签；未知时未送达只能打 warn 日志
+    sender_tab_id: Option<String>,
+    /// 发送时发送方所在会话：provenance 解析不到发送方 tab 时的兜底回执地址
+    sender_session_id: Option<String>,
+    /// 已转投次数（有上限，防来回弹）
+    reroutes: u8,
+    /// 本条就是「未送达」回执：自身再失败只记日志，不再回执
+    notice: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -13547,6 +13566,8 @@ pub struct PendingDirective {
     submit: bool,
     attempt: u32,
     queued_at: std::time::Instant,
+    /// 仅 TabMessage 有值
+    tab_route: Option<TabMessageRoute>,
 }
 
 /// 通用目标 session 队列；角色和授权规则不进入存储层。
@@ -13617,12 +13638,17 @@ fn enqueue_pending_directive(
             discarded,
         };
     }
+    // 上限按类别分开计数：tab 消息再多也挤不掉 leader 指令，反之亦然。
+    let kind = directive.kind;
     queue.push(directive);
-    if queue.len() > PENDING_DIRECTIVE_MAX_PER_SESSION {
-        discarded.push(DiscardedDirective {
-            directive: queue.remove(0),
-            reason: "queue-overflow",
-        });
+    if queue.iter().filter(|queued| queued.kind == kind).count() > PENDING_DIRECTIVE_MAX_PER_SESSION
+    {
+        if let Some(oldest) = queue.iter().position(|queued| queued.kind == kind) {
+            discarded.push(DiscardedDirective {
+                directive: queue.remove(oldest),
+                reason: "queue-overflow",
+            });
+        }
     }
     DirectiveEnqueueResult {
         queue_len: queue.len(),
@@ -13699,8 +13725,10 @@ fn record_directive_event(
     event_type: &str,
     reason: Option<&str>,
 ) {
-    // tab 消息没有 leader TaskBinding 可记账；管道事件已覆盖可观测性。
+    // tab 消息没有 leader TaskBinding 可记账：落日志，未送达的补救由
+    // tab_message_recovery 负责（转投 / 回执发送方）。
     if directive.kind == DirectiveKind::TabMessage {
+        log_tab_message_event(directive, event_type, reason);
         return;
     }
     let mut event = serde_json::json!({
@@ -13730,6 +13758,31 @@ fn record_directive_event(
     }
 }
 
+fn log_tab_message_event(directive: &PendingDirective, event_type: &str, reason: Option<&str>) {
+    let tab_id = directive
+        .tab_route
+        .as_ref()
+        .map(|route| route.tab_id.as_str())
+        .unwrap_or("");
+    if event_type == "failed" {
+        warn!(
+            directive_id = %directive.id,
+            tab_id,
+            session_id = %directive.worker_session_id,
+            reason = reason.unwrap_or(""),
+            "tab message failed"
+        );
+    } else {
+        info!(
+            directive_id = %directive.id,
+            tab_id,
+            session_id = %directive.worker_session_id,
+            event = event_type,
+            "tab message event"
+        );
+    }
+}
+
 fn record_discarded_directives(runtime: &DirectiveRuntime, discarded: Vec<DiscardedDirective>) {
     for discarded in discarded {
         emit_pipe_event(
@@ -13755,6 +13808,14 @@ fn record_discarded_directives(runtime: &DirectiveRuntime, discarded: Vec<Discar
             "failed",
             Some(discarded.reason),
         );
+        if discarded.directive.kind == DirectiveKind::TabMessage {
+            tab_message_recovery::spawn_tab_message_recovery(
+                runtime,
+                discarded.directive,
+                discarded.reason.to_string(),
+                tab_message_recovery::reason_allows_reroute(discarded.reason),
+            );
+        }
     }
 }
 
@@ -14062,12 +14123,19 @@ async fn flush_pending_directives_locked(runtime: DirectiveRuntime, target_sessi
     };
     record_discarded_directives(&runtime, batch.discarded);
     for directive in batch.directives {
-        let _ = dispatch_directive_locked(
+        let is_tab_message = directive.kind == DirectiveKind::TabMessage;
+        let retained = is_tab_message.then(|| directive.clone());
+        let attempt = dispatch_directive_locked(
             runtime.clone(),
             directive,
             DirectiveDeliverySource::Redelivery,
         )
         .await;
+        // leader 指令的失败已记进 directiveEvents；tab 消息没有记账处，补投失败
+        // 必须交给补救流程（转投新会话 / 回执发送方），不能静默丢弃。
+        if let (DirectiveAttempt::Failed(reason), Some(directive)) = (attempt, retained) {
+            tab_message_recovery::spawn_tab_message_recovery(&runtime, directive, reason, true);
+        }
     }
 }
 
@@ -16215,9 +16283,17 @@ mod tests {
         statuses: Mutex<HashMap<String, SessionStatus>>,
         writes: Mutex<Vec<(String, String)>>,
         submits: Mutex<Vec<(String, String)>>,
+        provenance: Mutex<HashMap<String, cc_panes_core::models::TerminalSessionProvenance>>,
     }
 
     impl DirectiveTestBackend {
+        fn set_provenance(&self, provenance: cc_panes_core::models::TerminalSessionProvenance) {
+            self.provenance
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(provenance.session_id.clone(), provenance);
+        }
+
         fn set_status(&self, session_id: &str, status: SessionStatus) {
             self.statuses
                 .lock()
@@ -16333,6 +16409,26 @@ mod tests {
         ) -> cc_panes_core::utils::AppResult<Option<cc_panes_core::models::TerminalReplaySnapshot>>
         {
             Ok(None)
+        }
+
+        fn adoption_snapshot(
+            &self,
+        ) -> cc_panes_core::utils::AppResult<cc_panes_core::services::TerminalAdoptionSnapshot>
+        {
+            Ok(cc_panes_core::services::TerminalAdoptionSnapshot {
+                claims_supported: false,
+                daemon_generation: None,
+                owner_instance_id: None,
+                captured_at_ms: 0,
+                complete: true,
+                sessions: self.get_all_status()?,
+                claims: HashMap::new(),
+                provenance: self
+                    .provenance
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone(),
+            })
         }
     }
 
@@ -16662,6 +16758,7 @@ mod tests {
             submit: true,
             attempt: 0,
             queued_at,
+            tab_route: None,
         }
     }
 

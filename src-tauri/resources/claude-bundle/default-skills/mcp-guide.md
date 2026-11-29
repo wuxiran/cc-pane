@@ -91,14 +91,17 @@ Codex worker 偶尔"活着但一动不动"（prompt 到了 TUI 却没提交）�
 用户可按 F1 复制当前标签的 CCP ID（就是裸 `tabId`，键位可在 设置 → 快捷键 改），用户贴给你的 CCP ID 可直接当 `message_tab` 的 `tabId` 用。
 
 ```
-list_panes()  → layouts[].panes[].tabs[]: { id, title, contentType, cliTool, sessionId, sessionState, terminalSessionIds }
+list_panes()  → layouts[].panes[].tabs[]: { id, title, contentType, cliTool, sessionId, savedSessionId, sessionState, terminalSessionIds, terminalLeaves }
 message_tab(tabId, message, submit?)
-  → { success, tabId, sessionId, delivery: "delivered" | "queued", resolvedVia: "layout" | "provenance", tabTitle?, layoutName? }
+  → { success, tabId, sessionId, directiveId, delivery: "delivered" | "queued", resolvedVia: "layout" | "provenance", note?, tabTitle?, layoutName? }
 ```
 
 - 每次调用都现场把 `tabId` 解析成当前会话，标签恢复后自动跟到新会话。
 - 消息前自动加 `[来自 <标题> · tabId=<你的 tabId>] `，收方可以直接 `message_tab` 回信。
 - 目标忙（thinking / 工具运行中 / 审批框）时 `delivery="queued"`，回到 idle 后按顺序补投；空闲会话立即提交（空闲会话不会自己读消息，提交就是唤醒）。
+- **queued 不保证送达**：排队期间目标会话终止，会按 tabId 转投该标签的新会话；仍投不了（或排队超时）会给你的标签回投一条 `[CC-Panes 通知] … 未送达（directiveId=…）`。
+- 分屏标签只投给 agent leaf；全是纯 shell 时拒绝，多个 agent leaf 时报歧义（列出 terminalSessionIds，可改用 `submit_to_session`）。
+- 正文里的控制字符会被剔除，行首的 `[来自 ` / `[leader-directive]` 会被加 `\` 转义——来源头只能由 CC-Panes 生成。
 - tab 不存在、不是终端、没有活会话时返回 `错误: …`。`sessionState` 含义：`running` 已挂载；`detached` 会话在后台活着但所在布局未挂载（照样可投）；`restoring` / `idle` 且 `sessionId=null` 是真没恢复，先让用户切过去。
 - `list_sessions` 每条会话也带 `tabId` / `tabTitle` / `layoutName` / `paneId` / `projectPath` / `cliTool`（拿不到就省略；标签已关只给 `originTabId`）。
 

@@ -64,6 +64,33 @@ describe("buildPanesQueryPayload", () => {
     expect(byId.get("t-fresh")).toMatchObject({ sessionId: null, sessionState: "idle" });
   });
 
+  it("回传 savedSessionId 与逐 leaf 的 cliTool（纯 shell 报 none）", () => {
+    const split: TerminalPaneLeaf = leaf({ id: "leaf-agent", sessionId: "s-agent", cliTool: "claude" });
+    const shell: TerminalPaneLeaf = leaf({ id: "leaf-shell", savedSessionId: "s-shell" });
+    const tab: Tab = {
+      ...terminalTab("t-split", split),
+      terminalRootPane: { type: "split", id: "split-1", direction: "horizontal", children: [split, shell], sizes: [50, 50] },
+    } as Tab;
+    const payload = buildPanesQueryPayload({
+      currentLayoutId: "current",
+      layouts: [
+        layout("current", [tab]),
+        layout("other", [terminalTab("t-saved", leaf({ savedSessionId: "s-saved", restoring: true }))]),
+      ],
+      liveness: new Map(),
+    });
+    const tabs = payload.layouts.flatMap((item) => item.panes.flatMap((pane) => pane.tabs));
+    const byId = new Map(tabs.map((entry) => [entry.id, entry]));
+    expect(byId.get("t-split")).toMatchObject({
+      terminalLeaves: [
+        { sessionId: "s-agent", savedSessionId: null, cliTool: "claude" },
+        { sessionId: null, savedSessionId: "s-shell", cliTool: "none" },
+      ],
+    });
+    // 状态表里查不到也照样回传 savedSessionId，活性交给后端判
+    expect(byId.get("t-saved")).toMatchObject({ sessionId: null, savedSessionId: "s-saved" });
+  });
+
   it("保留 list_panes 旧有的兼容字段", () => {
     const payload = buildPanesQueryPayload({
       currentLayoutId: "current",

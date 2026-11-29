@@ -695,6 +695,8 @@
   "shortcutsTitle": "快捷键设置",
   "shortcutsHint": "点击快捷键后按下新组合键进行修改，按 Esc 取消",
   "pressNewKey": "按下新快捷键...",
+  "shortcutUnbound": "未设置",
+  "clearShortcut": "清除「{{label}}」的快捷键",
   "shortcutConflict": "快捷键 {{combo}} 已被「{{label}}」使用",
   "proxyGroups": {
     "server": "代理服务器"

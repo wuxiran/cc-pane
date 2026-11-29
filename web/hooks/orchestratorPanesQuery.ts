@@ -13,6 +13,10 @@
  *
  * 本模块按 leaf 解析：有 `sessionId` 用它；否则 savedSessionId 在状态表里活着
  * 就报它并标 `sessionState: "detached"`；都没有才是 null，并给出 phase 说明原因。
+ *
+ * 另外原样回传 `savedSessionId` 与逐 leaf 的 `terminalLeaves`（含 cliTool）：前端状态表
+ * 可能滞后，活性由后端按会话状态终判；分屏里 agent 与纯 shell 并存时，后端据
+ * cliTool 只投 agent leaf（纯 shell 报 `"none"`，与 panesDebug 同口径）。
  */
 import { activeTerminalLeaf, collectTerminalLeaves } from "@/lib/paneSessions";
 import { collectPanels } from "@/lib/paneTree";
@@ -45,6 +49,14 @@ function resolveLeafSession(leaf: TerminalPaneLeaf, liveness: SessionLiveness): 
   return { sessionId: null, sessionState: phaseOf(leaf) };
 }
 
+function leafCliTool(item: { cliTool?: string; launchClaude?: boolean }): string {
+  return item.cliTool ?? (item.launchClaude ? "claude" : "none");
+}
+
+function leafEntry(leaf: TerminalPaneLeaf) {
+  return { sessionId: leaf.sessionId, savedSessionId: leaf.savedSessionId ?? null, cliTool: leafCliTool(leaf) };
+}
+
 function terminalTabFields(tab: Tab, liveness: SessionLiveness) {
   const leaf = activeTerminalLeaf(tab);
   if (!leaf) {
@@ -56,11 +68,16 @@ function terminalTabFields(tab: Tab, liveness: SessionLiveness) {
       sessionId,
       sessionState,
       cliTool: tab.cliTool,
+      savedSessionId: tab.savedSessionId ?? null,
       terminalSessionIds: sessionId ? [sessionId] : [],
+      terminalLeaves: [
+        { sessionId: tab.sessionId ?? null, savedSessionId: tab.savedSessionId ?? null, cliTool: leafCliTool(tab) },
+      ],
     };
   }
   const active = resolveLeafSession(leaf, liveness);
-  const terminalSessionIds = collectTerminalLeaves(tab.terminalRootPane)
+  const leaves = collectTerminalLeaves(tab.terminalRootPane);
+  const terminalSessionIds = leaves
     .map((item) => resolveLeafSession(item, liveness).sessionId)
     .filter((id): id is string => Boolean(id));
   return {
@@ -68,7 +85,9 @@ function terminalTabFields(tab: Tab, liveness: SessionLiveness) {
     sessionState: active.sessionState,
     cliTool: leaf.cliTool ?? tab.cliTool,
     launchId: leaf.launchId,
+    savedSessionId: leaf.savedSessionId ?? null,
     terminalSessionIds,
+    terminalLeaves: leaves.map(leafEntry),
   };
 }
 

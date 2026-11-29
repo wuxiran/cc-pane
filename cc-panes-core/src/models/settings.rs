@@ -704,6 +704,7 @@ impl ShortcutSettings {
         }
         let defaults = Self::default();
         for (action_id, key_combo) in defaults.bindings {
+            // 键存在即尊重用户值——包括空串（设置页「清除绑定」= 主动解绑）。
             if self.bindings.contains_key(&action_id) {
                 continue;
             }

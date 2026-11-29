@@ -2,6 +2,7 @@
 //!
 //! 前端同口径表在 `web/stores/shortcutDefaults.ts`，两边需保持一致。
 //! 老配置缺键时由 [`ShortcutSettings::merge_missing_defaults`] 按此表补齐。
+//! 值为空串表示用户在设置页「清除绑定」：键仍在，合并时不回填默认值。
 
 use std::collections::HashMap;
 
@@ -82,6 +83,21 @@ mod tests {
         assert_eq!(
             settings.bindings.get("toggle-sidebar"),
             Some(&"F1".to_string())
+        );
+    }
+
+    #[test]
+    fn merge_missing_defaults_keeps_user_cleared_binding_empty() {
+        // 用户在设置页清除了 F1：空串表示「已解绑」，不得被回填成默认值。
+        let mut settings = ShortcutSettings {
+            bindings: HashMap::from([("copy-ccp-id".to_string(), String::new())]),
+        };
+        settings.merge_missing_defaults();
+        assert_eq!(settings.bindings.get("copy-ccp-id"), Some(&String::new()));
+        // 其他缺键照常补齐
+        assert_eq!(
+            settings.bindings.get("new-tab"),
+            Some(&"Ctrl+T".to_string())
         );
     }
 }
