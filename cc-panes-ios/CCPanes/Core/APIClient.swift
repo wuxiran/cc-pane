@@ -113,7 +113,7 @@ final class APIClient: Sendable {
             let cliTool: String; let launchClaude: Bool
             let resumeId: String?
             let cols: Int; let rows: Int
-            /// 启动记录 id：服务端据此落 launch_history（会话 → CLI / resume id），对话视图靠它找记录。
+            /// 启动记录 id：服务端据此落 launch_history（会话 → CLI / resume id），电脑端启动历史据此恢复会话。
             let launchId: String
         }
         struct Created: Decodable { let sessionId: String }
