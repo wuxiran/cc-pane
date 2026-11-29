@@ -87,7 +87,7 @@ fn load_custom_engines(app_paths: &AppPaths) -> Vec<CustomAcpEngine> {
     }
 }
 
-fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
+pub fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
     let mut engines: Vec<ResolvedEngine> = ACP_ENGINES
         .iter()
         .map(|engine| ResolvedEngine {

@@ -1,6 +1,6 @@
 ---
 name: ccpanes-admin
-description: Manage {{app_name}} itself via cc-panes-ctl: workspaces, launch profiles, shared MCP, runners, media, browser, files. 触发词：建工作空间、加项目、改启动档、开共享 MCP、runner、管理 CC-Panes。任务要改的是 CC-Panes 配置而不是代码时用。
+description: Manage {{app_name}} itself via cc-panes-ctl: workspaces, launch profiles, shared MCP, runners, media, browser, files. 触发词：建工作空间、加项目、改启动档、开共享 MCP、runner、建 Bot、管理 CC-Panes。任务要改的是 CC-Panes 配置而不是代码时用。
 ---
 
 # 用 cc-panes-ctl 管理 {{app_name}}
@@ -42,6 +42,7 @@ description: Manage {{app_name}} itself via cc-panes-ctl: workspaces, launch pro
 | 内置浏览器 | `open_browser_tab` `browser_navigate` `browser_click` `browser_evaluate` `browser_screenshot` |
 | 在 {{app_name}} 里开文件 / 目录 | `open_file` `close_file` `list_open_files` `open_folder` |
 | Cursor 联动 | `cursor_bridge(action=init\|context\|do\|status\|model\|session, …)` |
+| Bot 联系人（新建 / 改人设 / 看设置） | `create_bot(name, engineId, persona?, cwd?, avatar?, color?, petId?)` `update_bot(bot, …只传要改的)` `get_bot(bot)`；列表与发消息用 core 的 `list_contacts` / `message_contact` |
 | 不建 TaskBinding 的裸启动 | `launch_task`（会话内派任务请用 core 的 `dispatch_task`） |
 
 ## 例子
@@ -56,6 +57,7 @@ description: Manage {{app_name}} itself via cc-panes-ctl: workspaces, launch pro
 
 ## 注意
 
+- Bot：新建的默认**不共享给其他设备、不自动放行工具**；`remoteShared` / `remotePolicy` / `remoteAllowKinds` / `autoApproveKinds` 传了直接报错，只能让用户在桌面 UI 改。没有 `delete_bot`（删除会清掉 Bot 家目录，不可逆），让用户在 UI 删。改引擎 / 目录会结束该 Bot 当前线程；Bot 不能改自己的引擎 / 目录（`BOT_SELF_RESET`）。
 - 删除工作空间 / 移除项目 / 重命名没有 MCP 工具，让用户在 UI 做；"删掉"默认理解为归档。
 - 归档仍有在途派工的工作空间不会被拒，但返回 `warning` + `unfinishedBindings`；要停会话用 core 的 `kill_session`。
 - WSL 会话里 `$CC_PANES_CTL` 已翻成 `/mnt/...` 路径，需要 Windows interop 开着；报 "cannot execute binary" 就说明 interop 关了，让用户在本机会话做。

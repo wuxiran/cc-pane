@@ -378,6 +378,14 @@ impl BotService {
         out
     }
 
+    /// 可用的 ACP 引擎 id（内置 + engines.json），MCP 报「引擎不存在」时列给调用方。
+    pub fn engine_ids(&self) -> Vec<String> {
+        crate::commands::resolved_engines(&self.app_paths)
+            .into_iter()
+            .map(|engine| engine.id)
+            .collect()
+    }
+
     pub fn get(&self, bot_id: &str) -> AppResult<Bot> {
         let path = self.bot_dir(bot_id)?.join("bot.json");
         let raw = std::fs::read_to_string(&path)

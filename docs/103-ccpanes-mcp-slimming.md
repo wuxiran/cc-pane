@@ -26,6 +26,11 @@
 
 按 ASCII schema 常用的字节/4，core 约 6.8k，贴着规格的 6.5k。按更保守的字节/3 是 9.0k，多出来的主要是 `dispatch_task` / task_binding / plan / memory 字段。第二阶段再收 action 枚举。
 
+### 后续：Bot 管理工具（v0.13.6）
+
+`create_bot` / `update_bot` / `get_bot` 只进 `/mcp-full`（ctl 调），**不进 core**：同在 core 的 `list_contacts` / `message_contact` 是会话里的通讯原语，Bot 增改是低频管理面，按 §2 走 ctl。
+权限边界：`remoteShared` / `remotePolicy` / `remoteAllowKinds` / `autoApproveKinds` 不接受（参数 `deny_unknown_fields`，传了报错），新建固定为「不共享 + ask_origin + 空放行」，更新以磁盘为准——否则 agent 能造一个全放行 Bot 再给它发消息，绕过审批。Bot 没有归档能力，`delete_bot` 不开放（删除只在 UI）。
+
 ## 1. 改前现状
 
 `src-tauri/src/services/orchestrator_service.rs` 一个 `#[tool_router]`，**102 个工具**，源码估算 ~15k token，实测 `tools/list` ~20.3k。每轮请求都在上下文里。
