@@ -628,3 +628,51 @@ async fn permission_binding_tracks_the_live_request_only() {
     assert_ne!(first.instance_id, second.instance_id);
     f.service.cancel("chat").await.unwrap();
 }
+
+/// Bot 组网远程策略的回合级覆盖：只罩住被接纳的这一回合，会话级设置不动，
+/// 下一回合恢复按会话设置弹审批。
+#[tokio::test]
+async fn native_turn_auto_approve_override_lives_and_dies_with_the_turn() {
+    let f = Fixture::new().await;
+    f.start("chat", f.spec.clone()).await.unwrap();
+    let stop = f
+        .service
+        .prompt_and_wait_with(
+            "chat",
+            vec![json!({"type":"text","text":"permission"})],
+            None,
+            UserPrompt::desktop(),
+            Some(vec!["*".into()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop, "end_turn");
+    assert!(!f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.kind == "permission_request"));
+    assert!(
+        f.service
+            .snapshot("chat")
+            .await
+            .unwrap()
+            .auto_approve_kinds
+            .is_empty(),
+        "session-level setting untouched"
+    );
+    f.events.lock().unwrap().clear();
+    f.service
+        .prompt("chat", vec![json!({"type":"text","text":"permission"})])
+        .await
+        .unwrap();
+    let permission = f.event("permission_request").await;
+    let key = permission["requestKey"].as_str().unwrap();
+    f.service
+        .respond_permission("chat", key.into(), Some("accept".into()))
+        .await
+        .unwrap();
+    f.event("turn_ended").await;
+    f.service.cleanup_all().await;
+}

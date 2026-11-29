@@ -1889,5 +1889,23 @@
     "hideAccountsDesc": "Masks anything that identifies you, such as account names, sign-in emails, Magpie route accounts and relay URL domains, so screenshots are safe to share. Only changes what this device displays; no settings are changed, and account fields you are editing stay visible.",
     "redactGateway": "Secret redaction gateway",
     "redactGatewayDesc": "Requests to the model first pass through a gateway on this computer, which replaces API keys, tokens, private keys, passwords in URLs and secret values from .env-style lines (whole NAME=value lines) with placeholders before forwarding. JSON / YAML key-value forms (such as \"apiKey\": \"…\") are only caught when the value has a vendor prefix, and personal data such as emails is not touched. Covers only Claude Code and Codex terminal sessions started on this computer with an API-key account (including local-gateway providers), plus Codex Agent Chat; subscription sign-ins, WSL / SSH sessions and other CLIs do not go through it. While it is on, Claude Agent Chat cannot be guaranteed to go through the gateway and is refused. If the gateway is unavailable the session refuses to start instead of connecting directly. Note: the model sees placeholders, so if you ask it to rewrite a file that contains secrets it may write the placeholders back to disk. Applies to sessions started afterwards."
+  },
+  "providerExport": {
+    "title": "Export to phone",
+    "exportButton": "Export to phone",
+    "description": "Hand the selected providers (including API keys) to a paired CC-Panes iOS app once, so you can chat directly on the phone. The code is valid for 5 minutes and can be used only once.",
+    "loadFailed": "Failed to load providers: {{error}}",
+    "startFailed": "Failed to create export code: {{error}}",
+    "redeemed": "Exported {{count}} provider(s) to \"{{device}}\"",
+    "cancelled": "Export code was cancelled (too many wrong attempts or expired)",
+    "expired": "Export code expired",
+    "codeHint": "{{count}} provider(s) · {{minutes}}:{{seconds}} left",
+    "phoneSteps": "On the phone open Settings → On-device models → Import from computer and enter this code (the phone must be paired with this computer)",
+    "reasonNoKey": "No API key",
+    "reasonUnsupported": "This type cannot be used directly from the phone",
+    "empty": "No providers yet",
+    "done": "Done",
+    "regenerate": "Regenerate",
+    "generate": "Create export code ({{count}})"
   }
 }

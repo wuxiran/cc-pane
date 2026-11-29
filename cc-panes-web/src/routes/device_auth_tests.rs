@@ -257,6 +257,7 @@ async fn pairing_requires_allow_devices_and_a_valid_code() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(response).await, "DEVICES_NOT_ALLOWED");
 
     let mut settings = state.settings_service.get_settings();
     settings.web_access.allow_devices = true;
@@ -272,6 +273,7 @@ async fn pairing_requires_allow_devices_and_a_valid_code() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(error_code(response).await, "PAIR_CODE_INVALID");
 
     let response = app
         .clone()
@@ -284,13 +286,93 @@ async fn pairing_requires_allow_devices_and_a_valid_code() {
         .expect("body");
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     let token = json["token"].as_str().expect("token").to_string();
+    let instance_id = json["instanceId"].as_str().expect("instanceId").to_string();
+    assert_eq!(tokens.instance_id().as_deref(), Some(instance_id.as_str()));
+
+    // 用过的码再兑换：已作废 → PAIR_CODE_EXPIRED
+    let response = app
+        .clone()
+        .oneshot(pair_request(&code, [192, 168, 1, 20]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(error_code(response).await, "PAIR_CODE_EXPIRED");
 
     // 配对得到的令牌可直接从局域网访问（allow_devices 放行设备令牌）
     let response = app
+        .clone()
         .oneshot(request("/api/device/info", Some(&token), [192, 168, 1, 20]))
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let info: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(info["instanceId"], instance_id.as_str());
+
+    // 局域网对端不在白名单：PEER_NOT_ALLOWED
+    let mut settings = state.settings_service.get_settings();
+    settings.web_access.ip_whitelist = vec!["192.168.1.99".to_string()];
+    state
+        .settings_service
+        .update_settings(settings)
+        .expect("whitelist");
+    let (code, _) = tokens.create_pairing_code().expect("code");
+    let response = app
+        .oneshot(pair_request(&code, [192, 168, 1, 20]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(response).await, "PEER_NOT_ALLOWED");
+}
+
+async fn error_code(response: axum::response::Response) -> String {
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json error body");
+    json["code"].as_str().expect("code").to_string()
+}
+
+/// 终端 WS：无效 / 已吊销的设备令牌在握手阶段就是 HTTP 401（升级前），
+/// 客户端据此与断网区分。
+#[tokio::test]
+async fn terminal_websocket_rejects_bad_or_revoked_device_token_with_401() {
+    let (state, tokens) = headless_state("dev-ws-401");
+    let (record, token) = tokens.create("phone").expect("token");
+    let app = super::super::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    let status = |url: String| async move {
+        match tokio_tungstenite::connect_async(url).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response.status(),
+            Err(other) => panic!("unexpected {other:?}"),
+            Ok(_) => StatusCode::SWITCHING_PROTOCOLS,
+        }
+    };
+    assert_eq!(
+        status(format!("ws://{addr}/ws/s1?token=ccp_dev_bogus")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    tokens.revoke(&record.id).expect("revoke");
+    assert_eq!(
+        status(format!("ws://{addr}/ws/s1?token={token}")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status(format!("ws://{addr}/ws/acp/c1?token={token}")).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
@@ -356,4 +438,62 @@ async fn lan_host_header_is_allowed_for_device_clients_only() {
     // 无凭据的 LAN Host 请求仍被拒绝
     let response = app.oneshot(with_host(None, None)).await.expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+fn challenge_request(key_id: &str, nonce: &str) -> Request<Body> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/device/challenge")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"keyId": key_id, "nonce": nonce}).to_string(),
+        ))
+        .expect("request");
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::from([192, 168, 1, 20]),
+        40000,
+    )));
+    request
+}
+
+/// Bot 组网持有证明：免鉴权，只对本机签发过的令牌给出正确 HMAC。
+#[tokio::test]
+async fn mesh_challenge_proves_token_possession_without_auth() {
+    use cc_panes_core::services::mesh_proof::{expected_proof, proof_matches};
+    let (state, tokens) = headless_state("dev-challenge");
+    let (_, token) = tokens.create("peer").expect("token");
+    let app = super::super::build_router(state);
+    let nonce = "abcdefghijklmnop0123";
+    let (key_id, expected) = expected_proof(&token, nonce);
+
+    let response = app
+        .clone()
+        .oneshot(challenge_request(&key_id, nonce))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert!(proof_matches(
+        &expected,
+        json["proof"].as_str().expect("proof")
+    ));
+    assert!(json.get("token").is_none());
+
+    let (unknown, _) = expected_proof("ccp_dev_someone_else", nonce);
+    let response = app
+        .clone()
+        .oneshot(challenge_request(&unknown, nonce))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error_code(response).await, "MESH_CHALLENGE_UNKNOWN");
+
+    let response = app
+        .oneshot(challenge_request(&key_id, "short"))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

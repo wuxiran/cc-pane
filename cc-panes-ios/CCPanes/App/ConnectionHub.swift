@@ -1,0 +1,387 @@
+import Foundation
+import Observation
+import UIKit
+
+/// 一台电脑的常驻连接：择优地址 + 鉴权 + 该电脑的列表模型（对话 / 工作区 / 镜像）。
+/// 只做 REST；WebSocket 仍只在打开的对话 / 终端页上建立。
+@MainActor
+@Observable
+final class ComputerLink: Identifiable {
+    enum Status: Equatable {
+        case connecting
+        case online
+        case offline
+        /// 设备令牌被拒：需重新配对。
+        case unauthorized
+        /// 服务端要求账号密码（Cookie 登录未完成）。
+        case needsLogin
+        case failed(String)
+
+        var isOnline: Bool { self == .online }
+
+        var label: String {
+            switch self {
+            case .connecting: "连接中"
+            case .online: "在线"
+            case .offline: "离线"
+            case .unauthorized: "令牌失效"
+            case .needsLogin: "需要登录"
+            case .failed: "连接失败"
+            }
+        }
+    }
+
+    let id: String
+    private(set) var status: Status = .connecting
+    private(set) var api: APIClient?
+    private(set) var auth: AuthStatus?
+    private(set) var via: AddressBook.Kind?
+    /// `/api/device/info`（机器名、版本）。
+    private(set) var info: DeviceInfo?
+    private(set) var chats: ChatListModel?
+    private(set) var workspaces: WorkspacesModel?
+    private(set) var mirror: MirrorModel?
+    /// 连续失败次数（退避用）与下次重试时间。
+    private(set) var failures = 0
+    private(set) var nextAttempt = Date.distantPast
+    /// 在线期间连续刷新失败（非网络错）的次数；到 `maxRefreshFailures` 即降级重连。
+    private(set) var refreshFailures = 0
+    /// 在线连接被要求重新择优（refreshAll 遇到 linkFailing）。
+    private(set) var reconnectRequested = false
+    @ObservationIgnored private var connecting = false
+
+    /// 在线时连续几轮刷新失败就判离线、重新择优地址。
+    nonisolated static let maxRefreshFailures = 3
+
+    init(id: String) { self.id = id }
+
+    var canWrite: Bool { auth?.canWrite ?? false }
+    /// 这台电脑的 CC-Panes 还没有对话（ACP）接口。
+    var chatsUnsupported: Bool { chats?.unsupported == true }
+    /// 电脑可达，但桌面端 CC-Panes 没在运行（对话 503）。
+    var hostDown: Bool { chats?.hostUnavailable == true }
+    /// 电脑端布局里有这个 chatId 的 Agent 对话标签（镜像卡）——用来区分「还没开始」与「真的不在了」。
+    func hasDesktopChatTab(_ chatId: String) -> Bool {
+        mirror?.state.groups.contains { $0.cards.contains { $0.chat?.chatId == chatId } } == true
+    }
+
+    /// 已连上但最近一轮镜像拉取失败（网络抖动 / 电脑休眠）。
+    var linkFailing: Bool { status == .online && mirror?.lastRefreshFailed == true }
+
+    /// 退避：2s、4s、8s… 封顶 60s。
+    nonisolated static func backoff(failures: Int) -> TimeInterval {
+        min(60, 2 * pow(2, Double(max(0, failures - 1))))
+    }
+
+    func connect(_ computer: Computer, vault: TokenVault, probe: @escaping AddressProbe.Probe,
+                 mocks: ConnectionHub.Mocks, onInfo: @escaping @MainActor (String, URL, DeviceInfo?) -> Void) async {
+        guard !connecting else { return }
+        connecting = true
+        defer {
+            connecting = false
+            reconnectRequested = false
+        }
+        if status != .online { status = .connecting }
+        guard let url = await AddressProbe.pickBest(computer.addresses, probe: probe) else {
+            fail(.offline)
+            return
+        }
+        let token = computer.tokenAccount.flatMap(vault.token(for:))
+        if computer.isPaired && token == nil { return fail(.unauthorized) }
+        let id = self.id
+        let client = APIClient(baseURL: url, token: token) { [weak self] in
+            Task { @MainActor in self?.fail(.unauthorized) }
+        }
+        do {
+            let auth = try await client.authStatus()
+            if token != nil && !auth.authenticated { return fail(.unauthorized) }
+            if !auth.authenticated { return fail(.needsLogin) }
+            self.auth = auth
+            via = AddressBook.kind(of: url)
+            // 同一地址已在用就沿用模型（保留滚动 / 预览）；地址变了（局域网 ↔ Tailscale）才重建。
+            if api?.baseURL != url || api?.token != token {
+                api = client
+                let chats = ChatListModel(service: mocks.acp && mocks.ownerId == id
+                                          ? MockAcpService.shared : AcpClient(api: client))
+                chats.computerId = id
+                self.chats = chats
+                workspaces = WorkspacesModel(api: client)
+                mirror = MirrorModel(api: client, chatService: chats.service, mock: mocks.mirror && mocks.ownerId == id)
+            }
+            status = .online
+            failures = 0
+            refreshFailures = 0
+            reconnectRequested = false
+            nextAttempt = .distantFuture
+            info = try? await client.deviceInfo()
+            onInfo(id, url, info)
+        } catch {
+            fail(.offline)
+        }
+    }
+
+    /// 按 tab 刷新该电脑的数据。
+    /// 刷新后按结果判健康度：网络错立即降级，其他失败连续 `maxRefreshFailures` 轮降级。
+    func refresh(_ parts: Set<ConnectionHub.Part>) async {
+        guard status == .online else { return }
+        let chats = parts.contains(.chats) ? self.chats : nil
+        let workspaces = parts.contains(.workspaces) ? self.workspaces : nil
+        let mirror = parts.contains(.mirror) ? self.mirror : nil
+        await withTaskGroup(of: Void.self) { group in
+            if let chats { group.addTask { await chats.reload() } }
+            if let workspaces { group.addTask { await workspaces.reload() } }
+            if let mirror { group.addTask { await mirror.refresh() } }
+        }
+        let outcomes = [chats?.lastOutcome, workspaces?.lastOutcome, mirror?.lastOutcome].compactMap { $0 }
+        recordRefresh(RefreshOutcome.combine(outcomes))
+    }
+
+    /// 在线连接的健康度记账。降级 = 置 offline 并立即到期，下一轮 reconnectDue 重新择优地址
+    /// （局域网 ↔ Tailscale 切换、电脑休眠后都靠这一步回到正确线路）。
+    func recordRefresh(_ outcome: RefreshOutcome) {
+        guard status == .online else { return } // 令牌失效等已在别处改了状态
+        switch outcome {
+        case .skipped: return
+        case .ok: refreshFailures = 0
+        case .network: demote()
+        case .failed:
+            refreshFailures += 1
+            if refreshFailures >= Self.maxRefreshFailures { demote() }
+        }
+    }
+
+    /// 是否该在这一轮（重新）连接：离线到期，或在线但被要求重新择优。
+    func isDue(at now: Date) -> Bool {
+        (!status.isOnline || reconnectRequested) && nextAttempt <= now
+    }
+
+    func markDue() { nextAttempt = .distantPast }
+
+    /// 在线但链路可疑：保留当前模型（画面不清空），下一轮强制重新择优。
+    func requestReconnect() {
+        reconnectRequested = true
+        markDue()
+    }
+
+    #if DEBUG
+    /// 单测：不经网络直接置状态。
+    func setStatusForTesting(_ next: Status) { status = next }
+    #endif
+
+    private func demote() {
+        refreshFailures = 0
+        status = .offline
+        markDue()
+    }
+
+    private func fail(_ next: Status) {
+        status = next
+        failures += 1
+        // 令牌失效 / 需要登录不自动重试（重试也是同样结果），等用户处理
+        nextAttempt = (next == .unauthorized || next == .needsLogin)
+            ? .distantFuture
+            : Date().addingTimeInterval(Self.backoff(failures: failures))
+    }
+}
+
+/// 所有「保持连接」电脑的常驻连接。按可见 tab 刷新：可见 tab 的数据 5s 一轮，
+/// 角标所需数据（对话待审批、终端等待输入）30s 一轮，工作区只在可见时 30s 一轮；离线电脑指数退避重连。
+@MainActor
+@Observable
+final class ConnectionHub {
+    enum Part: Hashable, Sendable { case chats, workspaces, mirror }
+
+    struct Mocks: Sendable {
+        var acp = false
+        var mirror = false
+        /// mock 数据只挂在第一台电脑上，免得多台电脑各显示一份同样的样例。
+        var ownerId: String?
+    }
+
+    private(set) var links: [ComputerLink] = []
+    /// 电脑 id → 显示名（已去重）。
+    private(set) var names: [String: String] = [:]
+    private(set) var computers: [Computer] = []
+    var visibleTab: HomeTab = .chat
+    let contacts: ContactsModel
+
+    @ObservationIgnored private let vault: TokenVault
+    @ObservationIgnored private let probe: AddressProbe.Probe
+    @ObservationIgnored private var mocks: Mocks
+    @ObservationIgnored var onInfo: @MainActor (String, URL, DeviceInfo?) -> Void = { _, _, _ in }
+    @ObservationIgnored private var tick = 0
+    @ObservationIgnored private let mockAddress: String?
+    /// 多窗口（iPad Stage Manager / 分屏）：每个窗口各自 `run`，但只有一个窗口驱动轮询，别的窗口待命。
+    @ObservationIgnored private var loopOwner: UUID?
+    /// 各窗口当前可见的 tab（刷新哪些数据按并集算）。
+    @ObservationIgnored private var sceneTabs: [UUID: HomeTab] = [:]
+
+    init(vault: TokenVault, probe: @escaping AddressProbe.Probe, defaults: UserDefaults = .standard,
+         contactsService: (any ContactsService)? = nil) {
+        self.vault = vault
+        self.probe = probe
+        mocks = Mocks(acp: defaults.bool(forKey: "acpMock"), mirror: defaults.bool(forKey: "mockMirror"))
+        // mock 优先挂在 `-directAddress` 的第一个地址那台电脑上
+        mockAddress = defaults.string(forKey: "directAddress")?.split(separator: ",").first
+            .flatMap { AddressBook.normalize(String($0))?.absoluteString }
+        let box = HubBox()
+        let service = contactsService ?? (defaults.bool(forKey: "mockContacts")
+            ? MockContactsService.shared
+            : LiveContactsService(resolver: { id in await MainActor.run { box.hub?.client(for: id) } },
+                                  deviceName: UIDevice.current.name))
+        contacts = ContactsModel(service: service)
+        box.hub = self
+    }
+
+    var enabled: [Computer] { computers.filter(\.isEnabled) }
+
+    func link(_ id: String) -> ComputerLink? { links.first { $0.id == id } }
+    func name(_ id: String) -> String { names[id] ?? "电脑" }
+    func computer(_ id: String) -> Computer? { computers.first { $0.id == id } }
+
+    /// 地址簿变化：为「保持连接」的电脑建连接，关掉的 / 删掉的断开。
+    func sync(_ computers: [Computer]) {
+        self.computers = computers
+        names = ComputerNaming.displayNames(computers)
+        let wanted = computers.filter(\.isEnabled).map(\.id)
+        if mocks.ownerId == nil || !wanted.contains(mocks.ownerId ?? "") {
+            let preferred = computers.first { $0.isEnabled && mockAddress.map($0.addresses.contains) == true }
+            mocks.ownerId = preferred?.id ?? wanted.first
+        }
+        let existing = Dictionary(uniqueKeysWithValues: links.map { ($0.id, $0) })
+        links = wanted.map { existing[$0] ?? ComputerLink(id: $0) }
+    }
+
+    /// 常驻循环（首页 / 会话窗口存活期间）。多个窗口同时调用时只有一个真正轮询（连接全局共享、不重复建连），
+    /// 它关掉后下一轮由别的窗口接手。
+    func run(scene: UUID = UUID()) async {
+        defer {
+            if loopOwner == scene { loopOwner = nil }
+            sceneTabs[scene] = nil
+        }
+        while !Task.isCancelled {
+            if loopOwner == nil { loopOwner = scene }
+            if loopOwner == scene { await cycle() }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    /// 某个窗口切到了哪个 tab（iPhone 只有一个窗口，等价于直接设 visibleTab）。
+    func setVisible(_ tab: HomeTab, scene: UUID) {
+        sceneTabs[scene] = tab
+        visibleTab = tab
+    }
+
+    /// 当前驱动轮询的窗口（测试用）。
+    var pollingScene: UUID? { loopOwner }
+
+    /// 全部窗口可见 tab 的并集；还没有窗口登记时用 visibleTab。
+    var visibleTabs: Set<HomeTab> { sceneTabs.isEmpty ? [visibleTab] : Set(sceneTabs.values) }
+
+    /// 一轮：到期的离线电脑重连；在线电脑刷新可见 tab 的数据。
+    func cycle() async {
+        tick += 1
+        await reconnectDue()
+        let visible = visibleTabs
+        var parts = Self.parts(for: visible)
+        if tick % 6 == 1 { parts.formUnion([.chats, .mirror]) } // 角标数据 30s 兜底
+        if visible.contains(.workspace), tick % 6 != 1 { parts.remove(.workspaces) }
+        if tick == 1 { parts.insert(.workspaces) }
+        let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
+        await refresh(parts, contacts: tick == 1 || tick % contactsEvery == 0)
+    }
+
+    /// 下拉刷新 / 回前台：立即重连所有离线电脑并刷新全部数据。
+    func refreshAll() async {
+        for link in links {
+            if !link.status.isOnline { link.markDue() } else if link.linkFailing { link.requestReconnect() }
+        }
+        await reconnectDue()
+        await refresh([.chats, .workspaces, .mirror], contacts: true)
+    }
+
+    func reconnect(_ id: String) async {
+        guard let link = link(id), let computer = computer(id) else { return }
+        link.markDue()
+        await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo)
+        await link.refresh([.chats, .workspaces, .mirror])
+    }
+
+    nonisolated static func parts(for tabs: Set<HomeTab>) -> Set<Part> {
+        tabs.reduce(into: Set<Part>()) { $0.formUnion(parts(for: $1)) }
+    }
+
+    nonisolated static func parts(for tab: HomeTab) -> Set<Part> {
+        switch tab {
+        case .chat: [.chats]
+        case .contacts: []
+        case .terminal: [.mirror]
+        case .workspace: [.workspaces, .mirror]
+        case .search: [.chats, .mirror]
+        }
+    }
+
+    private func reconnectDue() async {
+        let now = Date()
+        let due = links.filter { $0.isDue(at: now) }
+        let tasks = due.compactMap { link -> Task<Void, Never>? in
+            guard let computer = computer(link.id) else { return nil }
+            return Task { await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo) }
+        }
+        for task in tasks { await task.value }
+    }
+
+    private func refresh(_ parts: Set<Part>, contacts includeContacts: Bool) async {
+        var tasks = links.filter(\.status.isOnline).map { link in Task { await link.refresh(parts) } }
+        if includeContacts {
+            // 通讯录分组头用去重后的显示名
+            let computers = enabled.map { computer in
+                var named = computer
+                named.name = name(computer.id)
+                return named
+            }
+            let contacts = self.contacts
+            tasks.append(Task { await contacts.reload(computers: computers, currentId: nil) })
+        }
+        for task in tasks { await task.value }
+    }
+
+    /// 通讯录取某台电脑的已连客户端（离线 = nil）。
+    func client(for id: String) -> (APIClient, AddressBook.Kind)? {
+        guard let link = link(id), link.status.isOnline, let api = link.api else { return nil }
+        return (api, link.via ?? AddressBook.kind(of: api.baseURL))
+    }
+
+    // MARK: - 聚合
+
+    var onlineCount: Int { links.filter(\.status.isOnline).count }
+    /// 「保持连接」却连不上 / 被拒的电脑。
+    var troubled: [ComputerLink] { links.filter { !$0.status.isOnline && $0.status != .connecting } }
+    var chatPending: Int { links.reduce(0) { $0 + ($1.chats?.pendingNonBot ?? 0) } }
+    var terminalWaiting: Int { links.reduce(0) { $0 + ($1.mirror?.state.waitingCount ?? 0) } }
+}
+
+/// 打破 hub ↔ 通讯录服务的初始化环。
+private final class HubBox: @unchecked Sendable {
+    @MainActor weak var hub: ConnectionHub?
+}
+
+/// 一轮刷新的结果（连接健康度）。`.network` = 传输层失败（超时 / 断网 / 拒连），
+/// `.failed` = 服务端可达但请求失败（5xx、解码错…），`.skipped` = 本轮没拉任何东西。
+enum RefreshOutcome: Equatable, Sendable {
+    case ok, failed, network, skipped
+
+    static func of(_ error: any Error) -> RefreshOutcome {
+        if let api = error as? APIError, api.isNetwork { return .network }
+        if error is URLError { return .network }
+        return .failed
+    }
+
+    /// 多个部分合并：任一网络错 → network；否则任一成功 → ok（链路是通的）；否则有失败 → failed。
+    static func combine(_ outcomes: [RefreshOutcome]) -> RefreshOutcome {
+        if outcomes.contains(.network) { return .network }
+        if outcomes.contains(.ok) { return .ok }
+        if outcomes.contains(.failed) { return .failed }
+        return .skipped
+    }
+}

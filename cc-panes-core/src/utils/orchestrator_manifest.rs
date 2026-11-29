@@ -62,6 +62,27 @@ pub fn read_active_endpoint(data_dir: &Path) -> Option<(u16, String)> {
     parse_endpoint(&content)
 }
 
+/// cc-panes-web 代理连 orchestrator 用的端点：优先桥令牌（`bridge.token`，不注入
+/// 会话，只有它能声明请求来源）；旧版 app 的 manifest 没有它时退回会话令牌。
+pub fn read_active_bridge_endpoint(data_dir: &Path) -> Option<(u16, String)> {
+    let content = std::fs::read_to_string(data_dir.join(ORCHESTRATOR_MANIFEST_FILE)).ok()?;
+    parse_bridge_endpoint(&content)
+}
+
+pub fn parse_bridge_endpoint(content: &str) -> Option<(u16, String)> {
+    let json: serde_json::Value = serde_json::from_str(content).ok()?;
+    if json.get("lifecycle").and_then(|value| value.as_str()) == Some("stopped") {
+        return None;
+    }
+    let (port, session_token) = parse_endpoint(content)?;
+    let bridge = json
+        .pointer("/bridge/token")
+        .and_then(|value| value.as_str())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
+    Some((port, bridge.unwrap_or(session_token)))
+}
+
 pub fn parse_endpoint(content: &str) -> Option<(u16, String)> {
     let json: serde_json::Value = serde_json::from_str(content).ok()?;
     let url = json.pointer("/mcpServers/ccpanes/url")?.as_str()?;
@@ -124,6 +145,28 @@ pub fn health_matches_manifest(response: &str, manifest: Option<&serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_endpoint_prefers_the_bridge_token() {
+        let manifest = serde_json::json!({
+            "mcpServers": {"ccpanes": {"url": "http://127.0.0.1:47821/mcp",
+                "headers": {"Authorization": "Bearer session"}}},
+            "bridge": {"token": "bridge"}
+        });
+        assert_eq!(
+            parse_bridge_endpoint(&manifest.to_string()),
+            Some((47821, "bridge".to_string()))
+        );
+        let mut legacy = manifest.clone();
+        legacy.as_object_mut().unwrap().remove("bridge");
+        assert_eq!(
+            parse_bridge_endpoint(&legacy.to_string()),
+            Some((47821, "session".to_string()))
+        );
+        let mut stopped = manifest;
+        stopped["lifecycle"] = "stopped".into();
+        assert_eq!(parse_bridge_endpoint(&stopped.to_string()), None);
+    }
 
     #[test]
     fn health_probe_rejects_stale_identity_and_incidental_ok_text() {

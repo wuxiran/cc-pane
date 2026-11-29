@@ -1889,5 +1889,23 @@
     "hideAccountsDesc": "把账号名、登录邮箱、Magpie 路由账号、中转地址的域名等能认出你是谁的信息打码，方便截图分享。只影响本机界面显示，不改任何配置；正在编辑的账号输入框照常显示。",
     "redactGateway": "密钥脱敏网关",
     "redactGatewayDesc": "发给模型的请求先经过本机网关，把其中的 API key、令牌、私钥、URL 里的密码、.env 里的密钥值（整行 NAME=value 形式）等换成占位符再转发；JSON / YAML 键值形式（如 \"apiKey\": \"…\"）只在带厂商前缀时识别，邮箱等个人信息不处理。只覆盖本机启动、使用 API key 账号的 Claude Code 和 Codex 终端会话（含本机网关类供应商），以及 Codex 的 Agent Chat；订阅登录账号、WSL / SSH 会话和其他 CLI 不经过网关。开着它时 Claude 的 Agent Chat 无法保证经过网关，会拒绝启动。网关不可用时会话会拒绝启动，不会悄悄直连。注意：模型看到的是占位符，若让它重写含密钥的文件，可能把占位符写回磁盘。只对之后新启动的会话生效。"
+  },
+  "providerExport": {
+    "title": "导出到手机",
+    "exportButton": "导出到手机",
+    "description": "把选中的供应商（含 API Key）一次性交给已配对的 CC-Panes iOS，用于在手机上直接对话。导出码 5 分钟内有效、只能使用一次。",
+    "loadFailed": "读取供应商失败：{{error}}",
+    "startFailed": "生成导出码失败：{{error}}",
+    "redeemed": "已导出 {{count}} 个供应商到「{{device}}」",
+    "cancelled": "导出码已作废（错误次数过多或已过期）",
+    "expired": "导出码已过期",
+    "codeHint": "{{count}} 个供应商 · 剩余 {{minutes}}:{{seconds}}",
+    "phoneSteps": "在手机「设置 → 本机模型 → 从电脑导入」输入此码（手机需已与本机配对）",
+    "reasonNoKey": "没有 API Key",
+    "reasonUnsupported": "该类型不支持在手机直连",
+    "empty": "还没有供应商",
+    "done": "完成",
+    "regenerate": "重新生成",
+    "generate": "生成导出码（{{count}}）"
   }
 }
