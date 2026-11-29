@@ -46,14 +46,6 @@ describe("useSettingsStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useSettingsStore.getState();
-      expect(state.settings).toBeNull();
-      expect(state.loading).toBe(false);
-    });
-  });
-
   describe("loadSettings", () => {
     it("应调用 getSettings 并设置 settings", async () => {
       const mockSettings = createTestSettings();

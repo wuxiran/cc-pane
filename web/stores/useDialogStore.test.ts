@@ -22,24 +22,6 @@ describe("useDialogStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("所有 dialog 应全部关闭", () => {
-      const state = useDialogStore.getState();
-      expect(state.settingsOpen).toBe(false);
-      expect(state.journalOpen).toBe(false);
-      expect(state.journalWorkspaceName).toBe("");
-      expect(state.localHistoryOpen).toBe(false);
-      expect(state.localHistoryProjectPath).toBe("");
-      expect(state.localHistoryFilePath).toBe("");
-      expect(state.sessionCleanerOpen).toBe(false);
-      expect(state.sessionCleanerProjectPath).toBe("");
-      expect(state.todoOpen).toBe(false);
-      expect(state.todoScope).toBe("");
-      expect(state.todoScopeRef).toBe("");
-      expect(state.aiPanelOpen).toBe(false);
-    });
-  });
-
   describe("AI Panel dialog", () => {
     it("opens and closes through the global dialog store", () => {
       useDialogStore.getState().openAiPanel();

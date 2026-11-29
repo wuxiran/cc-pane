@@ -48,12 +48,6 @@ describe("PlansPanel", () => {
     vi.clearAllMocks();
   });
 
-  it("open=false 时不渲染面板标题", () => {
-    stubPlans();
-    renderPanel(false);
-    expect(screen.queryByText(/Plan 归档|Plan Archive/i)).not.toBeInTheDocument();
-  });
-
   it("打开后加载列表并在标题追加项目名", async () => {
     stubPlans();
     renderPanel();

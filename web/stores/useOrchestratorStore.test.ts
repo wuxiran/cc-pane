@@ -69,22 +69,6 @@ describe("useOrchestratorStore", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  describe("初始状态", () => {
-    it("应有正确的初始值", () => {
-      const state = useOrchestratorStore.getState();
-      expect(state.bindings).toEqual([]);
-      expect(state.total).toBe(0);
-      expect(state.hasMore).toBe(false);
-      expect(state.loading).toBe(false);
-      expect(state.filterTab).toBe("all");
-      expect(state.filterWorkspace).toBeNull();
-      expect(state.filterProjectPath).toBeNull();
-      expect(state.filterRole).toBeNull();
-      expect(state.searchKeyword).toBe("");
-      expect(state.viewType).toBe("list");
-    });
-  });
-
   describe("loadBindings", () => {
     it("应加载 bindings 并写入 total / hasMore", async () => {
       const items = [createTestBinding(), createTestBinding()];

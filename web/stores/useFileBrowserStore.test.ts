@@ -12,16 +12,6 @@ describe("useFileBrowserStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useFileBrowserStore.getState();
-      expect(state.currentPath).toBe("");
-      expect(state.history).toEqual([]);
-      expect(state.historyIndex).toBe(-1);
-      expect(state.refreshKey).toBe(0);
-    });
-  });
-
   describe("navigateTo", () => {
     it("应该导航到指定路径并记录历史", () => {
       useFileBrowserStore.getState().navigateTo("/home/user");

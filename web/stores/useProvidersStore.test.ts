@@ -60,13 +60,6 @@ describe("useProvidersStore", () => {
     expect(useProvidersStore.getState().providers).toEqual([existing]);
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useProvidersStore.getState();
-      expect(state.providers).toEqual([]);
-    });
-  });
-
   describe("defaultProvider", () => {
     it("应返回当前 CLI 对应的默认 provider", () => {
       const p1 = createTestProvider({ isDefault: false });

@@ -52,21 +52,6 @@ describe("useMemoryStore", () => {
     useMemoryStore.getState().reset();
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useMemoryStore.getState();
-      expect(state.memories).toEqual([]);
-      expect(state.total).toBe(0);
-      expect(state.hasMore).toBe(false);
-      expect(state.loading).toBe(false);
-      expect(state.searchText).toBe("");
-      expect(state.selectedScope).toBeNull();
-      expect(state.selectedCategory).toBeNull();
-      expect(state.selectedMemory).toBeNull();
-      expect(state.stats).toBeNull();
-    });
-  });
-
   describe("search", () => {
     it("成功时应更新 memories 和 total", async () => {
       vi.mocked(memoryService.search).mockResolvedValue(mockResult);

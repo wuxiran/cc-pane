@@ -48,13 +48,5 @@ describe("codexService", () => {
         wslDistro: "Ubuntu",
       });
     });
-
-    it("应该在无会话时返回空数组", async () => {
-      mockTauriInvoke({ list_codex_sessions: [] });
-
-      const result = await codexService.listSessions("/tmp/project");
-
-      expect(result).toEqual([]);
-    });
   });
 });

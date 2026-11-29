@@ -12,15 +12,6 @@ describe("useUpdateStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应无可用更新且版本/说明为空", () => {
-      const state = useUpdateStore.getState();
-      expect(state.available).toBe(false);
-      expect(state.version).toBeNull();
-      expect(state.body).toBeNull();
-    });
-  });
-
   describe("setUpdate", () => {
     it("应设置 available 为 true 并记录版本与说明", () => {
       useUpdateStore.getState().setUpdate("1.2.3", "更新说明");

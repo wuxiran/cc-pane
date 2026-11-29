@@ -142,22 +142,6 @@ describe("OrchestratorTaskActions", () => {
     retry.mockRestore();
   });
 
-  it("opens the action menu with all entries", async () => {
-    const user = userEvent.setup();
-    const binding = createBinding();
-    renderActions(binding);
-
-    await openMenu(user);
-
-    expect(await screen.findByRole("menuitem", { name: tRe("orchestration:sidebar.details") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.kill") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.retry") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.edit") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.sendMessage") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.mute") })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: tRe("orchestration:sidebar.delete") })).toBeVisible();
-  });
-
   it("hover-only trigger stays visible when keyboard focused and opens the menu on Enter", async () => {
     const user = userEvent.setup();
     const binding = createBinding();

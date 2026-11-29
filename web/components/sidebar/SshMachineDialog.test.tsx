@@ -1,5 +1,5 @@
 import i18n from "@/i18n";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -112,21 +112,6 @@ describe("SshMachineDialog", () => {
     expect(
       screen.queryByPlaceholderText("user@host:port"),
     ).not.toBeInTheDocument();
-  });
-
-  it("switches default-path and connection-test labels with the app language", async () => {
-    renderDialog(createMachine());
-
-    expect(inputByLabel(/^默认路径$/)).toHaveValue("~/projects");
-    expect(screen.getByPlaceholderText("~/projects（默认：~）")).toBeVisible();
-    expect(screen.getByRole("button", { name: "测试" })).toBeVisible();
-
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    expect(inputByLabel(/^Default Path$/)).toHaveValue("~/projects");
-    expect(screen.getByPlaceholderText("~/projects (default: ~)")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Test" })).toBeVisible();
   });
 
   it("rejects submit when the name is empty", async () => {

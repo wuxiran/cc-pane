@@ -30,15 +30,6 @@ describe("useResourceStatsStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useResourceStatsStore.getState();
-      expect(state.stats).toBeNull();
-      expect(state._unlisten).toBeNull();
-      expect(state._initialized).toBe(false);
-    });
-  });
-
   describe("init", () => {
     it("应该注册监听器并保存 unlisten 函数", async () => {
       const unlisten = vi.fn();

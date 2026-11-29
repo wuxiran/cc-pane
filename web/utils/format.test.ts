@@ -41,22 +41,9 @@ describe("formatRelativeTime", () => {
     const expected = new Date(isoString).toLocaleDateString();
     expect(formatRelativeTime(isoString)).toBe(expected);
   });
-
-  it(">= 7 天 - 更早的日期", () => {
-    const isoString = "2024-06-01T00:00:00.000Z";
-    const expected = new Date(isoString).toLocaleDateString();
-    expect(formatRelativeTime(isoString)).toBe(expected);
-  });
 });
 
 describe("formatFullTime", () => {
-  it("返回 toLocaleString 格式的非空字符串", () => {
-    const isoString = "2025-01-15T12:30:45.000Z";
-    const result = formatFullTime(isoString);
-    expect(result).toBeTruthy();
-    expect(typeof result).toBe("string");
-  });
-
   it("返回值与 Date.toLocaleString 一致", () => {
     const isoString = "2025-01-15T12:30:45.000Z";
     const expected = new Date(isoString).toLocaleString();

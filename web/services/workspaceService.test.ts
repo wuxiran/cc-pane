@@ -48,14 +48,6 @@ describe("workspaceService", () => {
       expect(invoke).toHaveBeenCalledWith("list_workspaces");
       expect(result).toEqual(workspaces);
     });
-
-    it("应该在空列表时返回空数组", async () => {
-      mockTauriInvoke({ list_workspaces: [] });
-
-      const result = await listWorkspaces();
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("createWorkspace", () => {

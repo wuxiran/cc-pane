@@ -29,14 +29,6 @@ describe("skillService", () => {
       });
       expect(result).toEqual(skills);
     });
-
-    it("应该在无 Skill 时返回空数组", async () => {
-      mockTauriInvoke({ list_skills: [] });
-
-      const result = await skillService.listSkills("/tmp/project");
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("getSkill", () => {

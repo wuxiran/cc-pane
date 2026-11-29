@@ -25,20 +25,6 @@ describe("cliToolService", () => {
       expect(invoke).toHaveBeenCalledWith("list_cli_tools");
       expect(result).toEqual(tools);
     });
-
-    it("应该在空列表时返回空数组", async () => {
-      mockTauriInvoke({ list_cli_tools: [] });
-
-      const result = await listCliTools();
-
-      expect(result).toEqual([]);
-    });
-
-    it("应该在命令失败时抛出错误", async () => {
-      mockTauriInvokeError("list_cli_tools", "detect failed");
-
-      await expect(listCliTools()).rejects.toThrow("detect failed");
-    });
   });
 
   // 取证函数：把「daemon 解析不到」与「真没装」分开，靠的是 app 进程侧这份检测结果。

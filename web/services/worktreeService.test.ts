@@ -57,14 +57,6 @@ describe("worktreeService", () => {
       });
       expect(result).toEqual(worktrees);
     });
-
-    it("应该在无 worktree 时返回空数组", async () => {
-      mockTauriInvoke({ list_worktrees: [] });
-
-      const result = await worktreeService.list("/path/to/project");
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("add", () => {

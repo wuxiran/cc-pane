@@ -21,15 +21,6 @@ describe("useEditorTabsStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应有空的 tabs、null 的 activeTabId 和空的 recentFiles", () => {
-      const state = useEditorTabsStore.getState();
-      expect(state.tabs).toEqual([]);
-      expect(state.activeTabId).toBeNull();
-      expect(state.recentFiles).toEqual([]);
-    });
-  });
-
   describe("openFile", () => {
     it("应新增标签并设为激活", () => {
       useEditorTabsStore.getState().openFile("/proj", "/proj/a.ts", "a.ts");

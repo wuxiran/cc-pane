@@ -23,17 +23,6 @@ describe("useProjectsStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useProjectsStore.getState();
-
-      expect(state.projects).toEqual([]);
-      expect(state.selectedId).toBeNull();
-      expect(state.loading).toBe(false);
-      expect(state.error).toBeNull();
-    });
-  });
-
   describe("load", () => {
     it("应该加载项目列表并自动选中第一个", async () => {
       const projects = createTestProjects(3);

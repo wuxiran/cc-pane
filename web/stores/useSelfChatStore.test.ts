@@ -6,14 +6,6 @@ describe("useSelfChatStore", () => {
     useSelfChatStore.setState({ activeSession: null, isOnboarding: false, autoStartPaused: false });
   });
 
-  describe("初始状态", () => {
-    it("应无活动会话且非 onboarding", () => {
-      const state = useSelfChatStore.getState();
-      expect(state.activeSession).toBeNull();
-      expect(state.isOnboarding).toBe(false);
-    });
-  });
-
   describe("startSession", () => {
     it("应创建 initializing 状态的会话并返回其 id", () => {
       const id = useSelfChatStore

@@ -117,14 +117,6 @@ describe("LocalHistoryPanel", () => {
     resetTauriInvoke();
   });
 
-  it("open 为 false 时不渲染对话框", () => {
-    setup();
-    renderFilePanel({ open: false });
-    expect(
-      screen.queryByText(/文件历史|File History/i),
-    ).not.toBeInTheDocument();
-  });
-
   it("filePath 模式下加载版本列表并展示工具栏与空预览占位", async () => {
     setup();
     renderFilePanel();

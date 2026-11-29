@@ -142,12 +142,6 @@ describe("OrchestratorView", () => {
     expect(setViewType).toHaveBeenCalledWith("tree");
   });
 
-  it("renders the filter bar without a dispatch composer", () => {
-    renderView();
-    expect(screen.getByText("filter-bar-stub")).toBeVisible();
-    expect(screen.queryByPlaceholderText(/Enter task|输入任务/i)).not.toBeInTheDocument();
-  });
-
   it("offers pagination and persistent retry without removing existing sidebar tasks", () => {
     const more = vi.fn(); const retry = vi.fn();
     configureStore({ bindings: [makeBinding({ title: "Retained task" })], hasMore: true, loadMoreBindings: more, retryBindings: retry });

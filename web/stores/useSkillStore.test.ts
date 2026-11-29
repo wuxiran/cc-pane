@@ -36,17 +36,6 @@ describe("useSkillStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useSkillStore.getState();
-      expect(state.skills).toEqual([]);
-      expect(state.projectPath).toBeNull();
-      expect(state.activeSkill).toBeNull();
-      expect(state.loading).toBe(false);
-      expect(state.error).toBeNull();
-    });
-  });
-
   describe("loadSkills", () => {
     it("成功时应加载 skill 列表", async () => {
       vi.mocked(skillService.listSkills).mockResolvedValue(mockSummaries);

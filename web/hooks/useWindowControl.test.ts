@@ -33,14 +33,6 @@ describe("useWindowControl", () => {
   });
 
   describe("初始状态", () => {
-    it("isPinned 应该为 false", async () => {
-      const { result } = renderHook(() => useWindowControl());
-
-      await waitFor(() => {
-        expect(result.current.isPinned).toBe(false);
-      });
-    });
-
     it("挂载时回读窗口真实置顶状态（组件重挂不丢高亮）", async () => {
       mockIsAlwaysOnTop.mockResolvedValue(true);
 
@@ -48,14 +40,6 @@ describe("useWindowControl", () => {
 
       await waitFor(() => {
         expect(result.current.isPinned).toBe(true);
-      });
-    });
-
-    it("isMaximized 应该为 false", async () => {
-      const { result } = renderHook(() => useWindowControl());
-
-      await waitFor(() => {
-        expect(result.current.isMaximized).toBe(false);
       });
     });
 

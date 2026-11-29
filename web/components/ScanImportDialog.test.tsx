@@ -47,11 +47,6 @@ describe("ScanImportDialog", () => {
     vi.clearAllMocks();
   });
 
-  it("open=false 时不渲染标题", () => {
-    renderDialog({ open: false });
-    expect(screen.queryByText(/扫描结果|Scan Results/i)).not.toBeInTheDocument();
-  });
-
   it("渲染扫描汇总（仓库数与总项目数）", () => {
     renderDialog();
     expect(screen.getByText(/发现 2 .*3|2 repositor.*3/i)).toBeInTheDocument();

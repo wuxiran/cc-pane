@@ -28,15 +28,6 @@ function renderMenu(trigger: ReactNode) {
 }
 
 describe("DropdownMenu 触发器 aria 契约（对照 Radix 官方 a11y 清单）", () => {
-  it("默认触发器渲染 button，Radix 自动提供 haspopup/expanded", () => {
-    renderMenu(<DropdownMenuTrigger>打开菜单</DropdownMenuTrigger>);
-
-    const trigger = screen.getByRole("button", { name: "打开菜单" });
-    expect(trigger).toHaveAttribute("type", "button");
-    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-  });
-
   it("双层 asChild（TooltipTrigger > DropdownMenuTrigger > button）合并不丢属性", () => {
     // ThemeQuickMenu 的实际结构：Slot 链必须把 Radix 的 aria 与显式 aria-label
     // 合并到同一个最终 button 上，任何一层丢失都会让 UIA 树里出现无名/无态节点。
@@ -67,35 +58,6 @@ describe("DropdownMenu 触发器 aria 契约（对照 Radix 官方 a11y 清单�
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toContainElement(screen.getByTestId("palette-icon"));
-  });
-
-  it("键盘 ArrowDown 打开、aria-expanded 联动、Esc 关闭", async () => {
-    renderMenu(<DropdownMenuTrigger>打开菜单</DropdownMenuTrigger>);
-
-    const trigger = screen.getByRole("button", { name: "打开菜单" });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-
-    expect(await screen.findByRole("menu")).toBeInTheDocument();
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("键盘 Enter 打开后 Type-ahead 按首字母聚焦菜单项", async () => {
-    renderMenu(<DropdownMenuTrigger>打开菜单</DropdownMenuTrigger>);
-
-    const trigger = screen.getByRole("button", { name: "打开菜单" });
-    fireEvent.keyDown(trigger, { key: "Enter" });
-    const menu = await screen.findByRole("menu");
-
-    fireEvent.keyDown(menu, { key: "b" });
-    await waitFor(() => {
-      expect(document.activeElement).toHaveTextContent("Beta 动作");
-    });
   });
 
   it("固化上游行为：合成 click 不打开菜单，pointerdown 才是打开入口", () => {

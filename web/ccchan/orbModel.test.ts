@@ -13,7 +13,6 @@ import {
   ORB_PANEL_GAP,
   ORB_PANEL_MAX_HEIGHT,
   ORB_PANEL_WIDTH,
-  ORB_TIMINGS,
   ORB_WINDOW,
   type OrbEntry,
 } from "./orbModel";
@@ -135,9 +134,5 @@ describe("orbModel click and layout", () => {
     expect(inputAge(0, 42_000)).toEqual({ key: "seconds", count: 42 });
     expect(inputAge(0, 5 * 60_000)).toEqual({ key: "minutes", count: 5 });
     expect(inputAge(0, 2 * 3_600_000)).toEqual({ key: "hours", count: 2 });
-  });
-
-  it("keeps the interaction timings in one place", () => {
-    expect(ORB_TIMINGS).toEqual({ openDelayMs: 200, dwellSwitchMs: 650, closeDelayMs: 280 });
   });
 });

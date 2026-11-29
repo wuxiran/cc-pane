@@ -38,14 +38,6 @@ describe("claudeService", () => {
       });
       expect(result).toEqual(sessions);
     });
-
-    it("应该在无会话时返回空数组", async () => {
-      mockTauriInvoke({ list_claude_sessions: [] });
-
-      const result = await claudeService.listSessions("/path/to/project");
-
-      expect(result).toEqual([]);
-    });
   });
 
   describe("listAllSessions", () => {

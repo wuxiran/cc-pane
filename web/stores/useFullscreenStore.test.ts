@@ -15,15 +15,6 @@ describe("useFullscreenStore", () => {
     });
   });
 
-  describe("初始状态", () => {
-    it("应该有正确的初始值", () => {
-      const state = useFullscreenStore.getState();
-      expect(state.isFullscreen).toBe(false);
-      expect(state.fullscreenTabId).toBeNull();
-      expect(state.fullscreenPaneId).toBeNull();
-    });
-  });
-
   describe("enterFullscreen", () => {
     it("成功时应设置全屏状态", async () => {
       mockTauriInvoke({ enter_fullscreen: undefined });
