@@ -272,28 +272,17 @@ describe("useActivityBarStore", () => {
       expect(useActivityBarStore.getState().sidebarVisible).toBe(true);
     });
 
-    it("toggleSelfChatMode 应在 selfchat 与 panes 间切换", () => {
-      useActivityBarStore.setState({ appViewMode: "panes" });
-      useActivityBarStore.getState().toggleSelfChatMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("selfchat");
-      useActivityBarStore.getState().toggleSelfChatMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("panes");
-    });
-
-    it("toggleHomeMode 应在 home 与 panes 间切换", () => {
-      useActivityBarStore.setState({ appViewMode: "home" });
-      useActivityBarStore.getState().toggleHomeMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("panes");
-      useActivityBarStore.getState().toggleHomeMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("home");
-    });
-
-    it("toggleProvidersMode 应在 providers 与 panes 间切换", () => {
-      useActivityBarStore.setState({ appViewMode: "panes" });
-      useActivityBarStore.getState().toggleProvidersMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("providers");
-      useActivityBarStore.getState().toggleProvidersMode();
-      expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+    it.each([
+      // [action, 起始视图, 第一次切换后, 第二次切换后]
+      ["toggleSelfChatMode", "panes", "selfchat", "panes"],
+      ["toggleHomeMode", "home", "panes", "home"],
+      ["toggleProvidersMode", "panes", "providers", "panes"],
+    ] as const)("%s 应在目标视图与 panes 间切换", (action, start, first, second) => {
+      useActivityBarStore.setState({ appViewMode: start });
+      useActivityBarStore.getState()[action]();
+      expect(useActivityBarStore.getState().appViewMode).toBe(first);
+      useActivityBarStore.getState()[action]();
+      expect(useActivityBarStore.getState().appViewMode).toBe(second);
     });
 
     it("openProvidersView 进入 providers 并递增请求序号以落到指定子页", () => {

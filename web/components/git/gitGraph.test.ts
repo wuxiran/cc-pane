@@ -33,22 +33,16 @@ function nodeByHash(nodes: GitGraphNode[], hash: string): GitGraphNode {
 }
 
 describe("parseGitRefs", () => {
-  it("classifies HEAD -> branch as a head ref", () => {
-    const refs = parseGitRefs("HEAD -> main");
+  it.each([
+    ["HEAD -> branch as a head ref", "HEAD -> main", { name: "main", kind: "localBranch", isHead: true }],
+    ["a bare HEAD decoration", "HEAD", { name: "HEAD", kind: "head", isHead: true }],
+    ["tags by stripping the tag: prefix", "tag: v1.0.0", { name: "v1.0.0", kind: "tag", isHead: false }],
+    // 未知 remote 前缀的 ref 仍按本地分支处理
+    ["unknown remote-prefixed refs as local branches", "topic/foo", { name: "topic/foo", kind: "localBranch" }],
+  ])("classifies %s", (_label, input, expected) => {
+    const refs = parseGitRefs(input);
     expect(refs).toHaveLength(1);
-    expect(refs[0]).toMatchObject({ name: "main", kind: "localBranch", isHead: true });
-  });
-
-  it("classifies a bare HEAD decoration", () => {
-    const refs = parseGitRefs("HEAD");
-    expect(refs).toHaveLength(1);
-    expect(refs[0]).toMatchObject({ name: "HEAD", kind: "head", isHead: true });
-  });
-
-  it("classifies tags by stripping the tag: prefix", () => {
-    const refs = parseGitRefs("tag: v1.0.0");
-    expect(refs).toHaveLength(1);
-    expect(refs[0]).toMatchObject({ name: "v1.0.0", kind: "tag", isHead: false });
+    expect(refs[0]).toMatchObject(expected);
   });
 
   it("classifies remote branches via explicit remote set", () => {
@@ -64,11 +58,6 @@ describe("parseGitRefs", () => {
   it("flags only the local checkout as HEAD when a remote branch is also decorated", () => {
     const refs = parseGitRefs("HEAD -> main, origin/main");
     expect(refs.map((ref) => ref.isHead)).toEqual([true, false]);
-  });
-
-  it("keeps unknown remote-prefixed refs as local branches", () => {
-    const refs = parseGitRefs("topic/foo");
-    expect(refs[0]).toMatchObject({ name: "topic/foo", kind: "localBranch" });
   });
 
   it("parses multiple comma-separated decorations", () => {

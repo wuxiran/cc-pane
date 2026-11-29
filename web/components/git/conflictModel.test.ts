@@ -56,39 +56,28 @@ describe("sideView", () => {
     expect(view.content).toBe("hello");
   });
 
-  it("null content flags missing", () => {
-    expect(sideView("theirs", text(null)).unavailableReason).toBe("missing");
-  });
-
-  it("binary wins over tooLarge", () => {
-    const view = sideView("result", text(null, { isBinary: true, tooLarge: true }));
-    expect(view.unavailableReason).toBe("binary");
-  });
-
-  it("too-large text is flagged", () => {
-    expect(sideView("base", text(null, { tooLarge: true, size: 3_000_000 })).unavailableReason).toBe("tooLarge");
+  it.each([
+    ["null content flags missing", "theirs", text(null), "missing"],
+    ["binary wins over tooLarge", "result", text(null, { isBinary: true, tooLarge: true }), "binary"],
+    ["too-large text is flagged", "base", text(null, { tooLarge: true, size: 3_000_000 }), "tooLarge"],
+  ] as const)("%s", (_label, side, content, reason) => {
+    expect(sideView(side, content).unavailableReason).toBe(reason);
   });
 });
 
 describe("toVersionViews", () => {
-  it("resolvable when ours/theirs/result all have text", () => {
-    expect(toVersionViews(versions()).resolvable).toBe(true);
-  });
-
   it("missing base still resolves", () => {
     const views = toVersionViews(versions({ base: text(null) }));
     expect(views.resolvable).toBe(true);
     expect(views.base.unavailableReason).toBe("missing");
   });
 
-  it("binary ours blocks resolution", () => {
-    const views = toVersionViews(versions({ ours: text(null, { isBinary: true }) }));
-    expect(views.resolvable).toBe(false);
-  });
-
-  it("too-large theirs blocks resolution", () => {
-    const views = toVersionViews(versions({ theirs: text(null, { tooLarge: true }) }));
-    expect(views.resolvable).toBe(false);
+  it.each([
+    ["resolvable when ours/theirs/result all have text", {}, true],
+    ["binary ours blocks resolution", { ours: text(null, { isBinary: true }) }, false],
+    ["too-large theirs blocks resolution", { theirs: text(null, { tooLarge: true }) }, false],
+  ] as const)("%s", (_label, overrides, resolvable) => {
+    expect(toVersionViews(versions(overrides)).resolvable).toBe(resolvable);
   });
 });
 

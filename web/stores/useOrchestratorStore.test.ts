@@ -324,39 +324,25 @@ describe("useOrchestratorStore", () => {
       await flush();
     });
 
-    it("setFilterProjectPath 应更新 filterProjectPath", async () => {
+    it.each([
+      ["setFilterProjectPath", "filterProjectPath", "/p"],
+      ["setFilterRole", "filterRole", "leader"],
+      ["setSearchKeyword", "searchKeyword", "kw"],
+    ] as const)("%s 应更新 %s", async (setter, field, value) => {
       mockTauriInvoke({ query_task_bindings: queryResult([]) });
-      useOrchestratorStore.getState().setFilterProjectPath("/p");
-      expect(useOrchestratorStore.getState().filterProjectPath).toBe("/p");
-      await flush();
-    });
-
-    it("setFilterRole 应更新 filterRole", async () => {
-      mockTauriInvoke({ query_task_bindings: queryResult([]) });
-      useOrchestratorStore.getState().setFilterRole("leader");
-      expect(useOrchestratorStore.getState().filterRole).toBe("leader");
-      await flush();
-    });
-
-    it("setSearchKeyword 应更新 searchKeyword", async () => {
-      mockTauriInvoke({ query_task_bindings: queryResult([]) });
-      useOrchestratorStore.getState().setSearchKeyword("kw");
-      expect(useOrchestratorStore.getState().searchKeyword).toBe("kw");
+      (useOrchestratorStore.getState()[setter] as (v: string) => void)(value);
+      expect(useOrchestratorStore.getState()[field]).toBe(value);
       await flush();
     });
   });
 
   describe("视图与选择", () => {
-    it("setLastTargetProjectPath 应更新目标路径", () => {
-      useOrchestratorStore.getState().setLastTargetProjectPath("/target");
-      expect(useOrchestratorStore.getState().lastTargetProjectPath).toBe(
-        "/target"
-      );
-    });
-
-    it("setViewType 应切换视图类型", () => {
-      useOrchestratorStore.getState().setViewType("tree");
-      expect(useOrchestratorStore.getState().viewType).toBe("tree");
+    it.each([
+      ["setLastTargetProjectPath", "lastTargetProjectPath", "/target"],
+      ["setViewType", "viewType", "tree"],
+    ] as const)("%s 应更新 %s", (setter, field, value) => {
+      (useOrchestratorStore.getState()[setter] as (v: string) => void)(value);
+      expect(useOrchestratorStore.getState()[field]).toBe(value);
     });
 
     it("setSelectedTaskId 应更新并写入 sessionStorage", () => {

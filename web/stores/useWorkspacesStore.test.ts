@@ -117,9 +117,7 @@ describe("useWorkspacesStore", () => {
       expect(state.workspaces).toHaveLength(1);
       expect(state.workspaces[0]).toEqual(freshWorkspace);
     });
-  });
 
-  describe("create", () => {
     it("supports creating shell workspace without path", async () => {
       const newWs = createTestWorkspace({ name: "shell-workspace", path: undefined });
       vi.mocked(workspaceService.createWorkspace).mockResolvedValue(newWs);

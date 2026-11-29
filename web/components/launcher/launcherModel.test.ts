@@ -345,17 +345,16 @@ describe("createDefaultDraft 的 cliTool 优先级", () => {
     return tool ? { cliTool: tool } : {};
   };
 
-  it("无设置时保持硬编码回落 claude", () => {
-    expect(createDefaultDraft(partialFromSetting(undefined)).cliTool).toBe("claude");
-  });
-
-  it("设置为 codex 时新建草稿即为 codex", () => {
-    expect(createDefaultDraft(partialFromSetting("codex")).cliTool).toBe("codex");
-    expect(createDefaultDraft(partialFromSetting("gemini")).cliTool).toBe("gemini");
-  });
-
-  it("设置为非法值时回落 claude", () => {
-    expect(createDefaultDraft(partialFromSetting("totally-bogus")).cliTool).toBe("claude");
+  it.each([
+    // 无设置时保持硬编码回落 claude
+    [undefined, "claude"],
+    // 设置为合法值时新建草稿即为该工具
+    ["codex", "codex"],
+    ["gemini", "gemini"],
+    // 设置为非法值时回落 claude
+    ["totally-bogus", "claude"],
+  ])("默认 CLI 设置 %s → 草稿 cliTool %s", (setting, expected) => {
+    expect(createDefaultDraft(partialFromSetting(setting)).cliTool).toBe(expected);
   });
 
   it("调用方显式传入的 cliTool 不被默认设置覆盖", () => {

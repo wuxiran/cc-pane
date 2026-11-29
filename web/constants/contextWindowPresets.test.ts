@@ -9,22 +9,15 @@ import {
 } from "@/types/provider";
 
 describe("CONTEXT_WINDOW_PRESETS", () => {
-  it("presets are sorted by tokens ascending", () => {
+  it("presets are sorted ascending, unique, and within provider limits", () => {
     const tokens = CONTEXT_WINDOW_PRESETS.map((p) => p.tokens);
     const sorted = [...tokens].sort((a, b) => a - b);
     expect(tokens).toEqual(sorted);
-  });
 
-  it("all preset tokens fall within provider limits", () => {
+    const seen = new Set<number>();
     for (const preset of CONTEXT_WINDOW_PRESETS) {
       expect(preset.tokens).toBeGreaterThanOrEqual(MIN_PROVIDER_CONTEXT_WINDOW_TOKENS);
       expect(preset.tokens).toBeLessThanOrEqual(MAX_PROVIDER_CONTEXT_WINDOW_TOKENS);
-    }
-  });
-
-  it("preset tokens are unique", () => {
-    const seen = new Set<number>();
-    for (const preset of CONTEXT_WINDOW_PRESETS) {
       expect(seen.has(preset.tokens)).toBe(false);
       seen.add(preset.tokens);
     }
@@ -42,12 +35,7 @@ describe("findContextWindowPreset", () => {
     expect(preset?.tokens).toBe(200_000);
   });
 
-  it("returns undefined for null or undefined", () => {
-    expect(findContextWindowPreset(null)).toBeUndefined();
-    expect(findContextWindowPreset(undefined)).toBeUndefined();
-  });
-
-  it("returns undefined when no preset matches", () => {
-    expect(findContextWindowPreset(123_456)).toBeUndefined();
+  it.each([null, undefined, 123_456])("returns undefined for %s (no matching preset)", (value) => {
+    expect(findContextWindowPreset(value)).toBeUndefined();
   });
 });
