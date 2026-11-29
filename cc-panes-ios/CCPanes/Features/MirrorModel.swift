@@ -95,10 +95,11 @@ final class MirrorModel {
     }
 
     /// 手机在项目里启动会话；成功返回 sessionId。
-    func launch(project: WorkspaceProject, workspaceName: String?, tool: CliTool, resumeId: String? = nil) async throws -> String {
-        // 新会话按手机竖屏的大致网格创建；终端页可「适配手机尺寸」
+    /// 默认按手机竖屏的大致网格创建（终端页可「适配本机尺寸」）；iPad 传窗格网格。
+    func launch(project: WorkspaceProject, workspaceName: String?, tool: CliTool, resumeId: String? = nil,
+                grid: TerminalGeometry = TerminalGeometry(cols: 60, rows: 40)) async throws -> String {
         let id = try await api.createSession(projectPath: project.path, workspaceName: workspaceName,
-                                             cliTool: tool, resumeId: resumeId, cols: 60, rows: 40)
+                                             cliTool: tool, resumeId: resumeId, cols: grid.cols, rows: grid.rows)
         localLaunches[id] = LocalLaunch(sessionId: id, projectPath: project.path, workspaceName: workspaceName,
                                         cliTool: tool == .none ? nil : tool.rawValue, title: project.displayName)
         await refresh()
