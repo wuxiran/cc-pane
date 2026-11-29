@@ -41,6 +41,8 @@ export interface BotSummary extends Bot {
   chatId: string;
   effectiveCwd: string;
   phase?: AcpChatPhase;
+  /** 引擎不弹权限请求（grok / claudeBypass）：非 full 的远程策略无法执行，远程消息会被拒绝。 */
+  remotePolicyUnenforceable?: "grok" | "claudeBypass";
 }
 
 export function botChatId(botId: string): string {

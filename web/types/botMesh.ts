@@ -71,7 +71,10 @@ export interface DiscoveredNode {
   addresses: string[];
   online: boolean;
   reachable: boolean;
+  /** 地址已属于某个已配对的电脑（手填 / 配对 / 用户确认过）。 */
   pairedDeviceId?: string;
+  /** 实例 id 对上某台已配对电脑但地址是新的：需用户确认才会使用（广播可伪造）。 */
+  candidateDeviceId?: string;
 }
 
 export interface DiscoveryReport {

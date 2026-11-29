@@ -1,5 +1,7 @@
 // 「其他电脑」管理（docs/112 §5.1）：已配对的电脑、局域网 / Tailscale 发现、
 // 用配对码互联、移除。发现只是「看见」，互联必须走一次配对。
+// 广播可伪造：实例 id 对上已配对电脑的新地址只列为「候选」，用户确认后才使用，
+// 且连接前仍要求对方证明持有设备令牌（后端 bot_mesh/peers.rs）。
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Radar, Trash2 } from "lucide-react";
@@ -69,6 +71,18 @@ export default function MeshPeersDialog({ open, onClose, onChanged }: { open: bo
     }
   };
 
+  const confirmCandidate = async (node: DiscoveredNode, url: string) => {
+    if (!node.candidateDeviceId) return;
+    try {
+      await botMeshService.confirmPeerAddress(node.candidateDeviceId, url, node.source);
+      toastOk(t("bots.mesh.candidateConfirmed"));
+      await scan();
+      onChanged();
+    } catch (error) {
+      toastErr(String(error));
+    }
+  };
+
   const remove = async (peer: MeshPeer) => {
     if (!(await nativeConfirm(t("bots.mesh.removeConfirm", { name: peer.name })))) return;
     try {
@@ -80,7 +94,9 @@ export default function MeshPeersDialog({ open, onClose, onChanged }: { open: bo
     }
   };
 
-  const unpaired = (report?.nodes ?? []).filter((node) => !node.pairedDeviceId);
+  const unpaired = (report?.nodes ?? []).filter((node) => !node.pairedDeviceId && !node.candidateDeviceId);
+  const candidates = (report?.nodes ?? []).filter((node) => !node.pairedDeviceId && node.candidateDeviceId);
+  const peerName = (deviceId?: string) => peers.find((peer) => peer.deviceId === deviceId)?.name ?? deviceId ?? "";
   const muted = "text-[length:var(--text-micro)] text-[var(--app-text-muted)]";
 
   return (
@@ -129,6 +145,17 @@ export default function MeshPeersDialog({ open, onClose, onChanged }: { open: bo
                 {!report.advertising && ` · ${t("bots.mesh.notAdvertising")}`}
               </span>
             )}
+            {candidates.map((node) => (
+              <div key={`candidate-${node.source}-${node.instanceId ?? node.name}`} className="flex items-center gap-2 rounded-md px-2 py-1" data-testid="mesh-candidate">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{t("bots.mesh.candidateTitle", { name: peerName(node.candidateDeviceId) })}</span>
+                  <span className={`truncate ${muted}`}>{t(`bots.mesh.source.${node.source}`)} · {node.addresses[0]} · {t("bots.mesh.candidateHint")}</span>
+                </span>
+                <Button size="sm" variant="outline" disabled={!node.addresses[0]} onClick={() => void confirmCandidate(node, node.addresses[0] ?? "")}>
+                  {t("bots.mesh.candidateConfirm")}
+                </Button>
+              </div>
+            ))}
             {unpaired.map((node) => (
               <button
                 key={`${node.source}-${node.instanceId ?? node.name}`}

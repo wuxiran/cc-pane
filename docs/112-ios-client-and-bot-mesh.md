@@ -85,6 +85,9 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 - `POST /prompt`：客户端给的 `promptId` 原样写进 `user_prompt`；同一 chat 已接纳过该 promptId 时不再发第二轮，直接回 `{promptId, duplicate:true}`（手机网络重试幂等）。
 - `*_resolved.by` 与 `user_prompt.origin` 同一词表；取消回合等宿主侧收卡记为 `desktop`。`permission_resolved` 另带 `optionId`（取消为 null），ACP 会话还保留原有 `result`；`elicitation_resolved` 带 `action`。
 - web → orchestrator 用 `x-ccpanes-origin`（URL 编码）转告来源：设备令牌 = `device:<设备名>`，Cookie 会话 = `mobile`；orchestrator 只接受这两种形态，不能冒充 `desktop`。
+- **桥令牌**：web 连 orchestrator 用 manifest 里的 `bridge.token`（每次启动新生成，**不注入任何 CLI 会话**），不是会话令牌。`/acp/*`、`/mesh/*`、`/provider-export/*` 只在桥令牌下信任 `x-ccpanes-origin`；持会话令牌（每个 CLI 会话都有）的请求来源头被剥掉、按 `mobile` 处理（`full` 降级、供应商导出 403）。旧版 app 的 manifest 没有 `bridge` 时 web 退回会话令牌（`src-tauri/src/services/bridge_auth.rs`）。
+- `/api/acp/*` 请求体上限 10 MB（与 orchestrator 一致），超出 413 `{code:"ACP_PROMPT_TOO_LARGE"}`；`/ws/acp` 每 30 s 向客户端发 ping。
+- 手机建的 chat（`mobile-*`）无 WS 订阅、无进行中回合、事件环 30 分钟未动即回收（有手机 chat 时才跑的 5 分钟一轮清扫，清完即退出）。事件环只在 Web 访问开启时记录，字节数按 JSON 结构估算，锁按 chat 拆分。
 - 错误状态码：`ACP_SESSION_NOT_FOUND` 404；`ACP_CWD_INVALID` / `ACP_ENGINE_UNKNOWN` / `ACP_PROMPT_REQUIRED` 等 400；`ACP_TURN_IN_PROGRESS` / `ACP_SESSION_NOT_READY` / `ACP_ENGINE_UNAVAILABLE` / `ACP_PERMISSION_NOT_PENDING` 409；上游超时 504 `ACP_HOST_TIMEOUT`；manifest 令牌被拒视同 app 不在（503）。
 - 配对（docs/111）：`/api/device/info` 与 `POST /api/device/pair` 成功体带可选 `instanceId`（`<data>/instance-id`，首次生成后稳定）；配对失败体为 `{code,message}`：`DEVICES_NOT_ALLOWED` / `PEER_NOT_ALLOWED`（403）、`PAIR_CODE_INVALID` / `PAIR_CODE_EXPIRED` / `PAIR_TOO_MANY_ATTEMPTS`（401）。
 
@@ -106,7 +109,9 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 - **信任靠配对**：发现只是「看见」，互联必须走一次 docs/111 配对（6 位码 → `ccp_dev_` 令牌），双向各存一份（A 连 B 用 B 发的令牌）。对端本体就是「设备」视图里的直连 / SSH 设备（`devices.json` + keyring），组网附加信息存 SQLite `mesh_peers`（v47：地址候选 `lan`/`tailscale`/`manual`、实例 id、主机名、上次成功地址、最近在线）。
 - **局域网 mDNS**：服务类型 `_ccpanes._tcp.local.`，TXT `instanceId` / `name` / `version` / `port`。**只在「Web 访问开启 + 允许其他设备连接」时广播**（默认不广播；启动时与改 Web 访问时对齐）。浏览按需进行（打开「其他电脑」/ 点重新扫描，约 2 秒窗口），不常驻。
 - **Tailscale**：只读 `tailscale status --json`；对在线节点的 100.x 地址按「本机 Web 端口 / 18080」探 `/api/health`。CLI 不在 / 未连接时在发现结果里如实报 `tailscale: notInstalled | stopped | error`（界面可见，不报错）。
-- **择优**：上次成功地址先试；不通再并发试其余候选，按来源优先级 `lan > tailscale > manual` 取胜者，写回 `preferredUrl` / `lastSeenAt`。发现到的地址按实例 id / 主机名归并到已配对对端。只在被调用时探测（列联系人 / 发消息），**不给任何对端起常驻轮询**；联系人汇总缓存 8 s。
+- **择优**：上次成功地址先试；不通再并发试其余候选，按来源优先级 `manual > lan > tailscale` 取胜者，写回 `preferredUrl` / `lastSeenAt`（未变化时 60 s 内不重复落盘）。只在被调用时探测（列联系人 / 发消息），**不给任何对端起常驻轮询**；联系人汇总缓存 8 s。
+- **发现结果不自动并入**（mDNS 的名字 / 实例 id 都能伪造）：地址已属于某台已配对电脑 → `pairedDeviceId`；只是实例 id 对上、地址是新的 → `candidateDeviceId`，在「其他电脑」里由用户点「确认」（`mesh_confirm_peer_address`）才记为候选。主机名不参与匹配。
+- **持有证明**：向非手填地址（`lan` / `tailscale`）发设备令牌前，先 `POST /api/device/challenge {keyId, nonce}`（免鉴权），对端用它存的令牌摘要回 `{proof: HMAC-SHA256(sha256(token), "ccpanes-mesh-proof/v1\n"+nonce)}`，本端常量时间比对通过才带 Bearer（`cc-panes-core/src/services/mesh_proof.rs`）。对端不认识 challenge（旧版本 404/405/HTML）时，**只有手填地址**才发令牌。局限：没有 TLS 就没有信道绑定，能同时连到真对端的中间人可以转发 challenge——所以手填地址排在最前。
 
 ### 5.2 Peer API（cc-panes-web → 桌面 orchestrator `/mesh/*`）
 
@@ -116,7 +121,7 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 |------|------|------|
 | GET | `/api/bots` | 本机**共享的** Bot，**裸数组** `SharedBot[]`（见下） |
 | PATCH | `/api/bots/{id}` | `{remotePolicy?, remoteAllowKinds?, remoteShared?, confirmFull?}` → `SharedBot`；改成 `full` 必须 `confirmFull:true`，否则 400 `BOT_FULL_CONFIRM_REQUIRED` |
-| POST | `/api/bots/{id}/messages` | `{text, promptId?, traceId?, hops?, from?:{device?,instanceId?,bot?,botName?,user?}}` → `DeliverAck`。**立即回执**，回合在后台跑 |
+| POST | `/api/bots/{id}/messages` | `{text, promptId?, traceId?, hops?, from?:{device?,instanceId?,bot?,botName?,user?}, relay?:{origin, policy?, allowKinds?}}` → `DeliverAck`。**立即回执**，回合在后台跑。`relay` = 链路上游的原始来源与策略，只会让本回合更严 |
 | GET | `/api/bots/{id}/messages/{promptId}` | 轮询回复：`MeshMessage`（见下） |
 | — | 回复（流式） | 也可订阅 `/ws/acp/bot-{id}?afterSeq=`（P2 原样）；`user_prompt.promptId` = 上面的 promptId，按它截取本轮 |
 
@@ -142,7 +147,7 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 ```
 
 - 缺 `hops` = 0（人发起），缺 `traceId` = 服务端生成；`promptId` 原样进 `submit_external` / `user_prompt`（手机据此抵消本地回显），同一 promptId 重发回原回执 `duplicate:true`。
-- 错误：Bot 不存在 404 `BOT_NOT_FOUND`；未共享 403 `BOT_REMOTE_DENIED`；`hops>3` 400 `MESH_HOPS_EXCEEDED`；traceId 回到已经过的 Bot 409 `MESH_LOOP_DETECTED`；在途过多 429 `MESH_BUSY`；空正文 400 `ACP_PROMPT_REQUIRED`。
+- 错误：Bot 不存在 404 `BOT_NOT_FOUND`；未共享 403 `BOT_REMOTE_DENIED`；引擎不弹权限请求（Grok / Claude `bypassPermissions`）而策略不是 `full` 403 `BOT_REMOTE_POLICY_UNENFORCEABLE`；`hops>3` 400 `MESH_HOPS_EXCEEDED`；traceId 回到已经过的 Bot 409 `MESH_LOOP_DETECTED`；在途过多 429 `MESH_BUSY`；空正文 400 `ACP_PROMPT_REQUIRED`。
 - 审批：`pendingPermissions` 里的卡，发起方用已有 `POST /api/acp/chats/bot-{id}/permission {requestKey, optionId|null}` 处理（本机桌面同时也能代批）。
 
 ### 5.3 远程权限策略（按 Bot）
@@ -156,14 +161,17 @@ Bot 新字段（`bot.json`，缺省兼容旧文件）：`remoteShared`（默认 
 | `allowlist` | 自动放行 = `remoteAllowKinds`（不接受 `*`），其余同 ask_origin |
 | `full` | **最高权限**：自动放行 `["*"]`（与 Automations headless 同一通道），漏网的卡也兜底放行。**只对设备令牌来源生效**，Cookie 网页会话降级为 ask_origin；桌面 UI 红色警示 + 系统确认，列表常驻「全权」徽标 |
 
-- 实现：远程回合占到会话后把会话的自动放行集合**临时替换**为上表，回合结束（含失败 / 超时 / 没占到）立刻恢复 Bot 自己的设置；另有一个只看本轮（从本条 `external_prompt` 到 `turn_ended`）的事件订阅兜底执行 deny/full 并登记待审批。审批被策略处理时 `permission_resolved.by = "policy:<级别>"`。
+- 实现：上表的自动放行集合挂在**被接纳的那一回合**上（`Admission` → ACP 会话的回合级覆盖 / 原生 Codex 的 `ActiveTurn`），随回合结束失效，会话级设置不动——不会被并发修改冲掉，超时取消后剩下的那段回合也仍受约束；另有一个只看本轮（从本条 `external_prompt` 到 `turn_ended`）的事件订阅兜底执行 deny/full 并登记待审批。审批被策略处理时 `permission_resolved.by = "policy:<级别>"`。
 - 只作用于「由远程消息开启的回合」；本机桌面 / IM 的回合不受影响。`remoteShared=false` 时远程消息直接 403。
+- **链路最严**：Bot A 在服务远程消息时经 `message_contact` 转给 Bot B（本机或其他电脑），B 的回合取「B 对本跳来源的策略」「B 对原始来源的策略」「A 那条链路的策略」中最严的一档（`deny > ask_origin > allowlist > full`，两个 allowlist 放行集合取交集）。
+- **不弹权限的引擎**：Grok ACP、Claude 在 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR`）`defaultMode: bypassPermissions` 下根本不经过审批，非 `full` 策略执行不了：投递直接 403，策略对话框明示。
+- 远程设置只能经 `PATCH /api/bots/{id}` / `mesh_set_bot_remote` 修改；编辑器保存以磁盘为准，新建 Bot 的 `full` 降为 `ask_origin`。
 - 不共享的 Bot 不出现在 `/api/bots`；本机桌面「联系人」照常显示。
 
 ### 5.4 Bot → Bot（MCP）与防环
 
 - orchestrator MCP（core 面）新增 `list_contacts {refresh?}` 与 `message_contact {device?, bot, text, waitReply?=true, timeoutSecs?=300}`：`device` = deviceId 或电脑名（省略 / `local` = 本机），`bot` = id 或名字。返回 `{timedOut, entry: OutboxEntry}`（`waitReply:false` 直接返回 `OutboxEntry`）。本机 Bot 走本地投递，远程 Bot 走 §5.2。
-- **调用方识别**：Bot 会话的 ccpanes MCP 地址带 `acpChatId=bot-<id>`；该 Bot 正在服务某条远程消息时，traceId 接力、`hops+1`；否则开新 trace，agent 发起至少算 1 跳。
+- **调用方识别**：Bot 会话的 ccpanes MCP 地址带 `acpChatId=bot-<id>`；该 Bot 正在服务某条组网消息时（回合**被接纳时**才登记、按 promptId 配对清除，排队期间不占位），traceId 接力、`hops+1`、原始来源与策略随 `relay` 下传；否则开新 trace，agent 发起至少算 1 跳。
 - **防环**：`hops ≤ 3`；每个节点记 (traceId, botId)（有界 4096 条 / 1 h），发起方也记自己——同一 traceId 回到已经过的 Bot 即 409 `MESH_LOOP_DETECTED`。
 
 ### 5.5 通讯录聚合
@@ -175,7 +183,7 @@ Bot 新字段（`bot.json`，缺省兼容旧文件）：`remoteShared`（默认 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/contacts/{deviceId}/{botId}/messages` | `{text, promptId?}` → `OutboxEntry`（对端看到的来源是本机设备名，即按本机与对端的配对关系授权） |
-| GET | `/api/contacts/{deviceId}/{botId}/messages/{promptId}` | `OutboxEntry`（后端每条在途发件一个跟踪任务，1.2 s 一次，终态即停） |
+| GET | `/api/contacts/{deviceId}/{botId}/messages/{promptId}` | `OutboxEntry`（后端每条在途发件一个跟踪任务，1.2 s 起、无变化翻倍到 10 s，端点缓存到调用失败才重解析，终态即停） |
 | POST | `/api/contacts/{deviceId}/{botId}/permission` | `{requestKey, optionId\|null}` → 转给对端 `/api/acp/chats/bot-{id}/permission` |
 
 `OutboxEntry = {id(=promptId), deviceId, deviceName, botId, botName, text, traceId, hops, sender, status, reply?, error?, pendingPermissions, createdAt, updatedAt}`；桌面经 Tauri 事件 `bot-mesh-outbox-changed` 推送。
@@ -186,7 +194,7 @@ Bot 新字段（`bot.json`，缺省兼容旧文件）：`remoteShared`（默认 
 
 ### 5.7 本机 Tauri 命令
 
-`mesh_contacts / mesh_peers / mesh_discover / mesh_pair_peer / mesh_remove_peer / mesh_send / mesh_outbox / mesh_clear_outbox / mesh_respond_permission / mesh_set_bot_remote`（`web/services/botMeshService.ts`）。
+`mesh_contacts / mesh_peers / mesh_discover / mesh_pair_peer / mesh_confirm_peer_address / mesh_remove_peer / mesh_send / mesh_outbox / mesh_clear_outbox / mesh_respond_permission / mesh_set_bot_remote`（`web/services/botMeshService.ts`）。
 
 ### 5.8 与早期设计稿的差异
 

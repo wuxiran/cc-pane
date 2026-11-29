@@ -968,6 +968,10 @@
       "remove": "Remove",
       "removeConfirm": "Remove \"{{name}}\"? Its bots disappear from contacts and the token is deleted.",
       "discovered": "CC-Panes nearby / on your tailnet",
+      "candidateTitle": "Possibly a new address of “{{name}}”",
+      "candidateHint": "Used only after you confirm; identity is still verified before connecting",
+      "candidateConfirm": "Confirm",
+      "candidateConfirmed": "Address saved",
       "scan": "Rescan",
       "scanning": "Scanning…",
       "discoveryState": "Tailscale: {{tailscale}} · LAN: {{mdns}}",
@@ -1028,6 +1032,10 @@
         "other": "Other"
       },
       "fullWarning": "Full access hands this computer's execution rights to every paired device: their messages can make the bot edit files and run any command without asking. Use only between fully trusted devices; actions are still recorded in the run journal.",
+      "unenforceable": {
+        "grok": "Grok's ACP mode never asks for tool permission, so only Full can be enforced: messages from other devices will be rejected.",
+        "claudeBypass": "Claude on this computer uses defaultMode: bypassPermissions, so tool calls skip approval and only Full can be enforced: messages from other devices will be rejected."
+      },
       "fullConfirm": "Give \"{{name}}\" full remote access? Messages from paired devices will be able to run any action without asking.",
       "fullBadge": "Remote access: full",
       "fullShort": "FULL",

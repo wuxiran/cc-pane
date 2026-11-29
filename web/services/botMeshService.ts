@@ -22,6 +22,8 @@ export const botMeshService = {
   discover: async (): Promise<DiscoveryReport> => invoke<DiscoveryReport>("mesh_discover"),
   pair: async (name: string, baseUrl: string, code: string, source?: MeshAddressSource): Promise<void> =>
     invoke("mesh_pair_peer", { name, baseUrl, code, source }),
+  confirmPeerAddress: async (deviceId: string, url: string, source: MeshAddressSource): Promise<void> =>
+    invoke("mesh_confirm_peer_address", { deviceId, url, source }),
   removePeer: async (deviceId: string): Promise<void> => invoke("mesh_remove_peer", { deviceId }),
   send: async (deviceId: string, botId: string, text: string): Promise<OutboxEntry> =>
     invoke<OutboxEntry>("mesh_send", { deviceId, botId, text }),

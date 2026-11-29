@@ -1,5 +1,6 @@
 // 按 Bot 的远程权限（docs/112 §5.3）：是否对其他设备可见 + 四档权限。
 // full = 最高权限（远程回合全部自动放行），选中时红色警示并二次确认。
+// 引擎不弹权限请求时（grok / Claude bypassPermissions）非 full 策略执行不了，明示后端会拒收远程消息。
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ShieldAlert } from "lucide-react";
@@ -112,6 +113,16 @@ export default function RemotePolicyDialog({ bot, onClose, onSaved }: RemotePoli
                   {t(`bots.mesh.kind.${kind}`)}
                 </label>
               ))}
+            </div>
+          )}
+          {bot.remotePolicyUnenforceable && shared && policy !== "full" && (
+            <div
+              role="alert"
+              data-testid="remote-policy-unenforceable"
+              className="rounded-md border px-3 py-2 text-[length:var(--text-micro)]"
+              style={{ borderColor: "var(--app-status-warning)", color: "var(--app-status-warning)" }}
+            >
+              {t(`bots.mesh.unenforceable.${bot.remotePolicyUnenforceable}`)}
             </div>
           )}
           {policy === "full" && shared && (

@@ -71,4 +71,18 @@ describe("RemotePolicyDialog", () => {
     await waitFor(() => expect(setBotRemote).toHaveBeenCalled());
     expect(setBotRemote.mock.calls[0][1]).toMatchObject({ remotePolicy: "full", confirmFull: true });
   });
+
+  it("warns that non-full policies cannot be enforced on engines that never ask", () => {
+    render(
+      <RemotePolicyDialog bot={{ ...bot, engineId: "grok", remotePolicyUnenforceable: "grok" }} onClose={() => {}} onSaved={() => {}} />,
+    );
+    expect(screen.getByTestId("remote-policy-unenforceable")).toHaveTextContent("bots.mesh.unenforceable.grok");
+    fireEvent.click(screen.getByTestId("remote-policy-full"));
+    expect(screen.queryByTestId("remote-policy-unenforceable")).not.toBeInTheDocument();
+  });
+
+  it("shows no engine warning for engines that ask for permission", () => {
+    render(<RemotePolicyDialog bot={bot} onClose={() => {}} onSaved={() => {}} />);
+    expect(screen.queryByTestId("remote-policy-unenforceable")).not.toBeInTheDocument();
+  });
 });

@@ -968,6 +968,10 @@
       "remove": "移除",
       "removeConfirm": "移除电脑「{{name}}」？它的 Bot 不再出现在联系人里，令牌一并删除。",
       "discovered": "附近 / tailnet 上的 CC-Panes",
+      "candidateTitle": "可能是「{{name}}」的新地址",
+      "candidateHint": "确认后才会使用，连接前仍会验证对方身份",
+      "candidateConfirm": "确认",
+      "candidateConfirmed": "已记下这个地址",
       "scan": "重新扫描",
       "scanning": "扫描中…",
       "discoveryState": "Tailscale：{{tailscale}} · 局域网：{{mdns}}",
@@ -1028,6 +1032,10 @@
         "other": "其他"
       },
       "fullWarning": "最高权限等于把这台电脑的执行权交给所有已配对设备：它们发来的消息可以让 Bot 改文件、跑任何命令而不再询问。确认只在完全可信的设备之间使用；每次操作仍会记入运行日志。",
+      "unenforceable": {
+        "grok": "Grok 的 ACP 模式从不请求工具权限，除「最高权限」外的策略都无法执行：其他设备发来的消息会被拒绝。",
+        "claudeBypass": "本机 Claude 设置了 defaultMode: bypassPermissions，工具调用不会经过审批，除「最高权限」外的策略都无法执行：其他设备发来的消息会被拒绝。"
+      },
       "fullConfirm": "把「{{name}}」的远程权限设为最高权限？已配对设备发来的消息将可以不经询问执行任何操作。",
       "fullBadge": "远程权限：最高权限",
       "fullShort": "全权",
