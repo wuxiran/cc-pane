@@ -45,6 +45,7 @@ import { requestTerminalRebuildDisplay } from "@/components/panes/terminalFitEve
 import { findPaneFocusTarget, readPaneFocusRects, type PaneFocusDirection } from "@/utils/paneFocus";
 import { buildDeepFeatureCommands } from "./deepFeatureCommands";
 import { buildDockCommands } from "./dockCommands";
+import { buildCopyCcpIdCommand } from "./copyCcpIdCommand";
 import { resolvePaneTab } from "./resolveTarget";
 import { requestPaneContentFocus } from "@/lib/paneContentFocus";
 import i18n from "@/i18n";
@@ -454,5 +455,6 @@ export function buildBuiltinCommands(): CommandDescriptor[] {
   // deepFeatureCommands.ts（行数棘轮约束），与内置命令同一注册通道。
   commands.push(...buildDeepFeatureCommands());
   commands.push(...buildDockCommands());
+  commands.push(buildCopyCcpIdCommand());
   return commands;
 }

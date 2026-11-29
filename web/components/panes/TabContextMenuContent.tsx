@@ -175,6 +175,9 @@ export default function TabContextMenuContent({
             <Copy /> {t("copyFilePath")}
           </ContextMenuItem>
         )}
+        {/* CCP ID = tabId，message_tab 的稳定地址；与 F1 同一命令（菜单项自动显示当前键位）。 */}
+        <CommandMenuItem commandId="copy-ccp-id" ctx={{ paneId, tabId: tab.id }} />
+
         {tab.contentType === "editor" && tab.filePath && onRevealInExplorer && (
           <ContextMenuItem onClick={() => onRevealInExplorer(tab)}>
             <FolderTree /> {t("revealInExplorer")}

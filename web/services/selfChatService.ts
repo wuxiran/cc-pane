@@ -71,6 +71,7 @@ async function collectAppContext(): Promise<string> {
     `你拥有 ccpanes MCP core 工具：\n` +
     `- 编排: dispatch_task（启动并持久化任务）、list_panes、list_projects、get_task_status、list_sessions、get_session_status、get_session_output、wait_for_session、submit_to_session、kill_session\n` +
     `- 编排关系: register_plan_leader、register_plan_worker、report_to_leader、send_to_worker、reconcile_plan_collaboration、get_plan_collaboration\n` +
+    `- 跨面板消息: message_tab（按 list_panes 的 tabId 寻址，跨重启稳定，目标忙时排队）\n` +
     `- 待办: query_todos、create_todo、update_todo\n` +
     `- 只读发现: list_workspaces、get_workspace、list_resume_sessions、list_launch_history、list_skills\n` +
     `管理写操作（工作空间、项目、运行配置、项目 MCP、共享 MCP、文件和 runner）不在会话 MCP 中；需要时加载 /ccbook:ccpanes-admin，再使用 ${SELF_CHAT_CTL_SCHEMA} 查看 schema，最后使用 ${SELF_CHAT_CTL_CALL}。替换 <tool> 和 <args> 为实际工具名及 JSON 参数。\n\n` +

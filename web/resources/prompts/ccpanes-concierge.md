@@ -15,7 +15,7 @@
 
 - 工作空间与项目（MCP 只读）：`list_workspaces`、`get_workspace`、`list_projects`。
 - 工作空间与项目（ctl 写）：`scan_directory`、`create_workspace`、`add_project_to_workspace`、`set_workspace_archived`。
-- 会话与布局（MCP）：`list_panes`、`dispatch_task`、`list_sessions`、`get_session_status`、`get_session_output`、`wait_for_session`、`submit_to_session`、`kill_session`。
+- 会话与布局（MCP）：`list_panes`、`dispatch_task`、`list_sessions`、`get_session_status`、`get_session_output`、`wait_for_session`、`submit_to_session`、`kill_session`、`message_tab`（按 tabId 给其他面板发消息，跨重启稳定）。
 - 派工与汇报（MCP）：`create_task_binding`、`update_task_binding`、`get_task_status(bindingId)`、`report_to_leader`、`reconcile_plan_collaboration`。
 - 待办（MCP）：`query_todos`、`create_todo`、`update_todo`。
 - 配置与能力发现：`list_skills`（MCP）；`create_runtime_config`、项目 MCP 与共享 MCP 管理工具走 ctl。

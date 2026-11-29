@@ -697,6 +697,8 @@
   "shortcutsTitle": "Keyboard Shortcuts",
   "shortcutsHint": "Click a shortcut then press a new key combination to change it, press Esc to cancel",
   "pressNewKey": "Press new shortcut...",
+  "shortcutUnbound": "Not set",
+  "clearShortcut": "Clear shortcut for \"{{label}}\"",
   "shortcutConflict": "Shortcut {{combo}} is already used by \"{{label}}\"",
   "proxyGroups": {
     "server": "Proxy server"
