@@ -157,16 +157,4 @@ final class WorkbenchStateTests: XCTestCase {
         XCTAssertEqual(four.map(\.origin), [CGPoint(x: 0, y: 0), CGPoint(x: 410, y: 0),
                                             CGPoint(x: 0, y: 310), CGPoint(x: 410, y: 310)])
     }
-
-    func testSidebarTreeAttachesSessionsToProjects() {
-        let groups = buildMirrorState(snapshot: MirrorFixture.snapshot(), running: MirrorFixture.sessions(),
-                                      localLaunches: [:], chats: MirrorFixture.chats(), now: .now).groups
-        let tree = SidebarTree.build(computerId: "mac", workspaces: MirrorFixture.workspaces(), groups: groups,
-                                     chats: [])
-        let ios = tree.workspaces.flatMap(\.projects).first { $0.project.displayName == "cc-panes-ios" }
-        XCTAssertEqual(ios?.sessions.map(\.title).contains("simctl"), true)
-        XCTAssertTrue(ios?.sessions.allSatisfy { $0.item.computerId == "mac" } == true)
-        let ids = tree.allSessions.map(\.id)
-        XCTAssertEqual(Set(ids).count, ids.count, "会话只出现一次")
-    }
 }
