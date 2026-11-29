@@ -79,7 +79,24 @@ pub struct MdnsHub {
 #[derive(Default)]
 struct MdnsState {
     daemon: Option<ServiceDaemon>,
-    advertised: Option<(Advertisement, String)>,
+    advertised: Option<(Advertisement, Registration)>,
+}
+
+/// 一次生效中的广播。
+enum Registration {
+    /// mdns-sd 自带 responder（值 = 服务全名，注销用）。
+    Mdns(String),
+    /// macOS：系统 mDNSResponder（drop 即注销）。见 [`super::bonjour`]。
+    #[cfg(target_os = "macos")]
+    Bonjour(super::bonjour::Registration),
+}
+
+fn instance_label(ad: &Advertisement) -> String {
+    format!(
+        "{}-{}",
+        ad.name,
+        ad.instance_id.chars().take(6).collect::<String>()
+    )
 }
 
 fn txt(ad: &Advertisement) -> HashMap<String, String> {
@@ -115,9 +132,9 @@ impl MdnsState {
         Ok(self.daemon.as_ref().expect("daemon just created"))
     }
 
-    /// 既不广播也不浏览时关掉守护线程。
+    /// 既不（经 mdns-sd）广播也不浏览时关掉守护线程。
     fn release_if_idle(&mut self) {
-        if self.advertised.is_none() {
+        if !matches!(self.advertised, Some((_, Registration::Mdns(_)))) {
             if let Some(daemon) = self.daemon.take() {
                 let _ = daemon.shutdown();
             }
@@ -140,9 +157,15 @@ impl MdnsHub {
         if state.advertised.as_ref().map(|(ad, _)| ad) == wanted.as_ref() {
             return;
         }
-        if let Some((_, fullname)) = state.advertised.take() {
-            if let Some(daemon) = state.daemon.as_ref() {
-                let _ = daemon.unregister(&fullname);
+        if let Some((_, registration)) = state.advertised.take() {
+            match registration {
+                Registration::Mdns(fullname) => {
+                    if let Some(daemon) = state.daemon.as_ref() {
+                        let _ = daemon.unregister(&fullname);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Registration::Bonjour(registration) => drop(registration),
             }
             info!("bot mesh: mDNS advertisement withdrawn");
         }
@@ -150,13 +173,28 @@ impl MdnsHub {
             state.release_if_idle();
             return;
         };
+        // macOS 优先走系统 mDNSResponder：mdns-sd 自己发的多播在物理网卡上会被
+        // 「本地网络」隐私闸门拦成 EHOSTUNREACH，只剩 lo0/127.0.0.1 能被看到。
+        #[cfg(target_os = "macos")]
+        {
+            let service_type = SERVICE_TYPE.trim_end_matches(".local.");
+            match super::bonjour::register(&instance_label(&ad), service_type, ad.port, &txt(&ad)) {
+                Ok(registration) => {
+                    info!(
+                        port = ad.port,
+                        "bot mesh: advertising _ccpanes._tcp via Bonjour"
+                    );
+                    state.advertised = Some((ad, Registration::Bonjour(registration)));
+                    return;
+                }
+                Err(error) => {
+                    warn!(error = %error, "bot mesh: Bonjour registration failed, falling back to mdns-sd");
+                }
+            }
+        }
         let info = ServiceInfo::new(
             SERVICE_TYPE,
-            &format!(
-                "{}-{}",
-                ad.name,
-                ad.instance_id.chars().take(6).collect::<String>()
-            ),
+            &instance_label(&ad),
             &host_label(&ad.name, &ad.instance_id),
             "",
             ad.port,
@@ -174,7 +212,7 @@ impl MdnsHub {
         match result {
             Ok(fullname) => {
                 info!(port = ad.port, "bot mesh: advertising _ccpanes._tcp");
-                state.advertised = Some((ad, fullname));
+                state.advertised = Some((ad, Registration::Mdns(fullname)));
             }
             Err(error) => {
                 warn!(error = %error, "bot mesh: mDNS advertisement failed");

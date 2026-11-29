@@ -750,6 +750,19 @@ mod tests {
         assert!(remote_allowed("192.168.1.10".parse().unwrap(), &settings));
     }
 
+    /// allow_devices 无密码时服务绑 0.0.0.0，但不带设备令牌的局域网请求仍须被拒，
+    /// 只有设备令牌路径放行。
+    #[test]
+    fn allow_devices_without_password_only_admits_device_tokens_from_lan() {
+        let settings = WebAccessSettings {
+            allow_devices: true,
+            ..WebAccessSettings::default()
+        };
+        let lan: IpAddr = "192.168.1.10".parse().unwrap();
+        assert!(!remote_allowed(lan, &settings));
+        assert!(device_peer_allowed(lan, &settings, false));
+    }
+
     #[test]
     fn classify_origin_loopback_without_proxy_headers_is_local() {
         let headers = HeaderMap::new();

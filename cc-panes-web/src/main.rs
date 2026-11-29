@@ -644,12 +644,15 @@ fn resolve_bind_host(
         }
         Some(host) if is_loopback(host.trim()) => Ok(host),
         Some(host) => {
-            if web_access.auth_required() {
+            // 与默认分支同口径：allow_devices 时也允许非回环绑定（桌面端就是这样显式传
+            // `--host 0.0.0.0` 的）——未带有效设备令牌的非回环请求仍由 access_control 拒绝。
+            if web_access.auth_required() || web_access.allow_devices {
                 Ok(host)
             } else {
                 anyhow::bail!(
-                    "refusing to bind non-loopback host '{host}': web password is not configured. \
-                     Enable authentication and set a password in desktop settings, or remove --host."
+                    "refusing to bind non-loopback host '{host}': web password is not configured \
+                     and other devices are not allowed. Enable authentication and set a password \
+                     (or allow other devices) in desktop settings, or remove --host."
                 )
             }
         }
@@ -842,6 +845,22 @@ mod tests {
         let error = resolve_bind_host(Some("0.0.0.0".to_string()), &no_auth)
             .expect_err("must refuse non-loopback bind without password");
         assert!(error.to_string().contains("web password is not configured"));
+    }
+
+    #[test]
+    fn resolve_bind_host_explicit_non_loopback_matches_default_for_allow_devices() {
+        let devices = cc_panes_core::models::settings::WebAccessSettings {
+            allow_devices: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_bind_host(None, &devices).expect("resolve"),
+            "0.0.0.0"
+        );
+        assert_eq!(
+            resolve_bind_host(Some("0.0.0.0".to_string()), &devices).expect("resolve"),
+            "0.0.0.0"
+        );
     }
 
     #[test]

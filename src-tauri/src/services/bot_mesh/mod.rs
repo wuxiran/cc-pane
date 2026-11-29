@@ -10,6 +10,7 @@
 //! 资源边界（CLAUDE.md：不给每个对端起常驻轮询）：探测 / 联系人汇总都在被调用
 //! 时做并短暂缓存；唯一的后台任务是「每条在途发件」的回复跟踪，有总数上限。
 
+mod bonjour;
 pub mod deliver;
 pub mod discovery;
 pub mod outbound;
