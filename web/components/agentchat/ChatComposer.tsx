@@ -332,6 +332,7 @@ export default function ChatComposer({
           ) : null}
           <textarea
             ref={textareaRef}
+            data-pane-focus-target
             value={draft}
             onChange={(event) => {
               historyIndexRef.current = null;

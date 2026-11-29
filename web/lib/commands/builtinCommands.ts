@@ -46,6 +46,7 @@ import { findPaneFocusTarget, readPaneFocusRects, type PaneFocusDirection } from
 import { buildDeepFeatureCommands } from "./deepFeatureCommands";
 import { buildDockCommands } from "./dockCommands";
 import { resolvePaneTab } from "./resolveTarget";
+import { requestPaneContentFocus } from "@/lib/paneContentFocus";
 import i18n from "@/i18n";
 import type { TerminalPaneLeaf, TerminalPaneNode } from "@/types";
 import type { LayoutPresetId } from "@/types/pane";
@@ -80,10 +81,13 @@ function focusPane(direction: PaneFocusDirection): void {
   });
   if (targetPaneId && targetPaneId !== s.activePaneId) {
     s.setActivePane(targetPaneId);
+    // 只改激活指针时键盘焦点仍留在旧终端（输入继续进旧面板），这里把焦点带过去。
+    requestPaneContentFocus(targetPaneId);
   }
 }
 
-function requestVoiceInput(): void {  const s = usePanesStore.getState();
+function requestVoiceInput(): void {
+  const s = usePanesStore.getState();
   const pane = s.findPaneById(s.activePaneId);
   if (!pane || pane.type !== "panel") {
     toastErr(i18n.t("voiceUnavailable", { ns: "panes" }));

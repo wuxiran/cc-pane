@@ -165,7 +165,7 @@ export default function HomeActiveSessions() {
                       type="button"
                       title={tab.projectPath || undefined}
                       className="home-session-item flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--app-home-surface-hover)]"
-                      onClick={() => focusTab(asTabId(tab.id))}
+                      onClick={() => focusTab(asTabId(tab.id), { focusContent: true })}
                     >
                       <Circle
                         className={`size-2 shrink-0 ${isBusyStatus(status) ? "animate-pulse" : ""}`}

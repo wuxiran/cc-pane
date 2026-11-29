@@ -181,7 +181,7 @@ export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
                 <button
                   key={s.tabId}
                   className="w-full flex items-center gap-[var(--density-gap)] px-[var(--density-pad-x)] py-[var(--density-pad-y)] rounded-lg transition-colors text-left hover:bg-[var(--app-hover)] text-[var(--app-text-secondary)]"
-                  onClick={() => focusTab(asTabId(s.tabId))}
+                  onClick={() => focusTab(asTabId(s.tabId), { focusContent: true })}
                 >
                   <div className="relative shrink-0">
                     <Terminal className="w-3.5 h-3.5" />

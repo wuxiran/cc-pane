@@ -130,7 +130,7 @@ describe("focusNotificationSession (F7.3 弹出窗口)", () => {
 
     await expect(focusNotificationSession("s-1")).resolves.toBe(true);
     expect(focusPoppedOutTab).not.toHaveBeenCalled();
-    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true });
+    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true, focusContent: true });
   });
 
   it("已弹出且窗口仍在：聚焦弹出窗口 + 主窗口内对齐，返回 true", async () => {
@@ -140,6 +140,7 @@ describe("focusNotificationSession (F7.3 弹出窗口)", () => {
 
     await expect(focusNotificationSession("s-1")).resolves.toBe(true);
     expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
+    // 真身在弹出窗口里：主窗口只对齐指针，不抢主窗口的键盘焦点。
     expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true });
     // 窗口还活着就不该回收。
     expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
@@ -155,7 +156,7 @@ describe("focusNotificationSession (F7.3 弹出窗口)", () => {
     // store 弹出态 + service label 映射都要清，否则下次仍以为它弹出着。
     expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
     expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
-    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true });
+    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true, focusContent: true });
   });
 
   it("主窗口内也找不到该 tab 时透传 focusTab 的 false", async () => {
@@ -244,7 +245,7 @@ describe("focusNotificationSession (F1.4 快捷终端回退)", () => {
     await focusNotificationSession("s-1");
 
     expect(focusQuickTerminalWindow).not.toHaveBeenCalled();
-    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true });
+    expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true, focusContent: true });
   });
 });
 
@@ -276,7 +277,7 @@ describe("adoptQuickTerminalSession (F1.4 在主窗口打开)", () => {
     expect(setSessionLeaseReadOnly).toHaveBeenCalledWith("quick-1", false);
     // 主窗口已落地才撤快捷窗口；销毁只关窗，不杀 PTY。
     expect(destroyQuickTerminal).toHaveBeenCalled();
-    expect(focusTab).toHaveBeenCalledWith("tab-adopted", { switchAppView: true });
+    expect(focusTab).toHaveBeenCalledWith("tab-adopted", { switchAppView: true, focusContent: true });
     expect(releaseSession).not.toHaveBeenCalled();
   });
 
@@ -341,7 +342,7 @@ describe("adoptQuickTerminalSession (F1.4 在主窗口打开)", () => {
     destroyQuickTerminal.mockRejectedValue(new Error("window gone"));
 
     await expect(adoptQuickTerminalSession("quick-1")).resolves.toBe("adopted");
-    expect(focusTab).toHaveBeenCalledWith("tab-adopted", { switchAppView: true });
+    expect(focusTab).toHaveBeenCalledWith("tab-adopted", { switchAppView: true, focusContent: true });
   });
 });
 
