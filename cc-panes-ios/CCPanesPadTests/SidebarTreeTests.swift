@@ -1,5 +1,5 @@
 import XCTest
-@testable import CCPanes
+@testable import CCPanesPad
 
 /// iPad 侧栏树 / 任务分组 /「最近」合并：口径逐条对齐桌面（workspaceTerminals.ts、workspaceDnd.ts、
 /// workspace_service.rs 排序律、taskBoardGroups.ts、sessionCardModel.ts）。
