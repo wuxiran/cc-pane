@@ -193,3 +193,23 @@ struct SidebarSectionTitle: View {
         Text(text).font(.caption.weight(.medium)).foregroundStyle(.tertiary).textCase(nil)
     }
 }
+
+/// 行尾常驻「⋯」：点按即弹出与长按相同的菜单（长按不好发现）。点按区 30×30。
+struct SidebarMoreButton<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Menu(content: content) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(label)
+    }
+}
