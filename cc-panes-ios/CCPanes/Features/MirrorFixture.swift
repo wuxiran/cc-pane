@@ -185,6 +185,20 @@ enum MirrorFixture {
         ]
     }
 
+    /// 样例工作空间：项目路径与上面的布局一致，iPad 侧栏树能把会话挂到项目下。
+    static func workspaces() -> [Workspace] {
+        func project(_ name: String) -> String { #"{"id":"p-\#(name)","path":"\#(root)/\#(name)"}"# }
+        func workspace(_ id: String, _ name: String, pinned: Bool, _ projects: [String]) -> String {
+            #"{"id":"\#(id)","name":"\#(name)","pinned":\#(pinned),"projects":[\#(projects.map(project).joined(separator: ","))]}"#
+        }
+        let json = "[" + [
+            workspace("w-main", "cc-pane", pinned: true, ["cc-pane", "cc-panes-ios", "docs-site", "mobile-app"]),
+            workspace("w-infra", "infra", pinned: false, ["infra", "api-server", "web-console"]),
+            workspace("w-personal", "personal", pinned: false, ["notes", "scratch"]),
+        ].joined(separator: ",") + "]"
+        return (try? JSONDecoder().decode([Workspace].self, from: Data(json.utf8))) ?? []
+    }
+
     private static func panel(_ id: String, _ tabs: [LayoutTab]) -> PaneNode {
         .panel(id: id, activeTabId: tabs.first?.id, tabs: tabs)
     }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 一个窗格里的内容：终端镜像 / 远程对话 / 本机对话 / Bot 对话。复用 iPhone 的 TerminalScreen / ChatScreen 等页面，
-/// deck 内各格共用详情列的导航栏（见 DeckView）；单独的会话窗口由 `SessionWindowRoot` 包 NavigationStack。
+/// iPad 工作台的每个分屏各包一个 NavigationStack（紧凑导航栏，见 `WorkbenchGrid`）；单独的会话窗口由 `SessionWindowRoot` 包。
 struct DeckPaneContent: View {
     let item: DeckItem
     let hub: ConnectionHub

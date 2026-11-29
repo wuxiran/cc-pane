@@ -262,7 +262,7 @@ struct ChatTabView: View {
             Button { opener.open(DeckItem(chat: route)) } label: { label() }
                 .tint(.primary)
                 .contextMenu {
-                    Button("在新窗格打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
+                    Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
                 }
         } else {
             NavigationLink(value: route) { label() }

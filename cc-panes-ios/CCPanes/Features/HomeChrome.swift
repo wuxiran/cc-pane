@@ -46,20 +46,24 @@ extension View {
 private struct HomeTabChrome: ViewModifier {
     @Environment(HomeRouter.self) private var router
     @Environment(\.homeStatus) private var status
+    /// iPad 工作台的面板（侧栏菜单弹出）里不放电脑按钮 / 状态条：电脑状态只在侧栏底部出现一次。
+    @Environment(\.deckOpener) private var opener
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if #available(iOS 26, *) {
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    ToolbarItem(placement: .topBarTrailing) { avatar }
-                        .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) { avatar }
+                if opener == nil {
+                    if #available(iOS 26, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        ToolbarItem(placement: .topBarTrailing) { avatar }
+                            .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) { avatar }
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if #unavailable(iOS 26), let status {
+                if #unavailable(iOS 26), opener == nil, let status {
                     HomeStatusBar(context: status)
                         .frame(height: 44)
                         .background(.bar)

@@ -13,12 +13,23 @@ final class WorkspacesModel {
     private(set) var lastOutcome: RefreshOutcome = .skipped
 
     private let api: APIClient
+    /// 调试：`-mockMirror YES` 用内置样例工作空间（与镜像样例同一批项目路径），不访问接口。
+    private let mock: Bool
 
-    init(api: APIClient) { self.api = api }
+    init(api: APIClient, mock: Bool = false) {
+        self.api = api
+        self.mock = mock
+    }
 
     var metrics: WorkspaceMetrics { WorkspaceMetrics(workspaces) }
 
     func reload() async {
+        if mock {
+            workspaces = Self.sorted(MirrorFixture.workspaces())
+            loaded = true
+            lastOutcome = .ok
+            return
+        }
         let api = self.api
         async let list = api.workspaces()
         async let records = api.launchHistory(limit: 100)

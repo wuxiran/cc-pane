@@ -66,7 +66,7 @@ struct RootView: View {
     }
 }
 
-/// 一个窗口的首页：按宽度在「底部 tab」（iPhone / 窄窗口）与「三栏分栏」（iPad 宽窗口）之间切换。
+/// 一个窗口的首页：按宽度在「底部 tab」（iPhone / 窄窗口）与「桌面式工作台」（iPad 宽窗口）之间切换。
 /// 路由（HomeRouter）每个窗口一份，跨形态切换（Slide Over ↔ 全屏）时保留；连接（ConnectionHub）全局共享。
 struct HomeScene: View {
     let hub: ConnectionHub
@@ -104,7 +104,7 @@ struct HomeScene: View {
 /// 首页：对话 · 通讯录 · 终端 · 工作区 四个主 tab + 独立搜索 tab，数据来自同时在线的全部电脑（ConnectionHub）。
 /// 角标 = 各电脑之和：对话 = 非 Bot 对话待审批、通讯录 = Bot 待审批、终端 = 等待输入。
 /// iOS 26：Liquid Glass tab 栏下滑收起 + 底部状态条（tabViewBottomAccessory）；iOS 18：状态条落在各 tab 底部。
-/// iPad 宽窗口改走 `IPadHomeView` 三栏；这里只服务 iPhone 与 iPad 窄窗口。设置 / 电脑管理从各 tab 右上角的电脑按钮进入。
+/// iPad 宽窗口改走 `IPadHomeView` 工作台；这里只服务 iPhone 与 iPad 窄窗口。设置 / 电脑管理从各 tab 右上角的电脑按钮进入。
 struct HomeView: View {
     let hub: ConnectionHub
     let router: HomeRouter

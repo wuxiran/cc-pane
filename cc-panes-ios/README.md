@@ -79,22 +79,28 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   显示名：用户改的名字 > 服务端 hostname > `host:port`；重名追加「开发版」或端口；同 `instanceId` 的多条地址自动合并。
   旧版电脑端（无 `/api/acp`、`/api/bots`）标「版本较旧」，终端 / 工作区照常。
 
-## iPad（第一期，`CCPanes/Features/iPad/`）
+## iPad（桌面式工作台，`CCPanes/Features/iPad/`）
 
-- **形态切换**：`HomeScene` 按 `horizontalSizeClass` 选形态——iPad 的 regular 宽度走三栏 `IPadHomeView`，
+- **形态切换**：`HomeScene` 按 `horizontalSizeClass` 选形态——iPad 的 regular 宽度走工作台 `IPadHomeView`，
   其余（iPhone 全部、iPad Slide Over / 窄分屏）走原 `HomeView` 底部 tab，界面不变。判定在 `HomeLayout.resolve`（纯函数）。
-- **三栏**：`NavigationSplitView`。侧栏 = 分区（对话 / 通讯录 / 终端 / 工作区 / 本机会话 / 搜索，带角标）+ 电脑（在线点 / 线路 / 会话数）+ 状态条；
-  中栏 = 直接复用 iPhone 的各 tab 视图，打开动作经 environment `deckOpener` 交给右侧（nil = iPhone 原导航）；
-  详情 = 窗格组 `DeckView`。横屏三栏全开，竖屏默认收起侧栏。
-- **多窗格**：1~4 格终端 / 对话任意组合（`DeckState` 纯逻辑）。列表长按「在新窗格打开」并排；终端 tab 右上「按此布局分屏」
-  照搬桌面布局几何（≤4 个 pane 时保留比例）。多格时各格共用详情列导航栏，只有获焦格发布标题 / 工具栏（`paneChromeSuppressed`）。
-- **键盘**（菜单栏「前往 / 窗格」）：⌘1…⌘5 分区、⌘K 搜索、⌘N 新建对话、⌘⌥N 新窗口、⌘[ / ⌘] 切窗格、⌘D 新增窗格、⌘W 关窗格。
+- **侧栏**（`IPadSidebar`）：一棵「工作空间 → 项目 → 会话」树（`SidebarTree` 纯函数：镜像卡 + 不在布局里的活 Agent 对话，
+  按规范化项目路径挂到项目下，挂不上的进「其他会话」），会话行带运行状态点，点按在聚焦分屏打开、长按「在旁边的分屏打开」；
+  项目行「+」= 新建会话（启动 sheet）。底部只出现一次当前电脑与连接状态（多台时点按切换）+「更多」菜单
+  （Agent 对话 / 通讯录 / 本机会话面板、设置）。可收起：⌘\、头部按钮、侧栏左滑收起 / 左边缘右滑呼出。
+- **主区**：顶部会话标签栏（关闭、＋新建、分屏 1 / 2 / 4 分段控件；在其他分屏显示的标签带格号）+ 分屏（`WorkbenchGrid`）。
+  每格一个会话、各有紧凑导航栏：终端会话的「对话 / 终端」切换在栏左侧（`sessionModeInToolbar`），终端菜单在栏右侧；聚焦格描边高亮。
+  按键栏嵌在**聚焦的终端分屏**底部、与分屏同宽（`TerminalKeyBarPlacement.inline`；iPhone 仍挂在软键盘上方）。
+  两格在宽区域左右排、竖屏上下排；四格田字。状态逻辑全在 `WorkbenchState`（纯值，`WorkbenchStateTests`）。
+- **命令面板**（⌘K，`CommandPalette`）：已打开标签 + 统一搜索（会话 / 项目 / 对话 / Bot，空查询 = 需要你处理）+ 命令
+  （新建、分屏、侧栏、面板、按桌面布局分屏）；⌘T 打开「新建」模式（选项目 / 新建 Agent 对话）。↑↓ 选择、回车执行、Esc 关闭。
+- **键盘**（菜单栏「显示 / 标签」）：⌘T 新建、⌘W 关闭标签、⌘[ / ⌘] 切分屏、⌘1…⌘9 切标签、⌘\ 侧栏、⌘K 命令面板、⌘⌥N 新窗口。
   只注册 ⌘ 组合，Ctrl / Esc / 方向键不注册，终端获焦时直通 PTY。
-- **多窗口**：`UIApplicationSupportsMultipleScenes`；每个窗口一份路由与窗格（SceneStorage `ipad.shell`），`ConnectionHub` 全局共享，
-  多个窗口里只有一个驱动轮询（`run(scene:)`）。窗格菜单「在新窗口打开」→ `WindowGroup(id: "session", for: DeckItem.self)`。
-- 调试：`-ipadSection <chat|contacts|terminal|workspace|local|search>`、`-ipadDeck t:<sessionId>,c:<chatId>,b:<电脑id/botId>,l:latest`、
-  `-ipadMirror <layoutId>`（配 `-mockMirror`）、`-ipadFocus <n>`；`-mockMirror` 下样例会话的终端直接显示样例屏（不连 WS）。
-  截图 / 快捷键验证：`CCPanesUIShots` 的 `IPadShotUITests`（iPhone 上自动跳过）。
+- **多窗口 / 恢复**：每个窗口一份标签与分屏（SceneStorage `ipad.workbench`；键盘焦点请求等一次性字段不持久化），
+  `ConnectionHub` 全局共享。标签菜单「在新窗口打开」→ `WindowGroup(id: "session", for: DeckItem.self)`。
+- 调试：`-ipadTabs t:<sessionId>,c:<chatId>,b:<电脑id/botId>,l:latest`（依次开标签）、`-ipadSplit 1|2|4`、
+  `-ipadMirror <layoutId>`（配 `-mockMirror`，按桌面布局分屏）、`-ipadFocus <n>`、`-ipadSidebar hidden`、
+  `-ipadPalette all|new`（`-ipadPaletteQuery` 预填）；`-mockMirror` 同时提供样例工作空间（与样例布局同一批项目路径）。
+  截图 / 快捷键验证：`CCPanesUIShots` 的 `IPadShotUITests`（iPhone 上自动跳过；地址只需应答 `/api/health`、`/api/auth/status`）。
 
 ## 配对与电脑地址簿（docs/112 §4）
 
@@ -146,5 +152,5 @@ CCPanes/
   远程权限四档 + allowlist 类型（`PATCH /api/bots/{id}`，full 红色确认带 `confirmFull`）；未用 `/api/contacts` 转发（见 docs/112 §5.5）
 - [x] P6 手机本地会话：直连 Anthropic / OpenAI 兼容 API（SSE），Keychain 存 key，从桌面导出码导入供应商（docs/112 §6）
 - [ ] P5 灵动岛 / 推送、在线状态续租；协议版本协商（426）
-- [x] iPad 第一期：三栏 + 多窗格 + ⌘ 快捷键 + 多窗口（模拟器验证）
+- [x] iPad 桌面式工作台：侧栏树 + 会话标签 + 1/2/4 分屏 + ⌘K 命令面板 + ⌘ 快捷键 + 多窗口（模拟器验证）
 - [ ] 真机验收：中文输入法、硬件键盘（含终端 Ctrl/Esc 直通）、Stage Manager 多窗口、Wi-Fi/蜂窝切换

@@ -8,8 +8,6 @@ struct ChatScreen: View {
     @State private var session: AcpChatSession
     @State private var draft = ""
     @State private var confirmStop = false
-    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
-    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
     @Environment(\.scenePhase) private var scenePhase
 
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
@@ -21,9 +19,9 @@ struct ChatScreen: View {
     var body: some View {
         transcript
             .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
-            .paneNavigationTitle(route.title)
+            .navigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { if !chromeSuppressed { toolbar } }
+            .toolbar { toolbar }
             .toolbar(.hidden, for: .tabBar)
             .onAppear { session.attach() }
             .onDisappear { session.detach() }

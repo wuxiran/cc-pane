@@ -21,6 +21,8 @@ struct SessionScreen: View {
     /// 用户手动选的视图；nil = 按是否有对话记录自动决定。
     @State private var chosen: Mode?
     @Environment(\.scenePhase) private var scenePhase
+    /// iPad 工作台：「对话 / 终端」切换放进分屏导航栏（iPhone 恒为 false，保持顶部独立一行）。
+    @Environment(\.sessionModeInToolbar) private var modeInToolbar
 
     init(sessionId: String, title: String, api: APIClient, canWrite: Bool,
          focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
@@ -59,7 +61,7 @@ struct SessionScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.availability == .available { modeBar }
+            if model.availability == .available, !modeInToolbar { modeBar }
             switch mode {
             case .terminal:
                 TerminalScreen(sessionId: sessionId, title: title, api: api, canWrite: canWrite,
@@ -69,12 +71,23 @@ struct SessionScreen: View {
             case nil:
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .paneNavigationTitle(title)
+                    .navigationTitle(title)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar(.hidden, for: .tabBar)
             }
         }
         .background(mode == .terminal ? Color.black : DK.canvas)
+        .toolbar {
+            // iPad 工作台：每个分屏有自己的紧凑导航栏，「对话 / 终端」切换放进栏里，不再单占一行
+            if model.availability == .available, modeInToolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 8) {
+                        modePicker.frame(width: 120)
+                        SessionStatusChip(status: model.status)
+                    }
+                }
+            }
+        }
         // 对话视图在前台时轮询；切到终端或进后台即停（终端走自己的 WS）。
         .task(id: polling) {
             guard polling else { return }
@@ -84,13 +97,17 @@ struct SessionScreen: View {
 
     private var polling: Bool { scenePhase == .active && mode != .terminal }
 
+    private var modePicker: some View {
+        Picker("视图", selection: Binding(get: { mode ?? .conversation }, set: { chosen = $0 })) {
+            ForEach(Mode.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+    }
+
     private var modeBar: some View {
         HStack(spacing: 10) {
-            Picker("视图", selection: Binding(get: { mode ?? .conversation }, set: { chosen = $0 })) {
-                ForEach(Mode.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 220)
+            modePicker
+                .frame(maxWidth: 220)
             Spacer(minLength: 0)
             SessionStatusChip(status: model.status)
         }
@@ -113,7 +130,7 @@ private struct ConversationPage: View {
     var body: some View {
         SessionConversationView(model: model)
             .simultaneousGesture(TapGesture().onEnded { onTouch?() })
-            .paneNavigationTitle(title)
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
             .onAppear { router?.immersive += 1 }
@@ -150,4 +167,9 @@ struct SessionStatusChip: View {
         default: nil
         }
     }
+}
+
+extension EnvironmentValues {
+    /// iPad 工作台的分屏里为 true：SessionScreen 把视图切换放进导航栏。
+    @Entry var sessionModeInToolbar = false
 }

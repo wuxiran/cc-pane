@@ -143,12 +143,30 @@ final class TerminalKeyBar: UIInputView {
     private var repeatTimer: Timer?
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// 嵌在 iPad 分屏底部：分屏可能只有 400pt 宽，键距 / 键宽取 iPhone 与 iPad 之间，保证两端固定键放得下。
+    private let inline: Bool
 
-    init(terminalView: TerminalView) {
+    /// 键距、键内边距、最小键宽、图标键宽：iPhone / iPad 软键盘上方 / iPad 分屏内。
+    private func metric(phone: CGFloat, pad: CGFloat, inline inlineValue: CGFloat) -> CGFloat {
+        inline ? inlineValue : (isPad ? pad : phone)
+    }
+
+    /// 嵌入终端分屏底部时的高度（iPad 工作台）。
+    static let inlineHeight: CGFloat = 52
+
+    /// `inline` = 嵌在 iPad 分屏底部而不是挂在软键盘上方：固定深色底（终端恒为黑底）。
+    init(terminalView: TerminalView, inline: Bool = false) {
         self.terminalView = terminalView
+        self.inline = inline
         let height: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 52 : 44
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: height), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: height),
+                   inputViewStyle: inline ? .default : .keyboard)
         allowsSelfSizing = true
+        if inline {
+            overrideUserInterfaceStyle = .dark
+            backgroundColor = UIColor(white: 0.11, alpha: 1)
+            accessibilityIdentifier = "terminal-key-bar"
+        }
         build()
         // SwiftTerm 发送一次带 ctrl 的按键后自动复位修饰键：跟着取消高亮
         // （selector 形式：观察者随对象释放自动移除）
@@ -246,7 +264,7 @@ final class TerminalKeyBar: UIInputView {
         fade.isHidden = remaining < 4
     }
 
-    private var spacing: CGFloat { isPad ? 6 : 4 }
+    private var spacing: CGFloat { metric(phone: 4, pad: 6, inline: 5) }
 
     private func row(_ specs: [TerminalKeySpec]) -> UIStackView {
         let stack = UIStackView(arrangedSubviews: specs.map(makeButton))
@@ -271,7 +289,9 @@ final class TerminalKeyBar: UIInputView {
     private func makeButton(_ spec: TerminalKeySpec) -> UIButton {
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .medium
-        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: isPad ? 10 : 5, bottom: 0, trailing: isPad ? 10 : 5)
+        let inset = metric(phone: 5, pad: 10, inline: 7)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
+        config.titleLineBreakMode = .byClipping
         if let symbol = spec.symbol {
             config.image = UIImage(systemName: symbol,
                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: isPad ? 15 : 13, weight: .semibold))
@@ -292,10 +312,10 @@ final class TerminalKeyBar: UIInputView {
         }
         button.accessibilityLabel = spec.accessibility
         button.accessibilityIdentifier = "key-" + spec.id
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: isPad ? 44 : 32).isActive = true
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: metric(phone: 32, pad: 44, inline: 38)).isActive = true
         if spec.symbol != nil {
             // 图标键定宽，避免 SF Symbol 的内在宽度把按钮撑大
-            button.widthAnchor.constraint(equalToConstant: isPad ? 48 : 34).isActive = true
+            button.widthAnchor.constraint(equalToConstant: metric(phone: 34, pad: 48, inline: 40)).isActive = true
         }
         button.addAction(UIAction { [weak self] _ in self?.pressed(spec) }, for: .touchDown)
         if case .arrow = spec.action {

@@ -1,118 +1,204 @@
 import SwiftUI
 
-/// iPad 侧栏：分区（带角标与 ⌘ 数字提示）+ 电脑（多电脑在线状态 / 线路 / 会话数）+ 底部连接状态条。
-/// iOS 26 下 `.sidebar` 列表由系统渲染为浮动 Liquid Glass 侧栏。
+/// iPad 工作台侧栏：一棵「工作空间 → 项目 → 会话」树（一台电脑），底部是这台电脑的连接状态 + 低频入口菜单。
+/// 点会话 = 在聚焦的分屏打开；项目行的「+」= 新建会话。电脑状态只在这里出现一次（多台电脑时点按切换）。
 struct IPadSidebar: View {
     let hub: ConnectionHub
-    @Binding var selection: IPadSection?
+    @Binding var bench: WorkbenchState
     let status: HomeStatusContext
+    let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.openWindow) private var openWindow
+    /// 收起的工作空间（默认全部展开）。
+    @State private var collapsed: Set<String> = []
+    /// 展开的项目（首次按「有会话」展开，之后由用户决定）。
+    @State private var expanded: Set<String> = []
+    @State private var seeded: Set<String> = []
 
-    var body: some View {
-        List(selection: $selection) {
-            Section {
-                ForEach(IPadSection.allCases) { section in
-                    sectionRow(section).tag(section)
-                }
-            }
-            Section("电脑") {
-                ForEach(hub.links) { link in
-                    Button { router.sheet = .computers } label: { ComputerSidebarRow(hub: hub, link: link) }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                }
-                Button { router.sheet = .computers } label: {
-                    Label("管理电脑与设置", systemImage: "gearshape")
-                }
-                .hoverEffect(.highlight)
-            }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("CC-Panes")
-        .ignoresSafeArea(.keyboard)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HomeStatusBar(context: status)
-                .frame(height: 44)
-                .modifier(SidebarStatusSurface())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-        }
+    private var link: ComputerLink? {
+        hub.links.first { $0.id == bench.computerId } ?? hub.links.first
     }
 
-    private func sectionRow(_ section: IPadSection) -> some View {
-        Label(section.title, systemImage: section.symbol)
-            .badge(badge(section))
+    private var tree: SidebarTree {
+        guard let link else { return SidebarTree() }
+        return SidebarTree.build(computerId: link.id, workspaces: link.workspaces?.workspaces ?? [],
+                                 groups: link.mirror?.state.groups ?? [], chats: link.chats?.chats ?? [])
+    }
+
+    var body: some View {
+        let tree = tree
+        VStack(spacing: 0) {
+            header
+            List {
+                placeholder.listRowBackground(Color.clear)
+                ForEach(tree.workspaces) { ws in
+                    Section(isExpanded: workspaceExpanded(ws.id)) {
+                        ForEach(ws.projects) { project in projectNode(project) }
+                    } header: {
+                        Text(ws.workspace.displayName)
+                    }
+                }
+                if !tree.others.isEmpty {
+                    Section("其他会话") {
+                        ForEach(tree.others) { session in sessionRow(session) }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 34)
+            .refreshable { await hub.refreshAll() }
+            .onChange(of: tree.workspaces.flatMap(\.projects).map(\.id), initial: true) { _, _ in seed(tree) }
+            IPadSidebarFooter(hub: hub, bench: $bench, link: link, status: status, actions: actions)
+        }
+        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
+    }
+
+    // MARK: - 头部
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Text("CC-Panes").font(.headline)
+            Spacer()
+            Button(action: actions.palette) {
+                Image(systemName: "magnifyingglass").frame(width: 34, height: 34)
+            }
+            .accessibilityLabel("命令面板（⌘K）")
             .hoverEffect(.highlight)
-            .accessibilityHint(section.shortcutDigit.map { "快捷键 Command \($0)" } ?? "快捷键 Command K")
+            Button { withAnimation(.snappy) { bench.sidebarVisible = false } } label: {
+                Image(systemName: "sidebar.left").frame(width: 34, height: 34)
+            }
+            .accessibilityLabel("隐藏侧栏（⌘\\）")
+            .hoverEffect(.highlight)
+        }
+        .font(.body.weight(.medium))
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .frame(height: 44)
     }
 
-    private func badge(_ section: IPadSection) -> Int {
-        switch section {
-        case .chat: hub.chatPending
-        case .contacts: hub.contacts.remotePending
-        case .terminal: hub.terminalWaiting
-        case .local, .workspace, .search: 0
+    @ViewBuilder private var placeholder: some View {
+        if let link {
+            if let issue = link.issue {
+                LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol)
+            } else if link.status == .connecting || (link.status.isOnline && link.workspaces?.loaded != true) {
+                HStack { ProgressView(); Text("正在加载工作区…").foregroundStyle(.secondary) }
+            } else if link.workspaces?.workspaces.isEmpty == true, link.mirror?.state.isEmpty != false {
+                Text("这台电脑还没有工作空间").foregroundStyle(.secondary)
+            }
+        } else {
+            Button("添加电脑", systemImage: "plus") { router.sheet = .computers }
         }
     }
-}
 
-/// 侧栏里一台电脑：在线点 + 名称 + 线路 / 异常原因 + 会话数。
-private struct ComputerSidebarRow: View {
-    let hub: ConnectionHub
-    let link: ComputerLink
+    // MARK: - 树
 
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "desktopcomputer")
-                .foregroundStyle(link.status.isOnline ? Color.accentColor : .secondary)
-                .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
-                        .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5))
-                        .offset(x: 3, y: 3)
+    private func projectNode(_ project: SidebarProject) -> some View {
+        DisclosureGroup(isExpanded: projectExpanded(project.id)) {
+            ForEach(project.sessions) { session in sessionRow(session) }
+        } label: {
+            HStack(spacing: 8) {
+                Label(project.project.displayName, systemImage: project.sessions.isEmpty ? "folder" : "folder.fill")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if project.liveCount > 0 {
+                    Text("\(project.liveCount)")
+                        .font(.caption.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(project.top == .waiting ? Color.orange : .secondary)
                 }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(hub.name(link.id)).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(link.issue == nil ? Color.secondary : .orange).lineLimit(1)
+                Button { launch(project) } label: {
+                    Image(systemName: "plus").font(.subheadline.weight(.semibold)).frame(width: 26, height: 26)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("在 \(project.project.displayName) 新建会话")
+                .disabled(link?.canWrite != true)
             }
-            Spacer(minLength: 4)
-            if let sessions, sessions > 0 {
-                Text("\(sessions)")
-                    .font(.caption.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(sessions) 个会话（含 Agent 对话）")
+            .font(.body.weight(.medium))
+            .contextMenu {
+                Button("新建会话…", systemImage: "plus") { launch(project) }
+                    .disabled(link?.canWrite != true)
+                Button("新建 Agent 对话", systemImage: "bubble.left.and.text.bubble.right", action: actions.newChat)
             }
         }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    /// 会话行：点按 = 在聚焦分屏打开；聚焦分屏里的那个高亮（自绘：脱离分栏容器后系统 sidebar 选中样式不可用）。
+    private func sessionRow(_ session: SidebarSession) -> some View {
+        let selected = bench.activeTab.map { session.item.sameTarget(as: $0.item) } ?? false
+        return Button { bench.open(session.item) } label: { sessionLabel(session) }
+            .buttonStyle(.plain)
+            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.18) : .clear)
+                    .padding(.horizontal, 8)
+            )
+            .listRowSeparator(.hidden)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .contextMenu {
+                Button("在聚焦的分屏打开", systemImage: "rectangle") { bench.open(session.item) }
+                Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") {
+                    bench.open(session.item, placement: .beside)
+                }
+                if supportsMultipleWindows {
+                    Button("在新窗口打开", systemImage: "macwindow.badge.plus") {
+                        openWindow(id: CCPanesWindow.session, value: session.item)
+                    }
+                }
+            }
+    }
+
+    private func sessionLabel(_ session: SidebarSession) -> some View {
+        HStack(spacing: 8) {
+            PhaseDot(phase: session.phase, size: 7).frame(width: 10)
+            Image(systemName: session.isChat ? session.item.symbol : CLIGlyph.symbol(session.tool))
+                .foregroundStyle(CLIGlyph.tint(session.tool))
+                .frame(width: 18)
+            Text(session.title).lineLimit(1).foregroundStyle(.primary)
+            Spacer(minLength: 4)
+            if session.phase == .waiting {
+                Text(session.capsule ?? "等待").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+            }
+        }
+        .font(.subheadline)
+        .opacity(session.phase == .exited ? 0.55 : 1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(session.capsule ?? session.phase.label)
     }
 
-    private var sessions: Int? {
-        link.mirror.map { $0.state.groups.reduce(0) { $0 + $1.cards.count } }
+    private func launch(_ project: SidebarProject) {
+        guard let link else { return }
+        actions.launch(LaunchTarget(computerId: link.id, workspace: project.workspace, project: project.project))
     }
 
-    private var detail: String {
-        if let issue = link.issue { return issue.message }
-        if link.status == .connecting { return "连接中…" }
-        return HomeStatus.routeLabel(link.via) ?? link.status.label
+    private func workspaceExpanded(_ id: String) -> Binding<Bool> {
+        Binding { !collapsed.contains(id) } set: { open in
+            if open { collapsed.remove(id) } else { collapsed.insert(id) }
+        }
     }
 
-    private var dotColor: Color {
-        switch link.status {
-        case .online: link.hostDown || link.linkFailing ? .orange : .green
-        case .connecting: .gray
-        case .offline: .gray
-        default: .orange
+    private func projectExpanded(_ id: String) -> Binding<Bool> {
+        Binding { expanded.contains(id) } set: { open in
+            if open { expanded.insert(id) } else { expanded.remove(id) }
+        }
+    }
+
+    /// 新出现的项目：有会话就默认展开（只做一次，不覆盖用户的收起）。
+    private func seed(_ tree: SidebarTree) {
+        for project in tree.workspaces.flatMap(\.projects) where seeded.insert(project.id).inserted {
+            if !project.sessions.isEmpty { expanded.insert(project.id) }
         }
     }
 }
 
-/// 侧栏底部状态条的底：iOS 26 玻璃胶囊，旧系统用材质。
-private struct SidebarStatusSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-        }
-    }
+/// 侧栏触发的界面动作（由工作台根视图实现）。
+struct IPadSidebarActions {
+    var palette: () -> Void
+    var newChat: () -> Void
+    var launch: (LaunchTarget) -> Void
+    var panel: (IPadPanel) -> Void
 }

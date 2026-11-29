@@ -105,7 +105,7 @@ final class ComputerLink: Identifiable {
                                           ? MockAcpService.shared : AcpClient(api: client))
                 chats.computerId = id
                 self.chats = chats
-                workspaces = WorkspacesModel(api: client)
+                workspaces = WorkspacesModel(api: client, mock: mocks.mirror && mocks.ownerId == id)
                 mirror = MirrorModel(api: client, chatService: chats.service, mock: mocks.mirror && mocks.ownerId == id)
             }
             status = .online

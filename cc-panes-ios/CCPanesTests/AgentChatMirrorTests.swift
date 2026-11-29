@@ -125,10 +125,12 @@ final class AgentChatMirrorTests: XCTestCase {
                                                    localLaunches: [:], chats: MirrorFixture.chats(), now: .now)
             .groups.first { $0.layoutId == "L-agent" })
         group.computerId = "mac"
-        var deck = DeckState()
-        deck.mirror(group)
-        XCTAssertEqual(deck.panes.map(\.item?.kind), [.chat, .chat, .chat])
-        XCTAssertEqual(deck.panes.map(\.item?.targetId), ["mock-live", "mock-done", "ac-new"])
+        var bench = WorkbenchState()
+        bench.mirror(PaletteRow.mirrorItems(group, computerId: group.computerId))
+        XCTAssertEqual(bench.split, .four, "三个 pane → 四分屏（留一格空）")
+        XCTAssertEqual((0..<3).map { bench.tab(inCell: $0)?.item.kind }, [.chat, .chat, .chat])
+        XCTAssertEqual((0..<3).map { bench.tab(inCell: $0)?.item.targetId }, ["mock-live", "mock-done", "ac-new"])
+        XCTAssertNil(bench.tab(inCell: 3))
     }
 
     func testSearchDoesNotDuplicateLiveChat() throws {

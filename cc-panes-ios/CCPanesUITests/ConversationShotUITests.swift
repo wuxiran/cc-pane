@@ -34,7 +34,7 @@ final class ConversationShotUITests: XCTestCase {
     func testIPadDeckConversations() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-initialTab", "terminal", "-ipadDeck", "t:s-wait,t:s-run"])
+        let app = launch(["-ipadTabs", "t:s-wait,t:s-run", "-ipadSplit", "2"])
         XCTAssertTrue(app.staticTexts["等待你确认"].waitForExistence(timeout: 20))
         sleep(2)
         try shot("conversation-ipad-deck")
