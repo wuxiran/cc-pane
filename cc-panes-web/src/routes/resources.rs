@@ -581,9 +581,17 @@ pub async fn preview_provider_env(
     Path(id): Path<String>,
     Query(query): Query<ProviderAccountQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let options = cc_panes_core::services::LaunchEnvOptions::from_privacy(
+        &state.settings_service.get_settings().privacy,
+    );
     let entries = state
         .provider_service
-        .preview_env(&id, query.account_id.as_deref(), query.cli_tool.as_deref())
+        .preview_env(
+            &id,
+            query.account_id.as_deref(),
+            query.cli_tool.as_deref(),
+            options,
+        )
         .map_err(service_error)?;
     Ok(Json(serde_json::to_value(entries).unwrap_or(Value::Null)))
 }

@@ -16,6 +16,8 @@ use tracing::{info, warn};
 
 const HOOK_BINARY_NAME: &str = "cc-panes-cli-hook";
 const LEGACY_HOOK_BINARY_NAME: &str = "cc-panes-hook";
+/// 隐私 → 关遥测（Codex 的 `analytics.enabled`，没有环境变量形式）。
+pub const CODEX_ANALYTICS_OFF: &str = "analytics.enabled=false";
 const TOOL_UNSUPPORTED_ON_WINDOWS: &str = "Codex project hooks are not supported on Windows.";
 const DOT_CODEX_FILE_CONFLICT: &str =
     "Project root contains a file named .codex, so Codex project hooks cannot be configured.";
@@ -153,6 +155,12 @@ impl CodexAdapter {
         env_inject: &mut HashMap<String, String>,
         provider: Option<&crate::CliProvider>,
     ) {
+        // 隐私 → 关遥测：Codex 没有环境变量，只有 config 的 `analytics.enabled`。放在最前面，
+        // 用户在原生配置里显式写的同名键排在后面，后者优先。
+        if provider.is_some_and(|provider| provider.disable_telemetry) {
+            args.push("-c".to_string());
+            args.push(CODEX_ANALYTICS_OFF.to_string());
+        }
         let Some(provider) = provider.filter(|provider| provider.provider_type == "open_ai") else {
             return;
         };
@@ -2293,6 +2301,38 @@ mod tests {
             .args
             .iter()
             .any(|arg| arg.contains("secret-provider-key")));
+    }
+
+    #[test]
+    fn build_command_turns_off_analytics_only_when_asked() {
+        let adapter = CodexAdapter::new();
+        let mut ctx = test_context(Some("codex-test"));
+        let provider = crate::CliProvider {
+            id: "relay".to_string(),
+            name: "relay".to_string(),
+            provider_type: "local_gateway".to_string(),
+            api_key: Some("k".to_string()),
+            disable_telemetry: true,
+            ..Default::default()
+        };
+        ctx.provider = Some(provider.clone());
+        let on = adapter.build_command(&ctx).unwrap();
+        let pos = on
+            .args
+            .iter()
+            .position(|arg| arg == CODEX_ANALYTICS_OFF)
+            .expect("analytics override present (any provider type)");
+        assert_eq!(on.args[pos - 1], "-c");
+
+        ctx.provider = Some(crate::CliProvider {
+            disable_telemetry: false,
+            ..provider
+        });
+        let off = adapter.build_command(&ctx).unwrap();
+        assert!(!off.args.iter().any(|arg| arg.starts_with("analytics.")));
+        ctx.provider = None;
+        let none = adapter.build_command(&ctx).unwrap();
+        assert!(!none.args.iter().any(|arg| arg.starts_with("analytics.")));
     }
 
     #[test]

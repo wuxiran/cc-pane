@@ -11,6 +11,10 @@ import {
 } from "@/hooks/useMagpieSessionRoute";
 import { magpieService } from "@/services/magpieService";
 import type { MagpieRouteStatus } from "@/types/magpie";
+import { SENSITIVE_MASK } from "@/lib/sensitiveText";
+import { useSettingsStore } from "@/stores";
+import { createTestSettings } from "@/test/utils/testData";
+import { DEFAULT_PRIVACY_SETTINGS } from "@/types/settings";
 import MagpieRouteIndicator from "./MagpieRouteIndicator";
 
 vi.mock("@/services/magpieService", () => ({
@@ -71,6 +75,21 @@ describe("MagpieRouteIndicator", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("截图隐藏账号：成员的账号部分打码，原文不进 DOM", async () => {
+    useSettingsStore.setState({
+      settings: createTestSettings({ privacy: { ...DEFAULT_PRIVACY_SETTINGS, hideAccounts: true } }),
+    });
+    try {
+      getRoute.mockResolvedValue(status());
+      const { container } = render(<MagpieRouteIndicator terminalContext={context} />);
+      await flush();
+      expect(screen.getByTestId("magpie-route-indicator").textContent).toContain(`${SENSITIVE_MASK}/claude-opus-5.5`);
+      expect(container.innerHTML).not.toMatch(/copilot\/|claude\/claude/);
+    } finally {
+      useSettingsStore.setState({ settings: null } as never);
+    }
   });
 
   it("shows the current member and switch count, then long-polls with the seq", async () => {

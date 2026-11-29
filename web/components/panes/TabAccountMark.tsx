@@ -7,6 +7,7 @@ import { useProvidersStore } from "@/stores";
 import { isDefaultLoginAccount } from "@/types/provider";
 import { defaultAccountId, findProviderAccount } from "@/utils/providerAccounts";
 import { accountDisplayName } from "@/components/launcher/launcherAccounts";
+import { useHideAccounts } from "@/hooks/useSensitive";
 
 interface TabAccountMarkProps {
   providerId?: string;
@@ -15,6 +16,7 @@ interface TabAccountMarkProps {
 
 export default function TabAccountMark({ providerId, providerAccountId }: TabAccountMarkProps) {
   const { t } = useTranslation(["panes", "launcher"]);
+  const hideAccounts = useHideAccounts();
   const provider = useProvidersStore((s) =>
     providerId && providerAccountId ? s.providers.find((item) => item.id === providerId) : undefined);
   if (!provider || !providerAccountId) return null;
@@ -23,7 +25,7 @@ export default function TabAccountMark({ providerId, providerAccountId }: TabAcc
   const account = findProviderAccount(provider, providerAccountId);
   // 默认登录不落盘、没有颜色；其它找不到记录的账号（已删）不画，免得标一个不存在的号
   if (!account && !isDefaultLoginAccount(providerAccountId)) return null;
-  const name = accountDisplayName(account ?? { id: providerAccountId }, t("launcher:account.defaultLogin"));
+  const name = accountDisplayName(account ?? { id: providerAccountId }, t("launcher:account.defaultLogin"), hideAccounts && {});
   return (
     <AccountColorDot
       size="xs"

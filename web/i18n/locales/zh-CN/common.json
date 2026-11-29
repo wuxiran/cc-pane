@@ -199,6 +199,11 @@
     "submitting": "登录中...",
     "unlock": "解锁"
   },
+  "redactGateway.title": "密钥脱敏网关",
+  "redactGateway.body": "本会话的请求经本机网关转发，密钥类内容已换成占位符。已替换 {{distinct}} 个不同的密钥（累计 {{replacements}} 次，{{requests}} 个请求）。",
+  "redactGateway.none": "本会话的请求经本机网关转发，目前还没发现需要替换的密钥（{{requests}} 个请求）。",
+  "redactGateway.passthrough": "{{n}} 个请求的格式无法识别，已原样转发（详见日志）。",
+  "redactGateway.scope": "只看密钥形态，不处理邮箱等个人信息；模型看到的是占位符。",
   "magpieRoute.title": "Magpie 路由",
   "magpieRoute.switched": "换过 {{n}} 次",
   "magpieRoute.switchedHint": "本会话里观察到 {{n}} 次换账号或模型（含同一轮内的回退）",

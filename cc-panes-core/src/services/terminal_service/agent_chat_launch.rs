@@ -138,9 +138,11 @@ impl TerminalService {
             &plan,
             LaunchRuntime::Local,
         )?;
-        let launch_env = self
+        let mut launch_env = self
             .resolve_provider_launch_env(&plan, cli_tool)
             .map_err(AppError::from)?;
+        let routed =
+            self.route_agent_chat_through_redact_gateway(&plan, cli_tool, &mut launch_env)?;
         crate::services::native_config::apply_to_adapter_options(
             &mut adapter_options,
             cli_tool.as_id(),
@@ -172,6 +174,13 @@ impl TerminalService {
         let mut custom: Vec<(String, String)> = launch_env.custom_env_map().into_iter().collect();
         custom.sort();
         overlay.env.extend(custom);
+        if routed {
+            // 连本机网关不能绕去代理：补回环地址（合并用户已有的 NO_PROXY）。
+            let current: HashMap<String, String> = overlay.env.iter().cloned().collect();
+            let value = super::redact_gateway_launch::loopback_no_proxy_value(&current);
+            overlay.env.push(("NO_PROXY".to_string(), value.clone()));
+            overlay.env.push(("no_proxy".to_string(), value));
+        }
         info!(
             cli_tool = cli_tool.as_id(),
             profile_id = %overlay.profile_id,
@@ -180,6 +189,47 @@ impl TerminalService {
             "resolved agent chat launch profile"
         );
         Ok(overlay)
+    }
+}
+
+impl TerminalService {
+    /// Agent Chat 接脱敏网关（docs/117 §8.1）。返回这次是否已改道。
+    ///
+    /// - Codex（App Server / codex-acp）：上游地址经 `-c model_providers.<id>.base_url`
+    ///   （或本机网关类型的 `OPENAI_BASE_URL`）注入，与终端同一机制，可靠——接网关。
+    /// - Claude（claude-agent-acp）：不收 `--settings`，地址只能走进程环境；用户 / 项目
+    ///   `settings.json` 的 `env.ANTHROPIC_BASE_URL` 会盖掉进程环境，网关可能被静默绕过。
+    ///   不能保证就**拒绝启动**（失败关闭）。
+    ///
+    /// Agent Chat 子进程活在 app 进程里，网关也在 app 进程里起；路由不随会话撤销
+    /// （聊天会话没有回调到这一层），按上游 + 代理去重复用，随 app 进程结束失效。
+    pub(super) fn route_agent_chat_through_redact_gateway(
+        &self,
+        plan: &ResolvedProviderPlan,
+        cli_tool: CliTool,
+        launch_env: &mut ProviderLaunchEnv,
+    ) -> AppResult<bool> {
+        if self
+            .redact_gateway_route_plan(plan, cli_tool, true, launch_env)
+            .is_none()
+        {
+            return Ok(false);
+        }
+        if cli_tool != CliTool::Codex {
+            return Err(AppError::coded(
+                "REDACT_GATEWAY_AGENT_CHAT_UNSUPPORTED",
+                "The secret redaction gateway is on, and Agent Chat cannot guarantee that Claude requests go through it; the launch was refused. Use a terminal session, or turn the gateway off.",
+            ));
+        }
+        let proxy_env = super::redact_gateway_launch::gateway_proxy_env(
+            &self.settings_service.get_proxy_env_vars(),
+            None,
+            launch_env,
+        );
+        // 共享路由：同一上游 + 代理复用一条，反复开聊天不会让路由只增不减。
+        let token =
+            self.register_redact_route(plan, cli_tool, true, &proxy_env, launch_env, true)?;
+        Ok(token.is_some())
     }
 }
 

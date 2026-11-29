@@ -33,6 +33,8 @@ export function credentialOptions(
   providers: readonly Provider[],
   cliTool: string,
   defaultLoginLabel: string,
+  /** 「截图隐藏账号」：账号名换成带序号的占位（供应商名不遮）。 */
+  hideAccounts = false,
 ): { oauth: CredentialOption[]; relay: CredentialOption[] } {
   const oauth: CredentialOption[] = [];
   const relay: CredentialOption[] = [];
@@ -51,9 +53,9 @@ export function credentialOptions(
       continue;
     }
     const keyAccounts = accounts.filter((account) => account.kind !== "login");
-    for (const account of accounts) {
+    accounts.forEach((account, index) => {
       const isLogin = account.kind === "login";
-      const name = accountDisplayName(account, defaultLoginLabel);
+      const name = accountDisplayName(account, defaultLoginLabel, hideAccounts && { ordinal: index + 1 });
       const label = isLogin || keyAccounts.length > 1 ? `${provider.name} · ${name}` : provider.name;
       const option: CredentialOption = {
         key: credentialKey(provider.id, account.id),
@@ -66,7 +68,7 @@ export function credentialOptions(
         localOnly: isLocalOnlyAccount(account),
       };
       (isLogin ? oauth : relay).push(option);
-    }
+    });
   }
   return { oauth, relay };
 }

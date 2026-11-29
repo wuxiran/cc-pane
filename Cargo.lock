@@ -1033,7 +1033,9 @@ name = "cc-panes-core"
 version = "0.9.17"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
+ "brotli-decompressor",
  "cc-cli-adapters",
  "cc-memory",
  "cc-notify",
@@ -1053,8 +1055,10 @@ dependencies = [
  "parking_lot",
  "portable-pty",
  "rand 0.8.5",
+ "regex",
  "reqwest",
  "rusqlite",
+ "ruzstd",
  "security-framework 3.6.0",
  "serde",
  "serde_json",

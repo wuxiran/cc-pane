@@ -1005,6 +1005,7 @@ mod tests {
             config_dir: None,
             codex_wire_api: None,
             is_default: false,
+            disable_telemetry: false,
         });
 
         let result = OpenCodeAdapter::new().build_command_with_config_sources(

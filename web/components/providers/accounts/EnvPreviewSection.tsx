@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
@@ -17,6 +17,8 @@ import {
 } from "@/types/provider";
 import type { KnownCliTool } from "@/types/terminal";
 import type { AccountDraft } from "./drafts";
+import { useSensitive } from "@/hooks/useSensitive";
+import { looksLikeUrl } from "@/lib/sensitiveText";
 
 interface EnvPreviewSectionProps {
   providerId: string;
@@ -41,6 +43,7 @@ export default function EnvPreviewSection({
   dirty,
 }: EnvPreviewSectionProps) {
   const { t } = useTranslation(["providers", "settings"]);
+  const mask = useSensitive();
   const { tools } = useCliTools();
   const savedAccounts = accounts.filter((account) => !account.isNew);
   const cliOptions = useMemo(() => {
@@ -101,8 +104,8 @@ export default function EnvPreviewSection({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {savedAccounts.map((account) => (
-              <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>
+            {savedAccounts.map((account, index) => (
+              <SelectItem key={account.id} value={account.id}>{mask(account.name, "text", index + 1)}</SelectItem>
             ))}
             {savedAccounts.some((account) => account.kind === "login") && (
               <SelectItem value={DEFAULT_LOGIN_ACCOUNT_ID}>{t("providers:providerAccounts.account.defaultLogin")}</SelectItem>
@@ -143,7 +146,7 @@ export default function EnvPreviewSection({
           <ul className="flex flex-col gap-0.5">
             {entries.map((entry) => (
               <li key={entry.name} className="flex flex-wrap items-center gap-1.5 break-all">
-                <span>{entry.name}={entry.value}</span>
+                <span>{entry.name}={looksLikeUrl(entry.value) ? mask(entry.value, "url") : entry.value}</span>
                 {entry.layer !== "generated" && (
                   <Badge variant="outline" className="px-1 py-0 font-sans text-[length:var(--text-nano)]">
                     {t(`providers:providerAccounts.preview.layer.${entry.layer}`)}
@@ -152,6 +155,19 @@ export default function EnvPreviewSection({
                 {entry.overridesGenerated && (
                   <Badge variant="secondary" className="px-1 py-0 font-sans text-[length:var(--text-nano)]">
                     {t("providers:providerAccounts.preview.overrides")}
+                  </Badge>
+                )}
+                {entry.redactGatewayUpstream && (
+                  <Badge
+                    variant="outline"
+                    data-testid="provider-env-preview-redact-gateway"
+                    title={t("providers:providerAccounts.preview.redactGatewayHint")}
+                    className="max-w-full px-1 py-0 font-sans text-[length:var(--text-nano)]"
+                  >
+                    <ShieldCheck size={10} aria-hidden="true" className="mr-0.5 shrink-0" />
+                    <span className="truncate">
+                      {t("providers:providerAccounts.preview.redactGateway", { upstream: mask(entry.redactGatewayUpstream, "url") })}
+                    </span>
                   </Badge>
                 )}
               </li>

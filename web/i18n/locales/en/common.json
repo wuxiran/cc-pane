@@ -199,6 +199,11 @@
     "submitting": "Signing in...",
     "unlock": "Unlock"
   },
+  "redactGateway.title": "Secret redaction gateway",
+  "redactGateway.body": "This session's requests go through the gateway on this computer and secrets are replaced with placeholders. {{distinct}} distinct secrets replaced ({{replacements}} replacements across {{requests}} requests).",
+  "redactGateway.none": "This session's requests go through the gateway on this computer; no secrets found so far ({{requests}} requests).",
+  "redactGateway.passthrough": "{{n}} requests had an unrecognized format and were forwarded unchanged (see logs).",
+  "redactGateway.scope": "Only secret-shaped values are replaced, not personal data such as emails; the model sees placeholders.",
   "magpieRoute.title": "Magpie route",
   "magpieRoute.switched": "switched {{n}}×",
   "magpieRoute.switchedHint": "{{n}} account or model switch(es) seen in this session, fallbacks within a turn included",

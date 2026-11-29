@@ -3,6 +3,7 @@ import type { MagpieQuota, MagpieQuotaWindow } from "@/types/magpie";
 import type { Provider } from "@/types/provider";
 import { formatPercent, rateLimitSeverity } from "@/utils/rateLimitDisplay";
 import { magpieQuotaName, useMagpieQuotas } from "./magpieLive";
+import { useSensitive } from "@/hooks/useSensitive";
 
 const MAX_ROWS = 6;
 
@@ -37,10 +38,11 @@ function WindowChip({ window }: { window: MagpieQuotaWindow }) {
 
 function QuotaRow({ quota }: { quota: MagpieQuota }) {
   const { t } = useTranslation("providers");
+  const mask = useSensitive();
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-testid="magpie-quota-row">
-      <span className="truncate max-w-[180px]" style={{ color: "var(--app-text-secondary)" }} title={quota.user ?? undefined}>
-        {magpieQuotaName(quota)}
+      <span className="truncate max-w-[180px]" style={{ color: "var(--app-text-secondary)" }} title={mask(quota.user) || undefined}>
+        {mask(magpieQuotaName(quota))}
         {quota.plan ? ` · ${quota.plan}` : ""}
         {quota.last ? ` ${t("magpieQuota.lastMark")}` : ""}
       </span>

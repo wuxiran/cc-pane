@@ -25,6 +25,7 @@ import type { TerminalViewMode } from "./AgentChatView";
 import MagpieRouteIndicator from "./MagpieRouteIndicator";
 import ProviderAlertIndicator from "./ProviderAlertIndicator";
 import RateLimitIndicator from "./RateLimitIndicator";
+import RedactionIndicator from "./RedactionIndicator";
 import SessionCostIndicator from "./SessionCostIndicator";
 import TaskQueuePopover from "./TaskQueuePopover";
 
@@ -172,6 +173,9 @@ export default function TerminalStatusBar({
           <ProviderAlertIndicator terminalContext={terminalContext} />
           <SessionCostIndicator terminalContext={terminalContext} enabled={enabled} />
           <RateLimitIndicator terminalContext={terminalContext} />
+          {isTauriRuntime() ? (
+            <RedactionIndicator terminalContext={terminalContext} enabled={enabled} />
+          ) : null}
           {isTauriRuntime() ? (
             <MagpieRouteIndicator terminalContext={terminalContext} enabled={enabled} />
           ) : null}

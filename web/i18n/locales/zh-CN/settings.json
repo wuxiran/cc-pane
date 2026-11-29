@@ -66,7 +66,7 @@
     "tailscale": "Tailscale 远程 tailnet",
     "webService": "Web 服务 启动 停止 重启 打开 浏览器",
     "orchestrator": "编排器 MCP 端点 监听 YOLO",
-    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 privacy"
+    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 privacy telemetry"
   },
   "groups": {
     "application": "应用",
@@ -1880,9 +1880,15 @@
   "privacy": {
     "title": "隐私与安全",
     "description": "会调用模型或改动 CLI 请求链路的功能集中在这里，全部默认关闭。",
-    "notice": "这里的功能默认全部关闭，打开后相关入口才会出现。它们只作用于你配置的 API key 供应商，不会碰 Claude、Codex 等订阅登录账号。",
+    "notice": "这里的功能默认全部关闭，打开后才生效。会改动请求或启动环境的功能只作用于你配置的 API key 账号，不会碰 Claude、Codex 等订阅登录账号。",
     "channelPurity": "中转纯度检测",
-    "channelPurityDesc": "在供应商卡片、首页 Agent 列表和 CLI 标签右键菜单里显示纯度标记，可以检测中转有没有偷塞提示词、套壳或拿别的型号冒充。检测会真实调用模型，产生少量费用，只在你手动点时才跑。"
+    "channelPurityDesc": "在供应商卡片、首页 Agent 列表和 CLI 标签右键菜单里显示纯度标记，可以检测中转有没有偷塞提示词、套壳或拿别的型号冒充。检测会真实调用模型，产生少量费用，只在你手动点时才跑。",
+    "disableTelemetry": "统一关闭 Agent 遥测",
+    "disableTelemetryDesc": "用供应商的 API key 账号（且这次确实带着 key）启动会话时，自动关掉各 CLI 官方的遥测和错误上报：Claude Code、Grok 加环境变量，Codex 加启动参数 analytics.enabled=false；Gemini CLI 只能关 OpenTelemetry，使用统计需在 Gemini 自己的设置里关。订阅登录账号、没填 key 的账号和「系统默认」不受影响；你在供应商或账号上自己填的同名变量优先。可在供应商的环境变量预览里看到。只对之后新启动的会话生效；后台服务（daemon）换代前它拼的启动命令还是旧的，换代后的新会话才生效。",
+    "hideAccounts": "截图隐藏账号",
+    "hideAccountsDesc": "把账号名、登录邮箱、Magpie 路由账号、中转地址的域名等能认出你是谁的信息打码，方便截图分享。只影响本机界面显示，不改任何配置；正在编辑的账号输入框照常显示。",
+    "redactGateway": "密钥脱敏网关",
+    "redactGatewayDesc": "发给模型的请求先经过本机网关，把其中的 API key、令牌、私钥、URL 里的密码、.env 里的密钥值（整行 NAME=value 形式）等换成占位符再转发；JSON / YAML 键值形式（如 \"apiKey\": \"…\"）只在带厂商前缀时识别，邮箱等个人信息不处理。只覆盖本机启动、使用 API key 账号的 Claude Code 和 Codex 终端会话（含本机网关类供应商），以及 Codex 的 Agent Chat；订阅登录账号、WSL / SSH 会话和其他 CLI 不经过网关。开着它时 Claude 的 Agent Chat 无法保证经过网关，会拒绝启动。网关不可用时会话会拒绝启动，不会悄悄直连。注意：模型看到的是占位符，若让它重写含密钥的文件，可能把占位符写回磁盘。只对之后新启动的会话生效。"
   },
   "providerExport": {
     "title": "导出到手机",

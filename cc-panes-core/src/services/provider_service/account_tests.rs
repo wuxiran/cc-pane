@@ -1252,7 +1252,9 @@ fn preview_masks_sensitive_values_and_never_reads_the_credential_store() {
     provider.accounts = vec![key_account("work", "工作号", Some("sk-work-SECRET"))];
     service.add_provider(provider).unwrap();
 
-    let preview = service.preview_env("p1", None, Some("claude")).unwrap();
+    let preview = service
+        .preview_env("p1", None, Some("claude"), LaunchEnvOptions::default())
+        .unwrap();
 
     let entry = |name: &str| preview.iter().find(|entry| entry.name == name).unwrap();
     assert_eq!(entry("ANTHROPIC_API_KEY").value, MASKED_SECRET);
@@ -1273,11 +1275,84 @@ fn preview_masks_sensitive_values_and_never_reads_the_credential_store() {
     assert!(!serialized.contains("SECRET"));
 
     // 不指定 CLI 时按供应商类型的原生 CLI 预览；系统条目没有可注入的东西。
-    assert_eq!(service.preview_env("p1", None, None).unwrap(), preview);
+    assert_eq!(
+        service
+            .preview_env("p1", None, None, LaunchEnvOptions::default())
+            .unwrap(),
+        preview
+    );
     assert!(service
-        .preview_env(SYSTEM_PROVIDER_ID, None, None)
+        .preview_env(SYSTEM_PROVIDER_ID, None, None, LaunchEnvOptions::default())
         .unwrap()
         .is_empty());
+}
+
+/// 脱敏网关开着时，预览里地址那一行显示网关占位并带上原上游（docs/117）；没有 key 的账号不走。
+#[test]
+fn preview_marks_the_redact_gateway_rewrite_only_when_the_launch_would_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = owner(&dir, &memory_store());
+    let mut provider = new_provider("p1", ProviderType::Proxy);
+    provider.endpoints.anthropic = Some("https://relay.example/api".to_string());
+    provider.accounts = vec![
+        key_account("work", "工作号", Some("sk-work-SECRET")),
+        key_account("empty", "空号", None),
+    ];
+    service.add_provider(provider).unwrap();
+
+    let off = service
+        .preview_env(
+            "p1",
+            Some("work"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(off
+        .iter()
+        .all(|entry| entry.redact_gateway_upstream.is_none()));
+
+    let on = service
+        .preview_env(
+            "p1",
+            Some("work"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let base = on
+        .iter()
+        .find(|entry| entry.name == "ANTHROPIC_BASE_URL")
+        .unwrap();
+    assert_eq!(
+        base.value,
+        crate::services::redact_gateway::PREVIEW_GATEWAY_URL
+    );
+    assert_eq!(
+        base.redact_gateway_upstream.as_deref(),
+        Some("https://relay.example/api")
+    );
+
+    let keyless = service
+        .preview_env(
+            "p1",
+            Some("empty"),
+            Some("claude"),
+            LaunchEnvOptions {
+                redact_gateway: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(keyless
+        .iter()
+        .all(|entry| entry.redact_gateway_upstream.is_none()));
 }
 
 #[test]
@@ -1443,4 +1518,72 @@ fn debug_output_never_contains_secret_values() {
     ] {
         assert!(!printed.contains("SECRET-value"), "leaked: {printed}");
     }
+}
+
+/// 隐私 → 关遥测：API key 账号补上各 CLI 官方变量；登录账号不碰；
+/// 供应商 / 账号上显式填的同名变量优先；预览能看到（单独的 Privacy 层）。
+#[test]
+fn disable_telemetry_injects_only_for_api_key_accounts_without_overriding_user_vars() {
+    let on = LaunchEnvOptions {
+        disable_telemetry: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let service = owner(&dir, &memory_store());
+    let login_dir = dir
+        .path()
+        .join("login-claude")
+        .to_string_lossy()
+        .to_string();
+    let mut provider = new_provider("p1", ProviderType::Anthropic);
+    provider.env = vec![env_var("DISABLE_ERROR_REPORTING", "", false)];
+    provider.accounts = vec![
+        key_account("key", "密钥号", Some("sk-key")),
+        login_account("login", "claude", &login_dir),
+    ];
+    service.add_provider(provider).unwrap();
+    let provider = service.get_provider("p1").unwrap();
+
+    let resolved = service
+        .resolve_launch_env_with(&provider, Some("key"), "claude", on)
+        .unwrap();
+    let env = resolved.env_map();
+    assert_eq!(env.get("DISABLE_TELEMETRY").map(String::as_str), Some("1"));
+    // 用户在供应商上显式填了同名变量（哪怕是空值）：保留用户的。
+    assert_eq!(
+        env.get("DISABLE_ERROR_REPORTING").map(String::as_str),
+        Some("")
+    );
+    assert!(!env.contains_key("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"));
+    // 关遥测变量不算「用户填的」，不会去盖适配器注入的值。
+    assert!(!resolved.custom_env_map().contains_key("DISABLE_TELEMETRY"));
+
+    // 开关关着：什么都不加。
+    let off = service
+        .resolve_launch_env(&provider, Some("key"), "claude")
+        .unwrap();
+    assert!(!off.env_map().contains_key("DISABLE_TELEMETRY"));
+
+    // 登录账号：启动环境与开关关闭时完全一致。
+    let login_on = service
+        .resolve_launch_env_with(&provider, Some("login"), "claude", on)
+        .unwrap();
+    let login_off = service
+        .resolve_launch_env(&provider, Some("login"), "claude")
+        .unwrap();
+    assert_eq!(login_on.env_map(), login_off.env_map());
+
+    let preview = service
+        .preview_env("p1", Some("key"), Some("claude"), on)
+        .unwrap();
+    let telemetry = preview
+        .iter()
+        .find(|entry| entry.name == "DISABLE_TELEMETRY")
+        .unwrap();
+    assert_eq!(telemetry.layer, ProviderEnvLayer::Privacy);
+    assert!(!telemetry.overrides_generated);
+    assert!(service
+        .preview_env(SYSTEM_PROVIDER_ID, None, None, on)
+        .unwrap()
+        .is_empty());
 }

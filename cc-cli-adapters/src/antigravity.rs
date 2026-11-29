@@ -393,6 +393,7 @@ mod tests {
             config_dir: config_dir.map(str::to_string),
             codex_wire_api: None,
             is_default: false,
+            disable_telemetry: false,
         }
     }
 

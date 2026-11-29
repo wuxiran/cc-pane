@@ -8,6 +8,7 @@ import { accountDisplayName, isLocalOnlyAccount } from "@/components/launcher/la
 import type { LaunchProfileDraft, Provider } from "@/types";
 import { defaultAccountId, selectableAccounts } from "@/utils/providerAccounts";
 import { Field } from "./launchProfileParts";
+import { useHideAccounts } from "@/hooks/useSensitive";
 
 interface LaunchProfileAccountFieldProps {
   draft: LaunchProfileDraft;
@@ -18,6 +19,7 @@ interface LaunchProfileAccountFieldProps {
 
 export default function LaunchProfileAccountField({ draft, setDraft, provider, cliTool }: LaunchProfileAccountFieldProps) {
   const { t } = useTranslation(["launcher", "providers"]);
+  const hideAccounts = useHideAccounts();
   const accounts = selectableAccounts(provider, cliTool);
   if (!provider || accounts.length <= 1) return null;
 
@@ -26,7 +28,7 @@ export default function LaunchProfileAccountField({ draft, setDraft, provider, c
   const defaultLoginLabel = t("account.defaultLogin");
   const selectedLocalOnly = accounts.some((account) => account.id === value && isLocalOnlyAccount(account));
   const label = (account: (typeof accounts)[number]) => {
-    const name = accountDisplayName(account, defaultLoginLabel);
+    const name = accountDisplayName(account, defaultLoginLabel, hideAccounts && { ordinal: accounts.indexOf(account) + 1 });
     return account.isDefault ? t("account.defaultSuffix", { name }) : name;
   };
 

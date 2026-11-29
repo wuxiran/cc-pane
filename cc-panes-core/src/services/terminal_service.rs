@@ -46,6 +46,7 @@ mod osc_state_detect;
 mod output_archive;
 mod output_batch_clock;
 mod plain_output;
+mod redact_gateway_launch;
 #[cfg(test)]
 mod runtime_regression_tests;
 use plain_output::OutputBuffer;
@@ -100,6 +101,7 @@ fn to_cli_provider(
         config_dir: launch_env.config_dir.clone(),
         codex_wire_api: launch_env.codex_wire_api.clone(),
         is_default: provider.is_default,
+        disable_telemetry: launch_env.telemetry_opt_out,
     }
 }
 
@@ -2671,10 +2673,13 @@ impl TerminalService {
         cli_tool: CliTool,
     ) -> Result<ProviderLaunchEnv> {
         match plan.provider.as_ref() {
-            Some(provider) => self.provider_service.resolve_launch_env(
+            Some(provider) => self.provider_service.resolve_launch_env_with(
                 provider,
                 plan.account_id.as_deref(),
                 cli_tool.as_id(),
+                crate::services::LaunchEnvOptions::from_privacy(
+                    &self.settings_service.get_settings().privacy,
+                ),
             ),
             None => Ok(ProviderLaunchEnv::default()),
         }
@@ -2692,6 +2697,24 @@ impl TerminalService {
         &self,
         request: &CreateSessionRequest,
     ) -> Result<Option<HashMap<String, String>>> {
+        let Some(plan) = self.resolve_request_provider_plan(request) else {
+            return Ok(None);
+        };
+        match plan.provider.as_ref() {
+            Some(provider) => self
+                .provider_service
+                .launch_secret_entries(provider, plan.account_id.as_deref())
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// 按创建请求解析供应商计划（请求 → 运行配置 → 工作空间 → 默认），不读钥匙串、不建会话。
+    /// 配置有错时返回 `None`（真正的错误留给创建流程去报）。
+    fn resolve_request_provider_plan(
+        &self,
+        request: &CreateSessionRequest,
+    ) -> Option<ResolvedProviderPlan> {
         let cli_tool = request.effective_cli_tool();
         let runtime_kind = if request.ssh.is_some() {
             "ssh"
@@ -2760,15 +2783,9 @@ impl TerminalService {
             &providers,
             &self.cli_registry,
         ) else {
-            return Ok(None);
+            return None;
         };
-        match plan.provider.as_ref() {
-            Some(provider) => self
-                .provider_service
-                .launch_secret_entries(provider, plan.account_id.as_deref())
-                .map(Some),
-            None => Ok(None),
-        }
+        Some(plan)
     }
 
     /// 本服务解析启动环境变量时用的供应商密钥存储（daemon 用它接收主程序推来的值）。
@@ -3097,7 +3114,18 @@ impl TerminalService {
         );
         let mut env_vars = self.settings_service.get_proxy_env_vars();
         // 统一入口：供应商 + 账号 + 目标 CLI → 环境变量。密钥在这里读出，只进本次启动。
-        let provider_launch_env = self.resolve_provider_launch_env(&provider_plan, cli_tool)?;
+        let mut provider_launch_env = self.resolve_provider_launch_env(&provider_plan, cli_tool)?;
+        // docs/117：脱敏网关。开关开着且这次该走网关时改写上游地址；网关不可用直接报错拒绝启动。
+        // 出站代理按子进程最终环境解析（设置 → runner extra_env → 供应商 / 账号），先合并再取。
+        let gateway_proxy_env =
+            redact_gateway_launch::gateway_proxy_env(&env_vars, extra_env, &provider_launch_env);
+        let mut redact_route = self.route_through_redact_gateway(
+            &provider_plan,
+            cli_tool,
+            runtime == LaunchRuntime::Local,
+            &gateway_proxy_env,
+            &mut provider_launch_env,
+        )?;
         let provider_vars = provider_launch_env.env_map();
         let provider_custom_vars = provider_launch_env.custom_env_map();
         let provider = provider_plan
@@ -3355,6 +3383,9 @@ impl TerminalService {
         if !matches!(cli_tool, CliTool::Pi | CliTool::Omp) {
             env_vars.extend(provider_vars.clone());
         }
+        if redact_route.is_routed() {
+            redact_gateway_launch::ensure_loopback_no_proxy(&mut env_vars);
+        }
         let emitter = self.emitter.read().clone().ok_or_else(|| {
             anyhow!("TerminalService not initialized: emitter not set (call set_emitter first)")
         })?;
@@ -3363,6 +3394,10 @@ impl TerminalService {
         })?;
         let settings_service = self.settings_service.clone();
         let session_id = Uuid::new_v4().to_string();
+        if let Some(token) = redact_route.token() {
+            crate::services::redact_gateway::RedactGateway::global()
+                .bind_session(token, &session_id);
+        }
         let managed_pi_state_cleanup = (matches!(cli_tool, CliTool::Pi | CliTool::Omp)
             && provider_plan.mode == ProviderMode::Managed
             && ssh.is_none()
@@ -4467,6 +4502,8 @@ impl TerminalService {
             "launch.session.registered",
             "ok",
         );
+        // 会话已登记：之后由会话退出 / 关闭撤网关路由。
+        redact_route.disarm();
 
         // 启动输出批量合并线程（减少 IPC 事件频率，防止 WKWebView 主线程死锁）
         // 策略：≥16KB 或固定截止时间刷出；普通输出 16ms，键盘交互期间 2ms。
@@ -5283,6 +5320,7 @@ impl TerminalService {
             if let Ok(mut input_mutexes) = input_mutexes_for_wait.lock() {
                 input_mutexes.remove(&sid);
             }
+            crate::services::redact_gateway::RedactGateway::global().release_session(&sid);
             if let Ok(mut sessions) = sessions_for_wait.lock() {
                 // 移除前保存 output_buffer 到 dead_buffers，供事后读取
                 if let Some(session) = sessions.remove(&sid) {
@@ -6042,6 +6080,7 @@ impl TerminalService {
                 .map_err(|_| AppError::from("sessions lock poisoned"))?;
             sessions.remove(session_id)
         }; // sessions lock 在此释放
+        crate::services::redact_gateway::RedactGateway::global().release_session(session_id);
 
         // 提前广播 kill 事件：`sessions.remove` 之后 `get_session_status` 已查不到本会话，
         // 若拖到 cleanup + `process.kill()`（Windows 杀进程树可达数百 ms）之后才 emit，

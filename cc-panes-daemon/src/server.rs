@@ -119,9 +119,10 @@ impl DaemonConfig {
         self.inner.settings_reload.lock().service = Some(settings);
     }
 
-    /// 建会话前重读设置（≤ 每 2 s 一次）。读/解析失败只记日志并沿用内存旧值：
-    /// 半写瞬态不该让建会话失败，也绝不回落默认值（`reload_from_disk` 已保证）。
-    /// 返回是否真的发起了一次重读（测试用）。
+    /// 建会话前重读设置：文件没变时 ≤ 每 2 s 一次（批量恢复不狂读文件）；文件变了立刻重读
+    /// ——隐私开关（如脱敏网关）刚打开就建会话，不能拿旧值决定直连（docs/117）。
+    /// 读/解析失败只记日志并沿用内存旧值：半写瞬态不该让建会话失败，也绝不回落默认值
+    /// （`reload_from_disk` 已保证）。返回是否真的发起了一次重读（测试用）。
     pub(crate) fn reload_settings_if_due(&self) -> bool {
         let now = Instant::now();
         let service = {
@@ -129,10 +130,13 @@ impl DaemonConfig {
             let Some(service) = gate.service.clone() else {
                 return false;
             };
-            if !settings_reload_due(gate.last_reload_at, now) {
+            let stamp = config_stamp(service.config_path());
+            let changed = stamp.is_some() && stamp != gate.last_stamp;
+            if !changed && !settings_reload_due(gate.last_reload_at, now) {
                 return false;
             }
             gate.last_reload_at = Some(now);
+            gate.last_stamp = stamp;
             service
         };
         if service.config_path().exists() {
@@ -144,6 +148,24 @@ impl DaemonConfig {
             }
         }
         true
+    }
+
+    /// 立刻重读设置（不受 2 s 限频），返回重读后的设置服务。脱敏网关启动预检用：
+    /// app 刚打开开关就建会话时，daemon 不能拿 2 s 前的旧值决定「直连还是走网关」。
+    pub(crate) fn force_reload_settings(&self) -> Option<Arc<SettingsService>> {
+        let service = {
+            let mut gate = self.inner.settings_reload.lock();
+            let service = gate.service.clone()?;
+            gate.last_reload_at = Some(Instant::now());
+            gate.last_stamp = config_stamp(service.config_path());
+            service
+        };
+        if service.config_path().exists() {
+            if let Err(error) = service.reload_from_disk() {
+                tracing::warn!(error = %error, "redact gateway prepare: settings reload failed");
+            }
+        }
+        Some(service)
     }
 
     fn restore_creation_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -425,6 +447,14 @@ struct DaemonState {
 struct SettingsReloadGate {
     service: Option<Arc<SettingsService>>,
     last_reload_at: Option<Instant>,
+    /// 上次重读时 config.toml 的 (mtime, 长度)。文件变了就不受 2 s 限频约束。
+    last_stamp: Option<(SystemTime, u64)>,
+}
+
+/// config.toml 的变更戳；读不到元数据时 `None`（按「没变」处理，交给时间窗）。
+fn config_stamp(path: &FsPath) -> Option<(SystemTime, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 /// 一条会话写权限租约。
@@ -712,6 +742,8 @@ pub fn router(config: DaemonConfig) -> Router {
             get(find_session_by_launch),
         )
         .route("/api/sessions/{id}/hook-status", post(hook_status))
+        .route("/api/sessions/{id}/redactions", get(get_redaction_stats))
+        .route("/api/redact-gateway/prepare", post(prepare_redact_gateway))
         .route(
             "/api/sessions/{id}/resource-policy",
             post(set_resource_policy),
@@ -1258,6 +1290,36 @@ async fn get_terminal_flow_diagnostics(
     Ok(Json(
         config.terminal_backend().get_terminal_flow_diagnostics(&id),
     ))
+}
+
+/// 脱敏网关的会话统计（docs/117）。不经网关的会话返回 `null`；旧 daemon 无此路由（404）。
+async fn get_redaction_stats(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<
+    Json<Option<cc_panes_core::services::redact_gateway::RedactionStats>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    authorize(&headers, config.token())?;
+    Ok(Json(config.terminal_backend().get_redaction_stats(&id)))
+}
+
+/// 启动前预检（docs/117）：立刻重读设置，回答「开关是否已开」。app 据此确认 daemon
+/// 不会拿旧值直连；旧 daemon 没有这条路由（404），app 会拒绝启动。
+async fn prepare_redact_gateway(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    authorize(&headers, config.token())?;
+    let enabled = config
+        .force_reload_settings()
+        .is_some_and(|settings| settings.get_settings().privacy.redact_gateway);
+    Ok(Json(serde_json::json!({
+        "supported": true,
+        "enabled": enabled,
+        "running": cc_panes_core::services::redact_gateway::RedactGateway::global().is_running(),
+    })))
 }
 
 async fn get_session_status(
@@ -2441,7 +2503,7 @@ mod tests {
     }
 
     #[test]
-    fn reload_settings_if_due_picks_up_on_disk_changes_at_most_once_per_window() {
+    fn reload_settings_if_due_rereads_changed_files_immediately_and_otherwise_once_per_window() {
         let backend = Arc::new(MockTerminalBackend::default());
         let config = test_config("test-token", "127.0.0.1:12345", backend);
         // 未注册设置服务：静默不动。
@@ -2470,14 +2532,18 @@ mod tests {
             50
         );
 
-        // 2 s 窗口内再改：本次不重读，沿用上次值。
+        // 2 s 窗口内文件没变：不重读。
+        assert!(!config.reload_settings_if_due());
+
+        // 2 s 窗口内文件变了：立刻重读（隐私开关刚打开就建会话不能用旧值，docs/117）。
         app_settings.terminal.daemon_orphan_ttl_minutes = 70;
         writer.update_settings(app_settings).unwrap();
-        assert!(!config.reload_settings_if_due());
+        assert!(config.reload_settings_if_due());
         assert_eq!(
             settings.get_settings().terminal.daemon_orphan_ttl_minutes,
-            50
+            70
         );
+        assert!(!config.reload_settings_if_due());
     }
 
     #[tokio::test]
@@ -3402,6 +3468,64 @@ mod tests {
         assert_eq!(health.service, "cc-panes-daemon");
         assert_eq!(health.pid, std::process::id());
         assert_eq!(health.started_at, expected_started_at);
+    }
+
+    /// 脱敏网关（docs/117）：预检路由立刻重读设置并如实回答开关状态；统计路由对不经网关的
+    /// 会话返回 null。两条都要鉴权。
+    #[tokio::test]
+    async fn redact_gateway_routes_require_auth_and_report_the_fresh_setting() {
+        let config = test_config(
+            "secret",
+            "127.0.0.1:18082",
+            Arc::new(MockTerminalBackend::default()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let writer = SettingsService::new_with_config_path(config_path.clone());
+        let settings = Arc::new(SettingsService::new_with_config_path(config_path));
+        config.set_settings_service(settings.clone());
+        // 先触发一次限频重读：之后 2 s 内普通路径不会再读文件。
+        assert!(config.reload_settings_if_due());
+        let mut on = writer.get_settings();
+        on.privacy.redact_gateway = true;
+        writer.update_settings(on).unwrap();
+
+        let app = router(config);
+        let prepare = |auth: bool| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/api/redact-gateway/prepare");
+            if auth {
+                builder = builder.header(header::AUTHORIZATION, "Bearer secret");
+            }
+            builder.body(Body::from("{}")).unwrap()
+        };
+        let unauthorized = app.clone().oneshot(prepare(false)).await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let response = app.clone().oneshot(prepare(true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["supported"], true);
+        assert_eq!(
+            body["enabled"], true,
+            "prepare must bypass the 2 s reload window"
+        );
+
+        let stats = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sessions/session-1/redactions")
+                    .header(header::AUTHORIZATION, "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.status(), StatusCode::OK);
+        let body = to_bytes(stats.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], b"null");
     }
 
     #[tokio::test]

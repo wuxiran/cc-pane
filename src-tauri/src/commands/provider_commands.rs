@@ -3,8 +3,9 @@ use crate::services::{CcSwitchImportReport, ProviderService};
 use crate::utils::AppResult;
 use cc_panes_core::services::{
     CreateLoginAccountRequest, DeleteAccountOutcome, ExternalProviderPreview,
-    ExternalProviderSource, LoginAccountService, LoginAccountStatus, LoginAccountView,
-    LoginCommand, ProviderApiCredentials, ProviderEnvPreviewEntry, SettingsService,
+    ExternalProviderSource, LaunchEnvOptions, LoginAccountService, LoginAccountStatus,
+    LoginAccountView, LoginCommand, ProviderApiCredentials, ProviderEnvPreviewEntry,
+    SettingsService,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -40,8 +41,15 @@ pub fn preview_provider_env(
     account_id: Option<String>,
     cli_tool: Option<String>,
     service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
 ) -> AppResult<Vec<ProviderEnvPreviewEntry>> {
-    Ok(service.preview_env(&provider_id, account_id.as_deref(), cli_tool.as_deref())?)
+    let options = LaunchEnvOptions::from_privacy(&settings.get_settings().privacy);
+    Ok(service.preview_env(
+        &provider_id,
+        account_id.as_deref(),
+        cli_tool.as_deref(),
+        options,
+    )?)
 }
 
 /// 测试连接 / 拉模型列表 / 一次性补全用：读出某个账号的密钥与接口地址。

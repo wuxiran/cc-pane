@@ -66,7 +66,7 @@
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
-    "privacy": "privacy security purity relay injection proxy channel"
+    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account"
   },
   "groups": {
     "application": "Application",
@@ -1880,9 +1880,15 @@
   "privacy": {
     "title": "Privacy & security",
     "description": "Features that call models or change how CLIs reach them live here. All are off by default.",
-    "notice": "Everything here is off by default; entry points appear only after you turn a feature on. They apply only to API-key providers you configured and never touch subscription sign-ins such as Claude or Codex.",
+    "notice": "Everything here is off by default and takes effect only after you turn it on. Features that change requests or launch environments apply only to API-key accounts you configured and never touch subscription sign-ins such as Claude or Codex.",
     "channelPurity": "Channel purity checks",
-    "channelPurityDesc": "Shows a purity badge on provider cards, the home Agent list and the CLI tab menu, to check whether a relay adds hidden prompts, wraps identities or substitutes models. A check calls the models for real and costs a little; it only runs when you start it."
+    "channelPurityDesc": "Shows a purity badge on provider cards, the home Agent list and the CLI tab menu, to check whether a relay adds hidden prompts, wraps identities or substitutes models. A check calls the models for real and costs a little; it only runs when you start it.",
+    "disableTelemetry": "Turn off agent telemetry",
+    "disableTelemetryDesc": "When a session starts with a provider's API-key account that actually carries a key, turns off each CLI's official telemetry and error reporting: environment variables for Claude Code and Grok, the launch argument analytics.enabled=false for Codex. For Gemini CLI only OpenTelemetry can be turned off; turn off usage statistics in Gemini's own settings. Subscription sign-ins, accounts without a key and System default are not affected, and variables you set yourself on the provider or account win. Shown in the provider's environment preview. Applies to sessions started afterwards; while the background service (daemon) has not been replaced it still builds launches the old way, so only new sessions after it is replaced are covered.",
+    "hideAccounts": "Hide accounts for screenshots",
+    "hideAccountsDesc": "Masks anything that identifies you, such as account names, sign-in emails, Magpie route accounts and relay URL domains, so screenshots are safe to share. Only changes what this device displays; no settings are changed, and account fields you are editing stay visible.",
+    "redactGateway": "Secret redaction gateway",
+    "redactGatewayDesc": "Requests to the model first pass through a gateway on this computer, which replaces API keys, tokens, private keys, passwords in URLs and secret values from .env-style lines (whole NAME=value lines) with placeholders before forwarding. JSON / YAML key-value forms (such as \"apiKey\": \"…\") are only caught when the value has a vendor prefix, and personal data such as emails is not touched. Covers only Claude Code and Codex terminal sessions started on this computer with an API-key account (including local-gateway providers), plus Codex Agent Chat; subscription sign-ins, WSL / SSH sessions and other CLIs do not go through it. While it is on, Claude Agent Chat cannot be guaranteed to go through the gateway and is refused. If the gateway is unavailable the session refuses to start instead of connecting directly. Note: the model sees placeholders, so if you ask it to rewrite a file that contains secrets it may write the placeholders back to disk. Applies to sessions started afterwards."
   },
   "providerExport": {
     "title": "Export to phone",

@@ -7,6 +7,7 @@ import type { PurityReport, PurityStatus } from "@/services";
 import { useChannelPurityStore } from "@/stores/useChannelPurityStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { createTestSettings } from "@/test/utils/testData";
+import { DEFAULT_PRIVACY_SETTINGS } from "@/types/settings";
 import type { Provider } from "@/types/provider";
 import PurityBadge from "./PurityBadge";
 
@@ -78,7 +79,7 @@ beforeEach(() => {
   purity.start.mockResolvedValue(undefined);
   toastErr.mockClear();
   useChannelPurityStore.setState({ reports: {}, job: null, loaded: false });
-  useSettingsStore.setState({ settings: createTestSettings({ privacy: { channelPurity: true } }) });
+  useSettingsStore.setState({ settings: createTestSettings({ privacy: { ...DEFAULT_PRIVACY_SETTINGS, channelPurity: true } }) });
 });
 
 describe("PurityBadge", () => {

@@ -249,6 +249,7 @@ mod tests {
                 config_dir: None,
                 codex_wire_api: None,
                 is_default: false,
+                disable_telemetry: false,
             }),
             executable_override: None,
             issued_session_id: None,

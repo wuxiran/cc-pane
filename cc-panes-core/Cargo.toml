@@ -47,8 +47,16 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 ssh2 = "0.9.6"
 # 资源库技能（docs/109 第 2 批）要在 cc-panes-web 的 REST 里也能探测 / 检查 GitHub 仓库，
 # 抓取器因此从 src-tauri 挪进 core。版本与特性和 src-tauri 对齐，工作区内不会多编一份。
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+# socks：脱敏网关出站要能走 socks5 代理（与 CLI 同一个代理）；src-tauri 已开同一 feature，锁文件不新增依赖。
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "socks"] }
 futures-util = "0.3"
+# 脱敏网关（docs/117）：本机 HTTP 入口 + 规则 + 请求体解压。axum 只开 tokio/http1，
+# 版本与 daemon / src-tauri 对齐，工作区内不多编一份。
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+regex = "1"
+brotli-decompressor = "5"
+# Codex 的请求压缩用 zstd；纯 Rust 解码器，工作区已在用。
+ruzstd = "0.7"
 
 [features]
 default = ["secret-service"]

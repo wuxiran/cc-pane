@@ -16,6 +16,7 @@ import { useProvidersStore } from "@/stores/useProvidersStore";
 import type { LaunchProfile } from "@/types/launch-profile";
 import type { Provider } from "@/types/provider";
 import { handleErrorSilent } from "@/utils/errorHandler";
+import { useSensitive, type SensitiveMasker } from "@/hooks/useSensitive";
 
 interface LaunchProfileBadgeProps {
   session: LaunchProfileSessionInput;
@@ -29,16 +30,17 @@ const NO_PROVIDERS: Provider[] = [];
 
 type Translate = (key: string, options?: Record<string, string | undefined>) => string;
 
-function credentialLabel(credential: LaunchCredentialDisplay | null, t: Translate): string {
+/** `mask`：「截图隐藏账号」的打码函数，只作用于账号名（登录账号名 / 中转下的账号）。 */
+function credentialLabel(credential: LaunchCredentialDisplay | null, t: Translate, mask: SensitiveMasker): string {
   if (!credential) return t("launchProfileBadgeUnknownValue");
   switch (credential.kind) {
     case "cli":
       return t("launchProfileBadgeCredentialCli");
     case "login":
-      return t("launchProfileBadgeCredentialLogin", { name: credential.name });
+      return t("launchProfileBadgeCredentialLogin", { name: mask(credential.name) });
     case "relay":
       return credential.accountName
-        ? t("launchProfileBadgeCredentialRelayAccount", { name: credential.name, account: credential.accountName })
+        ? t("launchProfileBadgeCredentialRelayAccount", { name: credential.name, account: mask(credential.accountName) })
         : t("launchProfileBadgeCredentialRelay", { name: credential.name });
     case "missingRelay":
       return t("launchProfileBadgeCredentialMissing");
@@ -72,6 +74,7 @@ function useEnsureLaunchProfilesLoaded(enabled: boolean) {
 export default function LaunchProfileBadge({ session, mode, className }: LaunchProfileBadgeProps) {
   const { t: rawT } = useTranslation("panes");
   const t: Translate = (key, options) => String(rawT(key as never, options as never));
+  const mask = useSensitive();
   // 加载失败或旧数据可能留下非数组，兜成空表（只读展示不该把状态栏带崩）。
   const profiles = useLaunchProfilesStore((state) => state.profiles) ?? NO_PROFILES;
   const profilesLoaded = useLaunchProfilesStore((state) => state.loaded);
@@ -111,7 +114,7 @@ export default function LaunchProfileBadge({ session, mode, className }: LaunchP
           <dt className="opacity-70">{t("launchProfileBadgeTitle")}</dt>
           <dd className="break-words">{profileLine(display, t)}</dd>
           <dt className="opacity-70">{t("launchProfileBadgeCredential")}</dt>
-          <dd className="break-words">{credentialLabel(display.credential, t)}</dd>
+          <dd className="break-words">{credentialLabel(display.credential, t, mask)}</dd>
           <dt className="opacity-70">{t("launchProfileBadgeModel")}</dt>
           <dd className="break-words">{display.model ?? t("launchProfileBadgeModelDefault")}</dd>
         </dl>
