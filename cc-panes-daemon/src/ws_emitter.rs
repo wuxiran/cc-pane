@@ -442,6 +442,10 @@ impl EventEmitter for WsEmitter {
                 if let Some(end_seq) = payload.get("endSeq").and_then(Value::as_u64) {
                     message["endSeq"] = end_seq.into();
                 }
+                // PTY 网格随 resize 后第一批输出下发（镜像客户端换网格用），旧客户端忽略。
+                if let Some(geometry) = payload.get("geometry").filter(|v| v.is_object()) {
+                    message["geometry"] = geometry.clone();
+                }
                 let delivered = self.publish(session_id, message.to_string());
                 if !delivered {
                     // B-5 记账契约（terminal_service.rs 合批线程注释）：emit 返回
@@ -785,6 +789,29 @@ mod tests {
         let without_seq: serde_json::Value =
             serde_json::from_str(&rx.try_recv().expect("no-seq message")).expect("json");
         assert_eq!(without_seq, serde_json::json!({"type":"output","data":"y"}));
+    }
+
+    /// resize 后第一批输出带的 PTY 网格必须透传（镜像客户端据此换网格）。
+    #[test]
+    fn output_geometry_is_forwarded_when_present() {
+        let emitter = WsEmitter::new();
+        let mut rx = emitter.subscribe("session-1");
+        emitter
+            .emit(
+                EV::TERMINAL_OUTPUT,
+                serde_json::json!({
+                    "sessionId": "session-1",
+                    "data": "x",
+                    "geometry": {"cols": 200, "rows": 50},
+                }),
+            )
+            .expect("output emit with geometry");
+        let message: serde_json::Value =
+            serde_json::from_str(&rx.try_recv().expect("message")).expect("json");
+        assert_eq!(
+            message,
+            serde_json::json!({"type":"output","data":"x","geometry":{"cols":200,"rows":50}})
+        );
     }
 
     /// 补拍请求走 control 的独立入口（DedicatedApi），同样不能静默丢。

@@ -1,11 +1,13 @@
 import SwiftTerm
 import SwiftUI
 import UIKit
+import os
+
+private let log = Logger(subsystem: "com.ccpanes.ios", category: "terminal-host")
 
 /// SwiftUI 包装：把 SwiftTerm 的 TerminalView 绑定到 TerminalSession。
 struct TerminalHost: UIViewRepresentable {
     let session: TerminalSession
-    let fitRequest: Int
     /// iPad 多窗格：一次性键盘请求的序号（⌘[ / ⌘] 切窗格后接住键盘）。0 = 没有发给本格的请求。
     /// 只在出现**新的非零序号**时抢焦点；回到 0 不算新请求（点按切窗格不弹软键盘）。
     var focusRequest = 0
@@ -17,6 +19,7 @@ struct TerminalHost: UIViewRepresentable {
     func makeUIView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
         container.onInput = { [weak session] text in session?.send(text) }
+        container.onLocalGrid = { [weak session] grid in session?.localGridChanged(grid) }
         session.sink = container
         return container
     }
@@ -35,18 +38,11 @@ struct TerminalHost: UIViewRepresentable {
                 consumed?(serial)
             }
         }
-        if context.coordinator.lastFit != fitRequest {
-            context.coordinator.lastFit = fitRequest
-            if fitRequest > 0, let grid = container.comfortableGrid() {
-                session.resizePty(cols: grid.cols, rows: grid.rows)
-            }
-        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator {
-        var lastFit = 0
         var lastFocus = 0
     }
 }
@@ -58,12 +54,15 @@ enum TerminalFocusGate {
 
 /// 承载 TerminalView 的容器。
 ///
-/// 共享 PTY 的网格属于电脑端：默认不 resize，而是按 PTY 列数缩小字号，让本端
-/// 网格列数恰好等于 PTY 列数（否则 Ink 等 TUI 的折行/光标定位会错乱）。用户点
-/// 「适配手机」才把 PTY 改成手机舒适网格。
+/// 共享 PTY 的网格属于 PTY（通常由电脑端决定）：本端终端的列数 / 行数**恒等于**
+/// PTY 网格，绝不按窗格宽度重新折行——否则 Ink 等 TUI 的光标相对定位、擦行、
+/// 分隔线全部错位。窗格放不下时先缩字号（不低于 `minFontSize`），再放不下就在
+/// 外层 viewport 里横向 / 纵向滚动。「适配本机」则反过来把 PTY 改成本机网格。
 @MainActor
 final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     var onInput: ((String) -> Void)?
+    /// 本机窗格以舒适字号能容纳的网格（「适配本机」用），布局变化时上报。
+    var onLocalGrid: ((TerminalGeometry) -> Void)?
     var ptyGeometry: TerminalGeometry? {
         didSet { if oldValue != ptyGeometry { setNeedsLayout() } }
     }
@@ -74,6 +73,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     }
 
     private var terminalView: TerminalView
+    /// 终端比窗格大时（已到最小字号）承担滚动；放得下时内容尺寸 = 窗格，不滚。
+    private let viewport = UIScrollView()
     private lazy var touchRecognizer: UITapGestureRecognizer = {
         let recognizer = UITapGestureRecognizer(target: self, action: #selector(touched))
         recognizer.cancelsTouchesInView = false
@@ -83,15 +84,29 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         return recognizer
     }()
     private var appliedFontSize: CGFloat = 0
+    private var appliedGrid: TerminalGeometry?
+    private var reportedLocalGrid: TerminalGeometry?
+    /// SwiftTerm 实际生效的网格（sizeChanged 回报），用于核对是否与 PTY 一致。
+    private(set) var renderedGrid: TerminalGeometry?
 
     private var maxFontSize: CGFloat {
         traitCollection.horizontalSizeClass == .regular ? 15 : 13
+    }
+
+    private var minFontSize: CGFloat {
+        traitCollection.horizontalSizeClass == .regular ? 6 : 5
     }
 
     override init(frame: CGRect) {
         terminalView = TerminalView(frame: .zero)
         super.init(frame: frame)
         backgroundColor = .black
+        viewport.backgroundColor = .black
+        viewport.bounces = false
+        viewport.showsHorizontalScrollIndicator = true
+        viewport.contentInsetAdjustmentBehavior = .never
+        viewport.keyboardDismissMode = .none
+        addSubview(viewport)
         installTerminalView()
         addGestureRecognizer(touchRecognizer)
     }
@@ -115,10 +130,18 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.removeFromSuperview()
         terminalView = TerminalView(frame: .zero)
         appliedFontSize = 0
+        appliedGrid = nil
+        renderedGrid = nil
         ptyGeometry = geometry
         installTerminalView()
-        layoutIfNeeded()
+        applyLayout()
         if wasFirstResponder { _ = terminalView.becomeFirstResponder() }
+    }
+
+    func resize(geometry: TerminalGeometry) {
+        // 同步换网格：紧随其后的 write 必须按新网格解析
+        ptyGeometry = geometry
+        applyLayout()
     }
 
     func write(_ text: String) {
@@ -129,34 +152,75 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let cols = ptyGeometry?.cols ?? 0
-        let size = cols > 0 ? fittingFontSize(cols: cols) : maxFontSize
-        if abs(size - appliedFontSize) > 0.01 {
-            appliedFontSize = size
-            terminalView.font = Self.font(size)
-        }
-        var width = bounds.width
-        if cols > 0 {
-            // 恰好 cols 列宽 + 半格余量，避免像素取整少一列
-            width = min(bounds.width, CGFloat(cols) * Self.cellWidth(appliedFontSize) + Self.cellWidth(appliedFontSize) * 0.5)
-        }
-        terminalView.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+        applyLayout()
     }
 
-    /// 以舒适字号计算的手机网格（「适配手机」用）。
+    private func applyLayout() {
+        viewport.frame = bounds
+        let hasBounds = bounds.width > 0 && bounds.height > 0
+        if hasBounds { reportLocalGrid() }
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        guard let grid = ptyGeometry else {
+            // 网格未知（旧服务端）：按窗格自适应
+            guard hasBounds else { return }
+            setFontSize(maxFontSize)
+            setTerminalFrame(bounds.size)
+            viewport.contentSize = bounds.size
+            terminalView.layoutIfNeeded()
+            return
+        }
+        // 窗格还没尺寸（快照先于首次布局到达）也要先把网格定成 PTY 网格：否则 SwiftTerm
+        // 按默认 80 列解析回放，等布局落定再 resize 时整屏已经折乱
+        let size = hasBounds
+            ? TerminalCellMetrics.fittingFontSize(
+                cols: grid.cols, rows: grid.rows, in: bounds.size,
+                maxSize: maxFontSize, minSize: minFontSize, scale: scale)
+            : (appliedFontSize > 0 ? appliedFontSize : maxFontSize)
+        let cell = TerminalCellMetrics.cell(fontSize: size, scale: scale)
+        // 恰好 cols×rows 格 + 半格余量：SwiftTerm 按 floor(边长 / 格) 取网格，余量吸收浮点误差
+        let content = CGSize(width: CGFloat(grid.cols) * cell.width + cell.width / 2,
+                             height: CGFloat(grid.rows) * cell.height + cell.height / 2)
+        let regrid = grid != appliedGrid || abs(size - appliedFontSize) > 0.01
+        // 先定 frame 再换字号：换字号时 SwiftTerm 按当前 frame 重算网格，一步到位不经过中间网格
+        setTerminalFrame(content)
+        setFontSize(size)
+        viewport.contentSize = content
+        terminalView.layoutIfNeeded()
+        if regrid, hasBounds {
+            appliedGrid = grid
+            // 放不下时（已到最小字号）停在左下：TUI 的输入框与状态行在底部
+            let bottom = max(0, content.height - bounds.height)
+            viewport.contentOffset = CGPoint(x: 0, y: bottom)
+            if let rendered = renderedGrid, rendered != grid {
+                log.error("grid mismatch: pty \(grid.cols)x\(grid.rows) rendered \(rendered.cols)x\(rendered.rows)")
+            }
+        }
+    }
+
+    private func setFontSize(_ size: CGFloat) {
+        guard abs(size - appliedFontSize) > 0.01 else { return }
+        appliedFontSize = size
+        terminalView.font = TerminalCellMetrics.font(size)
+    }
+
+    private func setTerminalFrame(_ size: CGSize) {
+        let frame = CGRect(origin: .zero, size: size)
+        if terminalView.frame != frame { terminalView.frame = frame }
+    }
+
+    private func reportLocalGrid() {
+        guard let grid = comfortableGrid(), grid != reportedLocalGrid else { return }
+        reportedLocalGrid = grid
+        onLocalGrid?(grid)
+    }
+
+    /// 以舒适字号计算的本机网格（「适配本机」用）。
     func comfortableGrid() -> TerminalGeometry? {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let size = maxFontSize
-        let cols = Int(bounds.width / Self.cellWidth(size))
-        let rows = Int(bounds.height / (Self.font(size).lineHeight.rounded(.up)))
+        let cell = TerminalCellMetrics.cell(fontSize: maxFontSize, scale: window?.screen.scale ?? UIScreen.main.scale)
+        let cols = Int(bounds.width / cell.width)
+        let rows = Int(bounds.height / cell.height)
         return TerminalGeometry(cols: max(cols, 20), rows: max(rows, 5))
-    }
-
-    private func fittingFontSize(cols: Int) -> CGFloat {
-        let perPoint = Self.cellWidth(100) / 100
-        let fit = bounds.width / (CGFloat(cols) * perPoint)
-        return max(4, min(maxFontSize, (fit * 4).rounded(.down) / 4))
     }
 
     private func installTerminalView() {
@@ -166,18 +230,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.optionAsMetaKey = true
         // 换掉 SwiftTerm 默认按键栏：⌃C / ⇧Tab / ⌃O / ⌃R 一键可达，F 键收进「更多」（TerminalKeyBar.swift）
         terminalView.inputAccessoryView = TerminalKeyBar(terminalView: terminalView)
-        addSubview(terminalView)
+        viewport.addSubview(terminalView)
         setNeedsLayout()
-    }
-
-    private static func font(_ size: CGFloat) -> UIFont {
-        UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
-    }
-
-    private static func cellWidth(_ size: CGFloat) -> CGFloat {
-        let scale = UIScreen.main.scale
-        let w = ("W" as NSString).size(withAttributes: [.font: font(size)]).width
-        return (w * scale).rounded(.up) / scale
     }
 
     // MARK: TerminalViewDelegate
@@ -189,7 +243,10 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         onInput?(text)
     }
 
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        guard source === terminalView else { return }
+        renderedGrid = TerminalGeometry(cols: newCols, rows: newRows)
+    }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}

@@ -222,6 +222,10 @@ pub struct TerminalOutput {
     /// None = 该路径不产 seq（轮询降级 / 旧 daemon）；旧端收到多字段自然忽略。
     #[serde(default, rename = "endSeq", skip_serializing_if = "Option::is_none")]
     pub end_seq: Option<u64>,
+    /// 本批之前 PTY 刚被 resize 成的网格（只在 resize 后的第一批带）。镜像客户端
+    /// 据此在写本批前把本地网格换成 PTY 网格；旧端忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<TerminalGeometry>,
 }
 
 /// 单会话的输出投递水位（B-5 诊断）。

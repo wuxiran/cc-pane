@@ -7,7 +7,8 @@ private let log = Logger(subsystem: "com.ccpanes.ios", category: "terminal-socke
 enum TerminalEvent: Sendable, Equatable {
     /// WS 握手完成（didOpen）：连接已被证明可用，重连退避据此清零。
     case opened
-    case output(String, endSeq: UInt64?)
+    /// `geometry`：PTY 刚被 resize 成的网格（只在 resize 后第一批带；旧服务端不发）。
+    case output(String, endSeq: UInt64?, geometry: TerminalGeometry? = nil)
     case exit(Int?)
     case desync
     case closed
@@ -79,6 +80,14 @@ final class TerminalSocket: @unchecked Sendable {
         task.send(.string(text)) { _ in }
     }
 
+    static func parseGeometry(_ value: Any?) -> TerminalGeometry? {
+        guard let dict = value as? [String: Any],
+              let cols = (dict["cols"] as? NSNumber)?.intValue,
+              let rows = (dict["rows"] as? NSNumber)?.intValue,
+              cols >= 2, rows >= 1 else { return nil }
+        return TerminalGeometry(cols: cols, rows: rows)
+    }
+
     static func parse(_ message: URLSessionWebSocketTask.Message) -> TerminalEvent? {
         let data: Data
         switch message {
@@ -91,7 +100,7 @@ final class TerminalSocket: @unchecked Sendable {
         switch type {
         case "output":
             let seq = (obj["endSeq"] as? NSNumber)?.uint64Value
-            return .output(obj["data"] as? String ?? "", endSeq: seq)
+            return .output(obj["data"] as? String ?? "", endSeq: seq, geometry: parseGeometry(obj["geometry"]))
         case "exit":
             return .exit((obj["exitCode"] as? NSNumber)?.intValue)
         case "killed", "sessionKilled":

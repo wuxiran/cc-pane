@@ -521,6 +521,7 @@ impl TerminalDaemonEventBridge {
                     session_id: session_id.to_string(),
                     data,
                     end_seq,
+                    geometry: None,
                 })?,
             ),
             CursorDelta::Resync => self.emit_to_webview(
@@ -555,6 +556,7 @@ impl TerminalDaemonEventBridge {
                         data: delta,
                         // 轮询降级路径按快照差分产出，坐标系与 raw seq 无关，不产 seq。
                         end_seq: None,
+                        geometry: None,
                     })?,
                 )?;
             }
