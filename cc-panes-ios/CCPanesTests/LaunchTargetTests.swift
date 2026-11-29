@@ -41,6 +41,26 @@ final class LaunchTargetTests: XCTestCase {
         XCTAssertEqual(target.with(project: nil).request?.cwd, "/w")
     }
 
+    /// Agent 对话：未指定工作空间 → Agent Chat 常驻工作空间 → 默认工作空间（桌面 residentAgentChatCwd）；
+    /// 不可启动 / 已归档的不进候选；项目可选。
+    func testChatDefaultsToAgentChatWorkspaceAndProjectIsOptional() throws {
+        let book = try workspace(#"{"name":"book","path":"/w","projects":[{"id":"p1","path":"/w/app"}]}"#)
+        let empty = try workspace(#"{"name":"empty","projects":[]}"#)
+        let old = try workspace(#"{"name":"old","path":"/o","archivedAt":"2026-01-01","projects":[]}"#)
+        let home = try workspace(#"{"name":"default","path":"/d","isDefault":true,"projects":[]}"#)
+        let chat = try workspace(#"{"name":"agent-chat","path":"/ac","isAgentChat":true,"projects":[]}"#)
+        let all = [book, empty, old, home, chat]
+        XCTAssertEqual(LaunchTarget.chatWorkspaces(all).map(\.name), ["agent-chat", "book", "default"])
+        XCTAssertEqual(LaunchTarget.defaultChatWorkspace(all)?.name, "agent-chat")
+        XCTAssertEqual(LaunchTarget.defaultChatWorkspace([book, home])?.name, "default")
+        XCTAssertEqual(LaunchTarget.defaultChatWorkspace([empty, book])?.name, "book")
+        XCTAssertNil(LaunchTarget.defaultChatWorkspace([empty, old]))
+        XCTAssertEqual(chat.launchLabel, "Agent Chat")
+        let target = LaunchTarget(computerId: "c", workspace: book)
+        XCTAssertEqual(target.chatCwd, "/w")
+        XCTAssertEqual(target.with(project: book.projects[0]).chatCwd, "/w/app")
+    }
+
     func testKeyBarModeFollowsHardwareKeyboardInAuto() {
         XCTAssertTrue(TerminalKeyBarMode.auto.showsKeyBar(hardwareKeyboard: false))
         XCTAssertFalse(TerminalKeyBarMode.auto.showsKeyBar(hardwareKeyboard: true))

@@ -83,6 +83,39 @@ final class IPadSidebarShotUITests: XCTestCase {
         try shot("sidebar-workspace-menu-dark")
     }
 
+    /// 行尾「⋯」点按 = 长按同一份菜单；「新建 Agent 对话」直接落在该工作空间（不再必选项目）。
+    func testWorkspaceMoreButtonAndNewChat() throws {
+        try skipUnlessPad()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(expanded: "")
+        let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+                                                    "cc-pane", "的更多操作")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        try shot("sidebar-workspace-more-dark")
+        more.tap()
+        // 侧栏「最近」头也有同名按钮：只点菜单里的那一项
+        let item = app.collectionViews.buttons["新建 Agent 对话"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        sleep(1)
+        try shot("sidebar-workspace-more-menu-dark")
+        item.tap()
+        XCTAssertTrue(app.navigationBars["新建对话"].waitForExistence(timeout: 5))
+        sleep(2)
+        try shot("new-chat-workspace-preset-dark")
+    }
+
+    func testSessionMoreButtonLight() throws {
+        try skipUnlessPad()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(appearance: "light", expanded: "w-infra")
+        let more = app.buttons.matching(NSPredicate(format: "label == %@", "infra (Codex) 的更多操作")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.buttons["在旁边的分屏打开"].waitForExistence(timeout: 5))
+        sleep(1)
+        try shot("sidebar-session-more-menu-light")
+    }
+
     func testSessionLongPressMenuLight() throws {
         try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft

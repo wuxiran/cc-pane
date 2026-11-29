@@ -73,3 +73,29 @@ extension LaunchTarget {
     /// 可作为落点的项目（SSH 项目不在本机启动）。
     var localProjects: [WorkspaceProject] { workspace.projects.filter { $0.ssh == nil } }
 }
+
+// MARK: - Agent 对话的落点（与终端同一套：工作空间优先、项目覆盖）
+
+extension LaunchTarget {
+    /// 新建 Agent 对话的 cwd（POST /api/acp/chats 只要求 cwd 是已存在的绝对目录）：
+    /// 选了项目 → 项目目录；否则工作空间路径 > 第一个本地项目。
+    var chatCwd: String? { request?.cwd }
+
+    /// 对话可选的工作空间：未归档、能算出 cwd。Agent Chat 常驻工作空间排最前（它是默认落点）。
+    static func chatWorkspaces(_ workspaces: [Workspace]) -> [Workspace] {
+        let usable = workspaces.filter { $0.archivedAt == nil && workspaceCwd($0) != nil }
+        return usable.filter(\.isAgentChat) + usable.filter { !$0.isAgentChat }
+    }
+
+    /// 没指定工作空间时的默认落点（桌面 `residentAgentChatCwd`）：
+    /// Agent Chat 常驻工作空间 → 默认工作空间 → 第一个能启动的工作空间。
+    static func defaultChatWorkspace(_ workspaces: [Workspace]) -> Workspace? {
+        let usable = chatWorkspaces(workspaces)
+        return usable.first(where: \.isAgentChat) ?? usable.first(where: \.isDefault) ?? usable.first
+    }
+}
+
+extension Workspace {
+    /// 落点选择器里的名字：Agent Chat 常驻工作空间显示「Agent Chat」（桌面 workspaceDisplayLabel）。
+    var launchLabel: String { isAgentChat ? (nonEmpty(alias) ?? "Agent Chat") : displayName }
+}

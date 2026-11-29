@@ -104,7 +104,8 @@ struct IPadSidebarActions {
     var palette: () -> Void
     /// 启动器（命令面板「新建会话」模式）。
     var newSession: () -> Void = {}
-    var newChat: () -> Void
+    /// 新建 Agent 对话；参数 = 落点（nil = 桌面默认落点，用户在 sheet 里选）。
+    var newChat: (LaunchTarget?) -> Void
     var launch: (LaunchTarget) -> Void
     var panel: (IPadPanel) -> Void
 }

@@ -15,7 +15,8 @@ struct IPadHomeView: View {
     @State private var palette: CommandPalette.Mode?
     @State private var panel: IPadPanel?
     @State private var launching: LaunchTarget?
-    @State private var showNewChat = false
+    /// 新建 Agent 对话（带落点 = 从工作空间行进来）。
+    @State private var newChat: NewChatRequest?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -29,7 +30,7 @@ struct IPadHomeView: View {
             }
             VStack(spacing: 0) {
                 WorkbenchTabBar(hub: hub, bench: $bench, onNewSession: { palette = .newSession },
-                                onNewChat: { showNewChat = true })
+                                onNewChat: { newChat = NewChatRequest() })
                 WorkbenchGrid(hub: hub, bench: $bench, onNewSession: { palette = .newSession })
             }
             .overlay(alignment: .leading) { if !bench.sidebarVisible { edgeSwipe } }
@@ -47,13 +48,13 @@ struct IPadHomeView: View {
         .sheet(item: $panel) { panel in
             IPadPanelSheet(panel: panel, hub: hub, opener: opener, onNewChat: {
                 self.panel = nil
-                showNewChat = true
+                newChat = NewChatRequest()
             })
         }
         .sheet(item: $launching) { target in launchSheet(target) }
-        .sheet(isPresented: $showNewChat) {
-            NewChatSheet(hub: hub) { route in
-                showNewChat = false
+        .sheet(item: $newChat) { request in
+            NewChatSheet(hub: hub, preset: request.preset) { route in
+                newChat = nil
                 open(DeckItem(chat: route))
             }
         }
@@ -86,7 +87,7 @@ struct IPadHomeView: View {
     private var sidebarActions: IPadSidebarActions {
         IPadSidebarActions(palette: { palette = .all },
                            newSession: { palette = .newSession },
-                           newChat: { showNewChat = true },
+                           newChat: { newChat = NewChatRequest(preset: $0) },
                            launch: { launching = $0 },
                            panel: { panel = $0 })
     }
@@ -128,7 +129,7 @@ struct IPadHomeView: View {
         case .launch(let target): launching = target
         case .mirror(let items): withAnimation(.snappy) { bench.mirror(items) }
         case .panel(let next): panel = next
-        case .newChat: showNewChat = true
+        case .newChat: newChat = NewChatRequest()
         case .settings: router.sheet = .settings
         }
     }
@@ -278,4 +279,10 @@ struct IPadHomeView: View {
         }
     }
     #endif
+}
+
+/// 一次「新建 Agent 对话」请求：preset 非 nil = 入口已定好落点（工作空间行），不再让用户从头选。
+struct NewChatRequest: Identifiable {
+    let id = UUID()
+    var preset: LaunchTarget?
 }

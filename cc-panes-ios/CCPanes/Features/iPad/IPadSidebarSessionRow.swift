@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 一张可点按的会话卡 + 长按菜单（桌面 WorkspaceTerminalRowMenu.tsx 的 iPad 版）。
+/// 一张可点按的会话卡 + 菜单（行尾「⋯」点按 / 长按，同一份）（桌面 WorkspaceTerminalRowMenu.tsx 的 iPad 版）。
 /// 菜单顺序同桌面，只留 iPad 能真正执行的项：
 /// [leading（任务视图的「在此项目新开 ▸」）] — 复制 ▸（复制会话 ID / 复制工作目录）· 在新窗口中打开 ·
 /// 在旁边的分屏打开（iPad 分屏） — 关闭（未置顶的终端，确认后结束会话）。
@@ -30,12 +30,15 @@ struct SidebarSessionRow<Leading: View>: View {
     }
 
     var body: some View {
-        Button { context.open(row.primary, .focused) } label: {
-            SidebarSessionCard(row: row, status: status, time: time, now: now, active: context.isActive(row))
-                .opacity(dimmed ? 0.7 : 1)
+        HStack(spacing: 0) {
+            Button { context.open(row.primary, .focused) } label: {
+                SidebarSessionCard(row: row, status: status, time: time, now: now, active: context.isActive(row))
+                    .opacity(dimmed ? 0.7 : 1)
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            SidebarMoreButton(label: "\(row.title) 的更多操作") { menu }
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
         .contextMenu { menu }
         .confirmationDialog("关闭「\(row.title)」？", isPresented: $confirmClose, titleVisibility: .visible) {
             Button("关闭", role: .destructive) { Task { await context.close(row) } }

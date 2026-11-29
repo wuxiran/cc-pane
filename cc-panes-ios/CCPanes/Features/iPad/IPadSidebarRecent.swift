@@ -41,7 +41,7 @@ struct SidebarRecentSection: View {
             .buttonStyle(.plain)
             .accessibilityLabel("最近")
             .accessibilityValue(collapsed ? "已收起" : "已展开")
-            Button(action: context.actions.newChat) {
+            Button { context.actions.newChat(nil) } label: {
                 Image(systemName: "square.and.pencil").font(.footnote.weight(.medium)).foregroundStyle(.tertiary)
                     .frame(width: 30, height: 26)
             }

@@ -43,7 +43,7 @@ struct LaunchSheet: View {
                 }
                 if !target.localProjects.isEmpty {
                     Section {
-                        locationPicker(target)
+                        LaunchProjectPicker(target: target, projectId: $projectId)
                     } footer: {
                         Text("默认在工作空间上启动（与电脑端一致）；需要时可改到某个项目目录。")
                     }
@@ -94,28 +94,10 @@ struct LaunchSheet: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(target.title).font(.title3.weight(.bold)).lineLimit(1)
-                Text(subtitle(target))
+                Text(launchSubtitle(target))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
         }
-    }
-
-    private func subtitle(_ target: LaunchTarget) -> String {
-        let path = target.request.map { abbreviatePath($0.cwd) } ?? "未设置路径"
-        return target.project == nil ? "工作空间 · \(path)" : "\(target.workspace.displayName) · \(path)"
-    }
-
-    /// 落点：工作空间（默认）/ 某个项目。
-    private func locationPicker(_ target: LaunchTarget) -> some View {
-        Picker(selection: $projectId) {
-            Label("工作空间（\(target.workspace.displayName)）", systemImage: "square.stack.3d.up").tag(String?.none)
-            ForEach(target.localProjects) { project in
-                Label(project.displayName, systemImage: "folder").tag(String?.some(project.id))
-            }
-        } label: {
-            Label("启动位置", systemImage: "scope")
-        }
-        .pickerStyle(.menu)
     }
 
     private var tiles: some View {

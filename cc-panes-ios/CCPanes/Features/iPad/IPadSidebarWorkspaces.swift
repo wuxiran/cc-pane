@@ -158,6 +158,14 @@ struct SidebarWorkspaceRow: View {
     private var dimmed: Bool { node.rows.isEmpty && !expanded }
 
     var body: some View {
+        HStack(spacing: 0) {
+            rowButton
+            SidebarMoreButton(label: "\(ws.displayName) 的更多操作") { menu }
+        }
+        .contextMenu { menu }
+    }
+
+    private var rowButton: some View {
         Button(action: toggle) {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
@@ -192,7 +200,6 @@ struct SidebarWorkspaceRow: View {
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityValue(expanded ? "已展开" : "已收起")
-        .contextMenu { menu }
     }
 
     private var icon: String {
@@ -201,7 +208,7 @@ struct SidebarWorkspaceRow: View {
         return expanded ? "folder.fill" : "folder"
     }
 
-    // MARK: - 长按菜单（桌面右键：常用启动项 → 新建 Agent 对话 → 更多启动方式 ▸）
+    // MARK: - 菜单（行尾「⋯」点按 / 长按，同一份；桌面右键：常用启动项 → 新建 Agent 对话 → 更多启动方式 ▸）
 
     /// 在工作空间上启动（工作空间路径作 cwd，桌面同口径）；启动器里可再选项目。
     private var target: LaunchTarget { LaunchTarget(computerId: context.computerId, workspace: ws) }
@@ -215,7 +222,8 @@ struct SidebarWorkspaceRow: View {
             }
             .disabled(!context.canWrite)
         }
-        Button("新建 Agent 对话", systemImage: "bubble.left.and.bubble.right", action: context.actions.newChat)
+        // 直接在这个工作空间上开（桌面同口径），sheet 里只需选引擎；项目仍可改
+        Button("新建 Agent 对话", systemImage: "bubble.left.and.bubble.right") { context.actions.newChat(target) }
         Menu {
             Button("打开启动器…", systemImage: "terminal") { context.actions.launch(target) }
         } label: {
