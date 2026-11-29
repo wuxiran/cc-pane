@@ -29,16 +29,19 @@ interface CommandDialogProps extends React.ComponentProps<typeof Dialog> {
   /** 受控的高亮项（键盘或鼠标悬浮选中的那一项的 value）。cmdk 只在受控时回调，两个要一起传。 */
   selectedValue?: string;
   onSelectedChange?: (value: string) => void;
+  /** 透传给 DialogContent：关闭时是否把焦点还给打开前的元素（preventDefault 即不还）。 */
+  onCloseAutoFocus?: (event: Event) => void;
   children: React.ReactNode;
 }
 
-function CommandDialog({ title, selectedValue, onSelectedChange, children, ...props }: CommandDialogProps) {
+function CommandDialog({ title, selectedValue, onSelectedChange, onCloseAutoFocus, children, ...props }: CommandDialogProps) {
   // 默认标题在渲染时取当前语言（调用方显式传 title 时以调用方为准）
   const resolvedTitle = title ?? i18n.t("command-palette", { ns: "shortcuts" });
   return (
     <Dialog {...props}>
       <DialogContent
         showCloseButton={false}
+        onCloseAutoFocus={onCloseAutoFocus}
         // 键盘唤起的高频面板：零动画（Raycast 式），出现/消失都即时
         className="overflow-hidden p-0 top-[12%] translate-y-0 sm:max-w-[860px] border-[var(--app-border)] bg-[var(--app-overlay)] shadow-[var(--sh-lg)] data-[state=open]:animate-none data-[state=closed]:animate-none"
       >

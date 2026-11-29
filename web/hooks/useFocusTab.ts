@@ -3,7 +3,7 @@
 // 本次先接新调用方 + SessionsView，其余标记后续迁移。
 import { usePanesStore } from "@/stores";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
-import { requestPaneContentFocus } from "@/lib/paneContentFocus";
+import { cancelPaneContentFocus, requestPaneContentFocus } from "@/lib/paneContentFocus";
 import type { TabId } from "@/types/ids";
 
 export interface FocusTabOptions {
@@ -34,6 +34,10 @@ export function focusTab(tabId: TabId, options: FocusTabOptions = {}): boolean {
   store.selectTab(location.panel.id, location.tab.id);
   if (focusContent) {
     requestPaneContentFocus(location.panel.id, { tabId: location.tab.id });
+  } else {
+    // 不带内容聚焦的跳转（重命名/固定/关闭前先切过去）：此前挂起的请求一律作废，
+    // 否则它会在稍后把焦点从调用方刚打开的输入框里拽走。
+    cancelPaneContentFocus();
   }
   return true;
 }

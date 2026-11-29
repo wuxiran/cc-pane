@@ -10,12 +10,19 @@
 // - 解析目标：终端 tab → 激活的分屏 leaf（activeTerminalPaneId，失效回退首个 leaf），
 //   经 Panel 注册的终端聚焦器调 xterm.focus()；拿不到 xterm（Chat 视图模式等）时
 //   在 leaf 内找可聚焦主体。其他 tab → 先找 `data-pane-focus-target` 标记（如 Agent Chat
-//   输入框），再找 textarea / contenteditable / iframe，都没有就聚焦 tab 容器本身。
-// - 挂起重试：目标还没挂载（刚切布局、终端 restoring、Suspense 懒加载）时，先把焦点放到
-//   tab 容器上（让旧终端失焦，输入不会继续进旧面板），之后按固定间隔重试直到截止时间，
-//   到点安全放弃，不抛错。
-// - 放弃条件：目标面板/tab 不再激活、用户在目标面板外按下指针、焦点落进了目标面板外的
-//   模态对话框（不与 focus trap 拉锯）、新的聚焦请求覆盖。
+//   输入框），再找 textarea / contenteditable / iframe。面板没有 tab → 聚焦空态容器（或面板根）。
+// - 「未挂载」与「已挂载但无可聚焦主体」分开处理：
+//   · 未挂载（面板/tab 容器/终端 leaf 还没进 DOM，或 Suspense 懒加载占位
+//     `data-pane-content-loading`）→ 先把焦点放到 tab 容器上（旧终端失焦），按固定间隔重试，
+//     截止时间到安全放弃；
+//   · 已挂载无主体（终端 Chat 只读回看、已弹出占位页、restoring/启动失败终端）→ 聚焦 tab
+//     容器一次即结束，不在 3 秒内反复抢焦点。
+// - 放弃条件：目标面板/tab 不再激活；任意指针按下；焦点进入目标范围外（我们自己的 focus
+//   调用除外）；目标范围外的按键；焦点落进目标面板外的模态对话框（不与 focus trap 拉锯）；
+//   重试期间焦点被移到 body / 旧面板 / 目标 tab 以外的地方；新的聚焦请求覆盖。
+// - 弹层（Radix Popover/Dialog）里触发跳转时，弹层关闭会把焦点还给触发器，与本请求冲突：
+//   在 Content 上挂 onCloseAutoFocus={preventCloseAutoFocusForPaneFocus}，仅在本次确实
+//   发起了内容聚焦时阻止归还。
 import { usePanesStore } from "@/stores";
 import type { Tab, TerminalPaneNode } from "@/types";
 import type { Panel } from "@/types/pane";
@@ -30,21 +37,37 @@ export interface PaneContentFocusOptions {
 
 const RETRY_INTERVAL_MS = 50;
 const FOCUS_DEADLINE_MS = 3000;
+/** 请求发出后这段时间内，弹层关闭的焦点归还都视为与本请求冲突。 */
+const CLOSE_AUTOFOCUS_WINDOW_MS = 1000;
 const FALLBACK_SELECTOR = 'textarea, [contenteditable="true"], [contenteditable=""], iframe, webview';
-const MODAL_SELECTOR = '[role="dialog"][aria-modal="true"], [role="alertdialog"]';
+// Radix Dialog 不带 aria-modal，靠 data-state="open" 识别；alertdialog 恒为模态。
+export const MODAL_SELECTOR = [
+  '[role="dialog"][data-state="open"]',
+  '[role="dialog"][aria-modal="true"]',
+  '[role="alertdialog"]',
+].join(", ");
 
 const terminalFocusers = new Map<string, PaneTerminalFocuser>();
 
 interface PendingFocus {
   paneId: string;
-  tabId: string;
+  /** null = 面板没有 tab，聚焦空态容器 / 面板根。 */
+  tabId: string | null;
+  /** 请求时焦点所在的旧 tab 容器（或元素本身），重试期间焦点留在这里不算被别人拿走。 */
+  origin: Element | null;
   deadline: number;
+  attempts: number;
+  /** 首帧之后才响应 keydown：触发本次请求的那次按键（Ctrl+方向键）不能把自己取消掉。 */
+  armed: boolean;
   timer: number | null;
   frame: number | null;
-  onPointerDown: (event: Event) => void;
 }
 
+type AttemptOutcome = "done" | "retry" | "abandon";
+
 let pending: PendingFocus | null = null;
+let selfFocusing = false;
+let lastRequestAt = Number.NEGATIVE_INFINITY;
 
 /** Panel 挂载时注册本面板的终端聚焦器；返回注销函数（只注销自己注册的那份）。 */
 export function registerPaneTerminalFocuser(paneId: string, focuser: PaneTerminalFocuser): () => void {
@@ -54,6 +77,16 @@ export function registerPaneTerminalFocuser(paneId: string, focuser: PaneTermina
   };
 }
 
+/** 是否有挂起中或刚发出的内容聚焦请求（弹层关闭时据此决定要不要归还焦点）。 */
+export function isPaneContentFocusActive(): boolean {
+  return pending !== null || Date.now() - lastRequestAt < CLOSE_AUTOFOCUS_WINDOW_MS;
+}
+
+/** Radix Content 的 onCloseAutoFocus：本次跳转请求了内容聚焦时，阻止弹层把焦点还给触发器。 */
+export function preventCloseAutoFocusForPaneFocus(event: Event): void {
+  if (isPaneContentFocusActive()) event.preventDefault();
+}
+
 /** 取消挂起中的聚焦请求（幂等）。 */
 export function cancelPaneContentFocus(): void {
   if (!pending) return;
@@ -61,49 +94,79 @@ export function cancelPaneContentFocus(): void {
   pending = null;
   if (current.timer !== null) window.clearTimeout(current.timer);
   if (current.frame !== null) cancelFrame(current.frame);
-  document.removeEventListener("pointerdown", current.onPointerDown, true);
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  document.removeEventListener("keydown", onKeyDown, true);
+  document.removeEventListener("focusin", onFocusIn, true);
 }
 
 /**
- * 请求把键盘焦点移进 paneId 面板的激活 tab 内容。只应在用户主动导航时调用。
- * 首次尝试在下一帧（等 React 提交 store 变更后的 DOM）；失败则挂起重试。
+ * 请求把键盘焦点移进 paneId 面板的激活 tab 内容（无 tab 时聚焦空态）。只应在用户主动导航时调用。
+ * 首次尝试在下一帧（等 React 提交 store 变更后的 DOM）；目标未挂载则挂起重试。
  */
 export function requestPaneContentFocus(paneId: string, options: PaneContentFocusOptions = {}): void {
   if (typeof document === "undefined" || typeof window === "undefined") return;
   cancelPaneContentFocus();
   const panel = findPanel(paneId);
-  const tabId = options.tabId ?? panel?.activeTabId;
-  if (!tabId) return;
+  if (!panel) return;
+  const tabId = options.tabId ?? panel.activeTabId ?? null;
+  const active = document.activeElement;
 
   const request: PendingFocus = {
     paneId,
     tabId,
+    origin: active && active !== document.body ? active.closest("[data-pane-tab-id]") ?? active : null,
     deadline: Date.now() + FOCUS_DEADLINE_MS,
+    attempts: 0,
+    armed: false,
     timer: null,
     frame: null,
-    onPointerDown: (event) => {
-      const target = event.target instanceof Node ? event.target : null;
-      const root = findPaneElement(paneId);
-      if (!target || !root || !root.contains(target)) cancelPaneContentFocus();
-    },
   };
   pending = request;
-  document.addEventListener("pointerdown", request.onPointerDown, true);
+  lastRequestAt = Date.now();
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("keydown", onKeyDown, true);
+  document.addEventListener("focusin", onFocusIn, true);
   request.frame = requestFrame(() => {
     request.frame = null;
+    request.armed = true;
     runAttempt(request);
   });
+}
+
+// 用户按下指针 = 自己接管焦点，不论落在哪里都不再拽回。
+function onPointerDown(): void {
+  cancelPaneContentFocus();
+}
+
+function onKeyDown(event: Event): void {
+  if (!pending || !pending.armed) return;
+  if (!isInsideTarget(pending, event.target)) cancelPaneContentFocus();
+}
+
+function onFocusIn(event: Event): void {
+  if (!pending || selfFocusing) return;
+  if (!isInsideTarget(pending, event.target)) cancelPaneContentFocus();
+}
+
+/** 目标范围：有 tab 时是 tab 容器，无 tab 时是面板根。 */
+function isInsideTarget(request: PendingFocus, target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false;
+  const root = findPaneElement(request.paneId);
+  if (!root) return false;
+  const scope = request.tabId === null ? root : findTabElement(root, request.tabId);
+  return Boolean(scope && scope.contains(target));
 }
 
 function runAttempt(request: PendingFocus): void {
   if (pending !== request) return;
   let outcome: AttemptOutcome;
   try {
-    outcome = attemptFocus(request.paneId, request.tabId);
+    outcome = attemptFocus(request);
   } catch (error) {
     console.warn("[pane-focus] focus attempt failed", error);
     outcome = "abandon";
   }
+  request.attempts += 1;
   if (outcome !== "retry" || Date.now() >= request.deadline) {
     cancelPaneContentFocus();
     return;
@@ -114,50 +177,81 @@ function runAttempt(request: PendingFocus): void {
   }, RETRY_INTERVAL_MS);
 }
 
-type AttemptOutcome = "done" | "retry" | "abandon";
+function attemptFocus(request: PendingFocus): AttemptOutcome {
+  const panel = findPanel(request.paneId);
+  if (usePanesStore.getState().activePaneId !== request.paneId || !panel) return "abandon";
+  const root = findPaneElement(request.paneId);
+  if (isInForeignModal(root)) return "abandon";
+  if (request.tabId === null) return focusEmptyPane(panel, root);
 
-function attemptFocus(paneId: string, tabId: string): AttemptOutcome {
-  const store = usePanesStore.getState();
-  const panel = findPanel(paneId);
-  if (store.activePaneId !== paneId || !panel || panel.activeTabId !== tabId) return "abandon";
-  const tab = panel.tabs.find((item) => item.id === tabId);
+  if (panel.activeTabId !== request.tabId) return "abandon";
+  const tab = panel.tabs.find((item) => item.id === request.tabId);
   if (!tab) return "abandon";
+  const tabEl = root ? findTabElement(root, tab.id) : null;
+  if (request.attempts > 0 && !focusStillOurs(request, tabEl)) return "abandon";
+  if (!tabEl || tabEl.querySelector("[data-pane-content-loading]")) return holdFocus(tabEl);
 
-  const root = findPaneElement(paneId);
-  const active = document.activeElement;
-  if (active && root && !root.contains(active) && active.closest(MODAL_SELECTOR)) return "abandon";
-  if (!root) return "retry";
-  const tabEl = findByData(root, "[data-pane-tab-id]", "paneTabId", tabId);
-  if (!tabEl) return "retry";
-
-  if (tab.contentType === "terminal" && tab.terminalRootPane) {
-    if (focusTerminalLeaf(paneId, tab, tabEl)) return "done";
-  } else if (focusGenericContent(tabEl)) {
-    return "done";
-  }
-  // 目标还没就绪：先让焦点离开旧面板（落到 tab 容器上），继续挂起重试。
+  const result = tab.contentType === "terminal" && tab.terminalRootPane
+    ? focusTerminalLeaf(request.paneId, tab, tabEl)
+    : focusGenericContent(tabEl);
+  if (result === "focused") return "done";
+  if (result === "unmounted") return holdFocus(tabEl);
+  // 已挂载但没有可聚焦主体：聚焦 tab 容器（让旧终端失焦）后结束，不再反复抢。
   if (!tabEl.contains(document.activeElement)) focusElement(tabEl, true);
+  return "done";
+}
+
+/** 目标未挂载：焦点先离开旧面板（落到 tab 容器上，若容器已在），继续重试。 */
+function holdFocus(tabEl: HTMLElement | null): AttemptOutcome {
+  if (tabEl && !tabEl.contains(document.activeElement)) focusElement(tabEl, true);
   return "retry";
 }
 
-function focusTerminalLeaf(paneId: string, tab: Tab, tabEl: HTMLElement): boolean {
-  const leafId = resolveTerminalLeafId(tab);
-  if (!leafId) return false;
-  const leafEl = findByData(tabEl, "[data-flow-leaf-id]", "flowLeafId", leafId);
-  if (!leafEl) return false;
-  if (isFocusedWithin(leafEl)) return true;
-  terminalFocusers.get(paneId)?.(tab.id, leafId);
-  if (isFocusedWithin(leafEl)) return true;
-  // Chat 视图模式下 xterm 被 hidden，聚焦器无效 → 聚焦 leaf 内的可见主体（Chat 输入框）。
-  const fallback = findFocusableTarget(leafEl);
-  return fallback ? focusElement(fallback) && isFocusedWithin(leafEl) : false;
+function focusEmptyPane(panel: Panel, root: HTMLElement | null): AttemptOutcome {
+  if (panel.activeTabId) return "abandon";
+  if (!root) return "retry";
+  const emptyState = root.querySelector<HTMLElement>("[data-pane-empty-state]");
+  const target = emptyState && isRenderedWithin(emptyState, root) ? emptyState : root;
+  if (!target.contains(document.activeElement)) focusElement(target, true);
+  return "done";
 }
 
-function focusGenericContent(tabEl: HTMLElement): boolean {
+/** 焦点落进目标面板外、仍打开的模态对话框：不与 focus trap 拉锯。 */
+function isInForeignModal(root: HTMLElement | null): boolean {
   const active = document.activeElement;
-  if (active && active !== tabEl && tabEl.contains(active)) return true;
+  if (!active || active === document.body) return false;
+  if (root && root.contains(active)) return false;
+  return Boolean(active.closest(MODAL_SELECTOR));
+}
+
+/** 重试期间焦点只允许停在 body、旧 tab（请求时的位置）或目标 tab 内，否则视为被别人拿走。 */
+function focusStillOurs(request: PendingFocus, tabEl: HTMLElement | null): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body) return true;
+  if (request.origin && request.origin.contains(active)) return true;
+  return Boolean(tabEl && tabEl.contains(active));
+}
+
+type FocusResult = "focused" | "unmounted" | "none";
+
+function focusTerminalLeaf(paneId: string, tab: Tab, tabEl: HTMLElement): FocusResult {
+  const leafId = resolveTerminalLeafId(tab);
+  if (!leafId) return "none";
+  const leafEl = findByData(tabEl, "[data-flow-leaf-id]", "flowLeafId", leafId);
+  if (!leafEl) return "unmounted";
+  if (isFocusedWithin(leafEl)) return "focused";
+  const focuser = terminalFocusers.get(paneId);
+  if (focuser) withSelfFocus(() => focuser(tab.id, leafId));
+  if (isFocusedWithin(leafEl)) return "focused";
+  // Chat 视图模式下 xterm 被 hidden，聚焦器无效 → 聚焦 leaf 内的可见主体（Chat 输入框）。
+  const fallback = findFocusableTarget(leafEl);
+  return fallback && focusElement(fallback) && isFocusedWithin(leafEl) ? "focused" : "none";
+}
+
+function focusGenericContent(tabEl: HTMLElement): FocusResult {
+  if (isFocusedWithin(tabEl)) return "focused";
   const target = findFocusableTarget(tabEl);
-  return target ? focusElement(target) && isFocusedWithin(tabEl) : false;
+  return target && focusElement(target) && isFocusedWithin(tabEl) ? "focused" : "none";
 }
 
 function findFocusableTarget(scope: HTMLElement): HTMLElement | null {
@@ -189,9 +283,19 @@ function isRenderedWithin(el: HTMLElement, stop: HTMLElement | null): boolean {
   return true;
 }
 
+/** 我们自己的 focus 调用：期间的 focusin 不触发取消。 */
+function withSelfFocus(fn: () => void): void {
+  selfFocusing = true;
+  try {
+    fn();
+  } finally {
+    selfFocusing = false;
+  }
+}
+
 function focusElement(el: HTMLElement, asContainer = false): boolean {
   if (asContainer && !el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
-  el.focus({ preventScroll: true });
+  withSelfFocus(() => el.focus({ preventScroll: true }));
   return document.activeElement === el;
 }
 
@@ -210,6 +314,10 @@ function findPaneElement(paneId: string): HTMLElement | null {
   const matches = Array.from(document.querySelectorAll<HTMLElement>("[data-pane-id]"))
     .filter((el) => el.dataset.paneId === paneId);
   return matches.find((el) => isRenderedWithin(el, null)) ?? null;
+}
+
+function findTabElement(root: HTMLElement, tabId: string): HTMLElement | null {
+  return findByData(root, "[data-pane-tab-id]", "paneTabId", tabId);
 }
 
 function findByData(scope: HTMLElement, selector: string, key: string, value: string): HTMLElement | null {
