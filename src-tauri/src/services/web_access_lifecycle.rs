@@ -1,12 +1,14 @@
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cc_panes_core::models::settings::WebAccessSettings;
 use cc_panes_core::utils::{no_window_command, AppPaths, AppResult};
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::process_guard::{configure_command, ProcessGuard};
 use crate::utils::AppError;
@@ -19,6 +21,15 @@ const WEB_CONTROL_TOKEN_ENV: &str = "CCPANES_WEB_CONTROL_TOKEN";
 /// `stop()` 等待 web 进程优雅退出的上限，超时即强杀。
 /// 有界是硬要求：`stop()` 会在 UI 线程和退出路径上跑，不能无限阻塞。
 const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// 拉起后观察这么久：参数/配置被 web 进程拒绝时它会在这段时间内退出
+/// （如非回环 host 校验失败），此时必须报错而不是报告 running=true。
+/// 有界且短：`start()` 也会在应用 setup 路径上同步调用。
+const STARTUP_PROBE: Duration = Duration::from_millis(800);
+/// 进程退出后等 stderr 读线程收尾的上限。
+const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(300);
+/// 保留的 stderr 尾部行数（用于启动失败时的错误信息）。
+const STDERR_TAIL_LINES: usize = 20;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +138,7 @@ impl WebAccessLifecycle {
             .arg(app_paths.data_dir())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         if let Some(dist_dir) = resolve_web_dist_dir(resource_dir) {
             command.env("CCPANES_WEB_DIST_DIR", dist_dir);
@@ -177,6 +188,14 @@ impl WebAccessLifecycle {
             bind_host,
             "Web access server start requested"
         );
+
+        let stderr = spawn_stderr_drain(&mut child);
+        if let Some(error) = probe_early_exit(&mut child, &stderr) {
+            warn!(error = %error, "Web access server failed to start");
+            // 已退出：只需回收；guard 随作用域释放。
+            let _ = child.wait();
+            return Err(AppError::from(error));
+        }
 
         *self.process.lock().unwrap_or_else(|err| err.into_inner()) = Some(WebAccessProcess {
             child,
@@ -277,6 +296,85 @@ impl WebAccessLifecycle {
             return Some(self.status(settings));
         }
         None
+    }
+}
+
+/// stderr 读线程：逐行转 debug 日志，保留尾部若干行；读到 EOF 时通知 `done`。
+/// 必须持续读取——管道写满会让子进程阻塞。
+struct StderrTail {
+    lines: Arc<Mutex<VecDeque<String>>>,
+    done: Option<mpsc::Receiver<()>>,
+}
+
+fn spawn_stderr_drain(child: &mut Child) -> StderrTail {
+    let lines = Arc::new(Mutex::new(VecDeque::new()));
+    let Some(stderr) = child.stderr.take() else {
+        return StderrTail { lines, done: None };
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink = lines.clone();
+    let spawned = std::thread::Builder::new()
+        .name("web-access-stderr".into())
+        .spawn(move || {
+            collect_stderr_lines(stderr, &sink);
+            let _ = tx.send(());
+        });
+    if let Err(error) = spawned {
+        warn!(error = %error, "failed to spawn Web access stderr reader");
+        return StderrTail { lines, done: None };
+    }
+    StderrTail {
+        lines,
+        done: Some(rx),
+    }
+}
+
+fn collect_stderr_lines(stderr: impl Read, sink: &Mutex<VecDeque<String>>) {
+    for line in BufReader::new(stderr).lines() {
+        let Ok(line) = line else { break };
+        debug!(target: "cc_panes_web", "{line}");
+        let mut tail = sink.lock().unwrap_or_else(|err| err.into_inner());
+        if tail.len() == STDERR_TAIL_LINES {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+}
+
+/// 在 [`STARTUP_PROBE`] 内轮询子进程；提前退出时返回带退出码与 stderr 尾部的错误信息。
+fn probe_early_exit(child: &mut Child, stderr: &StderrTail) -> Option<String> {
+    let deadline = Instant::now() + STARTUP_PROBE;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => return None,
+            Err(error) => {
+                warn!(error = %error, "failed to poll Web access server during startup");
+                return None;
+            }
+        }
+    };
+    if let Some(done) = stderr.done.as_ref() {
+        let _ = done.recv_timeout(STDERR_DRAIN_WAIT);
+    }
+    let tail = stderr.lines.lock().unwrap_or_else(|err| err.into_inner());
+    Some(early_exit_message(&status.to_string(), tail.iter()))
+}
+
+fn early_exit_message<'a>(status: &str, stderr: impl Iterator<Item = &'a String>) -> String {
+    let reason: Vec<&str> = stderr
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = reason.len().saturating_sub(3);
+    let reason = reason[start..].join(" | ");
+    if reason.is_empty() {
+        format!("Web access server exited during startup ({status})")
+    } else {
+        format!("Web access server exited during startup ({status}): {reason}")
     }
 }
 
@@ -452,6 +550,63 @@ mod tests {
         settings.password_salt = Some("00".into());
         settings.password_hash = Some("hash".into());
         assert_eq!(desired_bind_host(&settings), "0.0.0.0");
+    }
+
+    #[test]
+    fn allow_devices_binds_all_interfaces_without_password() {
+        let settings = WebAccessSettings {
+            allow_devices: true,
+            ..WebAccessSettings::default()
+        };
+        assert_eq!(desired_bind_host(&settings), "0.0.0.0");
+    }
+
+    #[test]
+    fn early_exit_message_keeps_last_stderr_lines() {
+        let lines: Vec<String> = ["", "a", "b", "c", "Error: refusing to bind", "  "]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            early_exit_message("exit status: 1", lines.iter()),
+            "Web access server exited during startup (exit status: 1): b | c | Error: refusing to bind"
+        );
+        assert_eq!(
+            early_exit_message("exit status: 1", std::iter::empty()),
+            "Web access server exited during startup (exit status: 1)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_reports_child_that_exits_immediately() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "echo 'Error: boom' >&2; exit 3"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let tail = spawn_stderr_drain(&mut child);
+        let error = probe_early_exit(&mut child, &tail).expect("must report early exit");
+        assert!(error.contains("Error: boom"), "{error}");
+        assert!(error.contains('3'), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_passes_child_that_keeps_running() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let tail = spawn_stderr_drain(&mut child);
+        assert!(probe_early_exit(&mut child, &tail).is_none());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]
