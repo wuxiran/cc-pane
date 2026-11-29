@@ -35,9 +35,25 @@ vi.mock("./settings/SettingsPaneContent", () => ({
 }));
 vi.mock("@/lib/feedback", () => ({ toastOk: vi.fn(), toastErr: vi.fn(), toastInfo: vi.fn() }));
 
+// jsdom 下 *ByRole 的可访问性检查（逐祖先 getComputedStyle）单次就要 0.35–1.15s（实测），
+// 慢 CI 上一次查询即可吃光 findBy 默认 1s 超时。所有 findByRole 显式放宽到 5s——只是兜底上限，
+// 正常路径远不到这个时间。串了多次 findByRole 的用例另把用例超时放宽到 SLOW_ROLE_TEST_TIMEOUT，
+// 免得几次慢查询叠加撞上全局 10s testTimeout。
+const FIND_BY_ROLE_TIMEOUT = { timeout: 5000 };
+const SLOW_ROLE_TEST_TIMEOUT = 20_000;
+
 async function renderReady(onOpenChange = vi.fn()) {
   render(<SettingsPanel open onOpenChange={onOpenChange} />);
-  await screen.findByRole("button", { name: i18n.t("settings:webAccessSection.savePassword") });
+  // 就绪信号 = lazy 的 SettingsPaneContent 挂载后「保存密码」按钮出现。
+  // 不用 findByRole 轮询：*ByRole 的可访问性检查（逐祖先 getComputedStyle）在 jsdom 下
+  // 单次就要 0.3~1.1s（实测本机，同一 DOM 下 ByText 仅 2~20ms），慢 CI 上一次查询就
+  // 吃光 findBy 默认 1s 超时。改用廉价的 ByText（限定 button），并把上限放宽到 5s——
+  // 只是兜底上限，正常路径几十毫秒内即返回。
+  await screen.findByText(
+    i18n.t("settings:webAccessSection.savePassword"),
+    { selector: "button" },
+    { timeout: 5000 },
+  );
 }
 
 function change(patch: (draft: SettingsDraft) => SettingsDraft) {
@@ -127,12 +143,12 @@ describe("settings autosave ownership and ordering", () => {
     await waitFor(() => expect(toastErr).toHaveBeenCalled());
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(io.pane!.draft.general.language).toBe("en");
-    fireEvent.click(await screen.findByRole("button", { name: i18n.t("common:keepEditing") }));
+    fireEvent.click(await screen.findByRole("button", { name: i18n.t("common:keepEditing") }, FIND_BY_ROLE_TIMEOUT));
     change((draft) => ({ ...draft, general: { ...draft.general, defaultCliTool: "gemini" } }));
     close();
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(io.disk!.general).toMatchObject({ language: "en", defaultCliTool: "gemini" });
-  });
+  }, SLOW_ROLE_TEST_TIMEOUT);
 
   it("offers cancel or explicit discard when persistent save failure prevents closing", async () => {
     io.write.mockRejectedValue(new Error("disk remains full"));
@@ -141,15 +157,15 @@ describe("settings autosave ownership and ordering", () => {
     change((draft) => ({ ...draft, general: { ...draft.general, language: "en" } }));
     close();
     const discardName = i18n.t("common:discardChanges");
-    await screen.findByRole("button", { name: discardName });
-    fireEvent.click(await screen.findByRole("button", { name: i18n.t("common:keepEditing") }));
+    await screen.findByRole("button", { name: discardName }, FIND_BY_ROLE_TIMEOUT);
+    fireEvent.click(await screen.findByRole("button", { name: i18n.t("common:keepEditing") }, FIND_BY_ROLE_TIMEOUT));
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(io.pane!.draft.general.language).toBe("en");
     close();
-    fireEvent.click(await screen.findByRole("button", { name: discardName }));
+    fireEvent.click(await screen.findByRole("button", { name: discardName }, FIND_BY_ROLE_TIMEOUT));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(io.pane!.draft.general.language).toBe(io.disk!.general.language);
-  });
+  }, SLOW_ROLE_TEST_TIMEOUT);
 
   it("reads live cleared credentials and companion state after waiting for companion I/O", async () => {
     const gate = deferred();
