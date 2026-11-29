@@ -345,9 +345,10 @@ fn timeout_kills_a_child_that_created_its_own_session() {
     let marker = fixture.repo.join("build-output/detached");
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
-        "CCPANES_DETACHED_MARKER={} {} --exact detached_child_fixture --nocapture & wait",
+        "CCPANES_DETACHED_MARKER={} {} --exact {} --nocapture & wait",
         quote(&marker),
-        quote(&std::env::current_exe().unwrap())
+        quote(&std::env::current_exe().unwrap()),
+        crate::test_name(module_path!(), "detached_child_fixture")
     );
     let report = fixture
         .service
@@ -401,5 +402,4 @@ fn successful_shell_does_not_leave_background_children() {
     assert!(!fixture.repo.join("build-output/background").exists());
 }
 
-#[path = "task_verification/completion.rs"]
 mod completion;

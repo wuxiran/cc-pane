@@ -1,3 +1,5 @@
+// 刻意不并入 tests/it/：本测试按端口反查监听进程，要求进程内没有其他测试并发 fork
+// 子进程（fork 到 exec 之间子进程会短暂持有监听 fd）。说明见 tests/it/main.rs。
 use cc_panes_core::models::{RunnerLaunchSuggestedAction, RunnerProfileDraft};
 use cc_panes_core::repository::{Database, RunnerRepository};
 use cc_panes_core::services::{ProcessMonitorService, RunnerService};

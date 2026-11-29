@@ -1,6 +1,7 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { resolve } from "path";
+import { NODE_ENVIRONMENT_TESTS } from "./vitest.node-env";
 
 export default defineConfig({
   plugins: [react()],
@@ -19,12 +20,34 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    environment: "jsdom",
+    // 不碰 DOM 的测试跑 node 环境，省掉每个文件新建 jsdom window 的开销；清单与准入
+    // 规则见 vitest.node-env.ts。两个项目共用下方 setupFiles / testTimeout / coverage
+    // （extends: true 合并根配置）。include 只能写在项目里：数组会被拼接，写在根上
+    // 会让每个项目都收全量。
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "jsdom",
+          include: ["web/**/*.test.{ts,tsx}"],
+          exclude: [...configDefaults.exclude, ...NODE_ENVIRONMENT_TESTS],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          include: NODE_ENVIRONMENT_TESTS,
+        },
+      },
+    ],
     // The full Windows coverage job can briefly starve async UI tests while
     // hundreds of files share the runner. Keep a bounded but realistic limit.
     testTimeout: 10_000,
+    // setup.ts 对 window / Element 均有 typeof 守卫，node 环境下同样可用。
     setupFiles: ["./web/test/setup.ts"],
-    include: ["web/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],

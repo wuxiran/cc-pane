@@ -75,7 +75,7 @@ CC-Panes 分别记录执行过程、检查证据和人工验收。Agent 回复�
 在仓库根目录完成依赖安装后，可运行以下检查。两个 example 需要本机图形会话；浏览器 example 仅限 macOS，ACP example 当前使用 Unix、Git 和 Python 3。
 
 ```sh
-cargo test -p cc-panes-core --test task_verification --test turn_checkpoints
+cargo test -p cc-panes-core --test it task_verification:: turn_checkpoints::
 cargo test -p cc-panes --lib services::acp_chat_service::journal::tests
 node --test scripts/browser-macos-evaluate.test.mjs
 

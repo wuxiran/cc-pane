@@ -59,7 +59,10 @@ fn workspace_transactions_across_processes() {
     let mut children: Vec<_> = (0..4)
         .map(|_| {
             Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "workspace_transactions_across_processes"])
+                .args([
+                    "--exact",
+                    &crate::test_name(module_path!(), "workspace_transactions_across_processes"),
+                ])
                 .env(CHILD_ROOT, root.path())
                 .spawn()
                 .unwrap()
