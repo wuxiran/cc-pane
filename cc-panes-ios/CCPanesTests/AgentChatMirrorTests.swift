@@ -120,19 +120,6 @@ final class AgentChatMirrorTests: XCTestCase {
                        true, "与「对话」tab 打开的同一对话是同一窗格")
     }
 
-    func testDeckMirrorOpensChatPanes() throws {
-        var group = try XCTUnwrap(buildMirrorState(snapshot: MirrorFixture.snapshot(), running: MirrorFixture.sessions(),
-                                                   localLaunches: [:], chats: MirrorFixture.chats(), now: .now)
-            .groups.first { $0.layoutId == "L-agent" })
-        group.computerId = "mac"
-        var bench = WorkbenchState()
-        bench.mirror(PaletteRow.mirrorItems(group, computerId: group.computerId))
-        XCTAssertEqual(bench.split, .four, "三个 pane → 四分屏（留一格空）")
-        XCTAssertEqual((0..<3).map { bench.tab(inCell: $0)?.item.kind }, [.chat, .chat, .chat])
-        XCTAssertEqual((0..<3).map { bench.tab(inCell: $0)?.item.targetId }, ["mock-live", "mock-done", "ac-new"])
-        XCTAssertNil(bench.tab(inCell: 3))
-    }
-
     func testSearchDoesNotDuplicateLiveChat() throws {
         let chats = [summary("chat-a", engine: "claude", status: "ready", pending: 1, title: "补测试")]
         let state = buildMirrorState(snapshot: try decode(snapshotJSON), running: [], localLaunches: [:],

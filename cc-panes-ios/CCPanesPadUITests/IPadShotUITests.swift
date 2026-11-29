@@ -1,8 +1,8 @@
 import XCTest
 
-/// iPad 工作台截图 + 硬件键盘快捷键验证（只在 iPad 模拟器上有意义；iPhone 上自动跳过）。
-/// 运行：`TEST_RUNNER_SHOT_DIR=<目录> TEST_RUNNER_SHOT_ADDRESS=<地址> xcodebuild test -scheme CCPanesUIShots
-///   -only-testing:CCPanesUITests/IPadShotUITests …`（地址只需应答 /api/health、/api/auth/status；数据全走 mock）
+/// iPad App 工作台截图 + 硬件键盘快捷键验证。
+/// 运行：`TEST_RUNNER_SHOT_DIR=<目录> TEST_RUNNER_SHOT_ADDRESS=<地址> xcodebuild test -scheme CCPanesPadUIShots
+///   -only-testing:CCPanesPadUITests/IPadShotUITests …`（地址只需应答 /api/health、/api/auth/status；数据全走 mock）
 final class IPadShotUITests: XCTestCase {
     private var dir: String { ProcessInfo.processInfo.environment["SHOT_DIR"] ?? NSTemporaryDirectory() }
     private var address: String { ProcessInfo.processInfo.environment["SHOT_ADDRESS"] ?? "http://127.0.0.1:18081" }
@@ -29,10 +29,6 @@ final class IPadShotUITests: XCTestCase {
             .write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
     }
 
-    private func skipUnlessPad() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
-    }
-
     private func cell(_ app: XCUIApplication, _ n: Int) -> XCUIElement {
         app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "分屏 \(n)")).firstMatch
     }
@@ -47,7 +43,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// 横屏两分屏：终端会话（对话视图）+ Agent 对话，侧栏树展开。
     func testLandscapeTwoSplitDark() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch(["-ipadTabs", "t:s-wait,c:mock-live,t:s-run", "-ipadSplit", "2"])
         XCTAssertTrue(cell(app, 2).waitForExistence(timeout: 15))
@@ -57,7 +52,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// 横屏单屏终端：按键栏只在终端分屏底部、与分屏同宽。
     func testLandscapeSingleTerminalKeyBar() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch(["-ipadTabs", "t:s-wait,t:s-run", "-sessionView", "terminal"])
         XCTAssertTrue(app.descendants(matching: .any)["terminal-key-bar"].waitForExistence(timeout: 15))
@@ -67,7 +61,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// 横屏四分屏（按桌面布局 infra · k8s），浅色，聚焦第 2 格（按键栏只在它下面）。
     func testLandscapeFourSplitLight() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch(["-ipadMirror", "L-infra", "-ipadFocus", "2", "-sessionView", "terminal"], appearance: "light")
         XCTAssertTrue(cell(app, 4).waitForExistence(timeout: 15))
@@ -77,7 +70,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// 竖屏两分屏（上下排）+ 侧栏收起。
     func testPortraitTwoSplitSidebarHidden() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .portrait
         let app = launch(["-ipadTabs", "t:s-wait,c:mock-live", "-ipadSplit", "2", "-ipadSidebar", "hidden"])
         XCTAssertTrue(cell(app, 2).waitForExistence(timeout: 15))
@@ -87,7 +79,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// 竖屏单屏 + 侧栏，浅色。
     func testPortraitSingleLight() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .portrait
         let app = launch(["-ipadTabs", "c:mock-live,t:s-run"], appearance: "light")
         XCTAssertTrue(sidebarTitle(app).waitForExistence(timeout: 15))
@@ -97,7 +88,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// ⌘K 命令面板（搜索「cc」）。
     func testCommandPalette() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch(["-ipadTabs", "t:s-wait,c:mock-live"])
         XCTAssertTrue(tab(app, 2).waitForExistence(timeout: 15))
@@ -116,7 +106,6 @@ final class IPadShotUITests: XCTestCase {
 
     /// ⌘] / ⌘[ 切分屏、⌘1 切标签、⌘W 关标签、⌘\ 收起 / 展开侧栏、⌘T 新建（打开新建面板）。
     func testKeyboardShortcuts() throws {
-        try skipUnlessPad()
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch(["-ipadTabs", "t:s-wait,t:s-run,t:s-idle", "-ipadSplit", "2", "-ipadFocus", "1",
                           "-sessionView", "terminal"])

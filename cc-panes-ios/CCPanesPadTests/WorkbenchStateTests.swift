@@ -1,7 +1,7 @@
 import CoreGraphics
 import SwiftUI
 import XCTest
-@testable import CCPanes
+@testable import CCPanesPad
 
 /// iPad 工作台：标签 / 分屏 / 焦点状态逻辑 + 键盘命令路由 + 持久化。
 final class WorkbenchStateTests: XCTestCase {
@@ -11,12 +11,6 @@ final class WorkbenchStateTests: XCTestCase {
 
     private func targets(_ bench: WorkbenchState) -> [String?] {
         bench.cells.indices.map { bench.tab(inCell: $0)?.item.targetId }
-    }
-
-    func testLayoutResolve() {
-        XCTAssertEqual(HomeLayout.resolve(isPad: true, horizontal: .regular), .split)
-        XCTAssertEqual(HomeLayout.resolve(isPad: true, horizontal: .compact), .tabs, "Slide Over / 窄分屏退回 iPhone 布局")
-        XCTAssertEqual(HomeLayout.resolve(isPad: false, horizontal: .regular), .tabs, "iPhone Pro Max 横屏保持现状")
     }
 
     func testOpenDedupesAndReplacesFocusedCell() {

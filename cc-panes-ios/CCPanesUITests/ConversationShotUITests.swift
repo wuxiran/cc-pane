@@ -19,7 +19,7 @@ final class ConversationShotUITests: XCTestCase {
             .write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
     }
 
-    /// iPhone / iPad 单会话：等待确认卡 + 选项按钮；再切到「终端」兜底视图。
+    /// iPhone 单会话：等待确认卡 + 选项按钮；再切到「终端」兜底视图。
     func testWaitingConversationAndTerminalSwitch() throws {
         let app = launch(["-openSession", "s-wait"])
         XCTAssertTrue(app.staticTexts["等待你确认"].waitForExistence(timeout: 20))
@@ -28,15 +28,5 @@ final class ConversationShotUITests: XCTestCase {
         app.segmentedControls.buttons["终端"].tap()
         sleep(2)
         try shot("conversation-switched-terminal")
-    }
-
-    /// iPad 横屏两格：两个 Claude 会话都以对话视图显示。
-    func testIPadDeckConversations() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "仅 iPad")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-ipadTabs", "t:s-wait,t:s-run", "-ipadSplit", "2"])
-        XCTAssertTrue(app.staticTexts["等待你确认"].waitForExistence(timeout: 20))
-        sleep(2)
-        try shot("conversation-ipad-deck")
     }
 }

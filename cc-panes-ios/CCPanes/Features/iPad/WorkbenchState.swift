@@ -5,16 +5,6 @@ import SwiftUI
 // iPad 工作台（桌面式外壳）的纯逻辑：会话标签 + 1/2/4 分屏 + 聚焦格 + 侧栏开合。
 // 无视图依赖，`WorkbenchStateTests` 覆盖。
 
-/// 首页形态：iPhone / 窄窗口（Slide Over、窄分屏）= 底部 tab；iPad 宽窗口 = 桌面式工作台。
-enum HomeLayout: Equatable {
-    case tabs, split
-
-    /// 只在 iPad 的 regular 宽度下走工作台。iPhone Pro Max 横屏也是 regular，但保持 iPhone 现状不动。
-    static func resolve(isPad: Bool, horizontal: UserInterfaceSizeClass?) -> HomeLayout {
-        isPad && horizontal == .regular ? .split : .tabs
-    }
-}
-
 /// 主区分屏：单屏 / 两格 / 四格。
 enum SplitLayout: Int, Codable, CaseIterable, Identifiable, Sendable {
     case one = 1, two = 2, four = 4
