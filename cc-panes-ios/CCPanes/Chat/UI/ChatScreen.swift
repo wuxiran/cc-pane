@@ -3,22 +3,27 @@ import SwiftUI
 /// 对话页：流式条目列表 + 底部（停靠卡 + 输入框）。切后台断开、回前台按最后 seq 续传。
 struct ChatScreen: View {
     let route: ChatRoute
+    /// 电脑端布局里有这个 chatId 的 Agent 标签（镜像卡）。404 时据此判断是「还没开始」还是「真的不在了」。
+    var desktopTabExists = false
     @State private var session: AcpChatSession
     @State private var draft = ""
     @State private var confirmStop = false
+    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
+    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
     @Environment(\.scenePhase) private var scenePhase
 
-    init(route: ChatRoute, service: any AcpService, canWrite: Bool) {
+    init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
         self.route = route
+        self.desktopTabExists = desktopTabExists
         _session = State(initialValue: AcpChatSession(chatId: route.chatId, service: service, canWrite: canWrite))
     }
 
     var body: some View {
         transcript
             .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
-            .navigationTitle(route.title)
+            .paneNavigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
+            .toolbar { if !chromeSuppressed { toolbar } }
             .toolbar(.hidden, for: .tabBar)
             .onAppear { session.attach() }
             .onDisappear { session.detach() }
@@ -75,8 +80,17 @@ struct ChatScreen: View {
             ContentUnavailableView("电脑端未运行", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
                                    description: Text("打开电脑上的 CC-Panes 后会自动重连"))
         case .failed(let message):
-            ContentUnavailableView("无法打开对话", systemImage: "exclamationmark.bubble",
-                                   description: Text(message))
+            let copy = ChatUnavailableCopy.resolve(message: message, notFound: session.chatNotFound,
+                                                   desktopTabExists: desktopTabExists)
+            ContentUnavailableView {
+                Label(copy.title, systemImage: copy.symbol)
+            } description: {
+                Text(copy.message)
+            } actions: {
+                if copy.offersReconnect {
+                    Button("重新连接", systemImage: "arrow.clockwise") { session.reconnect() }
+                }
+            }
         case .connecting, .reconnecting:
             ProgressView("正在连接对话…").frame(maxWidth: .infinity).padding(.top, 80)
         default:
@@ -208,4 +222,29 @@ struct ChatRoute: Hashable {
     let engineId: String
     /// 对话所在电脑（ConnectionHub 的 link id）；Bot 详情页内嵌时可为空。
     var computerId: String = ""
+}
+
+/// 对话打不开时的文案。404 只说明「电脑端此刻没有这个 chatId 的活会话」，分两种：
+/// - 电脑端布局里还有这个 Agent 标签：多半是标签还停在选引擎页（从没开始），或电脑端重启后还没重新打开——
+///   这是「还没开始」，不是「不存在」。后端 `POST /api/acp/chats` 只能新建自带 id 的会话，
+///   不能替桌面标签启动它，所以不给「开始对话」，只说明去电脑上开始、再「重新连接」。
+/// - 没有对应标签：才是真的不在了，沿用原文案。
+struct ChatUnavailableCopy: Equatable {
+    var title: String
+    var message: String
+    var symbol: String
+    var offersReconnect: Bool
+
+    static func resolve(message: String, notFound: Bool, desktopTabExists: Bool) -> ChatUnavailableCopy {
+        if notFound && desktopTabExists {
+            return ChatUnavailableCopy(
+                title: "这个对话还没开始",
+                message: "电脑端的这个 Agent 标签还没有启动对话（可能还停在选择引擎的页面，或电脑端重启后还没重新打开它）。"
+                    + "在电脑上开始对话后，点「重新连接」即可在这里继续。",
+                symbol: "bubble.left.and.text.bubble.right",
+                offersReconnect: true)
+        }
+        return ChatUnavailableCopy(title: "无法打开对话", message: message, symbol: "exclamationmark.bubble",
+                                   offersReconnect: false)
+    }
 }

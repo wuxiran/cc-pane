@@ -89,8 +89,7 @@ enum UnifiedSearch {
             case .history(let h, let t): .resume(h, computerId: t.id)
             case .bot(let b, _, let online): .contact(b.id, detail: !online)
             case .project(let w, let p, let t): .project(computerId: t.id, workspaceId: w.id, projectId: p.id)
-            case .terminal(let c, _, let t):
-                .terminal(TerminalRoute(sessionId: c.sessionId, title: c.displayTitle, computerId: t.id))
+            case .terminal(let c, _, let t): c.destination(computerId: t.id)
             }
         }
     }
@@ -129,8 +128,10 @@ enum UnifiedSearch {
                         .map { ($0, .project(ws, project, tag)) }
                 }
             }
+            // 桌面布局里的 Agent 对话已在活列表（对话分组）里的，不再在终端分组重复出一条
+            let liveChatIds = Set(computer.chats.map(\.chatId))
             terminalHits += computer.mirror.flatMap { group in
-                group.cards.compactMap { card -> (Int, Hit)? in
+                group.cards.filter { !($0.isAgentChat && liveChatIds.contains($0.sessionId)) }.compactMap { card -> (Int, Hit)? in
                     score(tokens, primary: card.displayTitle,
                           secondary: [card.projectName, card.cliTool, card.projectPath, group.title, tag.name])
                         .map { ($0, .terminal(card, group: group.title, tag)) }
@@ -178,7 +179,8 @@ enum UnifiedSearch {
         }
         for computer in corpus.computers {
             for group in computer.mirror {
-                for card in group.cards where card.phase == .waiting {
+                // Agent 对话的待审批上面已按对话列出
+                for card in group.cards where card.phase == .waiting && !card.isAgentChat {
                     hits.append(.terminal(card, group: group.title, computer.tag))
                 }
             }

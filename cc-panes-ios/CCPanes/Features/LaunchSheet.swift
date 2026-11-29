@@ -102,7 +102,7 @@ struct LaunchSheet: View {
                     }
                 }
                 Spacer(minLength: 6)
-                PhaseCapsule(phase: card.phase)
+                PhaseCapsule(phase: card.phase, text: card.chat?.capsuleText)
             }
         }
         .tint(.primary)

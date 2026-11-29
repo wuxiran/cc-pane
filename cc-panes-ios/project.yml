@@ -28,6 +28,9 @@ targets:
       properties:
         CFBundleDisplayName: CC-Panes
         UILaunchScreen: {}
+        # iPad 多窗口（Stage Manager / 分屏）：每个窗口独立的分区与窗格，连接全局共享
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

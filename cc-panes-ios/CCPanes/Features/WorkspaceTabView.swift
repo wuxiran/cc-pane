@@ -6,6 +6,8 @@ import SwiftUI
 struct WorkspaceTabView: View {
     let hub: ConnectionHub
     @Environment(HomeRouter.self) private var router
+    /// iPad 三栏：启动 / 打开的会话交给右侧窗格组（nil = iPhone 原有导航）。
+    @Environment(\.deckOpener) private var opener
     @State private var path: [TerminalRoute] = []
     @State private var launching: LaunchTarget?
     @State private var expanded: Set<String> = []
@@ -35,6 +37,11 @@ struct WorkspaceTabView: View {
                 .onChange(of: hub.links.map { $0.workspaces?.workspaces ?? [] }, initial: true) { _, _ in seedExpansion() }
         }
         .onChange(of: router.pending, initial: true) { _, _ in consumeRoute() }
+        .deckForwarding($path) { DeckItem(terminal: $0) }
+    }
+
+    private func push(_ route: TerminalRoute) {
+        if let opener { opener.open(DeckItem(terminal: route)) } else { path.append(route) }
     }
 
     private var multi: Bool { hub.links.count > 1 }
@@ -46,12 +53,17 @@ struct WorkspaceTabView: View {
                         previews: mirror.previews, canWrite: link.canWrite,
                         onOpen: { card in
                             launching = nil
-                            path.append(TerminalRoute(sessionId: card.sessionId, title: card.displayTitle, computerId: link.id))
+                            if let route = card.chatRoute(computerId: link.id) {
+                                // 桌面布局里的 Agent 对话：iPad 进窗格，iPhone 去「对话」tab 打开同一个 chatId
+                                if let opener { opener.open(DeckItem(chat: route)) } else { router.open(.chat(route)) }
+                            } else {
+                                push(card.terminalRoute(computerId: link.id))
+                            }
                         }) { tool, resumeId in
                 let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name,
                                                  tool: tool, resumeId: resumeId)
                 launching = nil
-                path.append(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: link.id))
+                push(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: link.id))
             }
         }
     }
@@ -203,7 +215,7 @@ struct WorkspaceTabView: View {
             guard let mirror = hub.link(target.computerId)?.mirror else { return }
             do {
                 let id = try await mirror.launch(project: target.project, workspaceName: target.workspace.name, tool: tool)
-                path.append(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: target.computerId))
+                push(TerminalRoute(sessionId: id, title: target.project.displayName, computerId: target.computerId))
             } catch APIError.forbidden {
                 quickError = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
             } catch {

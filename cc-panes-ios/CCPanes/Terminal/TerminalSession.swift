@@ -43,6 +43,9 @@ final class TerminalSession {
 
     func attach() {
         if case .exited = phase { return }
+        #if DEBUG
+        if attachMockIfNeeded() { return }
+        #endif
         generation += 1
         let gen = generation
         log.info("attach gen=\(gen, privacy: .public)")
@@ -201,6 +204,21 @@ final class TerminalSession {
         socket = nil
     }
 }
+
+#if DEBUG
+extension TerminalSession {
+    /// 调试：`-mockMirror YES` 时样例布局里的会话不连 WS，直接把样例输出写进终端（离线截图 / UI 调试）。
+    fileprivate func attachMockIfNeeded() -> Bool {
+        guard UserDefaults.standard.bool(forKey: "mockMirror"),
+              let lines = MirrorFixture.terminalScreen(sessionId) else { return false }
+        ptyGeometry = TerminalGeometry(cols: 64, rows: 30)
+        sink?.reset(geometry: ptyGeometry)
+        sink?.write(lines.joined(separator: "\r\n"))
+        phase = .connected
+        return true
+    }
+}
+#endif
 
 /// 终端渲染端抽象（SwiftTerm 视图实现；测试可替换）。
 @MainActor

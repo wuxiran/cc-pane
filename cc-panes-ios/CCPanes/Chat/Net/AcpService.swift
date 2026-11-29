@@ -11,6 +11,8 @@ protocol AcpService: Sendable {
     func detail(chatId: String) async throws -> (AcpChatSnapshot, Int?)
     /// promptId：客户端生成，服务端写进 `user_prompt` 事件，用来按 id 抵消本地回显。
     func prompt(chatId: String, text: String, promptId: String) async throws
+    /// 带图片的 prompt（ACP image 块在前、text 块在后，同桌面 buildPromptBlocks）。
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws
     func cancel(chatId: String) async throws
     func setMode(chatId: String, modeId: String) async throws
     func setModel(chatId: String, modelId: String) async throws
@@ -21,6 +23,14 @@ protocol AcpService: Sendable {
     func stop(chatId: String) async throws
     /// 打开事件流（afterSeq 续传）。流结束 = 连接关闭，最后一帧为 `.closed`。
     func openStream(chatId: String, afterSeq: Int) async -> AsyncStream<AcpFrame>
+}
+
+extension AcpService {
+    /// 默认实现：不支持图片的服务（Bot 通讯录转发）只接纯文本，带图明确报错而不是丢图。
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
+        guard images.isEmpty else { throw AcpError.other("这个对话不支持发送图片") }
+        try await prompt(chatId: chatId, text: text, promptId: promptId)
+    }
 }
 
 /// ACP 相关错误：503 电脑端未运行、403 只读，其余沿用 APIError。

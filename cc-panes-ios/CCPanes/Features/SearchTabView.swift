@@ -7,6 +7,9 @@ struct SearchTabView: View {
     let hub: ConnectionHub
     @Environment(HomeRouter.self) private var router
     @State private var query = UserDefaults.standard.string(forKey: "searchQuery") ?? ""
+    /// iPad ⌘K：请求搜索框获焦（iPhone 恒为 0，不触发）。
+    @Environment(\.searchFocusRequest) private var focusRequest
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -32,6 +35,8 @@ struct SearchTabView: View {
             .overlay { empty(sections) }
             .navigationTitle("搜索")
             .searchable(text: $query, prompt: "对话、Bot、项目、终端")
+            .searchFocused($searchFocused)
+            .onChange(of: focusRequest, initial: true) { _, request in if request > 0 { searchFocused = true } }
             .homeTabChrome()
         }
     }
@@ -127,7 +132,7 @@ private struct SearchHitRow: View {
         case .bot(let bot, _, _) where bot.pendingPermissions > 0:
             pendingCapsule(bot.pendingPermissions)
         case .terminal(let card, _, _):
-            PhaseCapsule(phase: card.phase)
+            PhaseCapsule(phase: card.phase, text: card.chat?.capsuleText)
         default:
             EmptyView()
         }

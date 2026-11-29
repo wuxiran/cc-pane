@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// 「终端」tab：5s 轮询 layout-snapshot（新旧 profileId 择新）+ /api/sessions，合成电脑布局镜像。
+/// 「终端」tab：5s 轮询 layout-snapshot（新旧 profileId 择新）+ /api/sessions + /api/acp/chats，合成电脑布局镜像
+/// （桌面布局里的 agent-chat 标签按 chatId join 活对话列表）。
 /// 同时承担手机端启动/关闭会话（启动记录进「手机远程会话」组）。
 @MainActor
 @Observable
@@ -15,6 +16,8 @@ final class MirrorModel {
     private(set) var tick = 0
 
     private let api: APIClient
+    /// 对话活列表来源（与「对话」tab 同一个服务）；nil = 不 join 对话状态（卡片标「状态未知」）。
+    private let chatService: (any AcpService)?
     private var localLaunches: [String: LocalLaunch] = [:]
     private var names: [String: LaunchRecord] = [:]
     private var previewFetchedAt: [String: Date] = [:]
@@ -27,8 +30,10 @@ final class MirrorModel {
     /// 已查过 launch-history 的孤儿 id（查不到名字也不再反复拉）。
     private var namesLookedUp = Set<String>()
 
-    init(api: APIClient, mock: Bool = UserDefaults.standard.bool(forKey: "mockMirror")) {
+    init(api: APIClient, chatService: (any AcpService)? = nil,
+         mock: Bool = UserDefaults.standard.bool(forKey: "mockMirror")) {
         self.api = api
+        self.chatService = chatService
         self.mock = mock
     }
 
@@ -44,7 +49,8 @@ final class MirrorModel {
         defer { tick += 1 }
         if mock {
             state = buildMirrorState(snapshot: MirrorFixture.snapshot(), running: MirrorFixture.sessions(),
-                                     localLaunches: localLaunches, names: names, now: .now)
+                                     localLaunches: localLaunches, names: names, chats: MirrorFixture.chats(),
+                                     now: .now)
             loaded = true
             lastOutcome = .ok
             return
@@ -52,11 +58,15 @@ final class MirrorModel {
         let api = self.api
         async let snapshotResult = Self.fetchCurrentSnapshot(api)
         async let sessionsResult = Self.capture { try await api.sessions() }
-        let (snapshot, sessions) = await (snapshotResult, sessionsResult)
+        let chatService = self.chatService
+        // 对话列表失败（旧版无 /api/acp、电脑端未运行）不影响终端镜像：对话卡标「状态未知」
+        async let chatsResult = Self.capture { try await chatService?.chats() }
+        let (snapshot, sessions, chats) = await (snapshotResult, sessionsResult, chatsResult)
         switch snapshot {
         case .success(let value):
             state = buildMirrorState(snapshot: value, running: (try? sessions.get()) ?? [],
-                                     localLaunches: localLaunches, names: names, now: .now)
+                                     localLaunches: localLaunches, names: names,
+                                     chats: try? chats.get(), now: .now)
             error = nil
             lastRefreshFailed = false
             lastOutcome = .ok

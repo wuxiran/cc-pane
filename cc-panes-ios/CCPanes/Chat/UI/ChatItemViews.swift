@@ -63,8 +63,10 @@ struct ChatItemView: View {
     var body: some View {
         switch item.kind {
         case .user(let text):
-            UserBubble(text: text, pending: item.promptPending && (item.echoRemaining ?? "").isEmpty == false,
-                       origin: item.origin == "mobile" ? nil : item.origin)
+            UserBubble(text: text,
+                       pending: item.promptPending && ((item.echoRemaining ?? "").isEmpty == false || !item.images.isEmpty),
+                       failure: item.promptError,
+                       origin: item.origin == "mobile" ? nil : item.origin, images: item.images)
         case .assistant(let text):
             MarkdownView(text: text).frame(maxWidth: .infinity, alignment: .leading)
         case .thought(let text, let done): ThoughtRow(text: text, done: done)
@@ -79,8 +81,12 @@ struct ChatItemView: View {
 struct UserBubble: View {
     let text: String
     var pending = false
+    /// 发送失败原因（本机 POST 报错）；草稿留在输入框里可重发。
+    var failure: String?
     /// 非本机发出的消息标注来源（电脑 / Bot / 其他设备）。
     var origin: String?
+    /// 附带的图片：缩略图，点开放大；历史里省略了字节的显示占位。
+    var images: [ChatImage] = []
 
     var body: some View {
         HStack {
@@ -91,6 +97,24 @@ struct UserBubble: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                if !images.isEmpty {
+                    ChatImageStrip(images: images).opacity(pending ? 0.6 : 1)
+                }
+                if !text.isEmpty { bubble }
+                if let failure {
+                    Label("发送失败：\(failure)", systemImage: "exclamationmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("发送失败，\(failure)。内容仍在输入框，可重新发送")
+                } else if pending {
+                    Text("发送中…").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var bubble: some View {
                 Text(text)
                     .font(.callout)
                     .foregroundStyle(.white)
@@ -101,11 +125,6 @@ struct UserBubble: View {
                         topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20,
                         style: .continuous))
                     .opacity(pending ? 0.6 : 1)
-                if pending {
-                    Text("发送中…").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-        }
     }
 
     private func originSymbol(_ origin: String) -> String {

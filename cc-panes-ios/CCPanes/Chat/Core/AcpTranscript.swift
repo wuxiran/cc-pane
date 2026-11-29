@@ -25,6 +25,10 @@ struct ChatItem: Sendable, Equatable, Identifiable {
     var origin: String? = nil
     /// 本机发送、尚未收到服务端 `user_prompt` 确认。
     var promptPending = false
+    /// 本机发送失败（POST 报错）的原因；非 nil 时气泡标「发送失败」而不是一直「发送中」。
+    var promptError: String? = nil
+    /// 用户消息附带的图片（`.user` 条目）；历史重放里图片字节被省略时为占位。
+    var images: [ChatImage] = []
 }
 
 struct PermissionOption: Sendable, Equatable, Hashable, Identifiable {

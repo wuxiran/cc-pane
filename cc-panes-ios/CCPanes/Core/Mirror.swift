@@ -46,8 +46,11 @@ func normalizeProjectPath(_ path: String) -> String {
     return s
 }
 
-/// 从布局树提取的一张会话卡（一个终端 leaf = 一张卡）。
+/// 从布局树提取的一张会话卡：一个终端 leaf = 一张卡；一个 agent-chat 标签 = 一张卡。
 struct SessionCard: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case terminal, agentChat }
+
+    /// terminal = PTY sessionId；agentChat = chatId（= 桌面标签 id）。
     var sessionId: String
     var title: String
     var projectPath: String
@@ -57,8 +60,9 @@ struct SessionCard: Equatable, Sendable {
     var isCurrentLayout: Bool
     /// pane 在所属布局里的序号（1-based），卡片显示 "Pane N"。
     var paneOrdinal: Int
-    /// 该 leaf 是否是 tab 当前聚焦的终端分屏。
+    /// 该 leaf 是否是 tab 当前聚焦的终端分屏（agent-chat：是否是 pane 的当前标签）。
     var isActiveLeaf: Bool
+    var kind: Kind = .terminal
 
     var projectName: String { pathBasename(projectPath) }
 }
@@ -80,14 +84,31 @@ func collectTerminalLeaves(_ node: TerminalNode?) -> [TerminalLeaf] {
     }
 }
 
-/// 把布局树拍平成会话卡：只处理 terminal tab；有 terminalRootPane 取各 leaf，
-/// 否则回落 tab 顶层 sessionId；全局按 sessionId 去重（星标布局是镜像，会重复出现）。
+/// 把布局树拍平成会话卡：terminal tab 有 terminalRootPane 取各 leaf，否则回落 tab 顶层 sessionId；
+/// agent-chat tab 一张卡（id = 标签 id = chatId，引擎先放标签上的预选，活对话的引擎由 buildMirrorState 覆盖）。
+/// 全局按 id 去重（星标布局是镜像，会重复出现）。
 func collectSessionCards(_ snapshot: LayoutSnapshot) -> [SessionCard] {
     var cards: [SessionCard] = []
     var seen = Set<String>()
     for layout in snapshot.layouts {
         for (index, panel) in collectPanels(layout.rootPane).enumerated() {
-            for tab in panel.tabs where tab.isTerminal {
+            for tab in panel.tabs {
+                if tab.isAgentChat {
+                    guard let chatId = nonEmpty(tab.id), seen.insert(chatId).inserted else { continue }
+                    cards.append(SessionCard(
+                        sessionId: chatId,
+                        title: nonEmpty(tab.title) ?? (tab.projectPath.isEmpty ? "Agent Chat" : pathBasename(tab.projectPath)),
+                        projectPath: tab.projectPath,
+                        cliTool: nonEmpty(tab.agentEngineId),
+                        layoutId: layout.id,
+                        layoutName: layout.name,
+                        isCurrentLayout: layout.id == snapshot.currentLayoutId,
+                        paneOrdinal: index + 1,
+                        isActiveLeaf: tab.id == panel.activeTabId,
+                        kind: .agentChat))
+                    continue
+                }
+                guard tab.isTerminal else { continue }
                 for (sid, cli, active) in terminalSessions(of: tab, panelActiveTabId: panel.activeTabId)
                 where seen.insert(sid).inserted {
                     cards.append(SessionCard(

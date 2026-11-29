@@ -11,6 +11,7 @@ struct MirrorCardRow: View {
             HStack(alignment: .center, spacing: 12) {
                 CLIGlyph(tool: card.cliTool, size: 36)
                     .overlay(alignment: .bottomTrailing) { paneBadge }
+                    .overlay(alignment: .topTrailing) { chatBadge }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(card.displayTitle)
                         .font(.headline)
@@ -55,7 +56,22 @@ struct MirrorCardRow: View {
         }
     }
 
+    /// Agent 对话卡：右上角气泡角标，与终端卡区分。
+    @ViewBuilder private var chatBadge: some View {
+        if card.isAgentChat {
+            Image(systemName: "bubble.left.fill")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 16, height: 16)
+                .background(Color.accentColor, in: Circle())
+                .overlay(Circle().strokeBorder(DK.card, lineWidth: 1.5))
+                .offset(x: 5, y: -5)
+                .accessibilityLabel("Agent 对话")
+        }
+    }
+
     private var capsuleText: String? {
+        if let chat = card.chat { return chat.capsuleText }
         if card.phase == .running, let tool = card.info.currentToolName, !tool.isEmpty { return tool }
         return nil
     }
@@ -63,8 +79,13 @@ struct MirrorCardRow: View {
     private var meta: String {
         var parts: [String] = []
         if let reason = card.orphanReason { parts.append(reason) }
+        if card.isAgentChat { parts.append("对话") }
         if let project = card.projectName, !project.isEmpty, project != card.displayTitle { parts.append(project) }
-        parts.append(card.cliTool.flatMap { $0.isEmpty || $0 == "none" ? nil : cliDisplayName($0) } ?? "Shell")
+        if card.isAgentChat {
+            parts.append(card.cliTool.flatMap(nonEmpty).map { AcpEngineStyle.label($0) } ?? "未选引擎")
+        } else {
+            parts.append(card.cliTool.flatMap { $0.isEmpty || $0 == "none" ? nil : cliDisplayName($0) } ?? "Shell")
+        }
         if let ago = shortRelative(dateFromMillis(card.info.lastOutputAt ?? card.info.updatedAt)) { parts.append(ago) }
         return parts.joined(separator: " · ")
     }

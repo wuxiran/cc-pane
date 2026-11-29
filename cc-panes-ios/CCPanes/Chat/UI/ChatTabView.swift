@@ -7,6 +7,8 @@ struct ChatTabView: View {
     /// 本机对话（伪电脑「本机 iPhone」，docs/112 §6）。
     private let local = LocalEnvironment.shared
     @Environment(HomeRouter.self) private var router
+    /// iPad 三栏：打开对话交给右侧窗格组（nil = iPhone 原有导航）。
+    @Environment(\.deckOpener) private var opener
     @State private var path: [ChatRoute]
     @State private var showNew = false
     @State private var resumeError: String?
@@ -54,7 +56,8 @@ struct ChatTabView: View {
                             path.removeAll { $0 == route }
                         }
                     } else if let link = link(for: route), let chats = link.chats {
-                        ChatScreen(route: route, service: chats.service, canWrite: link.canWrite)
+                        ChatScreen(route: route, service: chats.service, canWrite: link.canWrite,
+                                   desktopTabExists: link.hasDesktopChatTab(route.chatId))
                     } else {
                         ProgressView()
                     }
@@ -62,7 +65,7 @@ struct ChatTabView: View {
                 .sheet(isPresented: $showNew) {
                     NewChatSheet(hub: hub) { route in
                         showNew = false
-                        path.append(route)
+                        push(route)
                     }
                 }
                 .alert("续接失败", isPresented: Binding(get: { resumeError != nil }, set: { if !$0 { resumeError = nil } })) {
@@ -76,6 +79,11 @@ struct ChatTabView: View {
         #endif
         .onChange(of: entries.map(\.chat)) { _, _ in fillDebugRoute() }
         .onChange(of: router.pending, initial: true) { _, _ in consumeRoute() }
+        .deckForwarding($path) { DeckItem(chat: $0) }
+    }
+
+    private func push(_ route: ChatRoute) {
+        if let opener { opener.open(DeckItem(chat: route)) } else { path.append(route) }
     }
 
     private struct Entry: Identifiable {
@@ -143,7 +151,8 @@ struct ChatTabView: View {
         guard let destination = router.take(for: .chat) else { return }
         switch destination {
         case .chatList: path = []
-        case .chat(let route): path = [route]
+        case .chat(let route):
+            if let opener { opener.open(DeckItem(chat: route)) } else { path = [route] }
         case .resume(let entry, let computerId):
             path = []
             Task { await resume(entry, computerId: computerId) }
@@ -158,7 +167,7 @@ struct ChatTabView: View {
         while !Task.isCancelled {
             if let chats = hub.links.first(where: { $0.status.isOnline && !$0.chatsUnsupported })?.chats {
                 do {
-                    path.append(try await chats.create(engineId: request.engineId, cwd: request.cwd))
+                    push(try await chats.create(engineId: request.engineId, cwd: request.cwd))
                 } catch {
                     resumeError = error.localizedDescription
                 }
@@ -238,8 +247,8 @@ struct ChatTabView: View {
     }
 
     private func localLink(_ item: LocalChatListItem) -> some View {
-        NavigationLink(value: ChatRoute(chatId: item.id, title: item.title, engineId: "local",
-                                        computerId: LocalChatListItem.computerId)) {
+        routeLink(ChatRoute(chatId: item.id, title: item.title, engineId: "local",
+                            computerId: LocalChatListItem.computerId)) {
             LocalChatRow(item: item)
         }
         .swipeActions {
@@ -247,9 +256,22 @@ struct ChatTabView: View {
         }
     }
 
+    /// iPhone：NavigationLink 推进本栏；iPad 三栏：按钮交给右侧窗格（长按可新开一格并排）。
+    @ViewBuilder private func routeLink<Label: View>(_ route: ChatRoute, @ViewBuilder label: () -> Label) -> some View {
+        if let opener {
+            Button { opener.open(DeckItem(chat: route)) } label: { label() }
+                .tint(.primary)
+                .contextMenu {
+                    Button("在新窗格打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
+                }
+        } else {
+            NavigationLink(value: route) { label() }
+        }
+    }
+
     private func chatLink(_ entry: Entry) -> some View {
-        NavigationLink(value: ChatRoute(chatId: entry.chat.chatId, title: entry.chat.displayTitle,
-                                        engineId: entry.chat.engineId, computerId: entry.computerId)) {
+        routeLink(ChatRoute(chatId: entry.chat.chatId, title: entry.chat.displayTitle,
+                            engineId: entry.chat.engineId, computerId: entry.computerId)) {
             ChatSummaryRow(chat: entry.chat, engines: hub.link(entry.computerId)?.chats?.engines ?? [],
                            computer: multi ? entry.computer : nil)
         }
@@ -274,7 +296,7 @@ struct ChatTabView: View {
         guard let chats = hub.link(computerId)?.chats else { return }
         do {
             let route = try await chats.create(engineId: entry.engineId, cwd: entry.cwd, resume: entry.acpSessionId)
-            path.append(ChatRoute(chatId: route.chatId, title: entry.title, engineId: entry.engineId, computerId: computerId))
+            push(ChatRoute(chatId: route.chatId, title: entry.title, engineId: entry.engineId, computerId: computerId))
         } catch {
             resumeError = error.localizedDescription
         }

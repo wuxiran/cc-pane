@@ -79,9 +79,13 @@ actor MockAcpService: AcpService {
     }
 
     func prompt(chatId: String, text: String, promptId: String) async throws {
+        try await prompt(chatId: chatId, text: text, images: [], promptId: promptId)
+    }
+
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
         guard let s = chats[chatId]?.summary else { throw AcpError.other("对话不存在") }
         run(chatId, MockAcpScript.reply(chatId: chatId, engine: s.engineId, cwd: s.cwd ?? "", prompt: text,
-                                        promptId: promptId, config: chats[chatId]?.config ?? [:]))
+                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:]))
     }
 
     func setConfigOption(chatId: String, configId: String, value: String) async throws {

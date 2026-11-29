@@ -37,6 +37,11 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

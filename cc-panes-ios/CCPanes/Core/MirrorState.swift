@@ -6,7 +6,39 @@ enum MirrorGroupKind: Sendable, Equatable {
     case orphan
 }
 
-/// 一张镜像卡：布局里的一个终端 leaf / 手机远程会话 / 孤儿会话。
+/// 镜像卡里的 Agent 对话（桌面布局的 agent-chat 标签）。
+struct MirrorChat: Equatable, Sendable {
+    /// 运行状态来源。
+    enum Liveness: Equatable, Sendable {
+        /// 在 `/api/acp/chats` 活列表里。
+        case live
+        /// 活列表拉到了但没有它：桌面标签还停在选引擎页，或对话进程已回收。
+        case notRunning
+        /// 活列表没拉到（版本较旧 / 电脑端未运行 / 网络）：状态未知。
+        case unknown
+    }
+
+    var chatId: String
+    var engineId: String?
+    var liveness: Liveness
+    /// AcpChatPhase 原文（starting / ready / generating / exited / failed）。
+    var status: String?
+    var pendingPermissions = 0
+
+    var phase: AcpChatPhase { AcpChatPhase(status) }
+
+    /// 卡片胶囊文案：待审批 > 未运行 / 未知 > 相位。
+    var capsuleText: String {
+        if pendingPermissions > 0 { return "\(pendingPermissions) 待审批" }
+        switch liveness {
+        case .notRunning: return "未运行"
+        case .unknown: return "对话"
+        case .live: return phase.label
+        }
+    }
+}
+
+/// 一张镜像卡：布局里的一个终端 leaf / agent-chat 标签 / 手机远程会话 / 孤儿会话。
 struct MirrorCard: Identifiable, Equatable, Sendable {
     var sessionId: String
     var title: String
@@ -17,7 +49,10 @@ struct MirrorCard: Identifiable, Equatable, Sendable {
     var isActiveLeaf = false
     var orphanReason: String?
     var projectPath: String?
+    /// 非 nil = Agent 对话卡（sessionId 是 chatId，打开走 ChatScreen，不连终端 WS）。
+    var chat: MirrorChat?
 
+    var isAgentChat: Bool { chat != nil }
     var id: String { sessionId }
     var phase: SessionPhase { SessionPhase(info) }
     /// 去掉 CLI 后缀的标题。
@@ -78,12 +113,16 @@ struct MirrorState: Equatable, Sendable {
 
     var isEmpty: Bool { groups.isEmpty }
     var sessionCount: Int { groups.reduce(0) { $0 + $1.cards.count } }
-    /// 等待输入的会话数（「终端」tab 角标）。
-    var waitingCount: Int { groups.reduce(0) { $0 + $1.cards.filter { $0.phase == .waiting }.count } }
+    /// 等待输入的终端会话数（「终端」tab 角标）。Agent 对话的待审批已算在「对话」tab 角标里，这里不重复计。
+    var waitingCount: Int {
+        groups.reduce(0) { $0 + $1.cards.filter { !$0.isAgentChat && $0.phase == .waiting }.count }
+    }
 }
 
 /// 合成镜像状态（纯函数）。
 /// - 布局组：collectSessionCards join /api/sessions 活会话；当前布局提前，其余保持桌面顺序。
+///   agent-chat 卡 join `/api/acp/chats`（按 chatId = 标签 id），**不要求活着**：桌面标签在就出卡，
+///   状态按 `MirrorChat.Liveness` 标注。`chats == nil` 表示活列表没拉到（状态未知）。
 /// - 手机远程会话组：本机 launch 记录的会话（在 /api/sessions、不在布局）。
 /// - 未归入布局（孤儿）：/api/sessions 有、不在布局也不是手机启动；过滤已退出与过旧残留。
 ///   `names` 用 launch-history 给孤儿起名（Flutter 版直接显示 sessionId）。
@@ -92,15 +131,17 @@ func buildMirrorState(
     running: [SessionInfo],
     localLaunches: [String: LocalLaunch],
     names: [String: LaunchRecord] = [:],
+    chats: [AcpChatSummary]? = nil,
     now: Date
 ) -> MirrorState {
     let runningById = Dictionary(running.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
     var state = MirrorState(snapshotAvailable: snapshot != nil, workspaceName: snapshot?.workspaceName)
     var inLayout = Set<String>()
     var desktopCounts: [String: Int] = [:]
-    let groups = layoutGroups(snapshot: snapshot, runningById: runningById) { card in
+    let groups = layoutGroups(snapshot: snapshot, runningById: runningById, chats: chats) { card in
         inLayout.insert(card.sessionId)
-        if !card.projectPath.isEmpty {
+        // 「电脑在跑 N」只数终端（对话在「对话」tab 里另有入口）
+        if card.kind == .terminal, !card.projectPath.isEmpty {
             desktopCounts[normalizeProjectPath(card.projectPath), default: 0] += 1
         }
     }
@@ -135,19 +176,27 @@ func buildMirrorState(
 private func layoutGroups(
     snapshot: LayoutSnapshot?,
     runningById: [String: SessionInfo],
+    chats: [AcpChatSummary]?,
     onCard: (SessionCard) -> Void
 ) -> [MirrorGroup] {
     guard let snapshot else { return [] }
     let shapes = Dictionary(snapshot.layouts.map { ($0.id, $0.rootPane) }, uniquingKeysWith: { a, _ in a })
+    let chatById = Dictionary((chats ?? []).map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
     var groups: [MirrorGroup] = []
     var indexById: [String: Int] = [:]
     for card in collectSessionCards(snapshot) {
-        guard let info = runningById[card.sessionId] else { continue }
-        onCard(card)
-        let mirror = MirrorCard(sessionId: card.sessionId, title: card.title, info: info,
+        let mirror: MirrorCard
+        switch card.kind {
+        case .terminal:
+            guard let info = runningById[card.sessionId] else { continue }
+            mirror = MirrorCard(sessionId: card.sessionId, title: card.title, info: info,
                                 projectName: card.projectName, cliTool: card.cliTool,
                                 paneOrdinal: card.paneOrdinal, isActiveLeaf: card.isActiveLeaf,
                                 projectPath: card.projectPath)
+        case .agentChat:
+            mirror = agentChatCard(card, summary: chatById[card.sessionId], listed: chats != nil)
+        }
+        onCard(card)
         if let i = indexById[card.layoutId] {
             groups[i].cards.append(mirror)
         } else {
@@ -160,6 +209,45 @@ private func layoutGroups(
     // 稳定排序：当前布局在前，其余保持插入顺序
     let current = groups.filter(\.isCurrentLayout)
     return current + groups.filter { !$0.isCurrentLayout }
+}
+
+/// agent-chat 标签 → 镜像卡：活对话取服务端的引擎 / 标题 / 状态；不在活列表的保留桌面标签信息。
+private func agentChatCard(_ card: SessionCard, summary: AcpChatSummary?, listed: Bool) -> MirrorCard {
+    let chat = MirrorChat(chatId: card.sessionId,
+                          engineId: summary.map(\.engineId).flatMap(nonEmpty) ?? card.cliTool,
+                          liveness: summary != nil ? .live : (listed ? .notRunning : .unknown),
+                          status: summary?.status,
+                          pendingPermissions: summary?.pendingPermissions ?? 0)
+    // 桌面标签标题是用户可见名；仍是默认「Agent Chat」时用服务端的会话标题
+    let title = card.title == "Agent Chat" ? (nonEmpty(summary?.title) ?? card.title) : card.title
+    let cwd = nonEmpty(card.projectPath) ?? summary?.cwd
+    return MirrorCard(sessionId: card.sessionId, title: title,
+                      info: chatSessionInfo(chat, updatedAt: summary?.updatedAt),
+                      projectName: cwd.map(pathBasename), cliTool: chat.engineId,
+                      paneOrdinal: card.paneOrdinal, isActiveLeaf: card.isActiveLeaf,
+                      projectPath: cwd, chat: chat)
+}
+
+/// 把对话状态折算成终端口径的 SessionInfo（卡片相位 / 排序 / 计数共用一套）：
+/// 待审批 → 等待输入；生成中 / 启动中 → 运行；就绪 → 空闲；结束 / 失败 / 未运行 → 已退出；未知 → 空闲。
+func chatSessionInfo(_ chat: MirrorChat, updatedAt: Int64?) -> SessionInfo {
+    let status: String
+    switch chat.liveness {
+    case .notRunning: status = "exited"
+    case .unknown: status = "idle"
+    case .live:
+        if chat.pendingPermissions > 0 {
+            status = "waitingInput"
+        } else {
+            switch chat.phase {
+            case .generating, .starting: status = "active"
+            case .exited, .failed: status = "exited"
+            case .ready, .other: status = "idle"
+            }
+        }
+    }
+    return SessionInfo(sessionId: chat.chatId, status: status, lastOutputAt: updatedAt, updatedAt: updatedAt,
+                       runtimeKind: "acp")
 }
 
 private func isLiveOrphan(_ info: SessionInfo, now: Date) -> Bool {

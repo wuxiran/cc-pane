@@ -5,7 +5,9 @@ import SwiftUI
 struct MirrorTabView: View {
     let hub: ConnectionHub
     @Environment(HomeRouter.self) private var router
-    @State private var path: [TerminalRoute]
+    /// iPad 三栏：打开会话交给右侧窗格组（nil = iPhone 原有导航）。
+    @Environment(\.deckOpener) private var opener
+    @State private var path: [MirrorRoute]
     @State private var pendingKill: (card: MirrorCard, computerId: String)?
     @State private var killError: String?
     @State private var scope = MirrorScope()
@@ -20,7 +22,7 @@ struct MirrorTabView: View {
         let defaults = UserDefaults.standard
         // 调试：`-openSession <id>` 启动后直接进入该会话终端（电脑按会话所在补上）
         let debug = defaults.string(forKey: "openSession")
-        _path = State(initialValue: debug.map { [TerminalRoute(sessionId: $0, title: "调试会话")] } ?? [])
+        _path = State(initialValue: debug.map { [.terminal(TerminalRoute(sessionId: $0, title: "调试会话"))] } ?? [])
         // 调试：`-layoutPicker YES` 启动即打开选择器
         _showPicker = State(initialValue: defaults.bool(forKey: "layoutPicker"))
         var extras: [MirrorComputer] = []
@@ -44,12 +46,8 @@ struct MirrorTabView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
                 .homeTabChrome()
-                .navigationDestination(for: TerminalRoute.self) { route in
-                    if let link = link(for: route), let api = link.api {
-                        TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
-                    } else {
-                        ProgressView()
-                    }
+                .navigationDestination(for: MirrorRoute.self) { route in
+                    destination(route)
                 }
                 .sheet(isPresented: $showPicker) {
                     LayoutPickerSheet(computers: computers, resolved: resolved, current: scope,
@@ -71,7 +69,31 @@ struct MirrorTabView: View {
         }
         .onChange(of: router.pending, initial: true) { _, _ in
             guard case .terminal(let route)? = router.take(for: .terminal) else { return }
-            path = [route]
+            if let opener { opener.open(DeckItem(terminal: route)) } else { path = [.terminal(route)] }
+        }
+        .deckForwarding($path) { $0.deckItem }
+    }
+
+    private func push(_ route: MirrorRoute) {
+        if let opener { opener.open(route.deckItem) } else { path.append(route) }
+    }
+
+    /// 本栏（iPhone）的终端页 / 对话页。对话卡接同一个 chatId，与「对话」tab 同一个 ChatScreen。
+    @ViewBuilder private func destination(_ route: MirrorRoute) -> some View {
+        switch route {
+        case .terminal(let route):
+            if let link = link(for: route), let api = link.api {
+                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
+            } else {
+                ProgressView()
+            }
+        case .chat(let route):
+            if let link = hub.link(route.computerId), let chats = link.chats {
+                ChatScreen(route: route, service: chats.service, canWrite: link.canWrite,
+                           desktopTabExists: link.hasDesktopChatTab(route.chatId))
+            } else {
+                ProgressView()
+            }
         }
     }
 
@@ -224,21 +246,30 @@ struct MirrorTabView: View {
     private func row(_ card: MirrorCard, computerId: String) -> some View {
         let link = hub.link(computerId)
         let canWrite = link?.canWrite ?? false
+        let route = MirrorRoute(card, computerId: computerId)
+        // 对话卡没有终端输出可预览，也不能当 PTY 杀（关桌面标签不归手机管）
+        let killable = canWrite && !card.isAgentChat
         return Button {
-            path.append(TerminalRoute(sessionId: card.sessionId, title: card.displayTitle, computerId: computerId))
+            push(route)
         } label: {
             MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId])
         }
         .buttonStyle(PressableCardStyle())
+        .hoverEffect(.lift)
         .cardRow()
-        .task(id: "\(card.sessionId)#\((link?.mirror?.tick ?? 0) / 3)") { await link?.mirror?.loadPreview(for: card.sessionId) }
+        .task(id: "\(card.sessionId)#\((link?.mirror?.tick ?? 0) / 3)") {
+            if !card.isAgentChat { await link?.mirror?.loadPreview(for: card.sessionId) }
+        }
         .swipeActions(edge: .trailing) {
-            if canWrite {
+            if killable {
                 Button("关闭", systemImage: "xmark", role: .destructive) { pendingKill = (card, computerId) }
             }
         }
         .contextMenu {
-            if canWrite {
+            if let opener {
+                Button("在新窗格打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
+            }
+            if killable {
                 Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { pendingKill = (card, computerId) }
             }
         }
@@ -265,6 +296,10 @@ struct MirrorTabView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) { headerButton }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if let opener, let layout = resolved.layout {
+                Button("按此布局分屏", systemImage: "rectangle.split.2x2") { opener.mirror(layout) }
+                    .help("在右侧按桌面「\(layout.title)」的分屏同时打开（最多 4 格）")
+            }
             if let id = resolved.layout?.computerId ?? resolved.computerId,
                hub.link(id)?.mirror?.state.stale == true {
                 StatusPill(systemImage: "clock.badge.exclamationmark", text: "数据陈旧", color: .orange)

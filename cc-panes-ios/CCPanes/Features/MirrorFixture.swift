@@ -14,6 +14,16 @@ enum MirrorFixture {
                 panel("p3", [tab("t3", "cc-pane-ios (Codex)", "cc-pane", "s-idle", "codex"),
                              LayoutTab(id: "b1", title: "飞书 - 登录", contentType: "browser", projectPath: "")]),
             ], horizontal: true, sizes: [40, 30, 30])),
+            // 桌面 ACP Agent Chat 标签：chatId = 标签 id。mock-live / mock-done 与 MockAcpService 同 id（-acpMock 下可点开），
+            // ac-new 停在选引擎页（不在活列表 → 「未运行」）。
+            LayoutEntry(id: "L-agent", name: "agent 协作", rootPane: .split([
+                panel("p19", [chatTab("mock-live", "Agent Chat", "cc-pane", engine: "claude")]),
+                .split([
+                    panel("p20", [chatTab("mock-done", "检查 iOS 重连退避", "cc-panes-ios", engine: nil)]),
+                    panel("p21", [chatTab("ac-new", "Agent Chat", "docs-site", engine: "gemini"),
+                                  tab("t22", "docs-site (Claude)", "docs-site", "s-docs2", "claude")]),
+                ], horizontal: false, sizes: [50, 50]),
+            ], horizontal: true, sizes: [55, 45])),
             LayoutEntry(id: "L-api", name: "api-server", rootPane: .split([
                 panel("p4", [tab("t4", "api-server (Claude)", "api-server", "s-api", "claude")]),
                 .split([
@@ -71,6 +81,21 @@ enum MirrorFixture {
             info("s-review", "idle", ago: 240),
             info("s-fix", "waitingInput", ago: 15),
             info("s-scratch", "exited", ago: 5400, exit: 1),
+            info("s-docs2", "idle", ago: 420),
+        ]
+    }
+
+    /// 样例对话活列表（`/api/acp/chats`）：与 MockAcpService 的同名对话一致；ac-new 故意不在列表里。
+    static func chats() -> [AcpChatSummary] {
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        return [
+            AcpChatSummary(chatId: "mock-live", engineId: "claude", cwd: "\(root)/cc-pane",
+                           title: "给 OutputSequencer 补 reset 测试", acpSessionId: "acp-mock-live",
+                           status: "generating", lastSeq: 0, origin: "desktop", updatedAt: now - 20_000,
+                           pendingPermissions: 1),
+            AcpChatSummary(chatId: "mock-done", engineId: "codex", cwd: "\(root)/cc-panes-ios",
+                           title: "检查 iOS 重连退避", acpSessionId: "acp-mock-done", status: "ready", lastSeq: 0,
+                           origin: "desktop", updatedAt: now - 600_000),
         ]
     }
 
@@ -109,6 +134,25 @@ enum MirrorFixture {
         }
     }
 
+    /// 样例会话的整屏终端内容（`-mockMirror` 下终端页不连 WS，直接显示这一屏）；非样例会话返回 nil。
+    static func terminalScreen(_ sessionId: String) -> [String]? {
+        let known = sessions().map(\.sessionId) + ["w-engine", "w-shader", "w-ps", "w-wsl", "w-bash", "w-docs"]
+        guard known.contains(sessionId) else { return nil }
+        let header = [
+            "\u{1B}[38;5;208m╭───────────────────────────────────────────────╮\u{1B}[0m",
+            "\u{1B}[38;5;208m│\u{1B}[0m ✻ Welcome to Claude Code  ·  样例会话 \(sessionId)",
+            "\u{1B}[38;5;208m│\u{1B}[0m   cwd: \(root)",
+            "\u{1B}[38;5;208m╰───────────────────────────────────────────────╯\u{1B}[0m",
+            "",
+            "\u{1B}[1m> 帮我检查一下 iPad 分栏布局\u{1B}[0m",
+            "",
+            "⏺ Read(CCPanes/Features/iPad/IPadHomeView.swift)",
+            "  ⎿  Read 212 lines",
+            "",
+        ]
+        return header + output(sessionId)
+    }
+
     /// 额外的虚拟电脑（只在「终端」tab 的 `-mockMirror` 下追加，测多电脑密度）：一台在线 Windows、一台离线 NAS。
     static func extraComputers(now: Date = .now) -> [(id: String, name: String, online: Bool, state: MirrorState)] {
         let iso = now.addingTimeInterval(-25).formatted(.iso8601)
@@ -143,6 +187,11 @@ enum MirrorFixture {
 
     private static func panel(_ id: String, _ tabs: [LayoutTab]) -> PaneNode {
         .panel(id: id, activeTabId: tabs.first?.id, tabs: tabs)
+    }
+
+    private static func chatTab(_ id: String, _ title: String, _ project: String, engine: String?) -> LayoutTab {
+        LayoutTab(id: id, title: title, contentType: "agent-chat", projectPath: "\(root)/\(project)",
+                  agentEngineId: engine)
     }
 
     private static func tab(_ id: String, _ title: String, _ project: String, _ sid: String, _ cli: String?) -> LayoutTab {

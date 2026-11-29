@@ -33,13 +33,35 @@ final class AcpClient: AcpService {
     }
 
     func prompt(chatId: String, text: String, promptId: String) async throws {
-        try await post(chatId, "prompt", Self.promptBody(text: text, promptId: promptId))
+        try await prompt(chatId: chatId, text: text, images: [], promptId: promptId)
+    }
+
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
+        let body = Self.promptBody(text: text, images: images, promptId: promptId)
+        // 兜底：服务端默认 2MB 上限超了是静默 413，发之前就拦下并说清楚（压缩层正常不会走到这里）
+        let size = (try? Self.encode(body).count) ?? 0
+        if size > PromptBudget.maxBodyBytes {
+            let mb = String(format: "%.1f", Double(size) / 1_000_000)
+            throw AcpError.other("消息约 \(mb) MB，超过单次 1.8 MB 上限，请减少图片")
+        }
+        try await post(chatId, "prompt", body)
+    }
+
+    /// 请求体编码：不转义「/」——base64 里约 1/64 是「/」，默认 `\/` 转义会让图片体积膨胀、越过预算估算。
+    static func encode(_ body: JSONValue) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(body)
     }
 
     /// `{blocks, promptId}`：promptId 由客户端生成，服务端随 `user_prompt` 事件回带，用来抵消本地回显。
-    static func promptBody(text: String, promptId: String) -> JSONValue {
-        let blocks: JSONValue = .array([.object(["type": .string("text"), "text": .string(text)])])
-        return .object(["blocks": blocks, "promptId": .string(promptId)])
+    /// 图片块在前、文本块在后（同桌面 `buildPromptBlocks`）；只有图片时不带空文本块。
+    static func promptBody(text: String, images: [PromptImage] = [], promptId: String) -> JSONValue {
+        var blocks = images.map(\.block)
+        if !text.isEmpty || images.isEmpty {
+            blocks.append(.object(["type": .string("text"), "text": .string(text)]))
+        }
+        return .object(["blocks": .array(blocks), "promptId": .string(promptId)])
     }
 
     func cancel(chatId: String) async throws { try await post(chatId, "cancel", .object([:])) }
@@ -96,7 +118,7 @@ final class AcpClient: AcpService {
         api.authorize(&request)
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = try Self.encode(body)
         }
         let (data, response): (Data, URLResponse)
         do {

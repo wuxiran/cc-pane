@@ -19,6 +19,8 @@ final class AcpChatSession {
     /// 写操作被服务端 403 拒绝过（远程只读）。
     private(set) var readOnly: Bool
     private(set) var actionError: String?
+    /// 服务端明确回 404：电脑端没有这个 chatId 的活会话（还没开始 / 已回收）。界面据此区分文案。
+    private(set) var chatNotFound = false
     private(set) var busy = false
 
     @ObservationIgnored private let service: any AcpService
@@ -38,7 +40,27 @@ final class AcpChatSession {
     }
 
     var isGenerating: Bool { state.phase == .generating }
-    var canSend: Bool { !readOnly && link == .live && !state.phase.isTerminal && state.phase != .starting }
+    var canSend: Bool { sendBlockedReason == nil }
+
+    /// 现在不能发送的原因（nil = 可以发）。发送按钮被绕过（快捷键 / 调试自动发送 / 状态刚变）时用它给出提示。
+    var sendBlockedReason: String? {
+        if readOnly { return "远程只读：不能发送消息" }
+        if state.phase.isTerminal { return "会话已结束，不能再发送" }
+        if state.phase == .starting { return "agent 还在启动，稍后再发" }
+        if link != .live { return "对话尚未连上电脑，稍后再发" }
+        return nil
+    }
+
+    /// 一次发送的结果：只有 `.sent` 时调用方才清空草稿 / 附件。
+    enum SendOutcome: Equatable {
+        case sent
+        /// 没有发出（不满足发送条件 / 内容为空），气泡也没插入。
+        case blocked(String)
+        /// 已插入本地气泡但 POST 失败；气泡已标失败。
+        case failed(String)
+
+        var succeeded: Bool { self == .sent }
+    }
 
     // MARK: - Lifecycle
 
@@ -79,6 +101,13 @@ final class AcpChatSession {
         attach()
     }
 
+    /// 手动重连（「对话还没开始」页的「重新连接」：电脑端开始对话后再连一次）。
+    func reconnect() {
+        chatNotFound = false
+        retryAttempt = 0
+        attach()
+    }
+
     func detach() {
         generation += 1
         teardown()
@@ -98,6 +127,7 @@ final class AcpChatSession {
             if status == 404 {
                 generation += 1
                 teardown()
+                chatNotFound = true
                 link = .failed("对话已不存在（电脑端可能已重启）")
                 return
             }
@@ -178,13 +208,25 @@ final class AcpChatSession {
 
     // MARK: - Actions
 
-    func send(_ text: String) async {
+    @discardableResult
+    func send(_ text: String, images: [PromptImage] = []) async -> SendOutcome {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, canSend else { return }
+        guard !trimmed.isEmpty || !images.isEmpty else { return .blocked("没有要发送的内容") }
+        if let reason = sendBlockedReason { return .blocked(reason) }
         flushNow()
         let promptId = "ios-\(UUID().uuidString.lowercased())"
-        state.addLocalUser(trimmed, promptId: promptId)
-        await perform { [service, chatId] in try await service.prompt(chatId: chatId, text: trimmed, promptId: promptId) }
+        state.addLocalUser(trimmed, promptId: promptId, images: images.map(\.chatImage))
+        let error = await performCapturing { [service, chatId] in
+            try await service.prompt(chatId: chatId, text: trimmed, images: images, promptId: promptId)
+        }
+        guard let error else { return .sent }
+        state.markPromptFailed(promptId: promptId, error: error)
+        return .failed(error)
+    }
+
+    /// 附件入口是否可用（引擎 promptCapabilities.image / 只读 / 会话状态）。
+    func attachmentAvailability(engineLabel: String) -> ChatAttachmentAvailability {
+        ChatAttachmentAvailability.evaluate(snapshot: state.snapshot, readOnly: readOnly, engineLabel: engineLabel)
     }
 
     func cancelTurn() async {
