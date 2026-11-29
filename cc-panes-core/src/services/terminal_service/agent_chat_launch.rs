@@ -202,7 +202,7 @@ impl TerminalService {
     ///   不能保证就**拒绝启动**（失败关闭）。
     ///
     /// Agent Chat 子进程活在 app 进程里，网关也在 app 进程里起；路由不随会话撤销
-    /// （聊天会话没有回调到这一层），随 app 进程结束失效。
+    /// （聊天会话没有回调到这一层），按上游 + 代理去重复用，随 app 进程结束失效。
     pub(super) fn route_agent_chat_through_redact_gateway(
         &self,
         plan: &ResolvedProviderPlan,
@@ -226,17 +226,10 @@ impl TerminalService {
             None,
             launch_env,
         );
-        let mut guard = self
-            .route_through_redact_gateway(plan, cli_tool, true, &proxy_env, launch_env)
-            .map_err(|error| {
-                error
-                    .downcast_ref::<AppError>()
-                    .cloned()
-                    .unwrap_or_else(|| AppError::from(error))
-            })?;
-        let routed = guard.is_routed();
-        guard.disarm();
-        Ok(routed)
+        // 共享路由：同一上游 + 代理复用一条，反复开聊天不会让路由只增不减。
+        let token =
+            self.register_redact_route(plan, cli_tool, true, &proxy_env, launch_env, true)?;
+        Ok(token.is_some())
     }
 }
 

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Progress } from "@/components/ui/progress";
 import { toastErr } from "@/lib/feedback";
 import type { PurityFinding, PurityModelReport, PurityReport } from "@/services";
+import { useSensitive } from "@/hooks/useSensitive";
 import { useChannelPurityStore } from "@/stores/useChannelPurityStore";
 import type { Provider } from "@/types/provider";
 import { getErrorCode, translateError } from "@/utils";
@@ -72,6 +73,7 @@ export default function PurityDialog({ provider, accountId, onClose }: { provide
 
 function ReportView({ report }: { report: PurityReport }) {
   const { t } = useTranslation("providers");
+  const mask = useSensitive();
   return (
     <div className="flex min-h-0 flex-col gap-2" data-testid="purity-report">
       <div className="flex flex-wrap items-center gap-2">
@@ -80,7 +82,7 @@ function ReportView({ report }: { report: PurityReport }) {
           {t(`purity.verdict.${report.verdict}`)}
         </span>
         <span className="text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">
-          {t("purity.checkedAt", { time: formatFullTime(report.checkedAt), host: report.host })} · {t(`purity.protocol.${report.protocol}`)}
+          {t("purity.checkedAt", { time: formatFullTime(report.checkedAt), host: mask(report.host, "url") })} · {t(`purity.protocol.${report.protocol}`)}
         </span>
       </div>
       {report.findings.length > 0 && (

@@ -329,3 +329,61 @@ async fn persisted_key_keeps_placeholders_stable_across_processes() {
     }
     assert_eq!(seen[0], seen[1]);
 }
+
+/// socks5 代理必须真走 SOCKS 握手（首字节 0x05），不能被当成 HTTP CONNECT（首字节 `C`）——
+/// 缺 reqwest 的 socks feature 时就是后者，每个请求都 502。
+#[tokio::test(flavor = "multi_thread")]
+async fn socks5_proxy_speaks_socks_not_http_connect() {
+    use tokio::io::AsyncReadExt;
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("socks5h://{}", proxy.local_addr().unwrap());
+    let (first_byte_tx, first_byte_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = proxy.accept().await.unwrap();
+        let mut byte = [0_u8; 1];
+        stream.read_exact(&mut byte).await.unwrap();
+        let _ = first_byte_tx.send(byte[0]);
+    });
+    let gateway = RedactGateway::new();
+    let route = gateway
+        .register_route("http://upstream.test/api", Some(&proxy_url), None)
+        .unwrap();
+    let request = client()
+        .post(format!("{}/v1/messages", route.base_url))
+        .json(&serde_json::json!({"messages": []}))
+        .timeout(std::time::Duration::from_secs(10))
+        .send();
+    let (first, _) = tokio::join!(first_byte_rx, request);
+    assert_eq!(first.unwrap(), 0x05, "socks5 handshake expected");
+}
+
+#[test]
+fn shared_routes_are_reused_per_upstream_and_proxy() {
+    let gateway = RedactGateway::new();
+    let a = gateway
+        .register_shared_route("https://api.openai.com/v1", None, None)
+        .unwrap();
+    let b = gateway
+        .register_shared_route("https://api.openai.com/v1/", None, None)
+        .unwrap();
+    assert_eq!(a.token, b.token);
+    assert_eq!(a.base_url, b.base_url);
+    let proxied = gateway
+        .register_shared_route(
+            "https://api.openai.com/v1",
+            Some("http://127.0.0.1:9"),
+            None,
+        )
+        .unwrap();
+    assert_ne!(a.token, proxied.token);
+    let other = gateway
+        .register_shared_route("https://relay.test/v1", None, None)
+        .unwrap();
+    assert_ne!(a.token, other.token);
+    // 被撤掉的共享路由会重新登记，而不是交回一条失效的。
+    gateway.release_route(&a.token);
+    let again = gateway
+        .register_shared_route("https://api.openai.com/v1", None, None)
+        .unwrap();
+    assert_ne!(again.token, a.token);
+}

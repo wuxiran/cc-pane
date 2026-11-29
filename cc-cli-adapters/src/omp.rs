@@ -182,6 +182,7 @@ mod tests {
             config_dir: None,
             codex_wire_api: None,
             is_default: false,
+            disable_telemetry: false,
         }
     }
 

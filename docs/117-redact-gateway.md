@@ -57,7 +57,7 @@ CLI ──http──▶ 127.0.0.1:<port>/<路由 token>/v1/messages?beta=true
 | kind | 形态 |
 |---|---|
 | `private_key` | 整个 PEM `-----BEGIN … PRIVATE KEY-----…-----END …-----` 块 |
-| `url_credentials` | `scheme://user:pass@` 里的 `user:pass`（保留 scheme 与 host） |
+| `url_credentials` | `scheme://user:pass@` 里的 `user:pass`（用户名可空，如 `redis://:pass@host`；保留 scheme 与 host） |
 | `anthropic_key` / `openai_key` | `sk-ant-…` / `sk-…`（≥20 位，需同时含字母和数字） |
 | `aws_access_key` | `AKIA…` / `ASIA…` |
 | `github_token` | `ghp_ gho_ ghu_ ghs_ ghr_` / `github_pat_` |
@@ -65,7 +65,7 @@ CLI ──http──▶ 127.0.0.1:<port>/<路由 token>/v1/messages?beta=true
 | `google_api_key` | `AIza…` |
 | `jwt` | `eyJ….eyJ….…` |
 | `bearer` | `Bearer <token>` 里的 token（≥16 位，含字母和数字；保留 `Bearer `） |
-| `env_secret` | 行首 `NAME=value` / `export NAME=value`，NAME 按 `_` 切段后任一段是 KEY/TOKEN/SECRET/PASSWORD/PASSWD/PWD/PASS/CREDENTIALS（或以 APIKEY/SECRETKEY/ACCESSKEY/TOKEN/SECRET/PASSWORD 结尾）；值 ≥6 字符，且不是数字、布尔、`${VAR}` / `$VAR` / `<...>` 这类引用。只换值，引号保留 |
+| `env_secret` | 整行就是一条赋值：行首 `NAME=value` / `export NAME=value`，NAME 必须是全大写 env 惯例 `[A-Z][A-Z0-9_]*`（`key=lambda …`、`api_key=os.environ["X"],` 这类小写 Python 关键字参数不认）；按 `_` 切段后任一段是 KEY/TOKEN/SECRET/PASSWORD/PASSWD/PWD/PASS/CREDENTIALS（或以 APIKEY/SECRETKEY/ACCESSKEY/TOKEN/SECRET/PASSWORD 结尾）。值是引号串（引号后只能跟空白 / ` #` 注释到行尾），或延伸到行尾 / ` #` 注释的裸值；裸值含 `()[]{},;` 或引号即视为代码不动。值 ≥6 字符，且不是数字、布尔、`${VAR}` / `$VAR` / `<...>` 这类引用。只换值，引号保留。**不覆盖 JSON / YAML 键值形式**（`"apiKey": "…"`、`password: …`），那类只靠前面的厂商前缀 / 结构规则兜 |
 
 - **确定性**：占位符 `[REDACTED:<kind>:<8 位 hex>]`，hex 是「指纹密钥 + kind + 原文」的 SHA-256 前 4 字节。指纹密钥持久化在数据目录 `redact-gateway.key`（32 字节，0600，「临时文件 + 硬链接」不覆盖地创建，app 与各代 daemon 共用），进程重启、daemon 换代后占位符不变，prompt cache 前缀不被破坏；上游拿不到密钥，没法用短指纹撞库低熵口令。文件读写失败（或内容损坏，不会被覆盖）时退回进程内随机密钥并记 warn——只是跨进程不再稳定。
 - **幂等**：任何规则都不会再命中占位符。
@@ -77,7 +77,9 @@ CLI ──http──▶ 127.0.0.1:<port>/<路由 token>/v1/messages?beta=true
 - 用自带的保序 JSON 树解析：对象键顺序、重复键原样保留，只换字符串值。解析前把孤立的 UTF-16 代理转义（截断的 emoji，如 `\ud83d` 后面没跟低位代理）等长换成 `\ufffd`——serde_json 拒收它们，不处理就会整包解析失败；只在需要重新序列化时生效，没命中照旧转发原字节。**没有命中时转发原始字节，一个字节都不动**；命中时重新序列化（紧凑 JSON，与 CLI 自己发的形态一致）。
 - Anthropic Messages：`system`（字符串或 text 块）、`messages[].content`（字符串、`text`、`tool_result` 的字符串或 text 块、`tool_use.input` 的字符串叶子、纯文本 `document.source.data`）。
 - OpenAI Responses：`instructions`、`input`（字符串；`message` 的 `input_text/output_text`；`function_call.arguments`；`function_call_output.output`；`custom_tool_call(_output)`；`local_shell_call.action.command[]`）。OpenAI Chat：`messages[].content`、`tool_calls[].function.arguments`。
-- **一律不动**：`thinking`、`redacted_thinking`、`reasoning`（含 `encrypted_content`）、所有 `signature`、图片 / base64、服务器工具块、`tools` 定义、`metadata`。改了 thinking 或签名 API 会直接 400。
+- 工具调用参数（`function_call.arguments`、`tool_calls[].function.arguments`、旧版 `function_call.arguments`）是 JSON 字符串：先解析成树逐叶子扫（`.env` 内容在 JSON 里是 `\n` 转义，整串扫时行首锚点失效），命中才序列化回去，没命中一个字节都不动；不是 JSON 才整串扫。
+- 内容块按**黑名单**处理：除下面这些，其余块（含未知 / 新出的块类型、服务器工具结果）的字符串叶子都扫；Responses `input[]` 里认不得的项同理。
+- **一律不动**：`thinking`、`redacted_thinking`、`reasoning`、`compaction` 整块，图片 / 音频块（`image` / `input_image` / `input_audio`），所有 `signature` / `encrypted_*` 字段，`type` / `id` / `tool_use_id` / `call_id` / `media_type` 这类结构字段，base64 `source.data`、`file_data`、`data:…;base64,…` URL；以及 `tools` 定义、`metadata`（不在扫描路径上）。改了 thinking 或签名 API 会直接 400。
 - 已知副作用：模型看到的是占位符，可能把占位符原样写回文件或命令（例如「把 .env 里的 key 填进配置」会写进占位符）。这是功能本身的语义，描述里写了「模型看到的是占位符」。
 
 ## 5. 失败策略
@@ -92,6 +94,7 @@ CLI ──http──▶ 127.0.0.1:<port>/<路由 token>/v1/messages?beta=true
 | 同上但既非模型端点也非 JSON | 原样转发，记 info，计入 `passthrough` | 不是发给模型的内容 |
 | JSON 解析成功但形状认不得 | **原样转发**，记一条 info 日志（路径、content-type、字节数、原因；不含内容和 token），计入 `passthrough` | 能解析、只是没有已知的文本字段 |
 | 命中但重新序列化失败 | 500，不转发 | 不能放行已识别出密钥的原文 |
+| 代理是 socks5 / socks5h | 照常走（core 的 reqwest 开了 `socks` feature） | 缺 feature 时 socks 代理会被当 HTTP CONNECT，每个请求 502 |
 | 上游连不上 | 502（Anthropic 错误形状，OpenAI 客户端也读得出 `error.message`），错误信息去掉 URL | CLI 按 API 错误处理 |
 | WebSocket 升级 | 501 | 只支持 HTTP；Codex 自定义 model_provider 默认不走 WS |
 
@@ -131,7 +134,7 @@ CLI ──http──▶ 127.0.0.1:<port>/<路由 token>/v1/messages?beta=true
 
 `agent_chat_launch.rs::route_agent_chat_through_redact_gateway`，判定与终端同源（`redact_gateway_route_plan`）：
 
-- **Codex（App Server / codex-acp）接网关**：上游地址经 `-c model_providers.<id>.base_url`（本机网关类型是 `OPENAI_BASE_URL`）注入，与终端同一机制，用户 config.toml 盖不掉，可靠。子进程环境补回环 `NO_PROXY`。Agent Chat 子进程归 app，网关在 app 进程里起；路由不随聊天会话撤销（聊天会话不回调到这一层），随 app 退出失效。
+- **Codex（App Server / codex-acp）接网关**：上游地址经 `-c model_providers.<id>.base_url`（本机网关类型是 `OPENAI_BASE_URL`）注入，与终端同一机制，用户 config.toml 盖不掉，可靠。子进程环境补回环 `NO_PROXY`。Agent Chat 子进程归 app，网关在 app 进程里起；路由不随聊天会话撤销（聊天会话不回调到这一层），按「上游 + 代理 + NO_PROXY」去重复用（`register_shared_route`），反复开聊天不会让路由只增不减，随 app 退出失效。
 - **Claude 拒绝启动**：claude-agent-acp 不收 `--settings`，地址只能经进程环境给；用户 / 项目 `settings.json` 的 `env.ANTHROPIC_BASE_URL`（cc-switch 就会写）会盖掉进程环境，网关可能被静默绕过。不能保证就失败关闭。
 - 开关关着、或这次本就不该走网关（订阅登录、系统默认等）时行为不变。
 

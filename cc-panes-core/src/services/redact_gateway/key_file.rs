@@ -10,7 +10,8 @@ const KEY_HEX_LEN: usize = 64;
 
 fn parse(text: &str) -> Option<[u8; 32]> {
     let text = text.trim();
-    if text.len() != KEY_HEX_LEN {
+    // 先判 ASCII：多字节字符会让下面按字节切片落在字符中间而 panic。
+    if !text.is_ascii() || text.len() != KEY_HEX_LEN {
         return None;
     }
     let mut key = [0_u8; 32];
@@ -97,6 +98,14 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn non_ascii_key_text_is_rejected_without_panicking() {
+        // 64 字节但含多字节字符：按字节切片会切到字符中间。
+        let text = format!("é{}", "0".repeat(62));
+        assert_eq!(text.len(), KEY_HEX_LEN);
+        assert!(parse(&text).is_none());
     }
 
     #[test]

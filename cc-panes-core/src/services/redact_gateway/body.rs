@@ -5,7 +5,11 @@
 //! - OpenAI Responses：`instructions`、`input`（message / function_call(_output) /
 //!   custom_tool_call(_output) / local_shell_call）。OpenAI Chat：`messages[].content`、
 //!   `tool_calls[].function.arguments`。
-//! - **`thinking` / `redacted_thinking` / `reasoning` 块与所有签名字段一律不动**（改了 API 会 400）。
+//! - 工具调用参数（`function_call.arguments` / `tool_calls[].function.arguments`）是 JSON 字符串：
+//!   先解析成树逐叶子扫，命中再序列化回去；解析失败才整串扫。
+//! - 块类型是**黑名单**：`thinking` / `redacted_thinking` / `reasoning` / `compaction` / 图片 /
+//!   音频块，所有 `signature` / `encrypted_*` 字段、base64 的 `data` / `file_data` / `data:` URL
+//!   一律不动（改了 API 会 400 或毁掉二进制内容）；其余（含未知）块的字符串叶子都扫。
 //!
 //! 用自带的有序 JSON 树（[`Json`]）解析：对象键顺序、重复键都原样保留，只换字符串值。
 //! 没有命中时调用方转发原始字节，一个字节都不动。
@@ -148,6 +152,30 @@ pub enum BodyOutcome {
     Rejected,
 }
 
+/// 整块不动的类型：思考 / 推理（带签名或加密内容，改了 API 会 400）、压缩摘要、二进制载荷。
+const SKIP_BLOCK_TYPES: &[&str] = &[
+    "thinking",
+    "redacted_thinking",
+    "reasoning",
+    "compaction",
+    "image",
+    "input_image",
+    "input_audio",
+];
+
+/// 块里不扫的字段：结构标识、签名、加密内容、base64 文件载荷。
+fn is_skipped_key(key: &str) -> bool {
+    matches!(
+        key,
+        "type" | "id" | "tool_use_id" | "call_id" | "signature" | "file_data" | "media_type"
+    ) || key.starts_with("encrypted")
+}
+
+/// `data:<mime>;base64,…` 形式的内联二进制。
+fn is_data_url(text: &str) -> bool {
+    text.starts_with("data:") && text.contains(";base64,")
+}
+
 struct Walker<'a> {
     redactor: &'a Redactor,
     hits: &'a mut Vec<RedactionHit>,
@@ -189,30 +217,65 @@ impl Walker<'_> {
 
     fn block(&mut self, block: &mut Json) {
         match block.type_tag() {
-            Some("text" | "input_text" | "output_text") => self.field(block, "text"),
-            Some("tool_result") => {
-                if let Some(content) = block.get_mut("content") {
-                    self.content(content);
-                }
-            }
+            Some(kind) if SKIP_BLOCK_TYPES.contains(&kind) => {}
             Some("tool_use") => {
                 if let Some(input) = block.get_mut("input") {
                     self.deep(input);
                 }
             }
-            Some("document") => {
-                let is_text = block
-                    .get("source")
-                    .and_then(Json::type_tag)
-                    .is_some_and(|kind| kind == "text");
-                if is_text {
-                    if let Some(source) = block.get_mut("source") {
-                        self.field(source, "data");
+            _ => self.deep_block(block),
+        }
+    }
+
+    /// 块的通用扫法：字符串叶子都扫，但跳过黑名单块、签名 / 加密字段与 base64 载荷。
+    fn deep_block(&mut self, value: &mut Json) {
+        match value {
+            Json::String(text) if is_data_url(text) => {}
+            Json::String(_) => self.text(value),
+            Json::Array(items) => items.iter_mut().for_each(|item| self.deep_block(item)),
+            Json::Object(_) => {
+                let kind = value.type_tag();
+                if kind.is_some_and(|kind| SKIP_BLOCK_TYPES.contains(&kind)) {
+                    return;
+                }
+                let is_base64 = kind == Some("base64");
+                let Json::Object(entries) = value else {
+                    return;
+                };
+                for (key, child) in entries.iter_mut() {
+                    if is_skipped_key(key) || (is_base64 && key == "data") {
+                        continue;
                     }
+                    self.deep_block(child);
                 }
             }
-            // thinking / redacted_thinking / reasoning / image / 服务器工具 / 未知：一律不动。
             _ => {}
+        }
+    }
+
+    /// JSON 字符串形式的工具参数：解析成树逐叶子扫，命中才序列化回去；不是 JSON 就整串扫。
+    fn arguments(&mut self, parent: &mut Json, key: &str) {
+        let Some(value) = parent.get_mut(key) else {
+            return;
+        };
+        let Json::String(raw) = value else {
+            return self.deep(value);
+        };
+        let Ok(mut tree) = serde_json::from_str::<Json>(raw) else {
+            return self.text(value);
+        };
+        let before = self.hits.len();
+        self.deep(&mut tree);
+        if self.hits.len() == before {
+            return;
+        }
+        match serde_json::to_string(&tree) {
+            Ok(next) => *raw = next,
+            Err(_) => {
+                // 不会发生（自己解析出的树）；退回整串扫，不能放过已识别的密钥。
+                self.hits.truncate(before);
+                self.text(value);
+            }
         }
     }
 
@@ -224,9 +287,13 @@ impl Walker<'_> {
         if let Some(Json::Array(calls)) = message.get_mut("tool_calls") {
             for call in calls {
                 if let Some(function) = call.get_mut("function") {
-                    self.field(function, "arguments");
+                    self.arguments(function, "arguments");
                 }
             }
+        }
+        // OpenAI Chat 旧版 `function_call`。
+        if let Some(function) = message.get_mut("function_call") {
+            self.arguments(function, "arguments");
         }
     }
 
@@ -234,7 +301,8 @@ impl Walker<'_> {
     fn response_item(&mut self, item: &mut Json) {
         match item.type_tag() {
             Some("message") | None if item.get("role").is_some() => self.message(item),
-            Some("function_call") => self.field(item, "arguments"),
+            Some(kind) if SKIP_BLOCK_TYPES.contains(&kind) => {}
+            Some("function_call") => self.arguments(item, "arguments"),
             Some("custom_tool_call") => self.field(item, "input"),
             Some("function_call_output" | "custom_tool_call_output") => {
                 if let Some(output) = item.get_mut("output") {
@@ -249,8 +317,8 @@ impl Walker<'_> {
                     command.iter_mut().for_each(|part| self.text(part));
                 }
             }
-            // reasoning（带 encrypted_content）/ compaction / 未知：不动。
-            _ => {}
+            // 未知项：字符串叶子都扫（黑名单字段照样跳过）。
+            _ => self.deep_block(item),
         }
     }
 
@@ -493,6 +561,74 @@ mod tests {
         let (outcome, hits) = run(chat);
         assert_eq!(hits.len(), 2);
         assert!(!changed(outcome).to_string().contains(KEY));
+    }
+
+    #[test]
+    fn unknown_blocks_are_scanned_but_blacklisted_payloads_are_not() {
+        let b64 = format!("{KEY}AAAA");
+        let body = json!({"messages": [{"role": "user", "content": [
+            {"type": "future_block", "note": format!("n {KEY}"), "nested": {"deep": [format!("d {KEY}")]}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64.clone()}},
+            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64.clone()}},
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": format!("t {KEY}")}},
+            {"type": "web_search_tool_result", "content": [{"type": "web_search_result", "title": format!("w {KEY}"), "encrypted_content": b64.clone()}]},
+            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}},
+            {"type": "text", "text": format!("x {KEY}"), "signature": b64.clone()}
+        ]}]});
+        let (outcome, hits) = run(body);
+        assert_eq!(hits.len(), 5, "{hits:?}");
+        let out = changed(outcome);
+        let blocks = &out["messages"][0]["content"];
+        assert!(!blocks[0].to_string().contains(KEY));
+        assert_eq!(blocks[1]["source"]["data"], json!(b64));
+        assert_eq!(blocks[2]["source"]["data"], json!(b64));
+        assert!(!blocks[3].to_string().contains(KEY));
+        assert_eq!(blocks[4]["content"][0]["encrypted_content"], json!(b64));
+        assert!(!blocks[4]["content"][0]["title"].to_string().contains(KEY));
+        assert!(blocks[5]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .contains(KEY));
+        assert_eq!(blocks[6]["signature"], json!(b64));
+    }
+
+    #[test]
+    fn json_arguments_are_parsed_before_scanning() {
+        // `.env` 内容经 JSON 转义成 `\n`，整串扫时行首锚点失效；解析后才认得出来。
+        let args = json!({"path": ".env", "content": "A=1\nDB_PASSWORD=hunter2pass\n"}).to_string();
+        let body = json!({"input": [
+            {"type": "function_call", "call_id": "c", "name": "write", "arguments": args.clone()},
+            {"type": "function_call", "call_id": "d", "name": "raw", "arguments": format!("not json {KEY}")},
+            {"type": "function_call", "call_id": "e", "name": "clean", "arguments": "{ \"a\" : 1 }"}
+        ]});
+        let (outcome, hits) = run(body);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let out = changed(outcome);
+        let parsed: serde_json::Value =
+            serde_json::from_str(out["input"][0]["arguments"].as_str().unwrap()).unwrap();
+        let content = parsed["content"].as_str().unwrap();
+        assert!(
+            content.starts_with("A=1\nDB_PASSWORD=[REDACTED:env_secret:"),
+            "{content}"
+        );
+        assert!(!out["input"][1]["arguments"].as_str().unwrap().contains(KEY));
+        // 没命中的参数一个字节都不动（含原有空格）。
+        assert_eq!(out["input"][2]["arguments"], json!("{ \"a\" : 1 }"));
+    }
+
+    #[test]
+    fn unknown_response_items_are_scanned_and_reasoning_is_not() {
+        let body = json!({"input": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": format!("{KEY}")}], "encrypted_content": "x"},
+            {"type": "compaction", "encrypted_content": format!("{KEY}")},
+            {"type": "web_search_call", "action": {"query": format!("q {KEY}")}, "id": "ws_1"}
+        ]});
+        let (outcome, hits) = run(body);
+        assert_eq!(hits.len(), 1);
+        let out = changed(outcome);
+        assert_eq!(out["input"][0]["summary"][0]["text"], json!(KEY));
+        assert_eq!(out["input"][1]["encrypted_content"], json!(KEY));
+        assert!(!out["input"][2].to_string().contains(KEY));
     }
 
     #[test]

@@ -5,7 +5,9 @@
 //! 读密钥只发生在这里（启动）和 [`ProviderService::resolve_api_credentials`]
 //! （测试连接 / 拉模型列表）；预览不读钥匙串，敏感值一律打码。
 
-use super::telemetry::{telemetry_env_for_launch, LaunchEnvOptions};
+use super::telemetry::{
+    launch_carries_api_key, telemetry_env_for_launch, telemetry_opt_out_applies, LaunchEnvOptions,
+};
 use super::ProviderService;
 use crate::models::provider::{
     AccountKind, Provider, ProviderAccount, ProviderEnvVar, SecretStorage, SYSTEM_PROVIDER_ID,
@@ -84,6 +86,9 @@ pub struct ProviderLaunchEnv {
     pub codex_wire_api: Option<String>,
     /// 实际账号的类型（脱敏网关据此排除登录账号，docs/117）。
     pub account_kind: Option<AccountKind>,
+    /// 「统一关闭 Agent 遥测」对这次启动生效（开关开 + API key 账号且带着 key）。
+    /// 没有环境变量机制的 CLI（Codex）由适配器据此追加启动参数。
+    pub telemetry_opt_out: bool,
 }
 
 impl std::fmt::Debug for ProviderLaunchEnv {
@@ -102,6 +107,7 @@ impl std::fmt::Debug for ProviderLaunchEnv {
             .field("base_url", &self.base_url)
             .field("config_dir", &self.config_dir)
             .field("account_kind", &self.account_kind)
+            .field("telemetry_opt_out", &self.telemetry_opt_out)
             .finish()
     }
 }
@@ -536,7 +542,16 @@ impl ProviderService {
         }
 
         // 隐私 → 关遥测：只补缺，用户在供应商 / 账号上显式填的同名变量优先。
-        for (name, value) in telemetry_env_for_launch(options, &provider.id, account.kind, cli_tool)
+        // 与脱敏网关同口径：API key 账号且这次确实带着 key 才算。
+        let carries_key = launch_carries_api_key(
+            api_key.as_deref(),
+            vars.iter()
+                .map(|var| (var.name.as_str(), var.value.as_str())),
+        );
+        let telemetry_opt_out =
+            telemetry_opt_out_applies(options, &provider.id, account.kind, carries_key);
+        for (name, value) in
+            telemetry_env_for_launch(options, &provider.id, account.kind, carries_key, cli_tool)
         {
             if vars.iter().any(|var| var.name == *name) {
                 continue;
@@ -563,6 +578,7 @@ impl ProviderService {
             config_dir: login_dir.map(str::to_string),
             codex_wire_api: provider.effective_codex_wire_api(),
             account_kind: Some(account.kind),
+            telemetry_opt_out,
         })
     }
 

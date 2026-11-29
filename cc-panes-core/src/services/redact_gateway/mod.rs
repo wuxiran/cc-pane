@@ -117,6 +117,9 @@ struct ServerState {
 /// 出站客户端缓存键：(代理地址, NO_PROXY)。
 type ClientKey = (Option<String>, Option<String>);
 
+/// 共享路由键：(上游, 代理地址, NO_PROXY)。
+type SharedRouteKey = (String, Option<String>, Option<String>);
+
 struct Shared {
     routes: RwLock<HashMap<String, Arc<Route>>>,
     sessions: RwLock<HashMap<String, String>>,
@@ -139,6 +142,8 @@ impl Shared {
 pub struct RedactGateway {
     shared: Arc<Shared>,
     server: Mutex<Option<ServerState>>,
+    /// 不随会话撤销的路由（Agent Chat），按上游 + 代理去重复用。
+    shared_routes: Mutex<HashMap<SharedRouteKey, String>>,
 }
 
 impl Default for RedactGateway {
@@ -168,6 +173,7 @@ impl RedactGateway {
                 clients: Mutex::new(HashMap::new()),
             }),
             server: Mutex::new(None),
+            shared_routes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -285,6 +291,34 @@ impl RedactGateway {
             base_url: format!("http://127.0.0.1:{port}/{token}"),
             token,
         })
+    }
+
+    /// 登记一条**不随会话撤销**的路由：同一 (上游, 代理, NO_PROXY) 复用同一条。
+    /// Agent Chat 用——聊天会话结束时回调不到这一层，每次启动都新登记会让路由只增不减。
+    pub fn register_shared_route(
+        &self,
+        upstream: &str,
+        proxy: Option<&str>,
+        no_proxy: Option<&str>,
+    ) -> AppResult<RouteHandle> {
+        let key: SharedRouteKey = (
+            upstream.trim().trim_end_matches('/').to_string(),
+            proxy.map(str::to_string),
+            no_proxy.map(str::to_string),
+        );
+        let mut shared_routes = self.shared_routes.lock();
+        if let Some(token) = shared_routes.get(&key) {
+            if self.shared.routes.read().contains_key(token) {
+                let port = self.ensure_running()?;
+                return Ok(RouteHandle {
+                    base_url: format!("http://127.0.0.1:{port}/{token}"),
+                    token: token.clone(),
+                });
+            }
+        }
+        let handle = self.register_route(upstream, proxy, no_proxy)?;
+        shared_routes.insert(key, handle.token.clone());
+        Ok(handle)
     }
 
     /// 会话 id 生成后把路由挂到会话上（统计按会话查）。

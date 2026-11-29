@@ -101,6 +101,7 @@ fn to_cli_provider(
         config_dir: launch_env.config_dir.clone(),
         codex_wire_api: launch_env.codex_wire_api.clone(),
         is_default: provider.is_default,
+        disable_telemetry: launch_env.telemetry_opt_out,
     }
 }
 

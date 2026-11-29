@@ -1989,6 +1989,10 @@ pub struct CliProvider {
     pub codex_wire_api: Option<String>,
     #[serde(default)]
     pub is_default: bool,
+    /// 「统一关闭 Agent 遥测」对这次启动生效。没有环境变量机制的 CLI 在适配器里补启动参数
+    /// （Codex：`-c analytics.enabled=false`）；有环境变量的由 core 注入环境，这里不管。
+    #[serde(default)]
+    pub disable_telemetry: bool,
 }
 
 /// 命令构建结果

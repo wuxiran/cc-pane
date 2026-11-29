@@ -4,8 +4,15 @@
 //! `Bearer xxx`、`.env` 风格里敏感名等号后的值。**不做 PII / 邮箱**——那会误伤代码。
 //!
 //! 替换是确定性的：同一段原文永远映射成同一个 `[REDACTED:<kind>:<8 位 hex>]`。
-//! 指纹是「进程内随机密钥 + kind + 原文」的 SHA-256 前 8 位：上游拿不到密钥，
-//! 无法拿短指纹去撞库低熵口令；同一个宿主进程内稳定，prompt cache 前缀不被破坏。
+//! 指纹是「指纹密钥 + kind + 原文」的 SHA-256 前 4 字节（8 位 hex）。指纹密钥持久化在
+//! 数据目录 `redact-gateway.key`（[`super::key_file`]，app 与各代 daemon 共用），进程重启、
+//! daemon 换代后占位符不变，prompt cache 前缀不被破坏；读写失败才退回进程内随机密钥。
+//! 上游拿不到密钥，无法拿短指纹去撞库低熵口令。
+//!
+//! `env_secret` 只认「整行就是一条 env 赋值」：变量名是全大写 env 惯例
+//! `[A-Z][A-Z0-9_]*`（可选 `export ` 前缀），值是引号串或延伸到行尾 / ` #` 注释的裸值，
+//! 裸值含 `()[]{},;` 或引号即视为代码（`key=lambda …`、`api_key=os.environ["X"],`）不动。
+//! JSON / YAML 键值形式（`"apiKey": "…"`、`password: …`）不在覆盖范围内。
 
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -38,6 +45,9 @@ fn always(_: &str) -> bool {
 fn has_digit_and_letter(value: &str) -> bool {
     value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic())
 }
+
+/// 裸值（无引号）里出现这些字符就是代码而不是 env 值：调用、下标、集合字面量、参数列表。
+const CODE_LIKE_CHARS: &[char] = &['(', ')', '[', ']', '{', '}', ',', ';', '"', '\''];
 
 /// `.env` 风格的值：去掉引号后至少 6 个字符，且不是数字 / 布尔 / 变量引用 / 已有占位符。
 fn env_value_is_secret(value: &str) -> bool {
@@ -94,7 +104,8 @@ fn rules() -> &'static [Rule] {
             ),
             rule(
                 "url_credentials",
-                r#"\b[A-Za-z][A-Za-z0-9+.\-]*://(?P<v>[^\s/:@'"<>\[\]]+:[^\s/@'"<>\[\]]+)@"#,
+                // 用户名可以为空：`redis://:pass@host`。
+                r#"\b[A-Za-z][A-Za-z0-9+.\-]*://(?P<v>[^\s/:@'"<>\[\]]*:[^\s/@'"<>\[\]]+)@"#,
                 Some("v"),
                 always,
             ),
@@ -133,7 +144,8 @@ fn rules() -> &'static [Rule] {
             ),
             rule(
                 "env_secret",
-                r#"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?:"(?P<dq>[^"\n]*)"|'(?P<sq>[^'\n]*)'|(?P<v>[^\s#'"]+))"#,
+                // 整行是一条赋值：名字全大写；值是引号串，或延伸到行尾 / ` #` 注释的裸值。
+                r#"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Z][A-Z0-9_]*)=(?:"(?P<dq>[^"\r\n]*)"|'(?P<sq>[^'\r\n]*)'|(?P<v>[^\s#][^\r\n]*?))(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#,
                 None,
                 always,
             ),
@@ -194,11 +206,10 @@ impl Redactor {
                 if !is_sensitive_env_name(&caps["name"]) {
                     continue;
                 }
-                match caps
-                    .name("dq")
-                    .or_else(|| caps.name("sq"))
-                    .or_else(|| caps.name("v"))
-                {
+                let bare = caps
+                    .name("v")
+                    .filter(|value| !value.as_str().contains(CODE_LIKE_CHARS));
+                match caps.name("dq").or_else(|| caps.name("sq")).or(bare) {
                     Some(value) if env_value_is_secret(value.as_str()) => value,
                     _ => continue,
                 }
@@ -295,6 +306,57 @@ mod tests {
         assert!(out.contains("MAX_TOKENS=4096"));
         assert!(out.contains("API_KEY=${API_KEY}"));
         assert!(out.contains("NAME=hello-world"));
+    }
+
+    #[test]
+    fn env_values_extend_to_end_of_line_or_comment() {
+        let text = "API_TOKEN=abc def ghi # rotate monthly\nDB_PASSWORD=p4ss#word1\r\nexport AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI  ";
+        let (out, kinds) = redact(text);
+        assert_eq!(kinds, vec!["env_secret"; 3], "{out}");
+        assert!(out.contains("API_TOKEN=[REDACTED:env_secret:"));
+        assert!(out.contains("] # rotate monthly\n"), "{out}");
+        assert!(!out.contains("abc def") && !out.contains("p4ss") && !out.contains("wJalr"));
+        assert!(out.contains("]\r\nexport AWS_SECRET_ACCESS_KEY=[REDACTED:env_secret:"));
+    }
+
+    #[test]
+    fn python_keyword_arguments_are_not_env_secrets() {
+        let cases = [
+            "    key=lambda item: item[1],",
+            "    key=lambda item: item.score",
+            "    api_key=os.environ[\"X\"],",
+            "    password=password,",
+            "    token=self.token,",
+            "    token=self.token",
+            "    sort_key=operator.itemgetter(1),",
+            "    foreign_key=\"users.id\",",
+            "    primary_key=False,",
+            "    secret_key=settings.SECRET_KEY",
+            // 全大写名字但值是代码 / 后面还有别的东西：同样不动。
+            "API_KEY=os.environ[\"X\"],",
+            "PRIMARY_KEY=False,",
+            "FOREIGN_KEY=\"users.id\",",
+            "SECRET_KEY=get_secret()",
+            "TOKEN_MAP={\"a\": 1}",
+            "PASSWORD=a; rm -rf x",
+        ];
+        for line in cases {
+            let (out, kinds) = redact(line);
+            assert!(kinds.is_empty(), "{line} → {kinds:?}");
+            assert_eq!(out, line);
+        }
+        let block = cases.join("\n");
+        let (out, kinds) = redact(&format!("sorted(\n{block}\n)"));
+        assert!(kinds.is_empty(), "{kinds:?}");
+        assert!(out.contains("key=lambda item: item[1],"));
+    }
+
+    #[test]
+    fn url_credentials_with_empty_user_are_redacted() {
+        let (out, kinds) = redact("REDIS_URL redis://:s3cretpass@cache.local:6379/0");
+        assert_eq!(kinds, vec!["url_credentials"]);
+        assert!(!out.contains("s3cretpass"), "{out}");
+        assert!(out.ends_with("]@cache.local:6379/0"));
     }
 
     #[test]

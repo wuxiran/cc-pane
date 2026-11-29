@@ -110,16 +110,35 @@ impl TerminalService {
         proxy_env: &HashMap<String, String>,
         launch_env: &mut ProviderLaunchEnv,
     ) -> Result<RedactRouteGuard> {
+        let token = self
+            .register_redact_route(plan, cli_tool, local_runtime, proxy_env, launch_env, false)
+            .map_err(anyhow::Error::new)?;
+        Ok(RedactRouteGuard { token })
+    }
+
+    /// 登记路由并改写 `launch_env`；不该走网关时返回 `None`。`shared` = 按上游 + 代理
+    /// 复用、不随会话撤销的路由（Agent Chat）。
+    pub(super) fn register_redact_route(
+        &self,
+        plan: &ResolvedProviderPlan,
+        cli_tool: CliTool,
+        local_runtime: bool,
+        proxy_env: &HashMap<String, String>,
+        launch_env: &mut ProviderLaunchEnv,
+        shared: bool,
+    ) -> crate::utils::error::AppResult<Option<String>> {
         let Some(route) = self.redact_gateway_route_plan(plan, cli_tool, local_runtime, launch_env)
         else {
-            return Ok(RedactRouteGuard { token: None });
+            return Ok(None);
         };
         let (proxy, no_proxy) = upstream_proxy(&route.upstream, proxy_env);
         let gateway = RedactGateway::global();
         gateway.use_key_file(&self.app_paths.data_dir().join(REDACT_KEY_FILE));
-        let handle = gateway
-            .register_route(&route.upstream, proxy.as_deref(), no_proxy.as_deref())
-            .map_err(anyhow::Error::new)?;
+        let handle = if shared {
+            gateway.register_shared_route(&route.upstream, proxy.as_deref(), no_proxy.as_deref())
+        } else {
+            gateway.register_route(&route.upstream, proxy.as_deref(), no_proxy.as_deref())
+        }?;
         apply_gateway_base_url(launch_env, &route, &handle.base_url);
         info!(
             cli_tool = cli_tool.as_id(),
@@ -129,11 +148,10 @@ impl TerminalService {
                 .map(|p| p.id.as_str())
                 .unwrap_or_default(),
             via_proxy = proxy.is_some(),
+            shared,
             "routed through redact gateway"
         );
-        Ok(RedactRouteGuard {
-            token: Some(handle.token),
-        })
+        Ok(Some(handle.token))
     }
 
     /// 是否「本次启动需要脱敏网关」（不读钥匙串、不登记路由）。app 侧在把创建请求发给
