@@ -53,8 +53,9 @@ pub mod workspace_snapshot;
 pub mod wsl;
 
 pub use agent_transcript::{
-    AgentTranscriptErrorCode, ReadAgentTranscriptParams, ReadAgentTranscriptResult,
-    TranscriptMessage, TranscriptRole, DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
+    AgentTranscriptErrorCode, PendingPrompt, PromptOption, ReadAgentTranscriptParams,
+    ReadAgentTranscriptResult, SessionConversation, TranscriptMessage, TranscriptRole,
+    DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
 };
 pub use context_usage::{
     ContextUsageSnapshot, ContextUsageStatus, RateLimitSnapshot, RateLimitWindow,
