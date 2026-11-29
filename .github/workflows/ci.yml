@@ -81,8 +81,13 @@ jobs:
       # ②保存前剪掉本仓库 crate 的产物与 incremental/，只留依赖，缓存体积可控
       # （曾因恢复缓存写满系统盘）；③自动设 CARGO_INCREMENTAL=0，CI 不需要增量。
       # target 目录与上面的 CARGO_TARGET_DIR 一致（仓库根 target/）。
+      # 只在 push（main/dev/*/release/*）时保存：仓库缓存上限 10 GB，每个 PR 各存一份
+      # 1.5~2.5 GB 会把基线分支的缓存挤出去（实测总量 15 GB，PR 第二轮就已被逐出、
+      # 冷启动）。PR 只读基线分支的缓存。
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -161,8 +166,13 @@ jobs:
       # ②保存前剪掉本仓库 crate 的产物与 incremental/，只留依赖，缓存体积可控
       # （曾因恢复缓存写满系统盘）；③自动设 CARGO_INCREMENTAL=0，CI 不需要增量。
       # target 目录与上面的 CARGO_TARGET_DIR 一致（仓库根 target/）。
+      # 只在 push（main/dev/*/release/*）时保存：仓库缓存上限 10 GB，每个 PR 各存一份
+      # 1.5~2.5 GB 会把基线分支的缓存挤出去（实测总量 15 GB，PR 第二轮就已被逐出、
+      # 冷启动）。PR 只读基线分支的缓存。
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Install dependencies
         run: npm ci
