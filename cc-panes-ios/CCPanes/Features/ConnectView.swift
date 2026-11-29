@@ -49,6 +49,7 @@ struct ConnectView: View {
                     Text("在「电脑 → 本机模型」里填 API Key 或从电脑导入后，就能在手机上直接对话。")
                 }
             }
+            .scrollDismissesKeyboard(.interactively) // 下滑收键盘，不在表单上挂点按手势（会抢走输入框的光标定位）
             .toolbar(.hidden, for: .navigationBar) // 品牌头已含标题
             .frame(maxWidth: 560)
             .task { await model.refreshReachability() }
@@ -75,12 +76,11 @@ struct ConnectView: View {
 
     @ViewBuilder private var directSection: some View {
         @Bindable var model = model
+        NearbyComputersSection { model.serverURL = $0 }
         Section {
-            TextField("http://192.168.1.10:18080", text: $model.serverURL)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { Task { await model.connectDirect() } }
+            AddressTextField(placeholder: "http://192.168.1.10:18080", text: $model.serverURL) {
+                Task { await model.connectDirect() }
+            }
             Button {
                 Task { await model.connectDirect() }
             } label: {
@@ -140,15 +140,25 @@ struct PairForm: View {
     @Environment(AppModel.self) private var model
     @Binding var address: String
     @Binding var code: String
+    @FocusState private var codeFocused: Bool
 
     var body: some View {
+        NearbyComputersSection { picked in
+            address = picked
+            codeFocused = true
+        }
         Section {
-            TextField("http://192.168.1.10:18080", text: $address)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            AddressTextField(placeholder: "http://192.168.1.10:18080", text: $address) { codeFocused = true }
             TextField("6 位配对码", text: $code)
                 .keyboardType(.numberPad)
+                .focused($codeFocused)
+                .toolbar {
+                    // 数字键盘没有回车：给一个「完成」收键盘（不用点空白收键盘的手势，那会抢输入框的点按）
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("完成") { codeFocused = false }
+                    }
+                }
                 .font(.title3.monospacedDigit())
                 .onChange(of: code) { _, value in
                     let digits = String(value.filter(\.isNumber).prefix(6))
