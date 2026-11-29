@@ -142,7 +142,7 @@ final class TerminalKeyBar: UIInputView {
     private var pageButton: (button: UIButton, spec: TerminalKeySpec, badge: UILabel)?
     private var repeatTimer: Timer?
 
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var isPad: Bool { BuildTarget.isPad }
     /// 嵌在 iPad 分屏底部：分屏可能只有 400pt 宽，键距 / 键宽取 iPhone 与 iPad 之间，保证两端固定键放得下。
     private let inline: Bool
 
@@ -158,7 +158,7 @@ final class TerminalKeyBar: UIInputView {
     init(terminalView: TerminalView, inline: Bool = false) {
         self.terminalView = terminalView
         self.inline = inline
-        let height: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 52 : 44
+        let height: CGFloat = BuildTarget.isPad ? 52 : 44
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: height),
                    inputViewStyle: inline ? .default : .keyboard)
         allowsSelfSizing = true

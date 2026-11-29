@@ -117,16 +117,16 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
 
     /// 舒适字号：「适配本机」网格与未知网格时用。
     private var comfortableFontSize: CGFloat {
-        traitCollection.horizontalSizeClass == .regular ? 15 : 13
+        BuildTarget.isPad ? 15 : 13
     }
 
     /// 跟随 PTY 网格时可放大到的上限（iPad 22pt / iPhone 18pt）。
     private var fitMaxFontSize: CGFloat {
-        traitCollection.userInterfaceIdiom == .pad ? 22 : 18
+        BuildTarget.isPad ? 22 : 18
     }
 
     private var minFontSize: CGFloat {
-        traitCollection.horizontalSizeClass == .regular ? 6 : 5
+        BuildTarget.isPad ? 6 : 5
     }
 
     override init(frame: CGRect) {
