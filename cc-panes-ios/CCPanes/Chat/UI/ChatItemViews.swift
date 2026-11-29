@@ -87,10 +87,12 @@ struct UserBubble: View {
     var origin: String?
     /// 附带的图片：缩略图，点开放大；历史里省略了字节的显示占位。
     var images: [ChatImage] = []
+    /// 所在正文列宽（`chatColumn` 注入）；0 = 未知，回落为左侧至少留 56pt。
+    @Environment(\.chatColumnWidth) private var columnWidth
 
     var body: some View {
         HStack {
-            Spacer(minLength: 56)
+            Spacer(minLength: columnWidth > 0 ? 0 : 56)
             VStack(alignment: .trailing, spacing: 4) {
                 if let origin {
                     Label("来自\(AcpOrigin.label(origin))", systemImage: originSymbol(origin))
@@ -111,6 +113,8 @@ struct UserBubble: View {
                     Text("发送中…").font(.caption2).foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: columnWidth > 0 ? ChatColumn.bubbleMaxWidth(columnWidth: columnWidth) : nil,
+                   alignment: .trailing)
         }
     }
 
