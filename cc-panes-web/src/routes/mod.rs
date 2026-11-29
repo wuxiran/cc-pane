@@ -1,6 +1,5 @@
 pub mod acp;
 pub mod agent_sessions;
-pub mod conversation;
 pub mod device;
 pub mod drama;
 pub mod fork_review;
@@ -68,10 +67,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/status",
             get(terminal::get_session_status),
-        )
-        .route(
-            "/api/sessions/{id}/conversation",
-            get(conversation::get_session_conversation),
         )
         .route(
             "/api/sessions/{id}/output",

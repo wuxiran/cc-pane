@@ -53,7 +53,7 @@ final class IPadShotUITests: XCTestCase {
     /// 横屏单屏终端：按键栏只在终端分屏底部、与分屏同宽。
     func testLandscapeSingleTerminalKeyBar() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-ipadTabs", "t:s-wait,t:s-run", "-sessionView", "terminal"])
+        let app = launch(["-ipadTabs", "t:s-wait,t:s-run"])
         XCTAssertTrue(app.descendants(matching: .any)["terminal-key-bar"].waitForExistence(timeout: 15))
         sleep(3)
         try shot("ipad-landscape-single-terminal-dark")
@@ -62,7 +62,7 @@ final class IPadShotUITests: XCTestCase {
     /// 横屏四分屏（按桌面布局 infra · k8s），浅色，聚焦第 2 格（按键栏只在它下面）。
     func testLandscapeFourSplitLight() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-ipadMirror", "L-infra", "-ipadFocus", "2", "-sessionView", "terminal"], appearance: "light")
+        let app = launch(["-ipadMirror", "L-infra", "-ipadFocus", "2"], appearance: "light")
         XCTAssertTrue(cell(app, 4).waitForExistence(timeout: 15))
         sleep(4)
         try shot("ipad-landscape-split4-light")
@@ -107,8 +107,7 @@ final class IPadShotUITests: XCTestCase {
     /// ⌘] / ⌘[ 切分屏、⌘1 切标签、⌘W 关标签、⌘\ 收起 / 展开侧栏、⌘T 新建（打开新建面板）。
     func testKeyboardShortcuts() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-ipadTabs", "t:s-wait,t:s-run,t:s-idle", "-ipadSplit", "2", "-ipadFocus", "1",
-                          "-sessionView", "terminal"])
+        let app = launch(["-ipadTabs", "t:s-wait,t:s-run,t:s-idle", "-ipadSplit", "2", "-ipadFocus", "1"])
         XCTAssertTrue(cell(app, 2).waitForExistence(timeout: 15))
         XCTAssertTrue(waitLabel(cell(app, 1), contains: "当前"), cell(app, 1).label)
 
