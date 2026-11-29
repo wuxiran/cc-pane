@@ -15,6 +15,8 @@ mod create_worktree;
 mod dispatch_retry;
 #[path = "orchestrator_service/github_tools.rs"]
 mod github_tools;
+#[path = "orchestrator_service/mesh_tools.rs"]
+mod mesh_tools;
 #[path = "orchestrator_service/open_terminal_tab.rs"]
 mod open_terminal_tab;
 #[path = "orchestrator_service/pending_approval.rs"]
@@ -36,6 +38,7 @@ use github_tools::{
     McpGhCiLogsParams, McpGhCiRerunParams, McpGhIssueListParams, McpGhIssueViewParams,
     McpGhPrCreateParams, McpGhPrMergeParams, McpGhProjectParams,
 };
+use mesh_tools::{McpListContactsParams, McpMessageContactParams};
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
 use open_terminal_tab::McpOpenTerminalTabParams;
@@ -1102,6 +1105,8 @@ pub struct AppState {
     retry_gate: Arc<dispatch_retry::RetryGate>,
     /// 共享句柄：「更换令牌」后旧令牌在下一个请求即失效。
     pub token: crate::services::OrchestratorToken,
+    /// cc-panes-web 代理专用的桥令牌（不注入任何会话，见 `bridge_auth`）。
+    pub bridge_token: crate::services::OrchestratorToken,
     pub started_at: u64,
     pub local_terminal_service: Arc<TerminalService>,
     pub terminal_backend: Arc<TerminalBackendState>,
@@ -1917,6 +1922,9 @@ pub struct OrchestratorService {
     retry_gate: Arc<dispatch_retry::RetryGate>,
     status: Arc<Mutex<OrchestratorStatus>>,
     token: crate::services::OrchestratorToken,
+    /// 桥令牌：每次启动新生成，只写进 manifest 的 `bridge.token`（cc-panes-web 读），
+    /// 不进任何 CLI 会话的环境或 MCP 配置。
+    bridge_token: crate::services::OrchestratorToken,
     /// 串行化「更换令牌」（写 manifest + 换内存值）。
     rotate_lock: Mutex<()>,
     started_at: u64,
@@ -1959,6 +1967,7 @@ impl OrchestratorService {
             retry_gate: Arc::new(dispatch_retry::RetryGate::default()),
             status: Arc::new(Mutex::new(OrchestratorStatus::default())),
             token: crate::services::OrchestratorToken::new(token),
+            bridge_token: crate::services::OrchestratorToken::new(generate_token()),
             rotate_lock: Mutex::new(()),
             started_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2176,6 +2185,7 @@ impl OrchestratorService {
         let state = AppState {
             retry_gate: self.retry_gate.clone(),
             token: self.token.clone(),
+            bridge_token: self.bridge_token.clone(),
             started_at: self.started_at,
             local_terminal_service,
             terminal_backend,
@@ -2436,6 +2446,7 @@ impl OrchestratorService {
 
         let listen_port = self.listen_port;
         let token = self.token.current();
+        let bridge_token = self.bridge_token.current();
         let started_at = self.started_at;
         let status = self.status.clone();
         let status_for_spawn_error = status.clone();
@@ -2547,7 +2558,9 @@ impl OrchestratorService {
                                     "Authorization": format!("Bearer {}", token)
                                 }
                             }
-                        }
+                        },
+                        // cc-panes-web 代理专用（不注入会话）：只有它能声明请求来源。
+                        "bridge": { "token": bridge_token }
                     });
                     let config_path = app_paths_for_config
                         .data_dir()
@@ -2676,6 +2689,10 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
     };
+    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
+        state.token.clone(),
+        state.bridge_token.clone(),
+    );
 
     // M1: 收紧 CORS — 仅允许本地 Origin
     let cors = tower_http::cors::CorsLayer::new()
@@ -2765,6 +2782,36 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
         .nest_service(
             "/api/heavy-jobs",
             crate::services::heavy_job_routes::router(heavy_jobs),
+        )
+        // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
+        .nest_service(
+            "/acp",
+            crate::services::acp_bridge_routes::router(
+                crate::services::acp_bridge_routes::AcpBridgeState::new(
+                    bridge_creds.clone(),
+                    state.app_handle.clone(),
+                ),
+            ),
+        )
+        // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
+        .nest_service(
+            "/mesh",
+            crate::services::bot_mesh::routes::router(
+                crate::services::bot_mesh::routes::MeshRouteState::new(
+                    bridge_creds.clone(),
+                    state.app_handle.clone(),
+                ),
+            ),
+        )
+        // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
+        .nest_service(
+            "/provider-export",
+            crate::services::provider_export_routes::router(
+                crate::services::provider_export_routes::ProviderExportRouteState::new(
+                    bridge_creds.clone(),
+                    state.app_handle.clone(),
+                ),
+            ),
         )
         .nest_service("/mcp", mcp_service)
         .nest_service("/mcp-full", mcp_full_service)
@@ -8195,6 +8242,25 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpCheckSshMachineParams>,
     ) -> String {
         self.check_ssh_machine_impl(params).await
+    }
+
+    /// Bot 通讯录：本机 Bot + 各已配对电脑上共享的 Bot（按电脑分组，含在线状态 / deviceId / 远程权限档）。
+    /// 给其中某个 Bot 发消息用 message_contact。
+    #[tool]
+    async fn list_contacts(&self, Parameters(params): Parameters<McpListContactsParams>) -> String {
+        self.list_contacts_impl(params).await
+    }
+
+    /// 给通讯录里的 Bot（本机或其他电脑）发一条消息，默认等它回复（status=done 时 reply 为回复正文）。
+    /// device 省略 = 本机；status=waiting_permission 表示对方 Bot 在等审批（由发起方电脑上的人处理）。
+    /// 转发链最多 3 跳，同一条对话回到已经过的 Bot 会被拒绝（MESH_LOOP_DETECTED）。
+    #[tool]
+    async fn message_contact(
+        &self,
+        Parameters(params): Parameters<McpMessageContactParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.message_contact_impl(params, extensions).await
     }
 
     /// 当前分支的 PR：状态、review 结论、CI checks 摘要。pr=null 表示没有 PR。
