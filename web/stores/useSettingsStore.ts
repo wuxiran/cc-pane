@@ -23,7 +23,6 @@ const defaultCloseToTray = () => {
 /** 托盘待处理列表条数域：与设置页 Select 的 1-10 选项同口径。 */
 // 供 settingsDraft 等与其它默认值同一出处取用（真源在 types/performanceSettings.ts）。
 export { DEFAULT_PERFORMANCE_SETTINGS };
-
 export const TRAY_MAX_PENDING_ENTRIES_MIN = 1;
 export const TRAY_MAX_PENDING_ENTRIES_MAX = 10;
 export const TRAY_MAX_PENDING_ENTRIES_DEFAULT = 5;
@@ -94,6 +93,7 @@ const DEFAULT_WEB_ACCESS_SETTINGS: WebAccessSettings = {
   lockOnIdleMinutes: 30,
   remoteReadOnly: false,
   remoteAuthenticatedWrite: false,
+  allowRemoteForceAdopt: false,
 };
 
 const DEFAULT_CLI_LAUNCHER_SETTINGS: CliLauncherSettings = {

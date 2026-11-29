@@ -337,6 +337,8 @@
     "remoteAuthenticatedWrite": "允许已登录的远程会话写入",
     "remoteAuthenticatedWriteHint": "只读模式的例外：通过账号密码登录的远程设备（如手机端）可以输入终端、执行写操作。请确认远程链路可信（建议仅配合 Tailscale 使用）。保存后重启 Web 服务生效。",
     "remoteAuthenticatedWriteRequiresAuthHint": "需要先启用账号密码并设置密码，未配置密码时该开关不生效。",
+    "allowRemoteForceAdopt": "允许远程强制抢占终端写权限",
+    "allowRemoteForceAdoptHint": "远程设备（浏览器 / 手机）在只读终端上点「抢回写权限」时，可强制顶掉另一个实例（多半是桌面端）的写权限，被顶掉的一方会变为只读。默认关闭：远程只能普通认领。本机来源不受此开关影响。",
     "ipWhitelist": "IP 白名单",
     "ipWhitelistHint": "留空表示允许任意局域网客户端；多条用换行或逗号分隔。",
     "orchestrator": {

@@ -143,6 +143,7 @@ pub use cursor_bridge_prompts::{
 pub use cursor_bridge_service::{CursorBridgeCreateSpec, CursorBridgeService};
 pub use daemon_client::{
     app_instance_id, TerminalDaemonClient, TerminalDaemonManifest, TerminalDaemonStatus,
+    FORCE_CLAIM_UNSUPPORTED,
 };
 pub use default_skill_service::{
     BundledSkillInfo, DefaultSkillCleanupReport, DefaultSkillService, SkillGateContext,

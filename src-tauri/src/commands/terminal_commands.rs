@@ -532,12 +532,51 @@ pub async fn adopt_terminal_session(
     session_restore_service: State<'_, Arc<SessionRestoreService>>,
     session_id: String,
 ) -> AppResult<bool> {
-    let backend = service.backend();
+    adopt_terminal_session_inner(
+        service.backend(),
+        session_restore_service.inner().clone(),
+        session_id,
+        false,
+    )
+    .await
+}
+
+/// 强制抢回写权限：无视另一个实例仍持有的租约（只读横幅/右键「抢回写权限」，用户确认后）。
+///
+/// 前任实例的续租线程下一轮拿到 409 → `terminal-claim-lost` 自行降只读。
+/// 所连 daemon 过旧不支持时返回 `FORCE_CLAIM_UNSUPPORTED`，不会当成功。
+#[tauri::command]
+pub async fn force_adopt_terminal_session(
+    service: State<'_, Arc<TerminalBackendState>>,
+    session_restore_service: State<'_, Arc<SessionRestoreService>>,
+    session_id: String,
+) -> AppResult<bool> {
+    adopt_terminal_session_inner(
+        service.backend(),
+        session_restore_service.inner().clone(),
+        session_id,
+        true,
+    )
+    .await
+}
+
+async fn adopt_terminal_session_inner(
+    backend: Arc<dyn crate::services::TerminalBackend>,
+    session_restore_service: Arc<SessionRestoreService>,
+    session_id: String,
+    force: bool,
+) -> AppResult<bool> {
     let adopt_backend = backend.clone();
     let sid = session_id.clone();
-    let granted = tauri::async_runtime::spawn_blocking(move || adopt_backend.adopt_session(&sid))
-        .await
-        .map_err(|e| AppError::from(e.to_string()))??;
+    let granted = tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            adopt_backend.force_adopt_session(&sid)
+        } else {
+            adopt_backend.adopt_session(&sid)
+        }
+    })
+    .await
+    .map_err(|e| AppError::from(e.to_string()))??;
     if !granted || !backend.claims_supported() {
         return Ok(granted);
     }

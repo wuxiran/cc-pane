@@ -54,24 +54,37 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 }
             }
             TerminalOutputMode::Polling => {
+                // daemon 模式下终端输出不经本进程 emitter，但本进程自己产生的会话级事件
+                // （续租丢失 `terminal-claim-lost` → `{"type":"claim-lost"}`）仍走 `output`，
+                // 两路都要转发。`output` 关闭后不再轮询它，避免 recv() 立即返回 None 空转。
+                let mut local_open = true;
                 if let Some(url) = state.terminal_backend.event_stream_url(&session_id) {
                     match connect_async(&url).await {
                         Ok((mut stream, _)) => {
-                            while let Some(Ok(message)) = stream.next().await {
+                            loop {
+                                let text = tokio::select! {
+                                    message = stream.next() => match message {
+                                        Some(Ok(message)) if !message.is_close() => {
+                                            match message.to_text() {
+                                                Ok(text) => text.to_owned(),
+                                                Err(_) => continue,
+                                            }
+                                        }
+                                        _ => break,
+                                    },
+                                    local = output.recv(), if local_open => match local {
+                                        Some(local) => local,
+                                        None => {
+                                            local_open = false;
+                                            continue;
+                                        }
+                                    },
+                                };
                                 if access.permissions(&state).is_none() {
                                     break;
                                 }
-                                if message.is_close() {
+                                if tx.send(Message::Text(text.into())).await.is_err() {
                                     break;
-                                }
-                                if let Ok(text) = message.to_text() {
-                                    if tx
-                                        .send(Message::Text(text.to_owned().into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
                                 }
                             }
                             let _ = tx.close().await;
@@ -85,7 +98,22 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 let mut cursor = OutputCursor::default();
                 let mut interval = time::interval(Duration::from_millis(100));
                 loop {
-                    interval.tick().await;
+                    tokio::select! {
+                        _ = interval.tick() => {}
+                        local = output.recv(), if local_open => {
+                            match local {
+                                Some(local) => {
+                                    if access.permissions(&state).is_none()
+                                        || tx.send(Message::Text(local.into())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                None => local_open = false,
+                            }
+                            continue;
+                        }
+                    }
                     let backend = state.terminal_backend.clone();
                     let id = session_id.clone();
                     let snapshot = tokio::task::spawn_blocking(move || {

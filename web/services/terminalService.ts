@@ -40,7 +40,7 @@ import { cancelTerminalLaunch, isTerminalReclaimKillReason, withTerminalLaunchDe
 import {
   addSubscriber, assertCreateSessionRequest, compactCreateSessionRequest,
   countTerminalInputChars, debugTerminalService, disposeTerminalSessionResources,
-  isSessionClaimedError, isWebSocketDesyncMessage, parseWebSocketOutput,
+  isSessionClaimedError, webSocketControlType, parseWebSocketOutput,
   removeSubscriber, summarizeTerminalInput,
 } from "./terminalServiceShared";
 export { isSessionClaimedError };import type {
@@ -431,10 +431,9 @@ function ensureWebSocket(sessionId: string): void {
 
   socket.onmessage = (event) => {
     if (killedSessions.has(sessionId)) return;
-    if (isWebSocketDesyncMessage(event.data)) {
-      dispatchDaemonDesync(sessionId);
-      return;
-    }
+    const control = webSocketControlType(event.data);
+    if (control === "desync") return dispatchDaemonDesync(sessionId);
+    if (control === "claim-lost") return notifySessionClaimLost(sessionId);
     const { data, endSeq } = parseWebSocketOutput(event.data);
     if (!data) return;
     if (dispatchOutput(sessionId, data, endSeq)) return;
@@ -510,8 +509,9 @@ export const terminalService = {
   /**
    * 强制抢回写权限：即使租约仍被另一个 CC-Panes 实例持有也覆盖它。
    *
-   * 【待后端实现】`force_adopt_terminal_session` 命令与 daemon `/claim` 的 `force`
-   * 字段尚不存在——当前调用会以「command not found」拒绝，调用方据此降级为
+   * 后端：Tauri `force_adopt_terminal_session` / web `POST /adopt {force:true}` →
+   * daemon `/claim` 的 `force` 字段。旧 app 未注册命令时以「command not found」拒绝，
+   * 运行中的 daemon 过旧时以 `FORCE_CLAIM_UNSUPPORTED` 拒绝——调用方据此降级为
    * 「暂不支持强制抢占」并对用户可见。对侧实例的续租线程在下次续约拿到 409 后会
    * 自行降为只读（`report_claim_lost` → `terminal-claim-lost`），无需额外通知通道。
    */

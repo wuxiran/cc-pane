@@ -110,11 +110,20 @@ export function compactCreateSessionRequest(
 
 /** WS 消息是否是 desync 标记（daemon 输出镜像流溢出跳段，见 desync 契约）。 */
 export function isWebSocketDesyncMessage(message: unknown): boolean {
-  if (typeof message !== "string" || !message.includes("desync")) return false;
+  return webSocketControlType(message) === "desync";
+}
+
+/**
+ * 非输出的 WS 控制帧：`desync`（输出镜像跳段，需快照重放）/ `claim-lost`（web 进程的
+ * 续租线程丢了写租约——被另一个实例强制抢占或过期接手，该会话需切只读）。
+ */
+export function webSocketControlType(message: unknown): "desync" | "claim-lost" | null {
+  if (typeof message !== "string" || !/desync|claim-lost/.test(message)) return null;
   try {
-    return (JSON.parse(message) as { type?: string }).type === "desync";
+    const type = (JSON.parse(message) as { type?: string }).type;
+    return type === "desync" || type === "claim-lost" ? type : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

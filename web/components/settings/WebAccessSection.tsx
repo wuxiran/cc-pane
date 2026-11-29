@@ -219,6 +219,13 @@ export default function WebAccessSection({
               onCheckedChange={(checked) => update("remoteAuthenticatedWrite", checked)}
             />
           )}
+          <SettingsSwitchRow
+            id="web-access-allow-remote-force-adopt"
+            title={t("webAccessSection.allowRemoteForceAdopt")}
+            description={t("webAccessSection.allowRemoteForceAdoptHint")}
+            checked={value.allowRemoteForceAdopt === true}
+            onCheckedChange={(checked) => update("allowRemoteForceAdopt", checked)}
+          />
           <SettingsRow
             title={t("webAccessSection.ipWhitelist")}
             description={t("webAccessSection.ipWhitelistHint")}
