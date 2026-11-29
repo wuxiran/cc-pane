@@ -57,6 +57,8 @@ final class AcpChatSessionTests: XCTestCase {
         XCTAssertEqual(AcpError.from(status: 503, body: Data()), .hostUnavailable)
         XCTAssertEqual(AcpError.from(status: 500, body: Data(#"{"code":"ACP_HOST_UNAVAILABLE"}"#.utf8)), .hostUnavailable)
         XCTAssertEqual(AcpError.from(status: 403, body: Data(#"{"code":"READ_ONLY","message":"只读"}"#.utf8)), .readOnly("只读"))
-        XCTAssertEqual(AcpError.from(status: 400, body: Data(#"{"message":"坏请求"}"#.utf8)), .other("坏请求"))
+        XCTAssertEqual(AcpError.from(status: 400, body: Data(#"{"message":"坏请求"}"#.utf8)), .http(status: 400, message: "坏请求"))
+        XCTAssertEqual(AcpError.from(status: 404, body: Data()), .http(status: 404, message: ""))
+        XCTAssertEqual(AcpError.from(status: 404, body: Data()).localizedDescription, "HTTP 404")
     }
 }

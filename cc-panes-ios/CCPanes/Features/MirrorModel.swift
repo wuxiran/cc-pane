@@ -22,6 +22,8 @@ final class MirrorModel {
     private let mock: Bool
     /// 最近一轮拉取是否失败（连接健康度信号；已有画面时 `error` 不会被置上）。
     private(set) var lastRefreshFailed = false
+    /// 最近一轮拉取的结果（区分网络错与其他失败，ConnectionHub 据此降级）。
+    private(set) var lastOutcome: RefreshOutcome = .skipped
     /// 已查过 launch-history 的孤儿 id（查不到名字也不再反复拉）。
     private var namesLookedUp = Set<String>()
 
@@ -44,6 +46,7 @@ final class MirrorModel {
             state = buildMirrorState(snapshot: MirrorFixture.snapshot(), running: MirrorFixture.sessions(),
                                      localLaunches: localLaunches, names: names, now: .now)
             loaded = true
+            lastOutcome = .ok
             return
         }
         let api = self.api
@@ -56,8 +59,10 @@ final class MirrorModel {
                                      localLaunches: localLaunches, names: names, now: .now)
             error = nil
             lastRefreshFailed = false
+            lastOutcome = .ok
         case .failure(let failure):
             lastRefreshFailed = true
+            lastOutcome = .of(failure)
             // 已有数据时保留旧画面，只在首次加载失败时显示错误（同 Flutter）
             if !loaded || state.isEmpty { error = failure.localizedDescription }
         }

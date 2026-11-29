@@ -27,12 +27,17 @@ protocol AcpService: Sendable {
 enum AcpError: LocalizedError, Sendable, Equatable {
     case hostUnavailable
     case readOnly(String)
+    /// 未单独映射的 HTTP 状态（404 = 电脑端版本没有 `/api/acp/*`）。按状态码匹配，不比对文案。
+    case http(status: Int, message: String)
     case other(String)
+
+    var status: Int? { if case .http(let status, _) = self { status } else { nil } }
 
     var errorDescription: String? {
         switch self {
         case .hostUnavailable: "电脑端 CC-Panes 未运行"
         case .readOnly(let m): m.isEmpty ? "远程只读模式，无法操作对话" : m
+        case .http(let status, let m): m.isEmpty ? "HTTP \(status)" : m
         case .other(let m): m
         }
     }
@@ -44,8 +49,7 @@ enum AcpError: LocalizedError, Sendable, Equatable {
         let message = obj?["message"]?.string ?? ""
         if status == 503 || code == "ACP_HOST_UNAVAILABLE" { return .hostUnavailable }
         if status == 403 || code == "READ_ONLY" { return .readOnly(message) }
-        if !message.isEmpty { return .other(message) }
-        return .other("HTTP \(status)")
+        return .http(status: status, message: message)
     }
 }
 

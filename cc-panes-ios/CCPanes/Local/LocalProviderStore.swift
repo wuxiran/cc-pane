@@ -121,8 +121,9 @@ final class LocalProviderStore {
         }
     }
 
-    /// 写入从电脑导出的供应商：同一台电脑的同一条（`originId`）覆盖，否则新增；密钥进 Keychain。
-    func importPayload(_ payload: ProviderExportPayload, computerName: String) throws -> ImportSummary {
+    /// 写入从电脑导出的供应商：同一台电脑（按地址簿 id）的同一条（`originId`）覆盖，否则新增；密钥进 Keychain。
+    /// 电脑名只用于展示——改名或两台同名电脑不影响去重。
+    func importPayload(_ payload: ProviderExportPayload, computerId: String, computerName: String) throws -> ImportSummary {
         var summary = ImportSummary()
         var next = providers
         for exported in payload.providers {
@@ -130,13 +131,14 @@ final class LocalProviderStore {
                 summary.skipped.append(.init(name: exported.name, reason: "手机暂不支持该协议"))
                 continue
             }
-            let existing = next.firstIndex { $0.originId == exported.id && $0.sourceComputer == computerName }
+            let existing = next.firstIndex { Self.isSameOrigin($0, originId: exported.id, computerId: computerId,
+                                                               computerName: computerName) }
             let id = existing.map { next[$0].id } ?? UUID().uuidString
             let provider = LocalProvider(
                 id: id, name: exported.name, kind: kind, baseURL: exported.baseUrl,
                 models: exported.models.map { LocalModel(id: $0.id, label: $0.label) },
                 defaultModelId: exported.defaultModelId, sourceComputer: computerName,
-                originId: exported.id)
+                sourceComputerId: computerId, originId: exported.id)
             try secrets.write(exported.apiKey, account: id)
             keyed.insert(id)
             if let existing {
@@ -150,6 +152,13 @@ final class LocalProviderStore {
         summary.skipped += payload.skipped.map { .init(name: $0.name, reason: ProviderExportPayload.reasonLabel($0.reason)) }
         try persist(next)
         return summary
+    }
+
+    /// 同一来源：originId 相同且同一台电脑。旧条目没有 `sourceComputerId` 时按名字兜底（本次导入后即补上 id）。
+    static func isSameOrigin(_ provider: LocalProvider, originId: String, computerId: String, computerName: String) -> Bool {
+        guard provider.originId == originId else { return false }
+        if let id = provider.sourceComputerId { return id == computerId }
+        return provider.sourceComputer == computerName
     }
 
     private func persist(_ next: [LocalProvider]) throws {

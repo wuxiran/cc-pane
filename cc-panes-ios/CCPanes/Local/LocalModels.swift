@@ -52,13 +52,16 @@ struct LocalProvider: Codable, Hashable, Sendable, Identifiable {
     var defaultModelId: String?
     /// 来自哪台电脑（导入时记下电脑名；手动添加为 nil）。
     var sourceComputer: String?
+    /// 来源电脑的地址簿 id（去重键；电脑改名 / 两台同名电脑都不会串）。旧数据为 nil，按名字兜底匹配一次后补上。
+    var sourceComputerId: String?
     /// 桌面端的供应商 id：同一台电脑重复导入时按它覆盖而不是新增一条。
     var originId: String?
     var updatedAt: Date
 
     init(id: String = UUID().uuidString, name: String, kind: LLMProtocol, baseURL: String,
          models: [LocalModel] = [], defaultModelId: String? = nil,
-         sourceComputer: String? = nil, originId: String? = nil, updatedAt: Date = .now) {
+         sourceComputer: String? = nil, sourceComputerId: String? = nil, originId: String? = nil,
+         updatedAt: Date = .now) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -66,6 +69,7 @@ struct LocalProvider: Codable, Hashable, Sendable, Identifiable {
         self.models = models
         self.defaultModelId = defaultModelId
         self.sourceComputer = sourceComputer
+        self.sourceComputerId = sourceComputerId
         self.originId = originId
         self.updatedAt = updatedAt
     }

@@ -102,6 +102,9 @@ struct ConnectView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("密码", text: $password)
+                if let error = model.loginError {
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                }
                 Button("登录") { Task { await model.login(username: username, password: password) } }
                     .disabled(password.isEmpty)
             }

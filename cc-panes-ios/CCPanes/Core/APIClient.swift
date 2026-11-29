@@ -8,6 +8,8 @@ enum APIError: LocalizedError, Sendable {
     case forbidden(String)
     case http(Int, String)
     case decoding(String)
+    /// 登录接口 401：账号或密码不对（不是「会话过期」）。
+    case invalidCredentials
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +19,7 @@ enum APIError: LocalizedError, Sendable {
         case .forbidden(let m): m.isEmpty ? "访问被拒绝" : m
         case .http(let code, let m): m.isEmpty ? "HTTP \(code)" : m
         case .decoding(let m): "响应解析失败：\(m)"
+        case .invalidCredentials: "用户名或密码错误"
         }
     }
 
@@ -33,7 +36,9 @@ final class APIClient: Sendable {
     private let session: URLSession
     private let onTokenRejected: (@Sendable () -> Void)?
 
-    init(baseURL: URL, token: String? = nil, onTokenRejected: (@Sendable () -> Void)? = nil) {
+    /// `protocolClasses`：测试注入 URLProtocol 桩（自建 URLSession 不吃 URLProtocol.registerClass）。
+    init(baseURL: URL, token: String? = nil, protocolClasses: [AnyClass]? = nil,
+         onTokenRejected: (@Sendable () -> Void)? = nil) {
         self.baseURL = baseURL
         self.token = token
         self.onTokenRejected = onTokenRejected
@@ -44,6 +49,7 @@ final class APIClient: Sendable {
         config.timeoutIntervalForRequest = 15
         config.waitsForConnectivity = false
         DirectRoute.configure(config, for: baseURL)
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         session = URLSession(configuration: config)
     }
 
@@ -58,7 +64,12 @@ final class APIClient: Sendable {
 
     func login(username: String, password: String) async throws {
         struct Body: Encodable { let username: String; let password: String }
-        let _: EmptyResponse = try await send("POST", "/api/auth/login", body: Body(username: username, password: password))
+        do {
+            let _: EmptyResponse = try await send("POST", "/api/auth/login", body: Body(username: username, password: password))
+        } catch APIError.unauthorized, APIError.tokenRejected {
+            // 登录接口的 401 = 凭据错误，不是会话过期
+            throw APIError.invalidCredentials
+        }
     }
 
     // MARK: - Sessions
@@ -121,19 +132,26 @@ final class APIClient: Sendable {
         webSocketRequest(path: "/ws/\(sessionId)")
     }
 
+    /// WS 请求的空闲超时。URLRequest.timeoutInterval 在 WS 上是「多久没有数据就断」，
+    /// 不能沿用 REST 的 10~15s（安静的终端会被掐）；握手超时另由 WebSocketKeepAlive 的看门狗负责，
+    /// 判活靠 25s 心跳，所以这里只需比心跳间隔宽裕。
+    static let webSocketIdleTimeout: TimeInterval = 120
+
     /// WS 握手请求：ws(s) 地址；有设备令牌时追加 `?token=`（服务端只对 /ws/ 路径认查询参数），
     /// 否则带 Cookie 头（URLSession 不会给 ws:// 自动带 cookie）。
     func webSocketRequest(path: String, query: [URLQueryItem] = []) -> URLRequest {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
-        components.path = path
+        // 保留 baseURL 的路径前缀（反向代理挂在 /ccpanes 下时 WS 也要走 /ccpanes/ws/…）
+        let prefix = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+        components.path = prefix + path
         var items = query
         if let token { items.append(URLQueryItem(name: "token", value: token)) }
         components.queryItems = items.isEmpty ? nil : items
         // `+` 在查询里可能被当空格：令牌只含 [A-Za-z0-9_-]，这里仅防御性编码。
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var request = URLRequest(url: components.url!)
-        request.timeoutInterval = 10
+        request.timeoutInterval = Self.webSocketIdleTimeout
         if token == nil {
             let header = HTTPCookie.requestHeaderFields(with: cookies.cookies(for: baseURL) ?? [])
             for (key, value) in header { request.setValue(value, forHTTPHeaderField: key) }

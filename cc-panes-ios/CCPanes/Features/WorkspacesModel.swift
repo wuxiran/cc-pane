@@ -9,6 +9,8 @@ final class WorkspacesModel {
     private(set) var history: [LaunchRecord] = []
     private(set) var loaded = false
     private(set) var error: String?
+    /// 最近一轮拉取的结果（连接健康度信号）。
+    private(set) var lastOutcome: RefreshOutcome = .skipped
 
     private let api: APIClient
 
@@ -23,7 +25,9 @@ final class WorkspacesModel {
         do {
             workspaces = Self.sorted(try await list)
             error = nil
+            lastOutcome = .ok
         } catch {
+            lastOutcome = .of(error)
             if workspaces.isEmpty { self.error = error.localizedDescription }
         }
         history = (try? await records) ?? history

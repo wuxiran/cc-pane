@@ -5,6 +5,8 @@ private let log = Logger(subsystem: "com.ccpanes.ios", category: "terminal-socke
 
 /// 服务端 → 客户端的终端帧（/ws/{sessionId} 文本 JSON）。
 enum TerminalEvent: Sendable, Equatable {
+    /// WS 握手完成（didOpen）：连接已被证明可用，重连退避据此清零。
+    case opened
     case output(String, endSeq: UInt64?)
     case exit(Int?)
     case desync
@@ -13,39 +15,52 @@ enum TerminalEvent: Sendable, Equatable {
 
 /// /ws/{sessionId}：下行 output/exit/desync，上行 input/resize。
 /// 用 URLSessionWebSocketTask（原生 permessage-deflate、大帧，t3code 同款理由）。
+/// 保活：握手 10s 超时 + 25s ping 心跳，失败按 closed 处理（见 WebSocketKeepAlive）。
 final class TerminalSocket: @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     private let session: URLSession
+    private let delegate = SocketLifecycleDelegate(category: "terminal-socket")
 
     init(request: URLRequest) {
         let config = URLSessionConfiguration.default
         config.httpShouldSetCookies = false // Cookie 头已手动带上
         if let url = request.url { DirectRoute.configure(config, for: url) }
-        session = URLSession(configuration: config, delegate: SocketLogDelegate(), delegateQueue: nil)
+        session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         task = session.webSocketTask(with: request)
         task.maximumMessageSize = 64 * 1024 * 1024
     }
 
     /// 打开连接并返回事件流；流结束即连接关闭。
     func open() -> AsyncStream<TerminalEvent> {
-        task.resume()
         let task = self.task
+        let signal = delegate.signal
         return AsyncStream { continuation in
+            signal.onOpen { continuation.yield(.opened) }
+            let watchdog = WebSocketKeepAlive.watchHandshake(task, signal: signal)
             let receiver = Task {
                 while !Task.isCancelled {
                     do {
                         let message = try await task.receive()
-                        log.debug("ws message")
                         if let event = Self.parse(message) { continuation.yield(event) }
                     } catch {
-                        log.error("ws receive failed: \(String(describing: error), privacy: .public)")
-                        continuation.yield(.closed)
+                        log.error("ws receive failed: \(LogRedaction.describe(error), privacy: .public)")
                         break
                     }
                 }
+                continuation.yield(.closed)
                 continuation.finish()
             }
-            continuation.onTermination = { _ in receiver.cancel() }
+            let heartbeat = Task {
+                guard await WebSocketKeepAlive.run(ping: { await WebSocketKeepAlive.ping(task) }) else { return }
+                log.error("ws heartbeat failed")
+                task.cancel(with: .goingAway, reason: nil) // receive 随即抛错 → closed
+            }
+            continuation.onTermination = { _ in
+                receiver.cancel()
+                heartbeat.cancel()
+                watchdog.cancel()
+            }
+            task.resume()
         }
     }
 
@@ -86,17 +101,5 @@ final class TerminalSocket: @unchecked Sendable {
         default:
             return nil
         }
-    }
-}
-
-private final class SocketLogDelegate: NSObject, URLSessionWebSocketDelegate {
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        log.info("ws opened")
-    }
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        log.info("ws closed code=\(closeCode.rawValue, privacy: .public)")
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        log.info("ws task complete error=\(String(describing: error), privacy: .public) status=\((task.response as? HTTPURLResponse)?.statusCode ?? -1, privacy: .public)")
     }
 }

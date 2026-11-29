@@ -23,6 +23,8 @@ struct DeviceInfo: Decodable, Sendable, Equatable {
 enum PairingError: LocalizedError, Equatable {
     case invalidAddress
     case invalidCode
+    /// 公网明文地址（见 AddressBook.isInsecurePublic）。
+    case insecureAddress
     case rejected
     case notAccepting
     case remoteForbidden(String)
@@ -34,6 +36,7 @@ enum PairingError: LocalizedError, Equatable {
         switch self {
         case .invalidAddress: "电脑地址无效"
         case .invalidCode: "配对码应为 6 位数字"
+        case .insecureAddress: "该地址是公网明文 HTTP，配对码和令牌会被窃听。请改用局域网 IP、Tailscale 地址或 https"
         case .rejected: "配对码错误或已过期，请在电脑端重新生成"
         case .notAccepting: "该电脑未开启「允许其他设备连接」（设置 → Web 访问 → 其他设备）"
         case .remoteForbidden: "电脑端 Web 访问设置不允许此设备（检查局域网开关 / IP 白名单）"
@@ -54,6 +57,7 @@ enum DevicePairing {
     }
 
     static func pairRequest(baseURL: URL, code: String, deviceName: String) throws -> URLRequest {
+        guard !AddressBook.isInsecurePublic(baseURL) else { throw PairingError.insecureAddress }
         guard let code = normalizeCode(code) else { throw PairingError.invalidCode }
         var request = URLRequest(url: baseURL.appending(path: "/api/device/pair"))
         request.httpMethod = "POST"

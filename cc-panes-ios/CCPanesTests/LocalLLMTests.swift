@@ -242,7 +242,7 @@ final class LocalStoreTests: XCTestCase {
 
         let secrets = MemorySecretStore()
         let store = LocalProviderStore(directory: tempDir(), secrets: secrets)
-        let first = try store.importPayload(payload, computerName: "Mac mini")
+        let first = try store.importPayload(payload, computerId: "c1", computerName: "Mac mini")
         XCTAssertEqual(first.added, ["My Relay", "OAI"])
         XCTAssertEqual(first.skipped.first?.name, "Bedrock")
         let relay = try XCTUnwrap(store.providers.first { $0.originId == "relay" })
@@ -253,7 +253,7 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(store.providers.first { $0.originId == "oai" }?.kind, .openaiChat)
 
         // 同一台电脑再导入一次：覆盖不新增
-        let second = try store.importPayload(payload, computerName: "Mac mini")
+        let second = try store.importPayload(payload, computerId: "c1", computerName: "Mac mini")
         XCTAssertEqual(second.updated, ["My Relay", "OAI"])
         XCTAssertEqual(store.providers.count, 2)
         XCTAssertFalse(try String(contentsOf: store.fileURL, encoding: .utf8).contains("sk-"))
@@ -308,7 +308,8 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(reply.usage?.outputTokens, 87)
         XCTAssertEqual(reply.stopReason, "end_turn")
 
-        // 落盘 + 重载
+        // 落盘 + 重载（写盘在后台串行队列上，先等落地）
+        await chats.flushPersistence()
         let reloaded = LocalChatStore(directory: dir.appending(path: "chats"), providers: providers, client: MockLLMProtocol.client())
         XCTAssertEqual(reloaded.chat(chat.id)?.messages.count, 2)
         XCTAssertEqual(reloaded.listItems.first?.computerId, LocalChatListItem.computerId)
@@ -318,6 +319,7 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.chat(chat.id)?.title, "改过的名字")
         reloaded.delete(chat.id)
         XCTAssertNil(reloaded.chat(chat.id))
+        await reloaded.flushPersistence()
         XCTAssertFalse(FileManager.default.fileExists(atPath: reloaded.fileURL(chat.id).path()))
     }
 

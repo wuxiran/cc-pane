@@ -108,6 +108,12 @@ enum AddressBook {
         }
     }
 
+    /// 公网明文：`http://` 且不是局域网 / Tailscale。配对码、设备令牌、供应商密钥走这种地址等于裸奔，
+    /// 配对与供应商导入一律拒绝（改用局域网 IP、Tailscale 或 https）。
+    static func isInsecurePublic(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http" && kind(of: url) == .other
+    }
+
     static func kind(of raw: String) -> Kind {
         normalize(raw).map { kind(of: $0) } ?? .other
     }

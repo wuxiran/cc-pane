@@ -15,6 +15,8 @@ final class LocalChatStore {
     @ObservationIgnored let directory: URL
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastPersist: [String: Date] = [:]
+    /// 编码 + 写盘在后台串行执行（长对话流式中每 1.5s 一次，主线程上做会掉帧）。
+    @ObservationIgnored private let writer = LocalChatWriter()
 
     init(directory: URL = LocalStorage.defaultRoot().appending(path: "chats", directoryHint: .isDirectory),
          providers: LocalProviderStore, client: LLMClient = LLMClient()) {
@@ -73,7 +75,9 @@ final class LocalChatStore {
     func delete(_ id: String) {
         cancel(id)
         chats.removeAll { $0.id == id }
-        try? FileManager.default.removeItem(at: fileURL(id))
+        lastPersist[id] = nil
+        // 删除也走同一条串行队列：排在它前面的写入完成后再删，不会被迟到的写入复活
+        writer.remove(fileURL(id))
     }
 
     // MARK: - Generation
@@ -215,12 +219,58 @@ final class LocalChatStore {
 
     private func persist(_ chat: LocalChat) {
         lastPersist[chat.id] = .now
-        try? LocalStorage.write(chat, to: fileURL(chat.id))
+        writer.write(chat, to: fileURL(chat.id))
+    }
+
+    /// 等待已排队的写盘 / 删除全部落地（测试、退出前用）。
+    func flushPersistence() async {
+        await writer.flush()
     }
 
     func fileURL(_ id: String) -> URL {
         // id 只用自己生成的 UUID；防御性过滤路径字符。
         let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "-" }
         return directory.appending(path: "\(safe).json")
+    }
+}
+
+/// 本机对话的后台串行写盘队列：单一消费者按入队顺序执行（FIFO），保证同一对话的旧快照不会覆盖新快照。
+/// 不用「每次 `Task { await actor.write() }`」：多个非结构化 Task 进 actor 的先后不保证与创建顺序一致。
+/// 入队是同步的（主线程只做一次值拷贝），JSON 编码与原子写都在后台消费者上。
+final class LocalChatWriter: Sendable {
+    private enum Op: Sendable {
+        case write(LocalChat, URL)
+        case remove(URL)
+        case flush(CheckedContinuation<Void, Never>)
+    }
+
+    private let continuation: AsyncStream<Op>.Continuation
+
+    init() {
+        let (stream, continuation) = AsyncStream.makeStream(of: Op.self)
+        self.continuation = continuation
+        // 不捕获 self：store 释放 → writer deinit → finish → 消费者排空剩余操作后退出
+        Task.detached(priority: .utility) {
+            for await op in stream { Self.perform(op) }
+        }
+    }
+
+    deinit { continuation.finish() }
+
+    func write(_ chat: LocalChat, to url: URL) { continuation.yield(.write(chat, url)) }
+
+    func remove(_ url: URL) { continuation.yield(.remove(url)) }
+
+    /// 等排在前面的操作全部执行完。
+    func flush() async {
+        await withCheckedContinuation { continuation.yield(.flush($0)) }
+    }
+
+    private static func perform(_ op: Op) {
+        switch op {
+        case .write(let chat, let url): try? LocalStorage.write(chat, to: url)
+        case .remove(let url): try? FileManager.default.removeItem(at: url)
+        case .flush(let done): done.resume()
+        }
     }
 }

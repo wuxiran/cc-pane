@@ -45,11 +45,15 @@ struct TerminalScreen: View {
             router?.immersive += 1
         }
         .task {
+            #if DEBUG
             // 调试：`-fitOnOpen YES` 连上后自动「适配手机尺寸」（无界面验证用）
             guard UserDefaults.standard.bool(forKey: "fitOnOpen") else { return }
-            while !session.isInteractive { try? await Task.sleep(for: .milliseconds(200)) }
+            while !Task.isCancelled && !session.isInteractive { try? await Task.sleep(for: .milliseconds(200)) }
+            guard !Task.isCancelled else { return }
             try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
             fitRequest += 1
+            #endif
         }
         .onDisappear {
             session.detach()

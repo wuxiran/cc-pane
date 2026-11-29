@@ -29,6 +29,8 @@ final class AppModel {
     /// 配对进行中 / 最近一次配对错误（已连接时配对失败不打断当前连接）。
     private(set) var pairingBusy = false
     private(set) var pairError: String?
+    /// 最近一次登录失败的提示（如「用户名或密码错误」）；保持 `.needsLogin` 让用户直接重输。
+    private(set) var loginError: String?
     /// 连接页「直连」输入框。
     var serverURL: String
 
@@ -147,18 +149,29 @@ final class AppModel {
 
     func login(username: String, password: String) async {
         guard let api else { return }
+        loginError = nil
         do {
             try await api.login(username: username, password: password)
             let status = try await api.authStatus()
             auth = status
-            state = status.authenticated ? .connected : .failed("登录失败")
-            if status.authenticated, let id = currentId { await hub.reconnect(id) }
+            guard status.authenticated else {
+                // 登录接口返回成功但会话仍未认证（Cookie 没落上）：留在登录表单
+                loginError = "登录失败，请重试"
+                state = .needsLogin
+                return
+            }
+            state = .connected
+            if let id = currentId { await hub.reconnect(id) }
+        } catch APIError.invalidCredentials {
+            loginError = APIError.invalidCredentials.localizedDescription
+            state = .needsLogin
         } catch {
             state = .failed(error.localizedDescription)
         }
     }
 
     func disconnect() {
+        loginError = nil
         api = nil
         auth = nil
         state = .disconnected
