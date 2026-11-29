@@ -19,7 +19,7 @@ final class IPadShotUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-directAddress", address, "-directOnly", "YES", "-acpMock", "YES",
                                "-mockMirror", "YES", "-mockContacts", "YES", "-localMock", "YES",
-                               "-appearance", appearance] + extra
+                               "-appearance", appearance, "-ipad.sidebar.panelOpen", "YES"] + extra
         app.launch()
         return app
     }
@@ -37,7 +37,7 @@ final class IPadShotUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "标签 \(n)：")).firstMatch
     }
 
-    private func sidebarTitle(_ app: XCUIApplication) -> XCUIElement { app.staticTexts["CC-Panes"] }
+    private func sidebarTitle(_ app: XCUIApplication) -> XCUIElement { app.buttons["搜索（⌘K）"] }
 
     // MARK: - 截图
 

@@ -53,12 +53,26 @@ struct Workspace: Decodable, Identifiable, Sendable, Hashable {
     var pinned: Bool?
     var archivedAt: String?
     var projects: [WorkspaceProject]
+    // 以下字段供 iPad 侧栏按桌面端口径排序 / 分组 / 加徽章（后端 Workspace 原样下发，全部可缺失）
+    var group: String?
+    /// 颜色预设：red / amber / green / blue / purple / pink / cyan / gray。
+    var color: String?
+    var sortOrder: Int?
+    var createdAt: String?
+    var isDefault = false
+    var isAgentChat = false
+    var providerId: String?
+    /// local / wsl / ssh（缺省 local）。
+    var defaultEnvironment: String?
 
     var displayName: String { (alias?.isEmpty == false ? alias : nil) ?? name }
     var isPinned: Bool { pinned ?? false }
     var isHidden: Bool { hidden ?? false }
 
-    enum CodingKeys: String, CodingKey { case id, name, alias, path, hidden, pinned, archivedAt, projects }
+    enum CodingKeys: String, CodingKey {
+        case id, name, alias, path, hidden, pinned, archivedAt, projects
+        case group, color, sortOrder, createdAt, isDefault, isAgentChat, providerId, defaultEnvironment
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -70,6 +84,14 @@ struct Workspace: Decodable, Identifiable, Sendable, Hashable {
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
         archivedAt = try c.decodeIfPresent(String.self, forKey: .archivedAt)
         projects = try c.decodeIfPresent([WorkspaceProject].self, forKey: .projects) ?? []
+        group = try? c.decodeIfPresent(String.self, forKey: .group)
+        color = try? c.decodeIfPresent(String.self, forKey: .color)
+        sortOrder = try? c.decodeIfPresent(Int.self, forKey: .sortOrder)
+        createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+        isDefault = ((try? c.decodeIfPresent(Bool.self, forKey: .isDefault)) ?? nil) ?? false
+        isAgentChat = ((try? c.decodeIfPresent(Bool.self, forKey: .isAgentChat)) ?? nil) ?? false
+        providerId = try? c.decodeIfPresent(String.self, forKey: .providerId)
+        defaultEnvironment = try? c.decodeIfPresent(String.self, forKey: .defaultEnvironment)
     }
 }
 
@@ -77,6 +99,16 @@ struct WorkspaceProject: Decodable, Identifiable, Sendable, Hashable {
     var id: String
     var path: String
     var alias: String?
+    /// WSL 项目的发行版内路径（桌面 WSL 徽章判据之一）。
+    var wslRemotePath: String? = nil
+    /// SSH 项目（只关心有无，内容不解析）。
+    var ssh: Presence? = nil
+
+    /// 「字段存在」标记：接受任意 JSON 值。
+    struct Presence: Decodable, Sendable, Hashable {
+        init() {}
+        init(from decoder: Decoder) throws {}
+    }
 
     var displayName: String {
         if let alias, !alias.isEmpty { return alias }

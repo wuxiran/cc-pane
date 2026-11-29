@@ -17,13 +17,10 @@ struct IPadHomeView: View {
     @State private var launching: LaunchTarget?
     @State private var showNewChat = false
 
-    private static let sidebarWidth: CGFloat = 300
-
     var body: some View {
         HStack(spacing: 0) {
             if bench.sidebarVisible {
                 IPadSidebar(hub: hub, bench: $bench, status: status, actions: sidebarActions)
-                    .frame(width: Self.sidebarWidth)
                     .transition(.move(edge: .leading))
                     .gesture(DragGesture(minimumDistance: 30).onEnded { value in
                         if value.translation.width < -80, abs(value.translation.height) < 60 { setSidebar(false) }
@@ -88,6 +85,7 @@ struct IPadHomeView: View {
 
     private var sidebarActions: IPadSidebarActions {
         IPadSidebarActions(palette: { palette = .all },
+                           newSession: { palette = .newSession },
                            newChat: { showNewChat = true },
                            launch: { launching = $0 },
                            panel: { panel = $0 })

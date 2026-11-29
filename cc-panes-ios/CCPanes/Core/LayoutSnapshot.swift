@@ -99,6 +99,14 @@ struct LayoutTab: Decodable, Sendable {
     /// agent-chat 标签的引擎**预选**（web `Tab.agentEngineId`）：只在新建标签时有值，
     /// 真正在跑的引擎以 `/api/acp/chats` 的 engineId 为准。
     var agentEngineId: String?
+    /// 固定（置顶）的标签：桌面侧栏排在最前。
+    var pinned = false
+    /// 用户手动重命名过：行名直接用 title。
+    var titleRenamed = false
+    /// 标签记录的工作空间名（侧栏归属的精确依据）。
+    var workspaceName: String?
+    /// CLI 会话 id（tab 级；"new" 表示尚未发号）。
+    var resumeId: String?
 
     /// 终端标签。contentType 缺失（解码回落 ""）时按终端字段兜底：带 terminalRootPane / 会话 id 的才算，
     /// 免得字段演进期的旧快照把终端整页丢掉；空壳标签仍然不算。
@@ -130,7 +138,7 @@ struct LayoutTab: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, contentType, projectPath, sessionId, savedSessionId, cliTool, terminalRootPane, activeTerminalPaneId
-        case agentEngineId
+        case agentEngineId, pinned, titleRenamed, workspaceName, resumeId
     }
 
     init(from decoder: Decoder) throws {
@@ -145,6 +153,10 @@ struct LayoutTab: Decodable, Sendable {
         terminalRootPane = try? c.decodeIfPresent(TerminalNode.self, forKey: .terminalRootPane)
         activeTerminalPaneId = try? c.decodeIfPresent(String.self, forKey: .activeTerminalPaneId)
         agentEngineId = try? c.decodeIfPresent(String.self, forKey: .agentEngineId)
+        pinned = ((try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? nil) ?? false
+        titleRenamed = ((try? c.decodeIfPresent(Bool.self, forKey: .titleRenamed)) ?? nil) ?? false
+        workspaceName = try? c.decodeIfPresent(String.self, forKey: .workspaceName)
+        resumeId = try? c.decodeIfPresent(String.self, forKey: .resumeId)
     }
 }
 
@@ -171,15 +183,19 @@ struct TerminalLeaf: Decodable, Sendable {
     /// 「恢复中但尚未 attach」的会话（桌面没切到该布局时常见），背后是真实存在的 PTY。
     var savedSessionId: String?
     var cliTool: String?
+    /// leaf 级 CLI 会话 id（分屏各自的 resume id）。
+    var resumeId: String?
 
-    init(id: String, sessionId: String? = nil, savedSessionId: String? = nil, cliTool: String? = nil) {
+    init(id: String, sessionId: String? = nil, savedSessionId: String? = nil, cliTool: String? = nil,
+         resumeId: String? = nil) {
         self.id = id
         self.sessionId = sessionId
         self.savedSessionId = savedSessionId
         self.cliTool = cliTool
+        self.resumeId = resumeId
     }
 
-    private enum CodingKeys: String, CodingKey { case id, sessionId, savedSessionId, cliTool }
+    private enum CodingKeys: String, CodingKey { case id, sessionId, savedSessionId, cliTool, resumeId }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -187,6 +203,7 @@ struct TerminalLeaf: Decodable, Sendable {
         sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
         savedSessionId = try? c.decodeIfPresent(String.self, forKey: .savedSessionId)
         cliTool = try? c.decodeIfPresent(String.self, forKey: .cliTool)
+        resumeId = try? c.decodeIfPresent(String.self, forKey: .resumeId)
     }
 
     /// 实际会话 id：已 attach 的 sessionId 优先，其次 savedSessionId。
