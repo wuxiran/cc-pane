@@ -11,7 +11,7 @@ import TailscaleServeControls from "./TailscaleServeControls";
 
 const STATUS_LINE_CLASS = "m-0 text-[length:var(--text-small)] leading-5";
 
-export default function WebAccessTailscaleSection({ port }: { port: number }) {
+export default function WebAccessTailscaleSection({ port, passwordReady }: { port: number; passwordReady?: boolean }) {
   const { t } = useTranslation("settings");
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [detectingTailscale, setDetectingTailscale] = useState(false);
@@ -67,7 +67,7 @@ export default function WebAccessTailscaleSection({ port }: { port: number }) {
         )}
         {tailscale?.installed && tailscale.backendState === "Running" && (
           <>
-            <TailscaleServeControls onCopy={(text) => void copyText(text, t("webAccessSection.tailscale.address"))} />
+            <TailscaleServeControls passwordReady={passwordReady} onCopy={(text) => void copyText(text, t("webAccessSection.tailscale.address"))} />
             <CopyableLine
               text={tailscaleCommand}
               buttonLabel={t("webAccessSection.tailscale.copyCommand")}

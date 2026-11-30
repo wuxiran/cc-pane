@@ -248,7 +248,17 @@ export default function WebAccessSection({
         </SettingsSection>
       </SearchableSetting>
 
-      {isTauriRuntime() && <WebAccessTailscaleSection port={value.port} />}
+      {isTauriRuntime() && (
+        <WebAccessTailscaleSection
+          port={value.port}
+          // 后端按「已保存」的设置判断，这里也只看已保存的值；设置还没读到时不拦（后端兜底）
+          passwordReady={
+            currentSettings
+              ? currentSettings.webAccess.authEnabled && Boolean(currentSettings.webAccess.passwordHash)
+              : undefined
+          }
+        />
+      )}
 
       {isTauriRuntime() && (
         <DeviceAccessPanel
