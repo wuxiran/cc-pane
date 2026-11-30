@@ -6,6 +6,7 @@ pub mod acp_bridge_routes;
 pub(crate) mod acp_bridge_ws;
 mod acp_chat_service;
 mod acp_client_ops;
+pub mod automation_routes;
 mod automation_service;
 pub mod bot_mesh;
 pub mod bot_service;

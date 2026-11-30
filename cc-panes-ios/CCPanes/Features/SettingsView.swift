@@ -11,7 +11,13 @@ struct ComputersSheet: View {
 
     init(hub: ConnectionHub, initialPage: ComputerSheetPage) {
         self.hub = hub
-        _path = State(initialValue: initialPage == .settings ? [.settings] : initialPage == .localModels ? [.localModels] : [])
+        let initialPath: [ComputersRoute] = switch initialPage {
+        case .settings: [.settings]
+        case .localModels: [.localModels]
+        case .automations: [.automations]
+        case .computers: []
+        }
+        _path = State(initialValue: initialPath)
         _detent = State(initialValue: initialPage == .computers ? .medium : .large)
     }
 
@@ -40,6 +46,8 @@ struct ComputersSheet: View {
                     Text("手机直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
                 }
                 Section {
+                    // 定时任务（桌面活动栏底部「定时任务」，docs/95）：在电脑端按日程派 Agent
+                    NavigationLink(value: ComputersRoute.automations) { Label("定时任务", systemImage: "calendar.badge.clock") }
                     NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
                 }
             }
@@ -53,6 +61,7 @@ struct ComputersSheet: View {
             .navigationDestination(for: ComputersRoute.self) { route in
                 switch route {
                 case .settings: SettingsView(hub: hub)
+                case .automations: AutomationsPhoneView(hub: hub)
                 case .localModels:
                     LocalProvidersView(targets: hub.importTargets,
                                        startImport: UserDefaults.standard.string(forKey: "localImportCode") != nil)
@@ -96,6 +105,7 @@ struct ComputersSheet: View {
 
 enum ComputersRoute: Hashable {
     case settings
+    case automations
     case localModels
     case computer(String)
 }

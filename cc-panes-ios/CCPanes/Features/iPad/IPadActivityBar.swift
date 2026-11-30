@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 活动栏（桌面 ActivityBar.tsx 的 iPad 版）。顺序同桌面，只保留 iPad 有对应能力的入口：
-/// 顶：收起侧栏（桌面在标题栏）；中：工作空间 / 联系人 / 设备；底：布局 / 设置。
+/// 顶：收起侧栏（桌面在标题栏）；中：工作空间 / 联系人 / 设备；底：布局 / 定时任务 / 设置。
 /// 选中态：左缘 accent 竖条 + 图标底色；徽章在右上角。
 struct IPadActivityBar: View {
     let hub: ConnectionHub
@@ -11,6 +11,8 @@ struct IPadActivityBar: View {
     let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
     @State private var showLayouts = false
+    /// 定时任务（桌面 CalendarClock → AutomationsDialog）：大尺寸 sheet，左列表右详情。
+    @State private var showAutomations = UserDefaults.standard.bool(forKey: "openAutomations")
 
     var body: some View {
         VStack(spacing: 6) {
@@ -23,12 +25,17 @@ struct IPadActivityBar: View {
             devices
             Spacer(minLength: 8)
             layouts
+            ActivityIcon(symbol: "calendar.badge.clock", label: "定时任务", active: showAutomations) { showAutomations = true }
             ActivityIcon(symbol: "gearshape", label: "设置", active: false) { router.sheet = .settings }
         }
         .padding(.top, 8)
         .padding(.bottom, 12)
         .frame(width: SidebarStyle.activityWidth)
         .frame(maxHeight: .infinity)
+        .sheet(isPresented: $showAutomations) {
+            AutomationsWorkspaceView(link: link, computerName: link.map { hub.name($0.id) } ?? "未连接")
+                .presentationSizing(.page)
+        }
     }
 
     // MARK: - 设备（桌面：SSH 主机 + 其他电脑上的 CC-Panes；iPad：切换 / 管理电脑）
