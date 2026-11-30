@@ -39,7 +39,7 @@ struct TerminalScreen: View {
         .modifier(TerminalNavBarStyle())
         .toolbar {
             if session.suggestsFitLocal {
-                // 跟随电脑尺寸但明显放不满：小胶囊入口，一点即开「适配本机尺寸」（只读时不出现）
+                // 跟随电脑尺寸但明显放不满，或字号到了可读下限仍放不下：小胶囊入口，一点即开「适配本机尺寸」（只读时不出现）
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { session.setFitsLocal(true) } label: {
                         Label("适配本机", systemImage: "arrow.up.left.and.arrow.down.right")

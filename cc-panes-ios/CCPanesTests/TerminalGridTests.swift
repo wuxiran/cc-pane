@@ -103,12 +103,42 @@ final class TerminalGridTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.minX, inner.minX)
         XCTAssertGreaterThanOrEqual(frame.minY, inner.minY)
         // 字号按扣边距后的区域选：网格（不含半格余量）不超出右边距线
-        let size = TerminalCellMetrics.fittingFontSize(cols: 80, rows: 30, in: inner.size, maxSize: BuildTarget.isPad ? 22 : 18,
-                                                       minSize: BuildTarget.isPad ? 6 : 5, scale: UIScreen.main.scale)
+        let size = TerminalCellMetrics.fittingFontSize(cols: 80, rows: 30, in: inner.size, maxSize: TerminalFontLimits.fitMaximum,
+                                                       minSize: TerminalFontLimits.minimum, scale: UIScreen.main.scale)
         XCTAssertLessThanOrEqual(frame.minX + 80 * TerminalCellMetrics.cell(fontSize: size, scale: UIScreen.main.scale).width,
                                  inner.maxX + 0.5)
-        let cell = TerminalCellMetrics.cell(fontSize: BuildTarget.isPad ? 15 : 13, scale: UIScreen.main.scale)
+        let cell = TerminalCellMetrics.cell(fontSize: TerminalFontLimits.comfortable, scale: UIScreen.main.scale)
         XCTAssertEqual(container.comfortableGrid(), TerminalPadding.grid(in: inner.size, cell: cell))
+    }
+
+    /// 电脑端的宽网格进手机竖屏：字号停在可读下限，不再缩到看不清；放不下的部分靠滚动，并上报 overflow。
+    @MainActor
+    func testWideDesktopGridStaysReadableAndScrolls() {
+        // iPhone App 的下限是读得清的字号（本测试的宿主是 iPhone App）
+        XCTAssertGreaterThanOrEqual(TerminalFontLimits.minimum, 10)
+        let bounds = CGRect(x: 0, y: 0, width: 393, height: 700)
+        let container = TerminalContainer(frame: bounds)
+        container.reset(geometry: g(200, 50))
+        container.layoutIfNeeded()
+        // 网格仍是 PTY 网格（不重新折行）
+        XCTAssertEqual(container.renderedGrid, g(200, 50))
+        let minimumCell = TerminalCellMetrics.cell(fontSize: TerminalFontLimits.minimum, scale: UIScreen.main.scale)
+        XCTAssertEqual(container.terminalFrame.width, 200 * minimumCell.width + minimumCell.width / 2, accuracy: 0.5)
+        XCTAssertGreaterThan(container.terminalFrame.width, bounds.width)
+        XCTAssertTrue(container.overflows)
+        XCTAssertFalse(container.underfills)
+        // 改成本机网格后放得下，不再提示
+        container.resize(geometry: container.comfortableGrid()!)
+        XCTAssertFalse(container.overflows)
+    }
+
+    func testOverflowIgnoresHalfCellSlack() {
+        let area = CGSize(width: 400, height: 700)
+        let slack = CGSize(width: 3, height: 7)
+        XCTAssertFalse(TerminalFill.overflows(grid: CGSize(width: 403, height: 707), area: area, slack: slack))
+        XCTAssertTrue(TerminalFill.overflows(grid: CGSize(width: 1200, height: 600), area: area, slack: slack))
+        XCTAssertTrue(TerminalFill.overflows(grid: CGSize(width: 300, height: 900), area: area, slack: slack))
+        XCTAssertFalse(TerminalFill.overflows(grid: .zero, area: .zero, slack: .zero))
     }
 
     /// 跟随电脑尺寸且放不满：网格贴左上（只留内边距），不水平居中；明显放不满时上报 underfill。

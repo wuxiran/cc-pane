@@ -21,6 +21,7 @@ struct TerminalHost: UIViewRepresentable {
         container.onInput = { [weak session] text in session?.send(text) }
         container.onLocalGrid = { [weak session] grid in session?.localGridChanged(grid) }
         container.onUnderfillChanged = { [weak session] underfills in session?.paneUnderfillChanged(underfills) }
+        container.onOverflowChanged = { [weak session] overflows in session?.paneOverflowChanged(overflows) }
         session.sink = container
         return container
     }
@@ -73,6 +74,24 @@ enum TerminalFill {
         let spareHeight = (area.height - grid.height) / area.height
         return spareWidth > threshold || spareHeight > threshold
     }
+
+    /// 已缩到最小字号仍放不下（要横向 / 纵向滚动才能看全）。半格余量不算，留 1pt 浮点容差。
+    static func overflows(grid: CGSize, area: CGSize, slack: CGSize) -> Bool {
+        guard area.width > 0, area.height > 0 else { return false }
+        return grid.width - slack.width > area.width + 1 || grid.height - slack.height > area.height + 1
+    }
+}
+
+/// 终端字号范围。跟随电脑网格时在 `minimum...fitMaximum` 之间取能放下整屏的最大值。
+///
+/// 下限就是「还读得清」的最小字号：电脑端一屏常有 150～250 列，手机竖屏为了塞下整屏会缩到
+/// 3～5pt，根本没法看。所以到下限就不再缩，改由外层横向滚动，并给出「适配本机」入口
+/// （把 PTY 改成本机网格，CLI 按手机宽度重新排版）。
+enum TerminalFontLimits {
+    /// 「适配本机」网格与未知网格时用的字号。
+    static let comfortable: CGFloat = BuildTarget.isPad ? 15 : 13
+    static let fitMaximum: CGFloat = BuildTarget.isPad ? 22 : 18
+    static let minimum: CGFloat = BuildTarget.isPad ? 6 : 10
 }
 
 /// 键盘请求闸门：只认新出现的非零序号。
@@ -85,7 +104,8 @@ enum TerminalFocusGate {
 /// 共享 PTY 的网格属于 PTY（通常由电脑端决定）：本端终端的列数 / 行数**恒等于**
 /// PTY 网格，绝不按窗格宽度重新折行——否则 Ink 等 TUI 的光标相对定位、擦行、
 /// 分隔线全部错位。字号取能完整放下 PTY 网格的最大值：窗格大就放大（不超过 `fitMaxFontSize`），
-/// 窗格小就缩小（不低于 `minFontSize`），再放不下就在外层 viewport 里横向 / 纵向滚动。
+/// 窗格小就缩小，但不低于还读得清的 `minFontSize`（见 `TerminalFontLimits`）；再放不下就在外层
+/// viewport 里横向 / 纵向滚动，并上报 overflow 让外层给出「适配本机」入口。
 /// 「适配本机」则反过来把 PTY 改成本机网格。
 @MainActor
 final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
@@ -96,6 +116,9 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     var onUnderfillChanged: ((Bool) -> Void)?
     /// 当前是否明显放不满（测试核对用）。
     private(set) var underfills = false
+    /// 到了最小字号仍放不下、需要滚动才能看全时的变化回报，同样供外层给出「适配本机」入口。
+    var onOverflowChanged: ((Bool) -> Void)?
+    private(set) var overflows = false
     var ptyGeometry: TerminalGeometry? {
         didSet { if oldValue != ptyGeometry { setNeedsLayout() } }
     }
@@ -136,18 +159,12 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     private(set) var renderedGrid: TerminalGeometry?
 
     /// 舒适字号：「适配本机」网格与未知网格时用。
-    private var comfortableFontSize: CGFloat {
-        BuildTarget.isPad ? 15 : 13
-    }
+    private var comfortableFontSize: CGFloat { TerminalFontLimits.comfortable }
 
     /// 跟随 PTY 网格时可放大到的上限（iPad 22pt / iPhone 18pt）。
-    private var fitMaxFontSize: CGFloat {
-        BuildTarget.isPad ? 22 : 18
-    }
+    private var fitMaxFontSize: CGFloat { TerminalFontLimits.fitMaximum }
 
-    private var minFontSize: CGFloat {
-        BuildTarget.isPad ? 6 : 5
-    }
+    private var minFontSize: CGFloat { TerminalFontLimits.minimum }
 
     override init(frame: CGRect) {
         terminalView = TerminalView(frame: .zero)
@@ -262,6 +279,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
             viewport.contentSize = bounds.size
             terminalView.layoutIfNeeded()
             updateUnderfill(false)
+            updateOverflow(false)
             return
         }
         // 窗格还没尺寸（快照先于首次布局到达）也要先把网格定成 PTY 网格：否则 SwiftTerm
@@ -281,7 +299,11 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         setFontSize(size)
         viewport.contentSize = content
         terminalView.layoutIfNeeded()
-        if hasBounds { updateUnderfill(TerminalFill.underfills(grid: content, area: bounds.size)) }
+        if hasBounds {
+            updateUnderfill(TerminalFill.underfills(grid: content, area: bounds.size))
+            let slack = CGSize(width: cell.width / 2, height: cell.height / 2)
+            updateOverflow(TerminalFill.overflows(grid: content, area: bounds.size, slack: slack))
+        }
         if regrid, hasBounds {
             appliedGrid = grid
             // 放不下时（已到最小字号）停在左下：TUI 的输入框与状态行在底部
@@ -325,6 +347,13 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         guard value != underfills else { return }
         underfills = value
         let report = onUnderfillChanged
+        DispatchQueue.main.async { report?(value) }
+    }
+
+    private func updateOverflow(_ value: Bool) {
+        guard value != overflows else { return }
+        overflows = value
+        let report = onOverflowChanged
         DispatchQueue.main.async { report?(value) }
     }
 
