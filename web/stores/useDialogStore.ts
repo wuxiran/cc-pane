@@ -20,6 +20,8 @@ export interface PendingLaunch {
   launchProfileId?: string;
   workspacePath?: string;
   cliTool?: CliTool;
+  /** 续接已有的 CLI 会话（新标签页「最近会话」）；缺省 = 新开一段。 */
+  resumeId?: string;
   ssh?: SshConnectionInfo;
   wsl?: WslLaunchInfo;
   machineName?: string;
