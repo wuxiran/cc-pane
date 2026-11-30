@@ -67,7 +67,7 @@ struct HomeScene<Home: View>: View {
         home(hub, router, statusModel.context)
             .environment(router)
             .environment(\.homeStatus, statusModel.context)
-            .sheet(item: $router.sheet) { page in
+            .sheet(item: Binding(get: { Self.sheetPage(router.sheet) }, set: { router.sheet = $0 })) { page in
                 ComputersSheet(hub: hub, initialPage: page)
             }
             .task { await hub.run(scene: sceneId) }
@@ -75,6 +75,17 @@ struct HomeScene<Home: View>: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await hub.refreshAll() } }
             }
+    }
+}
+
+extension HomeScene {
+    /// 弹 sheet 的电脑面板页。iPad 的「电脑」是侧栏「设备」视图（`IPadHomeView` 接走），不弹 sheet。
+    static func sheetPage(_ page: ComputerSheetPage?) -> ComputerSheetPage? {
+        #if CCPANES_PAD
+        page == .computers ? nil : page
+        #else
+        page
+        #endif
     }
 }
 

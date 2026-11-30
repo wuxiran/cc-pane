@@ -130,6 +130,44 @@ final class WorkbenchStateTests: XCTestCase {
         XCTAssertNil(WorkbenchState.decode("{bad"))
     }
 
+    /// 活动栏「工作空间 / 联系人 / 设备」切换侧栏面板（桌面 toggleView）；跳转入口只展开不收起。
+    func testSidebarViewSwitching() throws {
+        var bench = WorkbenchState()
+        XCTAssertEqual(bench.sidebarView, .explorer)
+        XCTAssertTrue(bench.sidebarPanelOpen)
+        bench.toggleSidebarView(.devices)
+        XCTAssertEqual(bench.sidebarView, .devices, "点别的视图 = 切换，不收起")
+        XCTAssertTrue(bench.sidebarPanelOpen)
+        bench.toggleSidebarView(.devices)
+        XCTAssertFalse(bench.sidebarPanelOpen, "点当前视图 = 收起面板")
+        XCTAssertEqual(bench.sidebarView, .devices)
+        bench.toggleSidebarView(.devices)
+        XCTAssertTrue(bench.sidebarPanelOpen, "再点 = 展开")
+        bench.toggleSidebarView(.contacts)
+        XCTAssertEqual(bench.sidebarView, .contacts)
+
+        bench.sidebarVisible = false
+        bench.toggleSidebarView(.contacts)
+        XCTAssertTrue(bench.sidebarVisible, "侧栏整体隐藏时点同一视图 = 呼出，而不是收起")
+        XCTAssertTrue(bench.sidebarPanelOpen)
+
+        bench.toggleSidebarView(.contacts)
+        bench.sidebarVisible = false
+        bench.showSidebarView(.devices)
+        XCTAssertEqual(bench.sidebarView, .devices, "「管理电脑」直接落到设备视图")
+        XCTAssertTrue(bench.sidebarVisible && bench.sidebarPanelOpen)
+        bench.showSidebarView(.devices)
+        XCTAssertTrue(bench.sidebarPanelOpen, "跳转入口重复触发也不收起")
+
+        bench.toggleSidebarView(.devices)
+        let restored = try XCTUnwrap(WorkbenchState.decode(bench.encoded))
+        XCTAssertEqual(restored.sidebarView, .devices, "面板视图随窗口恢复")
+        XCTAssertFalse(restored.sidebarPanelOpen)
+        let legacy = try XCTUnwrap(WorkbenchState.decode(#"{"sidebarView":"ssh"}"#))
+        XCTAssertEqual(legacy.sidebarView, .explorer, "未知视图回落到工作空间")
+        XCTAssertTrue(legacy.sidebarPanelOpen)
+    }
+
     func testDecodeNormalizesBrokenState() throws {
         let tab = WorkbenchTab(item: term("a"))
         let json = """

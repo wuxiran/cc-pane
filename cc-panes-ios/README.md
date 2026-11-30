@@ -116,6 +116,8 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   按规范化项目路径挂到项目下，挂不上的进「其他会话」），会话行带运行状态点，点按在聚焦分屏打开、长按「在旁边的分屏打开」；
   项目行「+」= 新建会话（启动 sheet）。底部只出现一次当前电脑与连接状态（多台时点按切换）+「更多」菜单
   （Agent 对话 / 通讯录 / 本机会话面板、设置）。可收起：⌘\、头部按钮、侧栏左滑收起 / 左边缘右滑呼出。
+  活动栏「工作空间 / 联系人 / 设备」与桌面同口径切换侧栏面板（`WorkbenchState.sidebarView`，点当前视图 = 收起面板）：
+  「设备」= 电脑列表 / 配对 / 侧栏内 push 详情（复用 `ComputersSheet` 嵌入模式），iPad 上 `router.sheet = .computers` 一律落到这里，不弹 sheet。
 - **主区**：顶部会话标签栏（关闭、＋新建、分屏 1 / 2 / 4 分段控件；在其他分屏显示的标签带格号）+ 分屏（`WorkbenchGrid`）。
   每格一个会话、各有紧凑导航栏：终端标签一律是终端视图、Agent 对话标签是原生对话页（与桌面同口径，不做终端转对话），终端菜单在栏右侧；聚焦格描边高亮。
   按键栏嵌在**聚焦的终端分屏**底部、与分屏同宽（`TerminalKeyBarPlacement.inline`；iPhone 仍挂在软键盘上方）。

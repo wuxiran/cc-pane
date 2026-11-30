@@ -79,6 +79,11 @@ enum WorkbenchRequest: Equatable, Sendable {
     case palette
 }
 
+/// 侧栏面板视图（桌面活动栏「工作空间 / 联系人 / 设备」）。
+enum SidebarView: String, Codable, CaseIterable, Sendable {
+    case explorer, contacts, devices
+}
+
 /// 一个 iPad 窗口（scene）的工作台状态。标签与分屏随 SceneStorage 恢复；键盘请求这类一次性字段不持久化。
 struct WorkbenchState: Equatable, Codable {
     private(set) var tabs: [WorkbenchTab] = []
@@ -87,6 +92,10 @@ struct WorkbenchState: Equatable, Codable {
     private(set) var cells: [UUID?] = [nil]
     private(set) var focusedCell = 0
     var sidebarVisible = true
+    /// 侧栏面板当前视图（桌面 Sidebar.tsx 的 activeView：活动栏图标切换）。
+    private(set) var sidebarView: SidebarView = .explorer
+    /// 侧栏面板是否展开（收起时活动栏保留）。
+    private(set) var sidebarPanelOpen = true
     /// 侧栏当前展示哪台电脑（nil = 第一台）。
     var computerId: String?
 
@@ -99,7 +108,9 @@ struct WorkbenchState: Equatable, Codable {
     private(set) var keyboardFocusRequest: KeyboardFocusRequest?
     private var keyboardSerial = 0
 
-    private enum CodingKeys: String, CodingKey { case tabs, split, cells, focusedCell, sidebarVisible, computerId }
+    private enum CodingKeys: String, CodingKey {
+        case tabs, split, cells, focusedCell, sidebarVisible, sidebarView, sidebarPanelOpen, computerId
+    }
 
     init() {}
 
@@ -110,6 +121,8 @@ struct WorkbenchState: Equatable, Codable {
         cells = try c.decodeIfPresent([UUID?].self, forKey: .cells) ?? [nil]
         focusedCell = try c.decodeIfPresent(Int.self, forKey: .focusedCell) ?? 0
         sidebarVisible = try c.decodeIfPresent(Bool.self, forKey: .sidebarVisible) ?? true
+        sidebarView = (try? c.decodeIfPresent(SidebarView.self, forKey: .sidebarView)) ?? .explorer
+        sidebarPanelOpen = try c.decodeIfPresent(Bool.self, forKey: .sidebarPanelOpen) ?? true
         computerId = try c.decodeIfPresent(String.self, forKey: .computerId)
         normalize()
     }
@@ -121,6 +134,8 @@ struct WorkbenchState: Equatable, Codable {
         try c.encode(cells, forKey: .cells)
         try c.encode(focusedCell, forKey: .focusedCell)
         try c.encode(sidebarVisible, forKey: .sidebarVisible)
+        try c.encode(sidebarView, forKey: .sidebarView)
+        try c.encode(sidebarPanelOpen, forKey: .sidebarPanelOpen)
         try c.encodeIfPresent(computerId, forKey: .computerId)
     }
 
@@ -271,6 +286,24 @@ struct WorkbenchState: Equatable, Codable {
     private mutating func requestKeyboardFocus() {
         keyboardSerial += 1
         keyboardFocusRequest = KeyboardFocusRequest(cell: focusedCell, serial: keyboardSerial)
+    }
+
+    // MARK: - 侧栏面板
+
+    /// 活动栏点图标（桌面 `toggleView`）：点当前已展开的视图 = 收起面板；否则切到该视图并展开。
+    mutating func toggleSidebarView(_ view: SidebarView) {
+        if sidebarVisible, sidebarPanelOpen, sidebarView == view {
+            sidebarPanelOpen = false
+        } else {
+            showSidebarView(view)
+        }
+    }
+
+    /// 跳转入口（「管理电脑」、Bot 详情等）：切到该视图并保证侧栏与面板都展开。
+    mutating func showSidebarView(_ view: SidebarView) {
+        sidebarView = view
+        sidebarPanelOpen = true
+        sidebarVisible = true
     }
 
     // MARK: - 命令

@@ -137,6 +137,42 @@ final class IPadSidebarShotUITests: XCTestCase {
         try shot("sidebar-layouts-dark")
     }
 
+    /// 活动栏「设备」= 侧栏面板切到设备视图（不弹 sheet）；点电脑在侧栏内 push 详情；再点「工作空间」切回。
+    func testDevicesPanel() throws {
+        try skipUnlessPad()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch()
+        let devices = app.buttons["activity.macbook.and.iphone"]
+        XCTAssertTrue(devices.waitForExistence(timeout: 5))
+        devices.tap()
+        XCTAssertTrue(app.buttons["配对新电脑"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["搜索（⌘K）"].exists, "设备与工作空间同级切换，工作空间面板让位")
+        XCTAssertFalse(app.buttons["完成"].exists, "侧栏面板不是 sheet")
+        sleep(1)
+        try shot("sidebar-devices-dark")
+        let computer = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "保持连接")).firstMatch
+        XCTAssertTrue(computer.exists)
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "127.0.0.1")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["删除这台电脑"].waitForExistence(timeout: 5) || app.textFields.firstMatch.exists,
+                      "侧栏内 push 到电脑详情")
+        sleep(1)
+        try shot("sidebar-device-detail-dark")
+        app.buttons["activity.folder"].tap()
+        XCTAssertTrue(app.buttons["搜索（⌘K）"].waitForExistence(timeout: 5))
+        sleep(1)
+        try shot("sidebar-explorer-top-dark")
+    }
+
+    func testContactsPanel() throws {
+        try skipUnlessPad()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-mockContacts", "YES"])
+        app.buttons["activity.person.crop.square"].tap()
+        XCTAssertTrue(app.navigationBars["通讯录"].waitForExistence(timeout: 5))
+        sleep(2)
+        try shot("sidebar-contacts-dark")
+    }
+
     private func waitGone(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: element)
         return XCTWaiter.wait(for: [gone], timeout: timeout) == .completed
