@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// 对话页：流式条目列表 + 底部（停靠卡 + 输入框）。切后台断开、回前台按最后 seq 续传。
+/// 对话页（对齐桌面 Agent Chat 标签）：顶部紧凑会话栏（导航栏内：引擎 · 工作目录 · 状态；右侧工具卡折叠 / 更多）、
+/// 阅读列（用户气泡 / 助手正文 / 思考 / 工具卡）、底部停靠卡 + 输入区。切后台断开、回前台按最后 seq 续传。
 struct ChatScreen: View {
     let route: ChatRoute
     /// 电脑端布局里有这个 chatId 的 Agent 标签（镜像卡）。404 时据此判断是「还没开始」还是「真的不在了」。
@@ -8,6 +9,9 @@ struct ChatScreen: View {
     @State private var session: AcpChatSession
     @State private var draft = ""
     @State private var confirmStop = false
+    @State private var width: CGFloat = 0
+    @State private var toolFold = ChatToolFold()
+    @State private var moreOpen = false
     @Environment(\.scenePhase) private var scenePhase
 
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
@@ -16,11 +20,18 @@ struct ChatScreen: View {
         _session = State(initialValue: AcpChatSession(chatId: route.chatId, service: service, canWrite: canWrite))
     }
 
+    private var metrics: ChatMetrics { ChatMetrics.forWidth(width) }
+
     var body: some View {
         transcript
             .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+            .background(CT.content.ignoresSafeArea())
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .environment(\.chatMetrics, metrics)
+            .environment(\.chatToolFold, toolFold)
             .navigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(CT.content, for: .navigationBar)
             .toolbar { toolbar }
             .toolbar(.hidden, for: .tabBar)
             .onAppear { session.attach() }
@@ -44,21 +55,35 @@ struct ChatScreen: View {
             }
     }
 
+    // MARK: - 正文
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if session.state.items.isEmpty { emptyState }
-                    ForEach(ChatRowGroup.build(session.state.items)) { group in
-                        ChatGroupView(group: group, terminals: session.state.terminals).id(group.id)
+                    let groups = ChatRowGroup.build(session.state.items)
+                    let layout = ChatTurnLayout(groups: groups, generating: session.isGenerating)
+                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                        VStack(alignment: .leading, spacing: 0) {
+                            ChatGroupView(group: group, terminals: session.state.terminals,
+                                          streaming: session.isGenerating && index == groups.count - 1)
+                            if let reply = layout.replyEnding(at: index) {
+                                ChatTurnMeta(text: reply).padding(.top, 10)
+                            }
+                        }
+                        .padding(.top, index == 0 ? 0 : layout.spacing(before: index, metrics: metrics))
+                        .id(group.id)
                     }
-                    if session.isGenerating { GeneratingIndicator() }
+                    if session.isGenerating, layout.showsGenerating {
+                        GeneratingIndicator().padding(.top, groups.isEmpty ? 0 : metrics.blockGap)
+                    }
                     Color.clear.frame(height: 1).id(Self.bottomId)
                 }
-                .chatColumn(gutter: DK.gutter)
-                .padding(.vertical, 12)
+                .chatColumn(gutter: metrics.gutter)
+                .padding(.top, metrics.scrollTop)
+                .padding(.bottom, metrics.scrollBottom)
             }
-            .background(DK.canvas)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: session.state.items.last) { _, _ in
@@ -90,23 +115,36 @@ struct ChatScreen: View {
                 }
             }
         case .connecting, .reconnecting:
-            ProgressView("正在连接对话…").frame(maxWidth: .infinity).padding(.top, 80)
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("正在连接对话…").font(CT.font(CT.small)).foregroundStyle(CT.textTertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 80)
         default:
-            ContentUnavailableView("开始对话", systemImage: AcpEngineStyle.symbol(route.engineId),
-                                   description: Text("向 \(AcpEngineStyle.label(route.engineId)) 描述你要做的事"))
+            ChatStartHero(engineId: engineId, cwd: session.state.snapshot?.cwd)
+                .containerRelativeFrame(.vertical, alignment: .center)
         }
     }
+
+    // MARK: - 底部
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
             dockedCard
-            ChatComposer(session: session, draft: $draft)
+            if session.state.phase.isTerminal && !session.state.items.isEmpty {
+                ChatEndedBar()
+            } else {
+                ChatComposer(session: session, draft: $draft)
+            }
         }
-        // 与正文列同宽对齐（子视图各自带 DK.gutter 边距，和消息列两侧边距一致）
-        .frame(maxWidth: ChatColumn.maxWidth + DK.gutter * 2)
+        .padding(.horizontal, metrics.gutter)
+        .frame(maxWidth: ChatColumn.maxWidth + metrics.gutter * 2)
         .frame(maxWidth: .infinity)
-        .padding(.top, 6)
-        .background(DK.canvas)
+        .padding(.top, metrics.narrow ? 8 : 12)
+        .padding(.bottom, metrics.narrow ? 10 : 16)
+        .background(CT.content.ignoresSafeArea(edges: .bottom))
+        .environment(\.chatMetrics, metrics)
         .animation(.snappy, value: session.state.dockedCard)
     }
 
@@ -118,77 +156,82 @@ struct ChatScreen: View {
                            readOnly: session.readOnly) { optionId in
                 Task { await session.respondPermission(request.requestKey, optionId: optionId) }
             }
-            .padding(.horizontal, DK.gutter)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case .question(let request):
             QuestionCardView(request: request, readOnly: session.readOnly) { response in
                 Task { await session.respondQuestion(request.requestKey, response: response) }
             }
             .id(request.requestKey)
-            .padding(.horizontal, DK.gutter)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         case nil:
             EmptyView()
         }
     }
 
+    // MARK: - 会话栏
+
+    private var engineId: String { session.state.snapshot?.engineId ?? route.engineId }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            VStack(spacing: 0) {
-                Text(route.title).font(.headline).lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle().fill(linkColor).frame(width: 6, height: 6)
-                    Text(subtitle)
+        // 不要居中大标题：桌面会话栏是左对齐的一行
+        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+        ToolbarItem(placement: .topBarLeading) {
+            ChatSessionHeaderIdentity(engineId: engineId, cwd: session.state.snapshot?.cwd,
+                                      status: headerStatus, narrow: metrics.narrow)
+        }
+        .chatPlainToolbarItem()
+        ToolbarItem(placement: .topBarTrailing) {
+            HStack(spacing: 2) {
+                Button {
+                    toolFold = ChatToolFold(seq: toolFold.seq + 1, expanded: !toolFold.expanded)
+                } label: {
+                    ChatHeaderIcon(symbol: toolFold.expanded ? "arrow.down.right.and.arrow.up.left"
+                                   : "arrow.up.left.and.arrow.down.right")
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityLabel(toolFold.expanded ? "折叠全部工具卡" : "展开全部工具卡")
+                Button { moreOpen = true } label: { ChatHeaderIcon(symbol: "ellipsis") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("更多操作")
+                    .chatPopover(isPresented: $moreOpen) { moreMenu }
             }
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if let usage = session.state.usage {
-                ZStack {
-                    Circle().stroke(.secondary.opacity(0.3), lineWidth: 3)
-                    Circle().trim(from: 0, to: usage.fraction)
-                        .stroke(usage.fraction > 0.8 ? Color.orange : Color.accentColor,
-                                style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 18, height: 18)
-                .accessibilityLabel("上下文已用 \(Int(usage.fraction * 100))%")
-            }
-            Menu {
-                Button("结束对话", systemImage: "stop.circle", role: .destructive) { confirmStop = true }
-                    .disabled(session.readOnly || session.state.phase.isTerminal)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-        }
+        .chatPlainToolbarItem()
     }
 
-    private var subtitle: String {
-        let engine = AcpEngineStyle.label(route.engineId)
-        switch session.link {
-        case .live: return "\(engine) · \(session.state.phase.label)"
-        case .connecting: return "\(engine) · 连接中"
-        case .reconnecting: return "\(engine) · 重连中"
-        case .suspended: return "\(engine) · 已暂停"
-        case .hostUnavailable: return "电脑端未运行"
-        case .failed(let message): return message
+    private var moreMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ChatPopoverRow(symbol: "doc.on.doc", title: "复制会话 ID",
+                           disabled: session.state.snapshot?.acpSessionId == nil) {
+                moreOpen = false
+                UIPasteboard.general.string = session.state.snapshot?.acpSessionId
+            }
+            ChatPopoverRow(symbol: "stop.circle", title: "结束对话", tint: CT.danger,
+                           disabled: session.readOnly || session.state.phase.isTerminal) {
+                moreOpen = false
+                confirmStop = true
+            }
         }
+        .padding(6)
+        .frame(width: 208)
     }
 
-    private var linkColor: Color {
+    private var headerStatus: ChatHeaderStatus {
         switch session.link {
         case .live:
             switch session.state.phase {
-            case .generating: .blue
-            case .ready: .green
-            case .starting: .orange
-            default: .gray
+            case .generating: return ChatHeaderStatus(tone: .busy, text: "正在思考…")
+            case .ready: return ChatHeaderStatus(tone: .ok, text: nil)
+            case .starting: return ChatHeaderStatus(tone: .warn, text: "启动中")
+            case .exited: return ChatHeaderStatus(tone: .idle, text: "已结束")
+            case .failed: return ChatHeaderStatus(tone: .error, text: "失败")
+            case .other(let raw): return ChatHeaderStatus(tone: .idle, text: raw.isEmpty ? nil : raw)
             }
-        case .connecting, .reconnecting: .orange
-        case .failed: .red
-        default: .gray
+        case .connecting: return ChatHeaderStatus(tone: .warn, text: "连接中")
+        case .reconnecting: return ChatHeaderStatus(tone: .warn, text: "重连中")
+        case .suspended: return ChatHeaderStatus(tone: .idle, text: "已暂停")
+        case .hostUnavailable: return ChatHeaderStatus(tone: .error, text: "电脑端未运行")
+        case .failed: return ChatHeaderStatus(tone: .error, text: "连接失败")
         }
     }
 
@@ -197,21 +240,14 @@ struct ChatScreen: View {
     }
 }
 
-/// 生成中占位：三点跳动。
+/// 生成中状态行（桌面 ChatTurnView：spinner +「正在生成…」12px tertiary）。
 struct GeneratingIndicator: View {
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.35)) { context in
-            let step = Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 3
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(0..<3) { i in
-                        Circle().fill(Color.accentColor).frame(width: 6, height: 6).opacity(i == step ? 1 : 0.3)
-                    }
-                }
-                Text("生成中").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.mini).tint(CT.textTertiary)
+            Text("正在生成…").font(CT.font(CT.small)).foregroundStyle(CT.textTertiary)
         }
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("生成中")
     }
 }

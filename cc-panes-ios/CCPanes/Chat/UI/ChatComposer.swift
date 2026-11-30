@@ -2,8 +2,10 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 输入区：圆角输入卡（附件托盘 + 多行输入 + 发送 / 停止），下方一排：附件入口 + 配置胶囊（模式 / 模型 / 其它 select 配置）。
-/// 附件 = 截图 / 照片：PhotosPicker（「最近截图」置顶）、粘贴剪贴板图片、iPad 拖放进输入卡；发送前按 1.8MB 预算压缩。
+/// 输入区（对齐桌面 ChatComposer）：圆角输入卡 = 附件托盘 + 多行输入 + 底部工具条
+/// （左：「+」添加 / 合并模型选择器 / 其余配置项；右：上下文用量环 / 发送·停止）。
+/// 工具条只占一行：放不下时把配置项、再把模型按钮折进「⋯」，不截断文字（`ChatToolbarFold`）。
+/// 附件 = 截图 / 照片：「+」里的最近截图 / 照片图库 / 粘贴剪贴板图片、iPad 拖放进输入卡；发送前按 1.8MB 预算压缩。
 struct ChatComposer: View {
     let session: AcpChatSession
     @Binding var draft: String
@@ -17,43 +19,56 @@ struct ChatComposer: View {
     @State private var submitting = false
     @State private var alert: ComposerAlert?
     @State private var dropTargeted = false
+    @State private var addOpen = false
+    @Environment(\.chatMetrics) private var metrics
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if session.readOnly {
                 Label("远程只读：可查看对话，不能发送或审批", systemImage: "lock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(CT.font(CT.small))
+                    .foregroundStyle(CT.textTertiary)
                     .padding(.horizontal, 4)
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
                 if !attachments.isEmpty {
                     ComposerAttachmentTray(attachments: attachments, removable: !encoding) { id in
                         withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
                     }
+                    .padding(.bottom, metrics.narrow ? 8 : 12)
                 }
-                TextField(placeholder, text: $draft, axis: .vertical)
-                    .font(.callout)
-                    .lineLimit(1...6)
+                TextField("", text: $draft, prompt: Text(placeholder).foregroundStyle(CT.textSecondary), axis: .vertical)
+                    .font(CT.font(metrics.proseSize))
+                    .foregroundStyle(CT.textPrimary)
+                    .tint(CT.accent)
+                    .lineLimit(2...8)
+                    .lineSpacing(3)
                     .focused($focused)
                     .disabled(session.readOnly || encoding)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
-                HStack(alignment: .center, spacing: 6) {
-                    attachMenu
-                    chips
+                    .frame(minHeight: metrics.composerMinInput, alignment: .topLeading)
+                    .padding(.horizontal, 2)
+                    .accessibilityLabel("消息")
+                HStack(alignment: .center, spacing: metrics.narrow ? 4 : 6) {
+                    addButton
+                    controlsBar
                     Spacer(minLength: 0)
+                    if let usage = session.state.usage { ChatUsageRing(usage: usage) }
                     actionButton
                 }
+                .padding(.top, metrics.narrow ? 8 : 12)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(DK.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, metrics.narrow ? 12 : 16)
+            .padding(.top, metrics.narrow ? 14 : 16)
+            .padding(.bottom, metrics.narrow ? 10 : 12)
+            .background(CT.inputBg, in: RoundedRectangle(cornerRadius: metrics.composerRadius, style: .continuous))
+            .shadow(color: CT.rule, radius: 0, x: 0, y: 1)
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(dropTargeted ? Color.accentColor : focused ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08),
-                                  lineWidth: dropTargeted ? 2 : 1)
+                RoundedRectangle(cornerRadius: metrics.composerRadius, style: .continuous)
+                    .strokeBorder(dropTargeted ? CT.accent : focused ? CT.rule : .clear,
+                                  lineWidth: dropTargeted ? 1.5 : 1)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
             // iPad：从其他 App / 截图缩略图拖进来
             .onDrop(of: [.image], isTargeted: $dropTargeted) { providers in
                 guard availability.isAvailable, !encoding else {
@@ -64,9 +79,6 @@ struct ChatComposer: View {
                 return true
             }
         }
-        // 与消息列同一条边距线（ChatScreen 的 chatColumn(gutter: DK.gutter)）
-        .padding(.horizontal, DK.gutter)
-        .padding(.bottom, 8)
         .photosPicker(isPresented: pickerPresented, selection: $pickerItems,
                       maxSelectionCount: max(1, remainingSlots),
                       matching: pickerFilter ?? .images, preferredItemEncoding: .compatible)
@@ -130,33 +142,64 @@ struct ChatComposer: View {
         Binding(get: { pickerFilter != nil }, set: { if !$0 { pickerFilter = nil } })
     }
 
-    /// 附件入口：不可用时整体置灰，菜单里只给出原因（引擎不支持图片 / 只读 / 未就绪）。
-    private var attachMenu: some View {
+    /// 「+」（桌面 ChatAddMenu）：添加图片三个入口 + 会话模式单选组。不可用时给出原因。
+    private var addButton: some View {
         let availability = self.availability
         let full = remainingSlots <= 0
-        return Menu {
-            if let reason = availability.reason {
-                Text(reason)
-            } else if full {
-                Text("一条消息最多附 \(ChatAttachmentAvailability.maxImages) 张图片")
-            } else {
-                Button("最近截图", systemImage: "camera.viewfinder") { pickerFilter = .screenshots }
-                Button("照片图库", systemImage: "photo.on.rectangle") { pickerFilter = .images }
-                Button("粘贴图片", systemImage: "doc.on.clipboard") { pasteImages() }
-                    .disabled(!UIPasteboard.general.hasImages)
-            }
-        } label: {
-            Image(systemName: availability.isAvailable ? "photo.badge.plus" : "photo.badge.exclamationmark")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(availability.isAvailable && !full ? Color.accentColor : Color.secondary)
-                .frame(width: 30, height: 30)
-                .background(DK.inset, in: Circle())
-                .opacity(availability.isAvailable ? 1 : 0.55)
+        let mode = controls.mode
+        return Button { addOpen = true } label: {
+            ChatCircleIcon(symbol: "plus", active: addOpen)
         }
+        .buttonStyle(.plain)
         .disabled(encoding) // 压缩中：新加的图不会进这一条，也不该被发送成功后的清理误删
-        .accessibilityLabel(availability.isAvailable ? "添加图片" : "添加图片（不可用）")
-        .accessibilityHint(availability.reason ?? "最近截图、照片图库或粘贴")
+        .accessibilityLabel(availability.isAvailable ? "添加" : "添加（图片不可用）")
+        .accessibilityHint(availability.reason ?? "最近截图、照片图库、粘贴图片或切换模式")
         .accessibilityIdentifier("composer-attach")
+        #if DEBUG
+        .task { if await ChatDebugPicker.wait("add") { addOpen = true } }
+        #endif
+        .chatPopover(isPresented: $addOpen) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ChatPopoverHeader(title: "添加")
+                    if let reason = availability.reason {
+                        Text(reason).font(CT.font(CT.caption)).foregroundStyle(CT.textTertiary)
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                    } else if full {
+                        Text("一条消息最多附 \(ChatAttachmentAvailability.maxImages) 张图片")
+                            .font(CT.font(CT.caption)).foregroundStyle(CT.textTertiary)
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                    } else {
+                        ChatPopoverRow(symbol: "camera.viewfinder", title: "最近截图") { pick(.screenshots) }
+                        ChatPopoverRow(symbol: "photo.on.rectangle", title: "照片图库") { pick(.images) }
+                        ChatPopoverRow(symbol: "doc.on.clipboard", title: "粘贴图片",
+                                       disabled: !UIPasteboard.general.hasImages) {
+                            addOpen = false
+                            pasteImages()
+                        }
+                    }
+                    if let mode {
+                        Rectangle().fill(CT.border).frame(height: 1).padding(.vertical, 4)
+                        ChatGroupRows(group: mode, disabled: controlsDisabled) { value in
+                            addOpen = false
+                            if value != mode.current { applyControl(mode.target, value) }
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(width: 288, height: ChatPopoverSizing.height(groups: [mode].compactMap { $0 }, extraRows: availability.reason == nil && !full ? 3 : 2,
+                                                                headers: mode == nil ? 1 : 2))
+        }
+    }
+
+    private func pick(_ filter: PHPickerFilter) {
+        addOpen = false
+        // 等 popover 收起再弹系统相册
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            pickerFilter = filter
+        }
     }
 
     private func append(_ items: [ComposerAttachment]) {
@@ -252,21 +295,23 @@ struct ChatComposer: View {
         switch session.state.phase {
         case .starting: "agent 启动中…"
         case .exited, .failed: "会话已结束"
-        default: "给 agent 发消息"
+        default: "想问什么都可以"
         }
     }
 
+    /// 发送 / 停止：32pt 圆，text-primary 底 + 面板色图标（桌面同款），不可发送时 30% 透明。
     @ViewBuilder private var actionButton: some View {
         if session.isGenerating {
             Button {
                 Task { await session.cancelTurn() }
             } label: {
                 Image(systemName: "stop.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(CT.content)
                     .frame(width: 32, height: 32)
-                    .background(Color.red, in: Circle())
+                    .background(CT.textPrimary, in: Circle())
             }
+            .buttonStyle(.plain)
             .disabled(session.readOnly)
             .accessibilityLabel("停止本轮")
         } else {
@@ -277,73 +322,70 @@ struct ChatComposer: View {
             } label: {
                 Group {
                     if submitting {
-                        ProgressView().controlSize(.small).tint(.white)
+                        ProgressView().controlSize(.small).tint(CT.content)
                     } else {
                         Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold))
                     }
                 }
-                .foregroundStyle(enabled ? Color.white : Color.secondary)
+                .foregroundStyle(CT.content)
                 .frame(width: 32, height: 32)
-                .background(enabled || submitting ? Color.accentColor : DK.inset, in: Circle())
+                .background(CT.textPrimary, in: Circle())
+                .opacity(enabled || submitting ? 1 : 0.3)
             }
+            .buttonStyle(.plain)
             .disabled(!enabled)
             .accessibilityLabel("发送")
         }
     }
 
-    /// 模式 / 模型 / 配置项各一个胶囊菜单；横向可滚，避免窄屏溢出。
-    @ViewBuilder private var chips: some View {
-        let snapshot = session.state.snapshot
-        let modes = snapshot?.modes ?? []
-        let models = snapshot?.models ?? []
-        let configs = snapshot?.configOptions ?? []
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if !modes.isEmpty {
-                    chip(symbol: "dial.medium", choices: modes, current: snapshot?.currentModeId, title: "模式") { id in
-                        Task { await session.setMode(id) }
-                    }
-                }
-                if !models.isEmpty {
-                    chip(symbol: "cpu", choices: models, current: snapshot?.currentModelId, title: "模型") { id in
-                        Task { await session.setModel(id) }
-                    }
-                }
-                ForEach(configs) { option in
-                    chip(symbol: "slider.horizontal.3", choices: option.choices, current: option.currentValue,
-                         title: option.name) { value in
-                        Task { await session.setConfigOption(option.configId, value: value) }
-                    }
+    // MARK: - 会话控件
+
+    private var controls: ChatSessionControls { ChatSessionControls(snapshot: session.state.snapshot) }
+
+    private var controlsDisabled: Bool { session.readOnly || session.state.phase.isTerminal }
+
+    private var engineId: String { session.state.snapshot?.engineId ?? "" }
+
+    /// 模型选择器 + 其余配置项。ViewThatFits 依次试「全展开 → 配置项折进 ⋯ → 全折进 ⋯」。
+    @ViewBuilder private var controlsBar: some View {
+        let controls = self.controls
+        let candidates = ChatToolbarFold.candidates(for: controls)
+        if !candidates.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                ForEach(candidates, id: \.self) { fold in
+                    controlsRow(controls, fold: fold)
                 }
             }
+            .disabled(controlsDisabled)
         }
-        // 不能 scrollClipDisabled：配置项多时（claude 4 个）胶囊会画到发送按钮下面、溢出输入卡。
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                             startPoint: .leading, endPoint: .trailing))
-        .disabled(session.readOnly || session.state.phase.isTerminal)
     }
 
-    private func chip(symbol: String, choices: [AcpChoice], current: String?, title: String,
-                      apply: @escaping (String) -> Void) -> some View {
-        Menu {
-            Picker(title, selection: Binding(get: { current ?? "" }, set: { if $0 != current { apply($0) } })) {
-                ForEach(choices) { Text($0.name).tag($0.id) }
+    private func controlsRow(_ controls: ChatSessionControls, fold: ChatToolbarFold) -> some View {
+        HStack(spacing: 2) {
+            if fold != .allFolded, controls.model != nil || controls.effort != nil {
+                ChatModelButton(engineId: engineId, controls: controls, disabled: controlsDisabled, apply: applyControl)
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).imageScale(.small)
-                Text(choices.first { $0.id == current }?.name ?? title).lineLimit(1)
-                    .frame(maxWidth: 120)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            if fold == .full {
+                ForEach(controls.extras) { group in
+                    ChatSelectButton(group: group, disabled: controlsDisabled, apply: applyControl)
+                }
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(DK.inset, in: Capsule())
+            let overflow = fold.overflowGroups(controls)
+            if !overflow.isEmpty {
+                ChatOverflowButton(groups: overflow, disabled: controlsDisabled, apply: applyControl)
+            }
         }
-        .tint(.primary)
-        .accessibilityLabel("\(title)：\(choices.first { $0.id == current }?.name ?? "未选择")")
+        .fixedSize()
+    }
+
+    private func applyControl(_ target: ChatPickerGroup.Target, _ value: String) {
+        Task {
+            switch target {
+            case .mode: await session.setMode(value)
+            case .model: await session.setModel(value)
+            case .config(let id): await session.setConfigOption(id, value: value)
+            }
+        }
     }
 }
 

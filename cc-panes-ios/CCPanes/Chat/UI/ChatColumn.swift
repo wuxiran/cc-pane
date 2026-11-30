@@ -2,14 +2,14 @@ import SwiftUI
 
 /// 对话正文列：消息列表、等待确认卡 / 审批卡、输入框共用同一条列宽，任何格宽下都铺满；
 /// 只有超宽单格（iPad 横屏收起侧栏）才封顶居中，避免一行读几十厘米。
-/// 气泡最大宽度按列宽比例给（窄屏保持 iPhone 原来「左侧至少空 56pt」的观感）。
+/// 气泡最大宽度按列宽比例给（桌面 85% / 窄版 94%）。
 enum ChatColumn {
-    /// 正文列最大宽度（不含左右边距）。
-    static let maxWidth: CGFloat = 960
+    /// 正文列最大宽度（不含左右边距）：桌面 `--agent-chat-reading-width: 52rem`。
+    static let maxWidth: CGFloat = 832
 
-    /// 用户气泡最大宽度：窄列 = 列宽 − 56（iPhone 原观感），宽列 = 列宽 × 0.75，中间平滑过渡。
-    static func bubbleMaxWidth(columnWidth width: CGFloat) -> CGFloat {
-        max(width * 0.75, min(width - 56, 464))
+    /// 用户气泡最大宽度：列宽 × 比例（桌面 85%，窄版 94%）。
+    static func bubbleMaxWidth(columnWidth width: CGFloat, ratio: CGFloat = 0.85) -> CGFloat {
+        width * ratio
     }
 }
 
