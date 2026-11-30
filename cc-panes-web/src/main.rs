@@ -703,10 +703,10 @@ fn register_claim_lost_push(ws_emitter: Arc<WsEmitter>) {
 }
 
 fn create_terminal_backend(
-    config: BackendConfig,
+    mut config: BackendConfig,
     ws_emitter: Arc<WsEmitter>,
 ) -> anyhow::Result<BackendState> {
-    if let Some(manifest_path) = config.daemon_manifest {
+    if let Some(manifest_path) = config.daemon_manifest.take() {
         let mut client = TerminalDaemonClient::from_manifest_path(&manifest_path)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         // 桌面端的随附 web 服务与桌面是同一安装：共用桌面的租约身份，否则手机/浏览器
@@ -731,9 +731,16 @@ fn create_terminal_backend(
             manifest = manifest_path,
             "using cc-panes daemon terminal backend"
         );
-        register_claim_lost_push(ws_emitter);
+        register_claim_lost_push(ws_emitter.clone());
+        // 脱敏网关预检（docs/117）与桌面同口径：本进程的 TerminalService 只用来判定
+        // 「这次启动该不该走网关」，不建会话；旧 daemon / 未看到开关时拒绝启动。
+        let planner = create_in_process_terminal_service(config, ws_emitter);
         return Ok(BackendState {
-            backend: Arc::new(DaemonTerminalBackend::new(client)),
+            backend: Arc::new(
+                DaemonTerminalBackend::new(client).with_redact_gateway_planner(Arc::new(
+                    move |request| planner.launch_requires_redact_gateway(request),
+                )),
+            ),
             owns_sessions: false,
             output_mode: TerminalOutputMode::Polling,
         });

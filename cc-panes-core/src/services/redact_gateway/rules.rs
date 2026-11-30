@@ -10,7 +10,8 @@
 //! 上游拿不到密钥，无法拿短指纹去撞库低熵口令。
 //!
 //! `env_secret` 只认「整行就是一条 env 赋值」：变量名是全大写 env 惯例
-//! `[A-Z][A-Z0-9_]*`（可选 `export ` 前缀），值是引号串或延伸到行尾 / ` #` 注释的裸值，
+//! `[A-Z][A-Z0-9_]*`（可选 `export ` 前缀；行首可带 `cat -n` / `rg -n` 的行号、`path:行号:`
+//! 或 diff 的 `+`/`-` 前缀），值是引号串或延伸到行尾 / ` #` 注释的裸值，
 //! 裸值含 `()[]{},;` 或引号即视为代码（`key=lambda …`、`api_key=os.environ["X"],`）不动。
 //! JSON / YAML 键值形式（`"apiKey": "…"`、`password: …`）不在覆盖范围内。
 
@@ -145,7 +146,9 @@ fn rules() -> &'static [Rule] {
             rule(
                 "env_secret",
                 // 整行是一条赋值：名字全大写；值是引号串，或延伸到行尾 / ` #` 注释的裸值。
-                r#"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Z][A-Z0-9_]*)=(?:"(?P<dq>[^"\r\n]*)"|'(?P<sq>[^'\r\n]*)'|(?P<v>[^\s#][^\r\n]*?))(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#,
+                // 行首允许工具输出的前缀：`cat -n` / Read 的「行号 + tab/→」、`rg -n` 的
+                // `行号:` 与 `path:行号:`、diff 的 `+` / `-`（` ` 已被前导空白覆盖）。
+                r#"(?m)^(?:[ \t]*\d+(?:\t|→|:)|(?:[A-Za-z]:)?[^\s:]+:\d+:|[+\-])?[ \t]*(?:export[ \t]+)?(?P<name>[A-Z][A-Z0-9_]*)=(?:"(?P<dq>[^"\r\n]*)"|'(?P<sq>[^'\r\n]*)'|(?P<v>[^\s#][^\r\n]*?))(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#,
                 None,
                 always,
             ),
@@ -317,6 +320,27 @@ mod tests {
         assert!(out.contains("] # rotate monthly\n"), "{out}");
         assert!(!out.contains("abc def") && !out.contains("p4ss") && !out.contains("wJalr"));
         assert!(out.contains("]\r\nexport AWS_SECRET_ACCESS_KEY=[REDACTED:env_secret:"));
+    }
+
+    #[test]
+    fn env_assignments_behind_tool_output_prefixes_are_masked() {
+        let cases = [
+            "     1\tDB_PASSWORD=s3cretpass",
+            "     2→DB_PASSWORD=s3cretpass",
+            "3:DB_PASSWORD=s3cretpass",
+            ".env:3:DB_PASSWORD=s3cretpass",
+            "+DB_PASSWORD=s3cretpass",
+            "-export DB_PASSWORD=s3cretpass",
+            " DB_PASSWORD=s3cretpass",
+        ];
+        for line in cases {
+            let (out, kinds) = redact(line);
+            assert_eq!(kinds, vec!["env_secret"], "{line}");
+            assert!(!out.contains("s3cretpass"), "{line} leaked: {out}");
+        }
+        // 普通文字里的赋值不是工具前缀，不动。
+        let prose = "Step 1: set DB_PASSWORD=s3cretpass in your shell";
+        assert_eq!(redact(prose), (prose.to_string(), Vec::new()));
     }
 
     #[test]

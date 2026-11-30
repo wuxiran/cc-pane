@@ -74,6 +74,11 @@ pub struct TerminalDaemonClient {
     /// 本 app 进程的实例身份（docs/61 阶段 2）。随进程生成，重启即换新；
     /// 上个进程残留的租约靠 TTL 自然过期，不需要持久化。
     instance_id: String,
+    /// WS 订阅的连接身份（`instanceId=` 查询参数）。daemon 按它给订阅记账隐藏闸门
+    /// （`set_hidden_sessions`），所以**永远是本进程的** `app_instance_id()`：随附 web
+    /// 服务经 `with_instance_id` 共用桌面的租约身份时，若连接身份也共用，桌面切后台
+    /// 上报的 hidden 集合会把手机/平板正在看的同一会话一起掐断。
+    connection_id: String,
     /// HTTP/1.1 keep-alive 空闲连接池（Clone 共享）。
     ///
     /// 历史上每个请求新建 TCP 连接并带 `Connection: close`：31 个会话的
@@ -207,11 +212,14 @@ impl TerminalDaemonClient {
             create_timeout: CREATE_SESSION_TIMEOUT,
             kill_timeout: KILL_SESSION_TIMEOUT,
             instance_id: app_instance_id().to_string(),
+            connection_id: app_instance_id().to_string(),
             pool: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    /// 覆盖实例身份（测试用；生产走进程级 `app_instance_id()`）。
+    /// 覆盖**租约**身份（`X-CC-Panes-Instance` 头与 claim 的 `appInstanceId`）。
+    ///
+    /// 不影响 WS 连接身份（见 `connection_id`）：共用租约身份的进程仍各自记账隐藏闸门。
     pub fn with_instance_id(mut self, instance_id: impl Into<String>) -> Self {
         self.instance_id = instance_id.into();
         self
@@ -219,6 +227,14 @@ impl TerminalDaemonClient {
 
     pub fn instance_id(&self) -> &str {
         &self.instance_id
+    }
+
+    /// 租约身份是否借自另一个进程（随附 web 服务共用桌面身份）。
+    ///
+    /// 此时 daemon 的租约按 owner 比对，分不清「桌面持有」与「本进程持有」：本进程不能
+    /// 发 `DELETE .../claim`，否则会释放掉桌面正在用的写租约。
+    pub fn shares_lease_identity(&self) -> bool {
+        self.instance_id != self.connection_id
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -261,7 +277,7 @@ impl TerminalDaemonClient {
             self.addr,
             urlencoding::encode(session_id),
             urlencoding::encode(&self.token),
-            urlencoding::encode(&self.instance_id)
+            urlencoding::encode(&self.connection_id)
         )
     }
 
@@ -275,7 +291,7 @@ impl TerminalDaemonClient {
             self.addr,
             urlencoding::encode(&self.token),
             urlencoding::encode(kind),
-            urlencoding::encode(&self.instance_id)
+            urlencoding::encode(&self.connection_id)
         )
     }
 
@@ -411,6 +427,25 @@ impl TerminalDaemonClient {
         Ok(Some(
             parsed.get("enabled").and_then(serde_json::Value::as_bool) == Some(true),
         ))
+    }
+
+    /// 该走脱敏网关的启动：daemon 必须认得预检路由，且重读设置后确实看到开关已开。
+    /// 桌面与 web 两条创建路径共用（失败关闭：旧 daemon 会悄悄直连上游）。
+    pub fn ensure_redact_gateway(&self, required: bool) -> AppResult<()> {
+        if !required {
+            return Ok(());
+        }
+        match self.prepare_redact_gateway()? {
+            Some(true) => Ok(()),
+            Some(false) => Err(AppError::coded(
+                crate::services::redact_gateway::REDACT_GATEWAY_UNAVAILABLE,
+                "The terminal daemon does not see the redact gateway setting yet; the launch was refused so it cannot reach the provider directly",
+            )),
+            None => Err(AppError::coded(
+                "REDACT_GATEWAY_DAEMON_UNSUPPORTED",
+                "The running terminal daemon predates the redact gateway and would send requests to the provider directly; close the existing sessions (or restart CC-Panes) so the daemon can be replaced",
+            )),
+        }
     }
 
     pub fn get_session_status(&self, session_id: &str) -> AppResult<Option<SessionStatusInfo>> {
@@ -1779,13 +1814,20 @@ mod tests {
     }
 
     #[test]
-    fn websocket_url_encodes_session_token_and_instance() {
+    fn websocket_urls_keep_process_connection_id_when_lease_identity_is_shared() {
+        // 随附 web 服务共用桌面的租约身份，但 WS 连接身份必须仍是本进程的：
+        // 否则桌面上报的 hidden 集合会连带掐断 web 的订阅（手机端冻结）。
         let client = TerminalDaemonClient::new("127.0.0.1:1234", "a b").with_instance_id("inst a");
+        let own = urlencoding::encode(app_instance_id()).into_owned();
 
         assert_eq!(
             client.websocket_url("session/1"),
-            "ws://127.0.0.1:1234/ws/session%2F1?token=a%20b&instanceId=inst%20a"
+            format!("ws://127.0.0.1:1234/ws/session%2F1?token=a%20b&instanceId={own}")
         );
+        assert!(client
+            .websocket_control_url("web")
+            .ends_with(&format!("&instanceId={own}")));
+        assert_eq!(client.instance_id(), "inst a");
     }
 
     #[test]
