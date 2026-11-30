@@ -17,7 +17,7 @@ final class TerminalSession {
     let canWrite: Bool
     private(set) var phase: Phase = .connecting
     /// 共享 PTY 当前网格（快照几何 + 实时流里随输出下发的 resize；本端 resize 后更新）。
-    /// 本端终端网格恒等于它——窗格放不下时缩字号 / 滚动，绝不按窗格宽度重新折行。
+    /// 本端终端网格恒等于它——窗格放不下时缩字号（到可读下限为止）/ 滚动，绝不按窗格宽度重新折行。
     private(set) var ptyGeometry: TerminalGeometry?
     /// 「适配本机」：把共享 PTY 改成本机窗格网格，窗格尺寸变化时跟随。
     /// 电脑端改回尺寸（重新聚焦该会话会按电脑尺寸 resize）即视为收回，自动关闭；
@@ -25,8 +25,10 @@ final class TerminalSession {
     private(set) var fitsLocal = false
     /// 跟随电脑尺寸时网格明显放不满本机窗格（TerminalContainer 回报）。
     private(set) var underfillsPane = false
-    /// 该不该给出「适配本机」入口：有写权限、已连上、未适配、且明显放不满。
-    var suggestsFitLocal: Bool { isInteractive && !fitsLocal && underfillsPane }
+    /// 跟随电脑尺寸时网格在最小可读字号下仍放不下、要滚动才能看全（TerminalContainer 回报）。
+    private(set) var overflowsPane = false
+    /// 该不该给出「适配本机」入口：有写权限、已连上、未适配，且明显放不满或放不下。
+    var suggestsFitLocal: Bool { isInteractive && !fitsLocal && (underfillsPane || overflowsPane) }
 
     /// 终端渲染接收端：reset 清屏，write 写入 VT 文本。由 TerminalHost 绑定。
     @ObservationIgnored var sink: TerminalSink?
@@ -164,6 +166,10 @@ final class TerminalSession {
     }
 
     /// 终端网格是否明显放不满窗格（布局变化时回报）。
+    func paneOverflowChanged(_ overflows: Bool) {
+        if overflowsPane != overflows { overflowsPane = overflows }
+    }
+
     func paneUnderfillChanged(_ underfills: Bool) {
         if underfillsPane != underfills { underfillsPane = underfills }
     }
