@@ -323,6 +323,28 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     // 没有壁纸时窗格不挂 backdrop-filter（Panel 回落到 none）
     expect(style).not.toContain("--app-pane-backdrop");
   });
+
+  it("仅在系统材质生效且无壁纸时给 panes 根节点打 data-material-glass", () => {
+    setMode("panes");
+    const panesLayer = () => screen.getByTestId("main-wallpaper-layer").parentElement as HTMLElement;
+    try {
+      const { unmount } = renderSwitcher();
+      expect(panesLayer()).not.toHaveAttribute("data-material-glass");
+      unmount();
+
+      document.documentElement.dataset.material = "on";
+      const second = renderSwitcher();
+      expect(panesLayer()).toHaveAttribute("data-material-glass");
+      second.unmount();
+
+      wallpaperState.resolved = { kind: "image", glassBlur: 8, dim: 0.35, opacity: 1 };
+      wallpaperState.assetUrl = "asset://wallpaper.png";
+      renderSwitcher();
+      expect(panesLayer()).not.toHaveAttribute("data-material-glass");
+    } finally {
+      delete document.documentElement.dataset.material;
+    }
+  });
 });
 
 describe("亮色壁纸终端区纯色垫层（脏交界修复）", () => {

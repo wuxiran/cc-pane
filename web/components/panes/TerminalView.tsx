@@ -803,7 +803,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
 
     return (
       <div
-        className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden"
+        className="cc-terminal-frame flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden"
         style={{
           "--cc-terminal-bg": terminalTheme.background,
           "--cc-terminal-fg": terminalTheme.foreground,
