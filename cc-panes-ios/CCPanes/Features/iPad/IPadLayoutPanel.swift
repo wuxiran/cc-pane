@@ -5,11 +5,26 @@ import SwiftUI
 /// 点按 = 按该桌面布局在 iPad 上分屏（iPad 不能切换电脑上的当前布局，这是镜像）。
 struct IPadLayoutPanel: View {
     let groups: [MirrorGroup]
+    /// 切回顶部布局条（桌面 corner 面板标题栏的「布局条模式」按钮）。
+    var onMoveToTop: (() -> Void)?
     let onSelect: (MirrorGroup) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("布局").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
+            HStack {
+                Text("布局").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let onMoveToTop {
+                    Button(action: onMoveToTop) {
+                        Image(systemName: "rectangle.topthird.inset.filled").frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("布局条模式（移到顶部，⌘⌥L）")
+                }
+            }
+            .padding(.horizontal, 6)
             if groups.isEmpty {
                 Text("电脑上的布局里还没有运行中的会话").font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 6).padding(.vertical, 8)
@@ -66,7 +81,7 @@ struct LayoutStatusSummary: Equatable {
     }
 }
 
-private struct LayoutStatusCells: View {
+struct LayoutStatusCells: View {
     let summary: LayoutStatusSummary
 
     var body: some View {
