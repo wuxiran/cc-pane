@@ -152,7 +152,7 @@
     "running": "Taking back…",
     "success": "Write access taken back; the terminal accepts input again",
     "error": {
-      "held-by-other": "Could not take it back: another instance still holds write access, or this session has ended.",
+      "session-gone": "This session has ended (its process exited), so there is no write access to take back. Close this tab or launch it again.",
       "force-unsupported": "Another instance is still using this terminal, and this backend version cannot force a takeover yet. Close the terminal in the other instance and retry in about 30 seconds.",
       "remote-denied": "Remote devices cannot force-take write access by default. Enable \"Allow remote force takeover\" in Settings → Web Access on the desktop app.",
       "failed": "Failed to take back write access. Please retry later."

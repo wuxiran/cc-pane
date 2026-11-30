@@ -70,12 +70,12 @@ describe("reclaimSessionLease", () => {
     await expect(reclaimSessionLease("s1")).resolves.toBe("reclaimed");
   });
 
-  it("强制抢占仍被拒时返回 held-by-other，且不改只读状态", async () => {
+  it("会话已结束（force 仍未授予）时返回 session-gone，并撤掉误挂的只读横幅", async () => {
     adoptSession.mockResolvedValue(false);
     forceAdoptSession.mockResolvedValue(false);
 
-    await expect(reclaimSessionLease("s1")).resolves.toBe("held-by-other");
-    expect(setSessionLeaseReadOnly).not.toHaveBeenCalled();
+    await expect(reclaimSessionLease("s1")).resolves.toBe("session-gone");
+    expect(setSessionLeaseReadOnly).toHaveBeenCalledWith("s1", false);
   });
 
   it("后端未注册 force 命令时返回 force-unsupported（可见降级）", async () => {

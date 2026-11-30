@@ -8,7 +8,7 @@ use crate::models::{
     TerminalReplaySnapshot, TerminalSessionProvenance,
 };
 use crate::models::{ResourcePolicyStatus, SessionResourcePolicy};
-use crate::services::daemon_client::TerminalDaemonClient;
+use crate::services::daemon_client::{ClaimOutcome, TerminalDaemonClient};
 use crate::services::terminal_output_flow::OutputFlowDiagnostics;
 use crate::services::terminal_service::KillReason;
 use crate::services::terminal_service::SessionOutput;
@@ -347,6 +347,52 @@ fn remove_lost_lease(
     true
 }
 
+/// 处理一次续租裁决；返回 `true` 表示真的丢租、需要上报 `report_claim_lost`。
+///
+/// - `HeldByOther`（409）：被别的实例接手。移出续租表并上报，**不重试抢占**——
+///   两个实例交替抢租约会让输入交错。
+/// - `SessionGone`（`SESSION_NOT_FOUND`）：会话已退出/被回收。移出续租表但**不上报**：
+///   没有任何实例持有它，上报会让前端在一个死会话上挂出「写权限由另一个
+///   CC-Panes 实例持有」横幅——单实例用户看到的就是「自己抢自己」。
+/// - 请求失败：保留，下一轮再试。
+fn settle_renewal(
+    owned: &OwnedLeases,
+    session_id: &str,
+    lease: &Arc<OwnedSessionLease>,
+    outcome: &AppResult<ClaimOutcome>,
+) -> bool {
+    match outcome {
+        Ok(ClaimOutcome::Granted) => false,
+        Ok(ClaimOutcome::HeldByOther) => {
+            let lost = remove_lost_lease(owned, session_id, lease);
+            if lost {
+                tracing::warn!(
+                    session_id = %session_id,
+                    "lost session write claim; dropping to read-only"
+                );
+            }
+            lost
+        }
+        Ok(ClaimOutcome::SessionGone) => {
+            if remove_lost_lease(owned, session_id, lease) {
+                tracing::debug!(
+                    session_id = %session_id,
+                    "session gone; dropping its write claim from renewal (not a lease loss)"
+                );
+            }
+            false
+        }
+        Err(error) => {
+            tracing::debug!(
+                session_id = %session_id,
+                err = %error,
+                "claim renew failed; will retry next tick"
+            );
+            false
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DaemonTerminalBackend {
     client: TerminalDaemonClient,
@@ -425,7 +471,7 @@ impl DaemonTerminalBackend {
                                         if !still_owned {
                                             return (session_id, None);
                                         }
-                                        let outcome = client.claim_session(&session_id, None);
+                                        let outcome = client.claim_session_outcome(&session_id, None);
                                         (session_id, Some((lease.clone(), outcome)))
                                     }).map_err(|error| {
                                         tracing::warn!(%error, "claim renewal thread unavailable; retrying on next bounded sweep");
@@ -437,26 +483,8 @@ impl DaemonTerminalBackend {
                                 let Ok((session_id, Some((lease, outcome)))) = handle.join() else {
                                     continue;
                                 };
-                                match outcome {
-                                    Ok(true) => {}
-                                    Ok(false) => {
-                                        // 被别的实例接手, 或会话已消失。不重试抢占：
-                                        // 两个实例交替抢租约会让输入交错。
-                                        if remove_lost_lease(&owned, &session_id, &lease) {
-                                            tracing::warn!(
-                                                session_id = %session_id,
-                                                "lost session write claim; dropping to read-only"
-                                            );
-                                            report_claim_lost(&session_id);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        tracing::debug!(
-                                            session_id = %session_id,
-                                            err = %error,
-                                            "claim renew failed; will retry next tick"
-                                        );
-                                    }
+                                if settle_renewal(&owned, &session_id, &lease, &outcome) {
+                                    report_claim_lost(&session_id);
                                 }
                             }
                         }
@@ -1254,6 +1282,70 @@ mod tests {
             .unwrap()
             .get("s1")
             .is_some_and(|current| Arc::ptr_eq(current, &fresh)));
+    }
+
+    fn current_lease(backend: &DaemonTerminalBackend, id: &str) -> Arc<OwnedSessionLease> {
+        backend
+            .owned_sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .unwrap()
+    }
+
+    /// 回归：会话退出/被回收后续租拿到 `SESSION_NOT_FOUND`，不是丢租。
+    /// 以前它和 409 一样走 `report_claim_lost`，单实例用户在死会话上看到
+    /// 「写权限由另一个 CC-Panes 实例持有」（自己抢自己）。
+    #[test]
+    fn renewal_of_vanished_session_drops_lease_without_reporting_claim_lost() {
+        let backend = backend_for("127.0.0.1:9".parse().unwrap());
+        backend.remember_owned("gone");
+        let lease = current_lease(&backend, "gone");
+
+        assert!(!settle_renewal(
+            &backend.owned_sessions,
+            "gone",
+            &lease,
+            &Ok(ClaimOutcome::SessionGone),
+        ));
+        assert!(backend.owned_sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn renewal_rejected_by_other_instance_reports_claim_lost() {
+        let backend = backend_for("127.0.0.1:9".parse().unwrap());
+        backend.remember_owned("s1");
+        let lease = current_lease(&backend, "s1");
+
+        assert!(settle_renewal(
+            &backend.owned_sessions,
+            "s1",
+            &lease,
+            &Ok(ClaimOutcome::HeldByOther),
+        ));
+        assert!(backend.owned_sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn renewal_granted_or_failed_keeps_lease() {
+        let backend = backend_for("127.0.0.1:9".parse().unwrap());
+        backend.remember_owned("s1");
+        let lease = current_lease(&backend, "s1");
+
+        assert!(!settle_renewal(
+            &backend.owned_sessions,
+            "s1",
+            &lease,
+            &Ok(ClaimOutcome::Granted),
+        ));
+        assert!(!settle_renewal(
+            &backend.owned_sessions,
+            "s1",
+            &lease,
+            &Err(AppError::from("daemon unreachable")),
+        ));
+        assert!(backend.owned_sessions.lock().unwrap().contains_key("s1"));
     }
 
     #[test]

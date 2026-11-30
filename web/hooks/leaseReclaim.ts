@@ -17,8 +17,12 @@ import type { Tab } from "@/types";
 export type LeaseReclaimResult =
   /** 已拿到写权限，本实例终端恢复可写。 */
   | "reclaimed"
-  /** 强制抢占仍被拒（对侧在抢占瞬间续租成功，或会话已不存在）。 */
-  | "held-by-other"
+  /**
+   * 会话已不存在（进程已退出 / 被回收）：强制抢占只在 daemon 回 `SESSION_NOT_FOUND`
+   * 时返回 false（新 daemon 对 force 永不回 409，旧 daemon 的 409 走 force-unsupported）。
+   * 没有任何实例持有它，只读标记随之清除——它本来就不是「另一个实例」造成的。
+   */
+  | "session-gone"
   /**
    * 后端不支持强制抢占：`force_adopt_terminal_session` 未注册（旧 app），或正在运行的
    * 终端 daemon 过旧、不认识 `force`（后端回 `FORCE_CLAIM_UNSUPPORTED`）。
@@ -79,7 +83,10 @@ export async function reclaimSessionLease(sessionId: string): Promise<LeaseRecla
       return "failed";
     }
   }
-  if (!granted) return "held-by-other";
+  if (!granted) {
+    usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
+    return "session-gone";
+  }
   usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
   return "reclaimed";
 }

@@ -17,6 +17,8 @@ const WEB_BIN_ENV: &str = "CCPANES_WEB_BIN";
 /// 与 cc-panes-web `web_auth::CONTROL_TOKEN_ENV` 同名：每次拉起 web 进程都换一个，
 /// 桌面端凭它（只限本机直连、只限网页会话管理接口）列出 / 吊销网页登录会话。
 const WEB_CONTROL_TOKEN_ENV: &str = "CCPANES_WEB_CONTROL_TOKEN";
+/// 随附 web 服务继承的桌面租约身份（cc-panes-web `--app-instance-id` 的 env 形式）。
+const APP_INSTANCE_ID_ENV: &str = "CCPANES_APP_INSTANCE_ID";
 
 /// `stop()` 等待 web 进程优雅退出的上限，超时即强杀。
 /// 有界是硬要求：`stop()` 会在 UI 线程和退出路径上跑，不能无限阻塞。
@@ -149,6 +151,14 @@ impl WebAccessLifecycle {
         let daemon_manifest = app_paths.runtime_dir().join("daemon-manifest.json");
         if daemon_manifest.exists() {
             command.arg("--daemon-manifest").arg(daemon_manifest);
+            // 随附 web 服务与本桌面实例是同一安装：让它以本进程的租约身份访问 daemon，
+            // 否则手机/浏览器写入会被判成「另一个 CC-Panes 实例」，单实例下自己抢自己。
+            // 走环境变量而非 CLI 参数：旧版 cc-panes-web 不认识的变量会被忽略，不会启动失败。
+            // 子进程由 ProcessGuard 绑定在本进程生命周期内，不会带着旧身份活过宿主。
+            command.env(
+                APP_INSTANCE_ID_ENV,
+                cc_panes_core::services::app_instance_id(),
+            );
         } else if daemon_expected {
             warn!(
                 manifest = %daemon_manifest.display(),
