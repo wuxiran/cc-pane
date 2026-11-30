@@ -71,6 +71,12 @@ struct Args {
     #[arg(long, env = "CCPANES_TERMINAL_DAEMON_MANIFEST")]
     daemon_manifest: Option<String>,
 
+    /// Act under the desktop app's daemon write-lease identity. Set by the CC-Panes desktop
+    /// app when it spawns this server as its companion, so browser/phone writes count as the
+    /// same install instead of "another CC-Panes instance". Standalone servers leave it unset.
+    #[arg(long, env = "CCPANES_APP_INSTANCE_ID")]
+    app_instance_id: Option<String>,
+
     #[command(subcommand)]
     command: Option<CliCommand>,
 }
@@ -496,6 +502,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         ssh_credential_service,
         cli_registry: cli_registry.clone(),
         daemon_manifest: args.daemon_manifest,
+        app_instance_id: args.app_instance_id,
     };
     let backend_state = create_terminal_backend(backend_config, ws_emitter.clone())?;
 
@@ -670,6 +677,8 @@ struct BackendConfig {
     ssh_credential_service: Arc<SshCredentialService>,
     cli_registry: Arc<CliToolRegistry>,
     daemon_manifest: Option<String>,
+    /// 桌面端随附启动时传入的宿主租约身份（见 `Args::app_instance_id`）。
+    app_instance_id: Option<String>,
 }
 
 struct BackendState {
@@ -698,8 +707,20 @@ fn create_terminal_backend(
     ws_emitter: Arc<WsEmitter>,
 ) -> anyhow::Result<BackendState> {
     if let Some(manifest_path) = config.daemon_manifest {
-        let client = TerminalDaemonClient::from_manifest_path(&manifest_path)
+        let mut client = TerminalDaemonClient::from_manifest_path(&manifest_path)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        // 桌面端的随附 web 服务与桌面是同一安装：共用桌面的租约身份，否则手机/浏览器
+        // 经本进程写入会被 daemon 判成「另一个 CC-Panes 实例」(409)，本进程创建/接管的
+        // 会话也会把桌面打成只读。独立部署（无此参数）保持进程级身份，照常互斥。
+        if let Some(instance_id) = config
+            .app_instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            client = client.with_instance_id(instance_id);
+            info!(instance_id, "sharing desktop daemon lease identity");
+        }
         client
             .health()
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -800,6 +821,7 @@ mod tests {
             ssh_credential_service: Arc::new(SshCredentialService::new_memory()),
             cli_registry,
             daemon_manifest,
+            app_instance_id: None,
         }
     }
 
@@ -970,5 +992,35 @@ mod tests {
         let status = rx.recv().expect("status request");
         assert!(status.starts_with("GET /api/daemon/status HTTP/1.1"));
         assert!(status.contains("Authorization: Bearer secret"));
+        // 未随桌面启动：用本进程自己的身份。
+        assert!(status.contains(&format!(
+            "X-CC-Panes-Instance: {}",
+            cc_panes_core::services::app_instance_id()
+        )));
+    }
+
+    /// 回归：桌面随附的 web 服务必须以桌面的租约身份访问 daemon，
+    /// 否则 iPad/浏览器的写入与本进程认领的会话会让单实例用户「自己抢自己」。
+    #[test]
+    fn companion_backend_uses_desktop_lease_identity() {
+        let (addr, rx) = spawn_daemon_probe_server();
+        let runtime_dir = test_dir("daemon-companion");
+        let manifest_path = std::path::Path::new(&runtime_dir).join("daemon-manifest.json");
+        std::fs::write(
+            &manifest_path,
+            format!(r#"{{"addr":"{addr}","token":"secret","pid":42,"startedAt":100}}"#),
+        )
+        .expect("write manifest");
+        let mut config = test_backend_config(
+            "daemon-companion-paths",
+            Some(manifest_path.to_string_lossy().to_string()),
+        );
+        config.app_instance_id = Some("app-desktop-1".to_string());
+
+        create_terminal_backend(config, Arc::new(WsEmitter::new())).expect("backend state");
+
+        let _health = rx.recv().expect("health request");
+        let status = rx.recv().expect("status request");
+        assert!(status.contains("X-CC-Panes-Instance: app-desktop-1"));
     }
 }

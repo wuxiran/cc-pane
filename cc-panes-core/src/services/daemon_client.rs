@@ -170,6 +170,17 @@ fn response_code(body: &str) -> Option<String> {
         .and_then(|value| value.get("code")?.as_str().map(str::to_string))
 }
 
+/// 一次 claim / 续租请求的裁决（见 `TerminalDaemonClient::claim_session_outcome`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    /// 本实例持有（含老 daemon 无租约路由的兼容放行）。
+    Granted,
+    /// 409：另一个实例持有有效租约。
+    HeldByOther,
+    /// 新 daemon 明确回 `SESSION_NOT_FOUND`：会话已退出/被回收，没有租约可言。
+    SessionGone,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaimSessionRequest<'a> {
@@ -434,6 +445,19 @@ impl TerminalDaemonClient {
     /// 老 daemon 的未知路由通常返回 404（部分实现返回 405），两者都兼容放行；但
     /// **不能**据此认为拿到了互斥——是否真有裁决要看 `claims_supported()`（评审 #11）。
     pub fn claim_session(&self, session_id: &str, ttl_ms: Option<u64>) -> AppResult<bool> {
+        Ok(self.claim_session_outcome(session_id, ttl_ms)? == ClaimOutcome::Granted)
+    }
+
+    /// 与 `claim_session` 同一请求，但区分「被别的实例持有」和「会话已不存在」。
+    ///
+    /// 续租线程必须分开处理两者：会话自然退出/被回收后续租拿到的 `SESSION_NOT_FOUND`
+    /// 不是丢租——若照丢租上报，前端会给一个已经死掉的会话挂上「写权限由另一个
+    /// CC-Panes 实例持有」横幅（单实例下表现为「自己抢自己」）。
+    pub fn claim_session_outcome(
+        &self,
+        session_id: &str,
+        ttl_ms: Option<u64>,
+    ) -> AppResult<ClaimOutcome> {
         let body = serde_json::to_string(&ClaimSessionRequest {
             app_instance_id: &self.instance_id,
             ttl_ms,
@@ -449,18 +473,16 @@ impl TerminalDaemonClient {
         let (status, body) = split_http_response(&response)?;
         match status {
             // 409 被他人持有，不该继续写。
-            409 => Ok(false),
+            409 => Ok(ClaimOutcome::HeldByOther),
             // Axum 对未知路由也返回 404。只有新 daemon 的结构化错误码能证明会话
             // 确实不存在；其余 404 按旧 daemon 兼容处理，能力仍由 status 字段裁决。
-            404 => {
-                let code = serde_json::from_str::<serde_json::Value>(body)
-                    .ok()
-                    .and_then(|value| value.get("code")?.as_str().map(str::to_string));
-                Ok(code.as_deref() != Some("SESSION_NOT_FOUND"))
+            404 if response_code(body).as_deref() == Some("SESSION_NOT_FOUND") => {
+                Ok(ClaimOutcome::SessionGone)
             }
+            404 => Ok(ClaimOutcome::Granted),
             // 405 路由不存在（老 daemon）：放行写入，但没有互斥保证。
-            405 => Ok(true),
-            code if (200..300).contains(&code) => Ok(true),
+            405 => Ok(ClaimOutcome::Granted),
+            code if (200..300).contains(&code) => Ok(ClaimOutcome::Granted),
             code => Err(daemon_http_error(code, body)),
         }
     }
@@ -2062,6 +2084,36 @@ mod tests {
             .with_timeout(Duration::from_secs(1));
 
         assert!(!client.claim_session("s1", None).expect("claim result"));
+    }
+
+    /// 续租需要区分「会话没了」与「被别人持有」：前者不能当丢租上报。
+    #[test]
+    fn claim_outcome_distinguishes_vanished_session_from_foreign_owner() {
+        let gone = http_json_response(
+            "404 Not Found",
+            r#"{"code":"SESSION_NOT_FOUND","message":"session does not exist"}"#,
+        );
+        let (addr, _rx) = spawn_response_server(gone);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+        assert_eq!(
+            client.claim_session_outcome("s1", None).expect("outcome"),
+            ClaimOutcome::SessionGone
+        );
+
+        let held = http_json_response(
+            "409 Conflict",
+            r#"{"code":"SESSION_CLAIMED","owner":"inst-b"}"#,
+        );
+        let (addr, _rx) = spawn_response_server(held);
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_instance_id("inst-a")
+            .with_timeout(Duration::from_secs(1));
+        assert_eq!(
+            client.claim_session_outcome("s1", None).expect("outcome"),
+            ClaimOutcome::HeldByOther
+        );
     }
 
     #[test]
