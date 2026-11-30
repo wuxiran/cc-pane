@@ -55,7 +55,8 @@ describe("TailscaleServeControls", () => {
     await user.click(await screen.findByTestId("tailscale-serve-start"));
     const message = tr("webAccessSection.tailscale.serve.errors.needsApproval", { url: "https://login.tailscale.com/f/serve?node=abc" });
     await waitFor(() => expect(screen.getByTestId("tailscale-serve-error")).toHaveTextContent(message));
-    expect(toastErr).toHaveBeenCalledWith(message);
+    // 固定 id：重复点击只保留一条提示
+    expect(toastErr).toHaveBeenCalledWith(message, { id: expect.any(String) });
   });
 
   it("没装 tailscale / 没设密码给出明确说明", async () => {
