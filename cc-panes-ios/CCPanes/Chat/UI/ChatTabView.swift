@@ -262,7 +262,7 @@ struct ChatTabView: View {
             Button { opener.open(DeckItem(chat: route)) } label: { label() }
                 .tint(.primary)
                 .contextMenu {
-                    Button("在新窗格打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
+                    Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
                 }
         } else {
             NavigationLink(value: route) { label() }
@@ -286,8 +286,8 @@ struct ChatTabView: View {
                 Label("还没有对话", systemImage: "bubble.left.and.text.bubble.right")
             } description: {
                 Text(hub.links.isEmpty
-                     ? "点右上角新建，用本机模型在手机上直接对话"
-                     : "点右上角新建：在电脑上选引擎和项目，或用本机模型在手机上直接对话")
+                     ? "点右上角新建，用本机模型在\(BuildTarget.deviceNoun)上直接对话"
+                     : "点右上角新建：在电脑上选引擎和项目，或用本机模型在\(BuildTarget.deviceNoun)上直接对话")
             }
         }
     }

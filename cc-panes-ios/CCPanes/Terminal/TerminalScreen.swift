@@ -8,8 +8,6 @@ struct TerminalScreen: View {
     var onFocusConsumed: ((Int) -> Void)?
     var onTouch: (() -> Void)?
     @State private var session: TerminalSession
-    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
-    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
 
@@ -34,13 +32,26 @@ struct TerminalScreen: View {
                 .ignoresSafeArea(.container, edges: .bottom)
         }
         .background(Color.black)
-        .paneNavigationTitle(title)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         // 终端恒为黑底：导航栏也固定深色，浅色模式下不出现白条压黑屏
-        .modifier(TerminalNavBarStyle(enabled: !chromeSuppressed))
+        .modifier(TerminalNavBarStyle())
         .toolbar {
-            if !chromeSuppressed {
+            if session.suggestsFitLocal {
+                // 跟随电脑尺寸但明显放不满：小胶囊入口，一点即开「适配本机尺寸」（只读时不出现）
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { session.setFitsLocal(true) } label: {
+                        Label("适配本机", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .labelStyle(.titleAndIcon)
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("terminal.fitLocal")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     // 开：PTY 改成本机窗格网格（CLI 在本机原生排版，电脑端同会话随之变窄）；
@@ -56,7 +67,6 @@ struct TerminalScreen: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-            }
             }
         }
         .onAppear {
@@ -116,15 +126,12 @@ struct TerminalScreen: View {
     }
 }
 
-/// 终端页导航栏固定深色（iPad 多窗格中非获焦格不设，免得覆盖获焦格的栏样式）。
+/// 终端页导航栏固定深色（iPad 工作台里每个分屏各有自己的导航栏，同样固定深色）。
 private struct TerminalNavBarStyle: ViewModifier {
-    let enabled: Bool
-
-    // 只改值不改结构：分支切换会让终端视图换身份、重建后黑屏。
     func body(content: Content) -> some View {
         content
             .toolbarBackground(Color.black, for: .navigationBar)
-            .toolbarBackground(enabled ? .visible : .automatic, for: .navigationBar)
-            .toolbarColorScheme(enabled ? .dark : nil, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
     }
 }

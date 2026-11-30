@@ -93,30 +93,6 @@ fn read_native(
     )
 }
 
-/// 定位某 CLI 会话的原始记录文件（Claude/Codex 按 id 精确匹配，Grok 需 cwd 辅助）。
-/// id 不安全或 CLI 不支持时返回 None。供只读对话接口（iOS 对话视图）复用。
-pub fn locate_transcript_file(cli: &str, session_id: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    let id = session_id.trim();
-    if !is_safe_grok_session_id(id) {
-        return None;
-    }
-    match cli {
-        "grok" => resolve_grok_transcript_file(id, cwd.map(str::trim).filter(|c| !c.is_empty())),
-        "claude" | "codex" => native_transcript_file(cli, id),
-        _ => None,
-    }
-}
-
-/// 按 CLI 解码记录文件，与 [`read_agent_transcript`] 同一套解析。
-pub fn decode_transcript_file(cli: &str, path: &Path) -> Result<Vec<TranscriptMessage>, String> {
-    match cli {
-        "grok" => read_grok_transcript_messages(path),
-        "claude" => claude_codex::read_claude_messages(path),
-        "codex" => claude_codex::read_codex_messages(path),
-        other => Err(format!("unsupported cliTool: {other}")),
-    }
-}
-
 /// 把会话的原始记录文件复制到用户选定的位置（「导出完整记录」）。
 pub fn export_agent_transcript(
     cli_tool: &str,
@@ -191,7 +167,7 @@ fn read_grok(params: ReadAgentTranscriptParams) -> ReadAgentTranscriptResult {
     )
 }
 
-pub(crate) fn page_messages(
+fn page_messages(
     messages: Vec<crate::models::TranscriptMessage>,
     path: &std::path::Path,
     limit: usize,

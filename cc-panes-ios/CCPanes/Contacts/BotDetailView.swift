@@ -324,8 +324,6 @@ struct BotChatContainer: View {
     let onShowDetail: () -> Void
     @State private var service: (any AcpService)?
     @State private var failed = false
-    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
-    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
 
     var body: some View {
         Group {
@@ -342,10 +340,8 @@ struct BotChatContainer: View {
             }
         }
         .toolbar {
-            if !chromeSuppressed {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Bot 详情", systemImage: "person.crop.circle", action: onShowDetail)
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Bot 详情", systemImage: "person.crop.circle", action: onShowDetail)
             }
         }
         .task {

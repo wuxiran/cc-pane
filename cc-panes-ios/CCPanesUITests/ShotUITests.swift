@@ -20,6 +20,26 @@ final class ShotUITests: XCTestCase {
         }
     }
 
+    /// 单个终端跟随电脑尺寸：网格贴左上，右上角「适配本机」一点即铺满。
+    func testSingleTerminalFitLocal() throws {
+        let app = XCUIApplication()
+        let dir = ProcessInfo.processInfo.environment["SHOT_DIR"] ?? NSTemporaryDirectory()
+        let address = ProcessInfo.processInfo.environment["SHOT_ADDRESS"] ?? "http://127.0.0.1:18081"
+        app.launchArguments = ["-directAddress", address, "-directOnly", "YES", "-mockMirror", "YES",
+                               "-openSession", "s-run", "-appearance", "dark"]
+        app.launch()
+        sleep(6)
+        try XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: URL(fileURLWithPath: dir).appendingPathComponent("phone-terminal-follow-dark.png"))
+        let fit = app.buttons["terminal.fitLocal"]
+        if fit.exists {
+            fit.tap()
+            sleep(2)
+            try XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent("phone-terminal-fitlocal-dark.png"))
+        }
+    }
+
     /// 「终端」tab 内容区左右滑翻布局：左滑到下一页、纵向滚动不翻页，截图带页码。
     func testLayoutPaging() throws {
         let app = XCUIApplication()

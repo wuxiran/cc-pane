@@ -13,12 +13,23 @@ final class WorkspacesModel {
     private(set) var lastOutcome: RefreshOutcome = .skipped
 
     private let api: APIClient
+    /// 调试：`-mockMirror YES` 用内置样例工作空间（与镜像样例同一批项目路径），不访问接口。
+    private let mock: Bool
 
-    init(api: APIClient) { self.api = api }
+    init(api: APIClient, mock: Bool = false) {
+        self.api = api
+        self.mock = mock
+    }
 
     var metrics: WorkspaceMetrics { WorkspaceMetrics(workspaces) }
 
     func reload() async {
+        if mock {
+            workspaces = Self.sorted(MirrorFixture.workspaces())
+            loaded = true
+            lastOutcome = .ok
+            return
+        }
         let api = self.api
         async let list = api.workspaces()
         async let records = api.launchHistory(limit: 100)
@@ -35,8 +46,13 @@ final class WorkspacesModel {
     }
 
     /// 某项目最近可恢复的启动记录（最多 5 条）。
-    func resumable(for project: WorkspaceProject) -> [LaunchRecord] {
-        let key = normalizeProjectPath(project.path)
+    func resumable(for target: LaunchTarget) -> [LaunchRecord] {
+        guard let cwd = target.request?.cwd else { return [] }
+        return resumable(path: cwd)
+    }
+
+    func resumable(path: String) -> [LaunchRecord] {
+        let key = normalizeProjectPath(path)
         return Array(history.filter { $0.canResume && normalizeProjectPath($0.projectPath ?? "") == key }.prefix(5))
     }
 

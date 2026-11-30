@@ -1,23 +1,36 @@
 import SwiftUI
 
 /// 电脑面板（右上角电脑按钮）：全部电脑的实时状态 / 线路 / 保持连接开关，配对新电脑，进入设置。
+/// iPad 嵌在侧栏「设备」视图里（`embedded`）：不带「完成」与设置入口（设置在活动栏），详情在侧栏内 push；
+/// `header` = 面板顶部的附加段（侧栏显示哪台电脑 / 重新连接）。
 struct ComputersSheet: View {
     let hub: ConnectionHub
+    var embedded = false
+    var header: AnyView?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ComputersRoute]
     @State private var pairing = false
     @State private var detent: PresentationDetent
 
-    init(hub: ConnectionHub, initialPage: ComputerSheetPage) {
+    init(hub: ConnectionHub, initialPage: ComputerSheetPage, embedded: Bool = false, header: AnyView? = nil) {
         self.hub = hub
-        _path = State(initialValue: initialPage == .settings ? [.settings] : initialPage == .localModels ? [.localModels] : [])
+        self.embedded = embedded
+        self.header = header
+        let initialPath: [ComputersRoute] = switch initialPage {
+        case .settings: [.settings]
+        case .localModels: [.localModels]
+        case .automations: [.automations]
+        case .computers: []
+        }
+        _path = State(initialValue: initialPath)
         _detent = State(initialValue: initialPage == .computers ? .medium : .large)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                if let header { header }
                 Section {
                     ForEach(model.computers) { computer in row(computer) }
                     Button { pairing = true } label: { Label("配对新电脑", systemImage: "plus.circle") }
@@ -31,28 +44,36 @@ struct ComputersSheet: View {
                         LabeledContent {
                             Text(localSummary)
                         } label: {
-                            Label("本机模型", systemImage: "iphone.gen3")
+                            Label("本机模型", systemImage: BuildTarget.deviceSymbolLarge)
                         }
                     }
                 } header: {
-                    Text("本机 iPhone")
+                    Text("本机 \(BuildTarget.deviceName)")
+                        .textCase(nil)
                 } footer: {
-                    Text("手机直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
+                    Text("\(BuildTarget.deviceNoun)直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
                 }
-                Section {
-                    NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
+                if !embedded {
+                    Section {
+                        // 定时任务（桌面活动栏底部「定时任务」，docs/95）：在电脑端按日程派 Agent
+                        NavigationLink(value: ComputersRoute.automations) { Label("定时任务", systemImage: "calendar.badge.clock") }
+                        NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
+                    }
                 }
             }
-            .navigationTitle("电脑")
+            .navigationTitle(embedded ? "设备" : "电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
             .navigationDestination(for: ComputersRoute.self) { route in
                 switch route {
                 case .settings: SettingsView(hub: hub)
+                case .automations: AutomationsPhoneView(hub: hub)
                 case .localModels:
                     LocalProvidersView(targets: hub.importTargets,
                                        startImport: UserDefaults.standard.string(forKey: "localImportCode") != nil)
@@ -96,6 +117,7 @@ struct ComputersSheet: View {
 
 enum ComputersRoute: Hashable {
     case settings
+    case automations
     case localModels
     case computer(String)
 }
@@ -170,6 +192,7 @@ struct LinkStatusDot: View {
 struct SettingsView: View {
     var hub: ConnectionHub?
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
+    @AppStorage(TerminalKeyBarMode.key) private var keyBarMode = TerminalKeyBarMode.auto.rawValue
 
     var body: some View {
         Form {
@@ -178,11 +201,20 @@ struct SettingsView: View {
                     ForEach(AppAppearance.allCases) { Text($0.label).tag($0.rawValue) }
                 }
             }
+            Section {
+                Picker("按键栏", selection: $keyBarMode) {
+                    ForEach(TerminalKeyBarMode.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+            } header: {
+                Text("终端")
+            } footer: {
+                Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。")
+            }
             Section("本机模型") {
                 NavigationLink {
                     LocalProvidersView(targets: hub?.importTargets ?? [])
                 } label: {
-                    Label("本机模型（Provider）", systemImage: "iphone.gen3")
+                    Label("本机模型（Provider）", systemImage: BuildTarget.deviceSymbolLarge)
                 }
             }
             Section {

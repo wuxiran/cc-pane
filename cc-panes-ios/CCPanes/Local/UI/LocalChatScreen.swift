@@ -11,8 +11,6 @@ struct LocalChatScreen: View {
     @State private var newTitle = ""
     @State private var confirmDelete = false
     @FocusState private var focused: Bool
-    /// iPad 多窗格里非获焦的格：标题 / 工具栏让给获焦窗格（它们共用详情列那一条导航栏）。iPhone 恒为 false。
-    @Environment(\.paneChromeSuppressed) private var chromeSuppressed
 
     private var store: LocalChatStore { env.chats }
     private var chat: LocalChat? { store.chat(chatId) }
@@ -28,14 +26,12 @@ struct LocalChatScreen: View {
             }
         }
         .background(DK.canvas)
-        .paneNavigationTitle(chat?.title ?? "本机对话")
+        .navigationTitle(chat?.title ?? "本机对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if !chromeSuppressed {
-                ToolbarItem(placement: .principal) { titleView }
-                ToolbarItem(placement: .topBarTrailing) { menu }
-            }
+            ToolbarItem(placement: .principal) { titleView }
+            ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .alert("重命名", isPresented: $renaming) {
             TextField("标题", text: $newTitle)
@@ -57,7 +53,7 @@ struct LocalChatScreen: View {
         VStack(spacing: 1) {
             Text(chat?.title ?? "本机对话").font(.headline).lineLimit(1)
             HStack(spacing: 4) {
-                Image(systemName: "iphone").imageScale(.small)
+                Image(systemName: BuildTarget.deviceSymbol).imageScale(.small)
                 Text(subtitle).lineLimit(1)
             }
             .font(.caption2)
@@ -134,9 +130,9 @@ struct LocalChatScreen: View {
 
     private var emptyHint: some View {
         VStack(spacing: 8) {
-            Image(systemName: "iphone.gen3").font(.largeTitle).foregroundStyle(.secondary)
-            Text("在手机上直接对话").font(.headline)
-            Text("请求从这台 iPhone 直连供应商 API，不需要电脑在线。暂不支持工具调用与文件操作。")
+            Image(systemName: BuildTarget.deviceSymbolLarge).font(.largeTitle).foregroundStyle(.secondary)
+            Text("在\(BuildTarget.deviceNoun)上直接对话").font(.headline)
+            Text("请求从这台 \(BuildTarget.deviceName) 直连供应商 API，不需要电脑在线。暂不支持工具调用与文件操作。")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)

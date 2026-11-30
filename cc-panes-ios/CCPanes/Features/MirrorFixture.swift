@@ -1,6 +1,6 @@
 import Foundation
 
-/// `-mockMirror YES` 的内置样例：八个布局（含左右 / 上下嵌套分屏）、四种相位、真实形态的 TUI 输出。
+/// `-mockMirror YES` 的内置样例：九个布局（含左右 / 上下嵌套分屏、按工作空间成组、一个空布局）、四种相位、真实形态的 TUI 输出。
 /// 只用于离线截图 / UI 调试，不参与正常数据流。
 enum MirrorFixture {
     private static let root = "/Users/dev/workspace"
@@ -13,7 +13,7 @@ enum MirrorFixture {
                 panel("p2", [tab("t2", "cc-pane (Claude)", "cc-pane", "s-run", "claude")]),
                 panel("p3", [tab("t3", "cc-pane-ios (Codex)", "cc-pane", "s-idle", "codex"),
                              LayoutTab(id: "b1", title: "飞书 - 登录", contentType: "browser", projectPath: "")]),
-            ], horizontal: true, sizes: [40, 30, 30])),
+            ], horizontal: true, sizes: [40, 30, 30]), workspaceName: "cc-pane"),
             // 桌面 ACP Agent Chat 标签：chatId = 标签 id。mock-live / mock-done 与 MockAcpService 同 id（-acpMock 下可点开），
             // ac-new 停在选引擎页（不在活列表 → 「未运行」）。
             LayoutEntry(id: "L-agent", name: "agent 协作", rootPane: .split([
@@ -23,14 +23,14 @@ enum MirrorFixture {
                     panel("p21", [chatTab("ac-new", "Agent Chat", "docs-site", engine: "gemini"),
                                   tab("t22", "docs-site (Claude)", "docs-site", "s-docs2", "claude")]),
                 ], horizontal: false, sizes: [50, 50]),
-            ], horizontal: true, sizes: [55, 45])),
+            ], horizontal: true, sizes: [55, 45]), workspaceName: "cc-pane"),
             LayoutEntry(id: "L-api", name: "api-server", rootPane: .split([
                 panel("p4", [tab("t4", "api-server (Claude)", "api-server", "s-api", "claude")]),
                 .split([
                     panel("p5", [tab("t5", "Terminal", "api-server", "s-shell", nil)]),
                     panel("p6", [tab("t6", "web-console (Codex)", "web-console", "s-web", "codex")]),
                 ], horizontal: false, sizes: [55, 45]),
-            ], horizontal: true, sizes: [50, 50])),
+            ], horizontal: true, sizes: [50, 50]), workspaceName: "infra"),
             LayoutEntry(id: "L-docs", name: "发版 · release 0.13", rootPane: .split([
                 panel("p7", [tab("t7", "docs-site 发 release", "docs-site", "s-docs", "claude")]),
                 panel("p8", [tab("t8", "mobile-app (Claude)", "mobile-app", "s-exit", "claude")]),
@@ -46,13 +46,15 @@ enum MirrorFixture {
                 panel("p13", [tab("t13", "kubectl logs", "infra", "s-logs", nil)]),
                 panel("p14", [tab("t14", "terraform (Claude)", "infra", "s-tf", "claude")]),
                 panel("p15", [tab("t15", "helm", "infra", "s-helm", nil)]),
-            ], horizontal: true, sizes: [25, 25, 25, 25])),
+            ], horizontal: true, sizes: [25, 25, 25, 25]), workspaceName: "infra"),
             LayoutEntry(id: "L-review", name: "review #87 session-cost", rootPane: .split([
                 panel("p16", [tab("t16", "review (Codex)", "cc-pane", "s-review", "codex")]),
                 panel("p17", [tab("t17", "cc-pane (Claude)", "cc-pane", "s-fix", "claude")]),
-            ], horizontal: true, sizes: [50, 50])),
+            ], horizontal: true, sizes: [50, 50]), workspaceName: "cc-pane"),
             LayoutEntry(id: "L-scratch", name: "scratch", rootPane:
                 panel("p18", [tab("t18", "Terminal", "scratch", "s-scratch", nil)])),
+            // 没有会话的布局：布局条上照样列出（标「无会话」），镜像组里没有它
+            LayoutEntry(id: "L-empty", name: "草稿", rootPane: panel("p23", [])),
         ], savedAt: iso, workspaceName: "cc-pane", source: "mock")
     }
 
@@ -183,6 +185,24 @@ enum MirrorFixture {
              buildMirrorState(snapshot: win, running: winSessions, localLaunches: [:], now: now)),
             ("mock-nas", "build-nas", false, MirrorState()),
         ]
+    }
+
+    /// 样例工作空间：项目路径与上面的布局一致，iPad 侧栏树能把会话挂到项目下。
+    static func workspaces() -> [Workspace] {
+        func project(_ name: String) -> String { #"{"id":"p-\#(name)","path":"\#(root)/\#(name)"}"# }
+        // extra：桌面字段（颜色 / 分组 / 排序），让 iPad 侧栏的分组头、颜色点、未分组节在样例里都出现
+        func workspace(_ id: String, _ name: String, pinned: Bool, _ projects: [String], extra: String = "") -> String {
+            #"{"id":"\#(id)","name":"\#(name)","pinned":\#(pinned)\#(extra),"projects":[\#(projects.map(project).joined(separator: ","))]}"#
+        }
+        let json = "[" + [
+            workspace("w-main", "cc-pane", pinned: true, ["cc-pane", "cc-panes-ios", "docs-site", "mobile-app"],
+                      extra: ##","color":"blue","providerId":"prov-1","sortOrder":0"##),
+            workspace("w-infra", "infra", pinned: false, ["infra", "api-server", "web-console"],
+                      extra: #","color":"amber","group":"后端","sortOrder":1"#),
+            workspace("w-personal", "personal", pinned: false, ["notes", "scratch"], extra: #","sortOrder":2"#),
+            workspace("w-empty", "sandbox", pinned: false, ["sandbox"], extra: #","sortOrder":3"#),
+        ].joined(separator: ",") + "]"
+        return (try? JSONDecoder().decode([Workspace].self, from: Data(json.utf8))) ?? []
     }
 
     private static func panel(_ id: String, _ tabs: [LayoutTab]) -> PaneNode {

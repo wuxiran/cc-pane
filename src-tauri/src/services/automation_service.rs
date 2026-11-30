@@ -232,6 +232,29 @@ impl AutomationService {
         Ok(def)
     }
 
+    /// 按 id 取单个定义（远程桥的详情 / 启停 / 更新用）。
+    pub fn get(&self, automation_id: &str) -> AppResult<AutomationDef> {
+        let path = self.def_path(automation_id)?;
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<AutomationDef>(&raw).ok())
+            .ok_or_else(|| AppError::coded("AUTOMATION_NOT_FOUND", "Automation was not found"))
+    }
+
+    /// 更新已有定义：id 以参数为准，`created_at` 沿用旧值（客户端不必回传）。
+    pub fn update(&self, automation_id: &str, mut def: AutomationDef) -> AppResult<AutomationDef> {
+        let existing = self.get(automation_id)?;
+        def.id = existing.id;
+        def.created_at = existing.created_at;
+        self.save(def)
+    }
+
+    /// 启用 / 停用（可逆；远程桥只开放这一种「下线」方式，不开放硬删除）。
+    pub fn set_enabled(&self, automation_id: &str, enabled: bool) -> AppResult<AutomationDef> {
+        let def = self.get(automation_id)?;
+        self.save(AutomationDef { enabled, ..def })
+    }
+
     pub fn delete(&self, automation_id: &str) -> AppResult<()> {
         let path = self.def_path(automation_id)?;
         if path.exists() {
@@ -299,7 +322,7 @@ impl AutomationService {
         }
     }
 
-    fn emit_changed(&self, app: &AppHandle) {
+    pub(crate) fn emit_changed(&self, app: &AppHandle) {
         if !crate::webview_reliability::webview_emits_allowed() {
             return;
         }

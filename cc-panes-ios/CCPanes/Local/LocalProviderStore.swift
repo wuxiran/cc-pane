@@ -128,7 +128,7 @@ final class LocalProviderStore {
         var next = providers
         for exported in payload.providers {
             guard let kind = LLMProtocol(rawValue: exported.protocolKind) else {
-                summary.skipped.append(.init(name: exported.name, reason: "手机暂不支持该协议"))
+                summary.skipped.append(.init(name: exported.name, reason: "\(BuildTarget.deviceNoun)暂不支持该协议"))
                 continue
             }
             let existing = next.firstIndex { Self.isSameOrigin($0, originId: exported.id, computerId: computerId,

@@ -66,7 +66,7 @@ enum DevicePairing {
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        request.httpBody = try JSONEncoder().encode(["code": code, "name": name.isEmpty ? "iPhone" : name])
+        request.httpBody = try JSONEncoder().encode(["code": code, "name": name.isEmpty ? BuildTarget.deviceName : name])
         return request
     }
 

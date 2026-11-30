@@ -51,6 +51,10 @@ struct MirrorCard: Identifiable, Equatable, Sendable {
     var projectPath: String?
     /// 非 nil = Agent 对话卡（sessionId 是 chatId，打开走 ChatScreen，不连终端 WS）。
     var chat: MirrorChat?
+    /// 所属桌面标签（仅布局组的卡有）。
+    var tab: LayoutTabMeta? = nil
+    /// 手机启动的会话记下的工作空间名（「手机远程会话」组）。
+    var workspaceName: String? = nil
 
     var isAgentChat: Bool { chat != nil }
     var id: String { sessionId }
@@ -110,6 +114,8 @@ struct MirrorState: Equatable, Sendable {
     var desktopProjectCounts: [String: Int] = [:]
     /// 规范化项目路径 → 手机启动的活会话数（工作区 tab 标「手机打开」）。
     var mobileProjectCounts: [String: Int] = [:]
+    /// 桌面布局条的全部布局（桌面顺序、含没有活会话的布局、不含星标），见 `desktopLayoutInfos`。
+    var desktopLayouts: [DesktopLayoutInfo] = []
 
     var isEmpty: Bool { groups.isEmpty }
     var sessionCount: Int { groups.reduce(0) { $0 + $1.cards.count } }
@@ -147,6 +153,7 @@ func buildMirrorState(
     }
     state.groups = groups
     state.desktopProjectCounts = desktopCounts
+    state.desktopLayouts = desktopLayoutInfos(snapshot)
 
     var mobile: [MirrorCard] = []
     var orphans: [MirrorCard] = []
@@ -157,7 +164,7 @@ func buildMirrorState(
             }
             mobile.append(MirrorCard(sessionId: info.sessionId, title: meta.displayTitle, info: info,
                                      projectName: pathBasename(meta.projectPath), cliTool: meta.cliTool,
-                                     projectPath: meta.projectPath))
+                                     projectPath: meta.projectPath, workspaceName: meta.workspaceName))
         } else if isLiveOrphan(info, now: now) {
             orphans.append(orphanCard(info, record: names[info.sessionId]))
         }
@@ -192,7 +199,7 @@ private func layoutGroups(
             mirror = MirrorCard(sessionId: card.sessionId, title: card.title, info: info,
                                 projectName: card.projectName, cliTool: card.cliTool,
                                 paneOrdinal: card.paneOrdinal, isActiveLeaf: card.isActiveLeaf,
-                                projectPath: card.projectPath)
+                                projectPath: card.projectPath, tab: card.tab)
         case .agentChat:
             mirror = agentChatCard(card, summary: chatById[card.sessionId], listed: chats != nil)
         }
@@ -225,7 +232,7 @@ private func agentChatCard(_ card: SessionCard, summary: AcpChatSummary?, listed
                       info: chatSessionInfo(chat, updatedAt: summary?.updatedAt),
                       projectName: cwd.map(pathBasename), cliTool: chat.engineId,
                       paneOrdinal: card.paneOrdinal, isActiveLeaf: card.isActiveLeaf,
-                      projectPath: cwd, chat: chat)
+                      projectPath: cwd, chat: chat, tab: card.tab)
 }
 
 /// 把对话状态折算成终端口径的 SessionInfo（卡片相位 / 排序 / 计数共用一套）：

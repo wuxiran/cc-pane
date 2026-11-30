@@ -83,7 +83,7 @@ struct MirrorTabView: View {
         switch route {
         case .terminal(let route):
             if let link = link(for: route), let api = link.api {
-                SessionScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
+                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
             } else {
                 ProgressView()
             }
@@ -270,7 +270,7 @@ struct MirrorTabView: View {
         }
         .contextMenu {
             if let opener {
-                Button("在新窗格打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
+                Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
             }
             if killable {
                 Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { pendingKill = (card, computerId) }

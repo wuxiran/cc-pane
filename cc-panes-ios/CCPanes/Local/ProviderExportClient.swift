@@ -43,7 +43,7 @@ struct ProviderExportPayload: Decodable, Sendable, CustomStringConvertible {
     static func reasonLabel(_ reason: String) -> String {
         switch reason {
         case "NO_API_KEY": "电脑上没有填 API Key"
-        case "UNSUPPORTED_TYPE": "该类型不能在手机直连（如 Bedrock / Vertex / 登录态）"
+        case "UNSUPPORTED_TYPE": "该类型不能在\(BuildTarget.deviceNoun)直连（如 Bedrock / Vertex / 登录态）"
         case "SECRET_UNAVAILABLE": "电脑钥匙串读取失败"
         case "NOT_FOUND": "电脑上已删除"
         default: reason

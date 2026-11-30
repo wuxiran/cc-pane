@@ -1,15 +1,20 @@
 import SwiftUI
 
-/// 新建对话：选电脑（含伪电脑「本机 iPhone」；默认上次用的）+ 选引擎（/api/acp/engines）+ 选项目（该电脑的工作空间树）。
+/// 新建对话：选电脑（含伪电脑「本机 iPhone」；默认上次用的）+ 选引擎（/api/acp/engines）+ 选位置。
+/// 位置与桌面同口径：默认在工作空间上开（Agent Chat 常驻工作空间 → 默认工作空间），项目可选（`LaunchTarget`）。
 /// 选「本机 iPhone」时改为选本机供应商 + 模型，对话在手机上直连 LLM API（docs/112 §6）。
 struct NewChatSheet: View {
     let hub: ConnectionHub
+    /// 入口带进来的落点（侧栏工作空间行等）；nil = 桌面默认落点。
+    var preset: LaunchTarget? = nil
     let onCreated: (ChatRoute) -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("ccpanes.lastChatComputer") private var lastComputer = ""
     @State private var computerId = ""
     @State private var engineId: String?
-    @State private var projectPath: String?
+    /// 选中的工作空间 id（nil = 默认落点）与项目 id（nil = 工作空间本身）。
+    @State private var workspaceId: String?
+    @State private var projectId: String?
     @State private var creating = false
     @State private var error: String?
     @AppStorage("ccpanes.lastLocalProvider") private var lastLocalProvider = ""
@@ -25,7 +30,7 @@ struct NewChatSheet: View {
                 Section("在哪里运行") {
                     Picker("在哪台电脑上", selection: $computerId) {
                         ForEach(candidates) { link in Text(hub.name(link.id)).tag(link.id) }
-                        Label(LocalChatListItem.computerName, systemImage: "iphone").tag(LocalChatListItem.computerId)
+                        Label(LocalChatListItem.computerName, systemImage: BuildTarget.deviceSymbol).tag(LocalChatListItem.computerId)
                     }
                 }
                 if isLocal {
@@ -52,6 +57,12 @@ struct NewChatSheet: View {
             }
             .task(id: computerId) {
                 if computerId.isEmpty {
+                    if let preset, candidates.contains(where: { $0.id == preset.computerId }) {
+                        workspaceId = preset.workspace.id
+                        projectId = preset.project?.id
+                        computerId = preset.computerId
+                        return
+                    }
                     computerId = candidates.first { $0.id == lastComputer }?.id
                         ?? (lastComputer == LocalChatListItem.computerId || candidates.isEmpty
                             ? LocalChatListItem.computerId : candidates.first?.id) ?? LocalChatListItem.computerId
@@ -62,7 +73,10 @@ struct NewChatSheet: View {
                     return
                 }
                 engineId = nil
-                projectPath = nil
+                if preset?.computerId != computerId || workspaceId != preset?.workspace.id {
+                    workspaceId = nil
+                    projectId = nil
+                }
                 if let model, model.engines.isEmpty { await model.reload() }
                 if engineId == nil { engineId = sortedEngines.first(where: \.available)?.id }
                 if let workspaces, workspaces.workspaces.isEmpty { await workspaces.reload() }
@@ -73,7 +87,7 @@ struct NewChatSheet: View {
 
     private var canStart: Bool {
         isLocal ? (!localProviderId.isEmpty && !localModelId.trimmingCharacters(in: .whitespaces).isEmpty)
-                : (engineId != nil && projectPath != nil)
+                : (engineId != nil && target?.chatCwd != nil)
     }
 
     private func selectDefaultLocal() {
@@ -89,16 +103,50 @@ struct NewChatSheet: View {
                     if model?.engines.isEmpty ?? true { Text("加载中…").foregroundStyle(.secondary) }
                     ForEach(sortedEngines) { engine in engineRow(engine) }
                 }
-                Section("项目") {
-                    if workspaces?.workspaces.isEmpty ?? true { Text("没有可用项目").foregroundStyle(.secondary) }
-                    ForEach(workspaces?.workspaces ?? []) { ws in
-                        if !ws.projects.isEmpty {
-                            DisclosureGroup(ws.displayName) {
-                                ForEach(ws.projects) { project in projectRow(project) }
-                            }
-                        }
+                locationSection
+    }
+
+    /// 位置：工作空间（默认落点）+ 可选项目，与终端启动器同一套。
+    @ViewBuilder private var locationSection: some View {
+        let options = LaunchTarget.chatWorkspaces(workspaces?.workspaces ?? [])
+        Section {
+            if let target {
+                Picker(selection: Binding(get: { target.workspace.id }, set: { id in
+                    workspaceId = id
+                    projectId = nil
+                })) {
+                    ForEach(options.contains { $0.id == target.workspace.id } ? options : [target.workspace] + options) { ws in
+                        Label(ws.launchLabel, systemImage: ws.isAgentChat ? "cpu" : "square.stack.3d.up").tag(ws.id)
                     }
+                } label: {
+                    Label("工作空间", systemImage: "square.stack.3d.up")
                 }
+                .pickerStyle(.menu)
+                if !target.localProjects.isEmpty {
+                    LaunchProjectPicker(target: target, projectId: $projectId)
+                }
+            } else {
+                Text(workspaces?.loaded == true ? "没有可用的工作空间" : "加载中…").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("位置")
+        } footer: {
+            if let target {
+                Text(target.chatCwd.map { "在 \(abbreviatePath($0)) 中开始。默认在工作空间上开（与电脑端一致），需要时可改到某个项目。" }
+                     ?? (LaunchUnavailableError().errorDescription ?? ""))
+            }
+        }
+    }
+
+    /// 当前落点：所选工作空间（找不到时用入口带进来的）→ 桌面默认落点；项目可选。
+    private var target: LaunchTarget? {
+        let list = workspaces?.workspaces ?? []
+        let chosen = workspaceId.flatMap { id in
+            list.first { $0.id == id } ?? (preset?.workspace.id == id ? preset?.workspace : nil)
+        }
+        guard let ws = chosen ?? LaunchTarget.defaultChatWorkspace(list) else { return nil }
+        return LaunchTarget(computerId: computerId, workspace: ws,
+                            project: projectId.flatMap { id in ws.projects.first { $0.id == id } })
     }
 
     /// 能新建对话的电脑：在线、支持对话、可写。
@@ -135,22 +183,6 @@ struct NewChatSheet: View {
         .disabled(!engine.available)
     }
 
-    private func projectRow(_ project: WorkspaceProject) -> some View {
-        Button {
-            projectPath = project.path
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.displayName).foregroundStyle(.primary)
-                    Text(project.path).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.head)
-                }
-                Spacer()
-                if projectPath == project.path { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-            }
-        }
-    }
-
     private func create() async {
         if isLocal {
             let chat = local.chats.create(providerId: localProviderId,
@@ -160,11 +192,11 @@ struct NewChatSheet: View {
             onCreated(LocalEnvironment.route(chat))
             return
         }
-        guard let engineId, let projectPath, let model else { return }
+        guard let engineId, let cwd = target?.chatCwd, let model else { return }
         creating = true
         defer { creating = false }
         do {
-            let route = try await model.create(engineId: engineId, cwd: projectPath)
+            let route = try await model.create(engineId: engineId, cwd: cwd)
             lastComputer = computerId
             onCreated(route)
         } catch {

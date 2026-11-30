@@ -1,6 +1,6 @@
 pub mod acp;
 pub mod agent_sessions;
-pub mod conversation;
+pub mod automations;
 pub mod device;
 pub mod drama;
 pub mod fork_review;
@@ -68,10 +68,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/status",
             get(terminal::get_session_status),
-        )
-        .route(
-            "/api/sessions/{id}/conversation",
-            get(conversation::get_session_conversation),
         )
         .route(
             "/api/sessions/{id}/output",
@@ -888,6 +884,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/bots/{*rest}", any(mesh::bots_rest))
         .route("/api/contacts", get(mesh::contacts_root))
         .route("/api/contacts/{*rest}", any(mesh::contacts_rest));
+    // 定时任务（docs/95）：同上，原样转给桌面 app 的 /automations/*（无删除路由，只能停用）。
+    let api = api
+        .route(
+            "/api/automations",
+            get(automations::root).post(automations::root),
+        )
+        .route("/api/automations/{*rest}", any(automations::rest));
     let ws = Router::new()
         .route("/ws/{session_id}", get(ws_upgrade))
         .route("/ws/acp/{chat_id}", get(acp::ws_upgrade));
