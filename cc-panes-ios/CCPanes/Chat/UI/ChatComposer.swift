@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// （左：「+」添加 / 合并模型选择器 / 其余配置项；右：上下文用量环 / 发送·停止）。
 /// 工具条只占一行：放不下时把配置项、再把模型按钮折进「⋯」，不截断文字（`ChatToolbarFold`）。
 /// 附件 = 截图 / 照片：「+」里的最近截图 / 照片图库 / 粘贴剪贴板图片、iPad 拖放进输入卡；发送前按 1.8MB 预算压缩。
+/// 语音转录：发送键左侧麦克风，系统语音识别（优先本机），识别结果追加进草稿、不自动发送（`VoiceTranscriber`）。
 struct ChatComposer: View {
     let session: AcpChatSession
     @Binding var draft: String
@@ -20,6 +21,8 @@ struct ChatComposer: View {
     @State private var alert: ComposerAlert?
     @State private var dropTargeted = false
     @State private var addOpen = false
+    @State private var voice = VoiceTranscriber()
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatMetrics) private var metrics
 
     var body: some View {
@@ -31,6 +34,10 @@ struct ChatComposer: View {
                     .padding(.horizontal, 4)
             }
             VStack(alignment: .leading, spacing: 0) {
+                if voice.isActive {
+                    voiceStatus
+                        .padding(.bottom, metrics.narrow ? 8 : 10)
+                }
                 if !attachments.isEmpty {
                     ComposerAttachmentTray(attachments: attachments, removable: !encoding) { id in
                         withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
@@ -53,6 +60,7 @@ struct ChatComposer: View {
                     controlsBar
                     Spacer(minLength: 0)
                     if let usage = session.state.usage { ChatUsageRing(usage: usage) }
+                    micButton
                     actionButton
                 }
                 .padding(.top, metrics.narrow ? 8 : 12)
@@ -89,6 +97,19 @@ struct ChatComposer: View {
             guard !items.isEmpty else { return }
             pickerItems = []
             Task { await loadPicked(items) }
+        }
+        .onDisappear { voice.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { voice.cancel() }
+        }
+        .alert("语音输入不可用", isPresented: Binding(get: { voice.alert != nil }, set: { if !$0 { voice.alert = nil } }),
+               presenting: voice.alert) { info in
+            if info.canOpenSettings, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("打开设置") { UIApplication.shared.open(url) }
+            }
+            Button("好", role: .cancel) {}
+        } message: { info in
+            Text(info.message)
         }
         .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {
             Button("好") {}
@@ -299,6 +320,65 @@ struct ChatComposer: View {
         }
     }
 
+    // MARK: - 语音
+
+    /// 麦克风（32pt ghost 圆，同「+」）：点一下开始录音转写，再点停止；录音中红底白图标脉冲。
+    /// 只改草稿，所以只读 / 压缩中禁用。
+    private var micButton: some View {
+        let recording = voice.phase == .recording
+        let busy = voice.phase == .authorizing || voice.phase == .finishing
+        return Button {
+            voice.toggle { text in draft = VoiceDraft.append(text, to: draft) }
+        } label: {
+            Group {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: recording ? "mic.fill" : "mic")
+                        .font(.system(size: 15, weight: recording ? .semibold : .regular))
+                        .symbolEffect(.pulse, isActive: recording)
+                }
+            }
+            .foregroundStyle(recording ? Color.white : CT.textSecondary)
+            .frame(width: 32, height: 32)
+            .background(recording ? CT.danger : .clear, in: Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(session.readOnly || encoding || busy)
+        .opacity(session.readOnly || encoding ? 0.5 : 1)
+        .accessibilityLabel(recording ? "停止语音输入" : "语音输入")
+        .accessibilityHint("识别的文字会追加到输入框，不会自动发送")
+        .accessibilityIdentifier("composer-mic")
+    }
+
+    /// 录音中：输入框上方一行实时识别文字。
+    private var voiceStatus: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "waveform")
+                .foregroundStyle(CT.danger)
+                .symbolEffect(.variableColor.iterative, isActive: voice.phase == .recording)
+            Text(voiceStatusText)
+                .foregroundStyle(voice.partial.isEmpty ? CT.textTertiary : CT.textPrimary)
+                .lineLimit(3)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(CT.font(metrics.proseSize))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(CT.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var voiceStatusText: String {
+        switch voice.phase {
+        case .authorizing: "正在请求麦克风与语音识别权限…"
+        case .finishing: voice.partial.isEmpty ? "正在识别…" : voice.partial
+        default: voice.partial.isEmpty ? "正在听…再点麦克风结束" : voice.partial
+        }
+    }
+
     /// 发送 / 停止：32pt 圆，text-primary 底 + 面板色图标（桌面同款），不可发送时 30% 透明。
     @ViewBuilder private var actionButton: some View {
         if session.isGenerating {
@@ -362,7 +442,7 @@ struct ChatComposer: View {
 
     private func controlsRow(_ controls: ChatSessionControls, fold: ChatToolbarFold) -> some View {
         HStack(spacing: 2) {
-            if fold != .allFolded, controls.model != nil || controls.effort != nil {
+            if fold != .allFolded, controls.hasPicker {
                 ChatModelButton(engineId: engineId, controls: controls, disabled: controlsDisabled, apply: applyControl)
             }
             if fold == .full {
