@@ -10,6 +10,7 @@ import { useDevicesStore } from "@/stores/useDevicesStore";
 import type { OpenTerminalOptions } from "@/types";
 import type { DeviceSummary } from "@/types/device";
 import AddDeviceDialog from "./AddDeviceDialog";
+import ConnectedClientsSection from "./ConnectedClientsSection";
 import DeviceCard from "./DeviceCard";
 import DeviceTokenDialog from "./DeviceTokenDialog";
 import { useDevicesController, type AddDeviceRequest } from "./useDevicesController";
@@ -80,6 +81,26 @@ export default function DevicesView({ onOpenTerminal }: DevicesViewProps) {
 
   const addDirect = () => openAdd({ kind: "direct" } satisfies AddDeviceRequest);
 
+  const otherComputersFooter = others.length > 0 ? (
+    <section className="mt-3 flex flex-col gap-1" aria-label={t("machines.otherComputers")}>
+      <div className="flex items-center gap-1.5 px-1">
+        <span className="text-[length:var(--text-micro)] font-medium" style={{ color: "var(--app-text-secondary)" }}>
+          {t("machines.otherComputers")}
+        </span>
+        <span className="text-[length:var(--text-micro)] tabular-nums" style={{ color: "var(--app-text-tertiary)" }}>
+          {others.length}
+        </span>
+      </div>
+      {others.map((device) => renderCard(device))}
+    </section>
+  ) : machines.length > 0 ? (
+    <div className="mt-3 flex">
+      <TextButton onClick={addDirect} testId="machines-add-other-inline">
+        + {t("machines.addOtherComputer")}
+      </TextButton>
+    </div>
+  ) : null;
+
   const slot: MachineDevicesSlot = {
     title: t("machines.title"),
     otherCount: others.length,
@@ -106,25 +127,12 @@ export default function DevicesView({ onOpenTerminal }: DevicesViewProps) {
         <TextButton onClick={addDirect}>+ {t("machines.addOtherComputer")}</TextButton>
       </div>
     ),
-    footer: others.length > 0 ? (
-      <section className="mt-3 flex flex-col gap-1" aria-label={t("machines.otherComputers")}>
-        <div className="flex items-center gap-1.5 px-1">
-          <span className="text-[length:var(--text-micro)] font-medium" style={{ color: "var(--app-text-secondary)" }}>
-            {t("machines.otherComputers")}
-          </span>
-          <span className="text-[length:var(--text-micro)] tabular-nums" style={{ color: "var(--app-text-tertiary)" }}>
-            {others.length}
-          </span>
-        </div>
-        {others.map((device) => renderCard(device))}
-      </section>
-    ) : machines.length > 0 ? (
-      <div className="mt-3 flex">
-        <TextButton onClick={addDirect} testId="machines-add-other-inline">
-          + {t("machines.addOtherComputer")}
-        </TextButton>
-      </div>
-    ) : null,
+    footer: (
+      <>
+        {otherComputersFooter}
+        <ConnectedClientsSection />
+      </>
+    ),
   };
 
   return (
