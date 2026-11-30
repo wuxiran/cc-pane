@@ -158,6 +158,8 @@ impl WebAccessLifecycle {
         }
 
         // Unix：把子进程放进自己的进程组，之后可整组收；Windows：spawn 后再挂 Job。
+        // macOS：由本 app 直接 spawn（进程组不影响 TCC 归属），它拉起的会话的隐私授权
+        // 记在 CC-Panes 名下；不要改成经 launchd / open / disclaim 启动。
         configure_command(&mut command);
 
         let mut child = command.spawn().map_err(|error| {

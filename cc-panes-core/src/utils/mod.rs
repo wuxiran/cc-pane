@@ -9,6 +9,7 @@ pub mod error_codes;
 pub mod git_command;
 pub mod host_path;
 pub mod launch_request;
+pub mod macos_privacy;
 pub mod orchestrator_manifest;
 pub mod orchestrator_manifest_lifecycle;
 pub mod path_normalize;

@@ -18,6 +18,8 @@ struct DeviceInfo: Decodable, Sendable, Equatable {
     var defaultCwd: String?
     var headless: Bool?
     var instanceId: String?
+    /// macOS 完全磁盘访问权限（MacPrivacyHint.swift）；非 macOS / 旧服务端缺失。
+    var macPrivacy: MacPrivacyInfo?
 }
 
 enum PairingError: LocalizedError, Equatable {

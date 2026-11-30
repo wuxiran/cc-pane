@@ -34,6 +34,11 @@ pub struct DeviceInfo {
     /// 旧服务端没有这个字段。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// macOS 隐私保护（TCC）：这台电脑的 CC-Panes 是否有完全磁盘访问权限。没有时，
+    /// 会话里的 CLI 访问桌面/文稿/下载/iCloud/外接盘会在电脑屏幕上弹系统确认框——远程端
+    /// 看不到，据此给一次性提示。非 macOS 与旧服务端缺失。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_privacy: Option<cc_panes_core::utils::macos_privacy::MacPrivacyStatus>,
 }
 
 /// 本机实例 id（设备令牌服务不可用时缺省）。
@@ -53,6 +58,7 @@ pub async fn get_device_info(State(state): State<AppState>) -> Json<DeviceInfo> 
         default_cwd: state.default_cwd.clone(),
         headless: state.web_auth.require_auth(),
         instance_id: instance_id(&state),
+        mac_privacy: cc_panes_core::utils::macos_privacy::probe_mac_privacy(),
     })
 }
 

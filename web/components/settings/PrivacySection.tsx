@@ -5,6 +5,7 @@ import { Shield } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PrivacySettings } from "@/types";
 import { SettingsBlock, SettingsSection, SettingsSwitchRow } from "./layout";
+import MacPrivacyNotice from "./MacPrivacyNotice";
 
 interface PrivacySectionProps {
   value: PrivacySettings;
@@ -22,24 +23,30 @@ export default function PrivacySection({ value, onChange }: PrivacySectionProps)
   const { t } = useTranslation("settings");
 
   return (
-    <SettingsSection>
-      {/* 说明作为卡片首行：这些功能会真实调用模型，默认关闭，打开后入口才出现 */}
-      <SettingsBlock className="flex items-start gap-2 py-3">
-        <Shield aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--app-accent)]" />
-        <p className="m-0 text-[length:var(--text-small)] leading-5 text-[var(--app-text-secondary)]">
-          {t("privacy.notice")}
-        </p>
-      </SettingsBlock>
-      {FEATURES.map(({ id, labelKey, descKey }) => (
-        <SettingsSwitchRow
-          key={id}
-          id={`privacy-${id}`}
-          title={t(labelKey)}
-          description={t(descKey)}
-          checked={value[id] === true}
-          onCheckedChange={(checked) => onChange({ ...value, [id]: checked === true })}
-        />
-      ))}
-    </SettingsSection>
+    <>
+      {/* macOS 完全磁盘访问权限提示：只在 macOS 桌面端且状态可判定时出现 */}
+      <div className="mb-4 empty:hidden">
+        <MacPrivacyNotice variant="settings" />
+      </div>
+      <SettingsSection>
+        {/* 说明作为卡片首行：这些功能会真实调用模型，默认关闭，打开后入口才出现 */}
+        <SettingsBlock className="flex items-start gap-2 py-3">
+          <Shield aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--app-accent)]" />
+          <p className="m-0 text-[length:var(--text-small)] leading-5 text-[var(--app-text-secondary)]">
+            {t("privacy.notice")}
+          </p>
+        </SettingsBlock>
+        {FEATURES.map(({ id, labelKey, descKey }) => (
+          <SettingsSwitchRow
+            key={id}
+            id={`privacy-${id}`}
+            title={t(labelKey)}
+            description={t(descKey)}
+            checked={value[id] === true}
+            onCheckedChange={(checked) => onChange({ ...value, [id]: checked === true })}
+          />
+        ))}
+      </SettingsSection>
+    </>
   );
 }

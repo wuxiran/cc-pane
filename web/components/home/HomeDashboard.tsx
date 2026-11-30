@@ -20,6 +20,7 @@ import HomeWorkbench from "./HomeWorkbench";
 import HomeAgentInstall from "./HomeAgentInstall";
 import HomeRecentProjects from "./HomeRecentProjects";
 import HomeSetupDialogs from "./HomeSetupDialogs";
+import MacPrivacyNotice from "@/components/settings/MacPrivacyNotice";
 import type { OpenTerminalOptions } from "@/types";
 
 interface HomeDashboardProps {
@@ -143,6 +144,9 @@ export default function HomeDashboard({ onOpenTerminal }: HomeDashboardProps) {
               </>
             }
           />
+
+          {/* macOS 未授权完全磁盘访问时的可关闭提示（非 macOS / 已授权 / 不再提示 时不渲染） */}
+          <MacPrivacyNotice variant="home" />
 
           {/* 对 agent 说：首页只发起，对话在工作区的 agent-chat 标签里进行 */}
           <HomeAgentPrompt />
