@@ -12,7 +12,7 @@ interface DeviceAccessRowProps {
   onRevoke: (record: DeviceAccessRecord) => void;
 }
 
-function useActivityText(record: DeviceAccessRecord, now: number) {
+export function useActivityText(record: DeviceAccessRecord, now: number) {
   const { t } = useTranslation("settings");
   const seen = describeLastSeen(record.lastSeenAt, now);
   switch (seen.kind) {

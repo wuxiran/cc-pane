@@ -910,6 +910,16 @@
       "createPairing": "Create pairing",
       "empty": "No paired devices yet.",
       "pairedAt": "Paired {{date}}"
+    },
+    "clients": {
+      "title": "Connected phones & tablets",
+      "actions": "Actions for {{name}}",
+      "empty": "No phone or tablet has connected yet. Generate a pairing code in Settings, then scan or enter it in CC-Panes on your iPhone or iPad.",
+      "goPair": "Pair a device",
+      "webDisabled": "Web access is off, so phones and tablets cannot reach this computer.",
+      "devicesNotAllowed": "Other devices are not allowed to connect. Pairing codes are unavailable and phones or tablets may not reach this computer.",
+      "openSettings": "Open Web access settings",
+      "loadFailed": "Could not load connected devices: {{error}}"
     }
   },
   "rightDock.chat": "Chat",

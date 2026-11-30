@@ -1,7 +1,7 @@
 // 设置 → 设备与访问 → 已授权的客户端：允许其他电脑上的 CC-Panes 连接本机（docs/111 阶段 4）。
 // 开关随设置表单一起保存；配对码与已配对设备列表即时生效。每台已配对设备一行，可单独移除。
 // 第二个列表是网页登录会话；底部「撤销其他全部」一次清掉设备令牌与网页会话。
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/components/ui/toast";
 import { Copy, Loader2, Plus, X } from "lucide-react";
@@ -14,7 +14,6 @@ import {
 } from "@/components/settings/layout";
 import {
   cancelDevicePairing,
-  listDeviceAccess,
   revokeDeviceAccess,
   startDevicePairing,
   type DeviceAccessRecord,
@@ -27,6 +26,7 @@ import DeviceAccessRow from "./DeviceAccessRow";
 import WebSessionsList, { useWebSessions } from "./WebSessionsList";
 import { PairingTtlSelect, RevokeOthersRow } from "./DeviceAccessExtras";
 import { DEFAULT_PAIRING_TTL, type PairingTtl } from "./deviceAccessFormat";
+import { useDeviceAccessList } from "./useDeviceAccessList";
 import { getErrorMessage } from "@/utils";
 
 interface DeviceAccessPanelProps {
@@ -45,28 +45,17 @@ export default function DeviceAccessPanel({ allowDevices, onAllowDevicesChange }
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [records, setRecords] = useState<DeviceAccessRecord[]>([]);
+  // 列表只是展示用，读不到不影响设置页其余部分（读失败时保持空列表）
+  const access = useDeviceAccessList();
+  const records = access.records ?? [];
+  const { now, reload } = access;
   const [ttl, setTtl] = useState<PairingTtl>(DEFAULT_PAIRING_TTL);
-  const [now, setNow] = useState(() => Date.now());
   const webSessions = useWebSessions();
-
-  const reload = useCallback(async () => {
-    try {
-      setRecords((await listDeviceAccess()) ?? []);
-    } catch {
-      // 列表只是展示用，读不到不影响设置页其余部分
-    }
-  }, []);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
 
   // 在线状态 / 「x 分钟前」随时间变化：每 30 秒刷新一次列表与当前时间
   const reloadWebSessions = webSessions.reload;
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setNow(Date.now());
       void reload();
       void reloadWebSessions();
     }, 30_000);

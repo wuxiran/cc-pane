@@ -43,6 +43,8 @@ vi.mock("@/services/deviceService", () => ({
   pairDevice: vi.fn(),
   setDeviceToken: vi.fn(async () => undefined),
   onDeployProgress: vi.fn(async () => () => {}),
+  listDeviceAccess: vi.fn(async () => []),
+  revokeDeviceAccess: vi.fn(async () => undefined),
 }));
 
 import * as deviceService from "@/services/deviceService";

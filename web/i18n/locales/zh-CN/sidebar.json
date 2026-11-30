@@ -910,6 +910,16 @@
       "createPairing": "创建配对",
       "empty": "还没有已配对的设备。",
       "pairedAt": "配对于 {{date}}"
+    },
+    "clients": {
+      "title": "已连接的手机 / 平板",
+      "actions": "{{name}} 的操作",
+      "empty": "还没有手机或平板连接本机。在设置里生成配对码，用 iPhone / iPad 上的 CC-Panes 扫码或输入配对码即可连接。",
+      "goPair": "去配对",
+      "webDisabled": "Web 访问未开启，手机和平板连不上本机。",
+      "devicesNotAllowed": "未允许其他设备连接，无法生成配对码，手机和平板可能连不上本机。",
+      "openSettings": "打开 Web 访问设置",
+      "loadFailed": "读取已连接设备失败：{{error}}"
     }
   },
   "rightDock.chat": "对话",
