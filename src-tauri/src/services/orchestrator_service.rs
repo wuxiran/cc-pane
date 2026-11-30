@@ -9,6 +9,8 @@
 //! - 项目路径白名单校验
 //! - 请求频率限制
 
+#[path = "orchestrator_service/bot_tools.rs"]
+mod bot_tools;
 #[path = "orchestrator_service/create_worktree.rs"]
 mod create_worktree;
 #[path = "orchestrator_service/dispatch_retry.rs"]
@@ -33,6 +35,7 @@ mod tab_message_recovery;
 mod tab_messaging;
 #[path = "orchestrator_service/worker_report_requests.rs"]
 mod worker_report_requests;
+use bot_tools::{McpCreateBotParams, McpGetBotParams, McpUpdateBotParams};
 use create_worktree::McpCreateWorktreeParams;
 use github_tools::{
     McpGhCiLogsParams, McpGhCiRerunParams, McpGhIssueListParams, McpGhIssueViewParams,
@@ -8261,6 +8264,30 @@ impl McpToolHandler {
         extensions: Extensions,
     ) -> String {
         self.message_contact_impl(params, extensions).await
+    }
+
+    /// 新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。
+    /// 新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。
+    #[tool]
+    async fn create_bot(&self, Parameters(params): Parameters<McpCreateBotParams>) -> String {
+        self.create_bot_impl(params).await
+    }
+
+    /// 修改本机 Bot 的名字 / 人设 / 引擎 / 工作目录 / 头像，只改传了的字段。
+    /// 改引擎或目录会结束当前线程；远程权限与自动放行不能经此修改，也没有删除工具（删除只在 UI）。
+    #[tool]
+    async fn update_bot(
+        &self,
+        Parameters(params): Parameters<McpUpdateBotParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.update_bot_impl(params, extensions).await
+    }
+
+    /// 读本机某个 Bot 的完整设置（人设、引擎、目录、远程权限档），按 id 或名字查。
+    #[tool]
+    async fn get_bot(&self, Parameters(params): Parameters<McpGetBotParams>) -> String {
+        self.get_bot_impl(params)
     }
 
     /// 当前分支的 PR：状态、review 结论、CI checks 摘要。pr=null 表示没有 PR。

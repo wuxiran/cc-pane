@@ -105,6 +105,11 @@ message_tab(tabId, message, submit?)
 - tab 不存在、不是终端、没有活会话时返回 `错误: …`。`sessionState` 含义：`running` 已挂载；`detached` 会话在后台活着但所在布局未挂载（照样可投）；`restoring` / `idle` 且 `sessionId=null` 是真没恢复，先让用户切过去。
 - `list_sessions` 每条会话也带 `tabId` / `tabTitle` / `layoutName` / `paneId` / `projectPath` / `cliTool`（拿不到就省略；标签已关只给 `originTabId`）。
 
+## Bot 通讯录
+
+- `list_contacts(refresh?)`：本机 Bot + 已配对电脑上共享的 Bot，按电脑分组；`message_contact(bot, text, device?, waitReply?, timeoutSecs?)` 给其中一个发消息（默认等回复）。
+- 新建 / 修改 Bot 不在 core：`"$CC_PANES_CTL" --json call create_bot --arg name=… --arg engineId=claude`（`update_bot` / `get_bot` 同理，见 `ccpanes-admin`）。新建的 Bot 不共享、不自动放行，远程权限只能在桌面 UI 改；没有删除工具。
+
 ## leader / worker
 
 - `register_plan_leader(planPath, projectPath, sessionId, …)`：`sessionId` 是 leader 自己的 PTY 会话 ID（环境变量 `CC_PANES_PTY_SESSION_ID`）。从 dsh 网页会话调用时传 `leaderKind="dsh"`，`sessionId` 可空串，worker 回执会以聊天消息送回。
