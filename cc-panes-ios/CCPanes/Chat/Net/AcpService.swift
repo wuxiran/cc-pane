@@ -23,6 +23,10 @@ protocol AcpService: Sendable {
     func stop(chatId: String) async throws
     /// 打开事件流（afterSeq 续传）。流结束 = 连接关闭，最后一帧为 `.closed`。
     func openStream(chatId: String, afterSeq: Int) async -> AsyncStream<AcpFrame>
+    /// 换引擎（`POST /api/acp/handoff`）：在同一目录用目标引擎新建对话，回交接摘要（dryRun 只取预览）。
+    func handoff(sourceChatId: String, targetEngineId: String, items: [JSONValue], dryRun: Bool) async throws -> ChatHandoffResult
+    /// 带交接摘要的 prompt：摘要作为第一个 text 块，其后同普通 prompt（桌面 submitReservedPrompt）。
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String, context: String) async throws
 }
 
 extension AcpService {
@@ -30,6 +34,15 @@ extension AcpService {
     func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
         guard images.isEmpty else { throw AcpError.other("这个对话不支持发送图片") }
         try await prompt(chatId: chatId, text: text, promptId: promptId)
+    }
+
+    /// 默认实现：不支持换引擎的服务（Bot 通讯录转发）。
+    func handoff(sourceChatId: String, targetEngineId: String, items: [JSONValue], dryRun: Bool) async throws -> ChatHandoffResult {
+        throw AcpError.other("这个对话不支持切换引擎")
+    }
+
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String, context: String) async throws {
+        throw AcpError.other("这个对话不支持上下文交接")
     }
 }
 

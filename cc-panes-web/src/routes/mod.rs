@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod acp_handoff;
 pub mod agent_sessions;
 pub mod automations;
 pub mod device;
@@ -874,10 +875,17 @@ pub fn build_router(state: AppState) -> Router {
         );
 
     // ACP 移动桥（docs/112 §3）：鉴权与只读守卫同其他 /api/*，之后原样转给桌面 app。
-    let api = api.route(
-        "/api/acp/{*rest}",
-        any(acp::proxy_rest).layer(axum::extract::DefaultBodyLimit::max(acp::ACP_BODY_LIMIT)),
-    );
+    // Claude → Codex 上下文接续（摘要在 cc-panes-core，建会话 / 首条消息经 orchestrator）。
+    let api = api
+        .route(
+            "/api/acp/handoff",
+            post(acp_handoff::handoff)
+                .layer(axum::extract::DefaultBodyLimit::max(acp::ACP_BODY_LIMIT)),
+        )
+        .route(
+            "/api/acp/{*rest}",
+            any(acp::proxy_rest).layer(axum::extract::DefaultBodyLimit::max(acp::ACP_BODY_LIMIT)),
+        );
     // Bot 组网（docs/112 §5）：同上，原样转给桌面 app 的 /mesh/*。
     let api = api
         .route("/api/bots", get(mesh::bots_root))

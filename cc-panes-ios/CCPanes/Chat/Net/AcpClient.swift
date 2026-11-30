@@ -37,7 +37,15 @@ final class AcpClient: AcpService {
     }
 
     func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
-        let body = Self.promptBody(text: text, images: images, promptId: promptId)
+        try await sendPrompt(chatId: chatId, body: Self.promptBody(text: text, images: images, promptId: promptId))
+    }
+
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String, context: String) async throws {
+        try await sendPrompt(chatId: chatId,
+                             body: Self.promptBody(text: text, images: images, promptId: promptId, context: context))
+    }
+
+    private func sendPrompt(chatId: String, body: JSONValue) async throws {
         // 兜底：服务端默认 2MB 上限超了是静默 413，发之前就拦下并说清楚（压缩层正常不会走到这里）
         let size = (try? Self.encode(body).count) ?? 0
         if size > PromptBudget.maxBodyBytes {
@@ -56,8 +64,10 @@ final class AcpClient: AcpService {
 
     /// `{blocks, promptId}`：promptId 由客户端生成，服务端随 `user_prompt` 事件回带，用来抵消本地回显。
     /// 图片块在前、文本块在后（同桌面 `buildPromptBlocks`）；只有图片时不带空文本块。
-    static func promptBody(text: String, images: [PromptImage] = [], promptId: String) -> JSONValue {
-        var blocks = images.map(\.block)
+    /// `context`：换引擎后的交接摘要，作为最前面的 text 块（桌面 submitReservedPrompt 同序）。
+    static func promptBody(text: String, images: [PromptImage] = [], promptId: String, context: String? = nil) -> JSONValue {
+        var blocks = context.map { [JSONValue.object(["type": .string("text"), "text": .string($0)])] } ?? []
+        blocks += images.map(\.block)
         if !text.isEmpty || images.isEmpty {
             blocks.append(.object(["type": .string("text"), "text": .string(text)]))
         }
@@ -87,6 +97,14 @@ final class AcpClient: AcpService {
         let _: JSONValue = try await send("DELETE", chatPath(chatId), body: nil)
     }
 
+    func handoff(sourceChatId: String, targetEngineId: String, items: [JSONValue], dryRun: Bool) async throws -> ChatHandoffResult {
+        let body = ChatHandoff.requestBody(sourceChatId: sourceChatId, targetEngineId: targetEngineId, items: items,
+                                           dryRun: dryRun)
+        // 换引擎要等电脑端拉起新引擎（首启可能经 npx 下载），超时放宽到与新建对话同级。
+        return try await send("POST", "/api/acp/handoff", body: body, timeout: dryRun ? nil : 240,
+                              mapError: ChatHandoff.error(status:body:))
+    }
+
     func openStream(chatId: String, afterSeq: Int) async -> AsyncStream<AcpFrame> {
         AcpSocket(request: socketRequest(chatId: chatId, afterSeq: afterSeq)).open()
     }
@@ -110,11 +128,13 @@ final class AcpClient: AcpService {
         try await send("GET", path, body: nil)
     }
 
-    private func send<T: Decodable>(_ method: String, _ path: String, body: JSONValue?) async throws -> T {
+    private func send<T: Decodable>(_ method: String, _ path: String, body: JSONValue?, timeout: TimeInterval? = nil,
+                                    mapError: (Int, Data) -> AcpError = AcpError.from(status:body:)) async throws -> T {
         // chatPath 已做百分号编码；用字符串拼接避免 appending(path:) 二次编码。
         guard let url = URL(string: api.baseURL.absoluteString + path) else { throw AcpError.other("地址无效") }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if let timeout { request.timeoutInterval = timeout }
         api.authorize(&request)
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -130,7 +150,7 @@ final class AcpClient: AcpService {
         switch status {
         case 200..<300: break
         case 401: throw api.unauthorizedError()
-        default: throw AcpError.from(status: status, body: data)
+        default: throw mapError(status, data)
         }
         do {
             return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("null".utf8) : data)

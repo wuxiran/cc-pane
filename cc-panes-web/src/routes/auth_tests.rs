@@ -432,3 +432,6 @@ mod web_sessions;
 
 #[path = "acp_tests.rs"]
 mod acp;
+
+#[path = "acp_handoff_tests.rs"]
+mod acp_handoff;

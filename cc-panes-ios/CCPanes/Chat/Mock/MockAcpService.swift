@@ -88,6 +88,36 @@ actor MockAcpService: AcpService {
                                         images: images, promptId: promptId, config: chats[chatId]?.config ?? [:]))
     }
 
+    /// mock 换引擎：同目录新建目标引擎对话；摘要只按上传条目计数（不经电脑端规则）。
+    func handoff(sourceChatId: String, targetEngineId: String, items: [JSONValue], dryRun: Bool) async throws -> ChatHandoffResult {
+        guard let source = chats[sourceChatId]?.summary else { throw AcpError.other("原对话已不在电脑端运行，无法接续") }
+        guard source.engineId != targetEngineId else { throw AcpError.other("这个对话已经在用这个引擎了") }
+        let from = AcpEngineStyle.label(source.engineId), to = AcpEngineStyle.label(targetEngineId)
+        let count = { (type: String) in items.filter { $0["type"]?.string == type }.count }
+        let context = items.isEmpty ? nil
+            : "\(ChatHandoff.contextPrefix)\n（mock）\(from) → \(to)：\(items.count) 条对话条目\n</handoff_context>"
+        let preview = context.map { ChatHandoffPreview(
+            fromLabel: from, toLabel: to, userMessages: count("user"), assistantMessages: count("assistant"),
+            omittedMessages: 0, fileCount: 0, files: [], contextChars: $0.count) }
+        let cwd = source.cwd ?? ""
+        var result = ChatHandoffResult(dryRun: dryRun, targetEngineId: targetEngineId, cwd: cwd, fromLabel: from,
+                                       toLabel: to, preview: preview, context: context)
+        guard !dryRun else { return result }
+        result.chatId = try await create(engineId: targetEngineId, cwd: cwd, resumeAcpSessionId: nil).chatId
+        return result
+    }
+
+    func prompt(chatId: String, text: String, images: [PromptImage], promptId: String, context: String) async throws {
+        guard let s = chats[chatId]?.summary else { throw AcpError.other("对话不存在") }
+        var steps = MockAcpScript.reply(chatId: chatId, engine: s.engineId, cwd: s.cwd ?? "", prompt: text,
+                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:])
+        steps[0] = .emit(delayMs: 0, kind: "user_prompt", payload: .from([
+            "promptId": promptId, "origin": "mobile",
+            "blocks": [["type": "text", "text": context], ["type": "text", "text": text]],
+        ]))
+        run(chatId, steps)
+    }
+
     func setConfigOption(chatId: String, configId: String, value: String) async throws {
         guard chats[chatId] != nil else { throw AcpError.other("对话不存在") }
         chats[chatId]?.config[configId] = value
