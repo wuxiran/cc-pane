@@ -27,6 +27,8 @@ export function useServeErrorText() {
         return error.url
           ? t("webAccessSection.tailscale.serve.errors.needsApproval", { url: error.url })
           : t("webAccessSection.tailscale.serve.errors.needsApprovalNoUrl");
+      case "apiUnauthorized":
+        return t("webAccessSection.tailscale.serve.errors.apiUnauthorized", { status: error.status });
       case "permissionDenied":
       case "failed":
         return t(`webAccessSection.tailscale.serve.errors.${error.kind}`, { detail: error.detail });
@@ -34,6 +36,16 @@ export function useServeErrorText() {
         return t(`webAccessSection.tailscale.serve.errors.${error.kind}`);
     }
   };
+}
+
+/** 凭证相关操作的失败文案：与 Serve 共用分类，只有「其他失败」换成不带 serve 字样的说法。 */
+export function useCredentialErrorText() {
+  const { t } = useTranslation("settings");
+  const serveErrorText = useServeErrorText();
+  return (error: TailscaleServeError): string =>
+    error.kind === "failed"
+      ? t("webAccessSection.tailscale.credentials.errors.failed", { detail: error.detail })
+      : serveErrorText(error);
 }
 
 // 同一条失败原因重复点击只保留一条提示，不叠多层。

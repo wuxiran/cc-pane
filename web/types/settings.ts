@@ -340,7 +340,12 @@ export interface WebAccessSettings {
   /** 允许远程来源强制抢占终端写权限（默认关，与 Rust `allow_remote_force_adopt` 同口径） */
   allowRemoteForceAdopt?: boolean;
   allowDevices?: boolean; // 允许其他 CC-Panes 设备凭令牌连接本机（docs/111）
+  /** CC-Panes 替用户管 Tailscale 到哪一层（默认 none；密钥只存系统钥匙串，不在设置里） */
+  tailscaleCredentialMode?: TailscaleCredentialMode;
 }
+
+/** Tailscale 凭证管理层级（与 Rust `TailscaleCredentialMode` 同口径） */
+export type TailscaleCredentialMode = "none" | "guided" | "authKey" | "api";
 
 /** Orchestrator（HTTP+MCP server）绑定模式 */
 export type OrchestratorBindMode = "auto" | "loopback" | "all";

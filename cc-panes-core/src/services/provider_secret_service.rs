@@ -36,8 +36,13 @@ struct SystemSecretBackend {
 
 impl SystemSecretBackend {
     fn new() -> Self {
+        Self::scoped("provider-secret")
+    }
+
+    /// 同一套钥匙串后端、另一个命名空间（例如 Tailscale 凭证），条目互不可见。
+    fn scoped(scope: &str) -> Self {
         Self {
-            service_name: format!("cc-panes:{}:provider-secret", APP_DIR_NAME),
+            service_name: format!("cc-panes:{}:{scope}", APP_DIR_NAME),
             available: OnceLock::new(),
         }
     }
@@ -175,6 +180,11 @@ impl ProviderSecretStore {
     /// 系统钥匙串。
     pub fn system() -> Self {
         Self::with_backend(Arc::new(SystemSecretBackend::new()))
+    }
+
+    /// 系统钥匙串里的另一个命名空间：给供应商密钥以外的凭证复用同一套读写与可用性探测。
+    pub fn system_scoped(scope: &str) -> Self {
+        Self::with_backend(Arc::new(SystemSecretBackend::scoped(scope)))
     }
 
     /// 内存后端（测试用；行为等同「钥匙串可用」）。

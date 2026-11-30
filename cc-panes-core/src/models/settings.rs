@@ -1184,6 +1184,24 @@ pub struct WebAccessSettings {
     /// 浏览器访问仍受 allow_lan + 密码约束，未带令牌的局域网请求一律拒绝。
     #[serde(default)]
     pub allow_devices: bool,
+    /// CC-Panes 替用户管 Tailscale 到哪一层（默认不管）。密钥本身只存系统钥匙串，不进设置文件。
+    #[serde(default)]
+    pub tailscale_credential_mode: TailscaleCredentialMode,
+}
+
+/// Tailscale 凭证管理层级，用户在「设备与访问 → Tailscale」里自己选。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TailscaleCredentialMode {
+    /// 不管理：只读探测 + 用户点击才执行 `tailscale serve`，绝不执行 `tailscale up`。
+    #[default]
+    None,
+    /// 只引导登录：点击时执行 `tailscale up` 并给出浏览器授权链接，不保存任何密钥。
+    Guided,
+    /// 保存一个 auth key，点击时用它登录本机。
+    AuthKey,
+    /// 保存 API 访问令牌：可登录本机、查看并批准 tailnet 设备、开启 HTTPS。
+    Api,
 }
 
 impl WebAccessSettings {
@@ -1556,6 +1574,7 @@ impl Default for WebAccessSettings {
             remote_authenticated_write: false,
             allow_remote_force_adopt: false,
             allow_devices: false,
+            tailscale_credential_mode: TailscaleCredentialMode::None,
         }
     }
 }

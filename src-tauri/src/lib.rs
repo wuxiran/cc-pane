@@ -612,9 +612,16 @@ use commands::{
     submit_to_session,
     supplement_external_providers,
     sync_spec_tasks,
+    tailscale_credential_clear,
+    tailscale_credential_save,
+    tailscale_credentials_get_status,
+    tailscale_login,
     tailscale_serve_get_status,
     tailscale_serve_start,
     tailscale_serve_stop,
+    tailscale_tailnet_authorize_device,
+    tailscale_tailnet_enable_https,
+    tailscale_tailnet_overview,
     take_pending_import,
     test_cli_launcher,
     test_im_channel,
@@ -2205,6 +2212,7 @@ pub fn run() {
         .manage(mesh_peer_repo)
         .manage(terminal_backend_state)
         .manage(keep_awake_service)
+        .manage(Arc::new(services::TailscaleCredentialService::system()))
         .manage(launch_history_service)
         .manage(session_relocation_service)
         .manage(usage_stats_service)
@@ -3926,9 +3934,16 @@ pub fn run() {
             web_session_revoke,
             orchestrator_rotation_impact,
             rotate_orchestrator_token,
+            tailscale_credential_clear,
+            tailscale_credential_save,
+            tailscale_credentials_get_status,
+            tailscale_login,
             tailscale_serve_get_status,
             tailscale_serve_start,
             tailscale_serve_stop,
+            tailscale_tailnet_authorize_device,
+            tailscale_tailnet_enable_https,
+            tailscale_tailnet_overview,
             get_local_device_info,
             // SSH Machine 命令
             list_ssh_machines,

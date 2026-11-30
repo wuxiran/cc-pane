@@ -201,6 +201,7 @@ export type {
   OrchestratorLifecycle,
   OrchestratorStatus,
   TailscaleStatus,
+  TailscaleCredentialMode,
   EnvironmentInfo,
   PackageManagerId,
   WallpaperSettings,

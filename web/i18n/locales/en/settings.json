@@ -372,7 +372,7 @@
     },
     "tailscale": {
       "title": "Tailscale remote access (recommended)",
-      "description": "Securely access the Web app from your own devices through Tailscale Serve: no LAN exposure is needed and the service stays bound to localhost. Detection is read-only; tailscale serve runs only when you click Turn on / Turn off. CC-Panes never stores Tailscale credentials.",
+      "description": "Reach the Web UI securely from your own devices through Tailscale Serve: no LAN exposure, the server stays bound to this machine. Detection is read-only; tailscale serve only runs when you click turn on / off. CC-Panes stores no Tailscale credentials by default. Below you can choose how much it manages for you.",
       "detect": "Detect",
       "cliNotFound": "Tailscale CLI not detected. Install it and try again: https://tailscale.com/download",
       "notRunning": "Tailscale is installed but not running{{state}}. Run",
@@ -399,7 +399,62 @@
           "needsApprovalNoUrl": "Serve isn't enabled on your tailnet yet. Ask an admin to enable HTTPS / Serve in the Tailscale admin console, then try again.",
           "permissionDenied": "Not allowed to change the Tailscale Serve config. On Linux, run sudo tailscale set --operator=$USER and try again. Details: {{detail}}",
           "passwordRequired": "Access through Tailscale Serve counts as remote. Set an access password under Sign-in first.",
-          "failed": "tailscale serve failed: {{detail}}"
+          "failed": "tailscale serve failed: {{detail}}",
+          "managementDisabled": "This level of credential management isn't turned on. Pick a level above and save settings first.",
+          "credentialMissing": "The key this level needs hasn't been saved yet.",
+          "keychainUnavailable": "No system keychain is available on this computer, and CC-Panes won't store Tailscale keys in a plain file. Use \"Guided sign-in\" instead.",
+          "invalidCredential": "That key doesn't look right: auth keys start with tskey-auth-, API access tokens start with tskey-api-.",
+          "apiUnauthorized": "Tailscale rejected this API token (HTTP {{status}}): it may be expired, revoked, or missing permission for this action."
+        }
+      },
+      "credentials": {
+        "title": "Credential management",
+        "modes": {
+          "none": "Off",
+          "guided": "Guided sign-in",
+          "authKey": "Auth key",
+          "api": "API token"
+        },
+        "modeHints": {
+          "none": "CC-Panes doesn't sign in to Tailscale and stores no keys. If Tailscale disconnects, run tailscale up in a terminal yourself.",
+          "guided": "Nothing is stored. \"Sign in to Tailscale\" runs tailscale up and gives you the approval link to open in a browser.",
+          "authKey": "Stores one auth key in the system keychain. When Tailscale is signed out, \"Connect\" uses it to sign this computer in.",
+          "api": "Stores an API access token in the system keychain. Besides signing this computer in, it can list the devices on your tailnet, approve waiting devices, and turn on HTTPS. This token can manage your whole tailnet, so only use it on your own computer."
+        },
+        "saveFirst": "This level takes effect once settings are saved.",
+        "keychainUnavailable": "No system keychain is available on this computer, so keys can't be stored. Use \"Guided sign-in\" instead.",
+        "authKeyLabel": "Auth key",
+        "authKeyPlaceholder": "tskey-auth-…",
+        "apiTokenLabel": "API access token",
+        "apiTokenPlaceholder": "tskey-api-…",
+        "save": "Save to keychain",
+        "clear": "Remove",
+        "saved": "Stored in the system keychain",
+        "savedOk": "Saved to the system keychain",
+        "cleared": "Removed from the system keychain",
+        "leftoverAuthKey": "An auth key saved earlier is still in the keychain. The current level doesn't use it.",
+        "leftoverApiToken": "An API token saved earlier is still in the keychain. The current level doesn't use it.",
+        "login": "Sign in to Tailscale",
+        "connect": "Connect",
+        "connected": "Tailscale connected",
+        "openAuthUrl": "Open this link in a browser to finish signing in, then click Detect:",
+        "open": "Open",
+        "tailnet": {
+          "load": "View tailnet",
+          "refresh": "Refresh",
+          "httpsOn": "HTTPS is on for this tailnet.",
+          "httpsOff": "HTTPS isn't on for this tailnet yet. Tailscale Serve needs it.",
+          "httpsUnknown": "This token can't read the HTTPS setting.",
+          "enableHttps": "Turn on HTTPS",
+          "httpsEnabled": "HTTPS turned on for the tailnet",
+          "devices": "Devices ({{count}})",
+          "noDevices": "No devices on this tailnet yet.",
+          "pending": "Waiting for approval",
+          "authorize": "Approve",
+          "authorized": "Approved {{name}}"
+        },
+        "errors": {
+          "failed": "Something went wrong: {{detail}}"
         }
       }
     },

@@ -41,6 +41,8 @@ mod screenshot_service;
 mod session_prompt_service;
 mod skill_market_catalog;
 mod skill_market_service;
+pub(crate) mod tailscale_api;
+pub(crate) mod tailscale_credentials;
 pub(crate) mod tailscale_service;
 mod task_queue_worker;
 mod terminal_backend_state;
@@ -92,6 +94,11 @@ pub use screenshot_service::{CaptureResult, ScreenshotService};
 pub use session_prompt_service::extract_last_prompt;
 pub use skill_market_catalog::CATEGORY_IDS as SKILL_MARKET_CATEGORY_IDS;
 pub use skill_market_service::{SkillMarketEntry, SkillMarketService};
+pub use tailscale_api::{TailnetOverview, TailscaleApi};
+pub use tailscale_credentials::{
+    tailscale_login_interactive, tailscale_login_with_key, TailscaleCredentialKind,
+    TailscaleCredentialService, TailscaleCredentialStatus, TailscaleLoginStatus,
+};
 pub use tailscale_service::{
     detect_tailscale, tailscale_serve_disable, tailscale_serve_enable, tailscale_serve_status,
     TailscaleServeError, TailscaleServeStatus, TailscaleStatus,
