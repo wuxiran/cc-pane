@@ -192,8 +192,8 @@ struct ChatSelectButton: View {
     }
 }
 
-/// 合并模型选择器（桌面 ChatModelPicker）：触发器 = 引擎图标 + 「模型 · 档位」；
-/// 弹出 = 模型列表 + 右列「推理」档位（窄屏改为上下排）+ 底部模式。
+/// 合并模型选择器（桌面 ChatModelPicker）：触发器 = 引擎图标 + 「模型 · 档位 · 权限模式」；
+/// 弹出 = 「模型」列表 + 右列「推理」档位（窄屏改为上下排）+ 底部「权限模式」；只有一类时只显示那一节。
 struct ChatModelButton: View {
     let engineId: String
     let controls: ChatSessionControls
@@ -204,12 +204,12 @@ struct ChatModelButton: View {
 
     var body: some View {
         Button { open = true } label: {
-            ChatChipLabel(symbol: AcpEngineStyle.symbol(engineId), text: controls.modelLabel ?? AcpEngineStyle.label(engineId),
+            ChatChipLabel(symbol: AcpEngineStyle.symbol(engineId), text: controls.pickerLabel ?? AcpEngineStyle.label(engineId),
                           active: open)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .accessibilityLabel("模型：\(controls.modelLabel ?? "默认")")
+        .accessibilityLabel("模型与权限模式：\(controls.pickerLabel ?? "默认")")
         .accessibilityIdentifier("chat-model-picker")
         .chatPopover(isPresented: $open) { popover }
         #if DEBUG
@@ -222,8 +222,11 @@ struct ChatModelButton: View {
         let height = columns
             ? ChatPopoverSizing.height(groups: [controls.model].compactMap { $0 }, headers: 1)
             : ChatPopoverSizing.height(groups: [controls.model, controls.effort].compactMap { $0 })
+        let hasTop = controls.model != nil || controls.effort != nil
         return VStack(spacing: 0) {
-            if columns {
+            if !hasTop {
+                EmptyView()
+            } else if columns {
                 HStack(alignment: .top, spacing: 0) {
                     ScrollView { modelRows.padding(6) }
                     Rectangle().fill(CT.border).frame(width: 1)
@@ -242,7 +245,7 @@ struct ChatModelButton: View {
             }
             if let mode = controls.mode {
                 // 桌面把模式放在选择器底部（footer）；这里直接列出，免得 popover 里再套 popover
-                Rectangle().fill(CT.border).frame(height: 1)
+                if hasTop { Rectangle().fill(CT.border).frame(height: 1) }
                 ChatGroupRows(group: mode, disabled: disabled) { pick(mode, $0) }
                     .padding(6)
             }

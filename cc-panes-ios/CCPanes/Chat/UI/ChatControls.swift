@@ -1,7 +1,8 @@
 import Foundation
 
 /// 输入区底栏的会话控件（对齐桌面 `ChatSessionControls`）：
-/// - 合并模型选择器：模型 + 推理档位（`thought_level` 配置项）+ 底部模式；
+/// - 合并模型选择器：模型 + 推理档位（`thought_level` 配置项）+ 底部权限模式；触发器文字带上模式友好名
+///   （「Opus · 默认权限」，不再单独露出 `default` 这种原始 id）；
 /// - 「+」菜单里的模式组（桌面 `ChatAddMenu` 同样带模式单选）；
 /// - 其余 select 配置项各一个紧凑下拉。
 /// 纯 UI 层派生：只读 `AcpChatSnapshot`（含 raw 里的 `description`，Core 模型没带），不改数据层。
@@ -49,6 +50,15 @@ struct ChatSessionControls: Equatable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// 合并选择器触发器文字：「模型 · 档位 · 权限模式」（缺哪段省哪段；模式未选时不占位）。
+    var pickerLabel: String? {
+        let parts = [model?.currentName, effort?.currentName, mode?.currentName].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 底栏是否显示合并选择器（只有模式时也显示，模式不再只能从「+」里找）。
+    var hasPicker: Bool { model != nil || effort != nil || mode != nil }
+
     init(model: ChatPickerGroup? = nil, effort: ChatPickerGroup? = nil, mode: ChatPickerGroup? = nil,
          extras: [ChatPickerGroup] = []) {
         self.model = model
@@ -67,10 +77,12 @@ struct ChatSessionControls: Equatable {
         var mode: ChatPickerGroup?
         var model: ChatPickerGroup?
         if !snapshot.modes.isEmpty {
-            mode = ChatPickerGroup(target: .mode, title: "模式", symbol: "slider.horizontal.3",
+            mode = ChatPickerGroup(target: .mode, title: "权限模式", symbol: "slider.horizontal.3",
                                    current: snapshot.currentModeId,
-                                   choices: snapshot.modes.map { ChatPickerChoice(id: $0.id, name: $0.name,
-                                                                                  description: modeDescriptions[$0.id]) })
+                                   choices: snapshot.modes.map {
+                                       ChatPickerChoice(id: $0.id, name: ComposerSessionPicker.modeName($0.id, choices: snapshot.modes),
+                                                        description: modeDescriptions[$0.id])
+                                   })
         }
         if !snapshot.models.isEmpty {
             model = ChatPickerGroup(target: .model, title: "模型", symbol: "cpu",
@@ -92,13 +104,26 @@ struct ChatSessionControls: Equatable {
                 current: option.currentValue,
                 choices: option.choices.map { ChatPickerChoice(id: $0.id, name: $0.name, description: descriptions[$0.id]) })
             switch option.category {
-            case "mode" where mode == nil: mode = group
+            case "mode" where mode == nil: mode = Self.friendlyMode(group)
             case "model" where model == nil: model = group
             case "thought_level" where effort == nil: effort = group
             default: extras.append(group)
             }
         }
         self.init(model: model, effort: effort, mode: mode, extras: extras)
+    }
+
+    /// 配置项形式的模式：同样换成友好名、标题统一为「权限模式」。
+    private static func friendlyMode(_ group: ChatPickerGroup) -> ChatPickerGroup {
+        var out = group
+        let plain = group.choices.map { AcpChoice(id: $0.id, name: $0.name) }
+        out.title = "权限模式"
+        out.choices = group.choices.map { choice in
+            var c = choice
+            c.name = ComposerSessionPicker.modeName(choice.id, choices: plain)
+            return c
+        }
+        return out
     }
 
     /// 桌面 ConfigOptionSelectors 的类别图标（lucide → SF Symbols）。
@@ -134,7 +159,7 @@ enum ChatToolbarFold: Int, CaseIterable, Equatable {
 
     /// 按控件内容给出 ViewThatFits 依次尝试的形态（去掉没意义的档）。
     static func candidates(for controls: ChatSessionControls) -> [ChatToolbarFold] {
-        let hasModel = controls.model != nil || controls.effort != nil
+        let hasModel = controls.hasPicker
         var out: [ChatToolbarFold] = []
         if hasModel || !controls.extras.isEmpty { out.append(.full) }
         if hasModel && !controls.extras.isEmpty { out.append(.extrasFolded) }
