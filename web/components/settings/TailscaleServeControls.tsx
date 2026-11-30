@@ -36,7 +36,16 @@ export function useServeErrorText() {
   };
 }
 
-export default function TailscaleServeControls({ onCopy }: { onCopy: (text: string) => void }) {
+// 同一条失败原因重复点击只保留一条提示，不叠多层。
+const SERVE_ERROR_TOAST_ID = "tailscale-serve-error";
+
+interface TailscaleServeControlsProps {
+  onCopy: (text: string) => void;
+  /** 已保存的设置里是否已开启登录并设了访问密码；false 时「一键开启」置灰并在按钮下说明原因。 */
+  passwordReady?: boolean;
+}
+
+export default function TailscaleServeControls({ onCopy, passwordReady = true }: TailscaleServeControlsProps) {
   const { t } = useTranslation("settings");
   const errorText = useServeErrorText();
   const [status, setStatus] = useState<TailscaleServeStatus | null>(null);
@@ -58,18 +67,24 @@ export default function TailscaleServeControls({ onCopy }: { onCopy: (text: stri
     try {
       const outcome = apply(await (action === "start" ? startTailscaleServe() : stopTailscaleServe()));
       if (outcome.error) {
-        toastErr(errorText(outcome.error));
+        // 「没设密码」已在按钮下方红字说明，不再重复弹窗
+        if (outcome.error.kind !== "passwordRequired") {
+          toastErr(errorText(outcome.error), { id: SERVE_ERROR_TOAST_ID });
+        }
       } else {
         toastOk(t(action === "start" ? "webAccessSection.tailscale.serve.enabled" : "webAccessSection.tailscale.serve.disabled"));
       }
     } catch (reason) {
-      toastErr(String(reason));
+      toastErr(String(reason), { id: SERVE_ERROR_TOAST_ID });
     } finally {
       setBusy(null);
     }
   };
 
   const active = Boolean(status?.active);
+  // 关闭永远可点；开启要求先有访问密码（后端同样会拒绝，这里提前说明）
+  const blockedByPassword = !active && !passwordReady;
+  const shownError: TailscaleServeError | null = blockedByPassword ? { kind: "passwordRequired" } : error;
   return (
     <div className="flex flex-col gap-2" data-testid="tailscale-serve-controls">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -87,7 +102,7 @@ export default function TailscaleServeControls({ onCopy }: { onCopy: (text: stri
             type="button"
             size="sm"
             variant={active ? "outline" : "secondary"}
-            disabled={busy !== null}
+            disabled={busy !== null || blockedByPassword}
             onClick={() => void run(active ? "stop" : "start")}
             data-testid={active ? "tailscale-serve-stop" : "tailscale-serve-start"}
           >
@@ -96,9 +111,9 @@ export default function TailscaleServeControls({ onCopy }: { onCopy: (text: stri
           </Button>
         </div>
       </div>
-      {error ? (
+      {shownError ? (
         <p className={`${LINE_CLASS} whitespace-pre-wrap break-words`} style={{ color: "var(--app-status-danger)" }} data-testid="tailscale-serve-error">
-          {errorText(error)}
+          {errorText(shownError)}
         </p>
       ) : null}
       <SettingsHint>{t("webAccessSection.tailscale.serve.hint")}</SettingsHint>
