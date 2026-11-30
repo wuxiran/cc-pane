@@ -614,6 +614,10 @@ fn ccchan_window(app: &AppHandle) -> AppResult<WebviewWindow> {
     .always_on_top(true)
     .visible_on_all_workspaces(true)
     .skip_taskbar(true)
+    // 宠物窗口平时不是 key window（不抢焦点）。macOS 下 WKWebView 默认不接受
+    // first mouse：第一下点击只用来激活窗口、不派发给网页，控件条按钮/角色单击
+    // 因此「点了没反应」。浮在最上层的小工具窗口应当一点即响应。
+    .accept_first_mouse(true)
     .build()
     .map_err(|error| AppError::from(format!("Failed to create ccchan window: {error}")))?;
     let app = app.clone();
