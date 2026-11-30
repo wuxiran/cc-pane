@@ -43,6 +43,11 @@ export type TailscaleServeError =
   | { kind: "needsApproval"; url: string | null }
   | { kind: "permissionDenied"; detail: string }
   | { kind: "passwordRequired" }
+  | { kind: "managementDisabled" }
+  | { kind: "credentialMissing" }
+  | { kind: "keychainUnavailable" }
+  | { kind: "invalidCredential" }
+  | { kind: "apiUnauthorized"; status: number }
   | { kind: "failed"; detail: string };
 
 export interface TailscaleServeOutcome {
@@ -89,4 +94,77 @@ export function startTailscaleServe(): Promise<TailscaleServeOutcome> {
 
 export function stopTailscaleServe(): Promise<TailscaleServeOutcome> {
   return invokeOrApi<TailscaleServeOutcome>("tailscale_serve_stop", undefined, DESKTOP_ONLY);
+}
+
+// ── Tailscale 凭证管理（用户在设置里主动开启后才可用；密钥只进系统钥匙串，从不回传前端）──
+
+export type TailscaleCredentialKind = "authKey" | "apiToken";
+
+export interface TailscaleCredentialStatus {
+  keychainAvailable: boolean;
+  authKeySaved: boolean;
+  apiTokenSaved: boolean;
+}
+
+export interface TailscaleLoginStatus {
+  connected: boolean;
+  /** 需要在浏览器里打开完成登录的链接（只在引导登录时出现） */
+  authUrl: string | null;
+}
+
+export interface TailnetDevice {
+  id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  addresses: string[];
+  user: string;
+  /** false = 还在等管理员批准 */
+  authorized: boolean;
+  lastSeen: string | null;
+}
+
+export interface TailnetOverview {
+  devices: TailnetDevice[];
+  /** null = 令牌读不到这项设置 */
+  httpsEnabled: boolean | null;
+}
+
+export interface TailscaleOutcome<T> {
+  value: T | null;
+  error: TailscaleServeError | null;
+}
+
+export function getTailscaleCredentialStatus(): Promise<TailscaleCredentialStatus> {
+  return invokeOrApi<TailscaleCredentialStatus>("tailscale_credentials_get_status", undefined, DESKTOP_ONLY);
+}
+
+export function saveTailscaleCredential(
+  kind: TailscaleCredentialKind,
+  value: string,
+): Promise<TailscaleOutcome<TailscaleCredentialStatus>> {
+  return invokeOrApi("tailscale_credential_save", { kind, value }, DESKTOP_ONLY);
+}
+
+export function clearTailscaleCredential(
+  kind: TailscaleCredentialKind,
+): Promise<TailscaleOutcome<TailscaleCredentialStatus>> {
+  return invokeOrApi("tailscale_credential_clear", { kind }, DESKTOP_ONLY);
+}
+
+/** 按已保存的凭证管理层级登录本机 Tailscale。 */
+export function loginTailscale(): Promise<TailscaleOutcome<TailscaleLoginStatus>> {
+  return invokeOrApi("tailscale_login", undefined, DESKTOP_ONLY);
+}
+
+export function getTailnetOverview(): Promise<TailscaleOutcome<TailnetOverview>> {
+  return invokeOrApi("tailscale_tailnet_overview", undefined, DESKTOP_ONLY);
+}
+
+export function enableTailnetHttps(): Promise<TailscaleOutcome<TailnetOverview>> {
+  return invokeOrApi("tailscale_tailnet_enable_https", undefined, DESKTOP_ONLY);
+}
+
+export function authorizeTailnetDevice(deviceId: string): Promise<TailscaleOutcome<TailnetOverview>> {
+  return invokeOrApi("tailscale_tailnet_authorize_device", { deviceId }, DESKTOP_ONLY);
 }

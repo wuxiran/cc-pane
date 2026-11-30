@@ -5,13 +5,29 @@ import { RefreshCw } from "lucide-react";
 import { toastErr, toastOk } from "@/lib/feedback";
 import { Button } from "@/components/ui/button";
 import { settingsService } from "@/services";
-import type { TailscaleStatus } from "@/types";
+import type { TailscaleCredentialMode, TailscaleStatus } from "@/types";
 import { SettingsBlock, SettingsHint, SettingsSection } from "./layout";
+import TailscaleCredentialControls from "./TailscaleCredentialControls";
 import TailscaleServeControls from "./TailscaleServeControls";
 
 const STATUS_LINE_CLASS = "m-0 text-[length:var(--text-small)] leading-5";
 
-export default function WebAccessTailscaleSection({ port, passwordReady }: { port: number; passwordReady?: boolean }) {
+interface WebAccessTailscaleSectionProps {
+  port: number;
+  passwordReady?: boolean;
+  /** 设置草稿里的凭证管理层级 / 已保存的层级 / 改层级（进草稿，随设置一起保存） */
+  credentialMode: TailscaleCredentialMode;
+  savedCredentialMode: TailscaleCredentialMode;
+  onCredentialModeChange: (mode: TailscaleCredentialMode) => void;
+}
+
+export default function WebAccessTailscaleSection({
+  port,
+  passwordReady,
+  credentialMode,
+  savedCredentialMode,
+  onCredentialModeChange,
+}: WebAccessTailscaleSectionProps) {
   const { t } = useTranslation("settings");
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [detectingTailscale, setDetectingTailscale] = useState(false);
@@ -86,6 +102,13 @@ export default function WebAccessTailscaleSection({ port, passwordReady }: { por
             </SettingsHint>
           </>
         )}
+        <TailscaleCredentialControls
+          mode={credentialMode}
+          savedMode={savedCredentialMode}
+          onModeChange={onCredentialModeChange}
+          tailscale={tailscale}
+          onConnected={() => void detectTailscale()}
+        />
       </SettingsBlock>
     </SettingsSection>
   );

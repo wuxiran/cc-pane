@@ -30,6 +30,12 @@ vi.mock("@/services/deviceService", () => ({
   revokeDeviceAccess: vi.fn(async () => undefined),
 }));
 
+// Tailscale 凭证管理区块一挂载就读钥匙串状态（桌面命令），这里给个「什么都没存」的回应
+vi.mock("@/services/accessService", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/accessService")>()),
+  getTailscaleCredentialStatus: vi.fn(async () => ({ keychainAvailable: true, authKeySaved: false, apiTokenSaved: false })),
+}));
+
 vi.mock("@/services/updaterService", () => ({
   checkUpdateSilent: vi.fn(async () => undefined),
   checkForAppUpdates: vi.fn(async () => undefined),

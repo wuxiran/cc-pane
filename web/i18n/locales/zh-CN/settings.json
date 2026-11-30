@@ -372,7 +372,7 @@
     },
     "tailscale": {
       "title": "Tailscale 远程访问（推荐）",
-      "description": "通过 Tailscale Serve 从你自己的设备安全访问 Web 端：无需开局域网、服务保持仅本机监听。检测是只读的；只有你点击「一键开启 / 关闭」时才会执行 tailscale serve，CC-Panes 不保存任何 Tailscale 凭证。",
+      "description": "通过 Tailscale Serve 从你自己的设备安全访问 Web 端：无需开局域网、服务保持仅本机监听。检测是只读的；只有你点击「一键开启 / 关闭」时才会执行 tailscale serve。CC-Panes 默认不保存任何 Tailscale 凭证，需要时可在下面自己选择让它管到哪一层。",
       "detect": "检测",
       "cliNotFound": "未检测到 tailscale CLI。安装后再来：https://tailscale.com/download",
       "notRunning": "Tailscale 已安装但未运行{{state}}。请先在终端执行",
@@ -399,7 +399,62 @@
           "needsApprovalNoUrl": "你的 tailnet 还没有开启 Serve，需要管理员在 Tailscale 后台开启 HTTPS / Serve 后再试。",
           "permissionDenied": "没有权限修改 Tailscale Serve 配置。Linux 上可执行 sudo tailscale set --operator=$USER 后重试。详情：{{detail}}",
           "passwordRequired": "经 Tailscale Serve 进来的访问按远程处理，请先在「登录认证」里设置访问密码。",
-          "failed": "tailscale serve 执行失败：{{detail}}"
+          "failed": "tailscale serve 执行失败：{{detail}}",
+          "managementDisabled": "还没有开启这一层凭证管理。先在上面选好层级并保存设置。",
+          "credentialMissing": "这一层需要的密钥还没保存。",
+          "keychainUnavailable": "这台电脑没有可用的系统钥匙串，CC-Panes 不会把 Tailscale 密钥存成明文文件。可以改用「只引导登录」。",
+          "invalidCredential": "密钥格式不对：auth key 以 tskey-auth- 开头，API 访问令牌以 tskey-api- 开头。",
+          "apiUnauthorized": "Tailscale 拒绝了这个 API 令牌（HTTP {{status}}）：令牌可能已过期、被撤销，或没有这项操作的权限。"
+        }
+      },
+      "credentials": {
+        "title": "凭证管理",
+        "modes": {
+          "none": "不管理",
+          "guided": "只引导登录",
+          "authKey": "Auth key",
+          "api": "API 令牌"
+        },
+        "modeHints": {
+          "none": "CC-Panes 不登录 Tailscale，也不保存任何密钥。Tailscale 掉线时请自己在终端执行 tailscale up。",
+          "guided": "不保存任何密钥。点「登录 Tailscale」时执行 tailscale up，并给出要在浏览器里打开的授权链接。",
+          "authKey": "把一个 auth key 存进系统钥匙串。Tailscale 没登录时，点「连接」就用它登录这台电脑。",
+          "api": "把 API 访问令牌存进系统钥匙串。除了登录这台电脑，还能查看 tailnet 里的设备、批准等待中的设备、开启 HTTPS。这个令牌能管理你的整个 tailnet，请只在自己的电脑上使用。"
+        },
+        "saveFirst": "设置保存后，这一层才会生效。",
+        "keychainUnavailable": "这台电脑没有可用的系统钥匙串，无法保存密钥。可以改用「只引导登录」。",
+        "authKeyLabel": "Auth key",
+        "authKeyPlaceholder": "tskey-auth-…",
+        "apiTokenLabel": "API 访问令牌",
+        "apiTokenPlaceholder": "tskey-api-…",
+        "save": "保存到钥匙串",
+        "clear": "清除",
+        "saved": "已保存在系统钥匙串",
+        "savedOk": "已保存到系统钥匙串",
+        "cleared": "已从系统钥匙串清除",
+        "leftoverAuthKey": "钥匙串里还留着以前保存的 auth key，当前层级不会用到它。",
+        "leftoverApiToken": "钥匙串里还留着以前保存的 API 令牌，当前层级不会用到它。",
+        "login": "登录 Tailscale",
+        "connect": "连接",
+        "connected": "Tailscale 已连接",
+        "openAuthUrl": "在浏览器里打开下面的链接完成登录，然后点「检测」：",
+        "open": "打开",
+        "tailnet": {
+          "load": "查看 tailnet",
+          "refresh": "刷新",
+          "httpsOn": "tailnet 已开启 HTTPS。",
+          "httpsOff": "tailnet 还没开启 HTTPS，Tailscale Serve 需要它。",
+          "httpsUnknown": "这个令牌读不到 HTTPS 设置。",
+          "enableHttps": "开启 HTTPS",
+          "httpsEnabled": "已为 tailnet 开启 HTTPS",
+          "devices": "设备（{{count}}）",
+          "noDevices": "tailnet 里还没有设备。",
+          "pending": "待批准",
+          "authorize": "批准",
+          "authorized": "已批准 {{name}}"
+        },
+        "errors": {
+          "failed": "操作失败：{{detail}}"
         }
       }
     },

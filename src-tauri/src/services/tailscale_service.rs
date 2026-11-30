@@ -2,8 +2,9 @@
 //!
 //! 安全边界（借鉴 claude_codex_bridge 的模型）：探测只执行 `tailscale status --json`；
 //! `tailscale serve` 只在用户点「一键开启 / 关闭」时执行（[`tailscale_serve_enable`] /
-//! [`tailscale_serve_disable`]），绝不自动执行，也绝不执行 `tailscale up`，
-//! 不读写任何 Tailscale 凭证/ACL。测试只覆盖输出解析，不运行 CLI。
+//! [`tailscale_serve_disable`]），绝不自动执行。本文件不执行 `tailscale up`、不读写凭证；
+//! 用户在设置里**主动开启**凭证管理后的登录与 API 调用在 `tailscale_credentials` /
+//! `tailscale_api` 里，默认（不管理）时那两处一律拒绝。测试只覆盖输出解析，不运行 CLI。
 
 use serde::Serialize;
 use std::io::Read;
@@ -111,18 +112,33 @@ pub enum TailscaleServeError {
     },
     /// Web 访问没有设置密码：经 Serve 进来的流量算远程访问，必须先有密码
     PasswordRequired,
+    /// 用户没有在设置里开启这一层凭证管理
+    ManagementDisabled,
+    /// 这一层需要的密钥还没保存
+    CredentialMissing,
+    /// 没有可用的系统钥匙串：不保存密钥（不退回明文文件）
+    KeychainUnavailable,
+    /// 密钥格式不对（前缀不是这一层接受的类型）
+    InvalidCredential,
+    /// Tailscale API 拒绝了令牌（失效 / 权限不足）
+    ApiUnauthorized {
+        status: u16,
+    },
     Failed {
         detail: String,
     },
 }
 
-struct RunOutput {
-    success: bool,
-    timed_out: bool,
-    text: String,
+pub(super) struct RunOutput {
+    pub(super) success: bool,
+    pub(super) timed_out: bool,
+    pub(super) text: String,
 }
 
-fn run_tailscale(args: &[&str], timeout: Duration) -> Result<RunOutput, TailscaleServeError> {
+pub(super) fn run_tailscale(
+    args: &[&str],
+    timeout: Duration,
+) -> Result<RunOutput, TailscaleServeError> {
     let mut child = Command::new(tailscale_binary())
         .args(args)
         .current_dir(std::env::temp_dir())
@@ -259,7 +275,7 @@ pub fn tailscale_serve_disable(port: u16) -> Result<TailscaleServeStatus, Tailsc
     tailscale_serve_status(port)
 }
 
-fn truncate(text: &str) -> String {
+pub(super) fn truncate(text: &str) -> String {
     text.trim().chars().take(500).collect()
 }
 
