@@ -56,6 +56,7 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 }
 
 /// 调 orchestrator 并解析 JSON：2xx → Ok；其余（含 503 / 透传的业务错误）→ 可直接回给客户端的 Response。
+#[allow(clippy::result_large_err)] // Err 是直接回给客户端的 axum Response，只走一次，不值得装箱
 async fn upstream_json(
     state: &AppState,
     method: Method,
@@ -119,6 +120,7 @@ struct Source {
     snapshot: Option<Value>,
 }
 
+#[allow(clippy::result_large_err)]
 async fn load_source(state: &AppState, chat_id: &str, origin: &str) -> Result<Source, Response> {
     let chats = upstream_json(state, Method::GET, "/acp/chats", origin, None).await?;
     let row = chats
@@ -173,6 +175,7 @@ struct Prepared {
     from_label: String,
 }
 
+#[allow(clippy::result_large_err)]
 async fn prepare(state: &AppState, body: &HandoffBody, origin: &str) -> Result<Prepared, Response> {
     let source = load_source(state, &body.source_chat_id, origin).await?;
     let requested = body.target_engine_id.trim();
