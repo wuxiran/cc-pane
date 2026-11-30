@@ -156,7 +156,7 @@ struct PaletteRow: Identifiable {
             groups.append(("在项目中新建会话", projects(hub).filter { matches($0.title) || matches($0.subtitle ?? "") }))
         case .all:
             groups.append(("已打开的标签", bench.tabs.enumerated().compactMap { index, tab in
-                let title = hub.title(for: tab.item)
+                let title = hub.title(for: tab)
                 guard matches(title) else { return nil }
                 return PaletteRow(id: "tab:" + tab.id.uuidString, title: title, subtitle: nil,
                                   symbol: hub.symbol(for: tab.item), shortcut: index < 9 ? "⌘\(index + 1)" : nil,

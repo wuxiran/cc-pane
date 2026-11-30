@@ -11,6 +11,9 @@ struct IPadHomeView: View {
     let router: HomeRouter
     let status: HomeStatusContext
     @SceneStorage("ipad.workbench") private var stored = ""
+    /// 侧栏面板宽度（拖分隔线调整，随窗口恢复）。
+    @SceneStorage("ipad.sidebar.width") private var sidebarWidth = Double(SidebarWidth.defaultWidth)
+    @State private var windowWidth: CGFloat = 0
     @State private var bench = WorkbenchState()
     @State private var restored = false
     @State private var palette: CommandPalette.Mode?
@@ -24,11 +27,14 @@ struct IPadHomeView: View {
             if bench.sidebarVisible {
                 IPadSidebar(hub: hub, bench: $bench, status: status, actions: sidebarActions)
                     .environment(\.deckOpener, opener)
+                    .environment(\.ipadSidebarPanelWidth, panelWidth)
                     .transition(.move(edge: .leading))
                     .gesture(DragGesture(minimumDistance: 30).onEnded { value in
                         if value.translation.width < -80, abs(value.translation.height) < 60 { setSidebar(false) }
                     })
-                Divider().ignoresSafeArea()
+                SidebarResizeHandle(width: panelWidth, enabled: bench.sidebarPanelOpen, window: windowWidth,
+                                    onCommit: { next in withAnimation(.snappy(duration: 0.2)) { sidebarWidth = Double(next) } },
+                                    onCollapse: { withAnimation(.snappy(duration: 0.22)) { bench.collapseSidebarPanel() } })
             }
             VStack(spacing: 0) {
                 LayoutTopBarHost(hub: hub, bench: $bench)
@@ -38,6 +44,7 @@ struct IPadHomeView: View {
             }
             .overlay(alignment: .leading) { if !bench.sidebarVisible { edgeSwipe } }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .overlay {
             if let palette {
                 CommandPalette(hub: hub, bench: bench, mode: palette, onAction: perform(palette:),
@@ -105,6 +112,11 @@ struct IPadHomeView: View {
         } else {
             panel = next
         }
+    }
+
+    /// 面板实际宽度：存的值按当前窗口宽再夹一次（转竖屏 / 台前调度缩窗时自动让位）。
+    private var panelWidth: CGFloat {
+        SidebarWidth.clamp(CGFloat(sidebarWidth), window: windowWidth > 0 ? windowWidth : nil)
     }
 
     private func setSidebar(_ visible: Bool) {

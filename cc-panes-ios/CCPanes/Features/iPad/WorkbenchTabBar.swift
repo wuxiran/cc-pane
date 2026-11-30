@@ -7,8 +7,10 @@ struct WorkbenchTabBar: View {
     @Binding var bench: WorkbenchState
     let onNewSession: () -> Void
     let onNewChat: () -> Void
-    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
-    @Environment(\.openWindow) private var openWindow
+    /// 正在内联重命名的标签。
+    @State private var renaming: UUID?
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -59,29 +61,37 @@ struct WorkbenchTabBar: View {
     private func chip(_ tab: WorkbenchTab, index: Int) -> some View {
         let active = bench.activeTab?.id == tab.id
         let cell = bench.split == .one ? nil : bench.cell(of: tab.id)
-        let title = hub.title(for: tab.item)
-        let label = chipLabel(tab, title: title, active: active, cell: cell)
+        let title = hub.title(for: tab)
+        let editing = renaming == tab.id
+        let label = chipLabel(tab, title: title, active: active, cell: cell, editing: editing)
         return label
             .font(.subheadline.weight(active ? .semibold : .regular))
             .padding(.leading, 10)
             .padding(.trailing, 6)
             .frame(height: 32)
-            .background { ChipBackground(active: active, shown: cell != nil) }
+            .background { ChipBackground(active: active || editing, shown: cell != nil) }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .onTapGesture { bench.show(tab.id) }
+            .onTapGesture { if !editing { bench.show(tab.id) } }
+            // 桌面：双击标签名重命名（单击照常立即切换，不等双击判定）
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if !editing { startRename(tab) } })
             .hoverEffect(.highlight)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("标签 \(index + 1)：\(title)\(active ? "，当前" : "")")
             .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
-            .contextMenu { chipMenu(tab) }
+            .accessibilityAction(named: "重命名") { startRename(tab) }
+            .contextMenu { if !editing { menu(tab) } }
     }
 
-    private func chipLabel(_ tab: WorkbenchTab, title: String, active: Bool, cell: Int?) -> some View {
+    private func chipLabel(_ tab: WorkbenchTab, title: String, active: Bool, cell: Int?, editing: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: hub.symbol(for: tab.item))
                 .imageScale(.small)
                 .foregroundStyle(active ? Color.accentColor : .secondary)
-            Text(title).lineLimit(1).frame(maxWidth: 180, alignment: .leading)
+            if editing {
+                renameField(tab, placeholder: hub.title(for: tab.item))
+            } else {
+                Text(title).lineLimit(1).frame(maxWidth: 180, alignment: .leading)
+            }
             WorkbenchPhaseDot(phase: hub.phase(for: tab.item))
             if let cell {
                 Text("\(cell + 1)")
@@ -90,6 +100,15 @@ struct WorkbenchTabBar: View {
                     .frame(width: 16, height: 16)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .accessibilityLabel("分屏 \(cell + 1)")
+            }
+            if active && !editing {
+                Menu { menu(tab) } label: {
+                    Image(systemName: "ellipsis").font(.caption.weight(.bold)).frame(width: 18, height: 18)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("\(title) 的更多操作")
             }
             Button { withAnimation(.snappy) { bench.closeTab(tab.id) } } label: {
                 Image(systemName: "xmark").font(.caption2.weight(.bold)).frame(width: 18, height: 18)
@@ -100,16 +119,53 @@ struct WorkbenchTabBar: View {
         }
     }
 
-    @ViewBuilder private func chipMenu(_ tab: WorkbenchTab) -> some View {
-        Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { bench.showBeside(tab.id) }
-        if supportsMultipleWindows {
-            Button("在新窗口打开", systemImage: "macwindow.badge.plus") {
-                openWindow(id: CCPanesWindow.session, value: tab.item)
-                bench.closeTab(tab.id)
+    private func menu(_ tab: WorkbenchTab) -> some View {
+        WorkbenchTabMenu(hub: hub, bench: $bench, tab: tab, onRename: { startRename(tab) })
+    }
+
+    // MARK: - 重命名（桌面 InlineRename：回车确认、Esc 取消、失焦确认；清空 = 恢复会话标题）
+
+    private func renameField(_ tab: WorkbenchTab, placeholder: String) -> some View {
+        TextField(placeholder, text: $draft)
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .submitLabel(.done)
+            .focused($fieldFocused)
+            .frame(width: 160)
+            .onSubmit { commitRename(tab.id) }
+            .onKeyPress(.escape) {
+                cancelRename()
+                return .handled
+            }
+            .onChange(of: fieldFocused) { _, focused in if !focused { commitRename(tab.id) } }
+            .accessibilityLabel("重命名标签")
+    }
+
+    private func startRename(_ tab: WorkbenchTab) {
+        draft = hub.title(for: tab)
+        renaming = tab.id
+        // 菜单收起后再拿焦点，否则键盘被菜单的消失动画顶掉
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { fieldFocused = true }
+    }
+
+    private func commitRename(_ id: UUID) {
+        guard renaming == id else { return }
+        if let tab = bench.tabs.first(where: { $0.id == id }) {
+            // 改回原样（含会话标题）不落自定义标题，后续仍跟随会话改名
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == hub.title(for: tab.item) {
+                bench.rename(id, to: "")
+            } else if draft != hub.title(for: tab) {
+                bench.rename(id, to: draft)
             }
         }
-        Divider()
-        Button("关闭标签", systemImage: "xmark", role: .destructive) { bench.closeTab(tab.id) }
+        renaming = nil
+        fieldFocused = false
+    }
+
+    private func cancelRename() {
+        renaming = nil
+        fieldFocused = false
     }
 
     // MARK: - 新建 / 分屏
