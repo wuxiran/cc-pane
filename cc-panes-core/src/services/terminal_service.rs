@@ -3126,8 +3126,8 @@ impl TerminalService {
             &gateway_proxy_env,
             &mut provider_launch_env,
         )?;
-        let provider_vars = provider_launch_env.env_map();
-        let provider_custom_vars = provider_launch_env.custom_env_map();
+        let mut provider_vars = provider_launch_env.env_map();
+        let mut provider_custom_vars = provider_launch_env.custom_env_map();
         let provider = provider_plan
             .provider
             .clone()
@@ -3384,7 +3384,11 @@ impl TerminalService {
             env_vars.extend(provider_vars.clone());
         }
         if redact_route.is_routed() {
-            redact_gateway_launch::ensure_loopback_no_proxy(&mut env_vars);
+            redact_gateway_launch::ensure_loopback_no_proxy(
+                &mut env_vars,
+                &mut provider_vars,
+                &mut provider_custom_vars,
+            );
         }
         let emitter = self.emitter.read().clone().ok_or_else(|| {
             anyhow!("TerminalService not initialized: emitter not set (call set_emitter first)")

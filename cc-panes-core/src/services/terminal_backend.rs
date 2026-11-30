@@ -402,7 +402,14 @@ pub struct DaemonTerminalBackend {
     /// 续租线程只持 `Weak`：本类型是 `Clone` 的，用 `Drop` 停线程会让任意一个克隆
     /// 析构就掐掉所有实例的续租。改成最后一个 backend 释放时 upgrade 失败自然退出。
     owned_sessions: Arc<OwnedLeases>,
+    /// 判定「这次启动该不该走脱敏网关」（docs/117）。设置后 `create_session*` 先确认
+    /// daemon 支持并已看到开关，否则拒绝——旧 daemon 会悄悄直连上游。桌面在
+    /// `TerminalBackendState` 自行预检（含重连路径），不设；web 随附服务经此补上。
+    redact_gateway_planner: Option<RedactGatewayPlanner>,
 }
+
+/// 见 [`DaemonTerminalBackend::with_redact_gateway_planner`]。
+pub type RedactGatewayPlanner = Arc<dyn Fn(&CreateSessionRequest) -> bool + Send + Sync>;
 
 /// Per-session cancellation fence. Release and renewal serialize on this gate, so a renewal that
 /// already took a snapshot cannot re-claim the daemon lease after detach has completed.
@@ -499,7 +506,13 @@ impl DaemonTerminalBackend {
         Self {
             client,
             owned_sessions,
+            redact_gateway_planner: None,
         }
+    }
+
+    pub fn with_redact_gateway_planner(mut self, planner: RedactGatewayPlanner) -> Self {
+        self.redact_gateway_planner = Some(planner);
+        self
     }
 
     fn remember_owned(&self, session_id: &str) {
@@ -527,7 +540,13 @@ impl DaemonTerminalBackend {
             .lock()
             .ok()
             .and_then(|owned| owned.get(session_id).cloned());
+        // 共用桌面租约身份时只停本地续租、不发 daemon DELETE：daemon 只比 owner，
+        // 删掉的会是桌面自己的写租约（桌面被打成只读）。未被桌面续租的租约靠 TTL 过期。
+        let shared = self.client.shares_lease_identity();
         let Some(lease) = lease else {
+            if shared {
+                return Ok(());
+            }
             return self.client.release_session_claim(session_id);
         };
         let _gate = lease
@@ -541,6 +560,9 @@ impl DaemonTerminalBackend {
             {
                 owned.remove(session_id);
             }
+        }
+        if shared {
+            return Ok(());
         }
         self.client.release_session_claim(session_id)
     }
@@ -942,6 +964,9 @@ impl TerminalBackend for DaemonTerminalBackend {
         &self,
         request: CreateSessionRequest,
     ) -> AppResult<CreateSessionOutcome> {
+        if let Some(planner) = self.redact_gateway_planner.as_ref() {
+            self.client.ensure_redact_gateway(planner(&request))?;
+        }
         let outcome = self.client.create_session_with_outcome(request)?;
         let session_id = &outcome.session_id;
         // 创建者即所有者：立刻 claim，之后由续租线程保活。
@@ -1393,6 +1418,41 @@ mod tests {
                 "DELETE /api/sessions/web-second/claim HTTP/1.1",
             ]
         );
+    }
+
+    #[test]
+    fn redact_gateway_planner_refuses_create_on_old_daemon() {
+        // 旧 daemon 没有预检路由（404）：必须在发创建请求之前拒绝，不能悄悄直连上游。
+        let (addr, requests) =
+            spawn_response_sequence(vec![http_json_response("404 Not Found", "{}")]);
+        let backend = backend_for(addr).with_redact_gateway_planner(Arc::new(|_| true));
+
+        let error = backend
+            .create_session(create_request())
+            .expect_err("old daemon must be refused");
+        assert_eq!(error.code(), Some("REDACT_GATEWAY_DAEMON_UNSUPPORTED"));
+        let requests = requests.iter().collect::<Vec<_>>();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/redact-gateway/prepare "));
+    }
+
+    #[test]
+    fn shared_lease_identity_release_only_drops_local_ownership() {
+        // 随附 web 服务共用桌面租约身份：释放不能发 DELETE（会删掉桌面的写租约）。
+        let (addr, requests) = spawn_response_sequence(Vec::new());
+        let backend = DaemonTerminalBackend::new(
+            TerminalDaemonClient::new(addr.to_string(), "secret")
+                .with_timeout(Duration::from_secs(1))
+                .with_instance_id("desktop-instance"),
+        );
+        backend.remember_owned("web-first");
+
+        backend.release_session("web-first").expect("release");
+        backend.release_session("never-owned").expect("release");
+        backend.release_owned_sessions().expect("shutdown release");
+
+        assert!(backend.owned_sessions.lock().unwrap().is_empty());
+        assert!(requests.try_recv().is_err(), "no daemon request expected");
     }
 
     #[test]

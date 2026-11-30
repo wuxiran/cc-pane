@@ -3327,6 +3327,41 @@ mod tests {
         assert_eq!(config.session_claim_owner("s1").as_deref(), Some("inst-a"));
     }
 
+    #[test]
+    fn hidden_gate_is_per_connection_even_when_lease_owner_is_shared() {
+        use cc_panes_core::constants::events as EV;
+        use cc_panes_core::events::EventEmitter;
+
+        // 桌面与随附 web 服务共用同一个租约身份，但各自的 WS 连接身份不同：
+        // 桌面切后台上报 hidden 只能掐自己的订阅，web（手机/平板）照常收流。
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18101", backend);
+        config
+            .try_claim_session("s1", "lease-shared", None)
+            .expect("claim");
+
+        let emitter = config.ws_emitter();
+        let mut desktop = emitter.subscribe_with_connection("s1", Some("app-desktop".into()));
+        let mut web = emitter.subscribe_with_connection("s1", Some("app-web".into()));
+        emitter.set_hidden_sessions("app-desktop", &["s1".to_string()]);
+        emitter
+            .emit(
+                EV::TERMINAL_OUTPUT,
+                serde_json::json!({ "sessionId": "s1", "data": "hello" }),
+            )
+            .expect("web subscriber still receives output");
+
+        assert!(
+            desktop.try_recv().is_err(),
+            "desktop subscription is hidden"
+        );
+        assert!(
+            web.try_recv().is_ok(),
+            "web subscription must keep streaming"
+        );
+        assert!(config.may_write_session("s1", Some("lease-shared")));
+    }
+
     #[tokio::test]
     async fn nonexistent_session_cannot_be_claimed() {
         let backend = Arc::new(MockTerminalBackend::default());

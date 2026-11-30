@@ -257,7 +257,7 @@ impl TerminalBackendState {
         if let Some(client) = self.daemon_client() {
             sync_ssh_password(&client, ssh_password.as_ref())?;
             sync_provider_secrets(&client, provider_secrets.as_ref())?;
-            ensure_daemon_redact_gateway(&client, requires_redact_gateway)?;
+            client.ensure_redact_gateway(requires_redact_gateway)?;
         }
         let recovery_ssh_password = ssh_password.clone();
         let recovery_provider_secrets = provider_secrets.clone();
@@ -279,9 +279,7 @@ impl TerminalBackendState {
                 ) {
                     Ok(client) => {
                         // 重连后的 daemon 同样要过脱敏网关预检；不过就不重试（失败关闭，报原错误）。
-                        if let Err(error) =
-                            ensure_daemon_redact_gateway(&client, requires_redact_gateway)
-                        {
+                        if let Err(error) = client.ensure_redact_gateway(requires_redact_gateway) {
                             warn!(error = %error, "recovered daemon failed the redact gateway precheck");
                             return None;
                         }
@@ -531,24 +529,6 @@ fn launch_requires_redact_gateway(
     app_handle
         .try_state::<Arc<TerminalService>>()
         .is_some_and(|service| service.launch_requires_redact_gateway(request))
-}
-
-/// 该走网关的启动：daemon 必须认得这条预检路由，且重读设置后确实看到开关已开。
-fn ensure_daemon_redact_gateway(client: &TerminalDaemonClient, required: bool) -> AppResult<()> {
-    if !required {
-        return Ok(());
-    }
-    match client.prepare_redact_gateway()? {
-        Some(true) => Ok(()),
-        Some(false) => Err(AppError::coded(
-            cc_panes_core::services::redact_gateway::REDACT_GATEWAY_UNAVAILABLE,
-            "The terminal daemon does not see the redact gateway setting yet; the launch was refused so it cannot reach the provider directly",
-        )),
-        None => Err(AppError::coded(
-            "REDACT_GATEWAY_DAEMON_UNSUPPORTED",
-            "The running terminal daemon predates the redact gateway and would send requests to the provider directly; close the existing sessions (or restart CC-Panes) so the daemon can be replaced",
-        )),
-    }
 }
 
 fn sync_ssh_password(

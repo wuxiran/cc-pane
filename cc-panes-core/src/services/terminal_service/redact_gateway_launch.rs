@@ -41,10 +41,26 @@ impl Drop for RedactRouteGuard {
 }
 
 /// 子进程 `NO_PROXY` 补本机地址：CLI 连网关不能绕去代理。
-pub(super) fn ensure_loopback_no_proxy(env_vars: &mut HashMap<String, String>) {
-    let value = loopback_no_proxy_value(env_vars);
-    env_vars.insert("NO_PROXY".to_string(), value.clone());
-    env_vars.insert("no_proxy".to_string(), value);
+///
+/// 用户在供应商 / 账号上填的变量会在适配器注入之后再盖一遍进程 env，Claude 的
+/// `--settings` env 又会盖过进程 env——所以合并值（用户值优先，再补回环地址）要同时
+/// 写进这三张表，之后哪一层 extend 都冲不掉回环地址。
+pub(super) fn ensure_loopback_no_proxy(
+    env_vars: &mut HashMap<String, String>,
+    provider_vars: &mut HashMap<String, String>,
+    provider_custom_vars: &mut HashMap<String, String>,
+) {
+    let existing = [&*provider_custom_vars, &*provider_vars, &*env_vars]
+        .into_iter()
+        .find_map(|vars| vars.get("NO_PROXY").or_else(|| vars.get("no_proxy")))
+        .cloned()
+        .or_else(|| std::env::var("NO_PROXY").ok())
+        .or_else(|| std::env::var("no_proxy").ok());
+    let value = no_proxy_with_loopback(existing.as_deref());
+    for vars in [env_vars, provider_vars, provider_custom_vars] {
+        vars.insert("NO_PROXY".to_string(), value.clone());
+        vars.insert("no_proxy".to_string(), value.clone());
+    }
 }
 
 /// 现有 `NO_PROXY`（启动环境优先，其次宿主进程）补上回环地址后的值。
@@ -176,12 +192,14 @@ impl TerminalService {
         let Some(provider) = plan.provider.as_ref() else {
             return false;
         };
+        // 读不出启动 env 时无从判断路由形态：按「需要网关」处理（失败关闭），
+        // 让 daemon 预检把关，而不是放行到可能直连上游的旧 daemon。
         let Ok(env) = self.provider_service.masked_launch_env(
             provider,
             plan.account_id.as_deref(),
             cli_tool.as_id(),
         ) else {
-            return false;
+            return true;
         };
         plan_gateway_route(provider.provider_type, cli_tool.as_id(), true, &env).is_some()
     }
@@ -191,6 +209,23 @@ impl TerminalService {
 mod tests {
     use super::*;
     use crate::services::{ProviderEnvLayer, ResolvedEnvVar};
+
+    #[test]
+    fn loopback_no_proxy_survives_user_provider_vars_and_reaches_settings_env() {
+        let mut env_vars = HashMap::from([("NO_PROXY".to_string(), "settings.lan".to_string())]);
+        let mut provider_vars = HashMap::from([("no_proxy".to_string(), "corp.lan".to_string())]);
+        let mut custom = provider_vars.clone();
+
+        ensure_loopback_no_proxy(&mut env_vars, &mut provider_vars, &mut custom);
+        // 启动路径稍后会再盖一遍用户填的变量：回环地址必须仍在。
+        env_vars.extend(custom.clone());
+
+        for vars in [&env_vars, &provider_vars, &custom] {
+            for key in ["NO_PROXY", "no_proxy"] {
+                assert_eq!(vars[key], "corp.lan,127.0.0.1,localhost", "{key}");
+            }
+        }
+    }
 
     #[test]
     fn provider_and_account_proxy_vars_win_over_settings_proxy() {
