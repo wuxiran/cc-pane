@@ -350,6 +350,7 @@ extension ComputerDetailView {
                     if let version = info.appVersion {
                         LabeledContent("CC-Panes", value: version + (ComputerNaming.isDev(info) ? "（开发版）" : ""))
                     }
+                    MacPrivacyStatusRow(info: info)
                 }
                 if link.chatsUnsupported {
                     Label("这台电脑的 CC-Panes 版本较旧：没有对话 / Bot，终端与工作区可用", systemImage: "arrow.up.circle")

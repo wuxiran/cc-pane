@@ -101,7 +101,7 @@ pub use terminal_daemon_bridge_reliability::BridgeStats;
 pub use terminal_daemon_control_link::TerminalDaemonControlLink;
 pub use terminal_daemon_control_link::{report_hidden_sessions, report_output_ack};
 pub use terminal_daemon_event_bridge::TerminalDaemonEventBridge;
-pub use terminal_daemon_lifecycle::TerminalDaemonLifecycle;
+pub use terminal_daemon_lifecycle::{daemon_attribution_drifted, TerminalDaemonLifecycle};
 pub use turn_notify_registry::{TurnMark, TurnNotifyRegistry};
 pub use web_access_lifecycle::{
     local_url as web_access_local_url, resolve_web_binary, WebAccessLifecycle, WebAccessStatus,

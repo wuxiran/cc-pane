@@ -66,7 +66,7 @@
     "tailscale": "Tailscale 远程 tailnet",
     "webService": "Web 服务 启动 停止 重启 打开 浏览器",
     "orchestrator": "编排器 MCP 端点 监听 YOLO",
-    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 privacy telemetry"
+    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC"
   },
   "groups": {
     "application": "应用",
@@ -1889,6 +1889,19 @@
     "hideAccountsDesc": "把账号名、登录邮箱、Magpie 路由账号、中转地址的域名等能认出你是谁的信息打码，方便截图分享。只影响本机界面显示，不改任何配置；正在编辑的账号输入框照常显示。",
     "redactGateway": "密钥脱敏网关",
     "redactGatewayDesc": "发给模型的请求先经过本机网关，把其中的 API key、令牌、私钥、URL 里的密码、.env 里的密钥值（整行 NAME=value 形式）等换成占位符再转发；JSON / YAML 键值形式（如 \"apiKey\": \"…\"）只在带厂商前缀时识别，邮箱等个人信息不处理。只覆盖本机启动、使用 API key 账号的 Claude Code 和 Codex 终端会话（含本机网关类供应商），以及 Codex 的 Agent Chat；订阅登录账号、WSL / SSH 会话和其他 CLI 不经过网关。开着它时 Claude 的 Agent Chat 无法保证经过网关，会拒绝启动。网关不可用时会话会拒绝启动，不会悄悄直连。注意：模型看到的是占位符，若让它重写含密钥的文件，可能把占位符写回磁盘。只对之后新启动的会话生效。"
+  },
+  "macPrivacy": {
+    "deniedTitle": "CC-Panes 还没有「完全磁盘访问权限」",
+    "deniedBody": "不授权也能正常使用。但会话里的 CLI 访问桌面、文稿、下载、iCloud Drive、外接盘或网络盘时，Mac 会在电脑屏幕上弹系统确认框（App 无法代你点）。你在 iPad / 手机上远程使用时看不到这个框，会话会一直卡住或报「无权限」。",
+    "afterGrant": "在「完全磁盘访问权限」列表里打开 CC-Panes 后，重新打开 CC-Panes 生效；正在运行的终端会话关掉后，新会话才会用上新权限。若更新 CC-Panes 后又看到这条提示，在列表里删掉旧的 CC-Panes 再重新添加。",
+    "grantedTitle": "CC-Panes 已有「完全磁盘访问权限」，会话里的 CLI 不会再因访问受保护文件夹而弹窗。",
+    "daemonDrifted": "终端后台服务是上一次运行的 CC-Panes 启动的：在它关掉之前新开的会话，系统会把隐私权限记在 CLI 自己（如 node、claude）名下，给 CC-Panes 的授权对它们无效。关闭全部终端会话后，CC-Panes 会自动换一个新的后台服务。",
+    "protectedProjects": "这些项目在受保护目录里，CLI 首次访问时可能弹窗：{{names}}",
+    "protectedProjectsMore": " 等另外 {{count}} 个",
+    "listSeparator": "、",
+    "openSettings": "打开系统设置",
+    "dontShowAgain": "不再提示",
+    "close": "关闭"
   },
   "providerExport": {
     "title": "导出到手机",

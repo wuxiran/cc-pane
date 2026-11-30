@@ -174,6 +174,9 @@ struct MirrorTabView: View {
                     } else if let error = link.mirror?.error {
                         LinkIssueRow(name: hub.name(link.id), message: error, symbol: "exclamationmark.triangle").cardRow()
                     }
+                    if MacPrivacyHint.needsHint(link.info) {
+                        MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info).cardRow()
+                    }
                 }
                 if let id, let group = resolved.groups.first(where: { $0.id == id }) {
                     if LayoutStrip.isUseful(group) {

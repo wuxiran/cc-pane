@@ -66,7 +66,7 @@
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
-    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account"
+    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC"
   },
   "groups": {
     "application": "Application",
@@ -1889,6 +1889,19 @@
     "hideAccountsDesc": "Masks anything that identifies you, such as account names, sign-in emails, Magpie route accounts and relay URL domains, so screenshots are safe to share. Only changes what this device displays; no settings are changed, and account fields you are editing stay visible.",
     "redactGateway": "Secret redaction gateway",
     "redactGatewayDesc": "Requests to the model first pass through a gateway on this computer, which replaces API keys, tokens, private keys, passwords in URLs and secret values from .env-style lines (whole NAME=value lines) with placeholders before forwarding. JSON / YAML key-value forms (such as \"apiKey\": \"…\") are only caught when the value has a vendor prefix, and personal data such as emails is not touched. Covers only Claude Code and Codex terminal sessions started on this computer with an API-key account (including local-gateway providers), plus Codex Agent Chat; subscription sign-ins, WSL / SSH sessions and other CLIs do not go through it. While it is on, Claude Agent Chat cannot be guaranteed to go through the gateway and is refused. If the gateway is unavailable the session refuses to start instead of connecting directly. Note: the model sees placeholders, so if you ask it to rewrite a file that contains secrets it may write the placeholders back to disk. Applies to sessions started afterwards."
+  },
+  "macPrivacy": {
+    "deniedTitle": "CC-Panes doesn't have Full Disk Access yet",
+    "deniedBody": "Everything works without it. But when a CLI in a session touches Desktop, Documents, Downloads, iCloud Drive, an external drive or a network volume, your Mac shows a system prompt on its screen (apps can't click it for you). If you're working remotely from an iPad or phone you won't see it, and the session will hang or fail with a permission error.",
+    "afterGrant": "After turning on CC-Panes in the Full Disk Access list, reopen CC-Panes. Running terminal sessions keep their old permissions; new sessions pick up the change after they are closed. If this notice comes back after an update, remove the old CC-Panes entry from the list and add it again.",
+    "grantedTitle": "CC-Panes has Full Disk Access; CLIs in your sessions won't trigger prompts for protected folders.",
+    "daemonDrifted": "The terminal background service was started by a previous run of CC-Panes. Until it is replaced, macOS attributes privacy permissions for new sessions to the CLI itself (such as node or claude), so access granted to CC-Panes doesn't apply to them. Once all terminal sessions are closed, CC-Panes replaces the service automatically.",
+    "protectedProjects": "These projects are in protected folders, so a CLI may trigger a prompt the first time it opens them: {{names}}",
+    "protectedProjectsMore": " and {{count}} more",
+    "listSeparator": ", ",
+    "openSettings": "Open System Settings",
+    "dontShowAgain": "Don't show again",
+    "close": "Close"
   },
   "providerExport": {
     "title": "Export to phone",

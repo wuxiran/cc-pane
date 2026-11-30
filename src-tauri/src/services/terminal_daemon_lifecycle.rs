@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cc_panes_core::services::TerminalDaemonClient;
@@ -17,6 +18,15 @@ const DAEMON_BIN_ENV: &str = "CCPANES_TERMINAL_DAEMON_BIN";
 /// daemon 起不来时（二进制缺失、端口被占）失败会连续到来，没有节流就会
 /// 每次操作都 spawn 一个进程。宁可让用户多等一下，也不要刷出一堆僵尸。
 const RECONNECT_THROTTLE: Duration = Duration::from_secs(5);
+
+/// 最近一次检查时，正在用的 daemon 的 macOS 隐私归属是否已与本 app 不同。
+/// 只用于设置页提示，不参与任何控制流。
+static DAEMON_ATTRIBUTION_DRIFTED: AtomicBool = AtomicBool::new(false);
+
+/// 设置页「权限」提示读：daemon 是上次 app 运行留下的、新会话的隐私授权不记在 CC-Panes 名下。
+pub fn daemon_attribution_drifted() -> bool {
+    DAEMON_ATTRIBUTION_DRIFTED.load(Ordering::Relaxed)
+}
 
 pub struct TerminalDaemonLifecycle;
 
@@ -133,10 +143,14 @@ fn pending_daemon_upgrade(
     current_desktop_connected: bool,
 ) -> Option<String> {
     let status = client.status().ok()?;
+    let attribution_drifted =
+        cc_panes_core::utils::macos_privacy::responsibility_differs_from_self(status.pid);
+    DAEMON_ATTRIBUTION_DRIFTED.store(attribution_drifted, Ordering::Relaxed);
     let installed_sha256 = binary_sha256(daemon_binary).ok()?;
     decide_daemon_upgrade(
         &installed_sha256,
         status.binary_sha256.as_deref(),
+        attribution_drifted,
         status.session_count,
         status.desktop_client_count,
         current_desktop_connected,
@@ -144,21 +158,36 @@ fn pending_daemon_upgrade(
 }
 
 /// 换代判定的纯函数部分，抽出来便于直接断言边界（构造真 daemon 太贵）。
+///
+/// `attribution_drifted`（仅 macOS）：daemon 的 TCC responsible process 已不是本 app 的
+/// （它是上一次 app 运行时拉起的，那个 app 已退出）。此时它新拉起的会话会被系统当成
+/// 「CLI 自己负责自己」，隐私弹窗落在 node / claude 名下、给 CC-Panes 的授权无效。
+/// 与换代同一套守卫：有活会话或其他桌面实例时宁可保住会话，只记日志。
 fn decide_daemon_upgrade(
     installed_sha256: &str,
     running_sha256: Option<&str>,
+    attribution_drifted: bool,
     session_count: usize,
     desktop_client_count: Option<usize>,
     current_desktop_connected: bool,
 ) -> Option<String> {
-    if Some(installed_sha256) == running_sha256 {
+    let identity_differs = Some(installed_sha256) != running_sha256;
+    if !identity_differs && !attribution_drifted {
         return None;
+    }
+    if attribution_drifted && session_count > 0 {
+        warn!(
+            session_count,
+            "terminal daemon was started by a previous app run; new sessions will not be \
+             attributed to CC-Panes by macOS privacy (TCC) until the daemon is replaced \
+             (happens automatically once all sessions are closed)"
+        );
     }
     if session_count > 0 {
         // 不是错误：这是我们**选择**保住会话。等用户把会话关完，下次启动自然换代。
         info!(
             session_count,
-            "newer terminal daemon binary is installed, but sessions are live; deferring upgrade"
+            "terminal daemon replacement pending (newer binary or privacy attribution drift), but sessions are live; deferring"
         );
         return None;
     }
@@ -168,7 +197,7 @@ fn decide_daemon_upgrade(
             info!(
                 desktop_client_count,
                 current_desktop_connected,
-                "newer terminal daemon binary is installed, but another desktop instance is connected; deferring upgrade"
+                "terminal daemon replacement pending, but another desktop instance is connected; deferring"
             );
             return None;
         }
@@ -177,7 +206,14 @@ fn decide_daemon_upgrade(
         // 新 daemon 还会根据本实例控制 WS 是否已连上，排除当前实例后要求没有其他客户端。
         warn!("terminal daemon status has no desktopClientCount; using legacy session-only upgrade guard");
     }
-    Some("installed terminal daemon identity differs; no sessions or other desktop clients are using it".to_string())
+    let reason = if identity_differs {
+        "installed terminal daemon identity differs"
+    } else {
+        "terminal daemon privacy attribution (TCC responsible process) drifted from this app"
+    };
+    Some(format!(
+        "{reason}; no sessions or other desktop clients are using it"
+    ))
 }
 
 fn upgrade_if_idle_and_unshared(
@@ -258,12 +294,17 @@ fn merge_path_entries(primary: &str, secondary: &str) -> String {
     entries.join(":")
 }
 
+/// 由本 app 直接 spawn（不经 launchd、不 disclaim），daemon 及其拉起的会话的
+/// TCC responsible process 都是本 app——隐私授权记在 CC-Panes 名下。别改成
+/// `launchctl submit` / `open` / 带 disclaim 的 posix_spawn，否则会话弹窗会改记到
+/// daemon 或 CLI 二进制名下。
 fn start_daemon_process(
     daemon_binary: &Path,
     app_paths: &AppPaths,
     config_path: &Path,
 ) -> AppResult<()> {
     std::fs::create_dir_all(app_paths.runtime_dir())?;
+    DAEMON_ATTRIBUTION_DRIFTED.store(false, Ordering::Relaxed);
 
     let mut command = no_window_command(daemon_binary);
     command
@@ -417,16 +458,20 @@ mod tests {
 
     #[test]
     fn daemon_upgrade_compares_binary_identity_and_preserves_live_clients() {
-        assert!(decide_daemon_upgrade("new", Some("old"), 0, Some(0), false).is_some());
-        assert!(decide_daemon_upgrade("new", Some("new"), 0, Some(0), false).is_none());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(0), false).is_some());
+        assert!(decide_daemon_upgrade("new", Some("new"), false, 0, Some(0), false).is_none());
         // Legacy identity must not be mistaken for "current", regardless of mtimes.
-        assert!(decide_daemon_upgrade("new", None, 0, Some(0), false).is_some());
-        assert!(decide_daemon_upgrade("new", Some("old"), 1, Some(1), true).is_none());
-        assert!(decide_daemon_upgrade("new", None, 1, Some(1), true).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), 0, Some(1), false).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), 0, Some(2), true).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), 0, Some(1), true).is_some());
-        assert!(decide_daemon_upgrade("new", Some("old"), 0, None, false).is_some());
+        assert!(decide_daemon_upgrade("new", None, false, 0, Some(0), false).is_some());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 1, Some(1), true).is_none());
+        assert!(decide_daemon_upgrade("new", None, false, 1, Some(1), true).is_none());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(1), false).is_none());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(2), true).is_none());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(1), true).is_some());
+        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, None, false).is_some());
+        // macOS TCC 归属漂移：同一份二进制也要在空闲时换掉，但有活会话/其他桌面实例时保住。
+        assert!(decide_daemon_upgrade("new", Some("new"), true, 0, Some(0), false).is_some());
+        assert!(decide_daemon_upgrade("new", Some("new"), true, 2, Some(0), false).is_none());
+        assert!(decide_daemon_upgrade("new", Some("new"), true, 0, Some(1), false).is_none());
     }
 
     /// daemon 起不来时失败会连续到来。没有节流就会每次操作都 spawn 一个进程，
