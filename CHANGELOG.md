@@ -4,6 +4,44 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.6 - 2026-11-30
+
+Main threads: the desktop gains the mobile bridge used by phones and tablets, and the native iOS / iPad client source lands in the repo (the client itself is not publicly distributed yet); Bots can network across devices; Settings → Privacy adds telemetry opt-out, account hiding for screenshots, and a secret-redaction gateway; fixes for a single instance stealing its own write access and remote terminals freezing while the desktop is in the background.
+
+### Added
+
+- **Mobile bridge (for the iOS / iPad client)**: phone and computer share the same Agent conversation, with messages and approvals synced both ways; a terminal session can be read as a conversation transcript that each device lays out for its own screen; switching engines inside a conversation carries the earlier context over automatically.
+  - The native iOS / iPad client source lives in `cc-panes-ios/`. For now you build it yourself with Xcode; it is not on the App Store.
+  - On a LAN the computer advertises itself over Bonjour so the client's pairing page finds it automatically; Tailscale works too.
+- **Bot mesh**: devices on the same LAN or Tailscale network discover each other, and a message can be sent to a Bot on another device. Each Bot has four remote-permission levels, the highest needs a second confirmation, and Bots created by "@engine" are not shared by default.
+- **Export a provider to your phone**: the providers page gains "Export to phone", which hands a provider configuration to a paired device through a one-time 6-digit code valid for 5 minutes.
+- **"Connected phones / tablets" in the Devices view**: the bottom of the sidebar's Devices view lists clients connected with a device token, with online state, last activity and expiry, and lets you remove them.
+- **Privacy settings** (Settings → Privacy, all three off by default):
+  - Turn off agent telemetry: when launching with an API-key account, the official opt-out variables of each CLI are injected (Claude Code, Gemini, Grok; Codex is not covered yet).
+  - Hide accounts in screenshots: accounts, emails and similar are replaced with placeholders, so hovering or copying does not reveal them either.
+  - Secret-redaction gateway: secrets in `.env`-style content are replaced before a request leaves the machine.
+- **"Recent sessions" on the new tab page**: the new tab page lists this project's recent terminal sessions and Agent conversations; click one to resume it, or switch to all sessions.
+- **Task orb**: a second look besides the desktop pet. The ring is segmented and colored by session status, hovering expands the session list, and a click jumps to the session that most needs you.
+- **Message a session by tab**: new MCP tool `message_tab` addresses a session by tab id, so the target is still reachable after a restart; copy the CCP ID from the tab context menu or with F1.
+- **Manage Bots over MCP**: new `create_bot` / `update_bot` / `get_bot`. Remote permissions cannot be widened over MCP, and deleting stays in the UI.
+
+### Improved
+
+- **macOS privacy grants are attributed to CC-Panes consistently**: when the daemon's attribution drifts it is replaced automatically once idle; Settings gains an optional guide for Full Disk Access.
+- **System material**: with system material on, the terminal pane's tab bar also shows the frosted look; the shell's show-through ratio went from 65% to 58%.
+- **Status bar alerts**: low cache hit rate and prompt injection now share one red exclamation mark.
+- **Tailscale Serve**: "Enable" is disabled with an explanation when no access password is set, and failure toasts no longer stack.
+
+### Fixed
+
+- **An instance no longer steals its own write access**: an exited session no longer reports "Read-only: write access is held by another instance"; the web service bundled with the desktop shares the desktop's write identity, so a phone or browser can write to sessions the desktop holds.
+- **Reclaiming write access actually works**: the "reclaim write access" entry points shipped in 0.13.5 were missing their backend, which is now in place.
+- **Terminals on a phone or in a browser no longer freeze while the desktop is in the background.**
+- **Redaction gateway**: `.env` content with line-number or diff prefixes is recognized; sessions started from a phone or browser get the same gateway preflight, and errors deny by default; loopback addresses are always added to `NO_PROXY`, so requests are not sent to an external proxy.
+- **LAN discovery**: on macOS Bonjour used to advertise only on the loopback interface, so LAN devices could not find the computer; it now goes through system Bonjour. With "Allow devices" on and no password set, the web service no longer exits right after starting.
+- **Clicking an idle pane no longer flips it to "running"**; keyboard focus follows when you switch panes.
+- The desktop pet's control buttons no longer swallow the first click; the usage popover is opaque again in dark themes.
+
 ## 0.13.5 - 2026-11-28
 
 Main threads: staged workflows and GitHub delivery tools for orchestration; MCP Hub as a single entry point for shared MCP; library skills now load natively on demand; agents keep the machine awake while working; deeper Magpie integration; session restore no longer loops on a conversation that doesn't exist; the desktop pet became a session-status indicator, and Agent Chat can delegate to a Bot with @.
