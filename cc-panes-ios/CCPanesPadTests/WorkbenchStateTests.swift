@@ -151,4 +151,62 @@ final class WorkbenchStateTests: XCTestCase {
         XCTAssertEqual(four.map(\.origin), [CGPoint(x: 0, y: 0), CGPoint(x: 410, y: 0),
                                             CGPoint(x: 0, y: 310), CGPoint(x: 410, y: 310)])
     }
+
+    // MARK: - 标签重命名 / 关闭其他
+
+    func testRenamePersistsAndClears() throws {
+        var bench = WorkbenchState()
+        ["a", "b"].forEach { bench.open(term($0)) }
+        let id = bench.tabs[0].id
+        bench.rename(id, to: "  构建机  ")
+        XCTAssertEqual(bench.tabs[0].customTitle, "构建机", "去首尾空白")
+        let restored = try XCTUnwrap(WorkbenchState.decode(bench.encoded))
+        XCTAssertEqual(restored.tabs[0].customTitle, "构建机", "重命名随窗口恢复")
+        XCTAssertNil(restored.tabs[1].customTitle)
+        bench.open(DeckItem(terminal: TerminalRoute(sessionId: "a", title: "会话新标题", computerId: "m")))
+        XCTAssertEqual(bench.tabs[0].customTitle, "构建机", "会话标题更新不覆盖手动标题")
+        bench.rename(id, to: String(repeating: "x", count: 200))
+        XCTAssertEqual(bench.tabs[0].customTitle?.count, WorkbenchState.maxTitleLength)
+        bench.rename(id, to: "   ")
+        XCTAssertNil(bench.tabs[0].customTitle, "清空 = 恢复跟随会话标题")
+        bench.rename(UUID(), to: "x")
+        XCTAssertEqual(bench.tabs.compactMap(\.customTitle), [])
+    }
+
+    func testDecodesTabsWithoutCustomTitle() throws {
+        let json = """
+        {"tabs":[{"id":"\(UUID().uuidString)","item":\(String(decoding: try JSONEncoder().encode(term("a")), as: UTF8.self))}]}
+        """
+        let bench = try XCTUnwrap(WorkbenchState.decode(json), "旧版本存的状态（无 customTitle）照常恢复")
+        XCTAssertNil(bench.tabs.first?.customTitle)
+    }
+
+    func testCloseOthersAndSides() {
+        var bench = WorkbenchState()
+        ["a", "b", "c", "d"].forEach { bench.open(term($0)) }
+        let b = bench.tabs[1].id
+        bench.closeTabs(besides: b, toLeft: true)
+        XCTAssertEqual(bench.tabs.map(\.item.targetId), ["b", "c", "d"])
+        bench.closeTabs(besides: b, toLeft: false)
+        XCTAssertEqual(bench.tabs.map(\.item.targetId), ["b"])
+        ["e", "f"].forEach { bench.open(term($0)) }
+        bench.setSplit(.two)
+        bench.closeOtherTabs(keeping: b)
+        XCTAssertEqual(bench.tabs.map(\.item.targetId), ["b"])
+        XCTAssertEqual(bench.activeTab?.id, b, "保留的标签获焦")
+    }
+
+    // MARK: - 侧栏宽度
+
+    func testSidebarWidthClamp() {
+        XCTAssertEqual(SidebarWidth.clamp(100), SidebarWidth.minWidth)
+        XCTAssertEqual(SidebarWidth.clamp(999), SidebarWidth.maxWidth)
+        XCTAssertEqual(SidebarWidth.clamp(300), 300)
+        XCTAssertEqual(SidebarWidth.clamp(.nan), SidebarWidth.defaultWidth)
+        XCTAssertEqual(SidebarWidth.clamp(400, window: 800), 320, "不超过窗口宽 40%")
+        XCTAssertEqual(SidebarWidth.clamp(400, window: 300), SidebarWidth.minWidth, "窄窗口也保住下限")
+        XCTAssertTrue(SidebarWidth.defaultWidth < 300, "默认比原来的 300 窄")
+        XCTAssertTrue(SidebarWidth.shouldCollapse(SidebarWidth.minWidth - 61))
+        XCTAssertFalse(SidebarWidth.shouldCollapse(SidebarWidth.minWidth - 10))
+    }
 }

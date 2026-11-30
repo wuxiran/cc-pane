@@ -42,6 +42,16 @@ extension ConnectionHub {
         }
     }
 
+    /// 标签标题：iPad 上手动重命名过就用它，否则同 `title(for: DeckItem)`。
+    func title(for tab: WorkbenchTab) -> String { tab.customTitle ?? title(for: tab.item) }
+
+    /// 工作目录（复制用）：终端取镜像卡的项目路径，对话取对话 cwd；查不到为 nil。
+    func workingDirectory(for item: DeckItem) -> String? {
+        let path = item.kind == .chat ? chatSummary(for: item)?.cwd : card(for: item)?.projectPath
+        guard let path, !path.isEmpty else { return nil }
+        return path
+    }
+
     /// 图标：终端用 CLI 徽标的符号，对话用引擎 / 本机 / Bot 符号。
     func symbol(for item: DeckItem) -> String {
         if item.kind == .terminal { return CLIGlyph.symbol(card(for: item)?.cliTool) }

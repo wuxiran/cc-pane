@@ -58,6 +58,8 @@ enum SplitLayout: Int, Codable, CaseIterable, Identifiable, Sendable {
 struct WorkbenchTab: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var item: DeckItem
+    /// 用户在 iPad 上手动改的标题（nil = 跟随会话标题）。只在本窗口生效：桌面标签名没有远程写接口。
+    var customTitle: String?
 }
 
 /// 硬件键盘 / 菜单栏 / 命令面板共用的命令。
@@ -221,10 +223,35 @@ struct WorkbenchState: Equatable, Codable {
         if let id = cells[focusedCell] { closeTab(id) }
     }
 
+    /// 关闭其他标签（桌面「关闭其他标签」）。
+    mutating func closeOtherTabs(keeping tabId: UUID) {
+        guard tabs.contains(where: { $0.id == tabId }) else { return }
+        for tab in tabs where tab.id != tabId { closeTab(tab.id) }
+        show(tabId)
+    }
+
+    /// 关闭左侧 / 右侧的标签（桌面「关闭左侧 / 右侧标签」）。
+    mutating func closeTabs(besides tabId: UUID, toLeft: Bool) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let doomed = toLeft ? tabs[..<index] : tabs[(index + 1)...]
+        for tab in doomed { closeTab(tab.id) }
+    }
+
     /// 目标已不存在（本机对话被删）。
     mutating func remove(_ item: DeckItem) {
         if let tab = tabs.first(where: { $0.item.sameTarget(as: item) }) { closeTab(tab.id) }
     }
+
+    // MARK: - 重命名
+
+    /// 重命名标签：去首尾空白后为空 = 恢复跟随会话标题；过长截断到 `maxTitleLength`。
+    mutating func rename(_ tabId: UUID, to title: String) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        tabs[index].customTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(Self.maxTitleLength))
+    }
+
+    static let maxTitleLength = 80
 
     // MARK: - 分屏 / 焦点
 

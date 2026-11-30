@@ -12,6 +12,7 @@ struct IPadSidebar: View {
     let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
     @AppStorage("ipad.sidebar.panelOpen") private var panelOpen = true
+    @Environment(\.ipadSidebarPanelWidth) private var panelWidth
     @State private var data = SidebarDataModel()
     @State private var failure: String?
 
@@ -32,7 +33,7 @@ struct IPadSidebar: View {
             if panelOpen {
                 Divider().ignoresSafeArea()
                 IPadExplorerPanel(hub: hub, link: link, tree: tree, data: data, context: context)
-                    .frame(width: SidebarStyle.panelWidth)
+                    .frame(width: panelWidth)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
         }

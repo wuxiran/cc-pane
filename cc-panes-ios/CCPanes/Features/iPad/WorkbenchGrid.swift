@@ -34,7 +34,7 @@ struct WorkbenchGrid: View {
         let focused = bench.focusedCell == index
         return NavigationStack {
             if let tab {
-                DeckPaneContent(item: titled(tab.item), hub: hub,
+                DeckPaneContent(item: titled(tab), hub: hub,
                                 focusRequest: bench.keyboardFocusSerial(forCell: index),
                                 onFocusConsumed: { bench.consumeKeyboardFocus(serial: $0) },
                                 onTouch: { focus(index) },
@@ -61,9 +61,9 @@ struct WorkbenchGrid: View {
     }
 
     /// 分屏导航栏标题与标签栏同源（调试路由只带 id 时也显示会话名）。
-    private func titled(_ item: DeckItem) -> DeckItem {
-        var item = item
-        item.title = hub.title(for: item)
+    private func titled(_ tab: WorkbenchTab) -> DeckItem {
+        var item = tab.item
+        item.title = hub.title(for: tab)
         return item
     }
 
@@ -95,7 +95,7 @@ private struct WorkbenchEmptyCell: View {
                     bench.focus(cell: index)
                     bench.show(tab.id)
                 } label: {
-                    Label(hub.title(for: tab.item), systemImage: hub.symbol(for: tab.item))
+                    Label(hub.title(for: tab), systemImage: hub.symbol(for: tab.item))
                 }
                 .buttonStyle(.bordered)
             }
