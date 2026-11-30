@@ -1,16 +1,22 @@
 import SwiftUI
 
 /// 电脑面板（右上角电脑按钮）：全部电脑的实时状态 / 线路 / 保持连接开关，配对新电脑，进入设置。
+/// iPad 嵌在侧栏「设备」视图里（`embedded`）：不带「完成」与设置入口（设置在活动栏），详情在侧栏内 push；
+/// `header` = 面板顶部的附加段（侧栏显示哪台电脑 / 重新连接）。
 struct ComputersSheet: View {
     let hub: ConnectionHub
+    var embedded = false
+    var header: AnyView?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ComputersRoute]
     @State private var pairing = false
     @State private var detent: PresentationDetent
 
-    init(hub: ConnectionHub, initialPage: ComputerSheetPage) {
+    init(hub: ConnectionHub, initialPage: ComputerSheetPage, embedded: Bool = false, header: AnyView? = nil) {
         self.hub = hub
+        self.embedded = embedded
+        self.header = header
         _path = State(initialValue: initialPage == .settings ? [.settings] : initialPage == .localModels ? [.localModels] : [])
         _detent = State(initialValue: initialPage == .computers ? .medium : .large)
     }
@@ -18,6 +24,7 @@ struct ComputersSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                if let header { header }
                 Section {
                     ForEach(model.computers) { computer in row(computer) }
                     Button { pairing = true } label: { Label("配对新电脑", systemImage: "plus.circle") }
@@ -39,15 +46,19 @@ struct ComputersSheet: View {
                 } footer: {
                     Text("手机直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
                 }
-                Section {
-                    NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
+                if !embedded {
+                    Section {
+                        NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
+                    }
                 }
             }
-            .navigationTitle("电脑")
+            .navigationTitle(embedded ? "设备" : "电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
             .navigationDestination(for: ComputersRoute.self) { route in

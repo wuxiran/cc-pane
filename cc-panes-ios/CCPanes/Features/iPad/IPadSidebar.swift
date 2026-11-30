@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// iPad 工作台左侧 = **活动栏（窄图标列）+ 侧栏面板**，1:1 复刻桌面端（web/components/ActivityBar.tsx + sidebar/ExplorerView.tsx）：
-/// - 活动栏：工作空间 / 联系人 / 设备 …… 布局 / 设置；点当前视图 = 收起面板（活动栏保留）。
+/// - 活动栏：工作空间 / 联系人 / 设备 …… 布局 / 设置；点图标 = 切换面板视图，点当前视图 = 收起面板（活动栏保留）。
 /// - 面板（工作空间视图）：「空间 | 任务」切换 + 搜索；空间 = 工作空间树（工作空间 → 运行中的会话卡）+「最近」；
 ///   任务 = 跨工作空间按「轮到谁动」分组。
 /// 平台差异：悬停 → 无；右键 → 长按菜单（只放 iPad 真能执行的动作）；拖拽排序 → 不做（iPad 无写接口）。
@@ -11,7 +11,6 @@ struct IPadSidebar: View {
     let status: HomeStatusContext
     let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
-    @AppStorage("ipad.sidebar.panelOpen") private var panelOpen = true
     @State private var data = SidebarDataModel()
     @State private var failure: String?
 
@@ -28,16 +27,16 @@ struct IPadSidebar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            IPadActivityBar(hub: hub, bench: $bench, link: link, panelOpen: $panelOpen, actions: actions)
-            if panelOpen {
+            IPadActivityBar(hub: hub, bench: $bench, link: link)
+            if bench.sidebarPanelOpen {
                 Divider().ignoresSafeArea()
-                IPadExplorerPanel(hub: hub, link: link, tree: tree, data: data, context: context)
+                panel
                     .frame(width: SidebarStyle.panelWidth)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
         }
         .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
-        .animation(.snappy(duration: 0.22), value: panelOpen)
+        .animation(.snappy(duration: 0.22), value: bench.sidebarPanelOpen)
         .task(id: pollKey) {
             guard let link else { return }
             data.reset(for: link.id)
@@ -48,6 +47,19 @@ struct IPadSidebar: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(failure ?? "")
+        }
+    }
+
+    /// 面板内容随活动栏视图切换（桌面 Sidebar.tsx 按 activeView 条件渲染）。
+    @ViewBuilder private var panel: some View {
+        switch bench.sidebarView {
+        case .explorer:
+            IPadExplorerPanel(hub: hub, link: link, tree: tree, data: data, context: context)
+        case .contacts:
+            ContactsTabView(hub: hub)
+                .background(Color(uiColor: .secondarySystemBackground))
+        case .devices:
+            IPadDevicesPanel(hub: hub, bench: $bench, link: link)
         }
     }
 

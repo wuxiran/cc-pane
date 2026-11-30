@@ -46,27 +46,31 @@ struct IPadExplorerPanel: View {
         }
     }
 
+    /// 三段布局：左右两侧等宽（右 = 搜索按钮，左 = 同宽占位），分段控件在面板宽度内水平居中。
     private var topRow: some View {
         HStack(spacing: 8) {
+            Color.clear.frame(width: Self.sideSlot, height: 34).accessibilityHidden(true)
+            Spacer(minLength: 0)
             Picker("侧栏视图", selection: $modeRaw) {
                 ForEach(ExplorerMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
             }
             .pickerStyle(.segmented)
             .frame(width: 150)
-            Spacer()
+            Spacer(minLength: 0)
             Button(action: context.actions.palette) {
-                Image(systemName: "magnifyingglass").font(.body.weight(.medium)).frame(width: 34, height: 34)
+                Image(systemName: "magnifyingglass").font(.body.weight(.medium)).frame(width: Self.sideSlot, height: 34)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .hoverEffect(.highlight)
             .accessibilityLabel("搜索（⌘K）")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
+        .padding(.horizontal, 8)
         .padding(.top, 8)
         .padding(.bottom, 4)
     }
+
+    private static let sideSlot: CGFloat = 34
 
     /// 连接状态（iPad 特有：桌面就是那台电脑，没有这一层）。
     @ViewBuilder private var placeholder: some View {

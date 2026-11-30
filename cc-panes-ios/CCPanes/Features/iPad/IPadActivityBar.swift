@@ -1,14 +1,12 @@
 import SwiftUI
 
 /// 活动栏（桌面 ActivityBar.tsx 的 iPad 版）。顺序同桌面，只保留 iPad 有对应能力的入口：
-/// 顶：收起侧栏（桌面在标题栏）；中：工作空间 / 联系人 / 设备；底：布局 / 设置。
+/// 顶：收起侧栏（桌面在标题栏）；中：工作空间 / 联系人 / 设备（切换侧栏面板视图）；底：布局 / 设置。
 /// 选中态：左缘 accent 竖条 + 图标底色；徽章在右上角。
 struct IPadActivityBar: View {
     let hub: ConnectionHub
     @Binding var bench: WorkbenchState
     let link: ComputerLink?
-    @Binding var panelOpen: Bool
-    let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
     @State private var showLayouts = false
 
@@ -18,9 +16,9 @@ struct IPadActivityBar: View {
                 withAnimation(.snappy(duration: 0.25)) { bench.sidebarVisible = false }
             }
             Rectangle().fill(Color(uiColor: .separator)).frame(width: 24, height: 1).padding(.vertical, 4)
-            ActivityIcon(symbol: "folder", label: "工作空间", active: panelOpen) { panelOpen.toggle() }
-            ActivityIcon(symbol: "person.crop.square", label: "联系人", active: false) { actions.panel(.contacts) }
-            devices
+            viewIcon(.explorer, symbol: "folder", label: "工作空间")
+            viewIcon(.contacts, symbol: "person.crop.square", label: "联系人")
+            viewIcon(.devices, symbol: "macbook.and.iphone", label: deviceLabel, dot: dotColor)
             Spacer(minLength: 8)
             layouts
             ActivityIcon(symbol: "gearshape", label: "设置", active: false) { router.sheet = .settings }
@@ -31,28 +29,17 @@ struct IPadActivityBar: View {
         .frame(maxHeight: .infinity)
     }
 
-    // MARK: - 设备（桌面：SSH 主机 + 其他电脑上的 CC-Panes；iPad：切换 / 管理电脑）
+    // MARK: - 侧栏视图（工作空间 / 联系人 / 设备：切换侧栏面板，点当前视图 = 收起）
 
-    private var devices: some View {
-        Menu {
-            if hub.links.count > 1 {
-                Section("切换电脑") {
-                    ForEach(hub.links) { other in
-                        Button { bench.computerId = other.id } label: {
-                            Label(hub.name(other.id), systemImage: other.id == link?.id ? "checkmark" : "desktopcomputer")
-                        }
-                    }
-                }
-            }
-            if let link, link.issue != nil || link.linkFailing {
-                Button("重新连接", systemImage: "arrow.clockwise") { Task { await hub.reconnect(link.id) } }
-            }
-            Button("管理电脑…", systemImage: "desktopcomputer") { router.sheet = .computers }
-        } label: {
-            ActivityGlyph(symbol: "macbook.and.iphone", active: false, dot: dotColor)
+    private func viewIcon(_ view: SidebarView, symbol: String, label: String, dot: Color? = nil) -> some View {
+        let active = bench.sidebarPanelOpen && bench.sidebarView == view
+        return ActivityIcon(symbol: symbol, label: label, active: active, dot: dot) {
+            withAnimation(.snappy(duration: 0.22)) { bench.toggleSidebarView(view) }
         }
-        .accessibilityLabel("设备：\(link.map { hub.name($0.id) } ?? "无")，\(link?.status.label ?? "未连接")")
-        .hoverEffect(.highlight)
+    }
+
+    private var deviceLabel: String {
+        "设备：\(link.map { hub.name($0.id) } ?? "无")，\(link?.status.label ?? "未连接")"
     }
 
     private var dotColor: Color {
@@ -92,10 +79,11 @@ private struct ActivityIcon: View {
     let symbol: String
     let label: String
     let active: Bool
+    var dot: Color?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { ActivityGlyph(symbol: symbol, active: active) }
+        Button(action: action) { ActivityGlyph(symbol: symbol, active: active, dot: dot) }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
             .accessibilityIdentifier("activity." + symbol)

@@ -22,6 +22,7 @@ struct IPadHomeView: View {
         HStack(spacing: 0) {
             if bench.sidebarVisible {
                 IPadSidebar(hub: hub, bench: $bench, status: status, actions: sidebarActions)
+                    .environment(\.deckOpener, opener)
                     .transition(.move(edge: .leading))
                     .gesture(DragGesture(minimumDistance: 30).onEnded { value in
                         if value.translation.width < -80, abs(value.translation.height) < 60 { setSidebar(false) }
@@ -62,6 +63,8 @@ struct IPadHomeView: View {
         .onChange(of: bench) { _, next in if restored { stored = next.encoded } }
         .onChange(of: router.pending, initial: true) { _, _ in consumeRoute() }
         .onChange(of: panel) { _, _ in syncVisibleTab() }
+        // 「管理电脑」（状态点按 / 添加电脑 / 调试 `-initialTab computers`）在 iPad 是侧栏「设备」视图，不弹 sheet
+        .onChange(of: router.sheet) { _, _ in consumeComputersSheet() }
         #if DEBUG
         .task { await applyDebugLaunch() }
         #endif
@@ -80,6 +83,28 @@ struct IPadHomeView: View {
             .accessibilityHidden(true)
     }
 
+    /// 侧栏面板切到某视图（联系人 / 设备与工作空间同级，都在侧栏里，不弹 sheet）。
+    private func showSidebar(_ view: SidebarView) {
+        withAnimation(.snappy(duration: 0.25)) { bench.showSidebarView(view) }
+    }
+
+    /// 「管理电脑」请求落到侧栏设备视图（启动时由 restore 在窗口恢复之后调用，避免被恢复的状态覆盖）。
+    private func consumeComputersSheet() {
+        guard restored, router.sheet == .computers else { return }
+        router.sheet = nil
+        showSidebar(.devices)
+    }
+
+    /// 面板入口：联系人进侧栏；其余（Agent 对话 / 本机会话）仍是 sheet。
+    private func present(_ next: IPadPanel) {
+        if next == .contacts {
+            panel = nil
+            showSidebar(.contacts)
+        } else {
+            panel = next
+        }
+    }
+
     private func setSidebar(_ visible: Bool) {
         withAnimation(.snappy(duration: 0.25)) { bench.sidebarVisible = visible }
     }
@@ -89,7 +114,7 @@ struct IPadHomeView: View {
                            newSession: { palette = .newSession },
                            newChat: { newChat = NewChatRequest(preset: $0) },
                            launch: { launching = $0 },
-                           panel: { panel = $0 })
+                           panel: { present($0) })
     }
 
     // MARK: - 打开
@@ -128,7 +153,7 @@ struct IPadHomeView: View {
         case .destination(let destination): router.open(destination)
         case .launch(let target): launching = target
         case .mirror(let items): withAnimation(.snappy) { bench.mirror(items) }
-        case .panel(let next): panel = next
+        case .panel(let next): present(next)
         case .newChat: newChat = NewChatRequest()
         case .settings: router.sheet = .settings
         }
@@ -149,7 +174,7 @@ struct IPadHomeView: View {
             _ = router.take(for: .contacts)
             open(.bot(id, title: hub.contacts.contact(id)?.name ?? "Bot"))
         case .contact:
-            panel = .contacts
+            present(.contacts)
         case .project(let computerId, let workspaceId, let projectId):
             _ = router.take(for: .workspace)
             if let ws = hub.link(computerId)?.workspaces?.workspaces.first(where: { $0.id == workspaceId }),
@@ -209,7 +234,10 @@ struct IPadHomeView: View {
     /// 首次出现：调试启动参数 / 路由 > 窗口恢复 > 默认。
     private func restore() {
         guard !restored else { return }
-        defer { restored = true }
+        defer {
+            restored = true
+            consumeComputersSheet()
+        }
         let defaults = UserDefaults.standard
         let launchRouted = defaults.string(forKey: "openSession") != nil || defaults.string(forKey: "openChat") != nil
             || defaults.string(forKey: "ipadTabs") != nil || defaults.string(forKey: "ipadMirror") != nil
@@ -221,7 +249,7 @@ struct IPadHomeView: View {
         // 旧 `-initialTab` 落到对应面板（截图 / 联调沿用）
         switch defaults.string(forKey: "initialTab") {
         case "chat": if defaults.string(forKey: "openChat") == nil { panel = .chats }
-        case "contacts": panel = .contacts
+        case "contacts": bench.showSidebarView(.contacts)
         case "search": palette = .all
         default: break
         }
