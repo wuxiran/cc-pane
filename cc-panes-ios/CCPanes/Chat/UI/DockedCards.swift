@@ -112,7 +112,7 @@ struct QuestionCardView: View {
             .frame(maxHeight: 260)
             .fixedSize(horizontal: false, vertical: true)
             if request.form.unsupported {
-                Text("部分问题手机端暂不支持，请到电脑端回答或跳过").font(.caption).foregroundStyle(.orange)
+                Text("部分问题\(BuildTarget.deviceNoun)端暂不支持，请到电脑端回答或跳过").font(.caption).foregroundStyle(.orange)
             }
             if let error = request.error { Text(error).font(.caption).foregroundStyle(.red) }
             HStack {

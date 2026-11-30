@@ -49,7 +49,7 @@ struct DeckItem: Hashable, Codable, Sendable, Identifiable {
     var symbol: String {
         switch kind {
         case .terminal: "apple.terminal"
-        case .chat: computerId == LocalChatListItem.computerId ? "iphone" : "bubble.left.and.bubble.right"
+        case .chat: computerId == LocalChatListItem.computerId ? BuildTarget.deviceSymbol : "bubble.left.and.bubble.right"
         case .bot: "person.crop.circle"
         }
     }

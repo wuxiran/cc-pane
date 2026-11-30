@@ -53,7 +53,7 @@ struct LocalChatScreen: View {
         VStack(spacing: 1) {
             Text(chat?.title ?? "本机对话").font(.headline).lineLimit(1)
             HStack(spacing: 4) {
-                Image(systemName: "iphone").imageScale(.small)
+                Image(systemName: BuildTarget.deviceSymbol).imageScale(.small)
                 Text(subtitle).lineLimit(1)
             }
             .font(.caption2)
@@ -130,9 +130,9 @@ struct LocalChatScreen: View {
 
     private var emptyHint: some View {
         VStack(spacing: 8) {
-            Image(systemName: "iphone.gen3").font(.largeTitle).foregroundStyle(.secondary)
-            Text("在手机上直接对话").font(.headline)
-            Text("请求从这台 iPhone 直连供应商 API，不需要电脑在线。暂不支持工具调用与文件操作。")
+            Image(systemName: BuildTarget.deviceSymbolLarge).font(.largeTitle).foregroundStyle(.secondary)
+            Text("在\(BuildTarget.deviceNoun)上直接对话").font(.headline)
+            Text("请求从这台 \(BuildTarget.deviceName) 直连供应商 API，不需要电脑在线。暂不支持工具调用与文件操作。")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)

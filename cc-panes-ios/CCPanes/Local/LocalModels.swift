@@ -183,7 +183,7 @@ struct LocalChat: Codable, Hashable, Sendable, Identifiable {
 /// 给合并后的「对话」列表用的一行：本机对话被当作一台伪电脑「本机 iPhone」。
 struct LocalChatListItem: Identifiable, Hashable, Sendable {
     static let computerId = "local-iphone"
-    static let computerName = "本机 iPhone"
+    static let computerName = "本机 \(BuildTarget.deviceName)"
 
     var id: String
     var title: String

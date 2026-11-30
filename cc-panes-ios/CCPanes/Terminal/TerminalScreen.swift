@@ -38,6 +38,20 @@ struct TerminalScreen: View {
         // 终端恒为黑底：导航栏也固定深色，浅色模式下不出现白条压黑屏
         .modifier(TerminalNavBarStyle())
         .toolbar {
+            if session.suggestsFitLocal {
+                // 跟随电脑尺寸但明显放不满：小胶囊入口，一点即开「适配本机尺寸」（只读时不出现）
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { session.setFitsLocal(true) } label: {
+                        Label("适配本机", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .labelStyle(.titleAndIcon)
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("terminal.fitLocal")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     // 开：PTY 改成本机窗格网格（CLI 在本机原生排版，电脑端同会话随之变窄）；

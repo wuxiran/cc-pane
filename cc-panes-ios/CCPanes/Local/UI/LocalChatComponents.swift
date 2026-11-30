@@ -4,7 +4,7 @@ import SwiftUI
 struct LocalChip: View {
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "iphone").imageScale(.small)
+            Image(systemName: BuildTarget.deviceSymbol).imageScale(.small)
             Text("本机")
         }
         .font(.caption2.weight(.medium))
@@ -60,7 +60,7 @@ struct LocalChatIcon: View {
     var size: CGFloat = 40
 
     var body: some View {
-        Image(systemName: "iphone.gen3")
+        Image(systemName: BuildTarget.deviceSymbolLarge)
             .font(.system(size: size * 0.45, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
@@ -84,7 +84,7 @@ struct LocalNewChatSection: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("还没有本机模型").font(.subheadline.weight(.semibold))
-                    Text("从电脑导入供应商（含 API Key），或手动填写，之后就能在手机上直接对话。")
+                    Text("从电脑导入供应商（含 API Key），或手动填写，之后就能在\(BuildTarget.deviceNoun)上直接对话。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button("设置本机模型…", systemImage: "key.horizontal", action: onManage)

@@ -111,6 +111,40 @@ final class TerminalGridTests: XCTestCase {
         XCTAssertEqual(container.comfortableGrid(), TerminalPadding.grid(in: inner.size, cell: cell))
     }
 
+    /// 跟随电脑尺寸且放不满：网格贴左上（只留内边距），不水平居中；明显放不满时上报 underfill。
+    @MainActor
+    func testFollowGridAlignsTopLeftAndReportsUnderfill() {
+        let bounds = CGRect(x: 0, y: 0, width: 1100, height: 900)
+        let container = TerminalContainer(frame: bounds)
+        container.reset(geometry: g(64, 30))
+        container.layoutIfNeeded()
+        let inner = TerminalPadding.content(of: bounds, insets: container.padding)
+        XCTAssertEqual(container.terminalFrame.minX, inner.minX, accuracy: 0.5)
+        XCTAssertEqual(container.terminalFrame.minY, inner.minY, accuracy: 0.5)
+        XCTAssertTrue(container.underfills)
+        // 换成本机能铺满的网格后不再提示
+        container.resize(geometry: container.comfortableGrid()!)
+        XCTAssertFalse(container.underfills)
+    }
+
+    func testFillThreshold() {
+        let area = CGSize(width: 1000, height: 800)
+        XCTAssertFalse(TerminalFill.underfills(grid: CGSize(width: 900, height: 780), area: area))
+        XCTAssertTrue(TerminalFill.underfills(grid: CGSize(width: 840, height: 800), area: area))
+        XCTAssertTrue(TerminalFill.underfills(grid: CGSize(width: 1000, height: 600), area: area))
+        XCTAssertFalse(TerminalFill.underfills(grid: CGSize(width: 1200, height: 900), area: area))
+        XCTAssertFalse(TerminalFill.underfills(grid: .zero, area: .zero))
+    }
+
+    /// 「适配本机」入口：只读时不出现。
+    @MainActor
+    func testFitLocalSuggestionRequiresWrite() {
+        let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
+        let readOnly = TerminalSession(sessionId: "ro", api: api, canWrite: false)
+        readOnly.paneUnderfillChanged(true)
+        XCTAssertFalse(readOnly.suggestsFitLocal)
+    }
+
     /// iPad 新建的会话默认开启「适配本机」。
     @MainActor
     func testRegisteredLaunchDefaultsToFitLocal() {

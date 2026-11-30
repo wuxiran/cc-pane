@@ -43,10 +43,10 @@ struct ConnectView: View {
                     Button {
                         model.localOnly = true
                     } label: {
-                        Label("先在本机使用（直连模型 API，不连电脑）", systemImage: "iphone.gen3")
+                        Label("先在本机使用（直连模型 API，不连电脑）", systemImage: BuildTarget.deviceSymbolLarge)
                     }
                 } footer: {
-                    Text("在「电脑 → 本机模型」里填 API Key 或从电脑导入后，就能在手机上直接对话。")
+                    Text("在「电脑 → 本机模型」里填 API Key 或从电脑导入后，就能在\(BuildTarget.deviceNoun)上直接对话。")
                 }
             }
             .scrollDismissesKeyboard(.interactively) // 下滑收键盘，不在表单上挂点按手势（会抢走输入框的光标定位）

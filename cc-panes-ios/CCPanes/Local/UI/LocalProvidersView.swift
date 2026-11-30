@@ -33,7 +33,7 @@ struct LocalProvidersView: View {
             } header: {
                 Text("供应商")
             } footer: {
-                Text("在「对话 → 新建 → 本机 iPhone」里使用。请求从这台 iPhone 直连供应商，不经过电脑；API Key 只保存在本机钥匙串（不随备份迁移）。")
+                Text("在「对话 → 新建 → 本机 \(BuildTarget.deviceName)」里使用。请求从这台 \(BuildTarget.deviceName) 直连供应商，不经过电脑；API Key 只保存在本机钥匙串（不随备份迁移）。")
             }
             Section {
                 Button { importing = true } label: { Label("从电脑导入", systemImage: "square.and.arrow.down.on.square") }

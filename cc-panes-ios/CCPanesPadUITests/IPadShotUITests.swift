@@ -59,6 +59,29 @@ final class IPadShotUITests: XCTestCase {
         try shot("ipad-landscape-single-terminal-dark")
     }
 
+    /// 横屏单屏终端跟随电脑尺寸（60×40，比窗格瘦）：网格贴左上不居中，右上角给出「适配本机」，点了即铺满。
+    func testLandscapeSingleTerminalFitLocal() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-ipadTabs", "t:s-run", "-mockTermCols", "60"])
+        let fit = app.buttons["terminal.fitLocal"]
+        XCTAssertTrue(fit.waitForExistence(timeout: 15), "放不满时出现「适配本机」")
+        sleep(2)
+        try shot("ipad-landscape-single-terminal-follow-dark")
+        fit.tap()
+        XCTAssertTrue(waitGone(fit), "开启适配本机后入口消失")
+        sleep(2)
+        try shot("ipad-landscape-single-terminal-fitlocal-dark")
+    }
+
+    /// 电脑面板：分组标题是「本机 iPad」（不被系统大写成 IPHONE）。
+    func testComputersPanelDeviceName() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch(["-initialTab", "computers"])
+        XCTAssertTrue(app.staticTexts["本机 iPad"].waitForExistence(timeout: 15))
+        sleep(1)
+        try shot("ipad-computers-panel-dark")
+    }
+
     /// 横屏两分屏都是终端：核对终端内边距与分屏间距。
     func testLandscapeTwoTerminalsDark() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

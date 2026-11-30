@@ -50,7 +50,7 @@ struct ProviderImportView: View {
                 } header: {
                     Text("导出码")
                 } footer: {
-                    Text("在电脑上打开「设置 → 供应商 → 导出到手机」，勾选要带到手机的供应商并生成导出码（5 分钟内有效、只能用一次）。")
+                    Text("在电脑上打开「设置 → 供应商 → 导出到手机」，勾选要带到\(BuildTarget.deviceNoun)的供应商并生成导出码（5 分钟内有效、只能用一次）。")
                 }
                 Section {
                     Button {
@@ -93,7 +93,7 @@ struct ProviderImportView: View {
                 }
             }
             if summary.added.isEmpty && summary.updated.isEmpty {
-                Text("没有可在手机直连的供应商").foregroundStyle(.secondary)
+                Text("没有可在\(BuildTarget.deviceNoun)直连的供应商").foregroundStyle(.secondary)
             }
         }
     }

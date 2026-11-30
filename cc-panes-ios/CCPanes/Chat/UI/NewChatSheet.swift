@@ -30,7 +30,7 @@ struct NewChatSheet: View {
                 Section("在哪里运行") {
                     Picker("在哪台电脑上", selection: $computerId) {
                         ForEach(candidates) { link in Text(hub.name(link.id)).tag(link.id) }
-                        Label(LocalChatListItem.computerName, systemImage: "iphone").tag(LocalChatListItem.computerId)
+                        Label(LocalChatListItem.computerName, systemImage: BuildTarget.deviceSymbol).tag(LocalChatListItem.computerId)
                     }
                 }
                 if isLocal {

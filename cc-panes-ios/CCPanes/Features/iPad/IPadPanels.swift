@@ -19,7 +19,7 @@ enum IPadPanel: String, Identifiable, CaseIterable {
         switch self {
         case .chats: "bubble.left.and.bubble.right"
         case .contacts: "person.2"
-        case .local: "iphone"
+        case .local: BuildTarget.deviceSymbol
         }
     }
 
@@ -80,7 +80,7 @@ struct IPadLocalChatsView: View {
             .overlay {
                 if local.chats.chats.isEmpty {
                     ContentUnavailableView {
-                        Label("还没有本机对话", systemImage: "iphone")
+                        Label("还没有本机对话", systemImage: BuildTarget.deviceSymbol)
                     } description: {
                         Text("本机对话直接在这台 iPad 上调用模型 API，不经过电脑")
                     } actions: {

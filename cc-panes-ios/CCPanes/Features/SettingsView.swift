@@ -31,13 +31,14 @@ struct ComputersSheet: View {
                         LabeledContent {
                             Text(localSummary)
                         } label: {
-                            Label("本机模型", systemImage: "iphone.gen3")
+                            Label("本机模型", systemImage: BuildTarget.deviceSymbolLarge)
                         }
                     }
                 } header: {
-                    Text("本机 iPhone")
+                    Text("本机 \(BuildTarget.deviceName)")
+                        .textCase(nil)
                 } footer: {
-                    Text("手机直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
+                    Text("\(BuildTarget.deviceNoun)直连模型 API 的对话不经过电脑。供应商可从已配对的电脑导入，或手动添加。")
                 }
                 Section {
                     NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
@@ -192,7 +193,7 @@ struct SettingsView: View {
                 NavigationLink {
                     LocalProvidersView(targets: hub?.importTargets ?? [])
                 } label: {
-                    Label("本机模型（Provider）", systemImage: "iphone.gen3")
+                    Label("本机模型（Provider）", systemImage: BuildTarget.deviceSymbolLarge)
                 }
             }
             Section {

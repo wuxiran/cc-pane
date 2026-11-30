@@ -23,6 +23,10 @@ final class TerminalSession {
     /// 电脑端改回尺寸（重新聚焦该会话会按电脑尺寸 resize）即视为收回，自动关闭；
     /// 关闭 / 离开时不主动改回。
     private(set) var fitsLocal = false
+    /// 跟随电脑尺寸时网格明显放不满本机窗格（TerminalContainer 回报）。
+    private(set) var underfillsPane = false
+    /// 该不该给出「适配本机」入口：有写权限、已连上、未适配、且明显放不满。
+    var suggestsFitLocal: Bool { isInteractive && !fitsLocal && underfillsPane }
 
     /// 终端渲染接收端：reset 清屏，write 写入 VT 文本。由 TerminalHost 绑定。
     @ObservationIgnored var sink: TerminalSink?
@@ -157,6 +161,11 @@ final class TerminalSession {
         fitsLocal = on && canWrite
         localFitTask?.cancel()
         if fitsLocal { applyLocalFit() }
+    }
+
+    /// 终端网格是否明显放不满窗格（布局变化时回报）。
+    func paneUnderfillChanged(_ underfills: Bool) {
+        if underfillsPane != underfills { underfillsPane = underfills }
     }
 
     /// 本机窗格网格变化（旋转 / 分栏 / 键盘）。适配本机时去抖后跟随。

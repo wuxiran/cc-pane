@@ -20,6 +20,7 @@ struct TerminalHost: UIViewRepresentable {
         let container = TerminalContainer()
         container.onInput = { [weak session] text in session?.send(text) }
         container.onLocalGrid = { [weak session] grid in session?.localGridChanged(grid) }
+        container.onUnderfillChanged = { [weak session] underfills in session?.paneUnderfillChanged(underfills) }
         session.sink = container
         return container
     }
@@ -61,6 +62,19 @@ extension EnvironmentValues {
     @Entry var terminalKeyBarPlacement: TerminalKeyBarPlacement = .keyboardAccessory
 }
 
+/// 跟随 PTY 网格时「明显放不满」的判定：剩余宽度或高度超过窗格的 15%。
+/// 此时终端贴左上、右 / 下方大块留黑，外层据此给出「适配本机」入口。
+enum TerminalFill {
+    static let threshold: CGFloat = 0.15
+
+    static func underfills(grid: CGSize, area: CGSize) -> Bool {
+        guard area.width > 0, area.height > 0 else { return false }
+        let spareWidth = (area.width - grid.width) / area.width
+        let spareHeight = (area.height - grid.height) / area.height
+        return spareWidth > threshold || spareHeight > threshold
+    }
+}
+
 /// 键盘请求闸门：只认新出现的非零序号。
 enum TerminalFocusGate {
     static func shouldFocus(request: Int, last: Int) -> Bool { request > 0 && request != last }
@@ -78,6 +92,10 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
     var onInput: ((String) -> Void)?
     /// 本机窗格以舒适字号能容纳的网格（「适配本机」用），布局变化时上报。
     var onLocalGrid: ((TerminalGeometry) -> Void)?
+    /// 跟随 PTY 网格时网格明显放不满窗格（见 `TerminalFill`）的变化回报，供外层给出「适配本机」入口。
+    var onUnderfillChanged: ((Bool) -> Void)?
+    /// 当前是否明显放不满（测试核对用）。
+    private(set) var underfills = false
     var ptyGeometry: TerminalGeometry? {
         didSet { if oldValue != ptyGeometry { setNeedsLayout() } }
     }
@@ -243,6 +261,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
             setTerminalFrame(bounds.size)
             viewport.contentSize = bounds.size
             terminalView.layoutIfNeeded()
+            updateUnderfill(false)
             return
         }
         // 窗格还没尺寸（快照先于首次布局到达）也要先把网格定成 PTY 网格：否则 SwiftTerm
@@ -255,13 +274,14 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         let content = CGSize(width: CGFloat(grid.cols) * cell.width + cell.width / 2,
                              height: CGFloat(grid.rows) * cell.height + cell.height / 2)
         let regrid = grid != appliedGrid || abs(size - appliedFontSize) > 0.01
-        // 放得下时横向居中（纵向贴顶，和普通终端一致）；放不下时贴左，交给 viewport 滚动
-        let inset = hasBounds ? max(0, ((bounds.width - content.width) / 2).rounded(.down)) : 0
+        // 一律贴左上（只留 TerminalPadding 的固定内边距）：放不满时右侧 / 下方是同色黑底，
+        // 不居中——居中会在左右各空出一大块，看着像边距过宽；放不下时交给 viewport 滚动
         // 先定 frame 再换字号：换字号时 SwiftTerm 按当前 frame 重算网格，一步到位不经过中间网格
-        setTerminalFrame(content, x: inset)
+        setTerminalFrame(content)
         setFontSize(size)
-        viewport.contentSize = CGSize(width: content.width + inset, height: content.height)
+        viewport.contentSize = content
         terminalView.layoutIfNeeded()
+        if hasBounds { updateUnderfill(TerminalFill.underfills(grid: content, area: bounds.size)) }
         if regrid, hasBounds {
             appliedGrid = grid
             // 放不下时（已到最小字号）停在左下：TUI 的输入框与状态行在底部
@@ -295,9 +315,17 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         var min: CGFloat
     }
 
-    private func setTerminalFrame(_ size: CGSize, x: CGFloat = 0) {
-        let frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+    private func setTerminalFrame(_ size: CGSize) {
+        let frame = CGRect(origin: .zero, size: size)
         if terminalView.frame != frame { terminalView.frame = frame }
+    }
+
+    /// 只在翻转时回报；异步投递，避免在 SwiftUI 更新 / 布局过程中改可观察状态。
+    private func updateUnderfill(_ value: Bool) {
+        guard value != underfills else { return }
+        underfills = value
+        let report = onUnderfillChanged
+        DispatchQueue.main.async { report?(value) }
     }
 
     private func reportLocalGrid() {
