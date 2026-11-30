@@ -42,15 +42,18 @@ struct LayoutEntry: Decodable, Sendable {
     var kind: String?
     var activePaneId: String?
     var rootPane: PaneNode?
+    /// 布局手动绑定的工作空间名（web `LayoutEntry.workspaceName`，布局条按它成组）；缺省按首个终端标签推导。
+    var workspaceName: String?
 
-    init(id: String, name: String, kind: String? = nil, rootPane: PaneNode?) {
+    init(id: String, name: String, kind: String? = nil, rootPane: PaneNode?, workspaceName: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
         self.rootPane = rootPane
+        self.workspaceName = workspaceName
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, activePaneId, rootPane }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, activePaneId, rootPane, workspaceName }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -59,6 +62,7 @@ struct LayoutEntry: Decodable, Sendable {
         kind = try? c.decodeIfPresent(String.self, forKey: .kind)
         activePaneId = try? c.decodeIfPresent(String.self, forKey: .activePaneId)
         rootPane = try? c.decodeIfPresent(PaneNode.self, forKey: .rootPane)
+        workspaceName = try? c.decodeIfPresent(String.self, forKey: .workspaceName)
     }
 }
 

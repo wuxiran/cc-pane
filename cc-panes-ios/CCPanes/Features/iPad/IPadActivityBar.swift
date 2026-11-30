@@ -11,6 +11,7 @@ struct IPadActivityBar: View {
     let actions: IPadSidebarActions
     @Environment(HomeRouter.self) private var router
     @State private var showLayouts = false
+    @AppStorage(LayoutBarPrefs.modeKey) private var layoutBarMode = LayoutBarMode.topbar.rawValue
 
     var body: some View {
         VStack(spacing: 6) {
@@ -22,7 +23,8 @@ struct IPadActivityBar: View {
             ActivityIcon(symbol: "person.crop.square", label: "联系人", active: false) { actions.panel(.contacts) }
             devices
             Spacer(minLength: 8)
-            layouts
+            // 同桌面：布局条在顶部时活动栏不再放布局入口；收起布局条后才出现
+            if layoutBarMode == LayoutBarMode.corner.rawValue { layouts }
             ActivityIcon(symbol: "gearshape", label: "设置", active: false) { router.sheet = .settings }
         }
         .padding(.top, 8)
@@ -63,7 +65,7 @@ struct IPadActivityBar: View {
         }
     }
 
-    // MARK: - 布局（桌面活动栏底部的 Layers：徽章 = 布局数，点开布局切换面板）
+    // MARK: - 布局（桌面活动栏底部的 Layers：徽章 = 布局数，点开布局切换面板；仅布局条收起时）
 
     private var layoutGroups: [MirrorGroup] {
         (link?.mirror?.state.groups ?? []).filter { $0.kind == .layout }
@@ -78,7 +80,10 @@ struct IPadActivityBar: View {
         .accessibilityLabel("布局，共 \(layoutGroups.count) 个")
         .hoverEffect(.highlight)
         .popover(isPresented: $showLayouts, arrowEdge: .leading) {
-            IPadLayoutPanel(groups: layoutGroups) { group in
+            IPadLayoutPanel(groups: layoutGroups, onMoveToTop: {
+                showLayouts = false
+                withAnimation(.snappy(duration: 0.25)) { layoutBarMode = LayoutBarMode.topbar.rawValue }
+            }) { group in
                 showLayouts = false
                 guard let link else { return }
                 withAnimation(.snappy) { bench.mirror(PaletteRow.mirrorItems(group, computerId: link.id)) }

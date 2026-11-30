@@ -14,7 +14,10 @@ struct CCPanesPadApp: App {
                 .preferredColorScheme(AppAppearance(rawValue: appearance)?.colorScheme)
                 .task { await AppBootstrap.run(model) }
         }
-        .commands { IPadCommands() }
+        .commands {
+            IPadCommands()
+            LayoutBarCommands()
+        }
         // 把某个终端 / 对话单独开成一个窗口（Stage Manager / 分屏里与主窗口并排）。连接与主窗口共用。
         WindowGroup("会话", id: CCPanesWindow.session, for: DeckItem.self) { $item in
             SessionWindowRoot(item: item)

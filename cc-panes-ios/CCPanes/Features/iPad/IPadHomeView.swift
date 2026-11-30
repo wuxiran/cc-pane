@@ -2,7 +2,8 @@ import SwiftUI
 
 /// iPad 宽窗口首页：桌面式工作台。
 /// - 左：侧栏树「工作空间 → 项目 → 会话」（可收起：⌘\ / 侧栏按钮 / 左边缘右滑），底部是电脑状态与低频入口；
-/// - 右：会话标签栏（关闭 / 新建 / 分屏 1·2·4）+ 分屏主区（每格一个会话，可切「对话 / 终端」）。
+/// - 右：布局条（电脑上的布局，可收起到活动栏，`LayoutTopBar`）+ 会话标签栏（关闭 / 新建 / 分屏 1·2·4）
+///   + 分屏主区（每格一个会话，可切「对话 / 终端」）。
 /// - ⌘K 命令面板、⌘T 新建、⌘W 关闭标签、⌘[ / ⌘] 切分屏、⌘1…⌘9 切标签（`IPadCommands`）。
 /// 标签与分屏每个窗口一份，经 SceneStorage 随窗口恢复（一次性请求不持久化）。
 struct IPadHomeView: View {
@@ -29,6 +30,7 @@ struct IPadHomeView: View {
                 Divider().ignoresSafeArea()
             }
             VStack(spacing: 0) {
+                LayoutTopBarHost(hub: hub, bench: $bench)
                 WorkbenchTabBar(hub: hub, bench: $bench, onNewSession: { palette = .newSession },
                                 onNewChat: { newChat = NewChatRequest() })
                 WorkbenchGrid(hub: hub, bench: $bench, onNewSession: { palette = .newSession })

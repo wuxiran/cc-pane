@@ -114,6 +114,8 @@ struct MirrorState: Equatable, Sendable {
     var desktopProjectCounts: [String: Int] = [:]
     /// 规范化项目路径 → 手机启动的活会话数（工作区 tab 标「手机打开」）。
     var mobileProjectCounts: [String: Int] = [:]
+    /// 桌面布局条的全部布局（桌面顺序、含没有活会话的布局、不含星标），见 `desktopLayoutInfos`。
+    var desktopLayouts: [DesktopLayoutInfo] = []
 
     var isEmpty: Bool { groups.isEmpty }
     var sessionCount: Int { groups.reduce(0) { $0 + $1.cards.count } }
@@ -151,6 +153,7 @@ func buildMirrorState(
     }
     state.groups = groups
     state.desktopProjectCounts = desktopCounts
+    state.desktopLayouts = desktopLayoutInfos(snapshot)
 
     var mobile: [MirrorCard] = []
     var orphans: [MirrorCard] = []
