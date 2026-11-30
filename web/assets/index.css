@@ -1771,7 +1771,8 @@
    透出用的底色必须是各区**自己的** token（标题栏/状态栏 menubar、活动栏 activity-bar、侧栏 sidebar），
    不能统一用 panel-bg：那样外壳与主区同色，暗色下明度分层整个消失，只剩 1px 边线分区
    （deep-ink 旧版实测外壳 #2d3137 vs 主区 #2e3137）。材质底色在深色外观下约 #47 灰，
-   会把 tint 拉亮——阶梯反向后（外壳本就比内容区亮）这是顺方向的，透出比例取 65%。 */
+   会把 tint 拉亮——阶梯反向后（外壳本就比内容区亮）这是顺方向的。透出比例 58%（曾为 65%，
+   65% 在最大化窗口、身后只有单色桌面时几乎看不出磨砂；分层若显弱可回调到 65%）。 */
 :root[data-material="on"],
 :root[data-material="on"] body,
 :root[data-material="on"] #root,
@@ -1779,13 +1780,21 @@
   background: transparent !important;
 }
 :root[data-material="on"] [data-material-surface] {
-  background: color-mix(in srgb, var(--app-menubar) 65%, transparent) !important;
+  background: color-mix(in srgb, var(--app-menubar) 58%, transparent) !important;
 }
 :root[data-material="on"] .activity-bar[data-material-surface] {
-  background: color-mix(in srgb, var(--app-activity-bar-bg) 65%, transparent) !important;
+  background: color-mix(in srgb, var(--app-activity-bar-bg) 58%, transparent) !important;
 }
 :root[data-material="on"] .sidebar[data-material-surface] {
-  background: color-mix(in srgb, var(--app-sidebar-bg) 65%, transparent) !important;
+  background: color-mix(in srgb, var(--app-sidebar-bg) 58%, transparent) !important;
+}
+/* 材质磨砂下终端窗格的标签栏也透出：TerminalView 外层用 paddingTop 给浮动标签栏让位，
+   终端底色默认连同 padding 一起铺满，标签栏那一条于是是实底。只在 panes 根节点标了
+   data-material-glass（材质生效且无壁纸，见 MainViewSwitcher）时把底色裁到 content box，
+   让出的那条露出 Panel 的半透明 --app-panel-bg-effective；终端正文仍是实底。
+   !important：TerminalView 的内联 background 简写会把 background-clip 重置为 border-box。 */
+[data-material-glass] .cc-terminal-frame {
+  background-clip: content-box !important;
 }
 
 /* 原生约定：控件与侧栏文字不可选；内容区（终端/编辑器/消息/弹窗正文）保持可选。

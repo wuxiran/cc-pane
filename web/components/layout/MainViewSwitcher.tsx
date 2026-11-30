@@ -275,6 +275,8 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
         <div
           className="main-view-layer absolute inset-0 flex flex-col overflow-hidden"
           data-main-view="panes"
+          // 材质磨砂：终端窗格标签栏那一条也透出（index.css 的 .cc-terminal-frame 规则）
+          data-material-glass={materialGlass ? "" : undefined}
           {...layerA11yAttrs("panes")}
           style={{
             background: materialGlass ? "transparent" : "var(--app-panel-bg)",
