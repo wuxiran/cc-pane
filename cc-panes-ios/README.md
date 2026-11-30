@@ -65,6 +65,8 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
 - `-layoutPicker YES`：「终端」tab 启动即打开布局 / 电脑选择器；`-layoutPickerMode layouts|computers` 选视角（同时也是持久化键），
   `-layoutPickerDetent large` 直接展开、`-layoutPickerQuery <文本>` 预填搜索（截图用）
 - `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）
+- 定时任务（docs/95，`Features/Automations/`）：`-openAutomations YES`（iPad）启动即打开定时任务 sheet，`-initialTab automations`（iPhone）打开电脑面板 →「定时任务」；
+  `-automationSelect <任务名>` 选中该任务（DEBUG），`-automationEdit YES` 再打开编辑表单（没选中时 = 从第一个模板新建）
 - `-appearance system|light|dark`：外观（设置页「外观」同一开关，默认跟随系统）
 - `-mockContacts YES`：「通讯录」用内置样例（本机 / Tailscale / 离线三台电脑，覆盖待审批、工作中、未启动与四级远程权限），
   对话落到进程内 ACP mock（建议同时带 `-acpMock YES`）；`-openContact <电脑id/botId>` 直接进 Bot 对话，

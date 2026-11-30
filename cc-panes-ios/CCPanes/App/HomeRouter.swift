@@ -11,7 +11,7 @@ enum HomeTab: String, Hashable, CaseIterable {
     static func initial(_ defaults: UserDefaults = .standard) -> HomeTab {
         if let raw = defaults.string(forKey: "initialTab") {
             if let tab = HomeTab(rawValue: raw) { return tab }
-            if raw == "settings" || raw == "computers" || raw == "localModels" { return .chat }
+            if raw == "settings" || raw == "computers" || raw == "localModels" || raw == "automations" { return .chat }
         }
         if defaults.string(forKey: "openChat") != nil || defaults.string(forKey: "openLocalChat") != nil { return .chat }
         if defaults.string(forKey: "openContact") != nil || defaults.string(forKey: "contactDetail") != nil { return .contacts }
@@ -24,12 +24,13 @@ enum HomeTab: String, Hashable, CaseIterable {
         case "settings": .settings
         case "computers": .computers
         case "localModels": .localModels
+        case "automations": .automations
         default: nil
         }
     }
 }
 
-enum ComputerSheetPage: Hashable { case computers, settings, localModels }
+enum ComputerSheetPage: Hashable { case computers, settings, localModels, automations }
 
 /// 跨 tab 跳转目标（统一搜索、底部状态条「去处理」都走这里）。
 enum HomeDestination: Equatable {

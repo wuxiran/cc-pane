@@ -2803,6 +2803,16 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
                 ),
             ),
         )
+        // 定时任务（docs/95）：同上，独立小路由 + Bearer；web 的 /api/automations* 代理到这里
+        .nest_service(
+            "/automations",
+            crate::services::automation_routes::router(
+                crate::services::automation_routes::AutomationRouteState::new(
+                    bridge_creds.clone(),
+                    state.app_handle.clone(),
+                ),
+            ),
+        )
         // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
         .nest_service(
             "/provider-export",
