@@ -13,6 +13,8 @@ struct ChatScreen: View {
     @State private var toolFold = ChatToolFold()
     @State private var moreOpen = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(HomeRouter.self) private var router: HomeRouter?
+    @Environment(\.deckOpener) private var opener
 
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
         self.route = route
@@ -131,6 +133,10 @@ struct ChatScreen: View {
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
+            if let handoff = session.pendingHandoff, !session.state.phase.isTerminal {
+                ChatHandoffBanner(handoff: handoff, onBack: { backToSource(handoff) },
+                                  onDismiss: { session.dismissHandoff() })
+            }
             dockedCard
             if session.state.phase.isTerminal && !session.state.items.isEmpty {
                 ChatEndedBar()
@@ -176,8 +182,11 @@ struct ChatScreen: View {
         // 不要居中大标题：桌面会话栏是左对齐的一行
         ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
         ToolbarItem(placement: .topBarLeading) {
-            ChatSessionHeaderIdentity(engineId: engineId, cwd: session.state.snapshot?.cwd,
-                                      status: headerStatus, narrow: metrics.narrow)
+            // 引擎身份兼切换入口：选另一个引擎即自动做上下文交接（桌面 ChatEngineSwitch）
+            ChatEngineSwitcher(session: session, title: route.title, engineId: engineId,
+                               cwd: session.state.snapshot?.cwd, status: headerStatus, narrow: metrics.narrow) { _, result in
+                openSwitched(result)
+            }
         }
         .chatPlainToolbarItem()
         ToolbarItem(placement: .topBarTrailing) {
@@ -214,6 +223,26 @@ struct ChatScreen: View {
         }
         .padding(6)
         .frame(width: 208)
+    }
+
+    /// 换引擎后打开新对话：iPhone 进「对话」栈（替换当前页），iPad 工作台开标签（都经 HomeRouter）。
+    private func openSwitched(_ result: ChatHandoffResult) {
+        guard let chatId = result.chatId else { return }
+        open(ChatRoute(chatId: chatId, title: route.title, engineId: result.targetEngineId, computerId: route.computerId))
+    }
+
+    /// 横幅「回到原对话」：原对话没动过，直接打开（交接摘要仍留着，回来后照样带上）。
+    private func backToSource(_ handoff: PendingHandoff) {
+        open(ChatRoute(chatId: handoff.sourceChatId, title: handoff.sourceTitle.isEmpty ? route.title : handoff.sourceTitle,
+                       engineId: handoff.sourceEngineId, computerId: route.computerId))
+    }
+
+    private func open(_ next: ChatRoute) {
+        if let router {
+            router.open(.chat(next))
+        } else {
+            opener?.open(DeckItem(chat: next))
+        }
     }
 
     private var headerStatus: ChatHeaderStatus {

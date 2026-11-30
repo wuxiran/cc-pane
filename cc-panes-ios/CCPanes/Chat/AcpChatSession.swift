@@ -22,6 +22,10 @@ final class AcpChatSession {
     /// 服务端明确回 404：电脑端没有这个 chatId 的活会话（还没开始 / 已回收）。界面据此区分文案。
     private(set) var chatNotFound = false
     private(set) var busy = false
+    /// 换引擎进行中（等电脑端拉起新引擎）。
+    private(set) var switchingEngine = false
+    /// 由换引擎开出来、交接摘要还没随消息发出的对话（下一条消息带上它）。
+    private(set) var pendingHandoff: PendingHandoff?
 
     @ObservationIgnored private let service: any AcpService
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -31,12 +35,16 @@ final class AcpChatSession {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var retryAttempt = 0
     @ObservationIgnored private let flushInterval: Duration
+    @ObservationIgnored private let handoffs: ChatHandoffStore
 
-    init(chatId: String, service: any AcpService, canWrite: Bool, flushInterval: Duration = .milliseconds(16)) {
+    init(chatId: String, service: any AcpService, canWrite: Bool, flushInterval: Duration = .milliseconds(16),
+         handoffs: ChatHandoffStore? = nil) {
         self.chatId = chatId
         self.service = service
         self.readOnly = !canWrite
         self.flushInterval = flushInterval
+        self.handoffs = handoffs ?? .shared
+        self.pendingHandoff = self.handoffs.pending(chatId)
     }
 
     var isGenerating: Bool { state.phase == .generating }
@@ -216,10 +224,18 @@ final class AcpChatSession {
         flushNow()
         let promptId = "ios-\(UUID().uuidString.lowercased())"
         state.addLocalUser(trimmed, promptId: promptId, images: images.map(\.chatImage))
+        let context = pendingHandoff?.context
         let error = await performCapturing { [service, chatId] in
-            try await service.prompt(chatId: chatId, text: trimmed, images: images, promptId: promptId)
+            if let context {
+                try await service.prompt(chatId: chatId, text: trimmed, images: images, promptId: promptId, context: context)
+            } else {
+                try await service.prompt(chatId: chatId, text: trimmed, images: images, promptId: promptId)
+            }
         }
-        guard let error else { return .sent }
+        guard let error else {
+            if pendingHandoff != nil { dismissHandoff() }
+            return .sent
+        }
         state.markPromptFailed(promptId: promptId, error: error)
         return .failed(error)
     }
@@ -284,6 +300,52 @@ final class AcpChatSession {
     }
 
     func clearActionError() { actionError = nil }
+
+    // MARK: - 换引擎（上下文交接）
+
+    func engines() async throws -> [AcpEngineInfo] { try await service.engines() }
+
+    /// 同桌面 `canSwitchEngine`：就绪、没在生成、没有待处理审批 / 提问、非只读；Bot 对话不切。
+    var canSwitchEngine: Bool {
+        !readOnly && link == .live && state.phase == .ready && !busy && !switchingEngine
+            && state.pendingPermissions.isEmpty && state.pendingQuestions.isEmpty && ChatHandoff.supports(chatId: chatId)
+    }
+
+    /// 换到 `target` 继续：电脑端同目录新开目标引擎对话并回交接摘要；摘要记进 `ChatHandoffStore`，
+    /// 等用户在新对话里发下一条消息时挂在前面。原对话保持不动。返回新对话（失败时 nil，原因进 actionError）。
+    func switchEngine(to target: AcpEngineInfo, sourceTitle: String) async -> ChatHandoffResult? {
+        let current = state.snapshot?.engineId ?? ""
+        guard canSwitchEngine, target.id != current else { return nil }
+        switchingEngine = true
+        defer { switchingEngine = false }
+        flushNow()
+        let items = ChatHandoff.transcriptItems(state.items)
+        do {
+            let result = try await service.handoff(sourceChatId: chatId, targetEngineId: target.id, items: items,
+                                                   dryRun: false)
+            guard let next = result.chatId else {
+                actionError = "电脑端没有返回新对话"
+                return nil
+            }
+            handoffs.set(PendingHandoff(context: result.context, fromLabel: result.fromLabel, toLabel: result.toLabel,
+                                        sourceChatId: chatId, sourceEngineId: current, sourceTitle: sourceTitle,
+                                        createdAt: Date()), for: next)
+            return result
+        } catch let error as AcpError {
+            if case .readOnly = error { readOnly = true }
+            if case .hostUnavailable = error { link = .hostUnavailable }
+            actionError = error.localizedDescription
+        } catch {
+            actionError = error.localizedDescription
+        }
+        return nil
+    }
+
+    /// 不再携带交接摘要（横幅上关掉 / 已随消息发出）。
+    func dismissHandoff() {
+        handoffs.clear(chatId)
+        pendingHandoff = nil
+    }
 
     private func perform(_ body: @escaping @Sendable () async throws -> Void) async {
         if let error = await performCapturing(body) { actionError = error }

@@ -69,6 +69,8 @@ extension AcpChatState {
         if let image = ChatImage(block: block) { return appendUserImage(image) }
         var text = Self.contentText(block)
         guard !text.isEmpty else { return }
+        // 交接上下文块的回显 / 历史回放：已由 user_prompt 折成提示，这里不重复上屏。
+        if ChatHandoff.isContext(text) { return }
         if replay == nil, let i = items.lastIndex(where: { ($0.echoRemaining ?? "").isEmpty == false }) {
             let remaining = items[i].echoRemaining!
             if remaining.hasPrefix(text) {

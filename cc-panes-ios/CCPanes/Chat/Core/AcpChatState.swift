@@ -97,11 +97,18 @@ struct AcpChatState: Sendable, Equatable {
     /// `user_prompt {promptId, blocks, origin}`：任一入口发出的用户消息。
     private mutating func applyUserPrompt(_ payload: JSONValue) {
         let promptId = payload["promptId"]?.string
+        let allBlocks = payload["blocks"]?.array ?? []
+        // 换引擎后的首条消息带一块交接上下文：不当用户正文显示，改成用户气泡前的一条提示。
+        let blocks = allBlocks.filter { !ChatHandoff.isContext($0["text"]?.string ?? "") }
+        let carriesContext = blocks.count < allBlocks.count
         if let promptId, let i = items.lastIndex(where: { $0.promptId == promptId }) {
             items[i].promptPending = false
+            if carriesContext, i == 0 || items[i - 1].kind != .notice(Self.handoffNotice) {
+                items.insert(ChatItem(id: makeId(), kind: .notice(Self.handoffNotice)), at: i)
+            }
             return
         }
-        let blocks = payload["blocks"]?.array ?? []
+        if carriesContext { push(.notice(Self.handoffNotice)) }
         // 图片块单独收进 images（历史里字节被省略的也保留占位），不再降级成「[image]」文本
         let images = blocks.compactMap { ChatImage(block: $0) }
         let text = blocks.filter { $0["type"]?.string != "image" }.map { Self.contentText($0) }.joined()
@@ -114,6 +121,8 @@ struct AcpChatState: Sendable, Equatable {
     }
 
     mutating func pushNotice(_ text: String) { push(.notice(text)) }
+
+    static let handoffNotice = "已带上之前对话的上下文（交接摘要）"
 
     // MARK: - Dispatch
 
