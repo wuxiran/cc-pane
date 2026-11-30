@@ -9,6 +9,7 @@ import { useDialogStore } from "@/stores/useDialogStore";
 import { useNewTabActions } from "./useNewTabActions";
 import { launchTerminalInPlace } from "./newTabLaunch";
 import NewTabStartSection from "./NewTabStartSection";
+import NewTabRecentSessions from "./NewTabRecentSessions";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]";
 const projectNameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
@@ -51,6 +52,8 @@ export default function NewTabPage({ tab, paneId }: { tab: Tab; paneId: string }
       <NewTabStartSection onLaunchCli={launchInPlace} onTerminal={() => launchInPlace("none")}
         onAgentChat={() => actions.handleAddAgentChat()}
         onMore={() => useDialogStore.getState().openLauncher({ projectPath: projectPath || undefined, targetLayoutId: layoutId })} />
+
+      <NewTabRecentSessions projectPath={projectPath} layoutId={layoutId} />
 
       <section aria-labelledby="new-tab-tools-heading">
         <h2 id="new-tab-tools-heading" className="mb-2 text-xs font-medium text-[var(--app-text-tertiary)]">{t("newTabPage.tools")}</h2>

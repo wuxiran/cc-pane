@@ -152,6 +152,7 @@ export function useOpenTerminal(): (opts: OpenTerminalOptions) => void {
         wsl: pendingLaunch.wsl,
         machineName: pendingLaunch.machineName,
         cliTool: pendingLaunch.cliTool ?? defaultTool,
+        resumeId: pendingLaunch.resumeId,
         targetLayoutId: pendingLaunch.targetLayoutId,
         skipMcp: pendingLaunch.skipMcp,
         appendSystemPrompt: pendingLaunch.appendSystemPrompt,
