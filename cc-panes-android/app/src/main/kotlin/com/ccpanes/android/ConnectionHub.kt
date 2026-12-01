@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ccpanes.chat.AcpEnvironment
+import com.ccpanes.terminal.TerminalDebug
 import com.ccpanes.chat.ChatListModel
 import com.ccpanes.contacts.ContactReadMarks
 import com.ccpanes.contacts.ContactsModel
@@ -301,6 +302,15 @@ class ConnectionHub(
     val contacts: ContactsModel
 
     private var mocks = Mocks(acp = args.bool("acpMock"), mirror = args.bool("mockMirror"))
+
+    init {
+        // 终端调试开关（对应 iOS 的 `-mockMirror` / `-mockTermCols` / `-fitOnOpen` / `-terminalFocus`）
+        TerminalDebug.mockMirror = args.bool("mockMirror")
+        TerminalDebug.mockTermCols = args.string("mockTermCols")?.toIntOrNull() ?: 0
+        TerminalDebug.mockTermResizeAfterSeconds = args.string("mockTermResizeAfter")?.toDoubleOrNull() ?: 0.0
+        TerminalDebug.fitOnOpen = args.bool("fitOnOpen")
+        TerminalDebug.terminalFocus = args.bool("terminalFocus")
+    }
 
     /** mock 优先挂在 `directAddress` 的第一个地址那台电脑上。 */
     private val mockAddress: String? =

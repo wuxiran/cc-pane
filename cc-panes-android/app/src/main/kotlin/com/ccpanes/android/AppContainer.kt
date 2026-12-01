@@ -13,6 +13,7 @@ import com.ccpanes.core.KeyValueStore
 import com.ccpanes.core.TokenVault
 import com.ccpanes.core.platform.AndroidDeviceName
 import com.ccpanes.core.platform.DataStoreKeyValueStore
+import com.ccpanes.chat.ChatHandoffStore
 import com.ccpanes.core.platform.installAndroidLog
 import com.ccpanes.core.platform.liveTokenVault
 import com.ccpanes.local.LocalEnvironment
@@ -54,6 +55,8 @@ class AppContainer(context: Context) {
         }
         // 直连模式的登录 Cookie 跨启动保留（对应 iOS 的 HTTPCookieStorage.shared）
         CookieStore.shared = CookieStore(prefs)
+        // 对话交接（换引擎续聊）的待办跨重启保留
+        ChatHandoffStore.shared = ChatHandoffStore(prefs)
     }
 
     /**

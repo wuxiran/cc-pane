@@ -49,3 +49,31 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 ./gradlew testDebugUnitTest           # 全部单测
 ./gradlew :core:testDebugUnitTest     # 单个模块
 ```
+
+## 调试启动参数
+
+与 iOS 的调试参数同名，作为 `MainActivity` 的 intent extras 传入（`--es 名 值`，布尔值写 `YES`）：
+
+```bash
+adb shell am start -n com.ccpanes.android/.MainActivity \
+  --es directAddress http://127.0.0.1:18081 --es directOnly YES --es initialTab terminal
+```
+
+- 连接：`pairAddress` + `pairCode`、`directAddress`（逗号分隔多台）、`directOnly`、`connectMode`
+- 落点：`initialTab`（`chat|contacts|terminal|workspace|search|settings|computers|localModels|automations`）、`searchQuery`、
+  `openSession`、`openChat`、`openNewChat`、`openContact`、`contactDetail`、`launchSheet`
+- 样例数据：`acpMock`、`mockMirror`、`mockContacts`、`localMock`（`openLocalChat`、`localAutoSend`、`localImportCode`）
+- 终端：`mockTermCols`（配 `mockMirror`，模拟 N 列宽 PTY）、`mockTermResizeAfter`、`fitOnOpen`、`terminalFocus`
+- 其他：`appearance`、`simulateOffline`、`layoutPicker`、`layoutPickerQuery`、`layoutPickerDetent`、`mirrorLayout`
+
+模拟器连本机电脑端：电脑端会拒绝 `10.0.2.2` 这个 Host，用 `adb reverse tcp:18081 tcp:18081` 后连 `http://127.0.0.1:18081`。
+模拟器默认带实体键盘（`hw.keyboard=yes`），终端按键栏按设计不显示；要看按键栏把 AVD 的 `hw.keyboard` 设为 `no`。
+
+## 与 iOS 的已知差异
+
+- 只有手机形态；iPad 的桌面式工作台未移植。
+- 终端用 `termlib`：没有鼠标上报（无「手势」键）；选区的复制按钮 / 放大镜位置会偏；重连时软键盘会收起再弹出。
+- 行左滑操作改为长按菜单（关闭会话、删除电脑、删除本机对话、Bot 详情）。
+- 底部 tab 栏不随滚动收起；状态条固定在 tab 栏上方。
+- Bot 对话页内暂无「Bot 详情」入口（从通讯录列表长按进入）。
+- WebSocket 心跳超时为 25 秒（iOS 10 秒）。

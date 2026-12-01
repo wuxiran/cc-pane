@@ -1,7 +1,7 @@
 # CC-Panes iOS（原生 SwiftUI）
 
 iPhone / iPad 原生客户端：远程查看、操作电脑上 CC-Panes 的终端会话。设计参照 t3code 的移动端
-（连接、序号续传、后台策略），但用 SwiftUI 原生实现。Flutter 版 `cc-panes-mobile/` 保留给 Android。
+（连接、序号续传、后台策略），但用 SwiftUI 原生实现。Android 原生版在 `cc-panes-android/`（Kotlin + Compose，按本工程逐模块重写）。
 
 iPhone 与 iPad 是**两个独立 App**，共用一份共享源码组：
 
