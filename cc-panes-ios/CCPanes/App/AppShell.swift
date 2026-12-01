@@ -146,4 +146,6 @@ struct TerminalRoute: Hashable {
     let title: String
     /// 会话所在电脑（ConnectionHub 的 link id）。
     var computerId: String = ""
+    /// 复制用的会话信息（CCP ID / 续接 id 等）；从镜像卡打开时带上，其他入口为 nil（进页后按启动记录补）。
+    var meta: SessionShareMeta? = nil
 }

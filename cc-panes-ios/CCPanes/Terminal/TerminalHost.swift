@@ -385,7 +385,7 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         do {
             try terminalView.setUseMetal(true)
         } catch {
-            log.error("metal renderer unavailable: \(String(describing: error), privacy: .public)")
+            log.error("metal renderer unavailable: \(String(describing: error))")
         }
         installKeyBar()
         viewport.addSubview(terminalView)

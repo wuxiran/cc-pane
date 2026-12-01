@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod acp_handoff;
 pub mod agent_sessions;
+pub mod attachments;
 pub mod automations;
 pub mod device;
 pub mod drama;
@@ -764,6 +765,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/fs/raw", get(resources::fs_read_raw_file))
         .route("/api/fs/write", post(resources::fs_write_file))
+        // 手机上传图片附件 → `<data_dir>/screenshots/`，返回路径供客户端粘进终端
+        .route(
+            "/api/attachments/image",
+            post(attachments::upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                attachments::BODY_LIMIT,
+            )),
+        )
         .route("/api/fs/create-file", post(resources::fs_create_file))
         .route(
             "/api/fs/create-directory",

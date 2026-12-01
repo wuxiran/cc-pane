@@ -80,6 +80,21 @@ final class APIClient: Sendable {
         try await get("/api/launch-history", query: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
+    /// 按 PTY 会话 id 查启动记录（复制恢复命令 / 会话信息时补续接 id 与目录）；没有时为 nil。
+    func launchRecord(ptySessionId: String) async throws -> LaunchRecord? {
+        try await get("/api/launch-history/by-pty", query: [URLQueryItem(name: "ptySessionId", value: ptySessionId)])
+    }
+
+    /// 上传图片附件，返回它在电脑上的绝对路径（存进桌面粘贴图片同一目录）。
+    /// 旧版电脑端没有这个接口 → `APIError.http(404, …)`。
+    func uploadImage(_ data: Data) async throws -> String {
+        struct Body: Encodable { var dataBase64: String }
+        struct Saved: Decodable { var path: String }
+        let saved: Saved = try await send("POST", "/api/attachments/image",
+                                          body: Body(dataBase64: data.base64EncodedString()))
+        return saved.path
+    }
+
     func workspaces() async throws -> [Workspace] { try await get("/api/workspaces") }
 
     /// 电脑前端布局快照；桌面从未落库时后端返回 null → nil。

@@ -490,6 +490,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     session_index_service.start_background_tasks();
 
     let device_tokens = Arc::new(DeviceTokenService::in_data_dir(app_paths.data_dir()));
+    routes::attachments::init_dir(app_paths.data_dir());
     let ws_emitter = Arc::new(WsEmitter::new());
     let backend_config = BackendConfig {
         app_paths: app_paths.clone(),

@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -5,19 +6,75 @@ import UIKit
 struct ReflowTerminalView: View {
     let session: TerminalSession
     let buffer: ReflowBuffer
+    let api: APIClient
+    /// 「选择文本」打开时定位到的逻辑行下标（nil = 未打开）。
+    @Binding var selecting: Int?
+    @State private var uploading = 0
+    @State private var uploadError: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            ReflowList(session: session, buffer: buffer)
+            ReflowList(session: session, buffer: buffer) { index in selecting = index }
             if session.canWrite {
-                ReflowInputBar(enabled: session.isInteractive) { text in
+                ReflowInputBar(enabled: session.isInteractive, uploading: uploading > 0) { text in
                     session.send(text)
                 } applicationCursor: {
                     buffer.applicationCursor
+                } attach: { images in
+                    Task { await upload(images) }
                 }
             }
         }
         .background(Color.black)
+        .sheet(isPresented: Binding(get: { selecting != nil }, set: { if !$0 { selecting = nil } })) {
+            ReflowSelectSheet(lines: buffer.lines.map(\.text.string), anchor: selecting ?? 0)
+        }
+        .alert("图片没有发出去", isPresented: Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(uploadError ?? "")
+        }
+    }
+
+    /// 与桌面在终端里粘贴图片同一个效果：图片存到电脑（`~/.cc-panes/screenshots/`），再把路径按粘贴写进终端。
+    /// 文字留给用户在输入框里接着写、一起发送。
+    private func upload(_ images: [UIImage]) async {
+        guard !images.isEmpty else { return }
+        uploading += 1
+        defer { uploading -= 1 }
+        var paths: [String] = []
+        for image in images {
+            guard let data = ImageAttachment.jpeg(image) else { continue }
+            do {
+                paths.append(try await api.uploadImage(data))
+            } catch APIError.http(404, _) {
+                uploadError = "电脑端的 CC-Panes 版本太旧，还不支持从手机上传图片，更新桌面端后再试。"
+                return
+            } catch {
+                uploadError = error.localizedDescription
+                return
+            }
+        }
+        guard !paths.isEmpty else { return }
+        let text = paths.joined(separator: " ") + " "
+        session.send(buffer.bracketedPaste ? "\u{1b}[200~" + text + "\u{1b}[201~" : text)
+    }
+}
+
+/// 上传前压缩：长边不超过 2048px、JPEG 0.85（原图常有 3～8MB，压完一般几百 KB）。
+enum ImageAttachment {
+    static let maxSide: CGFloat = 2048
+
+    static func jpeg(_ image: UIImage, quality: CGFloat = 0.85) -> Data? {
+        let size = image.size
+        let scale = min(1, maxSide / max(size.width, size.height, 1))
+        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: quality)
     }
 }
 
@@ -25,9 +82,11 @@ struct ReflowTerminalView: View {
 private struct ReflowList: UIViewRepresentable {
     let session: TerminalSession
     let buffer: ReflowBuffer
+    let onSelectText: (Int) -> Void
 
     func makeUIView(context: Context) -> ReflowTableView {
         let view = ReflowTableView()
+        view.onSelectText = onSelectText
         session.sink = buffer
         buffer.onUpdate = { [weak view] lines in view?.apply(lines) }
         view.apply(buffer.lines)
@@ -41,6 +100,8 @@ private struct ReflowList: UIViewRepresentable {
 final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource {
     private let table = UITableView(frame: .zero, style: .plain)
     private var lines: [ReflowLine] = []
+    /// 长按菜单「选择文本…」：打开可自由框选的全文，定位到该行。
+    var onSelectText: ((Int) -> Void)?
     /// 用户是否停在底部（停在底部时新输出自动滚到底；往上翻时不打扰）。
     private var followsBottom = true
 
@@ -122,6 +183,34 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         table.scrollToRow(at: IndexPath(row: rows - 1, section: 0), at: .bottom, animated: false)
     }
 
+    // MARK: 长按菜单：复制
+
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard lines.indices.contains(indexPath.row) else { return nil }
+        let row = indexPath.row
+        let line = lines[row].text.string
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(children: [
+                UIAction(title: "复制这一行", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = line
+                },
+                UIAction(title: "复制当前屏幕", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in
+                    UIPasteboard.general.string = self?.visibleText()
+                },
+                UIAction(title: "选择文本…", image: UIImage(systemName: "selection.pin.in.out")) { _ in
+                    self?.onSelectText?(row)
+                },
+            ])
+        }
+    }
+
+    /// 当前可见的几行（整行）拼成的文本。
+    func visibleText() -> String {
+        let rows = (table.indexPathsForVisibleRows ?? []).map(\.row).filter(lines.indices.contains).sorted()
+        return rows.map { lines[$0].text.string }.joined(separator: "\n")
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // 只认用户手势带来的滚动；程序滚到底不改判定
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
@@ -164,10 +253,15 @@ private final class ReflowCell: UITableViewCell {
 /// 底部输入栏：常用控制键一排 + 文本框（回车发送并按 Enter）。
 private struct ReflowInputBar: View {
     let enabled: Bool
+    let uploading: Bool
     let send: (String) -> Void
     let applicationCursor: () -> Bool
+    let attach: ([UIImage]) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
+    @State private var pickingPhotos = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
 
     private struct Key: Identifiable {
         var label: String
@@ -206,7 +300,8 @@ private struct ReflowInputBar: View {
                 .padding(.horizontal, 8)
             }
             HStack(spacing: 8) {
-                TextField("发送到终端", text: $text)
+                attachMenu
+                TextField(uploading ? "图片上传中…" : "发送到终端", text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focused)
@@ -227,6 +322,49 @@ private struct ReflowInputBar: View {
         .background(Color(white: 0.08))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
+        .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: 5, matching: .images)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            Task {
+                var images: [UIImage] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                        images.append(image)
+                    }
+                }
+                attach(images)
+            }
+        }
+        .fullScreenCover(isPresented: $takingPhoto) {
+            CameraPicker { image in attach([image]) }
+                .ignoresSafeArea()
+        }
+    }
+
+    /// 「＋」：从相册 / 拍照 / 剪贴板发图片给终端（对应桌面在终端里粘贴、拖入图片）。
+    private var attachMenu: some View {
+        Menu {
+            Button("从相册选择", systemImage: "photo.on.rectangle") { pickingPhotos = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("拍照", systemImage: "camera") { takingPhoto = true }
+            }
+            Button("粘贴剪贴板图片", systemImage: "doc.on.clipboard") {
+                let images = UIPasteboard.general.images ?? []
+                if !images.isEmpty { attach(images) }
+            }
+            .disabled(!UIPasteboard.general.hasImages)
+        } label: {
+            Group {
+                if uploading {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "plus.circle.fill").font(.system(size: 28))
+                }
+            }
+            .frame(width: 32, height: 32)
+        }
+        .accessibilityLabel("发送图片")
     }
 
     private func press(_ key: Key) {
@@ -246,5 +384,87 @@ private struct ReflowInputBar: View {
             if !value.isEmpty { try? await Task.sleep(for: .milliseconds(40)) }
             send("\r")
         }
+    }
+}
+
+/// 「选择文本」：全文放进只读 UITextView，系统的拖选 / 放大镜 / 复制都可用；打开时定位到长按的那一行。
+struct ReflowSelectSheet: View {
+    let lines: [String]
+    let anchor: Int
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SelectableText(text: lines.joined(separator: "\n"),
+                           anchor: lines.prefix(min(anchor, lines.count)).reduce(0) { $0 + ($1 as NSString).length + 1 })
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("选择文本")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("复制全部") {
+                            UIPasteboard.general.string = lines.joined(separator: "\n")
+                            dismiss()
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
+                }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct SelectableText: UIViewRepresentable {
+    let text: String
+    /// 打开时滚到的 UTF-16 偏移。
+    let anchor: Int
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .black
+        view.textColor = UIColor(white: 0.9, alpha: 1)
+        view.font = TerminalCellMetrics.font(TerminalFontLimits.comfortable)
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 24, right: 6)
+        view.text = text
+        let offset = min(anchor, (text as NSString).length)
+        DispatchQueue.main.async {
+            view.layoutIfNeeded()
+            view.scrollRangeToVisible(NSRange(location: offset, length: 0))
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+
+/// 系统相机（拍完即回传）。
+private struct CameraPicker: UIViewControllerRepresentable {
+    let onImage: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraPicker
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage { parent.onImage(image) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
     }
 }

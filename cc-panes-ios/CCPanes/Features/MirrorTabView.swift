@@ -83,7 +83,8 @@ struct MirrorTabView: View {
         switch route {
         case .terminal(let route):
             if let link = link(for: route), let api = link.api {
-                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
+                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite,
+                               meta: route.meta)
             } else {
                 ProgressView()
             }
@@ -269,6 +270,16 @@ struct MirrorTabView: View {
             }
         }
         .contextMenu {
+            if !card.isAgentChat {
+                let meta = card.shareMeta
+                if let tab = meta.tabId {
+                    Button("复制 CCP ID", systemImage: "number") { UIPasteboard.general.string = tab }
+                }
+                Button("复制会话 ID", systemImage: "number.square") { UIPasteboard.general.string = card.sessionId }
+                if let command = SessionShare.resumeCommand(meta) {
+                    Button("复制恢复命令", systemImage: "terminal") { UIPasteboard.general.string = command }
+                }
+            }
             if let opener {
                 Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
             }

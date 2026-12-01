@@ -10,13 +10,20 @@ struct TerminalScreen: View {
     @State private var session: TerminalSession
     /// 阅读排版的数据端（只在该模式下接管 session 的输出）。
     @State private var reflow = ReflowBuffer()
+    @State private var selecting: Int?
+    /// 复制用的会话信息：镜像卡带来的 + 启动记录补齐的。
+    @State private var share: SessionShareMeta
+    @State private var toast: String?
+    private let api: APIClient
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
 
-    init(sessionId: String, title: String, api: APIClient, canWrite: Bool,
+    init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
          focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
         self.title = title
+        self.api = api
+        _share = State(initialValue: meta ?? SessionShareMeta())
         self.focusRequest = focusRequest
         self.onFocusConsumed = onFocusConsumed
         #if DEBUG
@@ -31,7 +38,7 @@ struct TerminalScreen: View {
         VStack(spacing: 0) {
             statusBanner
             if mode == .reflow {
-                ReflowTerminalView(session: session, buffer: reflow)
+                ReflowTerminalView(session: session, buffer: reflow, api: api, selecting: $selecting)
             } else {
                 TerminalHost(session: session, focusRequest: focusRequest,
                              onFocusConsumed: onFocusConsumed, onTouch: onTouch)
@@ -60,6 +67,12 @@ struct TerminalScreen: View {
                         }
                         .disabled(!session.isInteractive)
                     }
+                    if mode == .reflow {
+                        Button("选择文本", systemImage: "selection.pin.in.out") {
+                            selecting = max(0, reflow.lines.count - 40)
+                        }
+                    }
+                    copyMenu
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
                     if let g = session.ptyGeometry {
                         Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")
@@ -71,6 +84,23 @@ struct TerminalScreen: View {
         }
         // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建
         .onChange(of: modeRaw) { _, _ in session.attach() }
+        // 镜像卡没带续接 id / 目录时按启动记录补（复制恢复命令、会话信息用）
+        .task(id: session.sessionId) {
+            guard share.resumeId == nil || share.cwd == nil,
+                  let record = try? await api.launchRecord(ptySessionId: session.sessionId) else { return }
+            share = share.filled(from: record)
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .onAppear {
             session.attach()
             router?.immersive += 1
@@ -96,6 +126,46 @@ struct TerminalScreen: View {
             case .active: session.resume()
             default: break
             }
+        }
+    }
+
+    /// 对应桌面终端右键「复制 ▸」+ 标签右键「复制 CCP ID」。拿不到的项不显示。
+    @ViewBuilder private var copyMenu: some View {
+        Menu {
+            if mode == .reflow {
+                Button("终端全部输出", systemImage: "text.alignleft") {
+                    copy(reflow.lines.map(\.text.string).joined(separator: "\n"), "已复制全部输出")
+                }
+            }
+            if let tab = share.tabId {
+                Button("CCP ID", systemImage: "number") { copy(tab, "已复制 CCP ID：\(tab)") }
+            }
+            Button("会话 ID", systemImage: "number.square") {
+                copy(session.sessionId, "已复制会话 ID：\(session.sessionId)")
+            }
+            if let command = SessionShare.resumeCommand(share) {
+                Button("恢复命令", systemImage: "terminal") { copy(command, "已复制恢复命令") }
+            }
+            if let cwd = share.cwd {
+                Button("工作目录", systemImage: "folder") { copy(cwd, "已复制工作目录") }
+            }
+            Button("会话信息（JSON）", systemImage: "curlybraces") {
+                copy(SessionShare.infoJSON(share, ptySessionId: session.sessionId), "已复制会话信息")
+            }
+            if let link = SessionShare.deepLink(share) {
+                Button("深度链接", systemImage: "link") { copy(link, "已复制深度链接") }
+            }
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
+        }
+    }
+
+    private func copy(_ text: String, _ message: String) {
+        UIPasteboard.general.string = text
+        withAnimation(.snappy) { toast = message }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            withAnimation(.snappy) { if toast == message { toast = nil } }
         }
     }
 

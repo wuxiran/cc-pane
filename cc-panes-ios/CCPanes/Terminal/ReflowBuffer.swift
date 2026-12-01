@@ -75,6 +75,9 @@ final class ReflowBuffer: TerminalSink {
     /// 当前是否开着光标键应用模式（DECCKM）：方向键要发 `ESC O x` 而不是 `ESC [ x`。
     var applicationCursor: Bool { terminal.applicationCursor }
 
+    /// 程序是否开了括号粘贴（Claude / Codex 会开）：粘贴图片路径时要包上 `ESC[200~ … ESC[201~`。
+    var bracketedPaste: Bool { terminal.bracketedPasteMode }
+
     // MARK: TerminalSink
 
     func reset(geometry: TerminalGeometry?) {
