@@ -60,6 +60,9 @@ final class ReflowBuffer: TerminalSink {
     var isRebasing: Bool { rebaseQueue != nil }
     /// 重建状态变化（界面提示用）。
     var onRebasingChanged: ((Bool) -> Void)?
+    /// 屏幕底部认出的编号选项菜单（`/model`、权限确认等）；没有为 nil。
+    private(set) var menu: TerminalMenu?
+    var onMenuChange: ((TerminalMenu?) -> Void)?
 
     private enum Pending {
         case write(String)
@@ -199,9 +202,21 @@ final class ReflowBuffer: TerminalSink {
     /// 立即按当前缓冲区重建逻辑行（测试也直接调它）。
     func rebuildNow() {
         let next = buildLines()
+        let detected = TerminalMenu.detect(screen: screenText())
+        if detected != menu {
+            menu = detected
+            onMenuChange?(detected)
+        }
         guard next != lines else { return }
         lines = next
         onUpdate?(next)
+    }
+
+    /// 当前屏幕（不含回滚）每一行的纯文本，自上而下。
+    func screenText() -> [String] {
+        (0..<terminal.rows).map { row in
+            terminal.getLine(row: row)?.translateToString(trimRight: true) ?? ""
+        }
     }
 
     private func buildLines() -> [ReflowLine] {

@@ -7,8 +7,12 @@ struct ReflowTerminalView: View {
     let session: TerminalSession
     let buffer: ReflowBuffer
     let api: APIClient
+    /// 会话用的 CLI（claude / codex / gemini…）：「/」面板按它列命令。
+    var cliTool: String?
     /// 「选择文本」打开时定位到的逻辑行下标（nil = 未打开）。
     @Binding var selecting: Int?
+    /// 屏幕底部认出的选项菜单（`/model`、权限确认…）：在输入栏上方改成原生按钮。
+    @State private var menu: TerminalMenu?
     /// 待发送的图片：选好即开始上传，显示在输入框上方（可点 × 去掉），点发送时才连同文字一起发给终端。
     @State private var attachments: [PendingAttachment] = []
     @State private var uploadError: String?
@@ -16,6 +20,14 @@ struct ReflowTerminalView: View {
     var body: some View {
         VStack(spacing: 0) {
             ReflowList(session: session, buffer: buffer) { index in selecting = index }
+            if session.canWrite, let menu {
+                TerminalMenuCard(menu: menu, enabled: session.isInteractive) { index in
+                    sendKeys(menu.keys(toSelect: index, applicationCursor: buffer.applicationCursor))
+                } cancel: {
+                    session.send("\u{1b}")
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if session.canWrite {
                 ReflowInputBar(enabled: session.isInteractive, attachments: attachments) { bytes in
                     session.send(bytes)
@@ -27,10 +39,19 @@ struct ReflowTerminalView: View {
                     add(images)
                 } remove: { id in
                     attachments.removeAll { $0.id == id }
+                } commands: {
+                    SlashCommands.commands(for: cliTool)
+                } runCommand: { name in
+                    runCommand(name)
                 }
             }
         }
         .background(Color.black)
+        .animation(.snappy, value: menu)
+        .onAppear {
+            menu = buffer.menu
+            buffer.onMenuChange = { next in menu = next }
+        }
         .sheet(isPresented: Binding(get: { selecting != nil }, set: { if !$0 { selecting = nil } })) {
             ReflowSelectSheet(lines: buffer.lines.map(\.text.string), anchor: selecting ?? 0)
         }
@@ -38,6 +59,25 @@ struct ReflowTerminalView: View {
             Button("好") {}
         } message: {
             Text(uploadError ?? "")
+        }
+    }
+
+    /// 按键逐个发（一次发一串时部分 TUI 只认第一个方向键）。
+    private func sendKeys(_ keys: [String]) {
+        Task {
+            for (index, key) in keys.enumerated() {
+                if index > 0 { try? await Task.sleep(for: .milliseconds(35)) }
+                session.send(key)
+            }
+        }
+    }
+
+    /// 斜杠命令：先发命令文字，停一下再回车（一起发时会被当成粘贴，补全菜单不弹、命令不执行）。
+    private func runCommand(_ name: String) {
+        Task {
+            session.send(name)
+            try? await Task.sleep(for: .milliseconds(80))
+            session.send("\r")
         }
     }
 
@@ -77,7 +117,7 @@ struct ReflowTerminalView: View {
             }
             if !text.isEmpty {
                 session.send(text)
-                try? await Task.sleep(for: .milliseconds(40))
+                try? await Task.sleep(for: .milliseconds(80))
             }
             session.send("\r")
         }
@@ -300,6 +340,9 @@ private struct ReflowInputBar: View {
     let applicationCursor: () -> Bool
     let attach: ([UIImage]) -> Void
     let remove: (UUID) -> Void
+    /// 「/」面板的命令表（按会话的 CLI）。
+    let commands: () -> [SlashCommands.Command]
+    let runCommand: (String) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
     @State private var pickingPhotos = false
@@ -346,6 +389,7 @@ private struct ReflowInputBar: View {
             }
             HStack(spacing: 8) {
                 attachMenu
+                commandMenu
                 TextField(attachments.isEmpty ? "发送到终端" : "写点说明（可不写）", text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -386,6 +430,22 @@ private struct ReflowInputBar: View {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
         }
+    }
+
+    /// 「/」：当前 CLI 的常用斜杠命令，点一下直接执行（`/model` 之类会弹选项菜单，再在上方按钮里选）。
+    private var commandMenu: some View {
+        Menu {
+            ForEach(commands()) { command in
+                Button { runCommand(command.name) } label: {
+                    Text(command.name)
+                    Text(command.hint)
+                }
+            }
+        } label: {
+            Image(systemName: "slash.circle.fill").font(.system(size: 28))
+                .frame(width: 32, height: 32)
+        }
+        .accessibilityLabel("斜杠命令")
     }
 
     /// 「＋」：从相册 / 拍照 / 剪贴板发图片给终端（对应桌面在终端里粘贴、拖入图片）。
@@ -540,5 +600,62 @@ private struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+/// 屏幕底部的选项菜单改成原生按钮：点哪项就从当前光标挪过去再回车；「取消」= esc。
+private struct TerminalMenuCard: View {
+    let menu: TerminalMenu
+    let enabled: Bool
+    let select: (Int) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(menu.title.isEmpty ? "请选择" : menu.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                Spacer(minLength: 8)
+                Button("取消", action: cancel)
+                    .font(.subheadline)
+                    .accessibilityHint("相当于按 esc")
+            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(Array(menu.options.enumerated()), id: \.element.id) { index, option in
+                        Button { select(index) } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(option.number)")
+                                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(option.label)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if index == menu.selected {
+                                    Image(systemName: "chevron.left").font(.caption.weight(.bold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .accessibilityLabel("当前光标")
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: 44)
+                            .background(index == menu.selected ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+        }
+        .padding(12)
+        .background(Color(white: 0.12))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
     }
 }
