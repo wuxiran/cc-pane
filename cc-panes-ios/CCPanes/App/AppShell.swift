@@ -71,6 +71,8 @@ struct HomeScene<Home: View>: View {
                 ComputersSheet(hub: hub, initialPage: page)
             }
             .task { await hub.run(scene: sceneId) }
+            // 终端画面预加载：按最后活动时间一个一个在后台建好，点进去直接显示
+            .task { await TerminalPreloader.shared.run(hub: hub) }
             .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await hub.refreshAll() } }

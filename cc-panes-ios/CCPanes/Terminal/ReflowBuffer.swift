@@ -50,7 +50,21 @@ final class ReflowBuffer: TerminalSink {
     private(set) var lines: [ReflowLine] = []
 
     private var terminal: Terminal
-    private let delegate = HeadlessDelegate()
+    private var delegate = HeadlessDelegate()
+    /// 画面已同步到的位置（缓存续接用，见 `TerminalSink.resumePoint`）。
+    private(set) var resumePoint: TerminalResumePoint?
+    /// 后台重建期间到达的输入：重建完成后在新终端上重放一遍。nil = 没在重建。
+    private var rebaseQueue: [Pending]?
+    private var rebaseGeneration = 0
+    /// 是否正在后台补全 / 重建（界面可显示「加载更早的输出…」）。
+    var isRebasing: Bool { rebaseQueue != nil }
+    /// 重建状态变化（界面提示用）。
+    var onRebasingChanged: ((Bool) -> Void)?
+
+    private enum Pending {
+        case write(String)
+        case resize(TerminalGeometry)
+    }
     private var pending = false
     private var cache: [ObjectIdentifier: (generation: UInt64, cell: PhysicalLine)] = [:]
     /// 已整条滚进回滚区的逻辑行：回滚区的内容不会再变，之后每轮只处理屏幕区域和新滚出来的行。
@@ -63,7 +77,7 @@ final class ReflowBuffer: TerminalSink {
     private(set) var lastRebuildConverted = 0
     private let style: ReflowStyle
 
-    static let scrollback = 3000
+    nonisolated static let scrollback = 3000
     /// 输出节流间隔：大量输出时最多每 80ms 重建一次。
     static let throttle: Duration = .milliseconds(80)
 
@@ -81,12 +95,74 @@ final class ReflowBuffer: TerminalSink {
     // MARK: TerminalSink
 
     func reset(geometry: TerminalGeometry?) {
+        cancelRebase()
         terminal = Self.makeTerminal(geometry: geometry, delegate: delegate)
         invalidate()
         rebuildNow()
     }
 
+    var loadsProgressively: Bool { true }
+
+    func noteSynced(_ point: TerminalResumePoint?) { resumePoint = point }
+
+    /// 后台按快照建一个新终端（主线程照常显示 / 接收输出，期间的输入记下来），建好后换上并补齐。
+    func rebase(_ plan: TerminalReplayPlan.Input, then tail: String) {
+        rebase(plan, then: tail, completion: nil)
+    }
+
+    /// 预加载：没打开过的会话在后台建好画面，记下同步位置，打开时只要增量。
+    func preload(_ plan: TerminalReplayPlan.Input, at point: TerminalResumePoint?) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            rebase(plan, then: "") { [weak self] in
+                if let point { self?.resumePoint = point }
+                done.resume()
+            }
+        }
+    }
+
+    private func rebase(_ plan: TerminalReplayPlan.Input, then tail: String, completion: (() -> Void)?) {
+        rebaseGeneration += 1
+        let generation = rebaseGeneration
+        let wasRebasing = rebaseQueue != nil
+        rebaseQueue = []
+        if !wasRebasing { onRebasingChanged?(true) }
+        let initial = TerminalReplayPlan.initialGeometry(plan)
+        let steps = TerminalReplayPlan.steps(plan)
+        let build = Task.detached(priority: .userInitiated) {
+            HeadlessTerminalBuilder.build(initial: initial, steps: steps, tail: tail)
+        }
+        Task { [weak self] in
+            let built = await build.value
+            self?.finishRebase(built, generation: generation)
+            completion?()
+        }
+    }
+
+    private func finishRebase(_ built: HeadlessTerminalBuilder.Built, generation: Int) {
+        guard generation == rebaseGeneration, let queued = rebaseQueue else { return }
+        for item in queued {
+            switch item {
+            case .write(let text): built.terminal.feed(text: text)
+            case .resize(let g): built.terminal.resize(cols: max(2, g.cols), rows: max(1, g.rows))
+            }
+        }
+        terminal = built.terminal
+        delegate = built.delegate
+        rebaseQueue = nil
+        invalidate()
+        rebuildNow()
+        onRebasingChanged?(false)
+    }
+
+    private func cancelRebase() {
+        guard rebaseQueue != nil else { return }
+        rebaseGeneration += 1
+        rebaseQueue = nil
+        onRebasingChanged?(false)
+    }
+
     func resize(geometry: TerminalGeometry) {
+        rebaseQueue?.append(.resize(geometry))
         guard geometry.cols != terminal.cols || geometry.rows != terminal.rows else { return }
         terminal.resize(cols: max(2, geometry.cols), rows: max(1, geometry.rows))
         // 换列宽时回滚区也会被重新折行：全部重来
@@ -95,6 +171,7 @@ final class ReflowBuffer: TerminalSink {
     }
 
     func write(_ text: String) {
+        rebaseQueue?.append(.write(text))
         terminal.feed(text: text)
         scheduleRebuild()
     }
@@ -258,8 +335,72 @@ final class ReflowBuffer: TerminalSink {
 }
 
 /// 无界面终端的委托：查询应答（DA / DSR 等）由电脑端真终端回，这里一律丢弃。
-private final class HeadlessDelegate: TerminalDelegate {
+final class HeadlessDelegate: TerminalDelegate {
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
+}
+
+/// 在后台线程上把快照喂进一个全新的无界面终端（几十万字符的解析不占主线程）。
+/// 终端对象只在这一个任务里被访问，建好后整体交给主线程，之后只在主线程上用。
+enum HeadlessTerminalBuilder {
+    final class Built: @unchecked Sendable {
+        let terminal: Terminal
+        let delegate: HeadlessDelegate
+        init(terminal: Terminal, delegate: HeadlessDelegate) {
+            self.terminal = terminal
+            self.delegate = delegate
+        }
+    }
+
+    static func build(initial: TerminalGeometry?, steps: [TerminalReplayStep], tail: String) -> Built {
+        let delegate = HeadlessDelegate()
+        var options = TerminalOptions.default
+        options.cols = max(2, initial?.cols ?? 80)
+        options.rows = max(1, initial?.rows ?? 24)
+        options.scrollback = ReflowBuffer.scrollback
+        let terminal = Terminal(delegate: delegate, options: options)
+        for step in steps {
+            switch step {
+            case .resize(let g): terminal.resize(cols: max(2, g.cols), rows: max(1, g.rows))
+            case .write(let text): terminal.feed(text: text)
+            }
+        }
+        if !tail.isEmpty { terminal.feed(text: tail) }
+        return Built(terminal: terminal, delegate: delegate)
+    }
+}
+
+/// 阅读排版画面缓存：按会话留住已解析好的画面（最近用过的若干个），再次打开时立刻显示，只补增量。
+@MainActor
+final class ReflowCache {
+    static let shared = ReflowCache()
+    /// 每个画面约几 MB（3000 行回滚），留最近 10 个。
+    static let capacity = 10
+
+    private var entries: [String: ReflowBuffer] = [:]
+    private var order: [String] = []
+
+    func buffer(for sessionId: String) -> ReflowBuffer {
+        touch(sessionId)
+        if let hit = entries[sessionId] { return hit }
+        let buffer = ReflowBuffer()
+        entries[sessionId] = buffer
+        evict()
+        return buffer
+    }
+
+    func cached(_ sessionId: String) -> ReflowBuffer? { entries[sessionId] }
+
+    private func touch(_ id: String) {
+        order.removeAll { $0 == id }
+        order.append(id)
+    }
+
+    private func evict() {
+        while order.count > Self.capacity {
+            let old = order.removeFirst()
+            entries[old] = nil
+        }
+    }
 }
 
 /// 文本层面的小规则（纯函数，便于测试）。

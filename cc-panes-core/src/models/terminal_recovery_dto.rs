@@ -90,6 +90,10 @@ pub struct RecoverySnapshotDto {
     pub delta_geometry: Option<TerminalGeometry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub delta_resizes: Vec<TerminalDeltaResize>,
+    /// 按客户端 `sinceSeq` 只返回其后的增量时回显该序号（客户端据此在已有画面上接着写，
+    /// 不清屏）；None = 完整快照。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<u64>,
 }
 
 impl From<TerminalRecoverySnapshot> for RecoverySnapshotDto {
@@ -102,6 +106,7 @@ impl From<TerminalRecoverySnapshot> for RecoverySnapshotDto {
             checkpoint_epoch: snapshot.checkpoint_epoch,
             delta_geometry: snapshot.delta_geometry,
             delta_resizes: snapshot.delta_resizes,
+            since_seq: None,
         }
     }
 }

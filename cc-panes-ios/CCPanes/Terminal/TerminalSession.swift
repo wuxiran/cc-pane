@@ -46,6 +46,10 @@ final class TerminalSession {
     /// 最近一次由本端发出的 PTY 尺寸：回声不算电脑端收回。
     @ObservationIgnored private var lastSentGrid: TerminalGeometry?
     @ObservationIgnored private var localFitTask: Task<Void, Never>?
+    /// 当前输出流的 epoch（来自快照）。
+    @ObservationIgnored private var epoch: String?
+    /// 后台补全历史期间记下的实时帧（补全快照末尾之后的部分要接在新画面后面）；nil = 没在补。
+    @ObservationIgnored private var liveLog: [OutputSequencer.OutputFrame]?
 
     /// 默认适配本机、但本端还没发出过网格：这期间快照 / 实时流带来的电脑端网格是「原本的尺寸」，
     /// 不是电脑端收回，不能据此关掉适配。
@@ -102,13 +106,21 @@ final class TerminalSession {
         resyncToken += 1
         let token = resyncToken
         sequencer.reset()
+        liveLog = nil
+        // 已有画面（缓存 / 断线重连）：只要增量；没有：先拉尾部快速出画面，历史随后在后台补
+        let resume = sink?.resumePoint
+        let progressive = sink?.loadsProgressively == true && resume == nil
+        let budget = progressive ? TerminalReplayPlan.mobileTailDelta : TerminalReplayPlan.mobileMaxDelta
         Task { [weak self] in
             guard let self else { return }
             do {
-                let restored = try await self.loadSnapshot()
+                let restored = try await self.loadSnapshot(maxDelta: budget, since: resume)
                 guard self.generation == gen, self.resyncToken == token else { return }
-                log.info("snapshot applied gen=\(gen, privacy: .public) endSeq=\(restored.endSeq ?? 0, privacy: .public)")
-                self.apply(restored)
+                log.info("snapshot applied gen=\(gen, privacy: .public) endSeq=\(restored.endSeq ?? 0, privacy: .public) increment=\(restored.isIncrement, privacy: .public)")
+                self.apply(restored, keepScreen: resume != nil)
+                if progressive, restored.mayHaveEarlierHistory(budget: budget) {
+                    self.loadEarlierHistory(generation: gen, token: token)
+                }
                 // 不在这里清退避：REST 通 ≠ WS 通（WS 握不上时快照照样成功，会退化成 1s 热循环）
                 // WS 可能在快照途中已收到 exit；那时保持 exited
                 if case .exited = self.phase {} else {
@@ -220,20 +232,29 @@ final class TerminalSession {
 
     // MARK: - Internals
 
-    private struct Restored {
+    struct Restored {
         var plan: TerminalReplayPlan.Input
         var endSeq: UInt64?
+        var epoch: String?
+        /// 服务端只回了 `since` 之后的增量（接在已有画面后面写，不清屏）。
+        var isIncrement = false
+
+        /// 只拿到了尾部（没有照片、delta 用满了预算）：更早的历史还在电脑上。
+        func mayHaveEarlierHistory(budget: Int) -> Bool {
+            !isIncrement && (plan.photo ?? "").isEmpty && plan.delta.utf16.count >= budget * 9 / 10
+        }
     }
 
-    private func loadSnapshot() async throws -> Restored {
+    /// 取恢复快照。`since` 接得上时服务端只回增量；旧版电脑端不认 maxDelta / sinceSeq，本地照同一规则截。
+    func loadSnapshot(maxDelta: Int, since: TerminalResumePoint?) async throws -> Restored {
         do {
-            if let r = try await api.recoverySnapshot(sessionId, maxDelta: TerminalReplayPlan.mobileMaxDelta) {
+            if let r = try await api.recoverySnapshot(sessionId, maxDelta: maxDelta, since: since) {
                 let plan = TerminalReplayPlan.Input(photo: r.checkpoint?.snapshotAnsi, photoGeometry: r.photoGeometry,
                                                     delta: r.delta, deltaGeometry: r.geometry,
                                                     deltaResizes: r.deltaResizes ?? [])
-                // 旧版电脑端不认 maxDelta：本地照同一规则截（照片过旧时 delta 可达数 MB，从头重放要好几秒）
-                return Restored(plan: TerminalReplayPlan.trimmed(plan, maxDelta: TerminalReplayPlan.mobileMaxDelta),
-                                endSeq: r.endSeq)
+                let increment = since != nil && r.sinceSeq == since?.seq
+                return Restored(plan: increment ? plan : TerminalReplayPlan.trimmed(plan, maxDelta: maxDelta),
+                                endSeq: r.endSeq, epoch: r.checkpointEpoch, isIncrement: increment)
             }
             return Restored(plan: .init(delta: ""), endSeq: nil)
         } catch APIError.http(404, _) {
@@ -242,24 +263,82 @@ final class TerminalSession {
         }
     }
 
-    private func apply(_ restored: Restored) {
+    /// `keepScreen`：已有画面（缓存）时不清屏——增量直接接着写；接不上时在后台重建后整体换上。
+    private func apply(_ restored: Restored, keepScreen: Bool) {
         let plan = restored.plan
-        // 旧服务端不带尺寸：沿用已知网格（无则回落按窗格自适应）
-        let initial = TerminalReplayPlan.initialGeometry(plan) ?? ptyGeometry
-        ptyGeometry = initial
-        sink?.reset(geometry: initial)
-        for step in TerminalReplayPlan.steps(plan) {
-            switch step {
-            case .resize(let geometry): sink?.resize(geometry: geometry)
-            case .write(let text): sink?.write(text)
+        epoch = restored.epoch
+        if restored.isIncrement {
+            // 增量：先把网格对到增量起点，再接着写
+            if let start = TerminalReplayPlan.initialGeometry(plan), start != ptyGeometry {
+                ptyGeometry = start
+                sink?.resize(geometry: start)
             }
+            for step in TerminalReplayPlan.steps(plan) {
+                switch step {
+                case .resize(let geometry): sink?.resize(geometry: geometry)
+                case .write(let text): sink?.write(text)
+                }
+            }
+            if let final = TerminalReplayPlan.finalGeometry(plan) { adoptRemoteGeometry(final, sinkAlreadyApplied: true) }
+            let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
+            if !backlog.isEmpty { sink?.write(backlog) }
+        } else if keepScreen, sink?.loadsProgressively == true {
+            // 缓存接不上（会话重启 / 离开太久）：旧画面先留着，后台按新快照重建后换上
+            if let final = TerminalReplayPlan.finalGeometry(plan) ?? TerminalReplayPlan.initialGeometry(plan) {
+                adoptRemoteGeometry(final, sinkAlreadyApplied: true)
+            }
+            let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
+            sink?.rebase(plan, then: backlog)
+        } else {
+            // 旧服务端不带尺寸：沿用已知网格（无则回落按窗格自适应）
+            let initial = TerminalReplayPlan.initialGeometry(plan) ?? ptyGeometry
+            ptyGeometry = initial
+            sink?.reset(geometry: initial)
+            for step in TerminalReplayPlan.steps(plan) {
+                switch step {
+                case .resize(let geometry): sink?.resize(geometry: geometry)
+                case .write(let text): sink?.write(text)
+                }
+            }
+            if let final = TerminalReplayPlan.finalGeometry(plan) {
+                adoptRemoteGeometry(final, sinkAlreadyApplied: true)
+            }
+            let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
+            if !backlog.isEmpty { sink?.write(backlog) }
         }
-        if let final = TerminalReplayPlan.finalGeometry(plan) {
-            adoptRemoteGeometry(final, sinkAlreadyApplied: true)
-        }
-        let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
-        if !backlog.isEmpty { sink?.write(backlog) }
+        noteSynced()
         applyLocalFit()
+    }
+
+    /// 把当前同步位置告诉画面端（缓存续接用）。帧不带序号（旧 daemon）时作废，下次走完整快照。
+    private func noteSynced() {
+        guard let epoch, let seq = sequencer.snapshotEnd, seq > 0 else {
+            sink?.noteSynced(nil)
+            return
+        }
+        sink?.noteSynced(TerminalResumePoint(seq: seq, epoch: epoch))
+    }
+
+    /// 先显示了尾部：在后台拉完整（≤1M 码元）快照，建好后连同期间到达的实时输出一起换上。
+    private func loadEarlierHistory(generation gen: Int, token: Int) {
+        liveLog = []
+        Task { [weak self] in
+            guard let self else { return }
+            let full = try? await self.loadSnapshot(maxDelta: TerminalReplayPlan.mobileMaxDelta, since: nil)
+            guard self.generation == gen, self.resyncToken == token else { return }
+            let frames = self.liveLog ?? []
+            self.liveLog = nil
+            guard let full, let end = full.endSeq, full.epoch == self.epoch else { return }
+            // 完整快照末尾之后才到的帧接在后面（之前的已含在快照里）
+            var cursor = end
+            var tail = ""
+            for frame in frames {
+                if let piece = OutputSequencer.trim(frame, after: cursor, buffered: true) { tail += piece }
+                if let frameEnd = frame.endSeq { cursor = max(cursor, frameEnd) }
+            }
+            log.info("earlier history loaded gen=\(gen, privacy: .public) endSeq=\(end, privacy: .public)")
+            self.sink?.rebase(full.plan, then: tail)
+        }
     }
 
     private func handle(_ event: TerminalEvent, generation gen: Int) {
@@ -270,8 +349,11 @@ final class TerminalSession {
             backoff.reset()
             // 快照前缓冲的帧不换网格：快照末尾网格已含这些 resize
             if let geometry, sequencer.snapshotEnd != nil { adoptRemoteGeometry(geometry) }
-            if let text = sequencer.accept(.init(data: data, endSeq: endSeq)), !text.isEmpty {
+            let frame = OutputSequencer.OutputFrame(data: data, endSeq: endSeq)
+            if let text = sequencer.accept(frame), !text.isEmpty {
                 sink?.write(text)
+                liveLog?.append(frame)
+                noteSynced()
             }
         case .exit(let code):
             // 不推进世代：快照若尚在途中仍应写入，让用户看到退出前的画面
@@ -319,7 +401,7 @@ extension TerminalSession {
         // `-mockTermCols N`：模拟电脑端 N 列的宽 PTY（含窗口内 resize），验证镜像不折行 / 不错位
         let wide = UserDefaults.standard.integer(forKey: "mockTermCols")
         if wide >= 20, let plan = MirrorFixture.wideTerminalReplay(sessionId, cols: wide) {
-            apply(Restored(plan: plan, endSeq: nil))
+            apply(Restored(plan: plan, endSeq: nil), keepScreen: false)
             phase = .connected
             // `-mockTermResizeAfter S`：S 秒后模拟电脑端把 PTY 改成 60% 宽（尺寸随输出下发）
             let after = UserDefaults.standard.double(forKey: "mockTermResizeAfter")
@@ -344,6 +426,12 @@ extension TerminalSession {
 }
 #endif
 
+/// 输出流里的位置：epoch 内按 UTF-8 字节计的序号（与输出帧 endSeq 同口径）。
+struct TerminalResumePoint: Equatable, Sendable {
+    var seq: UInt64
+    var epoch: String
+}
+
 /// 终端渲染端抽象（SwiftTerm 视图实现；测试可替换）。
 @MainActor
 protocol TerminalSink: AnyObject {
@@ -351,6 +439,29 @@ protocol TerminalSink: AnyObject {
     /// 换网格（必须同步生效：紧随其后的 write 按新网格解析）。
     func resize(geometry: TerminalGeometry)
     func write(_ text: String)
+    /// 画面已同步到的位置（缓存续接用）；nil = 没有可续接的画面。
+    var resumePoint: TerminalResumePoint? { get }
+    func noteSynced(_ point: TerminalResumePoint?)
+    /// 能否先显示尾部、在后台补全更早的历史（阅读排版可以；SwiftTerm 视图按原样一次写完）。
+    var loadsProgressively: Bool { get }
+    /// 用另一份快照在后台重建画面，期间照常显示、照常接收 write，建好后无缝换上，再补 `tail`。
+    func rebase(_ plan: TerminalReplayPlan.Input, then tail: String)
+}
+
+extension TerminalSink {
+    var resumePoint: TerminalResumePoint? { nil }
+    func noteSynced(_ point: TerminalResumePoint?) {}
+    var loadsProgressively: Bool { false }
+    func rebase(_ plan: TerminalReplayPlan.Input, then tail: String) {
+        reset(geometry: TerminalReplayPlan.initialGeometry(plan))
+        for step in TerminalReplayPlan.steps(plan) {
+            switch step {
+            case .resize(let geometry): resize(geometry: geometry)
+            case .write(let text): write(text)
+            }
+        }
+        if !tail.isEmpty { write(tail) }
+    }
 }
 
 /// 终端重连退避：1、2、4…封顶 30s。只有 WS 真正连上（didOpen / 收到首帧）才清零——

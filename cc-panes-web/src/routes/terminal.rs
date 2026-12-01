@@ -790,6 +790,64 @@ pub struct RecoveryQuery {
     /// 只要 delta 的最后这么多 UTF-16 码元（手机端用）。照片过旧时 delta 可达数 MB，
     /// 手机下载 + 从头重放要好几秒；它只保留几千行回滚，更早的字节本来就会被丢掉。
     pub max_delta: Option<usize>,
+    /// 客户端已同步到的流序号（UTF-8 字节）与所属 epoch：还接得上时只回其后的增量。
+    pub since_seq: Option<u64>,
+    pub epoch: Option<String>,
+}
+
+/// 客户端缓存还接得上（同一 epoch、序号仍在保留窗口内、落在字符边界、增量不超过 `max_utf16`）时，
+/// 把快照改成「`since` 之后的增量」：丢照片、起点网格取 `since` 处生效的网格、resize 偏移平移。
+/// 返回是否改写。序号按 UTF-8 字节计（与输出帧 endSeq 同口径），delta 恰好是 [end_seq − len, end_seq)。
+pub(crate) fn apply_since(
+    snapshot: &mut TerminalRecoverySnapshot,
+    since: u64,
+    epoch: u64,
+    max_utf16: Option<usize>,
+) -> bool {
+    if snapshot.checkpoint_epoch != epoch || since > snapshot.end_seq {
+        return false;
+    }
+    let len = snapshot.delta.len() as u64;
+    let Some(start) = snapshot.end_seq.checked_sub(len) else {
+        return false;
+    };
+    if since < start {
+        return false;
+    }
+    let cut_byte = (since - start) as usize;
+    if !snapshot.delta.is_char_boundary(cut_byte) {
+        return false;
+    }
+    let tail = &snapshot.delta[cut_byte..];
+    if max_utf16.is_some_and(|max| tail.encode_utf16().count() > max) {
+        return false;
+    }
+    let cut_units = snapshot.delta[..cut_byte].encode_utf16().count() as u64;
+    let mut geometry = snapshot.delta_geometry.or_else(|| {
+        snapshot.checkpoint.as_ref().map(|cp| TerminalGeometry {
+            cols: cp.cols,
+            rows: cp.rows,
+        })
+    });
+    let mut kept = Vec::new();
+    for mark in snapshot.delta_resizes.drain(..) {
+        if mark.offset <= cut_units {
+            geometry = Some(TerminalGeometry {
+                cols: mark.cols,
+                rows: mark.rows,
+            });
+        } else {
+            kept.push(cc_panes_core::models::TerminalDeltaResize {
+                offset: mark.offset - cut_units,
+                ..mark
+            });
+        }
+    }
+    snapshot.delta = tail.to_string();
+    snapshot.delta_resizes = kept;
+    snapshot.delta_geometry = geometry;
+    snapshot.checkpoint = None;
+    true
 }
 
 /// 截断前补的 SGR 复位：从流中间开始时上一段的颜色 / 粗体可能还没关。
@@ -879,10 +937,25 @@ pub async fn get_session_recovery_snapshot(
 
     recovery
         .map(|mut snapshot| {
-            if let Some(max) = query.max_delta {
-                trim_recovery_delta(&mut snapshot, max);
+            let since = match (
+                query.since_seq,
+                query.epoch.as_deref().map(str::parse::<u64>),
+            ) {
+                (Some(since), Some(Ok(epoch)))
+                    if apply_since(&mut snapshot, since, epoch, query.max_delta) =>
+                {
+                    Some(since)
+                }
+                _ => None,
+            };
+            if since.is_none() {
+                if let Some(max) = query.max_delta {
+                    trim_recovery_delta(&mut snapshot, max);
+                }
             }
-            Json(RecoverySnapshotDto::from(snapshot))
+            let mut dto = RecoverySnapshotDto::from(snapshot);
+            dto.since_seq = since;
+            Json(dto)
         })
         .ok_or_else(|| recovery_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Session not found"))
 }
@@ -2031,6 +2104,7 @@ mod tests {
             Path("session-1".to_string()),
             Query(RecoveryQuery {
                 max_delta: Some(110),
+                ..Default::default()
             }),
         )
         .await
@@ -2039,6 +2113,71 @@ mod tests {
         let delta = wire["delta"].as_str().unwrap();
         assert!(delta.len() <= 110 + TRIM_PREFIX.len());
         assert!(wire["checkpoint"].is_null());
+        assert_eq!(wire["endSeq"], 999);
+    }
+
+    #[test]
+    fn since_returns_only_the_increment_in_the_same_epoch() {
+        // delta = 「ab😀\ncd\n」，UTF-8 共 10 字节，end_seq=999 → 起点 989
+        let mut snap = recovery_with("ab😀\ncd\n", vec![(3, 90, 20), (6, 80, 24)]);
+        let start = 999 - "ab😀\ncd\n".len() as u64;
+        // since 落在 😀 之后（a b + 4 字节 emoji = 6 字节）
+        assert!(apply_since(&mut snap, start + 6, 1, None));
+        assert_eq!(snap.delta, "\ncd\n");
+        assert!(snap.checkpoint.is_none());
+        // 截断点 = 「ab😀」= 4 个 UTF-16 码元：offset 3 生效为起点网格，6 平移成 2
+        assert_eq!(
+            snap.delta_geometry,
+            Some(TerminalGeometry { cols: 90, rows: 20 })
+        );
+        assert_eq!(
+            snap.delta_resizes
+                .iter()
+                .map(|r| r.offset)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn since_rejects_other_epoch_out_of_window_mid_char_and_too_large() {
+        let base = recovery_with("ab😀\ncd\n", vec![]);
+        let start = 999 - base.delta.len() as u64;
+        for (since, epoch, max) in [
+            (start + 6, 2, None), // epoch 变了（会话重启 / 换 daemon）
+            (start - 1, 1, None), // 已滑出保留窗口
+            (1000, 1, None),      // 超过末尾
+            (start + 3, 1, None), // 落在 emoji 中间
+            (start, 1, Some(3)),  // 增量比 maxDelta 还大
+        ] {
+            let mut snap = base.clone();
+            assert!(
+                !apply_since(&mut snap, since, epoch, max),
+                "since={since} epoch={epoch}"
+            );
+            assert_eq!(snap.delta, base.delta);
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_snapshot_echoes_applied_since() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        *backend.recovery.lock().unwrap() = Some(Some(recovery_with("hello\nworld\n", vec![])));
+        let start = 999 - "hello\nworld\n".len() as u64;
+        let Json(dto) = get_session_recovery_snapshot(
+            State(test_state(backend)),
+            Path("session-1".to_string()),
+            Query(RecoveryQuery {
+                max_delta: Some(1000),
+                since_seq: Some(start + 6),
+                epoch: Some("1".to_string()),
+            }),
+        )
+        .await
+        .expect("recovery");
+        let wire = serde_json::to_value(dto).unwrap();
+        assert_eq!(wire["delta"], "world\n");
+        assert_eq!(wire["sinceSeq"], start + 6);
         assert_eq!(wire["endSeq"], 999);
     }
 }

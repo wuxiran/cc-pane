@@ -5,7 +5,7 @@ import Foundation
 /// raw VT 流（尤其 Ink 等 TUI 的「光标上移 N 行 + 擦行」差量重绘）只有在与 PTY
 /// 相同的列数 / 行数下回放才正确——网格不对时旧帧擦不干净、长行被硬折行。
 /// 与桌面端 `terminalReplayDelta.ts` 同口径。
-enum TerminalReplayStep: Equatable {
+enum TerminalReplayStep: Equatable, Sendable {
     case resize(TerminalGeometry)
     case write(String)
 }
@@ -22,6 +22,8 @@ enum TerminalReplayPlan {
     /// 手机打开会话时最多重放的 delta（UTF-16 码元）。阅读排版只留 3000 行回滚，1M 码元的
     /// 原始输出足够填满；更早的字节重放了也会被挤掉，只会拖慢打开。
     static let mobileMaxDelta = 1_000_000
+    /// 首屏只拉这么多（约最后几屏），先显示、可输入；更早的历史在后台补（见 `TerminalSink.rebase`）。
+    static let mobileTailDelta = 64_000
     static let trimPrefix = "\u{1b}[0m"
 
     /// 与电脑端 `trim_recovery_delta` 同规则：只留 delta 尾部，从截断点后第一个换行之后开始，

@@ -9,7 +9,9 @@ struct TerminalScreen: View {
     var onTouch: (() -> Void)?
     @State private var session: TerminalSession
     /// 阅读排版的数据端（只在该模式下接管 session 的输出）。
-    @State private var reflow = ReflowBuffer()
+    @State private var reflow: ReflowBuffer
+    /// 正在后台补更早的输出（顶部提示）。
+    @State private var loadingHistory = false
     @State private var selecting: Int?
     /// 复制用的会话信息：镜像卡带来的 + 启动记录补齐的。
     @State private var share: SessionShareMeta
@@ -24,6 +26,8 @@ struct TerminalScreen: View {
         self.title = title
         self.api = api
         _share = State(initialValue: meta ?? SessionShareMeta())
+        // 同一会话复用缓存的画面：打开即显示，只补增量
+        _reflow = State(initialValue: ReflowCache.shared.buffer(for: sessionId))
         self.focusRequest = focusRequest
         self.onFocusConsumed = onFocusConsumed
         #if DEBUG
@@ -91,6 +95,15 @@ struct TerminalScreen: View {
             share = share.filled(from: record)
         }
         .overlay(alignment: .top) {
+            if loadingHistory, mode == .reflow, toast == nil {
+                Label("正在加载更早的输出…", systemImage: "clock.arrow.circlepath")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .transition(.opacity)
+            }
             if let toast {
                 Text(toast)
                     .font(.footnote.weight(.medium))
@@ -102,6 +115,8 @@ struct TerminalScreen: View {
             }
         }
         .onAppear {
+            reflow.onRebasingChanged = { busy in withAnimation(.snappy) { loadingHistory = busy } }
+            loadingHistory = reflow.isRebasing
             session.attach()
             router?.immersive += 1
         }

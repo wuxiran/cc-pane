@@ -149,6 +149,10 @@ struct RecoverySnapshot: Decodable, Sendable {
     var endSeq: UInt64
     var deltaGeometry: TerminalGeometry?
     var deltaResizes: [TerminalDeltaResize]?
+    /// 输出流的 epoch（十进制字符串）：会话 / daemon 重启后变化，旧序号随之作废。
+    var checkpointEpoch: String?
+    /// 服务端按 `sinceSeq` 只回了增量时回显该序号；nil = 完整快照（旧版电脑端恒为 nil）。
+    var sinceSeq: UInt64?
 
     /// 照片拍摄时的网格（照片必须按它写入）。
     var photoGeometry: TerminalGeometry? {

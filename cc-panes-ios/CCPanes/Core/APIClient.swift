@@ -111,9 +111,15 @@ final class APIClient: Sendable {
     }
 
     /// `maxDelta`：只要 delta 最后这么多 UTF-16 码元（新版电脑端在服务端截，旧版忽略该参数，由调用方本地截）。
-    func recoverySnapshot(_ id: String, maxDelta: Int? = nil) async throws -> RecoverySnapshot? {
-        try await get("/api/sessions/\(id)/recovery-snapshot",
-                      query: maxDelta.map { [URLQueryItem(name: "maxDelta", value: String($0))] } ?? [])
+    /// `since`：手机已同步到的位置，还接得上时服务端只回其后的增量（回显 `sinceSeq`）。
+    func recoverySnapshot(_ id: String, maxDelta: Int? = nil, since: TerminalResumePoint? = nil) async throws -> RecoverySnapshot? {
+        var query: [URLQueryItem] = []
+        if let maxDelta { query.append(URLQueryItem(name: "maxDelta", value: String(maxDelta))) }
+        if let since {
+            query.append(URLQueryItem(name: "sinceSeq", value: String(since.seq)))
+            query.append(URLQueryItem(name: "epoch", value: since.epoch))
+        }
+        return try await get("/api/sessions/\(id)/recovery-snapshot", query: query)
     }
 
     func replaySnapshot(_ id: String) async throws -> ReplaySnapshot? {
