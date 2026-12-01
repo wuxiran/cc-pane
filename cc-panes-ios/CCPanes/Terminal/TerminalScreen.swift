@@ -77,6 +77,18 @@ struct TerminalScreen: View {
                         }
                     }
                     copyMenu
+                    if mode == .reflow {
+                        Button("刷新画面", systemImage: "arrow.triangle.2.circlepath") {
+                            reflow.scrollbackLimit = ReflowBuffer.scrollback
+                            session.refreshScreen()
+                        }
+                        if session.history == .partial {
+                            Button("加载更早的输出", systemImage: "arrow.up.to.line") {
+                                reflow.scrollbackLimit = ReflowBuffer.expandedScrollback
+                                session.loadAllHistory()
+                            }
+                        }
+                    }
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
                     if let g = session.ptyGeometry {
                         Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")

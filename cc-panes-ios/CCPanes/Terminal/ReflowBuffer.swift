@@ -81,12 +81,16 @@ final class ReflowBuffer: TerminalSink {
     private let style: ReflowStyle
 
     nonisolated static let scrollback = 3000
+    /// 用户点「加载更早的输出」后放大到的回滚行数。
+    nonisolated static let expandedScrollback = 20_000
+    /// 本画面的回滚上限（默认 3000；加载全部历史时放大）。
+    var scrollbackLimit = ReflowBuffer.scrollback
     /// 输出节流间隔：大量输出时最多每 80ms 重建一次。
     static let throttle: Duration = .milliseconds(80)
 
     init(style: ReflowStyle = ReflowStyle()) {
         self.style = style
-        terminal = Self.makeTerminal(geometry: nil, delegate: delegate)
+        terminal = Self.makeTerminal(geometry: nil, delegate: delegate, scrollback: Self.scrollback)
     }
 
     /// 当前是否开着光标键应用模式（DECCKM）：方向键要发 `ESC O x` 而不是 `ESC [ x`。
@@ -99,7 +103,7 @@ final class ReflowBuffer: TerminalSink {
 
     func reset(geometry: TerminalGeometry?) {
         cancelRebase()
-        terminal = Self.makeTerminal(geometry: geometry, delegate: delegate)
+        terminal = Self.makeTerminal(geometry: geometry, delegate: delegate, scrollback: scrollbackLimit)
         invalidate()
         rebuildNow()
     }
@@ -131,8 +135,9 @@ final class ReflowBuffer: TerminalSink {
         if !wasRebasing { onRebasingChanged?(true) }
         let initial = TerminalReplayPlan.initialGeometry(plan)
         let steps = TerminalReplayPlan.steps(plan)
+        let scrollback = scrollbackLimit
         let build = Task.detached(priority: .userInitiated) {
-            HeadlessTerminalBuilder.build(initial: initial, steps: steps, tail: tail)
+            HeadlessTerminalBuilder.build(initial: initial, steps: steps, tail: tail, scrollback: scrollback)
         }
         Task { [weak self] in
             let built = await build.value
@@ -340,7 +345,7 @@ final class ReflowBuffer: TerminalSink {
         return result
     }
 
-    private static func makeTerminal(geometry: TerminalGeometry?, delegate: HeadlessDelegate) -> Terminal {
+    private static func makeTerminal(geometry: TerminalGeometry?, delegate: HeadlessDelegate, scrollback: Int) -> Terminal {
         var options = TerminalOptions.default
         options.cols = max(2, geometry?.cols ?? 80)
         options.rows = max(1, geometry?.rows ?? 24)
@@ -366,12 +371,13 @@ enum HeadlessTerminalBuilder {
         }
     }
 
-    static func build(initial: TerminalGeometry?, steps: [TerminalReplayStep], tail: String) -> Built {
+    static func build(initial: TerminalGeometry?, steps: [TerminalReplayStep], tail: String,
+                      scrollback: Int = ReflowBuffer.scrollback) -> Built {
         let delegate = HeadlessDelegate()
         var options = TerminalOptions.default
         options.cols = max(2, initial?.cols ?? 80)
         options.rows = max(1, initial?.rows ?? 24)
-        options.scrollback = ReflowBuffer.scrollback
+        options.scrollback = scrollback
         let terminal = Terminal(delegate: delegate, options: options)
         for step in steps {
             switch step {

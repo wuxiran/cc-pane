@@ -46,6 +46,10 @@ final class TerminalSession {
     /// 最近一次由本端发出的 PTY 尺寸：回声不算电脑端收回。
     @ObservationIgnored private var lastSentGrid: TerminalGeometry?
     @ObservationIgnored private var localFitTask: Task<Void, Never>?
+    /// 手机上的历史是否完整（列表顶部「加载更早的输出」按它显示）。
+    enum HistoryState: Equatable { case partial, loading, complete }
+    private(set) var history: HistoryState = .partial
+
     /// 当前输出流的 epoch（来自快照）。
     @ObservationIgnored private var epoch: String?
     /// 后台补全历史期间记下的实时帧（补全快照末尾之后的部分要接在新画面后面）；nil = 没在补。
@@ -118,8 +122,11 @@ final class TerminalSession {
                 guard self.generation == gen, self.resyncToken == token else { return }
                 log.info("snapshot applied gen=\(gen, privacy: .public) endSeq=\(restored.endSeq ?? 0, privacy: .public) increment=\(restored.isIncrement, privacy: .public)")
                 self.apply(restored, keepScreen: resume != nil)
+                if !restored.isIncrement {
+                    self.history = restored.mayHaveEarlierHistory(budget: budget) ? .partial : .complete
+                }
                 if progressive, restored.mayHaveEarlierHistory(budget: budget) {
-                    self.loadEarlierHistory(generation: gen, token: token)
+                    self.loadEarlierHistory(generation: gen, token: token, maxDelta: TerminalReplayPlan.mobileMaxDelta)
                 }
                 // 不在这里清退避：REST 通 ≠ WS 通（WS 握不上时快照照样成功，会退化成 1s 热循环）
                 // WS 可能在快照途中已收到 exit；那时保持 exited
@@ -137,6 +144,19 @@ final class TerminalSession {
                 self.scheduleRetry()
             }
         }
+    }
+
+    /// 「加载更早的输出」：把电脑上还留着的全部输出拉下来，在后台重建（期间照常显示 / 接收输出）。
+    func loadAllHistory() {
+        guard history != .loading, case .connected = phase else { return }
+        loadEarlierHistory(generation: generation, token: resyncToken, maxDelta: nil)
+    }
+
+    /// 「刷新画面」：画面渲染不对时，丢掉手机上的缓存，从电脑重新拉快照重建。
+    func refreshScreen() {
+        sink?.noteSynced(nil)
+        history = .partial
+        attach()
     }
 
     func suspend() {
@@ -246,15 +266,16 @@ final class TerminalSession {
     }
 
     /// 取恢复快照。`since` 接得上时服务端只回增量；旧版电脑端不认 maxDelta / sinceSeq，本地照同一规则截。
-    func loadSnapshot(maxDelta: Int, since: TerminalResumePoint?) async throws -> Restored {
+    /// `maxDelta == nil`：要电脑上还留着的全部输出（照片 + 全部 delta，不截）。
+    func loadSnapshot(maxDelta: Int?, since: TerminalResumePoint?) async throws -> Restored {
         do {
             if let r = try await api.recoverySnapshot(sessionId, maxDelta: maxDelta, since: since) {
                 let plan = TerminalReplayPlan.Input(photo: r.checkpoint?.snapshotAnsi, photoGeometry: r.photoGeometry,
                                                     delta: r.delta, deltaGeometry: r.geometry,
                                                     deltaResizes: r.deltaResizes ?? [])
                 let increment = since != nil && r.sinceSeq == since?.seq
-                return Restored(plan: increment ? plan : TerminalReplayPlan.trimmed(plan, maxDelta: maxDelta),
-                                endSeq: r.endSeq, epoch: r.checkpointEpoch, isIncrement: increment)
+                let trimmed = increment || maxDelta == nil ? plan : TerminalReplayPlan.trimmed(plan, maxDelta: maxDelta!)
+                return Restored(plan: trimmed, endSeq: r.endSeq, epoch: r.checkpointEpoch, isIncrement: increment)
             }
             return Restored(plan: .init(delta: ""), endSeq: nil)
         } catch APIError.http(404, _) {
@@ -320,15 +341,22 @@ final class TerminalSession {
     }
 
     /// 先显示了尾部：在后台拉完整（≤1M 码元）快照，建好后连同期间到达的实时输出一起换上。
-    private func loadEarlierHistory(generation gen: Int, token: Int) {
+    private func loadEarlierHistory(generation gen: Int, token: Int, maxDelta: Int?) {
         liveLog = []
+        let before = history
+        history = .loading
         Task { [weak self] in
             guard let self else { return }
-            let full = try? await self.loadSnapshot(maxDelta: TerminalReplayPlan.mobileMaxDelta, since: nil)
+            let full = try? await self.loadSnapshot(maxDelta: maxDelta, since: nil)
             guard self.generation == gen, self.resyncToken == token else { return }
             let frames = self.liveLog ?? []
             self.liveLog = nil
-            guard let full, let end = full.endSeq, full.epoch == self.epoch else { return }
+            guard let full, let end = full.endSeq, full.epoch == self.epoch else {
+                self.history = before
+                return
+            }
+            // 全量（不截）= 电脑上能给的都拿到了；1M 预算用满仍可能还有
+            self.history = maxDelta == nil || !full.mayHaveEarlierHistory(budget: maxDelta!) ? .complete : .partial
             // 完整快照末尾之后才到的帧接在后面（之前的已含在快照里）
             var cursor = end
             var tail = ""

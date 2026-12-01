@@ -72,4 +72,16 @@ final class ReflowCacheTests: XCTestCase {
                      card("mid", at: 5), card("new", at: 9)]
         XCTAssertEqual(TerminalPreloader.candidates(cards, limit: 2).map(\.sessionId), ["new", "mid"])
     }
+
+    func testExpandedScrollbackKeepsMoreThanDefaultHistory() async {
+        let text = (0..<5000).map { "line \($0)" }.joined(separator: "\r\n") + "\r\n"
+        let small = ReflowBuffer()
+        await small.preload(plan(text), at: nil)
+        XCTAssertLessThanOrEqual(small.lines.count, ReflowBuffer.scrollback + 10)
+        let big = ReflowBuffer()
+        big.scrollbackLimit = ReflowBuffer.expandedScrollback
+        await big.preload(plan(text), at: nil)
+        XCTAssertEqual(big.lines.first?.text.string, "line 0")
+        XCTAssertEqual(big.lines.last?.text.string, "line 4999")
+    }
 }

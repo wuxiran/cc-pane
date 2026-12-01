@@ -166,13 +166,24 @@ private struct ReflowList: UIViewRepresentable {
     func makeUIView(context: Context) -> ReflowTableView {
         let view = ReflowTableView()
         view.onSelectText = onSelectText
+        view.onLoadEarlier = { [weak session, weak buffer] in
+            // 全部历史可能远超 3000 行：放大回滚再拉
+            buffer?.scrollbackLimit = ReflowBuffer.expandedScrollback
+            session?.loadAllHistory()
+        }
+        view.onRefresh = { [weak session, weak buffer] in
+            buffer?.scrollbackLimit = ReflowBuffer.scrollback
+            session?.refreshScreen()
+        }
         session.sink = buffer
         buffer.onUpdate = { [weak view] lines in view?.apply(lines) }
         view.apply(buffer.lines)
         return view
     }
 
-    func updateUIView(_ view: ReflowTableView, context: Context) {}
+    func updateUIView(_ view: ReflowTableView, context: Context) {
+        view.setHistory(session.history)
+    }
 }
 
 @MainActor
@@ -181,6 +192,12 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
     private var lines: [ReflowLine] = []
     /// 长按菜单「选择文本…」：打开可自由框选的全文，定位到该行。
     var onSelectText: ((Int) -> Void)?
+    /// 顶部「加载更早的输出」。
+    var onLoadEarlier: (() -> Void)?
+    /// 下拉刷新：丢掉手机缓存，从电脑重新拉快照重建画面。
+    var onRefresh: (() -> Void)?
+    private let header = HistoryHeader()
+    private let refresh = UIRefreshControl()
     /// 用户是否停在底部（停在底部时新输出自动滚到底；往上翻时不打扰）。
     private var followsBottom = true
 
@@ -197,7 +214,24 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         table.register(ReflowCell.self, forCellReuseIdentifier: ReflowCell.id)
         table.delegate = self
         table.dataSource = self
+        header.frame = CGRect(x: 0, y: 0, width: 320, height: 52)
+        header.onTap = { [weak self] in self?.onLoadEarlier?() }
+        table.tableHeaderView = header
+        refresh.tintColor = .lightGray
+        refresh.attributedTitle = NSAttributedString(string: "松手刷新画面",
+                                                     attributes: [.foregroundColor: UIColor.lightGray])
+        refresh.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
+        table.refreshControl = refresh
         addSubview(table)
+    }
+
+    @objc private func pulledToRefresh() {
+        onRefresh?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.refresh.endRefreshing() }
+    }
+
+    func setHistory(_ state: TerminalSession.HistoryState) {
+        header.state = state
     }
 
     @available(*, unavailable)
@@ -622,40 +656,102 @@ private struct TerminalMenuCard: View {
                     .font(.subheadline)
                     .accessibilityHint("相当于按 esc")
             }
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(Array(menu.options.enumerated()), id: \.element.id) { index, option in
-                        Button { select(index) } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("\(option.number)")
-                                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(option.label)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.white)
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if index == menu.selected {
-                                    Image(systemName: "chevron.left").font(.caption.weight(.bold))
-                                        .foregroundStyle(Color.accentColor)
-                                        .accessibilityLabel("当前光标")
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .frame(minHeight: 44)
-                            .background(index == menu.selected ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08),
-                                        in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            // 项少时按内容高度；多于 4 项才放进可滚动区域（最多 260pt），不占一大块空白
+            if menu.options.count > 4 {
+                ScrollView { optionList }
+                    .frame(maxHeight: 260)
+            } else {
+                optionList
             }
-            .frame(maxHeight: 260)
         }
         .padding(12)
         .background(Color(white: 0.12))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
+    }
+
+    private var optionList: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(menu.options.enumerated()), id: \.element.id) { index, option in
+                Button { select(index) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(option.number)")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(option.label)
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if index == menu.selected {
+                            Image(systemName: "chevron.left").font(.caption.weight(.bold))
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("当前光标")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(index == menu.selected ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// 列表最上面：历史没拉全时「加载更早的输出」，拉取中转圈，拉全后提示「已经是最早」。
+private final class HistoryHeader: UIView {
+    var onTap: (() -> Void)?
+    var state: TerminalSession.HistoryState = .partial {
+        didSet { if state != oldValue { render() } }
+    }
+    private let button = UIButton(type: .system)
+    private let spinner = UIActivityIndicatorView(style: .medium)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        var config = UIButton.Configuration.gray()
+        config.cornerStyle = .capsule
+        config.baseForegroundColor = .white
+        config.image = UIImage(systemName: "arrow.up.to.line")
+        config.imagePadding = 6
+        button.configuration = config
+        button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+        spinner.color = .lightGray
+        for view in [button, spinner] as [UIView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            NSLayoutConstraint.activate([
+                view.centerXAnchor.constraint(equalTo: centerXAnchor),
+                view.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+        render()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func render() {
+        switch state {
+        case .partial:
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = true
+            button.configuration?.title = "加载更早的输出"
+        case .loading:
+            button.isHidden = true
+            spinner.startAnimating()
+        case .complete:
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = false
+            button.configuration?.image = nil
+            button.configuration?.title = "已经是电脑上保留的最早内容"
+        }
+        if state == .partial { button.configuration?.image = UIImage(systemName: "arrow.up.to.line") }
     }
 }
