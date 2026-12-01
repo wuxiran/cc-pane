@@ -7,6 +7,9 @@ import Observation
 final class WorkspacesModel {
     private(set) var workspaces: [Workspace] = []
     private(set) var history: [LaunchRecord] = []
+    /// 会话索引（标题 / 最近进展 / 最后活动时间）：工作区首页「继续」与「全部历史」的数据。
+    /// 旧版电脑端没有这个接口时保持为空，页面只是不显示这两块。
+    private(set) var index: [SessionIndexEntry] = []
     private(set) var loaded = false
     private(set) var error: String?
     /// 最近一轮拉取的结果（连接健康度信号）。
@@ -26,6 +29,7 @@ final class WorkspacesModel {
     func reload() async {
         if mock {
             workspaces = Self.sorted(MirrorFixture.workspaces())
+            index = MirrorFixture.sessionIndex()
             loaded = true
             lastOutcome = .ok
             return
@@ -33,6 +37,7 @@ final class WorkspacesModel {
         let api = self.api
         async let list = api.workspaces()
         async let records = api.launchHistory(limit: 100)
+        async let entries = api.sessionIndex(limit: 200)
         do {
             workspaces = Self.sorted(try await list)
             error = nil
@@ -42,6 +47,7 @@ final class WorkspacesModel {
             if workspaces.isEmpty { self.error = error.localizedDescription }
         }
         history = (try? await records) ?? history
+        index = (try? await entries) ?? index
         loaded = true
     }
 
