@@ -24,6 +24,8 @@ enum TerminalReplayPlan {
     static let mobileMaxDelta = 1_000_000
     /// 首屏只拉这么多（约最后几屏），先显示、可输入；更早的历史在后台补（见 `TerminalSink.rebase`）。
     static let mobileTailDelta = 64_000
+    /// 原始输出超过这么多码元时，3000 行回滚大概率装不下（列表顶部给「加载更早的输出」）。
+    static let likelyOverflowsScrollback = 400_000
     static let trimPrefix = "\u{1b}[0m"
 
     /// 与电脑端 `trim_recovery_delta` 同规则：只留 delta 尾部，从截断点后第一个换行之后开始，

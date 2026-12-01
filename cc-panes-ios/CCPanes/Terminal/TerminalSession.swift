@@ -111,22 +111,25 @@ final class TerminalSession {
         let token = resyncToken
         sequencer.reset()
         liveLog = nil
-        // 已有画面（缓存 / 断线重连）：只要增量；没有：先拉尾部快速出画面，历史随后在后台补
+        // 已有画面（缓存 / 断线重连）：只要增量。没有：拉完整快照（照片 + 其后全部输出）。
+        // 不能只拉尾部：Claude Code 等 TUI 只重画变了的格子，丢了底图（照片）只剩零碎改动，画面一片黑。
         let resume = sink?.resumePoint
-        let progressive = sink?.loadsProgressively == true && resume == nil
-        let budget = progressive ? TerminalReplayPlan.mobileTailDelta : TerminalReplayPlan.mobileMaxDelta
+        let progressive = sink?.loadsProgressively == true
         Task { [weak self] in
             guard let self else { return }
             do {
-                let restored = try await self.loadSnapshot(maxDelta: budget, since: resume)
+                let restored = try await self.loadSnapshot(maxDelta: nil, since: resume)
                 guard self.generation == gen, self.resyncToken == token else { return }
                 log.info("snapshot applied gen=\(gen, privacy: .public) endSeq=\(restored.endSeq ?? 0, privacy: .public) increment=\(restored.isIncrement, privacy: .public)")
-                self.apply(restored, keepScreen: resume != nil)
-                if !restored.isIncrement {
-                    self.history = restored.mayHaveEarlierHistory(budget: budget) ? .partial : .complete
+                if progressive, !restored.isIncrement {
+                    self.applyProgressively(restored, hadScreen: resume != nil)
+                } else {
+                    self.apply(restored, keepScreen: resume != nil)
                 }
-                if progressive, restored.mayHaveEarlierHistory(budget: budget) {
-                    self.loadEarlierHistory(generation: gen, token: token, maxDelta: TerminalReplayPlan.mobileMaxDelta)
+                if !restored.isIncrement {
+                    // 回滚默认留 3000 行：输出很多时更早的行已被挤掉，顶部给「加载更早的输出」（放大回滚重放）
+                    self.history = restored.plan.delta.utf16.count > TerminalReplayPlan.likelyOverflowsScrollback
+                        ? .partial : .complete
                 }
                 // 不在这里清退避：REST 通 ≠ WS 通（WS 握不上时快照照样成功，会退化成 1s 热循环）
                 // WS 可能在快照途中已收到 exit；那时保持 exited
@@ -327,6 +330,24 @@ final class TerminalSession {
             let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
             if !backlog.isEmpty { sink?.write(backlog) }
         }
+        noteSynced()
+        applyLocalFit()
+    }
+
+    /// 阅读排版首次打开：有照片先把照片画上（几 KB，立即出画面），再在后台线程重放「照片 + 其后全部输出」，
+    /// 建好后连同期间到达的实时输出一起换上。已有画面（缓存接不上）时旧画面先留着。
+    private func applyProgressively(_ restored: Restored, hadScreen: Bool) {
+        let plan = restored.plan
+        epoch = restored.epoch
+        if let final = TerminalReplayPlan.finalGeometry(plan) ?? TerminalReplayPlan.initialGeometry(plan) {
+            adoptRemoteGeometry(final, sinkAlreadyApplied: true)
+        }
+        if !hadScreen, let photo = plan.photo, !photo.isEmpty {
+            sink?.reset(geometry: plan.photoGeometry ?? TerminalReplayPlan.initialGeometry(plan))
+            sink?.write(photo)
+        }
+        let backlog = sequencer.snapshotApplied(endSeq: restored.endSeq)
+        sink?.rebase(plan, then: backlog)
         noteSynced()
         applyLocalFit()
     }

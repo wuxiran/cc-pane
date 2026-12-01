@@ -28,6 +28,15 @@ final class ReflowBufferTests: XCTestCase {
         XCTAssertEqual(texts(b), ["one", "", "three"])
     }
 
+    func testBlankRunsCollapseToOneLineAndLeadingBlanksDrop() {
+        let b = buffer(cols: 20, rows: 5)
+        b.write("\r\n\r\n\r\nfirst\r\n\r\n\r\n\r\n\r\nsecond\r\n")
+        for i in 0..<8 { b.write("x\(i)\r\n\r\n\r\n") }
+        let out = texts(b)
+        XCTAssertEqual(Array(out.prefix(4)), ["first", "", "second", "x0"])
+        XCTAssertFalse(zip(out, out.dropFirst()).contains { $0.isEmpty && $1.isEmpty }, "没有连续空行：\(out)")
+    }
+
     func testCursorRedrawReplacesLineInPlace() {
         let b = buffer(cols: 40)
         b.write("status: running")

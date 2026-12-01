@@ -53,14 +53,13 @@ final class TerminalPreloader {
             guard !Task.isCancelled else { return }
             // 已经有画面的（预加载过 / 用户打开过）跳过：打开时会自己补增量
             if ReflowCache.shared.cached(candidate.sessionId)?.resumePoint != nil { continue }
-            guard let snapshot = try? await api.recoverySnapshot(candidate.sessionId,
-                                                                 maxDelta: TerminalReplayPlan.mobileMaxDelta),
+            // 完整快照（照片 + 其后全部输出）：截掉前段会丢底图，TUI 画面只剩零碎改动
+            guard let snapshot = try? await api.recoverySnapshot(candidate.sessionId),
                   let epoch = snapshot.checkpointEpoch else { continue }
-            let plan = TerminalReplayPlan.trimmed(
-                TerminalReplayPlan.Input(photo: snapshot.checkpoint?.snapshotAnsi, photoGeometry: snapshot.photoGeometry,
-                                         delta: snapshot.delta, deltaGeometry: snapshot.geometry,
-                                         deltaResizes: snapshot.deltaResizes ?? []),
-                maxDelta: TerminalReplayPlan.mobileMaxDelta)
+            let plan = TerminalReplayPlan.Input(photo: snapshot.checkpoint?.snapshotAnsi,
+                                                photoGeometry: snapshot.photoGeometry,
+                                                delta: snapshot.delta, deltaGeometry: snapshot.geometry,
+                                                deltaResizes: snapshot.deltaResizes ?? [])
             let buffer = ReflowCache.shared.buffer(for: candidate.sessionId)
             // 下载期间用户可能已经点开了它：那边会自己加载，这里不覆盖
             guard buffer.resumePoint == nil, !buffer.isRebasing, buffer.lines.isEmpty else { continue }

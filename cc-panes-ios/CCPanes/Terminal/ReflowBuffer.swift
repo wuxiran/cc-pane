@@ -275,7 +275,11 @@ final class ReflowBuffer: TerminalSink {
         // 整条都在屏幕上方的逻辑行转入稳定区，下轮不再扫
         var promoted = 0
         while promoted < tail.count && tail[promoted].end <= screenTop {
-            stable.append(tail[promoted].line)
+            // 连续空行只留一行、开头的空行不留：清屏 / 重绘会在回滚里留下成片空行，往上翻全是黑的
+            let line = tail[promoted].line
+            if line.text.length > 0 || (stable.last.map { $0.text.length > 0 } ?? false) {
+                stable.append(line)
+            }
             stableEnd = tail[promoted].end
             nextLogical[tail[promoted].line.id] = nil
             promoted += 1
@@ -286,7 +290,14 @@ final class ReflowBuffer: TerminalSink {
             let keep = Set(physical.map { ObjectIdentifier($0.line) })
             cache = cache.filter { keep.contains($0.key) }
         }
-        var screen = tail[promoted...].map(\.line)
+        var screen: [ReflowLine] = []
+        var previousBlank = stable.last.map { $0.text.length == 0 } ?? true
+        for item in tail[promoted...] {
+            let blank = item.line.text.length == 0
+            if blank && previousBlank { continue }
+            screen.append(item.line)
+            previousBlank = blank
+        }
         // 屏幕底部光标以下的空行不显示
         while let last = screen.last, last.text.length == 0 { screen.removeLast() }
         return stable + screen
