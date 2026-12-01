@@ -193,6 +193,7 @@ struct SettingsView: View {
     var hub: ConnectionHub?
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
     @AppStorage(TerminalKeyBarMode.key) private var keyBarMode = TerminalKeyBarMode.auto.rawValue
+    @AppStorage(TerminalFitDefault.key) private var fitLocalByDefault = TerminalFitDefault.isOn
 
     var body: some View {
         Form {
@@ -205,10 +206,11 @@ struct SettingsView: View {
                 Picker("按键栏", selection: $keyBarMode) {
                     ForEach(TerminalKeyBarMode.allCases) { Text($0.label).tag($0.rawValue) }
                 }
+                Toggle("打开会话时适配本机尺寸", isOn: $fitLocalByDefault)
             } header: {
                 Text("终端")
             } footer: {
-                Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。")
+                Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。\n适配本机：终端按本机屏幕重新排版，电脑上同一会话会随之变窄，在电脑上重新点一下该会话即改回。")
             }
             Section("本机模型") {
                 NavigationLink {

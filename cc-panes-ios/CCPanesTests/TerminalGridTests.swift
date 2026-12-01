@@ -183,7 +183,27 @@ final class TerminalGridTests: XCTestCase {
         let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
         XCTAssertTrue(TerminalSession(sessionId: "fit-1", api: api, canWrite: true).fitsLocal)
         XCTAssertFalse(TerminalSession(sessionId: "fit-1", api: api, canWrite: false).fitsLocal)
-        XCTAssertFalse(TerminalSession(sessionId: "other", api: api, canWrite: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "other", api: api, canWrite: true, fitByDefault: false).fitsLocal)
+    }
+
+    /// 打开已有会话：按「默认适配本机」开关决定，只读时永远不适配。
+    @MainActor
+    func testFitLocalByDefaultFollowsSettingAndWrite() {
+        let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
+        XCTAssertTrue(TerminalSession(sessionId: "a", api: api, canWrite: true, fitByDefault: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "a", api: api, canWrite: false, fitByDefault: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "a", api: api, canWrite: true, fitByDefault: false).fitsLocal)
+    }
+
+    /// iPhone 默认开、iPad 默认关；用户改过以设置为准。
+    func testFitDefaultSetting() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: TerminalFitDefault.key)
+        defer { defaults.set(saved, forKey: TerminalFitDefault.key) }
+        defaults.removeObject(forKey: TerminalFitDefault.key)
+        XCTAssertEqual(TerminalFitDefault.isOn, !BuildTarget.isPad)
+        defaults.set(false, forKey: TerminalFitDefault.key)
+        XCTAssertFalse(TerminalFitDefault.isOn)
     }
 
     /// 回归：iPad 窗格宽度与 PTY 列数无关，SwiftTerm 实际网格必须恰好等于 PTY 网格。

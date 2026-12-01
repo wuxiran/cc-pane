@@ -378,6 +378,13 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.nativeBackgroundColor = .black
         terminalView.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
         terminalView.optionAsMetaKey = true
+        // GPU 渲染：默认的 Core Graphics 路径在主线程用 CoreText 重画整块终端，滑动回滚时每帧都重画，
+        // 120Hz 屏上明显掉帧。Metal 不可用（极少数设备 / 模拟器异常）时留在 CG 路径。
+        do {
+            try terminalView.setUseMetal(true)
+        } catch {
+            log.error("metal renderer unavailable: \(String(describing: error), privacy: .public)")
+        }
         installKeyBar()
         viewport.addSubview(terminalView)
         setNeedsLayout()

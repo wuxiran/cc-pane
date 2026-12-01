@@ -1,6 +1,19 @@
 import CoreGraphics
 import UIKit
 
+/// 打开已有会话时是否默认「适配本机尺寸」（设置 → 终端）。
+///
+/// iPhone 默认开：电脑端一屏常有 150～250 列，跟随电脑网格时手机上字号到下限仍放不下，
+/// 只能在外层上下左右拖着看，和终端自身的回滚滚动抢手势，滑动发卡。
+/// iPad 默认关：窗格通常放得下电脑网格，抢走电脑端的尺寸反而打乱桌面排版。
+enum TerminalFitDefault {
+    static let key = "terminal.fitLocalByDefault"
+
+    static var isOn: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? !BuildTarget.isPad
+    }
+}
+
 /// iPad 发起创建的会话：建会话时直接用窗格网格，并默认开启「适配本机尺寸」。
 ///
 /// 新会话还没有窗格（标签要等会话建好才打开），所以网格取「最近一次 iPad 内嵌终端窗格上报的

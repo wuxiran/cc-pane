@@ -47,7 +47,11 @@ final class TerminalSession {
     @ObservationIgnored private var lastSentGrid: TerminalGeometry?
     @ObservationIgnored private var localFitTask: Task<Void, Never>?
 
-    init(sessionId: String, api: APIClient, canWrite: Bool) {
+    /// 默认适配本机、但本端还没发出过网格：这期间快照 / 实时流带来的电脑端网格是「原本的尺寸」，
+    /// 不是电脑端收回，不能据此关掉适配。
+    @ObservationIgnored private var claimPending = false
+
+    init(sessionId: String, api: APIClient, canWrite: Bool, fitByDefault: Bool = TerminalFitDefault.isOn) {
         self.sessionId = sessionId
         self.api = api
         self.canWrite = canWrite
@@ -55,6 +59,9 @@ final class TerminalSession {
         if canWrite, let grid = TerminalLaunchFit.launchGrid(for: sessionId) {
             fitsLocal = true
             lastSentGrid = grid
+        } else if canWrite, fitByDefault {
+            fitsLocal = true
+            claimPending = true
         }
     }
 
@@ -161,6 +168,7 @@ final class TerminalSession {
     /// 打开 / 关闭「适配本机」。关闭不改回 PTY（电脑端重新聚焦时自会按它的尺寸 resize）。
     func setFitsLocal(_ on: Bool) {
         fitsLocal = on && canWrite
+        if !fitsLocal { claimPending = false }
         localFitTask?.cancel()
         if fitsLocal { applyLocalFit() }
     }
@@ -190,6 +198,7 @@ final class TerminalSession {
     private func applyLocalFit() {
         guard fitsLocal, isInteractive, let grid = localGrid else { return }
         TerminalLaunchFit.consume(sessionId)
+        claimPending = false
         if grid == ptyGeometry {
             lastSentGrid = grid
             return
@@ -199,7 +208,7 @@ final class TerminalSession {
 
     /// 服务端告知的 PTY 网格（快照末尾 / 实时流）。与本端发出的不一致 = 电脑端收回了尺寸。
     private func adoptRemoteGeometry(_ geometry: TerminalGeometry, sinkAlreadyApplied: Bool = false) {
-        if fitsLocal, geometry != lastSentGrid, geometry != localGrid {
+        if fitsLocal, !claimPending, geometry != lastSentGrid, geometry != localGrid {
             log.info("pty resized elsewhere to \(geometry.cols, privacy: .public)x\(geometry.rows, privacy: .public): stop fitting local")
             fitsLocal = false
             localFitTask?.cancel()
