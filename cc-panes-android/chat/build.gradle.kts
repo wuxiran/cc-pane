@@ -18,7 +18,9 @@ android {
 kotlin { jvmToolchain(21) }
 
 dependencies {
-    implementation(project(":core"))
+    // core 的类型出现在本模块的公开 API 里（AcpEngineInfo、APIClient…），所以用 api 传递给 :contacts / :local
+    api(project(":core"))
+    implementation(libs.androidx.activity.compose)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)
