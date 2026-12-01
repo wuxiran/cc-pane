@@ -195,15 +195,15 @@ final class TerminalGridTests: XCTestCase {
         XCTAssertFalse(TerminalSession(sessionId: "a", api: api, canWrite: true, fitByDefault: false).fitsLocal)
     }
 
-    /// iPhone 默认开、iPad 默认关；用户改过以设置为准。
+    /// 默认关（不动电脑端尺寸）；用户改过以设置为准。
     func testFitDefaultSetting() {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: TerminalFitDefault.key)
         defer { defaults.set(saved, forKey: TerminalFitDefault.key) }
         defaults.removeObject(forKey: TerminalFitDefault.key)
-        XCTAssertEqual(TerminalFitDefault.isOn, !BuildTarget.isPad)
-        defaults.set(false, forKey: TerminalFitDefault.key)
         XCTAssertFalse(TerminalFitDefault.isOn)
+        defaults.set(true, forKey: TerminalFitDefault.key)
+        XCTAssertTrue(TerminalFitDefault.isOn)
     }
 
     /// 回归：iPad 窗格宽度与 PTY 列数无关，SwiftTerm 实际网格必须恰好等于 PTY 网格。

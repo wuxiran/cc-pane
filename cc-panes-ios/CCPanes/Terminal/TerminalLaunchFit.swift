@@ -1,16 +1,15 @@
 import CoreGraphics
 import UIKit
 
-/// 打开已有会话时是否默认「适配本机尺寸」（设置 → 终端）。
+/// 打开已有会话时是否默认「适配本机尺寸」（设置 → 终端，默认关）。
 ///
-/// iPhone 默认开：电脑端一屏常有 150～250 列，跟随电脑网格时手机上字号到下限仍放不下，
-/// 只能在外层上下左右拖着看，和终端自身的回滚滚动抢手势，滑动发卡。
-/// iPad 默认关：窗格通常放得下电脑网格，抢走电脑端的尺寸反而打乱桌面排版。
+/// 共享 PTY 只有一个尺寸：手机一适配，电脑上同一会话就跟着变窄。默认不动电脑端尺寸，
+/// 手机按电脑网格原样显示（放不下时横向拖动）；需要时在终端页菜单或设置里手动打开。
 enum TerminalFitDefault {
     static let key = "terminal.fitLocalByDefault"
 
     static var isOn: Bool {
-        UserDefaults.standard.object(forKey: key) as? Bool ?? !BuildTarget.isPad
+        UserDefaults.standard.object(forKey: key) as? Bool ?? false
     }
 }
 

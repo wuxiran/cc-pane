@@ -172,6 +172,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         backgroundColor = .black
         viewport.backgroundColor = .black
         viewport.bounces = false
+        // 电脑网格比手机宽时外层只该横向拖：锁定方向，竖向手势留给终端自己的回滚滚动，两层不抢
+        viewport.isDirectionalLockEnabled = true
         viewport.showsHorizontalScrollIndicator = true
         viewport.contentInsetAdjustmentBehavior = .never
         viewport.keyboardDismissMode = .none
