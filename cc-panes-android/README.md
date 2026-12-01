@@ -61,7 +61,8 @@ adb shell am start -n com.ccpanes.android/.MainActivity \
 
 - 连接：`pairAddress` + `pairCode`、`directAddress`（逗号分隔多台）、`directOnly`、`connectMode`
 - 落点：`initialTab`（`chat|contacts|terminal|workspace|search|settings|computers|localModels|automations`）、`searchQuery`、
-  `openSession`、`openChat`、`openNewChat`、`openContact`、`contactDetail`、`launchSheet`
+  `openSession`、`openChat`、`openNewChat`、`openContact`、`contactDetail`、`launchSheet`、
+  `workspaceOpen`（`history` 或工作空间名）
 - 样例数据：`acpMock`、`mockMirror`、`mockContacts`、`localMock`（`openLocalChat`、`localAutoSend`、`localImportCode`）
 - 终端：`mockTermCols`（配 `mockMirror`，模拟 N 列宽 PTY）、`mockTermResizeAfter`、`fitOnOpen`、`terminalFocus`
 - 其他：`appearance`、`simulateOffline`、`layoutPicker`、`layoutPickerQuery`、`layoutPickerDetent`、`mirrorLayout`
