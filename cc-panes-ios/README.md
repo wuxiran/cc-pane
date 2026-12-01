@@ -23,7 +23,7 @@ iPhone 与 iPad 是**两个独立 App**，共用一份共享源码组：
 共享层没做成 framework：两万多行都是 internal，抽 framework 需全量补 `public`。两个 App 各编一份共享源码。
 iPad App 带编译条件 `CCPANES_PAD`——共享层需要按设备取不同值时用 `#if CCPANES_PAD`，不再做运行时 sizeClass / idiom 判断：
 iPad App 恒为工作台（Slide Over / 窄分屏也不回落底部 tab），iPhone App 恒为底部 tab。
-权限与网络声明（本地网络说明、`_ccpanes._tcp` Bonjour、ATS 局域网 / `ts.net` 例外）由 `project.yml` 的模板两边共用。
+权限与网络声明（本地网络说明、`_ccpanes._tcp` Bonjour、ATS 局域网 / `ts.net` / Tailscale `100.64.0.0/10` 例外）由 `project.yml` 的模板两边共用。
 两个 App 的 Keychain / UserDefaults 互相独立（bundle 不同，没有共享 App Group），各自配对电脑。
 
 ## 构建

@@ -49,6 +49,10 @@ targetTemplates:
             ts.net:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
+            # Tailscale 分配的 100.x 地址（CGNAT 段，同样跑在 WireGuard 里）。它不算「本地网络」，
+            # NSAllowsLocalNetworking 管不到；不加这条，手填 http://100.x.x.x:18080 会被 ATS 拦下（-1022）。
+            100.64.0.0/10:
+              NSExceptionAllowsInsecureHTTPLoads: true
 targets:
   # iPhone App
   CCPanes:
