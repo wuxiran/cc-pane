@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 连接局域网内电脑上运行的 CC-Panes、浏览 _ccpanes._tcp（Android 17 起是运行时权限，由页面申请）。 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+</manifest>

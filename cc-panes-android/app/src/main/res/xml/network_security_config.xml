@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  连电脑走的多是明文 HTTP：局域网 IP、.local、Tailscale（100.64/10、*.ts.net，WireGuard 已加密）。
+  iOS 用 ATS 的 NSAllowsLocalNetworking + ts.net 例外域精确放行；Android 这里只能按域名配置，
+  表达不了「私网网段」，所以整体允许明文，再由 :core 的 CleartextPolicy（OkHttp 拦截器）把公网域名的
+  http:// 挡掉；配对 / 供应商导入另有 AddressBook.isInsecurePublic 拒绝公网明文地址。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
