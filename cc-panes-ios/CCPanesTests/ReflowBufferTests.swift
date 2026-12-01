@@ -82,6 +82,20 @@ final class ReflowBufferTests: XCTestCase {
         XCTAssertEqual(texts(b), (0..<18).map { "line \($0)" } + ["edited8", "line 19"])
     }
 
+    func testFullScreenAppPagesWithMouseWheelOtherwisePgUp() {
+        let b = buffer(cols: 80, rows: 24)
+        XCTAssertFalse(b.isFullScreenApp)
+        XCTAssertEqual(b.pageKeys(up: true), "\u{1b}[5~")
+        XCTAssertEqual(b.pageKeys(up: false), "\u{1b}[6~")
+        // Claude Code 全屏模式：进备用屏幕 + 开鼠标上报（SGR）
+        b.write("\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h")
+        XCTAssertTrue(b.isFullScreenApp)
+        let up = b.pageKeys(up: true)
+        XCTAssertTrue(up.hasPrefix("\u{1b}[<64;40;12M"))
+        XCTAssertEqual(up.components(separatedBy: "\u{1b}[<64").count - 1, TerminalPaging.wheelStepsPerPage)
+        XCTAssertTrue(b.pageKeys(up: false).hasPrefix("\u{1b}[<65;"))
+    }
+
     func testIsRule() {
         XCTAssertTrue(ReflowText.isRule("────────────"))
         XCTAssertTrue(ReflowText.isRule("╰──────────╯"))

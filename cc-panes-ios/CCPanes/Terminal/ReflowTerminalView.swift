@@ -35,6 +35,8 @@ struct ReflowTerminalView: View {
                     submit(text)
                 } applicationCursor: {
                     buffer.applicationCursor
+                } pageKeys: { up in
+                    buffer.pageKeys(up: up)
                 } attach: { images in
                     add(images)
                 } attachFiles: { urls in
@@ -231,9 +233,17 @@ private struct ReflowList: UIViewRepresentable {
             buffer?.scrollbackLimit = ReflowBuffer.scrollback
             session?.refreshScreen()
         }
+        view.onPageUp = { [weak session, weak buffer] in
+            guard let buffer else { return }
+            session?.send(buffer.pageKeys(up: true))
+        }
         session.sink = buffer
-        buffer.onUpdate = { [weak view] lines in view?.apply(lines) }
+        buffer.onUpdate = { [weak view, weak buffer] lines in
+            view?.apply(lines)
+            view?.setFullScreen(buffer?.isFullScreenApp ?? false)
+        }
         view.apply(buffer.lines)
+        view.setFullScreen(buffer.isFullScreenApp)
         return view
     }
 
@@ -250,6 +260,10 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
     var onSelectText: ((Int) -> Void)?
     /// 顶部「加载更早的输出」。
     var onLoadEarlier: (() -> Void)?
+    /// 全屏程序时顶部「往上翻」：让程序在它自己的界面里翻页。
+    var onPageUp: (() -> Void)? {
+        didSet { header.onPageUp = onPageUp }
+    }
     /// 下拉刷新：丢掉手机缓存，从电脑重新拉快照重建画面。
     var onRefresh: (() -> Void)?
     private let header = HistoryHeader()
@@ -288,6 +302,11 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
 
     func setHistory(_ state: TerminalSession.HistoryState) {
         header.state = state
+    }
+
+    /// 全屏程序：顶部改成「在程序里往上翻」（终端里没有更早的输出可加载）。
+    func setFullScreen(_ on: Bool) {
+        header.fullScreen = on
     }
 
     @available(*, unavailable)
@@ -428,6 +447,8 @@ private struct ReflowInputBar: View {
     /// 发送输入框内容（连同待发送图片）。
     let submit: (String) -> Void
     let applicationCursor: () -> Bool
+    /// 翻一页的按键序列（true = 往上）。
+    let pageKeys: (Bool) -> String
     let attach: ([UIImage]) -> Void
     let attachFiles: ([URL]) -> Void
     let remove: (UUID) -> Void
@@ -445,6 +466,8 @@ private struct ReflowInputBar: View {
         var label: String
         var bytes: String?
         var arrow: Character?
+        /// 翻页：+1 往上，-1 往下（全屏程序发滚轮，其他发 PgUp / PgDn）。
+        var page: Int = 0
         var id: String { label }
     }
 
@@ -458,6 +481,8 @@ private struct ReflowInputBar: View {
         Key(label: "←", arrow: "D"),
         Key(label: "→", arrow: "C"),
         Key(label: "⌫", bytes: "\u{7f}"),
+        Key(label: "PgUp", page: 1),
+        Key(label: "PgDn", page: -1),
         Key(label: "⏎", bytes: "\r"),
         Key(label: "⌃O", bytes: "\u{0f}"),
         Key(label: "⌃R", bytes: "\u{12}"),
@@ -564,7 +589,9 @@ private struct ReflowInputBar: View {
     }
 
     private func press(_ key: Key) {
-        if let arrow = key.arrow {
+        if key.page != 0 {
+            send(pageKeys(key.page > 0))
+        } else if let arrow = key.arrow {
             send((applicationCursor() ? "\u{1b}O" : "\u{1b}[") + String(arrow))
         } else if let bytes = key.bytes {
             send(bytes)
@@ -783,8 +810,13 @@ private struct TerminalMenuCard: View {
 /// 列表最上面：历史没拉全时「加载更早的输出」，拉取中转圈，拉全后提示「已经是最早」。
 private final class HistoryHeader: UIView {
     var onTap: (() -> Void)?
+    var onPageUp: (() -> Void)?
     var state: TerminalSession.HistoryState = .partial {
         didSet { if state != oldValue { render() } }
+    }
+    /// 全屏程序（备用屏幕）：终端里只有当前一屏，「最早内容」的说法不成立，改给「往上翻」。
+    var fullScreen = false {
+        didSet { if fullScreen != oldValue { render() } }
     }
     private let button = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -798,7 +830,10 @@ private final class HistoryHeader: UIView {
         config.image = UIImage(systemName: "arrow.up.to.line")
         config.imagePadding = 6
         button.configuration = config
-        button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+        button.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.fullScreen { self.onPageUp?() } else { self.onTap?() }
+        }, for: .touchUpInside)
         spinner.color = .lightGray
         for view in [button, spinner] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -815,6 +850,15 @@ private final class HistoryHeader: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func render() {
+        if fullScreen {
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = true
+            button.configuration?.image = UIImage(systemName: "chevron.up.2")
+            button.configuration?.title = "全屏程序只显示当前一屏 · 点这里往上翻"
+            return
+        }
+        button.configuration?.image = nil
         switch state {
         case .partial:
             spinner.stopAnimating()

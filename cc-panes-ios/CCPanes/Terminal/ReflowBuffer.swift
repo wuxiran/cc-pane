@@ -96,6 +96,18 @@ final class ReflowBuffer: TerminalSink {
     /// 当前是否开着光标键应用模式（DECCKM）：方向键要发 `ESC O x` 而不是 `ESC [ x`。
     var applicationCursor: Bool { terminal.applicationCursor }
 
+    /// 正在跑全屏程序（备用屏幕，如新版 Claude Code 的全屏模式）：终端里只有当前一屏，没有回滚历史，
+    /// 更早的内容要在程序自己的界面里往上翻。
+    var isFullScreenApp: Bool { terminal.isCurrentBufferAlternate }
+
+    /// 翻一页的按键：程序开了鼠标上报（全屏 TUI 靠滚轮滚动）时发 SGR 滚轮事件，否则发 PgUp / PgDn。
+    func pageKeys(up: Bool) -> String {
+        guard terminal.mouseMode != .off else { return up ? "\u{1b}[5~" : "\u{1b}[6~" }
+        let wheel = up ? 64 : 65
+        let row = max(1, terminal.rows / 2), col = max(1, terminal.cols / 2)
+        return String(repeating: "\u{1b}[<\(wheel);\(col);\(row)M", count: TerminalPaging.wheelStepsPerPage)
+    }
+
     /// 程序是否开了括号粘贴（Claude / Codex 会开）：粘贴图片路径时要包上 `ESC[200~ … ESC[201~`。
     var bracketedPaste: Bool { terminal.bracketedPasteMode }
 
@@ -518,4 +530,9 @@ struct ReflowStyle {
         }
         return UIColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
     }
+}
+
+enum TerminalPaging {
+    /// 一次「翻页」发几格滚轮（每格通常滚 3 行左右）。
+    static let wheelStepsPerPage = 6
 }
