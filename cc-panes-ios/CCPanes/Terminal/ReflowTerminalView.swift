@@ -38,10 +38,9 @@ private struct ReflowList: UIViewRepresentable {
 }
 
 @MainActor
-final class ReflowTableView: UIView, UITableViewDelegate {
+final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource {
     private let table = UITableView(frame: .zero, style: .plain)
-    private var dataSource: UITableViewDiffableDataSource<Int, Int>!
-    private var byId: [Int: ReflowLine] = [:]
+    private var lines: [ReflowLine] = []
     /// 用户是否停在底部（停在底部时新输出自动滚到底；往上翻时不打扰）。
     private var followsBottom = true
 
@@ -57,11 +56,7 @@ final class ReflowTableView: UIView, UITableViewDelegate {
         table.contentInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         table.register(ReflowCell.self, forCellReuseIdentifier: ReflowCell.id)
         table.delegate = self
-        dataSource = UITableViewDiffableDataSource(tableView: table) { [weak self] table, indexPath, id in
-            let cell = table.dequeueReusableCell(withIdentifier: ReflowCell.id, for: indexPath) as! ReflowCell
-            if let line = self?.byId[id] { cell.configure(line) }
-            return cell
-        }
+        table.dataSource = self
         addSubview(table)
     }
 
@@ -70,28 +65,55 @@ final class ReflowTableView: UIView, UITableViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let wasAtBottom = followsBottom
         if table.frame != bounds {
+            let stick = followsBottom
             table.frame = bounds
-            if wasAtBottom { scrollToBottom() }
+            if stick { scrollToBottom() }
         }
     }
 
-    func apply(_ lines: [ReflowLine]) {
-        let old = byId
-        byId = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
-        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(lines.map(\.id))
-        let changed = lines.compactMap { line -> Int? in
-            guard let before = old[line.id] else { return nil }
-            return before == line ? nil : line.id
-        }
-        if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { lines.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: ReflowCell.id, for: indexPath) as! ReflowCell
+        cell.configure(lines[indexPath.row])
+        return cell
+    }
+
+    /// 增量更新：逻辑行 id 是递增的绝对行号——头部被裁掉的删、尾部新出现的插、中间内容变了的就地重配。
+    /// 对不上这个形状（换网格 / 重连后整屏重来）才整表重载。
+    func apply(_ next: [ReflowLine]) {
+        let old = lines
         let stick = followsBottom
-        dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
-            if stick { self?.scrollToBottom() }
+        guard window != nil, !old.isEmpty, let first = next.first,
+              let drop = old.firstIndex(where: { $0.id == first.id }) else {
+            lines = next
+            table.reloadData()
+            if stick { scrollToBottom() }
+            return
         }
+        var common = 0
+        while drop + common < old.count, common < next.count, old[drop + common].id == next[common].id { common += 1 }
+        let removedTail = old.count - drop - common
+        let inserted = next.count - common
+        let changed = (0..<common).filter { old[drop + $0] != next[$0] }
+        if drop == 0, removedTail == 0, inserted == 0, changed.isEmpty { return }
+        lines = next
+        UIView.performWithoutAnimation {
+            table.performBatchUpdates {
+                // 删除用旧下标，插入 / 重配用新下标（UITableView 批量更新的约定）
+                var deletes = (0..<drop).map { IndexPath(row: $0, section: 0) }
+                deletes += (drop + common..<old.count).map { IndexPath(row: $0, section: 0) }
+                if !deletes.isEmpty { table.deleteRows(at: deletes, with: .none) }
+                if inserted > 0 {
+                    table.insertRows(at: (common..<next.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+                }
+                if !changed.isEmpty {
+                    table.reconfigureRows(at: changed.map { IndexPath(row: $0 + drop, section: 0) })
+                }
+            }
+        }
+        if stick { scrollToBottom() }
     }
 
     private func scrollToBottom() {

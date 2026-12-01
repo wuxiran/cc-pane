@@ -63,6 +63,16 @@ final class ReflowBufferTests: XCTestCase {
         XCTAssertEqual(texts(b), ["hello world"])
     }
 
+    func testScrollbackGrowsAndTrimsIncrementally() {
+        let b = buffer(cols: 20, rows: 5)
+        for i in 0..<12 { b.write("line \(i)\r\n") }
+        XCTAssertEqual(texts(b), (0..<12).map { "line \($0)" })
+        for i in 12..<20 { b.write("line \(i)\r\n") }
+        b.write("\u{1b}[2Aedited")
+        // 光标在第 20 行（空行）上移两行落到 "line 18"，覆盖前 6 个字符
+        XCTAssertEqual(texts(b), (0..<18).map { "line \($0)" } + ["edited8", "line 19"])
+    }
+
     func testIsRule() {
         XCTAssertTrue(ReflowText.isRule("────────────"))
         XCTAssertTrue(ReflowText.isRule("╰──────────╯"))
@@ -78,5 +88,32 @@ final class ReflowBufferTests: XCTestCase {
         XCTAssertEqual(TerminalDisplayMode.current, BuildTarget.isPad ? .terminal : .reflow)
         defaults.set("terminal", forKey: TerminalDisplayMode.key)
         XCTAssertEqual(TerminalDisplayMode.current, .terminal)
+    }
+}
+
+/// 重建耗时：满回滚（3000 行 × 180 列）时只有屏幕在变，单次重建要足够快，不能挤占主线程。
+@MainActor
+final class ReflowBufferPerfTests: XCTestCase {
+    func testRebuildWithFullScrollbackIsCheap() {
+        let b = ReflowBuffer()
+        b.reset(geometry: TerminalGeometry(cols: 180, rows: 40))
+        let row = String(repeating: "abcdefghij", count: 15)
+        for i in 0..<3200 { b.write("\u{1b}[3\(i % 7 + 1)m\(i) \(row)\u{1b}[0m\r\n") }
+        b.rebuildNow()
+        var spinner = 0
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<20 {
+                spinner += 1
+                b.write("\r\u{1b}[2K* Working \(spinner)")
+                b.rebuildNow()
+            }
+        }
+        let perRebuild = (Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15) / 20
+        print("REFLOW_REBUILD_MS", perRebuild, "converted", b.lastRebuildConverted, "lines", b.lines.count)
+        // 只有正在重画的那一行要重新转换，回滚区不再重扫
+        XCTAssertLessThanOrEqual(b.lastRebuildConverted, 2)
+        XCTAssertEqual(b.lines.last?.text.string, "* Working 20")
+        XCTAssertLessThan(elapsed, .milliseconds(20 * 8))
     }
 }

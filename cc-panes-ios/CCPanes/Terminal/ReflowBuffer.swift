@@ -36,7 +36,8 @@ struct ReflowLine: Equatable {
     var isRule: Bool
 
     static func == (a: ReflowLine, b: ReflowLine) -> Bool {
-        a.id == b.id && a.isRule == b.isRule && a.text.isEqual(to: b.text)
+        // 缓存命中时是同一个对象，先比身份，免得每轮逐字比较几千行
+        a.id == b.id && a.isRule == b.isRule && (a.text === b.text || a.text.isEqual(to: b.text))
     }
 }
 
@@ -52,6 +53,14 @@ final class ReflowBuffer: TerminalSink {
     private let delegate = HeadlessDelegate()
     private var pending = false
     private var cache: [ObjectIdentifier: (generation: UInt64, cell: PhysicalLine)] = [:]
+    /// 已整条滚进回滚区的逻辑行：回滚区的内容不会再变，之后每轮只处理屏幕区域和新滚出来的行。
+    private var stable: [ReflowLine] = []
+    /// `stable` 之后的第一行（绝对行号）：每轮从这里往下扫。
+    private var stableEnd = 0
+    /// 屏幕区域的逻辑行缓存：组成它的物理行（身份 + 版本）都没变就复用上一轮的结果。
+    private var logicalCache: [Int: (signature: [LineStamp], line: ReflowLine)] = [:]
+    /// 上一轮重建里实际重新转换的逻辑行数（测试核对增量是否生效）。
+    private(set) var lastRebuildConverted = 0
     private let style: ReflowStyle
 
     static let scrollback = 3000
@@ -70,13 +79,15 @@ final class ReflowBuffer: TerminalSink {
 
     func reset(geometry: TerminalGeometry?) {
         terminal = Self.makeTerminal(geometry: geometry, delegate: delegate)
-        cache.removeAll()
+        invalidate()
         rebuildNow()
     }
 
     func resize(geometry: TerminalGeometry) {
         guard geometry.cols != terminal.cols || geometry.rows != terminal.rows else { return }
         terminal.resize(cols: max(2, geometry.cols), rows: max(1, geometry.rows))
+        // 换列宽时回滚区也会被重新折行：全部重来
+        invalidate()
         scheduleRebuild()
     }
 
@@ -86,6 +97,13 @@ final class ReflowBuffer: TerminalSink {
     }
 
     // MARK: 重建
+
+    private func invalidate() {
+        cache.removeAll()
+        logicalCache.removeAll()
+        stable.removeAll()
+        stableEnd = 0
+    }
 
     private func scheduleRebuild() {
         guard !pending else { return }
@@ -108,38 +126,75 @@ final class ReflowBuffer: TerminalSink {
 
     private func buildLines() -> [ReflowLine] {
         let top = terminal.buffer.totalLinesTrimmed
+        // 回滚区满了以后最老的行被裁掉：稳定区里跟着丢掉
+        var drop = 0
+        while drop < stable.count && stable[drop].id < top { drop += 1 }
+        if drop > 0 { stable.removeFirst(drop) }
+        if stableEnd < top { stable.removeAll(); stableEnd = top }
+
         var physical: [(row: Int, line: BufferLine)] = []
-        var row = top
+        var row = stableEnd
         while let line = terminal.getScrollInvariantLine(row: row) {
             physical.append((row, line))
             row += 1
         }
-        var seen = Set<ObjectIdentifier>()
-        var out: [ReflowLine] = []
+        let screenTop = row - terminal.rows
+        lastRebuildConverted = 0
+        var tail: [(line: ReflowLine, end: Int)] = []
+        var nextLogical: [Int: (signature: [LineStamp], line: ReflowLine)] = [:]
         var index = 0
         while index < physical.count {
             let start = physical[index]
+            var end = index + 1
+            while end < physical.count && physical[end].line.isWrapped { end += 1 }
+            let signature = physical[index..<end].map { LineStamp(id: ObjectIdentifier($0.line), generation: $0.line.generation) }
+            let endRow = start.row + (end - index)
+            if let hit = logicalCache[start.row], hit.signature == signature {
+                tail.append((hit.line, endRow))
+                nextLogical[start.row] = hit
+                index = end
+                continue
+            }
+            lastRebuildConverted += 1
             let text = NSMutableAttributedString()
             var plain = ""
-            var cursor = index
-            repeat {
+            for cursor in index..<end {
                 let line = physical[cursor].line
                 // 后面还接着软折行：本行要按整列宽拼（行尾空格是内容的一部分）
-                let continues = cursor + 1 < physical.count && physical[cursor + 1].line.isWrapped
+                let continues = cursor + 1 < end
                 let converted = convert(line, fullWidth: continues)
-                seen.insert(ObjectIdentifier(line))
                 text.append(converted.text)
                 plain += converted.plain
-                cursor += 1
-            } while cursor < physical.count && physical[cursor].line.isWrapped
-            index = cursor
+            }
+            index = end
             let cleaned = ReflowText.dropTrailingBorder(text, plain: plain)
-            out.append(ReflowLine(id: start.row, text: cleaned.text, isRule: ReflowText.isRule(cleaned.plain)))
+            let line = ReflowLine(id: start.row, text: cleaned.text, isRule: ReflowText.isRule(cleaned.plain))
+            tail.append((line, endRow))
+            nextLogical[start.row] = (signature, line)
         }
-        cache = cache.filter { seen.contains($0.key) }
+        // 整条都在屏幕上方的逻辑行转入稳定区，下轮不再扫
+        var promoted = 0
+        while promoted < tail.count && tail[promoted].end <= screenTop {
+            stable.append(tail[promoted].line)
+            stableEnd = tail[promoted].end
+            nextLogical[tail[promoted].line.id] = nil
+            promoted += 1
+        }
+        logicalCache = nextLogical
+        // 物理行缓存只需覆盖本轮扫过的行；积多了再清，免得每轮都建新表
+        if cache.count > 8 * max(physical.count, 64) {
+            let keep = Set(physical.map { ObjectIdentifier($0.line) })
+            cache = cache.filter { keep.contains($0.key) }
+        }
+        var screen = tail[promoted...].map(\.line)
         // 屏幕底部光标以下的空行不显示
-        while let last = out.last, last.text.length == 0 { out.removeLast() }
-        return out
+        while let last = screen.last, last.text.length == 0 { screen.removeLast() }
+        return stable + screen
+    }
+
+    private struct LineStamp: Equatable {
+        var id: ObjectIdentifier
+        var generation: UInt64
     }
 
     private struct PhysicalLine {
