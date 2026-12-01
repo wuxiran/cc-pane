@@ -25,6 +25,12 @@ class WorkspacesModel(
         private set
     var history by mutableStateOf<List<LaunchRecord>>(emptyList())
         private set
+    /**
+     * 会话索引（标题 / 最近进展 / 最后活动时间）：工作区首页「继续」与「全部历史」的数据。
+     * 旧版电脑端没有这个接口时保持为空，页面只是不显示这两块。
+     */
+    var index by mutableStateOf<List<SessionIndexEntry>>(emptyList())
+        private set
     var loaded by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -39,14 +45,16 @@ class WorkspacesModel(
     suspend fun reload() {
         if (mock) {
             workspaces = sorted(MirrorFixture.workspaces())
+            index = MirrorFixture.sessionIndex()
             loaded = true
             lastOutcome = RefreshOutcome.Ok
             return
         }
-        val (list, records) = coroutineScope {
+        val (list, records, entries) = coroutineScope {
             val list = async { capture { api.workspaces() } }
             val records = async { capture { api.launchHistory(limit = 100) } }
-            list.await() to records.await()
+            val entries = async { capture { api.sessionIndex(limit = 200) } }
+            Triple(list.await(), records.await(), entries.await())
         }
         list.fold(
             onSuccess = {
@@ -60,6 +68,7 @@ class WorkspacesModel(
             },
         )
         records.getOrNull()?.let { history = it }
+        entries.getOrNull()?.let { index = it }
         loaded = true
     }
 

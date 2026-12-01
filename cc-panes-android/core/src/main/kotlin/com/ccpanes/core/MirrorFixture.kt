@@ -308,6 +308,29 @@ object MirrorFixture {
         return runCatching { CoreJson.decodeFromString(ListSerializer(Workspace.serializer()), json) }.getOrDefault(emptyList())
     }
 
+    /** 工作区首页「继续 / 全部历史」的样例：今天两条、昨天一条、更早一条，分布在两个工作空间。 */
+    fun sessionIndex(now: Instant = Instant.now()): List<SessionIndexEntry> {
+        fun ms(agoSeconds: Long) = now.minusSeconds(agoSeconds).toEpochMilli()
+        return listOf(
+            SessionIndexEntry(
+                "r-1", "claude", "$root/cc-pane", projectName = "cc-pane", workspaceName = "cc-pane",
+                title = "检查 iPad 分栏布局", lastSummary = "三栏宽度已对齐，正在补窄屏下的折叠规则", mtimeMs = ms(120),
+            ),
+            SessionIndexEntry(
+                "r-2", "codex", "$root/api-server", projectName = "api-server", workspaceName = "infra",
+                title = "接口限流改造", lastSummary = "令牌桶实现完成，等确认默认配额", mtimeMs = ms(3600),
+            ),
+            SessionIndexEntry(
+                "r-3", "claude", "$root/cc-panes-ios", projectName = "cc-panes-ios", workspaceName = "cc-pane",
+                title = "终端字号下限", lastSummary = "到可读下限后改为横向滚动", mtimeMs = ms(86_400 + 600),
+            ),
+            SessionIndexEntry(
+                "r-4", "claude", "$root/notes", projectName = "notes", workspaceName = "personal",
+                firstPrompt = "整理一下上周的会议记录", mtimeMs = ms(86_400L * 4),
+            ),
+        )
+    }
+
     private fun panel(id: String, vararg tabs: LayoutTab): PaneNode =
         PaneNode.Panel(id = id, activeTabId = tabs.firstOrNull()?.id, tabs = tabs.toList())
 

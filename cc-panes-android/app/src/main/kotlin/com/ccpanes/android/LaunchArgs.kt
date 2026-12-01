@@ -31,7 +31,7 @@ class LaunchArgs(values: Map<String, String> = emptyMap()) {
             "initialTab", "searchQuery", "openSession", "openChat", "openNewChat",
             "acpMock", "mockMirror", "mockContacts", "localMock", "openLocalChat", "localAutoSend", "localImportCode",
             "openContact", "contactDetail", "appearance", "simulateOffline",
-            "layoutPicker", "layoutPickerQuery", "layoutPickerDetent", "mirrorLayout", "launchSheet",
+            "layoutPicker", "layoutPickerQuery", "layoutPickerDetent", "mirrorLayout", "launchSheet", "workspaceOpen",
             "mockTermCols", "mockTermResizeAfter", "fitOnOpen", "terminalFocus",
         )
     }
