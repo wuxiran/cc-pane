@@ -306,6 +306,7 @@ impl TerminalBackendState {
                 } else {
                     warn!("terminal daemon recovered before control link manager was available");
                 }
+                restart_web_access_for_daemon(app_handle, client.addr());
             },
         )
     }
@@ -347,9 +348,11 @@ impl TerminalBackendState {
         ) {
             Ok(Some(replacement)) => {
                 self.try_enable_daemon(replacement.clone());
+                let replacement_addr = replacement.addr().to_string();
                 if let Some(control_link) = control_link {
                     control_link.replace_client(replacement);
                 }
+                restart_web_access_for_daemon(app_handle, &replacement_addr);
                 info!("terminal daemon upgraded after sessions reached zero");
             }
             Ok(None) => {}
@@ -529,6 +532,40 @@ fn launch_requires_redact_gateway(
     app_handle
         .try_state::<Arc<TerminalService>>()
         .is_some_and(|service| service.launch_requires_redact_gateway(request))
+}
+
+/// daemon 换了之后让随附 web 服务跟上（它只在启动时读一次 manifest）。
+///
+/// 放到后台线程：调用点在「创建会话」路径上且可能握着升级锁，而重启要等旧 web 进程
+/// 退出（最长 3s 宽限期）再探测新进程是否起得来。失败只告警——桌面自己的终端不受影响。
+fn restart_web_access_for_daemon(app_handle: &tauri::AppHandle, daemon_addr: &str) {
+    let app_handle = app_handle.clone();
+    let daemon_addr = daemon_addr.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("cc-panes-web-follow-daemon".to_string())
+        .spawn(move || {
+            let (Some(web_access), Some(app_paths), Some(settings)) = (
+                app_handle.try_state::<Arc<crate::services::WebAccessLifecycle>>(),
+                app_handle.try_state::<Arc<AppPaths>>(),
+                app_handle.try_state::<Arc<crate::services::SettingsService>>(),
+            ) else {
+                return;
+            };
+            let all_settings = settings.get_settings();
+            let resource_dir = app_handle.path().resource_dir().ok();
+            if let Err(error) = web_access.restart_if_daemon_changed(
+                app_paths.inner().as_ref(),
+                resource_dir.as_deref(),
+                &all_settings.web_access,
+                all_settings.terminal.daemon_enabled,
+                &daemon_addr,
+            ) {
+                warn!(error = %error, "failed to restart Web access server after terminal daemon change");
+            }
+        });
+    if let Err(error) = spawned {
+        warn!(error = %error, "failed to spawn Web access restart thread after terminal daemon change");
+    }
 }
 
 fn sync_ssh_password(

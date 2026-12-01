@@ -63,6 +63,19 @@ struct WebAccessProcess {
     port: u16,
     bind_host: String,
     control_token: String,
+    /// 拉起时 manifest 里的 daemon 地址（没有 manifest / 读不出为 `None`）。
+    /// web 进程只在启动时读一次 manifest，之后 daemon 被替换它不会知道——
+    /// 桌面据此判断要不要把它重启（见 `restart_if_daemon_changed`）。
+    daemon_addr: Option<String>,
+}
+
+/// daemon 换了地址后，正在跑的随附 web 服务是否必须重启。
+///
+/// web 进程没在跑就不用管（下次启动自然读到新 manifest）；拉起时记下的地址与现在一致
+/// 也不用动。拉起时没有 manifest（`None`，它在用独立会话池）而现在有 daemon 了，同样
+/// 要重启，否则手机 / 浏览器看到的会话与桌面不是同一批。
+fn web_needs_restart_for_daemon(running: bool, started_with: Option<&str>, current: &str) -> bool {
+    running && started_with != Some(current)
 }
 
 #[derive(Default)]
@@ -149,7 +162,12 @@ impl WebAccessLifecycle {
         command.env(WEB_CONTROL_TOKEN_ENV, &control_token);
 
         let daemon_manifest = app_paths.runtime_dir().join("daemon-manifest.json");
+        let mut daemon_addr = None;
         if daemon_manifest.exists() {
+            daemon_addr =
+                cc_panes_core::services::TerminalDaemonClient::from_manifest_path(&daemon_manifest)
+                    .ok()
+                    .map(|client| client.addr().to_string());
             command.arg("--daemon-manifest").arg(daemon_manifest);
             // 随附 web 服务与本桌面实例是同一安装：让它以本进程的租约身份访问 daemon，
             // 否则手机/浏览器写入会被判成「另一个 CC-Panes 实例」，单实例下自己抢自己。
@@ -215,8 +233,43 @@ impl WebAccessLifecycle {
             port: settings.port,
             bind_host,
             control_token,
+            daemon_addr,
         });
         Ok(self.status(settings))
+    }
+
+    /// daemon 被替换（升级 / 隐私归属漂移后重建 / 崩溃后重连）之后调用：随附 web 服务
+    /// 若还连着旧地址就重启它，让它重新读 manifest。返回是否真的重启了。
+    ///
+    /// 不重启的后果是手机 / 浏览器的会话列表一直 500、终端全空（v0.13.6 实际撞到：
+    /// 应用启动后 2 秒 daemon 因 TCC 归属漂移被换掉，web 进程一直连着已退出的那个）。
+    pub fn restart_if_daemon_changed(
+        &self,
+        app_paths: &AppPaths,
+        resource_dir: Option<&Path>,
+        settings: &WebAccessSettings,
+        daemon_expected: bool,
+        current_daemon_addr: &str,
+    ) -> AppResult<bool> {
+        let needs_restart = {
+            let mut guard = self.process.lock().unwrap_or_else(|err| err.into_inner());
+            let running = guard
+                .as_mut()
+                .is_some_and(|process| matches!(process.child.try_wait(), Ok(None)));
+            let started_with = guard
+                .as_ref()
+                .and_then(|process| process.daemon_addr.as_deref());
+            web_needs_restart_for_daemon(running, started_with, current_daemon_addr)
+        };
+        if !needs_restart {
+            return Ok(false);
+        }
+        info!(
+            daemon_addr = current_daemon_addr,
+            "terminal daemon changed; restarting Web access server so it follows the new daemon"
+        );
+        self.restart(app_paths, resource_dir, settings, daemon_expected)?;
+        Ok(true)
     }
 
     /// 正在运行的（本进程拉起的）Web 服务的端口与控制令牌；没在跑时为 `None`。
@@ -549,6 +602,30 @@ fn web_binary_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_restarts_only_when_running_against_a_different_daemon() {
+        // 没在跑：不管 daemon 怎么变都不用重启
+        assert!(!web_needs_restart_for_daemon(
+            false,
+            Some("127.0.0.1:1"),
+            "127.0.0.1:2"
+        ));
+        // 还连着同一个 daemon
+        assert!(!web_needs_restart_for_daemon(
+            true,
+            Some("127.0.0.1:2"),
+            "127.0.0.1:2"
+        ));
+        // daemon 换了地址（v0.13.6 的现场：54758 → 54807）
+        assert!(web_needs_restart_for_daemon(
+            true,
+            Some("127.0.0.1:54758"),
+            "127.0.0.1:54807"
+        ));
+        // 拉起时还没有 daemon，现在有了
+        assert!(web_needs_restart_for_daemon(true, None, "127.0.0.1:2"));
+    }
 
     #[test]
     fn lan_binding_requires_auth_to_be_configured() {
