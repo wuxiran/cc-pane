@@ -232,3 +232,31 @@ final class TerminalGridTests: XCTestCase {
         XCTAssertEqual(container.renderedGrid, g(200, 40))
     }
 }
+
+/// 打开会话只重放 delta 尾部（与电脑端 `trim_recovery_delta` 同规则）。
+final class TerminalReplayTrimTests: XCTestCase {
+    func testShortDeltaUntouched() {
+        let input = TerminalReplayPlan.Input(photo: "p", photoGeometry: TerminalGeometry(cols: 1, rows: 1), delta: "a\nb\n")
+        let out = TerminalReplayPlan.trimmed(input, maxDelta: 100)
+        XCTAssertEqual(out.photo, "p")
+        XCTAssertEqual(out.delta, "a\nb\n")
+    }
+
+    func testCutsAtLineBoundaryDropsPhotoAndShiftsResizes() {
+        let delta = "aaaa\nbbbb\ncc😀\ndddd\n"
+        let input = TerminalReplayPlan.Input(
+            photo: "photo", photoGeometry: TerminalGeometry(cols: 100, rows: 30), delta: delta,
+            deltaGeometry: TerminalGeometry(cols: 120, rows: 40),
+            deltaResizes: [TerminalDeltaResize(offset: 3, cols: 90, rows: 20),
+                           TerminalDeltaResize(offset: 12, cols: 80, rows: 24),
+                           TerminalDeltaResize(offset: 17, cols: 70, rows: 22)])
+        let out = TerminalReplayPlan.trimmed(input, maxDelta: 12)
+        let prefix = TerminalReplayPlan.trimPrefix
+        XCTAssertNil(out.photo)
+        XCTAssertEqual(out.delta, prefix + "cc😀\ndddd\n")
+        XCTAssertEqual(out.deltaGeometry, TerminalGeometry(cols: 90, rows: 20))
+        XCTAssertEqual(out.deltaResizes.map(\.offset), [2 + prefix.utf16.count, 7 + prefix.utf16.count])
+        let units = Array(out.delta.utf16)
+        XCTAssertEqual(String(decoding: units[(2 + prefix.utf16.count)...], as: UTF16.self), "😀\ndddd\n")
+    }
+}

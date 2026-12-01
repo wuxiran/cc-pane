@@ -9,7 +9,8 @@ use axum::{
 use cc_panes_core::{
     models::{
         CliTool, CreateSessionRequest as CoreCreateSessionRequest, LaunchProviderSelection,
-        RecoverySnapshotDto, SshConnectionInfo, TerminalRecoverySnapshot, TerminalReplaySnapshot,
+        RecoverySnapshotDto, SshConnectionInfo, TerminalGeometry, TerminalRecoverySnapshot,
+        TerminalReplaySnapshot,
     },
     services::{
         resolve_terminal_path_link as resolve_core_terminal_path_link,
@@ -783,6 +784,68 @@ fn read_recovery_snapshot(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryQuery {
+    /// 只要 delta 的最后这么多 UTF-16 码元（手机端用）。照片过旧时 delta 可达数 MB，
+    /// 手机下载 + 从头重放要好几秒；它只保留几千行回滚，更早的字节本来就会被丢掉。
+    pub max_delta: Option<usize>,
+}
+
+/// 截断前补的 SGR 复位：从流中间开始时上一段的颜色 / 粗体可能还没关。
+const TRIM_PREFIX: &str = "\u{1b}[0m";
+
+/// delta 超过 `max_utf16` 时只留尾部：从截断点后的第一个换行之后开始（不切在转义序列中间），
+/// 丢掉照片（它对应的是截掉的那段之前的画面），起点网格取截断点处生效的网格，resize 偏移平移。
+/// `end_seq` 不变——实时流仍从快照末尾接续。
+pub(crate) fn trim_recovery_delta(snapshot: &mut TerminalRecoverySnapshot, max_utf16: usize) {
+    let total: usize = snapshot.delta.encode_utf16().count();
+    if total <= max_utf16 {
+        return;
+    }
+    let want = total - max_utf16;
+    let mut units = 0usize;
+    let mut cut_byte = snapshot.delta.len();
+    let mut cut_units = total;
+    let mut passed_want = false;
+    for (byte, ch) in snapshot.delta.char_indices() {
+        if passed_want && ch == '\n' {
+            cut_byte = byte + 1;
+            cut_units = units + 1;
+            break;
+        }
+        units += ch.len_utf16();
+        if units >= want {
+            passed_want = true;
+        }
+    }
+    let mut geometry = snapshot.delta_geometry;
+    let mut kept = Vec::new();
+    for mark in snapshot.delta_resizes.drain(..) {
+        if (mark.offset as usize) <= cut_units {
+            geometry = Some(TerminalGeometry {
+                cols: mark.cols,
+                rows: mark.rows,
+            });
+        } else {
+            let shift = TRIM_PREFIX.encode_utf16().count() as u64;
+            kept.push(cc_panes_core::models::TerminalDeltaResize {
+                offset: mark.offset - cut_units as u64 + shift,
+                ..mark
+            });
+        }
+    }
+    snapshot.delta = format!("{TRIM_PREFIX}{}", &snapshot.delta[cut_byte..]);
+    snapshot.delta_resizes = kept;
+    snapshot.delta_geometry = geometry.or_else(|| {
+        snapshot.checkpoint.as_ref().map(|cp| TerminalGeometry {
+            cols: cp.cols,
+            rows: cp.rows,
+        })
+    });
+    snapshot.checkpoint = None;
+}
+
 /// GET /api/sessions/:id/recovery-snapshot — checkpoint+delta 恢复快照（带 endSeq）
 ///
 /// 会话不存在返回结构化 404 `{"code":"NOT_FOUND"}`，与"旧服务缺路由"的裸 404 区分。
@@ -790,6 +853,7 @@ fn read_recovery_snapshot(
 pub async fn get_session_recovery_snapshot(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<RecoveryQuery>,
 ) -> Result<Json<RecoverySnapshotDto>, RecoveryHttpError> {
     let backend = state.terminal_backend.clone();
     let session_id = id.clone();
@@ -814,7 +878,12 @@ pub async fn get_session_recovery_snapshot(
             })?;
 
     recovery
-        .map(|snapshot| Json(RecoverySnapshotDto::from(snapshot)))
+        .map(|mut snapshot| {
+            if let Some(max) = query.max_delta {
+                trim_recovery_delta(&mut snapshot, max);
+            }
+            Json(RecoverySnapshotDto::from(snapshot))
+        })
         .ok_or_else(|| recovery_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Session not found"))
 }
 
@@ -1839,6 +1908,7 @@ mod tests {
         let Json(dto) = get_session_recovery_snapshot(
             State(test_state(backend)),
             Path("session-1".to_string()),
+            Query(RecoveryQuery::default()),
         )
         .await
         .expect("recovery");
@@ -1854,10 +1924,13 @@ mod tests {
     async fn recovery_snapshot_missing_session_is_structured_not_found() {
         let backend = Arc::new(MockTerminalBackend::default());
         *backend.recovery.lock().unwrap() = Some(None);
-        let (status, Json(body)) =
-            get_session_recovery_snapshot(State(test_state(backend)), Path("gone".to_string()))
-                .await
-                .expect_err("missing session");
+        let (status, Json(body)) = get_session_recovery_snapshot(
+            State(test_state(backend)),
+            Path("gone".to_string()),
+            Query(RecoveryQuery::default()),
+        )
+        .await
+        .expect_err("missing session");
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], "NOT_FOUND");
     }
@@ -1868,6 +1941,7 @@ mod tests {
         let Json(dto) = get_session_recovery_snapshot(
             State(test_state(backend.clone())),
             Path("session-1".to_string()),
+            Query(RecoveryQuery::default()),
         )
         .await
         .expect("legacy fallback");
@@ -1880,5 +1954,91 @@ mod tests {
             backend.snapshot_requests.lock().unwrap().as_slice(),
             &["session-1".to_string()]
         );
+    }
+
+    fn recovery_with(delta: &str, resizes: Vec<(u64, u16, u16)>) -> TerminalRecoverySnapshot {
+        TerminalRecoverySnapshot {
+            checkpoint: Some(cc_panes_core::models::TerminalCheckpoint {
+                checkpoint_epoch: 1,
+                anchor_seq: 0,
+                snapshot_ansi: "photo".to_string(),
+                buffer_mode: TerminalBufferMode::Normal,
+                cols: 100,
+                rows: 30,
+                checkpointed_at_ms: 1,
+            }),
+            delta: delta.to_string(),
+            buffer_mode: TerminalBufferMode::Normal,
+            end_seq: 999,
+            checkpoint_epoch: 1,
+            delta_geometry: Some(TerminalGeometry {
+                cols: 120,
+                rows: 40,
+            }),
+            delta_resizes: resizes
+                .into_iter()
+                .map(
+                    |(offset, cols, rows)| cc_panes_core::models::TerminalDeltaResize {
+                        offset,
+                        cols,
+                        rows,
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn trim_keeps_short_delta_untouched() {
+        let mut snap = recovery_with("line1\nline2\n", vec![]);
+        trim_recovery_delta(&mut snap, 100);
+        assert_eq!(snap.delta, "line1\nline2\n");
+        assert!(snap.checkpoint.is_some());
+    }
+
+    #[test]
+    fn trim_cuts_at_line_boundary_drops_photo_and_shifts_resizes() {
+        // "aaaa\n" 5 + "bbbb\n" 5 + "cc😀\n" 5 (emoji = 2 UTF-16) + "dddd\n" 5 = 20 units
+        let delta = "aaaa\nbbbb\ncc😀\ndddd\n";
+        let mut snap = recovery_with(delta, vec![(3, 90, 20), (12, 80, 24), (17, 70, 22)]);
+        trim_recovery_delta(&mut snap, 12);
+        // 需要丢 8 个码元 → 落在第二行中间，从第二行之后（第 10 个码元）开始
+        assert_eq!(snap.delta, format!("{TRIM_PREFIX}cc😀\ndddd\n"));
+        assert!(snap.checkpoint.is_none());
+        assert_eq!(snap.end_seq, 999);
+        // offset 3 在截断点之前 → 成为起点网格；12、17 平移 10 再加前缀长度
+        assert_eq!(
+            snap.delta_geometry,
+            Some(TerminalGeometry { cols: 90, rows: 20 })
+        );
+        let prefix = TRIM_PREFIX.encode_utf16().count() as u64;
+        let offsets: Vec<u64> = snap.delta_resizes.iter().map(|r| r.offset).collect();
+        assert_eq!(offsets, vec![2 + prefix, 7 + prefix]);
+        let tail: Vec<u16> = snap.delta.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16(&tail[(2 + prefix) as usize..]).unwrap(),
+            "😀\ndddd\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_snapshot_honors_max_delta_query() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let long = "0123456789\n".repeat(1000);
+        *backend.recovery.lock().unwrap() = Some(Some(recovery_with(&long, vec![])));
+        let Json(dto) = get_session_recovery_snapshot(
+            State(test_state(backend)),
+            Path("session-1".to_string()),
+            Query(RecoveryQuery {
+                max_delta: Some(110),
+            }),
+        )
+        .await
+        .expect("recovery");
+        let wire = serde_json::to_value(dto).unwrap();
+        let delta = wire["delta"].as_str().unwrap();
+        assert!(delta.len() <= 110 + TRIM_PREFIX.len());
+        assert!(wire["checkpoint"].is_null());
+        assert_eq!(wire["endSeq"], 999);
     }
 }

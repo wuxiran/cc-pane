@@ -110,8 +110,10 @@ final class APIClient: Sendable {
         return output?.lines ?? []
     }
 
-    func recoverySnapshot(_ id: String) async throws -> RecoverySnapshot? {
-        try await get("/api/sessions/\(id)/recovery-snapshot")
+    /// `maxDelta`：只要 delta 最后这么多 UTF-16 码元（新版电脑端在服务端截，旧版忽略该参数，由调用方本地截）。
+    func recoverySnapshot(_ id: String, maxDelta: Int? = nil) async throws -> RecoverySnapshot? {
+        try await get("/api/sessions/\(id)/recovery-snapshot",
+                      query: maxDelta.map { [URLQueryItem(name: "maxDelta", value: String($0))] } ?? [])
     }
 
     func replaySnapshot(_ id: String) async throws -> ReplaySnapshot? {

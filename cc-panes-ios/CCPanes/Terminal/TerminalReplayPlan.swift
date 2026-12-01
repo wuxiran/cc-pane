@@ -19,6 +19,38 @@ enum TerminalReplayPlan {
         var deltaResizes: [TerminalDeltaResize] = []
     }
 
+    /// 手机打开会话时最多重放的 delta（UTF-16 码元）。阅读排版只留 3000 行回滚，1M 码元的
+    /// 原始输出足够填满；更早的字节重放了也会被挤掉，只会拖慢打开。
+    static let mobileMaxDelta = 1_000_000
+    static let trimPrefix = "\u{1b}[0m"
+
+    /// 与电脑端 `trim_recovery_delta` 同规则：只留 delta 尾部，从截断点后第一个换行之后开始，
+    /// 丢掉照片，起点网格取截断点处生效的网格，resize 偏移平移，前面补一个 SGR 复位。
+    static func trimmed(_ input: Input, maxDelta: Int) -> Input {
+        let units = Array(input.delta.utf16)
+        guard units.count > maxDelta else { return input }
+        let want = units.count - maxDelta
+        var cut = units.count
+        var index = want
+        while index < units.count {
+            if units[index] == 0x0A { cut = index + 1; break }
+            index += 1
+        }
+        var geometry = input.deltaGeometry
+        var kept: [TerminalDeltaResize] = []
+        let shift = trimPrefix.utf16.count
+        for mark in input.deltaResizes {
+            if mark.offset <= cut {
+                geometry = TerminalGeometry(cols: mark.cols, rows: mark.rows)
+            } else {
+                kept.append(TerminalDeltaResize(offset: mark.offset - cut + shift, cols: mark.cols, rows: mark.rows))
+            }
+        }
+        let tail = String(decoding: units[cut...], as: UTF16.self)
+        return Input(photo: nil, photoGeometry: nil, delta: trimPrefix + tail,
+                     deltaGeometry: geometry ?? input.photoGeometry, deltaResizes: kept)
+    }
+
     /// 回放起点网格：有照片按照片网格，否则按 delta 起点网格。
     static func initialGeometry(_ input: Input) -> TerminalGeometry? {
         if let photo = input.photo, !photo.isEmpty, let geometry = input.photoGeometry { return geometry }

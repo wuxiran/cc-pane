@@ -227,10 +227,12 @@ final class TerminalSession {
 
     private func loadSnapshot() async throws -> Restored {
         do {
-            if let r = try await api.recoverySnapshot(sessionId) {
-                return Restored(plan: .init(photo: r.checkpoint?.snapshotAnsi, photoGeometry: r.photoGeometry,
-                                            delta: r.delta, deltaGeometry: r.geometry,
-                                            deltaResizes: r.deltaResizes ?? []),
+            if let r = try await api.recoverySnapshot(sessionId, maxDelta: TerminalReplayPlan.mobileMaxDelta) {
+                let plan = TerminalReplayPlan.Input(photo: r.checkpoint?.snapshotAnsi, photoGeometry: r.photoGeometry,
+                                                    delta: r.delta, deltaGeometry: r.geometry,
+                                                    deltaResizes: r.deltaResizes ?? [])
+                // 旧版电脑端不认 maxDelta：本地照同一规则截（照片过旧时 delta 可达数 MB，从头重放要好几秒）
+                return Restored(plan: TerminalReplayPlan.trimmed(plan, maxDelta: TerminalReplayPlan.mobileMaxDelta),
                                 endSeq: r.endSeq)
             }
             return Restored(plan: .init(delta: ""), endSeq: nil)
