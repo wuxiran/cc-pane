@@ -13,11 +13,99 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// 请求体上限：base64 膨胀 4/3，再留点 JSON 余量。
 pub const BODY_LIMIT: usize = MAX_IMAGE_BYTES / 3 * 4 + 64 * 1024;
 
-static ATTACHMENTS_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// 任意文件附件上限（解码后）。
+pub const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// 文件上传请求体上限。
+pub const FILE_BODY_LIMIT: usize = MAX_FILE_BYTES / 3 * 4 + 64 * 1024;
 
-/// 启动时设定保存目录（`<data_dir>/screenshots`）。
+static ATTACHMENTS_DIR: OnceLock<PathBuf> = OnceLock::new();
+static UPLOADS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 启动时设定保存目录（图片 `<data_dir>/screenshots`，其他文件 `<data_dir>/uploads`）。
 pub fn init_dir(data_dir: &Path) {
     let _ = ATTACHMENTS_DIR.set(data_dir.join("screenshots"));
+    let _ = UPLOADS_DIR.set(data_dir.join("uploads"));
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadFileRequest {
+    pub data_base64: String,
+    pub file_name: String,
+}
+
+/// 手机上传任意文件（文档、日志、压缩包……）：存进 `<data_dir>/uploads/`，返回绝对路径供粘进终端。
+pub async fn upload_file(
+    Json(req): Json<UploadFileRequest>,
+) -> Result<Json<UploadImageResponse>, (StatusCode, String)> {
+    let dir = UPLOADS_DIR.get().cloned().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Upload directory is not configured".to_string(),
+    ))?;
+    let path =
+        tokio::task::spawn_blocking(move || save_file(&dir, &req.data_base64, &req.file_name))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(UploadImageResponse {
+        path: path.to_string_lossy().to_string(),
+    }))
+}
+
+fn save_file(dir: &Path, encoded: &str, file_name: &str) -> Result<PathBuf, (StatusCode, String)> {
+    if encoded.len() > MAX_FILE_BYTES.div_ceil(3) * 4 + 4 {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "File exceeds 25 MiB".into()));
+    }
+    let bytes = STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid base64 file".to_string()))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "File exceeds 25 MiB".into()));
+    }
+    std::fs::create_dir_all(dir).map_err(internal)?;
+    let name = format!(
+        "{}_{}_{}",
+        chrono::Local::now().format("%Y%m%d_%H%M%S"),
+        &random_suffix()[..6],
+        safe_file_name(file_name)
+    );
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).map_err(internal)?;
+    Ok(path)
+}
+
+/// 只留文件名本身（去掉目录部分），把空白、引号、shell 特殊字符换成 `_`，
+/// 这样路径直接粘进终端不用加引号；中文等非 ASCII 字母保留。空名 / 只剩点时用 `file`。
+fn safe_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let mut out: String = base
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while out.starts_with('.') {
+        out.remove(0);
+    }
+    if out.chars().count() > 120 {
+        let keep: String = out
+            .chars()
+            .rev()
+            .take(120)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        out = keep;
+    }
+    if out.is_empty() {
+        "file".to_string()
+    } else {
+        out
+    }
 }
 
 #[derive(Deserialize)]
@@ -149,5 +237,30 @@ mod tests {
             StatusCode::PAYLOAD_TOO_LARGE
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saves_any_file_under_a_shell_safe_name() {
+        let dir = temp_dir("file");
+        let path = save_file(
+            &dir,
+            &STANDARD.encode(b"hello"),
+            "../../etc/my report (v2).pdf",
+        )
+        .unwrap();
+        assert!(path.starts_with(&dir));
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.ends_with("_my_report__v2_.pdf"), "{name}");
+        assert!(!name.contains(' ') && !name.contains('/'));
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn file_names_keep_unicode_and_fall_back_when_empty() {
+        assert_eq!(safe_file_name("需求说明.docx"), "需求说明.docx");
+        assert_eq!(safe_file_name("..."), "file");
+        assert_eq!(safe_file_name(".env"), "env");
+        assert_eq!(safe_file_name("a'b\"c;d.txt"), "a_b_c_d.txt");
     }
 }

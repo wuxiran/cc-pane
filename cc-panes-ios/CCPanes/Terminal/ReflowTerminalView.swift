@@ -37,6 +37,8 @@ struct ReflowTerminalView: View {
                     buffer.applicationCursor
                 } attach: { images in
                     add(images)
+                } attachFiles: { urls in
+                    addFiles(urls)
                 } remove: { id in
                     attachments.removeAll { $0.id == id }
                 } commands: {
@@ -93,13 +95,45 @@ struct ReflowTerminalView: View {
                     if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].path = path }
                 } catch {
                     attachments.removeAll { $0.id == item.id }
-                    if case APIError.http(404, _) = error {
-                        uploadError = "电脑端的 CC-Panes 版本太旧，还不支持从手机上传图片，更新桌面端后再试。"
-                    } else {
-                        uploadError = error.localizedDescription
-                    }
+                    reportUploadError(error)
                 }
             }
+        }
+    }
+
+    /// 选好文件：读出来放进待发送区，后台上传（存到电脑的 `~/.cc-panes/uploads/`）。
+    private func addFiles(_ urls: [URL]) {
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let name = url.lastPathComponent
+            guard let data = try? Data(contentsOf: url) else {
+                uploadError = "读不出「\(name)」。"
+                continue
+            }
+            guard data.count <= FileAttachment.maxBytes else {
+                uploadError = "「\(name)」超过 25 MB，太大了。"
+                continue
+            }
+            let item = PendingAttachment(thumbnail: FileAttachment.icon(for: url), fileName: name)
+            attachments.append(item)
+            Task {
+                do {
+                    let path = try await api.uploadFile(data, fileName: name)
+                    if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].path = path }
+                } catch {
+                    attachments.removeAll { $0.id == item.id }
+                    reportUploadError(error)
+                }
+            }
+        }
+    }
+
+    private func reportUploadError(_ error: Error) {
+        if case APIError.http(404, _) = error {
+            uploadError = "电脑端的 CC-Panes 版本太旧，还不支持从手机上传，更新桌面端后再试。"
+        } else {
+            uploadError = error.localizedDescription
         }
     }
 
@@ -124,12 +158,34 @@ struct ReflowTerminalView: View {
     }
 }
 
-/// 输入框上方的一张待发送图片。
+/// 输入框上方的一个待发送附件（图片或文件）。
 struct PendingAttachment: Identifiable, Equatable {
     let id = UUID()
     var thumbnail: UIImage
+    /// 文件附件的原文件名（图片为 nil）。
+    var fileName: String? = nil
     /// 上传完成后电脑上的路径；nil = 还在上传。
     var path: String?
+}
+
+/// 文件附件：大小上限（与电脑端一致）与列表图标。
+enum FileAttachment {
+    static let maxBytes = 25 * 1024 * 1024
+
+    static func icon(for url: URL) -> UIImage {
+        let ext = url.pathExtension.lowercased()
+        let symbol: String
+        switch ext {
+        case "pdf": symbol = "doc.richtext"
+        case "zip", "gz", "tgz", "tar", "7z", "rar": symbol = "doc.zipper"
+        case "txt", "md", "log", "csv", "json", "yaml", "yml", "xml": symbol = "doc.text"
+        case "png", "jpg", "jpeg", "heic", "gif", "webp": symbol = "photo"
+        default: symbol = "doc"
+        }
+        let config = UIImage.SymbolConfiguration(pointSize: 26, weight: .regular)
+        return UIImage(systemName: symbol, withConfiguration: config)?
+            .withTintColor(.white, renderingMode: .alwaysOriginal) ?? UIImage()
+    }
 }
 
 /// 上传前压缩：长边不超过 2048px、JPEG 0.85（原图常有 3～8MB，压完一般几百 KB）。
@@ -373,6 +429,7 @@ private struct ReflowInputBar: View {
     let submit: (String) -> Void
     let applicationCursor: () -> Bool
     let attach: ([UIImage]) -> Void
+    let attachFiles: ([URL]) -> Void
     let remove: (UUID) -> Void
     /// 「/」面板的命令表（按会话的 CLI）。
     let commands: () -> [SlashCommands.Command]
@@ -380,6 +437,7 @@ private struct ReflowInputBar: View {
     @State private var text = ""
     @FocusState private var focused: Bool
     @State private var pickingPhotos = false
+    @State private var pickingFiles = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var takingPhoto = false
 
@@ -460,6 +518,9 @@ private struct ReflowInputBar: View {
                 attach(images)
             }
         }
+        .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result, !urls.isEmpty { attachFiles(urls) }
+        }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
@@ -489,6 +550,7 @@ private struct ReflowInputBar: View {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("拍照", systemImage: "camera") { takingPhoto = true }
             }
+            Button("选择文件", systemImage: "doc.badge.plus") { pickingFiles = true }
             Button("粘贴剪贴板图片", systemImage: "doc.on.clipboard") {
                 let images = UIPasteboard.general.images ?? []
                 if !images.isEmpty { attach(images) }
@@ -498,7 +560,7 @@ private struct ReflowInputBar: View {
             Image(systemName: "plus.circle.fill").font(.system(size: 28))
                 .frame(width: 32, height: 32)
         }
-        .accessibilityLabel("发送图片")
+        .accessibilityLabel("发送图片或文件")
     }
 
     private func press(_ key: Key) {
@@ -518,14 +580,31 @@ private struct ReflowInputBar: View {
         submit(value)
     }
 
+    /// 图片显示缩略图；文件显示图标 + 文件名。
+    @ViewBuilder private func thumbnail(_ item: PendingAttachment) -> some View {
+        if let name = item.fileName {
+            VStack(spacing: 2) {
+                Image(uiImage: item.thumbnail)
+                Text(name)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 3)
+            }
+            .frame(width: 56, height: 56)
+            .background(Color.white.opacity(0.12))
+        } else {
+            Image(uiImage: item.thumbnail).resizable().scaledToFill()
+        }
+    }
+
     /// 待发送图片：缩略图 + 右上角 ×；上传中盖一层转圈。
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { item in
-                    Image(uiImage: item.thumbnail)
-                        .resizable()
-                        .scaledToFill()
+                    thumbnail(item)
                         .frame(width: 56, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay {
@@ -545,7 +624,7 @@ private struct ReflowInputBar: View {
                                     .foregroundStyle(.white, .black.opacity(0.7))
                             }
                             .offset(x: 6, y: -6)
-                            .accessibilityLabel("去掉这张图片")
+                            .accessibilityLabel(item.fileName == nil ? "去掉这张图片" : "去掉这个文件")
                         }
                 }
             }

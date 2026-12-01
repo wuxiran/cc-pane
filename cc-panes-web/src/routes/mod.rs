@@ -772,6 +772,12 @@ pub fn build_router(state: AppState) -> Router {
                 attachments::BODY_LIMIT,
             )),
         )
+        .route(
+            "/api/attachments/file",
+            post(attachments::upload_file).layer(axum::extract::DefaultBodyLimit::max(
+                attachments::FILE_BODY_LIMIT,
+            )),
+        )
         .route("/api/fs/create-file", post(resources::fs_create_file))
         .route(
             "/api/fs/create-directory",

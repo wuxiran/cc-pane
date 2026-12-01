@@ -95,6 +95,15 @@ final class APIClient: Sendable {
         return saved.path
     }
 
+    /// 上传任意文件，返回它在电脑上的绝对路径（`~/.cc-panes/uploads/`，文件名已去掉空格等特殊字符）。
+    func uploadFile(_ data: Data, fileName: String) async throws -> String {
+        struct Body: Encodable { var dataBase64: String; var fileName: String }
+        struct Saved: Decodable { var path: String }
+        let saved: Saved = try await send("POST", "/api/attachments/file",
+                                          body: Body(dataBase64: data.base64EncodedString(), fileName: fileName))
+        return saved.path
+    }
+
     func workspaces() async throws -> [Workspace] { try await get("/api/workspaces") }
 
     /// 电脑前端布局快照；桌面从未落库时后端返回 null → nil。
