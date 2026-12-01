@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -234,9 +235,12 @@ fun MirrorTabView(
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
                 } else {
                     val snapshot = scopedLinks.any { it.mirror?.state?.snapshotAvailable == true }
+                    // 页面顶部可能有连接问题行 / 隐私提示卡：空态放在下半屏，免得叠在它们上面
                     UnavailableView(
                         if (snapshot) "电脑当前没有在跑的会话" else "电脑未运行或未打开 CC-Panes 前端",
-                        Icons.Filled.DesktopAccessDisabled, description = "到「工作区」点按项目即可启动一个",
+                        Icons.Filled.DesktopAccessDisabled,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxHeight(0.55f),
+                        description = "到「工作区」点按项目即可启动一个",
                     )
                 }
             }

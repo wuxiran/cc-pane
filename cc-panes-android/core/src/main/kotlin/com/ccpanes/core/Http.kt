@@ -6,6 +6,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Cookie
@@ -27,7 +28,7 @@ object CoreHttp {
     }
 }
 
-/** `Call` 的挂起封装：协程取消即取消请求。调用方负责关闭返回的 [Response]。 */
+/** `Call` 的挂起封装：协程取消即取消请求。响应体已整体读入内存（不要用于流式响应）。 */
 suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
@@ -36,7 +37,18 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation 
         }
 
         override fun onResponse(call: Call, response: Response) {
-            continuation.resume(response) { _, unused, _ -> unused.close() }
+            // 在 OkHttp 的线程里把响应体读完再交回：调用方多在主线程续跑，
+            // 直接读流会抛 NetworkOnMainThreadException（体积大于已缓冲部分时）。
+            val buffered = try {
+                response.use {
+                    val body = it.body
+                    it.newBuilder().body(body.bytes().toResponseBody(body.contentType())).build()
+                }
+            } catch (e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+                return
+            }
+            continuation.resume(buffered) { _, unused, _ -> unused.close() }
         }
     })
 }
