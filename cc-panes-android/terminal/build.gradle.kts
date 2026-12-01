@@ -20,6 +20,7 @@ kotlin { jvmToolchain(21) }
 dependencies {
     implementation(project(":core"))
     implementation(libs.termlib)
+    testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)
