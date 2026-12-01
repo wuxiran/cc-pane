@@ -47,6 +47,64 @@ pub struct MacPrivacyStatusDto {
     pub full_disk_access: cc_panes_core::utils::macos_privacy::FullDiskAccess,
     /// 正在用的终端 daemon 是上一次 app 运行时拉起的：它新开的会话的隐私授权不记在 CC-Panes 名下。
     pub daemon_attribution_drifted: bool,
+    /// 「辅助功能」（控制键盘鼠标 / 操作其他 App）：会话里的 CLI 用 osascript、自动化工具操作桌面时需要。
+    pub accessibility: bool,
+}
+
+#[cfg(target_os = "macos")]
+mod accessibility {
+    use std::ffi::c_void;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
+        static kAXTrustedCheckOptionPrompt: *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFBooleanTrue: *const c_void;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            count: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        fn CFRelease(value: *const c_void);
+    }
+
+    /// 本进程（= 它拉起的 CLI 会话的 responsible app）是否已被授予「辅助功能」。不弹窗。
+    pub fn trusted() -> bool {
+        // SAFETY: 无参数的系统查询。
+        unsafe { AXIsProcessTrusted() != 0 }
+    }
+
+    /// 请系统弹出「“CC-Panes”想要控制这台电脑」并把本 App 加进辅助功能列表（已授权时不弹）。
+    pub fn request() -> bool {
+        // SAFETY: 用系统常量构造只含一个键值的 CFDictionary，用完释放；指针都来自系统框架。
+        unsafe {
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let values = [kCFBooleanTrue];
+            let options = CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            );
+            let trusted = AXIsProcessTrustedWithOptions(options) != 0;
+            if !options.is_null() {
+                CFRelease(options);
+            }
+            trusted
+        }
+    }
 }
 
 #[tauri::command]
@@ -57,19 +115,24 @@ pub async fn get_macos_privacy_status() -> Option<MacPrivacyStatusDto> {
     .await
     .ok()
     .flatten()?;
+    #[cfg(target_os = "macos")]
+    let accessibility = accessibility::trusted();
+    #[cfg(not(target_os = "macos"))]
+    let accessibility = false;
     Some(MacPrivacyStatusDto {
         full_disk_access: status.full_disk_access,
         daemon_attribution_drifted: crate::services::daemon_attribution_drifted(),
+        accessibility,
     })
 }
 
-/// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。App 无法代用户勾选，只能把面板打开。
-#[tauri::command]
-pub fn open_macos_full_disk_access_settings() -> Result<(), String> {
+fn open_privacy_pane(anchor: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .arg(format!(
+                "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+            ))
             .current_dir("/")
             .status()
             .map_err(|error| error.to_string())
@@ -82,8 +145,35 @@ pub fn open_macos_full_disk_access_settings() -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = anchor;
         Err("only available on macOS".to_string())
     }
+}
+
+/// 打开「系统设置 → 隐私与安全性 → 辅助功能」。
+#[tauri::command]
+pub fn open_macos_accessibility_settings() -> Result<(), String> {
+    open_privacy_pane("Privacy_Accessibility")
+}
+
+/// 申请「辅助功能」：让系统弹授权提示并把 CC-Panes 加进列表（用户仍需在系统设置里打开开关）。
+/// 返回当前是否已授权。
+#[tauri::command]
+pub fn request_macos_accessibility_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        accessibility::request()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。App 无法代用户勾选，只能把面板打开。
+#[tauri::command]
+pub fn open_macos_full_disk_access_settings() -> Result<(), String> {
+    open_privacy_pane("Privacy_AllFiles")
 }
 
 #[cfg(test)]

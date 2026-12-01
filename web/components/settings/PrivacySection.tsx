@@ -5,7 +5,7 @@ import { Shield } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PrivacySettings } from "@/types";
 import { SettingsBlock, SettingsSection, SettingsSwitchRow } from "./layout";
-import MacPrivacyNotice from "./MacPrivacyNotice";
+import MacPermissionsPanel, { useMacPrivacyStatus } from "./MacPermissionsPanel";
 
 interface PrivacySectionProps {
   value: PrivacySettings;
@@ -21,13 +21,23 @@ const FEATURES = [
 
 export default function PrivacySection({ value, onChange }: PrivacySectionProps) {
   const { t } = useTranslation("settings");
+  const { status: macStatus, reload: reloadMac } = useMacPrivacyStatus();
 
   return (
     <>
-      {/* macOS 完全磁盘访问权限提示：只在 macOS 桌面端且状态可判定时出现 */}
-      <div className="mb-4 empty:hidden">
-        <MacPrivacyNotice variant="settings" />
-      </div>
+      {/* macOS 系统权限（完全磁盘访问 / 辅助功能）：只在 macOS 桌面端出现，启动弹框里是同一块 */}
+      {macStatus && (
+        <SettingsSection
+          className="mb-4"
+          sectionId="privacy-mac-permissions"
+          title={t("macPermissions.sectionTitle")}
+          description={t("macPermissions.sectionDesc")}
+        >
+          <SettingsBlock>
+            <MacPermissionsPanel status={macStatus} onChanged={reloadMac} />
+          </SettingsBlock>
+        </SettingsSection>
+      )}
       <SettingsSection>
         {/* 说明作为卡片首行：这些功能会真实调用模型，默认关闭，打开后入口才出现 */}
         <SettingsBlock className="flex items-start gap-2 py-3">

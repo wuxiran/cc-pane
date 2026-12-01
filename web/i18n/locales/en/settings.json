@@ -66,7 +66,7 @@
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
-    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC"
+    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC accessibility system permissions control desktop"
   },
   "groups": {
     "application": "Application",
@@ -1975,5 +1975,27 @@
     "done": "Done",
     "regenerate": "Regenerate",
     "generate": "Create export code ({{count}})"
+  },
+  "macPermissions": {
+    "sectionTitle": "System permissions (macOS)",
+    "sectionDesc": "CLIs in your sessions inherit CC-Panes' system permissions. Without these two, macOS shows a confirmation on the computer screen when a CLI touches protected folders or controls the desktop; you can't see it when working remotely from a phone or iPad, so the session stalls.",
+    "dialogTitle": "Grant CC-Panes two system permissions",
+    "dialogDesc": "CC-Panes works without them, but CLIs will stall on a confirmation shown on the computer when they touch protected folders or control the desktop. You can also do this later in Settings → Privacy & Security.",
+    "later": "Later",
+    "afterGrant": "Turn CC-Panes on in the System Settings list. Full Disk Access takes effect after reopening CC-Panes, and running terminal sessions pick it up once reopened; Accessibility applies immediately. If it shows as off again after an update, remove the old CC-Panes from the list and add it again.",
+    "state": {
+      "granted": "On",
+      "denied": "Off",
+      "unknown": "Unknown"
+    },
+    "fullDisk": {
+      "title": "Full Disk Access",
+      "desc": "Lets CLIs read and write Desktop, Documents, Downloads, iCloud Drive, external and network drives without a prompt for each."
+    },
+    "accessibility": {
+      "title": "Accessibility (control the desktop)",
+      "desc": "Lets CLIs control the keyboard and mouse and drive other apps via osascript and automation / computer-use tools.",
+      "action": "Grant"
+    }
   }
 }
