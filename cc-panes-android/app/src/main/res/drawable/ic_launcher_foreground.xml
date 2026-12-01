@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 三个分屏窗格 + 终端提示符：内容落在 108dp 画布中央 66dp 安全区内。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左侧大窗格 -->
+    <path
+        android:fillColor="#FF9F0A"
+        android:pathData="M30,28h22a4,4 0,0 1,4 4v44a4,4 0,0 1,-4 4h-22a4,4 0,0 1,-4 -4v-44a4,4 0,0 1,4 -4z" />
+    <!-- 右上窗格 -->
+    <path
+        android:fillColor="#0A84FF"
+        android:pathData="M64,28h14a4,4 0,0 1,4 4v16a4,4 0,0 1,-4 4h-14a4,4 0,0 1,-4 -4v-16a4,4 0,0 1,4 -4z" />
+    <!-- 右下窗格 -->
+    <path
+        android:fillColor="#30D158"
+        android:pathData="M64,56h14a4,4 0,0 1,4 4v16a4,4 0,0 1,-4 4h-14a4,4 0,0 1,-4 -4v-16a4,4 0,0 1,4 -4z" />
+    <!-- 提示符 >_ -->
+    <path
+        android:strokeColor="#16181D"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M33,43l7,6l-7,6" />
+    <path
+        android:strokeColor="#16181D"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M42,57h7" />
+</vector>
