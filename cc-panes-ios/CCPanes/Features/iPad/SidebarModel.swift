@@ -86,16 +86,7 @@ enum SidebarText {
     }
 
     /// 取第一行可读文字：去掉 `<…>` 标记与 Markdown 标题符号。
-    static func readableLine(_ text: String?) -> String {
-        guard let text, !text.isEmpty else { return "" }
-        let stripped = text.replacingOccurrences(of: #"<[^>\n]*>?"#, with: " ", options: .regularExpression)
-        for line in stripped.components(separatedBy: .newlines) {
-            let cleaned = line.replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespaces)
-            if !cleaned.isEmpty { return cleaned }
-        }
-        return ""
-    }
+    static func readableLine(_ text: String?) -> String { readableSessionLine(text) }
 
     /// 紧凑相对时间：刚刚 / 5m / 3h / 2d / 超过一周给 M/D。
     static func compactRelative(_ date: Date, now: Date) -> String {

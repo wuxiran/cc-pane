@@ -205,6 +205,24 @@ enum MirrorFixture {
         return (try? JSONDecoder().decode([Workspace].self, from: Data(json.utf8))) ?? []
     }
 
+    /// 工作区首页「继续 / 全部历史」的样例：今天两条、昨天一条、更早一条，分布在两个工作空间。
+    static func sessionIndex(now: Date = .now) -> [SessionIndexEntry] {
+        func ms(_ ago: TimeInterval) -> Int64 { Int64(now.addingTimeInterval(-ago).timeIntervalSince1970 * 1000) }
+        return [
+            SessionIndexEntry(sessionId: "r-1", cliTool: "claude", cwd: "\(root)/cc-pane", projectName: "cc-pane",
+                              workspaceName: "cc-pane", title: "检查 iPad 分栏布局",
+                              lastSummary: "三栏宽度已对齐，正在补窄屏下的折叠规则", mtimeMs: ms(120)),
+            SessionIndexEntry(sessionId: "r-2", cliTool: "codex", cwd: "\(root)/api-server", projectName: "api-server",
+                              workspaceName: "infra", title: "接口限流改造",
+                              lastSummary: "令牌桶实现完成，等确认默认配额", mtimeMs: ms(3600)),
+            SessionIndexEntry(sessionId: "r-3", cliTool: "claude", cwd: "\(root)/cc-panes-ios",
+                              projectName: "cc-panes-ios", workspaceName: "cc-pane", title: "终端字号下限",
+                              lastSummary: "到可读下限后改为横向滚动", mtimeMs: ms(86_400 + 600)),
+            SessionIndexEntry(sessionId: "r-4", cliTool: "claude", cwd: "\(root)/notes", projectName: "notes",
+                              workspaceName: "personal", firstPrompt: "整理一下上周的会议记录", mtimeMs: ms(86_400 * 4)),
+        ]
+    }
+
     private static func panel(_ id: String, _ tabs: [LayoutTab]) -> PaneNode {
         .panel(id: id, activeTabId: tabs.first?.id, tabs: tabs)
     }

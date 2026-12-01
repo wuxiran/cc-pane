@@ -64,7 +64,7 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
   （在线的「Windows 工作站」三个布局 + 离线的「build-nas」），测多电脑密度
 - `-layoutPicker YES`：「终端」tab 启动即打开布局 / 电脑选择器；`-layoutPickerMode layouts|computers` 选视角（同时也是持久化键），
   `-layoutPickerDetent large` 直接展开、`-layoutPickerQuery <文本>` 预填搜索（截图用）
-- `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）
+- `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）；`-workspaceOpen history|<工作空间名>`：「工作区」直接落在全部历史 / 某个工作空间里
 - 定时任务（docs/95，`Features/Automations/`）：`-openAutomations YES`（iPad）启动即打开定时任务 sheet，`-initialTab automations`（iPhone）打开电脑面板 →「定时任务」；
   `-automationSelect <任务名>` 选中该任务（DEBUG），`-automationEdit YES` 再打开编辑表单（没选中时 = 从第一个模板新建）
 - `-appearance system|light|dark`：外观（设置页「外观」同一开关，默认跟随系统）
