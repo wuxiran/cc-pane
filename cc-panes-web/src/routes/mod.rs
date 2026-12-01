@@ -452,6 +452,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/session-index/codex-rollout-exists",
             get(agent_sessions::check_codex_rollout_exists),
         )
+        .route(
+            "/api/agent-transcript",
+            post(agent_sessions::read_agent_transcript),
+        )
         .route("/api/memories/search", post(memory::search_memory))
         .route("/api/memories", get(memory::list_memories))
         .route("/api/memories", post(memory::store_memory))

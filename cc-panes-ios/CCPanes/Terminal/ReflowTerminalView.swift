@@ -11,6 +11,9 @@ struct ReflowTerminalView: View {
     var cliTool: String?
     /// 「选择文本」打开时定位到的逻辑行下标（nil = 未打开）。
     @Binding var selecting: Int?
+    /// 更早的对话（按需加载）用：CLI、续接 id、目录。
+    var share = SessionShareMeta()
+    @State private var pager: TranscriptPager?
     /// 屏幕底部认出的选项菜单（`/model`、权限确认…）：在输入栏上方改成原生按钮。
     @State private var menu: TerminalMenu?
     /// 待发送的图片：选好即开始上传，显示在输入框上方（可点 × 去掉），点发送时才连同文字一起发给终端。
@@ -19,7 +22,8 @@ struct ReflowTerminalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ReflowList(session: session, buffer: buffer) { index in selecting = index }
+            ReflowList(session: session, buffer: buffer, pager: pager) { index in selecting = index }
+                .id(pager.map { ObjectIdentifier($0) })
             if session.canWrite, let menu {
                 TerminalMenuCard(menu: menu, enabled: session.isInteractive) { index in
                     sendKeys(menu.keys(toSelect: index, applicationCursor: buffer.applicationCursor))
@@ -52,6 +56,14 @@ struct ReflowTerminalView: View {
         }
         .background(Color.black)
         .animation(.snappy, value: menu)
+        .onAppear {
+            if pager == nil {
+                let made = TranscriptPager(api: api)
+                made.meta = share
+                pager = made
+            }
+        }
+        .onChange(of: share) { _, next in pager?.meta = next }
         .onAppear {
             menu = buffer.menu
             buffer.onMenuChange = { next in menu = next }
@@ -219,6 +231,7 @@ enum ImageAttachment {
 private struct ReflowList: UIViewRepresentable {
     let session: TerminalSession
     let buffer: ReflowBuffer
+    let pager: TranscriptPager?
     let onSelectText: (Int) -> Void
 
     func makeUIView(context: Context) -> ReflowTableView {
@@ -233,9 +246,14 @@ private struct ReflowList: UIViewRepresentable {
             buffer?.scrollbackLimit = ReflowBuffer.scrollback
             session?.refreshScreen()
         }
-        view.onPageUp = { [weak session, weak buffer] in
-            guard let buffer else { return }
-            session?.send(buffer.pageKeys(up: true))
+        if let pager {
+            view.onReachTop = { [weak pager] in
+                guard let pager, pager.status == .more else { return }
+                Task { await pager.loadEarlier() }
+            }
+            pager.onPrepend = { [weak view] rows in view?.prependTranscript(rows) }
+            pager.onStatus = { [weak view] status in view?.setTranscriptStatus(status) }
+            view.setTranscriptStatus(pager.status)
         }
         session.sink = buffer
         buffer.onUpdate = { [weak view, weak buffer] lines in
@@ -249,21 +267,23 @@ private struct ReflowList: UIViewRepresentable {
 
     func updateUIView(_ view: ReflowTableView, context: Context) {
         view.setHistory(session.history)
+        // 续接 id 等按启动记录补齐后（这里会随之重绘）再试一次自动加载
+        DispatchQueue.main.async { view.requestMoreIfNearTop() }
     }
 }
 
 @MainActor
 final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource {
     private let table = UITableView(frame: .zero, style: .plain)
+    /// 第 0 段：对话记录（往上划按需加载，接在最上面）；第 1 段：终端画面的逻辑行。
+    private var transcript: [ReflowLine] = []
     private var lines: [ReflowLine] = []
+    /// 划到顶附近时触发（加载更早的对话）。
+    var onReachTop: (() -> Void)?
     /// 长按菜单「选择文本…」：打开可自由框选的全文，定位到该行。
     var onSelectText: ((Int) -> Void)?
     /// 顶部「加载更早的输出」。
     var onLoadEarlier: (() -> Void)?
-    /// 全屏程序时顶部「往上翻」：让程序在它自己的界面里翻页。
-    var onPageUp: (() -> Void)? {
-        didSet { header.onPageUp = onPageUp }
-    }
     /// 下拉刷新：丢掉手机缓存，从电脑重新拉快照重建画面。
     var onRefresh: (() -> Void)?
     private let header = HistoryHeader()
@@ -286,6 +306,7 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         table.dataSource = self
         header.frame = CGRect(x: 0, y: 0, width: 320, height: 52)
         header.onTap = { [weak self] in self?.onLoadEarlier?() }
+        header.onLoadTranscript = { [weak self] in self?.onReachTop?() }
         table.tableHeaderView = header
         refresh.tintColor = .lightGray
         refresh.attributedTitle = NSAttributedString(string: "松手刷新画面",
@@ -304,9 +325,35 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         header.state = state
     }
 
-    /// 全屏程序：顶部改成「在程序里往上翻」（终端里没有更早的输出可加载）。
+    /// 全屏程序：终端里只有当前一屏（对话记录不可用时顶部如实说明）。
     func setFullScreen(_ on: Bool) {
         header.fullScreen = on
+    }
+
+    func setTranscriptStatus(_ status: TranscriptPager.Status) {
+        header.transcript = status
+    }
+
+    /// 把更早的一页对话接到最上面，保持用户正在看的内容不跳。
+    func prependTranscript(_ rows: [ReflowLine]) {
+        guard !rows.isEmpty else { return }
+        let oldHeight = table.contentSize.height
+        let oldOffset = table.contentOffset.y
+        transcript = rows + transcript
+        UIView.performWithoutAnimation {
+            table.performBatchUpdates {
+                table.insertRows(at: (0..<rows.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+            }
+            table.layoutIfNeeded()
+        }
+        table.contentOffset.y = oldOffset + (table.contentSize.height - oldHeight)
+        requestMoreIfNearTop()
+    }
+
+    /// 停在顶部附近（含内容不满一屏、无从往上划的情况，如全屏程序只有一屏）时自动要下一页更早的对话。
+    func requestMoreIfNearTop() {
+        guard window != nil, onReachTop != nil else { return }
+        if table.contentOffset.y + table.adjustedContentInset.top < 400 { onReachTop?() }
     }
 
     @available(*, unavailable)
@@ -321,11 +368,20 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         }
     }
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { lines.count }
+    func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? transcript.count : lines.count
+    }
+
+    private func line(at indexPath: IndexPath) -> ReflowLine? {
+        let rows = indexPath.section == 0 ? transcript : lines
+        return rows.indices.contains(indexPath.row) ? rows[indexPath.row] : nil
+    }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: ReflowCell.id, for: indexPath) as! ReflowCell
-        cell.configure(lines[indexPath.row])
+        if let line = line(at: indexPath) { cell.configure(line) }
         return cell
     }
 
@@ -351,33 +407,37 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         UIView.performWithoutAnimation {
             table.performBatchUpdates {
                 // 删除用旧下标，插入 / 重配用新下标（UITableView 批量更新的约定）
-                var deletes = (0..<drop).map { IndexPath(row: $0, section: 0) }
-                deletes += (drop + common..<old.count).map { IndexPath(row: $0, section: 0) }
+                var deletes = (0..<drop).map { IndexPath(row: $0, section: 1) }
+                deletes += (drop + common..<old.count).map { IndexPath(row: $0, section: 1) }
                 if !deletes.isEmpty { table.deleteRows(at: deletes, with: .none) }
                 if inserted > 0 {
-                    table.insertRows(at: (common..<next.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+                    table.insertRows(at: (common..<next.count).map { IndexPath(row: $0, section: 1) }, with: .none)
                 }
                 if !changed.isEmpty {
-                    table.reconfigureRows(at: changed.map { IndexPath(row: $0 + drop, section: 0) })
+                    table.reconfigureRows(at: changed.map { IndexPath(row: $0 + drop, section: 1) })
                 }
             }
         }
         if stick { scrollToBottom() }
+        requestMoreIfNearTop()
     }
 
     private func scrollToBottom() {
-        let rows = table.numberOfRows(inSection: 0)
-        guard rows > 0 else { return }
-        table.scrollToRow(at: IndexPath(row: rows - 1, section: 0), at: .bottom, animated: false)
+        for section in [1, 0] {
+            let rows = table.numberOfRows(inSection: section)
+            guard rows > 0 else { continue }
+            table.scrollToRow(at: IndexPath(row: rows - 1, section: section), at: .bottom, animated: false)
+            return
+        }
     }
 
     // MARK: 长按菜单：复制
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        guard lines.indices.contains(indexPath.row) else { return nil }
-        let row = indexPath.row
-        let line = lines[row].text.string
+        guard let picked = self.line(at: indexPath) else { return nil }
+        let row = indexPath.section == 1 ? indexPath.row : 0
+        let line = picked.text.string
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
                 UIAction(title: "复制这一行", image: UIImage(systemName: "doc.on.doc")) { _ in
@@ -395,8 +455,8 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
 
     /// 当前可见的几行（整行）拼成的文本。
     func visibleText() -> String {
-        let rows = (table.indexPathsForVisibleRows ?? []).map(\.row).filter(lines.indices.contains).sorted()
-        return rows.map { lines[$0].text.string }.joined(separator: "\n")
+        let paths = (table.indexPathsForVisibleRows ?? []).sorted()
+        return paths.compactMap { line(at: $0)?.text.string }.joined(separator: "\n")
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -404,6 +464,8 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
         followsBottom = scrollView.contentOffset.y >= bottom - 24
+        // 划到顶附近：自动加载更早的对话（按需加载，不用点）
+        if scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 400 { onReachTop?() }
     }
 }
 
@@ -481,8 +543,6 @@ private struct ReflowInputBar: View {
         Key(label: "←", arrow: "D"),
         Key(label: "→", arrow: "C"),
         Key(label: "⌫", bytes: "\u{7f}"),
-        Key(label: "PgUp", page: 1),
-        Key(label: "PgDn", page: -1),
         Key(label: "⏎", bytes: "\r"),
         Key(label: "⌃O", bytes: "\u{0f}"),
         Key(label: "⌃R", bytes: "\u{12}"),
@@ -810,11 +870,16 @@ private struct TerminalMenuCard: View {
 /// 列表最上面：历史没拉全时「加载更早的输出」，拉取中转圈，拉全后提示「已经是最早」。
 private final class HistoryHeader: UIView {
     var onTap: (() -> Void)?
-    var onPageUp: (() -> Void)?
+    /// 点「加载更早的对话」（划到顶也会自动触发）。
+    var onLoadTranscript: (() -> Void)?
+    /// 对话记录的加载状态；可用时顶部显示它，不可用时退回终端输出的「加载更早的输出」。
+    var transcript: TranscriptPager.Status? {
+        didSet { if transcript != oldValue { render() } }
+    }
     var state: TerminalSession.HistoryState = .partial {
         didSet { if state != oldValue { render() } }
     }
-    /// 全屏程序（备用屏幕）：终端里只有当前一屏，「最早内容」的说法不成立，改给「往上翻」。
+    /// 全屏程序（备用屏幕）：终端里只有当前一屏，「最早内容」的说法不成立。
     var fullScreen = false {
         didSet { if fullScreen != oldValue { render() } }
     }
@@ -832,7 +897,7 @@ private final class HistoryHeader: UIView {
         button.configuration = config
         button.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.fullScreen { self.onPageUp?() } else { self.onTap?() }
+            if self.transcript == .more { self.onLoadTranscript?() } else if !self.fullScreen { self.onTap?() }
         }, for: .touchUpInside)
         spinner.color = .lightGray
         for view in [button, spinner] as [UIView] {
@@ -850,12 +915,41 @@ private final class HistoryHeader: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func render() {
-        if fullScreen {
+        switch transcript {
+        case .more?:
             spinner.stopAnimating()
             button.isHidden = false
             button.isEnabled = true
-            button.configuration?.image = UIImage(systemName: "chevron.up.2")
-            button.configuration?.title = "全屏程序只显示当前一屏 · 点这里往上翻"
+            button.configuration?.image = UIImage(systemName: "arrow.up.to.line")
+            button.configuration?.title = "往上划加载更早的对话"
+            return
+        case .loading?:
+            button.isHidden = true
+            spinner.startAnimating()
+            return
+        case .end?:
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = false
+            button.configuration?.image = nil
+            button.configuration?.title = "对话从这里开始"
+            return
+        case .unavailable(let reason)? where fullScreen:
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = false
+            button.configuration?.image = nil
+            button.configuration?.title = "全屏程序只显示当前一屏 · \(reason)"
+            return
+        default:
+            break
+        }
+        if fullScreen {
+            spinner.stopAnimating()
+            button.isHidden = false
+            button.isEnabled = false
+            button.configuration?.image = nil
+            button.configuration?.title = "全屏程序只显示当前一屏"
             return
         }
         button.configuration?.image = nil

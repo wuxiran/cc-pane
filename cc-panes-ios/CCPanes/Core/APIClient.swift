@@ -104,6 +104,21 @@ final class APIClient: Sendable {
         return saved.path
     }
 
+    /// 对话记录一页（最近 `limit` 条；`before` = 上一页给的 nextBeforeMessageId，往前翻）。
+    func agentTranscript(cliTool: String, resumeId: String, cwd: String?, limit: Int,
+                         before: String?) async throws -> TranscriptPage {
+        struct Body: Encodable {
+            var cliTool: String
+            var resumeSessionId: String
+            var cwd: String?
+            var limit: Int
+            var beforeMessageId: String?
+        }
+        return try await send("POST", "/api/agent-transcript",
+                              body: Body(cliTool: cliTool, resumeSessionId: resumeId, cwd: cwd,
+                                         limit: limit, beforeMessageId: before))
+    }
+
     func workspaces() async throws -> [Workspace] { try await get("/api/workspaces") }
 
     /// 电脑前端布局快照；桌面从未落库时后端返回 null → nil。

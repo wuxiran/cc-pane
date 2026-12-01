@@ -42,7 +42,7 @@ struct TerminalScreen: View {
         VStack(spacing: 0) {
             statusBanner
             if mode == .reflow {
-                ReflowTerminalView(session: session, buffer: reflow, api: api, cliTool: share.cliTool, selecting: $selecting)
+                ReflowTerminalView(session: session, buffer: reflow, api: api, cliTool: share.cliTool, selecting: $selecting, share: share)
             } else {
                 TerminalHost(session: session, focusRequest: focusRequest,
                              onFocusConsumed: onFocusConsumed, onTouch: onTouch)
