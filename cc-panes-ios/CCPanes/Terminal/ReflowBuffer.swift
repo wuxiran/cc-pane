@@ -1,0 +1,290 @@
+import SwiftTerm
+import UIKit
+
+/// 终端页的显示方式（设置 → 终端，终端页菜单也能切）。
+///
+/// 共享 PTY 只有一个尺寸，由电脑端决定。「阅读排版」在手机里跑一个不显示的终端按电脑网格解析输出，
+/// 再把每条逻辑行按手机宽度重新折行，用原生列表显示：手机、电脑各按自己的宽度看，互不影响。
+/// 「终端原样」是原来的 SwiftTerm 画面（按电脑网格缩字号 / 横向拖动）。
+enum TerminalDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case reflow
+    case terminal
+
+    static let key = "terminal.displayMode"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .reflow: "阅读排版（按手机宽度折行）"
+        case .terminal: "终端原样"
+        }
+    }
+
+    /// iPhone 默认阅读排版；iPad 窗格通常放得下电脑网格，默认终端原样。
+    static var current: TerminalDisplayMode {
+        UserDefaults.standard.string(forKey: key).flatMap(TerminalDisplayMode.init(rawValue:))
+            ?? (BuildTarget.isPad ? .terminal : .reflow)
+    }
+}
+
+/// 一条逻辑行（电脑端因列宽软折出的多行已拼回一行）。
+struct ReflowLine: Equatable {
+    /// 逻辑行首个物理行在整个缓冲区（含回滚）里的绝对行号：回滚区里的行号不变，列表据此复用行。
+    var id: Int
+    var text: NSAttributedString
+    /// 整行只有框线字符（分隔线 / 输入框上下边）：只显示一行、超出裁掉，不折成好几行横线。
+    var isRule: Bool
+
+    static func == (a: ReflowLine, b: ReflowLine) -> Bool {
+        a.id == b.id && a.isRule == b.isRule && a.text.isEqual(to: b.text)
+    }
+}
+
+/// 阅读排版的数据端：接 `TerminalSession` 的输出（与 SwiftTerm 视图同一个 `TerminalSink` 协议），
+/// 用无界面的 SwiftTerm `Terminal` 按 PTY 网格解析，节流后把缓冲区（回滚 + 屏幕）转成逻辑行交给列表。
+@MainActor
+final class ReflowBuffer: TerminalSink {
+    /// 新的一版逻辑行（节流后回调，主线程）。
+    var onUpdate: (([ReflowLine]) -> Void)?
+    private(set) var lines: [ReflowLine] = []
+
+    private var terminal: Terminal
+    private let delegate = HeadlessDelegate()
+    private var pending = false
+    private var cache: [ObjectIdentifier: (generation: UInt64, cell: PhysicalLine)] = [:]
+    private let style: ReflowStyle
+
+    static let scrollback = 3000
+    /// 输出节流间隔：大量输出时最多每 80ms 重建一次。
+    static let throttle: Duration = .milliseconds(80)
+
+    init(style: ReflowStyle = ReflowStyle()) {
+        self.style = style
+        terminal = Self.makeTerminal(geometry: nil, delegate: delegate)
+    }
+
+    /// 当前是否开着光标键应用模式（DECCKM）：方向键要发 `ESC O x` 而不是 `ESC [ x`。
+    var applicationCursor: Bool { terminal.applicationCursor }
+
+    // MARK: TerminalSink
+
+    func reset(geometry: TerminalGeometry?) {
+        terminal = Self.makeTerminal(geometry: geometry, delegate: delegate)
+        cache.removeAll()
+        rebuildNow()
+    }
+
+    func resize(geometry: TerminalGeometry) {
+        guard geometry.cols != terminal.cols || geometry.rows != terminal.rows else { return }
+        terminal.resize(cols: max(2, geometry.cols), rows: max(1, geometry.rows))
+        scheduleRebuild()
+    }
+
+    func write(_ text: String) {
+        terminal.feed(text: text)
+        scheduleRebuild()
+    }
+
+    // MARK: 重建
+
+    private func scheduleRebuild() {
+        guard !pending else { return }
+        pending = true
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.throttle)
+            guard let self else { return }
+            self.pending = false
+            self.rebuildNow()
+        }
+    }
+
+    /// 立即按当前缓冲区重建逻辑行（测试也直接调它）。
+    func rebuildNow() {
+        let next = buildLines()
+        guard next != lines else { return }
+        lines = next
+        onUpdate?(next)
+    }
+
+    private func buildLines() -> [ReflowLine] {
+        let top = terminal.buffer.totalLinesTrimmed
+        var physical: [(row: Int, line: BufferLine)] = []
+        var row = top
+        while let line = terminal.getScrollInvariantLine(row: row) {
+            physical.append((row, line))
+            row += 1
+        }
+        var seen = Set<ObjectIdentifier>()
+        var out: [ReflowLine] = []
+        var index = 0
+        while index < physical.count {
+            let start = physical[index]
+            let text = NSMutableAttributedString()
+            var plain = ""
+            var cursor = index
+            repeat {
+                let line = physical[cursor].line
+                // 后面还接着软折行：本行要按整列宽拼（行尾空格是内容的一部分）
+                let continues = cursor + 1 < physical.count && physical[cursor + 1].line.isWrapped
+                let converted = convert(line, fullWidth: continues)
+                seen.insert(ObjectIdentifier(line))
+                text.append(converted.text)
+                plain += converted.plain
+                cursor += 1
+            } while cursor < physical.count && physical[cursor].line.isWrapped
+            index = cursor
+            let cleaned = ReflowText.dropTrailingBorder(text, plain: plain)
+            out.append(ReflowLine(id: start.row, text: cleaned.text, isRule: ReflowText.isRule(cleaned.plain)))
+        }
+        cache = cache.filter { seen.contains($0.key) }
+        // 屏幕底部光标以下的空行不显示
+        while let last = out.last, last.text.length == 0 { out.removeLast() }
+        return out
+    }
+
+    private struct PhysicalLine {
+        var text: NSAttributedString
+        var plain: String
+        var fullWidth: Bool
+    }
+
+    private func convert(_ line: BufferLine, fullWidth: Bool) -> PhysicalLine {
+        let key = ObjectIdentifier(line)
+        if let hit = cache[key], hit.generation == line.generation, hit.cell.fullWidth == fullWidth {
+            return hit.cell
+        }
+        let cols = min(line.count, terminal.cols)
+        var end = 0
+        if fullWidth {
+            end = cols
+        } else {
+            for col in stride(from: cols - 1, through: 0, by: -1) where line.hasContent(index: col) {
+                let ch = line[col].getCharacter()
+                if ch != " " && ch != "\u{0}" { end = col + 1; break }
+            }
+        }
+        let text = NSMutableAttributedString()
+        var plain = ""
+        var run = ""
+        var runAttr: Attribute?
+        func flush() {
+            guard let attr = runAttr, !run.isEmpty else { return }
+            text.append(NSAttributedString(string: run, attributes: style.attributes(attr)))
+            run = ""
+        }
+        for col in 0..<end {
+            if line.getWidth(index: col) == 0 { continue } // 宽字符的后半格
+            let cell = line[col]
+            var ch = cell.getCharacter()
+            if ch == "\u{0}" { ch = " " }
+            if cell.attribute != runAttr {
+                flush()
+                runAttr = cell.attribute
+            }
+            run.append(ch)
+            plain.append(ch)
+        }
+        flush()
+        let result = PhysicalLine(text: text, plain: plain, fullWidth: fullWidth)
+        cache[key] = (line.generation, result)
+        return result
+    }
+
+    private static func makeTerminal(geometry: TerminalGeometry?, delegate: HeadlessDelegate) -> Terminal {
+        var options = TerminalOptions.default
+        options.cols = max(2, geometry?.cols ?? 80)
+        options.rows = max(1, geometry?.rows ?? 24)
+        options.scrollback = scrollback
+        return Terminal(delegate: delegate, options: options)
+    }
+}
+
+/// 无界面终端的委托：查询应答（DA / DSR 等）由电脑端真终端回，这里一律丢弃。
+private final class HeadlessDelegate: TerminalDelegate {
+    func send(source: Terminal, data: ArraySlice<UInt8>) {}
+}
+
+/// 文本层面的小规则（纯函数，便于测试）。
+enum ReflowText {
+    static let ruleCharacters: Set<Character> = Set("─━═╌╍┄┅┈┉-_=~│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬▔▁ ")
+
+    /// 至少 8 个非空字符且全是框线字符。
+    static func isRule(_ plain: String) -> Bool {
+        var count = 0
+        for ch in plain where ch != " " {
+            guard ruleCharacters.contains(ch) else { return false }
+            count += 1
+        }
+        return count >= 8
+    }
+
+    private static let borders: Set<Character> = ["│", "┃", "║", "|"]
+
+    /// 「│ 内容          │」这类按电脑宽度画的右边框：去掉右边框及其前面的空格，免得折出几行空白。
+    static func dropTrailingBorder(_ text: NSAttributedString, plain: String) -> (text: NSAttributedString, plain: String) {
+        guard let last = plain.last, borders.contains(last), plain.count >= 2 else { return (text, plain) }
+        var trimmed = plain.dropLast()
+        while trimmed.last == " " { trimmed = trimmed.dropLast() }
+        let keep = (String(trimmed) as NSString).length
+        guard keep < text.length else { return (text, plain) }
+        return (text.attributedSubstring(from: NSRange(location: 0, length: keep)), String(trimmed))
+    }
+}
+
+/// 阅读排版的字体与配色：前景按 xterm 256 色，背景只保留非默认色（反显 / 高亮块）。
+struct ReflowStyle {
+    var fontSize: CGFloat = TerminalFontLimits.comfortable
+    var defaultForeground = UIColor(white: 0.9, alpha: 1)
+    var defaultBackground = UIColor.black
+
+    func attributes(_ attr: Attribute) -> [NSAttributedString.Key: Any] {
+        var fg = color(attr.fg) ?? defaultForeground
+        var bg = color(attr.bg)
+        if attr.style.contains(.inverse) {
+            let swapped = bg ?? defaultBackground
+            bg = fg
+            fg = swapped
+        }
+        if attr.style.contains(.dim) { fg = fg.withAlphaComponent(0.6) }
+        if attr.style.contains(.invisible) { fg = .clear }
+        let weight: UIFont.Weight = attr.style.contains(.bold) ? .bold : .regular
+        var out: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: weight),
+            .foregroundColor: fg,
+        ]
+        if let bg { out[.backgroundColor] = bg }
+        if attr.style.contains(.underline) { out[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if attr.style.contains(.crossedOut) { out[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        return out
+    }
+
+    private func color(_ c: Attribute.Color) -> UIColor? {
+        switch c {
+        case .defaultColor, .defaultInvertedColor: nil
+        case .trueColor(let r, let g, let b): UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255,
+                                                      blue: CGFloat(b) / 255, alpha: 1)
+        case .ansi256(let code): Self.xterm(code)
+        }
+    }
+
+    private static let base16: [(Int, Int, Int)] = [
+        (0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16), (36, 114, 200), (188, 63, 188), (17, 168, 205), (229, 229, 229),
+        (102, 102, 102), (241, 76, 76), (35, 209, 139), (245, 245, 67), (59, 142, 234), (214, 112, 214), (41, 184, 219), (255, 255, 255),
+    ]
+
+    static func xterm(_ code: UInt8) -> UIColor {
+        let n = Int(code)
+        let rgb: (Int, Int, Int)
+        if n < 16 {
+            rgb = base16[n]
+        } else if n < 232 {
+            let i = n - 16
+            let steps = [0, 95, 135, 175, 215, 255]
+            rgb = (steps[i / 36], steps[(i / 6) % 6], steps[i % 6])
+        } else {
+            let v = 8 + (n - 232) * 10
+            rgb = (v, v, v)
+        }
+        return UIColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
+    }
+}

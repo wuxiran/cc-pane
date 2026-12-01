@@ -8,6 +8,9 @@ struct TerminalScreen: View {
     var onFocusConsumed: ((Int) -> Void)?
     var onTouch: (() -> Void)?
     @State private var session: TerminalSession
+    /// 阅读排版的数据端（只在该模式下接管 session 的输出）。
+    @State private var reflow = ReflowBuffer()
+    @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
 
@@ -27,9 +30,13 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            TerminalHost(session: session, focusRequest: focusRequest,
-                         onFocusConsumed: onFocusConsumed, onTouch: onTouch)
-                .ignoresSafeArea(.container, edges: .bottom)
+            if mode == .reflow {
+                ReflowTerminalView(session: session, buffer: reflow)
+            } else {
+                TerminalHost(session: session, focusRequest: focusRequest,
+                             onFocusConsumed: onFocusConsumed, onTouch: onTouch)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
         }
         .background(Color.black)
         .navigationTitle(title)
@@ -40,12 +47,19 @@ struct TerminalScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Picker(selection: $modeRaw) {
+                        ForEach(TerminalDisplayMode.allCases) { Text($0.label).tag($0.rawValue) }
+                    } label: {
+                        Label("显示方式", systemImage: "text.alignleft")
+                    }
                     // 开：PTY 改成本机窗格网格（CLI 在本机原生排版，电脑端同会话随之变窄）；
                     // 电脑端重新聚焦该会话会按它的尺寸改回，此时自动关闭。关：不主动改回。
-                    Toggle(isOn: Binding(get: { session.fitsLocal }, set: { session.setFitsLocal($0) })) {
-                        Label("适配本机尺寸", systemImage: "arrow.up.left.and.arrow.down.right")
+                    if mode == .terminal {
+                        Toggle(isOn: Binding(get: { session.fitsLocal }, set: { session.setFitsLocal($0) })) {
+                            Label("适配本机尺寸（电脑端会变窄）", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .disabled(!session.isInteractive)
                     }
-                    .disabled(!session.isInteractive)
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
                     if let g = session.ptyGeometry {
                         Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")
@@ -55,6 +69,8 @@ struct TerminalScreen: View {
                 }
             }
         }
+        // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建
+        .onChange(of: modeRaw) { _, _ in session.attach() }
         .onAppear {
             session.attach()
             router?.immersive += 1
@@ -82,6 +98,8 @@ struct TerminalScreen: View {
             }
         }
     }
+
+    private var mode: TerminalDisplayMode { TerminalDisplayMode(rawValue: modeRaw) ?? .current }
 
     @ViewBuilder private var statusBanner: some View {
         switch session.phase {
