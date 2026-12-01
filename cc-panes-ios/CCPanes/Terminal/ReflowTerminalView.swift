@@ -9,19 +9,24 @@ struct ReflowTerminalView: View {
     let api: APIClient
     /// 「选择文本」打开时定位到的逻辑行下标（nil = 未打开）。
     @Binding var selecting: Int?
-    @State private var uploading = 0
+    /// 待发送的图片：选好即开始上传，显示在输入框上方（可点 × 去掉），点发送时才连同文字一起发给终端。
+    @State private var attachments: [PendingAttachment] = []
     @State private var uploadError: String?
 
     var body: some View {
         VStack(spacing: 0) {
             ReflowList(session: session, buffer: buffer) { index in selecting = index }
             if session.canWrite {
-                ReflowInputBar(enabled: session.isInteractive, uploading: uploading > 0) { text in
-                    session.send(text)
+                ReflowInputBar(enabled: session.isInteractive, attachments: attachments) { bytes in
+                    session.send(bytes)
+                } submit: { text in
+                    submit(text)
                 } applicationCursor: {
                     buffer.applicationCursor
                 } attach: { images in
-                    Task { await upload(images) }
+                    add(images)
+                } remove: { id in
+                    attachments.removeAll { $0.id == id }
                 }
             }
         }
@@ -36,29 +41,55 @@ struct ReflowTerminalView: View {
         }
     }
 
-    /// 与桌面在终端里粘贴图片同一个效果：图片存到电脑（`~/.cc-panes/screenshots/`），再把路径按粘贴写进终端。
-    /// 文字留给用户在输入框里接着写、一起发送。
-    private func upload(_ images: [UIImage]) async {
-        guard !images.isEmpty else { return }
-        uploading += 1
-        defer { uploading -= 1 }
-        var paths: [String] = []
+    /// 选好图片：先放进待发送区，后台上传（存到电脑的 `~/.cc-panes/screenshots/`）。
+    private func add(_ images: [UIImage]) {
         for image in images {
             guard let data = ImageAttachment.jpeg(image) else { continue }
-            do {
-                paths.append(try await api.uploadImage(data))
-            } catch APIError.http(404, _) {
-                uploadError = "电脑端的 CC-Panes 版本太旧，还不支持从手机上传图片，更新桌面端后再试。"
-                return
-            } catch {
-                uploadError = error.localizedDescription
-                return
+            let item = PendingAttachment(thumbnail: ImageAttachment.thumbnail(image))
+            attachments.append(item)
+            Task {
+                do {
+                    let path = try await api.uploadImage(data)
+                    if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].path = path }
+                } catch {
+                    attachments.removeAll { $0.id == item.id }
+                    if case APIError.http(404, _) = error {
+                        uploadError = "电脑端的 CC-Panes 版本太旧，还不支持从手机上传图片，更新桌面端后再试。"
+                    } else {
+                        uploadError = error.localizedDescription
+                    }
+                }
             }
         }
-        guard !paths.isEmpty else { return }
-        let text = paths.joined(separator: " ") + " "
-        session.send(buffer.bracketedPaste ? "\u{1b}[200~" + text + "\u{1b}[201~" : text)
     }
+
+    /// 发送：先把图片路径按粘贴写进终端（与桌面在终端里粘贴图片同一个效果，程序开了括号粘贴时包上 200~/201~），
+    /// 再发文字，最后单独发回车（一起发时部分 TUI 会把回车当作粘贴内容里的换行）。
+    private func submit(_ text: String) {
+        let paths = attachments.compactMap(\.path)
+        attachments.removeAll { $0.path != nil }
+        let bracketed = buffer.bracketedPaste
+        Task {
+            if !paths.isEmpty {
+                let joined = paths.joined(separator: " ") + " "
+                session.send(bracketed ? "\u{1b}[200~" + joined + "\u{1b}[201~" : joined)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            if !text.isEmpty {
+                session.send(text)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            session.send("\r")
+        }
+    }
+}
+
+/// 输入框上方的一张待发送图片。
+struct PendingAttachment: Identifiable, Equatable {
+    let id = UUID()
+    var thumbnail: UIImage
+    /// 上传完成后电脑上的路径；nil = 还在上传。
+    var path: String?
 }
 
 /// 上传前压缩：长边不超过 2048px、JPEG 0.85（原图常有 3～8MB，压完一般几百 KB）。
@@ -75,6 +106,14 @@ enum ImageAttachment {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
         return resized.jpegData(compressionQuality: quality)
+    }
+
+    /// 输入栏上的小缩略图。
+    static func thumbnail(_ image: UIImage, side: CGFloat = 120) -> UIImage {
+        let size = image.size
+        let scale = side / max(min(size.width, size.height), 1)
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        return UIGraphicsImageRenderer(size: target).image { _ in image.draw(in: CGRect(origin: .zero, size: target)) }
     }
 }
 
@@ -253,10 +292,14 @@ private final class ReflowCell: UITableViewCell {
 /// 底部输入栏：常用控制键一排 + 文本框（回车发送并按 Enter）。
 private struct ReflowInputBar: View {
     let enabled: Bool
-    let uploading: Bool
+    let attachments: [PendingAttachment]
+    /// 直接写进终端（按键）。
     let send: (String) -> Void
+    /// 发送输入框内容（连同待发送图片）。
+    let submit: (String) -> Void
     let applicationCursor: () -> Bool
     let attach: ([UIImage]) -> Void
+    let remove: (UUID) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
     @State private var pickingPhotos = false
@@ -279,6 +322,7 @@ private struct ReflowInputBar: View {
         Key(label: "↓", arrow: "B"),
         Key(label: "←", arrow: "D"),
         Key(label: "→", arrow: "C"),
+        Key(label: "⌫", bytes: "\u{7f}"),
         Key(label: "⏎", bytes: "\r"),
         Key(label: "⌃O", bytes: "\u{0f}"),
         Key(label: "⌃R", bytes: "\u{12}"),
@@ -286,6 +330,7 @@ private struct ReflowInputBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if !attachments.isEmpty { attachmentStrip }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(keys) { key in
@@ -301,20 +346,21 @@ private struct ReflowInputBar: View {
             }
             HStack(spacing: 8) {
                 attachMenu
-                TextField(uploading ? "图片上传中…" : "发送到终端", text: $text)
+                TextField(attachments.isEmpty ? "发送到终端" : "写点说明（可不写）", text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focused)
                     .submitLabel(.send)
-                    .onSubmit(submit)
+                    .onSubmit(sendInput)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
                     .foregroundStyle(.white)
-                Button(action: submit) {
+                Button(action: sendInput) {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
                 }
-                .accessibilityLabel("发送")
+                .disabled(uploading)
+                .accessibilityLabel(uploading ? "图片上传中" : "发送")
             }
             .padding(.horizontal, 8)
         }
@@ -355,14 +401,8 @@ private struct ReflowInputBar: View {
             }
             .disabled(!UIPasteboard.general.hasImages)
         } label: {
-            Group {
-                if uploading {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: "plus.circle.fill").font(.system(size: 28))
-                }
-            }
-            .frame(width: 32, height: 32)
+            Image(systemName: "plus.circle.fill").font(.system(size: 28))
+                .frame(width: 32, height: 32)
         }
         .accessibilityLabel("发送图片")
     }
@@ -375,14 +415,48 @@ private struct ReflowInputBar: View {
         }
     }
 
-    /// 先发文字，稍后再发回车：一起发时部分 TUI 会把回车当作粘贴内容里的换行。
-    private func submit() {
+    private var uploading: Bool { attachments.contains { $0.path == nil } }
+
+    private func sendInput() {
+        guard !uploading else { return }
         let value = text
         text = ""
-        if !value.isEmpty { send(value) }
-        Task {
-            if !value.isEmpty { try? await Task.sleep(for: .milliseconds(40)) }
-            send("\r")
+        submit(value)
+    }
+
+    /// 待发送图片：缩略图 + 右上角 ×；上传中盖一层转圈。
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { item in
+                    Image(uiImage: item.thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay {
+                            if item.path == nil {
+                                ZStack {
+                                    Color.black.opacity(0.45)
+                                    ProgressView().tint(.white)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            Button { remove(item.id) } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.7))
+                            }
+                            .offset(x: 6, y: -6)
+                            .accessibilityLabel("去掉这张图片")
+                        }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
         }
     }
 }
