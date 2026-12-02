@@ -17,13 +17,13 @@ struct TranscriptPage: Decodable, Sendable {
     var errorMessage: String?
 }
 
-/// 阅读排版「往上划到顶自动加载更早的对话」：从电脑读 Claude / Codex 的对话记录，一页一页往前取，
+/// 阅读排版「下拉加载更早的对话」：从电脑读 Claude / Codex 的对话记录，一页一页往前取，
 /// 接在终端画面上方。只在手机上翻，不给程序发任何按键（电脑上的画面不受影响）。
 /// 全屏程序（新版 Claude Code）终端里只有当前一屏，更早的对话只在对话记录里。
 @MainActor
 final class TranscriptPager {
     enum Status: Equatable {
-        /// 还有更早的，往上划会继续加载
+        /// 还有更早的，下拉继续加载
         case more
         case loading
         /// 已经到对话开头

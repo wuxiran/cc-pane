@@ -275,7 +275,7 @@ private struct ReflowList: UIViewRepresentable {
 @MainActor
 final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource {
     private let table = UITableView(frame: .zero, style: .plain)
-    /// 第 0 段：对话记录（往上划按需加载，接在最上面）；第 1 段：终端画面的逻辑行。
+    /// 第 0 段：对话记录（下拉按需加载，接在最上面）；第 1 段：终端画面的逻辑行。
     private var transcript: [ReflowLine] = []
     private var lines: [ReflowLine] = []
     /// 划到顶附近时触发（加载更早的对话）。
@@ -309,16 +309,21 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         header.onLoadTranscript = { [weak self] in self?.onReachTop?() }
         table.tableHeaderView = header
         refresh.tintColor = .lightGray
-        refresh.attributedTitle = NSAttributedString(string: "松手刷新画面",
+        refresh.attributedTitle = NSAttributedString(string: "松手加载更早的对话",
                                                      attributes: [.foregroundColor: UIColor.lightGray])
         refresh.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
         table.refreshControl = refresh
         addSubview(table)
     }
 
+    /// 下拉：加载更早的对话（对话记录不可用时加载更早的终端输出）。刷新画面在长按菜单里。
     @objc private func pulledToRefresh() {
-        onRefresh?()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.refresh.endRefreshing() }
+        if header.transcript == .more {
+            onReachTop?()
+        } else if !header.fullScreen, header.state == .partial {
+            onLoadEarlier?()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.refresh.endRefreshing() }
     }
 
     func setHistory(_ state: TerminalSession.HistoryState) {
@@ -350,10 +355,10 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         requestMoreIfNearTop()
     }
 
-    /// 停在顶部附近（含内容不满一屏、无从往上划的情况，如全屏程序只有一屏）时自动要下一页更早的对话。
+    /// 内容不满一屏（无从下拉，如全屏程序只有一屏）时先自动加载一页；其余靠下拉。
     func requestMoreIfNearTop() {
-        guard window != nil, onReachTop != nil else { return }
-        if table.contentOffset.y + table.adjustedContentInset.top < 400 { onReachTop?() }
+        guard window != nil, onReachTop != nil, table.bounds.height > 0 else { return }
+        if table.contentSize.height < table.bounds.height { onReachTop?() }
     }
 
     @available(*, unavailable)
@@ -449,6 +454,9 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
                 UIAction(title: "选择文本…", image: UIImage(systemName: "selection.pin.in.out")) { _ in
                     self?.onSelectText?(row)
                 },
+                UIAction(title: "刷新画面", image: UIImage(systemName: "arrow.clockwise")) { _ in
+                    self?.onRefresh?()
+                },
             ])
         }
     }
@@ -464,8 +472,7 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
         followsBottom = scrollView.contentOffset.y >= bottom - 24
-        // 划到顶附近：自动加载更早的对话（按需加载，不用点）
-        if scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 400 { onReachTop?() }
+
     }
 }
 
@@ -932,7 +939,7 @@ private final class HistoryHeader: UIView {
             button.isHidden = false
             button.isEnabled = true
             button.configuration?.image = UIImage(systemName: "arrow.up.to.line")
-            button.configuration?.title = "往上划加载更早的对话"
+            button.configuration?.title = "下拉加载更早的对话"
             return
         case .loading?:
             button.isHidden = true
