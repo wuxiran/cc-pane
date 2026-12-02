@@ -14,6 +14,8 @@ struct MirrorCardRow: View {
     var syncedAt: Date? = nil
     /// 所在电脑不在线：元信息里明写「已同步 · N 分钟前」（在线时只给一个小图标）。
     var offline = false
+    /// 手机上还排着没发出去的消息数（终端页发送队列）。
+    var queued = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -54,6 +56,12 @@ struct MirrorCardRow: View {
                     }
                 }
                 Spacer(minLength: 6)
+                if queued > 0 {
+                    Label("\(queued)", systemImage: "tray.full")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(queued) 条待发送")
+                }
                 PhaseCapsule(phase: card.phase, text: capsuleText)
             }
             if let preview {

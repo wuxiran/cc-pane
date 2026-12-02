@@ -226,6 +226,8 @@ struct TerminalScreen: View {
             EmptyView()
         case .connecting:
             banner("连接中…", color: .gray)
+        case .reconnecting where session.waitingForNetwork:
+            banner("网络不可用 · 恢复后自动重连", color: .orange)
         case .reconnecting:
             banner("连接中断，正在重试…", color: .orange)
         case .suspended:

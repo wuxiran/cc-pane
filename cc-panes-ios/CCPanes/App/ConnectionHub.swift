@@ -219,7 +219,7 @@ final class ConnectionHub {
     @ObservationIgnored private var sceneTabs: [UUID: HomeTab] = [:]
 
     init(vault: TokenVault, probe: @escaping AddressProbe.Probe, defaults: UserDefaults = .standard,
-         contactsService: (any ContactsService)? = nil) {
+         contactsService: (any ContactsService)? = nil, network: NetworkMonitor? = nil) {
         self.vault = vault
         self.probe = probe
         mocks = Mocks(acp: defaults.bool(forKey: "acpMock"), mirror: defaults.bool(forKey: "mockMirror"))
@@ -234,6 +234,24 @@ final class ConnectionHub {
         contacts = ContactsModel(service: service)
         marks = SessionMarks(defaults: defaults)
         box.hub = self
+        network?.addListener { [weak self] event in
+            guard let self else { return false }
+            if event == .recovered {
+                self.markLinksForNetworkChange()
+                Task { await self.reconnectDue() }
+            }
+            return true
+        }
+    }
+
+    /// 网络恢复 / 换路（Wi-Fi ↔ 蜂窝、Tailscale 起落）：离线电脑立即重连，在线电脑下一轮重新择优地址
+    /// （换网后原来的局域网地址可能已不通、该走 Tailscale，反之亦然）。
+    func markLinksForNetworkChange() {
+        for link in links {
+            // 令牌失效 / 需要登录：换网也是同样结果，等用户处理
+            if link.status == .unauthorized || link.status == .needsLogin { continue }
+            if link.status.isOnline { link.requestReconnect() } else { link.markDue() }
+        }
     }
 
     var enabled: [Computer] { computers.filter(\.isEnabled) }

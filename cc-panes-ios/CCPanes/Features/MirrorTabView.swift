@@ -349,7 +349,8 @@ struct MirrorTabView: View {
             MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId], unread: unread, pinned: pinned,
                           masterTitle: master?.displayTitle, onMaster: openMaster,
                           syncedAt: card.isAgentChat ? nil : OfflineSync.shared.syncedAt(card.sessionId),
-                          offline: link?.status.isOnline != true)
+                          offline: link?.status.isOnline != true,
+                          queued: SendQueueStore.shared.count(card.sessionId))
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)

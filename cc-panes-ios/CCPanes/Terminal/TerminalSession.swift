@@ -59,10 +59,22 @@ final class TerminalSession {
     /// 不是电脑端收回，不能据此关掉适配。
     @ObservationIgnored private var claimPending = false
 
-    init(sessionId: String, api: APIClient, canWrite: Bool, fitByDefault: Bool = TerminalFitDefault.isOn) {
+    /// 断网中：重试已暂停，等网络恢复（界面显示「网络不可用」而不是一直转圈）。
+    private(set) var waitingForNetwork = false
+    @ObservationIgnored private let network: NetworkMonitor
+
+    init(sessionId: String, api: APIClient, canWrite: Bool, fitByDefault: Bool = TerminalFitDefault.isOn,
+         network: NetworkMonitor = .shared) {
         self.sessionId = sessionId
         self.api = api
         self.canWrite = canWrite
+        self.network = network
+        waitingForNetwork = !network.isAvailable
+        network.addListener { [weak self] event in
+            guard let self else { return false }
+            self.networkChanged(event)
+            return true
+        }
         // iPad 新建的会话：按窗格网格创建，默认适配本机（创建网格算本端发出的，不算电脑端收回）
         if canWrite, let grid = TerminalLaunchFit.launchGrid(for: sessionId) {
             fitsLocal = true
@@ -135,6 +147,7 @@ final class TerminalSession {
                 // WS 可能在快照途中已收到 exit；那时保持 exited
                 if case .exited = self.phase {} else {
                     self.phase = .connected
+                    self.waitingForNetwork = false
                     // apply() 时还没连上（isInteractive 为假），适配本机要在这里补一次
                     self.applyLocalFit()
                 }
@@ -417,13 +430,42 @@ final class TerminalSession {
         }
     }
 
+    /// 网络恢复 / 换路：正在重连的会话立即重连（清退避）；断网：暂停重试。
+    func networkChanged(_ event: NetworkEvent) {
+        switch event {
+        case .recovered:
+            waitingForNetwork = false
+            guard Self.reattachesOnRecovery(phase) else { return }
+            log.info("network recovered: reconnect now")
+            backoff.reset()
+            attach()
+        case .lost:
+            waitingForNetwork = true
+            if phase == .reconnecting {
+                // 停掉退避计时器，等恢复事件
+                generation += 1
+                teardown()
+            }
+        }
+    }
+
+    /// 网络恢复时哪些状态要立刻重连：重连中 / 连接中（网络错误都落在这两个状态；`.failed` 是非网络错误，重连也没用）。
+    nonisolated static func reattachesOnRecovery(_ phase: Phase) -> Bool {
+        phase == .reconnecting || phase == .connecting
+    }
+
     private func scheduleRetry() {
         if case .exited = phase { return }
         generation += 1
         let gen = generation
         teardown()
-        let seconds = backoff.next()
         phase = .reconnecting
+        // 断网时不空转：等 NetworkMonitor 的恢复事件
+        if !network.isAvailable {
+            waitingForNetwork = true
+            return
+        }
+        let seconds = backoff.next()
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, self.generation == gen else { return }
@@ -444,6 +486,9 @@ final class TerminalSession {
 
 #if DEBUG
 extension TerminalSession {
+    /// 单测：attach / detach 次数的代理（每次都推进世代）。
+    var generationForTesting: Int { generation }
+
     /// 调试：`-mockMirror YES` 时样例布局里的会话不连 WS，直接把样例输出写进终端（离线截图 / UI 调试）。
     fileprivate func attachMockIfNeeded() -> Bool {
         guard UserDefaults.standard.bool(forKey: "mockMirror") else { return false }
