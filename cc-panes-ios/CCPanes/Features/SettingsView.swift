@@ -216,6 +216,7 @@ struct SettingsView: View {
             } footer: {
                 Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。\n阅读排版：手机按自己的宽度折行显示，电脑上的会话尺寸不受影响。\n适配本机（仅终端原样）：终端按本机屏幕重新排版，电脑上同一会话会随之变窄，在电脑上重新点一下该会话即改回。")
             }
+            OfflineSyncSettingsSection()
             Section("本机模型") {
                 NavigationLink {
                     LocalProvidersView(targets: hub?.importTargets ?? [])

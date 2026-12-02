@@ -5,6 +5,10 @@ import SwiftUI
 struct MirrorCardRow: View {
     let card: MirrorCard
     let preview: String?
+    /// 离线同步时间（有离线副本的终端卡）。
+    var syncedAt: Date? = nil
+    /// 所在电脑不在线：元信息里明写「已同步 · N 分钟前」（在线时只给一个小图标）。
+    var offline = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -17,10 +21,18 @@ struct MirrorCardRow: View {
                         .font(.headline)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(meta)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        if syncedAt != nil, !offline {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel(syncedAt.map { offlineSyncedText($0) } ?? "")
+                        }
+                        Text(meta)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 6)
                 PhaseCapsule(phase: card.phase, text: capsuleText)
@@ -86,6 +98,7 @@ struct MirrorCardRow: View {
         } else {
             parts.append(card.cliTool.flatMap { $0.isEmpty || $0 == "none" ? nil : cliDisplayName($0) } ?? "Shell")
         }
+        if offline, let syncedAt { return offlineSyncedText(syncedAt) + " · " + parts.joined(separator: " · ") }
         if let ago = shortRelative(dateFromMillis(card.info.lastOutputAt ?? card.info.updatedAt)) { parts.append(ago) }
         return parts.joined(separator: " · ")
     }

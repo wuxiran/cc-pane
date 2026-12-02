@@ -71,11 +71,15 @@ struct HomeScene<Home: View>: View {
                 ComputersSheet(hub: hub, initialPage: page)
             }
             .task { await hub.run(scene: sceneId) }
-            // 终端画面预加载：按最后活动时间一个一个在后台建好，点进去直接显示
-            .task { await TerminalPreloader.shared.run(hub: hub) }
+            // 离线同步：把最近活跃的终端会话下载到手机并持续跟上（关掉时退回内存预加载），点进去直接显示
+            .task {
+                OfflineSyncBackground.hub = hub
+                await OfflineSync.shared.run(hub: hub)
+            }
             .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await hub.refreshAll() } }
+                if phase == .background { OfflineSyncBackground.schedule() }
             }
     }
 }

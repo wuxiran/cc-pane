@@ -16,6 +16,8 @@ struct TerminalScreen: View {
     /// 复制用的会话信息：镜像卡带来的 + 启动记录补齐的。
     @State private var share: SessionShareMeta
     @State private var toast: String?
+    /// 先从离线副本建画面、再连电脑（离开页面时取消，免得离开后才连上）。
+    @State private var attachTask: Task<Void, Never>?
     private let api: APIClient
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
@@ -90,6 +92,7 @@ struct TerminalScreen: View {
                         }
                     }
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
+                    OfflineSyncMenu(sessionId: session.sessionId)
                     if let g = session.ptyGeometry {
                         Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")
                     }
@@ -129,7 +132,15 @@ struct TerminalScreen: View {
         .onAppear {
             reflow.onRebasingChanged = { busy in withAnimation(.snappy) { loadingHistory = busy } }
             loadingHistory = reflow.isRebasing
-            session.attach()
+            OfflineSync.shared.noteOpened(session.sessionId)
+            // 离线同步：内存里没有画面而手机上有离线副本，先从副本建好，再只向电脑要增量
+            let reflowMode = mode == .reflow
+            attachTask?.cancel()
+            attachTask = Task {
+                if reflowMode { await OfflineSync.shared.prepare(session.sessionId, buffer: reflow) }
+                guard !Task.isCancelled else { return }
+                session.attach()
+            }
             router?.immersive += 1
         }
         .task {
@@ -144,7 +155,10 @@ struct TerminalScreen: View {
             #endif
         }
         .onDisappear {
+            attachTask?.cancel()
+            attachTask = nil
             session.detach()
+            OfflineSync.shared.noteClosed(session.sessionId)
             if let router { router.immersive = max(0, router.immersive - 1) }
         }
         .onChange(of: scenePhase) { _, phase in
