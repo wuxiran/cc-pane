@@ -76,7 +76,20 @@ struct HomeScene<Home: View>: View {
             .task { await TerminalPreloader.shared.run(hub: hub) }
             .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await hub.refreshAll() } }
+                switch phase {
+                case .active:
+                    SessionNotifier.shared.becameActive()
+                    Task { await hub.refreshAll() }
+                case .background: SessionNotifier.shared.enteredBackground()
+                default: break
+                }
+            }
+            // 点开会话提醒（本地 / 远程推送）→ 打开该会话终端
+            .onChange(of: SessionNotifier.shared.pendingOpen, initial: true) { _, target in
+                guard let target else { return }
+                SessionNotifier.shared.pendingOpen = nil
+                router.sheet = nil
+                router.open(.terminal(SessionNotifier.shared.route(for: target, hub: hub)))
             }
     }
 }

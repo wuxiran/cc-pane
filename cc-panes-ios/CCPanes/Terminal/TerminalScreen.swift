@@ -134,6 +134,7 @@ struct TerminalScreen: View {
             session.attach()
             router?.immersive += 1
             marks?.beginViewing(session.sessionId)
+            SessionNotifier.shared.setViewing(session.sessionId, true)
         }
         .task {
             #if DEBUG
@@ -150,6 +151,7 @@ struct TerminalScreen: View {
             session.detach()
             if let router { router.immersive = max(0, router.immersive - 1) }
             marks?.endViewing(session.sessionId)
+            SessionNotifier.shared.setViewing(session.sessionId, false)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

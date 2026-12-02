@@ -149,6 +149,37 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   一台电脑可存多条地址：连接时并发探测 `/api/health`，局域网地址领跑 500ms，Tailscale（100.64/10、`*.ts.net`）
   等在领跑结束或局域网全部失败后才开探，先通者胜（`AddressProbe`）。名称取自 `/api/device/info` 的 hostname。
 
+## 推送通知（会话提醒）
+
+设置 ▸ 通知 ▸「会话提醒」：终端会话**做完一轮**（运行 ≥10s 后回到空闲）、**等你输入 / 审批**、**退出 / 出错**时提醒，
+三种可分别关；正在看的会话不提醒，同一会话 60 秒内只提醒一次（退出除外）。通知权限在打开这个开关时才申请。
+点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端。
+
+- **本地提醒（现在就能用）**：`SessionNotifier` 在每轮镜像刷新后比对相位（开着时 10s 一轮），App 在前台或刚切到后台
+  （申请 ~30s 后台时间）时由手机自己发通知。代码：`CCPanes/Core/SessionAlerts.swift`（纯逻辑，`SessionAlertTests`）、
+  `CCPanes/App/SessionNotifier.swift`。
+- **远程推送（需要付费开发者账号）**：App 拿到 APNs 令牌后登记到每台已配对电脑的 `POST /api/push/register`；
+  电脑端 `cc-panes-web` 轮询会话状态，按同一口径经 APNs 推送（`cc-panes-web/src/push/`）。本地与远程通知的 id 都是
+  `会话:种类`（电脑端 `apns-collapse-id`），同一事件只留一条。
+
+当前用通配开发描述文件签名，**没有** `aps-environment` 权限：注册远程推送会失败，设置页显示
+「需要开发者账号签名后才能收推送」，本地提醒不受影响。拿到账号后开启远程推送：
+
+1. Apple Developer 后台：为 `com.ccpanes.ios`（iPad：`com.ccpanes.ipad`）建显式 App ID 并勾选 Push Notifications，
+   生成带推送能力的描述文件；Keys 里建一把 APNs Auth Key（.p8），记下 Key ID 与 Team ID。
+2. App 端打开权限：`project.yml` 模板里把 `CCPANES_PUSH_ENTITLEMENTS` 设为 `Push/CCPanesPush.entitlements`
+   （或命令行构建时追加 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`），`DEVELOPMENT_TEAM` 填团队，重新 `xcodegen generate`。
+   上架 / TestFlight 时把 entitlements 里的 `aps-environment` 改为 `production`、`CCPANES_APNS_ENVIRONMENT` 改为 `production`。
+3. 电脑端放密钥：`<data_dir>/push/apns.json`（`data_dir` 默认 `~/.cc-panes`）
+
+   ```json
+   {"keyPath": "AuthKey_ABC123DEFG.p8", "keyId": "ABC123DEFG", "teamId": "TEAM123456", "bundleId": "com.ccpanes.ios"}
+   ```
+
+   `keyPath` 可写相对 `push/` 的路径；`bundleId` 可省（省略时按手机登记时报的 bundle id 推）。也可用环境变量
+   `CCPANES_APNS_KEY_PATH` / `CCPANES_APNS_KEY_ID` / `CCPANES_APNS_TEAM_ID` / `CCPANES_APNS_BUNDLE_ID` 覆盖。
+   重启 CC-Panes 后日志出现 `APNs push enabled`；没配时是 `APNs push disabled: no APNs key configured`（登记照收）。
+
 ## 结构
 
 ```

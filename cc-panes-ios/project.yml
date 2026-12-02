@@ -29,6 +29,13 @@ targetTemplates:
       base:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 远程推送（APNs）开关，默认关：当前用通配开发描述文件签名，带 aps-environment 权限会装不上。
+        # 拿到付费开发者账号（显式 App ID + Push 能力的描述文件）后改成 Push/CCPanesPush.entitlements
+        # （或命令行 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`），见 README「推送通知」。
+        CCPANES_PUSH_ENTITLEMENTS: ""
+        CODE_SIGN_ENTITLEMENTS: $(CCPANES_PUSH_ENTITLEMENTS)
+        # 登记给电脑端的 APNs 环境：开发描述文件 = sandbox，App Store / TestFlight = production
+        CCPANES_APNS_ENVIRONMENT: sandbox
   CCPanesAppInfo:
     info:
       properties:
@@ -45,6 +52,8 @@ targetTemplates:
         # 配对页「附近的电脑」：浏览桌面端广播的 _ccpanes._tcp（iOS 14+ 未声明的服务类型浏览不到）
         NSBonjourServices:
           - _ccpanes._tcp
+        # 远程推送登记用的 APNs 环境（见 CCPANES_APNS_ENVIRONMENT）
+        CCPanesAPNsEnvironment: $(CCPANES_APNS_ENVIRONMENT)
         # 不要加 NSAllowsArbitraryLoads：与 NSAllowsLocalNetworking 同时出现时会被系统忽略，
         # 且会放开公网明文。局域网（私网 IP / .local）靠 NSAllowsLocalNetworking；
         # Tailscale MagicDNS（*.ts.net，WireGuard 已加密）走例外域放行明文 HTTP。

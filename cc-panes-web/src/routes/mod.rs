@@ -17,6 +17,7 @@ pub mod mesh;
 pub mod plans;
 pub mod process;
 pub mod provider_export;
+pub mod push;
 pub mod quick_commands;
 pub mod resources;
 pub mod runner;
@@ -261,6 +262,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/auth/revoke-others", post(web_sessions::revoke_others))
         .route("/api/environment", get(device::get_environment))
+        // 手机推送登记（仅设备令牌）
+        .route(
+            "/api/push/register",
+            post(push::register).delete(push::unregister),
+        )
+        .route("/api/push/status", get(push::status))
         .route("/api/project-cli-hooks", get(system::get_project_cli_hooks))
         .route(
             "/api/project-cli-hooks",

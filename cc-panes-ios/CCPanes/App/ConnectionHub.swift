@@ -288,6 +288,8 @@ final class ConnectionHub {
         let visible = visibleTabs
         var parts = Self.parts(for: visible)
         if tick % 6 == 1 { parts.formUnion([.chats, .mirror]) } // 角标数据 30s 兜底
+        // 会话提醒开着时终端状态 10s 一轮（不在「终端」tab 也要看到跃迁）
+        if SessionNotifier.shared.prefs.enabled, tick % 2 == 0 { parts.insert(.mirror) }
         if visible.contains(.workspace), tick % 6 != 1 { parts.remove(.workspaces) }
         if tick == 1 { parts.insert(.workspaces) }
         let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
@@ -361,6 +363,7 @@ final class ConnectionHub {
         }
         for task in tasks { await task.value }
         if parts.contains(.mirror) { observeMarks() }
+        if parts.contains(.mirror) { SessionNotifier.shared.observe(self) }
     }
 
     /// 通讯录取某台电脑的已连客户端（离线 = nil）。

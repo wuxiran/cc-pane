@@ -4,6 +4,8 @@ import SwiftUI
 /// 共享层（连接 / 终端 / 对话 / 本机会话等）在 `CCPanes/` 源码组，与 iPad App 共用。
 @main
 struct CCPanesApp: App {
+    /// 通知代理 + APNs 注册回调（会话提醒，见 `SessionNotifier`）。
+    @UIApplicationDelegateAdaptor(CCPanesAppDelegate.self) private var appDelegate
     @State private var model = AppModel()
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
 
