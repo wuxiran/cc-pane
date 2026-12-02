@@ -204,6 +204,8 @@ final class ConnectionHub {
     private(set) var computers: [Computer] = []
     var visibleTab: HomeTab = .chat
     let contacts: ContactsModel
+    /// 手机本地的会话标记（做完未读 / 置顶 / 归档 / 稍后提醒）。
+    let marks: SessionMarks
 
     @ObservationIgnored private let vault: TokenVault
     @ObservationIgnored private let probe: AddressProbe.Probe
@@ -230,6 +232,7 @@ final class ConnectionHub {
             : LiveContactsService(resolver: { id in await MainActor.run { box.hub?.client(for: id) } },
                                   deviceName: UIDevice.current.name))
         contacts = ContactsModel(service: service)
+        marks = SessionMarks(defaults: defaults)
         box.hub = self
     }
 
@@ -305,6 +308,19 @@ final class ConnectionHub {
         link.markDue()
         await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo)
         await link.refresh([.chats, .workspaces, .mirror])
+        observeMarks()
+    }
+
+    /// 镜像拉取成功的电脑：把这一轮的相位喂给会话标记（跑完 → 做完未读、稍后提醒到点、剪枝）。
+    private func observeMarks() {
+        for link in links where link.status.isOnline {
+            guard let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { continue }
+            let cards = mirror.state.groups.flatMap(\.cards)
+            marks.observe(computerId: link.id, cards: cards)
+            #if DEBUG
+            if link.id == mocks.ownerId, mocks.mirror { marks.seedForDebug(computerId: link.id, cards: cards) }
+            #endif
+        }
     }
 
     nonisolated static func parts(for tabs: Set<HomeTab>) -> Set<Part> {
@@ -344,6 +360,7 @@ final class ConnectionHub {
             tasks.append(Task { await contacts.reload(computers: computers, currentId: nil) })
         }
         for task in tasks { await task.value }
+        if parts.contains(.mirror) { observeMarks() }
     }
 
     /// 通讯录取某台电脑的已连客户端（离线 = nil）。
@@ -359,6 +376,13 @@ final class ConnectionHub {
     var troubled: [ComputerLink] { links.filter { !$0.status.isOnline && $0.status != .connecting } }
     var chatPending: Int { links.reduce(0) { $0 + ($1.chats?.pendingNonBot ?? 0) } }
     var terminalWaiting: Int { links.reduce(0) { $0 + ($1.mirror?.state.waitingCount ?? 0) } }
+    /// 「终端」tab 角标：等待输入 + 做完未读的终端会话（同一会话只算一次，归档 / 稍后提醒中的不算）。
+    var terminalBadge: Int {
+        let book = marks.book, now = Date.now
+        return links.reduce(0) { sum, link in
+            sum + book.badgeCount(computerId: link.id, cards: link.mirror?.state.groups.flatMap(\.cards) ?? [], now: now)
+        }
+    }
 }
 
 /// 打破 hub ↔ 通讯录服务的初始化环。

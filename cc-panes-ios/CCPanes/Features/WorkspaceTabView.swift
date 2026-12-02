@@ -246,7 +246,8 @@ struct WorkspaceTabView: View {
     private func sessionButton(_ row: SessionRow, showPlace: Bool = true) -> some View {
         Button { open(row) } label: {
             SessionRowView(row: row, showPlace: showPlace, computer: multi ? hub.name(row.computerId) : nil,
-                           busy: resuming == row.id)
+                           busy: resuming == row.id,
+                           unread: row.live.map { hub.marks.isUnread(row.computerId, $0.sessionId) } ?? false)
         }
         .tint(.primary)
         .disabled(resuming != nil)
@@ -482,12 +483,13 @@ private extension View {
     }
 }
 
-/// 一条会话：状态点 + 标题 + 状态词；第二行最近进展；第三行位置 · CLI · 时间。
+/// 一条会话：状态点 + 标题 + 状态词（做完未读再加蓝点）；第二行最近进展；第三行位置 · CLI · 时间。
 struct SessionRowView: View {
     let row: SessionRow
     var showPlace = true
     var computer: String?
     var busy = false
+    var unread = false
 
     var body: some View {
         let phase = row.phase
@@ -499,6 +501,7 @@ struct SessionRowView: View {
                 if busy {
                     ProgressView().controlSize(.small)
                 } else {
+                    if unread { UnreadDot() }
                     Text(WorkspaceHome.statusText(row))
                         .font(.footnote)
                         .foregroundStyle(phase.map(\.color) ?? Color.secondary)

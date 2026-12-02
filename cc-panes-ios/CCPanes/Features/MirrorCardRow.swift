@@ -1,10 +1,12 @@
 import SwiftUI
 
 /// 会话卡：CLI 徽标 + 标题 + 相位胶囊；元信息「窗格 N · 项目 · 工具 · 时间」；降噪后的最近输出。
-/// 等待输入的卡加橙色描边，已退出的卡降低不透明度。
+/// 等待输入的卡加橙色描边，已退出的卡降低不透明度；做完未读在标题前加蓝点，置顶标图钉。
 struct MirrorCardRow: View {
     let card: MirrorCard
     let preview: String?
+    var unread = false
+    var pinned = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -13,10 +15,20 @@ struct MirrorCardRow: View {
                     .overlay(alignment: .bottomTrailing) { paneBadge }
                     .overlay(alignment: .topTrailing) { chatBadge }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(card.displayTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        if unread { UnreadDot() }
+                        Text(card.displayTitle)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(45))
+                                .accessibilityLabel("已置顶")
+                        }
+                    }
                     Text(meta)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -88,5 +100,17 @@ struct MirrorCardRow: View {
         }
         if let ago = shortRelative(dateFromMillis(card.info.lastOutputAt ?? card.info.updatedAt)) { parts.append(ago) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// 做完未读的蓝点（终端卡、工作区「继续」行共用）。
+struct UnreadDot: View {
+    var size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(Color.blue)
+            .frame(width: size, height: size)
+            .accessibilityLabel("做完未看")
     }
 }

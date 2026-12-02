@@ -66,6 +66,7 @@ struct HomeScene<Home: View>: View {
         let statusModel = HomeStatusModel(hub: hub, router: router)
         home(hub, router, statusModel.context)
             .environment(router)
+            .environment(hub.marks)
             .environment(\.homeStatus, statusModel.context)
             .sheet(item: Binding(get: { Self.sheetPage(router.sheet) }, set: { router.sheet = $0 })) { page in
                 ComputersSheet(hub: hub, initialPage: page)

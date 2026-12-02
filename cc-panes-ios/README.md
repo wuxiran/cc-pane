@@ -62,6 +62,7 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
   `-directOnly YES` 同时暂停地址簿里其他电脑。mock（`-acpMock` / `-mockMirror`）只挂在第一个地址那台电脑上，免得多台各显示一份样例
 - `-mockMirror YES`：「终端」tab 用内置样例布局（八个布局、四种相位），不请求镜像接口；另追加两台虚拟电脑
   （在线的「Windows 工作站」三个布局 + 离线的「build-nas」），测多电脑密度
+- `-mockUnread YES`（DEBUG，配合 `-mockMirror`）：在样例布局上造几条手机本地会话标记（做完未读 / 置顶 / 归档 / 稍后提醒），截图验证用
 - `-layoutPicker YES`：「终端」tab 启动即打开布局 / 电脑选择器；`-layoutPickerMode layouts|computers` 选视角（同时也是持久化键），
   `-layoutPickerDetent large` 直接展开、`-layoutPickerQuery <文本>` 预填搜索（截图用）
 - `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）；`-workspaceOpen history|<工作空间名>`：「工作区」直接落在全部历史 / 某个工作空间里

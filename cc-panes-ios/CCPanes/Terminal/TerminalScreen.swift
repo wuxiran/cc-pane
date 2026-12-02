@@ -20,6 +20,8 @@ struct TerminalScreen: View {
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
+    /// 做完未读：页面在前台期间这个会话不会被标未读，进出都标已读。
+    @Environment(SessionMarks.self) private var marks: SessionMarks?
 
     init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
          focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
@@ -131,6 +133,7 @@ struct TerminalScreen: View {
             loadingHistory = reflow.isRebasing
             session.attach()
             router?.immersive += 1
+            marks?.beginViewing(session.sessionId)
         }
         .task {
             #if DEBUG
@@ -146,6 +149,7 @@ struct TerminalScreen: View {
         .onDisappear {
             session.detach()
             if let router { router.immersive = max(0, router.immersive - 1) }
+            marks?.endViewing(session.sessionId)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
