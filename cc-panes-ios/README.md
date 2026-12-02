@@ -172,6 +172,10 @@ CCPanes/
 - **共享 PTY 不擅改尺寸**：按 PTY 列数缩字号，使本端网格列数等于 PTY 列数；用户点
   「适配手机尺寸」才 resize 共享 PTY（会影响电脑端排版）。
 - **世代号**：每次 attach 新世代，迟到的旧连接 / 快照直接丢弃；切后台断开、回前台重连。
+- **发送队列 / 断网暂存**（阅读排版，`Terminal/SendQueue.swift`）：CLI 忙（屏幕底部括号里的 `esc to interrupt` / `esc to cancel`，
+  看不出时用 `/api/sessions` 状态）或断网时，发送进按会话的队列（UserDefaults 持久化，终端卡显示条数）；空闲稳定 1.2s 后逐条补发，
+  发完等它忙完再发下一条，屏幕上有选项菜单时暂停。每条可编辑 / 删除 / 立即发送 / 打断后发送（先 esc）。
+  `Core/NetworkMonitor.swift`（`NWPathMonitor`）：恢复 / 换网立即重连终端并让 ConnectionHub 重新择优地址，断网时暂停重试。
 - **本机 / 局域网直连**：模拟器继承 Mac 的 HTTP 代理时，REST 能通而 WS 升级被代理断开
   （POSIX 57 *Socket is not connected*），故私网/回环地址禁用代理（`DirectRoute`）。
 

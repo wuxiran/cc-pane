@@ -256,7 +256,8 @@ struct MirrorTabView: View {
         return Button {
             push(route)
         } label: {
-            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId])
+            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId],
+                          queued: SendQueueStore.shared.count(card.sessionId))
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)

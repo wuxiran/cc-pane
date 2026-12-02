@@ -23,6 +23,14 @@ struct ReflowTerminalView: View {
     /// 下载好的文件：用系统预览打开（预览里可「存储到文件」、分享、存到相册）。
     @State private var downloaded: URL?
     @State private var downloading: String?
+    /// 输入框内容（「编辑」排队消息时放回这里）。
+    @State private var draft = ""
+    /// 电脑端上报的会话状态（`/api/sessions`）与取到的时间：屏幕看不出忙闲时用它。
+    @State private var remoteStatus: String?
+    @State private var remoteStatusAt: Date?
+    /// 发送队列的当前提示（每次推进时更新）。
+    @State private var hold: SendQueue.Hold?
+    private var queues: SendQueueStore { SendQueueStore.shared }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,9 +45,23 @@ struct ReflowTerminalView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if session.canWrite, !queue.isEmpty {
+                SendQueueStrip(items: queue.items, hold: hold, online: session.isInteractive) { id in
+                    edit(id)
+                } delete: { id in
+                    queues.update(session.sessionId) { $0.delete(id) }
+                } sendNow: { id, interrupt in
+                    sendNow(id, interrupt: interrupt)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if session.canWrite {
-                ReflowInputBar(enabled: session.isInteractive, attachments: attachments) { bytes in
+                ReflowInputBar(enabled: session.canWrite, online: session.isInteractive,
+                               busy: hold != nil || !queue.isEmpty,
+                               text: $draft, attachments: attachments) { bytes in
                     session.send(bytes)
+                } key: { bytes, label in
+                    pressKey(bytes, label: label)
                 } submit: { text in
                     submit(text)
                 } applicationCursor: {
@@ -52,6 +74,8 @@ struct ReflowTerminalView: View {
                     addFiles(urls)
                 } remove: { id in
                     attachments.removeAll { $0.id == id }
+                } retry: { id in
+                    retryUpload(id)
                 } commands: {
                     SlashCommands.commands(for: cliTool)
                 } runCommand: { name in
@@ -61,6 +85,7 @@ struct ReflowTerminalView: View {
         }
         .background(Color.black)
         .animation(.snappy, value: menu)
+        .animation(.snappy, value: queue.items)
         .onAppear {
             if pager == nil {
                 let made = TranscriptPager(api: api)
@@ -84,6 +109,28 @@ struct ReflowTerminalView: View {
             menu = buffer.menu
             buffer.onMenuChange = { next in menu = next }
         }
+        // 自动发送：每 0.5s 看一眼屏幕 + 状态，条件满足就发队首一条
+        .task(id: session.sessionId) {
+            while !Task.isCancelled {
+                flushQueue()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        // 电脑端状态：有排队时 3s 一次，否则 8s 一次（屏幕看不出忙闲时才用得上）
+        .task(id: session.sessionId) {
+            guard session.canWrite else { return }
+            while !Task.isCancelled {
+                if session.isInteractive, let all = try? await api.sessions() {
+                    remoteStatus = all.first { $0.sessionId == session.sessionId }?.status
+                    remoteStatusAt = .now
+                }
+                try? await Task.sleep(for: .seconds(queue.isEmpty ? 8 : 3))
+            }
+        }
+        // 重新连上：断网时没传上去的附件自动重传
+        .onChange(of: session.isInteractive) { _, online in
+            if online { retryFailedUploads() }
+        }
         .sheet(isPresented: Binding(get: { selecting != nil }, set: { if !$0 { selecting = nil } })) {
             ReflowSelectSheet(lines: buffer.lines.map(\.text.string), anchor: selecting ?? 0)
         }
@@ -92,6 +139,67 @@ struct ReflowTerminalView: View {
         } message: {
             Text(uploadError ?? "")
         }
+    }
+
+    private var queue: SendQueue { queues.queue(session.sessionId) }
+
+    /// 此刻的会话情况：屏幕（实时）+ 电脑端状态（20s 内的才算）+ 菜单 + 连接。
+    private func activity() -> CLIActivity {
+        let fresh = remoteStatusAt.map { Date.now.timeIntervalSince($0) < 20 } ?? false
+        return CLIActivity(screen: CLIBusyDetector.verdict(screen: buffer.screenText()),
+                           status: fresh ? remoteStatus : nil,
+                           menuOpen: buffer.menu != nil,
+                           connected: session.isInteractive)
+    }
+
+    /// 推进队列：到点就发队首一条。
+    private func flushQueue() {
+        guard session.canWrite else { return }
+        let now = Date.now
+        let current = activity()
+        let next = queues.update(session.sessionId) { $0.tick(current, now: now) }
+        let reason = queues.queue(session.sessionId).hold(current, now: now)
+        if reason != hold { hold = reason }
+        if let next { deliver(next) }
+    }
+
+    /// 按键栏的控制键：断网时排进队列（恢复后按顺序补发），连着时照常直发。
+    private func pressKey(_ bytes: String, label: String) {
+        let current = activity()
+        if queues.queue(session.sessionId).shouldQueueKey(current) {
+            queues.update(session.sessionId) { $0.enqueue(.key(bytes, label: label)) }
+        } else {
+            session.send(bytes)
+        }
+    }
+
+    /// 发一条（文字 + 附件）：忙 / 断网 / 前面还有排着的 → 进队列，否则直接写进终端。
+    private func enqueueOrSend(_ message: QueuedMessage) {
+        let current = activity()
+        let queued = queues.update(session.sessionId) { queue in
+            queue.shouldQueue(current) ? queue.enqueue(message) : false
+        }
+        if !queued { deliver(message) }
+    }
+
+    /// 「编辑」：拿回输入框（附件按已上传的路径放回待发送区）。
+    private func edit(_ id: UUID) {
+        guard let message = queues.update(session.sessionId, { $0.takeForEdit(id) }) else { return }
+        if message.isKey { return }
+        draft = draft.isEmpty ? message.text : draft + " " + message.text
+        for path in message.paths {
+            let name = (path as NSString).lastPathComponent
+            attachments.append(PendingAttachment(thumbnail: FileAttachment.icon(for: URL(fileURLWithPath: path)),
+                                                 fileName: name, path: path))
+        }
+    }
+
+    /// 「立即发送」：现在就写进终端（Claude Code 忙时会自己排在它的队列里）；
+    /// 「打断后发送」：先 esc 打断当前这一轮，停 300ms 再发。
+    private func sendNow(_ id: UUID, interrupt: Bool) {
+        guard session.isInteractive,
+              let message = queues.update(session.sessionId, { $0.takeForSendNow(id, at: .now) }) else { return }
+        deliver(message, interrupt: interrupt)
     }
 
     /// 按键逐个发（一次发一串时部分 TUI 只认第一个方向键）。
@@ -104,30 +212,19 @@ struct ReflowTerminalView: View {
         }
     }
 
-    /// 斜杠命令：先发命令文字，停一下再回车（一起发时会被当成粘贴，补全菜单不弹、命令不执行）。
+    /// 斜杠命令：与发送同一条路（命令文字、停一下、再回车；一起发时会被当成粘贴，补全菜单不弹、命令不执行）。
+    /// CLI 忙或断网时同样排队。
     private func runCommand(_ name: String) {
-        Task {
-            session.send(name)
-            try? await Task.sleep(for: .milliseconds(80))
-            session.send("\r")
-        }
+        enqueueOrSend(QueuedMessage(text: name))
     }
 
     /// 选好图片：先放进待发送区，后台上传（存到电脑的 `~/.cc-panes/screenshots/`）。
     private func add(_ images: [UIImage]) {
         for image in images {
             guard let data = ImageAttachment.jpeg(image) else { continue }
-            let item = PendingAttachment(thumbnail: ImageAttachment.thumbnail(image))
+            let item = PendingAttachment(thumbnail: ImageAttachment.thumbnail(image), upload: .image(data))
             attachments.append(item)
-            Task {
-                do {
-                    let path = try await api.uploadImage(data)
-                    if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].path = path }
-                } catch {
-                    attachments.removeAll { $0.id == item.id }
-                    reportUploadError(error)
-                }
-            }
+            upload(item)
         }
     }
 
@@ -145,18 +242,44 @@ struct ReflowTerminalView: View {
                 uploadError = "「\(name)」超过 25 MB，太大了。"
                 continue
             }
-            let item = PendingAttachment(thumbnail: FileAttachment.icon(for: url), fileName: name)
+            let item = PendingAttachment(thumbnail: FileAttachment.icon(for: url), fileName: name,
+                                         upload: .file(data, name: name))
             attachments.append(item)
-            Task {
-                do {
-                    let path = try await api.uploadFile(data, fileName: name)
-                    if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].path = path }
-                } catch {
+            upload(item)
+        }
+    }
+
+    /// 上传一个附件。网络错误不丢：标成「重试」，重新连上后自动再传；其他错误照旧去掉并提示。
+    private func upload(_ item: PendingAttachment) {
+        guard let source = item.upload else { return }
+        if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].failed = false }
+        Task {
+            do {
+                let path = switch source {
+                case .image(let data): try await api.uploadImage(data)
+                case .file(let data, let name): try await api.uploadFile(data, fileName: name)
+                }
+                if let index = attachments.firstIndex(where: { $0.id == item.id }) {
+                    attachments[index].path = path
+                    attachments[index].upload = nil
+                }
+            } catch {
+                if PendingAttachment.isRetryable(error) {
+                    if let index = attachments.firstIndex(where: { $0.id == item.id }) { attachments[index].failed = true }
+                } else {
                     attachments.removeAll { $0.id == item.id }
                     reportUploadError(error)
                 }
             }
         }
+    }
+
+    private func retryUpload(_ id: UUID) {
+        if let item = attachments.first(where: { $0.id == id && $0.failed }) { upload(item) }
+    }
+
+    private func retryFailedUploads() {
+        for item in attachments where item.failed { upload(item) }
     }
 
     /// 下载电脑上的文件，下好后用系统预览打开。
@@ -185,20 +308,38 @@ struct ReflowTerminalView: View {
         }
     }
 
-    /// 发送：先把图片路径按粘贴写进终端（与桌面在终端里粘贴图片同一个效果，程序开了括号粘贴时包上 200~/201~），
-    /// 再发文字，最后单独发回车（一起发时部分 TUI 会把回车当作粘贴内容里的换行）。
+    /// 点发送：已上传好的附件 + 文字打成一条，忙 / 断网时进队列，否则直接发。只按回车（没文字没附件）照常直发。
     private func submit(_ text: String) {
         let paths = attachments.compactMap(\.path)
         attachments.removeAll { $0.path != nil }
+        if text.isEmpty, paths.isEmpty {
+            pressKey("\r", label: "⏎")
+            return
+        }
+        enqueueOrSend(QueuedMessage(text: text, paths: paths))
+    }
+
+    /// 写进终端：先把图片路径按粘贴写进终端（与桌面在终端里粘贴图片同一个效果，程序开了括号粘贴时包上 200~/201~），
+    /// 再发文字，最后单独发回车（一起发时部分 TUI 会把回车当作粘贴内容里的换行）。
+    /// `interrupt`：先 esc 打断当前这一轮，等 300ms。
+    private func deliver(_ message: QueuedMessage, interrupt: Bool = false) {
         let bracketed = buffer.bracketedPaste
         Task {
-            if !paths.isEmpty {
-                let joined = paths.joined(separator: " ") + " "
+            if interrupt {
+                session.send("\u{1b}")
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            if let keys = message.keys {
+                session.send(keys)
+                return
+            }
+            if !message.paths.isEmpty {
+                let joined = message.paths.joined(separator: " ") + " "
                 session.send(bracketed ? "\u{1b}[200~" + joined + "\u{1b}[201~" : joined)
                 try? await Task.sleep(for: .milliseconds(60))
             }
-            if !text.isEmpty {
-                session.send(text)
+            if !message.text.isEmpty {
+                session.send(message.text)
                 try? await Task.sleep(for: .milliseconds(80))
             }
             session.send("\r")
@@ -208,12 +349,94 @@ struct ReflowTerminalView: View {
 
 /// 输入框上方的一个待发送附件（图片或文件）。
 struct PendingAttachment: Identifiable, Equatable {
+    /// 还没传上去时留着原始数据（断网失败后重传用）。
+    enum Upload: Equatable {
+        case image(Data)
+        case file(Data, name: String)
+    }
+
     let id = UUID()
     var thumbnail: UIImage
     /// 文件附件的原文件名（图片为 nil）。
     var fileName: String? = nil
-    /// 上传完成后电脑上的路径；nil = 还在上传。
+    /// 上传完成后电脑上的路径；nil = 还在上传 / 失败待重传。
     var path: String?
+    var upload: Upload? = nil
+    /// 因网络失败待重传（显示「重试」，重新连上自动重传）。
+    var failed = false
+
+    var isUploading: Bool { path == nil && !failed }
+
+    /// 网络类错误：值得重传，不丢附件。
+    static func isRetryable(_ error: Error) -> Bool {
+        if let api = error as? APIError { return api.isNetwork }
+        return error is URLError
+    }
+}
+
+/// 输入栏上方的发送队列：每条一行（摘要 + 操作菜单），顶上一行说明为什么还没发。
+private struct SendQueueStrip: View {
+    let items: [QueuedMessage]
+    let hold: SendQueue.Hold?
+    let online: Bool
+    let edit: (UUID) -> Void
+    let delete: (UUID) -> Void
+    let sendNow: (UUID, Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(SendQueueCaption.text(hold: hold, count: items.count), systemImage: icon)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(hold == .disconnected || hold == .menu ? Color.orange : Color.white.opacity(0.7))
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(items) { item in row(item) }
+                }
+            }
+            .frame(maxHeight: items.count > 3 ? 132 : nil)
+            .fixedSize(horizontal: false, vertical: items.count <= 3)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(white: 0.1))
+    }
+
+    private var icon: String {
+        switch hold {
+        case .disconnected: "wifi.slash"
+        case .menu: "list.bullet.rectangle"
+        default: "tray.full"
+        }
+    }
+
+    private func row(_ item: QueuedMessage) -> some View {
+        HStack(spacing: 8) {
+            Text(item.summary)
+                .font(.footnote)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                Button("立即发送", systemImage: "paperplane") { sendNow(item.id, false) }
+                    .disabled(!online)
+                if !item.isKey {
+                    Button("打断后发送", systemImage: "bolt") { sendNow(item.id, true) }
+                        .disabled(!online)
+                    Button("编辑", systemImage: "pencil") { edit(item.id) }
+                }
+                Button("删除", systemImage: "trash", role: .destructive) { delete(item.id) }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20))
+                    .frame(width: 36, height: 32)
+            }
+            .accessibilityLabel("排队消息操作")
+        }
+        .padding(.leading, 10)
+        .padding(.vertical, 2)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
 }
 
 /// 文件附件：大小上限（与电脑端一致）与列表图标。
@@ -572,9 +795,16 @@ private final class ReflowCell: UITableViewCell {
 /// 底部输入栏：常用控制键一排 + 文本框（回车发送并按 Enter）。
 private struct ReflowInputBar: View {
     let enabled: Bool
+    /// 已连上（断网时仍可输入，发出的内容进队列）。
+    let online: Bool
+    /// CLI 忙或队列里还有：发送会进队列（发送键换成「排队」图标）。
+    let busy: Bool
+    @Binding var text: String
     let attachments: [PendingAttachment]
-    /// 直接写进终端（按键）。
+    /// 直接写进终端（方向键 / 翻页：断网时丢弃，补发没有意义）。
     let send: (String) -> Void
+    /// 控制键（esc / ⌃C / Tab / ⏎…）：断网时进队列。参数：字节、显示名。
+    let key: (String, String) -> Void
     /// 发送输入框内容（连同待发送图片）。
     let submit: (String) -> Void
     let applicationCursor: () -> Bool
@@ -583,10 +813,11 @@ private struct ReflowInputBar: View {
     let attach: ([UIImage]) -> Void
     let attachFiles: ([URL]) -> Void
     let remove: (UUID) -> Void
+    /// 断网没传上去的附件：点一下重传。
+    let retry: (UUID) -> Void
     /// 「/」面板的命令表（按会话的 CLI）。
     let commands: () -> [SlashCommands.Command]
     let runCommand: (String) -> Void
-    @State private var text = ""
     @FocusState private var focused: Bool
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
@@ -636,7 +867,7 @@ private struct ReflowInputBar: View {
             HStack(spacing: 8) {
                 attachMenu
                 commandMenu
-                TextField(attachments.isEmpty ? "发送到终端" : "写点说明（可不写）", text: $text)
+                TextField(placeholder, text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focused)
@@ -647,10 +878,12 @@ private struct ReflowInputBar: View {
                     .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
                     .foregroundStyle(.white)
                 Button(action: sendInput) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+                    Image(systemName: queues ? "tray.and.arrow.down.fill" : "arrow.up.circle.fill")
+                        .font(.system(size: queues ? 24 : 30))
+                        .frame(width: 32, height: 32)
                 }
                 .disabled(uploading)
-                .accessibilityLabel(uploading ? "图片上传中" : "发送")
+                .accessibilityLabel(uploading ? "图片上传中" : (queues ? "排队发送" : "发送"))
             }
             .padding(.horizontal, 8)
         }
@@ -723,11 +956,18 @@ private struct ReflowInputBar: View {
         } else if let arrow = key.arrow {
             send((applicationCursor() ? "\u{1b}O" : "\u{1b}[") + String(arrow))
         } else if let bytes = key.bytes {
-            send(bytes)
+            self.key(bytes, key.label)
         }
     }
 
-    private var uploading: Bool { attachments.contains { $0.path == nil } }
+    private var uploading: Bool { attachments.contains(where: \.isUploading) }
+    private var queues: Bool { busy || !online }
+
+    private var placeholder: String {
+        if !online { return "网络断了，发出的会在恢复后发送" }
+        if busy { return "正在忙，发出的会排队" }
+        return attachments.isEmpty ? "发送到终端" : "写点说明（可不写）"
+    }
 
     private func sendInput() {
         guard !uploading else { return }
@@ -764,7 +1004,19 @@ private struct ReflowInputBar: View {
                         .frame(width: 56, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay {
-                            if item.path == nil {
+                            if item.failed {
+                                Button { retry(item.id) } label: {
+                                    ZStack {
+                                        Color.black.opacity(0.55)
+                                        Label("重试", systemImage: "arrow.clockwise")
+                                            .labelStyle(.iconOnly)
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(.orange)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                                .accessibilityLabel("上传失败，点按重试")
+                            } else if item.path == nil {
                                 ZStack {
                                     Color.black.opacity(0.45)
                                     ProgressView().tint(.white)

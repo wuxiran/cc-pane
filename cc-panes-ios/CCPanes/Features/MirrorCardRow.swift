@@ -5,6 +5,8 @@ import SwiftUI
 struct MirrorCardRow: View {
     let card: MirrorCard
     let preview: String?
+    /// 手机上还排着没发出去的消息数（终端页发送队列）。
+    var queued = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -23,6 +25,12 @@ struct MirrorCardRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
+                if queued > 0 {
+                    Label("\(queued)", systemImage: "tray.full")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(queued) 条待发送")
+                }
                 PhaseCapsule(phase: card.phase, text: capsuleText)
             }
             if let preview {
