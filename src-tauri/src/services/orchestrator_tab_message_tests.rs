@@ -145,6 +145,36 @@ fn sender_label_prefers_the_callers_tab_then_launch_id() {
     assert_eq!(tab_messaging::sender_label(None, None, None), "MCP 调用方");
 }
 
+#[test]
+fn dispatcher_tab_id_prefers_the_dispatcher_session_then_launch_then_provenance() {
+    let locations = tab_panes_json(serde_json::json!([
+        {"id": "tab-master", "title": "master", "contentType": "terminal",
+         "sessionId": "pty-master", "launchId": "launch-master"},
+        {"id": "tab-relay", "title": "relay", "contentType": "terminal",
+         "sessionId": "pty-relay", "launchId": "launch-relay"},
+    ]));
+    let locations = tab_messaging::parse_tab_locations(&locations).unwrap();
+    // 显式 parentSessionId 指向 master，即使调用方是 relay，也记 master 的 tab
+    assert_eq!(
+        tab_messaging::dispatcher_tab_id(Some(&locations), None, Some("launch-relay"), Some("pty-master")),
+        Some("tab-master".to_string())
+    );
+    assert_eq!(
+        tab_messaging::dispatcher_tab_id(Some(&locations), None, Some("launch-relay"), None),
+        Some("tab-relay".to_string())
+    );
+    // 前端未响应：按会话档案的 originTabId
+    let snapshot = tab_snapshot(
+        &[("pty-master", SessionStatus::Idle)],
+        vec![tab_provenance("pty-master", "tab-master", 1)],
+    );
+    assert_eq!(
+        tab_messaging::dispatcher_tab_id(None, Some(&snapshot), None, Some("pty-master")),
+        Some("tab-master".to_string())
+    );
+    assert_eq!(tab_messaging::dispatcher_tab_id(None, Some(&snapshot), Some("launch-x"), None), None);
+}
+
 #[tokio::test]
 async fn busy_tab_message_queues_then_flushes_without_leader_prefix() {
     let backend = Arc::new(DirectiveTestBackend::default());

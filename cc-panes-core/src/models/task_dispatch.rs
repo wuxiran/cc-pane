@@ -76,6 +76,11 @@ pub struct TaskDispatchEnvelope {
     pub parent_binding_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// Stable desktop tab id ("CCP ID") of the dispatcher, resolved at dispatch time.
+    /// PTY session ids change when the dispatcher restarts or is restored; the tab id
+    /// does not, so clients use it to find the live master. Absent on old envelopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tab_id: Option<String>,
 }
 
 /// Input used to plan a task dispatch before a terminal session is created.
@@ -97,6 +102,7 @@ pub struct TaskDispatchRequest {
     pub fork_session_id: Option<String>,
     pub parent_binding_id: Option<String>,
     pub parent_session_id: Option<String>,
+    pub parent_tab_id: Option<String>,
 }
 
 /// Resolved target and its durable dispatch envelope.
