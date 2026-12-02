@@ -179,6 +179,17 @@ struct WorkspaceTabView: View {
         Task {
             defer { resuming = nil }
             do {
+                // 续接前按电脑上最新的启动记录 + 会话列表再核一次：这个对话只要还有终端活着就打开它，
+                // 不再续接一份（同一个对话开多个终端会各自往下聊、分叉）
+                if let api = link.api {
+                    await mirror.refresh()
+                    let history = (try? await api.launchHistory(limit: 500)) ?? []
+                    let cards = mirror.state.groups.flatMap(\.cards)
+                    if let card = WorkspaceHome.liveCardsByResume(history: history, cards: cards)[row.entry.sessionId] {
+                        openCard(card, computerId: row.computerId)
+                        return
+                    }
+                }
                 let id = try await mirror.launch(request, tool: tool, resumeId: row.entry.sessionId)
                 push(TerminalRoute(sessionId: id, title: row.title, computerId: row.computerId))
             } catch APIError.forbidden {

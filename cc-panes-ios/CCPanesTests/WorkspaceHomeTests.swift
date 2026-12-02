@@ -59,6 +59,25 @@ final class WorkspaceHomeTests: XCTestCase {
         XCTAssertEqual(rows.first?.live?.sessionId, "pty-new")
     }
 
+    /// 回归：同一个对话被续接过多次、启动记录顺序不定时，只要任何一个 PTY 还活着就不能当成已结束
+    /// （否则手机会再续接一份，同一个对话分叉成好几个终端）。
+    func testAnyLivePtyOfAResumedConversationCountsAsLive() {
+        let history = [record(resume: "conv", pty: "dead-1"), record(resume: "conv", pty: "phone-copy"),
+                       record(resume: "conv", pty: "desktop")]
+        var desktop = card("desktop")
+        desktop.tab = LayoutTabMeta(tabId: "tab-1", resumeId: "conv")
+        let rows = WorkspaceHome.rows(computerId: "c", index: [entry("conv", cwd: "/w")], history: history,
+                                      cards: [card("phone-copy"), desktop, card("dead-1", status: "exited")])
+        XCTAssertEqual(rows.first?.live?.sessionId, "desktop", "电脑布局里的那个优先")
+    }
+
+    func testLayoutTabResumeIdAloneIsEnough() {
+        var desktop = card("pty-x")
+        desktop.tab = LayoutTabMeta(tabId: "tab-1", resumeId: "conv")
+        let rows = WorkspaceHome.rows(computerId: "c", index: [entry("conv", cwd: "/w")], history: [], cards: [desktop])
+        XCTAssertEqual(rows.first?.live?.sessionId, "pty-x")
+    }
+
     func testSummaryFallsBackToFirstPromptUnlessItIsAlreadyTheTitle() {
         XCTAssertEqual(row(entry("a", cwd: "/w", summary: "## 进展\n做完了")).summary, "进展")
         XCTAssertEqual(row(entry("b", cwd: "/w", prompt: "第一句")).summary, "第一句")
