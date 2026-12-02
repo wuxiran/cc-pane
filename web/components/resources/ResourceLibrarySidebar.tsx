@@ -1,14 +1,15 @@
 // 资源库的侧栏：只放子页导航，内容都在主区。
-import { Blocks, Server, Sparkles, type LucideIcon } from "lucide-react";
+import { Blocks, Puzzle, Server, Sparkles, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { sidebarSectionTitleClass } from "@/components/sidebar/sidebarStyles";
 import { useResourceLibraryStore } from "@/stores/useResourceLibraryStore";
 import type { ResourceSection } from "@/types/resourceLibrary";
 
-const SECTIONS: ReadonlyArray<{ id: ResourceSection; icon: LucideIcon; labelKey: "resourceLibrary.mcp" | "resourceLibrary.skills" | "resourceLibrary.components" }> = [
+const SECTIONS: ReadonlyArray<{ id: ResourceSection; icon: LucideIcon; labelKey: "resourceLibrary.mcp" | "resourceLibrary.skills" | "resourceLibrary.components" | "resourceLibrary.plugins" }> = [
   { id: "mcp", icon: Server, labelKey: "resourceLibrary.mcp" },
   { id: "skills", icon: Sparkles, labelKey: "resourceLibrary.skills" },
   { id: "components", icon: Blocks, labelKey: "resourceLibrary.components" },
+  { id: "plugins", icon: Puzzle, labelKey: "resourceLibrary.plugins" },
 ];
 
 export default function ResourceLibrarySidebar() {

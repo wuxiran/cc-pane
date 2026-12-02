@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
+import PluginSlot from "@/plugins/PluginSlot";
 import {
   ArrowUpCircle, Eye, EyeOff, LockKeyhole, MoreHorizontal, Music, Music2, Terminal,
 } from "lucide-react";
@@ -358,6 +359,9 @@ export default function StatusBar() {
 
         {/* agent 工作时保持唤醒：持锁才显示 */}
         <KeepAwakeIndicator />
+
+        {/* 界面插件的状态栏项（docs/101） */}
+        <PluginSlot name="statusbar.item" />
 
         {/* 版本更新提示 */}
         {isTauriRuntime() && updateAvailable && updateVersion && (

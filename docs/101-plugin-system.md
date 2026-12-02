@@ -1,6 +1,7 @@
 # 101 · 插件系统：资源库「插件」页 + 短剧制作台插件化
 
-> 状态：设计稿（2026-11-20，基于 dev/v0.12.23），**未实施**。本文只定范围、格式和落点；分批实施时以此对照。
+> 状态：设计稿（2026-11-20，基于 dev/v0.12.23）。
+> **2026-12-01 更新**：用户选定 §3 方案 A'（见下），先做「受信的外部界面插件」，已实施第一版：插件目录 + `ccplugin://` 协议 + 主窗口运行时 + 资源库「插件」页 + 示例插件「边缘光」。写插件的说明见 docs/plugins.md。§4 的短剧台插件化仍未做。
 > 相关：docs/97（技能市场 / 工作空间技能 = Claude 插件目录）、docs/98（目录职责）、docs/109（资源库）、docs/100（短剧流水线）。
 > 参照：同作者的 BlackCatCrazy 插件体系（`blackcatcrazy/src/feat_plugins.rs`、`feat_market.rs`、`blackcatcrazy-plugins/index.json`）。
 
@@ -91,6 +92,8 @@
 | A. 内置插件 | 代码在 `web/` 里，用 `React.lazy` 分包；插件只是开关 + 注册表 | 无新增攻击面 | **第一期** |
 | B. 主 WebView 内的沙盒 iframe（BlackCatCrazy 的 `sandbox="allow-scripts"` + postMessage `window.bcc`） | 需要 `frame-src` 指向自定义协议 | 当前 CSP（`tauri.conf.json`）没有 `frame-src`；Tauri 在部分平台会给子 frame 也注入 IPC 脚本；而 App 命令不受 capability 管控 | **不采用** |
 | C. 独立 WebView / 窗口 + 专属 capability | 插件网页在单独的 webview 里，capability 学 `capabilities/island.json`，只给 `core:event:default`；宿主侧一个 `plugin_bridge` 命令按 `permissions` 校验后转发 | 隔离由 Tauri 的窗口边界保证，宿主可审计 | **第三期备选**，有真实第三方 UI 需求时再做 |
+
+**A'. 受信外部插件，主窗口直接运行（2026-12-01 选定，已实施）**：参考 t3code-extensions 的做法，插件是 ES 模块，经 `ccplugin://` 自定义协议（CSP `script-src` 只多放行这一个来源，不放 `unsafe-eval`、`blob:`）加载到主窗口，拿到宿主给的 `host` 对象。代价是插件和主窗口同权，`permissions` 只是声明，不能当隔离用；对策是安装确认框和插件页顶部写明这一点，并且宿主只开放整理过的接口（挂载点、存储、会话快照），不交出内部 store。以后有不受信插件的需求时再加方案 C，作为第二种运行方式。
 
 BlackCatCrazy 能用 iframe，是因为它的宿主是浏览器页面 + 本地 HTTP 服务，服务端还会再查一遍权限；CC-Panes 的宿主是带全权 IPC 的 Tauri WebView，前提不一样，不能照搬。
 

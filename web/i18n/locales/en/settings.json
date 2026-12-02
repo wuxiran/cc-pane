@@ -1562,7 +1562,9 @@
     "marketInstallTitle": "Add {{name}}",
     "marketInstallHint": "These values are saved in shared-mcp.json on this computer as plain text and injected when a session starts.",
     "marketRequired": "Enter {{name}}",
-    "marketNameExists": "An MCP named {{name}} already exists"
+    "marketNameExists": "An MCP named {{name}} already exists",
+    "plugins": "Plugins",
+    "pluginsIntro": "UI plugins add overlays, status bar items and more to CC-Panes. A plugin is a folder with a plugin.json; see docs/plugins.md."
   },
   "resourceCenter": {
     "title": "Resource Center",
@@ -1975,5 +1977,43 @@
     "done": "Done",
     "regenerate": "Regenerate",
     "generate": "Create export code ({{count}})"
+  },
+  "plugins": {
+    "failed": "Failed: {{error}}",
+    "pickFolder": "Choose a plugin folder (with plugin.json)",
+    "installed": "Installed \"{{name}}\"",
+    "search": "Search plugins",
+    "refresh": "Refresh",
+    "installFromFolder": "Install from folder",
+    "trust": "Plugins run inside the CC-Panes main window with the same permissions as CC-Panes (they can drive sessions and read or write files). Only install plugins you trust.",
+    "desktopOnly": "Plugins are only available in the desktop app.",
+    "installedTitle": "Installed",
+    "empty": "No plugins yet. Install an example below, or install one from a folder.",
+    "examplesTitle": "Examples",
+    "install": "Install",
+    "uninstall": "Uninstall",
+    "uninstallTitle": "Uninstall \"{{name}}\"?",
+    "uninstallBody": "The plugin files and the settings it saved will be deleted.",
+    "cancel": "Cancel",
+    "details": "Details",
+    "settings": "Settings",
+    "retry": "Reload",
+    "enable": "Enable",
+    "installTitle": "Install \"{{name}}\" v{{version}}?",
+    "author": "Author: {{author}}",
+    "from": "From: {{path}}",
+    "permissions": "Requests:",
+    "trustConfirm": "The plugin runs with the same permissions as CC-Panes. Permission tags describe what it intends to do; they do not restrict it. Make sure you trust where it came from.",
+    "status": {
+      "off": "Off",
+      "loading": "Loading",
+      "active": "Running",
+      "invalid": "Can't load",
+      "crashed": "Stopped after an error"
+    },
+    "permission": {
+      "ui": "UI",
+      "sessions": "Session status"
+    }
   }
 }

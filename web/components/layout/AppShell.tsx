@@ -16,6 +16,7 @@ import ResponsiveRightDock from "@/components/layout/ResponsiveRightDock";
 import OrchestratorAlertBanner from "@/components/OrchestratorAlertBanner";
 import NotificationCenter from "@/components/notifications/NotificationCenter";
 import FeatureTips from "@/components/tips/FeatureTips";
+import PluginSlot from "@/plugins/PluginSlot";
 import { useWorkspacesStore } from "@/stores";
 import { useFollowActiveTerminalContext } from "@/hooks/useFollowActiveTerminalContext";
 import { useSuppressChromeContextMenu } from "@/hooks/useSuppressChromeContextMenu";
@@ -78,6 +79,9 @@ export default function AppShell({ onOpenTerminal, recentFilesOpen, onCloseRecen
 
         {/* Dialog 组件 */}
         <AppDialogs recentFilesOpen={recentFilesOpen} onCloseRecentFiles={onCloseRecentFiles} onOpenTerminal={onOpenTerminal} />
+
+        {/* 界面插件的全窗口浮层（docs/101） */}
+        <PluginSlot name="app.overlay" />
 
         {/* 新手引导 */}
         <OnboardingGuide onOpenTerminal={onOpenTerminal} />

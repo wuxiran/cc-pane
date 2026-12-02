@@ -1562,7 +1562,9 @@
     "marketInstallTitle": "添加 {{name}}",
     "marketInstallHint": "这些值保存在本机的 shared-mcp.json 中（明文），并在启动会话时注入。",
     "marketRequired": "请填写 {{name}}",
-    "marketNameExists": "已存在同名 MCP：{{name}}"
+    "marketNameExists": "已存在同名 MCP：{{name}}",
+    "plugins": "插件",
+    "pluginsIntro": "界面插件：给 CC-Panes 加浮层、状态栏项等。插件是一个带 plugin.json 的文件夹，写法见 docs/plugins.md。"
   },
   "resourceCenter": {
     "title": "资源中心",
@@ -1975,5 +1977,43 @@
     "done": "完成",
     "regenerate": "重新生成",
     "generate": "生成导出码（{{count}}）"
+  },
+  "plugins": {
+    "failed": "操作失败：{{error}}",
+    "pickFolder": "选择插件文件夹（里面有 plugin.json）",
+    "installed": "已安装「{{name}}」",
+    "search": "搜索插件",
+    "refresh": "刷新",
+    "installFromFolder": "从文件夹安装",
+    "trust": "插件跑在 CC-Panes 主窗口里，和 CC-Panes 拥有相同的权限（能操作会话、读写文件）。只安装你信任的插件。",
+    "desktopOnly": "插件只在桌面版可用。",
+    "installedTitle": "已安装",
+    "empty": "还没有安装插件。可以先装下面的示例，或从文件夹安装。",
+    "examplesTitle": "示例插件",
+    "install": "安装",
+    "uninstall": "卸载",
+    "uninstallTitle": "卸载「{{name}}」？",
+    "uninstallBody": "插件文件和它保存的设置都会删掉。",
+    "cancel": "取消",
+    "details": "详情",
+    "settings": "设置",
+    "retry": "重新加载",
+    "enable": "启用",
+    "installTitle": "安装「{{name}}」v{{version}}？",
+    "author": "作者：{{author}}",
+    "from": "来源：{{path}}",
+    "permissions": "申请的能力：",
+    "trustConfirm": "插件会以和 CC-Panes 相同的权限运行，权限标签只是说明它打算做什么，不是限制。确认你信任它的来源。",
+    "status": {
+      "off": "已停用",
+      "loading": "加载中",
+      "active": "运行中",
+      "invalid": "无法加载",
+      "crashed": "出错已停止"
+    },
+    "permission": {
+      "ui": "界面",
+      "sessions": "会话状态"
+    }
   }
 }
