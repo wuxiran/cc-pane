@@ -54,7 +54,9 @@ final class TranscriptPager {
 
     func loadEarlier() async {
         guard status == .more else { return }
-        guard let cli = meta.cliTool, cli == "claude" || cli == "codex" else {
+        // CLI 还没从启动记录补上：先不下结论，下次（补齐后 / 再划到顶）再试
+        guard let cli = meta.cliTool else { return }
+        guard cli == "claude" || cli == "codex" else {
             status = .unavailable("这个会话没有对话记录可加载")
             return
         }

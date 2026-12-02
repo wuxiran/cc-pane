@@ -27,6 +27,13 @@ final class TranscriptPagerTests: XCTestCase {
         XCTAssertEqual(pager.status, .unavailable("这个会话没有对话记录可加载"))
     }
 
+    func testWaitsForCliToolBeforeDeciding() async {
+        let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
+        pager.meta = SessionShareMeta(resumeId: "abc")
+        await pager.loadEarlier()
+        XCTAssertEqual(pager.status, .more, "还不知道是哪个 CLI：不能判成「没有对话记录」")
+    }
+
     func testWaitsForResumeIdBeforeRequesting() async {
         let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
         pager.meta = SessionShareMeta(cliTool: "claude")

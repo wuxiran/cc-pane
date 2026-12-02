@@ -894,6 +894,12 @@ private final class HistoryHeader: UIView {
         config.baseForegroundColor = .white
         config.image = UIImage(systemName: "arrow.up.to.line")
         config.imagePadding = 6
+        config.titleLineBreakMode = .byTruncatingTail
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var next = attributes
+            next.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+            return next
+        }
         button.configuration = config
         button.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -908,6 +914,11 @@ private final class HistoryHeader: UIView {
                 view.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
         }
+        // 文字长时不超出屏幕：左右至少留 12pt，超出截断
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+            button.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+        ])
         render()
     }
 
