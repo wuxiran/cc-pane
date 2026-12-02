@@ -9,6 +9,11 @@ struct CCPanesApp: App {
     @State private var model = AppModel()
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
 
+    init() {
+        // 离线同步的后台刷新：必须在启动完成前注册
+        OfflineSyncBackground.register()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView { hub, router, status in HomeView(hub: hub, router: router, status: status) }

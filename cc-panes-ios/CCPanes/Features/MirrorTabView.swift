@@ -106,12 +106,8 @@ struct MirrorTabView: View {
     @ViewBuilder private func destination(_ route: MirrorRoute) -> some View {
         switch route {
         case .terminal(let route):
-            if let link = link(for: route), let api = link.api {
-                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite,
-                               meta: route.meta)
-            } else {
-                ProgressView()
-            }
+            TerminalDestination(link: link(for: route), sessionId: route.sessionId, title: route.title,
+                                meta: route.meta)
         case .chat(let route):
             if let link = hub.link(route.computerId), let chats = link.chats {
                 ChatScreen(route: route, service: chats.service, canWrite: link.canWrite,
@@ -129,14 +125,17 @@ struct MirrorTabView: View {
         let multi = hub.links.count + mockExtras.count > 1
         let real = hub.links.map { link in
             let name = hub.name(link.id)
-            let groups = (link.mirror?.state.groups ?? []).map { group in
+            // 还没拉到 / 离线：用离线同步记下的上次卡片（打开有离线副本的会话可只读查看）
+            let offline = offlineMirror(link)
+            let groups = (offline?.mirrorGroups ?? link.mirror?.state.groups ?? []).map { group in
                 var tagged = group
                 tagged.computerId = link.id
                 tagged.computerName = multi ? name : nil
                 return tagged
             }
             return MirrorComputer(id: link.id, name: name, groups: groups, isOnline: link.status.isOnline,
-                                  route: HomeStatus.routeLabel(link.via), savedAt: link.mirror?.state.savedAt)
+                                  route: HomeStatus.routeLabel(link.via),
+                                  savedAt: offline?.savedAt ?? link.mirror?.state.savedAt)
         }
         return real + mockExtras.map { extra in
             var tagged = extra
@@ -159,6 +158,13 @@ struct MirrorTabView: View {
     private var scopedLinks: [ComputerLink] {
         let id = resolved.computerId
         return hub.links.filter { id == nil || $0.id == id }
+    }
+
+    /// 离线同步记下的卡片：镜像还没拉到（刚启动 / 电脑离线），或电脑不在线且没有卡片时才用。
+    private func offlineMirror(_ link: ComputerLink) -> OfflineMirrorSnapshot? {
+        let live = link.mirror
+        guard live?.loaded != true || (!link.status.isOnline && live?.state.isEmpty != false) else { return nil }
+        return OfflineSync.shared.mirror(for: link.id)
     }
 
     private func link(for route: TerminalRoute) -> ComputerLink? {
@@ -341,7 +347,9 @@ struct MirrorTabView: View {
             push(route)
         } label: {
             MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId], unread: unread, pinned: pinned,
-                          masterTitle: master?.displayTitle, onMaster: openMaster)
+                          masterTitle: master?.displayTitle, onMaster: openMaster,
+                          syncedAt: card.isAgentChat ? nil : OfflineSync.shared.syncedAt(card.sessionId),
+                          offline: link?.status.isOnline != true)
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)
@@ -411,6 +419,7 @@ struct MirrorTabView: View {
                 if let command = SessionShare.resumeCommand(meta) {
                     Button("复制恢复命令", systemImage: "terminal") { UIPasteboard.general.string = command }
                 }
+                OfflineSyncMenu(sessionId: card.sessionId)
             }
             if let opener {
                 Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }

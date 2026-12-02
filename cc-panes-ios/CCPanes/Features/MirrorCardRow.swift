@@ -10,6 +10,10 @@ struct MirrorCardRow: View {
     /// 编排：派发这个会话的 master 标题与跳转（「↑ master」小标）；nil = 不是已知 worker。
     var masterTitle: String? = nil
     var onMaster: (() -> Void)? = nil
+    /// 离线同步时间（有离线副本的终端卡）。
+    var syncedAt: Date? = nil
+    /// 所在电脑不在线：元信息里明写「已同步 · N 分钟前」（在线时只给一个小图标）。
+    var offline = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -32,10 +36,18 @@ struct MirrorCardRow: View {
                                 .accessibilityLabel("已置顶")
                         }
                     }
-                    Text(meta)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        if syncedAt != nil, !offline {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel(syncedAt.map { offlineSyncedText($0) } ?? "")
+                        }
+                        Text(meta)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                     if let masterTitle, let onMaster {
                         MasterChip(title: masterTitle, action: onMaster)
                             .padding(.top, 1)
@@ -105,6 +117,7 @@ struct MirrorCardRow: View {
         } else {
             parts.append(card.cliTool.flatMap { $0.isEmpty || $0 == "none" ? nil : cliDisplayName($0) } ?? "Shell")
         }
+        if offline, let syncedAt { return offlineSyncedText(syncedAt) + " · " + parts.joined(separator: " · ") }
         if let ago = shortRelative(dateFromMillis(card.info.lastOutputAt ?? card.info.updatedAt)) { parts.append(ago) }
         return parts.joined(separator: " · ")
     }

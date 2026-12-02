@@ -43,6 +43,11 @@ targetTemplates:
         # ProMotion：不声明这一项，iPhone 13 Pro 及以后的 120Hz 屏在本 App 里被系统锁在 60Hz，
         # 滑动明显发涩（iPad 不需要，但声明了也无害）。
         CADisableMinimumFrameDurationOnPhone: true
+        # 离线同步的后台刷新（BGAppRefreshTask，见 OfflineSyncBackground）；以后静默推送也走这里唤醒
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.ccpanes.offline-sync
         NSLocalNetworkUsageDescription: 连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。
         # 对话输入框语音转录（系统语音识别，支持时只在本机识别）
         NSMicrophoneUsageDescription: 在对话输入框中用语音输入文字时需要使用麦克风。

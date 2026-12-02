@@ -124,13 +124,13 @@ func pathBasename(_ path: String) -> String {
     return parts.last.map(String.init) ?? path
 }
 
-struct TerminalGeometry: Decodable, Sendable, Equatable {
+struct TerminalGeometry: Codable, Sendable, Equatable {
     var cols: Int
     var rows: Int
 }
 
 /// delta 窗口内的 PTY resize：`offset` 为 delta 字符串的 UTF-16 下标，重放到此处前换网格。
-struct TerminalDeltaResize: Decodable, Sendable, Equatable {
+struct TerminalDeltaResize: Codable, Sendable, Equatable {
     var offset: Int
     var cols: Int
     var rows: Int

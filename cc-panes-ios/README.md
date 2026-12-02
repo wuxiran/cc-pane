@@ -201,6 +201,12 @@ CCPanes/
 - **不丢不重**：先连 `/ws/{id}` 并缓冲，再取 `/recovery-snapshot`（照片 + delta + `endSeq`），
   按帧 `endSeq` 裁掉被快照覆盖的部分后冲刷（`OutputSequencer`，含 UTF-8 边界处理）。
   旧服务端无 `/recovery-snapshot` 时回落 `/snapshot`。
+- **离线同步**（`Terminal/OfflineSync/`，设置「离线同步」默认开）：前台每 15s 按会话逐个同步最近 24h 有输出的终端会话
+  （卡片长按 / 终端页 ⋯ 可「保持同步」/「不同步」）；卡片 `lastOutputAt` 没变的跳过，有变化的带 `sinceSeq+epoch` 只要增量，
+  旧版电脑端回整份则替换基准（同一会话 5 分钟一次）。存于 `Application Support/offline/`（排除备份）：
+  `sessions/<电脑>/<会话>/{meta.json, base.json, chunks.jsonl}` + `mirror/<电脑>.json`（离线时「终端」tab 照样列出卡片）。
+  增量超 2MB / epoch 变化换整份；默认上限 1GB，LRU 淘汰。电脑离线时打开有副本的会话 = 只读画面 +「离线 · 同步于 X 前」。
+  后台 `BGAppRefreshTask`（`com.ccpanes.offline-sync`）尽力同步最新 3 个；以后静默推送唤醒也调 `OfflineSyncBackground.run`。
 - **共享 PTY 不擅改尺寸**：按 PTY 列数缩字号，使本端网格列数等于 PTY 列数；用户点
   「适配手机尺寸」才 resize 共享 PTY（会影响电脑端排版）。
 - **世代号**：每次 attach 新世代，迟到的旧连接 / 快照直接丢弃；切后台断开、回前台重连。
