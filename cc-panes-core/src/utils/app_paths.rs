@@ -194,6 +194,11 @@ impl AppPaths {
         self.data_dir.join("backups").join("skills")
     }
 
+    /// 界面插件目录（docs/101）：`<id>/plugin.json` + 插件文件，`state.json` 记启用状态。
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+
     /// 壁纸文件目录（导入的图片/视频/音乐统一放这里，配置只存相对文件名）。
     pub fn wallpapers_dir(&self) -> PathBuf {
         self.data_dir.join("wallpapers")
