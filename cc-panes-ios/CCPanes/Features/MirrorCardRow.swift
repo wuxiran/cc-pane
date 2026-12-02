@@ -5,6 +5,9 @@ import SwiftUI
 struct MirrorCardRow: View {
     let card: MirrorCard
     let preview: String?
+    /// 编排：派发这个会话的 master 标题与跳转（「↑ master」小标）；nil = 不是已知 worker。
+    var masterTitle: String? = nil
+    var onMaster: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -21,6 +24,10 @@ struct MirrorCardRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let masterTitle, let onMaster {
+                        MasterChip(title: masterTitle, action: onMaster)
+                            .padding(.top, 1)
+                    }
                 }
                 Spacer(minLength: 6)
                 PhaseCapsule(phase: card.phase, text: capsuleText)

@@ -315,6 +315,20 @@ fn parse_launch_cli_tool(
     }
 }
 
+/// 信封里的 parentTabId：现场解析到的派发方 tab 优先，其次重派时沿用的旧值，
+/// 最后是父 TaskBinding 记录的 tab。
+fn choose_parent_tab_id(
+    live: Option<String>,
+    inherited: Option<String>,
+    parent_binding_tab: Option<String>,
+) -> Option<String> {
+    [live, inherited, parent_binding_tab]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_string())
+        .find(|id| !id.is_empty())
+}
+
 fn reconcile_parent_session_id(
     parent_binding_id: &str,
     requested_session_id: Option<&str>,
@@ -2981,6 +2995,11 @@ struct McpLaunchTaskParams {
     #[serde(skip)]
     #[schemars(skip)]
     binding_metadata: Option<serde_json::Value>,
+    /// Internal only: dispatcher tab id carried over from an earlier envelope (retry),
+    /// used when the live caller tab can no longer be resolved.
+    #[serde(skip)]
+    #[schemars(skip)]
+    inherited_parent_tab_id: Option<String>,
 }
 
 /// Single-tool Cursor Bridge surface (docs/96). Action enum, not six MCP tools.
@@ -5134,6 +5153,26 @@ impl McpToolHandler {
         }
     }
 
+    /// 派发方所在的稳定 tabId（CCP ID）。优先按信封里的 parentSessionId 找 tab，
+    /// 其次按调用方 launchId（及其会话）找；都找不到时为 None。
+    async fn resolve_dispatcher_tab_id(
+        &self,
+        envelope: &TaskDispatchEnvelope,
+        extensions: &Extensions,
+    ) -> Option<String> {
+        let caller_launch_id = caller_launch_id_from_extensions(extensions);
+        let caller_session = match envelope.parent_session_id.clone() {
+            Some(session_id) => Some(session_id),
+            None => self.resolve_parent_session_from_caller(caller_launch_id.clone()),
+        };
+        tab_messaging::resolve_dispatcher_tab_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            caller_session.as_deref(),
+        )
+        .await
+    }
+
     /// 推导 parent_session_id：当前 MCP 调用是否来自某个已知 CLI 实例。
     /// caller_launch_id 由 URL query 注入；外部 Claude Code 或 REST 直连时为
     /// None，结果落到顶层。launch_task 与 open_terminal_tab 共用。
@@ -5653,6 +5692,7 @@ impl McpToolHandler {
             fork_session_id: launch.fork_session_id.clone(),
             parent_binding_id,
             parent_session_id,
+            parent_tab_id: None,
         })?;
 
         if !is_project_registered(&self.state, &launch.project_path) {
@@ -5716,6 +5756,8 @@ impl McpToolHandler {
                 plan.envelope.parent_session_id.as_deref(),
                 parent.session_id.as_deref(),
             )?;
+            // Baseline only; run_durable_dispatch prefers the live caller tab.
+            plan.envelope.parent_tab_id = parent.tab_id.filter(|id| !id.trim().is_empty());
         }
 
         Ok(plan)
@@ -6381,6 +6423,7 @@ impl McpToolHandler {
             allow_resume_with_prompt,
             result_schema: None,
             binding_metadata: None,
+            inherited_parent_tab_id: None,
         };
         let raw = self.launch_task(Parameters(launch), extensions).await;
         self.attach_cursor_bridge_launch(&scope.service, &plan, &raw)
@@ -6669,6 +6712,12 @@ impl McpToolHandler {
                 Ok(plan) => plan,
                 Err(error) => return format!("错误: {}", error),
             };
+        plan.envelope.parent_tab_id = choose_parent_tab_id(
+            self.resolve_dispatcher_tab_id(&plan.envelope, &extensions)
+                .await,
+            launch.inherited_parent_tab_id.take(),
+            plan.envelope.parent_tab_id.take(),
+        );
         // TaskDispatchService normalizes resume IDs for the durable envelope. Keep the
         // launcher input in lockstep so the PTY receives the same canonical session ID.
         launch.resume_id = plan.envelope.resume_id.clone();
@@ -19173,6 +19222,24 @@ mod tests {
     }
 
     #[test]
+    fn parent_tab_id_prefers_live_caller_tab_then_inherited_then_parent_binding() {
+        let some = |value: &str| Some(value.to_string());
+        assert_eq!(
+            choose_parent_tab_id(some("tab-live"), some("tab-old"), some("tab-binding")),
+            some("tab-live")
+        );
+        assert_eq!(
+            choose_parent_tab_id(None, some("tab-old"), some("tab-binding")),
+            some("tab-old")
+        );
+        assert_eq!(
+            choose_parent_tab_id(some("  "), None, some("tab-binding")),
+            some("tab-binding")
+        );
+        assert_eq!(choose_parent_tab_id(None, None, None), None);
+    }
+
+    #[test]
     fn parent_session_id_must_match_the_parent_binding_when_both_are_known() {
         assert_eq!(
             reconcile_parent_session_id("parent-a", None, Some("session-a")).unwrap(),
@@ -19275,6 +19342,7 @@ mod tests {
                     fork_session_id: None,
                     parent_binding_id: None,
                     parent_session_id: None,
+                    parent_tab_id: None,
                 })
                 .expect("plan dispatch")
         };
@@ -19347,6 +19415,7 @@ mod tests {
                 fork_session_id: None,
                 parent_binding_id: Some("leader-a".to_string()),
                 parent_session_id: Some("leader-session".to_string()),
+                parent_tab_id: None,
             })
             .expect("plan dispatch");
         let dispatch_task_id = plan.envelope.task_id.clone();

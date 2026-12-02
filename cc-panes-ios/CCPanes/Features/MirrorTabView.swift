@@ -14,6 +14,9 @@ struct MirrorTabView: View {
     @State private var showPicker: Bool
     /// `-mockMirror` 下追加的虚拟电脑（测多电脑密度）；启动时生成一次。
     @State private var mockExtras: [MirrorComputer]
+    /// 编排视图：各电脑最近的 TaskBinding（30s 一拉）与展开中的 master。
+    @State private var orchestration = OrchestrationStore()
+    @State private var expandedMasters: Set<String> = []
 
     private static let allPage = "__all__"
 
@@ -49,6 +52,8 @@ struct MirrorTabView: View {
                 .navigationDestination(for: MirrorRoute.self) { route in
                     destination(route)
                 }
+                // 只在终端 tab 根页可见时轮询（切走 / 进终端页即取消）
+                .task { await orchestration.poll { hub.links } }
                 .sheet(isPresented: $showPicker) {
                     LayoutPickerSheet(computers: computers, resolved: resolved, current: scope,
                                       status: { hub.link($0)?.status }) { next in
@@ -179,6 +184,10 @@ struct MirrorTabView: View {
                         MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info).cardRow()
                     }
                 }
+                // 编排：放在「全部」页（只有一页时放在该页）顶部
+                if id == nil || resolved.pageIds.count <= 1 {
+                    orchestrationSection
+                }
                 if let id, let group = resolved.groups.first(where: { $0.id == id }) {
                     if LayoutStrip.isUseful(group) {
                         LayoutStrip(group: group) { ordinal in
@@ -200,7 +209,10 @@ struct MirrorTabView: View {
             .scrollContentBackground(.hidden)
             .background(DK.canvas)
             .readableContentWidth()
-            .refreshable { await hub.refreshAll() }
+            .refreshable {
+                await hub.refreshAll()
+                await orchestration.refresh(scopedLinks, force: true)
+            }
             #if DEBUG
             // 调试：`-autoScroll YES` 3 秒后滚到列表底部（截图验证 tab 栏下滑收起）
             .task {
@@ -253,10 +265,13 @@ struct MirrorTabView: View {
         let route = MirrorRoute(card, computerId: computerId)
         // 对话卡没有终端输出可预览，也不能当 PTY 杀（关桌面标签不归手机管）
         let killable = canWrite && !card.isAgentChat
+        let master = orchestrationIndexes[computerId]?.masterOfWorker[card.sessionId]
+        let openMaster = master.map { master in { push(MirrorRoute(master, computerId: computerId)) } }
         return Button {
             push(route)
         } label: {
-            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId])
+            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId],
+                          masterTitle: master?.displayTitle, onMaster: openMaster)
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)
@@ -270,6 +285,9 @@ struct MirrorTabView: View {
             }
         }
         .contextMenu {
+            if let master, let openMaster {
+                Button("打开 master：\(master.displayTitle)", systemImage: "arrow.up.circle", action: openMaster)
+            }
             if !card.isAgentChat {
                 let meta = card.shareMeta
                 if let tab = meta.tabId {
@@ -285,6 +303,43 @@ struct MirrorTabView: View {
             }
             if killable {
                 Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { pendingKill = (card, computerId) }
+            }
+        }
+    }
+
+    // MARK: - 编排
+
+    /// 范围内各电脑的 worker → master 解析（卡片来自该电脑全部镜像组）。
+    private var orchestrationIndexes: [String: OrchestrationIndex] {
+        var result: [String: OrchestrationIndex] = [:]
+        for link in hub.links {
+            let cards = (link.mirror?.state.groups ?? []).flatMap(\.cards)
+            result[link.id] = orchestration.index(for: link.id, cards: cards)
+        }
+        return result
+    }
+
+    @ViewBuilder private var orchestrationSection: some View {
+        let indexes = orchestrationIndexes
+        let groups = scopedLinks.flatMap { indexes[$0.id]?.groups ?? [] }
+        if !groups.isEmpty {
+            let multi = scopedLinks.count > 1
+            SectionLabel(title: "编排", systemImage: "point.3.connected.trianglepath.dotted",
+                         trailing: "\(groups.filter { $0.master != nil }.count) 个 master")
+                .cardRow(top: 10, bottom: 0)
+            ForEach(groups, id: \.listId) { group in
+                OrchestrationGroupCard(
+                    group: group,
+                    expanded: expandedMasters.contains(group.listId),
+                    onToggle: {
+                        withAnimation(.snappy) {
+                            if expandedMasters.remove(group.listId) == nil { expandedMasters.insert(group.listId) }
+                        }
+                    },
+                    onOpen: { card in push(MirrorRoute(card, computerId: group.computerId)) },
+                    computerName: multi ? hub.name(group.computerId) : nil
+                )
+                .cardRow()
             }
         }
     }
