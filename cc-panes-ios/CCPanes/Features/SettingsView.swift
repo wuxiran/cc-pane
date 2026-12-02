@@ -216,6 +216,7 @@ struct SettingsView: View {
             } footer: {
                 Text("按键栏提供 esc / ⌃C / ⇧Tab / 方向键等。连接妙控键盘等实体键盘时这些键可直接按，「自动」会收起按键栏。\n阅读排版：手机按自己的宽度折行显示，电脑上的会话尺寸不受影响。\n适配本机（仅终端原样）：终端按本机屏幕重新排版，电脑上同一会话会随之变窄，在电脑上重新点一下该会话即改回。")
             }
+            NotificationSettingsSection()
             Section("本机模型") {
                 NavigationLink {
                     LocalProvidersView(targets: hub?.importTargets ?? [])
@@ -424,5 +425,35 @@ struct PairSheet: View {
                 if was, !busy, model.pairError == nil { dismiss() }
             }
         }
+    }
+}
+
+/// 设置 ▸ 通知：会话提醒总开关（打开时才申请通知权限）+ 每种提醒的开关 + 远程推送状态。
+struct NotificationSettingsSection: View {
+    @State private var notifier = SessionNotifier.shared
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Section {
+            Toggle("会话提醒", isOn: Binding(get: { notifier.prefs.enabled },
+                                         set: { on in Task { await notifier.setEnabled(on) } }))
+            if notifier.prefs.enabled {
+                if notifier.authorization == .denied {
+                    Button("通知权限已关闭，去系统设置打开") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                }
+                ForEach(SessionAlertKind.allCases) { kind in
+                    Toggle(kind.settingLabel, isOn: Binding(get: { notifier.prefs.kinds.contains(kind) },
+                                                            set: { notifier.setKind(kind, $0) }))
+                }
+                LabeledContent("远程推送", value: notifier.remote.label)
+            }
+        } header: {
+            Text("通知")
+        } footer: {
+            Text("终端会话做完一轮、等你输入或审批、退出时提醒（正在看的会话不提醒）。App 在前台或刚切到后台时由手机自己发提醒；完全在后台时需要电脑端的远程推送。")
+        }
+        .task { await notifier.refreshAuthorization() }
     }
 }

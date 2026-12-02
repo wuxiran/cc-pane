@@ -131,6 +131,7 @@ struct TerminalScreen: View {
             loadingHistory = reflow.isRebasing
             session.attach()
             router?.immersive += 1
+            SessionNotifier.shared.setViewing(session.sessionId, true)
         }
         .task {
             #if DEBUG
@@ -146,6 +147,7 @@ struct TerminalScreen: View {
         .onDisappear {
             session.detach()
             if let router { router.immersive = max(0, router.immersive - 1) }
+            SessionNotifier.shared.setViewing(session.sessionId, false)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
