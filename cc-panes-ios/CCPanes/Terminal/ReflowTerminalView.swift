@@ -1,4 +1,5 @@
 import PhotosUI
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -19,10 +20,14 @@ struct ReflowTerminalView: View {
     /// 待发送的图片：选好即开始上传，显示在输入框上方（可点 × 去掉），点发送时才连同文字一起发给终端。
     @State private var attachments: [PendingAttachment] = []
     @State private var uploadError: String?
+    /// 下载好的文件：用系统预览打开（预览里可「存储到文件」、分享、存到相册）。
+    @State private var downloaded: URL?
+    @State private var downloading: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            ReflowList(session: session, buffer: buffer, pager: pager) { index in selecting = index }
+            ReflowList(session: session, buffer: buffer, pager: pager, cwd: share.cwd,
+                       onDownload: { path in download(path) }) { index in selecting = index }
                 .id(pager.map { ObjectIdentifier($0) })
             if session.canWrite, let menu {
                 TerminalMenuCard(menu: menu, enabled: session.isInteractive) { index in
@@ -64,6 +69,17 @@ struct ReflowTerminalView: View {
             }
         }
         .onChange(of: share) { _, next in pager?.meta = next }
+        .quickLookPreview($downloaded)
+        .overlay(alignment: .top) {
+            if let downloading {
+                Label("正在下载 \(downloading)…", systemImage: "arrow.down.circle")
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 8)
+            }
+        }
         .onAppear {
             menu = buffer.menu
             buffer.onMenuChange = { next in menu = next }
@@ -71,7 +87,7 @@ struct ReflowTerminalView: View {
         .sheet(isPresented: Binding(get: { selecting != nil }, set: { if !$0 { selecting = nil } })) {
             ReflowSelectSheet(lines: buffer.lines.map(\.text.string), anchor: selecting ?? 0)
         }
-        .alert("图片没有发出去", isPresented: Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })) {
+        .alert("没有成功", isPresented: Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })) {
             Button("好") {}
         } message: {
             Text(uploadError ?? "")
@@ -139,6 +155,24 @@ struct ReflowTerminalView: View {
                     attachments.removeAll { $0.id == item.id }
                     reportUploadError(error)
                 }
+            }
+        }
+    }
+
+    /// 下载电脑上的文件，下好后用系统预览打开。
+    private func download(_ path: String) {
+        guard downloading == nil else { return }
+        downloading = (path as NSString).lastPathComponent
+        Task {
+            defer { downloading = nil }
+            do {
+                downloaded = try await api.downloadFile(path)
+            } catch APIError.http(let status, let message) {
+                uploadError = status == 400 && message.contains("too large")
+                    ? "文件超过 10 MB，手机上下载不了。"
+                    : (status == 404 || message.contains("No such file") ? "电脑上找不到这个文件：\(path)" : message)
+            } catch {
+                uploadError = error.localizedDescription
             }
         }
     }
@@ -232,11 +266,15 @@ private struct ReflowList: UIViewRepresentable {
     let session: TerminalSession
     let buffer: ReflowBuffer
     let pager: TranscriptPager?
+    let cwd: String?
+    let onDownload: (String) -> Void
     let onSelectText: (Int) -> Void
 
     func makeUIView(context: Context) -> ReflowTableView {
         let view = ReflowTableView()
         view.onSelectText = onSelectText
+        view.onDownload = onDownload
+        view.cwd = cwd
         view.onLoadEarlier = { [weak session, weak buffer] in
             // 全部历史可能远超 3000 行：放大回滚再拉
             buffer?.scrollbackLimit = ReflowBuffer.expandedScrollback
@@ -252,6 +290,7 @@ private struct ReflowList: UIViewRepresentable {
                 Task { await pager.loadEarlier() }
             }
             pager.onPrepend = { [weak view] rows in view?.prependTranscript(rows) }
+            pager.onReplace = { [weak view] rows in view?.setTranscript(rows) }
             pager.onStatus = { [weak view] status in view?.setTranscriptStatus(status) }
             view.setTranscriptStatus(pager.status)
         }
@@ -267,8 +306,9 @@ private struct ReflowList: UIViewRepresentable {
 
     func updateUIView(_ view: ReflowTableView, context: Context) {
         view.setHistory(session.history)
-        // 续接 id 等按启动记录补齐后（这里会随之重绘）再试一次自动加载
-        DispatchQueue.main.async { view.requestMoreIfNearTop() }
+        view.cwd = cwd
+        // 会话信息（CLI、续接 id）按启动记录补齐后这里会重绘：开始加载（先缓存、再合并电脑上的新消息）
+        if let pager { Task { await pager.start() } }
     }
 }
 
@@ -278,8 +318,12 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
     /// 第 0 段：对话记录（下拉按需加载，接在最上面）；第 1 段：终端画面的逻辑行。
     private var transcript: [ReflowLine] = []
     private var lines: [ReflowLine] = []
-    /// 划到顶附近时触发（加载更早的对话）。
+    /// 下拉时触发（加载更早的对话）。
     var onReachTop: (() -> Void)?
+    /// 长按菜单「下载 xxx」：行里认出的电脑文件路径。
+    var onDownload: ((String) -> Void)?
+    /// 会话工作目录（补全相对路径）。
+    var cwd: String?
     /// 长按菜单「选择文本…」：打开可自由框选的全文，定位到该行。
     var onSelectText: ((Int) -> Void)?
     /// 顶部「加载更早的输出」。
@@ -339,6 +383,24 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         header.transcript = status
     }
 
+    /// 整段对话换成新的（缓存 + 电脑上的新消息）：停在底部就仍在底部，否则保持正在看的内容不跳。
+    func setTranscript(_ rows: [ReflowLine]) {
+        let stick = followsBottom
+        let oldHeight = table.contentSize.height
+        let oldOffset = table.contentOffset.y
+        transcript = rows
+        UIView.performWithoutAnimation {
+            table.reloadData()
+            table.layoutIfNeeded()
+        }
+        if stick {
+            scrollToBottom()
+        } else {
+            table.contentOffset.y = max(-table.adjustedContentInset.top,
+                                        oldOffset + (table.contentSize.height - oldHeight))
+        }
+    }
+
     /// 把更早的一页对话接到最上面，保持用户正在看的内容不跳。
     func prependTranscript(_ rows: [ReflowLine]) {
         guard !rows.isEmpty else { return }
@@ -352,14 +414,8 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
             table.layoutIfNeeded()
         }
         table.contentOffset.y = oldOffset + (table.contentSize.height - oldHeight)
-        requestMoreIfNearTop()
     }
 
-    /// 内容不满一屏（无从下拉，如全屏程序只有一屏）时先自动加载一页；其余靠下拉。
-    func requestMoreIfNearTop() {
-        guard window != nil, onReachTop != nil, table.bounds.height > 0 else { return }
-        if table.contentSize.height < table.bounds.height { onReachTop?() }
-    }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -424,7 +480,6 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
             }
         }
         if stick { scrollToBottom() }
-        requestMoreIfNearTop()
     }
 
     private func scrollToBottom() {
@@ -443,8 +498,15 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         guard let picked = self.line(at: indexPath) else { return nil }
         let row = indexPath.section == 1 ? indexPath.row : 0
         let line = picked.text.string
+        let files = FilePathDetector.paths(in: line, cwd: cwd)
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: [
+            let downloads = files.map { path in
+                UIAction(title: "下载 \((path as NSString).lastPathComponent)",
+                         subtitle: path, image: UIImage(systemName: "arrow.down.circle")) { _ in
+                    self?.onDownload?(path)
+                }
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: downloads)] + [
                 UIAction(title: "复制这一行", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = line
                 },
