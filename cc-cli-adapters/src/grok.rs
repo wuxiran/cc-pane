@@ -116,11 +116,21 @@ fn run_help_probe(command: &str, prefix_args: &[String]) -> Option<String> {
     }
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
-    });
+    // 线程创建失败（如 Windows 提交额度耗尽）时不 panic，按探测失败处理（clippy.toml / issue #64）。
+    let reader = match std::thread::Builder::new()
+        .name("grok-help-probe".into())
+        .spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            text
+        }) {
+        Ok(handle) => handle,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
     let deadline = Instant::now() + HELP_PROBE_TIMEOUT;
     let status = loop {
         match child.try_wait() {
