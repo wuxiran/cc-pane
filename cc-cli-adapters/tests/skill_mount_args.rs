@@ -122,14 +122,35 @@ fn s(path: &Path) -> String {
 fn plugin_dir_clis_pass_mount_roots_directly() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let fx = Fixture::new();
-    for cli in ["grok", "omp"] {
-        let args = args_for(cli, &fx.ctx());
+    let args = args_for("omp", &fx.ctx());
+    assert_eq!(
+        values_after(&args, "--plugin-dir"),
+        vec![s(&fx.builtin), s(&fx.workspace)],
+    );
+}
+
+/// grok 1.0.x 顶层不认 `--plugin-dir`（传了 clap 拒绝启动）：顶层帮助探测不到它时（这里
+/// 可执行文件不存在，探测失败按新版处理）改为逐个技能链接进启动目录的 `.grok/skills/`。
+#[test]
+fn grok_without_top_level_plugin_dir_links_skills_into_launch_dir() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let fx = Fixture::new();
+    let args = args_for("grok", &fx.ctx());
+    assert!(values_after(&args, "--plugin-dir").is_empty());
+    let dir = cc_cli_adapters::project_skills::project_skills_dir_for(&fx.project, "grok");
+    for (name, root) in [
+        ("ccpanes-launch-task", &fx.builtin),
+        ("team-review", &fx.workspace),
+    ] {
+        let link = dir.join(name);
         assert_eq!(
-            values_after(&args, "--plugin-dir"),
-            vec![s(&fx.builtin), s(&fx.workspace)],
-            "{cli}"
+            fs::read_link(&link).unwrap(),
+            root.join("skills").join(name),
+            "{name}"
         );
     }
+    cc_cli_adapters::project_skills::release_session(&fx.data, "mount-session-1");
+    assert!(!fx.project.join(".grok").exists());
 }
 
 #[test]

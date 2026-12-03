@@ -201,6 +201,36 @@ fn log_launch_stage(
     );
 }
 
+/// 允许写项目级 MCP 文件的已登记根（docs/110）：本次的项目路径 + 所属工作空间的根目录与其中
+/// 未归档的项目。默认工作空间的 path 是数据目录本身，不算项目根。
+fn registered_mcp_roots(
+    project_path: &str,
+    workspace: Option<&crate::models::Workspace>,
+    data_dir: &Path,
+) -> Vec<String> {
+    let mut roots = vec![project_path.trim().to_string()];
+    if let Some(workspace) = workspace {
+        if let Some(path) = workspace
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && !Path::new(path).starts_with(data_dir))
+        {
+            roots.push(path.to_string());
+        }
+        roots.extend(
+            workspace
+                .projects
+                .iter()
+                .filter(|project| project.archived_at.is_none())
+                .map(|project| project.path.trim().to_string()),
+        );
+    }
+    roots.retain(|root| !root.is_empty());
+    roots.dedup();
+    roots
+}
+
 /// 本次会话是否挂载 CC-Panes 内置 skill。
 ///
 /// 内置 skill 物化在 `<data_dir>/skills/builtin`，按会话经 CLI 参数挂载
@@ -3181,9 +3211,12 @@ impl TerminalService {
             // launchId，共享文件里不落身份也不落 token（docs/104、docs/110 批 2）。force 不受
             // CCPANES_MCP_PROXY 灰度开关约束；ctl 缺失只降级（adapter 退回 HTTP 或不注入），绝不
             // 阻断开终端。其余维持灰度 + 错误上抛的原语义。
+            // antigravity 的全局文件（UserFile）同理：所有 agy 会话共享，必须走代理。
             let force_proxy = matches!(
                 injection_profile.mcp.ccpanes,
-                cc_cli_adapters::McpChannel::StdioProxy | cc_cli_adapters::McpChannel::ProjectFile
+                cc_cli_adapters::McpChannel::StdioProxy
+                    | cc_cli_adapters::McpChannel::ProjectFile
+                    | cc_cli_adapters::McpChannel::UserFile
             );
             let injected = super::ctl_sidecar::inject_mcp_proxy_options(
                 &mut adapter_options,
@@ -3998,6 +4031,24 @@ impl TerminalService {
                 let effective_prompt =
                     merge_session_prompts([launch_append_system_prompt.clone(), spec_prompt]);
                 let mut local_adapter_options = adapter_options.clone();
+                // 显式 launch cwd：从 cwd 读项目配置的 CLI 要把 MCP 文件写在这里
+                // （CliAdapterContext::launch_dir；没有时退回工作空间 / 项目路径，与 local_cwd 同口径）。
+                if let Some(cwd) = launch_cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+                    local_adapter_options.insert(
+                        cc_cli_adapters::LAUNCH_CWD_OPTION.to_string(),
+                        serde_json::Value::String(cwd.to_string()),
+                    );
+                }
+                // 项目级 MCP 文件只准写进已登记的根：工作空间根 + 其中的项目 + 本次的项目路径
+                // （默认工作空间的 path 是数据目录，不算）。
+                local_adapter_options.insert(
+                    cc_cli_adapters::REGISTERED_ROOTS_OPTION.to_string(),
+                    serde_json::json!(registered_mcp_roots(
+                        project_path,
+                        resolved_workspace.as_ref(),
+                        self.app_paths.data_dir(),
+                    )),
+                );
                 if cli_tool == CliTool::Claude && provider_plan.mode == ProviderMode::Managed {
                     local_adapter_options.insert(
                         cc_cli_adapters::MANAGED_PROVIDER_ENV_OPTION.to_string(),
@@ -4098,6 +4149,31 @@ impl TerminalService {
                     "started",
                 );
                 let mut result = adapter.build_command(&ctx)?;
+                for notice in cc_cli_adapters::launch_notices::take(&session_id) {
+                    warn!(
+                        session_id = %session_id,
+                        cli_tool = cli_tool.as_id(),
+                        kind = notice.kind,
+                        reason = notice.reason,
+                        "{}",
+                        notice.message
+                    );
+                    if let Some(emitter) = self.emitter.read().as_ref() {
+                        let _ = emitter.emit(
+                            EV::TERMINAL_LAUNCH_WARNING,
+                            serde_json::json!({
+                                "kind": notice.kind,
+                                "reason": notice.reason,
+                                "message": notice.message,
+                                "sessionId": session_id,
+                                "launchId": launch_id,
+                                "projectPath": project_path,
+                                "cliTool": cli_tool.as_id(),
+                                "runtimeKind": runtime_kind,
+                            }),
+                        );
+                    }
+                }
                 log_launch_stage(
                     launch_id,
                     Some(&session_id),
@@ -8642,7 +8718,7 @@ mod tests {
         .unwrap();
         service.set_sidecar_resource_dir(resource_dir);
 
-        // Grok 本机消费挂载（--plugin-dir），只在 WSL 这种不经 adapter 的运行时回退。
+        // Grok 本机消费挂载（1.0.x 链接进 .grok/skills，旧版 --plugin-dir），只在 WSL 这种不经 adapter 的运行时回退。
         let prompt = service
             .portable_bundled_skill_prompt(CliTool::Grok, "wsl", None, true)
             .expect("Grok over WSL should receive the session-prompt fallback");

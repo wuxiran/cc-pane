@@ -269,7 +269,10 @@ fn check_http_pass(
     project: &Path,
 ) {
     let mcp = &p.mcp;
-    if !matches!(mcp.ccpanes, McpChannel::None | McpChannel::StdioProxy) {
+    // 用户级文件 + ctl 代理（antigravity）：全局文件被所有会话共享，只写代理条目、不写 token，
+    // 证据由代理轮（check_proxy_pass）给出。
+    let proxy_only = mcp.ccpanes == McpChannel::UserFile && mcp.ctl_proxy;
+    if !matches!(mcp.ccpanes, McpChannel::None | McpChannel::StdioProxy) && !proxy_only {
         expect(failures, cli, "ccpanes MCP", corpus.contains(TOKEN));
     }
     if mcp.shared && mcp.supports_transport(McpTransport::StdioBridge) {
@@ -308,7 +311,9 @@ fn check_http_pass(
         // 项目级技能目录（Codex，docs/110 §7 #1）：argv 里出现路径不算数（codex 0.169.0
         // 会忽略指向别处的 `skills.config`），必须真的在测试项目的 `.agents/skills/` 里
         // 落下可读到正文的链接。
-        let skill = project.join(".agents/skills/guard-skill");
+        // Codex 读 `.agents/skills`，Grok 1.0.x 读 `.grok/skills`（各链各的，不互相当成用户内容）。
+        let skill = cc_cli_adapters::project_skills::project_skills_dir_for(project, cli)
+            .join("guard-skill");
         let linked = fs::symlink_metadata(&skill).is_ok_and(|meta| meta.file_type().is_symlink())
             && fs::read_to_string(skill.join("SKILL.md"))
                 .is_ok_and(|body| body.contains(SKILL_BODY_MARKER));

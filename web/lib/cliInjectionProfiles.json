@@ -1,7 +1,7 @@
 {
   "antigravity": {
     "mcp": {
-      "ccpanes": "projectFile",
+      "ccpanes": "userFile",
       "ctlProxy": true,
       "isolation": "declareOnly",
       "launchIdentity": true,
@@ -170,7 +170,7 @@
   },
   "gemini": {
     "mcp": {
-      "ccpanes": "projectFile",
+      "ccpanes": "sessionFile",
       "ctlProxy": true,
       "isolation": "full",
       "launchIdentity": true,
@@ -230,7 +230,7 @@
       }
     },
     "skills": {
-      "mount": "pluginDir",
+      "mount": "projectFile",
       "nativeSources": [],
       "promptFallback": true
     }

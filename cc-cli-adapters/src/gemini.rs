@@ -27,7 +27,7 @@ impl GeminiAdapter {
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: false,
-                // 项目 `.gemini/settings.json` 收据驱动注入（docs/110 批 2）
+                // 按会话 system-defaults 文件注入（GEMINI_CLI_SYSTEM_DEFAULTS_PATH）
                 supports_mcp: true,
                 supports_system_prompt: false,
                 supports_workspace: false,
@@ -86,8 +86,9 @@ impl CliToolAdapter for GeminiAdapter {
     }
 
     /// docs/110：
-    /// - MCP（批 2）：项目 `.gemini/settings.json`，同项目会话共享；ccpanes 经 ctl stdio 代理（launchId
-    ///   经 `env` 块转发）；远程 HTTP / SSE 带字面请求头。
+    /// - MCP：按会话 system-defaults 文件（`GEMINI_CLI_SYSTEM_DEFAULTS_PATH`），每会话一份；
+    ///   ccpanes 经 ctl stdio 代理（launchId 经 `env` 块转发）或 HTTP 占位符；远程 HTTP / SSE 的
+    ///   请求头写成 `${VAR}` 占位符。
     /// - 隔离（批 3）：`--allowed-mcp-server-names` 按次启动白名单，用户 / 扩展 / 项目里的其他
     ///   server 一律不连（gemini-cli `packages/cli/src/config/config.ts`：给了这个参数就覆盖
     ///   `mcp.allowed`，且不再看 `mcp.excluded`）。
@@ -96,6 +97,7 @@ impl CliToolAdapter for GeminiAdapter {
         use crate::injection_profile::*;
         let mut profile = InjectionProfile::unsupported();
         profile.mcp = project_file_mcp(true, true, vec![McpTransport::Sse]);
+        profile.mcp.ccpanes = McpChannel::SessionFile;
         profile.mcp.isolation = McpIsolation::Full;
         profile
     }
@@ -119,10 +121,11 @@ impl CliToolAdapter for GeminiAdapter {
             args.push(prompt.clone());
         }
 
-        // MCP（docs/110 批 2，低优先）：项目 `.gemini/settings.json` 的 `mcpServers`
-        // （google-gemini/gemini-cli docs/tools/mcp-server.md）：`httpUrl` = HTTP、`url` = SSE。
-        // Gemini 只在 `env` 块里展开 `$VAR`，并会清洗 stdio 子进程的敏感环境变量，所以 ccpanes
-        // 走 ctl stdio 代理并在 `env` 里显式转发实例与 launchId。项目设置只在受信任文件夹生效。
+        // MCP：按会话的 system-defaults 文件（`GEMINI_CLI_SYSTEM_DEFAULTS_PATH`，见
+        // project_mcp_dialects::GEMINI）：最低优先级层、`mcpServers` 按名浅合并，用户 / 项目设置
+        // 原样生效，项目目录里不写任何东西，也不受文件夹信任限制。ctl 代理可用时走代理（Gemini
+        // 会清洗 stdio 子进程的敏感环境变量，`env` 块显式转发实例与 launchId），否则 HTTP 占位符。
+        // 需要支持该变量的 Gemini CLI（0.72.0 文档核对；0.1.x 不认，此时只是没有注入）。
         let mcp = crate::project_mcp::sync_for_launch(
             ctx,
             &crate::project_mcp_dialects::GEMINI,

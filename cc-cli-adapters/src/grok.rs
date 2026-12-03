@@ -18,6 +18,22 @@
 //!   ccpanes 的端口 / token / launchId 都写成占位符，真实值走本会话环境变量——文件里没有秘密，
 //!   并发会话也各带各的身份。`.mcp.json` 等 compat 来源优先级低于 config.toml，故选它。
 //!   此前写进用户级 `~/.grok/config.toml` 的旧条目首次启动时清掉（`migrate_legacy_user_mcp`）。
+//!
+//! 实机核对（grok 1.0.92，2026-12）：
+//! - 顶层（交互界面）**不再认 `--plugin-dir`**：`grok --plugin-dir <dir>` 直接 clap 报
+//!   `unexpected argument '--plugin-dir' found`。它只剩在 `grok agent`（「Run Grok without the
+//!   interactive UI」，ACP stdio / headless / serve）上，而且 leader 模式下忽略。
+//! - 交互入口没有任何按进程的技能通道：`GROK_CONFIG` / `GROK_CONFIG_PATH` 覆盖层只放行
+//!   `models` / `features` / `toolset` / `shell_environment_policy`，「cannot … add a discovery
+//!   source」，`[skills] paths` / `[plugins] paths` 都会被丢掉；换 `GROK_HOME` 会丢登录与会话。
+//! - 它会发现 `<cwd 到仓库根>/.grok|.agents|.claude|.cursor/skills/` 里的技能（符号链接的技能
+//!   目录会跟随；项目技能要文件夹信任，与项目 `.grok/config.toml` 的 MCP 同一道门）。
+//! - 所以技能按版本分流（[`GrokSkillChannel`]）：探测顶层 `--help`，列了 `--plugin-dir` 的旧版照旧传；
+//!   否则逐个链接进**已登记的**启动目录的 `.grok/skills/<name>`（收据 + exclude + 会话租约，
+//!   [`crate::project_skills`]），写不了时推「Grok 这个版本无法按会话挂技能」启动提示。
+//! - `--always-approve`、`-r/--resume`、`-s/--session-id`、`-m/--model`、`--rules`、
+//!   `--reasoning-effort`、`--max-turns` 在 1.0.92 顶层 `--help` 里都还在；MCP 仍读项目
+//!   `.grok/config.toml`（`grok inspect` 实测列出 `${VAR}` 形式的条目）。
 
 use crate::{
     CcPaneEvent, CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities,
@@ -29,6 +45,8 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use toml_edit::{DocumentMut, Item};
 use tracing::{info, warn};
 
@@ -49,6 +67,99 @@ fn screen_mode_from_options(options: &HashMap<String, serde_json::Value>) -> Str
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| matches!(value.as_str(), "fullscreen" | "minimal" | "inherit"))
         .unwrap_or_else(|| "fullscreen".to_string())
+}
+
+/// 技能挂载根经什么通道进 Grok 的交互会话（按安装的 Grok 能力分流，见模块头）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrokSkillChannel {
+    /// 旧版：顶层 `--plugin-dir <root>`（可重复，挂载根本身是 Claude 插件布局）。
+    PluginDirFlag,
+    /// 1.0.x：顶层没有 `--plugin-dir`，链接进已登记启动目录的 `.grok/skills/<name>`。
+    ProjectSkillLinks,
+}
+
+/// 顶层 `--help` 探测的超时：卡住就当探测失败（按新版处理，至少保证会话能起来）。
+const HELP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 顶层 `--help` 是否列出 `--plugin-dir`。1.0.92 的顶层帮助只列子命令名，`grok agent` 的
+/// `--plugin-dir` 不会出现在这里，所以子串判断不会误中。
+fn help_lists_top_level_plugin_dir(help: &str) -> bool {
+    help.contains("--plugin-dir")
+}
+
+/// 探测结果 → 通道。探测失败（`None`）按新版处理：宁可这次没技能，也不能让 clap 拒掉整个启动。
+fn skill_channel_from_probe(top_level_plugin_dir: Option<bool>) -> GrokSkillChannel {
+    if top_level_plugin_dir == Some(true) {
+        GrokSkillChannel::PluginDirFlag
+    } else {
+        GrokSkillChannel::ProjectSkillLinks
+    }
+}
+
+/// 跑 `<command> <prefix_args…> --help`，返回 stdout；失败 / 超时返回 None。
+fn run_help_probe(command: &str, prefix_args: &[String]) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(command);
+    cmd.args(prefix_args)
+        .arg("--help")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let deadline = Instant::now() + HELP_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = reader.join().ok()?;
+    (status.success() && !text.trim().is_empty()).then_some(text)
+}
+
+/// 顶层是否认 `--plugin-dir`。按（可执行文件, mtime）进程内缓存：升级 Grok 后会重新探测。
+fn top_level_plugin_dir_supported(command: &str, prefix_args: &[String]) -> Option<bool> {
+    type Key = (String, Vec<String>, Option<SystemTime>);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Option<bool>>>> = OnceLock::new();
+    let mtime = fs::metadata(command).and_then(|meta| meta.modified()).ok();
+    let key = (command.to_string(), prefix_args.to_vec(), mtime);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+    {
+        return *hit;
+    }
+    let probed = run_help_probe(command, prefix_args)
+        .as_deref()
+        .map(help_lists_top_level_plugin_dir);
+    info!(command, top_level_plugin_dir = ?probed, "grok: probed top-level --help for --plugin-dir");
+    cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(key, probed);
+    probed
 }
 
 pub struct GrokAdapter {
@@ -280,6 +391,184 @@ impl GrokAdapter {
         file_name.push(suffix);
         path.with_file_name(file_name)
     }
+
+    /// 本次技能走哪个通道。没有可挂的技能时不探测（不白跑一次 `grok --help`）。
+    fn skill_channel_for(ctx: &CliAdapterContext) -> GrokSkillChannel {
+        if !ctx
+            .skill_mount_paths
+            .iter()
+            .any(|path| Path::new(path).is_dir())
+        {
+            return GrokSkillChannel::ProjectSkillLinks;
+        }
+        let probed = ctx
+            .resolve_launch("grok", Vec::new())
+            .ok()
+            .and_then(|(command, prefix)| top_level_plugin_dir_supported(&command, &prefix));
+        skill_channel_from_probe(probed)
+    }
+
+    /// 1.0.x：把挂载根里的技能链接进启动目录的 `.grok/skills/<name>`。只写已登记的项目 /
+    /// 工作空间根（与项目 MCP 同一套判定：不写 `$HOME`、`/`、未登记目录）；写不了或一个都没
+    /// 链上时推启动提示。会话结束由终端服务的 `project_skills::release_session` 按租约收掉。
+    fn link_project_skills(ctx: &CliAdapterContext) {
+        if crate::skill_mounts::mount_skill_dirs(&ctx.skill_mount_paths).is_empty() {
+            return;
+        }
+        let dir = ctx.launch_dir();
+        let notice = |reason: &'static str, detail: &str| {
+            warn!(session_id = %ctx.session_id, dir, reason, "grok: CC-Panes skills not mounted");
+            crate::launch_notices::push(
+                &ctx.session_id,
+                crate::launch_notices::LaunchNotice {
+                    kind: crate::launch_notices::SKILLS_NOT_MOUNTED,
+                    reason,
+                    message: format!(
+                        "Grok 这个版本无法按会话挂技能：{detail}，这次没挂 CC-Panes 技能（{dir}）"
+                    ),
+                },
+            );
+        };
+        if dir.is_empty() {
+            notice("launchDirNotRegistered", "没有启动目录");
+            return;
+        }
+        if let Err(reason) = crate::project_mcp::project_file_allowed(
+            ctx,
+            &crate::project_mcp_dialects::GROK,
+            Path::new(dir),
+        ) {
+            notice(reason, "启动目录不是项目或工作空间根目录");
+            return;
+        }
+        let outcome = crate::project_skills::sync_for_launch(
+            "grok",
+            &ctx.data_dir,
+            &ctx.session_id,
+            Path::new(dir),
+            &ctx.skill_mount_paths,
+        );
+        if outcome.linked.is_empty() {
+            notice("linkFailed", "没能链接进启动目录的 .grok/skills");
+        } else if !outcome.skipped.is_empty() {
+            warn!(
+                session_id = %ctx.session_id,
+                skipped = ?outcome.skipped,
+                "grok: some CC-Panes skills were not linked into .grok/skills (user content / tracked / unsafe name)"
+            );
+        }
+    }
+
+    fn build_command_with_channel(
+        &self,
+        ctx: &CliAdapterContext,
+        skill_channel: GrokSkillChannel,
+    ) -> Result<CliCommandResult> {
+        // Wallpaper transparency is handled by the terminal renderer; keep
+        // Grok's native full TUI behavior.
+        let mut args = Vec::new();
+
+        crate::push_model_arg(&mut args, ctx);
+
+        // MCP：项目级 `.grok/config.toml`（见模块头）。隔离请求只能声明：per-launch disable
+        // 做不到，写进项目文件的 enabled=false 会影响同项目的其他会话（由写入器统一 warn）。
+        Self::migrate_legacy_user_mcp(ctx);
+        let mcp = crate::project_mcp::sync_for_launch(
+            ctx,
+            &crate::project_mcp_dialects::GROK,
+            &crate::project_mcp::ccpanes_http(ctx),
+        );
+
+        // Resume 优先；新会话由 CC-Panes 预发确定性 id（同 Claude 模式）
+        if let Some(ref rid) = ctx.resume_id {
+            args.push("--resume".to_string());
+            args.push(rid.clone());
+        } else if let Some(ref issued) = ctx.issued_session_id {
+            args.push("--session-id".to_string());
+            args.push(issued.clone());
+        }
+
+        if ctx.yolo_mode {
+            args.push("--always-approve".to_string());
+        }
+
+        // `--rules`：追加到 system prompt（Grok 的 --append-system-prompt 等价物）
+        if let Some(prompt) = ctx
+            .append_system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+        {
+            args.push("--rules".to_string());
+            args.push(prompt.to_string());
+        }
+
+        // 技能挂载（docs/110 批 1）：按版本分流（见模块头）。旧版顶层 `--plugin-dir <PATH>`
+        // 可重复、挂载根直接传；1.0.x 顶层没有这个参数（传了 clap 直接拒绝启动），改链接进项目。
+        match skill_channel {
+            GrokSkillChannel::PluginDirFlag => {
+                for plugin_dir in &ctx.skill_mount_paths {
+                    if Path::new(plugin_dir).is_dir() {
+                        args.push("--plugin-dir".to_string());
+                        args.push(plugin_dir.clone());
+                    }
+                }
+            }
+            GrokSkillChannel::ProjectSkillLinks => Self::link_project_skills(ctx),
+        }
+
+        // effort → `--reasoning-effort <v>`（实机 --help 确认该 flag 存在，别名 --effort）。
+        // 与 codex 不同：Grok 未在 --help 里声明取值枚举，实测传非法值也不被 clap 拒绝
+        // （先撞的是未登录错误），故按自由字符串透传 CC-Panes 的档位名，不做映射收窄。
+        if let Some(effort) = crate::effort_from_options(&ctx.adapter_options) {
+            args.push("--reasoning-effort".to_string());
+            args.push(effort);
+        }
+
+        // maxTurns → `--max-turns <N>`（实机 --help 确认）
+        if let Some(max_turns) = crate::max_turns_from_options(&ctx.adapter_options) {
+            args.push("--max-turns".to_string());
+            args.push(max_turns.to_string());
+        }
+
+        // verbose 无对应 flag（Grok 只有 --debug / --debug-file，语义是写调试日志而非
+        // 终端详细输出），故不映射；能力位 supports_verbose_flag=false 让前端置灰。
+
+        // extraArgs 追加在位置参数 prompt 之前（逃生阀：用户可自行补任何 flag）
+        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
+
+        // [PROMPT] 位置参数（必须在所有 --option 之后）
+        if let Some(ref prompt) = ctx.initial_prompt {
+            args.push(prompt.clone());
+        }
+
+        let (command, args) = ctx.resolve_launch("grok", args)?;
+
+        // Grok 的托管会话默认使用 fullscreen；滚轮是否可用由终端的
+        // alternate-buffer / mouse-report / viewport 链路独立决定。
+        let mut env_inject = mcp.env;
+        let screen_mode = screen_mode_from_options(&ctx.adapter_options);
+        if screen_mode != "inherit" {
+            env_inject.insert(GROK_SCREEN_MODE_ENV.to_string(), screen_mode);
+        }
+
+        info!(
+            session_id = %ctx.session_id,
+            command = %command,
+            resume_id = ?ctx.resume_id,
+            issued_session_id = ?ctx.issued_session_id,
+            screen_mode_env = ?env_inject.get(GROK_SCREEN_MODE_ENV),
+            args = ?crate::redact_args_for_log(&args),
+            "grok: build_command result"
+        );
+
+        Ok(CliCommandResult {
+            command,
+            args,
+            env_remove: vec![],
+            env_inject,
+        })
+    }
 }
 
 /// 把被删表头上方的注释挂到文档顺序里的下一张表上（没有就放到文件末尾）。
@@ -350,14 +639,16 @@ impl CliToolAdapter for GrokAdapter {
     /// docs/110 当前注入面，守卫见 tests/injection_profile_honesty.rs。
     /// - MCP（批 2）：项目级 `.grok/config.toml`（同项目会话共享），ccpanes 与远程请求头都用
     ///   `${VAR}` 占位符，各会话展开成自己的端口 / token / launchId；没有 SSE；隔离只能声明。
-    /// - 技能（批 1）：挂载根经 `--plugin-dir`（Claude 插件布局）；`--rules` 是提示词通道。WSL 不经
-    ///   adapter、不传挂载，技能只靠提示词回退（Partial），MCP 只有 ccpanes（Partial）。
+    /// - 技能（批 1）：1.0.x 链接进已登记启动目录的 `.grok/skills/<name>`（项目文件，收据 + 租约）；
+    ///   顶层还认 `--plugin-dir` 的旧版照旧经参数传挂载根（按 `--help` 探测分流，见模块头）。
+    ///   `--rules` 是提示词通道。WSL 不经 adapter、不传挂载，技能只靠提示词回退（Partial），
+    ///   MCP 只有 ccpanes（Partial）。
     fn injection_profile(&self) -> crate::InjectionProfile {
         use crate::injection_profile::*;
         InjectionProfile {
             mcp: project_file_mcp(false, true, vec![]),
             skills: SkillsInjection {
-                mount: SkillMount::PluginDir,
+                mount: SkillMount::ProjectFile,
                 prompt_fallback: true,
                 native_sources: vec![],
             },
@@ -384,105 +675,7 @@ impl CliToolAdapter for GrokAdapter {
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        // Wallpaper transparency is handled by the terminal renderer; keep
-        // Grok's native full TUI behavior.
-        let mut args = Vec::new();
-
-        crate::push_model_arg(&mut args, ctx);
-
-        // MCP：项目级 `.grok/config.toml`（见模块头）。隔离请求只能声明：per-launch disable
-        // 做不到，写进项目文件的 enabled=false 会影响同项目的其他会话（由写入器统一 warn）。
-        Self::migrate_legacy_user_mcp(ctx);
-        let mcp = crate::project_mcp::sync_for_launch(
-            ctx,
-            &crate::project_mcp_dialects::GROK,
-            &crate::project_mcp::ccpanes_http(ctx),
-        );
-
-        // Resume 优先；新会话由 CC-Panes 预发确定性 id（同 Claude 模式）
-        if let Some(ref rid) = ctx.resume_id {
-            args.push("--resume".to_string());
-            args.push(rid.clone());
-        } else if let Some(ref issued) = ctx.issued_session_id {
-            args.push("--session-id".to_string());
-            args.push(issued.clone());
-        }
-
-        if ctx.yolo_mode {
-            args.push("--always-approve".to_string());
-        }
-
-        // `--rules`：追加到 system prompt（Grok 的 --append-system-prompt 等价物）
-        if let Some(prompt) = ctx
-            .append_system_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|prompt| !prompt.is_empty())
-        {
-            args.push("--rules".to_string());
-            args.push(prompt.to_string());
-        }
-
-        // 技能挂载（docs/110 批 1）：Grok 原生兼容 Claude 插件布局，`--plugin-dir <PATH>`
-        // 可重复（docs.x.ai/build/features/skills-plugins-marketplaces），挂载根直接传。
-        for plugin_dir in &ctx.skill_mount_paths {
-            if Path::new(plugin_dir).is_dir() {
-                args.push("--plugin-dir".to_string());
-                args.push(plugin_dir.clone());
-            }
-        }
-
-        // effort → `--reasoning-effort <v>`（实机 --help 确认该 flag 存在，别名 --effort）。
-        // 与 codex 不同：Grok 未在 --help 里声明取值枚举，实测传非法值也不被 clap 拒绝
-        // （先撞的是未登录错误），故按自由字符串透传 CC-Panes 的档位名，不做映射收窄。
-        if let Some(effort) = crate::effort_from_options(&ctx.adapter_options) {
-            args.push("--reasoning-effort".to_string());
-            args.push(effort);
-        }
-
-        // maxTurns → `--max-turns <N>`（实机 --help 确认）
-        if let Some(max_turns) = crate::max_turns_from_options(&ctx.adapter_options) {
-            args.push("--max-turns".to_string());
-            args.push(max_turns.to_string());
-        }
-
-        // verbose 无对应 flag（Grok 只有 --debug / --debug-file，语义是写调试日志而非
-        // 终端详细输出），故不映射；能力位 supports_verbose_flag=false 让前端置灰。
-
-        // extraArgs 追加在位置参数 prompt 之前（逃生阀：用户可自行补任何 flag）
-        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
-
-        // [PROMPT] 位置参数（必须在所有 --option 之后）
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("grok", args)?;
-
-        // Grok 的托管会话默认使用 fullscreen；滚轮是否可用由终端的
-        // alternate-buffer / mouse-report / viewport 链路独立决定。
-        let mut env_inject = mcp.env;
-        let screen_mode = screen_mode_from_options(&ctx.adapter_options);
-        if screen_mode != "inherit" {
-            env_inject.insert(GROK_SCREEN_MODE_ENV.to_string(), screen_mode);
-        }
-
-        info!(
-            session_id = %ctx.session_id,
-            command = %command,
-            resume_id = ?ctx.resume_id,
-            issued_session_id = ?ctx.issued_session_id,
-            screen_mode_env = ?env_inject.get(GROK_SCREEN_MODE_ENV),
-            args = ?crate::redact_args_for_log(&args),
-            "grok: build_command result"
-        );
-
-        Ok(CliCommandResult {
-            command,
-            args,
-            env_remove: vec![],
-            env_inject,
-        })
+        self.build_command_with_channel(ctx, Self::skill_channel_for(ctx))
     }
 
     // ============ cc-pane 抽象事件映射 ============
@@ -867,6 +1060,206 @@ url = "https://example.com/mcp"
         assert!(!GrokAdapter::is_ccpanes_mcp_url(
             "http://127.0.0.1:9000/mcp"
         ));
+    }
+
+    // ============ 技能通道按版本分流（grok 1.0.92 顶层不认 --plugin-dir） ============
+
+    /// grok 1.0.92 顶层 `--help` 的节选（2026-12 实机）：没有 `--plugin-dir`，它只在 `grok agent` 下。
+    const HELP_1_0_92: &str = "Grok Build TUI\n\nUsage: grok [OPTIONS] [PROMPT]... [COMMAND]\n\n\
+Options:\n      --add-dir <DIR>\n      --always-approve\n          Auto-approve all tool executions\n\
+  -m, --model <MODEL>\n      --max-turns <N>\n  -r, --resume [<SESSION_ID_OR_TITLE>]\n\
+      --reasoning-effort <EFFORT>\n      --rules <RULES>\n  -s, --session-id <SESSION_ID>\n\n\
+Commands:\n  agent        Run Grok without the interactive UI\n  mcp          Manage MCP server configurations\n\
+  plugin       Manage plugins and marketplace sources\n";
+
+    /// 认顶层 `--plugin-dir` 的旧版帮助。
+    const HELP_LEGACY: &str =
+        "Usage: grok [OPTIONS] [PROMPT]...\n\nOptions:\n      --always-approve\n\
+      --plugin-dir <PATH>\n          Load a plugin from a directory\n  -m, --model <MODEL>\n";
+
+    struct SkillFixture {
+        _root: tempfile::TempDir,
+        project: PathBuf,
+        data: PathBuf,
+        mount: PathBuf,
+    }
+
+    fn skill_fixture() -> SkillFixture {
+        let root = tempdir().unwrap();
+        let project = root.path().join("project");
+        let data = root.path().join("data");
+        let mount = root.path().join("mount");
+        let skill = mount.join("skills").join("ccpanes-demo");
+        for dir in [&project, &data, &skill] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ccpanes-demo\ndescription: demo\n---\nbody\n",
+        )
+        .unwrap();
+        SkillFixture {
+            _root: root,
+            project,
+            data,
+            mount,
+        }
+    }
+
+    fn skill_context(fx: &SkillFixture, session: &str) -> CliAdapterContext {
+        let mut ctx = test_context(Some("/opt/grok/bin/grok"));
+        ctx.session_id = session.to_string();
+        ctx.project_path = fx.project.to_string_lossy().into_owned();
+        ctx.data_dir = fx.data.clone();
+        ctx.skill_mount_paths = vec![fx.mount.to_string_lossy().into_owned()];
+        ctx
+    }
+
+    fn plugin_dir_values(args: &[String]) -> Vec<&str> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "--plugin-dir")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn help_probe_detects_top_level_plugin_dir_only_on_legacy_builds() {
+        assert!(!help_lists_top_level_plugin_dir(HELP_1_0_92));
+        assert!(help_lists_top_level_plugin_dir(HELP_LEGACY));
+        assert_eq!(
+            skill_channel_from_probe(Some(false)),
+            GrokSkillChannel::ProjectSkillLinks
+        );
+        assert_eq!(
+            skill_channel_from_probe(Some(true)),
+            GrokSkillChannel::PluginDirFlag
+        );
+        // 探测失败按新版处理：不冒险传一个会被 clap 拒掉整个启动的参数。
+        assert_eq!(
+            skill_channel_from_probe(None),
+            GrokSkillChannel::ProjectSkillLinks
+        );
+    }
+
+    #[test]
+    fn legacy_channel_passes_plugin_dir() {
+        let fx = skill_fixture();
+        let ctx = skill_context(&fx, "grok-legacy");
+        let result = GrokAdapter::new()
+            .build_command_with_channel(&ctx, GrokSkillChannel::PluginDirFlag)
+            .unwrap();
+        assert_eq!(
+            plugin_dir_values(&result.args),
+            vec![fx.mount.to_str().unwrap()]
+        );
+        assert!(!crate::project_skills::project_skills_dir_for(&fx.project, "grok").exists());
+    }
+
+    #[test]
+    fn grok_1_0_92_links_skills_into_project_instead_of_plugin_dir() {
+        let fx = skill_fixture();
+        let mut ctx = skill_context(&fx, "grok-new");
+        ctx.yolo_mode = true;
+        ctx.issued_session_id = Some("11111111-2222-3333-4444-555555555555".into());
+        ctx.adapter_options
+            .insert("__ccpanesModelId".into(), "grok-4.5".into());
+        let result = GrokAdapter::new()
+            .build_command_with_channel(&ctx, GrokSkillChannel::ProjectSkillLinks)
+            .unwrap();
+
+        assert!(!result.args.iter().any(|arg| arg == "--plugin-dir"));
+        // 其余参数都是 1.0.92 顶层 `--help` 里还在的 flag。
+        for flag in ["--always-approve", "--session-id", "--model"] {
+            assert!(result.args.iter().any(|arg| arg == flag), "{flag}");
+            assert!(
+                HELP_1_0_92.contains(flag),
+                "{flag} missing from 1.0.92 help"
+            );
+        }
+        let link =
+            crate::project_skills::project_skills_dir_for(&fx.project, "grok").join("ccpanes-demo");
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert!(fs::read_to_string(link.join("SKILL.md"))
+            .unwrap()
+            .contains("body"));
+        assert!(crate::launch_notices::take("grok-new").is_empty());
+
+        // 会话结束按租约收掉链接与我们建的目录。
+        crate::project_skills::release_session(&fx.data, "grok-new");
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert!(!fx.project.join(".grok").exists());
+    }
+
+    #[test]
+    fn grok_1_0_92_warns_when_launch_dir_is_not_registered() {
+        let fx = skill_fixture();
+        let mut ctx = skill_context(&fx, "grok-unregistered");
+        ctx.adapter_options.insert(
+            crate::REGISTERED_ROOTS_OPTION.into(),
+            serde_json::json!([fx.data.to_string_lossy()]),
+        );
+        let result = GrokAdapter::new()
+            .build_command_with_channel(&ctx, GrokSkillChannel::ProjectSkillLinks)
+            .unwrap();
+
+        assert!(!result.args.iter().any(|arg| arg == "--plugin-dir"));
+        assert!(!fx.project.join(".grok").exists());
+        let notices = crate::launch_notices::take("grok-unregistered");
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, crate::launch_notices::SKILLS_NOT_MOUNTED);
+        assert_eq!(notices[0].reason, "launchDirNotRegistered");
+        assert!(notices[0].message.contains("Grok 这个版本无法按会话挂技能"));
+    }
+
+    #[test]
+    fn no_skills_means_no_probe_no_links_no_warning() {
+        let fx = skill_fixture();
+        let mut ctx = skill_context(&fx, "grok-noskills");
+        ctx.skill_mount_paths.clear();
+        assert_eq!(
+            GrokAdapter::skill_channel_for(&ctx),
+            GrokSkillChannel::ProjectSkillLinks
+        );
+        let result = GrokAdapter::new().build_command(&ctx).unwrap();
+        assert!(!result.args.iter().any(|arg| arg == "--plugin-dir"));
+        assert!(!fx.project.join(".grok").join("skills").exists());
+        assert!(crate::launch_notices::take("grok-noskills").is_empty());
+    }
+
+    /// 端到端：假 `grok` 可执行文件按版本打印不同的顶层帮助，build_command 据此分流。
+    #[cfg(unix)]
+    #[test]
+    fn build_command_probes_the_installed_grok_help() {
+        use std::os::unix::fs::PermissionsExt;
+        for (help, expect_plugin_dir) in [(HELP_1_0_92, false), (HELP_LEGACY, true)] {
+            let fx = skill_fixture();
+            let bin = fx.data.join("grok");
+            let help_file = fx.data.join("help.txt");
+            fs::write(&help_file, help).unwrap();
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = \"--help\" ] && cat '{}' && exit 0\nexit 2\n",
+                    help_file.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut ctx = skill_context(&fx, &format!("grok-probe-{expect_plugin_dir}"));
+            ctx.executable_override = Some(bin.to_string_lossy().into_owned());
+
+            let result = GrokAdapter::new().build_command(&ctx).unwrap();
+
+            assert_eq!(
+                result.args.iter().any(|arg| arg == "--plugin-dir"),
+                expect_plugin_dir
+            );
+            let linked = crate::project_skills::project_skills_dir_for(&fx.project, "grok")
+                .join("ccpanes-demo")
+                .exists();
+            assert_eq!(linked, !expect_plugin_dir);
+            crate::project_skills::release_session(&fx.data, &ctx.session_id);
+        }
     }
 
     // ============ cc-pane 抽象事件映射测试 ============

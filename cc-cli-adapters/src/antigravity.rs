@@ -32,8 +32,11 @@
 //!   启动直接失败。
 //! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）、hooks、
 //!   `--append-system-prompt` 类能力（agy 无对应 flag）。
-//! - MCP：工作区 `.agents/mcp_config.json`（见 build_command；1.5.14 实测会拉起其中的 stdio
-//!   server，尽管内置文档只写了 `~/.gemini/config/mcp_config.json` 与插件）。
+//! - MCP：**1.5.22 实测只读全局 `<gemini 目录>/config/mcp_config.json`**，工作区
+//!   `.agents/mcp_config.json` 不读（`agy mcp list` 为空）。注入走 [`crate::antigravity_mcp`]
+//!   的所有权收据合并；旧版本写进项目的那份按收据清理。
+//! - 技能：agy 扫 `--add-dir` 工作区根的 `.agents/skills/<name>/SKILL.md`，但**不跟随目录
+//!   符号链接**，staging 里这一份用真实拷贝（[`crate::skill_mounts::StagingLayout::agents_skills`]）。
 //! - ACP：agy 原生提供 `agy acp`，已在「对 agent 说」引擎表登记（src-tauri
 //!   acp_chat_commands.rs），与本适配器的终端启动面无关。
 
@@ -72,12 +75,7 @@ pub fn antigravity_provider_args(provider: Option<&crate::CliProvider>) -> Vec<S
     let Some(provider) = provider else {
         return Vec::new();
     };
-    if let Some(dir) = provider
-        .config_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_file())
-    {
+    if let Some(dir) = gemini_dir_override(Some(provider)) {
         return vec![ANTIGRAVITY_GEMINI_DIR_FLAG.to_string(), dir.to_string()];
     }
     if provider
@@ -91,6 +89,16 @@ pub fn antigravity_provider_args(provider: Option<&crate::CliProvider>) -> Vec<S
         ];
     }
     Vec::new()
+}
+
+/// 登录账号的 `--gemini_dir` 目录（换掉 `~/.gemini`）；没有时 None。全局 MCP 配置跟着它走
+/// （[`crate::antigravity_mcp::gemini_dir`]）。
+pub(crate) fn gemini_dir_override(provider: Option<&crate::CliProvider>) -> Option<&str> {
+    provider?
+        .config_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_file())
 }
 
 pub struct AntigravityAdapter {
@@ -117,7 +125,7 @@ impl AntigravityAdapter {
                 supports_provider: true,
                 // --conversation 已接线，但没有 resume id 来源
                 supports_resume: false,
-                // 工作区 `.agents/mcp_config.json` 收据驱动注入（docs/110 批 2）
+                // 全局 `~/.gemini/config/mcp_config.json`，所有权收据合并（antigravity_mcp）
                 supports_mcp: true,
                 // agy 无 --append-system-prompt 类 flag
                 supports_system_prompt: false,
@@ -156,14 +164,15 @@ impl CliToolAdapter for AntigravityAdapter {
     }
 
     /// docs/110：
-    /// - MCP（批 2）：工作区 `.agents/mcp_config.json`，同项目会话共享；ccpanes 经 ctl stdio 代理
-    ///   （launchId 来自各会话环境变量）；远程只有 Streamable HTTP（`serverUrl`），请求头为字面值；
-    ///   隔离只能声明。
+    /// - MCP：全局 `<gemini 目录>/config/mcp_config.json`（agy 不读工作区文件），所有 agy 会话
+    ///   共享；ccpanes 只经 ctl stdio 代理（launchId 来自各会话环境变量，文件不落身份 / token）；
+    ///   远程只有 Streamable HTTP（`serverUrl`），请求头为字面值；隔离只能声明。
     /// - 技能（批 1）：每会话 staging 的 `--add-dir`；没有会话提示词通道。WSL / SSH 只能裸启动。
     fn injection_profile(&self) -> crate::InjectionProfile {
         use crate::injection_profile::*;
         let mut profile = InjectionProfile::unsupported();
         profile.mcp = project_file_mcp(true, true, vec![]);
+        profile.mcp.ccpanes = McpChannel::UserFile;
         profile.skills.mount = SkillMount::AddDir;
         profile
     }
@@ -219,13 +228,8 @@ impl CliToolAdapter for AntigravityAdapter {
         // model / effort / append_system_prompt 有意不消费（见模块头），
         // 静默忽略好过拼出 agy 不认的参数导致启动即崩。
 
-        // MCP（docs/110 批 2）：工作区 `.agents/mcp_config.json`（antigravity.google/docs/mcp），
-        // 远程用 `serverUrl`、不支持 SSE；文档未写环境变量展开，ccpanes 走 ctl stdio 代理。
-        let mcp = crate::project_mcp::sync_for_launch(
-            ctx,
-            &crate::project_mcp_dialects::ANTIGRAVITY,
-            &crate::project_mcp::ccpanes_proxy_or_http(ctx),
-        );
+        // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
+        let mcp = crate::antigravity_mcp::sync_for_launch(ctx);
 
         let (command, args) = ctx.resolve_launch(ANTIGRAVITY_EXECUTABLE, args)?;
 
@@ -454,7 +458,7 @@ mod tests {
         assert!(caps.supports_yolo);
         assert!(caps.supports_provider);
         assert!(!caps.supports_resume);
-        // docs/110 批 2：工作区 `.agents/mcp_config.json` 注入
+        // 全局 `~/.gemini/config/mcp_config.json` 注入
         assert!(caps.supports_mcp);
         assert!(!caps.supports_system_prompt);
         assert!(!caps.supports_workspace);
@@ -467,7 +471,7 @@ mod tests {
         assert!(!caps.supports_verbose_option);
         assert!(!caps.supports_max_turns_option);
         assert_eq!(caps.compatible_provider_types, vec!["gemini".to_string()]);
-        // 拿到了 ccpanes MCP（项目文件），可以回报结果
+        // 拿到了 ccpanes MCP（全局文件 + ctl 代理），可以回报结果
         assert!(adapter.can_report_task_result());
         assert!(adapter.global_skills_dir().is_none());
     }

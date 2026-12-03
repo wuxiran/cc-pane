@@ -21,8 +21,9 @@ pub enum McpChannel {
     SessionFile,
     /// 项目级配置文件，靠收据增删（omp `.omp/mcp.json`）。同项目会话共享一份。
     ProjectFile,
-    /// 用户级配置文件（Cursor `~/.cursor/mcp.json`、Grok `~/.grok/config.toml`），
-    /// 持久且所有会话共享。新接入一律不用。
+    /// 用户级配置文件，持久且所有会话共享。新接入一律不用——唯一例外是 Antigravity：
+    /// agy 只读全局 `~/.gemini/config/mcp_config.json`，按所有权收据合并且 ccpanes 只走
+    /// ctl stdio 代理（文件里不落 token / 身份）。
     UserFile,
     /// 只能经 cc-panes-ctl 的 stdio 代理（jcode 只认 stdio；条目写在项目级文件里）。
     StdioProxy,
@@ -68,7 +69,8 @@ pub enum SkillMount {
     AddDir,
     /// 配置里的数组键（OpenCode 每会话配置的 `skills.paths`）。
     ConfigArray,
-    /// 写项目级技能目录（Codex：链接进 `.agents/skills/<name>`，收据 + exclude + 会话租约）。
+    /// 写项目级技能目录（Codex：链接进 `.agents/skills/<name>`；Grok 1.0.x：`.grok/skills/<name>`；
+    /// 收据 + exclude + 会话租约）。
     ProjectFile,
     /// 不消费挂载路径。
     None,

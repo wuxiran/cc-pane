@@ -61,6 +61,36 @@ pub struct McpDialect {
     /// adapter 自己用按次启动的白名单参数实现隔离（Gemini `--allowed-mcp-server-names`），
     /// 写入器不再告警「隔离做不到」（docs/110 批 3）。
     pub launch_allowlist: bool,
+    /// 项目文件写在哪个目录：true = CLI 的启动目录（[`CliAdapterContext::launch_dir`]，CLI 从
+    /// cwd 读项目配置）；false = `project_path`（CLI 经参数钉死了工作区，Cursor `--workspace`）。
+    pub at_launch_dir: bool,
+    /// CLI 只认 git 仓库根的项目文件（Kimi Code：仓库子目录里读的是仓库根的那份）：
+    /// 启动目录在仓库里但不是仓库根时不写。
+    pub reads_git_root: bool,
+    /// 按会话的配置文件通道（不往用户目录写任何东西，优先于项目文件）。
+    pub session_file: Option<SessionFile>,
+}
+
+/// 按会话配置文件通道：本次的条目渲染进 `<data_dir>/cli-adapters/session-mcp/<会话>/<file_name>`，
+/// 经环境变量 `env` 指给 CLI；会话结束由 [`release_session`] 删除。
+#[derive(Clone, Copy)]
+pub struct SessionFile {
+    pub env: &'static str,
+    pub file_name: &'static str,
+    /// 这个环境变量原本指向（或缺省指向）的文件：它的内容作为底，本次条目叠在上面，
+    /// 换掉指向不会丢掉原有设置。
+    pub base_path: fn() -> Option<std::path::PathBuf>,
+}
+
+impl McpDialect {
+    /// 本次启动该写的项目目录（见 [`McpDialect::at_launch_dir`]）。
+    pub fn project_dir<'a>(&self, ctx: &'a CliAdapterContext) -> &'a str {
+        if self.at_launch_dir {
+            ctx.launch_dir()
+        } else {
+            ctx.project_path.trim()
+        }
+    }
 }
 
 pub fn env_ref_dollar_brace(name: &str) -> String {
@@ -439,16 +469,28 @@ pub struct LaunchMcp {
     pub servers: Vec<String>,
 }
 
-/// adapter 入口：渲染 → 同步进项目文件 → 记租约。任何失败只 warn 不阻断启动。
+/// 每会话 MCP 配置文件的根：`<data_dir>/cli-adapters/session-mcp/`。
+pub fn session_mcp_root(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("cli-adapters").join("session-mcp")
+}
+
+fn session_mcp_dir(data_dir: &Path, session_id: &str) -> Option<std::path::PathBuf> {
+    let safe = !session_id.is_empty()
+        && session_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+    safe.then(|| session_mcp_root(data_dir).join(session_id))
+}
+
+/// adapter 入口。优先按会话文件通道（[`McpDialect::session_file`]，什么都不写进用户目录）；
+/// 否则写项目文件，但只写进**已登记的项目 / 工作空间根**（且就是 CLI 的启动目录），绝不写
+/// `$HOME`、`/` 或它们之上的目录；不满足时不注入并推一条启动提示。项目文件按同目录所有有效
+/// 租约的并集写，并发会话互不冲掉。任何失败只 warn 不阻断启动。
 pub fn sync_for_launch(
     ctx: &CliAdapterContext,
     dialect: &McpDialect,
     ccpanes: &CcpanesEntry,
 ) -> LaunchMcp {
-    let project = Path::new(ctx.project_path.trim());
-    if project.as_os_str().is_empty() {
-        return LaunchMcp::default();
-    }
     let rendered = render_for_launch(ctx, dialect, ccpanes);
     let cli_id = dialect.target.cli_id;
     if !rendered.skipped.is_empty() {
@@ -457,7 +499,38 @@ pub fn sync_for_launch(
     if ctx.disable_unlisted_mcp_servers && !dialect.launch_allowlist {
         warn!(cli_id, "MCP isolation requested but this CLI has no per-launch disable channel; user-configured servers stay loaded");
     }
-    match project_mcp_files::sync(&dialect.target, project, &rendered.servers) {
+    if let Some(channel) = dialect.session_file {
+        return sync_session_file(ctx, dialect, &channel, rendered);
+    }
+    let dir = Path::new(dialect.project_dir(ctx));
+    if dir.as_os_str().is_empty() {
+        return LaunchMcp::default();
+    }
+    if let Err(reason) = project_file_allowed(ctx, dialect, dir) {
+        if !rendered.servers.is_empty() {
+            warn!(cli_id, dir = %dir.display(), reason, "project MCP: refusing to write outside a registered project / workspace root");
+            crate::launch_notices::push(
+                &ctx.session_id,
+                crate::launch_notices::LaunchNotice {
+                    kind: crate::launch_notices::MCP_NOT_INJECTED,
+                    reason,
+                    message: format!(
+                        "这次没注入 MCP：启动目录不是项目或工作空间根目录（{cli_id}：{}）",
+                        dir.display()
+                    ),
+                },
+            );
+        }
+        return LaunchMcp::default();
+    }
+    // 同目录的其他活会话想要的条目也留着：后启动的会话（哪怕关了 MCP）不会把它们冲掉。
+    let (_, others) =
+        project_mcp_files::other_lease_servers(&ctx.data_dir, cli_id, dir, &ctx.session_id);
+    let mut desired = others;
+    for (name, value) in &rendered.servers {
+        desired.insert(name.clone(), value.clone());
+    }
+    match project_mcp_files::sync(&dialect.target, dir, &desired) {
         Ok(outcome) if outcome.skipped_tracked => LaunchMcp::default(),
         Ok(outcome) => {
             if outcome.written {
@@ -470,7 +543,13 @@ pub fn sync_for_launch(
             }
             let active = !rendered.servers.is_empty();
             if active {
-                project_mcp_files::write_lease(&ctx.data_dir, &ctx.session_id, cli_id, project);
+                project_mcp_files::write_lease(
+                    &ctx.data_dir,
+                    &ctx.session_id,
+                    cli_id,
+                    dir,
+                    &rendered.servers,
+                );
             }
             LaunchMcp {
                 env: rendered.env,
@@ -485,19 +564,207 @@ pub fn sync_for_launch(
     }
 }
 
-/// 会话真正结束时调用（终端服务的会话清理）：删掉本会话租约；同一 (CLI, 项目) 没有别的
-/// 有效租约时，按收据清掉我们写进项目文件的条目。
+fn normalized(path: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let text = path.to_string_lossy();
+        let trimmed = text.trim_end_matches(['/', '\\']);
+        std::path::PathBuf::from(if trimmed.is_empty() {
+            text.as_ref()
+        } else {
+            trimmed
+        })
+    })
+}
+
+/// 项目文件能不能写进 `dir`：Err 为原因代码（也是启动提示的 reason）。
+pub fn project_file_allowed(
+    ctx: &CliAdapterContext,
+    dialect: &McpDialect,
+    dir: &Path,
+) -> Result<(), &'static str> {
+    let dir = normalized(dir);
+    if dir.parent().is_none() {
+        return Err("filesystemRoot");
+    }
+    if let Some(home) = dirs::home_dir() {
+        if home.starts_with(&dir) {
+            // `$HOME` 本身或它之上的目录（/Users）
+            return Err("homeDir");
+        }
+    }
+    if dialect.at_launch_dir && normalized(Path::new(ctx.launch_dir())) != dir {
+        return Err("launchDirMismatch");
+    }
+    let registered = ctx
+        .registered_roots()
+        .iter()
+        .any(|root| normalized(root) == dir);
+    if !registered {
+        return Err("launchDirNotRegistered");
+    }
+    if dialect.reads_git_root {
+        let toplevel = project_mcp_files::git(&dir, &["rev-parse", "--show-toplevel"])
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|top| !top.is_empty());
+        if let Some(top) = toplevel {
+            if normalized(Path::new(&top)) != dir {
+                return Err("gitRootMismatch");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 按会话文件通道：底文件（CLI 原本读的那份）+ 本次条目 → 本会话目录里的一份新文件。
+fn sync_session_file(
+    ctx: &CliAdapterContext,
+    dialect: &McpDialect,
+    channel: &SessionFile,
+    rendered: RenderedMcp,
+) -> LaunchMcp {
+    let cli_id = dialect.target.cli_id;
+    if rendered.servers.is_empty() {
+        return LaunchMcp::default();
+    }
+    let Some(dir) = session_mcp_dir(&ctx.data_dir, &ctx.session_id) else {
+        return LaunchMcp::default();
+    };
+    collect_stale_session_dirs(&ctx.data_dir, &ctx.session_id);
+    let base = (channel.base_path)()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object);
+    let mut doc = base.unwrap_or_else(|| json!({}));
+    let root = doc.as_object_mut().expect("object checked above");
+    let servers = root
+        .entry(dialect.target.servers_key)
+        .or_insert_with(|| json!({}));
+    if !servers.is_object() {
+        *servers = json!({});
+    }
+    let servers = servers.as_object_mut().expect("object just ensured");
+    for (name, value) in &rendered.servers {
+        servers.insert(name.clone(), value.clone());
+    }
+    let path = dir.join(channel.file_name);
+    let text = match serde_json::to_string_pretty(&doc) {
+        Ok(text) => text,
+        Err(error) => {
+            warn!(cli_id, %error, "session MCP: failed to serialize");
+            return LaunchMcp::default();
+        }
+    };
+    if let Err(error) = crate::atomic_file::write_atomic(&path, text) {
+        warn!(cli_id, %error, "session MCP: failed to write per-session config (continuing without injection)");
+        return LaunchMcp::default();
+    }
+    let mut env = rendered.env;
+    env.insert(channel.env.to_string(), path.to_string_lossy().into_owned());
+    info!(cli_id, file = %path.display(), "session MCP config written");
+    LaunchMcp {
+        env,
+        active: true,
+        servers: rendered.servers.keys().cloned().collect(),
+    }
+}
+
+/// 崩溃遗留的每会话目录：超过租约 TTL 没动过的回收（当前会话除外）。
+fn collect_stale_session_dirs(data_dir: &Path, current: &str) {
+    let Ok(entries) = std::fs::read_dir(session_mcp_root(data_dir)) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy() == current {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > project_mcp_files::LEASE_TTL);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// 会话真正结束时调用（终端服务的会话清理）：删掉本会话的按会话配置；删掉本会话租约，
+/// 把项目文件同步成其余有效租约的并集（没有别的租约时即按收据清空我们的条目）。
 pub fn release_session(data_dir: &Path, session_id: &str) {
+    if let Some(dir) = session_mcp_dir(data_dir, session_id) {
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
     let Some((cli_id, project)) = project_mcp_files::take_lease(data_dir, session_id) else {
         return;
     };
-    if project_mcp_files::has_other_lease(data_dir, &cli_id, &project) {
-        return;
-    }
     let Some(dialect) = crate::project_mcp_dialects::dialect_for(&cli_id) else {
         return;
     };
-    if let Err(error) = project_mcp_files::sync(&dialect.target, &project, &BTreeMap::new()) {
-        warn!(cli_id, %error, "project MCP: failed to clean up after the last session");
+    let (_, remaining) =
+        project_mcp_files::other_lease_servers(data_dir, &cli_id, &project, session_id);
+    if let Err(error) = project_mcp_files::sync(&dialect.target, &project, &remaining) {
+        warn!(cli_id, %error, "project MCP: failed to resync after a session ended");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project_mcp_dialects::{CURSOR, GROK, KIMI};
+
+    /// 只做判定、不写文件：`$HOME`、它之上的目录与 `/` 即便被登记也不写。
+    #[test]
+    fn home_and_filesystem_root_are_never_project_file_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut ctx = crate::tests_support::bare_context(temp.path());
+        let home = dirs::home_dir().expect("home dir");
+        for (dir, reason) in [
+            (home.clone(), "homeDir"),
+            (home.parent().unwrap().to_path_buf(), "homeDir"),
+            (Path::new("/").to_path_buf(), "filesystemRoot"),
+        ] {
+            ctx.project_path = dir.to_string_lossy().into_owned();
+            for dialect in [&KIMI, &GROK, &CURSOR] {
+                assert_eq!(
+                    project_file_allowed(&ctx, dialect, &dir),
+                    Err(reason),
+                    "{}",
+                    dir.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn registered_launch_root_is_allowed_and_other_dirs_are_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("proj");
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let mut ctx = crate::tests_support::bare_context(temp.path());
+        ctx.project_path = project.to_string_lossy().into_owned();
+        assert_eq!(project_file_allowed(&ctx, &GROK, &project), Ok(()));
+        // 不是启动目录
+        assert_eq!(
+            project_file_allowed(&ctx, &GROK, &other),
+            Err("launchDirMismatch")
+        );
+        // 是启动目录但没登记
+        ctx.adapter_options.insert(
+            crate::LAUNCH_CWD_OPTION.to_string(),
+            json!(other.to_string_lossy()),
+        );
+        assert_eq!(
+            project_file_allowed(&ctx, &GROK, &other),
+            Err("launchDirNotRegistered")
+        );
+        // Cursor 钉死项目路径：只看项目是否登记
+        assert_eq!(project_file_allowed(&ctx, &CURSOR, &project), Ok(()));
     }
 }
