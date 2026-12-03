@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod freshness_tests;
+#[cfg(test)]
 mod library_mount_tests;
 mod mutations;
 
@@ -22,7 +24,41 @@ use anyhow::{Context, Result};
 use cc_cli_adapters::CliToolRegistry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+/// 读路径上「看一眼文件有没有变」的最小间隔：常驻 daemon 每次建会话都会解析 profile，
+/// 1 秒内重复 stat 没有意义。
+const RELOAD_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 配置文件指纹（mtime + 长度），用来判断磁盘上的 launch-profiles.json 是否被别的进程改过。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        })
+    }
+}
+
+/// 内存里的配置 + 它对应的磁盘指纹。
+///
+/// 同一份 launch-profiles.json 会被多个进程各自持有一份 `LaunchProfileService`
+/// （桌面端、常驻终端 daemon、cc-panes-web、cc-panes-ctl……）。daemon 为了保住会话会跨桌面重启
+/// 存活好几天，只在启动时读一次就会一直用旧列表——用户在桌面端新建的默认配置（如 YOLO）
+/// 永远到不了 daemon。所以读路径上按指纹变化热重载。
+struct CachedConfig {
+    config: LaunchProfileConfig,
+    stamp: Option<FileStamp>,
+    last_check: Option<Instant>,
+}
 
 /// 启动配置解析诊断：当用户**显式选中**的 profile 存在、却因 CLI/运行环境不匹配被
 /// 静默丢弃（回落到默认配置或无）时携带的信息，供启动链路提示"所选配置未生效"。
@@ -44,7 +80,8 @@ pub struct LaunchProfileService {
     config_path: PathBuf,
     user_skills_dir: PathBuf,
     external_skill_registry: Arc<ExternalSkillRegistry>,
-    config: Mutex<LaunchProfileConfig>,
+    config: Mutex<CachedConfig>,
+    reload_check_interval: Duration,
     #[cfg(test)]
     persistence_writer: Option<fn(&Path, &[u8]) -> Result<()>>,
 }
@@ -58,6 +95,7 @@ impl LaunchProfileService {
         config_path: PathBuf,
         external_skill_registry: Arc<ExternalSkillRegistry>,
     ) -> Self {
+        let stamp = FileStamp::read(&config_path);
         let config = Self::load_from_file(&config_path).unwrap_or_default();
         let user_skills_dir = config_path
             .parent()
@@ -67,10 +105,66 @@ impl LaunchProfileService {
             config_path,
             user_skills_dir,
             external_skill_registry,
-            config: Mutex::new(config),
+            config: Mutex::new(CachedConfig {
+                config,
+                stamp,
+                last_check: Some(Instant::now()),
+            }),
+            reload_check_interval: RELOAD_CHECK_INTERVAL,
             #[cfg(test)]
             persistence_writer: None,
         }
+    }
+
+    /// 取配置锁，并在需要时先从磁盘热重载（见 [`CachedConfig`]）。
+    /// `force` 跳过节流（写入前用，避免覆盖别的进程刚写进去的改动）。
+    fn fresh_config(&self, force: bool) -> MutexGuard<'_, CachedConfig> {
+        let mut cached = self
+            .config
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        let due = force
+            || cached
+                .last_check
+                .is_none_or(|last| now.duration_since(last) >= self.reload_check_interval);
+        if !due {
+            return cached;
+        }
+        cached.last_check = Some(now);
+        let Some(stamp) = FileStamp::read(&self.config_path) else {
+            // 文件不见了（或暂时读不到元数据）：保留最后一份好配置。
+            return cached;
+        };
+        if cached.stamp == Some(stamp) {
+            return cached;
+        }
+        // 无论解析成败都记下这个指纹：坏文件不必每秒重复解析，写完后指纹会再变。
+        cached.stamp = Some(stamp);
+        match Self::load_from_file(&self.config_path) {
+            Ok(config) => {
+                tracing::info!(
+                    path = %self.config_path.display(),
+                    profiles = config.profiles.len(),
+                    "launch profiles changed on disk; reloaded"
+                );
+                cached.config = config;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %self.config_path.display(),
+                    error = %format!("{error:#}"),
+                    "launch profiles changed on disk but failed to parse; keeping last good config"
+                );
+            }
+        }
+        cached
+    }
+
+    /// 本进程刚写完配置文件：记下新指纹，避免下一次读把自己的写入当成外部改动再解析一遍。
+    fn mark_written(&self, cached: &mut CachedConfig) {
+        cached.stamp = FileStamp::read(&self.config_path);
+        cached.last_check = Some(Instant::now());
     }
 
     fn load_from_file(path: &Path) -> Result<LaunchProfileConfig> {
@@ -209,17 +303,12 @@ impl LaunchProfileService {
     }
 
     pub fn list_profiles(&self) -> Vec<LaunchProfile> {
-        self.config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .profiles
-            .clone()
+        self.fresh_config(false).config.profiles.clone()
     }
 
     pub fn get_profile(&self, id: &str) -> Option<LaunchProfile> {
-        self.config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.fresh_config(false)
+            .config
             .profiles
             .iter()
             .find(|profile| profile.id == id)
@@ -311,15 +400,57 @@ impl LaunchProfileService {
         (resolved, diagnostic)
     }
 
+    /// 请求没显式指定 YOLO（None = 跟随运行配置）时，按**本进程**最新的运行配置把实际生效的
+    /// YOLO 算出来写进请求（`Some(..)`），其余字段不动。
+    ///
+    /// 用途：桌面端 / cc-panes-web 把会话交给常驻 daemon 前调用。daemon 跨桌面重启存活，
+    /// 旧二进制不会热重载 launch-profiles.json，它对「默认配置开没开 YOLO」的判断可能是几天前的。
+    /// 解析口径与 daemon `TerminalService` 一致：显式 profile → 工作空间 profile → 该 CLI 的默认；
+    /// 都没命中时 YOLO = false（同 daemon 的 `unwrap_or(false)`）。纯 shell 不涉及 YOLO，不动。
+    pub fn pin_effective_yolo_mode(
+        &self,
+        request: &mut crate::models::CreateSessionRequest,
+        workspace: Option<&Workspace>,
+    ) {
+        if request.yolo_mode.is_some() {
+            return;
+        }
+        let cli_tool = request.effective_cli_tool();
+        if cli_tool == crate::models::CliTool::None {
+            return;
+        }
+        let runtime_kind = if request.ssh.is_some() {
+            "ssh"
+        } else if request.wsl.is_some() {
+            "wsl"
+        } else {
+            "local"
+        };
+        let resolved = self.resolve_launch_profile(
+            request.launch_profile_id.as_deref(),
+            workspace,
+            None,
+            Some(cli_tool.as_id()),
+            Some(runtime_kind),
+        );
+        let yolo = resolved.as_ref().is_some_and(|profile| profile.yolo_mode);
+        tracing::info!(
+            cli = cli_tool.as_id(),
+            profile = resolved.as_ref().map(|profile| profile.id.as_str()),
+            yolo,
+            "pinned effective YOLO from launch profiles before create"
+        );
+        request.yolo_mode = Some(yolo);
+    }
+
     pub fn selected_profile_compatibility(
         &self,
         profile_id: &str,
         cli_tool: Option<&str>,
         _runtime_kind: Option<&str>,
     ) -> Option<bool> {
-        self.config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.fresh_config(false)
+            .config
             .profiles
             .iter()
             .find(|profile| profile.id == profile_id)

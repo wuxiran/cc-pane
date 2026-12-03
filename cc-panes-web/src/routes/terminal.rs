@@ -317,6 +317,16 @@ pub async fn create_session(
     });
 
     let mut observation_request = core_request.clone();
+    // 常驻 daemon 的运行配置可能过期（旧二进制不热重载）：YOLO 未显式指定时，用本进程最新的
+    // 运行配置算出实际生效值再下发。只影响这次启动，落库的请求保持「跟随运行配置」。
+    let mut core_request = core_request;
+    let workspace = core_request
+        .workspace_name
+        .as_deref()
+        .and_then(|name| state.workspace_service.get_workspace(name).ok());
+    state
+        .launch_profile_service
+        .pin_effective_yolo_mode(&mut core_request, workspace.as_ref());
     let launch_id = core_request.launch_id.clone();
     let backend = state.terminal_backend.clone();
     let late_backend = backend.clone();

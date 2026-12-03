@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::models::{AuthMethod, CliTool, CreateSessionRequest};
 use crate::services::{
-    DaemonTerminalBackend, InProcessTerminalBackend, ProviderService, SettingsService,
-    SshMachineService, TerminalBackend, TerminalDaemonClient, TerminalDaemonControlLink,
-    TerminalDaemonLifecycle, TerminalService, WorkspaceService,
+    DaemonTerminalBackend, InProcessTerminalBackend, LaunchProfileService, ProviderService,
+    SettingsService, SshMachineService, TerminalBackend, TerminalDaemonClient,
+    TerminalDaemonControlLink, TerminalDaemonLifecycle, TerminalService, WorkspaceService,
 };
 use crate::utils::{AppError, AppPaths, AppResult};
 use cc_panes_core::services::claude_trust_service::{self, TrustWriteOutcome};
@@ -239,9 +239,12 @@ impl TerminalBackendState {
     pub fn create_session_with_recovery(
         &self,
         app_handle: &tauri::AppHandle,
-        request: CreateSessionRequest,
+        mut request: CreateSessionRequest,
     ) -> AppResult<CreatedTerminalSession> {
         self.recheck_daemon_upgrade_before_create(app_handle);
+        if self.kind() == TerminalBackendKind::Daemon {
+            pin_effective_yolo_from_app(app_handle, &mut request);
+        }
         trust_registered_claude_directories(app_handle, &request);
         let ssh_password = load_ssh_connection_password(app_handle, &request)?;
         // 供应商密钥和 SSH 密码走同一条路：主程序读钥匙串，推给 daemon 的内存。
@@ -623,6 +626,26 @@ fn daemon_client_from_env(app_paths: &AppPaths) -> Option<TerminalDaemonClient> 
     }
 }
 
+/// 常驻 daemon 跨桌面重启存活，手里那份 `LaunchProfileService` 可能是好几天前的；
+/// 旧 daemon 二进制更不会热重载。请求没显式指定 YOLO（None = 跟随运行配置）时，
+/// 用桌面端自己的（最新的）运行配置把「实际生效的 YOLO」算出来写死在请求里，
+/// 这样即便 daemon 的列表过期，YOLO 也和用户在「运行配置」里看到的一致。
+/// 只动 `yolo_mode` 一个字段；其余仍由 daemon 按 profile 解析。
+fn pin_effective_yolo_from_app(app_handle: &tauri::AppHandle, request: &mut CreateSessionRequest) {
+    if request.yolo_mode.is_some() {
+        return;
+    }
+    let Some(launch_profiles) = app_handle.try_state::<Arc<LaunchProfileService>>() else {
+        return;
+    };
+    let workspace = request.workspace_name.as_deref().and_then(|name| {
+        app_handle
+            .try_state::<Arc<WorkspaceService>>()
+            .and_then(|service| service.get_workspace(name).ok())
+    });
+    launch_profiles.pin_effective_yolo_mode(request, workspace.as_ref());
+}
+
 fn terminal_daemon_enabled() -> bool {
     std::env::var("CCPANES_TERMINAL_DAEMON")
         .ok()
@@ -788,6 +811,88 @@ mod tests {
             daemon_upgrade_lock: Arc::new(Mutex::new(())),
             remote: Arc::default(),
         }
+    }
+
+    fn launch_profiles_with(
+        profiles: serde_json::Value,
+    ) -> (tempfile::TempDir, LaunchProfileService) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launch-profiles.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({ "profiles": profiles })).unwrap(),
+        )
+        .unwrap();
+        let service = LaunchProfileService::new(path);
+        (root, service)
+    }
+
+    fn profile(id: &str, cli: &str, yolo: bool, is_default: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "name": id, "targetTools": [cli], "yoloMode": yolo,
+            "isDefault": is_default,
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+        })
+    }
+
+    #[test]
+    fn pin_effective_yolo_uses_desktop_default_profile_for_quick_start() {
+        // 复现事故：「开始」快捷按钮既不带 launchProfileId 也不带 yoloMode。
+        let (_root, profiles) = launch_profiles_with(serde_json::json!([
+            profile("agy-default", "antigravity", true, true),
+            profile("claude-default", "claude", false, true),
+        ]));
+        let mut request = test_request();
+        request.cli_tool = CliTool::Antigravity;
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(request.yolo_mode, Some(true));
+
+        let mut request = test_request();
+        request.cli_tool = CliTool::Claude;
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(request.yolo_mode, Some(false));
+    }
+
+    #[test]
+    fn pin_effective_yolo_respects_explicit_override_and_plain_shell() {
+        let (_root, profiles) = launch_profiles_with(serde_json::json!([profile(
+            "agy-default",
+            "antigravity",
+            true,
+            true
+        ),]));
+        let mut request = test_request();
+        request.cli_tool = CliTool::Antigravity;
+        request.yolo_mode = Some(false);
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(
+            request.yolo_mode,
+            Some(false),
+            "explicit per-launch override wins"
+        );
+
+        let mut request = test_request();
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(request.yolo_mode, None, "plain shell is left to the daemon");
+    }
+
+    #[test]
+    fn pin_effective_yolo_follows_explicit_profile_and_falls_back_to_false() {
+        let (_root, profiles) = launch_profiles_with(serde_json::json!([
+            profile("agy-default", "antigravity", false, true),
+            profile("agy-yolo", "antigravity", true, false),
+        ]));
+        let mut request = test_request();
+        request.cli_tool = CliTool::Antigravity;
+        request.launch_profile_id = Some("agy-yolo".to_string());
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(request.yolo_mode, Some(true));
+
+        // 没有任何匹配的配置：与 daemon 口径一致，YOLO = false（不留给可能过期的 daemon 去猜）。
+        let mut request = test_request();
+        request.cli_tool = CliTool::Codex;
+        profiles.pin_effective_yolo_mode(&mut request, None);
+        assert_eq!(request.yolo_mode, Some(false));
     }
 
     #[test]
