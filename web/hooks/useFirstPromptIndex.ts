@@ -16,16 +16,19 @@ import type { SessionIndexEntry } from "@/types/sessionIndex";
 const LIST_LIMIT = 500;
 const REFRESH_INTERVAL_MS = 60_000;
 
-function toLabels(entries: SessionIndexEntry[]): Map<string, SessionLabel> {
+/** 会话索引条目 → resumeId 索引的命名信息（侧栏会话卡与任务球目录共用）。 */
+export function toLabels(entries: readonly SessionIndexEntry[] | null | undefined): Map<string, SessionLabel> {
   const next = new Map<string, SessionLabel>();
-  for (const entry of entries) {
+  for (const entry of Array.isArray(entries) ? entries : []) {
     const title = entry.title ?? "";
-    if (entry.firstPrompt || title) {
+    const projectName = entry.projectName?.trim() || undefined;
+    if (entry.firstPrompt || title || projectName) {
       next.set(entry.sessionId, {
         title,
-        firstPrompt: entry.firstPrompt,
+        firstPrompt: entry.firstPrompt ?? "",
         cliTool: entry.cliTool,
         mtimeMs: entry.mtimeMs,
+        projectName,
       });
     }
   }

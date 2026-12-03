@@ -92,16 +92,19 @@ export interface SessionLabel {
   cliTool?: string;
   /** 转录文件 mtime（毫秒），无 PTY 输出记录时作最近活动兜底 */
   mtimeMs?: number;
+  /** 索引里记录的项目名（没有标签的会话据此给出上下文） */
+  projectName?: string;
 }
 
 export type SessionLabelIndex = ReadonlyMap<string, string | SessionLabel>;
 
-function lookupSessionLabel(
-  tab: Tab,
+/** 按 resumeId 顺序查会话索引，取第一条有标题或首条输入的记录。 */
+export function lookupLabelByResumeIds(
+  resumeIds: readonly string[],
   labels: SessionLabelIndex | undefined,
 ): { firstPrompt: string | null; sessionTitle: string | null; label: SessionLabel | null } {
   if (labels) {
-    for (const resumeId of collectResumeIds(tab)) {
+    for (const resumeId of resumeIds) {
       const entry = labels.get(resumeId);
       if (!entry) continue;
       const label: SessionLabel = typeof entry === "string" ? { title: "", firstPrompt: entry } : entry;
@@ -111,6 +114,13 @@ function lookupSessionLabel(
     }
   }
   return { firstPrompt: null, sessionTitle: null, label: null };
+}
+
+function lookupSessionLabel(
+  tab: Tab,
+  labels: SessionLabelIndex | undefined,
+): { firstPrompt: string | null; sessionTitle: string | null; label: SessionLabel | null } {
+  return lookupLabelByResumeIds(collectResumeIds(tab), labels);
 }
 
 function basename(path: string): string {
@@ -147,7 +157,7 @@ function terminalEngines(
   return { engines, lastActivityAt: latest > 0 ? latest : label?.mtimeMs || null };
 }
 
-function resolveWorkspaceId(tab: Tab, workspaces: Workspace[]): string | null {
+export function resolveWorkspaceId(tab: Tab, workspaces: Workspace[]): string | null {
   // 精确：tab 记录的 workspaceName
   const byName = tab.workspaceName
     ? workspaces.find((workspace) => workspace.name === tab.workspaceName)

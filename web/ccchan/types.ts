@@ -51,7 +51,12 @@ export interface CCChanEvent {
 /** 主窗口推给宠物窗口的会话目录：会话名 + 用户是否正在看它。 */
 export interface SessionDirectoryEntry {
   sessionId: string;
+  /** 与侧栏会话卡同一规则的单行标题（重命名 > 提炼标题 > 首条提问 > 标签名）。 */
   title: string;
+  /** 项目显示名（旧版主窗口不推，可缺省）。 */
+  projectName?: string | null;
+  /** CLI 显示名：Claude / Codex …（旧版主窗口不推，可缺省）。 */
+  cli?: string | null;
   /** 主窗口聚焦且该会话所在标签可见。 */
   viewed: boolean;
   /** 最后一次真实键盘输入（主窗口 useTerminalInputActivityStore）；切换会话不算。 */

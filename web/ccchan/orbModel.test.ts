@@ -9,6 +9,7 @@ import {
   orbPanelRect,
   orbRingGradient,
   orbRingSegments,
+  orbContextLabel,
   orderOrbEntries,
   ORB_PANEL_GAP,
   ORB_PANEL_MAX_HEIGHT,
@@ -19,7 +20,7 @@ import {
 import type { PetStatus } from "./petStatus";
 
 function entry(sessionId: string, status: PetStatus, lastInputAt: number | null, extra: Partial<OrbEntry> = {}): OrbEntry {
-  return { sessionId, title: sessionId, status, updatedAt: 0, lastInputAt, active: false, ...extra };
+  return { sessionId, title: sessionId, status, updatedAt: 0, lastInputAt, active: false, context: null, ...extra };
 }
 
 const ids = (list: readonly OrbEntry[]) => list.map((item) => item.sessionId);
@@ -66,7 +67,18 @@ describe("orbModel ordering", () => {
       new Map([["s1", { sessionId: "s1", title: "T", viewed: true, lastInputAt: 42, active: true }]]),
     );
     expect(entries[0]).toMatchObject({ lastInputAt: 42, active: true });
-    expect(entries[1]).toMatchObject({ lastInputAt: null, active: false });
+    expect(entries[1]).toMatchObject({ lastInputAt: null, active: false, context: null });
+  });
+
+  it("derives the row context from project / CLI and tolerates older payloads", () => {
+    const base = { sessionId: "s", title: "修复登录", viewed: false };
+    expect(orbContextLabel({ ...base, projectName: "cc-pane", cli: "Claude" }, "修复登录")).toBe("cc-pane");
+    expect(orbContextLabel({ ...base, projectName: null, cli: "Codex" }, "修复登录")).toBe("Codex");
+    // 旧版主窗口不推这两个字段
+    expect(orbContextLabel(base, "修复登录")).toBeNull();
+    expect(orbContextLabel(undefined, "abc")).toBeNull();
+    // 标题已经是「项目 · CLI」兜底时不重复
+    expect(orbContextLabel({ ...base, projectName: "cc-pane", cli: "Claude" }, "cc-pane · Claude")).toBeNull();
   });
 });
 

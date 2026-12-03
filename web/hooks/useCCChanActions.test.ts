@@ -51,7 +51,9 @@ it("builds the pet session directory from tab titles and view state", async () =
     .mockReturnValue({ type: "panel", id: "panel-1", tabs: [], activeTabId: "tab-1" });
   useTabViewStateStore.getState().reportView("tab-1", "primary", "active");
   expect(buildSessionDirectory(true)).toEqual([
-    { sessionId: "s1", title: "修复登录", viewed: true, lastInputAt: null, active: true },
+    { sessionId: "s1", title: "修复登录", projectName: null, cli: null, viewed: true, lastInputAt: null, active: true },
+    // 没有标签的会话也列出；没有任何元数据时才用 id 前缀
+    { sessionId: "orphan", title: "orphan", projectName: null, cli: null, viewed: false, lastInputAt: null, active: false },
   ]);
   expect(buildSessionDirectory(false)[0].viewed).toBe(false);
   const { useTerminalInputActivityStore } = await import("@/stores/useTerminalInputActivityStore");
@@ -60,6 +62,24 @@ it("builds the pet session directory from tab titles and view state", async () =
   useTerminalInputActivityStore.getState().clearSession("s1");
   find.mockRestore();
   active.mockRestore();
+});
+it("names tabless sessions from the resume binding + session index", async () => {
+  const { buildSessionDirectory, collectDirectoryResumeIds } = await import("./useCCChanActions");
+  const { useTerminalStatusStore } = await import("@/stores/useTerminalStatusStore");
+  const { useResumeBindingStore } = await import("@/stores/useResumeBindingStore");
+  const { usePanesStore } = await import("@/stores");
+  useTerminalStatusStore.setState({
+    statusMap: new Map([["phone-1", { sessionId: "phone-1", status: "idle", lastOutputAt: 0, updatedAt: 0 }]]),
+  });
+  const find = vi.spyOn(usePanesStore.getState(), "findTabBySessionAcrossLayouts").mockReturnValue(null);
+  useResumeBindingStore.getState().recordBinding("phone-1", "resume-1", "hook");
+  expect(collectDirectoryResumeIds()).toEqual(["resume-1"]);
+  const labels = new Map([["resume-1", { title: "", firstPrompt: "修一下告警", cliTool: "codex", projectName: "new-api" }]]);
+  expect(buildSessionDirectory(false, labels)[0]).toMatchObject({
+    sessionId: "phone-1", title: "修一下告警", projectName: "new-api", cli: "Codex",
+  });
+  useResumeBindingStore.getState().clearBinding("phone-1");
+  find.mockRestore();
 });
 it("opens the bot conversation in the main window", async () => {
   const { botService } = await import("@/services/botService");
