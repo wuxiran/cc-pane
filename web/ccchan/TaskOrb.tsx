@@ -35,13 +35,16 @@ export function TaskOrb({ x, y, ring, center, pulse, onWheel, onPointerEnter, ..
       data-pet-hit=""
       data-testid="task-orb"
       aria-label={t("orb.label")}
-      className="absolute rounded-full p-0 shadow-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+      className="absolute rounded-full p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
       style={{
         left: x,
         top: y,
         width: ORB_SIZE,
         height: ORB_SIZE,
         background: ring,
+        // 阴影必须收在窗口留白（ORB_PADDING = 14px）里：shadow-lg 向下伸出 ~22px，
+        // 会被透明窗口的边缘切成一圈灰色方块。
+        boxShadow: "0 2px 6px rgba(0, 0, 0, 0.35)",
         opacity: center.calm ? 0.6 : 1,
         cursor: "default",
       }}
