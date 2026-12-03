@@ -259,6 +259,7 @@
   "codexResumeTargetMissing": "未找到 Codex 恢复目标，已改为启动新会话。",
   "orchestratorLoopbackWsl": "MCP 编排服务仅监听本机回环，且未检测到 WSL mirrored 网络，WSL 内 CLI 可能无法回连 ccpanes MCP。可在设置 → Web 访问中调整监听模式后重启应用。",
   "mcpNotInjected": "这次没注入 MCP：启动目录不是项目或工作空间根目录（{{cli}}）",
+  "skillsNotMounted": "Grok 这个版本无法按会话挂技能：这次没挂 CC-Panes 技能（{{cli}}），请从项目或工作空间根目录启动",
   "voiceUnavailable": "当前窗格暂不可用",
   "voiceEnableInSettings": "请先在设置中启用语音输入",
   "voiceApiKeyMissing": "请先配置当前语音服务的 API Key",

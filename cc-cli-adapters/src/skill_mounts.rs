@@ -6,7 +6,8 @@
 //! Claude 直接消费它们（不经本模块），Codex 经 [`crate::project_skills`] 链接进项目；
 //! 其余 CLI 按各自的参数形态取用：
 //!
-//! - 认 Claude 插件布局的（grok / omp `--plugin-dir`）直接传挂载根；
+//! - 认 Claude 插件布局的（omp、旧版 grok 的 `--plugin-dir`）直接传挂载根（grok 1.0.x 顶层
+//!   没有这个参数，改经 [`crate::project_skills`] 链接进 `.grok/skills`）；
 //! - 认技能目录的（kimi `--skills-dir`、opencode `skills.paths`）传 `<根>/skills`；
 //! - 认单个技能的（pi `--skill`）逐个传 `<根>/skills/<name>`；
 //! - 需要别的布局的（cursor 插件清单、antigravity `.agents/skills`）先拼成**每会话

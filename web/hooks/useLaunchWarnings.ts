@@ -36,6 +36,8 @@ export function isResumeTargetMissing(matchedPattern?: string): boolean {
  *   leaf.launchFailure（持久化）并给出一行修复命令（`fixHint`）。
  * - `mcpNotInjected`：从项目文件读 MCP 的 CLI 启动目录不是已登记的项目 / 工作空间根
  *   （或是 `$HOME` / `/`），CC-Panes 拒绝往那里写配置，本次会话没有 MCP（`reason` 为原因代码）。
+ * - `skillsNotMounted`：CLI 没有按会话的技能参数（Grok 1.0.x 顶层不再认 `--plugin-dir`），只能
+ *   把技能链接进启动目录，而这次写不了（启动目录未登记等），本次会话没挂 CC-Panes 技能。
  */
 export interface LaunchWarningPayload {
   kind: string;
@@ -140,6 +142,14 @@ export function useLaunchWarnings(): void {
                   ns: "panes",
                   cli: payload.cliTool ?? "",
                   defaultValue: "这次没注入 MCP：启动目录不是项目或工作空间根目录（{{cli}}）",
+                }),
+              );
+            } else if (payload.kind === "skillsNotMounted") {
+              toastWarn(
+                t("skillsNotMounted", {
+                  ns: "panes",
+                  cli: payload.cliTool ?? "",
+                  defaultValue: "Grok 这个版本无法按会话挂技能：这次没挂 CC-Panes 技能（{{cli}}），请从项目或工作空间根目录启动",
                 }),
               );
             } else if (payload.kind === "nativeCliMissing") {

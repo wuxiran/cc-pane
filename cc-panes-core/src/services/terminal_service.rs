@@ -8718,7 +8718,7 @@ mod tests {
         .unwrap();
         service.set_sidecar_resource_dir(resource_dir);
 
-        // Grok 本机消费挂载（--plugin-dir），只在 WSL 这种不经 adapter 的运行时回退。
+        // Grok 本机消费挂载（1.0.x 链接进 .grok/skills，旧版 --plugin-dir），只在 WSL 这种不经 adapter 的运行时回退。
         let prompt = service
             .portable_bundled_skill_prompt(CliTool::Grok, "wsl", None, true)
             .expect("Grok over WSL should receive the session-prompt fallback");

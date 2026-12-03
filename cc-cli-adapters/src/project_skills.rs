@@ -1,5 +1,8 @@
 //! 项目级技能链接（docs/110 §7 #1）：把 CC-Panes 的技能逐个链接进
 //! `<项目>/.agents/skills/<name>`，让只认原生技能目录的 CLI（Codex）真的看得到。
+//! Grok 1.0.x 交互入口没有按进程的技能参数（`--plugin-dir` 只剩 `grok agent stdio`），也走这里，
+//! 但链接进它自己的 `<启动目录>/.grok/skills/<name>`（[`skills_base`]），不与 Codex 的
+//! `.agents/skills` 链接互相当成「用户内容」。
 //!
 //! 为什么不是 `-c skills.config=[...]`：codex 0.169.0 实测它不会把
 //! `~/.codex/skills` 与项目 `.agents/skills` 之外的目录加进技能清单（四种路径形态都试过，
@@ -34,7 +37,16 @@ use crate::project_skill_leases::{
 use crate::skill_mounts::{self, LinkKind};
 
 const AGENTS_DIR: &str = ".agents";
+const GROK_DIR: &str = ".grok";
 const SKILLS_DIR: &str = "skills";
+
+/// 该 CLI 的项目技能目录在哪个配置目录下：Grok 读 `.grok/skills`，其余（Codex）读 `.agents/skills`。
+pub fn skills_base(cli_id: &str) -> &'static str {
+    match cli_id {
+        "grok" => GROK_DIR,
+        _ => AGENTS_DIR,
+    }
+}
 const EXCLUDE_COMMENT: &str = "# CC-Panes: per-session skill links (docs/110), never commit";
 
 /// 同进程内的同步 / 释放串行（同项目两个会话同时启动时不互相踩收据）。
@@ -89,6 +101,11 @@ pub fn project_skills_dir(project: &Path) -> PathBuf {
     project.join(AGENTS_DIR).join(SKILLS_DIR)
 }
 
+/// `<项目>/<skills_base(cli_id)>/skills`
+pub fn project_skills_dir_for(project: &Path, cli_id: &str) -> PathBuf {
+    project.join(skills_base(cli_id)).join(SKILLS_DIR)
+}
+
 /// adapter 入口：把挂载根里的技能链接进项目、记收据与租约。任何失败只 warn 不阻断启动。
 /// 没有技能（挂载为空 = 启动档关掉了技能）时什么都不碰，也不记租约。
 pub fn sync_for_launch(
@@ -107,12 +124,13 @@ pub fn sync_for_launch(
     }
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut receipt = read_receipt(&receipt_path(project, cli_id));
-    if let Err(error) = ensure_skills_dir(project, &mut receipt) {
-        warn!(cli_id, project = %project.display(), %error, "project skills: cannot create .agents/skills");
+    let base = skills_base(cli_id);
+    if let Err(error) = ensure_skills_dir(project, base, &mut receipt) {
+        warn!(cli_id, project = %project.display(), %error, "project skills: cannot create the project skills dir");
         return ProjectSkillsOutcome::default();
     }
-    let tracked = tracked_skill_names(project);
-    let dir = project_skills_dir(project);
+    let tracked = tracked_skill_names(project, base);
+    let dir = project_skills_dir_for(project, cli_id);
     let mut outcome = ProjectSkillsOutcome::default();
     for (name, source) in &skills {
         if link_one(&dir, name, source, &tracked, &mut receipt) {
@@ -121,7 +139,7 @@ pub fn sync_for_launch(
             outcome.skipped.push(name.clone());
         }
     }
-    sync_excludes(project, &mut receipt);
+    sync_excludes(project, base, &mut receipt);
     finish(project, cli_id, receipt);
     if !outcome.linked.is_empty() {
         write_lease(&lease, cli_id, project, &outcome.linked);
@@ -142,7 +160,7 @@ pub fn release_session(data_dir: &Path, session_id: &str) {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let keep = skills_wanted_by_other_leases(data_dir, &cli_id, &project);
     let mut receipt = read_receipt(&receipt_path(&project, &cli_id));
-    let dir = project_skills_dir(&project);
+    let dir = project_skills_dir_for(&project, &cli_id);
     receipt.entries.retain(|name, entry| {
         if keep.contains(name) {
             return true;
@@ -160,12 +178,12 @@ pub fn release_session(data_dir: &Path, session_id: &str) {
             }
         }
     });
-    sync_excludes(&project, &mut receipt);
+    sync_excludes(&project, skills_base(&cli_id), &mut receipt);
     finish(&project, &cli_id, receipt);
 }
 
-fn ensure_skills_dir(project: &Path, receipt: &mut Receipt) -> io::Result<()> {
-    for rel in [AGENTS_DIR.to_string(), format!("{AGENTS_DIR}/{SKILLS_DIR}")] {
+fn ensure_skills_dir(project: &Path, base: &str, receipt: &mut Receipt) -> io::Result<()> {
+    for rel in [base.to_string(), format!("{base}/{SKILLS_DIR}")] {
         let path = project.join(&rel);
         if fs::symlink_metadata(&path).is_err() {
             fs::create_dir(&path)?;
@@ -175,10 +193,12 @@ fn ensure_skills_dir(project: &Path, receipt: &mut Receipt) -> io::Result<()> {
             }
         }
     }
-    if project_skills_dir(project).is_dir() {
+    if project.join(base).join(SKILLS_DIR).is_dir() {
         Ok(())
     } else {
-        Err(io::Error::other(".agents/skills is not a directory"))
+        Err(io::Error::other(format!(
+            "{base}/{SKILLS_DIR} is not a directory"
+        )))
     }
 }
 
@@ -330,9 +350,9 @@ fn fingerprint(root: &Path) -> String {
     format!("fnv1a64:{hash:016x}:{}", files.len())
 }
 
-/// 仓库里已被跟踪的 `.agents/skills/<name>`（一次 `git ls-files`）。不是仓库时为空。
-fn tracked_skill_names(project: &Path) -> BTreeSet<String> {
-    let rel = format!("{AGENTS_DIR}/{SKILLS_DIR}");
+/// 仓库里已被跟踪的 `<base>/skills/<name>`（一次 `git ls-files`）。不是仓库时为空。
+fn tracked_skill_names(project: &Path, base: &str) -> BTreeSet<String> {
+    let rel = format!("{base}/{SKILLS_DIR}");
     let Some(output) = files::git(project, &["ls-files", "-z", "--", &rel])
         .filter(|output| output.status.success())
     else {
@@ -351,11 +371,11 @@ fn tracked_skill_names(project: &Path) -> BTreeSet<String> {
 }
 
 /// exclude 与收据对齐：每个归我们管的链接一行；不再归我们管的、我们加过的行删掉。
-fn sync_excludes(project: &Path, receipt: &mut Receipt) {
+fn sync_excludes(project: &Path, base: &str, receipt: &mut Receipt) {
     let Some((prefix, exclude)) = files::git_exclude_location(project) else {
         return;
     };
-    let pattern = |name: &str| format!("/{prefix}{AGENTS_DIR}/{SKILLS_DIR}/{name}");
+    let pattern = |name: &str| format!("/{prefix}{base}/{SKILLS_DIR}/{name}");
     let wanted: Vec<String> = receipt.entries.keys().map(|name| pattern(name)).collect();
     let (stale, kept): (Vec<String>, Vec<String>) = std::mem::take(&mut receipt.excludes)
         .into_iter()

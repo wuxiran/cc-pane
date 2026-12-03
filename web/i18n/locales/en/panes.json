@@ -259,6 +259,7 @@
   "codexResumeTargetMissing": "The Codex resume target was not found, so a new session was started instead.",
   "orchestratorLoopbackWsl": "The MCP orchestrator only listens on loopback and WSL mirrored networking was not detected, so CLIs inside WSL may not reach the ccpanes MCP tools. Adjust the listen mode in Settings → Web Access and restart the app.",
   "mcpNotInjected": "MCP was not injected this time: the launch directory is not a project or workspace root ({{cli}}).",
+  "skillsNotMounted": "This Grok version can't mount skills per session: CC-Panes skills were not mounted this time ({{cli}}). Launch from a project or workspace root.",
   "voiceUnavailable": "This pane is unavailable",
   "voiceEnableInSettings": "Enable voice input in Settings first",
   "voiceApiKeyMissing": "Configure the current voice service API key first",

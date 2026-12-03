@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 /// 一条启动提示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchNotice {
-    /// 前端按它分流（`mcpNotInjected`）。
+    /// 前端按它分流（`mcpNotInjected` / `skillsNotMounted`）。
     pub kind: &'static str,
     /// 机器可读的原因（`launchDirNotRegistered`、`homeDir`、`gitRootMismatch`）。
     pub reason: &'static str,
@@ -20,6 +20,10 @@ pub struct LaunchNotice {
 
 /// 「这次没注入 MCP」提示的 kind。
 pub const MCP_NOT_INJECTED: &str = "mcpNotInjected";
+
+/// 「这次没挂上 CC-Panes 技能」提示的 kind（Grok 1.0.x 没有按会话的技能参数，
+/// 只能链接进启动目录，而启动目录不让写时）。
+pub const SKILLS_NOT_MOUNTED: &str = "skillsNotMounted";
 
 fn store() -> &'static Mutex<HashMap<String, Vec<LaunchNotice>>> {
     static STORE: OnceLock<Mutex<HashMap<String, Vec<LaunchNotice>>>> = OnceLock::new();

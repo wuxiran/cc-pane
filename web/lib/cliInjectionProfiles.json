@@ -230,7 +230,7 @@
       }
     },
     "skills": {
-      "mount": "pluginDir",
+      "mount": "projectFile",
       "nativeSources": [],
       "promptFallback": true
     }

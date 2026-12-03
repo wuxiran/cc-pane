@@ -69,7 +69,8 @@ pub enum SkillMount {
     AddDir,
     /// 配置里的数组键（OpenCode 每会话配置的 `skills.paths`）。
     ConfigArray,
-    /// 写项目级技能目录（Codex：链接进 `.agents/skills/<name>`，收据 + exclude + 会话租约）。
+    /// 写项目级技能目录（Codex：链接进 `.agents/skills/<name>`；Grok 1.0.x：`.grok/skills/<name>`；
+    /// 收据 + exclude + 会话租约）。
     ProjectFile,
     /// 不消费挂载路径。
     None,

@@ -140,7 +140,7 @@
 
 | CLI | `skills.mount` | 参数形态（官方来源） | 提示词通道 |
 |---|---|---|---|
-| grok | pluginDir | 每个挂载根一次 `--plugin-dir`，Claude 插件布局直接用（docs.x.ai/build/features/skills-plugins-marketplaces） | `--rules` |
+| grok | projectFile | 1.0.x（1.0.92 实测）顶层不再认 `--plugin-dir`（只剩 `grok agent stdio`；`GROK_CONFIG` 覆盖层不放行 `[skills]`/`[plugins]`），改为逐个链接进已登记启动目录的 `.grok/skills/<name>`（收据 + exclude + 会话租约，写不了推 `skillsNotMounted`）；顶层 `--help` 仍列 `--plugin-dir` 的旧版照旧每个挂载根一次 `--plugin-dir` | `--rules` |
 | omp | pluginDir | 每个挂载根一次 `--plugin-dir`（omp docs/cli-reference.md；`discovery/plugin-dir-roots.ts` 把它当 ClaudePluginRoot） | `--append-system-prompt` |
 | pi | skillFlag | 每个技能目录一次 `--skill <path>`（pi-mono coding-agent docs/cli.md） | `--append-system-prompt` |
 | kimi | skillsDir | `--skills-dir` 可重复但**替换**自动发现，所以把存在的 `<项目根>/.kimi-code/skills`、`<项目根>/.agents/skills`、`$KIMI_CODE_HOME/skills`（默认 `~/.kimi-code/skills`）、`~/.agents/skills` 连同 `<挂载根>/skills` 一起传；没有挂载时不传（kimi-code/en/reference/kimi-command、customization/skills） | 无 |
