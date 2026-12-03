@@ -44,6 +44,22 @@ export interface OrbEntry extends SessionPetEntry {
   lastInputAt: number | null;
   /** 主窗口当前激活面板里的会话。 */
   active: boolean;
+  /** 次行上下文：项目名（没有项目时退到 CLI）；与标题重复或拿不到时为 null。 */
+  context: string | null;
+}
+
+function cleanText(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+/** 行次行的上下文文字：项目名优先，没有项目再给 CLI；标题已经是它时不重复。 */
+export function orbContextLabel(info: SessionDirectoryEntry | undefined, title: string): string | null {
+  const project = cleanText(info?.projectName);
+  const cli = cleanText(info?.cli);
+  const context = project || cli;
+  if (!context) return null;
+  const head = title.split(" · ")[0];
+  return head === context ? null : context;
 }
 
 /** 状态权重：越小越需要我（等你回复 › 出错 › 完成未看 › 运行中 › 空闲）。 */
@@ -62,7 +78,7 @@ export function buildOrbEntries(
   return entries.map((entry) => {
     const info = directory.get(entry.sessionId);
     const lastInputAt = typeof info?.lastInputAt === "number" ? info.lastInputAt : null;
-    return { ...entry, lastInputAt, active: info?.active === true };
+    return { ...entry, lastInputAt, active: info?.active === true, context: orbContextLabel(info, entry.title) };
   });
 }
 

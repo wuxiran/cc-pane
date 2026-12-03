@@ -82,11 +82,17 @@ function OrbRow({ entry, index, pinned, props }: RowProps) {
           {index < 9 ? index + 1 : "·"}
         </span>
         <StatusDot entry={entry} />
-        <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 flex-col gap-0.5" title={entry.context ? `${entry.title}\n${entry.context}` : entry.title}>
           <span className="truncate text-[13px] text-[var(--app-text-primary)]">{entry.title}</span>
-          <span className="truncate text-[11px] text-[var(--app-text-tertiary)]">
+          <span data-orb-meta="" className="truncate text-[11px] text-[var(--app-text-tertiary)]">
             <span style={{ color: PET_STATUS_COLOR[entry.status] }}>{t(`status.${entry.status}`)}</span>
             {" · "}
+            {entry.context ? (
+              <>
+                <span data-orb-context="" className="text-[var(--app-text-secondary)]">{entry.context}</span>
+                {" · "}
+              </>
+            ) : null}
             <span style={fresh ? { color: "var(--app-accent)" } : undefined}>
               {t(`orb.age.${age.key}`, "count" in age ? { count: age.count } : undefined)}
             </span>

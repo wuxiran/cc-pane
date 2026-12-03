@@ -39,7 +39,9 @@ function mockInvoke(statuses: TerminalStatusInfo[]) {
   }) as never);
 }
 
-const directory = (sessions: Array<{ sessionId: string; lastInputAt?: number | null; active?: boolean }>) =>
+const directory = (sessions: Array<{
+  sessionId: string; title?: string; lastInputAt?: number | null; active?: boolean; projectName?: string | null; cli?: string | null;
+}>) =>
   emitWebview("ccchan:session-directory", {
     sessions: sessions.map((item) => ({ title: `tab-${item.sessionId}`, viewed: false, ...item })),
   });
@@ -116,6 +118,25 @@ describe("TaskOrbApp", () => {
     expect(screen.getByTestId("orb-dwell-bar")).toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(ORB_TIMINGS.dwellSwitchMs); });
     expect(emitTo).toHaveBeenCalledWith("main", "ccchan:focus-session", { sessionId: "a" });
+  });
+
+  it("shows the task title with project context in each row", async () => {
+    await renderOrb([status("a", "waitingInput"), status("b", "idle")]);
+    act(() => directory([
+      { sessionId: "a", title: "视频剪辑工作台Skills", projectName: "cc-pane", cli: "Claude", lastInputAt: 10 },
+      { sessionId: "b", title: "new-api 业务错误告警" },
+    ]));
+    vi.useFakeTimers();
+    act(() => emitWebview("ccchan:hover", true));
+    await act(async () => { vi.advanceTimersByTime(ORB_TIMINGS.openDelayMs); });
+    vi.useRealTimers();
+    const panel = await screen.findByTestId("orb-panel");
+    const rowA = panel.querySelector<HTMLElement>("[data-orb-row='a']")!;
+    expect(rowA).toHaveTextContent("视频剪辑工作台Skills");
+    expect(rowA.querySelector("[data-orb-meta]")!.textContent).toMatch(/^.+ · cc-pane · .+$/);
+    const rowB = panel.querySelector<HTMLElement>("[data-orb-row='b']")!;
+    expect(rowB).toHaveTextContent("new-api 业务错误告警");
+    expect(rowB.querySelector("[data-orb-context]")).toBeNull();
   });
 
   it("persists pin toggles", () => {
