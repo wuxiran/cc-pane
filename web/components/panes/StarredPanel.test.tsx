@@ -7,8 +7,13 @@ import StarredPanel from "./StarredPanel";
 
 // 镜像格子挂真实 TerminalView（xterm）——jsdom 下 mock 成 sessionId 标记节点
 vi.mock("./TerminalView", () => ({
-  default: ({ sessionId }: { sessionId: string | null }) => (
-    <div data-testid="mirror-terminal" data-session-id={sessionId} />
+  default: ({ sessionId, viewRole, drivesBackendPty }: { sessionId: string | null; viewRole?: string; drivesBackendPty?: boolean }) => (
+    <div
+      data-testid="mirror-terminal"
+      data-session-id={sessionId}
+      data-view-role={viewRole}
+      data-drives-backend-pty={String(drivesBackendPty)}
+    />
   ),
 }));
 
@@ -91,11 +96,44 @@ describe("StarredPanel", () => {
     expect(screen.getByText("布局 1")).toBeInTheDocument();
   });
 
-  it("mounts a live terminal mirror bound to the original tab's session", () => {
+  it("mounts a passive terminal mirror bound to the original tab's session", () => {
     render(<StarredPanel />);
 
     const mirror = screen.getByTestId("mirror-terminal");
     expect(mirror).toHaveAttribute("data-session-id", "session-1");
+    // 镜像不驱动 PTY 尺寸：网格跟随 PTY（终端原样），不按格子 fit。
+    expect(mirror).toHaveAttribute("data-view-role", "mirror");
+    expect(mirror).toHaveAttribute("data-drives-backend-pty", "false");
+  });
+
+  it("renders a single slim tile header and no page header above the grid", () => {
+    render(<StarredPanel />);
+
+    const headers = screen.getAllByTestId("starred-tile-header");
+    expect(headers).toHaveLength(1);
+    expect(headers[0].className).toContain("h-[22px]");
+    // 旧页头（星标标题 + 「N 个标签」）已移除，终端直接从格子标题下开始。
+    expect(screen.queryByText(/个标签|tab\(s\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^(星标|Starred)$/)).not.toBeInTheDocument();
+  });
+
+  it("double-clicking the tile header jumps to the original tab", () => {
+    const openStarredTab = vi.fn();
+    usePanesStore.setState({ openStarredTab } as never);
+
+    render(<StarredPanel />);
+    fireEvent.doubleClick(screen.getByTestId("starred-tile-header"));
+
+    expect(openStarredTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("keeps the empty state when nothing is starred", () => {
+    setSingleLayout(makeTerminalTab({ starred: false }));
+
+    render(<StarredPanel />);
+
+    expect(screen.getByText(/暂无星标|No starred tabs/)).toBeInTheDocument();
+    expect(screen.queryByTestId("starred-tile-header")).not.toBeInTheDocument();
   });
 
   it("shows a placeholder instead of a mirror when the session has not started", () => {

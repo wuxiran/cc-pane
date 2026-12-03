@@ -234,9 +234,14 @@ fn daemon_stream_message_parses_output_and_exit_payloads() {
     match serde_json::from_str::<DaemonStreamMessage>(r#"{"type":"output","data":"ready"}"#)
         .expect("output message")
     {
-        DaemonStreamMessage::Output { data, end_seq } => {
+        DaemonStreamMessage::Output {
+            data,
+            end_seq,
+            geometry,
+        } => {
             assert_eq!(data, "ready");
             assert_eq!(end_seq, None, "旧 daemon 不发 endSeq，必须解析为 None");
+            assert_eq!(geometry, None, "旧 daemon 不发 geometry，必须解析为 None");
         }
         other => panic!("unexpected message: {other:?}"),
     }
@@ -247,6 +252,22 @@ fn daemon_stream_message_parses_output_and_exit_payloads() {
     .expect("output message with seq")
     {
         DaemonStreamMessage::Output { end_seq, .. } => assert_eq!(end_seq, Some(42)),
+        other => panic!("unexpected message: {other:?}"),
+    }
+
+    // PTY resize 后第一批输出带 geometry：桥必须保留并转发给 webview（星标镜像跟随 PTY 网格）。
+    match serde_json::from_str::<DaemonStreamMessage>(
+        r#"{"type":"output","data":"x","endSeq":7,"geometry":{"cols":200,"rows":50}}"#,
+    )
+    .expect("output message with geometry")
+    {
+        DaemonStreamMessage::Output { geometry, .. } => assert_eq!(
+            geometry,
+            Some(TerminalGeometry {
+                cols: 200,
+                rows: 50
+            })
+        ),
         other => panic!("unexpected message: {other:?}"),
     }
 

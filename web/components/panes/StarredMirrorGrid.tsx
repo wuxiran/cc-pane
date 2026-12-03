@@ -17,8 +17,8 @@ export default function StarredMirrorGrid({ shortcuts, onJump }: StarredMirrorGr
   const scrollable = tiles.length > 4;
 
   return (
-    <div className={`min-h-0 flex-1 p-2 ${scrollable ? "overflow-y-auto" : ""}`}>
-      <div className={`grid h-full gap-2 ${mirrorGridClass(tiles.length)}`}>
+    <div className={`min-h-0 flex-1 p-1 ${scrollable ? "overflow-y-auto" : ""}`}>
+      <div className={`grid h-full gap-1 ${mirrorGridClass(tiles.length)}`}>
         {tiles.map((tile) => (
           <StarredMirrorTile key={tile.key} tile={tile} onJump={onJump} />
         ))}

@@ -244,7 +244,6 @@
   "confirmDeleteLayout": "Delete",
   "layoutDeleted": "Deleted layout \"{{name}}\"",
   "starredPanelTitle": "Starred",
-  "starredPanelCount": "{{count}} tab(s)",
   "starredPanelEmpty": "No starred tabs",
   "starredPanelOpen": "Open",
   "orchestratorLaunchProjectPathMissing": "Ignored MCP launch event because project path is missing",

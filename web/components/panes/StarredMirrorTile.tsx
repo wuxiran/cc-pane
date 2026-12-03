@@ -1,6 +1,6 @@
 import { useContext, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { Star } from "lucide-react";
+import { ArrowUpRight, Star } from "lucide-react";
 import { LayoutVisibilityContext } from "@/contexts/LayoutVisibilityContext";
 import { useTabViewStateStore } from "@/stores/useTabViewStateStore";
 import TerminalView from "./TerminalView";
@@ -50,29 +50,36 @@ export default function StarredMirrorTile({ tile, onJump }: StarredMirrorTilePro
 
   return (
     <div
-      className="flex min-h-0 flex-col overflow-hidden rounded-md border"
+      className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded border"
       style={{ borderColor: "var(--app-border)", background: "var(--app-content-bg)" }}
     >
+      {/* 单条细标题（22px）：星标 · 标题 · 布局名 · 打开。双击标题同「打开」。 */}
       <div
-        className="flex h-7 shrink-0 items-center gap-1.5 border-b px-2"
+        className="flex h-[22px] shrink-0 select-none items-center gap-1 border-b pl-1.5 pr-0.5 text-[11px] leading-none"
         style={{ borderColor: "var(--app-border)" }}
+        data-testid="starred-tile-header"
+        title={`${tile.title} · ${tile.layoutName}`}
+        onDoubleClick={() => onJump(tile.tabId)}
       >
         <Star
-          className="h-3 w-3 shrink-0"
+          className="h-2.5 w-2.5 shrink-0"
           fill="currentColor"
           style={{ color: "var(--app-accent)" }}
         />
-        <span className="min-w-0 flex-1 truncate text-xs font-medium">{tile.title}</span>
-        <span className="shrink-0 text-[length:var(--text-micro)]" style={{ color: "var(--app-text-tertiary)" }}>
+        <span className="min-w-0 truncate font-medium">{tile.title}</span>
+        <span className="min-w-0 flex-1 truncate" style={{ color: "var(--app-text-tertiary)" }}>
           {tile.layoutName}
         </span>
         <button
           type="button"
-          className="shrink-0 rounded px-1.5 py-0.5 text-[length:var(--text-micro)] transition-colors hover:bg-[var(--app-hover)]"
+          aria-label={t("starredPanelOpen")}
+          title={t("starredPanelOpen")}
+          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--app-hover)]"
           style={{ color: "var(--app-text-secondary)" }}
           onClick={() => onJump(tile.tabId)}
+          onDoubleClick={(event) => event.stopPropagation()}
         >
-          {t("starredPanelOpen")}
+          <ArrowUpRight className="h-3 w-3" />
         </button>
       </div>
       <div className="min-h-0 flex-1">

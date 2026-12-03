@@ -24,8 +24,7 @@ import {
   createTerminalLayoutScheduler,
   type TerminalLayoutScheduler,
 } from "../terminalLayoutScheduler";
-// WebGL 随 xterm 懒加载；这里仅导入类型。
-import type { TerminalRendererController } from "../terminalRendererController";
+import type { TerminalRendererController } from "../terminalRendererController"; // WebGL 随 xterm 懒加载；这里仅导入类型。
 import { loadXtermRuntime } from "./terminalXtermModules";
 import { getCachedWindowsBuildNumber } from "../terminalWindows";
 import { createTerminalPathLinkIntegration } from "../terminalPathLinkRegistration";
@@ -50,6 +49,7 @@ import { launchOrAttachTerminalSession } from "./terminalSessionLaunch";
 import { MINIMUM_TERMINAL_CONTRAST_RATIO } from "../terminalContrast";
 import type { TerminalViewProps } from "./terminalViewTypes";
 import { captureCheckpointOnUnmount } from "../terminalCheckpointUpload";
+import { followPtyGeometry, mirrorAwareFitAddon } from "../terminalMirrorGrid";
 
 const IS_WINDOWS = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
 
@@ -328,9 +328,10 @@ export function useTerminalInstanceInit({
       parserDisposableRefs.current.push({ dispose: registerTerminalReplayFailureHandler(term, onFailure) });
       terminalInstanceRef.current = term;
       fitAddonRef.current = fit;
+      const isPassiveMirror = () => !drivesBackendPty && !resizeBackendPtyRef.current; // 星标镜像：按 PTY 网格渲染（terminalMirrorGrid.ts）
       layoutSchedulerRef.current = createTerminalLayoutScheduler({
         getTerminal: () => terminalInstanceRef.current,
-        getFitAddon: () => fitAddonRef.current,
+        getFitAddon: mirrorAwareFitAddon(fitAddonRef, terminalRef, currentSessionIdRef, terminalFontSizeRef, isPassiveMirror, () => terminalInstanceRef.current, debugLog),
         getHost: () => terminalRef.current,
         getSessionId: () => currentSessionIdRef.current,
         isActive: () => isViewActive() || (!drivesBackendPty && isRenderVisible()), // Mirrors fit locally; backend writes stay gated below.
@@ -368,6 +369,7 @@ export function useTerminalInstanceInit({
         debugLog,
       });
       parserDisposableRefs.current.push(pathLinkIntegration.register(term)); // 本地=路径链接，SSH=端口预览链接
+      if (!drivesBackendPty) parserDisposableRefs.current.push({ dispose: followPtyGeometry(() => currentSessionIdRef.current, () => isMounted && isPassiveMirror(), () => void layoutSchedulerRef.current?.flush("pty.geometry", { force: true })) }); // PTY resize → 镜像跟随
 
       // Use Unicode 11 widths so CJK and emoji render correctly.
       const unicode11 = new Unicode11Addon();
@@ -388,8 +390,7 @@ export function useTerminalInstanceInit({
       rendererControllerRef.current.configure(terminalRendererModeRef.current);
 
       // F7.4：内联图片（OSC 1337 / SIXEL）按开关懒加载，默认关闭。
-      // fire-and-forget：取回 ~700KB chunk 不阻塞终端启动；落定时若已卸载则不附着
-      // （见 terminalImageAddon.ts）。addon 随 term.dispose() 一并销毁，无需另起 ref。
+      // fire-and-forget：~700KB chunk 不阻塞启动；落定时已卸载则不附着，addon 随 term.dispose() 销毁（见 terminalImageAddon.ts）。
       if (useSettingsStore.getState().settings?.terminal.inlineImagesEnabled) {
         void attachTerminalImageAddon({ term, isMounted: () => isMounted, debugLog });
       }
@@ -418,8 +419,7 @@ export function useTerminalInstanceInit({
         isDisconnectedRef,
       });
 
-      // Fit once after the initial layout pass. Inactive/hidden tabs keep a
-      // pending layout and flush it when they become visible.
+      // Fit once after the initial layout pass. Inactive/hidden tabs keep a pending layout and flush it when visible.
       layoutSchedulerRef.current?.schedule("initial.fit");
 
       // Forward terminal input, with Enter-to-reconnect handling for SSH disconnects.

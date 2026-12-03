@@ -41,18 +41,9 @@ export default function StarredPanel() {
   );
   const openStarredTab = usePanesStore((s) => s.openStarredTab);
 
+  // 不再渲染页头（星标 / N 个标签）：每个格子自带一条细标题，终端占满其余空间。
   return (
     <div className="flex h-full min-h-0 w-full flex-col" style={{ background: "var(--app-panel-bg-effective)", color: "var(--app-text-primary)" }}>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4" style={{ borderColor: "var(--app-border)" }}>
-        <Star className="h-4 w-4" fill="currentColor" style={{ color: "var(--app-accent)" }} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold">{t("starredPanelTitle")}</div>
-          <div className="truncate text-[length:var(--text-caption)]" style={{ color: "var(--app-text-tertiary)" }}>
-            {t("starredPanelCount", { count: starredTabs.length })}
-          </div>
-        </div>
-      </div>
-
       {starredTabs.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <div

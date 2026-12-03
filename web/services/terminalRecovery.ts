@@ -16,6 +16,7 @@
 // 独立于 terminalService 的模块（该文件贴着行数棘轮基线，先例见
 // terminalCheckpoint.ts）。
 import type { TerminalRecoverySnapshot } from "@/types";
+import { notePtyGeometry, ptyGeometryFromSnapshot } from "./terminalPtyGeometry";
 import { noteEpoch } from "@/components/panes/terminalOutputSeqTracker";
 import { invokeOrApi } from "./apiClient";
 import { terminalService } from "./terminalService";
@@ -98,6 +99,9 @@ export async function getRecoverySnapshot(
   if (snapshot.checkpointEpoch !== "0") {
     noteEpoch(sessionId, snapshot.checkpointEpoch);
   }
+  // 快照读出时 PTY 的网格：镜像视图 attach 后按它渲染（之后跟随 resize / 输出帧）。
+  const geometry = ptyGeometryFromSnapshot(snapshot);
+  if (geometry) notePtyGeometry(sessionId, geometry.cols, geometry.rows);
   return snapshot;
 }
 

@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cc_panes_core::constants::events as EV;
-use cc_panes_core::models::{TerminalExit, TerminalOutput, TerminalReplaySnapshot};
+use cc_panes_core::models::{
+    TerminalExit, TerminalGeometry, TerminalOutput, TerminalReplaySnapshot,
+};
 use cc_panes_core::services::terminal_service::{SessionStatus, SessionStatusInfo};
 use cc_panes_core::services::{HistoryWatchManager, TerminalBackend};
 use futures_util::StreamExt;
@@ -64,6 +66,10 @@ enum DaemonStreamMessage {
         /// 本批数据最后一个 raw chunk 的 seq（M3b-2）。旧 daemon 不发 → None。
         #[serde(default, rename = "endSeq")]
         end_seq: Option<u64>,
+        /// PTY 刚被 resize 成的网格（resize 后第一批带）。转发给 webview，
+        /// 星标镜像据此按 PTY 网格渲染；旧 daemon 不发 → None。
+        #[serde(default)]
+        geometry: Option<TerminalGeometry>,
     },
     Exit {
         #[serde(rename = "exitCode")]
@@ -324,7 +330,11 @@ impl TerminalDaemonEventBridge {
     fn handle_stream_message(&self, session_id: &str, text: &str) -> anyhow::Result<bool> {
         let message: DaemonStreamMessage = serde_json::from_str(text)?;
         match message {
-            DaemonStreamMessage::Output { data, end_seq } => {
+            DaemonStreamMessage::Output {
+                data,
+                end_seq,
+                geometry,
+            } => {
                 let delta = {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
                     let Some(state) = sessions.get_mut(session_id) else {
@@ -338,7 +348,7 @@ impl TerminalDaemonEventBridge {
                         }
                     }
                 };
-                self.emit_cursor_delta(session_id, delta, end_seq)?;
+                self.emit_cursor_delta(session_id, delta, end_seq, geometry)?;
                 Ok(false)
             }
             DaemonStreamMessage::Exit { exit_code } => {
@@ -412,7 +422,7 @@ impl TerminalDaemonEventBridge {
                     // frames overlapping this snapshot are filtered by OutputCursor.
                     if let Err(error) = self.poll_snapshot(session_id, backend.clone()).await {
                         warn!(%session_id, %error, "terminal reconnect catch-up failed; requesting screen recovery");
-                        if let Err(emit_error) = self.emit_cursor_delta(session_id, CursorDelta::Resync, None) {
+                        if let Err(emit_error) = self.emit_cursor_delta(session_id, CursorDelta::Resync, None, None) {
                             warn!(%session_id, %emit_error, "terminal reconnect recovery notification failed");
                         }
                     }
@@ -497,7 +507,7 @@ impl TerminalDaemonEventBridge {
                 &snapshot.delta,
             )
         };
-        self.emit_cursor_delta(session_id, delta, Some(snapshot.end_seq))
+        self.emit_cursor_delta(session_id, delta, Some(snapshot.end_seq), None)
     }
 
     fn emit_cursor_delta(
@@ -505,6 +515,7 @@ impl TerminalDaemonEventBridge {
         session_id: &str,
         delta: CursorDelta,
         end_seq: Option<u64>,
+        geometry: Option<TerminalGeometry>,
     ) -> anyhow::Result<()> {
         if matches!(delta, CursorDelta::Resync) {
             self.record_diagnostic(
@@ -521,7 +532,7 @@ impl TerminalDaemonEventBridge {
                     session_id: session_id.to_string(),
                     data,
                     end_seq,
-                    geometry: None,
+                    geometry,
                 })?,
             ),
             CursorDelta::Resync => self.emit_to_webview(

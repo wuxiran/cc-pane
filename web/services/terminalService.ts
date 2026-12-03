@@ -43,7 +43,9 @@ import {
   isSessionClaimedError, webSocketControlType, parseWebSocketOutput,
   removeSubscriber, summarizeTerminalInput,
 } from "./terminalServiceShared";
-export { isSessionClaimedError };import type {
+export { isSessionClaimedError };
+import { notePtyGeometry, notePtyGeometryFromFrame } from "./terminalPtyGeometry";
+import type {
   TerminalBackendClientInfo,
   TerminalReplaySnapshot,
   TerminalWriteOptions, TerminalWriteSource,
@@ -287,11 +289,13 @@ export async function ensureListeners(): Promise<void> {
 
   const webviewWindow = getCurrentWebview();
 
-  unlistenOutput = await webviewWindow.listen<{ sessionId: string; data: string; endSeq?: number }>(
+  unlistenOutput = await webviewWindow.listen<{ sessionId: string; data: string; endSeq?: number; geometry?: { cols: number; rows: number } }>(
     "terminal-output",
     (event) => {
-      const { sessionId, data, endSeq } = event.payload;
+      const { sessionId, data, endSeq, geometry } = event.payload;
       if (killedSessions.has(sessionId)) return;
+      // PTY 刚被 resize（可能来自别的客户端）：先记网格，镜像视图据此跟随，再写本批。
+      if (geometry) notePtyGeometryFromFrame(sessionId, geometry);
       if (!dispatchOutput(sessionId, data, endSeq)) {
         // 回调未注册 — 缓冲等待 flush；溢出走 desync 而非切断 VT 流（B-2）
         debugTerminalService("output.buffered", {
@@ -434,7 +438,8 @@ function ensureWebSocket(sessionId: string): void {
     const control = webSocketControlType(event.data);
     if (control === "desync") return dispatchDaemonDesync(sessionId);
     if (control === "claim-lost") return notifySessionClaimLost(sessionId);
-    const { data, endSeq } = parseWebSocketOutput(event.data);
+    const { data, endSeq, geometry } = parseWebSocketOutput(event.data);
+    if (geometry) notePtyGeometryFromFrame(sessionId, geometry);
     if (!data) return;
     if (dispatchOutput(sessionId, data, endSeq)) return;
     const outcome = appendPendingOutput(sessionId, data, endSeq);
@@ -596,6 +601,8 @@ export const terminalService = {
           rows: request.rows,
         }),
       );
+      // 本窗口驱动 PTY 的视图下发的尺寸即 PTY 现在的网格：镜像视图跟随它渲染。
+      notePtyGeometry(request.sessionId, request.cols, request.rows);
     } catch (error) {
       if (isSessionClaimedError(error)) notifySessionClaimLost(request.sessionId);
       throw error;

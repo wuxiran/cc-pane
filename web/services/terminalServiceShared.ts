@@ -1,6 +1,7 @@
 import type { CreateSessionRequest } from "@/types";
 import { clearSeqTracker } from "@/components/panes/terminalOutputSeqTracker";
 import { clearOutputAck } from "./terminalOutputAck";
+import { clearPtyGeometry } from "./terminalPtyGeometry";
 import { disposeSessionScopedResources } from "@/lib/tabLifecycle/sessionScopedResources";
 import { asPtySessionId } from "@/types/ids";
 import { devDebugLog } from "@/utils/devLogger";
@@ -131,16 +132,22 @@ export interface ParsedWebSocketOutput {
   data: string;
   /** 本批数据最后一个 raw chunk 的 seq（M3b-2）。旧 daemon / 非 output 帧无。 */
   endSeq?: number;
+  /** PTY 刚被 resize 成的网格（只在 resize 后第一批带）。旧 daemon 无。 */
+  geometry?: { cols: number; rows: number };
 }
 
 export function parseWebSocketOutput(message: unknown): ParsedWebSocketOutput {
   if (typeof message !== "string") return { data: "" };
   try {
-    const parsed = JSON.parse(message) as { type?: string; data?: unknown; endSeq?: unknown };
+    const parsed = JSON.parse(message) as { type?: string; data?: unknown; endSeq?: unknown; geometry?: unknown };
     if (parsed.type === "output" && typeof parsed.data === "string") {
-      return typeof parsed.endSeq === "number"
-        ? { data: parsed.data, endSeq: parsed.endSeq }
-        : { data: parsed.data };
+      const output: ParsedWebSocketOutput = { data: parsed.data };
+      if (typeof parsed.endSeq === "number") output.endSeq = parsed.endSeq;
+      const geometry = parsed.geometry as { cols?: unknown; rows?: unknown } | null | undefined;
+      if (geometry && typeof geometry.cols === "number" && typeof geometry.rows === "number") {
+        output.geometry = { cols: geometry.cols, rows: geometry.rows };
+      }
+      return output;
     }
     // 其他结构化消息（exit/killed/未来类型）不是终端输出，不能注入 xterm
     if (typeof parsed.type === "string") {
@@ -196,5 +203,6 @@ export function disposeTerminalSessionResources(sessionId: string): void {
   // 流控回执同理，且必须**先补发最后一次 ACK 再清**（clearOutputAck 内部已如此）：
   // 直接丢账会让上游把这批字节永远算作在途，同名会话重建后带着旧债起步。
   clearOutputAck(sessionId);
+  clearPtyGeometry(sessionId);
   disposeSessionScopedResources(asPtySessionId(sessionId));
 }
