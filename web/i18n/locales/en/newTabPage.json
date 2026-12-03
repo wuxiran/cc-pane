@@ -25,6 +25,7 @@
     "noProject": "No project selected",
     "more": "More…",
     "moreLaunch": "More launch options",
-    "moreLaunchHint": "Choose a launch profile, provider or environment"
+    "moreLaunchHint": "Choose a launch profile, provider or environment",
+    "yoloDefault": "Default launch profile runs in YOLO mode (skips permission prompts)"
   }
 }

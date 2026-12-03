@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import CliBrandIcon from "@/components/CliBrandIcon";
 import { useCliTools } from "@/hooks/useCliTools";
 import { useSettingsStore } from "@/stores/useSettingsStore";
+import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
+import type { LaunchProfile } from "@/types";
 import { getAvailableSidebarCliToolIds, SIDEBAR_LAUNCH_CLI_TOOLS, type SidebarLaunchCliTool } from "@/components/sidebar/launchMenu";
 
 const pillClass = "inline-flex h-9 min-w-0 max-w-full items-center gap-2 rounded-full border border-[var(--app-border)] "
@@ -23,11 +25,28 @@ export function useInstalledNewTabCliTools(): SidebarLaunchCliTool[] {
   }, [loading, overrides, tools]);
 }
 
-function Pill({ label, onClick, icon: Icon, cliTool }: { label: string; onClick: () => void; icon?: LucideIcon; cliTool?: string }) {
-  return <button type="button" aria-label={label} title={label} onClick={onClick} className={pillClass}>
+/**
+ * 「开始」按钮不带运行配置也不带 YOLO，后端按该 CLI 的默认配置解析（与
+ * `LaunchProfileService::resolve_launch_profile` 的默认分支同口径：列表里第一个
+ * isDefault 且 targetTools 为空或包含该 CLI 的）。
+ */
+export function defaultProfileYolo(profiles: LaunchProfile[], cliTool: string): boolean {
+  const cli = cliTool.trim().toLowerCase();
+  const profile = profiles.find((item) => item.isDefault
+    && ((item.targetTools ?? []).length === 0 || (item.targetTools ?? []).includes(cli)));
+  return profile?.yoloMode === true;
+}
+
+function Pill({ label, onClick, icon: Icon, cliTool, yoloHint }: {
+  label: string; onClick: () => void; icon?: LucideIcon; cliTool?: string; yoloHint?: string;
+}) {
+  const title = yoloHint ? `${label} · ${yoloHint}` : label;
+  return <button type="button" aria-label={label} title={title} onClick={onClick} className={pillClass}>
     {cliTool ? <CliBrandIcon cliTool={cliTool} className="size-4 shrink-0 text-[var(--app-text-secondary)]" />
       : Icon && <Icon className="size-4 shrink-0 text-[var(--app-text-secondary)]" aria-hidden="true" />}
     <span className="truncate">{label}</span>
+    {yoloHint && <span data-testid="new-tab-yolo-badge"
+      className="shrink-0 rounded-full bg-[var(--app-hover)] px-1.5 text-[10px] font-medium leading-4 text-[var(--app-text-secondary)]">YOLO</span>}
   </button>;
 }
 
@@ -39,13 +58,15 @@ export default function NewTabStartSection({ onLaunchCli, onTerminal, onAgentCha
 }) {
   const { t } = useTranslation(["panes", "sidebar"]);
   const cliTools = useInstalledNewTabCliTools();
+  const profiles = useLaunchProfilesStore((s) => s.profiles);
   const labelOf = (id: SidebarLaunchCliTool) =>
     t(SIDEBAR_LAUNCH_CLI_TOOLS.find((tool) => tool.id === id)!.labelKey as never, { ns: "sidebar" });
 
   return <section aria-labelledby="new-tab-start-heading">
     <h2 id="new-tab-start-heading" className="mb-3 text-xs font-medium text-[var(--app-text-tertiary)]">{t("newTabPage.start")}</h2>
     <div className="flex flex-wrap gap-2">
-      {cliTools.map((id) => <Pill key={id} cliTool={id} label={labelOf(id)} onClick={() => onLaunchCli(id)} />)}
+      {cliTools.map((id) => <Pill key={id} cliTool={id} label={labelOf(id)} onClick={() => onLaunchCli(id)}
+        yoloHint={defaultProfileYolo(profiles, id) ? t("newTabPage.yoloDefault") : undefined} />)}
       <Pill icon={Terminal} label={t("newTabPage.terminal")} onClick={onTerminal} />
       <Pill icon={MessagesSquare} label={t("newTabPage.agent")} onClick={onAgentChat} />
       <button type="button" onClick={onMore} aria-label={t("newTabPage.moreLaunch")} title={t("newTabPage.moreLaunchHint")}

@@ -8,17 +8,16 @@ impl LaunchProfileService {
         &self,
         mutate: impl FnOnce(&mut LaunchProfileConfig) -> Result<T>,
     ) -> Result<T> {
-        let mut current = self
-            .config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let mut candidate = current.clone();
+        // 强制先对齐磁盘：别的进程（daemon / web / cc-panes-ctl）刚写的改动不能被这次写入覆盖。
+        let mut current = self.fresh_config(true);
+        let mut candidate = current.config.clone();
         let result = mutate(&mut candidate)?;
         let content = serde_json::to_vec_pretty(&candidate)
             .with_context(|| "Failed to serialize launch profiles")?;
         self.write_config(&content)
             .with_context(|| format!("Failed to write {}", self.config_path.display()))?;
-        *current = candidate;
+        current.config = candidate;
+        self.mark_written(&mut current);
         Ok(result)
     }
 
