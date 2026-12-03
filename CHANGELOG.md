@@ -4,6 +4,40 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.7 - 2026-12-02
+
+Main threads: a big iPhone client upgrade — the terminal reflows to the phone's width, sessions open faster, dropped connections resume on their own, sessions can be read offline, and you can copy and upload images and files; a native Android client; a UI plugin system; MCP and skill injection for each CLI no longer writes files into arbitrary directories; fixes to the Starred view, the task orb and launch profiles.
+
+### Added
+
+- **iPhone terminal reading layout**: the phone re-wraps lines to its own screen width without resizing the desktop terminal; iPad still defaults to the raw terminal, switchable in Settings.
+  - Sessions show the latest output first and fill in older history in the background; viewed sessions are cached and reopen with only the new output; sessions are preloaded by recent activity.
+  - Optional offline sync keeps active sessions on the phone for reading without a connection, capped at 1 GB by default (least recently viewed evicted first), with usage and one-tap clearing in Settings.
+- **iPhone copy and upload**: long-press to copy a line, the screen or a selection; copy the CCP ID or resume command; upload from Photos, the camera, the clipboard or Files, with removable attachments before sending; a backspace key in the key bar.
+- **iPhone send queue and reconnect**: messages queue while the CLI is busy and are held while offline, then reconnect and send when the network returns.
+- **iPhone session management**: unread-when-done, pin, archive and snooze; an orchestration view showing master / worker relationships; local notifications when a session finishes or needs you (remote push awaits a developer account).
+- **Native Android client** (`cc-panes-android/`, Kotlin + Compose), with the workspace redesign matching iOS.
+- **iPhone workspace redesign**: Continue and one-row-per-workspace on the home screen, plus full history.
+- **UI plugin system**: a Plugins page in the Library installs trusted plugins from a folder; ships with the "Edge Glow" example.
+- **Tailscale credential management** (optional, off by default): guided login / auth key / API token tiers; secrets live only in the system keychain.
+- **macOS system permissions**: Settings → Privacy & Security shows Full Disk Access and Accessibility together, with a startup dialog when they are missing.
+
+### Improved
+
+- **Leaner MCP and skill injection**: Gemini uses a per-session config file deleted on exit; Antigravity's global config is updated with only CC-Panes-owned entries managed, and skills are real copies (it ignores symlinks); CLIs that only read project config files get them only in registered project or workspace roots — never the home directory or `/` — with a launch warning otherwise; sessions sharing a directory keep the union of the MCP servers they need.
+- **Starred view**: slimmer header; mirrored terminals render at the session's real size with scaled fonts instead of garbling.
+- **Task orb**: the task switcher shows real task titles with project, status and time instead of ids.
+- ProMotion 120 Hz on iPhone.
+
+### Fixed
+
+- **Launch profile changes not taking effect**: the long-running background service picks up the latest profiles, and new-tab launch buttons apply YOLO correctly and show a YOLO badge.
+- **Grok 1.0.92 failing to start when skills are mounted**: the removed `--plugin-dir` flag is no longer passed to the interactive entry.
+- **Phone and desktop showing different versions of the same conversation**: opening a running conversation from the phone's history now enters it instead of resuming a duplicate fork.
+- **Black screen when opening some Claude Code sessions on the phone.**
+- Manually entered Tailscale `100.x` addresses are no longer blocked by iOS App Transport Security.
+- The bundled web service restarts along with a replaced terminal background service, so phones and browsers no longer stay attached to an exited service with an empty session list.
+
 ## 0.13.6 - 2026-11-30
 
 Main threads: the desktop gains the mobile bridge used by phones and tablets, and the native iOS / iPad client source lands in the repo (the client itself is not publicly distributed yet); Bots can network across devices; Settings → Privacy adds telemetry opt-out, account hiding for screenshots, and a secret-redaction gateway; fixes for a single instance stealing its own write access and remote terminals freezing while the desktop is in the background.
