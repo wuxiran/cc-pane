@@ -382,6 +382,8 @@ export interface OpenTerminalOptions {
   /** per-launch YOLO 覆盖：undefined = 跟随 launch profile */
   yolo?: boolean;
   adapterOptions?: LaunchAdapterOptions;
+  /** 续接时即使这个对话已有 PTY 在跑也新开一份（默认会改为打开在跑的那个）。 */
+  forceNewResume?: boolean;
 }
 
 /** 终端输出事件 */

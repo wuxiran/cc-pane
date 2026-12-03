@@ -9,6 +9,7 @@ import { resolveLayoutScope, sshMachineLayoutScope } from "@/utils/layoutScope";
 import { switchLayoutScope } from "@/hooks/useLayoutScopeSync";
 import { classifyTerminalLaunchPath, translateError } from "@/utils";
 import { toastErr } from "@/lib/feedback";
+import { notifyAttachOutcome, openLiveResumeSession } from "@/lib/tablessSessions";
 import i18n from "@/i18n";
 import type { LaunchExtras, OpenTerminalOptions } from "@/types";
 
@@ -62,72 +63,82 @@ export function useOpenTerminal(): (opts: OpenTerminalOptions) => void {
         return;
       }
       const launchClaude = effectiveCliTool !== undefined && effectiveCliTool !== "none";
-      const projectId = `proj-${crypto.randomUUID()}`;
-      const launchId = `launch-${crypto.randomUUID()}`;
-      const workspaceSnapshotId = opts.workspaceSnapshotId ?? `ws-snapshot-${crypto.randomUUID()}`;
-      const targetScope = ssh?.machineId
-        ? sshMachineLayoutScope(ssh.machineId)
-        : resolveWorkspaceLaunchScope(workspaceName);
-      switchLayoutScope(targetScope);
-      // 显式目标优先。当前普通布局未绑定时，用户刚新建/选中它就是更强的落位意图；
-      // 已绑定到其他工作空间（或当前为星标）时，才按 workspaceName 自动路由。
-      let targetLayoutId = opts.targetLayoutId;
-      if (!targetLayoutId && workspaceName) {
-        const panes = usePanesStore.getState();
-        const layouts = panes.listLayouts();
-        targetLayoutId = resolveWorkspaceLaunchLayout(
-          layouts,
-          panes.currentLayoutId,
-          workspaceName,
-        )?.id;
+      // 续接：这个对话已有 PTY 在跑（手机 / 网页续接的、关了标签仍在跑的）就把它放到桌面上，不再续接一份
+      if (resumeId && launchClaude && !ssh && !opts.forceNewResume && !opts.adapterOptions?.forkSessionId) {
+        void openLiveResumeSession(effectiveCliTool, resumeId, (outcome) => notifyAttachOutcome(outcome, "resume"))
+          .then((handled) => { if (!handled) launch(); });
+        return;
       }
-      openProject({ projectId, launchId, projectPath: path, resumeId, workspaceName, providerId, providerAccountId, modelId, providerSelection, launchProfileId, workspacePath, cliTool: effectiveCliTool, ssh, wsl, machineName, workspaceSnapshotId, targetLayoutId, launchExtras: buildLaunchExtras(opts) });
-      const name = path.split(/[/\\]/).pop() || path;
+      launch();
 
-      // SSH 项目：launchCwd 用 display path
-      const launchCwd = opts.launchCwd ?? (ssh
-        ? path  // SSH 项目的 path 已是 ssh:// display path
-        : (workspacePath ?? path));
-
-      // launch_history 记录的是一次 PTY 启动，不是 conversation。即使 resume 已有
-      // 历史行，本次启动也必须用新的 leaf launch id 建新行，不能 touch 并复用旧行。
-      const recordPromise = historyService.add(
-        launchId,
-        name,
-        path,
-        effectiveCliTool ?? "none",
-        runtimeKind,
-        wsl?.distro,
-        workspaceName,
-        workspacePath,
-        launchCwd,
-        providerId,
-        modelId,
-        providerSelection,
-        workspaceSnapshotId,
-        launchProfileId,
-        providerAccountId,
-      ).then(async (recordId) => {
-        if (resumeId) {
-          await historyService.updateSessionId(recordId, resumeId);
+      function launch() {
+        const projectId = `proj-${crypto.randomUUID()}`;
+        const launchId = `launch-${crypto.randomUUID()}`;
+        const workspaceSnapshotId = opts.workspaceSnapshotId ?? `ws-snapshot-${crypto.randomUUID()}`;
+        const targetScope = ssh?.machineId
+          ? sshMachineLayoutScope(ssh.machineId)
+          : resolveWorkspaceLaunchScope(workspaceName);
+        switchLayoutScope(targetScope);
+        // 显式目标优先。当前普通布局未绑定时，用户刚新建/选中它就是更强的落位意图；
+        // 已绑定到其他工作空间（或当前为星标）时，才按 workspaceName 自动路由。
+        let targetLayoutId = opts.targetLayoutId;
+        if (!targetLayoutId && workspaceName) {
+          const panes = usePanesStore.getState();
+          const layouts = panes.listLayouts();
+          targetLayoutId = resolveWorkspaceLaunchLayout(
+            layouts,
+            panes.currentLayoutId,
+            workspaceName,
+          )?.id;
         }
-        return recordId;
-      });
+        openProject({ projectId, launchId, projectPath: path, resumeId, workspaceName, providerId, providerAccountId, modelId, providerSelection, launchProfileId, workspacePath, cliTool: effectiveCliTool, ssh, wsl, machineName, workspaceSnapshotId, targetLayoutId, launchExtras: buildLaunchExtras(opts) });
+        const name = path.split(/[/\\]/).pop() || path;
 
-      recordPromise.then((recordId) => {
-        window.dispatchEvent(new CustomEvent('cc-panes:history-updated'));
-        void recordId;
-      }).catch(console.error);
+        // SSH 项目：launchCwd 用 display path
+        const launchCwd = opts.launchCwd ?? (ssh
+          ? path  // SSH 项目的 path 已是 ssh:// display path
+          : (workspacePath ?? path));
 
-      // SSH display URIs are identities, never local filesystem locations.
-      if (!ssh) {
-        localHistoryService.initProjectHistory(path).catch(console.error);
-        if (launchClaude || resumeId) {
-          localHistoryService.createAutoLabel(
-            workspacePath || path,
-            `CC Session: ${new Date().toLocaleString()}`,
-            "claude_session"
-          ).catch(console.error);
+        // launch_history 记录的是一次 PTY 启动，不是 conversation。即使 resume 已有
+        // 历史行，本次启动也必须用新的 leaf launch id 建新行，不能 touch 并复用旧行。
+        const recordPromise = historyService.add(
+          launchId,
+          name,
+          path,
+          effectiveCliTool ?? "none",
+          runtimeKind,
+          wsl?.distro,
+          workspaceName,
+          workspacePath,
+          launchCwd,
+          providerId,
+          modelId,
+          providerSelection,
+          workspaceSnapshotId,
+          launchProfileId,
+          providerAccountId,
+        ).then(async (recordId) => {
+          if (resumeId) {
+            await historyService.updateSessionId(recordId, resumeId);
+          }
+          return recordId;
+        });
+
+        recordPromise.then((recordId) => {
+          window.dispatchEvent(new CustomEvent('cc-panes:history-updated'));
+          void recordId;
+        }).catch(console.error);
+
+        // SSH display URIs are identities, never local filesystem locations.
+        if (!ssh) {
+          localHistoryService.initProjectHistory(path).catch(console.error);
+          if (launchClaude || resumeId) {
+            localHistoryService.createAutoLabel(
+              workspacePath || path,
+              `CC Session: ${new Date().toLocaleString()}`,
+              "claude_session"
+            ).catch(console.error);
+          }
         }
       }
     },

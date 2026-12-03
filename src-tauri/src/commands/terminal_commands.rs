@@ -526,6 +526,33 @@ async fn release_adoption_claim_best_effort(
         tauri::async_runtime::spawn_blocking(move || backend.release_session(&session_id)).await;
 }
 
+/// 这个 CLI 对话是否已有 PTY 在跑（不论有没有桌面标签，比如手机 / 网页续接的）；有就返回它的 session id。
+/// 桌面续接前先问一声：在跑就接管成标签，而不是再续接一份让对话分叉。
+#[tauri::command]
+pub async fn find_live_session_for_resume(
+    service: State<'_, Arc<TerminalBackendState>>,
+    launch_history_service: State<'_, Arc<LaunchHistoryService>>,
+    cli_tool: String,
+    resume_id: String,
+) -> AppResult<Option<String>> {
+    let resume_id = resume_id.trim().to_string();
+    if resume_id.is_empty() || cli_tool.trim().is_empty() || cli_tool == "none" {
+        return Ok(None);
+    }
+    let backend = service.backend();
+    let history = launch_history_service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cc_panes_core::services::live_resume_session::find_live_session_for_resume(
+            backend.as_ref(),
+            history.as_ref(),
+            &cli_tool,
+            &resume_id,
+        )
+    })
+    .await
+    .map_err(|error| AppError::from(error.to_string()))?
+}
+
 #[tauri::command]
 pub async fn adopt_terminal_session(
     service: State<'_, Arc<TerminalBackendState>>,

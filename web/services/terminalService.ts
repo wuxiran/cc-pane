@@ -505,6 +505,17 @@ export const terminalService = {
     return snapshot;
   },
 
+  /**
+   * 这个 CLI 对话是否已有 PTY 在跑（不论有没有标签，比如手机 / 网页续接的）；有就返回它的 session id。
+   * 续接前先问一声，在跑就接管它，不再续接一份让对话分叉。旧后端没有这个接口时按「没有」处理。
+   */
+  async findLiveSessionForResume(cliTool: string, resumeId: string): Promise<string | null> {
+    return invokeOrApi<string | null>("find_live_session_for_resume", { cliTool, resumeId }, async () => {
+      const found = await apiGet<{ sessionId?: string | null }>("/api/sessions/live-by-resume", { cliTool, resumeId });
+      return found?.sessionId ?? null;
+    });
+  },
+
   async adoptSession(sessionId: string): Promise<boolean> {
     return invokeOrApi<boolean>("adopt_terminal_session", { sessionId }, () =>
       apiJson<boolean>(`/api/sessions/${encodeURIComponent(sessionId)}/adopt`, "POST", {}),

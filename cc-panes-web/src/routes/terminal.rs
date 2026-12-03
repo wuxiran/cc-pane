@@ -13,11 +13,14 @@ use cc_panes_core::{
         TerminalReplaySnapshot,
     },
     services::{
+        live_resume_session::{
+            find_live_session_for_resume, resume_dedupe_key, resume_launch_lock,
+        },
         resolve_terminal_path_link as resolve_core_terminal_path_link,
         session_provenance_persist::persist_created_session_or_cleanup,
-        terminal_service::SessionOutput, CreateSessionOutcome, CreatedLaunchHistory,
-        ResolvedTerminalPathLink, SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend,
-        FORCE_CLAIM_UNSUPPORTED,
+        terminal_service::SessionOutput,
+        CreateSessionOutcome, CreatedLaunchHistory, ResolvedTerminalPathLink, SessionStatusInfo,
+        TerminalAdoptionSnapshot, TerminalBackend, FORCE_CLAIM_UNSUPPORTED,
     },
     utils::{error::AppError, normalize_session_request_for_current_host, AppResult},
 };
@@ -181,6 +184,10 @@ pub struct CreateSessionRequest {
     pub core: PartialCreateSessionRequest,
     /// Working directory (optional, falls back to server default)
     pub cwd: Option<String>,
+    /// 续接时即使这个对话已有 PTY 在跑也新开一份（默认 false = 复用在跑的那个）。
+    /// 只给确实需要第二份的调用方留的口子；手机 / 网页正常续接不要带。
+    #[serde(default)]
+    pub force_new: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -237,6 +244,9 @@ pub struct CreateSessionResponse {
     pub resolved_account_id: Option<String>,
     /// 实际用的供应商（请求没点名时 = 继承来的那一家），和 `resolved_account_id` 成对。
     pub resolved_provider_id: Option<String>,
+    /// true = 这个对话已有 PTY 在跑，没有新建，`session_id` 就是那个在跑的会话（attach 它即可）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reused_existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +289,7 @@ pub async fn create_session(
         ));
     }
 
+    let force_new = req.force_new;
     let project_path = req
         .core
         .project_path
@@ -315,6 +326,21 @@ pub async fn create_session(
         ssh: req.core.ssh,
         wsl: req.core.wsl,
     });
+
+    // 同一个对话只跑一份：检查 → 创建 → 绑定启动记录全程持有该对话的锁，
+    // 并发的第二个请求进来时能看到第一个刚建好的 PTY。
+    let resume_guard = match resume_dedupe_key(&core_request).filter(|_| !force_new) {
+        Some((cli_tool, resume_id)) => {
+            let guard = resume_launch_lock(&cli_tool, &resume_id).lock_owned().await;
+            if let Some(response) =
+                reuse_live_resume_session(&state, &cli_tool, &resume_id, &core_request).await?
+            {
+                return Ok((StatusCode::OK, Json(response)));
+            }
+            Some(guard)
+        }
+        None => None,
+    };
 
     let mut observation_request = core_request.clone();
     // 常驻 daemon 的运行配置可能过期（旧二进制不热重载）：YOLO 未显式指定时，用本进程最新的
@@ -474,6 +500,21 @@ pub async fn create_session(
         }
     }
 
+    // 续接：resume id 是我们自己下发的，立刻记到这条启动记录上（来源 issued，CLI hook 之后
+    // 报上来的会按优先级覆盖）。否则在 hook 上报前的几秒里，同一对话的下一个续接请求查不到它。
+    if let Some(resume_id) = resume_guard
+        .as_ref()
+        .and(observation_request.resume_id.as_deref())
+        .map(str::trim)
+    {
+        if let Err(error) = state
+            .launch_history_service
+            .update_resume_session_with_source_by_pty(&session_id, resume_id, "issued")
+        {
+            tracing::warn!(session_id, error = %error, "failed to record issued resume id");
+        }
+    }
+
     Ok((
         StatusCode::CREATED,
         Json(CreateSessionResponse {
@@ -481,8 +522,53 @@ pub async fn create_session(
             resolved_model_id,
             resolved_account_id,
             resolved_provider_id,
+            reused_existing: false,
         }),
     ))
+}
+
+/// 这个对话已有 PTY 在跑 → 返回它（不新建）。调用方先登记的、还没绑 PTY 的启动记录顺手删掉，
+/// 免得启动历史里多一条永远空着的「续接」。
+async fn reuse_live_resume_session(
+    state: &AppState,
+    cli_tool: &str,
+    resume_id: &str,
+    request: &CoreCreateSessionRequest,
+) -> Result<Option<CreateSessionResponse>, (StatusCode, String)> {
+    let backend = state.terminal_backend.clone();
+    let history = state.launch_history_service.clone();
+    let (cli, resume) = (cli_tool.to_string(), resume_id.to_string());
+    let launch_id = request.launch_id.clone();
+    tokio::task::spawn_blocking(move || -> Result<Option<CreateSessionResponse>, AppError> {
+        let Some(session_id) =
+            find_live_session_for_resume(backend.as_ref(), history.as_ref(), &cli, &resume)?
+        else {
+            return Ok(None);
+        };
+        if let Some(launch_id) = launch_id.as_deref() {
+            if let Ok(Some(record)) = history.find_by_launch_id(launch_id) {
+                if record.pty_session_id.is_none() {
+                    let _ = history.delete(record.id);
+                }
+            }
+        }
+        tracing::info!(
+            session_id,
+            resume_id = resume,
+            cli_tool = cli,
+            "resume request reused the conversation's live PTY instead of spawning a duplicate"
+        );
+        Ok(Some(CreateSessionResponse {
+            session_id,
+            resolved_model_id: None,
+            resolved_account_id: None,
+            resolved_provider_id: None,
+            reused_existing: true,
+        }))
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(terminal_operation_error)
 }
 
 /// DELETE /api/launches/:launch_id — cancel an in-flight launch.
@@ -533,6 +619,40 @@ pub async fn list_sessions(
     })?;
 
     Ok(Json(statuses))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveByResumeQuery {
+    pub cli_tool: String,
+    pub resume_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveByResumeResponse {
+    pub session_id: Option<String>,
+}
+
+/// `GET /api/sessions/live-by-resume?cliTool=&resumeId=` — 这个对话还有 PTY 在跑就给出它（不论有没有标签）。
+pub async fn live_session_by_resume(
+    State(state): State<AppState>,
+    Query(query): Query<LiveByResumeQuery>,
+) -> Result<Json<LiveByResumeResponse>, (StatusCode, String)> {
+    let resume_id = query.resume_id.trim().to_string();
+    let cli_tool = query.cli_tool.trim().to_ascii_lowercase();
+    if resume_id.is_empty() || cli_tool.is_empty() || cli_tool == "none" {
+        return Ok(Json(LiveByResumeResponse { session_id: None }));
+    }
+    let backend = state.terminal_backend.clone();
+    let history = state.launch_history_service.clone();
+    let session_id = tokio::task::spawn_blocking(move || {
+        find_live_session_for_resume(backend.as_ref(), history.as_ref(), &cli_tool, &resume_id)
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(terminal_operation_error)?;
+    Ok(Json(LiveByResumeResponse { session_id }))
 }
 
 pub async fn get_adoption_snapshot(
@@ -1359,6 +1479,7 @@ mod tests {
                 ..Default::default()
             },
             cwd: None,
+            force_new: false,
         };
 
         let (status, Json(response)) = create_session(State(state), Json(request))
@@ -1421,6 +1542,7 @@ mod tests {
                 ..Default::default()
             },
             cwd: None,
+            force_new: false,
         };
 
         let (_, Json(response)) = create_session(State(state.clone()), Json(request))
@@ -1474,6 +1596,7 @@ mod tests {
                 ..Default::default()
             },
             cwd: None,
+            force_new: false,
         }
     }
 
@@ -1588,6 +1711,7 @@ mod tests {
                 ..Default::default()
             },
             cwd: None,
+            force_new: false,
         };
 
         let error = match create_session(State(state), Json(request)).await {
@@ -1923,6 +2047,7 @@ mod tests {
                 ..Default::default()
             },
             cwd: None,
+            force_new: false,
         };
 
         let error = match create_session(State(state), Json(request)).await {
@@ -2189,5 +2314,157 @@ mod tests {
         assert_eq!(wire["delta"], "world\n");
         assert_eq!(wire["sinceSeq"], start + 6);
         assert_eq!(wire["endSeq"], 999);
+    }
+
+    fn seed_launch(state: &AppState, launch_id: &str) {
+        state
+            .launch_history_service
+            .add(
+                launch_id, "Project", "/repo", "claude", "local", None, None, None, None, None,
+                None, None, None, None, None,
+            )
+            .expect("seed launch history");
+    }
+
+    fn resume_request(launch_id: &str, force_new: bool) -> CreateSessionRequest {
+        CreateSessionRequest {
+            core: PartialCreateSessionRequest {
+                launch_id: Some(launch_id.to_string()),
+                project_path: Some("/repo".to_string()),
+                cli_tool: CliTool::Claude,
+                resume_id: Some("conv-1".to_string()),
+                ..Default::default()
+            },
+            cwd: None,
+            force_new,
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_reuses_tabless_live_pty_of_same_conversation() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend.clone());
+        // 手机早先续接的那份：PTY session-1 还活着（mock 的 get_all_status 报它 idle），没有任何桌面标签
+        seed_launch(&state, "ios-first");
+        state
+            .launch_history_service
+            .bind_pty_session("ios-first", "session-1", "claude", None, None, None)
+            .expect("bind");
+        state
+            .launch_history_service
+            .update_resume_session_with_source_by_pty("session-1", "conv-1", "hook")
+            .expect("resume id");
+        // 手机这次照例先登记一条启动记录再建会话
+        seed_launch(&state, "ios-second");
+
+        let (status, Json(response)) = create_session(
+            State(state.clone()),
+            Json(resume_request("ios-second", false)),
+        )
+        .await
+        .expect("create session");
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response.session_id, "session-1");
+        assert!(response.reused_existing);
+        assert!(backend.created.lock().unwrap().is_empty());
+        // 预登记、没绑上 PTY 的那条不留在启动历史里
+        assert!(state
+            .launch_history_service
+            .find_by_launch_id("ios-second")
+            .expect("query")
+            .is_none());
+        let wire = serde_json::to_value(&response).expect("json");
+        assert_eq!(wire["reusedExisting"], true);
+    }
+
+    #[tokio::test]
+    async fn resume_force_new_still_spawns() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend.clone());
+        seed_launch(&state, "first");
+        state
+            .launch_history_service
+            .bind_pty_session("first", "session-1", "claude", None, None, None)
+            .expect("bind");
+        state
+            .launch_history_service
+            .update_resume_session_with_source_by_pty("session-1", "conv-1", "hook")
+            .expect("resume id");
+        seed_launch(&state, "second");
+
+        let (status, Json(response)) =
+            create_session(State(state), Json(resume_request("second", true)))
+                .await
+                .expect("create session");
+
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(!response.reused_existing);
+        assert_eq!(backend.created.lock().unwrap().len(), 1);
+        assert!(serde_json::to_value(&response)
+            .expect("json")
+            .get("reusedExisting")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn back_to_back_resumes_of_one_conversation_spawn_once() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        // 新建出来的就是 mock 状态列表里那个活会话
+        *backend.created_session_id.lock().unwrap() = Some("session-1".to_string());
+        let state = test_state(backend.clone());
+        seed_launch(&state, "tap-1");
+        seed_launch(&state, "tap-2");
+
+        let first = create_session(State(state.clone()), Json(resume_request("tap-1", false)));
+        let second = create_session(State(state.clone()), Json(resume_request("tap-2", false)));
+        let (a, b) = tokio::join!(first, second);
+        let (a, b) = (a.expect("first").1 .0, b.expect("second").1 .0);
+
+        assert_eq!(backend.created.lock().unwrap().len(), 1);
+        assert_eq!(a.session_id, "session-1");
+        assert_eq!(b.session_id, "session-1");
+        assert!(a.reused_existing ^ b.reused_existing);
+        // 下发的 resume id 立刻记在启动记录上（不等 CLI hook）
+        let record = state
+            .launch_history_service
+            .find_by_pty_session_id("session-1")
+            .expect("query")
+            .expect("row");
+        assert_eq!(record.resume_session_id.as_deref(), Some("conv-1"));
+    }
+
+    #[tokio::test]
+    async fn live_by_resume_reports_tabless_pty() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let state = test_state(backend);
+        seed_launch(&state, "ios-first");
+        state
+            .launch_history_service
+            .bind_pty_session("ios-first", "session-1", "claude", None, None, None)
+            .expect("bind");
+        state
+            .launch_history_service
+            .update_resume_session_with_source_by_pty("session-1", "conv-1", "hook")
+            .expect("resume id");
+
+        let query = |cli: &str, resume: &str| LiveByResumeQuery {
+            cli_tool: cli.to_string(),
+            resume_id: resume.to_string(),
+        };
+        let Json(found) =
+            live_session_by_resume(State(state.clone()), Query(query("claude", "conv-1")))
+                .await
+                .expect("lookup");
+        assert_eq!(found.session_id.as_deref(), Some("session-1"));
+        let Json(other_cli) =
+            live_session_by_resume(State(state.clone()), Query(query("codex", "conv-1")))
+                .await
+                .expect("lookup");
+        assert_eq!(other_cli.session_id, None);
+        let Json(unknown) = live_session_by_resume(State(state), Query(query("claude", "nope")))
+            .await
+            .expect("lookup");
+        assert_eq!(unknown.session_id, None);
     }
 }

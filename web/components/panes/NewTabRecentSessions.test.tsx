@@ -3,7 +3,8 @@ import "@/i18n/newTabPageResources";
 import i18n from "i18next";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import NewTabRecentSessions from "./NewTabRecentSessions";
+import NewTabRecentSessions, { projectScopePaths } from "./NewTabRecentSessions";
+import { useWorkspacesStore } from "@/stores";
 import { sessionIndexService } from "@/services/sessionIndexService";
 import { agentChatService } from "@/services/agentChatService";
 import { useDialogStore } from "@/stores/useDialogStore";
@@ -26,6 +27,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   useDialogStore.setState({ pendingLaunch: null });
   useRecentSessionPrefsStore.setState({ pinned: [], hidden: [], titles: {} });
+  useWorkspacesStore.setState({ workspaces: [] });
   vi.mocked(sessionIndexService.list).mockResolvedValue([
     entry("s-mine", "/tmp/proj", "fix the login bug", 2_000),
     entry("s-other", "/tmp/elsewhere", "write release notes", 3_000),
@@ -60,5 +62,24 @@ describe("NewTabRecentSessions", () => {
     const { container } = render(<NewTabRecentSessions projectPath="/tmp/fresh" layoutId="layout" />);
     await Promise.resolve();
     expect(container).toBeEmptyDOMElement();
+  });
+  it("counts conversations started at the workspace root as the project's own", async () => {
+    useWorkspacesStore.setState({
+      workspaces: [{ path: "/tmp/ws-root", projects: [{ path: "/tmp/proj" }] }] as never,
+    });
+    vi.mocked(sessionIndexService.list).mockResolvedValue([
+      entry("s-root", "/tmp/ws-root", "tune group priority", 4_000),
+      entry("s-other", "/tmp/elsewhere", "write release notes", 3_000),
+    ]);
+    render(<NewTabRecentSessions projectPath="/tmp/proj" layoutId="layout" />);
+    expect(await screen.findByRole("button", { name: "tune group priority" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "write release notes" })).toBeNull();
+  });
+
+  it("scopes a project to its workspace root, and a workspace root to its projects", () => {
+    const workspaces = [{ path: "/w", projects: [{ path: "/repo/a" }, { path: "/repo/b" }] }] as never;
+    expect(projectScopePaths("/repo/a", workspaces)).toEqual(["/repo/a", "/w"]);
+    expect(projectScopePaths("/w", workspaces)).toEqual(["/w", "/repo/a", "/repo/b"]);
+    expect(projectScopePaths("/other", workspaces)).toEqual(["/other"]);
   });
 });

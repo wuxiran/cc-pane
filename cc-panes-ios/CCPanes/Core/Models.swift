@@ -28,6 +28,26 @@ struct SessionInfo: Decodable, Identifiable, Sendable, Hashable {
     var exited: Bool { exitCode != nil || status == "exited" }
 }
 
+/// POST /api/sessions 的回包。`reusedExisting` = 续接的对话已有终端在跑，电脑端没有新建，
+/// `sessionId` 就是那个在跑的终端（旧版电脑端不回这个字段 → false）。
+struct CreatedSession: Decodable, Sendable, Equatable {
+    var sessionId: String
+    var reusedExisting: Bool
+
+    init(sessionId: String, reusedExisting: Bool = false) {
+        self.sessionId = sessionId
+        self.reusedExisting = reusedExisting
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        reusedExisting = try container.decodeIfPresent(Bool.self, forKey: .reusedExisting) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey { case sessionId, reusedExisting }
+}
+
 /// GET /api/launch-history 元素：会话起名 + 启动 sheet 的「最近启动（可恢复）」。
 struct LaunchRecord: Decodable, Sendable, Equatable {
     var id: Int?

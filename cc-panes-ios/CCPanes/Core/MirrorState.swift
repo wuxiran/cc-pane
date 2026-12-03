@@ -264,7 +264,7 @@ private func isLiveOrphan(_ info: SessionInfo, now: Date) -> Bool {
     return ageSeconds <= MirrorConfig.orphanStale
 }
 
-private func orphanCard(_ info: SessionInfo, record: LaunchRecord?) -> MirrorCard {
+func orphanCard(_ info: SessionInfo, record: LaunchRecord?) -> MirrorCard {
     let project = record?.projectPath.map(pathBasename) ?? record?.projectName
     return MirrorCard(sessionId: info.sessionId,
                       title: nonEmpty(project) ?? String(info.sessionId.prefix(8)),
@@ -272,4 +272,16 @@ private func orphanCard(_ info: SessionInfo, record: LaunchRecord?) -> MirrorCar
                       cliTool: record?.cliTool,
                       orphanReason: "未在电脑布局中",
                       projectPath: record?.projectPath)
+}
+
+/// 这台电脑上**全部**活会话卡：镜像里的（布局 / 手机远程 / 最近活跃的孤儿）+ 镜像为了简洁藏起来的
+/// 无标签会话（别处开的、安静超过 `orphanStale` 的 PTY）。判断「这个对话还在不在跑」必须用这一份——
+/// 只看镜像会把一个空闲了一阵的手机端会话认成已结束，再续接一份，同一个对话分叉。
+func allLiveCards(state: MirrorState, running: [SessionInfo], names: [String: LaunchRecord]) -> [MirrorCard] {
+    var cards = state.groups.flatMap(\.cards)
+    let shown = Set(cards.map(\.sessionId))
+    for info in running where !info.exited && !shown.contains(info.sessionId) {
+        cards.append(orphanCard(info, record: names[info.sessionId]))
+    }
+    return cards
 }

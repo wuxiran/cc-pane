@@ -1066,6 +1066,10 @@
     }
   },
   "sessionsTitle": "Sessions",
+  "remoteSessions.title": "Phone / remote sessions",
+  "remoteSessions.hint": "Running sessions without a desktop tab (started from the phone, the web, or the orchestrator). Click to open one here — it attaches to the same terminal instead of resuming another copy.",
+  "remoteSessions.open": "Open on desktop (attach to the same terminal)",
+  "remoteSessions.alreadyRunning": "This conversation is already running — opened its live terminal instead of resuming another copy",
   "sessionFilterAll": "All",
   "sessionTagCli": "Terminal",
   "sessionTagChat": "Chat",

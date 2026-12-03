@@ -10,6 +10,7 @@ import type { SessionKindFilter } from "./sessionEntries";
 import { useTerminalStatusStore, usePanesStore, useWorkspacesStore } from "@/stores";
 import { historyService, type LaunchRecord } from "@/services";
 import RecentLaunches from "@/components/sidebar/RecentLaunches";
+import TablessSessionsSection from "@/components/sidebar/TablessSessionsSection";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { focusTab } from "@/hooks/useFocusTab";
@@ -195,6 +196,9 @@ export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
             </div>
           </div>
         )}
+
+        {/* 手机 / 网页 / 编排端开的、桌面上没有标签的活会话：点一下接管成标签 */}
+        {filter !== "chat" && <TablessSessionsSection />}
 
         {/* 最近启动历史：加载超过 300ms 才显示骨架，避免快加载闪空态 */}
         <div className="px-3 pb-4">

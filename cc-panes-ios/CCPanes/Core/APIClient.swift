@@ -154,7 +154,7 @@ final class APIClient: Sendable {
     /// resumeId 非空时恢复该 CLI 历史对话。
     /// projectPath = 会话 cwd（工作空间启动时是工作空间路径）；workspacePath 与桌面一样带上工作空间根。
     func createSession(projectPath: String, workspaceName: String?, workspacePath: String? = nil, cliTool: CliTool,
-                       resumeId: String? = nil, cols: Int, rows: Int) async throws -> String {
+                       resumeId: String? = nil, cols: Int, rows: Int) async throws -> CreatedSession {
         struct Body: Encodable {
             let projectPath: String; let workspaceName: String?; let workspacePath: String?
             let cliTool: String; let launchClaude: Bool
@@ -163,7 +163,6 @@ final class APIClient: Sendable {
             /// 启动记录 id：服务端据此落 launch_history（会话 → CLI / resume id），电脑端启动历史据此恢复会话。
             let launchId: String
         }
-        struct Created: Decodable { let sessionId: String }
         let launchId = "ios-\(UUID().uuidString.lowercased())"
         // 与桌面同序：先登记启动记录再建会话，服务端建完即可把 PTY 绑上这一行（不走 1s 重试兜底）。
         await addLaunchRecord(launchId: launchId, projectPath: projectPath,
@@ -171,8 +170,18 @@ final class APIClient: Sendable {
         let body = Body(projectPath: projectPath, workspaceName: workspaceName, workspacePath: workspacePath,
                         cliTool: cliTool.rawValue, launchClaude: cliTool != .none,
                         resumeId: resumeId, cols: cols, rows: rows, launchId: launchId)
-        let created: Created = try await send("POST", "/api/sessions", body: body)
-        return created.sessionId
+        return try await send("POST", "/api/sessions", body: body)
+    }
+
+    /// 这个 CLI 对话在电脑上是否已有终端在跑（不论有没有桌面标签）；有就是它的 sessionId。
+    /// 旧版电脑端没有这个接口 → `APIError.http(404, …)`，调用方退回本地判断。
+    func liveSessionForResume(cliTool: CliTool, resumeId: String) async throws -> String? {
+        struct Found: Decodable { var sessionId: String? }
+        let found: Found = try await get("/api/sessions/live-by-resume", query: [
+            URLQueryItem(name: "cliTool", value: cliTool.rawValue),
+            URLQueryItem(name: "resumeId", value: resumeId),
+        ])
+        return found.sessionId.flatMap(nonEmpty)
     }
 
     func killSession(_ id: String) async throws {

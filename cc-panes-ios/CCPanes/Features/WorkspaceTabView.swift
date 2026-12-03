@@ -129,8 +129,10 @@ struct WorkspaceTabView: View {
         return map
     }
 
+    /// 全部活会话卡：镜像卡 + 镜像里不展示的无标签会话（别处开的、安静了一阵的）——
+    /// 「还活着吗」必须按这一份判，否则会把在跑的对话认成已结束再续接一份。
     private func cards(_ link: ComputerLink) -> [MirrorCard] {
-        (link.mirror?.state.groups ?? []).flatMap(\.cards)
+        link.mirror?.liveCards ?? []
     }
 
     private func rows(_ link: ComputerLink) -> [SessionRow] {
@@ -192,17 +194,8 @@ struct WorkspaceTabView: View {
         Task {
             defer { resuming = nil }
             do {
-                // 续接前按电脑上最新的启动记录 + 会话列表再核一次：这个对话只要还有终端活着就打开它，
+                // mirror.launch 续接前会再问一次电脑：这个对话只要还有终端活着（含没有桌面标签的）就打开它，
                 // 不再续接一份（同一个对话开多个终端会各自往下聊、分叉）
-                if let api = link.api {
-                    await mirror.refresh()
-                    let history = (try? await api.launchHistory(limit: 500)) ?? []
-                    let cards = mirror.state.groups.flatMap(\.cards)
-                    if let card = WorkspaceHome.liveCardsByResume(history: history, cards: cards)[row.entry.sessionId] {
-                        openCard(card, computerId: row.computerId)
-                        return
-                    }
-                }
                 let id = try await mirror.launch(request, tool: tool, resumeId: row.entry.sessionId)
                 push(TerminalRoute(sessionId: id, title: row.title, computerId: row.computerId))
             } catch APIError.forbidden {

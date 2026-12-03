@@ -69,6 +69,10 @@ pub fn build_router(state: AppState) -> Router {
             get(terminal::get_adoption_snapshot),
         )
         .route(
+            "/api/sessions/live-by-resume",
+            get(terminal::live_session_by_resume),
+        )
+        .route(
             "/api/sessions/{id}/status",
             get(terminal::get_session_status),
         )
