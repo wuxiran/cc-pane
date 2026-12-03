@@ -1066,6 +1066,10 @@
     }
   },
   "sessionsTitle": "会话",
+  "remoteSessions.title": "手机 / 远程开的会话",
+  "remoteSessions.hint": "在跑、但桌面上没有标签的会话（手机、网页或编排端开的）。点一下在这里打开，接上同一个终端，不会再续接一份。",
+  "remoteSessions.open": "在桌面打开（接上同一个终端）",
+  "remoteSessions.alreadyRunning": "这个对话已经在运行，已打开正在跑的那个终端（没有再续接一份）",
   "sessionFilterAll": "全部",
   "sessionTagCli": "终端",
   "sessionTagChat": "对话",

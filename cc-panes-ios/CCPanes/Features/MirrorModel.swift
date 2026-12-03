@@ -29,6 +29,13 @@ final class MirrorModel {
     private(set) var lastOutcome: RefreshOutcome = .skipped
     /// 已查过 launch-history 的孤儿 id（查不到名字也不再反复拉）。
     private var namesLookedUp = Set<String>()
+    /// 最近一轮 /api/sessions 的全部活会话（含镜像里不展示的无标签会话）。
+    private(set) var running: [SessionInfo] = []
+    /// 上一次 `launch` 是否没有新建、而是打开了这个对话已在跑的终端。
+    private(set) var lastLaunchReusedExisting = false
+
+    /// 这台电脑上全部活会话卡（镜像卡 + 藏起来的无标签会话）。判断对话是否还在跑用这份。
+    var liveCards: [MirrorCard] { allLiveCards(state: state, running: running, names: names) }
 
     init(api: APIClient, chatService: (any AcpService)? = nil,
          mock: Bool = UserDefaults.standard.bool(forKey: "mockMirror")) {
@@ -48,7 +55,8 @@ final class MirrorModel {
     func refresh() async {
         defer { tick += 1 }
         if mock {
-            state = buildMirrorState(snapshot: MirrorFixture.snapshot(), running: MirrorFixture.sessions(),
+            running = MirrorFixture.sessions()
+            state = buildMirrorState(snapshot: MirrorFixture.snapshot(), running: running,
                                      localLaunches: localLaunches, names: names, chats: MirrorFixture.chats(),
                                      now: .now)
             loaded = true
@@ -64,6 +72,7 @@ final class MirrorModel {
         let (snapshot, sessions, chats) = await (snapshotResult, sessionsResult, chatsResult)
         switch snapshot {
         case .success(let value):
+            if let list = try? sessions.get() { running = list }
             state = buildMirrorState(snapshot: value, running: (try? sessions.get()) ?? [],
                                      localLaunches: localLaunches, names: names,
                                      chats: try? chats.get(), now: .now)
@@ -96,15 +105,43 @@ final class MirrorModel {
 
     /// 手机在工作空间 / 项目里启动会话；成功返回 sessionId。
     /// 默认按手机竖屏的大致网格创建（终端页可「适配本机尺寸」）；iPad 传窗格网格。
+    ///
+    /// 续接（resumeId 非空）是**所有**入口（继续 / 工作空间会话 / 全部历史 / 收藏 / 启动 sheet 的最近启动 /
+    /// iPad 侧栏）的唯一出口：先问电脑这个对话是不是已经有终端在跑（含没有桌面标签的），在跑就直接返回它，
+    /// 不再续接一份；电脑端建会话时也会再兜一次底（`reusedExisting`）。
     func launch(_ request: LaunchRequest, tool: CliTool, resumeId: String? = nil,
                 grid: TerminalGeometry = TerminalGeometry(cols: 60, rows: 40)) async throws -> String {
-        let id = try await api.createSession(projectPath: request.cwd, workspaceName: request.workspaceName,
-                                             workspacePath: request.workspacePath, cliTool: tool, resumeId: resumeId,
-                                             cols: grid.cols, rows: grid.rows)
-        localLaunches[id] = LocalLaunch(sessionId: id, projectPath: request.cwd, workspaceName: request.workspaceName,
-                                        cliTool: tool == .none ? nil : tool.rawValue, title: request.title)
+        lastLaunchReusedExisting = false
+        let resume = resumeId.flatMap(nonEmpty)
+        if let resume, tool != .none, let existing = await liveSession(forResume: resume, tool: tool) {
+            lastLaunchReusedExisting = true
+            await refresh()
+            return existing
+        }
+        let created = try await api.createSession(projectPath: request.cwd, workspaceName: request.workspaceName,
+                                                  workspacePath: request.workspacePath, cliTool: tool,
+                                                  resumeId: resume, cols: grid.cols, rows: grid.rows)
+        let id = created.sessionId
+        lastLaunchReusedExisting = created.reusedExisting
+        if !created.reusedExisting {
+            localLaunches[id] = LocalLaunch(sessionId: id, projectPath: request.cwd, workspaceName: request.workspaceName,
+                                            cliTool: tool == .none ? nil : tool.rawValue, title: request.title)
+        }
         await refresh()
         return id
+    }
+
+    /// 这个对话此刻在电脑上跑着的终端。新版电脑端直接问（按启动记录 + 活会话判，含无标签的）；
+    /// 旧版没有接口时退回本地：最新启动记录 + 全部活会话（不止镜像里展示的）。
+    func liveSession(forResume resumeId: String, tool: CliTool) async -> String? {
+        if mock { return nil }
+        do {
+            return try await api.liveSessionForResume(cliTool: tool, resumeId: resumeId)
+        } catch {
+            await refresh()
+            let history = (try? await api.launchHistory(limit: 500)) ?? []
+            return WorkspaceHome.liveCardsByResume(history: history, cards: liveCards)[resumeId]?.sessionId
+        }
     }
 
     func kill(_ sessionId: String) async throws {
@@ -119,9 +156,9 @@ final class MirrorModel {
         return await pickCurrentSnapshot(scoped: scoped, legacy: legacy)
     }
 
-    /// 孤儿会话用 launch-history 起名；只有出现未知孤儿时才拉。
+    /// 孤儿 / 无标签会话用 launch-history 起名（也带上它续接的对话 id）；只有出现未知的才拉。
     private func refreshNamesIfNeeded() async {
-        let orphanIds = state.groups.first { $0.kind == .orphan }?.cards.map(\.sessionId) ?? []
+        let orphanIds = liveCards.filter { $0.orphanReason != nil }.map(\.sessionId)
         let unknown = orphanIds.filter { !namesLookedUp.contains($0) }
         guard !unknown.isEmpty, let records = try? await api.launchHistory(limit: 300) else { return }
         namesLookedUp.formUnion(unknown)

@@ -386,6 +386,15 @@ impl LaunchHistoryService {
         self.repo.find_by_resume_session_id(resume_session_id)
     }
 
+    pub fn list_by_resume_session_id(
+        &self,
+        resume_session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::repository::LaunchRecord>, String> {
+        self.repo
+            .list_by_resume_session_id(resume_session_id, limit)
+    }
+
     pub fn find_by_launch_id(
         &self,
         launch_id: &str,
