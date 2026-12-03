@@ -1031,8 +1031,8 @@ pub struct CCChanSettings {
     /// 任务球列表排序：最近输入优先 / 需要我优先。
     #[serde(default)]
     pub orb_sort: CCChanOrbSort,
-    /// 任务球列表「悬停即切换」。
-    #[serde(default = "default_true")]
+    /// 任务球列表「悬停即切换」。默认关：停留就切走容易误切，点一下才切。
+    #[serde(default)]
     pub orb_hover_switch: bool,
 }
 
@@ -1552,7 +1552,7 @@ impl Default for CCChanSettings {
             active_bot_id: None,
             appearance: CCChanAppearance::Pet,
             orb_sort: CCChanOrbSort::Recent,
-            orb_hover_switch: true,
+            orb_hover_switch: false,
         }
     }
 }
@@ -2151,7 +2151,7 @@ mod tests {
         assert!(settings.active_bot_id.is_none());
         assert_eq!(settings.appearance, CCChanAppearance::Pet);
         assert_eq!(settings.orb_sort, CCChanOrbSort::Recent);
-        assert!(settings.orb_hover_switch);
+        assert!(!settings.orb_hover_switch);
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["appearance"], "pet");
         assert_eq!(json["orbSort"], "recent");

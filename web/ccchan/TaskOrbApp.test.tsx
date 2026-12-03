@@ -21,7 +21,7 @@ const emitWebview = (name: string, payload: unknown) => {
   for (const listener of listeners.get(name) ?? []) listener({ payload });
 };
 
-const ORB_SETTINGS = { ...DEFAULT_CCCHAN_SETTINGS, appearance: "orb" as const };
+const ORB_SETTINGS = { ...DEFAULT_CCCHAN_SETTINGS, appearance: "orb" as const, orbHoverSwitch: true };
 const status = (sessionId: string, value: TerminalStatusInfo["status"]): TerminalStatusInfo =>
   ({ sessionId, status: value, lastOutputAt: 0, updatedAt: 1 });
 
