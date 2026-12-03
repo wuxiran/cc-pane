@@ -1,7 +1,7 @@
 {
   "antigravity": {
     "mcp": {
-      "ccpanes": "projectFile",
+      "ccpanes": "userFile",
       "ctlProxy": true,
       "isolation": "declareOnly",
       "launchIdentity": true,

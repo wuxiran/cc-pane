@@ -1,4 +1,8 @@
 //! 各 CLI 的项目级 MCP 方言（docs/110 批 2，来源见 docs/110 §7 与各 adapter 模块头）。
+//!
+//! 文件默认写在 CLI 的**启动目录**（`at_launch_dir`，见 [`crate::CliAdapterContext::launch_dir`]）：
+//! 这些 CLI 都从 cwd 读项目配置，而工作空间启动时 cwd 是工作空间根、不是 `project_path`。
+//! 只有经参数钉死工作区的 CLI（Cursor `--workspace <项目>`）写项目路径。
 
 use crate::project_mcp::{
     env_ref_cursor, env_ref_dollar, env_ref_dollar_brace, McpDialect, RemoteShape,
@@ -37,10 +41,14 @@ pub const KIMI: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: false,
     launch_allowlist: false,
+    at_launch_dir: true,
 };
 
-/// Antigravity：`.agents/mcp_config.json`；远程用 `serverUrl`（Streamable HTTP），不支持 SSE
-/// 与 `httpUrl`（antigravity.google/docs/mcp）。文档未写展开环境变量。
+/// Antigravity 的条目形态：远程用 `serverUrl`（Streamable HTTP），不支持 SSE 与 `httpUrl`，
+/// 不展开环境变量。**agy 1.5.22 实测不读工作区 `.agents/mcp_config.json`**（`agy mcp list` 在该
+/// 目录下为空），真正的注入面是全局 `<gemini 目录>/config/mcp_config.json`
+/// （[`crate::antigravity_mcp`]，复用本方言渲染条目）。这里的 `target` 只剩一个用途：按收据
+/// 清理旧版本写进项目里的那份文件（`release_session` 的旧租约、启动时的遗留清理）。
 pub const ANTIGRAVITY: McpDialect = McpDialect {
     target: json_target("antigravity", &[".agents", "mcp_config.json"]),
     stdio_kind: None,
@@ -56,6 +64,7 @@ pub const ANTIGRAVITY: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: false,
     launch_allowlist: false,
+    at_launch_dir: true,
 };
 
 /// Gemini CLI：`.gemini/settings.json` 的 `mcpServers`；`httpUrl` = Streamable HTTP，`url` = SSE；
@@ -75,6 +84,7 @@ pub const GEMINI: McpDialect = McpDialect {
     proxy_env_ref: Some(env_ref_dollar),
     shared_stdio_source: false,
     launch_allowlist: true,
+    at_launch_dir: true,
 };
 
 /// Cursor：`.cursor/mcp.json`；stdio 要 `"type":"stdio"`，远程只靠 `url`（HTTP / SSE 自动判定）；
@@ -91,6 +101,8 @@ pub const CURSOR: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: false,
     launch_allowlist: false,
+    // `--workspace <project_path>` 钉死了 Cursor 的工作区（cursor.rs），它从那里读 `.cursor/`
+    at_launch_dir: false,
 };
 
 /// Grok：`.grok/config.toml` 的 `[mcp_servers.<name>]`（从 cwd 走到 git 根逐个读，项目同名
@@ -114,6 +126,7 @@ pub const GROK: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: false,
     launch_allowlist: false,
+    at_launch_dir: true,
 };
 
 /// omp：`.omp/mcp.json`（Claude 同形，`type` 标 http/sse），发现期展开 `${VAR}`
@@ -136,6 +149,7 @@ pub const OMP: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: false,
     launch_allowlist: false,
+    at_launch_dir: true,
 };
 
 /// jcode：`.jcode/mcp.json`；`type` = http / sse，URL 与请求头展开 `${VAR}`
@@ -161,6 +175,7 @@ pub const JCODE: McpDialect = McpDialect {
     proxy_env_ref: None,
     shared_stdio_source: true,
     launch_allowlist: false,
+    at_launch_dir: true,
 };
 
 pub fn dialect_for(cli_id: &str) -> Option<McpDialect> {

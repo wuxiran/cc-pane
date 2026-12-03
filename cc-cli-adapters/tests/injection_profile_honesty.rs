@@ -269,7 +269,10 @@ fn check_http_pass(
     project: &Path,
 ) {
     let mcp = &p.mcp;
-    if !matches!(mcp.ccpanes, McpChannel::None | McpChannel::StdioProxy) {
+    // 用户级文件 + ctl 代理（antigravity）：全局文件被所有会话共享，只写代理条目、不写 token，
+    // 证据由代理轮（check_proxy_pass）给出。
+    let proxy_only = mcp.ccpanes == McpChannel::UserFile && mcp.ctl_proxy;
+    if !matches!(mcp.ccpanes, McpChannel::None | McpChannel::StdioProxy) && !proxy_only {
         expect(failures, cli, "ccpanes MCP", corpus.contains(TOKEN));
     }
     if mcp.shared && mcp.supports_transport(McpTransport::StdioBridge) {

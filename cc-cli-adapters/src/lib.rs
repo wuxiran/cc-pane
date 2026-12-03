@@ -13,6 +13,7 @@ pub use session_fork::{
 };
 
 mod antigravity;
+pub mod antigravity_mcp;
 mod atomic_file;
 mod claude;
 mod codex;
@@ -1347,7 +1348,30 @@ impl CliAdapterContext {
             !self.disable_unlisted_mcp_servers || self.allowed_mcp_server_ids.contains(name)
         })
     }
+
+    /// CLI 进程真正的启动目录，与终端服务的取法一致：显式 launch cwd
+    /// （[`LAUNCH_CWD_OPTION`]）→ 工作空间路径 → 项目路径。从 cwd 读项目级配置的 CLI
+    /// （gemini `.gemini/settings.json`、grok `.grok/config.toml` 等）要把文件写在这里，
+    /// 而不是 `project_path`（工作空间启动时两者不同）。
+    pub fn launch_dir(&self) -> &str {
+        let non_empty = |value: &str| -> bool { !value.trim().is_empty() };
+        self.adapter_options
+            .get(LAUNCH_CWD_OPTION)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| non_empty(value))
+            .or(self
+                .workspace_path
+                .as_deref()
+                .filter(|value| non_empty(value)))
+            .unwrap_or(&self.project_path)
+            .trim()
+    }
 }
+
+/// Internal adapter option: the explicit launch cwd the terminal service spawns the CLI in
+/// (only set when it differs from the workspace / project fallback). Read via
+/// [`CliAdapterContext::launch_dir`].
+pub const LAUNCH_CWD_OPTION: &str = "__ccpanesLaunchCwd";
 
 /// 会话常驻的 ccpanes MCP core 工具（docs/103）。
 /// `/mcp` 只暴露这些；Codex 再用 `enabled_tools` 做客户端白名单。

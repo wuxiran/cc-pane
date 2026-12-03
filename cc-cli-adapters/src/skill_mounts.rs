@@ -10,7 +10,8 @@
 //! - 认技能目录的（kimi `--skills-dir`、opencode `skills.paths`）传 `<根>/skills`；
 //! - 认单个技能的（pi `--skill`）逐个传 `<根>/skills/<name>`；
 //! - 需要别的布局的（cursor 插件清单、antigravity `.agents/skills`）先拼成**每会话
-//!   staging 目录** `<data_dir>/skill-staging/<session_id>/`（符号链接，建不了链接时复制），
+//!   staging 目录** `<data_dir>/skill-staging/<session_id>/`（`skills/` 是符号链接，建不了链接时
+//!   复制；`.agents/skills/` 一律真实拷贝，agy 不跟随目录链接），
 //!   会话结束由 [`retire_session_staging`] 打退休标记、下次 staging 时由
 //!   [`crate::mcp_config_lifecycle`] 的同款规则回收。
 //!
@@ -86,7 +87,8 @@ pub fn mount_skill_dirs(mounts: &[String]) -> Vec<(String, PathBuf)> {
 pub struct StagingLayout {
     /// `.cursor-plugin/plugin.json`（Cursor 插件清单；`skills/` 走默认发现）。
     pub cursor_plugin: bool,
-    /// `.agents/skills/<name>`（antigravity 把 `--add-dir` 目录当工作区根读它）。
+    /// `.agents/skills/<name>`（antigravity 把 `--add-dir` 目录当工作区根读它）。这一份是
+    /// **真实拷贝**而非符号链接：agy 不跟随目录链接。`skills/` 仍是链接（其余 CLI 认链接）。
     pub agents_skills: bool,
 }
 
@@ -144,14 +146,18 @@ fn build_staging(
     if layout.cursor_plugin {
         write_file(&dir.join(".cursor-plugin").join("plugin.json"), &manifest)?;
     }
-    let mut targets = vec![dir.join(SKILLS_SUBDIR)];
-    if layout.agents_skills {
-        targets.push(dir.join(".agents").join(SKILLS_SUBDIR));
+    let links = dir.join(SKILLS_SUBDIR);
+    fs::create_dir_all(&links)?;
+    for (name, source) in skills {
+        link_or_copy_dir(source, &links.join(name))?;
     }
-    for target_root in &targets {
-        fs::create_dir_all(target_root)?;
+    if layout.agents_skills {
+        // agy 扫 `.agents/skills/<name>/SKILL.md` 时不跟随目录符号链接（1.5.22 实测 `/skills`
+        // 只列内置技能），这一份必须是真实目录 + 真实文件。
+        let copies = dir.join(".agents").join(SKILLS_SUBDIR);
+        fs::create_dir_all(&copies)?;
         for (name, source) in skills {
-            link_or_copy_dir(source, &target_root.join(name))?;
+            copy_dir_recursive(source, &copies.join(name), 0)?;
         }
     }
     Ok(())
@@ -181,18 +187,32 @@ pub(crate) fn link_or_copy_dir(source: &Path, target: &Path) -> io::Result<LinkK
     let linked: io::Result<()> = Err(io::Error::from(io::ErrorKind::Unsupported));
     match linked {
         Ok(()) => Ok(LinkKind::Symlink),
-        Err(_) => copy_dir_recursive(source, target).map(|()| LinkKind::Copy),
+        Err(_) => copy_dir_recursive(source, target, 0).map(|()| LinkKind::Copy),
     }
 }
 
-fn copy_dir_recursive(source: &Path, target: &Path) -> io::Result<()> {
+/// 拷贝深度上限：技能目录很浅，超过它多半是符号链接成环。
+const MAX_COPY_DEPTH: usize = 16;
+
+/// 递归拷贝成真实目录 / 真实文件：源里的符号链接（技能根本身常是链接）一律跟随解引用，
+/// 目标里不留任何链接。悬空链接跳过。
+fn copy_dir_recursive(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
+    if depth > MAX_COPY_DEPTH {
+        return Err(io::Error::other(format!(
+            "skill copy too deep (symlink loop?): {}",
+            source.display()
+        )));
+    }
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let from = entry.path();
         let to = target.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_recursive(&from, &to)?;
+        let Ok(meta) = fs::metadata(&from) else {
+            continue;
+        };
+        if meta.is_dir() {
+            copy_dir_recursive(&from, &to, depth + 1)?;
         } else {
             fs::copy(&from, &to)?;
         }
@@ -306,7 +326,15 @@ mod tests {
         assert!(fs::read_to_string(dir.join("skills/ccpanes-a/SKILL.md"))
             .unwrap()
             .contains("body-ccpanes-a"));
-        assert!(dir.join(".agents/skills/ccpanes-a/SKILL.md").is_file());
+        // agy 布局是真实目录 + 真实文件（不跟随链接的扫描器也能读到）
+        let agents_skill = dir.join(".agents/skills/ccpanes-a");
+        let meta = fs::symlink_metadata(&agents_skill).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        let skill_md = fs::symlink_metadata(agents_skill.join(SKILL_FILE)).unwrap();
+        assert!(skill_md.is_file() && !skill_md.file_type().is_symlink());
+        assert!(fs::read_to_string(agents_skill.join(SKILL_FILE))
+            .unwrap()
+            .contains("body-ccpanes-a"));
         // 重建是幂等的：同一会话再 staging 一次不报错
         assert!(stage_session_skills(
             &data,
@@ -361,6 +389,58 @@ mod tests {
         assert!(!retired_marker(&dir).exists());
         assert!(Path::new(&builtin)
             .join("skills/ccpanes-a/SKILL.md")
+            .is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agents_layout_copies_through_symlinked_sources_and_cleanup_keeps_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = plugin(&temp.path().join("real"), &["linked-skill"]);
+        // 挂载根下的技能目录本身是符号链接（内置技能的真实形态）
+        let mount = temp.path().join("mount");
+        fs::create_dir_all(mount.join("skills")).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new(&real).join("skills/linked-skill"),
+            mount.join("skills/linked-skill"),
+        )
+        .unwrap();
+        let data = temp.path().join("data");
+        let layout = StagingLayout {
+            cursor_plugin: false,
+            agents_skills: true,
+        };
+        let dir = stage_session_skills(
+            &data,
+            "agy-1",
+            &[mount.to_string_lossy().into_owned()],
+            layout,
+        )
+        .unwrap();
+        let copied = dir.join(".agents/skills/linked-skill");
+        assert!(!fs::symlink_metadata(&copied)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!fs::symlink_metadata(copied.join(SKILL_FILE))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        // 其余 CLI 的 `skills/` 仍是链接
+        assert!(fs::symlink_metadata(dir.join("skills/linked-skill"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        retire_session_staging(&data, "agy-1");
+        collect_at(
+            dir.parent().unwrap(),
+            "other",
+            std::time::SystemTime::now() + RETIRED_STAGING_RETENTION * 2,
+        );
+        assert!(!dir.exists());
+        assert!(Path::new(&real)
+            .join("skills/linked-skill/SKILL.md")
             .is_file());
     }
 }

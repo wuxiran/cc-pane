@@ -61,6 +61,20 @@ pub struct McpDialect {
     /// adapter 自己用按次启动的白名单参数实现隔离（Gemini `--allowed-mcp-server-names`），
     /// 写入器不再告警「隔离做不到」（docs/110 批 3）。
     pub launch_allowlist: bool,
+    /// 项目文件写在哪个目录：true = CLI 的启动目录（[`CliAdapterContext::launch_dir`]，CLI 从
+    /// cwd 读项目配置）；false = `project_path`（CLI 经参数钉死了工作区，Cursor `--workspace`）。
+    pub at_launch_dir: bool,
+}
+
+impl McpDialect {
+    /// 本次启动该写的项目目录（见 [`McpDialect::at_launch_dir`]）。
+    pub fn project_dir<'a>(&self, ctx: &'a CliAdapterContext) -> &'a str {
+        if self.at_launch_dir {
+            ctx.launch_dir()
+        } else {
+            ctx.project_path.trim()
+        }
+    }
 }
 
 pub fn env_ref_dollar_brace(name: &str) -> String {
@@ -445,7 +459,8 @@ pub fn sync_for_launch(
     dialect: &McpDialect,
     ccpanes: &CcpanesEntry,
 ) -> LaunchMcp {
-    let project = Path::new(ctx.project_path.trim());
+    // 写在 CLI 真正读取的目录：工作空间启动时 cwd 是工作空间根而不是项目路径。
+    let project = Path::new(dialect.project_dir(ctx));
     if project.as_os_str().is_empty() {
         return LaunchMcp::default();
     }

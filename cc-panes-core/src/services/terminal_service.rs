@@ -3181,9 +3181,12 @@ impl TerminalService {
             // launchId，共享文件里不落身份也不落 token（docs/104、docs/110 批 2）。force 不受
             // CCPANES_MCP_PROXY 灰度开关约束；ctl 缺失只降级（adapter 退回 HTTP 或不注入），绝不
             // 阻断开终端。其余维持灰度 + 错误上抛的原语义。
+            // antigravity 的全局文件（UserFile）同理：所有 agy 会话共享，必须走代理。
             let force_proxy = matches!(
                 injection_profile.mcp.ccpanes,
-                cc_cli_adapters::McpChannel::StdioProxy | cc_cli_adapters::McpChannel::ProjectFile
+                cc_cli_adapters::McpChannel::StdioProxy
+                    | cc_cli_adapters::McpChannel::ProjectFile
+                    | cc_cli_adapters::McpChannel::UserFile
             );
             let injected = super::ctl_sidecar::inject_mcp_proxy_options(
                 &mut adapter_options,
@@ -3998,6 +4001,14 @@ impl TerminalService {
                 let effective_prompt =
                     merge_session_prompts([launch_append_system_prompt.clone(), spec_prompt]);
                 let mut local_adapter_options = adapter_options.clone();
+                // 显式 launch cwd：从 cwd 读项目配置的 CLI 要把 MCP 文件写在这里
+                // （CliAdapterContext::launch_dir；没有时退回工作空间 / 项目路径，与 local_cwd 同口径）。
+                if let Some(cwd) = launch_cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+                    local_adapter_options.insert(
+                        cc_cli_adapters::LAUNCH_CWD_OPTION.to_string(),
+                        serde_json::Value::String(cwd.to_string()),
+                    );
+                }
                 if cli_tool == CliTool::Claude && provider_plan.mode == ProviderMode::Managed {
                     local_adapter_options.insert(
                         cc_cli_adapters::MANAGED_PROVIDER_ENV_OPTION.to_string(),
