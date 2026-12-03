@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { usePluginRuntime } from "@/plugins/usePluginRuntime";
 import AutomationsDialog from "@/components/automations/AutomationsDialog";
 import PopupTerminalWindow from "@/components/PopupTerminalWindow";
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -118,6 +119,7 @@ function MainApp() {
   useOrphanSessionReconciler();
   useHiddenSessionReporter();
   useTabAttentionWiring();
+  usePluginRuntime();
   useTabResourceBadgeWiring();
 
   // fix(M4) review: Orchestrator 同步提升到 App 顶层，全局只挂一次。

@@ -285,9 +285,10 @@ private fun HomeEntry(
                 actions = { avatar() },
             )
             HomeTab.Workspace -> WorkspaceTabView(
-                hub, router, ui.workspace,
+                hub, router, ui.workspace, container.prefs,
                 onOpenTerminal = { push(Screen.Terminal(it)) },
                 launchSheetProject = session.args.string("launchSheet"),
+                workspaceOpen = session.args.string("workspaceOpen"),
                 actions = { avatar() },
             )
             HomeTab.Search -> SearchTab(hub, session.local, session.args, onOpen = router::open, actions = { avatar() })

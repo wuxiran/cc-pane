@@ -67,6 +67,7 @@ pub(crate) mod pi_session_service;
 pub mod pipe_event_service;
 pub mod plan_archive_service;
 pub mod plan_service;
+pub mod plugin_service;
 pub mod port_preview_service;
 mod port_scanner;
 mod process_monitor_service;
@@ -195,6 +196,7 @@ pub use pi_rpc_service::{
 pub use pipe_event_service::{PipeEventRequest, PipeEventService};
 pub use plan_archive_service::PlanArchiveService;
 pub use plan_service::PlanService;
+pub use plugin_service::PluginService;
 pub use port_preview_service::{PortPreviewService, PortPreviewTunnel};
 pub use port_scanner::{ListeningSocket, PortScanner};
 pub use process_monitor_service::ProcessMonitorService;

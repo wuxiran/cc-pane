@@ -431,6 +431,12 @@ use commands::{
     open_web_access,
     orchestrator_rotation_impact,
     parse_import_url,
+    plugin_inspect,
+    plugin_install,
+    plugin_install_example,
+    plugin_list,
+    plugin_set_enabled,
+    plugin_uninstall,
     prepare_chat_fork,
     prepare_claude_relaunch,
     prepare_session_context,
@@ -2290,7 +2296,24 @@ pub fn run() {
         .manage(Arc::new(BrowserTabManager::default()))
         .manage(cli_registry)
         .manage(crate::import::PendingImportStore::default())
+        .register_uri_scheme_protocol("ccplugin", |ctx, request| {
+            commands::plugin_protocol(ctx.app_handle(), request.uri().path())
+        })
         .setup(move |app| {
+            // 界面插件（docs/101）：已装的在 <data_dir>/plugins，示例随包在 resources/plugins
+            {
+                let plugins_dir = app.state::<Arc<AppPaths>>().plugins_dir();
+                let examples = app
+                    .path()
+                    .resource_dir()
+                    .ok()
+                    .map(|dir| dir.join("resources").join("plugins"));
+                app.manage(Arc::new(cc_panes_core::services::PluginService::new(
+                    plugins_dir,
+                    examples,
+                )));
+            }
+
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
             automation_service.start_scheduler(app.handle().clone());
 
@@ -3361,6 +3384,13 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            // 界面插件（docs/101）
+            plugin_list,
+            plugin_inspect,
+            plugin_install,
+            plugin_install_example,
+            plugin_uninstall,
+            plugin_set_enabled,
             // 项目命令
             list_projects,
             add_project,

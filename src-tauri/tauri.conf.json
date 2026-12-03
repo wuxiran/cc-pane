@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; connect-src 'self' ipc: http://ipc.localhost http://localhost:* https:",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' ccplugin: http://ccplugin.localhost https://ccplugin.localhost; style-src 'self' 'unsafe-inline' ccplugin: http://ccplugin.localhost https://ccplugin.localhost; worker-src 'self' blob:; img-src 'self' ccplugin: http://ccplugin.localhost https://ccplugin.localhost asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' ccplugin: http://ccplugin.localhost https://ccplugin.localhost asset: http://asset.localhost https://asset.localhost blob: data:; connect-src 'self' ccplugin: http://ccplugin.localhost https://ccplugin.localhost ipc: http://ipc.localhost http://localhost:* https:",
       "assetProtocol": {
         "enable": true,
         "scope": ["**"]
@@ -53,6 +53,7 @@
       "resources/claude-bundle/.claude/commands/ccbook/*",
       "resources/claude-bundle/.claude/agents/*",
       "resources/ccchan/**/*",
+      "resources/plugins/**/*",
       "resources/claude-bundle/CLAUDE.md",
       "resources/claude-bundle/default-skills/*"
     ],

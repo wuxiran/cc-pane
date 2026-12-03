@@ -1,0 +1,16 @@
+{
+  "id": "edge-glow",
+  "apiVersion": 1,
+  "name": "边缘光",
+  "version": "1.0.0",
+  "description": "有会话等你回答、出错或在后台跑完时，窗口边缘亮起对应颜色的光；状态栏显示最急的那个状态。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Edge glow",
+      "description": "Lights up the window edge when a session is waiting for you, hit an error, or finished in the background, and shows the most urgent state in the status bar."
+    }
+  },
+  "permissions": ["ui", "sessions"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
