@@ -21,7 +21,7 @@ struct TerminalDestination: View {
         let offline = OfflineSync.shared.hasRecord(sessionId)
         if let link, let api = link.api, link.status.isOnline || wentLive || !offline {
             TerminalScreen(sessionId: sessionId, title: title, api: api, canWrite: link.canWrite, meta: meta,
-                           focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
+                           computerId: link.id, focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
                 .onAppear { wentLive = true }
         } else if offline {
             OfflineTerminalScreen(sessionId: sessionId, title: title)

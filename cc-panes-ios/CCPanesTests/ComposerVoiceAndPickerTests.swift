@@ -92,6 +92,15 @@ final class ComposerSessionPickerTests: XCTestCase {
 }
 
 final class VoiceDraftTests: XCTestCase {
+    /// 终端输入栏：录音中的实时文字每次从开始前的内容重算，不越叠越长；没识别出文字就保持原样。
+    func testLivePreviewRecomputesFromBase() {
+        XCTAssertEqual(VoiceDraft.live("帮我", after: "git status"), "git status帮我")
+        XCTAssertEqual(VoiceDraft.live("帮我看下", after: "git status"), "git status帮我看下")
+        XCTAssertEqual(VoiceDraft.live("tests", after: "run"), "run tests", "英文之间补空格")
+        XCTAssertEqual(VoiceDraft.live("  ", after: "git status"), "git status")
+        XCTAssertEqual(VoiceDraft.live("run tests", after: ""), "run tests")
+    }
+
     func testAppendToEmptyDraft() {
         XCTAssertEqual(VoiceDraft.append("  帮我看下这个报错 ", to: ""), "帮我看下这个报错")
     }

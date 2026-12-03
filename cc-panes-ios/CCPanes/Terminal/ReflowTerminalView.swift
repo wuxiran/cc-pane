@@ -88,12 +88,16 @@ struct ReflowTerminalView: View {
         .animation(.snappy, value: queue.items)
         .onAppear {
             if pager == nil {
-                let made = TranscriptPager(api: api)
-                made.meta = share
+                let made = TranscriptPager(api: api, ptySessionId: session.sessionId)
+                made.update(meta: share)
                 pager = made
             }
         }
-        .onChange(of: share) { _, next in pager?.meta = next }
+        .onChange(of: share) { _, next in
+            pager?.update(meta: next)
+            // 会话信息补齐了：自动取一次（之前缺信息时没发请求）
+            if let pager { Task { await pager.start() } }
+        }
         .quickLookPreview($downloaded)
         .overlay(alignment: .top) {
             if let downloading {
@@ -509,8 +513,8 @@ private struct ReflowList: UIViewRepresentable {
         }
         if let pager {
             view.onReachTop = { [weak pager] in
-                guard let pager, pager.status == .more else { return }
-                Task { await pager.loadEarlier() }
+                guard let pager else { return }
+                Task { await pager.requestEarlier() }
             }
             pager.onPrepend = { [weak view] rows in view?.prependTranscript(rows) }
             pager.onReplace = { [weak view] rows in view?.setTranscript(rows) }
@@ -571,7 +575,8 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         table.register(ReflowCell.self, forCellReuseIdentifier: ReflowCell.id)
         table.delegate = self
         table.dataSource = self
-        header.frame = CGRect(x: 0, y: 0, width: 320, height: 52)
+        // 失败 / 不可用时胶囊带一行原因（副标题），留够两行的高度
+        header.frame = CGRect(x: 0, y: 0, width: 320, height: 64)
         header.onTap = { [weak self] in self?.onLoadEarlier?() }
         header.onLoadTranscript = { [weak self] in self?.onReachTop?() }
         table.tableHeaderView = header
@@ -585,7 +590,7 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
 
     /// 下拉：加载更早的对话（对话记录不可用时加载更早的终端输出）。刷新画面在长按菜单里。
     @objc private func pulledToRefresh() {
-        if header.transcript == .more {
+        if header.transcript?.actionable == true {
             onReachTop?()
         } else if !header.fullScreen, header.state == .partial {
             onLoadEarlier?()
@@ -757,7 +762,11 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
         followsBottom = scrollView.contentOffset.y >= bottom - 24
-
+        // 往上划到顶部胶囊附近：还有更早的就自动接着取（失败后不自动重试，免得反复请求；点胶囊重试）
+        if header.transcript == .more, !refresh.isRefreshing,
+           scrollView.contentOffset.y + scrollView.adjustedContentInset.top < header.frame.maxY {
+            onReachTop?()
+        }
     }
 }
 
@@ -823,6 +832,11 @@ private struct ReflowInputBar: View {
     @State private var pickingFiles = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var takingPhoto = false
+    /// 语音输入（与对话输入框同一套 `VoiceTranscriber`）：识别中的文字实时显示在输入框里，不自动发送。
+    @State private var voice = VoiceTranscriber()
+    /// 开始录音时输入框里原有的内容（识别结果接在它后面）；nil = 不在录音。
+    @State private var voiceBase: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private struct Key: Identifiable {
         var label: String
@@ -867,16 +881,26 @@ private struct ReflowInputBar: View {
             HStack(spacing: 8) {
                 attachMenu
                 commandMenu
-                TextField(placeholder, text: $text)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focused)
-                    .submitLabel(.send)
-                    .onSubmit(sendInput)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
-                    .foregroundStyle(.white)
+                HStack(spacing: 4) {
+                    TextField(voice.isActive ? voicePlaceholder : placeholder, text: $text)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused)
+                        .submitLabel(.send)
+                        .onSubmit(sendInput)
+                    micButton
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
+                .frame(minHeight: 36)
+                .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
+                .overlay {
+                    if voice.phase == .recording {
+                        RoundedRectangle(cornerRadius: 18).strokeBorder(Color.red.opacity(0.7), lineWidth: 1)
+                    }
+                }
+                .foregroundStyle(.white)
                 Button(action: sendInput) {
                     Image(systemName: queues ? "tray.and.arrow.down.fill" : "arrow.up.circle.fill")
                         .font(.system(size: queues ? 24 : 30))
@@ -911,6 +935,68 @@ private struct ReflowInputBar: View {
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
+        }
+        // 识别中的文字实时写进输入框（接在开始录音前的内容后面）
+        .onChange(of: voice.partial) { _, partial in
+            if let base = voiceBase, !partial.isEmpty { text = VoiceDraft.live(partial, after: base) }
+        }
+        // 没识别出文字就结束：输入框恢复成开始前的样子
+        .onChange(of: voice.phase) { _, phase in
+            if phase == .idle, let base = voiceBase {
+                voiceBase = nil
+                text = base
+            }
+        }
+        .onDisappear { voice.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { voice.cancel() }
+        }
+        .alert("语音输入不可用", isPresented: Binding(get: { voice.alert != nil }, set: { if !$0 { voice.alert = nil } }),
+               presenting: voice.alert) { info in
+            if info.canOpenSettings, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("打开设置") { UIApplication.shared.open(url) }
+            }
+            Button("好", role: .cancel) {}
+        } message: { info in
+            Text(info.message)
+        }
+    }
+
+    /// 麦克风：点一下开始、再点结束；识别结果留在输入框里，确认后再点发送。
+    private var micButton: some View {
+        let recording = voice.phase == .recording
+        let busy = voice.phase == .authorizing || voice.phase == .finishing
+        return Button {
+            if voice.phase == .idle { voiceBase = text }
+            voice.toggle { final in
+                let base = voiceBase ?? text
+                voiceBase = nil
+                text = VoiceDraft.live(final, after: base)
+            }
+        } label: {
+            ZStack {
+                if busy {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: recording ? "mic.fill" : "mic")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(recording ? Color.red : Color.white.opacity(0.8))
+                        .symbolEffect(.pulse, isActive: recording)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(recording ? "结束语音输入" : "语音输入")
+        .accessibilityIdentifier("terminal-mic")
+    }
+
+    private var voicePlaceholder: String {
+        switch voice.phase {
+        case .authorizing: "正在请求麦克风权限…"
+        case .finishing: "正在识别…"
+        default: "正在听…再点麦克风结束"
         }
     }
 
@@ -971,6 +1057,11 @@ private struct ReflowInputBar: View {
 
     private func sendInput() {
         guard !uploading else { return }
+        // 录音中点发送：先收尾（已识别的文字留在输入框里），用户确认后再发
+        if voice.isActive {
+            voice.stop()
+            return
+        }
         let value = text
         text = ""
         submit(value)
@@ -1221,10 +1312,18 @@ private final class HistoryHeader: UIView {
             next.font = UIFont.systemFont(ofSize: 13, weight: .medium)
             return next
         }
+        config.titleAlignment = .center
+        config.subtitleLineBreakMode = .byTruncatingTail
+        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var next = attributes
+            next.font = UIFont.systemFont(ofSize: 11)
+            next.foregroundColor = UIColor(white: 0.7, alpha: 1)
+            return next
+        }
         button.configuration = config
         button.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.transcript == .more { self.onLoadTranscript?() } else if !self.fullScreen { self.onTap?() }
+            if self.transcript?.actionable == true { self.onLoadTranscript?() } else if !self.fullScreen { self.onTap?() }
         }, for: .touchUpInside)
         spinner.color = .lightGray
         for view in [button, spinner] as [UIView] {
@@ -1246,61 +1345,55 @@ private final class HistoryHeader: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private func show(title: String, subtitle: String? = nil, image: String? = nil, enabled: Bool) {
+        spinner.stopAnimating()
+        button.isHidden = false
+        button.isEnabled = enabled
+        button.configuration?.image = image.flatMap { UIImage(systemName: $0) }
+        button.configuration?.title = title
+        button.configuration?.subtitle = subtitle
+    }
+
+    private func showSpinner() {
+        button.isHidden = true
+        spinner.startAnimating()
+    }
+
     private func render() {
         switch transcript {
-        case .more?:
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = true
-            button.configuration?.image = UIImage(systemName: "arrow.up.to.line")
-            button.configuration?.title = "下拉加载更早的对话"
+        case .idle?, .more?:
+            show(title: "下拉加载更早的对话", image: "arrow.up.to.line", enabled: true)
             return
         case .loading?:
-            button.isHidden = true
-            spinner.startAnimating()
+            showSpinner()
             return
         case .end?:
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = false
-            button.configuration?.image = nil
-            button.configuration?.title = "对话从这里开始"
+            show(title: "对话从这里开始", enabled: false)
+            return
+        case .failed(let reason)?:
+            // 失败要看得见：原因写在胶囊上，点一下重试
+            show(title: "没加载到更早的对话 · 点此重试", subtitle: reason, image: "arrow.clockwise", enabled: true)
             return
         case .unavailable(let reason)? where fullScreen:
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = false
-            button.configuration?.image = nil
-            button.configuration?.title = "全屏程序只显示当前一屏 · \(reason)"
+            show(title: "全屏程序只显示当前一屏", subtitle: reason, enabled: false)
             return
         default:
             break
         }
+        // 对话记录不可用：退回终端输出的「加载更早的输出」，原因作副标题
+        var reason: String?
+        if case .unavailable(let text)? = transcript { reason = text }
         if fullScreen {
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = false
-            button.configuration?.image = nil
-            button.configuration?.title = "全屏程序只显示当前一屏"
+            show(title: "全屏程序只显示当前一屏", subtitle: reason, enabled: false)
             return
         }
-        button.configuration?.image = nil
         switch state {
         case .partial:
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = true
-            button.configuration?.title = "加载更早的输出"
+            show(title: "加载更早的输出", subtitle: reason, image: "arrow.up.to.line", enabled: true)
         case .loading:
-            button.isHidden = true
-            spinner.startAnimating()
+            showSpinner()
         case .complete:
-            spinner.stopAnimating()
-            button.isHidden = false
-            button.isEnabled = false
-            button.configuration?.image = nil
-            button.configuration?.title = "已经是电脑上保留的最早内容"
+            show(title: "已经是电脑上保留的最早内容", subtitle: reason, enabled: false)
         }
-        if state == .partial { button.configuration?.image = UIImage(systemName: "arrow.up.to.line") }
     }
 }

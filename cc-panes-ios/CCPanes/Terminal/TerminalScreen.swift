@@ -19,6 +19,8 @@ struct TerminalScreen: View {
     /// 先从离线副本建画面、再连电脑（离开页面时取消，免得离开后才连上）。
     @State private var attachTask: Task<Void, Never>?
     private let api: APIClient
+    /// 会话所在电脑（收藏用：收藏记住在哪台电脑上续接）。
+    private let computerId: String
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
@@ -26,9 +28,11 @@ struct TerminalScreen: View {
     @Environment(SessionMarks.self) private var marks: SessionMarks?
 
     init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
+         computerId: String = "",
          focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
         self.title = title
         self.api = api
+        self.computerId = computerId
         _share = State(initialValue: meta ?? SessionShareMeta())
         // 同一会话复用缓存的画面：打开即显示，只补增量
         _reflow = State(initialValue: ReflowCache.shared.buffer(for: sessionId))
@@ -80,6 +84,7 @@ struct TerminalScreen: View {
                             selecting = max(0, reflow.lines.count - 40)
                         }
                     }
+                    favoriteButton
                     copyMenu
                     if mode == .reflow {
                         Button("刷新画面", systemImage: "arrow.triangle.2.circlepath") {
@@ -105,11 +110,19 @@ struct TerminalScreen: View {
         }
         // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建
         .onChange(of: modeRaw) { _, _ in session.attach() }
-        // 镜像卡没带续接 id / 目录时按启动记录补（复制恢复命令、会话信息用）
+        // 镜像卡没带 CLI / 续接 id / 目录时按启动记录补（更早的对话、收藏、复制恢复命令用）。
+        // 刚启动的 CLI 续接 id 由钩子稍后写进启动记录：还缺就隔几秒再查，最多查一分钟左右
         .task(id: session.sessionId) {
-            guard share.resumeId == nil || share.cwd == nil,
-                  let record = try? await api.launchRecord(ptySessionId: session.sessionId) else { return }
-            share = share.filled(from: record)
+            for attempt in 0..<12 {
+                guard share.needsLaunchRecord else { return }
+                // 其他 CLI（shell 等）没有续接 id，不必反复查
+                if attempt > 0, let cli = share.cliTool, cli != "claude", cli != "codex" { return }
+                if attempt > 0 { try? await Task.sleep(for: .seconds(5)) }
+                guard !Task.isCancelled else { return }
+                if let record = try? await api.launchRecord(ptySessionId: session.sessionId) {
+                    share = share.filled(from: record)
+                }
+            }
         }
         .overlay(alignment: .top) {
             if loadingHistory, mode == .reflow, toast == nil {
@@ -176,6 +189,20 @@ struct TerminalScreen: View {
         }
     }
 
+    /// 收藏这个对话（按 CLI 的对话 id 记，终端结束后也能从工作区首页「收藏」续接回来）。
+    @ViewBuilder private var favoriteButton: some View {
+        if let favorite = FavoriteConversation(meta: share, computerId: computerId, title: title) {
+            let on = FavoriteStore.shared.contains(favorite.id)
+            Button(on ? "取消收藏" : "收藏对话", systemImage: on ? "star.slash" : "star") {
+                let added = FavoriteStore.shared.toggle(favorite)
+                flash(added ? "已收藏，可在工作区首页「收藏」找到" : "已取消收藏")
+            }
+        } else {
+            Button("收藏对话（还没拿到对话 id）", systemImage: "star") {}
+                .disabled(true)
+        }
+    }
+
     /// 对应桌面终端右键「复制 ▸」+ 标签右键「复制 CCP ID」。拿不到的项不显示。
     @ViewBuilder private var copyMenu: some View {
         Menu {
@@ -209,6 +236,10 @@ struct TerminalScreen: View {
 
     private func copy(_ text: String, _ message: String) {
         UIPasteboard.general.string = text
+        flash(message)
+    }
+
+    private func flash(_ message: String) {
         withAnimation(.snappy) { toast = message }
         Task {
             try? await Task.sleep(for: .seconds(1.6))
