@@ -390,6 +390,8 @@ export interface TerminalOutput {
   /** 本批数据最后一个 raw chunk 的 seq（M3b-2 锚点记账）。缺失 = 旧后端/轮询降级路径不产 seq。 */
   endSeq?: number;
   data: string;
+  /** PTY 刚被 resize 成的网格（只在 resize 后第一批带）；镜像视图据此跟随。旧后端无。 */
+  geometry?: { cols: number; rows: number };
 }
 
 /**

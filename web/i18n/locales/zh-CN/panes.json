@@ -244,7 +244,6 @@
   "confirmDeleteLayout": "确认删除",
   "layoutDeleted": "已删除布局“{{name}}”",
   "starredPanelTitle": "星标",
-  "starredPanelCount": "{{count}} 个标签",
   "starredPanelEmpty": "暂无星标",
   "starredPanelOpen": "打开",
   "orchestratorLaunchProjectPathMissing": "MCP 启动事件缺少项目路径，已忽略",
