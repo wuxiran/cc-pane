@@ -22,22 +22,50 @@ final class TranscriptPagerTests: XCTestCase {
 
     func testShellSessionsHaveNoTranscript() async {
         let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
-        pager.meta = SessionShareMeta(resumeId: "abc", cliTool: "none")
-        await pager.loadEarlier()
+        pager.update(meta: SessionShareMeta(resumeId: "abc", cliTool: "none"))
+        await pager.requestEarlier()
         XCTAssertEqual(pager.status, .unavailable("这个会话没有对话记录可加载"))
     }
 
-    func testWaitsForCliToolBeforeDeciding() async {
+    func testAutoStartWaitsQuietlyForCliTool() async {
         let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
-        pager.meta = SessionShareMeta(resumeId: "abc")
-        await pager.loadEarlier()
-        XCTAssertEqual(pager.status, .more, "还不知道是哪个 CLI：不能判成「没有对话记录」")
+        pager.update(meta: SessionShareMeta(resumeId: "abc"))
+        await pager.start()
+        XCTAssertEqual(pager.status, .idle, "自动加载时还不知道 CLI：不判「没有对话记录」，也不报错")
     }
 
-    func testWaitsForResumeIdBeforeRequesting() async {
+    func testTapWithoutResumeIdShowsReasonInsteadOfDoingNothing() async {
         let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
-        pager.meta = SessionShareMeta(cliTool: "claude")
-        await pager.loadEarlier()
-        XCTAssertEqual(pager.status, .more, "续接 id 还没补齐：先不发请求，下次划到顶再试")
+        pager.update(meta: SessionShareMeta(cliTool: "claude"))
+        await pager.requestEarlier()
+        guard case .failed(let reason) = pager.status else { return XCTFail("应显示原因，实际 \(pager.status)") }
+        XCTAssertTrue(reason.contains("对话 id"))
+        XCTAssertTrue(pager.status.actionable, "失败可点重试")
+    }
+
+    func testMetaUpdateKeepsKnownFields() {
+        let pager = TranscriptPager(api: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!))
+        pager.update(meta: SessionShareMeta(resumeId: "abc", cliTool: "claude", cwd: "/p"))
+        pager.update(meta: SessionShareMeta(cwd: "/q"))
+        XCTAssertEqual(pager.meta.resumeId, "abc", "新信息没有的字段不冲掉已知的")
+        XCTAssertEqual(pager.meta.cwd, "/q")
+        XCTAssertEqual(pager.resolveTarget(), .ready(cli: "claude", resumeId: "abc"))
+    }
+
+    func testStatusActionable() {
+        XCTAssertTrue(TranscriptPager.Status.idle.actionable)
+        XCTAssertTrue(TranscriptPager.Status.more.actionable)
+        XCTAssertTrue(TranscriptPager.Status.failed("x").actionable)
+        XCTAssertFalse(TranscriptPager.Status.loading.actionable)
+        XCTAssertFalse(TranscriptPager.Status.end.actionable)
+        XCTAssertFalse(TranscriptPager.Status.unavailable("x").actionable)
+    }
+
+    func testErrorCodesMapToVisibleStates() {
+        guard case .failed(let notFound) = TranscriptPager.failure("notFound", nil) else { return XCTFail() }
+        XCTAssertTrue(notFound.contains("还没有这个会话的对话记录"), "新会话还没写记录：可重试而不是永久不可用")
+        XCTAssertEqual(TranscriptPager.failure("unsupportedCli", nil), .unavailable("这个会话没有对话记录可加载"))
+        XCTAssertEqual(TranscriptPager.failure("ioError", "读不了"), .failed("读不了"))
+        XCTAssertEqual(TranscriptPager.describe(APIError.network("timeout")), "连不上电脑，检查网络后再试")
     }
 }

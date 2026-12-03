@@ -57,9 +57,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>在对话输入框中用语音输入文字时需要使用麦克风。</string>
+	<string>在对话输入框或终端输入栏中用语音输入文字时需要使用麦克风。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>把你说的话转写成文字填入对话输入框（支持时只在本机识别，不会自动发送）。</string>
+	<string>把你说的话转写成文字填入对话输入框或终端输入栏（支持时只在本机识别，不会自动发送）。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

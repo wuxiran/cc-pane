@@ -12,6 +12,19 @@ struct SessionShareMeta: Hashable, Sendable {
     var projectPath: String?
     var workspaceName: String?
 
+    /// 还缺「更早的对话 / 收藏」要用的信息：CLI、续接 id、目录。
+    var needsLaunchRecord: Bool {
+        cliTool == nil || SessionShare.shareableResumeId(resumeId) == nil || cwd == nil
+    }
+
+    /// 自己没有的字段用 `other` 的补上（自己有的为准）。
+    func filling(_ other: SessionShareMeta) -> SessionShareMeta {
+        SessionShareMeta(tabId: tabId ?? other.tabId, resumeId: resumeId ?? other.resumeId,
+                         cliTool: cliTool ?? other.cliTool, cwd: cwd ?? other.cwd,
+                         projectPath: projectPath ?? other.projectPath,
+                         workspaceName: workspaceName ?? other.workspaceName)
+    }
+
     /// 用启动记录补上缺的字段（镜像卡片没带续接 id / 目录时）。
     func filled(from record: LaunchRecord?) -> SessionShareMeta {
         guard let record else { return self }
