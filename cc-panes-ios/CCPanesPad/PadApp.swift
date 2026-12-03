@@ -4,8 +4,15 @@ import SwiftUI
 /// 不再按宽度回落 iPhone 的底部 tab。共享层在 `CCPanes/` 源码组，与 iPhone App 共用。
 @main
 struct CCPanesPadApp: App {
+    /// 通知代理 + APNs 注册回调（会话提醒，见 `SessionNotifier`）。
+    @UIApplicationDelegateAdaptor(CCPanesAppDelegate.self) private var appDelegate
     @State private var model = AppModel()
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.dark.rawValue
+
+    init() {
+        // 离线同步的后台刷新：必须在启动完成前注册
+        OfflineSyncBackground.register()
+    }
 
     var body: some Scene {
         WindowGroup(id: CCPanesWindow.main) {

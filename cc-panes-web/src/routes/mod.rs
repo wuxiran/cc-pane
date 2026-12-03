@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod acp_handoff;
 pub mod agent_sessions;
+pub mod attachments;
 pub mod automations;
 pub mod device;
 pub mod drama;
@@ -16,6 +17,7 @@ pub mod mesh;
 pub mod plans;
 pub mod process;
 pub mod provider_export;
+pub mod push;
 pub mod quick_commands;
 pub mod resources;
 pub mod runner;
@@ -260,6 +262,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/auth/revoke-others", post(web_sessions::revoke_others))
         .route("/api/environment", get(device::get_environment))
+        // 手机推送登记（仅设备令牌）
+        .route(
+            "/api/push/register",
+            post(push::register).delete(push::unregister),
+        )
+        .route("/api/push/status", get(push::status))
         .route("/api/project-cli-hooks", get(system::get_project_cli_hooks))
         .route(
             "/api/project-cli-hooks",
@@ -450,6 +458,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/session-index/codex-rollout-exists",
             get(agent_sessions::check_codex_rollout_exists),
+        )
+        .route(
+            "/api/agent-transcript",
+            post(agent_sessions::read_agent_transcript),
         )
         .route("/api/memories/search", post(memory::search_memory))
         .route("/api/memories", get(memory::list_memories))
@@ -764,6 +776,19 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/fs/raw", get(resources::fs_read_raw_file))
         .route("/api/fs/write", post(resources::fs_write_file))
+        // 手机上传图片附件 → `<data_dir>/screenshots/`，返回路径供客户端粘进终端
+        .route(
+            "/api/attachments/image",
+            post(attachments::upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                attachments::BODY_LIMIT,
+            )),
+        )
+        .route(
+            "/api/attachments/file",
+            post(attachments::upload_file).layer(axum::extract::DefaultBodyLimit::max(
+                attachments::FILE_BODY_LIMIT,
+            )),
+        )
         .route("/api/fs/create-file", post(resources::fs_create_file))
         .route(
             "/api/fs/create-directory",

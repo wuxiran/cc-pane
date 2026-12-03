@@ -80,6 +80,45 @@ final class APIClient: Sendable {
         try await get("/api/launch-history", query: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
+    /// 按 PTY 会话 id 查启动记录（复制恢复命令 / 会话信息时补续接 id 与目录）；没有时为 nil。
+    func launchRecord(ptySessionId: String) async throws -> LaunchRecord? {
+        try await get("/api/launch-history/by-pty", query: [URLQueryItem(name: "ptySessionId", value: ptySessionId)])
+    }
+
+    /// 上传图片附件，返回它在电脑上的绝对路径（存进桌面粘贴图片同一目录）。
+    /// 旧版电脑端没有这个接口 → `APIError.http(404, …)`。
+    func uploadImage(_ data: Data) async throws -> String {
+        struct Body: Encodable { var dataBase64: String }
+        struct Saved: Decodable { var path: String }
+        let saved: Saved = try await send("POST", "/api/attachments/image",
+                                          body: Body(dataBase64: data.base64EncodedString()))
+        return saved.path
+    }
+
+    /// 上传任意文件，返回它在电脑上的绝对路径（`~/.cc-panes/uploads/`，文件名已去掉空格等特殊字符）。
+    func uploadFile(_ data: Data, fileName: String) async throws -> String {
+        struct Body: Encodable { var dataBase64: String; var fileName: String }
+        struct Saved: Decodable { var path: String }
+        let saved: Saved = try await send("POST", "/api/attachments/file",
+                                          body: Body(dataBase64: data.base64EncodedString(), fileName: fileName))
+        return saved.path
+    }
+
+    /// 对话记录一页（最近 `limit` 条；`before` = 上一页给的 nextBeforeMessageId，往前翻）。
+    func agentTranscript(cliTool: String, resumeId: String, cwd: String?, limit: Int,
+                         before: String?) async throws -> TranscriptPage {
+        struct Body: Encodable {
+            var cliTool: String
+            var resumeSessionId: String
+            var cwd: String?
+            var limit: Int
+            var beforeMessageId: String?
+        }
+        return try await send("POST", "/api/agent-transcript",
+                              body: Body(cliTool: cliTool, resumeSessionId: resumeId, cwd: cwd,
+                                         limit: limit, beforeMessageId: before))
+    }
+
     func workspaces() async throws -> [Workspace] { try await get("/api/workspaces") }
 
     /// 电脑前端布局快照；桌面从未落库时后端返回 null → nil。
@@ -95,8 +134,16 @@ final class APIClient: Sendable {
         return output?.lines ?? []
     }
 
-    func recoverySnapshot(_ id: String) async throws -> RecoverySnapshot? {
-        try await get("/api/sessions/\(id)/recovery-snapshot")
+    /// `maxDelta`：只要 delta 最后这么多 UTF-16 码元（新版电脑端在服务端截，旧版忽略该参数，由调用方本地截）。
+    /// `since`：手机已同步到的位置，还接得上时服务端只回其后的增量（回显 `sinceSeq`）。
+    func recoverySnapshot(_ id: String, maxDelta: Int? = nil, since: TerminalResumePoint? = nil) async throws -> RecoverySnapshot? {
+        var query: [URLQueryItem] = []
+        if let maxDelta { query.append(URLQueryItem(name: "maxDelta", value: String(maxDelta))) }
+        if let since {
+            query.append(URLQueryItem(name: "sinceSeq", value: String(since.seq)))
+            query.append(URLQueryItem(name: "epoch", value: since.epoch))
+        }
+        return try await get("/api/sessions/\(id)/recovery-snapshot", query: query)
     }
 
     func replaySnapshot(_ id: String) async throws -> ReplaySnapshot? {

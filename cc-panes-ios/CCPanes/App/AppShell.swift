@@ -66,14 +66,35 @@ struct HomeScene<Home: View>: View {
         let statusModel = HomeStatusModel(hub: hub, router: router)
         home(hub, router, statusModel.context)
             .environment(router)
+            .environment(hub.marks)
             .environment(\.homeStatus, statusModel.context)
             .sheet(item: Binding(get: { Self.sheetPage(router.sheet) }, set: { router.sheet = $0 })) { page in
                 ComputersSheet(hub: hub, initialPage: page)
             }
             .task { await hub.run(scene: sceneId) }
+            // 离线同步：把最近活跃的终端会话下载到手机并持续跟上（关掉时退回内存预加载），点进去直接显示
+            .task {
+                OfflineSyncBackground.hub = hub
+                await OfflineSync.shared.run(hub: hub)
+            }
             .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await hub.refreshAll() } }
+                switch phase {
+                case .active:
+                    SessionNotifier.shared.becameActive()
+                    Task { await hub.refreshAll() }
+                case .background:
+                    SessionNotifier.shared.enteredBackground()
+                    OfflineSyncBackground.schedule()
+                default: break
+                }
+            }
+            // 点开会话提醒（本地 / 远程推送）→ 打开该会话终端
+            .onChange(of: SessionNotifier.shared.pendingOpen, initial: true) { _, target in
+                guard let target else { return }
+                SessionNotifier.shared.pendingOpen = nil
+                router.sheet = nil
+                router.open(.terminal(SessionNotifier.shared.route(for: target, hub: hub)))
             }
     }
 }
@@ -146,4 +167,6 @@ struct TerminalRoute: Hashable {
     let title: String
     /// 会话所在电脑（ConnectionHub 的 link id）。
     var computerId: String = ""
+    /// 复制用的会话信息（CCP ID / 续接 id 等）；从镜像卡打开时带上，其他入口为 nil（进页后按启动记录补）。
+    var meta: SessionShareMeta? = nil
 }

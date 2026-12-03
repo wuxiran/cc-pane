@@ -233,7 +233,13 @@ fn retry_params(binding: &TaskBinding) -> Result<McpLaunchTaskParams, String> {
         "title":binding.title, "prompt":prompt, "resumeId":resume_id,
         "forkSessionId":fork_session_id,
         "placement":"beside"
-    })).map_err(|e| e.to_string())
+    }))
+    .map(|mut params: McpLaunchTaskParams| {
+        // The retry has no caller identity; keep the original dispatcher tab.
+        params.inherited_parent_tab_id = envelope.parent_tab_id.clone();
+        params
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -269,6 +275,7 @@ mod tests {
         assert_eq!(retry.provider_selection.as_deref(), Some("explicit"));
         assert_eq!(retry.parent_binding_id.as_deref(), Some("leader"));
         assert!(retry.parent_session_id.is_none());
+        assert!(retry.inherited_parent_tab_id.is_none());
         assert!(retry.dispatch_binding_id.is_none());
         assert!(retry.dispatch_task_id.is_none());
         assert_eq!(retry.prompt.as_deref(), Some("original task"));
@@ -282,6 +289,14 @@ mod tests {
             .unwrap();
         assert_ne!(plan.envelope.task_id, "old-task");
         assert!(plan.envelope.binding_id.is_none());
+    }
+
+    #[test]
+    fn retry_keeps_the_original_dispatcher_tab() {
+        let mut binding = failed_binding();
+        binding.metadata.as_mut().unwrap()["dispatchEnvelope"]["parentTabId"] = json!("tab-master");
+        let retry = retry_params(&binding).unwrap();
+        assert_eq!(retry.inherited_parent_tab_id.as_deref(), Some("tab-master"));
     }
 
     #[test]

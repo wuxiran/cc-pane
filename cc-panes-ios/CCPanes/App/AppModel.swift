@@ -45,7 +45,7 @@ final class AppModel {
         self.store = store
         self.vault = vault
         self.probe = probe
-        hub = ConnectionHub(vault: vault, probe: probe)
+        hub = ConnectionHub(vault: vault, probe: probe, network: .shared)
         let loaded = store.load()
         computers = loaded.computers
         currentId = loaded.currentId

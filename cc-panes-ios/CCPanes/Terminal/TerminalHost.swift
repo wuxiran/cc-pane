@@ -172,6 +172,8 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         backgroundColor = .black
         viewport.backgroundColor = .black
         viewport.bounces = false
+        // 电脑网格比手机宽时外层只该横向拖：锁定方向，竖向手势留给终端自己的回滚滚动，两层不抢
+        viewport.isDirectionalLockEnabled = true
         viewport.showsHorizontalScrollIndicator = true
         viewport.contentInsetAdjustmentBehavior = .never
         viewport.keyboardDismissMode = .none
@@ -378,6 +380,13 @@ final class TerminalContainer: UIView, TerminalSink, TerminalViewDelegate {
         terminalView.nativeBackgroundColor = .black
         terminalView.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
         terminalView.optionAsMetaKey = true
+        // GPU 渲染：默认的 Core Graphics 路径在主线程用 CoreText 重画整块终端，滑动回滚时每帧都重画，
+        // 120Hz 屏上明显掉帧。Metal 不可用（极少数设备 / 模拟器异常）时留在 CG 路径。
+        do {
+            try terminalView.setUseMetal(true)
+        } catch {
+            log.error("metal renderer unavailable: \(String(describing: error))")
+        }
         installKeyBar()
         viewport.addSubview(terminalView)
         setNeedsLayout()

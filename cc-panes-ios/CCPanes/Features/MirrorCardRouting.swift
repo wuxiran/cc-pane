@@ -4,7 +4,14 @@ import Foundation
 /// 所有点卡入口（终端 tab、iPad 窗格、工作区启动 sheet、统一搜索）都走这里，避免对话卡被当成 PTY 打开。
 extension MirrorCard {
     func terminalRoute(computerId: String) -> TerminalRoute {
-        TerminalRoute(sessionId: sessionId, title: displayTitle, computerId: computerId)
+        TerminalRoute(sessionId: sessionId, title: displayTitle, computerId: computerId, meta: shareMeta)
+    }
+
+    /// 复制用的会话信息：标签 id（CCP ID）、续接 id、CLI、项目。
+    var shareMeta: SessionShareMeta {
+        SessionShareMeta(tabId: tab?.tabId, resumeId: tab?.resumeId, cliTool: nonEmpty(cliTool),
+                         cwd: nonEmpty(projectPath), projectPath: nonEmpty(projectPath),
+                         workspaceName: workspaceName ?? tab?.workspaceName)
     }
 
     /// Agent 对话卡的路由；终端卡为 nil。

@@ -1,4 +1,5 @@
 mod browser_trust;
+mod push;
 mod routes;
 mod shutdown;
 mod state;
@@ -490,6 +491,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     session_index_service.start_background_tasks();
 
     let device_tokens = Arc::new(DeviceTokenService::in_data_dir(app_paths.data_dir()));
+    routes::attachments::init_dir(app_paths.data_dir());
     let ws_emitter = Arc::new(WsEmitter::new());
     let backend_config = BackendConfig {
         app_paths: app_paths.clone(),
@@ -512,6 +514,13 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     // 覆盖本进程来不及响应信号的异常路径。两者是互补而非重复。
     let shutdown_backend = backend_state.backend.clone();
     let owns_sessions = backend_state.owns_sessions;
+
+    push::init(
+        app_paths.data_dir(),
+        backend_state.backend.clone(),
+        launch_history_service.clone(),
+        device_tokens.clone(),
+    );
 
     let state = AppState {
         terminal_backend: backend_state.backend,

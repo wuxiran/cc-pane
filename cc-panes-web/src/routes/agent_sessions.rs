@@ -142,3 +142,17 @@ pub async fn check_codex_rollout_exists(
 #[cfg(test)]
 #[path = "agent_sessions_tests.rs"]
 mod agent_sessions_tests;
+
+/// POST /api/agent-transcript：读 Claude / Codex 会话的对话记录（分页，`beforeMessageId` 往前翻）。
+/// 手机阅读排版「往上划到顶自动加载更早的对话」用；与桌面右键「复制 → 对话（Markdown）」同一个读取器。
+/// 读取失败以结果里的 `errorCode` 表达（NotFound / UnsupportedCli / InvalidSessionId…），不当 HTTP 错误。
+pub async fn read_agent_transcript(
+    Json(params): Json<cc_panes_core::models::ReadAgentTranscriptParams>,
+) -> Result<Json<cc_panes_core::models::ReadAgentTranscriptResult>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || {
+        cc_panes_core::services::agent_transcript::read_agent_transcript(params)
+    })
+    .await
+    .map(Json)
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}

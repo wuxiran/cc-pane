@@ -66,7 +66,7 @@
     "tailscale": "Tailscale 远程 tailnet",
     "webService": "Web 服务 启动 停止 重启 打开 浏览器",
     "orchestrator": "编排器 MCP 端点 监听 YOLO",
-    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC"
+    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 辅助功能 操作桌面 系统权限 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC"
   },
   "groups": {
     "application": "应用",
@@ -2014,6 +2014,28 @@
     "permission": {
       "ui": "界面",
       "sessions": "会话状态"
+    }
+  },
+  "macPermissions": {
+    "sectionTitle": "系统权限（macOS）",
+    "sectionDesc": "会话里的 CLI 继承 CC-Panes 的系统权限。缺了这两项，CLI 访问受保护文件夹或操作桌面时，Mac 会在电脑屏幕上弹确认框；你在手机 / iPad 上远程用时看不到，会话会卡住。",
+    "dialogTitle": "给 CC-Panes 开两项系统权限",
+    "dialogDesc": "不开也能用，但会话里的 CLI 碰到受保护文件夹或要操作桌面时会在电脑上弹框卡住，远程时看不到。也可以以后在 设置 → 隐私与安全 里开。",
+    "later": "稍后",
+    "afterGrant": "在系统设置的列表里打开 CC-Panes 的开关。完全磁盘访问权限要重新打开 CC-Panes 才生效，已在运行的终端会话关掉重开后才用上新权限；辅助功能打开即生效。更新 CC-Panes 后若又显示未开启，在列表里删掉旧的 CC-Panes 再重新添加。",
+    "state": {
+      "granted": "已开启",
+      "denied": "未开启",
+      "unknown": "无法判断"
+    },
+    "fullDisk": {
+      "title": "完全磁盘访问权限",
+      "desc": "让 CLI 读写桌面、文稿、下载、iCloud Drive、外接盘和网络盘时不再逐个弹框。"
+    },
+    "accessibility": {
+      "title": "辅助功能（操作桌面）",
+      "desc": "让 CLI 通过 osascript、自动化 / computer-use 工具控制键盘鼠标、操作其他 App。",
+      "action": "去授权"
     }
   }
 }

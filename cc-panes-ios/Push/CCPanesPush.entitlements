@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyLists-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 开发描述文件用 development（对应电脑端 sandbox 环境）；上架 / TestFlight 改 production。 -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

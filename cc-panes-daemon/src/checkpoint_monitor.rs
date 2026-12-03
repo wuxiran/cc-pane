@@ -18,8 +18,9 @@ use tracing::debug;
 use crate::ws_emitter::WsEmitter;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(30);
-/// pushed_seq − 照片锚点超过该值才催（M3b 设计定值 4MB）。
-const CHECKPOINT_DELTA_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
+/// pushed_seq − 照片锚点超过该值才催。原设计定值 4MB；手机打开会话要下载并重放
+/// 「照片 + 其后的 delta」，4MB 的 delta 在手机上要卡好几秒，降到 1MB（每会话仍 ≥60s 节流）。
+const CHECKPOINT_DELTA_THRESHOLD_BYTES: u64 = 1024 * 1024;
 /// 同一会话两次补拍请求的最小间隔。
 const PER_SESSION_THROTTLE: Duration = Duration::from_secs(60);
 

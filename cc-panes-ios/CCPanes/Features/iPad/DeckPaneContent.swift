@@ -23,12 +23,9 @@ struct DeckPaneContent: View {
     }
 
     @ViewBuilder private var terminal: some View {
-        if let link = terminalLink, let api = link.api {
-            TerminalScreen(sessionId: item.targetId, title: item.title, api: api, canWrite: link.canWrite,
-                           focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
-        } else {
-            waiting("正在连接电脑…")
-        }
+        TerminalDestination(link: terminalLink, sessionId: item.targetId, title: item.title,
+                            focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch,
+                            waiting: AnyView(waiting("正在连接电脑…")))
     }
 
     @ViewBuilder private var chat: some View {
@@ -102,6 +99,7 @@ struct SessionWindowRoot: View {
             }
         }
         .environment(router)
+        .environment(model.hub.marks)
         .task { await model.hub.run(scene: sceneId) }
         .onAppear {
             let tab: HomeTab = item?.kind == .terminal ? .terminal : item?.kind == .bot ? .contacts : .chat

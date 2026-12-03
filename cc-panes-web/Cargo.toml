@@ -36,8 +36,12 @@ tokio-tungstenite = "0.27"
 urlencoding = "2"
 encoding_rs = "0.8"
 chrono = "0.4"
+base64 = "0.22"
 rand = "0.8"
-reqwest = { version = "0.13", default-features = false }
+# http2：APNs 只接受 HTTP/2（推送发送器 src/push/apns.rs）。
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+# 已随 rustls 进依赖树（同版本），这里直接用它做 APNs 令牌的 ES256 签名，不再另引 JWT 库。
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 sysinfo = "0.33"
 
 [target.'cfg(windows)'.dependencies]

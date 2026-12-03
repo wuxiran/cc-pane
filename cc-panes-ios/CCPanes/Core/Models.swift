@@ -39,6 +39,8 @@ struct LaunchRecord: Decodable, Sendable, Equatable {
     var launchedAt: String?
     var resumeSessionId: String?
     var lastPrompt: String?
+    /// 实际启动目录（worktree / 子目录启动时与 projectPath 不同）。
+    var launchCwd: String? = nil
 
     var canResume: Bool { resumeSessionId?.isEmpty == false }
 }
@@ -122,13 +124,13 @@ func pathBasename(_ path: String) -> String {
     return parts.last.map(String.init) ?? path
 }
 
-struct TerminalGeometry: Decodable, Sendable, Equatable {
+struct TerminalGeometry: Codable, Sendable, Equatable {
     var cols: Int
     var rows: Int
 }
 
 /// delta 窗口内的 PTY resize：`offset` 为 delta 字符串的 UTF-16 下标，重放到此处前换网格。
-struct TerminalDeltaResize: Decodable, Sendable, Equatable {
+struct TerminalDeltaResize: Codable, Sendable, Equatable {
     var offset: Int
     var cols: Int
     var rows: Int
@@ -147,6 +149,10 @@ struct RecoverySnapshot: Decodable, Sendable {
     var endSeq: UInt64
     var deltaGeometry: TerminalGeometry?
     var deltaResizes: [TerminalDeltaResize]?
+    /// 输出流的 epoch（十进制字符串）：会话 / daemon 重启后变化，旧序号随之作废。
+    var checkpointEpoch: String?
+    /// 服务端按 `sinceSeq` 只回了增量时回显该序号；nil = 完整快照（旧版电脑端恒为 nil）。
+    var sinceSeq: UInt64?
 
     /// 照片拍摄时的网格（照片必须按它写入）。
     var photoGeometry: TerminalGeometry? {

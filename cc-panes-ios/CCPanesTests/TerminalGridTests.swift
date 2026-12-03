@@ -183,7 +183,27 @@ final class TerminalGridTests: XCTestCase {
         let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
         XCTAssertTrue(TerminalSession(sessionId: "fit-1", api: api, canWrite: true).fitsLocal)
         XCTAssertFalse(TerminalSession(sessionId: "fit-1", api: api, canWrite: false).fitsLocal)
-        XCTAssertFalse(TerminalSession(sessionId: "other", api: api, canWrite: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "other", api: api, canWrite: true, fitByDefault: false).fitsLocal)
+    }
+
+    /// 打开已有会话：按「默认适配本机」开关决定，只读时永远不适配。
+    @MainActor
+    func testFitLocalByDefaultFollowsSettingAndWrite() {
+        let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
+        XCTAssertTrue(TerminalSession(sessionId: "a", api: api, canWrite: true, fitByDefault: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "a", api: api, canWrite: false, fitByDefault: true).fitsLocal)
+        XCTAssertFalse(TerminalSession(sessionId: "a", api: api, canWrite: true, fitByDefault: false).fitsLocal)
+    }
+
+    /// 默认关（不动电脑端尺寸）；用户改过以设置为准。
+    func testFitDefaultSetting() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: TerminalFitDefault.key)
+        defer { defaults.set(saved, forKey: TerminalFitDefault.key) }
+        defaults.removeObject(forKey: TerminalFitDefault.key)
+        XCTAssertFalse(TerminalFitDefault.isOn)
+        defaults.set(true, forKey: TerminalFitDefault.key)
+        XCTAssertTrue(TerminalFitDefault.isOn)
     }
 
     /// 回归：iPad 窗格宽度与 PTY 列数无关，SwiftTerm 实际网格必须恰好等于 PTY 网格。
@@ -210,5 +230,33 @@ final class TerminalGridTests: XCTestCase {
         container.frame = CGRect(x: 0, y: 0, width: 560, height: 1200)
         container.layoutIfNeeded()
         XCTAssertEqual(container.renderedGrid, g(200, 40))
+    }
+}
+
+/// 打开会话只重放 delta 尾部（与电脑端 `trim_recovery_delta` 同规则）。
+final class TerminalReplayTrimTests: XCTestCase {
+    func testShortDeltaUntouched() {
+        let input = TerminalReplayPlan.Input(photo: "p", photoGeometry: TerminalGeometry(cols: 1, rows: 1), delta: "a\nb\n")
+        let out = TerminalReplayPlan.trimmed(input, maxDelta: 100)
+        XCTAssertEqual(out.photo, "p")
+        XCTAssertEqual(out.delta, "a\nb\n")
+    }
+
+    func testCutsAtLineBoundaryDropsPhotoAndShiftsResizes() {
+        let delta = "aaaa\nbbbb\ncc😀\ndddd\n"
+        let input = TerminalReplayPlan.Input(
+            photo: "photo", photoGeometry: TerminalGeometry(cols: 100, rows: 30), delta: delta,
+            deltaGeometry: TerminalGeometry(cols: 120, rows: 40),
+            deltaResizes: [TerminalDeltaResize(offset: 3, cols: 90, rows: 20),
+                           TerminalDeltaResize(offset: 12, cols: 80, rows: 24),
+                           TerminalDeltaResize(offset: 17, cols: 70, rows: 22)])
+        let out = TerminalReplayPlan.trimmed(input, maxDelta: 12)
+        let prefix = TerminalReplayPlan.trimPrefix
+        XCTAssertNil(out.photo)
+        XCTAssertEqual(out.delta, prefix + "cc😀\ndddd\n")
+        XCTAssertEqual(out.deltaGeometry, TerminalGeometry(cols: 90, rows: 20))
+        XCTAssertEqual(out.deltaResizes.map(\.offset), [2 + prefix.utf16.count, 7 + prefix.utf16.count])
+        let units = Array(out.delta.utf16)
+        XCTAssertEqual(String(decoding: units[(2 + prefix.utf16.count)...], as: UTF16.self), "😀\ndddd\n")
     }
 }

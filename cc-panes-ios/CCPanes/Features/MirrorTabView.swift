@@ -14,6 +14,20 @@ struct MirrorTabView: View {
     @State private var showPicker: Bool
     /// `-mockMirror` 下追加的虚拟电脑（测多电脑密度）；启动时生成一次。
     @State private var mockExtras: [MirrorComputer]
+    /// 顶部「N 个做完未看」点开 = 只看未读。
+    @State private var unreadOnly = false
+    /// 「已归档 / 稍后提醒」列表 sheet。
+    @State private var showHidden = false
+    /// 「稍后提醒 › 自定义…」的目标卡。
+    @State private var customSnooze: SessionMarkBook.Marked?
+    /// 打开「已归档」时所在的页（nil = 全部）。
+    @State private var hiddenScope: String?
+
+    private var marks: SessionMarks { hub.marks }
+
+    /// 编排视图：各电脑最近的 TaskBinding（30s 一拉）与展开中的 master。
+    @State private var orchestration = OrchestrationStore()
+    @State private var expandedMasters: Set<String> = []
 
     private static let allPage = "__all__"
 
@@ -49,6 +63,8 @@ struct MirrorTabView: View {
                 .navigationDestination(for: MirrorRoute.self) { route in
                     destination(route)
                 }
+                // 只在终端 tab 根页可见时轮询（切走 / 进终端页即取消）
+                .task { await orchestration.poll { hub.links } }
                 .sheet(isPresented: $showPicker) {
                     LayoutPickerSheet(computers: computers, resolved: resolved, current: scope,
                                       status: { hub.link($0)?.status }) { next in
@@ -60,6 +76,14 @@ struct MirrorTabView: View {
                     Button("关闭会话", role: .destructive) { Task { await kill(target.card, on: target.computerId) } }
                 } message: { target in
                     Text("将终止「\(target.card.displayTitle)」及其整棵进程树。")
+                }
+                .sheet(isPresented: $showHidden) {
+                    HiddenSessionsSheet(marks: marks, groups: hiddenScopeGroups, computerName: hubComputerName)
+                }
+                .sheet(item: $customSnooze) { target in
+                    CustomSnoozeSheet(title: target.card.displayTitle) { date in
+                        marks.snooze(target.computerId, target.card.sessionId, until: date)
+                    }
                 }
                 .alert("关闭失败", isPresented: errorBinding) {
                     Button("好") {}
@@ -82,11 +106,8 @@ struct MirrorTabView: View {
     @ViewBuilder private func destination(_ route: MirrorRoute) -> some View {
         switch route {
         case .terminal(let route):
-            if let link = link(for: route), let api = link.api {
-                TerminalScreen(sessionId: route.sessionId, title: route.title, api: api, canWrite: link.canWrite)
-            } else {
-                ProgressView()
-            }
+            TerminalDestination(link: link(for: route), sessionId: route.sessionId, title: route.title,
+                                meta: route.meta)
         case .chat(let route):
             if let link = hub.link(route.computerId), let chats = link.chats {
                 ChatScreen(route: route, service: chats.service, canWrite: link.canWrite,
@@ -104,14 +125,17 @@ struct MirrorTabView: View {
         let multi = hub.links.count + mockExtras.count > 1
         let real = hub.links.map { link in
             let name = hub.name(link.id)
-            let groups = (link.mirror?.state.groups ?? []).map { group in
+            // 还没拉到 / 离线：用离线同步记下的上次卡片（打开有离线副本的会话可只读查看）
+            let offline = offlineMirror(link)
+            let groups = (offline?.mirrorGroups ?? link.mirror?.state.groups ?? []).map { group in
                 var tagged = group
                 tagged.computerId = link.id
                 tagged.computerName = multi ? name : nil
                 return tagged
             }
             return MirrorComputer(id: link.id, name: name, groups: groups, isOnline: link.status.isOnline,
-                                  route: HomeStatus.routeLabel(link.via), savedAt: link.mirror?.state.savedAt)
+                                  route: HomeStatus.routeLabel(link.via),
+                                  savedAt: offline?.savedAt ?? link.mirror?.state.savedAt)
         }
         return real + mockExtras.map { extra in
             var tagged = extra
@@ -134,6 +158,13 @@ struct MirrorTabView: View {
     private var scopedLinks: [ComputerLink] {
         let id = resolved.computerId
         return hub.links.filter { id == nil || $0.id == id }
+    }
+
+    /// 离线同步记下的卡片：镜像还没拉到（刚启动 / 电脑离线），或电脑不在线且没有卡片时才用。
+    private func offlineMirror(_ link: ComputerLink) -> OfflineMirrorSnapshot? {
+        let live = link.mirror
+        guard live?.loaded != true || (!link.status.isOnline && live?.state.isEmpty != false) else { return nil }
+        return OfflineSync.shared.mirror(for: link.id)
     }
 
     private func link(for route: TerminalRoute) -> ComputerLink? {
@@ -160,6 +191,19 @@ struct MirrorTabView: View {
         }
     }
 
+    /// 某一页包含的组：布局页 = 该布局，「全部」页 = 范围内全部。
+    private func pageGroups(_ id: String?, in resolved: ResolvedMirrorScope) -> [MirrorGroup] {
+        guard let id else { return resolved.groups }
+        return resolved.groups.filter { $0.id == id }
+    }
+
+    /// 「已归档」sheet 的范围：打开时所在的页（数据随轮询更新）。
+    private var hiddenScopeGroups: [MirrorGroup] { pageGroups(hiddenScope, in: resolved) }
+
+    private func hubComputerName(_ id: String) -> String? {
+        computers.count > 1 ? computers.first { $0.id == id }?.name : nil
+    }
+
     private var pageSelection: Binding<String> {
         Binding(get: { resolved.layout?.id ?? Self.allPage },
                 set: { id in scope = scope.paging(to: id == Self.allPage ? nil : id) })
@@ -178,7 +222,32 @@ struct MirrorTabView: View {
                         MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info).cardRow()
                     }
                 }
-                if let id, let group = resolved.groups.first(where: { $0.id == id }) {
+                let now = Date.now
+                let scoped = pageGroups(id, in: resolved)
+                let book = marks.book
+                let unread = book.unread(in: scoped, now: now)
+                if !unread.isEmpty || unreadOnly {
+                    UnreadBar(count: unread.count, active: unreadOnly) {
+                        withAnimation(.snappy) { unreadOnly.toggle() }
+                    } markAllRead: {
+                        withAnimation(.snappy) {
+                            marks.markAllRead(unread)
+                            unreadOnly = false
+                        }
+                    }
+                    .cardRow(top: 6, bottom: 2)
+                }
+                // 编排：放在「全部」页（只有一页时放在该页）顶部；只看未读时不显示
+                if !unreadOnly, id == nil || resolved.pageIds.count <= 1 {
+                    orchestrationSection
+                }
+                if unreadOnly {
+                    ForEach(unread) { item in row(item.card, computerId: item.computerId).id(item.id) }
+                    if unread.isEmpty {
+                        Text("都看过了").font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).cardRow(top: 20, bottom: 20)
+                    }
+                } else if let id, let group = resolved.groups.first(where: { $0.id == id }) {
                     if LayoutStrip.isUseful(group) {
                         LayoutStrip(group: group) { ordinal in
                             if let card = group.cards.first(where: { $0.paneOrdinal == ordinal }) {
@@ -187,11 +256,26 @@ struct MirrorTabView: View {
                         }
                         .cardRow(top: 6, bottom: 2)
                     }
-                    ForEach(group.cards) { card in row(card, computerId: group.computerId).id(card.id) }
+                    ForEach(book.arrange(group, now: now).cards) { card in
+                        row(card, computerId: group.computerId).id(card.id)
+                    }
                 } else if id == nil {
                     ForEach(resolved.groups) { group in
-                        sectionHeader(group).cardRow(top: 14, bottom: 2)
-                        ForEach(group.cards) { card in row(card, computerId: group.computerId) }
+                        let shown = book.arrange(group, now: now)
+                        if !shown.cards.isEmpty {
+                            sectionHeader(group).cardRow(top: 14, bottom: 2)
+                            ForEach(shown.cards) { card in row(card, computerId: group.computerId) }
+                        }
+                    }
+                }
+                if !unreadOnly {
+                    let hidden = book.hidden(in: scoped, now: now)
+                    if !hidden.archived.isEmpty || !hidden.snoozed.isEmpty {
+                        HiddenEntryRow(archived: hidden.archived.count, snoozed: hidden.snoozed.count) {
+                            hiddenScope = id
+                            showHidden = true
+                        }
+                        .cardRow(top: 14, bottom: 14)
                     }
                 }
             }
@@ -199,7 +283,10 @@ struct MirrorTabView: View {
             .scrollContentBackground(.hidden)
             .background(DK.canvas)
             .readableContentWidth()
-            .refreshable { await hub.refreshAll() }
+            .refreshable {
+                await hub.refreshAll()
+                await orchestration.refresh(scopedLinks, force: true)
+            }
             #if DEBUG
             // 调试：`-autoScroll YES` 3 秒后滚到列表底部（截图验证 tab 栏下滑收起）
             .task {
@@ -252,10 +339,18 @@ struct MirrorTabView: View {
         let route = MirrorRoute(card, computerId: computerId)
         // 对话卡没有终端输出可预览，也不能当 PTY 杀（关桌面标签不归手机管）
         let killable = canWrite && !card.isAgentChat
+        let unread = marks.isUnread(computerId, card.sessionId)
+        let pinned = marks.isPinned(computerId, card.sessionId)
+        let master = orchestrationIndexes[computerId]?.masterOfWorker[card.sessionId]
+        let openMaster = master.map { master in { push(MirrorRoute(master, computerId: computerId)) } }
         return Button {
             push(route)
         } label: {
-            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId])
+            MirrorCardRow(card: card, preview: link?.mirror?.previews[card.sessionId], unread: unread, pinned: pinned,
+                          masterTitle: master?.displayTitle, onMaster: openMaster,
+                          syncedAt: card.isAgentChat ? nil : OfflineSync.shared.syncedAt(card.sessionId),
+                          offline: link?.status.isOnline != true,
+                          queued: SendQueueStore.shared.count(card.sessionId))
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)
@@ -263,17 +358,112 @@ struct MirrorTabView: View {
         .task(id: "\(card.sessionId)#\((link?.mirror?.tick ?? 0) / 3)") {
             if !card.isAgentChat { await link?.mirror?.loadPreview(for: card.sessionId) }
         }
+        .swipeActions(edge: .leading) {
+            if !card.isAgentChat {
+                Button(unread ? "已读" : "未读", systemImage: unread ? "envelope.open" : "envelope.badge") {
+                    marks.setUnread(computerId, card.sessionId, !unread)
+                }
+                .tint(.blue)
+            }
+            Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
+                withAnimation(.snappy) { marks.setPinned(computerId, card.sessionId, !pinned) }
+            }
+            .tint(.orange)
+        }
         .swipeActions(edge: .trailing) {
             if killable {
                 Button("关闭", systemImage: "xmark", role: .destructive) { pendingKill = (card, computerId) }
             }
+            Button("归档", systemImage: "archivebox") {
+                withAnimation(.snappy) { marks.setArchived(computerId, card.sessionId, true) }
+            }
+            .tint(.gray)
+            Button("稍后", systemImage: "clock") {
+                withAnimation(.snappy) {
+                    marks.snooze(computerId, card.sessionId, until: SnoozeOption.oneHour.date(from: .now))
+                }
+            }
+            .tint(.indigo)
         }
         .contextMenu {
+            if let master, let openMaster {
+                Button("打开 master：\(master.displayTitle)", systemImage: "arrow.up.circle", action: openMaster)
+            }
+            Section {
+                Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
+                    marks.setPinned(computerId, card.sessionId, !pinned)
+                }
+                if !card.isAgentChat {
+                    Button(unread ? "标记已读" : "标记未读", systemImage: unread ? "envelope.open" : "envelope.badge") {
+                        marks.setUnread(computerId, card.sessionId, !unread)
+                    }
+                }
+                Menu("稍后提醒", systemImage: "clock") {
+                    ForEach(SnoozeOption.allCases) { option in
+                        Button(option.label) {
+                            marks.snooze(computerId, card.sessionId, until: option.date(from: .now))
+                        }
+                    }
+                    Button("自定义…") {
+                        customSnooze = SessionMarkBook.Marked(computerId: computerId, card: card,
+                                                              mark: SessionMark(lastSeen: .now))
+                    }
+                }
+                Button("归档", systemImage: "archivebox") { marks.setArchived(computerId, card.sessionId, true) }
+            }
+            if !card.isAgentChat {
+                let meta = card.shareMeta
+                if let tab = meta.tabId {
+                    Button("复制 CCP ID", systemImage: "number") { UIPasteboard.general.string = tab }
+                }
+                Button("复制会话 ID", systemImage: "number.square") { UIPasteboard.general.string = card.sessionId }
+                if let command = SessionShare.resumeCommand(meta) {
+                    Button("复制恢复命令", systemImage: "terminal") { UIPasteboard.general.string = command }
+                }
+                OfflineSyncMenu(sessionId: card.sessionId)
+            }
             if let opener {
                 Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
             }
             if killable {
                 Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { pendingKill = (card, computerId) }
+            }
+        }
+    }
+
+    // MARK: - 编排
+
+    /// 范围内各电脑的 worker → master 解析（卡片来自该电脑全部镜像组）。
+    private var orchestrationIndexes: [String: OrchestrationIndex] {
+        var result: [String: OrchestrationIndex] = [:]
+        for link in hub.links {
+            let cards = (link.mirror?.state.groups ?? []).flatMap(\.cards)
+            result[link.id] = orchestration.index(for: link.id, cards: cards)
+        }
+        return result
+    }
+
+    @ViewBuilder private var orchestrationSection: some View {
+        let indexes = orchestrationIndexes
+        let groups = scopedLinks.flatMap { indexes[$0.id]?.groups ?? [] }
+        if !groups.isEmpty {
+            let multi = scopedLinks.count > 1
+            SectionLabel(title: "编排", systemImage: "point.3.connected.trianglepath.dotted",
+                         trailing: "\(groups.filter { $0.master != nil }.count) 个 master")
+                .cardRow(top: 10, bottom: 0)
+            ForEach(groups, id: \.listId) { group in
+                OrchestrationGroupCard(
+                    group: group,
+                    expanded: expandedMasters.contains(group.listId),
+                    onToggle: {
+                        withAnimation(.snappy) {
+                            if expandedMasters.remove(group.listId) == nil { expandedMasters.insert(group.listId) }
+                        }
+                    },
+                    onOpen: { card in push(MirrorRoute(card, computerId: group.computerId)) },
+                    computerName: multi ? hub.name(group.computerId) : nil
+                )
+                .cardRow()
             }
         }
     }

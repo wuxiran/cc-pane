@@ -43,28 +43,44 @@ enum WorkspaceSort: String, CaseIterable, Identifiable {
 /// 工作区改版的纯逻辑：会话行、归属、排序、筛选、按天分组。视图只负责摆放。
 enum WorkspaceHome {
     /// 会话索引 → 会话行（按最后活动时间倒序）。读不出标题的不列。
-    /// 活会话靠启动历史对上：索引的 sessionId 是 CLI 的 resume id，启动历史记着它对应的 PTY 会话。
+    /// 活会话：索引的 sessionId 是 CLI 的 resume id。同一个对话可能被续接过多次（多个 PTY），
+    /// 启动记录的时间戳还可能相同、顺序不定——所以要看它名下**所有** PTY，任何一个还活着就算活着；
+    /// 电脑布局里标签记的 resume id 也算一条线索。认错成「已结束」会让手机再续接一份，同一个对话分叉。
     static func rows(computerId: String, index: [SessionIndexEntry], history: [LaunchRecord],
                      cards: [MirrorCard]) -> [SessionRow] {
-        var ptyByResume: [String: String] = [:]
-        for record in history {
-            guard let resume = nonEmpty(record.resumeSessionId), let pty = nonEmpty(record.ptySessionId),
-                  ptyByResume[resume] == nil else { continue }
-            ptyByResume[resume] = pty
-        }
-        let live = Dictionary(cards.filter { $0.phase != .exited }.map { ($0.sessionId, $0) },
-                              uniquingKeysWith: { a, _ in a })
+        let live = liveCardsByResume(history: history, cards: cards)
         var seen = Set<String>()
         var rows: [SessionRow] = []
         for entry in index where seen.insert(entry.sessionId).inserted {
             let title = entry.displayTitle
             guard !title.isEmpty else { continue }
-            rows.append(SessionRow(computerId: computerId, entry: entry, title: title,
-                                   live: ptyByResume[entry.sessionId].flatMap { live[$0] }))
+            rows.append(SessionRow(computerId: computerId, entry: entry, title: title, live: live[entry.sessionId]))
         }
         return rows.enumerated().sorted { a, b in
             a.element.time != b.element.time ? a.element.time > b.element.time : a.offset < b.offset
         }.map(\.element)
+    }
+
+    /// resume id → 正在跑的会话卡。多个都活着时优先电脑布局里的（有标签），其次最近有输出的。
+    static func liveCardsByResume(history: [LaunchRecord], cards: [MirrorCard]) -> [String: MirrorCard] {
+        let alive = cards.filter { $0.phase != .exited && !$0.isAgentChat }
+        let byPty = Dictionary(alive.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
+        var candidates: [String: [MirrorCard]] = [:]
+        for record in history {
+            guard let resume = nonEmpty(record.resumeSessionId), let pty = nonEmpty(record.ptySessionId),
+                  let card = byPty[pty] else { continue }
+            candidates[resume, default: []].append(card)
+        }
+        for card in alive {
+            if let resume = card.tab?.resumeId.flatMap(nonEmpty) { candidates[resume, default: []].append(card) }
+        }
+        return candidates.compactMapValues { cards in
+            cards.max { a, b in
+                let inLayoutA = a.tab != nil, inLayoutB = b.tab != nil
+                if inLayoutA != inLayoutB { return !inLayoutA }
+                return (a.info.lastOutputAt ?? 0) < (b.info.lastOutputAt ?? 0)
+            }
+        }
     }
 
     /// path 是否就是 root 或在 root 之下（按规范化路径比，避免 /a/bc 被当成 /a/b 的子目录）。

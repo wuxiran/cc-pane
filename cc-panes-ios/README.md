@@ -62,6 +62,7 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
   `-directOnly YES` 同时暂停地址簿里其他电脑。mock（`-acpMock` / `-mockMirror`）只挂在第一个地址那台电脑上，免得多台各显示一份样例
 - `-mockMirror YES`：「终端」tab 用内置样例布局（八个布局、四种相位），不请求镜像接口；另追加两台虚拟电脑
   （在线的「Windows 工作站」三个布局 + 离线的「build-nas」），测多电脑密度
+- `-mockUnread YES`（DEBUG，配合 `-mockMirror`）：在样例布局上造几条手机本地会话标记（做完未读 / 置顶 / 归档 / 稍后提醒），截图验证用
 - `-layoutPicker YES`：「终端」tab 启动即打开布局 / 电脑选择器；`-layoutPickerMode layouts|computers` 选视角（同时也是持久化键），
   `-layoutPickerDetent large` 直接展开、`-layoutPickerQuery <文本>` 预填搜索（截图用）
 - `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）；`-workspaceOpen history|<工作空间名>`：「工作区」直接落在全部历史 / 某个工作空间里
@@ -148,6 +149,37 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   一台电脑可存多条地址：连接时并发探测 `/api/health`，局域网地址领跑 500ms，Tailscale（100.64/10、`*.ts.net`）
   等在领跑结束或局域网全部失败后才开探，先通者胜（`AddressProbe`）。名称取自 `/api/device/info` 的 hostname。
 
+## 推送通知（会话提醒）
+
+设置 ▸ 通知 ▸「会话提醒」：终端会话**做完一轮**（运行 ≥10s 后回到空闲）、**等你输入 / 审批**、**退出 / 出错**时提醒，
+三种可分别关；正在看的会话不提醒，同一会话 60 秒内只提醒一次（退出除外）。通知权限在打开这个开关时才申请。
+点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端。
+
+- **本地提醒（现在就能用）**：`SessionNotifier` 在每轮镜像刷新后比对相位（开着时 10s 一轮），App 在前台或刚切到后台
+  （申请 ~30s 后台时间）时由手机自己发通知。代码：`CCPanes/Core/SessionAlerts.swift`（纯逻辑，`SessionAlertTests`）、
+  `CCPanes/App/SessionNotifier.swift`。
+- **远程推送（需要付费开发者账号）**：App 拿到 APNs 令牌后登记到每台已配对电脑的 `POST /api/push/register`；
+  电脑端 `cc-panes-web` 轮询会话状态，按同一口径经 APNs 推送（`cc-panes-web/src/push/`）。本地与远程通知的 id 都是
+  `会话:种类`（电脑端 `apns-collapse-id`），同一事件只留一条。
+
+当前用通配开发描述文件签名，**没有** `aps-environment` 权限：注册远程推送会失败，设置页显示
+「需要开发者账号签名后才能收推送」，本地提醒不受影响。拿到账号后开启远程推送：
+
+1. Apple Developer 后台：为 `com.ccpanes.ios`（iPad：`com.ccpanes.ipad`）建显式 App ID 并勾选 Push Notifications，
+   生成带推送能力的描述文件；Keys 里建一把 APNs Auth Key（.p8），记下 Key ID 与 Team ID。
+2. App 端打开权限：`project.yml` 模板里把 `CCPANES_PUSH_ENTITLEMENTS` 设为 `Push/CCPanesPush.entitlements`
+   （或命令行构建时追加 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`），`DEVELOPMENT_TEAM` 填团队，重新 `xcodegen generate`。
+   上架 / TestFlight 时把 entitlements 里的 `aps-environment` 改为 `production`、`CCPANES_APNS_ENVIRONMENT` 改为 `production`。
+3. 电脑端放密钥：`<data_dir>/push/apns.json`（`data_dir` 默认 `~/.cc-panes`）
+
+   ```json
+   {"keyPath": "AuthKey_ABC123DEFG.p8", "keyId": "ABC123DEFG", "teamId": "TEAM123456", "bundleId": "com.ccpanes.ios"}
+   ```
+
+   `keyPath` 可写相对 `push/` 的路径；`bundleId` 可省（省略时按手机登记时报的 bundle id 推）。也可用环境变量
+   `CCPANES_APNS_KEY_PATH` / `CCPANES_APNS_KEY_ID` / `CCPANES_APNS_TEAM_ID` / `CCPANES_APNS_BUNDLE_ID` 覆盖。
+   重启 CC-Panes 后日志出现 `APNs push enabled`；没配时是 `APNs push disabled: no APNs key configured`（登记照收）。
+
 ## 结构
 
 ```
@@ -169,9 +201,19 @@ CCPanes/
 - **不丢不重**：先连 `/ws/{id}` 并缓冲，再取 `/recovery-snapshot`（照片 + delta + `endSeq`），
   按帧 `endSeq` 裁掉被快照覆盖的部分后冲刷（`OutputSequencer`，含 UTF-8 边界处理）。
   旧服务端无 `/recovery-snapshot` 时回落 `/snapshot`。
+- **离线同步**（`Terminal/OfflineSync/`，设置「离线同步」默认开）：前台每 15s 按会话逐个同步最近 24h 有输出的终端会话
+  （卡片长按 / 终端页 ⋯ 可「保持同步」/「不同步」）；卡片 `lastOutputAt` 没变的跳过，有变化的带 `sinceSeq+epoch` 只要增量，
+  旧版电脑端回整份则替换基准（同一会话 5 分钟一次）。存于 `Application Support/offline/`（排除备份）：
+  `sessions/<电脑>/<会话>/{meta.json, base.json, chunks.jsonl}` + `mirror/<电脑>.json`（离线时「终端」tab 照样列出卡片）。
+  增量超 2MB / epoch 变化换整份；默认上限 1GB，LRU 淘汰。电脑离线时打开有副本的会话 = 只读画面 +「离线 · 同步于 X 前」。
+  后台 `BGAppRefreshTask`（`com.ccpanes.offline-sync`）尽力同步最新 3 个；以后静默推送唤醒也调 `OfflineSyncBackground.run`。
 - **共享 PTY 不擅改尺寸**：按 PTY 列数缩字号，使本端网格列数等于 PTY 列数；用户点
   「适配手机尺寸」才 resize 共享 PTY（会影响电脑端排版）。
 - **世代号**：每次 attach 新世代，迟到的旧连接 / 快照直接丢弃；切后台断开、回前台重连。
+- **发送队列 / 断网暂存**（阅读排版，`Terminal/SendQueue.swift`）：CLI 忙（屏幕底部括号里的 `esc to interrupt` / `esc to cancel`，
+  看不出时用 `/api/sessions` 状态）或断网时，发送进按会话的队列（UserDefaults 持久化，终端卡显示条数）；空闲稳定 1.2s 后逐条补发，
+  发完等它忙完再发下一条，屏幕上有选项菜单时暂停。每条可编辑 / 删除 / 立即发送 / 打断后发送（先 esc）。
+  `Core/NetworkMonitor.swift`（`NWPathMonitor`）：恢复 / 换网立即重连终端并让 ConnectionHub 重新择优地址，断网时暂停重试。
 - **本机 / 局域网直连**：模拟器继承 Mac 的 HTTP 代理时，REST 能通而 WS 升级被代理断开
   （POSIX 57 *Socket is not connected*），故私网/回环地址禁用代理（`DirectRoute`）。
 

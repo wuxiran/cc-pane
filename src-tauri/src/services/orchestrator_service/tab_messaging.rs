@@ -636,6 +636,39 @@ fn caller_tab_id(
         })
 }
 
+/// 派发方的稳定 tabId：先按派发方会话（显式 parentSessionId 优先于调用方自身）找，
+/// 再按 launchId 找；面板树找不到时用会话档案的 originTabId。
+pub(super) fn dispatcher_tab_id(
+    locations: Option<&[TabLocation]>,
+    snapshot: Option<&TerminalAdoptionSnapshot>,
+    caller_launch_id: Option<&str>,
+    dispatcher_session_id: Option<&str>,
+) -> Option<String> {
+    caller_tab_id(locations, snapshot, None, dispatcher_session_id)
+        .or_else(|| caller_tab_id(locations, snapshot, caller_launch_id, None))
+}
+
+/// 派发时解析派发方 tabId（写进信封的 parentTabId）。无调用方身份时不查前端。
+pub(super) async fn resolve_dispatcher_tab_id(
+    state: &AppState,
+    caller_launch_id: Option<&str>,
+    dispatcher_session_id: Option<&str>,
+) -> Option<String> {
+    if caller_launch_id.is_none() && dispatcher_session_id.is_none() {
+        return None;
+    }
+    let (locations, snapshot) = tokio::join!(
+        query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
+        backend_call(state, |backend| backend.adoption_snapshot()),
+    );
+    dispatcher_tab_id(
+        locations.as_deref(),
+        snapshot.ok().as_ref(),
+        caller_launch_id,
+        dispatcher_session_id,
+    )
+}
+
 const QUEUED_DELIVERY_NOTE: &str = "queued 只表示已入队、不保证送达：目标会话终止时会按 tabId 转投该标签的新会话，仍投不了会给发送方标签回投一条「未送达」说明";
 
 pub(super) async fn message_tab(

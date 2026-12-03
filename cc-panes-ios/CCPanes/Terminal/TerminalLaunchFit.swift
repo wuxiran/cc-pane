@@ -1,6 +1,18 @@
 import CoreGraphics
 import UIKit
 
+/// 打开已有会话时是否默认「适配本机尺寸」（设置 → 终端，默认关）。
+///
+/// 共享 PTY 只有一个尺寸：手机一适配，电脑上同一会话就跟着变窄。默认不动电脑端尺寸，
+/// 手机按电脑网格原样显示（放不下时横向拖动）；需要时在终端页菜单或设置里手动打开。
+enum TerminalFitDefault {
+    static let key = "terminal.fitLocalByDefault"
+
+    static var isOn: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? false
+    }
+}
+
 /// iPad 发起创建的会话：建会话时直接用窗格网格，并默认开启「适配本机尺寸」。
 ///
 /// 新会话还没有窗格（标签要等会话建好才打开），所以网格取「最近一次 iPad 内嵌终端窗格上报的

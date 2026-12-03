@@ -8,12 +8,30 @@ struct TerminalScreen: View {
     var onFocusConsumed: ((Int) -> Void)?
     var onTouch: (() -> Void)?
     @State private var session: TerminalSession
+    /// 阅读排版的数据端（只在该模式下接管 session 的输出）。
+    @State private var reflow: ReflowBuffer
+    /// 正在后台补更早的输出（顶部提示）。
+    @State private var loadingHistory = false
+    @State private var selecting: Int?
+    /// 复制用的会话信息：镜像卡带来的 + 启动记录补齐的。
+    @State private var share: SessionShareMeta
+    @State private var toast: String?
+    /// 先从离线副本建画面、再连电脑（离开页面时取消，免得离开后才连上）。
+    @State private var attachTask: Task<Void, Never>?
+    private let api: APIClient
+    @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
+    /// 做完未读：页面在前台期间这个会话不会被标未读，进出都标已读。
+    @Environment(SessionMarks.self) private var marks: SessionMarks?
 
-    init(sessionId: String, title: String, api: APIClient, canWrite: Bool,
+    init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
          focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
         self.title = title
+        self.api = api
+        _share = State(initialValue: meta ?? SessionShareMeta())
+        // 同一会话复用缓存的画面：打开即显示，只补增量
+        _reflow = State(initialValue: ReflowCache.shared.buffer(for: sessionId))
         self.focusRequest = focusRequest
         self.onFocusConsumed = onFocusConsumed
         #if DEBUG
@@ -27,9 +45,13 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
-            TerminalHost(session: session, focusRequest: focusRequest,
-                         onFocusConsumed: onFocusConsumed, onTouch: onTouch)
-                .ignoresSafeArea(.container, edges: .bottom)
+            if mode == .reflow {
+                ReflowTerminalView(session: session, buffer: reflow, api: api, cliTool: share.cliTool, selecting: $selecting, share: share)
+            } else {
+                TerminalHost(session: session, focusRequest: focusRequest,
+                             onFocusConsumed: onFocusConsumed, onTouch: onTouch)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
         }
         .background(Color.black)
         .navigationTitle(title)
@@ -38,29 +60,41 @@ struct TerminalScreen: View {
         // 终端恒为黑底：导航栏也固定深色，浅色模式下不出现白条压黑屏
         .modifier(TerminalNavBarStyle())
         .toolbar {
-            if session.suggestsFitLocal {
-                // 跟随电脑尺寸但明显放不满，或字号到了可读下限仍放不下：小胶囊入口，一点即开「适配本机尺寸」（只读时不出现）
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { session.setFitsLocal(true) } label: {
-                        Label("适配本机", systemImage: "arrow.up.left.and.arrow.down.right")
-                            .labelStyle(.titleAndIcon)
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("terminal.fitLocal")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Picker(selection: $modeRaw) {
+                        ForEach(TerminalDisplayMode.allCases) { Text($0.label).tag($0.rawValue) }
+                    } label: {
+                        Label("显示方式", systemImage: "text.alignleft")
+                    }
                     // 开：PTY 改成本机窗格网格（CLI 在本机原生排版，电脑端同会话随之变窄）；
                     // 电脑端重新聚焦该会话会按它的尺寸改回，此时自动关闭。关：不主动改回。
-                    Toggle(isOn: Binding(get: { session.fitsLocal }, set: { session.setFitsLocal($0) })) {
-                        Label("适配本机尺寸", systemImage: "arrow.up.left.and.arrow.down.right")
+                    if mode == .terminal {
+                        Toggle(isOn: Binding(get: { session.fitsLocal }, set: { session.setFitsLocal($0) })) {
+                            Label("适配本机尺寸（电脑端会变窄）", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .disabled(!session.isInteractive)
                     }
-                    .disabled(!session.isInteractive)
+                    if mode == .reflow {
+                        Button("选择文本", systemImage: "selection.pin.in.out") {
+                            selecting = max(0, reflow.lines.count - 40)
+                        }
+                    }
+                    copyMenu
+                    if mode == .reflow {
+                        Button("刷新画面", systemImage: "arrow.triangle.2.circlepath") {
+                            reflow.scrollbackLimit = ReflowBuffer.scrollback
+                            session.refreshScreen()
+                        }
+                        if session.history == .partial {
+                            Button("加载更早的输出", systemImage: "arrow.up.to.line") {
+                                reflow.scrollbackLimit = ReflowBuffer.expandedScrollback
+                                session.loadAllHistory()
+                            }
+                        }
+                    }
                     Button("重新连接", systemImage: "arrow.clockwise") { session.attach() }
+                    OfflineSyncMenu(sessionId: session.sessionId)
                     if let g = session.ptyGeometry {
                         Text("PTY \(g.cols)×\(g.rows)\(session.fitsLocal ? " · 本机" : "")")
                     }
@@ -69,9 +103,49 @@ struct TerminalScreen: View {
                 }
             }
         }
+        // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建
+        .onChange(of: modeRaw) { _, _ in session.attach() }
+        // 镜像卡没带续接 id / 目录时按启动记录补（复制恢复命令、会话信息用）
+        .task(id: session.sessionId) {
+            guard share.resumeId == nil || share.cwd == nil,
+                  let record = try? await api.launchRecord(ptySessionId: session.sessionId) else { return }
+            share = share.filled(from: record)
+        }
+        .overlay(alignment: .top) {
+            if loadingHistory, mode == .reflow, toast == nil {
+                Label("正在加载更早的输出…", systemImage: "clock.arrow.circlepath")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .transition(.opacity)
+            }
+            if let toast {
+                Text(toast)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .onAppear {
-            session.attach()
+            reflow.onRebasingChanged = { busy in withAnimation(.snappy) { loadingHistory = busy } }
+            loadingHistory = reflow.isRebasing
+            OfflineSync.shared.noteOpened(session.sessionId)
+            // 离线同步：内存里没有画面而手机上有离线副本，先从副本建好，再只向电脑要增量
+            let reflowMode = mode == .reflow
+            attachTask?.cancel()
+            attachTask = Task {
+                if reflowMode { await OfflineSync.shared.prepare(session.sessionId, buffer: reflow) }
+                guard !Task.isCancelled else { return }
+                session.attach()
+            }
             router?.immersive += 1
+            marks?.beginViewing(session.sessionId)
+            SessionNotifier.shared.setViewing(session.sessionId, true)
         }
         .task {
             #if DEBUG
@@ -85,8 +159,13 @@ struct TerminalScreen: View {
             #endif
         }
         .onDisappear {
+            attachTask?.cancel()
+            attachTask = nil
             session.detach()
+            OfflineSync.shared.noteClosed(session.sessionId)
             if let router { router.immersive = max(0, router.immersive - 1) }
+            marks?.endViewing(session.sessionId)
+            SessionNotifier.shared.setViewing(session.sessionId, false)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -97,6 +176,48 @@ struct TerminalScreen: View {
         }
     }
 
+    /// 对应桌面终端右键「复制 ▸」+ 标签右键「复制 CCP ID」。拿不到的项不显示。
+    @ViewBuilder private var copyMenu: some View {
+        Menu {
+            if mode == .reflow {
+                Button("终端全部输出", systemImage: "text.alignleft") {
+                    copy(reflow.lines.map(\.text.string).joined(separator: "\n"), "已复制全部输出")
+                }
+            }
+            if let tab = share.tabId {
+                Button("CCP ID", systemImage: "number") { copy(tab, "已复制 CCP ID：\(tab)") }
+            }
+            Button("会话 ID", systemImage: "number.square") {
+                copy(session.sessionId, "已复制会话 ID：\(session.sessionId)")
+            }
+            if let command = SessionShare.resumeCommand(share) {
+                Button("恢复命令", systemImage: "terminal") { copy(command, "已复制恢复命令") }
+            }
+            if let cwd = share.cwd {
+                Button("工作目录", systemImage: "folder") { copy(cwd, "已复制工作目录") }
+            }
+            Button("会话信息（JSON）", systemImage: "curlybraces") {
+                copy(SessionShare.infoJSON(share, ptySessionId: session.sessionId), "已复制会话信息")
+            }
+            if let link = SessionShare.deepLink(share) {
+                Button("深度链接", systemImage: "link") { copy(link, "已复制深度链接") }
+            }
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
+        }
+    }
+
+    private func copy(_ text: String, _ message: String) {
+        UIPasteboard.general.string = text
+        withAnimation(.snappy) { toast = message }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            withAnimation(.snappy) { if toast == message { toast = nil } }
+        }
+    }
+
+    private var mode: TerminalDisplayMode { TerminalDisplayMode(rawValue: modeRaw) ?? .current }
+
     @ViewBuilder private var statusBanner: some View {
         switch session.phase {
         case .connected where !session.canWrite:
@@ -105,6 +226,8 @@ struct TerminalScreen: View {
             EmptyView()
         case .connecting:
             banner("连接中…", color: .gray)
+        case .reconnecting where session.waitingForNetwork:
+            banner("网络不可用 · 恢复后自动重连", color: .orange)
         case .reconnecting:
             banner("连接中断，正在重试…", color: .orange)
         case .suspended:

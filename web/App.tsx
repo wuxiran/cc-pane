@@ -39,6 +39,7 @@ import { useQuickTerminalSessionSync } from "@/hooks/useQuickTerminalSessionSync
 import { usePipeEventListener } from "@/hooks/usePipeEventListener";
 import { useChatScreenshotAttachments } from "@/hooks/useChatScreenshotAttachments";
 import LauncherDialog from "@/components/launcher/LauncherDialog";
+import MacPermissionsDialog from "@/components/settings/MacPermissionsDialog";
 import WorktreeSetupDialog from "@/components/worktree/WorktreeSetupDialog";
 import { useDensityStore } from "@/stores/useDensityStore";
 import { startPerformanceSampling } from "@/services/performanceService";
@@ -164,6 +165,8 @@ function MainApp() {
       <AutomationsDialog />
       {/* worktree 建好后执行 .ccpanes/worktree.json 的 setup 前的确认（docs/116） */}
       <WorktreeSetupDialog />
+      {/* macOS 缺完全磁盘访问 / 辅助功能时启动弹一次（设置 → 隐私与安全 里常驻同一块） */}
+      <MacPermissionsDialog />
     </>
   );
 }

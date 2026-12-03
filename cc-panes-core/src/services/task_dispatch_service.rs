@@ -152,6 +152,7 @@ impl TaskDispatchService {
                 },
                 parent_binding_id: clean_optional(request.parent_binding_id),
                 parent_session_id: clean_optional(request.parent_session_id),
+                parent_tab_id: clean_optional(request.parent_tab_id),
             },
         })
     }
@@ -384,6 +385,37 @@ mod tests {
             plan.envelope.parent_session_id.as_deref(),
             Some("session-a")
         );
+    }
+
+    #[test]
+    fn envelope_records_parent_tab_id_and_omits_it_when_unknown() {
+        let mut with_tab = request(Some("codex"));
+        with_tab.parent_session_id = Some("pty-old".to_string());
+        with_tab.parent_tab_id = Some("  tab-master  ".to_string());
+        let plan = TaskDispatchService::default().plan(with_tab).unwrap();
+        assert_eq!(plan.envelope.parent_tab_id.as_deref(), Some("tab-master"));
+        let json = serde_json::to_value(&plan.envelope).unwrap();
+        assert_eq!(json["parentTabId"], "tab-master");
+
+        let mut blank = request(Some("codex"));
+        blank.parent_tab_id = Some("   ".to_string());
+        let plan = TaskDispatchService::default().plan(blank).unwrap();
+        assert!(plan.envelope.parent_tab_id.is_none());
+        let json = serde_json::to_value(&plan.envelope).unwrap();
+        assert!(json.get("parentTabId").is_none());
+    }
+
+    #[test]
+    fn old_envelopes_without_parent_tab_id_still_deserialize() {
+        let envelope: TaskDispatchEnvelope = serde_json::from_value(serde_json::json!({
+            "version": 1, "taskId": "t", "bindingId": "b", "mode": "prompt",
+            "resolvedCliTool": "claude", "projectPath": "/repo",
+            "parentSessionId": "pty-old",
+            "mcp": {"supported": true, "canControlOrchestration": true, "canReportResult": true}
+        }))
+        .unwrap();
+        assert_eq!(envelope.parent_session_id.as_deref(), Some("pty-old"));
+        assert!(envelope.parent_tab_id.is_none());
     }
 
     #[test]
