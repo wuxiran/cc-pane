@@ -141,7 +141,7 @@ export function useLaunchWarnings(): void {
                 t("mcpNotInjected", {
                   ns: "panes",
                   cli: payload.cliTool ?? "",
-                  defaultValue: "这次没注入 MCP：启动目录不是项目或工作空间根目录（{{cli}}）",
+                  defaultValue: "MCP was not injected this time: the launch directory is not a project or workspace root ({{cli}}).",
                 }),
               );
             } else if (payload.kind === "skillsNotMounted") {
@@ -149,7 +149,7 @@ export function useLaunchWarnings(): void {
                 t("skillsNotMounted", {
                   ns: "panes",
                   cli: payload.cliTool ?? "",
-                  defaultValue: "Grok 这个版本无法按会话挂技能：这次没挂 CC-Panes 技能（{{cli}}），请从项目或工作空间根目录启动",
+                  defaultValue: "This Grok version can't mount skills per session: CC-Panes skills were not mounted this time ({{cli}}). Launch from a project or workspace root.",
                 }),
               );
             } else if (payload.kind === "nativeCliMissing") {
