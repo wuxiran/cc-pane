@@ -359,20 +359,37 @@ fn lease_path(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
     safe.then(|| leases_dir(data_dir).join(format!("{session_id}.json")))
 }
 
-pub fn write_lease(data_dir: &Path, session_id: &str, cli_id: &str, project: &Path) {
+/// 记一份本会话的租约，连同本会话想要的条目（并发会话在同一目录写同一份文件时，
+/// 按所有有效租约的并集写，后启动的会话不会把先启动的会话的条目冲掉）。
+pub fn write_lease(
+    data_dir: &Path,
+    session_id: &str,
+    cli_id: &str,
+    project: &Path,
+    servers: &BTreeMap<String, Value>,
+) {
     let Some(path) = lease_path(data_dir, session_id) else {
         return;
     };
-    let body = json!({ "cliId": cli_id, "projectPath": project.to_string_lossy() });
-    let written =
-        fs::create_dir_all(leases_dir(data_dir)).and_then(|_| fs::write(&path, body.to_string()));
+    let body = json!({
+        "cliId": cli_id,
+        "projectPath": project.to_string_lossy(),
+        "servers": servers,
+    });
+    let written = fs::create_dir_all(leases_dir(data_dir))
+        .map_err(anyhow::Error::from)
+        .and_then(|_| crate::atomic_file::write_atomic(&path, body.to_string()));
     if let Err(error) = written {
         warn!(%error, "project MCP: failed to record session lease");
     }
 }
 
+fn read_lease_value(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
 fn read_lease(path: &Path) -> Option<(String, PathBuf)> {
-    let value: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    let value = read_lease_value(path)?;
     Some((
         value.get("cliId")?.as_str()?.to_string(),
         PathBuf::from(value.get("projectPath")?.as_str()?),
@@ -385,6 +402,56 @@ pub fn take_lease(data_dir: &Path, session_id: &str) -> Option<(String, PathBuf)
     let lease = read_lease(&path)?;
     let _ = fs::remove_file(&path);
     Some(lease)
+}
+
+/// 同一 (CLI, 目录) 上其余有效租约想要的条目并集（`exclude_session` 是调用方自己）。
+/// 名字冲突时先读到的胜出——同一 CLI 渲染出的同名条目内容一致（占位符 / 代理），无所谓先后。
+pub fn other_lease_servers(
+    data_dir: &Path,
+    cli_id: &str,
+    project: &Path,
+    exclude_session: &str,
+) -> (bool, BTreeMap<String, Value>) {
+    let mut union = BTreeMap::new();
+    let mut any = false;
+    let Ok(entries) = fs::read_dir(leases_dir(data_dir)) else {
+        return (any, union);
+    };
+    let now = SystemTime::now();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    let own = lease_path(data_dir, exclude_session);
+    for path in paths {
+        if own.as_deref() == Some(path.as_path()) {
+            continue;
+        }
+        let fresh = fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age < LEASE_TTL);
+        if !fresh {
+            continue;
+        }
+        let Some(value) = read_lease_value(&path) else {
+            continue;
+        };
+        let same = value.get("cliId").and_then(Value::as_str) == Some(cli_id)
+            && value
+                .get("projectPath")
+                .and_then(Value::as_str)
+                .is_some_and(|other| Path::new(other) == project);
+        if !same {
+            continue;
+        }
+        any = true;
+        if let Some(servers) = value.get("servers").and_then(Value::as_object) {
+            for (name, entry) in servers {
+                union.entry(name.clone()).or_insert_with(|| entry.clone());
+            }
+        }
+    }
+    (any, union)
 }
 
 pub fn has_other_lease(data_dir: &Path, cli_id: &str, project: &Path) -> bool {

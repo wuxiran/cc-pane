@@ -170,7 +170,7 @@
   },
   "gemini": {
     "mcp": {
-      "ccpanes": "projectFile",
+      "ccpanes": "sessionFile",
       "ctlProxy": true,
       "isolation": "full",
       "launchIdentity": true,

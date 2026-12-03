@@ -201,6 +201,36 @@ fn log_launch_stage(
     );
 }
 
+/// 允许写项目级 MCP 文件的已登记根（docs/110）：本次的项目路径 + 所属工作空间的根目录与其中
+/// 未归档的项目。默认工作空间的 path 是数据目录本身，不算项目根。
+fn registered_mcp_roots(
+    project_path: &str,
+    workspace: Option<&crate::models::Workspace>,
+    data_dir: &Path,
+) -> Vec<String> {
+    let mut roots = vec![project_path.trim().to_string()];
+    if let Some(workspace) = workspace {
+        if let Some(path) = workspace
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && !Path::new(path).starts_with(data_dir))
+        {
+            roots.push(path.to_string());
+        }
+        roots.extend(
+            workspace
+                .projects
+                .iter()
+                .filter(|project| project.archived_at.is_none())
+                .map(|project| project.path.trim().to_string()),
+        );
+    }
+    roots.retain(|root| !root.is_empty());
+    roots.dedup();
+    roots
+}
+
 /// 本次会话是否挂载 CC-Panes 内置 skill。
 ///
 /// 内置 skill 物化在 `<data_dir>/skills/builtin`，按会话经 CLI 参数挂载
@@ -4009,6 +4039,16 @@ impl TerminalService {
                         serde_json::Value::String(cwd.to_string()),
                     );
                 }
+                // 项目级 MCP 文件只准写进已登记的根：工作空间根 + 其中的项目 + 本次的项目路径
+                // （默认工作空间的 path 是数据目录，不算）。
+                local_adapter_options.insert(
+                    cc_cli_adapters::REGISTERED_ROOTS_OPTION.to_string(),
+                    serde_json::json!(registered_mcp_roots(
+                        project_path,
+                        resolved_workspace.as_ref(),
+                        self.app_paths.data_dir(),
+                    )),
+                );
                 if cli_tool == CliTool::Claude && provider_plan.mode == ProviderMode::Managed {
                     local_adapter_options.insert(
                         cc_cli_adapters::MANAGED_PROVIDER_ENV_OPTION.to_string(),
@@ -4109,6 +4149,31 @@ impl TerminalService {
                     "started",
                 );
                 let mut result = adapter.build_command(&ctx)?;
+                for notice in cc_cli_adapters::launch_notices::take(&session_id) {
+                    warn!(
+                        session_id = %session_id,
+                        cli_tool = cli_tool.as_id(),
+                        kind = notice.kind,
+                        reason = notice.reason,
+                        "{}",
+                        notice.message
+                    );
+                    if let Some(emitter) = self.emitter.read().as_ref() {
+                        let _ = emitter.emit(
+                            EV::TERMINAL_LAUNCH_WARNING,
+                            serde_json::json!({
+                                "kind": notice.kind,
+                                "reason": notice.reason,
+                                "message": notice.message,
+                                "sessionId": session_id,
+                                "launchId": launch_id,
+                                "projectPath": project_path,
+                                "cliTool": cli_tool.as_id(),
+                                "runtimeKind": runtime_kind,
+                            }),
+                        );
+                    }
+                }
                 log_launch_stage(
                     launch_id,
                     Some(&session_id),

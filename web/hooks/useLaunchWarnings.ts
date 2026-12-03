@@ -34,6 +34,8 @@ export function isResumeTargetMissing(matchedPattern?: string): boolean {
  * - `nativeCliMissing`：WSL 发行版内没有原生 Linux 版 CLI（PATH 上只有 Windows shim），
  *   启动脚本 exit 127。后端已把这次启动记成 failed 并撤回预发 resume id；前端写
  *   leaf.launchFailure（持久化）并给出一行修复命令（`fixHint`）。
+ * - `mcpNotInjected`：从项目文件读 MCP 的 CLI 启动目录不是已登记的项目 / 工作空间根
+ *   （或是 `$HOME` / `/`），CC-Panes 拒绝往那里写配置，本次会话没有 MCP（`reason` 为原因代码）。
  */
 export interface LaunchWarningPayload {
   kind: string;
@@ -54,6 +56,7 @@ export interface LaunchWarningPayload {
   reason?: string;
   issuedResumeId?: string | null;
   fixHint?: string;
+  message?: string;
 }
 
 /**
@@ -129,6 +132,14 @@ export function useLaunchWarnings(): void {
                   defaultValue:
                     "会话恢复失败：resume 目标可能已失效（{{cli}}）。原对话未能接上，可在该标签重新启动或新建会话。",
                   cli: payload.cliTool ?? "",
+                }),
+              );
+            } else if (payload.kind === "mcpNotInjected") {
+              toastWarn(
+                t("mcpNotInjected", {
+                  ns: "panes",
+                  cli: payload.cliTool ?? "",
+                  defaultValue: "这次没注入 MCP：启动目录不是项目或工作空间根目录（{{cli}}）",
                 }),
               );
             } else if (payload.kind === "nativeCliMissing") {

@@ -27,6 +27,7 @@ pub mod injection_profile;
 mod jcode;
 mod kimi;
 mod kiro;
+pub mod launch_notices;
 pub mod mcp_config_lifecycle;
 pub mod mcp_file_injection;
 mod muse;
@@ -1353,6 +1354,36 @@ impl CliAdapterContext {
     /// （[`LAUNCH_CWD_OPTION`]）→ 工作空间路径 → 项目路径。从 cwd 读项目级配置的 CLI
     /// （gemini `.gemini/settings.json`、grok `.grok/config.toml` 等）要把文件写在这里，
     /// 而不是 `project_path`（工作空间启动时两者不同）。
+    /// 允许写项目级 MCP 文件的根目录：终端服务经 [`REGISTERED_ROOTS_OPTION`] 传入（工作空间
+    /// 根 + 其中的项目 + 本次的项目路径）；没传时（测试 / 其它调用方）退回项目路径与工作空间路径。
+    pub fn registered_roots(&self) -> Vec<std::path::PathBuf> {
+        let from_option: Option<Vec<std::path::PathBuf>> = self
+            .adapter_options
+            .get(REGISTERED_ROOTS_OPTION)
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect()
+            });
+        from_option.unwrap_or_else(|| {
+            [
+                Some(self.project_path.as_str()),
+                self.workspace_path.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect()
+        })
+    }
+
     pub fn launch_dir(&self) -> &str {
         let non_empty = |value: &str| -> bool { !value.trim().is_empty() };
         self.adapter_options
@@ -1367,6 +1398,11 @@ impl CliAdapterContext {
             .trim()
     }
 }
+
+/// Internal adapter option: JSON array of registered roots (the workspace root and its projects,
+/// plus the launched project path). Project-file MCP is only ever written into one of these
+/// (see [`CliAdapterContext::registered_roots`]).
+pub const REGISTERED_ROOTS_OPTION: &str = "__ccpanesRegisteredRoots";
 
 /// Internal adapter option: the explicit launch cwd the terminal service spawns the CLI in
 /// (only set when it differs from the workspace / project fallback). Read via
