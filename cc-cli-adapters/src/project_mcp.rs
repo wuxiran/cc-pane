@@ -587,7 +587,9 @@ pub fn project_file_allowed(
         return Err("filesystemRoot");
     }
     if let Some(home) = dirs::home_dir() {
-        if home.starts_with(&dir) {
+        // home 也要走同样的规范化：Windows 上 canonicalize 产出 `\\?\C:\…`，
+        // 只规范化一边会让 starts_with 永远不成立，主目录就被放行了。
+        if normalized(&home).starts_with(&dir) {
             // `$HOME` 本身或它之上的目录（/Users）
             return Err("homeDir");
         }
