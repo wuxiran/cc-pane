@@ -2054,6 +2054,55 @@ fn release_hook_idle_on_sustained_output(
     true
 }
 
+/// 查询侧把 legacy Active 降级为 Idle 的静默时长（`get_all_status` / `get_session_status`
+/// 的 8s 规则）。读线程用同一口径判断会话「此刻看起来是否静止」。
+const LEGACY_ACTIVE_DECAY_SECS: u64 = 8;
+/// 多久内有过用户输入，就把随后的输出算作用户触发（提交 prompt、跑命令）。
+const UNSOLICITED_INPUT_WINDOW: Duration = Duration::from_secs(30);
+
+/// 无人触发的输出不能把静止会话推成忙碌。
+///
+/// 空闲的 TUI 会在没有任何用户输入时自己重绘：resize、`?1004` 焦点上报、布局切换后的
+/// 窗口尺寸变化，以及 Claude 的 recap / 更新提示。Claude 空闲画面最后一行是
+/// `⏵⏵ bypass permissions on …` 这类底栏，推断成 Active，查询侧 8s 后才降级——
+/// 表现为任务视图里空闲会话「运行中 · 刚刚」跳进跳出。
+///
+/// hook 结构化 Idle（见 `update_pty_status`）只保护走完过一轮的会话；刚恢复（resume）
+/// 还没跑过一轮的会话只有 SessionStart，状态机 Initializing→Initializing 不产生跃迁，
+/// 不会回写 daemon，hook_updated_at 恒为 None，完全落在纯 PTY 推断上。
+///
+/// 规则：会话静止（非忙碌，或 legacy Active 已超过降级时长）、最近没有用户输入、
+/// 输出又推断为忙碌时，保持原状态（legacy Active 落成 Idle）；连续输出超过
+/// `IDLE_SUSTAINED_OUTPUT_RELEASE` 才放行——与 hook Idle 释放同口径，真在跑的
+/// 无 hook 进程（shell 里跑起的 build）仍会被识别。用户输入后的输出不受影响。
+fn gate_unsolicited_busy(
+    current: SessionStatus,
+    inferred: SessionStatus,
+    since_prev_output: Duration,
+    input_recent: bool,
+    streak: &mut IdleOutputStreak,
+    now: Instant,
+) -> SessionStatus {
+    let quiescent = match current {
+        SessionStatus::Active => since_prev_output.as_secs() > LEGACY_ACTIVE_DECAY_SECS,
+        SessionStatus::Exited | SessionStatus::Error => false,
+        other => !other.is_busy(),
+    };
+    if !inferred.is_busy() || input_recent || !quiescent {
+        streak.reset();
+        return inferred;
+    }
+    if streak.observe(now) >= IDLE_SUSTAINED_OUTPUT_RELEASE {
+        streak.reset();
+        return inferred;
+    }
+    if current == SessionStatus::Active {
+        SessionStatus::Idle
+    } else {
+        current
+    }
+}
+
 fn update_pty_status(
     status: &Mutex<SessionStatus>,
     hook_updated_at: &Mutex<Option<Instant>>,
@@ -4801,6 +4850,7 @@ impl TerminalService {
             // 单个 chunk 或弱提示不改变状态，也不触发 WaitingInput 通知。
             let mut codex_waiting_strong_streak = 0u8;
             let mut idle_output_streak = IdleOutputStreak::default();
+            let mut unsolicited_output_streak = IdleOutputStreak::default();
             let mut utf8_carry: Vec<u8> = Vec::new();
             let mut first_output = true;
             let mut last_emitted_status = SessionStatus::Active;
@@ -4936,14 +4986,17 @@ impl TerminalService {
                         });
 
                         read_watch.processing("status-inference");
-                        // 更新状态
-                        {
+                        // 更新状态（先记下距上一段输出的间隔，供无人触发输出的判定用）
+                        let since_prev_output = {
                             let mut ts = read_last_output.lock().unwrap_or_else(|e| {
                                 warn!("last_output_at lock poisoned, using fallback value");
                                 e.into_inner()
                             });
-                            *ts = Instant::now();
-                        }
+                            let now = Instant::now();
+                            let since = now.saturating_duration_since(*ts);
+                            *ts = now;
+                            since
+                        };
 
                         // 推断状态
                         let (raw_inferred, strong_waiting) = infer_status_with_strength(&data);
@@ -4953,6 +5006,14 @@ impl TerminalService {
                             raw_inferred,
                             raw_strong_waiting,
                             &mut codex_waiting_strong_streak,
+                        );
+                        let inferred = gate_unsolicited_busy(
+                            *read_status.lock().unwrap_or_else(|e| e.into_inner()),
+                            inferred,
+                            since_prev_output,
+                            read_output_flow.input_within(UNSOLICITED_INPUT_WINDOW),
+                            &mut unsolicited_output_streak,
+                            Instant::now(),
                         );
                         // 阶段 2.8：hook 在 30s 内活跃时，ANSI 推断仅作"无变更"兜底，
                         // 不覆盖 SessionStateMachine 维护的细分 status（Thinking / ToolRunning /
@@ -9732,6 +9793,203 @@ mod tests {
             false,
             SessionStatus::Error
         ));
+    }
+
+    /// Claude 空闲画面被 resize / 焦点上报 / 布局切换重绘出的一帧（最后一行是底栏）。
+    const CLAUDE_IDLE_REDRAW_FRAME: &str = "\x1b[2J\x1b[H\u{273b} Saut\u{e9}ed for 52s\r\n\
+        \u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\r\n  \
+        \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle) \u{b7} \u{2190} 2 agents";
+
+    /// 按读线程的顺序跑一个输出 chunk：推断 → 无人触发判定 → hook 保护 / 写回。
+    fn feed_pty_chunk(
+        status: &Mutex<SessionStatus>,
+        hook_updated_at: &Mutex<Option<Instant>>,
+        streak: &mut IdleOutputStreak,
+        chunk: &str,
+        since_prev_output: Duration,
+        input_recent: bool,
+        now: Instant,
+    ) -> SessionStatus {
+        let current = *status.lock().unwrap();
+        let inferred = gate_unsolicited_busy(
+            current,
+            infer_status(chunk),
+            since_prev_output,
+            input_recent,
+            streak,
+            now,
+        );
+        update_pty_status(status, hook_updated_at, false, inferred, now).0
+    }
+
+    #[test]
+    fn idle_redraw_frame_is_inferred_busy_without_the_gate() {
+        // 证据：这一帧单看文本就是 Active——修复前每次重绘都把空闲会话推成「运行中」。
+        assert_eq!(
+            infer_status(CLAUDE_IDLE_REDRAW_FRAME),
+            SessionStatus::Active
+        );
+    }
+
+    #[test]
+    fn idle_session_without_hook_stays_idle_on_redraw() {
+        // 刚恢复、还没跑过一轮的 Claude：daemon 里是 legacy Active（查询已降级为 Idle），
+        // hook_updated_at 为 None。
+        let status = Mutex::new(SessionStatus::Active);
+        let hook = Mutex::new(None);
+        let mut streak = IdleOutputStreak::default();
+        let t0 = Instant::now();
+        let actual = feed_pty_chunk(
+            &status,
+            &hook,
+            &mut streak,
+            CLAUDE_IDLE_REDRAW_FRAME,
+            Duration::from_secs(600),
+            false,
+            t0,
+        );
+        assert_eq!(actual, SessionStatus::Idle);
+        // 同一突发的后续 chunk（间隔很短）仍不算忙碌。
+        let actual = feed_pty_chunk(
+            &status,
+            &hook,
+            &mut streak,
+            CLAUDE_IDLE_REDRAW_FRAME,
+            Duration::from_millis(40),
+            false,
+            t0 + Duration::from_millis(40),
+        );
+        assert_eq!(actual, SessionStatus::Idle);
+        assert!(!actual.is_busy());
+    }
+
+    #[test]
+    fn idle_session_with_hook_stays_idle_on_redraw() {
+        // 跑完过一轮：Stop hook 落 Idle 并写了时间戳（早已超过 30s 新鲜窗口）。
+        let status = Mutex::new(SessionStatus::Idle);
+        let t0 = Instant::now();
+        let hook = Mutex::new(Some(t0));
+        let mut streak = IdleOutputStreak::default();
+        let now = t0 + Duration::from_secs(3600);
+        let actual = feed_pty_chunk(
+            &status,
+            &hook,
+            &mut streak,
+            CLAUDE_IDLE_REDRAW_FRAME,
+            Duration::from_secs(3600),
+            false,
+            now,
+        );
+        assert_eq!(actual, SessionStatus::Idle);
+    }
+
+    #[test]
+    fn many_short_redraw_bursts_never_accumulate_into_busy() {
+        // 多个面板轮流重绘：每段突发都很短，段间隔超过连续输出间隙，不能累计成「持续输出」。
+        let status = Mutex::new(SessionStatus::Idle);
+        let hook = Mutex::new(None);
+        let mut streak = IdleOutputStreak::default();
+        let t0 = Instant::now();
+        for burst in 0..10u64 {
+            let start = t0 + Duration::from_secs(burst * 2);
+            for step in 0..5u64 {
+                let actual = feed_pty_chunk(
+                    &status,
+                    &hook,
+                    &mut streak,
+                    CLAUDE_IDLE_REDRAW_FRAME,
+                    Duration::from_millis(if step == 0 { 1800 } else { 50 }),
+                    false,
+                    start + Duration::from_millis(step * 50),
+                );
+                assert_eq!(actual, SessionStatus::Idle, "burst {burst} step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn sustained_unsolicited_output_is_still_detected_as_busy() {
+        // 无 hook、无输入，但连续输出超过释放阈值（shell 里跑起的 build）：照常识别为忙碌。
+        let status = Mutex::new(SessionStatus::Idle);
+        let hook = Mutex::new(None);
+        let mut streak = IdleOutputStreak::default();
+        let t0 = Instant::now();
+        let mut last = SessionStatus::Idle;
+        for step in 0..=50u64 {
+            last = feed_pty_chunk(
+                &status,
+                &hook,
+                &mut streak,
+                "Compiling crate-x v0.1.0",
+                Duration::from_millis(100),
+                false,
+                t0 + Duration::from_millis(step * 100),
+            );
+            if step < 40 {
+                assert_eq!(last, SessionStatus::Idle, "step {step}");
+            }
+        }
+        assert_eq!(last, SessionStatus::Active);
+    }
+
+    #[test]
+    fn output_after_user_input_turns_busy_immediately() {
+        // 无 hook 的 CLI：用户提交输入后的输出照旧立即推断为忙碌。
+        let status = Mutex::new(SessionStatus::Active);
+        let hook = Mutex::new(None);
+        let mut streak = IdleOutputStreak::default();
+        let actual = feed_pty_chunk(
+            &status,
+            &hook,
+            &mut streak,
+            "Working on it",
+            Duration::from_secs(600),
+            true,
+            Instant::now(),
+        );
+        assert_eq!(actual, SessionStatus::Active);
+    }
+
+    #[test]
+    fn unsolicited_gate_leaves_running_and_waiting_sessions_alone() {
+        let mut streak = IdleOutputStreak::default();
+        let now = Instant::now();
+        // 正在输出的 legacy Active：继续输出保持忙碌。
+        assert_eq!(
+            gate_unsolicited_busy(
+                SessionStatus::Active,
+                SessionStatus::Active,
+                Duration::from_millis(500),
+                false,
+                &mut streak,
+                now,
+            ),
+            SessionStatus::Active
+        );
+        // 弱等待画面被重绘：保持等待，不被拉成 Idle 也不变忙碌。
+        assert_eq!(
+            gate_unsolicited_busy(
+                SessionStatus::WaitingInput,
+                SessionStatus::Active,
+                Duration::from_secs(60),
+                false,
+                &mut streak,
+                now,
+            ),
+            SessionStatus::WaitingInput
+        );
+        // 推断本身不是忙碌（提示符 / 审批）：原样放行。
+        assert_eq!(
+            gate_unsolicited_busy(
+                SessionStatus::Idle,
+                SessionStatus::WaitingInput,
+                Duration::from_secs(60),
+                false,
+                &mut streak,
+                now,
+            ),
+            SessionStatus::WaitingInput
+        );
     }
 
     #[test]

@@ -245,6 +245,16 @@ impl OutputFlowGate {
         }
     }
 
+    /// `window` 内是否有过用户输入（焦点上报不算，见 `note_user_input`）。
+    /// 状态推断据此区分「用户触发的输出」与 resize / 聚焦重绘这类无人触发的输出。
+    pub fn input_within(&self, window: Duration) -> bool {
+        self.last_input_at
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .is_some_and(|at| at.elapsed() <= window)
+    }
+
     /// 这批输出是否该绕过合批窗口立即刷出。
     ///
     /// 判据两条同时成立：紧跟在一次按键之后（100ms 内）**且**足够小（≤1KB）。
