@@ -93,6 +93,10 @@ CC-Panes 没有账号、没有我们自己的服务器，不做任何统计或�
 - 免费
 - 销售范围：除中国大陆以外的全部国家和地区（中国大陆需要 ICP / 其他资质，暂不上架）
 
+## 截图
+
+`screenshots/6.9/*.png`（1320×2868）。App Store Connect API 里 6.9 英寸 iPhone 对应的 `screenshotDisplayType` 是 `APP_IPHONE_67`（没有 `APP_IPHONE_69`）；两种语言共用同一组中文界面截图。
+
 ## 出口合规
 
 `ITSAppUsesNonExemptEncryption = NO`：只用系统提供的 HTTPS / TLS（URLSession），没有自带或私有加密算法。

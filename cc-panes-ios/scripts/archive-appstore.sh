@@ -8,6 +8,8 @@
 #   DESTINATION     export（默认，只在本地导出 .ipa）| upload（导出后直接传到 App Store Connect）
 #   BUILD_NUMBER    构建号（CFBundleVersion），默认按时间 yyyyMMddHHmm，保证单调递增
 #   OUT             输出目录，默认 cc-panes-ios/build/appstore
+#   EXPORT_PROFILE  可选：App Store 描述文件名。给了就用手动签名导出（Apple Distribution + 该描述文件），
+#                   不依赖 Xcode 里登录的账号（无账号时自动导出会报 "No Accounts"）；证书需已在钥匙串里且已解锁。
 #   ASC_KEY_PATH / ASC_KEY_ID / ASC_ISSUER_ID
 #                   可选：App Store Connect API 密钥（.p8 路径 / Key ID / Issuer ID）。给了就用它做云签名与上传
 #                   （-authenticationKey*），不依赖 Xcode 里登录的账号；三项要么都给要么都不给。
@@ -53,7 +55,21 @@ nice -n 19 "${XCODEBUILD[@]}" archive \
   -skipPackagePluginValidation -skipMacroValidation \
   DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
-# ExportOptions：App Store Connect 分发、自动签名，团队 ID 来自环境变量（不入库）
+# ExportOptions：App Store Connect 分发；默认自动签名，给了 EXPORT_PROFILE 则手动签名。团队 ID 来自环境变量（不入库）
+if [[ -n "${EXPORT_PROFILE:-}" ]]; then
+  SIGNING_XML="	<key>signingStyle</key>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.ccpanes.ios</key>
+		<string>${EXPORT_PROFILE}</string>
+	</dict>"
+else
+  SIGNING_XML="	<key>signingStyle</key>
+	<string>automatic</string>"
+fi
 cat > "$OPTIONS" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,10 +79,9 @@ cat > "$OPTIONS" <<PLIST
 	<string>app-store-connect</string>
 	<key>destination</key>
 	<string>$DESTINATION</string>
-	<key>signingStyle</key>
-	<string>automatic</string>
 	<key>teamID</key>
 	<string>$TEAM</string>
+$SIGNING_XML
 	<key>uploadSymbols</key>
 	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
