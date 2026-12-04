@@ -1,0 +1,20 @@
+\e[32m$\e[0m git log --oneline -5
+\e[33ma41c9e2\e[0m feat(api): 订单接口按用户限流
+\e[33m7d03b5f\e[0m fix(web): 订单列表分页参数
+\e[33m2be8a10\e[0m chore: 升级依赖
+\e[33m91f4c3d\e[0m docs: 补充部署说明
+\e[33m0c5e7aa\e[0m test: 订单状态机边界用例
+\e[32m$\e[0m cargo test
+   \e[1;32mCompiling\e[0m api-server v0.8.0 (/Users/demo/projects/api-server)
+    \e[1;32mFinished\e[0m `test` profile [unoptimized + debuginfo] target(s) in 6.42s
+     \e[1;32mRunning\e[0m unittests src/main.rs
+
+running 128 tests
+test result: \e[32mok\e[0m. 128 passed; 0 failed; 0 ignored; finished in 1.87s
+
+\e[32m$\e[0m docker compose ps
+NAME          IMAGE              STATUS          PORTS
+api-server    api-server:dev     Up 2 hours      0.0.0.0:8080->8080/tcp
+postgres      postgres:16        Up 2 hours      5432/tcp
+redis         redis:7            Up 2 hours      6379/tcp
+\e[32m$\e[0m 

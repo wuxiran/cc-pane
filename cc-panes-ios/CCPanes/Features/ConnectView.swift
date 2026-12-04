@@ -25,6 +25,7 @@ struct ConnectView: View {
             Form {
                 Section { BrandHeader() }
                     .listRowBackground(Color.clear)
+                DemoEntrySection()
                 if !model.computers.isEmpty { savedSection }
                 Section {
                     Picker("方式", selection: $mode) {

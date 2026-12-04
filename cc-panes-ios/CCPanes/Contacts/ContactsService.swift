@@ -86,7 +86,7 @@ final class LiveContactsService: ContactsService {
         guard let (client, _) = await client(for: node) else { return nil }
         let http = ContactsHTTP(api: client)
         let device = deviceName
-        let base = AcpClient(api: client)
+        let base = AcpEnvironment.live(api: client)
         return BotChatService(base: base, botChatId: contact.chatId) { text, promptId in
             do {
                 _ = try await http.send("POST", ContactsAPI.messages(contact.botId),

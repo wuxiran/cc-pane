@@ -10,6 +10,9 @@ enum AppBootstrap {
         // `-autoConnect YES` 保留兼容：地址簿里「保持连接」的电脑本来就会自动连上。
         if let address = defaults.string(forKey: "pairAddress"), let code = defaults.string(forKey: "pairCode") {
             await model.pair(address: address, code: code)
+        } else if defaults.bool(forKey: "demoMode") {
+            // `-demoMode YES`：启动即进入演示（截图 / UI 测试用；等同连接页点「先看看演示」）
+            if !model.isDemoActive { model.enterDemo() }
         } else if let raw = defaults.string(forKey: "directAddress") {
             // 调试：`-directAddress <url>[,<url>…]` 启动即把这些地址记为电脑并同时连接（免登录服务端 / 截图用）
             model.addDirect(raw.split(separator: ",").map { String($0) })
@@ -55,6 +58,7 @@ struct RootView<Home: View>: View {
 /// 一个窗口的首页：路由（HomeRouter）每个窗口一份，连接（ConnectionHub）全局共享。
 /// 外壳由 App 决定：iPhone = 底部 tab（`HomeView`），iPad = 桌面式工作台（`IPadHomeView`）。
 struct HomeScene<Home: View>: View {
+    @Environment(AppModel.self) private var model
     let hub: ConnectionHub
     let home: (ConnectionHub, HomeRouter, HomeStatusContext) -> Home
     @Environment(\.scenePhase) private var scenePhase
@@ -65,6 +69,7 @@ struct HomeScene<Home: View>: View {
         @Bindable var router = router
         let statusModel = HomeStatusModel(hub: hub, router: router)
         home(hub, router, statusModel.context)
+            .demoBanner(model.isDemoActive)
             .environment(router)
             .environment(hub.marks)
             .environment(\.homeStatus, statusModel.context)

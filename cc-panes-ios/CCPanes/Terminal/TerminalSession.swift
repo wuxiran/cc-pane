@@ -34,7 +34,7 @@ final class TerminalSession {
     @ObservationIgnored var sink: TerminalSink?
 
     @ObservationIgnored private let api: APIClient
-    @ObservationIgnored private var socket: TerminalSocket?
+    @ObservationIgnored private var socket: (any TerminalChannel)?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -102,7 +102,7 @@ final class TerminalSession {
         sequencer.reset()
 
         // 1) 先连 WS 并缓冲，保证快照与实时流之间没有缺口
-        let socket = TerminalSocket(request: api.terminalSocketRequest(sessionId: sessionId))
+        let socket = TerminalChannels.open(sessionId: sessionId, api: api)
         self.socket = socket
         let events = socket.open()
         streamTask = Task { [weak self] in

@@ -98,7 +98,8 @@ final class SessionNotifier: NSObject {
     /// 把 APNs 令牌登记到每台已配对的在线电脑（每轮调用，已登记的跳过）。
     func syncRegistrations(_ hub: ConnectionHub) {
         guard prefs.enabled, let token = apnsToken else { return }
-        let environment = Bundle.main.object(forInfoDictionaryKey: "CCPanesAPNsEnvironment") as? String ?? "sandbox"
+        // 开发签名 = sandbox，TestFlight / App Store = production（按描述文件运行时判断，见 APNsEnvironment）
+        let environment = APNsEnvironment.current
         let bundleId = Bundle.main.bundleIdentifier ?? ""
         for link in hub.links where link.status.isOnline {
             guard let api = link.api, let deviceToken = api.token else { continue }

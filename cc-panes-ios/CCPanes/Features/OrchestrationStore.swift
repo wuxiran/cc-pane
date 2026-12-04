@@ -37,8 +37,11 @@ final class OrchestrationStore {
     /// 定时刷新循环；随调用方的 `.task` 取消（终端 tab 不可见即停）。
     func poll(_ links: @MainActor () -> [ComputerLink]) async {
         while !Task.isCancelled {
-            await refresh(links())
-            try? await Task.sleep(for: .seconds(Self.interval))
+            let current = links()
+            await refresh(current)
+            // 还有电脑没拉到过（刚启动时还在连接中）：2s 后再试，不干等一个完整周期
+            let pending = current.contains { fetchedAt[$0.id] == nil }
+            try? await Task.sleep(for: .seconds(pending ? 2 : Self.interval))
         }
     }
 

@@ -102,7 +102,7 @@ final class ComputerLink: Identifiable {
             if api?.baseURL != url || api?.token != token {
                 api = client
                 let chats = ChatListModel(service: mocks.acp && mocks.ownerId == id
-                                          ? MockAcpService.shared : AcpClient(api: client))
+                                          ? MockAcpService.shared : AcpEnvironment.live(api: client))
                 chats.computerId = id
                 self.chats = chats
                 workspaces = WorkspacesModel(api: client, mock: mocks.mirror && mocks.ownerId == id)

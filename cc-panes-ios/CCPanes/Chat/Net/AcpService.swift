@@ -81,6 +81,11 @@ enum AcpEnvironment {
     @MainActor
     static func service(api: APIClient, defaults: UserDefaults = .standard) -> any AcpService {
         if defaults.bool(forKey: "acpMock") { return MockAcpService.shared }
-        return AcpClient(api: api)
+        return live(api: api)
+    }
+
+    /// 某台电脑的真实对话后端；演示电脑（`DemoMode`）落到进程内剧本，不建 WebSocket。
+    static func live(api: APIClient) -> any AcpService {
+        DemoMode.isDemo(api.baseURL) ? MockAcpService.demo : AcpClient(api: api)
     }
 }

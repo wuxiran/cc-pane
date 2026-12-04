@@ -20,6 +20,8 @@ enum DirectRoute {
     }
 
     static func configure(_ config: URLSessionConfiguration, for url: URL) {
+        // 演示电脑：整条会话交给进程内的 DemoURLProtocol，不发网络请求
+        DemoMode.configure(config, for: url)
         if isLocal(url) {
             config.connectionProxyDictionary = [
                 "HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,

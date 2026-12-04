@@ -146,14 +146,17 @@ enum MockAcpScript {
 
     /// 用户在 mock 对话里发的新消息：`user_prompt` 回显（同 promptId，客户端据此去重）+ 简短回复。
     static func reply(chatId: String, engine: String, cwd: String, prompt: String, images: [PromptImage] = [],
-                      promptId: String, config: [String: String] = [:]) -> [Step] {
+                      promptId: String, config: [String: String] = [:], demo: Bool = false) -> [Step] {
         var steps: [Step] = [
             .emit(delayMs: 0, kind: "user_prompt",
                   payload: userPrompt(prompt, promptId: promptId, origin: "mobile", images: images)),
             .emit(delayMs: 0, kind: "state", payload: state(chatId, engine: engine, cwd: cwd, phase: "generating", config: config)),
         ]
         let echo = images.isEmpty ? prompt : "\(images.count) 张图片" + (prompt.isEmpty ? "" : " + \(prompt)")
-        steps += stream("收到：「\(echo)」。这是 mock 模式下的演示回复，没有连接真实 agent。", variant: "agent_message_chunk", delayMs: 40)
+        let reply = demo
+            ? "收到：「\(echo)」。\n\n这是**演示模式**：回复由 App 在本机生成，没有连接任何电脑或 AI 服务。配对你自己电脑上的 CC-Panes 后，这里就是电脑上真实运行的 Claude Code / Codex。"
+            : "收到：「\(echo)」。这是 mock 模式下的演示回复，没有连接真实 agent。"
+        steps += stream(reply, variant: "agent_message_chunk", delayMs: 40)
         steps += [
             .emit(delayMs: 50, kind: "turn_ended", payload: .from(["stopReason": "end_turn"])),
             .emit(delayMs: 0, kind: "state", payload: state(chatId, engine: engine, cwd: cwd, phase: "ready", config: config)),

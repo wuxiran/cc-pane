@@ -162,15 +162,19 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   电脑端 `cc-panes-web` 轮询会话状态，按同一口径经 APNs 推送（`cc-panes-web/src/push/`）。本地与远程通知的 id 都是
   `会话:种类`（电脑端 `apns-collapse-id`），同一事件只留一条。
 
-当前用通配开发描述文件签名，**没有** `aps-environment` 权限：注册远程推送会失败，设置页显示
-「需要开发者账号签名后才能收推送」，本地提醒不受影响。拿到账号后开启远程推送：
+iPhone App 默认带推送权限（`CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.entitlements`，iPad App 仍默认关），
+需要付费开发者账号签名：
 
-1. Apple Developer 后台：为 `com.ccpanes.ios`（iPad：`com.ccpanes.ipad`）建显式 App ID 并勾选 Push Notifications，
-   生成带推送能力的描述文件；Keys 里建一把 APNs Auth Key（.p8），记下 Key ID 与 Team ID。
-2. App 端打开权限：`project.yml` 模板里把 `CCPANES_PUSH_ENTITLEMENTS` 设为 `Push/CCPanesPush.entitlements`
-   （或命令行构建时追加 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`），`DEVELOPMENT_TEAM` 填团队，重新 `xcodegen generate`。
-   上架 / TestFlight 时把 entitlements 里的 `aps-environment` 改为 `production`、`CCPANES_APNS_ENVIRONMENT` 改为 `production`。
-3. 电脑端放密钥：`<data_dir>/push/apns.json`（`data_dir` 默认 `~/.cc-panes`）
+1. Apple Developer 后台：`com.ccpanes.ios` 的显式 App ID 勾选 Push Notifications（自动签名会处理描述文件）；
+   Keys 里建一把 APNs Auth Key（.p8），记下 Key ID 与 Team ID。
+2. 构建时传团队（`project.yml` 里 `DEVELOPMENT_TEAM` 保持为空，开源仓库不写死团队）：
+   `xcodebuild … -allowProvisioningUpdates DEVELOPMENT_TEAM=<你的 Team ID>`，或在 Xcode 的 Signing 里选团队。
+   用免费账号 / 通配描述文件装机时去掉推送权限：追加 `CCPANES_PUSH_ENTITLEMENTS=`。
+3. **APNs 环境自动判断**（`Core/APNsEnvironment.swift`）：App 在运行时读安装包里的 `embedded.mobileprovision`，
+   `aps-environment = development`（Xcode 直装 / 开发签名）→ 向电脑登记 `sandbox`；`production`（Ad Hoc）→ `production`；
+   没有描述文件（TestFlight / App Store，Apple 重签后不带）→ `production`；模拟器 → `sandbox`。
+   entitlements 文件里写 `development` 即可，导出 App Store 包时 Xcode 按分发描述文件改成 `production`。
+4. 电脑端放密钥：`<data_dir>/push/apns.json`（`data_dir` 默认 `~/.cc-panes`）
 
    ```json
    {"keyPath": "AuthKey_ABC123DEFG.p8", "keyId": "ABC123DEFG", "teamId": "TEAM123456", "bundleId": "com.ccpanes.ios"}
@@ -179,6 +183,34 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
    `keyPath` 可写相对 `push/` 的路径；`bundleId` 可省（省略时按手机登记时报的 bundle id 推）。也可用环境变量
    `CCPANES_APNS_KEY_PATH` / `CCPANES_APNS_KEY_ID` / `CCPANES_APNS_TEAM_ID` / `CCPANES_APNS_BUNDLE_ID` 覆盖。
    重启 CC-Panes 后日志出现 `APNs push enabled`；没配时是 `APNs push disabled: no APNs key configured`（登记照收）。
+
+## 演示模式（App Review / 没有电脑时）
+
+连接页最上方「先看看演示 / Try the demo」：地址簿里加一台「演示电脑」（地址 `https://demo.cc-panes.invalid`，保留域名），
+首页顶部橙色横幅「演示模式」，「退出演示」删掉它回到连接页。完全离线，接缝只在传输层（`CCPanes/Demo/`）：
+
+- REST：按电脑地址建的 URLSession 都经过 `DirectRoute.configure`，演示地址挂上 `DemoURLProtocol` → `DemoServer`
+  （工作空间、布局镜像、会话、继续 / 全部历史、编排 TaskBinding、启动历史、新建 / 关闭会话；附件上传只回假路径）；
+- 终端 WS：`TerminalChannels.open` 对演示地址返回 `DemoTerminalChannel`，回放 `Demo/Recordings/*.ansi`
+  （`\e` 写法的 ANSI 录屏，通用示例内容），输入由 `DemoTerminalEcho` 在本机回显，不执行；
+- Agent 对话：`AcpEnvironment.live(api:)` 对演示地址返回 `MockAcpService.demo`（进程内剧本，含一次权限审批）。
+
+样例数据在 `DemoCatalog`，测试 `CCPanesTests/DemoModeTests.swift`。调试：`-demoMode YES` 启动即进入演示，
+`-openSessionTitle <标题>` 配合 `-openSession` 给导航栏标题。
+
+## 上架 App Store（iPhone App）
+
+- 版本：`MARKETING_VERSION`（project.yml，当前 1.0.0）；构建号 `CURRENT_PROJECT_VERSION` 由归档脚本按时间戳 `yyyyMMddHHmm` 覆盖。
+- 归档 + 导出：`TEAM=<Team ID> scripts/archive-appstore.sh`（`DESTINATION=export` 默认只导出 .ipa 到 `build/appstore/export/`，
+  `DESTINATION=upload` 直接上传）。可选 App Store Connect API 密钥：`ASC_KEY_PATH` / `ASC_KEY_ID` / `ASC_ISSUER_ID`
+  （→ `-authenticationKeyPath/-authenticationKeyID/-authenticationKeyIssuerID`）。云签名创建 Apple Distribution 证书需要
+  Admin 角色的密钥，或在 Xcode → Settings → Accounts 登录该团队的账号。
+- 隐私清单 `CCPanesPhone/PrivacyInfo.xcprivacy`：不跟踪、不收集数据；required-reason API 只有 UserDefaults（CA92.1）
+  与文件时间戳（C617.1，对话记录缓存淘汰 + SwiftTerm 的 fstat）。
+- Info.plist：`ITSAppUsesNonExemptEncryption = NO`（只用系统 HTTPS / TLS）；开发语言 zh-Hans（界面只有简体中文）。
+- 商店文案 / 审核备注 / 隐私问卷：`AppStore/metadata.zh-Hans.md`、`AppStore/metadata.en.md`；
+  隐私政策 `docs/legal/ios-privacy.{zh-CN,en}.md`。
+- 截图（6.9"，1320×2868）：`APP=<Debug 模拟器 CCPanes.app> scripts/capture-appstore-screenshots.sh <UDID>` → `AppStore/screenshots/6.9/`。
 
 ## 结构
 
