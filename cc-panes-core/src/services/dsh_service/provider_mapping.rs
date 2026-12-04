@@ -158,6 +158,50 @@ pub(super) fn build_providers(
     Some((serde_json::Value::Object(routes), env))
 }
 
+/// dsh 内置 `deepseek-official` 路由读取的凭据引用名（`dsh-llm-deepseek-api-key`
+/// 的 `apiKeyEnv` 默认值）。
+pub(super) const DEEPSEEK_OFFICIAL_KEY_ENV: &str = "DEEPSEEK_API_KEY";
+
+/// 端点是不是 DeepSeek 官方 API（`api.deepseek.com`，任意路径：OpenAI 兼容根与
+/// `/anthropic` 反代形态都算）。
+fn is_deepseek_official(base_url: &str) -> bool {
+    let rest = base_url
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
+    host.eq_ignore_ascii_case("api.deepseek.com")
+}
+
+/// 给 dsh 默认的 `deepseek-official` 路由找一把官方 key。
+///
+/// CC-Panes 里的 DeepSeek 供应商（预设「DeepSeek」走 Anthropic 反代形态、通常
+/// **不带模型列表**）不会被 [`map_provider`] 映射成路由——它本来也不必：dsh 自带
+/// `deepseek-official` 路由与完整模型目录，只差一把 `DEEPSEEK_API_KEY`。
+/// 多个候选时默认供应商优先，其余保持注册顺序。
+pub(super) fn deepseek_official_key(providers: &[Provider]) -> Option<String> {
+    let mut candidates: Vec<&Provider> = providers
+        .iter()
+        .filter(|provider| provider.id != SYSTEM_PROVIDER_ID)
+        .filter(|provider| {
+            provider
+                .base_url
+                .as_deref()
+                .is_some_and(is_deepseek_official)
+        })
+        .filter(|provider| {
+            provider
+                .api_key
+                .as_deref()
+                .is_some_and(|key| !key.trim().is_empty())
+        })
+        .collect();
+    candidates.sort_by_key(|provider| !provider.is_default);
+    candidates
+        .first()
+        .and_then(|provider| provider.api_key.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +323,37 @@ mod tests {
         assert!(obj.contains_key("alpha"));
         assert!(obj.contains_key("beta"));
         assert_eq!(routes["alpha"]["models"][0]["id"], "model-a");
+    }
+
+    #[test]
+    fn deepseek_official_key_prefers_the_default_provider() {
+        let mut first = provider("ds-a", ProviderType::Proxy);
+        first.base_url = Some("https://api.deepseek.com/anthropic".into());
+        first.api_key = Some("sk-a".into());
+        first.models.clear();
+        let mut second = provider("ds-b", ProviderType::OpenAI);
+        second.base_url = Some("https://API.deepseek.com".into());
+        second.api_key = Some("sk-b".into());
+        second.is_default = true;
+        let other = provider("acme", ProviderType::OpenAI);
+        assert_eq!(
+            deepseek_official_key(&[first.clone(), other.clone(), second]).as_deref(),
+            Some("sk-b")
+        );
+        assert_eq!(
+            deepseek_official_key(&[first, other.clone()]).as_deref(),
+            Some("sk-a")
+        );
+        assert_eq!(deepseek_official_key(&[other]), None);
+    }
+
+    #[test]
+    fn lookalike_hosts_are_not_deepseek_official() {
+        assert!(is_deepseek_official("https://api.deepseek.com"));
+        assert!(is_deepseek_official("https://api.deepseek.com:443/v1"));
+        assert!(!is_deepseek_official(
+            "https://api.deepseek.com.evil.example"
+        ));
+        assert!(!is_deepseek_official("https://gw.example/api.deepseek.com"));
     }
 }

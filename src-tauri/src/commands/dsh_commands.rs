@@ -10,7 +10,7 @@ use cc_panes_core::models::dsh::{DshInstance, DshLaunchSpec};
 use cc_panes_core::models::Workspace;
 use cc_panes_core::services::{
     classify_path, DshService, PathStatusKind, ProjectCliHooksService, ProviderService,
-    WorkspaceService,
+    SettingsService, WorkspaceService,
 };
 use cc_panes_core::utils::{canonical_project_path, orchestrator_manifest, AppPaths};
 use std::collections::HashSet;
@@ -26,12 +26,15 @@ use tracing::warn;
 fn build_spec(
     app_paths: &AppPaths,
     provider_service: &ProviderService,
+    settings: &SettingsService,
     project_dir: Option<String>,
     workspace_path: Option<String>,
 ) -> DshLaunchSpec {
     let mut spec = DshLaunchSpec {
         project_dir,
         workspace_path,
+        // 与 Agent Chat 的 dsh 引擎同一个覆盖键（`[cliLaunchers.overrides.dsh]`）。
+        executable_override: super::dsh_executable_override(settings),
         ..Default::default()
     };
 
@@ -77,8 +80,15 @@ pub async fn start_dsh_instance(
     // 「state not managed for field」。
     app_paths: State<'_, Arc<AppPaths>>,
     workspace_service: State<'_, Arc<WorkspaceService>>,
+    settings: State<'_, Arc<SettingsService>>,
 ) -> AppResult<DshInstance> {
-    let mut spec = build_spec(&app_paths, &provider_service, project_dir, workspace_path);
+    let mut spec = build_spec(
+        &app_paths,
+        &provider_service,
+        &settings,
+        project_dir,
+        workspace_path,
+    );
 
     // hooks 走「尽力而为」：二进制找不到就不注入。真正的降级在 DshService::start
     // 里——那里还要处理「桥装不上」的情况。
@@ -100,9 +110,9 @@ pub async fn start_dsh_instance(
     // 幂等且尽力而为：`workspace.create` 对同一路径只建一条记录，失败只记日志。
     let projects = all_active_project_paths(&workspace_service);
     if !projects.is_empty() {
-        let port = instance.port;
+        let launch_url = instance.url.clone();
         tauri::async_runtime::spawn(async move {
-            super::dsh_workspace_sync::push_workspaces(port, projects).await;
+            super::dsh_workspace_sync::push_workspaces(launch_url, projects).await;
         });
     }
 

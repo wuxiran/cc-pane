@@ -288,6 +288,38 @@ pub(super) fn inherited_restore(chats_dir: &Path, acp_session_id: &str) -> Optio
     }))
 }
 
+/// `session/resume` 续接成功（同一个会话 id，agent 有上下文但不回放）：把本会话
+/// 已有的正文（继承段 + 正文段）整体挪进继承段并推给前端作只读前缀。
+///
+/// 必须挪：前端之后保存转写时整段替换 `items`，旧正文若还留在 `items` 里会被
+/// 新一轮的正文覆盖掉。无转写时 None。
+pub(super) fn resume_restore(chats_dir: &Path, acp_session_id: &str) -> Option<Value> {
+    let path = transcript_path_in(chats_dir, acp_session_id)?;
+    let stored = read(&path)?;
+    let mut flat = stored.inherited;
+    flat.extend(stored.items);
+    let (inherited, _, truncated) = bound(flat, Vec::new());
+    if inherited.is_empty() {
+        return None;
+    }
+    let truncated = truncated || stored.truncated;
+    let payload = json!({
+        "fromAcpSessionId": acp_session_id,
+        "acpSessionId": acp_session_id,
+        "truncated": truncated,
+        "items": inherited,
+    });
+    let reseeded = Stored {
+        inherited,
+        items: Vec::new(),
+        truncated,
+    };
+    if let Err(error) = write(chats_dir, &path, acp_session_id, reseeded) {
+        warn!(error = %error, "failed to reseed resumed ACP transcript");
+    }
+    Some(payload)
+}
+
 /// 拉平读取（测试与排障用；运行时由 `inherit` 直接推送）。
 #[cfg(test)]
 pub(super) fn load(chats_dir: &Path, acp_session_id: &str) -> Option<(Vec<Value>, bool)> {

@@ -49,6 +49,30 @@ fn save_then_inherit_restores_into_new_session_and_chains() {
 }
 
 #[test]
+fn resume_restore_moves_the_same_sessions_body_into_the_prefix() {
+    // session/resume 续接（DeepSeek Harness）：同一个 id，agent 不回放历史。
+    let dir = tempfile::tempdir().unwrap();
+    assert!(resume_restore(dir.path(), "s1").is_none());
+    save(
+        dir.path(),
+        "s1",
+        vec![item("a", "user", "hi"), item("b", "assistant", "hello")],
+    )
+    .unwrap();
+
+    let payload = resume_restore(dir.path(), "s1").expect("s1 has a transcript");
+    assert_eq!(payload["fromAcpSessionId"], "s1");
+    assert_eq!(payload["acpSessionId"], "s1");
+    assert_eq!(ids(payload["items"].as_array().unwrap()), ["a", "b"]);
+
+    // 续接后前端只保存新一轮正文：旧正文已在继承段，不会被整段替换掉。
+    save(dir.path(), "s1", vec![item("c", "user", "again")]).unwrap();
+    assert_eq!(ids(&load(dir.path(), "s1").unwrap().0), ["a", "b", "c"]);
+    let again = resume_restore(dir.path(), "s1").unwrap();
+    assert_eq!(ids(again["items"].as_array().unwrap()), ["a", "b", "c"]);
+}
+
+#[test]
 fn inherit_without_transcript_or_same_id_is_none() {
     let dir = tempfile::tempdir().unwrap();
     assert!(inherit(dir.path(), "missing", "s2").is_none());

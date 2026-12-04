@@ -176,7 +176,8 @@ pub fn request_origin(headers: &HeaderMap) -> String {
 
 async fn list_engines(State(state): State<AcpBridgeState>) -> Response {
     let app = state.app.clone();
-    run_on_app(async move { crate::commands::list_acp_engines(app.state()).await }).await
+    run_on_app(async move { crate::commands::list_acp_engines(app.state(), app.state()).await })
+        .await
 }
 
 async fn list_history(State(state): State<AcpBridgeState>) -> Response {

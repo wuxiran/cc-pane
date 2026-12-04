@@ -3,12 +3,19 @@
 //! 负责每标签一个 `dsh web` 进程的启停、端口回读与注入材料生成。
 //! 形态背景与 `$DSH_HOME` 隔离的硬约束见 `models::dsh`。
 
+mod acp;
 mod hooks;
+mod node_runtime;
 mod provider_mapping;
+
+pub use acp::DshAcpLaunch;
+pub use node_runtime::{resolve_dsh_command, DshCommand};
 
 use crate::models::dsh::{DshInstance, DshLaunchSpec};
 use crate::models::provider::Provider;
-use crate::utils::{no_window_command, AppPaths};
+#[cfg(windows)]
+use crate::utils::no_window_command;
+use crate::utils::AppPaths;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -89,6 +96,27 @@ fn hook_package_dir(home: &Path, package: &str) -> PathBuf {
     dir
 }
 
+/// 要装的包规格：知道 dsh 版本就钉到同版本（见 `ensure_hook_bridge_installed`）。
+fn hook_package_spec(package: &str, dsh_version: Option<&str>) -> String {
+    match dsh_version {
+        Some(version) => format!("{package}@{version}"),
+        None => package.to_string(),
+    }
+}
+
+/// 该包是否已装且（已知 dsh 版本时）版本一致。
+fn hook_package_current(home: &Path, package: &str, dsh_version: Option<&str>) -> bool {
+    let dir = hook_package_dir(home, package);
+    let Some(wanted) = dsh_version else {
+        return dir.is_dir();
+    };
+    std::fs::read_to_string(dir.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|json| json.get("version")?.as_str().map(str::to_string))
+        .is_some_and(|installed| installed == wanted)
+}
+
 struct DshRuntime {
     child: Child,
     instance: DshInstance,
@@ -102,8 +130,13 @@ struct DshRuntime {
 pub struct DshService {
     /// 所有实例的 `$DSH_HOME` 根：`<data_dir>/dsh/<workspaceKey>/`
     root: PathBuf,
-    /// dsh 可执行文件（`dsh` / `dsh.cmd`），None 表示尚未解析
-    executable: Mutex<Option<PathBuf>>,
+    /// Agent Chat（`--profile acp`）的 `$DSH_HOME` 根：`<data_dir>/dsh-acp/<workspaceKey>/`。
+    /// 与 web 实例分开：web 的 `storage-json` 是单写者模型（见 `models::dsh`），
+    /// 而 ACP 每个对话一个进程，绝不能与 web 进程共享同一个 home。
+    acp_root: PathBuf,
+    /// 解析好的 dsh 启动方式（含满足 `engines.node` 的 Node），None 表示尚未解析。
+    /// 只缓存成功结果：用户装好新 Node 后不必重启 CC-Panes。
+    command: Mutex<Option<(Option<String>, DshCommand)>>,
     /// workspaceKey → 运行时。**键是工作空间不是标签**：同一工作空间的多个
     /// 标签复用一个实例，于是 API key（`$DSH_HOME/.credentials.yaml`）、
     /// 工作区注册与会话历史都按工作空间共享——每标签一个实例时这三样
@@ -163,7 +196,8 @@ impl DshService {
     pub fn new(app_paths: &AppPaths) -> Self {
         Self {
             root: app_paths.data_dir().join("dsh"),
-            executable: Mutex::new(None),
+            acp_root: app_paths.data_dir().join("dsh-acp"),
+            command: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
         }
@@ -179,6 +213,12 @@ impl DshService {
     /// 密钥进 `spec.env`（进程环境是 dsh 凭据层里最高的一层），配置里
     /// 只留引用名——细节与取舍见 `provider_mapping`。
     pub fn apply_providers(spec: &mut DshLaunchSpec, providers: &[Provider]) {
+        // DeepSeek 官方 key 单独走 dsh 自带的 `deepseek-official` 路由：那条路由
+        // 有完整模型目录（ACP 的默认模型就是它），只缺 `DEEPSEEK_API_KEY`。
+        if let Some(key) = provider_mapping::deepseek_official_key(providers) {
+            spec.env
+                .push((provider_mapping::DEEPSEEK_OFFICIAL_KEY_ENV.to_string(), key));
+        }
         let Some((routes, env)) = provider_mapping::build_providers(providers) else {
             return;
         };
@@ -304,59 +344,85 @@ impl DshService {
 
     // ========== 启动 ==========
 
-    /// 解析 dsh 可执行文件位置。
+    /// 解析 dsh 的启动方式：定位 dsh，并挑一个满足其 `engines.node` 的 Node。
     ///
-    /// Windows 上 npm 分发的是 `.cmd` 批处理 shim，`CreateProcess` 起不来裸名，
-    /// 交给 `which` 按 PATHEXT 解析。
-    fn resolve_executable(&self) -> Result<PathBuf, String> {
-        if let Some(cached) = self
-            .executable
+    /// 不能直接 spawn `dsh`：它的 shebang 是 `env node`，会落到宿主 PATH 上的第一个
+    /// Node，而那常常太旧（细节见 `node_runtime`）。
+    fn resolve_command(&self, executable_override: Option<&str>) -> Result<DshCommand, String> {
+        let wanted = executable_override.map(str::to_string);
+        if let Some((cached_for, cached)) = self
+            .command
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         {
-            return Ok(cached);
+            if cached_for == wanted {
+                return Ok(cached);
+            }
         }
-        let found = which::which("dsh").map_err(|_| {
-            "dsh not found on PATH — install it with `npm i -g @deepseek-ai/dsh`".to_string()
-        })?;
-        *self
-            .executable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(found.clone());
+        let found = resolve_dsh_command(executable_override)?;
+        info!(
+            program = %found.program.display(),
+            node = found.node_version.as_deref().unwrap_or("?"),
+            dsh = found.dsh_version.as_deref().unwrap_or("?"),
+            "resolved dsh launcher"
+        );
+        *self.command.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((wanted, found.clone()));
         Ok(found)
     }
 
     /// 确保 hooks 桥及其 peer 依赖已装进该 profile。
     ///
     /// dsh 只把 `dsh-mcp-client` 打进了自己的依赖，hooks 桥要单独装
-    /// （`dsh plugin --profile web add`，转发给 pnpm）。而它声明的 9 个 peer
+    /// （`dsh plugin --profile web add`，转发给 pnpm）。而它声明的 peer
     /// **不会被自动安装**，其中 `dsh-hook-protocol` 是 import 时必需的，
     /// 缺了同样崩——所以两个都要探测、都要装。
     ///
-    /// 注意版本代际：实测桥是 `0.0.1-rc.5`、protocol 解析到 `0.0.1-rc.1`，
-    /// 而 dsh 本体已是 `0.1.0-rc.6`。在一个每天发数版的 developer preview 上
-    /// 这个组合随时可能裂，这也是本函数必须允许失败、由调用方降级的原因。
-    fn ensure_hook_bridge_installed(&self, executable: &Path, home: &Path) -> Result<(), String> {
+    /// **版本必须钉到 dsh 本体的版本**：两个包的 npm `latest` 标签停在
+    /// `0.0.1-rc.x`（新版本只发在 `next` / `alpha` 标签上），而 0.2.x 的
+    /// `dsh plugin add` 会做兼容检查——实测装 `latest` 直接被拒：「Plugin
+    /// @deepseek-ai/dsh-hooks-claude-code@0.0.1-rc.5 is incompatible with dsh
+    /// 0.2.2-rc.5」，hooks 于是整体降级掉。两个包与 dsh 同版本号发布、peer 也是
+    /// 精确版本，所以按 dsh 的版本号装；已装但版本不符的也重装。
+    ///
+    /// 在一个每天发数版的 developer preview 上这个组合仍可能裂，所以本函数
+    /// 允许失败、由调用方降级。
+    fn ensure_hook_bridge_installed(
+        &self,
+        command: &DshCommand,
+        home: &Path,
+    ) -> Result<(), String> {
+        let wanted = command.dsh_version.as_deref();
+        let specs: Vec<String> = HOOK_BRIDGE_PACKAGES
+            .iter()
+            .filter(|package| !hook_package_current(home, package, wanted))
+            .map(|package| hook_package_spec(package, wanted))
+            .collect();
+        if specs.is_empty() {
+            return Ok(());
+        }
+        info!(packages = ?specs, "installing dsh hook bridge packages");
+        let output = command
+            .command()
+            .args(["plugin", "--profile", "web", "add"])
+            .args(&specs)
+            .env("DSH_HOME", home)
+            .output()
+            .map_err(|e| format!("failed to run dsh plugin add: {e}"))?;
+        if !output.status.success() {
+            // dsh 把真正的原因写进 diagnostics 日志，stderr 只剩「pnpm 不在 PATH」之类
+            // 的一句话；两样都给出来。
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "dsh plugin add {} failed: {}",
+                specs.join(" "),
+                stderr.trim().lines().collect::<Vec<_>>().join(" | ")
+            ));
+        }
+        // pnpm 报成功不等于文件到位（版本解析失败也可能 exit 0），回读确认。
         for package in HOOK_BRIDGE_PACKAGES {
-            if hook_package_dir(home, package).is_dir() {
-                continue;
-            }
-            info!(package, "installing dsh hook bridge package");
-            let output = no_window_command(executable)
-                .args(["plugin", "--profile", "web", "add", package])
-                .env("DSH_HOME", home)
-                .output()
-                .map_err(|e| format!("failed to run dsh plugin add {package}: {e}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!(
-                    "dsh plugin add {package} failed: {}",
-                    stderr.trim().lines().next_back().unwrap_or("unknown error")
-                ));
-            }
-            // pnpm 报成功不等于文件到位（版本解析失败也可能 exit 0），回读确认。
-            if !hook_package_dir(home, package).is_dir() {
+            if !hook_package_current(home, package, wanted) {
                 return Err(format!(
                     "dsh plugin add {package} reported success but the package is absent"
                 ));
@@ -426,7 +492,7 @@ impl DshService {
             }
         }
 
-        let executable = self.resolve_executable()?;
+        let command = self.resolve_command(spec.executable_override.as_deref())?;
         let home = self.home_for(&key);
 
         // hooks 桥不在 dsh 的依赖里（只有 mcp-client 是），缺包时**整个进程
@@ -434,7 +500,7 @@ impl DshService {
         // 把 hooks 行摘掉继续走：丢一个 hook 远好过这个标签完全打不开。
         let mut spec = spec.clone();
         if spec.hooks_config_path.is_some() {
-            if let Err(error) = self.ensure_hook_bridge_installed(&executable, &home) {
+            if let Err(error) = self.ensure_hook_bridge_installed(&command, &home) {
                 warn!(
                     workspace_key = %key,
                     %error,
@@ -446,7 +512,7 @@ impl DshService {
 
         let patch_path = Self::write_launch_materials(&home, &spec)?;
 
-        let mut cmd = no_window_command(&executable);
+        let mut cmd = command.command();
         // 启动器 flag 必须排在 app 子命令**之前**：dsh 的解析器在第一个
         // 不认识的 token 处停下，之后全部原样转交给 app。写成
         // `web --patch ...` 会让 `--patch` 落进 web app，报 unknown option。
@@ -455,6 +521,9 @@ impl DshService {
             cmd.arg("--patch").arg(patch);
         }
         cmd.arg("--port").arg("0");
+        // 0.2.x 起 web 启动时默认打开**用户的默认浏览器**——CC-Panes 自己有浏览器
+        // 窗格，不能每开一个实例就在系统浏览器里多弹一个标签。
+        cmd.arg("--no-open");
         cmd.env("DSH_HOME", &home);
         for (key, value) in &spec.env {
             cmd.env(key, value);
@@ -497,7 +566,7 @@ impl DshService {
                 return Err("dsh stdout unavailable".to_string());
             }
         };
-        let (tx, rx) = mpsc::channel::<Option<u16>>();
+        let (tx, rx) = mpsc::channel::<Option<(u16, String)>>();
         let owner = key.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("ccpanes-dsh-stdout".to_string())
@@ -505,9 +574,9 @@ impl DshService {
                 let mut reported = false;
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     if !reported {
-                        if let Some(port) = parse_startup_port(&line) {
+                        if let Some(found) = parse_startup_line(&line) {
                             reported = true;
-                            let _ = tx.send(Some(port));
+                            let _ = tx.send(Some(found));
                             continue;
                         }
                     }
@@ -524,8 +593,8 @@ impl DshService {
             return Err(format!("failed to start dsh stdout reader: {error}"));
         }
 
-        let port = match rx.recv_timeout(STARTUP_TIMEOUT) {
-            Ok(Some(port)) => port,
+        let (port, launch_url) = match rx.recv_timeout(STARTUP_TIMEOUT) {
+            Ok(Some(found)) => found,
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -546,7 +615,7 @@ impl DshService {
             port,
             pid,
             dsh_home: home.to_string_lossy().to_string(),
-            url: format!("http://127.0.0.1:{port}"),
+            url: launch_url,
         };
         info!(workspace_key = %key, tab_id = %tab_id, port, pid, "dsh instance started");
 
@@ -671,16 +740,26 @@ impl DshService {
     }
 }
 
-/// 从 dsh 的启动行里取端口。它打印的形如 `dsh web: http://127.0.0.1:31801`。
-fn parse_startup_port(line: &str) -> Option<u16> {
+/// 从 dsh 的启动行里取端口与完整地址。
+///
+/// 0.1.x 打印 `dsh web: http://127.0.0.1:31801`；0.2.x 起带一次性进程 token：
+/// `dsh web: http://127.0.0.1:53943/?token=…`。**token 必须原样保留**——裸地址
+/// 实测一律 401，浏览器窗格得先用带 token 的地址换到会话 cookie（303 回落到根）。
+fn parse_startup_line(line: &str) -> Option<(u16, String)> {
     let idx = line.find("http://")?;
-    let url = line[idx..].trim();
+    let url = line[idx..].split_whitespace().next()?;
     let after_scheme = url.strip_prefix("http://")?;
     let authority = after_scheme
         .split(['/', '?', '#'])
         .next()
         .unwrap_or(after_scheme);
-    authority.rsplit_once(':')?.1.parse().ok()
+    let port = authority.rsplit_once(':')?.1.parse().ok()?;
+    Some((port, url.to_string()))
+}
+
+#[cfg(test)]
+fn parse_startup_port(line: &str) -> Option<u16> {
+    parse_startup_line(line).map(|(port, _)| port)
 }
 
 /// 请求进程自行退出（Unix 发 SIGTERM；Windows 没有等价物，留给后续树杀兜底）。
@@ -747,6 +826,24 @@ mod tests {
         assert_eq!(
             parse_startup_port("dsh web: http://127.0.0.1:31801"),
             Some(31801)
+        );
+    }
+
+    #[test]
+    fn keeps_the_launch_token_that_0_2_prints() {
+        // 实测 0.2.2-rc.5 的启动行；裸地址会被 401 拒掉。
+        let line = "dsh web: http://127.0.0.1:53943/?token=x2Q7Ba0wV-ohrTBsjbBUM";
+        assert_eq!(
+            parse_startup_line(line),
+            Some((
+                53943,
+                "http://127.0.0.1:53943/?token=x2Q7Ba0wV-ohrTBsjbBUM".to_string()
+            ))
+        );
+        // 第二行「opening the default browser」不带地址，不能被误认。
+        assert_eq!(
+            parse_startup_line("dsh web: opening the default browser; pass --no-open to disable"),
+            None
         );
     }
 
@@ -833,7 +930,8 @@ mod tests {
         ));
         let service = DshService {
             root: dir.clone(),
-            executable: Mutex::new(None),
+            acp_root: dir.join("acp"),
+            command: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
         };
@@ -980,6 +1078,40 @@ mod tests {
     }
 
     #[test]
+    fn hook_packages_are_pinned_to_the_dsh_version() {
+        // npm `latest` 停在 0.0.1-rc.x，被 dsh 0.2.x 的兼容检查拒装（实测）。
+        assert_eq!(
+            hook_package_spec("@deepseek-ai/dsh-hooks-claude-code", Some("0.2.2-rc.5")),
+            "@deepseek-ai/dsh-hooks-claude-code@0.2.2-rc.5"
+        );
+        assert_eq!(
+            hook_package_spec("@deepseek-ai/dsh-hook-protocol", None),
+            "@deepseek-ai/dsh-hook-protocol"
+        );
+    }
+
+    #[test]
+    fn stale_hook_package_counts_as_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let package = "@deepseek-ai/dsh-hook-protocol";
+        assert!(!hook_package_current(home.path(), package, None));
+        let dir = hook_package_dir(home.path(), package);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"version":"0.0.1-rc.1"}"#).unwrap();
+        assert!(hook_package_current(home.path(), package, None));
+        assert!(!hook_package_current(
+            home.path(),
+            package,
+            Some("0.2.2-rc.5")
+        ));
+        assert!(hook_package_current(
+            home.path(),
+            package,
+            Some("0.0.1-rc.1")
+        ));
+    }
+
+    #[test]
     fn all_three_injections_share_one_insert_row() {
         let spec = DshLaunchSpec {
             mcp_url: Some("http://127.0.0.1:1/mcp".into()),
@@ -1004,6 +1136,7 @@ mod tests {
             workspace_path: workspace_path.map(str::to_string),
             env: Vec::new(),
             providers: None,
+            executable_override: None,
         }
     }
 
@@ -1053,5 +1186,37 @@ mod tests {
                 "绝不能解析成宿主进程的 cwd"
             );
         }
+    }
+
+    /// 本机联调 web 窗格路径（真实 dsh，隔离数据目录）：
+    /// `DSH_LIVE_DATA=<dir> cargo test -p cc-panes-core live_web_instance -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real dsh install (and network for the hooks bridge)"]
+    fn live_web_instance() {
+        let data = std::env::var("DSH_LIVE_DATA").expect("DSH_LIVE_DATA");
+        let paths = AppPaths::new(Some(data.clone()));
+        let service = DshService::new(&paths);
+        let project = PathBuf::from(&data).join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut spec = DshLaunchSpec {
+            mcp_url: Some("http://127.0.0.1:9/mcp?token=probe".into()),
+            project_dir: Some(project.to_string_lossy().into_owned()),
+            workspace_path: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        if let Ok(hook) = std::env::var("DSH_LIVE_HOOK_BIN") {
+            service.apply_hooks(&mut spec, Path::new(&hook)).unwrap();
+        }
+        let instance = service.start("probe-tab", &spec).expect("dsh web start");
+        println!("{instance:#?}");
+        let home = PathBuf::from(&instance.dsh_home);
+        println!(
+            "hooks bridge installed: {}",
+            HOOK_BRIDGE_PACKAGES
+                .iter()
+                .all(|pkg| hook_package_dir(&home, pkg).is_dir())
+        );
+        assert!(std::net::TcpStream::connect(("127.0.0.1", instance.port)).is_ok());
+        assert_eq!(service.stop("probe-tab"), Ok(true));
     }
 }
