@@ -1,0 +1,222 @@
+name: Nightly
+
+# 最新开发分支的预览版：每次合进最新的 dev/v* 就构建一次，发到固定的 `nightly` 预发布。
+# - 永远只跟版本号最大的 dev/v* 分支：开了 dev/v0.13.9 就自动改跟它，旧 dev 分支的推送直接跳过。
+# - 版本号 = 分支版本 + `-nightly.<UTC 年月日时分>`，比如 0.13.8-nightly.202612031530。
+#   semver 里预发布版低于正式版，所以装了 nightly 的人在 0.13.8 正式发布后会被正常推送升级。
+# - 是 prerelease 且不标 latest：应用内更新地址是 releases/latest/download/latest.json，
+#   GitHub 的 latest 不含预发布，正式版用户不会收到 nightly。nightly 本身也不发 latest.json。
+# - 只构建三个主力平台（macOS arm64 / Windows x64 / Linux x64），其余平台等正式版。
+# 推送触发在任何分支上的工作流文件都生效；schedule / workflow_dispatch 要等本文件进了默认分支 main 才会出现。
+
+on:
+  push:
+    branches: ["dev/v*"]
+  schedule:
+    - cron: "0 18 * * *" # 北京时间 02:00 兜底：分支有新提交但推送构建被取消或失败时补一次
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 同 release.yml：仓库把 target-dir 指到仓库外，CI 里必须用绝对路径拉回来
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  resolve:
+    name: Pick the newest dev branch
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.pick.outputs.skip }}
+      branch: ${{ steps.pick.outputs.branch }}
+      sha: ${{ steps.pick.outputs.sha }}
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - name: Resolve branch, commit and version
+        id: pick
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PUSHED: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          branch=$(git ls-remote --heads "$REPO_URL" 'refs/heads/dev/v*' \
+            | awk '{sub("refs/heads/", "", $2); print $2}' \
+            | grep -E '^dev/v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          [ -n "$branch" ] || { echo "::error::no dev/v* branch found"; exit 1; }
+          sha=$(git ls-remote "$REPO_URL" "refs/heads/$branch" | cut -f1)
+          current=$(git ls-remote "$REPO_URL" 'refs/tags/nightly' | cut -f1)
+          skip=false
+          if [ "$EVENT" = "push" ] && [ "$PUSHED" != "$branch" ]; then
+            echo "Push to $PUSHED, but the newest dev branch is $branch; skipping."
+            skip=true
+          elif [ "$EVENT" = "schedule" ] && [ "$current" = "$sha" ]; then
+            echo "nightly already points at $sha; skipping."
+            skip=true
+          fi
+          version="${branch#dev/v}-nightly.$(date -u +%Y%m%d%H%M)"
+          echo "branch=$branch sha=$sha version=$version skip=$skip"
+          {
+            echo "skip=$skip"
+            echo "branch=$branch"
+            echo "sha=$sha"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+  prepare:
+    name: Recreate the nightly prerelease
+    runs-on: ubuntu-latest
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - name: Replace release and tag
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release delete nightly --repo "$REPO" --cleanup-tag --yes 2>/dev/null || true
+          # 删 release 时 tag 可能残留（比如上次只建了 tag），再清一次
+          gh api -X DELETE "repos/$REPO/git/refs/tags/nightly" 2>/dev/null || true
+          short=${SHA:0:8}
+          cat > notes.md <<EOF
+          开发分支 \`$BRANCH\` 的预览版，提交 [\`$short\`](https://github.com/$REPO/commit/$SHA)，构建于 $(date -u '+%Y-%m-%d %H:%M') UTC。
+
+          - 每次有改动合进最新的开发分支就会重新构建，这里的文件随时会被替换。
+          - 没有经过正式发布的验证，可能有问题；日常使用请装正式版。
+          - 和正式版是同一个应用、共用同一份数据（~/.cc-panes），装上会替换掉正式版。
+          - 正式版发布后，应用内更新会把 nightly 升到正式版；nightly 之间不会自动更新。
+          - 只提供 macOS（Apple 芯片）、Windows x64、Linux x64。
+          EOF
+          gh release create nightly --repo "$REPO" --target "$SHA" --prerelease --latest=false \
+            --title "CC-Panes Nightly $VERSION" --notes-file notes.md
+          id=$(gh release view nightly --repo "$REPO" --json databaseId --jq .databaseId)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.platform }}
+    needs: [resolve, prepare]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            label: macos-arm64
+            args: --bundles app,dmg
+          - platform: windows-latest
+            label: windows-x64
+            args: --bundles nsis
+          - platform: ubuntu-24.04
+            label: linux-amd64
+            args: --bundles deb appimage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Stamp nightly version
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(p, "utf8"));
+            conf.version = process.env.VERSION;
+            fs.writeFileSync(p, JSON.stringify(conf, null, 2) + "\n");
+          '
+          grep '"version"' src-tauri/tauri.conf.json
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 45
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libgtk-3-dev patchelf libpipewire-0.3-dev libgbm-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ matrix.label }}-cargo-nightly-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.label }}-cargo-nightly-
+            ${{ matrix.label }}-cargo-release-
+
+      - name: Install dependencies
+        run: npm ci
+
+      # 缓存可能带回旧版本的安装包，不清掉会一起传上去
+      - name: Clean stale bundle outputs from cache
+        shell: bash
+        run: rm -rf "${CARGO_TARGET_DIR}/release/bundle" "${CARGO_TARGET_DIR}"/*/release/bundle || true
+
+      # 同 release.yml：配了 Apple 证书就签名公证，没配就出未签名包；空 secret 不能导出
+      - name: Enable macOS signing (only when secrets are configured)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          _APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          _APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          if [ -z "$_APPLE_CERTIFICATE" ]; then
+            echo "Apple signing secrets not configured; building unsigned."
+            exit 0
+          fi
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH; do
+            source_var="_${name}"
+            value="${!source_var}"
+            [ -n "$value" ] || continue
+            {
+              echo "${name}<<CCPANES_EOF"
+              printf '%s\n' "$value"
+              echo "CCPANES_EOF"
+            } >> "$GITHUB_ENV"
+          done
+          echo "Apple signing enabled."
+
+      - name: Build and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          # nightly 不进更新通道：不生成 latest.json
+          includeUpdaterJson: false
+          args: ${{ matrix.args }}
