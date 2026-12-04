@@ -22,7 +22,10 @@ use cc_panes_core::utils::AppPaths;
 mod dsh;
 mod launch;
 
-pub use dsh::{executable_override as dsh_executable_override, prepare as prepare_dsh_launch};
+pub use dsh::{
+    executable_override as dsh_executable_override, prepare as prepare_dsh_launch,
+    skill_dirs as dsh_skill_dirs,
+};
 
 struct AcpEngineSpec {
     id: &'static str,
