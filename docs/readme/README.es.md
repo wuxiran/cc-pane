@@ -3,206 +3,297 @@
 </h1>
 
 <p align="center">
+  <strong>El centro de mando de escritorio para programar con IA en paralelo.</strong><br />
+  Ejecuta Claude Code, Codex, Gemini y otros agentes CLI uno al lado del otro, coordínalos como maestro y workers,<br />
+  y sigue cada sesión desde el navegador o el teléfono.
+</p>
+
+<p align="center">
   <a href="https://github.com/wuxiran/cc-pane/releases/latest"><img src="https://img.shields.io/github/v/release/wuxiran/cc-pane?display_name=tag&amp;sort=semver" alt="Última versión" /></a>
   <a href="https://github.com/wuxiran/cc-pane/releases"><img src="https://img.shields.io/github/downloads/wuxiran/cc-pane/total?label=downloads&amp;color=success" alt="Descargas" /></a>
-  <img src="https://img.shields.io/badge/license-MIT-08C?style=flat" alt="Licencia MIT" />
-  <img src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-4493F8?style=flat-square" alt="Windows, macOS y Linux" />
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-08C?style=flat" alt="Licencia: MIT" /></a>
+  <img src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-4493F8?style=flat" alt="Windows, macOS y Linux" />
+  <a href="https://github.com/wuxiran/cc-pane/stargazers"><img src="https://img.shields.io/github/stars/wuxiran/cc-pane?style=flat" alt="Estrellas en GitHub" /></a>
 </p>
 
 <p align="center">
-  <sub><a href="../../README.md">English</a> · <a href="README.zh-CN.md">中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <strong>Español</strong> · <a href="README.fr.md">Français</a> · <a href="README.pt.md">Português</a></sub>
+  <sub><a href="../../README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | Español | <a href="README.fr.md">Français</a> | <a href="README.pt.md">Português</a></sub>
 </p>
+
+<h3 align="center">
+  <a href="https://github.com/wuxiran/cc-pane/releases/latest"><ins>Descargar CC-Panes</ins></a>
+  &nbsp;·&nbsp;
+  <a href="../assets/video/cc-panes-tour.mp4"><ins>Ver el recorrido de 90 segundos</ins></a>
+</h3>
 
 <p align="center">
-  <strong>El centro de mando de escritorio para coding AI en paralelo.</strong><br />
-  Ejecuta agentes CLI lado a lado, organiza workspaces y sesiones, y coordina el trabajo con MCP, planes, skills, Git e historial local.
+  <img src="../assets/readme-recordings/readme-hero.gif" alt="Claude Code, Codex y Gemini CLI ejecutándose uno al lado del otro en paneles divididos de CC-Panes" width="960" />
 </p>
 
-<h3 align="center"><a href="https://github.com/wuxiran/cc-pane/releases/latest"><ins>Descargar CC-Panes</ins></a></h3>
+<p align="center"><sub>Las capturas se grabaron con CC-Panes funcionando sobre un espacio de trabajo de demostración; la salida de los agentes es simulada.</sub></p>
 
-<p align="center">
-  <picture>
-    <source srcset="../assets/readme-recordings/readme-hero.gif" type="image/gif" />
-    <img src="../assets/readme-recordings/readme-hero.jpg" alt="Centro de mando de CC-Panes con uso, proyectos y sesiones" width="960" />
-  </picture>
-</p>
+## Por qué CC-Panes
 
-<p align="center"><sub>Las capturas siguientes se grabaron de interacciones reales de CC-Panes en escritorio.</sub></p>
+- **Una ventana para todos los agentes.** Terminales reales para Claude Code, Codex, Gemini, Antigravity, Grok, Kimi, Cursor, OpenCode y más, en pestañas y paneles divididos.
+- **Trabajo en paralelo que se mantiene ordenado.** Los espacios de trabajo, proyectos y tarjetas de sesión muestran qué se está ejecutando, qué ha terminado y qué necesita tu atención.
+- **Orquestación integrada.** Una sesión maestra reparte trabajo a los workers mediante el MCP `ccpanes` incluido, y los flujos de trabajo por etapas esperan tu aprobación entre etapas.
+- **Configuración compartida.** Los perfiles de lanzamiento agrupan CLI, credenciales, modelo, servidores MCP, skills y YOLO; una sola biblioteca sirve a todos los agentes.
+- **Lejos del escritorio.** El acceso web integrado y los clientes nativos para iPhone, iPad y Android llegan a las mismas sesiones.
+- **Local primero y de código abierto.** Los datos se quedan en `~/.cc-panes`; licencia MIT.
 
 ## Funciones
 
 <table>
 <tr>
 <td width="50%" valign="middle">
-<h3>Centro de mando del workspace</h3>
-<p>Consulta sesiones activas, proyectos recientes, CLIs disponibles, tendencias de uso y el contexto del workspace en una sola vista de escritorio local. Muévete entre workspace, proyecto, tarea y terminal sin perder el hilo del trabajo.</p>
-<p><a href="../guide/03-core-concepts.md">Guía →</a></p>
+
+### Agentes uno al lado del otro
+
+Inicia cualquier CLI detectada desde la página de nueva pestaña y divide los paneles en horizontal o vertical. Las sesiones son PTY reales en un daemon persistente, así que sobreviven a las recargas de la ventana y pueden reanudarse más tarde.
+
+[Terminales y paneles →](../guide/05-terminal-and-panes.md)
+
 </td>
 <td width="50%">
-<a href="../guide/03-core-concepts.md"><picture><source srcset="../assets/readme-recordings/readme-hero.gif" type="image/gif" /><img src="../assets/readme-recordings/readme-hero.jpg" alt="Panel de workspace de CC-Panes con proyectos y sesiones" width="100%" /></picture></a>
+  <a href="../guide/05-terminal-and-panes.md"><img src="../assets/readme-recordings/terminal-splits.gif" alt="Claude Code, Codex y Gemini iniciados en tres paneles divididos" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Providers y perfiles de lanzamiento</h3>
-<p>Elige CLI, provider, conjunto MCP, skills, runtime y política de permisos como un perfil de lanzamiento reutilizable. Mantén flujos locales, WSL y SSH bajo el mismo modelo de workspace.</p>
-<p><a href="../guide/10-settings.md">Guía de ajustes →</a></p>
+
+### Orquestación maestro / worker
+
+Una sesión maestra reparte tareas acotadas a los workers mediante el MCP `ccpanes`. La vista **Tasks** de la barra lateral agrupa los workers bajo su maestro y destaca los que te están esperando; el panel del dock derecho sigue el estado de cada tarea. Los flujos de trabajo por etapas ejecutan las etapas en orden, unen subtareas paralelas y pueden pausarse para pedir aprobación.
+
+[Guía de orquestación →](../guide/mcp-orchestration.md) · [Flujos de trabajo por etapas →](../114-staged-workflow.md)
+
 </td>
 <td width="50%">
-<a href="../guide/10-settings.md"><picture><source srcset="../assets/readme-recordings/provider-profiles.gif" type="image/gif" /><img src="../assets/readme-recordings/provider-profiles.jpg" alt="Perfiles de provider y configuración de lanzamiento en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/mcp-orchestration.md"><img src="../assets/readme-recordings/agent-orchestration.gif" alt="Vista Tasks con dos workers agrupados bajo una sesión maestra" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Orquestación de agentes</h3>
-<p>Convierte una tarea acotada en una ejecución coordinada. El MCP integrado <code>ccpanes</code> permite que un leader despache workers, observe el progreso, recoja resultados y mantenga planes y Todos cerca de las sesiones que hacen el trabajo.</p>
-<p><a href="../guide/mcp-orchestration.md">Guía de orquestación MCP →</a></p>
+
+### Perfiles de lanzamiento y proveedores
+
+Un perfil de lanzamiento elige el inicio de sesión propio de la CLI, una cuenta OAuth o un relay, además del modelo, el esfuerzo de razonamiento, YOLO, los servidores MCP y las skills. Las claves se guardan en el llavero del sistema; los proveedores pueden importarse desde cc-switch o Magpie.
+
+[Guía de ajustes →](../guide/10-settings.md)
+
 </td>
 <td width="50%">
-<a href="../guide/mcp-orchestration.md"><picture><source srcset="../assets/readme-recordings/agent-orchestration.gif" type="image/gif" /><img src="../assets/readme-recordings/agent-orchestration.jpg" alt="TodoList y panel de orquestación en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/10-settings.md"><img src="../assets/readme-recordings/provider-profiles.gif" alt="Edición de un perfil de lanzamiento de Claude: entrega de MCP, servidores MCP personalizados y guardado" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Skills y herramientas compartidas</h3>
-<p>Explora flujos reutilizables, gestiona skills globales y adjunta servicios MCP compartidos a los perfiles que los necesitan. CC-Panes también muestra skills de CLI instalados sin forzarlos en cada sesión.</p>
-<p><a href="../guide/18-skills.md">Guía de skills →</a></p>
+
+### MCP Hub, skills y plugins
+
+Registra los servidores MCP compartidos una sola vez y asígnalos por perfil, directamente o a través de **MCP Hub**, una única entrada `ccpanes-hub` que carga las herramientas bajo demanda. Instala skills desde una carpeta o un repositorio Git; se montan de forma nativa en cada CLI. Los plugins de UI amplían la aplicación de escritorio.
+
+[Skills →](../guide/18-skills.md) · [MCP Hub →](../113-mcp-hub.md) · [Plugins →](../plugins.md)
+
 </td>
 <td width="50%">
-<a href="../guide/18-skills.md"><picture><source srcset="../assets/readme-recordings/skills-and-mcp.gif" type="image/gif" /><img src="../assets/readme-recordings/skills-and-mcp.jpg" alt="Centro de recursos de CC-Panes con skills reutilizables" width="100%" /></picture></a>
+  <a href="../guide/18-skills.md"><img src="../assets/readme-recordings/skills-and-mcp.gif" alt="Servidores MCP compartidos e importación de una carpeta de skills a la biblioteca" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Divisiones y pestañas de terminal</h3>
-<p>Sesiones PTY reales con diseños horizontales y verticales flexibles, scrollback y diseños de paneles guardados en una sola ventana.</p>
-<p><a href="../guide/05-terminal-and-panes.md">Guía →</a></p>
+
+### Inicio y reanudación
+
+La página de inicio muestra los agentes detectados y sus versiones, las sesiones activas de todos los espacios de trabajo y los proyectos recientes. Elige una sesión para volver a ella, o reanuda una conversación anterior de Claude o Codex desde la página de nueva pestaña.
+
+[Guía de reanudación →](../guide/14-resume.md)
+
 </td>
 <td width="50%">
-<a href="../guide/05-terminal-and-panes.md"><picture><source srcset="../assets/readme-recordings/terminal-splits.gif" type="image/gif" /><img src="../assets/readme-recordings/terminal-splits.jpg" alt="Lanzador de terminal y sesiones multi-pestaña en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/14-resume.md"><img src="../assets/readme-recordings/resume-remote.gif" alt="Página de inicio con agentes detectados y sesiones activas" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Reanudación y acceso remoto</h3>
-<p>Vuelve a abrir trabajo anterior y conéctate desde escritorio, web o Android. Conserva el mismo modelo de workspace entre clientes.</p>
-<p><a href="../guide/14-resume.md">Guía →</a></p>
+
+### Archivos y editor
+
+Explora el proyecto, edita en Monaco y previsualiza Markdown en paralelo, junto a los agentes que están modificando esos mismos archivos.
+
+[Archivos y editor →](../guide/06-files-and-editor.md)
+
 </td>
 <td width="50%">
-<a href="../guide/14-resume.md"><picture><source srcset="../assets/readme-recordings/resume-remote.gif" type="image/gif" /><img src="../assets/readme-recordings/resume-remote.jpg" alt="Panel de inicio y ajustes de acceso web remoto en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/06-files-and-editor.md"><img src="../assets/readme-recordings/files-editor.gif" alt="Explorador, editor Monaco y vista previa de Markdown" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Git e historial local</h3>
-<p>Inspecciona ramas y worktrees, luego usa instantáneas etiquetadas, diffs y puntos de restauración sin salir del workspace.</p>
-<p><a href="../guide/07-git-worktree.md">Guía →</a></p>
+
+### Git y revisión
+
+Revisa los diffs del árbol de trabajo o de ramas en todos los repositorios de un espacio de trabajo, consulta las ramas en el dock derecho y gestiona worktrees. Las instantáneas etiquetadas del historial local te permiten restaurar los archivos que tocaron los agentes.
+
+[Git y worktrees →](../guide/07-git-worktree.md) · [Historial local →](../guide/08-local-history.md)
+
 </td>
 <td width="50%">
-<a href="../guide/07-git-worktree.md"><picture><source srcset="../assets/readme-recordings/git-history.gif" type="image/gif" /><img src="../assets/readme-recordings/git-history.jpg" alt="Herramientas de workspace e historial de proyecto en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/07-git-worktree.md"><img src="../assets/readme-recordings/git-history.gif" alt="Vista de revisión de cambios con diffs y el panel de Git" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Superficies de planificación</h3>
-<p>Todos, diarios, planes, specs, resúmenes de sesión y memoria persistente permanecen junto a los agentes que hacen el trabajo.</p>
-<p><a href="../guide/09-todo-journal-memory.md">Guía →</a></p>
+
+### Tareas pendientes, memoria y búsqueda
+
+Las tareas pendientes del proyecto (importables desde issues de GitHub), los planes, las specs y la memoria compartida están junto a las sesiones. `Ctrl+K` busca sesiones, espacios de trabajo, comandos y ajustes.
+
+[Tareas, diario y memoria →](../guide/09-todo-journal-memory.md)
+
 </td>
 <td width="50%">
-<a href="../guide/09-todo-journal-memory.md"><picture><source srcset="../assets/readme-recordings/planning-surfaces.gif" type="image/gif" /><img src="../assets/readme-recordings/planning-surfaces.jpg" alt="Superficie de planificación TodoList en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/09-todo-journal-memory.md"><img src="../assets/readme-recordings/planning-surfaces.gif" alt="TodoList con una tarea en foco y el panel de búsqueda Ctrl+K" width="100%" /></a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
-<h3>Desarrollo consciente del workspace</h3>
-<p>Explorador de archivos, editor Monaco, previsualizaciones Markdown e imagen, hooks de proyecto y adaptadores CLI en el mismo shell.</p>
-<p><a href="../guide/06-files-and-editor.md">Guía →</a></p>
+
+### Temas y apariencia
+
+Diez temas de color en modo oscuro y claro, fondos de pantalla, material del sistema y fuentes de terminal.
+
+[Guía de ajustes →](../guide/10-settings.md)
+
 </td>
 <td width="50%">
-<a href="../guide/06-files-and-editor.md"><picture><source srcset="../assets/readme-recordings/files-editor.gif" type="image/gif" /><img src="../assets/readme-recordings/files-editor.jpg" alt="Explorador y flujo de edición en CC-Panes" width="100%" /></picture></a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="middle">
-<h3>Acceso Web</h3>
-<p>Conéctate a un workspace desde cualquier navegador. Mantén las sesiones sincronizadas entre escritorio, web y Android con el mismo modelo de workspace.</p>
-<p><a href="../guide/16-web-and-mobile.md">Guía →</a></p>
-</td>
-<td width="50%">
-<a href="../guide/16-web-and-mobile.md"><picture><source srcset="../assets/readme-recordings/web-access.gif" type="image/gif" /><img src="../assets/readme-recordings/web-access.jpg" alt="Acceso por navegador a un workspace de CC-Panes" width="100%" /></picture></a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="middle">
-<h3>Configuración de Fondo</h3>
-<p>Personaliza el shell con temas, fondo de pantalla, opacidad y efectos de ventana. Guarda los estilos como presets reutilizables entre workspaces.</p>
-<p><a href="../guide/10-settings.md">Guía →</a></p>
-</td>
-<td width="50%">
-<a href="../guide/10-settings.md"><picture><source srcset="../assets/readme-recordings/background-settings.gif" type="image/gif" /><img src="../assets/readme-recordings/background-settings.jpg" alt="Configuración de fondo y apariencia en CC-Panes" width="100%" /></picture></a>
+  <a href="../guide/10-settings.md"><img src="../assets/readme-recordings/background-settings.gif" alt="Cambio entre temas de color en Settings" width="100%" /></a>
 </td>
 </tr>
 </table>
 
-**También incluye:**
+**También incluye:** un orbe de tareas y una mascota de escritorio que indican qué sesión te necesita, Agent Chat sobre ACP y Codex App Server, Bots accesibles desde Telegram, una pestaña de navegador integrada, entornos WSL y SSH, herramientas de PR y CI de GitHub para agentes, scripts de configuración de worktrees, mantener el equipo despierto mientras trabajan los agentes y estadísticas de uso.
 
-- Hooks de proyecto y adaptadores CLI para inyección de provider, configuración MCP, resume y eventos de ciclo de vida.
-- Extras de flujo de escritorio: capturas, bandeja, modo mini, paleta de comandos, temas y monitor de recursos.
+## Acceso móvil y remoto
 
----
-
-## Agentes CLI compatibles
-
-CC-Panes funciona con cualquier agente CLI que se ejecute en una terminal. Los adaptadores de primera clase añaden inyección de provider, MCP, resume, flags de workspace, system prompts y hooks de proyecto donde cada CLI lo soporte.
-
-<p>
-  <kbd>Claude Code</kbd> &nbsp;
-  <kbd>Codex</kbd> &nbsp;
-  <kbd>Gemini CLI</kbd> &nbsp;
-  <kbd>Kimi</kbd> &nbsp;
-  <kbd>Grok</kbd> &nbsp;
-  <kbd>OpenCode</kbd> &nbsp;
-  <kbd>Cursor</kbd> &nbsp;
-  <kbd>Jcode</kbd> &nbsp;
-  <kbd>+ any terminal CLI</kbd>
+<p align="center">
+  <img src="../assets/readme-recordings/mobile-companion.gif" alt="App de iPhone en modo demo: lista de espacios de trabajo, vista de orquestación y un chat de Agent" width="900" />
 </p>
 
----
+El teléfono y el escritorio comparten las mismas sesiones. El cliente nativo para iPhone:
 
-## Instalación
+- **Reajusta el terminal** al ancho del teléfono sin cambiar el tamaño del terminal del escritorio, y muestra primero la salida más reciente.
+- **Sincroniza sin conexión** para que las sesiones activas sigan siendo legibles sin red (límite de 1 GB por defecto).
+- **Pone en cola los mensajes** mientras la CLI está ocupada o el teléfono está sin conexión, y los envía al reconectarse.
+- **Te avisa** cuando una sesión termina o necesita una respuesta, y admite **entrada por voz**, **conversaciones favoritas**, subida de imágenes y archivos, y una vista de orquestación.
 
-### Escritorio — Windows, macOS, Linux
+Formas de conectarse: el servicio web integrado (la misma UI en cualquier navegador), descubrimiento en LAN mediante Bonjour con emparejamiento por código QR, y Tailscale (Tailscale Serve opcional con un clic, credenciales guardadas en el llavero del sistema).
 
-- **[Descarga la última versión](https://github.com/wuxiran/cc-pane/releases/latest)**
-- Consulta la [página de releases](https://github.com/wuxiran/cc-pane/releases) para instaladores y formatos actuales.
+| Cliente | Estado |
+| --- | --- |
+| Navegador | Integrado. Actívalo en **Settings → Devices & Access**; escucha en `127.0.0.1` salvo que permitas dispositivos de la LAN. |
+| iPhone / iPad | Clientes nativos en SwiftUI en [`cc-panes-ios/`](../../cc-panes-ios/README.md), compilados con Xcode; se está preparando una versión para la App Store. El modo demo integrado funciona sin ordenador. |
+| Android | APK en la [página de versiones](https://github.com/wuxiran/cc-pane/releases/latest); hay un cliente nativo en Kotlin en [`cc-panes-android/`](../../cc-panes-android/). |
 
-Las versiones estables incluyen el actualizador in-app. Las pre-releases están disponibles para instalación manual desde la página de releases.
+[Guía web y móvil →](../guide/16-web-and-mobile.md) · [Diseño multidispositivo →](../111-multi-device.md)
 
-### Primer arranque
+<sub>La grabación del teléfono usa el modo demo de la app con datos de ejemplo; la UI de la app está actualmente en chino.</sub>
 
-1. Instala al menos un CLI compatible y asegúrate de que esté en tu `PATH`.
-2. Abre CC-Panes, crea o importa un workspace, añade un proyecto y lanza una sesión.
-3. Divide la terminal cuando la tarea se beneficie del trabajo en paralelo, o usa la vista de orquestación para despachar subtareas acotadas.
+## CLI compatibles
 
-Para la guía completa, consulta la [guía de usuario](../guide/README.md). Para web y Android, consulta la [guía web y móvil](../guide/16-web-and-mobile.md).
+CC-Panes ejecuta cualquier CLI de terminal. Los adaptadores de primera clase añaden las integraciones siguientes cuando la CLI las admite.
 
----
+| CLI | Comando | Inyección de MCP | Reanudar | YOLO | Worker orquestado |
+| --- | --- | :-: | :-: | :-: | :-: |
+| Claude Code | `claude` | ✓ | ✓ | ✓ | ✓ |
+| Codex CLI | `codex` | ✓ | ✓ | ✓ | ✓ |
+| Gemini CLI | `gemini` | ✓ | | ✓ | |
+| Antigravity | `agy` | ✓ | | ✓ | |
+| Grok CLI | `grok` | ✓ | ✓ | ✓ | ✓ |
+| Kimi CLI | `kimi` | ✓ | | ✓ | |
+| Cursor CLI | `cursor-agent` | ✓ | ✓ | ✓ | ✓ |
+| OpenCode | `opencode` | ✓ | ✓ | ✓ | ✓ |
+| Pi / Oh My Pi | `pi` / `omp` | ✓ | ✓ | `omp` | `pi` |
+| Jcode | `jcode` | ✓ | | | |
+| Kiro CLI, Muse Code, fx | `kiro-cli`, `muse`, `fx` | | | | |
+
+Kiro CLI, Muse Code y fx tienen adaptadores de lanzamiento simple que todavía no se han verificado en instalaciones reales. Cualquier otra CLI funciona como un terminal normal.
+
+## Inicio rápido
+
+1. **[Descarga la última versión](https://github.com/wuxiran/cc-pane/releases/latest)**: `.dmg` para macOS, `-setup.exe` o `.zip` portátil para Windows, `.AppImage` o `.deb` para Linux. Las versiones estables se actualizan desde la propia app.
+2. Instala al menos un agente CLI e inicia sesión como siempre; CC-Panes usa tus inicios de sesión existentes.
+3. Abre CC-Panes, crea un espacio de trabajo, añade un proyecto e inicia una sesión desde la página de nueva pestaña.
+4. Divide el panel para un segundo agente, o pide a una sesión maestra que reparta trabajo entre workers.
+
+¿Es tu primera vez? Lee la [guía de usuario](../guide/README.md), empezando por [Primeros pasos en 5 pasos](../guide/04-getting-started-5-steps.md).
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+  UI["React UI<br/>(web/)"] --> Desktop["App de escritorio<br/>Tauri 2 (src-tauri)"]
+  UI --> Web["cc-panes-web<br/>servicio web y puente móvil"]
+  Phone["iPhone / iPad / Android"] --> Web
+  Desktop --> Core["cc-panes-core<br/>espacios de trabajo, perfiles, MCP, tareas"]
+  Web --> Core
+  Core --> Daemon["cc-panes-daemon<br/>PTY persistentes"]
+  Core --> Adapters["cc-cli-adapters<br/>Claude, Codex, Gemini, ..."]
+  Daemon --> CLIs["Agentes CLI"]
+  Adapters --> CLIs
+  CLIs -. "ccpanes MCP" .-> Core
+```
+
+La UI de React se ejecuta tanto dentro de la app de escritorio Tauri como en el navegador. Las sesiones de terminal viven en un daemon independiente, así que sobreviven a la ventana. Los agentes se comunican con CC-Panes a través del servidor MCP `ccpanes` incluido y de `cc-panes-ctl`.
+
+## Preguntas frecuentes
+
+<details>
+<summary><strong>¿CC-Panes sustituye a Claude Code o a Codex?</strong></summary>
+
+No. Ejecuta las CLI que tienes instaladas, con sus propios inicios de sesión, configuración e historial de sesiones. CC-Panes añade a su alrededor diseño de paneles, orquestación, MCP y skills compartidos, y acceso remoto.
+</details>
+
+<details>
+<summary><strong>¿Dónde se guardan mis datos? ¿Se envía algo a un servidor?</strong></summary>
+
+Todo se guarda localmente en `~/.cc-panes` (las compilaciones de desarrollo usan `~/.cc-panes-dev`). Las claves de los proveedores van al llavero del sistema. El servicio web escucha en `127.0.0.1` por defecto. En **Settings → Privacy** puedes desactivar la telemetría de los agentes, ocultar los datos de la cuenta para capturas de pantalla y ocultar secretos antes de que las peticiones salgan del equipo.
+</details>
+
+<details>
+<summary><strong>¿Puedo usarlo con WSL o con una máquina remota?</strong></summary>
+
+Sí. Los perfiles de lanzamiento pueden apuntar a entornos locales, WSL o SSH. La vista Devices se conecta a CC-Panes ejecutándose en otro ordenador, y los terminales SSH pueden reenviar puertos de `localhost` al navegador integrado. Consulta [WSL y SSH](../guide/15-wsl-ssh.md).
+</details>
+
+<details>
+<summary><strong>¿Cómo consigo la app para iPhone?</strong></summary>
+
+Por ahora, compílala desde [`cc-panes-ios/`](../../cc-panes-ios/README.md) con Xcode; se está preparando una versión para la App Store. Empareja la app con tu ordenador por LAN o Tailscale.
+</details>
+
+<details>
+<summary><strong>Más preguntas</strong></summary>
+
+Consulta el [apéndice de preguntas frecuentes](../guide/appendix-c-faq.md) y [datos y solución de problemas](../guide/appendix-a-data-and-troubleshooting.md).
+</details>
 
 ## Comunidad y soporte
 
 - **Issues:** [github.com/wuxiran/cc-pane/issues](https://github.com/wuxiran/cc-pane/issues)
 - **Discussions:** [github.com/wuxiran/cc-pane/discussions](https://github.com/wuxiran/cc-pane/discussions)
-- **WeChat:** añade `yemaofeng66` y menciona `CC-Panes chat` o `CC-Panes bug feedback`.
+- **WeChat:** añade a `yemaofeng66` e indica `CC-Panes chat` o `CC-Panes bug feedback`.
 
 <p>
-  <img src="../assets/images/wechat-bug-feedback.png" alt="Grupo WeChat de feedback de bugs de CC-Panes" width="160" />
+  <img src="../assets/images/wechat-group-cc-pane.jpg" alt="Grupo de conversación de CC-Panes en WeChat" width="160" />
+  <img src="../assets/images/wechat-bug-feedback.png" alt="Grupo de WeChat de CC-Panes para reportar errores" width="160" />
 </p>
 
----
+<sub>Izquierda: grupo de conversación · Derecha: grupo para reportar errores. Los códigos QR de los grupos cambian periódicamente; si uno ha caducado, añade a `yemaofeng66`.</sub>
 
-## Desarrollo
+## Contribuir
 
-Consulta [CONTRIBUTING.md](https://github.com/wuxiran/cc-pane/blob/main/CONTRIBUTING.md) para la guía de contribución.
+Las contribuciones son bienvenidas. Consulta [CONTRIBUTING.md](../../CONTRIBUTING.md) y el [Código de conducta](../../CODE_OF_CONDUCT.md).
 
 ```bash
 git clone https://github.com/wuxiran/cc-pane.git
@@ -222,14 +313,14 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-`npm run tauri:dev` usa `com.ccpanes.dev` y `~/.cc-panes-dev/`. Las builds de release usan `com.ccpanes.app` y `~/.cc-panes/`.
+`npm run tauri:dev` usa `com.ccpanes.dev` y `~/.cc-panes-dev/`. Las compilaciones de release usan `com.ccpanes.app` y `~/.cc-panes/`.
 
 ## Licencia
 
-CC-Panes es software libre y de código abierto bajo la [licencia MIT](https://github.com/wuxiran/cc-pane/blob/main/LICENSE).
+CC-Panes es software libre y de código abierto bajo la [licencia MIT](../../LICENSE).
 
 ## Agradecimientos
 
-Comunidad y apoyo: [Linux.do](https://linux.do) | [Sponsor relay hub](https://hub.nocannobb.com)
+Comunidad y soporte: [Linux.do](https://linux.do) | [Relay hub patrocinador](https://hub.nocannobb.com)
 
 Construido con: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | [Tauri](https://tauri.app/) | [xterm.js](https://xtermjs.org/) | [portable-pty](https://github.com/wez/wezterm/tree/main/pty) | [Allotment](https://github.com/johnwalley/allotment) | [shadcn/ui](https://ui.shadcn.com/)
