@@ -1,0 +1,34 @@
+\e[1m>_ OpenAI Codex\e[0m \e[2m(v0.50)\e[0m
+
+\e[2mmodel:\e[0m     gpt-5-codex   \e[2m/model to change\e[0m
+\e[2mdirectory:\e[0m ~/projects/web-dashboard
+
+\e[36m›\e[0m 订单页在接口返回 429 时显示「请求太频繁」，并按 Retry-After 禁用提交按钮
+
+\e[1m•\e[0m 我先找一下订单页的请求封装和错误处理位置。
+
+\e[1m•\e[0m \e[1mExplored\e[0m
+  └ Search 429|Retry-After in src
+    Read src/api/client.ts, src/pages/orders/OrderForm.tsx
+
+\e[1m•\e[0m \e[1mEdited\e[0m src/api/client.ts (+14 -2)
+    \e[2m41\e[0m   if (!res.ok) {
+    \e[48;5;52m\e[2m42\e[0m -   throw new ApiError(res.status)                     \e[0m
+    \e[48;5;22m\e[2m42\e[0m +   const retryAfter = Number(res.headers.get("Retry-After"))\e[0m
+    \e[48;5;22m\e[2m43\e[0m +   throw new ApiError(res.status, { retryAfter })      \e[0m
+
+\e[1m•\e[0m \e[1mEdited\e[0m src/pages/orders/OrderForm.tsx (+23 -4)
+
+\e[1m•\e[0m \e[1mRan\e[0m npm test -- orders
+  └ PASS src/pages/orders/OrderForm.test.tsx
+     ✓ shows rate-limit notice on 429 (38 ms)
+     ✓ disables submit until Retry-After elapses (21 ms)
+
+\e[1m•\e[0m \e[1mRunning\e[0m npm run lint
+
+\e[36m◦\e[0m Working \e[2m(12s • esc to interrupt)\e[0m
+
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+> 
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+\e[2m\e[0m\e[2A\e[3G

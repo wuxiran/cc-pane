@@ -4,12 +4,16 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
+  # App 界面只有简体中文：开发语言 = zh-Hans（App Store 据此标注语言，不会误标成英文）
+  developmentLanguage: zh-Hans
 settings:
   base:
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.1.0"
+    # 版本号：MARKETING_VERSION = 商店展示的版本；CURRENT_PROJECT_VERSION = 构建号，
+    # 上传 App Store Connect 时必须单调递增，由 scripts/archive-appstore.sh 按时间戳（yyyyMMddHHmm）覆盖。
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
   SwiftTerm:
@@ -29,13 +33,11 @@ targetTemplates:
       base:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # 远程推送（APNs）开关，默认关：当前用通配开发描述文件签名，带 aps-environment 权限会装不上。
-        # 拿到付费开发者账号（显式 App ID + Push 能力的描述文件）后改成 Push/CCPanesPush.entitlements
-        # （或命令行 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`），见 README「推送通知」。
+        # 远程推送（APNs）权限：iPhone App 默认开（见下方 CCPanes target）；iPad App 仍默认关，
+        # 需要时命令行加 `CCPANES_PUSH_ENTITLEMENTS=Push/CCPanesPush.entitlements`，见 README「推送通知」。
+        # 上报给电脑端的 APNs 环境（sandbox / production）在运行时按描述文件判断（APNsEnvironment），不再用构建设置。
         CCPANES_PUSH_ENTITLEMENTS: ""
         CODE_SIGN_ENTITLEMENTS: $(CCPANES_PUSH_ENTITLEMENTS)
-        # 登记给电脑端的 APNs 环境：开发描述文件 = sandbox，App Store / TestFlight = production
-        CCPANES_APNS_ENVIRONMENT: sandbox
   CCPanesAppInfo:
     info:
       properties:
@@ -57,8 +59,6 @@ targetTemplates:
         # 配对页「附近的电脑」：浏览桌面端广播的 _ccpanes._tcp（iOS 14+ 未声明的服务类型浏览不到）
         NSBonjourServices:
           - _ccpanes._tcp
-        # 远程推送登记用的 APNs 环境（见 CCPANES_APNS_ENVIRONMENT）
-        CCPanesAPNsEnvironment: $(CCPANES_APNS_ENVIRONMENT)
         # 不要加 NSAllowsArbitraryLoads：与 NSAllowsLocalNetworking 同时出现时会被系统忽略，
         # 且会放开公网明文。局域网（私网 IP / .local）靠 NSAllowsLocalNetworking；
         # Tailscale MagicDNS（*.ts.net，WireGuard 已加密）走例外域放行明文 HTTP。
@@ -85,6 +85,11 @@ targets:
       path: CCPanesPhone/Info.plist
       properties:
         CFBundleDisplayName: CC-Panes
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # 只用系统 HTTPS / TLS（URLSession），没有自带或私有加密 → 出口合规豁免，上传后不再逐版问加密问题
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.developer-tools
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -93,6 +98,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ccpanes.ios
         TARGETED_DEVICE_FAMILY: "1"
+        # 推送权限默认开（付费开发者账号 + 自动签名会给描述文件加上 Push 能力）。
+        # entitlements 里写 development；导出 App Store 包时 Xcode 按分发描述文件改成 production。
+        CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.entitlements
   # iPad App
   CCPanesPad:
     templates: [CCPanesApp, CCPanesAppInfo]

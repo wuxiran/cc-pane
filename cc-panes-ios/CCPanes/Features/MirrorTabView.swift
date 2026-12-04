@@ -35,8 +35,10 @@ struct MirrorTabView: View {
         self.hub = hub
         let defaults = UserDefaults.standard
         // 调试：`-openSession <id>` 启动后直接进入该会话终端（电脑按会话所在补上）
+        // （`-openSessionTitle <标题>` 给导航栏标题，截图用）
         let debug = defaults.string(forKey: "openSession")
-        _path = State(initialValue: debug.map { [.terminal(TerminalRoute(sessionId: $0, title: "调试会话"))] } ?? [])
+        let debugTitle = defaults.string(forKey: "openSessionTitle") ?? "调试会话"
+        _path = State(initialValue: debug.map { [.terminal(TerminalRoute(sessionId: $0, title: debugTitle))] } ?? [])
         // 调试：`-layoutPicker YES` 启动即打开选择器
         _showPicker = State(initialValue: defaults.bool(forKey: "layoutPicker"))
         var extras: [MirrorComputer] = []

@@ -1,0 +1,29 @@
+\e[38;5;174m╭───────────────────────────────────────────────────╮\e[0m
+\e[38;5;174m│\e[0m \e[38;5;174m✻\e[0m Welcome to \e[1mClaude Code\e[0m!                         \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m                                                   \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m   \e[2m/help for help, /status for your current setup\e[0m  \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m                                                   \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m   \e[2mcwd: /Users/demo/projects/docs-site\e[0m             \e[38;5;174m│\e[0m
+\e[38;5;174m╰───────────────────────────────────────────────────╯\e[0m
+\e[2m>\e[0m 把 v1 → v2 的 API 变化整理成一份迁移指南，按端点分组
+
+\e[37m●\e[0m 我先列出 v1 和 v2 的路由差异。
+
+\e[32m●\e[0m \e[1mBash\e[0m(git diff v1.9.0..main --stat -- openapi/)
+  ⎿   openapi/orders.yaml   | 84 +++++++++++++++++++++------
+      openapi/payments.yaml | 37 +++++++----
+      openapi/users.yaml    | 12 ++-
+      3 files changed, 98 insertions(+), 35 deletions(-)
+
+\e[32m●\e[0m \e[1mRead\e[0m(openapi/orders.yaml)
+  ⎿  Read 412 lines
+
+\e[32m●\e[0m \e[1mWrite\e[0m(docs/migration/v2.md)
+  ⎿  Wrote 128 lines to docs/migration/v2.md
+
+\e[38;5;174m✻\e[0m Writing… \e[2m(48s · ↓ 2.4k tokens · esc to interrupt)\e[0m
+
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+> 
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+\e[2m  ⏵⏵ accept edits on (shift+tab to cycle)\e[0m\e[2A\e[3G

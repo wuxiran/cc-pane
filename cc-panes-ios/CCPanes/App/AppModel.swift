@@ -90,6 +90,18 @@ final class AppModel {
         if state != .connected { state = .connected }
     }
 
+    /// 直接加一台电脑并设为当前（演示电脑用；同 id 已在则替换）。由 hub 去连。
+    func addComputer(_ computer: Computer) {
+        if let i = computers.firstIndex(where: { $0.id == computer.id }) {
+            computers[i] = computer
+        } else {
+            computers.append(computer)
+        }
+        currentId = computer.id
+        persist()
+        if state != .connected { state = .connected }
+    }
+
     var canWrite: Bool { auth?.canWrite ?? false }
     var current: Computer? { computers.first { $0.id == currentId } }
 

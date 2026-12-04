@@ -14,10 +14,27 @@ enum TerminalEvent: Sendable, Equatable {
     case closed
 }
 
+/// 终端会话的双向通道（真电脑 = `/ws/{sessionId}` 的 `TerminalSocket`，演示电脑 = 进程内 `DemoTerminalChannel`）。
+protocol TerminalChannel: AnyObject, Sendable {
+    /// 打开连接并返回事件流；流结束即连接关闭。
+    func open() -> AsyncStream<TerminalEvent>
+    func sendInput(_ data: String)
+    func sendResize(cols: Int, rows: Int)
+    func close()
+}
+
+enum TerminalChannels {
+    /// 按地址选通道：演示电脑不建 WebSocket。
+    static func open(sessionId: String, api: APIClient) -> any TerminalChannel {
+        if DemoMode.isDemo(api.baseURL) { return DemoTerminalChannel(sessionId: sessionId) }
+        return TerminalSocket(request: api.terminalSocketRequest(sessionId: sessionId))
+    }
+}
+
 /// /ws/{sessionId}：下行 output/exit/desync，上行 input/resize。
 /// 用 URLSessionWebSocketTask（原生 permessage-deflate、大帧，t3code 同款理由）。
 /// 保活：握手 10s 超时 + 25s ping 心跳，失败按 closed 处理（见 WebSocketKeepAlive）。
-final class TerminalSocket: @unchecked Sendable {
+final class TerminalSocket: TerminalChannel, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     private let session: URLSession
     private let delegate = SocketLifecycleDelegate(category: "terminal-socket")

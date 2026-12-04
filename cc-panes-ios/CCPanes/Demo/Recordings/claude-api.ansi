@@ -1,0 +1,56 @@
+\e[38;5;174m╭───────────────────────────────────────────────────╮\e[0m
+\e[38;5;174m│\e[0m \e[38;5;174m✻\e[0m Welcome to \e[1mClaude Code\e[0m!                         \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m                                                   \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m   \e[2m/help for help, /status for your current setup\e[0m  \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m                                                   \e[38;5;174m│\e[0m
+\e[38;5;174m│\e[0m   \e[2mcwd: /Users/demo/projects/api-server\e[0m            \e[38;5;174m│\e[0m
+\e[38;5;174m╰───────────────────────────────────────────────────╯\e[0m
+\e[2m>\e[0m 给 /api/orders 加一个按用户限流的中间件，每分钟 60 次，超出返回 429
+
+\e[37m●\e[0m 我先看一下现有的中间件和路由是怎么组织的。
+
+\e[32m●\e[0m \e[1mRead\e[0m(src/middleware/mod.rs)
+  ⎿  Read 48 lines
+
+\e[32m●\e[0m \e[1mSearch\e[0m(pattern: "Router::new", path: "src/routes")
+  ⎿  Found 3 files
+
+\e[32m●\e[0m \e[1mWrite\e[0m(src/middleware/rate_limit.rs)
+  ⎿  Wrote 64 lines to src/middleware/rate_limit.rs
+     \e[2m 1 \e[0muse std::time::{Duration, Instant};
+     \e[2m 2 \e[0muse dashmap::DashMap;
+     \e[2m 3 \e[0m
+     \e[2m 4 \e[0m/// 令牌桶：每个用户一只桶，按分钟补满。
+     \e[2m 5 \e[0mpub struct RateLimitLayer {
+     \e[2m 6 \e[0m    per_minute: u32,
+     \e[2m…  +58 lines (ctrl+o to expand)\e[0m
+
+\e[32m●\e[0m \e[1mUpdate\e[0m(src/routes/orders.rs)
+  ⎿  Updated src/routes/orders.rs with 1 addition
+       \e[2m14\e[0m      Router::new()
+       \e[2m15\e[0m          .route("/api/orders", get(list).post(create))
+       \e[48;5;22m\e[2m16\e[0m +        .layer(RateLimitLayer::per_minute(60))        \e[0m
+       \e[2m17\e[0m  }
+
+\e[32m●\e[0m \e[1mBash\e[0m(cargo test rate_limit)
+  ⎿  running 4 tests
+     test rate_limit::allows_requests_under_quota ... \e[32mok\e[0m
+     test rate_limit::rejects_with_429_over_quota ... \e[32mok\e[0m
+     test rate_limit::refills_after_one_minute ... \e[32mok\e[0m
+     test rate_limit::buckets_are_per_user ... \e[32mok\e[0m
+
+     test result: \e[32mok\e[0m. 4 passed; 0 failed; 0 ignored
+
+\e[37m●\e[0m 完成了。
+
+  - 新增 \e[1mRateLimitLayer\e[0m（令牌桶，按登录用户 id 计数，匿名请求按 IP）
+  - 超出配额返回 \e[1m429 Too Many Requests\e[0m，带 Retry-After 头
+  - /api/orders 默认每分钟 60 次，可在 config.toml 的 [rate_limit] 里改
+  - 4 个单元测试全部通过
+
+  要不要顺便把 /api/payments 也接上？
+
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+> 
+\e[2m──────────────────────────────────────────────────────────────────────────────\e[0m
+\e[2m  ? for shortcuts\e[0m\e[2A\e[3G

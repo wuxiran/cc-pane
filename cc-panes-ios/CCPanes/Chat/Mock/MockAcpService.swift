@@ -19,9 +19,19 @@ actor MockAcpService: AcpService {
 
     private var chats: [String: Chat] = [:]
     private let resolveAfter: Int
+    /// 演示电脑（`DemoMode`）用的那一份：样例对话的目录与演示工作空间一致，回复文案说明是演示。
+    let isDemo: Bool
 
-    init(defaults: UserDefaults = .standard) {
-        resolveAfter = defaults.integer(forKey: "acpMockResolveAfter")
+    /// 演示模式的进程内对话后端（与调试 mock 各自独立的事件环）。
+    static let demo = MockAcpService(demo: true)
+
+    init(defaults: UserDefaults = .standard, demo: Bool = false) {
+        resolveAfter = demo ? 0 : defaults.integer(forKey: "acpMockResolveAfter")
+        isDemo = demo
+        if demo {
+            chats = Self.demoChats()
+            return
+        }
         let cwd = "/Users/dev/workspace/cc-pane"
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         chats["mock-live"] = Chat(summary: AcpChatSummary(
@@ -36,6 +46,20 @@ actor MockAcpService: AcpService {
             chatId: "bot-reviewer", engineId: "claude", cwd: "/Users/dev/workspace/cc-pane", title: "代码评审 Bot",
             acpSessionId: "acp-bot-reviewer", status: "ready", lastSeq: 0, origin: "bot",
             updatedAt: now - 1_200_000, pendingPermissions: 0, botId: "reviewer"), instant: true)
+    }
+
+    private static func demoChats() -> [String: Chat] {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var chats: [String: Chat] = [:]
+        chats[DemoCatalog.liveChatId] = Chat(summary: AcpChatSummary(
+            chatId: DemoCatalog.liveChatId, engineId: "claude", cwd: DemoCatalog.path("ios-app"),
+            title: "给 OutputSequencer 补 reset 测试", acpSessionId: "acp-demo-live", status: "generating", lastSeq: 0,
+            origin: "desktop", updatedAt: now - 20_000, pendingPermissions: 1))
+        chats[DemoCatalog.doneChatId] = Chat(summary: AcpChatSummary(
+            chatId: DemoCatalog.doneChatId, engineId: "codex", cwd: DemoCatalog.path("ios-app"),
+            title: "复查 OutputSequencer 的测试", acpSessionId: "acp-demo-review", status: "ready", lastSeq: 0,
+            origin: "desktop", updatedAt: now - 900_000), instant: true)
+        return chats
     }
 
     // MARK: - REST
@@ -53,6 +77,10 @@ actor MockAcpService: AcpService {
     func history() async throws -> [AcpHistoryEntry] {
         let day: Int64 = 86_400_000
         let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if isDemo {
+            return [AcpHistoryEntry(acpSessionId: "demo-hist-1", engineId: "claude", cwd: DemoCatalog.path("api-server"),
+                                    title: "梳理订单状态机", createdAt: now - 3 * day, updatedAt: now - 2 * day)]
+        }
         return [AcpHistoryEntry(acpSessionId: "hist-1", engineId: "claude", cwd: "/Users/dev/workspace/cc-pane",
                                 title: "重构 MirrorState 分组逻辑", createdAt: now - 2 * day, updatedAt: now - day),
                 AcpHistoryEntry(acpSessionId: "hist-2", engineId: "gemini", cwd: "/Users/dev/notes",
@@ -85,7 +113,8 @@ actor MockAcpService: AcpService {
     func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
         guard let s = chats[chatId]?.summary else { throw AcpError.other("对话不存在") }
         run(chatId, MockAcpScript.reply(chatId: chatId, engine: s.engineId, cwd: s.cwd ?? "", prompt: text,
-                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:]))
+                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:],
+                                        demo: isDemo))
     }
 
     /// mock 换引擎：同目录新建目标引擎对话；摘要只按上传条目计数（不经电脑端规则）。
@@ -110,7 +139,8 @@ actor MockAcpService: AcpService {
     func prompt(chatId: String, text: String, images: [PromptImage], promptId: String, context: String) async throws {
         guard let s = chats[chatId]?.summary else { throw AcpError.other("对话不存在") }
         var steps = MockAcpScript.reply(chatId: chatId, engine: s.engineId, cwd: s.cwd ?? "", prompt: text,
-                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:])
+                                        images: images, promptId: promptId, config: chats[chatId]?.config ?? [:],
+                                        demo: isDemo)
         steps[0] = .emit(delayMs: 0, kind: "user_prompt", payload: .from([
             "promptId": promptId, "origin": "mobile",
             "blocks": [["type": "text", "text": context], ["type": "text", "text": text]],
@@ -194,8 +224,9 @@ actor MockAcpService: AcpService {
     private func startScript(_ chatId: String) {
         guard let chat = chats[chatId] else { return }
         let s = chat.summary
+        let prompt = "帮我给 OutputSequencer 加一个 reset 的单元测试"
         let steps = MockAcpScript.turn(chatId: chatId, engine: s.engineId, cwd: s.cwd ?? "",
-                                       prompt: "帮我给 OutputSequencer 加一个 reset 的单元测试", delay: chat.instant ? 0 : 90)
+                                       prompt: prompt, delay: chat.instant ? 0 : 90)
         run(chatId, steps)
     }
 
