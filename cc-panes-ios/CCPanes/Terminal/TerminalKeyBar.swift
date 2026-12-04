@@ -1,8 +1,10 @@
 import SwiftTerm
+import SwiftUI
 import UIKit
 
 // 终端软键盘上方的按键栏：替换 SwiftTerm 默认的 TerminalAccessory（esc / ctrl / tab / ~ | / - / F1–F8 / 方向键）。
-// 面向 Claude Code / Codex：⌃C、⇧Tab、⌃O、⌃R 一键可达，F 键收进「更多」页。
+// 面向 Claude Code / Codex：⌃C、⇧Tab、⌃O、⌃R 一键可达，F 键收进「F 键」页；
+// 末尾「更多」打开分组按键面板（TerminalMorePanel），面板里固定的键插在「更多」前面。
 // 布局与字节映射是纯数据（`TerminalKeyBarLayout`），单测锁住；视图只负责摆放与派发。
 
 /// 一个按键的动作。
@@ -19,6 +21,10 @@ enum TerminalKeyAction: Equatable, Sendable {
     case toggleTouch
     /// 收起键盘。
     case dismissKeyboard
+    /// 打开「更多」按键面板。
+    case panel
+    /// 从「更多」面板固定过来的键（`ExtraKeyCatalog` 的 id）。
+    case extra(String)
 }
 
 enum TerminalArrow: Equatable, Sendable { case left, down, up, right }
@@ -76,8 +82,16 @@ enum TerminalKeyBarLayout {
         text("|", "竖线"),
         text("/", "斜杠"),
         text("-", "减号"),
-        key("more", "更多", symbol: "ellipsis", "更多按键", .page(.more)),
+        key("more", "F键", "F1 到 F8 与触摸手势", .page(.more)),
+        key("panel", "更多", symbol: "square.grid.3x3.fill", "更多按键", .panel),
     ]
+
+    /// 常用页实际排布：固定的键插在「更多」前面。
+    static func primary(pinned: [ExtraKey]) -> [TerminalKeySpec] {
+        let extras = pinned.map { key("pin-" + $0.id, $0.label, $0.hint.isEmpty ? $0.label : "\($0.label)，\($0.hint)",
+                                      .extra($0.id)) }
+        return Array(primary.dropLast()) + extras + [primary.last!]
+    }
 
     /// 中段「更多」页：F1–F8 与触摸上报开关（对这类 CLI 不常用）。
     static let more: [TerminalKeySpec] = [
@@ -97,8 +111,8 @@ enum TerminalKeyBarLayout {
         key("hide", "收起", symbol: "keyboard.chevron.compact.down", "收起键盘", .dismissKeyboard),
     ]
 
-    static func middle(_ page: TerminalKeyPage) -> [TerminalKeySpec] {
-        page == .primary ? primary : more
+    static func middle(_ page: TerminalKeyPage, pinned: [ExtraKey] = []) -> [TerminalKeySpec] {
+        page == .primary ? primary(pinned: pinned) : more
     }
 
     static var all: [TerminalKeySpec] { leading + primary + more + trailing }
@@ -278,7 +292,7 @@ final class TerminalKeyBar: UIInputView {
         touchButton = nil
         ctrlButton = nil
         pageButton = nil
-        for spec in TerminalKeyBarLayout.middle(page) {
+        for spec in TerminalKeyBarLayout.middle(page, pinned: TerminalKeyPins.shared.keys) {
             middleStack.addArrangedSubview(makeButton(spec))
         }
         syncControlIndicator()
@@ -383,7 +397,72 @@ final class TerminalKeyBar: UIInputView {
             touchButton?.isSelected = !terminalView.allowMouseReporting
         case .dismissKeyboard:
             _ = terminalView.resignFirstResponder()
+        case .panel:
+            presentPanel()
+        case .extra(let id):
+            if let key = ExtraKeyCatalog.key(id) { sendExtra(key) }
         }
+    }
+
+    /// 面板 / 固定键：修饰键 = 锁定 SwiftTerm 的粘滞 ctrl / meta（之后在软键盘上敲的字母带上它）；
+    /// 其余按终端当前光标模式出字节，已锁定的修饰键作用在这个键上并复位；分段的停 35ms 再发下一段。
+    private func sendExtra(_ key: ExtraKey) {
+        guard let terminalView else { return }
+        if case .modifier(let modifier) = key.action {
+            switch modifier {
+            case .control: terminalView.controlModifier.toggle()
+            case .option: terminalView.metaModifier.toggle()
+            }
+            syncControlIndicator()
+            return
+        }
+        // Home / End 没带修饰键：交给 SwiftTerm 按当前光标模式（DECCKM）发
+        if case .cursor(let final) = key.action, !terminalView.controlModifier, !terminalView.metaModifier {
+            if final == 0x48 { terminalView.sendKeyHome() } else { terminalView.sendKeyEnd() }
+            return
+        }
+        var chunks = ExtraKeyCatalog.chunks(key, applicationCursor: false)
+        if terminalView.controlModifier {
+            chunks = StickyModifier.control.apply(toKey: chunks)
+            consumeControl()
+        }
+        if terminalView.metaModifier {
+            chunks = StickyModifier.option.apply(toKey: chunks)
+            terminalView.metaModifier = false
+        }
+        for (index, chunk) in chunks.enumerated() {
+            if index == 0 {
+                terminalView.send(chunk)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.035 * Double(index)) { [weak terminalView] in
+                    terminalView?.send(chunk)
+                }
+            }
+        }
+    }
+
+    /// 「更多」面板：从终端所在窗口弹出（按键栏本身挂在键盘窗口里，不能从它弹）；关掉后刷新固定键、键盘回来。
+    private func presentPanel() {
+        guard let terminalView, var presenter = terminalView.window?.rootViewController else { return }
+        while let next = presenter.presentedViewController { presenter = next }
+        let wasEditing = terminalView.isFirstResponder
+        let armed: StickyModifier? = terminalView.controlModifier ? .control : (terminalView.metaModifier ? .option : nil)
+        let touch = Binding<Bool>(get: { [weak terminalView] in terminalView?.allowMouseReporting ?? true },
+                                  set: { [weak terminalView] on in terminalView?.allowMouseReporting = on })
+        let panel = TerminalMorePanel(cliTool: nil, armed: armed, onKey: { [weak self] key in self?.sendExtra(key) },
+                                      touchReporting: touch) { [weak self, weak terminalView] in
+            guard let self else { return }
+            self.page = .primary
+            self.fillMiddle()
+            if wasEditing { _ = terminalView?.becomeFirstResponder() }
+        }
+        let host = UIHostingController(rootView: panel)
+        host.modalPresentationStyle = .pageSheet
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        presenter.present(host, animated: true)
     }
 
     /// 按键栏的键发出后复位粘滞 ctrl（置 false 会触发 SwiftTerm 的复位通知 → `syncControlIndicator`）。

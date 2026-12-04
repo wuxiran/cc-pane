@@ -136,6 +136,15 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   `-ipadPalette all|new`（`-ipadPaletteQuery` 预填）；`-mockMirror` 同时提供样例工作空间（与样例布局同一批项目路径）。
   截图 / 快捷键验证：`CCPanesPadUIShots` 的 `IPadShotUITests`（地址只需应答 `/api/health`、`/api/auth/status`）。
 
+## 终端按键栏「更多」面板
+
+阅读排版（`ReflowInputBar`）与原始终端（`TerminalKeyBar`）的按键栏末尾都有「更多」（⊞），打开分组按键面板
+（`TerminalMorePanel`，数据在 `TerminalExtraKeys.swift`，单测 `TerminalExtraKeysTests`）：
+当前会话的 CLI 组（Claude Code：⇧Tab / Esc Esc / ⌃O / ⌃R / ⌃T / ⌃B / ⌃G / ⌃J / ⌥P / ⌥T / `/` `!` `@`；Codex：⌃T / Esc Esc / ⌃J / `/` `@` `!`）排最前，
+其后修饰键（粘滞 ⌃ / ⌥：锁定后在键盘上敲一个字母就发组合键）、控制键（⌃A…⌃Z 常用 12 个）、导航（Home / End 随应用光标模式、
+PgUp / PgDn、⌥← ⌥→ 跳词、⌃← ⌃→、⌦、⌥⌫）、F1–F12、符号。长按（或「编辑」）把键固定到主按键栏（UserDefaults，最多 12 个）。
+UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
+
 ## 配对与电脑地址簿（docs/112 §4）
 
 - **配对码**：电脑端「设置 → Web 访问 → 其他设备 → 允许其他设备连接」生成 6 位码；手机连接页选「配对码」，
