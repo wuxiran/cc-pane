@@ -599,7 +599,7 @@ impl BotService {
         })
         .await
         .map_err(|error| AppError::from(error.to_string()))??;
-        spec.mcp_servers = with_caller_chat(ccpanes_mcp_servers(&self.app_paths), &chat_id);
+        spec.mcp_servers = ccpanes_mcp_servers(&self.app_paths, &chat_id);
         spec.resume_acp_session_id = bot.acp_session_id.clone();
         spec.auto_approve_kinds = bot.auto_approve_kinds.clone();
         let requested = bot.acp_session_id.clone();
@@ -639,21 +639,6 @@ fn lock_in(
         .entry(bot_id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
-}
-
-/// Bot 会话的 ccpanes MCP 地址带上 `acpChatId`：组网工具据此认出调用方是哪个 Bot，
-/// 把它正在服务的 traceId / hops 接力下去（docs/112 §5.4 防环）。
-fn with_caller_chat(mut servers: Vec<Value>, chat_id: &str) -> Vec<Value> {
-    for server in servers.iter_mut() {
-        if let Some(url) = server.get("url").and_then(Value::as_str) {
-            let sep = if url.contains('?') { '&' } else { '?' };
-            server["url"] = Value::String(format!(
-                "{url}{sep}acpChatId={}",
-                urlencoding::encode(chat_id)
-            ));
-        }
-    }
-    servers
 }
 
 fn normalized_cwd(cwd: Option<&str>) -> Option<&str> {

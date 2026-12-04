@@ -92,18 +92,89 @@ final class OrchestrationTests: XCTestCase {
         XCTAssertEqual(index.groups.first?.counts.summary, "1 个 worker（1 等你）")
     }
 
-    func testUnresolvableActiveWorkersGoToUnknownAndTopLevelTasksAreSkipped() {
+    func testEndedMastersAndDirectDispatchesAreShownNotDropped() {
         let index = OrchestrationResolver.resolve(
             bindings: [
                 worker("1", session: "pty-w1", parentSession: "pty-dead"),
-                worker("2", session: "pty-w2"), // 没有任何父线索：用户直接启动的
-                worker("3", session: "pty-gone", parentSession: "pty-dead"), // 来源未知且已不在：不占位
+                TaskBindingSummary(id: "2", title: "worker-2", sessionId: "pty-w2", status: "running",
+                                   updatedAt: "2026-12-01T11:00:00Z"), // 派发出来但没有父信息
+                worker("3", session: "pty-gone", parentSession: "pty-dead"), // master 不在、自己也不在，但 24h 内有更新
+                TaskBindingSummary(id: "4", title: "manual", sessionId: "pty-w4", status: "running",
+                                   updatedAt: "2026-12-01T11:00:00Z", isDispatched: false), // 手工建的绑定
             ],
-            cards: [card("pty-w1", "w1"), card("pty-w2", "w2")], now: now)
-        XCTAssertEqual(index.groups.map(\.id), [OrchestrationGroup.unknownId])
-        XCTAssertEqual(index.groups[0].title, "来源未知")
-        XCTAssertEqual(index.groups[0].workers.map(\.id), ["1"])
+            cards: [card("pty-w1", "w1"), card("pty-w2", "w2"), card("pty-w4", "w4")], now: now)
+        XCTAssertEqual(index.groups.map(\.id), ["ended:pty-dead", OrchestrationGroup.directId])
+        XCTAssertEqual(index.groups[0].kind, .ended)
+        XCTAssertEqual(index.groups[0].title, "master 已结束")
+        XCTAssertEqual(Set(index.groups[0].workers.map(\.id)), ["1", "3"])
+        XCTAssertEqual(index.groups[1].title, "直接派发")
+        XCTAssertEqual(index.groups[1].workers.map(\.id), ["2"])
         XCTAssertNil(index.masterOfWorker["pty-w1"])
+    }
+
+    func testEndedMasterUsesTheRecordedTitle() {
+        let binding = TaskBindingSummary(id: "1", title: "w", sessionId: "pty-w", status: "running",
+                                         updatedAt: "2026-12-01T11:00:00Z", parentSessionId: "pty-dead",
+                                         parentTitle: "WCS 主控")
+        let index = OrchestrationResolver.resolve(bindings: [binding], cards: [card("pty-w", "w")], now: now)
+        XCTAssertEqual(index.groups.first?.title, "WCS 主控")
+        XCTAssertEqual(index.groups.first?.statusNote, "master 已结束")
+    }
+
+    func testAgentChatMasterGroupsItsWorkers() {
+        var chat = card("tab-chat", "主控对话")
+        chat.chat = MirrorChat(chatId: "tab-chat", liveness: .live)
+        let binding = TaskBindingSummary(id: "1", title: "w", sessionId: "pty-w", status: "running",
+                                         updatedAt: "2026-12-01T11:00:00Z", parentTabId: "tab-chat",
+                                         parentChatId: "tab-chat", origin: "agentChat")
+        let index = OrchestrationResolver.resolve(bindings: [binding], cards: [chat, card("pty-w", "w")], now: now)
+        XCTAssertEqual(index.groups.count, 1)
+        XCTAssertEqual(index.groups[0].kind, .live)
+        XCTAssertEqual(index.groups[0].master?.isAgentChat, true)
+        XCTAssertEqual(index.groups[0].title, "主控对话")
+        XCTAssertEqual(index.masterOfWorker["pty-w"]?.sessionId, "tab-chat")
+        // 只记了 parentTabId（= 对话标签 id）也能对上
+        let byTab = TaskBindingSummary(id: "2", title: "w", sessionId: "pty-w", status: "running",
+                                       updatedAt: "2026-12-01T11:00:00Z", parentTabId: "tab-chat")
+        let index2 = OrchestrationResolver.resolve(bindings: [byTab], cards: [chat, card("pty-w", "w")], now: now)
+        XCTAssertEqual(index2.groups.first?.master?.sessionId, "tab-chat")
+    }
+
+    func testLiveMasterIsNotRepeatedInsideTheDirectGroup() {
+        let index = OrchestrationResolver.resolve(
+            bindings: [
+                worker("w", session: "pty-w", parentTab: "tab-m"),
+                TaskBindingSummary(id: "m", title: "master-binding", sessionId: "pty-m", status: "running",
+                                   updatedAt: "2026-12-01T11:00:00Z"),
+            ],
+            cards: [card("pty-m", "master", tab: "tab-m"), card("pty-w", "w")], now: now)
+        XCTAssertEqual(index.groups.map(\.id), ["pty-m"])
+    }
+
+    func testDecodesChatParentAndMarksEnvelopeBindingsAsDispatched() throws {
+        let json = """
+        {"items":[
+          {"id":"a","title":"W1","status":"running","sessionId":"pty-w1",
+           "metadata":{"dispatchEnvelope":{"parentChatId":"tab-chat","parentTitle":"主控","origin":"agentChat"}}},
+          {"id":"b","title":"plain","status":"running","metadata":{"other":1}}
+        ]}
+        """
+        let page = try JSONDecoder().decode(TaskBindingPage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.items[0].parentChatId, "tab-chat")
+        XCTAssertEqual(page.items[0].parentTitle, "主控")
+        XCTAssertEqual(page.items[0].origin, "agentChat")
+        XCTAssertTrue(page.items[0].isDispatched)
+        XCTAssertTrue(page.items[0].hasParentHint)
+        XCTAssertFalse(page.items[1].isDispatched)
+    }
+
+    func testGroupsTouchingAPageIncludeMasterOrWorkerCards() {
+        let index = OrchestrationResolver.resolve(
+            bindings: [worker("1", session: "pty-w", parentTab: "tab-m")],
+            cards: [card("pty-m", "master", tab: "tab-m"), card("pty-w", "w")], now: now)
+        XCTAssertEqual(index.groups(touching: ["pty-w"]).count, 1)
+        XCTAssertEqual(index.groups(touching: ["pty-m"]).count, 1)
+        XCTAssertTrue(index.groups(touching: ["pty-other"]).isEmpty)
     }
 
     func testMasterWithOnlyOldFinishedWorkersIsHidden() {

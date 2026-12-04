@@ -23,7 +23,8 @@ extension WorkerState {
     }
 }
 
-/// 「编排」卡：一个 master（或来源未知）+ 汇总；展开列出 worker。点 master 行打开 master 终端，点 worker 行打开 worker 终端。
+/// 「编排」卡：一个 master（或「master 已结束」/「直接派发」）+ 汇总；展开列出 worker。
+/// 点 master 行打开 master（终端或 Agent 对话），点 worker 行打开 worker 终端。
 struct OrchestrationGroupCard: View {
     let group: OrchestrationGroup
     let expanded: Bool
@@ -39,7 +40,7 @@ struct OrchestrationGroupCard: View {
                     header
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(group.master == nil ? "展开 worker 列表" : "打开 master 终端")
+                .accessibilityHint(masterHint)
                 Button(action: onToggle) {
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.bold))
@@ -62,6 +63,11 @@ struct OrchestrationGroupCard: View {
         .cardSurface(stroke: group.counts.waiting > 0 ? Color.orange.opacity(0.8) : nil)
     }
 
+    private var masterHint: String {
+        guard let master = group.master else { return "展开 worker 列表" }
+        return master.isAgentChat ? "打开 master 对话" : "打开 master 终端"
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             if let master = group.master {
@@ -77,7 +83,7 @@ struct OrchestrationGroupCard: View {
                             .accessibilityHidden(true)
                     }
             } else {
-                Image(systemName: "questionmark.circle")
+                Image(systemName: group.kind == .direct ? "paperplane" : "person.crop.circle.badge.xmark")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 36, height: 36)
@@ -91,6 +97,14 @@ struct OrchestrationGroupCard: View {
                         .truncationMode(.middle)
                     if let master = group.master {
                         PhaseCapsule(phase: master.phase)
+                    } else if let note = group.statusNote {
+                        Text(note)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(DK.inset, in: Capsule())
+                            .fixedSize()
                     }
                 }
                 Text([computerName, group.counts.summary].compactMap { $0 }.joined(separator: " · "))

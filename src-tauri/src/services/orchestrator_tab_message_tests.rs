@@ -175,6 +175,31 @@ fn dispatcher_tab_id_prefers_the_dispatcher_session_then_launch_then_provenance(
     assert_eq!(tab_messaging::dispatcher_tab_id(None, Some(&snapshot), Some("launch-x"), None), None);
 }
 
+#[test]
+fn dispatcher_tab_carries_the_title_and_resolves_agent_chats_by_chat_id() {
+    let locations = tab_panes_json(serde_json::json!([
+        {"id": "tab-master", "title": "主控终端", "contentType": "terminal",
+         "sessionId": "pty-master", "launchId": "launch-master"},
+        {"id": "tab-chat", "title": "主控对话", "contentType": "agent-chat"},
+    ]));
+    let locations = tab_messaging::parse_tab_locations(&locations).unwrap();
+    let terminal =
+        tab_messaging::dispatcher_tab(Some(&locations), None, Some("launch-master"), None, None)
+            .unwrap();
+    assert_eq!(terminal.tab_id, "tab-master");
+    assert_eq!(terminal.title.as_deref(), Some("主控终端"));
+
+    let chat =
+        tab_messaging::dispatcher_tab(Some(&locations), None, None, None, Some("tab-chat")).unwrap();
+    assert_eq!(chat.tab_id, "tab-chat");
+    assert_eq!(chat.title.as_deref(), Some("主控对话"));
+    // Bot / Automation 的对话没有标签
+    assert_eq!(
+        tab_messaging::dispatcher_tab(Some(&locations), None, None, None, Some("bot-1")),
+        None
+    );
+}
+
 #[tokio::test]
 async fn busy_tab_message_queues_then_flushes_without_leader_prefix() {
     let backend = Arc::new(DirectiveTestBackend::default());

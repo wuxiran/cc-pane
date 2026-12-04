@@ -1554,6 +1554,18 @@ impl AcpChatService {
         }
     }
 
+    /// 正在运行的对话当前的历史标题（用户改名 / agent 起的 / 首条 prompt 截取）。
+    /// 派发归属用它给「由哪个对话派发」起名；对话不在或还没标题时为 None。
+    pub async fn chat_title(&self, chat_id: &str) -> Option<String> {
+        let acp_session_id = self.snapshot(chat_id).await?.acp_session_id?;
+        let meta = read_meta(&self.meta_path(&acp_session_id)?)?;
+        meta.get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_string)
+    }
+
     // ---- 会话历史元数据（按 acpSessionId 落盘） ----
 
     fn meta_path(&self, acp_session_id: &str) -> Option<PathBuf> {

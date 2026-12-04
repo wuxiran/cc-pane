@@ -185,6 +185,10 @@ export interface TerminalRowWithWorkspace extends WorkspaceTerminalRow {
   primarySessionId: string | null;
   /** 标签的项目路径（「在此项目新开」用）；没有为 null */
   projectPath: string | null;
+  /** 该 tab 名下全部 PTY 会话（任务视图按它把 worker 对上 TaskBinding）；Agent 对话为空 */
+  sessionIds?: string[];
+  /** 派发它的 master 标签（launch 时前端记下的 parentTabId）；没有为 null */
+  parentTabId?: string | null;
 }
 
 /**
@@ -228,6 +232,8 @@ export function collectTerminalRows(
           workspaceId,
           primarySessionId: null,
           projectPath: tab.projectPath?.trim() || null,
+          sessionIds: [],
+          parentTabId: tab.parentTabId ?? null,
         });
         continue;
       }
@@ -255,6 +261,8 @@ export function collectTerminalRows(
         workspaceId,
         primarySessionId: sessionId,
         projectPath: tab.projectPath?.trim() || null,
+        sessionIds,
+        parentTabId: tab.parentTabId ?? null,
       });
     }
   });
@@ -270,7 +278,14 @@ export function deriveWorkspaceTerminals(
   agentChats?: AgentChatRowIndex,
 ): Map<string, WorkspaceTerminalRow[]> {
   const grouped = new Map<string, WorkspaceTerminalRow[]>();
-  for (const { workspaceId, primarySessionId: _primary, projectPath: _path, ...row } of collectTerminalRows(
+  for (const {
+    workspaceId,
+    primarySessionId: _primary,
+    projectPath: _path,
+    sessionIds: _sessions,
+    parentTabId: _parent,
+    ...row
+  } of collectTerminalRows(
     state, workspaces, statusMap, firstPrompts, agentChats,
   )) {
     if (!workspaceId) continue;

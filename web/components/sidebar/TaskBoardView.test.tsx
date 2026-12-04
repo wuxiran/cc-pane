@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalRowWithWorkspace } from "./workspaceTerminals";
+import type { TaskBinding } from "@/types";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -12,6 +13,10 @@ vi.mock("./workspaceTerminals", () => ({
   collectTerminalRows: () => rows,
   collectLayoutResumeIds: () => [],
   collectLayoutAgentChatTabs: () => [],
+}));
+const bindings: TaskBinding[] = [];
+vi.mock("./useRecentTaskBindings", () => ({
+  useRecentTaskBindings: () => bindings,
 }));
 vi.mock("./useAgentChatRowIndex", () => ({
   useAgentChatRowIndex: () => new Map(),
@@ -67,6 +72,7 @@ function row(
 describe("TaskBoardView", () => {
   beforeEach(() => {
     rows.length = 0;
+    bindings.length = 0;
     focusTab.mockClear();
     useTabAttentionStore.setState({ entries: {} });
     useStatusSinceStore.setState({ since: {} });
@@ -109,6 +115,44 @@ describe("TaskBoardView", () => {
     render(<TaskBoardView active />);
     expect(screen.getByText("sidebar:taskBoard.kind.done")).toBeInTheDocument();
     expect(screen.queryByText("sidebar:taskBoard.settled")).toBeNull();
+  });
+
+  it("worker 折叠在 master 下，等你处理的 worker 把 master 留在等你处理并展开", () => {
+    rows.push(
+      row("master", "idle", { firstPrompt: "主控" }),
+      row("w-wait", "waitingInput", { firstPrompt: "子任务等输入" }),
+      row("w-run", "thinking", { firstPrompt: "子任务在跑" }),
+      row("orphan", "idle", { firstPrompt: "无主任务" }),
+    );
+    const envelope = (extra: Record<string, unknown>) => ({ dispatchEnvelope: { version: 1, mode: "prompt", ...extra } });
+    const binding = (id: string, sessionId: string, metadata: unknown): TaskBinding => ({
+      id, title: id, role: "task", projectPath: "/repo", cliTool: "claude", status: "running", progress: 0,
+      sortOrder: 0, sessionId, createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z", metadata,
+    });
+    bindings.push(
+      binding("b1", "s-w-wait", envelope({ parentTabId: "master" })),
+      binding("b2", "s-w-run", envelope({ parentSessionId: "s-master" })),
+      binding("b3", "s-orphan", envelope({ origin: "external" })),
+    );
+
+    const { container } = render(<TaskBoardView active />);
+
+    // master 在等你处理（因为名下有 worker 等输入），worker 默认展开，不作为顶层行
+    const master = container.querySelector('[data-task-master="master"]');
+    expect(master).not.toBeNull();
+    expect(master?.textContent).toContain("子任务等输入");
+    expect(master?.textContent).toContain("子任务在跑");
+    expect(container.querySelector('[data-needs-you="true"]')).not.toBeNull();
+    // 收起后 worker 卡消失
+    fireEvent.click(screen.getByRole("button", { name: /taskBoard\.workerCount/ }));
+    expect(screen.queryByText("子任务等输入")).toBeNull();
+
+    // 无父信息的派发进「直接派发」组（已结束段，默认折叠）
+    fireEvent.click(screen.getByRole("button", { name: /taskBoard\.settled/ }));
+    expect(screen.getByText("sidebar:taskBoard.directDispatch")).toBeInTheDocument();
+    expect(screen.queryByText("无主任务")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /taskBoard\.directDispatch/ }));
+    expect(screen.getByText("无主任务")).toBeInTheDocument();
   });
 
   it("非激活时不渲染", () => {

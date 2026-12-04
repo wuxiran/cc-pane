@@ -363,6 +363,7 @@ fn launch_params_for(job: &DispatchJob) -> Result<McpLaunchTaskParams, String> {
     }))
     .map_err(|error| error.to_string())?;
     launch.binding_metadata = Some(job.receipt_metadata());
+    launch.dispatch_origin = Some(cc_panes_core::models::TaskDispatchOrigin::Workflow);
     Ok(launch)
 }
 
@@ -598,6 +599,10 @@ mod tests {
         assert_eq!(launch.title.as_deref(), Some("impl · rust"));
         assert_eq!(launch.cli_tool.as_deref(), Some("codex"));
         assert_eq!(launch.result_schema, Some(json!({"type": "object"})));
+        assert_eq!(
+            launch.dispatch_origin,
+            Some(cc_panes_core::models::TaskDispatchOrigin::Workflow)
+        );
         assert_eq!(
             launch.binding_metadata.unwrap()["workflowTask"],
             json!({"workflowId": "wf", "stageIndex": 1, "taskKey": "rust"})

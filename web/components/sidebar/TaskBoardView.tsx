@@ -7,7 +7,7 @@
 // 只在本模式激活时订阅 panes/status，隐藏时零开销（ExplorerView 对它 keep-alive）。
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, SquarePen } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleOff, Send, SquarePen } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,7 +45,9 @@ import type { StatusGlyphAppearance } from "./SessionStatusGlyph";
 import { resolveSessionTitle } from "./sessionCardModel";
 import { useAgentChatRowIndex } from "./useAgentChatRowIndex";
 import { collectLayoutAgentChatTabs, collectLayoutResumeIds, collectTerminalRows } from "./workspaceTerminals";
-import { groupTasks, type TaskItem, type TaskKind } from "./taskBoardGroups";
+import { toTaskItem, type TaskItem, type TaskKind } from "./taskBoardGroups";
+import { nestTaskItems, workerSummary, type TaskEntry } from "./taskBoardNesting";
+import { useRecentTaskBindings } from "./useRecentTaskBindings";
 
 const TICK_MS = 30_000;
 const HISTORY_FETCH = 60;
@@ -143,19 +145,22 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
   const [editing, setEditing] = useState<{ tabId: string; value: string } | null>(null);
   const [workingOpen, setWorkingOpen] = useState(true);
   const [settledOpen, setSettledOpen] = useState(false);
+  /** 用户手动展开 / 收起过的 master（key → open）；没动过的按「有 worker 等你处理才展开」 */
+  const [workersOpen, setWorkersOpen] = useState<Record<string, boolean>>({});
+  const bindings = useRecentTaskBindings(active);
 
   const groups = useMemo(() => {
     if (!layoutSlice || !statusMap) return null;
     const rows = collectTerminalRows(layoutSlice, workspaces, statusMap, firstPrompts, agentChats);
-    return groupTasks(rows, attention, since);
-  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats, attention, since]);
+    return nestTaskItems(rows.map((row) => toTaskItem(row, attention, since)), bindings);
+  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats, attention, since, bindings]);
 
   if (!groups) return null;
 
   const total = groups.needsYou.length + groups.working.length + groups.settled.length;
   const workspaceNameOf = (id: string | null) => (id ? workspaces.find((ws) => ws.id === id)?.name : undefined);
 
-  const renderCard = (item: TaskItem) => {
+  const renderCard = (item: TaskItem): ReactNode => {
     const name = resolveSessionTitle(item).text;
     if (editing?.tabId === item.tabId) {
       const commit = () => {
@@ -249,6 +254,58 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
     );
   };
 
+  const toggleWorkers = (key: string, open: boolean) =>
+    setWorkersOpen((state) => ({ ...state, [key]: !open }));
+
+  const renderEntry = (entry: TaskEntry): ReactNode => {
+    const summary = workerSummary(entry.workers);
+    const open = workersOpen[entry.key] ?? (entry.type === "task" && summary.needsYou > 0);
+    const summaryText = [
+      t("sidebar:taskBoard.workerCount", { count: summary.total }),
+      summary.needsYou > 0 ? t("sidebar:taskBoard.workersNeedYou", { count: summary.needsYou }) : null,
+      summary.working > 0 ? t("sidebar:taskBoard.workersWorking", { count: summary.working }) : null,
+    ].filter(Boolean).join(" · ");
+    const workers = open && entry.workers.length > 0 && (
+      <div className="ml-3 flex flex-col gap-0.5 border-l border-[var(--app-border)] pl-2" data-task-workers={entry.key}>
+        {entry.workers.map(renderCard)}
+      </div>
+    );
+    if (entry.type === "orphans") {
+      const Icon = entry.reason === "direct" ? Send : CircleOff;
+      let label: string;
+      if (entry.reason === "direct") label = t("sidebar:taskBoard.directDispatch");
+      else if (entry.title) label = t("sidebar:taskBoard.masterEndedNamed", { title: entry.title });
+      else label = t("sidebar:taskBoard.masterEnded");
+      return (
+        <div key={entry.key} className="flex flex-col gap-0.5" data-task-orphans={entry.reason}>
+          <WorkerToggle
+            open={open}
+            onToggle={() => toggleWorkers(entry.key, open)}
+            highlight={summary.needsYou > 0}
+            icon={<Icon className="size-3.5 shrink-0" strokeWidth={1.6} />}
+            label={label}
+            summary={summaryText}
+          />
+          {workers}
+        </div>
+      );
+    }
+    if (entry.workers.length === 0) return renderCard(entry.item);
+    return (
+      <div key={entry.key} className="flex flex-col gap-0.5" data-task-master={entry.key}>
+        {renderCard(entry.item)}
+        <WorkerToggle
+          open={open}
+          onToggle={() => toggleWorkers(entry.key, open)}
+          highlight={summary.needsYou > 0}
+          label={summaryText}
+          indent
+        />
+        {workers}
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col gap-3 px-3 pb-3 pt-1" onKeyDown={moveCardFocus}>
       <NewTaskButton records={records} />
@@ -261,7 +318,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       <>
       <TaskGroup label={t("sidebar:taskBoard.needsYou")} count={groups.needsYou.length}>
         {groups.needsYou.length > 0 ? (
-          groups.needsYou.map(renderCard)
+          groups.needsYou.map(renderEntry)
         ) : (
           <div className="px-2 py-1.5 text-xs" style={{ color: "var(--app-text-tertiary)" }}>
             {t("sidebar:taskBoard.allClear")}
@@ -276,7 +333,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
           open={workingOpen}
           onToggle={() => setWorkingOpen((v) => !v)}
         >
-          {groups.working.map(renderCard)}
+          {groups.working.map(renderEntry)}
         </TaskGroup>
       )}
 
@@ -287,7 +344,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
           open={settledOpen}
           onToggle={() => setSettledOpen((v) => !v)}
         >
-          {groups.settled.map(renderCard)}
+          {groups.settled.map(renderEntry)}
         </TaskGroup>
       )}
       </>
@@ -349,6 +406,38 @@ function NewTaskButton({ records }: { records: LaunchRecord[] }) {
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  );
+}
+
+interface WorkerToggleProps {
+  open: boolean;
+  onToggle: () => void;
+  /** 名下有 worker 等你处理：高亮提示（worker 折叠着也看得见） */
+  highlight: boolean;
+  label: string;
+  summary?: string;
+  icon?: ReactNode;
+  /** master 卡下方的汇总行缩进，与卡片内容对齐 */
+  indent?: boolean;
+}
+
+/** master 下方「N 个 worker · M 等你处理」的折叠行；也是孤儿组（直接派发 / master 已结束）的组头。 */
+function WorkerToggle({ open, onToggle, highlight, label, summary, icon, indent }: WorkerToggleProps) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      data-needs-you={highlight || undefined}
+      className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[length:var(--text-caption)] transition-colors hover:bg-[var(--app-hover)] ${indent ? "ml-3" : ""}`}
+      style={{ color: highlight ? "var(--app-status-warning)" : "var(--app-text-tertiary)" }}
+    >
+      <Chevron className="size-3.5 shrink-0" strokeWidth={1.8} />
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
+      {summary && <span className="ml-auto shrink-0 tabular-nums">{summary}</span>}
+    </button>
   );
 }
 
