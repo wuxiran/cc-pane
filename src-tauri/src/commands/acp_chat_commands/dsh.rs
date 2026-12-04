@@ -60,22 +60,16 @@ pub async fn prepare(app: &AppHandle, spec: &mut AcpLaunchSpec) -> AppResult<()>
     let cwd = spec.cwd.clone();
 
     let (launch, shared) = tauri::async_runtime::spawn_blocking(move || {
-        let workspace_path = workspaces
-            .list_workspaces()
-            .ok()
-            .and_then(|list| workspace_path_for(&list, Path::new(&cwd)));
+        let list = workspaces.list_workspaces().unwrap_or_default();
+        let workspace_path = workspace_path_for(&list, Path::new(&cwd));
+        let skill_dirs = skill_dirs(&app_paths, &list, Some(Path::new(&cwd)));
         let mut materials = DshLaunchSpec {
             project_dir: Some(cwd),
             workspace_path,
             executable_override: executable_override(&settings),
+            skill_dirs,
             ..Default::default()
         };
-        let skills_dir = app_paths.skills_dir().join("builtin");
-        if skills_dir.is_dir() {
-            materials
-                .skill_dirs
-                .push(skills_dir.to_string_lossy().into_owned());
-        }
         DshService::apply_providers(
             &mut materials,
             &providers.list_providers_with_default_secret(),
@@ -131,18 +125,28 @@ fn shared_mcp_servers(urls: std::collections::HashMap<String, String>) -> Vec<Va
 /// 匹配工作空间自己的目录或其下任一（未归档）项目，取最具体的那个；
 /// 都不匹配时 None（落到共享的 "default" home）。
 fn workspace_path_for(workspaces: &[Workspace], cwd: &Path) -> Option<String> {
+    let found = workspace_for(workspaces, cwd);
+    if found.is_none() {
+        warn!(cwd = %cwd.display(), "dsh chat cwd belongs to no workspace; using the default DSH_HOME");
+    }
+    found.map(|workspace| {
+        // 没有目录的工作空间用 id 作稳定身份（名字会改，id 不会）。
+        workspace
+            .path
+            .clone()
+            .unwrap_or_else(|| format!("ccpanes-workspace/{}", workspace.id))
+    })
+}
+
+/// cwd 所属的工作空间：取根目录最深的那个（项目嵌在工作空间目录里时，项目更具体）。
+fn workspace_for<'a>(workspaces: &'a [Workspace], cwd: &Path) -> Option<&'a Workspace> {
     let normalize = |raw: &str| -> PathBuf {
         let path = PathBuf::from(raw);
         std::fs::canonicalize(&path).unwrap_or(path)
     };
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let mut best: Option<(usize, String)> = None;
+    let mut best: Option<(usize, &Workspace)> = None;
     for workspace in workspaces.iter().filter(|ws| ws.archived_at.is_none()) {
-        // 没有目录的工作空间用 id 作稳定身份（名字会改，id 不会）。
-        let identity = workspace
-            .path
-            .clone()
-            .unwrap_or_else(|| format!("ccpanes-workspace/{}", workspace.id));
         let roots = workspace.path.iter().cloned().chain(
             workspace
                 .projects
@@ -160,14 +164,38 @@ fn workspace_path_for(workspaces: &[Workspace], cwd: &Path) -> Option<String> {
                 .as_ref()
                 .is_none_or(|(best_depth, _)| depth > *best_depth)
             {
-                best = Some((depth, identity.clone()));
+                best = Some((depth, workspace));
             }
         }
     }
-    if best.is_none() {
-        warn!(cwd = %cwd.display(), "dsh chat cwd belongs to no workspace; using the default DSH_HOME");
+    best.map(|(_, workspace)| workspace)
+}
+
+/// 交给 dsh `customSkillDirs` 的技能根目录。
+///
+/// dsh 只扫**一层**（`<root>/<name>/SKILL.md`），所以必须指到真正放技能的那层：
+/// 内置技能目录 `skills/builtin` 是个 Claude 插件目录，技能在它的 `skills/` 下；
+/// 指到 `builtin` 本身 dsh 一个都看不到。
+/// 顺序即优先级（同名时前者赢）：工作空间 > 用户安装 > 内置，与 Claude 侧一致。
+pub fn skill_dirs(
+    app_paths: &AppPaths,
+    workspaces: &[Workspace],
+    cwd: Option<&Path>,
+) -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(workspace) = cwd.and_then(|cwd| workspace_for(workspaces, cwd)) {
+        dirs.push(
+            app_paths
+                .workspace_skills_root(&workspace.name)
+                .join("skills"),
+        );
     }
-    best.map(|(_, identity)| identity)
+    dirs.push(app_paths.user_skills_dir());
+    dirs.push(app_paths.skills_dir().join("builtin").join("skills"));
+    dirs.into_iter()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -211,6 +239,34 @@ mod tests {
             Some(outer.to_str().unwrap())
         );
         assert_eq!(workspace_path_for(&list, root.path()), None);
+    }
+
+    #[test]
+    fn skill_dirs_point_at_the_level_dsh_scans() {
+        let data = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(Some(data.path().to_string_lossy().into_owned()));
+        let repo = data.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let builtin = paths.skills_dir().join("builtin").join("skills");
+        let user = paths.user_skills_dir();
+        let ws = paths.workspace_skills_root("ws").join("skills");
+        for dir in [&builtin, &user, &ws] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let list = vec![workspace("ws", None, &[repo.to_str().unwrap()])];
+        let expect = |dirs: &[&PathBuf]| -> Vec<String> {
+            dirs.iter()
+                .map(|d| d.to_string_lossy().into_owned())
+                .collect()
+        };
+        // 工作空间 > 用户 > 内置；内置必须是 builtin/skills 而不是 builtin。
+        assert_eq!(
+            skill_dirs(&paths, &list, Some(&repo)),
+            expect(&[&ws, &user, &builtin])
+        );
+        assert_eq!(skill_dirs(&paths, &list, None), expect(&[&user, &builtin]));
+        std::fs::remove_dir_all(&user).unwrap();
+        assert_eq!(skill_dirs(&paths, &list, None), expect(&[&builtin]));
     }
 
     #[test]

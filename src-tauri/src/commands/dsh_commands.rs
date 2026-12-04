@@ -27,6 +27,7 @@ fn build_spec(
     app_paths: &AppPaths,
     provider_service: &ProviderService,
     settings: &SettingsService,
+    workspaces: &[Workspace],
     project_dir: Option<String>,
     workspace_path: Option<String>,
 ) -> DshLaunchSpec {
@@ -47,12 +48,9 @@ fn build_spec(
         None => warn!("orchestrator endpoint unavailable, starting dsh without ccpanes MCP"),
     }
 
-    // Skills：已由 DefaultSkillService 物化好，这里只是指过去。
-    let skills_dir = app_paths.skills_dir().join("builtin");
-    if skills_dir.is_dir() {
-        spec.skill_dirs
-            .push(skills_dir.to_string_lossy().to_string());
-    }
+    // Skills：工作空间 / 用户安装 / 内置三层，都已物化好，这里只是指过去。
+    let cwd = spec.project_dir.clone().map(std::path::PathBuf::from);
+    spec.skill_dirs = super::dsh_skill_dirs(app_paths, workspaces, cwd.as_deref());
 
     // DSH 路由要把密钥作为环境变量带给子进程：这里读默认账号的密钥（不经过界面）。
     DshService::apply_providers(
@@ -82,10 +80,12 @@ pub async fn start_dsh_instance(
     workspace_service: State<'_, Arc<WorkspaceService>>,
     settings: State<'_, Arc<SettingsService>>,
 ) -> AppResult<DshInstance> {
+    let workspace_list = workspace_service.list_workspaces().unwrap_or_default();
     let mut spec = build_spec(
         &app_paths,
         &provider_service,
         &settings,
+        &workspace_list,
         project_dir,
         workspace_path,
     );
