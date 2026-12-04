@@ -80,7 +80,7 @@ describe("useCCChanStore", () => {
         activeBotId: null,
         appearance: "pet",
         orbSort: "recent",
-        orbHoverSwitch: true,
+        orbHoverSwitch: false,
       });
       expect(state.pets).toEqual(pets);
       expect(state.loaded).toBe(true);
@@ -223,9 +223,9 @@ it("preserves other settings when receiving a partial update", () => {
 it("defaults legacy settings without appearance to the pet and normalizes orb fields", async () => {
   const { normalizeCCChanSettings } = await import("./useCCChanStore");
   const legacy = normalizeCCChanSettings({ defaultPetId: "homie", petSize: 120 } as never);
-  expect(legacy).toMatchObject({ appearance: "pet", orbSort: "recent", orbHoverSwitch: true });
+  expect(legacy).toMatchObject({ appearance: "pet", orbSort: "recent", orbHoverSwitch: false });
   const bogus = normalizeCCChanSettings({ appearance: "ball", orbSort: "x", orbHoverSwitch: "no" } as never);
-  expect(bogus).toMatchObject({ appearance: "pet", orbSort: "recent", orbHoverSwitch: true });
+  expect(bogus).toMatchObject({ appearance: "pet", orbSort: "recent", orbHoverSwitch: false });
   const orb = normalizeCCChanSettings({ appearance: "orb", orbSort: "attention", orbHoverSwitch: false });
   expect(orb).toMatchObject({ appearance: "orb", orbSort: "attention", orbHoverSwitch: false });
 });

@@ -13,6 +13,8 @@
 mod bot_tools;
 #[path = "orchestrator_service/create_worktree.rs"]
 mod create_worktree;
+#[path = "orchestrator_service/dispatch_attribution.rs"]
+mod dispatch_attribution;
 #[path = "orchestrator_service/dispatch_retry.rs"]
 mod dispatch_retry;
 #[path = "orchestrator_service/github_tools.rs"]
@@ -3000,6 +3002,14 @@ struct McpLaunchTaskParams {
     #[serde(skip)]
     #[schemars(skip)]
     inherited_parent_tab_id: Option<String>,
+    /// Internal only: origin of an internal dispatch (workflow stage / retry).
+    #[serde(skip)]
+    #[schemars(skip)]
+    dispatch_origin: Option<cc_panes_core::models::TaskDispatchOrigin>,
+    /// Internal only: chat parent / title carried over from an earlier envelope (retry).
+    #[serde(skip)]
+    #[schemars(skip)]
+    inherited_attribution: Option<dispatch_attribution::InheritedAttribution>,
 }
 
 /// Single-tool Cursor Bridge surface (docs/96). Action enum, not six MCP tools.
@@ -5153,26 +5163,6 @@ impl McpToolHandler {
         }
     }
 
-    /// 派发方所在的稳定 tabId（CCP ID）。优先按信封里的 parentSessionId 找 tab，
-    /// 其次按调用方 launchId（及其会话）找；都找不到时为 None。
-    async fn resolve_dispatcher_tab_id(
-        &self,
-        envelope: &TaskDispatchEnvelope,
-        extensions: &Extensions,
-    ) -> Option<String> {
-        let caller_launch_id = caller_launch_id_from_extensions(extensions);
-        let caller_session = match envelope.parent_session_id.clone() {
-            Some(session_id) => Some(session_id),
-            None => self.resolve_parent_session_from_caller(caller_launch_id.clone()),
-        };
-        tab_messaging::resolve_dispatcher_tab_id(
-            &self.state,
-            caller_launch_id.as_deref(),
-            caller_session.as_deref(),
-        )
-        .await
-    }
-
     /// 推导 parent_session_id：当前 MCP 调用是否来自某个已知 CLI 实例。
     /// caller_launch_id 由 URL query 注入；外部 Claude Code 或 REST 直连时为
     /// None，结果落到顶层。launch_task 与 open_terminal_tab 共用。
@@ -6424,6 +6414,8 @@ impl McpToolHandler {
             result_schema: None,
             binding_metadata: None,
             inherited_parent_tab_id: None,
+            dispatch_origin: None,
+            inherited_attribution: None,
         };
         let raw = self.launch_task(Parameters(launch), extensions).await;
         self.attach_cursor_bridge_launch(&scope.service, &plan, &raw)
@@ -6712,12 +6704,15 @@ impl McpToolHandler {
                 Ok(plan) => plan,
                 Err(error) => return format!("错误: {}", error),
             };
-        plan.envelope.parent_tab_id = choose_parent_tab_id(
-            self.resolve_dispatcher_tab_id(&plan.envelope, &extensions)
-                .await,
+        // 归属：谁派的（终端 / Agent 对话 / Bot / workflow / 恢复 / 重试），写进信封。
+        self.attribute_dispatch(
+            &mut plan.envelope,
+            &extensions,
+            launch.dispatch_origin.take(),
             launch.inherited_parent_tab_id.take(),
-            plan.envelope.parent_tab_id.take(),
-        );
+            launch.inherited_attribution.take(),
+        )
+        .await;
         // TaskDispatchService normalizes resume IDs for the durable envelope. Keep the
         // launcher input in lockstep so the PTY receives the same canonical session ID.
         launch.resume_id = plan.envelope.resume_id.clone();

@@ -648,24 +648,66 @@ pub(super) fn dispatcher_tab_id(
         .or_else(|| caller_tab_id(locations, snapshot, caller_launch_id, None))
 }
 
-/// 派发时解析派发方 tabId（写进信封的 parentTabId）。无调用方身份时不查前端。
-pub(super) async fn resolve_dispatcher_tab_id(
+/// 派发方所在的桌面标签（写进信封的 parentTabId / parentTitle）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DispatcherTab {
+    pub(super) tab_id: String,
+    /// 标签标题（面板树里拿得到时）。
+    pub(super) title: Option<String>,
+}
+
+/// 派发方标签：调用方是 Agent 对话时就是同 id 的对话标签（对话 id = 标签 id）；
+/// 否则按会话 / launchId 找终端标签（见 [`dispatcher_tab_id`]）。
+pub(super) fn dispatcher_tab(
+    locations: Option<&[TabLocation]>,
+    snapshot: Option<&TerminalAdoptionSnapshot>,
+    caller_launch_id: Option<&str>,
+    dispatcher_session_id: Option<&str>,
+    caller_chat_id: Option<&str>,
+) -> Option<DispatcherTab> {
+    let title_of = |tab_id: &str| {
+        locations?
+            .iter()
+            .find(|location| location.tab.id == tab_id)?
+            .tab
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(chat_id) = caller_chat_id {
+        let found = locations?.iter().any(|location| location.tab.id == chat_id);
+        return found.then(|| DispatcherTab {
+            tab_id: chat_id.to_string(),
+            title: title_of(chat_id),
+        });
+    }
+    let tab_id = dispatcher_tab_id(locations, snapshot, caller_launch_id, dispatcher_session_id)?;
+    let title = title_of(&tab_id);
+    Some(DispatcherTab { tab_id, title })
+}
+
+/// 派发时解析派发方标签。无调用方身份时不查前端。
+pub(super) async fn resolve_dispatcher_tab(
     state: &AppState,
     caller_launch_id: Option<&str>,
     dispatcher_session_id: Option<&str>,
-) -> Option<String> {
-    if caller_launch_id.is_none() && dispatcher_session_id.is_none() {
+    caller_chat_id: Option<&str>,
+) -> Option<DispatcherTab> {
+    if caller_launch_id.is_none() && dispatcher_session_id.is_none() && caller_chat_id.is_none() {
         return None;
     }
     let (locations, snapshot) = tokio::join!(
         query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
-    dispatcher_tab_id(
+    dispatcher_tab(
         locations.as_deref(),
         snapshot.ok().as_ref(),
         caller_launch_id,
         dispatcher_session_id,
+        caller_chat_id,
     )
 }
 

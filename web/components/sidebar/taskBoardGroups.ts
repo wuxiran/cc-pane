@@ -59,6 +59,17 @@ function byOldest(a: TaskItem, b: TaskItem): number {
   return a.since - b.since;
 }
 
+/** 一行终端 → 任务项（分类 + 进入当前分类的时刻）。 */
+export function toTaskItem(
+  row: TerminalRowWithWorkspace,
+  attention: Readonly<Record<string, AttentionEntry>>,
+  since: Readonly<Record<string, number>>,
+): TaskItem {
+  const entry = attention[row.tabId];
+  const kind = classifyTask(row, entry);
+  return { ...row, taskKind: kind, since: sinceOf(kind, row, entry, since) };
+}
+
 export function groupTasks(
   rows: readonly TerminalRowWithWorkspace[],
   attention: Readonly<Record<string, AttentionEntry>>,
@@ -66,9 +77,8 @@ export function groupTasks(
 ): TaskBoardGroups {
   const groups: TaskBoardGroups = { needsYou: [], working: [], settled: [] };
   for (const row of rows) {
-    const entry = attention[row.tabId];
-    const kind = classifyTask(row, entry);
-    const item: TaskItem = { ...row, taskKind: kind, since: sinceOf(kind, row, entry, since) };
+    const item = toTaskItem(row, attention, since);
+    const kind = item.taskKind;
     if (kind === "working") groups.working.push(item);
     else if (kind === "settled") groups.settled.push(item);
     else groups.needsYou.push(item);

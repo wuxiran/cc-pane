@@ -54,6 +54,7 @@ mod launch_profile_service;
 mod layout_snapshot_service;
 pub mod library_skill_sets;
 pub mod library_space_service;
+pub mod live_resume_session;
 pub mod login_account;
 pub mod magpie_live;
 pub mod mcp_config_service;

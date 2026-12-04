@@ -153,6 +153,10 @@ impl TaskDispatchService {
                 parent_binding_id: clean_optional(request.parent_binding_id),
                 parent_session_id: clean_optional(request.parent_session_id),
                 parent_tab_id: clean_optional(request.parent_tab_id),
+                origin: None,
+                parent_chat_id: None,
+                parent_title: None,
+                restored_from_binding_id: None,
             },
         })
     }
@@ -209,6 +213,7 @@ fn clean_optional(value: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::TaskDispatchOrigin;
     use cc_cli_adapters::SkillDeliveryMode;
 
     fn request(cli_tool: Option<&str>) -> TaskDispatchRequest {
@@ -416,6 +421,28 @@ mod tests {
         .unwrap();
         assert_eq!(envelope.parent_session_id.as_deref(), Some("pty-old"));
         assert!(envelope.parent_tab_id.is_none());
+    }
+
+    #[test]
+    fn origin_and_chat_parent_round_trip_and_unknown_origin_is_tolerated() {
+        let mut plan = TaskDispatchService::default()
+            .plan(request(Some("codex")))
+            .unwrap();
+        assert!(!plan.envelope.has_parent());
+        plan.envelope.origin = Some(TaskDispatchOrigin::AgentChat);
+        plan.envelope.parent_chat_id = Some("tab-chat".to_string());
+        plan.envelope.parent_title = Some("主控".to_string());
+        assert!(plan.envelope.has_parent());
+        let json = serde_json::to_value(&plan.envelope).unwrap();
+        assert_eq!(json["origin"], "agentChat");
+        assert_eq!(json["parentChatId"], "tab-chat");
+        assert_eq!(json["parentTitle"], "主控");
+        assert!(json.get("restoredFromBindingId").is_none());
+
+        let mut newer = json.clone();
+        newer["origin"] = serde_json::json!("somethingNew");
+        let envelope: TaskDispatchEnvelope = serde_json::from_value(newer).unwrap();
+        assert_eq!(envelope.origin, Some(TaskDispatchOrigin::Unknown));
     }
 
     #[test]

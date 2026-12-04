@@ -13,14 +13,13 @@ import type {
   CliTool,
   ResourceTree,
   SavedSession,
-  SshConnectionInfo,
-  WslLaunchInfo,
   SystemStats,
   Tab,
   TerminalPaneLeaf,
   TerminalPaneNode,
 } from "@/types";
 import { handleErrorSilent } from "@/utils";
+import { resolveAdoptRuntime } from "@/lib/tablessSessions";
 import type { SessionView, WorkspaceGroup } from "./SystemResourcePopover";
 
 const SystemResourcePopover = lazy(() => import("./SystemResourcePopover")
@@ -29,42 +28,7 @@ const SystemResourcePopover = lazy(() => import("./SystemResourcePopover")
 const POLL_INTERVAL_MS = 3_000;
 const GIB = 1024 ** 3;
 
-/**
- * 判断一条待接管会话的运行时指纹是否足以在日后重建。
- * 接管本身只是 reattach 到已存在的 PTY，与运行时无关；但接管后的 tab 一旦被重建，
- * 缺指纹就会在本地错误目录启动。所以指纹不全一律拒绝，不做静默降级。
- *
- * 老记录（migration 26 之前保存的）没有 wslConfig，会走到拒绝分支——这是有意的，
- * 下一次周期保存就会把指纹补上。
- */
-export function resolveAdoptRuntime(
-  saved: SavedSession | undefined,
-):
-  | { ok: true; ssh?: SshConnectionInfo; wsl?: WslLaunchInfo }
-  | { ok: false; kind: string } {
-  const kind = saved?.runtimeKind ?? "local";
-  if (kind === "local") return { ok: true };
-  if (kind === "wsl") {
-    if (!saved?.wslConfig) return { ok: false, kind };
-    try {
-      const wsl = JSON.parse(saved.wslConfig) as WslLaunchInfo;
-      // remotePath 是重建时的 cwd，缺它等于没有指纹
-      return wsl?.remotePath ? { ok: true, wsl } : { ok: false, kind };
-    } catch {
-      return { ok: false, kind };
-    }
-  }
-  if (kind === "ssh") {
-    if (!saved?.sshConfig) return { ok: false, kind };
-    try {
-      const ssh = JSON.parse(saved.sshConfig) as SshConnectionInfo;
-      return ssh?.host ? { ok: true, ssh } : { ok: false, kind };
-    } catch {
-      return { ok: false, kind };
-    }
-  }
-  return { ok: false, kind };
-}
+export { resolveAdoptRuntime };
 
 function formatGib(bytes: number): string {
   const value = Math.round((bytes / GIB) * 10) / 10;

@@ -22,6 +22,8 @@ export interface LaunchRecord {
   providerSelection?: LaunchProviderSelection;
   launchProfileId?: string;
   workspaceSnapshotId?: string;
+  /** 这次启动绑定的 PTY 会话 id（建完会话后回填；旧记录 / 启动失败为空）。 */
+  ptySessionId?: string | null;
 }
 
 export interface SessionState {

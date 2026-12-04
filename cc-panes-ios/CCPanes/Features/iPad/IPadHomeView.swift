@@ -212,7 +212,7 @@ struct IPadHomeView: View {
 
     @ViewBuilder private func launchSheet(_ target: LaunchTarget) -> some View {
         if let link = hub.link(target.computerId), let workspaces = link.workspaces, let mirror = link.mirror {
-            let cards = mirror.state.groups.flatMap(\.cards)
+            let cards = mirror.liveCards
             LaunchSheet(target: target, records: { workspaces.resumable(for: $0) },
                         running: { t in
                             guard let key = t.request.map({ normalizeProjectPath($0.cwd) }) else { return [] }
@@ -227,7 +227,8 @@ struct IPadHomeView: View {
                 let request = try chosen.requireRequest()
                 let grid = launchGrid()
                 let id = try await mirror.launch(request, tool: tool, resumeId: resumeId, grid: grid)
-                TerminalLaunchFit.register(sessionId: id, grid: grid)
+                // 打开的是已在跑的终端（续接去重）时不改它的尺寸：电脑上可能正开着
+                if !mirror.lastLaunchReusedExisting { TerminalLaunchFit.register(sessionId: id, grid: grid) }
                 launching = nil
                 open(DeckItem(terminal: TerminalRoute(sessionId: id, title: request.title, computerId: link.id)))
             }

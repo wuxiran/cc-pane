@@ -49,11 +49,11 @@ targetTemplates:
         BGTaskSchedulerPermittedIdentifiers:
           - com.ccpanes.offline-sync
         NSLocalNetworkUsageDescription: 连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。
-        # 对话输入框语音转录（系统语音识别，支持时只在本机识别）
-        NSMicrophoneUsageDescription: 在对话输入框中用语音输入文字时需要使用麦克风。
+        # 对话输入框 / 终端输入栏语音转录（系统语音识别，支持时只在本机识别）
+        NSMicrophoneUsageDescription: 在对话输入框或终端输入栏中用语音输入文字时需要使用麦克风。
         # 终端输入栏「拍照」：拍完上传到电脑，把图片路径粘进终端
         NSCameraUsageDescription: 拍照后把照片发到电脑上的终端会话（例如给 Claude 看截图）。
-        NSSpeechRecognitionUsageDescription: 把你说的话转写成文字填入对话输入框（支持时只在本机识别，不会自动发送）。
+        NSSpeechRecognitionUsageDescription: 把你说的话转写成文字填入对话输入框或终端输入栏（支持时只在本机识别，不会自动发送）。
         # 配对页「附近的电脑」：浏览桌面端广播的 _ccpanes._tcp（iOS 14+ 未声明的服务类型浏览不到）
         NSBonjourServices:
           - _ccpanes._tcp

@@ -1011,6 +1011,37 @@ impl HistoryRepository {
         }
     }
 
+    /// 同一个 CLI 对话名下的**全部**启动记录（续接过几次就有几条，各自绑着自己的 PTY）。
+    /// 按 resume id 或捕获到的 CLI 会话 id 匹配，最新在前。
+    pub fn list_by_resume_session_id(
+        &self,
+        resume_session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<LaunchRecord>, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {LAUNCH_RECORD_COLUMNS}
+                 FROM launch_history
+                 WHERE resume_session_id = ?1 OR claude_session_id = ?1
+                 ORDER BY launched_at DESC
+                 LIMIT ?2"
+            ))
+            .map_err(|e| {
+                error!(table = "launch_history", resume_session_id = %resume_session_id, err = %e, "SQL prepare list_by_resume_session_id failed");
+                e.to_string()
+            })?;
+        let records = stmt
+            .query_map(
+                rusqlite::params![resume_session_id, limit as i64],
+                map_launch_record,
+            )
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(records)
+    }
+
     pub fn find_by_launch_id(&self, launch_id: &str) -> Result<Option<LaunchRecord>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
         let mut stmt = conn

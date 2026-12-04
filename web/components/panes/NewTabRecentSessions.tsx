@@ -8,17 +8,36 @@ import RecentSessionRow from "@/components/sidebar/RecentSessionRow";
 import { samePath } from "@/components/agentchat/chatPaths";
 import { applyRecentSessionPrefs, useRecentSessionPrefsStore } from "@/stores/useRecentSessionPrefsStore";
 import { useDialogStore } from "@/stores/useDialogStore";
+import { useWorkspacesStore } from "@/stores";
 import { formatRelativeTime } from "@/utils";
-import type { CliTool, OpenTerminalOptions } from "@/types";
+import type { CliTool, OpenTerminalOptions, Workspace } from "@/types";
 
 /** 新标签页上最多列这么多条（置顶的不占名额）。 */
 export const NEW_TAB_RECENT_LIMIT = 8;
 
 type Scope = "project" | "all";
 
-function inProject(session: PaletteSession, projectPath: string): boolean {
-  if (session.kind === "chat") return samePath(session.chat.cwd, projectPath);
-  return samePath(session.entry.cwd, projectPath) || samePath(session.entry.projectPathNorm, projectPath);
+/**
+ * 「本项目」的范围：项目本身 + 它所在工作空间的根目录（在工作空间根上开的对话也算这个项目的，
+ * 与手机端一致）；当前就在工作空间根上时，再带上它下面的各个项目。
+ */
+export function projectScopePaths(projectPath: string, workspaces: readonly Pick<Workspace, "path" | "projects">[]): string[] {
+  const paths = [projectPath];
+  for (const workspace of workspaces) {
+    const root = workspace.path?.trim();
+    const projects = workspace.projects ?? [];
+    if (root && samePath(root, projectPath)) {
+      paths.push(...projects.map((project) => project.path).filter(Boolean));
+    } else if (root && projects.some((project) => samePath(project.path, projectPath))) {
+      paths.push(root);
+    }
+  }
+  return [...new Set(paths)];
+}
+
+function inProject(session: PaletteSession, scope: readonly string[]): boolean {
+  if (session.kind === "chat") return scope.some((path) => samePath(session.chat.cwd, path));
+  return scope.some((path) => samePath(session.entry.cwd, path) || samePath(session.entry.projectPathNorm, path));
 }
 
 export default function NewTabRecentSessions({ projectPath, layoutId }: { projectPath: string; layoutId: string }) {
@@ -29,9 +48,14 @@ export default function NewTabRecentSessions({ projectPath, layoutId }: { projec
   const hidden = useRecentSessionPrefsStore((s) => s.hidden);
   const titles = useRecentSessionPrefsStore((s) => s.titles);
 
+  const workspaces = useWorkspacesStore((s) => s.workspaces);
+  const scopePaths = useMemo(
+    () => (projectPath ? projectScopePaths(projectPath, workspaces) : []),
+    [projectPath, workspaces],
+  );
   const mine = useMemo(
-    () => (projectPath ? all.filter((session) => inProject(session, projectPath)) : []),
-    [all, projectPath],
+    () => (scopePaths.length > 0 ? all.filter((session) => inProject(session, scopePaths)) : []),
+    [all, scopePaths],
   );
   // 这个项目还没有会话时直接列全部，不留一个空的「本项目」。
   const effectiveScope: Scope = mine.length > 0 ? scope : "all";

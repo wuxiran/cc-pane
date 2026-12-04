@@ -57,7 +57,9 @@ struct WorkspaceTabView: View {
         switch route {
         case .terminal(let terminal):
             if let link = hub.link(terminal.computerId), let api = link.api {
-                TerminalScreen(sessionId: terminal.sessionId, title: terminal.title, api: api, canWrite: link.canWrite)
+                // 带上路由里的会话信息（镜像卡打开时有 CLI / 续接 id / 目录）：「更早的对话」、收藏都要用
+                TerminalScreen(sessionId: terminal.sessionId, title: terminal.title, api: api, canWrite: link.canWrite,
+                               meta: terminal.meta, computerId: link.id)
             } else {
                 ProgressView()
             }
@@ -69,7 +71,7 @@ struct WorkspaceTabView: View {
                 ContentUnavailableView("这个工作空间不在了", systemImage: "folder.badge.questionmark")
             }
         case .history(let computerId, let workspaceId):
-            SessionHistoryView(rows: allRows, workspaces: historyWorkspaces(computerId),
+            SessionHistoryView(rows: allRows, favorites: favoriteRows, workspaces: historyWorkspaces(computerId),
                                initialWorkspace: workspaceId, resuming: resuming, onOpen: open)
         }
     }
@@ -127,8 +129,10 @@ struct WorkspaceTabView: View {
         return map
     }
 
+    /// 全部活会话卡：镜像卡 + 镜像里不展示的无标签会话（别处开的、安静了一阵的）——
+    /// 「还活着吗」必须按这一份判，否则会把在跑的对话认成已结束再续接一份。
     private func cards(_ link: ComputerLink) -> [MirrorCard] {
-        (link.mirror?.state.groups ?? []).flatMap(\.cards)
+        link.mirror?.liveCards ?? []
     }
 
     private func rows(_ link: ComputerLink) -> [SessionRow] {
@@ -139,6 +143,17 @@ struct WorkspaceTabView: View {
     /// 全部在线电脑的会话行，按最后活动时间倒序。
     private var allRows: [SessionRow] {
         hub.links.flatMap(rows).sorted { $0.time > $1.time }
+    }
+
+    /// 收藏的对话（收藏顺序）：索引里有的用索引那条，活着的挂上会话卡。
+    private var favoriteRows: [SessionRow] {
+        let favorites = FavoriteStore.shared.items
+        guard !favorites.isEmpty else { return [] }
+        var live: [String: [String: MirrorCard]] = [:]
+        for link in hub.links {
+            live[link.id] = WorkspaceHome.liveCardsByResume(history: link.workspaces?.history ?? [], cards: cards(link))
+        }
+        return WorkspaceHome.favoriteRows(favorites, rows: allRows, liveByComputer: live)
     }
 
     private func visibleWorkspaces(_ link: ComputerLink) -> [Workspace] {
@@ -179,17 +194,8 @@ struct WorkspaceTabView: View {
         Task {
             defer { resuming = nil }
             do {
-                // 续接前按电脑上最新的启动记录 + 会话列表再核一次：这个对话只要还有终端活着就打开它，
+                // mirror.launch 续接前会再问一次电脑：这个对话只要还有终端活着（含没有桌面标签的）就打开它，
                 // 不再续接一份（同一个对话开多个终端会各自往下聊、分叉）
-                if let api = link.api {
-                    await mirror.refresh()
-                    let history = (try? await api.launchHistory(limit: 500)) ?? []
-                    let cards = mirror.state.groups.flatMap(\.cards)
-                    if let card = WorkspaceHome.liveCardsByResume(history: history, cards: cards)[row.entry.sessionId] {
-                        openCard(card, computerId: row.computerId)
-                        return
-                    }
-                }
                 let id = try await mirror.launch(request, tool: tool, resumeId: row.entry.sessionId)
                 push(TerminalRoute(sessionId: id, title: row.title, computerId: row.computerId))
             } catch APIError.forbidden {
@@ -207,8 +213,20 @@ struct WorkspaceTabView: View {
         let all = allRows
         let shown = q.isEmpty ? Array(all.prefix(Self.continueLimit))
                               : Array(all.filter { WorkspaceHome.matches($0, q) }.prefix(Self.searchLimit))
+        let favorites = q.isEmpty ? favoriteRows : []
         return List {
             ForEach(hub.links) { link in notice(link) }
+            if !favorites.isEmpty {
+                Section {
+                    ForEach(favorites) { row in sessionButton(row) }
+                } header: {
+                    HStack {
+                        Text("收藏")
+                        Text("\(favorites.count)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .homeSectionHeader()
+                }
+            }
             if !shown.isEmpty {
                 Section {
                     ForEach(shown) { row in sessionButton(row) }
@@ -247,10 +265,12 @@ struct WorkspaceTabView: View {
         Button { open(row) } label: {
             SessionRowView(row: row, showPlace: showPlace, computer: multi ? hub.name(row.computerId) : nil,
                            busy: resuming == row.id,
-                           unread: row.live.map { hub.marks.isUnread(row.computerId, $0.sessionId) } ?? false)
+                           unread: row.live.map { hub.marks.isUnread(row.computerId, $0.sessionId) } ?? false,
+                           favorite: FavoriteStore.shared.isFavorite(row))
         }
         .tint(.primary)
         .disabled(resuming != nil)
+        .favoriteActions(row)
     }
 
     @ViewBuilder private func workspaceList(_ link: ComputerLink, query q: String) -> some View {
@@ -477,6 +497,26 @@ struct WorkspaceTabView: View {
 }
 
 private extension View {
+    /// 会话行的「收藏 / 取消收藏」：左滑 + 长按菜单。没有对话 id（不能续接的 CLI）的行不给。
+    @ViewBuilder func favoriteActions(_ row: SessionRow) -> some View {
+        if let favorite = FavoriteConversation(row: row) {
+            let on = FavoriteStore.shared.contains(favorite.id)
+            swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button { FavoriteStore.shared.toggle(favorite) } label: {
+                    Label(on ? "取消收藏" : "收藏", systemImage: on ? "star.slash" : "star")
+                }
+                .tint(.yellow)
+            }
+            .contextMenu {
+                Button { FavoriteStore.shared.toggle(favorite) } label: {
+                    Label(on ? "取消收藏" : "收藏", systemImage: on ? "star.slash" : "star")
+                }
+            }
+        } else {
+            self
+        }
+    }
+
     /// 分节标题：不要系统的全大写与小字，和设计稿的「继续 / 工作空间」同级。
     func homeSectionHeader() -> some View {
         font(.headline).foregroundStyle(.primary).textCase(nil)
@@ -490,6 +530,7 @@ struct SessionRowView: View {
     var computer: String?
     var busy = false
     var unread = false
+    var favorite = false
 
     var body: some View {
         let phase = row.phase
@@ -497,6 +538,9 @@ struct SessionRowView: View {
             HStack(spacing: 8) {
                 PhaseDot(phase: phase ?? .exited, size: 8)
                 Text(row.title).font(.body.weight(.semibold)).lineLimit(1)
+                if favorite {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
+                }
                 Spacer(minLength: 6)
                 if busy {
                     ProgressView().controlSize(.small)
@@ -565,6 +609,8 @@ struct SessionHistoryView: View {
     }
 
     let rows: [SessionRow]
+    /// 收藏的对话（「只看收藏」时列它们，含电脑索引里已经没有的）。
+    var favorites: [SessionRow] = []
     let workspaces: [Scope]
     let initialWorkspace: String?
     let resuming: String?
@@ -572,11 +618,13 @@ struct SessionHistoryView: View {
     @State private var query = ""
     @State private var scopeId: String?
     @State private var seeded = false
+    @State private var favoritesOnly = false
 
     var body: some View {
         let q = WorkspaceHome.normalizedQuery(query)
         let scope = workspaces.first { $0.id == scopeId }
-        let shown = rows.filter { row in
+        let source = favoritesOnly ? favorites.sorted { $0.time > $1.time } : rows
+        let shown = source.filter { row in
             WorkspaceHome.matches(row, q)
                 && (scope.map { $0.computerId == row.computerId && WorkspaceHome.belongs(row, to: $0.workspace) } ?? true)
         }
@@ -585,10 +633,12 @@ struct SessionHistoryView: View {
                 Section(group.label) {
                     ForEach(group.rows) { row in
                         Button { onOpen(row) } label: {
-                            SessionRowView(row: row, showPlace: scope == nil, busy: resuming == row.id)
+                            SessionRowView(row: row, showPlace: scope == nil, busy: resuming == row.id,
+                                           favorite: FavoriteStore.shared.isFavorite(row))
                         }
                         .tint(.primary)
                         .disabled(resuming != nil)
+                        .favoriteActions(row)
                     }
                 }
             }
@@ -596,7 +646,10 @@ struct SessionHistoryView: View {
         .listStyle(.insetGrouped)
         .overlay {
             if shown.isEmpty {
-                if q.isEmpty {
+                if favoritesOnly, q.isEmpty {
+                    ContentUnavailableView("还没有收藏的对话", systemImage: "star",
+                                           description: Text("在会话上左滑或长按，选「收藏」"))
+                } else if q.isEmpty {
                     ContentUnavailableView("这里还没有会话记录", systemImage: "clock")
                 } else {
                     ContentUnavailableView.search(text: query)
@@ -609,12 +662,14 @@ struct SessionHistoryView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Toggle(isOn: $favoritesOnly) { Label("只看收藏", systemImage: "star") }
                     Picker("工作空间", selection: $scopeId) {
                         Text("全部工作空间").tag(String?.none)
                         ForEach(workspaces) { Text($0.workspace.displayName).tag(Optional($0.id)) }
                     }
                 } label: {
-                    Label(scope?.workspace.displayName ?? "全部", systemImage: "line.3.horizontal.decrease.circle")
+                    Label(favoritesOnly ? "收藏" : (scope?.workspace.displayName ?? "全部"),
+                          systemImage: favoritesOnly ? "star.fill" : "line.3.horizontal.decrease.circle")
                         .labelStyle(.titleAndIcon)
                 }
             }

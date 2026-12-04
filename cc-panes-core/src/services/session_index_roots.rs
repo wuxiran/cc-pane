@@ -146,7 +146,7 @@ pub(super) fn registered_projects(workspace_service: &WorkspaceService) -> Vec<R
 }
 
 fn registered_projects_for_workspace(workspace: &Workspace) -> Vec<RegisteredProject> {
-    workspace
+    let mut registered: Vec<RegisteredProject> = workspace
         .projects
         .iter()
         .flat_map(|project| {
@@ -175,7 +175,46 @@ fn registered_projects_for_workspace(workspace: &Workspace) -> Vec<RegisteredPro
             }
             variants
         })
-        .collect()
+        .collect();
+    if let Some(root) = workspace_root_entry(workspace, &registered) {
+        registered.push(root);
+    }
+    registered
+}
+
+/// 工作空间根目录本身也是一个归属点：在根上开的对话（不在任何项目目录里）记到这个工作空间名下。
+/// 项目目录更长、最长前缀匹配优先，所以项目里的会话不受影响。根是家目录 / 文件系统根这类
+/// 过宽路径时不登记，免得把无关会话全揽进来。
+fn workspace_root_entry(
+    workspace: &Workspace,
+    projects: &[RegisteredProject],
+) -> Option<RegisteredProject> {
+    let root = workspace
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let canonical = normalize_path(root);
+    let too_broad = canonical.trim_end_matches('/').matches('/').count() < 2
+        || dirs::home_dir()
+            .is_some_and(|home| normalize_path(&home.to_string_lossy()) == canonical);
+    if too_broad
+        || projects
+            .iter()
+            .any(|project| project.match_path_norm == canonical)
+    {
+        return None;
+    }
+    Some(RegisteredProject {
+        match_path_norm: canonical.clone(),
+        project_path_norm: canonical,
+        project_name: workspace
+            .alias
+            .clone()
+            .unwrap_or_else(|| workspace.name.clone()),
+        workspace_name: workspace.name.clone(),
+        wsl_distro: workspace.wsl.as_ref().and_then(|wsl| wsl.distro.clone()),
+    })
 }
 
 pub(super) fn normalize_path(path: &str) -> String {
@@ -307,6 +346,48 @@ mod tests {
             project_name: name.to_string(),
             workspace_name: "ws".to_string(),
             wsl_distro: distro.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn workspace_root_sessions_belong_to_the_workspace_but_projects_win() {
+        let workspace: crate::models::Workspace = serde_json::from_value(serde_json::json!({
+            "id": "w1",
+            "name": "sub2api-product",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "path": "/Users/u/Drive/workspace/sub2api-product",
+            "projects": [{ "id": "p1", "path": "/Users/u/Drive/workspace/sub2api-product/api" }],
+        }))
+        .expect("workspace json");
+        let registered = super::registered_projects_for_workspace(&workspace);
+        let root = local_root();
+        let at_root = match_registered_project(
+            &normalize_path("/Users/u/Drive/workspace/sub2api-product"),
+            &registered,
+            &root,
+        )
+        .expect("workspace root attributed");
+        assert_eq!(at_root.workspace_name, "sub2api-product");
+        let in_project = match_registered_project(
+            &normalize_path("/Users/u/Drive/workspace/sub2api-product/api/src"),
+            &registered,
+            &root,
+        )
+        .expect("project attributed");
+        assert_eq!(in_project.project_name, "api");
+
+        let mut broad = workspace.clone();
+        broad.path = Some("/".to_string());
+        assert_eq!(super::registered_projects_for_workspace(&broad).len(), 1);
+    }
+
+    fn local_root() -> ScanRoot {
+        ScanRoot {
+            cli_tool: "claude",
+            path: std::path::PathBuf::from("projects"),
+            source: "local",
+            wsl_distro: None,
+            wsl_default_distro: false,
         }
     }
 

@@ -237,9 +237,11 @@ struct MirrorTabView: View {
                     }
                     .cardRow(top: 6, bottom: 2)
                 }
-                // 编排：放在「全部」页（只有一页时放在该页）顶部；只看未读时不显示
-                if !unreadOnly, id == nil || resolved.pageIds.count <= 1 {
-                    orchestrationSection
+                // 编排：「全部」页（只有一页时即该页）列出全部分组，没有时给一行空态；
+                // 布局页只列与该页有关的分组（master 或 worker 在本页）。只看未读时不显示。
+                if !unreadOnly {
+                    let allPage = id == nil || resolved.pageIds.count <= 1
+                    orchestrationSection(touching: allPage ? nil : Set(scoped.flatMap(\.cards).map(\.sessionId)))
                 }
                 if unreadOnly {
                     ForEach(unread) { item in row(item.card, computerId: item.computerId).id(item.id) }
@@ -443,13 +445,19 @@ struct MirrorTabView: View {
         return result
     }
 
-    @ViewBuilder private var orchestrationSection: some View {
+    /// - sessionIds：nil = 全部分组（无分组时显示一行空态，让入口可被发现）；否则只列与这些卡有关的分组。
+    @ViewBuilder private func orchestrationSection(touching sessionIds: Set<String>?) -> some View {
         let indexes = orchestrationIndexes
-        let groups = scopedLinks.flatMap { indexes[$0.id]?.groups ?? [] }
+        let groups = scopedLinks.flatMap { link -> [OrchestrationGroup] in
+            guard let index = indexes[link.id] else { return [] }
+            return sessionIds.map { index.groups(touching: $0) } ?? index.groups
+        }
+        let anyOnline = scopedLinks.contains { $0.status.isOnline }
         if !groups.isEmpty {
             let multi = scopedLinks.count > 1
+            let masters = groups.filter { $0.kind == .live }.count
             SectionLabel(title: "编排", systemImage: "point.3.connected.trianglepath.dotted",
-                         trailing: "\(groups.filter { $0.master != nil }.count) 个 master")
+                         trailing: masters > 0 ? "\(masters) 个 master" : "\(groups.count) 组")
                 .cardRow(top: 10, bottom: 0)
             ForEach(groups, id: \.listId) { group in
                 OrchestrationGroupCard(
@@ -465,6 +473,14 @@ struct MirrorTabView: View {
                 )
                 .cardRow()
             }
+        } else if sessionIds == nil, anyOnline, !resolved.groups.isEmpty {
+            SectionLabel(title: "编排", systemImage: "point.3.connected.trianglepath.dotted")
+                .cardRow(top: 10, bottom: 0)
+            Text("最近没有派发的任务")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardRow(top: 2, bottom: 4)
         }
     }
 

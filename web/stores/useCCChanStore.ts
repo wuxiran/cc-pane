@@ -25,7 +25,7 @@ export const DEFAULT_CCCHAN_SETTINGS: CCChanSettings = {
   activeBotId: null,
   appearance: "pet",
   orbSort: "recent",
-  orbHoverSwitch: true,
+  orbHoverSwitch: false,
 };
 
 /** 旧版本设置里已删除的字段：读到就丢掉，不再写回。 */
@@ -79,7 +79,7 @@ export function normalizeCCChanSettings(
   merged.activeBotId = botId || null;
   merged.appearance = merged.appearance === "orb" ? "orb" : "pet";
   merged.orbSort = merged.orbSort === "attention" ? "attention" : "recent";
-  merged.orbHoverSwitch = merged.orbHoverSwitch !== false;
+  merged.orbHoverSwitch = merged.orbHoverSwitch === true;
   return merged;
 }
 

@@ -1,13 +1,16 @@
 import Foundation
 
 // 「编排」视图的数据与纯解析逻辑：电脑上的 TaskBinding（dispatch_task / launch_task 派出的 worker）
-// → 归到派发它的 master 会话（终端 tab 里的活卡片）。
+// → 归到派发它的 master（终端 tab 里的活卡片，或 Agent 对话卡）。
 //
 // worker → master 的解析顺序（越靠前越稳定）：
-// 1. 派发信封的 `parentTabId`：桌面标签 id（CCP ID），master 重启 / 恢复后不变 → 同 tabId 的活卡；
-// 2. `parentId`（父 TaskBinding）→ 父绑定当前的 sessionId / tabId → 活卡；
-// 3. 信封的 `parentSessionId`（派发时 master 的 PTY 会话）→ 同会话的活卡（master 重启过就对不上）。
-// 有父信息却都对不上的、仍在跑的 worker 归「来源未知」；完全没有父信息的（手机 / 桌面直接启动）不出现。
+// 1. 派发信封的 `parentChatId`：派发方是 Agent 对话（对话没有 PTY）→ 同 chatId 的对话卡；
+// 2. `parentTabId`：桌面标签 id（CCP ID），master 重启 / 恢复后不变 → 同 tabId 的活卡（或同 id 的对话卡）；
+// 3. `parentId`（父 TaskBinding）→ 父绑定当前的 sessionId / tabId → 活卡；
+// 4. 信封的 `parentSessionId`（派发时 master 的 PTY 会话）→ 同会话的活卡（master 重启过就对不上）。
+// 有父信息却都对不上的 → 「master 已结束」组（同一 master 一组，标题用派发时记下的 parentTitle）；
+// 派发出来但没有任何父信息的 → 「直接派发」组。
+// 每条 worker 只在「还没结束」或「24h 内有更新」时展示。
 
 /// `/api/task-bindings/query` 的一条（只取编排视图要用的字段；metadata 里只读派发信封的父字段）。
 struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
@@ -28,11 +31,20 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
     var parentSessionId: String?
     /// 信封：父 TaskBinding id（与 parentId 同义，旧数据可能只有其一）。
     var parentBindingId: String?
+    /// 信封：派发方是 Agent 对话 / Bot 时的 chatId（新版桌面端才有）。
+    var parentChatId: String?
+    /// 信封：派发时 master 的显示名（master 结束后仍可用来命名分组）。
+    var parentTitle: String?
+    /// 信封：派发来源（terminal / agentChat / bot / workflow / restore / external …）。
+    var origin: String?
+    /// 是派发出来的任务（有派发信封或父绑定）；手工建的 / plan 登记的绑定不算 worker。
+    var isDispatched: Bool
 
     init(id: String, title: String, role: String? = "task", parentId: String? = nil, sessionId: String? = nil,
          tabId: String? = nil, status: String, progress: Int? = nil, createdAt: String? = nil,
          updatedAt: String? = nil, parentTabId: String? = nil, parentSessionId: String? = nil,
-         parentBindingId: String? = nil) {
+         parentBindingId: String? = nil, parentChatId: String? = nil, parentTitle: String? = nil,
+         origin: String? = nil, isDispatched: Bool = true) {
         self.id = id
         self.title = title
         self.role = role
@@ -46,6 +58,10 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
         self.parentTabId = parentTabId
         self.parentSessionId = parentSessionId
         self.parentBindingId = parentBindingId
+        self.parentChatId = parentChatId
+        self.parentTitle = parentTitle
+        self.origin = origin
+        self.isDispatched = isDispatched
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -57,6 +73,9 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
             var parentTabId: String?
             var parentSessionId: String?
             var parentBindingId: String?
+            var parentChatId: String?
+            var parentTitle: String?
+            var origin: String?
         }
         var dispatchEnvelope: Envelope?
     }
@@ -78,13 +97,21 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
         parentTabId = envelope?.parentTabId
         parentSessionId = envelope?.parentSessionId
         parentBindingId = envelope?.parentBindingId
+        parentChatId = envelope?.parentChatId
+        parentTitle = envelope?.parentTitle
+        origin = envelope?.origin
+        isDispatched = envelope != nil || nonEmpty(parentId) != nil
     }
 
     /// 父 TaskBinding id（列字段优先，其次信封）。
     var parentBinding: String? { nonEmpty(parentId) ?? nonEmpty(parentBindingId) }
     /// 有没有任何「谁派的」线索。
     var hasParentHint: Bool {
-        nonEmpty(parentTabId) != nil || parentBinding != nil || nonEmpty(parentSessionId) != nil
+        parentKey != nil
+    }
+    /// 同一个 master 的稳定键（master 已结束时用来归组）。
+    var parentKey: String? {
+        nonEmpty(parentChatId) ?? nonEmpty(parentTabId) ?? nonEmpty(parentSessionId) ?? parentBinding
     }
     var updatedDate: Date? { parseServerTimestamp(updatedAt) ?? parseServerTimestamp(createdAt) }
 }
@@ -188,19 +215,42 @@ struct WorkerCounts: Equatable, Sendable {
     }
 }
 
-/// 一个 master（或「来源未知」）及其 worker。
+/// 编排分组的种类。
+enum OrchestrationGroupKind: Equatable, Sendable {
+    /// master 是电脑上的活卡（终端或 Agent 对话）。
+    case live
+    /// 有父信息，但 master 已不在（会话结束 / 对话关了）。
+    case ended
+    /// 派发出来但没有任何父信息（ctl / 外部派发、旧数据）。
+    case direct
+}
+
+/// 一个 master（或「master 已结束」/「直接派发」）及其 worker。
 struct OrchestrationGroup: Identifiable, Equatable, Sendable {
-    /// master 卡的 sessionId；来源未知 = `OrchestrationGroup.unknownId`。
+    /// live = master 卡的 sessionId（对话卡是 chatId）；ended = `ended:<父键>`；direct = `directId`。
     var id: String
     var computerId: String
-    /// nil = 来源未知。
+    var kind: OrchestrationGroupKind = .live
+    /// nil = master 不在。
     var master: MirrorCard?
+    /// 派发时记下的 master 名（ended 组用）。
+    var recordedTitle: String? = nil
     var workers: [OrchestrationWorker]
 
-    static let unknownId = "__unknown__"
+    static let directId = "__direct__"
     /// 跨电脑唯一（多电脑聚合列表的 id）。
     var listId: String { computerId + "|" + id }
-    var title: String { master?.displayTitle ?? "来源未知" }
+    var title: String {
+        if let master { return master.displayTitle }
+        switch kind {
+        case .direct: return "直接派发"
+        case .live, .ended: return nonEmpty(recordedTitle).map(cleanSessionTitle) ?? "master 已结束"
+        }
+    }
+    /// ended 组有记下的标题时，标题后面再标一句「master 已结束」。
+    var statusNote: String? {
+        kind == .ended && nonEmpty(recordedTitle) != nil ? "master 已结束" : nil
+    }
     var counts: WorkerCounts { WorkerCounts(workers) }
     var latestUpdate: Date? { workers.compactMap(\.binding.updatedDate).max() }
 }
@@ -211,17 +261,28 @@ struct OrchestrationIndex: Equatable, Sendable {
     var masterOfWorker: [String: MirrorCard] = [:]
 
     static let empty = OrchestrationIndex()
+
+    /// 某一页（布局）里的分组：master 或任一 worker 的卡在该页。
+    func groups(touching sessionIds: Set<String>) -> [OrchestrationGroup] {
+        groups.filter { group in
+            if let master = group.master, sessionIds.contains(master.sessionId) { return true }
+            return group.workers.contains { worker in
+                worker.card.map { sessionIds.contains($0.sessionId) } ?? false
+            }
+        }
+    }
 }
 
 enum OrchestrationResolver {
-    /// 「最近」窗口：master 名下 worker 都已结束时，最近这么久有更新仍展示。
+    /// 「最近」窗口：已结束的 worker 最近这么久有更新仍展示；还没结束的一直展示。
     static let recentWindow: TimeInterval = 24 * 3600
 
     /// - bindings：服务端顺序（新→旧）；同一会话多条绑定只取最新。
-    /// - cards：这台电脑当前全部活卡（布局 / 手机远程 / 未归入布局）。
+    /// - cards：这台电脑当前全部活卡（布局 / 手机远程 / 未归入布局；含 Agent 对话卡）。
     static func resolve(bindings: [TaskBindingSummary], cards: [MirrorCard], computerId: String = "",
                         now: Date) -> OrchestrationIndex {
         let terminals = cards.filter { !$0.isAgentChat }
+        let chatById = Dictionary(cards.filter(\.isAgentChat).map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         let cardBySession = Dictionary(terminals.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         var cardsByTab: [String: [MirrorCard]] = [:]
         for card in terminals {
@@ -230,12 +291,15 @@ enum OrchestrationResolver {
         let bindingById = Dictionary(bindings.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         func card(inTab tab: String?, preferring session: String?) -> MirrorCard? {
-            guard let tab = nonEmpty(tab), let candidates = cardsByTab[tab], !candidates.isEmpty else { return nil }
+            guard let tab = nonEmpty(tab) else { return nil }
+            // 桌面 Agent 对话：chatId 就是它的标签 id
+            guard let candidates = cardsByTab[tab], !candidates.isEmpty else { return chatById[tab] }
             if let session, let exact = candidates.first(where: { $0.sessionId == session }) { return exact }
             return candidates.first(where: \.isActiveLeaf) ?? candidates.first
         }
 
         func master(of binding: TaskBindingSummary) -> MirrorCard? {
+            if let chat = nonEmpty(binding.parentChatId).flatMap({ chatById[$0] }) { return chat }
             if let byTab = card(inTab: binding.parentTabId, preferring: binding.parentSessionId) { return byTab }
             if let parentId = binding.parentBinding, let parent = bindingById[parentId] {
                 if let session = nonEmpty(parent.sessionId), let live = cardBySession[session] { return live }
@@ -245,48 +309,63 @@ enum OrchestrationResolver {
             return nil
         }
 
+        func recordedTitle(of binding: TaskBindingSummary) -> String? {
+            nonEmpty(binding.parentTitle) ?? binding.parentBinding.flatMap { bindingById[$0]?.title }
+        }
+
         var seenSessions = Set<String>()
         var grouped: [String: [OrchestrationWorker]] = [:]
-        var masters: [String: MirrorCard] = [:]
+        var meta: [String: (kind: OrchestrationGroupKind, master: MirrorCard?, title: String?)] = [:]
         var order: [String] = []
         var index = OrchestrationIndex()
 
-        for binding in bindings where binding.hasParentHint {
+        for binding in bindings where binding.isDispatched {
             if let session = nonEmpty(binding.sessionId) {
                 guard seenSessions.insert(session).inserted else { continue } // 同会话的旧绑定（重派 / 续接）
             }
             let workerCard = nonEmpty(binding.sessionId).flatMap { cardBySession[$0] }
             let worker = OrchestrationWorker(binding: binding, card: workerCard,
                                              state: state(of: binding, card: workerCard))
-            let resolved = master(of: binding)
-            if let resolved, resolved.sessionId == workerCard?.sessionId { continue } // 自己派给自己：不成组
-            let key = resolved?.sessionId ?? OrchestrationGroup.unknownId
-            if let resolved {
-                masters[key] = resolved
+            guard isRecent(worker, now: now) else { continue }
+            let key: String
+            if let resolved = master(of: binding) {
+                if resolved.sessionId == workerCard?.sessionId { continue } // 自己派给自己：不成组
+                key = resolved.sessionId
+                meta[key] = (.live, resolved, nil)
                 if let workerCard { index.masterOfWorker[workerCard.sessionId] = resolved }
-            } else if !worker.state.isActive {
-                continue // 来源未知里只放还在跑的，已结束的旧数据不占位
+            } else if let parentKey = binding.parentKey {
+                key = "ended:" + parentKey
+                let title = meta[key]?.title ?? recordedTitle(of: binding)
+                meta[key] = (.ended, nil, title)
+            } else {
+                key = OrchestrationGroup.directId
+                meta[key] = (.direct, nil, nil)
             }
             if grouped[key] == nil { order.append(key) }
             grouped[key, default: []].append(worker)
         }
 
+        // 活 master 自己的绑定不再出现在「直接派发 / master 已结束」里（它已经是一张 master 卡）
+        let liveMasters = Set(order.filter { meta[$0]?.kind == .live })
         index.groups = order.compactMap { key -> OrchestrationGroup? in
-            let workers = (grouped[key] ?? []).sorted(by: workerOrder)
-            let group = OrchestrationGroup(id: key, computerId: computerId, master: masters[key], workers: workers)
-            return isVisible(group, now: now) ? group : nil
+            guard let info = meta[key] else { return nil }
+            var workers = grouped[key] ?? []
+            if info.kind != .live {
+                workers.removeAll { worker in worker.card.map { liveMasters.contains($0.sessionId) } ?? false }
+            }
+            guard !workers.isEmpty else { return nil }
+            return OrchestrationGroup(id: key, computerId: computerId, kind: info.kind, master: info.master,
+                                      recordedTitle: info.title, workers: workers.sorted(by: workerOrder))
         }
         .sorted(by: groupOrder)
         return index
     }
 
-    /// 有未结束的 worker，或最近 24h 内有 worker 更新。
-    static func isVisible(_ group: OrchestrationGroup, now: Date) -> Bool {
-        if group.workers.contains(where: { $0.state.isActive }) { return true }
-        return group.workers.contains { worker in
-            guard let updated = worker.binding.updatedDate else { return false }
-            return now.timeIntervalSince(updated) <= recentWindow
-        }
+    /// 还没结束，或最近 24h 内有更新。
+    static func isRecent(_ worker: OrchestrationWorker, now: Date) -> Bool {
+        if worker.state.isActive { return true }
+        guard let updated = worker.binding.updatedDate else { return false }
+        return now.timeIntervalSince(updated) <= recentWindow
     }
 
     static func state(of binding: TaskBindingSummary, card: MirrorCard?) -> WorkerState {
@@ -309,9 +388,17 @@ enum OrchestrationResolver {
         return (a.binding.updatedDate ?? .distantPast) > (b.binding.updatedDate ?? .distantPast)
     }
 
-    /// 等你的在前，其次在跑多的，再按最近更新；来源未知垫底。
+    private static func kindRank(_ kind: OrchestrationGroupKind) -> Int {
+        switch kind {
+        case .live: 0
+        case .ended: 1
+        case .direct: 2
+        }
+    }
+
+    /// 活 master 在前，其次「master 已结束」，「直接派发」垫底；同类里等你的在前，其次在跑多的，再按最近更新。
     private static func groupOrder(_ a: OrchestrationGroup, _ b: OrchestrationGroup) -> Bool {
-        if (a.master == nil) != (b.master == nil) { return a.master != nil }
+        if a.kind != b.kind { return kindRank(a.kind) < kindRank(b.kind) }
         let ca = a.counts, cb = b.counts
         if (ca.waiting > 0) != (cb.waiting > 0) { return ca.waiting > 0 }
         let activeA = ca.running + ca.waiting + ca.idle, activeB = cb.running + cb.waiting + cb.idle
