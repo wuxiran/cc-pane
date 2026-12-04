@@ -2,12 +2,14 @@
 //!
 //! - `store`：`<data_dir>/push/registrations.json`，登记绑在已配对设备令牌上；
 //! - `watcher`：拉 `get_all_status()` 快照比对相位，产出「做完 / 等输入 / 退出」事件；
+//! - `policy`：按手机上报的关注范围筛选（编排 worker 冒泡到 master），每台手机限流合并；
 //! - `apns`：HTTP/2 + ES256 JWT 发送器，配置见 `apns.rs` 模块文档。
 //!
 //! 没有 APNs 配置时登记照常受理（手机拿到开发者账号签名前也能先登记），监视器不启动，
 //! 启动日志里写明原因。
 
 pub mod apns;
+pub mod policy;
 pub mod store;
 pub mod watcher;
 
@@ -15,10 +17,14 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use cc_panes_core::services::{DeviceTokenService, LaunchHistoryService, TerminalBackend};
+use cc_panes_core::models::task_binding::TaskBindingQuery;
+use cc_panes_core::services::{
+    DeviceTokenService, LaunchHistoryService, TaskBindingService, TerminalBackend,
+};
 
 use self::apns::{ApnsClient, ConfigError, Notification, SendOutcome};
-use self::store::PushStore;
+use self::policy::{Candidate, CandidateKind, Coalescer, Outgoing, SessionGraph};
+use self::store::{PushRegistration, PushStore};
 use self::watcher::{PushEvent, TransitionTracker};
 
 pub const PUSH_DIR: &str = "push";
@@ -47,6 +53,7 @@ pub fn init(
     backend: Arc<dyn TerminalBackend>,
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
+    task_bindings: Arc<TaskBindingService>,
 ) {
     let push_dir = data_dir.join(PUSH_DIR);
     let store = PushStore::in_dir(&push_dir);
@@ -78,22 +85,32 @@ pub fn init(
         return;
     }
     if hub.apns.is_some() {
-        tokio::spawn(run_watcher(hub, backend, launch_history, device_tokens));
+        tokio::spawn(run_watcher(Services {
+            hub,
+            backend,
+            launch_history,
+            device_tokens,
+            task_bindings,
+        }));
     }
 }
 
-async fn run_watcher(
+struct Services {
     hub: Arc<PushHub>,
     backend: Arc<dyn TerminalBackend>,
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
-) {
+    task_bindings: Arc<TaskBindingService>,
+}
+
+async fn run_watcher(services: Services) {
     let mut tracker = TransitionTracker::new();
+    let mut coalescer = Coalescer::new();
     let mut interval = tokio::time::interval(POLL_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let poll_backend = backend.clone();
+        let poll_backend = services.backend.clone();
         let statuses =
             match tokio::task::spawn_blocking(move || poll_backend.get_all_status()).await {
                 Ok(Ok(statuses)) => statuses,
@@ -103,40 +120,163 @@ async fn run_watcher(
                 }
                 Err(_) => continue,
             };
-        let events = tracker.observe(Instant::now(), &statuses);
-        if events.is_empty() || hub.store.list().is_empty() {
-            continue;
+        let now = Instant::now();
+        let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        let events = tracker.observe(now, now_ms, &statuses);
+        let registrations = services.hub.store.list();
+        if !events.is_empty() && !registrations.is_empty() {
+            let graph = build_graph(&services, &events).await;
+            for event in &events {
+                let Some(candidate) = policy::route(event, &graph) else {
+                    continue;
+                };
+                for registration in &registrations {
+                    if policy::wants(registration.watch.as_ref(), &candidate, &graph) {
+                        coalescer.offer(&registration.device_token, candidate.clone());
+                    }
+                }
+            }
         }
-        for event in events {
-            let notification = describe_event(&event, &launch_history, device_tokens.instance_id());
-            deliver(&hub, &device_tokens, &notification).await;
+        for (device_token, outgoing) in coalescer.drain(now) {
+            let Some(registration) = registrations
+                .iter()
+                .find(|r| r.device_token == device_token)
+            else {
+                coalescer.forget(&device_token);
+                continue;
+            };
+            let notification = describe(&services, &outgoing).await;
+            if !deliver(&services, registration, &notification).await {
+                coalescer.forget(&device_token);
+            }
         }
     }
 }
 
-/// 标题：项目名 · CLI（启动记录里查），查不到用通用名。
-fn describe_event(
-    event: &PushEvent,
-    launch_history: &LaunchHistoryService,
-    instance_id: Option<String>,
-) -> Notification {
-    let record = launch_history
-        .find_by_pty_session_id(&event.session_id)
-        .ok()
-        .flatten();
-    let title = notification_title(
+/// 这批事件涉及的会话关系：编排父子（最近的任务绑定）+ resume id（启动记录）。
+async fn build_graph(services: &Services, events: &[PushEvent]) -> SessionGraph {
+    let task_bindings = services.task_bindings.clone();
+    let launch_history = services.launch_history.clone();
+    let sessions: Vec<String> = events.iter().map(|e| e.session_id.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        let mut graph = SessionGraph::default();
+        let bindings = task_bindings
+            .query(TaskBindingQuery {
+                limit: Some(500),
+                ..TaskBindingQuery::default()
+            })
+            .map(|result| result.items)
+            .unwrap_or_default();
+        let session_of_binding: std::collections::HashMap<&str, &str> = bindings
+            .iter()
+            .filter_map(|b| Some((b.id.as_str(), b.session_id.as_deref()?)))
+            .collect();
+        for binding in &bindings {
+            let envelope = binding
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("dispatchEnvelope"));
+            let field = |name: &str| {
+                envelope
+                    .and_then(|e| e.get(name))
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+            };
+            let parent_binding = field("parentBindingId").or(binding.parent_id.as_deref());
+            let has_parent = parent_binding.is_some()
+                || ["parentSessionId", "parentTabId", "parentChatId"]
+                    .iter()
+                    .any(|name| field(name).is_some());
+            let Some(worker_session) = binding.session_id.as_deref() else {
+                continue;
+            };
+            if !has_parent {
+                continue;
+            }
+            graph.workers.insert(worker_session.to_string());
+            // master 的 PTY：信封里记的 parentSessionId 优先，其次父绑定当前的会话
+            let master = field("parentSessionId")
+                .or_else(|| parent_binding.and_then(|id| session_of_binding.get(id).copied()));
+            if let Some(master) = master.filter(|m| *m != worker_session) {
+                graph
+                    .master_of
+                    .insert(worker_session.to_string(), master.to_string());
+                graph.masters.insert(master.to_string());
+            }
+        }
+        for session in sessions {
+            if let Some(resume) = launch_history
+                .find_by_pty_session_id(&session)
+                .ok()
+                .flatten()
+                .and_then(|record| record.resume_session_id)
+            {
+                graph.resume_of.insert(session, resume);
+            }
+        }
+        graph
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 一条（或合并后的）推送的文案。
+async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
+    let instance_id = services.device_tokens.instance_id();
+    let (lead, sessions) = match outgoing {
+        Outgoing::Single(candidate) => (candidate, 1),
+        Outgoing::Summary { lead, sessions } => (lead, *sessions),
+    };
+    let launch_history = services.launch_history.clone();
+    let session_id = lead.session_id.clone();
+    let record = tokio::task::spawn_blocking(move || {
+        launch_history
+            .find_by_pty_session_id(&session_id)
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten();
+    let name = notification_title(
         record.as_ref().map(|r| r.project_name.as_str()),
         record.as_ref().map(|r| r.cli_tool.as_str()),
     );
+    let (title, body, category) = candidate_text(lead, &name);
+    let (title, body) = if sessions > 1 {
+        (
+            format!("{sessions} 个会话有更新"),
+            format!("{title}：{body}"),
+        )
+    } else {
+        (title, body)
+    };
     Notification {
         title,
-        body: event.kind.body(),
-        session_id: event.session_id.clone(),
-        category: event.kind.category().to_string(),
+        body,
+        session_id: lead.session_id.clone(),
+        category: category.to_string(),
         computer_instance_id: instance_id,
     }
 }
 
+/// 单条候选的（标题，正文，分类）。worker 冒泡：「编排 · X」「N 个 worker 等你处理」。
+fn candidate_text(candidate: &Candidate, name: &str) -> (String, String, &'static str) {
+    match &candidate.kind {
+        CandidateKind::Own(kind) => (name.to_string(), kind.body(), kind.category()),
+        CandidateKind::Workers { failed, count } => (
+            format!("编排 · {name}"),
+            if *failed {
+                format!("{count} 个 worker 出错了")
+            } else {
+                format!("{count} 个 worker 等你处理")
+            },
+            if *failed { "exited" } else { "waiting" },
+        ),
+    }
+}
+
+/// 标题：项目名 · CLI（启动记录里查），查不到用通用名。
 pub fn notification_title(project: Option<&str>, cli_tool: Option<&str>) -> String {
     let project = project.map(str::trim).filter(|p| !p.is_empty());
     let cli = cli_tool.map(str::trim).filter(|c| !c.is_empty());
@@ -148,53 +288,87 @@ pub fn notification_title(project: Option<&str>, cli_tool: Option<&str>) -> Stri
     }
 }
 
-async fn deliver(hub: &PushHub, device_tokens: &DeviceTokenService, notification: &Notification) {
+/// 发给一台手机。返回 false = 这条登记已不可用（令牌作废 / 设备解绑 / bundle 不符），队列可以丢掉。
+async fn deliver(
+    services: &Services,
+    registration: &PushRegistration,
+    notification: &Notification,
+) -> bool {
+    let hub = &services.hub;
     let Some(apns) = hub.apns.as_ref() else {
-        return;
+        return false;
     };
     // 设备令牌被吊销的登记不再推（登记里存的是令牌记录 id）
-    let paired: std::collections::HashSet<String> =
-        device_tokens.list().into_iter().map(|r| r.id).collect();
-    for registration in hub.store.list() {
-        if !paired.contains(&registration.device_id) {
-            continue;
+    let paired = services
+        .device_tokens
+        .list()
+        .into_iter()
+        .any(|r| r.id == registration.device_id);
+    if !paired {
+        return false;
+    }
+    // 配置里写了 bundleId 时只推这个 App（APNs 密钥属于这个 App 的团队）
+    if apns
+        .default_bundle_id
+        .as_deref()
+        .is_some_and(|bundle| bundle != registration.bundle_id)
+    {
+        return false;
+    }
+    match apns
+        .send(
+            registration.environment,
+            &registration.device_token,
+            &registration.bundle_id,
+            notification,
+        )
+        .await
+    {
+        SendOutcome::Delivered => true,
+        SendOutcome::TokenInvalid => {
+            tracing::info!(
+                token = %store::token_hint(&registration.device_token),
+                "APNs token no longer valid; removing registration"
+            );
+            let _ = hub.store.remove_token(&registration.device_token);
+            false
         }
-        // 配置里写了 bundleId 时只推这个 App（APNs 密钥属于这个 App 的团队）
-        if apns
-            .default_bundle_id
-            .as_deref()
-            .is_some_and(|bundle| bundle != registration.bundle_id)
-        {
-            continue;
-        }
-        let topic = registration.bundle_id.as_str();
-        match apns
-            .send(
-                registration.environment,
-                &registration.device_token,
-                topic,
-                notification,
-            )
-            .await
-        {
-            SendOutcome::Delivered => {}
-            SendOutcome::TokenInvalid => {
-                tracing::info!(
-                    token = %store::token_hint(&registration.device_token),
-                    "APNs token no longer valid; removing registration"
-                );
-                let _ = hub.store.remove_token(&registration.device_token);
-            }
-            SendOutcome::Failed(error) => {
-                tracing::warn!(%error, "APNs send failed");
-            }
+        SendOutcome::Failed(error) => {
+            tracing::warn!(%error, "APNs send failed");
+            true
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::notification_title;
+    use super::policy::{Candidate, CandidateKind};
+    use super::watcher::PushEventKind;
+    use super::{candidate_text, notification_title};
+
+    #[test]
+    fn worker_bubble_text_names_the_master() {
+        let bubble = Candidate {
+            session_id: "m".into(),
+            kind: CandidateKind::Workers {
+                failed: false,
+                count: 2,
+            },
+        };
+        assert_eq!(
+            candidate_text(&bubble, "cc-pane · claude"),
+            (
+                "编排 · cc-pane · claude".to_string(),
+                "2 个 worker 等你处理".to_string(),
+                "waiting"
+            )
+        );
+        let own = Candidate {
+            session_id: "s".into(),
+            kind: CandidateKind::Own(PushEventKind::TurnFinished),
+        };
+        assert_eq!(candidate_text(&own, "x").1, "做完了");
+    }
 
     #[test]
     fn title_prefers_project_and_cli() {

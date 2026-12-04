@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use super::policy::PushWatch;
+
 pub const REGISTRATIONS_FILE: &str = "registrations.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +40,9 @@ pub struct PushRegistration {
     pub environment: ApnsEnvironment,
     pub bundle_id: String,
     pub updated_at: String,
+    /// 手机上报的关注范围（`/api/push/watch`）；旧版 App 没有 = 只推需要处理的（见 `policy::wants`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<PushWatch>,
 }
 
 /// 校验 APNs 设备令牌：十六进制、长度合理（当前 64 位十六进制，Apple 说过可能变长）。
@@ -85,6 +90,17 @@ impl PushStore {
     /// 同一台已配对设备换了 APNs 令牌（重装 App）时替换旧的。
     pub fn upsert(&self, registration: PushRegistration) -> anyhow::Result<()> {
         let mut entries = self.entries.lock();
+        let mut registration = registration;
+        // 重新登记（令牌刷新）不丢已上报的关注范围
+        if registration.watch.is_none() {
+            registration.watch = entries
+                .iter()
+                .find(|entry| {
+                    entry.device_token == registration.device_token
+                        || entry.device_id == registration.device_id
+                })
+                .and_then(|entry| entry.watch.clone());
+        }
         entries.retain(|entry| {
             entry.device_token != registration.device_token
                 && !(entry.device_id == registration.device_id
@@ -92,6 +108,28 @@ impl PushStore {
         });
         entries.push(registration);
         self.persist(&entries)
+    }
+
+    /// 更新某台设备（全部登记）的关注范围。返回更新条数（0 = 还没登记）。
+    pub fn set_watch(&self, device_id: &str, watch: PushWatch) -> anyhow::Result<usize> {
+        let mut entries = self.entries.lock();
+        let mut updated = 0;
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| entry.device_id == device_id)
+        {
+            if entry.watch.as_ref() != Some(&watch) {
+                entry.watch = Some(watch.clone());
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            self.persist(&entries)?;
+        }
+        Ok(entries
+            .iter()
+            .filter(|entry| entry.device_id == device_id)
+            .count())
     }
 
     /// 注销某台设备的登记；`device_token` 给定时只删那一条。返回删除条数。
@@ -149,7 +187,37 @@ mod tests {
             environment: ApnsEnvironment::Sandbox,
             bundle_id: "com.example.app".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            watch: None,
         }
+    }
+
+    #[test]
+    fn watch_is_saved_and_survives_reregistration() {
+        let dir = std::env::temp_dir().join(format!("ccp-push-watch-{}", rand::random::<u64>()));
+        let store = PushStore::in_dir(&dir);
+        let token = "c".repeat(64);
+        assert_eq!(store.set_watch("dev1", PushWatch::default()).unwrap(), 0);
+        store.upsert(registration("dev1", &token)).unwrap();
+        let watch = PushWatch {
+            session_ids: vec!["s1".into()],
+            ..PushWatch::default()
+        };
+        assert_eq!(store.set_watch("dev1", watch.clone()).unwrap(), 1);
+        // App 重新登记（不带 watch）：保留
+        store.upsert(registration("dev1", &token)).unwrap();
+        assert_eq!(store.list()[0].watch.as_ref(), Some(&watch));
+        assert_eq!(
+            PushStore::in_dir(&dir).list()[0].watch.as_ref(),
+            Some(&watch)
+        );
+        // 旧文件（没有 watch 字段）照常读
+        let legacy: PushRegistration = serde_json::from_value(serde_json::json!({
+            "deviceId": "d", "deviceToken": token, "platform": "ios", "environment": "sandbox",
+            "bundleId": "com.example.app", "updatedAt": "x"
+        }))
+        .unwrap();
+        assert!(legacy.watch.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

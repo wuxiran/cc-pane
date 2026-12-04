@@ -19,6 +19,11 @@ extension APIClient {
                               body: Body(deviceToken: deviceToken, environment: environment, bundleId: bundleId))
     }
 
+    /// 上报关注列表（推送只推这些会话；旧版电脑端 404）。
+    func pushWatch(_ payload: PushWatchPayload) async throws {
+        let _: PushRegistrationStatus = try await send("POST", "/api/push/watch", body: payload)
+    }
+
     func unregisterPush(deviceToken: String?) async throws {
         struct Body: Encodable { var deviceToken: String? }
         struct Removed: Decodable { var removed: Int }

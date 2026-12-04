@@ -64,6 +64,8 @@ struct HomeScene<Home: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var router = HomeRouter(tab: HomeTab.initial(), sheet: HomeTab.initialSheet())
     @State private var sceneId = UUID()
+    /// 点开通知后正在等连接就绪、准备跳转的任务（新通知会取代旧的）。
+    @State private var notificationOpen: Task<Void, Never>?
 
     var body: some View {
         @Bindable var router = router
@@ -88,6 +90,8 @@ struct HomeScene<Home: View>: View {
                 case .active:
                     SessionNotifier.shared.becameActive()
                     Task { await hub.refreshAll() }
+                    // 后台 / 冷启动时点的通知：等回到前台再跳（此前 UI 不在屏上，跳转可能被系统快照 / 恢复吃掉）
+                    openPendingNotification()
                 case .background:
                     SessionNotifier.shared.enteredBackground()
                     OfflineSyncBackground.schedule()
@@ -95,16 +99,48 @@ struct HomeScene<Home: View>: View {
                 }
             }
             // 点开会话提醒（本地 / 远程推送）→ 打开该会话终端
-            .onChange(of: SessionNotifier.shared.pendingOpen, initial: true) { _, target in
-                guard let target else { return }
-                SessionNotifier.shared.pendingOpen = nil
-                router.sheet = nil
-                router.open(.terminal(SessionNotifier.shared.route(for: target, hub: hub)))
+            .onChange(of: SessionNotifier.shared.pendingOpen, initial: true) { _, _ in
+                openPendingNotification()
             }
     }
 }
 
 extension HomeScene {
+    /// 取走待打开的通知目标：App 回到前台后，先关掉盖在上面的 sheet / 全屏页，等这台电脑连上、镜像拉到
+    /// （最多 `NotificationOpenGate.timeout`），再切到终端 tab 打开该会话；等不到也照样打开（终端页显示「连接中…」）。
+    func openPendingNotification() {
+        let notifier = SessionNotifier.shared
+        guard let target = notifier.pendingOpen, scenePhase == .active else { return }
+        notifier.pendingOpen = nil
+        notificationOpen?.cancel()
+        router.sheet = nil
+        Self.dismissPresented()
+        let hub = hub
+        let router = router
+        notificationOpen = Task {
+            let start = Date.now
+            while notifier.openStep(for: target, hub: hub, elapsed: Date.now.timeIntervalSince(start)) == .wait {
+                try? await Task.sleep(for: NotificationOpenGate.pollInterval)
+                if Task.isCancelled { return }
+            }
+            guard !Task.isCancelled else { return }
+            router.sheet = nil
+            router.open(.terminal(notifier.route(for: target, hub: hub)))
+        }
+    }
+
+    /// 关掉前台窗口上弹出的一切（各 tab 自己的 sheet、相机全屏页、电脑面板…），让终端 tab 露出来。
+    static func dismissPresented() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes where scene.activationState == .foregroundActive {
+            for window in scene.windows where window.isKeyWindow {
+                window.rootViewController?.presentedViewController.map { _ in
+                    window.rootViewController?.dismiss(animated: false)
+                }
+            }
+        }
+    }
+
     /// 弹 sheet 的电脑面板页。iPad 的「电脑」是侧栏「设备」视图（`IPadHomeView` 接走），不弹 sheet。
     static func sheetPage(_ page: ComputerSheetPage?) -> ComputerSheetPage? {
         #if CCPANES_PAD
