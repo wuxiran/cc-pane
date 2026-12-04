@@ -47,7 +47,9 @@ final class TerminalKeyBarTests: XCTestCase {
                        "iPhone 窄屏不滑动可见的前几个必须是 Claude Code 组合键")
         XCTAssertTrue(primary.contains("ctrl-d") && primary.contains("ctrl-l"))
         XCTAssertFalse(primary.contains { $0.hasPrefix("f") && $0.count <= 3 })
-        XCTAssertEqual(primary.last, "more")
+        XCTAssertEqual(primary.last, "panel", "「更多」面板键在最后")
+        XCTAssertEqual(TerminalKeyBarLayout.spec("panel")?.action, .panel)
+        XCTAssertTrue(primary.contains("more"), "F 键页仍可达")
         // 更多页：F1–F8 + 手势 + 返回
         let more = TerminalKeyBarLayout.more.map(\.id)
         XCTAssertEqual(more.first, "back")

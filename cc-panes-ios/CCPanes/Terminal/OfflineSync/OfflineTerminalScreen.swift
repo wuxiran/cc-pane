@@ -13,8 +13,8 @@ struct TerminalDestination: View {
     var focusRequest = 0
     var onFocusConsumed: ((Int) -> Void)?
     var onTouch: (() -> Void)?
-    /// 等待电脑连上时的占位（iPhone = 转圈，iPad = 带文字的占位）。
-    var waiting: AnyView = AnyView(ProgressView())
+    /// 等待电脑连上时的占位（默认 = 黑底「连接中…」+ 会话标题，iPad 分屏可传自己的占位）。
+    var waiting: AnyView?
     @State private var wentLive = false
 
     var body: some View {
@@ -25,9 +25,30 @@ struct TerminalDestination: View {
                 .onAppear { wentLive = true }
         } else if offline {
             OfflineTerminalScreen(sessionId: sessionId, title: title)
-        } else {
+        } else if let waiting {
             waiting
+        } else {
+            TerminalConnectingView(title: title)
         }
+    }
+}
+
+/// 电脑还没连上（例如点通知从后台回来）时终端页的占位：明确告诉用户在连，连上后自动换成终端。
+struct TerminalConnectingView: View {
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView().tint(.white)
+            Text("连接中…").font(.callout).foregroundStyle(.white.opacity(0.8))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("terminal-connecting")
     }
 }
 

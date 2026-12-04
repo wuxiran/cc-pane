@@ -85,6 +85,7 @@ struct TerminalScreen: View {
                         }
                     }
                     favoriteButton
+                    reminderToggle
                     copyMenu
                     if mode == .reflow {
                         Button("刷新画面", systemImage: "arrow.triangle.2.circlepath") {
@@ -159,6 +160,8 @@ struct TerminalScreen: View {
             router?.immersive += 1
             marks?.beginViewing(session.sessionId)
             SessionNotifier.shared.setViewing(session.sessionId, true)
+            // 在手机上打开过的会话 24 小时内自动关注（会话提醒「关注的会话」范围）
+            SessionNotifier.shared.recordOpened(computerId: computerId, sessionId: session.sessionId)
         }
         .task {
             #if DEBUG
@@ -200,6 +203,22 @@ struct TerminalScreen: View {
         } else {
             Button("收藏对话（还没拿到对话 id）", systemImage: "star") {}
                 .disabled(true)
+        }
+    }
+
+    /// 「提醒我」：这个会话做完 / 等输入 / 退出时是否提醒（覆盖「关注的会话」自动规则；电脑端推送同步）。
+    @ViewBuilder private var reminderToggle: some View {
+        if !computerId.isEmpty {
+            let notifier = SessionNotifier.shared
+            Toggle(isOn: Binding(get: {
+                notifier.remindsMe(computerId: computerId, sessionId: session.sessionId, resumeId: share.resumeId)
+            }, set: { on in
+                notifier.setReminder(computerId: computerId, sessionId: session.sessionId, on)
+                flash(on ? "这个会话有动静时会提醒你" : "这个会话不再提醒")
+            })) {
+                Label("提醒我", systemImage: "bell")
+            }
+            .disabled(!notifier.prefs.enabled)
         }
     }
 

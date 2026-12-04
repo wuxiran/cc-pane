@@ -23,6 +23,25 @@ struct SessionAlert: Equatable, Sendable {
     var title: String
     var kind: SessionAlertKind
     var exitCode: Int?
+    /// 编排 worker 冒泡到 master：涉及的 worker 数（nil = 会话自己的事件）。
+    var workerCount: Int? = nil
+    /// 冒泡的 worker 是出错（否则 = 等你处理）。
+    var workersFailed = false
+    /// 冷却期内攒了多个会话、合成一条时的会话数。
+    var summaryCount: Int? = nil
+
+    /// 通知标题（worker 冒泡：「编排 · master」；合并：「N 个会话有更新」）。
+    var displayTitle: String {
+        if let summaryCount { return "\(summaryCount) 个会话有更新" }
+        return workerCount == nil ? title : "编排 · \(title)"
+    }
+
+    /// 通知正文（合并时带上最急那条的会话名）。
+    var displayBody: String {
+        let own = workerCount == nil ? body : "\(workerCount ?? 1) 个 worker \(workersFailed ? "出错了" : "等你处理")"
+        if summaryCount != nil { return "\(workerCount == nil ? title : "编排 · " + title)：\(own)" }
+        return own
+    }
 
     /// 通知正文：与电脑端 APNs 推送同一套措辞。
     var body: String {
@@ -62,16 +81,25 @@ struct SessionObservation: Equatable, Sendable {
     var title: String
     var phase: SessionPhase
     var exitCode: Int?
+    /// 最后一次输出（电脑端 `lastOutputAt`）；nil = 不知道（当旧会话）。
+    var lastOutputAt: Date? = nil
 }
 
 /// 手机端状态轮询的跃迁检测（纯逻辑）：口径与电脑端 `push/watcher.rs` 一致——
 /// - running → idle 且这一轮至少 `minTurn`：做完了（太短的多半是斜杠命令）；waiting → idle 不算；
 /// - 任意 → waiting：需要输入；任意 → exited：退出；
 /// - 第一次看到的会话只记基线；同一会话 `repeatWindow` 内只提醒一次（退出不受限）；
-/// - 正在看的会话、关掉的种类不提醒（但相位照样记账）。
+/// - 正在看的会话、关掉的种类不提醒（但相位照样记账）；
+/// - 旧会话不提醒：跃迁时最后一次输出已超过 `staleOutput`（或没有输出时间）只记账；
+///   一台电脑两次观测间隔超过 `maxGap`（App 在后台待了很久、断线重连、镜像重同步）→ 这台电脑全部重新记基线，
+///   不把「离开期间发生的变化」当成刚发生的事补发。
 struct SessionAlertTracker: Sendable {
-    static let minTurn: TimeInterval = 10
+    static let staleOutput: TimeInterval = 30 * 60
+    static let maxGap: TimeInterval = 60
+    static let minTurn: TimeInterval = 30
     static let repeatWindow: TimeInterval = 60
+    /// 空闲 → 等输入（没经过「忙」）的抖动：上次提醒后这段时间内不再报。
+    static let flapWindow: TimeInterval = 600
 
     private struct Tracked: Sendable {
         var phase: SessionPhase
@@ -80,12 +108,18 @@ struct SessionAlertTracker: Sendable {
     }
 
     private var sessions: [String: Tracked] = [:]
+    private var lastObserved: [String: Date] = [:]
 
     /// 一台电脑的一次全量观测。返回应提醒的事件；该电脑上不再出现的会话被遗忘。
     mutating func observe(computerId: String, _ observations: [SessionObservation], now: Date,
                           viewing: Set<String>, prefs: SessionAlertPrefs) -> [SessionAlert] {
         var alerts: [SessionAlert] = []
         var seen = Set<String>()
+        let prefix = computerId + "|"
+        if let last = lastObserved[computerId], now.timeIntervalSince(last) > Self.maxGap {
+            sessions = sessions.filter { !$0.key.hasPrefix(prefix) }
+        }
+        lastObserved[computerId] = now
         for obs in observations {
             let key = computerId + "|" + obs.sessionId
             seen.insert(key)
@@ -104,11 +138,14 @@ struct SessionAlertTracker: Sendable {
             case .running:
                 tracked.runningSince = now
                 continue
+            case _ where obs.lastOutputAt.map({ now.timeIntervalSince($0) > Self.staleOutput }) ?? true:
+                continue
             case .idle:
                 guard previous == .running, let since = runningSince,
                       now.timeIntervalSince(since) >= Self.minTurn else { continue }
                 kind = .finished
             case .waiting:
+                if previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
                 kind = .waiting
             case .exited:
                 kind = .exited
@@ -119,7 +156,6 @@ struct SessionAlertTracker: Sendable {
             alerts.append(SessionAlert(computerId: computerId, sessionId: obs.sessionId, title: obs.title,
                                        kind: kind, exitCode: kind == .exited ? obs.exitCode : nil))
         }
-        let prefix = computerId + "|"
         sessions = sessions.filter { !$0.key.hasPrefix(prefix) || seen.contains($0.key) }
         return alerts
     }
@@ -133,7 +169,10 @@ extension SessionObservation {
         for card in state.groups.flatMap(\.cards) where !card.isAgentChat && seen.insert(card.sessionId).inserted {
             out.append(SessionObservation(sessionId: card.sessionId,
                                           title: alertTitle(project: card.projectName, title: card.displayTitle),
-                                          phase: card.phase, exitCode: card.info.exitCode))
+                                          phase: card.phase, exitCode: card.info.exitCode,
+                                          lastOutputAt: card.info.lastOutputAt.map {
+                                              Date(timeIntervalSince1970: TimeInterval($0) / 1000)
+                                          }))
         }
         return out
     }
@@ -184,6 +223,39 @@ struct SessionAlertTarget: Equatable, Sendable {
         if let instance = computerInstanceId,
            let match = computers.first(where: { $0.instanceId == instance }) { return match.id }
         return sessionsByComputer.first { $0.value.contains(sessionId) }?.key
+    }
+}
+
+/// 点开通知后「什么时候真正跳转」：App 刚从后台 / 冷启动回来时连接多半还没恢复、镜像还没拉到，
+/// 这时就跳会解析不出会话在哪台电脑。先等一小会儿（最多 `timeout`），能确定位置就立刻打开；
+/// 等满了也照样打开（终端页显示「连接中…」，连上后自动接上）。纯数据，单测锁住。
+enum NotificationOpenGate {
+    /// 一台电脑此刻的状况。`sessions == nil` = 镜像还没拉到。
+    struct Link: Equatable, Sendable {
+        var id: String
+        var online: Bool
+        var sessions: Set<String>?
+    }
+
+    enum Step: Equatable, Sendable { case wait, open }
+
+    static let timeout: TimeInterval = 4
+    static let pollInterval: Duration = .milliseconds(200)
+
+    /// - `resolvedComputer`：按通知里的电脑 id / 实例 id 已认出的电脑（nil = 认不出，只能靠镜像找）。
+    static func step(target: SessionAlertTarget, resolvedComputer: String?, links: [Link],
+                     elapsed: TimeInterval, timeout: TimeInterval = timeout) -> Step {
+        if elapsed >= timeout || links.isEmpty { return .open }
+        // 哪台在线电脑的镜像里有这个会话 → 位置确定
+        if links.contains(where: { $0.online && $0.sessions?.contains(target.sessionId) == true }) { return .open }
+        // 认出了电脑，且它已在线、镜像已拉到（会话可能已经关了：照样打开，终端页会说明）
+        if let resolvedComputer, let link = links.first(where: { $0.id == resolvedComputer }),
+           link.online, link.sessions != nil {
+            return .open
+        }
+        // 认不出电脑：全部在线电脑的镜像都拉到了还没有 → 不用再等
+        if resolvedComputer == nil, links.allSatisfy({ $0.online && $0.sessions != nil }) { return .open }
+        return .wait
     }
 }
 

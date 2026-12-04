@@ -57,7 +57,7 @@ struct ReflowTerminalView: View {
             }
             if session.canWrite {
                 ReflowInputBar(enabled: session.canWrite, online: session.isInteractive,
-                               busy: hold != nil || !queue.isEmpty,
+                               busy: hold != nil || !queue.isEmpty, cliTool: cliTool,
                                text: $draft, attachments: attachments) { bytes in
                     session.send(bytes)
                 } key: { bytes, label in
@@ -808,6 +808,8 @@ private struct ReflowInputBar: View {
     let online: Bool
     /// CLI 忙或队列里还有：发送会进队列（发送键换成「排队」图标）。
     let busy: Bool
+    /// 会话的 CLI（「更多」面板把对应的快捷键组排在最前）。
+    let cliTool: String?
     @Binding var text: String
     let attachments: [PendingAttachment]
     /// 直接写进终端（方向键 / 翻页：断网时丢弃，补发没有意义）。
@@ -837,6 +839,11 @@ private struct ReflowInputBar: View {
     /// 开始录音时输入框里原有的内容（识别结果接在它后面）；nil = 不在录音。
     @State private var voiceBase: String?
     @Environment(\.scenePhase) private var scenePhase
+    /// 「更多」面板。
+    @State private var showingMore = false
+    /// 锁定的粘滞修饰键：下一个按键栏 / 面板里的键或键盘上敲的字符带上它。
+    @State private var sticky: StickyModifier?
+    @State private var pins = TerminalKeyPins.shared
 
     private struct Key: Identifiable {
         var label: String
@@ -867,16 +874,43 @@ private struct ReflowInputBar: View {
             if !attachments.isEmpty { attachmentStrip }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    if let sticky {
+                        Button { self.sticky = nil } label: {
+                            Label("\(sticky.symbol) 已锁定", systemImage: "xmark.circle.fill")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 36)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8))
+                        .foregroundStyle(.white)
+                        .accessibilityLabel("\(sticky.label) 已锁定，下一个键带上它；点按取消")
+                    }
                     ForEach(keys) { key in
-                        Button(key.label) { press(key) }
-                            .font(.system(size: 14, weight: .medium).monospaced())
-                            .padding(.horizontal, 12)
+                        keyCap(key.label) { press(key) }
+                    }
+                    // 从「更多」面板固定过来的键
+                    ForEach(pins.keys) { key in
+                        keyCap(key.label) { pressExtra(key) }
+                            .accessibilityIdentifier("pinned-key-\(key.id)")
+                    }
+                    Button {
+                        TerminalKeyFeedback.tap()
+                        showingMore = true
+                    } label: {
+                        Image(systemName: "square.grid.3x3.fill")
+                            .font(.system(size: 14, weight: .semibold))
                             .frame(minWidth: 44, minHeight: 36)
                             .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                             .foregroundStyle(.white)
                     }
+                    .accessibilityLabel("更多按键")
+                    .accessibilityIdentifier("terminal-more-keys")
                 }
                 .padding(.horizontal, 8)
+            }
+            .sheet(isPresented: $showingMore) {
+                TerminalMorePanel(cliTool: cliTool, armed: sticky) { key in pressExtra(key) }
             }
             HStack(spacing: 8) {
                 attachMenu
@@ -936,6 +970,7 @@ private struct ReflowInputBar: View {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
         }
+        .onChange(of: text) { old, new in typedWhileSticky(old: old, new: new) }
         // 识别中的文字实时写进输入框（接在开始录音前的内容后面）
         .onChange(of: voice.partial) { _, partial in
             if let base = voiceBase, !partial.isEmpty { text = VoiceDraft.live(partial, after: base) }
@@ -1036,15 +1071,69 @@ private struct ReflowInputBar: View {
         .accessibilityLabel("发送图片或文件")
     }
 
+    private func keyCap(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(label, action: action)
+            .font(.system(size: 14, weight: .medium).monospaced())
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 36)
+            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+    }
+
     private func press(_ key: Key) {
+        TerminalKeyFeedback.tap()
         if key.page != 0 {
             send(pageKeys(key.page > 0))
         } else if let arrow = key.arrow {
-            send((applicationCursor() ? "\u{1b}O" : "\u{1b}[") + String(arrow))
+            let bytes = Array(((applicationCursor() ? "\u{1b}O" : "\u{1b}[") + String(arrow)).utf8)
+            send(Self.string(consumeSticky([bytes])[0]))
         } else if let bytes = key.bytes {
-            self.key(bytes, key.label)
+            let modifier = sticky
+            let out = Self.string(consumeSticky([Array(bytes.utf8)])[0])
+            self.key(out, out == bytes ? key.label : (modifier?.symbol ?? "") + key.label)
         }
     }
+
+    /// 「更多」面板 / 固定到按键栏的键：修饰键 = 锁定（回键盘敲字母）；其余按应用光标模式出字节，分段的停 35ms 再发下一段。
+    private func pressExtra(_ key: ExtraKey) {
+        TerminalKeyFeedback.tap()
+        if case .modifier(let modifier) = key.action {
+            sticky = sticky == modifier ? nil : modifier
+            if sticky != nil { focused = true }
+            return
+        }
+        let chunks = consumeSticky(ExtraKeyCatalog.chunks(key, applicationCursor: applicationCursor()))
+        guard let first = chunks.first else { return }
+        if chunks.count == 1 {
+            self.key(Self.string(first), key.label)
+            return
+        }
+        Task {
+            for (index, chunk) in chunks.enumerated() {
+                if index > 0 { try? await Task.sleep(for: .milliseconds(35)) }
+                send(Self.string(chunk))
+            }
+        }
+    }
+
+    /// 锁定的修饰键作用到这次按键上并解锁。
+    private func consumeSticky(_ chunks: [[UInt8]]) -> [[UInt8]] {
+        guard let modifier = sticky else { return chunks }
+        sticky = nil
+        return modifier.apply(toKey: chunks)
+    }
+
+    /// 锁着修饰键时在输入框里敲了一个字符：不进输入框，直接发组合键（⌃C、⌥B…）。
+    private func typedWhileSticky(old: String, new: String) {
+        guard let modifier = sticky, voiceBase == nil, new.count == old.count + 1, new.hasPrefix(old),
+              let character = new.last else { return }
+        sticky = nil
+        text = old
+        TerminalKeyFeedback.tap()
+        self.key(Self.string(modifier.apply(toTyped: character)), "\(modifier.symbol)\(character)")
+    }
+
+    private static func string(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8.self) }
 
     private var uploading: Bool { attachments.contains(where: \.isUploading) }
     private var queues: Bool { busy || !online }

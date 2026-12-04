@@ -271,6 +271,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/push/register",
             post(push::register).delete(push::unregister),
         )
+        .route("/api/push/watch", post(push::watch))
         .route("/api/push/status", get(push::status))
         .route("/api/project-cli-hooks", get(system::get_project_cli_hooks))
         .route(

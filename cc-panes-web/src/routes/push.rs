@@ -1,10 +1,11 @@
-//! 手机推送登记：`POST/DELETE /api/push/register`、`GET /api/push/status`。
+//! 手机推送登记：`POST/DELETE /api/push/register`、`POST /api/push/watch`、`GET /api/push/status`。
 //!
 //! 只认设备令牌（已配对的手机）：登记绑在令牌记录 id 上，令牌吊销后自动失效。
 
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::Deserialize;
 
+use crate::push::policy::PushWatch;
 use crate::push::store::{self, ApnsEnvironment, PushRegistration};
 use crate::state::AppState;
 use crate::web_auth::DeviceTokenAuth;
@@ -97,6 +98,7 @@ pub async fn register(
         environment: request.environment,
         bundle_id: request.bundle_id,
         updated_at: chrono::Utc::now().to_rfc3339(),
+        watch: None,
     };
     let hint = store::token_hint(&registration.device_token);
     let hub = hub.clone();
@@ -144,6 +146,43 @@ pub async fn unregister(
             .and_then(Result::ok)
             .unwrap_or(0);
     Ok(Json(serde_json::json!({"removed": removed})))
+}
+
+/// 每个列表最多收这么多 id（手机只报最近 24h 打开的 + 收藏，正常远小于此）。
+const MAX_WATCH_IDS: usize = 500;
+
+fn clean_ids(ids: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .collect();
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_WATCH_IDS);
+    out
+}
+
+/// 手机上报关注范围（推送只推这些会话，见 `push::policy`）。设备还没登记时返回 `registered: false`。
+pub async fn watch(
+    State(state): State<AppState>,
+    device: Option<Extension<DeviceTokenAuth>>,
+    Json(request): Json<PushWatch>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let device_id = paired_device_id(&state, device).await?;
+    let hub = hub_or_unavailable()?.clone();
+    let watch = PushWatch {
+        scope: request.scope,
+        session_ids: clean_ids(request.session_ids),
+        resume_ids: clean_ids(request.resume_ids),
+        muted_session_ids: clean_ids(request.muted_session_ids),
+    };
+    let count = tokio::task::spawn_blocking(move || hub.store.set_watch(&device_id, watch))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(0);
+    Ok(Json(status_body(count > 0)))
 }
 
 fn status_body(registered: bool) -> serde_json::Value {

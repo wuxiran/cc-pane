@@ -22,9 +22,17 @@ final class SessionNotifier: NSObject {
     private(set) var remote: RemotePushState = .off
     /// 通知点开后待打开的会话（首页取走）。
     var pendingOpen: SessionAlertTarget?
+    /// 关注列表与提醒范围（设置 ▸ 通知、终端 ⋯「提醒我」）。
+    private(set) var watch: SessionWatchBook
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var tracker = SessionAlertTracker()
+    @ObservationIgnored private var policy = LocalAlertPolicy()
+    /// 电脑 id → 最近的任务绑定（认编排 worker / master；60s 一拉）。
+    @ObservationIgnored private var bindings: [String: [TaskBindingSummary]] = [:]
+    @ObservationIgnored private var bindingsFetchedAt: [String: Date] = [:]
+    /// 电脑 id → 已上报的关注列表（变了才再报）。
+    @ObservationIgnored private var watchSent: [String: PushWatchPayload] = [:]
     /// 正在看的终端（iPad 多窗格可能同时开多个；计数）。
     @ObservationIgnored private var viewing: [String: Int] = [:]
     @ObservationIgnored private var apnsToken: String?
@@ -37,6 +45,8 @@ final class SessionNotifier: NSObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         prefs = SessionAlertPrefs.load(defaults)
+        watch = defaults.data(forKey: Self.watchKey)
+            .flatMap { try? JSONDecoder().decode(SessionWatchBook.self, from: $0) } ?? SessionWatchBook()
         super.init()
     }
 
@@ -76,6 +86,61 @@ final class SessionNotifier: NSObject {
         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    // MARK: - 关注范围
+
+    static let watchKey = "ccpanes.alerts.watch.v1"
+
+    func setScope(_ scope: SessionAlertScope) {
+        updateWatch { $0.scope = scope }
+    }
+
+    /// 在手机上打开（或启动）了这个会话：24 小时内自动关注。
+    func recordOpened(computerId: String, sessionId: String) {
+        guard !computerId.isEmpty else { return }
+        updateWatch { $0.recordOpened(computerId: computerId, sessionId: sessionId) }
+    }
+
+    /// 终端 ⋯「提醒我」：开 / 关（覆盖自动规则）。
+    func setReminder(computerId: String, sessionId: String, _ on: Bool) {
+        updateWatch { $0.setReminder(computerId: computerId, sessionId: sessionId, on) }
+    }
+
+    /// 「提醒我」当前是否生效（自动关注也算）。
+    func remindsMe(computerId: String, sessionId: String, resumeId: String?) -> Bool {
+        let isMaster = SessionNotifier.hub.map { context(for: computerId, hub: $0).masters.contains(sessionId) } ?? false
+        return watch.isWatched(computerId: computerId, sessionId: sessionId, resumeId: resumeId, isMaster: isMaster,
+                               favorites: favorites(for: computerId))
+    }
+
+    private func updateWatch(_ body: (inout SessionWatchBook) -> Void) {
+        var next = watch
+        body(&next)
+        guard next != watch else { return }
+        watch = next
+        if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: Self.watchKey) }
+        if let hub = SessionNotifier.hub { syncWatch(hub) }
+    }
+
+    private func favorites(for computerId: String) -> Set<String> {
+        Set(FavoriteStore.shared.items.filter { $0.computerId == computerId }.map(\.resumeId))
+    }
+
+    /// 把关注列表报给每台在线电脑（远程推送按它筛选）；旧版电脑端 404 时安静跳过。
+    private func syncWatch(_ hub: ConnectionHub) {
+        guard prefs.enabled, apnsToken != nil else { return }
+        for link in hub.links where link.status.isOnline && registered[link.id].map({ !$0.hasSuffix("|failed") }) == true {
+            guard let api = link.api, api.token != nil else { continue }
+            let payload = watch.payload(for: link.id, favorites: favorites(for: link.id))
+            guard watchSent[link.id] != payload else { continue }
+            watchSent[link.id] = payload
+            Task {
+                do { try await api.pushWatch(payload) } catch {
+                    log.notice("push watch failed: \(error.localizedDescription, privacy: .private)")
+                }
+            }
+        }
+    }
+
     // MARK: - 远程推送
 
     private func requestRemoteToken() {
@@ -86,6 +151,7 @@ final class SessionNotifier: NSObject {
     func didRegister(deviceToken: Data) {
         apnsToken = deviceToken.map { String(format: "%02x", $0) }.joined()
         registered = [:]
+        watchSent = [:]
         configured = []
         remote = .registered(computers: 0, configured: 0)
     }
@@ -112,6 +178,7 @@ final class SessionNotifier: NSObject {
                     let status = try await api.registerPush(deviceToken: token, environment: environment,
                                                             bundleId: bundleId)
                     if status.apnsConfigured { configured.insert(id) } else { configured.remove(id) }
+                    syncWatch(hub)
                 } catch {
                     // 旧版电脑端没有 /api/push（404）：不再重试到下次启动
                     log.notice("push register failed: \(error.localizedDescription, privacy: .private)")
@@ -148,30 +215,75 @@ final class SessionNotifier: NSObject {
         viewing[sessionId] = count > 0 ? count : nil
     }
 
-    /// 每轮刷新后调用：比对各电脑镜像里的终端相位，发本地通知。
+    /// 每轮刷新后调用：比对各电脑镜像里的终端相位，按关注范围筛选、限流合并后发本地通知。
+    /// 电脑端已配好远程推送（APNs）的电脑不发本地提醒：同一事件电脑端会推，避免一条事件两条通知。
     func observe(_ hub: ConnectionHub, now: Date = .now) {
         SessionNotifier.hub = hub
         let viewingIds = Set(viewing.keys)
         var alerts: [SessionAlert] = []
+        var contexts: [String: SessionAlertContext] = [:]
         for link in hub.links where link.status.isOnline {
             guard let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { continue }
-            alerts += tracker.observe(computerId: link.id, SessionObservation.from(mirror.state), now: now,
-                                      viewing: viewingIds, prefs: prefs)
+            let found = tracker.observe(computerId: link.id, SessionObservation.from(mirror.state), now: now,
+                                        viewing: viewingIds, prefs: prefs)
+            refreshBindings(link, now: now)
+            guard !remoteCovers(link.id), !found.isEmpty else { continue }
+            alerts += found
+            contexts[link.id] = context(for: link.id, hub: hub)
         }
         syncRegistrations(hub)
+        guard prefs.enabled else { return }
+        let favorites = Set(FavoriteStore.shared.items.map(\.resumeId))
+        let outgoing = policy.process(alerts, context: contexts, book: watch, favorites: favorites,
+                                      viewing: viewingIds, now: now)
         guard authorization == .authorized || authorization == .provisional else { return }
-        for alert in alerts { post(alert) }
+        for alert in outgoing { post(alert) }
+    }
+
+    /// 这台电脑的远程推送已就绪（登记成功 + 电脑端配了 APNs）。
+    private func remoteCovers(_ computerId: String) -> Bool {
+        apnsToken != nil && configured.contains(computerId)
+            && registered[computerId].map { !$0.hasSuffix("|failed") } == true
+    }
+
+    /// 镜像卡 + 最近任务绑定 → 编排关系 / resume id / 标题。
+    func context(for computerId: String, hub: ConnectionHub) -> SessionAlertContext {
+        guard let cards = hub.link(computerId)?.mirror?.state.groups.flatMap(\.cards) else { return SessionAlertContext() }
+        var context = SessionAlertContext()
+        for card in cards where !card.isAgentChat {
+            if let resume = card.tab?.resumeId { context.resumeOf[card.sessionId] = resume }
+            context.titles[card.sessionId] = SessionObservation.alertTitle(project: card.projectName,
+                                                                            title: card.displayTitle)
+        }
+        let items = bindings[computerId] ?? []
+        guard !items.isEmpty else { return context }
+        context.workers = Set(items.filter { $0.isDispatched && $0.parentKey != nil }.compactMap(\.sessionId))
+        let index = OrchestrationResolver.resolve(bindings: items, cards: cards, computerId: computerId, now: .now)
+        context.masterOfWorker = index.masterOfWorker.mapValues(\.sessionId)
+        return context
+    }
+
+    /// 提醒开着时每台电脑 60s 拉一次最近任务绑定（认 worker）。
+    private func refreshBindings(_ link: ComputerLink, now: Date) {
+        guard prefs.enabled, let api = link.api else { return }
+        if let last = bindingsFetchedAt[link.id], now.timeIntervalSince(last) < 60 { return }
+        bindingsFetchedAt[link.id] = now
+        let id = link.id
+        Task {
+            if let items = try? await api.recentTaskBindings(limit: 200) { bindings[id] = items }
+        }
     }
 
     private func post(_ alert: SessionAlert) {
         let content = UNMutableNotificationContent()
-        content.title = alert.title
-        content.body = alert.body
+        content.title = alert.displayTitle
+        content.body = alert.displayBody
         content.sound = .default
         content.threadIdentifier = alert.sessionId
         content.userInfo = SessionAlertTarget(sessionId: alert.sessionId, computerId: alert.computerId).userInfo
             .merging(["kind": alert.kind.rawValue]) { a, _ in a }
-        let request = UNNotificationRequest(identifier: alert.identifier, content: content, trigger: nil)
+        let identifier = alert.summaryCount == nil ? alert.identifier : "summary:\(alert.computerId)"
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error { log.notice("post notification failed: \(error.localizedDescription, privacy: .private)") }
         }
@@ -200,6 +312,18 @@ final class SessionNotifier: NSObject {
 
     // MARK: - 点开
 
+    /// 点开通知后是否已可以跳转（见 `NotificationOpenGate`）。
+    func openStep(for target: SessionAlertTarget, hub: ConnectionHub, elapsed: TimeInterval) -> NotificationOpenGate.Step {
+        let resolved = target.resolveComputer(computers: hub.computers, sessionsByComputer: [:])
+        let links = hub.links.map { link in
+            let sessions = link.mirror.flatMap { mirror in
+                mirror.loaded ? Set(mirror.state.groups.flatMap(\.cards).map(\.sessionId)) : nil
+            }
+            return NotificationOpenGate.Link(id: link.id, online: link.status.isOnline, sessions: sessions)
+        }
+        return NotificationOpenGate.step(target: target, resolvedComputer: resolved, links: links, elapsed: elapsed)
+    }
+
     /// 把通知里的目标解析成终端路由（找不到电脑时交给终端页按会话 id 兜底）。
     func route(for target: SessionAlertTarget, hub: ConnectionHub) -> TerminalRoute {
         var sessions: [String: Set<String>] = [:]
@@ -215,36 +339,81 @@ final class SessionNotifier: NSObject {
     }
 }
 
+// 必须用完成回调版本、并在主线程调完成回调：`async` 版本的 nonisolated 方法在协作线程池上结束，
+// 系统随后在那个线程上调 ObjC 完成回调；App 从后台 / 冷启动被通知拉起时，UIKit 在完成回调里更新状态恢复快照
+// （`_updateStateRestorationArchiveForBackgroundEvent` → `_performBlockAfterCATransactionCommitSynchronizes`），
+// 非主线程直接断言 abort——点通知 App 一闪就崩，自然到不了会话（前台点不走这条路，所以只有前台正常）。
 extension SessionNotifier: UNUserNotificationCenterDelegate {
     /// 前台也弹横幅（远程推送按设置页的种类开关过滤；正在看的会话不弹）。
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
         let info = notification.request.content.userInfo
         let session = info["sessionId"] as? String
         let kind = (info["kind"] as? String).flatMap(SessionAlertKind.init(rawValue:))
-        return await MainActor.run {
-            let notifier = SessionNotifier.shared
-            let muted = session.map { notifier.viewing[$0] != nil } == true
-                || kind.map { !notifier.prefs.allows($0) } == true
-            return muted ? [] : [.banner, .list, .sound]
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let notifier = SessionNotifier.shared
+                let muted = session.map { notifier.viewing[$0] != nil } == true
+                    || kind.map { !notifier.prefs.allows($0) } == true
+                completionHandler(muted ? [] : [.banner, .list, .sound])
+            }
         }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let content = response.notification.request.content
         let target = SessionAlertTarget(userInfo: content.userInfo, title: content.title)
-        await MainActor.run {
-            if let target { SessionNotifier.shared.pendingOpen = target }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if let target { SessionNotifier.shared.pendingOpen = target }
+                completionHandler()
+            }
         }
     }
 }
+
+#if DEBUG
+extension SessionNotifier {
+    /// 调试（UI 测试用）：
+    /// - `-enableSessionAlerts YES`：启动即打开提醒总开关（弹系统授权框）；
+    /// - `-debugAlertSession <会话 id> -debugAlertDelay <秒>`：授权后排一条本地会话提醒，N 秒后弹出
+    ///   （userInfo 与真实提醒相同，供「点通知打开会话」的前台 / 后台 / 冷启动测试）。
+    func debugLaunchHooks(_ defaults: UserDefaults = .standard) {
+        guard defaults.bool(forKey: "enableSessionAlerts") else { return }
+        let session = defaults.string(forKey: "debugAlertSession")
+        let delay = max(1, defaults.double(forKey: "debugAlertDelay"))
+        Task {
+            await setEnabled(true)
+            guard let session else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "调试提醒"
+            content.body = "需要你输入"
+            content.sound = .default
+            content.threadIdentifier = session
+            content.userInfo = ["sessionId": session, "kind": SessionAlertKind.waiting.rawValue]
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            let center = UNUserNotificationCenter.current()
+            center.removeAllDeliveredNotifications()
+            let request = UNNotificationRequest(identifier: "debug:\(session):\(UUID().uuidString)", content: content,
+                                                trigger: trigger)
+            do { try await center.add(request) } catch { log.notice("debug alert failed: \(error.localizedDescription)") }
+            log.notice("debug alert scheduled in \(delay)s, auth=\(self.authorization.rawValue)")
+        }
+    }
+}
+#endif
 
 /// 两个 App 共用的 AppDelegate：接 APNs 注册回调、启动时装好通知代理（点开通知冷启动也能路由）。
 final class CCPanesAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         SessionNotifier.shared.install()
+        #if DEBUG
+        SessionNotifier.shared.debugLaunchHooks()
+        #endif
         return true
     }
 

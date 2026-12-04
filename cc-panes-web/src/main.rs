@@ -520,6 +520,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         backend_state.backend.clone(),
         launch_history_service.clone(),
         device_tokens.clone(),
+        task_binding_service.clone(),
     );
 
     let state = AppState {

@@ -136,6 +136,15 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
   `-ipadPalette all|new`（`-ipadPaletteQuery` 预填）；`-mockMirror` 同时提供样例工作空间（与样例布局同一批项目路径）。
   截图 / 快捷键验证：`CCPanesPadUIShots` 的 `IPadShotUITests`（地址只需应答 `/api/health`、`/api/auth/status`）。
 
+## 终端按键栏「更多」面板
+
+阅读排版（`ReflowInputBar`）与原始终端（`TerminalKeyBar`）的按键栏末尾都有「更多」（⊞），打开分组按键面板
+（`TerminalMorePanel`，数据在 `TerminalExtraKeys.swift`，单测 `TerminalExtraKeysTests`）：
+当前会话的 CLI 组（Claude Code：⇧Tab / Esc Esc / ⌃O / ⌃R / ⌃T / ⌃B / ⌃G / ⌃J / ⌥P / ⌥T / `/` `!` `@`；Codex：⌃T / Esc Esc / ⌃J / `/` `@` `!`）排最前，
+其后修饰键（粘滞 ⌃ / ⌥：锁定后在键盘上敲一个字母就发组合键）、控制键（⌃A…⌃Z 常用 12 个）、导航（Home / End 随应用光标模式、
+PgUp / PgDn、⌥← ⌥→ 跳词、⌃← ⌃→、⌦、⌥⌫）、F1–F12、符号。长按（或「编辑」）把键固定到主按键栏（UserDefaults，最多 12 个）。
+UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
+
 ## 配对与电脑地址簿（docs/112 §4）
 
 - **配对码**：电脑端「设置 → Web 访问 → 其他设备 → 允许其他设备连接」生成 6 位码；手机连接页选「配对码」，
@@ -153,13 +162,24 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
 
 设置 ▸ 通知 ▸「会话提醒」：终端会话**做完一轮**（运行 ≥10s 后回到空闲）、**等你输入 / 审批**、**退出 / 出错**时提醒，
 三种可分别关；正在看的会话不提醒，同一会话 60 秒内只提醒一次（退出除外）。通知权限在打开这个开关时才申请。
-点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端。
+点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端
+（前台 / 后台 / 冷启动都走 `HomeScene.openPendingNotification`：等电脑连上、镜像拉到最多 4 秒，之后照样打开并显示「连接中…」；
+回归测试 `CCPanesUITests/NotificationTapUITests`，远程推送版配合 `scripts/notification-tap-push.sh` 用 `simctl push` 投递）。
 
-- **本地提醒（现在就能用）**：`SessionNotifier` 在每轮镜像刷新后比对相位（开着时 10s 一轮），App 在前台或刚切到后台
+**防刷屏**（桌面同时几十个会话 / 大量编排 worker 时）：手机与电脑端同一套规则——
+- 提醒范围（设置 ▸ 通知）：「关注的会话」（默认：最近 24 小时在手机上打开 / 启动过的、收藏的对话、编排 master）或「全部会话」；
+  终端 ⋯「提醒我」可单独开关某个会话。手机把关注列表报给电脑（`POST /api/push/watch`），远程推送按它筛选；
+  旧版 App 没报过 = 电脑端只推「需要你输入」与 worker 冒泡。
+- 编排 worker 不单独提醒：等输入 / 出错冒泡到 master，合成「编排 · X：N 个 worker 等你处理」。
+- 每台手机 2 分钟最多一条，多出来的合成「N 个会话有更新」（点开去最急的）；做完一轮至少 30 秒才算；空闲 ↔ 等输入抖动只报一次。
+- 旧会话不报：跃迁时最后一次输出超过 30 分钟（daemon 回收、状态重置）只记账；轮询断档（睡眠 / 后台很久 / 重连）后整体重新记基线。
+- 电脑端已配好 APNs 的电脑，手机不再发本地提醒（避免同一事件两条）。
+
+- **本地提醒（现在就能用）**：`SessionNotifier` 在每轮镜像刷新后比对相位（开着时 10s 一轮），经 `LocalAlertPolicy`（`CCPanes/Core/SessionWatch.swift`）筛选合并，App 在前台或刚切到后台
   （申请 ~30s 后台时间）时由手机自己发通知。代码：`CCPanes/Core/SessionAlerts.swift`（纯逻辑，`SessionAlertTests`）、
   `CCPanes/App/SessionNotifier.swift`。
 - **远程推送（需要付费开发者账号）**：App 拿到 APNs 令牌后登记到每台已配对电脑的 `POST /api/push/register`；
-  电脑端 `cc-panes-web` 轮询会话状态，按同一口径经 APNs 推送（`cc-panes-web/src/push/`）。本地与远程通知的 id 都是
+  电脑端 `cc-panes-web` 轮询会话状态，按同一口径经 APNs 推送（`cc-panes-web/src/push/`，筛选合并在 `policy.rs`）。本地与远程通知的 id 都是
   `会话:种类`（电脑端 `apns-collapse-id`），同一事件只留一条。
 
 iPhone App 默认带推送权限（`CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.entitlements`，iPad App 仍默认关），

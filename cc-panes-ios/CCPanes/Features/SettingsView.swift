@@ -444,6 +444,9 @@ struct NotificationSettingsSection: View {
                         if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                     }
                 }
+                Picker("提醒范围", selection: Binding(get: { notifier.watch.scope }, set: { notifier.setScope($0) })) {
+                    ForEach(SessionAlertScope.allCases) { Text($0.label).tag($0) }
+                }
                 ForEach(SessionAlertKind.allCases) { kind in
                     Toggle(kind.settingLabel, isOn: Binding(get: { notifier.prefs.kinds.contains(kind) },
                                                             set: { notifier.setKind(kind, $0) }))
@@ -453,7 +456,7 @@ struct NotificationSettingsSection: View {
         } header: {
             Text("通知")
         } footer: {
-            Text("终端会话做完一轮、等你输入或审批、退出时提醒（正在看的会话不提醒）。App 在前台或刚切到后台时由手机自己发提醒；完全在后台时需要电脑端的远程推送。")
+            Text("「关注的会话」= 最近 24 小时在手机上打开过的、收藏的对话、编排 master；编排 worker 不单独提醒，等你处理时合成一条报在它的 master 上。单个会话可在终端右上角 ⋯「提醒我」单独开关。2 分钟内最多一条，多出来的合成「N 个会话有更新」；很久没输出的旧会话不提醒。App 在前台或刚切到后台时由手机自己发提醒；完全在后台时需要电脑端的远程推送（同一套规则）。")
         }
         .task { await notifier.refreshAuthorization() }
     }
