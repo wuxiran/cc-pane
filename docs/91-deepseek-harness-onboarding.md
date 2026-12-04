@@ -4,7 +4,8 @@
 > （MIT，默认分支 **`master`**，当天 23.8k stars），npm 包 `@deepseek-ai/dsh`。
 > 官方标注 **developer preview，会有 breaking change**。
 >
-> 状态：批 1 已落地（托管进程 + 浏览器窗格 + 四项注入）。本文记录**实测事实**与
+> 状态：批 1 已落地（托管进程 + 浏览器窗格 + 四项注入）；批 3（2026-12，dsh `0.2.2-rc.5`）
+> 新增 **Agent Chat 的 ACP 引擎**（§10）并修复 web 窗格对 0.2.x 的四处回归（§11）。本文记录**实测事实**与
 > 形态判决——凡带「实测」字样的结论都是跑出来的，不是读文档得来的。
 
 ## 0. 形态判决：它不是 CLI，也不该被当成 CLI 接
@@ -52,17 +53,17 @@ TUI 前端」而非「抽取」，工作量对标他们那 117 条的一部分�
 
 | 项目 | 结论 |
 |------|------|
-| 安装 | `npm i -g @deepseek-ai/dsh`；**需 Node ≥20.19**（`chokidar@5` 要求），本机 20.17 装得上但跑不起来，用 24.12.0 |
+| 安装 | `npm i -g @deepseek-ai/dsh`。**Node 要求以包内 `engines.node` 为准**：0.2.2-rc.5 是 `>=24.9.0`，alpha 0.2.3 是 `^24.22.3 \|\| >=26.13.1`（早期 0.1.x 的「≥20.19」已过时）。CC-Panes 按它自动挑 Node，见 §10.1 |
 | 二进制名 | `dsh`（纯 JS ESM）。Windows 上是 `.cmd` 批处理 shim，必须经 `which` 按 PATHEXT 解析 |
 | 配置根 | `~/.dsh`，`$DSH_HOME` 覆盖（空串/纯空白视作未设） |
 | 启动 | `dsh --profile web [--patch X] --port N`。**启动器 flag 必须在 app 子命令之前**——写成 `web --patch` 会报 `unknown option` |
-| 端口 | `--port 0` 由 OS 分配，stdout 打一行 `dsh web: http://127.0.0.1:<port>`，回读即可（比自己扫端口稳，无竞态） |
+| 端口 | `--port 0` 由 OS 分配，stdout 打一行 `dsh web: http://127.0.0.1:<port>/?token=<进程 token>`（0.2.x 起带 token，见 §11），回读即可 |
 | 启动耗时 | 冷启动 <10s（含 profile 首次初始化）；HTTP 200 响应 12ms |
 | 资源 | 单实例常驻 **119 MB**，启动累计 CPU 4.8s |
 | 绑定 | 只监听 `127.0.0.1`；`--host 0.0.0.0` **被 CLI 主动拒绝**（无鉴权层前不开放） |
 | **注入点** | `--patch <path>` 可重复 overlay，**优先级最高**（bundle → profile → `$DSH_HOME` → `--patch`） |
 | 持久化 | `storage-json` 整文件重写（见 §2 的硬约束）；`$DSH_HOME` 实测仅 169 KB，装 hooks 桥后 640 KB |
-| RPC | `POST /api/<method>`，信封 `{"type":"client-request","rpcId":"..","method":"..","payload":{}}` |
+| RPC | 0.2.x：`POST /api/<a/b>`（斜杠方法名），信封 `{"type":"client-request","rpcId":"..","method":"session/list","payload":{"args":{"_request":{}}}}`，且必须带 token 换来的 cookie。0.1.x 的 `session.list` 形态已 404，见 §11 |
 | 前端嵌入 | **不可行**，见 §5 |
 
 ### 1.1 patch 语法（cordis loader）
@@ -447,3 +448,85 @@ contentType 被悄悄改成 terminal 的对象。
 
 注：这四项是为「新增 `CliTool` 变体」准备的。dsh 走的不是那条路（§0），所以本次**一项都没用上**——
 但它们对下一个真·CLI 形态的 harness 仍然有效。
+
+## 10. 批 3：Agent Chat 的 ACP 引擎（`dsh --profile acp`）
+
+§6 当年以「ACP automation-only」排除了 ACP。0.2.x 的 `acp` profile 实测已够 Agent Chat 用：
+CC-Panes 自己画对话 UI，ACP 只需要 prompt / 流式更新 / 工具调用 / 权限 / 配置项。
+
+**实测 `initialize`（0.2.2-rc.5）**：`agentInfo = deepseek-harness-acp`，
+`mcpCapabilities.http = true`（**不广告 stdio MCP**），`promptCapabilities` 的
+image/audio/embeddedContext 全 false，`sessionCapabilities = {close, list, resume}`，
+**没有 `loadSession`**，`authMethods = []`。`session/new` 回 `configOptions`：
+`model`（值是 JSON 串 `["<route>","<model>"]`，默认 `["deepseek-official","deepseek-v4-flash"]`）
+与 `reasoning_effort`（off/low/high/max）——Agent Chat 现有的配置项选择器直接渲染。
+
+落点：
+- 注册表一行 `dsh` / 「DeepSeek Harness」（`acp_chat_commands.rs`），桌面引擎列表与手机桥
+  （`GET /engines`、`POST /chats` 都走同一条 `start_acp_chat`）**自动出现**，无需改前端/iOS。
+- `acp_chat_commands/dsh.rs::prepare`：把通用启动描述改写成 dsh 专用形态，交互对话、
+  手机、Automation、Bot 四个入口都调。远端（SSH）会话原样不动。
+- `$DSH_HOME` = `<data>/dsh-acp/<workspaceKey>/`——**与 web 实例分开**：acp profile 的会话是
+  「每会话一个目录 + `session.lock`」，多进程共享无碍；web 的 `storage-json` 是单写者，
+  不能与它共 home。按工作空间（cwd 落在哪个工作空间/项目下，取最具体）分 home，同工作空间
+  的对话共享会话目录，`session/resume` 才找得到。绝不碰用户的 `~/.dsh`。
+- Provider：复用 `provider_mapping`（`llm-pi-ai` patch 行 + `CCPANES_*_API_KEY` env），并新增：
+  base URL 为 `api.deepseek.com` 的供应商（预设「DeepSeek」是 Anthropic 反代形态、不带模型列表，
+  原本被跳过）把 key 注入 **`DEEPSEEK_API_KEY`**，喂给 dsh 自带的 `deepseek-official` 路由
+  （默认供应商优先）。web 窗格同样受益。
+- MCP：ccpanes MCP（http）由 Agent Chat 服务照常下发；**正在运行的共享 MCP** 以 http 条目追加
+  （stdio 服务器经 CC-Panes mcp-proxy 已桥成 http；没在跑的不下发）。不走 patch。
+- skills：托管目录经 `--patch` 的 `dsh-skill-filesystem` 行注入（同 web）。hooks 桥不装——
+  Agent Chat 自带工具卡片与审批层。
+- 续接：Agent Chat 原先只认 `loadSession`。新增 **`session/resume` 降级**（广告
+  `sessionCapabilities.resume` 时）：agent 接回原上下文；画面上的旧正文由本地转写补
+  （`transcript::resume_restore` 把同 id 的正文挪进继承段，防止之后整段保存时覆盖）。
+
+### 10.1 Node 解析（web 与 ACP 共用，`dsh_service/node_runtime.rs`）
+
+dsh 的入口 shebang 是 `env node`，跑在 **PATH 上第一个 node** 上。本机实测 daemon/App 的 PATH
+排第一的是 nvm v24.8.0，而 dsh 装在 v26.13.1 下、要求 `>=24.9.0`——直接 spawn 会在版本检查处退出。
+解析顺序：读 dsh 包的 `engines.node`（读不到兜底 `>=24.9.0`）→ 候选 Node：与 dsh shim 同目录
+（装它的那个）→ PATH → nvm / Volta / fnm / asdf（目录名即版本，新版优先）→ Homebrew（含
+keg-only `node@*`）/ 系统。选中后 **`node <dsh>/lib/bin.js`** 直跑，并把该 Node 的 bin 目录
+**前置到子进程 PATH**（dsh 再起的 pnpm / stdio MCP 也用它）。一个都不满足：明确报错
+「dsh 需要 Node >=X，当前 Y」，引擎列表把它显示成该引擎的 requirement（不可用）。
+`[cliLaunchers.overrides.dsh] command = "..."` 可指定 dsh 路径（web 与 ACP 同一个键），Node 仍自动挑。
+
+### 10.2 实测证据（2026-12-04，隔离 `DSH_HOME`，PATH 首位故意放 v24.8.0）
+
+- 解析结果：`node = v26.13.1`、`bin.js` 直跑、dsh `0.2.2-rc.5`。
+- 经 CC-Panes 生成的启动描述跑 ACP 探针：`initialize` / `session/new` 通过；本地 MCP（http）收到
+  dsh 的 `initialize` + `tools/list`（MCP 通路成立）；注入的测试 Provider 路由出现在 `model`
+  选项里（patch 生效）；`session/set_config_option reasoning_effort=low` 生效；重启进程后
+  `session/resume` 同 id 成功。
+- **CC-Panes 当前没有配置 DeepSeek 供应商**（无 `providers.json`），所以真实对话没跑：无 key 时
+  prompt 得到干净的错误「no API key for provider route "deepseek-official"; … export
+  DEEPSEEK_API_KEY」——正是上面 `DEEPSEEK_API_KEY` 注入要解决的。配好 DeepSeek 供应商后需补测：
+  一句话回复、fs 读工具卡片 + 审批、ccpanes MCP 工具调用。
+
+## 11. web 窗格对 0.2.x 的回归与修复（实测 0.2.2-rc.5）
+
+1. **启动 URL 带 token，裸地址 401**：启动行变成 `…/?token=…`。GET 它（仅 `GET /` 接受 query
+   token）→ 303 + 签名 cookie（`dsh-auth-<hash>`，HttpOnly、SameSite=Strict、30 天）→ 回到 `./`。
+   token 在进程生命周期内可重复交换。修复：`parse_startup_line` 保留完整 URL，`DshInstance.url`
+   即带 token 地址（浏览器窗格自动完成交换）。
+2. **loopback RPC 也要 cookie**（不接受 Authorization 头 / query token），且 API 迁到 Typert
+   Gateway：方法名改斜杠式（`workspace/create`、`session/list`、`session/prompt`、`session/create`），
+   `payload` 必须是 `{"args":{"request":{…}}}`（无参端点用 `_request`），`session/prompt` 新增必填
+   `requestId`，`session/list` 的 `updatedAt` 改成毫秒数。旧写法下工作区推送、dsh leader 识别、
+   worker 回报**全部静默失效**。修复见 `dsh_workspace_sync.rs`（先换 cookie 再调用）；实测
+   workspace/create（含幂等 `created:false`）、session/create、session/prompt（accepted）、
+   session/list 全部通过。
+3. **默认打开系统浏览器**：0.2.x 起 web 启动会弹用户的默认浏览器。修复：加 `--no-open`。
+4. **hooks 桥被兼容检查拒装**：两个包的 npm `latest` 停在 `0.0.1-rc.x`，0.2.x 的 `dsh plugin add`
+   直接拒绝（「incompatible with dsh 0.2.2-rc.5」），hooks 整体降级。新版本只发在 `next`/`alpha`
+   标签，且与 dsh 同版本号、peer 为精确版本。修复：装 `<pkg>@<dsh 版本>`，已装但版本不符也重装。
+   另：`dsh plugin add` 转发给 pnpm，**pnpm 必须在 PATH 上**（缺了报「pnpm was not found」）。
+
+patch 语法（`insert` 行、带 id 改 `llm-pi-ai`）、启动器 flag 顺序、`--port 0` 回读在 0.2.2-rc.5 下均未变。
+
+**`dsh-session-persistence-sqlite`（alpha，opt-in）不放宽「一个工作空间一个 web 实例」**：它只替换
+会话日志存储（每会话跨进程写租约；默认 JSONL 存储本来就有 `session.lock`），web 的工作区登记等
+仍在 `storage-json` 单写者存储里。约束保持不变，未改代码。
+

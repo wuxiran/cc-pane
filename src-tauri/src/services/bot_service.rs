@@ -24,7 +24,9 @@ use tokio::sync::Mutex;
 use tracing::info;
 use uuid::Uuid;
 
-use crate::commands::{ccpanes_mcp_servers, engine_spec, resolve_engine_launch};
+use crate::commands::{
+    ccpanes_mcp_servers, engine_spec, prepare_dsh_launch, resolve_engine_launch,
+};
 use crate::services::bot_mesh::RemotePolicy;
 use crate::services::{AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot};
 use crate::utils::{AppError, AppResult};
@@ -600,6 +602,7 @@ impl BotService {
         .await
         .map_err(|error| AppError::from(error.to_string()))??;
         spec.mcp_servers = ccpanes_mcp_servers(&self.app_paths, &chat_id);
+        prepare_dsh_launch(app, &mut spec).await?;
         spec.resume_acp_session_id = bot.acp_session_id.clone();
         spec.auto_approve_kinds = bot.auto_approve_kinds.clone();
         let requested = bot.acp_session_id.clone();

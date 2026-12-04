@@ -19,7 +19,10 @@ use cc_panes_core::repository::HistoryFileRepository;
 use cc_panes_core::utils::orchestrator_manifest;
 use cc_panes_core::utils::AppPaths;
 
+mod dsh;
 mod launch;
+
+pub use dsh::{executable_override as dsh_executable_override, prepare as prepare_dsh_launch};
 
 struct AcpEngineSpec {
     id: &'static str,
@@ -259,6 +262,17 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         requirement: "Antigravity CLI (native ACP, signed in)",
         env: &[],
     },
+    // DeepSeek Harness：`acp` 是随包 profile（ACP stdio）。真正的启动描述
+    // （合格的 Node、隔离的 $DSH_HOME、Provider / skills 注入）由 `dsh::prepare` 补齐。
+    AcpEngineSpec {
+        id: dsh::DSH_ENGINE,
+        label: "DeepSeek Harness",
+        executable: "dsh",
+        args: &["--profile", "acp"],
+        requirement:
+            "DeepSeek Harness (npm i -g @deepseek-ai/dsh; Node per its engines.node, >= 24.9)",
+        env: &[],
+    },
     AcpEngineSpec {
         id: "openclaw",
         label: "OpenClaw",
@@ -300,15 +314,21 @@ pub fn engine_spec(app_paths: &AppPaths, engine_id: &str) -> AppResult<ResolvedE
 }
 
 pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<AcpLaunchSpec> {
-    let executable = resolve_executable(&engine.executable).map_err(|error| {
-        AppError::coded(
-            "ACP_ENGINE_UNAVAILABLE",
-            format!(
-                "{} is not available ({}): {error}",
-                engine.label, engine.requirement
-            ),
-        )
-    })?;
+    let executable = match resolve_executable(&engine.executable) {
+        Ok(executable) => executable,
+        // dsh 的程序由 `dsh::prepare` 另行解析（可能来自 cliLaunchers 覆盖、
+        // 且要换成合格的 Node），PATH 上找不到不代表起不来。
+        Err(_) if engine.id == dsh::DSH_ENGINE => std::path::PathBuf::from(&engine.executable),
+        Err(error) => {
+            return Err(AppError::coded(
+                "ACP_ENGINE_UNAVAILABLE",
+                format!(
+                    "{} is not available ({}): {error}",
+                    engine.label, engine.requirement
+                ),
+            ))
+        }
+    };
     let args = engine.args.clone();
     let (command, args) = rewrite_windows_npm_shim(executable.to_string_lossy().into_owned(), args);
     Ok(AcpLaunchSpec {
@@ -381,8 +401,10 @@ async fn remote_engine_launch(
 #[tauri::command]
 pub async fn list_acp_engines(
     app_paths: State<'_, Arc<AppPaths>>,
+    settings: State<'_, Arc<cc_panes_core::services::SettingsService>>,
 ) -> AppResult<Vec<AcpEngineInfo>> {
     let app_paths = app_paths.inner().clone();
+    let dsh_override = dsh::executable_override(&settings);
     // Executable resolution scans PATH and common install dirs; keep it off
     // the async runtime.
     tauri::async_runtime::spawn_blocking(move || {
@@ -390,13 +412,28 @@ pub async fn list_acp_engines(
             .into_iter()
             // `codex`（ACP 桥）并进「Codex」，不单独列出；按 id 启动仍然有效。
             .filter(|engine| !launch::is_hidden_engine(&engine.id))
-            .map(|engine| AcpEngineInfo {
-                available: resolve_executable(&engine.executable).is_ok(),
-                launch_profile_cli: launch::launch_profile_cli(&engine.id)
-                    .map(|cli| cli.as_id().to_string()),
-                id: engine.id,
-                label: engine.label,
-                requirement: engine.requirement,
+            .map(|engine| {
+                // dsh 光有可执行文件不够：还得有满足其 engines.node 的 Node。
+                // 不满足时把原因换进 requirement，用户一眼看到缺的是什么。
+                let (available, requirement) = if engine.id == dsh::DSH_ENGINE {
+                    match dsh::availability(dsh_override.as_deref()) {
+                        Ok(()) => (true, engine.requirement),
+                        Err(reason) => (false, reason),
+                    }
+                } else {
+                    (
+                        resolve_executable(&engine.executable).is_ok(),
+                        engine.requirement,
+                    )
+                };
+                AcpEngineInfo {
+                    available,
+                    launch_profile_cli: launch::launch_profile_cli(&engine.id)
+                        .map(|cli| cli.as_id().to_string()),
+                    id: engine.id,
+                    label: engine.label,
+                    requirement,
+                }
             })
             .collect();
         // 可用的排前面（清单变长后，装了的引擎不该被没装的挤出首屏）。
@@ -630,6 +667,7 @@ async fn start_engine(
             .await
             .map_err(|error| AppError::from(error.to_string()))??;
             spec.mcp_servers = mcp_servers;
+            dsh::prepare(app, &mut spec).await?;
             spec
         }
     };

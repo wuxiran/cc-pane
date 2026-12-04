@@ -24,7 +24,9 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::commands::{ccpanes_mcp_servers, engine_spec, resolve_engine_launch};
+use crate::commands::{
+    ccpanes_mcp_servers, engine_spec, prepare_dsh_launch, resolve_engine_launch,
+};
 use crate::services::AcpChatService;
 use crate::utils::{AppError, AppResult};
 use cc_panes_core::utils::AppPaths;
@@ -467,6 +469,7 @@ impl AutomationService {
         let mut spec = resolve_engine_launch(&engine, &def.cwd)?;
         let chat_id = format!("{AUTOMATION_CHAT_PREFIX}{}-{}", def.id, unix_millis());
         spec.mcp_servers = ccpanes_mcp_servers(&self.app_paths, &chat_id);
+        prepare_dsh_launch(app, &mut spec).await?;
         if def.auto_approve {
             spec.auto_approve_kinds = vec![crate::services::AUTO_APPROVE_ALL.to_string()];
         }

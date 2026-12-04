@@ -232,6 +232,7 @@ enum AcpEngineStyle {
         case "copilot": return "Copilot"
         case "cursor-agent": return "Cursor"
         case "kimi": return "Kimi"
+        case "dsh": return "DeepSeek"
         default: return id
         }
     }

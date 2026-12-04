@@ -15154,7 +15154,7 @@ async fn resolve_dsh_leader_session(
     }
     let mut errors = Vec::new();
     for instance in &instances {
-        match crate::commands::dsh_workspace_sync::list_sessions(instance.port).await {
+        match crate::commands::dsh_workspace_sync::list_sessions(&instance.url).await {
             Ok(sessions) => {
                 if let Some(session) =
                     crate::commands::dsh_workspace_sync::pick_running_session(&sessions)
@@ -15253,7 +15253,7 @@ async fn send_worker_report_to_dsh_leader(
     let line = workflow_tools::worker_report_line(worker, &summary);
 
     emit(PipeEventPhase::Flowing, "worker report flowing", None);
-    match crate::commands::dsh_workspace_sync::prompt_session(instance.port, dsh_session_id, &line)
+    match crate::commands::dsh_workspace_sync::prompt_session(&instance.url, dsh_session_id, &line)
         .await
     {
         Ok(()) => {

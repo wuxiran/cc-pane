@@ -1,9 +1,10 @@
 //! DeepSeek Harness（dsh）托管实例模型
 //!
 //! dsh 是 DeepSeek 官方的 agent harness，形态是 **profile 启动器**而非 TUI：
-//! 随包只有 `web`（浏览器 UI）与 `headless`（一次性任务）两个 app bundle，
-//! 没有可在 PTY 里渲染的界面。因此它不是一个 `CliTool` 变体，而是
-//! 「CC-Panes 托管的本地 Web 服务 + 浏览器窗格」这一条独立形态。
+//! 随包的 profile 有 `web`（浏览器 UI）、`acp`（ACP stdio）、`headless`（一次性任务）
+//! 与 `sdk`/`sdk-minimal`（JSON-RPC stdio），没有可在 PTY 里渲染的界面。因此它不是
+//! 一个 `CliTool` 变体，而是两条独立形态：「CC-Panes 托管的本地 Web 服务 + 浏览器
+//! 窗格」（`web`），以及 Agent Chat 的 ACP 引擎（`acp`，见 `dsh_service::acp`）。
 //!
 //! 注入面全部走 `--patch` overlay（优先级最高，可插入新行）与 `settings.yaml`，
 //! **不改 dsh 一行代码、不碰用户的 `~/.dsh`**。
@@ -34,7 +35,9 @@ pub struct DshInstance {
     pub pid: u32,
     /// 该实例独占的 `$DSH_HOME`
     pub dsh_home: String,
-    /// 浏览器窗格要导航的地址
+    /// 浏览器窗格要导航的地址：启动行打印的**完整** URL。0.2.x 起带一次性
+    /// 进程 token（`/?token=…`），浏览器凭它换会话 cookie；loopback RPC 也用它
+    /// 做同样的交换（见 `dsh_workspace_sync`）。
     pub url: String,
 }
 
@@ -66,4 +69,7 @@ pub struct DshLaunchSpec {
     /// 走 patch 层而非 `settings.yaml`：后者是 dsh 自己的可读写状态文件，
     /// 我们整份覆盖会抹掉用户在它 UI 里改的设置。
     pub providers: Option<serde_json::Value>,
+    /// `[cliLaunchers.overrides.dsh] command = "..."`：指定 dsh 可执行文件。
+    /// Node 仍按 dsh 的 `engines.node` 另行挑选（见 `dsh_service::node_runtime`）。
+    pub executable_override: Option<String>,
 }

@@ -930,6 +930,8 @@ impl AcpChatService {
         let mut fallback_from: Option<String> = None;
         // loadSession 成功：协议回放只有本会话正文，继承段（更早会话/换引擎交接）另推。
         let mut loaded = false;
+        // session/resume 成功：上下文接回，但协议侧没有回放，旧正文靠本地转写。
+        let mut resumed_without_replay = false;
         if let Some(source) = spec.fork_acp_session_id.as_deref() {
             let (child, response) =
                 fork::fork_session(session, source, capabilities.as_ref(), cwd, &mcp_servers)
@@ -990,6 +992,52 @@ impl AcpChatService {
                     }
                     Err(error) => {
                         warn!(chat_id = %session.chat_id, error = %error, "ACP session/load failed; starting a fresh session");
+                        fallback_from = Some(resume_id.to_string());
+                        session.emit(
+                            "notification",
+                            json!({
+                                "method": "ccpanes/load-failed",
+                                "params": {"error": error.to_string()},
+                            }),
+                        );
+                    }
+                }
+            } else if supports_session_resume(capabilities.as_ref()) {
+                // 不广告 loadSession、但广告 `sessionCapabilities.resume`（如 DeepSeek
+                // Harness）：`session/resume` 让 agent 接回原会话上下文，只是不回放历史。
+                // 画面上的旧消息由本地转写补（同 id，见 transcript::resume_restore）。
+                let resume = auth::retry(session, &initialize, || async {
+                    tokio::time::timeout(
+                        HANDSHAKE_TIMEOUT,
+                        session.request(
+                            "session/resume",
+                            json!({
+                                "sessionId": resume_id,
+                                "cwd": cwd,
+                                "mcpServers": mcp_servers,
+                            }),
+                        ),
+                    )
+                    .await
+                    .map_err(|_| {
+                        AppError::coded("ACP_HANDSHAKE_TIMEOUT", "ACP session/resume timed out")
+                    })?
+                })
+                .await;
+                match resume {
+                    Ok(response) => {
+                        resumed_session_id = Some(resume_id.to_string());
+                        session_response = Some(response);
+                        resumed_without_replay = true;
+                    }
+                    Err(error)
+                        if error.code() == Some("ACP_HANDSHAKE_TIMEOUT")
+                            || is_auth_required(&error) =>
+                    {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        warn!(chat_id = %session.chat_id, error = %error, "ACP session/resume failed; starting a fresh session");
                         fallback_from = Some(resume_id.to_string());
                         session.emit(
                             "notification",
@@ -1063,6 +1111,10 @@ impl AcpChatService {
             }
         } else if loaded {
             if let Some(payload) = transcript::inherited_restore(&self.chats_dir, &acp_session_id) {
+                session.emit_live("transcript_restore", payload);
+            }
+        } else if resumed_without_replay {
+            if let Some(payload) = transcript::resume_restore(&self.chats_dir, &acp_session_id) {
                 session.emit_live("transcript_restore", payload);
             }
         }
@@ -2385,6 +2437,13 @@ fn trim_record_ending(record: &[u8]) -> &[u8] {
     record.strip_suffix(b"\r").unwrap_or(record)
 }
 
+/// Agent 是否广告 ACP `sessionCapabilities.resume`（能力是对象 `{}`，不是布尔）。
+fn supports_session_resume(capabilities: Option<&Value>) -> bool {
+    capabilities
+        .and_then(|value| value.pointer("/sessionCapabilities/resume"))
+        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+}
+
 /// http 形态 MCP 服务器 → stdio 形态（cc-panes-ctl mcp-proxy 子命令，stdio 是
 /// ACP 基线能力，所有引擎都收）。ctl 解析不到返回 None——调用方退回丢弃。
 fn http_to_stdio_fallback(server: &Value, ctl_path: Option<&str>) -> Option<Value> {
@@ -2403,6 +2462,23 @@ fn http_to_stdio_fallback(server: &Value, ctl_path: Option<&str>) -> Option<Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_resume_capability_is_an_object_not_a_bool() {
+        // DeepSeek Harness 实测的 initialize：没有 loadSession，只有 sessionCapabilities.resume = {}。
+        let dsh = serde_json::json!({
+            "mcpCapabilities": {"http": true},
+            "sessionCapabilities": {"close": {}, "list": {}, "resume": {}},
+        });
+        assert!(super::supports_session_resume(Some(&dsh)));
+        assert!(!super::supports_session_resume(Some(
+            &serde_json::json!({"sessionCapabilities": {"resume": null}})
+        )));
+        assert!(!super::supports_session_resume(Some(
+            &serde_json::json!({"loadSession": true})
+        )));
+        assert!(!super::supports_session_resume(None));
+    }
+
     #[test]
     fn config_options_accept_id_as_config_id() {
         let options = super::normalize_config_options(serde_json::json!([
