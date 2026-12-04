@@ -410,16 +410,30 @@ pub async fn list_acp_engines(
 
 /// CC-Panes 自己的 orchestrator MCP（http 形态）。orchestrator 未运行时返回
 /// 空——chat 照常可用，只是 agent 拿不到 ccpanes 工具面。
-pub fn ccpanes_mcp_servers(app_paths: &AppPaths) -> Vec<Value> {
+///
+/// 地址带上 `acpChatId=<chat_id>`：chat 没有 PTY / launchId，orchestrator 只能凭它
+/// 认出调用方是哪个对话（dispatch_task 据此把对话记成 worker 的 master；Bot 组网
+/// 工具据此接力 traceId / hops，docs/112 §5.4）。
+pub fn ccpanes_mcp_servers(app_paths: &AppPaths, chat_id: &str) -> Vec<Value> {
     match orchestrator_manifest::read_endpoint(app_paths.data_dir()) {
-        Some((port, token)) => vec![json!({
-            "type": "http",
-            "name": "ccpanes",
-            "url": format!("http://127.0.0.1:{port}/mcp?token={token}"),
-            "headers": [],
-        })],
+        Some((port, token)) => vec![ccpanes_mcp_server(port, &token, chat_id)],
         None => Vec::new(),
     }
+}
+
+fn ccpanes_mcp_server(port: u16, token: &str, chat_id: &str) -> Value {
+    let mut url = format!("http://127.0.0.1:{port}/mcp?token={token}");
+    let chat_id = chat_id.trim();
+    if !chat_id.is_empty() {
+        url.push_str("&acpChatId=");
+        url.push_str(&urlencoding::encode(chat_id));
+    }
+    json!({
+        "type": "http",
+        "name": "ccpanes",
+        "url": url,
+        "headers": [],
+    })
 }
 
 #[tauri::command]
@@ -608,7 +622,7 @@ async fn start_engine(
             .await?
         }
         None => {
-            let mcp_servers = ccpanes_mcp_servers(app_paths);
+            let mcp_servers = ccpanes_mcp_servers(app_paths, &request.chat_id);
             let mut spec = tauri::async_runtime::spawn_blocking({
                 let cwd = request.cwd.clone();
                 move || resolve_engine_launch(&engine, &cwd)
@@ -883,8 +897,24 @@ pub async fn fork_acp_chat(
     .map_err(|e| AppError::from(e.to_string()))??;
     spec.env_remove = env_remove;
     spec.launch_profile_id = source.launch_profile_id.clone();
-    spec.mcp_servers = ccpanes_mcp_servers(&app_paths);
+    spec.mcp_servers = ccpanes_mcp_servers(&app_paths, &chat_id);
     spec.fork_acp_session_id = Some(session_id);
     spec.auto_approve_kinds = source.auto_approve_kinds;
     service.start(app, chat_id, spec).await
+}
+
+#[cfg(test)]
+mod ccpanes_mcp_server_tests {
+    use super::ccpanes_mcp_server;
+
+    #[test]
+    fn chat_mcp_url_names_the_calling_chat() {
+        let server = ccpanes_mcp_server(4000, "tok", "tab-1 /x");
+        assert_eq!(
+            server["url"],
+            "http://127.0.0.1:4000/mcp?token=tok&acpChatId=tab-1%20%2Fx"
+        );
+        let anonymous = ccpanes_mcp_server(4000, "tok", "  ");
+        assert_eq!(anonymous["url"], "http://127.0.0.1:4000/mcp?token=tok");
+    }
 }

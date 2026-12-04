@@ -148,8 +148,8 @@ pub use system_stats::{
     SessionResourceUsage, SystemStats, TopProcessInfo, TruncatedProcessSummary,
 };
 pub use task_dispatch::{
-    TaskDispatchEnvelope, TaskDispatchMcpCapability, TaskDispatchMode, TaskDispatchPlan,
-    TaskDispatchRequest, TASK_DISPATCH_ENVELOPE_VERSION,
+    TaskDispatchEnvelope, TaskDispatchMcpCapability, TaskDispatchMode, TaskDispatchOrigin,
+    TaskDispatchPlan, TaskDispatchRequest, TASK_DISPATCH_ENVELOPE_VERSION,
 };
 pub use task_queue::{
     PermissionDecisionRecord, PermissionDecisionStatus, QueueItemState, StagedTaskQueueImage,

@@ -30,6 +30,8 @@ use crate::utils::{AppError, AppResult};
 use cc_panes_core::utils::AppPaths;
 
 pub const AUTOMATIONS_CHANGED_EVENT: &str = "automations-changed";
+/// Automation 运行时的 chat id 前缀（`auto-<automationId>-<ms>`）；派发归属据此认出来源。
+pub const AUTOMATION_CHAT_PREFIX: &str = "auto-";
 
 /// 调度 tick 周期。cron 的最小粒度是分钟，30s 足够且撞不上边界抖动。
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
@@ -463,11 +465,11 @@ impl AutomationService {
     async fn execute(&self, app: &AppHandle, def: &AutomationDef) -> AppResult<String> {
         let engine = engine_spec(&self.app_paths, &def.engine_id)?;
         let mut spec = resolve_engine_launch(&engine, &def.cwd)?;
-        spec.mcp_servers = ccpanes_mcp_servers(&self.app_paths);
+        let chat_id = format!("{AUTOMATION_CHAT_PREFIX}{}-{}", def.id, unix_millis());
+        spec.mcp_servers = ccpanes_mcp_servers(&self.app_paths, &chat_id);
         if def.auto_approve {
             spec.auto_approve_kinds = vec![crate::services::AUTO_APPROVE_ALL.to_string()];
         }
-        let chat_id = format!("auto-{}-{}", def.id, unix_millis());
 
         self.acp.start(app.clone(), chat_id.clone(), spec).await?;
         let timeout = Duration::from_secs(u64::from(def.timeout_minutes.max(1)) * 60);

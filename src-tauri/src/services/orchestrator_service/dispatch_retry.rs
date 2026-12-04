@@ -229,14 +229,17 @@ fn retry_params(binding: &TaskBinding) -> Result<McpLaunchTaskParams, String> {
         "providerSelection":envelope.provider_selection,
         "parentBindingId":envelope.parent_binding_id,
         // Parent binding is stable; resolve its current session instead of replaying a stale PTY id.
-        "parentSessionId":if envelope.parent_binding_id.is_none() { envelope.parent_session_id } else { None },
+        "parentSessionId":if envelope.parent_binding_id.is_none() { envelope.parent_session_id.clone() } else { None },
         "title":binding.title, "prompt":prompt, "resumeId":resume_id,
         "forkSessionId":fork_session_id,
         "placement":"beside"
     }))
     .map(|mut params: McpLaunchTaskParams| {
-        // The retry has no caller identity; keep the original dispatcher tab.
+        // The retry has no caller identity; keep the original dispatcher (tab, chat, title).
         params.inherited_parent_tab_id = envelope.parent_tab_id.clone();
+        params.inherited_attribution =
+            super::dispatch_attribution::InheritedAttribution::from_envelope(&envelope);
+        params.dispatch_origin = Some(cc_panes_core::models::TaskDispatchOrigin::Retry);
         params
     })
     .map_err(|e| e.to_string())
@@ -297,6 +300,22 @@ mod tests {
         binding.metadata.as_mut().unwrap()["dispatchEnvelope"]["parentTabId"] = json!("tab-master");
         let retry = retry_params(&binding).unwrap();
         assert_eq!(retry.inherited_parent_tab_id.as_deref(), Some("tab-master"));
+        assert_eq!(
+            retry.dispatch_origin,
+            Some(cc_panes_core::models::TaskDispatchOrigin::Retry)
+        );
+    }
+
+    #[test]
+    fn retry_keeps_an_agent_chat_dispatcher() {
+        let mut binding = failed_binding();
+        let envelope = &mut binding.metadata.as_mut().unwrap()["dispatchEnvelope"];
+        envelope["parentChatId"] = json!("tab-chat");
+        envelope["parentTitle"] = json!("主控对话");
+        let retry = retry_params(&binding).unwrap();
+        let inherited = retry.inherited_attribution.unwrap();
+        assert_eq!(inherited.parent_chat_id.as_deref(), Some("tab-chat"));
+        assert_eq!(inherited.parent_title.as_deref(), Some("主控对话"));
     }
 
     #[test]
