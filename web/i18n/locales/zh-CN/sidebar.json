@@ -544,6 +544,7 @@
   "taskBoard.kind.waiting": "等待输入",
   "taskBoard.kind.done": "完成",
   "taskBoard.workerCount": "{{count}} 个 worker",
+  "taskBoard.workerCount_one": "{{count}} 个 worker",
   "taskBoard.workersNeedYou": "{{count}} 等你处理",
   "taskBoard.workersWorking": "{{count}} 进行中",
   "taskBoard.directDispatch": "直接派发",
