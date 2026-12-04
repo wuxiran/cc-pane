@@ -15,7 +15,7 @@ AI coding sessions on the go
 
 ## Promotional text (≤170)
 
-Keep an eye on the Claude Code and Codex sessions running on your computer: check progress, approve edits and reply from your iPhone. Tap "Try the demo" — no computer needed.
+Keep an eye on the Claude Code and Codex sessions on your computer: check progress, approve edits and reply from your iPhone. Tap "Try the demo" — no computer needed.
 
 ## Description
 
