@@ -132,7 +132,7 @@ cc-panes/
 │       ├── models/                # 数据模型
 │       └── utils/                 # 工具（AppPaths, AppError）
 │
-├── cc-panes-mobile/               # Flutter 移动客户端（连接 cc-panes-web 的远程终端）
+├── cc-panes-mobile/               # Flutter 移动客户端（已冻结：不加新功能，只修阻断问题；新功能做到 cc-panes-ios / cc-panes-android）
 │   ├── lib/
 │   │   ├── core/                  # Result<T,ApiFailure>、常量
 │   │   ├── api/                   # dio+cookie jar、auth/sessions API、WS 封装
@@ -221,7 +221,7 @@ cargo build -p cc-panes-ctl
 # 构建 release 安装包
 npm run tauri build
 
-# 移动端（cc-panes-mobile/ 目录内）
+# Flutter 移动端（已冻结，只在修阻断问题时用；cc-panes-mobile/ 目录内）
 flutter pub get && flutter analyze && flutter test
 ```
 
