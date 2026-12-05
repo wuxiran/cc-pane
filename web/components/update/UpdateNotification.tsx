@@ -220,7 +220,7 @@ export default function UpdateNotification() {
 
   const normalizedCurrentVersion = currentVersion.replace(/^v/i, "");
   const normalizedNextVersion = version.replace(/^v/i, "");
-  const progressLabel = progress?.phase === "installing"
+  const progressLabel = progress?.phase === "installing" || progress?.phase === "relaunching"
     ? t("updateInstalling")
     : progress
       ? t("updateDownloading")
@@ -310,7 +310,7 @@ export default function UpdateNotification() {
         {view === "installing" && (
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-[length:var(--text-small)] text-[var(--app-text-secondary)]">
-              {progress?.phase === "installing"
+              {progress?.phase === "installing" || progress?.phase === "relaunching"
                 ? <CheckCircle2 aria-hidden="true" size={16} className="text-[var(--app-status-success)]" />
                 : <LoaderCircle aria-hidden="true" size={16} className="text-[var(--app-accent)] motion-safe:animate-spin" />}
               <span>{progressLabel}</span>
