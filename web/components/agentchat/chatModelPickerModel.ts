@@ -15,6 +15,8 @@ export interface PickerModelRow {
   modelId: string | null;
   label: string;
   description?: string;
+  /** 引擎「Default (recommended)」别名已折叠进本行（它就是默认解析到的模型）。 */
+  recommended?: boolean;
 }
 
 export interface FavoriteModel {
@@ -40,27 +42,48 @@ export function toggleFavorite(favorites: readonly FavoriteModel[], row: Pick<Pi
   return [...favorites, { engineId: row.engineId, modelId: row.modelId }];
 }
 
+/** 引擎「默认」别名的 model id（claude-agent-acp：`default` → 当前推荐模型）。 */
+const DEFAULT_ALIAS_ID = "default";
+
+/**
+ * 折叠「Default (recommended)」别名行。claude-agent-acp 的模型表第一项是 `default`，
+ * description 写着它当下解析到的模型名（如「Opus (1M context)」），而那个模型本身也在表里
+ * ——同一个模型出现两次，模型数看起来就不对。能在表里找到解析目标时去掉别名行、把目标标成
+ * 推荐；当前值是别名时改指向目标（勾选与 chip 落在真实模型上）。找不到目标则原样保留。
+ */
+export function foldDefaultAlias(rows: readonly PickerModelRow[], currentId: string | null): { rows: PickerModelRow[]; currentId: string | null } {
+  const alias = rows.find((row) => row.modelId === DEFAULT_ALIAS_ID);
+  const resolved = alias?.description?.trim();
+  const target = resolved
+    ? rows.find((row) => row !== alias && row.modelId !== null && (row.label === resolved || row.modelId === resolved))
+    : undefined;
+  if (!alias || !target) return { rows: [...rows], currentId };
+  return {
+    rows: rows.filter((row) => row !== alias).map((row) => (row === target ? { ...row, recommended: true } : row)),
+    currentId: currentId === DEFAULT_ALIAS_ID ? target.modelId : currentId,
+  };
+}
+
 /**
  * 会话快照里的模型表。与 composer 既有口径一致：legacy `models` 在场时优先（会话里走
  * set_model），缺席时才用 configOptions 的 model 类别（走 set_config_option）。
+ * 「默认」别名经 {@link foldDefaultAlias} 折叠。
  */
 export function snapshotModels(snapshot: AcpChatSnapshot): { rows: PickerModelRow[]; currentId: string | null; configId: string | null } {
   const models = snapshot.models?.availableModels ?? [];
   if (models.length > 0) {
     return {
-      rows: models.map((model) => ({
+      ...foldDefaultAlias(models.map((model) => ({
         engineId: snapshot.engineId, modelId: model.modelId, label: model.name || model.modelId, description: model.description,
-      })),
-      currentId: snapshot.models?.currentModelId ?? null,
+      })), snapshot.models?.currentModelId ?? null),
       configId: null,
     };
   }
   const config = snapshot.configOptions?.find((option) => option.category === "model");
   return {
-    rows: (config?.options ?? []).map((choice) => ({
+    ...foldDefaultAlias((config?.options ?? []).map((choice) => ({
       engineId: snapshot.engineId, modelId: choice.value, label: choice.name || choice.value, description: choice.description,
-    })),
-    currentId: config?.currentValue == null ? null : String(config.currentValue),
+    })), config?.currentValue == null ? null : String(config.currentValue)),
     configId: config?.configId ?? null,
   };
 }
@@ -161,7 +184,49 @@ export function effortControl(options: readonly AcpConfigOption[] | undefined): 
   };
 }
 
-/** 选择器接管的配置项（model / mode / 推理档位），其余仍由 ConfigOptionSelectors 渲染。 */
+export interface FastControl {
+  option: AcpConfigOption;
+  enabled: boolean;
+  onValue: string;
+  offValue: string;
+}
+
+const isSelect = (option: AcpConfigOption) => (option.type ?? "select") === "select"
+  && Array.isArray(option.options) && option.options.length > 0;
+
+/**
+ * Fast 模式开关：claude-agent-acp 的 `fast`（category `model_config`，客户端没声明 boolean
+ * 能力时退化为 on/off 两值 select）。只认恰好 on/off 两档的 select，其余 model_config
+ * 仍按普通下拉渲染。
+ */
+export function fastControl(options: readonly AcpConfigOption[] | undefined): FastControl | null {
+  const option = (options ?? []).find((candidate) => (candidate.configId === "fast" || candidate.category === "model_config")
+    && isSelect(candidate)
+    && candidate.options!.length === 2
+    && candidate.options!.some((choice) => choice.value.toLowerCase() === "on")
+    && candidate.options!.some((choice) => choice.value.toLowerCase() === "off"));
+  if (!option) return null;
+  const valueOf = (wanted: string) => option.options!.find((choice) => choice.value.toLowerCase() === wanted)!.value;
+  const current = option.currentValue == null ? "" : String(option.currentValue).toLowerCase();
+  return { option, enabled: current === "on", onValue: valueOf("on"), offValue: valueOf("off") };
+}
+
+/** 主线程 agent 人设（claude-agent-acp 的 `agent`，没有 category）。 */
+export function isAgentOption(option: AcpConfigOption): boolean {
+  return option.configId === "agent" && !option.category && isSelect(option);
+}
+
+/** agent 人设选的是默认（`default` 或第一项）——底栏只在非默认时露出它。 */
+export function isDefaultAgent(option: AcpConfigOption): boolean {
+  const current = option.currentValue == null ? null : String(option.currentValue);
+  return current === null || current === "default" || current === option.options?.[0]?.value;
+}
+
+/**
+ * 选择器接管的配置项（model / mode / 推理档位 / Fast / agent 人设），其余仍由
+ * ConfigOptionSelectors 渲染在底栏。
+ */
 export function isPickerManagedOption(option: AcpConfigOption): boolean {
-  return option.category === "model" || option.category === "mode" || isEffortOption(option);
+  return option.category === "model" || option.category === "mode" || isEffortOption(option)
+    || fastControl([option]) !== null || isAgentOption(option);
 }

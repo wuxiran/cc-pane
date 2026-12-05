@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AcpChatSnapshot } from "@/types/agentChat";
 import {
-  COLLAPSED_ROWS, effortControl, favoriteRows, filterRows, isFavorite, isPickerManagedOption, modelShortName,
+  COLLAPSED_ROWS, effortControl, fastControl, favoriteRows, filterRows, foldDefaultAlias, isDefaultAgent, isFavorite,
+  isPickerManagedOption, modelShortName,
   shortcutIndex, snapshotModels, toggleFavorite, visibleRows, type PickerModelRow,
 } from "./chatModelPickerModel";
 
@@ -89,6 +90,34 @@ describe("chatModelPickerModel", () => {
     expect(isPickerManagedOption({ configId: "mode", category: "mode" })).toBe(true);
     expect(isPickerManagedOption({ configId: "reasoning_effort", options: [{ value: "low" }] })).toBe(true);
     expect(isPickerManagedOption({ configId: "budget", category: "model_config", options: [{ value: "1" }] })).toBe(false);
+    expect(isPickerManagedOption({ configId: "fast", category: "model_config", options: [{ value: "on" }, { value: "off" }] })).toBe(true);
+    expect(isPickerManagedOption({ configId: "agent", options: [{ value: "default" }, { value: "check" }] })).toBe(true);
+  });
+
+  it("folds the Default (recommended) alias into the model it resolves to", () => {
+    const rows: PickerModelRow[] = [
+      { engineId: "claude", modelId: "default", label: "Default (recommended)", description: "Opus (1M context)" },
+      { engineId: "claude", modelId: "opus[1m]", label: "Opus (1M context)" },
+      { engineId: "claude", modelId: "sonnet", label: "Sonnet" },
+    ];
+    const folded = foldDefaultAlias(rows, "default");
+    expect(folded.rows.map((item) => [item.modelId, item.recommended ?? false])).toEqual([["opus[1m]", true], ["sonnet", false]]);
+    expect(folded.currentId).toBe("opus[1m]");
+    expect(foldDefaultAlias(rows, "sonnet").currentId).toBe("sonnet");
+    // 解析目标不在表里（或没写）→ 原样保留别名
+    const unresolved = [{ ...rows[0], description: "Something else" }, rows[2]];
+    expect(foldDefaultAlias(unresolved, "default").rows).toHaveLength(2);
+    expect(foldDefaultAlias(unresolved, "default").currentId).toBe("default");
+  });
+
+  it("reads the Fast mode toggle only from an on/off select", () => {
+    expect(fastControl(undefined)).toBeNull();
+    expect(fastControl([{ configId: "budget", category: "model_config", options: [{ value: "a" }, { value: "b" }] }])).toBeNull();
+    const fast = fastControl([{ configId: "fast", category: "model_config", type: "select", currentValue: "on",
+      options: [{ value: "on" }, { value: "off" }] }]);
+    expect(fast).toMatchObject({ enabled: true, onValue: "on", offValue: "off" });
+    expect(isDefaultAgent({ configId: "agent", currentValue: "default", options: [{ value: "default" }] })).toBe(true);
+    expect(isDefaultAgent({ configId: "agent", currentValue: "check", options: [{ value: "default" }, { value: "check" }] })).toBe(false);
   });
 
   it("shortens model labels by dropping parentheticals", () => {

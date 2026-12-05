@@ -3,7 +3,7 @@
 // useComposerAttachments hook。发送块组装（text/image/resource_link）也在这里
 // ——父组件只提供会话身份与相位。
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
-import { ArrowUp, Camera, RotateCw, Square } from "lucide-react";
+import { ArrowUp, RotateCw, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AcpAvailableCommand, AcpChatPhase, AcpUsage } from "@/types/agentChat";
 import { screenshotService } from "@/services/screenshotService";
@@ -312,6 +312,12 @@ export default function ChatComposer({
           <div className="px-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
             {t("agentChatMentionHint", { query: suggestions.mentionPending || "…" })}
           </div>
+        ) : suggestions.skillPending !== null ? (
+          <div className="px-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]" data-testid="composer-skill-hint">
+            {suggestions.skillPending.loading
+              ? t("agentChatSkillLoading")
+              : t("agentChatSkillEmpty", { query: suggestions.skillPending.query })}
+          </div>
         ) : botRoute && suggestions.items.length === 0 ? (
           <div className="px-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]" data-testid="composer-bot-route">
             {t(botRoute.message ? "agentChatBotRouteHint" : "agentChatBotRouteEmpty", { name: botRoute.mention.name })}
@@ -387,13 +393,7 @@ export default function ChatComposer({
               <ChatAddMenu chatId={chatId} cwd={cwd} phase={phase} generating={generating} blocked={submissionBlocked}
                 onFiles={attachFromDialog} onFolders={attachFoldersFromDialog} onProject={() => attachDirectory(cwd)}
                 onCapture={isTauriRuntime() && canCapture ? captureScreenshot : undefined} />
-              {/* 窄版里截图只走「+」菜单，省一个按钮位。 */}
-              {isTauriRuntime() && !compact ? (
-                <IconTooltipButton label={t(canCapture ? "agentChatCaptureScreenshot" : "agentChatCaptureUnavailable")} disabled={!canCapture} className="h-8 w-8 shrink-0 rounded-full"
-                  onClick={captureScreenshot}>
-                  <Camera className="h-4 w-4" />
-                </IconTooltipButton>
-              ) : null}
+              {/* 截图只走「+」菜单（两种外观一致），底栏保持一行。 */}
               {compact && toolbar ? <div className={COMPACT_LOOK.controls}>{toolbar}</div> : toolbar}
             </div>
             <div className={look.actions}>

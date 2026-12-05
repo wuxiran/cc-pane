@@ -101,4 +101,59 @@ describe("ChatSessionControls with the merged model picker", () => {
     await user.click(within(popover).getByRole("option", { name: /Opus/ }));
     expect(switchChatEngine).not.toHaveBeenCalled();
   });
+
+  // claude-agent-acp 0.70.0 在本机 session/new 的真实 configOptions（节选）。
+  const claude: AcpChatSnapshot = {
+    chatId: CHAT, engineId: "claude", phase: "generating", acpSessionId: "s",
+    configOptions: [
+      { configId: "mode", category: "mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Manual" }, { value: "plan", name: "Plan Mode" }] },
+      { configId: "model", category: "model", type: "select", currentValue: "opus[1m]", options: [
+        { value: "default", name: "Default (recommended)", description: "Opus (1M context)" },
+        { value: "opus[1m]", name: "Opus (1M context)", description: "Opus 5 with 1M context" },
+        { value: "claude-fable-5[1m]", name: "Fable" },
+        { value: "sonnet", name: "Sonnet" },
+        { value: "haiku", name: "Haiku" },
+      ] },
+      { configId: "effort", category: "thought_level", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }, { value: "high", name: "High" }] },
+      { configId: "fast", category: "model_config", type: "select", currentValue: "off", description: "Faster responses on supported models",
+        options: [{ value: "on", name: "On" }, { value: "off", name: "Off" }] },
+      { configId: "agent", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }, { value: "check", name: "check" }] },
+    ],
+  };
+
+  it("Claude: one bottom row — fast/agent fold into the picker, the default alias is merged", async () => {
+    const user = userEvent.setup();
+    act(() => useAgentChatStore.getState().setSnapshot(CHAT, claude));
+    renderControls(claude);
+    // 底栏只剩模型 chip + 权限：没有独立的 Off / Default 下拉
+    expect(screen.queryByRole("button", { name: "Off" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Default" })).toBeNull();
+    expect(screen.getByRole("button", { name: "权限" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("chat-model-picker"));
+    const popover = await screen.findByTestId("chat-model-picker-popover");
+    const labels = within(popover).getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(labels[0]).toMatch(/^Opus \(1M context\)推荐/);
+    expect(labels.slice(1).map((label) => label.replace(/⌘\d|Ctrl\+\d/, ""))).toEqual(["Fable", "Sonnet", "Haiku"]);
+    expect(within(popover).getAllByRole("option")).toHaveLength(4);
+    // agent 人设与访问模式都在选择器底栏
+    expect(within(popover).getByRole("button", { name: /Manual/ })).toBeInTheDocument();
+    expect(within(popover).getByRole("button", { name: /Default/ })).toBeInTheDocument();
+
+    const fast = within(popover).getByTestId("chat-model-picker-fast");
+    expect(fast).toHaveAttribute("aria-checked", "false");
+    await user.click(fast);
+    expect(agentChatService.setConfigOption).toHaveBeenCalledWith(CHAT, "fast", "on");
+  });
+
+  it("Claude: fast on shows on the chip; a non-default agent stays visible in the bar", () => {
+    const options = claude.configOptions!.map((option) => option.configId === "fast" ? { ...option, currentValue: "on" }
+      : option.configId === "agent" ? { ...option, currentValue: "check" } : option);
+    renderControls({ ...claude, configOptions: options });
+    expect(screen.getByTestId("chat-model-picker-fast-on")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "check" })).toBeInTheDocument();
+  });
 });

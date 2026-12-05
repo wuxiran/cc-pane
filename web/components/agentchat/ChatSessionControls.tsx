@@ -7,7 +7,7 @@ import ConfigOptionSelectors, { selectableConfigOptions } from "./ConfigOptionSe
 import { HeaderSelect } from "./ChatItems";
 import PermissionPolicyDropdown from "./PermissionPolicyDropdown";
 import SessionModelPicker from "./SessionModelPicker";
-import { effortControl, isPickerManagedOption, snapshotModels } from "./chatModelPickerModel";
+import { effortControl, fastControl, isAgentOption, isDefaultAgent, isPickerManagedOption, snapshotModels } from "./chatModelPickerModel";
 import { botIdOfChat } from "@/types/bot";
 import {
   saveAutoApproveKinds,
@@ -99,11 +99,16 @@ export default function ChatSessionControls({
   );
 
   if (!setupRecovery) {
-    // 合并选择器接管 引擎 / 模型 / 推理档位 / 访问模式；其余配置项与权限预设照旧独立。
+    // 合并选择器接管 引擎 / 模型 / 推理档位 / Fast / 访问模式 / agent 人设，底栏只剩
+    // 「模型 chip + 权限预设」一行；引擎另广告的其它配置项照旧独立出下拉。
     const options = snapshot.configOptions ?? [];
     const modeConfig = options.filter((option) => option.category === "mode");
     const modelConfigId = snapshotModels(snapshot).configId;
     const effort = effortControl(options);
+    const fast = fastControl(options);
+    const agentConfig = options.filter(isAgentOption);
+    const modeFooter = modeSelect ?? (selectableConfigOptions(modeConfig, new Set()).length > 0 ? configSelect(modeConfig) : null);
+    const footer = agentConfig.length > 0 || modeFooter ? <>{agentConfig.length > 0 ? configSelect(agentConfig) : null}{modeFooter}</> : null;
     return (
       <>
         <SessionModelPicker
@@ -117,9 +122,12 @@ export default function ChatSessionControls({
             else selectModel(modelId);
           }}
           onSelectEffort={(value) => { if (effort) selectConfig(effort.option, value); }}
-          footer={modeSelect ?? (selectableConfigOptions(modeConfig, new Set()).length > 0 ? configSelect(modeConfig) : null)}
+          onToggleFast={fast ? (enabled) => selectConfig(fast.option, enabled ? fast.onValue : fast.offValue) : undefined}
+          footer={footer}
         />
         {configSelect(options.filter((option) => !isPickerManagedOption(option)))}
+        {/* 选了非默认 agent 人设时在底栏露出，免得忘了自己切过；默认时只在选择器底栏。 */}
+        {configSelect(agentConfig.filter((option) => !isDefaultAgent(option)))}
         <PermissionPolicyDropdown
           kinds={autoApproveKinds}
           onChange={(kinds) => {
