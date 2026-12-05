@@ -31,7 +31,7 @@ pub enum LegacyWallpaperExport {
     NothingToExport,
 }
 
-fn non_empty<'a>(value: Option<&'a Value>) -> Option<&'a str> {
+fn non_empty(value: Option<&Value>) -> Option<&str> {
     value
         .and_then(Value::as_str)
         .map(str::trim)
