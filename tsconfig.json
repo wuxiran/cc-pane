@@ -23,7 +23,8 @@
     /* Path alias */
     "baseUrl": ".",
     "paths": {
-      "@/*": ["web/*"]
+      "@/*": ["web/*"],
+      "@ccpanes/ui": ["plugins/_shared/ui.tsx"]
     }
   },
   "include": ["web/**/*.ts", "web/**/*.d.ts", "web/**/*.tsx"],

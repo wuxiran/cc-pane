@@ -3,7 +3,11 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
@@ -11,7 +15,20 @@
     "isolatedModules": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "types": ["vite/client"]
+    "types": [
+      "vite/client"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@ccpanes/ui": [
+        "_shared/ui.tsx"
+      ]
+    }
   },
-  "include": ["*/src/**/*.ts", "*/src/**/*.tsx", "types/**/*.d.ts"]
+  "include": [
+    "*/src/**/*.ts",
+    "*/src/**/*.tsx",
+    "_shared/**/*.tsx",
+    "types/**/*.d.ts"
+  ]
 }

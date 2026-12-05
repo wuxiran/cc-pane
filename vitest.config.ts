@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@", replacement: resolve(__dirname, "web") },
+      // 官方插件共用 UI 小套件（plugins/_shared），插件源码测试用
+      { find: /^@ccpanes\/ui$/, replacement: resolve(__dirname, "plugins/_shared/ui.tsx") },
       // 与 vite.config.ts 同口径：lucide-react → 实心款映射层。必须用精确正则，
       // 字符串别名会连 shim 自己引用的 lucide-react/dist/... 深路径一起改写。
       { find: /^lucide-react$/, replacement: resolve(__dirname, "web/components/icons/lucideSolidShim.ts") },

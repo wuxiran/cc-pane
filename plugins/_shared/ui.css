@@ -1,0 +1,159 @@
+/* CC-Panes 官方插件共用 UI 小套件的样式（plugins/_shared/ui.tsx）。
+   全部取宿主主题变量，深浅色、自定义主题自动跟随；类名统一 ccpui- 前缀。 */
+
+.ccpui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--app-text-primary);
+  font: inherit;
+  font-size: var(--text-row, 13px);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur, 120ms) var(--ease-out, ease-out), opacity var(--dur, 120ms);
+}
+.ccpui-btn:hover:not(:disabled) { background: var(--app-hover); }
+.ccpui-btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+.ccpui-btn:disabled { opacity: 0.5; cursor: default; }
+.ccpui-btn[data-size="sm"] { height: 24px; padding: 0 8px; font-size: var(--text-micro, 12px); }
+.ccpui-btn[data-variant="primary"] {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: #fff;
+}
+.ccpui-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--app-accent) 85%, #000);
+}
+.ccpui-btn[data-variant="ghost"] { border-color: transparent; }
+.ccpui-btn[data-variant="danger"] {
+  border-color: var(--app-status-danger-border, var(--app-status-danger));
+  color: var(--app-status-danger);
+}
+.ccpui-btn[data-variant="danger"]:hover:not(:disabled) { background: var(--app-status-danger-bg, var(--app-hover)); }
+
+.ccpui-input,
+.ccpui-textarea,
+.ccpui-select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--app-input-bg, transparent);
+  color: var(--app-text-primary);
+  font: inherit;
+  font-size: var(--text-row, 13px);
+}
+.ccpui-input,
+.ccpui-select { height: 28px; padding: 0 8px; }
+.ccpui-textarea { padding: 6px 8px; line-height: 1.5; resize: vertical; }
+.ccpui-input:focus,
+.ccpui-textarea:focus,
+.ccpui-select:focus { outline: none; border-color: var(--app-accent); }
+.ccpui-input::placeholder,
+.ccpui-textarea::placeholder { color: var(--app-text-tertiary); }
+.ccpui-input:disabled,
+.ccpui-textarea:disabled,
+.ccpui-select:disabled { opacity: 0.6; }
+
+.ccpui-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ccpui-field-label { font-size: var(--text-micro, 12px); color: var(--app-text-secondary); }
+.ccpui-field-hint { font-size: var(--text-micro, 12px); color: var(--app-text-tertiary); }
+
+.ccpui-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--app-overlay, rgba(0, 0, 0, 0.45));
+}
+.ccpui-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  width: 100%;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-lg, 10px);
+  background: var(--app-panel-bg);
+  color: var(--app-text-primary);
+  box-shadow: var(--app-glass-shadow, 0 12px 40px rgba(0, 0, 0, 0.3));
+}
+.ccpui-modal-header { padding: 14px 16px 6px; }
+.ccpui-modal-title { margin: 0; font-size: 15px; font-weight: 600; }
+.ccpui-modal-description { margin: 4px 0 0; font-size: var(--text-micro, 12px); color: var(--app-text-tertiary); }
+.ccpui-modal-body { padding: 8px 16px; overflow: auto; }
+.ccpui-modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px; }
+
+.ccpui-tooltip { position: relative; display: inline-flex; }
+.ccpui-tooltip-content {
+  position: absolute;
+  z-index: 90;
+  padding: 4px 8px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--app-panel-bg);
+  color: var(--app-text-primary);
+  font-size: var(--text-micro, 12px);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur, 120ms) var(--ease-out, ease-out);
+}
+.ccpui-tooltip:hover > .ccpui-tooltip-content,
+.ccpui-tooltip:focus-within > .ccpui-tooltip-content { opacity: 1; transition-delay: 300ms; }
+.ccpui-tooltip-content[data-side="top"] { bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
+.ccpui-tooltip-content[data-side="bottom"] { top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
+.ccpui-tooltip-content[data-side="right"] { left: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
+.ccpui-tooltip-content[data-side="left"] { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
+
+.ccpui-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--app-border); }
+.ccpui-tab {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font: inherit;
+  font-size: var(--text-row, 13px);
+  cursor: pointer;
+}
+.ccpui-tab:hover { color: var(--app-text-primary); }
+.ccpui-tab[aria-selected="true"] { border-bottom-color: var(--app-accent); color: var(--app-text-primary); }
+.ccpui-tab:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+
+.ccpui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  min-height: 160px;
+  padding: 24px;
+  text-align: center;
+  color: var(--app-text-tertiary);
+}
+.ccpui-empty-icon { color: var(--app-text-tertiary); opacity: 0.8; }
+.ccpui-empty-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--app-text-primary); }
+.ccpui-empty-description { margin: 0; max-width: 420px; font-size: var(--text-micro, 12px); }
+
+.ccpui-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--app-border);
+  border-top-color: var(--app-accent);
+  border-radius: 50%;
+  animation: ccpui-spin 0.8s linear infinite;
+}
+@keyframes ccpui-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ccpui-spinner { animation-duration: 2.4s; } }

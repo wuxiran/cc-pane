@@ -21,33 +21,8 @@
   color: var(--app-text-tertiary);
 }
 
-.ccp-hello-view textarea {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-input-bg, transparent);
-  color: var(--app-text-primary);
-  font: inherit;
-  resize: vertical;
-}
-
 .ccp-hello-view-actions {
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.ccp-hello-view-actions button {
-  padding: 4px 14px;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  background: var(--app-accent);
-  color: var(--app-accent-fg, #fff);
-  cursor: pointer;
-}
-
-.ccp-hello-view-actions button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }

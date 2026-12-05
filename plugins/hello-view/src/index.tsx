@@ -1,6 +1,7 @@
 // 官方插件示例：活动栏全屏页 + host.data 持久化 + host.notify。
 // 构建：npm run build:plugins → src-tauri/resources/plugins/hello-view/web.js
 import { useEffect, useState } from "react";
+import { Button, Textarea } from "@ccpanes/ui";
 import type { PluginHost } from "../../types/host";
 import "./styles.css";
 
@@ -41,16 +42,16 @@ export function activate(host: PluginHost) {
             "This page comes from plugins/hello-view; the note lives in plugin-data/hello-view/note.json.",
           )}
         </p>
-        <textarea
+        <Textarea
           aria-label={host.t("笔记", "Note")}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           rows={8}
         />
         <div className="ccp-hello-view-actions">
-          <button type="button" disabled={saving || draft === note.text} onClick={() => void save()}>
+          <Button variant="primary" loading={saving} disabled={draft === note.text} onClick={() => void save()}>
             {host.t("保存", "Save")}
-          </button>
+          </Button>
           {note.savedAt && (
             <span className="ccp-hello-view-hint">
               {host.t("上次保存：", "Last saved: ")}
