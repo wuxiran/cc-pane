@@ -1,0 +1,62 @@
+.ccp-library-space {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  color: var(--app-text-primary);
+}
+
+.ccp-library-space h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.ccp-library-space-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.ccp-library-space-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ccp-library-space-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+}
+
+.ccp-library-space-item {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ccp-library-space-name {
+  font-weight: 500;
+}
+
+.ccp-library-space-path {
+  display: flex;
+  gap: 8px;
+}
+
+.ccp-library-space-path > input {
+  flex: 1;
+}

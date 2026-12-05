@@ -14,9 +14,23 @@ use std::path::{Component, Path, PathBuf};
 use tracing::warn;
 
 /// 宿主支持的最高插件接口版本；清单的 `apiVersion` 比它新时拒绝安装和加载。
-pub const PLUGIN_HOST_API_VERSION: u32 = 1;
-/// 已知权限：`ui` 挂界面，`sessions` 读会话状态。未知权限一律拒绝，免得清单写了宿主不懂的能力。
-pub const KNOWN_PLUGIN_PERMISSIONS: &[&str] = &["ui", "sessions"];
+/// 2 起新增 `activitybar.view` / `app.background` / `panes.overlay` 挂载点和 data / llm / files 接口。
+pub const PLUGIN_HOST_API_VERSION: u32 = 2;
+/// 已知权限：`ui` 挂界面，`sessions` 读会话状态，`layout` 读窗格几何，`data` 持久化 JSON 文档，
+/// `llm` 调已配置的大模型，`files` 选本地文件 / 导入媒体，`workspaces` 读写工作空间和项目登记，
+/// `launch` 开新的 CLI 标签，`fs` 往用户选的 / 插件新建的目录里铺文件。
+/// 未知权限一律拒绝，免得清单写了宿主不懂的能力。
+pub const KNOWN_PLUGIN_PERMISSIONS: &[&str] = &[
+    "ui",
+    "sessions",
+    "layout",
+    "data",
+    "llm",
+    "files",
+    "workspaces",
+    "launch",
+    "fs",
+];
 
 const MANIFEST_FILE: &str = "plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -84,6 +98,9 @@ pub struct PluginInfo {
     /// 清单坏了、接口版本太新等：有值时前端不加载它。
     pub error: Option<String>,
     pub dir: String,
+    /// 已装插件随包也带了一份、且版本不同：随包那份的版本（插件页显示「更新」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled_version: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -95,22 +112,56 @@ struct PluginState {
 pub struct PluginService {
     root: PathBuf,
     examples: Option<PathBuf>,
+    data_root: PathBuf,
     lock: parking_lot::Mutex<()>,
+    /// 数据文档读写锁（和安装锁分开，读写数据不用等安装）。
+    data_lock: parking_lot::Mutex<()>,
+    /// `fs` 权限的授权根目录（插件 id → 目录），只在本次运行内有效。
+    grants: parking_lot::Mutex<std::collections::HashMap<String, Vec<PathBuf>>>,
 }
 
 impl PluginService {
     /// @param root 插件目录（`<data_dir>/plugins`），用到时才创建。
-    /// @param examples 打包的示例插件目录；没有时示例区为空。
-    pub fn new(root: PathBuf, examples: Option<PathBuf>) -> Self {
+    /// @param examples 打包的示例 / 官方插件目录；没有时示例区为空。
+    /// @param data_root 插件数据目录（`<data_dir>/plugin-data`），用到时才创建。
+    pub fn new(root: PathBuf, examples: Option<PathBuf>, data_root: PathBuf) -> Self {
         Self {
             root,
             examples,
+            data_root,
             lock: parking_lot::Mutex::new(()),
+            data_lock: parking_lot::Mutex::new(()),
+            grants: parking_lot::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn data_root(&self) -> &Path {
+        &self.data_root
+    }
+
+    /// 已安装、已启用且清单声明了 `permission` 的插件才放行。后端接口（data / media）都先过这里：
+    /// 前端也会检查，这里按磁盘上的清单再核一遍，免得绕过宿主对象直接 invoke。
+    pub fn require_permission(&self, id: &str, permission: &str) -> AppResult<PluginManifest> {
+        validate_id(id)?;
+        let dir = self.root.join(id);
+        let manifest =
+            read_manifest(&dir).map_err(|_| AppError::from(format!("插件 {id} 没有安装")))?;
+        if manifest.id != id {
+            return Err(AppError::from(format!("插件 {id} 的清单 id 不一致")));
+        }
+        if !self.read_state().enabled.get(id).copied().unwrap_or(false) {
+            return Err(AppError::from(format!("插件 {id} 没有启用")));
+        }
+        if !manifest.permissions.iter().any(|p| p == permission) {
+            return Err(AppError::from(format!(
+                "插件 {id} 没有在 plugin.json 里声明「{permission}」权限"
+            )));
+        }
+        Ok(manifest)
     }
 
     /// 已装插件 + 还没装的打包示例。已装的按名字排序，示例排在后面。
@@ -124,6 +175,15 @@ impl PluginService {
             })
             .collect();
         installed.sort_by_key(sort_key);
+        if let Some(bundled_root) = self.examples.as_deref() {
+            for info in installed.iter_mut() {
+                let bundled = read_manifest(&bundled_root.join(&info.id)).ok();
+                let current = info.manifest.as_ref().map(|m| m.version.as_str());
+                info.bundled_version = bundled
+                    .filter(|b| Some(b.version.as_str()) != current)
+                    .map(|b| b.version);
+            }
+        }
         let mut examples: Vec<PluginInfo> = self
             .examples
             .as_deref()
@@ -192,7 +252,9 @@ impl PluginService {
         self.install_from_dir(&dir)
     }
 
-    pub fn uninstall(&self, id: &str) -> AppResult<()> {
+    /// 卸载插件。数据目录（`plugin-data/<id>`）默认保留，重装后还能接着用；
+    /// `purge_data` 为 true 时一并删除。
+    pub fn uninstall(&self, id: &str, purge_data: bool) -> AppResult<()> {
         validate_id(id)?;
         let _guard = self.lock.lock();
         let dir = self.root.join(id);
@@ -202,6 +264,14 @@ impl PluginService {
         let mut state = self.read_state();
         if state.enabled.remove(id).is_some() {
             self.write_state(&state)?;
+        }
+        self.clear_grants(id);
+        if purge_data {
+            let _data_guard = self.data_lock.lock();
+            let data = self.data_root.join(id);
+            if data.exists() {
+                fs::remove_dir_all(&data)?;
+            }
         }
         Ok(())
     }
@@ -214,6 +284,9 @@ impl PluginService {
         }
         let mut state = self.read_state();
         state.enabled.insert(id.to_string(), enabled);
+        if !enabled {
+            self.clear_grants(id);
+        }
         self.write_state(&state)
     }
 
@@ -300,6 +373,7 @@ fn describe(id: String, dir: PathBuf, source: PluginSource, enabled: bool) -> Pl
         enabled,
         error,
         dir: dir.to_string_lossy().to_string(),
+        bundled_version: None,
     }
 }
 
@@ -311,7 +385,7 @@ fn read_manifest(dir: &Path) -> AppResult<PluginManifest> {
         .map_err(|err| AppError::from(format!("plugin.json 格式不对：{err}")))
 }
 
-fn validate_id(id: &str) -> AppResult<()> {
+pub(crate) fn validate_id(id: &str) -> AppResult<()> {
     let ok = !id.is_empty()
         && id.len() <= 64
         && id
@@ -368,7 +442,7 @@ fn check_entry(dir: &Path, entry: &str, extensions: &[&str]) -> AppResult<()> {
 }
 
 /// 只允许普通的相对路径分段。
-fn safe_relative(path: &str) -> AppResult<PathBuf> {
+pub(crate) fn safe_relative(path: &str) -> AppResult<PathBuf> {
     let candidate = Path::new(path);
     let mut out = PathBuf::new();
     for component in candidate.components() {
@@ -419,6 +493,14 @@ fn copy_dir(source: &Path, target: &Path, files: &mut usize, bytes: &mut u64) ->
     }
     Ok(())
 }
+
+#[path = "plugin_data.rs"]
+mod data;
+pub use data::{PluginMediaFile, MAX_PLUGIN_DOC_BYTES, MAX_PLUGIN_MEDIA_BYTES};
+
+#[path = "plugin_fs.rs"]
+mod plugin_fs;
+pub use plugin_fs::{resolve_user_path, PluginTreeFile, PluginTreeReport};
 
 #[cfg(test)]
 #[path = "plugin_service_tests.rs"]

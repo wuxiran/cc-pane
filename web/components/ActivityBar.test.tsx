@@ -51,7 +51,7 @@ function setExperimental(flags: Partial<ExperimentalSettings>) {
   useSettingsStore.setState({
     settings: {
       ...defaults,
-      experimental: { dramaStudio: false, skillMarket: false, librarySpace: false, ...flags },
+      experimental: { skillMarket: false, ...flags },
     },
   });
 }
@@ -88,25 +88,6 @@ describe("ActivityBar", () => {
     expect(screen.getByRole("button", { name: "设备" })).toBeInTheDocument();
     // 技能市场已并入资源库，活动栏不再有单独入口
     expect(screen.queryByRole("button", { name: "技能市场" })).not.toBeInTheDocument();
-  });
-
-  it("实验功能未勾选时，store 动作也不能进入对应全屏页", () => {
-    useActivityBarStore.getState().toggleDramaGenMode();
-    expect(useActivityBarStore.getState().appViewMode).toBe("home");
-    useActivityBarStore.getState().setAppViewMode("dramaGen");
-    expect(useActivityBarStore.getState().appViewMode).toBe("home");
-    // 非门禁模式照常
-    useActivityBarStore.getState().setAppViewMode("panes");
-    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
-  });
-
-  it("勾选资料空间后出现入口，尚未创建时点击弹出创建框", async () => {
-    setExperimental({ librarySpace: true });
-    const user = userEvent.setup();
-    const { container } = renderBar();
-    expect(container.querySelectorAll("button")).toHaveLength(11);
-    await user.click(screen.getByRole("button", { name: "创建资料空间" }));
-    expect(await screen.findByRole("button", { name: "创建并打开素材助手" })).toBeInTheDocument();
   });
 
   it("不再有 sessions 竖排入口：explorer 之后紧跟 ssh（最近启动已迁至 Explorer 顶部 tab）", async () => {

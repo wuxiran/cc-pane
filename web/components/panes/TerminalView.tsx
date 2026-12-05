@@ -16,8 +16,8 @@ import {
   normalizeTerminalScrollback,
   useSettingsStore,
   useThemeStore,
-  useWallpaperStore,
 } from "@/stores";
+import { useTerminalBackdropAlpha } from "@/hooks/useTerminalBackdropAlpha";
 import {
   useAggregateVisibilitySubscription,
   useDowngradeVisibility,
@@ -109,11 +109,9 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
     const terminalCursorStyle = useSettingsStore((s) => normalizeTerminalCursorStyle(s.settings?.terminal.cursorStyle));
     const terminalCursorBlink = useSettingsStore((s) => s.settings?.terminal.cursorBlink ?? false);
     const terminalScrollback = useSettingsStore((s) => normalizeTerminalScrollback(s.settings?.terminal.scrollback));
-    // 壁纸终端透明度：原子数值 selector（壁纸未激活恒为 1，getTerminalTheme 返回原引用）。
-    // 开关壁纸只走下方主题热更新路径，绝不重建终端。
-    const wallpaperTerminalAlpha = useWallpaperStore((s) =>
-      s.resolved !== null && s.assetUrl !== null ? s.resolved.terminalOpacity : 1,
-    );
+    // 壁纸 / 插件背景的终端透明度：原子数值（都未激活恒为 1，getTerminalTheme 返回原引用）。
+    // 开关背景只走下方主题热更新路径，绝不重建终端。
+    const wallpaperTerminalAlpha = useTerminalBackdropAlpha();
     const wallpaperTransparencyRequired = wallpaperTerminalAlpha < 1;
     const terminalColors = useSettingsStore(useShallow((s) => ({
       cursorColor: s.settings?.terminal.cursorColor,

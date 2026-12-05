@@ -93,11 +93,7 @@ use commands::{
     confirm_tray_quit,
     copy_skill,
     create_auto_label,
-    create_drama_episode,
-    create_drama_project,
-    create_drama_shot,
     create_launch_profile,
-    create_library_space,
     create_login_account,
     create_popup_terminal_window,
     create_quick_command,
@@ -116,9 +112,6 @@ use commands::{
     delete_ai_panel,
     delete_automation,
     delete_bot,
-    delete_drama_episode,
-    delete_drama_project,
-    delete_drama_shot,
     delete_label,
     delete_launch_history,
     delete_launch_profile,
@@ -206,7 +199,6 @@ use commands::{
     get_data_dir_info,
     get_default_provider,
     get_display_server,
-    get_drama_project,
     get_dsh_environment,
     get_dsh_instance,
     get_file_branches,
@@ -355,9 +347,6 @@ use commands::{
     list_deleted_files,
     // Local History - 目录级历史 + 最近更改
     list_directory_changes,
-    list_drama_episodes,
-    list_drama_projects,
-    list_drama_shots,
     list_dsh_instances,
     list_external_skills,
     list_file_versions,
@@ -435,12 +424,24 @@ use commands::{
     open_web_access,
     orchestrator_rotation_impact,
     parse_import_url,
+    plugin_data_delete,
+    plugin_data_get,
+    plugin_data_list,
+    plugin_data_set,
+    plugin_files_pick,
+    plugin_fs_write_tree,
     plugin_inspect,
     plugin_install,
     plugin_install_example,
     plugin_list,
+    plugin_media_dir,
+    plugin_media_import,
+    plugin_media_list,
+    plugin_media_remove,
     plugin_set_enabled,
     plugin_uninstall,
+    plugin_workspace_add_project,
+    plugin_workspace_create,
     prepare_chat_fork,
     prepare_claude_relaunch,
     prepare_session_context,
@@ -648,9 +649,6 @@ use commands::{
     trigger_notification,
     undo_acp_file_edit,
     uninstall_acp_registry_agent,
-    update_drama_episode,
-    update_drama_project,
-    update_drama_shot,
     update_history_config,
     update_launch_last_prompt,
     update_launch_profile,
@@ -702,12 +700,12 @@ use repository::{
 };
 use services::BrowserTabManager;
 use services::{
-    DramaService, DshService, ExternalSkillRegistry, FileSystemService, HistoryService,
-    HistoryWatchManager, JournalService, LaunchHistoryService, LaunchProfileService,
-    LayoutSnapshotService, McpConfigService, McpMarketService, MemoryService, NotificationService,
-    OrchestratorService, PiRpcEventBridge, PiRpcService, PlanArchiveService, PlanService,
-    PortPreviewService, ProcessMonitorService, ProjectCliHooksService, ProjectContextService,
-    ProjectService, ProviderService, QuickCommandService, ScreenshotService, SessionIndexService,
+    DshService, ExternalSkillRegistry, FileSystemService, HistoryService, HistoryWatchManager,
+    JournalService, LaunchHistoryService, LaunchProfileService, LayoutSnapshotService,
+    McpConfigService, McpMarketService, MemoryService, NotificationService, OrchestratorService,
+    PiRpcEventBridge, PiRpcService, PlanArchiveService, PlanService, PortPreviewService,
+    ProcessMonitorService, ProjectCliHooksService, ProjectContextService, ProjectService,
+    ProviderService, QuickCommandService, ScreenshotService, SessionIndexService,
     SessionRestoreService, SettingsService, SharedMcpService, SkillLibraryService,
     SkillMarketService, SkillService, SpecService, SshCredentialService, SshFileService,
     SshMachineService, StartLocks, SystemStatsService, TaskBindingService, TaskQueueService,
@@ -2005,6 +2003,9 @@ pub fn run() {
     let notification_service = Arc::new(NotificationService::new(turn_notify_registry.clone()));
     let notification_for_acp = notification_service.clone();
     let settings_for_acp = settings_service.clone();
+    let db_for_plugins = db.clone();
+    let config_path_for_plugins = settings_service.config_path().to_path_buf();
+    let wallpapers_dir_for_plugins = app_paths.wallpapers_dir();
     let ccchan_service = Arc::new(CCChanService::new(
         settings_service.clone(),
         app_paths.clone(),
@@ -2129,7 +2130,6 @@ pub fn run() {
     let session_restore_service =
         Arc::new(SessionRestoreService::new(db.clone(), app_paths.clone()));
     let layout_snapshot_service = Arc::new(LayoutSnapshotService::new(db.clone()));
-    let drama_service = Arc::new(DramaService::new(db.clone()));
 
     let popup_data_store = commands::PopupDataStore::default();
     let layout_switcher_snapshot_store = commands::LayoutSwitcherSnapshotStore::default();
@@ -2291,7 +2291,6 @@ pub fn run() {
         .manage(dsh_service.clone())
         .manage(session_restore_service)
         .manage(layout_snapshot_service)
-        .manage(drama_service)
         .manage(popup_data_store)
         .manage(layout_switcher_snapshot_store)
         .manage(quick_terminal_session_store)
@@ -2307,7 +2306,9 @@ pub fn run() {
         .setup(move |app| {
             // 界面插件（docs/101）：已装的在 <data_dir>/plugins，示例随包在 resources/plugins
             {
-                let plugins_dir = app.state::<Arc<AppPaths>>().plugins_dir();
+                let paths = app.state::<Arc<AppPaths>>();
+                let plugins_dir = paths.plugins_dir();
+                let plugin_data_dir = paths.plugin_data_dir();
                 let examples = app
                     .path()
                     .resource_dir()
@@ -2316,7 +2317,36 @@ pub fn run() {
                 app.manage(Arc::new(cc_panes_core::services::PluginService::new(
                     plugins_dir,
                     examples,
+                    plugin_data_dir.clone(),
                 )));
+                // 短剧制作台改成插件：旧表有数据且还没导过时，导给 drama-studio 插件（不删表）
+                let db = db_for_plugins.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("plugin-legacy-export".into())
+                    .spawn(move || {
+                    let result = db.connection().and_then(|conn| {
+                        cc_panes_core::services::plugin_legacy_drama::export_legacy_drama(
+                            &conn,
+                            &plugin_data_dir,
+                        )
+                    });
+                    if let Err(err) = result {
+                        warn!(%err, "plugin: legacy drama export failed");
+                    }
+                    // 动态壁纸改成插件：同理把配了的视频 / 音乐和设置交给 live-wallpaper 插件（只复制不删）
+                    if let Err(err) =
+                        cc_panes_core::services::plugin_legacy_wallpaper::export_legacy_wallpaper(
+                            &config_path_for_plugins,
+                            &wallpapers_dir_for_plugins,
+                            &plugin_data_dir,
+                        )
+                    {
+                        warn!(%err, "plugin: legacy wallpaper export failed");
+                    }
+                });
+                if let Err(err) = spawned {
+                    warn!(%err, "plugin: failed to spawn legacy export thread");
+                }
             }
 
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
@@ -3396,6 +3426,18 @@ pub fn run() {
             plugin_install_example,
             plugin_uninstall,
             plugin_set_enabled,
+            plugin_data_get,
+            plugin_data_set,
+            plugin_data_delete,
+            plugin_data_list,
+            plugin_media_dir,
+            plugin_media_import,
+            plugin_media_remove,
+            plugin_media_list,
+            plugin_files_pick,
+            plugin_fs_write_tree,
+            plugin_workspace_create,
+            plugin_workspace_add_project,
             // 项目命令
             list_projects,
             add_project,
@@ -3692,7 +3734,6 @@ pub fn run() {
             // Workspace 命令
             list_workspaces,
             create_workspace,
-            create_library_space,
             get_workspace,
             rename_workspace,
             delete_workspace,
@@ -4068,19 +4109,6 @@ pub fn run() {
             save_layout_snapshot,
             load_layout_snapshot,
             clear_layout_snapshot,
-            create_drama_project,
-            list_drama_projects,
-            get_drama_project,
-            update_drama_project,
-            delete_drama_project,
-            create_drama_episode,
-            list_drama_episodes,
-            update_drama_episode,
-            delete_drama_episode,
-            create_drama_shot,
-            list_drama_shots,
-            update_drama_shot,
-            delete_drama_shot,
             load_session_output,
             clear_session_output,
             prune_stale_session_outputs,

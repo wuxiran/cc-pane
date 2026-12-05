@@ -14,21 +14,6 @@ function wallpaper(overrides: Partial<WallpaperSettings> = {}): WallpaperSetting
     dim: 0.35,
     terminalOpacity: 0.85,
     glassBlur: 0,
-    video: {
-      autoplay: true,
-      playbackRate: 1,
-      pauseWhenUnfocused: true,
-      powerSaver: "auto",
-    },
-    music: {
-      enabled: false,
-      file: null,
-      volume: 0.5,
-      loopPlayback: true,
-      autoplay: false,
-      pauseWhenUnfocused: false,
-      useVideoAudio: false,
-    },
     ...overrides,
   };
 }
@@ -74,59 +59,16 @@ describe("WallpaperPreview", () => {
     });
   });
 
-  it("renders a video preview and applies playback settings", () => {
-    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
-    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-
+  it("legacy video wallpapers (moved to the live-wallpaper plugin) render no media", () => {
     render(
       <WallpaperPreview
-        wallpaper={wallpaper({
-          kind: "video",
-          fit: "center",
-          video: {
-            autoplay: true,
-            playbackRate: 1.5,
-            pauseWhenUnfocused: false,
-            powerSaver: "never",
-          },
-        })}
-        assetUrl="asset://wallpaper.mp4"
+        wallpaper={wallpaper({ kind: "video" as never, file: "clip.mp4" })}
+        assetUrl="asset://clip.mp4"
         label="Preview"
       />,
     );
-
-    const video = screen.getByTestId("wallpaper-preview-video") as HTMLVideoElement;
-    expect(video).toHaveAttribute("src", "asset://wallpaper.mp4");
-    expect(video).toHaveStyle({ objectFit: "none" });
-    expect(video.playbackRate).toBe(1.5);
-    expect(play).toHaveBeenCalledOnce();
-  });
-
-  it("pauses a running video when autoplay is disabled", () => {
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
-    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-    const current = wallpaper({
-      kind: "video",
-      video: {
-        autoplay: true,
-        playbackRate: 1,
-        pauseWhenUnfocused: false,
-        powerSaver: "never",
-      },
-    });
-    const { rerender } = render(
-      <WallpaperPreview wallpaper={current} assetUrl="asset://wallpaper.mp4" label="Preview" />,
-    );
-
-    rerender(
-      <WallpaperPreview
-        wallpaper={{ ...current, video: { ...current.video, autoplay: false } }}
-        assetUrl="asset://wallpaper.mp4"
-        label="Preview"
-      />,
-    );
-
-    expect(pause).toHaveBeenCalled();
+    expect(screen.getByTestId("wallpaper-preview")).toHaveAttribute("data-active", "false");
+    expect(document.querySelector("video")).toBeNull();
   });
 
   it("falls back to an opaque terminal preview while wallpaper is disabled", () => {

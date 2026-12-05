@@ -138,9 +138,7 @@ export const DEFAULT_IM_SETTINGS: ImSettings = {
 export const EXPERIMENTAL_DEFAULT_ON = import.meta.env.DEV;
 
 export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
-  dramaStudio: EXPERIMENTAL_DEFAULT_ON,
   skillMarket: EXPERIMENTAL_DEFAULT_ON,
-  librarySpace: EXPERIMENTAL_DEFAULT_ON,
 };
 
 export { DEFAULT_PRIVACY_SETTINGS };
@@ -157,21 +155,6 @@ export const DEFAULT_WALLPAPER_SETTINGS: WallpaperSettings = {
   // 非 0：壁纸激活时面板底变半透明，配合面板已有的 backdropFilter 产生轻磨砂
   // 垫层，改善亮色壁纸上的文字对比度（clamp 与滑杆范围均为 0–24，8 在域内）。
   glassBlur: 8,
-  video: {
-    autoplay: true,
-    playbackRate: 1,
-    pauseWhenUnfocused: true,
-    powerSaver: "auto",
-  },
-  music: {
-    enabled: false,
-    file: null,
-    volume: 0.5,
-    loopPlayback: true,
-    autoplay: true,
-    pauseWhenUnfocused: false,
-    useVideoAudio: false,
-  },
 };
 
 function withCCChanSettings(settings: AppSettings): AppSettingsWithCCChan {
@@ -235,19 +218,11 @@ function withCCChanSettings(settings: AppSettings): AppSettingsWithCCChan {
       seen: maybeSettings.tips?.seen ?? [],
       tried: maybeSettings.tips?.tried ?? [],
     },
-    // wallpaper 是三层嵌套结构：老配置升级后 settings.wallpaper 或其 video/music
-    // 子块可能是 undefined，必须逐层合并默认，否则读 settings.wallpaper.video.* 直接崩
+    // 老配置还可能带 video / music 子块（已移到 live-wallpaper 插件）：原样留着，
+    // 保存时 Rust 端也会保留它们给插件交接；前端不再读
     wallpaper: {
       ...DEFAULT_WALLPAPER_SETTINGS,
       ...maybeSettings.wallpaper,
-      video: {
-        ...DEFAULT_WALLPAPER_SETTINGS.video,
-        ...maybeSettings.wallpaper?.video,
-      },
-      music: {
-        ...DEFAULT_WALLPAPER_SETTINGS.music,
-        ...maybeSettings.wallpaper?.music,
-      },
     },
     im: {
       ...DEFAULT_IM_SETTINGS,

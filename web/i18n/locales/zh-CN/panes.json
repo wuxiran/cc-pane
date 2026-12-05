@@ -213,8 +213,6 @@
   "layoutModeCorner": "切回左下角布局器",
   "layoutDensityCompact": "切换到紧凑档",
   "layoutDensityComfortable": "切换到舒适档",
-  "showTerminalCanvas": "显示终端画布",
-  "hideTerminalCanvas": "隐藏终端画布",
   "layoutIdle": "空闲",
   "layoutNoSessions": "无会话",
   "tabGroupTerminal": "终端",

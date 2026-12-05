@@ -199,6 +199,12 @@ impl AppPaths {
         self.data_dir.join("plugins")
     }
 
+    /// 界面插件的持久数据（apiVersion 2 的 `host.data` / `host.media`）：
+    /// `<id>/<key>.json` + `<id>/media/`。和插件目录分开放，卸载插件默认不删数据。
+    pub fn plugin_data_dir(&self) -> PathBuf {
+        self.data_dir.join("plugin-data")
+    }
+
     /// 壁纸文件目录（导入的图片/视频/音乐统一放这里，配置只存相对文件名）。
     pub fn wallpapers_dir(&self) -> PathBuf {
         self.data_dir.join("wallpapers")

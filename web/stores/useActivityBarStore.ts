@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { experimentalFeatureEnabled } from "@/lib/experimentalGate";
 
 /**
  * 侧栏视图。`"ssh"` 是「设备」视图（SSH 主机与其他电脑上的 CC-Panes 合并后的唯一入口），
@@ -15,30 +14,32 @@ export function normalizeActivityView(value: unknown): ActivityView {
   if (value === "devices") return "ssh";
   return ACTIVITY_VIEWS.includes(value as ActivityView) ? (value as ActivityView) : "explorer";
 }
+/** 界面插件登记的全屏视图：`plugin:<pluginId>:<viewId>`（web/plugins/PluginViews.tsx）。 */
+export type PluginAppViewMode = `plugin:${string}:${string}`;
+
+export function isPluginViewMode(mode: unknown): mode is PluginAppViewMode {
+  return typeof mode === "string" && /^plugin:[a-z0-9-]+:[a-z0-9-]+$/.test(mode);
+}
+
+
 export type AppViewMode =
+  | PluginAppViewMode
   | "home"
   | "panes"
   | "todo"
   | "selfchat"
   | "files"
   | "providers"
-  | "dramaGen"
   | "resources"
   | "orchestration";
 
-/** 受实验开关门禁的全屏模式 → 对应开关。 */
-const GATED_MODES = {
-  dramaGen: "dramaStudio",
-} as const;
-
-type GatedMode = keyof typeof GATED_MODES;
-
-function isGatedMode(mode: AppViewMode): mode is GatedMode {
-  return mode in GATED_MODES;
-}
-
-function gatedModeEnabled(mode: GatedMode): boolean {
-  return experimentalFeatureEnabled(GATED_MODES[mode]);
+/**
+ * 持久化的 appViewMode → 现模式。只认「首页 / 分屏 / 插件视图」（见 partialize）；其余值——
+ * 包括已移出核心的 `"dramaGen"`（短剧制作台，现为插件视图）等旧版本残留、写坏的值——一律回到分屏。
+ */
+export function normalizePersistedAppViewMode(value: unknown): "home" | "panes" | PluginAppViewMode {
+  if (value === "home") return "home";
+  return isPluginViewMode(value) ? value : "panes";
 }
 
 interface ActivityBarState {
@@ -63,8 +64,9 @@ interface ActivityBarState {
   /** 供应商全屏视图要打开的子页；每次 openProvidersView 递增 seq 让面板重挂到该子页 */
   providersViewRequest: { view: "profiles" | "providers"; seq: number };
   openProvidersView: (view: "profiles" | "providers") => void;
-  toggleDramaGenMode: () => void;
   toggleResourcesMode: () => void;
+  /** 插件视图：再点一次回到分屏。 */
+  togglePluginView: (mode: PluginAppViewMode) => void;
 }
 
 export const useActivityBarStore = create<ActivityBarState>()(
@@ -126,9 +128,6 @@ export const useActivityBarStore = create<ActivityBarState>()(
 
       setAppViewMode: (mode: AppViewMode) =>
         set((state) => {
-          // 实验功能未勾选时拒绝进入其全屏页（活动栏图标已隐藏，这里挡的是
-          // 其它调用点：全局技能面板按钮、旧链路、外部 emit 等）。
-          if (isGatedMode(mode) && !gatedModeEnabled(mode)) return {};
           if (mode === "orchestration") {
             return {
               appViewMode: state.appViewMode === "orchestration" ? "panes" : state.appViewMode,
@@ -201,17 +200,6 @@ export const useActivityBarStore = create<ActivityBarState>()(
           providersViewRequest: { view, seq: s.providersViewRequest.seq + 1 },
         })),
 
-      toggleDramaGenMode: () =>
-        set((s) => {
-          const leaving = s.appViewMode === "dramaGen";
-          if (!leaving && !gatedModeEnabled("dramaGen")) return {};
-          return {
-            appViewMode: leaving ? "panes" : "dramaGen",
-            sidebarVisible: leaving,
-            orchestrationOverlayOpen: false,
-          };
-        }),
-
       // 资源库保留侧栏（放三个子页）；从编排态进入时要把 activeView 还原，否则侧栏不显示。
       toggleResourcesMode: () =>
         set((s) => {
@@ -223,6 +211,12 @@ export const useActivityBarStore = create<ActivityBarState>()(
             orchestrationOverlayOpen: false,
           };
         }),
+
+      togglePluginView: (mode) =>
+        set((s) => ({
+          appViewMode: s.appViewMode === mode ? "panes" : mode,
+          orchestrationOverlayOpen: false,
+        })),
 
       toggleFilesMode: () =>
         set((s) => {
@@ -238,9 +232,10 @@ export const useActivityBarStore = create<ActivityBarState>()(
         activeView: state.activeView,
         sidebarVisible: state.sidebarVisible,
         activityBarVisible: state.activityBarVisible,
-        // 只记「首页 / 分屏」：下次启动回到上次的工作现场。其余全屏模式属于临时任务，
-        // 重启后不应再落回去；首次安装没有记录时落在首页。
-        appViewMode: state.appViewMode === "home" ? "home" : "panes",
+        // 只记「首页 / 分屏 / 插件视图」：下次启动回到上次的工作现场。其余内置全屏模式属于临时任务，
+        // 重启后不应再落回去；首次安装没有记录时落在首页。插件视图在插件加载完后若不存在，
+        // 由插件运行时退回分屏（usePluginRuntimeStore.fallbackIfViewMissing）。
+        appViewMode: state.appViewMode === "home" || isPluginViewMode(state.appViewMode) ? state.appViewMode : "panes",
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<ActivityBarState>;
@@ -250,6 +245,9 @@ export const useActivityBarStore = create<ActivityBarState>()(
           activeView: persisted.activeView === undefined
             ? currentState.activeView
             : normalizeActivityView(persisted.activeView),
+          appViewMode: persisted.appViewMode === undefined
+            ? currentState.appViewMode
+            : normalizePersistedAppViewMode(persisted.appViewMode),
         };
       },
     }

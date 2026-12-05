@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MainViewSwitcher from "./MainViewSwitcher";
+import { usePluginRuntimeStore } from "@/plugins/usePluginRuntimeStore";
 import type { AppViewMode, ActivityView } from "@/stores/useActivityBarStore";
 
 vi.mock("@/components/Sidebar", () => ({
@@ -43,9 +44,6 @@ vi.mock("@/components/providers", () => ({
 vi.mock("@/components/orchestration/OrchestrationOverlay", () => ({
   default: () => <div data-testid="orchestration-overlay" />,
 }));
-vi.mock("@/components/canvas/PaneFlowOverlay", () => ({
-  default: () => <div data-testid="pane-flow-overlay" />,
-}));
 vi.mock("@/components/layoutbar/LayoutTopBar", () => ({
   default: () => <div data-testid="layout-top-bar" />,
 }));
@@ -83,17 +81,12 @@ const wallpaperState = vi.hoisted(() => ({
   assetUrl: null as string | null,
 }));
 
-const canvasDisplayState = vi.hoisted(() => ({
-  mode: "panel" as "panel" | "canvas",
-}));
-
 const themeState = vi.hoisted(() => ({
   isDark: true,
 }));
 
 // 实验功能门禁：默认按「已勾选」跑既有用例，单独的用例把它关掉验证兜底。
 const experimentalState = vi.hoisted(() => ({
-  dramaStudio: true,
   skillMarket: true,
 }));
 
@@ -107,7 +100,6 @@ vi.mock("@/stores", () => ({
   useActivityBarStore: (selector: (s: typeof activityState) => unknown) => selector(activityState),
   useLayoutUiStore: (selector: (s: typeof layoutUiState) => unknown) => selector(layoutUiState),
   useWallpaperStore: (selector: (s: typeof wallpaperState) => unknown) => selector(wallpaperState),
-  useCanvasDisplayStore: (selector: (s: typeof canvasDisplayState) => unknown) => selector(canvasDisplayState),
   useThemeStore: (selector: (s: typeof themeState) => unknown) => selector(themeState),
 }));
 
@@ -117,7 +109,6 @@ function setMode(mode: AppViewMode, overrides: Partial<typeof activityState> = {
   activityState.activeView = "explorer";
   activityState.orchestrationOverlayOpen = false;
   Object.assign(activityState, overrides);
-  canvasDisplayState.mode = "panel";
 }
 
 function renderSwitcher() {
@@ -219,7 +210,6 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     const { unmount } = renderSwitcher();
     expect(screen.getByTestId("sidebar")).toBeInTheDocument();
     expect(screen.getByTestId("pane-container")).toBeInTheDocument();
-    expect(screen.getByTestId("pane-flow-overlay")).toBeInTheDocument();
     expect(screen.queryByTestId("orchestration-overlay")).toBeNull();
     unmount();
 
@@ -229,20 +219,10 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     expect(screen.getByTestId("pane-container")).toBeInTheDocument();
   });
 
-  it("Canvas 模式隐藏默认 pane 布局并让独立 Canvas 占满主内容区", () => {
-    setMode("panes");
-    canvasDisplayState.mode = "canvas";
-    renderSwitcher();
-
-    expect(screen.getByTestId("pane-flow-overlay")).toBeVisible();
-    expect(screen.getByTestId("pane-container")).not.toBeVisible();
-  });
-
   it("orchestration → panes 兼容态 + overlay，且不渲染 Sidebar", async () => {
     setMode("orchestration", { activeView: "orchestration", sidebarVisible: false });
     renderSwitcher();
     expect(screen.getByTestId("pane-container")).toBeInTheDocument();
-    expect(screen.getByTestId("pane-flow-overlay")).toBeInTheDocument();
     expect(await screen.findByTestId("orchestration-overlay")).toBeInTheDocument();
     expect(screen.queryByTestId("sidebar")).toBeNull();
   });
@@ -322,6 +302,21 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     expect(style).not.toContain("--app-glass-blur");
     // 没有壁纸时窗格不挂 backdrop-filter（Panel 回落到 none）
     expect(style).not.toContain("--app-pane-backdrop");
+  });
+
+  it("插件背景生效时隐藏装饰光斑（--app-orbs-opacity: 0），撤销后恢复", () => {
+    setMode("panes");
+    const orbs = () => document.documentElement.style.getPropertyValue("--app-orbs-opacity");
+    try {
+      act(() => usePluginRuntimeStore.setState({ backdrops: { lw: { glassBlur: 8, terminalOpacity: 0.5 } } }));
+      renderSwitcher();
+      expect(orbs()).toBe("0");
+      act(() => usePluginRuntimeStore.setState({ backdrops: {} }));
+      expect(orbs()).toBe("");
+    } finally {
+      usePluginRuntimeStore.setState({ backdrops: {} });
+      document.documentElement.style.removeProperty("--app-orbs-opacity");
+    }
   });
 
   it("仅在系统材质生效且无壁纸时给 panes 根节点打 data-material-glass", () => {
@@ -436,13 +431,6 @@ describe("亮色壁纸终端区纯色垫层（脏交界修复）", () => {
     useWallpaper(0.6);
     const underlay = renderAndGetUnderlay();
     expect(underlay).toHaveAttribute("data-active", "true");
-  });
-
-  it("canvas 模式不垫：节点之间透壁纸是该视图的设计", () => {
-    useTerminalLayout();
-    canvasDisplayState.mode = "canvas";
-    const underlay = renderAndGetUnderlay();
-    expect(underlay).toHaveAttribute("data-active", "false");
   });
 
   it("壁纸未激活时不垫", () => {

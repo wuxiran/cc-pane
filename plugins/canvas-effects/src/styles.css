@@ -1,0 +1,168 @@
+/* 画布特效插件样式。动画与内置 canvas（web/assets/index.css 的 canvas-pipe-*）相同；
+   颜色取主题变量，canvas 专用变量不在时退回强调色。类名统一 ccp-cfx- / ccp-canvas-fx 前缀。 */
+
+.ccp-canvas-fx {
+  --ccp-cfx-pipe: var(--app-canvas-pipe-primary, var(--app-accent));
+  --ccp-cfx-highlight: var(--app-canvas-pipe-highlight, var(--app-text-primary));
+  --ccp-cfx-channel: var(--app-canvas-pipe-channel, var(--app-panel-bg));
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ccp-canvas-fx-pipes,
+.ccp-canvas-fx-particles,
+.ccp-canvas-fx-labels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ccp-canvas-fx-pipes { z-index: 1; overflow: visible; }
+.ccp-canvas-fx-particles { z-index: 2; }
+.ccp-canvas-fx-labels { z-index: 3; }
+
+/* ---------- 管道 ---------- */
+
+@keyframes ccp-cfx-signal-flow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -64px; } }
+@keyframes ccp-cfx-energy-flow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -136px; } }
+@keyframes ccp-cfx-spark-flow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -208px; } }
+@keyframes ccp-cfx-breathe {
+  0%, 100% { opacity: 0.2; filter: drop-shadow(0 0 1px color-mix(in srgb, currentColor 34%, transparent)); }
+  48% { opacity: 0.48; filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 52%, transparent)); }
+}
+@keyframes ccp-cfx-port-throb {
+  0%, 100% { opacity: 0.28; stroke-width: 0.65px; }
+  48% { opacity: 0.72; stroke-width: 1.1px; }
+}
+@keyframes ccp-cfx-port-orbit {
+  from { stroke-dashoffset: 0; transform: rotate(0deg); }
+  to { stroke-dashoffset: -30px; transform: rotate(360deg); }
+}
+@keyframes ccp-cfx-core-flicker {
+  0%, 100% { opacity: 0.72; transform: scale(0.9); }
+  48% { opacity: 1; transform: scale(1.12); }
+}
+
+.ccp-cfx-casing { filter: drop-shadow(0 0 1px color-mix(in srgb, currentColor 18%, transparent)); }
+.ccp-cfx-aura { animation: ccp-cfx-breathe 2.6s ease-in-out infinite; }
+.ccp-cfx-channel { filter: drop-shadow(0 0 1px color-mix(in srgb, var(--ccp-cfx-channel) 80%, transparent)); }
+.ccp-cfx-path { filter: drop-shadow(0 0 1.5px color-mix(in srgb, currentColor 46%, transparent)); }
+.ccp-cfx-signal {
+  filter: drop-shadow(0 0 1.5px color-mix(in srgb, currentColor 72%, transparent));
+  animation: ccp-cfx-signal-flow 1.1s linear infinite;
+}
+.ccp-cfx-energy {
+  filter: drop-shadow(0 0 1.25px color-mix(in srgb, currentColor 52%, transparent));
+  animation: ccp-cfx-energy-flow 1.9s linear infinite;
+}
+.ccp-cfx-spark {
+  filter: drop-shadow(0 0 1px color-mix(in srgb, var(--ccp-cfx-highlight) 38%, transparent));
+  animation: ccp-cfx-spark-flow 2.8s linear infinite;
+}
+.ccp-cfx-port { filter: drop-shadow(0 0 2.5px color-mix(in srgb, currentColor 38%, transparent)); }
+.ccp-cfx-port-ring { filter: drop-shadow(0 0 1.5px currentColor); }
+.ccp-cfx-port-aura { animation: ccp-cfx-port-throb 2.2s ease-in-out infinite; }
+.ccp-cfx-port-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ccp-cfx-port-orbit 2.1s linear infinite;
+}
+.ccp-cfx-port-core {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ccp-cfx-core-flicker 1.1s ease-in-out infinite;
+}
+
+/* ---------- 窗格描边与标签 ---------- */
+
+@keyframes ccp-cfx-waiting-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-status-warning) 22%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-status-warning) 12%, transparent); }
+}
+@keyframes ccp-cfx-completed-flash {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-status-success) 45%, transparent); }
+  38% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-status-success) 24%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-status-success) 0%, transparent); }
+}
+
+.ccp-cfx-outline {
+  position: absolute;
+  border: 1px solid;
+  border-radius: 3px;
+  opacity: 0.9;
+}
+.ccp-cfx-outline[data-state="offline"] { opacity: 0.55; }
+.ccp-cfx-outline[data-state="waiting"] { animation: ccp-cfx-waiting-breathe 1.8s ease-in-out infinite; }
+.ccp-cfx-outline[data-flash="true"] { animation: ccp-cfx-completed-flash 720ms ease-out; }
+
+.ccp-cfx-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 6px;
+  transform: translate(-50%, -50%);
+  border: 1px solid;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--app-panel-bg) 86%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  color: var(--app-text-primary);
+  font-size: var(--text-micro, 11px);
+  line-height: 14px;
+  white-space: nowrap;
+}
+.ccp-cfx-label-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; }
+.ccp-cfx-label-kind { flex: none; font-weight: 600; }
+.ccp-cfx-label-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--app-text-secondary); }
+
+/* ---------- 动画强度 / 暂停 / 减少动态效果 ---------- */
+
+.ccp-cfx-anim-reduced .ccp-cfx-aura,
+.ccp-cfx-anim-reduced .ccp-cfx-signal,
+.ccp-cfx-anim-reduced .ccp-cfx-energy { animation-duration: 3.2s; }
+.ccp-cfx-anim-reduced .ccp-cfx-spark { animation-duration: 4.8s; }
+.ccp-cfx-anim-reduced .ccp-cfx-port-orbit { animation-duration: 3.4s; }
+.ccp-cfx-anim-reduced .ccp-cfx-outline[data-state="waiting"] { animation-duration: 3.6s; }
+.ccp-cfx-anim-reduced .ccp-cfx-outline[data-flash="true"] { animation-duration: 1.1s; }
+
+.ccp-cfx-anim-off *,
+.ccp-cfx-reduced-motion .ccp-canvas-fx-pipes *,
+.ccp-cfx-reduced-motion .ccp-cfx-outline {
+  animation: none !important;
+}
+
+/* 窗口失焦：停住，不清掉（回来接着动） */
+.ccp-cfx-paused * { animation-play-state: paused !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ccp-canvas-fx-pipes *,
+  .ccp-cfx-outline { animation: none !important; }
+}
+
+/* ---------- 状态栏 / 设置 ---------- */
+
+.ccp-cfx-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  cursor: pointer;
+}
+.ccp-cfx-status:hover { background: var(--app-hover); color: var(--app-text-primary); }
+.ccp-cfx-status[data-enabled="true"] { color: var(--app-accent); }
+.ccp-cfx-status:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+
+.ccp-cfx-settings { display: flex; flex-direction: column; gap: 12px; color: var(--app-text-primary); }
+.ccp-cfx-toggle { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: var(--text-row, 13px); }
+.ccp-cfx-toggle input { margin-top: 2px; accent-color: var(--app-accent); }
+.ccp-cfx-toggle-text { display: flex; flex-direction: column; gap: 2px; }
+.ccp-cfx-toggle-hint { font-size: var(--text-micro, 12px); color: var(--app-text-tertiary); }

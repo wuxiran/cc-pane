@@ -18,7 +18,7 @@ use cc_panes_core::{
         SpecRepository, TaskBindingRepository, TodoRepository, UsageStatsRepository,
     },
     services::{
-        DaemonTerminalBackend, DeviceTokenService, DramaService, FileSystemService, HistoryService,
+        DaemonTerminalBackend, DeviceTokenService, FileSystemService, HistoryService,
         InProcessTerminalBackend, JournalService, LaunchHistoryService, LaunchProfileService,
         LayoutSnapshotService, McpConfigService, MemoryService, PlanService, ProcessMonitorService,
         ProjectCliHooksService, ProjectService, ProviderService, QuickCommandService,
@@ -414,7 +414,6 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     ));
     let launch_history_service = Arc::new(LaunchHistoryService::new(history_repo));
     let layout_snapshot_service = Arc::new(LayoutSnapshotService::new(database.clone()));
-    let drama_service = Arc::new(DramaService::new(database.clone()));
     let session_restore_service = Arc::new(SessionRestoreService::new(
         database.clone(),
         app_paths.clone(),
@@ -536,7 +535,6 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         task_verification_service,
         fork_review_service,
         launch_history_service,
-        drama_service,
         layout_snapshot_service,
         launch_profile_service,
         quick_command_service,

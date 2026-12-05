@@ -33,7 +33,6 @@ pub mod default_skill_service;
 pub mod device_deploy;
 pub mod device_service;
 pub mod device_token_service;
-mod drama_service;
 pub mod dsh_service;
 pub mod environment_check;
 pub mod external_provider_import;
@@ -53,7 +52,6 @@ mod launch_history_service;
 mod launch_profile_service;
 mod layout_snapshot_service;
 pub mod library_skill_sets;
-pub mod library_space_service;
 pub mod live_resume_session;
 pub mod login_account;
 pub mod magpie_live;
@@ -68,6 +66,8 @@ pub(crate) mod pi_session_service;
 pub mod pipe_event_service;
 pub mod plan_archive_service;
 pub mod plan_service;
+pub mod plugin_legacy_drama;
+pub mod plugin_legacy_wallpaper;
 pub mod plugin_service;
 pub mod port_preview_service;
 mod port_scanner;
@@ -162,7 +162,6 @@ pub use device_token_service::{
     DeviceAccessEntry, DeviceTokenRecord, DeviceTokenService, PairingOutcome, PairingRejection,
     DEFAULT_DEVICE_TOKEN_TTL_DAYS,
 };
-pub use drama_service::DramaService;
 pub use dsh_service::DshService;
 pub use external_provider_import::{
     ExternalProviderCandidateView, ExternalProviderPreview, ExternalProviderSource,

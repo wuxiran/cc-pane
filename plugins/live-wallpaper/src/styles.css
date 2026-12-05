@@ -1,0 +1,167 @@
+/* 背景层：宿主容器已是 absolute inset-0、pointer-events: none */
+.ccp-live-wallpaper,
+.ccp-live-wallpaper-media,
+.ccp-live-wallpaper-dim {
+  position: absolute;
+  inset: 0;
+}
+.ccp-live-wallpaper {
+  overflow: hidden;
+  pointer-events: none;
+}
+.ccp-live-wallpaper-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ccp-live-wallpaper-dim {
+  background: #000;
+}
+/* 顶部渐变 scrim：标签栏 / 工具栏文字最密，单独垫一层由深到透明（同内置壁纸层） */
+.ccp-live-wallpaper-scrim {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 9rem;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--app-bg-deep) 50%, transparent), transparent);
+}
+
+/* 状态栏 */
+.ccp-live-wallpaper-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ccp-live-wallpaper-status-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+}
+.ccp-live-wallpaper-status-btn:hover {
+  background: var(--app-hover);
+}
+.ccp-live-wallpaper-status-btn[data-attention] {
+  color: var(--app-accent);
+}
+
+/* 设置面板 */
+.ccp-lw-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: var(--app-text-primary);
+}
+.ccp-lw-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ccp-lw-section h3 {
+  margin: 0;
+  font-size: var(--text-row, 13px);
+  font-weight: 600;
+}
+.ccp-lw-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ccp-lw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-row, 13px);
+}
+.ccp-lw-toggle input {
+  accent-color: var(--app-accent);
+}
+.ccp-lw-hint {
+  font-size: var(--text-caption, 12px);
+  color: var(--app-text-tertiary);
+}
+.ccp-lw-label {
+  font-size: var(--text-row, 13px);
+  color: var(--app-text-secondary);
+}
+.ccp-lw-slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ccp-lw-slider input {
+  flex: 1;
+  accent-color: var(--app-accent);
+}
+.ccp-lw-slider-value {
+  min-width: 3.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text-secondary);
+  font-size: var(--text-caption, 12px);
+}
+.ccp-lw-media-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ccp-lw-actions {
+  display: flex;
+  gap: 6px;
+}
+.ccp-lw-preview {
+  width: 128px;
+  height: 80px;
+  border-radius: 6px;
+  border: 1px solid var(--app-border);
+  object-fit: cover;
+}
+.ccp-lw-preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  font-size: var(--text-caption, 12px);
+  color: var(--app-text-tertiary);
+}
+.ccp-lw-playlist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ccp-lw-playlist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ccp-lw-tracks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+}
+.ccp-lw-tracks li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+}
+.ccp-lw-tracks li + li {
+  border-top: 1px solid var(--app-border);
+}
+.ccp-lw-tracks li[data-current] .ccp-lw-track-title {
+  color: var(--app-accent);
+}
+.ccp-lw-track-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-row, 13px);
+}

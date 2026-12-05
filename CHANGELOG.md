@@ -4,6 +4,25 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.9 - Unreleased
+
+### Added
+
+- **UI plugin API v2**: plugins can add a full-screen page to the activity bar, draw a background beneath the panes (optionally making the panels translucent), and paint over the pane layout; new capabilities for local data (stored under `plugin-data/<plugin>/` in the data directory), importing media (seekable video), calling the configured LLM providers, reading pane layout and orchestration data flow, and showing toasts. Each needs a permission declared in the manifest, which the Plugins page lists in plain words and confirms again before enabling. Existing plugins keep working.
+  - Uninstalling keeps the plugin's saved data by default, with an option to delete it; bundled plugins with a newer version can be updated in one click.
+  - Plugins can also read and create workspaces, register projects, launch CLIs in a new tab, and write files into a folder you picked or a workspace folder they created (never overwriting existing files); they can read appearance (dark/light, reduced motion, animation intensity), window focus and visibility; a plugin background can also set how opaque the terminal backdrop is, like the built-in wallpaper.
+  - Official plugins are now written in TSX under `plugins/` in the repo, built with `npm run build:plugins` and shipped with the installer, sharing a small theme-aware component kit; includes a "Hello view" sample.
+  - Existing Drama Studio and live wallpaper data (including copies of wallpaper video and music files) is exported at startup for the corresponding plugins (the originals are not deleted).
+
+### Changed
+
+- **Drama Studio, Library Space and canvas mode moved out of the core into official plugins** (Drama Studio, Library Space, Canvas effects): install them from Resources → Plugins; existing drama data is imported automatically. This keeps the desktop app itself focused on running and orchestrating coding agents.
+  - Settings → Experimental no longer has the "Drama studio" and "Library" toggles; old config files that still contain them load normally and the keys are ignored.
+  - The layout bar no longer has a "Show terminal canvas" button; the pipe / particle / data-flow effects are drawn over the regular pane layout by the Canvas effects plugin, and the pane layout works exactly as before.
+  - Existing drama tables stay untouched in the local database; Library folders you already created, and their files, are not deleted.
+  - The Resources library (skills, MCP, plugins) is unaffected.
+- **Video wallpaper and background music moved into the official Live wallpaper plugin**: existing video / music settings and files are carried over automatically on first enable (playlist, fade, power-saving rules and the status bar play / next buttons included); static image wallpapers stay built in and are unchanged.
+
 ## 0.13.7 - 2026-12-02
 
 Main threads: a big iPhone client upgrade — the terminal reflows to the phone's width, sessions open faster, dropped connections resume on their own, sessions can be read offline, and you can copy and upload images and files; a native Android client; a UI plugin system; MCP and skill injection for each CLI no longer writes files into arbitrary directories; fixes to the Starred view, the task orb and launch profiles.

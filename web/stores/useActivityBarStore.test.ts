@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { normalizeActivityView, useActivityBarStore } from "./useActivityBarStore";
-import { registerExperimentalGate } from "@/lib/experimentalGate";
+import { normalizeActivityView, normalizePersistedAppViewMode, useActivityBarStore } from "./useActivityBarStore";
 
 function reset() {
   useActivityBarStore.setState({
@@ -10,8 +9,6 @@ function reset() {
     appViewMode: "home",
     orchestrationOverlayOpen: false,
   });
-  // 本文件只测 store 逻辑：默认把实验功能全部视为已勾选，门禁单独有用例。
-  registerExperimentalGate(() => true);
 }
 
 describe("useActivityBarStore", () => {
@@ -35,6 +32,25 @@ describe("useActivityBarStore", () => {
       }));
       await useActivityBarStore.persist.rehydrate();
       expect(useActivityBarStore.getState().activeView).toBe("ssh");
+      expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+      localStorage.removeItem("cc-panes-activity-bar");
+    });
+
+    it("持久化的 appViewMode 只认 home / 插件视图，其余（含已移出核心的 dramaGen）回到 panes", () => {
+      expect(normalizePersistedAppViewMode("home")).toBe("home");
+      expect(normalizePersistedAppViewMode("panes")).toBe("panes");
+      expect(normalizePersistedAppViewMode("plugin:drama-studio:main")).toBe("plugin:drama-studio:main");
+      expect(normalizePersistedAppViewMode("plugin:../x")).toBe("panes");
+      expect(normalizePersistedAppViewMode("dramaGen")).toBe("panes");
+      expect(normalizePersistedAppViewMode("bogus")).toBe("panes");
+    });
+
+    it("rehydrate 时把旧版本残留的 dramaGen 改写成 panes", async () => {
+      localStorage.setItem("cc-panes-activity-bar", JSON.stringify({
+        state: { activeView: "explorer", sidebarVisible: true, activityBarVisible: true, appViewMode: "dramaGen" },
+        version: 0,
+      }));
+      await useActivityBarStore.persist.rehydrate();
       expect(useActivityBarStore.getState().appViewMode).toBe("panes");
       localStorage.removeItem("cc-panes-activity-bar");
     });

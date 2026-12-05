@@ -1,0 +1,28 @@
+.ccp-hello-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  color: var(--app-text-primary);
+}
+
+.ccp-hello-view h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.ccp-hello-view-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--app-text-tertiary);
+}
+
+.ccp-hello-view-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

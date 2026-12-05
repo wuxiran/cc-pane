@@ -1,8 +1,8 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, LayoutPanelTop, Network, Rows2, Rows3, SlidersHorizontal } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Rows2, Rows3, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useActivityBarStore, useCanvasDisplayStore, useLayoutUiStore } from "@/stores";
+import { useLayoutUiStore } from "@/stores";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { useFloatingPanelPosition } from "./useFloatingPanelPosition";
 
@@ -13,9 +13,6 @@ export default function LayoutViewMenu() {
   const density = useLayoutUiStore((state) => state.layoutBarDensity);
   const setSwitcherMode = useLayoutUiStore((state) => state.setSwitcherMode);
   const setDensity = useLayoutUiStore((state) => state.setLayoutBarDensity);
-  const canvasMode = useCanvasDisplayStore((state) => state.mode);
-  const setCanvasMode = useCanvasDisplayStore((state) => state.setMode);
-  const setAppViewMode = useActivityBarStore((state) => state.setAppViewMode);
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -92,7 +89,6 @@ export default function LayoutViewMenu() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const canvasVisible = canvasMode === "canvas";
   const nextDensity = density === "comfortable" ? "compact" : "comfortable";
   const actions = [
     {
@@ -106,12 +102,6 @@ export default function LayoutViewMenu() {
       icon: density === "comfortable" ? <Rows2 aria-hidden="true" /> : <Rows3 aria-hidden="true" />,
       onClick: () => { setDensity(nextDensity); close(true); },
       testId: "layout-view-density",
-    },
-    {
-      label: t(canvasVisible ? "hideTerminalCanvas" : "showTerminalCanvas"),
-      icon: canvasVisible ? <LayoutPanelTop aria-hidden="true" /> : <Network aria-hidden="true" />,
-      onClick: () => { setAppViewMode("panes"); setCanvasMode(canvasVisible ? "panel" : "canvas"); close(true); },
-      testId: "layout-view-canvas",
     },
   ];
 

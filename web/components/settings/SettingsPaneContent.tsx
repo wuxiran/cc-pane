@@ -126,12 +126,7 @@ function Pane({ paneId, draft, updateDraft }: SettingsPaneContentProps) {
     case "privacy":
       return <PrivacySection value={draft.privacy} onChange={(privacy) => updateDraft({ ...draft, privacy })} />;
     case "experimental":
-      return (
-        <ExperimentalSection
-          value={draft.experimental}
-          onChange={(experimental) => updateDraft({ ...draft, experimental })}
-        />
-      );
+      return <ExperimentalSection />;
   }
 }
 
