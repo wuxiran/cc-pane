@@ -2001,11 +2001,11 @@
     "desktopOnly": "Plugins are only available in the desktop app.",
     "installedTitle": "Installed",
     "empty": "No plugins yet. Install an example below, or install one from a folder.",
-    "examplesTitle": "Examples",
+    "examplesTitle": "Official plugins & examples",
     "install": "Install",
     "uninstall": "Uninstall",
     "uninstallTitle": "Uninstall \"{{name}}\"?",
-    "uninstallBody": "The plugin files and the settings it saved will be deleted.",
+    "uninstallBody": "The plugin files will be deleted. The data it saved (documents and media in plugin-data, settings) is kept by default and comes back if you reinstall.",
     "cancel": "Cancel",
     "details": "Details",
     "settings": "Settings",
@@ -2025,7 +2025,24 @@
     },
     "permission": {
       "ui": "UI",
-      "sessions": "Session status"
+      "sessions": "Session status",
+      "layout": "Pane layout",
+      "data": "Local data",
+      "llm": "LLM",
+      "files": "Local files"
+    },
+    "purgeData": "Also delete the data this plugin saved",
+    "update": "Update to v{{version}}",
+    "updated": "Updated to v{{version}}",
+    "enableTitle": "Enable \"{{name}}\" v{{version}}?",
+    "noPermissions": "(No extra capabilities requested)",
+    "permissionHint": {
+      "ui": "Add things to the UI: overlays, status bar items, backgrounds, activity bar pages, toasts",
+      "sessions": "Read each session's status (running, waiting for you, error…)",
+      "layout": "Read pane positions and sizes, plus orchestration links and message flow",
+      "data": "Store its own data on this computer (in plugin-data/<plugin id>/)",
+      "llm": "Call an LLM with the API keys you configured in Providers (may cost money)",
+      "files": "Open a file picker and copy the files you choose into its data folder"
     }
   },
   "macPermissions": {
