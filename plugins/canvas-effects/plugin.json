@@ -1,0 +1,16 @@
+{
+  "id": "canvas-effects",
+  "apiVersion": 2,
+  "name": "画布特效",
+  "version": "1.0.0",
+  "description": "在分屏上画出编排的数据流：master 与 worker 窗格之间的管道、派发 / 回报时流动的粒子、载荷摘要标签和窗格状态描边。原内置的画布模式动效。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Canvas effects",
+      "description": "Visualize orchestration data flow over your panes: pipes between master and worker panes, particles on dispatch / report, payload labels and pane status outlines. Formerly the built-in canvas mode effects."
+    }
+  },
+  "permissions": ["ui", "layout"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
