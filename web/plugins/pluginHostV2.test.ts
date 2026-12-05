@@ -11,13 +11,16 @@ const service = vi.hoisted(() => ({
   mediaImport: vi.fn(),
   mediaRemove: vi.fn(),
   mediaList: vi.fn(),
+  filesPick: vi.fn(),
+  fsWriteTree: vi.fn(),
+  workspaceCreate: vi.fn(),
+  workspaceAddProject: vi.fn(),
 }));
 vi.mock("@/services/pluginService", () => ({
   pluginFileUrl: (id: string, path: string) => `ccplugin://localhost/${id}/${path}`,
   pluginMediaUrl: (dir: string, name: string) => `asset://localhost/${encodeURIComponent(`${dir}/${name}`)}`,
   pluginService: service,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => ["/tmp/a.mp4", "/tmp/b.mp4"]) }));
 const toasts = vi.hoisted(() => ({ toastOk: vi.fn(), toastInfo: vi.fn(), toastWarn: vi.fn(), toastErr: vi.fn() }));
 vi.mock("@/lib/feedback", () => toasts);
 vi.mock("./layoutSource", () => ({
@@ -83,6 +86,13 @@ describe("plugin host v2", () => {
     expect(() => h.register("panes.overlay", () => null)).toThrow(/"ui"/);
     expect(() => h.register("activitybar.view", { id: "v", icon: "Film", title: { zh: "a", en: "a" }, component: () => null })).toThrow(/"ui"/);
     // v1 挂载点保持不要权限（edge-glow 等旧插件不受影响）
+    expect(() => h.workspaces.list()).toThrow(/"workspaces"/);
+    await expect(h.workspaces.create({ name: "x" })).rejects.toThrow(/"workspaces"/);
+    expect(() => h.sessions.launch({ cli: "claude", cwd: "/x" })).toThrow(/"launch"/);
+    await expect(h.fs.writeTree("/x", [])).rejects.toThrow(/"fs"/);
+    expect(() => h.appearance.get()).toThrow(/"ui"/);
+    expect(() => h.app.windowFocused()).toThrow(/"ui"/);
+    expect(() => h.backdrop.covered()).toThrow(/"ui"/);
     expect(() => h.register("app.overlay", () => null)).not.toThrow();
     expect(service.dataGet).not.toHaveBeenCalled();
   });
@@ -132,9 +142,11 @@ describe("plugin host v2", () => {
   it("files.pick returns paths; media urls work synchronously after prepare()", async () => {
     service.mediaDir.mockResolvedValue("/data/plugin-data/demo/media");
     service.mediaImport.mockResolvedValue({ name: "a.mp4", path: "/data/plugin-data/demo/media/a.mp4" });
+    service.filesPick.mockResolvedValue(["/tmp/a.mp4", "/tmp/b.mp4"]);
     const { h, prepare } = makeHost(["files"]);
     await prepare();
     expect(await h.files.pick({ multiple: true })).toEqual(["/tmp/a.mp4", "/tmp/b.mp4"]);
+    expect(service.filesPick).toHaveBeenCalledWith("demo", { title: undefined, filters: [], multiple: true, directory: false });
     expect(await h.media.import("/tmp/a.mp4")).toEqual({
       name: "a.mp4",
       url: `asset://localhost/${encodeURIComponent("/data/plugin-data/demo/media/a.mp4")}`,

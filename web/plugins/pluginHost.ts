@@ -19,6 +19,18 @@ import {
   type PluginViewSpec,
 } from "@/types/plugin";
 import { createDataApi, createLlmApi, createMediaApi, createNotify, type CapabilityContext } from "./hostCapabilities";
+import {
+  getAppearance,
+  getBackdropCovered,
+  getWindowFocused,
+  subscribeAppearance,
+  subscribeWindowFocus,
+  useAppearanceSnapshot,
+  useBackdropCoveredSnapshot,
+  useWindowFocusedSnapshot,
+  type PluginAppearance,
+} from "./hostAppearance";
+import { createFsApi, createLaunch, createWorkspacesApi } from "./hostWorkspaces";
 import { getLayoutSnapshot, subscribeLayout, subscribeLayoutPipeEvents } from "./layoutSource";
 import { getSessionsSnapshot, subscribeSessions } from "./sessionsSource";
 
@@ -240,6 +252,36 @@ export function createPluginHost(manifest: PluginManifest, callbacks: PluginHost
         requirePermission("sessions");
         return useSyncExternalStore(subscribeSessions, getSessionsSnapshot);
       },
+      /** 开一个新的 CLI 标签（要 `launch`），和新标签页的启动按钮同一条路。 */
+      launch: createLaunch(ctx),
+    },
+
+    workspaces: createWorkspacesApi(ctx),
+    fs: createFsApi(ctx),
+
+    appearance: {
+      get(): PluginAppearance {
+        requirePermission("ui");
+        return getAppearance();
+      },
+      use(): PluginAppearance {
+        requirePermission("ui");
+        return useAppearanceSnapshot();
+      },
+      subscribe(fn: (appearance: PluginAppearance) => void) {
+        requirePermission("ui");
+        alive("appearance.subscribe");
+        let last = getAppearance();
+        return track(
+          subscribeAppearance(() => {
+            const next = getAppearance();
+            if (next !== last) {
+              last = next;
+              fn(next);
+            }
+          }),
+        );
+      },
     },
 
     layout: {
@@ -291,6 +333,20 @@ export function createPluginHost(manifest: PluginManifest, callbacks: PluginHost
         const mode = useActivityBarStore.getState().appViewMode;
         if (mode.startsWith(`plugin:${id}:`)) useActivityBarStore.getState().setAppViewMode("panes");
       },
+      /** 窗口有焦点且没被隐藏。 */
+      windowFocused(): boolean {
+        requirePermission("ui");
+        return getWindowFocused();
+      },
+      useWindowFocused(): boolean {
+        requirePermission("ui");
+        return useWindowFocusedSnapshot();
+      },
+      onWindowFocusChange(fn: (focused: boolean) => void) {
+        requirePermission("ui");
+        alive("app.onWindowFocusChange");
+        return track(subscribeWindowFocus(() => fn(getWindowFocused())));
+      },
     },
 
     backdrop: {
@@ -303,6 +359,18 @@ export function createPluginHost(manifest: PluginManifest, callbacks: PluginHost
         alive("backdrop.set");
         const glassBlur = Math.max(0, Math.min(40, Number(backdrop?.glassBlur ?? 8) || 0));
         callbacks.setBackdrop?.(backdrop ? { glassBlur } : null);
+      },
+      /**
+       * 背景是否被完全挡住：浅色主题 + 分屏里有终端时，分屏区会垫一层不透明面板色
+       * （同内置壁纸暂停视频的判断）。挡住时请暂停视频省电。
+       */
+      covered(): boolean {
+        requirePermission("ui");
+        return getBackdropCovered();
+      },
+      useCovered(): boolean {
+        requirePermission("ui");
+        return useBackdropCoveredSnapshot();
       },
     },
 

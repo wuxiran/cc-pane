@@ -6,7 +6,7 @@ import type * as ReactNS from "react";
 import type { ComponentType } from "react";
 
 export type PluginLang = "zh" | "en";
-export type PluginPermission = "ui" | "sessions" | "layout" | "data" | "llm" | "files";
+export type PluginPermission = "ui" | "sessions" | "layout" | "data" | "llm" | "files" | "workspaces" | "launch" | "fs";
 export type PluginSlotName = "app.overlay" | "statusbar.item" | "app.background" | "panes.overlay";
 export type Unsubscribe = () => void;
 
@@ -114,6 +114,77 @@ export interface FilePickOptions {
 
 export type NotifyKind = "info" | "success" | "warning" | "error";
 
+export interface PluginWorkspaceProject {
+  id: string;
+  /** 别名，没有时取目录名。 */
+  name: string;
+  path: string;
+}
+
+export interface PluginWorkspace {
+  id: string;
+  /** 工作空间名（唯一）。 */
+  name: string;
+  alias: string | null;
+  path: string | null;
+  projects: PluginWorkspaceProject[];
+}
+
+export interface PluginWorkspacesSnapshot {
+  workspaces: PluginWorkspace[];
+  /** 侧栏当前展开的工作空间 id。 */
+  currentId: string | null;
+}
+
+export interface PluginTreeFile {
+  /** 相对目标目录，只允许普通路径段（`a/b.md`）。 */
+  path: string;
+  content: string;
+  /** Unix 上设成可执行（脚本）。 */
+  executable?: boolean;
+}
+
+export interface PluginTreeReport {
+  root: string;
+  /** 新写的文件。 */
+  written: string[];
+  /** 已存在、保留原样的文件。 */
+  kept: string[];
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  /** 工作空间目录，可 `~/` 开头。给了就成为本插件的 fs 授权目录。 */
+  path?: string;
+  /** 登记工作空间之前铺进 path 的文件（要 `fs`），不覆盖已有文件。 */
+  files?: PluginTreeFile[];
+  /** 要建的空目录（相对 path，要 `fs`）。 */
+  dirs?: string[];
+}
+
+export interface LaunchRequest {
+  /** "claude" | "codex" | "gemini" | "opencode" | … ；"none" 为普通 shell。 */
+  cli: string;
+  /** 工作目录（绝对路径）。 */
+  cwd: string;
+  /** 工作空间 id 或名字。cwd 是它的项目时按该项目的启动配置启动（同新标签页）。 */
+  workspaceId?: string;
+  /** 首条输入（只在首次启动时注入）。 */
+  prompt?: string;
+  /** 追加系统提示。 */
+  appendSystemPrompt?: string;
+}
+
+export interface PluginAppearance {
+  isDark: boolean;
+  /** 系统「减少动态效果」。 */
+  reducedMotion: boolean;
+  /** 动效强度（canvas 模式的动画设置）。 */
+  animationIntensity: "off" | "reduced" | "full";
+  /** 当前主题 id。 */
+  themeId: string;
+}
+
 export interface PluginHost {
   readonly id: string;
   readonly version: string;
@@ -144,15 +215,45 @@ export interface PluginHost {
     /** 插件包里文件的地址。 */
     url(path: string): string;
     text(path: string): Promise<string>;
-    /** 原生文件选择框，返回绝对路径；取消为空数组（要 `files`）。 */
+    /** 原生文件选择框，返回绝对路径；取消为空数组（要 `files`）。选文件夹时它成为本插件的 fs 授权目录。 */
     pick(options?: FilePickOptions): Promise<string[]>;
   };
 
-  /** 会话状态（要 `sessions`）。 */
+  /** 会话状态（要 `sessions`）；launch 要 `launch`。 */
   sessions: {
     get(): PluginSessionsSnapshot;
     subscribe(fn: (snapshot: PluginSessionsSnapshot) => void): Unsubscribe;
     use(): PluginSessionsSnapshot;
+    /** 在新标签里启动 CLI（切回分屏），和新标签页的启动按钮同一条路。参数不对时同步抛错。 */
+    launch(request: LaunchRequest): void;
+  };
+
+  /** 工作空间（要 `workspaces`）。 */
+  workspaces: {
+    list(): PluginWorkspace[];
+    current(): PluginWorkspace | null;
+    use(): PluginWorkspacesSnapshot;
+    subscribe(fn: (snapshot: PluginWorkspacesSnapshot) => void): Unsubscribe;
+    /** 新建；同名已存在时抛错。 */
+    create(request: CreateWorkspaceRequest): Promise<{ workspace: PluginWorkspace; scaffold: PluginTreeReport | null }>;
+    /** 把目录登记为项目（已登记时返回原项目）。workspace 是 id 或名字。 */
+    addProject(workspace: string, path: string): Promise<PluginWorkspaceProject>;
+  };
+
+  /**
+   * 写文件（要 `fs`）：只能写进用户在本插件的 `files.pick({ directory: true })` 里选的文件夹，
+   * 或本插件 `workspaces.create({ path })` 新建的工作空间目录（及其子目录），后端核对；授权只在本次运行内有效。
+   * 从不覆盖已有文件，不跟随符号链接，一次最多 200 个文件、共 10 MB。
+   */
+  fs: {
+    writeTree(targetDir: string, files: PluginTreeFile[], options?: { dirs?: string[] }): Promise<PluginTreeReport>;
+  };
+
+  /** 外观（要 `ui`）。 */
+  appearance: {
+    get(): PluginAppearance;
+    use(): PluginAppearance;
+    subscribe(fn: (appearance: PluginAppearance) => void): Unsubscribe;
   };
 
   /** 窗格几何与编排管道事件（要 `layout`）。 */
@@ -202,11 +303,18 @@ export interface PluginHost {
     useViewMode(): string;
     openView(viewId: string): void;
     closeView(): void;
+    /** 窗口有焦点且没被隐藏。 */
+    windowFocused(): boolean;
+    useWindowFocused(): boolean;
+    onWindowFocusChange(fn: (focused: boolean) => void): Unsubscribe;
   };
 
   /** 让分屏面板半透明、透出 app.background（要 `ui`）；null 恢复。停用时自动恢复。 */
   backdrop: {
     set(backdrop: { glassBlur?: number } | null): void;
+    /** 背景是否被亮色终端垫层完全挡住（同内置壁纸暂停视频的判断）；挡住时请暂停视频。 */
+    covered(): boolean;
+    useCovered(): boolean;
   };
 
   lang(): PluginLang;

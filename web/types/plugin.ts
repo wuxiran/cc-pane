@@ -37,7 +37,7 @@ export interface PluginInfo {
 export const PLUGIN_HOST_API_VERSION = 2;
 
 /** 权限词表，与 Rust `KNOWN_PLUGIN_PERMISSIONS` 同步。 */
-export const PLUGIN_PERMISSIONS = ["ui", "sessions", "layout", "data", "llm", "files"] as const;
+export const PLUGIN_PERMISSIONS = ["ui", "sessions", "layout", "data", "llm", "files", "workspaces", "launch", "fs"] as const;
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
 
 /**

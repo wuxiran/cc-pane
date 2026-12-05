@@ -2029,7 +2029,10 @@
       "layout": "Pane layout",
       "data": "Local data",
       "llm": "LLM",
-      "files": "Local files"
+      "files": "Local files",
+      "workspaces": "Workspaces",
+      "launch": "Launch sessions",
+      "fs": "Write files"
     },
     "purgeData": "Also delete the data this plugin saved",
     "update": "Update to v{{version}}",
@@ -2042,7 +2045,10 @@
       "layout": "Read pane positions and sizes, plus orchestration links and message flow",
       "data": "Store its own data on this computer (in plugin-data/<plugin id>/)",
       "llm": "Call an LLM with the API keys you configured in Providers (may cost money)",
-      "files": "Open a file picker and copy the files you choose into its data folder"
+      "files": "Open a file picker and copy the files you choose into its data folder",
+      "workspaces": "Read workspaces and projects, create workspaces and register folders as projects",
+      "launch": "Start Claude Code, Codex and other CLIs in a new tab",
+      "fs": "Write files into a folder you picked in its dialog or a workspace folder it created (never overwrites existing files)"
     }
   },
   "macPermissions": {

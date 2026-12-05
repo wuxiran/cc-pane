@@ -1,7 +1,6 @@
 // apiVersion 2 的宿主能力：data（持久 JSON 文档）、media（导入媒体）、files.pick、llm、notify。
 // 每组在前端按清单权限挡一次；data / media 的后端命令还会按磁盘上的清单再核一遍。
 import { useSyncExternalStore } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { toastErr, toastInfo, toastOk, toastWarn } from "@/lib/feedback";
 import { pluginMediaUrl, pluginService } from "@/services/pluginService";
 import { useProvidersStore } from "@/stores/useProvidersStore";
@@ -28,8 +27,10 @@ function checkKey(key: string): void {
   }
 }
 
-function toError(cause: unknown): Error {
+/** invoke 的拒绝值可能是字符串或 `{ code, message }`：统一成 Error。 */
+export function toError(cause: unknown): Error {
   if (cause instanceof Error) return cause;
+  if (cause && typeof cause === "object" && "message" in cause) return new Error(String((cause as { message: unknown }).message));
   return new Error(typeof cause === "string" ? cause : JSON.stringify(cause));
 }
 
@@ -140,17 +141,20 @@ export interface PickOptions {
 /** host.files.pick / host.media：原生选文件、导入到 `plugin-data/<id>/media/`。 */
 export function createMediaApi(ctx: CapabilityContext, mediaDir: () => Promise<string>, mediaDirSync: () => string | null) {
   return {
+    /** 走后端的原生选择框：选文件夹时后端把它记为本插件的 fs 授权目录（host.fs.writeTree 用）。 */
     pick: async (options: PickOptions = {}): Promise<string[]> => {
       ctx.requirePermission("files");
       ctx.alive("files.pick");
-      const picked = await open({
-        title: options.title,
-        filters: options.filters,
-        multiple: Boolean(options.multiple),
-        directory: Boolean(options.directory),
-      });
-      if (picked === null) return [];
-      return Array.isArray(picked) ? picked : [picked];
+      try {
+        return await pluginService.filesPick(ctx.id, {
+          title: options.title,
+          filters: options.filters ?? [],
+          multiple: Boolean(options.multiple),
+          directory: Boolean(options.directory),
+        });
+      } catch (cause) {
+        throw toError(cause);
+      }
     },
     media: {
       async import(path: string): Promise<{ name: string; url: string }> {
