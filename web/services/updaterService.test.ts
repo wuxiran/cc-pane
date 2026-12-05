@@ -7,6 +7,7 @@ import {
   checkForAppUpdates,
   downloadAndInstallUpdate,
   getUpdateErrorHint,
+  summarizeReleaseNotes,
   triggerUpdate,
 } from "./updaterService";
 import { useTerminalStatusStore, useUpdateStore } from "@/stores";
@@ -303,5 +304,37 @@ describe("updaterService", () => {
       expect(getUpdateErrorHint("request timed out", "zh-CN")).toContain("设置 → 代理");
       expect(getUpdateErrorHint("request timed out", "en")).toContain("Settings → Proxy");
     });
+  });
+});
+
+describe("summarizeReleaseNotes", () => {
+  const body = [
+    "Main threads: one conversation is never resumed **twice**; `nightly` builds.",
+    "",
+    "### Added",
+    "",
+    "- **Starred conversations (iPhone)**: swipe to star.",
+    "",
+    "---",
+    "",
+    "## macOS install",
+    "",
+    "xattr -cr /Applications/CC-Panes.app",
+  ].join("\n");
+
+  it("keeps only the summary paragraph, without markdown or install notes", () => {
+    expect(summarizeReleaseNotes(body)).toBe(
+      "Main threads: one conversation is never resumed twice; nightly builds.",
+    );
+  });
+
+  it("skips leading headings and bullet lists", () => {
+    expect(summarizeReleaseNotes("## 0.13.8\n\n- a\n- b\n\nSummary here.")).toBe("Summary here.");
+  });
+
+  it("truncates long summaries and tolerates empty bodies", () => {
+    expect(summarizeReleaseNotes("x".repeat(300), 10)).toBe(`${"x".repeat(10)}…`);
+    expect(summarizeReleaseNotes(null)).toBe("");
+    expect(summarizeReleaseNotes("### Only heading")).toBe("");
   });
 });

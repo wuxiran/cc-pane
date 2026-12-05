@@ -140,6 +140,31 @@ export function getUpdateErrorHint(message: string, language = "zh-CN"): string 
   return "";
 }
 
+/**
+ * 原生确认框里只放发布说明的「摘要段」。
+ *
+ * 发布正文 = CHANGELOG 整节 + `---` 之后的各平台安装说明（xattr 之类），原样塞进系统对话框
+ * 会出现一屏 markdown 原文（`###`、`**`、反引号），还会混进 macOS 安装教程。这里：
+ * 截到第一条分隔线为止 → 取第一段非标题正文（CHANGELOG 每节开头的「几条主线」）→
+ * 去掉 markdown 记号 → 超长截断。完整说明在设置页的更新卡片里看。
+ */
+export function summarizeReleaseNotes(body: string | null | undefined, maxChars = 160): string {
+  if (!body) return "";
+  const beforeRule = body.split(/\n\s*(?:---|\*\*\*|___)\s*(?:\n|$)/)[0] ?? "";
+  const paragraphs = beforeRule
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .filter((block) => block && !block.startsWith("#") && !/^[-*+]\s/.test(block));
+  const first = paragraphs[0];
+  if (!first) return "";
+  const plain = first
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`>#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > maxChars ? `${plain.slice(0, maxChars).trimEnd()}…` : plain;
+}
+
 async function promptAndInstallUpdate(update: Awaited<ReturnType<typeof check>>): Promise<void> {
   if (!update) return;
 
@@ -150,7 +175,12 @@ async function promptAndInstallUpdate(update: Awaited<ReturnType<typeof check>>)
     ? `\n\n${i18n.t("updaterBusyWarning", { ns: "settings" })}`
     : "";
   const confirmed = await ask(
-    `${i18n.t("updaterFoundBody", { ns: "settings", version: update.version })}${busyWarning}\n\n${update.body ?? ""}`,
+    [
+      `${i18n.t("updaterFoundBody", { ns: "settings", version: update.version })}${busyWarning}`,
+      summarizeReleaseNotes(update.body),
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     {
       title: i18n.t("updaterFoundTitle", { ns: "settings" }),
       kind: "info",
