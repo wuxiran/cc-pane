@@ -1,0 +1,16 @@
+{
+  "id": "library-space",
+  "apiVersion": 2,
+  "name": "素材工作区",
+  "version": "1.0.0",
+  "description": "一键创建 AI 维护的素材文件夹（默认 ~/CC-Panes-Library）：铺好 CLAUDE.md 与收集、视频转写、整理三个 skill，登记为工作空间，并拉起 Claude Code 素材助手。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Library Space",
+      "description": "Create an AI-maintained materials folder (default ~/CC-Panes-Library) with a CLAUDE.md and ingest / video-transcribe / organize skills, register it as a workspace and open a Claude Code assistant there."
+    }
+  },
+  "permissions": ["ui", "files", "workspaces", "launch", "fs"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
