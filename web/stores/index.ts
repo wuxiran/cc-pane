@@ -70,6 +70,7 @@ export { useFileBrowserStore } from "./useFileBrowserStore";
 export { useEditorTabsStore, type EditorTab } from "./useEditorTabsStore";
 export { useEditorRevealStore, type EditorRevealRequest } from "./useEditorRevealStore";
 export { useUpdateStore } from "./useUpdateStore";
+export { useUpdateDialogStore } from "./useUpdateDialogStore";
 export { useSshMachinesStore } from "./useSshMachinesStore";
 export { useSshMachinePreferencesStore } from "./useSshMachinePreferencesStore";
 export { useEnvironmentStore } from "./useEnvironmentStore";

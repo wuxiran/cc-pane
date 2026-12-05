@@ -15,6 +15,7 @@ import AppDialogs from "@/components/layout/AppDialogs";
 import ResponsiveRightDock from "@/components/layout/ResponsiveRightDock";
 import OrchestratorAlertBanner from "@/components/OrchestratorAlertBanner";
 import NotificationCenter from "@/components/notifications/NotificationCenter";
+import UpdateDialog from "@/components/update/UpdateDialog";
 import FeatureTips from "@/components/tips/FeatureTips";
 import PluginSlot from "@/plugins/PluginSlot";
 import { useWorkspacesStore } from "@/stores";
@@ -76,6 +77,9 @@ export default function AppShell({ onOpenTerminal, recentFilesOpen, onCloseRecen
 
         {/* 一键导入确认弹窗（deep-link ccpanes://…） */}
         <ImportConfirmDialog onOpenTerminal={onOpenTerminal} />
+
+        {/* 应用内更新弹框（状态栏 / 首页 / 关于页 / 托盘的更新入口都汇流到这里） */}
+        <UpdateDialog />
 
         {/* Dialog 组件 */}
         <AppDialogs recentFilesOpen={recentFilesOpen} onCloseRecentFiles={onCloseRecentFiles} onOpenTerminal={onOpenTerminal} />

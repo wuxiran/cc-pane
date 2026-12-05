@@ -10,7 +10,7 @@ import {
   summarizeReleaseNotes,
   triggerUpdate,
 } from "./updaterService";
-import { useTerminalStatusStore, useUpdateStore } from "@/stores";
+import { useTerminalStatusStore, useUpdateDialogStore, useUpdateStore } from "@/stores";
 
 vi.mock("@tauri-apps/plugin-updater", () => ({
   check: vi.fn(),
@@ -59,6 +59,8 @@ describe("updaterService", () => {
       lastCheckFailedAt: null,
     });
     useTerminalStatusStore.setState({ statusMap: new Map() } as never);
+    // 默认按「弹框未挂载」跑，覆盖原生兜底路径；应用内弹框路径在专门的 describe 里打开
+    useUpdateDialogStore.setState({ mounted: false, open: false, update: null, busy: false, onClosed: null });
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "debug").mockImplementation(() => {});
@@ -243,7 +245,7 @@ describe("updaterService", () => {
       expect(checkMock).not.toHaveBeenCalled();
     });
 
-    // 状态栏/首页/关于页三个入口都走这条原生确认路径；更新卡片路径另有自己的
+    // 弹框未挂载时的原生兜底路径。状态栏/首页/关于页入口都汇流到这里；更新卡片路径另有自己的
     // busyAtConfirmation 警告。少了这条，从那三处点更新就是无声中断在跑的会话。
     it("有会话在忙时确认框必须带中断警告", async () => {
       useTerminalStatusStore.setState({
@@ -274,6 +276,53 @@ describe("updaterService", () => {
     });
   });
 
+  describe("应用内更新弹框", () => {
+    beforeEach(() => {
+      useUpdateDialogStore.setState({ mounted: true });
+    });
+
+    it("弹框已挂载时打开应用内弹框而不是原生 ask，关闭后流程结束", async () => {
+      const update = createUpdate();
+      checkMock.mockResolvedValue(update);
+
+      const pending = triggerUpdate();
+      await vi.waitFor(() => expect(useUpdateDialogStore.getState().open).toBe(true));
+
+      const state = useUpdateDialogStore.getState();
+      expect(state.update).toBe(update);
+      expect(state.busy).toBe(false);
+      expect(askMock).not.toHaveBeenCalled();
+      expect(update.downloadAndInstall).not.toHaveBeenCalled();
+
+      state.close();
+      await expect(pending).resolves.toBeUndefined();
+      expect(useUpdateDialogStore.getState().open).toBe(false);
+    });
+
+    it("有会话在忙时把忙碌标记带进弹框", async () => {
+      useTerminalStatusStore.setState({
+        statusMap: new Map([["s1", { sessionId: "s1", status: "thinking" }]]),
+      } as never);
+      checkMock.mockResolvedValue(createUpdate());
+
+      const pending = checkForAppUpdates(true);
+      await vi.waitFor(() => expect(useUpdateDialogStore.getState().open).toBe(true));
+      expect(useUpdateDialogStore.getState().busy).toBe(true);
+
+      useUpdateDialogStore.getState().close();
+      await pending;
+      expect(askMock).not.toHaveBeenCalled();
+    });
+
+    it("静默检查不打开弹框", async () => {
+      checkMock.mockResolvedValue(createUpdate());
+
+      await checkForAppUpdates(false);
+
+      expect(useUpdateDialogStore.getState().open).toBe(false);
+    });
+  });
+
   describe("downloadAndInstallUpdate", () => {
     it("报告真实累计下载进度并在安装前停止后台服务", async () => {
       const downloadAndInstall = vi.fn(async (onProgress: (event: unknown) => void) => {
@@ -293,10 +342,12 @@ describe("updaterService", () => {
         downloadedBytes: 40,
         percent: 40,
       }));
-      expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({
         phase: "installing",
         percent: 100,
       }));
+      // 安装完成、重启前再报一次，弹框据此显示「正在重启」
+      expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "relaunching" }));
       expect(relaunch).toHaveBeenCalledOnce();
     });
 

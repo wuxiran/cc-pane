@@ -4,13 +4,13 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import i18n from "@/i18n";
 import { getErrorMessage, handleErrorSilent } from "@/utils";
 import { hasBusySessions } from "@/lib/interruptGate";
-import { useUpdateStore } from "@/stores";
+import { useUpdateDialogStore, useUpdateStore } from "@/stores";
 import { isTauriRuntime } from "./runtime";
 // 直接从模块导入（不走 @/services 桶文件）避免服务间循环依赖
 import { settingsService } from "./settingsService";
 
 export interface UpdateInstallProgress {
-  phase: "starting" | "downloading" | "installing";
+  phase: "starting" | "downloading" | "installing" | "relaunching";
   downloadedBytes: number;
   totalBytes: number | null;
   percent: number | null;
@@ -141,7 +141,7 @@ export function getUpdateErrorHint(message: string, language = "zh-CN"): string 
 }
 
 /**
- * 原生确认框里只放发布说明的「摘要段」。
+ * 发布说明的「摘要段」（原生兜底确认框与应用内更新弹框共用）。
  *
  * 发布正文 = CHANGELOG 整节 + `---` 之后的各平台安装说明（xattr 之类），原样塞进系统对话框
  * 会出现一屏 markdown 原文（`###`、`**`、反引号），还会混进 macOS 安装教程。这里：
@@ -169,10 +169,20 @@ async function promptAndInstallUpdate(update: Awaited<ReturnType<typeof check>>)
   if (!update) return;
 
   // 安装会停掉 daemon 并重启应用，在跑的 agent 会话会被中断。更新卡片路径有自己的
-  // busyAtConfirmation 警告；状态栏 / 首页 / 关于页三个入口都汇流到这里，警告必须在
-  // 这条共享路径上，否则从那三处点更新就是无声杀会话。
-  const busyWarning = hasBusySessions()
-    ? `\n\n${i18n.t("updaterBusyWarning", { ns: "settings" })}`
+  // busyAtConfirmation 警告；状态栏 / 首页 / 关于页 / 托盘几个入口都汇流到这里，警告必须在
+  // 这条共享路径上，否则从这些地方点更新就是无声杀会话。
+  const busy = hasBusySessions();
+
+  // 应用内弹框（AppShell 挂载）负责确认、下载进度、安装与错误展示；Promise 在弹框关闭时结束。
+  const dialog = useUpdateDialogStore.getState();
+  if (dialog.mounted) {
+    await dialog.show(update, busy);
+    return;
+  }
+
+  // 弹框没挂上（极少数无主界面的窗口）：退回原生确认框
+  const busyWarning = busy
+    ? `\n\n\u26a0 ${i18n.t("updaterBusyWarning", { ns: "settings" })}`
     : "";
   const confirmed = await ask(
     [
@@ -248,6 +258,8 @@ export async function downloadAndInstallUpdate(
   };
 
   await update.downloadAndInstall(reportProgress);
+
+  onProgress?.({ phase: "relaunching", downloadedBytes, totalBytes, percent: 100 });
 
   // Windows NSIS passive 模式：安装后应用会自动退出并运行安装程序
   // 其他平台需要手动重启
