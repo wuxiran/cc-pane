@@ -81,7 +81,11 @@ TUI 前端」而非「抽取」，工作量对标他们那 117 条的一部分�
 
 ## 2. 硬约束：`$DSH_HOME` 的隔离粒度
 
-**一个工作空间一个实例**，同工作空间的多个标签共享它。这个粒度是两条约束夹出来的：
+> **已被 §12 取代（0.13.9）**：现在是**全局一个托管 home + 一个 web 实例**，所有工作空间与
+> Agent Chat 共用；用户自己的 dsh 环境经一次性询问后双向同步。下面的「单写者」约束仍成立，
+> 也正是 §12「一个 home 只有一个 web 写者」的依据；「按工作空间分」的部分是历史。
+
+**（历史）一个工作空间一个实例**，同工作空间的多个标签共享它。这个粒度是两条约束夹出来的：
 
 **不能更粗**（比如全局一个）：dsh 的持久化走 `storage-json`，它自己的文档写死了语义——
 「in-memory unit state is authoritative; every write primitive **republishes the whole file**」。
@@ -466,7 +470,8 @@ image/audio/embeddedContext 全 false，`sessionCapabilities = {close, list, res
   （`GET /engines`、`POST /chats` 都走同一条 `start_acp_chat`）**自动出现**，无需改前端/iOS。
 - `acp_chat_commands/dsh.rs::prepare`：把通用启动描述改写成 dsh 专用形态，交互对话、
   手机、Automation、Bot 四个入口都调。远端（SSH）会话原样不动。
-- `$DSH_HOME` = `<data>/dsh-acp/<workspaceKey>/`——**与 web 实例分开**：acp profile 的会话是
+- （0.13.9 起见 §12：ACP 与 web 共用托管 home `<data>/dsh-home`，profile 为派生的
+  `ccpanes-acp`；下面这条是历史。）`$DSH_HOME` = `<data>/dsh-acp/<workspaceKey>/`——**与 web 实例分开**：acp profile 的会话是
   「每会话一个目录 + `session.lock`」，多进程共享无碍；web 的 `storage-json` 是单写者，
   不能与它共 home。按工作空间（cwd 落在哪个工作空间/项目下，取最具体）分 home，同工作空间
   的对话共享会话目录，`session/resume` 才找得到。绝不碰用户的 `~/.dsh`。
@@ -530,3 +535,89 @@ patch 语法（`insert` 行、带 id 改 `llm-pi-ai`）、启动器 flag 顺序�
 会话日志存储（每会话跨进程写租约；默认 JSONL 存储本来就有 `session.lock`），web 的工作区登记等
 仍在 `storage-json` 单写者存储里。约束保持不变，未改代码。
 
+
+## 12. 共享托管 home + 与用户 dsh 环境的双向同步（0.13.9）
+
+### 12.1 形态
+
+- **一个**托管 home：`<data>/dsh-home/`。所有工作空间的 dsh 标签与 Agent Chat 共用——插件装一次
+  处处可用，会话在 web 与 ACP 之间互通，key 只填一次。
+- **一个 web 进程**（`SHARED_WEB_KEY = "shared"`），引用计数停止。实例登记在
+  `<data>/dsh-overlay/web-instance.json`；CC-Panes 重启后先**接管**（pid 活着 + 端口连得上 +
+  同一个 home）而不是再起一个写者。
+- ACP 进程可以多个：实测 ACP 运行只写 `storages/session_projcache/sessions/<id>.json`，不碰
+  `storages/workspace.json`；会话目录有 `session.lock`（POSIX flock 租约）。
+- CC-Panes 每次启动注入的东西（`web.patch.json`、`acp-<key>.patch.json`、`hooks.json`、实例登记）
+  一律放 `<data>/dsh-overlay/`，**两个 home 里都不落**——同步自然带不回用户那边。hooks 桥两个包
+  装在托管 web profile 里（实测：放 profile 外按绝对路径加载会 `ERR_UNSUPPORTED_DIR_IMPORT` /
+  找不到 peer `@deepseek-ai/dsh-llm`），并从清单同步中**剔除**。
+- Agent Chat 用派生 profile **`ccpanes-acp`**：`[dsh-base, dsh-acp-app]` + web 与 acp 两个 profile
+  里有依赖支撑的第三方 bundle（剔除 hooks 桥），`cordis.patch.yml` / `pnpm-workspace.yaml` 抄自
+  `acp` profile。没有第三方 bundle 时直接用 `acp`。用户在 web 插件管理器里装的插件因此在
+  Agent Chat 里也生效。
+
+### 12.2 关联流程
+
+- 探测：`$DSH_HOME`（空白视作未设，`~/` 展开）否则 `~/.dsh`；必须**像个 dsh home**（有
+  `profiles` / `sessions` / `.credentials.yaml` / `skills` / `.env` 之一），且不是托管 home 本身。
+- 前端启动时一次性询问（`DshLinkDialog`）：「复制进 CC-Panes」= `link_dsh_environment`（立即同步
+  一轮，之后持续双向同步）；「不用，别再问」= `decline_dsh_environment`，记进 `<data>/dsh-link.json`。
+  决定绑定在探测到的路径上，换了 `$DSH_HOME` 视为没问过。之后可在 设置 → CLI 启动命令 →
+  「DeepSeek Harness 环境」一行补关联 / 立即同步。
+- 新标签页「开始」区有 DeepSeek Harness 一键入口（dsh 可用时显示），与 ＋ 下拉一致。
+- 旧版每工作空间的 home（`<data>/dsh/*`、`<data>/dsh-acp/*`）首次启动时**复制**并入托管 home：
+  会话与附件单向补齐，凭据只补托管侧缺的键（新的旧 home 优先）。旧目录保留不删。
+
+### 12.3 同步规则（`dsh_service/sync.rs`）
+
+触发：关联时、每次 web 启动 / ACP 准备前、最后一个 web 标签停止后（后台）、以及 90s 一次的廉价
+tick（只在已关联且 web 在跑或 15 分钟内有活动时）。全程一把进程内闸门（`sync_gate`），同时只有
+一轮。基线 `<data>/dsh-sync-baseline.json`（项 → sha256）做三方比较：
+
+| 项 | 规则 |
+|---|---|
+| 通用判决 | 只有一边变了：那边赢（含删除）。两边都变：**mtime 新的赢**（1s 容差，平手用户赢），记一条冲突日志。无基线（首次接触）：文件用户赢，插件清单取并集 |
+| 凭据 `.credentials.yaml` | 按键（`refs.*` / `records.*`）三方合并；`client-connection/*`（浏览器会话授权）不同步；写时持两边 dsh 兼容的 `<file>.lock`（wx 建 + pid，死锁持有者可接管）；落盘 600；日志只记键名 |
+| home 级文件 | `.env`、`cordis.patch.yml`（模型/provider 设置）按通用判决 |
+| skills | `skills/**` 逐文件，跳过 `.system` |
+| 每个 profile | `cordis.patch.yml`、`pnpm-workspace.yaml`、`compatibility.json` 逐文件；不同步 `desktop`、`ccpanes-*`、点目录；不传播整个 profile 的删除 |
+| 插件 | 同步 `package.json` 的**依赖 + bundle 列表**（相对 `link:`/`file:` 转绝对，剔除 hooks 桥），目标侧**用 pnpm 按规格重装**（`dsh plugin --profile <p> install`）；**不复制** `node_modules` / `pnpm-lock.yaml`（pnpm 的链接是相对 profile 目录的）。两段写：先写新依赖 + 旧 bundle 列表 → 装 → 成功再写最终清单；装失败恢复原清单 |
+| 会话 | 按整个会话目录，mtime 新的赢（平手取大的）；任一侧有活进程持有 `session.lock`（非阻塞 flock 探测；Windows 退化为 120s 内写过）就**跳过**；`session.lock` 本身不复制 |
+| 附件 `attachments/` | 内容寻址，双向补缺 |
+| 不同步 | overlay（全部在 `dsh-overlay/`）、`storages/`（单写者状态 + 可重建缓存）、`cordis.yml`（每次启动重写）、`.anonymous-user-id`、`node_modules`、`pnpm-lock.yaml`、`.plugin-manager/` |
+
+**用户优先**：用户 `.credentials.yaml` 本来就压过 env；托管/项目 `.env` 里定义了的名字，CC-Panes
+不再从供应商注入；用户 `cordis.patch.yml` 里 `llm-pi-ai` 的 provider 路由合并在我们的之上、同名用户赢。
+
+**写者**：每个 home 在任一时刻至多一个 web 进程。CC-Panes 从不在用户 home 上起 dsh 的 web/ACP
+进程——对用户 home 只做两件事：文件级写入（原子 rename；凭据持 dsh 自己的 `.lock`），以及插件变化时
+跑一次 `dsh plugin --profile <p> install`（只动该 profile 的 `node_modules`）。`storages/`
+从不同步，所以用户自己的 dsh 是用户 home 单写者状态的唯一写者，托管 web 是托管 home 的唯一写者。
+
+### 12.4 实测（2026-12-04，dsh 0.2.2-rc.5，假用户 home 经 `$DSH_HOME` 指过去，全程 `--no-open`）
+
+驱动：`dsh_service::tests::live_shared_home`（`#[ignore]`，`DSH_LIVE_STEP=start|sync|stop`）。
+假用户 home 预先 `dsh plugin --profile web add` 装了探针插件（加载时把 `name pid DSH_HOME argv`
+追加到日志）、一个 skill、一个凭据 ref，并跑过一次 ACP 留下一条会话。
+
+- **关联**：`refs.PROBE_TOKEN`、skill、两个 profile 的 patch/workspace 文件、会话、两个 profile 的插件
+  全部进托管 home，零冲突零错误。
+- **插件在 web 窗格生效**：探针日志 `dsh-probe-plugin <web pid> <托管 home> … --profile web --patch
+  <dsh-overlay>/web.patch.json --port 0 --no-open`。hooks 桥装在托管 web profile。
+- **单写者**：第二个标签复用同一 pid；新建一个 `DshService`（模拟重启）**接管**同一 pid；
+  `ps` 只见一个托管 home 的 web 进程；停止步骤由又一个新服务接管后正常停掉。
+- **插件在 Agent Chat 生效**：准备出的启动描述是 `--profile ccpanes-acp`、`DSH_HOME=<托管 home>`；
+  用它跑 ACP 探针，探针插件加载；`session/list` 列出用户那条会话，`session/resume` 成功；
+  prompt 止于「no API key for provider route "deepseek-official"」（本机无 key，预期）。
+- **用户 home 哈希**：启动 web + 准备 ACP 前后对用户树逐文件 sha256（含符号链接目标）——**完全一致**；
+  用户 home 里搜不到 `dsh-overlay` / hooks 桥 / `ccpanes-acp`。
+- **托管 → 用户**：在托管侧 `dsh plugin --profile web add` 第二个探针（等同 web 插件管理器），同步后
+  用户 `package.json` 多出它，用户 profile 里 pnpm 重装出正确的**相对**符号链接；用户树的差异只有
+  清单、pnpm 状态文件、新链接与被 ACP resume 过的那条会话。**运行中的 web 进程未重启即加载了它**
+  （HMR，探针日志同一 pid）。
+- **用户 → 托管**：新增凭据 ref、新 skill、`.env` 同步进托管 home，凭据文件 600。
+- **冲突**：同一 skill 两边都改、用户侧更新 → 用户赢，记入 `conflicts`。
+- **活会话跳过**：托管侧 ACP 持有会话期间同步 → 该会话进 `skipped_live`，未被覆盖。
+
+未实测：Windows 下的活会话判定（只有 120s 启发式）；真实 DeepSeek key 下的对话；用户在自己的 dsh
+web 运行中时对其 home 做插件重装（pnpm 写的是 profile 目录，dsh 自己的 HMR 会接住，但没跑过）。

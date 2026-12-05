@@ -2049,5 +2049,28 @@
       "desc": "Lets CLIs control the keyboard and mouse and drive other apps via osascript and automation / computer-use tools.",
       "action": "Grant"
     }
+  },
+  "dshEnvironment": {
+    "title": "DeepSeek Harness environment",
+    "state": {
+      "none": "Not linked",
+      "linked": "Linked",
+      "declined": "Not linked",
+      "notFound": "Not found"
+    },
+    "rowDesc": "Your own dsh environment at {{path}}. When linked, CC-Panes copies it in and keeps both sides in sync: plugins, keys, model settings, skills and sessions.",
+    "rowDescNotFound": "No dsh environment found ($DSH_HOME or ~/.dsh). CC-Panes uses its own shared home for every workspace and Agent Chat.",
+    "managedHome": "CC-Panes home: {{path}}",
+    "promptTitle": "Use your DeepSeek Harness setup?",
+    "promptDesc": "CC-Panes found your DeepSeek Harness environment at {{path}}. Copy it into CC-Panes?",
+    "promptDetail": "Your key, model settings, plugins, skills and sessions will work in DeepSeek tabs and Agent Chat. Both sides then stay in sync; CC-Panes' own additions never go back into your environment.",
+    "link": "Copy into CC-Panes",
+    "linking": "Syncing…",
+    "decline": "No, don't ask again",
+    "syncNow": "Sync now",
+    "linked_one": "Linked: {{count}} item synced",
+    "linked_other": "Linked: {{count}} items synced",
+    "synced_one": "Synced {{count}} item",
+    "synced_other": "Synced {{count}} items"
   }
 }

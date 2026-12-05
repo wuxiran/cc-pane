@@ -110,6 +110,8 @@ use commands::{
     create_todo,
     create_workspace,
     debug_encode_path,
+    // DeepSeek Harness（dsh）命令
+    decline_dsh_environment,
     delete_acp_chat_history,
     delete_ai_panel,
     delete_automation,
@@ -205,7 +207,7 @@ use commands::{
     get_default_provider,
     get_display_server,
     get_drama_project,
-    // DeepSeek Harness（dsh）命令
+    get_dsh_environment,
     get_dsh_instance,
     get_file_branches,
     get_fork_comparison,
@@ -331,6 +333,7 @@ use commands::{
     kill_orphan_processes,
     kill_terminal,
     kill_terminal_idempotent,
+    link_dsh_environment,
     list_acp_chat_history,
     list_acp_engines,
     list_acp_registry_agents,
@@ -2121,6 +2124,7 @@ pub fn run() {
         shared_mcp_service.clone(),
     ));
     let dsh_service = Arc::new(DshService::new(&app_paths));
+    dsh_service.start_background_sync();
 
     let session_restore_service =
         Arc::new(SessionRestoreService::new(db.clone(), app_paths.clone()));
@@ -4045,6 +4049,9 @@ pub fn run() {
             stop_dsh_instance,
             list_dsh_instances,
             get_dsh_instance,
+            get_dsh_environment,
+            link_dsh_environment,
+            decline_dsh_environment,
             // Web access 命令
             get_web_access_status,
             start_web_access,

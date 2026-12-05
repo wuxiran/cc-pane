@@ -51,6 +51,7 @@ export default function NewTabPage({ tab, paneId }: { tab: Tab; paneId: string }
 
       <NewTabStartSection projectPath={projectPath} onLaunchCli={launchInPlace} onTerminal={() => launchInPlace("none")}
         onAgentChat={() => actions.handleAddAgentChat()}
+        onDsh={() => actions.handleAddDsh()}
         onMore={() => useDialogStore.getState().openLauncher({ projectPath: projectPath || undefined, targetLayoutId: layoutId })} />
 
       <NewTabRecentSessions projectPath={projectPath} layoutId={layoutId} />

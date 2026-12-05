@@ -40,6 +40,7 @@ import { usePipeEventListener } from "@/hooks/usePipeEventListener";
 import { useChatScreenshotAttachments } from "@/hooks/useChatScreenshotAttachments";
 import LauncherDialog from "@/components/launcher/LauncherDialog";
 import MacPermissionsDialog from "@/components/settings/MacPermissionsDialog";
+import DshLinkDialog from "@/components/dsh/DshLinkDialog";
 import WorktreeSetupDialog from "@/components/worktree/WorktreeSetupDialog";
 import { useDensityStore } from "@/stores/useDensityStore";
 import { startPerformanceSampling } from "@/services/performanceService";
@@ -167,6 +168,8 @@ function MainApp() {
       <WorktreeSetupDialog />
       {/* macOS 缺完全磁盘访问 / 辅助功能时启动弹一次（设置 → 隐私与安全 里常驻同一块） */}
       <MacPermissionsDialog />
+      {/* 探测到用户自己的 DeepSeek Harness 环境且没决定过时问一次（docs/91 §12） */}
+      <DshLinkDialog />
     </>
   );
 }
