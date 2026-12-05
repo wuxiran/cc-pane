@@ -366,6 +366,8 @@ jobs:
           channel: stable
           cache: true
 
+      # cc-panes-mobile（Flutter）已冻结：只为不让 Android 用户断档继续出包，
+      # 原生 cc-panes-android 配好正式签名后改由它构建，这一段随之替换。
       - name: Build APK
         working-directory: cc-panes-mobile
         run: |

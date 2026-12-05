@@ -59,7 +59,17 @@ tailscale serve --bg --https=443 http://127.0.0.1:18080
 
 ---
 
-## 手机端（Android）
+## 手机端
+
+| 平台 | 客户端 | 获取方式 |
+| --- | --- | --- |
+| iPhone / iPad | 原生客户端（`cc-panes-ios/`） | [App Store](https://apps.apple.com/app/id6842789172)（中国大陆区暂未上架） |
+| Android | 原生客户端（`cc-panes-android/`） | 源码自行构建；正式包签名完成后会放进 Release |
+| Android（旧） | Flutter 客户端（`cc-panes-mobile/`，**已冻结**） | Release 页面的 `cc-panes-mobile_*.apk` |
+
+下面的连接与使用说明以 Flutter 客户端为例，原生客户端的连接方式相同（另支持局域网自动发现电脑）。
+
+## 手机端（Android，Flutter 客户端）
 
 手机 App 是 cc-panes-web 的客户端——所以**先按上面把 Web 端配好**（账号密码 + 局域网访问，或 Tailscale），手机才有东西可连。
 
@@ -94,7 +104,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:18080
 
 ### 安装 / 构建
 
-目前手机端以源码形式提供（`cc-panes-mobile/`，Flutter 项目），自行构建：
+Flutter 客户端已冻结，Release 页面直接提供 APK；需要自己构建的话：
 
 ```bash
 cd cc-panes-mobile

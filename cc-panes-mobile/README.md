@@ -1,5 +1,10 @@
 # CC-Panes Mobile
 
+> **已冻结（2026-12）**：Flutter 版和其中的鸿蒙（`ohos/`）工程不再开发新功能，只修阻断性问题。
+> 手机端的主力是原生客户端：iPhone / iPad 用 [`cc-panes-ios/`](../cc-panes-ios/)（已上架 App Store），
+> Android 用 [`cc-panes-android/`](../cc-panes-android/)。
+> Release 里的 `cc-panes-mobile_*.apk` 暂时仍由这里构建，等原生 Android 版配好正式签名后改由它出包，这个目录随后归档。
+
 CC-Panes 的跨平台移动客户端——远程连接桌面端 `cc-panes-web` 服务器，查看和操作运行中的 Claude Code 终端会话。
 
 ## 平台结构
