@@ -229,12 +229,72 @@ pub async fn prompt_session(launch_url: &str, session_id: &str, text: &str) -> R
     }
 }
 
-/// 把若干项目路径注册进某个 dsh 实例的工作区列表。
+/// dsh 工作区标题里「工作空间」与「项目」之间的分隔符。
+pub const TITLE_SEPARATOR: &str = " · ";
+
+/// 要推进 dsh 的一条工作区：目录 + CC-Panes 给它起的标题。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DshWorkspaceEntry {
+    pub path: String,
+    /// 项目是「工作空间 · 项目」，工作空间根目录就是工作空间名。
+    pub title: String,
+}
+
+fn final_segment(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+}
+
+/// 这个 dsh 标题是不是 CC-Panes 可以改写的。
+///
+/// 只改两类：dsh 自己起的默认标题（目录最后一段），以及我们早先写进去、
+/// 后来因为工作空间或项目改名而过时的「X · Y」。用户在 dsh 里手动起的
+/// 名字一律不碰——否则每次启动都会把它冲掉。
+fn title_is_managed(current: &str, dsh_path: &str, entry: &DshWorkspaceEntry) -> bool {
+    if current == final_segment(dsh_path) || current == final_segment(&entry.path) {
+        return true;
+    }
+    let (Some((old_group, old_name)), Some((group, name))) = (
+        current.split_once(TITLE_SEPARATOR),
+        entry.title.split_once(TITLE_SEPARATOR),
+    ) else {
+        return false;
+    };
+    // 同一项目、工作空间改了名；或同一工作空间、项目改了别名。
+    old_name == name || old_group == group
+}
+
+/// `workspace/create` 返回里我们用到的字段。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DshWorkspaceView {
+    workspace_id: String,
+    path: String,
+    title: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DshCreateValue {
+    workspace: DshWorkspaceView,
+    #[serde(default)]
+    created: bool,
+}
+
+/// 把 CC-Panes 的工作空间 / 项目注册进某个 dsh 实例的工作区列表，
+/// 并让它们在 dsh 的下拉里按工作空间分组显示。
+///
+/// 三步：`workspace/create`（对同一路径幂等）→ 标题不对且归我们管时
+/// `workspace/rename` → 这一轮有任何新增或改名时，按 CC-Panes 的顺序逐个
+/// `workspace/insertBefore`（不带锚点即移到末尾），于是同一工作空间的条目
+/// 挨在一起、顺序与侧栏一致；用户在 dsh 里自建的工作区留在前面不动。
+/// 什么都没变时不重排，用户在 dsh 里手动拖过的顺序得以保留。
 ///
 /// **尽力而为**：任何一步失败都只记日志，不影响标签可用——推送失败的后果
 /// 是用户自己点一下「选择工作区」，而把它做成硬失败会让整个标签打不开。
-pub async fn push_workspaces(launch_url: String, project_paths: Vec<String>) {
-    if project_paths.is_empty() {
+pub async fn push_workspaces(launch_url: String, entries: Vec<DshWorkspaceEntry>) {
+    if entries.is_empty() {
         return;
     }
     let client = match loopback_client() {
@@ -252,51 +312,86 @@ pub async fn push_workspaces(launch_url: String, project_paths: Vec<String>) {
         }
     };
 
+    let mut ordered_ids = Vec::with_capacity(entries.len());
     let mut created = 0usize;
-    for path in &project_paths {
+    let mut renamed = 0usize;
+    for entry in &entries {
         // dsh 会对路径做 realpath 规范化并拒绝不存在的目录，所以这里
         // 先过一道存在性检查——否则每个失效项目都会换回一条无用的错误日志。
-        if !std::path::Path::new(path).is_dir() {
-            debug!(path = %path, "skipping dsh workspace push for a missing directory");
+        if !std::path::Path::new(&entry.path).is_dir() {
+            debug!(path = %entry.path, "skipping dsh workspace push for a missing directory");
             continue;
         }
-        let body = envelope("workspace/create", "request", json!({ "path": path }));
-        match endpoint
-            .post(&client, "workspace/create")
-            .json(&body)
-            .send()
-            .await
+        let value = match call_dsh(
+            &client,
+            &endpoint,
+            "workspace/create",
+            "request",
+            json!({ "path": entry.path }),
+        )
+        .await
         {
-            Ok(response) => match response.json::<serde_json::Value>().await {
-                Ok(value) => {
-                    if value.pointer("/result/ok").and_then(|v| v.as_bool()) == Some(true) {
-                        // `created: false` 表示这个路径已经注册过——幂等命中，
-                        // 不是失败，不该记成警告。
-                        if value
-                            .pointer("/result/value/created")
-                            .and_then(|v| v.as_bool())
-                            == Some(true)
-                        {
-                            created += 1;
-                        }
-                    } else {
-                        warn!(path = %path, response = %value, "dsh rejected workspace/create");
-                    }
-                }
-                Err(error) => warn!(path = %path, %error, "unreadable dsh workspace/create reply"),
-            },
-            Err(error) => {
-                warn!(path = %path, %error, "failed to reach dsh for workspace/create");
+            Ok(value) => value,
+            Err(error) if error.starts_with("failed to reach") => {
+                warn!(path = %entry.path, %error, "dsh workspace sync aborted");
                 // 一条都发不出去通常意味着实例已经没了，继续重试没有意义。
                 return;
             }
+            Err(error) => {
+                warn!(path = %entry.path, %error, "dsh workspace/create failed");
+                continue;
+            }
+        };
+        let Ok(DshCreateValue {
+            workspace,
+            created: is_new,
+        }) = serde_json::from_value(value)
+        else {
+            warn!(path = %entry.path, "unexpected dsh workspace/create reply shape");
+            continue;
+        };
+        // `created: false` 表示这个路径已经注册过——幂等命中，不是失败。
+        if is_new {
+            created += 1;
         }
+        if workspace.title != entry.title
+            && title_is_managed(&workspace.title, &workspace.path, entry)
+        {
+            match call_dsh(
+                &client,
+                &endpoint,
+                "workspace/rename",
+                "request",
+                json!({ "workspaceId": workspace.workspace_id, "title": entry.title }),
+            )
+            .await
+            {
+                Ok(_) => renamed += 1,
+                // 典型是 `workspace/name-conflict`：别处已经有同名工作区。保留原名即可。
+                Err(error) => debug!(path = %entry.path, %error, "dsh workspace/rename skipped"),
+            }
+        }
+        ordered_ids.push(workspace.workspace_id);
     }
 
-    if created > 0 {
+    if created + renamed > 0 {
+        for workspace_id in &ordered_ids {
+            if let Err(error) = call_dsh(
+                &client,
+                &endpoint,
+                "workspace/insertBefore",
+                "request",
+                json!({ "workspaceId": workspace_id }),
+            )
+            .await
+            {
+                debug!(%error, "dsh workspace/insertBefore failed; leaving the order as is");
+                break;
+            }
+        }
         info!(
             base = %endpoint.base,
-            created, "registered CC-Panes projects into dsh workspaces"
+            created, renamed, "synced CC-Panes workspaces into dsh"
         );
     }
 }
@@ -420,7 +515,7 @@ mod tests {
         let data = std::env::var("DSH_LIVE_DATA").expect("DSH_LIVE_DATA");
         let project = std::path::PathBuf::from(&data).join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let service = DshService::new(&AppPaths::new(Some(data.clone())));
+        let service = std::sync::Arc::new(DshService::new(&AppPaths::new(Some(data.clone()))));
         let spec = DshLaunchSpec {
             project_dir: Some(project.to_string_lossy().into_owned()),
             workspace_path: Some(project.to_string_lossy().into_owned()),
@@ -479,6 +574,82 @@ mod tests {
         let sessions = list_sessions(&instance.url).await;
         println!("session/list: {sessions:?}");
         assert!(created.is_ok() && sessions.is_ok());
+
+        // 分组推送：`project` 已以默认标题注册过，应被改名为「工作空间 · 项目」；
+        // 新目录直接拿到分组标题。再 create 一次（幂等）读回标题核对。
+        let second = std::path::PathBuf::from(&data).join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        let entries = vec![
+            DshWorkspaceEntry {
+                path: project.to_string_lossy().into_owned(),
+                title: "演示 · project".into(),
+            },
+            DshWorkspaceEntry {
+                path: second.to_string_lossy().into_owned(),
+                title: "演示 · 第二个".into(),
+            },
+        ];
+        push_workspaces(instance.url.clone(), entries.clone()).await;
+        for entry in &entries {
+            let value = call_dsh(
+                &client,
+                &endpoint,
+                "workspace/create",
+                "request",
+                json!({ "path": entry.path }),
+            )
+            .await
+            .unwrap();
+            println!("after push: {value}");
+            assert_eq!(value["workspace"]["title"], entry.title.as_str());
+        }
         tokio::task::block_in_place(|| service.stop("rpc-tab")).unwrap();
+    }
+
+    fn entry(path: &str, title: &str) -> DshWorkspaceEntry {
+        DshWorkspaceEntry {
+            path: path.to_string(),
+            title: title.to_string(),
+        }
+    }
+
+    /// dsh 的默认标题（目录名）与我们自己写过的过时标题可以改；
+    /// 用户在 dsh 里手动起的名字不能改。
+    #[test]
+    fn only_default_or_previously_generated_titles_are_rewritten() {
+        let target = entry("/code/repo", "宝管家 · repo");
+        assert!(title_is_managed("repo", "/code/repo", &target));
+        // dsh 存的是 realpath，最后一段可能与我们登记的不同。
+        assert!(title_is_managed("real-repo", "/private/real-repo", &target));
+        // 工作空间改名 / 项目改别名后的旧标题。
+        assert!(title_is_managed("旧名 · repo", "/code/repo", &target));
+        assert!(title_is_managed("宝管家 · 旧别名", "/code/repo", &target));
+        // 用户自己的命名。
+        assert!(!title_is_managed("我的主仓库", "/code/repo", &target));
+        assert!(!title_is_managed("别的 · 东西", "/code/repo", &target));
+        // 工作空间根目录条目没有分隔符，只认默认标题。
+        let root = entry("/code/ws", "宝管家");
+        assert!(title_is_managed("ws", "/code/ws", &root));
+        assert!(!title_is_managed("随便", "/code/ws", &root));
+    }
+
+    /// `workspace/create` 的真实返回形状（WorkspaceCreateValue）。
+    #[test]
+    fn create_reply_deserializes() {
+        let raw = serde_json::json!({
+            "workspace": {
+                "workspaceId": "ws-1",
+                "path": "/code/repo",
+                "title": "repo",
+                "sessionIds": [],
+                "createdAt": "2026-12-04T00:00:00Z",
+                "updatedAt": "2026-12-04T00:00:00Z"
+            },
+            "created": true
+        });
+        let parsed: DshCreateValue = serde_json::from_value(raw).unwrap();
+        assert!(parsed.created);
+        assert_eq!(parsed.workspace.workspace_id, "ws-1");
+        assert_eq!(parsed.workspace.title, "repo");
     }
 }
