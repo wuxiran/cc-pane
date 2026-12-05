@@ -1,0 +1,20 @@
+{
+  "projects": [
+    { "id": "8f0c2c1e-0000-4000-8000-000000000001", "workspace_id": "ws-a", "title": "都市夜行", "description": "悬疑", "created_at": "2026-05-01T10:00:00Z", "updated_at": "2026-05-03T10:00:00Z" },
+    { "id": "p/2 bad id", "workspace_id": "ws-b", "title": "山海志", "description": "", "created_at": "2026-05-02T10:00:00Z", "updated_at": "2026-05-02T10:00:00Z" }
+  ],
+  "episodes": [
+    { "id": "e2", "drama_id": "8f0c2c1e-0000-4000-8000-000000000001", "ordinal": 1, "title": "追逐", "screenplay": "第二场", "created_at": "2026-05-01T11:00:00Z", "updated_at": "2026-05-01T11:00:00Z" },
+    { "id": "e1", "drama_id": "8f0c2c1e-0000-4000-8000-000000000001", "ordinal": 0, "title": "序章", "screenplay": "第一场……", "created_at": "2026-05-01T10:30:00Z", "updated_at": "2026-05-01T12:00:00Z" },
+    { "id": "e3", "drama_id": "p/2 bad id", "ordinal": 0, "title": "山门", "screenplay": "", "created_at": "2026-05-02T10:00:00Z", "updated_at": "2026-05-02T10:00:00Z" },
+    { "id": "e-orphan", "drama_id": "missing", "ordinal": 0, "title": "孤儿", "screenplay": "", "created_at": "2026-05-02T10:00:00Z", "updated_at": "2026-05-02T10:00:00Z" }
+  ],
+  "shots": [
+    { "id": "s2", "episode_id": "e1", "ordinal": 1, "title": "对峙", "dialogue": "站住！", "prompt": "two men in rain", "image_node_id": "node-9", "image_run_id": "run-9", "video_node_id": null, "video_run_id": null, "created_at": "2026-05-01T10:40:00Z", "updated_at": "2026-05-01T10:40:00Z" },
+    { "id": "s1", "episode_id": "e1", "ordinal": 0, "title": "开场", "dialogue": "", "prompt": "a city at night", "image_node_id": null, "image_run_id": null, "video_node_id": null, "video_run_id": null, "created_at": "2026-05-01T10:35:00Z", "updated_at": "2026-05-01T10:35:00Z" },
+    { "id": "s3", "episode_id": "e3", "ordinal": 0, "title": "云海", "dialogue": "旁白", "prompt": "sea of clouds", "image_node_id": null, "image_run_id": null, "video_node_id": "vnode", "video_run_id": "", "created_at": "2026-05-02T10:05:00Z", "updated_at": "2026-05-02T10:05:00Z" },
+    { "id": "s-orphan", "episode_id": "e-orphan", "ordinal": 0, "title": "", "dialogue": "", "prompt": "", "image_node_id": null, "image_run_id": null, "video_node_id": null, "video_run_id": null, "created_at": "2026-05-02T10:05:00Z", "updated_at": "2026-05-02T10:05:00Z" }
+  ],
+  "exportedAt": "2026-12-01T00:00:00Z",
+  "source": "cc-panes-db"
+}

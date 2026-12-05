@@ -1,0 +1,16 @@
+{
+  "id": "drama-studio",
+  "apiVersion": 2,
+  "name": "短剧制作台",
+  "version": "1.0.0",
+  "description": "按工作空间管理短剧项目：分集写剧本，用大模型一键拆分镜，再逐条编辑、排序镜头。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Drama Studio",
+      "description": "Short-drama projects per workspace: write episode screenplays, split them into shots with an LLM, then edit and reorder the shots."
+    }
+  },
+  "permissions": ["ui", "data", "llm", "workspaces"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
