@@ -157,7 +157,10 @@ fn holder_exited(lock: &Path) -> bool {
     !process_alive(pid as u32)
 }
 
-/// 进程是否还在（Unix 发 0 号信号；Windows 保守地当作还在）。
+/// 进程是否还在。Unix 发 0 号信号；Windows 打开进程句柄看退出码。
+///
+/// 判不清时一律当作还在（权限不足等）：误判「还在」的代价是多等一会儿，
+/// 误判「已退出」会抢走别人正持有的锁。
 pub(crate) fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -165,7 +168,29 @@ pub(crate) fn process_alive(pid: u32) -> bool {
         let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        /// `GetExitCodeProcess` 对仍在运行的进程返回的 STILL_ACTIVE (259)。
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: 只查询、不修改目标进程；句柄在本块内关闭。
+        unsafe {
+            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => {
+                    let mut code = 0u32;
+                    let queried = GetExitCodeProcess(handle, &mut code).is_ok();
+                    let _ = CloseHandle(handle);
+                    !queried || code == STILL_ACTIVE
+                }
+                // 不存在的 pid 报 ERROR_INVALID_PARAMETER；其余（如拒绝访问）说明它在。
+                Err(error) => error.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
@@ -941,10 +966,14 @@ fn write_manifest(path: &Path, manifest: &Value) -> Result<(), String> {
 
 // ========== 会话 ==========
 
-/// dsh 的会话写租约是否正被持有（POSIX：对 `session.lock` 非阻塞 `flock`）。
+/// dsh 的会话写租约是否正被持有。
 ///
-/// 探测本身会瞬时持锁，因此只在真要复制之前调用。Windows 上 dsh 用的是按路径
-/// 命名的信号量、不落文件，这里退而看「最近两分钟有没有写过」。
+/// - POSIX：对 `session.lock` 非阻塞 `flock`。探测本身会瞬时持锁，因此只在真要
+///   复制之前调用。
+/// - Windows：dsh 不落文件，而是建一个按锁路径命名的内核信号量
+///   （`@deepseek-ai/dsh-session-persistence-jsonl` 的 `acquireLockHandleWin32`），
+///   只在持有期间开着句柄、最后一个句柄关闭（含进程死亡）即销毁。所以「能按名字
+///   打开」就等于「有人持有」，打不开（不存在）就是空闲——精确判定，不用猜。
 pub(crate) fn session_is_live(dir: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -962,12 +991,79 @@ pub(crate) fn session_is_live(dir: &Path) -> bool {
             std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        newest_mtime(dir)
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age < Duration::from_secs(120))
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND};
+        use windows::Win32::System::Threading::{OpenSemaphoreW, SYNCHRONIZATION_SYNCHRONIZE};
+        let name = HSTRING::from(win32_session_lock_name(&dir.join("session.lock")));
+        // SAFETY: 只按名字打开、立刻关闭，不等待也不改计数。
+        unsafe {
+            match OpenSemaphoreW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) {
+                Ok(handle) => {
+                    let _ = CloseHandle(handle);
+                    true
+                }
+                // 不存在 = 无人持有；其余错误（如拒绝访问）保守地当作活着。
+                Err(error) => error.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
+            }
+        }
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// dsh 在 Windows 上给会话写租约起的内核对象名：
+/// `Local\dsh-session-lock-<sha256(resolve(lockPath).toLowerCase())>`。
+///
+/// 这里复刻 Node `path.win32.resolve` 对绝对路径的规范化：`/` 换成 `\`、
+/// 去掉 `\\?\` 前缀、合并重复分隔符（保留 UNC 开头）、去掉 `.`/`..` 段与末尾分隔符。
+/// 任何一处不一致都会让我们算出别的名字、把活会话误判为空闲，所以有固定向量测试。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win32_session_lock_name(lock_path: &Path) -> String {
+    let resolved = node_win32_resolve(&lock_path.to_string_lossy());
+    format!(
+        "Local\\dsh-session-lock-{}",
+        sha256_hex(resolved.to_lowercase().as_bytes())
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn node_win32_resolve(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let path = path
+        .strip_prefix("\\\\?\\UNC\\")
+        .map(|rest| format!("\\\\{rest}"))
+        .or_else(|| path.strip_prefix("\\\\?\\").map(str::to_string))
+        .unwrap_or(path);
+    let (prefix, rest) = if let Some(rest) = path.strip_prefix("\\\\") {
+        // UNC：\\server\share 作为根。
+        let mut parts = rest.splitn(3, '\\');
+        let server = parts.next().unwrap_or_default();
+        let share = parts.next().unwrap_or_default();
+        (
+            format!("\\\\{server}\\{share}\\"),
+            parts.next().unwrap_or_default().to_string(),
+        )
+    } else if path.len() >= 2 && path.as_bytes()[1] == b':' {
+        (format!("{}\\", &path[..2]), path[2..].to_string())
+    } else {
+        (String::new(), path)
+    };
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in rest.split('\\') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+    format!("{prefix}{}", segments.join("\\"))
 }
 
 /// 会话目录（不含锁文件）里最新的 mtime 与总字节数。
@@ -986,11 +1082,6 @@ fn session_stamp(dir: &Path) -> Option<(SystemTime, u64)> {
         }
     }
     newest.map(|t| (t, size))
-}
-
-#[cfg(not(unix))]
-fn newest_mtime(dir: &Path) -> Option<SystemTime> {
-    session_stamp(dir).map(|(t, _)| t)
 }
 
 /// `sessions/<cwd 段>/<会话 id>` 的相对路径（两边并集）。
@@ -1504,5 +1595,50 @@ mod tests {
         );
         drop(lock);
         assert!(!dir.path().join("f.lock").exists());
+    }
+
+    /// 固定向量来自 Node：
+    /// `crypto.createHash("sha256").update(path.win32.resolve(p).toLowerCase())`。
+    /// 名字算错 = 活会话被当成空闲去覆盖，必须与 dsh 逐字节一致。
+    #[test]
+    fn win32_lock_name_matches_node() {
+        assert_eq!(
+            win32_session_lock_name(Path::new(
+                "C:/Users/Me/.dsh/sessions/--p--/abc/session.lock"
+            )),
+            "Local\\dsh-session-lock-61aaf7d0d3a6771fd71bab66b377444880b0103084e8741d9ce20ae20af42f58"
+        );
+        assert_eq!(
+            win32_session_lock_name(Path::new(
+                r"C:\Users\Me\AppData\Roaming\com.ccpanes\dsh-home\sessions\g\s1\session.lock"
+            )),
+            "Local\\dsh-session-lock-a7da24694ca57ecf83585fb1feb4515a8f7d588a0842e6cf3bc0594bab84ef30"
+        );
+    }
+
+    #[test]
+    fn node_win32_resolve_normalizes_like_node() {
+        assert_eq!(node_win32_resolve(r"\\?\C:\a\\b\.\c\..\d\"), r"C:\a\b\d");
+        assert_eq!(node_win32_resolve("C:/a/b"), r"C:\a\b");
+        assert_eq!(
+            node_win32_resolve(r"\\?\UNC\srv\share\x\y"),
+            r"\\srv\share\x\y"
+        );
+    }
+
+    /// Windows：dsh 持有租约时信号量存在 → 活；释放后 → 空闲。
+    #[cfg(windows)]
+    #[test]
+    fn a_session_whose_semaphore_is_held_is_live() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::CreateSemaphoreW;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!session_is_live(dir.path()));
+        let name = HSTRING::from(win32_session_lock_name(&dir.path().join("session.lock")));
+        let handle = unsafe { CreateSemaphoreW(None, 1, 1, &name) }.unwrap();
+        assert!(session_is_live(dir.path()));
+        unsafe { CloseHandle(handle) }.unwrap();
+        assert!(!session_is_live(dir.path()));
     }
 }
