@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import type { WallpaperFit, WallpaperSettings } from "@/types";
 
 interface WallpaperPreviewProps {
@@ -14,60 +13,12 @@ const IMAGE_FIT_STYLES: Record<WallpaperFit, React.CSSProperties> = {
   center: { backgroundPosition: "center", backgroundRepeat: "no-repeat", backgroundSize: "auto" },
 };
 
-const VIDEO_FIT_STYLES: Record<WallpaperFit, React.CSSProperties["objectFit"]> = {
-  cover: "cover",
-  contain: "contain",
-  tile: "cover",
-  center: "none",
-};
-
 export default function WallpaperPreview({
   wallpaper,
   assetUrl,
   label,
 }: WallpaperPreviewProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const active =
-    wallpaper.enabled &&
-    assetUrl !== null &&
-    (wallpaper.kind === "image" || wallpaper.kind === "video");
-  const showVideo = active && wallpaper.kind === "video";
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !showVideo) return;
-
-    video.playbackRate = wallpaper.video.playbackRate;
-    const syncPlayback = () => {
-      const shouldPlay =
-        wallpaper.video.autoplay &&
-        wallpaper.video.powerSaver !== "always" &&
-        document.visibilityState !== "hidden" &&
-        (!wallpaper.video.pauseWhenUnfocused || document.hasFocus());
-      if (shouldPlay) {
-        void video.play().catch(() => {});
-      } else {
-        video.pause();
-      }
-    };
-
-    syncPlayback();
-    document.addEventListener("visibilitychange", syncPlayback);
-    window.addEventListener("blur", syncPlayback);
-    window.addEventListener("focus", syncPlayback);
-    return () => {
-      document.removeEventListener("visibilitychange", syncPlayback);
-      window.removeEventListener("blur", syncPlayback);
-      window.removeEventListener("focus", syncPlayback);
-      video.pause();
-    };
-  }, [
-    showVideo,
-    wallpaper.video.autoplay,
-    wallpaper.video.pauseWhenUnfocused,
-    wallpaper.video.playbackRate,
-    wallpaper.video.powerSaver,
-  ]);
+  const active = wallpaper.enabled && assetUrl !== null && wallpaper.kind === "image";
 
   const blur = wallpaper.blur > 0 ? wallpaper.blur : 0;
   const terminalOpacity = active ? wallpaper.terminalOpacity : 1;
@@ -104,22 +55,6 @@ export default function WallpaperPreview({
                   backgroundImage: `url("${assetUrl}")`,
                   opacity: wallpaper.opacity,
                   ...IMAGE_FIT_STYLES[wallpaper.fit],
-                }}
-              />
-            )}
-            {showVideo && (
-              <video
-                ref={videoRef}
-                className="absolute inset-0 h-full w-full"
-                data-testid="wallpaper-preview-video"
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                src={assetUrl}
-                style={{
-                  objectFit: VIDEO_FIT_STYLES[wallpaper.fit],
-                  opacity: wallpaper.opacity,
                 }}
               />
             )}

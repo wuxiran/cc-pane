@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import PluginSlot from "@/plugins/PluginSlot";
 import {
-  ArrowUpCircle, Eye, EyeOff, LockKeyhole, MoreHorizontal, Music, Music2, Terminal,
+  ArrowUpCircle, Eye, EyeOff, LockKeyhole, MoreHorizontal, Terminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -12,9 +12,7 @@ import {
   useSettingsStore,
   useTerminalStatusStore,
   useUpdateStore,
-  useWallpaperStore,
 } from "@/stores";
-import { toggleWallpaperMusic } from "@/utils/wallpaperMusicController";
 import { useStatusbarPrefsStore, type StatusbarItemId } from "@/stores/useStatusbarPrefsStore";
 import { useCCChanStore } from "@/stores/useCCChanStore";
 import { triggerUpdate } from "@/services";
@@ -52,9 +50,6 @@ export default function StatusBar() {
   const loadCCChan = useCCChanStore((s) => s.load);
   const setCCChanVisible = useCCChanStore((s) => s.setWindowVisible);
   const [updating, setUpdating] = useState(false);
-  const musicAvailable = useWallpaperStore((s) => s.musicUrl !== null);
-  const musicPlaying = useWallpaperStore((s) => s.musicPlaying);
-  const musicGestureNeeded = useWallpaperStore((s) => s.musicGestureNeeded);
   const [webAuthStatus, setWebAuthStatus] = useState<WebAuthStatus | null>(
     null,
   );
@@ -153,9 +148,6 @@ export default function StatusBar() {
   const canLockWeb =
     showWebLock && webAuthStatus.authRequired && webAuthStatus.authenticated;
 
-  const musicLabel = musicGestureNeeded
-    ? settingsT("wallpaperMusicGesture")
-    : settingsT(musicPlaying ? "wallpaperMusicPause" : "wallpaperMusicPlay");
   const ccChanLabel = ccChanVisible
     ? t("statusbar.ccchanHide")
     : t("statusbar.ccchanShow");
@@ -181,40 +173,6 @@ export default function StatusBar() {
       label: settingsT("usageStats.title"),
       show: isTauriRuntime(),
       node: <UsageStatsStatusButton />,
-    },
-    {
-      id: "music",
-      label: settingsT("wallpaperMusicEnabled"),
-      show: isTauriRuntime() && musicAvailable,
-      node: (
-        <>
-          <StatusDivider />
-          {/* 壁纸音乐：autoplay 被拒时这里是显式起播入口，平时是播放/暂停开关 */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                aria-label={musicLabel}
-                className="flex items-center px-1.5 py-0.5 rounded transition-colors hover:bg-[var(--app-hover)]"
-                style={
-                  musicGestureNeeded
-                    ? { color: "var(--app-accent)" }
-                    : undefined
-                }
-                onClick={() => toggleWallpaperMusic()}
-              >
-                {musicPlaying ? (
-                  <Music2 className="w-3 h-3" />
-                ) : (
-                  <Music className="w-3 h-3" />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <p>{musicLabel}</p>
-            </TooltipContent>
-          </Tooltip>
-        </>
-      ),
     },
     {
       id: "web-lock",

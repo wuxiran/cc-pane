@@ -74,6 +74,17 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
     return first ? first.glassBlur : null;
   });
   const wallpaperActive = builtinWallpaperActive || pluginBackdropBlur !== null;
+  // 插件背景同内置壁纸：生效时把装饰光斑压到 0。内置壁纸也在时由 MainWallpaperLayer 负责，
+  // 这里让开，免得一方撤销时把另一方仍需要的 0 一起清掉。
+  const pluginBackdropActive = pluginBackdropBlur !== null && !builtinWallpaperActive;
+  useEffect(() => {
+    if (!pluginBackdropActive) return;
+    const root = document.documentElement;
+    root.style.setProperty("--app-orbs-opacity", "0");
+    return () => {
+      root.style.removeProperty("--app-orbs-opacity");
+    };
+  }, [pluginBackdropActive]);
   const wallpaperGlassBlur = builtinWallpaperActive ? builtinWallpaperGlassBlur : (pluginBackdropBlur ?? 0);
   const materialGlass = useWindowMaterialActive() && !wallpaperActive;
   const materialPanelBg = isDark ? MATERIAL_PANEL_BG_DARK : MATERIAL_PANEL_BG_LIGHT;

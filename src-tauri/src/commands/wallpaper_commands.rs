@@ -1,4 +1,4 @@
-//! 壁纸命令：文件导入 / 列表 / 删除 / asset URL 解析。
+//! 壁纸命令（静态图片）：文件导入 / 列表 / 删除 / asset URL 解析。
 //! 安全校验全部在 core 的 WallpaperService（assetProtocol.scope 是 `**` 全放行）。
 
 use crate::utils::AppResult;

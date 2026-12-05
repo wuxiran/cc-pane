@@ -199,6 +199,23 @@ describe("host.appearance / window focus / backdrop.covered", () => {
     }
   });
 
+  it("tracks window visibility regardless of focus", () => {
+    const h = host(["ui"]);
+    const spy = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    expect(h.app.windowVisible()).toBe(false);
+    function Probe() {
+      return <span data-testid="v">{String(h.app.useWindowVisible())}</span>;
+    }
+    render(<Probe />);
+    expect(screen.getByTestId("v").textContent).toBe("false");
+    spy.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.getByTestId("v").textContent).toBe("true");
+    spy.mockRestore();
+  });
+
   it("tracks window focus", () => {
     const h = host(["ui"]);
     const spy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -214,7 +231,7 @@ describe("host.appearance / window focus / backdrop.covered", () => {
   it("reports covered only for an active backdrop in a light theme over a terminal layout", () => {
     const h = host(["ui"]);
     expect(h.backdrop.covered()).toBe(false); // 没有 backdrop
-    usePluginRuntimeStore.setState({ backdrops: { lib: { glassBlur: 8 } } });
+    usePluginRuntimeStore.setState({ backdrops: { lib: { glassBlur: 8, terminalOpacity: 1 } } });
     expect(h.backdrop.covered()).toBe(false); // 深色
     useThemeStore.setState({ isDark: false });
     expect(h.backdrop.covered()).toBe(true);

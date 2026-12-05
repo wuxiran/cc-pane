@@ -23,11 +23,13 @@ import {
   getAppearance,
   getBackdropCovered,
   getWindowFocused,
+  getWindowVisible,
   subscribeAppearance,
   subscribeWindowFocus,
   useAppearanceSnapshot,
   useBackdropCoveredSnapshot,
   useWindowFocusedSnapshot,
+  useWindowVisibleSnapshot,
   type PluginAppearance,
 } from "./hostAppearance";
 import { createFsApi, createLaunch, createWorkspacesApi } from "./hostWorkspaces";
@@ -51,6 +53,8 @@ const VIEW_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export interface PluginBackdrop {
   /** 面板磨砂模糊（px），0 = 不模糊。 */
   glassBlur: number;
+  /** 终端底色浓度 0..1（同内置壁纸的「终端不透明度」）；1 = 终端不透明。 */
+  terminalOpacity: number;
 }
 
 export interface PluginHostCallbacks {
@@ -342,6 +346,15 @@ export function createPluginHost(manifest: PluginManifest, callbacks: PluginHost
         requirePermission("ui");
         return useWindowFocusedSnapshot();
       },
+      /** 窗口没被隐藏（最小化 / 切到别的桌面），不管焦点。 */
+      windowVisible(): boolean {
+        requirePermission("ui");
+        return getWindowVisible();
+      },
+      useWindowVisible(): boolean {
+        requirePermission("ui");
+        return useWindowVisibleSnapshot();
+      },
       onWindowFocusChange(fn: (focused: boolean) => void) {
         requirePermission("ui");
         alive("app.onWindowFocusChange");
@@ -351,14 +364,16 @@ export function createPluginHost(manifest: PluginManifest, callbacks: PluginHost
 
     backdrop: {
       /**
-       * 让分屏面板变半透明，透出 app.background（同内置壁纸的处理）；传 null 恢复不透明。
-       * 停用插件时自动恢复。
+       * 让分屏面板变半透明，透出 app.background（同内置壁纸的处理：光斑隐藏、终端底色按
+       * terminalOpacity 变淡）；传 null 恢复不透明。停用插件时自动恢复。
        */
-      set(backdrop: { glassBlur?: number } | null) {
+      set(backdrop: { glassBlur?: number; terminalOpacity?: number } | null) {
         requirePermission("ui");
         alive("backdrop.set");
         const glassBlur = Math.max(0, Math.min(40, Number(backdrop?.glassBlur ?? 8) || 0));
-        callbacks.setBackdrop?.(backdrop ? { glassBlur } : null);
+        const rawOpacity = Number(backdrop?.terminalOpacity ?? 1);
+        const terminalOpacity = Number.isFinite(rawOpacity) ? Math.max(0, Math.min(1, rawOpacity)) : 1;
+        callbacks.setBackdrop?.(backdrop ? { glassBlur, terminalOpacity } : null);
       },
       /**
        * 背景是否被完全挡住：浅色主题 + 分屏里有终端时，分屏区会垫一层不透明面板色

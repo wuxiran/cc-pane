@@ -1,5 +1,6 @@
 // 壁纸设置分区（仅 Tauri 桌面端注册；Web 端整块不渲染，门控在 SettingsPaneContent）。
-// 阶段 1：静态图片。选文件走 plugin-dialog 的 open()（范例 LauncherInjectionRow），
+// 只管静态图片；视频壁纸和背景音乐在官方插件 live-wallpaper（插件页里设置）。
+// 选文件走 plugin-dialog 的 open()（范例 LauncherInjectionRow），
 // 导入后仅存 wallpapers_dir 下的受控相对文件名。
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +19,7 @@ import {
 } from "./layout";
 import { wallpaperService } from "@/services";
 import { getErrorMessage } from "@/utils";
-import type { WallpaperFit, WallpaperPowerSaver, WallpaperSettings } from "@/types";
+import type { WallpaperFit, WallpaperSettings } from "@/types";
 
 interface WallpaperSectionProps {
   value: WallpaperSettings;
@@ -47,9 +48,9 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
   useEffect(() => {
     let cancelled = false;
     setPreviewUrl(null);
-    if ((value.kind === "image" || value.kind === "video") && value.file) {
+    if (value.kind === "image" && value.file) {
       wallpaperService
-        .resolveWallpaperAsset(value.file, value.kind)
+        .resolveWallpaperAsset(value.file, "image")
         .then((url) => {
           if (!cancelled) setPreviewUrl(url);
         })
@@ -89,63 +90,9 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
     }
   }
 
-  async function pickVideo() {
-    setImporting(true);
-    try {
-      const selected = await openFileDialog({
-        multiple: false,
-        filters: [{ name: t("wallpaperVideoFilter"), extensions: ["mp4", "webm"] }],
-      });
-      if (typeof selected !== "string") return;
-      const previousFile = value.file;
-      const info = await wallpaperService.importWallpaper(selected, "video");
-      onChange({ ...value, enabled: true, kind: "video", file: info.name });
-      if (previousFile && previousFile !== info.name) {
-        await wallpaperService.removeWallpaper(previousFile).catch(() => {});
-      }
-    } catch (err) {
-      toastErr(t("wallpaperImportFailed", { error: getErrorMessage(err) }));
-    } finally {
-      setImporting(false);
-    }
-  }
-
-  async function pickMusic() {
-    setImporting(true);
-    try {
-      const selected = await openFileDialog({
-        multiple: false,
-        filters: [
-          {
-            name: t("wallpaperMusicFilter"),
-            extensions: ["mp3", "m4a", "ogg", "wav", "flac"],
-          },
-        ],
-      });
-      if (typeof selected !== "string") return;
-      const previousFile = value.music.file;
-      const info = await wallpaperService.importWallpaper(selected, "audio");
-      onChange({ ...value, music: { ...value.music, enabled: true, file: info.name } });
-      if (previousFile && previousFile !== info.name) {
-        await wallpaperService.removeWallpaper(previousFile).catch(() => {});
-      }
-    } catch (err) {
-      toastErr(t("wallpaperImportFailed", { error: getErrorMessage(err) }));
-    } finally {
-      setImporting(false);
-    }
-  }
-
-  async function clearMusic() {
-    const previousFile = value.music.file;
-    onChange({ ...value, music: { ...value.music, enabled: false, file: null } });
-    if (previousFile) {
-      await wallpaperService.removeWallpaper(previousFile).catch(() => {});
-    }
-  }
-
   async function clearImage() {
-    const previousFile = value.file;
+    // 老配置的视频文件（kind=video）留给 live-wallpaper 插件交接，不从壁纸库删
+    const previousFile = value.kind === "image" ? value.file : null;
     onChange({ ...value, enabled: false, kind: "none", file: null });
     if (previousFile) {
       await wallpaperService.removeWallpaper(previousFile).catch(() => {});
@@ -195,7 +142,7 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
           checked={value.enabled}
           onCheckedChange={(checked) => update("enabled", checked)}
         />
-        {/* 图片/视频选择 + 预览缩略图 */}
+        {/* 图片选择 + 预览缩略图 */}
         <SettingsRow
           title={t("wallpaperImage")}
           description={t("wallpaperImageHint")}
@@ -203,9 +150,6 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
             <>
               <Button size="sm" variant="secondary" disabled={importing} onClick={pickImage}>
                 {t("wallpaperPickImage")}
-              </Button>
-              <Button size="sm" variant="secondary" disabled={importing} onClick={pickVideo}>
-                {t("wallpaperPickVideo")}
               </Button>
               {value.file && (
                 <Button size="sm" variant="ghost" onClick={clearImage}>
@@ -215,15 +159,7 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
             </>
           )}
         >
-          {previewUrl && value.kind === "video" ? (
-            <video
-              src={previewUrl}
-              muted
-              playsInline
-              preload="metadata"
-              className="h-20 w-32 rounded-md border border-[var(--app-border)] object-cover"
-            />
-          ) : previewUrl ? (
+          {previewUrl ? (
             <img
               src={previewUrl}
               alt=""
@@ -292,130 +228,6 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
         </SettingsSection>
       </SearchableSetting>
 
-      {/* 视频选项 */}
-      {value.kind === "video" && (
-        <SettingsSection title={t("wallpaperGroups.video")}>
-          <SettingsSwitchRow
-            id="wallpaper-video-autoplay"
-            title={t("wallpaperVideoAutoplay")}
-            checked={value.video.autoplay}
-            onCheckedChange={(checked) => update("video", { ...value.video, autoplay: checked })}
-          />
-          <SettingsSwitchRow
-            id="wallpaper-video-pause-unfocused"
-            title={t("wallpaperVideoPauseUnfocused")}
-            checked={value.video.pauseWhenUnfocused}
-            onCheckedChange={(checked) => update("video", { ...value.video, pauseWhenUnfocused: checked })}
-          />
-          <SettingsRow
-            title={t("wallpaperVideoPowerSaver")}
-            htmlFor="wallpaper-video-power-saver"
-            control={(
-              <Select
-                value={value.video.powerSaver}
-                onValueChange={(next) =>
-                  update("video", { ...value.video, powerSaver: next as WallpaperPowerSaver })
-                }
-              >
-                <SelectTrigger id="wallpaper-video-power-saver" aria-label={t("wallpaperVideoPowerSaver")} className={selectTriggerClass}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">{t("wallpaperVideoPowerSaver_auto")}</SelectItem>
-                  <SelectItem value="always">{t("wallpaperVideoPowerSaver_always")}</SelectItem>
-                  <SelectItem value="never">{t("wallpaperVideoPowerSaver_never")}</SelectItem>
-                </SelectContent>
-              </Select>
-            )}
-          />
-          {sliderRow(
-            "wallpaper-video-rate",
-            t("wallpaperVideoRate"),
-            value.video.playbackRate,
-            0.25,
-            2,
-            0.25,
-            (v) => `${v}x`,
-            (v) => update("video", { ...value.video, playbackRate: v }),
-          )}
-        </SettingsSection>
-      )}
-
-      {/* 背景音乐 */}
-      <SearchableSetting sectionId="wallpaper-music">
-        <SettingsSection title={t("wallpaperGroups.music")}>
-          <SettingsSwitchRow
-            id="wallpaper-music-enabled"
-            title={t("wallpaperMusicEnabled")}
-            checked={value.music.enabled}
-            onCheckedChange={(checked) => update("music", { ...value.music, enabled: checked })}
-          />
-          {/* 视频壁纸才有音轨可用；勾上后忽略下面的音乐文件 */}
-          {value.music.enabled && value.kind === "video" && (
-            <SettingsSwitchRow
-              id="wallpaper-music-use-video-audio"
-              title={t("wallpaperMusicUseVideoAudio")}
-              description={t("wallpaperMusicUseVideoAudioHint")}
-              checked={value.music.useVideoAudio}
-              onCheckedChange={(checked) => update("music", { ...value.music, useVideoAudio: checked })}
-            />
-          )}
-          {value.music.enabled && !(value.music.useVideoAudio && value.kind === "video") && (
-            <SettingsRow
-              title={t("wallpaperGroups.musicFile")}
-              description={<span className="block max-w-[320px] truncate">{value.music.file ?? t("wallpaperMusicNoFile")}</span>}
-              control={(
-                <>
-                  <Button size="sm" variant="secondary" disabled={importing} onClick={pickMusic}>
-                    {t("wallpaperMusicPick")}
-                  </Button>
-                  {value.music.file && (
-                    <Button size="sm" variant="ghost" onClick={clearMusic}>
-                      {t("wallpaperClearImage")}
-                    </Button>
-                  )}
-                </>
-              )}
-            />
-          )}
-          {value.music.enabled && sliderRow(
-            "wallpaper-music-volume",
-            t("wallpaperMusicVolume"),
-            value.music.volume,
-            0,
-            1,
-            0.05,
-            percent,
-            (v) => update("music", { ...value.music, volume: v }),
-          )}
-          {value.music.enabled && (
-            <SettingsSwitchRow
-              id="wallpaper-music-loop"
-              title={t("wallpaperMusicLoop")}
-              checked={value.music.loopPlayback}
-              onCheckedChange={(checked) => update("music", { ...value.music, loopPlayback: checked })}
-            />
-          )}
-          {value.music.enabled && (
-            <SettingsSwitchRow
-              id="wallpaper-music-autoplay"
-              title={t("wallpaperMusicAutoplay")}
-              checked={value.music.autoplay}
-              onCheckedChange={(checked) => update("music", { ...value.music, autoplay: checked })}
-            />
-          )}
-          {/* 独立于视频的同名开关：BGM 属全局氛围，失焦默认继续放 */}
-          {value.music.enabled && (
-            <SettingsSwitchRow
-              id="wallpaper-music-pause-unfocused"
-              title={t("wallpaperMusicPauseUnfocused")}
-              description={t("wallpaperMusicPauseUnfocusedHint")}
-              checked={value.music.pauseWhenUnfocused}
-              onCheckedChange={(checked) => update("music", { ...value.music, pauseWhenUnfocused: checked })}
-            />
-          )}
-        </SettingsSection>
-      </SearchableSetting>
     </>
   );
 }

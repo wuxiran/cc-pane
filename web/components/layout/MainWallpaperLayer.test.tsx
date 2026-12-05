@@ -1,182 +1,57 @@
-// 壁纸视频「遮挡/不可见即暂停」测试：mock 各 store 的原子字段 + video 元素方法，
-// 验证有效可见性信号（视图层可见 && 未被亮色终端纯色垫层完全遮挡）驱动 play/pause。
+// 主区壁纸层：只画静态图片（视频 / 音乐已移到 live-wallpaper 插件，行为测试在
+// web/test/plugins/liveWallpaper*.test.ts）。
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MainWallpaperLayer from "./MainWallpaperLayer";
 import type { WallpaperSettings } from "@/types";
-import type { WallpaperVideoPolicy } from "@/utils/wallpaperVideoPolicy";
-import type { AppViewMode } from "@/stores/useActivityBarStore";
 
 const wallpaperState = vi.hoisted(() => ({
   resolved: null as WallpaperSettings | null,
   assetUrl: null as string | null,
-  videoPolicy: null as WallpaperVideoPolicy | null,
-  markVideoDecodeFailed: vi.fn(),
-}));
-
-const activityBarState = vi.hoisted(() => ({ appViewMode: "panes" as AppViewMode }));
-const themeState = vi.hoisted(() => ({ isDark: true }));
-
-const terminalTab = {
-  id: "t1",
-  title: "zsh",
-  contentType: "terminal",
-  projectId: "p1",
-  projectPath: "/proj",
-  sessionId: null,
-};
-
-interface MockPanelNode {
-  type: "panel";
-  id: string;
-  tabs: unknown[];
-  activeTabId: string | null;
-}
-
-const panesState = vi.hoisted(() => ({
-  rootPane: { type: "panel", id: "root", tabs: [], activeTabId: null } as MockPanelNode,
 }));
 
 vi.mock("@/stores/useWallpaperStore", () => ({
   useWallpaperStore: (selector: (s: typeof wallpaperState) => unknown) =>
     selector(wallpaperState),
 }));
-vi.mock("@/stores/useActivityBarStore", () => ({
-  useActivityBarStore: (selector: (s: typeof activityBarState) => unknown) =>
-    selector(activityBarState),
-}));
-vi.mock("@/stores/useThemeStore", () => ({
-  useThemeStore: (selector: (s: typeof themeState) => unknown) => selector(themeState),
-}));
-vi.mock("@/stores/usePanesStore", () => ({
-  usePanesStore: (selector: (s: typeof panesState) => unknown) => selector(panesState),
-}));
+vi.mock("@/services/runtime", () => ({ isTauriRuntime: () => true }));
 
-function useVideoWallpaper() {
-  wallpaperState.resolved = {
-    enabled: true,
-    kind: "video",
-    file: "wallpaper.mp4",
-    fit: "cover",
-    opacity: 1,
-    blur: 0,
-    dim: 0,
-    terminalOpacity: 1,
-    glassBlur: 0,
-    video: { autoplay: true, playbackRate: 1, pauseWhenUnfocused: false, powerSaver: "auto" },
-    music: {
-      enabled: false,
-      file: null,
-      volume: 1,
-      loopPlayback: true,
-      autoplay: false,
-      pauseWhenUnfocused: false,
-      useVideoAudio: false,
-    },
-  };
-  wallpaperState.assetUrl = "asset://wallpaper.mp4";
-  wallpaperState.videoPolicy = { mode: "video", reason: "auto-video" };
-}
+const IMAGE: WallpaperSettings = {
+  enabled: true,
+  kind: "image",
+  file: "wallpaper.png",
+  fit: "cover",
+  opacity: 0.8,
+  blur: 0,
+  dim: 0.3,
+  terminalOpacity: 1,
+  glassBlur: 0,
+};
 
-function useTerminalLayout() {
-  panesState.rootPane = {
-    type: "panel",
-    id: "root",
-    tabs: [terminalTab],
-    activeTabId: "t1",
-  };
-}
-
-function useEmptyLayout() {
-  panesState.rootPane = { type: "panel", id: "root", tabs: [], activeTabId: null };
-}
-
-describe("MainWallpaperLayer 视频壁纸有效可见性（遮挡/不可见即暂停）", () => {
-  let playSpy: ReturnType<typeof vi.spyOn>;
-  let pauseSpy: ReturnType<typeof vi.spyOn>;
-
+describe("MainWallpaperLayer", () => {
   beforeEach(() => {
-    // 先恢复原型方法：重复 spyOn 同一方法会复用旧 spy，调用历史跨用例累积
-    vi.restoreAllMocks();
-    useVideoWallpaper();
-    useEmptyLayout();
-    themeState.isDark = true;
-    activityBarState.appViewMode = "panes";
-    playSpy = vi
-      .spyOn(HTMLMediaElement.prototype, "play")
-      .mockReturnValue(Promise.resolve());
-    pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    wallpaperState.resolved = IMAGE;
+    wallpaperState.assetUrl = "asset://wallpaper.png";
   });
 
-  it.each([
-    ["可见且无遮挡", () => {}],
-    ["orchestration 是 panes 兼容态：壁纸仍可见，不暂停", () => {
-      activityBarState.appViewMode = "orchestration";
-    }],
-  ] as const)("%s：渲染 video 并起播", (_label, arrange) => {
-    arrange();
+  it("图片壁纸：画背景图和压暗层，不渲染 video", () => {
     const { container } = render(<MainWallpaperLayer />);
-    expect(container.querySelector("video")).not.toBeNull();
-    expect(playSpy).toHaveBeenCalled();
-    expect(pauseSpy).not.toHaveBeenCalled();
+    const layer = container.querySelector("[data-wallpaper-layer]");
+    expect(layer).not.toBeNull();
+    expect(container.innerHTML).toContain("asset://wallpaper.png");
+    expect(container.querySelector("video")).toBeNull();
   });
 
-  it("亮色 + 终端主导：垫层完全遮挡 → pause，不起播", () => {
-    themeState.isDark = false;
-    useTerminalLayout();
-    render(<MainWallpaperLayer />);
-    expect(pauseSpy).toHaveBeenCalled();
-    expect(playSpy).not.toHaveBeenCalled();
+  it("未激活（没解析出地址）时不渲染", () => {
+    wallpaperState.assetUrl = null;
+    const { container } = render(<MainWallpaperLayer />);
+    expect(container.querySelector("[data-wallpaper-layer]")).toBeNull();
   });
 
-  it("遮挡解除（主题切暗 / 终端关闭）→ 恢复 play", () => {
-    themeState.isDark = false;
-    useTerminalLayout();
-    const { rerender } = render(<MainWallpaperLayer />);
-    expect(playSpy).not.toHaveBeenCalled();
-
-    // 主题切暗：垫层条件不再成立，壁纸重新可见
-    themeState.isDark = true;
-    rerender(<MainWallpaperLayer />);
-    expect(playSpy).toHaveBeenCalledTimes(1);
-
-    // 再次遮挡（切回亮色），随后终端 tab 关闭也解除遮挡
-    themeState.isDark = false;
-    rerender(<MainWallpaperLayer />);
-    expect(pauseSpy).toHaveBeenCalled();
-    playSpy.mockClear();
-    useEmptyLayout();
-    rerender(<MainWallpaperLayer />);
-    expect(playSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("切到非 panes 全屏视图 → pause；切回 panes → play", () => {
-    const { rerender } = render(<MainWallpaperLayer />);
-    expect(playSpy).toHaveBeenCalledTimes(1);
-
-    activityBarState.appViewMode = "home";
-    rerender(<MainWallpaperLayer />);
-    expect(pauseSpy).toHaveBeenCalled();
-
-    playSpy.mockClear();
-    activityBarState.appViewMode = "panes";
-    rerender(<MainWallpaperLayer />);
-    expect(playSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("play() 被 AbortError 拒绝时静默吞掉，不向调用方抛", () => {
-    playSpy.mockReturnValue(
-      Promise.reject(new DOMException("interrupted", "AbortError")),
-    );
-    expect(() => render(<MainWallpaperLayer />)).not.toThrow();
-  });
-
-  it("图片壁纸不渲染 video，也不触达 play/pause", () => {
-    useVideoWallpaper();
-    wallpaperState.resolved = { ...wallpaperState.resolved!, kind: "image" };
+  it("老配置的 kind=video 不画任何媒体", () => {
+    wallpaperState.resolved = { ...IMAGE, kind: "none" };
     const { container } = render(<MainWallpaperLayer />);
     expect(container.querySelector("video")).toBeNull();
-    expect(playSpy).not.toHaveBeenCalled();
-    expect(pauseSpy).not.toHaveBeenCalled();
+    expect(container.innerHTML).not.toContain("background-image");
   });
 });

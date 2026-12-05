@@ -310,11 +310,18 @@ export interface PluginHost {
     windowFocused(): boolean;
     useWindowFocused(): boolean;
     onWindowFocusChange(fn: (focused: boolean) => void): Unsubscribe;
+    /** 窗口没被隐藏（最小化 / 切到别的桌面），不管焦点。 */
+    windowVisible(): boolean;
+    useWindowVisible(): boolean;
   };
 
-  /** 让分屏面板半透明、透出 app.background（要 `ui`）；null 恢复。停用时自动恢复。 */
+  /**
+   * 让分屏面板半透明、透出 app.background（要 `ui`）；null 恢复。停用时自动恢复。
+   * 生效时同内置壁纸：装饰光斑隐藏；`glassBlur` 面板磨砂 0–40px（默认 8）；
+   * `terminalOpacity` 终端底色浓度 0–1（默认 1 = 终端不透明），内置静态壁纸生效时以壁纸的为准。
+   */
   backdrop: {
-    set(backdrop: { glassBlur?: number } | null): void;
+    set(backdrop: { glassBlur?: number; terminalOpacity?: number } | null): void;
     /** 背景是否被亮色终端垫层完全挡住（同内置壁纸暂停视频的判断）；挡住时请暂停视频。 */
     covered(): boolean;
     useCovered(): boolean;

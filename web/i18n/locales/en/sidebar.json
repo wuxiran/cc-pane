@@ -15,22 +15,7 @@
     "blur": "Blur",
     "dim": "Dim",
     "terminalOpacity": "Terminal opacity",
-    "glassBlur": "Panel glass blur",
-    "videoTitle": "Video",
-    "videoAutoplay": "Autoplay",
-    "videoPauseUnfocused": "Pause when unfocused",
-    "videoRate": "Playback speed",
-    "videoPowerSaver": "Power saving",
-    "videoPowerSaver_auto": "Auto",
-    "videoPowerSaver_always": "Always save power",
-    "videoPowerSaver_never": "Always play",
-    "musicTitle": "Background music",
-    "musicEnabled": "Enable",
-    "musicVolume": "Volume",
-    "musicLoop": "Loop",
-    "musicAutoplay": "Autoplay",
-    "musicPauseUnfocused": "Pause when unfocused",
-    "musicUseVideoAudio": "Use the video's own audio"
+    "glassBlur": "Panel glass blur"
   },
   "home": "Home",
   "appUpdate": {

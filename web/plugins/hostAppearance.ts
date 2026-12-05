@@ -80,6 +80,18 @@ export function subscribeWindowFocus(fn: () => void): () => void {
   };
 }
 
+/** 窗口没被隐藏（最小化 / 切到别的桌面 / 被别的空间盖住）；不管焦点。 */
+export function getWindowVisible(): boolean {
+  if (typeof document === "undefined") return true;
+  return document.visibilityState !== "hidden";
+}
+
+export function subscribeWindowVisibility(fn: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", fn);
+  return () => document.removeEventListener("visibilitychange", fn);
+}
+
 /**
  * 插件要了半透明面板（host.backdrop.set）、浅色主题、当前布局里有终端时，
  * 分屏区会垫一层不透明面板色把背景完全挡住（MainViewSwitcher 的 terminalSolidUnderlay，
@@ -108,6 +120,10 @@ export function useAppearanceSnapshot(): PluginAppearance {
 
 export function useWindowFocusedSnapshot(): boolean {
   return useSyncExternalStore(subscribeWindowFocus, getWindowFocused);
+}
+
+export function useWindowVisibleSnapshot(): boolean {
+  return useSyncExternalStore(subscribeWindowVisibility, getWindowVisible);
 }
 
 export function useBackdropCoveredSnapshot(): boolean {

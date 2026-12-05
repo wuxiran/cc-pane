@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MainViewSwitcher from "./MainViewSwitcher";
+import { usePluginRuntimeStore } from "@/plugins/usePluginRuntimeStore";
 import type { AppViewMode, ActivityView } from "@/stores/useActivityBarStore";
 
 vi.mock("@/components/Sidebar", () => ({
@@ -301,6 +302,21 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     expect(style).not.toContain("--app-glass-blur");
     // 没有壁纸时窗格不挂 backdrop-filter（Panel 回落到 none）
     expect(style).not.toContain("--app-pane-backdrop");
+  });
+
+  it("插件背景生效时隐藏装饰光斑（--app-orbs-opacity: 0），撤销后恢复", () => {
+    setMode("panes");
+    const orbs = () => document.documentElement.style.getPropertyValue("--app-orbs-opacity");
+    try {
+      act(() => usePluginRuntimeStore.setState({ backdrops: { lw: { glassBlur: 8, terminalOpacity: 0.5 } } }));
+      renderSwitcher();
+      expect(orbs()).toBe("0");
+      act(() => usePluginRuntimeStore.setState({ backdrops: {} }));
+      expect(orbs()).toBe("");
+    } finally {
+      usePluginRuntimeStore.setState({ backdrops: {} });
+      document.documentElement.style.removeProperty("--app-orbs-opacity");
+    }
   });
 
   it("仅在系统材质生效且无壁纸时给 panes 根节点打 data-material-glass", () => {

@@ -107,11 +107,12 @@ export function activate(host) {
 | `host.fs.writeTree(targetDir, files, { dirs? })` | 往授权目录铺文件（要 `fs`），见下 |
 | `host.appearance.get()` / `use()` / `subscribe(fn)` | `{ isDark, reducedMotion, animationIntensity, themeId }`（要 `ui`）；`animationIntensity` 只由系统「减少动态效果」决定：`reducedMotion ? "reduced" : "full"`（宿主没有全局动效设置，插件要细调请自带设置项；`"off"` 仅为类型兼容保留） |
 | `host.app.windowFocused()` / `useWindowFocused()` / `onWindowFocusChange(fn)` | 窗口有焦点且没被隐藏（要 `ui`） |
+| `host.app.windowVisible()` / `useWindowVisible()` | 窗口没被隐藏（最小化 / 切到别的桌面），不管焦点（要 `ui`） |
 | `host.backdrop.covered()` / `useCovered()` | 背景是否被浅色终端垫层完全挡住（要 `ui`），见下 |
 | `host.notify(message, kind?)` | 底部提示，`kind` 为 `info`（默认）/ `success` / `warning` / `error`（要 `ui`） |
 | `host.app.viewMode()` / `useViewMode()` | 主区当前视图：`"panes"`、`"home"`、`"plugin:<id>:<view>"` 等（要 `ui`）。背景层可据此在看不见时暂停视频 |
 | `host.app.openView(viewId)` / `closeView()` | 切到本插件的全屏视图 / 回到分屏（要 `ui`） |
-| `host.backdrop.set({ glassBlur? } \| null)` | 让分屏面板半透明、透出 `app.background`（与内置壁纸同一套处理，`glassBlur` 0–40px，默认 8）；`null` 恢复，停用时自动恢复（要 `ui`） |
+| `host.backdrop.set({ glassBlur?, terminalOpacity? } \| null)` | 让分屏面板半透明、透出 `app.background`（与内置壁纸同一套处理：装饰光斑隐藏；`glassBlur` 0–40px，默认 8；`terminalOpacity` 终端底色浓度 0–1，默认 1 即终端不透明，内置静态壁纸生效时以壁纸设置为准）；`null` 恢复，停用时自动恢复（要 `ui`） |
 | `host.lang()`、`host.useLang()`、`host.t(中文, 英文)` | 界面语言（`"zh"` / `"en"`）；组件里先调一次 `useLang()`，切换语言时会重绘 |
 | `host.onDispose(fn)` | 停用时调用 |
 
@@ -187,7 +188,7 @@ host.register("activitybar.view", {
 
 - `import(path)`：把 `files.pick` 选到的文件复制进 `plugin-data/<id>/media/`，文件名规整成安全的名字，重名加 `-1`、`-2`…；单个上限 2 GB。返回 `{ name, url }`，配置里存 `name`，用时再 `url(name)`。
 - `url(name)` 返回能直接给 `<video>` / `<audio>` / `<img>` 的地址：和内置壁纸视频同一条路（Tauri asset 协议），支持 Range 请求，视频能拖进度。激活前宿主已预取媒体目录，所以 `url` 是同步的；万一还没就绪会抛错，可以改用 `await urlAsync(name)`。
-- 视频背景请遵守 docs/39 的约束：原生 `<video muted playsInline loop>`，不要用 canvas / WebGL 画视频帧；看不见时暂停：`host.app.useViewMode()` 不是分屏、`host.app.useWindowFocused()` 为 false（按用户设置）、`host.backdrop.useCovered()` 为 true。
+- 视频背景请遵守 docs/39 的约束：原生 `<video muted playsInline loop>`，不要用 canvas / WebGL 画视频帧；看不见时暂停：`host.app.useViewMode()` 不是分屏、`host.app.useWindowVisible()` 为 false、`host.app.useWindowFocused()` 为 false（按用户设置）、`host.backdrop.useCovered()` 为 true。
 
 ### 背景被挡住（host.backdrop.useCovered）
 
