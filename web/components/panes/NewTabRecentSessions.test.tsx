@@ -3,7 +3,7 @@ import "@/i18n/newTabPageResources";
 import i18n from "i18next";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import NewTabRecentSessions, { projectScopePaths } from "./NewTabRecentSessions";
+import NewTabRecentSessions, { NEW_TAB_RECENT_LIMIT, paginate, projectScopePaths } from "./NewTabRecentSessions";
 import { useWorkspacesStore } from "@/stores";
 import { sessionIndexService } from "@/services/sessionIndexService";
 import { agentChatService } from "@/services/agentChatService";
@@ -81,5 +81,50 @@ describe("NewTabRecentSessions", () => {
     expect(projectScopePaths("/repo/a", workspaces)).toEqual(["/repo/a", "/w"]);
     expect(projectScopePaths("/w", workspaces)).toEqual(["/w", "/repo/a", "/repo/b"]);
     expect(projectScopePaths("/other", workspaces)).toEqual(["/other"]);
+  });
+
+  it("pages through every session in place, and resets to page 1 when switching scope", async () => {
+    vi.mocked(sessionIndexService.list).mockResolvedValue([
+      ...Array.from({ length: 10 }, (_, i) => entry(`p-${i}`, "/tmp/proj", `mine ${i}`, 10_000 - i)),
+      ...Array.from({ length: 10 }, (_, i) => entry(`o-${i}`, "/tmp/elsewhere", `other ${i}`, 5_000 - i)),
+    ]);
+    useRecentSessionPrefsStore.setState({ pinned: ["s:p-9"], hidden: [], titles: {} });
+    render(<NewTabRecentSessions projectPath="/tmp/proj" layoutId="layout" />);
+    expect(await screen.findByRole("button", { name: "mine 0" })).toBeVisible();
+    expect(screen.getByText("1 / 2")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "mine 8" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByRole("button", { name: "mine 8" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "mine 0" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText("1 / 3")).toBeVisible();
+    expect(screen.getByRole("button", { name: "mine 0" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByText("3 / 3")).toBeVisible();
+    expect(screen.getByRole("button", { name: "other 9" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "This project" }));
+    expect(screen.getByText("1 / 2")).toBeVisible();
+  });
+
+  it("hides the pager when everything fits on one page", async () => {
+    render(<NewTabRecentSessions projectPath="/tmp/proj" layoutId="layout" />);
+    await screen.findByRole("button", { name: "fix the login bug" });
+    expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
+  });
+});
+
+describe("paginate", () => {
+  const items = Array.from({ length: 19 }, (_, i) => i);
+  it("slices fixed-size pages and clamps out-of-range pages", () => {
+    expect(paginate(items, 1, NEW_TAB_RECENT_LIMIT)).toEqual({ items: [0, 1, 2, 3, 4, 5, 6, 7], page: 1, pageCount: 3 });
+    expect(paginate(items, 3, NEW_TAB_RECENT_LIMIT)).toEqual({ items: [16, 17, 18], page: 3, pageCount: 3 });
+    expect(paginate(items, 9, NEW_TAB_RECENT_LIMIT).page).toBe(3);
+    expect(paginate(items, 0, NEW_TAB_RECENT_LIMIT).page).toBe(1);
+    expect(paginate([], 2, NEW_TAB_RECENT_LIMIT)).toEqual({ items: [], page: 1, pageCount: 1 });
   });
 });

@@ -7,7 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LaunchProfile } from "@/types";
 import { listCliTools } from "@/services/cliToolService";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
+import { historyService, type LaunchRecord } from "@/services";
+import { agentChatService } from "@/services/agentChatService";
 import NewTabStartSection, { defaultProfileYolo } from "./NewTabStartSection";
+import { resetLaunchUsageCacheForTests } from "./newTabStartOrder";
 
 vi.mock("@/services/cliToolService", () => ({ listCliTools: vi.fn() }));
 
@@ -16,6 +19,10 @@ const profile = (id: string, targetTools: string[], yoloMode: boolean, isDefault
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
+  resetLaunchUsageCacheForTests();
+  vi.restoreAllMocks();
+  vi.spyOn(historyService, "list").mockResolvedValue([]);
+  vi.spyOn(agentChatService, "listHistory").mockResolvedValue([]);
   vi.mocked(listCliTools).mockResolvedValue([
     { id: "claude", installed: true }, { id: "codex", installed: true },
   ] as Awaited<ReturnType<typeof listCliTools>>);
@@ -46,5 +53,20 @@ describe("NewTabStartSection", () => {
     expect(within(codex).getByTestId("new-tab-yolo-badge")).toHaveTextContent("YOLO");
     const claude = screen.getByRole("button", { name: "Claude Code" });
     expect(within(claude).queryByTestId("new-tab-yolo-badge")).toBeNull();
+  });
+
+  it("orders the start buttons by launch frequency and keeps More last", async () => {
+    const now = new Date().toISOString();
+    vi.mocked(historyService.list).mockResolvedValue([
+      { cliTool: "codex", launchedAt: now, projectPath: "/p" },
+      { cliTool: "codex", launchedAt: now, projectPath: "/p" },
+      { cliTool: "none", launchedAt: now, projectPath: "/p" },
+    ] as LaunchRecord[]);
+    render(<NewTabStartSection projectPath="/p" onLaunchCli={vi.fn()} onTerminal={vi.fn()} onAgentChat={vi.fn()} onMore={vi.fn()} />);
+    await screen.findByRole("button", { name: /Codex/ });
+    await vi.waitFor(() => {
+      const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+      expect(labels).toEqual(["Codex CLI", "Terminal", "Claude Code", "Agent Chat", "More launch options"]);
+    });
   });
 });

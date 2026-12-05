@@ -8,6 +8,9 @@ import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
 import type { LaunchProfile } from "@/types";
 import { getAvailableSidebarCliToolIds, SIDEBAR_LAUNCH_CLI_TOOLS, type SidebarLaunchCliTool } from "@/components/sidebar/launchMenu";
+import {
+  NEW_TAB_AGENT_CHAT_ITEM, NEW_TAB_TERMINAL_ITEM, useNewTabLaunchUsage, useUsageOrderedItems,
+} from "./newTabStartOrder";
 
 const pillClass = "inline-flex h-9 min-w-0 max-w-full items-center gap-2 rounded-full border border-[var(--app-border)] "
   + "bg-[var(--app-panel-bg-effective)] px-3.5 text-sm text-[var(--app-text-primary)] transition-colors duration-[var(--dur-fast)] "
@@ -50,7 +53,8 @@ function Pill({ label, onClick, icon: Icon, cliTool, yoloHint }: {
   </button>;
 }
 
-export default function NewTabStartSection({ onLaunchCli, onTerminal, onAgentChat, onMore }: {
+export default function NewTabStartSection({ projectPath = "", onLaunchCli, onTerminal, onAgentChat, onMore }: {
+  projectPath?: string;
   onLaunchCli: (cliTool: SidebarLaunchCliTool) => void;
   onTerminal: () => void;
   onAgentChat: () => void;
@@ -61,14 +65,26 @@ export default function NewTabStartSection({ onLaunchCli, onTerminal, onAgentCha
   const profiles = useLaunchProfilesStore((s) => s.profiles);
   const labelOf = (id: SidebarLaunchCliTool) =>
     t(SIDEBAR_LAUNCH_CLI_TOOLS.find((tool) => tool.id === id)!.labelKey as never, { ns: "sidebar" });
+  // 默认顺序：CLI（注册表顺序）→ 终端 → Agent 对话；再按使用频率重排。「更多…」固定在最后。
+  const defaultOrder = useMemo<string[]>(
+    () => [...cliTools, NEW_TAB_TERMINAL_ITEM, NEW_TAB_AGENT_CHAT_ITEM],
+    [cliTools],
+  );
+  const usage = useNewTabLaunchUsage(projectPath);
+  const items = useUsageOrderedItems(defaultOrder, usage);
+
+  const renderItem = (id: string) => {
+    if (id === NEW_TAB_TERMINAL_ITEM) return <Pill key={id} icon={Terminal} label={t("newTabPage.terminal")} onClick={onTerminal} />;
+    if (id === NEW_TAB_AGENT_CHAT_ITEM) return <Pill key={id} icon={MessagesSquare} label={t("newTabPage.agent")} onClick={onAgentChat} />;
+    const cli = id as SidebarLaunchCliTool;
+    return <Pill key={id} cliTool={cli} label={labelOf(cli)} onClick={() => onLaunchCli(cli)}
+      yoloHint={defaultProfileYolo(profiles, cli) ? t("newTabPage.yoloDefault") : undefined} />;
+  };
 
   return <section aria-labelledby="new-tab-start-heading">
     <h2 id="new-tab-start-heading" className="mb-3 text-xs font-medium text-[var(--app-text-tertiary)]">{t("newTabPage.start")}</h2>
     <div className="flex flex-wrap gap-2">
-      {cliTools.map((id) => <Pill key={id} cliTool={id} label={labelOf(id)} onClick={() => onLaunchCli(id)}
-        yoloHint={defaultProfileYolo(profiles, id) ? t("newTabPage.yoloDefault") : undefined} />)}
-      <Pill icon={Terminal} label={t("newTabPage.terminal")} onClick={onTerminal} />
-      <Pill icon={MessagesSquare} label={t("newTabPage.agent")} onClick={onAgentChat} />
+      {items.map(renderItem)}
       <button type="button" onClick={onMore} aria-label={t("newTabPage.moreLaunch")} title={t("newTabPage.moreLaunchHint")}
         className={`${pillClass} border-dashed bg-transparent text-[var(--app-text-secondary)]`}>
         <MoreHorizontal className="size-4 shrink-0" aria-hidden="true" />

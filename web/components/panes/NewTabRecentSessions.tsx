@@ -1,7 +1,8 @@
 // 新标签页的「最近会话」：列出这个项目里聊过的终端会话和 Agent 对话，点一下续接。
-// 数据和行组件与侧栏「最近」共用（置顶、改名、移除在两处一致）；更早的去搜索面板找。
+// 数据和行组件与侧栏「最近」共用（置顶、改名、移除在两处一致）；更早的就地翻页。
 // 终端会话走 pendingLaunch 全局通道（App 级 useOpenTerminal 消费），这里不能挂 useOpenTerminal。
 import { useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { openPaletteSession, usePaletteSessions, type PaletteSession } from "@/components/commandPalette/PaletteSessions";
 import RecentSessionRow from "@/components/sidebar/RecentSessionRow";
@@ -12,8 +13,15 @@ import { useWorkspacesStore } from "@/stores";
 import { formatRelativeTime } from "@/utils";
 import type { CliTool, OpenTerminalOptions, Workspace } from "@/types";
 
-/** 新标签页上最多列这么多条（置顶的不占名额）。 */
+/** 新标签页每页列这么多条（置顶的不占名额，每页都显示在最上面）。 */
 export const NEW_TAB_RECENT_LIMIT = 8;
+
+/** 取第 page 页（从 1 开始）；页码越界时夹到合法范围（例如移除会话后最后一页空了）。 */
+export function paginate<T>(items: readonly T[], page: number, size: number): { items: T[]; page: number; pageCount: number } {
+  const pageCount = Math.max(1, Math.ceil(items.length / size));
+  const current = Math.min(Math.max(1, Math.floor(page) || 1), pageCount);
+  return { items: items.slice((current - 1) * size, current * size), page: current, pageCount };
+}
 
 type Scope = "project" | "all";
 
@@ -43,6 +51,7 @@ function inProject(session: PaletteSession, scope: readonly string[]): boolean {
 export default function NewTabRecentSessions({ projectPath, layoutId }: { projectPath: string; layoutId: string }) {
   const { t } = useTranslation(["panes", "sidebar"]);
   const [scope, setScope] = useState<Scope>("project");
+  const [page, setPage] = useState(1);
   const all = usePaletteSessions(true);
   const pinned = useRecentSessionPrefsStore((s) => s.pinned);
   const hidden = useRecentSessionPrefsStore((s) => s.hidden);
@@ -60,9 +69,14 @@ export default function NewTabRecentSessions({ projectPath, layoutId }: { projec
   // 这个项目还没有会话时直接列全部，不留一个空的「本项目」。
   const effectiveScope: Scope = mine.length > 0 ? scope : "all";
   const source = effectiveScope === "project" ? mine : all;
-  const sessions = applyRecentSessionPrefs(source, { pinned, hidden, titles }, NEW_TAB_RECENT_LIMIT);
+  const visible = applyRecentSessionPrefs(source, { pinned, hidden, titles }, Infinity);
+  const top = visible.filter((session) => pinned.includes(session.key));
+  const paged = paginate(visible.filter((session) => !pinned.includes(session.key)), page, NEW_TAB_RECENT_LIMIT);
+  const sessions = [...top, ...paged.items];
   if (all.length === 0) return null;
-  const more = source.filter((session) => !hidden.includes(session.key)).length - sessions.length;
+  const pagerButton = "flex size-5 items-center justify-center rounded transition-colors duration-[var(--dur-fast)] "
+    + "hover:bg-[var(--app-hover)] disabled:pointer-events-none disabled:opacity-40 "
+    + "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]";
 
   const openTerminal = (opts: OpenTerminalOptions) => useDialogStore.getState().setPendingLaunch({
     path: opts.path,
@@ -87,7 +101,7 @@ export default function NewTabRecentSessions({ projectPath, layoutId }: { projec
       {mine.length > 0 && <div role="group" aria-label={t("newTabPage.recent")}
         className="flex overflow-hidden rounded border border-[var(--app-border)] text-[length:var(--text-micro)] text-[var(--app-text-secondary)]">
         {(["project", "all"] as const).map((option) => <button key={option} type="button" aria-pressed={effectiveScope === option}
-          onClick={() => setScope(option)}
+          onClick={() => { setScope(option); setPage(1); }}
           className="px-1.5 py-px transition-colors duration-[var(--dur-fast)] hover:bg-[var(--app-hover)] aria-pressed:bg-[var(--app-active-bg)] aria-pressed:text-[var(--app-text-primary)]">
           {t(option === "project" ? "newTabPage.recentScopeProject" : "newTabPage.recentScopeAll")}
         </button>)}
@@ -104,6 +118,18 @@ export default function NewTabRecentSessions({ projectPath, layoutId }: { projec
         </span>
       </li>)}
     </ul>
-    {more > 0 && <p className="mt-1 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">{t("newTabPage.recentMore", { count: more })}</p>}
+    {paged.pageCount > 1 && <nav aria-label={t("newTabPage.recentPager")}
+      className="mt-1 flex items-center justify-end gap-1 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">
+      <button type="button" aria-label={t("newTabPage.recentPrevPage")} title={t("newTabPage.recentPrevPage")}
+        disabled={paged.page <= 1} onClick={() => setPage(paged.page - 1)} className={pagerButton}>
+        <ChevronLeft className="size-3.5" aria-hidden="true" />
+      </button>
+      <span aria-live="polite" aria-label={t("newTabPage.recentPageStatus", { page: paged.page, total: paged.pageCount })}
+        className="min-w-[3ch] text-center tabular-nums">{paged.page} / {paged.pageCount}</span>
+      <button type="button" aria-label={t("newTabPage.recentNextPage")} title={t("newTabPage.recentNextPage")}
+        disabled={paged.page >= paged.pageCount} onClick={() => setPage(paged.page + 1)} className={pagerButton}>
+        <ChevronRight className="size-3.5" aria-hidden="true" />
+      </button>
+    </nav>}
   </section>;
 }
