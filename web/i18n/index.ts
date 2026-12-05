@@ -18,7 +18,6 @@ import zhEditor from "./locales/zh-CN/editor.json";
 import zhProviders from "./locales/zh-CN/providers.json";
 import zhLauncher from "./locales/zh-CN/launcher.json";
 import zhCcchan from "./locales/zh-CN/ccchan.json";
-import zhDrama from "./locales/zh-CN/drama.json";
 import zhSkillMarket from "./locales/zh-CN/skillMarket.json";
 import zhMobile from "./locales/zh-CN/mobile.json";
 import zhAgentRuntime from "./locales/zh-CN/agentRuntime.json";
@@ -40,7 +39,6 @@ import enEditor from "./locales/en/editor.json";
 import enProviders from "./locales/en/providers.json";
 import enLauncher from "./locales/en/launcher.json";
 import enCcchan from "./locales/en/ccchan.json";
-import enDrama from "./locales/en/drama.json";
 import enSkillMarket from "./locales/en/skillMarket.json";
 import enMobile from "./locales/en/mobile.json";
 import enAgentRuntime from "./locales/en/agentRuntime.json";
@@ -64,7 +62,6 @@ export const resources = {
     providers: zhProviders,
     launcher: zhLauncher,
     ccchan: zhCcchan,
-drama: zhDrama,
 	    skillMarket: zhSkillMarket,
     mobile: zhMobile,
     agentRuntime: zhAgentRuntime,
@@ -89,7 +86,6 @@ drama: zhDrama,
     providers: enProviders,
     launcher: enLauncher,
     ccchan: enCcchan,
-drama: enDrama,
 	    skillMarket: enSkillMarket,
     mobile: enMobile,
     agentRuntime: enAgentRuntime,

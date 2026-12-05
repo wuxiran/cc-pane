@@ -387,25 +387,6 @@ export type {
   PlanCollaboration,
 } from "./orchestrator";
 export type {
-  CanvasDisplayMode,
-  NodeVisualState,
-  PipeEventKind,
-  PipeEventPhase,
-  PipeEventWire,
-  CanvasPipeEvent,
-  CanvasNodePosition,
-  CanvasNodeProjection,
-  CanvasSnapshotNode,
-  CanvasSnapshotV1,
-  CanvasSnapshotV2,
-  CanvasSnapshot,
-  CanvasSnapshotPatch,
-  CanvasSnapshotScope,
-  PipeEdge,
-  PipeEvent,
-  CanvasProjectionInput,
-} from "./canvas";
-export type {
   FoundSkill, FoundSkillOrigin, LibrarySkill, SkillCheck, SkillCheckStatus, SkillEdited,
   SkillImportResult, SkillInstallResult, SkillLibraryContent, SkillProbe, SkillProbeCandidate,
   SkillProvenance, SkillRemoveResult, SkillSourceKind, SkillUpdateResult,

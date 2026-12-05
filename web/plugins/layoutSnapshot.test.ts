@@ -1,7 +1,7 @@
 // host.layout 快照：窗格 → 位置 / 会话 / 状态 / 焦点，编排父子连线，管道事件解析到窗格。
 import { describe, expect, it } from "vitest";
 import type { PaneNode, TaskBinding, TerminalStatusInfo } from "@/types";
-import type { PipeEvent } from "@/types/canvas";
+import type { PipeEvent } from "@/types/pipeEvent";
 import { buildLayoutSnapshot, emptyLayoutSnapshot, sameLayoutSnapshot, toPluginPipeEvent, type LayoutSnapshotInput } from "./layoutSnapshot";
 
 function terminalTab(id: string, sessionId: string | null, extra: Record<string, unknown> = {}) {
@@ -72,7 +72,7 @@ describe("buildLayoutSnapshot", () => {
     expect(snapshot.panes[1]).toMatchObject({ paneId: "p2", sessionId: "s2", focused: true, status: "none", parentTabId: "t1" });
   });
 
-  it("derives parent → child edges between panes like the canvas pipes", () => {
+  it("derives parent → child edges between panes", () => {
     expect(buildLayoutSnapshot(input()).edges).toEqual([{ fromPaneId: "p1", toPaneId: "p2" }]);
   });
 

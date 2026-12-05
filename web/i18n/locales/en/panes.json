@@ -213,8 +213,6 @@
   "layoutModeCorner": "Move back to corner switcher",
   "layoutDensityCompact": "Switch to compact density",
   "layoutDensityComfortable": "Switch to comfortable density",
-  "showTerminalCanvas": "Show terminal canvas",
-  "hideTerminalCanvas": "Hide terminal canvas",
   "layoutIdle": "Idle",
   "layoutNoSessions": "No sessions",
   "tabGroupTerminal": "terminal",

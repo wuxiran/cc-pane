@@ -126,7 +126,7 @@ function MainApp() {
   // fix(M4) review: Orchestrator 同步提升到 App 顶层，全局只挂一次。
   useOrchestratorSync();
 
-  // 编排通信事件全局订阅，避免用户在 panel 模式时丢失一次性事件。
+  // 编排通信事件全局订阅：转发给界面插件（host.layout.onPipeEvent），一次性事件不因视图切换而丢失。
   usePipeEventListener();
 
   // Layout switcher 浮窗与主窗布局状态同步。

@@ -1,4 +1,4 @@
-import type { CanvasPipeEvent, PipeEventKind, PipeEventPhase, PipeEventWire } from "@/types/canvas";
+import type { PipeEvent, PipeEventKind, PipeEventPhase, PipeEventWire } from "@/types/pipeEvent";
 
 export const PIPE_EVENT_SCHEMA_VERSION = 1;
 
@@ -25,8 +25,8 @@ function isInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-/** Validates and adapts an untrusted Tauri event payload to the Canvas model. */
-export function adaptPipeEventPayload(payload: unknown): CanvasPipeEvent | null {
+/** Validates and adapts an untrusted Tauri event payload to a PipeEvent. */
+export function adaptPipeEventPayload(payload: unknown): PipeEvent | null {
   if (!isRecord(payload)) return null;
   if (payload.schemaVersion !== PIPE_EVENT_SCHEMA_VERSION) return null;
   if (!isNonEmptyString(payload.eventId) || !isNonEmptyString(payload.correlationId)) return null;

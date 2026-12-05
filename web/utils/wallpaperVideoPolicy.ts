@@ -57,7 +57,6 @@ export interface WallpaperUnderlayOcclusionInput {
   /** 壁纸已解析且资产可用（resolved !== null && assetUrl !== null） */
   wallpaperActive: boolean;
   isDark: boolean;
-  canvasDisplayMode: "panel" | "canvas";
   /** 当前布局含至少一个终端 tab（collectPanels(rootPane) 推导） */
   layoutHasTerminal: boolean;
 }
@@ -68,7 +67,6 @@ export function isWallpaperOccludedByTerminalUnderlay(
   return (
     input.wallpaperActive &&
     !input.isDark &&
-    input.canvasDisplayMode === "panel" &&
     input.layoutHasTerminal
   );
 }

@@ -32,7 +32,8 @@ export default defineConfig({
         test: {
           name: "dom",
           environment: "jsdom",
-          include: ["web/**/*.test.{ts,tsx}"],
+          // 官方插件的源码测试（plugins/<id>/src/**）与核心一起跑，共用上面的 @ccpanes/ui 别名
+          include: ["web/**/*.test.{ts,tsx}", "plugins/**/*.test.{ts,tsx}"],
           exclude: [...configDefaults.exclude, ...NODE_ENVIRONMENT_TESTS],
         },
       },

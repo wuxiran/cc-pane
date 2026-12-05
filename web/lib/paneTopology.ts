@@ -1,6 +1,47 @@
+// 编排拓扑：把任务绑定与分屏里的终端叶子投影成节点，再推出父 → 子连线。
+// 原是画布模式的投影（canvasProjection），画布移出核心后只留给界面插件的 host.layout
+// （web/plugins/layoutSnapshot.ts）推导窗格之间的连线。
 import { collectPanels, collectTerminalLeaves } from "@/lib/paneTree";
 import type { PaneNode, Tab, TaskBinding, TerminalPaneLeaf } from "@/types";
-import type { CanvasNodeProjection, CanvasPipeEvent, CanvasProjectionInput, NodeVisualState, PipeEdge } from "@/types/canvas";
+
+export type NodeVisualState = "pending" | "running" | "waiting" | "completed" | "failed" | "idle" | "offline";
+
+export interface TopologyNode {
+  id: string;
+  label: string;
+  kind: "task" | "terminal";
+  projectPath?: string;
+  workspaceName?: string;
+  cliTool?: string;
+  role?: "task" | "leader" | "worker";
+  bindingId?: string;
+  sessionId?: string;
+  paneId?: string;
+  tabId?: string;
+  /** Parent tab fallback for sessions launched before TaskBinding is linked. */
+  parentTabId?: string;
+  /** Parent session fallback when a binding has not been attached to a tab yet. */
+  parentSessionId?: string;
+  leafId?: string;
+  layoutId?: string;
+  parentId?: string;
+  status: NodeVisualState;
+  progress?: number;
+}
+
+export interface TopologyEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  readOnly: true;
+}
+
+export interface TopologyInput {
+  bindings: TaskBinding[];
+  layouts: Array<{ id: string; rootPane: PaneNode; kind?: string }>;
+  /** Only project nodes assigned to this normal layout when provided. */
+  layoutId?: string;
+}
 
 function bindingStatus(binding: TaskBinding): NodeVisualState {
   return binding.status;
@@ -12,12 +53,12 @@ function terminalState(leaf: TerminalPaneLeaf, sessionId?: string): NodeVisualSt
   return "idle";
 }
 
-/** Canvas is an active-session view; history and failed records stay in orchestration. */
-export function isCanvasVisibleBinding(binding: TaskBinding): boolean {
+/** Only active sessions take part; history and failed records stay in orchestration. */
+export function isTopologyVisibleBinding(binding: TaskBinding): boolean {
   return binding.status === "running";
 }
 
-function isCanvasVisibleTerminal(
+function isTopologyVisibleTerminal(
   item: { leaf: TerminalPaneLeaf; sessionId?: string },
 ): boolean {
   return Boolean(item.sessionId) && !item.leaf.disconnected && !item.leaf.restoreBlockedReason && !item.leaf.restoring;
@@ -121,7 +162,7 @@ function metadataParentIds(binding: TaskBinding): MetadataParentIds {
 }
 
 /** Projects bindings first, then only unbound leaves, so task identity survives layout moves. */
-export function projectCanvasNodes({ bindings, layouts, layoutId }: CanvasProjectionInput): CanvasNodeProjection[] {
+export function projectTopologyNodes({ bindings, layouts, layoutId }: TopologyInput): TopologyNode[] {
   const allLeaves = layouts
     .filter((layout) => layout.kind !== "starred")
     .flatMap((layout) => terminalLeavesForLayout(layout.rootPane).map((item) => ({ ...item, layoutId: layout.id })));
@@ -168,7 +209,7 @@ export function projectCanvasNodes({ bindings, layouts, layoutId }: CanvasProjec
   }
 
   const taskNodes = bindings.flatMap((binding) => {
-    if (!isCanvasVisibleBinding(binding)) return [];
+    if (!isTopologyVisibleBinding(binding)) return [];
     const identity = byBinding.get(binding.id) ?? {};
     if (layoutId && identity.layoutId !== layoutId) return [];
     return [{
@@ -204,7 +245,7 @@ export function projectCanvasNodes({ bindings, layouts, layoutId }: CanvasProjec
     const identity = byBinding.get(binding.id);
     if (identity?.leafId) represented.add(identity.leafId);
     if (!identity) continue;
-    const targetSets = isCanvasVisibleBinding(binding)
+    const targetSets = isTopologyVisibleBinding(binding)
       ? { leaf: visibleLeafIds, tab: visibleTabIds, session: visibleSessionIds }
       : { leaf: hiddenLeafIds, tab: hiddenTabIds, session: hiddenSessionIds };
     if (identity.leafId) targetSets.leaf.add(identity.leafId);
@@ -213,9 +254,9 @@ export function projectCanvasNodes({ bindings, layouts, layoutId }: CanvasProjec
   }
   const terminalNodes = leaves
     .filter((item) => {
-      if (represented.has(item.leaf.id) || !isCanvasVisibleTerminal(item)) return false;
+      if (represented.has(item.leaf.id) || !isTopologyVisibleTerminal(item)) return false;
       // A failed/completed/pending binding can still leave a live PTY leaf in
-      // the pane tree. Do not let that historical leaf re-enter Canvas as an
+      // the pane tree. Do not let that historical leaf re-enter the topology as an
       // unbound terminal. A running binding wins if identities overlap.
       const blocked = hiddenLeafIds.has(item.leaf.id)
         || hiddenTabIds.has(item.tab.id)
@@ -238,37 +279,12 @@ export function projectCanvasNodes({ bindings, layouts, layoutId }: CanvasProjec
       layoutId,
       projectPath: tab.projectPath,
       cliTool: tab.cliTool,
-status: terminalState(leaf, sessionId),
-	    }));
-	  return [...taskNodes, ...terminalNodes];
-	}
-
-/** Resolve session-only events to binding node ids before rendering layers consume them. */
-export function resolveCanvasEventNodes(
-  events: CanvasPipeEvent[],
-  nodes: CanvasNodeProjection[],
-): CanvasPipeEvent[] {
-  const byBinding = new Map(nodes.filter((node) => node.bindingId).map((node) => [node.bindingId as string, node.id]));
-  const bySession = new Map(nodes.filter((node) => node.sessionId).map((node) => [node.sessionId as string, node.id]));
-  const resolveExplicit = (id: string | undefined): string | undefined => {
-    if (id?.startsWith("binding:")) return byBinding.get(id.slice("binding:".length));
-    if (id?.startsWith("session:")) return bySession.get(id.slice("session:".length));
-    return id && (byBinding.get(id) ?? bySession.get(id));
-  };
-  const resolve = (id: string | undefined, bindingId: string | undefined, sessionId: string | undefined): string | undefined => {
-    return resolveExplicit(id)
-      || (bindingId && byBinding.get(bindingId))
-      || (sessionId && bySession.get(sessionId))
-      || (sessionId ? `session:${sessionId}` : id);
-  };
-  return events.map((event) => ({
-    ...event,
-    sourceId: resolve(event.sourceId, event.fromBinding, event.fromSession),
-    targetId: resolve(event.targetId, event.toBinding, event.toSession),
-  }));
+      status: terminalState(leaf, sessionId),
+    }));
+  return [...taskNodes, ...terminalNodes];
 }
 
-export function deriveParentEdges(nodes: CanvasNodeProjection[]): PipeEdge[] {
+export function deriveParentEdges(nodes: TopologyNode[]): TopologyEdge[] {
   const ids = new Set(nodes.map((node) => node.id));
   const byTabId = new Map(nodes.flatMap((node) => node.tabId ? [[node.tabId, node.id] as const] : []));
   const bySessionId = new Map(nodes.flatMap((node) => node.sessionId ? [[node.sessionId, node.id] as const] : []));
@@ -285,67 +301,4 @@ export function deriveParentEdges(nodes: CanvasNodeProjection[]): PipeEdge[] {
       ? [{ id: `pipe:${parentId}->${node.id}`, sourceId: parentId, targetId: node.id, readOnly: true as const }]
       : [];
   });
-}
-
-function eventEndpointId(event: CanvasPipeEvent, side: "source" | "target"): string | undefined {
-  if (side === "source") {
-    return event.sourceId
-      ?? (event.fromBinding ? `binding:${event.fromBinding}` : undefined)
-      ?? (event.fromSession ? `session:${event.fromSession}` : undefined);
-  }
-  return event.targetId
-    ?? (event.toBinding ? `binding:${event.toBinding}` : undefined)
-    ?? (event.toSession ? `session:${event.toSession}` : undefined);
-}
-
-function resolveEventNodeId(
-  id: string,
-  nodeIds: Set<string>,
-  byBinding: Map<string, string>,
-  bySession: Map<string, string>,
-): string {
-  if (nodeIds.has(id)) return id;
-  if (id.startsWith("binding:")) return byBinding.get(id.slice("binding:".length)) ?? id;
-  if (id.startsWith("session:")) return bySession.get(id.slice("session:".length)) ?? id;
-  return byBinding.get(id) ?? bySession.get(id) ?? id;
-}
-
-function undirectedEdgeKey(sourceId: string, targetId: string): string {
-  return [sourceId, targetId].sort().join("\u0000");
-}
-
-/**
- * Derives the visible graph from durable parent links and real transport
- * events. Event edges fill the gap for sessions that were launched together
- * before their TaskBinding parent relationship was persisted.
- */
-export function derivePipeEdges(
-  nodes: CanvasNodeProjection[],
-  events: CanvasPipeEvent[] = [],
-): PipeEdge[] {
-  const nodeIds = new Set(nodes.map((node) => node.id));
-  const byBinding = new Map(nodes.flatMap((node) => node.bindingId ? [[node.bindingId, node.id] as const] : []));
-  const bySession = new Map(nodes.flatMap((node) => node.sessionId ? [[node.sessionId, node.id] as const] : []));
-  const edges = deriveParentEdges(nodes);
-  const pairs = new Set(edges.map((edge) => undirectedEdgeKey(edge.sourceId, edge.targetId)));
-
-  for (const event of events) {
-    const sourceEndpoint = eventEndpointId(event, "source");
-    const targetEndpoint = eventEndpointId(event, "target");
-    const sourceId = sourceEndpoint ? resolveEventNodeId(sourceEndpoint, nodeIds, byBinding, bySession) : undefined;
-    const targetId = targetEndpoint ? resolveEventNodeId(targetEndpoint, nodeIds, byBinding, bySession) : undefined;
-    if (!sourceId || !targetId || sourceId === targetId) continue;
-    if (!nodeIds.has(sourceId) || !nodeIds.has(targetId)) continue;
-    const pair = undirectedEdgeKey(sourceId, targetId);
-    if (pairs.has(pair)) continue;
-    pairs.add(pair);
-    edges.push({
-      id: `pipe:event:${sourceId}->${targetId}`,
-      sourceId,
-      targetId,
-      readOnly: true,
-    });
-  }
-
-  return edges;
 }

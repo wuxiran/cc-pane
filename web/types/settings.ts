@@ -49,10 +49,7 @@ export interface AgentChatSettings {
 
 /** 实验功能开关（镜像 cc-panes-core ExperimentalSettings）。默认全关；入口组件经 `useExperimentalFeature(id)` 读取，未勾选时不渲染入口。 */
 export interface ExperimentalSettings {
-  /** 短剧制作台（DramaStudio + 批量转绘）；独立开关便于单独下线重构。 */
-  dramaStudio: boolean;
   skillMarket: boolean;
-  librarySpace: boolean;
 }
 
 export type ExperimentalFeatureId = keyof ExperimentalSettings;

@@ -12,7 +12,15 @@
   - Uninstalling keeps the plugin's saved data by default, with an option to delete it; bundled plugins with a newer version can be updated in one click.
   - Plugins can also read and create workspaces, register projects, launch CLIs in a new tab, and write files into a folder you picked or a workspace folder they created (never overwriting existing files); they can read appearance (dark/light, reduced motion, animation intensity) and window focus.
   - Official plugins are now written in TSX under `plugins/` in the repo, built with `npm run build:plugins` and shipped with the installer, sharing a small theme-aware component kit; includes a "Hello view" sample.
-  - Existing Drama Studio and live wallpaper data (including copies of wallpaper video and music files) is exported at startup for the upcoming plugins (the originals are not deleted).
+  - Existing Drama Studio and live wallpaper data (including copies of wallpaper video and music files) is exported at startup for the corresponding plugins (the originals are not deleted).
+
+### Changed
+
+- **Drama Studio, Library Space and canvas mode moved out of the core into official plugins** (Drama Studio, Library Space, Canvas effects): install them from Resources → Plugins; existing drama data is imported automatically. This keeps the desktop app itself focused on running and orchestrating coding agents.
+  - Settings → Experimental no longer has the "Drama studio" and "Library" toggles; old config files that still contain them load normally and the keys are ignored.
+  - The layout bar no longer has a "Show terminal canvas" button; the pipe / particle / data-flow effects are drawn over the regular pane layout by the Canvas effects plugin, and the pane layout works exactly as before.
+  - Existing drama tables stay untouched in the local database; Library folders you already created, and their files, are not deleted.
+  - The Resources library (skills, MCP, plugins) is unaffected.
 
 ## 0.13.7 - 2026-12-02
 

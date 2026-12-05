@@ -12,7 +12,7 @@ vi.mock("@/services/runtime", async (importOriginal) => ({
   isTauriRuntime: () => false,
 }));
 
-import { normalizePersistedViewMode, useActivityBarStore } from "@/stores/useActivityBarStore";
+import { normalizePersistedAppViewMode, useActivityBarStore } from "@/stores/useActivityBarStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { PluginMainViews, PluginViewIcon, resolvePluginIcon } from "./PluginViews";
 import { fallbackIfViewMissing, forgetPluginRun, usePluginRuntimeStore, type PluginViewEntry } from "./usePluginRuntimeStore";
@@ -63,11 +63,11 @@ describe("plugin activity bar views", () => {
   });
 
   it("persists only home / panes / plugin view modes", () => {
-    expect(normalizePersistedViewMode("home")).toBe("home");
-    expect(normalizePersistedViewMode("plugin:drama-studio:main")).toBe("plugin:drama-studio:main");
-    expect(normalizePersistedViewMode("plugin:../x")).toBe("panes");
-    expect(normalizePersistedViewMode("dramaGen")).toBe("panes");
-    expect(normalizePersistedViewMode(42)).toBe("panes");
+    expect(normalizePersistedAppViewMode("home")).toBe("home");
+    expect(normalizePersistedAppViewMode("plugin:drama-studio:main")).toBe("plugin:drama-studio:main");
+    expect(normalizePersistedAppViewMode("plugin:../x")).toBe("panes");
+    expect(normalizePersistedAppViewMode("dramaGen")).toBe("panes");
+    expect(normalizePersistedAppViewMode(42)).toBe("panes");
   });
 
   it("renders visited views keep-alive with only the active one visible", () => {

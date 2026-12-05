@@ -2,7 +2,6 @@
 // 每帧最多量一次，快照没变就不通知。
 import { subscribePipeEvents } from "@/hooks/usePipeEventListener";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
-import { useCanvasDisplayStore } from "@/stores/useCanvasDisplayStore";
 import { useOrchestratorStore } from "@/stores/useOrchestratorStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
@@ -32,7 +31,7 @@ function escapeAttr(value: string): string {
 function measureNow(): PluginLayoutSnapshot {
   const panes = usePanesStore.getState();
   const view = useActivityBarStore.getState().appViewMode;
-  const visible = (view === "panes" || view === "orchestration") && useCanvasDisplayStore.getState().mode === "panel";
+  const visible = view === "panes" || view === "orchestration";
   const container = typeof document === "undefined" ? null : document.querySelector<HTMLElement>(CONTAINER_SELECTOR);
   const containerRect = container?.getBoundingClientRect();
   const stage = container?.querySelector<HTMLElement>(`[data-layout-stage-id="${escapeAttr(panes.currentLayoutId)}"]`) ?? container;
@@ -83,7 +82,6 @@ function start(): void {
     useTerminalStatusStore.subscribe(schedule),
     useOrchestratorStore.subscribe(schedule),
     useActivityBarStore.subscribe(schedule),
-    useCanvasDisplayStore.subscribe(schedule),
   ];
   if (typeof window !== "undefined") window.addEventListener("resize", schedule);
   stop = () => {

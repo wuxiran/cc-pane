@@ -1,10 +1,9 @@
-import { ArrowUpCircle, Boxes, CalendarClock, Clapperboard, Cloud, Contact, FolderTree, House, Library, Settings } from "lucide-react";
+import { ArrowUpCircle, Boxes, CalendarClock, Cloud, Contact, FolderTree, House, Settings } from "lucide-react";
 import { ACTIVITY_ICON_ACTIVE, ACTIVITY_ICON_IDLE } from "@/components/activityBarIconStyle";
 import { openAutomationsDialog } from "@/stores/useAutomationsDialogStore";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import LayoutBar from "@/components/LayoutBar";
-import { useLibrarySpaceEntry } from "@/components/library/LibrarySpaceEntry";
 import ModuleAddMenu from "@/components/modules/ModuleAddMenu";
 import ModulePlacementHint from "@/components/modules/ModulePlacementHint";
 import {
@@ -35,7 +34,6 @@ import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useAiPanelStore } from "@/stores/useAiPanelStore";
 import { useDialogStore, useLayoutUiStore, useOrchestratorStore } from "@/stores";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { isTauriRuntime } from "@/services/runtime";
 // 直接从模块导入：与 StatusBar 更新按钮共用同一条 triggerUpdate 流程（重新 check → 原生确认 → 下载安装 → 重启）
@@ -276,7 +274,6 @@ export default function ActivityBar() {
   const sidebarVisible = useActivityBarStore((state) => state.sidebarVisible);
   const activityBarVisible = useActivityBarStore((state) => state.activityBarVisible);
   const toggleView = useActivityBarStore((state) => state.toggleView);
-  const toggleDramaGenMode = useActivityBarStore((state) => state.toggleDramaGenMode);
   const toggleResourcesMode = useActivityBarStore((state) => state.toggleResourcesMode);
   const appViewMode = useActivityBarStore((state) => state.appViewMode);
   const orchestrationOverlayOpen = useActivityBarStore((state) => state.orchestrationOverlayOpen);
@@ -284,10 +281,6 @@ export default function ActivityBar() {
   const bindings = useOrchestratorStore((state) => state.bindings);
   const aiPanelUnreadCount = useAiPanelStore((state) => state.unreadPanelIds.length);
   const preferences = useModulePrefsStore((state) => state.preferences);
-  // 实验功能入口：设置里勾选后才出现（默认关，客户装上看不到）。
-  const dramaStudioEnabled = useExperimentalFeature("dramaStudio");
-  const librarySpaceEnabled = useExperimentalFeature("librarySpace");
-  const librarySpace = useLibrarySpaceEntry();
   const pluginViews = usePluginViewEntries();
 
   const visibleModules = MODULE_CONSUMERS.activityBar.filter((module) => {
@@ -361,23 +354,7 @@ export default function ActivityBar() {
               active={appViewMode === "resources"}
               onClick={toggleResourcesMode}
             />
-            {librarySpaceEnabled && librarySpace.available ? (
-              <ActivityBarIcon
-                icon={<Library className={ICON_CLASS} />}
-                label={librarySpace.label}
-                active={false}
-                onClick={librarySpace.open}
-              />
-            ) : null}
-            {dramaStudioEnabled ? (
-              <ActivityBarIcon
-                icon={<Clapperboard className={ICON_CLASS} />}
-                label={t("dramaStudio")}
-                active={appViewMode === "dramaGen"}
-                onClick={toggleDramaGenMode}
-              />
-            ) : null}
-            {/* 界面插件登记的全屏视图（activitybar.view） */}
+{/* 界面插件登记的全屏视图（activitybar.view） */}
             {pluginViews.map(({ entry, title, active, open }) => (
               <ActivityBarIcon
                 key={entry.key}
@@ -424,7 +401,6 @@ export default function ActivityBar() {
         </div>
       </ContextMenuTrigger>
       <ModuleContextMenu />
-      {librarySpace.dialog}
     </ContextMenu>
   );
 }

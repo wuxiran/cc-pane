@@ -14,23 +14,17 @@ import TodoManager from "@/components/todo/TodoManager";
 import { SelfChatManager } from "@/components/selfchat";
 import { HomeDashboard } from "@/components/home";
 import { ProvidersPanel } from "@/components/providers";
-import PaneFlowOverlay from "@/components/canvas/PaneFlowOverlay";
 import LayoutStage from "@/components/layout/LayoutStage";
 import LayoutTopBar from "@/components/layoutbar/LayoutTopBar";
 import MainWallpaperLayer from "@/components/layout/MainWallpaperLayer";
 import PluginSlot from "@/plugins/PluginSlot";
 import { PluginMainViews } from "@/plugins/PluginViews";
 import { usePluginRuntimeStore } from "@/plugins/usePluginRuntimeStore";
-import { useCanvasDisplayStore, usePanesStore, useActivityBarStore, useLayoutUiStore, useWallpaperStore, useThemeStore, type AppViewMode } from "@/stores";
+import { usePanesStore, useActivityBarStore, useLayoutUiStore, useWallpaperStore, useThemeStore, type AppViewMode } from "@/stores";
 import type { OpenTerminalOptions } from "@/types";
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useResponsiveSidebar } from "@/hooks/useResponsiveSidebar";
 import { collectPanels } from "@/lib/paneTree";
 
-// Keep the media workspace out of the initial terminal module graph. Besides
-// reducing startup work, this lets the existing terminal-only test doubles and
-// lightweight web deployments omit specific dependencies until opened.
-const DramaStudio = lazy(() => import("@/components/drama/DramaStudio"));
 const OrchestrationOverlay = lazy(() => import("@/components/orchestration/OrchestrationOverlay"));
 const ResourceLibraryPage = lazyWithRetry(() => import("@/components/resources/ResourceLibraryPage"), "ResourceLibraryPage");
 const ResourceLibrarySidebar = lazyWithRetry(() => import("@/components/resources/ResourceLibrarySidebar"), "ResourceLibrarySidebar");
@@ -57,21 +51,18 @@ const MATERIAL_PANEL_BG_LIGHT = "color-mix(in srgb, var(--app-panel-bg) 72%, tra
 
 
 export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherProps) {
-  const { t: dramaT } = useTranslation("drama");
   const { t: commonT } = useTranslation("common");
   const rootPane = usePanesStore((s) => s.rootPane);
   const layouts = usePanesStore((s) => s.layouts);
   const currentLayoutId = usePanesStore((s) => s.currentLayoutId);
 
   const layoutSwitcherMode = useLayoutUiStore((s) => s.switcherMode);
-  const canvasDisplayMode = useCanvasDisplayStore((s) => s.mode);
   const sidebarVisible = useActivityBarStore((s) => s.sidebarVisible);
   const setSidebarVisible = useActivityBarStore((s) => s.setSidebarVisible);
   const isDark = useThemeStore((s) => s.isDark);
   const activeView = useActivityBarStore((s) => s.activeView);
   const appViewMode = useActivityBarStore((s) => s.appViewMode);
   const providersViewRequest = useActivityBarStore((s) => s.providersViewRequest);
-  const setAppViewMode = useActivityBarStore((s) => s.setAppViewMode);
   const orchestrationOverlayOpen = useActivityBarStore((s) => s.orchestrationOverlayOpen);
   const closeOrchestrationOverlay = useActivityBarStore((s) => s.closeOrchestrationOverlay);
   // 原子字段 selector（布尔），不在 selector 里做对象解析
@@ -95,14 +86,6 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
     (activeView === "orchestration" && sidebarVisible);
   // orchestration 是"panes + overlay"的兼容态，不是独立全屏视图
   const effectiveAppViewMode = appViewMode === "orchestration" ? "panes" : appViewMode;
-  const dramaStudioEnabled = useExperimentalFeature("dramaStudio");
-  // 实验功能被关掉时（设置里取消勾选、或旧链路仍把模式设成了它）退回 panes，
-  // 不能停在一个既不渲染又没有出口的空视图上。
-  const dramaActive = effectiveAppViewMode === "dramaGen" && dramaStudioEnabled;
-  const gatedModeBlocked = effectiveAppViewMode === "dramaGen" && !dramaStudioEnabled;
-  useEffect(() => {
-    if (gatedModeBlocked) setAppViewMode("panes");
-  }, [gatedModeBlocked, setAppViewMode]);
   // Todo 与 panes/files 共用同一个侧栏过渡容器，切换模块时宽度保持稳定。
   const shouldShowSidebar =
     sidebarVisible &&
@@ -154,7 +137,7 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
   // panes/ 内部）：内容区读的 80% color-mix 落在纯色垫上即复合为 100% panel 色，
   // xterm 的半透明白底也与纯色垫混合——壁纸不再透出，但 0.85 的柔和观感保留。
   // 只在「终端主导」时垫——无终端的空态/启动器仍透壁纸。
-  // 暗色维持 62% 现状（暗色下不脏）；canvas 模式不垫（节点间透壁纸是该视图的设计）。
+  // 暗色维持 62% 现状（暗色下不脏）。
   const currentLayoutHasTerminal = useMemo(
     () =>
       collectPanels(rootPane).some((panel) =>
@@ -165,7 +148,6 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
   const terminalSolidUnderlay =
     wallpaperActive &&
     !isDark &&
-    canvasDisplayMode === "panel" &&
     currentLayoutHasTerminal;
 
   // All visited views share one fixed stage. Inactive views stay mounted and
@@ -243,14 +225,6 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
             key={providersViewRequest.seq}
             initialView={providersViewRequest.view}
           />
-        </div>
-      )}
-      {/* 短剧制作台：剧本→分镜→镜头→成片流水线 */}
-      {dramaActive && (
-        <div className="flex h-full min-w-0 flex-1 overflow-hidden" data-testid="drama-workspace-shell">
-          <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-xs" style={{ color: "var(--app-text-tertiary)" }}>{dramaT("loadingDramaWorkspace")}</div>}>
-            <DramaStudio />
-          </Suspense>
         </div>
       )}
       {/* Files 模式：文件编辑面板（侧边栏文件浏览器在上方共用 Sidebar） */}
@@ -342,25 +316,14 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
               </div>
             )}
             <div className="relative z-[1] min-h-0 flex-1 overflow-hidden">
-              <div
-                className="h-full w-full"
-                style={{ display: canvasDisplayMode === "panel" ? "block" : "none" }}
-                data-terminal-layout-view
-              >
+              <div className="h-full w-full" data-terminal-layout-view>
                 <LayoutAutoFitObserver />
                 <LayoutStage
                   layouts={layouts}
                   currentLayoutId={currentLayoutId}
                   rootPane={rootPane}
-                  stageVisible={isActive("panes") && canvasDisplayMode === "panel"}
+                  stageVisible={isActive("panes")}
                 />
-              </div>
-              <div
-                className="h-full w-full"
-                style={{ display: canvasDisplayMode === "canvas" ? "block" : "none" }}
-                data-terminal-canvas-view
-              >
-                <PaneFlowOverlay />
               </div>
               {/* 界面插件的分屏浮层（panes.overlay）：几何由 host.layout 提供 */}
               <PluginSlot name="panes.overlay" />

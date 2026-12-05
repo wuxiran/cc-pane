@@ -14,7 +14,6 @@ const service = vi.hoisted(() => ({
 vi.mock("@/services/pluginService", () => ({ pluginService: service, pluginFileUrl: () => "", pluginMediaUrl: () => "" }));
 
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
-import { useCanvasDisplayStore } from "@/stores/useCanvasDisplayStore";
 import { useDialogStore } from "@/stores/useDialogStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { useThemeStore } from "@/stores/useThemeStore";
@@ -154,7 +153,6 @@ describe("host.appearance / window focus / backdrop.covered", () => {
 
   beforeEach(() => {
     useThemeStore.setState({ isDark: true, themeId: "deep-ink" });
-    useCanvasDisplayStore.setState({ mode: "panel", animationIntensity: "full" });
     usePluginRuntimeStore.setState({ backdrops: {} });
     usePanesStore.setState({ rootPane: terminalLayout });
   });
@@ -168,12 +166,37 @@ describe("host.appearance / window focus / backdrop.covered", () => {
       return <span data-testid="a">{`${a.isDark}/${a.animationIntensity}`}</span>;
     }
     render(<Probe />);
-    act(() => useCanvasDisplayStore.setState({ animationIntensity: "reduced" }));
-    expect(screen.getByTestId("a").textContent).toBe("true/reduced");
+    expect(screen.getByTestId("a").textContent).toBe("true/full");
     const seen = vi.fn();
     h.appearance.subscribe(seen);
     act(() => useThemeStore.setState({ isDark: false, themeId: "amber-gold" }));
     expect(seen).toHaveBeenLastCalledWith(expect.objectContaining({ isDark: false, themeId: "amber-gold" }));
+  });
+
+  it("derives animation intensity from the system reduced-motion preference", () => {
+    const listeners = new Set<() => void>();
+    const query = {
+      matches: false,
+      media: "(prefers-reduced-motion: reduce)",
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    };
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn(() => query as unknown as MediaQueryList);
+    try {
+      const h = host(["ui"]);
+      function Probe() {
+        const a = h.appearance.use();
+        return <span data-testid="m">{`${a.reducedMotion}/${a.animationIntensity}`}</span>;
+      }
+      render(<Probe />);
+      expect(screen.getByTestId("m").textContent).toBe("false/full");
+      query.matches = true;
+      act(() => listeners.forEach((fn) => fn()));
+      expect(screen.getByTestId("m").textContent).toBe("true/reduced");
+    } finally {
+      window.matchMedia = original;
+    }
   });
 
   it("tracks window focus", () => {
@@ -195,9 +218,6 @@ describe("host.appearance / window focus / backdrop.covered", () => {
     expect(h.backdrop.covered()).toBe(false); // 深色
     useThemeStore.setState({ isDark: false });
     expect(h.backdrop.covered()).toBe(true);
-    useCanvasDisplayStore.setState({ mode: "canvas" });
-    expect(h.backdrop.covered()).toBe(false);
-    useCanvasDisplayStore.setState({ mode: "panel" });
     usePanesStore.setState({ rootPane: { ...terminalLayout, tabs: [{ id: "b", title: "B", contentType: "browser" }] } as unknown as PaneNode });
     expect(h.backdrop.covered()).toBe(false);
   });

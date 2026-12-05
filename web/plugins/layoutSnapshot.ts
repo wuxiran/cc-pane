@@ -1,9 +1,9 @@
-// 插件看到的窗格几何（host.layout）：纯函数，便于测试。数据源与 canvas 模式相同——
+// 插件看到的窗格几何（host.layout）：纯函数，便于测试。数据源是
 // 当前布局的面板树、终端状态、编排绑定（父子连线）；位置由调用方量 DOM 后传进来。
 import { collectPanels, collectTerminalLeaves } from "@/lib/paneTree";
-import { derivePipeEdges, projectCanvasNodes } from "@/lib/canvasProjection";
+import { deriveParentEdges, projectTopologyNodes } from "@/lib/paneTopology";
 import type { PaneNode, TaskBinding, Tab, TerminalStatusInfo } from "@/types";
-import type { PipeEvent } from "@/types/canvas";
+import type { PipeEvent } from "@/types/pipeEvent";
 import type { PluginLayoutEdge, PluginLayoutPane, PluginLayoutSnapshot, PluginPipeEvent, PluginRect } from "@/types/plugin";
 
 export const EMPTY_RECT: PluginRect = { x: 0, y: 0, width: 0, height: 0 };
@@ -35,7 +35,7 @@ export function tabSessionId(tab: Tab): string | null {
 }
 
 function paneEdges(input: LayoutSnapshotInput, paneIds: ReadonlySet<string>): PluginLayoutEdge[] {
-  const nodes = projectCanvasNodes({
+  const nodes = projectTopologyNodes({
     bindings: [...input.bindings],
     layouts: [{ id: input.layoutId, rootPane: input.rootPane }],
     layoutId: input.layoutId,
@@ -43,7 +43,7 @@ function paneEdges(input: LayoutSnapshotInput, paneIds: ReadonlySet<string>): Pl
   const paneOf = new Map(nodes.flatMap((node) => (node.paneId ? [[node.id, node.paneId] as const] : [])));
   const seen = new Set<string>();
   const edges: PluginLayoutEdge[] = [];
-  for (const edge of derivePipeEdges(nodes)) {
+  for (const edge of deriveParentEdges(nodes)) {
     const fromPaneId = paneOf.get(edge.sourceId);
     const toPaneId = paneOf.get(edge.targetId);
     if (!fromPaneId || !toPaneId || fromPaneId === toPaneId) continue;

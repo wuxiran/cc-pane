@@ -57,16 +57,16 @@ export interface PluginLayoutPane {
 }
 
 export interface PluginLayoutSnapshot {
-  /** 分屏区是否正在显示（主区在分屏、且不是 canvas 模式）。 */
+  /** 分屏区是否正在显示（主区在分屏视图）。 */
   visible: boolean;
   /** 分屏区在窗口里的位置（视口坐标）。 */
   container: PluginRect;
   panes: PluginLayoutPane[];
-  /** 编排派发的父子连线（canvas 模式画管道的同一份数据）。 */
+  /** 编排派发的父子连线（master → worker）。 */
   edges: Array<{ fromPaneId: string; toPaneId: string }>;
 }
 
-/** 与 canvas 模式监听的 `orchestration-pipe-event` 同一份载荷，外加两端所在窗格。 */
+/** 编排管道事件 `orchestration-pipe-event` 的载荷，外加两端所在窗格。 */
 export interface PluginPipeEvent {
   schemaVersion: number;
   eventId: string;
@@ -179,7 +179,10 @@ export interface PluginAppearance {
   isDark: boolean;
   /** 系统「减少动态效果」。 */
   reducedMotion: boolean;
-  /** 动效强度（canvas 模式的动画设置）。 */
+  /**
+   * 动效强度：只由系统「减少动态效果」决定（reducedMotion ? "reduced" : "full"）。
+   * 宿主没有全局动效设置，插件要细调请自带设置项；"off" 仅为兼容保留，宿主不会给出。
+   */
   animationIntensity: "off" | "reduced" | "full";
   /** 当前主题 id。 */
   themeId: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveParentEdges, derivePipeEdges, projectCanvasNodes, resolveCanvasEventNodes } from "./canvasProjection";
+import { deriveParentEdges, projectTopologyNodes } from "./paneTopology";
 import type { TaskBinding, PaneNode } from "@/types";
 
 const binding = (id: string, extra: Partial<TaskBinding> = {}): TaskBinding => ({
@@ -14,15 +14,15 @@ const root: PaneNode = {
   }],
 };
 
-describe("canvasProjection", () => {
+describe("paneTopology", () => {
   it("keeps binding identity and derives read-only parent edges", () => {
-    const nodes = projectCanvasNodes({ bindings: [binding("parent"), binding("child", { parentId: "parent", sessionId: "session-1" })], layouts: [{ id: "layout-1", rootPane: root }] });
+    const nodes = projectTopologyNodes({ bindings: [binding("parent"), binding("child", { parentId: "parent", sessionId: "session-1" })], layouts: [{ id: "layout-1", rootPane: root }] });
     expect(nodes.find((node) => node.bindingId === "child")?.id).toBe("binding:child");
     expect(deriveParentEdges(nodes)).toEqual([{ id: "pipe:binding:parent->binding:child", sourceId: "binding:parent", targetId: "binding:child", readOnly: true }]);
   });
 
   it("falls back to an independent leaf when session and binding are missing", () => {
-    const nodes = projectCanvasNodes({ bindings: [], layouts: [{ id: "layout-1", rootPane: root }] });
+    const nodes = projectTopologyNodes({ bindings: [], layouts: [{ id: "layout-1", rootPane: root }] });
     expect(nodes).toHaveLength(1);
     expect(nodes[0].id).toBe("leaf:leaf-1");
   });
@@ -39,7 +39,7 @@ describe("canvasProjection", () => {
         activeTerminalPaneId: "leaf-2",
       })),
     };
-    const nodes = projectCanvasNodes({
+    const nodes = projectTopologyNodes({
       bindings: [
         binding("leader", { role: "leader", sessionId: "session-1" }),
         binding("worker", { role: "worker", parentId: "leader", sessionId: "session-2" }),
@@ -55,7 +55,7 @@ describe("canvasProjection", () => {
     expect(nodes.find((node) => node.bindingId === "leader")?.layoutId).toBe("layout-1");
     expect(nodes.find((node) => node.bindingId === "worker")).toBeUndefined();
 
-    const layoutTwoNodes = projectCanvasNodes({
+    const layoutTwoNodes = projectTopologyNodes({
       bindings: [
         binding("leader", { role: "leader", sessionId: "session-1" }),
         binding("worker", { role: "worker", parentId: "leader", sessionId: "session-2" }),
@@ -80,7 +80,7 @@ describe("canvasProjection", () => {
         activeTerminalPaneId: "leaf-failed",
       }],
     };
-    const nodes = projectCanvasNodes({
+    const nodes = projectTopologyNodes({
       bindings: [
         binding("running", { sessionId: "session-1" }),
         binding("failed", { sessionId: "session-failed", status: "failed" }),
@@ -126,7 +126,7 @@ describe("canvasProjection", () => {
         activeTerminalPaneId: "leaf-failed-a",
       }],
     };
-    const nodes = projectCanvasNodes({
+    const nodes = projectTopologyNodes({
       bindings: [binding("failed", { sessionId: "session-failed", status: "failed" })],
       layouts: [{ id: "layout-1", rootPane: duplicateRoot }],
       layoutId: "layout-1",
@@ -148,58 +148,8 @@ describe("canvasProjection", () => {
         activeTerminalPaneId: "leaf-idle",
       }],
     };
-    const nodes = projectCanvasNodes({ bindings: [], layouts: [{ id: "layout-1", rootPane: idleRoot }], layoutId: "layout-1" });
+    const nodes = projectTopologyNodes({ bindings: [], layouts: [{ id: "layout-1", rootPane: idleRoot }], layoutId: "layout-1" });
     expect(nodes).toEqual([]);
-  });
-
-  it("maps session-only pipe events to binding node ids", () => {
-    const nodes = projectCanvasNodes({
-      bindings: [binding("leader", { sessionId: "session-1" })],
-      layouts: [{ id: "layout-1", rootPane: root }],
-    });
-    const event = {
-      schemaVersion: 1,
-      eventId: "event-1",
-      correlationId: "correlation-1",
-      sequence: 1,
-      workspaceId: "workspace-1",
-      kind: "message" as const,
-      phase: "flowing" as const,
-      fromSession: "session-1",
-      toSession: "session-2",
-      summary: "flowing",
-      createdAt: "2026-08-24T00:00:00.000Z",
-    };
-
-    expect(resolveCanvasEventNodes([event], nodes)[0].sourceId).toBe("binding:leader");
-    expect(resolveCanvasEventNodes([event], nodes)[0].targetId).toBe("session:session-2");
-  });
-
-  it("derives a visible pipe from a real event when no parentId was persisted", () => {
-    const nodes = [
-      { id: "binding:source", label: "Source", kind: "task" as const, bindingId: "source", status: "running" as const },
-      { id: "binding:target", label: "Target", kind: "task" as const, bindingId: "target", status: "running" as const },
-    ];
-    const event = {
-      schemaVersion: 1,
-      eventId: "event-1",
-      correlationId: "correlation-1",
-      sequence: 1,
-      workspaceId: "workspace-1",
-      kind: "message" as const,
-      phase: "flowing" as const,
-      fromBinding: "source",
-      toBinding: "target",
-      summary: "message",
-      createdAt: "2026-08-24T00:00:00.000Z",
-    };
-
-    expect(derivePipeEdges(nodes, [event])).toEqual([{
-      id: "pipe:event:binding:source->binding:target",
-      sourceId: "binding:source",
-      targetId: "binding:target",
-      readOnly: true,
-    }]);
   });
 
   it("uses the tab parent link when a binding parent is unavailable", () => {
@@ -210,38 +160,6 @@ describe("canvasProjection", () => {
 
     expect(deriveParentEdges(nodes)).toEqual([{
       id: "pipe:leaf:leader->leaf:worker",
-      sourceId: "leaf:leader",
-      targetId: "leaf:worker",
-      readOnly: true,
-    }]);
-  });
-
-  it("falls back from an unresolved binding endpoint to its live session node", () => {
-    const nodes = [
-      { id: "leaf:leader", label: "Leader", kind: "terminal" as const, sessionId: "session-leader", status: "running" as const },
-      { id: "leaf:worker", label: "Worker", kind: "terminal" as const, sessionId: "session-worker", status: "running" as const },
-    ];
-    const event = {
-      schemaVersion: 1,
-      eventId: "event-fallback",
-      correlationId: "correlation-fallback",
-      sequence: 1,
-      workspaceId: "workspace-1",
-      kind: "message" as const,
-      phase: "flowing" as const,
-      fromBinding: "binding-not-mounted",
-      toBinding: "binding-worker",
-      fromSession: "session-leader",
-      toSession: "session-worker",
-      summary: "message",
-      createdAt: "2026-08-24T00:00:00.000Z",
-    };
-
-    const normalized = resolveCanvasEventNodes([event], nodes)[0];
-    expect(normalized.sourceId).toBe("leaf:leader");
-    expect(normalized.targetId).toBe("leaf:worker");
-    expect(derivePipeEdges(nodes, [normalized])).toEqual([{
-      id: "pipe:event:leaf:leader->leaf:worker",
       sourceId: "leaf:leader",
       targetId: "leaf:worker",
       readOnly: true,
@@ -263,7 +181,7 @@ describe("canvasProjection", () => {
   });
 
   it("uses dispatch envelope parent ids when the binding parent column is empty", () => {
-    const nodes = projectCanvasNodes({
+    const nodes = projectTopologyNodes({
       bindings: [
         binding("leader", { role: "leader", sessionId: "session-leader" }),
         binding("worker", {

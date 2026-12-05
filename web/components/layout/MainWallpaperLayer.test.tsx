@@ -16,7 +16,6 @@ const wallpaperState = vi.hoisted(() => ({
 
 const activityBarState = vi.hoisted(() => ({ appViewMode: "panes" as AppViewMode }));
 const themeState = vi.hoisted(() => ({ isDark: true }));
-const canvasDisplayState = vi.hoisted(() => ({ mode: "panel" as "panel" | "canvas" }));
 
 const terminalTab = {
   id: "t1",
@@ -48,10 +47,6 @@ vi.mock("@/stores/useActivityBarStore", () => ({
 }));
 vi.mock("@/stores/useThemeStore", () => ({
   useThemeStore: (selector: (s: typeof themeState) => unknown) => selector(themeState),
-}));
-vi.mock("@/stores/useCanvasDisplayStore", () => ({
-  useCanvasDisplayStore: (selector: (s: typeof canvasDisplayState) => unknown) =>
-    selector(canvasDisplayState),
 }));
 vi.mock("@/stores/usePanesStore", () => ({
   usePanesStore: (selector: (s: typeof panesState) => unknown) => selector(panesState),
@@ -106,7 +101,6 @@ describe("MainWallpaperLayer 视频壁纸有效可见性（遮挡/不可见即�
     useVideoWallpaper();
     useEmptyLayout();
     themeState.isDark = true;
-    canvasDisplayState.mode = "panel";
     activityBarState.appViewMode = "panes";
     playSpy = vi
       .spyOn(HTMLMediaElement.prototype, "play")
@@ -116,11 +110,6 @@ describe("MainWallpaperLayer 视频壁纸有效可见性（遮挡/不可见即�
 
   it.each([
     ["可见且无遮挡", () => {}],
-    ["canvas 模式不垫：节点间透壁纸是该视图设计，亮色+终端也继续播", () => {
-      themeState.isDark = false;
-      useTerminalLayout();
-      canvasDisplayState.mode = "canvas";
-    }],
     ["orchestration 是 panes 兼容态：壁纸仍可见，不暂停", () => {
       activityBarState.appViewMode = "orchestration";
     }],
@@ -132,7 +121,7 @@ describe("MainWallpaperLayer 视频壁纸有效可见性（遮挡/不可见即�
     expect(pauseSpy).not.toHaveBeenCalled();
   });
 
-  it("亮色 + 终端主导 + panel 模式：垫层完全遮挡 → pause，不起播", () => {
+  it("亮色 + 终端主导：垫层完全遮挡 → pause，不起播", () => {
     themeState.isDark = false;
     useTerminalLayout();
     render(<MainWallpaperLayer />);

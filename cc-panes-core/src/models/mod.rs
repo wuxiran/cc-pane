@@ -10,7 +10,6 @@ pub mod ai_panel;
 pub mod context_usage;
 pub mod cursor_bridge;
 pub mod device;
-pub mod drama;
 pub mod dsh;
 pub mod external_skill;
 pub mod filesystem;
@@ -69,11 +68,6 @@ pub use cursor_bridge::{
 pub use device::{
     Device, DeviceAddRequest, DeviceConfig, DeviceConnection, DeviceEndpoint, DeviceSummary,
     DEFAULT_DEVICE_REMOTE_PORT,
-};
-pub use drama::{
-    CreateDramaEpisodeRequest, CreateDramaProjectRequest, CreateDramaShotRequest, DramaEpisode,
-    DramaProject, DramaShot, UpdateDramaEpisodeRequest, UpdateDramaProjectRequest,
-    UpdateDramaShotRequest,
 };
 pub use external_skill::{DiscoveredExternalSkill, ExternalSkillSource};
 pub use git::{

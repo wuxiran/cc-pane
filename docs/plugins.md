@@ -105,7 +105,7 @@ export function activate(host) {
 | `host.workspaces.addProject(workspace, path)` | 把目录登记为项目（`workspace` 是 id 或名字，已登记时返回原项目） |
 | `host.sessions.launch({ cli, cwd, workspaceId?, prompt?, appendSystemPrompt? })` | 在新标签里启动 CLI（要 `launch`），见下 |
 | `host.fs.writeTree(targetDir, files, { dirs? })` | 往授权目录铺文件（要 `fs`），见下 |
-| `host.appearance.get()` / `use()` / `subscribe(fn)` | `{ isDark, reducedMotion, animationIntensity, themeId }`（要 `ui`）；`animationIntensity` 是 canvas 模式的动效设置 `off` / `reduced` / `full` |
+| `host.appearance.get()` / `use()` / `subscribe(fn)` | `{ isDark, reducedMotion, animationIntensity, themeId }`（要 `ui`）；`animationIntensity` 只由系统「减少动态效果」决定：`reducedMotion ? "reduced" : "full"`（宿主没有全局动效设置，插件要细调请自带设置项；`"off"` 仅为类型兼容保留） |
 | `host.app.windowFocused()` / `useWindowFocused()` / `onWindowFocusChange(fn)` | 窗口有焦点且没被隐藏（要 `ui`） |
 | `host.backdrop.covered()` / `useCovered()` | 背景是否被浅色终端垫层完全挡住（要 `ui`），见下 |
 | `host.notify(message, kind?)` | 底部提示，`kind` 为 `info`（默认）/ `success` / `warning` / `error`（要 `ui`） |
@@ -159,7 +159,7 @@ host.register("activitybar.view", {
 
 ```ts
 {
-  visible: boolean,                 // 主区在分屏、且不是 canvas 模式
+  visible: boolean,                 // 主区在分屏视图
   container: { x, y, width, height },  // 分屏区在窗口里的位置（视口坐标）
   panes: [{
     paneId, tabId, sessionId, title, parentTabId,
@@ -167,13 +167,13 @@ host.register("activitybar.view", {
     focused: boolean,
     status: string                  // 原始终端状态，没有会话为 "none"
   }],
-  edges: [{ fromPaneId, toPaneId }] // 编排派发的父子连线（canvas 模式画管道的同一份数据）
+  edges: [{ fromPaneId, toPaneId }] // 编排派发的父子连线（master → worker）
 }
 ```
 
-数据源与 canvas 模式相同：当前布局的面板树、终端状态、编排绑定；位置量 DOM，有订阅时才盯尺寸变化（ResizeObserver + 窗口缩放 + store 变化），每帧最多量一次，没变就不通知。
+数据源：当前布局的面板树、终端状态、编排绑定；位置量 DOM，有订阅时才盯尺寸变化（ResizeObserver + 窗口缩放 + store 变化），每帧最多量一次，没变就不通知。
 
-`host.layout.onPipeEvent(fn)`：编排的 master → worker 数据流事件，载荷与 canvas 监听的 `orchestration-pipe-event` 相同（`{ eventId, correlationId, sequence, kind: "dispatch" | "message" | "report", phase: "queued" | "flowing" | "delivered" | "failed", fromBinding?, toBinding?, fromSession?, toSession?, summary, reason?, createdAt, … }`），另外带上两端所在窗格 `fromPaneId` / `toPaneId`（找不到为 `null`）。
+`host.layout.onPipeEvent(fn)`：编排的 master → worker 数据流事件，载荷即宿主监听的 `orchestration-pipe-event`（`{ eventId, correlationId, sequence, kind: "dispatch" | "message" | "report", phase: "queued" | "flowing" | "delivered" | "failed", fromBinding?, toBinding?, fromSession?, toSession?, summary, reason?, createdAt, … }`），另外带上两端所在窗格 `fromPaneId` / `toPaneId`（找不到为 `null`）。
 
 ### 数据（host.data）
 
@@ -191,7 +191,7 @@ host.register("activitybar.view", {
 
 ### 背景被挡住（host.backdrop.useCovered）
 
-插件调了 `host.backdrop.set()`、当前是浅色主题、分屏（不是 canvas 模式）且当前布局里有终端时，分屏区会垫一层不透明面板色，背景完全看不见——这是内置壁纸暂停视频的同一条判断（`MainViewSwitcher` 的 `terminalSolidUnderlay`）。`useCovered()` 为 true 时请暂停视频，变回 false 再继续。
+插件调了 `host.backdrop.set()`、当前是浅色主题且当前布局里有终端时，分屏区会垫一层不透明面板色，背景完全看不见——这是内置壁纸暂停视频的同一条判断（`MainViewSwitcher` 的 `terminalSolidUnderlay`）。`useCovered()` 为 true 时请暂停视频，变回 false 再继续。
 
 ### 工作空间、启动会话、写文件
 
