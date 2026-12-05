@@ -15,7 +15,21 @@ export function normalizeActivityView(value: unknown): ActivityView {
   if (value === "devices") return "ssh";
   return ACTIVITY_VIEWS.includes(value as ActivityView) ? (value as ActivityView) : "explorer";
 }
+/** 界面插件登记的全屏视图：`plugin:<pluginId>:<viewId>`（web/plugins/PluginViews.tsx）。 */
+export type PluginAppViewMode = `plugin:${string}:${string}`;
+
+export function isPluginViewMode(mode: unknown): mode is PluginAppViewMode {
+  return typeof mode === "string" && /^plugin:[a-z0-9-]+:[a-z0-9-]+$/.test(mode);
+}
+
+/** 持久化的主视图：只认首页 / 分屏 / 插件视图，其它（含旧版本写坏的值）回到分屏。 */
+export function normalizePersistedViewMode(value: unknown): "home" | "panes" | PluginAppViewMode {
+  if (value === "home") return "home";
+  return isPluginViewMode(value) ? value : "panes";
+}
+
 export type AppViewMode =
+  | PluginAppViewMode
   | "home"
   | "panes"
   | "todo"
@@ -65,6 +79,8 @@ interface ActivityBarState {
   openProvidersView: (view: "profiles" | "providers") => void;
   toggleDramaGenMode: () => void;
   toggleResourcesMode: () => void;
+  /** 插件视图：再点一次回到分屏。 */
+  togglePluginView: (mode: PluginAppViewMode) => void;
 }
 
 export const useActivityBarStore = create<ActivityBarState>()(
@@ -224,6 +240,12 @@ export const useActivityBarStore = create<ActivityBarState>()(
           };
         }),
 
+      togglePluginView: (mode) =>
+        set((s) => ({
+          appViewMode: s.appViewMode === mode ? "panes" : mode,
+          orchestrationOverlayOpen: false,
+        })),
+
       toggleFilesMode: () =>
         set((s) => {
           if (s.appViewMode === "files") {
@@ -238,9 +260,10 @@ export const useActivityBarStore = create<ActivityBarState>()(
         activeView: state.activeView,
         sidebarVisible: state.sidebarVisible,
         activityBarVisible: state.activityBarVisible,
-        // 只记「首页 / 分屏」：下次启动回到上次的工作现场。其余全屏模式属于临时任务，
-        // 重启后不应再落回去；首次安装没有记录时落在首页。
-        appViewMode: state.appViewMode === "home" ? "home" : "panes",
+        // 只记「首页 / 分屏 / 插件视图」：下次启动回到上次的工作现场。其余内置全屏模式属于临时任务，
+        // 重启后不应再落回去；首次安装没有记录时落在首页。插件视图在插件加载完后若不存在，
+        // 由插件运行时退回分屏（usePluginRuntimeStore.fallbackIfViewMissing）。
+        appViewMode: state.appViewMode === "home" || isPluginViewMode(state.appViewMode) ? state.appViewMode : "panes",
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<ActivityBarState>;
@@ -250,6 +273,9 @@ export const useActivityBarStore = create<ActivityBarState>()(
           activeView: persisted.activeView === undefined
             ? currentState.activeView
             : normalizeActivityView(persisted.activeView),
+          appViewMode: persisted.appViewMode === undefined
+            ? currentState.appViewMode
+            : normalizePersistedViewMode(persisted.appViewMode),
         };
       },
     }

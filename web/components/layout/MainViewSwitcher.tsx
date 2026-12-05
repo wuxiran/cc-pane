@@ -18,6 +18,9 @@ import PaneFlowOverlay from "@/components/canvas/PaneFlowOverlay";
 import LayoutStage from "@/components/layout/LayoutStage";
 import LayoutTopBar from "@/components/layoutbar/LayoutTopBar";
 import MainWallpaperLayer from "@/components/layout/MainWallpaperLayer";
+import PluginSlot from "@/plugins/PluginSlot";
+import { PluginMainViews } from "@/plugins/PluginViews";
+import { usePluginRuntimeStore } from "@/plugins/usePluginRuntimeStore";
 import { useCanvasDisplayStore, usePanesStore, useActivityBarStore, useLayoutUiStore, useWallpaperStore, useThemeStore, type AppViewMode } from "@/stores";
 import type { OpenTerminalOptions } from "@/types";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
@@ -72,8 +75,15 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
   const orchestrationOverlayOpen = useActivityBarStore((s) => s.orchestrationOverlayOpen);
   const closeOrchestrationOverlay = useActivityBarStore((s) => s.closeOrchestrationOverlay);
   // 原子字段 selector（布尔），不在 selector 里做对象解析
-  const wallpaperActive = useWallpaperStore((s) => s.resolved !== null && s.assetUrl !== null);
-  const wallpaperGlassBlur = useWallpaperStore((s) => s.resolved?.glassBlur ?? 0);
+  const builtinWallpaperActive = useWallpaperStore((s) => s.resolved !== null && s.assetUrl !== null);
+  const builtinWallpaperGlassBlur = useWallpaperStore((s) => s.resolved?.glassBlur ?? 0);
+  // 界面插件的 app.background 通过 host.backdrop.set() 要求面板半透明：和内置壁纸同一套处理
+  const pluginBackdropBlur = usePluginRuntimeStore((s) => {
+    const first = Object.values(s.backdrops)[0];
+    return first ? first.glassBlur : null;
+  });
+  const wallpaperActive = builtinWallpaperActive || pluginBackdropBlur !== null;
+  const wallpaperGlassBlur = builtinWallpaperActive ? builtinWallpaperGlassBlur : (pluginBackdropBlur ?? 0);
   const materialGlass = useWindowMaterialActive() && !wallpaperActive;
   const materialPanelBg = isDark ? MATERIAL_PANEL_BG_DARK : MATERIAL_PANEL_BG_LIGHT;
   // 各主视图根节点的底色：材质生效时半透明，否则不透明面板色
@@ -300,6 +310,8 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
           }}
         >
           <MainWallpaperLayer />
+          {/* 界面插件的背景层（app.background）：和壁纸同层，在分屏内容之下 */}
+          <PluginSlot name="app.background" />
           {/* 亮色终端「脏交界」纯色垫层：压在壁纸层（z-0，同层后渲染者在上）之上、
               内容区（z-[1]）之下。亮色 + 终端主导 + 终端不透明时 opacity=1，
               内容区 80% 半透明的 --app-panel-bg-effective 落在其上复合为纯色面板底，
@@ -350,10 +362,18 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
               >
                 <PaneFlowOverlay />
               </div>
+              {/* 界面插件的分屏浮层（panes.overlay）：几何由 host.layout 提供 */}
+              <PluginSlot name="panes.overlay" />
             </div>
           </DndPaneProvider>
         </div>
       )}
+      {/* 界面插件的活动栏全屏视图 */}
+      <PluginMainViews
+        activeMode={effectiveAppViewMode}
+        isMounted={(mode) => isMounted(mode as AppViewMode)}
+        background={viewBackground}
+      />
       {/* 窄档侧栏浮出层：盖在主内容区上方（main 是 relative + overflow-hidden），
           不占布局宽度；scrim 点击即收起。宽档不渲染，行为与现状一致。 */}
       <SidebarFlyout

@@ -41,6 +41,7 @@ import { isTauriRuntime } from "@/services/runtime";
 // 直接从模块导入：与 StatusBar 更新按钮共用同一条 triggerUpdate 流程（重新 check → 原生确认 → 下载安装 → 重启）
 import { triggerUpdate } from "@/services/updaterService";
 import { handleErrorSilent } from "@/utils";
+import { PluginViewIcon, usePluginViewEntries } from "@/plugins/PluginViews";
 
 const ICON_CLASS = "h-[18px] w-[18px]";
 
@@ -287,6 +288,7 @@ export default function ActivityBar() {
   const dramaStudioEnabled = useExperimentalFeature("dramaStudio");
   const librarySpaceEnabled = useExperimentalFeature("librarySpace");
   const librarySpace = useLibrarySpaceEntry();
+  const pluginViews = usePluginViewEntries();
 
   const visibleModules = MODULE_CONSUMERS.activityBar.filter((module) => {
     const preference = preferences[module.id];
@@ -375,6 +377,17 @@ export default function ActivityBar() {
                 onClick={toggleDramaGenMode}
               />
             ) : null}
+            {/* 界面插件登记的全屏视图（activitybar.view） */}
+            {pluginViews.map(({ entry, title, active, open }) => (
+              <ActivityBarIcon
+                key={entry.key}
+                icon={<PluginViewIcon icon={entry.spec.icon} className={ICON_CLASS} />}
+                label={title}
+                active={active}
+                onClick={open}
+                testId={`activity-plugin-view-${entry.pluginId}-${entry.spec.id}`}
+              />
+            ))}
             {visibleModules.map((module) => {
               const Icon = module.icon;
               return (
