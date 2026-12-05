@@ -2321,7 +2321,9 @@ pub fn run() {
                 )));
                 // 短剧制作台改成插件：旧表有数据且还没导过时，导给 drama-studio 插件（不删表）
                 let db = db_for_plugins.clone();
-                std::thread::spawn(move || {
+                let spawned = std::thread::Builder::new()
+                    .name("plugin-legacy-export".into())
+                    .spawn(move || {
                     let result = db.connection().and_then(|conn| {
                         cc_panes_core::services::plugin_legacy_drama::export_legacy_drama(
                             &conn,
@@ -2342,6 +2344,9 @@ pub fn run() {
                         warn!(%err, "plugin: legacy wallpaper export failed");
                     }
                 });
+                if let Err(err) = spawned {
+                    warn!(%err, "plugin: failed to spawn legacy export thread");
+                }
             }
 
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
