@@ -17,8 +17,20 @@ use tracing::warn;
 /// 2 起新增 `activitybar.view` / `app.background` / `panes.overlay` 挂载点和 data / llm / files 接口。
 pub const PLUGIN_HOST_API_VERSION: u32 = 2;
 /// 已知权限：`ui` 挂界面，`sessions` 读会话状态，`layout` 读窗格几何，`data` 持久化 JSON 文档，
-/// `llm` 调已配置的大模型，`files` 选本地文件 / 导入媒体。未知权限一律拒绝，免得清单写了宿主不懂的能力。
-pub const KNOWN_PLUGIN_PERMISSIONS: &[&str] = &["ui", "sessions", "layout", "data", "llm", "files"];
+/// `llm` 调已配置的大模型，`files` 选本地文件 / 导入媒体，`workspaces` 读写工作空间和项目登记，
+/// `launch` 开新的 CLI 标签，`fs` 往用户选的 / 插件新建的目录里铺文件。
+/// 未知权限一律拒绝，免得清单写了宿主不懂的能力。
+pub const KNOWN_PLUGIN_PERMISSIONS: &[&str] = &[
+    "ui",
+    "sessions",
+    "layout",
+    "data",
+    "llm",
+    "files",
+    "workspaces",
+    "launch",
+    "fs",
+];
 
 const MANIFEST_FILE: &str = "plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -104,6 +116,8 @@ pub struct PluginService {
     lock: parking_lot::Mutex<()>,
     /// 数据文档读写锁（和安装锁分开，读写数据不用等安装）。
     data_lock: parking_lot::Mutex<()>,
+    /// `fs` 权限的授权根目录（插件 id → 目录），只在本次运行内有效。
+    grants: parking_lot::Mutex<std::collections::HashMap<String, Vec<PathBuf>>>,
 }
 
 impl PluginService {
@@ -117,6 +131,7 @@ impl PluginService {
             data_root,
             lock: parking_lot::Mutex::new(()),
             data_lock: parking_lot::Mutex::new(()),
+            grants: parking_lot::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -250,6 +265,7 @@ impl PluginService {
         if state.enabled.remove(id).is_some() {
             self.write_state(&state)?;
         }
+        self.clear_grants(id);
         if purge_data {
             let _data_guard = self.data_lock.lock();
             let data = self.data_root.join(id);
@@ -268,6 +284,9 @@ impl PluginService {
         }
         let mut state = self.read_state();
         state.enabled.insert(id.to_string(), enabled);
+        if !enabled {
+            self.clear_grants(id);
+        }
         self.write_state(&state)
     }
 
@@ -423,7 +442,7 @@ fn check_entry(dir: &Path, entry: &str, extensions: &[&str]) -> AppResult<()> {
 }
 
 /// 只允许普通的相对路径分段。
-fn safe_relative(path: &str) -> AppResult<PathBuf> {
+pub(crate) fn safe_relative(path: &str) -> AppResult<PathBuf> {
     let candidate = Path::new(path);
     let mut out = PathBuf::new();
     for component in candidate.components() {
@@ -478,6 +497,10 @@ fn copy_dir(source: &Path, target: &Path, files: &mut usize, bytes: &mut u64) ->
 #[path = "plugin_data.rs"]
 mod data;
 pub use data::{PluginMediaFile, MAX_PLUGIN_DOC_BYTES, MAX_PLUGIN_MEDIA_BYTES};
+
+#[path = "plugin_fs.rs"]
+mod plugin_fs;
+pub use plugin_fs::{resolve_user_path, PluginTreeFile, PluginTreeReport};
 
 #[cfg(test)]
 #[path = "plugin_service_tests.rs"]

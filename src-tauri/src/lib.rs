@@ -439,6 +439,8 @@ use commands::{
     plugin_data_get,
     plugin_data_list,
     plugin_data_set,
+    plugin_files_pick,
+    plugin_fs_write_tree,
     plugin_inspect,
     plugin_install,
     plugin_install_example,
@@ -449,6 +451,8 @@ use commands::{
     plugin_media_remove,
     plugin_set_enabled,
     plugin_uninstall,
+    plugin_workspace_add_project,
+    plugin_workspace_create,
     prepare_chat_fork,
     prepare_claude_relaunch,
     prepare_session_context,
@@ -2014,6 +2018,8 @@ pub fn run() {
     let notification_for_acp = notification_service.clone();
     let settings_for_acp = settings_service.clone();
     let db_for_plugins = db.clone();
+    let config_path_for_plugins = settings_service.config_path().to_path_buf();
+    let wallpapers_dir_for_plugins = app_paths.wallpapers_dir();
     let ccchan_service = Arc::new(CCChanService::new(
         settings_service.clone(),
         app_paths.clone(),
@@ -2340,6 +2346,16 @@ pub fn run() {
                     });
                     if let Err(err) = result {
                         warn!(%err, "plugin: legacy drama export failed");
+                    }
+                    // 动态壁纸改成插件：同理把配了的视频 / 音乐和设置交给 live-wallpaper 插件（只复制不删）
+                    if let Err(err) =
+                        cc_panes_core::services::plugin_legacy_wallpaper::export_legacy_wallpaper(
+                            &config_path_for_plugins,
+                            &wallpapers_dir_for_plugins,
+                            &plugin_data_dir,
+                        )
+                    {
+                        warn!(%err, "plugin: legacy wallpaper export failed");
                     }
                 });
             }
@@ -3429,6 +3445,10 @@ pub fn run() {
             plugin_media_import,
             plugin_media_remove,
             plugin_media_list,
+            plugin_files_pick,
+            plugin_fs_write_tree,
+            plugin_workspace_create,
+            plugin_workspace_add_project,
             // 项目命令
             list_projects,
             add_project,

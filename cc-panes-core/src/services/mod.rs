@@ -69,6 +69,7 @@ pub mod pipe_event_service;
 pub mod plan_archive_service;
 pub mod plan_service;
 pub mod plugin_legacy_drama;
+pub mod plugin_legacy_wallpaper;
 pub mod plugin_service;
 pub mod port_preview_service;
 mod port_scanner;

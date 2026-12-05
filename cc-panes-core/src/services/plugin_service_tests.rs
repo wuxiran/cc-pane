@@ -96,9 +96,13 @@ fn rejects_bad_manifests() {
     write_plugin(&perm, "perm", 1);
     let text = fs::read_to_string(perm.join("plugin.json"))
         .unwrap()
-        .replace("[\"ui\"]", "[\"ui\",\"fs\"]");
+        .replace("[\"ui\"]", "[\"ui\",\"network\"]");
     fs::write(perm.join("plugin.json"), text).unwrap();
-    assert!(svc.inspect(&perm).unwrap_err().to_string().contains("fs"));
+    assert!(svc
+        .inspect(&perm)
+        .unwrap_err()
+        .to_string()
+        .contains("network"));
 
     assert!(svc.list().is_empty());
 }
