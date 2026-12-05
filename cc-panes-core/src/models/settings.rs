@@ -113,19 +113,14 @@ pub struct PrivacySettings {
 ///
 /// 每个字段都走 `default_experimental_flag`（老 config.toml 无此节或缺键时）。
 /// 功能转正时把开关删掉即可——UI 侧 `useExperimentalFeature` 的调用点随之删除。
+/// 刻意不加 `deny_unknown_fields`：已下线开关（如 `dramaStudio` / `librarySpace`）
+/// 残留在老配置里时必须照常加载、静默忽略。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExperimentalSettings {
-    /// 短剧制作台（活动栏 Clapperboard 入口 + DramaStudio 全屏页 + 批量转绘）。
-    /// 独立于媒体工作台开关，便于单独下线重构。
-    #[serde(default = "default_experimental_flag")]
-    pub drama_studio: bool,
     /// Skill 市场（活动栏 Store 入口 + 全屏页 + 各处「从市场安装」区块）。
     #[serde(default = "default_experimental_flag")]
     pub skill_market: bool,
-    /// 资料空间（docs/108：活动栏 Library 入口，一键建素材库并拉起素材助手）。
-    #[serde(default = "default_experimental_flag")]
-    pub library_space: bool,
 }
 
 /// Dev（debug）构建 = true，Release = false。
@@ -136,9 +131,7 @@ pub fn default_experimental_flag() -> bool {
 impl Default for ExperimentalSettings {
     fn default() -> Self {
         Self {
-            drama_studio: default_experimental_flag(),
             skill_market: default_experimental_flag(),
-            library_space: default_experimental_flag(),
         }
     }
 }
@@ -1701,16 +1694,34 @@ mod tests {
     fn experimental_defaults_follow_debug_assertions() {
         let expected = cfg!(debug_assertions);
         let defaults = ExperimentalSettings::default();
-        assert_eq!(defaults.drama_studio, expected);
         assert_eq!(defaults.skill_market, expected);
 
         let missing_section: AppSettings = toml::from_str("").expect("empty config parses");
-        assert_eq!(missing_section.experimental.drama_studio, expected);
+        assert_eq!(missing_section.experimental.skill_market, expected);
 
         let partial: AppSettings =
             toml::from_str("[experimental]\nskillMarket = false\n").expect("partial parses");
         assert!(!partial.experimental.skill_market);
-        assert_eq!(partial.experimental.drama_studio, expected);
+    }
+
+    /// 已下线的实验开关（短剧制作台 / 资料空间）仍可能留在老 config.toml 与前端
+    /// 回写的 JSON 里：必须照常加载，其余开关不受影响。
+    #[test]
+    fn experimental_settings_ignore_removed_flags() {
+        let from_toml: AppSettings = toml::from_str(
+            "[experimental]\ndramaStudio = true\nskillMarket = true\nlibrarySpace = true\n",
+        )
+        .expect("legacy toml with removed flags parses");
+        assert!(from_toml.experimental.skill_market);
+
+        let from_json: ExperimentalSettings =
+            serde_json::from_str(r#"{"dramaStudio":true,"skillMarket":false,"librarySpace":true}"#)
+                .expect("legacy json with removed flags parses");
+        assert!(!from_json.skill_market);
+
+        let serialized = serde_json::to_string(&from_json).expect("serializes");
+        assert!(!serialized.contains("dramaStudio"));
+        assert!(!serialized.contains("librarySpace"));
     }
 
     #[test]

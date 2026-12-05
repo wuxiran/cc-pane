@@ -137,7 +137,6 @@ export { dshService } from "./dshService";
 export type { DshInstance } from "./dshService";
 export { workspaceSnapshotService } from "./workspaceSnapshotService";
 export { taskBindingService } from "./taskBindingService";
-export { canvasSnapshotService } from "./canvasSnapshotService";
 export { taskQueueService, TaskQueueUnavailableError } from "./taskQueueService";
 export { channelPurityService } from "./channelPurityService";
 export type { PurityFinding, PurityFindingCode, PurityJob, PurityModelReport, PurityProtocol, PurityReport, PurityStatus, PurityVerdict } from "./channelPurityService";

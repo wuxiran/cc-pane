@@ -165,12 +165,7 @@
     "title": "实验性功能",
     "description": "尚未稳定的功能会在这里集中管理，并在毕业时保留原有选择。",
     "emptyTitle": "暂无实验性功能",
-    "emptyDescription": "当前版本没有需要手动开启的实验项。",
-    "notice": "以下功能仍在打磨中，默认关闭。勾选后活动栏与相关页面才会出现入口；随时可以关回去，已生成的数据不会删除。",
-    "dramaStudio": "短剧制作台",
-    "dramaStudioDesc": "活动栏「短剧制作台」入口与剧本 → 分镜 → 镜头 → 成片流水线全屏页，含批量转绘（依赖媒体工作台的 Provider 选择）。",
-    "librarySpace": "资料空间",
-    "librarySpaceDesc": "活动栏「资料空间」入口：一键创建 AI 维护的素材文件夹（默认 ~/CC-Panes-Library），并拉起 Claude Code 素材助手负责收集、视频转写与整理。"
+    "emptyDescription": "当前版本没有需要手动开启的实验项。"
   },
   "modules": {
     "title": "模块",

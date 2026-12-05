@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import LayoutViewMenu from "./LayoutViewMenu";
-import { useActivityBarStore, useCanvasDisplayStore, useLayoutUiStore } from "@/stores";
+import { useActivityBarStore, useLayoutUiStore } from "@/stores";
 
 const render = (ui: ReactElement) => rtlRender(<TooltipProvider>{ui}</TooltipProvider>);
 
@@ -14,7 +14,6 @@ function resetStores() {
     switcherMode: "topbar",
     layoutBarDensity: "comfortable",
   });
-  useCanvasDisplayStore.setState({ mode: "panel", animationIntensity: "full" });
   useActivityBarStore.setState({
     activeView: "explorer",
     sidebarVisible: true,
@@ -38,14 +37,14 @@ describe("LayoutViewMenu", () => {
     resetStores();
   });
 
-  it("打开后列出三个低频视图动作，再次点击触发器关闭", async () => {
+  it("打开后列出两个低频视图动作，再次点击触发器关闭", async () => {
     const user = userEvent.setup();
     render(<LayoutViewMenu />);
 
     expect(trigger()).toHaveAttribute("aria-expanded", "false");
     const menu = await openMenu(user);
     expect(trigger()).toHaveAttribute("aria-expanded", "true");
-    expect(within(menu).getAllByRole("menuitem")).toHaveLength(3);
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
 
     await user.click(trigger());
     expect(screen.queryByRole("menu", { name: /布局视图选项|Layout view options/i })).not.toBeInTheDocument();
@@ -87,11 +86,11 @@ describe("LayoutViewMenu", () => {
     fireEvent.keyDown(document, { key: "ArrowUp" });
     expect(items[0]).toHaveFocus();
     fireEvent.keyDown(document, { key: "ArrowUp" });
-    expect(items[2]).toHaveFocus();
+    expect(items[1]).toHaveFocus();
     fireEvent.keyDown(document, { key: "Home" });
     expect(items[0]).toHaveFocus();
     fireEvent.keyDown(document, { key: "End" });
-    expect(items[2]).toHaveFocus();
+    expect(items[1]).toHaveFocus();
   });
 
   it("切换布局条位置动作更新 store 并在菜单关闭后反映下一条文案", async () => {
@@ -120,22 +119,5 @@ describe("LayoutViewMenu", () => {
     menu = await openMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: /切换到舒适档|Switch to comfortable density/i }));
     expect(useLayoutUiStore.getState().layoutBarDensity).toBe("comfortable");
-  });
-
-  it("Canvas 动作切换显示模式并确保回到 panes 主视图", async () => {
-    const user = userEvent.setup();
-    useActivityBarStore.setState({ appViewMode: "home" });
-    render(<LayoutViewMenu />);
-
-    let menu = await openMenu(user);
-    await user.click(within(menu).getByRole("menuitem", { name: /显示终端画布|Show terminal canvas/i }));
-    expect(useCanvasDisplayStore.getState().mode).toBe("canvas");
-    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-
-    menu = await openMenu(user);
-    await user.click(within(menu).getByRole("menuitem", { name: /隐藏终端画布|Hide terminal canvas/i }));
-    expect(useCanvasDisplayStore.getState().mode).toBe("panel");
-    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
   });
 });

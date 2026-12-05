@@ -93,11 +93,7 @@ use commands::{
     confirm_tray_quit,
     copy_skill,
     create_auto_label,
-    create_drama_episode,
-    create_drama_project,
-    create_drama_shot,
     create_launch_profile,
-    create_library_space,
     create_login_account,
     create_popup_terminal_window,
     create_quick_command,
@@ -116,9 +112,6 @@ use commands::{
     delete_ai_panel,
     delete_automation,
     delete_bot,
-    delete_drama_episode,
-    delete_drama_project,
-    delete_drama_shot,
     delete_label,
     delete_launch_history,
     delete_launch_profile,
@@ -206,7 +199,6 @@ use commands::{
     get_data_dir_info,
     get_default_provider,
     get_display_server,
-    get_drama_project,
     get_dsh_environment,
     get_dsh_instance,
     get_file_branches,
@@ -355,9 +347,6 @@ use commands::{
     list_deleted_files,
     // Local History - 目录级历史 + 最近更改
     list_directory_changes,
-    list_drama_episodes,
-    list_drama_projects,
-    list_drama_shots,
     list_dsh_instances,
     list_external_skills,
     list_file_versions,
@@ -648,9 +637,6 @@ use commands::{
     trigger_notification,
     undo_acp_file_edit,
     uninstall_acp_registry_agent,
-    update_drama_episode,
-    update_drama_project,
-    update_drama_shot,
     update_history_config,
     update_launch_last_prompt,
     update_launch_profile,
@@ -702,12 +688,12 @@ use repository::{
 };
 use services::BrowserTabManager;
 use services::{
-    DramaService, DshService, ExternalSkillRegistry, FileSystemService, HistoryService,
-    HistoryWatchManager, JournalService, LaunchHistoryService, LaunchProfileService,
-    LayoutSnapshotService, McpConfigService, McpMarketService, MemoryService, NotificationService,
-    OrchestratorService, PiRpcEventBridge, PiRpcService, PlanArchiveService, PlanService,
-    PortPreviewService, ProcessMonitorService, ProjectCliHooksService, ProjectContextService,
-    ProjectService, ProviderService, QuickCommandService, ScreenshotService, SessionIndexService,
+    DshService, ExternalSkillRegistry, FileSystemService, HistoryService, HistoryWatchManager,
+    JournalService, LaunchHistoryService, LaunchProfileService, LayoutSnapshotService,
+    McpConfigService, McpMarketService, MemoryService, NotificationService, OrchestratorService,
+    PiRpcEventBridge, PiRpcService, PlanArchiveService, PlanService, PortPreviewService,
+    ProcessMonitorService, ProjectCliHooksService, ProjectContextService, ProjectService,
+    ProviderService, QuickCommandService, ScreenshotService, SessionIndexService,
     SessionRestoreService, SettingsService, SharedMcpService, SkillLibraryService,
     SkillMarketService, SkillService, SpecService, SshCredentialService, SshFileService,
     SshMachineService, StartLocks, SystemStatsService, TaskBindingService, TaskQueueService,
@@ -2129,7 +2115,6 @@ pub fn run() {
     let session_restore_service =
         Arc::new(SessionRestoreService::new(db.clone(), app_paths.clone()));
     let layout_snapshot_service = Arc::new(LayoutSnapshotService::new(db.clone()));
-    let drama_service = Arc::new(DramaService::new(db.clone()));
 
     let popup_data_store = commands::PopupDataStore::default();
     let layout_switcher_snapshot_store = commands::LayoutSwitcherSnapshotStore::default();
@@ -2291,7 +2276,6 @@ pub fn run() {
         .manage(dsh_service.clone())
         .manage(session_restore_service)
         .manage(layout_snapshot_service)
-        .manage(drama_service)
         .manage(popup_data_store)
         .manage(layout_switcher_snapshot_store)
         .manage(quick_terminal_session_store)
@@ -3692,7 +3676,6 @@ pub fn run() {
             // Workspace 命令
             list_workspaces,
             create_workspace,
-            create_library_space,
             get_workspace,
             rename_workspace,
             delete_workspace,
@@ -4068,19 +4051,6 @@ pub fn run() {
             save_layout_snapshot,
             load_layout_snapshot,
             clear_layout_snapshot,
-            create_drama_project,
-            list_drama_projects,
-            get_drama_project,
-            update_drama_project,
-            delete_drama_project,
-            create_drama_episode,
-            list_drama_episodes,
-            update_drama_episode,
-            delete_drama_episode,
-            create_drama_shot,
-            list_drama_shots,
-            update_drama_shot,
-            delete_drama_shot,
             load_session_output,
             clear_session_output,
             prune_stale_session_outputs,

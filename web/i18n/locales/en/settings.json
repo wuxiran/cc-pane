@@ -165,12 +165,7 @@
     "title": "Experimental",
     "description": "Unstable features are managed here and retain their choices when they graduate.",
     "emptyTitle": "No experimental features",
-    "emptyDescription": "This release has no experimental options that require manual activation.",
-    "notice": "These features are still being polished and are off by default. Turning one on reveals its activity-bar entry and related pages; you can turn it off again at any time without losing generated data.",
-    "dramaStudio": "Drama studio",
-    "dramaStudioDesc": "The Drama Studio activity-bar entry and the screenplay → storyboard → shots → footage pipeline, including batch restyle (uses the media studio's provider selection).",
-    "librarySpace": "Library",
-    "librarySpaceDesc": "Activity bar “Library” entry: create an AI-maintained materials folder (default ~/CC-Panes-Library) and open a Claude Code assistant that collects, transcribes videos and organizes."
+    "emptyDescription": "This release has no experimental options that require manual activation."
   },
   "modules": {
     "title": "Modules",

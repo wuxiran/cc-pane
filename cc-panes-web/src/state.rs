@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use cc_cli_adapters::CliToolRegistry;
 use cc_panes_core::services::{
-    DramaService, ExternalSkillRegistry, FileSystemService, HistoryService, JournalService,
-    LaunchHistoryService, LaunchProfileService, LayoutSnapshotService, McpConfigService,
-    MemoryService, PlanService, ProcessMonitorService, ProjectCliHooksService, ProjectService,
-    ProviderService, QuickCommandService, RunnerService, SessionIndexService,
-    SessionRestoreService, SettingsService, SharedMcpService, SkillService, SpecService,
-    SshMachineService, TaskBindingService, TerminalBackend, TodoService, UsageStatsService,
-    UserSkillService, WorkspaceService, WorktreeService,
+    ExternalSkillRegistry, FileSystemService, HistoryService, JournalService, LaunchHistoryService,
+    LaunchProfileService, LayoutSnapshotService, McpConfigService, MemoryService, PlanService,
+    ProcessMonitorService, ProjectCliHooksService, ProjectService, ProviderService,
+    QuickCommandService, RunnerService, SessionIndexService, SessionRestoreService,
+    SettingsService, SharedMcpService, SkillService, SpecService, SshMachineService,
+    TaskBindingService, TerminalBackend, TodoService, UsageStatsService, UserSkillService,
+    WorkspaceService, WorktreeService,
 };
 
 use crate::web_auth::WebAuthStore;
@@ -35,7 +35,6 @@ pub struct AppState {
     pub task_verification_service: Arc<cc_panes_core::services::TaskVerificationService>,
     pub fork_review_service: Arc<cc_panes_core::services::ForkReviewService>,
     pub launch_history_service: Arc<LaunchHistoryService>,
-    pub drama_service: Arc<DramaService>,
     pub layout_snapshot_service: Arc<LayoutSnapshotService>,
     pub launch_profile_service: Arc<LaunchProfileService>,
     pub quick_command_service: Arc<QuickCommandService>,

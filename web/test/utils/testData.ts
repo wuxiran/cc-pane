@@ -259,9 +259,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       channels: [],
     },
     experimental: {
-      dramaStudio: false,
       skillMarket: false,
-      librarySpace: false,
     },
     performance: {
       buildParallelismEnabled: true,

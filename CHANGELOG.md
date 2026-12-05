@@ -4,6 +4,16 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.9
+
+### Removed
+
+- **Drama Studio, Library Space and canvas mode**: these experimental / decorative features have been removed from the desktop app entirely, to keep it focused on running and orchestrating coding agents.
+  - Settings → Experimental no longer has the "Drama studio" and "Library" toggles; old config files that still contain them load normally and the keys are ignored.
+  - The layout bar no longer has a "Show terminal canvas" button; the regular pane layout works exactly as before.
+  - Existing drama tables stay untouched in the local database (no longer read or written); Library folders you already created, and their files, are not deleted.
+  - The Resources library (skills, MCP, plugins) is unaffected.
+
 ## 0.13.7 - 2026-12-02
 
 Main threads: a big iPhone client upgrade — the terminal reflows to the phone's width, sessions open faster, dropped connections resume on their own, sessions can be read offline, and you can copy and upload images and files; a native Android client; a UI plugin system; MCP and skill injection for each CLI no longer writes files into arbitrary directories; fixes to the Starred view, the task orb and launch profiles.

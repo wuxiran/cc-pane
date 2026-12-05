@@ -10,7 +10,6 @@ import { useEffect, useMemo, useRef } from "react";
 import { useWallpaperStore } from "@/stores/useWallpaperStore";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useThemeStore } from "@/stores/useThemeStore";
-import { useCanvasDisplayStore } from "@/stores/useCanvasDisplayStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { collectPanels } from "@/lib/paneTree";
 import { isWallpaperOccludedByTerminalUnderlay } from "@/utils/wallpaperVideoPolicy";
@@ -46,7 +45,6 @@ export default function MainWallpaperLayer() {
   // 这边据此暂停视频。在组件内组合而非下沉 useWallpaperStore：layoutHasTerminal
   // 来自 usePanesStore，wallpaper store import panes store 有循环依赖风险。
   const isDark = useThemeStore((s) => s.isDark);
-  const canvasDisplayMode = useCanvasDisplayStore((s) => s.mode);
   const rootPane = usePanesStore((s) => s.rootPane);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const active = resolved !== null && assetUrl !== null;
@@ -68,7 +66,6 @@ export default function MainWallpaperLayer() {
   const underlayOccluded = isWallpaperOccludedByTerminalUnderlay({
     wallpaperActive: active,
     isDark,
-    canvasDisplayMode,
     layoutHasTerminal,
   });
   // 有效可见性 = 所在视图层可见 && 未被垫层完全遮挡

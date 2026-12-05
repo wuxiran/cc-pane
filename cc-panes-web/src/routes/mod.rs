@@ -4,7 +4,6 @@ pub mod agent_sessions;
 pub mod attachments;
 pub mod automations;
 pub mod device;
-pub mod drama;
 pub mod fork_review;
 pub mod git;
 pub mod history;
@@ -97,28 +96,6 @@ pub fn build_router(state: AppState) -> Router {
             post(terminal::release_session),
         )
         .route("/api/sessions/{id}", delete(terminal::kill_session))
-        .route("/api/drama/projects", post(drama::create_project))
-        .route("/api/drama/projects", get(drama::list_projects))
-        .route("/api/drama/projects/{drama_id}", get(drama::get_project))
-        .route("/api/drama/projects/{drama_id}", put(drama::update_project))
-        .route(
-            "/api/drama/projects/{drama_id}",
-            delete(drama::delete_project),
-        )
-        .route("/api/drama/episodes", post(drama::create_episode))
-        .route("/api/drama/episodes", get(drama::list_episodes))
-        .route(
-            "/api/drama/episodes/{episode_id}",
-            put(drama::update_episode),
-        )
-        .route(
-            "/api/drama/episodes/{episode_id}",
-            delete(drama::delete_episode),
-        )
-        .route("/api/drama/shots", post(drama::create_shot))
-        .route("/api/drama/shots", get(drama::list_shots))
-        .route("/api/drama/shots/{shot_id}", put(drama::update_shot))
-        .route("/api/drama/shots/{shot_id}", delete(drama::delete_shot))
         .route("/api/launch-history", get(history::list_launch_history))
         .route("/api/launch-history", post(history::add_launch_history))
         .route("/api/launch-history", delete(history::clear_launch_history))
