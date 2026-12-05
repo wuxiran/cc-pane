@@ -86,6 +86,7 @@ impl SettingsService {
     pub fn update_settings(&self, mut new_settings: AppSettings) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         new_settings.main_window = current.main_window.clone();
+        new_settings.wallpaper.keep_legacy_from(&current.wallpaper);
         new_settings.merge_missing_defaults();
         self.save_to_file(&new_settings)?;
         info!("Settings updated and saved");
@@ -257,12 +258,13 @@ language = "en-US"
         assert_eq!(service.get_settings().general.language, "en-US");
     }
 
-    /// 老用户升级路径：磁盘上的 config.toml 是加 music.pauseWhenUnfocused **之前**写的。
-    /// 光有 `#[serde(default)]` 不足以证明这条路能走通——load_from_file 的解析失败会被
-    /// `unwrap_or_default()` 静默吞掉，只看 wallpaper 字段有默认值会误判为通过。
-    /// 所以这里同时断言老配置里的其它值确实被读到了（= 真的解析成功，不是回落默认）。
+    /// 老用户升级路径：磁盘上的 config.toml 还带着视频壁纸和背景音乐（已移到
+    /// live-wallpaper 插件）。光有 `#[serde(default)]` 不足以证明这条路能走通——
+    /// load_from_file 的解析失败会被静默吞掉，只看 wallpaper 字段有默认值会误判为通过。
+    /// 所以这里同时断言老配置里的其它值确实被读到了（= 真的解析成功，不是回落默认），
+    /// 并且之后任何一次保存都把旧的视频 / 音乐键原样写回，留给插件交接读取。
     #[test]
-    fn legacy_config_toml_without_music_pause_field_loads_without_data_loss() {
+    fn legacy_config_toml_with_video_and_music_loads_and_keeps_them_on_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_config_path(&dir);
         std::fs::write(
@@ -297,27 +299,31 @@ autoplay = true
         )
         .unwrap();
 
-        let service = SettingsService::new_with_config_path(path);
+        let service = SettingsService::new_with_config_path(path.clone());
         let settings = service.get_settings();
 
         // 真的解析成功（不是解析失败后回落默认）
         assert_eq!(settings.general.language, "en-US");
         assert!(settings.wallpaper.enabled);
+        assert_eq!(settings.wallpaper.kind, "video");
         assert_eq!(settings.wallpaper.file.as_deref(), Some("old-clip.mp4"));
         assert_eq!(settings.wallpaper.opacity, 0.8);
         assert_eq!(settings.wallpaper.terminal_opacity, 0.5);
-        assert_eq!(
-            settings.wallpaper.music.file.as_deref(),
-            Some("old-bgm.mp3")
-        );
-        assert_eq!(settings.wallpaper.music.volume, 0.3);
-        // 视频的失焦暂停保持原样，音乐的新字段落到 false
-        assert!(settings.wallpaper.video.pause_when_unfocused);
-        assert!(!settings.wallpaper.music.pause_when_unfocused);
         // 老配置没有 glassBlur：落 0，壁纸之上不再叠面板玻璃模糊
         assert_eq!(settings.wallpaper.glass_blur, 0.0);
-        // 老配置没有 useVideoAudio：落 false，仍走 music.file
-        assert!(!settings.wallpaper.music.use_video_audio);
+
+        // 前端提交的设置不带旧子表（界面已无入口）：保存后磁盘上仍在
+        let mut incoming = settings.clone();
+        incoming.wallpaper.legacy_video = None;
+        incoming.wallpaper.legacy_music = None;
+        service.update_settings(incoming).unwrap();
+        service.update_main_window(|_| {}).unwrap();
+        let raw: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let wallpaper = &raw["wallpaper"];
+        assert_eq!(wallpaper["kind"].as_str(), Some("video"));
+        assert_eq!(wallpaper["video"]["powerSaver"].as_str(), Some("never"));
+        assert_eq!(wallpaper["music"]["file"].as_str(), Some("old-bgm.mp3"));
+        assert_eq!(wallpaper["music"]["volume"].as_float(), Some(0.3));
     }
 
     #[test]

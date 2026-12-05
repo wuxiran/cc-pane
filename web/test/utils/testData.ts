@@ -237,21 +237,6 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       dim: 0.35,
       terminalOpacity: 0.85,
       glassBlur: 0,
-      video: {
-        autoplay: true,
-        playbackRate: 1,
-        pauseWhenUnfocused: true,
-        powerSaver: "auto",
-      },
-      music: {
-        enabled: false,
-        file: null,
-        volume: 0.5,
-        loopPlayback: true,
-        autoplay: true,
-        pauseWhenUnfocused: false,
-        useVideoAudio: false,
-      },
     },
     im: {
       enabled: false,

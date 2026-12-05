@@ -254,7 +254,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     searchEntries: [
       { id: "media", titleKey: "wallpaperImage", descriptionKey: "wallpaperImageHint", keywordsKey: "searchKeywords.wallpaper", targetSectionId: "wallpaper-root" },
       { id: "sliders", titleKey: "wallpaperOpacity", descriptionKey: "wallpaperTerminalOpacityHint", targetSectionId: "wallpaper-sliders" },
-      { id: "music", titleKey: "wallpaperMusicEnabled", descriptionKey: "wallpaperMusicPauseUnfocusedHint", targetSectionId: "wallpaper-music" },
     ],
     availability: "tauri",
   },

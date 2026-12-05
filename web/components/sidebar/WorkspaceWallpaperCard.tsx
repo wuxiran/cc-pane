@@ -1,6 +1,7 @@
 // 工作空间壁纸三态入口（inherit / custom / off），挂在运行环境 Sheet 底部。
 // 即时保存（refreshWorkspace → saveWorkspace），独立于面板的 dirty 快照逻辑。
 //
+// 只覆盖静态图片壁纸；视频 / 音乐在 live-wallpaper 插件里设置。
 // custom 语义：以全局为底**逐字段浅覆盖**——每个参数单独一个「覆盖」勾选框，
 // 不勾 = 该字段不写进 config（回落全局），勾上才写。滑杆拖动期间走本地草稿 +
 // 防抖落盘，避免每一步都打一次 saveWorkspace。
@@ -9,7 +10,6 @@ import { useTranslation } from "react-i18next";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import WallpaperSliderRow, { formatPercent } from "@/components/settings/WallpaperSliderRow";
 import { useWorkspacesStore, useSettingsStore } from "@/stores";
 import { wallpaperService } from "@/services";
@@ -18,7 +18,6 @@ import { getErrorMessage } from "@/utils";
 import { DEFAULT_WALLPAPER } from "@/utils/wallpaper";
 import type {
   WallpaperOverrideConfig,
-  WallpaperPowerSaver,
   WallpaperSettings,
   Workspace,
   WorkspaceWallpaperOverrideMode,
@@ -30,8 +29,6 @@ interface WorkspaceWallpaperCardProps {
 
 const MODES: WorkspaceWallpaperOverrideMode[] = ["inherit", "custom", "off"];
 const SAVE_DEBOUNCE_MS = 300;
-
-type NestedGroup = "video" | "music";
 
 export default function WorkspaceWallpaperCard({ workspace }: WorkspaceWallpaperCardProps) {
   const { t } = useTranslation(["sidebar", "common"]);
@@ -110,17 +107,6 @@ export default function WorkspaceWallpaperCard({ workspace }: WorkspaceWallpaper
     const next = { ...config } as Record<string, unknown>;
     if (value === undefined) delete next[key];
     else next[key] = value;
-    applyConfig(next as WallpaperOverrideConfig);
-  }
-
-  function setNestedField(group: NestedGroup, key: string, value: unknown) {
-    const next = { ...config } as Record<string, unknown>;
-    const nested = { ...((next[group] as Record<string, unknown> | undefined) ?? {}) };
-    if (value === undefined) delete nested[key];
-    else nested[key] = value;
-    // 空对象要删掉，否则序列化出一个无意义的 {} 覆盖块
-    if (Object.keys(nested).length === 0) delete next[group];
-    else next[group] = nested;
     applyConfig(next as WallpaperOverrideConfig);
   }
 
@@ -240,90 +226,6 @@ export default function WorkspaceWallpaperCard({ workspace }: WorkspaceWallpaper
     );
   }
 
-  function nestedSliderField(
-    group: NestedGroup,
-    key: string,
-    text: string,
-    min: number,
-    max: number,
-    step: number,
-    format: (value: number) => string,
-  ) {
-    const nested = config[group] as Record<string, unknown> | undefined;
-    const overridden = nested?.[key] !== undefined;
-    const value =
-      (nested?.[key] as number | undefined) ??
-      ((base[group] as unknown as Record<string, number>)[key] ?? 0);
-    return overrideRow(
-      overridden,
-      (checked) => setNestedField(group, key, checked ? value : undefined),
-      <WallpaperSliderRow
-        label={text}
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        format={format}
-        disabled={!overridden}
-        className="w-28"
-        onChange={(next) => setNestedField(group, key, next)}
-      />,
-    );
-  }
-
-  function nestedToggleField(group: NestedGroup, key: string, text: string) {
-    const nested = config[group] as Record<string, unknown> | undefined;
-    const overridden = nested?.[key] !== undefined;
-    const value =
-      (nested?.[key] as boolean | undefined) ??
-      ((base[group] as unknown as Record<string, boolean>)[key] ?? false);
-    return overrideRow(
-      overridden,
-      (checked) => setNestedField(group, key, checked ? value : undefined),
-      <label className="flex items-center justify-between gap-3 text-[length:var(--text-row)] text-[var(--app-text-primary)]">
-        <span>{text}</span>
-        <input
-          type="checkbox"
-          checked={value}
-          disabled={!overridden}
-          className="h-4 w-4 cursor-default disabled:cursor-not-allowed"
-          style={{ accentColor: "var(--app-accent)" }}
-          onChange={(event) => setNestedField(group, key, event.target.checked)}
-        />
-      </label>,
-    );
-  }
-
-  function powerSaverField() {
-    const nested = config.video;
-    const overridden = nested?.powerSaver !== undefined;
-    const value = nested?.powerSaver ?? base.video.powerSaver;
-    return overrideRow(
-      overridden,
-      (checked) => setNestedField("video", "powerSaver", checked ? value : undefined),
-      <div className="flex items-center justify-between gap-3">
-        <Label>{label("videoPowerSaver", "省电策略")}</Label>
-        <select
-          value={value}
-          disabled={!overridden}
-          className="h-8 w-28 rounded-md px-2 text-[length:var(--text-small)] outline-none disabled:cursor-not-allowed"
-          style={{
-            background: "var(--app-input-bg)",
-            border: "1px solid var(--app-border)",
-            color: "var(--app-text-primary)",
-          }}
-          onChange={(event) =>
-            setNestedField("video", "powerSaver", event.target.value as WallpaperPowerSaver)
-          }
-        >
-          <option value="auto">{label("videoPowerSaver_auto", "自动")}</option>
-          <option value="always">{label("videoPowerSaver_always", "始终省电")}</option>
-          <option value="never">{label("videoPowerSaver_never", "始终播放")}</option>
-        </select>
-      </div>,
-    );
-  }
-
   const groupClass = "mt-3 flex flex-col gap-2 border-t border-[var(--app-border)] pt-3";
   const groupTitleClass = "text-[length:var(--text-caption)] font-semibold uppercase tracking-wide text-[var(--app-text-tertiary)]";
 
@@ -391,44 +293,6 @@ export default function WorkspaceWallpaperCard({ workspace }: WorkspaceWallpaper
               formatPercent,
             )}
             {sliderField("glassBlur", label("glassBlur", "面板玻璃模糊"), 0, 24, 1, (v) => `${v}px`)}
-          </div>
-
-          <div className={groupClass}>
-            <p className={groupTitleClass}>{label("videoTitle", "视频")}</p>
-            {nestedToggleField("video", "autoplay", label("videoAutoplay", "自动播放"))}
-            {nestedToggleField(
-              "video",
-              "pauseWhenUnfocused",
-              label("videoPauseUnfocused", "失焦时暂停"),
-            )}
-            {nestedSliderField(
-              "video",
-              "playbackRate",
-              label("videoRate", "播放速度"),
-              0.25,
-              2,
-              0.25,
-              (v) => `${v}x`,
-            )}
-            {powerSaverField()}
-          </div>
-
-          <div className={groupClass}>
-            <p className={groupTitleClass}>{label("musicTitle", "背景音乐")}</p>
-            {nestedToggleField("music", "enabled", label("musicEnabled", "启用"))}
-            {nestedSliderField("music", "volume", label("musicVolume", "音量"), 0, 1, 0.05, formatPercent)}
-            {nestedToggleField("music", "loopPlayback", label("musicLoop", "循环播放"))}
-            {nestedToggleField("music", "autoplay", label("musicAutoplay", "自动播放"))}
-            {nestedToggleField(
-              "music",
-              "pauseWhenUnfocused",
-              label("musicPauseUnfocused", "失焦时暂停"),
-            )}
-            {nestedToggleField(
-              "music",
-              "useVideoAudio",
-              label("musicUseVideoAudio", "用视频自带的声音"),
-            )}
           </div>
         </>
       )}

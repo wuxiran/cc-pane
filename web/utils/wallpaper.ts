@@ -17,21 +17,6 @@ export const DEFAULT_WALLPAPER: WallpaperSettings = {
   dim: 0.35,
   terminalOpacity: 0.85,
   glassBlur: 0,
-  video: {
-    autoplay: true,
-    playbackRate: 1,
-    pauseWhenUnfocused: true,
-    powerSaver: "auto",
-  },
-  music: {
-    enabled: false,
-    file: null,
-    volume: 0.5,
-    loopPlayback: true,
-    autoplay: true,
-    pauseWhenUnfocused: false,
-    useVideoAudio: false,
-  },
 };
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -47,36 +32,31 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback
 export function clampWallpaper(settings: WallpaperSettings): WallpaperSettings {
   return {
     ...settings,
-    kind: oneOf(settings.kind, ["none", "image", "video"] as const, "none"),
+    // 老配置的 "video" 已移到 live-wallpaper 插件：核心按没有壁纸处理
+    kind: oneOf(settings.kind, ["none", "image"] as const, "none"),
     fit: oneOf(settings.fit, ["cover", "contain", "tile", "center"] as const, "cover"),
     opacity: clampNumber(settings.opacity, 0.1, 1, 1),
     blur: clampNumber(settings.blur, 0, 64, 0),
     dim: clampNumber(settings.dim, 0, 0.9, 0.35),
     terminalOpacity: clampNumber(settings.terminalOpacity, 0, 1, 0.85),
     glassBlur: clampNumber(settings.glassBlur, 0, 24, 0),
-    video: {
-      ...settings.video,
-      playbackRate: clampNumber(settings.video.playbackRate, 0.25, 2, 1),
-      powerSaver: oneOf(settings.video.powerSaver, ["auto", "always", "never"] as const, "auto"),
-    },
-    music: {
-      ...settings.music,
-      volume: clampNumber(settings.music.volume, 0, 1, 0.5),
-    },
   };
 }
 
-/** 逐字段浅覆盖：partial 里为 undefined 的字段回落 base；video/music 也逐字段 */
+/**
+ * 逐字段浅覆盖：partial 里为 undefined 的字段回落 base。老 workspace.json 可能还带着
+ * video / music 覆盖（已移到插件），只取核心认识的字段，多余的键丢掉。
+ */
 function mergeWallpaper(
   base: WallpaperSettings,
   partial: WallpaperOverrideConfig,
 ): WallpaperSettings {
-  return {
-    ...base,
-    ...definedFields(partial),
-    video: { ...base.video, ...definedFields(partial.video ?? {}) },
-    music: { ...base.music, ...definedFields(partial.music ?? {}) },
-  } as WallpaperSettings;
+  const overrides = definedFields(partial) as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...base };
+  for (const key of Object.keys(base)) {
+    if (key in overrides) merged[key] = overrides[key];
+  }
+  return merged as unknown as WallpaperSettings;
 }
 
 function definedFields<T extends object>(value: T): Partial<T> {
@@ -87,27 +67,6 @@ function definedFields<T extends object>(value: T): Partial<T> {
     }
   }
   return out;
-}
-
-/** 音乐源判定结果：videoAudio = 复用视频的 asset URL；file = 需按音频单独解析的文件名 */
-export type WallpaperMusicSource =
-  | { kind: "videoAudio" }
-  | { kind: "file"; file: string }
-  | null;
-
-/**
- * 判定 BGM 从哪来。抽成纯函数是为了能独立单测——store 的 recompute 里
- * 混着 Tauri 调用，那段分支不好覆盖。
- *
- * useVideoAudio 只在 kind=video 时成立：图片壁纸没有音轨可用，
- * 此时回落到 music.file，避免勾了开关就彻底没声还找不到原因。
- */
-export function resolveMusicSource(settings: WallpaperSettings): WallpaperMusicSource {
-  if (!settings.music.enabled) return null;
-  if (settings.music.useVideoAudio && settings.kind === "video") {
-    return { kind: "videoAudio" };
-  }
-  return settings.music.file ? { kind: "file", file: settings.music.file } : null;
 }
 
 /**

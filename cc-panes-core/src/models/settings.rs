@@ -207,16 +207,23 @@ impl AppSettings {
     }
 }
 
-/// 主区壁纸设置。
+/// 主区壁纸设置（静态图片）。
 ///
 /// 每个字段都必须带 `#[serde(default)]`：老 config.toml 不含 [wallpaper] 子键时
 /// 反序列化要能整体回落默认，缺任何一个 default 都会让老配置升级直接失败。
+///
+/// 视频壁纸与背景音乐已移到官方插件 `live-wallpaper`（`plugins/live-wallpaper`）。
+/// 老配置里的 `kind = "video"`、`[wallpaper.video]`、`[wallpaper.music]` 照常能读：
+/// `kind` 原样保留（核心把 `"video"` 当作没有壁纸），两个子表作为不透明的
+/// `legacy_video` / `legacy_music` 原样写回——启动时的插件数据交接
+/// （`plugin_legacy_wallpaper`）按原始 TOML 读这些键，不能在交接前被任何一次
+/// 保存（窗口几何、设置页）抹掉。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WallpaperSettings {
     #[serde(default)]
     pub enabled: bool,
-    /// "none" | "image" | "video"
+    /// "none" | "image"；`"video"` 只出现在老配置里，核心按没有壁纸处理
     #[serde(default = "default_wallpaper_kind")]
     pub kind: String,
     /// wallpapers_dir 下的相对文件名（受控 uuid 文件名），不存绝对路径
@@ -238,57 +245,16 @@ pub struct WallpaperSettings {
     #[serde(default = "default_wallpaper_terminal_opacity")]
     pub terminal_opacity: f64,
     /// 面板玻璃模糊 px 0..=24：壁纸激活时面板背景变透明，面板自身的
-    /// `backdrop-filter: blur(--app-glass-blur)` 会直接糊在壁纸上（视频会被糊没）。
+    /// `backdrop-filter: blur(--app-glass-blur)` 会直接糊在壁纸上。
     /// 这个值在壁纸激活时接管该 token，默认 0 = 壁纸之上不再叠玻璃模糊。
     #[serde(default)]
     pub glass_blur: f64,
-    #[serde(default)]
-    pub video: WallpaperVideoSettings,
-    #[serde(default)]
-    pub music: WallpaperMusicSettings,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WallpaperVideoSettings {
-    #[serde(default = "default_true")]
-    pub autoplay: bool,
-    /// 0.25..=2.0
-    #[serde(default = "default_wallpaper_playback_rate")]
-    pub playback_rate: f64,
-    #[serde(default = "default_true")]
-    pub pause_when_unfocused: bool,
-    /// "auto" | "always" | "never"
-    #[serde(default = "default_wallpaper_power_saver")]
-    pub power_saver: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WallpaperMusicSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    /// wallpapers_dir 下的相对文件名
-    #[serde(default)]
-    pub file: Option<String>,
-    /// 0..=1
-    #[serde(default = "default_wallpaper_music_volume")]
-    pub volume: f64,
-    #[serde(default = "default_true")]
-    pub loop_playback: bool,
-    #[serde(default = "default_true")]
-    pub autoplay: bool,
-    /// 失焦是否暂停。**独立于 video.pauseWhenUnfocused**：BGM 属全局氛围，
-    /// 切走窗口未必想停，所以默认 false（老配置升级后音乐不再随失焦暂停）。
-    #[serde(default)]
-    pub pause_when_unfocused: bool,
-    /// 用视频壁纸自带的音轨当 BGM（仅 kind=video 有意义），忽略 `file`。
-    ///
-    /// 实现走**独立 audio 元素喂同一个文件**，不给 `<video>` 解除静音：
-    /// 有声 video 的 autoplay 会被浏览器拒掉（整个视频停在首帧），
-    /// 且省电策略一暂停视频声音就断。独立 audio 才能复用音乐的手势兜底与暂停规则。
-    #[serde(default)]
-    pub use_video_audio: bool,
+    /// 旧版视频壁纸设置（`[wallpaper.video]`），核心不再使用，只原样保留。
+    #[serde(default, rename = "video", skip_serializing_if = "Option::is_none")]
+    pub legacy_video: Option<serde_json::Value>,
+    /// 旧版背景音乐设置（`[wallpaper.music]`），核心不再使用，只原样保留。
+    #[serde(default, rename = "music", skip_serializing_if = "Option::is_none")]
+    pub legacy_music: Option<serde_json::Value>,
 }
 
 /// 工作空间壁纸覆盖配置：**每个字段都是 Option**，未设 = 回落全局。
@@ -296,6 +262,8 @@ pub struct WallpaperMusicSettings {
 /// 不能复用 `WallpaperSettings`：它每个字段都带 `serde(default)`，部分覆盖一旦
 /// 经 Rust 反序列化就会被补成完整对象写回 workspace.json，
 /// 「未设字段回落全局」的语义会在第一次保存后永久失效。
+///
+/// 老 workspace.json 里的 `video` / `music` 覆盖（动态壁纸已移到插件）读入时忽略。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WallpaperOverrideConfig {
@@ -317,42 +285,6 @@ pub struct WallpaperOverrideConfig {
     pub terminal_opacity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass_blur: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub video: Option<WallpaperVideoOverride>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub music: Option<WallpaperMusicOverride>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WallpaperVideoOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autoplay: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playback_rate: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pause_when_unfocused: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power_saver: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WallpaperMusicOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loop_playback: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autoplay: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pause_when_unfocused: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub use_video_audio: Option<bool>,
 }
 
 impl Default for WallpaperSettings {
@@ -367,39 +299,15 @@ impl Default for WallpaperSettings {
             dim: default_wallpaper_dim(),
             terminal_opacity: default_wallpaper_terminal_opacity(),
             glass_blur: 0.0,
-            video: WallpaperVideoSettings::default(),
-            music: WallpaperMusicSettings::default(),
-        }
-    }
-}
-
-impl Default for WallpaperVideoSettings {
-    fn default() -> Self {
-        Self {
-            autoplay: true,
-            playback_rate: default_wallpaper_playback_rate(),
-            pause_when_unfocused: true,
-            power_saver: default_wallpaper_power_saver(),
-        }
-    }
-}
-
-impl Default for WallpaperMusicSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            file: None,
-            volume: default_wallpaper_music_volume(),
-            loop_playback: true,
-            autoplay: true,
-            pause_when_unfocused: false,
-            use_video_audio: false,
+            legacy_video: None,
+            legacy_music: None,
         }
     }
 }
 
 impl WallpaperSettings {
     pub fn merge_missing_defaults(&mut self) {
+        // "video" 是老配置的值：原样保留给插件交接，核心当作没有壁纸
         if !matches!(self.kind.as_str(), "none" | "image" | "video") {
             self.kind = default_wallpaper_kind();
         }
@@ -421,17 +329,37 @@ impl WallpaperSettings {
         if !self.glass_blur.is_finite() || !(0.0..=24.0).contains(&self.glass_blur) {
             self.glass_blur = 0.0;
         }
-        if !self.video.playback_rate.is_finite()
-            || !(0.25..=2.0).contains(&self.video.playback_rate)
-        {
-            self.video.playback_rate = default_wallpaper_playback_rate();
+        // TOML 存不了 null：前端往返时万一带进 null，保存会整份失败
+        for legacy in [&mut self.legacy_video, &mut self.legacy_music] {
+            if let Some(value) = legacy.as_mut() {
+                strip_json_nulls(value);
+            }
         }
-        if !matches!(self.video.power_saver.as_str(), "auto" | "always" | "never") {
-            self.video.power_saver = default_wallpaper_power_saver();
+    }
+
+    /// 前端提交的设置不带（或带丢了）旧版视频 / 音乐子表时，沿用当前值：
+    /// 这两块只为插件交接原样保留，界面上已没有入口改它们。
+    pub fn keep_legacy_from(&mut self, current: &WallpaperSettings) {
+        if self.legacy_video.is_none() {
+            self.legacy_video = current.legacy_video.clone();
         }
-        if !self.music.volume.is_finite() || !(0.0..=1.0).contains(&self.music.volume) {
-            self.music.volume = default_wallpaper_music_volume();
+        if self.legacy_music.is_none() {
+            self.legacy_music = current.legacy_music.clone();
         }
+    }
+}
+
+fn strip_json_nulls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.retain(|_, entry| !entry.is_null());
+            map.values_mut().for_each(strip_json_nulls);
+        }
+        serde_json::Value::Array(items) => {
+            items.retain(|entry| !entry.is_null());
+            items.iter_mut().for_each(strip_json_nulls);
+        }
+        _ => {}
     }
 }
 
@@ -453,18 +381,6 @@ fn default_wallpaper_dim() -> f64 {
 
 fn default_wallpaper_terminal_opacity() -> f64 {
     0.85
-}
-
-fn default_wallpaper_playback_rate() -> f64 {
-    1.0
-}
-
-fn default_wallpaper_power_saver() -> String {
-    "auto".to_string()
-}
-
-fn default_wallpaper_music_volume() -> f64 {
-    0.5
 }
 
 /// 代理设置
@@ -2277,8 +2193,8 @@ mod tests {
 
         assert!(!settings.wallpaper.enabled);
         assert_eq!(settings.wallpaper.kind, "none");
-        assert_eq!(settings.wallpaper.video.power_saver, "auto");
-        assert_eq!(settings.wallpaper.music.volume, 0.5);
+        assert!(settings.wallpaper.legacy_video.is_none());
+        assert!(settings.wallpaper.legacy_music.is_none());
 
         assert!(settings.update.notify_enabled);
         assert_eq!(settings.update.skipped_version, None);
@@ -2295,8 +2211,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_deserializes_partial_config_with_missing_nested_blocks() {
-        // 只写了顶层字段、缺 video/music 子块：逐字段回落默认。
+    fn wallpaper_deserializes_partial_config() {
         let toml_str = r#"
             enabled = true
             kind = "image"
@@ -2306,8 +2221,81 @@ mod tests {
         assert!(settings.enabled);
         assert_eq!(settings.file.as_deref(), Some("abc.png"));
         assert_eq!(settings.fit, "cover");
-        assert!(settings.video.autoplay);
-        assert!(settings.music.loop_playback);
+        assert!(settings.legacy_video.is_none());
+        let out = toml::to_string(&settings).expect("serialize");
+        assert!(!out.contains("video"), "{out}");
+        assert!(!out.contains("music"), "{out}");
+    }
+
+    /// 动态壁纸移到 live-wallpaper 插件后，老 config.toml 里的视频 / 音乐配置
+    /// 照常能读，而且原样写回：启动时的插件交接按原始 TOML 读它们，不能被一次保存抹掉。
+    #[test]
+    fn legacy_video_and_music_wallpaper_config_loads_and_roundtrips() {
+        let toml_str = r#"
+[wallpaper]
+enabled = true
+kind = "video"
+file = "abc.mp4"
+opacity = 0.8
+
+[wallpaper.video]
+autoplay = true
+playbackRate = 1.5
+powerSaver = "never"
+
+[wallpaper.music]
+enabled = true
+file = "song.mp3"
+volume = 0.4
+loopPlayback = false
+"#;
+        let mut settings: AppSettings = toml::from_str(toml_str).expect("legacy wallpaper");
+        settings.merge_missing_defaults();
+        assert!(settings.wallpaper.enabled);
+        assert_eq!(settings.wallpaper.kind, "video");
+        assert_eq!(settings.wallpaper.file.as_deref(), Some("abc.mp4"));
+        assert_eq!(settings.wallpaper.opacity, 0.8);
+
+        let out = toml::to_string_pretty(&settings).expect("serialize settings");
+        let raw: toml::Value = toml::from_str(&out).expect("reparse");
+        let wallpaper = &raw["wallpaper"];
+        assert_eq!(wallpaper["kind"].as_str(), Some("video"));
+        assert_eq!(wallpaper["video"]["playbackRate"].as_float(), Some(1.5));
+        assert_eq!(wallpaper["video"]["powerSaver"].as_str(), Some("never"));
+        assert_eq!(wallpaper["music"]["file"].as_str(), Some("song.mp3"));
+        assert_eq!(wallpaper["music"]["volume"].as_float(), Some(0.4));
+        assert_eq!(wallpaper["music"]["loopPlayback"].as_bool(), Some(false));
+
+        // 走一遍前端 JSON 往返（get_settings → update_settings）后同样保留
+        let json = serde_json::to_string(&settings).expect("to json");
+        let back: AppSettings = serde_json::from_str(&json).expect("from json");
+        assert_eq!(back.wallpaper.legacy_music, settings.wallpaper.legacy_music);
+    }
+
+    #[test]
+    fn legacy_wallpaper_blocks_survive_frontend_saves_without_them() {
+        let current: WallpaperSettings = toml::from_str(
+            "kind = \"video\"\n[video]\nautoplay = false\n[music]\nenabled = true\n",
+        )
+        .expect("legacy");
+        let mut incoming = WallpaperSettings::default();
+        incoming.keep_legacy_from(&current);
+        assert_eq!(incoming.legacy_video, current.legacy_video);
+        assert_eq!(incoming.legacy_music, current.legacy_music);
+    }
+
+    #[test]
+    fn legacy_wallpaper_nulls_are_stripped_so_toml_can_save() {
+        let mut settings = WallpaperSettings {
+            legacy_music: Some(serde_json::json!({ "enabled": true, "file": null })),
+            ..WallpaperSettings::default()
+        };
+        settings.merge_missing_defaults();
+        assert_eq!(
+            settings.legacy_music,
+            Some(serde_json::json!({ "enabled": true }))
+        );
+        toml::to_string(&settings).expect("serializes without nulls");
     }
 
     #[test]
@@ -2331,27 +2319,20 @@ mod tests {
     fn wallpaper_override_config_keeps_unset_fields_absent_through_roundtrip() {
         // 关键：部分覆盖经 Rust 反序列化 + 再序列化后，未设字段必须仍然缺席，
         // 否则前端 resolveWallpaper 的「未设回落全局」在第一次保存后就失效。
-        let json = r#"{"enabled":true,"kind":"image","file":"ws.png","music":{"pauseWhenUnfocused":true}}"#;
+        let json = r#"{"enabled":true,"kind":"image","file":"ws.png"}"#;
         let config: WallpaperOverrideConfig = serde_json::from_str(json).expect("partial override");
 
         assert_eq!(config.enabled, Some(true));
         assert!(config.dim.is_none());
-        assert!(config.video.is_none());
-        assert_eq!(
-            config.music.as_ref().and_then(|m| m.pause_when_unfocused),
-            Some(true)
-        );
-        assert!(config.music.as_ref().and_then(|m| m.volume).is_none());
 
         let out = serde_json::to_string(&config).expect("serialize override");
         assert!(!out.contains("dim"), "未设字段不应被补进序列化结果: {out}");
         assert!(!out.contains("terminalOpacity"), "{out}");
-        assert!(!out.contains("\"video\""), "{out}");
-        assert!(out.contains("pauseWhenUnfocused"));
+        assert!(out.contains("\"file\":\"ws.png\""));
     }
 
     /// 老 workspace.json 是被旧代码（config: WallpaperSettings）写出的**完整**对象，
-    /// 换成部分覆盖结构后必须仍能读进来，不能让老工作空间的壁纸设置炸掉。
+    /// 还可能带已移到插件的 video / music 覆盖：必须仍能读进来，多余的键忽略。
     #[test]
     fn legacy_full_override_config_still_deserializes() {
         let json = r#"{
@@ -2361,41 +2342,11 @@ mod tests {
             "music":{"enabled":false,"file":null,"volume":0.5,"loopPlayback":true,"autoplay":true}
         }"#;
         let config: WallpaperOverrideConfig = serde_json::from_str(json).expect("legacy override");
-
+        assert_eq!(config.enabled, Some(true));
         assert_eq!(config.file.as_deref(), Some("ws.png"));
         assert_eq!(config.dim, Some(0.35));
-        assert_eq!(
-            config.video.as_ref().unwrap().power_saver.as_deref(),
-            Some("auto")
-        );
-        // 老结构没有 music.pauseWhenUnfocused，读进来是 None（= 不覆盖，回落全局）
-        assert!(config
-            .music
-            .as_ref()
-            .unwrap()
-            .pause_when_unfocused
-            .is_none());
-    }
-
-    #[test]
-    fn wallpaper_override_config_supports_full_parameter_override() {
-        let json = r#"{
-            "opacity":0.5,"blur":12.0,"dim":0.7,"terminalOpacity":0.4,
-            "video":{"playbackRate":0.5,"pauseWhenUnfocused":false},
-            "music":{"volume":0.2,"pauseWhenUnfocused":true}
-        }"#;
-        let config: WallpaperOverrideConfig = serde_json::from_str(json).expect("full override");
-
-        assert_eq!(config.opacity, Some(0.5));
-        assert_eq!(config.blur, Some(12.0));
-        assert_eq!(config.dim, Some(0.7));
-        assert_eq!(config.terminal_opacity, Some(0.4));
-        assert_eq!(config.video.as_ref().unwrap().playback_rate, Some(0.5));
-        assert_eq!(
-            config.video.as_ref().unwrap().pause_when_unfocused,
-            Some(false)
-        );
-        assert_eq!(config.music.as_ref().unwrap().volume, Some(0.2));
+        let out = serde_json::to_string(&config).expect("serialize override");
+        assert!(!out.contains("video") && !out.contains("music"), "{out}");
     }
 
     #[test]
@@ -2409,9 +2360,6 @@ mod tests {
             terminal_opacity: -1.0,
             ..WallpaperSettings::default()
         };
-        settings.video.playback_rate = 10.0;
-        settings.video.power_saver = "eco".to_string();
-        settings.music.volume = 2.0;
 
         settings.merge_missing_defaults();
 
@@ -2421,9 +2369,6 @@ mod tests {
         assert_eq!(settings.blur, 0.0);
         assert_eq!(settings.dim, 0.35);
         assert_eq!(settings.terminal_opacity, 0.85);
-        assert_eq!(settings.video.playback_rate, 1.0);
-        assert_eq!(settings.video.power_saver, "auto");
-        assert_eq!(settings.music.volume, 0.5);
     }
 
     /// terminalOpacity 下限从 0.3 放宽到 0：0 = 全透明，字直接浮在壁纸上。

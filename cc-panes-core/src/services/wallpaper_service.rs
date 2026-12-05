@@ -1,4 +1,6 @@
-//! 壁纸文件管理：导入 / 列表 / 删除 / 解析 asset 路径。
+//! 壁纸文件管理：导入 / 列表 / 删除 / 解析 asset 路径。只管静态图片——视频壁纸和
+//! 背景音乐已移到官方插件 live-wallpaper（媒体存在插件自己的 plugin-data 里）。
+//! wallpapers_dir 里老版本留下的视频 / 音频文件不再列出，也不再能解析成 asset 地址。
 //!
 //! `assetProtocol.scope` 是 `**` 全放行，安全必须在这里兜（与 ccchan
 //! `resolve_user_spritesheet` 同一范式）：只接受 wallpapers_dir 下的相对文件名、
@@ -12,12 +14,8 @@ use crate::utils::error::AppError;
 use crate::utils::AppResult;
 
 const WALLPAPER_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "avif"];
-const WALLPAPER_VIDEO_EXTENSIONS: &[&str] = &["mp4", "webm"];
-const WALLPAPER_AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "ogg", "wav", "flac"];
 
 const WALLPAPER_IMAGE_MAX_BYTES: u64 = 32 * 1024 * 1024;
-const WALLPAPER_VIDEO_MAX_BYTES: u64 = 512 * 1024 * 1024;
-const WALLPAPER_AUDIO_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 壁纸库中的一个文件
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,7 +23,7 @@ const WALLPAPER_AUDIO_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub struct WallpaperFileInfo {
     /// wallpapers_dir 下的相对文件名
     pub name: String,
-    /// "image" | "video" | "audio"
+    /// 目前只有 "image"
     pub kind: String,
     pub size_bytes: u64,
 }
@@ -154,25 +152,23 @@ fn extension_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn unsupported_kind(kind: &str) -> AppError {
+    AppError::from(format!(
+        "unsupported wallpaper kind '{kind}'; expected image (video wallpapers and music moved to the live-wallpaper plugin)"
+    ))
+}
+
 fn extensions_for_kind(kind: &str) -> AppResult<&'static [&'static str]> {
     match kind {
         "image" => Ok(WALLPAPER_IMAGE_EXTENSIONS),
-        "video" => Ok(WALLPAPER_VIDEO_EXTENSIONS),
-        "audio" => Ok(WALLPAPER_AUDIO_EXTENSIONS),
-        other => Err(AppError::from(format!(
-            "unsupported wallpaper kind '{other}'; expected image/video/audio"
-        ))),
+        other => Err(unsupported_kind(other)),
     }
 }
 
 fn max_bytes_for_kind(kind: &str) -> AppResult<u64> {
     match kind {
         "image" => Ok(WALLPAPER_IMAGE_MAX_BYTES),
-        "video" => Ok(WALLPAPER_VIDEO_MAX_BYTES),
-        "audio" => Ok(WALLPAPER_AUDIO_MAX_BYTES),
-        other => Err(AppError::from(format!(
-            "unsupported wallpaper kind '{other}'; expected image/video/audio"
-        ))),
+        other => Err(unsupported_kind(other)),
     }
 }
 
@@ -204,15 +200,9 @@ fn validate_relative_name(file: &str) -> AppResult<()> {
 }
 
 fn kind_for_extension(extension: &str) -> Option<&'static str> {
-    if WALLPAPER_IMAGE_EXTENSIONS.contains(&extension) {
-        Some("image")
-    } else if WALLPAPER_VIDEO_EXTENSIONS.contains(&extension) {
-        Some("video")
-    } else if WALLPAPER_AUDIO_EXTENSIONS.contains(&extension) {
-        Some("audio")
-    } else {
-        None
-    }
+    WALLPAPER_IMAGE_EXTENSIONS
+        .contains(&extension)
+        .then_some("image")
 }
 
 #[cfg(test)]
@@ -266,7 +256,8 @@ mod tests {
         assert!(svc.resolve_wallpaper_asset("a.exe", "image").is_err());
         // kind 与扩展名不匹配：image 配置不能指到 mp4
         assert!(svc.resolve_wallpaper_asset("b.mp4", "image").is_err());
-        assert!(svc.resolve_wallpaper_asset("b.mp4", "video").is_ok());
+        // 视频 / 音频已移到 live-wallpaper 插件，核心不再解析
+        assert!(svc.resolve_wallpaper_asset("b.mp4", "video").is_err());
     }
 
     #[test]
@@ -277,7 +268,10 @@ mod tests {
         put_file(&dir, "big.png", 10);
         // 用截断写法伪造超大文件代价太高，改走 import 校验分支：直接断言大小判断逻辑
         assert!(svc.resolve_wallpaper_asset("big.png", "image").is_ok());
-        const { assert!(WALLPAPER_IMAGE_MAX_BYTES < WALLPAPER_VIDEO_MAX_BYTES) };
+        assert_eq!(
+            max_bytes_for_kind("image").unwrap(),
+            WALLPAPER_IMAGE_MAX_BYTES
+        );
     }
 
     #[cfg(unix)]
@@ -319,9 +313,14 @@ mod tests {
         assert_eq!(info.size_bytes, 128);
         assert!(tmp.path().join("wallpapers").join(&info.name).is_file());
 
-        // kind 不匹配拒绝
+        // 视频 / 音频不再由核心导入
+        let clip = put_file(tmp.path(), "clip.mp4", 16);
         assert!(svc
-            .import_wallpaper(&source.to_string_lossy(), "video")
+            .import_wallpaper(&clip.to_string_lossy(), "video")
+            .is_err());
+        let song = put_file(tmp.path(), "song.mp3", 16);
+        assert!(svc
+            .import_wallpaper(&song.to_string_lossy(), "audio")
             .is_err());
     }
 
@@ -332,13 +331,14 @@ mod tests {
         let dir = tmp.path().join("wallpapers");
         put_file(&dir, "a.png", 5);
         put_file(&dir, "b.mp3", 5);
+        put_file(&dir, "c.mp4", 5);
         put_file(&dir, "ignored.txt", 5);
 
+        // 老版本留下的音视频文件不再列出（插件交接时已复制走）
         let files = svc.list_wallpapers().unwrap();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "a.png");
         assert_eq!(files[0].kind, "image");
-        assert_eq!(files[1].kind, "audio");
 
         svc.remove_wallpaper("a.png").unwrap();
         assert!(!dir.join("a.png").exists());

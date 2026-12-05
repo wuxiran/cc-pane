@@ -5,7 +5,6 @@ import { persist } from "zustand/middleware";
 export type StatusbarItemId =
   | "system-resources"
   | "usage-stats"
-  | "music"
   | "web-lock"
   | "ccchan"
   | "language";

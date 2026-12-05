@@ -2,8 +2,7 @@
 // 用途：签名动效（视图切入视差滑动）在 reduced-motion 下退回纯 fade——
 // index.css 的全局规则只能收短 CSS 声明的过渡/keyframe，管不到组件内联的
 // rAF 驱动动画，所以 JS 侧需要自己读这个开关。
-// jsdom / 旧 WebView 没有 matchMedia：按 false（全动效）处理，与
-// wallpaperVideoPolicy.ts 的 guard 同一惯例。
+// jsdom / 旧 WebView 没有 matchMedia：按 false（全动效）处理。
 import { useEffect, useState } from "react";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";

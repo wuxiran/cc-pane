@@ -1,9 +1,5 @@
 import type { AuthMethod } from "./ssh-machine";
-import type {
-  WallpaperMusicSettings,
-  WallpaperSettings,
-  WallpaperVideoSettings,
-} from "./settings";
+import type { WallpaperSettings } from "./settings";
 
 export const WORKSPACE_COLORS = [
   "red",
@@ -23,14 +19,9 @@ export type WorkspaceWallpaperOverrideMode = "inherit" | "custom" | "off";
 
 /**
  * 工作空间壁纸覆盖配置（镜像 cc-panes-core WallpaperOverrideConfig）。
- * 每个字段都可选：未设 = 回落全局。video/music 也是各自的 Partial，
- * 这样能只覆盖某一个嵌套字段而不整块替换。
+ * 每个字段都可选：未设 = 回落全局。
  */
-export interface WallpaperOverrideConfig
-  extends Partial<Omit<WallpaperSettings, "video" | "music">> {
-  video?: Partial<WallpaperVideoSettings>;
-  music?: Partial<WallpaperMusicSettings>;
-}
+export type WallpaperOverrideConfig = Partial<WallpaperSettings>;
 
 /** 工作空间级壁纸覆盖 */
 export interface WorkspaceWallpaperOverride {
