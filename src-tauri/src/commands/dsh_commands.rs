@@ -65,6 +65,8 @@ fn build_spec(
 /// `workspace_path` 决定复用哪个实例：同工作空间的标签共享一个进程，于是
 /// API key、工作区注册与会话历史都按工作空间共享——每标签一个实例时这三样
 /// 全跟着标签走，用户每开一个新标签就要重填一次 key。
+// Tauri 命令的参数就是注入的 State，拆结构体反而要改前端调用约定。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn start_dsh_instance(
     tab_id: String,
