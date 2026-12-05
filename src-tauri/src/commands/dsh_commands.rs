@@ -6,7 +6,7 @@
 //! 「怎么起一个进程」，不认识这些来源。
 
 use crate::utils::AppResult;
-use cc_panes_core::models::dsh::{DshInstance, DshLaunchSpec};
+use cc_panes_core::models::dsh::{DshEnvironmentInfo, DshInstance, DshLaunchSpec, DshSyncSummary};
 use cc_panes_core::models::Workspace;
 use cc_panes_core::services::{
     classify_path, DshService, PathStatusKind, ProjectCliHooksService, ProviderService,
@@ -60,11 +60,11 @@ fn build_spec(
     spec
 }
 
-/// 启动（或复用）该标签所属工作空间的 dsh 实例。
+/// 启动（或复用）托管 home 的 dsh web 实例。
 ///
-/// `workspace_path` 决定复用哪个实例：同工作空间的标签共享一个进程，于是
-/// API key、工作区注册与会话历史都按工作空间共享——每标签一个实例时这三样
-/// 全跟着标签走，用户每开一个新标签就要重填一次 key。
+/// 所有 dsh 标签共享一个进程（一个 home 只能有一个 web 写者，见 `models::dsh`），
+/// API key、插件、工作区登记与会话历史因此在全部工作空间之间共享。
+/// `project_dir` / `workspace_path` 只用于挑 skill 目录。
 // Tauri 命令的参数就是注入的 State，拆结构体反而要改前端调用约定。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -103,7 +103,11 @@ pub async fn start_dsh_instance(
         Err(error) => warn!(%error, "hook binary unavailable, starting dsh without hooks"),
     }
 
-    let instance = service.start(&tab_id, &spec)?;
+    let service = service.inner().clone();
+    // 启动前要同步（可能跑 pnpm）、要等 dsh 打印地址：都是阻塞活。
+    let instance = tauri::async_runtime::spawn_blocking(move || service.start(&tab_id, &spec))
+        .await
+        .map_err(|e| e.to_string())??;
 
     // 起来之后把 CC-Panes 的项目推进它的工作区列表——dsh 的输入框在选定
     // 工作区之前是禁用的（占位文案「选择一个工作区开始」），不推的话用户
@@ -189,7 +193,50 @@ fn active_project_paths_of(workspaces: Vec<Workspace>) -> Vec<String> {
 
 #[tauri::command]
 pub fn stop_dsh_instance(tab_id: String, service: State<'_, Arc<DshService>>) -> AppResult<bool> {
-    service.stop(&tab_id).map_err(|e| e.into())
+    service.inner().stop(&tab_id).map_err(|e| e.into())
+}
+
+/// dsh 是否可用、是否探测到用户自己的 dsh 环境、关联与否（前端据此决定
+/// 要不要弹一次性的「复制进 CC-Panes？」询问，以及新标签页要不要显示 dsh 入口）。
+#[tauri::command]
+pub async fn get_dsh_environment(
+    service: State<'_, Arc<DshService>>,
+    settings: State<'_, Arc<SettingsService>>,
+) -> AppResult<DshEnvironmentInfo> {
+    let service = service.inner().clone();
+    let executable = super::dsh_executable_override(&settings);
+    tauri::async_runtime::spawn_blocking(move || {
+        let availability =
+            cc_panes_core::services::dsh_service::resolve_dsh_command(executable.as_deref());
+        let (user_home, link) = service.link_status();
+        DshEnvironmentInfo {
+            available: availability.is_ok(),
+            unavailable_reason: availability.err(),
+            user_home: user_home.map(|p| p.to_string_lossy().into_owned()),
+            link,
+            managed_home: service.managed_home().to_string_lossy().into_owned(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string().into())
+}
+
+/// 关联用户的 dsh 环境：复制进托管 home，之后双向同步。
+#[tauri::command]
+pub async fn link_dsh_environment(
+    service: State<'_, Arc<DshService>>,
+) -> AppResult<DshSyncSummary> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.link_user_home())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(Into::into)
+}
+
+/// 用户拒绝关联：记住，不再询问（设置里仍可手动关联）。
+#[tauri::command]
+pub fn decline_dsh_environment(service: State<'_, Arc<DshService>>) -> AppResult<()> {
+    service.decline_user_home().map_err(Into::into)
 }
 
 #[tauri::command]

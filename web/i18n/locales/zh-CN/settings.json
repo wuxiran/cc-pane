@@ -2049,5 +2049,28 @@
       "desc": "让 CLI 通过 osascript、自动化 / computer-use 工具控制键盘鼠标、操作其他 App。",
       "action": "去授权"
     }
+  },
+  "dshEnvironment": {
+    "title": "DeepSeek Harness 环境",
+    "state": {
+      "none": "未关联",
+      "linked": "已关联",
+      "declined": "未关联",
+      "notFound": "未找到"
+    },
+    "rowDesc": "你自己的 dsh 环境在 {{path}}。关联后 CC-Panes 会复制一份进来，并让两边保持同步：插件、密钥、模型设置、技能与会话。",
+    "rowDescNotFound": "没有找到 dsh 环境（$DSH_HOME 或 ~/.dsh）。CC-Panes 为所有工作空间与 Agent Chat 使用自己的共享目录。",
+    "managedHome": "CC-Panes 目录：{{path}}",
+    "promptTitle": "使用你的 DeepSeek Harness 配置？",
+    "promptDesc": "在 {{path}} 发现了你的 DeepSeek Harness 环境。要复制到 CC-Panes 吗？",
+    "promptDetail": "你的密钥、模型设置、插件、技能与会话将在 DeepSeek 标签和 Agent Chat 中直接可用。之后两边保持同步；CC-Panes 自己的注入不会写回你的环境。",
+    "link": "复制到 CC-Panes",
+    "linking": "同步中…",
+    "decline": "不用，别再问",
+    "syncNow": "立即同步",
+    "linked_one": "已关联：同步了 {{count}} 项",
+    "linked_other": "已关联：同步了 {{count}} 项",
+    "synced_one": "已同步 {{count}} 项",
+    "synced_other": "已同步 {{count}} 项"
   }
 }

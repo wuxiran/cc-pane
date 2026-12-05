@@ -4,7 +4,8 @@
 //! 与 web 窗格（`dsh_commands::build_spec`）同一套注入来源：
 //!
 //! - Node：按 dsh 的 `engines.node` 挑（宿主 PATH 上的 Node 常常太旧）；
-//! - `$DSH_HOME`：`<data>/dsh-acp/<workspaceKey>/`，不碰用户的 `~/.dsh`；
+//! - `$DSH_HOME`：与 web 窗格同一个托管 home（`<data>/dsh-home`），会话与插件互通；
+//!   用户的 `~/.dsh` 只经关联后的双向同步进出（`dsh_service::sync`）；
 //! - Provider：CC-Panes 的 Provider → env（DeepSeek 官方 key → `DEEPSEEK_API_KEY`）；
 //! - skills：托管 skill 目录经 `--patch` 注入；
 //! - MCP：ccpanes MCP（Agent Chat 服务已下发）+ 正在运行的共享 MCP（http），
@@ -83,6 +84,7 @@ pub async fn prepare(app: &AppHandle, spec: &mut AcpLaunchSpec) -> AppResult<()>
 
     info!(
         dsh_home = %launch.dsh_home.display(),
+        profile = %launch.profile,
         node = launch.node_version.as_deref().unwrap_or("?"),
         dsh = launch.dsh_version.as_deref().unwrap_or("?"),
         shared_mcp = shared.len(),
@@ -119,15 +121,15 @@ fn shared_mcp_servers(urls: std::collections::HashMap<String, String>) -> Vec<Va
         .collect()
 }
 
-/// cwd 属于哪个工作空间：决定复用哪个 `$DSH_HOME`（会话目录随之共享，
-/// `session/resume` 才找得到同工作空间的旧会话）。
+/// cwd 属于哪个工作空间：决定挑哪层工作空间 skill 与 overlay 文件名
+/// （`$DSH_HOME` 已是所有工作空间共用的托管 home）。
 ///
 /// 匹配工作空间自己的目录或其下任一（未归档）项目，取最具体的那个；
-/// 都不匹配时 None（落到共享的 "default" home）。
+/// 都不匹配时 None。
 fn workspace_path_for(workspaces: &[Workspace], cwd: &Path) -> Option<String> {
     let found = workspace_for(workspaces, cwd);
     if found.is_none() {
-        warn!(cwd = %cwd.display(), "dsh chat cwd belongs to no workspace; using the default DSH_HOME");
+        warn!(cwd = %cwd.display(), "dsh chat cwd belongs to no workspace; no workspace skills");
     }
     found.map(|workspace| {
         // 没有目录的工作空间用 id 作稳定身份（名字会改，id 不会）。

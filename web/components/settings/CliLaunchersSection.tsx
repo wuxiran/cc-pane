@@ -12,6 +12,7 @@ import type { CliLauncherSettings, CliToolInfo } from "@/types";
 import { CLI_TOOL_TABS } from "@/types/provider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SettingsRow, SettingsSection, SettingsValue } from "./layout";
+import DshEnvironmentRow from "./DshEnvironmentRow";
 
 type LauncherTool = Omit<CliToolInfo, "installed"> & { installed?: boolean };
 const FALLBACK_TOOL_LABELS: Record<string, string> = {
@@ -159,6 +160,7 @@ export default function CliLaunchersSection({ value, onChange }: CliLaunchersSec
           />
         </SettingsRow>
       )}
+      <DshEnvironmentRow />
     </SettingsSection>
   );
 }
