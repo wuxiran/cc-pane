@@ -128,3 +128,7 @@ src-tauri/.ccpanes/
 /.ccpanes/history/
 /evidence/
 /src-tauri/tauri.local-*.conf.json
+
+# npm run build:plugins 的产物（源码在 plugins/<id>/）；手写的示例插件照常提交
+src-tauri/resources/plugins/*/
+!src-tauri/resources/plugins/edge-glow/

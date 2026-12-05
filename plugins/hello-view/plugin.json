@@ -1,0 +1,16 @@
+{
+  "id": "hello-view",
+  "apiVersion": 2,
+  "name": "你好视图",
+  "version": "1.0.0",
+  "description": "官方插件构建管线的最小示例：活动栏多一个全屏页面，记一段笔记并保存在插件数据里。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Hello view",
+      "description": "Minimal sample for the official plugin build pipeline: an activity bar page with a note saved in plugin data."
+    }
+  },
+  "permissions": ["ui", "data"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
