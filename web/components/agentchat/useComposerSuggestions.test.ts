@@ -52,15 +52,50 @@ describe("useComposerSuggestions", () => {
       { name: "gen-image", description: "生成图片" },
     ]);
     const atStart = run("$");
-    await waitFor(() => expect(atStart.result.current.items).toHaveLength(2));
+    await waitFor(() => expect(atStart.result.current.items).toHaveLength(3));
     expect(atStart.result.current.items.map((item) => [item.label, item.detail, item.nextDraft])).toEqual([
       ["$gen-image", "生成图片", "$gen-image "],
       ["$review", "项目版", "/review "],
+      // agent 广告、本地没有的命令补在后面
+      ["$deploy-check", undefined, "/deploy-check "],
     ]);
 
     const midSentence = run("先 $rev");
     await waitFor(() => expect(midSentence.result.current.items).toHaveLength(1));
     expect(midSentence.result.current.items[0].nextDraft).toBe("先 $review ");
+  });
+
+  it("`$` 本地扫不到技能时（Claude 的插件 / 用户技能），仍列出 agent 广告的命令", async () => {
+    skillMock.listProjectSkills.mockResolvedValue([]);
+    skillMock.listUserSkills.mockResolvedValue([]);
+    const claudeCommands = [
+      { name: "ccbook:check-backend", description: "检查后端规范" },
+      { name: "simplify", description: "Simplify code" },
+    ];
+    const { result } = run("$check", claudeCommands);
+    await waitFor(() => expect(skillMock.listUserSkills).toHaveBeenCalled());
+    expect(result.current.items.map((item) => [item.kind, item.label, item.nextDraft])).toEqual([
+      ["skill", "$ccbook:check-backend", "/ccbook:check-backend "],
+    ]);
+    expect(result.current.skillPending).toBeNull();
+  });
+
+  it("`$` 本地技能对上插件命名空间命令时用 `/plugin:name`", async () => {
+    skillMock.listProjectSkills.mockResolvedValue([]);
+    skillMock.listUserSkills.mockResolvedValue([{ name: "check-backend", description: "本地" }]);
+    const { result } = run("$check", [{ name: "ccbook:check-backend", description: "插件" }]);
+    await waitFor(() => expect(result.current.items[0]?.detail).toBe("本地"));
+    expect(result.current.items.map((item) => item.nextDraft)).toEqual(["/ccbook:check-backend "]);
+  });
+
+  it("`$` 没有候选时给出加载中 / 无匹配提示，而不是毫无反应", async () => {
+    let resolveUser: (value: never[]) => void = () => {};
+    skillMock.listProjectSkills.mockResolvedValue([]);
+    skillMock.listUserSkills.mockReturnValue(new Promise((resolve) => { resolveUser = resolve; }));
+    const { result } = run("$zz", []);
+    expect(result.current.skillPending).toEqual({ query: "zz", loading: true });
+    resolveUser([]);
+    await waitFor(() => expect(result.current.skillPending).toEqual({ query: "zz", loading: false }));
   });
 
   it("普通文本不出菜单", () => {

@@ -1,11 +1,12 @@
 // ChatModelPicker 的子块：左栏引擎图标轨、中栏模型行、右栏推理档位。纯展示，状态在父组件。
-import { Check, Star, Store } from "lucide-react";
+import { Check, Star, Store, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { CommandItem, CommandShortcut } from "@/components/ui/command";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import ChatEngineIcon from "./ChatEngineIcon";
-import { FAVORITES_RAIL, rowKey, type EffortControl, type PickerModelRow } from "./chatModelPickerModel";
+import { FAVORITES_RAIL, rowKey, type EffortControl, type FastControl, type PickerModelRow } from "./chatModelPickerModel";
 
 export interface PickerEngine {
   id: string;
@@ -85,6 +86,9 @@ export function PickerModelItem({
     >
       <ChatEngineIcon engineId={row.engineId} className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{row.label}</span>
+      {row.recommended ? (
+        <span className="shrink-0 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">{t("agentChatModelRecommended")}</span>
+      ) : null}
       {row.modelId !== null ? (
         <button
           type="button"
@@ -110,13 +114,16 @@ export function PickerModelItem({
 }
 
 export function PickerEffortColumn({
-  modelLabel, effort, note, onPick,
+  modelLabel, effort, note, onPick, fast, onToggleFast,
 }: {
   modelLabel: string;
   effort: EffortControl | null;
   /** 没有档位时的说明；缺省为「此模型不支持」。 */
   note?: string;
   onPick?: (value: string) => void;
+  /** Fast 模式开关（引擎广告了才有），钉在推理栏底部。 */
+  fast?: FastControl | null;
+  onToggleFast?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation("panes");
   return (
@@ -155,6 +162,22 @@ export function PickerEffortColumn({
       ) : (
         <p className="px-3 py-2 text-xs text-[var(--app-text-tertiary)]">{note ?? t("agentChatReasoningUnsupported")}</p>
       )}
+      {fast ? (
+        <label
+          title={fast.option.description || undefined}
+          className="mt-auto flex items-center gap-1.5 border-t border-[var(--app-border)] px-3 py-2 text-[length:var(--text-row)] text-[var(--app-text-primary)]"
+        >
+          <Zap className="size-3.5 shrink-0 text-[var(--app-text-tertiary)]" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{t("agentChatFastMode")}</span>
+          <Switch
+            data-testid="chat-model-picker-fast"
+            aria-label={t("agentChatFastMode")}
+            checked={fast.enabled}
+            disabled={!onToggleFast}
+            onCheckedChange={(checked) => onToggleFast?.(checked)}
+          />
+        </label>
+      ) : null}
     </div>
   );
 }

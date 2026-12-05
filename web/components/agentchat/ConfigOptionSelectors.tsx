@@ -4,7 +4,7 @@
 // `modes` / `models` 两个兼容字段。去重规则：**legacy 选择器已经在渲染的类别这里不再
 // 重复**（`hiddenCategories`），其余类别（思维深度等）以及 legacy 缺席时的 mode/model
 // 都从这里出。只有 `select` 类型可渲染；其他类型原样忽略，等协议长出对应控件再接。
-import { Brain, Cpu, Gauge, SlidersHorizontal, Settings2 } from "lucide-react";
+import { Bot, Brain, Cpu, Gauge, SlidersHorizontal, Settings2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { normalizeAcpConfigOptions, type AcpConfigOption } from "@/types/agentChat";
@@ -15,6 +15,11 @@ const CATEGORY_ICON: Record<string, ReactNode> = {
   model: <Cpu className="h-3.5 w-3.5 shrink-0 opacity-70" />,
   thought_level: <Brain className="h-3.5 w-3.5 shrink-0 opacity-70" />,
   model_config: <Gauge className="h-3.5 w-3.5 shrink-0 opacity-70" />,
+};
+
+/** 没有 category 的已知配置项（claude-agent-acp 的主线程 agent 人设）。 */
+const CONFIG_ID_ICON: Record<string, ReactNode> = {
+  agent: <Bot className="h-3.5 w-3.5 shrink-0 opacity-70" />,
 };
 
 /** 可渲染的 select 项：有 configId、有至少一个 option。 */
@@ -54,7 +59,7 @@ export default function ConfigOptionSelectors({ options, hiddenCategories, onSel
           label: choice.name || choice.value,
           description: choice.description,
         }));
-        const icon = CATEGORY_ICON[option.category ?? ""] ?? (
+        const icon = CATEGORY_ICON[option.category ?? ""] ?? CONFIG_ID_ICON[option.configId] ?? (
           <Settings2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
         );
         const label =

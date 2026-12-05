@@ -47,11 +47,11 @@ describe("ChatComposer compact look", () => {
     expect(header.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("窗格版保持全局 composer 类与独立截图按钮", () => {
+  it("窗格版保持全局 composer 类，截图同样只在「+」菜单", () => {
     const { container } = renderComposer(false);
     expect(container.querySelector(".agent-chat-composer")).not.toBeNull();
     expect(container.querySelector(".agent-chat-composer-shell")).not.toBeNull();
     expect(screen.getByRole("textbox")).toHaveClass("agent-chat-composer-input");
-    expect(screen.getByRole("button", { name: /截图|screenshot/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /截图|screenshot/i })).toBeNull();
   });
 });

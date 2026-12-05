@@ -11,7 +11,7 @@ import type { AcpChatSnapshot, AcpEngineInfo } from "@/types/agentChat";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import ChatModelPicker, { type PickerEngine } from "./ChatModelPicker";
 import { canSwitchEngine, handoffTargets, switchChatEngine } from "./chatEngineHandoff";
-import { effortControl, snapshotModels, type PickerModelRow } from "./chatModelPickerModel";
+import { effortControl, fastControl, foldDefaultAlias, snapshotModels, type PickerModelRow } from "./chatModelPickerModel";
 import { loadEnginePrefs, savePreferredModel } from "./enginePrefs";
 
 interface SessionModelPickerProps {
@@ -22,11 +22,13 @@ interface SessionModelPickerProps {
   allowSwitch: boolean;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (value: string) => void;
+  /** Fast 模式开关（引擎广告了 fast 配置项才出现在选择器里）。 */
+  onToggleFast?: (enabled: boolean) => void;
   footer?: ReactNode;
 }
 
 export default function SessionModelPicker({
-  chatId, snapshot, cwd, allowSwitch, onSelectModel, onSelectEffort, footer,
+  chatId, snapshot, cwd, allowSwitch, onSelectModel, onSelectEffort, onToggleFast, footer,
 }: SessionModelPickerProps) {
   const { t } = useTranslation("panes");
   const engineId = snapshot.engineId;
@@ -58,9 +60,9 @@ export default function SessionModelPicker({
   const modelsOf = useCallback((id: string): PickerModelRow[] => {
     const rows = id === engineId
       ? currentRows
-      : (loadEnginePrefs(id)?.models ?? []).map((model) => ({
+      : foldDefaultAlias((loadEnginePrefs(id)?.models ?? []).map((model) => ({
         engineId: id, modelId: model.modelId, label: model.name || model.modelId, description: model.description,
-      }));
+      })), null).rows;
     return rows.length > 0 ? rows : [{ engineId: id, modelId: null, label: t("agentChatModelDefault") }];
   }, [engineId, currentRows, t]);
 
@@ -96,6 +98,8 @@ export default function SessionModelPicker({
       effort={effortControl(snapshot.configOptions)}
       onPickModel={pickModel}
       onPickEffort={onSelectEffort}
+      fast={fastControl(snapshot.configOptions)}
+      onToggleFast={onToggleFast}
       footer={footer}
       onOpenChange={loadEngines}
     />

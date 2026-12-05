@@ -205,20 +205,49 @@ describe("ChatComposer 附件与粘贴", () => {
     expect(invoke).not.toHaveBeenCalledWith("prompt_acp_chat", expect.anything());
   });
 
-  it("disables native region capture on Linux", () => {
+  it("截图只在「+」菜单里：Linux 不提供，mac 从菜单发起且不发送", async () => {
     Object.defineProperty(navigator, "platform", { configurable: true, value: "Linux x86_64" });
-    renderComposer();
-    const button = screen.getByRole("button", { name: "截图暂仅支持 macOS 和 Windows" });
-    expect(button).toBeDisabled();
-    fireEvent.click(button);
-    expect(screenshotService.trigger).not.toHaveBeenCalled();
-  });
+    const { unmount } = renderComposer();
+    expect(screen.queryByRole("button", { name: /截图/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: "添加" }), { key: "ArrowDown" });
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: "截图并附加到对话" })).toBeNull();
+    unmount();
 
-  it("starts a capture from the composer without submitting a prompt", async () => {
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
     renderComposer();
-    fireEvent.click(screen.getByRole("button", { name: "截图并附加到对话" }));
+    expect(screen.queryByRole("button", { name: /截图/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: "添加" }), { key: "ArrowDown" });
+    await screen.findByRole("menu");
+    fireEvent.click(screen.getByRole("menuitem", { name: "截图并附加到对话" }));
     await waitFor(() => expect(screenshotService.trigger).toHaveBeenCalledOnce());
     expect(invoke).not.toHaveBeenCalledWith("prompt_acp_chat", expect.anything());
+  });
+});
+
+describe("ChatComposer `$` 技能", () => {
+  it("生成中输入 `$` 仍弹出 agent 广告的技能（可排队下一条）", async () => {
+    vi.mocked(invoke).mockImplementation(((command: string) =>
+      Promise.resolve(command === "list_project_skills" || command === "list_user_skills" ? [] : null)) as typeof invoke);
+    render(
+      <TooltipProvider>
+        <ChatComposer chatId={CHAT} cwd="/repo" phase="generating" generating
+          availableCommands={[{ name: "ccbook:check-backend", description: "检查后端规范" }]} />
+      </TooltipProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "$check" } });
+    const option = await screen.findByRole("option", { name: /\$ccbook:check-backend/ });
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+    fireEvent.click(option);
+    expect(screen.getByRole("textbox")).toHaveValue("/ccbook:check-backend ");
+  });
+
+  it("没有任何技能时给出提示，而不是毫无反应", async () => {
+    vi.mocked(invoke).mockImplementation(((command: string) =>
+      Promise.resolve(command === "list_project_skills" || command === "list_user_skills" ? [] : null)) as typeof invoke);
+    renderComposer();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "$nothing" } });
+    expect(await screen.findByText("没有匹配的技能：$nothing")).toBeInTheDocument();
   });
 });
 

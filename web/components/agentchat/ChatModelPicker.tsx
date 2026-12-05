@@ -2,7 +2,7 @@
 // 左栏引擎轨（★收藏 + 各引擎，只浏览不切换）/ 中栏可搜索模型表（⌘1…⌘9、显示更多、悬停收藏）/
 // 右栏推理档位 / 底栏访问模式。切换到别的引擎的模型才提交换引擎，走调用方给的既有流程。
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { ChevronDown, Loader2, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,7 +10,7 @@ import ChatEngineIcon from "./ChatEngineIcon";
 import { loadModelFavorites, saveModelFavorites } from "./chatModelFavorites";
 import {
   FAVORITES_RAIL, MAX_SHORTCUTS, favoriteRows, filterRows, isFavorite, modelShortName, rowKey,
-  shortcutIndex, toggleFavorite, visibleRows, type EffortControl, type PickerModelRow,
+  shortcutIndex, toggleFavorite, visibleRows, type EffortControl, type FastControl, type PickerModelRow,
 } from "./chatModelPickerModel";
 import { PickerEffortColumn, PickerModelItem, PickerRail, type PickerEngine } from "./ChatModelPickerParts";
 
@@ -32,6 +32,9 @@ export interface ChatModelPickerProps {
   effortNote?: string;
   onPickModel: (engineId: string, modelId: string | null) => void;
   onPickEffort?: (value: string) => void;
+  /** Fast 模式（引擎广告了才有）：推理栏底部的开关，开启时 chip 上带闪电。 */
+  fast?: FastControl | null;
+  onToggleFast?: (enabled: boolean) => void;
   /** 底栏右侧（访问模式下拉）。 */
   footer?: ReactNode;
   onBrowseRegistry?: () => void;
@@ -52,7 +55,7 @@ function shortcutLabel(index: number, isMac: boolean): string {
 }
 
 export default function ChatModelPicker(props: ChatModelPickerProps) {
-  const { engines, currentEngineId, currentModelId, modelsOf, effort } = props;
+  const { engines, currentEngineId, currentModelId, modelsOf, effort, fast } = props;
   const { t } = useTranslation("panes");
   const [open, setOpen] = useState(false);
   const [browse, setBrowse] = useState<string>(currentEngineId ?? FAVORITES_RAIL);
@@ -112,7 +115,9 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           type="button"
           disabled={props.disabled || (loading && !currentEngineId)}
           data-testid="chat-model-picker"
-          aria-label={t("agentChatModelPickerAria", { label: [modelLabel, effortLabel].filter(Boolean).join(" · ") })}
+          aria-label={t("agentChatModelPickerAria", {
+            label: [modelLabel, effortLabel, fast?.enabled ? t("agentChatFastMode") : null].filter(Boolean).join(" · "),
+          })}
           className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-transparent px-2 text-xs text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)] disabled:pointer-events-none disabled:opacity-50"
         >
           {loading && !currentEngineId
@@ -125,6 +130,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
               <span className="max-w-20 truncate">{effortLabel}</span>
             </>
           ) : null}
+          {fast?.enabled ? <Zap data-testid="chat-model-picker-fast-on" className="h-3 w-3 shrink-0 text-[var(--app-accent)]" aria-hidden /> : null}
           <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
         </button>
       </PopoverTrigger>
@@ -182,7 +188,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             </CommandList>
           </Command>
           <PickerEffortColumn modelLabel={modelShortName(modelLabel)} effort={effort} note={props.effortNote}
-            onPick={props.onPickEffort} />
+            onPick={props.onPickEffort} fast={fast} onToggleFast={props.onToggleFast} />
         </div>
         {props.footer ? (
           <div className="flex items-center justify-end gap-2 border-t border-[var(--app-border)] px-2 py-1.5">
