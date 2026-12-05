@@ -58,6 +58,9 @@ my-plugin/
 | `data` | 本地数据 | `host.data`（后端也核对） |
 | `llm` | 大模型 | `host.llm`（用用户在「供应商」里配置的 API Key，会产生费用） |
 | `files` | 本地文件 | `host.files.pick`、`host.media`（后端也核对） |
+| `workspaces` | 工作空间 | `host.workspaces`（新建、登记项目走后端核对） |
+| `launch` | 启动会话 | `host.sessions.launch` |
+| `fs` | 写文件 | `host.fs.writeTree`、`workspaces.create` 的 `files` / `dirs`（后端核对授权目录） |
 
 ## web.js
 
@@ -97,6 +100,14 @@ export function activate(host) {
 | `host.media.import(path)` → `{ name, url }`、`url(name)`、`urlAsync(name)`、`remove(name)`、`list()` | 导入的媒体（要 `files`），见下 |
 | `host.llm.complete({ prompt, system?, maxTokens?, providerId?, modelId? })` → `Promise<string>` | 一次性大模型补全（要 `llm`），出错抛 `Error`（消息里带 HTTP 状态和响应开头） |
 | `host.llm.providers()` | 能直连补全的供应商 `[{ id, name, defaultModelId, models: [{ id, label }] }]`，给插件做「选模型」下拉 |
+| `host.workspaces.list()` / `current()` / `use()` / `subscribe(fn)` | 工作空间列表（要 `workspaces`）：`{ id, name, alias, path, projects: [{ id, name, path }] }`；`use()` 返回 `{ workspaces, currentId }` |
+| `host.workspaces.create({ name, path?, files?, dirs? })` | 新建工作空间（要 `workspaces`；带 `files` / `dirs` 还要 `fs`），返回 `{ workspace, scaffold }`，见下 |
+| `host.workspaces.addProject(workspace, path)` | 把目录登记为项目（`workspace` 是 id 或名字，已登记时返回原项目） |
+| `host.sessions.launch({ cli, cwd, workspaceId?, prompt?, appendSystemPrompt? })` | 在新标签里启动 CLI（要 `launch`），见下 |
+| `host.fs.writeTree(targetDir, files, { dirs? })` | 往授权目录铺文件（要 `fs`），见下 |
+| `host.appearance.get()` / `use()` / `subscribe(fn)` | `{ isDark, reducedMotion, animationIntensity, themeId }`（要 `ui`）；`animationIntensity` 是 canvas 模式的动效设置 `off` / `reduced` / `full` |
+| `host.app.windowFocused()` / `useWindowFocused()` / `onWindowFocusChange(fn)` | 窗口有焦点且没被隐藏（要 `ui`） |
+| `host.backdrop.covered()` / `useCovered()` | 背景是否被浅色终端垫层完全挡住（要 `ui`），见下 |
 | `host.notify(message, kind?)` | 底部提示，`kind` 为 `info`（默认）/ `success` / `warning` / `error`（要 `ui`） |
 | `host.app.viewMode()` / `useViewMode()` | 主区当前视图：`"panes"`、`"home"`、`"plugin:<id>:<view>"` 等（要 `ui`）。背景层可据此在看不见时暂停视频 |
 | `host.app.openView(viewId)` / `closeView()` | 切到本插件的全屏视图 / 回到分屏（要 `ui`） |
@@ -176,7 +187,31 @@ host.register("activitybar.view", {
 
 - `import(path)`：把 `files.pick` 选到的文件复制进 `plugin-data/<id>/media/`，文件名规整成安全的名字，重名加 `-1`、`-2`…；单个上限 2 GB。返回 `{ name, url }`，配置里存 `name`，用时再 `url(name)`。
 - `url(name)` 返回能直接给 `<video>` / `<audio>` / `<img>` 的地址：和内置壁纸视频同一条路（Tauri asset 协议），支持 Range 请求，视频能拖进度。激活前宿主已预取媒体目录，所以 `url` 是同步的；万一还没就绪会抛错，可以改用 `await urlAsync(name)`。
-- 视频背景请遵守 docs/39 的约束：原生 `<video muted playsInline loop>`，不要用 canvas / WebGL 画视频帧；看不见时（`host.app.useViewMode()` 不是分屏、`document.hidden`）暂停。
+- 视频背景请遵守 docs/39 的约束：原生 `<video muted playsInline loop>`，不要用 canvas / WebGL 画视频帧；看不见时暂停：`host.app.useViewMode()` 不是分屏、`host.app.useWindowFocused()` 为 false（按用户设置）、`host.backdrop.useCovered()` 为 true。
+
+### 背景被挡住（host.backdrop.useCovered）
+
+插件调了 `host.backdrop.set()`、当前是浅色主题、分屏（不是 canvas 模式）且当前布局里有终端时，分屏区会垫一层不透明面板色，背景完全看不见——这是内置壁纸暂停视频的同一条判断（`MainViewSwitcher` 的 `terminalSolidUnderlay`）。`useCovered()` 为 true 时请暂停视频，变回 false 再继续。
+
+### 工作空间、启动会话、写文件
+
+这三组够把「资料空间」这类「建目录 + 铺模板 + 登记工作空间 + 拉起助手会话」的功能做成插件：
+
+```ts
+const [dir] = await host.files.pick({ directory: true, title: "选资料空间目录" }); // 选中的目录成为 fs 授权目录
+const { workspace } = await host.workspaces.create({
+  name: "资料空间",
+  path: dir ?? "~/CC-Panes-Library",          // 不选就用主目录下的默认位置
+  files: TEMPLATE,                             // [{ path: ".claude/skills/ingest/SKILL.md", content, executable? }]
+  dirs: ["inbox", "uploads", "works", ".trash"],
+});
+const project = await host.workspaces.addProject(workspace.id, workspace.path!);
+host.sessions.launch({ cli: "claude", cwd: project.path, workspaceId: workspace.id, appendSystemPrompt: "…" });
+```
+
+- `workspaces.create`：同名工作空间已存在时抛错（先用 `list()` 找）。带 `path` 时这个目录成为本插件的 `fs` 授权目录；带 `files` / `dirs` 时**先**铺文件、**再**登记工作空间——登记时宿主只在缺 `CLAUDE.md` 时写通用模板，这样留下的是插件自己的模板。
+- `fs.writeTree`：只能写进 ① 用户在本插件弹出的 `files.pick({ directory: true })` 里选的文件夹，② 本插件 `workspaces.create({ path })` 的目录，及它们的子目录。授权由后端记录（前端传路径没用），只在本次运行内有效，停用 / 卸载插件即清掉。从不覆盖已有文件（返回 `kept`），不跟随符号链接，文件路径只允许普通段（不能 `..`、不能绝对路径），一次最多 200 个文件、共 10 MB。`executable: true` 在 macOS / Linux 上设为 0755。
+- `sessions.launch`：`cwd` 是 `workspaceId` 那个工作空间的某个项目时，按该项目的启动配置（环境、运行配置、SSH / WSL）启动，和新标签页 / 空态启动按钮同一条解析链；否则在 `cwd` 开一个普通的 `cli` 标签。会先切回分屏。`prompt` 是首条输入，`appendSystemPrompt` 追加系统提示。
 
 ### 大模型（host.llm）
 
@@ -208,9 +243,48 @@ plugins/
 - 构建产物不进 git（`.gitignore`），输出目录里有 `.generated-by-build-plugins` 标记；脚本拒绝覆盖不是它生成的目录（例如手写的 `edge-glow`）。
 - 改完插件：`npm run build:plugins` → 插件页点「更新到 vX」（版本号变了时）或重新安装；也可以直接用「从文件夹安装」装 `src-tauri/resources/plugins/<id>/`。
 
+## 官方插件 UI 小套件（@ccpanes/ui）
+
+`plugins/_shared/ui.tsx` 是给官方插件共用的一小组组件，**不是宿主接口**：构建时打进每个用到它的插件（JS 进 `web.js`，样式进 `styles.css`），所以用了它的插件 `plugin.json` 必须写 `"styles": ["styles.css"]`（漏了构建会报错）。样式全部取宿主主题变量，深浅色和自定义主题自动跟随，类名统一 `ccpui-` 前缀。
+
+```tsx
+import { Button, Input, Textarea, Select, Field, Modal, Tooltip, Tabs, EmptyState, Spinner } from "@ccpanes/ui";
+```
+
+| 组件 | 说明 |
+|---|---|
+| `Button` | `variant`: `primary` / `secondary`（默认）/ `ghost` / `danger`；`size`: `sm` / `md`；`loading` 时转圈并禁用；默认 `type="button"` |
+| `Input`、`Textarea` | 原生控件换外观，其余属性照传 |
+| `Select` | 原生 `<select>`：`value`、`options: [{ value, label, disabled? }]`、`onChange(value)`、`placeholder?` |
+| `Field` | 表单行：`label` + 控件 + `hint` |
+| `Modal` | `open`、`onClose`、`title`、`description?`、`footer?`、`width?`（默认 440）、`dismissible?`；挂到 body，Esc / 点遮罩关闭，打开时焦点移进去、关闭后还回去 |
+| `Tooltip` | `content`、`side?`；纯 CSS 悬停提示 |
+| `Tabs` | 标签页头：`value`、`items: [{ value, label }]`、`onChange`；←/→ 切换。内容由调用方按 `value` 渲染 |
+| `EmptyState` | `icon?`、`title`、`description?`、`action?` |
+| `Spinner` | 转圈，`label?` 给读屏 |
+
+要新增组件就改 `plugins/_shared/`，所有官方插件重新构建后生效；`_` 开头的目录不会被当成插件构建。
+
 ## 从内置功能迁来的数据
 
 短剧制作台改成 `drama-studio` 插件：启动时如果旧的 `drama_projects / drama_episodes / drama_shots` 表里有数据、而 `plugin-data/drama-studio/legacy-import.json` 还不存在，就把三张表原样导出成这个文件（`{ projects, episodes, shots, exportedAt, source }`，每行带全部列，列名是数据库的 snake_case）。插件首次运行时用 `host.data.get("legacy-import")` 读取导入，导入后自己记个标记即可。导出只做一次、从不删表（`cc_panes_core::services::plugin_legacy_drama`）。
+
+动态壁纸改成 `live-wallpaper` 插件：启动时如果 `config.toml` 的 `[wallpaper]` 配了视频（`kind = "video"` 且有 `file`）或音乐（`music.file`），而 `plugin-data/live-wallpaper/legacy-import.json` 还不存在，就把设置里引用的文件（主文件、音乐文件）从 `<数据目录>/wallpapers/` **复制**到 `plugin-data/live-wallpaper/media/`（文件名不变），再写 `legacy-import.json`：
+
+```json
+{
+  "settings": { "enabled": true, "kind": "video", "file": "….mp4", "fit": "cover", "opacity": 1, "blur": 0, "dim": 0.2,
+                "terminalOpacity": 0.85, "glassBlur": 8,
+                "video": { "autoplay": true, "playbackRate": 1, "pauseWhenUnfocused": true, "powerSaver": "auto" },
+                "music": { "enabled": true, "file": "….mp3", "volume": 0.5, "loopPlayback": true, "autoplay": true,
+                           "pauseWhenUnfocused": false, "useVideoAudio": false } },
+  "media": { "file": "….mp4", "musicFile": "….mp3" },
+  "missing": [],
+  "exportedAt": "…", "source": "config.toml [wallpaper]"
+}
+```
+
+`settings` 是 `[wallpaper]` 整段原样（camelCase 键，缺省的键不会补）；`media` 里是复制好的媒体名，直接 `host.media.url(name)`；设置引用了但找不到的文件列在 `missing`、对应 `media` 字段为 `null`。只复制不删除原文件和原设置，工作空间级的壁纸覆盖不在交接范围内（`cc_panes_core::services::plugin_legacy_wallpaper`）。
 
 ## 出错时
 
