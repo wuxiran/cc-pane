@@ -78,7 +78,14 @@
 .agent-chat-prose blockquote { margin: 1em 0; border-left: 2px solid var(--app-border); padding-left: 1em; color: var(--app-text-secondary); }
 .agent-chat-prose hr { margin: 1.5em 0; border-color: var(--app-border); }
 .agent-chat-prose code { font-size: .88em; }
-.agent-chat-prose :not(pre) > code { padding: .12em .35em; border-radius: 5px; background: var(--agent-chat-message-bg, var(--app-hover)); }
+.agent-chat-prose :not(pre) > code {
+  padding: .12em .35em; border-radius: 5px; background: var(--agent-chat-message-bg, var(--app-hover));
+  /* 行内代码 / 路径要和正文一眼分开：偏强调色但不刺眼。 */
+  color: color-mix(in srgb, var(--app-accent) 70%, var(--app-text-primary));
+}
+/* 可点击的文件引用：强调色 + 虚线下划线，悬停加深。 */
+.agent-chat-prose .agent-chat-file-ref { text-decoration-color: color-mix(in srgb, var(--app-accent) 55%, transparent); }
+.agent-chat-prose .agent-chat-file-ref:hover > code { color: var(--app-accent); }
 .agent-chat-prose pre {
   max-width: 100%; overflow-x: auto; margin: 1em 0; padding: 16px 18px;
   border: 1px solid var(--app-border); border-radius: 12px;
