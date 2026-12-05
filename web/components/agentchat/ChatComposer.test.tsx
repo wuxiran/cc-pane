@@ -424,4 +424,21 @@ describe("ChatComposer add menu", () => {
     await act(async () => resolve(["/repo/late"]));
     expect(useAgentChatDraftStore.getState().drafts[CHAT]).toBeUndefined();
   });
+
+  it("Esc in the composer stops a generating turn, but not while idle", async () => {
+    useAgentChatStore.getState().setSnapshot(CHAT, { chatId: CHAT, engineId: "claude", phase: "generating" });
+    vi.mocked(invoke).mockResolvedValue(null);
+    const view = render(<TooltipProvider><ChatComposer chatId={CHAT} cwd="/repo" phase="generating" generating availableCommands={[]} /></TooltipProvider>);
+    // 输入法组字中的 Esc 是取消组字，不能当成停止。
+    await act(async () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape", isComposing: true }));
+    expect(invoke).not.toHaveBeenCalledWith("cancel_acp_chat", { chatId: CHAT });
+    await act(async () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" }));
+    expect(invoke).toHaveBeenCalledWith("cancel_acp_chat", { chatId: CHAT });
+
+    view.unmount();
+    vi.mocked(invoke).mockClear();
+    render(<TooltipProvider><ChatComposer chatId={CHAT} cwd="/repo" phase="ready" generating={false} availableCommands={[]} /></TooltipProvider>);
+    await act(async () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" }));
+    expect(invoke).not.toHaveBeenCalledWith("cancel_acp_chat", { chatId: CHAT });
+  });
 });

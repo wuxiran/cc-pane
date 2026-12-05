@@ -369,6 +369,13 @@ export default function ChatComposer({
                 send();
                 return;
               }
+              // Esc 停止正在生成的这一轮（与 Claude Code 终端一致）。补全菜单打开时上面已经
+              // 先拦下用来关菜单；输入法组字中的 Esc 是取消组字，不能当成停止。
+              if (event.key === "Escape" && generating && !botRoute && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                cancel();
+                return;
+              }
               // 输入历史：仅在光标位于首/末行时响应，避免抢占多行编辑。
               const target = event.currentTarget;
               if (
@@ -417,6 +424,7 @@ export default function ChatComposer({
               {generating && !botRoute ? (
                 <IconTooltipButton
                   label={t("agentChatStop")}
+                  kbd="Esc"
                   className={`${look.button} bg-[var(--app-text-primary)] text-[var(--app-panel-bg)] hover:bg-[var(--app-text-primary)] hover:text-[var(--app-panel-bg)] hover:opacity-85`}
                   onClick={cancel}
                 >
