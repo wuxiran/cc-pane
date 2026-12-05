@@ -1,7 +1,7 @@
 //! 界面插件（docs/101 方案 A）：列表、安装、卸载、开关，外加 `ccplugin://` 协议。
 use super::blocking;
 use crate::utils::{AppError, AppResult};
-use cc_panes_core::services::plugin_service::{PluginInfo, PluginManifest};
+use cc_panes_core::services::plugin_service::{PluginInfo, PluginManifest, PluginMediaFile};
 use cc_panes_core::services::PluginService;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,10 +35,123 @@ pub async fn plugin_install_example(service: Svc<'_>, id: String) -> AppResult<P
     blocking::run(move || service.install_example(&id)).await
 }
 
+/// `purge_data` 为 true 时连 `plugin-data/<id>` 一起删；默认保留数据。
 #[tauri::command]
-pub async fn plugin_uninstall(service: Svc<'_>, id: String) -> AppResult<()> {
+pub async fn plugin_uninstall(
+    service: Svc<'_>,
+    id: String,
+    purge_data: Option<bool>,
+) -> AppResult<()> {
     let service = service.inner().clone();
-    blocking::run(move || service.uninstall(&id)).await
+    blocking::run(move || service.uninstall(&id, purge_data.unwrap_or(false))).await
+}
+
+// ---- apiVersion 2：插件数据 / 媒体。每个命令先按磁盘上的清单核对权限 ----
+
+#[tauri::command]
+pub async fn plugin_data_get(
+    service: Svc<'_>,
+    plugin_id: String,
+    key: String,
+) -> AppResult<Option<serde_json::Value>> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "data")?;
+        service.data_get(&plugin_id, &key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_data_set(
+    service: Svc<'_>,
+    plugin_id: String,
+    key: String,
+    value: serde_json::Value,
+) -> AppResult<()> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "data")?;
+        service.data_set(&plugin_id, &key, &value)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_data_delete(
+    service: Svc<'_>,
+    plugin_id: String,
+    key: String,
+) -> AppResult<bool> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "data")?;
+        service.data_delete(&plugin_id, &key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_data_list(
+    service: Svc<'_>,
+    plugin_id: String,
+    prefix: Option<String>,
+) -> AppResult<Vec<String>> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "data")?;
+        service.data_list(&plugin_id, prefix.as_deref())
+    })
+    .await
+}
+
+/// 媒体目录的绝对路径（前端据此拼 asset URL）。
+#[tauri::command]
+pub async fn plugin_media_dir(service: Svc<'_>, plugin_id: String) -> AppResult<String> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "files")?;
+        Ok(service.media_dir(&plugin_id)?.to_string_lossy().to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_media_import(
+    service: Svc<'_>,
+    plugin_id: String,
+    path: String,
+) -> AppResult<PluginMediaFile> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "files")?;
+        service.media_import(&plugin_id, &PathBuf::from(path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_media_remove(
+    service: Svc<'_>,
+    plugin_id: String,
+    name: String,
+) -> AppResult<bool> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "files")?;
+        service.media_remove(&plugin_id, &name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_media_list(service: Svc<'_>, plugin_id: String) -> AppResult<Vec<String>> {
+    let service = service.inner().clone();
+    blocking::run(move || {
+        service.require_permission(&plugin_id, "files")?;
+        service.media_list(&plugin_id)
+    })
+    .await
 }
 
 #[tauri::command]

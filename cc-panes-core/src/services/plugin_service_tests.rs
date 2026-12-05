@@ -18,6 +18,7 @@ fn service(tmp: &TempDir) -> PluginService {
     PluginService::new(
         tmp.path().join("plugins"),
         Some(tmp.path().join("examples")),
+        tmp.path().join("plugin-data"),
     )
 }
 
@@ -160,9 +161,131 @@ fn uninstall_and_toggle() {
     let svc = service(&tmp);
     assert!(svc.set_enabled("glow", true).is_err());
     svc.install_from_dir(&src).unwrap();
-    svc.uninstall("glow").unwrap();
+    svc.uninstall("glow", false).unwrap();
     assert!(svc.list().is_empty());
     // 重装后是新装，默认启用
     svc.install_from_dir(&src).unwrap();
     assert!(svc.list()[0].enabled);
+}
+
+fn write_plugin_with(dir: &Path, id: &str, permissions: &str) {
+    write_plugin(dir, id, 2);
+    let text = fs::read_to_string(dir.join("plugin.json"))
+        .unwrap()
+        .replace("[\"ui\"]", permissions);
+    fs::write(dir.join("plugin.json"), text).unwrap();
+}
+
+#[test]
+fn api_v2_and_new_permissions_are_accepted() {
+    let tmp = TempDir::new().unwrap();
+    let svc = service(&tmp);
+    let src = tmp.path().join("src/full");
+    write_plugin_with(
+        &src,
+        "full",
+        r#"["ui","sessions","layout","data","llm","files"]"#,
+    );
+    let manifest = svc.inspect(&src).unwrap();
+    assert_eq!(manifest.api_version, 2);
+    assert_eq!(manifest.permissions.len(), 6);
+}
+
+#[test]
+fn backend_permission_check_reads_installed_manifest() {
+    let tmp = TempDir::new().unwrap();
+    let svc = service(&tmp);
+    let src = tmp.path().join("src/notes");
+    write_plugin_with(&src, "notes", r#"["ui","data"]"#);
+    // 没装
+    assert!(svc.require_permission("notes", "data").is_err());
+    svc.install_from_dir(&src).unwrap();
+    assert!(svc.require_permission("notes", "data").is_ok());
+    // 没声明
+    let err = svc.require_permission("notes", "files").unwrap_err();
+    assert!(err.to_string().contains("files"));
+    // 停用后拒绝
+    svc.set_enabled("notes", false).unwrap();
+    assert!(svc.require_permission("notes", "data").is_err());
+    assert!(svc.require_permission("../x", "data").is_err());
+}
+
+#[test]
+fn data_documents_round_trip_and_list() {
+    let tmp = TempDir::new().unwrap();
+    let svc = service(&tmp);
+    assert_eq!(svc.data_get("notes", "a").unwrap(), None);
+    svc.data_set("notes", "project.1", &serde_json::json!({"t": "一"}))
+        .unwrap();
+    svc.data_set("notes", "project.2", &serde_json::json!([1, 2]))
+        .unwrap();
+    svc.data_set("notes", "settings", &serde_json::json!(true))
+        .unwrap();
+    assert_eq!(
+        svc.data_get("notes", "project.1").unwrap(),
+        Some(serde_json::json!({"t": "一"}))
+    );
+    assert!(tmp
+        .path()
+        .join("plugin-data/notes/project.1.json")
+        .is_file());
+    assert_eq!(
+        svc.data_list("notes", Some("project.")).unwrap(),
+        vec!["project.1", "project.2"]
+    );
+    assert_eq!(svc.data_list("notes", None).unwrap().len(), 3);
+    assert!(svc.data_delete("notes", "settings").unwrap());
+    assert!(!svc.data_delete("notes", "settings").unwrap());
+    assert!(svc
+        .data_set("notes", "../x", &serde_json::json!(1))
+        .is_err());
+    assert!(svc.data_get("../x", "a").is_err());
+    let big = serde_json::Value::String("x".repeat(MAX_PLUGIN_DOC_BYTES + 1));
+    assert!(svc.data_set("notes", "big", &big).is_err());
+    // 损坏的文档报错，不当成空
+    fs::write(tmp.path().join("plugin-data/notes/bad.json"), "{").unwrap();
+    assert!(svc.data_get("notes", "bad").is_err());
+}
+
+#[test]
+fn media_import_dedupes_and_uninstall_keeps_data_unless_purged() {
+    let tmp = TempDir::new().unwrap();
+    let svc = service(&tmp);
+    let src = tmp.path().join("src/wall");
+    write_plugin_with(&src, "wall", r#"["ui","data","files"]"#);
+    svc.install_from_dir(&src).unwrap();
+    let clip = tmp.path().join("my clip.mp4");
+    fs::write(&clip, b"video").unwrap();
+    let first = svc.media_import("wall", &clip).unwrap();
+    let second = svc.media_import("wall", &clip).unwrap();
+    assert_eq!(first.name, "my-clip.mp4");
+    assert_eq!(second.name, "my-clip-1.mp4");
+    assert!(svc.media_path("wall", "my-clip.mp4").unwrap().is_file());
+    assert!(svc.media_path("wall", "../state.json").is_err());
+    assert_eq!(svc.media_list("wall").unwrap().len(), 2);
+    assert!(svc.media_remove("wall", "my-clip-1.mp4").unwrap());
+    assert!(svc.media_import("wall", tmp.path()).is_err());
+
+    svc.data_set("wall", "config", &serde_json::json!({}))
+        .unwrap();
+    svc.uninstall("wall", false).unwrap();
+    assert!(tmp.path().join("plugin-data/wall/config.json").is_file());
+    svc.install_from_dir(&src).unwrap();
+    svc.uninstall("wall", true).unwrap();
+    assert!(!tmp.path().join("plugin-data/wall").exists());
+}
+
+#[test]
+fn installed_plugin_reports_newer_bundled_version() {
+    let tmp = TempDir::new().unwrap();
+    let bundled = tmp.path().join("examples/edge");
+    write_plugin(&bundled, "edge", 1);
+    let svc = service(&tmp);
+    svc.install_example("edge").unwrap();
+    assert_eq!(svc.list()[0].bundled_version, None);
+    let text = fs::read_to_string(bundled.join("plugin.json"))
+        .unwrap()
+        .replace("1.0.0", "1.1.0");
+    fs::write(bundled.join("plugin.json"), text).unwrap();
+    assert_eq!(svc.list()[0].bundled_version.as_deref(), Some("1.1.0"));
 }

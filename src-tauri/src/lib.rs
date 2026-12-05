@@ -435,10 +435,18 @@ use commands::{
     open_web_access,
     orchestrator_rotation_impact,
     parse_import_url,
+    plugin_data_delete,
+    plugin_data_get,
+    plugin_data_list,
+    plugin_data_set,
     plugin_inspect,
     plugin_install,
     plugin_install_example,
     plugin_list,
+    plugin_media_dir,
+    plugin_media_import,
+    plugin_media_list,
+    plugin_media_remove,
     plugin_set_enabled,
     plugin_uninstall,
     prepare_chat_fork,
@@ -2005,6 +2013,7 @@ pub fn run() {
     let notification_service = Arc::new(NotificationService::new(turn_notify_registry.clone()));
     let notification_for_acp = notification_service.clone();
     let settings_for_acp = settings_service.clone();
+    let db_for_plugins = db.clone();
     let ccchan_service = Arc::new(CCChanService::new(
         settings_service.clone(),
         app_paths.clone(),
@@ -2307,7 +2316,9 @@ pub fn run() {
         .setup(move |app| {
             // 界面插件（docs/101）：已装的在 <data_dir>/plugins，示例随包在 resources/plugins
             {
-                let plugins_dir = app.state::<Arc<AppPaths>>().plugins_dir();
+                let paths = app.state::<Arc<AppPaths>>();
+                let plugins_dir = paths.plugins_dir();
+                let plugin_data_dir = paths.plugin_data_dir();
                 let examples = app
                     .path()
                     .resource_dir()
@@ -2316,7 +2327,21 @@ pub fn run() {
                 app.manage(Arc::new(cc_panes_core::services::PluginService::new(
                     plugins_dir,
                     examples,
+                    plugin_data_dir.clone(),
                 )));
+                // 短剧制作台改成插件：旧表有数据且还没导过时，导给 drama-studio 插件（不删表）
+                let db = db_for_plugins.clone();
+                std::thread::spawn(move || {
+                    let result = db.connection().and_then(|conn| {
+                        cc_panes_core::services::plugin_legacy_drama::export_legacy_drama(
+                            &conn,
+                            &plugin_data_dir,
+                        )
+                    });
+                    if let Err(err) = result {
+                        warn!(%err, "plugin: legacy drama export failed");
+                    }
+                });
             }
 
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
@@ -3396,6 +3421,14 @@ pub fn run() {
             plugin_install_example,
             plugin_uninstall,
             plugin_set_enabled,
+            plugin_data_get,
+            plugin_data_set,
+            plugin_data_delete,
+            plugin_data_list,
+            plugin_media_dir,
+            plugin_media_import,
+            plugin_media_remove,
+            plugin_media_list,
             // 项目命令
             list_projects,
             add_project,
