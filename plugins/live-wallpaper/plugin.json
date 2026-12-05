@@ -1,0 +1,16 @@
+{
+  "id": "live-wallpaper",
+  "apiVersion": 2,
+  "name": "动态壁纸",
+  "version": "1.0.0",
+  "description": "分屏区背景放视频壁纸（循环、静音、看不见时自动暂停），再配一份背景音乐播放列表，状态栏一键播放 / 暂停 / 下一首。",
+  "author": "CC-Panes",
+  "locales": {
+    "en": {
+      "name": "Live wallpaper",
+      "description": "A looping, muted video behind the pane area that pauses when it can't be seen, plus a background music playlist with play / pause / next in the status bar."
+    }
+  },
+  "permissions": ["ui", "data", "files"],
+  "entries": { "web": "web.js", "styles": ["styles.css"] }
+}
