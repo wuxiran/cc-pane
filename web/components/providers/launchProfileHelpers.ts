@@ -67,6 +67,7 @@ export const TOOL_LABELS: Record<KnownCliTool, string> = {
   kiro: "Kiro",
   fx: "fx",
   muse: "Muse Code",
+  freehand: "Freehand",
 };
 
 export const inputClass = "h-9 w-full rounded-md border bg-background px-3 text-sm disabled:opacity-70";

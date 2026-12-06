@@ -125,6 +125,7 @@
   "kiroSshRuntimeUnsupported": "Kiro CLI 启动配置仅支持本地和 WSL 运行环境。",
   "fxSshRuntimeUnsupported": "fx 启动配置仅支持本地和 WSL 运行环境。",
   "museSshRuntimeUnsupported": "Muse Code 启动配置仅支持本地和 WSL 运行环境。",
+  "freehandSshRuntimeUnsupported": "Freehand 启动配置仅支持本地和 WSL 运行环境。",
   "sectionPermTitle": "权限",
   "sectionPermDesc": "设置当前运行配置的 CLI 权限策略。",
   "yoloBypassed": "⚠ 已绕过权限确认",

@@ -18,6 +18,7 @@ const NPM_REGISTRIES: &[&str] = &[
     "https://registry.npmmirror.com",
 ];
 const BREW_API: &str = "https://formulae.brew.sh/api";
+const PYPI_API: &str = "https://pypi.org/pypi";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -54,6 +55,8 @@ pub struct CliUpdateInfo {
 struct KnownAgent {
     id: &'static str,
     npm_package: Option<&'static str>,
+    /// Python 发行的 CLI（uv tool / pipx / pip 装的）：最新版本查 PyPI。
+    pypi_package: Option<&'static str>,
     self_update: Option<&'static str>,
 }
 
@@ -61,37 +64,51 @@ const KNOWN_AGENTS: &[KnownAgent] = &[
     KnownAgent {
         id: "claude",
         npm_package: Some("@anthropic-ai/claude-code"),
+        pypi_package: None,
         self_update: Some("claude update"),
     },
     KnownAgent {
         id: "codex",
         npm_package: Some("@openai/codex"),
+        pypi_package: None,
         self_update: None,
     },
     KnownAgent {
         id: "gemini",
         npm_package: Some("@google/gemini-cli"),
+        pypi_package: None,
         self_update: None,
     },
     KnownAgent {
         id: "opencode",
         npm_package: Some("opencode-ai"),
+        pypi_package: None,
         self_update: Some("opencode upgrade"),
     },
     KnownAgent {
         id: "grok",
         npm_package: Some("@xai-official/grok"),
+        pypi_package: None,
         self_update: None,
     },
     KnownAgent {
         id: "pi",
         npm_package: Some("@earendil-works/pi-coding-agent"),
+        pypi_package: None,
         self_update: None,
     },
     KnownAgent {
         id: "omp",
         npm_package: Some("@oh-my-pi/pi-coding-agent"),
+        pypi_package: None,
         self_update: None,
+    },
+    // `freehand update` 按安装它的工具（uv / pipx / pip）升级，装法不用我们判断。
+    KnownAgent {
+        id: "freehand",
+        npm_package: None,
+        pypi_package: Some("freehand-ai"),
+        self_update: Some("freehand update"),
     },
 ];
 
@@ -230,6 +247,13 @@ async fn npm_latest(client: &reqwest::Client, package: &str) -> Option<String> {
     None
 }
 
+async fn pypi_latest(client: &reqwest::Client, package: &str) -> Option<String> {
+    let body = get_json(client, &format!("{PYPI_API}/{package}/json")).await?;
+    body.pointer("/info/version")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
 async fn brew_latest(client: &reqwest::Client, detected: &DetectedSource) -> Option<String> {
     let name = detected.package.as_deref()?;
     let (kind, pointer) = match detected.source {
@@ -259,7 +283,14 @@ async fn latest_version(
                 None => npm_latest(client, known(id)?.npm_package?).await,
             }
         }
-        InstallSource::Native => npm_latest(client, known(id)?.npm_package?).await,
+        InstallSource::Native => {
+            let agent = known(id)?;
+            match (agent.npm_package, agent.pypi_package) {
+                (Some(package), _) => npm_latest(client, package).await,
+                (None, Some(package)) => pypi_latest(client, package).await,
+                (None, None) => None,
+            }
+        }
     }
 }
 
@@ -407,6 +438,12 @@ mod tests {
             Some("claude update")
         );
         assert_eq!(update_command("cursor", &native), None);
+        // Freehand（uv tool / pipx / pip 装的 Python CLI）走自带的 `freehand update`
+        assert_eq!(
+            update_command("freehand", &native).as_deref(),
+            Some("freehand update")
+        );
+        assert_eq!(known("freehand").unwrap().pypi_package, Some("freehand-ai"));
     }
 
     #[test]

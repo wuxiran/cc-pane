@@ -424,7 +424,7 @@ export const CLI_TOOL_TABS = [
   { id: "kiro" as const, labelKey: "tabKiro", accentColor: "#6D28D9" },
   { id: "fx" as const, labelKey: "tabFx", accentColor: "#65A30D" },
   { id: "muse" as const, labelKey: "tabMuse", accentColor: "#E11D48" },
-] as const;
+  { id: "freehand" as const, labelKey: "tabFreehand", accentColor: "#C026D3" }] as const;
 
 export type PresetCategory = "official" | "cloud" | "proxy_intl" | "openai_compat" | "domestic";
 

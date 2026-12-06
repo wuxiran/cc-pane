@@ -3840,7 +3840,7 @@ struct McpListClaudeSessionsParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpListResumeSessionsParams {
-    /// CLI 工具类型：`"claude"` | `"codex"` | `"opencode"` | `"cursor"`，默认 `"claude"`
+    /// CLI 工具类型：`"claude"` | `"codex"` | `"opencode"` | `"cursor"` | `"freehand"`（仅本机），默认 `"claude"`
     #[serde(rename = "cliTool")]
     cli_tool: Option<String>,
     /// 运行环境：`"local"` | `"wsl"`，默认 `"local"`
@@ -9274,6 +9274,32 @@ impl McpToolHandler {
                                 "cliTool": "cursor",
                                 "runtimeKind": runtime_kind,
                                 "wslDistro": params.wsl_distro,
+                            })
+                        })
+                        .collect()
+                })
+            }
+            // Freehand：本机 `$FREEHAND_HOME/sessions/*/session.json`（docs/118）；WSL 未采集。
+            "freehand" => {
+                let sessions = if runtime_kind == "wsl" {
+                    Err("错误: Freehand 的 WSL 会话列表暂不支持（v1 只读本机 ~/.freehand/sessions）"
+                        .to_string())
+                } else if let Some(ref project_path) = params.project_path {
+                    crate::services::freehand_session_service::list_sessions(project_path, limit)
+                } else {
+                    crate::services::freehand_session_service::list_all_sessions(limit)
+                };
+                sessions.map(|items| {
+                    items
+                        .into_iter()
+                        .map(|session| {
+                            serde_json::json!({
+                                "sessionId": session.id,
+                                "projectPath": session.project_path,
+                                "modifiedAt": session.modified_at,
+                                "description": session.description,
+                                "cliTool": "freehand",
+                                "runtimeKind": runtime_kind,
                             })
                         })
                         .collect()

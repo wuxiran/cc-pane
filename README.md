@@ -215,6 +215,7 @@ CC-Panes runs any terminal CLI. First-class adapters add the integrations below 
 | OpenCode | `opencode` | ✓ | ✓ | ✓ | ✓ |
 | Pi / Oh My Pi | `pi` / `omp` | ✓ | ✓ | `omp` | `pi` |
 | Jcode | `jcode` | ✓ | | | |
+| Freehand | `freehand` | | ✓ | | |
 | Kiro CLI, Muse Code, fx | `kiro-cli`, `muse`, `fx` | | | | |
 
 Kiro CLI, Muse Code and fx have plain-launch adapters that have not yet been verified on real installs. Any other CLI works as a plain terminal.

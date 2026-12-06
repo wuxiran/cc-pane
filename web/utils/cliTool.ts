@@ -18,7 +18,8 @@ export function coerceCliTool(tool?: string | null): KnownCliTool | null {
 /**
  * 无 YOLO 语义、SSH 启动面未放开的 CLI 及其 SSH 拒绝文案键（providers 命名空间）。
  * Pi 家族 + jcode 见 docs/102；Kiro / fx / Muse 未实机验证，
- * 适配器 supports_yolo=false，SSH 同样不放开（Antigravity 支持 SSH 与 YOLO，不在此列）。
+ * 适配器 supports_yolo=false，SSH 同样不放开（Antigravity 支持 SSH 与 YOLO，不在此列）；
+ * Freehand 没有审批层、SSH 启动面未验证，见 docs/118。
  */
 const LOCAL_WSL_ONLY_SSH_UNSUPPORTED_KEYS = {
   pi: "piSshRuntimeUnsupported",
@@ -27,6 +28,7 @@ const LOCAL_WSL_ONLY_SSH_UNSUPPORTED_KEYS = {
   kiro: "kiroSshRuntimeUnsupported",
   fx: "fxSshRuntimeUnsupported",
   muse: "museSshRuntimeUnsupported",
+  freehand: "freehandSshRuntimeUnsupported",
 } as const;
 
 export type LocalWslOnlyCliTool = keyof typeof LOCAL_WSL_ONLY_SSH_UNSUPPORTED_KEYS;

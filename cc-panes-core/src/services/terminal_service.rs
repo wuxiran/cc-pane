@@ -39,6 +39,7 @@ mod agent_chat_launch;
 pub use agent_chat_launch::{codex_config_overrides_to_json, AgentChatLaunchOverlay};
 mod csi_mode_detect;
 mod cursor_chat_capture;
+mod freehand_session_capture;
 mod hooks_sync;
 mod launch_threads;
 mod osc_resume_capture;
@@ -3964,6 +3965,7 @@ impl TerminalService {
                 | CliTool::Kiro
                 | CliTool::Fx
                 | CliTool::Muse
+                | CliTool::Freehand
                 | CliTool::Kimi => self.build_wsl_supported_cli_command(
                     &resolved_wsl,
                     cli_tool,
@@ -4804,6 +4806,26 @@ impl TerminalService {
                     emitter.clone(),
                 )
             });
+
+        // Freehand：无发号 / OSC 标题，后台扫 $FREEHAND_HOME/sessions/*/session.json 落 resume id。
+        // 只做本机（WSL 会话在发行版的 ~/.freehand 下，v1 不采集）；resume 路径已有 id 时不扫。
+        if cli_tool == CliTool::Freehand
+            && resume_id.is_none()
+            && ssh.is_none()
+            && runtime_kind == "local"
+        {
+            freehand_session_capture::start(
+                freehand_session_capture::FreehandSessionCaptureContext {
+                    session_id: session_id.clone(),
+                    launch_id: launch_id.map(str::to_string),
+                    project_path: project_path.to_string(),
+                    workspace_path: workspace_path.map(str::to_string),
+                    launch_started_at,
+                    capture_cwd: local_cwd.to_string(),
+                },
+                emitter.clone(),
+            );
+        }
 
         // 启动读取线程（含状态检测 + UTF-8 安全）
         let sid = session_id.clone();
@@ -6813,6 +6835,8 @@ impl TerminalService {
             CliTool::Kiro => "kiro-cli",
             CliTool::Fx => "fx",
             CliTool::Muse => "muse",
+            // v1 未在启动菜单放开 SSH（injection profile ssh.launch = false），穷举兜底。
+            CliTool::Freehand => "freehand",
         }
     }
 
@@ -8727,6 +8751,7 @@ mod tests {
             CliTool::Kimi,
             CliTool::Cursor,
             CliTool::Antigravity,
+            CliTool::Freehand,
             // 没有挂载也没有提示词通道：什么都送不到（如实标 None）
             CliTool::Jcode,
             CliTool::Gemini,

@@ -18,7 +18,7 @@ type LauncherTool = Omit<CliToolInfo, "installed"> & { installed?: boolean };
 const FALLBACK_TOOL_LABELS: Record<string, string> = {
   claude: "Claude Code", codex: "Codex CLI", pi: "Pi", omp: "OMP", gemini: "Gemini CLI",
   kimi: "Kimi CLI", opencode: "OpenCode", cursor: "Cursor Agent", grok: "Grok CLI", jcode: "JCode",
-  antigravity: "Antigravity", kiro: "Kiro CLI", fx: "fx", muse: "Muse Code",
+  antigravity: "Antigravity", kiro: "Kiro CLI", fx: "fx", muse: "Muse Code", freehand: "Freehand",
 };
 /** CLI id 与可执行名不一致的条目（其余 id 即可执行名；与 cc-cli-adapters 各适配器的 executable 对齐）。 */
 const FALLBACK_TOOL_EXECUTABLES: Record<string, string> = {

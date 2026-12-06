@@ -105,6 +105,20 @@ describe("buildArgsPreview (grok)", () => {
   });
 });
 
+describe("buildArgsPreview (freehand)", () => {
+  it("对齐 freehand.rs：--effort 原生 flag → extraArgs → 末尾位置参数首条消息；无 MCP / 系统提示 / YOLO", () => {
+    const lines = buildArgsPreview({
+      cliTool: "freehand",
+      skipMcp: true,
+      appendSystemPrompt: "ignored",
+      yolo: true,
+      initialPrompt: "fix the failing test",
+      adapterOptions: { effort: "xhigh", extraArgs: ["--fork"] },
+    });
+    expect(lines).toEqual(['freehand --effort xhigh --fork "fix the failing test"']);
+  });
+});
+
 describe("buildArgsPreview (none/unknown)", () => {
   it("仅终端 / 未接入的 CLI 返回空（预览区隐藏）", () => {
     expect(buildArgsPreview({ cliTool: "none" })).toEqual([]);

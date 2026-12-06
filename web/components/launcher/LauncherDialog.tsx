@@ -183,6 +183,8 @@ export default function LauncherDialog() {
               ? t("errorFxSshUnsupported")
             : issue?.code === "muse_ssh_unsupported"
               ? t("errorMuseSshUnsupported")
+            : issue?.code === "freehand_ssh_unsupported"
+              ? t("errorFreehandSshUnsupported")
             : t("errorResolveFailed", { code: issue?.code }),
       );
       return;

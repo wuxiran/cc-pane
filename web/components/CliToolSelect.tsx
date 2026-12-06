@@ -40,6 +40,7 @@ export const CLI_COLOR_VAR: Record<string, string> = {
   kiro: "var(--app-cli-kiro)",
   fx: "var(--app-cli-fx)",
   muse: "var(--app-cli-muse)",
+  freehand: "var(--app-cli-freehand)",
 };
 
 export default function CliToolSelect({

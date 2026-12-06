@@ -2,7 +2,7 @@
 //! `<项目>/.agents/skills/<name>`，让只认原生技能目录的 CLI（Codex）真的看得到。
 //! Grok 1.0.x 交互入口没有按进程的技能参数（`--plugin-dir` 只剩 `grok agent stdio`），也走这里，
 //! 但链接进它自己的 `<启动目录>/.grok/skills/<name>`（[`skills_base`]），不与 Codex 的
-//! `.agents/skills` 链接互相当成「用户内容」。
+//! `.agents/skills` 链接互相当成「用户内容」。Freehand 同理链接进 `<启动目录>/.freehand/skills/<name>`。
 //!
 //! 为什么不是 `-c skills.config=[...]`：codex 0.169.0 实测它不会把
 //! `~/.codex/skills` 与项目 `.agents/skills` 之外的目录加进技能清单（四种路径形态都试过，
@@ -38,12 +38,16 @@ use crate::skill_mounts::{self, LinkKind};
 
 const AGENTS_DIR: &str = ".agents";
 const GROK_DIR: &str = ".grok";
+const FREEHAND_DIR: &str = ".freehand";
 const SKILLS_DIR: &str = "skills";
 
-/// 该 CLI 的项目技能目录在哪个配置目录下：Grok 读 `.grok/skills`，其余（Codex）读 `.agents/skills`。
+/// 该 CLI 的项目技能目录在哪个配置目录下：Grok 读 `.grok/skills`，Freehand 读
+/// `.freehand/skills`（它也读 `.agents/skills`，但那里是 Codex 的链接，各用各的收据），
+/// 其余（Codex）读 `.agents/skills`。
 pub fn skills_base(cli_id: &str) -> &'static str {
     match cli_id {
         "grok" => GROK_DIR,
+        "freehand" => FREEHAND_DIR,
         _ => AGENTS_DIR,
     }
 }

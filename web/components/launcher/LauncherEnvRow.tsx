@@ -5,7 +5,7 @@ import { isLocalWslOnlyCliTool } from "@/utils/cliTool";
 
 const ENVIRONMENTS: WorkspaceLaunchEnvironment[] = ["local", "wsl", "ssh"];
 
-/** Pi 家族、jcode 与未实机验证的终端 CLI（kiro/fx/muse）只在本机/WSL 启动。 */
+/** Pi 家族、jcode、Freehand 与未实机验证的终端 CLI（kiro/fx/muse）只在本机/WSL 启动。 */
 export function getLauncherEnvironmentOptions(
   cliTool: CliTool | undefined,
 ): WorkspaceLaunchEnvironment[] {

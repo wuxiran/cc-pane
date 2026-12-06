@@ -311,7 +311,8 @@ fn check_http_pass(
         // 项目级技能目录（Codex，docs/110 §7 #1）：argv 里出现路径不算数（codex 0.169.0
         // 会忽略指向别处的 `skills.config`），必须真的在测试项目的 `.agents/skills/` 里
         // 落下可读到正文的链接。
-        // Codex 读 `.agents/skills`，Grok 1.0.x 读 `.grok/skills`（各链各的，不互相当成用户内容）。
+        // Codex 读 `.agents/skills`，Grok 1.0.x 读 `.grok/skills`，Freehand 读 `.freehand/skills`
+        // （各链各的，不互相当成用户内容）。
         let skill = cc_cli_adapters::project_skills::project_skills_dir_for(project, cli)
             .join("guard-skill");
         let linked = fs::symlink_metadata(&skill).is_ok_and(|meta| meta.file_type().is_symlink())
@@ -404,7 +405,7 @@ fn every_declared_injection_has_evidence() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let registry = CliToolRegistry::with_builtin_adapters();
     let profiles = registry.injection_profiles();
-    assert_eq!(profiles.len(), 14, "new CLI? add it to the honesty guard");
+    assert_eq!(profiles.len(), 15, "new CLI? add it to the honesty guard");
     let mut failures = Vec::new();
     for (cli, profile) in &profiles {
         let sandbox = Sandbox::new();

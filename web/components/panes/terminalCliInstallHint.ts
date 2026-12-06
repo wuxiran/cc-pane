@@ -20,6 +20,8 @@ const CLI_INSTALL_HINTS: Record<string, string> = {
   fx: "Install fx with: curl -fsSL https://fx.sh/setup.sh | bash (or Homebrew: fx-agent), then run: fx login",
   muse:
     "Install Muse Code with: curl -fsSL https://dev.meta.ai/install.sh | bash (macOS/Linux) or irm https://dev.meta.ai/install.ps1 | iex (Windows), then run: muse login",
+  freehand:
+    "Install Freehand with: uv tool install freehand-ai (or pip install freehand-ai, or curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh); macOS/Linux, Windows via WSL2 only. Then run: freehand login",
 };
 
 export function getCliInstallHint(toolName: string): string | null {

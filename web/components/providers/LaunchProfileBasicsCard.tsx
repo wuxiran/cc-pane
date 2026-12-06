@@ -59,7 +59,7 @@ export default function LaunchProfileBasicsCard({
 }: LaunchProfileBasicsCardProps) {
   const { t } = useTranslation(["providers", "common"]);
   const piFamilyTool = activeTool === "pi" || activeTool === "omp";
-  // jcode 与终端 CLI（kiro/fx/muse）同 Pi 家族共享「仅本机/WSL、
+  // jcode、Freehand 与终端 CLI（kiro/fx/muse）同 Pi 家族共享「仅本机/WSL、
   // 无 YOLO」约束，但 Provider 字段不跟 Pi 家族的 managed 特化文案。
   const localWslOnlyTool = isLocalWslOnlyCliTool(activeTool);
   const yoloSupported = !localWslOnlyTool;

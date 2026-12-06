@@ -125,6 +125,7 @@
   "kiroSshRuntimeUnsupported": "Kiro CLI launch profiles support local and WSL runtimes only.",
   "fxSshRuntimeUnsupported": "fx launch profiles support local and WSL runtimes only.",
   "museSshRuntimeUnsupported": "Muse Code launch profiles support local and WSL runtimes only.",
+  "freehandSshRuntimeUnsupported": "Freehand launch profiles support local and WSL runtimes only.",
   "sectionPermTitle": "Permissions",
   "sectionPermDesc": "Set the CLI permission policy for this launch profile.",
   "yoloBypassed": "⚠ Permission checks bypassed",

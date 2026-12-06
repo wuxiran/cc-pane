@@ -138,6 +138,36 @@
       "promptFallback": false
     }
   },
+  "freehand": {
+    "mcp": {
+      "ccpanes": "none",
+      "ctlProxy": false,
+      "isolation": "none",
+      "launchIdentity": false,
+      "hub": false,
+      "remoteHeaders": false,
+      "shared": false,
+      "transports": [],
+      "workspace": false
+    },
+    "runtimes": {
+      "ssh": {
+        "launch": false,
+        "mcp": "none",
+        "skills": "none"
+      },
+      "wsl": {
+        "launch": true,
+        "mcp": "none",
+        "skills": "none"
+      }
+    },
+    "skills": {
+      "mount": "projectFile",
+      "nativeSources": [],
+      "promptFallback": false
+    }
+  },
   "fx": {
     "mcp": {
       "ccpanes": "none",

@@ -2076,6 +2076,7 @@ impl TerminalService {
             CliTool::Kiro => "kiro-cli",
             CliTool::Fx => "fx",
             CliTool::Muse => "muse",
+            CliTool::Freehand => cc_cli_adapters::FREEHAND_EXECUTABLE,
             other => {
                 return Err(anyhow!(
                     "WSL generic launch does not support CLI tool {:?}",
@@ -2497,6 +2498,19 @@ impl TerminalService {
                 cli_args.push(cc_cli_adapters::ANTIGRAVITY_INITIAL_PROMPT_FLAG.to_string());
                 cli_args.push(prompt.to_string());
             }
+        } else if cli_tool == CliTool::Freehand {
+            // 与本地 freehand.rs 同一个参数构造（`freehand_launch_args`）：resume / provider
+            // （--provider/--api-base/--api-key-env，密钥走前面已 export 的通用 Provider env）→
+            // model → effort → extraArgs → 位置参数首条消息。上面通用逻辑推的 `--model` 由它
+            // 重新给出，这里整体替换，避免出现两次。Windows 上 Freehand 只能跑在 WSL 里。
+            let model = wsl_model_id(cli_tool, provider, adapter_options);
+            cli_args = cc_cli_adapters::freehand_launch_args(
+                provider,
+                model.as_deref(),
+                adapter_options,
+                resume_id,
+                initial_prompt,
+            )?;
         } else if matches!(cli_tool, CliTool::Kiro | CliTool::Fx | CliTool::Muse) {
             // 与本地 kiro.rs / fx.rs / muse.rs 同口径：裸启动 + extraArgs 透传；
             // initial_prompt 只走官方文档给出的交互入口（kiro `chat <INPUT>`），

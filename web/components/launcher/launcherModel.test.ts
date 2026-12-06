@@ -12,6 +12,7 @@ import {
   isDraftLocalEnvironment,
   resolveDraftProjectPath,
   worktreeNameFromBranch,
+  YOLO_INHERENT_CLI_TOOLS,
 } from "./launcherModel";
 import { getLauncherEnvironmentOptions } from "./LauncherEnvRow";
 
@@ -220,6 +221,32 @@ describe("buildPendingLaunch", () => {
       expect(getLauncherEnvironmentOptions(cliTool)).toEqual(["local", "wsl"]);
     },
   );
+});
+
+describe("Freehand launcher constraints", () => {
+  it("不接受 SSH 来源；YOLO 是自带全自动（不存草稿），也没有 MCP 可禁", () => {
+    const draft = createDefaultDraft({
+      source: {
+        kind: "recent",
+        label: "remote freehand",
+        options: {
+          path: "ssh://dev@example.test/workspace",
+          cliTool: "freehand",
+          ssh: { host: "example.test", port: 22, user: "dev", remotePath: "/workspace" },
+        },
+      },
+      cliTool: "freehand",
+      yolo: true,
+    });
+
+    const result = buildPendingLaunch(draft, { workspaces: [], machines: [] });
+
+    expect(result.launch).toBeNull();
+    expect(result.issue).toEqual({ code: "freehand_ssh_unsupported" });
+    expect(cliToolDraftPatch("freehand")).toEqual({ cliTool: "freehand", yolo: undefined, skipMcp: false });
+    expect(YOLO_INHERENT_CLI_TOOLS.has("freehand")).toBe(true);
+    expect(getLauncherEnvironmentOptions("freehand")).toEqual(["local", "wsl"]);
+  });
 });
 
 describe("Pi launcher environments", () => {
