@@ -171,7 +171,13 @@ fn usage_from_entry(json: &Value) -> Option<UsageEntry> {
         Some("compaction" | "branch_summary") => json.get("usage")?,
         _ => return None,
     };
-    Some(usage_entry(usage, usage_date(json)))
+    let mut entry = usage_entry(usage, usage_date(json));
+    entry.model = json
+        .pointer("/message/responseModel")
+        .and_then(Value::as_str)
+        .or_else(|| json.pointer("/message/model").and_then(Value::as_str))
+        .map(str::to_string);
+    Some(entry)
 }
 
 fn context_usage_from_entry(json: &Value) -> Option<PiLatestContextUsage> {
@@ -188,6 +194,7 @@ fn context_usage_from_entry(json: &Value) -> Option<PiLatestContextUsage> {
         token_output: number(usage, &["output", "outputTokens", "output_tokens"]),
         token_cache_read: number(usage, &["cacheRead", "cache_read"]),
         token_cache_creation: number(usage, &["cacheWrite", "cache_write"]),
+        model: None,
     };
     Some(PiLatestContextUsage {
         usage: entry,
@@ -206,6 +213,7 @@ fn usage_entry(usage: &Value, date: String) -> UsageEntry {
         token_output: number(usage, &["output", "outputTokens", "output_tokens"]),
         token_cache_read: number(usage, &["cacheRead", "cache_read"]),
         token_cache_creation: number(usage, &["cacheWrite", "cache_write"]),
+        model: None,
     }
 }
 

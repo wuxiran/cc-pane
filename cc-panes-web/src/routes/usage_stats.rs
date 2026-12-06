@@ -3,7 +3,9 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use cc_panes_core::models::{ContextUsageSnapshot, SessionCostSnapshot, UsageQueryResult};
+use cc_panes_core::models::{
+    ContextUsageSnapshot, SessionCostSnapshot, UsageActivityResult, UsageQueryResult,
+};
 use serde::Deserialize;
 
 use crate::state::AppState;
@@ -19,6 +21,14 @@ pub struct RecordTerminalInputRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatsQuery {
     pub range_days: Option<u32>,
+    pub workspace_filter: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageActivityQuery {
+    pub range_days: Option<u32>,
+    pub model_days: Option<u32>,
     pub workspace_filter: Option<String>,
 }
 
@@ -69,6 +79,24 @@ pub async fn query_usage_stats(
         .query_usage(query.range_days.unwrap_or(30), query.workspace_filter)
         .map(Json)
         .map_err(service_error)
+}
+
+pub async fn query_usage_activity(
+    State(state): State<AppState>,
+    Query(query): Query<UsageActivityQuery>,
+) -> Result<Json<UsageActivityResult>, (StatusCode, String)> {
+    let service = state.usage_stats_service.clone();
+    tokio::task::spawn_blocking(move || {
+        service.query_usage_activity(
+            query.range_days.unwrap_or(371),
+            query.model_days.unwrap_or(30),
+            query.workspace_filter,
+        )
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map(Json)
+    .map_err(service_error)
 }
 
 pub async fn refresh_usage_stats(

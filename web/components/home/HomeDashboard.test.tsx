@@ -24,6 +24,10 @@ vi.mock("@/utils", async (importOriginal) => {
   return { ...actual, waitForTauri: vi.fn(async () => true) };
 });
 
+vi.mock("./usageActivity/HomeUsageActivity", () => ({
+  default: () => <div data-testid="usage-activity" />,
+}));
+
 vi.mock("./HomeHeader", () => ({
   default: ({ version, actions }: { version: string; actions?: ReactNode }) => (
     <div data-testid="header">

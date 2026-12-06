@@ -414,6 +414,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/usage-stats", get(usage_stats::query_usage_stats))
         .route(
+            "/api/usage-stats/activity",
+            get(usage_stats::query_usage_activity),
+        )
+        .route(
             "/api/context-usage/{pty_session_id}",
             get(usage_stats::query_context_usage),
         )

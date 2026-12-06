@@ -173,5 +173,53 @@
     "update": "Update {{name}}",
     "updateAll": "Update all agents",
     "install": "Install agent"
+  },
+  "usageActivity": {
+    "title": "Usage activity",
+    "subtitle": "Tokens and prompts from local AI CLI sessions over the past year",
+    "stats": {
+      "totalTokens": "Total tokens",
+      "peakTokens": "Peak tokens",
+      "sessions": "Sessions",
+      "turns": "Prompts",
+      "longestSession": "Longest session",
+      "currentStreak": "Current streak",
+      "longestStreak": "Longest streak",
+      "peakHint": "Highest day: {{date}}",
+      "turnsHint": "Counts user prompts (excludes tool results and sub-agents)",
+      "longestSessionHint": "Span from the first to the last message of a single session"
+    },
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "duration": {
+      "days": "{{count}}d",
+      "hours": "{{count}}h",
+      "minutes": "{{count}}m",
+      "lessThanMinute": "< 1m"
+    },
+    "empty": "—",
+    "heatmap": {
+      "title": "Activity heatmap",
+      "modeLabel": "Heatmap metric",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "cumulative": "Cumulative",
+      "tooltipDetail": "{{tokens}} tokens · {{turns}} prompts",
+      "weekRange": "{{start}} – {{end}}",
+      "cumulativeUntil": "Through {{date}}",
+      "less": "Less",
+      "more": "More",
+      "gridLabel": "Daily token usage heatmap for the past year"
+    },
+    "trend": {
+      "title": "Usage by model",
+      "rangeLabel": "Trend range",
+      "last7": "Last 7 days",
+      "last30": "Last 30 days",
+      "other": "Other models",
+      "noData": "No per-model usage in this period",
+      "loading": "Loading chart…"
+    },
+    "loadFailed": "Failed to load usage activity: {{error}}"
   }
 }

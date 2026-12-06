@@ -80,6 +80,10 @@ pub fn read_gemini_session_usage(path: &Path) -> Result<Vec<UsageEntry>, String>
             token_output: number(tokens, "output").saturating_add(number(tokens, "thoughts")),
             token_cache_read: cache_read,
             token_cache_creation: 0,
+            model: message
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         };
         if !entry.is_empty() {
             entries.push(entry);
@@ -122,6 +126,10 @@ pub fn read_opencode_session_usage(path: &Path) -> Result<Vec<UsageEntry>, Strin
             token_output: number(tokens, "output").saturating_add(number(tokens, "reasoning")),
             token_cache_read: cache.map_or(0, |value| number(value, "read")),
             token_cache_creation: cache.map_or(0, |value| number(value, "write")),
+            model: message
+                .get("modelID")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         };
         if !entry.is_empty() {
             entries.push(entry);
@@ -169,10 +177,9 @@ pub fn read_grok_session_usage(path: &Path) -> Result<Vec<UsageEntry>, String> {
             .unwrap_or_else(|| format!("index-{index}"));
         if let Some(models) = usage.get("modelUsage").and_then(Value::as_object) {
             for (model, counters) in models {
-                latest.insert(
-                    format!("{prompt_id}:{model}"),
-                    grok_entry(counters, timestamp),
-                );
+                let mut entry = grok_entry(counters, timestamp);
+                entry.model = Some(model.clone());
+                latest.insert(format!("{prompt_id}:{model}"), entry);
             }
         } else {
             latest.insert(prompt_id, grok_entry(usage, timestamp));
@@ -193,6 +200,7 @@ fn grok_entry(counters: &Value, timestamp: i64) -> UsageEntry {
         token_output: number(counters, "outputTokens"),
         token_cache_read: cache_read,
         token_cache_creation: 0,
+        model: None,
     }
 }
 

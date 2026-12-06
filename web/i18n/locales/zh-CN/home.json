@@ -173,5 +173,53 @@
     "update": "更新 {{name}}",
     "updateAll": "更新全部 Agent",
     "install": "安装 Agent"
+  },
+  "usageActivity": {
+    "title": "用量活跃度",
+    "subtitle": "过去一年本地 AI CLI 会话的 Token 与提问",
+    "stats": {
+      "totalTokens": "总 Token 数",
+      "peakTokens": "峰值 Token 数",
+      "sessions": "会话数",
+      "turns": "消息轮数",
+      "longestSession": "最长聊天时长",
+      "currentStreak": "当前连续天数",
+      "longestStreak": "最长连续天数",
+      "peakHint": "{{date}} 单日最高",
+      "turnsHint": "按用户提问计数（不含工具结果与子代理）",
+      "longestSessionHint": "单个会话从第一条到最后一条消息的跨度"
+    },
+    "days_one": "{{count}} 天",
+    "days_other": "{{count}} 天",
+    "duration": {
+      "days": "{{count}} 天",
+      "hours": "{{count}} 小时",
+      "minutes": "{{count}} 分钟",
+      "lessThanMinute": "不到 1 分钟"
+    },
+    "empty": "—",
+    "heatmap": {
+      "title": "活跃热力图",
+      "modeLabel": "热力图口径",
+      "daily": "每日",
+      "weekly": "每周",
+      "cumulative": "累计",
+      "tooltipDetail": "{{tokens}} tokens · {{turns}} 轮消息",
+      "weekRange": "{{start}} – {{end}}",
+      "cumulativeUntil": "截至 {{date}}",
+      "less": "少",
+      "more": "多",
+      "gridLabel": "过去一年每日 Token 用量热力图"
+    },
+    "trend": {
+      "title": "模型用量趋势",
+      "rangeLabel": "趋势范围",
+      "last7": "近 7 日",
+      "last30": "近 30 日",
+      "other": "其他模型",
+      "noData": "这段时间没有按模型记录的用量",
+      "loading": "正在加载图表…"
+    },
+    "loadFailed": "用量活跃度加载失败：{{error}}"
   }
 }

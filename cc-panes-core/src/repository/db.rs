@@ -38,6 +38,7 @@ struct Migration {
 /// V47 = todos 添加 issue_url / issue_number（GitHub Issue 导入去重）
 /// V48 = workflows / workflow_stages / workflow_tasks（多阶段持久工作流，docs/114）
 /// V49 = mesh_peers（Bot 组网对端地址候选，docs/112 §5）
+/// V50 = usage 活跃度：usage_stats.turn_count + usage_model_stats + usage_sessions
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -1312,6 +1313,61 @@ const MIGRATIONS: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_mesh_peers_instance ON mesh_peers(instance_id);
         ",
     },
+    // V50：首页活跃度面板。只加列 / 加表，旧数据保持可读；
+    // 统计算法版本同步 +1，下一轮扫描全量回填三处数据。
+    Migration {
+        version: 50,
+        description: "usage activity: turn counts, per-model tokens, session spans",
+        up_sql: "
+            -- 兜底：极旧库 / 迁移测试里可能没有 usage_stats，先按 V19 结构补建再加列。
+            CREATE TABLE IF NOT EXISTS usage_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                cli_tool TEXT NOT NULL,
+                workspace_name TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                token_input INTEGER NOT NULL DEFAULT 0,
+                token_output INTEGER NOT NULL DEFAULT 0,
+                token_cache_read INTEGER NOT NULL DEFAULT 0,
+                token_cache_creation INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(date, cli_tool, workspace_name, source_path)
+            );
+            ALTER TABLE usage_stats ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS idx_usage_stats_source ON usage_stats(source_path);
+
+            CREATE TABLE IF NOT EXISTS usage_model_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                cli_tool TEXT NOT NULL,
+                workspace_name TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                model TEXT NOT NULL,
+                token_input INTEGER NOT NULL DEFAULT 0,
+                token_output INTEGER NOT NULL DEFAULT 0,
+                token_cache_read INTEGER NOT NULL DEFAULT 0,
+                token_cache_creation INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(date, cli_tool, workspace_name, source_path, model)
+            );
+            CREATE INDEX IF NOT EXISTS idx_usage_model_stats_date ON usage_model_stats(date);
+            CREATE INDEX IF NOT EXISTS idx_usage_model_stats_source
+                ON usage_model_stats(source_path);
+
+            CREATE TABLE IF NOT EXISTS usage_sessions (
+                source_path TEXT PRIMARY KEY,
+                cli_tool TEXT NOT NULL,
+                workspace_name TEXT NOT NULL,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER NOT NULL,
+                end_date TEXT NOT NULL,
+                turn_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_usage_sessions_end_date ON usage_sessions(end_date);
+        ",
+    },
 ];
 
 /// 数据库连接管理
@@ -2101,7 +2157,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49]);
+        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50]);
     }
 
     #[test]
@@ -2215,6 +2271,8 @@ mod tests {
             "task_bindings",
             "usage_stats",
             "usage_scan_state",
+            "usage_model_stats",
+            "usage_sessions",
             "schema_migrations",
             "runner_profiles",
             "runner_instances",

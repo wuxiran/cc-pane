@@ -45,4 +45,10 @@ export async function verifyWebUsageStatsApis({
   if (typeof filtered.byCli !== "object" || filtered.byCli == null) {
     fail(`usage stats returned invalid byCli: ${JSON.stringify(filtered)}`);
   }
+
+  const activity = await requestJson(webBaseUrl, "/api/usage-stats/activity?rangeDays=14&modelDays=7");
+  assertEquals(activity.days.length, 14, "usage activity days length");
+  if (!Array.isArray(activity.models) || typeof activity.sessionCount !== "number") {
+    fail(`usage activity returned invalid payload: ${JSON.stringify(activity)}`);
+  }
 }

@@ -4,13 +4,13 @@
 //! 除默认目录外，也扫各登录账号目录（`CLAUDE_CONFIG_DIR` 指向的 `<账号目录>/projects`），
 //! 条目带上账号归属；同一会话 id 只保留最新的一条。
 
-use crate::models::UsageEntry;
+use crate::models::{SessionUsageScan, UsageEntry};
 use crate::services::login_account::{session_scan_roots, SessionScanRoot};
 use crate::utils::is_claude_project_match;
 use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -232,6 +232,18 @@ pub fn read_session_usage(
     jsonl_path: &Path,
     from_byte_offset: u64,
 ) -> Result<(Vec<UsageEntry>, u64), String> {
+    scan_session_from(jsonl_path, from_byte_offset).map(|(scan, offset)| (scan.entries, offset))
+}
+
+/// 完整扫描一份 Claude 转录：用量（按 message.id 去重）+ 用户提问 + 时间跨度。
+pub fn scan_session_usage(jsonl_path: &Path) -> Result<SessionUsageScan, String> {
+    scan_session_from(jsonl_path, 0).map(|(scan, _)| scan)
+}
+
+fn scan_session_from(
+    jsonl_path: &Path,
+    from_byte_offset: u64,
+) -> Result<(SessionUsageScan, u64), String> {
     let mut file = File::open(jsonl_path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let start = from_byte_offset.min(len);
@@ -240,12 +252,13 @@ pub fn read_session_usage(
 
     let mut reader = BufReader::new(file);
     let mut offset = start;
-    let mut entries: Vec<UsageEntry> = Vec::new();
+    let mut scan = SessionUsageScan::default();
     // 去重：Claude Code 把同一条 assistant 消息按 content block 拆成多行写入，
     // 每行都带同一个 message.id 和同一份 usage；流式渐进更新也会重写同 id 行。
     // 不按 (message.id, requestId) 去重会重复计数（实测可虚高 2 倍以上）。
     // 同 key 后写覆盖先写——渐进更新的最后一行才是该消息的最终 usage。
     let mut entry_index_by_key: HashMap<(String, Option<String>), usize> = HashMap::new();
+    let mut activity = ClaudeActivityState::default();
 
     loop {
         let mut buf = Vec::new();
@@ -269,20 +282,21 @@ pub fn read_session_usage(
 
         match serde_json::from_str::<Value>(trimmed) {
             Ok(json) => {
+                observe_claude_activity(&json, &mut scan, &mut activity);
                 let Some(entry) = extract_claude_usage(&json).filter(|entry| !entry.is_empty())
                 else {
                     continue;
                 };
                 match claude_usage_dedup_key(&json) {
                     Some(key) => match entry_index_by_key.get(&key) {
-                        Some(&index) => entries[index] = entry,
+                        Some(&index) => scan.entries[index] = entry,
                         None => {
-                            entry_index_by_key.insert(key, entries.len());
-                            entries.push(entry);
+                            entry_index_by_key.insert(key, scan.entries.len());
+                            scan.entries.push(entry);
                         }
                     },
                     // 无 message.id 的行（罕见/旧格式）无法去重，按原样累加
-                    None => entries.push(entry),
+                    None => scan.entries.push(entry),
                 }
             }
             Err(error) => {
@@ -296,7 +310,98 @@ pub fn read_session_usage(
         }
     }
 
-    Ok((entries, offset))
+    // 只有子代理消息、没有主线消息的文件才是子代理转录；
+    // 旧版 Claude Code 把 sidechain 行写进主会话文件，那种文件仍是主会话。
+    scan.is_sidechain = activity.saw_sidechain && !activity.saw_main;
+    Ok((scan, offset))
+}
+
+#[derive(Default)]
+struct ClaudeActivityState {
+    seen_prompt_uuids: HashSet<String>,
+    saw_sidechain: bool,
+    saw_main: bool,
+}
+
+fn block_type(block: &Value) -> Option<&str> {
+    block.get("type").and_then(Value::as_str)
+}
+
+/// 时间跨度 + 用户提问（「轮消息」）。
+fn observe_claude_activity(
+    json: &Value,
+    scan: &mut SessionUsageScan,
+    state: &mut ClaudeActivityState,
+) {
+    if matches!(
+        json.get("type").and_then(Value::as_str),
+        Some("user" | "assistant")
+    ) {
+        if json.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            state.saw_sidechain = true;
+        } else {
+            state.saw_main = true;
+        }
+    }
+    if let Some(ms) = json
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(parse_timestamp_ms)
+    {
+        scan.observe_timestamp(ms);
+    }
+    if !is_claude_user_prompt(json) {
+        return;
+    }
+    if let Some(uuid) = json.get("uuid").and_then(Value::as_str) {
+        if !state.seen_prompt_uuids.insert(uuid.to_string()) {
+            return;
+        }
+    }
+    scan.turn_dates.push(usage_date(json));
+}
+
+/// 真人输入的一条 prompt：`type: user`，排除工具结果、元消息、子代理、
+/// 压缩摘要、本地命令输出与中断标记。
+pub(crate) fn is_claude_user_prompt(json: &Value) -> bool {
+    if json.get("type").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    let flagged = |name: &str| json.get(name).and_then(Value::as_bool) == Some(true);
+    if flagged("isMeta") || flagged("isSidechain") || flagged("isCompactSummary") {
+        return false;
+    }
+    let Some(content) = json.pointer("/message/content") else {
+        return false;
+    };
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => {
+            if blocks
+                .iter()
+                .any(|block| block_type(block) == Some("tool_result"))
+            {
+                return false;
+            }
+            match blocks.iter().find_map(|block| {
+                (block_type(block) == Some("text"))
+                    .then(|| block.get("text").and_then(Value::as_str))
+                    .flatten()
+            }) {
+                Some(text) => text,
+                None => {
+                    return blocks
+                        .iter()
+                        .any(|block| block_type(block) == Some("image"))
+                }
+            }
+        }
+        _ => return false,
+    };
+    let text = text.trim_start();
+    !text.is_empty()
+        && !text.starts_with("<local-command-")
+        && !text.starts_with("[Request interrupted")
 }
 
 /// Read the latest assistant usage observation without turning it into a historical sum.
@@ -380,6 +485,11 @@ fn extract_claude_usage(json: &Value) -> Option<UsageEntry> {
         token_output: number_field(usage, &["output_tokens"]),
         token_cache_read: number_field(usage, &["cache_read_input_tokens"]),
         token_cache_creation: number_field(usage, &["cache_creation_input_tokens"]),
+        model: json
+            .pointer("/message/model")
+            .and_then(Value::as_str)
+            .filter(|model| !model.is_empty() && *model != "<synthetic>")
+            .map(str::to_string),
     })
 }
 
@@ -397,6 +507,7 @@ fn extract_claude_context_usage(json: &Value) -> Option<UsageEntry> {
         token_output: output,
         token_cache_read: cache_read,
         token_cache_creation: cache_creation,
+        model: None,
     })
 }
 
@@ -437,6 +548,12 @@ fn usage_date(json: &Value) -> String {
         .unwrap_or_else(|| Local::now().date_naive().format("%Y-%m-%d").to_string())
 }
 
+fn parse_timestamp_ms(timestamp: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
 fn parse_local_date(timestamp: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(timestamp).ok().map(|dt| {
         dt.with_timezone(&Local)
@@ -465,7 +582,7 @@ fn strict_optional_number_field(value: &Value, name: &str) -> Option<u64> {
 mod tests {
     use super::{
         extract_session_description, number_field, parse_local_date, parse_session_file,
-        read_latest_context_usage, read_session_usage,
+        read_latest_context_usage, read_session_usage, scan_session_usage,
     };
     use std::fs;
     use std::io::Write;
@@ -491,6 +608,56 @@ mod tests {
         format!(
             r#"{{"type":"assistant","timestamp":"2026-01-15T12:00:00Z","message":{{"usage":{{"input_tokens":{input},"output_tokens":{output},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
         )
+    }
+
+    #[test]
+    fn scan_counts_only_real_user_prompts_and_tracks_model_and_span() {
+        let path = write_raw_file(&[
+            r#"{"type":"summary","summary":"no timestamp here"}"#,
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-01-15T10:00:00Z","message":{"role":"user","content":"first prompt"}}"#,
+            // 同一 uuid 重复写入只算一次
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-01-15T10:00:00Z","message":{"role":"user","content":"first prompt"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-15T10:00:05Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-4-5","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+            r#"{"type":"user","uuid":"u2","timestamp":"2026-01-15T10:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+            r#"{"type":"user","uuid":"u3","isMeta":true,"timestamp":"2026-01-15T10:00:07Z","message":{"role":"user","content":"<command-message>meta</command-message>"}}"#,
+            r#"{"type":"user","uuid":"u4","timestamp":"2026-01-15T10:00:08Z","message":{"role":"user","content":"<local-command-stdout>done</local-command-stdout>"}}"#,
+            r#"{"type":"user","uuid":"u5","timestamp":"2026-01-15T10:00:09Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            r#"{"type":"user","uuid":"u6","timestamp":"2026-01-15T11:30:00Z","message":{"role":"user","content":[{"type":"text","text":"second prompt"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-15T11:30:05Z","requestId":"r2","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":3,"output_tokens":0}}}"#,
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat());
+
+        let scan = scan_session_usage(&path).expect("scan");
+        assert_eq!(scan.turn_dates.len(), 2, "only u1 and u6 are user prompts");
+        assert!(!scan.is_sidechain);
+        assert_eq!(scan.entries.len(), 2);
+        assert_eq!(scan.entries[0].model.as_deref(), Some("claude-opus-4-5"));
+        assert_eq!(scan.entries[1].model, None, "<synthetic> is not a model");
+        let span = scan.last_timestamp_ms.unwrap() - scan.first_timestamp_ms.unwrap();
+        assert_eq!(span, (90 * 60 + 5) * 1000);
+    }
+
+    #[test]
+    fn scan_marks_subagent_transcripts_as_sidechain() {
+        let path = write_raw_file(concat!(
+            r#"{"type":"user","isSidechain":true,"uuid":"a","timestamp":"2026-01-15T10:00:00Z","message":{"role":"user","content":"agent task"}}"#,
+            "\n"
+        ));
+        let scan = scan_session_usage(&path).expect("scan");
+        assert!(scan.is_sidechain);
+        assert!(scan.turn_dates.is_empty());
+
+        // 旧版把 sidechain 行混写进主会话：仍是主会话，只是 sidechain 提问不计数
+        let mixed = write_raw_file(concat!(
+            r#"{"type":"user","uuid":"m","timestamp":"2026-01-15T09:00:00Z","message":{"role":"user","content":"main task"}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":true,"uuid":"a","timestamp":"2026-01-15T10:00:00Z","message":{"role":"user","content":"agent task"}}"#,
+            "\n"
+        ));
+        let scan = scan_session_usage(&mixed).expect("scan");
+        assert!(!scan.is_sidechain);
+        assert_eq!(scan.turn_dates.len(), 1);
     }
 
     #[test]
