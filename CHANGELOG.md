@@ -13,6 +13,7 @@
   - Plugins can also read and create workspaces, register projects, launch CLIs in a new tab, and write files into a folder you picked or a workspace folder they created (never overwriting existing files); they can read appearance (dark/light, reduced motion, animation intensity), window focus and visibility; a plugin background can also set how opaque the terminal backdrop is, like the built-in wallpaper.
   - Official plugins are now written in TSX under `plugins/` in the repo, built with `npm run build:plugins` and shipped with the installer, sharing a small theme-aware component kit; includes a "Hello view" sample.
   - Existing Drama Studio and live wallpaper data (including copies of wallpaper video and music files) is exported at startup for the corresponding plugins (the originals are not deleted).
+- **Freehand CLI support** ([Microsoft Research Freehand](https://github.com/microsoft/FreeHand), `freehand`): launch it from the sidebar and launcher on macOS / Linux or in WSL, with managed Anthropic / proxy / OpenAI providers (`--provider` / `--api-base`, keys stay in environment variables), model, reasoning effort, a first message, resume of local sessions and CC-Panes skills linked into `.freehand/skills`; MCP injection and SSH launch are not supported yet (docs/118).
 
 ### Changed
 

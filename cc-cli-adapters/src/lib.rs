@@ -19,6 +19,7 @@ mod claude;
 mod codex;
 pub mod context_size;
 mod cursor;
+mod freehand;
 mod fs_atomic;
 mod fx;
 mod gemini;
@@ -56,6 +57,10 @@ pub const CODEX_LIGHTWEIGHT_OPTION: &str = "codexLightweight";
 /// adapter option 键：Codex 低配模式（`agents.max_concurrent_threads_per_session=2`）。
 pub const CODEX_LOW_SPEC_OPTION: &str = "codexLowSpecMode";
 pub use cursor::CursorAdapter;
+pub use freehand::{
+    freehand_home, freehand_launch_args, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE,
+    FREEHAND_HOME_ENV,
+};
 pub use fx::FxAdapter;
 pub use gemini::GeminiAdapter;
 pub use grok::GrokAdapter;
@@ -2473,6 +2478,8 @@ impl CliToolRegistry {
         registry.register(Arc::new(KiroAdapter::new()));
         registry.register(Arc::new(FxAdapter::new()));
         registry.register(Arc::new(MuseAdapter::new()));
+        // Freehand（Microsoft Research）：Provider / effort / resume / 技能链接，无 MCP（docs/118）
+        registry.register(Arc::new(FreehandAdapter::new()));
         registry
     }
 
@@ -2805,7 +2812,8 @@ mod registry_tests {
                 "antigravity",
                 "kiro",
                 "fx",
-                "muse"
+                "muse",
+                "freehand"
             ]
         );
         assert!(registry.get("claude").is_some());

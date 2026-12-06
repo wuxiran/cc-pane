@@ -47,6 +47,7 @@ pub const PROJECT_SKILL_ROOTS: &[ProjectSkillRoot] = &[
             "kimi",
             "gemini",
             "antigravity",
+            "freehand",
         ],
         recommended: true,
     },
@@ -98,6 +99,13 @@ pub const PROJECT_SKILL_ROOTS: &[ProjectSkillRoot] = &[
     ProjectSkillRoot {
         root: ".kimi-code/skills",
         consumers: &["kimi"],
+        recommended: false,
+    },
+    // Freehand 只在用户信任过的目录里读项目技能（git 根与 cwd 的 `.agents/skills` /
+    // `.freehand/skills`，freehand-ai 0.1.3 `session.skill_dirs`）。
+    ProjectSkillRoot {
+        root: ".freehand/skills",
+        consumers: &["freehand"],
         recommended: false,
     },
 ];
@@ -727,7 +735,8 @@ mod tests {
                 "jcode",
                 "kimi",
                 "gemini",
-                "antigravity"
+                "antigravity",
+                "freehand"
             ]
         );
 

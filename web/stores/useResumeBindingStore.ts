@@ -49,6 +49,7 @@ export function resumeSourcePriority(source?: string): number {
     case "backfill":
     case "pi-session-file":
     case "cursor-chat-scan":
+    case "freehand-session-scan":
       return 10;
     case "rescue":
       return 5;

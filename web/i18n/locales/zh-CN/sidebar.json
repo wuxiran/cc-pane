@@ -154,6 +154,7 @@
   "cliToolKiro": "Kiro CLI",
   "cliToolFx": "fx",
   "cliToolMuse": "Muse Code",
+  "cliToolFreehand": "Freehand",
   "cliLocalVariant": "{{label}}（本机）",
   "cliWslVariant": "{{label}}（WSL）",
   "cliSshVariant": "{{label}}（SSH）",

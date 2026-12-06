@@ -215,6 +215,7 @@ CC-Panes 能运行任何终端 CLI。一等适配器会在 CLI 支持的前提�
 | OpenCode | `opencode` | ✓ | ✓ | ✓ | ✓ |
 | Pi / Oh My Pi | `pi` / `omp` | ✓ | ✓ | `omp` | `pi` |
 | Jcode | `jcode` | ✓ | | | |
+| Freehand | `freehand` | | ✓ | | |
 | Kiro CLI、Muse Code、fx | `kiro-cli`、`muse`、`fx` | | | | |
 
 Kiro CLI、Muse Code 和 fx 目前只有基础启动适配，尚未在真实安装上验证。其他 CLI 可以当普通终端使用。

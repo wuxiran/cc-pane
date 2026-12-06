@@ -50,7 +50,7 @@ export function resolveLaunchOptionSupport(
 /**
  * YOLO 在该 CLI 上的形态：
  * - "flag"：有跳过审批的启动参数，开关可用（能力位缺失 = 支持，口径同上）；
- * - "inherent"：CLI 本身没有权限确认，始终全自动（Pi / jcode），开关显示为常开；
+ * - "inherent"：CLI 本身没有权限确认，始终全自动（Pi / jcode / Freehand），开关显示为常开；
  * - "none"：仅终端，或能力位显式声明不支持。
  */
 export type YoloSupport = "flag" | "inherent" | "none";

@@ -459,6 +459,8 @@
   --app-cli-kiro: #6D28D9;
   --app-cli-fx: #65A30D;
   --app-cli-muse: #E11D48;
+  /* Freehand（Microsoft Research）无单色品牌色，取未占用的品红色相 */
+  --app-cli-freehand: #C026D3;
   /*
    * Provider 类型身份色（ProviderAvatar 头像底色）。
    * 与 --app-cli-* 数值多有重合但**不能复用**：cli 那套是前景色，暗色下被整体提亮
@@ -671,6 +673,7 @@
   --app-cli-kiro: #C4B5FD;
   --app-cli-fx: #A3E635;
   --app-cli-muse: #FB7185;
+  --app-cli-freehand: #E879F9;
   /*
    * Provider 身份色暗色套：只有对暗底不成立的两个改值（cursor / config_profile），
    * 其余品牌色本就是「深底白字」，提亮反而伤对比度，故与亮色同值。

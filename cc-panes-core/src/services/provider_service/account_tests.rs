@@ -1235,6 +1235,33 @@ fn missing_endpoint_falls_back_within_openai_family_only() {
 }
 
 #[test]
+fn freehand_endpoint_follows_provider_family() {
+    // Anthropic 类：只认 Anthropic 接口（`--provider anthropic --api-base`），不回退到 OpenAI 系。
+    let mut anthropic = new_provider("p1", ProviderType::Anthropic);
+    anthropic.endpoints.chat = Some("https://relay.example/v1".to_string());
+    assert_eq!(anthropic.endpoint_for_cli("freehand"), None);
+    anthropic.endpoints.anthropic = Some("https://gw.example/anthropic".to_string());
+    assert_eq!(
+        anthropic.endpoint_for_cli("freehand"),
+        Some((EndpointKind::Anthropic, "https://gw.example/anthropic"))
+    );
+
+    // OpenAI 类：与 Codex 同口径——缺省先认 Responses，wire = chat 时先认 Chat。
+    let mut openai = new_provider("p2", ProviderType::OpenAI);
+    openai.endpoints.responses = Some("https://api.example/v1".to_string());
+    openai.endpoints.chat = Some("https://chat.example/v1".to_string());
+    assert_eq!(
+        openai.endpoint_for_cli("freehand"),
+        Some((EndpointKind::Responses, "https://api.example/v1"))
+    );
+    openai.codex_wire_api = Some("chat".to_string());
+    assert_eq!(
+        openai.endpoint_for_cli("freehand"),
+        Some((EndpointKind::Chat, "https://chat.example/v1"))
+    );
+}
+
+#[test]
 fn preview_masks_sensitive_values_and_never_reads_the_credential_store() {
     let dir = tempfile::tempdir().unwrap();
     // 读取一律失败的钥匙串：预览仍然要能出结果，说明它没有去读。

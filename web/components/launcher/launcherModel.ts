@@ -83,12 +83,15 @@ export function createDefaultDraft(partial?: Partial<LauncherDraft>): LauncherDr
 }
 
 /**
- * 本身没有权限确认、始终全自动的 CLI：Pi（上游「No permission popups」）、jcode（TUI 无审批层）。
+ * 本身没有权限确认、始终全自动的 CLI：Pi（上游「No permission popups」）、jcode（TUI 无审批层）、
+ * Freehand（「commands run with your permissions: Freehand has no sandbox」）。
  * 它们没有 YOLO flag 可传，启动器把 YOLO 显示为「始终开启」，草稿里不存 yolo。
  */
-export const YOLO_INHERENT_CLI_TOOLS: ReadonlySet<CliTool> = new Set<CliTool>(["pi", "jcode"]);
+export const YOLO_INHERENT_CLI_TOOLS: ReadonlySet<CliTool> = new Set<CliTool>(["pi", "jcode", "freehand"]);
 
-const PI_FAMILY_LIKE = (cliTool: CliTool) => cliTool === "pi" || cliTool === "omp" || cliTool === "jcode";
+/** 「禁 MCP」旧语义要清零的 CLI：Pi 家族 / jcode，以及根本没有 MCP 注入面的 Freehand。 */
+const PI_FAMILY_LIKE = (cliTool: CliTool) =>
+  cliTool === "pi" || cliTool === "omp" || cliTool === "jcode" || cliTool === "freehand";
 
 /**
  * 只做裸启动的终端 CLI（Kiro / fx / Muse）：适配器 supports_yolo / supports_mcp 都是 false，
@@ -136,7 +139,8 @@ export type BuildPendingLaunchResult =
               | "jcode_ssh_unsupported"
               | "kiro_ssh_unsupported"
               | "fx_ssh_unsupported"
-              | "muse_ssh_unsupported";
+              | "muse_ssh_unsupported"
+              | "freehand_ssh_unsupported";
           };
     };
 
@@ -196,6 +200,9 @@ export function buildPendingLaunch(
   }
   if (effectiveDraft.cliTool === "muse" && options.ssh) {
     return { launch: null, issue: { code: "muse_ssh_unsupported" } };
+  }
+  if (effectiveDraft.cliTool === "freehand" && options.ssh) {
+    return { launch: null, issue: { code: "freehand_ssh_unsupported" } };
   }
   const appendSystemPrompt = effectiveDraft.appendSystemPrompt.trim() || undefined;
   const initialPrompt = effectiveDraft.initialPrompt.trim() || undefined;

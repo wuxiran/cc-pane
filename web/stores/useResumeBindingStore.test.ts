@@ -20,6 +20,7 @@ describe("resumeSourcePriority", () => {
     expect(resumeSourcePriority("backfill")).toBe(10);
     expect(resumeSourcePriority("pi-session-file")).toBe(10);
     expect(resumeSourcePriority("cursor-chat-scan")).toBe(10);
+    expect(resumeSourcePriority("freehand-session-scan")).toBe(10);
     expect(resumeSourcePriority("rescue")).toBe(5);
     expect(resumeSourcePriority(undefined)).toBe(30);
   });

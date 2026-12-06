@@ -531,7 +531,8 @@ impl Provider {
     ///
     /// 规则：Claude / jcode 只认 Anthropic；Gemini / Antigravity 只认 Gemini；
     /// Codex 认 Responses（`codex_wire_api = chat` 时先认 Chat）；Kimi / Grok 认 Chat；
-    /// OpenCode / Pi / Oh My Pi 是多协议客户端，跟随供应商类型的主接口。
+    /// OpenCode / Pi / Oh My Pi 是多协议客户端，跟随供应商类型的主接口；
+    /// Freehand 的 Anthropic 类只认 Anthropic、OpenAI 类与 Codex 同口径。
     /// Chat 与 Responses 互为回退（同一个 OpenAI 兼容地址通常两者都能用），
     /// Anthropic 与 Gemini 不回退：没填就不注入地址，CLI 用它自己的默认地址。
     pub fn endpoint_kinds_for_cli(&self, cli_tool: &str) -> Vec<EndpointKind> {
@@ -544,6 +545,19 @@ impl Provider {
                 EndpointKind::Responses
             }),
             "kimi" | "grok" => Self::with_openai_fallback(EndpointKind::Chat),
+            // Freehand：Anthropic 类只认 Anthropic 接口（`--provider anthropic --api-base`）；
+            // OpenAI 类与 Codex 同口径（Responses，wire = chat 时先认 Chat），
+            // 适配器按 `effective_codex_wire_api` 选 openai-responses / openai-chat。
+            "freehand" => match self.primary_endpoint_kind() {
+                EndpointKind::Responses | EndpointKind::Chat => {
+                    Self::with_openai_fallback(if self.codex_wire_is_chat() {
+                        EndpointKind::Chat
+                    } else {
+                        EndpointKind::Responses
+                    })
+                }
+                other => vec![other],
+            },
             "cursor" | "none" => Vec::new(),
             _ => Self::with_openai_fallback(match self.primary_endpoint_kind() {
                 EndpointKind::Responses => EndpointKind::Chat,

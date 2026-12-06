@@ -54,6 +54,8 @@ export const SIDEBAR_LAUNCH_CLI_TOOLS: ReadonlyArray<{
   { id: "kiro", labelKey: "cliToolKiro" },
   { id: "fx", labelKey: "cliToolFx" },
   { id: "muse", labelKey: "cliToolMuse" },
+  // Freehand：Provider / effort / resume；SSH 同样读注入描述（runtimes.ssh.launch=false）
+  { id: "freehand", labelKey: "cliToolFreehand" },
 ];
 
 const LEGACY_DEFAULT_FAVORITES = ["terminal-default", "claude-local", "codex-local"];

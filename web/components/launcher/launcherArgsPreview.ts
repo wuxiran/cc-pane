@@ -8,6 +8,7 @@
 //   claude → cc-cli-adapters/src/claude.rs build_command
 //   codex  → cc-cli-adapters/src/codex.rs  build_command（不消费 verbose/maxTurns）
 //   grok   → cc-cli-adapters/src/grok.rs   build_command（不消费 verbose）
+//   freehand → cc-cli-adapters/src/freehand.rs freehand_launch_args（provider/model 不在预览里）
 import type { CliTool, LaunchAdapterOptions } from "@/types";
 import {
   CLAUDE_MAX_THINKING_TOKENS,
@@ -103,6 +104,14 @@ const CLI_PREVIEW_SPECS: Partial<Record<CliTool, CliPreviewSpec>> = {
     // 取值枚举未知，按自由字符串透传档位名（与 grok.rs 同口径）
     effort: { style: "flag", flag: "--reasoning-effort" },
     maxTurnsFlag: "--max-turns",
+    promptStyle: "positional",
+  },
+  freehand: {
+    command: "freehand",
+    // 无 MCP / 系统提示词 / YOLO flag（自带全自动）；effort 是原生 `--effort`，五档同名透传。
+    // 首条消息是末尾的位置参数（以 `-` 开头时后端会补一个前导空格，预览不体现）。
+    order: ["effort", "extraArgs", "prompt"],
+    effort: { style: "flag", flag: "--effort" },
     promptStyle: "positional",
   },
 };

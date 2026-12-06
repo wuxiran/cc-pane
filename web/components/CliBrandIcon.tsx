@@ -4,8 +4,9 @@ import { CLI_TOOL_TABS } from "@/types/provider";
 /**
  * 各 CLI 的品牌标（24×24，currentColor）。
  * Claude / Codex / Gemini / Cursor / Kimi / OpenCode 取自 Simple Icons；
- * Grok / Pi / Oh My Pi / jcode / Antigravity / Kiro / fx / Muse 无收录，用可辨识的几何标
- * （Antigravity 取其 logo 的拱形「A」轮廓，非官方 SVG；Kiro / fx / Muse 是首字母字形：K / F+x / M）。
+ * Grok / Pi / Oh My Pi / jcode / Antigravity / Kiro / fx / Muse / Freehand 无收录，用可辨识的几何标
+ * （Antigravity 取其 logo 的拱形「A」轮廓，非官方 SVG；Kiro / fx / Muse 是首字母字形：K / F+x / M；
+ * Freehand 是 F + 右下角一支笔）。
  */
 const PATHS: Record<string, string> = {
   claude:
@@ -29,6 +30,7 @@ const PATHS: Record<string, string> = {
   kiro: "M5 3h2.6v7.6L14.8 3h3.4l-7.3 7.6L18.6 21h-3.2l-6.3-8.5l-1.5 1.5V21H5z",
   fx: "M4 4h9v2.4H6.6v4.2H12V13H6.6v7H4zM13.2 11.5h2.8l1.7 2.6l1.7-2.6h2.8l-3.1 4.3l3.2 4.2h-2.8l-1.8-2.7l-1.8 2.7h-2.8l3.2-4.2z",
   muse: "M3 20V4h2.6l6.4 8.6L18.4 4H21v16h-2.5V8.4l-6.5 8.6l-6.5-8.6V20z",
+  freehand: "M4 3h10v2.5H6.7v4.3h6.3v2.5H6.7V21H4zM13 21v-2.6l5.8-5.8l2.6 2.6l-5.8 5.8z",
 };
 
 export const CLI_BRAND_ICON_TOOLS = CLI_TOOL_TABS.map((tab) => tab.id);

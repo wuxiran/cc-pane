@@ -39,6 +39,7 @@ pub mod external_provider_import;
 mod external_skill_registry;
 pub mod external_usage_session_service;
 mod filesystem_service;
+pub mod freehand_session_service;
 mod git_service;
 pub mod github_cli;
 pub mod heavy_command_normalize;

@@ -215,6 +215,7 @@ CC-Panes는 모든 터미널 CLI를 실행합니다. 1급 어댑터는 CLI가 �
 | OpenCode | `opencode` | ✓ | ✓ | ✓ | ✓ |
 | Pi / Oh My Pi | `pi` / `omp` | ✓ | ✓ | `omp` | `pi` |
 | Jcode | `jcode` | ✓ | | | |
+| Freehand | `freehand` | | ✓ | | |
 | Kiro CLI, Muse Code, fx | `kiro-cli`, `muse`, `fx` | | | | |
 
 Kiro CLI, Muse Code, fx에는 단순 실행 어댑터가 있지만 실제 설치 환경에서는 아직 검증되지 않았습니다. 그 밖의 CLI도 일반 터미널로 동작합니다.

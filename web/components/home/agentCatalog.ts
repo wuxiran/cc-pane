@@ -135,6 +135,19 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
       { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://jcode.sh/install.ps1 | iex", platforms: WIN },
     ],
   },
+  {
+    // Freehand（Microsoft Research，PyPI freehand-ai）只支持 macOS / Linux；Windows 只能装进
+    // WSL2，CC-Panes 也只经 WSL 启动它（docs/118）。
+    id: "freehand",
+    name: "Freehand",
+    homepage: "https://github.com/microsoft/FreeHand",
+    methods: [
+      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh", platforms: UNIX, requires: "curl" },
+      { label: "uv", command: "uv tool install freehand-ai", platforms: UNIX },
+      { label: "pip", command: "pip install freehand-ai", platforms: UNIX },
+      { label: "WSL2", command: "wsl -e sh -c \"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh\"", platforms: WIN },
+    ],
+  },
 ];
 
 export function currentInstallPlatform(): InstallPlatform {

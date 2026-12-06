@@ -206,6 +206,18 @@ pub fn managed_provider_conflict_env_keys(cli_tool: CliTool) -> &'static [&'stat
         // 凭证完全由 CLI 自身登录态或用户环境变量（KIRO_API_KEY / META_API_KEY）提供，
         // 这里不清任何继承变量，避免误删用户的原生凭证。
         CliTool::Kiro | CliTool::Fx | CliTool::Muse => &[],
+        // Freehand 的密钥来自 `--api-key-env` 指向的变量（缺省 ANTHROPIC_API_KEY /
+        // OPENAI_API_KEY，OpenAI 类托管时指向 CODEX_API_KEY）；anthropic SDK 还会自己读
+        // ANTHROPIC_AUTH_TOKEN 并同时发两种认证头。托管启动前清掉继承值，防止用户 shell 里
+        // 的凭证盖掉 / 混进本次托管 Provider（地址只走 `--api-base`，BASE_URL 一并清掉保持确定性）。
+        CliTool::Freehand => &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CODEX_API_KEY",
+        ],
         CliTool::None => &[],
     }
 }

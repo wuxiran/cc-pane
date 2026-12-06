@@ -35,6 +35,9 @@ const FALLBACK_CLI_TO_PROVIDER_TYPES: Record<Exclude<KnownCliTool, "none">, Prov
   kiro: [],
   fx: [],
   muse: [],
+  // Freehand：Anthropic 类 → `--provider anthropic`，OpenAI 类 → openai-responses /
+  // openai-chat；与 cc-cli-adapters/src/freehand.rs 的 compatible_provider_types 对齐
+  freehand: ["anthropic", "proxy", "open_ai"],
 };
 
 function fallbackCompatibleProviderTypes(cliTool: string): ProviderType[] | null {

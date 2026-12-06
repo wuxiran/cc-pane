@@ -66,6 +66,7 @@ define_cli_tools! {
     Kiro => "kiro",
     Fx => "fx",
     Muse => "muse",
+    Freehand => "freehand",
 }
 
 impl<'de> Deserialize<'de> for CliTool {

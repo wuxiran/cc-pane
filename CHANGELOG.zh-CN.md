@@ -16,6 +16,7 @@
   - 插件还可以读取和新建工作空间、登记项目、在新标签里启动 CLI，并往你选的文件夹或它新建的工作空间目录里铺文件（不覆盖已有文件）；能读取外观（深浅色、减少动态效果、动效强度）、窗口焦点和是否可见；插件背景也能像内置壁纸一样调终端底色浓度。
   - 官方插件改为在仓库 `plugins/` 下用 TSX 编写，`npm run build:plugins` 构建并随安装包发布，共用一套跟随主题的小组件；附示例「你好视图」。
   - 短剧制作台和动态壁纸的旧数据（含壁纸视频、音乐文件的副本）会在启动时导出一份给对应插件（不删除原数据）。
+- **支持 Freehand CLI**（[Microsoft Research Freehand](https://github.com/microsoft/FreeHand)，命令 `freehand`）：可从侧边栏和启动器在 macOS / Linux 或 WSL 中启动，支持托管 Anthropic / 中转 / OpenAI 供应商（`--provider` / `--api-base`，密钥只走环境变量）、模型、推理强度、首条消息、恢复本机会话，CC-Panes 技能链接进 `.freehand/skills`；暂不支持 MCP 注入和 SSH 启动（docs/118）。
 
 ### 变更
 

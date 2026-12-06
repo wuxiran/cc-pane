@@ -215,6 +215,7 @@ CC-Panes はあらゆるターミナル CLI を実行できます。ファース
 | OpenCode | `opencode` | ✓ | ✓ | ✓ | ✓ |
 | Pi / Oh My Pi | `pi` / `omp` | ✓ | ✓ | `omp` | `pi` |
 | Jcode | `jcode` | ✓ | | | |
+| Freehand | `freehand` | | ✓ | | |
 | Kiro CLI, Muse Code, fx | `kiro-cli`, `muse`, `fx` | | | | |
 
 Kiro CLI、Muse Code、fx には単純起動用のアダプターがありますが、実際のインストール環境ではまだ検証されていません。その他の CLI も通常のターミナルとして動作します。
