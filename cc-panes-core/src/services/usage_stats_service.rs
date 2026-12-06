@@ -1,9 +1,13 @@
+#[cfg(test)]
+use crate::models::UsageEntry;
 use crate::models::{
-    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, UsageDayPoint, UsageEntry,
-    UsageQueryResult, UsageStatsDelta, UsageTotals, WslDistro, WslDistroState,
+    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, SessionUsageScan,
+    UsageActivityResult, UsageDayPoint, UsageQueryResult, UsageStatsDelta, UsageTotals, WslDistro,
+    WslDistroState,
 };
 use crate::repository::UsageStatsRepository;
 use crate::services::session_cost::{CostLedger, PRICING_AS_OF};
+use crate::services::usage_activity;
 use crate::services::{
     claude_session_service, codex_session_service, external_usage_session_service,
     pi_session_service, LaunchHistoryService, ProviderService,
@@ -25,7 +29,8 @@ const USAGE_SCAN_INTERVAL_SECS: u64 = 300;
 const WSL_DISCOVERY_REFRESH_TICKS: u32 = 10;
 /// 统计算法版本。变更（如 Claude message.id 去重）时 +1：
 /// 启动检测到版本不一致会清空 scan_state 强制全量重扫，历史聚合行被 REPLACE 重算。
-const USAGE_SCAN_ALGO_VERSION: u64 = 4;
+/// v5：新增用户提问数 / 按模型 token / 会话跨度，需要全量回填。
+const USAGE_SCAN_ALGO_VERSION: u64 = 5;
 /// 版本号伪装成一条 scan_state 记录存储（jsonl_path 用 sentinel，不会与真实路径冲突）
 const USAGE_SCAN_ALGO_VERSION_KEY: &str = "_algo_version";
 const CONTEXT_USAGE_PARSER_VERSION: &str = "context-v1";
@@ -476,6 +481,48 @@ impl UsageStatsService {
             series: days.into_values().collect(),
             totals,
             by_cli,
+            workspaces: self.repo.list_workspaces().map_err(AppError::from)?,
+        })
+    }
+
+    /// 首页活跃度面板：`range_days` 天的每日 token / 提问数（热力图与连续天数），
+    /// 最近 `model_days` 天按模型的 token（趋势图），以及区间内的会话统计。
+    pub fn query_usage_activity(
+        &self,
+        range_days: u32,
+        model_days: u32,
+        workspace_filter: Option<String>,
+    ) -> AppResult<UsageActivityResult> {
+        let range_days = range_days.clamp(1, 400);
+        let model_days = model_days.clamp(1, range_days);
+        let today = Local::now().date_naive();
+        let start = today - ChronoDuration::days(i64::from(range_days - 1));
+        let model_start = today - ChronoDuration::days(i64::from(model_days - 1));
+        let start_date = start.format("%Y-%m-%d").to_string();
+        let model_start_date = model_start.format("%Y-%m-%d").to_string();
+        let workspace_filter = workspace_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        let rows = self
+            .repo
+            .query_activity_days(&start_date, workspace_filter)
+            .map_err(AppError::from)?;
+        let models = self
+            .repo
+            .query_model_days(&model_start_date, workspace_filter)
+            .map_err(AppError::from)?;
+        let (session_count, longest_session) = self
+            .repo
+            .query_session_summary(&start_date, workspace_filter)
+            .map_err(AppError::from)?;
+
+        Ok(UsageActivityResult {
+            days: usage_activity::fill_activity_days(start, range_days, rows),
+            models,
+            session_count,
+            longest_session,
             workspaces: self.repo.list_workspaces().map_err(AppError::from)?,
         })
     }
@@ -1034,44 +1081,46 @@ impl UsageStatsService {
             }
         }
 
-        // 全文件重读 + REPLACE 该文件该 date 的累计行（幂等）。
+        // 全文件重读 + REPLACE 该文件在各统计表里的行（幂等）。
         // 不再用增量 byte_offset，因为 REPLACE 语义要求 deltas 是"文件当前完整状态的聚合"。
-        let entries =
-            match source {
-                UsageScanSource::Jsonl => match cli_tool {
-                    "claude" => claude_session_service::read_session_usage(path, 0)
-                        .map(|(entries, _)| entries),
-                    "codex" => codex_session_service::read_session_usage(path, 0)
-                        .map(|(entries, _)| entries),
-                    "pi" | "omp" => {
-                        pi_session_service::read_session_usage(path, 0).map(|(entries, _)| entries)
-                    }
-                    _ => Ok(Vec::new()),
-                },
-                UsageScanSource::Gemini => {
-                    external_usage_session_service::read_gemini_session_usage(path)
-                }
-                UsageScanSource::OpenCode => {
-                    external_usage_session_service::read_opencode_session_usage(path)
-                }
-                UsageScanSource::GrokBuild => {
-                    external_usage_session_service::read_grok_session_usage(path)
-                }
+        let entries_only = |entries| SessionUsageScan {
+            entries,
+            ..SessionUsageScan::default()
+        };
+        let scan = match source {
+            UsageScanSource::Jsonl => match cli_tool {
+                "claude" => claude_session_service::scan_session_usage(path),
+                "codex" => codex_session_service::scan_session_usage(path),
+                "pi" | "omp" => pi_session_service::read_session_usage(path, 0)
+                    .map(|(entries, _)| entries_only(entries)),
+                _ => Ok(SessionUsageScan::default()),
+            },
+            UsageScanSource::Gemini => {
+                external_usage_session_service::read_gemini_session_usage(path).map(entries_only)
             }
-            .map_err(|e| anyhow!(e))
-            .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
+            UsageScanSource::OpenCode => {
+                external_usage_session_service::read_opencode_session_usage(path).map(entries_only)
+            }
+            UsageScanSource::GrokBuild => {
+                external_usage_session_service::read_grok_session_usage(path).map(entries_only)
+            }
+        }
+        .map_err(|e| anyhow!(e))
+        .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
 
-        // 先删该文件所有 date 行，再插新的 → 防止文件被截断/某 date 被删后 stale 数据残留
-        self.repo
-            .delete_jsonl_stats(&path_string)
-            .map_err(|e| anyhow!(e))
-            .context("Failed to clear previous usage stats for file")?;
-
-        if !entries.is_empty() {
-            let workspace = self.resolve_session_workspace(cli_tool, path);
-            let deltas = aggregate_entries(cli_tool, &workspace, entries);
+        // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
+        if scan.entries.is_empty() && scan.turn_dates.is_empty() {
             self.repo
-                .upsert_jsonl_stats_batch(&path_string, &deltas)
+                .delete_jsonl_stats(&path_string)
+                .map_err(|e| anyhow!(e))
+                .context("Failed to clear previous usage stats for file")?;
+        } else {
+            let workspace = self.resolve_session_workspace(cli_tool, path);
+            let deltas = usage_activity::aggregate_scan(cli_tool, &workspace, &scan);
+            let model_deltas = usage_activity::aggregate_models(cli_tool, &workspace, &scan);
+            let session = usage_activity::session_record(cli_tool, &workspace, &scan);
+            self.repo
+                .replace_file_usage(&path_string, &deltas, &model_deltas, session.as_ref())
                 .map_err(|e| anyhow!(e))
                 .context("Failed to upsert usage stats")?;
         }
@@ -1865,29 +1914,6 @@ fn apply_row_to_day(day: &mut UsageDayPoint, cli_tool: &str, totals: &UsageTotal
     }
 }
 
-fn aggregate_entries(
-    cli_tool: &str,
-    workspace_name: &str,
-    entries: Vec<UsageEntry>,
-) -> Vec<UsageStatsDelta> {
-    let mut by_date = HashMap::<String, UsageStatsDelta>::new();
-    for entry in entries {
-        let delta = by_date
-            .entry(entry.date.clone())
-            .or_insert_with(|| UsageStatsDelta {
-                date: entry.date,
-                cli_tool: cli_tool.to_string(),
-                workspace_name: workspace_name.to_string(),
-                ..UsageStatsDelta::default()
-            });
-        delta.token_input += entry.token_input;
-        delta.token_output += entry.token_output;
-        delta.token_cache_read += entry.token_cache_read;
-        delta.token_cache_creation += entry.token_cache_creation;
-    }
-    by_date.into_values().collect()
-}
-
 #[cfg(test)]
 fn collect_scan_roots(wsl_distros: &[WslDistro], wsl_vm_running: bool) -> Vec<ScanRoot> {
     collect_scan_roots_from_home(
@@ -2459,6 +2485,7 @@ mod tests {
                 token_output: 900,
                 token_cache_read: 30,
                 token_cache_creation: 40,
+                model: None,
             },
             1_000_000,
             Some("claude-sonnet".to_string()),
@@ -2481,6 +2508,7 @@ mod tests {
                 token_output: 39_000,
                 token_cache_read: 0,
                 token_cache_creation: 0,
+                model: None,
             },
             Some(139_000),
             Some(353_000),
@@ -3140,3 +3168,7 @@ mod tests {
 #[cfg(test)]
 #[path = "usage_background_tests.rs"]
 mod background_tests;
+
+#[cfg(test)]
+#[path = "usage_activity_scan_tests.rs"]
+mod activity_scan_tests;

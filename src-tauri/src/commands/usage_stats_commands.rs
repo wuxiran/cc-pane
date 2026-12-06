@@ -1,5 +1,7 @@
 use crate::utils::{AppError, AppResult};
-use cc_panes_core::models::{ContextUsageSnapshot, SessionCostSnapshot, UsageQueryResult};
+use cc_panes_core::models::{
+    ContextUsageSnapshot, SessionCostSnapshot, UsageActivityResult, UsageQueryResult,
+};
 use cc_panes_core::services::UsageStatsService;
 use std::sync::Arc;
 use tauri::State;
@@ -29,6 +31,25 @@ pub async fn query_usage_stats(
     let service = service.inner().clone();
     run_usage_blocking(move || service.query_usage(range_days.unwrap_or(30), workspace_filter))
         .await
+}
+
+/// 首页活跃度面板：热力图（默认 371 天 = 53 周）+ 模型趋势（默认 30 天）+ 会话统计。
+#[tauri::command]
+pub async fn query_usage_activity(
+    service: State<'_, Arc<UsageStatsService>>,
+    range_days: Option<u32>,
+    model_days: Option<u32>,
+    workspace_filter: Option<String>,
+) -> AppResult<UsageActivityResult> {
+    let service = service.inner().clone();
+    run_usage_blocking(move || {
+        service.query_usage_activity(
+            range_days.unwrap_or(371),
+            model_days.unwrap_or(30),
+            workspace_filter,
+        )
+    })
+    .await
 }
 
 #[tauri::command]

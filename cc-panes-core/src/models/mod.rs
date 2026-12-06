@@ -157,8 +157,9 @@ pub use terminal::{
 };
 pub use terminal_recovery_dto::{CheckpointDto, RecoverySnapshotDto};
 pub use usage_stats::{
-    UsageDayPoint, UsageEntry, UsageQueryResult, UsageScanState, UsageStatsDelta, UsageStatsRow,
-    UsageTotals,
+    SessionUsageScan, UsageActivityDay, UsageActivityResult, UsageDayPoint, UsageEntry,
+    UsageLongestSession, UsageModelDayPoint, UsageModelDelta, UsageQueryResult, UsageScanState,
+    UsageSessionRecord, UsageStatsDelta, UsageStatsRow, UsageTotals,
 };
 pub use workspace::{
     ProjectMigrationPlan, ProjectMigrationRequest, ProjectMigrationResult,

@@ -2,7 +2,7 @@
 //!
 //! 提供按项目或全局列举 Codex 会话的能力，并支持从会话文件中提取基本元数据。
 
-use crate::models::UsageEntry;
+use crate::models::{SessionUsageScan, UsageEntry};
 use crate::services::login_account::{session_scan_roots, SessionScanRoot};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,18 @@ pub fn read_session_usage(
     jsonl_path: &Path,
     from_byte_offset: u64,
 ) -> Result<(Vec<UsageEntry>, u64), String> {
+    scan_session_from(jsonl_path, from_byte_offset).map(|(scan, offset)| (scan.entries, offset))
+}
+
+/// 完整扫描一份 Codex rollout：用量（带当时生效的模型）+ 用户提问 + 时间跨度。
+pub fn scan_session_usage(jsonl_path: &Path) -> Result<SessionUsageScan, String> {
+    scan_session_from(jsonl_path, 0).map(|(scan, _)| scan)
+}
+
+fn scan_session_from(
+    jsonl_path: &Path,
+    from_byte_offset: u64,
+) -> Result<(SessionUsageScan, u64), String> {
     let mut file = File::open(jsonl_path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let start = from_byte_offset.min(len);
@@ -273,7 +285,9 @@ pub fn read_session_usage(
 
     let mut reader = BufReader::new(file);
     let mut offset = start;
-    let mut entries = Vec::new();
+    let mut scan = SessionUsageScan::default();
+    // token_count 事件不带模型；模型来自之前的 turn_context / session_meta 行。
+    let mut current_model: Option<String> = None;
 
     loop {
         let mut buf = Vec::new();
@@ -297,8 +311,27 @@ pub fn read_session_usage(
 
         match serde_json::from_str::<Value>(trimmed) {
             Ok(json) => {
-                if let Some(entry) = extract_codex_usage(&json).filter(|entry| !entry.is_empty()) {
-                    entries.push(entry);
+                if let Some(model) = codex_model(&json).filter(|model| !model.is_empty()) {
+                    current_model = Some(model);
+                }
+                if let Some(ms) = json
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|dt| dt.timestamp_millis())
+                {
+                    scan.observe_timestamp(ms);
+                }
+                if is_codex_user_prompt(&json) {
+                    scan.turn_dates.push(usage_date(&json));
+                }
+                if let Some(mut entry) =
+                    extract_codex_usage(&json).filter(|entry| !entry.is_empty())
+                {
+                    if entry.model.is_none() {
+                        entry.model = current_model.clone();
+                    }
+                    scan.entries.push(entry);
                 }
             }
             Err(error) => {
@@ -312,7 +345,13 @@ pub fn read_session_usage(
         }
     }
 
-    Ok((entries, offset))
+    Ok((scan, offset))
+}
+
+/// 用户提问：`event_msg` / `user_message`（Codex 只在真人输入时写这一条）。
+fn is_codex_user_prompt(json: &Value) -> bool {
+    json.get("type").and_then(Value::as_str) == Some("event_msg")
+        && json.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
 }
 
 /// Read the latest token_count observation, including the context window when present.
@@ -399,6 +438,7 @@ fn extract_codex_context_usage(json: &Value) -> Option<ParsedContextUsage> {
                 token_output: output.unwrap_or(0),
                 token_cache_read: cache_read_tokens(usage),
                 token_cache_creation: number_field(usage, &["cache_creation_input_tokens"]),
+                model: None,
             },
             window_tokens,
             total_tokens: total,
@@ -432,6 +472,7 @@ fn extract_codex_context_usage(json: &Value) -> Option<ParsedContextUsage> {
             token_output: output.unwrap_or(0),
             token_cache_read: cache_read_tokens(usage),
             token_cache_creation: number_field(usage, &["cache_creation_input_tokens"]),
+            model: None,
         },
         window_tokens,
         total_tokens: total,
@@ -478,6 +519,7 @@ fn extract_codex_usage(json: &Value) -> Option<UsageEntry> {
             // 顶层字段是历史/其他变体的兼容
             token_cache_read: cache_read_tokens(usage),
             token_cache_creation: number_field(usage, &["cache_creation_input_tokens"]),
+            model: None,
         });
     }
 
@@ -501,6 +543,11 @@ fn extract_codex_usage(json: &Value) -> Option<UsageEntry> {
         token_output: number_field(usage, &["output_tokens", "completion_tokens"]),
         token_cache_read: cache_read_tokens(usage),
         token_cache_creation: number_field(usage, &["cache_creation_input_tokens"]),
+        model: payload
+            .get("model")
+            .or_else(|| payload.pointer("/response/model"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -801,7 +848,7 @@ mod tests {
     use super::{
         detect_in_sessions, extract_session_description, filter_sessions,
         normalize_cross_platform_compare_path, parse_session_file, read_latest_context_usage,
-        CodexSession,
+        scan_session_usage, CodexSession,
     };
     use std::fs;
     use tempfile::NamedTempFile;
@@ -811,6 +858,32 @@ mod tests {
         let (_file, path) = temp_file.keep().expect("persist temp file");
         fs::write(&path, lines.join("\n")).expect("write session file");
         path
+    }
+
+    #[test]
+    fn scan_attributes_token_counts_to_the_active_model_and_counts_user_messages() {
+        let path = write_session_file(&[
+            r#"{"timestamp":"2026-01-15T10:00:00Z","type":"session_meta","payload":{"id":"s"}}"#,
+            r#"{"timestamp":"2026-01-15T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5-codex"}}"#,
+            r#"{"timestamp":"2026-01-15T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"do it"}}"#,
+            r#"{"timestamp":"2026-01-15T10:00:03Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>"}]}}"#,
+            r#"{"timestamp":"2026-01-15T10:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":10}}}}"#,
+            r#"{"timestamp":"2026-01-15T12:00:00Z","type":"turn_context","payload":{"model":"gpt-6.2-astra"}}"#,
+            r#"{"timestamp":"2026-01-15T12:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"again"}}"#,
+            r#"{"timestamp":"2026-01-15T12:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"output_tokens":5}}}}"#,
+            "",
+        ]);
+
+        let scan = scan_session_usage(&path).expect("scan");
+        let models: Vec<_> = scan
+            .entries
+            .iter()
+            .map(|entry| entry.model.as_deref())
+            .collect();
+        assert_eq!(models, [Some("gpt-5.5-codex"), Some("gpt-6.2-astra")]);
+        assert_eq!(scan.turn_dates.len(), 2);
+        let span = scan.last_timestamp_ms.unwrap() - scan.first_timestamp_ms.unwrap();
+        assert_eq!(span, 2 * 3600 * 1000 + 2000);
     }
 
     #[test]

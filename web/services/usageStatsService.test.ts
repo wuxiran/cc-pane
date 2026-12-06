@@ -11,6 +11,32 @@ describe("usageStatsService", () => {
     resetTauriInvoke();
   });
 
+  describe("queryActivity", () => {
+    it("默认请求 371 天热力图与 30 天模型趋势", async () => {
+      mockTauriInvoke({ query_usage_activity: { days: [] } });
+
+      await usageStatsService.queryActivity();
+
+      expect(invoke).toHaveBeenCalledWith("query_usage_activity", {
+        rangeDays: 371,
+        modelDays: 30,
+        workspaceFilter: null,
+      });
+    });
+
+    it("透传工作空间过滤器", async () => {
+      mockTauriInvoke({ query_usage_activity: { days: [] } });
+
+      await usageStatsService.queryActivity(7, 7, "ws-1");
+
+      expect(invoke).toHaveBeenCalledWith("query_usage_activity", {
+        rangeDays: 7,
+        modelDays: 7,
+        workspaceFilter: "ws-1",
+      });
+    });
+  });
+
   describe("queryUsage", () => {
     it("应该调用 query_usage_stats 并传递天数与过滤器", async () => {
       const usage = { days: [], totals: {} };

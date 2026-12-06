@@ -236,6 +236,31 @@ async fn usage_stats_query_returns_requested_empty_series() {
 }
 
 #[tokio::test]
+async fn usage_activity_query_returns_dense_days_without_data() {
+    let (state, _root) = test_state("activity");
+
+    let Json(result) = query_usage_activity(
+        State(state),
+        Query(UsageActivityQuery {
+            range_days: Some(14),
+            model_days: Some(7),
+            workspace_filter: None,
+        }),
+    )
+    .await
+    .expect("query usage activity");
+
+    assert_eq!(result.days.len(), 14);
+    assert!(result
+        .days
+        .iter()
+        .all(|day| day.tokens == 0 && day.turns == 0));
+    assert!(result.models.is_empty());
+    assert_eq!(result.session_count, 0);
+    assert!(result.longest_session.is_none());
+}
+
+#[tokio::test]
 async fn record_terminal_input_accumulates_after_flush() {
     let (state, _root) = test_state("record");
 

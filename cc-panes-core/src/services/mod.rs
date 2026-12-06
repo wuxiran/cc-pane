@@ -123,6 +123,7 @@ mod terminal_path_link_service;
 pub mod terminal_service;
 mod todo_service;
 mod uninstall_cleanup_service;
+pub mod usage_activity;
 pub mod usage_stats_service;
 mod user_skill_service;
 mod wallpaper_service;

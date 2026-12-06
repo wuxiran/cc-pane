@@ -15,6 +15,7 @@ import { useCliTools } from "@/hooks/useCliTools";
 import HomeHeader from "./HomeHeader";
 import HomeAgentPrompt from "./HomeAgentPrompt";
 import HomeQuickStart from "./HomeQuickStart";
+import HomeUsageActivity from "./usageActivity/HomeUsageActivity";
 import HomeAgentList from "./HomeAgentList";
 import HomeWorkbench from "./HomeWorkbench";
 import HomeAgentInstall from "./HomeAgentInstall";
@@ -152,6 +153,9 @@ export default function HomeDashboard({ onOpenTerminal }: HomeDashboardProps) {
           <HomeAgentPrompt />
 
           <HomeQuickStart installedTools={installedTools} />
+
+          {/* 用量活跃度：统计条 + 一年热力图 + 模型趋势；自己异步加载，不拖首页 */}
+          <HomeUsageActivity />
 
           <HomeAgentList
             tools={cliTools}
