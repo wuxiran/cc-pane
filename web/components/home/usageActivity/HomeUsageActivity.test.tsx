@@ -96,7 +96,8 @@ describe("HomeUsageActivity", () => {
     expect(tooltip).toHaveTextContent("2026年12月4日");
     expect(tooltip).toHaveTextContent("67.3 亿 tokens · 304 轮消息");
 
-    expect(await screen.findByText("gpt-6.2-astra")).toBeInTheDocument();
+    // 模型图例懒加载，CI 慢机上首次渲染可能超过默认 1s
+    expect(await screen.findByText("gpt-6.2-astra", undefined, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText("claude-opus-4-5")).toBeInTheDocument();
   });
 
