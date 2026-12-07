@@ -351,8 +351,15 @@ extension SessionNotifier: UNUserNotificationCenterDelegate {
         let info = notification.request.content.userInfo
         let session = info["sessionId"] as? String
         let kind = (info["kind"] as? String).flatMap(SessionAlertKind.init(rawValue:))
+        let isTransfer = (info["type"] as? String) == "transfer"
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                if isTransfer {
+                    // 电脑发来文件：前台照常横幅，并立刻拉收件箱开始下载
+                    TransferCenter.shared.pushReceived()
+                    completionHandler([.banner, .list, .sound])
+                    return
+                }
                 let notifier = SessionNotifier.shared
                 let muted = session.map { notifier.viewing[$0] != nil } == true
                     || kind.map { !notifier.prefs.allows($0) } == true
@@ -366,9 +373,13 @@ extension SessionNotifier: UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let content = response.notification.request.content
         let target = SessionAlertTarget(userInfo: content.userInfo, title: content.title)
+        let isTransfer = (content.userInfo["type"] as? String) == "transfer"
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let target { SessionNotifier.shared.pendingOpen = target }
+                if isTransfer {
+                    TransferCenter.shared.openRequested = true
+                    TransferCenter.shared.pushReceived()
+                } else if let target { SessionNotifier.shared.pendingOpen = target }
                 completionHandler()
             }
         }
@@ -424,5 +435,26 @@ final class CCPanesAppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
         SessionNotifier.shared.didFailToRegister(error)
+    }
+
+    /// 文件传输的后台 URLSession（下载 / 分享扩展的上传）在 App 不在前台时完成：重建会话接住结果。
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let completion = completionHandler
+        BackgroundTransferTransport.shared.handleEvents(identifier: identifier) { completion() }
+    }
+
+    /// `content-available` 推送（电脑发来文件）：后台被唤醒时拉收件箱、把下载交给后台会话。
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard (userInfo["type"] as? String) == "transfer", let hub = TransferCenter.shared.hub ?? SessionNotifier.hub else {
+            completionHandler(.noData)
+            return
+        }
+        nonisolated(unsafe) let completion = completionHandler
+        Task { @MainActor in
+            await TransferCenter.shared.poll(hub)
+            completion(.newData)
+        }
     }
 }

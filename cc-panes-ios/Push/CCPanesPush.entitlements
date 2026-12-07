@@ -5,5 +5,12 @@
 	<!-- 开发描述文件用 development（对应电脑端 sandbox 环境）；上架 / TestFlight 改 production。 -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- 钥匙串共享（文件传输的分享扩展 CCPanesShare 读 App 镜像的电脑列表 / 设备令牌）。
+	     第一项保持 App 自己的默认组：没写访问组的老条目 / 新条目都仍落在原处，升级不影响已配对的电脑。 -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<string>$(AppIdentifierPrefix)com.ccpanes.shared</string>
+	</array>
 </dict>
 </plist>

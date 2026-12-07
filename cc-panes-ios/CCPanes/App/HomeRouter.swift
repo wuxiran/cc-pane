@@ -25,12 +25,13 @@ enum HomeTab: String, Hashable, CaseIterable {
         case "computers": .computers
         case "localModels": .localModels
         case "automations": .automations
+        case "transfers": .transfers
         default: nil
         }
     }
 }
 
-enum ComputerSheetPage: Hashable { case computers, settings, localModels, automations }
+enum ComputerSheetPage: Hashable { case computers, settings, localModels, automations, transfers }
 
 /// 跨 tab 跳转目标（统一搜索、底部状态条「去处理」都走这里）。
 enum HomeDestination: Equatable {
