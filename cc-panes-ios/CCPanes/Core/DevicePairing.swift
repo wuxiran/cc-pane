@@ -106,9 +106,10 @@ enum DevicePairing {
 /// 桌面端「其他设备」面板二维码的内容 → 电脑地址 + 可选配对码。
 /// 认两种：`http(s)://<ip>:<port>/?pair=<6位>`（桌面端现行；系统相机扫到会打开 Web 客户端）
 /// 与 `ccpanes://pair?host=<url>&code=<6位>`。旧版桌面端只编码地址，此时 code 为 nil。
-struct PairingQRPayload: Equatable, Sendable {
+struct PairingQRPayload: Equatable, Sendable, Identifiable {
     var address: String
     var code: String?
+    var id: String { address + "#" + (code ?? "") }
 
     static func parse(_ raw: String) -> PairingQRPayload? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)

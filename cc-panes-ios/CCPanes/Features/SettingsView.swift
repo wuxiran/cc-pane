@@ -11,6 +11,10 @@ struct ComputersSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ComputersRoute]
     @State private var pairing = false
+    /// 「扫码添加电脑」：扫码 sheet 关掉后再弹预填好的配对 sheet（两个 sheet 不能同时出现）。
+    @State private var scanning = false
+    @State private var pendingScan: PairingQRPayload?
+    @State private var scanned: PairingQRPayload?
     @State private var detent: PresentationDetent
 
     init(hub: ConnectionHub, initialPage: ComputerSheetPage, embedded: Bool = false, header: AnyView? = nil) {
@@ -33,6 +37,7 @@ struct ComputersSheet: View {
                 if let header { header }
                 Section {
                     ForEach(model.computers) { computer in row(computer) }
+                    Button { scanning = true } label: { Label("扫码添加电脑", systemImage: "qrcode.viewfinder") }
                     Button { pairing = true } label: { Label("配对新电脑", systemImage: "plus.circle") }
                 } header: {
                     Text("电脑")
@@ -85,6 +90,15 @@ struct ComputersSheet: View {
         .presentationDetents([.medium, .large], selection: $detent)
         .onChange(of: path) { _, path in if !path.isEmpty { detent = .large } }
         .sheet(isPresented: $pairing) { PairSheet() }
+        .sheet(isPresented: $scanning, onDismiss: {
+            scanned = pendingScan
+            pendingScan = nil
+        }) {
+            PairingScannerSheet { pendingScan = $0 }
+        }
+        .sheet(item: $scanned) { payload in
+            PairSheet(initialAddress: payload.address, initialCode: payload.code)
+        }
     }
 
     private var localSummary: String {
@@ -406,6 +420,8 @@ struct PairSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var initialAddress = ""
+    /// 扫码带来的配对码：有就一打开直接配对。
+    var initialCode: String?
     @State private var address = ""
     @State private var code = ""
 
@@ -421,7 +437,13 @@ struct PairSheet: View {
             .navigationTitle("配对电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-            .onAppear { address = initialAddress }
+            .onAppear {
+                address = initialAddress
+                if let initialCode {
+                    code = initialCode
+                    Task { await model.pair(address: initialAddress, code: initialCode) }
+                }
+            }
             .onChange(of: model.pairingBusy) { was, busy in
                 if was, !busy, model.pairError == nil { dismiss() }
             }
