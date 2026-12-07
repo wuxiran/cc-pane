@@ -128,7 +128,13 @@ mod tests {
     #[test]
     fn relative_paths_resolve_against_project() {
         assert_eq!(resolve_send_path("/abs/a.pdf", Some("/p")), "/abs/a.pdf");
-        assert_eq!(resolve_send_path(" out/r.pdf ", Some("/p")), "/p/out/r.pdf");
+        // Path::join 在 Windows 用 `\` 连接：期望值按平台拼
+        assert_eq!(
+            resolve_send_path(" out/r.pdf ", Some("/p")),
+            std::path::Path::new("/p")
+                .join("out/r.pdf")
+                .to_string_lossy()
+        );
         assert_eq!(resolve_send_path("r.pdf", None), "r.pdf");
         let home = dirs::home_dir().unwrap();
         assert_eq!(

@@ -415,13 +415,20 @@ pub async fn serve_file(
 ) -> Response {
     let mut file = match tokio::fs::File::open(path).await {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return error(
-                StatusCode::GONE,
-                "The file no longer exists on this computer",
-            )
+        Err(err) => {
+            // Windows 打开目录报 PermissionDenied（不是 NotFound）：路径已不是普通文件同样算 410
+            let not_a_file = tokio::fs::metadata(path)
+                .await
+                .map(|metadata| !metadata.is_file())
+                .unwrap_or(false);
+            if err.kind() == std::io::ErrorKind::NotFound || not_a_file {
+                return error(
+                    StatusCode::GONE,
+                    "The file no longer exists on this computer",
+                );
+            }
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
         }
-        Err(err) => return error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
     let size = match file.metadata().await {
         Ok(metadata) if metadata.is_file() => metadata.len(),
