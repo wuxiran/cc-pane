@@ -1,6 +1,7 @@
-// 配对二维码：手机相机扫码直接打开本机 Web 客户端（本地生成 SVG，不请求任何远程服务）。
-// 现有客户端（Web 登录页 / cc-panes-mobile）都不认带配对码的 URL 或 deep link，
-// 所以只编码局域网 Web 地址；配对码与倒计时由面板在二维码旁边显示，Web 密码绝不进码。
+// 配对二维码（本地生成 SVG，不请求任何远程服务）。内容是局域网 Web 地址 + `?pair=<配对码>`：
+// - 系统相机扫码打开本机 Web 客户端（Web 端忽略 pair 参数）；
+// - iOS App 配对页「扫描电脑上的二维码」读出地址和配对码直接配对（cc-panes-ios PairingQRPayload）。
+// 配对码本来就显示在二维码旁边、5 分钟过期且一次性；Web 密码绝不进码。
 import { QRCodeSVG } from "qrcode.react";
 import { useTranslation } from "react-i18next";
 import { SettingsHint } from "@/components/settings/layout";
@@ -16,14 +17,19 @@ function isLoopbackAddress(address: string): boolean {
   }
 }
 
-/** 取地址列表里第一个非回环地址作为二维码内容；没有则返回 null。 */
-export function pairingQrPayload(addresses: readonly string[]): string | null {
-  return addresses.find((address) => !isLoopbackAddress(address)) ?? null;
+/** 取地址列表里第一个非回环地址作为二维码内容（带上配对码）；没有则返回 null。 */
+export function pairingQrPayload(addresses: readonly string[], code?: string | null): string | null {
+  const address = addresses.find((item) => !isLoopbackAddress(item));
+  if (!address) return null;
+  if (!code) return address;
+  const url = new URL(address);
+  url.searchParams.set("pair", code);
+  return url.toString();
 }
 
-export default function DevicePairingQr({ addresses }: { addresses: readonly string[] }) {
+export default function DevicePairingQr({ addresses, code }: { addresses: readonly string[]; code?: string | null }) {
   const { t } = useTranslation("sidebar");
-  const payload = pairingQrPayload(addresses);
+  const payload = pairingQrPayload(addresses, code);
   if (!payload) {
     return (
       <div data-testid="device-pairing-qr-hint">

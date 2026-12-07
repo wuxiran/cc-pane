@@ -85,3 +85,32 @@ final class APIClientAuthTests: XCTestCase {
         XCTAssertEqual(APIClient(baseURL: base).unauthorizedError().localizedDescription, "会话已过期，请重新登录")
     }
 }
+
+/// 桌面端配对二维码内容解析（DevicePairingQr.tsx → PairingQRPayload）。
+final class PairingQRPayloadTests: XCTestCase {
+    func testQRPayloadFromDesktopURLWithCode() {
+        XCTAssertEqual(PairingQRPayload.parse(" http://192.168.1.10:18080/?pair=012345 \n"),
+                       PairingQRPayload(address: "http://192.168.1.10:18080", code: "012345"))
+        XCTAssertEqual(PairingQRPayload.parse("https://mac.tail1234.ts.net/login?code=123-456#x"),
+                       PairingQRPayload(address: "https://mac.tail1234.ts.net", code: "123456"))
+    }
+
+    func testQRPayloadAddressOnlyFromOlderDesktop() {
+        XCTAssertEqual(PairingQRPayload.parse("http://192.168.1.10:18080"),
+                       PairingQRPayload(address: "http://192.168.1.10:18080", code: nil))
+        XCTAssertEqual(PairingQRPayload.parse("http://[fe80::1]:18080/?pair=12"),
+                       PairingQRPayload(address: "http://[fe80::1]:18080", code: nil), "坏码丢弃，地址照用")
+    }
+
+    func testQRPayloadCustomScheme() {
+        XCTAssertEqual(PairingQRPayload.parse("ccpanes://pair?host=http%3A%2F%2F10.0.0.5%3A18080&code=654321"),
+                       PairingQRPayload(address: "http://10.0.0.5:18080", code: "654321"))
+        XCTAssertNil(PairingQRPayload.parse("ccpanes://pair?code=654321"))
+    }
+
+    func testQRPayloadRejectsForeignCodes() {
+        for raw in ["", "hello", "WIFI:S:home;T:WPA;P:x;;", "ftp://192.168.1.10", "http://", "mailto:a@b.c"] {
+            XCTAssertNil(PairingQRPayload.parse(raw), raw)
+        }
+    }
+}

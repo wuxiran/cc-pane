@@ -142,8 +142,22 @@ struct PairForm: View {
     @Binding var address: String
     @Binding var code: String
     @FocusState private var codeFocused: Bool
+    @State private var scanning = false
 
     var body: some View {
+        Section {
+            Button {
+                scanning = true
+            } label: {
+                Label("扫描电脑上的二维码", systemImage: "qrcode.viewfinder")
+            }
+            .disabled(model.pairingBusy || model.state == .connecting)
+        } footer: {
+            Text("电脑端「设置 → Web 访问 → 其他设备」生成配对码后会显示二维码，扫一下自动填好地址和配对码。")
+        }
+        .sheet(isPresented: $scanning) {
+            PairingScannerSheet { applyScanned($0) }
+        }
         NearbyComputersSection { picked in
             address = picked
             codeFocused = true
@@ -180,6 +194,18 @@ struct PairForm: View {
         } footer: {
             Text("在电脑端打开「设置 → Web 访问 → 其他设备 → 允许其他设备连接」，生成 6 位配对码（5 分钟内有效）。令牌只保存在本机钥匙串。")
         }
+    }
+
+    /// 扫到带配对码的二维码直接配对；旧版桌面端只编码地址，则填好地址等用户输码。
+    private func applyScanned(_ payload: PairingQRPayload) {
+        address = payload.address
+        guard let scannedCode = payload.code else {
+            code = ""
+            codeFocused = true
+            return
+        }
+        code = scannedCode
+        Task { await model.pair(address: payload.address, code: scannedCode) }
     }
 }
 
