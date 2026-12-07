@@ -132,7 +132,7 @@ cc-panes/
 │       ├── models/                # 数据模型
 │       └── utils/                 # 工具（AppPaths, AppError）
 │
-├── cc-panes-mobile/               # Flutter 移动客户端（连接 cc-panes-web 的远程终端）
+├── cc-panes-mobile/               # Flutter 移动客户端（已冻结：不加新功能，只修阻断问题；新功能做到 cc-panes-ios / cc-panes-android）
 │   ├── lib/
 │   │   ├── core/                  # Result<T,ApiFailure>、常量
 │   │   ├── api/                   # dio+cookie jar、auth/sessions API、WS 封装
@@ -221,7 +221,7 @@ cargo build -p cc-panes-ctl
 # 构建 release 安装包
 npm run tauri build
 
-# 移动端（cc-panes-mobile/ 目录内）
+# Flutter 移动端（已冻结，只在修阻断问题时用；cc-panes-mobile/ 目录内）
 flutter pub get && flutter analyze && flutter test
 ```
 
@@ -307,7 +307,7 @@ flutter pub get && flutter analyze && flutter test
 - [x] 会话日志（工作空间级）
 - [x] Local History（文件版本管理 + Diff + 标签 + 分支感知）
 - [x] 主题切换（亮色/暗色）
-- [x] 无边框模式 + 迷你模式
+- [x] 无边框模式
 - [x] 系统托盘
 - [x] Settings 面板（通用、终端、快捷键、代理、Provider、关于）
 - [x] SQLite 数据持久化
@@ -329,8 +329,9 @@ flutter pub get && flutter analyze && flutter test
 - **终端回车必须发 CR（`\r`）不是 LF**：Windows PowerShell 只认 CR。`write_to_session` 的提交路径已按此实现（`terminal_service.rs` 的 `write_unlocked(.., "\r")`），修改时勿回退成 `\n`。
 - **portable-pty 的 `kill()` 只杀直接子进程**：CC-Panes 显式关闭走 `taskkill /T /F`（`cc-panes-core/src/pty/mod.rs::kill_process_by_pid`）能杀整棵树，但宿主崩溃时靠 `pty/job.rs` 的 Job Object（`KILL_ON_JOB_CLOSE`）由内核清树——**没有替代方案前不要移除 Job**。
 - **React 19 严格模式 dev 下 useEffect 双挂载**：终端组件可能触发两次 spawn/清理，dev 日志里"创建即销毁"的 PTY 是正常现象，新终端类组件需容忍双挂载。
-- **会话状态只信 OSC/hook，不信输出文本**：状态跃迁来自 hook HTTP 通道与 OSC in-band 通道（`osc_state_detect.rs`，跨通道去重见 `session_state_machine.rs`）。不要往 `infer_status` 加文本模式匹配——TUI spinner 每帧重绘、随版本变化，文本猜测必然抖动。**「需要你输入」通知另有两道闸**（0.12.10，grok 误报根治）：①PTY 推断的 waiting 只有强判据（显式等待文案/`[Y/n]`）才弹通知，弱判据（`?` 结尾/裸 `>`/shell 提示符）只改徽章（`inferred_waiting_is_strong`）；②grok 经 Claude 兼容层执行同一份 `.claude/` hooks，其**每个工具前都发**的例行「Tool permission requested」通知在 cli-hook 层丢弃（`should_dispatch_waiting_input`，对齐 Orca 的丢弃规则），旧五类 matcher（含 idle_prompt）经 `legacy_matchers_for_def` 在下次 sync 时自动升级替换。
+- **会话状态只信 OSC/hook，不信输出文本**：状态跃迁来自 hook HTTP 通道与 OSC in-band 通道（`osc_state_detect.rs`，跨通道去重见 `session_state_machine.rs`）。不要往 `infer_status` 加文本模式匹配——TUI spinner 每帧重绘、随版本变化，文本猜测必然抖动。**hook 来源的 Idle 也是结构化状态，重绘不得覆盖**：空闲会话没有 hook 心跳，聚焦（`?1004` 焦点上报）/resize 让 TUI 重绘一帧就会被推成 Active，表现为「点一下空闲面板就变运行中」；`update_pty_status` 对「当前 Idle 且 `hook_updated_at` 有值」与 hook 来源的 WaitingInput 同等挡住 PTY 推断，离开 Idle 靠下一个 hook，或两条释放规则（都只清 `hook_updated_at`、交回 PTY 推断，兜住 shell 标签里 agent 经 OSC 133;D 落 Idle 后再跑别的命令）：①用户输入**包含** `\r` 或 `\n`（`note_user_input`；判「包含」不判「结尾」，前端 terminalInputQueue 会把回车与后续焦点上报/字符拼成一次写入，如 `x\r\x1b[O`；代价是空回车、本地 slash 命令这类非提交回车也会释放）；②不看文本的持续性规则——Idle 且有 hook 时间戳期间连续输出（相邻 chunk 间隔 <1s）超过约 4s 即释放（`release_hook_idle_on_sustained_output`），聚焦/resize 重绘是单次突发，到不了阈值。**「需要你输入」通知另有两道闸**（0.12.10，grok 误报根治）：①PTY 推断的 waiting 只有强判据（显式等待文案/`[Y/n]`）才弹通知，弱判据（`?` 结尾/裸 `>`/shell 提示符）只改徽章（`inferred_waiting_is_strong`）；②grok 经 Claude 兼容层执行同一份 `.claude/` hooks，其**每个工具前都发**的例行「Tool permission requested」通知在 cli-hook 层丢弃（`should_dispatch_waiting_input`，对齐 Orca 的丢弃规则），旧五类 matcher（含 idle_prompt）经 `legacy_matchers_for_def` 在下次 sync 时自动升级替换。
 - **OSC 7 上报的 cwd 是正斜杠 URL 形式**（`file://host/C:/...`）：Windows 下消费方传给 fs 命令前必须剥前缀并规范化分隔符。
+- **被遮挡的 WKWebView 不绘制也不跑定时器**：应用不在前台时新建的窗口会一直白屏（DOM 正常、日志无报错，看着像渲染 bug）。从托盘等后台入口建窗后要主动 `set_focus`。同理，排查时对其他桌面空间的窗口按 ID 截图，拿到的可能是过期帧或局部重绘，不能据此判断界面状态。
 - **不要在 tauri.conf.json 预创建隐藏 WebView 窗口**：长期隐藏的 WebView2 会被系统置为失效状态（0x8007139F），之后每条 `app.emit` 广播都失败并刷一条 wry ERROR；日志的 Webview target 还会把错误 emit 回失效 WebView，形成自放大洪水（实测 13 条/秒、烧满 CPU、前端假死）。ccchan 窗口已改为启用时按需创建（`ccchan_service.rs::ccchan_window` get-or-create），新增辅助窗口也必须按需创建；`lib.rs` 中对 `tauri_runtime_wry` 有日志限流兜底（`wry_log_allowed`）。
 - **根目录新增大目录必须同步 `vite.config.ts` 的 `server.watch.ignored`**：`.cargo/config.toml` 把 Rust 的 `target-dir` 指到了仓库根，实测 `target/` 达 22 万文件；chokidar 默认只跳过 `node_modules`/`.git`，漏掉的大目录会被递归监听，叠加 `tauri dev` 期间 cargo 持续写入形成事件风暴——实测 Vite 进程烧到 2.9GB 内存、2091 秒 CPU 后彻底停止响应，窗口永久停在 `Loading CC-Panes...`（看着像卡死，其实是 dev server 不返回任何模块）。判断方法：`curl 127.0.0.1:14200` 超时但端口在 Listen。
 - **`cargo` 的 `incremental/` 不会自动回收**：按构建会话堆积，本仓库实测积到 1164 个目录、176GB（其中超 7 天的占 155GB）。定期删除旧目录即可，增量缓存对 cargo 是可丢弃数据，缺了只是那次非增量重编。
@@ -399,6 +400,7 @@ flutter pub get && flutter analyze && flutter test
 - **`watch::Sender::send_modify` 是无条件通知，消费/排空队列必须用 `send_if_modified`**：tokio 内部把它包成恒返回 `true` 的 `send_if_modified`，**写回一个空 map 也会把接收方的 `changed()` 重新置 ready**。配上「调用方在排空**之前**就 `mark_unchanged()`」这个常见写法，排空自己产生的通知没人消费 → 下一轮立刻 ready → 再排空空 map → 再通知，该 future 从此不回 `Pending`，**烧满一整个 tokio worker 且不写任何日志**（0.12.8 实测：一笔 ACK 就让循环 3 秒跑 1400 万次，改 `send_if_modified` 后 6 次）。判据：整机 CPU 不高但 app 发卡、日志零增长、主线程 `Wait/UserRequest` 正常——**别去查业务代码里的 `loop {}`**，它自己不自旋，病在运行时驱动层。定位手法（无需管理员、无需调试器）：PowerShell 用 `OpenThread(0x004A)`/`SuspendThread`/`GetThreadContext` 采 `CONTEXT_AMD64` 的 Rip（偏移 `0xF8`）与 Rsp（`0x98`），`ContextFlags`（`0x30`）设 `0x100001`，CONTEXT 需 16 字节对齐；线程名用 `GetThreadDescription` 读。RIP 集中在 `ZwRemoveIoCompletionEx`/`ZwWaitForAlertByThreadId` + Rsp 在几个值间跳变 = 命中。详见 docs/93。
 - **Windows 上重写源文件绝不能走 PowerShell `Get-Content | Set-Content` 管道**：Windows PowerShell 5.1 的默认编码不是 UTF-8，含中文注释的文件会被写成 GBK/带损（实测 `acp_chat_commands.rs` 中文注释全毁、rustc 报 invalid UTF-8），且中途一旦发生 `?` 替换即**不可逆**——GBK↔UTF-8 往返也救不回。改文件一律用编辑工具（StrReplace/Write）；已损时代码本体（ASCII）通常完好，按最后已知内容整文件重写即可。
 - **ACP 权限请求的 `toolCall.kind` 不是每家都给，且"永远不弹"多半是环境而非代码**（0.12.10 实测 11 家，矩阵见 docs/94 §6.1）：Kimi 的权限请求与 tool_call 全程无 kind（只有 `Shell: …` 这类标题），后端靠 `infer_tool_kind_from_title` 兜底；Codex 把联网归 `execute` 不是 `fetch`。Claude 在本机永远不弹权限是因为 `~/.claude/settings.json` 的 `defaultMode: bypassPermissions` + allow 全量，ACP `set_mode` 压不过它——验证权限链路要用干净的 `CLAUDE_CONFIG_DIR`。Grok ACP 模式从不弹权限。改这条链路前先跑 `tmp/acp-perm-probe.cjs`，别按 ACP 规范推断适配器行为。
+- **macOS 隐私弹窗（TCC）记在「responsible process」名下，不是发起访问的进程**：子进程默认继承父进程的 responsible pid，`setsid`、`process_group(0)`、父进程退出被 launchd 收养都**不改**它；只有 posix_spawn 带 `responsibility_spawnattrs_setdisclaim`，或经 launchd/`open`/`launchctl submit` 拉起才会让子进程自立。现状（实测，`responsibility_get_pid_responsible_for_pid` 查运行中实例）：daemon / web / 会话里的 claude 全部记在 CC-Panes.app 名下——**前提是拉起 daemon 的那个 app 进程还活着**。responsible 进程一退出，它名下仍活着的后代**以及这些后代之后再 spawn 的进程**都变成「自己负责自己」（实测 orphan 的 sh 与它新起的 sleep 各自 responsible=自身）。daemon 本来就跨 app 重启存活，于是 app 重启后、旧 daemon 换代前新开的会话，隐私弹窗落在 `node`/`claude` 名下，用户给 CC-Panes 授权无效。已处理：`terminal_daemon_lifecycle.rs` 把「归属漂移」并入换代判据（空闲时自动换新 daemon，有活会话照旧保住会话只打 warn），设置页据 `daemon_attribution_drifted()` 提示。**别把 daemon/web 的启动改成经 launchd 或 disclaim**，否则权限会永久记到 daemon 自己名下。另一半原因是签名：未配 Apple 证书时发布包与 dev 构建都是 ad-hoc linker-signed（`codesign -d -r-` 显示 `designated => cdhash H"..."`），TCC 按 cdhash 认身份——**每次 dev 重编、每次升级都是一个新 App**，已给的授权不再匹配、重新弹窗（FDA 列表里旧条目要删掉重加）。dev 实例的 responsible 是拉起 `tauri dev` 的那个程序（终端或 CC-Panes release），不是 dev 自己。根治只能靠稳定签名身份（Developer ID，或 dev 用本地自签证书）。排查时不要拿目标 app 去触发真弹窗，用临时进程 + 上述私有 API 读归属即可。
 - **DOM 原生方法不能裸引用赋值给对象属性**：`{ request: requestAnimationFrame }` 这类写法会让方法脱离 `window`，WebView2 调用时直接抛 `TypeError: Illegal invocation`。要用箭头函数包一层（不是 `.bind(window)`——默认参数在模块加载期求值，无 `window` 的环境会直接崩，箭头函数把求值推迟到调用时）。0.12.8 实测：`terminalCompositionRecovery` 因此在**每次中文/日文输入结束**时抛一次，日志被 `[frontend-crash]` 刷屏。同类风险只在「把原生方法当值传递」时出现，直接调用（`requestAnimationFrame(fn)`）不受影响。
 
 ## 文档引用
@@ -452,10 +454,13 @@ flutter pub get && flutter analyze && flutter test
 | `docs/90-worker-decomposition-model.md` | **派工模型方向文档**：契约冻结换扇形并行 / 宽深形状判别 / 简报摊销——§6 终局裁决「设计承重，乐观默认」（碰撞检测/claim 看板否决）；§7 skill 可执行拆分规则（形状三问→W/D 分支→硬阈值→派发三关→CLI 路由，批次A 落地文本） |
 | `docs/91-deepseek-harness-onboarding.md` | **DeepSeek Harness（dsh）接入**：它不是 CLI 而是 profile 启动器（TUI 他们做过、8-04 主动删了，含复活四条件）+ 全实测事实表 + `$DSH_HOME` 按工作空间隔离的硬约束 + 四项 `--patch` 注入 + 为何不嵌前端（`/api` trust fence）+ 插件生态入口与 `dsh.bundle.patch` 激活判据 |
 | `docs/92-canvas-mode-design.md` | **Canvas Mode 设计方案**：与 pane 布局并列的通信可视化布局（不是新终端类型、不替代编排页）——管道只反映真实 dispatch/message/report 事件，不从终端文本猜关系 |
+| `docs/114-staged-workflow.md` | **多阶段持久工作流 + 结构化结果**：父 TaskBinding 声明有序阶段（并行合流 / 审批点 / 工作流内并发池），`workflow_tasks` 主键即派发幂等键（CAS 认领 + 子 binding 回执），重启先恢复认领再派发；`resultSchema` 校验 worker 交回的 JSON，后续阶段 prompt 用 `{{prev}}` / `{{stages.<key>}}` 引用 |
 | `docs/93-tokio-worker-spin.md` | **tokio worker 满核空转调查**：`send_modify` 排空空队列引发的永久自唤醒环 + 活体采样定位手法（免调试器、免提权）+「卡但主线程正常」三步排障速查 |
 | `docs/94-acp-agent-chat.md` | **ACP Agent Chat 设计**：为何重启 55-H3 判死的 chat（ACP 把协议/适配矩阵外部化）/ 架构与 id 语义 / 引擎注册表与 engines.json 逃生阀 / session-load 续接与降级可见 / 排障判据速查 |
 | `docs/95-automations.md` | **Automations 定时派工**（55-H1 最小版落地）：cron + 宽限 + 运行历史，派发目标是 ACP headless 会话（无需窗口在场）+ 无人值守 auto-approve——明确不做外部 cron 聚合与事件规则引擎 |
 | `docs/98-ccpanes-dir-plan.md` | **`.ccpanes` 三层职责规划**（已评审）：`~/.cc-panes` 机器层 / `workspaces/<name>` 工作空间默认层 / `<project>/.ccpanes` 只放值得提交的仓库意图，机器缓存全进 `.ccpanes/.cache/`（自带 `.gitignore`）；所有路径经 `utils::project_dirs`；第一批已落地，第二批 = MCP/快捷命令/Automations/Cursor Bridge 转 workspace-first |
 | `docs/97-skill-market.md` | **技能市场 + 项目/工作空间技能管理**：全屏市场页聚合三源（自维护精选清单 `include_str!` 基线 + anthropics/skills 自动发现 + skills.sh 联网搜索），目录型技能安装（GitHub tree → jsDelivr 镜像回退，staging 后 rename，300 文件/30MB 硬限）；项目「Skill 管理」按五个 CLI 根目录分组管 `SKILL.md`；**工作空间技能**是插件形态目录按会话挂载（与 builtin 同机制），市场默认装进当前工作空间——对项目与用户 CLI 主目录零写入 |
+| `docs/112-github-delivery.md` | **GitHub 交付链（一）**：agent 经本机 `gh` 看 PR / 开 PR / 读失败 CI 日志 / 重跑 / 合并（前端确认 + 锁 head 提交）+ Issue 导入 Todo（V47 `issue_url` 去重）——不存 token，没装没登录入口隐藏 |
+| `docs/113-mcp-hub.md` | **MCP Hub（`ccpanes-hub`）**：共享 MCP 的统一入口——启动档 `mcpPolicy.delivery` 直连/Hub 二选一（与 mode 正交），Hub 只暴露 `search_tools` / `call_tool`；与 docs/103（ccpanes 自身 `/mcp` 精简）分层、与 Claude 原生 tool search 的关系；资源库 Hub 卡片；不支持的组合（WSL/SSH、非 Claude/Codex、sse）按注入描述自动回退直连，前后端同源 |
 | `docs/references.md` | 外部参考项目索引 |
 | `docs/archive-v1.md` | 旧版本归档说明 |
