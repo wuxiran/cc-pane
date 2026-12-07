@@ -80,6 +80,18 @@ export default function PanelEmptyActions({
     ? workspaces.find((workspace) => workspace.name === binding.workspaceName)
     : undefined;
 
+  // 工作空间列表由侧栏挂载时加载；侧栏收起启动时这里拿到空列表，
+  // 绑定布局会退回通用空态。有绑定却还没列表时自己补加载一次。
+  const needsWorkspaces = Boolean(binding) && workspaces.length === 0;
+  useEffect(() => {
+    if (!needsWorkspaces) return;
+    const store = useWorkspacesStore.getState();
+    if (store.loading) return;
+    store.load().catch(() => {
+      /* 加载失败时保持通用空态 */
+    });
+  }, [needsWorkspaces]);
+
   if (boundWorkspace) {
     return (
       <WorkspaceEmptyActions
