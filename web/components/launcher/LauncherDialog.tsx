@@ -234,8 +234,9 @@ export default function LauncherDialog() {
           </DialogTitle>
         </DialogHeader>
 
-        {/* 默认只有三件事：在哪里 / 用什么 / 要做什么；其余收进「高级」 */}
-        <fieldset disabled={submitting} className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
+        {/* 默认只有三件事：在哪里 / 用什么 / 要做什么；其余收进「高级」。
+            min-w-0：<fieldset> 默认 min-inline-size: min-content，超长项目路径会把它（连同整列）撑出弹窗 */}
+        <fieldset disabled={submitting} className="flex min-w-0 max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
           <Field label={t("sectionWhere")}>
             <LauncherProjectPicker
               value={draft.source}
