@@ -68,6 +68,8 @@ describe("petStatus", () => {
   it("builds a session list with tab titles, most urgent first", () => {
     const directory = new Map<string, SessionDirectoryEntry>([
       ["s-wait", { sessionId: "s-wait", title: "修复登录", viewed: false }],
+      ["s-done", { sessionId: "s-done", title: "", viewed: false }],
+      ["s-run-1234567890", { sessionId: "s-run-1234567890", title: "  ", viewed: false }],
     ]);
     const entries = buildSessionEntries(
       [info("s-run-1234567890", "thinking", 5), info("s-wait", "waitingInput", 1), info("s-done", "idle", 9)],
@@ -81,13 +83,28 @@ describe("petStatus", () => {
     ]);
   });
 
+  it("drops sessions without a tab: no id-prefix rows, and they never count as unseen", () => {
+    const directory = new Map<string, SessionDirectoryEntry>([
+      ["tab", { sessionId: "tab", title: "修复登录", viewed: false }],
+    ]);
+    const entries = buildSessionEntries(
+      [info("tab", "idle"), info("054d7e5e-orphan", "idle"), info("3bd13e19-orphan", "idle")],
+      new Set(["tab", "054d7e5e-orphan", "3bd13e19-orphan"]),
+      directory,
+    );
+    expect(entries.map((e) => e.sessionId)).toEqual(["tab"]);
+    expect(buildSessionEntries([info("x", "waitingInput")], new Set(), new Map())).toEqual([]);
+  });
+
   it("click jumps to the most urgent session, otherwise asks the bot", () => {
-    const urgent = buildSessionEntries([info("x", "waitingInput")], new Set(), new Map());
+    const dir = (...ids: string[]) =>
+      new Map<string, SessionDirectoryEntry>(ids.map((id) => [id, { sessionId: id, title: id, viewed: false }]));
+    const urgent = buildSessionEntries([info("x", "waitingInput")], new Set(), dir("x"));
     expect(pickClickTarget(urgent, "idle")).toEqual({ kind: "session", sessionId: "x" });
-    const running = buildSessionEntries([info("y", "thinking")], new Set(), new Map());
+    const running = buildSessionEntries([info("y", "thinking")], new Set(), dir("y"));
     expect(pickClickTarget(running, "idle")).toEqual({ kind: "ask" });
     expect(pickClickTarget([], "idle")).toEqual({ kind: "ask" });
-    const ready = buildSessionEntries([info("z", "idle")], new Set(["z"]), new Map());
+    const ready = buildSessionEntries([info("z", "idle")], new Set(["z"]), dir("z"));
     expect(pickClickTarget(ready, "needsInput")).toEqual({ kind: "ask" });
   });
 

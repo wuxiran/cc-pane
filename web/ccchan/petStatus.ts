@@ -116,6 +116,10 @@ export function buildSessionEntries(
 ): SessionPetEntry[] {
   const entries: SessionPetEntry[] = [];
   for (const info of statuses) {
+    // 只收主窗口会话目录里有的会话（= 在某个标签页里）。后端 statusMap 还会带着
+    // 没有标签的 PTY（后台派发、残留会话）：它们只能显示 id、用户也永远「看」不到，
+    // 「完成未看」会一直挂着把角标顶到 9+。目录还没到（窗口刚打开）时列表为空，目录一到就补齐。
+    if (!directory.has(info.sessionId)) continue;
     const status = terminalPetStatus(info.status, ready.has(info.sessionId));
     if (!status) continue;
     const title = directory.get(info.sessionId)?.title?.trim();

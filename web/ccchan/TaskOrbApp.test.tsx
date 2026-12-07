@@ -80,6 +80,7 @@ describe("TaskOrbApp", () => {
 
   it("renders the orb instead of the pet and shows waiting + error count", async () => {
     await renderOrb([status("w", "waitingInput"), status("e", "error"), status("r", "thinking")]);
+    act(() => directory([{ sessionId: "w" }, { sessionId: "e" }, { sessionId: "r" }]));
     expect(screen.getByTestId("task-orb-count")).toHaveTextContent("2");
     expect(screen.getByTestId("task-orb-pulse")).toBeInTheDocument();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_ccchan_hit_regions", {

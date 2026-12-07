@@ -38,6 +38,18 @@ describe("useOrbHover", () => {
     expect(result.current.open).toBe(false);
   });
 
+  it("leaving the orb and list mid-dwell never switches (no row-leave event arrives)", () => {
+    const { result, update, onDwell } = setup({ hovered: true, hoverSwitch: true });
+    advance(ORB_TIMINGS.openDelayMs);
+    act(() => result.current.rowEnter("s1", 0));
+    advance(ORB_TIMINGS.dwellSwitchMs - 150);
+    // 光标直接移出窗口：没有 rowLeave，只有 hovered 变 false
+    update({ hovered: false });
+    expect(result.current.dwellId).toBeNull();
+    advance(ORB_TIMINGS.dwellSwitchMs);
+    expect(onDwell).not.toHaveBeenCalled();
+  });
+
   it("closes after the close delay, but crossing the gap back cancels it", () => {
     const { result, update } = setup({ hovered: true });
     advance(ORB_TIMINGS.openDelayMs);
