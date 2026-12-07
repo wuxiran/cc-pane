@@ -5,6 +5,7 @@ import "@/i18n";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { screenshotService } from "@/services/screenshotService";
 import { handleErrorSilent } from "@/utils/errorHandler";
@@ -19,6 +20,11 @@ vi.mock("@/services/runtime", async (importOriginal) => ({
 }));
 vi.mock("@/services/screenshotService", () => ({
   screenshotService: { saveClipboardImage: vi.fn(), saveImageAttachment: vi.fn(), trigger: vi.fn().mockResolvedValue(undefined) },
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  readText: vi.fn().mockResolvedValue(""),
+  writeText: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/utils/assetUrl", () => ({ toAssetUrl: (path: string) => `asset://local/${encodeURIComponent(path)}` }));
@@ -112,6 +118,49 @@ describe("ChatComposer 附件与粘贴", () => {
       fireEvent.paste(textarea, pasteData({ text: "hello" }));
     });
     expect(textarea.value).toContain("hello");
+  });
+
+  it("macOS 的 Ctrl+V：不等网页 paste，直接读系统剪贴板位图挂成附件", async () => {
+    mockInvoke([]);
+    vi.mocked(screenshotService.saveClipboardImage).mockResolvedValue({ filePath: "/shots/ctrl-v.png", width: 2, height: 1 });
+    renderComposer();
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "v", ctrlKey: true });
+    });
+    expect(screenshotService.saveClipboardImage).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("ctrl-v.png")).toBeInTheDocument();
+  });
+
+  it("macOS 的 Ctrl+V：剪贴板没有文件和图时退回插入文字", async () => {
+    mockInvoke([]);
+    vi.mocked(screenshotService.saveClipboardImage).mockResolvedValue(null);
+    vi.mocked(readText).mockResolvedValueOnce("from-clipboard");
+    renderComposer();
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "v", ctrlKey: true });
+    });
+    await waitFor(() => expect(textarea.value).toContain("from-clipboard"));
+  });
+
+  it("非 macOS 的 Ctrl+V 交给系统粘贴，不拦截", async () => {
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
+    mockInvoke([]);
+    renderComposer();
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "v", ctrlKey: true });
+    });
+    expect(screenshotService.saveClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("⌘V 网页剪贴板里什么都没有：问后端读一次系统位图", async () => {
+    mockInvoke([]);
+    vi.mocked(screenshotService.saveClipboardImage).mockResolvedValue({ filePath: "/shots/cmd-v.png", width: 2, height: 1 });
+    renderComposer();
+    await act(async () => {
+      fireEvent.paste(screen.getByRole("textbox"), pasteData());
+    });
+    expect(await screen.findByText("cmd-v.png")).toBeInTheDocument();
   });
 
   it("引擎不支持内嵌图：粘贴图片落盘转文件引用，不再丢弃", async () => {
