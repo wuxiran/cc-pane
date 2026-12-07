@@ -1,6 +1,6 @@
 use super::*;
 use crate::repository::{Database, HistoryRepository};
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 
 fn service(home: &Path) -> UsageStatsService {
     let db = Arc::new(Database::new_in_memory().unwrap());
@@ -14,9 +14,10 @@ fn service(home: &Path) -> UsageStatsService {
     )
 }
 
-fn ts(offset_minutes: i64) -> String {
-    (Utc::now() - ChronoDuration::minutes(offset_minutes))
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+/// 同一个 `now` 往前推：分别取 `Utc::now()` 会让时间戳之间多出毫秒级抖动，
+/// 截到毫秒后时长偶尔差 1ms（CI 上见过 1200001 ≠ 1200000）。
+fn ts(now: DateTime<Utc>, offset_minutes: i64) -> String {
+    (now - ChronoDuration::minutes(offset_minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 #[test]
@@ -28,7 +29,8 @@ fn scanning_a_transcript_feeds_heatmap_models_and_sessions() {
         .join("projects")
         .join("-tmp-demo");
     fs::create_dir_all(&project).unwrap();
-    let (start, mid, end) = (ts(30), ts(20), ts(10));
+    let now = Utc::now();
+    let (start, mid, end) = (ts(now, 30), ts(now, 20), ts(now, 10));
     let lines = [
         format!(
             r#"{{"type":"user","uuid":"u1","timestamp":"{start}","message":{{"role":"user","content":"hello"}}}}"#
