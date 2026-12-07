@@ -33,6 +33,8 @@ export interface NotificationRecord {
   /** 用户在卡片里回复并成功回传会话的时刻 */
   respondedAt?: number;
   localSuppressed?: boolean;
+  /** 后端已把这条送进独立通知卡片窗口：主窗口内不再重复弹 toast（仍进历史） */
+  popupDelivered?: boolean;
 }
 
 interface NotificationStoreState {
@@ -77,6 +79,7 @@ type NotificationSentPayload = {
   requiresInput?: unknown;
   inputPlaceholder?: unknown;
   localSuppressed?: unknown;
+  popupDelivered?: unknown;
 };
 
 function readStoredNotifications(): NotificationRecord[] {
@@ -143,6 +146,7 @@ export function normalizeNotification(payload: NotificationSentPayload): Notific
     timestamp: typeof payload.timestamp === "number" ? payload.timestamp : Date.now(),
     sessionId: optionalString(payload.sessionId),
     localSuppressed: payload.localSuppressed === true ? true : undefined,
+    popupDelivered: payload.popupDelivered === true ? true : undefined,
     requiresInput: payload.requiresInput === true ? true : undefined,
     inputPlaceholder: optionalString(payload.inputPlaceholder),
     metadata: metadata ?? undefined,

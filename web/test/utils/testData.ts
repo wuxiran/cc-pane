@@ -152,6 +152,9 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       onExit: true,
       onWaitingInput: true,
       onlyWhenUnfocused: true,
+      onComplete: true,
+      delivery: "popup",
+      completeAction: "card",
     },
     update: {
       notifyEnabled: true,

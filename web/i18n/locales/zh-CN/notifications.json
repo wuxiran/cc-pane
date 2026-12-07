@@ -135,5 +135,19 @@
     "sessionGoneForRespond": "会话已不存在，无法回传输入"
   },
   "mcpArgsUnclosedQuote": "参数中有未闭合的引号，请补齐后再保存。",
-  "mcpArgsNul": "参数不能包含空字符（NUL）。"
+  "mcpArgsNul": "参数不能包含空字符（NUL）。",
+  "notifyPopup": {
+    "status": {
+      "completed": "任务完成",
+      "failed": "任务失败",
+      "waiting": "等你输入"
+    },
+    "view": "查看",
+    "popOut": "弹出终端",
+    "replyPlaceholder": "继续提问，Enter 发送…",
+    "more": "还有 {{count}} 条",
+    "dismissAll": "全部关闭",
+    "popOutFailed": "弹出终端失败：{{error}}",
+    "duration": "耗时 {{value}}"
+  }
 }

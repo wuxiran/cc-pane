@@ -2286,6 +2286,22 @@ impl OrchestratorService {
                         turn_notify_for_listener.clear(&transition.pty_session_id);
                     }
 
+                    // 通知卡片的「耗时」：进入忙碌态起表；从等待输入 / 忙碌态继续算同一轮。
+                    if let Some(popup) = app_handle_for_listener
+                        .try_state::<Arc<crate::services::NotifyPopupService>>()
+                    {
+                        let continues_turn = transition.from.is_busy()
+                            || matches!(transition.from, SessionStatus::WaitingInput);
+                        popup.note_transition(
+                            &transition.pty_session_id,
+                            continues_turn,
+                            transition.to.is_busy(),
+                        );
+                        if matches!(transition.to, SessionStatus::Exited) {
+                            popup.forget_session(&transition.pty_session_id);
+                        }
+                    }
+
                     // 第二步：按状态决定通知 / 启动 timer
                     match &transition.to {
                         SessionStatus::Idle => {

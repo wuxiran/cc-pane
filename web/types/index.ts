@@ -175,6 +175,8 @@ export type {
   ShortcutSettings,
   GeneralSettings,
   NotificationSettings,
+  NotificationDelivery,
+  NotificationCompleteAction,
   UpdateSettings,
   TipsSettings,
   TerminalStatusType,

@@ -81,6 +81,37 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
   return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
 }
 
+/**
+ * 把会话所在的终端标签弹成独立窗口（通知卡片窗口的「弹出终端」/「完成时直接弹出终端」）。
+ *
+ * 复用标签右键菜单同一条 popOutTerminalTab 路径；已弹出的直接唤到前台，弹出窗口丢了
+ * （关闭事件丢失）自愈回收后返回 false。快捷终端里的会话本来就在独立窗口，唤出它即可。
+ * 新建的弹出窗口要主动聚焦：应用在后台时新建的窗口会被别的应用盖住，而被遮挡的
+ * WKWebView 不绘制（CLAUDE.md 坑），不聚焦就是一块白屏。
+ *
+ * 返回 false = 无法弹出（会话不在任何布局 / 不是活终端），调用方决定怎么回退。
+ */
+export async function popOutNotificationSession(sessionId: string): Promise<boolean> {
+  const panes = usePanesStore.getState();
+  const location = panes.findTabBySessionAcrossLayouts(sessionId);
+  if (!location) return isQuickTerminalSession(sessionId) && focusQuickTerminalWindow();
+  const tab = location.tab;
+  if (panes.isTabPoppedOut(tab.id)) {
+    if (await focusPoppedOutTab(tab.id)) return true;
+    // 窗口已不在：回收回主窗口（同 focusNotificationSession）。回收会让主窗口重新挂载
+    // 终端视图，紧接着再弹出会和重挂抢同一条会话，所以这次不重弹，交给调用方回退。
+    usePanesStore.getState().markTabReclaimed(tab.id);
+    markTabReclaimed(tab.id);
+    return false;
+  }
+  // 动态加载：popOutTerminalTab 经 services 桶文件拖进 i18n 等重依赖，本模块也跑在 node 环境的测试里。
+  const { canPopOutTerminalTab, popOutTerminalTab } = await import("@/components/panes/popOutTerminalTab");
+  if (!canPopOutTerminalTab(tab)) return false;
+  await popOutTerminalTab(tab, location.panel.id);
+  await focusPoppedOutTab(tab.id);
+  return true;
+}
+
 export function jumpToNotificationTask(taskBindingId: string): void {
   useOrchestratorStore.getState().setSelectedTaskId(taskBindingId);
   useActivityBarStore.getState().openOrchestrationOverlay();

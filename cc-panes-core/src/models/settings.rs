@@ -3,6 +3,9 @@ use std::collections::HashMap;
 
 // OrchestratorSettings 已拆到独立模块（settings.rs 触到行数棘轮上限），
 // 在此重导出以保持既有 import 路径不变。
+pub use super::notification_settings::{
+    NotificationCompleteAction, NotificationDelivery, NotificationSettings,
+};
 pub use super::orchestrator_settings::OrchestratorSettings;
 pub use super::performance_settings::PerformanceSettings;
 pub use super::quick_terminal_settings::QuickTerminalSettings;
@@ -644,16 +647,6 @@ fn shortcut_contexts_are_disjoint(first: &str, second: &str) -> bool {
         (first, second),
         ("split-down", "terminal-zoom-out") | ("terminal-zoom-out", "split-down")
     )
-}
-
-/// 通知设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationSettings {
-    pub enabled: bool,
-    pub on_exit: bool,
-    pub on_waiting_input: bool,
-    pub only_when_unfocused: bool,
 }
 
 /// 搜索范围
@@ -1393,17 +1386,6 @@ impl Default for TerminalSettings {
             session_cpu_weight: None,
             split_shortcut_passthrough: false,
             inline_images_enabled: false,
-        }
-    }
-}
-
-impl Default for NotificationSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            on_exit: true,
-            on_waiting_input: true,
-            only_when_unfocused: true,
         }
     }
 }

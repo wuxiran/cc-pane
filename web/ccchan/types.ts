@@ -63,6 +63,8 @@ export interface SessionDirectoryEntry {
   lastInputAt?: number | null;
   /** 主窗口当前激活面板里的那个会话（任务球「当前」，不进列表）。 */
   active?: boolean;
+  /** 会话在主窗口某个布局的终端标签里（通知卡片窗口据此决定是否给「弹出终端」）。 */
+  inLayout?: boolean;
 }
 
 export interface SessionDirectoryPayload {

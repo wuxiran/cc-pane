@@ -135,5 +135,19 @@
     "sessionGoneForRespond": "The session no longer exists; input cannot be delivered"
   },
   "mcpArgsUnclosedQuote": "Close the unmatched quotation mark in arguments before saving.",
-  "mcpArgsNul": "Arguments cannot contain a NUL character."
+  "mcpArgsNul": "Arguments cannot contain a NUL character.",
+  "notifyPopup": {
+    "status": {
+      "completed": "Task complete",
+      "failed": "Task failed",
+      "waiting": "Waiting for you"
+    },
+    "view": "View",
+    "popOut": "Pop out terminal",
+    "replyPlaceholder": "Ask a follow-up, Enter to send…",
+    "more": "{{count}} more",
+    "dismissAll": "Dismiss all",
+    "popOutFailed": "Couldn't pop out the terminal: {{error}}",
+    "duration": "took {{value}}"
+  }
 }

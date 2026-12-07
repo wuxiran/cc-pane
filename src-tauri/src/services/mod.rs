@@ -27,6 +27,8 @@ mod mcp_hub_handler;
 mod mcp_market;
 pub(crate) mod notification_preferences;
 mod notification_service;
+pub(crate) mod notify_popup_service;
+pub(crate) mod notify_popup_window;
 pub mod orchestrator_service;
 mod orchestrator_token;
 pub mod performance_recorder;
@@ -83,6 +85,7 @@ pub(crate) use launch_backfill_service::{derive_project_name, detect_resume_sess
 pub use mcp_market::{McpMarketResult, McpMarketService};
 pub use notification_service::NotificationService;
 pub use notification_service::{NotificationRequest, NotificationTriggerResult};
+pub use notify_popup_service::NotifyPopupService;
 pub use orchestrator_service::{OrchestratorService, StartLocks};
 pub use orchestrator_token::OrchestratorToken;
 pub use pi_rpc_event_bridge::{PiRpcEventBridge, PI_RPC_EVENT};

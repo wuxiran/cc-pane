@@ -11,6 +11,8 @@
       @media (prefers-color-scheme: light) { html, body { background: #ffffff; } }
       /* 桌宠窗口：<html> 标记由窗口初始化脚本（不受 CSP 限制）或 main.tsx 打上，首帧即透明。 */
       html[data-ccchan-window], html[data-ccchan-window] body, html[data-ccchan-window] #root { background: transparent !important; }
+      /* 通知卡片窗口（notify-popup）：同理，标记由 notify_popup_window.rs 的初始化脚本或 main.tsx 打上。 */
+      html[data-transparent-window], html[data-transparent-window] body, html[data-transparent-window] #root { background: transparent !important; }
     </style>
   </head>
 

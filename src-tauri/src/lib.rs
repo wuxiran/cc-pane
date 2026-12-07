@@ -152,6 +152,7 @@ use commands::{
     device_set_token,
     device_snapshot,
     discover_wsl_distros,
+    dismiss_notify_popup_card,
     ensure_engine_bot,
     enter_fullscreen,
     execute_import,
@@ -238,6 +239,7 @@ use commands::{
     get_memory_stats,
     get_notification_preferences,
     get_notification_sound_path,
+    get_notify_popup_cards,
     // Orchestrator 命令
     get_orchestrator_port,
     get_orchestrator_status,
@@ -502,9 +504,12 @@ use commands::{
     reorder_todo_subtasks,
     reorder_todos,
     reorder_workspaces,
+    report_notify_watch_state,
     request_macos_accessibility_access,
+    resize_notify_popup,
     resize_terminal,
     resolve_git_conflict,
+    resolve_notify_popup_pop_out,
     resolve_provider_api_credentials,
     resolve_terminal_path_link,
     resolve_wallpaper_asset,
@@ -2252,6 +2257,7 @@ pub fn run() {
         .manage(quick_command_service)
         .manage(notification_preferences)
         .manage(notification_service)
+        .manage(Arc::new(services::NotifyPopupService::new()))
         .manage(turn_notify_registry)
         .manage(ccchan_service)
         .manage(todo_service)
@@ -3382,6 +3388,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // 某窗口获得焦点 = 用户看到了在该窗口里可见的会话：收起它们的通知卡片。
+            if let WindowEvent::Focused(true) = event {
+                services::notify_popup_window::on_window_focused(
+                    window.app_handle(),
+                    window.label(),
+                );
+            }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == "main" {
@@ -3791,6 +3804,11 @@ pub fn run() {
             import_notification_sound,
             get_notification_sound_path,
             trigger_notification,
+            get_notify_popup_cards,
+            dismiss_notify_popup_card,
+            resize_notify_popup,
+            report_notify_watch_state,
+            resolve_notify_popup_pop_out,
             // 托盘命令
             confirm_tray_quit,
             tray_set_language,

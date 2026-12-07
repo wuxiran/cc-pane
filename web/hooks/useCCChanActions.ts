@@ -19,6 +19,11 @@ import type { SessionLabelIndex } from "@/components/sidebar/workspaceTerminals"
 import { listenCCChan } from "@/ccchan/listen";
 import { REQUEST_DIRECTORY_EVENT, SESSION_DIRECTORY_EVENT } from "@/ccchan/usePetSessions";
 import type { CCChanSettings, SessionDirectoryEntry } from "@/ccchan/types";
+import {
+  NOTIFY_POPUP_CLOSED_EVENT,
+  NOTIFY_POPUP_LABEL,
+  NOTIFY_POPUP_REQUEST_DIRECTORY_EVENT,
+} from "@/services/notifyPopupService";
 
 const DIRECTORY_THROTTLE_MS = 300;
 /** 会话索引标签的重查间隔（只读 SQLite；索引本身由侧栏的 useFirstPromptIndex 增量刷新）。 */
@@ -62,6 +67,7 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       viewed: focused && Boolean(tab && views.getAggregate(tab.id)?.anyVisible),
       lastInputAt: inputs[sessionId]?.lastInputAt ?? null,
       active: Boolean(location && tab && activePanel?.id === location.panel.id && activePanel.activeTabId === tab.id),
+      inLayout: Boolean(tab),
     });
   }
   return entries;
@@ -80,10 +86,14 @@ export function collectDirectoryResumeIds(): string[] {
   return [...ids].sort();
 }
 
-/** 主窗口 → 宠物窗口推会话目录（只在宠物可见时推，节流）。 */
+/**
+ * 主窗口 → 宠物窗口 / 通知卡片窗口推会话目录（只推给存活的那几个，节流）。
+ * 卡片窗口按需创建、无卡即销毁：它挂载时发 request（视为存活），后端销毁时广播 closed。
+ */
 function startDirectoryPublisher(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  let notifyPopupAlive = false;
   let labels: SessionLabelIndex = new Map();
   let labelKey: string | null = null;
   let labelAt = 0;
@@ -113,11 +123,13 @@ function startDirectoryPublisher(): () => void {
   };
   const publish = () => {
     timer = null;
-    if (!useCCChanStore.getState().settings.windowVisible) return;
+    const toPet = useCCChanStore.getState().settings.windowVisible;
+    if (!toPet && !notifyPopupAlive) return;
     ensureLabels();
     const focused = typeof document === "undefined" || document.hasFocus();
-    void emitTo("ccchan", SESSION_DIRECTORY_EVENT, { sessions: buildSessionDirectory(focused, labels) })
-      .catch(() => {});
+    const payload = { sessions: buildSessionDirectory(focused, labels) };
+    if (toPet) void emitTo("ccchan", SESSION_DIRECTORY_EVENT, payload).catch(() => {});
+    if (notifyPopupAlive) void emitTo(NOTIFY_POPUP_LABEL, SESSION_DIRECTORY_EVENT, payload).catch(() => {});
   };
   const schedule = () => {
     if (!timer) timer = setTimeout(publish, DIRECTORY_THROTTLE_MS);
@@ -139,6 +151,13 @@ function startDirectoryPublisher(): () => void {
   window.addEventListener("blur", schedule);
   window.addEventListener("cc-panes:history-updated", onHistoryUpdated);
   const stopRequest = listenCCChan(REQUEST_DIRECTORY_EVENT, schedule);
+  const stopPopupRequest = listenCCChan(NOTIFY_POPUP_REQUEST_DIRECTORY_EVENT, () => {
+    notifyPopupAlive = true;
+    schedule();
+  });
+  const stopPopupClosed = listenCCChan(NOTIFY_POPUP_CLOSED_EVENT, () => {
+    notifyPopupAlive = false;
+  });
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
@@ -147,6 +166,8 @@ function startDirectoryPublisher(): () => void {
     window.removeEventListener("blur", schedule);
     window.removeEventListener("cc-panes:history-updated", onHistoryUpdated);
     stopRequest();
+    stopPopupRequest();
+    stopPopupClosed();
   };
 }
 

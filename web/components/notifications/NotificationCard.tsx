@@ -43,6 +43,12 @@ export interface NotificationCardProps {
   footer?: ReactNode;
   /** 覆盖动作行右侧按钮（askInput 的「忽略/聚焦会话」由包装组件提供）；null = 不渲染 */
   actions?: ReactNode | null;
+  /** 覆盖标题（通知卡片窗口用「状态 · 任务标题」）；缺省按 kind 本地化 */
+  heading?: string;
+  /** 覆盖元信息行（通知卡片窗口读不到主窗口布局，改用会话目录拼的「项目 · CLI · 耗时」） */
+  meta?: ReactNode;
+  /** 提示音 / 暂不提醒控件；它们依赖主窗口布局，独立窗口里关掉。默认 true */
+  showPreferenceControls?: boolean;
 }
 
 export default function NotificationCard({
@@ -50,6 +56,9 @@ export default function NotificationCard({
   onDismiss,
   footer,
   actions,
+  heading,
+  meta,
+  showPreferenceControls = true,
 }: NotificationCardProps) {
   const { t } = useTranslation("notifications");
   const [expanded, setExpanded] = useState(false);
@@ -116,7 +125,7 @@ export default function NotificationCard({
     </>
   ) : null;
   const rightActions = actions === undefined ? defaultActions : actions;
-  const hasSnooze = Boolean(record.sessionId);
+  const hasSnooze = showPreferenceControls && Boolean(record.sessionId);
 
   return (
     <div
@@ -136,10 +145,10 @@ export default function NotificationCard({
             <style.Icon size={13} strokeWidth={2.2} />
           </span>
           <span className="min-w-0 flex-1 truncate text-[length:var(--text-row)] font-semibold text-[var(--app-text-primary)]">
-            {displayTitle(record.kind, record.title, t)}
+            {heading ?? displayTitle(record.kind, record.title, t)}
           </span>
           <div className="-mr-1 flex shrink-0 items-center text-[var(--app-text-tertiary)]">
-            <NotificationSoundControl sessionId={record.sessionId} />
+            {showPreferenceControls && <NotificationSoundControl sessionId={record.sessionId} />}
             <IconTooltipButton label={t("center.close")} side="left" onClick={() => onDismiss(record.id)}>
               <X aria-hidden="true" size={14} />
             </IconTooltipButton>
@@ -148,6 +157,7 @@ export default function NotificationCard({
 
         {/* 元信息一行收齐：位置 · 来源 · 时间。来源不再单独做胶囊，避免和标题抢视线。 */}
         <p className="ml-7 mt-0.5 truncate text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+          {meta !== undefined ? meta : <>
           {location && (
             <span className="text-[var(--app-text-secondary)]">
               {location.kind === "layout"
@@ -158,6 +168,7 @@ export default function NotificationCard({
           {location && " · "}
           {record.source && <>{record.source}{" · "}</>}
           {formatRelativeTime(record.timestamp, t)}
+          </>}
         </p>
 
         {body && (
@@ -189,7 +200,7 @@ export default function NotificationCard({
         {/* 唯一动作行：左「暂不提醒」，右侧主操作；不再拆成多行。 */}
         {(hasSnooze || rightActions) && (
           <div className="ml-7 mt-2.5 flex items-center gap-1.5">
-            <NotificationSnoozeControl sessionId={record.sessionId} />
+            {showPreferenceControls && <NotificationSnoozeControl sessionId={record.sessionId} />}
             <span className="flex-1" />
             {rightActions}
           </div>
