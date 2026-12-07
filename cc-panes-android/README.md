@@ -15,6 +15,7 @@ Android 原生客户端：远程查看、操作电脑上 CC-Panes 的终端会�
 | JSON | kotlinx.serialization |
 | 持久化 | DataStore（Preferences）；密钥用 Android Keystore 加密后落盘 |
 | 终端 | ConnectBot `termlib`（Compose 原生终端） |
+| 扫码 | `zxing-android-embedded`（ZXing 解码 + 自带取景页，不依赖 Google Play 服务）：配对页「扫描电脑上的二维码」、电脑面板「扫码添加电脑」 |
 
 ## 模块（对应 iOS 共享层目录）
 
