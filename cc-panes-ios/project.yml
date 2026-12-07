@@ -48,9 +48,16 @@ targetTemplates:
         # 离线同步的后台刷新（BGAppRefreshTask，见 OfflineSyncBackground）；以后静默推送也走这里唤醒
         UIBackgroundModes:
           - fetch
+          # 「电脑发来文件」推送带 content-available：后台唤醒拉收件箱、交给后台 URLSession 下载
+          - remote-notification
+        # 收件箱（Documents/CC-Panes 收件箱）在「文件」App › 我的 iPhone › CC-Panes 里可见、可直接打开
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         BGTaskSchedulerPermittedIdentifiers:
           - com.ccpanes.offline-sync
         NSLocalNetworkUsageDescription: 连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。
+        # 与分享扩展共享的钥匙串访问组（文件传输：电脑列表 / 设备令牌镜像），运行时读这一项拿带 Team 前缀的组名
+        CCPanesSharedKeychainGroup: $(AppIdentifierPrefix)com.ccpanes.shared
         # 对话输入框 / 终端输入栏语音转录（系统语音识别，支持时只在本机识别）
         NSMicrophoneUsageDescription: 在对话输入框或终端输入栏中用语音输入文字时需要使用麦克风。
         # 终端输入栏「拍照」：拍完上传到电脑，把图片路径粘进终端；配对页扫桌面端二维码
@@ -81,6 +88,10 @@ targets:
         excludes:
           - "Features/iPad/**"
       - CCPanesPhone
+    dependencies:
+      # 分享扩展：其他 App「分享 → CC-Panes」把文件发到电脑（SwiftTerm 来自模板，这里只追加）
+      - target: CCPanesShare
+        embed: true
     info:
       path: CCPanesPhone/Info.plist
       properties:
@@ -101,6 +112,47 @@ targets:
         # 推送权限默认开（付费开发者账号 + 自动签名会给描述文件加上 Push 能力）。
         # entitlements 里写 development；导出 App Store 包时 Xcode 按分发描述文件改成 production。
         CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.entitlements
+  # 分享扩展（iPhone App 内嵌）：其他 App 里「分享 → CC-Panes」把文件 / 照片 / 链接发到已配对的电脑。
+  # 只编译 `CCPanes/Shared/`（不依赖共享层其余代码）；电脑列表 / 令牌读 App 镜像进共享钥匙串的那份。
+  CCPanesShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - CCPanesShare
+      - CCPanes/Shared
+    info:
+      path: CCPanesShare/Info.plist
+      properties:
+        CFBundleDisplayName: CC-Panes
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CCPanesSharedKeychainGroup: $(AppIdentifierPrefix)com.ccpanes.shared
+        NSLocalNetworkUsageDescription: 把分享的文件发到局域网内电脑上运行的 CC-Panes。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+            100.64.0.0/10:
+              NSExceptionAllowsInsecureHTTPLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 20
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ccpanes.ios.share
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: CCPanesShare/CCPanesShare.entitlements
+        SKIP_INSTALL: YES
   # iPad App
   CCPanesPad:
     templates: [CCPanesApp, CCPanesAppInfo]

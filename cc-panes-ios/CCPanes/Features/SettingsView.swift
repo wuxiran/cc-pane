@@ -25,6 +25,7 @@ struct ComputersSheet: View {
         case .settings: [.settings]
         case .localModels: [.localModels]
         case .automations: [.automations]
+        case .transfers: [.transfers]
         case .computers: []
         }
         _path = State(initialValue: initialPath)
@@ -43,6 +44,15 @@ struct ComputersSheet: View {
                     Text("电脑")
                 } footer: {
                     Text("开着「保持连接」的电脑同时在线，对话 / 终端 / 工作区汇总显示。点进去可改名、管理地址、重新配对。")
+                }
+                Section {
+                    // 手机 ⇄ 电脑文件传输（收件箱 + 发送），角标 = 收到还没看的文件
+                    NavigationLink(value: ComputersRoute.transfers) {
+                        Label("传输文件", systemImage: "arrow.up.arrow.down.circle")
+                    }
+                    .badge(TransferCenter.shared.unseenCount)
+                } footer: {
+                    Text("电脑发来的文件自动存进「文件」App 的「\(TransfersView.filesAppLocation)」；也可以把\(BuildTarget.deviceNoun)上的文件发到电脑。")
                 }
                 Section {
                     NavigationLink(value: ComputersRoute.localModels) {
@@ -83,6 +93,7 @@ struct ComputersSheet: View {
                     LocalProvidersView(targets: hub.importTargets,
                                        startImport: UserDefaults.standard.string(forKey: "localImportCode") != nil)
                 case .computer(let id): ComputerDetailView(computerId: id, hub: hub)
+                case .transfers: TransfersView(hub: hub)
                 }
             }
             .refreshable { await hub.refreshAll() }
@@ -133,6 +144,7 @@ enum ComputersRoute: Hashable {
     case settings
     case automations
     case localModels
+    case transfers
     case computer(String)
 }
 

@@ -312,6 +312,8 @@ final class ConnectionHub {
         if tick == 1 { parts.insert(.workspaces) }
         let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
         await refresh(parts, contacts: tick == 1 || tick % contactsEvery == 0)
+        // 文件传输收件箱：15s 一轮（推送到达时另行立即拉）
+        if tick % 3 == 1 { await TransferCenter.shared.poll(self) }
     }
 
     /// 下拉刷新 / 回前台：立即重连所有离线电脑并刷新全部数据。

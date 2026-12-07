@@ -278,6 +278,11 @@ CCPanes/
 - [x] P4 Bot 通讯录（iOS 侧）：tab，按电脑分组（当前电脑在前）、在线态、搜索、Bot 对话（`/api/bots/{id}/messages` + `/ws/acp/bot-{id}`）、
   远程权限四档 + allowlist 类型（`PATCH /api/bots/{id}`，full 红色确认带 `confirmFull`）；未用 `/api/contacts` 转发（见 docs/112 §5.5）
 - [x] P6 手机本地会话：直连 Anthropic / OpenAI 兼容 API（SSE），Keychain 存 key，从桌面导出码导入供应商（docs/112 §6）
+- [x] 文件传输（iOS 侧，接口约定见 docs/119）：电脑 → 手机收件箱（15s 轮询 + `type=transfer` 推送即拉，后台 URLSession 下载到
+  `Documents/CC-Panes 收件箱/<电脑>/`，「文件」App 可见，下载完 `POST …/ack`；QuickLook 预览 / 分享 / 删除）；手机 → 电脑
+  （「传输文件」页选文件 / 照片，`PUT /api/transfers/upload` 流式后台上传）；分享扩展 `CCPanesShare`（其他 App「分享 → CC-Panes」，
+  前台流式上传）。App 与扩展靠钥匙串共享组 `<Team>.com.ccpanes.shared` 交换电脑列表 / 令牌镜像（不用 App Group，免后台注册）。
+  电脑端旧版（404）提示升级。
 - [ ] P5 灵动岛 / 推送、在线状态续租；协议版本协商（426）
 - [x] iPad 桌面式工作台：侧栏树 + 会话标签 + 1/2/4 分屏 + ⌘K 命令面板 + ⌘ 快捷键 + 多窗口（模拟器验证）
 - [ ] 真机验收：中文输入法、硬件键盘（含终端 Ctrl/Esc 直通）、Stage Manager 多窗口、Wi-Fi/蜂窝切换

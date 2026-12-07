@@ -84,12 +84,25 @@ struct HomeScene<Home: View>: View {
                 OfflineSyncBackground.hub = hub
                 await OfflineSync.shared.run(hub: hub)
             }
+            .task {
+                TransferCenter.shared.hub = hub
+                await TransferCenter.shared.activate()
+            }
             .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
+            // 点「电脑发来文件」通知 → 打开「传输文件」
+            .onChange(of: TransferCenter.shared.openRequested, initial: true) { _, open in
+                guard open else { return }
+                TransferCenter.shared.openRequested = false
+                router.sheet = .transfers
+            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .active:
                     SessionNotifier.shared.becameActive()
-                    Task { await hub.refreshAll() }
+                    Task {
+                        await hub.refreshAll()
+                        await TransferCenter.shared.poll(hub)
+                    }
                     // 后台 / 冷启动时点的通知：等回到前台再跳（此前 UI 不在屏上，跳转可能被系统快照 / 恢复吃掉）
                     openPendingNotification()
                 case .background:
