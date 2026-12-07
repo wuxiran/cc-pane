@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,6 +90,8 @@ fun ComputersSheet(
     onOpenLocalModels: () -> Unit,
     onOpenAutomations: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTransfers: () -> Unit = {},
+    transfersBadge: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
     var pairing by remember { mutableStateOf(false) }
@@ -124,6 +127,12 @@ fun ComputersSheet(
                 ButtonRow("配对新电脑", onClick = { pairing = true }, icon = Icons.Filled.AddCircleOutline)
                 FormDivider(inset = 50.dp)
                 ButtonRow("扫码添加电脑", onClick = startScan, icon = Icons.Filled.QrCodeScanner)
+            }
+            FormSection(footer = "电脑发来的文件自动存到「下载/CC-Panes」；也可以从手机把文件发到电脑。") {
+                NavRow(
+                    "传输", onClick = onOpenTransfers, icon = Icons.Filled.SwapVert,
+                    value = if (transfersBadge > 0) "$transfersBadge 个新文件" else null,
+                )
             }
             FormSection(
                 header = "本机 ${BuildTarget.deviceName}",

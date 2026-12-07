@@ -23,5 +23,8 @@ sealed interface Screen {
     data class Computer(val computerId: String) : Screen
     data object Settings : Screen
     data object Automations : Screen
+
+    /** 手机 ⇄ 电脑文件传输。 */
+    data object Transfers : Screen
     data class LocalModels(val startImport: Boolean = false) : Screen
 }

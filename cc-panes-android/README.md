@@ -15,6 +15,7 @@ Android 原生客户端：远程查看、操作电脑上 CC-Panes 的终端会�
 | JSON | kotlinx.serialization |
 | 持久化 | DataStore（Preferences）；密钥用 Android Keystore 加密后落盘 |
 | 终端 | ConnectBot `termlib`（Compose 原生终端） |
+| 后台任务 | WorkManager（每 15 分钟联网时检查电脑发来的文件） |
 | 扫码 | `zxing-android-embedded`（ZXing 解码 + 自带取景页，不依赖 Google Play 服务）：配对页「扫描电脑上的二维码」、电脑面板「扫码添加电脑」 |
 
 ## 模块（对应 iOS 共享层目录）
@@ -31,6 +32,17 @@ Android 原生客户端：远程查看、操作电脑上 CC-Panes 的终端会�
 依赖方向：`app → {terminal, chat, contacts, local} → core`；`contacts`、`local` 另依赖 `chat`。
 iOS 的 `ConnectionHub` 同时持有对话、通讯录、镜像的列表模型，所以它和所有需要 hub / `AppModel` / `HomeRouter` 的视图都放在 `:app`；
 功能模块里的页面只接收自己需要的服务与模型作参数。
+
+## 文件传输（docs/119，`/api/transfers*`）
+
+- **电脑 → 手机**：前台每 15s（回前台立即）拉每台在线电脑的 `GET /api/transfers`，后台由 WorkManager 每 15 分钟兜底；
+  未收过的文件流式下载（`.part` 缓存，断了按 `Range` 续传）→ 存到「下载/CC-Panes/<电脑名>/」（MediaStore，重名加 ` (1)`）
+  → `POST …/ack` → 系统通知（Android 13+ 进传输页时申请通知权限，点按打开传输页）。410 记为「已过期」不再重试。
+- **手机 → 电脑**：传输页右上角选文件（`OpenMultipleDocuments`），或其他应用「分享 → CC-Panes」（`ShareActivity`，
+  文件或纯文字，纯文字存成 .txt）；`PUT /api/transfers/upload` 原始请求体流式上传，不整读进内存。
+- **入口**：电脑面板 ▸ 传输（有新文件时显示「N 个新文件」）。电脑端版本太旧（404）时在传输页提示升级。
+- 代码：`:core` 的 `Transfer.kt`（模型、规则、HTTP），`:app` 的 `transfer/`（`TransferEngine` 纯流程可单测、
+  `TransferCenter` Android 外壳、`TransfersView`、`ShareActivity`）。
 
 ## 约定
 
@@ -66,7 +78,8 @@ adb shell am start -n com.ccpanes.android/.MainActivity \
   `workspaceOpen`（`history` 或工作空间名）
 - 样例数据：`acpMock`、`mockMirror`、`mockContacts`、`localMock`（`openLocalChat`、`localAutoSend`、`localImportCode`）
 - 终端：`mockTermCols`（配 `mockMirror`，模拟 N 列宽 PTY）、`mockTermResizeAfter`、`fitOnOpen`、`terminalFocus`
-- 其他：`appearance`、`simulateOffline`、`layoutPicker`、`layoutPickerQuery`、`layoutPickerDetent`、`mirrorLayout`
+- 其他：`appearance`、`simulateOffline`、`layoutPicker`、`layoutPickerQuery`、`layoutPickerDetent`、`mirrorLayout`、
+  `openTransfers`（`--ez openTransfers true`，打开传输页）
 
 模拟器连本机电脑端：电脑端会拒绝 `10.0.2.2` 这个 Host，用 `adb reverse tcp:18081 tcp:18081` 后连 `http://127.0.0.1:18081`。
 模拟器默认带实体键盘（`hw.keyboard=yes`），终端按键栏按设计不显示；要看按键栏把 AVD 的 `hw.keyboard` 设为 `no`。
