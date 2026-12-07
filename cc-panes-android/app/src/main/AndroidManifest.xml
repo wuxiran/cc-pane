@@ -7,6 +7,8 @@
     <!-- 配对页「扫描电脑上的二维码」；没有相机的设备照样能装（手填配对码） -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 电脑发来的文件下载完成提醒（Android 13+ 运行时申请，进传输页时问） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 局域网直连 / 发现要用的 ACCESS_LOCAL_NETWORK 在 :core 的清单里声明（Android 17 起运行时申请）。 -->
 
     <application
@@ -28,6 +30,25 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- 系统分享入口：其他应用 ▸ 分享 ▸ CC-Panes，把文件 / 文字发到电脑（对话框样式，不进首页） -->
+        <activity
+            android:name=".transfer.ShareActivity"
+            android:exported="true"
+            android:label="发到电脑"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.CCPanes.Share">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- zxing-android-embedded 的取景页默认锁横屏；跟随手机方向（ScanOptions.setOrientationLocked(false)） -->

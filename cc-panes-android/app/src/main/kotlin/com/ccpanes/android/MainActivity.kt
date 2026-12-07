@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applySystemBars(dark = true)
         session = container.session(launchArgs(intent), fresh = savedInstanceState == null)
+        consumeOpenTransfers(intent)
         setContent {
             val current = session ?: return@setContent
             // 会话换了（带新调试参数重新启动）就整棵重建
@@ -42,11 +43,23 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         session = container.session(launchArgs(intent), fresh = true)
+        consumeOpenTransfers(intent)
+    }
+
+    /** 「收到文件」通知点按：打开传输页（不是调试参数，不会重建会话）。 */
+    private fun consumeOpenTransfers(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_TRANSFERS, false) != true) return
+        intent.removeExtra(EXTRA_OPEN_TRANSFERS)
+        container.openTransfersRequested = true
     }
 
     private fun applySystemBars(dark: Boolean) {
         val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TRANSFERS = "com.ccpanes.android.openTransfers"
     }
 
     private fun launchArgs(intent: Intent?): LaunchArgs {

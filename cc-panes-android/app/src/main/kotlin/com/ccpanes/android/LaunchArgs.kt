@@ -32,7 +32,7 @@ class LaunchArgs(values: Map<String, String> = emptyMap()) {
             "acpMock", "mockMirror", "mockContacts", "localMock", "openLocalChat", "localAutoSend", "localImportCode",
             "openContact", "contactDetail", "appearance", "simulateOffline",
             "layoutPicker", "layoutPickerQuery", "layoutPickerDetent", "mirrorLayout", "launchSheet", "workspaceOpen",
-            "mockTermCols", "mockTermResizeAfter", "fitOnOpen", "terminalFocus",
+            "mockTermCols", "mockTermResizeAfter", "fitOnOpen", "terminalFocus", "openTransfers",
         )
     }
 }

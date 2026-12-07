@@ -43,6 +43,7 @@ import com.ccpanes.android.mirror.MirrorTabState
 import com.ccpanes.android.settings.ComputerDetailView
 import com.ccpanes.android.settings.ComputersSheet
 import com.ccpanes.android.settings.SettingsView
+import com.ccpanes.android.transfer.TransfersView
 import com.ccpanes.android.tabs.ChatScreenHost
 import com.ccpanes.android.tabs.ChatTabView
 import com.ccpanes.android.tabs.ContactsTab
@@ -185,6 +186,15 @@ fun HomeScene(container: AppContainer, session: AppSession, modifier: Modifier =
 
     DebugLaunch(session, ::push)
 
+    // 「收到文件」通知点按 / 调试 `--ez openTransfers true`：打开传输页
+    LaunchedEffect(container.openTransfersRequested) {
+        if (session.takeArg("openTransfers") == "true") container.openTransfersRequested = true
+        if (!container.openTransfersRequested) return@LaunchedEffect
+        container.openTransfersRequested = false
+        popToHome()
+        push(Screen.Transfers)
+    }
+
     NavDisplay(
         backStack = backStack,
         modifier = modifier.fillMaxSize(),
@@ -208,6 +218,7 @@ fun HomeScene(container: AppContainer, session: AppSession, modifier: Modifier =
                         appearance = container.appearance, prefs = container.prefs, version = appVersion(),
                         onOpenLocalModels = { push(Screen.LocalModels()) }, onBack = ::pop,
                     )
+                    Screen.Transfers -> TransfersView(container.transfers, hub, onBack = ::pop)
                     Screen.Automations -> AutomationsPhoneView(
                         computers = hub.links.filter { it.status.isOnline }.map { link ->
                             AutomationsComputer(link.id, hub.name(link.id), link.api, link.workspaces?.workspaces.orEmpty())
@@ -306,6 +317,8 @@ private fun HomeEntry(
             onOpenLocalModels = { push(Screen.LocalModels()) },
             onOpenAutomations = { push(Screen.Automations) },
             onOpenSettings = { push(Screen.Settings) },
+            onOpenTransfers = { push(Screen.Transfers) },
+            transfersBadge = container.transfers.engine.unseen,
         )
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.ccpanes.android.home.HomeUiState
+import com.ccpanes.android.transfer.TransferCenter
 import com.ccpanes.core.ComputerBookStore
 import com.ccpanes.core.CookieStore
 import com.ccpanes.core.KeyValueStore
@@ -39,6 +40,12 @@ class AppContainer(context: Context) {
     val vault: TokenVault by lazy { liveTokenVault(app) }
 
     val appearance: AppearanceStore = AppearanceStore(prefs)
+
+    /** 手机 ⇄ 电脑文件传输（进程级：后台任务与分享入口没有首页会话时也要用）。 */
+    val transfers: TransferCenter by lazy { TransferCenter(app, prefs, ComputerBookStore(prefs), vault) }
+
+    /** 通知点按「打开传输页」：首页消费后清掉。 */
+    var openTransfersRequested by mutableStateOf(false)
 
     var session: AppSession? = null
         private set
@@ -118,6 +125,8 @@ class AppSession(context: Context, container: AppContainer, val args: LaunchArgs
     init {
         AppAppearance.of(args.string(AppAppearance.KEY))?.let { container.appearance.override = it }
         scope.launch { AppBootstrap.run(model, args) }
+        // 前台每 15s 拉一次电脑发来的文件（后台由 WorkManager 兜底）
+        scope.launch { container.transfers.runForeground(hub) }
     }
 
     /** 某个一次性调试参数还没用过则返回它的值并标记已用。 */
