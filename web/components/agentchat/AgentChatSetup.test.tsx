@@ -22,7 +22,7 @@ vi.mock("./ChatWelcome", () => ({ default: () => null }));
 vi.mock("./ChatChangesPanel", () => ({ default: () => null, collectNetChanges: () => [] }));
 vi.mock("./useComposerAttachments", () => ({ useComposerAttachments: () => ({
   attachments: [], clearAttachments: vi.fn(), removeAttachment: vi.fn(), dropHint: false,
-  hostRef: { current: null }, attachFromDialog: vi.fn(), pushFileAttachment: vi.fn(), attachClipboardFiles: vi.fn(),
+  hostRef: { current: null }, attachFromDialog: vi.fn(), pushFileAttachment: vi.fn(), attachClipboardFiles: vi.fn(), attachClipboardImage: vi.fn(),
 }) }));
 const CHAT = "configured-start-test";
 const tab = { id: CHAT, title: "Agent", projectPath: "/project", contentType: "agent-chat" } as Tab;

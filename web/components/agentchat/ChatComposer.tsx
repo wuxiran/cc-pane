@@ -18,6 +18,7 @@ import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { buildPromptBlocks } from "./chatPrompt";
 import { submitReservedPrompt } from "./submitReservedPrompt";
 import { useComposerAttachments } from "./useComposerAttachments";
+import { readClipboardText } from "@/components/panes/terminalClipboard";
 import ChatVoiceButton from "./ChatVoiceButton";
 import ContextUsageRing from "./ContextUsageRing";
 import ChatAddMenu from "./ChatAddMenu";
@@ -133,6 +134,7 @@ export default function ChatComposer({
     attachDirectory,
     pushFileAttachment,
     attachClipboardFiles,
+    attachClipboardImage,
   } = useComposerAttachments(chatId, imageSupported);
 
   const setDraft = useCallback(
@@ -203,12 +205,23 @@ export default function ChatComposer({
       const text = event.clipboardData?.getData("text/plain") ?? "";
       void (async () => {
         const attached = await attachClipboardFiles();
-        if (attached > 0 || !text) return;
-        insertTextAtCursor(text);
+        if (attached > 0) return;
+        if (text) { insertTextAtCursor(text); return; }
+        // 网页剪贴板里既没图也没字：WebKit 有时不把系统位图交给网页，问后端读一次。
+        await attachClipboardImage();
       })();
     },
-    [pushFileAttachment, attachClipboardFiles, insertTextAtCursor],
+    [pushFileAttachment, attachClipboardFiles, attachClipboardImage, insertTextAtCursor],
   );
+
+  /** macOS 的 Ctrl+V 不触发网页 paste（系统粘贴是 ⌘V），但终端里 Ctrl+V 贴图是习惯
+   * （Claude Code 同款）：接管成「文件 → 位图 → 文字」读系统剪贴板。 */
+  const pasteFromSystemClipboard = useCallback(async () => {
+    if (await attachClipboardFiles() > 0) return;
+    if (await attachClipboardImage()) return;
+    const text = await readClipboardText(null);
+    if (text) insertTextAtCursor(text);
+  }, [attachClipboardFiles, attachClipboardImage, insertTextAtCursor]);
 
   /** 交给 Bot：插委托卡片，草稿清空；不占用当前会话（生成中也能发）。 */
   const sendToBot = useCallback(() => {
@@ -363,6 +376,15 @@ export default function ChatComposer({
                   suggestions.dismiss();
                   return;
                 }
+              }
+              if (
+                isTauriRuntime() && detectAppPlatform() === "macos"
+                && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+                && event.key.toLowerCase() === "v"
+              ) {
+                event.preventDefault();
+                void pasteFromSystemClipboard();
+                return;
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();

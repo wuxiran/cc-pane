@@ -8,7 +8,7 @@ let voiceText: ((text: string) => void) | null = null;
 vi.mock("./ChatVoiceButton", () => ({ default: ({ onText }: { onText: (text: string) => void }) => { voiceText = onText; return <button type="button" aria-label="mock voice" onClick={() => onText("spoken")}>voice</button>; } }));
 vi.mock("./useComposerAttachments", () => ({ useComposerAttachments: () => ({
   attachments: [], clearAttachments: vi.fn(), removeAttachment: vi.fn(), dropHint: false,
-  hostRef: { current: null }, attachFromDialog: vi.fn(), pushFileAttachment: vi.fn(), attachClipboardFiles: vi.fn(),
+  hostRef: { current: null }, attachFromDialog: vi.fn(), pushFileAttachment: vi.fn(), attachClipboardFiles: vi.fn(), attachClipboardImage: vi.fn(),
 }) }));
 vi.mock("@/services/runtime", async (original) => ({ ...(await original<object>()), isTauriRuntime: () => true }));
 const CHAT = "voice-latest-draft";

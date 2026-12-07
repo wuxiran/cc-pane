@@ -36,6 +36,8 @@ export interface ComposerAttachmentsApi {
   pushFileAttachment: (file: File, fallbackName: string) => void;
   /** 后端剪贴板文件清单 → 附件；返回附上的数量（0 = 剪贴板里没有文件）。 */
   attachClipboardFiles: () => Promise<number>;
+  /** 后端读系统剪贴板位图（网页 paste 事件拿不到时）→ 落盘 → 附件；返回是否附上。 */
+  attachClipboardImage: () => Promise<boolean>;
   /** 路径 → 附件（拖放/对话框共用的摄取入口）。 */
   attachPaths: (paths: string[]) => Promise<void>;
 }
@@ -130,6 +132,18 @@ export function useComposerAttachments(
     return paths.length;
   }, [attachPaths]);
 
+  const attachClipboardImage = useCallback(async () => {
+    try {
+      const saved = await screenshotService.saveClipboardImage();
+      if (!saved) return false;
+      await attachPaths([saved.filePath]);
+      return true;
+    } catch (error) {
+      handleErrorSilent(error, "read clipboard image for agent chat");
+      return false;
+    }
+  }, [attachPaths]);
+
   // Tauri 原生拖放：只有 onDragDropEvent 能拿到真实文件路径（同终端的做法）。
   // 落点是整个对话区（消息列表 + 输入框，标了 data-agent-chat-drop-zone），
   // 不只输入框；悬停时在对话区上盖一层「松开添加到对话」提示。
@@ -197,6 +211,7 @@ export function useComposerAttachments(
     attachDirectory,
     pushFileAttachment,
     attachClipboardFiles,
+    attachClipboardImage,
     attachPaths,
   };
 }
