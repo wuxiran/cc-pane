@@ -161,7 +161,7 @@ export default function DeviceAccessPanel({ allowDevices, onAllowDevicesChange }
               </div>
             ))}
           </div>
-          <DevicePairingQr addresses={pairing.addresses} />
+          <DevicePairingQr addresses={pairing.addresses} code={pairing.code} />
         </SettingsBlock>
       ) : null}
 

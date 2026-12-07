@@ -879,7 +879,7 @@
       "cancel": "Cancel pairing",
       "addressHint": "On the other computer, open Devices → + → Connect to CC-Panes on another computer and enter one of these addresses with the code:",
       "noAddress": "No usable network address was found.",
-      "qrCaption": "Scan with a phone to open the web client",
+      "qrCaption": "Scan with the phone camera to open the web client, or with the CC-Panes app to pair",
       "qrNeedsNetwork": "Turn on network access to scan with a phone",
       "copy": "Copy",
       "copied": "Copied",

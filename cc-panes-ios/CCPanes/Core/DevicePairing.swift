@@ -102,3 +102,44 @@ enum DevicePairing {
         return try parse(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
     }
 }
+
+/// 桌面端「其他设备」面板二维码的内容 → 电脑地址 + 可选配对码。
+/// 认两种：`http(s)://<ip>:<port>/?pair=<6位>`（桌面端现行；系统相机扫到会打开 Web 客户端）
+/// 与 `ccpanes://pair?host=<url>&code=<6位>`。旧版桌面端只编码地址，此时 code 为 nil。
+struct PairingQRPayload: Equatable, Sendable {
+    var address: String
+    var code: String?
+
+    static func parse(_ raw: String) -> PairingQRPayload? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: text), let scheme = components.scheme?.lowercased() else { return nil }
+        let items = components.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        let hostURL: String?
+        let rawCode: String?
+        switch scheme {
+        case "http", "https":
+            hostURL = text
+            rawCode = value("pair") ?? value("code")
+        case "ccpanes":
+            hostURL = value("host")
+            rawCode = value("code")
+        default:
+            return nil
+        }
+        guard let hostURL, let address = origin(of: hostURL) else { return nil }
+        return PairingQRPayload(address: address, code: rawCode.flatMap(DevicePairing.normalizeCode))
+    }
+
+    /// 只留 scheme://host[:port]：路径、查询、片段都丢掉（配对 / 连接都以根地址为 base）。
+    private static func origin(of raw: String) -> String? {
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return nil }
+        var origin = URLComponents()
+        origin.scheme = scheme
+        origin.host = host
+        origin.port = components.port
+        return origin.string
+    }
+}

@@ -20,6 +20,12 @@ describe("pairingQrPayload", () => {
     ])).toBe("http://192.168.1.20:18080");
   });
 
+  it("appends the pairing code as ?pair= for the iOS scanner", () => {
+    expect(pairingQrPayload(["http://127.0.0.1:18080", "http://192.168.1.20:18080"], "012345"))
+      .toBe("http://192.168.1.20:18080/?pair=012345");
+    expect(pairingQrPayload(["http://127.0.0.1:18080"], "012345")).toBeNull();
+  });
+
   it("returns null when only loopback or invalid addresses exist", () => {
     expect(pairingQrPayload([])).toBeNull();
     expect(pairingQrPayload(["http://127.0.0.1:18080", "http://[::1]:18080", "not a url"])).toBeNull();
@@ -34,6 +40,11 @@ describe("DevicePairingQr", () => {
     expect(svg).toHaveAttribute("data-bg", "#ffffff");
     expect(svg).toHaveAttribute("data-fg", "#000000");
     expect(screen.queryByTestId("device-pairing-qr-hint")).toBeNull();
+  });
+
+  it("includes the pairing code when one is active", () => {
+    render(<DevicePairingQr addresses={["http://192.168.1.20:18080"]} code="654321" />);
+    expect(screen.getByTestId("qr-svg")).toHaveAttribute("data-value", "http://192.168.1.20:18080/?pair=654321");
   });
 
   it("shows a muted hint instead of a loopback QR", () => {

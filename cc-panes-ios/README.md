@@ -274,7 +274,7 @@ CCPanes/
 - [x] P1 终端镜像：会话列表、工作空间新建会话、终端（快照 + WS 续传 + 快捷键条）、前后台恢复
 - [x] P2 Agent Chat（iOS 侧）：ACP 事件环续传、`user_prompt` 按 promptId 去重、`*_resolved` 收卡、configOptions、Bot 徽标
 - [x] P3 配对码换令牌（Keychain）+ 电脑地址簿（多台、多地址择优、在线状态）
-- [ ] 桌面端配对二维码（`ccpanes://pair?host=…&code=…`）扫码填充
+- [x] 桌面端配对二维码扫码配对（`http(s)://<地址>/?pair=<码>`，也认 `ccpanes://pair?host=…&code=…`；旧版只含地址时只填地址）
 - [x] P4 Bot 通讯录（iOS 侧）：tab，按电脑分组（当前电脑在前）、在线态、搜索、Bot 对话（`/api/bots/{id}/messages` + `/ws/acp/bot-{id}`）、
   远程权限四档 + allowlist 类型（`PATCH /api/bots/{id}`，full 红色确认带 `confirmFull`）；未用 `/api/contacts` 转发（见 docs/112 §5.5）
 - [x] P6 手机本地会话：直连 Anthropic / OpenAI 兼容 API（SSE），Keychain 存 key，从桌面导出码导入供应商（docs/112 §6）

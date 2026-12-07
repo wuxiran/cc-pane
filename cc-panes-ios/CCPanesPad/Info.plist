@@ -51,7 +51,7 @@
 		<string>_ccpanes._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>拍照后把照片发到电脑上的终端会话（例如给 Claude 看截图）。</string>
+	<string>扫描电脑上的配对二维码，或拍照后把照片发到电脑上的终端会话（例如给 Claude 看截图）。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接局域网内电脑上运行的 CC-Panes，查看和操作终端会话。</string>
 	<key>NSMicrophoneUsageDescription</key>
