@@ -1457,6 +1457,7 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "memory_stats",
     "trigger_notification",
     "ccchan_say",
+    "send_to_phone",
     "open_ai_panel",
     "update_ai_panel",
     "close_ai_panel",

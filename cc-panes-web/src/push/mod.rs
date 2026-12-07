@@ -257,6 +257,8 @@ async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
         session_id: lead.session_id.clone(),
         category: category.to_string(),
         computer_instance_id: instance_id,
+        extra: None,
+        content_available: false,
     }
 }
 
@@ -286,6 +288,94 @@ pub fn notification_title(project: Option<&str>, cli_tool: Option<&str>) -> Stri
         (None, Some(cli)) => cli.to_string(),
         (None, None) => "CC-Panes 会话".to_string(),
     }
+}
+
+/// 文件传输推送的文案（docs/119）：标题「<电脑名> 发来文件」，正文「<文件名> · <大小>」，有附言另起一行。
+pub fn transfer_notification(
+    record: &cc_panes_core::models::transfer::TransferRecord,
+    computer_name: Option<&str>,
+    computer_instance_id: Option<String>,
+) -> Notification {
+    let computer = computer_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("电脑");
+    let mut body = format!(
+        "{} · {}",
+        record.file_name,
+        cc_panes_core::models::transfer::human_size(record.size)
+    );
+    if let Some(note) = record.note.as_deref().filter(|n| !n.is_empty()) {
+        body.push('\n');
+        body.push_str(note);
+    }
+    let mut extra = serde_json::Map::new();
+    extra.insert("type".into(), "transfer".into());
+    extra.insert("transferId".into(), record.id.clone().into());
+    Notification {
+        title: format!("{computer} 发来文件"),
+        body,
+        session_id: String::new(),
+        category: "transfer".to_string(),
+        computer_instance_id,
+        extra: Some(extra),
+        content_available: true,
+    }
+}
+
+/// 把一条 toPhone 传输推给目标设备（或全部已登记设备）。返回实际送达的登记数。
+/// 没配 APNs / 推送未初始化时返回 None（调用方不要标记已推送，等配置好也不补推旧的）。
+pub async fn push_transfer(
+    device_tokens: &DeviceTokenService,
+    record: &cc_panes_core::models::transfer::TransferRecord,
+) -> Option<usize> {
+    let hub = hub()?;
+    let apns = hub.apns.as_ref()?;
+    let paired: std::collections::HashSet<String> =
+        device_tokens.list().into_iter().map(|r| r.id).collect();
+    let notification = transfer_notification(
+        record,
+        sysinfo::System::host_name().as_deref(),
+        device_tokens.instance_id(),
+    );
+    let mut delivered = 0;
+    for registration in hub.store.list() {
+        if !paired.contains(&registration.device_id) {
+            continue;
+        }
+        if record
+            .target_device_id
+            .as_deref()
+            .is_some_and(|target| target != registration.device_id)
+        {
+            continue;
+        }
+        if apns
+            .default_bundle_id
+            .as_deref()
+            .is_some_and(|bundle| bundle != registration.bundle_id)
+        {
+            continue;
+        }
+        match apns
+            .send(
+                registration.environment,
+                &registration.device_token,
+                &registration.bundle_id,
+                &notification,
+            )
+            .await
+        {
+            SendOutcome::Delivered => delivered += 1,
+            SendOutcome::TokenInvalid => {
+                let _ = hub.store.remove_token(&registration.device_token);
+            }
+            SendOutcome::Failed(error) => {
+                tracing::warn!(%error, transfer = %record.id, "APNs transfer push failed");
+            }
+        }
+    }
+    Some(delivered)
 }
 
 /// 发给一台手机。返回 false = 这条登记已不可用（令牌作废 / 设备解绑 / bundle 不符），队列可以丢掉。
@@ -344,7 +434,7 @@ async fn deliver(
 mod tests {
     use super::policy::{Candidate, CandidateKind};
     use super::watcher::PushEventKind;
-    use super::{candidate_text, notification_title};
+    use super::{candidate_text, notification_title, transfer_notification};
 
     #[test]
     fn worker_bubble_text_names_the_master() {
@@ -368,6 +458,42 @@ mod tests {
             kind: CandidateKind::Own(PushEventKind::TurnFinished),
         };
         assert_eq!(candidate_text(&own, "x").1, "做完了");
+    }
+
+    #[test]
+    fn transfer_notification_text_and_fields() {
+        use cc_panes_core::models::transfer::{TransferDirection, TransferRecord, TransferSender};
+        let record = TransferRecord {
+            id: "t-9".into(),
+            direction: TransferDirection::ToPhone,
+            file_name: "report.pdf".into(),
+            size: 2048,
+            mime_type: "application/pdf".into(),
+            path: "/tmp/report.pdf".into(),
+            note: Some("周报".into()),
+            sender: TransferSender::Agent,
+            sender_label: None,
+            target_device_id: None,
+            source_device_id: None,
+            session_id: None,
+            created_at: 0,
+            expires_at: 1,
+            source_mtime: None,
+            delivered_to: vec![],
+            pushed_at: None,
+        };
+        let n = transfer_notification(&record, Some("mac-mini"), Some("inst".into()));
+        assert_eq!(n.title, "mac-mini 发来文件");
+        assert_eq!(n.body, "report.pdf · 2.0 KB\n周报");
+        assert!(n.session_id.is_empty());
+        assert!(n.content_available);
+        let extra = n.extra.unwrap();
+        assert_eq!(extra["type"], "transfer");
+        assert_eq!(extra["transferId"], "t-9");
+        assert_eq!(
+            transfer_notification(&record, None, None).title,
+            "电脑 发来文件"
+        );
     }
 
     #[test]

@@ -125,6 +125,11 @@ message_tab(tabId, message, submit?)
 - `requiresInput=true` 时卡片带输入框，用户输入会以提交形式写回 `sessionId` 指定的会话——此时 `sessionId` 必填，自己的从 `CC_PANES_PTY_SESSION_ID` 取。
 - 只在长任务完成、需要用户决策、出错需人介入时发；琐碎问答不要发。
 
+`send_to_phone(path, note?, deviceId?)`：把电脑上的文件发到用户已配对的手机（CC-Panes App 收到推送后自动下载，存进「文件」App）。
+
+- 用户说「发到我手机」「传给我」，或你生成了报告 / 截图 / 安装包这类要用户在手机上看的产物时用；`path` 用绝对路径（相对路径按当前项目目录解析）。
+- 返回 `pairedDevices: 0` 时说明还没配对手机，照 `hint` 告诉用户去哪配对，不要说「已发到手机」。
+
 AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_panel` / `get_ai_panel_events` / `list_ai_panel_history`）
 
 - `display`：`auto`（默认，听用户偏好）/ `dialog`（请求弹框）/ `dock`（请求右侧 Dock）/ `silent`（只标未读）。`dialog` / `dock` 可盖过用户的自动打开偏好，但受「允许 AI 请求弹出面板」总闸约束。

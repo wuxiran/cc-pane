@@ -24,6 +24,7 @@ import { useSettingsStore } from "@/stores";
 import DevicePairingQr from "./DevicePairingQr";
 import DeviceAccessRow from "./DeviceAccessRow";
 import WebSessionsList, { useWebSessions } from "./WebSessionsList";
+import TransferHistoryList from "./TransferHistoryList";
 import { PairingTtlSelect, RevokeOthersRow } from "./DeviceAccessExtras";
 import { DEFAULT_PAIRING_TTL, type PairingTtl } from "./deviceAccessFormat";
 import { useDeviceAccessList } from "./useDeviceAccessList";
@@ -172,6 +173,8 @@ export default function DeviceAccessPanel({ allowDevices, onAllowDevicesChange }
       ) : records.map((record) => (
         <DeviceAccessRow key={record.id} record={record} now={now} onRevoke={(item) => void revoke(item)} />
       ))}
+
+      <TransferHistoryList devices={records} />
 
       <WebSessionsList
         list={webSessions.list}

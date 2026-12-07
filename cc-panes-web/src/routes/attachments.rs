@@ -27,6 +27,11 @@ pub fn init_dir(data_dir: &Path) {
     let _ = UPLOADS_DIR.set(data_dir.join("uploads"));
 }
 
+/// 上传文件目录（`<data_dir>/uploads`）；未初始化返回 None。文件传输（docs/119）也存这里。
+pub fn uploads_dir() -> Option<PathBuf> {
+    UPLOADS_DIR.get().cloned()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadFileRequest {
@@ -75,7 +80,7 @@ fn save_file(dir: &Path, encoded: &str, file_name: &str) -> Result<PathBuf, (Sta
 
 /// 只留文件名本身（去掉目录部分），把空白、引号、shell 特殊字符换成 `_`，
 /// 这样路径直接粘进终端不用加引号；中文等非 ASCII 字母保留。空名 / 只剩点时用 `file`。
-fn safe_file_name(raw: &str) -> String {
+pub(crate) fn safe_file_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let mut out: String = base
         .chars()
@@ -164,7 +169,7 @@ fn internal(e: std::io::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();
     (0..16)

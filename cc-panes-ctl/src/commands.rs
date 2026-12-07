@@ -1,5 +1,6 @@
 pub(crate) mod machines;
 pub(crate) mod run;
+pub(crate) mod send;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

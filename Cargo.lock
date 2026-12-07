@@ -1050,6 +1050,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "mime_guess",
  "netstat2",
  "notify",
  "parking_lot",

@@ -53,6 +53,7 @@ mod terminal_daemon_control_link;
 mod terminal_daemon_event_bridge;
 mod terminal_daemon_lifecycle;
 mod terminal_daemon_output_cursor;
+pub(crate) mod transfer_watch;
 pub mod tray_menu;
 mod tray_refresh;
 mod turn_notify_registry;

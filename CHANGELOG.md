@@ -14,6 +14,7 @@
   - Official plugins are now written in TSX under `plugins/` in the repo, built with `npm run build:plugins` and shipped with the installer, sharing a small theme-aware component kit; includes a "Hello view" sample.
   - Existing Drama Studio and live wallpaper data (including copies of wallpaper video and music files) is exported at startup for the corresponding plugins (the originals are not deleted).
 - **Freehand CLI support** ([Microsoft Research Freehand](https://github.com/microsoft/FreeHand), `freehand`): launch it from the sidebar and launcher on macOS / Linux or in WSL, with managed Anthropic / proxy / OpenAI providers (`--provider` / `--api-base`, keys stay in environment variables), model, reasoning effort, a first message, resume of local sessions and CC-Panes skills linked into `.freehand/skills`; MCP injection and SSH launch are not supported yet (docs/118).
+- **Send files between the computer and your phone**: right-click a file in the file tree and choose "Send to phone" (pick a device when several are paired); agents can do the same with the new `send_to_phone` MCP tool, and scripts with `cc-panes-ctl send <file>`. The phone gets a push notification and downloads the file straight from this computer (nothing is copied; large files resume). Files sent from the phone land in the uploads folder with a desktop notification. Settings → Web access → Other devices lists both directions with delivery status; records are kept for 7 days and deleting one never deletes the file (docs/119).
 
 ### Changed
 

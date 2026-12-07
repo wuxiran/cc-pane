@@ -57,6 +57,8 @@ regex = "1"
 brotli-decompressor = "5"
 # Codex 的请求压缩用 zstd；纯 Rust 解码器，工作区已在用。
 ruzstd = "0.7"
+# 传输记录（docs/119）按扩展名猜 MIME；cc-panes-web 已在用，锁文件不新增依赖。
+mime_guess = "2"
 
 [features]
 default = ["secret-service"]
