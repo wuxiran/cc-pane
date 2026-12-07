@@ -2,7 +2,7 @@
 // 从 terminalService 拆出（行数棘轮约束），语义不变。
 import { apiGet, invokeOrApi } from "./apiClient";
 import type { EnvironmentInfo } from "@/types";
-import type { EnvironmentInfoRaw } from "@/types/settings";
+import type { EgoBrowserStatus, EnvironmentInfoRaw } from "@/types/settings";
 
 /** 将 Rust 返回的 cliTools 数组规范化为含向后兼容字段的 EnvironmentInfo */
 export function normalizeEnvironmentInfo(raw: EnvironmentInfoRaw): EnvironmentInfo {
@@ -29,4 +29,12 @@ export async function checkEnvironment(): Promise<EnvironmentInfo> {
     apiGet<EnvironmentInfoRaw>("/api/environment"),
   );
   return normalizeEnvironmentInfo(raw);
+}
+
+/** 只探 ego lite 的 `ego-browser` 命令（设置页「Agent 默认浏览器」）。Web 端退回整份环境检测里取。 */
+export async function egoBrowserStatus(): Promise<EgoBrowserStatus> {
+  return invokeOrApi<EgoBrowserStatus>("ego_browser_status", undefined, async () => {
+    const raw = await apiGet<EnvironmentInfoRaw>("/api/environment");
+    return raw.egoBrowser ?? { installed: false, version: null };
+  });
 }

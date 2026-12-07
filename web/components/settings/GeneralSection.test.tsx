@@ -30,6 +30,9 @@ vi.mock("@/services/settingsService", () => ({
   },
 }));
 
+vi.mock("@/services/environmentService", () => ({
+  egoBrowserStatus: vi.fn(() => Promise.resolve({ installed: false, version: null })),
+}));
 vi.mock("@/hooks/useCliTools", () => ({
   useCliTools: vi.fn(),
 }));

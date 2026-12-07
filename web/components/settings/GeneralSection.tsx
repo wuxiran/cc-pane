@@ -1,4 +1,5 @@
 import DefaultWorkspaceDirSetting from "./DefaultWorkspaceDirSetting";
+import AgentBrowserSetting from "./AgentBrowserSetting";
 import { isSettingsWindow, sendActionToMainWindow } from "@/services/settingsWindowService";
 import { useState, useEffect } from "react";
 import { toastInfo, toastOk, toastErr } from "@/lib/feedback";
@@ -170,6 +171,11 @@ export default function GeneralSection({
               </SelectContent>
             </Select>
           )}
+        />
+        <AgentBrowserSetting
+          value={value.agentBrowser}
+          onChange={(next) => update("agentBrowser", next)}
+          selectTriggerClass={selectTriggerClass}
         />
         <SettingsSwitchRow
           id="general-auto-start"

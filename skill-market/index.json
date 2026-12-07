@@ -397,6 +397,19 @@
       "path": "skills/agent-desktop",
       "recommended": true,
       "featured": true
+    },
+    {
+      "id": "ego-browser",
+      "name": "ego-browser",
+      "description": "让 Agent 用 ego lite 浏览器干活：每个 Agent 一个独立 Space，复用你已登录的网站，写一段 JS 一次完成快照、点击、填表、截图。需先安装 ego lite 应用（lite.ego.app）；设置 → 通用 → Agent 默认浏览器 可切到 ego。",
+      "category": "agent",
+      "tags": ["browser", "automation", "ego", "web"],
+      "version": "latest",
+      "license": "MIT",
+      "homepageUrl": "https://lite.ego.app",
+      "repo": "citrolabs/ego-lite",
+      "path": "skills/ego-browser",
+      "recommended": true
     }
   ]
 }

@@ -649,6 +649,17 @@ fn shortcut_contexts_are_disjoint(first: &str, second: &str) -> bool {
     )
 }
 
+/// Agent 默认浏览器
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentBrowser {
+    /// CC-Panes 内置浏览器（core MCP 的 open_browser_tab / browser_* 工具）
+    #[default]
+    Builtin,
+    /// ego lite 浏览器（https://lite.ego.app ，通过 `ego-browser` skill + 同名命令驱动）
+    Ego,
+}
+
 /// 搜索范围
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum SearchScope {
@@ -706,6 +717,10 @@ pub struct GeneralSettings {
     /// 退出前（仍有运行会话时）是否需要前端确认。
     #[serde(default = "default_true")]
     pub tray_confirm_quit: bool,
+    /// Agent 做浏览器任务时优先用哪个浏览器：CC-Panes 内置 / ego lite（`ego-browser` skill）。
+    /// 只改 core MCP 给 Agent 的使用说明，两套工具都保留；新会话生效。
+    #[serde(default)]
+    pub agent_browser: AgentBrowser,
 }
 
 /// 应用版本更新提示设置。
@@ -1492,6 +1507,7 @@ impl Default for GeneralSettings {
             tray_max_pending_entries: default_tray_max_pending_entries(),
             tray_tooltip_summary: true,
             tray_confirm_quit: true,
+            agent_browser: AgentBrowser::default(),
         }
     }
 }
