@@ -118,3 +118,45 @@ object DevicePairing {
 
     private val TIMEOUT = 15.seconds
 }
+
+/**
+ * 桌面端「其他设备」面板二维码的内容 → 电脑地址 + 可选配对码（同 iOS `PairingQRPayload`）。
+ * 认两种：`http(s)://<ip>:<port>/?pair=<6位>`（桌面端现行；系统相机扫到会打开 Web 客户端）
+ * 与 `ccpanes://pair?host=<url>&code=<6位>`。旧版桌面端只编码地址，此时 [code] 为 null。
+ */
+data class PairingQRPayload(val address: String, val code: String? = null) {
+    companion object {
+        fun parse(raw: String): PairingQRPayload? {
+            val text = raw.trim()
+            val uri = runCatching { java.net.URI(text) }.getOrNull() ?: return null
+            val query = queryItems(uri.rawQuery)
+            val (hostURL, rawCode) = when (uri.scheme?.lowercase()) {
+                "http", "https" -> text to (query["pair"] ?: query["code"])
+                "ccpanes" -> query["host"] to query["code"]
+                else -> return null
+            }
+            val address = hostURL?.let(::origin) ?: return null
+            return PairingQRPayload(address, rawCode?.let(DevicePairing::normalizeCode))
+        }
+
+        /** 只留 scheme://host[:port]：路径、查询、片段都丢掉（配对 / 连接都以根地址为 base）。IPv6 保留方括号。 */
+        private fun origin(raw: String): String? {
+            val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
+            val host = uri.host?.takeIf { it.isNotEmpty() } ?: return null
+            return if (uri.port >= 0) "$scheme://$host:${uri.port}" else "$scheme://$host"
+        }
+
+        private fun queryItems(rawQuery: String?): Map<String, String> {
+            if (rawQuery.isNullOrEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (part in rawQuery.split('&')) {
+                val name = part.substringBefore('=')
+                val value = if ('=' in part) part.substringAfter('=') else ""
+                val key = runCatching { java.net.URLDecoder.decode(name, Charsets.UTF_8) }.getOrDefault(name)
+                if (key !in out) out[key] = runCatching { java.net.URLDecoder.decode(value, Charsets.UTF_8) }.getOrDefault(value)
+            }
+            return out
+        }
+    }
+}

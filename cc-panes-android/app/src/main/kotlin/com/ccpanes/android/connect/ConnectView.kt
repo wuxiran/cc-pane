@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyOff
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -206,7 +207,25 @@ fun PairForm(
     val codeFocus = remember { FocusRequester() }
     val canPair = !model.pairingBusy && model.state != AppModel.State.Connecting &&
         DevicePairing.normalizeCode(code) != null && address.isNotEmpty()
+    // 扫到带配对码的码直接配对；旧版桌面端只编码地址，则填好地址等用户输码
+    val startScan = rememberPairingScanner { payload ->
+        onAddressChange(payload.address)
+        val scanned = payload.code
+        if (scanned != null) {
+            onCodeChange(scanned)
+            scope.launch { model.pair(payload.address, scanned) }
+        } else {
+            onCodeChange("")
+            runCatching { codeFocus.requestFocus() }
+        }
+    }
     Column(modifier) {
+        FormSection(footer = "电脑端「设置 → Web 访问 → 其他设备」生成配对码后会显示二维码，扫一下自动填好地址和配对码。") {
+            ButtonRow(
+                "扫描电脑上的二维码", onClick = startScan, icon = Icons.Filled.QrCodeScanner,
+                enabled = !model.pairingBusy && model.state != AppModel.State.Connecting,
+            )
+        }
         NearbyComputersSection(onPick = { picked ->
             onAddressChange(picked)
             runCatching { codeFocus.requestFocus() }

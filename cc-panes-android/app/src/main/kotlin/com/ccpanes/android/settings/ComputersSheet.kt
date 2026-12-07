@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
@@ -46,6 +47,7 @@ import com.ccpanes.android.ComputerLink
 import com.ccpanes.android.ConnectionHub
 import com.ccpanes.android.HomeStatus
 import com.ccpanes.android.connect.PairForm
+import com.ccpanes.android.connect.rememberPairingScanner
 import com.ccpanes.android.mirror.IosText
 import com.ccpanes.android.mirror.LinkDot
 import com.ccpanes.android.mirror.LinkStatusDot
@@ -57,6 +59,8 @@ import com.ccpanes.android.ui.NoticeRow
 import com.ccpanes.core.BuildTarget
 import com.ccpanes.core.Computer
 import com.ccpanes.core.ComputerNaming
+import com.ccpanes.core.DevicePairing
+import com.ccpanes.core.PairingQRPayload
 import com.ccpanes.core.addressString
 import com.ccpanes.core.design.DK
 import kotlinx.coroutines.launch
@@ -88,6 +92,9 @@ fun ComputersSheet(
 ) {
     val scope = rememberCoroutineScope()
     var pairing by remember { mutableStateOf(false) }
+    // 「扫码添加电脑」：扫到的地址 / 配对码交给配对弹窗（带码则自动配对，进度和错误都在弹窗里）
+    var scanned by remember { mutableStateOf<PairingQRPayload?>(null) }
+    val startScan = rememberPairingScanner { scanned = it }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -115,6 +122,8 @@ fun ComputersSheet(
                     FormDivider(inset = 38.dp)
                 }
                 ButtonRow("配对新电脑", onClick = { pairing = true }, icon = Icons.Filled.AddCircleOutline)
+                FormDivider(inset = 50.dp)
+                ButtonRow("扫码添加电脑", onClick = startScan, icon = Icons.Filled.QrCodeScanner)
             }
             FormSection(
                 header = "本机 ${BuildTarget.deviceName}",
@@ -131,6 +140,12 @@ fun ComputersSheet(
         }
     }
     if (pairing) PairSheet(model, onDismiss = { pairing = false })
+    scanned?.let { payload ->
+        PairSheet(
+            model, onDismiss = { scanned = null },
+            initialAddress = payload.address, initialCode = payload.code.orEmpty(), autoPair = payload.code != null,
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -213,11 +228,20 @@ private fun computerStatusSubtitle(computer: Computer, link: ComputerLink?): Str
 /** 配对弹窗（复用连接页的 PairForm）：配对成功后自动关闭。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PairSheet(model: AppModel, onDismiss: () -> Unit, initialAddress: String = "") {
+fun PairSheet(
+    model: AppModel,
+    onDismiss: () -> Unit,
+    initialAddress: String = "",
+    initialCode: String = "",
+    autoPair: Boolean = false,
+) {
     var address by remember { mutableStateOf(initialAddress) }
-    var code by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf(initialCode) }
     var started by remember { mutableStateOf(false) }
     val busy = model.pairingBusy
+    LaunchedEffect(Unit) {
+        if (autoPair && address.isNotEmpty() && DevicePairing.normalizeCode(code) != null) model.pair(address, code)
+    }
     LaunchedEffect(busy) {
         if (busy) started = true else if (started && model.pairError == null) onDismiss()
     }
