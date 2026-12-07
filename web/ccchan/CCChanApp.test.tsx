@@ -98,6 +98,15 @@ describe("CCChanApp", () => {
     mockInvoke({ bots: [BOT], statuses: [status("s-wait", "waitingInput"), status("s-run", "thinking")] });
     render(<CCChanApp />);
     await waitFor(() => expect(useTerminalStatusStore.getState().statusMap.size).toBe(2));
+    await waitFor(() => expect(listeners.get("ccchan:session-directory")?.size).toBeGreaterThan(0));
+    act(() => {
+      emitWebview("ccchan:session-directory", {
+        sessions: [
+          { sessionId: "s-wait", title: "修复登录", viewed: false },
+          { sessionId: "s-run", title: "跑测试", viewed: false },
+        ],
+      });
+    });
 
     const pet = await screen.findByRole("button", { name: /等你输入/ });
     fireEvent.pointerDown(pet, { button: 0, pointerId: 1, screenX: 5, screenY: 5 });

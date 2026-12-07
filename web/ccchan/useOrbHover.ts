@@ -57,6 +57,15 @@ export function useOrbHover({ hovered, dragging, hoverSwitch, onDwell }: OrbHove
     if (!hovered && rearmNeeded) setRearmNeeded(false);
   }, [hovered, rearmNeeded]);
 
+  // 光标离开球和列表就立刻停掉行停留计时：行离开只靠原生 cursor 事件 / DOM
+  // pointerleave，前者只在命中区域内才发、后者在窗口失焦时不可靠；若等
+  // closeDelay 收起时再取消，停留计时可能先走完、误切到刚划过的会话。
+  const hoveredRef = useRef(hovered);
+  hoveredRef.current = hovered;
+  useEffect(() => {
+    if (!hovered) cancelDwell();
+  }, [cancelDwell, hovered]);
+
   const openNow = useCallback(() => {
     setHighlight(0);
     setOpen(true);
@@ -95,6 +104,7 @@ export function useOrbHover({ hovered, dragging, hoverSwitch, onDwell }: OrbHove
       dwellTimer.current = null;
       dwellRef.current = null;
       setDwellId(null);
+      if (!hoveredRef.current) return;
       setOpen(false);
       setRearmNeeded(true);
       onDwellRef.current(sessionId);
