@@ -226,6 +226,24 @@ describe("useNotificationStore", () => {
         "tb-9",
       );
     });
+
+    it("后端标了 popupDelivered（已进独立卡片窗口）时保留该标记，其余为 undefined", async () => {
+      let handler:
+        | ((event: { payload: Record<string, unknown> }) => void)
+        | null = null;
+      listenMock.mockImplementation(async (_name: string, cb: never) => {
+        handler = cb;
+        return unlistenSpy;
+      });
+
+      await useNotificationStore.getState().init();
+      handler!({ payload: { id: "p1", popupDelivered: true } });
+      handler!({ payload: { id: "p2", popupDelivered: "yes" } });
+
+      const [second, first] = useNotificationStore.getState().notifications;
+      expect(first.popupDelivered).toBe(true);
+      expect(second.popupDelivered).toBeUndefined();
+    });
   });
 
   describe("showToast / dismissToast", () => {

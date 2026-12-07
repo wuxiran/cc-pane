@@ -42,6 +42,8 @@ export default function NotificationCenter() {
       if (processedIdsRef.current.has(record.id)) continue;
       processedIdsRef.current.add(record.id);
       if (record.localSuppressed || isSessionSnoozed(record.sessionId)) continue;
+      // 已由独立通知卡片窗口接手（docs: notify-popup）：同一件事不在主窗口再弹一张。
+      if (record.popupDelivered) continue;
       if (record.read) continue; // sessionStorage 恢复的历史不重新弹
       const { interruptClass } = classifyNotification(record);
       if (checkInterruptGateLive(interruptClass) !== null) continue;

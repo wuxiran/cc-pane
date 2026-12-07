@@ -173,13 +173,13 @@ export interface ShortcutSettings {
   bindings: Record<string, string>;
 }
 
-/** 通知设置 */
-export interface NotificationSettings {
-  enabled: boolean;
-  onExit: boolean;
-  onWaitingInput: boolean;
-  onlyWhenUnfocused: boolean;
-}
+// 通知设置拆到独立文件（本文件触到行数棘轮上限）。
+export type {
+  NotificationCompleteAction,
+  NotificationDelivery,
+  NotificationSettings,
+} from "./notificationSettings";
+import type { NotificationSettings } from "./notificationSettings";
 
 /** 应用版本更新提示设置（镜像 cc-panes-core UpdateSettings） */
 export interface UpdateSettings {

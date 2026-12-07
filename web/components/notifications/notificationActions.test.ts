@@ -73,11 +73,20 @@ vi.mock("@/lib/feedback", () => ({
   toastOk: (...args: unknown[]) => toastOk(...args),
 }));
 
+// 标签弹出（通知卡片窗口「弹出终端」复用的同一条路径）。
+const canPopOutTerminalTab = vi.fn();
+const popOutTerminalTab = vi.fn();
+vi.mock("@/components/panes/popOutTerminalTab", () => ({
+  canPopOutTerminalTab: (...args: unknown[]) => canPopOutTerminalTab(...args),
+  popOutTerminalTab: (...args: unknown[]) => popOutTerminalTab(...args),
+}));
+
 import {
   adoptQuickTerminalSession,
   focusNotificationSession,
   handleAdoptQuickTerminal,
   locateNotificationSession,
+  popOutNotificationSession,
 } from "./notificationActions";
 import { useQuickTerminalSessionStore } from "@/stores/useQuickTerminalSessionStore";
 
@@ -371,5 +380,58 @@ describe("handleAdoptQuickTerminal", () => {
     expect(toastErr).not.toHaveBeenCalled();
     expect(toastOk).not.toHaveBeenCalled();
     expect(serviceAdoptSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("popOutNotificationSession (通知卡片窗口「弹出终端」)", () => {
+  beforeEach(() => {
+    canPopOutTerminalTab.mockReturnValue(true);
+    popOutTerminalTab.mockResolvedValue(undefined);
+    focusPoppedOutTab.mockResolvedValue(true);
+    isTabPoppedOut.mockReturnValue(false);
+  });
+
+  it("未弹出：走 popOutTerminalTab 后主动聚焦新窗口（后台建窗不聚焦会白屏）", async () => {
+    stubLocation("tab-1");
+    await expect(popOutNotificationSession("s-1")).resolves.toBe(true);
+    expect(popOutTerminalTab).toHaveBeenCalledWith({ id: "tab-1" }, "pane-1");
+    expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("已弹出：只把那个窗口唤到前台，不重复弹出", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    await expect(popOutNotificationSession("s-1")).resolves.toBe(true);
+    expect(popOutTerminalTab).not.toHaveBeenCalled();
+    expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("已弹出但窗口丢了：回收两份状态并返回 false，交给调用方回退", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    focusPoppedOutTab.mockResolvedValue(false);
+    await expect(popOutNotificationSession("s-1")).resolves.toBe(false);
+    expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
+    expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
+    expect(popOutTerminalTab).not.toHaveBeenCalled();
+  });
+
+  it("不能弹出（不是活终端）时返回 false", async () => {
+    stubLocation("tab-1");
+    canPopOutTerminalTab.mockReturnValue(false);
+    await expect(popOutNotificationSession("s-1")).resolves.toBe(false);
+    expect(popOutTerminalTab).not.toHaveBeenCalled();
+  });
+
+  it("会话住在快捷终端：唤出快捷窗口", async () => {
+    findTabBySessionAcrossLayouts.mockReturnValue(null);
+    stubQuickTerminalSession({ sessionId: "q-1", projectPath: "/p" });
+    await expect(popOutNotificationSession("q-1")).resolves.toBe(true);
+    expect(focusQuickTerminalWindow).toHaveBeenCalled();
+  });
+
+  it("哪儿都找不到：返回 false", async () => {
+    findTabBySessionAcrossLayouts.mockReturnValue(null);
+    await expect(popOutNotificationSession("ghost")).resolves.toBe(false);
   });
 });

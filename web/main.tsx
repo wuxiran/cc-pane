@@ -29,6 +29,10 @@ document.documentElement.dataset.platform = appPlatform;
 if (new URLSearchParams(window.location.search).get("mode") === "ccchan") {
   document.documentElement.setAttribute("data-ccchan-window", "");
 }
+// 通知卡片窗口同样全程透明（index.html 的 html[data-transparent-window] 规则）。
+if (new URLSearchParams(window.location.search).get("mode") === "notify-popup") {
+  document.documentElement.setAttribute("data-transparent-window", "");
+}
 
 installAppMenuPasteHandler();
 
@@ -70,7 +74,13 @@ async function renderRoot() {
       // Web mode and older hosts may not expose this optional diagnostics command.
     }
   }
-  if (mode === "ccchan" || mode === "popup" || mode === "browser-popup" || mode === "webgl-lab") {
+  if (
+    mode === "ccchan"
+    || mode === "popup"
+    || mode === "browser-popup"
+    || mode === "webgl-lab"
+    || mode === "notify-popup"
+  ) {
     isolateSpecialWindowShape();
   }
   const root = ReactDOM.createRoot(document.getElementById("root")!);
@@ -103,6 +113,15 @@ async function renderRoot() {
     root.render(
       <ErrorBoundary fallback={ccchanFallback}>
         <CCChanApp />
+      </ErrorBoundary>,
+    );
+  } else if (mode === "notify-popup") {
+    const { default: NotifyPopupApp } = await import("./notifyPopup/NotifyPopupApp");
+    const { default: ErrorBoundary } = await import("@/components/ErrorBoundary");
+    // 透明小窗：出错时别渲染默认的大号兜底界面，留空即可（卡片仍在通知历史里）。
+    root.render(
+      <ErrorBoundary fallback={<div />}>
+        <NotifyPopupApp />
       </ErrorBoundary>,
     );
   } else if (mode === "popup") {

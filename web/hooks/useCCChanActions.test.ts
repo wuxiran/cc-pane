@@ -51,9 +51,9 @@ it("builds the pet session directory from tab titles and view state", async () =
     .mockReturnValue({ type: "panel", id: "panel-1", tabs: [], activeTabId: "tab-1" });
   useTabViewStateStore.getState().reportView("tab-1", "primary", "active");
   expect(buildSessionDirectory(true)).toEqual([
-    { sessionId: "s1", title: "修复登录", projectName: null, cli: null, viewed: true, lastInputAt: null, active: true },
+    { sessionId: "s1", title: "修复登录", projectName: null, cli: null, viewed: true, lastInputAt: null, active: true, inLayout: true },
     // 没有标签的会话也列出；没有任何元数据时才用 id 前缀
-    { sessionId: "orphan", title: "orphan", projectName: null, cli: null, viewed: false, lastInputAt: null, active: false },
+    { sessionId: "orphan", title: "orphan", projectName: null, cli: null, viewed: false, lastInputAt: null, active: false, inLayout: false },
   ]);
   expect(buildSessionDirectory(false)[0].viewed).toBe(false);
   const { useTerminalInputActivityStore } = await import("@/stores/useTerminalInputActivityStore");

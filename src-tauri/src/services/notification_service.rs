@@ -1,5 +1,10 @@
 use super::notification_preferences::{now_ms, NotificationPreferenceService};
+use super::notify_popup_service::{
+    self, AttentionState, DeliveryInput, DeliveryPlan, PopupCategory,
+};
+use super::notify_popup_window;
 use crate::services::{SettingsService, TaskBindingService, TurnNotifyRegistry};
+use cc_panes_core::models::settings::{NotificationCompleteAction, NotificationSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -92,6 +97,27 @@ struct NotificationSentEvent<'a> {
     input_placeholder: Option<&'a str>,
 }
 
+/// 待投递的一条通知：历史事件 + 卡片分类 + 卡片正文（只放真实内容）。
+struct Outgoing<'a> {
+    event: NotificationSentEvent<'a>,
+    category: Option<PopupCategory>,
+    card_body: Option<&'a str>,
+}
+
+/// 内置会话通知（状态机 / PTY 推断）的公共参数。
+struct SessionNotice<'a> {
+    kind: &'a str,
+    title: &'a str,
+    body: &'a str,
+    source: &'a str,
+    dedupe_key: String,
+    session_id: &'a str,
+    group_key: Option<String>,
+    card_body: Option<&'a str>,
+    /// true = 按会话可见性判断「盯着」；false = 旧口径（主窗口焦点）。
+    session_scoped: bool,
+}
+
 /// 通知服务 - 管理显式触发的桌面通知与去重
 pub struct NotificationService {
     recent_notifications: Mutex<HashMap<String, Instant>>,
@@ -124,9 +150,14 @@ impl NotificationService {
         let only_when_unfocused = request
             .only_when_unfocused
             .unwrap_or(settings.only_when_unfocused);
-        if only_when_unfocused && self.is_window_focused(app) {
+        let session_id = request.session_id.as_deref();
+        let category = session_id.and_then(|_| {
+            notify_popup_service::classify_popup_category(&request.kind, request.requires_input)
+        });
+        let Some(plan) = self.plan(app, &settings, only_when_unfocused, session_id, category)
+        else {
             return Ok(NotificationTriggerResult::skipped("window_focused"));
-        }
+        };
 
         if let Some(ref dedupe_key) = request.dedupe_key {
             if !self.check_dedupe(dedupe_key) {
@@ -140,32 +171,34 @@ impl NotificationService {
             source = request.source.as_deref().unwrap_or("unknown"),
             scope = request.scope.as_deref().unwrap_or("global"),
             metadata = request.metadata.as_ref().map(|m| m.to_string()).unwrap_or_default(),
+            popup = plan.popup,
             "notification::trigger"
         );
 
-        self.send_notification(
+        self.deliver(
             app,
-            &request.title,
-            request.body.as_deref(),
-            request.session_id.as_deref(),
-        )?;
-        self.emit_notification_sent(
-            app,
-            NotificationSentEvent {
-                kind: &request.kind,
-                title: &request.title,
-                body: request.body.as_deref(),
-                source: request.source.as_deref(),
-                scope: request.scope.as_deref(),
-                dedupe_key: request.dedupe_key.as_deref(),
-                group_key: request.group_key.as_deref(),
-                metadata: request.metadata.as_ref(),
-                session_id: request.session_id.as_deref(),
-                requires_input: request.requires_input,
-                input_placeholder: request.input_placeholder.as_deref(),
+            &settings,
+            plan,
+            Outgoing {
+                event: NotificationSentEvent {
+                    kind: &request.kind,
+                    title: &request.title,
+                    body: request.body.as_deref(),
+                    source: request.source.as_deref(),
+                    scope: request.scope.as_deref(),
+                    dedupe_key: request.dedupe_key.as_deref(),
+                    group_key: request.group_key.as_deref(),
+                    metadata: request.metadata.as_ref(),
+                    session_id,
+                    requires_input: request.requires_input,
+                    input_placeholder: request.input_placeholder.as_deref(),
+                },
+                category,
+                // AI 主动通知的正文就是真实摘要 / 提问，原样进卡片。
+                card_body: request.body.as_deref(),
             },
-        );
-        self.mark_turn_notify_if_applicable(&request.kind, request.session_id.as_deref());
+        )?;
+        self.mark_turn_notify_if_applicable(&request.kind, session_id);
         Ok(NotificationTriggerResult::sent())
     }
 
@@ -182,7 +215,8 @@ impl NotificationService {
         }
     }
 
-    /// 会话退出通知
+    /// 会话退出通知。按旧口径只看主窗口焦点、不进卡片窗口：关标签杀 PTY 也会走到这里，
+    /// 若按「会话不可见」判定，每关一个标签都会弹一张卡。
     pub fn notify_session_exited(
         &self,
         app: &AppHandle,
@@ -195,40 +229,26 @@ impl NotificationService {
         if !settings.enabled || !settings.on_exit {
             return;
         }
-        if settings.only_when_unfocused && self.is_window_focused(app) {
-            return;
-        }
-        if self.is_task_muted(app, session_id) {
-            return;
-        }
-        if !self.check_dedupe(&format!("session_exit:{session_id}")) {
-            return;
-        }
-
         let body = if exit_code == 0 {
             "Session exited normally"
         } else {
             "Session exited with an error"
         };
-        if self
-            .send_notification(app, "Session Exited", Some(body), Some(session_id))
-            .is_ok()
-        {
-            self.emit_notification_sent(
-                app,
-                NotificationSentEvent {
-                    kind: "session_exited",
-                    title: "Session Exited",
-                    body: Some(body),
-                    source: Some("terminal"),
-                    scope: Some("session"),
-                    dedupe_key: Some(&format!("session_exit:{session_id}")),
-                    group_key: group_key.as_deref(),
-                    session_id: Some(session_id),
-                    ..Default::default()
-                },
-            );
-        }
+        self.notify_session(
+            app,
+            &settings,
+            SessionNotice {
+                kind: "session_exited",
+                title: "Session Exited",
+                body,
+                source: "terminal",
+                dedupe_key: format!("session_exit:{session_id}"),
+                session_id,
+                group_key,
+                card_body: None,
+                session_scoped: false,
+            },
+        );
     }
 
     /// 等待输入通知
@@ -243,40 +263,22 @@ impl NotificationService {
         if !settings.enabled || !settings.on_waiting_input {
             return;
         }
-        if settings.only_when_unfocused && self.is_window_focused(app) {
-            return;
-        }
-        if self.is_task_muted(app, session_id) {
-            return;
-        }
-        if !self.check_dedupe(&format!("session_waiting_input:{session_id}")) {
-            return;
-        }
-
-        if self
-            .send_notification(
-                app,
-                "Action Required",
-                Some("Terminal is waiting for input confirmation"),
-                Some(session_id),
-            )
-            .is_ok()
-        {
-            self.emit_notification_sent(
-                app,
-                NotificationSentEvent {
-                    kind: "waiting_input",
-                    title: "Action Required",
-                    body: Some("Terminal is waiting for input confirmation"),
-                    source: Some("terminal"),
-                    scope: Some("session"),
-                    dedupe_key: Some(&format!("session_waiting_input:{session_id}")),
-                    group_key: group_key.as_deref(),
-                    session_id: Some(session_id),
-                    ..Default::default()
-                },
-            );
-        }
+        self.notify_session(
+            app,
+            &settings,
+            SessionNotice {
+                kind: "waiting_input",
+                title: "Action Required",
+                body: "Terminal is waiting for input confirmation",
+                source: "terminal",
+                dedupe_key: format!("session_waiting_input:{session_id}"),
+                session_id,
+                group_key,
+                // 内置占位文案不是真实内容，卡片不显示正文。
+                card_body: None,
+                session_scoped: true,
+            },
+        );
     }
 
     /// 清理与该会话相关的去重记录
@@ -299,8 +301,9 @@ impl NotificationService {
     //   - notify_slow_tool→ ToolRunning ≥ 60s（由 2.7 长工具 timer 调用）
     //
     // 通用规则：尊重 settings.enabled / only_when_unfocused / dedupe。
-    // 复用相同的 `on_waiting_input` settings 开关（用户层面"等输入"和"完成"
-    // 都属于"agent 需要你的注意"），未来如需细分再拆。
+    // 「完成」由独立的 on_complete 开关控制（旧版复用 on_waiting_input，
+    // 旧配置缺字段时沿用其值，见 notification_settings.rs）；出错归 on_exit
+    // （「退出 / 出错」同属异常结束）；长工具仍挂在 on_waiting_input 下。
 
     pub fn notify_turn_end(
         &self,
@@ -312,41 +315,25 @@ impl NotificationService {
         group_key: Option<String>,
     ) {
         let settings = settings_svc.get_settings().notification;
-        if !settings.enabled || !settings.on_waiting_input {
+        if !settings.enabled || !settings.on_complete {
             return;
         }
-        if settings.only_when_unfocused && self.is_window_focused(app) {
-            return;
-        }
-        if self.is_task_muted(app, session_id) {
-            return;
-        }
-        let dedupe_key = format!("turn_end:{session_id}:{turn_seq}");
-        if !self.check_dedupe(&dedupe_key) {
-            return;
-        }
-        let body_owned = summary
-            .map(|s| s.chars().take(80).collect::<String>())
-            .unwrap_or_else(|| "Claude finished this turn".to_string());
-        if self
-            .send_notification(app, "✅ Completed", Some(&body_owned), Some(session_id))
-            .is_ok()
-        {
-            self.emit_notification_sent(
-                app,
-                NotificationSentEvent {
-                    kind: "turn_end",
-                    title: "✅ Completed",
-                    body: Some(&body_owned),
-                    source: Some("hook"),
-                    scope: Some("session"),
-                    dedupe_key: Some(&dedupe_key),
-                    group_key: group_key.as_deref(),
-                    session_id: Some(session_id),
-                    ..Default::default()
-                },
-            );
-        }
+        let summary = summary.map(|s| s.chars().take(80).collect::<String>());
+        self.notify_session(
+            app,
+            &settings,
+            SessionNotice {
+                kind: "turn_end",
+                title: "✅ Completed",
+                body: summary.as_deref().unwrap_or("Claude finished this turn"),
+                source: "hook",
+                dedupe_key: format!("turn_end:{session_id}:{turn_seq}"),
+                session_id,
+                group_key,
+                card_body: summary.as_deref(),
+                session_scoped: true,
+            },
+        );
     }
 
     pub fn notify_error(
@@ -361,37 +348,23 @@ impl NotificationService {
         if !settings.enabled || !settings.on_exit {
             return;
         }
-        if settings.only_when_unfocused && self.is_window_focused(app) {
-            return;
-        }
-        if self.is_task_muted(app, session_id) {
-            return;
-        }
         let etype = error_type.unwrap_or("unknown");
-        let dedupe_key = format!("error:{session_id}:{etype}");
-        if !self.check_dedupe(&dedupe_key) {
-            return;
-        }
         let body = format!("Error: {}", etype);
-        if self
-            .send_notification(app, "❗ Error", Some(&body), Some(session_id))
-            .is_ok()
-        {
-            self.emit_notification_sent(
-                app,
-                NotificationSentEvent {
-                    kind: "error",
-                    title: "❗ Error",
-                    body: Some(&body),
-                    source: Some("hook"),
-                    scope: Some("session"),
-                    dedupe_key: Some(&dedupe_key),
-                    group_key: group_key.as_deref(),
-                    session_id: Some(session_id),
-                    ..Default::default()
-                },
-            );
-        }
+        self.notify_session(
+            app,
+            &settings,
+            SessionNotice {
+                kind: "error",
+                title: "❗ Error",
+                body: &body,
+                source: "hook",
+                dedupe_key: format!("error:{session_id}:{etype}"),
+                session_id,
+                group_key,
+                card_body: Some(&body),
+                session_scoped: true,
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -409,37 +382,169 @@ impl NotificationService {
         if !settings.enabled || !settings.on_waiting_input {
             return;
         }
-        if settings.only_when_unfocused && self.is_window_focused(app) {
-            return;
-        }
-        if self.is_task_muted(app, session_id) {
-            return;
-        }
         let suffix = tool_use_id.unwrap_or("none");
-        let dedupe_key = format!("slow:{session_id}:{suffix}");
-        if !self.check_dedupe(&dedupe_key) {
+        let body = format!("{} has been running for {}s", tool_name, seconds);
+        self.notify_session(
+            app,
+            &settings,
+            SessionNotice {
+                kind: "slow_tool",
+                title: "⏱ Tool Running",
+                body: &body,
+                source: "hook",
+                dedupe_key: format!("slow:{session_id}:{suffix}"),
+                session_id,
+                group_key,
+                card_body: None,
+                session_scoped: true,
+            },
+        );
+    }
+
+    /// 内置会话通知的公共流程：投递决策 → 任务静音 → 去重 → 投递。
+    /// 顺序与旧实现一致：被「盯着」挡下的不占用去重窗口。
+    fn notify_session(
+        &self,
+        app: &AppHandle,
+        settings: &NotificationSettings,
+        notice: SessionNotice<'_>,
+    ) {
+        let category = notify_popup_service::classify_popup_category(notice.kind, None);
+        let attention_session = notice.session_scoped.then_some(notice.session_id);
+        let plan = if notice.session_scoped {
+            self.plan(
+                app,
+                settings,
+                settings.only_when_unfocused,
+                attention_session,
+                category,
+            )
+        } else {
+            self.plan_main_window_only(app, settings)
+        };
+        let Some(plan) = plan else {
+            return;
+        };
+        if self.is_task_muted(app, notice.session_id) {
             return;
         }
-        let body = format!("{} has been running for {}s", tool_name, seconds);
-        if self
-            .send_notification(app, "⏱ Tool Running", Some(&body), Some(session_id))
-            .is_ok()
-        {
-            self.emit_notification_sent(
-                app,
-                NotificationSentEvent {
-                    kind: "slow_tool",
-                    title: "⏱ Tool Running",
-                    body: Some(&body),
-                    source: Some("hook"),
+        if !self.check_dedupe(&notice.dedupe_key) {
+            return;
+        }
+        let _ = self.deliver(
+            app,
+            settings,
+            plan,
+            Outgoing {
+                event: NotificationSentEvent {
+                    kind: notice.kind,
+                    title: notice.title,
+                    body: Some(notice.body),
+                    source: Some(notice.source),
                     scope: Some("session"),
-                    dedupe_key: Some(&dedupe_key),
-                    group_key: group_key.as_deref(),
-                    session_id: Some(session_id),
+                    dedupe_key: Some(&notice.dedupe_key),
+                    group_key: notice.group_key.as_deref(),
+                    session_id: Some(notice.session_id),
                     ..Default::default()
                 },
-            );
+                category,
+                card_body: notice.card_body,
+            },
+        );
+    }
+
+    /// 投递决策（见 notify_popup_service::plan_delivery）。`session_id` 为 None 时
+    /// 退回旧口径：只看主窗口是否聚焦。
+    fn plan(
+        &self,
+        app: &AppHandle,
+        settings: &NotificationSettings,
+        only_when_unfocused: bool,
+        session_id: Option<&str>,
+        category: Option<PopupCategory>,
+    ) -> Option<DeliveryPlan> {
+        let session_watched =
+            session_id.is_some_and(|sid| notify_popup_window::is_session_watched(app, sid));
+        let popup_eligible = category.is_some()
+            && session_id.is_some()
+            && notify_popup_window::popup_supported(app)
+            && !self.local_suppressed(app, session_id);
+        notify_popup_service::plan_delivery(DeliveryInput {
+            delivery: settings.delivery,
+            only_when_unfocused,
+            popup_eligible,
+            session_scoped: session_id.is_some(),
+            attention: AttentionState {
+                main_focused: self.is_window_focused(app),
+                session_watched,
+            },
+        })
+    }
+
+    /// 旧口径（主窗口聚焦即跳过、只走系统通知）——会话退出用。
+    fn plan_main_window_only(
+        &self,
+        app: &AppHandle,
+        settings: &NotificationSettings,
+    ) -> Option<DeliveryPlan> {
+        notify_popup_service::plan_delivery(DeliveryInput {
+            delivery: settings.delivery,
+            only_when_unfocused: settings.only_when_unfocused,
+            popup_eligible: false,
+            session_scoped: false,
+            attention: AttentionState {
+                main_focused: self.is_window_focused(app),
+                session_watched: false,
+            },
+        })
+    }
+
+    /// 按计划投递：系统通知 / 卡片窗口（或完成时直接弹出终端）/ 通知历史事件。
+    /// 卡片接手的通知在 payload 里带 `popupDelivered`，主窗口据此不再重复弹窗内 toast。
+    fn deliver(
+        &self,
+        app: &AppHandle,
+        settings: &NotificationSettings,
+        plan: DeliveryPlan,
+        outgoing: Outgoing<'_>,
+    ) -> Result<(), String> {
+        let event = outgoing.event;
+        if plan.system {
+            let shown = self.send_notification(app, event.title, event.body, event.session_id);
+            // 卡片也没接手时，系统通知失败沿用旧语义：报错且不进历史。
+            if let Err(error) = shown {
+                if !plan.popup {
+                    return Err(error);
+                }
+                warn!(%error, "system notification failed; popup card still delivered");
+            }
         }
+        let mut payload = build_notification_sent_payload(event);
+        if plan.popup {
+            if let (Some(category), Some(session_id)) = (outgoing.category, event.session_id) {
+                let card = notify_popup_window::build_card(
+                    app,
+                    payload["id"].as_str().unwrap_or_default().to_string(),
+                    payload["timestamp"].as_u64().unwrap_or_default(),
+                    session_id,
+                    category,
+                    event.kind,
+                    event.title,
+                    outgoing.card_body,
+                    event.input_placeholder,
+                );
+                if category == PopupCategory::Completed
+                    && settings.complete_action == NotificationCompleteAction::PopOutTerminal
+                {
+                    notify_popup_window::request_auto_pop_out(app, card);
+                } else {
+                    notify_popup_window::present_card(app, card);
+                }
+            }
+            payload["popupDelivered"] = true.into();
+        }
+        self.emit_notification_payload(app, event.session_id, payload);
+        Ok(())
     }
 
     fn normalize_request(
@@ -570,9 +675,13 @@ impl NotificationService {
             .is_some_and(|service| service.sound_muted())
     }
 
-    fn emit_notification_sent(&self, app: &AppHandle, event: NotificationSentEvent<'_>) {
-        let mut payload = build_notification_sent_payload(event);
-        payload["localSuppressed"] = self.local_suppressed(app, event.session_id).into();
+    fn emit_notification_payload(
+        &self,
+        app: &AppHandle,
+        session_id: Option<&str>,
+        mut payload: serde_json::Value,
+    ) {
+        payload["localSuppressed"] = self.local_suppressed(app, session_id).into();
         payload["soundMuted"] = self.sound_muted(app).into();
         if let Err(error) = app.emit("notification-sent", payload) {
             warn!(%error, "Failed to deliver notification history event");
@@ -620,154 +729,5 @@ impl Default for NotificationService {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_request_trims_and_keeps_optional_fields() {
-        let normalized = NotificationService::normalize_request(NotificationRequest {
-            kind: " task_completed ".to_string(),
-            title: "  Finished  ".to_string(),
-            body: Some("  Task done  ".to_string()),
-            source: Some(" cli ".to_string()),
-            scope: Some(" project ".to_string()),
-            dedupe_key: Some(" session:123 ".to_string()),
-            group_key: Some(" group:1 ".to_string()),
-            only_when_unfocused: Some(true),
-            metadata: Some(serde_json::json!({ "taskId": "1" })),
-            session_id: Some(" term-abc ".to_string()),
-            requires_input: Some(true),
-            input_placeholder: Some(" 回复 yes/no ".to_string()),
-        })
-        .expect("request should be valid");
-
-        assert_eq!(normalized.kind, "task_completed");
-        assert_eq!(normalized.title, "Finished");
-        assert_eq!(normalized.body.as_deref(), Some("Task done"));
-        assert_eq!(normalized.source.as_deref(), Some("cli"));
-        assert_eq!(normalized.scope.as_deref(), Some("project"));
-        assert_eq!(normalized.dedupe_key.as_deref(), Some("session:123"));
-        assert_eq!(normalized.group_key.as_deref(), Some("group:1"));
-        assert_eq!(normalized.only_when_unfocused, Some(true));
-        assert_eq!(normalized.session_id.as_deref(), Some("term-abc"));
-        assert_eq!(normalized.requires_input, Some(true));
-        assert_eq!(normalized.input_placeholder.as_deref(), Some("回复 yes/no"));
-    }
-
-    #[test]
-    fn normalize_request_requires_content() {
-        let result = NotificationService::normalize_request(NotificationRequest {
-            kind: "custom".to_string(),
-            title: "   ".to_string(),
-            body: Some("   ".to_string()),
-            source: None,
-            scope: None,
-            dedupe_key: None,
-            group_key: None,
-            only_when_unfocused: None,
-            metadata: None,
-            session_id: None,
-            requires_input: None,
-            input_placeholder: None,
-        });
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn notification_sent_payload_carries_identity_and_input_fields() {
-        let metadata = serde_json::json!({ "taskBindingId": "tb-1" });
-        let payload = build_notification_sent_payload(NotificationSentEvent {
-            kind: "waiting_input",
-            title: "Action Required",
-            body: Some("body"),
-            source: Some("terminal"),
-            scope: Some("session"),
-            dedupe_key: Some("session_waiting_input:term-1"),
-            group_key: Some("g1"),
-            metadata: Some(&metadata),
-            session_id: Some("term-1"),
-            requires_input: Some(true),
-            input_placeholder: Some("回复…"),
-        });
-
-        assert!(!payload["id"].as_str().unwrap_or_default().is_empty());
-        assert!(payload["timestamp"].as_u64().unwrap_or(0) > 0);
-        assert_eq!(payload["sessionId"], "term-1");
-        assert_eq!(payload["requiresInput"], true);
-        assert_eq!(payload["inputPlaceholder"], "回复…");
-        assert_eq!(payload["metadata"]["taskBindingId"], "tb-1");
-    }
-
-    #[test]
-    fn notification_sent_payload_defaults_optional_fields_to_null() {
-        let payload = build_notification_sent_payload(NotificationSentEvent {
-            kind: "session_exited",
-            title: "Session Exited",
-            session_id: Some("term-2"),
-            ..Default::default()
-        });
-        assert_eq!(payload["sessionId"], "term-2");
-        assert!(payload["requiresInput"].is_null());
-        assert!(payload["metadata"].is_null());
-        assert!(payload["inputPlaceholder"].is_null());
-    }
-
-    #[test]
-    fn check_dedupe_blocks_repeated_key() {
-        let service = NotificationService::default();
-        assert!(service.check_dedupe("session:1"));
-        assert!(!service.check_dedupe("session:1"));
-        assert!(service.check_dedupe("session:2"));
-    }
-
-    // 集成路径（trigger 打标 → 状态机 Idle 兜底查标 → 下一轮 clear 恢复）：
-    // trigger/notify_turn_end 需要 AppHandle，这里对同一共享 registry 走
-    // 与两个消费方完全相同的判定原语（mark_turn_notify_if_applicable / is_marked / clear）。
-    #[test]
-    fn turn_end_trigger_marks_registry_and_clear_restores_fallback() {
-        let registry = Arc::new(TurnNotifyRegistry::new());
-        let service = NotificationService::new(registry.clone());
-
-        // trigger(turn_end + sessionId) 打标 → 桌面兜底（is_marked 命中）跳过
-        service.mark_turn_notify_if_applicable("turn_end", Some("s1"));
-        let mark = registry.is_marked("s1").expect("marked after rich notify");
-        // 本批 IM 转发未接通，im_forwarded 恒 false → IM 兜底不跳过
-        assert!(!mark.im_forwarded);
-
-        // 未 trigger 的会话不受影响，兜底照发
-        assert!(registry.is_marked("s2").is_none());
-
-        // 下一轮（Idle→忙碌跃迁触发 clear）后兜底恢复
-        registry.clear("s1");
-        assert!(registry.is_marked("s1").is_none());
-
-        // 非 turn_end kind / 缺 sessionId 都不打标
-        service.mark_turn_notify_if_applicable("error", Some("s3"));
-        service.mark_turn_notify_if_applicable("turn_end", None);
-        assert!(registry.is_marked("s3").is_none());
-    }
-
-    #[test]
-    fn cleanup_session_clears_turn_notify_mark() {
-        let registry = Arc::new(TurnNotifyRegistry::new());
-        let service = NotificationService::new(registry.clone());
-        service.mark_turn_notify_if_applicable("turn_end", Some("s1"));
-        assert!(registry.is_marked("s1").is_some());
-        service.cleanup_session("s1");
-        assert!(registry.is_marked("s1").is_none());
-    }
-
-    #[test]
-    fn task_metadata_muted_only_skips_explicit_true() {
-        assert!(task_metadata_muted(&Some(serde_json::json!({
-            "ui": { "muted": true }
-        }))));
-        assert!(!task_metadata_muted(&Some(serde_json::json!({
-            "ui": { "muted": false }
-        }))));
-        assert!(!task_metadata_muted(&Some(serde_json::json!({
-            "ui": { "muted": "true" }
-        }))));
-        assert!(!task_metadata_muted(&None));
-    }
-}
+#[path = "notification_service_tests.rs"]
+mod tests;

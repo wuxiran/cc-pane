@@ -1,7 +1,7 @@
 // askInput 卡：标准卡骨架 + 输入回传区。
 // 三个终态：已发送（✓ 已回传，随后 8s 自动消失，由 NotificationCenter 调度）、
 // 会话失效降级（输入框不渲染）、提交失败（卡内错误行，可重试）。
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, CornerDownLeft, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,22 +11,37 @@ import {
   type NotificationRecord,
 } from "@/stores/useNotificationStore";
 import { getErrorMessage } from "@/utils";
-import NotificationCard from "./NotificationCard";
+import NotificationCard, { type NotificationCardProps } from "./NotificationCard";
 import { focusNotificationSession } from "./notificationActions";
 
 export interface NotificationInputCardProps {
   record: NotificationRecord;
   onDismiss: (id: string) => void;
+  /** 覆盖会话存活判断（独立窗口读不到主窗口的终端状态表，由调用方给出） */
+  sessionAlive?: boolean;
+  /** 覆盖回传动作；缺省走 useNotificationStore.respond（校验 → submitToSession → 标 respondedAt） */
+  onRespond?: (text: string) => Promise<void>;
+  /** 覆盖动作行右侧按钮 */
+  actions?: ReactNode | null;
+  /** 透传给卡片骨架的展示覆盖 */
+  cardProps?: Pick<NotificationCardProps, "heading" | "meta" | "showPreferenceControls">;
 }
 
-export default function NotificationInputCard({ record, onDismiss }: NotificationInputCardProps) {
+export default function NotificationInputCard({
+  record,
+  onDismiss,
+  sessionAlive: sessionAliveOverride,
+  onRespond,
+  actions: actionsOverride,
+  cardProps,
+}: NotificationInputCardProps) {
   const { t } = useTranslation("notifications");
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 订阅 statusMap 变化会导致每条状态事件都重渲染；askInput 卡生命周期短，
   // 渲染时读一次 + 提交时 respond 内二次校验已够
-  const sessionAlive = isNotificationSessionAlive(record.sessionId);
+  const sessionAlive = sessionAliveOverride ?? isNotificationSessionAlive(record.sessionId);
   const responded = record.respondedAt !== undefined;
 
   const submit = async () => {
@@ -35,7 +50,8 @@ export default function NotificationInputCard({ record, onDismiss }: Notificatio
     setSending(true);
     setError(null);
     try {
-      await useNotificationStore.getState().respond(record.id, trimmed);
+      if (onRespond) await onRespond(trimmed);
+      else await useNotificationStore.getState().respond(record.id, trimmed);
     } catch (reason) {
       setError(getErrorMessage(reason));
     } finally {
@@ -91,7 +107,7 @@ export default function NotificationInputCard({ record, onDismiss }: Notificatio
     </div>
   );
 
-  const actions = responded ? null : (
+  const defaultActions = responded ? null : (
     <>
       <Button
         size="sm"
@@ -118,5 +134,15 @@ export default function NotificationInputCard({ record, onDismiss }: Notificatio
     </>
   );
 
-  return <NotificationCard record={record} onDismiss={onDismiss} footer={footer} actions={actions} />;
+  const actions = actionsOverride === undefined ? defaultActions : actionsOverride;
+
+  return (
+    <NotificationCard
+      record={record}
+      onDismiss={onDismiss}
+      footer={footer}
+      actions={actions}
+      {...cardProps}
+    />
+  );
 }
