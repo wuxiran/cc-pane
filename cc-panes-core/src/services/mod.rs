@@ -123,6 +123,7 @@ pub mod terminal_output_flow;
 mod terminal_path_link_service;
 pub mod terminal_service;
 mod todo_service;
+pub mod transfer_service;
 mod uninstall_cleanup_service;
 pub mod usage_activity;
 pub mod usage_stats_service;
@@ -276,6 +277,7 @@ pub use terminal_service::{
     SessionStatusInfo, ShellInfo, TerminalService,
 };
 pub use todo_service::TodoService;
+pub use transfer_service::{CreateToPhone, TransferError, TransferService};
 pub use uninstall_cleanup_service::{UninstallCleanupReport, UninstallCleanupService};
 pub use usage_stats_service::UsageStatsService;
 pub use user_skill_service::{

@@ -491,6 +491,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
 
     let device_tokens = Arc::new(DeviceTokenService::in_data_dir(app_paths.data_dir()));
     routes::attachments::init_dir(app_paths.data_dir());
+    let transfer_service = routes::transfers::init(app_paths.data_dir());
     let ws_emitter = Arc::new(WsEmitter::new());
     let backend_config = BackendConfig {
         app_paths: app_paths.clone(),
@@ -521,6 +522,8 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         device_tokens.clone(),
         task_binding_service.clone(),
     );
+    // 文件传输：推送新的 toPhone（桌面 app 建的也算）+ 过期清理（docs/119）
+    routes::transfers::spawn_background(transfer_service, device_tokens.clone());
 
     let state = AppState {
         terminal_backend: backend_state.backend,

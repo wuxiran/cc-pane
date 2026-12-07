@@ -17,6 +17,7 @@
   - 官方插件改为在仓库 `plugins/` 下用 TSX 编写，`npm run build:plugins` 构建并随安装包发布，共用一套跟随主题的小组件；附示例「你好视图」。
   - 短剧制作台和动态壁纸的旧数据（含壁纸视频、音乐文件的副本）会在启动时导出一份给对应插件（不删除原数据）。
 - **支持 Freehand CLI**（[Microsoft Research Freehand](https://github.com/microsoft/FreeHand)，命令 `freehand`）：可从侧边栏和启动器在 macOS / Linux 或 WSL 中启动，支持托管 Anthropic / 中转 / OpenAI 供应商（`--provider` / `--api-base`，密钥只走环境变量）、模型、推理强度、首条消息、恢复本机会话，CC-Panes 技能链接进 `.freehand/skills`；暂不支持 MCP 注入和 SSH 启动（docs/118）。
+- **电脑和手机互传文件**：文件树里右键文件选「发到手机」（配对了多台设备时可选发给哪台）；Agent 可以用新的 MCP 工具 `send_to_phone` 直接把产出发到手机，脚本用 `cc-panes-ctl send <文件>`。手机收到推送后直接从这台电脑下载（不复制文件，大文件可断点续传）。手机发来的文件存进上传目录，并弹桌面通知。「设置 → Web 访问 → 其他设备」里能看到双向的传输记录和是否已送达；记录保留 7 天，删除记录不会删除文件（docs/119）。
 
 ### 变更
 

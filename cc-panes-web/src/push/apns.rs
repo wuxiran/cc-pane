@@ -179,21 +179,46 @@ pub struct Notification {
     pub session_id: String,
     pub category: String,
     pub computer_instance_id: Option<String>,
+    /// 附加到负载顶层的自定义字段（文件传输：`{"type":"transfer","transferId":…}`）。
+    pub extra: Option<serde_json::Map<String, serde_json::Value>>,
+    /// `aps.content-available: 1`：让 App 在后台被唤醒去拉取（文件传输用）。
+    pub content_available: bool,
 }
 
+/// 非会话推送（文件传输）的 `thread-id`：没有会话可归组时统一归到这里。
+pub const TRANSFER_THREAD_ID: &str = "cc-panes-transfers";
+
 /// APNs JSON 负载：`thread-id` 按会话归组；自定义字段供 App 点开时跳转。
+/// `session_id` 为空（非会话推送）时不带 `sessionId`，免得 App 当成会话去打开。
 pub fn build_payload(notification: &Notification) -> serde_json::Value {
+    let thread = if notification.session_id.is_empty() {
+        TRANSFER_THREAD_ID
+    } else {
+        notification.session_id.as_str()
+    };
     let mut payload = serde_json::json!({
         "aps": {
             "alert": {"title": notification.title, "body": notification.body},
             "sound": "default",
-            "thread-id": notification.session_id,
+            "thread-id": thread,
         },
-        "sessionId": notification.session_id,
         "kind": notification.category,
     });
+    if !notification.session_id.is_empty() {
+        payload["sessionId"] = serde_json::Value::String(notification.session_id.clone());
+    }
+    if notification.content_available {
+        payload["aps"]["content-available"] = serde_json::Value::from(1);
+    }
     if let Some(id) = &notification.computer_instance_id {
         payload["computerInstanceId"] = serde_json::Value::String(id.clone());
+    }
+    if let Some(extra) = &notification.extra {
+        for (key, value) in extra {
+            if key != "aps" {
+                payload[key] = value.clone();
+            }
+        }
     }
     payload
 }
@@ -241,7 +266,15 @@ impl ApnsClient {
             Err(error) => return SendOutcome::Failed(error),
         };
         let url = format!("{}/3/device/{device_token}", environment.host());
-        let mut collapse_id = format!("{}:{}", notification.session_id, notification.category);
+        let mut collapse_id = match notification
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.get("transferId"))
+            .and_then(|id| id.as_str())
+        {
+            Some(transfer_id) => format!("transfer:{transfer_id}"),
+            None => format!("{}:{}", notification.session_id, notification.category),
+        };
         collapse_id.truncate(64);
         let response = self
             .http
@@ -360,6 +393,8 @@ mod tests {
             session_id: "s-1".into(),
             category: "finished".into(),
             computer_instance_id: Some("inst-9".into()),
+            extra: None,
+            content_available: false,
         });
         assert_eq!(payload["aps"]["alert"]["title"], "cc-pane · claude");
         assert_eq!(payload["aps"]["alert"]["body"], "做完了");
@@ -374,8 +409,35 @@ mod tests {
             session_id: "s".into(),
             category: "waiting".into(),
             computer_instance_id: None,
+            extra: None,
+            content_available: false,
         });
         assert!(without.get("computerInstanceId").is_none());
+        assert!(without["aps"].get("content-available").is_none());
+    }
+
+    #[test]
+    fn transfer_payload_has_no_session_and_carries_extra_fields() {
+        let mut extra = serde_json::Map::new();
+        extra.insert("type".into(), "transfer".into());
+        extra.insert("transferId".into(), "t-1".into());
+        extra.insert("aps".into(), "ignored".into());
+        let payload = build_payload(&Notification {
+            title: "mac 发来文件".into(),
+            body: "a.pdf · 1.0 KB".into(),
+            session_id: String::new(),
+            category: "transfer".into(),
+            computer_instance_id: Some("inst".into()),
+            extra: Some(extra),
+            content_available: true,
+        });
+        assert!(payload.get("sessionId").is_none());
+        assert_eq!(payload["aps"]["thread-id"], TRANSFER_THREAD_ID);
+        assert_eq!(payload["aps"]["content-available"], 1);
+        assert_eq!(payload["aps"]["alert"]["body"], "a.pdf · 1.0 KB");
+        assert_eq!(payload["type"], "transfer");
+        assert_eq!(payload["transferId"], "t-1");
+        assert_eq!(payload["kind"], "transfer");
     }
 
     #[test]

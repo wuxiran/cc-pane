@@ -35,6 +35,8 @@ mod ssh_machine_tools;
 mod tab_message_recovery;
 #[path = "orchestrator_service/tab_messaging.rs"]
 mod tab_messaging;
+#[path = "orchestrator_service/transfer_tools.rs"]
+mod transfer_tools;
 #[path = "orchestrator_service/worker_report_requests.rs"]
 mod worker_report_requests;
 use bot_tools::{McpCreateBotParams, McpGetBotParams, McpUpdateBotParams};
@@ -9053,6 +9055,18 @@ impl McpToolHandler {
             }),
             Err(error) => format!("错误: {}", error),
         }
+    }
+
+    /// 把电脑上的一个文件发到已配对的手机（CC-Panes App）：手机收到推送后自动下载，存进「文件」App。
+    /// path 用绝对路径（相对路径按当前项目目录解析）；note 是显示在推送里的附言；
+    /// deviceId 不填 = 发给所有已配对手机。适合把生成的报告 / 截图 / 安装包直接交给用户。
+    #[tool]
+    async fn send_to_phone(
+        &self,
+        Parameters(params): Parameters<transfer_tools::McpSendToPhoneParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.send_to_phone_impl(params, &extensions).await
     }
 
     /// 让 cc酱浮窗说一句话（轻量提醒）。

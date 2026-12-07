@@ -49,6 +49,17 @@ enum Command {
         #[command(subcommand)]
         command: MachinesCommand,
     },
+    /// Send a file to paired phones (CC-Panes App). Works without the desktop app running.
+    Send {
+        /// File path (relative paths resolve against the current directory).
+        path: String,
+        /// Note shown in the phone notification.
+        #[arg(long)]
+        note: Option<String>,
+        /// Only this paired device (token id or device name); default: all paired devices.
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Launch a registered project through the orchestrator.
     #[command(group(
         ArgGroup::new("launch_input")
@@ -336,6 +347,7 @@ pub fn execute(cli: Cli) -> Result<(), CliExit> {
                 title,
             } => commands::machines::open(&context, &machine, cwd, command, title),
         },
+        Command::Send { path, note, device } => commands::send::send(&context, &path, note, device),
         Command::Tools { schema } => commands::tools(&context, schema.as_deref()),
         Command::Call {
             tool,

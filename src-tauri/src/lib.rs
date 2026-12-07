@@ -651,6 +651,9 @@ use commands::{
     toggle_todo_subtask,
     touch_launch_by_session,
     transcribe_voice_input,
+    transfer_delete,
+    transfer_list,
+    transfer_send_to_phone,
     tray_set_language,
     trigger_notification,
     undo_acp_file_edit,
@@ -2116,6 +2119,10 @@ pub fn run() {
     let device_token_service = Arc::new(cc_panes_core::services::DeviceTokenService::in_data_dir(
         app_paths.data_dir(),
     ));
+    // 手机 ⇄ 电脑文件传输记录（docs/119）：与 cc-panes-web 进程共用 `<data>/transfers/`。
+    let transfer_service = Arc::new(cc_panes_core::services::TransferService::in_data_dir(
+        app_paths.data_dir(),
+    ));
 
     let process_monitor_service = Arc::new(ProcessMonitorService::new());
     let system_stats_service = Arc::new(SystemStatsService::new());
@@ -2288,6 +2295,7 @@ pub fn run() {
         .manage(device_service)
         .manage(remote_session_router)
         .manage(device_token_service)
+        .manage(transfer_service)
         .manage(process_monitor_service)
         .manage(system_stats_service)
         .manage(runner_service)
@@ -2311,6 +2319,24 @@ pub fn run() {
             commands::plugin_protocol(ctx.app_handle(), request.uri().path())
         })
         .setup(move |app| {
+            // 文件传输：手机传上来的文件弹通知、记录变化通知界面刷新（docs/119）
+            {
+                let transfers = app
+                    .state::<Arc<cc_panes_core::services::TransferService>>()
+                    .inner()
+                    .clone();
+                let notifications = app.state::<Arc<NotificationService>>().inner().clone();
+                let settings = app
+                    .state::<Arc<cc_panes_core::services::SettingsService>>()
+                    .inner()
+                    .clone();
+                crate::services::transfer_watch::spawn(
+                    app.handle().clone(),
+                    transfers,
+                    notifications,
+                    settings,
+                );
+            }
             // 界面插件（docs/101）：已装的在 <data_dir>/plugins，示例随包在 resources/plugins
             {
                 let paths = app.state::<Arc<AppPaths>>();
@@ -4031,6 +4057,9 @@ pub fn run() {
             device_access_list,
             device_access_revoke,
             device_access_revoke_others,
+            transfer_list,
+            transfer_send_to_phone,
+            transfer_delete,
             web_sessions_list,
             web_session_revoke,
             orchestrator_rotation_impact,

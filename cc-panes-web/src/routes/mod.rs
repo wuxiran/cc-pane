@@ -27,6 +27,7 @@ pub mod static_files;
 pub mod system;
 pub mod task_verification;
 pub mod terminal;
+pub mod transfers;
 pub mod usage_stats;
 pub mod web_sessions;
 pub mod workflow;
@@ -775,6 +776,18 @@ pub fn build_router(state: AppState) -> Router {
                 attachments::FILE_BODY_LIMIT,
             )),
         )
+        // 手机 ⇄ 电脑文件传输（docs/119）
+        .route(
+            "/api/transfers",
+            get(transfers::list).post(transfers::create),
+        )
+        .route(
+            "/api/transfers/upload",
+            put(transfers::upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/api/transfers/{id}", delete(transfers::remove))
+        .route("/api/transfers/{id}/content", get(transfers::content))
+        .route("/api/transfers/{id}/ack", post(transfers::ack))
         .route("/api/fs/create-file", post(resources::fs_create_file))
         .route(
             "/api/fs/create-directory",

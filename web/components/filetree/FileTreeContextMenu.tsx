@@ -14,8 +14,9 @@ import { ConfirmDialog } from "@/components/sidebar/WorkspaceDialogs";
 import { Input } from "@/components/ui/input";
 import {
   FileEdit, Trash2, Copy, Move, FolderPlus, FilePlus,
-  ExternalLink, ClipboardCopy, FileSymlink, Terminal, RefreshCw,
+  ExternalLink, ClipboardCopy, FileSymlink, Terminal, RefreshCw, Smartphone,
 } from "lucide-react";
+import { useSendToPhone } from "./SendToPhone";
 import { useFileTreeStore } from "@/stores";
 import { usePanesStore } from "@/stores";
 import type { FileTreeNode } from "@/types/filesystem";
@@ -66,6 +67,7 @@ export default function FileTreeContextMenu({
   const openEditor = usePanesStore((s) => s.openEditor);
 
   const node = nodeRef.current;
+  const { start: startSendToPhone, dialog: sendToPhoneDialog } = useSendToPhone();
 
   const handleOpenEditor = useCallback(() => {
     const n = nodeRef.current;
@@ -87,6 +89,12 @@ export default function FileTreeContextMenu({
       handleError(err, "open in explorer");
     }
   }, [nodeRef]);
+
+  const handleSendToPhone = useCallback(() => {
+    const n = nodeRef.current;
+    if (!n || n.entry.isDir) return;
+    void startSendToPhone(n.entry.path, n.entry.name);
+  }, [nodeRef, startSendToPhone]);
 
   const handleCopyPath = useCallback(() => {
     const n = nodeRef.current;
@@ -308,6 +316,12 @@ export default function FileTreeContextMenu({
                 <FileSymlink size={14} />
                 {t("sidebar:filetree.copyRelativePath")}
               </ContextMenuItem>
+              {!node.entry.isDir && (
+                <ContextMenuItem onClick={handleSendToPhone}>
+                  <Smartphone size={14} />
+                  {t("sidebar:filetree.sendToPhone")}
+                </ContextMenuItem>
+              )}
 
               {node.entry.isDir && (
                 <>
@@ -406,6 +420,8 @@ export default function FileTreeContextMenu({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {sendToPhoneDialog}
 
       {/* 回收站不可用 → 永久删除二次确认 */}
       <ConfirmDialog

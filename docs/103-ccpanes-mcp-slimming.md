@@ -61,7 +61,7 @@ agent 通过 shell 敲 `cc-panes-ctl call <tool> --json '{…}'`，用法写在�
 | todo | `create_todo` `update_todo` `query_todos` | |
 | plan | `register_plan_leader` `register_plan_worker` `reconcile_plan_collaboration` `get_plan_collaboration` `list_recent_plans` `search_plans` `set_plan_archived` | `register_plan_child` 旧别名删除 |
 | memory | `memory_add` `memory_search` `memory_get` `memory_update` `memory_delete` `memory_stats` | |
-| 通知 / 面板 | `trigger_notification` `ccchan_say` `open_ai_panel` `update_ai_panel` `close_ai_panel` `claim_ai_panel` `get_ai_panel_events` `list_ai_panel_history` | |
+| 通知 / 面板 | `trigger_notification` `ccchan_say` `send_to_phone`（docs/119） `open_ai_panel` `update_ai_panel` `close_ai_panel` `claim_ai_panel` `get_ai_panel_events` `list_ai_panel_history` | |
 | 发现 | `list_resume_sessions` `list_launch_history` `list_skills` | `list_claude_sessions` 并入 `list_resume_sessions(cliTool)` |
 | 只读管理 | `list_workspaces` `get_workspace` `list_projects` `list_launch_profiles` | worker 看一眼不用走 ctl |
 
