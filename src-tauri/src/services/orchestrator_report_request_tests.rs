@@ -536,3 +536,33 @@ async fn structured_result_is_validated_stored_and_reported() {
     let submits = fixture.backend.submits();
     assert!(submits[0].1.contains(r#"result={"pr":7}"#), "{submits:?}");
 }
+
+#[tokio::test]
+async fn unreported_worker_exit_wakes_the_leader_with_next_steps() {
+    let fixture = report_request_fixture();
+    let service = &fixture.runtime.task_binding_service;
+    let worker = service.get(&fixture.worker_id).unwrap().unwrap();
+    let session = worker.session_id.clone().expect("registered worker has a session");
+    let failed = service
+        .record_terminal_exit(&session, 3)
+        .unwrap()
+        .expect("worker binding");
+    assert_eq!(failed.status, TaskBindingStatus::Failed);
+
+    worker_supervision::report_unreported_exit(fixture.runtime.clone(), failed).await;
+    wait_for_report_writes(&fixture.backend, 1).await;
+    let delivered = fixture
+        .backend
+        .submits()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        delivered.contains(&format!("[worker-report] id={} status=failed", fixture.worker_id)),
+        "{delivered}"
+    );
+    assert!(delivered.contains("没有上报结果") && delivered.contains("exit=3"), "{delivered}");
+    // A worker registered by hand (not dispatch_task) cannot be replayed verbatim.
+    assert!(delivered.contains("无法原样重派"), "{delivered}");
+}

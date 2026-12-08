@@ -220,13 +220,15 @@ worker 更新终态后，引擎会自动把 `[worker-report] id=... status=compl
 
 **但**：如果 leader 此刻正在 thinking（执行其他工具调用），PTY 反馈返回 `{sent: false, queued: true, skipReason: "leader busy"}`——引擎会排队，leader 回到空闲时自动补投，不会丢。补投队列仅在 leader 崩溃/exited 时被清空，所以 prompt 仍必须要求 Codex 调 `update_task_binding` 持久化状态（reconcile 的唯一依据）。
 
-**软超时兜底**（不强制 kill，给用户选）：
+**卡住 / 没交差：系统会叫醒你，不用自己计时**（worker 须挂在你的 leader 绑定下：`dispatch_task(parentBindingId)` 或 `register_plan_worker`）：
 
-| 时刻 | 动作 |
-|------|------|
-| T+5min | `get_session_status(<workerSessionId>)` 看 `lastOutputAt`（30s 内有输出就继续等） |
-| T+10min | 仍没收到 report 且 `lastOutputAt` 停了 → `get_session_output(lines: 200)` 抓尾部 + `AskUserQuestion` 给用户选「继续等 / 读取部分输出 / 发提醒 / kill_session 重发」|
-| T+15min | 用户没响应且 worker 不动 → 默认推荐 kill 重发 |
+| 情况 | 你会收到 | 怎么处理 |
+|------|----------|----------|
+| worker 思考 10 分钟 / 工具 15 分钟没有任何新事件 | `[worker-alert] id=… 已 N 分钟没有新进展（…）`，同一段沉默只报一次 | `get_session_output(lines: 200)` 看尾部：卡死 → `send_to_worker` 提醒或 `kill_session` 后 `retry_task`；正常长任务（编译、测试）→ 继续等 |
+| worker 没调 `update_task_binding` 就退出/崩溃 | `[worker-report] id=… status=failed summary=worker 会话已退出（exit=N），没有上报结果（第 k/3 次尝试）…` | 按 summary 里的下一步：`retry_task(bindingId)` 原样重派，或调整后改派，或自己接手 |
+| 同一任务已失败 3 次 | 同上，summary 写「已熔断」，`retry_task` 会拒绝 | 不要再派，把情况和你的判断告诉用户，由用户决定 |
+
+收到这些之前**结束本轮即可**，不要 sleep / 轮询 `get_session_status`。
 
 **最终兜底**：`reconcile_plan_collaboration(leaderId)` 扫一遍 worker binding，看是否漏 report 的 worker 其实已经 `update_task_binding(completed)`。
 

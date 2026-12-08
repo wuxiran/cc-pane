@@ -23,6 +23,8 @@ pub struct TaskBindingService {
     /// 子任务进入终态时的观察者（多阶段工作流驱动器用来唤醒，docs/114）。
     /// 覆盖所有写入路径（MCP / 终端退出 / UI）；回调只能做非阻塞的投递。
     terminal_observer: parking_lot::RwLock<Option<TerminalObserver>>,
+    /// 子任务（有 parent）在进行中就退出、没上报结果时回调（docs/120 协同兜底）。
+    unreported_exit_observers: parking_lot::RwLock<HashMap<&'static str, TerminalObserver>>,
 }
 
 /// Called after a child binding (one with a parent) is written in a terminal status.
@@ -35,7 +37,15 @@ impl TaskBindingService {
             emitter: parking_lot::RwLock::new(None),
             update_lock: std::sync::Mutex::new(()),
             terminal_observer: parking_lot::RwLock::new(None),
+            unreported_exit_observers: parking_lot::RwLock::new(HashMap::new()),
         }
+    }
+
+    /// 子任务进行中（pending/running/waiting）终端就消失时回调，绑定已被标为 failed。
+    /// 已自行上报 completed/failed 的不会触发：leader 那时已经收到过 [worker-report]。
+    /// 同一 `key` 再注册会替换旧回调（orchestrator 重启时不会叠加）。
+    pub fn set_unreported_exit_observer(&self, key: &'static str, observer: TerminalObserver) {
+        self.unreported_exit_observers.write().insert(key, observer);
     }
 
     pub fn set_terminal_observer(&self, observer: TerminalObserver) {
@@ -173,6 +183,11 @@ impl TaskBindingService {
             return Ok(Some(existing));
         }
 
+        let flipped_to_failed = status.is_some();
+        let was_in_progress = !matches!(
+            existing.status,
+            TaskBindingStatus::Completed | TaskBindingStatus::Failed
+        );
         let binding = self.update_with_emit(
             &existing.id,
             UpdateTaskBindingRequest {
@@ -182,6 +197,18 @@ impl TaskBindingService {
             },
             true,
         )?;
+        drop(_guard);
+        if was_in_progress && flipped_to_failed && binding.parent_id.is_some() {
+            let observers: Vec<_> = self
+                .unreported_exit_observers
+                .read()
+                .values()
+                .cloned()
+                .collect();
+            for observer in observers {
+                observer(&binding);
+            }
+        }
         Ok(Some(binding))
     }
 
@@ -996,6 +1023,46 @@ mod tests {
         assert_eq!(updated.exit_code, Some(23));
         assert_eq!(updated.progress, 0);
         assert_eq!(updated.completion_summary, None);
+    }
+
+    #[test]
+    fn unreported_exit_observer_fires_only_for_in_progress_children() {
+        let service = service();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        service.set_unreported_exit_observer(
+            "test",
+            Arc::new(move |binding: &TaskBinding| {
+                sink.lock().push(binding.id.clone());
+            }),
+        );
+        let parent = session_binding(&service, "leader", TaskBindingStatus::Running, None, None);
+        let child = |sid: &str, status, summary: Option<&str>| {
+            let binding = session_binding(&service, sid, status, summary, None);
+            service
+                .update(
+                    &binding.id,
+                    UpdateTaskBindingRequest {
+                        parent_id: Some(parent.id.clone()),
+                        ..Default::default()
+                    },
+                )
+                .expect("set parent")
+        };
+        let running = child("w-running", TaskBindingStatus::Running, None);
+        let reported = child("w-failed", TaskBindingStatus::Failed, Some("boom"));
+        let done = child("w-done", TaskBindingStatus::Completed, Some("ok"));
+
+        for sid in ["w-running", "w-failed", "w-done", "leader"] {
+            service.record_terminal_exit(sid, 1).expect("record exit");
+        }
+        // Second exit event for the same worker must not notify again.
+        service
+            .record_terminal_exit("w-running", -1)
+            .expect("record exit");
+
+        assert_eq!(*seen.lock(), vec![running.id]);
+        let _ = (reported, done);
     }
 
     #[test]
