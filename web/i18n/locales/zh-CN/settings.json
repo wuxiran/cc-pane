@@ -1243,6 +1243,8 @@
   "showSystemResources": "状态栏显示系统资源",
   "allowMcpYoloProfiles": "允许 agent 管理 YOLO 启动配置",
   "allowMcpYoloProfilesHint": "允许编排 agent 创建、绑定或显式启动带 --dangerously-skip-permissions 的启动配置。开启后 agent 可绕过权限确认，仅在你接受该风险时启用。",
+  "leaderReviewsWorkerPermissions": "leader 代审 worker 的权限请求",
+  "leaderReviewsWorkerPermissionsHint": "被派出的 Claude worker 要执行需确认的操作时，先交给派它的 leader 审：合理就放行，不该做就拒绝并说明怎么改。leader 2 分钟内没回再照常弹给你。开启等于允许 agent 替你批权限。",
   "followAgentLaunch": "跟随 agent 启动跳转布局",
   "followAgentLaunchHint": "关闭时（默认）：leader 派出的 worker 仍会建在目标布局，但界面不跳过去，只弹一条可点击跳转的提示。开启后恢复自动跳转。",
   "orchestratorStatus": {

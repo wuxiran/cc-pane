@@ -361,6 +361,8 @@ export interface OrchestratorSettings {
    * 关闭时 worker 仍建在目标布局，只是不抢当前视图，改发一条可跳转的提示。
    */
   followAgentLaunch: boolean;
+  /** Claude worker 的权限请求先交给 leader 审，2 分钟没回再弹给用户（默认关） */
+  leaderReviewsWorkerPermissions?: boolean;
 }
 
 /** Orchestrator 运行状态（get_orchestrator_status） */

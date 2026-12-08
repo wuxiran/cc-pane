@@ -1,6 +1,7 @@
 // 设备与访问页的编排器（orchestrator / MCP 端点）配置段（从 WebAccessSection 拆出，行数棘轮约束）。
 import { useTranslation } from "react-i18next";
 import McpYoloProfilesToggle from "./McpYoloProfilesToggle";
+import LeaderReviewsPermissionsToggle from "./LeaderReviewsPermissionsToggle";
 import FollowAgentLaunchToggle from "./FollowAgentLaunchToggle";
 import OrchestratorTokenRotateRow from "./OrchestratorTokenRotateRow";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -64,6 +65,7 @@ export default function WebAccessOrchestratorBlock({
         )}
       />
       <McpYoloProfilesToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
+      <LeaderReviewsPermissionsToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <FollowAgentLaunchToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <OrchestratorTokenRotateRow />
       {orchestratorStatus && (

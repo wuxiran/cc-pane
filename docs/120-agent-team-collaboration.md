@@ -21,12 +21,13 @@
 | 卡住报警 | 每 60s 扫 running 且有 parent 的 worker：状态机 `Thinking/Compacting` 10 分钟、`ToolRunning` 15 分钟没有任何 hook 事件 → 给 leader 投一行 `[worker-alert]`，同一段沉默（同一 `updated_at`）只报一次。只看 hook 事件不看 PTY 输出：Claude 的 spinner 每秒重绘。 |
 | 不轮询 | core MCP instructions 的「派发」一行、`mcp-guide`、`plantocodex` 的软超时表改为「结束本轮等推送」；`wait_for_session` 只留给没有 parent / 不支持 MCP 的 CLI。 |
 
-## Phase 2（下一步）
+## Phase 2
 
-- `ask_leader`：worker 有问题时不用 `AskUserQuestion`，改问 leader（`[worker-question]`），leader 能从任务推出答案就
-  `send_to_worker` 回答，推不出再问用户（带选项和推荐）。
-- worker 权限请求转给 leader：Claude 的 `PermissionRequest` hook 是同步的，可以挂起等 leader 决定；拒绝随时可以，
-  批准需用户在设置里开启且限定范围；超时回落到人工弹框。Codex 没有对应 hook，只能提醒 leader。
+| 机制 | 实现 |
+|---|---|
+| 问题先问 leader | MCP `ask_leader(question, options?, recommended?)`：按调用会话找到 worker 绑定，给 leader 投 `[worker-question]`（含选项、worker 推荐、以及「推得出就 `send_to_worker` 直接答，推不出或涉及不可逆操作再问用户」）。worker 拿到 `next: 结束本轮等回复`。`dispatch_task` 带 parent 且目标 CLI 能用 MCP 时，在首条 prompt 末尾追加协作约定（用 `ask_leader` 不用 `AskUserQuestion`、完成时 `update_task_binding`）。 |
+| 权限请求先给 leader 审 | 设置「leader 代审 worker 的权限请求」（`orchestrator.leaderReviewsWorkerPermissions`，默认关）。开启后挂在 PTY leader 下的 Claude worker 的 `PermissionRequest`：快请求照旧 750ms 返回，后端决定转给 leader 时回 `202 {requestId}` 并投 `[worker-permission]`；hook 再调 `/api/task-queue/permission-request/wait` 最多等 120s。leader 用 `answer_worker_permission(requestId, allow|deny, reason)` 作答（只有该 worker 的 leader 能答），deny 的理由会作为拒绝信息给 worker。超时 → 204，Claude 照常弹框给用户。`AskUserQuestion` 不走这条（用 `ask_leader`）。Claude 的 PermissionRequest hook timeout 由 5s 调到 135s 以容纳等待。 |
+| Codex | 没有同步权限 hook，暂不支持代审；它的问题仍可用 `ask_leader`。 |
 
 ## 不做
 

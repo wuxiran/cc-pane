@@ -2,7 +2,9 @@ use std::cell::Cell;
 
 use serde_json::json;
 
-use crate::permission_request::{process, PermissionRequestContext, PermissionResponse};
+use crate::permission_request::{
+    process, process_with_wait, PermissionRequestContext, PermissionResponse,
+};
 
 fn valid_payload() -> String {
     json!({
@@ -153,4 +155,62 @@ fn missing_cli_or_session_identity_fails_closed() {
             None
         );
     }
+}
+
+#[test]
+fn held_request_waits_for_the_leader_and_relays_deny_reason() {
+    let output = process_with_wait(
+        &valid_payload(),
+        claude_context(),
+        |_| PermissionResponse {
+            status: 202,
+            body: json!({"held": true, "requestId": "req-1"}).to_string(),
+        },
+        |body| {
+            assert_eq!(body["requestId"], "req-1");
+            PermissionResponse {
+                status: 200,
+                body: json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                    "decision": {"behavior": "deny", "message": "leader 拒绝：先跑测试"}}})
+                .to_string(),
+            }
+        },
+    )
+    .expect("deny is relayed");
+    let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["hookSpecificOutput"]["decision"]["behavior"], "deny");
+    assert_eq!(
+        value["hookSpecificOutput"]["decision"]["message"],
+        "leader 拒绝：先跑测试"
+    );
+}
+
+#[test]
+fn held_request_allow_and_timeout() {
+    let held = || PermissionResponse {
+        status: 202,
+        body: json!({"held": true, "requestId": "req-2"}).to_string(),
+    };
+    let allowed = process_with_wait(
+        &valid_payload(),
+        claude_context(),
+        |_| held(),
+        |_| PermissionResponse {
+            status: 200,
+            body: json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}}).to_string(),
+        },
+    )
+    .expect("allow is relayed");
+    assert!(allowed.contains("\"behavior\":\"allow\""));
+    // Leader never answered: no output, Claude shows its normal prompt.
+    let timed_out = process_with_wait(
+        &valid_payload(),
+        claude_context(),
+        |_| held(),
+        |_| PermissionResponse {
+            status: 204,
+            body: String::new(),
+        },
+    );
+    assert_eq!(timed_out, None);
 }
