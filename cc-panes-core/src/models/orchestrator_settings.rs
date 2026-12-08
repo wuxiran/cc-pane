@@ -25,6 +25,10 @@ pub struct OrchestratorSettings {
     /// 见 `web/hooks/useOrchestratorListener.ts`）。
     #[serde(default)]
     pub follow_agent_launch: bool,
+    /// 挂在 leader 下的 Claude worker 弹权限请求时，先交给 leader 审（批准 / 拒绝并说明），
+    /// leader 2 分钟内没回再照常弹给用户（docs/120）。默认关闭：开启等于让 agent 替你批权限。
+    #[serde(default)]
+    pub leader_reviews_worker_permissions: bool,
 }
 
 impl Default for OrchestratorSettings {
@@ -33,6 +37,7 @@ impl Default for OrchestratorSettings {
             bind_mode: default_orchestrator_bind_mode(),
             allow_mcp_yolo_profiles: false,
             follow_agent_launch: false,
+            leader_reviews_worker_permissions: false,
         }
     }
 }

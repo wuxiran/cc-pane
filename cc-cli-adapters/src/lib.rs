@@ -1420,6 +1420,8 @@ pub const LAUNCH_CWD_OPTION: &str = "__ccpanesLaunchCwd";
 pub const CORE_MCP_TOOLS: &[&str] = &[
     "dispatch_task",
     "retry_task",
+    "ask_leader",
+    "answer_worker_permission",
     "list_sessions",
     "get_session_status",
     "get_session_output",

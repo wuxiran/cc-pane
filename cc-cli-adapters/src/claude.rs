@@ -144,7 +144,8 @@ const HOOK_DEFS: &[HookDef] = &[
         subcommand: "permission-request",
         event: "PermissionRequest",
         matcher: "",
-        timeout: 5,
+        // 普通请求 750ms 内返回；交给 leader 审时最多等 2 分钟（docs/120），这里留余量。
+        timeout: 135,
         label: "Task queue: permission request",
     },
 ];

@@ -192,7 +192,7 @@ async fn scan_stalls_once(state: &AppState, alerted: &mut HashMap<String, u64>, 
             snapshot.status,
             snapshot.current_tool_name.as_deref(),
         );
-        notify_leader(state, &parent_id, &worker, text).await;
+        let _ = notify_leader(state, &parent_id, &worker, text).await;
     }
     alerted.retain(|session_id, _| live.contains(session_id));
 }
@@ -204,17 +204,18 @@ pub(super) async fn notify_leader(
     leader_id: &str,
     worker: &TaskBinding,
     text: String,
-) {
+) -> Result<(), String> {
     let leader = match state.task_binding_service.get(leader_id) {
         Ok(Some(leader)) => leader,
-        _ => return,
+        Ok(None) => return Err("leader binding not found".into()),
+        Err(error) => return Err(error.to_string()),
     };
     let Some(leader_session_id) = leader.session_id.clone() else {
-        return;
+        return Err("leader has no live session".into());
     };
     if leader_session_id.starts_with(DSH_LEADER_PREFIX) {
         // dsh leader 没有 PTY 队列；它靠 worker-report 的 session.prompt 通道，这里不重复造。
-        return;
+        return Err("leader is a dsh session without a terminal queue".into());
     }
     let directive = PendingDirective {
         id: uuid::Uuid::new_v4().to_string(),
@@ -229,15 +230,63 @@ pub(super) async fn notify_leader(
         queued_at: std::time::Instant::now(),
         tab_route: None,
     };
-    if let DirectiveAttempt::Failed(error) = dispatch_directive(
+    match dispatch_directive(
         DirectiveRuntime::from_app_state(state),
         directive,
         DirectiveDeliverySource::Initial,
     )
     .await
     {
-        warn!(worker_id = %worker.id, leader_id, error, "[supervision] leader notice failed");
+        DirectiveAttempt::Failed(error) => {
+            warn!(worker_id = %worker.id, leader_id, error, "[supervision] leader notice failed");
+            Err(error)
+        }
+        DirectiveAttempt::Delivered | DirectiveAttempt::Queued => Ok(()),
     }
+}
+
+/// worker 问 leader 的一条消息。leader 能从任务推出答案就自己答，推不出才问用户。
+pub(super) fn worker_question_text(
+    worker: &TaskBinding,
+    question: &str,
+    options: &[String],
+    recommended: Option<&str>,
+) -> String {
+    let session = worker.session_id.as_deref().unwrap_or("?");
+    let mut text = format!(
+        "[worker-question] id={} session={session} title={}\n问：{}",
+        worker.id,
+        sanitize_pty_line(&worker.title, 80),
+        question.trim().chars().take(2000).collect::<String>(),
+    );
+    let options: Vec<_> = options
+        .iter()
+        .map(|o| o.trim())
+        .filter(|o| !o.is_empty())
+        .collect();
+    if !options.is_empty() {
+        let list = options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| format!("{}) {option}", index + 1))
+            .collect::<Vec<_>>()
+            .join("  ");
+        text.push_str(&format!("\n选项：{list}"));
+    }
+    if let Some(recommended) = recommended.map(str::trim).filter(|r| !r.is_empty()) {
+        text.push_str(&format!("（worker 推荐：{recommended}）"));
+    }
+    text.push_str(&format!(
+        "\n→ 能从任务和用户的指示推出答案，就直接回答：send_to_worker(workerSessionId=\"{session}\", message=\"…\")。推不出来，或涉及删数据、花钱、对外发布等不可逆操作，再问用户（带上选项和你的推荐），拿到答案后同样 send_to_worker 转告。"
+    ));
+    text
+}
+
+/// 被派出的 worker 追加到首条 prompt 末尾的协作约定（只在目标 CLI 能用 CC-Panes MCP 时）。
+pub(super) fn worker_etiquette(binding_id: &str) -> String {
+    format!(
+        "\n\n---\n（CC-Panes 协作）你是 leader 派出的 worker（任务绑定 {binding_id}）。需要别人拍板的问题调用 ask_leader(question, options?, recommended?) 问 leader，然后结束本轮等它用 [leader-directive] 回复；不要用 AskUserQuestion，也不要轮询。做完或做不下去时调用 update_task_binding(id=\"{binding_id}\", status=\"completed\" 或 \"failed\", completionSummary=…)。"
+    )
 }
 
 #[cfg(test)]
@@ -279,6 +328,29 @@ mod tests {
         );
         assert_eq!(stall_threshold_secs(SessionStatus::Idle), None);
         assert_eq!(stall_threshold_secs(SessionStatus::WaitingInput), None);
+    }
+
+    #[test]
+    fn worker_question_tells_the_leader_how_to_answer() {
+        let mut worker = binding("w1", None);
+        worker.session_id = Some("pty-9".into());
+        let text = worker_question_text(
+            &worker,
+            "用 sqlite 还是 json 存？",
+            &["sqlite".into(), " ".into(), "json".into()],
+            Some("sqlite"),
+        );
+        assert!(text.starts_with("[worker-question] id=w1 session=pty-9"));
+        assert!(text.contains("选项：1) sqlite  2) json（worker 推荐：sqlite）"));
+        assert!(text.contains("send_to_worker(workerSessionId=\"pty-9\""));
+        assert!(text.contains("再问用户"));
+    }
+
+    #[test]
+    fn worker_etiquette_routes_questions_to_the_leader() {
+        let text = worker_etiquette("b7");
+        assert!(text.contains("ask_leader") && text.contains("不要用 AskUserQuestion"));
+        assert!(text.contains("update_task_binding(id=\"b7\""));
     }
 
     #[test]

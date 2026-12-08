@@ -37,6 +37,8 @@ mod tab_message_recovery;
 mod tab_messaging;
 #[path = "orchestrator_service/transfer_tools.rs"]
 mod transfer_tools;
+#[path = "orchestrator_service/worker_permissions.rs"]
+mod worker_permissions;
 #[path = "orchestrator_service/worker_report_requests.rs"]
 mod worker_report_requests;
 #[path = "orchestrator_service/worker_supervision.rs"]
@@ -2815,6 +2817,10 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             TASK_QUEUE_PERMISSION_REQUEST_PATH,
             post(handle_task_queue_permission_request),
         )
+        .route(
+            worker_permissions::WAIT_PATH,
+            post(worker_permissions::handle_wait),
+        )
         .route("/api/memory/recall", post(handle_memory_recall))
         .route("/api/plan/tag", post(handle_plan_tag))
         .route("/api/plan/recent", get(handle_plan_recent))
@@ -3998,6 +4004,31 @@ struct McpReportToLeaderParams {
     /// 结构化结果（JSON）；有 resultSchema 时先校验，通过后存入并随汇报附上
     #[serde(default)]
     result: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpAskLeaderParams {
+    /// 要 leader 拍板的问题，写清背景
+    question: String,
+    /// 可选项
+    #[serde(default)]
+    options: Vec<String>,
+    /// 你推荐哪个
+    recommended: Option<String>,
+    /// 你的 TaskBinding ID（CC_PANES_TASK_BINDING_ID）；省略时按调用会话识别
+    worker_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpAnswerWorkerPermissionParams {
+    /// [worker-permission] 里的 request
+    request_id: String,
+    /// "allow" 或 "deny"
+    decision: String,
+    /// 拒绝时告诉 worker 为什么、该怎么改
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -6754,6 +6785,12 @@ impl McpToolHandler {
         };
         let binding_id = binding.id;
         workflow_tools::append_result_instruction(&mut launch, &binding_id);
+        if plan.envelope.parent_binding_id.is_some() && plan.envelope.mcp.can_control_orchestration
+        {
+            if let Some(prompt) = launch.prompt.as_mut() {
+                prompt.push_str(&worker_supervision::worker_etiquette(&binding_id));
+            }
+        }
         let has_parent = plan.envelope.parent_binding_id.is_some();
         let dispatch_correlation_id = plan.envelope.task_id.clone();
         let parent_binding_id = plan.envelope.parent_binding_id.clone();
@@ -9570,6 +9607,109 @@ impl McpToolHandler {
             worker_report_requests::report(ReportRuntime::from_app_state(&self.state), params)
                 .await;
         serde_json::to_string(&result).unwrap_or_else(|error| format!("错误: 序列化失败: {error}"))
+    }
+
+    /// worker 向自己的 leader 提问（代替 AskUserQuestion）。leader 能推出答案就直接用
+    /// send_to_worker 回答，推不出再问用户。调用后结束本轮等回复，不要轮询。
+    #[tool]
+    async fn ask_leader(
+        &self,
+        Parameters(params): Parameters<McpAskLeaderParams>,
+        extensions: Extensions,
+    ) -> String {
+        let reply = |value: serde_json::Value| value.to_string();
+        if params.question.trim().is_empty() {
+            return reply(serde_json::json!({"error":"question 不能为空"}));
+        }
+        let service = &self.state.task_binding_service;
+        let worker = match params
+            .worker_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => service.get(id).map_err(|e| e.to_string()),
+            None => match resolve_caller_session_id(&self.state, &extensions) {
+                Ok(session_id) => service
+                    .find_by_session_id(&session_id)
+                    .map_err(|e| e.to_string()),
+                Err(error) => Err(error),
+            },
+        };
+        let worker = match worker {
+            Ok(Some(worker)) => worker,
+            Ok(None) => {
+                return reply(serde_json::json!({
+                    "error":"找不到你的任务绑定：你不是被派出的 worker，直接问用户即可"
+                }))
+            }
+            Err(error) => return reply(serde_json::json!({"error":error})),
+        };
+        info!(worker_id = %worker.id, "mcp::ask_leader");
+        let Some(leader_id) = worker.parent_id.clone() else {
+            return reply(serde_json::json!({
+                "error":"你没有 leader（不是被派出的 worker），直接问用户即可"
+            }));
+        };
+        let text = worker_supervision::worker_question_text(
+            &worker,
+            &params.question,
+            &params.options,
+            params.recommended.as_deref(),
+        );
+        match worker_supervision::notify_leader(&self.state, &leader_id, &worker, text).await {
+            Ok(()) => reply(serde_json::json!({
+                "sent": true,
+                "next": "结束本轮等待：leader 会用 [leader-directive] 回答你。不要用 AskUserQuestion，也不要轮询。",
+            })),
+            Err(error) => reply(serde_json::json!({
+                "error": format!("没能送到 leader（{error}），直接问用户即可"),
+            })),
+        }
+    }
+
+    /// leader 审批 worker 的权限请求（[worker-permission]）。allow 放行一次；deny 拒绝并把 reason 告诉 worker。
+    /// 拿不准就不要回，超时后会转给用户。
+    #[tool]
+    async fn answer_worker_permission(
+        &self,
+        Parameters(params): Parameters<McpAnswerWorkerPermissionParams>,
+        extensions: Extensions,
+    ) -> String {
+        let reply = |value: serde_json::Value| value.to_string();
+        let verdict = match params.decision.trim() {
+            "allow" => worker_permissions::PermissionVerdict::Allow,
+            "deny" => worker_permissions::PermissionVerdict::Deny(
+                params
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or("超出任务范围")
+                    .to_string(),
+            ),
+            other => {
+                return reply(serde_json::json!({
+                    "error": format!("decision 只能是 allow 或 deny，收到 {other}")
+                }))
+            }
+        };
+        let caller =
+            match resolve_caller_session_id(&self.state, &extensions).and_then(|session_id| {
+                self.state
+                    .task_binding_service
+                    .find_by_session_id(&session_id)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(Some(binding)) => binding,
+                Ok(None) => return reply(serde_json::json!({"error":"你不是 leader，不能审批"})),
+                Err(error) => return reply(serde_json::json!({"error":error})),
+            };
+        info!(request_id = %params.request_id, leader_id = %caller.id, "mcp::answer_worker_permission");
+        match worker_permissions::answer(params.request_id.trim(), &caller.id, verdict) {
+            Ok(()) => reply(serde_json::json!({"ok": true})),
+            Err(error) => reply(serde_json::json!({"error": error})),
+        }
     }
 
     /// 原样重派一个失败的 dispatch_task 任务（同 prompt/CLI/工作区，新会话、仍挂在原 leader 下）。
@@ -12661,6 +12801,8 @@ async fn handle_task_queue_permission_request(
     let backend = state.terminal_backend.backend();
     let session_id = req.pty_session_id;
     let payload = req.payload;
+    let route_payload = payload.clone();
+    let route_cli_tool = cli_tool.clone();
     let responder_session_id = session_id.clone();
     let decision = tokio::task::spawn_blocking(move || {
         service
@@ -12676,6 +12818,40 @@ async fn handle_task_queue_permission_request(
     .await
     .map_err(|error| error.to_string())
     .and_then(|result| result);
+
+    // 队列无人值守没放行时，看要不要先交给 leader 审（docs/120 Phase 2）。
+    if matches!(
+        decision,
+        Ok(cc_panes_core::services::UnattendedPermissionDecision::NoDecision)
+    ) {
+        if let Some((worker, leader_id, tool_name, tool_input)) =
+            worker_permissions::route_to_leader(
+                &state,
+                &session_id,
+                &route_cli_tool,
+                &route_payload,
+            )
+        {
+            let request_id = worker_permissions::hold(&leader_id);
+            let text = worker_permissions::leader_notice_text(
+                &request_id,
+                &worker,
+                &tool_name,
+                &tool_input,
+            );
+            if worker_supervision::notify_leader(&state, &leader_id, &worker, text)
+                .await
+                .is_ok()
+            {
+                info!(worker_id = %worker.id, request_id, tool_name, "permission request held for leader");
+                return (
+                    StatusCode::ACCEPTED,
+                    Json(serde_json::json!({ "held": true, "requestId": request_id })),
+                )
+                    .into_response();
+            }
+        }
+    }
 
     let response =
         task_queue_permission_http_response(&headers, &state.token.current(), || decision);

@@ -84,7 +84,7 @@ pub fn post_json_response(
     post_json_response_with_timeout(endpoint, path, body, Duration::from_millis(750))
 }
 
-fn post_json_response_with_timeout(
+pub fn post_json_response_with_timeout(
     endpoint: &ApiEndpoint,
     path: &str,
     body: &serde_json::Value,
