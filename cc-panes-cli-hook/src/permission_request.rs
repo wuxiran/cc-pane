@@ -77,6 +77,8 @@ pub fn run() {
     }
 }
 
+/// 只有快请求的旧入口；生产走 `process_with_wait`，这里留给单测。
+#[cfg(test)]
 pub(crate) fn process<F>(
     raw_stdin: &str,
     context: PermissionRequestContext,
