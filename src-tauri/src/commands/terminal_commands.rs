@@ -728,6 +728,16 @@ pub async fn check_environment(
     Ok(result)
 }
 
+/// ego lite 的 `ego-browser` 命令是否已装（设置页「Agent 默认浏览器」旁的状态），只探这一个，比 check_environment 快。
+#[tauri::command]
+pub async fn ego_browser_status() -> AppResult<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(
+        cc_panes_core::services::environment_check::probe_ego_browser,
+    )
+    .await
+    .map_err(|e| AppError::from(format!("ego-browser probe failed: {}", e)))
+}
+
 /// 列出所有已注册的 CLI 工具（含实时检测状态）
 /// async + spawn_blocking 防止阻塞 IPC 线程
 #[tauri::command]

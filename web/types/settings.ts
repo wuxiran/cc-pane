@@ -230,6 +230,17 @@ export interface GeneralSettings {
   trayTooltipSummary: boolean;
   /** 退出前有运行会话时弹确认对话框 */
   trayConfirmQuit: boolean;
+  /** Agent 做浏览器任务时优先用的浏览器（只改给 Agent 的说明，新会话生效）；旧后端无此字段 = builtin */
+  agentBrowser?: AgentBrowser;
+}
+
+export type AgentBrowser = "builtin" | "ego";
+
+/** ego lite 的 `ego-browser` 命令探测结果 */
+export interface EgoBrowserStatus {
+  installed: boolean;
+  version: string | null;
+  path?: string | null;
 }
 
 /** 环境检测原始结果（来自 Rust check_environment 命令） */
@@ -241,6 +252,8 @@ export interface EnvironmentInfoRaw {
   cliTools: import("./terminal").CliToolInfo[];
   /** 本机有哪些包管理器（只判有无）；旧后端没有此字段 = 未知。 */
   packageManagers?: Partial<Record<PackageManagerId, boolean>>;
+  /** ego lite 的 `ego-browser` 命令；旧后端没有此字段 */
+  egoBrowser?: EgoBrowserStatus;
 }
 
 export type PackageManagerId = "brew" | "npm" | "bun" | "curl" | "winget" | "scoop";

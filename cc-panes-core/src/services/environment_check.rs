@@ -34,6 +34,28 @@ fn probe_package_managers() -> serde_json::Map<String, serde_json::Value> {
         .collect()
 }
 
+/// ego lite 的 `ego-browser` 命令（onboarding 时注册到 `~/.local/bin`）。
+/// 不是可启动的 Agent CLI，不进 `CliToolRegistry`；Agent 通过 `ego-browser` skill 学用法。
+pub const EGO_BROWSER_BIN: &str = "ego-browser";
+
+/// 只判是否装了 `ego-browser`，不起子进程（core MCP 每次握手都会调）。
+pub fn ego_browser_installed() -> bool {
+    cc_cli_adapters::resolve_executable(EGO_BROWSER_BIN).is_ok()
+}
+
+/// `{ installed, version, path }`；version 取不到（老版本不认 `--version`）时为 null。
+pub fn probe_ego_browser() -> serde_json::Value {
+    let path = cc_cli_adapters::resolve_executable(EGO_BROWSER_BIN).ok();
+    let version = path.as_ref().and_then(|path| {
+        cc_cli_adapters::run_with_timeout(path, &["--version".to_string()], PROBE_TIMEOUT)
+    });
+    serde_json::json!({
+        "installed": path.is_some(),
+        "version": version,
+        "path": path.map(|path| path.to_string_lossy().into_owned()),
+    })
+}
+
 pub fn check_environment(registry: &CliToolRegistry) -> serde_json::Value {
     let (node_installed, node_version) = probe_version("node");
     let (git_installed, git_version) = probe_version("git");
@@ -49,6 +71,7 @@ pub fn check_environment(registry: &CliToolRegistry) -> serde_json::Value {
         "git": { "installed": git_installed, "version": git_version },
         "wsl": { "installed": wsl_installed, "version": null, "applicable": wsl_applicable },
         "cliTools": cli_tools,
-        "packageManagers": probe_package_managers()
+        "packageManagers": probe_package_managers(),
+        "egoBrowser": probe_ego_browser()
     })
 }
