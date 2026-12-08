@@ -39,6 +39,8 @@ mod tab_messaging;
 mod transfer_tools;
 #[path = "orchestrator_service/worker_report_requests.rs"]
 mod worker_report_requests;
+#[path = "orchestrator_service/worker_supervision.rs"]
+mod worker_supervision;
 use bot_tools::{McpCreateBotParams, McpGetBotParams, McpUpdateBotParams};
 use create_worktree::McpCreateWorktreeParams;
 use github_tools::{
@@ -2657,6 +2659,7 @@ impl OrchestratorService {
                     heavy_jobs.spawn_reaper();
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
+                    let supervision = worker_supervision::install(state.clone());
                     let app = build_router(state, heavy_jobs);
 
                     tokio::spawn(run_pending_report_level_scan(level_scan_state));
@@ -2673,6 +2676,9 @@ impl OrchestratorService {
                         .await;
                     if let Some(driver) = workflow_driver {
                         driver.abort();
+                    }
+                    for task in supervision {
+                        task.abort();
                     }
                     let cancelled = *cancel_rx.borrow();
                     if let Err(error) =
@@ -3992,6 +3998,13 @@ struct McpReportToLeaderParams {
     /// 结构化结果（JSON）；有 resultSchema 时先校验，通过后存入并随汇报附上
     #[serde(default)]
     result: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpRetryTaskParams {
+    /// 失败的 worker TaskBinding ID（[worker-report] 里的 id）
+    binding_id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -9559,6 +9572,44 @@ impl McpToolHandler {
         serde_json::to_string(&result).unwrap_or_else(|error| format!("错误: 序列化失败: {error}"))
     }
 
+    /// 原样重派一个失败的 dispatch_task 任务（同 prompt/CLI/工作区，新会话、仍挂在原 leader 下）。
+    /// 同一任务失败满 3 次即熔断、拒绝重派：那时应把情况交给用户决定。
+    #[tool]
+    async fn retry_task(&self, Parameters(params): Parameters<McpRetryTaskParams>) -> String {
+        let binding_id = params.binding_id.trim();
+        info!(binding_id, "mcp::retry_task");
+        let reply = |value: serde_json::Value| value.to_string();
+        let original = match self.state.task_binding_service.get(binding_id) {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return reply(serde_json::json!({"error":"task binding not found"})),
+            Err(error) => return reply(serde_json::json!({"error":error.to_string()})),
+        };
+        let attempts =
+            worker_supervision::task_attempts(&self.state.task_binding_service, &original);
+        if attempts >= worker_supervision::MAX_TASK_ATTEMPTS {
+            return reply(serde_json::json!({
+                "error": format!(
+                    "已熔断：同一任务已失败 {attempts} 次，不再重派。把情况和你的判断告诉用户，由用户决定。"
+                ),
+                "attempts": attempts,
+            }));
+        }
+        let _claim = match self.state.retry_gate.enter(binding_id) {
+            Ok(claim) => claim,
+            Err(error) => return reply(serde_json::json!({"error":error})),
+        };
+        match self.retry_binding(binding_id).await {
+            Ok(next) => reply(serde_json::json!({
+                "bindingId": next.id,
+                "sessionId": next.session_id,
+                "attempt": attempts + 1,
+                "maxAttempts": worker_supervision::MAX_TASK_ATTEMPTS,
+                "next": "结束本轮即可：完成、失败或卡住都会自动通知你，不要轮询。",
+            })),
+            Err(error) => reply(serde_json::json!({"error":error})),
+        }
+    }
+
     /// leader 给一个或全部 worker 下发独立指令；worker 忙时按接收顺序排队补投。
     #[tool]
     async fn send_to_worker(
@@ -10974,7 +11025,7 @@ impl ServerHandler for McpToolHandler {
                     concat!(
                         "终端: open_terminal_tab(cwd?, command?) 开用户可见的普通 shell 标签 → sessionId → submit_to_session / get_session_output。\n",
                         "跨面板: list_panes 查 tabs[].id → message_tab(tabId, message)；tabId 跨重启稳定，目标忙时排队。\n",
-                        "派发: dispatch_task(parentBindingId 可选) → get_task_status(bindingId) → wait_for_session / get_session_output。\n",
+                        "派发: dispatch_task(parentBindingId=你的 leader 绑定) 后结束本轮——worker 完成/失败/卡住会以 [worker-report]/[worker-alert] 叫醒你，别轮询；失败可 retry_task（满 3 次熔断交用户）。无 parent 时才 wait_for_session。\n",
                         "管理工作空间 / 启动档 / 共享 MCP 等不在此面：用 shell 运行 cc-panes-ctl（见 ccpanes-admin skill）。",
                     ),
                 )

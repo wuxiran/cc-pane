@@ -1419,6 +1419,7 @@ pub const LAUNCH_CWD_OPTION: &str = "__ccpanesLaunchCwd";
 /// 名字必须与 orchestrator `#[tool]` 函数名一致，`core_tool_names_all_exist` 守着。
 pub const CORE_MCP_TOOLS: &[&str] = &[
     "dispatch_task",
+    "retry_task",
     "list_sessions",
     "get_session_status",
     "get_session_output",

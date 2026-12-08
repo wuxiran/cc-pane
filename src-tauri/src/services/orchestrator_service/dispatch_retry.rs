@@ -13,7 +13,7 @@ pub(super) struct RetryClaim<'a> {
 }
 
 impl RetryGate {
-    fn enter(&self, id: &str) -> Result<RetryClaim<'_>, String> {
+    pub(super) fn enter(&self, id: &str) -> Result<RetryClaim<'_>, String> {
         let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !active.insert(id.to_owned()) {
             return Err("This task is already being retried".into());
@@ -135,7 +135,7 @@ fn validate_retry_workspace(
 }
 
 impl McpToolHandler {
-    async fn retry_binding(&self, binding_id: &str) -> Result<TaskBinding, String> {
+    pub(super) async fn retry_binding(&self, binding_id: &str) -> Result<TaskBinding, String> {
         let service = &self.state.task_binding_service;
         let original = service
             .get(binding_id)

@@ -22,6 +22,8 @@ wait_for_session / get_session_output → 真正的进度
 - `prompt` 与 `resumeId` 互斥。恢复会话时不注入 prompt。
 - `forkSessionId` 分叉一个已有会话：新会话继承它的完整历史、拿到自己的会话 ID，原会话不受影响。可同时传 `prompt` 作为分支的第一条消息；与 `resumeId` 互斥。只支持 claude / codex，不支持 ssh。
 - 自己是 leader 时一定传 `parentBindingId`（没有 binding 就传 `parentSessionId`），worker 才能 `report_to_leader`。
+- **派完就结束本轮，别轮询。** 挂了 parent 的 worker 完成/失败会推 `[worker-report]`；思考 10 分钟或工具 15 分钟没动静会推一次 `[worker-alert]`；没上报就退出也会推 `status=failed` 的 `[worker-report]`，summary 里写着第几次尝试和下一步。
+- `retry_task(bindingId)`：原样重派失败的 dispatch_task 任务（新会话、仍挂在你下面）。同一任务失败满 3 次熔断、拒绝重派——那时把情况交给用户决定。
 - 目标 CLI 不支持 MCP（返回值 `mcp.canControlOrchestration=false`）时，它收得到首条 prompt，但不会主动回报；用 `wait_for_session` + `get_session_output` 兜底。
 - `placement`：`beside` 在调用者旁边分屏并聚焦（默认，用户立刻能看到）；`tab` 作为标签加入调用者所在窗格，只在用户明确要求"后台 / 同一窗格"时用；`silent` 不切布局、不切视图、不弹提示。指定了 `paneId` 就按 `paneId` 落位，`placement` 忽略。默认前端**不会**为 agent 启动跳布局，只弹一条可跳转提示。
 - `layoutName` 不存在时前端自动建布局；`list_panes` 查现有 `layoutId` / `paneId`。
