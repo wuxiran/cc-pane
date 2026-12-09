@@ -12915,6 +12915,10 @@ async fn handle_hook_event(
         }
     }
 
+    if matches!(event, cc_cli_adapters::CcPaneEvent::PromptBefore) {
+        record_live_prompt(&state, &req.pty_session_id, &req.payload);
+    }
+
     let (from, to) = state.session_state_machine.on_event(
         &req.pty_session_id,
         &event,
@@ -12939,6 +12943,25 @@ async fn handle_hook_event(
             "to": to,
         })),
     )
+}
+
+/// 用户刚提交的输入：落库（侧栏「最后提示」）并实时推给布局条气泡。
+fn record_live_prompt(state: &AppState, pty_session_id: &str, payload: &serde_json::Value) {
+    let Some(prompt) = crate::services::prompt_from_hook_payload(payload) else {
+        return;
+    };
+    if let Err(error) = state
+        .launch_history_service
+        .update_last_prompt_by_pty_session_id(pty_session_id, &prompt)
+    {
+        debug!(%pty_session_id, %error, "hook_event: persist last prompt failed");
+    }
+    if crate::webview_reliability::webview_emits_allowed() {
+        let _ = state.app_handle.emit(
+            crate::services::SESSION_LAST_PROMPT_EVENT,
+            serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),
+        );
+    }
 }
 
 fn parse_cc_pane_event(name: &str) -> Option<cc_cli_adapters::CcPaneEvent> {

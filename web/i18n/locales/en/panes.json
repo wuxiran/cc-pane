@@ -779,5 +779,11 @@
     "close": "Close tunnel",
     "failed": "Local preview failed: {{error}}",
     "notSsh": "Port preview is only needed for SSH sessions"
-  }
+  },
+  "promptBubbleRunning": "Working",
+  "promptBubbleWaiting": "Waiting for you",
+  "promptBubbleDone": "Done, not viewed yet",
+  "promptBubbleFailed": "Failed",
+  "promptBubbleOthers": "{{count}} more sessions need attention",
+  "promptBubbleDismiss": "Hide bubble (hover the tab to see it again)"
 }
