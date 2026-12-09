@@ -244,6 +244,37 @@ pub fn start_launch_history_backfill(
     Ok(())
 }
 
+/// 布局条气泡：会话最后一次用户输入。先从会话转录现读（Codex 没有 prompt hook，
+/// 只能这样拿到最新一轮），读不到再退回库里存的值。
+#[tauri::command]
+pub async fn get_session_last_prompt(
+    service: State<'_, Arc<LaunchHistoryService>>,
+    pty_session_id: String,
+) -> AppResult<Option<String>> {
+    let service = service.inner().clone();
+    super::blocking::run(move || {
+        let Some(record) = service.find_by_pty_session_id(&pty_session_id)? else {
+            return Ok(None);
+        };
+        if let Some(resume_id) = record.resume_session_id.as_deref() {
+            if let Ok(Some(prompt)) = crate::services::extract_last_prompt(
+                &record.cli_tool,
+                Some(&record.runtime_kind),
+                record.wsl_distro.as_deref(),
+                &record.project_path,
+                resume_id,
+            ) {
+                if record.last_prompt.as_deref() != Some(prompt.as_str()) {
+                    let _ = service.update_last_prompt_by_pty_session_id(&pty_session_id, &prompt);
+                }
+                return Ok(Some(prompt));
+            }
+        }
+        Ok(record.last_prompt)
+    })
+    .await
+}
+
 /// 诊断命令：返回路径编码结果，用于 DevTools 验证
 #[tauri::command]
 pub fn debug_encode_path(path: String) -> AppResult<serde_json::Value> {

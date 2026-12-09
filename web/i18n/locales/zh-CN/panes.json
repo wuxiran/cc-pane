@@ -779,5 +779,11 @@
     "close": "关闭隧道",
     "failed": "本机预览失败：{{error}}",
     "notSsh": "只有 SSH 会话需要端口预览"
-  }
+  },
+  "promptBubbleRunning": "正在干活",
+  "promptBubbleWaiting": "等你输入",
+  "promptBubbleDone": "做完了，还没看",
+  "promptBubbleFailed": "出错了",
+  "promptBubbleOthers": "另有 {{count}} 个会话需要留意",
+  "promptBubbleDismiss": "收起气泡（悬停标签可再看）"
 }

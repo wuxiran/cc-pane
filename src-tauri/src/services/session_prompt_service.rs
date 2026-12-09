@@ -14,6 +14,19 @@ fn truncate_prompt(text: &str) -> String {
     text.chars().take(200).collect()
 }
 
+/// 布局条气泡的实时推送事件：`{ ptySessionId, prompt }`。
+pub const SESSION_LAST_PROMPT_EVENT: &str = "session-last-prompt";
+
+/// UserPromptSubmit hook 载荷里的用户输入（Claude / Grok 都放在 `prompt`）。
+/// 与转录提取同一套过滤和截断，气泡和侧栏「最后提示」看到的是同一句。
+pub fn prompt_from_hook_payload(payload: &Value) -> Option<String> {
+    let text = payload.get("prompt")?.as_str()?.trim();
+    if text.is_empty() || should_skip_prompt(text) {
+        return None;
+    }
+    Some(truncate_prompt(text))
+}
+
 pub fn extract_last_prompt(
     cli_tool: &str,
     runtime_kind: Option<&str>,
@@ -425,5 +438,25 @@ mod tests {
         assert_eq!(result.chars().count(), 200);
 
         assert_eq!(extract_codex_prompt_from_lines(Vec::<String>::new()), None);
+    }
+}
+
+#[cfg(test)]
+mod hook_payload_tests {
+    use super::prompt_from_hook_payload;
+    use serde_json::json;
+
+    #[test]
+    fn takes_trimmed_prompt_and_skips_noise() {
+        assert_eq!(
+            prompt_from_hook_payload(&json!({ "prompt": "  把登录页改成扫码  " })).as_deref(),
+            Some("把登录页改成扫码")
+        );
+        assert_eq!(prompt_from_hook_payload(&json!({ "prompt": "   " })), None);
+        assert_eq!(prompt_from_hook_payload(&json!({ "prompt": "hi" })), None);
+        assert_eq!(prompt_from_hook_payload(&json!({ "other": "x" })), None);
+        let long = "字".repeat(300);
+        let got = prompt_from_hook_payload(&json!({ "prompt": long })).unwrap();
+        assert_eq!(got.chars().count(), 200);
     }
 }

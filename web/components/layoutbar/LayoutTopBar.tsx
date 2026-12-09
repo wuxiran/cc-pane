@@ -29,6 +29,8 @@ import LayoutAllMenu from "./LayoutAllMenu";
 import PinnedLayoutTab from "./PinnedLayoutTab";
 import { buildLayoutStripEntries } from "./layoutStripGroups";
 import LayoutTabStrip from "./LayoutTabStrip";
+import LayoutPromptBubbles from "./LayoutPromptBubbles";
+import { findTabBySessionAcrossLayouts } from "@/stores/panes/crossLayoutSearch";
 import { deriveLayoutStatusSummary } from "./layoutStatusSummary";
 import { deriveLayoutTypeSummary } from "./layoutTypeSummary";
 
@@ -101,6 +103,13 @@ export default function LayoutTopBar() {
       ))}
     </div>
   ) : null;
+
+  // 气泡点开：直接落到那个会话所在的标签；找不到就只切布局
+  function openBubble(layoutId: string, sessionId: string) {
+    const location = findTabBySessionAcrossLayouts(usePanesStore.getState(), sessionId);
+    if (location && focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true })) return;
+    selectLayout(layoutId);
+  }
 
   function selectLayout(layoutId: string) {
     setAppViewMode("panes");
@@ -285,6 +294,13 @@ export default function LayoutTopBar() {
           <TooltipContent>{t("newLayout")}</TooltipContent>
         </Tooltip>
       </div>
+
+      <LayoutPromptBubbles
+        layouts={stripLayouts
+          .filter((layout) => layout.id !== currentLayoutId)
+          .map((layout) => ({ id: layout.id, tree: layout.rootPane }))}
+        onOpen={openBubble}
+      />
 
       <LayoutDeleteDialog
         summary={deleteSummary}

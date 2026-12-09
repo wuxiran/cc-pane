@@ -259,6 +259,7 @@ use commands::{
     get_recent_journal,
     get_resource_stats,
     get_resource_tree,
+    get_session_last_prompt,
     // Settings 命令
     get_settings,
     // 共享 MCP 命令
@@ -3719,6 +3720,7 @@ pub fn run() {
             detect_resume_session,
             detect_tailscale_status,
             start_launch_history_backfill,
+            get_session_last_prompt,
             debug_encode_path,
             // Local History 命令
             init_project_history,
