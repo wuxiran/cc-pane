@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn curated_has_no_magpie_servers_and_every_entry_can_be_installed() {
-        assert_eq!(curated().len(), 27);
+        assert_eq!(curated().len(), 28);
         for server in curated() {
             assert!(!server.id.starts_with("magpie"), "{}", server.id);
             assert!(!server.description_zh.is_empty(), "{}", server.id);
