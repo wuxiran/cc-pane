@@ -25,6 +25,31 @@
   - The Resources library (skills, MCP, plugins) is unaffected.
 - **Video wallpaper and background music moved into the official Live wallpaper plugin**: existing video / music settings and files are carried over automatically on first enable (playlist, fade, power-saving rules and the status bar play / next buttons included); static image wallpapers stay built in and are unchanged.
 
+## 0.13.8 - 2026-12-03
+
+Main threads: one conversation is no longer resumed into two copies; orchestration reliably records who dispatched a task, and the Tasks view nests workers under their master; on the phone, loading earlier conversation is fixed and voice input and favorite conversations are added; task orb fixes; a new nightly preview build.
+
+### Added
+
+- **Favorite conversations (iPhone)**: star from the terminal's ⋯ menu or by swiping / long-pressing a session row. Favorites are kept per conversation and survive the terminal ending; a Favorites section appears at the top of the home screen and full history can show favorites only; opening one enters the running terminal if there is one, otherwise resumes it.
+- **Voice input in the terminal input bar (iPhone)**: a mic in the field — tap to start, words appear live, tap to stop; nothing is sent automatically.
+- **"Sessions opened from phone / remote"**: the sidebar lists running sessions with no desktop tab (started from the phone, a browser or orchestration) and opens one as a tab in one click, without resuming it again.
+- **Nightly preview builds**: every merge into the newest dev branch builds and publishes to a `nightly` prerelease; in-app updates for stable users are unaffected.
+
+### Improved
+
+- **Orchestration records the dispatcher**: tasks dispatched from a terminal, Agent Chat, Bot or automation record their master and origin automatically; restored re-dispatches keep the original master.
+- **Desktop Tasks view nests workers under masters**: only masters are top level, with workers folded underneath and a status summary; if a worker needs input the master stays in "Needs you", highlighted and expanded; tasks without a master go to "Dispatched directly" and those whose master ended get their own group; an Agent Chat master opens that chat on click.
+- **iPhone orchestration**: grouped by master the same way; tasks whose master ended or that have none are no longer hidden, and an empty state keeps the section discoverable.
+- **Workspace-root conversations** now appear in that workspace's and its projects' recent sessions.
+- Task orb "switch on hover" is off by default; a click switches (saved settings are kept).
+
+### Fixed
+
+- **A conversation resumed twice**: before resuming, CC-Panes checks for a terminal already running that conversation and attaches to it, and concurrent requests start at most one; every resume entry on the phone goes through the same check, including quiet terminals with no desktop tab.
+- **iPhone "pull to load earlier conversation" doing nothing**: the failure reason shows on the button and a tap retries; terminals opened from Workspace keep their session info, and newly launched sessions look up their conversation id again.
+- **Gray square around the task orb**: its shadow was being clipped by the window edge and now stays inside it.
+
 ## 0.13.7 - 2026-12-02
 
 Main threads: a big iPhone client upgrade — the terminal reflows to the phone's width, sessions open faster, dropped connections resume on their own, sessions can be read offline, and you can copy and upload images and files; a native Android client; a UI plugin system; MCP and skill injection for each CLI no longer writes files into arbitrary directories; fixes to the Starred view, the task orb and launch profiles.
