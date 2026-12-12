@@ -362,6 +362,30 @@
   "url": "https://mcp.neon.tech/mcp"
  },
  {
+  "id": "floo",
+  "name": "floo",
+  "title": "Floo",
+  "publisher": "Floo",
+  "icon": "https://github.com/getfloo.png?size=96",
+  "homepage": "https://getfloo.com/docs/guides/mcp",
+  "transport": "http",
+  "signIn": false,
+  "description": "Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage.",
+  "descriptionZh": "用你的 Agent 构建并运行生产级 Web 应用：托管、Postgres、认证、定时任务和存储。",
+  "inputs": [
+   {
+    "key": "Authorization",
+    "where": "header",
+    "label": "Floo API key",
+    "description": "Your Floo API key (FLOO_KEY), from getfloo.com",
+    "secret": true,
+    "required": true,
+    "format": "Bearer {}"
+   }
+  ],
+  "url": "https://api.getfloo.com/mcp"
+ },
+ {
   "id": "cloudflare-docs",
   "name": "cloudflare-docs",
   "title": "Cloudflare Docs",
