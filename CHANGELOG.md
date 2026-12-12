@@ -4,10 +4,20 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
-## 0.13.9 - Unreleased
+## 0.13.9 - 2026-12-11
+
+Main threads: smoother multi-agent teamwork — a stuck or crashed worker wakes its leader, failures can be retried, and questions and permission requests are settled inside the team first; attention cues — finished / failed / waiting-for-you sessions pop up as always-on-top cards and layout tabs show a status bubble; QR pairing for phones and file transfer between computer and phone; DeepSeek Harness in Agent Chat; UI plugin API v2, with Drama Studio, Library Space and canvas moved out of the core.
 
 ### Added
 
+- **Safety nets for multi-agent teams**: when a worker exits without reporting, its leader is woken with suggested next steps; a worker with no progress for a long time (10 minutes thinking, 15 minutes in a tool) triggers an alert to the leader; the leader can retry a failed task with the new `retry_task` MCP tool, which stops after 3 attempts and hands the task back to you. Leaders no longer poll after dispatching — `[worker-report]` / `[worker-alert]` wakes them (docs/120).
+- **Questions and permission requests settled inside the team first**: a worker that needs a decision asks its leader with the new `ask_leader` instead of prompting you; optionally turn on "Leader reviews worker permissions" (Settings → Web access, off by default, Claude workers only for now) so a worker's permission request goes to the leader, who allows or denies it with `answer_worker_permission`; after 2 minutes without an answer it falls back to the usual prompt.
+- **Finished / failed / waiting-for-you pop-up cards**: shown only when you are not looking at that session, in the bottom-right on macOS, up to 4 stacked; each card can open the session, pop out the terminal or send a follow-up, and closes itself once the session is seen. Choose system notifications, cards or both in Settings, and optionally pop out the terminal straight away when a task finishes.
+- **Status bubbles under layout tabs**: layouts you are not looking at show a bubble with your last input there, coloured by state (blue = working, amber = waiting for you, green = done but not viewed, red = failed); with several sessions in a layout it shows the one that needs you most; click × to shrink it to a dot, hover the tab to see it again, click the bubble to jump to that session.
+- **QR pairing on phones**: the iPhone and Android pairing screens can scan the desktop QR code (which now carries the pairing code), and once connected you can "Scan to add a computer" from the computers panel at any time.
+- **DeepSeek Harness in Agent Chat**: a new dsh engine that picks a suitable Node automatically and supports provider keys, managed skills and the CC-Panes MCP; all workspaces share one managed home, which can be linked once to your existing dsh setup with two-way sync; dsh workspaces are grouped by CC-Panes workspace; one-click entry in the new tab's Start section.
+- **ego browser**: Settings can switch the browser agents use by default to ego lite, show whether ego-browser is installed and download it; the skill market lists the ego-browser skill.
+- **Usage activity panel on Home**: a stats bar, a yearly heatmap and usage trends by model.
 - **UI plugin API v2**: plugins can add a full-screen page to the activity bar, draw a background beneath the panes (optionally making the panels translucent), and paint over the pane layout; new capabilities for local data (stored under `plugin-data/<plugin>/` in the data directory), importing media (seekable video), calling the configured LLM providers, reading pane layout and orchestration data flow, and showing toasts. Each needs a permission declared in the manifest, which the Plugins page lists in plain words and confirms again before enabling. Existing plugins keep working.
   - Uninstalling keeps the plugin's saved data by default, with an option to delete it; bundled plugins with a newer version can be updated in one click.
   - Plugins can also read and create workspaces, register projects, launch CLIs in a new tab, and write files into a folder you picked or a workspace folder they created (never overwriting existing files); they can read appearance (dark/light, reduced motion, animation intensity), window focus and visibility; a plugin background can also set how opaque the terminal backdrop is, like the built-in wallpaper.
@@ -24,6 +34,19 @@
   - Existing drama tables stay untouched in the local database; Library folders you already created, and their files, are not deleted.
   - The Resources library (skills, MCP, plugins) is unaffected.
 - **Video wallpaper and background music moved into the official Live wallpaper plugin**: existing video / music settings and files are carried over automatically on first enable (playlist, fade, power-saving rules and the status bar play / next buttons included); static image wallpapers stay built in and are unchanged.
+- **In-app update dialog**: update prompts now open an in-app dialog showing the new version, a summary and the first few items per section, with Update now / Later / Skip this version; download, install and restart progress stay in the dialog, and failures can be retried.
+- **New tab**: Start buttons are ordered by use over the last 30 days; Recent sessions page in place.
+- **Agent Chat**: `$` skills work with Claude; Fast mode and agent selection moved into the model picker and the footer fits on one line; Esc in the input stops generation; inline code and file paths use the accent colour.
+- The Flutter / HarmonyOS mobile client is frozen with no new features; the native iOS and Android apps are the primary phone clients.
+
+### Fixed
+
+- **Idle sessions flipping to "running" on redraw**: redraws caused by resizing, focus changes and similar no longer make an idle Claude session flicker to "running" in the task view.
+- **Ctrl+V pastes images in Agent Chat on macOS**, matching the terminal.
+- **dsh**: the skills folder points at the level dsh actually scans, now including user-installed and workspace skills; on Windows, session copying during sync and taking over a stale lock after a crash work correctly.
+- **Task orb** no longer counts sessions without a tab (the badge no longer sticks at 9+); moving the cursor off the orb cancels hover switching.
+- With the sidebar collapsed, the empty state of a workspace-bound layout shows that workspace's projects.
+- Very long project paths no longer push the launcher content out of the dialog.
 
 ## 0.13.8 - 2026-12-03
 
