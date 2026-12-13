@@ -10,7 +10,7 @@
 //!   删除前先问能不能换成可逆操作」），继续只留在 UI。
 use super::*;
 use crate::services::bot_mesh::RemotePolicy;
-use crate::services::bot_service::{bot_chat_id, emit_changed};
+use crate::services::bot_service::bot_chat_id;
 use crate::services::{Bot, BotService};
 use crate::utils::AppError;
 
@@ -240,7 +240,7 @@ impl McpToolHandler {
         match service.save(draft).await {
             Ok(bot) => {
                 info!(bot = %bot.id, engine = %bot.engine_id, "mcp::create_bot");
-                emit_changed(&self.state.app_handle);
+                emit_bots_changed(self.state.ui.as_ref());
                 let mut view = bot_view(&service, &bot);
                 view["note"] = serde_json::Value::String(
                     "新建 Bot 默认不共享给其他设备、不自动放行工具；远程权限只能在桌面 UI 调整"
@@ -283,7 +283,7 @@ impl McpToolHandler {
         match service.save(draft).await {
             Ok(bot) => {
                 info!(bot = %bot.id, "mcp::update_bot");
-                emit_changed(&self.state.app_handle);
+                emit_bots_changed(self.state.ui.as_ref());
                 bot_view(&service, &bot).to_string()
             }
             Err(error) => save_error_json(&service, &error),
@@ -331,6 +331,13 @@ impl McpToolHandler {
     #[tool]
     async fn get_bot(&self, Parameters(params): Parameters<McpGetBotParams>) -> String {
         self.get_bot_impl(params)
+    }
+}
+
+/// 与 `bot_service::emit_changed` 相同：webview 允许时广播 `bots-changed`（payload `null`）。
+pub(super) fn emit_bots_changed(ui: &dyn ports::OrchestratorUi) {
+    if crate::webview_reliability::webview_emits_allowed() {
+        let _ = ui.emit(events::BOTS_CHANGED, &serde_json::Value::Null);
     }
 }
 

@@ -91,12 +91,7 @@ impl McpToolHandler {
         text: &str,
         duration_ms: Option<u64>,
     ) -> std::result::Result<serde_json::Value, String> {
-        emit_ccchan_say(
-            &self.state.app_handle,
-            &self.state.ccchan_service,
-            text,
-            duration_ms,
-        )
+        emit_ccchan_say(self.state.ui.as_ref(), text, duration_ms)
     }
 }
 

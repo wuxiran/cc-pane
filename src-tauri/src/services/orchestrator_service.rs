@@ -57,6 +57,8 @@ mod params_dispatch;
 mod params_session;
 #[path = "orchestrator_service/pending_approval.rs"]
 pub(crate) mod pending_approval;
+#[path = "orchestrator_service/ports.rs"]
+pub(crate) mod ports;
 #[cfg(test)]
 #[path = "orchestrator_service/refactor_guard_tests.rs"]
 mod refactor_guard_tests;
@@ -100,6 +102,7 @@ use io_tools::*;
 use launch_profile_tools::*;
 use launch_runtime::*;
 pub use lifecycle::*;
+use ports::events;
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
 use open_terminal_tab::McpOpenTerminalTabParams;
@@ -710,6 +713,8 @@ pub struct AppState {
     /// hook 驱动的会话状态机（阶段 2.2 引入）
     pub session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
     pub app_handle: AppHandle,
+    /// 前端事件与往返查询端口（阶段 2.1）；生产实现 `ports::TauriUi`。
+    pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     /// 简易频率限制：最近请求时间戳
@@ -1023,7 +1028,12 @@ impl OrchestratorService {
             "[orchestrator] bind decision: host={} mode={} ({})",
             bind.host, bind.mode, bind.reason
         );
-        update_orchestrator_status(&self.status, &app_handle, |status| {
+        let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
+            app_handle.clone(),
+            self.pending_queries.clone(),
+            ccchan_service.clone(),
+        ));
+        update_orchestrator_status(&self.status, ui.as_ref(), |status| {
             status.bind = Some(bind.clone());
             status.port = None;
             status.lifecycle = OrchestratorLifecycle::Binding;
@@ -1071,6 +1081,7 @@ impl OrchestratorService {
             start_locks,
             session_state_machine: self.session_state_machine.clone(),
             app_handle: app_handle.clone(),
+            ui,
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
             last_request_times: Arc::new(Mutex::new(Vec::new())),
@@ -1322,8 +1333,8 @@ impl OrchestratorService {
         let started_at = self.started_at;
         let status = self.status.clone();
         let status_for_spawn_error = status.clone();
-        let app_handle_for_status = state.app_handle.clone();
-        let app_handle_for_spawn_error = app_handle_for_status.clone();
+        let ui_for_status = state.ui.clone();
+        let ui_for_spawn_error = ui_for_status.clone();
 
         // The setup thread must not wait through the whole backoff window: the WebView
         // needs to mount so users can see binding/failed state while retries continue.
@@ -1343,7 +1354,7 @@ impl OrchestratorService {
                     }
                     Err(e) => {
                         error!("[orchestrator] Failed to create tokio runtime: {}", e);
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.mark_failed(format!("Orchestrator runtime 创建失败：{e}"))
                         });
                         return;
@@ -1363,7 +1374,7 @@ impl OrchestratorService {
                             .attempt
                             .unwrap_or(0)
                             .saturating_add(1);
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.begin_attempt(attempt);
                         });
 
@@ -1376,7 +1387,7 @@ impl OrchestratorService {
                                 );
                                 update_orchestrator_status(
                                     &status,
-                                    &app_handle_for_status,
+                                    ui_for_status.as_ref(),
                                     |current| {
                                         current.record_bind_failure(
                                             attempt,
@@ -1406,7 +1417,7 @@ impl OrchestratorService {
                             error!("[orchestrator] {message}");
                             update_orchestrator_status(
                                 &status,
-                                &app_handle_for_status,
+                                ui_for_status.as_ref(),
                                 |current| current.mark_failed(message),
                             );
                             return;
@@ -1449,7 +1460,7 @@ impl OrchestratorService {
                             error!("[orchestrator] Failed to write MCP config: {}", error);
                             update_orchestrator_status(
                                 &status,
-                                &app_handle_for_status,
+                                ui_for_status.as_ref(),
                                 |current| {
                                     current.mark_failed(format!(
                                         "Orchestrator endpoint publication failed: {error}"
@@ -1465,7 +1476,7 @@ impl OrchestratorService {
                         .local_terminal_service
                         .set_orchestrator_info(port, token.clone());
 
-                    update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                    update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                         current.mark_ready(port);
                     });
 
@@ -1535,7 +1546,7 @@ impl OrchestratorService {
                             .map(|error| format!("Orchestrator server 已停止：{error}"))
                             .unwrap_or_else(|| "Orchestrator server 意外停止".to_string());
                         warn!("[orchestrator] {message}");
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.mark_failed(message)
                         });
                     }
@@ -1547,7 +1558,7 @@ impl OrchestratorService {
             let message = format!("Orchestrator 启动线程创建失败：{error}");
             update_orchestrator_status(
                 &status_for_spawn_error,
-                &app_handle_for_spawn_error,
+                ui_for_spawn_error.as_ref(),
                 |current| current.mark_failed(message.clone()),
             );
             return Err(anyhow::anyhow!(message));
@@ -2832,10 +2843,7 @@ impl McpToolHandler {
             placement: params.placement.clone(),
             parent_session_id,
         };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-launch-task", &event);
+        let _ = self.state.ui.announce_launch(&event);
 
         serde_json::json!({
             "taskId": task_id,
@@ -3510,7 +3518,7 @@ async fn collect_plan_live_sessions(
         }
     };
 
-    if let Some(panes) = query_frontend_panes(state).await {
+    if let Some(panes) = query_frontend_panes(state.ui.as_ref()).await {
         apply_pane_locations(&mut live_sessions, &panes);
     }
 
@@ -3947,7 +3955,7 @@ async fn handle_launch_task(
         // 客户端发起），父信息留空 → 顶层编号。
         parent_session_id: None,
     };
-    let _ = state.app_handle.emit("orchestrator-launch-task", &event);
+    let _ = state.ui.announce_launch(&event);
 
     let notice =
         crate::services::rest_launch_history::merge_notice(runtime.notice, degraded_notice);
@@ -4128,6 +4136,36 @@ struct SessionIdentityClearedRequest {
     old_resume_session_id: String,
 }
 
+/// `history-updated`（session-started）payload，前端契约。
+fn session_started_history_payload(
+    record_id: impl Serialize,
+    req: &SessionStartedRequest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "source": "session-started",
+        "recordId": record_id,
+        "launchId": req.launch_id,
+        "ptySessionId": req.pty_session_id,
+        "resumeSessionId": req.resume_session_id,
+        "resumeSource": "hook",
+    })
+}
+
+/// `history-updated`（session-clear）payload，前端契约。
+fn session_identity_cleared_history_payload(
+    record_id: impl Serialize,
+    req: &SessionIdentityClearedRequest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "source": "session-clear",
+        "recordId": record_id,
+        "launchId": req.launch_id,
+        "ptySessionId": req.pty_session_id,
+        "oldResumeSessionId": req.old_resume_session_id,
+        "resumeSessionId": serde_json::Value::Null,
+    })
+}
+
 impl From<TriggerNotificationRequest> for NotificationRequest {
     fn from(value: TriggerNotificationRequest) -> Self {
         Self {
@@ -4161,14 +4199,12 @@ fn normalize_ccchan_say(
 }
 
 fn emit_ccchan_say(
-    app_handle: &AppHandle,
-    ccchan_service: &CCChanService,
+    ui: &dyn ports::OrchestratorUi,
     text: &str,
     duration_ms: Option<u64>,
 ) -> std::result::Result<serde_json::Value, String> {
     let (text, duration_ms) = normalize_ccchan_say(text, duration_ms)?;
-    ccchan_service
-        .say(app_handle, text.clone(), duration_ms)
+    ui.ccchan_say(text.clone(), duration_ms)
         .map_err(|error| format!("Failed to deliver ccchan message: {error}"))?;
     Ok(serde_json::json!({
         "success": true,
@@ -4474,12 +4510,7 @@ async fn handle_ccchan_say(
         );
     }
 
-    match emit_ccchan_say(
-        &state.app_handle,
-        &state.ccchan_service,
-        &req.text,
-        req.duration_ms,
-    ) {
+    match emit_ccchan_say(state.ui.as_ref(), &req.text, req.duration_ms) {
         Ok(result) => (StatusCode::OK, Json(result)),
         Err(error) => (
             StatusCode::BAD_REQUEST,
@@ -4745,10 +4776,14 @@ fn record_live_prompt(state: &AppState, pty_session_id: &str, payload: &serde_js
     {
         debug!(%pty_session_id, %error, "hook_event: persist last prompt failed");
     }
+    emit_last_prompt(state.ui.as_ref(), pty_session_id, &prompt);
+}
+
+fn emit_last_prompt(ui: &dyn ports::OrchestratorUi, pty_session_id: &str, prompt: &str) {
     if crate::webview_reliability::webview_emits_allowed() {
-        let _ = state.app_handle.emit(
-            crate::services::SESSION_LAST_PROMPT_EVENT,
-            serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),
+        let _ = ui.emit(
+            events::SESSION_LAST_PROMPT,
+            &serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),
         );
     }
 }
@@ -4867,16 +4902,9 @@ async fn handle_session_started(
             let _ = state
                 .launch_history_service
                 .update_resume_source(record_id, "hook");
-            let _ = state.app_handle.emit(
-                "history-updated",
-                serde_json::json!({
-                    "source": "session-started",
-                    "recordId": record_id,
-                    "launchId": req.launch_id,
-                    "ptySessionId": req.pty_session_id,
-                    "resumeSessionId": req.resume_session_id,
-                    "resumeSource": "hook",
-                }),
+            let _ = state.ui.emit(
+                events::HISTORY_UPDATED,
+                &session_started_history_payload(record_id, &req),
             );
             (
                 StatusCode::OK,
@@ -4931,16 +4959,9 @@ async fn handle_session_identity_cleared(
     {
         Ok(record_id) => {
             if let Some(record_id) = record_id {
-                let _ = state.app_handle.emit(
-                    "history-updated",
-                    serde_json::json!({
-                        "source": "session-clear",
-                        "recordId": record_id,
-                        "launchId": req.launch_id,
-                        "ptySessionId": req.pty_session_id,
-                        "oldResumeSessionId": req.old_resume_session_id,
-                        "resumeSessionId": serde_json::Value::Null,
-                    }),
+                let _ = state.ui.emit(
+                    events::HISTORY_UPDATED,
+                    &session_identity_cleared_history_payload(record_id, &req),
                 );
             }
             (
@@ -5064,9 +5085,9 @@ async fn handle_plan_tag(
             if let Err(e) = record_plan_as_memory(&state, plan_id, &memory_req) {
                 warn!(plan_id, err = %e, "plan-as-memory dual write failed");
             }
-            let _ = state.app_handle.emit(
-                "plan-recorded",
-                serde_json::json!({
+            let _ = state.ui.emit(
+                events::PLAN_RECORDED,
+                &serde_json::json!({
                     "planId": plan_id,
                     "archivedPath": req.archived_path,
                 }),
@@ -5638,7 +5659,6 @@ mod tests {
     include!("orchestrator_report_idempotency_tests.rs");
     include!("orchestrator_report_request_tests.rs");
     include!("orchestrator_open_terminal_tests.rs");
-    use crate::models::WorkspaceCliEnvironmentDefaults;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// open_browser_tab 返回 tabId 前必须保证原生 webview 已存在。前端只在标签可见时

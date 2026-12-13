@@ -705,3 +705,120 @@ pub(super) fn local_runtime() -> ResolvedLaunchRuntime {
         ssh: None,
     }
 }
+
+// ============ 阶段 2 端口假实现（docs/121 §3.3） ============
+
+/// [`RecordingUi`] 记下的一次 emit。
+#[derive(Debug, Clone)]
+pub(super) struct RecordedEmit {
+    /// `emit_to` 的窗口标签；广播为 `None`。
+    pub(super) target: Option<String>,
+    pub(super) event: String,
+    /// 与 Tauri 发给前端的 JSON 文本逐字节相同。
+    pub(super) payload_json: String,
+    /// emit 发生那一刻 pending 表里的 request_id（排序后），用来断言「先登记再发」。
+    pub(super) pending_at_emit: Vec<String>,
+}
+
+impl RecordedEmit {
+    pub(super) fn payload(&self) -> serde_json::Value {
+        serde_json::from_str(&self.payload_json).expect("payload is json")
+    }
+}
+
+/// 记录型 [`ports::OrchestratorUi`]：记下每次 emit；可配置发送失败、
+/// 在 emit 内同步应答全部 pending（模拟前端在 emit 返回前就回包）、或丢弃发送端。
+#[derive(Default)]
+pub(super) struct RecordingUi {
+    pending: ports::PendingQueryMap,
+    emitted: Mutex<Vec<RecordedEmit>>,
+    fail_with: Mutex<Option<String>>,
+    reply: Mutex<Option<String>>,
+    drop_pending: AtomicBool,
+    pub(super) ccchan_says: Mutex<Vec<(String, u64)>>,
+}
+
+impl RecordingUi {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 之后的 emit 都返回 `Err(message)`（仍会被记录）。
+    pub(super) fn fail_emits(&self, message: &str) {
+        *self.fail_with.lock().unwrap() = Some(message.to_string());
+    }
+
+    /// 之后每次 emit 都用 `data` 应答当时全部 pending 查询。
+    pub(super) fn reply_with(&self, data: &str) {
+        *self.reply.lock().unwrap() = Some(data.to_string());
+    }
+
+    /// 之后每次 emit 都把 pending 表里的发送端直接丢掉（不应答）。
+    pub(super) fn drop_pending_on_emit(&self) {
+        self.drop_pending.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn emitted(&self) -> Vec<RecordedEmit> {
+        self.emitted.lock().unwrap().clone()
+    }
+
+    pub(super) fn pending_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.pending.lock().unwrap().keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    fn record(
+        &self,
+        target: Option<&str>,
+        event: &str,
+        payload_json: String,
+    ) -> std::result::Result<(), String> {
+        let pending_at_emit = self.pending_ids();
+        self.emitted.lock().unwrap().push(RecordedEmit {
+            target: target.map(str::to_string),
+            event: event.to_string(),
+            payload_json,
+            pending_at_emit: pending_at_emit.clone(),
+        });
+        if let Some(message) = self.fail_with.lock().unwrap().clone() {
+            return Err(message);
+        }
+        if self.drop_pending.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().clear();
+        }
+        if let Some(data) = self.reply.lock().unwrap().clone() {
+            for id in pending_at_emit {
+                ports::deliver_frontend_reply(&self.pending, &id, data.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ports::OrchestratorUi for RecordingUi {
+    fn emit_json(&self, event: &str, payload_json: String) -> std::result::Result<(), String> {
+        self.record(None, event, payload_json)
+    }
+
+    fn emit_json_to(
+        &self,
+        target: &str,
+        event: &str,
+        payload_json: String,
+    ) -> std::result::Result<(), String> {
+        self.record(Some(target), event, payload_json)
+    }
+
+    fn pending_queries(&self) -> &ports::PendingQueryMap {
+        &self.pending
+    }
+
+    fn ccchan_say(&self, text: String, duration_ms: u64) -> std::result::Result<(), String> {
+        self.ccchan_says.lock().unwrap().push((text, duration_ms));
+        if let Some(message) = self.fail_with.lock().unwrap().clone() {
+            return Err(message);
+        }
+        Ok(())
+    }
+}

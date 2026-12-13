@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const RESULT_MAX_BYTES: usize = 32 * 1024;
 const SAFETY_TICK: std::time::Duration = std::time::Duration::from_secs(60);
-pub(crate) const WORKFLOW_CHANGED_EVENT: &str = "workflow-changed";
+pub(crate) const WORKFLOW_CHANGED_EVENT: &str = super::events::WORKFLOW_CHANGED;
 const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 
 fn stages_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -561,10 +561,11 @@ fn finish_owned_parent(state: &AppState, workflow: &Workflow) {
 }
 
 fn emit_changed(state: &AppState, id: &str) {
-    use tauri::Emitter;
-    let _ = state
-        .app_handle
-        .emit(WORKFLOW_CHANGED_EVENT, json!({ "id": id }));
+    emit_workflow_changed(state.ui.as_ref(), id);
+}
+
+pub(super) fn emit_workflow_changed(ui: &dyn ports::OrchestratorUi, id: &str) {
+    let _ = ui.emit(WORKFLOW_CHANGED_EVENT, &json!({ "id": id }));
 }
 
 #[cfg(test)]

@@ -652,10 +652,7 @@ impl McpToolHandler {
             runtime: &runtime,
             parent_session_id,
         });
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-launch-task", &event);
+        let _ = self.state.ui.announce_launch(&event);
 
         let command_error = match command.as_deref() {
             Some(command) => submit_command_when_ready(

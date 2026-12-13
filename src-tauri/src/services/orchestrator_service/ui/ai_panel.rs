@@ -520,29 +520,12 @@ pub(super) fn ai_panel_delivery_hint(delivery: &str) -> &'static str {
 /// 复用 `pending_queries` 往返通道（前端经 `respond_orchestrator_query` 应答）。
 /// 多 webview 并存时 `queries.remove()` 天然是首个回执胜出，后到的静默丢弃。
 pub(super) async fn emit_ai_panel_change_and_await_delivery(
-    state: &AppState,
+    ui: &dyn ports::OrchestratorUi,
     operation: &str,
     panel: &AiPanel,
     display: AiPanelDisplay,
 ) -> (String, &'static str) {
     let delivery_id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    {
-        let mut queries = state
-            .pending_queries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        queries.insert(delivery_id.clone(), tx);
-    }
-
-    let remove_pending = || {
-        let mut queries = state
-            .pending_queries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        queries.remove(&delivery_id);
-    };
-
     let event = AiPanelChangedEvent {
         operation: operation.to_string(),
         panel_id: panel.panel_id.clone(),
@@ -550,19 +533,15 @@ pub(super) async fn emit_ai_panel_change_and_await_delivery(
         display,
         delivery_id: Some(delivery_id.clone()),
     };
-    if let Err(error) = state.app_handle.emit("ai-panel-changed", &event) {
-        warn!(panel_id = %panel.panel_id, err = %error, "ai panel emit failed");
-        remove_pending();
-        return ("unknown".to_string(), ai_panel_delivery_hint("unknown"));
-    }
-
-    let delivery = match tokio::time::timeout(
-        std::time::Duration::from_millis(AI_PANEL_DELIVERY_TIMEOUT_MS),
-        rx,
-    )
-    .await
-    {
-        Ok(Ok(data)) => serde_json::from_str::<serde_json::Value>(&data)
+    let query = ports::FrontendQuery {
+        event: events::AI_PANEL_CHANGED,
+        target: None,
+        request_id: delivery_id,
+        timeout: std::time::Duration::from_millis(AI_PANEL_DELIVERY_TIMEOUT_MS),
+        on_emit_error: ports::OnEmitError::Abort,
+    };
+    let delivery = match ui.query_frontend(query, &event).await {
+        Ok(data) => serde_json::from_str::<serde_json::Value>(&data)
             .ok()
             .and_then(|value| {
                 value
@@ -571,11 +550,11 @@ pub(super) async fn emit_ai_panel_change_and_await_delivery(
                     .map(str::to_string)
             })
             .unwrap_or_else(|| "unknown".to_string()),
-        Ok(Err(_)) => "unknown".to_string(),
-        Err(_) => {
-            remove_pending();
-            "unknown".to_string()
+        Err(ports::FrontendQueryError::Emit(error)) => {
+            warn!(panel_id = %panel.panel_id, err = %error, "ai panel emit failed");
+            return ("unknown".to_string(), ai_panel_delivery_hint("unknown"));
         }
+        Err(_) => "unknown".to_string(),
     };
 
     let hint = ai_panel_delivery_hint(&delivery);
@@ -656,7 +635,7 @@ impl McpToolHandler {
                     scope.project_path,
                 );
                 let (delivery, hint) = emit_ai_panel_change_and_await_delivery(
-                    &self.state,
+                    self.state.ui.as_ref(),
                     "open",
                     &panel,
                     params.display.unwrap_or_default(),
@@ -708,7 +687,7 @@ impl McpToolHandler {
                     project_path,
                 );
                 let (delivery, hint) = emit_ai_panel_change_and_await_delivery(
-                    &self.state,
+                    self.state.ui.as_ref(),
                     "update",
                     &panel,
                     params.display.unwrap_or_default(),
@@ -756,7 +735,7 @@ impl McpToolHandler {
                     display: AiPanelDisplay::Auto,
                     delivery_id: None,
                 };
-                if let Err(error) = self.state.app_handle.emit("ai-panel-changed", &event) {
+                if let Err(error) = self.state.ui.emit(events::AI_PANEL_CHANGED, &event) {
                     warn!(panel_id = %panel.panel_id, err = %error, "mcp::close_ai_panel failed to emit");
                 }
                 serde_json::json!({
@@ -863,7 +842,7 @@ impl McpToolHandler {
         );
 
         let (delivery, hint) = emit_ai_panel_change_and_await_delivery(
-            &self.state,
+            self.state.ui.as_ref(),
             "open",
             &panel,
             AiPanelDisplay::Auto,
