@@ -69,6 +69,13 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/ui/browser_tools.rs",
         "src/services/orchestrator_service/admin/runner_tools.rs",
         "src/services/orchestrator_service/admin/cursor_bridge_tools.rs",
+        "src/services/orchestrator_service/transport/router.rs",
+        "src/services/orchestrator_service/transport/auth.rs",
+        "src/services/orchestrator_service/transport/rest_launch.rs",
+        "src/services/orchestrator_service/transport/rest_sessions.rs",
+        "src/services/orchestrator_service/transport/rest_hooks.rs",
+        "src/services/orchestrator_service/transport/rest_memory.rs",
+        "src/services/orchestrator_service/transport/rest_plan.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),
