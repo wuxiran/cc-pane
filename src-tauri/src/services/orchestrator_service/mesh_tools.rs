@@ -125,6 +125,28 @@ impl McpToolHandler {
     }
 }
 
+#[tool_router(router = mesh_tool_router, vis = "pub(super)")]
+impl McpToolHandler {
+    /// Bot 通讯录：本机 Bot + 各已配对电脑上共享的 Bot（按电脑分组，含在线状态 / deviceId / 远程权限档）。
+    /// 给其中某个 Bot 发消息用 message_contact。
+    #[tool]
+    async fn list_contacts(&self, Parameters(params): Parameters<McpListContactsParams>) -> String {
+        self.list_contacts_impl(params).await
+    }
+
+    /// 给通讯录里的 Bot（本机或其他电脑）发一条消息，默认等它回复（status=done 时 reply 为回复正文）。
+    /// device 省略 = 本机；status=waiting_permission 表示对方 Bot 在等审批（由发起方电脑上的人处理）。
+    /// 转发链最多 3 跳，同一条对话回到已经过的 Bot 会被拒绝（MESH_LOOP_DETECTED）。
+    #[tool]
+    async fn message_contact(
+        &self,
+        Parameters(params): Parameters<McpMessageContactParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.message_contact_impl(params, extensions).await
+    }
+}
+
 /// 在联系人里按 (电脑, Bot) 找目标：电脑按 deviceId / 名字（不分大小写），Bot 按 id / 名字。
 pub(super) fn resolve_contact(
     contacts: &crate::services::bot_mesh::ContactsView,

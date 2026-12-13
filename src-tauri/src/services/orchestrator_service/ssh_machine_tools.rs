@@ -126,6 +126,27 @@ impl McpToolHandler {
     }
 }
 
+#[tool_router(router = ssh_machine_tool_router, vis = "pub(super)")]
+impl McpToolHandler {
+    /// 列出「设备」视图里保存的 SSH 机器（id、名称、地址、用户、标签、默认目录；不含凭据）。
+    /// 在某台机器上开终端：open_terminal_tab 传 machineId。
+    #[tool]
+    async fn list_ssh_machines(&self) -> String {
+        debug!("mcp::list_ssh_machines");
+        self.list_ssh_machines_impl()
+    }
+
+    /// 检测一台 SSH 机器：能否连上、延迟、远端系统（linux/macos/windows），以及对方是否在跑 CC-Panes
+    /// （ccPanes.baseUrl / pairingSupported）。canDeploy=true 表示可在 UI 里一键部署 CC-Panes。
+    #[tool]
+    async fn check_ssh_machine(
+        &self,
+        Parameters(params): Parameters<McpCheckSshMachineParams>,
+    ) -> String {
+        self.check_ssh_machine_impl(params).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

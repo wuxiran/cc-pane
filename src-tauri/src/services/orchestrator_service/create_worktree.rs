@@ -183,6 +183,20 @@ impl McpToolHandler {
     }
 }
 
+#[tool_router(router = create_worktree_tool_router, vis = "pub(super)")]
+impl McpToolHandler {
+    /// 建 git worktree（可选登记进工作空间）。仓库有 .ccpanes/worktree.json 时：
+    /// copyFiles 照做；setup 仅在已「始终允许」时于新终端标签执行，否则跳过并在 setup.note 说明。
+    #[tool]
+    async fn create_worktree(
+        &self,
+        Parameters(params): Parameters<McpCreateWorktreeParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.create_worktree_impl(params, extensions).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

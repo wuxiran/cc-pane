@@ -168,6 +168,46 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "cursor_bridge_tool_router",
             McpToolHandler::cursor_bridge_tool_router(),
         ),
+        (
+            "launch_profile_tool_router",
+            McpToolHandler::launch_profile_tool_router(),
+        ),
+        (
+            "mcp_config_tool_router",
+            McpToolHandler::mcp_config_tool_router(),
+        ),
+        (
+            "workspace_tool_router",
+            McpToolHandler::workspace_tool_router(),
+        ),
+        (
+            "memory_todo_skill_tool_router",
+            McpToolHandler::memory_todo_skill_tool_router(),
+        ),
+        (
+            "task_status_tool_router",
+            McpToolHandler::task_status_tool_router(),
+        ),
+        (
+            "open_terminal_tab_tool_router",
+            McpToolHandler::open_terminal_tab_tool_router(),
+        ),
+        (
+            "create_worktree_tool_router",
+            McpToolHandler::create_worktree_tool_router(),
+        ),
+        (
+            "ssh_machine_tool_router",
+            McpToolHandler::ssh_machine_tool_router(),
+        ),
+        ("mesh_tool_router", McpToolHandler::mesh_tool_router()),
+        ("bot_tool_router", McpToolHandler::bot_tool_router()),
+        ("github_tool_router", McpToolHandler::github_tool_router()),
+        (
+            "ui_files_tool_router",
+            McpToolHandler::ui_files_tool_router(),
+        ),
+        ("history_tool_router", McpToolHandler::history_tool_router()),
     ]
 }
 
