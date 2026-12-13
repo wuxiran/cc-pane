@@ -198,9 +198,10 @@ fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServ
 /// 解析任何惰性服务；`build_router` 只解析 McpHubService，且只解析一次（缺失时就地自建回退，
 /// 不写回解析器）；之后的请求——包括真正打到 Hub handler 的 `initialize`——不再解析。
 ///
-/// 注意这只覆盖 `AppState` 本身的构造：生产 `start()` 在拼 AppState 之前就已经直接解析过
-/// `cursor_bridge_hub`（填 `AppState.cursor_bridge_hub` 字段），那一次不经 `LateServices`
-/// 字段、也不在本测试范围内。
+/// 注意这只覆盖 `AppState` 结构体本身的组装：生产 `start()` 在拼 AppState **之前**已经经
+/// `late_services.cursor_bridge_hub` 解析过一次（拿不到就自建），结果直接填进
+/// `AppState.cursor_bridge_hub` 字段；`for_test` 直接新建 `CursorBridgeHub`、不走这一步。
+/// 所以本测试不代表生产 `start()` 全程零解析。
 #[tokio::test]
 async fn app_state_construction_resolves_nothing_and_build_router_resolves_mcp_hub_once() {
     let log = Arc::new(Mutex::new(Vec::new()));
