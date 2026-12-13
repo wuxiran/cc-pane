@@ -594,6 +594,61 @@ async fn rest_session_identity_lifecycle_updates_history_and_emits() {
     assert_eq!(history(&app)[1]["source"], "session-clear");
 }
 
+/// session-started 遇到已有 manual 身份：来源优先级在仓库层裁决（hook 不覆盖 manual），
+/// `history-updated` 广播落库后的 manual 值，而不是请求里的 hook 值。
+#[tokio::test]
+async fn rest_session_started_keeps_manual_identity_and_broadcasts_stored_values() {
+    let app = app_with(Arc::new(DirectiveTestBackend::default()));
+    let history = &app.state.launch_history_service;
+    let record_id = history
+        .add_with_pty_session(
+            "l1", "repo", "/repo", "pty-1", "claude", "local", None, None, None, None, None, None,
+            None, None, None, None,
+        )
+        .unwrap();
+    history
+        .update_session_id(record_id, "manual-resume")
+        .unwrap();
+    history.update_resume_source(record_id, "manual").unwrap();
+    let router = rest_router(app.state.clone());
+
+    let reply = http(
+        &router,
+        post(
+            "/api/terminal/session-started",
+            serde_json::json!({
+                "launchId": "l1", "ptySessionId": "pty-1", "resumeSessionId": "hook-resume",
+                "cliTool": "claude", "runtimeKind": "local",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "success": true, "recordId": record_id })
+    );
+    let record = history.find_by_launch_id("l1").unwrap().unwrap();
+    assert_eq!(record.resume_session_id.as_deref(), Some("manual-resume"));
+    let emitted: Vec<serde_json::Value> = app
+        .ui
+        .emitted()
+        .into_iter()
+        .filter(|emit| emit.event == events::HISTORY_UPDATED)
+        .map(|emit| emit.payload())
+        .collect();
+    assert_eq!(
+        emitted,
+        vec![serde_json::json!({
+            "source": "session-started",
+            "recordId": record_id,
+            "launchId": "l1",
+            "ptySessionId": "pty-1",
+            "resumeSessionId": "manual-resume",
+            "resumeSource": "manual",
+        })]
+    );
+}
+
 /// memory recall：projectPath 去空白后必填；结果形状固定为 context / ids / count。
 #[tokio::test]
 async fn rest_memory_recall_requires_project_path_and_returns_injection_shape() {

@@ -160,3 +160,100 @@ fn heavy_job_gate_prefers_managed_state_and_falls_back_to_passthrough() {
         &managed
     ));
 }
+
+/// 补投 future 真跑起来：leader 回到 Idle 后，排队的 worker report 投给该 worker 的 leader
+/// 会话，队列清空，并推 delivered pipe 事件（SpawnProbe 丢弃 future，测不到这条接线）。
+#[tokio::test]
+async fn idle_leader_flush_delivers_queued_report_to_its_leader() {
+    let backend = Arc::new(DirectiveTestBackend::default());
+    let app = AppState::for_test(backend.clone());
+    let service = &app.state.task_binding_service;
+    let (leader, workers) = register_directive_plan(service, &["worker-session"]);
+    let worker = service
+        .update(
+            &workers[0].id,
+            UpdateTaskBindingRequest {
+                status: Some(TaskBindingStatus::Completed),
+                completion_summary: Some("flushed summary".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(worker.parent_id.as_deref(), Some(leader.id.as_str()));
+    let handle = tokio::runtime::Handle::current();
+    install_transition_listeners(
+        &app.state,
+        app.turn_notify.clone(),
+        Arc::new(move |task| {
+            handle.spawn(task);
+        }),
+    );
+    hook(&app, "prompt-before");
+    {
+        let mut map = app.state.pending_worker_reports.lock().unwrap();
+        enqueue_pending_report_at_attempt(
+            &mut map,
+            LEADER,
+            worker.clone(),
+            0,
+            std::time::Instant::now(),
+        );
+    }
+
+    // 后端看到的 leader 状态与 hook 一致（测试后端的 apply_hook_status 只记录不改状态）。
+    backend.set_status(LEADER, SessionStatus::Idle);
+    hook(&app, "turn-end");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while backend.submits().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "补投没有送达");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let submits = backend.submits();
+    assert_eq!(submits.len(), 1, "{submits:?}");
+    assert_eq!(submits[0].0, LEADER);
+    assert!(submits[0].1.contains("flushed summary"), "{}", submits[0].1);
+    assert_eq!(pending_len(&app), 0);
+    let delivered: Vec<serde_json::Value> = app
+        .pipe_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event["phase"] == "delivered")
+        .cloned()
+        .collect();
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(delivered[0]["toSession"], LEADER);
+    assert_eq!(delivered[0]["fromBinding"], worker.id.as_str());
+    assert_eq!(delivered[0]["toBinding"], leader.id.as_str());
+}
+
+/// 回退的透传门禁经真实路由可用（acquire 直接 passthrough），且与 AppState 共用同一个令牌
+/// 句柄：轮换后旧令牌立即 401、新令牌立即通过（不是构造时对 `current()` 的快照）。
+#[tokio::test]
+async fn heavy_job_fallback_router_passes_through_and_follows_token_rotation() {
+    let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
+    let router =
+        crate::services::heavy_job_routes::router(heavy_job_gate_or_passthrough(&app.state));
+    let acquire = |token: &'static str| {
+        HttpCall::new("POST", "/acquire")
+            .token(Some(token))
+            .json(serde_json::json!({ "sessionId": "s1", "cmd": "cargo build", "wait": false }))
+    };
+
+    let granted = http(&router, acquire(TEST_TOKEN)).await;
+    assert_eq!(granted.status, StatusCode::OK);
+    assert_eq!(
+        granted.json()["outcome"],
+        "passthrough",
+        "{:?}",
+        granted.json()
+    );
+
+    app.state.token.replace("rotated-token".to_string());
+    let stale = http(&router, acquire(TEST_TOKEN)).await;
+    assert_eq!(stale.status, StatusCode::UNAUTHORIZED);
+    let fresh = http(&router, acquire("rotated-token")).await;
+    assert_eq!(fresh.status, StatusCode::OK);
+    assert_eq!(fresh.json()["outcome"], "passthrough");
+}
