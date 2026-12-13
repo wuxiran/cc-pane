@@ -82,6 +82,7 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/session/launch.rs",
         "src/services/orchestrator_service/session/launch_prompt.rs",
         "src/services/orchestrator_service/hooks/transition_listeners.rs",
+        "src/services/orchestrator_service/context.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),

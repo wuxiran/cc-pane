@@ -28,6 +28,8 @@ mod bot_tools;
 mod browser_control;
 #[path = "orchestrator_service/ui/browser_tools.rs"]
 mod browser_tools;
+#[path = "orchestrator_service/context.rs"]
+mod context;
 #[path = "orchestrator_service/create_worktree.rs"]
 mod create_worktree;
 #[path = "orchestrator_service/admin/cursor_bridge_tools.rs"]
@@ -159,6 +161,7 @@ mod workspace_tools;
 pub use ai_panel::*;
 use browser_control::*;
 use browser_tools::*;
+use context::*;
 use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
 use files_panes::*;

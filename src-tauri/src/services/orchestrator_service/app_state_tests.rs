@@ -3,7 +3,7 @@ use super::test_support::*;
 use super::*;
 
 /// `for_test` 的共享关系与 `start()` 一致：UI 端口与 AppState 共用一张 pending 表，
-/// 两个 collaboration runtime 取的是 AppState 里同一组 `Arc`。
+/// `CollabCtx` 取的是 AppState 里同一组 `Arc`。
 #[test]
 fn for_test_shares_queues_locks_and_caches_like_start() {
     let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
@@ -24,64 +24,58 @@ fn for_test_shares_queues_locks_and_caches_like_start() {
         Arc::as_ptr(&app.browser)
     ));
 
-    let reports = ReportRuntime::from_app_state(state);
+    // 2.7：ReportRuntime / DirectiveRuntime 并成 CollabCtx，每个字段仍是 AppState 里那一份。
+    let collab = CollabCtx::from_app_state(state);
     assert!(Arc::ptr_eq(
-        &reports.pending_worker_reports,
+        &collab.pending_worker_reports,
         &state.pending_worker_reports
     ));
     assert!(Arc::ptr_eq(
-        &reports.report_delivery_locks,
+        &collab.report_delivery_locks,
         &state.report_delivery_locks
     ));
     assert!(Arc::ptr_eq(
-        &reports.sent_report_keys,
+        &collab.sent_report_keys,
         &state.sent_report_keys
     ));
     assert!(Arc::ptr_eq(
-        &reports.failed_report_events,
+        &collab.failed_report_events,
         &state.failed_report_events
     ));
     assert!(Arc::ptr_eq(
-        &reports.pipe_event_service,
+        &collab.pipe_event_service,
         &state.pipe_event_service
     ));
     assert!(Arc::ptr_eq(
-        &reports.terminal_backend,
+        &collab.terminal_backend,
         &state.terminal_backend
     ));
     assert!(Arc::ptr_eq(
-        &reports.session_state_machine,
+        &collab.session_state_machine,
         &state.session_state_machine
     ));
     assert!(Arc::ptr_eq(
-        &reports.task_binding_service,
+        &collab.task_binding_service,
         &state.task_binding_service
     ));
-
-    let directives = DirectiveRuntime::from_app_state(state);
+    assert!(Arc::ptr_eq(&collab.dsh_service, &state.dsh_service));
     assert!(Arc::ptr_eq(
-        &directives.pending_directives,
+        &collab.pending_directives,
         &state.pending_directives
     ));
     assert!(Arc::ptr_eq(
-        &directives.directive_delivery_locks,
+        &collab.directive_delivery_locks,
         &state.directive_delivery_locks
     ));
+    // CollabCtx 的克隆（交给后台扫描 / 补投任务）同样共享。
+    let collab_clone = collab.clone();
     assert!(Arc::ptr_eq(
-        &directives.pipe_event_service,
-        &reports.pipe_event_service
+        &collab_clone.pending_directives,
+        &state.pending_directives
     ));
     assert!(Arc::ptr_eq(
-        &directives.terminal_backend,
-        &reports.terminal_backend
-    ));
-    assert!(Arc::ptr_eq(
-        &directives.session_state_machine,
-        &reports.session_state_machine
-    ));
-    assert!(Arc::ptr_eq(
-        &directives.task_binding_service,
-        &reports.task_binding_service
+        &collab_clone.pending_worker_reports,
+        &state.pending_worker_reports
     ));
 
     // AppState 的克隆（每个 MCP 会话、REST 请求各拿一份）仍指向同一组状态。

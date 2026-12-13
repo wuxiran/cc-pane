@@ -686,13 +686,27 @@ pub(super) fn directive_test_runtime_with_events(
     let emitter = RecordingPipeEmitter {
         events: events.clone(),
     };
-    let runtime = DirectiveRuntime {
+    let runtime = CollabCtx {
         terminal_backend: Arc::new(TerminalBackendState::new(backend)),
         session_state_machine: Arc::new(cc_panes_core::services::SessionStateMachine::new()),
         task_binding_service: service,
+        pipe_event_service: Arc::new(PipeEventService::new(Arc::new(emitter))),
+        // directive 测试不碰 report 补投；给一份独立的空队列 / 锁 / 缓存。
+        pending_worker_reports: Arc::new(Mutex::new(PendingReportMap::new())),
+        report_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
+        sent_report_keys: Arc::new(Mutex::new(SentReportCache::default())),
+        failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
+        // DshService::new 只记路径，不起进程；directive 路径从不用它。
+        dsh_service: Arc::new(cc_panes_core::services::DshService::new(&AppPaths::new(
+            Some(
+                std::env::temp_dir()
+                    .join("cc-panes-collab-ctx-test")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+        ))),
         pending_directives: Arc::new(Mutex::new(PendingDirectiveMap::new())),
         directive_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
-        pipe_event_service: Arc::new(PipeEventService::new(Arc::new(emitter))),
     };
     (runtime, events)
 }

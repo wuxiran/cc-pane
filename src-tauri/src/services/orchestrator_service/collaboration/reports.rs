@@ -69,34 +69,8 @@ fn report_delivery_key(worker: &TaskBinding, leader_session_id: &str) -> ReportD
     }
 }
 
-#[derive(Clone)]
-pub(super) struct ReportRuntime {
-    pub(super) terminal_backend: Arc<TerminalBackendState>,
-    pub(super) session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
-    pub(super) task_binding_service: Arc<crate::services::TaskBindingService>,
-    pub(super) pending_worker_reports: Arc<Mutex<PendingReportMap>>,
-    pub(super) report_delivery_locks: Arc<ReportDeliveryLocks>,
-    pub(super) sent_report_keys: Arc<Mutex<SentReportCache>>,
-    pub(super) failed_report_events: Arc<Mutex<FailedReportCache>>,
-    pub(super) pipe_event_service: Arc<PipeEventService>,
-    pub(super) dsh_service: Arc<cc_panes_core::services::DshService>,
-}
-
-impl ReportRuntime {
-    pub(super) fn from_app_state(state: &AppState) -> Self {
-        Self {
-            terminal_backend: state.terminal_backend.clone(),
-            session_state_machine: state.session_state_machine.clone(),
-            task_binding_service: state.task_binding_service.clone(),
-            pending_worker_reports: state.pending_worker_reports.clone(),
-            report_delivery_locks: state.report_delivery_locks.clone(),
-            sent_report_keys: state.sent_report_keys.clone(),
-            failed_report_events: state.failed_report_events.clone(),
-            pipe_event_service: state.pipe_event_service.clone(),
-            dsh_service: state.dsh_service.clone(),
-        }
-    }
-}
+/// 已并入 [`CollabCtx`]（docs/121 2.7）；签名逐步改为 `CollabCtx` 后删除。
+pub(super) type ReportRuntime = CollabCtx;
 
 // ============ worker report 补投队列 ============
 //

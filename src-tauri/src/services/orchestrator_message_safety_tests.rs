@@ -146,6 +146,8 @@ async fn waiting_input_reports_survive_redelivery_and_flush_once_after_idle() {
         failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
         pipe_event_service: directive_runtime.pipe_event_service,
         dsh_service: Arc::new(cc_panes_core::services::DshService::new(&paths)),
+        pending_directives: directive_runtime.pending_directives,
+        directive_delivery_locks: directive_runtime.directive_delivery_locks,
     };
     let sid = leader.session_id.as_deref().unwrap();
     backend.set_status(sid, SessionStatus::WaitingInput);

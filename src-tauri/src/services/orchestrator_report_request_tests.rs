@@ -25,6 +25,8 @@ fn report_request_fixture() -> ReportRequestFixture {
         failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
         pipe_event_service: directive_runtime.pipe_event_service,
         dsh_service: Arc::new(cc_panes_core::services::DshService::new(&paths)),
+        pending_directives: directive_runtime.pending_directives,
+        directive_delivery_locks: directive_runtime.directive_delivery_locks,
     };
     let sid = leader.session_id.as_deref().unwrap();
     backend.set_status(sid, SessionStatus::Idle);
