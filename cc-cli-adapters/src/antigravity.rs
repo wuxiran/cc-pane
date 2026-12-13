@@ -41,8 +41,11 @@
 //!
 //! 仍然不接：
 //! - `--model`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让启动直接失败。
-//! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）、hooks、
+//! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）、
 //!   `--append-system-prompt` 类能力（agy 无对应 flag）。
+//!
+//! 生命周期 hooks：每会话 staging 根的 `.agents/hooks.json`（`--add-dir` 目录的 hooks 不要求信任，
+//! 1.5.22 实测），开关按项目物化，详见 [`crate::antigravity_hooks`]。
 //! - MCP：**1.5.22 实测只读全局 `<gemini 目录>/config/mcp_config.json`**，工作区
 //!   `.agents/mcp_config.json` 不读（`agy mcp list` 为空）。注入走 [`crate::antigravity_mcp`]
 //!   的所有权收据合并；旧版本写进项目的那份按收据清理。
@@ -164,6 +167,41 @@ fn workspace_project_dir(ctx: &CliAdapterContext) -> Option<&str> {
     (!project.is_empty() && project != ctx.launch_dir()).then_some(project)
 }
 
+/// 把本次会话的 hooks 文档写进 staging（没有技能 staging 时单独建一个），返回最终的 staging 目录。
+/// 没有任何 hook 时原样返回；失败只 warn（hooks 缺失只少了状态上报，不影响启动）。
+fn stage_session_hooks(
+    ctx: &CliAdapterContext,
+    staging: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let Some(doc) = crate::antigravity_hooks::session_document(ctx) else {
+        return staging;
+    };
+    let dir = match staging {
+        Some(dir) => dir,
+        None => {
+            let dir = crate::skill_mounts::session_staging_dir(&ctx.data_dir, &ctx.session_id)?;
+            if let Some(root) = dir.parent() {
+                crate::skill_mounts::collect_retired_stagings(root, &ctx.session_id);
+            }
+            if std::fs::symlink_metadata(&dir).is_ok() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                tracing::warn!(dir = %dir.display(), %error, "antigravity: failed to create hooks staging");
+                return None;
+            }
+            dir
+        }
+    };
+    match crate::antigravity_hooks::write_session_hooks(&dir, &doc) {
+        Ok(path) => {
+            info!(session_id = %ctx.session_id, hooks = %path.display(), "antigravity: session hooks staged")
+        }
+        Err(error) => tracing::warn!(%error, "antigravity: failed to stage session hooks"),
+    }
+    Some(dir)
+}
+
 pub struct AntigravityAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -194,7 +232,9 @@ impl AntigravityAdapter {
                 supports_system_prompt: false,
                 // 工作空间启动：项目路径经 `--add-dir` 加进工作区
                 supports_workspace: true,
-                supports_project_hooks: false,
+                // 每会话 staging `.agents/hooks.json`（--add-dir 目录的 hooks 不要求信任，见
+                // antigravity_hooks）；开关物化在 `<项目>/.ccpanes/.cache/antigravity-hooks.json`
+                supports_project_hooks: true,
                 supports_issued_session_id: false,
                 supports_rpc: false,
                 supports_structured_result: false,
@@ -239,6 +279,45 @@ impl CliToolAdapter for AntigravityAdapter {
         profile.mcp.ccpanes = McpChannel::UserFile;
         profile.skills.mount = SkillMount::AddDir;
         profile
+    }
+
+    fn project_hooks(&self) -> Vec<crate::ProjectHookDefinition> {
+        crate::antigravity_hooks::project_hook_definitions()
+    }
+
+    fn get_project_hook_statuses(
+        &self,
+        project_path: &std::path::Path,
+    ) -> Result<Vec<crate::ProjectHookStatus>> {
+        crate::antigravity_hooks::project_hook_statuses(project_path)
+    }
+
+    fn sync_project_hooks(
+        &self,
+        project_path: &std::path::Path,
+        hook_binary_path: Option<&std::path::Path>,
+        desired: &std::collections::HashMap<String, bool>,
+    ) -> Result<()> {
+        crate::antigravity_hooks::sync_project_hooks(project_path, hook_binary_path, desired)
+    }
+
+    fn cleanup_project_hooks(
+        &self,
+        project_path: &std::path::Path,
+    ) -> Result<Vec<std::path::PathBuf>> {
+        crate::antigravity_hooks::cleanup_project_hooks(project_path)
+    }
+
+    fn map_cc_pane_event(&self, event: &crate::CcPaneEvent) -> Option<crate::NativeHookBinding> {
+        crate::antigravity_hooks::map_cc_pane_event(event)
+    }
+
+    fn unsupported_cc_pane_event_reason(&self, event: &crate::CcPaneEvent) -> Option<&'static str> {
+        crate::antigravity_hooks::unsupported_cc_pane_event_reason(event)
+    }
+
+    fn render_cc_pane_tool_matcher(&self, matcher: &crate::ToolMatcher) -> Option<String> {
+        Some(crate::antigravity_hooks::render_tool_matcher(matcher))
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
@@ -290,12 +369,15 @@ impl CliToolAdapter for AntigravityAdapter {
             cursor_plugin: false,
             agents_skills: true,
         };
-        if let Some(staging) = crate::skill_mounts::stage_session_skills(
+        let staging = crate::skill_mounts::stage_session_skills(
             &ctx.data_dir,
             &ctx.session_id,
             &ctx.skill_mount_paths,
             layout,
-        ) {
+        );
+        // 生命周期 hooks：同一个 staging 根的 `.agents/hooks.json`（见 antigravity_hooks）。
+        let staging = stage_session_hooks(ctx, staging);
+        if let Some(staging) = staging {
             args.push("--add-dir".to_string());
             args.push(staging.to_string_lossy().into_owned());
         }
@@ -336,12 +418,12 @@ impl CliToolAdapter for AntigravityAdapter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
 
-    fn context() -> CliAdapterContext {
+    pub(crate) fn context() -> CliAdapterContext {
         CliAdapterContext {
             session_id: "session-1".to_string(),
             project_path: "C:\\project".to_string(),
@@ -627,6 +709,42 @@ mod tests {
     }
 
     #[test]
+    fn project_hooks_are_staged_per_session_through_add_dir() {
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let adapter = AntigravityAdapter::new();
+        adapter
+            .sync_project_hooks(
+                project.path(),
+                Some(std::path::Path::new("/opt/cc-panes-cli-hook")),
+                &HashMap::new(),
+            )
+            .unwrap();
+        let mut ctx = context();
+        ctx.project_path = project.path().to_string_lossy().into_owned();
+        ctx.data_dir = data.path().to_path_buf();
+
+        let result = adapter.build_command(&ctx).unwrap();
+
+        let staging = data.path().join("skill-staging").join("session-1");
+        assert_eq!(
+            result.args,
+            vec![
+                "--add-dir".to_string(),
+                staging.to_string_lossy().into_owned()
+            ]
+        );
+        let staged: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(staging.join(".agents/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(staged["cc-panes-session-inject"]["SessionStart"].is_array());
+        assert!(staged["cc-panes-state-turn-end"]["Stop"].is_array());
+        // 项目里只有 CC-Panes 自己的缓存目录，不写 `.agents/`
+        assert!(!project.path().join(".agents").exists());
+    }
+
+    #[test]
     fn capabilities_match_v1_integration_surface() {
         let adapter = AntigravityAdapter::new();
         let info = adapter.info();
@@ -643,7 +761,7 @@ mod tests {
         assert!(caps.supports_mcp);
         assert!(!caps.supports_system_prompt);
         assert!(caps.supports_workspace);
-        assert!(!caps.supports_project_hooks);
+        assert!(caps.supports_project_hooks);
         assert!(!caps.supports_issued_session_id);
         assert!(!caps.supports_rpc);
         assert!(!caps.supports_structured_result);

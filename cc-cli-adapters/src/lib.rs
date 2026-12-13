@@ -13,6 +13,7 @@ pub use session_fork::{
 };
 
 mod antigravity;
+pub mod antigravity_hooks;
 pub mod antigravity_mcp;
 mod atomic_file;
 mod claude;

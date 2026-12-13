@@ -335,7 +335,7 @@ fn is_windows_backed_path(path: &str) -> bool {
         .is_some_and(|posix| cc_panes_paths::mnt_drive_letter(&posix).is_some())
 }
 
-fn send_session_started(
+pub(crate) fn send_session_started(
     resume_session_id: &str,
     cli_tool: &str,
     runtime_kind: &str,

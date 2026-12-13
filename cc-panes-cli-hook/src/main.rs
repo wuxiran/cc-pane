@@ -1,3 +1,4 @@
+mod antigravity;
 mod common;
 mod events;
 mod notify;
@@ -64,6 +65,13 @@ enum Commands {
 
 fn main() {
     let cli = Cli::parse();
+    // agy 的 hooks.json 协议（camelCase stdin、JSON stdout）与 Claude 不同，整体分到自己的模块。
+    if antigravity::is_active() {
+        if let Some(event_name) = cli.command.cc_pane_event_name() {
+            antigravity::run(event_name);
+            return;
+        }
+    }
     match cli.command {
         // 原有子命令（adapter 当前仍写这些名字）
         Commands::SessionStart => session_start::run(),
@@ -103,6 +111,28 @@ fn main() {
         Commands::BeforeCompact => dispatch_with_business("before-compact", DispatchKind::None),
         Commands::WaitingInput => dispatch_with_business("waiting-input", DispatchKind::None),
         Commands::Error => dispatch_with_business("error", DispatchKind::None),
+    }
+}
+
+impl Commands {
+    /// cc-pane 事件子命令的事件名（按 CLI 分发时用）；旧子命令返回 None。
+    fn cc_pane_event_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Commands::SessionInit => "session-init",
+            Commands::SessionResume => "session-resume",
+            Commands::SessionEnd => "session-end",
+            Commands::PromptBefore => "prompt-before",
+            Commands::ToolBefore => "tool-before",
+            Commands::ToolAfter => "tool-after",
+            Commands::TurnEnd => "turn-end",
+            Commands::BeforeCompact => "before-compact",
+            Commands::WaitingInput => "waiting-input",
+            Commands::Error => "error",
+            Commands::SessionStart
+            | Commands::PlanArchive
+            | Commands::Notify(_)
+            | Commands::PermissionRequest => return None,
+        })
     }
 }
 
