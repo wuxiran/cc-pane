@@ -25,6 +25,9 @@ mod mesh_tools;
 mod open_terminal_tab;
 #[path = "orchestrator_service/pending_approval.rs"]
 pub(crate) mod pending_approval;
+#[cfg(test)]
+#[path = "orchestrator_service/refactor_guard_tests.rs"]
+mod refactor_guard_tests;
 #[path = "orchestrator_service/replay_account.rs"]
 mod replay_account;
 #[path = "orchestrator_service/report_delivery_cache.rs"]
@@ -16056,8 +16059,9 @@ mod tests {
     /// unknown browser tab。依赖 Wry AppHandle，只能扫源码守住接线。
     #[test]
     fn open_browser_tab_ensures_a_webview_before_reporting_success() {
-        let source = include_str!("orchestrator_service.rs");
-        let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // 函数可能被拆分搬到 orchestrator_service/ 下任意文件，扫全部生产代码段。
+        let production = super::refactor_guard_tests::orchestrator_production_source();
+        let production = production.as_str();
         let body = production
             .split("async fn open_browser_tab(")
             .nth(1)
