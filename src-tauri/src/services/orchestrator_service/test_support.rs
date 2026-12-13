@@ -424,6 +424,19 @@ pub(super) struct DirectiveTestBackend {
     pub(super) writes: Mutex<Vec<(String, String)>>,
     pub(super) submits: Mutex<Vec<(String, String)>>,
     pub(super) provenance: Mutex<HashMap<String, cc_panes_core::models::TerminalSessionProvenance>>,
+    /// `apply_hook_status` 的每次写回，按到达顺序。
+    pub(super) hook_status_writes: Mutex<Vec<HookStatusWrite>>,
+    /// 设了它，写回时顺带记下此刻通知端口已收到几次调用（用来断言「先写回、后通知」）。
+    pub(super) notifier_probe: Mutex<Option<Arc<RecordingNotifier>>>,
+}
+
+/// [`DirectiveTestBackend`] 记下的一次 hook 状态写回。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct HookStatusWrite {
+    pub(super) session_id: String,
+    pub(super) status: SessionStatus,
+    /// 写回发生时 `notifier_probe` 已记录的通知数；未设 probe 时为 `None`。
+    pub(super) notifier_calls_before: Option<usize>,
 }
 
 impl DirectiveTestBackend {
@@ -571,6 +584,28 @@ impl TerminalBackend for DirectiveTestBackend {
                 .unwrap_or_else(|error| error.into_inner())
                 .clone(),
         })
+    }
+
+    fn apply_hook_status(
+        &self,
+        session_id: &str,
+        status: SessionStatus,
+    ) -> cc_panes_core::utils::AppResult<()> {
+        let notifier_calls_before = self
+            .notifier_probe
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|notifier| notifier.calls.lock().unwrap().len());
+        self.hook_status_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(HookStatusWrite {
+                session_id: session_id.to_string(),
+                status,
+                notifier_calls_before,
+            });
+        Ok(())
     }
 }
 
@@ -744,4 +779,5 @@ pub(super) fn local_runtime() -> ResolvedLaunchRuntime {
     }
 }
 
+pub(super) use super::test_support_app_state::*;
 pub(super) use super::test_support_recording::*;
