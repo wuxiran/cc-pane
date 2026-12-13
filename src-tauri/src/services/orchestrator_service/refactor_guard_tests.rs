@@ -104,41 +104,112 @@ fn scanned_tree_covers_declared_modules_only() {
     );
 }
 
+/// 生产代码里定义的函数（含 impl / trait 方法）与类型的标识符，按 AST 收集，
+/// 不受泛型参数、`pub(..)`、`async`、换行排版影响。
+fn defined_identifiers(modules: &[scan::ScannedModule]) -> std::collections::BTreeSet<String> {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Collector(std::collections::BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Collector {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.0.insert(item.sig.ident.to_string());
+            syn::visit::visit_item_fn(self, item);
+        }
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            self.0.insert(item.sig.ident.to_string());
+            syn::visit::visit_impl_item_fn(self, item);
+        }
+        fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+            self.0.insert(item.sig.ident.to_string());
+            syn::visit::visit_trait_item_fn(self, item);
+        }
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            self.0.insert(item.ident.to_string());
+            syn::visit::visit_item_struct(self, item);
+        }
+        fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+            self.0.insert(item.ident.to_string());
+            syn::visit::visit_item_enum(self, item);
+        }
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            self.0.insert(item.ident.to_string());
+            syn::visit::visit_item_type(self, item);
+        }
+        fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+            self.0.insert(item.ident.to_string());
+            syn::visit::visit_item_union(self, item);
+        }
+    }
+
+    let mut collector = Collector::default();
+    for module in modules {
+        collector.visit_file(&module.ast);
+    }
+    collector.0
+}
+
 /// docs/121 3.2：report / directive 队列纯逻辑、wait 观测、回执缓存与 pipe 工作空间 id
 /// 只在 `cc_panes_core::orchestration` 里有一份。桌面端再定义一份同名函数 / 类型，
-/// 两边规则就会悄悄分叉。测试辅助（`#[cfg(test)]`）不算生产代码，不受此限。
+/// 两边规则就会悄悄分叉。按 AST 标识符比对（泛型函数、impl 方法都算）；
+/// 测试辅助（`#[cfg(test)]`）不算生产代码，不受此限。
 #[test]
 fn moved_queue_and_wait_logic_has_a_single_home_in_core() {
-    let production = orchestrator_production_source();
-    for definition in [
-        "fn enqueue_pending_report_at_attempt(",
-        "fn enqueue_pending_report_with_queued_at(",
-        "fn take_pending_reports(",
-        "fn clear_pending_reports(",
-        "fn report_correlation_id(",
-        "fn report_delivery_key(",
-        "fn pending_flush_action(",
-        "fn pending_level_action(",
-        "struct PendingWorkerReport",
-        "struct BoundedReportCache",
-        "fn enqueue_pending_directive(",
-        "fn take_pending_directives(",
-        "fn clear_pending_directives(",
-        "fn prune_expired_pending_directives(",
-        "fn resolve_directive_targets(",
-        "struct PendingDirective",
-        "enum DirectiveKind",
-        "fn observe_wait_status(",
-        "fn wait_for_session_with_query(",
-        "fn normalized_wait_timeout_ms(",
-        "struct WaitForSessionResult",
-        "fn pipe_workspace_id(",
+    let modules = orchestrator_modules();
+    let defined = defined_identifiers(&modules);
+    // 自检：标识符收集确实看到了泛型函数与 impl 方法。
+    for known in ["backend_call_for_state", "from_app_state", "CollabCtx"] {
+        assert!(defined.contains(known), "标识符收集漏掉了 `{known}`");
+    }
+    for name in [
+        "enqueue_pending_report_at_attempt",
+        "enqueue_pending_report_with_queued_at",
+        "take_pending_reports",
+        "clear_pending_reports",
+        "dropped_pending_report",
+        "pending_report_expired",
+        "report_correlation_id",
+        "report_delivery_key",
+        "is_delivery_failure_reason",
+        "pending_flush_action",
+        "pending_level_action",
+        "PendingWorkerReport",
+        "PendingReportMap",
+        "DroppedPendingReport",
+        "PendingEnqueueResult",
+        "PendingReportBatch",
+        "PendingFlushAction",
+        "BoundedReportCache",
+        "ReportDeliveryKey",
+        "SentReportCache",
+        "FailedReportCache",
+        "enqueue_pending_directive",
+        "take_pending_directives",
+        "clear_pending_directives",
+        "prune_expired_pending_directives",
+        "pending_directive_expired",
+        "resolve_directive_targets",
+        "PendingDirective",
+        "PendingDirectiveMap",
+        "PendingDirectiveBatch",
+        "DirectiveEnqueueResult",
+        "DiscardedDirective",
+        "DirectiveTarget",
+        "DirectiveKind",
+        "TabMessageRoute",
+        "observe_wait_status",
+        "wait_for_session_with_query",
+        "normalized_wait_timeout_ms",
+        "WaitObservation",
+        "WaitForSessionResult",
+        "pipe_workspace_id",
     ] {
         assert!(
-            !production.contains(definition),
-            "`{definition}` 又在 orchestrator_service 里定义了一份；它属于 cc_panes_core::orchestration"
+            !defined.contains(name),
+            "`{name}` 又在 orchestrator_service 里定义了一份；它属于 cc_panes_core::orchestration"
         );
     }
+    let production = orchestrator_production_source();
     for module in [
         "cc_panes_core::orchestration::report_queue",
         "cc_panes_core::orchestration::report_delivery_cache",
