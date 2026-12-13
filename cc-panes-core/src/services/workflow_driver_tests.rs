@@ -604,6 +604,12 @@ async fn driver_recovers_claims_before_dispatching() {
     let failed = f.task(&fail, 0, "f");
     assert_eq!(failed.binding_id.as_deref(), Some(orphan.id.as_str()));
     assert_eq!(failed.error.as_deref(), Some("interrupted during launch"));
+    // Re-dispatching a released task changes nothing persisted in that pass
+    // (the stage was already running) but is still announced.
+    eventually("release announced", || {
+        f.events().contains(&changed(&release))
+    })
+    .await;
 
     // The adopted child's terminal status wakes the driver through the observer.
     f.finish(&adopted.id, TaskBindingStatus::Completed, "ok");
@@ -611,6 +617,51 @@ async fn driver_recovers_claims_before_dispatching() {
         f.workflow(&adopt).status == WorkflowStatus::Done
     })
     .await;
+    stop(cancel, handle).await;
+}
+
+/// Recovery runs before the first advance: a claim that recovery fails must stop
+/// its stage before a sibling can be dispatched.
+#[tokio::test]
+async fn failed_recovery_stops_the_stage_before_siblings_dispatch() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Siblings",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "half", "prompt": "h" },
+            { "key": "next", "prompt": "n" },
+        ]}]}),
+    );
+    let outcome = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    // Crash: 'half' got a receipt but no session; 'next' was never claimed.
+    child_binding(
+        &f.driver.bindings,
+        &wf,
+        "receipt",
+        Some(outcome.jobs[0].receipt_metadata()),
+    );
+    f.age_claims(11);
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET status = 'pending' WHERE task_key = 'next'",
+            [],
+        )
+        .unwrap();
+
+    let (cancel, handle) = f.spawn();
+    eventually("workflow failed", || {
+        f.workflow(&wf).status == WorkflowStatus::Failed
+    })
+    .await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    assert_eq!(f.task(&wf, 0, "next").status, WorkflowTaskStatus::Pending);
     stop(cancel, handle).await;
 }
 
