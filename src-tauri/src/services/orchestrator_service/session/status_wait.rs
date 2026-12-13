@@ -332,7 +332,7 @@ where
 }
 
 pub(super) async fn query_session_status_for_automatic_submit(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     session_id: &str,
 ) -> std::result::Result<Option<SessionStatus>, String> {
     let sid = session_id.to_string();

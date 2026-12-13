@@ -1,5 +1,5 @@
 struct ReportRequestFixture {
-    runtime: ReportRuntime,
+    runtime: CollabCtx,
     backend: Arc<DirectiveTestBackend>,
     worker_id: String,
     leader_id: String,
@@ -15,7 +15,7 @@ fn report_request_fixture() -> ReportRequestFixture {
         directive_test_runtime_with_events(backend.clone(), service.clone());
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(Some(temp.path().to_string_lossy().into_owned()));
-    let runtime = ReportRuntime {
+    let runtime = CollabCtx {
         terminal_backend: directive_runtime.terminal_backend,
         session_state_machine: directive_runtime.session_state_machine,
         task_binding_service: service,
@@ -25,6 +25,8 @@ fn report_request_fixture() -> ReportRequestFixture {
         failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
         pipe_event_service: directive_runtime.pipe_event_service,
         dsh_service: Arc::new(cc_panes_core::services::DshService::new(&paths)),
+        pending_directives: directive_runtime.pending_directives,
+        directive_delivery_locks: directive_runtime.directive_delivery_locks,
     };
     let sid = leader.session_id.as_deref().unwrap();
     backend.set_status(sid, SessionStatus::Idle);

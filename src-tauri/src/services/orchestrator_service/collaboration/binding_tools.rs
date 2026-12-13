@@ -84,7 +84,7 @@ impl McpToolHandler {
         };
 
         match worker_report_requests::update_binding_and_notify(
-            ReportRuntime::from_app_state(&self.state),
+            CollabCtx::from_app_state(&self.state),
             &task_id,
             req,
         ) {
@@ -147,8 +147,7 @@ impl McpToolHandler {
     ) -> String {
         info!(worker_id = %params.worker_id, "mcp::report_to_leader");
         let result =
-            worker_report_requests::report(ReportRuntime::from_app_state(&self.state), params)
-                .await;
+            worker_report_requests::report(CollabCtx::from_app_state(&self.state), params).await;
         serde_json::to_string(&result).unwrap_or_else(|error| format!("错误: 序列化失败: {error}"))
     }
 
@@ -200,7 +199,14 @@ impl McpToolHandler {
             &params.options,
             params.recommended.as_deref(),
         );
-        match worker_supervision::notify_leader(&self.state, &leader_id, &worker, text).await {
+        match worker_supervision::notify_leader(
+            &CollabCtx::from_app_state(&self.state),
+            &leader_id,
+            &worker,
+            text,
+        )
+        .await
+        {
             Ok(()) => reply(serde_json::json!({
                 "sent": true,
                 "next": "结束本轮等待：leader 会用 [leader-directive] 回答你。不要用 AskUserQuestion，也不要轮询。",
@@ -335,7 +341,7 @@ impl McpToolHandler {
             }
         };
 
-        let runtime = DirectiveRuntime::from_app_state(&self.state);
+        let runtime = CollabCtx::from_app_state(&self.state);
         let submit = params.submit.unwrap_or(true);
         for target in targets {
             let Some(session_id) = target.session_id.clone() else {

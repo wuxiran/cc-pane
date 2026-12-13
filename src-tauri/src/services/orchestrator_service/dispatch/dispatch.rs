@@ -466,36 +466,6 @@ impl McpToolHandler {
             .map_err(|error| format!("回填任务派发会话失败: {}", error))
     }
 
-    /// Attach the PTY as soon as the launcher has created it.
-    ///
-    /// `dispatch_task` performs a second, metadata-complete update after
-    /// `launch_task` returns. This earlier update closes the window in which a
-    /// very short-lived worker could emit `terminal-exit` while its durable
-    /// binding still had no session id.
-    pub(super) fn mark_dispatch_binding_started(
-        &self,
-        binding_id: &str,
-        session_id: &str,
-    ) -> std::result::Result<TaskBinding, String> {
-        let existing = self
-            .state
-            .task_binding_service
-            .get(binding_id)
-            .map_err(|error| format!("查询任务派发绑定失败: {}", error))?
-            .ok_or_else(|| format!("TaskBinding '{}' 不存在", binding_id))?;
-        self.state
-            .task_binding_service
-            .update(
-                binding_id,
-                UpdateTaskBindingRequest {
-                    session_id: Some(session_id.to_string()),
-                    status: dispatch_running_status(existing.status),
-                    ..Default::default()
-                },
-            )
-            .map_err(|error| format!("提前回填任务派发会话失败: {}", error))
-    }
-
     fn mark_dispatch_binding_failed(&self, binding_id: &str, launch_error: &str) {
         if let Err(error) = self.state.task_binding_service.update(
             binding_id,
@@ -508,6 +478,35 @@ impl McpToolHandler {
             warn!(binding_id, err = %error, "mcp::dispatch_task failed to mark TaskBinding failed");
         }
     }
+}
+
+/// Attach the PTY as soon as the launcher has created it.
+///
+/// `dispatch_task` performs a second, metadata-complete update after
+/// `launch_task` returns. This earlier update closes the window in which a
+/// very short-lived worker could emit `terminal-exit` while its durable
+/// binding still had no session id.
+pub(super) fn mark_dispatch_binding_started(
+    state: &AppState,
+    binding_id: &str,
+    session_id: &str,
+) -> std::result::Result<TaskBinding, String> {
+    let existing = state
+        .task_binding_service
+        .get(binding_id)
+        .map_err(|error| format!("查询任务派发绑定失败: {}", error))?
+        .ok_or_else(|| format!("TaskBinding '{}' 不存在", binding_id))?;
+    state
+        .task_binding_service
+        .update(
+            binding_id,
+            UpdateTaskBindingRequest {
+                session_id: Some(session_id.to_string()),
+                status: dispatch_running_status(existing.status),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| format!("提前回填任务派发会话失败: {}", error))
 }
 
 fn dispatch_running_status(status: TaskBindingStatus) -> Option<TaskBindingStatus> {

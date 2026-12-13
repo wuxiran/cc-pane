@@ -1,5 +1,5 @@
-//! 启动 CLI 会话（docs/121 1.14）：launch_task 工具、父会话推导与 tasks 表登记、
-//! 建会话（带截止时间与晚到回收）和智能提交。
+//! 启动 CLI 会话（docs/121 1.14）：launch_task 工具（管线在 `launch_service.rs`，2.8）、
+//! 父会话推导与 tasks 表登记、建会话（带截止时间与晚到回收）和智能提交。
 use super::*;
 
 pub(super) fn parse_provider_selection(
@@ -13,66 +13,77 @@ pub(super) fn parse_provider_selection(
     }
 }
 
+/// 推导 parent_session_id：当前调用是否来自某个已知 CLI 实例。
+/// caller_launch_id 由 MCP URL query 注入；外部 Claude Code 或 REST 直连时为
+/// None，结果落到顶层。launch_task、open_terminal_tab 与派发归属共用。
+pub(super) fn resolve_parent_session(
+    state: &AppState,
+    caller_launch_id: Option<String>,
+) -> Option<String> {
+    let caller_launch_id = caller_launch_id?;
+    // daemon 模式下会话建在 daemon 进程，必须走 backend 反查；失败再退回
+    // launch_history DB（跨进程持久，但异步 backfill 可能尚未落库）。
+    if let Some(session_id) = state
+        .terminal_backend
+        .backend()
+        .find_session_id_by_launch_id(&caller_launch_id)
+        .ok()
+        .flatten()
+    {
+        return Some(session_id);
+    }
+
+    match state
+        .launch_history_service
+        .find_by_launch_id(&caller_launch_id)
+    {
+        Ok(Some(rec)) => rec.pty_session_id,
+        Ok(None) => {
+            debug!(
+                caller_launch_id = %caller_launch_id,
+                "mcp::launch: caller launch_id has no live session or history record yet"
+            );
+            None
+        }
+        Err(error) => {
+            warn!(
+                caller_launch_id = %caller_launch_id,
+                err = %error,
+                "mcp::launch: failed to look up caller launch record"
+            );
+            None
+        }
+    }
+}
+
+/// 记录 `launching` 任务状态（`get_task_status(taskId)` / `/api/task-status` 的数据源）并清理旧任务。
+pub(super) fn record_launching_task(state: &AppState, task_id: &str, session_id: &str) {
+    let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    cleanup_stale_tasks(&mut tasks);
+    tasks.insert(
+        task_id.to_string(),
+        TaskStatus {
+            task_id: task_id.to_string(),
+            session_id: session_id.to_string(),
+            status: "launching".to_string(),
+            error: None,
+            created_at: std::time::Instant::now(),
+        },
+    );
+}
+
 impl McpToolHandler {
-    /// 推导 parent_session_id：当前 MCP 调用是否来自某个已知 CLI 实例。
-    /// caller_launch_id 由 URL query 注入；外部 Claude Code 或 REST 直连时为
-    /// None，结果落到顶层。launch_task 与 open_terminal_tab 共用。
+    /// 见 [`resolve_parent_session`]。
     pub(super) fn resolve_parent_session_from_caller(
         &self,
         caller_launch_id: Option<String>,
     ) -> Option<String> {
-        let caller_launch_id = caller_launch_id?;
-        // daemon 模式下会话建在 daemon 进程，必须走 backend 反查；失败再退回
-        // launch_history DB（跨进程持久，但异步 backfill 可能尚未落库）。
-        if let Some(session_id) = self
-            .state
-            .terminal_backend
-            .backend()
-            .find_session_id_by_launch_id(&caller_launch_id)
-            .ok()
-            .flatten()
-        {
-            return Some(session_id);
-        }
-
-        match self
-            .state
-            .launch_history_service
-            .find_by_launch_id(&caller_launch_id)
-        {
-            Ok(Some(rec)) => rec.pty_session_id,
-            Ok(None) => {
-                debug!(
-                    caller_launch_id = %caller_launch_id,
-                    "mcp::launch: caller launch_id has no live session or history record yet"
-                );
-                None
-            }
-            Err(error) => {
-                warn!(
-                    caller_launch_id = %caller_launch_id,
-                    err = %error,
-                    "mcp::launch: failed to look up caller launch record"
-                );
-                None
-            }
-        }
+        resolve_parent_session(&self.state, caller_launch_id)
     }
 
-    /// 记录 `launching` 任务状态（get_task_status(taskId) 的数据源）并清理旧任务。
+    /// 见 [`record_launching_task`]。
     pub(super) fn record_launching_task(&self, task_id: &str, session_id: &str) {
-        let mut tasks = self.state.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        cleanup_stale_tasks(&mut tasks);
-        tasks.insert(
-            task_id.to_string(),
-            TaskStatus {
-                task_id: task_id.to_string(),
-                session_id: session_id.to_string(),
-                status: "launching".to_string(),
-                error: None,
-                created_at: std::time::Instant::now(),
-            },
-        );
+        record_launching_task(&self.state, task_id, session_id);
     }
 }
 
@@ -83,7 +94,7 @@ impl McpToolHandler {
     #[tool]
     pub(super) async fn launch_task(
         &self,
-        Parameters(mut params): Parameters<McpLaunchTaskParams>,
+        Parameters(params): Parameters<McpLaunchTaskParams>,
         extensions: Extensions,
     ) -> String {
         if params.parent_binding_id.is_some() || params.parent_session_id.is_some() {
@@ -97,385 +108,13 @@ impl McpToolHandler {
         // 在写 MCP URL 时附带）。读不到时调用方可能不是 cc-pane 启动的 Claude（外部
         // claude code、REST、测试），此时父信息留空 → 顶层编号。
         let caller_launch_id = caller_launch_id_from_extensions(&extensions);
-
-        // 参数校验：prompt 和 resumeId 互斥，必须且只能提供其一
-        if params.prompt.is_some() && params.resume_id.is_some() && !params.allow_resume_with_prompt
-        {
-            return "错误: prompt 和 resumeId 互斥，不能同时提供".to_string();
-        }
-        if params.resume_id.is_some() && params.fork_session_id.is_some() {
-            return "错误: resumeId 和 forkSessionId 互斥，不能同时提供".to_string();
-        }
-        if params.prompt.is_none() && params.resume_id.is_none() && params.fork_session_id.is_none()
-        {
-            return "错误: 必须提供 prompt、resumeId 或 forkSessionId 其中之一".to_string();
-        }
-        if let Some(fork_session_id) = params.fork_session_id.as_mut() {
-            *fork_session_id = fork_session_id.trim().to_string();
-            if !cc_cli_adapters::is_valid_fork_session_id(fork_session_id) {
-                return "错误: forkSessionId 不是合法的会话 ID".to_string();
-            }
-        }
-        if params
-            .prompt
-            .as_deref()
-            .is_some_and(|prompt| prompt.trim().is_empty())
-        {
-            return "错误: prompt 不能为空".to_string();
-        }
-        if params
-            .resume_id
-            .as_deref()
-            .is_some_and(|resume_id| resume_id.trim().is_empty())
-        {
-            return "错误: resumeId 不能为空".to_string();
-        }
-        if let Some(resume_id) = params.resume_id.as_mut() {
-            *resume_id = resume_id.trim().to_string();
-        }
-
-        // 白名单校验（DB 项目 + 工作空间项目）
-        if !is_project_registered(&self.state, &params.project_path) {
-            return format!("错误: 项目路径 '{}' 未注册", params.project_path);
-        }
-
-        let project_context = resolve_project_launch_context(
-            &params.project_path,
-            params.workspace_name.as_deref(),
-            params.profile_id.as_deref(),
-            &self.state.workspace_service,
-        );
-        let yolo_mode = match dispatch_permission_yolo_mode(params.permission_mode.as_deref()) {
-            Ok(mode) => mode,
-            Err(error) => return format!("错误: {}", error),
-        };
-
-        let provider_selection =
-            match parse_provider_selection(params.provider_selection.as_deref()) {
-                Ok(selection) => selection,
-                Err(error) => return format!("错误: {}", error),
-            };
-
-        // resume / fork 回到源会话当时的账号（调用方没点名时）。账号已删除不在这里兜底：
-        // 解析层会报 PROVIDER_ACCOUNT_NOT_FOUND，下面原样返回。
-        replay_account::replay_recorded_account(
-            &self.state.launch_history_service,
-            params
-                .resume_id
-                .as_deref()
-                .or(params.fork_session_id.as_deref()),
-            provider_selection,
-            &mut params.provider_id,
-            &mut params.provider_account_id,
-        );
-
-        // 工作空间和项目绑定由共享解析器决定；Provider、模型和推理强度仍由 TerminalService 解析。
-        let ws_name = project_context.workspace_name.clone();
-        let ws_path = project_context.workspace_path.clone();
-        debug!(workspace = ?ws_name, path = ?ws_path, profile = ?project_context.launch_profile_id, "mcp::launch_task resolved launch context");
-
-        let task_id = uuid::Uuid::new_v4().to_string();
-        // launch_id 同时用作 history.project_id（`find_by_launch_id` 的查询键）。
-        // 必须在 create_session 之前生成，作为 `?launchId=` 注入子 Claude 的 MCP URL；
-        // 这样子 Claude 后续调 launch_task 时我们才能反查到它，串成 #N.M.K 的级联。
-        let child_launch_id = format!("orch-{}", uuid::Uuid::new_v4());
-        let project_id = child_launch_id.clone();
-        let project_name = std::path::Path::new(&params.project_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(params.project_path.as_str())
-            .to_string();
-
-        // 解析 CLI 工具类型
-        let cli_tool = match parse_launch_cli_tool(
-            self.state.local_terminal_service.cli_registry(),
-            params.cli_tool.as_deref(),
-        ) {
-            Ok(tool) => tool,
-            Err(error) => return format!("错误: {}", error),
-        };
-        let requested_cli_tool = params
-            .cli_tool
-            .as_ref()
-            .map(|_| cli_tool.as_id().to_string());
-
-        let runtime = match resolve_launch_runtime(
-            &params.project_path,
-            ws_name.as_deref(),
-            Some(cli_tool.as_id()),
-            params.runtime_kind.as_deref(),
-            params
-                .resume_id
-                .as_deref()
-                .or(params.fork_session_id.as_deref()),
-            &self.state,
-        ) {
-            Ok(runtime) => runtime,
-            Err(error) => return format!("错误: {}", error),
-        };
-
-        let launch_cwd =
-            match resolve_runtime_launch_cwd(&params.project_path, params.cwd.as_deref(), &runtime)
-            {
-                Ok(cwd) => cwd,
-                Err(error) => return format!("错误: {}", error),
-            };
-
-        // 分叉：适配器按 forkSessionId 生成原生分叉启动（claude `--resume <id> --fork-session`、
-        // codex `fork <id>`）。不设 resume_id——子会话有自己的 ID，重启时恢复的是子会话。
-        if let Some(fork_session_id) = params.fork_session_id.clone() {
-            if !cc_cli_adapters::supports_session_fork(cli_tool.as_id()) {
-                return format!(
-                    "错误: CLI '{}' 不支持分叉（目前支持 claude、codex）",
-                    cli_tool.as_id()
-                );
-            }
-            if let Err(error) = validate_fork_runtime(&self.state, &fork_session_id, &runtime) {
-                return format!("错误: {}", error);
-            }
-            let options = params.adapter_options.get_or_insert_with(HashMap::new);
-            options.insert(
-                "forkSessionId".to_string(),
-                serde_json::Value::String(fork_session_id),
-            );
-            options.insert(
-                "forkCwd".to_string(),
-                serde_json::Value::String(launch_cwd.clone()),
-            );
-        }
-
-        // 放在分叉校验之后：超长 prompt 会落盘，校验不过就不该留下没人清理的文件。
-        let prompt_delivery = prepare_launch_prompt(
-            &params.project_path,
-            &task_id,
-            if is_resume && !params.allow_resume_with_prompt {
-                None
-            } else {
-                params.prompt
-            },
-            self.state.terminal_backend.kind(),
-        );
-
-        let launch_profile_id = match resolve_orchestrator_launch_profile(
-            &self.state.launch_profile_service,
-            project_context.launch_profile_id.as_deref(),
-            cli_tool.as_id(),
-            runtime.kind.as_str(),
-            yolo_mode,
-            self.state
-                .settings_service
-                .get_settings()
-                .orchestrator
-                .allow_mcp_yolo_profiles,
-        ) {
-            Ok(profile) => profile,
-            Err(error) => return format!("错误: {}", error),
-        };
-
-        // backfill 起始时刻在 create_launch_session_with_backfill_start 里、创建 PTY 之前捕获：
-        // 本地 Windows / WSL Codex 不装 hook，靠 run_launch_history_backfill 启动后扫
-        // ~/.codex/sessions 反查 rollout id 回填。
-
-        // 创建 PTY 会话（resume 时传 resume_id）
-        // 把 child_launch_id 传进去，TerminalService 会写入 CC_PANES_LAUNCH_ID
-        // 环境变量并把它附在 ccpanes MCP URL 的 `?launchId=` 上，让子 Claude
-        // 之后再调 launch_task 时能被识别为本会话的 caller。
-        //
-        // 出生锚点同理必须在此预分配：PTY 建在前端决定落点之前，缺锚点的会话
-        // 重启后无法被自动接管，且凭证不可改写、永远补不回来。
-        let birth_anchors = mint_birth_anchors();
-        let mut create_request = CoreCreateSessionRequest {
-            launch_id: Some(child_launch_id.clone()),
-            project_path: params.project_path.clone(),
-            launch_cwd: Some(launch_cwd.clone()),
-            cols: 120,
-            rows: 30,
-            workspace_name: None,
-            provider_id: params.provider_id.clone(),
-            provider_account_id: params.provider_account_id.clone(),
-            model_id: params.model_id.clone(),
-            provider_selection,
-            launch_profile_id: None,
-            workspace_path: None,
-            workspace_snapshot_id: None,
-            // layout 由前端解析，后端此刻不可知；见 handle_launch_task 同处注释。
-            origin_layout_id: None,
-            origin_tab_id: Some(birth_anchors.tab_id.clone()),
-            origin_terminal_pane_id: Some(birth_anchors.terminal_pane_id.clone()),
-            expected_saved_session_id: None,
-            launch_claude: cli_tool != CliTool::None,
-            cli_tool,
-            resume_id: params.resume_id.clone(),
-            skip_mcp: false,
-            append_system_prompt: None,
-            initial_prompt: prompt_delivery.initial_prompt,
-            yolo_mode,
-            adapter_options: params.adapter_options.clone(),
-            extra_env: dispatch_task_environment(
-                params.dispatch_binding_id.as_deref(),
-                params.dispatch_task_id.as_deref(),
-            ),
-            ssh: runtime.ssh.clone(),
-            wsl: runtime.wsl.clone(),
-        };
-        apply_project_launch_context_to_request(&mut create_request, &project_context);
-        create_request.launch_profile_id = launch_profile_id.clone();
-        let ((session_id, resolved_model_id, resolved_provider), backfill_after_ts) =
-            match create_launch_session_with_backfill_start(
-                self.state.terminal_backend.clone(),
-                Some(self.state.session_restore_service.clone()),
-                self.state.session_creator.clone(),
-                create_request,
-                prompt_delivery.deferred_prompt,
-                PASTE_READY_WAIT_TIMEOUT,
-            )
+        match LaunchService::new(&self.state)
+            .launch(LaunchSpec::from_mcp(params, caller_launch_id))
             .await
-            {
-                Ok(created) => created,
-                Err(e) => {
-                    error!(err = %e, "mcp::launch_task failed to create session");
-                    let runtime_notice = runtime
-                        .notice
-                        .as_deref()
-                        .map(|notice| format!("{} ", notice))
-                        .unwrap_or_default();
-                    return format!("错误: 创建会话失败: {}{}", runtime_notice, e);
-                }
-            };
-
-        // Persist the session association before the remaining launch-history
-        // and frontend work. The final dispatch_task update below still writes
-        // the complete envelope and is intentionally retained as a retry path.
-        if let Some(binding_id) = params.dispatch_binding_id.as_deref() {
-            if let Err(error) = self.mark_dispatch_binding_started(binding_id, &session_id) {
-                warn!(
-                    binding_id,
-                    session_id,
-                    err = %error,
-                    "mcp::launch_task could not persist early dispatch binding"
-                );
-            }
-        }
-
-        if let Err(error) = self
-            .state
-            .history_watch_manager
-            .on_session_created(&session_id, &params.project_path)
         {
-            warn!(session_id = %session_id, err = %error, "mcp::launch_task failed to start local history watcher");
+            Ok(outcome) => outcome.mcp_json(),
+            Err(error) => error.mcp_message(),
         }
-
-        // 记录任务状态 + 清理旧任务
-        self.record_launching_task(&task_id, &session_id);
-
-        // 同步落 launch_history 行：project_id 就是 child_launch_id，pty_session_id
-        // 一并写入。这样如果子 Claude 启动后立即再调 launch_task，
-        // `find_by_launch_id(child_launch_id)` 能直接命中并拿到 pty_session_id，
-        // 从而把孙标签认成 #N.M.K。
-        // 这是后端 in-process 路径，不走 GUI 的 `historyService.add` 异步流。
-        //
-        // 极窄竞态（已知，不阻塞合并）：`create_session` 已经把 PTY spawn 起来；
-        // 子 Claude 进程理论上可以在我们 INSERT 之前就发出第一次 launch_task。
-        // 实测窗口 = "SQLite 同步 insert（亚毫秒）" vs "子进程冷启动到能发 MCP
-        // 请求（秒级）"，相差两个数量级。如果未来出现"孙标签偶发降级到顶层"
-        // 的现场，再考虑把 history 写入提前到 spawn 之前（需要 launch_id ↔
-        // pty_session_id 的内存映射，或把 insert 移进 TerminalService 内部）。
-        let provider_selection_str = params.provider_selection.as_deref();
-        let wsl_distro = runtime.wsl.as_ref().and_then(|wsl| wsl.distro.as_deref());
-        if let Err(error) = self.state.launch_history_service.add_with_pty_session(
-            &child_launch_id,
-            &project_name,
-            &params.project_path,
-            &session_id,
-            cli_tool.as_id(),
-            runtime.kind.as_str(),
-            wsl_distro,
-            ws_name.as_deref(),
-            ws_path.as_deref(),
-            Some(&launch_cwd),
-            resolved_provider.provider_id.as_deref(),
-            resolved_provider.account_id.as_deref(),
-            resolved_model_id.as_deref(),
-            provider_selection_str,
-            launch_profile_id.as_deref(),
-            None,
-        ) {
-            warn!(
-                child_launch_id = %child_launch_id,
-                err = %error,
-                "mcp::launch_task: failed to insert launch_history; grandchild numbering may degrade"
-            );
-        }
-
-        // 本地 / WSL Codex 经 orchestrator 启动时不装 hook、不会自报 resume_session_id，
-        // 也不走 GUI 的 startLaunchHistoryBackfill。这里补一个后端兜底回填：扫
-        // ~/.codex/sessions 反查刚生成的 rollout id 回填 + emit history-updated，让 reload
-        // 能自动恢复。仅新会话（无 resume_id）需要；resume 启动本就带 id。
-        spawn_codex_launch_history_backfill_if_needed(
-            self.state.session_creator.as_ref(),
-            self.state.launch_history_service.clone(),
-            cli_tool,
-            params.resume_id.as_deref(),
-            runtime.kind.as_str(),
-            wsl_distro,
-            &child_launch_id,
-            &session_id,
-            &params.project_path,
-            &launch_cwd,
-            &backfill_after_ts,
-        );
-
-        // 通知前端
-        // 推导 parent_session_id：当前 MCP 调用是否来自某个已知 Claude 实例。
-        // caller_launch_id 由 URL query 注入；外部 Claude Code 或 REST 直连时为
-        // None，结果落到顶层。
-        let parent_session_id = self.resolve_parent_session_from_caller(caller_launch_id);
-
-        let event = OrchestratorLaunchEvent {
-            task_id: task_id.clone(),
-            session_id: session_id.clone(),
-            project_path: params.project_path.clone(),
-            launch_cwd: Some(launch_cwd),
-            project_id,
-            workspace_name: ws_name,
-            provider_id: resolved_provider.provider_id.clone(),
-            provider_account_id: resolved_provider.account_id.clone(),
-            model_id: resolved_model_id.clone(),
-            provider_selection: params.provider_selection.clone(),
-            launch_profile_id: launch_profile_id.clone(),
-            workspace_path: ws_path,
-            title: params.title.clone(),
-            resume_id: params.resume_id.clone(),
-            pane_id: params.pane_id.clone(),
-            layout_id: params.layout_id.clone(),
-            layout_name: params.layout_name.clone(),
-            tab_id: Some(birth_anchors.tab_id),
-            terminal_pane_id: Some(birth_anchors.terminal_pane_id),
-            cli_tool: requested_cli_tool,
-            runtime_kind: runtime.kind.as_str().to_string(),
-            runtime_source: runtime.source.to_string(),
-            notice: runtime.notice.clone(),
-            wsl: runtime.wsl.clone(),
-            ssh: runtime.ssh.clone(),
-            placement: params.placement.clone(),
-            parent_session_id,
-        };
-        let _ = self.state.ui.announce_launch(&event);
-
-        serde_json::json!({
-            "taskId": task_id,
-            "sessionId": session_id,
-            "launchId": child_launch_id,
-            "status": "launching",
-            "runtimeKind": runtime.kind.as_str(),
-            "runtimeSource": runtime.source,
-            "profileId": launch_profile_id,
-            "notice": runtime.notice,
-            // 实际用的供应商和账号（成对）；dispatch_task 把它们写进派发信封，重派时回到同一对。
-            "providerId": resolved_provider.provider_id,
-            "providerAccountId": resolved_provider.account_id
-        })
-        .to_string()
     }
 }
 

@@ -27,8 +27,8 @@ fn registered_project(app: &TestApp) -> String {
 
 /// 建会话一律失败（模拟 spawn 失败），记录被调用的次数。
 #[derive(Default)]
-struct FailingSessionCreator {
-    calls: AtomicUsize,
+pub(super) struct FailingSessionCreator {
+    pub(super) calls: AtomicUsize,
 }
 
 impl SessionCreator for FailingSessionCreator {

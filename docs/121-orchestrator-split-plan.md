@@ -1,6 +1,6 @@
 # CC-Panes Orchestrator 拆分计划（基于 `dev/v0.13.10` @ `a2f75e00`）
 
-> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成；批次 3（T1、1.9、1.11、1.12）已在再叠一层的 `refactor/orch-split-3` 分支完成。批次 4（1.10、1.13、1.14、1.15）已在 `refactor/orch-split-4` 分支完成，阶段 1 至此全部完成（§4.1i）。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
+> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成；批次 3（T1、1.9、1.11、1.12）已在再叠一层的 `refactor/orch-split-3` 分支完成。批次 4（1.10、1.13、1.14、1.15）已在 `refactor/orch-split-4` 分支完成，阶段 1 至此全部完成（§4.1i）。批次 5（2.7 窄上下文 `CollabCtx`、2.8 合并两份 launch 为 `LaunchService`）已在 `refactor/orch-split-5` 分支完成（§4.1j）。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
 
 ---
 
@@ -427,6 +427,96 @@ orchestrator_service/
 - 2.8：REST `handle_launch_task`（`transport/rest_launch.rs`）与 MCP `launch_task`（`session/launch.rs`）合并。两条路径的差异已有测试锁住：响应字段集合、REST 先限流后校验、两边都写 `tasks` 表与 launch_history、MCP 带父字段改走持久化派发。
 - `start()` 的 runtime 线程（manifest、驱动器 / 监督 / 扫描 spawn、桥 State 构造）仍不可测；要测得先把 `AppHandle` 依赖收进端口。
 - 阶段 3：`lifecycle.rs`（818 行）和 `dispatch/dispatch.rs`（1075 行，含 12 个单测）是新的最大文件，可按需再拆。
+
+### 4.1j 批次 5（2.7、2.8）记录
+
+分支 `refactor/orch-split-5`，基于 `dev/v0.13.10` @ `1f3698ce`（批次 4 / PR #245 已合入），途中 `dev/v0.13.10` 未移动，没有合并。每个提交后：`cargo clippy -p cc-panes -- -D warnings` 通过；`cargo clippy -p cc-panes --all-targets -- -D warnings` 的报错集合与基线逐条相同（见下方「门禁偏差」）；`cargo fmt --check` 通过；`cargo test -p cc-panes --lib` 全部通过（1205 → 1205 → 1205 → 1205 → 1205 → 1213 → 1214 → 1214 passed，5 ignored；基线 1205）；工具目录 golden 与基线字节相同；REST inventory 与扫描护栏只扩充模块清单（`context.rs`、`session/launch_service.rs`、`session/launch_spec.rs`），没有放宽断言。
+
+| 步骤 | 提交（★ = 纯搬移，已登记 `.git-blame-ignore-revs`） | 内容 |
+|---|---|---|
+| 2.7 | `c33bf77d` | 新增 `context.rs`（模块 `context`）：`CollabCtx` 取 `ReportRuntime` 与 `DirectiveRuntime` 字段的并集（11 个 `Arc`，`from_app_state` 全部取 AppState 那一份）；两者暂作 `CollabCtx` 的类型别名。directive 测试夹具与 3 个 `include!` 测试的结构体字面量补齐字段；`app_state_tests` 改为逐字段断言共享（补上此前没断言的 `dsh_service`）并断言 `CollabCtx` 克隆仍共享 |
+| 2.7 | `c5eda19f`、`5752f051` | report 侧、directive 侧签名改用 `CollabCtx`，各自删除别名。只改类型名 |
+| 2.7 | ★`122cb881` | `AppState`、`backend_call_for_state`、`backend_call` 搬到 `context.rs`。私有字段与两个函数放宽为 `pub(super)`；父模块 `pub use context::AppState` 保持原路径。token 级比对：删除的 token 全部出现在新增里，新增多出的只有 `pub use` 一行与 rustfmt 折行的一个尾逗号 |
+| 2.7 | `af6f2fe3` | `worker_supervision` 的 `notify_leader`、`install`、`run_stall_monitor`、`scan_stalls_once` 从 `AppState` 收窄为 `CollabCtx`；三个调用方（`lifecycle`、REST 权限请求、`ask_leader`）在调用点 `CollabCtx::from_app_state` |
+| 2.8 | `f4ce3756`、`98a8424b` | 特征测试（见下）。后者是变异检查发现缺口后补的，同样先于合并提交 |
+| 2.8 | `17fbc4f8` | `LaunchService::launch(LaunchSpec)`：`session/launch_service.rs`（模块 `launch_service`，管线）+ `session/launch_spec.rs`（模块 `launch_spec`，`LaunchSurface`/`LaunchSpec`/`LaunchError`/`LaunchOutcome`）。REST `handle_launch_task` 只剩日志、鉴权、限流与渲染；MCP `launch_task` 只剩「带父字段 → 持久化派发」、日志、取 `?launchId=` 与渲染。`resolve_parent_session_from_caller`、`record_launching_task` 提成以 `&AppState` 为参数的自由函数 `resolve_parent_session`、`record_launching_task`（方法保留并委托，`open_terminal_tab` / 派发归属不动）；`mark_dispatch_binding_started` 由方法改为自由函数（唯一调用方随管线迁走） |
+
+**主文件生产代码（`#[cfg(test)] mod tests` 之前）**：858 → **772** 行（`AppState`/`backend_call*` 迁出，模块声明 +4）。整个主文件 1889 → 1802 行。新文件：`context.rs` 147、`launch_service.rs` 526、`launch_spec.rs` 272；`session/launch.rs` 672 → 311，`transport/rest_launch.rs` 549 → 234。
+
+**2.8 合并后仍保留的对外差异**（全部集中在 `LaunchSurface` 分支或某一侧恒为空的 spec 字段里，由测试锁住）：
+
+| 差异 | REST | MCP | 落在哪 |
+|---|---|---|---|
+| 鉴权 / 限流 | 先鉴权、限流，再进管线 | 无（MCP 中间件鉴权） | REST handler |
+| 带父字段 | — | 改走 `run_durable_dispatch` | MCP 工具 |
+| 校验错误 | 400 `{"error": 英文}` | `错误: 中文` | `LaunchError::rest_message` / `mcp_message` |
+| 解析器错误 | 400 原文 | `错误: ` + 原文 | 同上 |
+| 同时出错先报谁 | cliTool → providerSelection → permissionMode | permissionMode → providerSelection → cliTool | `parse_launch_choices` |
+| 超长 prompt 落盘 | 运行时 / cwd 校验**之前**（校验失败也留文件） | 运行时 / cwd / fork 校验**之后**；两侧都在启动档校验之前 | `LaunchService::plan` 的 `early_prompt` |
+| 建会话失败 | 500 `Failed to create session: {notice }{err}` | `错误: 创建会话失败: {notice }{err}` | `LaunchError::CreateSession` |
+| fork / 内部 resume+prompt / 派发环境变量 / adapter 选项 | 无（REST 忽略 `forkSessionId`） | 有 | `LaunchSpec::from_mcp` |
+| `workspacePath` | 进建会话请求、事件、launch_history | 无此参数（传了也忽略），只用工作空间解析结果 | `LaunchSpec::from_rest` |
+| launch_history | `record_rest_launch`：落库失败带降级说明进 `notice`；已知 resumeId 直接绑定；**不**派 Codex backfill；先写 history 再登记 `tasks` | 直接写行（失败只告警）；不绑 resumeId；新本地 / WSL Codex 派 backfill；先登记 `tasks` 再写 history | `LaunchService::record` |
+| 父会话 | 不推导（URL 带 `?launchId=` 也不） | `?launchId=` → 后端 → launch_history | `LaunchSpec::caller_launch_id` |
+| 响应 | `LaunchTaskResponse`：无 `launchId`、`launchProfileId`，空可选字段省略 | JSON 文本：有 `launchId`、`profileId`，空可选字段显式 null | `LaunchOutcome::into_rest_response` / `mcp_json` |
+
+**新增测试（9 个，`session/launch_paths_tests.rs`）**：校验错误逐条对照两侧文本（含 cliTool 未知 / 未开放、providerSelection、permissionMode、相对 cwd、MCP 独有的三种 fork 错误）；四组多参数同时出错的先后；超长 prompt 落盘时机；建会话失败的两侧形状且不留 `tasks`、history 与事件；父会话推导（已知 / 未知 / 无 launchId、REST 带 `?launchId=`、孙会话反查 MCP 新会话）；REST resumeId 去空白后绑进 history、MCP 不绑，只有 MCP 派 Codex backfill；REST `workspacePath` 与 MCP 忽略它、REST 忽略 `forkSessionId`、两侧普通启动无派发环境变量与 adapter 选项、空可选字段 REST 省略 / MCP 显式 null；MCP 内部 resume+prompt 两者都保留；经持久化派发进入管线时建会话请求带 `CC_PANES_TASK_BINDING_ID` / `CC_PANES_DISPATCH_TASK_ID`，且发 `orchestrator-launch-task` 那一刻 TaskBinding 已挂上会话并转 running（包一层 UI 端口在发事件时读绑定）。测试都在合并**之前**提交并对旧代码通过，合并后原样通过。2.7 另把 `app_state_tests` 的共享断言改为逐字段覆盖 `CollabCtx`（不计入新增数）。
+
+**变异检查（对合并后的代码，改坏 → 跑 `orchestrator_service` 全部测试 → 还原）**：
+
+- 2.7：`CollabCtx::from_app_state` 的 `dsh_service` 改为新建一份 → `for_test_shares_queues_locks_and_caches_like_start` 失败。
+- 2.8，共 17 种，全部被抓住（M12 第一版写成了非穷尽 `match`、编译不过，换成 M12b 重跑）：
+  - M1 MCP 解析器报错顺序改成 REST 的 → `launch_error_precedence_differs_between_surfaces`；
+  - M2 / M3 超长 prompt 两侧都提前 / 都不提前落盘 → `long_prompt_is_externalized_before_runtime_checks_only_on_rest`；
+  - M4 REST 不绑已知 resumeId、M5 REST 也派 Codex backfill、M12b REST 改走 MCP 式 history 记账、M13 不去 resumeId 空白 → `history_resume_binding_and_codex_backfill_differ_between_surfaces`；
+  - M6 父会话永不推导 → `parent_session_is_derived_only_on_mcp_from_caller_launch_id`；
+  - M7 REST `workspacePath` 不进事件 / history、M14 MCP 回执 `profileId` 不再是 null → `workspace_path_fork_and_null_fields_differ_between_surfaces`；
+  - M8 REST 建会话失败改回 400、M9 MCP 建会话失败文本少一个空格 → `create_session_failure_shapes_per_surface`；
+  - M10 `from_mcp` 丢掉内部 resume+prompt 开关 → `mcp_internal_resume_with_prompt_keeps_both`；
+  - M11 MCP 回执去掉 `launchId` → `app_state_tests` 与 `dispatch_tools_tests` 的回执测试，以及 `launch_paths_tests` 里用到 `launchId` 的三个；
+  - M17 MCP 不再派 Codex backfill → `mcp_launch_task_codex_spawns_backfill_with_pre_creation_start` 与 `history_resume_binding_and_codex_backfill_differ_between_surfaces`；
+  - M15 去掉派发绑定的提前挂会话、M16 去掉派发环境变量：第一轮**存活**（合并前就没有测试，§4.1i 记的两个存活变异也与此相关）。补了 `dispatch_launch_injects_env_and_marks_binding_before_announce`（`98a8424b`，先对旧代码通过再恢复合并），重跑后两者都被抓住。
+
+**与原规划的偏差**：
+- **门禁**：`cargo clippy -p cc-panes --all-targets -- -D warnings` 在基线上就不通过——9 处与本批无关的既有报错（`examples/browser_macos_smoke.rs` 与若干测试代码里的 `std::thread::spawn`、`type_complexity`、`items_after_test_module`（`lifecycle.rs`）、`iter_last`、`nonminimal_bool`、`field_reassign_with_default`），§4.1c 已记过。本批没有修它们，而是要求：库目标 `cargo clippy -p cc-panes -- -D warnings` 必须通过，`--all-targets` 的报错集合（按「lint 文本 + 文件」比对）每个提交都与基线相同。
+- **`StartLocks`、`caller_launch_id_from_extensions` 留在主文件**：前者经 `services/mod.rs` 对外导出，后者属传输层（rmcp `Extensions`）。
+- **`CollabCtx` 之外的窄上下文（`SessionCtx`/`DispatchCtx`/`ConfigCtx`/`UiCtx`）没有建**：本批只合并了两个已有 runtime，并收窄了只用协作字段的 `worker_supervision`。`resolve_launch_runtime`、`validate_fork_runtime`、`is_project_registered` 仍收 `&AppState`，所以 `LaunchService` 也持有 `&AppState`，没有做 `LaunchCtx`。
+- **日志**：管线里的 `history watcher` 失败、建会话成功 / 失败三条日志改为带 `surface` 字段的统一文本（原来分别以 `REST::launch_task` / `mcp::launch_task` 开头）；REST 原本没有「resolved launch context」这条 debug 日志，现在两侧都有。入口处的 `REST::launch_task` / `mcp::launch_task` info 日志、派发绑定与 history 写入失败的告警文本不变。
+- **REST 改用 `create_launch_session_with_backfill_start`**：多取一个用不到的时间戳，没有其他差别。
+- **解析器调用的时机**：两侧都先跑 cliTool / providerSelection / permissionMode 三个纯解析器，再做账号回放与工作空间解析（三个解析器是纯函数，挪动不可见）。回放与解析**之间**的先后按入口保留：REST 先回放后解析、MCP 先解析后回放。`17fbc4f8` 曾把 MCP 也改成先回放，审阅指出后由 ``b5a9839d`` 改回（见下方「审阅补充」）。
+- **plan 原文「可以先放进 feature flag 或保留旧函数一个版本」没有采用**：两个入口直接切到 `LaunchService`，旧函数体删除；回滚即 revert 该提交。
+
+**留给后面的**：
+- REST 先于运行时校验落盘超长 prompt、校验失败后留下文件：这是合并前就有的行为，按「对外差异原样保留」锁进了测试；要改成和 MCP 一样，改 `early_prompt` 一行并更新 `long_prompt_is_externalized_before_runtime_checks_only_on_rest`。
+- REST 不给新的本地 Codex 会话派 launch-history backfill、MCP 不把已知 resumeId 绑进 history：同上，是保留下来的差异，可能是历史遗漏，需要产品确认后再统一。
+- `run_durable_dispatch` 仍把 MCP `launch_task` 的 JSON 文本反序列化成 `LaunchTaskResponse`（REST 类型）来取结果；可以改为直接调 `LaunchService` 拿 `LaunchOutcome`，但会改变派发失败时回执与 `completion_summary` 的文本来源，留到单独一步并补测试。
+- `cursor_bridge_tools` 同样经 `launch_task` 的文本回执取结果，同上。
+- 2.7 其余窄上下文按需再建；`workspace_of_project`、`caller_launch_record` 仍在主文件。
+- `start()` 的 runtime 线程仍不可测；阶段 3 的拆分不变。
+
+**审阅补充（Codex 审阅批次 5：无必改 bug，确认 `122cb881` 为纯搬移、11 个 `Arc` 全部共享；9 条意见，在 ``b5a9839d`` 一并处理，不改历史；1214 → 1217 测试）**：
+- **运行时修复 1**：`17fbc4f8` 让 MCP 先回放账号（读 launch_history）再解析工作空间。合并前 MCP 是先解析后回放；两次读之间若有 resume 绑定落库，会以错误的账号启动。改回按入口区分：REST 先回放后解析，MCP 先解析后回放。两步抽成 `LaunchService::replay_account` / `resolve_context`。
+- **运行时修复 2**：建会话成功的同步日志原在 `create()` 里，排在派发绑定提前挂会话之前，拉长了极短命 worker 的 terminal-exit 竞态窗口。挪到挂会话之后（`log_session_created`）。REST 没有派发绑定，位置等同合并前。
+- 这两步彼此没有可观测的副作用，所以加了只在测试构建里记录的线程局部步骤轨迹（`trace_step` / `take_launch_step_trace`；生产构建里是空函数），记 `replay_account`、`resolve_context`、`attach_dispatch_binding`、`log_session_created` 的调用顺序。新测试 `account_replay_and_workspace_resolution_keep_per_surface_order`；`dispatch_launch_injects_env_and_marks_binding_before_announce` 追加顺序断言。
+- **测试补洞**（`session/launch_paths_tests.rs`）：
+  - 3：更正注释（两侧都在启动档校验之前落盘）。新增 `long_prompt_leftovers_per_failure_point`，用 9KB prompt：未知 runtimeKind 时 REST 留 1 个、MCP 不留；fork 失败（只有 MCP）不留；不存在的 profileId 两侧各留 1 个。
+  - 4：resume 请求显式用 **Codex**，断言 MCP 不派 backfill。
+  - 5：`LaunchPromptTestBackend` 新增 `live_launches`（`find_session_id_by_launch_id` 的数据源）。同一 launchId 在后端与 launch_history 里指向不同会话时取后端那个；只在 history 里的走回退。
+  - 6：`CC_PANES_DISPATCH_TASK_ID` 与回执 `dispatchTaskId` 逐字比对。
+  - 7：新增 `mcp_launch_with_parent_session_only_routes_to_durable_dispatch`。只带 `parentSessionId` 也建 TaskBinding。现状一并锁住：`parent_id` 为空、不发 pipe 事件、父会话记在派发信封里（只有 `parentBindingId` 才设 `parent_id`）。
+  - 8：夹具工作空间有独立根目录 `workspace-root`。MCP 的建会话请求、事件、history 里的 `workspacePath` 都逐字等于它。
+  - 9：null 字段断言改为 `mcp.get(key) == Some(&Value::Null)`（缺键不再算通过）。
+- **变异检查**（同上做法），13 种全部被抓住：
+
+  - R1 MCP 改回先回放后解析 → `account_replay_and_workspace_resolution_keep_per_surface_order`；
+  - R2 成功日志挪回挂会话之前 → `dispatch_launch_injects_env_and_marks_binding_before_announce`；
+  - T3a MCP 在启动档校验之后才落盘、T3c MCP 在 fork 校验之前落盘 → `long_prompt_leftovers_per_failure_point`；
+  - T4 Codex backfill 的 resume_id 传 None → `history_resume_binding_and_codex_backfill_differ_between_surfaces`；
+  - T5a 去掉后端反查、T5b history 优先于后端、T5c 去掉 history 回退 → `parent_session_is_derived_only_on_mcp_from_caller_launch_id`；
+  - T6 `CC_PANES_DISPATCH_TASK_ID` 填成 bindingId → `dispatch_launch_injects_env_and_marks_binding_before_announce`；
+  - T7 去掉 `parent_session_id.is_some()` 路由 → `mcp_launch_with_parent_session_only_routes_to_durable_dispatch`；
+  - T8a 建会话请求不带工作空间根目录 → `workspace_path_fork_and_null_fields_differ_between_surfaces` 与 `orchestrator_project_profile_shared_request_projection_covers_mcp_and_rest`；T8b 事件 / history 不带 → 前者；
+  - T9 MCP 回执去掉 `notice` 键 → `workspace_path_fork_and_null_fields_differ_between_surfaces` 与 `mcp_launch_task_receipt_differs_from_rest_and_creates_no_binding`。
 
 ### 4.2 修订后的执行顺序
 

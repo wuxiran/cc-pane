@@ -24,7 +24,7 @@ pub(super) fn reason_allows_reroute(reason: &str) -> bool {
 
 /// 在当前 tokio 运行时上异步跑补救（调用方可能正持有目标会话的投递锁）。
 pub(super) fn spawn_tab_message_recovery(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     directive: PendingDirective,
     reason: String,
     reroutable: bool,
@@ -46,7 +46,7 @@ pub(super) fn spawn_tab_message_recovery(
     }
 }
 
-async fn adoption_snapshot(runtime: &DirectiveRuntime) -> Option<TerminalAdoptionSnapshot> {
+async fn adoption_snapshot(runtime: &CollabCtx) -> Option<TerminalAdoptionSnapshot> {
     match backend_call_for_state(runtime.terminal_backend.clone(), |backend| {
         backend.adoption_snapshot()
     })
@@ -62,7 +62,7 @@ async fn adoption_snapshot(runtime: &DirectiveRuntime) -> Option<TerminalAdoptio
 
 /// 按 tabId 找该 tab 现在的会话（排除刚失败的那个）。
 async fn reroute_session(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     tab_id: &str,
     failed_session_id: &str,
 ) -> std::result::Result<String, String> {
@@ -76,7 +76,7 @@ async fn reroute_session(
 }
 
 pub(super) async fn recover_undelivered_tab_message(
-    runtime: DirectiveRuntime,
+    runtime: CollabCtx,
     directive: PendingDirective,
     reason: String,
     reroutable: bool,
@@ -145,10 +145,7 @@ pub(super) fn undelivered_notice_text(
 }
 
 /// 发送方当前会话：发送时的会话仍活着就用它，否则按发送方 tabId 解析。
-async fn resolve_sender_session(
-    runtime: &DirectiveRuntime,
-    route: &TabMessageRoute,
-) -> Option<String> {
+async fn resolve_sender_session(runtime: &CollabCtx, route: &TabMessageRoute) -> Option<String> {
     if let Some(session_id) = route.sender_session_id.as_deref() {
         if matches!(
             query_directive_session_status(runtime, session_id).await,
@@ -171,7 +168,7 @@ async fn resolve_sender_session(
 }
 
 async fn notify_sender_undelivered(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     directive: &PendingDirective,
     route: &TabMessageRoute,
     reason: &str,

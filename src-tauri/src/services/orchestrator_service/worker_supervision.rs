@@ -80,26 +80,26 @@ pub(super) fn unreported_exit_summary(
 }
 
 /// 注册「未上报退出」回调并启动卡住巡检；返回的任务在 orchestrator 停止时 abort。
-pub(super) fn install(state: AppState) -> Vec<tokio::task::JoinHandle<()>> {
+pub(super) fn install(collab: CollabCtx) -> Vec<tokio::task::JoinHandle<()>> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskBinding>();
     // 回调在 spawn_blocking 线程里同步执行，只做投递；重活在本 runtime 的任务里。
-    state.task_binding_service.set_unreported_exit_observer(
+    collab.task_binding_service.set_unreported_exit_observer(
         OBSERVER_KEY,
         Arc::new(move |binding: &TaskBinding| {
             let _ = tx.send(binding.clone());
         }),
     );
-    let report_runtime = ReportRuntime::from_app_state(&state);
+    let report_runtime = collab.clone();
     let exits = tokio::spawn(async move {
         while let Some(binding) = rx.recv().await {
             report_unreported_exit(report_runtime.clone(), binding).await;
         }
     });
-    let stalls = tokio::spawn(run_stall_monitor(state));
+    let stalls = tokio::spawn(run_stall_monitor(collab));
     vec![exits, stalls]
 }
 
-pub(super) async fn report_unreported_exit(runtime: ReportRuntime, binding: TaskBinding) {
+pub(super) async fn report_unreported_exit(runtime: CollabCtx, binding: TaskBinding) {
     let attempts = task_attempts(&runtime.task_binding_service, &binding);
     let retryable = dispatch_envelope_from_binding(&binding).is_ok();
     let mut worker = binding;
@@ -142,7 +142,7 @@ pub(super) fn stall_alert_text(
     )
 }
 
-async fn run_stall_monitor(state: AppState) {
+async fn run_stall_monitor(collab: CollabCtx) {
     let mut alerted: HashMap<String, u64> = HashMap::new();
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(STALL_SCAN_SECS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -150,12 +150,12 @@ async fn run_stall_monitor(state: AppState) {
     loop {
         interval.tick().await;
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        scan_stalls_once(&state, &mut alerted, now_ms).await;
+        scan_stalls_once(&collab, &mut alerted, now_ms).await;
     }
 }
 
-async fn scan_stalls_once(state: &AppState, alerted: &mut HashMap<String, u64>, now_ms: u64) {
-    let running = match state.task_binding_service.query(TaskBindingQuery {
+async fn scan_stalls_once(collab: &CollabCtx, alerted: &mut HashMap<String, u64>, now_ms: u64) {
+    let running = match collab.task_binding_service.query(TaskBindingQuery {
         status: Some(TaskBindingStatus::Running),
         limit: Some(500),
         ..Default::default()
@@ -174,7 +174,7 @@ async fn scan_stalls_once(state: &AppState, alerted: &mut HashMap<String, u64>, 
             continue;
         };
         live.insert(session_id.clone());
-        let Some(snapshot) = state.session_state_machine.snapshot(&session_id) else {
+        let Some(snapshot) = collab.session_state_machine.snapshot(&session_id) else {
             continue;
         };
         let Some(threshold) = stall_threshold_secs(snapshot.status) else {
@@ -192,7 +192,7 @@ async fn scan_stalls_once(state: &AppState, alerted: &mut HashMap<String, u64>, 
             snapshot.status,
             snapshot.current_tool_name.as_deref(),
         );
-        let _ = notify_leader(state, &parent_id, &worker, text).await;
+        let _ = notify_leader(collab, &parent_id, &worker, text).await;
     }
     alerted.retain(|session_id, _| live.contains(session_id));
 }
@@ -200,12 +200,12 @@ async fn scan_stalls_once(state: &AppState, alerted: &mut HashMap<String, u64>, 
 /// 给 leader 会话投一行通知：走 tab 消息同一条队列——leader 空闲才提交，
 /// 忙或正在弹权限框时排队，不往对话框里按回车。
 pub(super) async fn notify_leader(
-    state: &AppState,
+    collab: &CollabCtx,
     leader_id: &str,
     worker: &TaskBinding,
     text: String,
 ) -> Result<(), String> {
-    let leader = match state.task_binding_service.get(leader_id) {
+    let leader = match collab.task_binding_service.get(leader_id) {
         Ok(Some(leader)) => leader,
         Ok(None) => return Err("leader binding not found".into()),
         Err(error) => return Err(error.to_string()),
@@ -230,13 +230,7 @@ pub(super) async fn notify_leader(
         queued_at: std::time::Instant::now(),
         tab_route: None,
     };
-    match dispatch_directive(
-        DirectiveRuntime::from_app_state(state),
-        directive,
-        DirectiveDeliverySource::Initial,
-    )
-    .await
-    {
+    match dispatch_directive(collab.clone(), directive, DirectiveDeliverySource::Initial).await {
         DirectiveAttempt::Failed(error) => {
             warn!(worker_id = %worker.id, leader_id, error, "[supervision] leader notice failed");
             Err(error)

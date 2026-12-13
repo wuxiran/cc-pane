@@ -7,7 +7,7 @@ async fn same_completed_report_version_is_delivered_once_and_new_version_can_fol
     let directive_runtime = directive_test_runtime(backend.clone(), service.clone());
     let tmp = tempfile::tempdir().expect("report idempotency temp");
     let paths = AppPaths::new(Some(tmp.path().to_string_lossy().into_owned()));
-    let runtime = ReportRuntime {
+    let runtime = CollabCtx {
         terminal_backend: directive_runtime.terminal_backend,
         session_state_machine: directive_runtime.session_state_machine,
         task_binding_service: service,
@@ -17,6 +17,8 @@ async fn same_completed_report_version_is_delivered_once_and_new_version_can_fol
         failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
         pipe_event_service: directive_runtime.pipe_event_service,
         dsh_service: Arc::new(cc_panes_core::services::DshService::new(&paths)),
+        pending_directives: directive_runtime.pending_directives,
+        directive_delivery_locks: directive_runtime.directive_delivery_locks,
     };
     let leader_sid = leader.session_id.as_deref().unwrap();
     runtime.session_state_machine.on_event(
@@ -57,7 +59,7 @@ async fn duplicate_report_race_serializes_and_only_one_transport_write_succeeds(
     let directive_runtime = directive_test_runtime(backend.clone(), service.clone());
     let tmp = tempfile::tempdir().expect("report race temp");
     let paths = AppPaths::new(Some(tmp.path().to_string_lossy().into_owned()));
-    let runtime = ReportRuntime {
+    let runtime = CollabCtx {
         terminal_backend: directive_runtime.terminal_backend,
         session_state_machine: directive_runtime.session_state_machine,
         task_binding_service: service,
@@ -67,6 +69,8 @@ async fn duplicate_report_race_serializes_and_only_one_transport_write_succeeds(
         failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
         pipe_event_service: directive_runtime.pipe_event_service,
         dsh_service: Arc::new(cc_panes_core::services::DshService::new(&paths)),
+        pending_directives: directive_runtime.pending_directives,
+        directive_delivery_locks: directive_runtime.directive_delivery_locks,
     };
     let leader_sid = leader.session_id.as_deref().unwrap();
     runtime.session_state_machine.on_event(

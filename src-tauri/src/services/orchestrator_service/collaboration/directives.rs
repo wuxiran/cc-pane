@@ -1,4 +1,4 @@
-//! leader directive 补投队列：`DirectiveRuntime`、待投 directive 的入队 / 取出 / 过期清理、
+//! leader directive 补投队列（共享状态见 `context::CollabCtx`）：待投 directive 的入队 / 取出 / 过期清理、
 //! 投递（立即 / 排队 / 状态跃迁补投 / 周期扫描）与 send_to_worker 目标解析。
 use super::*;
 
@@ -14,7 +14,7 @@ pub(super) type DirectiveDeliveryLocks =
     Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
 pub(super) fn directive_delivery_lock(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     session_id: &str,
 ) -> Arc<tokio::sync::Mutex<()>> {
     let mut locks = runtime
@@ -28,29 +28,6 @@ pub(super) fn directive_delivery_lock(
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     locks.insert(session_id.to_owned(), Arc::downgrade(&lock));
     lock
-}
-
-#[derive(Clone)]
-pub(super) struct DirectiveRuntime {
-    pub(super) terminal_backend: Arc<TerminalBackendState>,
-    pub(super) session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
-    pub(super) task_binding_service: Arc<crate::services::TaskBindingService>,
-    pub(super) pending_directives: Arc<Mutex<PendingDirectiveMap>>,
-    pub(super) directive_delivery_locks: Arc<DirectiveDeliveryLocks>,
-    pub(super) pipe_event_service: Arc<PipeEventService>,
-}
-
-impl DirectiveRuntime {
-    pub(super) fn from_app_state(state: &AppState) -> Self {
-        Self {
-            terminal_backend: state.terminal_backend.clone(),
-            session_state_machine: state.session_state_machine.clone(),
-            task_binding_service: state.task_binding_service.clone(),
-            pending_directives: state.pending_directives.clone(),
-            directive_delivery_locks: state.directive_delivery_locks.clone(),
-            pipe_event_service: state.pipe_event_service.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -254,7 +231,7 @@ fn directive_message_preview(message: &str) -> String {
 }
 
 fn record_directive_event(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     directive: &PendingDirective,
     event_type: &str,
     reason: Option<&str>,
@@ -317,7 +294,7 @@ fn log_tab_message_event(directive: &PendingDirective, event_type: &str, reason:
     }
 }
 
-fn record_discarded_directives(runtime: &DirectiveRuntime, discarded: Vec<DiscardedDirective>) {
+fn record_discarded_directives(runtime: &CollabCtx, discarded: Vec<DiscardedDirective>) {
     for discarded in discarded {
         emit_pipe_event(
             &runtime.pipe_event_service,
@@ -354,7 +331,7 @@ fn record_discarded_directives(runtime: &DirectiveRuntime, discarded: Vec<Discar
 }
 
 pub(super) async fn query_directive_session_status(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     session_id: &str,
 ) -> std::result::Result<Option<SessionStatus>, String> {
     let backend = runtime.terminal_backend.backend();
@@ -385,7 +362,7 @@ pub(super) async fn query_directive_session_status(
 }
 
 async fn deliver_directive_text(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     directive: &PendingDirective,
 ) -> std::result::Result<(), String> {
     let text = match directive.kind {
@@ -423,14 +400,14 @@ pub(super) enum DirectiveAttempt {
     Failed(String),
 }
 
-fn schedule_ready_directive_flush(runtime: DirectiveRuntime, session_id: String) {
+fn schedule_ready_directive_flush(runtime: CollabCtx, session_id: String) {
     tokio::spawn(async move {
         flush_ready_pending_directives(runtime, session_id).await;
     });
 }
 
 pub(super) async fn dispatch_directive(
-    runtime: DirectiveRuntime,
+    runtime: CollabCtx,
     directive: PendingDirective,
     source: DirectiveDeliverySource,
 ) -> DirectiveAttempt {
@@ -461,7 +438,7 @@ pub(super) async fn dispatch_directive(
 }
 
 async fn dispatch_directive_locked(
-    runtime: DirectiveRuntime,
+    runtime: CollabCtx,
     directive: PendingDirective,
     source: DirectiveDeliverySource,
 ) -> DirectiveAttempt {
@@ -637,20 +614,17 @@ async fn dispatch_directive_locked(
 }
 
 /// The idle recheck and transition/level scans share the same serialized drain.
-pub(super) async fn flush_ready_pending_directives(
-    runtime: DirectiveRuntime,
-    target_session_id: String,
-) {
+pub(super) async fn flush_ready_pending_directives(runtime: CollabCtx, target_session_id: String) {
     flush_pending_directives(runtime, target_session_id).await;
 }
 
-pub(super) async fn flush_pending_directives(runtime: DirectiveRuntime, target_session_id: String) {
+pub(super) async fn flush_pending_directives(runtime: CollabCtx, target_session_id: String) {
     let lock = directive_delivery_lock(&runtime, &target_session_id);
     let _guard = lock.lock().await;
     flush_pending_directives_locked(runtime, target_session_id).await;
 }
 
-async fn flush_pending_directives_locked(runtime: DirectiveRuntime, target_session_id: String) {
+async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: String) {
     let batch = {
         let mut map = runtime
             .pending_directives
@@ -677,7 +651,7 @@ async fn flush_pending_directives_locked(runtime: DirectiveRuntime, target_sessi
 }
 
 pub(super) fn discard_target_directives(
-    runtime: &DirectiveRuntime,
+    runtime: &CollabCtx,
     target_session_id: &str,
     reason: &'static str,
 ) {
@@ -697,7 +671,7 @@ pub(super) fn discard_target_directives(
     );
 }
 
-pub(super) async fn scan_pending_directives_once(runtime: &DirectiveRuntime) {
+pub(super) async fn scan_pending_directives_once(runtime: &CollabCtx) {
     let session_ids = {
         let map = runtime
             .pending_directives
@@ -744,7 +718,7 @@ pub(super) async fn scan_pending_directives_once(runtime: &DirectiveRuntime) {
     }
 }
 
-pub(super) async fn run_pending_directive_level_scan(runtime: DirectiveRuntime) {
+pub(super) async fn run_pending_directive_level_scan(runtime: CollabCtx) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
         PENDING_DIRECTIVE_SCAN_INTERVAL_SECS,
     ));
@@ -757,7 +731,7 @@ pub(super) async fn run_pending_directive_level_scan(runtime: DirectiveRuntime) 
 }
 
 pub(super) async fn run_pending_directive_transition_consumer(
-    runtime: DirectiveRuntime,
+    runtime: CollabCtx,
     mut transitions: tokio::sync::broadcast::Receiver<cc_panes_core::services::StateTransition>,
 ) {
     loop {

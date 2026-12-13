@@ -191,7 +191,7 @@ pub(super) fn subscribe_status_notification_listener(
 /// 回调在 hook/PTY 线程同步执行：这里只做锁内 O(1) 检查 + spawn，重活在异步任务里；
 /// `spawn_flush` 生产是 `tauri::async_runtime::spawn`，测试换成测试运行时的句柄。
 fn subscribe_worker_report_flush_listener(state: &AppState, spawn_flush: TimerSpawner) {
-    let state_for_flush = ReportRuntime::from_app_state(state);
+    let state_for_flush = CollabCtx::from_app_state(state);
     state.session_state_machine.subscribe(Arc::new(
         move |transition: &cc_panes_core::services::StateTransition| match pending_flush_action(
             transition.to,
