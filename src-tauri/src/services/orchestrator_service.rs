@@ -133,6 +133,9 @@ mod test_support_http;
 mod test_support_recording;
 #[path = "orchestrator_service/transfer_tools.rs"]
 mod transfer_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/hooks/transition_listeners_tests.rs"]
+mod transition_listeners_tests;
 #[path = "orchestrator_service/transport/auth.rs"]
 mod transport_auth;
 #[cfg(test)]
