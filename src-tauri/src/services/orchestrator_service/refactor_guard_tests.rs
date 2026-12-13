@@ -208,6 +208,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             McpToolHandler::ui_files_tool_router(),
         ),
         ("history_tool_router", McpToolHandler::history_tool_router()),
+        (
+            "session_io_tool_router",
+            McpToolHandler::session_io_tool_router(),
+        ),
     ]
 }
 
