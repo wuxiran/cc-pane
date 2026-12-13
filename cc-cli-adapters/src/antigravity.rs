@@ -311,7 +311,9 @@ impl AntigravityAdapter {
                 supports_structured_result: false,
                 // --dangerously-skip-permissions（官方文档明确）
                 supports_yolo: true,
-                // 编排启动链路未实机验证
+                // CLI 侧前提已实测（-i 初始 prompt、hooks / OSC 7501 的一轮结束与等待输入、
+                // conversationId 回报、--conversation 续接），但没在真实 CC-Panes 里走通
+                // launch_task → worker 经 ccpanes MCP 回报 → leader 唤醒，先不放行（docs/122）
                 supports_orchestrated_launch: false,
                 // --effort，按选中模型收敛档位（见模块头）
                 supports_effort_option: true,

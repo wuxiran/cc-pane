@@ -208,7 +208,7 @@ CC-Panes runs any terminal CLI. First-class adapters add the integrations below 
 | Claude Code | `claude` | ✓ | ✓ | ✓ | ✓ |
 | Codex CLI | `codex` | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | `gemini` | ✓ | | ✓ | |
-| Antigravity | `agy` | ✓ | | ✓ | |
+| Antigravity | `agy` | ✓ | ✓ | ✓ | |
 | Grok CLI | `grok` | ✓ | ✓ | ✓ | ✓ |
 | Kimi CLI | `kimi` | ✓ | | ✓ | |
 | Cursor CLI | `cursor-agent` | ✓ | ✓ | ✓ | ✓ |
