@@ -30,7 +30,6 @@ import LayoutAllMenu from "./LayoutAllMenu";
 import PinnedLayoutTab from "./PinnedLayoutTab";
 import { buildLayoutStripEntries } from "./layoutStripGroups";
 import { layoutGroupDndId } from "./layoutStripReorder";
-import { useLayoutGroupSync } from "./layoutGroupCommands";
 import LayoutTabStrip from "./LayoutTabStrip";
 import LayoutPromptBubbles from "./LayoutPromptBubbles";
 import { findTabBySessionAcrossLayouts } from "@/stores/panes/crossLayoutSearch";
@@ -65,8 +64,7 @@ export default function LayoutTopBar() {
   const [editingName, setEditingName] = useState("");
   const [deleteSummary, setDeleteSummary] = useState<DeleteSummary | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
-  // 手动分组：首次从工作空间自动分组播种；新建且已绑定工作空间的布局自动入组。
-  useLayoutGroupSync();
+  // 手动分组的播种 / 自动入组 / 删除对账在 MainViewSwitcher 常驻挂载（useLayoutGroupSync）。
 
   useEffect(() => {
     if (editingId) editInputRef.current?.select();

@@ -16,12 +16,20 @@ import {
 } from "@/stores";
 import type { LayoutEntry } from "@/types";
 import LayoutTopBar from "./LayoutTopBar";
+import { useLayoutGroupSync } from "./layoutGroupCommands";
 
 vi.mock("@/components/ui/toast", () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ WebviewWindow: { getByLabel: vi.fn() } }));
 
+// 分组同步在应用里由 MainViewSwitcher 常驻挂载，这里一并挂上。
+function GroupSync({ children }: { children: ReactElement }) {
+  useLayoutGroupSync();
+  return children;
+}
+
 // 用真实的 DndPaneProvider（8px 激活距离）：组头 / 卡片的点击不会被当成拖拽。
-const render = (ui: ReactElement) => rtlRender(<TooltipProvider><DndPaneProvider>{ui}</DndPaneProvider></TooltipProvider>);
+const render = (ui: ReactElement) =>
+  rtlRender(<TooltipProvider><DndPaneProvider><GroupSync>{ui}</GroupSync></DndPaneProvider></TooltipProvider>);
 
 function layout(id: string, name: string, workspaceName?: string): LayoutEntry {
   const rootPane = createPanel();

@@ -165,3 +165,33 @@ describe("删除布局后的分组对账", () => {
     expect(groups()).toMatchObject([{ id: "ok", memberIds: ["A", "B"] }]);
   });
 });
+
+describe("快照恢复", () => {
+  it("恢复带来的布局不当作新建自动入组；恢复后消失的成员按删除对账", () => {
+    renderHook(() => useLayoutGroupSync());
+    const restored = layout("R", { workspaceName: "fe" });
+    // 真实快照是反序列化来的普通对象（store 里的是 immer 冻结对象）
+    const [a, b, x, starred] = JSON.parse(JSON.stringify(usePanesStore.getState().layouts)) as LayoutEntry[];
+    act(() => {
+      usePanesStore.getState().applyLayoutSnapshotPayload({
+        schemaVersion: 2, layouts: JSON.parse(JSON.stringify([a, b, x, restored, starred])), currentLayoutId: "A",
+      });
+    });
+    // R 是快照带来的、已绑定 fe 的布局：不拉进 fe 组，也不改写原始顺序
+    expect(rawOrder()).toEqual(["A", "B", "X", "R", "S"]);
+    expect(memberIds()).toEqual([["A", "B"]]);
+    // 后续布局变化也不会把它当新建布局补入组
+    act(() => {
+      usePanesStore.getState().renameLayout("X", "X2");
+    });
+    expect(memberIds()).toEqual([["A", "B"]]);
+
+    act(() => {
+      usePanesStore.getState().applyLayoutSnapshotPayload({
+        schemaVersion: 2, layouts: JSON.parse(JSON.stringify([a, x, restored, starred])), currentLayoutId: "A",
+      });
+    });
+    // B 不在新快照里：g = {A, B} 只剩 A → 解散
+    expect(groups()).toEqual([]);
+  });
+});
