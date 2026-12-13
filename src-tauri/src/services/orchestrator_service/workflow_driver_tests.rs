@@ -307,16 +307,23 @@ async fn pool_limit_caps_in_flight_tasks_per_pool() {
     assert_eq!(d.creates(), 3);
 }
 
+/// 派发失败只经运行中的驱动循环推进（不手动再推一轮）：本轮只记任务失败，
+/// `dispatch_failed` 的唤醒触发下一轮，归约出工作流失败并收尾自建父任务。
 #[tokio::test]
 async fn dispatch_failure_fails_the_task_stage_workflow_and_owned_parent() {
     let d = driver_app();
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
     let wf = d
         .create(json!({ "stages": [{ "key": "s", "tasks": [
             { "key": "bad", "prompt": "x", "permissionMode": "bogus-mode" },
         ]}]}))
         .await;
 
-    d.advance(&wf).await;
+    eventually("parent failed", || {
+        d.binding(&wf).status == TaskBindingStatus::Failed
+    })
+    .await;
     assert_eq!(d.creates(), 0);
     assert!(d.children(&wf).is_empty(), "派发前校验失败不留子绑定");
     let task = d.task(&wf, 0, "bad");
@@ -324,12 +331,6 @@ async fn dispatch_failure_fails_the_task_stage_workflow_and_owned_parent() {
     let error = task.error.expect("error");
     assert!(error.starts_with("错误: "), "{error}");
     assert!(task.binding_id.is_none());
-    // 本轮只记任务失败；阶段 / 工作流的失败要等 dispatch_failed 唤醒的下一轮才归约。
-    assert_eq!(d.workflow(&wf).status, WorkflowStatus::Running);
-    assert_eq!(d.binding(&wf).status, TaskBindingStatus::Running);
-    assert_eq!(d.changed_events().len(), 1);
-
-    d.advance(&wf).await;
     let workflow = d.workflow(&wf);
     assert_eq!(workflow.status, WorkflowStatus::Failed);
     let stage_error = format!("task 'bad' failed: {error}");
@@ -337,14 +338,18 @@ async fn dispatch_failure_fails_the_task_stage_workflow_and_owned_parent() {
         workflow.stages[0].error.as_deref(),
         Some(stage_error.as_str())
     );
-    let parent = d.binding(&wf);
-    assert_eq!(parent.status, TaskBindingStatus::Failed);
     assert_eq!(
-        parent.completion_summary.as_deref(),
+        d.binding(&wf).completion_summary.as_deref(),
         Some(stage_error.as_str())
     );
+    eventually("both passes announced", || d.changed_events().len() == 2).await;
+
+    cancel_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("driver stops on cancel")
+        .expect("driver task");
     assert_eq!(d.changed_events().len(), 2);
-    assert_eq!(d.creates(), 0);
 }
 
 #[tokio::test]

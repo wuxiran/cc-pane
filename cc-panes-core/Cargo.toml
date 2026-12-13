@@ -68,6 +68,8 @@ secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 
 [dev-dependencies]
 tempfile = "3"
+# `#[tokio::test(start_paused = true)]`：workflow 驱动器的 60 秒安全 tick（docs/121 3.1）。
+tokio = { version = "1", features = ["test-util"] }
 
 # macOS 发版的 x86_64 包从 arm64 runner 交叉编译,pkg-config 禁止跨架构探测系统
 # OpenSSL(CI backend-check 是本机构建能找到 Homebrew 的,所以 CI 绿、发版红)。

@@ -16,12 +16,18 @@ struct FakeDispatcher {
     jobs: Mutex<Vec<DispatchJob>>,
     /// task key → failure reason.
     failures: Mutex<HashMap<String, String>>,
+    /// When set, every launch waits for a permit (a launch that takes a while).
+    gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl WorkflowDispatcher for FakeDispatcher {
     fn dispatch<'a>(&'a self, job: &'a DispatchJob) -> DispatchFuture<'a> {
         Box::pin(async move {
             self.jobs.lock().unwrap().push(job.clone());
+            let gate = self.gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
             if let Some(reason) = self.failures.lock().unwrap().get(&job.task_key) {
                 return Err(reason.clone());
             }
@@ -98,6 +104,7 @@ fn fixture() -> Fixture {
         bindings: bindings.clone(),
         jobs: Mutex::default(),
         failures: Mutex::default(),
+        gate: Mutex::default(),
     });
     let notifier = Arc::new(RecordingNotifier::default());
     let emitter = Arc::new(RecordingEmitter::default());
@@ -442,10 +449,35 @@ async fn pool_limit_caps_in_flight_tasks_per_pool() {
     assert_eq!(f.workflow(&wf).status, WorkflowStatus::Done);
 }
 
+/// One pass only settles the failed task; the stage and workflow fail on the
+/// pass that `dispatch_failed`'s wake-up triggers.
 #[tokio::test]
-async fn dispatch_failure_fails_task_then_workflow_and_owned_parent() {
+async fn dispatch_failure_settles_only_the_task_in_its_own_pass() {
     let f = fixture();
     f.fail_dispatch("bad", "no runtime");
+    let wf = f.create(
+        true,
+        "Fails",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "bad", "prompt": "x" }] }] }),
+    );
+    f.advance(&wf).await;
+    let task = f.task(&wf, 0, "bad");
+    assert_eq!(task.status, WorkflowTaskStatus::Failed);
+    assert_eq!(task.error.as_deref(), Some("no runtime"));
+    assert!(task.binding_id.is_none());
+    assert!(f.children(&wf).is_empty());
+    assert_eq!(f.workflow(&wf).status, WorkflowStatus::Running);
+    assert_eq!(f.binding(&wf).status, TaskBindingStatus::Running);
+    assert_eq!(f.events(), [changed(&wf)]);
+}
+
+/// The running loop alone carries a dispatch failure to a failed workflow and
+/// parent: nothing advances it by hand.
+#[tokio::test]
+async fn dispatch_failure_fails_the_workflow_and_owned_parent_through_the_loop() {
+    let f = fixture();
+    f.fail_dispatch("bad", "no runtime");
+    let (cancel, handle) = f.spawn();
     let wf = f.create(
         true,
         "Fails",
@@ -454,17 +486,10 @@ async fn dispatch_failure_fails_task_then_workflow_and_owned_parent() {
             { "key": "t", "tasks": [{ "key": "later", "prompt": "y" }] },
         ]}),
     );
-    f.advance(&wf).await;
-    let task = f.task(&wf, 0, "bad");
-    assert_eq!(task.status, WorkflowTaskStatus::Failed);
-    assert_eq!(task.error.as_deref(), Some("no runtime"));
-    assert!(task.binding_id.is_none());
-    assert!(f.children(&wf).is_empty());
-    // Folded into the stage on the next (woken) pass.
-    assert_eq!(f.workflow(&wf).status, WorkflowStatus::Running);
-    assert_eq!(f.events(), [changed(&wf)]);
-
-    f.advance(&wf).await;
+    eventually("parent failed", || {
+        f.binding(&wf).status == TaskBindingStatus::Failed
+    })
+    .await;
     let workflow = f.workflow(&wf);
     assert_eq!(workflow.status, WorkflowStatus::Failed);
     assert_eq!(
@@ -472,13 +497,13 @@ async fn dispatch_failure_fails_task_then_workflow_and_owned_parent() {
         Some("task 'bad' failed: no runtime")
     );
     assert_eq!(f.dispatched(), ["s.bad"], "later stages never start");
-    let parent = f.binding(&wf);
-    assert_eq!(parent.status, TaskBindingStatus::Failed);
     assert_eq!(
-        parent.completion_summary.as_deref(),
+        f.binding(&wf).completion_summary.as_deref(),
         Some("task 'bad' failed: no runtime")
     );
-    assert_eq!(f.events().len(), 2);
+    eventually("both passes announced", || f.events().len() == 2).await;
+    stop(cancel, handle).await;
+    assert_eq!(f.events(), vec![changed(&wf); 2]);
 }
 
 #[tokio::test]
@@ -646,6 +671,87 @@ async fn failed_recovery_stops_the_stage_before_siblings_dispatch() {
     .await;
     assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
     assert_eq!(f.task(&wf, 0, "next").status, WorkflowTaskStatus::Pending);
+    stop(cancel, handle).await;
+}
+
+/// A launch that takes a while: the claim stays claimed (no receipt, nothing
+/// announced, its pool slot held), other woken work waits behind it, and a cancel
+/// arriving mid-launch does not abandon it; the claim is still settled.
+#[tokio::test]
+async fn a_suspended_dispatch_holds_its_claim_and_finishes_before_cancel() {
+    let f = fixture();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.dispatcher.gate.lock().unwrap() = Some(gate.clone());
+    let (cancel, handle) = f.spawn();
+    let wf = f.create(
+        true,
+        "Slow",
+        json!({ "pools": { "p": 1 }, "stages": [{ "key": "s", "tasks": [
+            { "key": "a", "prompt": "a", "pool": "p" },
+            { "key": "b", "prompt": "b", "pool": "p" },
+        ]}]}),
+    );
+    eventually("a handed to the dispatcher", || f.dispatched() == ["s.a"]).await;
+    let a = f.task(&wf, 0, "a");
+    assert_eq!(a.status, WorkflowTaskStatus::Claimed);
+    assert!(a.binding_id.is_none());
+    assert_eq!(f.task(&wf, 0, "b").status, WorkflowTaskStatus::Pending);
+    assert!(f.events().is_empty(), "announced before the launch settled");
+
+    // The driver is serial: a workflow woken now waits for the launch.
+    let other = f.create(
+        true,
+        "Other",
+        json!({ "stages": [{ "key": "o", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.dispatched(), ["s.a"]);
+
+    cancel.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !handle.is_finished(),
+        "cancel must not abandon a launch in flight"
+    );
+
+    gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("driver stops after the launch settles")
+        .unwrap();
+    let a = f.task(&wf, 0, "a");
+    assert_eq!(a.status, WorkflowTaskStatus::Running);
+    assert!(a.binding_id.is_some());
+    assert_eq!(f.events(), [changed(&wf)]);
+    // Cancellation is checked before the next workflow: `other` was never advanced.
+    assert_eq!(f.task(&other, 0, "x").status, WorkflowTaskStatus::Pending);
+    assert_eq!(f.dispatched(), ["s.a"]);
+}
+
+/// Without any wake-up, the safety tick rescans active workflows every 60 s.
+/// The interval is pinned with literal seconds, not the production constant.
+#[tokio::test(start_paused = true)]
+async fn safety_tick_rescans_active_workflows_every_sixty_seconds() {
+    let f = fixture();
+    // No wakers installed and the wake channel stays silent.
+    let (_wake, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(run_driver(f.driver.clone(), rx, cancel_rx));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let wf = f.create(
+        true,
+        "Quiet",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+
+    tokio::time::sleep(Duration::from_secs(58)).await; // t = 59 s
+    assert!(f.dispatched().is_empty(), "tick fired before 60 s");
+    tokio::time::sleep(Duration::from_secs(2)).await; // t = 61 s
+    eventually("tick picked the workflow up", || {
+        f.task(&wf, 0, "x").status == WorkflowTaskStatus::Running
+    })
+    .await;
+    assert_eq!(f.dispatched(), ["s.x"]);
     stop(cancel, handle).await;
 }
 
