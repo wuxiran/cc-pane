@@ -224,6 +224,96 @@ fn moved_queue_and_wait_logic_has_a_single_home_in_core() {
     }
 }
 
+/// `cc_panes_core::orchestration` 的生产代码里不该出现的片段：投递与运行时（tauri、
+/// 自起线程 / 任务、终端后端、事件服务）属于桌面端或将来 daemon 的端口实现。
+const CORE_ORCHESTRATION_FORBIDDEN: &[&str] = &[
+    "tauri::",
+    "AppHandle",
+    "thread::spawn",
+    "tokio::spawn",
+    "spawn_blocking",
+    "TerminalBackend",
+    "PipeEventService",
+    "Emitter",
+];
+
+fn core_orchestration_dir() -> std::path::PathBuf {
+    manifest_dir().join("../cc-panes-core/src/orchestration")
+}
+
+/// 目录下全部 `.rs`（递归子目录）。
+fn rust_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rust_files_recursive(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn canonical(path: &Path) -> std::path::PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|e| panic!("canonicalize {}: {e}", path.display()))
+}
+
+/// docs/121 3.2 边界护栏（原在 core `orchestration/boundary_tests.rs`，审阅后改用本文件的
+/// `syn` 扫描器）：从 `orchestration/mod.rs` 出发经模块声明递归收集文件，按 AST 剔除
+/// 所有 `#[cfg(test)]` 项（任意位置、任意名字）与注释，剩下的生产代码不得出现
+/// [`CORE_ORCHESTRATION_FORBIDDEN`]。目录里（含子目录）每个 `.rs` 都必须被声明——
+/// 生产模块或 `#[cfg(test)]` 模块——没被声明的游离文件同样判失败。
+#[test]
+fn core_orchestration_production_is_free_of_desktop_and_runtime_dependencies() {
+    let dir = core_orchestration_dir();
+    let root = dir.join("mod.rs");
+    let production = scan::scan_module_tree(&root);
+    let production_files: Vec<_> = production.iter().map(|m| canonical(&m.path)).collect();
+    for expected in [
+        "directive_queue.rs",
+        "mod.rs",
+        "pipe.rs",
+        "report_delivery_cache.rs",
+        "report_queue.rs",
+        "wait.rs",
+    ] {
+        assert!(
+            production_files.contains(&canonical(&dir.join(expected))),
+            "{expected} 未作为生产代码被扫描: {production_files:?}"
+        );
+    }
+    for test_only in ["test_support.rs", "boundary_tests.rs"] {
+        assert!(
+            !production_files.contains(&canonical(&dir.join(test_only))),
+            "{test_only} 只在测试构建里编译，不该算生产代码"
+        );
+    }
+    for module in &production {
+        for needle in CORE_ORCHESTRATION_FORBIDDEN {
+            assert!(
+                !module.production.contains(needle),
+                "{} 的生产代码出现了 `{needle}`：投递 / 运行时依赖不属于 core::orchestration",
+                module.path.display()
+            );
+        }
+    }
+
+    let declared: Vec<_> = scan::declared_files(&root)
+        .iter()
+        .map(|path| canonical(path))
+        .collect();
+    let mut on_disk = Vec::new();
+    rust_files_recursive(&dir, &mut on_disk);
+    for file in on_disk {
+        let file = canonical(&file);
+        assert!(
+            declared.contains(&file),
+            "{} 没被任何 mod 声明（游离文件不会编译，也逃过了本护栏）；删掉或声明它",
+            file.display()
+        );
+    }
+}
+
 // ============ P0.1 工具目录快照 ============
 
 /// 按生产挂载表 [`MCP_SURFACE_MOUNTS`] 出快照：每个挂载点的工具集合就是
