@@ -58,8 +58,10 @@ export function resolveLayoutGroups(groups: readonly LayoutGroup[], stripIds: re
   const claimed = new Set<string>();
   const resolved: LayoutGroup[] = [];
   for (const group of groups) {
+    // 存储在持久化 merge 里已校验过；这里再兜一层，坏条目跳过而不是让整条布局条崩掉。
+    if (!group || typeof group.id !== "string" || !Array.isArray(group.memberIds)) continue;
     const memberIds = group.memberIds
-      .filter((id) => position.has(id) && !claimed.has(id))
+      .filter((id) => typeof id === "string" && position.has(id) && !claimed.has(id))
       .sort((a, b) => position.get(a)! - position.get(b)!);
     memberIds.forEach((id) => claimed.add(id));
     if (memberIds.length > 0) resolved.push({ ...group, memberIds });

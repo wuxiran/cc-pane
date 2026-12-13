@@ -195,3 +195,14 @@ describe("快照恢复", () => {
     expect(groups()).toEqual([]);
   });
 });
+
+describe("播种迁移的健壮性", () => {
+  it("播种标记缺失时不覆盖已有的有效分组，只补标记", () => {
+    seed([layout("A", { workspaceName: "fe" }), layout("B", { workspaceName: "fe" }), layout("X")],
+      [group("mine", ["B", "X"], { name: "手动" })]);
+    useLayoutGroupsStore.setState({ layoutGroupsSeeded: false });
+    renderHook(() => useLayoutGroupSync());
+    expect(groups()).toMatchObject([{ id: "mine", memberIds: ["B", "X"], name: "手动" }]);
+    expect(useLayoutGroupsStore.getState().layoutGroupsSeeded).toBe(true);
+  });
+});
