@@ -275,6 +275,21 @@ orchestrator_service/
 - **2.6**：`AppState::for_test` 与两个 collaboration runtime 必须共享同一组 `Arc`、队列、锁和缓存；沿用 `test_support.rs` 的内存库加临时目录模式，临时目录活到测试结束，不启动真实桌面服务。
 - **1.10 / 1.13 / 1.14 / 1.15 前置测试**：1.10 补请求级测试（鉴权、token 轮换、401/404/405、middleware 顺序、hook 状态跃迁）；1.13 保护 TaskBinding 更新、report revision、自动汇报与权限/回答/重试/发送的先后关系；1.14 保护 durable receipt、状态写入、spawn 失败、取消、provenance 与晚到成功回收，REST/MCP 两条启动路径的差异留到 2.8；1.15 保持 listener 注册顺序、共享的 turn_end 去重状态、runner 退出记账，以及 ToolRunning 60 秒后对同一 tool_use_id 的复查。
 
+### 4.1f 阶段 2B（2.4、2.5）落地记录
+
+分支 `refactor/orch-p2b`，基于 `dev/v0.13.10` @ `40bb6063`，与做 2.1–2.3 的分支并行。为避免冲突，端口不放 `ports.rs`，各自一个扁平 `#[path]` 模块：`orchestrator_service/session_ports.rs`（`session_ports`）、`orchestrator_service/ui/browser_control.rs`（`browser_control`），父模块 glob 导入。AppState 只在 `app_handle` 后面加两个**私有**字段 `session_creator: Arc<dyn SessionCreator>`、`browser_control: Arc<dyn BrowserControl>`，在 `start()` 构造；`app_handle` 字段保留到 2.6。每步后 `cargo clippy --workspace -- -D warnings`、`cargo fmt --all --check`、`cargo test -p cc-panes --lib`（2.4 后 1054、2.5 后 1061 通过）全绿，工具目录 golden 字节不变，REST inventory 与扫描器护栏通过。
+
+| 步 | 端口 / 生产实现 | 改走端口的地方 | 特征测试 |
+|---|---|---|---|
+| 2.4 | `SessionCreator { create_session(&TerminalBackendState, request) -> AppResult<CreatedTerminalSession>（阻塞）; spawn_launch_history_backfill(..) }`；`TauriSessionCreator` 只持有 `AppHandle`，分别转调 `create_session_with_recovery` 和 `run_launch_history_backfill` | `create_backend_session_with_deadline`、`create_launch_session`（MCP `launch_task`、REST `handle_launch_task`、`open_terminal_tab`），`runner_tools::AppRunnerTerminal`；MCP `launch_task` 的 Codex backfill（条件抽成 `needs_codex_launch_history_backfill`，判断不变） | `session_ports.rs` 11 个：假创建者**只替换创建边界**，deadline、`cancel_launch`、晚到成功回收、凭证落库、provider 回退都走真实代码。用两个可区分的后端钉住身份：凭证查询、fail-closed 清理、超时回收落在**创建者交回的后端**，`cancel_launch` 和多行 prompt 的就绪探测/提交/旧会话 kill 落在 **AppState 当前后端**（后者是现状，记录在案不改）。覆盖：resolved provider 按字段回退并写进观测行；复用会话只写凭证不写观测行；凭证缺失时新建 kill(Unknown)/复用 release；创建失败原样上抛且无副作用；超时后新建按 LaunchTimeout kill、复用只 release、无 `launch_id` 不 cancel、晚到失败不回收、晚到成功不落凭证；多行 prompt 就绪提交与超时重建（第二次请求带位置参数 prompt）；backfill 条件真值表。超时测试的等待有上限（约 5s 真实时间），回收落错后端会失败而不是挂死（已用变异验证） |
+| 2.5 | `BrowserControl`：与 `BrowserTabManager` 的 13 个方法一一对应，错误类型仍是 `AppResult`，工具输出文本不变；`TauriBrowserControl` 只持有 `AppHandle`，每次调用才取 `BrowserTabManager`（保持惰性） | `browser_tools.rs` 的 12 处 `.state::<Arc<BrowserTabManager>>()` 与所有 `&AppHandle` 传参；`ensure_browser_webview` 改收端口（1.5s 前端宽限 + 后端隐藏补建不变）；抽出 `browser_tab_id_from_response` | `browser_control.rs` 7 个：前端立即/宽限期内就绪不补建；宽限期满后按同一 tabId+URL 补建，返回 Background 时 webview 确实存在；补建发现已存在报 Frontend；补建失败上抛；应答 tabId 解析（空白/非字符串/缺失/非 JSON 均无效）；应答里的实际 tabId 原样到达端口。P0.2 源码扫描测试未改且通过 |
+
+**`app_handle` 行数（生产代码）**：主文件 50 → 43（2.4：建会话 5、MCP `launch_task` 2、REST 1 改走端口，`start()` 构造 +1）→ 44（2.5 构造 +1）；`open_terminal_tab.rs` 2 → 1；`admin/runner_tools.rs` 3 → 0；`ui/browser_tools.rs` 25 → 2。端口实现文件本身：`session_ports.rs` 5、`ui/browser_control.rs` 17（这两处就是 2.6 之后唯一该持有句柄的地方）。
+
+**剩下的直接使用（不属于 2.4/2.5）**：`browser_tools.rs` 的 2 处都是 emit（`orchestrator-open-browser-tab` 往返、`orchestrator-close-browser-tab`），`open_terminal_tab.rs` 的 1 处是 emit `orchestrator-launch-task`，主文件里 MCP/REST 两处 `orchestrator-launch-task` emit——全归 2.1 的 `OrchestratorUi`。
+
+**给 2.1 合并时的提示**：`open_browser_tab` 的前端往返与 `ensure_browser_webview` 调用相邻，2.1 改往返时会和本批在同一函数里出现相邻改动，按两边都保留合并即可。`create_launch_session` 的 `app_handle: Option<AppHandle>` 参数已改成非 Option 的 `Arc<dyn SessionCreator>`，原 `None` 分支只在测试里用，移到 `test_support::BackendSessionCreator`。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
