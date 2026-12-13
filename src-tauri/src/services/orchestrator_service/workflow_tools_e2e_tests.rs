@@ -2,6 +2,7 @@
 //! 未注册时报不可用、之后注册即被下一次调用拿到；进入审批点时经通知端口发 `source = "workflow"`。
 use super::super::test_support::*;
 use super::*;
+use cc_panes_core::services::workflow_driver::{advance_one, WORKFLOW_CHANGED_EVENT};
 
 fn in_memory_workflow_service() -> Arc<WorkflowService> {
     let db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));

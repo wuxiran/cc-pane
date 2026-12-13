@@ -6,19 +6,17 @@
 use super::*;
 use cc_panes_core::events::EventEmitter;
 use cc_panes_core::models::workflow::{
-    CreateWorkflowRequest, StageSelector, Workflow, WorkflowStageSpec, WorkflowStatus,
+    CreateWorkflowRequest, StageSelector, Workflow, WorkflowStageSpec,
 };
 use cc_panes_core::services::workflow_driver::{
-    DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice, WorkflowNotifier,
-    WORKFLOW_CHANGED_EVENT,
+    run_driver, DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice,
+    WorkflowNotifier, WORKFLOW_OWNED_KEY,
 };
 use cc_panes_core::services::{json_schema_lite, workflow_engine, DispatchJob, WorkflowService};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const RESULT_MAX_BYTES: usize = 32 * 1024;
-const SAFETY_TICK: std::time::Duration = std::time::Duration::from_secs(60);
-const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 
 fn stages_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": "array", "items": { "type": "object" } })
@@ -471,157 +469,6 @@ impl EventEmitter for UiEventEmitter {
 
 pub(super) fn ui_event_emitter(ui: Arc<dyn ports::OrchestratorUi>) -> Arc<dyn EventEmitter> {
     Arc::new(UiEventEmitter { ui })
-}
-
-async fn run_driver(
-    driver: WorkflowDriver,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
-    mut cancel: tokio::sync::watch::Receiver<bool>,
-) {
-    // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    match driver.workflows.recover_claims(&driver.bindings) {
-        Ok(ids) if !ids.is_empty() => info!(count = ids.len(), "[workflow] recovered claims"),
-        Ok(_) => {}
-        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
-    }
-    let mut pending = BTreeSet::new();
-    enqueue_active(&driver.workflows, &mut pending);
-    let mut tick = tokio::time::interval(SAFETY_TICK);
-    tick.tick().await;
-    loop {
-        while let Some(id) = pending.pop_first() {
-            if *cancel.borrow() {
-                return;
-            }
-            advance_one(&driver, &id).await;
-            while let Ok(id) = rx.try_recv() {
-                pending.insert(id);
-            }
-        }
-        tokio::select! {
-            changed = cancel.changed() => {
-                if changed.is_err() || *cancel.borrow() {
-                    return;
-                }
-            }
-            _ = tick.tick() => enqueue_active(&driver.workflows, &mut pending),
-            id = rx.recv() => match id {
-                Some(id) => { pending.insert(id); }
-                None => return,
-            },
-        }
-    }
-}
-
-fn enqueue_active(service: &WorkflowService, pending: &mut BTreeSet<String>) {
-    match service.list(true, 200) {
-        Ok(workflows) => pending.extend(workflows.into_iter().map(|workflow| workflow.id)),
-        Err(error) => warn!(%error, "[workflow] listing active workflows failed"),
-    }
-}
-
-async fn advance_one(driver: &WorkflowDriver, id: &str) {
-    let outcome = match driver.workflows.advance(id, &driver.bindings) {
-        Ok(Some(outcome)) => outcome,
-        Ok(None) => return,
-        Err(error) => {
-            warn!(workflow_id = %id, %error, "[workflow] advance failed");
-            return;
-        }
-    };
-    if let Some(index) = outcome.entered_approval {
-        notify_approval(driver, &outcome.workflow, index);
-    }
-    if outcome.workflow.status.is_terminal() {
-        finish_owned_parent(driver, &outcome.workflow);
-    }
-    let changed = outcome.changed || !outcome.jobs.is_empty();
-    for job in &outcome.jobs {
-        dispatch_job(driver, job).await;
-    }
-    if changed {
-        emit_changed(driver, id);
-    }
-}
-
-async fn dispatch_job(driver: &WorkflowDriver, job: &DispatchJob) {
-    info!(workflow_id = %job.workflow_id, stage = job.stage_index, task = %job.task_key, "[workflow] dispatch");
-    let settled = match driver.dispatcher.dispatch(job).await {
-        Ok(binding_id) => driver.workflows.dispatch_succeeded(job, &binding_id),
-        Err(error) => driver.workflows.dispatch_failed(job, &error),
-    };
-    if let Err(error) = settled {
-        warn!(workflow_id = %job.workflow_id, task = %job.task_key, %error, "[workflow] settle failed");
-    }
-}
-
-fn notify_approval(driver: &WorkflowDriver, workflow: &Workflow, index: u32) {
-    let stage = workflow.stages.get(index as usize);
-    let title = driver
-        .bindings
-        .get(&workflow.id)
-        .ok()
-        .flatten()
-        .map(|binding| binding.title)
-        .unwrap_or_else(|| "Workflow".into());
-    let notice = WorkflowNotice {
-        kind: "workflow_approval",
-        title: "Workflow approval needed",
-        body: format!("{title} · {}", stage.map(|s| s.key.as_str()).unwrap_or("?")),
-        source: "workflow",
-        dedupe_key: format!("workflow_approval:{}:{index}", workflow.id),
-    };
-    if let Err(error) = driver.notifier.notify(&notice) {
-        warn!(workflow_id = %workflow.id, %error, "[workflow] approval notification failed");
-    }
-}
-
-/// A parent created by create_workflow mirrors the workflow's terminal outcome.
-fn finish_owned_parent(driver: &WorkflowDriver, workflow: &Workflow) {
-    let Ok(Some(parent)) = driver.bindings.get(&workflow.id) else {
-        return;
-    };
-    let owned = parent
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(WORKFLOW_OWNED_KEY))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !owned
-        || matches!(
-            parent.status,
-            TaskBindingStatus::Completed | TaskBindingStatus::Failed
-        )
-    {
-        return;
-    }
-    let (status, summary) = match workflow.status {
-        WorkflowStatus::Done => (TaskBindingStatus::Completed, "workflow done".to_string()),
-        _ => (
-            TaskBindingStatus::Failed,
-            workflow
-                .stages
-                .iter()
-                .find_map(|stage| stage.error.clone())
-                .unwrap_or_else(|| "workflow failed".into()),
-        ),
-    };
-    if let Err(error) = driver.bindings.update(
-        &workflow.id,
-        UpdateTaskBindingRequest {
-            status: Some(status),
-            completion_summary: Some(summary),
-            ..Default::default()
-        },
-    ) {
-        warn!(workflow_id = %workflow.id, %error, "[workflow] parent status sync failed");
-    }
-}
-
-fn emit_changed(driver: &WorkflowDriver, id: &str) {
-    let _ = driver
-        .emitter
-        .emit(WORKFLOW_CHANGED_EVENT, json!({ "id": id }));
 }
 
 #[cfg(test)]

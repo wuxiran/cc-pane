@@ -6,7 +6,10 @@
 use super::super::test_support::*;
 use super::*;
 use cc_panes_core::models::task_binding::TaskBindingQuery;
-use cc_panes_core::models::workflow::{WorkflowStageStatus, WorkflowTask, WorkflowTaskStatus};
+use cc_panes_core::models::workflow::{
+    WorkflowStageStatus, WorkflowStatus, WorkflowTask, WorkflowTaskStatus,
+};
+use cc_panes_core::services::workflow_driver::{advance_one, WORKFLOW_CHANGED_EVENT};
 use std::time::Duration;
 
 struct DriverApp {
