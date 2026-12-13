@@ -667,6 +667,78 @@ orchestrator_service/
 | 3.3 | 启动管线核心搬到 core 的 `session_launch`，带 `LaunchEnvironment` 端口（密钥、信任、placement 通告）。**这一步让 daemon 也能派发** | ~1500 | 高。和 terminal_service 的拆分错开做 |
 | 3.4 | cc-panes-api 只承载路由常量和 DTO 契约；如果 daemon 不挂共享路由，就继续保持空壳 | ~200 | 低 |
 
+#### 3.2 记录（report / directive 队列纯逻辑与 wait 观测迁入 `cc-panes-core::orchestration`）
+
+分支 `refactor/orch-p32`，基于 `dev/v0.13.10` @ `a6d86078`（2.1–2.8 已合入，`CollabCtx` 在 `context.rs`）；与 3.1（`../cc-pane-wt-orch-p31`，workflow 驱动器）并行，本步没碰 `workflow_tools.rs` 与驱动器，共享文件只改了 core `lib.rs` 一行（`pub mod orchestration;`）和 `dispatch/dispatch.rs` 一处（`pipe_workspace_id` 换成 `pub(super) use`）。途中 `dev/v0.13.10` 未移动，没有合并。
+
+| 提交（★ = 纯搬移，已登记 `.git-blame-ignore-revs`） | 内容 |
+|---|---|
+| `b7bbbb45` | 特征测试（22 个，见下），对旧代码通过后才开始搬 |
+| ★`df21f943` | 代码搬移：`collaboration/reports.rs`、`collaboration/directives.rs`、`session/status_wait.rs` 里的纯逻辑，整个 `report_delivery_cache.rs`（连同它的 2 个测试），`dispatch.rs` 的 `pipe_workspace_id`。只做机械改动：`pub(super)` / 私有 → `pub`、core 内 `cc_panes_core::` → `crate::`、模块文档与 `use`。src-tauri 侧按原可见性 re-export（只给测试用的放在 `#[cfg(test)]` 下），调用点与测试不动。token 级比对：删除而未新增的只有 60 个 `(super)` 与被删的 `#[path]` 模块声明；新增而未删除的只有 `pub`、`use` 行与文档 |
+| ★`3d090ba8` | 测试搬移：38 个只测纯逻辑的测试随代码进 core（report 17、directive / 目标解析 8、wait 13），函数体不变（仅 `cc_panes_core::` → `crate::`）。`orchestration/test_support.rs` 是 src-tauri 同名夹具的逐字拷贝（改路径），src-tauri 原夹具保留给留下的测试。token 级比对同上 |
+| `632373a6` | 护栏（见下） |
+| `39848c16` | 变异检查发现缺口后补的 wait 超时契约测试（见下） |
+| （本提交） | 本节与 `.git-blame-ignore-revs` |
+
+**边界怎么划的（保守：只搬「离开 tauri 和桌面服务也成立」的东西）**
+
+`cc-panes-core/src/orchestration/`：
+
+| 文件 | 内容 | 依赖 |
+|---|---|---|
+| `report_queue.rs` | `PendingWorkerReport` / `PendingReportMap` / `DroppedPendingReport` / `PendingEnqueueResult` / `PendingReportBatch`；TTL 与每 leader 上限；入队（版本与去重规则：旧版本拒收、同版本同状态保留最早正文与 TTL 只抬 attempt、同版本换状态按入队时间取代）、取出、清空；`report_correlation_id`、`report_delivery_key`、`is_delivery_failure_reason`；`PendingFlushAction` 与 `pending_flush_action` / `pending_level_action`（会话状态 → 补投动作，report 与 directive 共用） | `TaskBinding`、`SessionStatus` |
+| `report_delivery_cache.rs` | 已投递 / 已失败回执的有界 LRU + TTL 缓存（去重） | std |
+| `directive_queue.rs` | `DirectiveTarget` / `DirectiveKind` / `TabMessageRoute` / `PendingDirective` / `PendingDirectiveMap` / `DiscardedDirective` / `DirectiveEnqueueResult` / `PendingDirectiveBatch`；TTL 与按类别上限；入队（id 去重）、取出、清空、过期清理；`resolve_directive_targets`（send_to_worker 授权与目标解析） | `TaskBinding`、`TaskBindingService`（core 本来就有） |
+| `wait.rs` | 超时常量与 `normalized_wait_timeout_ms`；`WaitForSessionResult`；`WaitObservation` / `observe_wait_status`；`wait_for_session_with_query`（快照 → 订阅 → 再快照 → 跃迁 / 15 秒重查 / 超时；会话状态查询由调用方以闭包注入，本身就是端口） | `SessionStateMachine`、`SessionStatusInfo`、tokio 定时器与 broadcast |
+| `pipe.rs` | `pipe_workspace_id` | — |
+
+**留在 src-tauri 的**（都是「投递」：碰 PTY、终端后端、管道事件、metadata 写入，或者是 MCP 回执形状）：
+
+- 两把投递锁（`ReportDeliveryLocks` / `DirectiveDeliveryLocks` 与取锁函数）、`next_report_attempt` / `claim_report_failure`（读写 `CollabCtx` 里的缓存）：锁与 await 的先后一行没动。
+- 入队后的「双检 + `tokio::spawn` 补投」、`flush_*`、`scan_*_once`、`run_*_level_scan`、`run_pending_directive_transition_consumer`：它们 spawn 任务、读后端状态。
+- 状态读取（`read_session_status_for_automatic_submit`、`query_session_status_for_automatic_submit`、`query_directive_session_status`）：要 `TerminalBackend`；`query_directive_session_status` 里「hook 显示 WaitingInput 就压过后端 Idle」的规则也是纯的，但抽出来要改函数结构，不算纯搬移，留给以后。
+- 管道事件与 metadata 记账（`emit_*`、`record_*`、`mark_report_dropped`、`directive_binding_ids`、`directive_message_preview`）、tab 消息补救。
+- MCP 回执类型 `LeaderReportResult`、`SendToWorkerResult`、`DirectiveFailure`、`QueriedSessionStatus` / `session_status_json`，以及 `sanitize_pty_line`、`DSH_LEADER_PREFIX` / dsh leader 解析（依赖 `crate::commands::dsh_workspace_sync`）。
+- `adjust_session_status_info_for_query`：纯，但属于状态查询而不是 wait，本步不扩大范围。
+
+**没有新建 port / trait**：搬过去的都是数据结构与同步函数，加上已经以闭包注入查询的 wait 循环，不需要端口。`CollabCtx` 的 11 个 `Arc` 字段、`from_app_state` 与共享断言一行没改；`PendingReportMap` / `PendingDirectiveMap` 的类型名不变（现在是 core 类型的 re-export），所以 `AppState` / `CollabCtx` 的字段类型不变。
+
+**门禁**（每个提交后，`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-agy`）：`cargo clippy -p cc-panes -p cc-panes-core -- -D warnings` 通过；`--all-targets --keep-going` 的报错集合（按「lint 文本 + 文件」比对）每个提交都与基线逐条相同（cc-panes 9 条，§4.1j 记过；cc-panes-core 另有 31 条既有的测试 / 示例代码报错，同样逐条不变）；`cargo fmt --check` 通过；工具目录 golden 与 `origin/dev/v0.13.10` 字节相同；REST inventory 与扫描护栏原有断言不变，只新增。
+
+| 提交 | `cargo test -p cc-panes --lib` | `cargo test -p cc-panes-core` lib |
+|---|---|---|
+| 基线 `a6d86078` | 1217 passed，5 ignored | 2392 passed，1 failed（见下） |
+| `b7bbbb45` | 1239（+22 特征测试） | 2392 |
+| `df21f943` | 1237（缓存的 2 个测试随文件进 core） | 2394 |
+| `3d090ba8` | 1199（−38） | 2432（+38） |
+| `632373a6` | 1200（+1 护栏） | 2434（+2 护栏） |
+| `39848c16` | 1200 | 2435 |
+
+core 的 `tests/it` 175、`runner_launch_ownership` 1 全程不变。core 唯一的失败是已知的环境问题 `macos_privacy::spawned_child_inherits_our_responsibility`。`b7bbbb45` 那一轮另有一次 `dsh_service::sync::tests::a_session_whose_lease_is_held_is_left_alone` 在全量并发跑时失败、单独重跑 3/3 通过，该提交没碰 core，按偶发记。
+
+**特征测试（`b7bbbb45`，22 个，先对旧代码通过）**：
+- report 队列：`report_correlation_id` 的逐字格式（有 / 无 `dispatchEnvelope.taskId`、taskId 非字符串回退 worker id、leader 缺省为 `unresolved`）；`pipe_workspace_id` 的回退顺序；入队条目的 correlation / workspace / attempt / queued_at；TTL 是「严格大于」；入队顺带清掉别的 worker 的过期条目；旧版本拒收且不动队列；同版本同状态保留最早正文与 TTL、只抬 attempt（低 attempt 不回退）；同版本换状态在入队时间更早时拒收、否则以 `superseded` 取代；按 leader 隔离；`ReportDeliveryKey` 四个字段。
+- directive 队列：TTL 严格大于；`prune` 保留未过期条目、清空后删 key、不存在的 key 不插空队列；入队先清过期再按 id 去重；溢出丢同类最老的一条并回 `queue-overflow`；取出 / 清空保持 FIFO 并删 key。
+- 目标解析：九条错误分支的原文（调用方未登记、空白 workerSessionId、未登记 worker、别的 leader 的 worker、目标是 leader、空白 planId、planId 不属于调用方、plan 无 worker、两参都给 / 都不给）与两侧去空白的成功路径。
+- wait：会话不存在时除非在等 Exited 否则报 `会话 'x' 不存在`；显式等待 WaitingInput / Error 时算满足而不是 blocked；不匹配的活状态（含 Exited）继续等、turn_seq 取状态机快照；`WaitForSessionResult` 的 JSON 形状（camelCase、无 blockedReason 时省略）；查询错误原样透传；别的会话的跃迁不触发重查（两次快照 + 超时一次 = 3 次查询）。
+
+**护栏（`632373a6`，只新增）**：
+- core `orchestration/boundary_tests.rs`：`src/orchestration/` 的生产代码（截掉末尾测试模块，跳过夹具与护栏自身）不得出现 `tauri::`、`AppHandle`、`thread::spawn`、`tokio::spawn`、`spawn_blocking`、`TerminalBackend`、`PipeEventService`、`Emitter`；core 的 `Cargo.toml`（含各 target 段）不得依赖任何 `tauri*` crate。
+- src-tauri `refactor_guard_tests::moved_queue_and_wait_logic_has_a_single_home_in_core`：编排生产代码里不得再定义搬走的 22 个函数 / 类型，且必须经 `cc_panes_core::orchestration::{report_queue, report_delivery_cache, directive_queue, wait, pipe}` 使用它们。
+
+**变异检查**（对搬移后的 core 代码，改坏 → 先跑 core `orchestration` 测试、存活再跑 src-tauri `orchestrator_service` 测试 → 还原）。第一轮 42 种，40 种被抓住，2 种存活；补测试后重跑并追加 2 种，全部被抓住：
+- report 队列 16 种（R1–R16：TTL 边界、入队不清过期、旧版本被收、同版本不抬 attempt、同版本较晚快照覆盖正文、换状态不拒收较早快照、换状态同一时刻被拒、上限差一、溢出丢最新、取出不删 key、关联 id 忽略派发信封、`unresolved` 文本、回执键 status 换成 id、`pending_level_action(None)` 改成 None、`superseded` 当失败、清空不删 key）：15 种由 core 测试抓住，R15 由留在 src-tauri 的 `superseded_pending_report_is_not_delivery_failure` 抓住。
+- directive 队列与目标解析 11 种（D1–D11：TTL 边界、prune 不删空 key、去重不抬 attempt、上限不分类别、溢出丢同类最新、入队不清过期、workerSessionId / planId 不去空白、不查 worker 的 parent、空 plan 放行、不查调用方角色）：D4 由 src-tauri 的 `tab_messages_cannot_evict_leader_directives_on_overflow` 抓住，其余由 core 测试抓住。
+- wait 12 种（W1–W12）：W8「超时不生效」让带超时的测试永远挂住（手动结束测试进程，按「被抓住（挂死）」计）；**W10 / W11（改最大 / 默认超时常量）第一轮存活**：已有测试拿常量和常量比。工具说明写着「默认 180000，最大 570000」，golden 只锁文字不锁取值，于是补了 `wait_timeout_bounds_match_the_documented_tool_contract`（`39848c16`），重跑 W10、W11 与新增的 W13（最小值常量）、W14（去掉下限夹取），全部被抓住。
+- pipe 1 种、回执缓存 2 种（TTL 边界、LRU 改成淘汰最新）：被抓住。
+- 护栏 2 种：桌面端重新定义 `pipe_workspace_id` → `moved_queue_and_wait_logic_has_a_single_home_in_core`；core 编排代码里加一个 `tokio::spawn` → `orchestration_sources_stay_free_of_desktop_and_runtime_dependencies`。
+
+**与原规划的偏差 / 留给后面的**：
+- 原表估「~1200 行」：实际搬走的生产代码约 820 行（含模块头：report ~270、directive ~270、wait ~190、缓存 ~80、pipe 9），因为投递、扫描、状态读取都按上面的边界留在桌面端。要让 daemon 也能补投，下一步是给「读会话状态 / 写会话 / 发管道事件 / 记 metadata」定端口，再把 `flush_*` / `scan_*` / `dispatch_directive` 迁过去；那一步会动锁与 await，应单独做并先补并发特征测试。
+- `report_delivery_cache.rs` 不在原文点名的三个文件里，但它就是 report 的去重规则、纯 std，随 report 队列一起搬了。
+- `3d090ba8` 登记为纯搬移：测试函数体逐 token 不变；夹具文件是 src-tauri 夹具的逐字拷贝，不含生产逻辑。
+- `orchestration` 模块以 `pub mod` 暴露子模块，没有在 `mod.rs` 做 glob re-export，避免和 3.1 的 `services` 导出互相影响。
+
 ### 4.5 子计划：workflow 驱动器迁入 daemon
 
 **先讲清楚一个判断：只搬驱动器不够。** 桌面不在时：
