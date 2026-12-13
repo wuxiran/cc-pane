@@ -128,6 +128,7 @@ fn sub_tool_routers_have_disjoint_names() {
         ("workflow", McpToolHandler::workflow_tool_router()),
         ("ai_panel", McpToolHandler::ai_panel_tool_router()),
         ("browser", McpToolHandler::browser_tool_router()),
+        ("runner", McpToolHandler::runner_tool_router()),
     ];
     let merged = McpToolHandler::tool_router().list_all().len();
     let mut seen: HashMap<String, &str> = HashMap::new();
