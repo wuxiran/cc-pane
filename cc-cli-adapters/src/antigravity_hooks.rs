@@ -399,6 +399,15 @@ pub fn cleanup_recorded_hook_caches(data_dir: &Path) -> (Vec<PathBuf>, Vec<Strin
     (removed, failed)
 }
 
+/// 注入提示词的前言（与 CC-Panes 给其他 CLI 的会话提示词一样用英文）。
+pub const SYSTEM_PROMPT_PREFACE: &str = "The following is working context and project \
+conventions the user configured in CC-Panes for the current project. Follow them where they \
+apply, and keep your existing safety and approval requirements.";
+
+fn framed_system_prompt(prompt: &str) -> String {
+    format!("{SYSTEM_PROMPT_PREFACE}\n\n{prompt}")
+}
+
 /// 会话系统提示词的命名 hook（不依赖项目开关，也不依赖 cc-panes-cli-hook）。
 pub const SYSTEM_PROMPT_HOOK: &str = "cc-panes-system-prompt";
 
@@ -409,12 +418,16 @@ pub const SYSTEM_PROMPT_HOOK: &str = "cc-panes-system-prompt";
 ///
 /// 输出 JSON 预先写进 staging 的 `.ccpanes/system-prompt.json`，hook 只是 `cat` / `type` 它，
 /// 返回要并进 hooks 文档的（名字, 事件体）。
+///
+/// 提示词前面加一段说明来源的前言（[`SYSTEM_PROMPT_PREFACE`]）：实测里模型有一次把裸的
+/// 注入内容当成「prompt injection attempt」，说明是谁、为什么给它这段上下文能减少这种误判。
+/// 续接的会话沿用当初注入的那份（SessionStart 不再触发），之后改的提示词对续接不生效。
 pub(crate) fn stage_system_prompt(staging: &Path, prompt: &str) -> Result<(String, Value)> {
     let dir = staging.join(".ccpanes");
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join("system-prompt.json");
     let output = json!({
-        "injectSteps": [{ "systemMessage": { "systemMessage": prompt } }]
+        "injectSteps": [{ "systemMessage": { "systemMessage": framed_system_prompt(prompt) } }]
     });
     fs::write(&path, serde_json::to_string(&output)?)
         .with_context(|| format!("write {}", path.display()))?;
@@ -704,7 +717,9 @@ mod tests {
         let output: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(
             output,
-            json!({"injectSteps": [{"systemMessage": {"systemMessage": prompt}}]})
+            json!({"injectSteps": [{"systemMessage": {
+                "systemMessage": format!("{SYSTEM_PROMPT_PREFACE}\n\n{prompt}")
+            }}]})
         );
         let command = body["SessionStart"][0]["command"].as_str().unwrap();
         if !cfg!(windows) {

@@ -1197,10 +1197,12 @@ pub(crate) mod tests {
             &std::fs::read_to_string(staging.join(".ccpanes/system-prompt.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            output["injectSteps"][0]["systemMessage"]["systemMessage"],
-            "Follow the repository instructions"
-        );
+        let message = output["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        // 前言说明来源（CC-Panes 里用户配置的项目上下文），原文完整保留在后面
+        assert!(message.starts_with(crate::antigravity_hooks::SYSTEM_PROMPT_PREFACE));
+        assert!(message.ends_with("\n\nFollow the repository instructions"));
     }
 
     #[test]
