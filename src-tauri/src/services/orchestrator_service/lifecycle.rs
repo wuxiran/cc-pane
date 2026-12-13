@@ -377,3 +377,23 @@ impl Drop for BindingLoopGuard {
         self.active.store(false, Ordering::Release);
     }
 }
+
+/// 生成随机 Bearer Token（32 字符 hex，密码学安全随机源）
+pub(super) fn generate_token() -> String {
+    use rand::rngs::OsRng;
+    use rand::Rng;
+    let bytes: [u8; 16] = OsRng.gen();
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_token_length() {
+        let token = generate_token();
+        assert_eq!(token.len(), 32);
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
