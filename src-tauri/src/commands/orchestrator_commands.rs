@@ -37,11 +37,11 @@ pub fn respond_orchestrator_query(
     request_id: String,
     data: String,
 ) -> AppResult<()> {
-    let pending = orchestrator.pending_queries();
-    let mut queries = pending.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(tx) = queries.remove(&request_id) {
-        let _ = tx.send(data);
-    }
+    crate::services::orchestrator_service::ports::deliver_frontend_reply(
+        &orchestrator.pending_queries(),
+        &request_id,
+        data,
+    );
     Ok(())
 }
 

@@ -170,6 +170,35 @@ mod tests {
     }
 
     #[test]
+    fn task_dispatch_status_response_top_level_keys() {
+        let dispatch_envelope: TaskDispatchEnvelope = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "taskId": "task-1",
+            "resolvedCliTool": "codex",
+            "projectPath": "/p",
+            "mode": "prompt",
+            "mcp": { "supported": true, "canControlOrchestration": true, "canReportResult": true },
+        }))
+        .unwrap();
+        let response = TaskDispatchStatusResponse {
+            binding: super::super::test_support::test_pending_report_worker("b-1"),
+            dispatch_envelope,
+        };
+        let value = serde_json::to_value(&response).unwrap();
+        let keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // get_task_status(bindingId) 的返回契约：键名 binding / dispatchEnvelope。
+        assert_eq!(keys, vec!["binding", "dispatchEnvelope"]);
+        assert_eq!(value["binding"]["id"], "b-1");
+        assert_eq!(value["dispatchEnvelope"]["taskId"], "task-1");
+        assert_eq!(value["dispatchEnvelope"]["resolvedCliTool"], "codex");
+    }
+
+    #[test]
     fn test_cleanup_stale_tasks_removes_exited_tasks() {
         let created_at = std::time::Instant::now();
         let mut tasks = HashMap::from([(

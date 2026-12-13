@@ -23,7 +23,7 @@ use cc_panes_core::models::TerminalSessionProvenance;
 use cc_panes_core::services::TerminalAdoptionSnapshot;
 
 /// 前端面板查询事件（list_panes 同源）。
-pub(super) const PANES_QUERY_EVENT: &str = "orchestrator-query-panes";
+pub(super) const PANES_QUERY_EVENT: &str = events::QUERY_PANES;
 /// message_tab / list_panes 等前端回包的超时。
 pub(super) const PANES_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// list_sessions 只拿面板信息做补充字段，前端不响应时不该把它拖太久。
@@ -140,43 +140,36 @@ pub(super) fn parse_tab_locations(json: &str) -> std::result::Result<Vec<TabLoca
 /// 向前端发查询事件并等回包（list_panes / list_open_files 同款 pending-query 协议）。
 /// 错误串保持旧 list_panes 的原文，调用方可直接返回给 MCP。
 pub(super) async fn query_frontend(
-    state: &AppState,
+    ui: &dyn ports::OrchestratorUi,
     event_name: &str,
     timeout: std::time::Duration,
 ) -> std::result::Result<String, String> {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    state
-        .pending_queries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(request_id.clone(), tx);
     let event = OrchestratorQueryEvent {
         request_id: request_id.clone(),
     };
-    let _ = state.app_handle.emit(event_name, &event);
-    match tokio::time::timeout(timeout, rx).await {
-        Ok(Ok(data)) => Ok(data),
-        Ok(Err(_)) => Err("错误: 前端响应通道已关闭".to_string()),
-        Err(_) => {
-            state
-                .pending_queries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&request_id);
-            Err(format!(
-                "错误: 查询超时（{}秒），前端未响应",
-                timeout.as_secs()
-            ))
-        }
+    let query = ports::FrontendQuery {
+        event: event_name,
+        target: None,
+        request_id,
+        timeout,
+        on_emit_error: ports::OnEmitError::KeepWaiting,
+    };
+    match ui.query_frontend(query, &event).await {
+        Ok(data) => Ok(data),
+        Err(ports::FrontendQueryError::Timeout) => Err(format!(
+            "错误: 查询超时（{}秒），前端未响应",
+            timeout.as_secs()
+        )),
+        Err(_) => Err("错误: 前端响应通道已关闭".to_string()),
     }
 }
 
 async fn query_tab_locations(
-    state: &AppState,
+    ui: &dyn ports::OrchestratorUi,
     timeout: std::time::Duration,
 ) -> Option<Vec<TabLocation>> {
-    let json = match query_frontend(state, PANES_QUERY_EVENT, timeout).await {
+    let json = match query_frontend(ui, PANES_QUERY_EVENT, timeout).await {
         Ok(json) => json,
         Err(error) => {
             warn!(error = %error, "tab-messaging: 前端面板查询失败");
@@ -190,6 +183,13 @@ async fn query_tab_locations(
             None
         }
     }
+}
+
+/// list_sessions / 派发方标签解析：面板只做补充，按 [`SESSION_ENRICH_TIMEOUT`]（2 秒）放弃。
+pub(super) async fn query_tab_locations_for_enrich(
+    ui: &dyn ports::OrchestratorUi,
+) -> Option<Vec<TabLocation>> {
+    query_tab_locations(ui, SESSION_ENRICH_TIMEOUT).await
 }
 
 // ============ tabId → 会话解析 ============
@@ -699,7 +699,7 @@ pub(super) async fn resolve_dispatcher_tab(
         return None;
     }
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
+        query_tab_locations_for_enrich(state.ui.as_ref()),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     dispatcher_tab(
@@ -726,7 +726,7 @@ pub(super) async fn message_tab(
         return "错误: message 不能为空".to_string();
     }
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, PANES_QUERY_TIMEOUT),
+        query_tab_locations(state.ui.as_ref(), PANES_QUERY_TIMEOUT),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     let snapshot = snapshot
@@ -875,7 +875,7 @@ pub(super) async fn list_sessions_json(state: &AppState) -> String {
         Err(error) => return format!("错误: 获取会话列表失败: {}", error),
     };
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
+        query_tab_locations_for_enrich(state.ui.as_ref()),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     let locations = locations.unwrap_or_default();

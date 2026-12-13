@@ -275,6 +275,76 @@ orchestrator_service/
 - **2.6**：`AppState::for_test` 与两个 collaboration runtime 必须共享同一组 `Arc`、队列、锁和缓存；沿用 `test_support.rs` 的内存库加临时目录模式，临时目录活到测试结束，不启动真实桌面服务。
 - **1.10 / 1.13 / 1.14 / 1.15 前置测试**：1.10 补请求级测试（鉴权、token 轮换、401/404/405、middleware 顺序、hook 状态跃迁）；1.13 保护 TaskBinding 更新、report revision、自动汇报与权限/回答/重试/发送的先后关系；1.14 保护 durable receipt、状态写入、spawn 失败、取消、provenance 与晚到成功回收，REST/MCP 两条启动路径的差异留到 2.8；1.15 保持 listener 注册顺序、共享的 turn_end 去重状态、runner 退出记账，以及 ToolRunning 60 秒后对同一 tool_use_id 的复查。
 
+### 4.1e 阶段 2A（2.1–2.3）落地记录
+
+分支 `refactor/orch-p2a`，基于 `dev/v0.13.10` @ `40bb6063`（批次 1–3 已合入）。与 2.4/2.5（`SessionCreator`、`BrowserControl`，另一分支并行）分开做：本批不动 `ui/browser_tools.rs`、`create_launch_session`、`create_backend_session_with_deadline` 和 `open_terminal_tab.rs` 的建会话部分；AppState 只在 `app_handle` 后面追加 `ui`、`notifier`、`late_services` 三个字段，不调整已有字段顺序，`app_handle` 保留到 2.6。每步后 `cargo clippy --workspace -- -D warnings`、`cargo fmt --all --check`、`cargo test -p cc-panes --lib` 均通过（1043 → 1068 → 1071 → 1074），工具目录 golden、REST inventory 和扫描护栏全程未改。
+
+| 步 | 端口（`orchestrator_service/ports.rs`，扁平 `#[path]` 模块 `ports`） | 经端口的调用点 | 说明 |
+|---|---|---|---|
+| 2.1 | `OrchestratorUi`（`emit_json`/`emit_json_to`/`pending_queries`/`ccchan_say`/默认方法 `announce_launch`）+ `TauriUi`；`impl dyn OrchestratorUi` 上的 `emit`/`emit_to`/`query_frontend`；`events` 常量模块；`deliver_frontend_reply` | `files_panes`（open/close file、open folder、`list_open_files`→`query_open_files`、`query_frontend_panes`）、`tab_messaging::query_frontend`、AI 面板 change+回执与 close、`gh_pr_merge` 确认框（`confirm_merge_with_user` 改为自由函数）、`update_orchestrator_status`、`workflow-changed`、`bots-changed`、`orchestrator-launch-task`（MCP/REST/`open_terminal_tab`）、`history-updated` ×2、`plan-recorded`、`session-last-prompt`、ccchan say；`respond_orchestrator_query` 改用 `deliver_frontend_reply` | payload 先 `serde_json::to_string` 再 `emit_str(_to)`，与原 `emit(&payload)` 逐字节一致（serde_json 未开 `preserve_order`，`Value` 本就按键排序；结构体按声明序）。往返统一为 `FrontendQuery { event, target, request_id, timeout, on_emit_error }`：先登记 pending 再 emit；`OnEmitError::KeepWaiting`（`list_open_files`、`list_panes`/`message_tab`，原来忽略发送错误照等超时）与 `Abort`（plan reconcile、AI 面板、gh 确认、browser 可用）两种发送失败语义都保留；超时清理 pending，迟到应答被丢弃。各调用点的错误串、超时（5s / 2s / 1.5s / 180s）与日志不变。旧常量 `ORCHESTRATOR_STATUS_CHANGED_EVENT`、`WORKFLOW_CHANGED_EVENT`、`PANES_QUERY_EVENT` 保留为 `events::*` 的别名。`bots-changed` 由 `bot_tools::emit_bots_changed` 复刻 `bot_service::emit_changed`（含 `webview_emits_allowed` 闸），后者仍给 bot_service/im_bridge/bot_mesh 用 |
+| 2.2 | `OrchestratorNotifier`（`trigger`/`turn_end`/`waiting_input`/`error`/`session_exited`/`slow_tool`）+ `TauriNotifier`（持 `AppHandle`、`NotificationService`、`SettingsService`）；`trigger_with_default_source` | `start()` 状态机 listener（含 ToolRunning 60 秒复查）、MCP `trigger_notification`（抽成 `io_tools::mcp_trigger_notification`）、REST `/api/notifications/trigger`、workflow 审批通知 | 默认 source 仍由调用方给：MCP `"mcp"`、REST `"api"`、workflow 自带 `"workflow"`；错误串原样返回 |
+| 2.3 | `Late<T>`（`Fn() -> Option<Arc<T>>`，`get()` 每次现查、不缓存）+ `LateServices`（13 种） | `start()`：CursorBridgeHub、NotifyPopupService（listener 每次跃迁现查）、HeavyJobGateState；`build_router`：McpHubService；`handle_hook_event`：HeavyCommandRecorder、SessionIndexService；子模块：WorkflowService、BotService（bot_tools、dispatch_attribution）、AcpChatService、BotMeshService、TransferService、DeviceTokenService、GithubCliService | 回退（McpHubService/CursorBridgeHub/HeavyJobGateState/TransferService 自建）仍在原调用点、原时机发生，不写回解析器。`BrowserTabManager` 的 `.state::<>` 归 2.5 |
+
+**测试**：`test_support.rs` 新增 `RecordingUi`（记录 target/event/原始 JSON 文本/emit 时刻的 pending id；可配置发送失败、emit 内同步应答、丢弃发送端）与 `RecordingNotifier`。`ports.rs` 的 `mod tests` 共 31 个：事件名常量逐个断言字面量（P0.4）；launch/open-file/close-file/open-folder/gh 确认框按原始 JSON 文本断言键名与顺序，AI 面板、状态、workflow、bots、last-prompt、history-updated ×2、ccchan 断言 payload；往返语义用 `start_paused` 断言「先登记后发」、5 秒（AI 面板 1.5 秒、gh 180 秒）超时、超时与 Abort 发送失败都清理 pending、KeepWaiting 发送失败照等满超时、迟到/重复应答被丢弃、发送端丢弃报「通道已关闭」；通知默认 source 与错误串；`Late` 的「尚未注册→随后注册」「持续缺失每次现查、构造时不解析」「回退不顶替之后注册的正品」。
+
+**`app_handle` 出现次数（按行计，生产代码，口径同 4.1c，含注释行）**：主文件 50 → 31（2.1）→ 26（2.2）→ **20**；子模块 54 → 38 → 36 → **30**。剩下的：
+- 主文件 20（其中 1 行是 `late_services` 字段的文档注释）：`AppState` 字段 1；`start()` 6（参数、构造 `TauriUi`/`TauriNotifier`/`LateServices`、AppState 初始化、`PipeEventService` 的 `TauriEmitter`）；`build_router` 交给 acp/mesh/automation/provider-export 子路由 4（2.6）；MCP `launch_task` 2（`create_launch_session` 传参、launch-history backfill）与 REST `handle_launch_task` 1（2.4）；`create_launch_session` 3、`create_backend_session_with_deadline` 2（2.4）。
+- 子模块 30：`ui/browser_tools.rs` 25（2.5）、`admin/runner_tools.rs` 3（`create_session_with_recovery`，建会话，随 2.4/2.6）、`open_terminal_tab.rs` 1（建会话，2.4）、`ports.rs` 1（文档注释）。
+- `try_state` 在生产代码里只剩 `ports::Late::from_tauri` 一处（browser 的 `.state::<>` 除外）。
+
+**留给 2.4–2.6**：browser 往返可直接用 `state.ui.query_frontend(FrontendQuery { target: Some(events::MAIN_WINDOW), on_emit_error: OnEmitError::Abort, .. }, &event)`，事件名请加进 `ports::events`；2.6 去掉 `app_handle` 时，`start()` 里的端口构造就是组合根，`AppState::for_test` 直接塞 `RecordingUi`/`RecordingNotifier`/`LateServices`（用 `Late::new(|| None)` 或测试槽位）。
+
+**审阅后补充（Codex 审阅 "Approve with nits"，新增提交，不改历史；1074 → 1091 测试）**：
+- S1 `RecordingUi` 的自动应答 / 丢弃发送端只针对本次 payload 的 `requestId`/`deliveryId`；新增 `reply(id)`、`fail_emits_for(id)`。补并发关联测试：逆序应答各拿各的、错误 id / 重复应答不影响另一个、一个超时或 Abort 发送失败不动另一个的 pending。
+- S2 抽出 `tab_messaging::query_tab_locations_for_enrich`（list_sessions 与派发方标签解析共用 2 秒），超时断言一律用字面值（1500ms / 2s / 5s / 180s），AI 面板发送失败断言零虚拟时间（Abort）。
+- S3 `bots-changed` 只剩 `bot_service::emit_changed_via(emit 闭包)` 一份策略，`emit_changed(&AppHandle)` 与端口路径 `bot_tools::emit_bots_changed` 都委托它；`ports::events` 不再登记 `BOTS_CHANGED`。上表 2.1 行「复刻」一句已过时。
+- S4 REST 通知抽出 `rest_trigger_notification`，测试直接调它，默认 `"api"` 不由测试传入。**TODO（2.6）**：`LateServices` 的生产接线测试（`build_router` 时 McpHubService 的解析时机等）等 `AppState::for_test` 落地再补。
+- S5 固定 JSON 契约：`plan-recorded`（抽 `plan_recorded_payload`）、AI 面板 close（抽 `ai_panel_closed_event`）、状态事件手写期望文本、history-updated 原始文本、`TaskDispatchStatusResponse` 顶层键名、`McpLaunchTaskParams` 的 `serde(skip)` 内部字段 / 默认值 / 无 snake_case 别名。
+- I1 端口 `emit`/`emit_to`/`announce_launch` 先按 Tauri 规则校验事件名再序列化，序列化失败文本为 `tauri::Error::Json` 的 `JSON error: …`。
+- I3 测试拆到 `ports_tests.rs`（往返协议、请求关联）、`ports_contract_tests.rs`（事件契约、通知端口、`Late`）——均为 `ports.rs` 内的 `#[path]` 子模块——与 `test_support_recording.rs`（经 `test_support::*` 再导出）；各文件均 < 800 行。
+- 变异检查（确认失败后已还原）：假实现改回「应答全部 pending」、逆序测试互换 id、`SESSION_ENRICH_TIMEOUT` 2→5 s、`AI_PANEL_DELIVERY_TIMEOUT_MS` 1500→5000、AI 面板 `Abort`→`KeepWaiting`、REST `"api"`→`"mcp"`，各自都有测试失败。
+
+### 4.1f 阶段 2B（2.4、2.5）落地记录
+
+分支 `refactor/orch-p2b`，基于 `dev/v0.13.10` @ `40bb6063`，与做 2.1–2.3 的分支并行。为避免冲突，端口不放 `ports.rs`，各自一个扁平 `#[path]` 模块：`orchestrator_service/session_ports.rs`（`session_ports`）、`orchestrator_service/ui/browser_control.rs`（`browser_control`），父模块 glob 导入。AppState 只在 `app_handle` 后面加两个**私有**字段 `session_creator: Arc<dyn SessionCreator>`、`browser_control: Arc<dyn BrowserControl>`，在 `start()` 构造；`app_handle` 字段保留到 2.6。每步后 `cargo clippy --workspace -- -D warnings`、`cargo fmt --all --check`、`cargo test -p cc-panes --lib`（2.4 后 1054、2.5 后 1061 通过）全绿，工具目录 golden 字节不变，REST inventory 与扫描器护栏通过。
+
+| 步 | 端口 / 生产实现 | 改走端口的地方 | 特征测试 |
+|---|---|---|---|
+| 2.4 | `SessionCreator { create_session(&TerminalBackendState, request) -> AppResult<CreatedTerminalSession>（阻塞）; spawn_launch_history_backfill(..) }`；`TauriSessionCreator` 只持有 `AppHandle`，分别转调 `create_session_with_recovery` 和 `run_launch_history_backfill` | `create_backend_session_with_deadline`、`create_launch_session`（MCP `launch_task`、REST `handle_launch_task`、`open_terminal_tab`），`runner_tools::AppRunnerTerminal`；MCP `launch_task` 的 Codex backfill（条件抽成 `needs_codex_launch_history_backfill`，判断不变） | `session_ports.rs` 11 个：假创建者**只替换创建边界**，deadline、`cancel_launch`、晚到成功回收、凭证落库、provider 回退都走真实代码。用两个可区分的后端钉住身份：凭证查询、fail-closed 清理、超时回收落在**创建者交回的后端**，`cancel_launch` 和多行 prompt 的就绪探测/提交/旧会话 kill 落在 **AppState 当前后端**（后者是现状，记录在案不改）。覆盖：resolved provider 按字段回退并写进观测行；复用会话只写凭证不写观测行；凭证缺失时新建 kill(Unknown)/复用 release；创建失败原样上抛且无副作用；超时后新建按 LaunchTimeout kill、复用只 release、无 `launch_id` 不 cancel、晚到失败不回收、晚到成功不落凭证；多行 prompt 就绪提交与超时重建（第二次请求带位置参数 prompt）；backfill 条件真值表。超时测试的等待有上限（约 5s 真实时间），回收落错后端会失败而不是挂死（已用变异验证） |
+| 2.5 | `BrowserControl`：与 `BrowserTabManager` 的 13 个方法一一对应，错误类型仍是 `AppResult`，工具输出文本不变；`TauriBrowserControl` 只持有 `AppHandle`，每次调用才取 `BrowserTabManager`（保持惰性） | `browser_tools.rs` 的 12 处 `.state::<Arc<BrowserTabManager>>()` 与所有 `&AppHandle` 传参；`ensure_browser_webview` 改收端口（1.5s 前端宽限 + 后端隐藏补建不变）；抽出 `browser_tab_id_from_response` | `browser_control.rs` 7 个：前端立即/宽限期内就绪不补建；宽限期满后按同一 tabId+URL 补建，返回 Background 时 webview 确实存在；补建发现已存在报 Frontend；补建失败上抛；应答 tabId 解析（空白/非字符串/缺失/非 JSON 均无效）；应答里的实际 tabId 原样到达端口。P0.2 源码扫描测试未改且通过 |
+
+**`app_handle` 行数（生产代码）**：主文件 50 → 43（2.4：建会话 5、MCP `launch_task` 2、REST 1 改走端口，`start()` 构造 +1）→ 44（2.5 构造 +1）；`open_terminal_tab.rs` 2 → 1；`admin/runner_tools.rs` 3 → 0；`ui/browser_tools.rs` 25 → 2。端口实现文件本身：`session_ports.rs` 5、`ui/browser_control.rs` 17（这两处就是 2.6 之后唯一该持有句柄的地方）。
+
+**剩下的直接使用（不属于 2.4/2.5）**：`browser_tools.rs` 的 2 处都是 emit（`orchestrator-open-browser-tab` 往返、`orchestrator-close-browser-tab`），`open_terminal_tab.rs` 的 1 处是 emit `orchestrator-launch-task`，主文件里 MCP/REST 两处 `orchestrator-launch-task` emit——全归 2.1 的 `OrchestratorUi`。
+
+**给 2.1 合并时的提示**：`open_browser_tab` 的前端往返与 `ensure_browser_webview` 调用相邻，2.1 改往返时会和本批在同一函数里出现相邻改动，按两边都保留合并即可。`create_launch_session` 的 `app_handle: Option<AppHandle>` 参数已改成非 Option 的 `Arc<dyn SessionCreator>`，原 `None` 分支只在测试里用，移到 `test_support::BackendSessionCreator`。
+
+### 4.1g 2A+2B 合并记录
+
+2A（`refactor/orch-p2a`）与 2B（`refactor/orch-p2b`）都基于 `40bb6063`。在 2A 分支上先 `merge --no-ff origin/dev/v0.13.10`（布局条 `55087a6d`，无冲突），再 `merge --no-ff refactor/orch-p2b`；不 rebase、不 squash（`.git-blame-ignore-revs` 记着搬移提交的哈希）。
+
+**冲突（3 处，均按「两边都保留」解决）**：
+- `orchestrator_service.rs` 的 `AppState` 字段：`app_handle` 后依次为 2A 的 `ui`、`notifier`、`late_services`，再接 2B 的 `session_creator`、`browser_control`，共 5 个端口字段。
+- `start()` 的 AppState 初始化：保留 2A 先构造的 `ui`/`notifier`/`late_services` 三个变量，加上 2B 的 `TauriSessionCreator`/`TauriBrowserControl` 两个构造器。
+- 本文：§4.1e 在前、§4.1f 在后。
+
+`open_terminal_tab.rs`、`test_support.rs`、MCP/REST `launch_task` 自动合并。逐一核过语义：三条启动路径都经 `session_creator` 建会话；凭证落库、deadline、超时回收、Codex backfill 都在；建会话成功后各只有一次 `ui.announce_launch`（`orchestrator-launch-task`）。`pending_queries` 仍是同一个 `Arc`：`TauriUi`、`AppState.pending_queries`、`respond_orchestrator_query` 共用一张表。合并后测试 1120 个，全部通过。
+
+**浏览器事件改走 `OrchestratorUi`（合并后新增提交）**：`ports::events` 新增 `OPEN_BROWSER_TAB`（`orchestrator-open-browser-tab`）、`CLOSE_BROWSER_TAB`（`orchestrator-close-browser-tab`）。
+- `open_browser_tab` 的往返抽成 `browser_tools::request_open_browser_tab`，用共享的 `query_frontend`：target `main`、超时 2 秒（`BROWSER_OPEN_REPLY_TIMEOUT`）、发送失败时 `Abort`。三种错误串与原来逐字相同。收尾仍交给 2B 的 `finish_open_browser_tab`（解析应答里的 tabId，再调 `ensure_browser_webview`），其 1.5 秒宽限期与这 2 秒分开计。P0.2 源码扫描测试未改。
+- `browser_close` 抽成 `close_browser_tab_and_sync`：原生视图关闭成功后才 `emit_to("main", CLOSE_BROWSER_TAB, {"tabId"})`，两种失败的文本都不变。
+- 测试放在 `ui/browser_events_tests.rs`（11 个，`#[path]` 子模块）。payload 按手写 JSON 文本逐字节断言，覆盖两种情况：可选字段齐全、可选字段省略。另外覆盖：先登记后发；超时恰为 2 秒，超时后清理 pending、丢弃迟到应答；Abort 零等待；通道关闭；两个并发请求逆序应答时，按 request id 各拿各的结果；往返与收尾连起来，工具结果带应答里的 tabId；关闭时先关原生视图再发事件；关闭失败不发事件；同步失败时的文本。事件名字面量断言加进了 `ports_tests`。测试 1120 → 1131，golden、REST inventory 和扫描护栏都没动。
+
+**`app_handle` 出现次数（按行计，生产代码，口径同 §4.1c/§4.1e，含注释行）**：合并后主文件 14，子模块 25；浏览器事件改完后主文件 **14**，子模块 **23**，`ui/browser_tools.rs` 从 2 降到 **0**。剩下的出现位置：
+- 主文件 14：`AppState` 字段 1；`late_services` 字段的文档注释 1；`start()` 8，包括参数、`TauriUi`、`TauriNotifier`、`LateServices::from_tauri`、AppState 初始化、`TauriSessionCreator`、`TauriBrowserControl`、`PipeEventService` 的 `TauriEmitter`；`build_router` 交给 acp/mesh/automation/provider-export 四个子路由的 State 4。
+- 子模块 23：端口实现 `session_ports.rs` 5、`ui/browser_control.rs` 17，以及 `ports.rs` 的 1 行文档注释。所有 MCP/REST 工具体里已经没有直接用 `app_handle` 的地方。
+
+**留给 2.6**：
+1. 删掉 `AppState.app_handle` 字段。`start()` 就是组合根，在这里用 `AppHandle` 构造 5 个端口和 `TauriEmitter`。
+2. 四个子路由的 State（`AcpBridgeState`、`MeshRouteState`、`AutomationRouteState`、`ProviderExportRouteState`）目前直接要 `AppHandle`。可以在 `start()` 里预先构造好放进 AppState，也可以给它们各自开端口。由 2.6 决定，不能留着从 `state.app_handle` 取。
+3. 补上 `AppState::for_test`：直接塞入 `RecordingUi`、`RecordingNotifier`、`LateServices`（`Late::new(|| None)`）、`test_support::BackendSessionCreator` 和一个假 `BrowserControl`。之后就能在工具层端到端测试 `open_browser_tab`、`browser_close`，以及 §4.1e S4 留下的 `LateServices` 接线 TODO。
+4. 范围外的说明：`commands/browser_commands.rs` 里有一处 `orchestrator-open-browser-tab` 字面量（Tauri 命令入口，不需要应答），不在 orchestrator 内，本批没有动。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：

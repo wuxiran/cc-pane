@@ -91,12 +91,20 @@ impl McpToolHandler {
         text: &str,
         duration_ms: Option<u64>,
     ) -> std::result::Result<serde_json::Value, String> {
-        emit_ccchan_say(
-            &self.state.app_handle,
-            &self.state.ccchan_service,
-            text,
-            duration_ms,
-        )
+        emit_ccchan_say(self.state.ui.as_ref(), text, duration_ms)
+    }
+}
+
+/// MCP `trigger_notification`：默认 `source = "mcp"`，错误串 `错误: …`。
+pub(super) fn mcp_trigger_notification(
+    notifier: &dyn ports::OrchestratorNotifier,
+    request: NotificationRequest,
+) -> String {
+    match ports::trigger_with_default_source(notifier, request, "mcp") {
+        Ok(result) => serde_json::to_string(&result).unwrap_or_else(|_| {
+            "{\"sent\":false,\"skipped\":true,\"reason\":\"serialization_failed\"}".to_string()
+        }),
+        Err(error) => format!("错误: {}", error),
     }
 }
 
@@ -270,20 +278,7 @@ impl McpToolHandler {
         &self,
         Parameters(params): Parameters<McpTriggerNotificationParams>,
     ) -> String {
-        let mut request: NotificationRequest = params.into();
-        if request.source.is_none() {
-            request.source = Some("mcp".to_string());
-        }
-        match self.state.notification_service.trigger(
-            &self.state.app_handle,
-            &self.state.settings_service,
-            request,
-        ) {
-            Ok(result) => serde_json::to_string(&result).unwrap_or_else(|_| {
-                "{\"sent\":false,\"skipped\":true,\"reason\":\"serialization_failed\"}".to_string()
-            }),
-            Err(error) => format!("错误: {}", error),
-        }
+        mcp_trigger_notification(self.state.notifier.as_ref(), params.into())
     }
 
     /// 把电脑上的一个文件发到已配对的手机（CC-Panes App）：手机收到推送后自动下载，存进「文件」App。

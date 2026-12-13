@@ -100,9 +100,9 @@ fn to_json<T: Serialize>(value: &T) -> String {
 impl McpToolHandler {
     fn github_service(&self) -> Result<Arc<GithubCliService>, String> {
         self.state
-            .app_handle
-            .try_state::<Arc<GithubCliService>>()
-            .map(|state| state.inner().clone())
+            .late_services
+            .github_cli
+            .get()
             .ok_or_else(|| "GitHub 服务未初始化".to_string())
     }
 
@@ -228,7 +228,7 @@ impl McpToolHandler {
             head_ref_name: field("headRefName"),
             method,
         };
-        if let Err(error) = self.confirm_merge_with_user(&event).await {
+        if let Err(error) = confirm_merge_with_user(self.state.ui.as_ref(), &event).await {
             return format!("错误: {error}");
         }
         let head_oid = Some(field("headRefOid")).filter(|oid| !oid.is_empty());
@@ -239,40 +239,28 @@ impl McpToolHandler {
         })
         .await
     }
+}
 
-    /// 前端弹确认框并等待回执；未确认（拒绝 / 超时 / 前端不在）返回 Err。
-    async fn confirm_merge_with_user(&self, event: &GhMergeConfirmEvent) -> Result<(), String> {
-        let request_id = event.request_id.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-        let remove_pending = || {
-            self.state
-                .pending_queries
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&request_id);
-        };
-        self.state
-            .pending_queries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(request_id.clone(), tx);
-        if let Err(error) =
-            self.state
-                .app_handle
-                .emit_to("main", "orchestrator-confirm-gh-merge", event)
-        {
-            remove_pending();
-            return Err(format!("无法向用户请求合并确认，已拒绝合并: {error}"));
+/// 前端弹确认框并等待回执；未确认（拒绝 / 超时 / 前端不在）返回 Err。
+pub(super) async fn confirm_merge_with_user(
+    ui: &dyn ports::OrchestratorUi,
+    event: &GhMergeConfirmEvent,
+) -> Result<(), String> {
+    let query = ports::FrontendQuery {
+        event: events::CONFIRM_GH_MERGE,
+        target: Some(events::MAIN_WINDOW),
+        request_id: event.request_id.clone(),
+        timeout: MERGE_CONFIRM_TIMEOUT,
+        on_emit_error: ports::OnEmitError::Abort,
+    };
+    match ui.query_frontend(query, event).await {
+        Ok(response) if merge_approved(&response) => Ok(()),
+        Ok(_) => Err("用户拒绝了合并".to_string()),
+        Err(ports::FrontendQueryError::Emit(error)) => {
+            Err(format!("无法向用户请求合并确认，已拒绝合并: {error}"))
         }
-        match tokio::time::timeout(MERGE_CONFIRM_TIMEOUT, rx).await {
-            Ok(Ok(response)) if merge_approved(&response) => Ok(()),
-            Ok(Ok(_)) => Err("用户拒绝了合并".to_string()),
-            Ok(Err(_)) => Err("确认通道已关闭，已拒绝合并".to_string()),
-            Err(_) => {
-                remove_pending();
-                Err("等待用户确认超时，已拒绝合并".to_string())
-            }
-        }
+        Err(ports::FrontendQueryError::Closed(_)) => Err("确认通道已关闭，已拒绝合并".to_string()),
+        Err(ports::FrontendQueryError::Timeout) => Err("等待用户确认超时，已拒绝合并".to_string()),
     }
 }
 

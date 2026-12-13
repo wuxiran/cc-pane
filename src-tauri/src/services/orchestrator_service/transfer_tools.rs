@@ -2,7 +2,7 @@
 //!
 //! 只写一条 toPhone 记录；推送与下载由 cc-panes-web 进程负责（手机从那里拉）。
 use super::*;
-use cc_panes_core::services::{CreateToPhone, DeviceTokenService, TransferService};
+use cc_panes_core::services::{CreateToPhone, TransferService};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -74,17 +74,15 @@ impl McpToolHandler {
             caller.as_ref().map(|record| record.cli_tool.as_str()),
             caller.as_ref().map(|record| record.project_name.as_str()),
         );
-        let app = &self.state.app_handle;
-        let service = app
-            .try_state::<Arc<TransferService>>()
-            .map(|state| state.inner().clone())
-            .unwrap_or_else(|| {
-                Arc::new(TransferService::in_data_dir(
-                    self.state.app_paths.data_dir(),
-                ))
-            });
-        let paired_devices = app
-            .try_state::<Arc<DeviceTokenService>>()
+        let late = &self.state.late_services;
+        let service = late.transfer.get().unwrap_or_else(|| {
+            Arc::new(TransferService::in_data_dir(
+                self.state.app_paths.data_dir(),
+            ))
+        });
+        let paired_devices = late
+            .device_tokens
+            .get()
             .map(|tokens| tokens.list().len())
             .unwrap_or(0);
         info!(path = %path, "mcp::send_to_phone");
