@@ -203,6 +203,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
         ("mesh_tool_router", McpToolHandler::mesh_tool_router()),
         ("bot_tool_router", McpToolHandler::bot_tool_router()),
         ("github_tool_router", McpToolHandler::github_tool_router()),
+        (
+            "ui_files_tool_router",
+            McpToolHandler::ui_files_tool_router(),
+        ),
     ]
 }
 
