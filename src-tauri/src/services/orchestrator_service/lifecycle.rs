@@ -397,3 +397,422 @@ mod tests {
         assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }
+
+impl OrchestratorService {
+    /// 启动 HTTP + MCP 服务器（在 tokio runtime 中运行）
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        &self,
+        local_terminal_service: Arc<TerminalService>,
+        terminal_backend: Arc<TerminalBackendState>,
+        session_restore_service: Arc<SessionRestoreService>,
+        provider_service: Arc<ProviderService>,
+        launch_profile_service: Arc<LaunchProfileService>,
+        shared_mcp_service: Arc<SharedMcpService>,
+        mcp_config_service: Arc<crate::services::McpConfigService>,
+        project_service: Arc<ProjectService>,
+        workspace_service: Arc<WorkspaceService>,
+        ssh_machine_service: Arc<SshMachineService>,
+        todo_service: Arc<TodoService>,
+        memory_service: Arc<MemoryService>,
+        task_binding_service: Arc<crate::services::TaskBindingService>,
+        task_queue_service: Arc<TaskQueueService>,
+        spec_service: Arc<SpecService>,
+        skill_service: Arc<SkillService>,
+        external_skill_registry: Arc<ExternalSkillRegistry>,
+        launch_history_service: Arc<LaunchHistoryService>,
+        history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
+        notification_service: Arc<NotificationService>,
+        ccchan_service: Arc<CCChanService>,
+        settings_service: Arc<SettingsService>,
+        plan_archive_service: Arc<crate::services::PlanArchiveService>,
+        runner_service: Arc<cc_panes_core::services::RunnerService>,
+        dsh_service: Arc<cc_panes_core::services::DshService>,
+        ai_panel_repo: Arc<cc_panes_core::repository::AiPanelRepository>,
+        mcp_tool_call_stats_repo: Arc<cc_panes_core::repository::McpToolCallStatsRepository>,
+        turn_notify_registry: Arc<crate::services::TurnNotifyRegistry>,
+        start_locks: Arc<StartLocks>,
+        app_handle: AppHandle,
+        app_paths: Arc<AppPaths>,
+    ) -> Result<()> {
+        let Some(binding_loop_guard) = BindingLoopGuard::acquire(self.binding_loop_active.clone())
+        else {
+            warn!("[orchestrator] binding loop already active; duplicate start ignored");
+            return Ok(());
+        };
+
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        *self
+            .cancel_tx
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(cancel_tx);
+        let app_paths_for_config = app_paths.clone();
+
+        let bind = resolve_bind_decision(
+            &settings_service,
+            &workspace_service,
+            &launch_history_service,
+        );
+        info!(
+            "[orchestrator] bind decision: host={} mode={} ({})",
+            bind.host, bind.mode, bind.reason
+        );
+        let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
+            app_handle.clone(),
+            self.pending_queries.clone(),
+            ccchan_service.clone(),
+        ));
+        let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
+            app_handle.clone(),
+            notification_service.clone(),
+            settings_service.clone(),
+        ));
+        update_orchestrator_status(&self.status, ui.as_ref(), |status| {
+            status.bind = Some(bind.clone());
+            status.port = None;
+            status.lifecycle = OrchestratorLifecycle::Binding;
+            status.attempt = None;
+            status.last_error = None;
+            status.next_retry_at = None;
+        });
+        let bind_host = bind.host;
+        // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
+        // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
+        let late_services = ports::LateServices::from_tauri(&app_handle);
+        let cursor_bridge_hub = late_services
+            .cursor_bridge_hub
+            .get()
+            .unwrap_or_else(|| Arc::new(CursorBridgeHub::new(app_paths.clone())));
+        let state = AppState {
+            retry_gate: self.retry_gate.clone(),
+            token: self.token.clone(),
+            bridge_token: self.bridge_token.clone(),
+            started_at: self.started_at,
+            local_terminal_service,
+            terminal_backend,
+            session_restore_service,
+            provider_service,
+            launch_profile_service,
+            shared_mcp_service,
+            mcp_config_service,
+            project_service,
+            workspace_service,
+            ssh_machine_service,
+            todo_service,
+            memory_service,
+            task_binding_service,
+            task_queue_service,
+            spec_service,
+            skill_service,
+            external_skill_registry,
+            launch_history_service,
+            history_watch_manager,
+            notification_service,
+            ccchan_service,
+            settings_service,
+            plan_archive_service,
+            runner_service,
+            dsh_service,
+            start_locks,
+            session_state_machine: self.session_state_machine.clone(),
+            ui,
+            notifier,
+            late_services,
+            session_creator: Arc::new(TauriSessionCreator::new(app_handle.clone())),
+            browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
+            app_paths,
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+            last_request_times: Arc::new(RestRateLimiter::new()),
+            pending_queries: self.pending_queries.clone(),
+            pending_worker_reports: self.pending_worker_reports.clone(),
+            report_delivery_locks: self.report_delivery_locks.clone(),
+            sent_report_keys: self.sent_report_keys.clone(),
+            failed_report_events: self.failed_report_events.clone(),
+            pending_directives: self.pending_directives.clone(),
+            directive_delivery_locks: self.directive_delivery_locks.clone(),
+            pipe_event_service: Arc::new(PipeEventService::new(Arc::new(
+                crate::emitter::TauriEmitter::new(app_handle.clone()),
+            ))),
+            cursor_bridge_hub,
+            ai_panels: self.ai_panels.clone(),
+            ai_panel_repo,
+            mcp_tool_call_stats_repo,
+        };
+
+        // 状态机 listener：状态回写 + 通知，然后 worker report 补投（顺序见
+        // `install_transition_listeners`）。
+        install_transition_listeners(
+            &state,
+            turn_notify_registry,
+            Arc::new(|task| {
+                tauri::async_runtime::spawn(task);
+            }),
+        );
+
+        let listen_port = self.listen_port;
+        let token = self.token.current();
+        let bridge_token = self.bridge_token.current();
+        let started_at = self.started_at;
+        let status = self.status.clone();
+        let status_for_spawn_error = status.clone();
+        let ui_for_status = state.ui.clone();
+        let ui_for_spawn_error = ui_for_status.clone();
+
+        // The setup thread must not wait through the whole backoff window: the WebView
+        // needs to mount so users can see binding/failed state while retries continue.
+        let spawn_result = std::thread::Builder::new()
+            .name("cc-panes-orchestrator".to_string())
+            .spawn(move || {
+                let _binding_loop_guard = binding_loop_guard;
+                info!("[orchestrator] Creating dedicated tokio runtime (2 worker threads)...");
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => {
+                        info!("[orchestrator] Tokio runtime created successfully");
+                        rt
+                    }
+                    Err(e) => {
+                        error!("[orchestrator] Failed to create tokio runtime: {}", e);
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current.mark_failed(format!("Orchestrator runtime 创建失败：{e}"))
+                        });
+                        return;
+                    }
+                };
+
+                rt.block_on(async move {
+                    let listener = loop {
+                        if *cancel_rx.borrow() {
+                            info!("[orchestrator] binding cancelled before next attempt");
+                            return;
+                        }
+
+                        let attempt = status
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .attempt
+                            .unwrap_or(0)
+                            .saturating_add(1);
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current.begin_attempt(attempt);
+                        });
+
+                        match bind_fixed_port(&bind_host, listen_port) {
+                            Ok(listener) => break listener,
+                            Err(message) => {
+                                error!(
+                                    "[orchestrator] bind attempt {}/{} failed: {}",
+                                    attempt, ORCHESTRATOR_BIND_MAX_ATTEMPTS, message
+                                );
+                                update_orchestrator_status(
+                                    &status,
+                                    ui_for_status.as_ref(),
+                                    |current| {
+                                        current.record_bind_failure(
+                                            attempt,
+                                            message,
+                                            unix_time_millis(),
+                                        );
+                                    },
+                                );
+                                if attempt >= ORCHESTRATOR_BIND_MAX_ATTEMPTS {
+                                    return;
+                                }
+                                let delay = std::time::Duration::from_millis(
+                                    ORCHESTRATOR_BIND_RETRY_DELAYS_MS[(attempt - 1) as usize],
+                                );
+                                if !wait_for_bind_retry(cancel_rx.clone(), delay).await {
+                                    info!("[orchestrator] binding retry cancelled");
+                                    return;
+                                }
+                            }
+                        }
+                    };
+
+                    let addr = match listener.local_addr() {
+                        Ok(addr) => addr,
+                        Err(error) => {
+                            let message = format!("Orchestrator 无法读取监听地址：{error}");
+                            error!("[orchestrator] {message}");
+                            update_orchestrator_status(
+                                &status,
+                                ui_for_status.as_ref(),
+                                |current| current.mark_failed(message),
+                            );
+                            return;
+                        }
+                    };
+                    let port = addr.port();
+                    info!(
+                        "[orchestrator] HTTP + MCP server listening on {}:{}",
+                        bind_host, port
+                    );
+
+                    let config = serde_json::json!({
+                        "service": "cc-panes-orchestrator",
+                        "pid": std::process::id(),
+                        "startedAt": started_at,
+                        "mcpServers": {
+                            "ccpanes": {
+                                "type": "http",
+                                "url": format!("http://127.0.0.1:{}/mcp?token={}", port, token),
+                                "headers": {
+                                    "Authorization": format!("Bearer {}", token)
+                                }
+                            }
+                        },
+                        // cc-panes-web 代理专用（不注入会话）：只有它能声明请求来源。
+                        "bridge": { "token": bridge_token }
+                    });
+                    let config_path = app_paths_for_config
+                        .data_dir()
+                        .join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE);
+                    match cc_panes_core::utils::orchestrator_manifest_lifecycle::publish(
+                        app_paths_for_config.data_dir(),
+                        config,
+                    ) {
+                        Ok(_) => info!(
+                            "[orchestrator] MCP config written to {}",
+                            config_path.display()
+                        ),
+                        Err(error) => {
+                            error!("[orchestrator] Failed to write MCP config: {}", error);
+                            update_orchestrator_status(
+                                &status,
+                                ui_for_status.as_ref(),
+                                |current| {
+                                    current.mark_failed(format!(
+                                        "Orchestrator endpoint publication failed: {error}"
+                                    ))
+                                },
+                            );
+                            return;
+                        }
+                    }
+
+                    // Do not advertise a cached endpoint until its manifest is durable.
+                    state
+                        .local_terminal_service
+                        .set_orchestrator_info(port, token.clone());
+
+                    update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                        current.mark_ready(port);
+                    });
+
+                    let level_scan_state = ReportRuntime::from_app_state(&state);
+                    let directive_runtime = DirectiveRuntime::from_app_state(&state);
+                    let directive_transitions = state.session_state_machine.subscribe_transitions();
+                    let heavy_jobs = heavy_job_gate_or_passthrough(&state);
+                    heavy_jobs.spawn_reaper();
+                    let workflow_driver =
+                        workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
+                    let supervision = worker_supervision::install(state.clone());
+                    // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
+                    // AppState 的两枚令牌（同一份 Arc，轮换可见）。
+                    let bridge_creds = bridge_credentials(&state);
+                    let bridge = BridgeSubRouters {
+                        acp: crate::services::acp_bridge_routes::router(
+                            crate::services::acp_bridge_routes::AcpBridgeState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        mesh: crate::services::bot_mesh::routes::router(
+                            crate::services::bot_mesh::routes::MeshRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        automations: crate::services::automation_routes::router(
+                            crate::services::automation_routes::AutomationRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        provider_export: crate::services::provider_export_routes::router(
+                            crate::services::provider_export_routes::ProviderExportRouteState::new(
+                                bridge_creds,
+                                app_handle,
+                            ),
+                        ),
+                    };
+                    let app = build_router(state, heavy_jobs, bridge);
+
+                    tokio::spawn(run_pending_report_level_scan(level_scan_state));
+                    tokio::spawn(run_pending_directive_level_scan(directive_runtime.clone()));
+                    tokio::spawn(run_pending_directive_transition_consumer(
+                        directive_runtime,
+                        directive_transitions,
+                    ));
+
+                    // 启动服务器
+                    info!("[orchestrator] axum::serve starting...");
+                    let serve_result = axum::serve(listener, app)
+                        .with_graceful_shutdown(wait_for_orchestrator_shutdown(cancel_rx.clone()))
+                        .await;
+                    if let Some(driver) = workflow_driver {
+                        driver.abort();
+                    }
+                    for task in supervision {
+                        task.abort();
+                    }
+                    let cancelled = *cancel_rx.borrow();
+                    if let Err(error) =
+                        cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(
+                            app_paths_for_config.data_dir(),
+                            std::process::id(),
+                            started_at,
+                        )
+                    {
+                        warn!("[orchestrator] Could not retire owned endpoint: {error}");
+                    }
+                    if let Err(ref error) = serve_result {
+                        error!("[orchestrator] Server error: {}", error);
+                    }
+                    if cancelled {
+                        info!("[orchestrator] server stopped after application shutdown");
+                    } else {
+                        let message = serve_result
+                            .as_ref()
+                            .err()
+                            .map(|error| format!("Orchestrator server 已停止：{error}"))
+                            .unwrap_or_else(|| "Orchestrator server 意外停止".to_string());
+                        warn!("[orchestrator] {message}");
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current.mark_failed(message)
+                        });
+                    }
+                });
+                warn!("[orchestrator] rt.block_on returned — runtime thread exiting");
+            });
+
+        if let Err(error) = spawn_result {
+            let message = format!("Orchestrator 启动线程创建失败：{error}");
+            update_orchestrator_status(
+                &status_for_spawn_error,
+                ui_for_spawn_error.as_ref(),
+                |current| current.mark_failed(message.clone()),
+            );
+            return Err(anyhow::anyhow!(message));
+        }
+
+        Ok(())
+    }
+}
+
+/// W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
+/// 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
+pub(super) fn heavy_job_gate_or_passthrough(
+    state: &AppState,
+) -> Arc<crate::services::HeavyJobGateState> {
+    state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
+        warn!("[orchestrator] heavy job gate state missing; routes passthrough");
+        Arc::new(crate::services::HeavyJobGateState::new(
+            state.token.clone(),
+            Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
+        ))
+    })
+}
