@@ -78,6 +78,9 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/transport/rest_plan.rs",
         "src/services/orchestrator_service/collaboration/binding_tools.rs",
         "src/services/orchestrator_service/collaboration/plan_tools.rs",
+        "src/services/orchestrator_service/dispatch/dispatch.rs",
+        "src/services/orchestrator_service/session/launch.rs",
+        "src/services/orchestrator_service/session/launch_prompt.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),
