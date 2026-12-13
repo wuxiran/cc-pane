@@ -828,59 +828,13 @@ impl OrchestratorService {
             }),
         );
 
-        // ============ worker report 补投 listener ============
-        //
-        // 必须注册在上面的通知 listener **之后**（SessionStateMachine 按注册顺序遍历）：
-        // 补投里 send_worker_report_to_leader 会重读 get_all_status，依赖前一个 listener
-        // 的 apply_hook_status 先把新状态写回 TerminalService。
-        // 回调在 hook/PTY 线程同步执行：这里只做锁内 O(1) 检查 + spawn，重活在异步任务里。
-        {
-            let state_for_flush = ReportRuntime::from_app_state(&state);
-            state.session_state_machine.subscribe(Arc::new(
-                move |transition: &cc_panes_core::services::StateTransition| {
-                    match pending_flush_action(transition.to) {
-                        PendingFlushAction::Flush => {
-                            let has_pending = {
-                                let map = state_for_flush
-                                    .pending_worker_reports
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                map.get(&transition.pty_session_id)
-                                    .is_some_and(|queue| !queue.is_empty())
-                            };
-                            if has_pending {
-                                let flush_state = state_for_flush.clone();
-                                let sid = transition.pty_session_id.clone();
-                                tauri::async_runtime::spawn(flush_pending_reports(
-                                    flush_state,
-                                    sid,
-                                ));
-                            }
-                        }
-                        PendingFlushAction::Clear => {
-                            let dropped = clear_pending_reports_and_emit(
-                                &state_for_flush,
-                                &transition.pty_session_id,
-                                match transition.to {
-                                    SessionStatus::Error => "leader-error",
-                                    SessionStatus::Exited => "leader-exited",
-                                    _ => "leader-unavailable",
-                                },
-                            );
-                            if dropped > 0 {
-                                warn!(
-                                    session_id = %transition.pty_session_id,
-                                    to = ?transition.to,
-                                    dropped,
-                                    "leader session terminated; dropped pending worker reports"
-                                );
-                            }
-                        }
-                        PendingFlushAction::None => {}
-                    }
-                },
-            ));
-        }
+        // worker report 补投（见 `subscribe_worker_report_flush_listener`），必须在通知 listener 之后。
+        subscribe_worker_report_flush_listener(
+            &state,
+            Arc::new(|flush| {
+                tauri::async_runtime::spawn(flush);
+            }),
+        );
 
         let listen_port = self.listen_port;
         let token = self.token.current();
@@ -1038,20 +992,7 @@ impl OrchestratorService {
                     let level_scan_state = ReportRuntime::from_app_state(&state);
                     let directive_runtime = DirectiveRuntime::from_app_state(&state);
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
-                    // W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
-                    // 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
-                    let heavy_jobs =
-                        state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
-                            warn!(
-                                "[orchestrator] heavy job gate state missing; routes passthrough"
-                            );
-                            Arc::new(crate::services::HeavyJobGateState::new(
-                                state.token.clone(),
-                                Arc::new(
-                                    crate::services::heavy_job_routes::DisabledHeavyJobEnvironment,
-                                ),
-                            ))
-                        });
+                    let heavy_jobs = heavy_job_gate_or_passthrough(&state);
                     heavy_jobs.spawn_reaper();
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
@@ -1149,8 +1090,21 @@ impl OrchestratorService {
     }
 }
 
+/// W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
+/// 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
+fn heavy_job_gate_or_passthrough(state: &AppState) -> Arc<crate::services::HeavyJobGateState> {
+    state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
+        warn!("[orchestrator] heavy job gate state missing; routes passthrough");
+        Arc::new(crate::services::HeavyJobGateState::new(
+            state.token.clone(),
+            Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
+        ))
+    })
+}
+
 /// 长工具复查定时器的派发方式：生产是 `tauri::async_runtime::spawn`（listener 在 hook/PTY 线程
 /// 同步回调，不一定在 tokio 上下文里），测试换成测试运行时的句柄以便用暂停时钟。
+/// worker report 补投 listener 的补投任务也经它派发。
 type TimerSpawner = Arc<dyn Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync>;
 
 /// 把 SessionStateMachine 的状态跃迁桥接到通知端口（阶段 2.6 起从 `start()` 抽出，只为可测）。
@@ -1312,6 +1266,59 @@ fn subscribe_status_notification_listener(
                 }
                 _ => {}
             }
+        },
+    ));
+}
+
+/// worker report 补投 listener（批次 4 从 `start()` 抽出，只为可测）：leader 回到可投递状态时
+/// 把排队的 worker report 补投过去；leader 报错 / 退出时清掉队列并推事件。
+///
+/// 必须注册在 [`subscribe_status_notification_listener`] **之后**（SessionStateMachine 按注册顺序
+/// 遍历）：补投里 send_worker_report_to_leader 会重读 get_all_status，依赖前一个 listener
+/// 的 apply_hook_status 先把新状态写回 TerminalService。
+/// 回调在 hook/PTY 线程同步执行：这里只做锁内 O(1) 检查 + spawn，重活在异步任务里；
+/// `spawn_flush` 生产是 `tauri::async_runtime::spawn`，测试换成测试运行时的句柄。
+fn subscribe_worker_report_flush_listener(state: &AppState, spawn_flush: TimerSpawner) {
+    let state_for_flush = ReportRuntime::from_app_state(state);
+    state.session_state_machine.subscribe(Arc::new(
+        move |transition: &cc_panes_core::services::StateTransition| match pending_flush_action(
+            transition.to,
+        ) {
+            PendingFlushAction::Flush => {
+                let has_pending = {
+                    let map = state_for_flush
+                        .pending_worker_reports
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    map.get(&transition.pty_session_id)
+                        .is_some_and(|queue| !queue.is_empty())
+                };
+                if has_pending {
+                    let flush_state = state_for_flush.clone();
+                    let sid = transition.pty_session_id.clone();
+                    spawn_flush(Box::pin(flush_pending_reports(flush_state, sid)));
+                }
+            }
+            PendingFlushAction::Clear => {
+                let dropped = clear_pending_reports_and_emit(
+                    &state_for_flush,
+                    &transition.pty_session_id,
+                    match transition.to {
+                        SessionStatus::Error => "leader-error",
+                        SessionStatus::Exited => "leader-exited",
+                        _ => "leader-unavailable",
+                    },
+                );
+                if dropped > 0 {
+                    warn!(
+                        session_id = %transition.pty_session_id,
+                        to = ?transition.to,
+                        dropped,
+                        "leader session terminated; dropped pending worker reports"
+                    );
+                }
+            }
+            PendingFlushAction::None => {}
         },
     ));
 }
