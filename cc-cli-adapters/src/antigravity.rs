@@ -231,9 +231,8 @@ fn model_from_extra_args(args: &[String]) -> Option<String> {
 /// 本次启动要传的 `--effort` 档位（None = 不传，原因记日志）。
 fn effort_for_launch(ctx: &CliAdapterContext, extra_args: &[String]) -> Option<&'static str> {
     let requested = crate::effort_from_options(&ctx.adapter_options)?;
-    if effort_level_index(&requested).is_none() {
-        return None;
-    }
+    // 请求档位无效时连设置文件都不读
+    effort_level_index(&requested)?;
     let model = match model_from_extra_args(extra_args) {
         Some(model) => Some(model),
         None => match selected_model(ctx.provider.as_ref()) {

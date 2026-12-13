@@ -27,6 +27,7 @@
 //! - 长 `done`：msg 是 base64 的最终回复。缓冲只存前 [`OSC_MAX`]（2 KiB，状态字段都在前面），
 //!   之后最多再跳过 [`OSC7501_SKIP_MAX`]（256 KiB）找结束符（BEL 或 ST），照常上报；更长的整条丢弃，
 //!   解析回到 Ground，后续序列不受影响。
+//!
 //! 来源限定（[`Osc7501Scope`]）：agy 自己的 PTY 收带 `app=antigravity` 或不带 app 的；shell
 //! 标签页只收带 `app=antigravity` 的；别的 CLI 的 PTY 一概不收。`133;D`（命令结束）清掉这次
 //! 运行的 7501 状态，同一个 shell 里再跑 agy 不继承上一次的去重记忆。
@@ -311,11 +312,10 @@ impl OscStateDetector {
         }
         // 来源判定（同 777 的 agent 白名单思路）：shell 标签页只认 agy 自报的 app 标签；
         // agy 自己的 PTY 才接受不带 app 的变体；明确是别的 app 的一律不认。
-        let accepted = match (app, self.osc7501_scope) {
-            (Some(AGY_APP), _) => true,
-            (None, Osc7501Scope::Any) => true,
-            _ => false,
-        };
+        let accepted = matches!(
+            (app, self.osc7501_scope),
+            (Some(AGY_APP), _) | (None, Osc7501Scope::Any)
+        );
         if !accepted {
             return;
         }

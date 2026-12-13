@@ -31,7 +31,7 @@ impl FakeOrchestrator {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&requests);
-        std::thread::spawn(move || {
+        let server = move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -70,7 +70,11 @@ impl FakeOrchestrator {
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
                 );
             }
-        });
+        };
+        std::thread::Builder::new()
+            .name("fake-orchestrator".to_string())
+            .spawn(server)
+            .expect("spawn fake orchestrator");
         Self { base_url, requests }
     }
 
