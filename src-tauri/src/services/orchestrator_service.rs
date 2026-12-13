@@ -100,10 +100,19 @@ mod test_support;
 #[path = "orchestrator_service/test_support_app_state.rs"]
 mod test_support_app_state;
 #[cfg(test)]
+#[path = "orchestrator_service/test_support_http.rs"]
+mod test_support_http;
+#[cfg(test)]
 #[path = "orchestrator_service/test_support_recording.rs"]
 mod test_support_recording;
 #[path = "orchestrator_service/transfer_tools.rs"]
 mod transfer_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/transport/rest_tests.rs"]
+mod transport_rest_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/transport/router_tests.rs"]
+mod transport_router_tests;
 #[path = "orchestrator_service/worker_permissions.rs"]
 mod worker_permissions;
 #[path = "orchestrator_service/worker_report_requests.rs"]
