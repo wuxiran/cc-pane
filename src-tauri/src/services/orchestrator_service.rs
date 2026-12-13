@@ -55,6 +55,9 @@ mod history_tools;
 mod io_tools;
 #[path = "orchestrator_service/session/launch.rs"]
 mod launch;
+#[cfg(test)]
+#[path = "orchestrator_service/session/launch_paths_tests.rs"]
+mod launch_paths_tests;
 #[path = "orchestrator_service/admin/launch_profile_tools.rs"]
 mod launch_profile_tools;
 #[path = "orchestrator_service/session/launch_prompt.rs"]

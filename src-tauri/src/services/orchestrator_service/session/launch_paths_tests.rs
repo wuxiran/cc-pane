@@ -1,0 +1,534 @@
+//! 2.8 前置：REST `/api/launch-task` 与 MCP `launch_task` 的差异特征测试。
+//!
+//! 已有覆盖（不重复）：响应键集合（`rest_tests` / `dispatch_tools_tests`）、REST 先鉴权限流后校验
+//! （`router_tests`）、两边都写 `tasks` 表与 launch_history、MCP 带父字段改走持久化派发、
+//! MCP Codex backfill（`app_state_tests`）。这里补上：校验与建会话失败的错误形状、多个参数同时
+//! 出错时谁先报、长 prompt 落盘相对运行时校验的先后、父会话推导、REST 独有的 workspacePath /
+//! resume 绑定、只有 MCP 派 Codex backfill、可选字段的 null 处理，以及 MCP 内部
+//! resume+prompt。合并成一个 `LaunchService` 之后，这些差异都必须原样保留。
+use super::test_support::*;
+use super::*;
+
+fn registered_project(app: &TestApp) -> String {
+    let project = app.data_dir().join("repo");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let project = project.to_string_lossy().to_string();
+    app.state
+        .workspace_service
+        .create_workspace("alpha", None)
+        .expect("workspace");
+    app.state
+        .workspace_service
+        .add_project("alpha", &project)
+        .expect("register project");
+    project
+}
+
+fn launch_app() -> (TestApp, Arc<LaunchPromptTestBackend>, String) {
+    let backend = Arc::new(LaunchPromptTestBackend::default());
+    let app = AppState::for_test(backend.clone());
+    let project = registered_project(&app);
+    (app, backend, project)
+}
+
+async fn rest_launch(app: &TestApp, path: &str, body: serde_json::Value) -> HttpReply {
+    let router = rest_router(app.state.clone());
+    http(&router, HttpCall::new("POST", path).json(body)).await
+}
+
+async fn mcp_launch(state: AppState, body: serde_json::Value, extensions: Extensions) -> String {
+    let params: McpLaunchTaskParams = serde_json::from_value(body).expect("params");
+    McpToolHandler::new(state)
+        .launch_task(Parameters(params), extensions)
+        .await
+}
+
+/// 带 `?launchId=` 的 MCP 调用上下文（与 cli-adapters 写进 MCP URL 的形状一致）。
+fn caller(launch_id: &str) -> Extensions {
+    let (parts, _) = http::Request::builder()
+        .uri(format!("/mcp?launchId={launch_id}"))
+        .body(())
+        .unwrap()
+        .into_parts();
+    let mut extensions = Extensions::default();
+    extensions.insert(parts);
+    extensions
+}
+
+fn launch_events(app: &TestApp) -> Vec<serde_json::Value> {
+    app.ui
+        .emitted()
+        .into_iter()
+        .filter(|emit| emit.event == events::LAUNCH_TASK)
+        .map(|emit| emit.payload())
+        .collect()
+}
+
+fn assert_no_trace(app: &TestApp, backend: &LaunchPromptTestBackend, case: &str) {
+    assert!(backend.creates.lock().unwrap().is_empty(), "{case}");
+    assert!(launch_events(app).is_empty(), "{case}");
+    assert!(app.state.tasks.lock().unwrap().is_empty(), "{case}");
+}
+
+/// 同一个错误在两条路径上的形状：REST 400 `{"error": 英文}`，MCP `错误: 中文`（或原样透传
+/// 解析器的英文串）。只有 MCP 的 fork 相关校验，REST 没有对应参数。
+#[tokio::test]
+async fn launch_validation_errors_keep_per_surface_shapes() {
+    let (app, backend, project) = launch_app();
+    let p = project.as_str();
+    // (请求体, REST 错误文本, MCP 返回文本)
+    let cases: Vec<(serde_json::Value, &str, String)> = vec![
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "resumeId": "r" }),
+            "Cannot provide both 'prompt' and 'resumeId'",
+            "错误: prompt 和 resumeId 互斥，不能同时提供".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p }),
+            "Must provide either 'prompt' or 'resumeId'",
+            "错误: 必须提供 prompt、resumeId 或 forkSessionId 其中之一".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": " \n " }),
+            "'prompt' cannot be empty",
+            "错误: prompt 不能为空".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "resumeId": "  " }),
+            "'resumeId' cannot be empty",
+            "错误: resumeId 不能为空".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": "/not/registered", "prompt": "x" }),
+            "Project path '/not/registered' is not registered",
+            "错误: 项目路径 '/not/registered' 未注册".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "cliTool": "nope" }),
+            "Unknown cliTool 'nope'",
+            "错误: Unknown cliTool 'nope'".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "cliTool": "kimi" }),
+            "CLI tool 'kimi' is not supported by launch_task yet; use direct terminal launch instead",
+            "错误: CLI tool 'kimi' is not supported by launch_task yet; use direct terminal launch instead".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "providerSelection": "weird" }),
+            "Unknown providerSelection 'weird'",
+            "错误: Unknown providerSelection 'weird'".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "permissionMode": "bogus" }),
+            "permissionMode must be default or bypassPermissions",
+            "错误: permissionMode must be default or bypassPermissions".into(),
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "prompt": "x", "cwd": "relative/dir" }),
+            "cwd must be an absolute directory",
+            "错误: cwd must be an absolute directory".into(),
+        ),
+    ];
+    for (body, rest_error, mcp_reply) in cases {
+        let reply = rest_launch(&app, "/api/launch-task", body.clone()).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            reply.json(),
+            serde_json::json!({ "error": rest_error }),
+            "{body}"
+        );
+        let output = mcp_launch(app.state.clone(), body.clone(), Extensions::default()).await;
+        assert_eq!(output, mcp_reply, "{body}");
+    }
+
+    // 只有 MCP 有 forkSessionId。
+    let fork_cases = [
+        (
+            serde_json::json!({ "projectPath": p, "resumeId": "r", "forkSessionId": "f" }),
+            "错误: resumeId 和 forkSessionId 互斥，不能同时提供",
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "forkSessionId": " -rm " }),
+            "错误: forkSessionId 不是合法的会话 ID",
+        ),
+        (
+            serde_json::json!({ "projectPath": p, "forkSessionId": "f", "cliTool": "opencode" }),
+            "错误: CLI 'opencode' 不支持分叉（目前支持 claude、codex）",
+        ),
+    ];
+    for (body, expected) in fork_cases {
+        let output = mcp_launch(app.state.clone(), body.clone(), Extensions::default()).await;
+        assert_eq!(output, expected, "{body}");
+    }
+    assert_no_trace(&app, &backend, "validation");
+}
+
+/// 多个参数同时出错时先报哪个：REST 依次查 cliTool → providerSelection → permissionMode，
+/// MCP 依次查 permissionMode → providerSelection → cliTool。
+#[tokio::test]
+async fn launch_error_precedence_differs_between_surfaces() {
+    let (app, backend, project) = launch_app();
+    let base = serde_json::json!({ "projectPath": project, "prompt": "x" });
+    let with = |extra: serde_json::Value| {
+        let mut body = base.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let cases = [
+        (
+            with(serde_json::json!({
+                "cliTool": "nope", "providerSelection": "weird", "permissionMode": "bogus",
+            })),
+            "Unknown cliTool 'nope'",
+            "错误: permissionMode must be default or bypassPermissions",
+        ),
+        (
+            with(serde_json::json!({ "cliTool": "nope", "providerSelection": "weird" })),
+            "Unknown cliTool 'nope'",
+            "错误: Unknown providerSelection 'weird'",
+        ),
+        (
+            with(serde_json::json!({ "providerSelection": "weird", "permissionMode": "bogus" })),
+            "Unknown providerSelection 'weird'",
+            "错误: permissionMode must be default or bypassPermissions",
+        ),
+        (
+            with(serde_json::json!({ "cliTool": "nope", "cwd": "relative" })),
+            "Unknown cliTool 'nope'",
+            "错误: Unknown cliTool 'nope'",
+        ),
+    ];
+    for (body, rest_error, mcp_reply) in cases {
+        let reply = rest_launch(&app, "/api/launch-task", body.clone()).await;
+        assert_eq!(
+            reply.json(),
+            serde_json::json!({ "error": rest_error }),
+            "{body}"
+        );
+        let output = mcp_launch(app.state.clone(), body.clone(), Extensions::default()).await;
+        assert_eq!(output, mcp_reply, "{body}");
+    }
+    assert_no_trace(&app, &backend, "precedence");
+}
+
+fn prompt_files(project: &str) -> Vec<PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&std::path::Path::new(project).join(".ccpanes"), &mut out);
+    out
+}
+
+/// 超长 prompt 落盘的时机：REST 在运行时 / cwd / 启动档校验**之前**落盘（校验失败也会留下文件），
+/// MCP 在这些校验**之后**才落盘（校验不过不留文件）。
+#[tokio::test]
+async fn long_prompt_is_externalized_before_runtime_checks_only_on_rest() {
+    let long_prompt = "x".repeat(9000);
+    let body = |project: &str| serde_json::json!({ "projectPath": project, "prompt": long_prompt, "cwd": "relative" });
+
+    let (app, _backend, project) = launch_app();
+    let reply = rest_launch(&app, "/api/launch-task", body(&project)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(prompt_files(&project).len(), 1, "REST 校验失败前已落盘");
+
+    let (app, _backend, project) = launch_app();
+    let output = mcp_launch(app.state.clone(), body(&project), Extensions::default()).await;
+    assert_eq!(output, "错误: cwd must be an absolute directory");
+    assert!(prompt_files(&project).is_empty(), "MCP 校验失败不留文件");
+}
+
+/// 建会话失败：REST 500 `Failed to create session: …`，MCP `错误: 创建会话失败: …`；两边都不登记
+/// 任务、不写 launch_history、不发 launch 事件。
+#[tokio::test]
+async fn create_session_failure_shapes_per_surface() {
+    let (app, backend, project) = launch_app();
+    let creator = Arc::new(super::dispatch_tools_tests::FailingSessionCreator::default());
+    let mut state = app.state.clone();
+    state.session_creator = creator.clone();
+    let body = serde_json::json!({ "projectPath": project, "prompt": "doomed" });
+
+    let router = rest_router(state.clone());
+    let reply = http(
+        &router,
+        HttpCall::new("POST", "/api/launch-task").json(body.clone()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "Failed to create session: spawn boom" })
+    );
+
+    let output = mcp_launch(state, body, Extensions::default()).await;
+    assert_eq!(output, "错误: 创建会话失败: spawn boom");
+
+    assert_eq!(creator.calls.load(Ordering::SeqCst), 2);
+    assert_no_trace(&app, &backend, "create failure");
+    let history = app
+        .state
+        .launch_history_service
+        .list(100)
+        .expect("history list");
+    assert!(history.is_empty(), "{history:?}");
+}
+
+/// 父会话推导只在 MCP：按 `?launchId=` 先问后端、再查 launch_history；查不到或没带就留空。
+/// REST 即使 URL 上带 `?launchId=` 也不推导。MCP 新会话的 launchId 立即可被孙会话反查。
+#[tokio::test]
+async fn parent_session_is_derived_only_on_mcp_from_caller_launch_id() {
+    let (app, _backend, project) = launch_app();
+    app.state
+        .launch_history_service
+        .add_with_pty_session(
+            "caller-launch",
+            "repo",
+            &project,
+            "caller-pty",
+            "claude",
+            "local",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("seed caller history");
+    let body = serde_json::json!({ "projectPath": project, "prompt": "child" });
+
+    let child: serde_json::Value = serde_json::from_str(
+        &mcp_launch(app.state.clone(), body.clone(), caller("caller-launch")).await,
+    )
+    .unwrap();
+    let unknown = mcp_launch(app.state.clone(), body.clone(), caller("nobody")).await;
+    assert!(unknown.contains("\"sessionId\""), "{unknown}");
+    let anonymous = mcp_launch(app.state.clone(), body.clone(), Extensions::default()).await;
+    assert!(anonymous.contains("\"sessionId\""), "{anonymous}");
+    let rest = rest_launch(
+        &app,
+        "/api/launch-task?launchId=caller-launch",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(rest.status, StatusCode::OK, "{}", rest.body);
+    let grandchild = mcp_launch(
+        app.state.clone(),
+        body,
+        caller(child["launchId"].as_str().unwrap()),
+    )
+    .await;
+    assert!(grandchild.contains("\"sessionId\""), "{grandchild}");
+
+    let parents: Vec<Option<String>> = launch_events(&app)
+        .iter()
+        .map(|event| event["parentSessionId"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        parents,
+        [
+            Some("caller-pty".to_string()),
+            None,
+            None,
+            None,
+            Some(child["sessionId"].as_str().unwrap().to_string()),
+        ]
+    );
+}
+
+/// 记录 backfill 请求的建会话端口（建会话本身同 `BackendSessionCreator`）。
+#[derive(Default)]
+struct BackfillRecorder {
+    backfills: Mutex<Vec<LaunchHistoryBackfillRequest>>,
+}
+
+impl SessionCreator for BackfillRecorder {
+    fn create_session(
+        &self,
+        terminal: &TerminalBackendState,
+        request: CoreCreateSessionRequest,
+    ) -> cc_panes_core::utils::AppResult<
+        crate::services::terminal_backend_state::CreatedTerminalSession,
+    > {
+        BackendSessionCreator.create_session(terminal, request)
+    }
+
+    fn spawn_launch_history_backfill(
+        &self,
+        _launch_history_service: Arc<LaunchHistoryService>,
+        request: LaunchHistoryBackfillRequest,
+    ) {
+        self.backfills.lock().unwrap().push(request);
+    }
+}
+
+/// 只有 MCP 给全新的本地 Codex 会话派 launch-history backfill；REST 不派。
+/// REST 把已知 resumeId（去空白后）直接绑进 launch_history，MCP 不绑。
+#[tokio::test]
+async fn history_resume_binding_and_codex_backfill_differ_between_surfaces() {
+    let (app, backend, project) = launch_app();
+    let recorder = Arc::new(BackfillRecorder::default());
+    let mut state = app.state.clone();
+    state.session_creator = recorder.clone();
+    let router = rest_router(state.clone());
+    let codex = serde_json::json!({ "projectPath": project, "prompt": "go", "cliTool": "codex" });
+
+    let rest = http(
+        &router,
+        HttpCall::new("POST", "/api/launch-task").json(codex.clone()),
+    )
+    .await;
+    assert_eq!(rest.status, StatusCode::OK, "{}", rest.body);
+    assert!(
+        recorder.backfills.lock().unwrap().is_empty(),
+        "REST 不派 backfill"
+    );
+    let mcp: serde_json::Value =
+        serde_json::from_str(&mcp_launch(state.clone(), codex, Extensions::default()).await)
+            .unwrap();
+    let backfills = recorder.backfills.lock().unwrap().clone();
+    assert_eq!(backfills.len(), 1);
+    assert_eq!(backfills[0].launch_id, mcp["launchId"].as_str().unwrap());
+
+    let resume = |id: &str| serde_json::json!({ "projectPath": project, "resumeId": id });
+    let rest = http(
+        &router,
+        HttpCall::new("POST", "/api/launch-task").json(resume("  rest-resume  ")),
+    )
+    .await;
+    assert_eq!(rest.status, StatusCode::OK, "{}", rest.body);
+    let rest_session = rest.json()["sessionId"].as_str().unwrap().to_string();
+    let mcp: serde_json::Value = serde_json::from_str(
+        &mcp_launch(
+            state.clone(),
+            resume("  mcp-resume  "),
+            Extensions::default(),
+        )
+        .await,
+    )
+    .unwrap();
+
+    let creates = backend.creates.lock().unwrap().clone();
+    assert_eq!(creates[2].resume_id.as_deref(), Some("rest-resume"));
+    assert_eq!(creates[3].resume_id.as_deref(), Some("mcp-resume"));
+    let events = launch_events(&app);
+    let rest_launch_id = events[2]["projectId"].as_str().unwrap();
+    let history = &app.state.launch_history_service;
+    let rest_record = history.find_by_launch_id(rest_launch_id).unwrap().unwrap();
+    assert_eq!(
+        rest_record.pty_session_id.as_deref(),
+        Some(rest_session.as_str())
+    );
+    assert_eq!(
+        rest_record.resume_session_id.as_deref(),
+        Some("rest-resume")
+    );
+    let mcp_record = history
+        .find_by_launch_id(mcp["launchId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(mcp_record.resume_session_id, None);
+    assert_eq!(recorder.backfills.lock().unwrap().len(), 1, "resume 不派");
+}
+
+/// REST 独有 `workspacePath`：进建会话请求、launch 事件与 launch_history；MCP 没有这个参数
+/// （传了也忽略），workspacePath 只来自工作空间解析。REST 没有 forkSessionId，传了也忽略。
+/// 两边普通启动都不带派发环境变量与 adapter 选项。可选响应字段：REST 省略，MCP 显式 null。
+#[tokio::test]
+async fn workspace_path_fork_and_null_fields_differ_between_surfaces() {
+    let (app, backend, project) = launch_app();
+    let body = serde_json::json!({
+        "projectPath": project, "prompt": "go",
+        "workspacePath": "/custom/ws", "forkSessionId": "fork-src",
+    });
+
+    let rest = rest_launch(&app, "/api/launch-task", body.clone()).await;
+    assert_eq!(rest.status, StatusCode::OK, "{}", rest.body);
+    let rest = rest.json();
+    let mcp: serde_json::Value = serde_json::from_str(
+        &mcp_launch(
+            app.state.clone(),
+            serde_json::json!({ "projectPath": project, "prompt": "go", "workspacePath": "/custom/ws" }),
+            Extensions::default(),
+        )
+        .await,
+    )
+    .unwrap();
+
+    let creates = backend.creates.lock().unwrap().clone();
+    assert_eq!(creates[0].workspace_path.as_deref(), Some("/custom/ws"));
+    assert_ne!(creates[1].workspace_path.as_deref(), Some("/custom/ws"));
+    for create in &creates {
+        assert!(
+            create.adapter_options.is_none(),
+            "{:?}",
+            create.adapter_options
+        );
+        assert!(create.extra_env.is_none(), "{:?}", create.extra_env);
+        assert_eq!(create.resume_id, None);
+    }
+
+    let events = launch_events(&app);
+    assert_eq!(events[0]["workspacePath"], "/custom/ws");
+    assert_ne!(events[1]["workspacePath"], "/custom/ws");
+    assert_eq!(events[0]["workspaceName"], "alpha");
+    assert_eq!(events[1]["workspaceName"], "alpha");
+    let history = &app.state.launch_history_service;
+    let rest_record = history
+        .find_by_launch_id(events[0]["projectId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(rest_record.workspace_path.as_deref(), Some("/custom/ws"));
+    let mcp_record = history
+        .find_by_launch_id(mcp["launchId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_ne!(mcp_record.workspace_path.as_deref(), Some("/custom/ws"));
+    assert_eq!(mcp["launchId"], events[1]["projectId"]);
+
+    for key in ["notice", "profileId", "providerId", "providerAccountId"] {
+        assert!(mcp[key].is_null(), "MCP 显式给出 {key}: null：{mcp}");
+    }
+    for key in [
+        "notice",
+        "launchProfileId",
+        "providerId",
+        "providerAccountId",
+    ] {
+        assert!(rest.get(key).is_none(), "REST 省略空的 {key}：{rest}");
+    }
+}
+
+/// MCP 内部（cursor bridge）`allowResumeWithPrompt`：resume 同时带 prompt，两者都进建会话请求。
+#[tokio::test]
+async fn mcp_internal_resume_with_prompt_keeps_both() {
+    let (app, backend, project) = launch_app();
+    let mut params: McpLaunchTaskParams = serde_json::from_value(serde_json::json!({
+        "projectPath": project, "prompt": "continue here", "resumeId": "r-9",
+    }))
+    .unwrap();
+    params.allow_resume_with_prompt = true;
+    let output = McpToolHandler::new(app.state.clone())
+        .launch_task(Parameters(params), Extensions::default())
+        .await;
+    assert!(output.contains("\"sessionId\""), "{output}");
+    let creates = backend.creates.lock().unwrap().clone();
+    assert_eq!(creates[0].resume_id.as_deref(), Some("r-9"));
+    assert_eq!(creates[0].initial_prompt.as_deref(), Some("continue here"));
+}
