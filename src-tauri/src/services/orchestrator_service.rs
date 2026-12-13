@@ -127,6 +127,7 @@ use crate::models::{
     LaunchProfileSkillPolicy, LaunchProviderSelection, SshConnectionInfo, Workspace,
     WorkspaceLaunchEnvironment, WslLaunchInfo,
 };
+use crate::services::rest_rate_limit::{RestEndpoint, RestRateLimiter};
 use crate::services::{
     BrowserOpenTabEvent, BrowserTabManager, ExternalSkillRegistry, LaunchHistoryService,
     LaunchProfileService, MemoryService, NotificationRequest, NotificationService, ProjectService,
@@ -712,8 +713,8 @@ pub struct AppState {
     pub app_handle: AppHandle,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
-    /// 简易频率限制：最近请求时间戳
-    pub last_request_times: Arc<Mutex<Vec<std::time::Instant>>>,
+    /// REST 分端点限流（每端点一个滑动窗口桶）
+    pub last_request_times: Arc<RestRateLimiter>,
     /// 前端查询的 pending 请求（request_id → oneshot 发送端）
     pub pending_queries: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
     /// leader busy 时排队的 worker report（key = leader 的 PTY session_id），
@@ -1073,7 +1074,7 @@ impl OrchestratorService {
             app_handle: app_handle.clone(),
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
-            last_request_times: Arc::new(Mutex::new(Vec::new())),
+            last_request_times: Arc::new(RestRateLimiter::new()),
             pending_queries: self.pending_queries.clone(),
             pending_worker_reports: self.pending_worker_reports.clone(),
             report_delivery_locks: self.report_delivery_locks.clone(),
@@ -3574,20 +3575,9 @@ fn verify_token(headers: &HeaderMap, expected: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 简易频率限制：10 秒内最多 20 个请求
-fn check_rate_limit(times: &Arc<Mutex<Vec<std::time::Instant>>>) -> bool {
-    let mut times = times.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    let window = std::time::Duration::from_secs(10);
-
-    times.retain(|t| now.duration_since(*t) < window);
-
-    if times.len() >= 20 {
-        return false;
-    }
-
-    times.push(now);
-    true
+/// 分端点限流（额度见 `RestEndpoint::limit`）
+fn check_rate_limit(limiter: &RestRateLimiter, endpoint: RestEndpoint) -> bool {
+    limiter.check(endpoint)
 }
 
 // ============ REST API Handler ============
@@ -3623,7 +3613,7 @@ async fn handle_launch_task(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::LaunchTask) {
         warn!("REST::launch_task rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4279,7 +4269,7 @@ async fn handle_write_to_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::WriteToSession) {
         warn!("REST::write_to_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4324,7 +4314,7 @@ async fn handle_submit_to_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::SubmitToSession) {
         warn!("REST::submit_to_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4377,7 +4367,7 @@ async fn handle_kill_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::KillSession) {
         warn!("REST::kill_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4423,7 +4413,7 @@ async fn handle_trigger_notification(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::TriggerNotification) {
         warn!("REST::trigger_notification rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4464,7 +4454,7 @@ async fn handle_ccchan_say(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::CcchanSay) {
         warn!("REST::ccchan_say rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4771,7 +4761,7 @@ async fn handle_memory_recall(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::MemoryRecall) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {
@@ -4842,7 +4832,7 @@ async fn handle_session_started(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::SessionStarted) {
         warn!("REST::session_started rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -5023,7 +5013,7 @@ async fn handle_plan_tag(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::PlanTag) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {
@@ -5244,7 +5234,7 @@ async fn handle_plan_search(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::PlanSearch) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {

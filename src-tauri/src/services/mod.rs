@@ -36,6 +36,7 @@ mod pi_rpc_event_bridge;
 pub(crate) mod process_guard;
 pub mod provider_export_routes;
 pub mod rest_launch_history;
+pub(crate) mod rest_rate_limit;
 mod resume_binding_service;
 pub(crate) mod screenshot_events;
 pub mod screenshot_overlay;
