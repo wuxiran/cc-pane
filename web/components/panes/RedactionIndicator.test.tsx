@@ -1,11 +1,12 @@
-import "@/i18n";
-import { act, render, screen } from "@testing-library/react";
+import i18n from "@/i18n";
+import { act, render, screen, within } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
 import { REDACTION_STATS_POLL_MS } from "@/hooks/useRedactionStats";
 import { redactGatewayService } from "@/services/redactGatewayService";
-import { useSettingsStore } from "@/stores";
+import { useProvidersStore, useSettingsStore } from "@/stores";
+import type { Provider } from "@/types";
 import { createTestSettings } from "@/test/utils/testData";
 import RedactionIndicator from "./RedactionIndicator";
 
@@ -43,6 +44,7 @@ describe("RedactionIndicator", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     getStats.mockReset();
+    useProvidersStore.setState({ providers: [] });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -56,20 +58,53 @@ describe("RedactionIndicator", () => {
     expect(getStats).not.toHaveBeenCalled();
   });
 
-  it("SSH / 其他 CLI 不发请求", async () => {
+  it("SSH / WSL / 其他 CLI 不发请求，但明确标出未脱敏及原因", async () => {
     setFeature(true);
-    render(<RedactionIndicator terminalContext={{ ...context, ssh: true }} />);
-    render(<RedactionIndicator terminalContext={{ ...context, cliTool: "gemini" }} />);
+    const ssh = render(<RedactionIndicator terminalContext={{ ...context, ssh: true }} />);
+    const wsl = render(<RedactionIndicator terminalContext={{ ...context, wsl: true }} />);
+    const gemini = render(<RedactionIndicator terminalContext={{ ...context, cliTool: "gemini" }} />);
     await flush();
     expect(getStats).not.toHaveBeenCalled();
+    for (const [view, reason] of [[ssh, "remoteRuntime"], [wsl, "remoteRuntime"], [gemini, "unsupportedCli"]] as const) {
+      const mark = within(view.container).getByTestId("redaction-gap-indicator");
+      expect(mark).toHaveAttribute("data-reason", reason);
+      expect(mark).toHaveTextContent(i18n.t("common:redactGateway.notRedacted"));
+    }
+    expect(gemini.container.textContent).toContain(i18n.t("common:redactGateway.gapReason.unsupportedCli"));
+    expect(i18n.t("common:redactGateway.gapReason.unsupportedCli")).not.toContain("gapReason");
   });
 
-  it("会话不经网关时不渲染", async () => {
+  it("订阅登录账号标出 subscriptionLogin", async () => {
+    setFeature(true);
+    useProvidersStore.setState({
+      providers: [{
+        id: "relay",
+        name: "Relay",
+        providerType: "anthropic",
+        isDefault: false,
+        accounts: [{ id: "sub", name: "Sub", kind: "login" }],
+        defaultAccountId: "sub",
+      } as Provider],
+    });
+    render(<RedactionIndicator terminalContext={context} />);
+    await flush();
+    expect(getStats).not.toHaveBeenCalled();
+    expect(screen.getByTestId("redaction-gap-indicator")).toHaveAttribute("data-reason", "subscriptionLogin");
+  });
+
+  it("本该走网关但后端没有路由时标出 notRouted", async () => {
     setFeature(true);
     getStats.mockResolvedValue(null);
-    const { container } = render(<RedactionIndicator terminalContext={context} />);
+    render(<RedactionIndicator terminalContext={context} />);
     await flush();
     expect(getStats).toHaveBeenCalledWith("pty-1");
+    expect(screen.getByTestId("redaction-gap-indicator")).toHaveAttribute("data-reason", "notRouted");
+  });
+
+  it("开关关着时不标未脱敏", async () => {
+    setFeature(false);
+    const { container } = render(<RedactionIndicator terminalContext={{ ...context, ssh: true }} />);
+    await flush();
     expect(container).toBeEmptyDOMElement();
   });
 

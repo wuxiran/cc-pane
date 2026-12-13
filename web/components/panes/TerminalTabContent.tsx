@@ -41,6 +41,7 @@ function terminalContextForLeaf(tab: Tab, leaf: Extract<TerminalPaneNode, { type
     sessionId: leaf.sessionId,
     cliTool: (leaf.cliTool ?? tab.cliTool)?.toLowerCase() ?? null,
     ssh: Boolean(leaf.ssh ?? tab.ssh),
+    wsl: Boolean(leaf.wsl ?? tab.wsl),
     providerId: (leaf.providerId ?? tab.providerId)?.trim() || null,
     providerAccountId: (leaf.providerAccountId ?? tab.providerAccountId)?.trim() || null,
     modelId: (leaf.modelId ?? tab.modelId)?.trim() || null,

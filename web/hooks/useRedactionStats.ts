@@ -8,18 +8,29 @@ function pageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
+export interface RedactionStatsState {
+  stats: RedactionStats | null;
+  /** 当前 sessionId 至少读到过一次结果（null 也算）；用来区分「还没读到」和「没走网关」。 */
+  loaded: boolean;
+}
+
 /** 跟踪会话的脱敏统计。`sessionId` 为 null（开关关 / 不可能走网关）时不发请求、返回 null。 */
 export function useRedactionStats(sessionId: string | null, enabled: boolean): RedactionStats | null {
-  const [stats, setStats] = useState<RedactionStats | null>(null);
+  return useRedactionStatsState(sessionId, enabled).stats;
+}
+
+/** 同 `useRedactionStats`，额外给出是否已读到过结果。 */
+export function useRedactionStatsState(sessionId: string | null, enabled: boolean): RedactionStatsState {
+  const [state, setState] = useState<RedactionStatsState>({ stats: null, loaded: false });
 
   useEffect(() => {
-    setStats(null);
+    setState({ stats: null, loaded: false });
     if (!enabled || !sessionId) return;
     let cancelled = false;
     const tick = async () => {
       if (pageHidden()) return;
       const next = await redactGatewayService.getSessionStats(sessionId);
-      if (!cancelled) setStats(next);
+      if (!cancelled) setState({ stats: next, loaded: true });
     };
     void tick();
     const timer = setInterval(() => void tick(), REDACTION_STATS_POLL_MS);
@@ -29,5 +40,5 @@ export function useRedactionStats(sessionId: string | null, enabled: boolean): R
     };
   }, [enabled, sessionId]);
 
-  return stats;
+  return state;
 }
