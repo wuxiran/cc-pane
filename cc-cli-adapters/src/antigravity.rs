@@ -40,7 +40,8 @@
 //! `<gemini 目录>/antigravity-cli/settings.json` 的 `model`（显示名，如 `Gemini 4 Carbon (Medium)`）。
 //! 按 `agy models`（2026-12）的目录把请求档位**向下收敛**到该模型支持的最高档：
 //! Neon / Hydrogen 有 low..xhigh；Carbon、Claude Opus / Sonnet 有 low..high；Orchestrator 没有档位
-//! （不传）；认不出的模型按 low..high 收敛（默认模型 Carbon 的档位，最不容易崩）。
+//! （不传）。没选过模型（设置文件不存在）按默认模型 Carbon 收敛；认不出的模型、设置文件读失败 /
+//! 解析失败都不传（`-p` 下传错档位直接退出）。extraArgs 里给了 `--model` / `-m` 时按它收敛。
 //!
 //! 仍然不接：
 //! - `--model`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让启动直接失败。
@@ -128,41 +129,118 @@ pub const ANTIGRAVITY_EFFORT_FLAG: &str = "--effort";
 /// 从低到高的全部档位（`agy --help` 的枚举顺序）。
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// 某个模型支持的档位上限（含）在 [`EFFORT_LEVELS`] 里的下标；None = 该模型没有档位。
+/// 某个模型支持的档位上限（含）在 [`EFFORT_LEVELS`] 里的下标；None = 不传 `--effort`。
 ///
-/// 依据 `agy models`（1.5.22，2026-12）：`gemini-4-neon-*` / `gemini-4-hydrogen-*` 有 low..xhigh，
-/// `gemini-4-carbon-*`、`claude-opus-5-5-*`、`claude-sonnet-5-5-*` 有 low..high，
-/// `gemini-pro-orchestrator*` 没有档位变体。认不出的按 low..high（默认模型 Carbon 的档位）。
+/// `model` 为 None 表示没有选过模型（agy 用默认模型 Carbon）。依据 `agy models`（1.5.22，
+/// 2026-12）：`gemini-4-neon-*` / `gemini-4-hydrogen-*` 有 low..xhigh，`gemini-4-carbon-*`、
+/// `claude-opus-5-5-*`、`claude-sonnet-5-5-*` 有 low..high，`gemini-pro-orchestrator*` 没有档位
+/// 变体。**认不出的模型不传**：`-p` 下传了模型没有的档位 agy 直接退出（审阅 #4）。
 fn effort_ceiling_for_model(model: Option<&str>) -> Option<usize> {
-    let model = model.unwrap_or_default().to_ascii_lowercase();
+    let Some(model) = model else {
+        return Some(2);
+    };
+    let model = model.to_ascii_lowercase();
     if model.contains("orchestrator") {
         None
     } else if model.contains("neon") || model.contains("hydrogen") {
         Some(3)
-    } else {
+    } else if model.contains("carbon")
+        || (model.contains("claude") && (model.contains("opus") || model.contains("sonnet")))
+    {
         Some(2)
+    } else {
+        None
     }
 }
 
 /// 请求档位收敛到模型支持的最高档：`xhigh` / `max` 在只有 low..high 的模型上落成 `high`；
-/// 模型没有档位（Orchestrator）或请求无效时返回 None（不传 `--effort`，传了 agy 会直接退出）。
+/// 模型没有档位（Orchestrator）、认不出或请求无效时返回 None（不传 `--effort`）。
+/// `model` 为 None = 没选过模型（agy 默认 Carbon）。
 pub fn antigravity_effort_for_model(requested: &str, model: Option<&str>) -> Option<&'static str> {
-    let requested = EFFORT_LEVELS
-        .iter()
-        .position(|level| level.eq_ignore_ascii_case(requested.trim()))?;
+    let requested = effort_level_index(requested)?;
     let ceiling = effort_ceiling_for_model(model)?;
     Some(EFFORT_LEVELS[requested.min(ceiling)])
 }
 
+fn effort_level_index(requested: &str) -> Option<usize> {
+    EFFORT_LEVELS
+        .iter()
+        .position(|level| level.eq_ignore_ascii_case(requested.trim()))
+}
+
 /// 用户在 agy 里选中的模型（`<gemini 目录>/antigravity-cli/settings.json` 的 `model`）。
-fn selected_model(provider: Option<&crate::CliProvider>) -> Option<String> {
-    let dir = crate::antigravity_mcp::gemini_dir(provider)?;
-    let raw = std::fs::read_to_string(dir.join("antigravity-cli").join("settings.json")).ok()?;
-    let settings: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    settings
+/// - `Ok(None)`：文件不存在或没有 `model` 键（agy 用默认模型）；
+/// - `Err`：读失败 / JSON 解析失败（调用方记日志并不传 `--effort`）。
+fn selected_model(provider: Option<&crate::CliProvider>) -> Result<Option<String>, String> {
+    let Some(dir) = crate::antigravity_mcp::gemini_dir(provider) else {
+        return Ok(None);
+    };
+    let path = dir.join("antigravity-cli").join("settings.json");
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    let settings: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))?;
+    Ok(settings
         .get("model")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string))
+}
+
+/// extraArgs 里给的模型（`--model X` / `--model=X` / `-m X` / `-m=X`，后出现的胜出）：
+/// agy 以命令行为准，收敛档位要按它算。
+fn model_from_extra_args(args: &[String]) -> Option<String> {
+    let mut model = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--model" || arg == "-m" {
+            if let Some(value) = iter.next() {
+                model = Some(value.clone());
+            }
+        } else if let Some(value) = arg
+            .strip_prefix("--model=")
+            .or_else(|| arg.strip_prefix("-m="))
+        {
+            model = Some(value.to_string());
+        }
+    }
+    model.filter(|model| !model.trim().is_empty())
+}
+
+/// 本次启动要传的 `--effort` 档位（None = 不传，原因记日志）。
+fn effort_for_launch(ctx: &CliAdapterContext, extra_args: &[String]) -> Option<&'static str> {
+    let requested = crate::effort_from_options(&ctx.adapter_options)?;
+    if effort_level_index(&requested).is_none() {
+        return None;
+    }
+    let model = match model_from_extra_args(extra_args) {
+        Some(model) => Some(model),
+        None => match selected_model(ctx.provider.as_ref()) {
+            Ok(model) => model,
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %ctx.session_id,
+                    %error,
+                    "antigravity: selected model unreadable, --effort skipped"
+                );
+                return None;
+            }
+        },
+    };
+    let level = antigravity_effort_for_model(&requested, model.as_deref());
+    if level.is_none() {
+        info!(
+            session_id = %ctx.session_id,
+            requested = %requested,
+            model = ?model,
+            "antigravity: model has no known effort levels, --effort skipped"
+        );
+    }
+    level
 }
 
 /// 详细输出：agy 的 `Verbosity` 设置（`low` / `medium` / `high`，默认 `medium`；`high` 显示每个
@@ -421,20 +499,10 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(ANTIGRAVITY_YOLO_FLAG.to_string());
         }
 
-        if let Some(requested) = crate::effort_from_options(&ctx.adapter_options) {
-            let model = selected_model(ctx.provider.as_ref());
-            match antigravity_effort_for_model(&requested, model.as_deref()) {
-                Some(level) => {
-                    args.push(ANTIGRAVITY_EFFORT_FLAG.to_string());
-                    args.push(level.to_string());
-                }
-                None => info!(
-                    session_id = %ctx.session_id,
-                    requested = %requested,
-                    model = ?model,
-                    "antigravity: selected model has no effort levels, --effort skipped"
-                ),
-            }
+        let extra_args = extra_args_from_options(&ctx.adapter_options);
+        if let Some(level) = effort_for_launch(ctx, &extra_args) {
+            args.push(ANTIGRAVITY_EFFORT_FLAG.to_string());
+            args.push(level.to_string());
         }
 
         // 多目录：工作空间启动时 cwd 是工作空间根，项目路径加进工作区（同 Claude）。
@@ -463,7 +531,7 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(staging.to_string_lossy().into_owned());
         }
 
-        args.extend(extra_args_from_options(&ctx.adapter_options));
+        args.extend(extra_args);
 
         if let Some(prompt) = ctx
             .initial_prompt
@@ -723,9 +791,14 @@ pub(crate) mod tests {
             antigravity_effort_for_model("high", Some("Orchestrator (Carbon)")),
             None
         );
-        // 读不到选中模型：按默认模型 Carbon 的 low..high 收敛
+        // 没选过模型：agy 默认 Carbon，low..high
         assert_eq!(antigravity_effort_for_model("max", None), Some("high"));
         assert_eq!(antigravity_effort_for_model("turbo", None), None);
+        // 认不出的模型：不传
+        assert_eq!(
+            antigravity_effort_for_model("low", Some("Gemini 9 Quasar")),
+            None
+        );
     }
 
     fn login_provider_with_model(dir: &std::path::Path, model: &str) -> crate::CliProvider {
@@ -772,6 +845,89 @@ pub(crate) mod tests {
         let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
 
         assert!(!result.args.iter().any(|arg| arg == "--effort"));
+    }
+
+    fn effort_args(ctx: &CliAdapterContext) -> Vec<String> {
+        let args = AntigravityAdapter::new().build_command(ctx).unwrap().args;
+        match args.iter().position(|arg| arg == "--effort") {
+            Some(index) => args[index..index + 2].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    fn effort_ctx(provider: crate::CliProvider, effort: &str) -> CliAdapterContext {
+        let mut ctx = context();
+        ctx.provider = Some(provider);
+        ctx.adapter_options
+            .insert("effort".to_string(), json!(effort));
+        ctx
+    }
+
+    /// 审阅 #4：认不出的模型不再按 low..high 猜（`-p` 下传错档位直接退出），不传 `--effort`。
+    #[test]
+    fn effort_is_omitted_for_unknown_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = effort_ctx(
+            login_provider_with_model(dir.path(), "Gemini 9 Quasar (Preview)"),
+            "low",
+        );
+        assert!(effort_args(&ctx).is_empty());
+    }
+
+    /// 设置文件读不了 / 解析失败 → 不传；文件不存在 = agy 用默认模型（Carbon，low..high）。
+    #[test]
+    fn effort_distinguishes_missing_unreadable_and_corrupt_settings() {
+        let missing = tempfile::tempdir().unwrap();
+        let ctx = effort_ctx(
+            gemini_provider(Some(&missing.path().to_string_lossy())),
+            "max",
+        );
+        assert_eq!(effort_args(&ctx), vec!["--effort", "high"]);
+
+        let corrupt = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(corrupt.path().join("antigravity-cli")).unwrap();
+        std::fs::write(
+            corrupt.path().join("antigravity-cli/settings.json"),
+            "{oops",
+        )
+        .unwrap();
+        let ctx = effort_ctx(
+            gemini_provider(Some(&corrupt.path().to_string_lossy())),
+            "low",
+        );
+        assert!(effort_args(&ctx).is_empty());
+
+        let unreadable = tempfile::tempdir().unwrap();
+        // 目录冒充文件：read_to_string 报错（不是 NotFound）
+        std::fs::create_dir_all(unreadable.path().join("antigravity-cli/settings.json")).unwrap();
+        let ctx = effort_ctx(
+            gemini_provider(Some(&unreadable.path().to_string_lossy())),
+            "low",
+        );
+        assert!(effort_args(&ctx).is_empty());
+    }
+
+    /// extraArgs 里指定了模型：按它收敛，而不是按 agy 里选中的模型。
+    #[test]
+    fn effort_clamps_to_a_model_given_in_extra_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = login_provider_with_model(dir.path(), "Gemini 4 Carbon (Medium)");
+        for extra in [
+            json!(["--model", "gemini-4-neon-high"]),
+            json!(["--model=gemini-4-neon-high"]),
+            json!(["-m", "gemini-4-neon-high"]),
+        ] {
+            let mut ctx = effort_ctx(provider.clone(), "max");
+            ctx.adapter_options
+                .insert("extraArgs".to_string(), extra.clone());
+            assert_eq!(effort_args(&ctx), vec!["--effort", "xhigh"], "{extra}");
+        }
+        let mut ctx = effort_ctx(provider, "high");
+        ctx.adapter_options.insert(
+            "extraArgs".to_string(),
+            json!(["-m", "gemini-pro-orchestrator"]),
+        );
+        assert!(effort_args(&ctx).is_empty());
     }
 
     #[test]
