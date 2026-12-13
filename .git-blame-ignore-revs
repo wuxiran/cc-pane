@@ -1,6 +1,7 @@
 # 纯搬移 / 纯格式化提交，`git blame` 时跳过：
 #   git config blame.ignoreRevsFile .git-blame-ignore-revs
-# 注意：哈希仅在以 rebase / merge 方式合入时有效；若 squash 合入，需改写为合入后的提交哈希。
+# 注意：哈希仅在以 merge commit 方式合入时有效；squash 或 rebase 合入都会改变哈希，
+#       需改写为合入后的提交哈希（见 docs/121 第 4.1 节）。
 
 # docs/121 orchestrator 拆分 阶段 1（1.1–1.5）
 5e6b17da8b5a909d2085bc0f18bf8e463933b8fe
