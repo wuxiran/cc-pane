@@ -13,4 +13,6 @@ pub mod directive_queue;
 pub mod pipe;
 pub mod report_delivery_cache;
 pub mod report_queue;
+#[cfg(test)]
+mod test_support;
 pub mod wait;
