@@ -268,6 +268,7 @@ use commands::{
     get_skill,
     get_spec_content,
     get_ssh_machine,
+    get_storage_health,
     get_system_accent_color,
     get_system_stats,
     get_task_binding,
@@ -1832,12 +1833,20 @@ pub fn run() {
 
     // 3. 各服务用 app_paths 初始化
     boot_mark!("initializing database...");
+    // 存储降级登记：主库/记忆库退回内存库时由前端常驻告警（退出即丢数据）。
+    let storage_health = Arc::new(cc_panes_core::models::storage_health::StorageHealth::new());
     let db = match Database::new(app_paths.database_path()) {
         Ok(db) => Arc::new(db),
         Err(e) => {
             error!(
-                "Database initialization failed: {}, trying in-memory fallback",
-                e
+                "Database initialization failed: {}, falling back to IN-MEMORY database: NOTHING WILL BE SAVED (path={})",
+                e,
+                app_paths.database_path().display()
+            );
+            storage_health.record_fallback(
+                cc_panes_core::models::storage_health::StorageComponent::Database,
+                &app_paths.database_path(),
+                &e,
             );
             Arc::new(Database::new_fallback().unwrap_or_else(|e2| {
                 panic!(
@@ -2072,10 +2081,21 @@ pub fn run() {
 
     let memory_db_path = app_paths.memory_db_path(settings.general.memory_db_path.as_deref());
     boot_mark!("memory db: {}", memory_db_path.display());
-    let memory_service = Arc::new(MemoryService::new(memory_db_path).unwrap_or_else(|e| {
-        error!("MemoryService init failed: {}, using in-memory fallback", e);
-        MemoryService::new_memory().expect("MemoryService fallback failed")
-    }));
+    let memory_service = Arc::new(
+        MemoryService::new(memory_db_path.clone()).unwrap_or_else(|e| {
+            error!(
+                "MemoryService init failed: {}, using IN-MEMORY fallback: memories will NOT be saved (path={})",
+                e,
+                memory_db_path.display()
+            );
+            storage_health.record_fallback(
+                cc_panes_core::models::storage_health::StorageComponent::Memory,
+                &memory_db_path,
+                &e,
+            );
+            MemoryService::new_memory().expect("MemoryService fallback failed")
+        }),
+    );
 
     // GitHub 能力统一走本机 gh（复用用户登录，不存 token）。启动后台探测一次，只写日志。
     let github_cli_service = Arc::new(cc_panes_core::services::GithubCliService::system());
@@ -2230,6 +2250,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         .manage(app_paths)
+        .manage(storage_health)
         .manage(project_service)
         .manage(terminal_service)
         .manage(pi_rpc_service)
@@ -4010,6 +4031,7 @@ pub fn run() {
             // Orchestrator 命令
             get_orchestrator_port,
             get_orchestrator_status,
+            get_storage_health,
             retry_dispatched_task,
             get_orchestrator_token,
             respond_orchestrator_query,
