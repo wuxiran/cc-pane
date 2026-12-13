@@ -298,7 +298,7 @@ fn small_event_payloads() {
     // workflow-changed 由 core 驱动器经 EventEmitter 发出，桌面适配到 UI 端口。
     workflow_tools::ui_event_emitter(ui.clone())
         .emit(
-            workflow_tools::WORKFLOW_CHANGED_EVENT,
+            cc_panes_core::services::workflow_driver::WORKFLOW_CHANGED_EVENT,
             serde_json::json!({ "id": "wf-1" }),
         )
         .unwrap();

@@ -78,5 +78,5 @@ async fn workflow_service_registered_later_is_picked_up_and_approval_notifies_as
         .ui
         .emitted()
         .iter()
-        .any(|emit| emit.event == events::WORKFLOW_CHANGED));
+        .any(|emit| emit.event == WORKFLOW_CHANGED_EVENT));
 }

@@ -10,6 +10,7 @@ use cc_panes_core::models::workflow::{
 };
 use cc_panes_core::services::workflow_driver::{
     DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice, WorkflowNotifier,
+    WORKFLOW_CHANGED_EVENT,
 };
 use cc_panes_core::services::{json_schema_lite, workflow_engine, DispatchJob, WorkflowService};
 use serde_json::{json, Value};
@@ -17,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const RESULT_MAX_BYTES: usize = 32 * 1024;
 const SAFETY_TICK: std::time::Duration = std::time::Duration::from_secs(60);
-pub(crate) const WORKFLOW_CHANGED_EVENT: &str = super::events::WORKFLOW_CHANGED;
 const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 
 fn stages_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {

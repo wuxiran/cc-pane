@@ -110,7 +110,7 @@ impl DriverApp {
             .ui
             .emitted()
             .into_iter()
-            .filter(|emit| emit.event == events::WORKFLOW_CHANGED)
+            .filter(|emit| emit.event == WORKFLOW_CHANGED_EVENT)
             .map(|emit| emit.payload_json)
             .collect()
     }
