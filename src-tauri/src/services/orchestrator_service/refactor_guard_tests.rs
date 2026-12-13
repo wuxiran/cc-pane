@@ -162,7 +162,11 @@ fn mcp_tool_catalog_matches_golden() {
 
 fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
     vec![
-        ("base_tool_router", McpToolHandler::base_tool_router()),
+        (
+            "dispatch_tool_router",
+            McpToolHandler::dispatch_tool_router(),
+        ),
+        ("launch_tool_router", McpToolHandler::launch_tool_router()),
         (
             "workflow_tool_router",
             McpToolHandler::workflow_tool_router(),
