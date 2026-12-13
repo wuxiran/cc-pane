@@ -104,4 +104,37 @@ describe("resolveLaunchOptionSupport", () => {
       maxTurns: true,
     });
   });
+
+  it("agy 的推理强度 / 详细输出只在本机生效：WSL / SSH 置灰，本机按能力位", () => {
+    const tools = [
+      tool("antigravity", {
+        ...FULL,
+        supportsEffortOption: true,
+        supportsVerboseOption: true,
+        supportsMaxTurnsOption: false,
+      }),
+    ];
+
+    expect(resolveLaunchOptionSupport("antigravity", tools, "local")).toEqual({
+      effort: true,
+      verbose: true,
+      maxTurns: false,
+    });
+    for (const environment of ["wsl", "ssh"] as const) {
+      expect(resolveLaunchOptionSupport("antigravity", tools, environment)).toEqual({
+        effort: false,
+        verbose: false,
+        maxTurns: false,
+      });
+      // 能力信息还没加载到：本机全开，WSL / SSH 照样置灰本机专属参数
+      expect(resolveLaunchOptionSupport("antigravity", [], environment)).toEqual({
+        effort: false,
+        verbose: false,
+        maxTurns: true,
+      });
+    }
+    // 其他 CLI 不受 environment 影响
+    const grok = [tool("grok", { ...FULL, supportsEffortOption: true })];
+    expect(resolveLaunchOptionSupport("grok", grok, "wsl").effort).toBe(true);
+  });
 });

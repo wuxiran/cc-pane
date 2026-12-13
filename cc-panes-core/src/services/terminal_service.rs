@@ -3817,7 +3817,9 @@ impl TerminalService {
                 )?;
             }
 
-            if cli_tool_id != "none" {
+            // agy 的项目 hooks 只在本机生效（每会话 staging 经 `--add-dir` 交给 agy，WSL 启动不经
+            // adapter）：不往 WSL 目录写缓存，免得留下卸载清理找不到的文件。
+            if cli_tool_id != "none" && cli_tool != CliTool::Antigravity {
                 let hooks_project_path = workspace_path.unwrap_or(project_path);
                 let launch_hooks_path = resolved_wsl.launch_cwd_host_path();
                 if sync_project_hooks {
@@ -8813,6 +8815,9 @@ mod tests {
         assert!(fallback(CliTool::Grok, "ssh"));
         assert!(!fallback(CliTool::Claude, "wsl"));
         assert!(!fallback(CliTool::Codex, "wsl"));
+        // agy 的提示词通道（staging 里的 SessionStart hook）只在本机：WSL / SSH 回退了也送不到
+        assert!(!fallback(CliTool::Antigravity, "wsl"));
+        assert!(!fallback(CliTool::Antigravity, "ssh"));
     }
 
     #[test]

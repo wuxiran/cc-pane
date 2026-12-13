@@ -448,8 +448,10 @@ impl CliToolAdapter for AntigravityAdapter {
         profile.mcp = project_file_mcp(true, true, vec![]);
         profile.mcp.ccpanes = McpChannel::UserFile;
         profile.skills.mount = SkillMount::AddDir;
-        // 会话提示词通道：SessionStart hook 的 injectSteps.systemMessage（见 antigravity_hooks）
-        profile.skills.prompt_fallback = true;
+        // 不回退到会话提示词：本机的挂载（staging `--add-dir`）已经送达技能；WSL / SSH 的 agy 启动
+        // 不经 adapter，收不到 SessionStart hook 注入的提示词，回退了也到不了（审阅 #11）。
+        // 系统提示词 / hooks / 推理强度 / 多目录 / 详细输出都只在本机生效（docs/122）。
+        profile.skills.prompt_fallback = false;
         profile
     }
 
