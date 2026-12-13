@@ -315,7 +315,7 @@ pub(super) async fn run_launch_timeout(reused_existing: bool) -> (String, Vec<Re
     let mut launch = tokio::spawn(create_backend_session_with_deadline(
         state,
         None,
-        None,
+        backend_session_creator(),
         launch_prompt_test_request(),
     ));
 
@@ -342,6 +342,44 @@ pub(super) async fn run_launch_timeout(reused_existing: bool) -> (String, Vec<Re
         }
     }
     (error, events)
+}
+
+/// 阶段 2.4 之前 `app_handle: None` 分支的等价物：直接用 AppState 当前后端建会话，
+/// 不经 `create_session_with_recovery`。只替换创建边界，deadline / 回收 / 落库仍走真实路径。
+pub(super) struct BackendSessionCreator;
+
+impl SessionCreator for BackendSessionCreator {
+    fn create_session(
+        &self,
+        terminal: &TerminalBackendState,
+        request: CoreCreateSessionRequest,
+    ) -> cc_panes_core::utils::AppResult<
+        crate::services::terminal_backend_state::CreatedTerminalSession,
+    > {
+        let backend = terminal.backend();
+        let outcome = backend.create_session_with_outcome(request)?;
+        Ok(
+            crate::services::terminal_backend_state::CreatedTerminalSession {
+                session_id: outcome.session_id,
+                backend,
+                reused_existing: outcome.reused_existing,
+                resolved_model_id: outcome.resolved_model_id,
+                resolved_account_id: outcome.resolved_account_id,
+                resolved_provider_id: outcome.resolved_provider_id,
+            },
+        )
+    }
+
+    fn spawn_launch_history_backfill(
+        &self,
+        _launch_history_service: Arc<LaunchHistoryService>,
+        _request: LaunchHistoryBackfillRequest,
+    ) {
+    }
+}
+
+pub(super) fn backend_session_creator() -> Arc<dyn SessionCreator> {
+    Arc::new(BackendSessionCreator)
 }
 
 pub(super) fn launch_prompt_test_request() -> CoreCreateSessionRequest {
