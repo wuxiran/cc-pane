@@ -91,6 +91,67 @@ pub(super) fn needs_codex_launch_history_backfill(
     cli_tool == CliTool::Codex && resume_id.is_none() && matches!(runtime_kind, "local" | "wsl")
 }
 
+/// `launch_task` 的建会话步骤：先取 Codex launch-history backfill 的扫描起点，再建 PTY。
+/// 起点必须早于 PTY spawn，否则 rollout 已生成但 mtime 早于扫描起点会被跳过。
+/// 从 `launch_task` 拆出来只为可测（工具方法要 AppState），行为不变。
+pub(super) async fn create_launch_session_with_backfill_start(
+    terminal_backend: Arc<TerminalBackendState>,
+    session_restore_service: Option<Arc<SessionRestoreService>>,
+    session_creator: Arc<dyn SessionCreator>,
+    request: CoreCreateSessionRequest,
+    deferred_prompt: Option<String>,
+    ready_timeout: std::time::Duration,
+) -> std::result::Result<((String, Option<String>, ResolvedLaunchProvider), String), String> {
+    let backfill_after_ts = chrono::Utc::now().to_rfc3339();
+    let created = create_launch_session(
+        terminal_backend,
+        session_restore_service,
+        session_creator,
+        request,
+        deferred_prompt,
+        ready_timeout,
+    )
+    .await?;
+    Ok((created, backfill_after_ts))
+}
+
+/// `launch_task` 建好会话、落 launch_history 行之后的 Codex 兜底回填：需要时按**实际启动目录**
+/// 与建会话前取的起点派一次 backfill。返回是否派了。拆出来只为可测，行为不变。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_codex_launch_history_backfill_if_needed(
+    session_creator: &dyn SessionCreator,
+    launch_history_service: Arc<LaunchHistoryService>,
+    cli_tool: CliTool,
+    resume_id: Option<&str>,
+    runtime_kind: &str,
+    wsl_distro: Option<&str>,
+    launch_id: &str,
+    pty_session_id: &str,
+    project_path: &str,
+    launch_cwd: &str,
+    after_ts: &str,
+) -> bool {
+    if !needs_codex_launch_history_backfill(cli_tool, resume_id, runtime_kind) {
+        return false;
+    }
+    // Match the actual launch directory; detection normalizes Windows/UNC/POSIX
+    // representations without replacing workspace configuration metadata.
+    session_creator.spawn_launch_history_backfill(
+        launch_history_service,
+        LaunchHistoryBackfillRequest {
+            launch_id: launch_id.to_string(),
+            pty_session_id: pty_session_id.to_string(),
+            cli_tool: "codex".to_string(),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: wsl_distro.map(str::to_string),
+            project_path: project_path.to_string(),
+            workspace_path: Some(launch_cwd.to_string()),
+            after_ts: after_ts.to_string(),
+        },
+    );
+    true
+}
+
 /// 2.4 特征测试：假 `SessionCreator` 只替换「建会话」这一个边界，其余（deadline、
 /// cancel_launch、晚到成功回收、凭证落库、resolved provider 回退）全走真实代码。
 /// 两个可区分的后端：`terminal`（AppState 当前后端）与 `created`（创建者交回的后端），
@@ -100,7 +161,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::utils::AppError;
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -276,6 +337,8 @@ mod tests {
         outcomes: Mutex<VecDeque<Result<Scripted, String>>>,
         calls: Mutex<Vec<(usize, CoreCreateSessionRequest)>>,
         backfills: Mutex<Vec<LaunchHistoryBackfillRequest>>,
+        /// 每次 create 真正开始（闸门放行后）的墙钟时刻，代表 PTY spawn。
+        created_at: Mutex<Vec<chrono::DateTime<chrono::Utc>>>,
         events: EventTx,
     }
 
@@ -286,6 +349,7 @@ mod tests {
                 outcomes: Mutex::new(outcomes.into()),
                 calls: Mutex::new(Vec::new()),
                 backfills: Mutex::new(Vec::new()),
+                created_at: Mutex::new(Vec::new()),
                 events: events.clone(),
             })
         }
@@ -300,6 +364,20 @@ mod tests {
         fn calls(&self) -> Vec<(usize, CoreCreateSessionRequest)> {
             self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
+
+        fn backfills(&self) -> Vec<LaunchHistoryBackfillRequest> {
+            self.backfills
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+
+        fn created_at(&self) -> Vec<chrono::DateTime<chrono::Utc>> {
+            self.created_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
     }
 
     impl SessionCreator for ScriptedCreator {
@@ -312,6 +390,12 @@ mod tests {
             if let Some(gate) = gate {
                 let _ = gate.recv();
             }
+            self.created_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(chrono::Utc::now());
+            // 把「建会话之前 / 之后」在墙钟上拉开，起点取错位置时比较结果确定。
+            std::thread::sleep(std::time::Duration::from_millis(2));
             self.calls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -503,6 +587,37 @@ mod tests {
                 (CREATED, Ev::Provenance("reused-1".to_string())),
             ]
         );
+
+        // 复用的会话本来就有观测行（由当初建它的那次写入）。补上这两行观测后，凭证行是否
+        // 真的落库由「缺凭证列表」判定：reused-1 必须不在里面；对照组 other-1 没有凭证行，
+        // 必须在里面——证明查询本身有效，不是空表恒为空。
+        let provenance = created
+            .session_provenance("reused-1")
+            .expect("provenance")
+            .expect("some provenance");
+        for session_id in ["reused-1", "other-1"] {
+            let observation = cc_panes_core::models::SavedSession::from_creation(
+                &provider_request(),
+                &cc_panes_core::models::TerminalSessionProvenance {
+                    session_id: session_id.to_string(),
+                    ..provenance.clone()
+                },
+            )
+            .expect("observation");
+            restore
+                .save_initial_observation(&cc_panes_core::models::SavedSession {
+                    session_id: session_id.to_string(),
+                    ..observation
+                })
+                .expect("save observation");
+        }
+        assert_eq!(
+            restore
+                .list_sessions_missing_provenance()
+                .expect("missing provenance"),
+            vec!["other-1".to_string()],
+            "复用会话的出生凭证必须已落库"
+        );
     }
 
     /// fail-closed 清理落在创建者的后端上：新建 → kill，复用 → 只 release。
@@ -607,7 +722,18 @@ mod tests {
             request,
         ));
         tokio::task::yield_now().await;
-        tokio::time::advance(CREATE_LAUNCH_DEADLINE + std::time::Duration::from_secs(1)).await;
+        // 差 1ms 到 deadline：仍在等待；恰好到 deadline：超时返回。
+        tokio::time::advance(CREATE_LAUNCH_DEADLINE - std::time::Duration::from_millis(1)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!launch.is_finished(), "deadline 之前不能超时");
+        tokio::time::advance(std::time::Duration::from_millis(1)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        // 先断言再 await：deadline 变长时创建者仍卡在闸门上，直接 await 会挂死。
+        assert!(launch.is_finished(), "恰好到 deadline 必须超时返回");
         let error = match (&mut launch).await.expect("launch task joins") {
             Err(error) => error,
             Ok((session_id, ..)) => {
@@ -842,6 +968,301 @@ mod tests {
                 (CREATOR, Ev::CreatorReturned),
             ]
         );
+    }
+
+    #[test]
+    fn create_launch_deadline_is_fifty_seconds() {
+        assert_eq!(CREATE_LAUNCH_DEADLINE, std::time::Duration::from_secs(50));
+    }
+
+    /// 精确边界：49.999s 时仍在等创建者——不返回、不 cancel、不回收；恰好 50s 时
+    /// 返回 `[LAUNCH_TIMEOUT]`（错误里带 50000ms）并向 AppState 当前后端 cancel。
+    #[tokio::test(start_paused = true)]
+    async fn launch_deadline_fires_exactly_at_fifty_seconds() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = RecordingBackend::new(TERMINAL, &tx, true);
+        let created = RecordingBackend::new(CREATED, &tx, true);
+        let state = Arc::new(TerminalBackendState::new(terminal));
+        let creator = ScriptedCreator::new(&tx, vec![Ok(fresh("late-1", created))]);
+        let gate = creator.gated();
+
+        let mut launch = tokio::spawn(create_backend_session_with_deadline(
+            state,
+            None,
+            creator,
+            launch_prompt_test_request(),
+        ));
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(std::time::Duration::from_millis(49_999)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!launch.is_finished(), "49.999s 时不能超时");
+        assert_eq!(
+            drain(&mut rx),
+            vec![],
+            "deadline 之前不能有任何 cancel / 回收"
+        );
+
+        tokio::time::advance(std::time::Duration::from_millis(1)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        // 先断言再 await：deadline 变长时创建者仍卡在闸门上，直接 await 会挂死。
+        assert!(launch.is_finished(), "恰好 50s 必须超时返回");
+        let error = match (&mut launch).await.expect("launch task joins") {
+            Err(error) => error,
+            Ok((session_id, ..)) => panic!("must time out at 50s, got {session_id}"),
+        };
+        assert_eq!(error, "[LAUNCH_TIMEOUT] Terminal launch exceeded 50000ms");
+        let cancel = Ev::Cancel("launch-id".to_string());
+        drop(gate);
+        let events = recv_until(&mut rx, |events| has(events, TERMINAL, &cancel)).await;
+        assert!(has(&events, TERMINAL, &cancel), "{events:?}");
+    }
+
+    fn runner_profile() -> cc_panes_core::models::RunnerProfile {
+        cc_panes_core::models::RunnerProfile {
+            id: "runner-1".to_string(),
+            project_path: "/tmp/project".to_string(),
+            workspace_name: Some("ws".to_string()),
+            name: "dev".to_string(),
+            command: "npm run dev".to_string(),
+            cwd: "/tmp/project/web".to_string(),
+            runtime_kind: "local".to_string(),
+            wsl_distro: None,
+            ssh_machine_id: None,
+            env: HashMap::from([("PORT".to_string(), "3000".to_string())]),
+            expected_ports: Vec::new(),
+            tool_hint: None,
+            last_started_at: None,
+            created_at: "2026-12-13T00:00:00Z".to_string(),
+            updated_at: "2026-12-13T00:00:00Z".to_string(),
+        }
+    }
+
+    fn runner_terminal(
+        terminal: Arc<RecordingBackend>,
+        restore: Arc<SessionRestoreService>,
+        creator: Arc<ScriptedCreator>,
+    ) -> (
+        super::super::runner_tools::AppRunnerTerminal,
+        Arc<TerminalBackendState>,
+    ) {
+        let state = Arc::new(TerminalBackendState::new(terminal));
+        (
+            super::super::runner_tools::AppRunnerTerminal {
+                backend: state.clone(),
+                session_restore_service: restore,
+                session_creator: creator,
+            },
+            state,
+        )
+    }
+
+    /// runner 建 shell 会话经创建者端口：请求按 profile 拼好交给 AppState 那份后端状态，
+    /// 凭证在**创建者交回的后端**上取并落库，返回创建者给的 session id。
+    #[test]
+    fn runner_terminal_creates_through_creator_and_persists_on_created_backend() {
+        use super::super::runner_tools::RunnerTerminal;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = RecordingBackend::new(TERMINAL, &tx, true);
+        let created = RecordingBackend::new(CREATED, &tx, true);
+        let (restore, _tmp) = make_session_restore_service();
+        let creator = ScriptedCreator::new(&tx, vec![Ok(fresh("runner-pty", created))]);
+        let (runner, state) = runner_terminal(terminal, restore.clone(), creator.clone());
+
+        let session_id = runner
+            .create_shell_session(&runner_profile(), &local_runtime())
+            .expect("runner session");
+
+        assert_eq!(session_id, "runner-pty");
+        let calls = creator.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, state_ptr(&state));
+        let request = &calls[0].1;
+        assert_eq!(request.launch_id, None);
+        assert_eq!(request.project_path, "/tmp/project/web");
+        assert_eq!(request.launch_cwd, None);
+        assert_eq!(request.workspace_name.as_deref(), Some("ws"));
+        assert_eq!(request.cli_tool, CliTool::None);
+        assert!(!request.launch_claude);
+        assert!(request.skip_mcp);
+        assert_eq!(request.initial_prompt, None);
+        assert_eq!(
+            request.extra_env,
+            Some(HashMap::from([("PORT".to_string(), "3000".to_string())]))
+        );
+        assert!(request.ssh.is_none() && request.wsl.is_none());
+        assert_eq!((request.cols, request.rows), (120, 30));
+
+        let rows = restore.load_sessions().expect("load");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, "runner-pty");
+        assert_eq!(
+            rows[0].birth_nonce.as_deref(),
+            Some("nonce-created-runner-pty")
+        );
+        assert!(restore
+            .list_sessions_missing_provenance()
+            .expect("missing")
+            .is_empty());
+        assert_eq!(
+            drain(&mut rx),
+            vec![
+                (CREATOR, Ev::CreatorReturned),
+                (CREATED, Ev::Provenance("runner-pty".to_string())),
+            ],
+            "AppState 当前后端不能被碰"
+        );
+    }
+
+    /// 凭证缺失：fail-closed，在创建者的后端上杀掉新建的 runner 会话，错误抛给调用方。
+    #[test]
+    fn runner_terminal_provenance_failure_kills_on_created_backend() {
+        use super::super::runner_tools::RunnerTerminal;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = RecordingBackend::new(TERMINAL, &tx, true);
+        let created = Arc::new(RecordingBackend {
+            omit_provenance: true,
+            ..Arc::into_inner(RecordingBackend::new(CREATED, &tx, true)).unwrap()
+        });
+        let (restore, _tmp) = make_session_restore_service();
+        let creator = ScriptedCreator::new(&tx, vec![Ok(fresh("runner-pty", created))]);
+        let (runner, _state) = runner_terminal(terminal, restore.clone(), creator);
+
+        let error = runner
+            .create_shell_session(&runner_profile(), &local_runtime())
+            .expect_err("must fail closed");
+
+        assert!(error.contains("provenance"), "unexpected: {error}");
+        assert!(restore.load_sessions().expect("load").is_empty());
+        assert_eq!(
+            drain(&mut rx),
+            vec![
+                (CREATOR, Ev::CreatorReturned),
+                (CREATED, Ev::Provenance("runner-pty".to_string())),
+                (
+                    CREATED,
+                    Ev::Kill("runner-pty".to_string(), Some(KillReason::Unknown))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn runner_terminal_creator_error_propagates_without_side_effects() {
+        use super::super::runner_tools::RunnerTerminal;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = RecordingBackend::new(TERMINAL, &tx, true);
+        let (restore, _tmp) = make_session_restore_service();
+        let creator = ScriptedCreator::new(&tx, vec![Err("daemon unreachable".to_string())]);
+        let (runner, _state) = runner_terminal(terminal, restore.clone(), creator);
+
+        let error = runner
+            .create_shell_session(&runner_profile(), &local_runtime())
+            .expect_err("must fail");
+
+        assert!(error.contains("daemon unreachable"), "unexpected: {error}");
+        assert!(restore.load_sessions().expect("load").is_empty());
+        assert_eq!(drain(&mut rx), vec![(CREATOR, Ev::CreatorReturned)]);
+    }
+
+    fn launch_history_service() -> Arc<LaunchHistoryService> {
+        let db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
+        Arc::new(LaunchHistoryService::new(Arc::new(
+            cc_panes_core::repository::HistoryRepository::new(db),
+        )))
+    }
+
+    /// `launch_task` 的两个可测步骤串起来：建会话前取的起点 + 实际启动目录，原样进
+    /// 唯一一次 backfill 请求。`launch_task` 本身要 AppState，留给 2.6。
+    #[tokio::test]
+    async fn codex_launch_backfill_uses_launch_cwd_and_pre_creation_timestamp() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = RecordingBackend::new(TERMINAL, &tx, false);
+        let created = RecordingBackend::new(CREATED, &tx, false);
+        let state = Arc::new(TerminalBackendState::new(terminal));
+        let creator = ScriptedCreator::new(&tx, vec![Ok(fresh("codex-pty", created))]);
+        let mut request = launch_prompt_test_request();
+        request.launch_cwd = Some("/tmp/project/sub".to_string());
+
+        let ((session_id, _, _), after_ts) = create_launch_session_with_backfill_start(
+            state,
+            None,
+            creator.clone(),
+            request,
+            None,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .expect("launch");
+
+        assert_eq!(session_id, "codex-pty");
+        let created_at = creator.created_at();
+        assert_eq!(created_at.len(), 1);
+        let after = chrono::DateTime::parse_from_rfc3339(&after_ts).expect("rfc3339 after_ts");
+        assert!(
+            after <= created_at[0],
+            "backfill 起点必须早于建会话: after_ts={after_ts} created_at={}",
+            created_at[0]
+        );
+
+        let spawned = spawn_codex_launch_history_backfill_if_needed(
+            creator.as_ref(),
+            launch_history_service(),
+            CliTool::Codex,
+            None,
+            "wsl",
+            Some("Ubuntu"),
+            "child-launch",
+            &session_id,
+            "/tmp/project",
+            "/tmp/project/sub",
+            &after_ts,
+        );
+
+        assert!(spawned);
+        assert_eq!(
+            creator.backfills(),
+            vec![LaunchHistoryBackfillRequest {
+                launch_id: "child-launch".to_string(),
+                pty_session_id: "codex-pty".to_string(),
+                cli_tool: "codex".to_string(),
+                runtime_kind: "wsl".to_string(),
+                wsl_distro: Some("Ubuntu".to_string()),
+                project_path: "/tmp/project".to_string(),
+                workspace_path: Some("/tmp/project/sub".to_string()),
+                after_ts: after_ts.clone(),
+            }]
+        );
+    }
+
+    #[test]
+    fn launch_backfill_is_not_spawned_when_not_needed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let creator = ScriptedCreator::new(&tx, Vec::new());
+        for (cli_tool, resume_id, runtime_kind) in [
+            (CliTool::Claude, None, "local"),
+            (CliTool::Codex, Some("rollout-1"), "local"),
+            (CliTool::Codex, None, "ssh"),
+        ] {
+            assert!(!spawn_codex_launch_history_backfill_if_needed(
+                creator.as_ref(),
+                launch_history_service(),
+                cli_tool,
+                resume_id,
+                runtime_kind,
+                None,
+                "child-launch",
+                "pty-1",
+                "/tmp/project",
+                "/tmp/project",
+                "2026-12-13T00:00:00Z",
+            ));
+        }
+        assert!(creator.backfills().is_empty());
     }
 
     #[test]

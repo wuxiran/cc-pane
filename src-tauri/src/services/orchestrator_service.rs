@@ -2649,10 +2649,9 @@ impl McpToolHandler {
             Err(error) => return format!("错误: {}", error),
         };
 
-        // 在创建 PTY 之前捕获 backfill 起始时刻：本地 Windows / WSL Codex 不装 hook，
-        // 靠 run_launch_history_backfill 启动后扫 ~/.codex/sessions 反查 rollout id 回填。
-        // after_ts 必须早于 PTY spawn，否则 rollout 已生成但 mtime 早于扫描起点会被跳过。
-        let backfill_after_ts = chrono::Utc::now().to_rfc3339();
+        // backfill 起始时刻在 create_launch_session_with_backfill_start 里、创建 PTY 之前捕获：
+        // 本地 Windows / WSL Codex 不装 hook，靠 run_launch_history_backfill 启动后扫
+        // ~/.codex/sessions 反查 rollout id 回填。
 
         // 创建 PTY 会话（resume 时传 resume_id）
         // 把 child_launch_id 传进去，TerminalService 会写入 CC_PANES_LAUNCH_ID
@@ -2698,27 +2697,28 @@ impl McpToolHandler {
         };
         apply_project_launch_context_to_request(&mut create_request, &project_context);
         create_request.launch_profile_id = launch_profile_id.clone();
-        let (session_id, resolved_model_id, resolved_provider) = match create_launch_session(
-            self.state.terminal_backend.clone(),
-            Some(self.state.session_restore_service.clone()),
-            self.state.session_creator.clone(),
-            create_request,
-            prompt_delivery.deferred_prompt,
-            PASTE_READY_WAIT_TIMEOUT,
-        )
-        .await
-        {
-            Ok(sid) => sid,
-            Err(e) => {
-                error!(err = %e, "mcp::launch_task failed to create session");
-                let runtime_notice = runtime
-                    .notice
-                    .as_deref()
-                    .map(|notice| format!("{} ", notice))
-                    .unwrap_or_default();
-                return format!("错误: 创建会话失败: {}{}", runtime_notice, e);
-            }
-        };
+        let ((session_id, resolved_model_id, resolved_provider), backfill_after_ts) =
+            match create_launch_session_with_backfill_start(
+                self.state.terminal_backend.clone(),
+                Some(self.state.session_restore_service.clone()),
+                self.state.session_creator.clone(),
+                create_request,
+                prompt_delivery.deferred_prompt,
+                PASTE_READY_WAIT_TIMEOUT,
+            )
+            .await
+            {
+                Ok(created) => created,
+                Err(e) => {
+                    error!(err = %e, "mcp::launch_task failed to create session");
+                    let runtime_notice = runtime
+                        .notice
+                        .as_deref()
+                        .map(|notice| format!("{} ", notice))
+                        .unwrap_or_default();
+                    return format!("错误: 创建会话失败: {}{}", runtime_notice, e);
+                }
+            };
 
         // Persist the session association before the remaining launch-history
         // and frontend work. The final dispatch_task update below still writes
@@ -2788,28 +2788,19 @@ impl McpToolHandler {
         // 也不走 GUI 的 startLaunchHistoryBackfill。这里补一个后端兜底回填：扫
         // ~/.codex/sessions 反查刚生成的 rollout id 回填 + emit history-updated，让 reload
         // 能自动恢复。仅新会话（无 resume_id）需要；resume 启动本就带 id。
-        if needs_codex_launch_history_backfill(
+        spawn_codex_launch_history_backfill_if_needed(
+            self.state.session_creator.as_ref(),
+            self.state.launch_history_service.clone(),
             cli_tool,
             params.resume_id.as_deref(),
             runtime.kind.as_str(),
-        ) {
-            // Match the actual launch directory; detection normalizes Windows/UNC/POSIX
-            // representations without replacing workspace configuration metadata.
-            let backfill_workspace_path = Some(launch_cwd.clone());
-            self.state.session_creator.spawn_launch_history_backfill(
-                self.state.launch_history_service.clone(),
-                LaunchHistoryBackfillRequest {
-                    launch_id: child_launch_id.clone(),
-                    pty_session_id: session_id.clone(),
-                    cli_tool: "codex".to_string(),
-                    runtime_kind: runtime.kind.as_str().to_string(),
-                    wsl_distro: wsl_distro.map(|s| s.to_string()),
-                    project_path: params.project_path.clone(),
-                    workspace_path: backfill_workspace_path,
-                    after_ts: backfill_after_ts.clone(),
-                },
-            );
-        }
+            wsl_distro,
+            &child_launch_id,
+            &session_id,
+            &params.project_path,
+            &launch_cwd,
+            &backfill_after_ts,
+        );
 
         // 通知前端
         // 推导 parent_session_id：当前 MCP 调用是否来自某个已知 Claude 实例。

@@ -306,10 +306,11 @@ pub(super) trait RunnerTerminal {
     fn kill_session(&self, session_id: &str) -> std::result::Result<(), String>;
 }
 
+/// 字段对 orchestrator_service 可见，只为让 `session_ports` 的测试直接拿假创建者构造它。
 pub(super) struct AppRunnerTerminal {
-    backend: Arc<TerminalBackendState>,
-    session_restore_service: Arc<SessionRestoreService>,
-    session_creator: Arc<dyn SessionCreator>,
+    pub(super) backend: Arc<TerminalBackendState>,
+    pub(super) session_restore_service: Arc<SessionRestoreService>,
+    pub(super) session_creator: Arc<dyn SessionCreator>,
 }
 
 impl RunnerTerminal for AppRunnerTerminal {
