@@ -330,11 +330,10 @@ impl McpToolHandler {
     }
 }
 
-/// 与 `bot_service::emit_changed` 相同：webview 允许时广播 `bots-changed`（payload `null`）。
+/// 经端口发 `bots-changed`；门控、事件名、payload、忽略错误都由
+/// `bot_service::emit_changed_via`（与 `bot_service::emit_changed` 同一份）决定。
 pub(super) fn emit_bots_changed(ui: &dyn ports::OrchestratorUi) {
-    if crate::webview_reliability::webview_emits_allowed() {
-        let _ = ui.emit(events::BOTS_CHANGED, &serde_json::Value::Null);
-    }
+    crate::services::bot_service::emit_changed_via(|event, payload| ui.emit(event, payload));
 }
 
 #[cfg(test)]

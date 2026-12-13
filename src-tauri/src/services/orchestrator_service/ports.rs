@@ -36,8 +36,8 @@ pub(crate) mod events {
     pub(crate) const PLAN_RECORDED: &str = "plan-recorded";
     /// hook `PromptBefore` → 布局条气泡；名字归 `session_prompt_service` 所有。
     pub(crate) const SESSION_LAST_PROMPT: &str = crate::services::SESSION_LAST_PROMPT_EVENT;
-    /// Bot 增删改；名字归 `bot_service` 所有。
-    pub(crate) const BOTS_CHANGED: &str = crate::services::bot_service::BOTS_CHANGED_EVENT;
+    // `bots-changed`（Bot 增删改）不在这里：事件名与发送策略都归
+    // `bot_service::emit_changed_via`，端口路径只提供 emit 闭包。
     /// `emit_to` 的主窗口标签。
     pub(crate) const MAIN_WINDOW: &str = "main";
 }

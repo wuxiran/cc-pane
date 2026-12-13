@@ -35,7 +35,10 @@ fn event_names_are_the_frontend_contract() {
     assert_eq!(events::HISTORY_UPDATED, "history-updated");
     assert_eq!(events::PLAN_RECORDED, "plan-recorded");
     assert_eq!(events::SESSION_LAST_PROMPT, "session-last-prompt");
-    assert_eq!(events::BOTS_CHANGED, "bots-changed");
+    assert_eq!(
+        crate::services::bot_service::BOTS_CHANGED_EVENT,
+        "bots-changed"
+    );
     assert_eq!(events::MAIN_WINDOW, "main");
     // 旧的公开别名仍指向同一值。
     assert_eq!(ORCHESTRATOR_STATUS_CHANGED_EVENT, events::STATUS_CHANGED);
@@ -702,6 +705,53 @@ fn small_event_payloads() {
     );
     assert_eq!(emitted[2].event, "bots-changed");
     assert_eq!(emitted[2].payload_json, "null");
+}
+
+/// 截取 `src` 里 `signature` 开头、到下一个顶格 `}` 为止的函数体。
+fn fn_body<'a>(src: &'a str, signature: &str) -> &'a str {
+    let start = src.find(signature).expect("signature present");
+    let rest = &src[start..];
+    &rest[..rest.find("\n}\n").expect("fn end")]
+}
+
+#[test]
+fn bots_changed_has_a_single_policy_shared_by_port_and_app_handle() {
+    // 端口路径的输出与直接走共享策略完全一致。
+    let via_port = RecordingUi::new();
+    bot_tools::emit_bots_changed(&via_port);
+    let direct = RecordingUi::new();
+    let direct_ui: &dyn OrchestratorUi = &direct;
+    crate::services::bot_service::emit_changed_via(|event, payload| direct_ui.emit(event, payload));
+    let (a, b) = (via_port.emitted(), direct.emitted());
+    assert_eq!(a.len(), 1);
+    assert_eq!(b.len(), 1);
+    assert_eq!(
+        (&a[0].event, &a[0].target, &a[0].payload_json),
+        (&b[0].event, &b[0].target, &b[0].payload_json)
+    );
+    assert_eq!(a[0].event, "bots-changed");
+    assert_eq!(a[0].target, None, "广播，不定向");
+    assert_eq!(a[0].payload_json, "null");
+
+    // 发送错误被吞掉。
+    let failing = RecordingUi::new();
+    failing.fail_emits("gone");
+    bot_tools::emit_bots_changed(&failing);
+    assert_eq!(failing.emitted().len(), 1);
+
+    // 两条路径都委托给同一个 `emit_changed_via`，门控不在别处复刻。
+    let port_body = fn_body(
+        include_str!("bot_tools.rs"),
+        "pub(super) fn emit_bots_changed(",
+    );
+    assert!(
+        port_body.contains("bot_service::emit_changed_via("),
+        "{port_body}"
+    );
+    assert!(!port_body.contains("webview_emits_allowed"), "{port_body}");
+    let app_body = fn_body(include_str!("../bot_service.rs"), "pub fn emit_changed(");
+    assert!(app_body.contains("emit_changed_via("), "{app_body}");
+    assert!(!app_body.contains("webview_emits_allowed"), "{app_body}");
 }
 
 #[test]
