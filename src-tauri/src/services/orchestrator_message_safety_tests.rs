@@ -136,7 +136,7 @@ async fn waiting_input_reports_survive_redelivery_and_flush_once_after_idle() {
     let directive_runtime = directive_test_runtime(backend.clone(), service.clone());
     let tmp = tempfile::tempdir().expect("isolated report test directory");
     let paths = AppPaths::new(Some(tmp.path().to_string_lossy().to_string()));
-    let runtime = ReportRuntime {
+    let runtime = CollabCtx {
         terminal_backend: directive_runtime.terminal_backend,
         session_state_machine: directive_runtime.session_state_machine,
         task_binding_service: service,

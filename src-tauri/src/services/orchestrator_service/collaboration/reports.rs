@@ -1,4 +1,4 @@
-//! worker report 投递：`ReportRuntime`、`LeaderReportResult`、投递锁、待投 worker report 队列
+//! worker report 投递（共享状态见 `context::CollabCtx`）：`LeaderReportResult`、投递锁、待投 worker report 队列
 //! （入队 / 取出 / TTL / 丢弃事件 / 补投 / 周期扫描）、DSH leader，以及
 //! `send_worker_report_to_leader_*` 的 leader 投递。
 use super::*;
@@ -46,7 +46,7 @@ impl LeaderReportResult {
 pub(super) type ReportDeliveryLocks =
     Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
-fn report_delivery_lock(state: &ReportRuntime, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+fn report_delivery_lock(state: &CollabCtx, key: &str) -> Arc<tokio::sync::Mutex<()>> {
     let mut locks = state
         .report_delivery_locks
         .lock()
@@ -68,9 +68,6 @@ fn report_delivery_key(worker: &TaskBinding, leader_session_id: &str) -> ReportD
         leader_session_id: leader_session_id.to_owned(),
     }
 }
-
-/// 已并入 [`CollabCtx`]（docs/121 2.7）；签名逐步改为 `CollabCtx` 后删除。
-pub(super) type ReportRuntime = CollabCtx;
 
 // ============ worker report 补投队列 ============
 //
@@ -326,7 +323,7 @@ struct ReportPipeEvent<'a> {
     reason: Option<&'a str>,
 }
 
-fn emit_pipe_event_once(state: &ReportRuntime, spec: PipeEventSpec) {
+fn emit_pipe_event_once(state: &CollabCtx, spec: PipeEventSpec) {
     if spec.phase == PipeEventPhase::Failed
         && !claim_report_failure(
             &state.failed_report_events,
@@ -340,7 +337,7 @@ fn emit_pipe_event_once(state: &ReportRuntime, spec: PipeEventSpec) {
 }
 
 fn next_report_attempt(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     worker: &TaskBinding,
     leader_session_id: &str,
     first: u32,
@@ -378,7 +375,7 @@ fn is_delivery_failure_reason(reason: &str) -> bool {
     reason != "superseded"
 }
 
-fn emit_report_pipe_event(state: &ReportRuntime, worker: &TaskBinding, event: ReportPipeEvent<'_>) {
+fn emit_report_pipe_event(state: &CollabCtx, worker: &TaskBinding, event: ReportPipeEvent<'_>) {
     let spec = PipeEventSpec::new(
         report_correlation_id(worker, event.leader_session_id),
         pipe_workspace_id(worker.workspace_name.as_deref(), Some(&worker.project_path)),
@@ -428,7 +425,7 @@ fn record_dropped_pending_reports(
     updated
 }
 
-fn emit_dropped_pending_report_events(state: &ReportRuntime, dropped: &[DroppedPendingReport]) {
+fn emit_dropped_pending_report_events(state: &CollabCtx, dropped: &[DroppedPendingReport]) {
     for dropped_report in dropped {
         if !is_delivery_failure_reason(dropped_report.reason) {
             continue;
@@ -463,7 +460,7 @@ fn clear_pending_reports(
 }
 
 pub(super) fn clear_pending_reports_and_emit(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     leader_session_id: &str,
     reason: &'static str,
 ) -> usize {
@@ -514,7 +511,7 @@ fn pending_level_action(status: Option<SessionStatus>) -> PendingFlushAction {
 
 /// 补投：锁内取走队列立即放锁，逐条顺序重跑 send_worker_report_to_leader
 /// （保序；期间 leader 再次变 busy 时其内部会重新入队等下次边沿）。
-pub(super) async fn flush_pending_reports(state: ReportRuntime, leader_session_id: String) {
+pub(super) async fn flush_pending_reports(state: CollabCtx, leader_session_id: String) {
     let batch = {
         let mut map = state
             .pending_worker_reports
@@ -555,7 +552,7 @@ pub(super) async fn flush_pending_reports(state: ReportRuntime, leader_session_i
 /// busy/initializing 入队 + 竞态双重检查：入队后 leader 可能已恰好跃迁回空闲
 /// （边沿已过、无人再触发 flush），重读一次状态，空闲则立即补投。
 fn read_session_status_for_automatic_submit(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     session_id: &str,
 ) -> std::result::Result<Option<SessionStatus>, String> {
     state
@@ -575,7 +572,7 @@ fn read_session_status_for_automatic_submit(
 }
 
 fn enqueue_and_recheck_with_queued_at(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     leader: &TaskBinding,
     leader_session_id: &str,
     worker: &TaskBinding,
@@ -650,7 +647,7 @@ fn enqueue_and_recheck_with_queued_at(
     LeaderReportResult::queued(reason)
 }
 
-pub(super) async fn scan_pending_reports_once(state: &ReportRuntime) {
+pub(super) async fn scan_pending_reports_once(state: &CollabCtx) {
     let leader_session_ids = {
         let map = state
             .pending_worker_reports
@@ -704,7 +701,7 @@ pub(super) async fn scan_pending_reports_once(state: &ReportRuntime) {
     }
 }
 
-pub(super) async fn run_pending_report_level_scan(state: ReportRuntime) {
+pub(super) async fn run_pending_report_level_scan(state: CollabCtx) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
         PENDING_REPORT_SCAN_INTERVAL_SECS,
     ));
@@ -771,7 +768,7 @@ pub(super) async fn resolve_dsh_leader_session(
 /// 实例没在跑就诚实丢弃并在 worker metadata 记 `reportDropped`（与队列 TTL
 /// 过期同口径）——补投需要 dsh 生命周期事件源，超出当前批次。
 async fn send_worker_report_to_dsh_leader(
-    state: &ReportRuntime,
+    state: &CollabCtx,
     worker: &TaskBinding,
     leader: &TaskBinding,
     leader_session_id: &str,
@@ -882,7 +879,7 @@ async fn send_worker_report_to_dsh_leader(
 }
 
 pub(super) async fn send_worker_report_to_leader_with_attempt(
-    state: ReportRuntime,
+    state: CollabCtx,
     worker: TaskBinding,
     attempt: u32,
 ) -> LeaderReportResult {
@@ -890,7 +887,7 @@ pub(super) async fn send_worker_report_to_leader_with_attempt(
 }
 
 pub(super) async fn send_worker_report_to_leader_with_attempt_and_queued_at(
-    state: ReportRuntime,
+    state: CollabCtx,
     worker: TaskBinding,
     attempt: u32,
     queued_at: Option<std::time::Instant>,

@@ -702,7 +702,7 @@ impl OrchestratorService {
                         current.mark_ready(port);
                     });
 
-                    let level_scan_state = ReportRuntime::from_app_state(&state);
+                    let level_scan_state = CollabCtx::from_app_state(&state);
                     let directive_runtime = DirectiveRuntime::from_app_state(&state);
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs = heavy_job_gate_or_passthrough(&state);

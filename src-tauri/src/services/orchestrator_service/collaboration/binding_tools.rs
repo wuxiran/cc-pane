@@ -84,7 +84,7 @@ impl McpToolHandler {
         };
 
         match worker_report_requests::update_binding_and_notify(
-            ReportRuntime::from_app_state(&self.state),
+            CollabCtx::from_app_state(&self.state),
             &task_id,
             req,
         ) {
@@ -147,8 +147,7 @@ impl McpToolHandler {
     ) -> String {
         info!(worker_id = %params.worker_id, "mcp::report_to_leader");
         let result =
-            worker_report_requests::report(ReportRuntime::from_app_state(&self.state), params)
-                .await;
+            worker_report_requests::report(CollabCtx::from_app_state(&self.state), params).await;
         serde_json::to_string(&result).unwrap_or_else(|error| format!("错误: 序列化失败: {error}"))
     }
 

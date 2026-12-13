@@ -1,5 +1,5 @@
 struct ReportRequestFixture {
-    runtime: ReportRuntime,
+    runtime: CollabCtx,
     backend: Arc<DirectiveTestBackend>,
     worker_id: String,
     leader_id: String,
@@ -15,7 +15,7 @@ fn report_request_fixture() -> ReportRequestFixture {
         directive_test_runtime_with_events(backend.clone(), service.clone());
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(Some(temp.path().to_string_lossy().into_owned()));
-    let runtime = ReportRuntime {
+    let runtime = CollabCtx {
         terminal_backend: directive_runtime.terminal_backend,
         session_state_machine: directive_runtime.session_state_machine,
         task_binding_service: service,

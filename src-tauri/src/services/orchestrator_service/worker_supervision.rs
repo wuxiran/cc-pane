@@ -89,7 +89,7 @@ pub(super) fn install(state: AppState) -> Vec<tokio::task::JoinHandle<()>> {
             let _ = tx.send(binding.clone());
         }),
     );
-    let report_runtime = ReportRuntime::from_app_state(&state);
+    let report_runtime = CollabCtx::from_app_state(&state);
     let exits = tokio::spawn(async move {
         while let Some(binding) = rx.recv().await {
             report_unreported_exit(report_runtime.clone(), binding).await;
@@ -99,7 +99,7 @@ pub(super) fn install(state: AppState) -> Vec<tokio::task::JoinHandle<()>> {
     vec![exits, stalls]
 }
 
-pub(super) async fn report_unreported_exit(runtime: ReportRuntime, binding: TaskBinding) {
+pub(super) async fn report_unreported_exit(runtime: CollabCtx, binding: TaskBinding) {
     let attempts = task_attempts(&runtime.task_binding_service, &binding);
     let retryable = dispatch_envelope_from_binding(&binding).is_ok();
     let mut worker = binding;

@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) fn update_binding_and_notify(
-    runtime: ReportRuntime,
+    runtime: CollabCtx,
     id: &str,
     request: UpdateTaskBindingRequest,
 ) -> cc_panes_core::utils::AppResult<TaskBinding> {
@@ -26,7 +26,7 @@ pub(super) fn update_binding_and_notify(
 }
 
 pub(super) async fn report(
-    runtime: ReportRuntime,
+    runtime: CollabCtx,
     mut params: McpReportToLeaderParams,
 ) -> LeaderReportResult {
     if let Some(result) = params.result.take() {
