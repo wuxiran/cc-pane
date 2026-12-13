@@ -29,7 +29,7 @@
     "skills": {
       "mount": "addDir",
       "nativeSources": [],
-      "promptFallback": false
+      "promptFallback": true
     }
   },
   "claude": {

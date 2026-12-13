@@ -247,6 +247,37 @@ pub(crate) fn session_document(ctx: &CliAdapterContext) -> Option<Map<String, Va
     })
 }
 
+/// 会话系统提示词的命名 hook（不依赖项目开关，也不依赖 cc-panes-cli-hook）。
+pub const SYSTEM_PROMPT_HOOK: &str = "cc-panes-system-prompt";
+
+/// 系统提示词：agy 没有 `--append-system-prompt` 类 flag，改由 SessionStart hook 输出
+/// `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}`（agy hooks 文档的 SessionStart
+/// 契约）。2026-12-13 实测：`-p` 与交互会话里模型都照做了注入的指令，续接会话里仍保留
+/// （systemMessage 留在会话轨迹里，续接时 SessionStart 不再触发也无妨）。
+///
+/// 输出 JSON 预先写进 staging 的 `.ccpanes/system-prompt.json`，hook 只是 `cat` / `type` 它，
+/// 返回要并进 hooks 文档的（名字, 事件体）。
+pub(crate) fn stage_system_prompt(staging: &Path, prompt: &str) -> Result<(String, Value)> {
+    let dir = staging.join(".ccpanes");
+    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    let path = dir.join("system-prompt.json");
+    let output = json!({
+        "injectSteps": [{ "systemMessage": { "systemMessage": prompt } }]
+    });
+    fs::write(&path, serde_json::to_string(&output)?)
+        .with_context(|| format!("write {}", path.display()))?;
+    let path = path.to_string_lossy();
+    let command = if cfg!(windows) {
+        format!(r#"type "{path}""#)
+    } else {
+        format!("cat '{}'", path.replace('\'', "'\\''"))
+    };
+    Ok((
+        SYSTEM_PROMPT_HOOK.to_string(),
+        named_hook("SessionStart", false, handler(command, 5)),
+    ))
+}
+
 /// 把文档写进 staging 的 `.agents/hooks.json`。
 pub(crate) fn write_session_hooks(staging: &Path, doc: &Map<String, Value>) -> Result<PathBuf> {
     let dir = staging.join(".agents");
@@ -430,6 +461,34 @@ mod tests {
             doc.keys().cloned().collect::<Vec<_>>(),
             vec!["cc-panes-state-turn-end".to_string()]
         );
+    }
+
+    #[test]
+    fn system_prompt_is_a_cat_of_the_prebuilt_session_start_output() {
+        let staging = tempfile::tempdir().unwrap();
+        let prompt = "Follow the spec.\nQuote: \"it's\"";
+
+        let (name, body) = stage_system_prompt(staging.path(), prompt).unwrap();
+
+        assert_eq!(name, SYSTEM_PROMPT_HOOK);
+        let file = staging.path().join(".ccpanes/system-prompt.json");
+        let output: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            output,
+            json!({"injectSteps": [{"systemMessage": {"systemMessage": prompt}}]})
+        );
+        let command = body["SessionStart"][0]["command"].as_str().unwrap();
+        if !cfg!(windows) {
+            assert_eq!(command, format!("cat '{}'", file.display()));
+            // 真的跑一遍：sh -c 输出的就是 agy 要的 JSON
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .output()
+                .unwrap();
+            let echoed: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(echoed, output);
+        }
     }
 
     #[test]

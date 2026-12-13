@@ -44,8 +44,10 @@
 //!
 //! 仍然不接：
 //! - `--model`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让启动直接失败。
-//! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）、
-//!   `--append-system-prompt` 类能力（agy 无对应 flag）。
+//! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）。
+//!
+//! 系统提示词：agy 没有 `--append-system-prompt` 类 flag，改由 staging 里的 SessionStart hook
+//! 输出 `injectSteps[].systemMessage`（[`crate::antigravity_hooks::stage_system_prompt`]）。
 //!
 //! 生命周期 hooks：每会话 staging 根的 `.agents/hooks.json`（`--add-dir` 目录的 hooks 不要求信任，
 //! 1.5.22 实测），开关按项目物化，详见 [`crate::antigravity_hooks`]。
@@ -182,15 +184,22 @@ fn workspace_project_dir(ctx: &CliAdapterContext) -> Option<&str> {
     (!project.is_empty() && project != ctx.launch_dir()).then_some(project)
 }
 
-/// 把本次会话的 hooks 文档写进 staging（没有技能 staging 时单独建一个），返回最终的 staging 目录。
-/// 没有任何 hook 时原样返回；失败只 warn（hooks 缺失只少了状态上报，不影响启动）。
+/// 把本次会话的 hooks 文档（项目 hooks + 系统提示词）写进 staging（没有技能 staging 时单独建一个），
+/// 返回最终的 staging 目录。什么都没有时原样返回；失败只 warn（hooks 缺失只少了状态上报 /
+/// 提示词，不影响启动）。
 fn stage_session_hooks(
     ctx: &CliAdapterContext,
     staging: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
-    let Some(doc) = crate::antigravity_hooks::session_document(ctx) else {
+    let project_doc = crate::antigravity_hooks::session_document(ctx);
+    let prompt = ctx
+        .append_system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty());
+    if project_doc.is_none() && prompt.is_none() {
         return staging;
-    };
+    }
     let dir = match staging {
         Some(dir) => dir,
         None => {
@@ -208,11 +217,22 @@ fn stage_session_hooks(
             dir
         }
     };
-    match crate::antigravity_hooks::write_session_hooks(&dir, &doc) {
-        Ok(path) => {
-            info!(session_id = %ctx.session_id, hooks = %path.display(), "antigravity: session hooks staged")
+    let mut doc = project_doc.unwrap_or_default();
+    if let Some(prompt) = prompt {
+        match crate::antigravity_hooks::stage_system_prompt(&dir, prompt) {
+            Ok((name, body)) => {
+                doc.insert(name, body);
+            }
+            Err(error) => tracing::warn!(%error, "antigravity: failed to stage system prompt"),
         }
-        Err(error) => tracing::warn!(%error, "antigravity: failed to stage session hooks"),
+    }
+    if !doc.is_empty() {
+        match crate::antigravity_hooks::write_session_hooks(&dir, &doc) {
+            Ok(path) => {
+                info!(session_id = %ctx.session_id, hooks = %path.display(), "antigravity: session hooks staged")
+            }
+            Err(error) => tracing::warn!(%error, "antigravity: failed to stage session hooks"),
+        }
     }
     Some(dir)
 }
@@ -243,8 +263,8 @@ impl AntigravityAdapter {
                 supports_resume: true,
                 // 全局 `~/.gemini/config/mcp_config.json`，所有权收据合并（antigravity_mcp）
                 supports_mcp: true,
-                // agy 无 --append-system-prompt 类 flag
-                supports_system_prompt: false,
+                // agy 无 --append-system-prompt 类 flag：SessionStart hook 注入 systemMessage
+                supports_system_prompt: true,
                 // 工作空间启动：项目路径经 `--add-dir` 加进工作区
                 supports_workspace: true,
                 // 每会话 staging `.agents/hooks.json`（--add-dir 目录的 hooks 不要求信任，见
@@ -286,13 +306,16 @@ impl CliToolAdapter for AntigravityAdapter {
     /// - MCP：全局 `<gemini 目录>/config/mcp_config.json`（agy 不读工作区文件），所有 agy 会话
     ///   共享；ccpanes 只经 ctl stdio 代理（launchId 来自各会话环境变量，文件不落身份 / token）；
     ///   远程只有 Streamable HTTP（`serverUrl`），请求头为字面值；隔离只能声明。
-    /// - 技能（批 1）：每会话 staging 的 `--add-dir`；没有会话提示词通道。WSL / SSH 只能裸启动。
+    /// - 技能（批 1）：每会话 staging 的 `--add-dir`；会话提示词经 staging 里的 SessionStart hook
+    ///   注入（systemMessage）。WSL / SSH 只能裸启动。
     fn injection_profile(&self) -> crate::InjectionProfile {
         use crate::injection_profile::*;
         let mut profile = InjectionProfile::unsupported();
         profile.mcp = project_file_mcp(true, true, vec![]);
         profile.mcp.ccpanes = McpChannel::UserFile;
         profile.skills.mount = SkillMount::AddDir;
+        // 会话提示词通道：SessionStart hook 的 injectSteps.systemMessage（见 antigravity_hooks）
+        profile.skills.prompt_fallback = true;
         profile
     }
 
@@ -408,7 +431,7 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(prompt.to_string());
         }
 
-        // model / append_system_prompt 有意不消费（见模块头），
+        // model 有意不消费（见模块头），
         // 静默忽略好过拼出 agy 不认的参数导致启动即崩。
 
         // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
@@ -529,7 +552,6 @@ pub(crate) mod tests {
     #[test]
     fn unsupported_inputs_are_ignored() {
         let mut ctx = context();
-        ctx.append_system_prompt = Some("Follow the repository instructions".to_string());
         ctx.adapter_options
             .insert("__ccpanesModelId".to_string(), json!("some-model"));
         ctx.adapter_options
@@ -768,6 +790,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn system_prompt_is_injected_by_a_session_start_hook_in_the_staging() {
+        let data = tempfile::tempdir().unwrap();
+        let mut ctx = context();
+        ctx.data_dir = data.path().to_path_buf();
+        ctx.append_system_prompt = Some("Follow the repository instructions".to_string());
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        let staging = data.path().join("skill-staging").join("session-1");
+        assert_eq!(
+            result.args,
+            vec![
+                "--add-dir".to_string(),
+                staging.to_string_lossy().into_owned()
+            ]
+        );
+        let hooks: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(staging.join(".agents/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            hooks["cc-panes-system-prompt"]["SessionStart"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("system-prompt.json")
+        );
+        let output: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(staging.join(".ccpanes/system-prompt.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            output["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "Follow the repository instructions"
+        );
+    }
+
+    #[test]
     fn capabilities_match_v1_integration_surface() {
         let adapter = AntigravityAdapter::new();
         let info = adapter.info();
@@ -782,7 +841,7 @@ pub(crate) mod tests {
         assert!(caps.supports_resume);
         // 全局 `~/.gemini/config/mcp_config.json` 注入
         assert!(caps.supports_mcp);
-        assert!(!caps.supports_system_prompt);
+        assert!(caps.supports_system_prompt);
         assert!(caps.supports_workspace);
         assert!(caps.supports_project_hooks);
         assert!(!caps.supports_issued_session_id);
