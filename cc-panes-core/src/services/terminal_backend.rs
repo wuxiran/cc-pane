@@ -175,6 +175,13 @@ pub trait TerminalBackend: Send + Sync {
     ) -> Option<crate::services::redact_gateway::RedactionStats> {
         None
     }
+    /// 三态路由状态（前端「未脱敏」标记用）。默认 `Unknown`：不掌握网关的后端不下结论。
+    fn get_redaction_status(
+        &self,
+        _session_id: &str,
+    ) -> crate::services::redact_gateway::RedactionRouteStatus {
+        crate::services::redact_gateway::RedactionRouteStatus::Unknown
+    }
     /// 设置共享 MCP running URL 覆盖表（control 通道推送而来）。
     ///
     /// 默认 no-op：daemon 客户端后端的会话活在 daemon 进程，推送经 control WS 直达
@@ -711,6 +718,18 @@ impl TerminalBackend for TerminalService {
         crate::services::redact_gateway::RedactGateway::global().session_stats(session_id)
     }
 
+    /// 网关与会话同进程：登记表就是权威答案，没登记即确定未路由。
+    fn get_redaction_status(
+        &self,
+        session_id: &str,
+    ) -> crate::services::redact_gateway::RedactionRouteStatus {
+        use crate::services::redact_gateway::RedactionRouteStatus;
+        match <Self as TerminalBackend>::get_redaction_stats(self, session_id) {
+            Some(stats) => RedactionRouteStatus::Routed { stats },
+            None => RedactionRouteStatus::NotRouted,
+        }
+    }
+
     fn apply_scrollback_setting(&self, scrollback_rows: u32) {
         let _ = TerminalService::apply_scrollback_setting(self, scrollback_rows);
     }
@@ -929,6 +948,16 @@ impl TerminalBackend for InProcessTerminalBackend {
     ) -> Option<crate::services::redact_gateway::RedactionStats> {
         <TerminalService as TerminalBackend>::get_redaction_stats(self.service.as_ref(), session_id)
     }
+
+    fn get_redaction_status(
+        &self,
+        session_id: &str,
+    ) -> crate::services::redact_gateway::RedactionRouteStatus {
+        <TerminalService as TerminalBackend>::get_redaction_status(
+            self.service.as_ref(),
+            session_id,
+        )
+    }
 }
 
 impl TerminalBackend for DaemonTerminalBackend {
@@ -953,6 +982,23 @@ impl TerminalBackend for DaemonTerminalBackend {
             )
             .ok()
             .flatten()
+    }
+
+    /// daemon 明确答「没登记」才算未路由；旧 daemon（404/405）或请求失败一律 `Unknown`。
+    fn get_redaction_status(
+        &self,
+        session_id: &str,
+    ) -> crate::services::redact_gateway::RedactionRouteStatus {
+        use crate::services::redact_gateway::RedactionRouteStatus;
+        match self.client.get_redaction_route(session_id) {
+            Ok(Some(Some(stats))) => RedactionRouteStatus::Routed { stats },
+            Ok(Some(None)) => RedactionRouteStatus::NotRouted,
+            Ok(None) => RedactionRouteStatus::Unknown,
+            Err(error) => {
+                tracing::debug!(%session_id, %error, "daemon redaction status unavailable");
+                RedactionRouteStatus::Unknown
+            }
+        }
     }
 
     fn create_session(&self, request: CreateSessionRequest) -> AppResult<String> {

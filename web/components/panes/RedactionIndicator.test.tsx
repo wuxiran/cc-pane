@@ -11,7 +11,7 @@ import { createTestSettings } from "@/test/utils/testData";
 import RedactionIndicator from "./RedactionIndicator";
 
 vi.mock("@/services/redactGatewayService", () => ({
-  redactGatewayService: { getSessionStats: vi.fn() },
+  redactGatewayService: { getSessionRouteStatus: vi.fn() },
 }));
 
 vi.mock("@/components/ui/tooltip", () => ({
@@ -20,7 +20,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: ({ children }: PropsWithChildren) => <div>{children}</div>,
 }));
 
-const getStats = vi.mocked(redactGatewayService.getSessionStats);
+const getStats = vi.mocked(redactGatewayService.getSessionRouteStatus);
 
 const context = {
   sessionId: "pty-1",
@@ -74,7 +74,7 @@ describe("RedactionIndicator", () => {
     expect(i18n.t("common:redactGateway.gapReason.unsupportedCli")).not.toContain("gapReason");
   });
 
-  it("订阅登录账号标出 subscriptionLogin", async () => {
+  it("订阅登录账号：后端确认没路由时标出 subscriptionLogin", async () => {
     setFeature(true);
     useProvidersStore.setState({
       providers: [{
@@ -86,19 +86,46 @@ describe("RedactionIndicator", () => {
         defaultAccountId: "sub",
       } as Provider],
     });
+    getStats.mockResolvedValue({ status: "notRouted" });
     render(<RedactionIndicator terminalContext={context} />);
     await flush();
-    expect(getStats).not.toHaveBeenCalled();
+    expect(getStats).toHaveBeenCalledWith("pty-1");
     expect(screen.getByTestId("redaction-gap-indicator")).toHaveAttribute("data-reason", "subscriptionLogin");
   });
 
   it("本该走网关但后端没有路由时标出 notRouted", async () => {
     setFeature(true);
-    getStats.mockResolvedValue(null);
+    getStats.mockResolvedValue({ status: "notRouted" });
     render(<RedactionIndicator terminalContext={context} />);
     await flush();
     expect(getStats).toHaveBeenCalledWith("pty-1");
     expect(screen.getByTestId("redaction-gap-indicator")).toHaveAttribute("data-reason", "notRouted");
+  });
+
+  it("后端答不了（旧 daemon / 读取失败 / web 端）时什么都不标", async () => {
+    setFeature(true);
+    getStats.mockResolvedValue({ status: "unknown" });
+    const { container } = render(<RedactionIndicator terminalContext={context} />);
+    await flush();
+    expect(getStats).toHaveBeenCalledWith("pty-1");
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("providerId 还没回填时不当成订阅登录，等后端回答", async () => {
+    setFeature(true);
+    getStats.mockResolvedValue({ status: "unknown" });
+    const { container } = render(<RedactionIndicator terminalContext={{ ...context, providerId: null }} />);
+    await flush();
+    expect(getStats).toHaveBeenCalledWith("pty-1");
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("后端还没回答前不标未脱敏", async () => {
+    setFeature(true);
+    getStats.mockReturnValue(new Promise(() => {}));
+    const { container } = render(<RedactionIndicator terminalContext={context} />);
+    await flush();
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("开关关着时不标未脱敏", async () => {
@@ -111,11 +138,14 @@ describe("RedactionIndicator", () => {
   it("走网关时显示不同密钥数与按种类明细，并定时刷新", async () => {
     setFeature(true);
     getStats.mockResolvedValue({
-      distinct: 2,
-      byKind: { openai_key: 1, anthropic_key: 1 },
-      replacements: 9,
-      requests: 5,
-      passthrough: 1,
+      status: "routed",
+      stats: {
+        distinct: 2,
+        byKind: { openai_key: 1, anthropic_key: 1 },
+        replacements: 9,
+        requests: 5,
+        passthrough: 1,
+      },
     });
     render(<RedactionIndicator terminalContext={context} />);
     await flush();

@@ -209,7 +209,7 @@
   "redactGateway.gapReason.remoteRuntime": "WSL / SSH session: the redaction gateway only runs for sessions started on this computer, so this session's requests go to the model unchanged.",
   "redactGateway.gapReason.unsupportedCli": "This CLI is not supported by the redaction gateway (only Claude Code and Codex are), so its requests go to the model unchanged.",
   "redactGateway.gapReason.subscriptionLogin": "This session uses a subscription / CLI sign-in rather than a CC-Panes API-key account, so it does not go through the redaction gateway.",
-  "redactGateway.gapReason.notRouted": "The redaction gateway did not take this session (for example the account has no stored key, the provider type is not supported, or the terminal daemon is too old), so its requests go to the model unchanged.",
+  "redactGateway.gapReason.notRouted": "The redaction gateway did not take this session (for example the account has no stored key or the provider type is not supported), so its requests go to the model unchanged.",
   "redactGateway.coverage": "Covered: Claude Code / Codex started on this computer with an API-key account. Restart the session with such an account to redact it.",
   "magpieRoute.title": "Magpie route",
   "magpieRoute.switched": "switched {{n}}×",

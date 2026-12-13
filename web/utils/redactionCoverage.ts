@@ -1,8 +1,10 @@
 // 脱敏网关（docs/117）覆盖面判定：开关开着时，哪些会话**不**经网关、为什么。
 //
-// 路由口径以后端 `redact_gateway::plan_gateway_route` 为准（只认本机 + Claude/Codex +
-// 带 key 的 API key 账号）；这里只把能从 tab 元数据直接看出的原因前置出来，
-// 其余情况以后端「该会话有没有网关统计」为准（没有 = 没走网关，原因归 notRouted）。
+// 三态：走网关 / 确定没走 / 不知道。只有两类能凭 tab 元数据**确定**没走（WSL·SSH 会话、
+// Claude/Codex 以外的 CLI）；其余一律以后端为准——后端明确答「没登记路由」才算未脱敏。
+// 后端答不了（web 端、旧 daemon、读取失败）或还没读到时是「不知道」，不标「未脱敏」。
+// 供应商 / 账号元数据只用来给「确定没走」挑一个更具体的原因，不单独下结论
+// （providerId 可能还在从启动历史回填，见 terminalLeafActions.syncTerminalProviderAccount）。
 
 /** 未脱敏原因。 */
 export type RedactionGapReason =
@@ -10,10 +12,13 @@ export type RedactionGapReason =
   | "remoteRuntime"
   /** Claude / Codex 之外的 CLI。 */
   | "unsupportedCli"
-  /** 订阅登录 / CLI 自己的登录（没用 CC-Panes 的 API key 账号）。 */
+  /** 后端确认没路由，且会话是订阅登录 / CLI 自己的登录（没用 CC-Panes 的 API key 账号）。 */
   | "subscriptionLogin"
-  /** 看起来该走网关，但后端确认这个会话没有路由（例如账号没存密钥、供应商类型不支持）。 */
+  /** 后端确认没路由（例如账号没存密钥、供应商类型不支持）。 */
   | "notRouted";
+
+/** 后端对该会话的回答；`pending` = 还没读到。 */
+export type RedactionBackendRoute = "pending" | "routed" | "notRouted" | "unknown";
 
 /** 走网关的 CLI。 */
 export const REDACTION_GATEWAY_CLIS: readonly string[] = ["claude", "codex"];
@@ -27,13 +32,13 @@ export interface RedactionCoverageInput {
   cliTool: string | null;
   ssh: boolean;
   wsl: boolean;
-  /** 托管启动用的供应商；null = 原生启动（CLI 自己的登录）。 */
+  /** 托管启动用的供应商；null = 原生启动，或还没从启动历史回填。 */
   providerId: string | null;
   /** 这次用的账号类型；null = 供应商未加载 / 找不到，判断不了。 */
   accountKind: "api_key" | "login" | null;
 }
 
-/** 是否值得去问后端要网关统计（只有可能被路由的会话才问）。 */
+/** 是否值得去问后端（本机 Claude / Codex 会话都问，账号元数据不足以下结论）。 */
 export function isRedactionCandidate(input: RedactionCoverageInput): boolean {
   return redactionGapFromMetadata(input) === null && input.featureOn && isAgentCli(input.cliTool);
 }
@@ -42,26 +47,25 @@ function isAgentCli(cliTool: string | null): boolean {
   return !!cliTool && !NON_AGENT_CLIS.has(cliTool);
 }
 
-/** 只凭 tab 元数据就能断定的未脱敏原因；判断不了 / 不适用时返回 null。 */
+/** 只凭 tab 元数据就能**确定**的未脱敏原因；判断不了 / 不适用时返回 null。 */
 export function redactionGapFromMetadata(input: RedactionCoverageInput): RedactionGapReason | null {
   if (!input.featureOn || !isAgentCli(input.cliTool)) return null;
   if (input.ssh || input.wsl) return "remoteRuntime";
   if (!REDACTION_GATEWAY_CLIS.includes(input.cliTool ?? "")) return "unsupportedCli";
-  if (!input.providerId || input.accountKind === "login") return "subscriptionLogin";
   return null;
 }
 
 /**
- * 最终原因：元数据能断定的直接返回；否则在后端统计已读到、且该会话没有统计
- * （= 没登记网关路由）时返回 notRouted。`statsLoaded` 为 false 时不下结论。
+ * 最终原因：元数据能确定的直接返回；否则只有后端明确答 `notRouted` 才返回原因
+ * （原生启动 / 登录账号归 subscriptionLogin，其余 notRouted）。后端未答、答不了时返回 null。
  */
 export function redactionGapReason(
   input: RedactionCoverageInput,
-  backend: { statsLoaded: boolean; routed: boolean },
+  backend: RedactionBackendRoute,
 ): RedactionGapReason | null {
   const fromMetadata = redactionGapFromMetadata(input);
   if (fromMetadata) return fromMetadata;
-  if (!isRedactionCandidate(input)) return null;
-  if (backend.statsLoaded && !backend.routed) return "notRouted";
-  return null;
+  if (!isRedactionCandidate(input) || backend !== "notRouted") return null;
+  if (!input.providerId || input.accountKind === "login") return "subscriptionLogin";
+  return "notRouted";
 }

@@ -1,7 +1,7 @@
 // 状态栏上的脱敏网关标记（docs/117）：开关开着且该会话确实走网关时，显示一个小盾牌和
-// 「替换了几个不同的密钥」。开关开着但该会话**不**经网关（订阅登录 / 其他 CLI / WSL·SSH /
-// 后端没登记路由）时，显示明确的「未脱敏」标记和原因，免得用户以为已经受保护。
-// 开关关着时整段不渲染。
+// 「替换了几个不同的密钥」。开关开着但该会话**确定**不经网关（WSL·SSH / 其他 CLI /
+// 后端明确答没登记路由）时，显示明确的「未脱敏」标记和原因，免得用户以为已经受保护。
+// 后端答不了（web 端、旧 daemon、读取失败）时不显示任何标记。开关关着时整段不渲染。
 import { ShieldCheck, ShieldOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -73,12 +73,13 @@ export default function RedactionIndicator({ terminalContext, enabled = true }: 
     providerId: terminalContext.providerId,
     accountKind,
   };
-  // 只有可能走网关的会话（本机 Claude / Codex、非订阅登录）才去问后端要统计。
+  // 只有可能走网关的会话（本机 Claude / Codex）才去问后端。
   const candidate = isRedactionCandidate(coverageInput);
   const sessionId = candidate ? terminalContext.sessionId ?? null : null;
-  const { stats, loaded } = useRedactionStatsState(sessionId, enabled);
-  const gap = redactionGapReason(coverageInput, { statsLoaded: loaded && sessionId !== null, routed: stats !== null });
+  const { stats, route } = useRedactionStatsState(sessionId, enabled);
+  const gap = redactionGapReason(coverageInput, sessionId === null ? "pending" : route);
   if (gap) return <NotRedactedMark reason={gap} />;
+  // 后端答不了（unknown）或还没答（pending）：不下结论，什么都不显示，免得误报「未脱敏」。
   if (!candidate || !stats) return null;
 
   const kinds = Object.entries(stats.byKind).sort(([a], [b]) => a.localeCompare(b));

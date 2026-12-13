@@ -209,7 +209,7 @@
   "redactGateway.gapReason.remoteRuntime": "WSL / SSH 会话：脱敏网关只接管本机启动的会话，本会话的请求会原样发给模型。",
   "redactGateway.gapReason.unsupportedCli": "脱敏网关不支持这个 CLI（只支持 Claude Code 与 Codex），它的请求会原样发给模型。",
   "redactGateway.gapReason.subscriptionLogin": "本会话用的是订阅 / CLI 自己的登录，而不是 CC-Panes 的 API key 账号，不经过脱敏网关。",
-  "redactGateway.gapReason.notRouted": "脱敏网关没有接管本会话（例如账号没存密钥、供应商类型不支持，或终端 daemon 版本过旧），它的请求会原样发给模型。",
+  "redactGateway.gapReason.notRouted": "脱敏网关没有接管本会话（例如账号没存密钥、供应商类型不支持），它的请求会原样发给模型。",
   "redactGateway.coverage": "覆盖范围：本机启动、使用 API key 账号的 Claude Code / Codex。要脱敏请换这类账号重启会话。",
   "magpieRoute.title": "Magpie 路由",
   "magpieRoute.switched": "换过 {{n}} 次",
