@@ -168,6 +168,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "cursor_bridge_tool_router",
             McpToolHandler::cursor_bridge_tool_router(),
         ),
+        (
+            "launch_profile_tool_router",
+            McpToolHandler::launch_profile_tool_router(),
+        ),
     ]
 }
 
