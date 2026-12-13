@@ -165,6 +165,42 @@ fn selected_model(provider: Option<&crate::CliProvider>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// 详细输出：agy 的 `Verbosity` 设置（`low` / `medium` / `high`，默认 `medium`；`high` 显示每个
+/// 工具调用、命令与思考的全文）。只影响 TUI 展示。2026-12-13 实测 `--settings
+/// {"verbosity":"high"}` 后 `/config` 里 Verbosity 为 high，不传时为 medium。
+pub const ANTIGRAVITY_VERBOSE_SETTINGS_KEY: &str = "verbosity";
+const ANTIGRAVITY_VERBOSE_LEVEL: &str = "high";
+
+/// 把 `verbose` 并进供应商参数里的 `--settings` JSON（没有就新加一个 `--settings`）。
+fn merge_session_settings(mut args: Vec<String>, verbose: bool) -> Vec<String> {
+    if !verbose {
+        return args;
+    }
+    let existing = args
+        .iter()
+        .position(|arg| arg == ANTIGRAVITY_SETTINGS_FLAG)
+        .filter(|index| index + 1 < args.len());
+    let mut settings = existing
+        .and_then(|index| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&args[index + 1])
+                .ok()
+        })
+        .unwrap_or_default();
+    settings.insert(
+        ANTIGRAVITY_VERBOSE_SETTINGS_KEY.to_string(),
+        serde_json::Value::String(ANTIGRAVITY_VERBOSE_LEVEL.to_string()),
+    );
+    let json = serde_json::Value::Object(settings).to_string();
+    match existing {
+        Some(index) => args[index + 1] = json,
+        None => {
+            args.push(ANTIGRAVITY_SETTINGS_FLAG.to_string());
+            args.push(json);
+        }
+    }
+    args
+}
+
 /// 登录账号的 `--gemini_dir` 目录（换掉 `~/.gemini`）；没有时 None。全局 MCP 配置跟着它走
 /// （[`crate::antigravity_mcp::gemini_dir`]）。
 pub(crate) fn gemini_dir_override(provider: Option<&crate::CliProvider>) -> Option<&str> {
@@ -279,7 +315,8 @@ impl AntigravityAdapter {
                 supports_orchestrated_launch: false,
                 // --effort，按选中模型收敛档位（见模块头）
                 supports_effort_option: true,
-                supports_verbose_option: false,
+                // --settings {"verbosity":"high"}（与密钥账号的 settings 合并成一个参数）
+                supports_verbose_option: true,
                 supports_max_turns_option: false,
                 compatible_provider_types: vec!["gemini".into()],
             },
@@ -362,7 +399,11 @@ impl CliToolAdapter for AntigravityAdapter {
         let mut args = Vec::new();
 
         // 供应商账号：登录账号换 `~/.gemini`，密钥账号打开 Gemini API 直连（见上）。
-        args.extend(antigravity_provider_args(ctx.provider.as_ref()));
+        // `--settings` 只能给一次：详细输出的 `verbosity` 与密钥账号的 `modelProvider` 合进同一份。
+        args.extend(merge_session_settings(
+            antigravity_provider_args(ctx.provider.as_ref()),
+            crate::verbose_from_options(&ctx.adapter_options),
+        ));
 
         if let Some(resume_id) = ctx
             .resume_id
@@ -827,6 +868,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn verbose_sets_verbosity_high_through_session_settings() {
+        let mut ctx = context();
+        ctx.adapter_options
+            .insert("verbose".to_string(), json!(true));
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert_eq!(result.args, vec!["--settings", r#"{"verbosity":"high"}"#]);
+    }
+
+    /// 密钥账号 + 详细输出：只能有一个 `--settings`，两个键并在一起。
+    #[test]
+    fn verbose_merges_into_the_key_account_settings() {
+        let mut ctx = context();
+        ctx.provider = Some(gemini_provider(None));
+        ctx.adapter_options
+            .insert("verbose".to_string(), json!(true));
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert_eq!(
+            result
+                .args
+                .iter()
+                .filter(|arg| *arg == "--settings")
+                .count(),
+            1
+        );
+        let settings: serde_json::Value = serde_json::from_str(&result.args[1]).unwrap();
+        assert_eq!(
+            settings,
+            json!({"modelProvider": "gemini", "verbosity": "high"})
+        );
+    }
+
+    #[test]
+    fn verbose_false_adds_nothing() {
+        let mut ctx = context();
+        ctx.adapter_options
+            .insert("verbose".to_string(), json!(false));
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert!(result.args.is_empty());
+    }
+
+    #[test]
     fn capabilities_match_v1_integration_surface() {
         let adapter = AntigravityAdapter::new();
         let info = adapter.info();
@@ -849,7 +937,7 @@ pub(crate) mod tests {
         assert!(!caps.supports_structured_result);
         assert!(!caps.supports_orchestrated_launch);
         assert!(caps.supports_effort_option);
-        assert!(!caps.supports_verbose_option);
+        assert!(caps.supports_verbose_option);
         assert!(!caps.supports_max_turns_option);
         assert_eq!(caps.compatible_provider_types, vec!["gemini".to_string()]);
         // 拿到了 ccpanes MCP（全局文件 + ctl 代理），可以回报结果
