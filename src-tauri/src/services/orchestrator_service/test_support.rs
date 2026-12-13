@@ -822,3 +822,111 @@ impl ports::OrchestratorUi for RecordingUi {
         Ok(())
     }
 }
+
+/// [`RecordingNotifier`] 记下的一次调用。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NotifierCall {
+    Trigger {
+        kind: String,
+        source: Option<String>,
+    },
+    TurnEnd {
+        session_id: String,
+        turn_seq: u64,
+    },
+    WaitingInput(String),
+    Error {
+        session_id: String,
+        error_type: Option<String>,
+    },
+    SessionExited {
+        session_id: String,
+        exit_code: i32,
+    },
+    SlowTool {
+        session_id: String,
+        tool_name: String,
+        tool_use_id: Option<String>,
+        seconds: u64,
+    },
+}
+
+/// 记录型 [`ports::OrchestratorNotifier`]；`trigger` 默认返回 sent，可配置成错误。
+#[derive(Default)]
+pub(super) struct RecordingNotifier {
+    pub(super) calls: Mutex<Vec<NotifierCall>>,
+    pub(super) trigger_error: Mutex<Option<String>>,
+}
+
+impl ports::OrchestratorNotifier for RecordingNotifier {
+    fn trigger(
+        &self,
+        request: NotificationRequest,
+    ) -> std::result::Result<crate::services::NotificationTriggerResult, String> {
+        self.calls.lock().unwrap().push(NotifierCall::Trigger {
+            kind: request.kind,
+            source: request.source,
+        });
+        if let Some(error) = self.trigger_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        Ok(crate::services::NotificationTriggerResult {
+            sent: true,
+            skipped: false,
+            reason: None,
+        })
+    }
+
+    fn turn_end(
+        &self,
+        session_id: &str,
+        turn_seq: u64,
+        _summary: Option<&str>,
+        _group_key: Option<String>,
+    ) {
+        self.calls.lock().unwrap().push(NotifierCall::TurnEnd {
+            session_id: session_id.to_string(),
+            turn_seq,
+        });
+    }
+
+    fn waiting_input(&self, session_id: &str, _group_key: Option<String>) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(NotifierCall::WaitingInput(session_id.to_string()));
+    }
+
+    fn error(&self, session_id: &str, error_type: Option<&str>, _group_key: Option<String>) {
+        self.calls.lock().unwrap().push(NotifierCall::Error {
+            session_id: session_id.to_string(),
+            error_type: error_type.map(str::to_string),
+        });
+    }
+
+    fn session_exited(&self, session_id: &str, exit_code: i32, _group_key: Option<String>) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(NotifierCall::SessionExited {
+                session_id: session_id.to_string(),
+                exit_code,
+            });
+    }
+
+    fn slow_tool(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        tool_use_id: Option<&str>,
+        seconds: u64,
+        _group_key: Option<String>,
+    ) {
+        self.calls.lock().unwrap().push(NotifierCall::SlowTool {
+            session_id: session_id.to_string(),
+            tool_name: tool_name.to_string(),
+            tool_use_id: tool_use_id.map(str::to_string),
+            seconds,
+        });
+    }
+}

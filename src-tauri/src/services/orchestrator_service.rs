@@ -715,6 +715,8 @@ pub struct AppState {
     pub app_handle: AppHandle,
     /// 前端事件与往返查询端口（阶段 2.1）；生产实现 `ports::TauriUi`。
     pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
+    /// 桌面通知端口（阶段 2.2）；生产实现 `ports::TauriNotifier`。
+    pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     /// 简易频率限制：最近请求时间戳
@@ -1033,6 +1035,11 @@ impl OrchestratorService {
             self.pending_queries.clone(),
             ccchan_service.clone(),
         ));
+        let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
+            app_handle.clone(),
+            notification_service.clone(),
+            settings_service.clone(),
+        ));
         update_orchestrator_status(&self.status, ui.as_ref(), |status| {
             status.bind = Some(bind.clone());
             status.port = None;
@@ -1082,6 +1089,7 @@ impl OrchestratorService {
             session_state_machine: self.session_state_machine.clone(),
             app_handle: app_handle.clone(),
             ui,
+            notifier,
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
             last_request_times: Arc::new(Mutex::new(Vec::new())),
@@ -1107,12 +1115,11 @@ impl OrchestratorService {
         //   (a) 写回 TerminalService::apply_hook_status → 让 status Mutex + emit
         //       TERMINAL_STATUS 事件给前端看到新状态（这是端到端能通的关键，修 P0）
         //   (b) 判断要不要发通知（NotificationService）
-        // listener 闭包持有 app_handle / notification_service / settings_service / terminal_service
+        // listener 闭包持有 app_handle / notifier / terminal_service
         // 的 Arc / clone。
         {
             let app_handle_for_listener = state.app_handle.clone();
-            let notif_svc = state.notification_service.clone();
-            let settings_svc = state.settings_service.clone();
+            let notifier = state.notifier.clone();
             // 走 backend：daemon 模式下会话在 daemon 进程，状态回写必须打到 daemon，
             // 否则前端桥接轮询 get_session_status 看不到 hook 细分状态（Thinking/ToolRunning…）。
             let backend_for_status = state.terminal_backend.backend();
@@ -1166,9 +1173,7 @@ impl OrchestratorService {
                                 return;
                             }
                             // TurnEnd → Idle："✅ 完成"
-                            notif_svc.notify_turn_end(
-                                &app_handle_for_listener,
-                                &settings_svc,
+                            notifier.turn_end(
                                 &transition.pty_session_id,
                                 transition.turn_seq,
                                 None, // 摘要在未来阶段从 transcript 读取
@@ -1177,17 +1182,13 @@ impl OrchestratorService {
                         }
                         SessionStatus::WaitingInput => {
                             // hook 上报 WaitingInput → "🟡 需授权"
-                            notif_svc.notify_waiting_input(
-                                &app_handle_for_listener,
-                                &settings_svc,
+                            notifier.waiting_input(
                                 &transition.pty_session_id,
                                 None,
                             );
                         }
                         SessionStatus::Error => {
-                            notif_svc.notify_error(
-                                &app_handle_for_listener,
-                                &settings_svc,
+                            notifier.error(
                                 &transition.pty_session_id,
                                 transition.error_type.as_deref(),
                                 None,
@@ -1208,9 +1209,7 @@ impl OrchestratorService {
                             }
                             // 通过 SessionEnd hook 进入 → 默认 exit_code = 0
                             // PTY 自然退出由 terminal_service 单独负责（见现有 notify_session_exited）
-                            notif_svc.notify_session_exited(
-                                &app_handle_for_listener,
-                                &settings_svc,
+                            notifier.session_exited(
                                 &transition.pty_session_id,
                                 0,
                                 None,
@@ -1240,9 +1239,7 @@ impl OrchestratorService {
                                 .tool_name
                                 .clone()
                                 .unwrap_or_else(|| "tool".to_string());
-                            let app2 = app_handle_for_listener.clone();
-                            let notif2 = notif_svc.clone();
-                            let settings2 = settings_svc.clone();
+                            let notifier2 = notifier.clone();
                             let sm = state_machine_for_timer.clone();
                             tauri::async_runtime::spawn(async move {
                                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -1256,9 +1253,7 @@ impl OrchestratorService {
                                 if !still_running {
                                     return;
                                 }
-                                notif2.notify_slow_tool(
-                                    &app2,
-                                    &settings2,
+                                notifier2.slow_tool(
                                     &session_id,
                                     &tool_name,
                                     tool_use_id.as_deref(),
@@ -4469,15 +4464,7 @@ async fn handle_trigger_notification(
         );
     }
 
-    let mut request: NotificationRequest = req.into();
-    if request.source.is_none() {
-        request.source = Some("api".to_string());
-    }
-
-    match state
-        .notification_service
-        .trigger(&state.app_handle, &state.settings_service, request)
-    {
+    match ports::trigger_with_default_source(state.notifier.as_ref(), req.into(), "api") {
         Ok(result) => (StatusCode::OK, Json(serde_json::json!(result))),
         Err(error) => (
             StatusCode::BAD_REQUEST,

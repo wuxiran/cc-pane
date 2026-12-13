@@ -508,11 +508,7 @@ fn notify_approval(state: &AppState, workflow: &Workflow, index: u32) {
     }));
     let result = request
         .map_err(|error| error.to_string())
-        .and_then(|request| {
-            state
-                .notification_service
-                .trigger(&state.app_handle, &state.settings_service, request)
-        });
+        .and_then(|request| state.notifier.trigger(request));
     if let Err(error) = result {
         warn!(workflow_id = %workflow.id, %error, "[workflow] approval notification failed");
     }

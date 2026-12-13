@@ -3,11 +3,14 @@
 //! - [`OrchestratorUi`]：前端事件（emit / emit_to）、`pending_queries` 往返查询、
 //!   `orchestrator-launch-task` 播报、ccchan 气泡；Tauri 实现是 [`TauriUi`]。
 //! - [`events`]：编排器发给前端的事件名，前端契约，字符串值不可改。
+//! - [`OrchestratorNotifier`]：`NotificationService` 里要 `&AppHandle` 的方法；Tauri 实现是
+//!   [`TauriNotifier`]。
 //!
 //! payload 一律先序列化成 JSON 文本再经 `emit_str` / `emit_str_to` 发出：
 //! 与原来 `emit(&payload)` 在 Tauri 内部 `serde_json::to_string` 的结果逐字节相同
 //! （字段顺序按结构体声明；`serde_json::Value` 本就按键排序），同时让端口保持对象安全。
 use super::*;
+use crate::services::NotificationTriggerResult;
 
 /// 前端事件名（前端契约）。值与改造前散落在各处的字面量逐字节一致。
 pub(crate) mod events {
@@ -227,6 +230,141 @@ impl OrchestratorUi for TauriUi {
         self.ccchan
             .say(&self.app, text, duration_ms)
             .map_err(|error| error.to_string())
+    }
+}
+
+// ============ OrchestratorNotifier（阶段 2.2） ============
+
+/// 桌面通知（系统通知 + 右下角卡片 + IM 转发）。包装 `NotificationService` 里要
+/// `&AppHandle` 的方法；设置读取、去重、默认值都仍在 `NotificationService` 内部。
+pub(crate) trait OrchestratorNotifier: Send + Sync {
+    /// AI / REST / workflow 主动发的通知。`source` 的默认值由调用方决定
+    /// （MCP `"mcp"`、REST `"api"`、workflow 自带 `"workflow"`），见 [`trigger_with_default_source`]。
+    fn trigger(
+        &self,
+        request: NotificationRequest,
+    ) -> std::result::Result<NotificationTriggerResult, String>;
+    fn turn_end(
+        &self,
+        session_id: &str,
+        turn_seq: u64,
+        summary: Option<&str>,
+        group_key: Option<String>,
+    );
+    fn waiting_input(&self, session_id: &str, group_key: Option<String>);
+    fn error(&self, session_id: &str, error_type: Option<&str>, group_key: Option<String>);
+    fn session_exited(&self, session_id: &str, exit_code: i32, group_key: Option<String>);
+    fn slow_tool(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        tool_use_id: Option<&str>,
+        seconds: u64,
+        group_key: Option<String>,
+    );
+}
+
+/// 调用方没给 `source` 时补上默认值再触发；错误原样返回。
+pub(crate) fn trigger_with_default_source(
+    notifier: &dyn OrchestratorNotifier,
+    mut request: NotificationRequest,
+    default_source: &str,
+) -> std::result::Result<NotificationTriggerResult, String> {
+    if request.source.is_none() {
+        request.source = Some(default_source.to_string());
+    }
+    notifier.trigger(request)
+}
+
+/// [`OrchestratorNotifier`] 的 Tauri 实现。
+pub(crate) struct TauriNotifier {
+    app: AppHandle,
+    notifications: Arc<NotificationService>,
+    settings: Arc<SettingsService>,
+}
+
+impl TauriNotifier {
+    pub(crate) fn new(
+        app: AppHandle,
+        notifications: Arc<NotificationService>,
+        settings: Arc<SettingsService>,
+    ) -> Self {
+        Self {
+            app,
+            notifications,
+            settings,
+        }
+    }
+}
+
+impl OrchestratorNotifier for TauriNotifier {
+    fn trigger(
+        &self,
+        request: NotificationRequest,
+    ) -> std::result::Result<NotificationTriggerResult, String> {
+        self.notifications
+            .trigger(&self.app, &self.settings, request)
+    }
+
+    fn turn_end(
+        &self,
+        session_id: &str,
+        turn_seq: u64,
+        summary: Option<&str>,
+        group_key: Option<String>,
+    ) {
+        self.notifications.notify_turn_end(
+            &self.app,
+            &self.settings,
+            session_id,
+            turn_seq,
+            summary,
+            group_key,
+        );
+    }
+
+    fn waiting_input(&self, session_id: &str, group_key: Option<String>) {
+        self.notifications
+            .notify_waiting_input(&self.app, &self.settings, session_id, group_key);
+    }
+
+    fn error(&self, session_id: &str, error_type: Option<&str>, group_key: Option<String>) {
+        self.notifications.notify_error(
+            &self.app,
+            &self.settings,
+            session_id,
+            error_type,
+            group_key,
+        );
+    }
+
+    fn session_exited(&self, session_id: &str, exit_code: i32, group_key: Option<String>) {
+        self.notifications.notify_session_exited(
+            &self.app,
+            &self.settings,
+            session_id,
+            exit_code,
+            group_key,
+        );
+    }
+
+    fn slow_tool(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        tool_use_id: Option<&str>,
+        seconds: u64,
+        group_key: Option<String>,
+    ) {
+        self.notifications.notify_slow_tool(
+            &self.app,
+            &self.settings,
+            session_id,
+            tool_name,
+            tool_use_id,
+            seconds,
+            group_key,
+        );
     }
 }
 
@@ -798,5 +936,73 @@ mod tests {
             Err("Failed to deliver ccchan message: window gone".to_string())
         );
         assert!(emit_ccchan_say(&failing, "   ", None).is_err());
+    }
+
+    // ============ OrchestratorNotifier（2.2） ============
+
+    fn notification(source: Option<&str>) -> NotificationRequest {
+        let mut value = serde_json::json!({ "kind": "turn_end", "title": "done" });
+        if let Some(source) = source {
+            value["source"] = serde_json::Value::from(source);
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn mcp_trigger_defaults_source_to_mcp_and_keeps_explicit_source() {
+        let notifier = RecordingNotifier::default();
+        assert_eq!(
+            mcp_trigger_notification(&notifier, notification(None)),
+            r#"{"sent":true,"skipped":false,"reason":null}"#
+        );
+        mcp_trigger_notification(&notifier, notification(Some("codex")));
+        assert_eq!(
+            *notifier.calls.lock().unwrap(),
+            vec![
+                NotifierCall::Trigger {
+                    kind: "turn_end".into(),
+                    source: Some("mcp".into())
+                },
+                NotifierCall::Trigger {
+                    kind: "turn_end".into(),
+                    source: Some("codex".into())
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_trigger_returns_error_text() {
+        let notifier = RecordingNotifier::default();
+        *notifier.trigger_error.lock().unwrap() = Some("title is required".into());
+        assert_eq!(
+            mcp_trigger_notification(&notifier, notification(None)),
+            "错误: title is required"
+        );
+    }
+
+    #[test]
+    fn rest_trigger_defaults_source_to_api_and_propagates_error() {
+        let notifier = RecordingNotifier::default();
+        let result = trigger_with_default_source(&notifier, notification(None), "api").unwrap();
+        assert!(result.sent);
+        *notifier.trigger_error.lock().unwrap() = Some("bad".into());
+        assert_eq!(
+            trigger_with_default_source(&notifier, notification(Some("hook")), "api").unwrap_err(),
+            "bad"
+        );
+        assert_eq!(
+            *notifier.calls.lock().unwrap(),
+            vec![
+                NotifierCall::Trigger {
+                    kind: "turn_end".into(),
+                    source: Some("api".into())
+                },
+                NotifierCall::Trigger {
+                    kind: "turn_end".into(),
+                    source: Some("hook".into())
+                },
+            ]
+        );
     }
 }
