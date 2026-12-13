@@ -37,6 +37,8 @@ mod launch_runtime;
 mod lifecycle;
 #[path = "orchestrator_service/admin/mcp_config_tools.rs"]
 mod mcp_config_tools;
+#[path = "orchestrator_service/mcp/handler.rs"]
+mod mcp_handler;
 #[path = "orchestrator_service/admin/memory_todo_skill_tools.rs"]
 mod memory_todo_skill_tools;
 #[path = "orchestrator_service/mesh_tools.rs"]
@@ -5637,81 +5639,6 @@ async fn collect_plan_live_sessions(
     }
 
     live_sessions.into_values().collect()
-}
-
-// 不用 `#[tool_handler]`：宏会无条件生成 call_tool/list_tools/get_tool 且不可拦截，
-// 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），唯一差异是 call_tool
-// 委托 tool_router 前先做单点调用计数（docs/89 §5 埋点）。全部工具的分发仍走
-// tool_router，逐工具零改动（各工具面的工具数见 testdata/mcp_tool_catalog.golden.json）。
-impl ServerHandler for McpToolHandler {
-    async fn call_tool(
-        &self,
-        request: rmcp::model::CallToolRequestParams,
-        context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> std::result::Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        // 单一拦截点：只记工具名，不碰参数/内容。fire-and-forget，
-        // 计数失败仅打日志，绝不影响工具调用本身。
-        {
-            let repo = self.state.mcp_tool_call_stats_repo.clone();
-            let tool_name = request.name.to_string();
-            tokio::task::spawn_blocking(move || {
-                if let Err(error) = repo.record_call(&tool_name) {
-                    warn!("[mcp-stats] record_call({}) failed: {}", tool_name, error);
-                }
-            });
-        }
-        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> std::result::Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
-        Ok(rmcp::model::ListToolsResult {
-            tools: self.tool_router.list_all(),
-            meta: None,
-            next_cursor: None,
-        })
-    }
-
-    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
-        self.tool_router.get(name).cloned()
-    }
-
-    fn get_info(&self) -> ServerInfo {
-        // instructions 每轮常驻，只留一眼能用上的；教学细节在 ccpanes-mcp-guide skill（按需加载）。
-        let instructions = match self.surface {
-            McpSurface::Core => {
-                let browser = self
-                    .state
-                    .settings_service
-                    .get_settings()
-                    .general
-                    .agent_browser;
-                let ego_installed =
-                    cc_panes_core::services::environment_check::ego_browser_installed();
-                format!(
-                    "CC-Panes Orchestrator (core)：会话、派发、编排、plan、memory、内置浏览器。\n{}{}",
-                    browser_instruction_line(browser, ego_installed),
-                    concat!(
-                        "终端: open_terminal_tab(cwd?, command?) 开用户可见的普通 shell 标签 → sessionId → submit_to_session / get_session_output。\n",
-                        "跨面板: list_panes 查 tabs[].id → message_tab(tabId, message)；tabId 跨重启稳定，目标忙时排队。\n",
-                        "派发: dispatch_task(parentBindingId=你的 leader 绑定) 后结束本轮——worker 完成/失败/卡住会以 [worker-report]/[worker-alert] 叫醒你，别轮询；失败可 retry_task（满 3 次熔断交用户）。无 parent 时才 wait_for_session。\n",
-                        "管理工作空间 / 启动档 / 共享 MCP 等不在此面：用 shell 运行 cc-panes-ctl（见 ccpanes-admin skill）。",
-                    ),
-                )
-            }
-            McpSurface::Full => concat!(
-                "CC-Panes Orchestrator (full)：全部工具，供 cc-panes-ctl 与 UI 使用。\n",
-                "会话内请用 /mcp（core）。",
-            )
-            .to_string(),
-        };
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(instructions)
-    }
 }
 
 // ============ 路径白名单 ============
