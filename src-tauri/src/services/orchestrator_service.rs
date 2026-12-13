@@ -819,20 +819,13 @@ impl OrchestratorService {
             mcp_tool_call_stats_repo,
         };
 
-        // 状态跃迁 → 状态回写 + 通知（见 `subscribe_status_notification_listener`）。
-        subscribe_status_notification_listener(
+        // 状态机 listener：状态回写 + 通知，然后 worker report 补投（顺序见
+        // `install_transition_listeners`）。
+        install_transition_listeners(
             &state,
             turn_notify_registry,
-            Arc::new(|timer| {
-                tauri::async_runtime::spawn(timer);
-            }),
-        );
-
-        // worker report 补投（见 `subscribe_worker_report_flush_listener`），必须在通知 listener 之后。
-        subscribe_worker_report_flush_listener(
-            &state,
-            Arc::new(|flush| {
-                tauri::async_runtime::spawn(flush);
+            Arc::new(|task| {
+                tauri::async_runtime::spawn(task);
             }),
         );
 
@@ -1100,6 +1093,18 @@ fn heavy_job_gate_or_passthrough(state: &AppState) -> Arc<crate::services::Heavy
             Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
         ))
     })
+}
+
+/// 按固定顺序注册 `start()` 的两个状态机 listener：先 [`subscribe_status_notification_listener`]
+/// （状态回写 + 通知），再 [`subscribe_worker_report_flush_listener`]（补投依赖前者已回写的状态）。
+/// `spawn` 同时用于长工具复查定时器与补投任务。
+fn install_transition_listeners(
+    state: &AppState,
+    turn_notify_registry: Arc<crate::services::TurnNotifyRegistry>,
+    spawn: TimerSpawner,
+) {
+    subscribe_status_notification_listener(state, turn_notify_registry, spawn.clone());
+    subscribe_worker_report_flush_listener(state, spawn);
 }
 
 /// 长工具复查定时器的派发方式：生产是 `tauri::async_runtime::spawn`（listener 在 hook/PTY 线程
