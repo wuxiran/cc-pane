@@ -188,6 +188,21 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "task_status_tool_router",
             McpToolHandler::task_status_tool_router(),
         ),
+        (
+            "open_terminal_tab_tool_router",
+            McpToolHandler::open_terminal_tab_tool_router(),
+        ),
+        (
+            "create_worktree_tool_router",
+            McpToolHandler::create_worktree_tool_router(),
+        ),
+        (
+            "ssh_machine_tool_router",
+            McpToolHandler::ssh_machine_tool_router(),
+        ),
+        ("mesh_tool_router", McpToolHandler::mesh_tool_router()),
+        ("bot_tool_router", McpToolHandler::bot_tool_router()),
+        ("github_tool_router", McpToolHandler::github_tool_router()),
     ]
 }
 

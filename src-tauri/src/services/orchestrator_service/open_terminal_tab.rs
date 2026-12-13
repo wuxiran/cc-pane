@@ -739,3 +739,18 @@ impl McpToolHandler {
         }
     }
 }
+
+#[tool_router(router = open_terminal_tab_tool_router, vis = "pub(super)")]
+impl McpToolHandler {
+    /// 在用户可见的窗格里打开普通 shell 终端标签（非 AI CLI），可选在就绪后执行一行命令；
+    /// 返回 sessionId，之后用 submit_to_session / get_session_output / wait_for_session / kill_session 操作。
+    /// 默认落在调用方所在窗格的新标签（placement=tab）。
+    #[tool]
+    async fn open_terminal_tab(
+        &self,
+        Parameters(params): Parameters<McpOpenTerminalTabParams>,
+        extensions: Extensions,
+    ) -> String {
+        self.open_terminal_tab_impl(params, extensions).await
+    }
+}

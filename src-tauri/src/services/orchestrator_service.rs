@@ -69,23 +69,15 @@ mod worker_supervision;
 #[path = "orchestrator_service/admin/workspace_tools.rs"]
 mod workspace_tools;
 pub use ai_panel::*;
-use bot_tools::{McpCreateBotParams, McpGetBotParams, McpUpdateBotParams};
 use browser_tools::*;
-use create_worktree::McpCreateWorktreeParams;
-use github_tools::{
-    McpGhCiLogsParams, McpGhCiRerunParams, McpGhIssueListParams, McpGhIssueViewParams,
-    McpGhPrCreateParams, McpGhPrMergeParams, McpGhProjectParams,
-};
 use launch_profile_tools::*;
 use launch_runtime::*;
 pub use lifecycle::*;
 use memory_todo_skill_tools::*;
-use mesh_tools::{McpListContactsParams, McpMessageContactParams};
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
 use open_terminal_tab::McpOpenTerminalTabParams;
 use report_delivery_cache::{FailedReportCache, ReportDeliveryKey, SentReportCache};
-use ssh_machine_tools::McpCheckSshMachineParams;
 use tab_messaging::McpMessageTabParams;
 use task_status::*;
 
@@ -4107,6 +4099,12 @@ impl McpToolHandler {
             + Self::workspace_tool_router()
             + Self::memory_todo_skill_tool_router()
             + Self::task_status_tool_router()
+            + Self::open_terminal_tab_tool_router()
+            + Self::create_worktree_tool_router()
+            + Self::ssh_machine_tool_router()
+            + Self::mesh_tool_router()
+            + Self::bot_tool_router()
+            + Self::github_tool_router()
     }
 }
 
@@ -4820,132 +4818,6 @@ impl McpToolHandler {
             "projectPath": project_path,
         })
         .to_string()
-    }
-
-    /// 在用户可见的窗格里打开普通 shell 终端标签（非 AI CLI），可选在就绪后执行一行命令；
-    /// 返回 sessionId，之后用 submit_to_session / get_session_output / wait_for_session / kill_session 操作。
-    /// 默认落在调用方所在窗格的新标签（placement=tab）。
-    #[tool]
-    async fn open_terminal_tab(
-        &self,
-        Parameters(params): Parameters<McpOpenTerminalTabParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.open_terminal_tab_impl(params, extensions).await
-    }
-
-    /// 建 git worktree（可选登记进工作空间）。仓库有 .ccpanes/worktree.json 时：
-    /// copyFiles 照做；setup 仅在已「始终允许」时于新终端标签执行，否则跳过并在 setup.note 说明。
-    #[tool]
-    async fn create_worktree(
-        &self,
-        Parameters(params): Parameters<McpCreateWorktreeParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.create_worktree_impl(params, extensions).await
-    }
-
-    /// 列出「设备」视图里保存的 SSH 机器（id、名称、地址、用户、标签、默认目录；不含凭据）。
-    /// 在某台机器上开终端：open_terminal_tab 传 machineId。
-    #[tool]
-    async fn list_ssh_machines(&self) -> String {
-        debug!("mcp::list_ssh_machines");
-        self.list_ssh_machines_impl()
-    }
-
-    /// 检测一台 SSH 机器：能否连上、延迟、远端系统（linux/macos/windows），以及对方是否在跑 CC-Panes
-    /// （ccPanes.baseUrl / pairingSupported）。canDeploy=true 表示可在 UI 里一键部署 CC-Panes。
-    #[tool]
-    async fn check_ssh_machine(
-        &self,
-        Parameters(params): Parameters<McpCheckSshMachineParams>,
-    ) -> String {
-        self.check_ssh_machine_impl(params).await
-    }
-
-    /// Bot 通讯录：本机 Bot + 各已配对电脑上共享的 Bot（按电脑分组，含在线状态 / deviceId / 远程权限档）。
-    /// 给其中某个 Bot 发消息用 message_contact。
-    #[tool]
-    async fn list_contacts(&self, Parameters(params): Parameters<McpListContactsParams>) -> String {
-        self.list_contacts_impl(params).await
-    }
-
-    /// 给通讯录里的 Bot（本机或其他电脑）发一条消息，默认等它回复（status=done 时 reply 为回复正文）。
-    /// device 省略 = 本机；status=waiting_permission 表示对方 Bot 在等审批（由发起方电脑上的人处理）。
-    /// 转发链最多 3 跳，同一条对话回到已经过的 Bot 会被拒绝（MESH_LOOP_DETECTED）。
-    #[tool]
-    async fn message_contact(
-        &self,
-        Parameters(params): Parameters<McpMessageContactParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.message_contact_impl(params, extensions).await
-    }
-
-    /// 新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。
-    /// 新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。
-    #[tool]
-    async fn create_bot(&self, Parameters(params): Parameters<McpCreateBotParams>) -> String {
-        self.create_bot_impl(params).await
-    }
-
-    /// 修改本机 Bot 的名字 / 人设 / 引擎 / 工作目录 / 头像，只改传了的字段。
-    /// 改引擎或目录会结束当前线程；远程权限与自动放行不能经此修改，也没有删除工具（删除只在 UI）。
-    #[tool]
-    async fn update_bot(
-        &self,
-        Parameters(params): Parameters<McpUpdateBotParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.update_bot_impl(params, extensions).await
-    }
-
-    /// 读本机某个 Bot 的完整设置（人设、引擎、目录、远程权限档），按 id 或名字查。
-    #[tool]
-    async fn get_bot(&self, Parameters(params): Parameters<McpGetBotParams>) -> String {
-        self.get_bot_impl(params)
-    }
-
-    /// 当前分支的 PR：状态、review 结论、CI checks 摘要。pr=null 表示没有 PR。
-    #[tool]
-    async fn gh_pr_status(&self, Parameters(params): Parameters<McpGhProjectParams>) -> String {
-        self.gh_pr_status_impl(params).await
-    }
-
-    /// 为当前分支开 PR（需已推送）。base 默认仓库默认分支。
-    #[tool]
-    async fn gh_pr_create(&self, Parameters(params): Parameters<McpGhPrCreateParams>) -> String {
-        self.gh_pr_create_impl(params).await
-    }
-
-    /// 合并当前分支的 PR。不可逆：会弹窗请用户确认，用户不确认则拒绝。
-    #[tool]
-    async fn gh_pr_merge(&self, Parameters(params): Parameters<McpGhPrMergeParams>) -> String {
-        self.gh_pr_merge_impl(params).await
-    }
-
-    /// 失败 CI run 的失败 job 与日志尾部（已截断）。
-    #[tool]
-    async fn gh_ci_failed_logs(&self, Parameters(params): Parameters<McpGhCiLogsParams>) -> String {
-        self.gh_ci_failed_logs_impl(params).await
-    }
-
-    /// 重跑 CI run。
-    #[tool]
-    async fn gh_ci_rerun(&self, Parameters(params): Parameters<McpGhCiRerunParams>) -> String {
-        self.gh_ci_rerun_impl(params).await
-    }
-
-    /// 列出仓库 Issue（默认 open，最多 30 条）。
-    #[tool]
-    async fn gh_issue_list(&self, Parameters(params): Parameters<McpGhIssueListParams>) -> String {
-        self.gh_issue_list_impl(params).await
-    }
-
-    /// 查看 Issue 正文与最近评论（已截断）。
-    #[tool]
-    async fn gh_issue_view(&self, Parameters(params): Parameters<McpGhIssueViewParams>) -> String {
-        self.gh_issue_view_impl(params).await
     }
 
     /// 关闭 CC-Panes 编辑器中匹配的文件标签页
