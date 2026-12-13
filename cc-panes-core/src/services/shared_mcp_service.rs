@@ -161,6 +161,30 @@ fn merge_agent_servers(raw: Vec<RawAgentServer>) -> Vec<AgentMcpServer> {
     merged
 }
 
+/// 把读不了 / 解析不了的配置文件改名为 `<name>.corrupt-<unix 秒>` 保留下来，返回备份路径。
+/// 改名失败时退回复制；都失败返回 None（调用方只记日志）。
+fn quarantine_corrupt_config(path: &std::path::Path) -> Option<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let mut name = path.file_name()?.to_os_string();
+    name.push(format!(".corrupt-{stamp}"));
+    let mut backup = path.with_file_name(&name);
+    let mut n = 1;
+    while backup.exists() {
+        let mut candidate = name.clone();
+        candidate.push(format!("-{n}"));
+        backup = path.with_file_name(candidate);
+        n += 1;
+    }
+    if std::fs::rename(path, &backup).is_ok() || std::fs::copy(path, &backup).is_ok() {
+        Some(backup)
+    } else {
+        None
+    }
+}
+
 impl SharedMcpService {
     pub fn new(app_paths: &AppPaths) -> Self {
         let config_path = app_paths.data_dir().join("shared-mcp.json");
@@ -191,10 +215,31 @@ impl SharedMcpService {
     fn load_config_from_path(path: &PathBuf) -> SharedMcpConfig {
         match std::fs::read_to_string(path) {
             Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
-                warn!("[shared-mcp] Failed to parse config: {}, using defaults", e);
+                // 解析失败时先把原文件挪成备份再用默认值：否则下一次 save 会用默认值
+                // 覆盖用户真实的配置（截断写入、手改出错时尤其常见）。
+                let backup = quarantine_corrupt_config(path);
+                error!(
+                    "[shared-mcp] Failed to parse config {}: {}; using defaults, original kept at {}",
+                    path.display(),
+                    e,
+                    backup
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<backup failed>".to_string())
+                );
                 SharedMcpConfig::default()
             }),
-            Err(_) => SharedMcpConfig::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SharedMcpConfig::default(),
+            Err(e) => {
+                let backup = quarantine_corrupt_config(path);
+                error!(
+                    "[shared-mcp] Failed to read config {}: {}; using defaults, original kept at {:?}",
+                    path.display(),
+                    e,
+                    backup
+                );
+                SharedMcpConfig::default()
+            }
         }
     }
 
@@ -207,7 +252,9 @@ impl SharedMcpService {
             .clone();
         let json =
             serde_json::to_string_pretty(&config).map_err(|e| format!("Serialize error: {}", e))?;
-        std::fs::write(&self.config_path, json).map_err(|e| format!("Write error: {}", e))?;
+        // 原子写（同目录临时文件 + fsync + rename）：中途崩溃只会留下旧内容或新内容。
+        crate::utils::atomic_file::write_atomic(&self.config_path, json)
+            .map_err(|e| format!("Write error: {:#}", e))?;
         info!(
             "[shared-mcp] Config saved to {}",
             self.config_path.display()
@@ -1018,6 +1065,66 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn corrupt_backups(dir: &std::path::Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("shared-mcp.json.corrupt-"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_and_not_silently_replaced() {
+        let (_dir, paths) = test_paths();
+        let data_dir = paths.data_dir().to_path_buf();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config_path = data_dir.join("shared-mcp.json");
+        let truncated = r#"{"servers": {"github": {"command": "npx", "args": ["#;
+        std::fs::write(&config_path, truncated).unwrap();
+
+        let svc = SharedMcpService::new(&paths);
+        assert!(svc.get_config().servers.is_empty());
+
+        let backups = corrupt_backups(&data_dir);
+        assert_eq!(backups.len(), 1, "corrupt file must be kept as a backup");
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), truncated);
+
+        // 之后的保存写默认值到原路径，但用户原文仍在备份里。
+        svc.save_config().unwrap();
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), truncated);
+        assert_eq!(corrupt_backups(&data_dir).len(), 1);
+    }
+
+    #[test]
+    fn save_config_is_atomic_and_leaves_no_temp_files() {
+        let (_dir, paths) = test_paths();
+        let data_dir = paths.data_dir().to_path_buf();
+        let svc = SharedMcpService::new(&paths);
+        svc.save_config().unwrap();
+        let first = std::fs::read_to_string(data_dir.join("shared-mcp.json")).unwrap();
+        assert!(serde_json::from_str::<SharedMcpConfig>(&first).is_ok());
+
+        svc.save_config().unwrap();
+        let names: Vec<String> = std::fs::read_dir(&data_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("shared-mcp.json"))
+            .collect();
+        assert_eq!(names, vec!["shared-mcp.json".to_string()]);
+        // 写入目标是完整 JSON（不存在半截内容的窗口：临时文件 rename 替换）。
+        let reloaded = SharedMcpService::new(&paths);
+        assert!(corrupt_backups(&data_dir).is_empty());
+        assert_eq!(
+            reloaded.get_config().port_range_start,
+            svc.get_config().port_range_start
+        );
     }
 
     #[test]
