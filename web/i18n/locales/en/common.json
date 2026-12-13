@@ -220,5 +220,14 @@
   "providerAlert.cacheLowBody": "Only {{ratio}}% of this session's prompt tokens came from cache. \"{{name}}\" may not pass caching through, so every turn bills at full price.",
   "providerAlert.injectionTitle": "Relay injects prompts",
   "providerAlert.injectionBody": "The purity check of \"{{name}}\" on {{date}} found prompt injection. Click for details or to recheck.",
-  "providerAlert.settingsHint": "Turn this off under Providers → Edit → Alerts."
+  "providerAlert.settingsHint": "Turn this off under Providers → Edit → Alerts.",
+  "storageFallback": {
+    "title": "Data is NOT being saved: storage fell back to a temporary in-memory database",
+    "impact": "CC-Panes could not open the file(s) below and is running on in-memory storage so the app still opens. Everything you change in this run will be lost when the app exits. Fix the problem (disk full, permissions, file locked by another instance) and restart.",
+    "acknowledge": "I understand",
+    "component": {
+      "database": "Main database",
+      "memory": "Memory store"
+    }
+  }
 }

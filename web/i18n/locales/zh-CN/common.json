@@ -220,5 +220,14 @@
   "providerAlert.cacheLowBody": "这个会话只有 {{ratio}}% 的提示 token 来自缓存。「{{name}}」可能没有转发缓存，每轮都按全价计费。",
   "providerAlert.injectionTitle": "中转有提示词注入",
   "providerAlert.injectionBody": "「{{name}}」在 {{date}} 的纯度检测中发现提示词注入。点击查看详情或重新检测。",
-  "providerAlert.settingsHint": "可在 供应商 → 编辑 → 提醒 里关掉。"
+  "providerAlert.settingsHint": "可在 供应商 → 编辑 → 提醒 里关掉。",
+  "storageFallback": {
+    "title": "数据不会被保存：存储已退回临时内存数据库",
+    "impact": "CC-Panes 打不开下列文件，为了让 app 还能打开改用了内存存储。本次运行中的所有改动在退出后都会丢失。请排查原因（磁盘已满、权限不足、文件被另一个实例占用等）后重启。",
+    "acknowledge": "我知道了",
+    "component": {
+      "database": "主数据库",
+      "memory": "记忆库"
+    }
+  }
 }

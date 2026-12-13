@@ -46,6 +46,14 @@ use axum::{
 use crate::state::AppState;
 use crate::ws_handler::ws_upgrade;
 
+/// `/api/health` 响应体。`storageDegraded` 为 true 表示记忆库退回了内存库、
+/// 退出后数据不会保存（详情见服务端 error 日志；公开探针不暴露路径/错误）。
+fn health_body(
+    storage: &cc_panes_core::models::storage_health::StorageHealth,
+) -> serde_json::Value {
+    serde_json::json!({ "ok": true, "storageDegraded": storage.is_degraded() })
+}
+
 /// Build the axum router with all routes.
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
@@ -930,7 +938,7 @@ pub fn build_router(state: AppState) -> Router {
     let auth = Router::new()
         .route(
             "/api/health",
-            get(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+            get(|| async { axum::Json(health_body(&crate::state::STORAGE_HEALTH)) }),
         )
         .route("/api/device/pair", post(device::pair_device))
         .route("/api/device/challenge", post(device::mesh_challenge))
@@ -960,4 +968,26 @@ pub fn build_router(state: AppState) -> Router {
             crate::browser_trust::guard,
         ))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod health_body_tests {
+    use super::health_body;
+    use cc_panes_core::models::storage_health::{StorageComponent, StorageHealth};
+
+    #[test]
+    fn reports_storage_degraded_without_leaking_details() {
+        let storage = StorageHealth::new();
+        assert_eq!(health_body(&storage)["storageDegraded"], false);
+
+        storage.record_fallback(
+            StorageComponent::Memory,
+            std::path::Path::new("/secret/memory.db"),
+            "locked",
+        );
+        let body = health_body(&storage);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["storageDegraded"], true);
+        assert!(!body.to_string().contains("/secret/memory.db"));
+    }
 }
