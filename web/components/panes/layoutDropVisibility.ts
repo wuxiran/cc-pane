@@ -14,8 +14,11 @@ function intersectRect(rect: ClientRect, viewport: ClientRect): ClientRect | nul
 function visibleLayoutTargets(args: CollisionArgs): CollisionArgs {
   const viewportRects = new Map<HTMLElement, ClientRect>();
   const droppableRects = new Map(args.droppableRects);
+  // 组头只接布局 / 组头的拖动；拖终端 tab 时它若参与碰撞会压过旁边的卡片，路由却不接 → tab 丢不进布局。
+  const draggingTab = args.active.data.current?.type === "tab";
   const droppableContainers = args.droppableContainers.filter((container) => {
     const type = container.data.current?.type;
+    if (type === "layout-group" && draggingTab) return false;
     if (type !== "layout" && type !== "layout-group") return true;
     const viewport = container.node.current?.closest<HTMLElement>("[data-layout-scroll-viewport]");
     // Corner layouts and ordinary pane targets keep their existing behavior.

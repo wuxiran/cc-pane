@@ -47,6 +47,10 @@ vi.mock("@/components/orchestration/OrchestrationOverlay", () => ({
 vi.mock("@/components/layoutbar/LayoutTopBar", () => ({
   default: () => <div data-testid="layout-top-bar" />,
 }));
+const layoutGroupSync = vi.hoisted(() => vi.fn());
+vi.mock("@/components/layoutbar/layoutGroupCommands", () => ({
+  useLayoutGroupSync: layoutGroupSync,
+}));
 vi.mock("@/components/layout/MainWallpaperLayer", () => ({
   default: () => <div data-testid="main-wallpaper-layer" />,
 }));
@@ -263,6 +267,17 @@ describe("MainViewSwitcher 覆盖全部 appViewMode", () => {
     rerender(<MainViewSwitcher onOpenTerminal={() => {}} />);
     expect(screen.getByTestId("layout-top-bar")).not.toBeVisible();
     layoutUiState.switcherMode = "corner";
+  });
+
+  // 分组同步（播种、自动入组、删除对账）不能只在布局条挂载时跑：corner 模式也要维护
+  // 原始顺序与分组，否则切回 topbar 时分组与 corner 面板的序号对不上。
+  it("corner 模式下也挂载布局分组同步", () => {
+    setMode("panes");
+    layoutUiState.switcherMode = "corner";
+    layoutGroupSync.mockClear();
+    renderSwitcher();
+    expect(screen.queryByTestId("layout-top-bar")).toBeNull();
+    expect(layoutGroupSync).toHaveBeenCalled();
   });
 
   it("壁纸激活时面板底覆盖为半透明 color-mix 垫层而非全透明（暗色 62%）", () => {

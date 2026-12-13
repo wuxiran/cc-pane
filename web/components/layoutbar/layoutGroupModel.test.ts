@@ -7,6 +7,7 @@ import {
   leaveGroup,
   moveToGroup,
   nextLayoutGroupColor,
+  resolveLayoutGroups,
   seedLayoutGroups,
   updateGroup,
   type LayoutGroupState,
@@ -114,5 +115,18 @@ describe("assignNewLayouts（新建布局归组）", () => {
     ];
     const next = assignNewLayouts(groups, layouts, ["n1", "n2", "n3"]);
     expect(next.map((item) => item.memberIds)).toEqual([["a", "n1"], ["b", "c", "n2"]]);
+  });
+});
+
+describe("resolveLayoutGroups（读时规范化的健壮性）", () => {
+  it("形状坏掉的分组条目被跳过而不是抛错", () => {
+    const broken = [
+      null,
+      { id: "no-members" },
+      { id: "bad-members", memberIds: "a" },
+      { id: "mixed", collapsed: false, memberIds: ["a", 1, "b"] },
+    ] as unknown as LayoutGroupState["groups"];
+    expect(() => resolveLayoutGroups(broken, ["a", "b", "c"])).not.toThrow();
+    expect(resolveLayoutGroups(broken, ["a", "b", "c"])).toEqual([{ id: "mixed", collapsed: false, memberIds: ["a", "b"] }]);
   });
 });
