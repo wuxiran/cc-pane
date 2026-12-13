@@ -339,6 +339,104 @@ mod tests {
         assert_eq!(result.turn_seq, 1);
     }
 
+    /// 受控时钟下的跃迁唤醒：截止 600 s、定时重查 15 s，外层独立超时 5 s。
+    /// 只有循环里的跃迁分支能在 5 s 内把它叫醒（超时与重查都更晚）。
+    #[tokio::test(start_paused = true)]
+    async fn matching_transition_wakes_the_loop_before_recheck_or_deadline() {
+        let state_machine = Arc::new(crate::services::SessionStateMachine::new());
+        state_machine.on_event(
+            "edge-session",
+            &cc_cli_adapters::CcPaneEvent::PromptBefore,
+            None,
+            &serde_json::json!({}),
+        );
+        let status = Arc::new(Mutex::new(SessionStatus::Thinking));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let query_status = status.clone();
+        let query_calls = calls.clone();
+        let waiter = tokio::spawn(wait_for_session_with_query(
+            state_machine.clone(),
+            "edge-session".to_string(),
+            vec![SessionStatus::Idle],
+            std::time::Duration::from_secs(600),
+            move || {
+                query_calls.fetch_add(1, Ordering::SeqCst);
+                let observed = *query_status
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                async move { Ok(Some(wait_test_status("edge-session", observed))) }
+            },
+        ));
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        let started = tokio::time::Instant::now();
+
+        *status.lock().unwrap_or_else(|error| error.into_inner()) = SessionStatus::Idle;
+        state_machine.on_event(
+            "edge-session",
+            &cc_cli_adapters::CcPaneEvent::TurnEnd,
+            None,
+            &serde_json::json!({}),
+        );
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+            .await
+            .expect("the matching transition must wake the waiter within 5 s")
+            .expect("wait task")
+            .expect("wait result");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(result.satisfied);
+        assert_eq!(result.final_status, SessionStatus::Idle);
+        assert_eq!(result.turn_seq, 1);
+        // 两次快照 + 跃迁唤醒后一次。
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// 受控时钟下的定时重查唤醒：没有任何跃迁，状态悄悄变成 Idle；截止 600 s，
+    /// 外层独立超时 20 s。只有 15 s 一次的重查分支能在 20 s 内把它叫醒。
+    #[tokio::test(start_paused = true)]
+    async fn periodic_recheck_wakes_the_loop_without_any_transition() {
+        let state_machine = Arc::new(crate::services::SessionStateMachine::new());
+        let status = Arc::new(Mutex::new(SessionStatus::Thinking));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let query_status = status.clone();
+        let query_calls = calls.clone();
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn(wait_for_session_with_query(
+            state_machine,
+            "quiet-session".to_string(),
+            vec![SessionStatus::Idle],
+            std::time::Duration::from_secs(600),
+            move || {
+                query_calls.fetch_add(1, Ordering::SeqCst);
+                let observed = *query_status
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                async move { Ok(Some(wait_test_status("quiet-session", observed))) }
+            },
+        ));
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        *status.lock().unwrap_or_else(|error| error.into_inner()) = SessionStatus::Idle;
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(20), waiter)
+            .await
+            .expect("the periodic recheck must wake the waiter within 20 s")
+            .expect("wait task")
+            .expect("wait result");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_secs(WAIT_FOR_SESSION_RECHECK_SECS),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+        assert!(result.satisfied);
+        assert_eq!(result.final_status, SessionStatus::Idle);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
     #[tokio::test]
     async fn wait_for_session_returns_blocked_states_without_waiting() {
         for (status, reason) in [
