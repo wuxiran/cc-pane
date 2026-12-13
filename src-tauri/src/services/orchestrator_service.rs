@@ -1378,10 +1378,7 @@ impl OrchestratorService {
                     let supervision = worker_supervision::install(state.clone());
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
                     // AppState 的两枚令牌（同一份 Arc，轮换可见）。
-                    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
-                        state.token.clone(),
-                        state.bridge_token.clone(),
-                    );
+                    let bridge_creds = bridge_credentials(&state);
                     let bridge = BridgeSubRouters {
                         acp: crate::services::acp_bridge_routes::router(
                             crate::services::acp_bridge_routes::AcpBridgeState::new(
@@ -1651,6 +1648,14 @@ struct BridgeSubRouters {
     mesh: Router,
     automations: Router,
     provider_export: Router,
+}
+
+/// 桥子路由的凭证：取自 AppState 的两枚令牌（同一份句柄，轮换可见）。
+fn bridge_credentials(state: &AppState) -> crate::services::bridge_auth::BridgeCredentials {
+    crate::services::bridge_auth::BridgeCredentials::new(
+        state.token.clone(),
+        state.bridge_token.clone(),
+    )
 }
 
 fn build_router(
