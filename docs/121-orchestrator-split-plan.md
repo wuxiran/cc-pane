@@ -264,6 +264,17 @@ orchestrator_service/
 
 **主文件生产代码里剩下的 emit 点（2.1 / P0.4 要覆盖）**：`orchestrator-launch-task` 2 处（MCP `launch_task`、REST `handle_launch_task`），`record_live_prompt`、`handle_session_started`、`handle_session_identity_cleared`、`handle_plan_tag` 各 1 处，`emit_ccchan_say` 1 处，以及 `start()` 内经 `update_orchestrator_status` 的状态事件。`try_state` 6 处：`start()` 3（`CursorBridgeHub`、`NotifyPopupService`、`HeavyJobGateState`）、`build_router` 1（`McpHubService`）、`handle_hook_event` 2（`HeavyCommandRecorder`、`SessionIndexService`）。`pending_queries` 在主文件只剩 `AppState`/`OrchestratorService` 的字段与访问器，往返使用方都已在子模块（`files_panes`、`browser_tools`、`tab_messaging`）。
 
+### 4.1d 批次 3 审阅（Codex）留给阶段 2 的要点
+
+- **公开导出**：批次 3 曾让 `PendingDirective`、`PendingDirectiveMap`、`PendingWorkerReport`、`PendingReportMap` 失去 `services::orchestrator_service::*` 下的公开路径，已在主文件用 `pub use directives::{..}` / `pub use reports::{..}` 补回。后续搬移公开项时同样要显式 `pub use`。
+- **golden 之外的 serde 行为**：输入 schema 快照看不到 `serde(skip)`+`schemars(skip)` 的内部字段（如 `mcp/params_dispatch.rs`），也看不到 `TaskDispatchStatusResponse` 这类响应结构。阶段 2 补响应 JSON 键名测试和直接反序列化测试（跳过、默认值、别名）。
+- **2.1/2.2**：`RecordingUi` 要断言前端往返的请求关联、先登记 pending 再发事件的顺序、5 秒超时、发送失败与迟到回复的清理（`ui/files_panes.rs`）；通知端口保留默认 `source = "mcp"` 与错误返回（`session/io_tools.rs`）。
+- **2.3**：`LateServices` 必须保持惰性和 fallback（如 `McpHubService` 缺失时的回退），覆盖「尚未注册 → 随后注册」「持续缺失」两种情况，不能在构造期一次性解析或永久缓存缺失结果。
+- **2.4**：`SessionCreator` 的 fake 只替换后端创建边界，测试仍要走真实的 deadline、取消、晚到成功回收，以及按 `reused_existing` 区分释放旧会话与终止新会话的分支。
+- **2.5**：`BrowserControl` 返回成功仍须代表 webview 已就绪（前端创建超时后由后端补建），不能只建了标签记录就返回。
+- **2.6**：`AppState::for_test` 与两个 collaboration runtime 必须共享同一组 `Arc`、队列、锁和缓存；沿用 `test_support.rs` 的内存库加临时目录模式，临时目录活到测试结束，不启动真实桌面服务。
+- **1.10 / 1.13 / 1.14 / 1.15 前置测试**：1.10 补请求级测试（鉴权、token 轮换、401/404/405、middleware 顺序、hook 状态跃迁）；1.13 保护 TaskBinding 更新、report revision、自动汇报与权限/回答/重试/发送的先后关系；1.14 保护 durable receipt、状态写入、spawn 失败、取消、provenance 与晚到成功回收，REST/MCP 两条启动路径的差异留到 2.8；1.15 保持 listener 注册顺序、共享的 turn_end 去重状态、runner 退出记账，以及 ToolRunning 60 秒后对同一 tool_use_id 的复查。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
