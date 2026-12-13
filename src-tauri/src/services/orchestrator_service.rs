@@ -2022,19 +2022,16 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
         .allow_methods(tower_http::cors::Any)
         .allow_headers(tower_http::cors::Any);
 
-    // MCP Server 层：`/mcp` 是注入给 CLI 会话的 core 面，`/mcp-full` 是全量面（ctl / UI）。
-    let mcp_state = state.clone();
-    let mcp_service = StreamableHttpService::new(
-        move || Ok(McpToolHandler::new_core(mcp_state.clone())),
-        Arc::new(LocalSessionManager::default()),
-        Default::default(),
-    );
-    let mcp_full_state = state.clone();
-    let mcp_full_service = StreamableHttpService::new(
-        move || Ok(McpToolHandler::new(mcp_full_state.clone())),
-        Arc::new(LocalSessionManager::default()),
-        Default::default(),
-    );
+    // MCP Server 层：挂载点与工具面的对应关系见 [`MCP_SURFACE_MOUNTS`]。
+    let mcp_surface_services = MCP_SURFACE_MOUNTS.map(|(path, surface)| {
+        let surface_state = state.clone();
+        let service = StreamableHttpService::new(
+            move || Ok(McpToolHandler::for_surface(surface_state.clone(), surface)),
+            Arc::new(LocalSessionManager::default()),
+            Default::default(),
+        );
+        (path, service)
+    });
 
     // docs/113：共享 MCP 聚合入口。与资源库 Hub 卡片共用 app 管理的那一份（缓存一致）。
     let hub = state
@@ -2053,7 +2050,7 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     );
 
     // M2: MCP 路由通过 auth middleware 校验 Bearer token
-    Router::new()
+    let mut router = Router::new()
         .route("/api/launch-task", post(handle_launch_task))
         .route(
             dispatch_retry::RETRY_PATH,
@@ -2142,9 +2139,11 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
                 ),
             ),
         )
-        .nest_service("/mcp", mcp_service)
-        .nest_service("/mcp-full", mcp_full_service)
-        .nest_service(cc_panes_core::services::mcp_hub::HUB_PATH, mcp_hub_service)
+        .nest_service(cc_panes_core::services::mcp_hub::HUB_PATH, mcp_hub_service);
+    for (path, service) in mcp_surface_services {
+        router = router.nest_service(path, service);
+    }
+    router
         .layer(middleware::from_fn(inject_mcp_accept_headers))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -4476,6 +4475,11 @@ enum McpSurface {
     Full,
 }
 
+/// 编排端口上 MCP 工具面的挂载点：`/mcp` 是注入给 CLI 会话的 core 面，
+/// `/mcp-full` 是全量面（ctl / UI）。`build_router` 按此表挂载，拆分护栏按此表出快照。
+const MCP_SURFACE_MOUNTS: [(&str, McpSurface); 2] =
+    [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)];
+
 /// MCP 工具处理器
 #[derive(Clone)]
 struct McpToolHandler {
@@ -4487,12 +4491,35 @@ struct McpToolHandler {
 impl McpToolHandler {
     /// 全量工具面（`/mcp-full`）。
     fn new(state: AppState) -> Self {
-        let tool_router = Self::tool_router();
+        Self::for_surface(state, McpSurface::Full)
+    }
+
+    /// 按工具面构造 handler；工具集合只由 [`Self::router_for_surface`] 决定。
+    fn for_surface(state: AppState, surface: McpSurface) -> Self {
         Self {
             state,
-            tool_router,
-            surface: McpSurface::Full,
+            tool_router: Self::router_for_surface(surface),
+            surface,
         }
+    }
+
+    /// 某个工具面实际暴露的路由（纯函数，生产与拆分护栏共用同一推导）：
+    /// Full = 全量；Core = 全量减去不在 [`CORE_MCP_TOOLS`] 里的。
+    fn router_for_surface(surface: McpSurface) -> ToolRouter<Self> {
+        let mut tool_router = Self::tool_router();
+        if surface == McpSurface::Core {
+            let names: Vec<String> = tool_router
+                .list_all()
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
+            for name in names {
+                if !CORE_MCP_TOOLS.contains(&name.as_str()) {
+                    tool_router.remove_route(&name);
+                }
+            }
+        }
+        tool_router
     }
 
     /// 推导 parent_session_id：当前 MCP 调用是否来自某个已知 CLI 实例。
@@ -4554,26 +4581,6 @@ impl McpToolHandler {
                 created_at: std::time::Instant::now(),
             },
         );
-    }
-
-    /// core 工具面（`/mcp`）：全量路由减去不在 [`CORE_MCP_TOOLS`] 里的。
-    fn new_core(state: AppState) -> Self {
-        let mut tool_router = Self::tool_router();
-        let names: Vec<String> = tool_router
-            .list_all()
-            .into_iter()
-            .map(|tool| tool.name.to_string())
-            .collect();
-        for name in names {
-            if !CORE_MCP_TOOLS.contains(&name.as_str()) {
-                tool_router.remove_route(&name);
-            }
-        }
-        Self {
-            state,
-            tool_router,
-            surface: McpSurface::Core,
-        }
     }
 
     fn ccchan_say_impl(
@@ -8360,8 +8367,8 @@ fn apply_pane_locations(
 
 // 不用 `#[tool_handler]`：宏会无条件生成 call_tool/list_tools/get_tool 且不可拦截，
 // 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），唯一差异是 call_tool
-// 委托 tool_router 前先做单点调用计数（docs/89 §5 埋点）。94 个工具的分发仍走
-// tool_router，逐工具零改动。
+// 委托 tool_router 前先做单点调用计数（docs/89 §5 埋点）。全部工具的分发仍走
+// tool_router，逐工具零改动（各工具面的工具数见 testdata/mcp_tool_catalog.golden.json）。
 impl ServerHandler for McpToolHandler {
     async fn call_tool(
         &self,
@@ -13310,18 +13317,8 @@ mod tests {
     /// core 面 = 全量减非 core；管理台工具不能漏进会话。
     #[test]
     fn core_surface_excludes_admin_tools() {
-        let mut core = McpToolHandler::tool_router();
-        let all: Vec<String> = core
-            .list_all()
-            .into_iter()
-            .map(|tool| tool.name.to_string())
-            .collect();
-        for name in &all {
-            if !CORE_MCP_TOOLS.contains(&name.as_str()) {
-                core.remove_route(name);
-            }
-        }
-        let names: Vec<String> = core
+        let all = McpToolHandler::router_for_surface(McpSurface::Full).list_all();
+        let names: Vec<String> = McpToolHandler::router_for_surface(McpSurface::Core)
             .list_all()
             .into_iter()
             .map(|tool| tool.name.to_string())

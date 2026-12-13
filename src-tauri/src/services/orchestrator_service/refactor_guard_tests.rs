@@ -61,29 +61,32 @@ pub(super) fn orchestrator_production_source() -> String {
 
 // ============ P0.1 工具目录快照 ============
 
-/// 与 `McpToolHandler::new_core` 同一推导：全量路由减去不在 CORE_MCP_TOOLS 里的。
-fn core_router() -> ToolRouter<McpToolHandler> {
-    let mut router = McpToolHandler::tool_router();
-    let names: Vec<String> = router
-        .list_all()
-        .into_iter()
-        .map(|tool| tool.name.to_string())
-        .collect();
-    for name in names {
-        if !CORE_MCP_TOOLS.contains(&name.as_str()) {
-            router.remove_route(&name);
-        }
-    }
-    router
-}
-
+/// 按生产挂载表 [`MCP_SURFACE_MOUNTS`] 出快照：每个挂载点的工具集合就是
+/// `McpToolHandler::for_surface` 实际使用的 [`McpToolHandler::router_for_surface`]。
 fn catalog_json() -> String {
-    let full = McpToolHandler::tool_router().list_all();
-    let core = core_router().list_all();
-    let catalog = serde_json::json!({ "core": core, "full": full });
-    let mut text = serde_json::to_string_pretty(&catalog).expect("serialize tool catalog");
+    let mut catalog = serde_json::Map::new();
+    for (_path, surface) in MCP_SURFACE_MOUNTS {
+        let key = match surface {
+            McpSurface::Core => "core",
+            McpSurface::Full => "full",
+        };
+        let tools = McpToolHandler::router_for_surface(surface).list_all();
+        let previous = catalog.insert(key.to_string(), serde_json::json!(tools));
+        assert!(previous.is_none(), "工具面 {key} 被挂载了两次");
+    }
+    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(catalog))
+        .expect("serialize tool catalog");
     text.push('\n');
     text
+}
+
+/// `/mcp` 必须是 core 面、`/mcp-full` 必须是全量面：挂错会让会话看到管理台工具。
+#[test]
+fn mcp_surface_mounts_are_pinned() {
+    assert_eq!(
+        MCP_SURFACE_MOUNTS,
+        [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)]
+    );
 }
 
 #[test]
@@ -186,15 +189,14 @@ const EXPECTED_REST_ROUTES: &[&str] = &[
     "/api/health",
 ];
 
-/// 挂在编排端口上的子路由前缀（`nest_service`）。
+/// 挂在编排端口上的子路由前缀（`nest_service`）。`/mcp`、`/mcp-full` 由
+/// [`MCP_SURFACE_MOUNTS`] 循环挂载，见 `mcp_surface_mounts_are_pinned` 与下方 build_router 检查。
 const EXPECTED_NESTED_PREFIXES: &[&str] = &[
     "/api/heavy-jobs",
     "/acp",
     "/mesh",
     "/automations",
     "/provider-export",
-    "/mcp",
-    "/mcp-full",
 ];
 
 /// 取每个 `.route(` / `.nest_service(` 的第一个参数：字符串字面量直接用，
@@ -245,6 +247,10 @@ fn rest_route_inventory_is_still_served() {
     assert!(
         missing.is_empty(),
         "编排子路由前缀缺失: {missing:?}；当前: {nested:?}"
+    );
+    assert!(
+        source.contains("for (path, service) in mcp_surface_services {\n        router = router.nest_service(path, service);"),
+        "build_router 必须按 MCP_SURFACE_MOUNTS 挂载 /mcp 与 /mcp-full"
     );
     assert!(
         nested.iter().any(|route| route.ends_with("::HUB_PATH")),
