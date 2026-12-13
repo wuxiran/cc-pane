@@ -4090,6 +4090,34 @@ impl TerminalService {
                         serde_json::Value::String(cwd.to_string()),
                     );
                 }
+                // 每会话物化 hooks 的 CLI（agy）要知道启动前同步的结果：失败 / 跳过时启动目录里的
+                // 缓存可能是旧的，不能再用。命令按本次安装的 cli-hook 路径现生成。
+                if cli_tool == CliTool::Antigravity {
+                    let sync_state = if !sync_project_hooks {
+                        "skipped"
+                    } else if project_hooks_outcome == hooks_sync::HOOKS_OUTCOME_OK {
+                        "synced"
+                    } else {
+                        "failed"
+                    };
+                    local_adapter_options.insert(
+                        cc_cli_adapters::PROJECT_HOOKS_SYNC_OPTION.to_string(),
+                        serde_json::Value::String(sync_state.to_string()),
+                    );
+                    match crate::services::ProjectCliHooksService::get_hook_binary_path() {
+                        Ok(path) => {
+                            local_adapter_options.insert(
+                                cc_cli_adapters::HOOK_BINARY_OPTION.to_string(),
+                                serde_json::Value::String(path.to_string_lossy().into_owned()),
+                            );
+                        }
+                        Err(error) => warn!(
+                            session_id = %session_id,
+                            %error,
+                            "create_session: cc-panes-cli-hook binary not found; agy project hooks skipped"
+                        ),
+                    }
+                }
                 // 项目级 MCP 文件只准写进已登记的根：工作空间根 + 其中的项目 + 本次的项目路径
                 // （默认工作空间的 path 是数据目录，不算）。
                 local_adapter_options.insert(

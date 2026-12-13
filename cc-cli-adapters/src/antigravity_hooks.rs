@@ -14,10 +14,12 @@
 //! - hook 子进程继承 agy 的环境变量（`CC_PANES_*` 实测可见），工作目录是 hooks.json 所在目录。
 //!
 //! 因此 cc-pane 不写用户项目的 `.agents/`、也不碰全局 `~/.gemini/config/hooks.json`：
-//! - [`CliToolAdapter::sync_project_hooks`] 把按项目开关算好的 hooks 文档写进
-//!   `<项目>/.ccpanes/.cache/antigravity-hooks.json`（机器本地，`.ccpanes/.gitignore` 挡住）；
-//! - `build_command` 把它和会话级条目（系统提示词）合并，落到每会话 staging 的
+//! - [`CliToolAdapter::sync_project_hooks`] 把开关（只存开关，全关也写一条显式记录）写进
+//!   `<目录>/.ccpanes/.cache/antigravity-hooks.json`（机器本地，`.ccpanes/.gitignore` 挡住）；
+//! - `build_command` 只读**启动目录**的那份（启动前的同步就写在这里），按本次安装的
+//!   cli-hook 路径现生成命令，和会话级条目（系统提示词）合并，落到每会话 staging 的
 //!   `.agents/hooks.json`，再经 `--add-dir` 交给 agy。会话外的 agy 永远看不到这些 hook。
+//!   启动前同步失败 / 被跳过时不装项目 hooks（缓存可能是旧的）。
 
 use std::collections::HashMap;
 use std::fs;
@@ -127,19 +129,65 @@ fn named_hook(event: &str, grouped: bool, handler: Value) -> Value {
     Value::Object(body)
 }
 
-/// 按开关生成项目 hooks 文档（只含 cc-pane 自己的命名 hook）。
+/// 按开关生成项目 hooks 文档（只含 cc-pane 自己的命名 hook）。命令在**构建会话时**按当前安装的
+/// cli-hook 路径现生成，缓存里只存开关（升级 / 换安装位置后不会指向旧二进制）。
 fn build_project_document(
     binary_path: &Path,
-    desired: &HashMap<String, bool>,
+    toggles: &HashMap<String, bool>,
 ) -> Map<String, Value> {
     let mut doc = Map::new();
     for def in HOOK_DEFS {
-        if desired.get(def.name).copied().unwrap_or(true) {
+        if toggles.get(def.name).copied().unwrap_or(false) {
             let handler = handler(hook_command(binary_path, def.subcommand), def.timeout_secs);
             doc.insert(owned_key(def), named_hook(def.event, def.grouped, handler));
         }
     }
     doc
+}
+
+/// 缓存文件的格式标记。v1（本分支早期）存的是整份 hooks 文档，读到时按「键在即开」兼容。
+const CACHE_SCHEMA: &str = "cc-panes-antigravity-hooks/v2";
+
+/// 缓存文件里的开关：完整列出每个 hook 的开 / 关。全关也写一份（显式「全关」，与「从没配置过」
+/// 区分开），不再删文件。
+fn toggles_document(desired: &HashMap<String, bool>) -> Value {
+    let hooks: Map<String, Value> = HOOK_DEFS
+        .iter()
+        .map(|def| {
+            let enabled = desired.get(def.name).copied().unwrap_or(true);
+            (def.name.to_string(), Value::Bool(enabled))
+        })
+        .collect();
+    json!({ "schema": CACHE_SCHEMA, "hooks": hooks })
+}
+
+/// 解析缓存：`None` = 没有缓存（这个目录从没配置过）。
+fn read_toggles(path: &Path) -> Result<Option<HashMap<String, bool>>> {
+    let Some(doc) = read_document(path)? else {
+        return Ok(None);
+    };
+    if doc.get("schema").and_then(Value::as_str) == Some(CACHE_SCHEMA) {
+        let hooks = doc
+            .get("hooks")
+            .and_then(Value::as_object)
+            .ok_or_else(|| anyhow!("{} has no hooks object", path.display()))?;
+        return Ok(Some(
+            HOOK_DEFS
+                .iter()
+                .map(|def| {
+                    let enabled = hooks.get(def.name).and_then(Value::as_bool) == Some(true);
+                    (def.name.to_string(), enabled)
+                })
+                .collect(),
+        ));
+    }
+    // v1：整份 hooks 文档，`cc-panes-<name>` 键在即开
+    Ok(Some(
+        HOOK_DEFS
+            .iter()
+            .map(|def| (def.name.to_string(), doc.contains_key(&owned_key(def))))
+            .collect(),
+    ))
 }
 
 fn read_document(path: &Path) -> Result<Option<Map<String, Value>>> {
@@ -167,39 +215,36 @@ pub(crate) fn project_hook_definitions() -> Vec<ProjectHookDefinition> {
 }
 
 pub(crate) fn project_hook_statuses(project_path: &Path) -> Result<Vec<ProjectHookStatus>> {
-    let doc = read_document(&project_hooks_cache_path(project_path))?.unwrap_or_default();
+    let toggles = read_toggles(&project_hooks_cache_path(project_path))?.unwrap_or_default();
     Ok(HOOK_DEFS
         .iter()
         .map(|def| ProjectHookStatus {
             name: def.name.to_string(),
             label: def.label.to_string(),
-            enabled: doc.contains_key(&owned_key(def)),
+            enabled: toggles.get(def.name).copied().unwrap_or(false),
             supported: true,
             reason: None,
         })
         .collect())
 }
 
+/// 把开关写进 `<目录>/.ccpanes/.cache/antigravity-hooks.json`。只存开关，不需要 cli-hook 路径
+/// （命令在构建会话时现生成），全关也写一份显式记录。
 pub(crate) fn sync_project_hooks(
     project_path: &Path,
-    hook_binary_path: Option<&Path>,
+    _hook_binary_path: Option<&Path>,
     desired: &HashMap<String, bool>,
 ) -> Result<()> {
     let path = project_hooks_cache_path(project_path);
-    let any_enabled = HOOK_DEFS
-        .iter()
-        .any(|def| desired.get(def.name).copied().unwrap_or(true));
-    if !any_enabled {
-        return remove_if_exists(&path);
-    }
-    let binary = hook_binary_path.ok_or_else(|| anyhow!("cc-panes-cli-hook binary not found"))?;
-    let doc = build_project_document(binary, desired);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     crate::mcp_file_injection::ensure_ccpanes_gitignore(project_path);
-    crate::fs_atomic::write_atomic(&path, serde_json::to_string_pretty(&Value::Object(doc))?)
-        .with_context(|| format!("write {}", path.display()))?;
+    crate::fs_atomic::write_atomic(
+        &path,
+        serde_json::to_string_pretty(&toggles_document(desired))?,
+    )
+    .with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
 
@@ -220,31 +265,53 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     }
 }
 
-/// 本次会话要落到 staging `.agents/hooks.json` 的文档：启动目录（其次项目目录）下物化好的
-/// 项目 hooks。没有任何条目时返回 None。
+/// 本次会话要落到 staging `.agents/hooks.json` 的项目 hooks。没有任何条目时返回 None。
+///
+/// 配置来源只有一个：**启动目录**（启动前的同步就写在这里，见 terminal_service 的
+/// `sync_local_project_hooks_with_timeout`），不再退回项目目录——否则「工作空间显式全关」会
+/// 掉到项目的旧缓存上。三种状态分开处理：
+/// - 启动前同步失败 / 被启动档跳过（[`crate::PROJECT_HOOKS_SYNC_OPTION`]）→ 不装，缓存可能是旧的；
+/// - 启动目录没有缓存（从没配置过）→ 不装；
+/// - 有缓存 → 按开关、用本次安装的 cli-hook 路径（[`crate::HOOK_BINARY_OPTION`]）生成。
 pub(crate) fn session_document(ctx: &CliAdapterContext) -> Option<Map<String, Value>> {
-    let mut candidates = vec![PathBuf::from(ctx.launch_dir())];
-    let project = PathBuf::from(ctx.project_path.trim());
-    if !candidates.contains(&project) {
-        candidates.push(project);
+    let sync = ctx
+        .adapter_options
+        .get(crate::PROJECT_HOOKS_SYNC_OPTION)
+        .and_then(Value::as_str);
+    if matches!(sync, Some("failed" | "skipped")) {
+        tracing::info!(
+            session_id = %ctx.session_id,
+            sync = sync.unwrap_or_default(),
+            "antigravity: launch-time hook sync did not run cleanly, project hooks not installed"
+        );
+        return None;
     }
-    candidates.into_iter().find_map(|dir| {
-        match read_document(&project_hooks_cache_path(&dir)) {
-            Ok(Some(doc)) => {
-                // 只搬 cc-pane 自己的命名 hook：缓存文件是我们写的，但不信任被手改出的别的东西。
-                let owned: Map<String, Value> = doc
-                    .into_iter()
-                    .filter(|(key, _)| key.starts_with(OWNED_HOOK_PREFIX))
-                    .collect();
-                (!owned.is_empty()).then_some(owned)
-            }
-            Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(%error, "antigravity: ignoring unreadable project hooks cache");
-                None
-            }
+    let launch_dir = Path::new(ctx.launch_dir());
+    let toggles = match read_toggles(&project_hooks_cache_path(launch_dir)) {
+        Ok(Some(toggles)) => toggles,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!(%error, "antigravity: ignoring unreadable project hooks cache");
+            return None;
         }
-    })
+    };
+    if !toggles.values().any(|enabled| *enabled) {
+        return None;
+    }
+    let Some(binary) = ctx
+        .adapter_options
+        .get(crate::HOOK_BINARY_OPTION)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
+        tracing::warn!(
+            session_id = %ctx.session_id,
+            "antigravity: cc-panes-cli-hook binary unknown for this launch, project hooks not installed"
+        );
+        return None;
+    };
+    Some(build_project_document(Path::new(binary), &toggles))
 }
 
 /// 会话系统提示词的命名 hook（不依赖项目开关，也不依赖 cc-panes-cli-hook）。
@@ -346,16 +413,28 @@ mod tests {
         HashMap::new()
     }
 
+    fn ctx_for(dir: &Path, binary: Option<&str>) -> CliAdapterContext {
+        let mut ctx = CliAdapterContext {
+            project_path: dir.to_string_lossy().into_owned(),
+            ..crate::antigravity::tests::context()
+        };
+        if let Some(binary) = binary {
+            ctx.adapter_options
+                .insert(crate::HOOK_BINARY_OPTION.to_string(), json!(binary));
+        }
+        ctx
+    }
+
     #[test]
-    fn sync_writes_owned_named_hooks_in_agy_shape() {
+    fn session_document_has_owned_named_hooks_in_agy_shape() {
         let dir = tempfile::tempdir().unwrap();
-        let binary = Path::new("/opt/CC Panes/cc-panes-cli-hook");
+        sync_project_hooks(dir.path(), None, &all_enabled()).unwrap();
 
-        sync_project_hooks(dir.path(), Some(binary), &all_enabled()).unwrap();
-
-        let doc = read_document(&project_hooks_cache_path(dir.path()))
-            .unwrap()
-            .unwrap();
+        let doc = session_document(&ctx_for(
+            dir.path(),
+            Some("/opt/CC Panes/cc-panes-cli-hook"),
+        ))
+        .unwrap();
         assert_eq!(doc.len(), HOOK_DEFS.len());
         assert!(doc.keys().all(|key| key.starts_with(OWNED_HOOK_PREFIX)));
 
@@ -396,6 +475,20 @@ mod tests {
     }
 
     #[test]
+    fn cache_stores_structured_toggles_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let desired = HashMap::from([("state-tool-after".to_string(), false)]);
+        sync_project_hooks(dir.path(), Some(Path::new("/bin/hook")), &desired).unwrap();
+
+        let raw = fs::read_to_string(project_hooks_cache_path(dir.path())).unwrap();
+        let cache: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(cache["schema"], CACHE_SCHEMA);
+        assert_eq!(cache["hooks"]["state-tool-after"], false);
+        assert_eq!(cache["hooks"]["session-inject"], true);
+        assert!(!raw.contains("/bin/hook"), "no install path in the cache");
+    }
+
+    #[test]
     fn statuses_follow_the_cache_document_and_toggles() {
         let dir = tempfile::tempdir().unwrap();
         let statuses = project_hook_statuses(dir.path()).unwrap();
@@ -410,8 +503,9 @@ mod tests {
         }
     }
 
+    /// 全关写一条显式记录（不删文件），且不需要 cli-hook 二进制。
     #[test]
-    fn all_disabled_removes_the_cache_and_needs_no_binary() {
+    fn all_disabled_writes_an_explicit_off_record_and_needs_no_binary() {
         let dir = tempfile::tempdir().unwrap();
         sync_project_hooks(dir.path(), Some(Path::new("/bin/hook")), &all_enabled()).unwrap();
         let desired: HashMap<String, bool> = HOOK_DEFS
@@ -421,8 +515,15 @@ mod tests {
 
         sync_project_hooks(dir.path(), None, &desired).unwrap();
 
-        assert!(!project_hooks_cache_path(dir.path()).exists());
-        assert!(sync_project_hooks(dir.path(), None, &all_enabled()).is_err());
+        let toggles = read_toggles(&project_hooks_cache_path(dir.path()))
+            .unwrap()
+            .expect("explicit all-off record");
+        assert!(toggles.values().all(|enabled| !enabled));
+        assert!(project_hook_statuses(dir.path())
+            .unwrap()
+            .iter()
+            .all(|status| !status.enabled));
+        assert!(session_document(&ctx_for(dir.path(), Some("/bin/hook"))).is_none());
     }
 
     #[test]
@@ -440,8 +541,9 @@ mod tests {
         assert!(cleanup_project_hooks(dir.path()).unwrap().is_empty());
     }
 
+    /// v1 缓存（整份 hooks 文档）按「键在即开」读；别人手改进去的键不认。
     #[test]
-    fn session_document_keeps_only_owned_entries() {
+    fn legacy_document_cache_reads_as_toggles() {
         let dir = tempfile::tempdir().unwrap();
         let cache = project_hooks_cache_path(dir.path());
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
@@ -450,17 +552,23 @@ mod tests {
             r#"{"cc-panes-state-turn-end":{"Stop":[]},"someone-else":{"Stop":[]}}"#,
         )
         .unwrap();
-        let ctx = CliAdapterContext {
-            project_path: dir.path().to_string_lossy().into_owned(),
-            ..crate::antigravity::tests::context()
-        };
 
-        let doc = session_document(&ctx).unwrap();
+        let doc = session_document(&ctx_for(dir.path(), Some("/bin/hook"))).unwrap();
 
         assert_eq!(
             doc.keys().cloned().collect::<Vec<_>>(),
             vec!["cc-panes-state-turn-end".to_string()]
         );
+    }
+
+    #[test]
+    fn unreadable_cache_or_unknown_binary_installs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_project_hooks(dir.path(), None, &all_enabled()).unwrap();
+        assert!(session_document(&ctx_for(dir.path(), None)).is_none());
+
+        fs::write(project_hooks_cache_path(dir.path()), "{not json").unwrap();
+        assert!(session_document(&ctx_for(dir.path(), Some("/bin/hook"))).is_none());
     }
 
     #[test]

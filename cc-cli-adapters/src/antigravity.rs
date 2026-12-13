@@ -811,6 +811,14 @@ pub(crate) mod tests {
         let mut ctx = context();
         ctx.project_path = project.path().to_string_lossy().into_owned();
         ctx.data_dir = data.path().to_path_buf();
+        ctx.adapter_options.insert(
+            crate::HOOK_BINARY_OPTION.to_string(),
+            json!("/opt/cc-panes-cli-hook"),
+        );
+        ctx.adapter_options.insert(
+            crate::PROJECT_HOOKS_SYNC_OPTION.to_string(),
+            json!("synced"),
+        );
 
         let result = adapter.build_command(&ctx).unwrap();
 
@@ -830,6 +838,112 @@ pub(crate) mod tests {
         assert!(staged["cc-panes-state-turn-end"]["Stop"].is_array());
         // 项目里只有 CC-Panes 自己的缓存目录，不写 `.agents/`
         assert!(!project.path().join(".agents").exists());
+    }
+
+    fn all_hooks(enabled: bool) -> HashMap<String, bool> {
+        crate::antigravity_hooks::project_hook_definitions()
+            .into_iter()
+            .map(|def| (def.name, enabled))
+            .collect()
+    }
+
+    /// 审阅 #1：工作空间（启动目录）显式全关、项目自己全开 → 这次会话一个项目 hook 都不装，
+    /// 不能退回项目目录的旧缓存。
+    #[test]
+    fn workspace_all_off_does_not_fall_back_to_the_project_cache() {
+        let workspace = tempfile::tempdir().unwrap();
+        let project = workspace.path().join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let adapter = AntigravityAdapter::new();
+        let binary = std::path::Path::new("/opt/cc-panes-cli-hook");
+        adapter
+            .sync_project_hooks(&project, Some(binary), &all_hooks(true))
+            .unwrap();
+        adapter
+            .sync_project_hooks(workspace.path(), None, &all_hooks(false))
+            .unwrap();
+        let mut ctx = context();
+        ctx.workspace_path = Some(workspace.path().to_string_lossy().into_owned());
+        ctx.project_path = project.to_string_lossy().into_owned();
+        ctx.data_dir = data.path().to_path_buf();
+        ctx.adapter_options
+            .insert(crate::HOOK_BINARY_OPTION.to_string(), json!(binary));
+
+        let result = adapter.build_command(&ctx).unwrap();
+
+        let staging = data.path().join("skill-staging").join("session-1");
+        assert!(
+            !staging.join(".agents/hooks.json").exists(),
+            "explicit all-off in the launch dir must win over the project cache"
+        );
+        assert_eq!(
+            result.args,
+            vec!["--add-dir".to_string(), ctx.project_path.clone()]
+        );
+    }
+
+    /// 启动时同步失败 / 被启动档跳过：启动目录里的旧缓存不再生效。
+    #[test]
+    fn failed_or_skipped_launch_sync_does_not_read_a_stale_cache() {
+        for outcome in ["failed", "skipped"] {
+            let project = tempfile::tempdir().unwrap();
+            let data = tempfile::tempdir().unwrap();
+            let adapter = AntigravityAdapter::new();
+            adapter
+                .sync_project_hooks(project.path(), None, &all_hooks(true))
+                .unwrap();
+            let mut ctx = context();
+            ctx.project_path = project.path().to_string_lossy().into_owned();
+            ctx.data_dir = data.path().to_path_buf();
+            ctx.adapter_options.insert(
+                crate::HOOK_BINARY_OPTION.to_string(),
+                json!("/opt/cc-panes-cli-hook"),
+            );
+            ctx.adapter_options
+                .insert(crate::PROJECT_HOOKS_SYNC_OPTION.to_string(), json!(outcome));
+
+            let result = adapter.build_command(&ctx).unwrap();
+
+            assert!(result.args.is_empty(), "{outcome}: {:?}", result.args);
+        }
+    }
+
+    /// 缓存只存开关；hook 命令按本次启动的 cli-hook 路径现生成（升级 / 搬家后不会指向旧路径）。
+    #[test]
+    fn hook_commands_come_from_the_current_install_not_the_cache() {
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let adapter = AntigravityAdapter::new();
+        adapter
+            .sync_project_hooks(
+                project.path(),
+                Some(std::path::Path::new("/old/install/cc-panes-cli-hook")),
+                &all_hooks(true),
+            )
+            .unwrap();
+        let cache = std::fs::read_to_string(crate::antigravity_hooks::project_hooks_cache_path(
+            project.path(),
+        ))
+        .unwrap();
+        assert!(!cache.contains("/old/install"), "cache keeps toggles only");
+        let mut ctx = context();
+        ctx.project_path = project.path().to_string_lossy().into_owned();
+        ctx.data_dir = data.path().to_path_buf();
+        ctx.adapter_options.insert(
+            crate::HOOK_BINARY_OPTION.to_string(),
+            json!("/new/install/cc-panes-cli-hook"),
+        );
+
+        adapter.build_command(&ctx).unwrap();
+
+        let staged = std::fs::read_to_string(
+            data.path()
+                .join("skill-staging/session-1/.agents/hooks.json"),
+        )
+        .unwrap();
+        assert!(staged.contains("/new/install/cc-panes-cli-hook"));
+        assert!(!staged.contains("/old/install"));
     }
 
     #[test]
