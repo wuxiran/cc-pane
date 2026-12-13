@@ -1,6 +1,6 @@
 # CC-Panes Orchestrator 拆分计划（基于 `dev/v0.13.10` @ `a2f75e00`）
 
-> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
+> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成；批次 3（T1、1.9、1.11、1.12）已在再叠一层的 `refactor/orch-split-3` 分支完成。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
 
 ---
 
@@ -225,6 +225,45 @@ orchestrator_service/
 - **T1**：主测试模块里仍有跨域共享的夹具：`local_runtime`（`pub(super)`，`runner_tools` 测试引用）、`orchestrator_project_profile_workspace_service`（8 个 `orchestrator_project_profile_*` 测试，被测函数 `resolve_project_launch_context` 已在 `launch_runtime`）、`DirectiveTestBackend` / `directive_test_service` / `directive_test_runtime(_with_events)` / `register_directive_plan` / `test_pending_directive` / `RecordingPipeEmitter`（1.11 的大头）、`test_pending_report_worker`、`LaunchPromptTestBackend` / `SlowLaunchTestBackend` / `run_launch_timeout` / `launch_prompt_test_request`（1.14）、`make_session_restore_service`、`wait_test_status`（1.12）。
 - **1.12**：`DEFAULT_SESSION_OUTPUT_LINES`、`decode_terminal_escapes`、`McpToolHandler::ccchan_say_impl` 仍在主文件，会话 I/O 工具仍在 `base_tool_router`。
 
+### 4.1c 批次 3（T1、1.9、1.11、1.12）落地记录：与原规划的偏差
+
+分支 `refactor/orch-split-3`，叠在 `refactor/orch-split-2`（批次 2）上。约定同 4.1/4.1b：扁平 `#[path]` 模块、被搬项放宽为 `pub(super)`、父模块 glob 导入、测试随代码搬到新文件的 `#[cfg(test)] mod tests`（需要共享夹具的新文件测试模块用 `use super::super::test_support::*; use super::*;`）。每步后 `cargo clippy --workspace -- -D warnings`、`cargo fmt --all --check`、`cargo test -p cc-panes --lib orchestrator`（283 个，按测试函数名比对集合无增减）均通过，工具目录 golden 全程字节不变；每个提交另做 removed-vs-added 的 token 级比对（剔除 `pub(super)` 后，差异只剩新文件头注释、`#[path]`/`mod`/`use` 声明和路由登记）。批次末 `cargo test -p cc-panes --lib` 全量 1043 通过。
+
+| 步 | 新文件（模块名） | 路由 | 偏差 / 说明 |
+|---|---|---|---|
+| T1 | `test_support.rs`（`test_support`，`#[cfg(test)]`） | — | 搬了 `wait_test_status`、`LaunchPromptTestBackend`、`make_session_restore_service`、`ReclaimEvent`/`SlowLaunchTestBackend`/`run_launch_timeout`、`launch_prompt_test_request`、`DirectiveTestBackend`（含 inherent 方法）、`directive_test_service`、`register_directive_plan`、`RecordingPipeEmitter`、`directive_test_runtime(_with_events)`、`test_pending_directive`、`orchestrator_project_profile_workspace_service`、`test_pending_report_worker`、`local_runtime`。函数体不变，只加 `pub(super)`（含被测试直接读写的结构体字段）；`SlowLaunchTestBackend` 只被 `run_launch_timeout` 用，保持私有。主测试模块 `use super::test_support::*;`（`include!` 的 6 个文件因此无需改动），runner 测试改为 `super::super::test_support::local_runtime` |
+| 1.9a | 并入已有领域文件 | — | workspace（8）、memory/todo/skill（10 + 3 个 `impl McpMemory*Params`）、files（3）、browser（9）、runner（10 + `From<McpUpsertRunnerProfileParams>`）、history（3）、MCP 配置（5）、launch profile / runtime config / CLI launcher（11）、AI 面板（4）、cursor bridge（1）、task status（`McpGetTaskStatusParams`、`TaskDispatchStatusResponse`）。统一插在各文件 `#[tool_router]` 之前；节标题注释（`// ===== Runner Registry Params =====` 等）随首个结构体搬走。只在本文件用的保持私有；出现在 `pub(super)` 函数签名里的（launch profile 的 10 个）因 `private_interfaces` 放宽为 `pub(super)`（含字段）。主文件不再用 `memory_todo_skill_tools` 的任何项，删掉其 glob 导入 |
+| 1.9b | `mcp/params_dispatch.rs`（`params_dispatch`）、`mcp/params_session.rs`（`params_session`）、`mcp/params_collaboration.rs`（`params_collaboration`） | — | `McpLaunchTaskParams` 连同前面隔一空行的 `/// MCP 工具参数` 文档注释一起搬（它挂在该结构体上，会进 schema 描述）。`params_session` 含 `notification_metadata_schema`、`From<McpTriggerNotificationParams>`；`params_collaboration` 含 `McpGetTaskDispatchParams`、TaskBinding/协作与 plan 参数。三个文件全部 `pub(super)`（含字段），父模块 glob 导入。会话 I/O 参数没有等 1.12 并进 `io_tools.rs`，避免二次搬移 |
+| 1.11a | `collaboration/directives.rs`（`directives`） | — | 「leader directive 补投队列」整段连续搬移，连同 7 个 directive 单测。`DirectiveTarget`、`DirectiveEnqueueResult`、`DiscardedDirective` 虽不被外部点名，但字段被外部读或出现在 `pub(super)` 签名里，一并放宽；已是 `pub` 的 `PendingDirective` 只放宽字段 |
+| 1.11b | `collaboration/reports.rs`（`reports`） | — | `LeaderReportResult` 到文件末尾的「worker report 补投队列」、DSH leader、`send_worker_report_to_leader_*` 在 1.11a 之后是连续一段，整体搬移，连同 14 个 report 单测（含 `sanitize_pty_line`、`PendingFlushAction`、`LeaderReportResult` 序列化）。`PendingEnqueueResult`、`PendingReportBatch`、`DroppedPendingReport` 同上放宽。`pipe_workspace_id`/`PipeEventSpec`/`emit_pipe_event` 按 4.3 留在父模块（1.14） |
+| 1.12a | `session/status_wait.rs`（`status_wait`） | — | 按 4.3 搬了 `adjust_session_status_info_for_query` 到 `query_session_status_for_automatic_submit`；`backend_call_for_state`、`backend_call`、`caller_launch_id_from_extensions`（夹在中间）留在主文件。8 个单测随迁；`AtomicUsize` 只被这些测试用，导入随迁，主测试模块导入相应收窄 |
+| 1.12b | `session/io_tools.rs`（`io_tools`） | `session_io_tool_router` | `base_tool_router` 里「PTY Control Tools」整段（10 个工具）+ `DEFAULT_SESSION_OUTPUT_LINES` + `decode_terminal_escapes`（REST `handle_write_to_session` 仍在用，`pub(super)`）+ `McpToolHandler::ccchan_say_impl`（单独一个 `impl` 块，私有）+ `decode_terminal_escapes_cases` 单测。路由在 `tool_router()` 相加并登记进护栏 `sub_tool_routers()`。REST 侧的 `normalize_ccchan_say`/`emit_ccchan_say` 属 1.10，未动 |
+
+批次 3 之后主文件 **7215 行**，其中生产代码 **5627 行**（`#[cfg(test)] mod tests` 之前），主测试模块约 1588 行。新文件：`test_support.rs` 707、`mcp/params_*` 共 570、`directives.rs` 1171（生产 879）、`reports.rs` 1662（生产 1279）、`status_wait.rs` 624（生产 351）、`io_tools.rs` 388（生产 355）。
+
+批次 3 核对时发现、留给后续的事项：
+- **预先存在的测试告警**：主测试模块的 `use crate::models::WorkspaceCliEnvironmentDefaults;` 自批次 2 的 1.6 起已无人使用（`cargo test` 有 1 条 unused import 告警；`clippy` 不带 `--all-targets` 所以没拦）。本批没动它，下一个非纯搬移提交顺手删掉。
+- **孤儿节标题注释**：主文件 `// ============ MCP Server 层 ============` 下面残留 `// ---- Workspace/Todo/Memory/Skill/File/PTY Control/Launch History MCP 参数 ----` 等空节标题（它们与结构体之间隔着空行，纯搬移时按"不属于任何项"处理，留在原地）。可在下一个非纯搬移提交里删除。
+- **`--all-targets` 的 clippy 在仓库里本来就不干净**（测试/示例里的 `std::thread::spawn`、`type_complexity` 等），所以验证一律用 `cargo clippy --workspace -- -D warnings`；搬移只额外核对了 test 构建无新增告警。
+- **`include!` 的 6 个测试文件仍在主测试模块**：它们依赖 `test_support` 的夹具和 directives/reports 的 `pub(super)` 项，按第 5 节单独一个 PR 处理时，可分别搬到 `directives.rs`/`reports.rs`/`tab_messaging.rs`/`open_terminal_tab.rs` 的测试模块。
+
+#### 给阶段 2（2.1–2.6）的具体提示
+
+**主文件剩余生产代码（5627 行）大致构成**：数据模型与派发辅助（约 190–650，1.10/1.14/2.1）、`AppState`/`StartLocks`/`backend_call*`（650–775，留）、`OrchestratorService` 与 `start()`（775–1557，1.15/2.x）、`build_router` 与 MCP 中间件（1558–1766，1.10）、`McpToolHandler` 结构与核心方法（1767–2243，含 dispatch plan/binding 辅助，1.14）、`base_tool_router`（2244–3487：只剩 `dispatch_task`/`run_durable_dispatch`/`launch_task`（1.14）和 binding/协作/plan 工具（1.13））、`collect_plan_live_sessions`、路径白名单、REST（3518–5297，1.10）、启动 prompt 与建会话（5298–5627，1.14）。
+
+**`app_handle` 出现次数（按行计，只算生产代码）**：主文件 **50**，子模块 **54**，共 104（第 2.1 节 72 是规划时按另一口径数的，以此为新基线）。
+- 主文件 50：
+  - `AppState` 字段声明 1；
+  - `start()` **24**（状态通知、`update_orchestrator_status`、listener 闭包、runtime 线程、各类 spawn 的句柄克隆；2.2/2.3/2.6 的主战场）；
+  - `build_router` **5**（`McpHubService` 的 `try_state` 1 + 交给 acp/mesh/automation/provider-export 子路由 4；2.3/2.6）；
+  - MCP `launch_task` **3**（`create_launch_session` 传参、backfill、emit `orchestrator-launch-task`；2.1/2.4）；
+  - REST **12**：`handle_launch_task` 2、`handle_hook_event` 2（`HeavyCommandRecorder`/`SessionIndexService` 的 `try_state`）、`record_live_prompt` 1、`handle_session_started` 1、`handle_session_identity_cleared` 1、`handle_plan_tag` 1（这四处都是 emit）、`handle_trigger_notification` 1、`handle_ccchan_say` 1、`emit_ccchan_say` 2；
+  - 建会话 **5**：`create_launch_session` 3、`create_backend_session_with_deadline` 2（2.4 `SessionCreator`）。
+- 子模块 54：`ui/browser_tools.rs` 25（其中 12 处 `.state::<Arc<BrowserTabManager>>`，2.5）、`ui/files_panes.rs` 5（emit + `pending_queries` 往返，2.1）、`admin/runner_tools.rs` 3、`bot_tools.rs` 3、`workflow_tools.rs` 3、`dispatch_attribution.rs` 2、`github_tools.rs` 2、`lifecycle.rs` 2、`open_terminal_tab.rs` 2、`session/io_tools.rs` 2（`ccchan_say_impl` 把句柄交给主文件的 `emit_ccchan_say`，2.1；`trigger_notification` 调 `NotificationService::trigger(&AppHandle, …)`，2.2）、`ui/ai_panel.rs` 2、`mesh_tools.rs` 1、`tab_messaging.rs` 1、`transfer_tools.rs` 1。
+- **本批新建的 `directives.rs`、`reports.rs`、`status_wait.rs` 里没有 `app_handle`**：它们只经 `DirectiveRuntime`/`ReportRuntime`/`AppState` 的 backend、状态机、binding、pipe-event 字段工作，2.7 把两个 Runtime 并进 `CollabCtx` 时不涉及 Tauri 端口。
+
+**主文件生产代码里剩下的 emit 点（2.1 / P0.4 要覆盖）**：`orchestrator-launch-task` 2 处（MCP `launch_task`、REST `handle_launch_task`），`record_live_prompt`、`handle_session_started`、`handle_session_identity_cleared`、`handle_plan_tag` 各 1 处，`emit_ccchan_say` 1 处，以及 `start()` 内经 `update_orchestrator_status` 的状态事件。`try_state` 6 处：`start()` 3（`CursorBridgeHub`、`NotifyPopupService`、`HeavyJobGateState`）、`build_router` 1（`McpHubService`）、`handle_hook_event` 2（`HeavyCommandRecorder`、`SessionIndexService`）。`pending_queries` 在主文件只剩 `AppState`/`OrchestratorService` 的字段与访问器，往返使用方都已在子模块（`files_panes`、`browser_tools`、`tab_messaging`）。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
@@ -241,7 +280,7 @@ orchestrator_service/
 
 ### 4.3 主文件剩余符号 → 目标模块 → 批次
 
-基准：`refactor/orch-split`（批次 1 和护栏加固之后）。**批次 2 已完成的行**在"批次"列标了 ✅（`refactor/orch-split-2`），其行号已失效；未完成行的行号仍是批次 1 之后的位置，以符号名为准。主文件共 17217 行，其中**生产代码 1–13244 行**（`#[cfg(test)] mod tests` 之前），**主测试模块 13245–17217 行（约 3970 行）**；另有 6 个 `include!` 测试文件共 2120 行，它们在 `services/` 下，不计入主文件行数。
+基准：`refactor/orch-split`（批次 1 和护栏加固之后）。**批次 2、3 已完成的行**在"批次"列标了 ✅（`refactor/orch-split-2`、`refactor/orch-split-3`），其行号已失效；未完成行的行号仍是批次 1 之后的位置，以符号名为准。主文件共 17217 行，其中**生产代码 1–13244 行**（`#[cfg(test)] mod tests` 之前），**主测试模块 13245–17217 行（约 3970 行）**；另有 6 个 `include!` 测试文件共 2120 行，它们在 `services/` 下，不计入主文件行数。
 
 **两个目标分开算**：
 - **生产代码行数**（`mod tests` 之前）：阶段 1 结束（含 1.10、1.13–1.15）后降到 **< 1500**。
@@ -263,23 +302,23 @@ orchestrator_service/
 | `parse_runtime_mcp_mode`、`parse_runtime_skill_mode`、`parse_bridge_mode`（693–723） | `admin/launch_profile_tools.rs` | 1.7 ✅ |
 | `StartLocks`、`AppState`（746–830） | 留在主文件（组合根） | — |
 | `backend_call_for_state`、`backend_call`、`caller_launch_id_from_extensions`（831–879） | 留在主文件（横切） | — |
-| 状态和 wait：`adjust_session_status_info_for_query`、`resolve_caller_session_id(_for)`、`QueriedSessionStatus`、`probe_pending_approval`、`query_all_session_statuses(_detailed)`、`query_session_status(_detailed)`、`session_status_json`、`WAIT_FOR_SESSION_*`、`normalized_wait_timeout_ms`、`WaitForSessionResult`、`WaitObservation`、`observe_wait_status`、`wait_for_session_with_query`、`query_session_status_for_automatic_submit`（854–1215） | `session/status_wait.rs` | 1.12 |
+| 状态和 wait：`adjust_session_status_info_for_query`、`resolve_caller_session_id(_for)`、`QueriedSessionStatus`、`probe_pending_approval`、`query_all_session_statuses(_detailed)`、`query_session_status(_detailed)`、`session_status_json`、`WAIT_FOR_SESSION_*`、`normalized_wait_timeout_ms`、`WaitForSessionResult`、`WaitObservation`、`observe_wait_status`、`wait_for_session_with_query`、`query_session_status_for_automatic_submit`（854–1215） | `session/status_wait.rs` | 1.12 ✅ |
 | `OrchestratorService` 结构和访问器（1216–1408） | 留在主文件（外观） | — |
 | `OrchestratorService::start`（1409–2000）：两个状态机 listener 闭包 | `hooks/transition_listeners.rs` | 1.15 |
 | `OrchestratorService::start`：runtime 线程、manifest、各类 spawn | `lifecycle.rs` | 1.15 |
 | `OrchestratorService::start`：参数装配和 AppState 构造 | 留在主文件 | — |
 | `TASK_QUEUE_PERMISSION_REQUEST_PATH`、`build_router`（2001–2157）；`MCP_SURFACE_MOUNTS` 留在 `McpSurface` 旁边 | `transport/router.rs` | 1.10 |
 | `mcp_auth_middleware`、`inject_mcp_accept_headers`（2158–2210） | `transport/auth.rs` | 1.10 |
-| 92 个 `Mcp*Params`（2213–3806），以及 `McpMemory*Params` 的 `into_*`、`From<McpUpsertRunnerProfileParams>`、`From<McpTriggerNotificationParams>`、`notification_metadata_schema` | `mcp/params_*.rs` 按领域拆；AI 面板、browser、runner、cursor bridge 的参数并入对应的 `ui/`、`admin/` 文件 | 1.9 |
-| `decode_terminal_escapes`（2815） | `session/io_tools.rs` | 1.12 |
+| 92 个 `Mcp*Params`（2213–3806），以及 `McpMemory*Params` 的 `into_*`、`From<McpUpsertRunnerProfileParams>`、`From<McpTriggerNotificationParams>`、`notification_metadata_schema` | `mcp/params_*.rs` 按领域拆；AI 面板、browser、runner、cursor bridge 的参数并入对应的 `ui/`、`admin/` 文件 | 1.9 ✅（见 4.1c） |
+| `decode_terminal_escapes`（2815） | `session/io_tools.rs` | 1.12 ✅ |
 | `task_binding_query_json`、`compact_task_bindings`（3365–3406） | `collaboration/binding_tools.rs` | 1.13 |
 | 配置辅助：`trim_optional_string`、`required_trimmed`、`normalize_cli_launcher_*`、`clean_*`、`normalize_target_runtime`、`push_unique`、`build_runtime_mcp_policy`、`build_runtime_skill_policy`、`validate_runtime_shared_port`、`allocate_runtime_shared_port`、`build_runtime_shared_mcp_servers`、`runtime_profile_matches_key`、`find_runtime_project_index`、`ensure_mcp_yolo_profile_allowed`、`resolve_orchestrator_launch_profile`、`list_launch_profiles_impl`、`launch_profile_bindings`、`delete_launch_profile_impl`、`bind_workspace_launch_profile_impl`（3807–4468） | `admin/launch_profile_tools.rs` | 1.7 ✅ |
 | `build_upsert_shared_mcp_server_config`、`mask_mcp_env_values`、`to_masked_mcp_json`（4055–4135） | `admin/mcp_config_tools.rs` | 1.7 ✅ |
 | `unfinished_bindings_in_workspace`、`set_workspace_archived_impl`、`set_workspace_project_archived_impl`、`update_workspace_path_impl`（4282–4401） | `admin/workspace_tools.rs` | 1.8 ✅ |
-| `DEFAULT_SESSION_OUTPUT_LINES`（4469） | `session/io_tools.rs` | 1.12 |
+| `DEFAULT_SESSION_OUTPUT_LINES`（4469） | `session/io_tools.rs` | 1.12 ✅ |
 | `McpSurface`、`MCP_SURFACE_MOUNTS`、`McpToolHandler` 结构、`new`/`for_surface`/`router_for_surface`、`tool_router()` | 留在主文件 | — |
 | `McpToolHandler::resolve_parent_session_from_caller`、`record_launching_task` | `session/launch.rs` | 1.14 |
-| `McpToolHandler::ccchan_say_impl` | `session/io_tools.rs` | 1.12 |
+| `McpToolHandler::ccchan_say_impl` | `session/io_tools.rs` | 1.12 ✅ |
 | `McpToolHandler::try_sync_spec_for_todo` | `admin/memory_todo_skill_tools.rs` | 1.8 ✅ |
 | `McpToolHandler::create_runtime_config_impl`、`resolve_runtime_profile_preview`、`supported_cli_launcher_ids`、`list/set/clear_cli_launcher_override(_impl)` | `admin/launch_profile_tools.rs` | 1.7 ✅ |
 | `McpToolHandler::resolve_dispatch_plan`、`create_dispatch_binding`、`mark_dispatch_binding_*`，自由函数 `dispatch_running_status`（5001–5275） | `dispatch/dispatch.rs` | 1.14 |
@@ -293,7 +332,7 @@ orchestrator_service/
 | 工具 `query_todos`、`create_todo`、`update_todo`、`list_skills`、`list_external_skills`（6679–6794） | `admin/memory_todo_skill_tools.rs` | 1.8 ✅ |
 | **薄包装**（约 6795 起）：`open_terminal_tab`、`create_worktree`、`list_ssh_machines`、`check_ssh_machine`、`list_contacts`、`message_contact`、`create_bot`、`update_bot`、`get_bot`、`gh_*` | 各自已有的兄弟文件（`open_terminal_tab.rs`、`create_worktree.rs`、`ssh_machine_tools.rs`、`mesh_tools.rs`、`bot_tools.rs`、`github_tools.rs`） | 1.16 ✅ |
 | **文件和面板**：`open_folder`、`open_file`、`close_file`、`list_open_files`、`list_panes`、`message_tab`（6795–6896、7021–7122），`query_frontend_panes`、`apply_pane_locations`（8291–8371） | `ui/files_panes.rs` | 1.17 ✅ |
-| 会话 I/O 工具：`write_to_session`、`submit_to_session`、`get_session_status`、`wait_for_session`、`list_sessions`、`kill_session`、`trigger_notification`、`send_to_phone`、`ccchan_say`、`get_session_output`（7123–7372） | `session/io_tools.rs` | 1.12 |
+| 会话 I/O 工具：`write_to_session`、`submit_to_session`、`get_session_status`、`wait_for_session`、`list_sessions`、`kill_session`、`trigger_notification`、`send_to_phone`、`ccchan_say`、`get_session_output`（7123–7372） | `session/io_tools.rs`（`session_io_tool_router`） | 1.12 ✅ |
 | **历史和恢复**：`list_launch_history`、`list_resume_sessions`、`list_claude_sessions`（7373–7628） | `session/history_tools.rs` | 1.18 ✅ |
 | binding 和协作工具：`create/update/delete_task_binding`、`find_task_binding_by_session`、`get_task_dispatch`、`report_to_leader`、`ask_leader`、`answer_worker_permission`、`retry_task`、`send_to_worker`、`query_task_bindings`（7629–8047） | `collaboration/binding_tools.rs` | 1.13 |
 | plan 工具：`register_plan_leader/worker/child`、`get_plan_collaboration`、`reconcile_plan_collaboration`、`list_recent_plans`、`search_plans`、`set_plan_archived`，以及 `collect_plan_live_sessions`（8048–8290） | `collaboration/plan_tools.rs` | 1.13 |
@@ -310,9 +349,9 @@ orchestrator_service/
 | `cleanup_stale_tasks(_at)`、`task_status_from_session_status`、`refresh_task_status`（10725–10784） | `dispatch/task_status.rs` | 1.8 ✅ |
 | 启动 prompt 和建会话：`PROMPT_FILE_THRESHOLD`、`PASTE_READY_*`、`CREATE_LAUNCH_DEADLINE`、`LaunchPromptDelivery`、`prepare_launch_prompt`、`write_prompt_file`、`externalize_long_prompt`、`wait_for_paste_ready`（10785–10891） | `session/launch_prompt.rs` | 1.14 |
 | `create_launch_session`、`ResolvedLaunchProvider`、`create_backend_session_with_deadline`、`submit_text_to_session`（10892–11104） | `session/launch.rs` | 1.14 |
-| reports：`LeaderReportResult`、`ReportDeliveryLocks`、`report_delivery_lock`、`report_delivery_key`、`ReportRuntime`（11105–11198），以及 `PENDING_REPORT_*` 到 `send_worker_report_to_leader_with_attempt_and_queued_at`、`sanitize_pty_line`、DSH leader（12074–13244） | `collaboration/reports.rs` | 1.11 |
-| directives：`PENDING_DIRECTIVE_*`、`DirectiveRuntime`、`PendingDirective(Map)`、`TabMessageRoute`、`enqueue/take/clear/prune_*_directives`、`dispatch_directive(_locked)`、`flush_*`、`scan_pending_directives_once`、`run_pending_directive_*`、`resolve_directive_targets`、`DirectiveFailure`、`SendToWorkerResult`（11199–12073） | `collaboration/directives.rs` | 1.11 |
-| **主测试模块 `mod tests`**（13245–17217，约 3970 行） | 每个批次把对应测试一起搬到目标文件的 `#[cfg(test)] mod tests`；共享夹具去 `test_support.rs`；6 个 `include!` 文件保持原样，单独一个 PR 处理 | T1，以及每个批次 |
+| reports：`LeaderReportResult`、`ReportDeliveryLocks`、`report_delivery_lock`、`report_delivery_key`、`ReportRuntime`（11105–11198），以及 `PENDING_REPORT_*` 到 `send_worker_report_to_leader_with_attempt_and_queued_at`、`sanitize_pty_line`、DSH leader（12074–13244） | `collaboration/reports.rs` | 1.11 ✅ |
+| directives：`PENDING_DIRECTIVE_*`、`DirectiveRuntime`、`PendingDirective(Map)`、`TabMessageRoute`、`enqueue/take/clear/prune_*_directives`、`dispatch_directive(_locked)`、`flush_*`、`scan_pending_directives_once`、`run_pending_directive_*`、`resolve_directive_targets`、`DirectiveFailure`、`SendToWorkerResult`（11199–12073） | `collaboration/directives.rs` | 1.11 ✅ |
+| **主测试模块 `mod tests`**（13245–17217，约 3970 行） | 每个批次把对应测试一起搬到目标文件的 `#[cfg(test)] mod tests`；共享夹具去 `test_support.rs`；6 个 `include!` 文件保持原样，单独一个 PR 处理 | T1 ✅（共享夹具已在 `test_support.rs`），以及每个批次 |
 
 ### 阶段 0：护栏（只加测试，不改生产代码）
 
