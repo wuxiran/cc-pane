@@ -105,6 +105,18 @@ pub fn antigravity_provider_args(provider: Option<&crate::CliProvider>) -> Vec<S
     Vec::new()
 }
 
+/// 终端状态协议开关。agy ≥1.4.0 会先探测终端支不支持 OSC 7501，CC-Panes 的 PTY 不应答探测，
+/// 所以必须显式 `on`（CHANGELOG：`AGY_CLI_OSC7501=on` for a terminal that supports it but
+/// doesn't answer the check）。后端 `osc_state_detect` 解析它得到 working / 等待输入 / done。
+pub const ANTIGRAVITY_OSC7501_ENV: &str = "AGY_CLI_OSC7501";
+
+/// 会话环境里的 OSC 7501 开关：用户自己设过（如 `off`）就不覆盖。
+fn osc7501_env() -> Option<(String, String)> {
+    std::env::var_os(ANTIGRAVITY_OSC7501_ENV)
+        .is_none()
+        .then(|| (ANTIGRAVITY_OSC7501_ENV.to_string(), "on".to_string()))
+}
+
 /// 推理强度 flag（`agy --help`：`--effort low|medium|high|xhigh|max`，档位按模型而定）。
 pub const ANTIGRAVITY_EFFORT_FLAG: &str = "--effort";
 
@@ -412,7 +424,11 @@ impl CliToolAdapter for AntigravityAdapter {
             command,
             args,
             env_remove: Vec::new(),
-            env_inject: mcp.env,
+            env_inject: {
+                let mut env = mcp.env;
+                env.extend(osc7501_env());
+                env
+            },
         })
     }
 }
@@ -459,7 +475,11 @@ pub(crate) mod tests {
 
         assert_eq!(result.command, "agy-test");
         assert!(result.args.is_empty());
-        assert!(result.env_inject.is_empty());
+        assert_eq!(
+            result.env_inject,
+            HashMap::from([("AGY_CLI_OSC7501".to_string(), "on".to_string())]),
+            "only the OSC 7501 terminal-status switch is injected"
+        );
         assert!(result.env_remove.is_empty());
     }
 
@@ -515,7 +535,7 @@ pub(crate) mod tests {
         let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
 
         assert!(result.args.is_empty());
-        assert!(result.env_inject.is_empty());
+        assert!(!result.env_inject.keys().any(|key| key != "AGY_CLI_OSC7501"));
     }
 
     #[test]
@@ -601,7 +621,7 @@ pub(crate) mod tests {
             result.args,
             vec!["--settings", r#"{"modelProvider":"gemini"}"#]
         );
-        assert!(result.env_inject.is_empty());
+        assert!(!result.env_inject.keys().any(|key| key != "AGY_CLI_OSC7501"));
     }
 
     /// 默认登录（没有目录、没有密钥）：不加参数，用 agy 自己的登录。

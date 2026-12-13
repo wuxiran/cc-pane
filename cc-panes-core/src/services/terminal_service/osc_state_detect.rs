@@ -11,6 +11,15 @@
 //! agent 工作期间的一条桌面通知就能把状态误标成"等待输入"（审阅发现），
 //! 收益不抵误报。
 //!
+//! `OSC 7501;state=<s>[:kind=<k>][:app=<a>][:msg=<base64>]` — Antigravity CLI（agy ≥1.4.0，
+//! `AGY_CLI_OSC7501=on`）的终端状态协议。2026-12-13 用 agy 1.5.22 在 PTY 里实录到的值：
+//! `working`（可带 msg）、`blocked` + `kind=permission`（信任目录 / 工具审批）或
+//! `kind=auth`（启动瞬间、登录态加载前的一闪）、`done`（msg 是最终回复）、`idle`。
+//! 映射：working → prompt-before；blocked（auth 以外）→ waiting-input；done → turn-end；
+//! idle 只在上一个状态是 working / blocked 时补一个 turn-end（中途取消），done 之后紧跟的
+//! idle 不重复上报；failed / error（CHANGELOG 有「failed」，值名未实录）→ error。
+//! 同一状态连发（working 换 msg）只报第一次。
+//!
 //! `OSC 9;4`（ConEmu 进度协议）例外：识别其 running/paused/error/indeterminate
 //! 子状态，但只产出 `OscSignal::Progress`——**独立徽章通道，绝不进入会话
 //! 状态机**（docs/105 F5.2：hook 权威状态优先，徽章不与之打架）。
@@ -31,6 +40,11 @@ const ST_FINAL: u8 = b'\\';
 
 /// OSC 序列体最大长度，超过即丢弃（防御异常输入撑爆缓冲）
 const OSC_MAX: usize = 2048;
+
+/// OSC 7501 的 `msg` 是 base64 的最终回复，长回复会超过 [`OSC_MAX`]；状态字段在前，所以超长的
+/// 7501 只截断缓冲、继续找结束符，最多再跳过这么多字节（防止永不结束的序列吞掉输出）。
+const OSC7501_SKIP_MAX: usize = 256 * 1024;
+const OSC7501_PREFIX: &[u8] = b"7501;";
 
 /// 已知 agent CLI 命令名（`133;C` 命令行匹配 + `777` 标记白名单）
 const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode"];
@@ -78,6 +92,16 @@ pub(super) enum ProgressState {
     Indeterminate,
 }
 
+/// agy OSC 7501 的会话状态（只记会影响映射的几种）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AgyTerminalState {
+    Working,
+    Blocked,
+    Done,
+    Idle,
+    Failed,
+}
+
 /// 字节级 OSC 解析状态机。每个 PTY 会话一个实例，读线程独占，无锁。
 pub(super) struct OscStateDetector {
     agents: Vec<String>,
@@ -85,6 +109,10 @@ pub(super) struct OscStateDetector {
     osc: Vec<u8>,
     /// 武装 = 已确认 agent 在此会话中运行（133;C 匹配或 777 自报）
     armed: bool,
+    /// 上一个 OSC 7501 状态（去重连发 + 判断 idle 是否要补 turn-end）
+    agy_state: Option<AgyTerminalState>,
+    /// 当前 OSC 7501 体超过 [`OSC_MAX`] 后跳过的字节数（0 = 未截断）
+    osc_truncated: usize,
 }
 
 impl OscStateDetector {
@@ -94,6 +122,8 @@ impl OscStateDetector {
             state: State::Ground,
             osc: Vec::new(),
             armed: false,
+            agy_state: None,
+            osc_truncated: 0,
         }
     }
 
@@ -124,6 +154,7 @@ impl OscStateDetector {
                     OSC_INTRO => {
                         self.state = State::Osc;
                         self.osc.clear();
+                        self.osc_truncated = 0;
                     }
                     ESC => {}
                     _ => self.state = State::Ground,
@@ -137,8 +168,13 @@ impl OscStateDetector {
                     _ => {
                         if self.osc.len() < OSC_MAX {
                             self.osc.push(b);
+                        } else if self.osc.starts_with(OSC7501_PREFIX)
+                            && self.osc_truncated < OSC7501_SKIP_MAX
+                        {
+                            self.osc_truncated += 1;
                         } else {
                             self.osc.clear();
+                            self.osc_truncated = 0;
                             self.state = State::Ground;
                         }
                     }
@@ -160,6 +196,10 @@ impl OscStateDetector {
 
     fn finish_osc<F: FnMut(OscSignal)>(&mut self, emit: &mut F) {
         let body = std::mem::take(&mut self.osc);
+        let truncated = std::mem::take(&mut self.osc_truncated) > 0;
+        if truncated && !body.starts_with(OSC7501_PREFIX) {
+            return;
+        }
         let (ps, pt) = match body.iter().position(|&c| c == b';') {
             Some(i) => (&body[..i], &body[i + 1..]),
             None => (&body[..], &body[0..0]),
@@ -168,8 +208,55 @@ impl OscStateDetector {
             b"133" => self.handle_osc133(pt, emit),
             b"777" => self.handle_osc777(pt, emit),
             b"9" => self.handle_osc9(pt, emit),
+            b"7501" => self.handle_osc7501(pt, emit),
             _ => {}
         }
+    }
+
+    /// `7501;state=<s>[:kind=<k>][:app=<a>][:msg=<base64>]` → cc-pane 事件（见模块头）。
+    /// 查询形态 `7501;?` 与认不出的状态静默忽略。
+    fn handle_osc7501<F: FnMut(OscSignal)>(&mut self, pt: &[u8], emit: &mut F) {
+        let Ok(text) = std::str::from_utf8(pt) else {
+            return;
+        };
+        let mut state = None;
+        let mut kind = None;
+        for field in text.split(':') {
+            match field.split_once('=') {
+                Some(("state", value)) => state = Some(value),
+                Some(("kind", value)) => kind = Some(value),
+                _ => {}
+            }
+        }
+        let next = match state {
+            Some("working") => AgyTerminalState::Working,
+            // 启动瞬间（登录态加载前）必闪一次 kind=auth，不是真的等用户
+            Some("blocked") if kind == Some("auth") => return,
+            Some("blocked") => AgyTerminalState::Blocked,
+            Some("done") => AgyTerminalState::Done,
+            Some("idle") => AgyTerminalState::Idle,
+            Some("failed" | "error") => AgyTerminalState::Failed,
+            _ => return,
+        };
+        let previous = self.agy_state.replace(next);
+        if previous == Some(next) {
+            return;
+        }
+        let event = match next {
+            AgyTerminalState::Working => "prompt-before",
+            AgyTerminalState::Blocked => "waiting-input",
+            AgyTerminalState::Done => "turn-end",
+            AgyTerminalState::Failed => "error",
+            AgyTerminalState::Idle => match previous {
+                Some(AgyTerminalState::Working | AgyTerminalState::Blocked) => "turn-end",
+                _ => return,
+            },
+        };
+        // agy 自报状态即证明 agent 在跑：同 777 静默自武装，让 shell 标签页的 133;D 能报退出
+        self.armed = true;
+        emit(OscSignal::Event {
+            name: event.to_string(),
+        });
     }
 
     /// `9;4;<state>[;<progress>]` → Progress 信号。
@@ -336,6 +423,116 @@ mod tests {
             run(&mut d3, &osc(r"133;C;C:\Users\x\AppData\npm\claude.cmd")),
             vec![started("claude")]
         );
+    }
+
+    fn osc_bel(body: &str) -> Vec<u8> {
+        let mut v = vec![ESC, OSC_INTRO];
+        v.extend_from_slice(body.as_bytes());
+        v.push(BEL);
+        v
+    }
+
+    /// agy 1.5.22 交互会话实录的 OSC 7501 序列（BEL 结尾），按原始顺序：
+    /// 启动 auth 闪烁 → 信任目录确认 → working → 工具审批 → working → done → idle → 退出时 idle。
+    /// msg 的 base64 原文保留（"Sign in required" / "Trust this folder?" /
+    /// "Run Curl Shell Command" / "Approve Bash: rm -f /tmp/agy-probe-nonexistent-xyz" / "DONE"）。
+    const AGY_RECORDED: &[&str] = &[
+        "7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==",
+        "7501;state=blocked:kind=permission:app=antigravity:msg=VHJ1c3QgdGhpcyBmb2xkZXI/",
+        "7501;state=working:app=antigravity:msg=UnVuIEN1cmwgU2hlbGwgQ29tbWFuZA==",
+        "7501;state=blocked:kind=permission:app=antigravity:msg=QXBwcm92ZSBCYXNoOiBybSAtZiAvdG1wL2FneS1wcm9iZS1ub25leGlzdGVudC14eXo=",
+        "7501;state=working:app=antigravity:msg=UnVuIEN1cmwgU2hlbGwgQ29tbWFuZA==",
+        "7501;state=done:app=antigravity:msg=RE9ORQ==",
+        "7501;state=idle:app=antigravity",
+        "7501;state=idle:app=antigravity",
+    ];
+
+    #[test]
+    fn agy_osc7501_recorded_session_maps_to_cc_pane_events() {
+        let mut d = OscStateDetector::new();
+        let mut bytes = Vec::new();
+        for (i, body) in AGY_RECORDED.iter().enumerate() {
+            // 夹上 TUI 重绘噪声（CSI / SGR / 光标）与普通文本
+            bytes.extend_from_slice(
+                format!("\x1b[{}A\x1b[2K\x1b[38;5;245mline {i}\x1b[0m", i + 1).as_bytes(),
+            );
+            bytes.extend_from_slice(&osc_bel(body));
+        }
+        bytes.extend_from_slice(b"\x1b[0 q");
+
+        assert_eq!(
+            run(&mut d, &bytes),
+            vec![
+                event("waiting-input"),
+                event("prompt-before"),
+                event("waiting-input"),
+                event("prompt-before"),
+                event("turn-end"),
+            ]
+        );
+        assert!(d.armed, "agy status reports arm the detector");
+    }
+
+    #[test]
+    fn agy_osc7501_startup_auth_flash_then_idle_is_silent() {
+        let mut d = OscStateDetector::new();
+        let input = [
+            osc_bel("7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA=="),
+            osc_bel("7501;state=idle:app=antigravity"),
+        ]
+        .concat();
+        assert!(run(&mut d, &input).is_empty());
+    }
+
+    #[test]
+    fn agy_osc7501_cancel_idle_ends_turn_and_failed_reports_error() {
+        let mut d = OscStateDetector::new();
+        let input = [
+            osc_bel("7501;state=working:app=antigravity"),
+            osc_bel("7501;state=working:app=antigravity:msg=eA=="),
+            osc_bel("7501;state=idle:app=antigravity"),
+            osc_bel("7501;state=working:app=antigravity"),
+            osc("7501;state=failed:app=antigravity"),
+        ]
+        .concat();
+        assert_eq!(
+            run(&mut d, &input),
+            vec![
+                event("prompt-before"),
+                event("turn-end"),
+                event("prompt-before"),
+                event("error"),
+            ]
+        );
+    }
+
+    /// done 的 msg 是 base64 的最终回复，长回复会超过 OSC_MAX：状态仍要报出来。
+    #[test]
+    fn agy_osc7501_long_done_message_still_ends_the_turn() {
+        let mut d = OscStateDetector::new();
+        run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
+        let long_msg = "QUJD".repeat(OSC_MAX);
+        let done = osc_bel(&format!("7501;state=done:app=antigravity:msg={long_msg}"));
+        assert_eq!(run(&mut d, &done), vec![event("turn-end")]);
+        // 后续序列不受影响
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
+            vec![event("prompt-before")]
+        );
+    }
+
+    #[test]
+    fn agy_osc7501_query_split_chunks_and_unknown_states() {
+        let mut d = OscStateDetector::new();
+        // 能力查询与未知状态
+        assert!(run(&mut d, &osc_bel("7501;?")).is_empty());
+        assert!(run(&mut d, &osc_bel("7501;state=sleeping:app=antigravity")).is_empty());
+        assert!(run(&mut d, &osc_bel("7501;kind=permission")).is_empty());
+        // 跨 chunk 分片
+        let seq = osc_bel("7501;state=blocked:kind=permission:app=antigravity");
+        let (a, b) = seq.split_at(9);
+        assert!(run(&mut d, a).is_empty());
+        assert_eq!(run(&mut d, b), vec![event("waiting-input")]);
     }
 
     #[test]
