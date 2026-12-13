@@ -33,6 +33,15 @@ impl TestApp {
 
 impl AppState {
     pub(super) fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp {
+        Self::for_test_with_late_services(backend, empty_late_services())
+    }
+
+    /// 同 [`AppState::for_test`]，但惰性服务解析器在构造**之前**就交进来——
+    /// 想观察「构造期是否解析」的测试必须走这里，事后替换字段看不到构造过程。
+    pub(super) fn for_test_with_late_services(
+        backend: Arc<dyn TerminalBackend>,
+        late_services: ports::LateServices,
+    ) -> TestApp {
         use cc_panes_core::repository as repo;
         use cc_panes_core::services as core;
 
@@ -139,7 +148,7 @@ impl AppState {
             pending_queries: ports::OrchestratorUi::pending_queries(ui.as_ref()).clone(),
             ui: ui.clone(),
             notifier: notifier.clone(),
-            late_services: empty_late_services(),
+            late_services,
             session_creator: backend_session_creator(),
             browser_control: browser.clone(),
             cursor_bridge_hub: Arc::new(CursorBridgeHub::new(app_paths.clone())),

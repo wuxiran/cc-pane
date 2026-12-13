@@ -52,6 +52,47 @@ async fn send(
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
+/// McpHubHandler `get_info` 的 instructions 开头——响应里出现它才说明请求真的到了 Hub handler，
+/// 而不是停在 rmcp 的 406/415 或 auth 中间件的 401。
+const HUB_INSTRUCTIONS_PREFIX: &str = "Shared MCP servers' tools";
+
+/// 向 `/mcp-hub` 发一个合法的 MCP `initialize`：带生产 auth 中间件要的 Bearer，
+/// 以及 rmcp 1.3.0 要求（也是 `inject_mcp_accept_headers` 会补齐）的 Accept 与 JSON Content-Type。
+/// 断言请求走到了 McpHubHandler 并建好了会话。
+async fn assert_mcp_hub_initialize_reaches_handler(router: &Router) {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "wiring-test", "version": "0" },
+        },
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri(cc_panes_core::services::mcp_hub::HUB_PATH)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let has_session = response.headers().contains_key("mcp-session-id");
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(has_session, "initialize 应建会话并回 mcp-session-id");
+    assert!(
+        text.contains(HUB_INSTRUCTIONS_PREFIX),
+        "响应必须来自 McpHubHandler：{text}"
+    );
+}
+
 fn test_app() -> TestApp {
     AppState::for_test(Arc::new(DirectiveTestBackend::default()))
 }
@@ -153,28 +194,30 @@ fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServ
     }
 }
 
-/// 构造 AppState 不解析任何惰性服务；`build_router` 只解析 McpHubService，且只解析一次
-/// （缺失时就地自建回退，不写回解析器）；之后的请求不再解析。
+/// 解析器在构造之前注入（`for_test_with_late_services`）：构造 AppState、克隆 AppState 都不
+/// 解析任何惰性服务；`build_router` 只解析 McpHubService，且只解析一次（缺失时就地自建回退，
+/// 不写回解析器）；之后的请求——包括真正打到 Hub handler 的 `initialize`——不再解析。
+///
+/// 注意这只覆盖 `AppState` 本身的构造：生产 `start()` 在拼 AppState 之前就已经直接解析过
+/// `cursor_bridge_hub`（填 `AppState.cursor_bridge_hub` 字段），那一次不经 `LateServices`
+/// 字段、也不在本测试范围内。
 #[tokio::test]
-async fn build_router_resolves_only_mcp_hub_once() {
+async fn app_state_construction_resolves_nothing_and_build_router_resolves_mcp_hub_once() {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let mut app = test_app();
-    app.state.late_services = logging_late_services(&log);
-    let state = app.state.clone();
+    let app = AppState::for_test_with_late_services(
+        Arc::new(DirectiveTestBackend::default()),
+        logging_late_services(&log),
+    );
     assert!(log.lock().unwrap().is_empty(), "构造期不解析");
+    let state = app.state.clone();
+    assert!(log.lock().unwrap().is_empty(), "克隆不解析");
 
     let router = test_router(state);
     assert_eq!(log.lock().unwrap().clone(), vec!["mcp_hub"]);
 
     let (status, _) = send(&router, "GET", "/api/health", None).await;
     assert_eq!(status, StatusCode::OK);
-    let _ = send(
-        &router,
-        "GET",
-        cc_panes_core::services::mcp_hub::HUB_PATH,
-        None,
-    )
-    .await;
+    assert_mcp_hub_initialize_reaches_handler(&router).await;
     assert_eq!(
         log.lock().unwrap().clone(),
         vec!["mcp_hub"],
@@ -198,23 +241,26 @@ async fn build_router_uses_registered_mcp_hub_else_builds_fallback() {
     assert_eq!(slot.resolutions(), 1);
     slot.register(hub.clone());
     let before = Arc::strong_count(&hub);
-    let _ = send(
-        &fallback_router,
-        "GET",
-        cc_panes_core::services::mcp_hub::HUB_PATH,
-        None,
-    )
-    .await;
-    assert_eq!(slot.resolutions(), 1);
-    assert_eq!(Arc::strong_count(&hub), before, "已建路由用的是回退实例");
+    assert_mcp_hub_initialize_reaches_handler(&fallback_router).await;
+    assert_eq!(slot.resolutions(), 1, "请求期不再解析");
+    assert_eq!(
+        Arc::strong_count(&hub),
+        before,
+        "已建路由的 handler 用的是回退实例"
+    );
 
     // 注册之后再建：解析器现查，拿到并持有注册的那一份（不是又自建一个）。
     let registered_router = test_router(app.state.clone());
     assert_eq!(slot.resolutions(), 2);
+    let held_by_router = Arc::strong_count(&hub);
     assert!(
-        Arc::strong_count(&hub) > before,
+        held_by_router > before,
         "路由必须持有已注册的 McpHubService"
     );
-    drop(registered_router);
-    assert_eq!(Arc::strong_count(&hub), before);
+    assert_mcp_hub_initialize_reaches_handler(&registered_router).await;
+    assert_eq!(slot.resolutions(), 2, "请求期不再解析");
+    assert!(
+        Arc::strong_count(&hub) > held_by_router,
+        "initialize 建出的 McpHubHandler 会话持有的是已注册的那一份"
+    );
 }
