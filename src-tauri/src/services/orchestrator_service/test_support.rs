@@ -35,6 +35,8 @@ pub(super) struct LaunchPromptTestBackend {
     pub(super) claims: AtomicBool,
     /// 模拟 claim-capable daemon 漏发凭证：persist 必须 fail-closed 并清掉会话
     pub(super) omit_provenance: AtomicBool,
+    /// 后端里活着的会话的 launch_id → session_id（`find_session_id_by_launch_id` 的数据源）
+    pub(super) live_launches: Mutex<HashMap<String, String>>,
 }
 
 impl TerminalBackend for LaunchPromptTestBackend {
@@ -68,6 +70,18 @@ impl TerminalBackend for LaunchPromptTestBackend {
 
     fn is_paste_ready(&self, _session_id: &str) -> cc_panes_core::utils::AppResult<bool> {
         Ok(self.ready.load(Ordering::SeqCst))
+    }
+
+    fn find_session_id_by_launch_id(
+        &self,
+        launch_id: &str,
+    ) -> cc_panes_core::utils::AppResult<Option<String>> {
+        Ok(self
+            .live_launches
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(launch_id)
+            .cloned())
     }
 
     fn resize(

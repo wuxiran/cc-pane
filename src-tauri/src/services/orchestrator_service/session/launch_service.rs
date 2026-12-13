@@ -14,6 +14,38 @@
 //!   只有 REST 有 `workspacePath`（这些字段在另一侧的 spec 里恒为空）。
 use super::*;
 
+// ---- 步骤轨迹（只在测试构建里记录）----
+// 回放账号、解析工作空间、提前挂派发绑定、建会话成功日志这几步彼此没有可观测的副作用，
+// 顺序却是合并前就有的约束（见 `launch_paths_tests` 的顺序测试）。测试构建里按调用顺序
+// 记进线程局部轨迹；生产构建里 `trace_step` 是空函数。
+
+#[cfg(test)]
+thread_local! {
+    static LAUNCH_STEP_TRACE: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn trace_step(step: &'static str) {
+    LAUNCH_STEP_TRACE.with(|trace| trace.borrow_mut().push(step));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn trace_step(_step: &'static str) {}
+
+/// 取走并清空当前线程的步骤轨迹。
+#[cfg(test)]
+pub(super) fn take_launch_step_trace() -> Vec<&'static str> {
+    LAUNCH_STEP_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
+}
+
+/// 建会话成功日志。放在提前挂派发绑定之后（见 `LaunchService::record`）。
+fn log_session_created(surface: LaunchSurface, session_id: &str) {
+    info!(surface = surface.log_tag(), session_id = %session_id, "launch_task session created");
+    trace_step("log_session_created");
+}
+
 /// 校验通过后解析出的启动计划。
 struct LaunchPlan {
     task_id: String,
@@ -166,26 +198,52 @@ impl<'a> LaunchService<'a> {
         )
     }
 
-    fn plan(&self, spec: &mut LaunchSpec) -> Result<LaunchPlan, LaunchError> {
-        let state = self.state;
-        let (cli_tool, provider_selection, yolo_mode) = parse_launch_choices(state, spec)?;
-        // resume / fork 回到源会话当时的账号（调用方没点名时）。账号已删除不在这里兜底：
-        // 解析层会报 PROVIDER_ACCOUNT_NOT_FOUND，经建会话失败原样返回。
-        let source_session_id = spec.source_session_id().map(str::to_string);
+    /// resume / fork 回到源会话当时的账号（调用方没点名时）。账号已删除不在这里兜底：
+    /// 解析层会报 PROVIDER_ACCOUNT_NOT_FOUND，经建会话失败原样返回。
+    fn replay_account(
+        &self,
+        spec: &mut LaunchSpec,
+        source_session_id: Option<&str>,
+        provider_selection: LaunchProviderSelection,
+    ) {
+        trace_step("replay_account");
         replay_account::replay_recorded_account(
-            &state.launch_history_service,
-            source_session_id.as_deref(),
+            &self.state.launch_history_service,
+            source_session_id,
             provider_selection,
             &mut spec.provider_id,
             &mut spec.provider_account_id,
         );
-        // 工作空间和项目绑定由共享解析器决定；Provider、模型和推理强度仍由 TerminalService 解析。
-        let context = resolve_project_launch_context(
+    }
+
+    /// 工作空间和项目绑定由共享解析器决定；Provider、模型和推理强度仍由 TerminalService 解析。
+    fn resolve_context(&self, spec: &LaunchSpec) -> ProjectLaunchContext {
+        trace_step("resolve_context");
+        resolve_project_launch_context(
             &spec.project_path,
             spec.workspace_name.as_deref(),
             spec.profile_id.as_deref(),
-            &state.workspace_service,
-        );
+            &self.state.workspace_service,
+        )
+    }
+
+    fn plan(&self, spec: &mut LaunchSpec) -> Result<LaunchPlan, LaunchError> {
+        let state = self.state;
+        let (cli_tool, provider_selection, yolo_mode) = parse_launch_choices(state, spec)?;
+        let source_session_id = spec.source_session_id().map(str::to_string);
+        // 账号回放（读 launch_history）与工作空间解析（读工作空间配置）的先后保持合并前
+        // 各自的顺序：REST 先回放后解析，MCP 先解析后回放。
+        let context = match spec.surface {
+            LaunchSurface::Rest => {
+                self.replay_account(spec, source_session_id.as_deref(), provider_selection);
+                self.resolve_context(spec)
+            }
+            LaunchSurface::Mcp => {
+                let context = self.resolve_context(spec);
+                self.replay_account(spec, source_session_id.as_deref(), provider_selection);
+                context
+            }
+        };
         debug!(surface = spec.surface.log_tag(), workspace = ?context.workspace_name, path = ?context.workspace_path, profile = ?context.launch_profile_id, "launch_task resolved launch context");
         let task_id = uuid::Uuid::new_v4().to_string();
         // launch_id 必须在 create_session 之前生成，作为 `?launchId=` 注入子 CLI 的 MCP URL；
@@ -329,7 +387,6 @@ impl<'a> LaunchService<'a> {
         .await
         {
             Ok(((session_id, resolved_model_id, resolved_provider), backfill_after_ts)) => {
-                info!(surface = spec.surface.log_tag(), session_id = %session_id, "launch_task session created");
                 Ok(CreatedLaunch {
                     session_id,
                     resolved_model_id,
@@ -360,6 +417,7 @@ impl<'a> LaunchService<'a> {
         // 派发绑定先挂上会话：极短命的 worker 可能在 dispatch_task 最终回写之前就 terminal-exit。
         // dispatch_task 的最终回写仍会写完整信封，这里只是更早的一次。
         if let Some(binding_id) = spec.dispatch_binding_id.as_deref() {
+            trace_step("attach_dispatch_binding");
             if let Err(error) = mark_dispatch_binding_started(state, binding_id, session_id) {
                 warn!(
                     binding_id,
@@ -369,6 +427,9 @@ impl<'a> LaunchService<'a> {
                 );
             }
         }
+        // 成功日志放在提前挂会话之后：不在建会话与挂绑定之间多插一步同步工作，
+        // 免得拉长极短命 worker 的 terminal-exit 竞态窗口。
+        log_session_created(spec.surface, session_id);
         if let Err(error) = state
             .history_watch_manager
             .on_session_created(session_id, &spec.project_path)
