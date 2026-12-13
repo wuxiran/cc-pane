@@ -317,6 +317,11 @@ fn stage_session_hooks(
     ctx: &CliAdapterContext,
     staging: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
+    // 启动目录里有我们的缓存（启动前同步写的）：登记下来，卸载时能找到它
+    let launch_dir = std::path::Path::new(ctx.launch_dir());
+    if crate::antigravity_hooks::project_hooks_cache_path(launch_dir).is_file() {
+        crate::antigravity_hooks::record_hook_cache_dir(&ctx.data_dir, launch_dir);
+    }
     let project_doc = crate::antigravity_hooks::session_document(ctx);
     let prompt = ctx
         .append_system_prompt
@@ -1070,6 +1075,31 @@ pub(crate) mod tests {
         assert_eq!(
             result.args,
             vec!["--add-dir".to_string(), ctx.project_path.clone()]
+        );
+    }
+
+    /// 构建会话时登记启动目录（工作空间根），卸载清理能找到它。
+    #[test]
+    fn launch_dir_cache_is_recorded_for_uninstall() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let adapter = AntigravityAdapter::new();
+        adapter
+            .sync_project_hooks(workspace.path(), None, &all_hooks(false))
+            .unwrap();
+        let mut ctx = context();
+        ctx.workspace_path = Some(workspace.path().to_string_lossy().into_owned());
+        ctx.project_path = workspace.path().to_string_lossy().into_owned();
+        ctx.data_dir = data.path().to_path_buf();
+
+        adapter.build_command(&ctx).unwrap();
+
+        let (removed, _) = crate::antigravity_hooks::cleanup_recorded_hook_caches(data.path());
+        assert_eq!(
+            removed,
+            vec![crate::antigravity_hooks::project_hooks_cache_path(
+                workspace.path()
+            )]
         );
     }
 

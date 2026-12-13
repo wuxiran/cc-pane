@@ -314,6 +314,67 @@ pub(crate) fn session_document(ctx: &CliAdapterContext) -> Option<Map<String, Va
     Some(build_project_document(Path::new(binary), &toggles))
 }
 
+/// 写过 hooks 缓存的目录登记（卸载时逐个清理）：`<data_dir>/antigravity-hook-caches/`，
+/// 一个目录一个 `<hash>.path` 文件（内容是目录路径），并发启动互不覆盖。
+///
+/// 缓存写在**启动目录**里——工作空间根、显式 cwd 都可能不是已登记项目，卸载时按项目清理
+/// 够不到它们，所以在构建会话时登记一次。
+pub const HOOK_CACHE_LEDGER_DIR: &str = "antigravity-hook-caches";
+
+fn ledger_entry_name(dir: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    // DefaultHasher::new() 的键固定，同一份二进制里同一路径得到同一个名字（只用于去重）
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dir.hash(&mut hasher);
+    format!("{:016x}.path", hasher.finish())
+}
+
+/// 登记一个写过缓存的目录（已登记则不动）。失败只 warn：少登记只影响卸载清理。
+pub fn record_hook_cache_dir(data_dir: &Path, dir: &Path) {
+    let ledger = data_dir.join(HOOK_CACHE_LEDGER_DIR);
+    let entry = ledger.join(ledger_entry_name(dir));
+    if entry.is_file() {
+        return;
+    }
+    let result = fs::create_dir_all(&ledger)
+        .and_then(|_| fs::write(&entry, dir.to_string_lossy().as_bytes()));
+    if let Err(error) = result {
+        tracing::warn!(dir = %dir.display(), %error, "antigravity: failed to record hooks cache dir");
+    }
+}
+
+/// 卸载清理：删掉登记过的目录里的 hooks 缓存（只删我们的缓存文件），再删登记本身。
+/// 返回（已删的文件，失败说明）。
+pub fn cleanup_recorded_hook_caches(data_dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let ledger = data_dir.join(HOOK_CACHE_LEDGER_DIR);
+    let mut removed = Vec::new();
+    let mut failed = Vec::new();
+    let Ok(entries) = fs::read_dir(&ledger) else {
+        return (removed, failed);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("path") {
+            continue;
+        }
+        let Ok(dir) = fs::read_to_string(&path) else {
+            continue;
+        };
+        match cleanup_project_hooks(Path::new(dir.trim())) {
+            Ok(paths) => removed.extend(paths),
+            Err(error) => {
+                failed.push(format!("{}: {error}", dir.trim()));
+                continue;
+            }
+        }
+        let _ = fs::remove_file(&path);
+    }
+    if failed.is_empty() {
+        let _ = fs::remove_dir_all(&ledger);
+    }
+    (removed, failed)
+}
+
 /// 会话系统提示词的命名 hook（不依赖项目开关，也不依赖 cc-panes-cli-hook）。
 pub const SYSTEM_PROMPT_HOOK: &str = "cc-panes-system-prompt";
 
@@ -569,6 +630,42 @@ mod tests {
 
         fs::write(project_hooks_cache_path(dir.path()), "{not json").unwrap();
         assert!(session_document(&ctx_for(dir.path(), Some("/bin/hook"))).is_none());
+    }
+
+    /// 审阅 #8：登记过的启动目录（工作空间根 / 显式 cwd）卸载时清掉缓存，不碰用户文件。
+    #[test]
+    fn recorded_cache_dirs_are_cleaned_on_uninstall() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        for dir in [workspace.path(), cwd.path()] {
+            sync_project_hooks(dir, None, &all_enabled()).unwrap();
+            record_hook_cache_dir(data.path(), dir);
+            record_hook_cache_dir(data.path(), dir);
+        }
+        let user_file = cwd.path().join(".ccpanes/.cache/other.json");
+        fs::write(&user_file, "{}").unwrap();
+        assert_eq!(
+            fs::read_dir(data.path().join(HOOK_CACHE_LEDGER_DIR))
+                .unwrap()
+                .count(),
+            2
+        );
+
+        let (mut removed, failed) = cleanup_recorded_hook_caches(data.path());
+
+        removed.sort();
+        let mut expected = vec![
+            project_hooks_cache_path(workspace.path()),
+            project_hooks_cache_path(cwd.path()),
+        ];
+        expected.sort();
+        assert_eq!(removed, expected);
+        assert!(failed.is_empty());
+        assert!(user_file.is_file());
+        assert!(!data.path().join(HOOK_CACHE_LEDGER_DIR).exists());
+        // 再跑一次是 no-op
+        assert!(cleanup_recorded_hook_caches(data.path()).0.is_empty());
     }
 
     #[test]
