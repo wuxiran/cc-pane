@@ -180,6 +180,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "workspace_tool_router",
             McpToolHandler::workspace_tool_router(),
         ),
+        (
+            "memory_todo_skill_tool_router",
+            McpToolHandler::memory_todo_skill_tool_router(),
+        ),
     ]
 }
 
