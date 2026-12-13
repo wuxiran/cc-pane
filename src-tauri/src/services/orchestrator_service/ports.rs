@@ -34,6 +34,10 @@ pub(crate) mod events {
     pub(crate) const HISTORY_UPDATED: &str = "history-updated";
     /// REST `/api/plan/tag` 落库后通知前端。
     pub(crate) const PLAN_RECORDED: &str = "plan-recorded";
+    /// 往返查询：MCP `open_browser_tab`，只发给 [`MAIN_WINDOW`]，前端回实际 tabId。
+    pub(crate) const OPEN_BROWSER_TAB: &str = "orchestrator-open-browser-tab";
+    /// MCP `browser_close` 关掉原生视图后同步前端标签，只发给 [`MAIN_WINDOW`]。
+    pub(crate) const CLOSE_BROWSER_TAB: &str = "orchestrator-close-browser-tab";
     /// hook `PromptBefore` → 布局条气泡；名字归 `session_prompt_service` 所有。
     pub(crate) const SESSION_LAST_PROMPT: &str = crate::services::SESSION_LAST_PROMPT_EVENT;
     // `bots-changed`（Bot 增删改）不在这里：事件名与发送策略都归

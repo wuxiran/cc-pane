@@ -38,6 +38,8 @@ fn event_names_are_the_frontend_contract() {
         crate::services::bot_service::BOTS_CHANGED_EVENT,
         "bots-changed"
     );
+    assert_eq!(events::OPEN_BROWSER_TAB, "orchestrator-open-browser-tab");
+    assert_eq!(events::CLOSE_BROWSER_TAB, "orchestrator-close-browser-tab");
     assert_eq!(events::MAIN_WINDOW, "main");
     // 旧的公开别名仍指向同一值。
     assert_eq!(ORCHESTRATOR_STATUS_CHANGED_EVENT, events::STATUS_CHANGED);
