@@ -722,12 +722,11 @@ pub struct AppState {
     pub start_locks: Arc<StartLocks>,
     /// hook 驱动的会话状态机（阶段 2.2 引入）
     pub session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
-    pub app_handle: AppHandle,
     /// 前端事件与往返查询端口（阶段 2.1）；生产实现 `ports::TauriUi`。
     pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
     /// 桌面通知端口（阶段 2.2）；生产实现 `ports::TauriNotifier`。
     pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
-    /// 惰性服务解析器（阶段 2.3），替代 `app_handle.try_state`。
+    /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
     pub(crate) late_services: ports::LateServices,
     /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
     session_creator: Arc<dyn SessionCreator>,
@@ -1104,7 +1103,6 @@ impl OrchestratorService {
             dsh_service,
             start_locks,
             session_state_machine: self.session_state_machine.clone(),
-            app_handle: app_handle.clone(),
             ui,
             notifier,
             late_services,
@@ -1514,7 +1512,39 @@ impl OrchestratorService {
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
                     let supervision = worker_supervision::install(state.clone());
-                    let app = build_router(state, heavy_jobs);
+                    // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
+                    // AppState 的两枚令牌（同一份 Arc，轮换可见）。
+                    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
+                        state.token.clone(),
+                        state.bridge_token.clone(),
+                    );
+                    let bridge = BridgeSubRouters {
+                        acp: crate::services::acp_bridge_routes::router(
+                            crate::services::acp_bridge_routes::AcpBridgeState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        mesh: crate::services::bot_mesh::routes::router(
+                            crate::services::bot_mesh::routes::MeshRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        automations: crate::services::automation_routes::router(
+                            crate::services::automation_routes::AutomationRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        provider_export: crate::services::provider_export_routes::router(
+                            crate::services::provider_export_routes::ProviderExportRouteState::new(
+                                bridge_creds,
+                                app_handle,
+                            ),
+                        ),
+                    };
+                    let app = build_router(state, heavy_jobs, bridge);
 
                     tokio::spawn(run_pending_report_level_scan(level_scan_state));
                     tokio::spawn(run_pending_directive_level_scan(directive_runtime.clone()));
@@ -1582,14 +1612,24 @@ impl OrchestratorService {
 
 const TASK_QUEUE_PERMISSION_REQUEST_PATH: &str = "/api/task-queue/permission-request";
 
-fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateState>) -> Router {
+/// 挂在编排端口上的四个桥子路由（`/acp`、`/mesh`、`/automations`、`/provider-export`）。
+/// 它们的 State 直接持有 `AppHandle`，由组合根 `start()` 构造好交给 [`build_router`]（阶段 2.6）；
+/// 挂载路径仍在 `build_router` 里。
+struct BridgeSubRouters {
+    acp: Router,
+    mesh: Router,
+    automations: Router,
+    provider_export: Router,
+}
+
+fn build_router(
+    state: AppState,
+    heavy_jobs: Arc<crate::services::HeavyJobGateState>,
+    bridge: BridgeSubRouters,
+) -> Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
     };
-    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
-        state.token.clone(),
-        state.bridge_token.clone(),
-    );
 
     // M1: 收紧 CORS — 仅允许本地 Origin
     let cors = tower_http::cors::CorsLayer::new()
@@ -1673,45 +1713,13 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             crate::services::heavy_job_routes::router(heavy_jobs),
         )
         // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
-        .nest_service(
-            "/acp",
-            crate::services::acp_bridge_routes::router(
-                crate::services::acp_bridge_routes::AcpBridgeState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/acp", bridge.acp)
         // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
-        .nest_service(
-            "/mesh",
-            crate::services::bot_mesh::routes::router(
-                crate::services::bot_mesh::routes::MeshRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/mesh", bridge.mesh)
         // 定时任务（docs/95）：同上，独立小路由 + Bearer；web 的 /api/automations* 代理到这里
-        .nest_service(
-            "/automations",
-            crate::services::automation_routes::router(
-                crate::services::automation_routes::AutomationRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/automations", bridge.automations)
         // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
-        .nest_service(
-            "/provider-export",
-            crate::services::provider_export_routes::router(
-                crate::services::provider_export_routes::ProviderExportRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/provider-export", bridge.provider_export)
         .nest_service(cc_panes_core::services::mcp_hub::HUB_PATH, mcp_hub_service);
     for (path, service) in mcp_surface_services {
         router = router.nest_service(path, service);
