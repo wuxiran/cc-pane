@@ -211,6 +211,19 @@ mod tests {
         );
     }
 
+    /// wait_for_session 的参数说明写着「默认 180000，最大 570000」（工具目录 golden 只锁文字，
+    /// 不锁夹取值）；570s 低于 MCP 客户端常见的 600s 请求超时。改这几个数要同步改工具说明。
+    #[test]
+    fn wait_timeout_bounds_match_the_documented_tool_contract() {
+        assert_eq!(normalized_wait_timeout_ms(None), 180_000);
+        assert_eq!(normalized_wait_timeout_ms(Some(999)), 1_000);
+        assert_eq!(normalized_wait_timeout_ms(Some(1_000)), 1_000);
+        assert_eq!(normalized_wait_timeout_ms(Some(42_000)), 42_000);
+        assert_eq!(normalized_wait_timeout_ms(Some(570_000)), 570_000);
+        assert_eq!(normalized_wait_timeout_ms(Some(570_001)), 570_000);
+        assert_eq!(WAIT_FOR_SESSION_RECHECK_SECS, 15);
+    }
+
     #[tokio::test]
     async fn wait_for_session_fast_path_and_missing_exited_are_immediate() {
         let state_machine = Arc::new(crate::services::SessionStateMachine::new());
