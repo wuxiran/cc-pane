@@ -102,15 +102,39 @@ pub fn project_hooks_cache_path(project_path: &Path) -> PathBuf {
 }
 
 /// 带存在性守卫的 hook 命令。agy 要求 stdout 是 JSON，二进制不在时回一个 `{}`。
-/// Windows 形态（`cmd /c`）未实机验证。
 fn hook_command(binary_path: &Path, subcommand: &str) -> String {
-    let path = binary_path.to_string_lossy();
     if cfg!(windows) {
-        format!(r#"if exist "{path}" ("{path}" {subcommand}) else (echo {{}})"#)
+        windows_hook_command(binary_path, subcommand)
     } else {
-        let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-        format!("if [ -x {quoted} ]; then {quoted} {subcommand}; else echo '{{}}'; fi")
+        unix_hook_command(binary_path, subcommand)
     }
+}
+
+/// POSIX `sh -c` 形态：单引号包路径（内部单引号写成 `'\''`），空格 / 括号 / `$` / Unicode
+/// 都不展开。`-x` 不成立时输出 `{}`。
+fn unix_hook_command(binary_path: &Path, subcommand: &str) -> String {
+    let quoted = sh_quote(&binary_path.to_string_lossy());
+    format!("if [ -x {quoted} ]; then {quoted} {subcommand}; else echo '{{}}'; fi")
+}
+
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Windows `cmd /c` 形态（**未在 Windows 主机上实机验证**，docs/122）：
+/// `if exist "<路径>" ("<路径>" <子命令>) else (echo {})`。
+/// - 路径全程在双引号里：空格、`(` `)`、`&` `|` `<` `>` `^`、Unicode 都按字面处理
+///   （括号块里被引号包住的 `)` 不会提前闭合块）；
+/// - `%` 在双引号里也会被 cmd 当变量展开：拆成 `"..."^%"..."`，脱字符在引号外转义它；
+/// - Windows 路径不可能含 `"`，不做处理。
+/// - 二进制不在时 `echo {}` 输出 `{}`（cmd 的 echo 原样输出花括号）。
+fn windows_hook_command(binary_path: &Path, subcommand: &str) -> String {
+    let quoted = cmd_quote(&binary_path.to_string_lossy());
+    format!("if exist {quoted} ({quoted} {subcommand}) else (echo {{}})")
+}
+
+fn cmd_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('%', "\"^%\""))
 }
 
 fn handler(command: String, timeout_secs: u32) -> Value {
@@ -396,9 +420,9 @@ pub(crate) fn stage_system_prompt(staging: &Path, prompt: &str) -> Result<(Strin
         .with_context(|| format!("write {}", path.display()))?;
     let path = path.to_string_lossy();
     let command = if cfg!(windows) {
-        format!(r#"type "{path}""#)
+        format!("type {}", cmd_quote(&path))
     } else {
-        format!("cat '{}'", path.replace('\'', "'\\''"))
+        format!("cat {}", sh_quote(&path))
     };
     Ok((
         SYSTEM_PROMPT_HOOK.to_string(),
@@ -694,6 +718,66 @@ mod tests {
             let echoed: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(echoed, output);
         }
+    }
+
+    /// 审阅 #9：Windows 命令的字符串形态（这台机器上验证不了 cmd 的执行，只锁定写法）。
+    #[test]
+    fn windows_hook_command_quotes_awkward_paths() {
+        let cases = [
+            (
+                r"C:\Program Files (x86)\CC Panes\cc-panes-cli-hook.exe",
+                r#"if exist "C:\Program Files (x86)\CC Panes\cc-panes-cli-hook.exe" ("C:\Program Files (x86)\CC Panes\cc-panes-cli-hook.exe" turn-end) else (echo {})"#,
+            ),
+            (
+                r"C:\Users\吴\AppData\Local\cc&panes\hook.exe",
+                r#"if exist "C:\Users\吴\AppData\Local\cc&panes\hook.exe" ("C:\Users\吴\AppData\Local\cc&panes\hook.exe" turn-end) else (echo {})"#,
+            ),
+            (
+                r"D:\100%\hook.exe",
+                r#"if exist "D:\100"^%"\hook.exe" ("D:\100"^%"\hook.exe" turn-end) else (echo {})"#,
+            ),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(windows_hook_command(Path::new(path), "turn-end"), expected);
+        }
+        // 二进制缺失分支输出的是合法 JSON（cmd 的 echo 原样输出 `{}`）
+        let command = windows_hook_command(Path::new(r"C:\x.exe"), "turn-end");
+        let fallback = command
+            .rsplit_once("(echo ")
+            .map(|(_, rest)| rest.trim_end_matches(')'))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(fallback).unwrap(), json!({}));
+        assert_eq!(cmd_quote(r"C:\a b\p.json"), r#""C:\a b\p.json""#);
+    }
+
+    /// Unix 形态真的跑一遍：空格 / 括号 / 单引号 / `$` / Unicode 路径都能执行；缺失时输出 `{}`。
+    #[cfg(unix)]
+    #[test]
+    fn unix_hook_command_runs_awkward_paths_and_falls_back_to_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("CC Panes (beta) it's $HOME 吴");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let binary = bin_dir.join("cc-panes-cli-hook");
+        fs::write(&binary, "#!/bin/sh\nprintf '{\"sub\":\"%s\"}' \"$1\"\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run = |command: String| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        assert_eq!(
+            run(unix_hook_command(&binary, "turn-end")),
+            json!({"sub": "turn-end"})
+        );
+        assert_eq!(
+            run(unix_hook_command(&bin_dir.join("missing"), "turn-end")),
+            json!({})
+        );
     }
 
     #[test]
