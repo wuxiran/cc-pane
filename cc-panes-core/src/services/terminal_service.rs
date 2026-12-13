@@ -4910,7 +4910,11 @@ impl TerminalService {
             let mut read_window_start = Instant::now();
             #[cfg(windows)]
             let mut sanitize_state = WindowsOutputSanitizeState::default();
-            let mut osc_detector = osc_state_detect::OscStateDetector::new();
+            // OSC 7501（agy 终端状态）按 PTY 的 CLI 限定来源：agy 会话收全部、shell 标签页只收
+            // `app=antigravity`、别的 CLI 一概不收（审阅：任何程序都能吐出这个格式）。
+            let mut osc_detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
+                osc_state_detect::Osc7501Scope::for_cli_tool(cli_tool.as_id()),
+            );
             let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
             loop {
                 if read_cancelled.load(Ordering::Relaxed) {

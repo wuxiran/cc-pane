@@ -19,6 +19,9 @@
 //! idle 只在上一个状态是 working / blocked 时补一个 turn-end（中途取消），done 之后紧跟的
 //! idle 不重复上报；failed / error（CHANGELOG 有「failed」，值名未实录）→ error。
 //! 同一状态连发（working 换 msg）只报第一次。
+//! 来源限定（[`Osc7501Scope`]）：agy 自己的 PTY 收带 `app=antigravity` 或不带 app 的；shell
+//! 标签页只收带 `app=antigravity` 的；别的 CLI 的 PTY 一概不收。`133;D`（命令结束）清掉这次
+//! 运行的 7501 状态，同一个 shell 里再跑 agy 不继承上一次的去重记忆。
 //!
 //! `OSC 9;4`（ConEmu 进度协议）例外：识别其 running/paused/error/indeterminate
 //! 子状态，但只产出 `OscSignal::Progress`——**独立徽章通道，绝不进入会话
@@ -45,6 +48,8 @@ const OSC_MAX: usize = 2048;
 /// 7501 只截断缓冲、继续找结束符，最多再跳过这么多字节（防止永不结束的序列吞掉输出）。
 const OSC7501_SKIP_MAX: usize = 256 * 1024;
 const OSC7501_PREFIX: &[u8] = b"7501;";
+/// agy 在 7501 里自报的 `app` 值（1.5.22 实录）。
+const AGY_APP: &str = "antigravity";
 
 /// 已知 agent CLI 命令名（`133;C` 命令行匹配 + `777` 标记白名单）
 const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode"];
@@ -102,8 +107,32 @@ enum AgyTerminalState {
     Failed,
 }
 
+/// 这个 PTY 接受哪些 OSC 7501（agy 终端状态）序列。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Osc7501Scope {
+    /// 别的 CLI 的 PTY：一概忽略（任何程序都能吐出这个格式，不能让它驱动会话状态）。
+    Ignore,
+    /// 普通 shell 标签页：只认带 `app=antigravity` 的（用户在 shell 里手动跑 agy）。
+    TaggedOnly,
+    /// agy 自己的 PTY：带 `app=antigravity` 或不带 app 字段的都认；别的 app 不认。
+    Any,
+}
+
+impl Osc7501Scope {
+    /// 按 PTY 启动的 CLI 选择：`antigravity` → Any，`none`（shell）→ TaggedOnly，其余 → Ignore。
+    pub(super) fn for_cli_tool(cli_tool_id: &str) -> Self {
+        match cli_tool_id {
+            "antigravity" => Self::Any,
+            "none" | "" => Self::TaggedOnly,
+            _ => Self::Ignore,
+        }
+    }
+}
+
 /// 字节级 OSC 解析状态机。每个 PTY 会话一个实例，读线程独占，无锁。
 pub(super) struct OscStateDetector {
+    /// OSC 7501 的接受范围（见 [`Osc7501Scope`]）
+    osc7501_scope: Osc7501Scope,
     agents: Vec<String>,
     state: State,
     osc: Vec<u8>,
@@ -119,12 +148,18 @@ impl OscStateDetector {
     pub(super) fn new() -> Self {
         Self {
             agents: DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
+            osc7501_scope: Osc7501Scope::TaggedOnly,
             state: State::Ground,
             osc: Vec::new(),
             armed: false,
             agy_state: None,
             osc_truncated: 0,
         }
+    }
+
+    pub(super) fn with_osc7501_scope(mut self, scope: Osc7501Scope) -> Self {
+        self.osc7501_scope = scope;
+        self
     }
 
     /// 喂入一段原始 PTY 输出。信号只由完整 OSC 序列触发，
@@ -219,14 +254,29 @@ impl OscStateDetector {
         let Ok(text) = std::str::from_utf8(pt) else {
             return;
         };
+        if self.osc7501_scope == Osc7501Scope::Ignore {
+            return;
+        }
         let mut state = None;
         let mut kind = None;
+        let mut app = None;
         for field in text.split(':') {
             match field.split_once('=') {
                 Some(("state", value)) => state = Some(value),
                 Some(("kind", value)) => kind = Some(value),
+                Some(("app", value)) => app = Some(value),
                 _ => {}
             }
+        }
+        // 来源判定（同 777 的 agent 白名单思路）：shell 标签页只认 agy 自报的 app 标签；
+        // agy 自己的 PTY 才接受不带 app 的变体；明确是别的 app 的一律不认。
+        let accepted = match (app, self.osc7501_scope) {
+            (Some(AGY_APP), _) => true,
+            (None, Osc7501Scope::Any) => true,
+            _ => false,
+        };
+        if !accepted {
+            return;
         }
         let next = match state {
             Some("working") => AgyTerminalState::Working,
@@ -257,6 +307,11 @@ impl OscStateDetector {
         emit(OscSignal::Event {
             name: event.to_string(),
         });
+    }
+
+    /// 清掉一次 agy 运行的 7501 状态（去重记忆等）。
+    fn reset_agy_run(&mut self) {
+        self.agy_state = None;
     }
 
     /// `9;4;<state>[;<progress>]` → Progress 信号。
@@ -334,6 +389,9 @@ impl OscStateDetector {
             }
             Some(b'D') if self.armed => {
                 self.armed = false;
+                // 命令结束：同一个 shell 里下一次 agy 从干净状态开始（否则首个 working 会被
+                // 当成「同一状态连发」吞掉）
+                self.reset_agy_run();
                 let exit_code = pt
                     .strip_prefix(b"D;")
                     .and_then(|s| std::str::from_utf8(s).ok())
@@ -533,6 +591,78 @@ mod tests {
         let (a, b) = seq.split_at(9);
         assert!(run(&mut d, a).is_empty());
         assert_eq!(run(&mut d, b), vec![event("waiting-input")]);
+    }
+
+    /// 审阅 #2：别的 CLI 的 PTY 上，7501（带不带 app 标签）一概不进状态机，也不武装。
+    #[test]
+    fn agy_osc7501_is_ignored_on_other_cli_ptys() {
+        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::Ignore);
+        let input = [
+            osc_bel("7501;state=working:app=antigravity"),
+            osc_bel("7501;state=blocked:kind=permission"),
+            osc_bel("7501;state=done:app=antigravity"),
+        ]
+        .concat();
+        assert!(run(&mut d, &input).is_empty());
+        assert!(!d.armed, "foreign 7501 must not arm the detector");
+        // 没武装：之后的 133;D 不会被当成 agent 退出
+        assert!(run(&mut d, &osc("133;D;0")).is_empty());
+    }
+
+    /// 普通 shell 标签页：只认带 `app=antigravity` 的；不带标签或别的 app 一概忽略。
+    #[test]
+    fn agy_osc7501_shell_pty_requires_the_app_tag() {
+        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::TaggedOnly);
+        let untagged = [
+            osc_bel("7501;state=working"),
+            osc_bel("7501;state=blocked:kind=permission:app=other"),
+            osc_bel("7501;state=idle"),
+        ]
+        .concat();
+        assert!(run(&mut d, &untagged).is_empty());
+        assert!(!d.armed);
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
+            vec![event("prompt-before")]
+        );
+    }
+
+    /// 不带 app 的变体只在 agy 自己的 PTY 上接受。
+    #[test]
+    fn agy_osc7501_app_less_variant_only_on_the_agy_pty() {
+        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::Any);
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working")),
+            vec![event("prompt-before")]
+        );
+        // 明确是别的 app：即使在 agy PTY 上也不认
+        assert!(run(&mut d, &osc_bel("7501;state=done:app=other")).is_empty());
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=done")),
+            vec![event("turn-end")]
+        );
+    }
+
+    /// 同一个 shell 里第二次跑 agy：命令结束（133;D）要清掉上一次的去重状态。
+    #[test]
+    fn agy_osc7501_state_resets_between_runs() {
+        let mut d = OscStateDetector::new();
+        // 第一次：working 后被 Ctrl-C 打断，没有 done / idle
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
+            vec![event("prompt-before")]
+        );
+        assert_eq!(
+            run(&mut d, &osc("133;D;130")),
+            vec![OscSignal::CommandExited {
+                exit_code: Some(130)
+            }]
+        );
+        // 第二次：首个 working 不能被当成「同一状态连发」吞掉
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
+            vec![event("prompt-before")]
+        );
     }
 
     #[test]
