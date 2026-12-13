@@ -52,6 +52,7 @@ mod redact_gateway_launch;
 mod runtime_regression_tests;
 use plain_output::OutputBuffer;
 mod shell_integration;
+mod which_cache;
 #[cfg(windows)]
 mod windows_codex;
 mod wsl_codex;
@@ -59,6 +60,7 @@ mod wsl_mcp_proxy;
 #[cfg(any(windows, test))]
 mod wsl_opencode;
 
+use self::which_cache::cached_which;
 use self::wsl_codex::{strip_wsl_proxy_env_vars, WslManagedPiStateCleanup, WSL_PROXY_ENV_KEYS};
 use super::ssh_terminal_service::{spawn_ssh_terminal, SshTerminalConfig};
 use super::terminal_output_flow::{
@@ -121,22 +123,6 @@ fn create_session_outcome(
             .as_ref()
             .map(|provider| provider.id.clone()),
     }
-}
-
-fn cached_which(name: &str) -> Result<PathBuf, which::Error> {
-    use std::sync::OnceLock;
-
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
-
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(cached) = map.get(name) {
-        return cached.clone().ok_or(which::Error::CannotFindBinaryPath);
-    }
-
-    let result = which::which(name);
-    map.insert(name.to_string(), result.as_ref().ok().cloned());
-    result
 }
 
 fn merge_session_prompts(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
