@@ -190,7 +190,7 @@ fn record_dropped_pending_reports(
     let mut updated = 0;
     for dropped_report in dropped {
         warn!(
-            worker_id = %dropped_report.report.worker.id,
+            worker_id = %dropped_report.report.worker().id,
             reason = dropped_report.reason,
             age_secs = dropped_report.age_secs,
             "pending worker report dropped before delivery"
@@ -199,12 +199,12 @@ fn record_dropped_pending_reports(
             continue;
         }
         match task_binding_service.update_patch(
-            &dropped_report.report.worker.id,
+            &dropped_report.report.worker().id,
             serde_json::json!({ "metadata": { "reportDropped": true } }),
         ) {
             Ok(_) => updated += 1,
             Err(error) => warn!(
-                worker_id = %dropped_report.report.worker.id,
+                worker_id = %dropped_report.report.worker().id,
                 reason = dropped_report.reason,
                 age_secs = dropped_report.age_secs,
                 error = %error,
@@ -224,15 +224,18 @@ fn emit_dropped_pending_report_events(state: &CollabCtx, dropped: &[DroppedPendi
         emit_pipe_event_once(
             state,
             PipeEventSpec::new(
-                report.correlation_id.clone(),
-                report.workspace_id.clone(),
+                report.correlation_id().to_string(),
+                report.workspace_id().to_string(),
                 PipeEventKind::Report,
                 PipeEventPhase::Failed,
             )
-            .attempt(report.attempt)
-            .bindings(Some(&report.worker.id), report.worker.parent_id.as_deref())
+            .attempt(report.attempt())
+            .bindings(
+                Some(&report.worker().id),
+                report.worker().parent_id.as_deref(),
+            )
             .sessions(
-                report.worker.session_id.as_deref(),
+                report.worker().session_id.as_deref(),
                 Some(&dropped_report.leader_session_id),
             )
             .summary("worker report delivery failed")
@@ -284,12 +287,14 @@ pub(super) async fn flush_pending_reports(state: CollabCtx, leader_session_id: S
         "flushing pending worker reports to leader"
     );
     for report in batch.reports {
-        let worker_id = report.worker.id.clone();
+        let worker_id = report.worker().id.clone();
+        let attempt = report.attempt().saturating_add(1);
+        let queued_at = report.queued_at();
         let result = send_worker_report_to_leader_with_attempt_and_queued_at(
             state.clone(),
-            report.worker,
-            report.attempt.saturating_add(1),
-            Some(report.queued_at),
+            report.into_worker(),
+            attempt,
+            Some(queued_at),
         )
         .await;
         debug!(

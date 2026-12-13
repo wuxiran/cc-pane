@@ -25,13 +25,50 @@ pub fn report_delivery_key(worker: &TaskBinding, leader_session_id: &str) -> Rep
 
 pub const PENDING_REPORT_TTL_SECS: u64 = 30 * 60;
 pub const PENDING_REPORT_MAX_PER_LEADER: usize = 32;
+/// 补投队列里的一条 report。只能经 `enqueue_pending_report_*` 创建：
+/// `correlation_id` / `workspace_id` 由 worker 快照与 leader 推出，`queued_at` 决定 TTL，
+/// 所以字段只在 core 内可写，桌面端经只读访问器取值：
+///
+/// ```compile_fail
+/// fn rewind(report: &mut cc_panes_core::orchestration::report_queue::PendingWorkerReport) {
+///     report.queued_at = std::time::Instant::now();
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct PendingWorkerReport {
-    pub worker: TaskBinding,
-    pub correlation_id: String,
-    pub workspace_id: String,
-    pub attempt: u32,
-    pub queued_at: std::time::Instant,
+    pub(crate) worker: TaskBinding,
+    pub(crate) correlation_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) attempt: u32,
+    pub(crate) queued_at: std::time::Instant,
+}
+
+impl PendingWorkerReport {
+    /// 入队时的 worker 快照（保住 MCP report_to_leader 覆写的 status / summary）。
+    pub fn worker(&self) -> &TaskBinding {
+        &self.worker
+    }
+
+    /// 取走 worker 快照（补投时重跑投递用）。
+    pub fn into_worker(self) -> TaskBinding {
+        self.worker
+    }
+
+    pub fn correlation_id(&self) -> &str {
+        &self.correlation_id
+    }
+
+    pub fn workspace_id(&self) -> &str {
+        &self.workspace_id
+    }
+
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    pub fn queued_at(&self) -> std::time::Instant {
+        self.queued_at
+    }
 }
 
 /// key = leader 的 PTY session_id（与 StateTransition.pty_session_id 同域）
