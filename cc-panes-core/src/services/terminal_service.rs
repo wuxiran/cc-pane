@@ -8949,7 +8949,9 @@ mod tests {
             temp_dir.path().to_string_lossy().to_string(),
         )));
         let service = Arc::new(TerminalService::new(
-            Arc::new(SettingsService::new()),
+            Arc::new(SettingsService::new_with_config_path(
+                app_paths.data_dir().join("config.toml"),
+            )),
             Arc::new(ProviderService::new(app_paths.providers_path())),
             app_paths,
             cli_registry.clone(),

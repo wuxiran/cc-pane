@@ -828,7 +828,9 @@ mod tests {
         let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(db.clone()))));
         BackendConfig {
             app_paths: app_paths.clone(),
-            settings_service: Arc::new(SettingsService::new()),
+            settings_service: Arc::new(SettingsService::new_with_config_path(
+                std::path::Path::new(&root).join("config.toml"),
+            )),
             provider_service: Arc::new(ProviderService::new(
                 std::path::Path::new(&root).join("providers.json"),
             )),

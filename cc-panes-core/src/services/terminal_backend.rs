@@ -1486,7 +1486,9 @@ mod tests {
         )));
         let cli_registry = Arc::new(CliToolRegistry::new());
         let service = Arc::new(TerminalService::new(
-            Arc::new(SettingsService::new()),
+            Arc::new(SettingsService::new_with_config_path(
+                app_paths.data_dir().join("config.toml"),
+            )),
             Arc::new(ProviderService::new(app_paths.providers_path())),
             app_paths,
             cli_registry.clone(),
