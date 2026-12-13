@@ -2480,7 +2480,29 @@ impl TerminalService {
             }
             cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
         } else if cli_tool == CliTool::Antigravity {
-            // 与本地 antigravity.rs build_command 同口径（无 MCP/effort）。
+            // 本机 antigravity.rs build_command 的子集：供应商 / 续接 / YOLO / extraArgs / 初始 prompt。
+            // 系统提示词、项目 hooks、推理强度、多目录、详细输出只在本机生效（每会话 staging 与
+            // 设置读取都在宿主侧），这里显式丢弃并记日志（docs/122「运行时」）。
+            let dropped: Vec<&str> = [
+                (append_system_prompt.is_some(), "systemPrompt"),
+                (
+                    cc_cli_adapters::effort_from_options(adapter_options).is_some(),
+                    "effort",
+                ),
+                (
+                    cc_cli_adapters::verbose_from_options(adapter_options),
+                    "verbose",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(present, name)| present.then_some(name))
+            .collect();
+            if !dropped.is_empty() {
+                tracing::info!(
+                    dropped = ?dropped,
+                    "antigravity: WSL launch ignores local-only options"
+                );
+            }
             // 初始 prompt 必须走 --prompt-interactive：位置参数语义未文档化，
             // 而 -p 是 headless print 模式，跑完即退。
             // 密钥账号：`GEMINI_API_KEY` 已随通用 Provider env export，这里打开 Gemini API 直连；

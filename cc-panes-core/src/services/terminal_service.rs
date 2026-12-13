@@ -3803,7 +3803,9 @@ impl TerminalService {
                 )?;
             }
 
-            if cli_tool_id != "none" {
+            // agy 的项目 hooks 只在本机生效（每会话 staging 经 `--add-dir` 交给 agy，WSL 启动不经
+            // adapter）：不往 WSL 目录写缓存，免得留下卸载清理找不到的文件。
+            if cli_tool_id != "none" && cli_tool != CliTool::Antigravity {
                 let hooks_project_path = workspace_path.unwrap_or(project_path);
                 let launch_hooks_path = resolved_wsl.launch_cwd_host_path();
                 if sync_project_hooks {
@@ -4075,6 +4077,34 @@ impl TerminalService {
                         cc_cli_adapters::LAUNCH_CWD_OPTION.to_string(),
                         serde_json::Value::String(cwd.to_string()),
                     );
+                }
+                // 每会话物化 hooks 的 CLI（agy）要知道启动前同步的结果：失败 / 跳过时启动目录里的
+                // 缓存可能是旧的，不能再用。命令按本次安装的 cli-hook 路径现生成。
+                if cli_tool == CliTool::Antigravity {
+                    let sync_state = if !sync_project_hooks {
+                        "skipped"
+                    } else if project_hooks_outcome == hooks_sync::HOOKS_OUTCOME_OK {
+                        "synced"
+                    } else {
+                        "failed"
+                    };
+                    local_adapter_options.insert(
+                        cc_cli_adapters::PROJECT_HOOKS_SYNC_OPTION.to_string(),
+                        serde_json::Value::String(sync_state.to_string()),
+                    );
+                    match crate::services::ProjectCliHooksService::get_hook_binary_path() {
+                        Ok(path) => {
+                            local_adapter_options.insert(
+                                cc_cli_adapters::HOOK_BINARY_OPTION.to_string(),
+                                serde_json::Value::String(path.to_string_lossy().into_owned()),
+                            );
+                        }
+                        Err(error) => warn!(
+                            session_id = %session_id,
+                            %error,
+                            "create_session: cc-panes-cli-hook binary not found; agy project hooks skipped"
+                        ),
+                    }
                 }
                 // 项目级 MCP 文件只准写进已登记的根：工作空间根 + 其中的项目 + 本次的项目路径
                 // （默认工作空间的 path 是数据目录，不算）。
@@ -4868,7 +4898,11 @@ impl TerminalService {
             let mut read_window_start = Instant::now();
             #[cfg(windows)]
             let mut sanitize_state = WindowsOutputSanitizeState::default();
-            let mut osc_detector = osc_state_detect::OscStateDetector::new();
+            // OSC 7501（agy 终端状态）按 PTY 的 CLI 限定来源：agy 会话收全部、shell 标签页只收
+            // `app=antigravity`、别的 CLI 一概不收（审阅：任何程序都能吐出这个格式）。
+            let mut osc_detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
+                osc_state_detect::Osc7501Scope::for_cli_tool(cli_tool.as_id()),
+            );
             let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
             loop {
                 if read_cancelled.load(Ordering::Relaxed) {
@@ -7241,6 +7275,20 @@ fn apply_osc_signal(
                 serde_json::json!({"exit_code": exit_code, "source": "osc"}),
             ),
         },
+        // agy 7501 idle：真进过 working 的一轮 → TurnEnd；只是启动确认框结束 → SessionInit
+        // （回到「启动中」，不加 turn、不发「完成」）。两者都不洗掉已有的 Error。
+        OscSignal::AgyIdle { turn_ended } => (
+            if turn_ended {
+                CcPaneEvent::TurnEnd
+            } else {
+                CcPaneEvent::SessionInit
+            },
+            serde_json::json!({
+                "source": "osc",
+                "agyIdle": true,
+                crate::services::session_state_machine::PRESERVE_ERROR_KEY: true,
+            }),
+        ),
         // OSC 9;4 进度是独立徽章通道（F5.1），由 apply_osc_progress_signal 落盘到
         // 旁路存储，**绝不进状态机**。这里显式吞掉，既修复非穷尽匹配，也防止
         // 未来误把 Progress 接进状态跃迁、覆盖 hook 权威。
@@ -8753,6 +8801,9 @@ mod tests {
         assert!(fallback(CliTool::Grok, "ssh"));
         assert!(!fallback(CliTool::Claude, "wsl"));
         assert!(!fallback(CliTool::Codex, "wsl"));
+        // agy 的提示词通道（staging 里的 SessionStart hook）只在本机：WSL / SSH 回退了也送不到
+        assert!(!fallback(CliTool::Antigravity, "wsl"));
+        assert!(!fallback(CliTool::Antigravity, "ssh"));
     }
 
     #[test]

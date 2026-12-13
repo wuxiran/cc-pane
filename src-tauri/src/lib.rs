@@ -2054,7 +2054,10 @@ pub fn run() {
     ));
     let filesystem_service = Arc::new(FileSystemService::new());
     let project_cli_hooks_service = Arc::new(ProjectCliHooksService::new(cli_registry.clone()));
-    let uninstall_cleanup_service = Arc::new(UninstallCleanupService::new(cli_registry.clone()));
+    let uninstall_cleanup_service = Arc::new(
+        UninstallCleanupService::new(cli_registry.clone())
+            .with_data_dir(app_paths.data_dir().to_path_buf()),
+    );
     let ssh_credential_service = Arc::new(SshCredentialService::new());
     let terminal_service = Arc::new(TerminalService::new(
         settings_service.clone(),

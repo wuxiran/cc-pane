@@ -411,7 +411,7 @@ fn history_updated_emitted_json_text() {
     dyn_ui
         .emit(
             events::HISTORY_UPDATED,
-            &session_started_history_payload(5_i64, &started),
+            &session_started_history_payload(5_i64, &started, "r", Some("hook")),
         )
         .unwrap();
     dyn_ui
@@ -442,7 +442,7 @@ fn history_updated_payloads() {
     }))
     .unwrap();
     assert_eq!(
-        session_started_history_payload(5, &started),
+        session_started_history_payload(5, &started, "r", Some("hook")),
         serde_json::json!({
             "source": "session-started", "recordId": 5, "launchId": "l",
             "ptySessionId": "p", "resumeSessionId": "r", "resumeSource": "hook"
@@ -614,4 +614,21 @@ fn late_service_fallback_is_per_call_and_not_cached() {
     // 注销（理论上不会发生）后又回到回退，而不是记住上次的值。
     *slot.lock().unwrap() = None;
     assert!(late.get().is_none());
+}
+
+#[test]
+fn session_started_payload_broadcasts_stored_identity_not_request() {
+    // hook 上报 "r"，但库里保留了更高优先级的 manual 身份 "m"：广播必须与落库值一致。
+    let started: SessionStartedRequest = serde_json::from_value(serde_json::json!({
+        "launchId": "l", "ptySessionId": "p", "resumeSessionId": "r",
+        "cliTool": "antigravity", "runtimeKind": "local"
+    }))
+    .unwrap();
+    assert_eq!(
+        session_started_history_payload(7, &started, "m", Some("manual")),
+        serde_json::json!({
+            "source": "session-started", "recordId": 7, "launchId": "l",
+            "ptySessionId": "p", "resumeSessionId": "m", "resumeSource": "manual"
+        })
+    );
 }
