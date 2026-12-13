@@ -473,3 +473,66 @@ fn antigravity_launch_merges_into_the_global_config_and_drops_the_project_file()
     agy.build_command(&off).unwrap();
     assert_eq!(read_json(&config)["mcpServers"], json!({ "mine": user }));
 }
+
+/// 同项目并发启动（批量派发）：每个会话带自己独有的条目，同时 sync_for_launch。读租约 →
+/// 合并 → 写项目文件 → 记租约整段由跨进程锁串行，任何会话的条目都不能被别人冲掉。
+#[test]
+fn concurrent_launches_in_one_project_keep_every_sessions_servers() {
+    const SESSIONS: usize = 12;
+    let root = tempfile::tempdir().unwrap();
+    let (project, data) = (root.path().join("p"), root.path().join("d"));
+    fs::create_dir_all(&project).unwrap();
+    let base = ctx(&project, &data);
+    let barrier = std::sync::Barrier::new(SESSIONS);
+    std::thread::scope(|scope| {
+        for index in 0..SESSIONS {
+            let (barrier, base) = (&barrier, &base);
+            scope.spawn(move || {
+                let mut ctx = base.clone();
+                ctx.session_id = format!("race-{index}");
+                ctx.workspace_mcp_servers = BTreeMap::from([(
+                    format!("own-{index}"),
+                    json!({ "command": format!("cmd-{index}") }),
+                )]);
+                barrier.wait();
+                assert!(project_mcp::sync_for_launch(&ctx, &KIMI, &CcpanesEntry::Http).active);
+            });
+        }
+    });
+    let servers = read_json(&project.join(".kimi-code/mcp.json"))["mcpServers"].clone();
+    for index in 0..SESSIONS {
+        assert_eq!(
+            servers[format!("own-{index}")]["command"],
+            format!("cmd-{index}"),
+            "session {index} lost its MCP entry: {servers}"
+        );
+    }
+
+    // 一半会话退出、另一半同时重新启动：最终文件恰好是仍在的会话的并集。
+    std::thread::scope(|scope| {
+        for index in 0..SESSIONS {
+            let (data, base) = (&data, &base);
+            scope.spawn(move || {
+                if index % 2 == 0 {
+                    project_mcp::release_session(data, &format!("race-{index}"));
+                } else {
+                    let mut ctx = base.clone();
+                    ctx.session_id = format!("race-{index}");
+                    ctx.workspace_mcp_servers = BTreeMap::from([(
+                        format!("own-{index}"),
+                        json!({ "command": format!("cmd-{index}") }),
+                    )]);
+                    project_mcp::sync_for_launch(&ctx, &KIMI, &CcpanesEntry::Http);
+                }
+            });
+        }
+    });
+    let servers = read_json(&project.join(".kimi-code/mcp.json"))["mcpServers"].clone();
+    for index in 0..SESSIONS {
+        assert_eq!(
+            servers.get(format!("own-{index}")).is_some(),
+            index % 2 == 1,
+            "session {index}: {servers}"
+        );
+    }
+}

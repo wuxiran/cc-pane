@@ -341,6 +341,126 @@ pub(crate) fn remove_exclude_patterns(exclude: &Path, patterns: &[String], comme
 }
 
 // ---------------------------------------------------------------------------
+// 跨进程锁：同一 (项目目录, CLI) 的「读租约 → 合并 → 写项目文件 / 收据 → 记租约」串行
+// ---------------------------------------------------------------------------
+
+/// 等锁的上限。临界区只有几次小文件读写与两三个 git 子进程，正常是毫秒级；批量派发十几个
+/// 会话排队也远小于它。持有者卡死（如 git 挂住）时不能让启动跟着无限挂起。
+pub(crate) const PROJECT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn locks_dir(data_dir: &Path) -> PathBuf {
+    // 与租约目录并列（不放进租约目录：那里每个文件都会被当成租约读）；不写进用户仓库。
+    data_dir.join("cli-adapters").join("project-mcp-locks")
+}
+
+/// 锁文件路径：`<cli>-<规范化项目路径的 FNV-1a 64>.lock`。哈希必须跨进程 / 跨编译稳定
+/// （桌面端与 daemon 是两个二进制），所以不用 `DefaultHasher`。
+fn project_lock_path(data_dir: &Path, cli_id: &str, project: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let key = canonical.to_string_lossy();
+    let key = key.trim_end_matches(['/', '\\']);
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |acc, byte| {
+        (acc ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let cli: String = cli_id
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    locks_dir(data_dir).join(format!("{cli}-{hash:016x}.lock"))
+}
+
+/// 共享项目 MCP 文件的独占锁守卫（OS 级 advisory 锁：Unix `flock`，Windows `LockFileEx`，
+/// 经 std `File::try_lock`）。drop 即释放——含 panic 展开与 `?` 提前返回；持有进程崩溃时
+/// 由 OS 收回，不会留下僵死的锁。锁文件本身不删（删掉再建会让两个进程各锁一个 inode）。
+#[derive(Debug)]
+pub struct ProjectMcpLock {
+    file: Option<fs::File>,
+}
+
+impl ProjectMcpLock {
+    /// 是否真的持有锁（false = 等锁超时或锁文件打不开，按无锁继续）。
+    pub fn is_held(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+impl Drop for ProjectMcpLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// 拿 (项目目录, CLI) 的锁，最多等 [`PROJECT_LOCK_TIMEOUT`]。
+///
+/// 超时 / 锁文件不可用时 warn 后返回一个**未持锁**的守卫，调用方照常继续：退回加锁前的
+/// 行为（最坏是并发会话互相覆盖条目），而不是让这次启动丢掉全部 MCP 或无限挂住；会话结束
+/// 的回收同理，宁可冒竞态也不把我们的条目永久留在用户项目里。
+pub fn lock_project(data_dir: &Path, cli_id: &str, project: &Path) -> ProjectMcpLock {
+    lock_project_within(data_dir, cli_id, project, PROJECT_LOCK_TIMEOUT)
+}
+
+pub(crate) fn lock_project_within(
+    data_dir: &Path,
+    cli_id: &str,
+    project: &Path,
+    timeout: Duration,
+) -> ProjectMcpLock {
+    let path = project_lock_path(data_dir, cli_id, project);
+    match acquire_lock(&path, timeout) {
+        Ok(Some(file)) => ProjectMcpLock { file: Some(file) },
+        Ok(None) => {
+            warn!(
+                cli_id,
+                project = %project.display(),
+                lock = %path.display(),
+                timeout_ms = timeout.as_millis() as u64,
+                "project MCP: timed out waiting for the project lock, continuing unlocked"
+            );
+            ProjectMcpLock { file: None }
+        }
+        Err(error) => {
+            warn!(
+                cli_id,
+                lock = %path.display(),
+                %error,
+                "project MCP: project lock unavailable, continuing unlocked"
+            );
+            ProjectMcpLock { file: None }
+        }
+    }
+}
+
+/// 非阻塞试锁 + 退避轮询（std 的阻塞 `lock()` 没有超时）。Ok(None) = 超时。
+fn acquire_lock(path: &Path, timeout: Duration) -> std::io::Result<Option<fs::File>> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(backoff.min(deadline - now));
+        backoff = (backoff * 2).min(Duration::from_millis(50));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 会话租约：最后一个会话结束时才清理同项目的共享文件
 // ---------------------------------------------------------------------------
 
@@ -394,6 +514,11 @@ fn read_lease(path: &Path) -> Option<(String, PathBuf)> {
         value.get("cliId")?.as_str()?.to_string(),
         PathBuf::from(value.get("projectPath")?.as_str()?),
     ))
+}
+
+/// 读本会话的租约（不删除）：回收前先据此拿 (项目, CLI) 锁，再在锁内 [`take_lease`]。
+pub fn peek_lease(data_dir: &Path, session_id: &str) -> Option<(String, PathBuf)> {
+    read_lease(&lease_path(data_dir, session_id)?)
 }
 
 /// 取走本会话的租约（读出后删除）。
@@ -471,4 +596,80 @@ pub fn has_other_lease(data_dir: &Path, cli_id: &str, project: &Path) -> bool {
                 other_cli == cli_id && other_project == project
             })
     })
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(50);
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let (data, project) = (root.path().join("d"), root.path().join("p"));
+        fs::create_dir_all(&project).unwrap();
+        (root, data, project)
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_released_on_drop() {
+        let (_root, data, project) = fixture();
+        let held = lock_project(&data, "kimi", &project);
+        assert!(held.is_held());
+        // 另一个句柄（等同另一个进程）拿不到，超时后返回未持锁的守卫而不是挂住
+        let started = std::time::Instant::now();
+        let contender = lock_project_within(&data, "kimi", &project, SHORT);
+        assert!(!contender.is_held());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(contender);
+        drop(held);
+        assert!(lock_project_within(&data, "kimi", &project, SHORT).is_held());
+    }
+
+    #[test]
+    fn lock_is_keyed_by_cli_and_canonical_project() {
+        let (_root, data, project) = fixture();
+        let _held = lock_project(&data, "kimi", &project);
+        // 其他 CLI / 其他目录互不阻塞
+        assert!(lock_project_within(&data, "grok", &project, SHORT).is_held());
+        let other = project.parent().unwrap().join("q");
+        fs::create_dir_all(&other).unwrap();
+        assert!(lock_project_within(&data, "kimi", &other, SHORT).is_held());
+        // 同一目录换个写法（尾部分隔符、`..`）是同一把锁
+        let spelled = project.join("..").join("p").join("");
+        assert!(!lock_project_within(&data, "kimi", &spelled, SHORT).is_held());
+        // 锁文件落在数据目录，不在项目里
+        assert!(locks_dir(&data).is_dir());
+        assert_eq!(fs::read_dir(&project).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn lock_is_released_on_error_return_and_panic() {
+        let (_root, data, project) = fixture();
+        let failing = || -> Result<()> {
+            let _lock = lock_project(&data, "kimi", &project);
+            anyhow::bail!("sync failed")
+        };
+        assert!(failing().is_err());
+        assert!(lock_project_within(&data, "kimi", &project, SHORT).is_held());
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _lock = lock_project(&data, "kimi", &project);
+            panic!("boom");
+        });
+        assert!(panicked.is_err());
+        assert!(lock_project_within(&data, "kimi", &project, SHORT).is_held());
+    }
+
+    #[test]
+    fn waiter_gets_the_lock_once_the_holder_releases() {
+        let (_root, data, project) = fixture();
+        let held = lock_project(&data, "kimi", &project);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| lock_project(&data, "kimi", &project).is_held());
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+            assert!(waiter.join().unwrap());
+        });
+    }
 }

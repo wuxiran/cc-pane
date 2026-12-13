@@ -523,6 +523,9 @@ pub fn sync_for_launch(
         }
         return LaunchMcp::default();
     }
+    // 读租约 → 合并 → 写项目文件 / 收据 → 记租约必须整段串行（跨进程：桌面端与 daemon 都会
+    // 启动会话）：否则同时启动的两个会话读到同一份旧租约，后写的把先写的条目冲掉。
+    let _lock = project_mcp_files::lock_project(&ctx.data_dir, cli_id, dir);
     // 同目录的其他活会话想要的条目也留着：后启动的会话（哪怕关了 MCP）不会把它们冲掉。
     let (_, others) =
         project_mcp_files::other_lease_servers(&ctx.data_dir, cli_id, dir, &ctx.session_id);
@@ -701,9 +704,14 @@ pub fn release_session(data_dir: &Path, session_id: &str) {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
-    let Some((cli_id, project)) = project_mcp_files::take_lease(data_dir, session_id) else {
+    let Some((cli_id, project)) = project_mcp_files::peek_lease(data_dir, session_id) else {
         return;
     };
+    // 删租约 → 读其余租约 → 重写项目文件与启动同锁，否则会和并发启动互相覆盖。
+    let _lock = project_mcp_files::lock_project(data_dir, &cli_id, &project);
+    if project_mcp_files::take_lease(data_dir, session_id).is_none() {
+        return;
+    }
     let Some(dialect) = crate::project_mcp_dialects::dialect_for(&cli_id) else {
         return;
     };
