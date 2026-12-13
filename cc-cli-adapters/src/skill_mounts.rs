@@ -275,6 +275,98 @@ fn collect_at(staging_root: &Path, current_session: &str, now: std::time::System
     }
 }
 
+/// staging 里只会出现这些顶层条目（技能清单 / 技能链接 / agy 的 `.agents` / 系统提示词）。
+const STAGING_ENTRIES: &[&str] = &[
+    ".claude-plugin",
+    ".cursor-plugin",
+    SKILLS_SUBDIR,
+    ".agents",
+    ".ccpanes",
+];
+
+/// 没有退休标记的 staging 能否证明是我们建的：顶层只有 staging 布局里的条目，且至少有一个
+/// 只有我们会写的标记（会话插件清单 / 只含 `cc-panes-` 命名 hook 的 hooks.json /
+/// 系统提示词文件）。
+fn provably_ours(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    if names.is_empty()
+        || !names
+            .iter()
+            .all(|name| STAGING_ENTRIES.contains(&name.as_str()))
+    {
+        return false;
+    }
+    let plugin_manifest = fs::read_to_string(dir.join(".claude-plugin").join("plugin.json"))
+        .is_ok_and(|manifest| manifest.contains(SESSION_PLUGIN_NAME));
+    let owned_hooks = fs::read_to_string(dir.join(".agents").join("hooks.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|doc| doc.as_object().cloned())
+        .is_some_and(|doc| !doc.is_empty() && doc.keys().all(|key| key.starts_with("cc-panes-")));
+    let system_prompt = dir.join(".ccpanes").join("system-prompt.json").is_file();
+    plugin_manifest || owned_hooks || system_prompt
+}
+
+/// 卸载清理：回收 `<data_dir>/skill-staging/` 下
+/// - 退休超过保留期的（与平时的回收同一条规则）；
+/// - **没有退休标记**（崩溃遗留）、超过保留期没动过、且能证明是我们建的（[`provably_ours`]）。
+///
+/// 返回（已删目录，失败说明）。不跟随链接（`remove_dir_all` 不进符号链接）。
+pub fn collect_stagings_for_uninstall(data_dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    collect_for_uninstall_at(
+        &data_dir.join(SKILL_STAGING_DIR_NAME),
+        std::time::SystemTime::now(),
+    )
+}
+
+fn collect_for_uninstall_at(
+    staging_root: &Path,
+    now: std::time::SystemTime,
+) -> (Vec<PathBuf>, Vec<String>) {
+    let mut removed = Vec::new();
+    let mut failed = Vec::new();
+    let Ok(entries) = fs::read_dir(staging_root) else {
+        return (removed, failed);
+    };
+    let age_of = |path: &Path| {
+        fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".retired") || !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+        {
+            continue;
+        }
+        let marker = retired_marker(&dir);
+        let collect = if marker.exists() {
+            age_of(&marker).is_some_and(|age| age > RETIRED_STAGING_RETENTION)
+        } else {
+            age_of(&dir).is_some_and(|age| age > RETIRED_STAGING_RETENTION) && provably_ours(&dir)
+        };
+        if !collect {
+            continue;
+        }
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => {
+                let _ = fs::remove_file(&marker);
+                removed.push(dir);
+            }
+            Err(error) => failed.push(format!("{}: {error}", dir.display())),
+        }
+    }
+    (removed, failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +535,47 @@ mod tests {
         assert!(Path::new(&real)
             .join("skills/linked-skill/SKILL.md")
             .is_file());
+    }
+
+    /// 审阅 #8：卸载时回收崩溃遗留（无退休标记）的 staging——只回收能证明是我们建的、
+    /// 且超过保留期的；用户放进去的东西、刚建的（可能正在用）都不动。
+    #[test]
+    fn uninstall_collects_provably_owned_orphan_stagings_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(SKILL_STAGING_DIR_NAME);
+        let hooks_only = root.join("agy-orphan");
+        fs::create_dir_all(hooks_only.join(".agents")).unwrap();
+        fs::write(
+            hooks_only.join(".agents/hooks.json"),
+            r#"{"cc-panes-state-turn-end":{"Stop":[]}}"#,
+        )
+        .unwrap();
+        let prompt_only = root.join("agy-prompt");
+        fs::create_dir_all(prompt_only.join(".ccpanes")).unwrap();
+        fs::write(prompt_only.join(".ccpanes/system-prompt.json"), "{}").unwrap();
+        let foreign_hooks = root.join("foreign-hooks");
+        fs::create_dir_all(foreign_hooks.join(".agents")).unwrap();
+        fs::write(
+            foreign_hooks.join(".agents/hooks.json"),
+            r#"{"mine":{"Stop":[]}}"#,
+        )
+        .unwrap();
+        let foreign_files = root.join("foreign-files");
+        fs::create_dir_all(&foreign_files).unwrap();
+        fs::write(foreign_files.join("notes.txt"), "keep").unwrap();
+        fs::create_dir_all(foreign_files.join(".ccpanes")).unwrap();
+        fs::write(foreign_files.join(".ccpanes/system-prompt.json"), "{}").unwrap();
+
+        // 刚建的：保留期内，不收
+        let (removed, failed) = collect_for_uninstall_at(&root, std::time::SystemTime::now());
+        assert!(removed.is_empty() && failed.is_empty());
+
+        let later = std::time::SystemTime::now() + RETIRED_STAGING_RETENTION * 2;
+        let (mut removed, failed) = collect_for_uninstall_at(&root, later);
+        removed.sort();
+        assert_eq!(removed, vec![hooks_only.clone(), prompt_only.clone()]);
+        assert!(failed.is_empty());
+        assert!(foreign_hooks.is_dir());
+        assert!(foreign_files.join("notes.txt").is_file());
     }
 }

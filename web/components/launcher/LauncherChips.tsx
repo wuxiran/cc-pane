@@ -60,7 +60,7 @@ function ToggleChip({
 export default function LauncherChips({ draft, onChange }: LauncherChipsProps) {
   const { t } = useTranslation("launcher");
   const { tools } = useCliTools();
-  const support = resolveLaunchOptionSupport(draft.cliTool, tools);
+  const support = resolveLaunchOptionSupport(draft.cliTool, tools, draft.environment);
   const capabilities = tools.find((tool) => tool.id === draft.cliTool)?.capabilities;
   // 禁 MCP 按能力位门控，口径同 resolveLaunchOptionSupport：字段缺失 = 支持，显式 false 才是真信号。
   // docs/104：pi/omp/jcode 接入 MCP 后「禁 MCP」对三者可用。YOLO 已移到启动器主表单（LauncherCliRow）。

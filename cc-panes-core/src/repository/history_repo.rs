@@ -1,5 +1,5 @@
 use crate::repository::Database;
-use crate::services::should_retain_incoming;
+use crate::services::{should_replace_source, should_retain_incoming};
 use crate::utils::simplify_opt_path_str;
 use chrono::Utc;
 use rusqlite::OptionalExtension;
@@ -458,6 +458,8 @@ impl HistoryRepository {
         Ok(Some(id))
     }
 
+    /// SessionStart hook 回报会话启动（来源 `hook`）。只返回命中的记录 id，见
+    /// [`Self::update_session_started_with_result`]。
     #[allow(clippy::too_many_arguments)]
     pub fn update_session_started(
         &self,
@@ -469,11 +471,67 @@ impl HistoryRepository {
         wsl_distro: Option<&str>,
         launch_cwd: Option<&str>,
     ) -> Result<Option<i64>, String> {
+        self.update_session_started_with_result(
+            launch_id,
+            pty_session_id,
+            resume_session_id,
+            cli_tool,
+            runtime_kind,
+            wsl_distro,
+            launch_cwd,
+        )
+        .map(|result| result.map(|result| result.record_id))
+    }
+
+    /// SessionStart hook 回报会话启动（来源 `hook`，优先级 35）。
+    ///
+    /// PTY / CLI / 运行时 / cwd 等元数据照常更新；resume id 按来源优先级取舍
+    /// （[`should_replace_source`]：`manual` 不被 hook 覆盖，扫描 / 补救类来源被覆盖，同来源
+    /// 刷新）。返回**落库后**的 resume id 与来源，调用方广播时用它，而不是请求里的值。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_session_started_with_result(
+        &self,
+        launch_id: &str,
+        pty_session_id: &str,
+        resume_session_id: &str,
+        cli_tool: &str,
+        runtime_kind: &str,
+        wsl_distro: Option<&str>,
+        launch_cwd: Option<&str>,
+    ) -> Result<Option<SessionStartedUpsertResult>, String> {
+        const SOURCE: &str = "hook";
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         // 入库防线：hook 上报的 cwd 曾是 `\\?\` 污染的主要来源
         let launch_cwd = simplify_opt_path_str(launch_cwd);
-        let affected = conn
-            .execute(
+        let existing = tx
+            .query_row(
+                "SELECT id, resume_session_id, resume_source
+                   FROM launch_history
+                  WHERE project_id = ?1
+                  ORDER BY launched_at DESC, id DESC
+                  LIMIT 1",
+                rusqlite::params![launch_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| {
+                error!(table = "launch_history", launch_id = %launch_id, err = %e, "SQL update_session_started lookup failed");
+                e.to_string()
+            })?;
+        let Some((id, existing_resume, existing_source)) = existing else {
+            return Ok(None);
+        };
+
+        let replace = should_replace_source(existing_source.as_deref(), SOURCE);
+        if replace {
+            tx.execute(
                 "UPDATE launch_history
                  SET pty_session_id = ?1,
                      resume_session_id = ?2,
@@ -481,8 +539,8 @@ impl HistoryRepository {
                      runtime_kind = ?4,
                      wsl_distro = COALESCE(?5, wsl_distro),
                      launch_cwd = COALESCE(?6, launch_cwd),
-                     resume_source = 'hook'
-                 WHERE project_id = ?7",
+                     resume_source = ?7
+                 WHERE project_id = ?8",
                 rusqlite::params![
                     pty_session_id,
                     resume_session_id,
@@ -490,30 +548,48 @@ impl HistoryRepository {
                     runtime_kind,
                     wsl_distro,
                     launch_cwd,
+                    SOURCE,
                     launch_id
                 ],
             )
-            .map_err(|e| {
-                error!(table = "launch_history", launch_id = %launch_id, err = %e, "SQL update_session_started failed");
-                e.to_string()
-            })?;
-
-        if affected == 0 {
-            return Ok(None);
-        }
-
-        let id = conn
-            .query_row(
-                "SELECT id FROM launch_history WHERE project_id = ?1 ORDER BY launched_at DESC LIMIT 1",
-                rusqlite::params![launch_id],
-                |row| row.get(0),
+        } else {
+            tx.execute(
+                "UPDATE launch_history
+                 SET pty_session_id = ?1,
+                     cli_tool = ?2,
+                     runtime_kind = ?3,
+                     wsl_distro = COALESCE(?4, wsl_distro),
+                     launch_cwd = COALESCE(?5, launch_cwd)
+                 WHERE project_id = ?6",
+                rusqlite::params![
+                    pty_session_id,
+                    cli_tool,
+                    runtime_kind,
+                    wsl_distro,
+                    launch_cwd,
+                    launch_id
+                ],
             )
-            .map_err(|e| {
-                error!(table = "launch_history", launch_id = %launch_id, err = %e, "SQL query session_started record failed");
-                e.to_string()
-            })?;
+        }
+        .map_err(|e| {
+            error!(table = "launch_history", launch_id = %launch_id, err = %e, "SQL update_session_started failed");
+            e.to_string()
+        })?;
+        tx.commit().map_err(|e| e.to_string())?;
 
-        Ok(Some(id))
+        Ok(Some(if replace {
+            SessionStartedUpsertResult {
+                record_id: id,
+                resume_session_id: resume_session_id.to_string(),
+                resume_source: Some(SOURCE.to_string()),
+            }
+        } else {
+            SessionStartedUpsertResult {
+                record_id: id,
+                resume_session_id: existing_resume.unwrap_or_default(),
+                resume_source: existing_source,
+            }
+        }))
     }
 
     /// Clear the identity of a Claude session after `/clear` without treating
@@ -1632,6 +1708,158 @@ mod tests {
             .expect("row exists");
         assert_eq!(found.pty_session_id.as_deref(), Some(pty_session));
         assert_eq!(found.resume_session_id.as_deref(), Some("resume-uuid"));
+    }
+
+    fn launch_with_resume(r: &HistoryRepository, launch_id: &str, pty: &str, source: &str) {
+        r.add_with_pty_session(
+            launch_id,
+            "proj",
+            "/tmp/proj",
+            pty,
+            "antigravity",
+            "local",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("insert");
+        r.update_resume_session_with_source_by_pty(pty, &format!("{source}-id"), source)
+            .expect("seed resume")
+            .expect("row matched");
+    }
+
+    fn stored_resume(r: &HistoryRepository, launch_id: &str) -> (Option<String>, Option<String>) {
+        let found = r.find_by_launch_id(launch_id).unwrap().unwrap();
+        (found.resume_session_id, found.resume_source)
+    }
+
+    /// 审阅 #3：SessionStart hook（35）不能覆盖用户手动指定（40）的 resume id。
+    #[test]
+    fn session_started_hook_does_not_replace_a_manual_resume_id() {
+        let r = repo();
+        launch_with_resume(&r, "launch-manual", "pty-manual", "manual");
+
+        r.update_session_started(
+            "launch-manual",
+            "pty-manual",
+            "hook-id",
+            "antigravity",
+            "local",
+            None,
+            Some("/tmp/proj"),
+        )
+        .expect("update ok")
+        .expect("row matched");
+
+        assert_eq!(
+            stored_resume(&r, "launch-manual"),
+            (Some("manual-id".into()), Some("manual".into()))
+        );
+        // 元数据照常更新
+        let found = r.find_by_launch_id("launch-manual").unwrap().unwrap();
+        assert_eq!(found.launch_cwd.as_deref(), Some("/tmp/proj"));
+    }
+
+    /// 被拒时返回落库后的值（orchestrator 的 `history-updated` 广播用它）。
+    #[test]
+    fn rejected_session_started_reports_the_stored_identity() {
+        let r = repo();
+        launch_with_resume(&r, "launch-report", "pty-report", "manual");
+
+        let stored = r
+            .update_session_started_with_result(
+                "launch-report",
+                "pty-report",
+                "hook-id",
+                "antigravity",
+                "local",
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(stored.resume_session_id, "manual-id");
+        assert_eq!(stored.resume_source.as_deref(), Some("manual"));
+
+        launch_with_resume(&r, "launch-report-2", "pty-report-2", "rollout-scan");
+        let stored = r
+            .update_session_started_with_result(
+                "launch-report-2",
+                "pty-report-2",
+                "hook-id",
+                "codex",
+                "local",
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.resume_session_id, "hook-id");
+        assert_eq!(stored.resume_source.as_deref(), Some("hook"));
+    }
+
+    #[test]
+    fn session_started_hook_replaces_a_backfilled_resume_id() {
+        let r = repo();
+        launch_with_resume(&r, "launch-backfill", "pty-backfill", "backfill");
+
+        r.update_session_started(
+            "launch-backfill",
+            "pty-backfill",
+            "hook-id",
+            "antigravity",
+            "local",
+            None,
+            None,
+        )
+        .expect("update ok")
+        .expect("row matched");
+
+        assert_eq!(
+            stored_resume(&r, "launch-backfill"),
+            (Some("hook-id".into()), Some("hook".into()))
+        );
+    }
+
+    #[test]
+    fn repeated_session_started_hook_is_idempotent() {
+        let r = repo();
+        launch_with_resume(&r, "launch-repeat", "pty-repeat", "rescue");
+        let first = r
+            .update_session_started(
+                "launch-repeat",
+                "pty-repeat",
+                "hook-id",
+                "antigravity",
+                "local",
+                None,
+                None,
+            )
+            .unwrap();
+        let second = r
+            .update_session_started(
+                "launch-repeat",
+                "pty-repeat",
+                "hook-id",
+                "antigravity",
+                "local",
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            stored_resume(&r, "launch-repeat"),
+            (Some("hook-id".into()), Some("hook".into()))
+        );
     }
 
     #[test]

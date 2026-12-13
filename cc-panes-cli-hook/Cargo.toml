@@ -22,3 +22,6 @@ chrono = "0.4"
 ureq = "3"
 url = "2"
 dunce = "1"
+
+[dev-dependencies]
+tempfile = "3"

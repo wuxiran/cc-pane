@@ -1,7 +1,7 @@
 use super::DefaultSkillService;
 use cc_cli_adapters::CliToolRegistry;
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -14,11 +14,22 @@ pub struct UninstallCleanupReport {
 
 pub struct UninstallCleanupService {
     cli_registry: Arc<CliToolRegistry>,
+    /// 本实例的数据目录：数据目录里登记的、项目之外写过的东西（agy hooks 缓存目录、
+    /// 崩溃遗留的每会话 staging）从这里找。
+    data_dir: Option<PathBuf>,
 }
 
 impl UninstallCleanupService {
     pub fn new(cli_registry: Arc<CliToolRegistry>) -> Self {
-        Self { cli_registry }
+        Self {
+            cli_registry,
+            data_dir: None,
+        }
+    }
+
+    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
     }
 
     pub fn cleanup(&self, project_paths: &[String]) -> UninstallCleanupReport {
@@ -55,7 +66,28 @@ impl UninstallCleanupService {
 
         self.cleanup_claude_backup(&mut report);
         self.cleanup_projects(project_paths, &mut report);
+        self.cleanup_data_dir_records(&mut report);
         report
+    }
+
+    /// 项目清单之外写过的东西：agy hooks 缓存（工作空间根 / 显式 cwd，启动时登记）与崩溃遗留、
+    /// 能证明是我们建的每会话 staging。
+    fn cleanup_data_dir_records(&self, report: &mut UninstallCleanupReport) {
+        let Some(data_dir) = self.data_dir.as_deref() else {
+            return;
+        };
+        let (caches, failed) =
+            cc_cli_adapters::antigravity_hooks::cleanup_recorded_hook_caches(data_dir);
+        for path in caches {
+            Self::push_cleaned(report, &path);
+        }
+        report.failed.extend(failed);
+        let (stagings, failed) =
+            cc_cli_adapters::skill_mounts::collect_stagings_for_uninstall(data_dir);
+        for path in stagings {
+            Self::push_cleaned(report, &path);
+        }
+        report.failed.extend(failed);
     }
 
     /// WSL 侧注入回收：trust（codex config.toml）与 skill（codex skills /
@@ -383,5 +415,25 @@ mod tests {
         assert!(report.cleaned.is_empty());
         assert_eq!(report.failed.len(), 1);
         assert_eq!(fs::read_to_string(settings_path).unwrap(), "{not-json");
+    }
+
+    /// 审阅 #8：项目清单之外的 agy hooks 缓存（工作空间根）卸载时也清掉。
+    #[test]
+    fn recorded_antigravity_cache_dirs_are_cleaned() {
+        let data = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let cache = cc_cli_adapters::antigravity_hooks::project_hooks_cache_path(workspace.path());
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        fs::write(&cache, "{}").unwrap();
+        cc_cli_adapters::antigravity_hooks::record_hook_cache_dir(data.path(), workspace.path());
+
+        let service = UninstallCleanupService::new(Arc::new(CliToolRegistry::new()))
+            .with_data_dir(data.path().to_path_buf());
+        let mut report = UninstallCleanupReport::default();
+        service.cleanup_data_dir_records(&mut report);
+
+        assert_eq!(report.cleaned, vec![cache.to_string_lossy().to_string()]);
+        assert!(!cache.exists());
+        assert!(report.failed.is_empty());
     }
 }

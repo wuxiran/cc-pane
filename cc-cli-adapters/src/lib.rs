@@ -13,6 +13,7 @@ pub use session_fork::{
 };
 
 mod antigravity;
+pub mod antigravity_hooks;
 pub mod antigravity_mcp;
 mod atomic_file;
 mod claude;
@@ -46,7 +47,8 @@ pub mod skill_mounts;
 pub use antigravity::{
     antigravity_provider_args, AntigravityAdapter, ANTIGRAVITY_API_KEY_SETTINGS,
     ANTIGRAVITY_EXECUTABLE, ANTIGRAVITY_GEMINI_DIR_FLAG, ANTIGRAVITY_INITIAL_PROMPT_FLAG,
-    ANTIGRAVITY_RESUME_FLAG, ANTIGRAVITY_SETTINGS_FLAG, ANTIGRAVITY_YOLO_FLAG,
+    ANTIGRAVITY_LAUNCH_CWD_ENV, ANTIGRAVITY_RESUME_FLAG, ANTIGRAVITY_SETTINGS_FLAG,
+    ANTIGRAVITY_YOLO_FLAG,
 };
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
@@ -1413,6 +1415,17 @@ pub const REGISTERED_ROOTS_OPTION: &str = "__ccpanesRegisteredRoots";
 /// (only set when it differs from the workspace / project fallback). Read via
 /// [`CliAdapterContext::launch_dir`].
 pub const LAUNCH_CWD_OPTION: &str = "__ccpanesLaunchCwd";
+
+/// Internal adapter option: outcome of the launch-time project hook sync into
+/// [`CliAdapterContext::launch_dir`] — `"synced"`, `"skipped"` (the launch profile turned hook
+/// sync off) or `"failed"` (error / timeout). Adapters that materialize hooks per session
+/// (Antigravity) must not reuse a cache the sync did not just confirm.
+pub const PROJECT_HOOKS_SYNC_OPTION: &str = "__ccpanesProjectHooksSync";
+
+/// Internal adapter option: absolute path of the `cc-panes-cli-hook` binary of the running
+/// install. Adapters that generate hook commands at build time read it here instead of keeping
+/// a path in a cache that outlives upgrades.
+pub const HOOK_BINARY_OPTION: &str = "__ccpanesHookBinary";
 
 /// 会话常驻的 ccpanes MCP core 工具（docs/103）。
 /// `/mcp` 只暴露这些；Codex 再用 `enabled_tools` 做客户端白名单。
