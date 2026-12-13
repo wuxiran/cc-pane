@@ -111,6 +111,46 @@ fn only_declared_modules_are_collected() {
 }
 
 #[test]
+fn declared_files_include_test_modules_but_not_strays() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "root/mod.rs",
+        "mod a;\n\
+         #[cfg(test)]\n\
+         mod fixtures;\n\
+         // mod commented_out;\n",
+    );
+    write(root, "root/a.rs", "mod b;\n");
+    write(root, "root/a/b.rs", "fn nested() {}\n");
+    write(root, "root/fixtures.rs", "fn fixture() {}\n");
+    write(root, "root/commented_out.rs", "fn ghost() {}\n");
+    write(root, "root/x/stray.rs", "fn stray() {}\n");
+
+    let mut declared: Vec<String> = scan::declared_files(&root.join("root/mod.rs"))
+        .iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        })
+        .collect();
+    declared.sort();
+    assert_eq!(
+        declared,
+        [
+            "root/a.rs",
+            "root/a/b.rs",
+            "root/fixtures.rs",
+            "root/mod.rs"
+        ]
+    );
+}
+
+#[test]
 fn route_calls_capture_methods_multiline_and_qualified_consts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -30,6 +30,33 @@ pub(super) fn scan_module_tree(root: &Path) -> Vec<ScannedModule> {
     out
 }
 
+/// 从 `root` 出发经模块声明可达的**全部**文件，含 `#[cfg(test)]` 模块载入的文件
+/// （只去注释、不剔测试项）。用来区分「测试专用文件」与「目录里没被声明的游离文件」。
+pub(super) fn declared_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk_declared(root, child_dir_of(root, false), &mut out);
+    out
+}
+
+fn walk_declared(path: &Path, child_dir: PathBuf, out: &mut Vec<PathBuf>) {
+    let source = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+        .replace("\r\n", "\n");
+    let ast = syn::parse_file(&blank_comments(&source))
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    let file_dir = path
+        .parent()
+        .expect("source file has a parent dir")
+        .to_path_buf();
+    let mut children = Vec::new();
+    collect_mod_decls(&ast.items, &file_dir, &child_dir, false, &[], &mut children);
+    out.push(path.to_path_buf());
+    for (child, _, by_path_attr) in children {
+        let grandchild_dir = child_dir_of(&child, by_path_attr);
+        walk_declared(&child, grandchild_dir, out);
+    }
+}
+
 /// 文件内 `mod x;` 的查找目录：`mod.rs`/`lib.rs`/`main.rs` 与 `#[path]` 载入的文件
 /// 是目录所有者（同目录）；其余 `foo.rs` 查 `foo/`。
 fn child_dir_of(file: &Path, loaded_by_path_attr: bool) -> PathBuf {

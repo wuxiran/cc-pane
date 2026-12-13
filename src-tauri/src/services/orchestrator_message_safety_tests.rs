@@ -163,7 +163,7 @@ async fn waiting_input_reports_survive_redelivery_and_flush_once_after_idle() {
     let result = send_worker_report_to_leader_with_attempt(runtime.clone(), worker, 0).await;
     assert!(result.queued);
     assert!(!result.sent);
-    let queued_at = runtime.pending_worker_reports.lock().unwrap()[sid][0].queued_at;
+    let queued_at = runtime.pending_worker_reports.lock().unwrap()[sid][0].queued_at();
 
     scan_pending_reports_once(&runtime).await;
     flush_pending_reports(runtime.clone(), sid.to_string()).await;
@@ -178,7 +178,7 @@ async fn waiting_input_reports_survive_redelivery_and_flush_once_after_idle() {
         let queue = runtime.pending_worker_reports.lock().unwrap();
         assert_eq!(queue[sid].len(), 1);
         assert_eq!(
-            queue[sid][0].queued_at, queued_at,
+            queue[sid][0].queued_at(), queued_at,
             "requeue must retain the TTL origin"
         );
     }
