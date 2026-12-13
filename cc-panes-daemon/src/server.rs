@@ -575,7 +575,11 @@ pub struct PartialCreateSessionRequest {
     pub expected_saved_session_id: Option<String>,
     #[serde(default)]
     pub launch_claude: bool,
-    #[serde(default)]
+    /// 严格解析：未知 id 报错，不回落到 Claude（见 core `deserialize_live_cli_tool`）。
+    #[serde(
+        default,
+        deserialize_with = "cc_panes_core::models::deserialize_live_cli_tool"
+    )]
     pub cli_tool: CliTool,
     pub resume_id: Option<String>,
     #[serde(default)]
@@ -2147,6 +2151,32 @@ pub async fn wait_for_shutdown(mut shutdown_rx: watch::Receiver<bool>) {
 
 #[cfg(test)]
 mod tests {
+
+    /// 未知 CLI id 经 flatten 进来的实时启动请求也必须报错，不能回落到 Claude
+    /// （旧 daemon 收到新 UI 的新 CLI 时的场景）；老客户端只发 launchClaude 仍然可用。
+    #[test]
+    fn create_session_request_rejects_unknown_cli_tool() {
+        let error = serde_json::from_value::<super::CreateSessionRequest>(serde_json::json!({
+            "projectPath": "/tmp/project",
+            "launchClaude": true,
+            "cliTool": "some-future-cli",
+        }))
+        .err()
+        .expect("unknown cliTool must be rejected")
+        .to_string();
+        assert!(
+            error.contains("unknown CLI tool 'some-future-cli'"),
+            "{error}"
+        );
+
+        let legacy = serde_json::from_value::<super::CreateSessionRequest>(serde_json::json!({
+            "projectPath": "/tmp/project",
+            "launchClaude": true,
+        }))
+        .expect("legacy launchClaude request");
+        assert_eq!(legacy.core.cli_tool, super::CliTool::None);
+        assert!(legacy.core.launch_claude);
+    }
 
     /// 跨侧契约：app 侧 control link 发的 hiddenSessions JSON 必须能被这里
     /// 解析（两边各自演进时这条测试是唯一的形状锁）。

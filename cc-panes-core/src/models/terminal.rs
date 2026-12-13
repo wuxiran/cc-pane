@@ -76,6 +76,29 @@ impl<'de> Deserialize<'de> for CliTool {
     }
 }
 
+/// 实时启动请求专用的**严格** `cli_tool` 反序列化。
+///
+/// `CliTool` 自身的 `Deserialize` 对未知 id 宽松回退到 `None`，这是给持久化数据
+/// （启动历史、保存的布局、设置）用的。但启动请求里 `None` + `launch_claude=true`
+/// 会被 `effective_cli_tool` 解释成 Claude——于是一个不认识新 CLI（如 kiro / fx）
+/// 的旧 daemon / 旧 app 会把它静默启动成 Claude。实时请求里未知 id 必须报错。
+///
+/// 仍然接受：缺字段（由 `#[serde(default)]` 处理）、`null`、空串、`"none"`
+/// ——都视为 `CliTool::None`，保持老客户端只发 `launchClaude` 的兼容行为。
+pub fn deserialize_live_cli_tool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CliTool, D::Error> {
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None | Some("") => Ok(CliTool::None),
+        Some(id) => CliTool::from_id(id).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "unknown CLI tool '{id}' - this daemon/app version may be older than the UI; \
+                 update or restart cc-panes (and its daemon) before launching it"
+            ))
+        }),
+    }
+}
+
 #[cfg(test)]
 mod cli_tool_id_tests {
     use super::CliTool;
@@ -120,6 +143,94 @@ mod cli_tool_id_tests {
             serde_json::from_str::<CliTool>("\"glm\"").ok(),
             Some(CliTool::None)
         );
+    }
+
+    /// 持久化数据形态（普通 `CliTool` 字段）对未知 id 仍然宽松，整条记录照常加载。
+    #[test]
+    fn persisted_records_with_unknown_cli_id_still_load() {
+        #[derive(serde::Deserialize)]
+        struct PersistedRecord {
+            #[serde(default)]
+            cli_tool: CliTool,
+            label: String,
+        }
+        let record: PersistedRecord =
+            serde_json::from_str(r#"{"cli_tool":"some-future-cli","label":"x"}"#).unwrap();
+        assert_eq!(record.cli_tool, CliTool::None);
+        assert_eq!(record.label, "x");
+    }
+}
+
+#[cfg(test)]
+mod live_cli_tool_tests {
+    use super::{CliTool, CreateSessionRequest};
+
+    fn parse(extra: serde_json::Value) -> Result<CreateSessionRequest, serde_json::Error> {
+        let mut value = serde_json::json!({
+            "projectPath": "/tmp/project",
+            "cols": 80,
+            "rows": 24,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value)
+    }
+
+    #[test]
+    fn known_cli_id_is_accepted() {
+        let request = parse(serde_json::json!({ "cliTool": "codex" })).unwrap();
+        assert_eq!(request.cli_tool, CliTool::Codex);
+        assert_eq!(request.effective_cli_tool(), CliTool::Codex);
+    }
+
+    /// 老客户端只发 `launchClaude`：缺字段 / null / 空串 / "none" 都要照旧落到 Claude。
+    #[test]
+    fn absent_or_empty_cli_tool_with_launch_claude_still_means_claude() {
+        for extra in [
+            serde_json::json!({ "launchClaude": true }),
+            serde_json::json!({ "launchClaude": true, "cliTool": null }),
+            serde_json::json!({ "launchClaude": true, "cliTool": "" }),
+            serde_json::json!({ "launchClaude": true, "cliTool": "none" }),
+        ] {
+            let request = parse(extra.clone()).unwrap();
+            assert_eq!(request.cli_tool, CliTool::None, "{extra}");
+            assert_eq!(request.effective_cli_tool(), CliTool::Claude, "{extra}");
+        }
+        let plain_shell = parse(serde_json::json!({})).unwrap();
+        assert_eq!(plain_shell.effective_cli_tool(), CliTool::None);
+    }
+
+    /// 旧 daemon 收到新 UI 的新 CLI：必须报错，不能静默启动成 Claude。
+    #[test]
+    fn unknown_cli_id_in_live_request_is_rejected_not_claude() {
+        let error = parse(serde_json::json!({
+            "launchClaude": true,
+            "cliTool": "some-future-cli",
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("unknown CLI tool 'some-future-cli'"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains("older than the UI"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// 序列化对称：`CliTool::None` 写成 "none"，再读回仍是 None（daemon_client → daemon 往返）。
+    #[test]
+    fn serialized_request_round_trips_through_strict_parser() {
+        for cli_tool in CliTool::ALL {
+            let mut request = parse(serde_json::json!({ "launchClaude": true })).unwrap();
+            request.cli_tool = *cli_tool;
+            let json = serde_json::to_value(&request).unwrap();
+            let back: CreateSessionRequest = serde_json::from_value(json).unwrap();
+            assert_eq!(back.cli_tool, *cli_tool);
+        }
     }
 }
 
@@ -171,7 +282,8 @@ pub struct CreateSessionRequest {
     pub expected_saved_session_id: Option<String>,
     #[serde(default)]
     pub launch_claude: bool,
-    #[serde(default)]
+    /// 实时请求严格解析：未知 id 报错而不是回落到 Claude（见 `deserialize_live_cli_tool`）。
+    #[serde(default, deserialize_with = "deserialize_live_cli_tool")]
     pub cli_tool: CliTool,
     pub resume_id: Option<String>,
     #[serde(default)]
