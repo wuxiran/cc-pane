@@ -607,7 +607,7 @@ impl McpToolHandler {
         let session_id = match create_launch_session(
             self.state.terminal_backend.clone(),
             Some(self.state.session_restore_service.clone()),
-            Some(self.state.app_handle.clone()),
+            self.state.session_creator.clone(),
             request,
             None,
             PASTE_READY_WAIT_TIMEOUT,

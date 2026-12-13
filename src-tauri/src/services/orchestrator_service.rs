@@ -68,6 +68,8 @@ mod report_delivery_cache;
 mod reports;
 #[path = "orchestrator_service/admin/runner_tools.rs"]
 mod runner_tools;
+#[path = "orchestrator_service/session_ports.rs"]
+mod session_ports;
 #[path = "orchestrator_service/ssh_machine_tools.rs"]
 mod ssh_machine_tools;
 #[path = "orchestrator_service/session/status_wait.rs"]
@@ -109,6 +111,7 @@ use params_session::*;
 use report_delivery_cache::{FailedReportCache, ReportDeliveryKey, SentReportCache};
 use reports::*;
 pub use reports::{PendingReportMap, PendingWorkerReport};
+use session_ports::*;
 use status_wait::*;
 use tab_messaging::McpMessageTabParams;
 use task_status::*;
@@ -710,6 +713,8 @@ pub struct AppState {
     /// hook 驱动的会话状态机（阶段 2.2 引入）
     pub session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
     pub app_handle: AppHandle,
+    /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
+    session_creator: Arc<dyn SessionCreator>,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     /// 简易频率限制：最近请求时间戳
@@ -1071,6 +1076,7 @@ impl OrchestratorService {
             start_locks,
             session_state_machine: self.session_state_machine.clone(),
             app_handle: app_handle.clone(),
+            session_creator: Arc::new(TauriSessionCreator::new(app_handle.clone())),
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
             last_request_times: Arc::new(Mutex::new(Vec::new())),
@@ -2689,7 +2695,7 @@ impl McpToolHandler {
         let (session_id, resolved_model_id, resolved_provider) = match create_launch_session(
             self.state.terminal_backend.clone(),
             Some(self.state.session_restore_service.clone()),
-            Some(self.state.app_handle.clone()),
+            self.state.session_creator.clone(),
             create_request,
             prompt_delivery.deferred_prompt,
             PASTE_READY_WAIT_TIMEOUT,
@@ -2776,25 +2782,27 @@ impl McpToolHandler {
         // 也不走 GUI 的 startLaunchHistoryBackfill。这里补一个后端兜底回填：扫
         // ~/.codex/sessions 反查刚生成的 rollout id 回填 + emit history-updated，让 reload
         // 能自动恢复。仅新会话（无 resume_id）需要；resume 启动本就带 id。
-        if cli_tool == CliTool::Codex
-            && params.resume_id.is_none()
-            && matches!(runtime.kind.as_str(), "local" | "wsl")
-        {
+        if needs_codex_launch_history_backfill(
+            cli_tool,
+            params.resume_id.as_deref(),
+            runtime.kind.as_str(),
+        ) {
             // Match the actual launch directory; detection normalizes Windows/UNC/POSIX
             // representations without replacing workspace configuration metadata.
             let backfill_workspace_path = Some(launch_cwd.clone());
-            tauri::async_runtime::spawn(crate::services::run_launch_history_backfill(
-                self.state.app_handle.clone(),
+            self.state.session_creator.spawn_launch_history_backfill(
                 self.state.launch_history_service.clone(),
-                child_launch_id.clone(),
-                session_id.clone(),
-                "codex".to_string(),
-                runtime.kind.as_str().to_string(),
-                wsl_distro.map(|s| s.to_string()),
-                params.project_path.clone(),
-                backfill_workspace_path,
-                backfill_after_ts.clone(),
-            ));
+                LaunchHistoryBackfillRequest {
+                    launch_id: child_launch_id.clone(),
+                    pty_session_id: session_id.clone(),
+                    cli_tool: "codex".to_string(),
+                    runtime_kind: runtime.kind.as_str().to_string(),
+                    wsl_distro: wsl_distro.map(|s| s.to_string()),
+                    project_path: params.project_path.clone(),
+                    workspace_path: backfill_workspace_path,
+                    after_ts: backfill_after_ts.clone(),
+                },
+            );
         }
 
         // 通知前端
@@ -3845,7 +3853,7 @@ async fn handle_launch_task(
     let (session_id, resolved_model_id, resolved_provider) = match create_launch_session(
         state.terminal_backend.clone(),
         Some(state.session_restore_service.clone()),
-        Some(state.app_handle.clone()),
+        state.session_creator.clone(),
         create_request,
         prompt_delivery.deferred_prompt,
         PASTE_READY_WAIT_TIMEOUT,
@@ -5419,7 +5427,7 @@ async fn wait_for_paste_ready(
 async fn create_launch_session(
     terminal_backend: Arc<TerminalBackendState>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    app_handle: Option<tauri::AppHandle>,
+    session_creator: Arc<dyn SessionCreator>,
     mut request: CoreCreateSessionRequest,
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
@@ -5428,7 +5436,7 @@ async fn create_launch_session(
         create_backend_session_with_deadline(
             terminal_backend.clone(),
             session_restore_service.clone(),
-            app_handle.clone(),
+            session_creator.clone(),
             request.clone(),
         )
         .await?;
@@ -5460,7 +5468,7 @@ async fn create_launch_session(
         create_backend_session_with_deadline(
             terminal_backend,
             session_restore_service,
-            app_handle,
+            session_creator,
             request,
         )
         .await?;
@@ -5481,7 +5489,7 @@ struct ResolvedLaunchProvider {
 async fn create_backend_session_with_deadline(
     terminal_backend: Arc<TerminalBackendState>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    app_handle: Option<tauri::AppHandle>,
+    session_creator: Arc<dyn SessionCreator>,
     request: CoreCreateSessionRequest,
 ) -> std::result::Result<
     (
@@ -5496,10 +5504,9 @@ async fn create_backend_session_with_deadline(
     let launch_id = request.launch_id.clone();
     let mut observation_request = request.clone();
     let recover_state = terminal_backend.clone();
-    let recover_handle = app_handle.clone();
-    let mut create_task = tokio::task::spawn_blocking(move || match recover_handle {
-        Some(handle) => recover_state
-            .create_session_with_recovery(&handle, request)
+    let mut create_task = tokio::task::spawn_blocking(move || {
+        session_creator
+            .create_session(&recover_state, request)
             .map(|created| {
                 (
                     created.session_id,
@@ -5512,25 +5519,7 @@ async fn create_backend_session_with_deadline(
                     },
                 )
             })
-            .map_err(|error| error.to_string()),
-        None => {
-            let backend = recover_state.backend();
-            backend
-                .create_session_with_outcome(request)
-                .map(|outcome| {
-                    (
-                        outcome.session_id,
-                        backend,
-                        outcome.reused_existing,
-                        outcome.resolved_model_id,
-                        ResolvedLaunchProvider {
-                            provider_id: outcome.resolved_provider_id,
-                            account_id: outcome.resolved_account_id,
-                        },
-                    )
-                })
-                .map_err(|error| error.to_string())
-        }
+            .map_err(|error| error.to_string())
     });
 
     match tokio::time::timeout(CREATE_LAUNCH_DEADLINE, &mut create_task).await {
@@ -5741,7 +5730,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5776,7 +5765,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5805,7 +5794,7 @@ mod tests {
         let error = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5939,7 +5928,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             None,
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             Some("first\nsecond".to_string()),
             std::time::Duration::ZERO,
@@ -5972,7 +5961,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             None,
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             Some("first\nsecond".to_string()),
             std::time::Duration::ZERO,

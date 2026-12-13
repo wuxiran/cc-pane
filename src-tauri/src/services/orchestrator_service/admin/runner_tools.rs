@@ -309,7 +309,7 @@ pub(super) trait RunnerTerminal {
 pub(super) struct AppRunnerTerminal {
     backend: Arc<TerminalBackendState>,
     session_restore_service: Arc<SessionRestoreService>,
-    app_handle: tauri::AppHandle,
+    session_creator: Arc<dyn SessionCreator>,
 }
 
 impl RunnerTerminal for AppRunnerTerminal {
@@ -349,8 +349,8 @@ impl RunnerTerminal for AppRunnerTerminal {
             wsl: runtime.wsl.clone(),
         };
         let created = self
-            .backend
-            .create_session_with_recovery(&self.app_handle, request.clone())
+            .session_creator
+            .create_session(&self.backend, request.clone())
             .map_err(|e| e.to_string())?;
         // runner 就是一条普通 PTY 会话，同样需要出生凭证，否则重启后接管不了。
         cc_panes_core::services::persist_created_session_or_cleanup(
@@ -412,7 +412,7 @@ pub(super) async fn start_runner_coordinator(
     let terminal = AppRunnerTerminal {
         backend: app_state.terminal_backend.clone(),
         session_restore_service: app_state.session_restore_service.clone(),
-        app_handle: app_state.app_handle.clone(),
+        session_creator: app_state.session_creator.clone(),
     };
     start_runner_coordinator_with_terminal(
         profile,
