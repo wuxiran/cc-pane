@@ -1101,15 +1101,16 @@ pub async fn get_terminal_flow_diagnostics(
         .map_err(|error| AppError::from(error.to_string()))
 }
 
-/// 脱敏网关的会话统计（docs/117）：只有计数，不含原文。`None` = 该会话不经网关
-/// （或旧 daemon 没有这条路由）。
+/// 脱敏网关的会话路由状态与统计（docs/117）：只有计数，不含原文。三态——
+/// `routed`（附统计）/ `notRouted`（后端确认没登记）/ `unknown`（旧 daemon、读取失败、
+/// 远程设备会话等答不了的情况，前端不得当成未路由）。
 #[tauri::command]
 pub async fn get_terminal_redaction_stats(
     service: State<'_, Arc<TerminalBackendState>>,
     session_id: String,
-) -> AppResult<Option<cc_panes_core::services::redact_gateway::RedactionStats>> {
+) -> AppResult<cc_panes_core::services::redact_gateway::RedactionRouteStatus> {
     let backend = service.backend();
-    tauri::async_runtime::spawn_blocking(move || backend.get_redaction_stats(&session_id))
+    tauri::async_runtime::spawn_blocking(move || backend.get_redaction_status(&session_id))
         .await
         .map_err(|error| AppError::from(error.to_string()))
 }

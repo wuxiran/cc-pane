@@ -5,7 +5,6 @@
 // 选中态是中性浮起面：accent 蓝只表示「运行中」，accent 描边只留给拖放落点。
 import { FoldHorizontal, Pencil, Pin, Rows2, Rows3, Star, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useDndContext } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -116,10 +115,9 @@ export default function SortableLayoutTab({
       data: { type: "layout", layoutId: layout.id, kind: layout.kind },
     });
 
-  // 面板区的 tab 与布局条共用同一个 DndContext，所以这里能看到「正在拖 tab」。
-  // 星标布局装不了终端 tab，当前布局落回自己是空操作——两者都不给反馈。
-  const { active } = useDndContext();
-  const draggingTab = active?.data.current?.type === "tab";
+  // 「正在拖终端 tab」读 DndPaneProvider 写入的布尔标志：订阅 useDndContext 会让每张卡片
+  // 在每次指针移动时重渲染。星标布局装不了终端 tab，当前布局落回自己是空操作——两者都不给反馈。
+  const draggingTab = usePaneEdgeDropStore((s) => s.draggingTab);
   const reserved = layout.kind === "starred";
   const canAcceptTab = draggingTab && !reserved && !selected;
   const dropState = canAcceptTab

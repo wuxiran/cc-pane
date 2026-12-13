@@ -1,6 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import {
   DndContext,
+  type CollisionDetection,
   DragOverlay,
   PointerSensor,
   useSensor,
@@ -19,8 +20,13 @@ import type { Tab } from "@/types";
 import { devDebugLog } from "@/utils/devLogger";
 import { resolveDndDrop } from "./paneDndRouting";
 import { detectPaneDropCollisions } from "./layoutDropVisibility";
-import { dropOnLayoutStrip } from "@/components/layoutbar/layoutGroupCommands";
-import { layoutDropZone, type LayoutDropZone } from "@/components/layoutbar/layoutStripReorder";
+import { dropOnLayoutStrip, layoutDropHintFor } from "@/components/layoutbar/layoutGroupCommands";
+import {
+  layoutDropZone,
+  type LayoutDropZone,
+  type LayoutStripDragNode,
+} from "@/components/layoutbar/layoutStripReorder";
+import type { LayoutDropHint } from "@/stores/usePaneEdgeDropStore";
 
 interface DndPaneProviderProps {
   children: React.ReactNode;
@@ -29,6 +35,7 @@ interface DndPaneProviderProps {
 const DND_DEBUG = import.meta.env.DEV;
 
 type ZoneEvent = Pick<DragMoveEvent, "active" | "over" | "activatorEvent" | "delta">;
+type PointerCoordinates = Parameters<CollisionDetection>[0]["pointerCoordinates"];
 
 function stripNodeKind(type: unknown): "layout" | "group" | null {
   if (type === "layout") return "layout";
@@ -39,15 +46,37 @@ function stripNodeKind(type: unknown): "layout" | "group" | null {
 /**
  * 拖布局 / 组头时的命中区（前 / 合并 / 后），按指针横坐标落在目标矩形的位置算。
  * 拖终端 tab 时恒为 null——合并命中区只对布局生效。
+ *
+ * 指针坐标优先取碰撞检测收到的 pointerCoordinates：它与 over.rect 同为当前视口坐标。
+ * 不能用「起点 + delta」：dnd-kit 6.3.1 的 delta 含滚动补偿，而 over.rect 已按滚动
+ * 重新测量，拖动中横向滚动布局条时滚动量会被算两遍（卡片正中被判成「后」）。
  */
-function layoutZoneOf(event: ZoneEvent): LayoutDropZone | null {
+function layoutZoneOf(event: ZoneEvent, pointer: PointerCoordinates): LayoutDropZone | null {
   const { active, over, activatorEvent, delta } = event;
   const activeKind = stripNodeKind(active.data.current?.type);
   const overKind = stripNodeKind(over?.data.current?.type);
   if (!activeKind || !overKind || !over || active.id === over.id) return null;
   const startX = activatorEvent && "clientX" in activatorEvent ? (activatorEvent as PointerEvent).clientX : null;
-  const pointerX = startX === null ? over.rect.left + over.rect.width / 2 : startX + delta.x;
+  const pointerX = pointer?.x
+    ?? (startX === null ? over.rect.left + over.rect.width / 2 : startX + delta.x);
   return layoutDropZone(pointerX, over.rect, activeKind, overKind);
+}
+
+function stripNodeOf(node: { id: string | number; data: { current?: Record<string, unknown> } }): LayoutStripDragNode | null {
+  const data = node.data.current;
+  if (data?.type === "layout") return { kind: "layout", id: (data.layoutId as string | undefined) ?? String(node.id) };
+  if (data?.type === "layout-group" && typeof data.groupId === "string") return { kind: "group", groupId: data.groupId };
+  return null;
+}
+
+/** 当前拖动的落点提示（onDragMove / onDragOver 共用，换目标的那一帧也立即更新）。 */
+function layoutHintOf(event: ZoneEvent, pointer: PointerCoordinates): LayoutDropHint | null {
+  const zone = layoutZoneOf(event, pointer);
+  if (!zone || !event.over) return null;
+  const active = stripNodeOf(event.active);
+  const over = stripNodeOf(event.over);
+  if (!active || !over) return null;
+  return layoutDropHintFor(active, over, String(event.over.id), zone);
 }
 
 function debugDnd(event: string, payload: Record<string, unknown>): void {
@@ -67,6 +96,12 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
   const moveTabToLayoutPane = usePanesStore((s) => s.moveTabToLayoutPane);
 
   const [activeTab, setActiveTab] = useState<Tab | null>(null);
+  // 最近一次碰撞检测的指针坐标（视口坐标）；命中区提示与最终落点共用它。
+  const pointerRef = useRef<PointerCoordinates>(null);
+  const collisionDetection = useCallback<CollisionDetection>((args) => {
+    pointerRef.current = args.pointerCoordinates;
+    return detectPaneDropCollisions(args);
+  }, []);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -93,7 +128,15 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
     }
   }, []);
 
+  const updateLayoutHint = useCallback((event: ZoneEvent) => {
+    const hint = layoutHintOf(event, pointerRef.current);
+    const edgeDrop = usePaneEdgeDropStore.getState();
+    const prev = edgeDrop.layoutHint;
+    if (prev?.overId !== hint?.overId || prev?.zone !== hint?.zone) edgeDrop.setLayoutHint(hint);
+  }, []);
+
   const handleDragOver = useCallback((event: DragOverEvent) => {
+    updateLayoutHint(event);
     // 悬停到边缘落点条 → 通知 Panel 渲染半格分屏预览
     const over = event.over;
     const edgeDrop = usePaneEdgeDropStore.getState();
@@ -107,18 +150,14 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
       return;
     }
     if (edgeDrop.preview) edgeDrop.setPreview(null);
-  }, []);
+  }, [updateLayoutHint]);
 
-  const handleDragMove = useCallback((event: DragMoveEvent) => {
-    const zone = layoutZoneOf(event);
-    const edgeDrop = usePaneEdgeDropStore.getState();
-    const hint = zone && event.over ? { overId: String(event.over.id), zone } : null;
-    const prev = edgeDrop.layoutHint;
-    if (prev?.overId !== hint?.overId || prev?.zone !== hint?.zone) edgeDrop.setLayoutHint(hint);
-  }, []);
+  const handleDragMove = useCallback((event: DragMoveEvent) => updateLayoutHint(event), [updateLayoutHint]);
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event;
+    const pointer = pointerRef.current;
+    pointerRef.current = null;
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
@@ -174,7 +213,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
         break;
       }
       case "layout-strip-drop": {
-        const zone = layoutZoneOf(event) ?? "after";
+        const zone = layoutZoneOf(event, pointer) ?? "after";
         debugDnd("drag.end.layout-strip", { ...action, zone });
         dropOnLayoutStrip(action.active, action.over, zone);
         break;
@@ -183,6 +222,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
   }, [allPanels, moveTab, moveTabToLayoutPane, reorderTabs, t]);
 
   const handleDragCancel = useCallback(() => {
+    pointerRef.current = null;
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
@@ -193,7 +233,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={detectPaneDropCollisions}
+      collisionDetection={collisionDetection}
       onDragStart={handleDragStart}
       onDragOver={handleDragOver}
       onDragMove={handleDragMove}

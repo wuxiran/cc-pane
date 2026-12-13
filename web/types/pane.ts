@@ -40,7 +40,7 @@ export interface LayoutEntry {
 }
 
 /**
- * 布局条手动分组（Chrome 标签组式）。存于 useLayoutUiStore.layoutGroups；
+ * 布局条手动分组（Chrome 标签组式）。存于 useLayoutGroupsStore.layoutGroups；
  * 成员顺序无意义，条内顺序以 layouts 为准。纯函数见 components/layoutbar/layoutGroupModel。
  */
 export interface LayoutGroup {

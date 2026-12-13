@@ -11,6 +11,7 @@ import { openResourceLibrary } from "@/stores/useResourceLibraryStore";
 import { useDescriptionLangStore } from "@/stores/useDescriptionLangStore";
 import { UI_DENSITY_STORAGE_KEY, useDensityStore } from "@/stores/useDensityStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
+import { useLayoutGroupsStore } from "@/stores/useLayoutGroupsStore";
 import { restoreThemeOverridesFromStorage } from "@/stores/useThemeStore";
 import { THEME_OVERRIDES_STORAGE_KEY } from "@/theme/themeOverrides";
 import { runCommandInMainWindowTerminal } from "@/components/providers/accounts/mainWindowTerminal";
@@ -45,6 +46,9 @@ export function useSettingsWindowBridge(): void {
         void useModulePrefsStore.persist.rehydrate();
       } else if (event.key === useDescriptionLangStore.persist.getOptions().name) {
         void useDescriptionLangStore.persist.rehydrate();
+      } else if (event.key === useLayoutGroupsStore.persist.getOptions().name) {
+        // 布局手动分组：另一个窗口改了分组，整包重读，免得本窗口下次写回陈旧分组。
+        void useLayoutGroupsStore.persist.rehydrate();
       }
     };
     window.addEventListener("storage", onStorage);

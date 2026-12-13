@@ -14,6 +14,7 @@ import MainViewSwitcher from "@/components/layout/MainViewSwitcher";
 import AppDialogs from "@/components/layout/AppDialogs";
 import ResponsiveRightDock from "@/components/layout/ResponsiveRightDock";
 import OrchestratorAlertBanner from "@/components/OrchestratorAlertBanner";
+import StorageFallbackBanner from "@/components/StorageFallbackBanner";
 import NotificationCenter from "@/components/notifications/NotificationCenter";
 import UpdateDialog from "@/components/update/UpdateDialog";
 import FeatureTips from "@/components/tips/FeatureTips";
@@ -56,6 +57,8 @@ export default function AppShell({ onOpenTerminal, recentFilesOpen, onCloseRecen
             workspaceName={selectedWorkspace()?.alias || selectedWorkspace()?.name}
           />
         </div>
+        {/* 主库/记忆库退回内存库：常驻告警，确认前不消失（退出即丢数据）。 */}
+        <StorageFallbackBanner />
         {/* 主区域：ActivityBar | Sidebar/Todo | 主内容区 */}
         <div className="min-w-0 flex-1 flex overflow-hidden relative z-[1]">
           <div className="h-full shrink-0">

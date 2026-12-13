@@ -459,13 +459,21 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let memory_db_path =
         app_paths.memory_db_path(loaded_settings.general.memory_db_path.as_deref());
     info!(path = %memory_db_path.display(), "memory db resolved");
-    let memory_service = Arc::new(MemoryService::new(memory_db_path).unwrap_or_else(|error| {
-        tracing::error!(
-            "MemoryService init failed: {}, using in-memory fallback",
-            error
-        );
-        MemoryService::new_memory().expect("MemoryService fallback failed")
-    }));
+    let memory_service = Arc::new(
+        MemoryService::new(memory_db_path.clone()).unwrap_or_else(|error| {
+            tracing::error!(
+                path = %memory_db_path.display(),
+                "MemoryService init failed: {}, using IN-MEMORY fallback: memories will NOT be saved",
+                error
+            );
+            state::STORAGE_HEALTH.record_fallback(
+                cc_panes_core::models::storage_health::StorageComponent::Memory,
+                &memory_db_path,
+                &error,
+            );
+            MemoryService::new_memory().expect("MemoryService fallback failed")
+        }),
+    );
     let user_skill_service = Arc::new(UserSkillService::new(app_paths.user_skills_dir()));
     let skill_library_service = Arc::new(cc_panes_core::services::SkillLibraryService::new(
         &app_paths,
@@ -820,7 +828,9 @@ mod tests {
         let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(db.clone()))));
         BackendConfig {
             app_paths: app_paths.clone(),
-            settings_service: Arc::new(SettingsService::new()),
+            settings_service: Arc::new(SettingsService::new_with_config_path(
+                std::path::Path::new(&root).join("config.toml"),
+            )),
             provider_service: Arc::new(ProviderService::new(
                 std::path::Path::new(&root).join("providers.json"),
             )),

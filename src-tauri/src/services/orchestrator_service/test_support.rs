@@ -315,7 +315,7 @@ pub(super) async fn run_launch_timeout(reused_existing: bool) -> (String, Vec<Re
     let mut launch = tokio::spawn(create_backend_session_with_deadline(
         state,
         None,
-        None,
+        backend_session_creator(),
         launch_prompt_test_request(),
     ));
 
@@ -342,6 +342,44 @@ pub(super) async fn run_launch_timeout(reused_existing: bool) -> (String, Vec<Re
         }
     }
     (error, events)
+}
+
+/// 阶段 2.4 之前 `app_handle: None` 分支的等价物：直接用 AppState 当前后端建会话，
+/// 不经 `create_session_with_recovery`。只替换创建边界，deadline / 回收 / 落库仍走真实路径。
+pub(super) struct BackendSessionCreator;
+
+impl SessionCreator for BackendSessionCreator {
+    fn create_session(
+        &self,
+        terminal: &TerminalBackendState,
+        request: CoreCreateSessionRequest,
+    ) -> cc_panes_core::utils::AppResult<
+        crate::services::terminal_backend_state::CreatedTerminalSession,
+    > {
+        let backend = terminal.backend();
+        let outcome = backend.create_session_with_outcome(request)?;
+        Ok(
+            crate::services::terminal_backend_state::CreatedTerminalSession {
+                session_id: outcome.session_id,
+                backend,
+                reused_existing: outcome.reused_existing,
+                resolved_model_id: outcome.resolved_model_id,
+                resolved_account_id: outcome.resolved_account_id,
+                resolved_provider_id: outcome.resolved_provider_id,
+            },
+        )
+    }
+
+    fn spawn_launch_history_backfill(
+        &self,
+        _launch_history_service: Arc<LaunchHistoryService>,
+        _request: LaunchHistoryBackfillRequest,
+    ) {
+    }
+}
+
+pub(super) fn backend_session_creator() -> Arc<dyn SessionCreator> {
+    Arc::new(BackendSessionCreator)
 }
 
 pub(super) fn launch_prompt_test_request() -> CoreCreateSessionRequest {
@@ -386,6 +424,19 @@ pub(super) struct DirectiveTestBackend {
     pub(super) writes: Mutex<Vec<(String, String)>>,
     pub(super) submits: Mutex<Vec<(String, String)>>,
     pub(super) provenance: Mutex<HashMap<String, cc_panes_core::models::TerminalSessionProvenance>>,
+    /// `apply_hook_status` 的每次写回，按到达顺序。
+    pub(super) hook_status_writes: Mutex<Vec<HookStatusWrite>>,
+    /// 设了它，写回时顺带记下此刻通知端口已收到几次调用（用来断言「先写回、后通知」）。
+    pub(super) notifier_probe: Mutex<Option<Arc<RecordingNotifier>>>,
+}
+
+/// [`DirectiveTestBackend`] 记下的一次 hook 状态写回。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct HookStatusWrite {
+    pub(super) session_id: String,
+    pub(super) status: SessionStatus,
+    /// 写回发生时 `notifier_probe` 已记录的通知数；未设 probe 时为 `None`。
+    pub(super) notifier_calls_before: Option<usize>,
 }
 
 impl DirectiveTestBackend {
@@ -533,6 +584,28 @@ impl TerminalBackend for DirectiveTestBackend {
                 .unwrap_or_else(|error| error.into_inner())
                 .clone(),
         })
+    }
+
+    fn apply_hook_status(
+        &self,
+        session_id: &str,
+        status: SessionStatus,
+    ) -> cc_panes_core::utils::AppResult<()> {
+        let notifier_calls_before = self
+            .notifier_probe
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|notifier| notifier.calls.lock().unwrap().len());
+        self.hook_status_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(HookStatusWrite {
+                session_id: session_id.to_string(),
+                status,
+                notifier_calls_before,
+            });
+        Ok(())
     }
 }
 
@@ -705,3 +778,6 @@ pub(super) fn local_runtime() -> ResolvedLaunchRuntime {
         ssh: None,
     }
 }
+
+pub(super) use super::test_support_app_state::*;
+pub(super) use super::test_support_recording::*;

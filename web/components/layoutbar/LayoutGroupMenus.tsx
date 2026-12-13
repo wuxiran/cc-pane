@@ -11,7 +11,8 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import WorkspaceColorDot from "@/components/sidebar/WorkspaceColorDot";
-import { useLayoutUiStore } from "@/stores";
+import { useShallow } from "zustand/react/shallow";
+import { useLayoutGroupsStore, useLayoutUiStore, usePanesStore } from "@/stores";
 import { WORKSPACE_COLORS, type LayoutGroup, type WorkspaceColor } from "@/types";
 import {
   createLayoutGroupFor,
@@ -21,6 +22,7 @@ import {
   recolorLayoutGroup,
 } from "./layoutGroupCommands";
 import { useLayoutGroupAppearance } from "./useWorkspaceAppearance";
+import { resolveLayoutGroups, stripIdsOf } from "./layoutGroupModel";
 
 const COLOR_LABEL_KEYS = {
   red: "workspaceColorRed",
@@ -46,8 +48,11 @@ function GroupTargetItem({ group, onSelect }: { group: LayoutGroup; onSelect: ()
 /** 布局卡片右键：分组相关菜单项。 */
 export function LayoutCardGroupMenuItems({ layoutId, groupId }: { layoutId: string; groupId: string | null }) {
   const { t } = useTranslation("panes");
-  const groups = useLayoutUiStore((s) => s.layoutGroups);
-  const targets = groups.filter((group) => group.id !== groupId);
+  // 只列条内可见的组（读时规范化后的）：成员全被固定 / 已删除的组选了也是空操作。
+  const stored = useLayoutGroupsStore((s) => s.layoutGroups);
+  const pinnedIds = useLayoutUiStore((s) => s.pinnedLayoutIds);
+  const stripIds = usePanesStore(useShallow((s) => stripIdsOf({ layouts: s.layouts, pinnedIds })));
+  const targets = resolveLayoutGroups(stored, stripIds).filter((group) => group.id !== groupId);
   return (
     <>
       <ContextMenuItem onSelect={() => createLayoutGroupFor(layoutId)}>
@@ -113,8 +118,8 @@ export function LayoutGroupChipMenuItems({
           <ContextMenuItem
             disabled={!group.color}
             aria-label={t("layoutGroupColorReset")}
-            onSelect={() => useLayoutUiStore.getState().setLayoutGroups(
-              useLayoutUiStore.getState().layoutGroups.map((item) =>
+            onSelect={() => useLayoutGroupsStore.getState().setLayoutGroups(
+              useLayoutGroupsStore.getState().layoutGroups.map((item) =>
                 item.id === group.id ? { ...item, color: undefined } : item),
             )}
             className="size-5 justify-center rounded-full p-0"

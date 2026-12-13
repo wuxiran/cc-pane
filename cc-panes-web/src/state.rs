@@ -20,6 +20,12 @@ pub enum TerminalOutputMode {
     Polling,
 }
 
+/// 进程级存储降级登记（记忆库退回内存库时写入），由 `/api/health` 的
+/// `storageDegraded` 字段对外暴露——公开探针只给布尔值，不泄露路径/错误文本。
+pub static STORAGE_HEALTH: std::sync::LazyLock<
+    cc_panes_core::models::storage_health::StorageHealth,
+> = std::sync::LazyLock::new(cc_panes_core::models::storage_health::StorageHealth::new);
+
 /// Shared application state for axum handlers.
 #[derive(Clone)]
 pub struct AppState {

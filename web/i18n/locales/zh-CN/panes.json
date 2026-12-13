@@ -776,6 +776,7 @@
   "searchLayouts": "搜索布局",
   "noMatchingLayouts": "没有匹配的布局",
   "layoutsUngrouped": "未分组",
+  "layoutsPinned": "已固定",
   "pinLayout": "固定",
   "unpinLayout": "取消固定",
   "pinnedLayoutsToRight": "固定区移到右侧",

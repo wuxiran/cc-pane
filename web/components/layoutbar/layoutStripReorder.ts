@@ -12,7 +12,8 @@
 // 规则：
 // - 合并到未分组卡片 → 两者新建一组（拖动者排在目标之后）；合并到组成员 → 加入该组排在目标之后。
 // - 放到未分组卡片前/后 → 拖动者成为未分组（若原本在组里就离组）。
-// - 放到组成员前/后 → 加入该组；唯一例外：放到组最后一个成员之后 = 拖出组尾，落在组后、未分组。
+// - 放到组成员前/后 → 加入该组；唯一例外：放到组最后一个成员（按拖动前算，含被拖者）之后
+//   = 拖出组尾，落在组后、未分组。组尾成员落回前一个成员右侧是原地不动。
 //   从组头一侧拖出则是放到组头左半。
 // - 离组后原组只剩 1 个成员 → 自动解散。
 // - 拖组头到别组（组头或成员）→ 整组落到那一组之前/之后，永不嵌套、不拆组；拖到未分组卡片 → 前/后。
@@ -123,7 +124,8 @@ export function applyLayoutStripDrop(input: LayoutStripDropInput): LayoutGroupCh
     return commitWorking(work, input);
   }
 
-  const span = membersInOrder(work, overGroup).filter((id) => id !== layoutId);
+  // 离组边界按拖动前的组尾算（含被拖的成员）：组尾成员落回前一个成员右侧 = 原地，不离组。
+  const span = membersInOrder(work, overGroup);
   const pastEnd = zone === "after" && targetId === span[span.length - 1];
   if (pastEnd) {
     detachMember(work, layoutId);

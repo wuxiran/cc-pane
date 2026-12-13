@@ -231,7 +231,7 @@ pub(super) fn bind_fixed_port(
     })
 }
 
-pub const ORCHESTRATOR_STATUS_CHANGED_EVENT: &str = "orchestrator-status-changed";
+pub const ORCHESTRATOR_STATUS_CHANGED_EVENT: &str = ports::events::STATUS_CHANGED;
 
 // The inherited-socket root cause is fixed. These retries only cover a short-lived
 // third-party port conflict: five attempts over 15 seconds keep recovery bounded
@@ -320,7 +320,7 @@ pub(super) fn unix_time_millis() -> u64 {
 
 pub(super) fn update_orchestrator_status(
     status: &Arc<Mutex<OrchestratorStatus>>,
-    app_handle: &AppHandle,
+    ui: &dyn ports::OrchestratorUi,
     update: impl FnOnce(&mut OrchestratorStatus),
 ) {
     let snapshot = {
@@ -328,7 +328,7 @@ pub(super) fn update_orchestrator_status(
         update(&mut status);
         status.clone()
     };
-    if let Err(error) = app_handle.emit(ORCHESTRATOR_STATUS_CHANGED_EVENT, snapshot) {
+    if let Err(error) = ui.emit(ORCHESTRATOR_STATUS_CHANGED_EVENT, &snapshot) {
         warn!(error = %error, "failed to emit orchestrator status change");
     }
 }

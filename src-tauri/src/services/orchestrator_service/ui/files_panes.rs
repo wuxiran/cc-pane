@@ -2,6 +2,9 @@
 //! 工具（`ui_files_tool_router`），以及前端面板布局往返查询 `query_frontend_panes`、`apply_pane_locations`。
 use super::*;
 
+/// `list_open_files` 与 plan reconcile 面板查询等前端回包的超时。
+pub(super) const FRONTEND_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpOpenFolderParams {
     /// 要在文件浏览器中打开的目录路径
@@ -47,10 +50,7 @@ impl McpToolHandler {
         let event = OrchestratorOpenFolderEvent {
             path: canonical.clone(),
         };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-open-folder", &event);
+        let _ = self.state.ui.emit(events::OPEN_FOLDER, &event);
         serde_json::json!({ "success": true, "path": canonical }).to_string()
     }
 
@@ -120,7 +120,7 @@ impl McpToolHandler {
             title,
             caller_session_id,
         };
-        let _ = self.state.app_handle.emit("orchestrator-open-file", &event);
+        let _ = self.state.ui.emit(events::OPEN_FILE, &event);
         serde_json::json!({
             "success": true,
             "filePath": canonical_file,
@@ -143,10 +143,7 @@ impl McpToolHandler {
         let event = OrchestratorCloseFileEvent {
             file_path: file_path.clone(),
         };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-close-file", &event);
+        let _ = self.state.ui.emit(events::CLOSE_FILE, &event);
         serde_json::json!({
             "success": true,
             "filePath": file_path,
@@ -158,43 +155,7 @@ impl McpToolHandler {
     #[tool]
     async fn list_open_files(&self) -> String {
         debug!("mcp::list_open_files");
-        let request_id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-
-        // 注册 pending query
-        {
-            let mut queries = self
-                .state
-                .pending_queries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            queries.insert(request_id.clone(), tx);
-        }
-
-        // 发射查询事件给前端
-        let event = OrchestratorQueryEvent {
-            request_id: request_id.clone(),
-        };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-query-open-files", &event);
-
-        // 等待前端响应（超时 5 秒）
-        match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
-            Ok(Ok(data)) => data,
-            Ok(Err(_)) => "错误: 前端响应通道已关闭".to_string(),
-            Err(_) => {
-                // 超时，清理 pending query
-                let mut queries = self
-                    .state
-                    .pending_queries
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                queries.remove(&request_id);
-                "错误: 查询超时（5秒），前端未响应".to_string()
-            }
-        }
+        query_open_files(self.state.ui.as_ref()).await
     }
 
     /// 列出布局与面板（layoutId / paneId / tabs[].id）。tab 带 sessionId 与 sessionState：
@@ -203,7 +164,7 @@ impl McpToolHandler {
     async fn list_panes(&self) -> String {
         debug!("mcp::list_panes");
         match tab_messaging::query_frontend(
-            &self.state,
+            self.state.ui.as_ref(),
             tab_messaging::PANES_QUERY_EVENT,
             tab_messaging::PANES_QUERY_TIMEOUT,
         )
@@ -230,44 +191,52 @@ impl McpToolHandler {
     }
 }
 
-pub(super) async fn query_frontend_panes(state: &AppState) -> Option<serde_json::Value> {
+/// `list_open_files` 的前端往返：发送失败照样等满 5 秒（旧行为）。
+pub(super) async fn query_open_files(ui: &dyn ports::OrchestratorUi) -> String {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    {
-        let mut queries = state
-            .pending_queries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        queries.insert(request_id.clone(), tx);
-    }
-
     let event = OrchestratorQueryEvent {
         request_id: request_id.clone(),
     };
-    if let Err(error) = state.app_handle.emit("orchestrator-query-panes", &event) {
-        warn!(err = %error, "Failed to emit orchestrator-query-panes for plan reconcile");
-        let mut queries = state
-            .pending_queries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        queries.remove(&request_id);
-        return None;
+    let query = ports::FrontendQuery {
+        event: events::QUERY_OPEN_FILES,
+        target: None,
+        request_id,
+        timeout: FRONTEND_QUERY_TIMEOUT,
+        on_emit_error: ports::OnEmitError::KeepWaiting,
+    };
+    match ui.query_frontend(query, &event).await {
+        Ok(data) => data,
+        Err(ports::FrontendQueryError::Timeout) => "错误: 查询超时（5秒），前端未响应".to_string(),
+        Err(_) => "错误: 前端响应通道已关闭".to_string(),
     }
+}
 
-    match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
-        Ok(Ok(data)) => serde_json::from_str(&data).ok(),
-        Ok(Err(error)) => {
+/// plan reconcile 的面板查询：发送失败立即放弃（返回 `None`），不等超时。
+pub(super) async fn query_frontend_panes(
+    ui: &dyn ports::OrchestratorUi,
+) -> Option<serde_json::Value> {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let event = OrchestratorQueryEvent {
+        request_id: request_id.clone(),
+    };
+    let query = ports::FrontendQuery {
+        event: events::QUERY_PANES,
+        target: None,
+        request_id,
+        timeout: FRONTEND_QUERY_TIMEOUT,
+        on_emit_error: ports::OnEmitError::Abort,
+    };
+    match ui.query_frontend(query, &event).await {
+        Ok(data) => serde_json::from_str(&data).ok(),
+        Err(ports::FrontendQueryError::Emit(error)) => {
+            warn!(err = %error, "Failed to emit orchestrator-query-panes for plan reconcile");
+            None
+        }
+        Err(ports::FrontendQueryError::Closed(error)) => {
             warn!(err = %error, "Plan reconcile pane query channel closed");
             None
         }
-        Err(_) => {
-            let mut queries = state
-                .pending_queries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            queries.remove(&request_id);
-            None
-        }
+        Err(ports::FrontendQueryError::Timeout) => None,
     }
 }
 

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const RESULT_MAX_BYTES: usize = 32 * 1024;
 const SAFETY_TICK: std::time::Duration = std::time::Duration::from_secs(60);
-pub(crate) const WORKFLOW_CHANGED_EVENT: &str = "workflow-changed";
+pub(crate) const WORKFLOW_CHANGED_EVENT: &str = super::events::WORKFLOW_CHANGED;
 const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 
 fn stages_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -52,9 +52,9 @@ pub(super) struct McpWorkflowIdParams {
 
 fn workflow_service(state: &AppState) -> Result<Arc<WorkflowService>, String> {
     state
-        .app_handle
-        .try_state::<Arc<WorkflowService>>()
-        .map(|service| service.inner().clone())
+        .late_services
+        .workflow
+        .get()
         .ok_or_else(|| "workflow service unavailable".to_string())
 }
 
@@ -508,11 +508,7 @@ fn notify_approval(state: &AppState, workflow: &Workflow, index: u32) {
     }));
     let result = request
         .map_err(|error| error.to_string())
-        .and_then(|request| {
-            state
-                .notification_service
-                .trigger(&state.app_handle, &state.settings_service, request)
-        });
+        .and_then(|request| state.notifier.trigger(request));
     if let Err(error) = result {
         warn!(workflow_id = %workflow.id, %error, "[workflow] approval notification failed");
     }
@@ -561,11 +557,16 @@ fn finish_owned_parent(state: &AppState, workflow: &Workflow) {
 }
 
 fn emit_changed(state: &AppState, id: &str) {
-    use tauri::Emitter;
-    let _ = state
-        .app_handle
-        .emit(WORKFLOW_CHANGED_EVENT, json!({ "id": id }));
+    emit_workflow_changed(state.ui.as_ref(), id);
 }
+
+pub(super) fn emit_workflow_changed(ui: &dyn ports::OrchestratorUi, id: &str) {
+    let _ = ui.emit(WORKFLOW_CHANGED_EVENT, &json!({ "id": id }));
+}
+
+#[cfg(test)]
+#[path = "workflow_tools_e2e_tests.rs"]
+mod e2e_tests;
 
 #[cfg(test)]
 mod tests {

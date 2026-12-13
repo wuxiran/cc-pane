@@ -11,8 +11,16 @@
 
 #[path = "orchestrator_service/ui/ai_panel.rs"]
 mod ai_panel;
+#[cfg(test)]
+#[path = "orchestrator_service/app_state_tests.rs"]
+mod app_state_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/app_state_wiring_tests.rs"]
+mod app_state_wiring_tests;
 #[path = "orchestrator_service/bot_tools.rs"]
 mod bot_tools;
+#[path = "orchestrator_service/ui/browser_control.rs"]
+mod browser_control;
 #[path = "orchestrator_service/ui/browser_tools.rs"]
 mod browser_tools;
 #[path = "orchestrator_service/create_worktree.rs"]
@@ -57,6 +65,8 @@ mod params_dispatch;
 mod params_session;
 #[path = "orchestrator_service/pending_approval.rs"]
 pub(crate) mod pending_approval;
+#[path = "orchestrator_service/ports.rs"]
+pub(crate) mod ports;
 #[cfg(test)]
 #[path = "orchestrator_service/refactor_guard_tests.rs"]
 mod refactor_guard_tests;
@@ -68,8 +78,13 @@ mod report_delivery_cache;
 mod reports;
 #[path = "orchestrator_service/admin/runner_tools.rs"]
 mod runner_tools;
+#[path = "orchestrator_service/session_ports.rs"]
+mod session_ports;
 #[path = "orchestrator_service/ssh_machine_tools.rs"]
 mod ssh_machine_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/session/status_listener_tests.rs"]
+mod status_listener_tests;
 #[path = "orchestrator_service/session/status_wait.rs"]
 mod status_wait;
 #[path = "orchestrator_service/tab_message_recovery.rs"]
@@ -81,6 +96,12 @@ mod task_status;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support.rs"]
 mod test_support;
+#[cfg(test)]
+#[path = "orchestrator_service/test_support_app_state.rs"]
+mod test_support_app_state;
+#[cfg(test)]
+#[path = "orchestrator_service/test_support_recording.rs"]
+mod test_support_recording;
 #[path = "orchestrator_service/transfer_tools.rs"]
 mod transfer_tools;
 #[path = "orchestrator_service/worker_permissions.rs"]
@@ -92,6 +113,7 @@ mod worker_supervision;
 #[path = "orchestrator_service/admin/workspace_tools.rs"]
 mod workspace_tools;
 pub use ai_panel::*;
+use browser_control::*;
 use browser_tools::*;
 use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
@@ -100,6 +122,7 @@ use io_tools::*;
 use launch_profile_tools::*;
 use launch_runtime::*;
 pub use lifecycle::*;
+use ports::events;
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
 use open_terminal_tab::McpOpenTerminalTabParams;
@@ -109,6 +132,7 @@ use params_session::*;
 use report_delivery_cache::{FailedReportCache, ReportDeliveryKey, SentReportCache};
 use reports::*;
 pub use reports::{PendingReportMap, PendingWorkerReport};
+use session_ports::*;
 use status_wait::*;
 use tab_messaging::McpMessageTabParams;
 use task_status::*;
@@ -127,6 +151,7 @@ use crate::models::{
     LaunchProfileSkillPolicy, LaunchProviderSelection, SshConnectionInfo, Workspace,
     WorkspaceLaunchEnvironment, WslLaunchInfo,
 };
+use crate::services::rest_rate_limit::{RestEndpoint, RestRateLimiter};
 use crate::services::{
     BrowserOpenTabEvent, BrowserTabManager, ExternalSkillRegistry, LaunchHistoryService,
     LaunchProfileService, MemoryService, NotificationRequest, NotificationService, ProjectService,
@@ -709,11 +734,20 @@ pub struct AppState {
     pub start_locks: Arc<StartLocks>,
     /// hook 驱动的会话状态机（阶段 2.2 引入）
     pub session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
-    pub app_handle: AppHandle,
+    /// 前端事件与往返查询端口（阶段 2.1）；生产实现 `ports::TauriUi`。
+    pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
+    /// 桌面通知端口（阶段 2.2）；生产实现 `ports::TauriNotifier`。
+    pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
+    /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
+    pub(crate) late_services: ports::LateServices,
+    /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
+    session_creator: Arc<dyn SessionCreator>,
+    /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
+    browser_control: Arc<dyn BrowserControl>,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
-    /// 简易频率限制：最近请求时间戳
-    pub last_request_times: Arc<Mutex<Vec<std::time::Instant>>>,
+    /// REST 分端点限流（每端点一个滑动窗口桶）
+    pub last_request_times: Arc<RestRateLimiter>,
     /// 前端查询的 pending 请求（request_id → oneshot 发送端）
     pub pending_queries: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
     /// leader busy 时排队的 worker report（key = leader 的 PTY session_id），
@@ -1023,7 +1057,17 @@ impl OrchestratorService {
             "[orchestrator] bind decision: host={} mode={} ({})",
             bind.host, bind.mode, bind.reason
         );
-        update_orchestrator_status(&self.status, &app_handle, |status| {
+        let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
+            app_handle.clone(),
+            self.pending_queries.clone(),
+            ccchan_service.clone(),
+        ));
+        let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
+            app_handle.clone(),
+            notification_service.clone(),
+            settings_service.clone(),
+        ));
+        update_orchestrator_status(&self.status, ui.as_ref(), |status| {
             status.bind = Some(bind.clone());
             status.port = None;
             status.lifecycle = OrchestratorLifecycle::Binding;
@@ -1034,9 +1078,10 @@ impl OrchestratorService {
         let bind_host = bind.host;
         // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
         // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
-        let cursor_bridge_hub = app_handle
-            .try_state::<Arc<CursorBridgeHub>>()
-            .map(|shared| shared.inner().clone())
+        let late_services = ports::LateServices::from_tauri(&app_handle);
+        let cursor_bridge_hub = late_services
+            .cursor_bridge_hub
+            .get()
             .unwrap_or_else(|| Arc::new(CursorBridgeHub::new(app_paths.clone())));
         let state = AppState {
             retry_gate: self.retry_gate.clone(),
@@ -1070,10 +1115,14 @@ impl OrchestratorService {
             dsh_service,
             start_locks,
             session_state_machine: self.session_state_machine.clone(),
-            app_handle: app_handle.clone(),
+            ui,
+            notifier,
+            late_services,
+            session_creator: Arc::new(TauriSessionCreator::new(app_handle.clone())),
+            browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
-            last_request_times: Arc::new(Mutex::new(Vec::new())),
+            last_request_times: Arc::new(RestRateLimiter::new()),
             pending_queries: self.pending_queries.clone(),
             pending_worker_reports: self.pending_worker_reports.clone(),
             report_delivery_locks: self.report_delivery_locks.clone(),
@@ -1090,177 +1139,14 @@ impl OrchestratorService {
             mcp_tool_call_stats_repo,
         };
 
-        // ============ 阶段 2.6：把 SessionStateMachine 的状态跃迁桥接到 NotificationService ============
-        //
-        // 注册一个 listener：每次状态跃迁
-        //   (a) 写回 TerminalService::apply_hook_status → 让 status Mutex + emit
-        //       TERMINAL_STATUS 事件给前端看到新状态（这是端到端能通的关键，修 P0）
-        //   (b) 判断要不要发通知（NotificationService）
-        // listener 闭包持有 app_handle / notification_service / settings_service / terminal_service
-        // 的 Arc / clone。
-        {
-            let app_handle_for_listener = state.app_handle.clone();
-            let notif_svc = state.notification_service.clone();
-            let settings_svc = state.settings_service.clone();
-            // 走 backend：daemon 模式下会话在 daemon 进程，状态回写必须打到 daemon，
-            // 否则前端桥接轮询 get_session_status 看不到 hook 细分状态（Thinking/ToolRunning…）。
-            let backend_for_status = state.terminal_backend.backend();
-            let runner_svc_listener = state.runner_service.clone();
-            let state_machine_for_timer = state.session_state_machine.clone();
-            let turn_notify_for_listener = turn_notify_registry.clone();
-            state.session_state_machine.subscribe(Arc::new(
-                move |transition: &cc_panes_core::services::StateTransition| {
-                    use cc_panes_core::services::terminal_service::SessionStatus;
-
-                    // 第一步：写回 TerminalSession.status + emit TERMINAL_STATUS
-                    let _ = backend_for_status
-                        .apply_hook_status(&transition.pty_session_id, transition.to);
-
-                    // turn_notify 标记失效：进入忙碌态 = 下一轮开始，上一轮的
-                    // 「已富通知」标记作废（覆盖计划口径的 Idle→忙碌，也覆盖
-                    // WaitingInput→忙碌等续跑路径；clear 不存在的标记是 no-op）。
-                    if transition.to.is_busy() {
-                        turn_notify_for_listener.clear(&transition.pty_session_id);
-                    }
-
-                    // 通知卡片的「耗时」：进入忙碌态起表；从等待输入 / 忙碌态继续算同一轮。
-                    if let Some(popup) = app_handle_for_listener
-                        .try_state::<Arc<crate::services::NotifyPopupService>>()
-                    {
-                        let continues_turn = transition.from.is_busy()
-                            || matches!(transition.from, SessionStatus::WaitingInput);
-                        popup.note_transition(
-                            &transition.pty_session_id,
-                            continues_turn,
-                            transition.to.is_busy(),
-                        );
-                        if matches!(transition.to, SessionStatus::Exited) {
-                            popup.forget_session(&transition.pty_session_id);
-                        }
-                    }
-
-                    // 第二步：按状态决定通知 / 启动 timer
-                    match &transition.to {
-                        SessionStatus::Idle => {
-                            // AI 本轮已通过 trigger_notification 发过富摘要 → 桌面兜底
-                            // "✅ Completed" 跳过（去重契约见 turn_notify_registry.rs）
-                            if turn_notify_for_listener
-                                .is_marked(&transition.pty_session_id)
-                                .is_some()
-                            {
-                                tracing::debug!(
-                                    session_id = %transition.pty_session_id,
-                                    "turn_end desktop fallback skipped: rich AI notification already sent this turn"
-                                );
-                                return;
-                            }
-                            // TurnEnd → Idle："✅ 完成"
-                            notif_svc.notify_turn_end(
-                                &app_handle_for_listener,
-                                &settings_svc,
-                                &transition.pty_session_id,
-                                transition.turn_seq,
-                                None, // 摘要在未来阶段从 transcript 读取
-                                None,
-                            );
-                        }
-                        SessionStatus::WaitingInput => {
-                            // hook 上报 WaitingInput → "🟡 需授权"
-                            notif_svc.notify_waiting_input(
-                                &app_handle_for_listener,
-                                &settings_svc,
-                                &transition.pty_session_id,
-                                None,
-                            );
-                        }
-                        SessionStatus::Error => {
-                            notif_svc.notify_error(
-                                &app_handle_for_listener,
-                                &settings_svc,
-                                &transition.pty_session_id,
-                                transition.error_type.as_deref(),
-                                None,
-                            );
-                        }
-                        SessionStatus::Exited => {
-                            if transition.trigger_event == "pty-exit" {
-                                if let Err(e) = runner_svc_listener
-                                    .mark_exited_by_session(&transition.pty_session_id, None)
-                                {
-                                    tracing::warn!(
-                                        session_id = %transition.pty_session_id,
-                                        err = %e,
-                                        "runner mark_exited_by_session failed for pty-exit"
-                                    );
-                                }
-                                return;
-                            }
-                            // 通过 SessionEnd hook 进入 → 默认 exit_code = 0
-                            // PTY 自然退出由 terminal_service 单独负责（见现有 notify_session_exited）
-                            notif_svc.notify_session_exited(
-                                &app_handle_for_listener,
-                                &settings_svc,
-                                &transition.pty_session_id,
-                                0,
-                                None,
-                            );
-                            // Runner Registry：若该 session 关联了 active runner instance，
-                            // 把它从 running 标记为 exited（避免下次 plan_runner_launch 把它
-                            // 误算成"自身上次残留"）
-                            if let Err(e) = runner_svc_listener
-                                .mark_exited_by_session(&transition.pty_session_id, Some(0))
-                            {
-                                tracing::debug!(
-                                    session_id = %transition.pty_session_id,
-                                    err = %e,
-                                    "runner mark_exited_by_session failed"
-                                );
-                            }
-                        }
-                        // ============ 阶段 2.7：长工具 60s timer ============
-                        //
-                        // 进入 ToolRunning 时：spawn tokio task 等 60s；到时通过状态机 snapshot
-                        // 判断 (session, tool_use_id) 是否仍是同一个 ToolRunning。若是，发通知；
-                        // 否则该工具已结束，自然过期。不需要显式取消机制。
-                        SessionStatus::ToolRunning => {
-                            let session_id = transition.pty_session_id.clone();
-                            let tool_use_id = transition.tool_use_id.clone();
-                            let tool_name = transition
-                                .tool_name
-                                .clone()
-                                .unwrap_or_else(|| "tool".to_string());
-                            let app2 = app_handle_for_listener.clone();
-                            let notif2 = notif_svc.clone();
-                            let settings2 = settings_svc.clone();
-                            let sm = state_machine_for_timer.clone();
-                            tauri::async_runtime::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                                let Some(snap) = sm.snapshot(&session_id) else {
-                                    return;
-                                };
-                                // 仍在 ToolRunning 且 tool_use_id 未变
-                                let still_running =
-                                    matches!(snap.status, SessionStatus::ToolRunning)
-                                        && snap.current_tool_use_id == tool_use_id;
-                                if !still_running {
-                                    return;
-                                }
-                                notif2.notify_slow_tool(
-                                    &app2,
-                                    &settings2,
-                                    &session_id,
-                                    &tool_name,
-                                    tool_use_id.as_deref(),
-                                    60,
-                                    None,
-                                );
-                            });
-                        }
-                        _ => {}
-                    }
-                },
-            ));
-        }
+        // 状态跃迁 → 状态回写 + 通知（见 `subscribe_status_notification_listener`）。
+        subscribe_status_notification_listener(
+            &state,
+            turn_notify_registry,
+            Arc::new(|timer| {
+                tauri::async_runtime::spawn(timer);
+            }),
+        );
 
         // ============ worker report 补投 listener ============
         //
@@ -1322,8 +1208,8 @@ impl OrchestratorService {
         let started_at = self.started_at;
         let status = self.status.clone();
         let status_for_spawn_error = status.clone();
-        let app_handle_for_status = state.app_handle.clone();
-        let app_handle_for_spawn_error = app_handle_for_status.clone();
+        let ui_for_status = state.ui.clone();
+        let ui_for_spawn_error = ui_for_status.clone();
 
         // The setup thread must not wait through the whole backoff window: the WebView
         // needs to mount so users can see binding/failed state while retries continue.
@@ -1343,7 +1229,7 @@ impl OrchestratorService {
                     }
                     Err(e) => {
                         error!("[orchestrator] Failed to create tokio runtime: {}", e);
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.mark_failed(format!("Orchestrator runtime 创建失败：{e}"))
                         });
                         return;
@@ -1363,7 +1249,7 @@ impl OrchestratorService {
                             .attempt
                             .unwrap_or(0)
                             .saturating_add(1);
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.begin_attempt(attempt);
                         });
 
@@ -1376,7 +1262,7 @@ impl OrchestratorService {
                                 );
                                 update_orchestrator_status(
                                     &status,
-                                    &app_handle_for_status,
+                                    ui_for_status.as_ref(),
                                     |current| {
                                         current.record_bind_failure(
                                             attempt,
@@ -1406,7 +1292,7 @@ impl OrchestratorService {
                             error!("[orchestrator] {message}");
                             update_orchestrator_status(
                                 &status,
-                                &app_handle_for_status,
+                                ui_for_status.as_ref(),
                                 |current| current.mark_failed(message),
                             );
                             return;
@@ -1449,7 +1335,7 @@ impl OrchestratorService {
                             error!("[orchestrator] Failed to write MCP config: {}", error);
                             update_orchestrator_status(
                                 &status,
-                                &app_handle_for_status,
+                                ui_for_status.as_ref(),
                                 |current| {
                                     current.mark_failed(format!(
                                         "Orchestrator endpoint publication failed: {error}"
@@ -1465,7 +1351,7 @@ impl OrchestratorService {
                         .local_terminal_service
                         .set_orchestrator_info(port, token.clone());
 
-                    update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                    update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                         current.mark_ready(port);
                     });
 
@@ -1474,11 +1360,8 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     // W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
                     // 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
-                    let heavy_jobs = state
-                        .app_handle
-                        .try_state::<Arc<crate::services::HeavyJobGateState>>()
-                        .map(|shared| shared.inner().clone())
-                        .unwrap_or_else(|| {
+                    let heavy_jobs =
+                        state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
                             warn!(
                                 "[orchestrator] heavy job gate state missing; routes passthrough"
                             );
@@ -1493,7 +1376,39 @@ impl OrchestratorService {
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
                     let supervision = worker_supervision::install(state.clone());
-                    let app = build_router(state, heavy_jobs);
+                    // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
+                    // AppState 的两枚令牌（同一份 Arc，轮换可见）。
+                    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
+                        state.token.clone(),
+                        state.bridge_token.clone(),
+                    );
+                    let bridge = BridgeSubRouters {
+                        acp: crate::services::acp_bridge_routes::router(
+                            crate::services::acp_bridge_routes::AcpBridgeState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        mesh: crate::services::bot_mesh::routes::router(
+                            crate::services::bot_mesh::routes::MeshRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        automations: crate::services::automation_routes::router(
+                            crate::services::automation_routes::AutomationRouteState::new(
+                                bridge_creds.clone(),
+                                app_handle.clone(),
+                            ),
+                        ),
+                        provider_export: crate::services::provider_export_routes::router(
+                            crate::services::provider_export_routes::ProviderExportRouteState::new(
+                                bridge_creds,
+                                app_handle,
+                            ),
+                        ),
+                    };
+                    let app = build_router(state, heavy_jobs, bridge);
 
                     tokio::spawn(run_pending_report_level_scan(level_scan_state));
                     tokio::spawn(run_pending_directive_level_scan(directive_runtime.clone()));
@@ -1535,7 +1450,7 @@ impl OrchestratorService {
                             .map(|error| format!("Orchestrator server 已停止：{error}"))
                             .unwrap_or_else(|| "Orchestrator server 意外停止".to_string());
                         warn!("[orchestrator] {message}");
-                        update_orchestrator_status(&status, &app_handle_for_status, |current| {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
                             current.mark_failed(message)
                         });
                     }
@@ -1547,7 +1462,7 @@ impl OrchestratorService {
             let message = format!("Orchestrator 启动线程创建失败：{error}");
             update_orchestrator_status(
                 &status_for_spawn_error,
-                &app_handle_for_spawn_error,
+                ui_for_spawn_error.as_ref(),
                 |current| current.mark_failed(message.clone()),
             );
             return Err(anyhow::anyhow!(message));
@@ -1557,28 +1472,200 @@ impl OrchestratorService {
     }
 }
 
+/// 长工具复查定时器的派发方式：生产是 `tauri::async_runtime::spawn`（listener 在 hook/PTY 线程
+/// 同步回调，不一定在 tokio 上下文里），测试换成测试运行时的句柄以便用暂停时钟。
+type TimerSpawner = Arc<dyn Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync>;
+
+/// 把 SessionStateMachine 的状态跃迁桥接到通知端口（阶段 2.6 起从 `start()` 抽出，只为可测）。
+///
+/// 注册一个 listener：每次状态跃迁
+///   (a) 写回 TerminalService::apply_hook_status → 让 status Mutex + emit
+///       TERMINAL_STATUS 事件给前端看到新状态（这是端到端能通的关键，修 P0）
+///   (b) 判断要不要发通知（NotificationService）
+/// listener 闭包持有 notify_popup 解析器 / notifier / terminal_service
+/// 的 Arc / clone。
+///
+/// 必须先于 worker report 补投 listener 注册（`SessionStateMachine` 按注册顺序遍历）。
+fn subscribe_status_notification_listener(
+    state: &AppState,
+    turn_notify_registry: Arc<crate::services::TurnNotifyRegistry>,
+    spawn_timer: TimerSpawner,
+) {
+    let notify_popup = state.late_services.notify_popup.clone();
+    let notifier = state.notifier.clone();
+    // 走 backend：daemon 模式下会话在 daemon 进程，状态回写必须打到 daemon，
+    // 否则前端桥接轮询 get_session_status 看不到 hook 细分状态（Thinking/ToolRunning…）。
+    let backend_for_status = state.terminal_backend.backend();
+    let runner_svc_listener = state.runner_service.clone();
+    let state_machine_for_timer = state.session_state_machine.clone();
+    let turn_notify_for_listener = turn_notify_registry;
+    state.session_state_machine.subscribe(Arc::new(
+        move |transition: &cc_panes_core::services::StateTransition| {
+            use cc_panes_core::services::terminal_service::SessionStatus;
+
+            // 第一步：写回 TerminalSession.status + emit TERMINAL_STATUS
+            let _ = backend_for_status
+                .apply_hook_status(&transition.pty_session_id, transition.to);
+
+            // turn_notify 标记失效：进入忙碌态 = 下一轮开始，上一轮的
+            // 「已富通知」标记作废（覆盖计划口径的 Idle→忙碌，也覆盖
+            // WaitingInput→忙碌等续跑路径；clear 不存在的标记是 no-op）。
+            if transition.to.is_busy() {
+                turn_notify_for_listener.clear(&transition.pty_session_id);
+            }
+
+            // 通知卡片的「耗时」：进入忙碌态起表；从等待输入 / 忙碌态继续算同一轮。
+            if let Some(popup) = notify_popup.get() {
+                let continues_turn = transition.from.is_busy()
+                    || matches!(transition.from, SessionStatus::WaitingInput);
+                popup.note_transition(
+                    &transition.pty_session_id,
+                    continues_turn,
+                    transition.to.is_busy(),
+                );
+                if matches!(transition.to, SessionStatus::Exited) {
+                    popup.forget_session(&transition.pty_session_id);
+                }
+            }
+
+            // 第二步：按状态决定通知 / 启动 timer
+            match &transition.to {
+                SessionStatus::Idle => {
+                    // AI 本轮已通过 trigger_notification 发过富摘要 → 桌面兜底
+                    // "✅ Completed" 跳过（去重契约见 turn_notify_registry.rs）
+                    if turn_notify_for_listener
+                        .is_marked(&transition.pty_session_id)
+                        .is_some()
+                    {
+                        tracing::debug!(
+                            session_id = %transition.pty_session_id,
+                            "turn_end desktop fallback skipped: rich AI notification already sent this turn"
+                        );
+                        return;
+                    }
+                    // TurnEnd → Idle："✅ 完成"
+                    notifier.turn_end(
+                        &transition.pty_session_id,
+                        transition.turn_seq,
+                        None, // 摘要在未来阶段从 transcript 读取
+                        None,
+                    );
+                }
+                SessionStatus::WaitingInput => {
+                    // hook 上报 WaitingInput → "🟡 需授权"
+                    notifier.waiting_input(
+                        &transition.pty_session_id,
+                        None,
+                    );
+                }
+                SessionStatus::Error => {
+                    notifier.error(
+                        &transition.pty_session_id,
+                        transition.error_type.as_deref(),
+                        None,
+                    );
+                }
+                SessionStatus::Exited => {
+                    if transition.trigger_event == "pty-exit" {
+                        if let Err(e) = runner_svc_listener
+                            .mark_exited_by_session(&transition.pty_session_id, None)
+                        {
+                            tracing::warn!(
+                                session_id = %transition.pty_session_id,
+                                err = %e,
+                                "runner mark_exited_by_session failed for pty-exit"
+                            );
+                        }
+                        return;
+                    }
+                    // 通过 SessionEnd hook 进入 → 默认 exit_code = 0
+                    // PTY 自然退出由 terminal_service 单独负责（见现有 notify_session_exited）
+                    notifier.session_exited(
+                        &transition.pty_session_id,
+                        0,
+                        None,
+                    );
+                    // Runner Registry：若该 session 关联了 active runner instance，
+                    // 把它从 running 标记为 exited（避免下次 plan_runner_launch 把它
+                    // 误算成"自身上次残留"）
+                    if let Err(e) = runner_svc_listener
+                        .mark_exited_by_session(&transition.pty_session_id, Some(0))
+                    {
+                        tracing::debug!(
+                            session_id = %transition.pty_session_id,
+                            err = %e,
+                            "runner mark_exited_by_session failed"
+                        );
+                    }
+                }
+                // ============ 阶段 2.7：长工具 60s timer ============
+                //
+                // 进入 ToolRunning 时：spawn tokio task 等 60s；到时通过状态机 snapshot
+                // 判断 (session, tool_use_id) 是否仍是同一个 ToolRunning。若是，发通知；
+                // 否则该工具已结束，自然过期。不需要显式取消机制。
+                SessionStatus::ToolRunning => {
+                    let session_id = transition.pty_session_id.clone();
+                    let tool_use_id = transition.tool_use_id.clone();
+                    let tool_name = transition
+                        .tool_name
+                        .clone()
+                        .unwrap_or_else(|| "tool".to_string());
+                    let notifier2 = notifier.clone();
+                    let sm = state_machine_for_timer.clone();
+                    spawn_timer(Box::pin(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        let Some(snap) = sm.snapshot(&session_id) else {
+                            return;
+                        };
+                        // 仍在 ToolRunning 且 tool_use_id 未变
+                        let still_running =
+                            matches!(snap.status, SessionStatus::ToolRunning)
+                                && snap.current_tool_use_id == tool_use_id;
+                        if !still_running {
+                            return;
+                        }
+                        notifier2.slow_tool(
+                            &session_id,
+                            &tool_name,
+                            tool_use_id.as_deref(),
+                            60,
+                            None,
+                        );
+                    }));
+                }
+                _ => {}
+            }
+        },
+    ));
+}
+
 // ============ 路由构建 ============
 
 const TASK_QUEUE_PERMISSION_REQUEST_PATH: &str = "/api/task-queue/permission-request";
 
-fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateState>) -> Router {
+/// 挂在编排端口上的四个桥子路由（`/acp`、`/mesh`、`/automations`、`/provider-export`）。
+/// 它们的 State 直接持有 `AppHandle`，由组合根 `start()` 构造好交给 [`build_router`]（阶段 2.6）；
+/// 挂载路径仍在 `build_router` 里。
+struct BridgeSubRouters {
+    acp: Router,
+    mesh: Router,
+    automations: Router,
+    provider_export: Router,
+}
+
+fn build_router(
+    state: AppState,
+    heavy_jobs: Arc<crate::services::HeavyJobGateState>,
+    bridge: BridgeSubRouters,
+) -> Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
     };
-    let bridge_creds = crate::services::bridge_auth::BridgeCredentials::new(
-        state.token.clone(),
-        state.bridge_token.clone(),
-    );
 
     // M1: 收紧 CORS — 仅允许本地 Origin
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::predicate(|origin, _| {
-            let s = origin.as_bytes();
-            s.starts_with(b"http://localhost")
-                || s.starts_with(b"https://localhost")
-                || s.starts_with(b"http://127.0.0.1")
-                || s.starts_with(b"https://127.0.0.1")
-                || s == b"tauri://localhost"
+            crate::services::local_origin::is_allowed_local_origin(origin.as_bytes())
         }))
         .allow_methods(tower_http::cors::Any)
         .allow_headers(tower_http::cors::Any);
@@ -1595,15 +1682,11 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     });
 
     // docs/113：共享 MCP 聚合入口。与资源库 Hub 卡片共用 app 管理的那一份（缓存一致）。
-    let hub = state
-        .app_handle
-        .try_state::<Arc<cc_panes_core::services::McpHubService>>()
-        .map(|hub| hub.inner().clone())
-        .unwrap_or_else(|| {
-            Arc::new(cc_panes_core::services::McpHubService::new(
-                state.shared_mcp_service.clone(),
-            ))
-        });
+    let hub = state.late_services.mcp_hub.get().unwrap_or_else(|| {
+        Arc::new(cc_panes_core::services::McpHubService::new(
+            state.shared_mcp_service.clone(),
+        ))
+    });
     let mcp_hub_service = StreamableHttpService::new(
         move || Ok(super::mcp_hub_handler::McpHubHandler::new(hub.clone())),
         Arc::new(LocalSessionManager::default()),
@@ -1661,45 +1744,13 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
             crate::services::heavy_job_routes::router(heavy_jobs),
         )
         // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
-        .nest_service(
-            "/acp",
-            crate::services::acp_bridge_routes::router(
-                crate::services::acp_bridge_routes::AcpBridgeState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/acp", bridge.acp)
         // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
-        .nest_service(
-            "/mesh",
-            crate::services::bot_mesh::routes::router(
-                crate::services::bot_mesh::routes::MeshRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/mesh", bridge.mesh)
         // 定时任务（docs/95）：同上，独立小路由 + Bearer；web 的 /api/automations* 代理到这里
-        .nest_service(
-            "/automations",
-            crate::services::automation_routes::router(
-                crate::services::automation_routes::AutomationRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/automations", bridge.automations)
         // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
-        .nest_service(
-            "/provider-export",
-            crate::services::provider_export_routes::router(
-                crate::services::provider_export_routes::ProviderExportRouteState::new(
-                    bridge_creds.clone(),
-                    state.app_handle.clone(),
-                ),
-            ),
-        )
+        .nest_service("/provider-export", bridge.provider_export)
         .nest_service(cc_panes_core::services::mcp_hub::HUB_PATH, mcp_hub_service);
     for (path, service) in mcp_surface_services {
         router = router.nest_service(path, service);
@@ -2637,10 +2688,9 @@ impl McpToolHandler {
             Err(error) => return format!("错误: {}", error),
         };
 
-        // 在创建 PTY 之前捕获 backfill 起始时刻：本地 Windows / WSL Codex 不装 hook，
-        // 靠 run_launch_history_backfill 启动后扫 ~/.codex/sessions 反查 rollout id 回填。
-        // after_ts 必须早于 PTY spawn，否则 rollout 已生成但 mtime 早于扫描起点会被跳过。
-        let backfill_after_ts = chrono::Utc::now().to_rfc3339();
+        // backfill 起始时刻在 create_launch_session_with_backfill_start 里、创建 PTY 之前捕获：
+        // 本地 Windows / WSL Codex 不装 hook，靠 run_launch_history_backfill 启动后扫
+        // ~/.codex/sessions 反查 rollout id 回填。
 
         // 创建 PTY 会话（resume 时传 resume_id）
         // 把 child_launch_id 传进去，TerminalService 会写入 CC_PANES_LAUNCH_ID
@@ -2686,27 +2736,28 @@ impl McpToolHandler {
         };
         apply_project_launch_context_to_request(&mut create_request, &project_context);
         create_request.launch_profile_id = launch_profile_id.clone();
-        let (session_id, resolved_model_id, resolved_provider) = match create_launch_session(
-            self.state.terminal_backend.clone(),
-            Some(self.state.session_restore_service.clone()),
-            Some(self.state.app_handle.clone()),
-            create_request,
-            prompt_delivery.deferred_prompt,
-            PASTE_READY_WAIT_TIMEOUT,
-        )
-        .await
-        {
-            Ok(sid) => sid,
-            Err(e) => {
-                error!(err = %e, "mcp::launch_task failed to create session");
-                let runtime_notice = runtime
-                    .notice
-                    .as_deref()
-                    .map(|notice| format!("{} ", notice))
-                    .unwrap_or_default();
-                return format!("错误: 创建会话失败: {}{}", runtime_notice, e);
-            }
-        };
+        let ((session_id, resolved_model_id, resolved_provider), backfill_after_ts) =
+            match create_launch_session_with_backfill_start(
+                self.state.terminal_backend.clone(),
+                Some(self.state.session_restore_service.clone()),
+                self.state.session_creator.clone(),
+                create_request,
+                prompt_delivery.deferred_prompt,
+                PASTE_READY_WAIT_TIMEOUT,
+            )
+            .await
+            {
+                Ok(created) => created,
+                Err(e) => {
+                    error!(err = %e, "mcp::launch_task failed to create session");
+                    let runtime_notice = runtime
+                        .notice
+                        .as_deref()
+                        .map(|notice| format!("{} ", notice))
+                        .unwrap_or_default();
+                    return format!("错误: 创建会话失败: {}{}", runtime_notice, e);
+                }
+            };
 
         // Persist the session association before the remaining launch-history
         // and frontend work. The final dispatch_task update below still writes
@@ -2776,26 +2827,19 @@ impl McpToolHandler {
         // 也不走 GUI 的 startLaunchHistoryBackfill。这里补一个后端兜底回填：扫
         // ~/.codex/sessions 反查刚生成的 rollout id 回填 + emit history-updated，让 reload
         // 能自动恢复。仅新会话（无 resume_id）需要；resume 启动本就带 id。
-        if cli_tool == CliTool::Codex
-            && params.resume_id.is_none()
-            && matches!(runtime.kind.as_str(), "local" | "wsl")
-        {
-            // Match the actual launch directory; detection normalizes Windows/UNC/POSIX
-            // representations without replacing workspace configuration metadata.
-            let backfill_workspace_path = Some(launch_cwd.clone());
-            tauri::async_runtime::spawn(crate::services::run_launch_history_backfill(
-                self.state.app_handle.clone(),
-                self.state.launch_history_service.clone(),
-                child_launch_id.clone(),
-                session_id.clone(),
-                "codex".to_string(),
-                runtime.kind.as_str().to_string(),
-                wsl_distro.map(|s| s.to_string()),
-                params.project_path.clone(),
-                backfill_workspace_path,
-                backfill_after_ts.clone(),
-            ));
-        }
+        spawn_codex_launch_history_backfill_if_needed(
+            self.state.session_creator.as_ref(),
+            self.state.launch_history_service.clone(),
+            cli_tool,
+            params.resume_id.as_deref(),
+            runtime.kind.as_str(),
+            wsl_distro,
+            &child_launch_id,
+            &session_id,
+            &params.project_path,
+            &launch_cwd,
+            &backfill_after_ts,
+        );
 
         // 通知前端
         // 推导 parent_session_id：当前 MCP 调用是否来自某个已知 Claude 实例。
@@ -2832,10 +2876,7 @@ impl McpToolHandler {
             placement: params.placement.clone(),
             parent_session_id,
         };
-        let _ = self
-            .state
-            .app_handle
-            .emit("orchestrator-launch-task", &event);
+        let _ = self.state.ui.announce_launch(&event);
 
         serde_json::json!({
             "taskId": task_id,
@@ -3510,7 +3551,7 @@ async fn collect_plan_live_sessions(
         }
     };
 
-    if let Some(panes) = query_frontend_panes(state).await {
+    if let Some(panes) = query_frontend_panes(state.ui.as_ref()).await {
         apply_pane_locations(&mut live_sessions, &panes);
     }
 
@@ -3574,20 +3615,9 @@ fn verify_token(headers: &HeaderMap, expected: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 简易频率限制：10 秒内最多 20 个请求
-fn check_rate_limit(times: &Arc<Mutex<Vec<std::time::Instant>>>) -> bool {
-    let mut times = times.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    let window = std::time::Duration::from_secs(10);
-
-    times.retain(|t| now.duration_since(*t) < window);
-
-    if times.len() >= 20 {
-        return false;
-    }
-
-    times.push(now);
-    true
+/// 分端点限流（额度见 `RestEndpoint::limit`）
+fn check_rate_limit(limiter: &RestRateLimiter, endpoint: RestEndpoint) -> bool {
+    limiter.check(endpoint)
 }
 
 // ============ REST API Handler ============
@@ -3623,7 +3653,7 @@ async fn handle_launch_task(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::LaunchTask) {
         warn!("REST::launch_task rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -3845,7 +3875,7 @@ async fn handle_launch_task(
     let (session_id, resolved_model_id, resolved_provider) = match create_launch_session(
         state.terminal_backend.clone(),
         Some(state.session_restore_service.clone()),
-        Some(state.app_handle.clone()),
+        state.session_creator.clone(),
         create_request,
         prompt_delivery.deferred_prompt,
         PASTE_READY_WAIT_TIMEOUT,
@@ -3947,7 +3977,7 @@ async fn handle_launch_task(
         // 客户端发起），父信息留空 → 顶层编号。
         parent_session_id: None,
     };
-    let _ = state.app_handle.emit("orchestrator-launch-task", &event);
+    let _ = state.ui.announce_launch(&event);
 
     let notice =
         crate::services::rest_launch_history::merge_notice(runtime.notice, degraded_notice);
@@ -4128,6 +4158,55 @@ struct SessionIdentityClearedRequest {
     old_resume_session_id: String,
 }
 
+/// `plan-recorded` payload，前端契约。
+fn plan_recorded_payload(plan_id: i64, archived_path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "planId": plan_id,
+        "archivedPath": archived_path,
+    })
+}
+
+/// `history-updated`（session-started）payload，前端契约。
+/// 广播的是落库后的身份（来源优先级可能保留了更高优先级的旧值），不是请求里的值。
+fn session_started_history_payload(
+    record_id: impl Serialize,
+    req: &SessionStartedRequest,
+    stored_resume_session_id: &str,
+    stored_resume_source: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "source": "session-started",
+        "recordId": record_id,
+        "launchId": req.launch_id,
+        "ptySessionId": req.pty_session_id,
+        "resumeSessionId": stored_resume_session_id,
+        "resumeSource": stored_resume_source,
+    })
+}
+
+/// `history-updated`（session-clear）payload，前端契约。
+fn session_identity_cleared_history_payload(
+    record_id: impl Serialize,
+    req: &SessionIdentityClearedRequest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "source": "session-clear",
+        "recordId": record_id,
+        "launchId": req.launch_id,
+        "ptySessionId": req.pty_session_id,
+        "oldResumeSessionId": req.old_resume_session_id,
+        "resumeSessionId": serde_json::Value::Null,
+    })
+}
+
+/// REST `/api/notifications/trigger`：默认 `source = "api"`，错误串原样返回。
+fn rest_trigger_notification(
+    notifier: &dyn ports::OrchestratorNotifier,
+    req: TriggerNotificationRequest,
+) -> std::result::Result<crate::services::NotificationTriggerResult, String> {
+    ports::trigger_with_default_source(notifier, req.into(), "api")
+}
+
 impl From<TriggerNotificationRequest> for NotificationRequest {
     fn from(value: TriggerNotificationRequest) -> Self {
         Self {
@@ -4161,14 +4240,12 @@ fn normalize_ccchan_say(
 }
 
 fn emit_ccchan_say(
-    app_handle: &AppHandle,
-    ccchan_service: &CCChanService,
+    ui: &dyn ports::OrchestratorUi,
     text: &str,
     duration_ms: Option<u64>,
 ) -> std::result::Result<serde_json::Value, String> {
     let (text, duration_ms) = normalize_ccchan_say(text, duration_ms)?;
-    ccchan_service
-        .say(app_handle, text.clone(), duration_ms)
+    ui.ccchan_say(text.clone(), duration_ms)
         .map_err(|error| format!("Failed to deliver ccchan message: {error}"))?;
     Ok(serde_json::json!({
         "success": true,
@@ -4279,7 +4356,7 @@ async fn handle_write_to_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::WriteToSession) {
         warn!("REST::write_to_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4324,7 +4401,7 @@ async fn handle_submit_to_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::SubmitToSession) {
         warn!("REST::submit_to_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4377,7 +4454,7 @@ async fn handle_kill_session(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::KillSession) {
         warn!("REST::kill_session rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4423,7 +4500,7 @@ async fn handle_trigger_notification(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::TriggerNotification) {
         warn!("REST::trigger_notification rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4433,15 +4510,7 @@ async fn handle_trigger_notification(
         );
     }
 
-    let mut request: NotificationRequest = req.into();
-    if request.source.is_none() {
-        request.source = Some("api".to_string());
-    }
-
-    match state
-        .notification_service
-        .trigger(&state.app_handle, &state.settings_service, request)
-    {
+    match rest_trigger_notification(state.notifier.as_ref(), req) {
         Ok(result) => (StatusCode::OK, Json(serde_json::json!(result))),
         Err(error) => (
             StatusCode::BAD_REQUEST,
@@ -4464,7 +4533,7 @@ async fn handle_ccchan_say(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::CcchanSay) {
         warn!("REST::ccchan_say rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4474,12 +4543,7 @@ async fn handle_ccchan_say(
         );
     }
 
-    match emit_ccchan_say(
-        &state.app_handle,
-        &state.ccchan_service,
-        &req.text,
-        req.duration_ms,
-    ) {
+    match emit_ccchan_say(state.ui.as_ref(), &req.text, req.duration_ms) {
         Ok(result) => (StatusCode::OK, Json(result)),
         Err(error) => (
             StatusCode::BAD_REQUEST,
@@ -4682,10 +4746,7 @@ async fn handle_hook_event(
 
     // 重负载命令台账（docs/107 P2b）：Bash 的 ToolBefore/ToolAfter 在状态机之前入队。
     // 微秒级 try_send，不等 SQLite；recorder 未起（极早期）时直接跳过。
-    if let Some(recorder) = state
-        .app_handle
-        .try_state::<Arc<crate::services::HeavyCommandRecorder>>()
-    {
+    if let Some(recorder) = state.late_services.heavy_command_recorder.get() {
         recorder.record_hook_event(&req.pty_session_id, &event, &req.payload);
     }
 
@@ -4696,10 +4757,7 @@ async fn handle_hook_event(
         .get("transcript_path")
         .and_then(serde_json::Value::as_str)
     {
-        if let Some(index) = state
-            .app_handle
-            .try_state::<Arc<cc_panes_core::services::SessionIndexService>>()
-        {
+        if let Some(index) = state.late_services.session_index.get() {
             index.learn_transcript_path(path);
         }
     }
@@ -4745,10 +4803,14 @@ fn record_live_prompt(state: &AppState, pty_session_id: &str, payload: &serde_js
     {
         debug!(%pty_session_id, %error, "hook_event: persist last prompt failed");
     }
+    emit_last_prompt(state.ui.as_ref(), pty_session_id, &prompt);
+}
+
+fn emit_last_prompt(ui: &dyn ports::OrchestratorUi, pty_session_id: &str, prompt: &str) {
     if crate::webview_reliability::webview_emits_allowed() {
-        let _ = state.app_handle.emit(
-            crate::services::SESSION_LAST_PROMPT_EVENT,
-            serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),
+        let _ = ui.emit(
+            events::SESSION_LAST_PROMPT,
+            &serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),
         );
     }
 }
@@ -4771,7 +4833,7 @@ async fn handle_memory_recall(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::MemoryRecall) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {
@@ -4842,7 +4904,7 @@ async fn handle_session_started(
         );
     }
 
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::SessionStarted) {
         warn!("REST::session_started rate limit exceeded");
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -4875,16 +4937,14 @@ async fn handle_session_started(
                     "REST::session_started kept the higher-priority resume id"
                 );
             }
-            let _ = state.app_handle.emit(
-                "history-updated",
-                serde_json::json!({
-                    "source": "session-started",
-                    "recordId": record_id,
-                    "launchId": req.launch_id,
-                    "ptySessionId": req.pty_session_id,
-                    "resumeSessionId": stored.resume_session_id,
-                    "resumeSource": stored.resume_source,
-                }),
+            let _ = state.ui.emit(
+                events::HISTORY_UPDATED,
+                &session_started_history_payload(
+                    record_id,
+                    &req,
+                    &stored.resume_session_id,
+                    stored.resume_source.as_deref(),
+                ),
             );
             (
                 StatusCode::OK,
@@ -4939,16 +4999,9 @@ async fn handle_session_identity_cleared(
     {
         Ok(record_id) => {
             if let Some(record_id) = record_id {
-                let _ = state.app_handle.emit(
-                    "history-updated",
-                    serde_json::json!({
-                        "source": "session-clear",
-                        "recordId": record_id,
-                        "launchId": req.launch_id,
-                        "ptySessionId": req.pty_session_id,
-                        "oldResumeSessionId": req.old_resume_session_id,
-                        "resumeSessionId": serde_json::Value::Null,
-                    }),
+                let _ = state.ui.emit(
+                    events::HISTORY_UPDATED,
+                    &session_identity_cleared_history_payload(record_id, &req),
                 );
             }
             (
@@ -5031,7 +5084,7 @@ async fn handle_plan_tag(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::PlanTag) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {
@@ -5072,12 +5125,9 @@ async fn handle_plan_tag(
             if let Err(e) = record_plan_as_memory(&state, plan_id, &memory_req) {
                 warn!(plan_id, err = %e, "plan-as-memory dual write failed");
             }
-            let _ = state.app_handle.emit(
-                "plan-recorded",
-                serde_json::json!({
-                    "planId": plan_id,
-                    "archivedPath": req.archived_path,
-                }),
+            let _ = state.ui.emit(
+                events::PLAN_RECORDED,
+                &plan_recorded_payload(plan_id, &req.archived_path),
             );
             (
                 StatusCode::OK,
@@ -5252,7 +5302,7 @@ async fn handle_plan_search(
             })),
         );
     }
-    if !check_rate_limit(&state.last_request_times) {
+    if !check_rate_limit(&state.last_request_times, RestEndpoint::PlanSearch) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!(ApiError {
@@ -5427,7 +5477,7 @@ async fn wait_for_paste_ready(
 async fn create_launch_session(
     terminal_backend: Arc<TerminalBackendState>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    app_handle: Option<tauri::AppHandle>,
+    session_creator: Arc<dyn SessionCreator>,
     mut request: CoreCreateSessionRequest,
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
@@ -5436,7 +5486,7 @@ async fn create_launch_session(
         create_backend_session_with_deadline(
             terminal_backend.clone(),
             session_restore_service.clone(),
-            app_handle.clone(),
+            session_creator.clone(),
             request.clone(),
         )
         .await?;
@@ -5468,7 +5518,7 @@ async fn create_launch_session(
         create_backend_session_with_deadline(
             terminal_backend,
             session_restore_service,
-            app_handle,
+            session_creator,
             request,
         )
         .await?;
@@ -5489,7 +5539,7 @@ struct ResolvedLaunchProvider {
 async fn create_backend_session_with_deadline(
     terminal_backend: Arc<TerminalBackendState>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    app_handle: Option<tauri::AppHandle>,
+    session_creator: Arc<dyn SessionCreator>,
     request: CoreCreateSessionRequest,
 ) -> std::result::Result<
     (
@@ -5504,10 +5554,9 @@ async fn create_backend_session_with_deadline(
     let launch_id = request.launch_id.clone();
     let mut observation_request = request.clone();
     let recover_state = terminal_backend.clone();
-    let recover_handle = app_handle.clone();
-    let mut create_task = tokio::task::spawn_blocking(move || match recover_handle {
-        Some(handle) => recover_state
-            .create_session_with_recovery(&handle, request)
+    let mut create_task = tokio::task::spawn_blocking(move || {
+        session_creator
+            .create_session(&recover_state, request)
             .map(|created| {
                 (
                     created.session_id,
@@ -5520,25 +5569,7 @@ async fn create_backend_session_with_deadline(
                     },
                 )
             })
-            .map_err(|error| error.to_string()),
-        None => {
-            let backend = recover_state.backend();
-            backend
-                .create_session_with_outcome(request)
-                .map(|outcome| {
-                    (
-                        outcome.session_id,
-                        backend,
-                        outcome.reused_existing,
-                        outcome.resolved_model_id,
-                        ResolvedLaunchProvider {
-                            provider_id: outcome.resolved_provider_id,
-                            account_id: outcome.resolved_account_id,
-                        },
-                    )
-                })
-                .map_err(|error| error.to_string())
-        }
+            .map_err(|error| error.to_string())
     });
 
     match tokio::time::timeout(CREATE_LAUNCH_DEADLINE, &mut create_task).await {
@@ -5646,7 +5677,6 @@ mod tests {
     include!("orchestrator_report_idempotency_tests.rs");
     include!("orchestrator_report_request_tests.rs");
     include!("orchestrator_open_terminal_tests.rs");
-    use crate::models::WorkspaceCliEnvironmentDefaults;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// open_browser_tab 返回 tabId 前必须保证原生 webview 已存在。前端只在标签可见时
@@ -5662,10 +5692,22 @@ mod tests {
             .nth(1)
             .expect("open_browser_tab exists");
         let body = &body[..body.find("\n    }\n").unwrap()];
-        let ensure = body
+        assert!(
+            body.contains(
+                "finish_open_browser_tab(&self.state.browser_control, &event, &response)"
+            ),
+            "open_browser_tab must hand the frontend reply to finish_open_browser_tab"
+        );
+        // 收尾步骤（取实际 tabId → 补建 webview → 报成功）的行为测试在 browser_control.rs。
+        let finish = production
+            .split("async fn finish_open_browser_tab(")
+            .nth(1)
+            .expect("finish_open_browser_tab exists");
+        let finish = &finish[..finish.find("\n}\n").unwrap()];
+        let ensure = finish
             .find("ensure_browser_webview(")
             .expect("open_browser_tab must ensure the native webview");
-        let success = body.find("\"success\": true").unwrap();
+        let success = finish.find("\"success\": true").unwrap();
         assert!(
             ensure < success,
             "webview must exist before success is reported"
@@ -5749,7 +5791,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5784,7 +5826,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5813,7 +5855,7 @@ mod tests {
         let error = create_launch_session(
             state,
             Some(restore.clone()),
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             None,
             std::time::Duration::ZERO,
@@ -5947,7 +5989,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             None,
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             Some("first\nsecond".to_string()),
             std::time::Duration::ZERO,
@@ -5980,7 +6022,7 @@ mod tests {
         let (session_id, _, _) = create_launch_session(
             state,
             None,
-            None,
+            backend_session_creator(),
             launch_prompt_test_request(),
             Some("first\nsecond".to_string()),
             std::time::Duration::ZERO,

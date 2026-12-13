@@ -204,6 +204,13 @@
   "redactGateway.none": "本会话的请求经本机网关转发，目前还没发现需要替换的密钥（{{requests}} 个请求）。",
   "redactGateway.passthrough": "{{n}} 个请求的格式无法识别，已原样转发（详见日志）。",
   "redactGateway.scope": "只看密钥形态，不处理邮箱等个人信息；模型看到的是占位符。",
+  "redactGateway.notRedacted": "未脱敏",
+  "redactGateway.notRedactedTitle": "本会话未经脱敏",
+  "redactGateway.gapReason.remoteRuntime": "WSL / SSH 会话：脱敏网关只接管本机启动的会话，本会话的请求会原样发给模型。",
+  "redactGateway.gapReason.unsupportedCli": "脱敏网关不支持这个 CLI（只支持 Claude Code 与 Codex），它的请求会原样发给模型。",
+  "redactGateway.gapReason.subscriptionLogin": "本会话用的是订阅 / CLI 自己的登录，而不是 CC-Panes 的 API key 账号，不经过脱敏网关。",
+  "redactGateway.gapReason.notRouted": "脱敏网关没有接管本会话（例如账号没存密钥、供应商类型不支持），它的请求会原样发给模型。",
+  "redactGateway.coverage": "覆盖范围：本机启动、使用 API key 账号的 Claude Code / Codex。要脱敏请换这类账号重启会话。",
   "magpieRoute.title": "Magpie 路由",
   "magpieRoute.switched": "换过 {{n}} 次",
   "magpieRoute.switchedHint": "本会话里观察到 {{n}} 次换账号或模型（含同一轮内的回退）",
@@ -220,5 +227,18 @@
   "providerAlert.cacheLowBody": "这个会话只有 {{ratio}}% 的提示 token 来自缓存。「{{name}}」可能没有转发缓存，每轮都按全价计费。",
   "providerAlert.injectionTitle": "中转有提示词注入",
   "providerAlert.injectionBody": "「{{name}}」在 {{date}} 的纯度检测中发现提示词注入。点击查看详情或重新检测。",
-  "providerAlert.settingsHint": "可在 供应商 → 编辑 → 提醒 里关掉。"
+  "providerAlert.settingsHint": "可在 供应商 → 编辑 → 提醒 里关掉。",
+  "storageFallback": {
+    "title": "部分数据不会被保存：存储已退回临时内存库",
+    "impact": "CC-Panes 打不开下列文件，为了让 app 还能打开改用了内存存储。下面列出的内容在本次运行中的改动，退出后会丢失；项目目录里的文件不受影响。请排查原因（磁盘已满、权限不足、文件被另一个实例占用等）后重启。",
+    "acknowledge": "我知道了",
+    "component": {
+      "database": "主数据库",
+      "memory": "记忆库"
+    },
+    "loss": {
+      "database": "启动 / 会话历史、待办、Spec、任务绑定等存在数据库里的记录，本次的改动不会保存",
+      "memory": "本次新增或修改的记忆不会保存"
+    }
+  }
 }

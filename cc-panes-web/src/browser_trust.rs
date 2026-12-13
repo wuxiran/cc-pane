@@ -9,7 +9,9 @@ use axum::{
 };
 
 pub async fn guard(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
-    let web_access = state.settings_service.get_settings().web_access;
+    let web_access = state
+        .web_auth
+        .current_web_access(&state.settings_service, false);
     let accepts_devices = web_access.allow_devices || state.web_auth.require_auth();
     let device_client = accepts_devices && device_client_request(&request);
     if device_client || trusted(request.headers(), web_access.auth_required()) {

@@ -10,7 +10,6 @@
 use super::*;
 use crate::services::automation_service::AUTOMATION_CHAT_PREFIX;
 use crate::services::bot_service::BOT_CHAT_PREFIX;
-use crate::services::{AcpChatService, BotService};
 use cc_panes_core::models::{TaskDispatchEnvelope, TaskDispatchMode, TaskDispatchOrigin};
 
 /// 重派（重试）时从旧信封带过来的归属；这类派发没有调用方身份。
@@ -188,17 +187,12 @@ impl McpToolHandler {
     async fn chat_title(&self, chat_id: &str) -> Option<String> {
         match chat_origin(chat_id) {
             TaskDispatchOrigin::Bot => {
-                let bots = self.state.app_handle.try_state::<Arc<BotService>>()?;
+                let bots = self.state.late_services.bots.get()?;
                 let bot_id = chat_id.strip_prefix(BOT_CHAT_PREFIX)?;
                 non_empty(bots.get(bot_id).ok().map(|bot| bot.name))
             }
             TaskDispatchOrigin::AgentChat => {
-                let chats = self
-                    .state
-                    .app_handle
-                    .try_state::<Arc<AcpChatService>>()?
-                    .inner()
-                    .clone();
+                let chats = self.state.late_services.acp_chat.get()?;
                 chats.chat_title(chat_id).await
             }
             _ => None,

@@ -38,6 +38,7 @@ export {
   type PinnedLayoutSide,
   type LayoutSwitcherMode,
 } from "./useLayoutUiStore";
+export { useLayoutGroupsStore } from "./useLayoutGroupsStore";
 export { useExplorerSectionsStore } from "./useExplorerSectionsStore";
 export { useShortcutsStore } from "./useShortcutsStore";
 export { useDialogStore } from "./useDialogStore";

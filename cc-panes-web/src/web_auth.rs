@@ -14,13 +14,17 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use cc_panes_core::models::settings::WebAccessSettings;
-use cc_panes_core::services::DeviceTokenService;
+use cc_panes_core::services::{DeviceTokenService, SettingsService};
 use std::sync::Arc;
 
 use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "ccp_web_session";
 const SESSION_TTL: Duration = Duration::from_secs(60 * 60 * 24 * 7);
+/// 鉴权相关请求重读 config.toml 的最短间隔。桌面端改密码写的是磁盘，本进程的
+/// SettingsService 只缓存启动时的值；不重读的话旧密码会一直有效直到重启。
+/// 登录接口不受此间隔限制（每次都重读）。
+const SETTINGS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 桌面端（拉起本进程的 CC-Panes）用来管理网页登录会话的控制令牌，经环境变量下发、
 /// 启动时立即从环境里删掉（不让本进程派生的终端继承）。
@@ -67,6 +71,8 @@ pub struct ControlAuth;
 
 /// 一个网页登录会话。键是 cookie 明文，对外只暴露它的 SHA-256。
 struct WebSession {
+    /// 建会话时所核验的凭据版本；与 `SessionTable::generation` 不一致即视为失效。
+    credential_generation: u64,
     last_seen: Instant,
     created_at: chrono::DateTime<chrono::Utc>,
     last_activity_at: chrono::DateTime<chrono::Utc>,
@@ -75,9 +81,10 @@ struct WebSession {
 }
 
 impl WebSession {
-    fn new(ip: Option<String>, user_agent: Option<String>) -> Self {
+    fn new(credential_generation: u64, ip: Option<String>, user_agent: Option<String>) -> Self {
         let now = chrono::Utc::now();
         Self {
+            credential_generation,
             last_seen: Instant::now(),
             created_at: now,
             last_activity_at: now,
@@ -201,23 +208,84 @@ pub async fn read_only_guard(
     next.run(request).await
 }
 
+/// 磁盘设置的刷新节流 + 上次见到的凭据指纹（变了就吊销全部网页会话）。
+#[derive(Default)]
+struct SettingsRefresh {
+    last_reload: Option<Instant>,
+    credential_fingerprint: Option<CredentialFingerprint>,
+}
+
+/// 会话表 + 凭据版本号。凭据指纹变化时在同一把锁里「版本号 +1 并清空会话」，
+/// 建会话时也在这把锁里核对版本号——两者不可能交错。
+#[derive(Default)]
+struct SessionTable {
+    generation: u64,
+    sessions: HashMap<String, WebSession>,
+}
+
+impl SessionTable {
+    fn session_alive(&self, session: &WebSession, idle_timeout: Option<Duration>) -> bool {
+        let age = session.last_seen.elapsed();
+        session.credential_generation == self.generation
+            && age <= SESSION_TTL
+            && idle_timeout.is_none_or(|limit| age <= limit)
+    }
+}
+
+/// 一次设置刷新的结果。
+#[derive(Debug, Clone)]
+pub struct WebAccessSnapshot {
+    pub settings: WebAccessSettings,
+    /// 读到这份设置时的凭据版本；登录用它核对建会话时凭据未被轮换。
+    pub generation: u64,
+    /// 本次确实尝试了从磁盘重读且失败（`settings` 是内存里的旧值）。
+    pub reload_failed: bool,
+}
+
+/// 登录核验通过后仍拒绝建会话的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCreateError {
+    /// 核验期间凭据被轮换（版本号已变）
+    CredentialsChanged,
+    /// 建会话前强制重读设置失败，且实例配置了密码：无法确认凭据仍然有效
+    SettingsUnavailable,
+}
+
+type CredentialFingerprint = (String, Option<String>, Option<String>);
+
+fn credential_fingerprint(settings: &WebAccessSettings) -> CredentialFingerprint {
+    (
+        settings.username.clone(),
+        settings.password_hash.clone(),
+        settings.password_salt.clone(),
+    )
+}
+
 pub struct WebAuthStore {
     revocations: tokio::sync::watch::Sender<u64>,
-    sessions: Mutex<HashMap<String, WebSession>>,
+    /// 锁顺序：`settings_refresh` → `sessions`（反过来不允许）。
+    settings_refresh: Mutex<SettingsRefresh>,
+    sessions: Mutex<SessionTable>,
     /// 其他 CC-Panes 设备的 Bearer 令牌（docs/111-multi-device.md）
     device_tokens: Option<Arc<DeviceTokenService>>,
     /// headless / `--require-token`：未配置密码时也不放行任何未鉴权请求（含回环）。
     /// SSH 隧道进来的流量在本机看来是 127.0.0.1，默认的"回环即本人"假设不成立。
     require_auth: bool,
+    /// 测试钩子：登录在「密码核验通过」与「建会话」之间调用，用于插入凭据轮换。
+    #[cfg(test)]
+    before_session_insert: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for WebAuthStore {
     fn default() -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(SessionTable::default()),
             revocations: tokio::sync::watch::channel(0).0,
+            settings_refresh: Mutex::new(SettingsRefresh::default()),
             device_tokens: None,
             require_auth: false,
+            #[cfg(test)]
+            before_session_insert: Mutex::new(None),
         }
     }
 }
@@ -258,31 +326,176 @@ impl WebAuthStore {
     fn locked_without_password(&self, settings: &WebAccessSettings) -> bool {
         self.require_auth && !settings.auth_required()
     }
+    /// 取最新的 Web 访问设置：按 `SETTINGS_REFRESH_INTERVAL` 节流从磁盘重读
+    /// （`force` 时无条件重读），重读失败保留内存旧值（见 `reload_from_disk` 约定）。
+    /// 用户名 / 密码哈希 / 盐与上次所见不同（桌面端改了或清了密码）时吊销全部网页会话，
+    /// 旧密码登录出来的 cookie 立即失效。
+    pub fn current_web_access(
+        &self,
+        settings_service: &SettingsService,
+        force: bool,
+    ) -> WebAccessSettings {
+        self.refresh_web_access(settings_service, force).settings
+    }
+
+    /// 同 `current_web_access`，但附带凭据版本号与重读是否失败。
+    pub fn refresh_web_access(
+        &self,
+        settings_service: &SettingsService,
+        force: bool,
+    ) -> WebAccessSnapshot {
+        let mut refresh = self
+            .settings_refresh
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let (snapshot, revoked) = self.refresh_locked(&mut refresh, settings_service, force);
+        drop(refresh);
+        self.after_revoke(revoked);
+        snapshot
+    }
+
+    /// 持有 `settings_refresh` 锁时调用。凭据指纹变化时，在 `sessions` 锁内原子地
+    /// 「版本号 +1 + 清空全部会话」后才更新指纹并返回，所以任何读到新指纹的人
+    /// 都不会再被这次轮换误删会话。返回被吊销的会话数（由调用方在释放锁后广播）。
+    fn refresh_locked(
+        &self,
+        refresh: &mut SettingsRefresh,
+        settings_service: &SettingsService,
+        force: bool,
+    ) -> (WebAccessSnapshot, usize) {
+        let due = force
+            || refresh
+                .last_reload
+                .is_none_or(|at| at.elapsed() >= SETTINGS_REFRESH_INTERVAL);
+        let mut reload_failed = false;
+        if due {
+            if let Err(error) = settings_service.reload_from_disk() {
+                reload_failed = true;
+                tracing::warn!(
+                    "[web-auth] reload settings from disk failed, keeping cached: {:#}",
+                    error
+                );
+            }
+            refresh.last_reload = Some(Instant::now());
+        }
+        let web_access = settings_service.get_settings().web_access;
+        let fingerprint = credential_fingerprint(&web_access);
+        let changed = refresh
+            .credential_fingerprint
+            .as_ref()
+            .is_some_and(|previous| *previous != fingerprint);
+        let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        let mut revoked = 0;
+        if changed {
+            table.generation = table.generation.wrapping_add(1);
+            revoked = table.sessions.len();
+            table.sessions.clear();
+        }
+        let generation = table.generation;
+        drop(table);
+        refresh.credential_fingerprint = Some(fingerprint);
+        (
+            WebAccessSnapshot {
+                settings: web_access,
+                generation,
+                reload_failed,
+            },
+            revoked,
+        )
+    }
+
+    fn after_revoke(&self, revoked: usize) {
+        if revoked > 0 {
+            tracing::info!(
+                revoked,
+                "[web-auth] web access credentials changed, revoked web sessions"
+            );
+            self.notify_revocation();
+        }
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.revocations.subscribe()
     }
 
     pub fn session_is_valid(&self, token: &str, idle_timeout: Option<Duration>) -> bool {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.get(token).is_some_and(|session| {
-            let age = session.last_seen.elapsed();
-            age <= SESSION_TTL && idle_timeout.is_none_or(|limit| age <= limit)
-        })
+        let table = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        table
+            .sessions
+            .get(token)
+            .is_some_and(|session| table.session_alive(session, idle_timeout))
+    }
+
+    /// 测试用：以当前凭据版本直接建会话（不核对设置）。
+    #[cfg(test)]
+    pub fn create_session(&self) -> String {
+        let token = generate_token();
+        let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        let generation = table.generation;
+        table
+            .sessions
+            .insert(token.clone(), WebSession::new(generation, None, None));
+        token
     }
 
     #[cfg(test)]
-    pub fn create_session(&self) -> String {
-        self.create_session_with(None, None)
+    pub fn set_before_session_insert_hook(&self, hook: Option<Box<dyn Fn() + Send + Sync>>) {
+        *self
+            .before_session_insert
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = hook;
     }
 
-    /// 登录成功时建会话，记下来源 IP 与 User-Agent 供「网页登录会话」列表展示。
-    pub fn create_session_with(&self, ip: Option<String>, user_agent: Option<String>) -> String {
-        let token = generate_token();
-        self.sessions
+    fn run_before_session_insert_hook(&self) {
+        #[cfg(test)]
+        if let Some(hook) = self
+            .before_session_insert
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .insert(token.clone(), WebSession::new(ip, user_agent));
-        token
+            .as_ref()
+        {
+            hook();
+        }
+    }
+
+    /// 登录核验通过后建会话，记下来源 IP 与 User-Agent 供「网页登录会话」列表展示。
+    ///
+    /// `verified_generation` 是核验密码时所用设置的凭据版本。这里先强制重读一次磁盘
+    /// （核验期间桌面端可能刚改了密码），然后在同一把锁里核对版本号仍一致才插入——
+    /// 版本号已变说明核验用的是旧凭据，拒绝；轮换（版本号 +1 + 清空会话）与本插入
+    /// 互斥，不会出现旧密码会话活过「吊销全部」，也不会误删刚用新密码建的会话。
+    pub fn create_session_if_current(
+        &self,
+        settings_service: &SettingsService,
+        verified_generation: u64,
+        ip: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<String, SessionCreateError> {
+        let mut refresh = self
+            .settings_refresh
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let (snapshot, revoked) = self.refresh_locked(&mut refresh, settings_service, true);
+        let result = if snapshot.reload_failed && snapshot.settings.auth_required() {
+            Err(SessionCreateError::SettingsUnavailable)
+        } else if snapshot.generation != verified_generation {
+            Err(SessionCreateError::CredentialsChanged)
+        } else {
+            let token = generate_token();
+            let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            if table.generation == verified_generation {
+                table.sessions.insert(
+                    token.clone(),
+                    WebSession::new(verified_generation, ip, user_agent),
+                );
+                Ok(token)
+            } else {
+                Err(SessionCreateError::CredentialsChanged)
+            }
+        };
+        drop(refresh);
+        self.after_revoke(revoked);
+        result
     }
 
     /// 仍有效的会话（TTL 与闲置锁定都未到期），按最近活动倒序。
@@ -291,13 +504,11 @@ impl WebAuthStore {
         current: Option<&str>,
         idle_timeout: Option<Duration>,
     ) -> Vec<WebSessionInfo> {
-        let sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
-        let mut list: Vec<WebSessionInfo> = sessions
+        let table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        let mut list: Vec<WebSessionInfo> = table
+            .sessions
             .iter()
-            .filter(|(_, session)| {
-                let age = session.last_seen.elapsed();
-                age <= SESSION_TTL && idle_timeout.is_none_or(|limit| age <= limit)
-            })
+            .filter(|(_, session)| table.session_alive(session, idle_timeout))
             .map(|(token, session)| WebSessionInfo {
                 id: session_id(token),
                 created_at: session.created_at.to_rfc3339(),
@@ -314,10 +525,10 @@ impl WebAuthStore {
     /// 按 id（cookie 的 SHA-256）吊销一个会话；返回是否找到。
     pub fn revoke_session_by_id(&self, id: &str) -> bool {
         let removed = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
-            let before = sessions.len();
-            sessions.retain(|token, _| session_id(token) != id);
-            before != sessions.len()
+            let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            let before = table.sessions.len();
+            table.sessions.retain(|token, _| session_id(token) != id);
+            before != table.sessions.len()
         };
         if removed {
             self.notify_revocation();
@@ -328,10 +539,12 @@ impl WebAuthStore {
     /// 吊销除 `keep` 以外的全部会话，返回吊销数量。
     pub fn revoke_sessions_except(&self, keep: Option<&str>) -> usize {
         let removed = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
-            let before = sessions.len();
-            sessions.retain(|token, _| Some(token.as_str()) == keep);
-            before - sessions.len()
+            let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            let before = table.sessions.len();
+            table
+                .sessions
+                .retain(|token, _| Some(token.as_str()) == keep);
+            before - table.sessions.len()
         };
         if removed > 0 {
             self.notify_revocation();
@@ -345,16 +558,20 @@ impl WebAuthStore {
     }
 
     pub fn validate_session(&self, token: &str, idle_timeout: Option<Duration>) -> bool {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        let mut table = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
         let now = Instant::now();
-        sessions.retain(|_, session| now.duration_since(session.last_seen) <= SESSION_TTL);
+        let generation = table.generation;
+        table.sessions.retain(|_, session| {
+            session.credential_generation == generation
+                && now.duration_since(session.last_seen) <= SESSION_TTL
+        });
 
-        let Some(session) = sessions.get_mut(token) else {
+        let Some(session) = table.sessions.get_mut(token) else {
             return false;
         };
 
         if idle_timeout.is_some_and(|timeout| now.duration_since(session.last_seen) > timeout) {
-            sessions.remove(token);
+            table.sessions.remove(token);
             return false;
         }
 
@@ -367,6 +584,7 @@ impl WebAuthStore {
         self.sessions
             .lock()
             .unwrap_or_else(|err| err.into_inner())
+            .sessions
             .remove(token);
         self.notify_revocation();
     }
@@ -401,7 +619,9 @@ pub struct LoginResponse {
 }
 
 pub async fn status(State(state): State<AppState>, request: Request<Body>) -> Json<AuthStatus> {
-    let settings = state.settings_service.get_settings().web_access;
+    let settings = state
+        .web_auth
+        .current_web_access(&state.settings_service, false);
     let device_authenticated = bearer_from_headers(request.headers())
         .is_some_and(|token| state.web_auth.verify_device_token(&token));
     let auth_required =
@@ -444,7 +664,21 @@ pub async fn login(
     headers: HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> Response {
-    let settings = state.settings_service.get_settings().web_access;
+    // 登录每次都重读磁盘：桌面端刚改 / 清的密码必须立刻生效，旧密码不能再登进来。
+    let snapshot = state
+        .web_auth
+        .refresh_web_access(&state.settings_service, true);
+    let settings = snapshot.settings;
+    // 重读失败而内存里有密码：无法确认这个密码现在是否仍有效（可能刚被改掉），
+    // 拒绝新的密码登录。已有会话不受影响（access_control 照常按内存旧值放行，
+    // 下次重读成功若发现凭据变了再统一吊销）。
+    if snapshot.reload_failed && settings.auth_required() {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SETTINGS_UNAVAILABLE",
+            "Could not re-read Web access settings; password login is temporarily unavailable",
+        );
+    }
     if !settings.auth_required() {
         return Json(LoginResponse {
             authenticated: true,
@@ -467,7 +701,29 @@ pub async fn login(
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .map(|value| value.chars().take(256).collect::<String>());
-    let token = state.web_auth.create_session_with(ip, user_agent);
+    state.web_auth.run_before_session_insert_hook();
+    let token = match state.web_auth.create_session_if_current(
+        &state.settings_service,
+        snapshot.generation,
+        ip,
+        user_agent,
+    ) {
+        Ok(token) => token,
+        Err(SessionCreateError::CredentialsChanged) => {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "CREDENTIALS_CHANGED",
+                "Web access credentials changed during login; please sign in again",
+            );
+        }
+        Err(SessionCreateError::SettingsUnavailable) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SETTINGS_UNAVAILABLE",
+                "Could not re-read Web access settings; password login is temporarily unavailable",
+            );
+        }
+    };
     let mut response = Json(LoginResponse {
         authenticated: true,
     })
@@ -501,7 +757,9 @@ pub async fn access_control(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
-    let settings = state.settings_service.get_settings().web_access;
+    let settings = state
+        .web_auth
+        .current_web_access(&state.settings_service, false);
 
     let remote_ip = request
         .extensions()
