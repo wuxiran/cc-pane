@@ -63,7 +63,11 @@ pub async fn run_driver(
     mut cancel: tokio::sync::watch::Receiver<bool>,
 ) {
     // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    recover_claims(&driver);
+    match driver.workflows.recover_claims(&driver.bindings) {
+        Ok(ids) if !ids.is_empty() => info!(count = ids.len(), "[workflow] recovered claims"),
+        Ok(_) => {}
+        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
+    }
     let mut pending = BTreeSet::new();
     enqueue_active(&driver.workflows, &mut pending);
     let mut tick = tokio::time::interval(SAFETY_TICK);
@@ -84,25 +88,12 @@ pub async fn run_driver(
                     return;
                 }
             }
-            _ = tick.tick() => {
-                // Claims too young at startup are recovered once they age. This
-                // driver has nothing in flight while it waits here.
-                recover_claims(&driver);
-                enqueue_active(&driver.workflows, &mut pending);
-            }
+            _ = tick.tick() => enqueue_active(&driver.workflows, &mut pending),
             id = rx.recv() => match id {
                 Some(id) => { pending.insert(id); }
                 None => return,
             },
         }
-    }
-}
-
-fn recover_claims(driver: &WorkflowDriver) {
-    match driver.workflows.recover_claims(&driver.bindings) {
-        Ok(ids) if !ids.is_empty() => info!(count = ids.len(), "[workflow] recovered claims"),
-        Ok(_) => {}
-        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
     }
 }
 

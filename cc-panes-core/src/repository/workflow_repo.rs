@@ -199,26 +199,6 @@ impl WorkflowRepository {
         Ok(changed == 1)
     }
 
-    /// Tasks still `claimed` as `(stage_index, task_key, updated_at)`, in
-    /// declaration order. Recovery uses `updated_at` as an age guard.
-    pub fn claimed_tasks(&self, id: &str) -> Result<Vec<(u32, String, String)>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let mut statement = conn
-            .prepare(
-                "SELECT stage_index, task_key, updated_at FROM workflow_tasks
-                 WHERE workflow_id = ?1 AND status = 'claimed' ORDER BY stage_index, rowid",
-            )
-            .map_err(err)?;
-        let claimed = statement
-            .query_map(params![id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
-        Ok(claimed)
-    }
-
     /// Settle a claimed task: running with its receipt binding, back to pending, or failed.
     pub fn settle_claim(
         &self,

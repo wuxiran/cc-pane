@@ -4,7 +4,6 @@ use crate::repository::{Database, TaskBindingRepository};
 use std::sync::Mutex;
 
 struct Fixture {
-    db: Arc<Database>,
     bindings: TaskBindingService,
     workflows: WorkflowService,
     woken: Arc<Mutex<Vec<String>>>,
@@ -19,29 +18,10 @@ fn fixture() -> Fixture {
         sink.lock().unwrap().push(id.to_string())
     }));
     Fixture {
-        bindings: TaskBindingService::new(Arc::new(TaskBindingRepository::new(db.clone()))),
-        db,
+        bindings: TaskBindingService::new(Arc::new(TaskBindingRepository::new(db))),
         workflows,
         woken,
     }
-}
-
-/// Backdate every claimed task as if it had been claimed `minutes` ago.
-fn age_claims(f: &Fixture, minutes: i64) {
-    set_claimed_at(
-        f,
-        &(chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339(),
-    );
-}
-
-fn set_claimed_at(f: &Fixture, updated_at: &str) {
-    f.db.connection()
-        .unwrap()
-        .execute(
-            "UPDATE workflow_tasks SET updated_at = ?1 WHERE status = 'claimed'",
-            [updated_at],
-        )
-        .unwrap();
 }
 
 fn binding(f: &Fixture, parent: Option<&str>, metadata: Option<Value>) -> TaskBinding {
@@ -242,7 +222,6 @@ fn recovery_adopts_releases_or_fails_claimed_tasks() {
     );
 
     // Restart: nothing may be re-dispatched before recovery.
-    age_claims(&f, 11);
     let touched = f.workflows.recover_claims(&f.bindings).unwrap();
     assert_eq!(touched, [parent.id.clone()]);
     let workflow = f.workflows.get(&parent.id).unwrap().unwrap();
@@ -289,7 +268,6 @@ fn recovery_redispatches_only_unreceipted_tasks_and_keeps_done_stages() {
         .unwrap();
     assert_eq!(second.jobs[0].task_key, "y");
     // Crash right after the claim, before any binding existed.
-    age_claims(&f, 11);
     f.workflows.recover_claims(&f.bindings).unwrap();
     let resumed = f
         .workflows
@@ -364,76 +342,4 @@ fn claim_recovery_decision_table() {
         claim_recovery(Some(&receipt)),
         ClaimRecovery::Adopt(receipt.id.clone())
     );
-}
-
-/// Age guard (docs/121 §3.1): a claim younger than STALE_CLAIM_AGE may still be
-/// mid-dispatch in another driver, so recovery must not release it.
-#[test]
-fn recovery_skips_fresh_claims_and_reclaims_stale_ones() {
-    let f = fixture();
-    let parent = binding(&f, None, None);
-    create(
-        &f,
-        &parent.id,
-        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
-    );
-    let claimed = f
-        .workflows
-        .advance(&parent.id, &f.bindings)
-        .unwrap()
-        .unwrap();
-    assert_eq!(claimed.jobs.len(), 1);
-    let status =
-        |f: &Fixture| f.workflows.get(&parent.id).unwrap().unwrap().stages[0].tasks[0].status;
-
-    // Just claimed, and still nine minutes in: left alone, nothing reported.
-    assert!(f.workflows.recover_claims(&f.bindings).unwrap().is_empty());
-    assert_eq!(status(&f), WorkflowTaskStatus::Claimed);
-    age_claims(&f, 9);
-    assert!(f.workflows.recover_claims(&f.bindings).unwrap().is_empty());
-    assert_eq!(status(&f), WorkflowTaskStatus::Claimed);
-
-    // Past the guard: released like before.
-    age_claims(&f, 11);
-    assert_eq!(
-        f.workflows.recover_claims(&f.bindings).unwrap(),
-        [parent.id.as_str()]
-    );
-    assert_eq!(status(&f), WorkflowTaskStatus::Pending);
-}
-
-#[test]
-fn recovery_treats_unreadable_claim_timestamps_as_stale() {
-    let f = fixture();
-    let parent = binding(&f, None, None);
-    create(
-        &f,
-        &parent.id,
-        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
-    );
-    f.workflows.advance(&parent.id, &f.bindings).unwrap();
-    set_claimed_at(&f, "not a timestamp");
-    assert_eq!(
-        f.workflows.recover_claims(&f.bindings).unwrap(),
-        [parent.id.as_str()]
-    );
-}
-
-#[test]
-fn claim_staleness_boundary() {
-    assert_eq!(STALE_CLAIM_AGE, std::time::Duration::from_secs(600));
-    let now = chrono::Utc::now();
-    let at = |age: chrono::Duration| (now - age).to_rfc3339();
-    assert!(!claim_is_stale(&at(chrono::Duration::zero()), now));
-    assert!(!claim_is_stale(&at(chrono::Duration::seconds(599)), now));
-    assert!(claim_is_stale(&at(chrono::Duration::seconds(600)), now));
-    assert!(claim_is_stale(&at(chrono::Duration::hours(5)), now));
-    // Written by another clock running ahead: fresh, not negative-age stale.
-    assert!(!claim_is_stale(&at(chrono::Duration::minutes(-30)), now));
-    // Other offsets compare by instant.
-    let shifted = (now - chrono::Duration::minutes(11))
-        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
-        .to_rfc3339();
-    assert!(claim_is_stale(&shifted, now));
-    assert!(claim_is_stale("", now));
 }

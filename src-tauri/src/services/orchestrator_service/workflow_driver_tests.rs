@@ -16,7 +16,6 @@ struct DriverApp {
     app: TestApp,
     backend: Arc<LaunchPromptTestBackend>,
     service: Arc<WorkflowService>,
-    workflow_db: Arc<cc_panes_core::repository::Database>,
     project: String,
 }
 
@@ -29,7 +28,7 @@ fn driver_app() -> DriverApp {
     let mut app = AppState::for_test(backend.clone());
     let workflow_db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
     let service = Arc::new(WorkflowService::new(Arc::new(
-        cc_panes_core::repository::WorkflowRepository::new(workflow_db.clone()),
+        cc_panes_core::repository::WorkflowRepository::new(workflow_db),
     )));
     let late = service.clone();
     app.state.late_services.workflow = ports::Late::new(move || Some(late.clone()));
@@ -45,7 +44,6 @@ fn driver_app() -> DriverApp {
         app,
         backend,
         service,
-        workflow_db,
         project,
     }
 }
@@ -144,19 +142,6 @@ impl DriverApp {
         let task = self.task(id, stage, key);
         assert_eq!(task.status, WorkflowTaskStatus::Running, "{task:?}");
         task.binding_id.expect("binding id")
-    }
-
-    /// Backdate every claimed task past the recovery age guard (a crash long ago).
-    fn age_claims(&self, minutes: i64) {
-        let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
-        self.workflow_db
-            .connection()
-            .expect("connection")
-            .execute(
-                "UPDATE workflow_tasks SET updated_at = ?1 WHERE status = 'claimed'",
-                [at],
-            )
-            .expect("age claims");
     }
 
     fn receipt_child(&self, parent: &str, job: &DispatchJob, session: Option<&str>) -> String {
@@ -455,7 +440,7 @@ async fn caller_supplied_parent_is_not_finished_by_the_workflow() {
     assert_eq!(after.completion_summary, parent.completion_summary);
 }
 
-/// 进程崩在「已 claim、未回执」时留下的三种 claimed 任务（已超过年龄护栏），驱动器启动时先恢复再派发。
+/// 进程崩在「已 claim、未回执」时留下的三种 claimed 任务，驱动器启动时先恢复再派发。
 #[tokio::test]
 async fn driver_recovers_claims_before_dispatching() {
     let d = driver_app();
@@ -475,7 +460,6 @@ async fn driver_recovers_claims_before_dispatching() {
         assert_eq!(d.task(id, 0, key).status, WorkflowTaskStatus::Claimed);
     }
 
-    d.age_claims(11);
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
 
