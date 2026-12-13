@@ -1,6 +1,6 @@
 # CC-Panes Orchestrator 拆分计划（基于 `dev/v0.13.10` @ `a2f75e00`）
 
-> 状态：规划（2026-12-13），未开始实施。所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
+> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成，执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
 
 ---
 
@@ -70,7 +70,7 @@
 | 其余 11 个 | 各 58–309 | — | gh、mesh、ssh、transfer、权限等 |
 
 已有先例：
-- `base_tool_router + workflow_tool_router` 合并（6719–6722）说明可以按领域拆路由。rmcp 1.8 的 `list_all()` 按名字排序（`rmcp-1.8.0/src/handler/server/router/tool.rs:580`），拆分不会改变工具列表顺序。
+- `base_tool_router + workflow_tool_router` 合并（6719–6722）说明可以按领域拆路由。rmcp 1.3.0（以 Cargo.lock 为准；早先误写成 1.8）的 `list_all()` 按名字排序（`rmcp-1.3.0/src/handler/server/router/tool.rs:418–421`），拆分不会改变工具列表顺序。
 - `ReportRuntime` 和 `DirectiveRuntime::from_app_state` 已经是"窄上下文"的写法。
 
 ---
@@ -184,20 +184,119 @@ orchestrator_service/
 通用做法：
 - 每个纯搬移 PR 都用"`#[path]` 子模块 + 被搬项改 `pub(super)` + 父模块 `use sub::*;`"的方式，调用点一行不改。
 - 审阅时用 `git diff --color-moved=dimmed-zebra -w`。
-- 纯搬移的 commit 写进 `.git-blame-ignore-revs`。
+- 纯搬移的 commit 写进 `.git-blame-ignore-revs`。这些哈希在 squash 或 rebase 合入后都会失效：要么用 merge commit 合入，要么合入后按落地哈希更新文件（见 4.1）。
 - 每个 PR 都跑：
   - `cargo clippy --workspace -- -D warnings`，不要接管道；如果非接不可，检查 `PIPESTATUS[0]`（CLAUDE.md:352）。
   - `cargo test -p cc-panes orchestrator`。
   - 涉及子模块时跑 `cargo test -p cc-panes --lib services::orchestrator_service`。
 - 搬移 PR 的回滚一律是直接 revert 单个 commit。因为不改行为，revert 不影响数据。
 
+### 4.1 批次 1（1.1–1.5）落地记录：与原规划的偏差
+
+- **模块是扁平的 `#[path]` 模块，不是嵌套的 `ui::`/`admin::`**。文件放在 `orchestrator_service/ui/`、`orchestrator_service/admin/` 目录里，但声明是 `#[path = "orchestrator_service/ui/ai_panel.rs"] mod ai_panel;`，父模块里的路径是 `ai_panel::*`，不是 `ui::ai_panel::*`。这样调用点一行不改，可以纯搬移。后续 `transport/`、`session/`、`collaboration/` 等也沿用这种做法，目录只起归档作用；要不要改成真正的嵌套模块，放到阶段 1 结束后一次性决定。
+- **多领域共用的辅助函数留在父模块**：`McpToolHandler::caller_launch_record`、`McpToolHandler::workspace_of_project` 被派发、协作和 AI 面板同时使用，批次 1 没有搬。它们随 1.14 再定去处（倾向留在主文件）。
+- **参数结构体暂不跟着搬**：AI 面板（`McpOpenAiPanelParams`、`McpUpdateAiPanelParams`、`McpAiPanelIdParams`）、browser、runner、cursor bridge 的 `Mcp*Params` 仍在主文件，到 1.9 统一处理。原因是参数结构体会参与 schema 生成，和 1.9 一起搬可以只核对一次 golden。
+- **测试共享夹具 `local_runtime`**：`admin/runner_tools.rs` 的测试通过 `super::super::tests::local_runtime` 引用主文件测试模块里的夹具，所以主测试模块里这个函数必须保持可见。在 T1（见 4.2）把共享夹具集中到 `#[cfg(test)]` 的 `orchestrator_service/test_support.rs`。
+- **`.git-blame-ignore-revs` 里的哈希只在原样合入时有效**：squash 和 rebase 合入都会改变哈希。`refactor/orch-split` 必须用 merge commit 合入；如果做不到，合入后要用落地后的哈希更新这个文件（文件头注释也要相应改）。
+- **护栏在批次 1 之后又加固了一次**（`refactor/orch-split` 上 1.5 之后的提交）：快照改为复用生产的 `router_for_surface` 和 `MCP_SURFACE_MOUNTS`；源码扫描改用 `syn` 并只认模块声明；P0.3 改成"路径+方法"清单；新增块内工具重名检查。仍未覆盖的是事件契约（P0.4）。
+
+### 4.2 修订后的执行顺序
+
+阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
+
+1. **剩余低风险搬移**：1.6、1.7、1.8、1.9、1.11、1.12，再加上新增的 1.16–1.19（薄包装、文件和面板、历史和恢复、`ServerHandler`）。
+   - T1（只动测试）：把主测试模块的共享夹具（`local_runtime`、`DirectiveTestBackend` 等）集中到 `test_support.rs`。放在 1.11 之前做，因为 reports/directives 的测试是主测试模块的大头。
+2. **阶段 2.1–2.6 加特征测试**：
+   - 2.1 同时补上 P0.4 事件契约断言（`RecordingUi`）；
+   - 2.6 之后补 REST 的 Router 请求测试（401/404/方法不匹配/限流）、`handle_hook_event` 状态跃迁、`run_durable_dispatch` 的失败回写、`start()` 里两个 listener 的行为；
+   - REST 和 MCP 两份 launch 的差异特征测试（2.8 也要用）。
+3. **高风险搬移**：1.10（REST）、1.13（binding 和 plan 工具）、1.14（dispatch 和 launch）、1.15（listener 提取）。
+4. **2.7–2.8**：窄上下文；合并两份 launch。
+5. **阶段 3**。
+
+### 4.3 主文件剩余符号 → 目标模块 → 批次
+
+基准：`refactor/orch-split`（批次 1 和护栏加固之后）。主文件共 17217 行，其中**生产代码 1–13244 行**（`#[cfg(test)] mod tests` 之前），**主测试模块 13245–17217 行（约 3970 行）**；另有 6 个 `include!` 测试文件共 2120 行，它们在 `services/` 下，不计入主文件行数。
+
+**两个目标分开算**：
+- **生产代码行数**（`mod tests` 之前）：阶段 1 结束（含 1.10、1.13–1.15）后降到 **< 1500**。
+- **主文件总行数**：只有测试跟着代码一起搬（1.2/1.4 的做法），再加上 T1 抽出共享夹具，总行数才会降下来。阶段 1 结束后目标是 **< 2500**；`include!` 文件不动（见第 5 节）。
+
+下表行号是当前分支的近似位置，用来定位；以符号名为准。
+
+| 符号（主文件当前位置） | 目标模块 | 批次 |
+|---|---|---|
+| 头部 `#[path]` 声明、imports、`pub use`（1–157） | 留在主文件 | — |
+| REST/事件 DTO：`LaunchTaskRequest`、`LaunchTaskResponse`、`ProjectInfo`、`ProjectsResponse`、`TaskStatus`（158–244） | `transport/rest_launch.rs`（`TaskStatus` 去 `dispatch/task_status.rs`） | 1.10 |
+| 事件 DTO：`OrchestratorLaunchEvent`、`OrchestratorOpenFolderEvent`、`OrchestratorOpenFileEvent`（245–317），`OrchestratorCloseFileEvent`、`OrchestratorQueryEvent`（724–736） | `ports.rs` 的事件契约模块 | 2.1 |
+| `ApiError`（737） | `transport/router.rs` | 1.10 |
+| 派发辅助：`parse_launch_cli_tool`、`choose_parent_tab_id`、`reconcile_parent_session_id`、`apply_dispatch_parent`、`record_resolved_provider`、`dispatch_binding_metadata(_with)`、`dispatch_task_environment`、`dispatch_envelope_from_binding`、`default_dispatch_binding_title`、`bounded_dispatch_error`（318–579） | `dispatch/dispatch.rs` | 1.14 |
+| pipe-event：`pipe_workspace_id`、`PipeEventSpec`、`emit_pipe_event`（424–516） | `dispatch/dispatch.rs`。reports 也在用，1.11 先做时留在父模块 | 1.14 |
+| `parse_provider_selection`（580） | `session/launch.rs` | 1.14 |
+| `parse_memory_scope`（591） | `admin/memory_todo_skill_tools.rs` | 1.8 |
+| runtime kind：`LaunchRuntimeKind`、`parse_launch_runtime_kind`、`workspace_environment_to_runtime_kind`、`workspace_runtime_kind`、`cli_workspace_default`、`effective_cli_default_key`、`ResolvedLaunchRuntime`、`resolve_runtime_launch_cwd`（605–692） | `session/launch_runtime.rs` | 1.6 |
+| `parse_runtime_mcp_mode`、`parse_runtime_skill_mode`、`parse_bridge_mode`（693–723） | `admin/launch_profile_tools.rs` | 1.7 |
+| `StartLocks`、`AppState`（746–830） | 留在主文件（组合根） | — |
+| `backend_call_for_state`、`backend_call`、`caller_launch_id_from_extensions`（831–879） | 留在主文件（横切） | — |
+| 状态和 wait：`adjust_session_status_info_for_query`、`resolve_caller_session_id(_for)`、`QueriedSessionStatus`、`probe_pending_approval`、`query_all_session_statuses(_detailed)`、`query_session_status(_detailed)`、`session_status_json`、`WAIT_FOR_SESSION_*`、`normalized_wait_timeout_ms`、`WaitForSessionResult`、`WaitObservation`、`observe_wait_status`、`wait_for_session_with_query`、`query_session_status_for_automatic_submit`（854–1215） | `session/status_wait.rs` | 1.12 |
+| `OrchestratorService` 结构和访问器（1216–1408） | 留在主文件（外观） | — |
+| `OrchestratorService::start`（1409–2000）：两个状态机 listener 闭包 | `hooks/transition_listeners.rs` | 1.15 |
+| `OrchestratorService::start`：runtime 线程、manifest、各类 spawn | `lifecycle.rs` | 1.15 |
+| `OrchestratorService::start`：参数装配和 AppState 构造 | 留在主文件 | — |
+| `TASK_QUEUE_PERMISSION_REQUEST_PATH`、`build_router`（2001–2157）；`MCP_SURFACE_MOUNTS` 留在 `McpSurface` 旁边 | `transport/router.rs` | 1.10 |
+| `mcp_auth_middleware`、`inject_mcp_accept_headers`（2158–2210） | `transport/auth.rs` | 1.10 |
+| 92 个 `Mcp*Params`（2213–3806），以及 `McpMemory*Params` 的 `into_*`、`From<McpUpsertRunnerProfileParams>`、`From<McpTriggerNotificationParams>`、`notification_metadata_schema` | `mcp/params_*.rs` 按领域拆；AI 面板、browser、runner、cursor bridge 的参数并入对应的 `ui/`、`admin/` 文件 | 1.9 |
+| `decode_terminal_escapes`（2815） | `session/io_tools.rs` | 1.12 |
+| `task_binding_query_json`、`compact_task_bindings`（3365–3406） | `collaboration/binding_tools.rs` | 1.13 |
+| 配置辅助：`trim_optional_string`、`required_trimmed`、`normalize_cli_launcher_*`、`clean_*`、`normalize_target_runtime`、`push_unique`、`build_runtime_mcp_policy`、`build_runtime_skill_policy`、`validate_runtime_shared_port`、`allocate_runtime_shared_port`、`build_runtime_shared_mcp_servers`、`runtime_profile_matches_key`、`find_runtime_project_index`、`ensure_mcp_yolo_profile_allowed`、`resolve_orchestrator_launch_profile`、`list_launch_profiles_impl`、`launch_profile_bindings`、`delete_launch_profile_impl`、`bind_workspace_launch_profile_impl`（3807–4468） | `admin/launch_profile_tools.rs` | 1.7 |
+| `build_upsert_shared_mcp_server_config`、`mask_mcp_env_values`、`to_masked_mcp_json`（4055–4135） | `admin/mcp_config_tools.rs` | 1.7 |
+| `unfinished_bindings_in_workspace`、`set_workspace_archived_impl`、`set_workspace_project_archived_impl`、`update_workspace_path_impl`（4282–4401） | `admin/workspace_tools.rs` | 1.8 |
+| `DEFAULT_SESSION_OUTPUT_LINES`（4469） | `session/io_tools.rs` | 1.12 |
+| `McpSurface`、`MCP_SURFACE_MOUNTS`、`McpToolHandler` 结构、`new`/`for_surface`/`router_for_surface`、`tool_router()` | 留在主文件 | — |
+| `McpToolHandler::resolve_parent_session_from_caller`、`record_launching_task` | `session/launch.rs` | 1.14 |
+| `McpToolHandler::ccchan_say_impl` | `session/io_tools.rs` | 1.12 |
+| `McpToolHandler::try_sync_spec_for_todo` | `admin/memory_todo_skill_tools.rs` | 1.8 |
+| `McpToolHandler::create_runtime_config_impl`、`resolve_runtime_profile_preview`、`supported_cli_launcher_ids`、`list/set/clear_cli_launcher_override(_impl)` | `admin/launch_profile_tools.rs` | 1.7 |
+| `McpToolHandler::resolve_dispatch_plan`、`create_dispatch_binding`、`mark_dispatch_binding_*`，自由函数 `dispatch_running_status`（5001–5275） | `dispatch/dispatch.rs` | 1.14 |
+| `McpToolHandler::workspace_of_project`、`caller_launch_record` | 留在主文件（批次 1 的决定，见 4.1） | — |
+| 工具 `dispatch_task`、`run_durable_dispatch`、`launch_task`（5292–5898） | `dispatch/dispatch.rs`；`launch_task` 去 `session/launch.rs` | 1.14 |
+| 工具：launch profile、runtime config、CLI launcher（5899–6005） | `admin/launch_profile_tools.rs` | 1.7 |
+| 工具：项目 MCP 和共享 MCP（6006–6280） | `admin/mcp_config_tools.rs` | 1.7 |
+| 工具 `memory_*`（6281–6357） | `admin/memory_todo_skill_tools.rs` | 1.8 |
+| 工具 `list_projects`，workspace 相关的 `list_workspaces`、`get_workspace`、`create_workspace`、`add_project_to_workspace`、`set_workspace_*`、`update_workspace_path`、`scan_directory` | `admin/workspace_tools.rs` | 1.8 |
+| 工具 `get_task_status`、方法 `task_dispatch_status`（6408–6469） | `dispatch/task_status.rs` | 1.8 |
+| 工具 `query_todos`、`create_todo`、`update_todo`、`list_skills`、`list_external_skills`（6679–6794） | `admin/memory_todo_skill_tools.rs` | 1.8 |
+| **薄包装**（约 6795 起）：`open_terminal_tab`、`create_worktree`、`list_ssh_machines`、`check_ssh_machine`、`list_contacts`、`message_contact`、`create_bot`、`update_bot`、`get_bot`、`gh_*` | 各自已有的兄弟文件（`open_terminal_tab.rs`、`create_worktree.rs`、`ssh_machine_tools.rs`、`mesh_tools.rs`、`bot_tools.rs`、`github_tools.rs`） | 1.16 |
+| **文件和面板**：`open_folder`、`open_file`、`close_file`、`list_open_files`、`list_panes`、`message_tab`（6795–6896、7021–7122），`query_frontend_panes`、`apply_pane_locations`（8291–8371） | `ui/files_panes.rs` | 1.17 |
+| 会话 I/O 工具：`write_to_session`、`submit_to_session`、`get_session_status`、`wait_for_session`、`list_sessions`、`kill_session`、`trigger_notification`、`send_to_phone`、`ccchan_say`、`get_session_output`（7123–7372） | `session/io_tools.rs` | 1.12 |
+| **历史和恢复**：`list_launch_history`、`list_resume_sessions`、`list_claude_sessions`（7373–7628） | `session/history_tools.rs` | 1.18 |
+| binding 和协作工具：`create/update/delete_task_binding`、`find_task_binding_by_session`、`get_task_dispatch`、`report_to_leader`、`ask_leader`、`answer_worker_permission`、`retry_task`、`send_to_worker`、`query_task_bindings`（7629–8047） | `collaboration/binding_tools.rs` | 1.13 |
+| plan 工具：`register_plan_leader/worker/child`、`get_plan_collaboration`、`reconcile_plan_collaboration`、`list_recent_plans`、`search_plans`、`set_plan_archived`，以及 `collect_plan_live_sessions`（8048–8290） | `collaboration/plan_tools.rs` | 1.13 |
+| **`impl ServerHandler for McpToolHandler`**（8372–8443） | `mcp/handler.rs` | 1.19 |
+| 启动 runtime 解析：`parse_wsl_unc_path`、`windows_path_to_wsl_path`、`find_workspace_for_launch`、`ProjectLaunchContext`、`resolve_project_launch_context`、`apply_project_launch_context_to_request`、`join_remote_path`、`workspace_relative_path`、`resolve_wsl_launch_info`、`resolve_ssh_launch_info`、`runtime_notice`、`select_launch_runtime_kind`、`validate_fork_runtime`、`fork_runtime_conflict`、`resolve_launch_runtime`（8444–8936） | `session/launch_runtime.rs` | 1.6 |
+| `normalize_path`、`registered_path_matches`、`mark_project_path_seen`、`is_project_registered`（8937–8978） | 留在主文件（REST 和 MCP 共用的路径白名单） | — |
+| `verify_token`、`check_rate_limit`（8979–9008） | `transport/auth.rs` | 1.10 |
+| `handle_health`、`handle_launch_task`、`handle_list_projects`、`handle_task_status`（9009–9482） | `transport/rest_launch.rs` | 1.10 |
+| `WriteToSessionRequest` 等请求体，`normalize_ccchan_say`、`emit_ccchan_say`，`handle_list_sessions`、`handle_session_status`、`handle_write_to_session`、`handle_submit_to_session`、`handle_kill_session`、`handle_trigger_notification`、`handle_ccchan_say`（9483–9915） | `transport/rest_sessions.rs` | 1.10 |
+| `HookEventRequest`、`TaskQueuePermissionRequest`、`task_queue_permission_http_response`、`handle_task_queue_permission_request`、`handle_hook_event`、`record_live_prompt`、`parse_cc_pane_event`、`handle_session_started`、`handle_session_identity_cleared`（9916–10375，不含 memory） | `transport/rest_hooks.rs` | 1.10 |
+| `handle_memory_recall`、`MemoryRecallBody` | `transport/rest_memory.rs` | 1.10 |
+| `Plan*Body`、`PlanRecentQuery`、`handle_plan_tag/recent/search/set_archived`、`record_plan_as_memory`、`format_plan_memory_content`、`limit_chars`（10388–10716） | `transport/rest_plan.rs` | 1.10 |
+| `generate_token`（10717） | `lifecycle.rs` | 1.10 |
+| `cleanup_stale_tasks(_at)`、`task_status_from_session_status`、`refresh_task_status`（10725–10784） | `dispatch/task_status.rs` | 1.8 |
+| 启动 prompt 和建会话：`PROMPT_FILE_THRESHOLD`、`PASTE_READY_*`、`CREATE_LAUNCH_DEADLINE`、`LaunchPromptDelivery`、`prepare_launch_prompt`、`write_prompt_file`、`externalize_long_prompt`、`wait_for_paste_ready`（10785–10891） | `session/launch_prompt.rs` | 1.14 |
+| `create_launch_session`、`ResolvedLaunchProvider`、`create_backend_session_with_deadline`、`submit_text_to_session`（10892–11104） | `session/launch.rs` | 1.14 |
+| reports：`LeaderReportResult`、`ReportDeliveryLocks`、`report_delivery_lock`、`report_delivery_key`、`ReportRuntime`（11105–11198），以及 `PENDING_REPORT_*` 到 `send_worker_report_to_leader_with_attempt_and_queued_at`、`sanitize_pty_line`、DSH leader（12074–13244） | `collaboration/reports.rs` | 1.11 |
+| directives：`PENDING_DIRECTIVE_*`、`DirectiveRuntime`、`PendingDirective(Map)`、`TabMessageRoute`、`enqueue/take/clear/prune_*_directives`、`dispatch_directive(_locked)`、`flush_*`、`scan_pending_directives_once`、`run_pending_directive_*`、`resolve_directive_targets`、`DirectiveFailure`、`SendToWorkerResult`（11199–12073） | `collaboration/directives.rs` | 1.11 |
+| **主测试模块 `mod tests`**（13245–17217，约 3970 行） | 每个批次把对应测试一起搬到目标文件的 `#[cfg(test)] mod tests`；共享夹具去 `test_support.rs`；6 个 `include!` 文件保持原样，单独一个 PR 处理 | T1，以及每个批次 |
+
 ### 阶段 0：护栏（只加测试，不改生产代码）
 
 | 步 | 范围 | 规模 | 风险 | 验证 |
 |---|---|---|---|---|
-| P0.1 工具目录快照 | 对 `/mcp` 和 `/mcp-full` 两个面的 `list_all()` 生成 name、description、input_schema 的 golden JSON；再加一个"各子路由工具数之和等于合并后工具数"的测试（`+` 合并时同名会静默覆盖） | ~150 行加 golden | 无 | 以后每个搬移 PR 都必须保持快照不变 |
-| P0.2 源码扫描测试改造 | 16057 行的 `open_browser_tab_ensures_a_webview…` 用 `include_str!("orchestrator_service.rs")` 定位函数，函数一搬就会失败。改成扫描一组文件 | ~30 行 | 无 | 本测试 |
-| P0.3 REST 路径清单 | 把 cli-hook、ctl、web 实际调用的路径（`/api/hook-event`、`/api/memory/recall`、`/api/plan/*`、`/api/terminal/session-started`、`/api/task-queue/permission-request`、`worker_permissions::WAIT_PATH`、`dispatch_retry::RETRY_PATH` 等）列成断言，对源码做扫描。真正的路由测试放到阶段 2 之后 | ~60 行 | 无 | 本测试 |
+| P0.1 工具目录快照 | 对 `/mcp` 和 `/mcp-full` 两个面生成 name、description、input_schema 的 golden JSON。快照按生产挂载表 `MCP_SURFACE_MOUNTS` 和生产同一个纯函数 `McpToolHandler::router_for_surface` 生成（`build_router` 按同一张表挂载，测试不再自己重写 core 过滤）。防同名覆盖两道：各子路由工具数之和等于合并后工具数（`+` 合并）；每个 `#[tool_router]` 块声明的工具名唯一且声明数等于运行时数（块内同名，在 `list_all()` 之前就被覆盖） | ~150 行加 golden | 无 | 以后每个搬移 PR 都必须保持快照不变 |
+| P0.2 源码扫描测试改造 | 16057 行的 `open_browser_tab_ensures_a_webview…` 用 `include_str!("orchestrator_service.rs")` 定位函数，函数一搬就会失败。改成 `refactor_guard_scan.rs`：从主文件出发只收集 `mod`/`#[path]` 声明可达的文件，去注释，用 `syn` 剔除任意名字的 `#[cfg(test)]` 项 | ~400 行（含扫描器单测） | 无 | 本测试 + 扫描器单测 |
+| P0.3 REST 路径+方法清单（源码级） | 从 AST 取 `.route(path, method(handler))` 和 `.nest_service(path, ..)`，常量按全限定模块路径解析，按"方法 路径"与清单完全比对（删、改路径、改方法、注释掉都会失败）；断言 `mcp_hub::HUB_PATH` 的值。**只证明源码这样挂了，不发请求**：真正的 Router 请求测试（401/404/方法不匹配）在阶段 2 的 `AppState::for_test` 之后、步骤 1.10 之前补 | ~150 行 | 无 | 本测试 |
+| P0.4（缺口，未做） | **事件契约**（事件名和 payload 形状，如 `orchestrator-launch-task`、`ai-panel-changed`、`orchestrator-status-changed`）目前不受 P0.1/P0.3 保护。在 2.1 引入 `RecordingUi` 时加断言；在那之前，可以先用同一个扫描器给 `emit(` 的事件名做一份源码级清单 | ~80 行 | 无 | 2.1 落地 |
 
 ### 阶段 1：纯搬移（按"冲突少、独立性高"的顺序排）
 
@@ -212,12 +311,16 @@ orchestrator_service/
 | 1.7 | 配置类：工具 7337–7718、辅助 4538–5199、实现 5344–5724 | 拆成 `admin/launch_profile_tools.rs` 和 `admin/mcp_config_tools.rs` 两个 PR | ~1450 | 中 |
 | 1.8 | memory、项目、workspace、todo、skills 工具（7719–8232） | `admin/workspace_tools.rs`、`admin/memory_todo_skill_tools.rs` | ~520 | 中 |
 | 1.9 | MCP 参数结构（2943–4537） | `mcp/params_*.rs`，跟随各领域 | ~1600 | 中（新增参数的 PR 必然冲突，但解决办法是机械的：把字段加到新文件里） |
-| 1.10 | REST：认证和中间件、launch、sessions、hooks、plan、memory（11776–13513，以及 2889–2940） | `transport/*.rs` | ~1950 | 中到高（12k–13k 段是近月改动最多的区域） |
+| 1.10 | REST：认证和中间件、launch、sessions、hooks、plan、memory（11776–13513，以及 2889–2940） | `transport/*.rs` | ~1950 | 中到高（12k–13k 段是近月改动最多的区域）。**前置：2.1–2.6 + REST 特征测试**（见 4.2） |
 | 1.11 | directives(13902–14870)、reports(14871–16040) | `collaboration/directives.rs`、`collaboration/reports.rs` | ~2140 | 中 |
 | 1.12 | 状态查询和 wait(1195–1582)、会话 I/O 工具(8930–9179) | `session/status_wait.rs`、`session/io_tools.rs` | ~640 | 中 |
-| 1.13 | binding、协作、plan 工具（9436–10103） | `collaboration/binding_tools.rs`、`collaboration/plan_tools.rs` | ~670 | 高（#227、#228 仍在这一块迭代） |
-| 1.14 | dispatch 和 launch：工具 6726–7336，辅助 300–718、5724–5974、13514–13901 | `dispatch/dispatch.rs`、`session/launch.rs` | ~1650 | 最高，放在阶段 1 最后 |
-| 1.15 | 把 `start()` 里两个 listener 闭包（2262–2485）提成 `hooks/transition_listeners.rs::install(ctx, turn_notify)`，注册顺序不变 | | ~230 | 中（是函数提取而不是剪切粘贴，需要人工复核捕获的变量） |
+| 1.13 | binding、协作、plan 工具（9436–10103） | `collaboration/binding_tools.rs`、`collaboration/plan_tools.rs` | ~670 | 高（#227、#228 仍在这一块迭代）。排在阶段 2.1–2.6 之后（见 4.2） |
+| 1.14 | dispatch 和 launch：工具 6726–7336，辅助 300–718、5724–5974、13514–13901 | `dispatch/dispatch.rs`、`session/launch.rs` | ~1650 | 最高，放在阶段 1 最后。**前置：2.1–2.6 + dispatch/launch 特征测试** |
+| 1.15 | 把 `start()` 里两个 listener 闭包（2262–2485）提成 `hooks/transition_listeners.rs::install(ctx, turn_notify)`，注册顺序不变 | | ~230 | 中（是函数提取而不是剪切粘贴，需要人工复核捕获的变量）。**前置：2.1–2.6 + listener 特征测试** |
+| 1.16 | 薄包装工具：`open_terminal_tab`、`create_worktree`、`list_ssh_machines`/`check_ssh_machine`、`list_contacts`/`message_contact`、`create_bot`/`update_bot`/`get_bot`、`gh_*` 的 `#[tool]` 包装 | 各自已有的同名兄弟文件，每个文件一个 `xxx_tool_router`（同时登记进护栏的 `sub_tool_routers()`） | ~230 | 低 |
+| 1.17 | UI 文件和面板：`open_folder`、`open_file`、`close_file`、`list_open_files`、`list_panes`、`message_tab` 工具，`query_frontend_panes`、`apply_pane_locations` | `ui/files_panes.rs`（`ui_files_tool_router`） | ~330 | 低 |
+| 1.18 | 历史和恢复：`list_launch_history`、`list_resume_sessions`、`list_claude_sessions` | `session/history_tools.rs` | ~260 | 低 |
+| 1.19 | `impl ServerHandler for McpToolHandler` | `mcp/handler.rs` | ~75 | 低（`get_info` 的 instructions 文本不在 P0.1 快照里，靠人工审阅） |
 
 每步的验证除了通用项，还要求：P0.1 快照不变、`core_tool_names_all_exist` 通过、include 进来的测试文件不动。阶段 1 结束后，主文件预计降到 1500 行以下。
 
@@ -230,7 +333,7 @@ orchestrator_service/
 | 2.3 | `LateServices` 惰性解析器，替换 13 种 `try_state` | ~250 | 中：必须保留惰性，避免因初始化顺序改变行为 | 对照 `lib.rs` 里 manage 的顺序 |
 | 2.4 | `SessionCreator` 端口，`create_launch_session` 和 `open_terminal_tab` 改成依赖它 | ~200 | 中 | 现有的 launch_timeout、provenance 测试 |
 | 2.5 | `BrowserControl` 端口 | ~250 | 低 | — |
-| 2.6 | **AppState 去掉 `AppHandle`**（只剩端口实现持有），加 `AppState::for_test(fakes)`。core 服务用 `Database::new_in_memory()` 加临时目录 | ~300 | 中 | 这一步之后才能补第 5 节列的特征测试：路由 401/404、hook-event 状态跃迁、run_durable_dispatch 失败路径、驱动器端到端 |
+| 2.6 | **AppState 去掉 `AppHandle`**（只剩端口实现持有），加 `AppState::for_test(fakes)`。core 服务用 `Database::new_fallback()`（内存库，`runner_tools` 等现有测试已在用）加临时目录。注意 `Database::new_in_memory()` 在 cc-panes-core 里是 `#[cfg(test)]`（`repository/db.rs:1639`），src-tauri 的测试用不了；若确需它，改成 `test-support` feature 导出 | ~300 | 中 | 这一步之后才能补第 5 节列的特征测试：路由 401/404、hook-event 状态跃迁、run_durable_dispatch 失败路径、驱动器端到端 |
 | 2.7 | 窄上下文 `context.rs`；把 `ReportRuntime`、`DirectiveRuntime` 并进 `CollabCtx`；自由函数逐步改签名 | 多个小 PR，各 100–300 | 低 | — |
 | 2.8 | 合并 REST 和 MCP 两份 launch，抽成 `LaunchService::launch(LaunchSpec)` | ~500 | **高**：先用特征测试锁住两条路径现在的差异（限流、响应形状、history 写入、parent 推导），再合并 | 可以先放进 feature flag 或保留旧函数一个版本 |
 
@@ -268,7 +371,7 @@ orchestrator_service/
 
 **不要做：**
 - 不要一次性把 AppState 改成嵌套结构或批量重命名字段。
-- 搬移时不要改工具的名字、描述、参数 schema，也不要改 REST 路径和事件名。这些是前端、cli-hook、ctl、web、移动端的契约，由 P0.1 和 P0.3 守护。
+- 搬移时不要改工具的名字、描述、参数 schema，也不要改 REST 路径和事件名。这些是前端、cli-hook、ctl、web、移动端的契约：工具目录由 P0.1 守护，REST 路径+方法由 P0.3 守护（源码级）；**事件名和 payload 目前没有护栏**（P0.4，2.1 补），搬移时要人工核对。
 - 不要在同一个 PR 里既搬代码又改逻辑或格式；不要对没碰的文件跑 rustfmt。
 - 不要改变两个状态机 listener 的注册顺序（2436–2438）。
 - 不要在加上租约之前让两个进程同时跑驱动器。不要让 daemon 跑迁移。不要在 WSL daemon 里通过 `/mnt/c` 打开 SQLite。
@@ -293,7 +396,7 @@ orchestrator_service/
 - plan REST(13224–13513)；
 - `tab_messaging.rs`、`open_terminal_tab.rs` 本身（测试在外置文件里，但只覆盖部分）。
 
-其中 REST、hook、驱动器这几项要到 2.6 之后才写得出来，所以 2.1–2.6 要排在 1.10、1.14、1.15 和阶段 3 之前，或者与它们交错推进。
+其中 REST、hook、驱动器这几项要到 2.6 之后才写得出来，所以 2.1–2.6 和这些特征测试**必须**排在 1.10、1.14、1.15 和阶段 3 之前（硬依赖，不是"或者交错"），具体顺序见 4.2。
 
 ---
 

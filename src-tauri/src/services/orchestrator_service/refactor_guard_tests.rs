@@ -1,0 +1,359 @@
+//! 拆分护栏（docs/121 阶段 0）：搬移代码前后都必须通过、且快照不变。
+//!
+//! - P0.1 MCP 工具目录快照：按生产挂载表 `MCP_SURFACE_MOUNTS` 与
+//!   `McpToolHandler::router_for_surface`（与生产同一推导）出 `/mcp`（core）和
+//!   `/mcp-full`（full）两个面的 name / description / input_schema（整个 `Tool`
+//!   序列化），对照 golden JSON。另有两道防"同名静默覆盖"：各子路由工具数之和 ==
+//!   合并后工具数（`+` 合并）；每个 `#[tool_router]` 块声明的工具名唯一且数量 ==
+//!   该子路由运行时工具数（块内同名）。
+//!   重新生成：`UPDATE_GOLDEN=1 cargo test -p cc-panes --lib refactor_guard_tests`。
+//! - P0.3 REST 路径+方法清单（源码级）：从 AST 取 `build_router` 等处的
+//!   `.route(path, method(handler))`，常量按全限定模块路径解析，必须与清单完全一致。
+//!   它只证明"源码里这样挂了"，不发请求；真正的 Router 请求测试在阶段 2
+//!   （AppState::for_test 落地后、步骤 1.10 之前）补上。
+//! - 源码扫描辅助 [`orchestrator_production_source`]：只收集从 orchestrator_service.rs
+//!   经模块声明可达的文件，剔除注释与所有 `#[cfg(test)]` 项后拼接，函数搬到哪个文件都能找到。
+//!   扫描器见 `refactor_guard_scan.rs`（自带单元测试）。
+use super::*;
+use std::path::Path;
+
+#[path = "refactor_guard_scan.rs"]
+mod scan;
+#[path = "refactor_guard_scan_tests.rs"]
+mod scan_tests;
+
+const GOLDEN_RELATIVE_PATH: &str =
+    "src/services/orchestrator_service/testdata/mcp_tool_catalog.golden.json";
+
+/// 扫描树的根模块在 crate 里的路径（解析 `crate::services::orchestrator_service::X` 用）。
+const ROOT_MODULE_IN_CRATE: &[&str] = &["services", "orchestrator_service"];
+
+fn manifest_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// orchestrator 模块树里所有可达源文件的生产代码视图。
+fn orchestrator_modules() -> Vec<scan::ScannedModule> {
+    scan::scan_module_tree(&manifest_dir().join("src/services/orchestrator_service.rs"))
+}
+
+/// 可达文件的生产代码（无注释、无 `#[cfg(test)]` 项），按声明顺序拼接。
+pub(super) fn orchestrator_production_source() -> String {
+    let mut combined = String::new();
+    for module in orchestrator_modules() {
+        combined.push_str(&module.production);
+        combined.push('\n');
+    }
+    combined
+}
+
+#[test]
+fn scanned_tree_covers_declared_modules_only() {
+    let modules = orchestrator_modules();
+    let files: Vec<String> = modules
+        .iter()
+        .map(|module| {
+            module
+                .path
+                .strip_prefix(manifest_dir())
+                .unwrap_or(&module.path)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(files[0], "src/services/orchestrator_service.rs");
+    for expected in [
+        "src/services/orchestrator_service/lifecycle.rs",
+        "src/services/orchestrator_service/ui/ai_panel.rs",
+        "src/services/orchestrator_service/ui/browser_tools.rs",
+        "src/services/orchestrator_service/admin/runner_tools.rs",
+        "src/services/orchestrator_service/admin/cursor_bridge_tools.rs",
+    ] {
+        assert!(
+            files.iter().any(|f| f == expected),
+            "{expected} 未被扫描: {files:?}"
+        );
+    }
+    // #[cfg(test)] 声明的模块（本护栏自身）不算生产代码。
+    assert!(
+        !files.iter().any(|f| f.contains("refactor_guard")),
+        "{files:?}"
+    );
+    let production = orchestrator_production_source();
+    assert!(
+        !production.contains("fn browser_instruction_line_switches_on_setting_and_ego")
+            && !production.contains("mod browser_instruction_tests"),
+        "非 `tests` 命名的 #[cfg(test)] 模块也必须剔除"
+    );
+}
+
+// ============ P0.1 工具目录快照 ============
+
+/// 按生产挂载表 [`MCP_SURFACE_MOUNTS`] 出快照：每个挂载点的工具集合就是
+/// `McpToolHandler::for_surface` 实际使用的 [`McpToolHandler::router_for_surface`]。
+fn catalog_json() -> String {
+    let mut catalog = serde_json::Map::new();
+    for (_path, surface) in MCP_SURFACE_MOUNTS {
+        let key = match surface {
+            McpSurface::Core => "core",
+            McpSurface::Full => "full",
+        };
+        let tools = McpToolHandler::router_for_surface(surface).list_all();
+        let previous = catalog.insert(key.to_string(), serde_json::json!(tools));
+        assert!(previous.is_none(), "工具面 {key} 被挂载了两次");
+    }
+    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(catalog))
+        .expect("serialize tool catalog");
+    text.push('\n');
+    text
+}
+
+/// `/mcp` 必须是 core 面、`/mcp-full` 必须是全量面：挂错会让会话看到管理台工具。
+#[test]
+fn mcp_surface_mounts_are_pinned() {
+    assert_eq!(
+        MCP_SURFACE_MOUNTS,
+        [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)]
+    );
+}
+
+#[test]
+fn mcp_tool_catalog_matches_golden() {
+    let golden_path = manifest_dir().join(GOLDEN_RELATIVE_PATH);
+    let actual = catalog_json();
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(golden_path.parent().unwrap()).expect("create testdata dir");
+        std::fs::write(&golden_path, &actual).expect("write golden");
+        return;
+    }
+    let expected = std::fs::read_to_string(&golden_path)
+        .unwrap_or_else(|error| {
+            panic!(
+                "read {}: {error}（首次生成请加 UPDATE_GOLDEN=1）",
+                golden_path.display()
+            )
+        })
+        .replace("\r\n", "\n");
+    if actual != expected {
+        let first_diff = actual
+            .lines()
+            .zip(expected.lines())
+            .position(|(a, e)| a != e)
+            .unwrap_or_else(|| actual.lines().count().min(expected.lines().count()));
+        panic!(
+            "MCP 工具目录与 golden 不一致（第 {} 行起）。纯搬移不应改变工具名/描述/schema；\
+             确属有意变更请用 UPDATE_GOLDEN=1 重新生成并在 PR 里说明。\n actual: {:?}\n golden: {:?}",
+            first_diff + 1,
+            actual.lines().nth(first_diff),
+            expected.lines().nth(first_diff),
+        );
+    }
+}
+
+fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
+    vec![
+        ("base_tool_router", McpToolHandler::base_tool_router()),
+        (
+            "workflow_tool_router",
+            McpToolHandler::workflow_tool_router(),
+        ),
+        (
+            "ai_panel_tool_router",
+            McpToolHandler::ai_panel_tool_router(),
+        ),
+        ("browser_tool_router", McpToolHandler::browser_tool_router()),
+        ("runner_tool_router", McpToolHandler::runner_tool_router()),
+        (
+            "cursor_bridge_tool_router",
+            McpToolHandler::cursor_bridge_tool_router(),
+        ),
+    ]
+}
+
+/// `ToolRouter` 的 `+` 合并遇到同名工具会静默覆盖；各子路由数量之和必须等于合并后数量。
+/// 新增子路由时把它加进 [`sub_tool_routers`]（漏加会因为"合并后更多"而失败）。
+#[test]
+fn sub_tool_routers_have_disjoint_names() {
+    let parts = sub_tool_routers();
+    let merged = McpToolHandler::tool_router().list_all().len();
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut duplicates = Vec::new();
+    let mut sum = 0;
+    for (label, router) in &parts {
+        let tools = router.list_all();
+        sum += tools.len();
+        for tool in tools {
+            if let Some(previous) = seen.insert(tool.name.to_string(), label) {
+                duplicates.push(format!("{} ({previous} / {label})", tool.name));
+            }
+        }
+    }
+    assert!(duplicates.is_empty(), "子路由间工具重名: {duplicates:?}");
+    assert_eq!(
+        sum, merged,
+        "子路由工具数之和 {sum} != 合并后 {merged}：tool_router() 里有路由没列进本测试"
+    );
+}
+
+/// 同一个 `#[tool_router]` 块里两个 `#[tool]` 解析出同名（`#[tool(name = "..")]`）时，
+/// 后者在路由构造时就把前者覆盖了，`list_all()` 看不出来。按声明比对：
+/// 每块声明的工具名唯一，且声明数 == 该子路由运行时工具数。
+#[test]
+fn tool_declarations_are_unique_within_each_router() {
+    let declared = scan::declared_tools(&orchestrator_modules());
+    let runtime: Vec<(&str, usize)> = sub_tool_routers()
+        .iter()
+        .map(|(label, router)| (*label, router.list_all().len()))
+        .collect();
+    let declared_routers: Vec<&str> = declared.keys().map(String::as_str).collect();
+    let mut runtime_routers: Vec<&str> = runtime.iter().map(|(label, _)| *label).collect();
+    runtime_routers.sort_unstable();
+    assert_eq!(
+        declared_routers, runtime_routers,
+        "源码里的 #[tool_router] 块与 sub_tool_routers() 不一致"
+    );
+    for (label, count) in runtime {
+        let names = &declared[label];
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            names.len(),
+            "{label} 内有同名 #[tool] 声明: {names:?}"
+        );
+        assert_eq!(
+            names.len(),
+            count,
+            "{label} 声明了 {} 个 #[tool]，运行时只有 {count} 个",
+            names.len()
+        );
+    }
+}
+
+// ============ P0.3 REST 路径+方法清单（源码级） ============
+
+/// 外部依赖的编排 REST 路由（契约）："方法 路径"。消费方：
+/// - cli-hook：hook-event、notifications/trigger、task-queue/permission-request(+/wait)、
+///   terminal/session-started、terminal/session-identity-cleared、memory/recall、plan/tag、plan/recent
+/// - ctl：launch-task、sessions
+/// - opencode 插件 / codex 适配器：hook-event、terminal/session-started
+/// - launch-task skill（REST fallback）：launch-task、task-status、session-status、
+///   write-to-session、submit-to-session、kill-session、projects
+/// - 其余为桌面自用但同样对外暴露的路由
+///
+/// 与源码里的 `.route(..)` 集合必须完全一致：删、改路径、改方法、加新路由都要改这里。
+const EXPECTED_REST_ROUTES: &[&str] = &[
+    "POST /api/launch-task",
+    "POST /api/retry-dispatched-task",
+    "GET /api/projects",
+    "GET /api/task-status/{task_id}",
+    "GET /api/sessions",
+    "GET /api/session-status/{session_id}",
+    "POST /api/write-to-session",
+    "POST /api/submit-to-session",
+    "POST /api/kill-session",
+    "POST /api/terminal/session-started",
+    "POST /api/terminal/session-identity-cleared",
+    "POST /api/notifications/trigger",
+    "POST /api/ccchan/say",
+    "POST /api/hook-event",
+    "POST /api/task-queue/permission-request",
+    "POST /api/task-queue/permission-request/wait",
+    "POST /api/memory/recall",
+    "POST /api/plan/tag",
+    "GET /api/plan/recent",
+    "POST /api/plan/search",
+    "POST /api/plan/archive",
+    "GET /api/health",
+];
+
+/// 挂在编排端口上的子路由前缀（`nest_service`，字面量或本树常量）。`/mcp`、`/mcp-full` 由
+/// [`MCP_SURFACE_MOUNTS`] 循环挂载，见 `mcp_surface_mounts_are_pinned` 与下方 build_router 检查；
+/// 共享 MCP 聚合入口用 cc-panes-core 的常量，单独断言。
+const EXPECTED_NESTED_PREFIXES: &[&str] = &[
+    "/api/heavy-jobs",
+    "/acp",
+    "/mesh",
+    "/automations",
+    "/provider-export",
+];
+
+const HUB_PATH_EXPR: &str = "cc_panes_core::services::mcp_hub::HUB_PATH";
+
+/// 把 `.route` / `.nest_service` 的路径参数解析成字符串：字面量直接用；本树常量按
+/// 全限定模块路径查表；解析不了的（跨 crate 常量、`use` 别名、局部变量）保留原文并带
+/// `<unresolved ..>`/`<external ..>` 前缀，必然不等于任何路径字面量。
+fn resolve_route_path(
+    call: &scan::RouteCall,
+    consts: &std::collections::BTreeMap<String, String>,
+) -> String {
+    match &call.path {
+        scan::PathArg::Literal(value) => value.clone(),
+        scan::PathArg::Path(path) => {
+            let text: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let text = text.join("::");
+            match scan::qualify_path(&call.module_path, path, ROOT_MODULE_IN_CRATE) {
+                Ok(qualified) => consts
+                    .get(&qualified.join("::"))
+                    .cloned()
+                    .unwrap_or_else(|| format!("<unresolved {text}>")),
+                Err(_) => format!("<external {text}>"),
+            }
+        }
+        scan::PathArg::Other(text) => format!("<expr {text}>"),
+    }
+}
+
+fn rest_inventory(source_modules: &[scan::ScannedModule]) -> (Vec<String>, Vec<String>) {
+    let consts = scan::string_consts(source_modules);
+    let mut routes = Vec::new();
+    let mut nested = Vec::new();
+    for call in scan::route_calls(source_modules) {
+        let path = resolve_route_path(&call, &consts);
+        if call.call == "route" {
+            routes.push(format!("{} {path}", call.methods.join(",")));
+        } else {
+            nested.push(path);
+        }
+    }
+    routes.sort();
+    nested.sort();
+    (routes, nested)
+}
+
+#[test]
+fn rest_path_and_method_inventory_matches_source() {
+    let modules = orchestrator_modules();
+    let (routes, nested) = rest_inventory(&modules);
+    let mut expected: Vec<String> = EXPECTED_REST_ROUTES.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        routes, expected,
+        "编排 REST 路由（方法+路径）与清单不一致；外部客户端依赖这些路由，有意变更请同步清单"
+    );
+
+    let mut expected_nested: Vec<String> = EXPECTED_NESTED_PREFIXES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    // 跨 crate 常量不在本树常量表里，按原文出现；其值在下面运行时断言。
+    expected_nested.push(format!("<unresolved {HUB_PATH_EXPR}>"));
+    expected_nested.push("<unresolved path>".to_string());
+    expected_nested.sort();
+    assert_eq!(
+        nested, expected_nested,
+        "编排子路由前缀与清单不一致（`<unresolved path>` 是 MCP_SURFACE_MOUNTS 循环里的变量）"
+    );
+    // 共享 MCP 聚合入口：既要挂的是这个常量，也要常量值不变。
+    assert_eq!(cc_panes_core::services::mcp_hub::HUB_PATH, "/mcp-hub");
+
+    let production = orchestrator_production_source();
+    assert!(
+        production.contains(
+            "for (path, service) in mcp_surface_services {\n        router = router.nest_service(path, service);"
+        ),
+        "build_router 必须按 MCP_SURFACE_MOUNTS 挂载 /mcp 与 /mcp-full"
+    );
+}
