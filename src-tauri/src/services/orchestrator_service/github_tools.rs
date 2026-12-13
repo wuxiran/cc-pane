@@ -100,9 +100,9 @@ fn to_json<T: Serialize>(value: &T) -> String {
 impl McpToolHandler {
     fn github_service(&self) -> Result<Arc<GithubCliService>, String> {
         self.state
-            .app_handle
-            .try_state::<Arc<GithubCliService>>()
-            .map(|state| state.inner().clone())
+            .late_services
+            .github_cli
+            .get()
             .ok_or_else(|| "GitHub 服务未初始化".to_string())
     }
 

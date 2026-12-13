@@ -717,6 +717,8 @@ pub struct AppState {
     pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
     /// 桌面通知端口（阶段 2.2）；生产实现 `ports::TauriNotifier`。
     pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
+    /// 惰性服务解析器（阶段 2.3），替代 `app_handle.try_state`。
+    pub(crate) late_services: ports::LateServices,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     /// 简易频率限制：最近请求时间戳
@@ -1051,9 +1053,10 @@ impl OrchestratorService {
         let bind_host = bind.host;
         // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
         // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
-        let cursor_bridge_hub = app_handle
-            .try_state::<Arc<CursorBridgeHub>>()
-            .map(|shared| shared.inner().clone())
+        let late_services = ports::LateServices::from_tauri(&app_handle);
+        let cursor_bridge_hub = late_services
+            .cursor_bridge_hub
+            .get()
             .unwrap_or_else(|| Arc::new(CursorBridgeHub::new(app_paths.clone())));
         let state = AppState {
             retry_gate: self.retry_gate.clone(),
@@ -1090,6 +1093,7 @@ impl OrchestratorService {
             app_handle: app_handle.clone(),
             ui,
             notifier,
+            late_services,
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
             last_request_times: Arc::new(Mutex::new(Vec::new())),
@@ -1115,10 +1119,10 @@ impl OrchestratorService {
         //   (a) 写回 TerminalService::apply_hook_status → 让 status Mutex + emit
         //       TERMINAL_STATUS 事件给前端看到新状态（这是端到端能通的关键，修 P0）
         //   (b) 判断要不要发通知（NotificationService）
-        // listener 闭包持有 app_handle / notifier / terminal_service
+        // listener 闭包持有 notify_popup 解析器 / notifier / terminal_service
         // 的 Arc / clone。
         {
-            let app_handle_for_listener = state.app_handle.clone();
+            let notify_popup = state.late_services.notify_popup.clone();
             let notifier = state.notifier.clone();
             // 走 backend：daemon 模式下会话在 daemon 进程，状态回写必须打到 daemon，
             // 否则前端桥接轮询 get_session_status 看不到 hook 细分状态（Thinking/ToolRunning…）。
@@ -1142,9 +1146,7 @@ impl OrchestratorService {
                     }
 
                     // 通知卡片的「耗时」：进入忙碌态起表；从等待输入 / 忙碌态继续算同一轮。
-                    if let Some(popup) = app_handle_for_listener
-                        .try_state::<Arc<crate::services::NotifyPopupService>>()
-                    {
+                    if let Some(popup) = notify_popup.get() {
                         let continues_turn = transition.from.is_busy()
                             || matches!(transition.from, SessionStatus::WaitingInput);
                         popup.note_transition(
@@ -1480,11 +1482,8 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     // W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
                     // 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
-                    let heavy_jobs = state
-                        .app_handle
-                        .try_state::<Arc<crate::services::HeavyJobGateState>>()
-                        .map(|shared| shared.inner().clone())
-                        .unwrap_or_else(|| {
+                    let heavy_jobs =
+                        state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
                             warn!(
                                 "[orchestrator] heavy job gate state missing; routes passthrough"
                             );
@@ -1601,15 +1600,11 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     });
 
     // docs/113：共享 MCP 聚合入口。与资源库 Hub 卡片共用 app 管理的那一份（缓存一致）。
-    let hub = state
-        .app_handle
-        .try_state::<Arc<cc_panes_core::services::McpHubService>>()
-        .map(|hub| hub.inner().clone())
-        .unwrap_or_else(|| {
-            Arc::new(cc_panes_core::services::McpHubService::new(
-                state.shared_mcp_service.clone(),
-            ))
-        });
+    let hub = state.late_services.mcp_hub.get().unwrap_or_else(|| {
+        Arc::new(cc_panes_core::services::McpHubService::new(
+            state.shared_mcp_service.clone(),
+        ))
+    });
     let mcp_hub_service = StreamableHttpService::new(
         move || Ok(super::mcp_hub_handler::McpHubHandler::new(hub.clone())),
         Arc::new(LocalSessionManager::default()),
@@ -4700,10 +4695,7 @@ async fn handle_hook_event(
 
     // 重负载命令台账（docs/107 P2b）：Bash 的 ToolBefore/ToolAfter 在状态机之前入队。
     // 微秒级 try_send，不等 SQLite；recorder 未起（极早期）时直接跳过。
-    if let Some(recorder) = state
-        .app_handle
-        .try_state::<Arc<crate::services::HeavyCommandRecorder>>()
-    {
+    if let Some(recorder) = state.late_services.heavy_command_recorder.get() {
         recorder.record_hook_event(&req.pty_session_id, &event, &req.payload);
     }
 
@@ -4714,10 +4706,7 @@ async fn handle_hook_event(
         .get("transcript_path")
         .and_then(serde_json::Value::as_str)
     {
-        if let Some(index) = state
-            .app_handle
-            .try_state::<Arc<cc_panes_core::services::SessionIndexService>>()
-        {
+        if let Some(index) = state.late_services.session_index.get() {
             index.learn_transcript_path(path);
         }
     }

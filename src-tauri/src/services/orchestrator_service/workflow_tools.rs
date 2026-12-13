@@ -52,9 +52,9 @@ pub(super) struct McpWorkflowIdParams {
 
 fn workflow_service(state: &AppState) -> Result<Arc<WorkflowService>, String> {
     state
-        .app_handle
-        .try_state::<Arc<WorkflowService>>()
-        .map(|service| service.inner().clone())
+        .late_services
+        .workflow
+        .get()
         .ok_or_else(|| "workflow service unavailable".to_string())
 }
 

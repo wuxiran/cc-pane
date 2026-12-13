@@ -5,6 +5,7 @@
 //! - [`events`]：编排器发给前端的事件名，前端契约，字符串值不可改。
 //! - [`OrchestratorNotifier`]：`NotificationService` 里要 `&AppHandle` 的方法；Tauri 实现是
 //!   [`TauriNotifier`]。
+//! - [`LateServices`]：替代 `try_state::<Arc<T>>` 的惰性解析器，每次现查、不缓存。
 //!
 //! payload 一律先序列化成 JSON 文本再经 `emit_str` / `emit_str_to` 发出：
 //! 与原来 `emit(&payload)` 在 Tauri 内部 `serde_json::to_string` 的结果逐字节相同
@@ -365,6 +366,84 @@ impl OrchestratorNotifier for TauriNotifier {
             seconds,
             group_key,
         );
+    }
+}
+
+// ============ LateServices（阶段 2.3） ============
+
+/// 惰性服务解析器：每次 [`Late::get`] 都现查一次，**不缓存**结果——尤其不缓存「缺失」。
+///
+/// 替代 `app_handle.try_state::<Arc<T>>()`：有些服务在 `setup` 期间甚至更晚才 manage，
+/// 编排器 `start()` 时可能还拿不到；一次性解析或缓存 `None` 都会改变初始化顺序下的行为。
+/// 拿不到时的回退（如 `McpHubService` 自建一份）仍由调用点在调用那一刻决定。
+pub(crate) struct Late<T: Send + Sync + 'static> {
+    resolve: Arc<dyn Fn() -> Option<Arc<T>> + Send + Sync>,
+}
+
+impl<T: Send + Sync + 'static> Clone for Late<T> {
+    fn clone(&self) -> Self {
+        Self {
+            resolve: self.resolve.clone(),
+        }
+    }
+}
+
+impl<T: Send + Sync + 'static> Late<T> {
+    pub(crate) fn new(resolve: impl Fn() -> Option<Arc<T>> + Send + Sync + 'static) -> Self {
+        Self {
+            resolve: Arc::new(resolve),
+        }
+    }
+
+    /// 从 Tauri 托管状态解析（`try_state::<Arc<T>>`），每次调用现查。
+    pub(crate) fn from_tauri(app: &AppHandle) -> Self {
+        let app = app.clone();
+        Self::new(move || {
+            app.try_state::<Arc<T>>()
+                .map(|shared| shared.inner().clone())
+        })
+    }
+
+    pub(crate) fn get(&self) -> Option<Arc<T>> {
+        (self.resolve)()
+    }
+}
+
+/// 编排器经 `try_state` 取用的全部服务（browser 的 `BrowserTabManager` 除外，归 2.5）。
+#[derive(Clone)]
+pub(crate) struct LateServices {
+    pub(crate) workflow: Late<cc_panes_core::services::WorkflowService>,
+    pub(crate) bots: Late<crate::services::BotService>,
+    pub(crate) acp_chat: Late<crate::services::AcpChatService>,
+    pub(crate) bot_mesh: Late<crate::services::BotMeshService>,
+    pub(crate) transfer: Late<cc_panes_core::services::TransferService>,
+    pub(crate) device_tokens: Late<cc_panes_core::services::DeviceTokenService>,
+    pub(crate) github_cli: Late<cc_panes_core::services::github_cli::GithubCliService>,
+    pub(crate) cursor_bridge_hub: Late<CursorBridgeHub>,
+    pub(crate) notify_popup: Late<crate::services::NotifyPopupService>,
+    pub(crate) heavy_job_gate: Late<crate::services::HeavyJobGateState>,
+    pub(crate) heavy_command_recorder: Late<crate::services::HeavyCommandRecorder>,
+    pub(crate) session_index: Late<cc_panes_core::services::SessionIndexService>,
+    pub(crate) mcp_hub: Late<cc_panes_core::services::McpHubService>,
+}
+
+impl LateServices {
+    pub(crate) fn from_tauri(app: &AppHandle) -> Self {
+        Self {
+            workflow: Late::from_tauri(app),
+            bots: Late::from_tauri(app),
+            acp_chat: Late::from_tauri(app),
+            bot_mesh: Late::from_tauri(app),
+            transfer: Late::from_tauri(app),
+            device_tokens: Late::from_tauri(app),
+            github_cli: Late::from_tauri(app),
+            cursor_bridge_hub: Late::from_tauri(app),
+            notify_popup: Late::from_tauri(app),
+            heavy_job_gate: Late::from_tauri(app),
+            heavy_command_recorder: Late::from_tauri(app),
+            session_index: Late::from_tauri(app),
+            mcp_hub: Late::from_tauri(app),
+        }
     }
 }
 
@@ -1004,5 +1083,61 @@ mod tests {
                 },
             ]
         );
+    }
+
+    // ============ LateServices（2.3） ============
+
+    /// 模拟 Tauri 托管表：`manage` 之前查不到，之后查得到。
+    fn slot<T: Send + Sync + 'static>() -> (Arc<Mutex<Option<Arc<T>>>>, Late<T>) {
+        let slot: Arc<Mutex<Option<Arc<T>>>> = Arc::new(Mutex::new(None));
+        let calls = slot.clone();
+        (slot, Late::new(move || calls.lock().unwrap().clone()))
+    }
+
+    #[test]
+    fn late_service_resolves_after_later_registration() {
+        let (slot, late) = slot::<String>();
+        assert!(late.get().is_none(), "尚未注册");
+        let cloned = late.clone();
+        *slot.lock().unwrap() = Some(Arc::new("hub".to_string()));
+        // 之前的 None 没被缓存；克隆出去的解析器（如 listener 闭包里那份）也看得到。
+        assert_eq!(late.get().as_deref().map(String::as_str), Some("hub"));
+        assert_eq!(cloned.get().as_deref().map(String::as_str), Some("hub"));
+    }
+
+    #[test]
+    fn late_service_persistently_missing_resolves_every_call() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        let late: Late<String> = Late::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        });
+        // 构造时不解析。
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for _ in 0..3 {
+            assert!(late.get().is_none());
+        }
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "每次现查"
+        );
+    }
+
+    #[test]
+    fn late_service_fallback_is_per_call_and_not_cached() {
+        // McpHubService / CursorBridgeHub / HeavyJobGateState 的调用点模式：
+        // `late.get().unwrap_or_else(|| 自建)`。缺失时的自建品不能顶替之后注册的正品。
+        let (slot, late) = slot::<String>();
+        let first = late.get().unwrap_or_else(|| Arc::new("fallback".into()));
+        assert_eq!(first.as_str(), "fallback");
+        let shared = Arc::new("managed".to_string());
+        *slot.lock().unwrap() = Some(shared.clone());
+        let second = late.get().unwrap_or_else(|| Arc::new("fallback".into()));
+        assert!(Arc::ptr_eq(&second, &shared), "注册后拿到托管的同一份");
+        // 注销（理论上不会发生）后又回到回退，而不是记住上次的值。
+        *slot.lock().unwrap() = None;
+        assert!(late.get().is_none());
     }
 }
