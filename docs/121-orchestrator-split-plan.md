@@ -301,7 +301,7 @@ orchestrator_service/
 - S4 REST 通知抽出 `rest_trigger_notification`，测试直接调它，默认 `"api"` 不由测试传入。**TODO（2.6）**：`LateServices` 的生产接线测试（`build_router` 时 McpHubService 的解析时机等）等 `AppState::for_test` 落地再补。
 - S5 固定 JSON 契约：`plan-recorded`（抽 `plan_recorded_payload`）、AI 面板 close（抽 `ai_panel_closed_event`）、状态事件手写期望文本、history-updated 原始文本、`TaskDispatchStatusResponse` 顶层键名、`McpLaunchTaskParams` 的 `serde(skip)` 内部字段 / 默认值 / 无 snake_case 别名。
 - I1 端口 `emit`/`emit_to`/`announce_launch` 先按 Tauri 规则校验事件名再序列化，序列化失败文本为 `tauri::Error::Json` 的 `JSON error: …`。
-- I3 测试拆到 `ports_tests.rs`（`ports.rs` 内 `#[path]` 子模块）与 `test_support_recording.rs`（经 `test_support::*` 再导出）。
+- I3 测试拆到 `ports_tests.rs`（往返协议、请求关联）、`ports_contract_tests.rs`（事件契约、通知端口、`Late`）——均为 `ports.rs` 内的 `#[path]` 子模块——与 `test_support_recording.rs`（经 `test_support::*` 再导出）；各文件均 < 800 行。
 - 变异检查（确认失败后已还原）：假实现改回「应答全部 pending」、逆序测试互换 id、`SESSION_ENRICH_TIMEOUT` 2→5 s、`AI_PANEL_DELIVERY_TIMEOUT_MS` 1500→5000、AI 面板 `Abort`→`KeepWaiting`、REST `"api"`→`"mcp"`，各自都有测试失败。
 
 ### 4.2 修订后的执行顺序

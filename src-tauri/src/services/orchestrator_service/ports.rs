@@ -462,5 +462,8 @@ impl LateServices {
 }
 
 #[cfg(test)]
+#[path = "ports_contract_tests.rs"]
+mod contract_tests;
+#[cfg(test)]
 #[path = "ports_tests.rs"]
 mod tests;
