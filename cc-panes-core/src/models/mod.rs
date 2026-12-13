@@ -39,6 +39,7 @@ mod shortcut_defaults;
 pub mod skill_library;
 pub mod spec;
 pub mod ssh_machine;
+pub mod storage_health;
 pub mod system_stats;
 pub mod task_binding;
 pub mod task_dispatch;

@@ -112,6 +112,19 @@ describe("layout scroll viewport drop visibility", () => {
       .toMatchObject({ over: { kind: "layout", id: "visible" } });
   });
 
+  // 组头只对布局拖动有意义；拖终端 tab 时它若参与 rectIntersection 会压过卡片（0.43 vs 0.13），
+  // 路由对 layout-group 返回 null，tab 就丢不进布局了。
+  it("terminal tab drags ignore group chips so the overlapping card still receives the tab", () => {
+    const strip = viewport();
+    const chip = target("layout-group:g", rect(400, 60), strip.node, { type: "layout-group", groupId: "g" });
+    const card = target("visible", rect(460, 200), strip.node);
+    const input = args([chip, card], rect(400, 80, 100, 64), { x: 450, y: 130 });
+    expect(rectIntersection(input)[0]?.id).toBe("layout-group:g");
+    expect(route(input)).toEqual({
+      kind: "move-tab-to-layout", fromPaneId: "pane-1", tabId: "tab-1", toLayoutId: "visible",
+    });
+  });
+
   it("allows pointerless collision detection while still excluding hidden cards", () => {
     const strip = viewport();
     const input = args([

@@ -32,6 +32,18 @@ use std::time::Duration;
 /// 启动失败（网关起不来 / 上游或代理不可用）的错误码。前端走现有启动失败提示。
 pub const REDACT_GATEWAY_UNAVAILABLE: &str = "REDACT_GATEWAY_UNAVAILABLE";
 
+/// 一个会话是否经脱敏网关（前端「未脱敏」标记据此三态显示）。
+///
+/// `Unknown`：读不到权威答案（旧 daemon 没这条路由、请求失败、后端不掌握该会话），
+/// 前端不得把它当成「未路由」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum RedactionRouteStatus {
+    Routed { stats: RedactionStats },
+    NotRouted,
+    Unknown,
+}
+
 /// 一个会话的脱敏统计。只有计数，不含原文。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

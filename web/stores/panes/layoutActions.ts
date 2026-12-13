@@ -7,6 +7,7 @@ import { sweepOwnerState } from "@/lib/tabLifecycle/destroyPipeline";
 import { getLayoutWorkspaceBinding } from "@/utils/layoutWorkspace";
 import type { LayoutEntry } from "@/types";
 import { useFullscreenStore } from "../useFullscreenStore";
+import { markLayoutsRestored } from "../useLayoutGroupsStore";
 import {
   isNormalLayout,
   isStarredLayout,
@@ -226,6 +227,8 @@ export function createLayoutActions({ set, get }: PanesStoreAccess): LayoutActio
       // 现在先把「如果真杀会杀掉谁」打进日志，与孤儿对账 GC 的发现对账，
       // 攒够零误报的样本再开闸。
       const beforeIds = new Set(collectSnapshotSessionIds(get()));
+      // 快照带来的布局不是「新建」：布局分组同步不拿它们自动入组（消失的成员照常对账）。
+      markLayoutsRestored(payload.layouts.flatMap((layout) => typeof layout?.id === "string" ? [layout.id] : []));
       let applied = false;
       set((state) => {
         const layoutState = ensureLayoutState({

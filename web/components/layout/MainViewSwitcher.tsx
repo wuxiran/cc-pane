@@ -16,6 +16,7 @@ import { HomeDashboard } from "@/components/home";
 import { ProvidersPanel } from "@/components/providers";
 import LayoutStage from "@/components/layout/LayoutStage";
 import LayoutTopBar from "@/components/layoutbar/LayoutTopBar";
+import { useLayoutGroupSync } from "@/components/layoutbar/layoutGroupCommands";
 import MainWallpaperLayer from "@/components/layout/MainWallpaperLayer";
 import PluginSlot from "@/plugins/PluginSlot";
 import { PluginMainViews } from "@/plugins/PluginViews";
@@ -57,6 +58,8 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
   const currentLayoutId = usePanesStore((s) => s.currentLayoutId);
 
   const layoutSwitcherMode = useLayoutUiStore((s) => s.switcherMode);
+  // 布局分组同步（播种、自动入组、删除对账）常驻：corner 模式也要维护分组与原始顺序。
+  useLayoutGroupSync();
   const sidebarVisible = useActivityBarStore((s) => s.sidebarVisible);
   const setSidebarVisible = useActivityBarStore((s) => s.setSidebarVisible);
   const isDark = useThemeStore((s) => s.isDark);

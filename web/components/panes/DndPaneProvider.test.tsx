@@ -2,11 +2,12 @@ import { render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Panel, Tab } from "@/types";
-import { useLayoutUiStore, usePanesStore } from "@/stores";
+import { useLayoutGroupsStore, useLayoutUiStore, usePanesStore } from "@/stores";
 import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import DndPaneProvider from "./DndPaneProvider";
 
 interface CapturedDndProps {
+  collisionDetection: (args: unknown) => unknown;
   onDragStart: (event: unknown) => void;
   onDragOver: (event: unknown) => void;
   onDragMove: (event: unknown) => void;
@@ -42,6 +43,7 @@ vi.mock("@dnd-kit/core", () => ({
   useSensors: vi.fn((...sensors: unknown[]) => sensors),
   closestCenter: vi.fn(() => []),
   rectIntersection: vi.fn(() => []),
+  pointerWithin: vi.fn(() => []),
   useDndContext: vi.fn(() => ({ active: null })),
 }));
 
@@ -160,8 +162,8 @@ describe("DndPaneProvider", () => {
       currentLayoutId: "l1",
       layouts: ["l1", "l2", "l3"].map((id) => ({ id, name: id, kind: "normal" })),
     } as never);
-    useLayoutUiStore.setState({
-      pinnedLayoutIds: [],
+    useLayoutUiStore.setState({ pinnedLayoutIds: [] });
+    useLayoutGroupsStore.setState({
       layoutGroupsSeeded: true,
       layoutGroups: groups.map((group) => ({ collapsed: false, ...group })),
     });
@@ -175,7 +177,7 @@ describe("DndPaneProvider", () => {
       dndProps!.onDragEnd(layoutDrag({ id: "l1", type: "layout" }, "l2", "layout", 190));
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l2", "l1", "l3"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toEqual([]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toEqual([]);
   });
 
   it("dropping a layout on the middle of a card shows a merge hint, then creates a group", () => {
@@ -191,7 +193,7 @@ describe("DndPaneProvider", () => {
     });
     expect(usePaneEdgeDropStore.getState().layoutHint).toBeNull();
     expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"], collapsed: false }]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"], collapsed: false }]);
   });
 
   it("dragging a group chip moves the whole (collapsed) group as a block", () => {
@@ -201,7 +203,59 @@ describe("DndPaneProvider", () => {
       dndProps!.onDragEnd(layoutDrag({ id: "layout-group:g", type: "layout-group" }, "l3", "layout", 180));
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l3", "l1", "l2"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+  });
+
+  // dnd-kit 6.3.1 的 delta 含滚动补偿，而 over.rect 已按滚动更新：两者相加会把滚动量算两遍。
+  // 命中区必须用碰撞检测拿到的 pointerCoordinates（与 over.rect 同一视口坐标系）。
+  it("uses the collision pointer, not start+delta, so scrolling the strip mid-drag does not shift the zone", () => {
+    const setLayoutOrder = seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    // 指针真实位于 l1 卡片正中（x=150）；条横向滚了 50px，delta.x 因含滚动补偿变成 200。
+    const event = layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 200);
+    act(() => {
+      dndProps!.collisionDetection({
+        active: event.active,
+        pointerCoordinates: { x: 150, y: 10 },
+        collisionRect: { left: 140, right: 160, top: 0, bottom: 20, width: 20, height: 20 },
+        droppableContainers: [],
+        droppableRects: new Map(),
+      });
+      dndProps!.onDragMove(event);
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "merge" });
+    act(() => {
+      dndProps!.onDragEnd(event);
+    });
+    expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"] }]);
+  });
+
+  it("the drop hint is also updated from onDragOver (no one-frame lag when the target changes)", () => {
+    seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragOver(layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 150));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "merge" });
+  });
+
+  it("dragging a group chip over another group's member shows the hint at that whole group's boundary", () => {
+    seedStrip([{ id: "g1", memberIds: ["l1"] }, { id: "g2", memberIds: ["l2", "l3"] }]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "l2", "layout", 110));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "layout-group:g2", zone: "before" });
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "l2", "layout", 180));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l3", zone: "after" });
+    // 组头右半：整组之后，同样画在组尾
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "layout-group:g2", "layout-group", 180));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l3", zone: "after" });
   });
 
   it("drag cancel clears the layout drop hint without changing order", () => {

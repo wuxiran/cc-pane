@@ -4,7 +4,7 @@
 // 布局预设 / 星标 / Agent Chat 收在 LayoutPresetPicker 簇里；顶栏卡片只列用户布局。
 // 从左到右：布局卡片（可横向滚动）│ 视图菜单 · 星标/预设簇 · ＋新建（固定在右端，不随卡片滚动）。
 // 自动适配布局的开关只留在 corner 模式的 LayoutSelectorPanel，顶栏不再放。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { SortableContext, type SortingStrategy } from "@dnd-kit/sortable";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import { focusTab } from "@/hooks/useFocusTab";
 import { asTabId } from "@/types/ids";
 import {
   useActivityBarStore,
+  useLayoutGroupsStore,
   useLayoutUiStore,
   usePanesStore,
   useTerminalStatusStore,
@@ -29,7 +30,6 @@ import LayoutAllMenu from "./LayoutAllMenu";
 import PinnedLayoutTab from "./PinnedLayoutTab";
 import { buildLayoutStripEntries } from "./layoutStripGroups";
 import { layoutGroupDndId } from "./layoutStripReorder";
-import { useLayoutGroupSync } from "./layoutGroupCommands";
 import LayoutTabStrip from "./LayoutTabStrip";
 import LayoutPromptBubbles from "./LayoutPromptBubbles";
 import { findTabBySessionAcrossLayouts } from "@/stores/panes/crossLayoutSearch";
@@ -53,8 +53,8 @@ export default function LayoutTopBar() {
   const setAppViewMode = useActivityBarStore((s) => s.setAppViewMode);
   const density = useLayoutUiStore((s) => s.layoutBarDensity);
   const setDensity = useLayoutUiStore((s) => s.setLayoutBarDensity);
-  const layoutGroups = useLayoutUiStore((s) => s.layoutGroups);
-  const setGroupCollapsed = useLayoutUiStore((s) => s.setLayoutGroupCollapsed);
+  const layoutGroups = useLayoutGroupsStore((s) => s.layoutGroups);
+  const setGroupCollapsed = useLayoutGroupsStore((s) => s.setLayoutGroupCollapsed);
   const pinnedIds = useLayoutUiStore((s) => s.pinnedLayoutIds);
   const pinnedSide = useLayoutUiStore((s) => s.pinnedLayoutSide);
   const setLayoutPinned = useLayoutUiStore((s) => s.setLayoutPinned);
@@ -64,31 +64,36 @@ export default function LayoutTopBar() {
   const [editingName, setEditingName] = useState("");
   const [deleteSummary, setDeleteSummary] = useState<DeleteSummary | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
-  // 手动分组：首次从工作空间自动分组播种；新建且已绑定工作空间的布局自动入组。
-  useLayoutGroupSync();
+  // 手动分组的播种 / 自动入组 / 删除对账在 MainViewSwitcher 常驻挂载（useLayoutGroupSync）。
 
   useEffect(() => {
     if (editingId) editInputRef.current?.select();
   }, [editingId]);
 
-  const stripLayouts = layouts.filter(isNormalLayout);
-  const deletingLastLayout = stripLayouts.length <= 1;
   const currentLayoutStarred =
     layouts.find((layout) => layout.id === currentLayoutId)?.kind === "starred";
   const matchedPreset = currentLayoutStarred ? null : matchLayoutPreset(liveRootPane);
   // 手动分组（Chrome 标签组式）；折叠的组只剩组头，当前布局仍紧跟组头显示。
   // 固定的布局缩成图标常驻一端（不随卡片区滚动、不参与分组）。
-  const pinnedLayouts = stripLayouts.filter((layout) => pinnedIds.includes(layout.id));
-  const scrollingLayouts = stripLayouts.filter((layout) => !pinnedIds.includes(layout.id));
-  const stripEntries = buildLayoutStripEntries(scrollingLayouts, {
-    currentLayoutId,
-    groups: layoutGroups,
-  });
-  const visibleLayoutIds = stripEntries.flatMap((entry) => entry.type === "layout" ? [entry.layout.id] : []);
-  // sortable 条目按显示顺序：组头（整组拖动）与布局卡片都在内。拖动时其他卡片不让位
-  // （NO_SHIFT），落点由命中区提示（前/后竖线、合并描边）表达，与松手结果严格一致。
-  const sortableIds = stripEntries.map((entry) =>
-    entry.type === "group" ? layoutGroupDndId(entry.group.key) : entry.layout.id);
+  // 条模型只随布局 / 固定 / 分组 / 当前布局变化重算（拖动中的 hint 变化不触发）。
+  const { stripLayouts, pinnedLayouts, stripEntries, visibleLayoutIds, sortableIds } = useMemo(() => {
+    const normal = layouts.filter(isNormalLayout);
+    const pinnedSet = new Set(pinnedIds);
+    const entries = buildLayoutStripEntries(normal.filter((layout) => !pinnedSet.has(layout.id)), {
+      currentLayoutId,
+      groups: layoutGroups,
+    });
+    return {
+      stripLayouts: normal,
+      pinnedLayouts: normal.filter((layout) => pinnedSet.has(layout.id)),
+      stripEntries: entries,
+      visibleLayoutIds: entries.flatMap((entry) => entry.type === "layout" ? [entry.layout.id] : []),
+      // sortable 条目按显示顺序：组头（整组拖动）与布局卡片都在内。拖动时其他卡片不让位
+      // （NO_SHIFT），落点由命中区提示（前/后竖线、合并描边）表达，与松手结果严格一致。
+      sortableIds: entries.map((entry) => entry.type === "group" ? layoutGroupDndId(entry.group.key) : entry.layout.id),
+    };
+  }, [layouts, pinnedIds, currentLayoutId, layoutGroups]);
+  const deletingLastLayout = stripLayouts.length <= 1;
 
   const pinnedZone = pinnedLayouts.length > 0 ? (
     <div

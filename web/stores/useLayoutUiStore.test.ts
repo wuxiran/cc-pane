@@ -10,35 +10,24 @@ describe("useLayoutUiStore", () => {
       collapsedWorkspaceGroups: [],
       expandedWorktreeGroups: [],
       collapsedLayoutGroups: [],
-      layoutGroups: [],
-      layoutGroupsSeeded: false,
       pinnedLayoutIds: [],
       pinnedLayoutSide: "left",
     });
     await useLayoutUiStore.persist.rehydrate();
   });
 
-  it("手动分组按 id 折叠，幂等写入并持久化；坏的分组数据回落为空并重新播种", async () => {
-    const { setLayoutGroups, setLayoutGroupCollapsed, seedLayoutGroups } = useLayoutUiStore.getState();
-    seedLayoutGroups([{ id: "g1", collapsed: false, memberIds: ["a", "b"], workspaceName: "fe" }]);
-    expect(useLayoutUiStore.getState().layoutGroupsSeeded).toBe(true);
-    setLayoutGroupCollapsed("g1", true);
-    const before = useLayoutUiStore.getState().layoutGroups;
-    setLayoutGroupCollapsed("g1", true);
-    setLayoutGroupCollapsed("missing", true);
-    expect(useLayoutUiStore.getState().layoutGroups).toBe(before);
-    expect(JSON.parse(localStorage.getItem(LAYOUT_UI_STORAGE_KEY) ?? "null")).toMatchObject({
-      state: { layoutGroupsSeeded: true, layoutGroups: [{ id: "g1", collapsed: true, memberIds: ["a", "b"] }] },
-    });
-    setLayoutGroups([]);
-    expect(useLayoutUiStore.getState().layoutGroups).toEqual([]);
-
+  it("不再持久化分组字段；旧键里残留的分组字段不进本 store", async () => {
     localStorage.setItem(LAYOUT_UI_STORAGE_KEY, JSON.stringify({
-      state: { layoutGroups: "oops", layoutGroupsSeeded: true },
+      state: { layoutBarDensity: "compact", layoutGroups: [{ id: "g" }], layoutGroupsSeeded: true },
       version: 0,
     }));
     await useLayoutUiStore.persist.rehydrate();
-    expect(useLayoutUiStore.getState()).toMatchObject({ layoutGroups: [], layoutGroupsSeeded: false });
+    expect(useLayoutUiStore.getState().layoutBarDensity).toBe("compact");
+    expect("layoutGroups" in useLayoutUiStore.getState()).toBe(false);
+    useLayoutUiStore.getState().setLayoutBarDensity("comfortable");
+    const written = JSON.parse(localStorage.getItem(LAYOUT_UI_STORAGE_KEY) ?? "null").state;
+    expect(written).not.toHaveProperty("layoutGroups");
+    expect(written).not.toHaveProperty("layoutGroupsSeeded");
   });
 
   it("固定布局去重持久化，固定区方向坏值回落 left", async () => {

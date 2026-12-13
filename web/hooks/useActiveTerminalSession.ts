@@ -14,6 +14,8 @@ export interface ActiveTerminalContext {
   sessionId: string | null;
   cliTool: string | null;
   ssh: boolean;
+  /** WSL 会话（脱敏网关不覆盖）；旧调用方不带时按 false。 */
+  wsl?: boolean;
   providerId: string | null;
   /** 供应商下的账号（只读展示运行配置的凭证用）；缺省 = 供应商默认账号。 */
   providerAccountId?: string | null;
@@ -73,6 +75,7 @@ export function selectActiveTerminalContext(state: ActiveTerminalState): ActiveT
     sessionId: leaf.sessionId,
     cliTool: leaf.cliTool?.toLowerCase() ?? null,
     ssh: Boolean(leaf.ssh),
+    wsl: Boolean(leaf.wsl),
     providerId: leaf.providerId?.trim() || null,
     providerAccountId: leaf.providerAccountId?.trim() || null,
     modelId: leaf.modelId?.trim() || null,

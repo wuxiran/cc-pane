@@ -430,6 +430,18 @@ impl TerminalBackend for RoutingTerminalBackend {
         self.route(session_id)
             .get_terminal_flow_diagnostics(session_id)
     }
+    fn get_redaction_stats(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::redact_gateway::RedactionStats> {
+        self.route(session_id).get_redaction_stats(session_id)
+    }
+    fn get_redaction_status(
+        &self,
+        session_id: &str,
+    ) -> crate::services::redact_gateway::RedactionRouteStatus {
+        self.route(session_id).get_redaction_status(session_id)
+    }
     fn set_shared_mcp_url_override(&self, urls: Option<HashMap<String, String>>) {
         self.local.set_shared_mcp_url_override(urls)
     }

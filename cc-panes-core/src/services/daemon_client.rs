@@ -399,6 +399,15 @@ impl TerminalDaemonClient {
         &self,
         session_id: &str,
     ) -> AppResult<Option<crate::services::redact_gateway::RedactionStats>> {
+        Ok(self.get_redaction_route(session_id)?.flatten())
+    }
+
+    /// 外层 `None` = 旧 daemon 没有这条路由（404/405，答不了）；
+    /// `Some(None)` = daemon 明确答「该会话没登记网关路由」。
+    pub fn get_redaction_route(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Option<Option<crate::services::redact_gateway::RedactionStats>>> {
         let response = self.request("GET", &session_path(session_id, "/redactions"), true, None)?;
         let (status, body) = split_http_response(&response)?;
         if status == 404 || status == 405 {
@@ -407,7 +416,9 @@ impl TerminalDaemonClient {
         if !(200..300).contains(&status) {
             return Err(daemon_http_error(status, body));
         }
-        serde_json::from_str(body).map_err(|error| AppError::from(error.to_string()))
+        serde_json::from_str(body)
+            .map(Some)
+            .map_err(|error| AppError::from(error.to_string()))
     }
 
     /// 启动前确认 daemon 能做脱敏网关（docs/117）：让它立刻重读设置，回答它是否看到开关已开。
@@ -1688,6 +1699,47 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(client.idle_connections(), 0);
+    }
+
+    /// 「未脱敏」三态的来源：daemon 明确答 null 才是未路由，旧 daemon 的 404 是答不了。
+    #[test]
+    fn redaction_route_distinguishes_not_routed_from_unsupported() {
+        let (addr, _rx) = spawn_response_server(http_json_response("200 OK", "null"));
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret");
+        assert_eq!(client.get_redaction_route("pty-1").unwrap(), Some(None));
+
+        let (addr, _rx) = spawn_response_server(empty_response("404 Not Found"));
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret");
+        assert_eq!(client.get_redaction_route("pty-1").unwrap(), None);
+
+        let body = r#"{"distinct":1,"byKind":{"openai_key":1},"replacements":2,"requests":1,"passthrough":0}"#;
+        let (addr, _rx) = spawn_response_server(http_json_response("200 OK", body));
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret");
+        let stats = client
+            .get_redaction_route("pty-1")
+            .unwrap()
+            .flatten()
+            .unwrap();
+        assert_eq!(stats.distinct, 1);
+    }
+
+    #[test]
+    fn redaction_route_status_wire_format() {
+        use crate::services::redact_gateway::{RedactionRouteStatus, RedactionStats};
+        assert_eq!(
+            serde_json::to_value(RedactionRouteStatus::NotRouted).unwrap(),
+            serde_json::json!({ "status": "notRouted" })
+        );
+        assert_eq!(
+            serde_json::to_value(RedactionRouteStatus::Unknown).unwrap(),
+            serde_json::json!({ "status": "unknown" })
+        );
+        let routed = serde_json::to_value(RedactionRouteStatus::Routed {
+            stats: RedactionStats::default(),
+        })
+        .unwrap();
+        assert_eq!(routed["status"], "routed");
+        assert_eq!(routed["stats"]["distinct"], 0);
     }
 
     fn http_json_response(status: &str, body: &str) -> String {

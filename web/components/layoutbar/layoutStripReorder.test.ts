@@ -160,3 +160,28 @@ describe("applyLayoutStripDrop", () => {
     expect(drop(state, L("p"), L("a"), "merge")).toBeNull();
   });
 });
+
+describe("拖组尾成员落回前一个成员右侧", () => {
+  // 离组边界按拖动前的组尾算：组尾成员落到前一个成员右侧 = 原地，不离组
+  it("两成员组：组尾成员落在前一个成员右侧是空操作，组不解散", () => {
+    const tidy: LayoutGroupState = {
+      layouts: [layout("a"), layout("d"), layout("b")],
+      pinnedIds: [],
+      groups: [group("g", ["a", "d"])],
+    };
+    expect(drop(tidy, L("d"), L("a"), "after")).toBeNull();
+  });
+
+  it("三成员组：组尾成员落在前一个成员右侧留在组里；落到组尾右侧才离组", () => {
+    const tidy: LayoutGroupState = {
+      layouts: [layout("a"), layout("b"), layout("c"), layout("x")],
+      pinnedIds: [],
+      groups: [group("g", ["a", "b", "c"])],
+    };
+    expect(drop(tidy, L("c"), L("b"), "after")).toBeNull();
+    // 组中间的成员落到组尾右侧：离组，落在组后
+    const out = dropTo(tidy, L("b"), L("c"), "after");
+    expect(display(out)).toEqual(["[g]", "a", "c", "b", "x"]);
+    expect(out.groups).toMatchObject([{ id: "g", memberIds: ["a", "c"] }]);
+  });
+});

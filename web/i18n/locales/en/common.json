@@ -204,6 +204,13 @@
   "redactGateway.none": "This session's requests go through the gateway on this computer; no secrets found so far ({{requests}} requests).",
   "redactGateway.passthrough": "{{n}} requests had an unrecognized format and were forwarded unchanged (see logs).",
   "redactGateway.scope": "Only secret-shaped values are replaced, not personal data such as emails; the model sees placeholders.",
+  "redactGateway.notRedacted": "Not redacted",
+  "redactGateway.notRedactedTitle": "This session is NOT redacted",
+  "redactGateway.gapReason.remoteRuntime": "WSL / SSH session: the redaction gateway only runs for sessions started on this computer, so this session's requests go to the model unchanged.",
+  "redactGateway.gapReason.unsupportedCli": "This CLI is not supported by the redaction gateway (only Claude Code and Codex are), so its requests go to the model unchanged.",
+  "redactGateway.gapReason.subscriptionLogin": "This session uses a subscription / CLI sign-in rather than a CC-Panes API-key account, so it does not go through the redaction gateway.",
+  "redactGateway.gapReason.notRouted": "The redaction gateway did not take this session (for example the account has no stored key or the provider type is not supported), so its requests go to the model unchanged.",
+  "redactGateway.coverage": "Covered: Claude Code / Codex started on this computer with an API-key account. Restart the session with such an account to redact it.",
   "magpieRoute.title": "Magpie route",
   "magpieRoute.switched": "switched {{n}}×",
   "magpieRoute.switchedHint": "{{n}} account or model switch(es) seen in this session, fallbacks within a turn included",
@@ -220,5 +227,18 @@
   "providerAlert.cacheLowBody": "Only {{ratio}}% of this session's prompt tokens came from cache. \"{{name}}\" may not pass caching through, so every turn bills at full price.",
   "providerAlert.injectionTitle": "Relay injects prompts",
   "providerAlert.injectionBody": "The purity check of \"{{name}}\" on {{date}} found prompt injection. Click for details or to recheck.",
-  "providerAlert.settingsHint": "Turn this off under Providers → Edit → Alerts."
+  "providerAlert.settingsHint": "Turn this off under Providers → Edit → Alerts.",
+  "storageFallback": {
+    "title": "Some data is NOT being saved: storage fell back to temporary in-memory storage",
+    "impact": "CC-Panes could not open the file(s) below and is running on in-memory storage so the app still opens. Changes to the data listed below made in this run will be lost when the app exits; files in your project folders are not affected. Fix the problem (disk full, permissions, file locked by another instance) and restart.",
+    "acknowledge": "I understand",
+    "component": {
+      "database": "Main database",
+      "memory": "Memory store"
+    },
+    "loss": {
+      "database": "Records kept in the database (launch / session history, todos, specs, task bindings, etc.) changed in this run will not be saved",
+      "memory": "Memories added or edited in this run will not be saved"
+    }
+  }
 }

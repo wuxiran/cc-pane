@@ -155,7 +155,9 @@ fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
         project_service: Arc::new(ProjectService::new(project_repo)),
         provider_service: Arc::new(ProviderService::new(app_paths.providers_path())),
-        settings_service: Arc::new(SettingsService::new()),
+        settings_service: Arc::new(SettingsService::new_with_config_path(
+            app_paths.data_dir().join("config.toml"),
+        )),
         filesystem_service: Arc::new(FileSystemService::new()),
         todo_service: todo_service.clone(),
         spec_service: Arc::new(SpecService::new(spec_repo, todo_service)),

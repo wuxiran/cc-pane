@@ -434,3 +434,236 @@ mod acp;
 
 #[path = "acp_handoff_tests.rs"]
 mod acp_handoff;
+
+async fn login_status(app: axum::Router, password: &str) -> StatusCode {
+    app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"username":"operator","password":"{password}"}}"#
+            )))
+            .expect("login request"),
+    )
+    .await
+    .expect("login response")
+    .status()
+}
+
+#[tokio::test]
+async fn password_changed_on_disk_applies_without_restart_and_revokes_sessions() {
+    let state = test_state("password-rotation");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let app = super::build_router(state);
+    let old_cookie = login_cookie(app.clone()).await;
+
+    // 桌面端是另一个进程：用独立的 SettingsService 直接改磁盘上的密码。
+    let desktop = SettingsService::new_with_config_path(config_path);
+    let mut settings = desktop.get_settings();
+    settings
+        .web_access
+        .set_password("rotated")
+        .expect("set new password");
+    desktop
+        .update_settings(settings)
+        .expect("write new password");
+
+    assert_eq!(
+        login_status(app.clone(), "secret").await,
+        StatusCode::UNAUTHORIZED,
+        "old password must stop working without restarting the web server"
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .header(header::COOKIE, old_cookie)
+                .body(Body::empty())
+                .expect("request with old cookie"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "sessions issued under the old password are revoked"
+    );
+    assert_eq!(login_status(app, "rotated").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_cleared_on_disk_applies_without_restart() {
+    let state = test_state("password-cleared");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let app = super::build_router(state);
+    assert_eq!(
+        login_status(app.clone(), "wrong").await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let desktop = SettingsService::new_with_config_path(config_path);
+    let mut settings = desktop.get_settings();
+    settings
+        .web_access
+        .set_password("")
+        .expect("clear password");
+    desktop
+        .update_settings(settings)
+        .expect("write cleared password");
+
+    // 密码清空后不再要求登录：任意口令都返回 authenticated。
+    assert_eq!(login_status(app, "wrong").await, StatusCode::OK);
+}
+
+fn rotate_password_on_disk(config_path: &std::path::Path, password: &str) {
+    let desktop = SettingsService::new_with_config_path(config_path.to_path_buf());
+    let mut settings = desktop.get_settings();
+    settings
+        .web_access
+        .set_password(password)
+        .expect("set new password");
+    desktop
+        .update_settings(settings)
+        .expect("write new password");
+}
+
+async fn login_response(app: axum::Router, password: &str) -> axum::response::Response {
+    app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"username":"operator","password":"{password}"}}"#
+            )))
+            .expect("login request"),
+    )
+    .await
+    .expect("login response")
+}
+
+async fn settings_status_with_cookie(app: axum::Router, cookie: &str) -> StatusCode {
+    app.oneshot(
+        Request::builder()
+            .uri("/api/settings")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .expect("request with cookie"),
+    )
+    .await
+    .expect("response")
+    .status()
+}
+
+/// 旧密码核验通过后、建会话前，桌面端把密码改了（只落盘，没有其他请求触发刷新）：
+/// 建会话前的强制重读发现版本号变了，拒绝，不留下旧密码会话。
+#[tokio::test]
+async fn rotation_between_verify_and_insert_rejects_old_password_session() {
+    let state = test_state("rotation-race-disk");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let web_auth = state.web_auth.clone();
+    let app = super::build_router(state);
+
+    let hook_path = config_path.clone();
+    web_auth.set_before_session_insert_hook(Some(Box::new(move || {
+        rotate_password_on_disk(&hook_path, "rotated");
+    })));
+    let response = login_response(app.clone(), "secret").await;
+    web_auth.set_before_session_insert_hook(None);
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response.headers().get(header::SET_COOKIE).is_none(),
+        "no cookie may be issued for a password verified against rotated credentials"
+    );
+    assert!(web_auth.list_sessions(None, None).is_empty());
+    assert_eq!(login_status(app, "rotated").await, StatusCode::OK);
+}
+
+/// 同上，但轮换在钩子里已被另一个请求的刷新观察到（版本号 +1 + 吊销全部已完成）：
+/// 插入时版本号不一致，同样拒绝。
+#[tokio::test]
+async fn rotation_observed_by_other_request_between_verify_and_insert_rejects_session() {
+    let state = test_state("rotation-race-observed");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let settings_service = state.settings_service.clone();
+    let web_auth = state.web_auth.clone();
+    let app = super::build_router(state);
+
+    let hook_path = config_path.clone();
+    let hook_auth = web_auth.clone();
+    let hook_settings = settings_service.clone();
+    web_auth.set_before_session_insert_hook(Some(Box::new(move || {
+        rotate_password_on_disk(&hook_path, "rotated");
+        hook_auth.refresh_web_access(&hook_settings, true);
+    })));
+    let response = login_response(app.clone(), "secret").await;
+    web_auth.set_before_session_insert_hook(None);
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(web_auth.list_sessions(None, None).is_empty());
+}
+
+/// 轮换之后立刻用新密码登录建出来的会话，不会被随后（任何请求触发的）刷新误删。
+#[tokio::test]
+async fn new_password_session_created_right_after_rotation_survives() {
+    let state = test_state("rotation-new-session");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let settings_service = state.settings_service.clone();
+    let web_auth = state.web_auth.clone();
+    let app = super::build_router(state);
+    let old_cookie = login_cookie(app.clone()).await;
+
+    rotate_password_on_disk(&config_path, "rotated");
+    let response = login_response(app.clone(), "rotated").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let new_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .expect("session cookie")
+        .to_string();
+
+    // 其他请求的强制 / 节流刷新都不能再把它当成「轮换前」的会话吊销
+    web_auth.refresh_web_access(&settings_service, true);
+    web_auth.refresh_web_access(&settings_service, false);
+
+    assert_eq!(
+        settings_status_with_cookie(app.clone(), &new_cookie).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        settings_status_with_cookie(app, &old_cookie).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(web_auth.list_sessions(None, None).len(), 1);
+}
+
+/// 强制重读失败时，配置了密码的实例拒绝新的密码登录（无法确认密码仍有效），
+/// 但已登录的会话继续可用。
+#[tokio::test]
+async fn login_rejected_when_forced_settings_reload_fails_but_sessions_survive() {
+    let state = test_state("reload-failure");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let app = super::build_router(state);
+    let cookie = login_cookie(app.clone()).await;
+
+    std::fs::write(&config_path, "this is = = not toml [[[").expect("corrupt config");
+
+    let response = login_response(app.clone(), "secret").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    assert_eq!(
+        settings_status_with_cookie(app, &cookie).await,
+        StatusCode::OK,
+        "existing sessions keep working while the settings file is unreadable"
+    );
+}

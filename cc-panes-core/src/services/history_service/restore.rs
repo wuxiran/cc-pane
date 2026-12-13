@@ -1,7 +1,7 @@
 use super::HistoryService;
 use crate::models::{HistoryLabel, LabelFileSnapshot};
 use crate::repository::HistoryFileRepository;
-use crate::utils::atomic_file::write_atomic;
+use crate::utils::atomic_file::write_atomic_preserving_mode;
 use anyhow::{bail, ensure, Context, Result};
 use std::fs;
 use std::io::ErrorKind;
@@ -183,7 +183,7 @@ fn apply_file(root: &Path, file: &RestoreFile) -> Result<()> {
             fs::create_dir_all(parent)?;
         }
         let target = restore_path(root, &file.relative)?;
-        write_atomic(&target, content)?;
+        write_atomic_preserving_mode(&target, content)?;
         if let Some(permissions) = permissions {
             fs::set_permissions(target, permissions)?;
         }
