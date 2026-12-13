@@ -103,9 +103,11 @@ describe("布局条手动分组", () => {
     expect(groups()[0].collapsed).toBe(true);
     unmount();
 
+    // 播种时原始顺序已改写成显示顺序（l1 l3 l4 l2），清空分组后保持该顺序、不再重新播种
+    expect(usePanesStore.getState().layouts.map((item) => item.id)).toEqual(["l1", "l3", "l4", "l2"]);
     useLayoutGroupsStore.setState({ layoutGroups: [] });
     render(<LayoutTopBar />);
-    expect(tabNames()).toEqual(["l1", "l2", "l3", "l4"]);
+    expect(tabNames()).toEqual(["l1", "l3", "l4", "l2"]);
     expect(screen.queryByRole("button", { name: /前端/ })).toBeNull();
   });
 
@@ -132,6 +134,26 @@ describe("布局条手动分组", () => {
     // 前端组只剩 l4 → 解散
     expect(groups().map((group) => group.memberIds)).toEqual([["l2", "l1"]]);
     expect(tabNames()).toEqual(["l4", "l3", "l2", "l1"]);
+  });
+
+  it("「移到分组」只列条内可见的组：成员全被固定 / 已删除的组不出现", async () => {
+    const user = userEvent.setup();
+    useLayoutUiStore.setState({ pinnedLayoutIds: ["l4"] });
+    useLayoutGroupsStore.setState({
+      layoutGroupsSeeded: true,
+      layoutGroups: [
+        { id: "pinned-only", name: "固定组", collapsed: false, memberIds: ["l4"] },
+        { id: "dead", name: "死组", collapsed: false, memberIds: ["gone-1", "gone-2"] },
+        { id: "live", name: "活组", collapsed: false, memberIds: ["l1", "l3"] },
+      ],
+    });
+    render(<LayoutTopBar />);
+    const card = screen.getAllByRole("tab").find((tab) => tab.getAttribute("data-layout-id") === "l2")!;
+    fireEvent.contextMenu(card);
+    await user.click(await screen.findByRole("menuitem", { name: /^移到分组$|^Move to group$/ }));
+    expect(await screen.findByRole("menuitem", { name: "活组" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "固定组" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "死组" })).toBeNull();
   });
 
   it("右键组头：重命名、解散分组", async () => {

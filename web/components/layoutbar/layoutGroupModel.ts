@@ -275,6 +275,7 @@ export function updateGroup(
 /**
  * 新建布局归组：布局已绑定工作空间 W 时，加入「来源工作空间是 W」的组；
  * 没有的话加入「全部成员都绑定 W」的组。都没有就保持未分组。
+ * 只考虑仍有成员存在的组：成员全被删掉的组不会被新布局「复活」。
  */
 export function assignNewLayouts(
   groups: readonly LayoutGroup[],
@@ -283,11 +284,12 @@ export function assignNewLayouts(
 ): LayoutGroup[] {
   let next = [...groups];
   const byId = new Map(layouts.map((layout) => [layout.id, layout]));
+  const alive = (group: LayoutGroup) => group.memberIds.some((member) => byId.has(member));
   for (const id of newIds) {
     const layout = byId.get(id);
     const key = layout ? layoutGroupKey(layout) : null;
     if (!layout || !key || next.some((group) => group.memberIds.includes(id))) continue;
-    const target = next.find((group) => group.workspaceName === key)
+    const target = next.find((group) => group.workspaceName === key && alive(group))
       ?? next.find((group) => {
         const members = group.memberIds.map((member) => byId.get(member)).filter(Boolean) as StripLayout[];
         return members.length > 0 && members.every((member) => layoutGroupKey(member) === key);
@@ -295,4 +297,56 @@ export function assignNewLayouts(
     if (target) next = next.map((group) => group === target ? { ...group, memberIds: [...group.memberIds, id] } : group);
   }
   return next;
+}
+
+/**
+ * 自动入组候选分拣：ready = 已能判定工作空间、可以尝试入组一次；
+ * dropped = 已不在条内（被删除、星标、固定），不再是候选；其余仍在等工作空间绑定。
+ */
+export function triageAutoJoinCandidates(
+  state: Pick<LayoutGroupState, "layouts" | "pinnedIds">,
+  candidates: Iterable<string>,
+): { ready: string[]; dropped: string[] } {
+  const byId = new Map(state.layouts.map((layout) => [layout.id, layout] as const));
+  const ready: string[] = [];
+  const dropped: string[] = [];
+  for (const id of candidates) {
+    const layout = byId.get(id);
+    if (!layout || !isStripLayout(layout, state.pinnedIds)) dropped.push(id);
+    else if (layoutGroupKey(layout)) ready.push(id);
+  }
+  return { ready, dropped };
+}
+
+/**
+ * 删除对账（布局被删除 / 快照恢复后不复存在）。规则：
+ * - 只把「已不存在于 layouts」的成员当删除；固定、星标的布局仍存在，成员身份保留。
+ * - 因删除而只剩 ≤1 个成员的组解散（与「离组后剩 1 个自动解散」一致）。
+ * - 没受删除影响的组原样保留，包括用户「新建分组」显式建出的单成员组。
+ * - 没有成员的组一律删除。
+ * 无变化时返回 null。
+ */
+export function pruneDeletedLayoutMembers(
+  groups: readonly LayoutGroup[],
+  isDeleted: (layoutId: string) => boolean,
+): LayoutGroup[] | null {
+  let changed = false;
+  const next = groups.flatMap((group) => {
+    const memberIds = group.memberIds.filter((id) => !isDeleted(id));
+    const lost = memberIds.length !== group.memberIds.length;
+    if (lost) changed = true;
+    if (memberIds.length === 0 || (lost && memberIds.length < 2)) {
+      changed = true;
+      return [];
+    }
+    return [lost ? { ...group, memberIds } : group];
+  });
+  return changed ? next : null;
+}
+
+/** 用新的分组列表（如自动入组的结果）重排：原始顺序一并改写成显示顺序。 */
+export function regroup(state: LayoutGroupState, groups: readonly LayoutGroup[]): LayoutGroupChange | null {
+  const work = openWorking(state);
+  work.groups = resolveLayoutGroups(groups, work.order);
+  return commitWorking(work, state);
 }

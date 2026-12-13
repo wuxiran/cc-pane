@@ -111,3 +111,19 @@ export const useLayoutGroupsStore = create<LayoutGroupsState>()(
     },
   ),
 );
+
+/**
+ * 快照恢复带来的布局 id（layoutActions.applyLayoutSnapshotPayload 写入）：
+ * 分组同步据此不把它们当「新建布局」自动入组。取走即清空。
+ */
+const restoredLayoutIds = new Set<string>();
+
+export function markLayoutsRestored(ids: Iterable<string>): void {
+  for (const id of ids) restoredLayoutIds.add(id);
+}
+
+export function takeRestoredLayoutIds(): Set<string> {
+  const taken = new Set(restoredLayoutIds);
+  restoredLayoutIds.clear();
+  return taken;
+}
