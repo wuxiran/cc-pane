@@ -83,6 +83,9 @@ mod task_status;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support.rs"]
 mod test_support;
+#[cfg(test)]
+#[path = "orchestrator_service/test_support_recording.rs"]
+mod test_support_recording;
 #[path = "orchestrator_service/transfer_tools.rs"]
 mod transfer_tools;
 #[path = "orchestrator_service/worker_permissions.rs"]
