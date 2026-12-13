@@ -1,4 +1,4 @@
-import { closestCenter, rectIntersection, type ClientRect, type CollisionDetection } from "@dnd-kit/core";
+import { closestCenter, pointerWithin, rectIntersection, type ClientRect, type CollisionDetection } from "@dnd-kit/core";
 
 type CollisionArgs = Parameters<CollisionDetection>[0];
 
@@ -15,7 +15,8 @@ function visibleLayoutTargets(args: CollisionArgs): CollisionArgs {
   const viewportRects = new Map<HTMLElement, ClientRect>();
   const droppableRects = new Map(args.droppableRects);
   const droppableContainers = args.droppableContainers.filter((container) => {
-    if (container.data.current?.type !== "layout") return true;
+    const type = container.data.current?.type;
+    if (type !== "layout" && type !== "layout-group") return true;
     const viewport = container.node.current?.closest<HTMLElement>("[data-layout-scroll-viewport]");
     // Corner layouts and ordinary pane targets keep their existing behavior.
     if (!viewport) return true;
@@ -38,8 +39,20 @@ function visibleLayoutTargets(args: CollisionArgs): CollisionArgs {
   return { ...args, droppableRects, droppableContainers };
 }
 
-/** Preserve each drag type's collision strategy, restricted to visible layout cards. */
+/**
+ * Layout-strip drags (cards and group chips) resolve by the pointer, because the
+ * drop zone (before / merge / after) is also computed from the pointer: the card
+ * under the pointer wins, otherwise the card whose centre is nearest the pointer.
+ * Tab drags keep rect intersection. Both are restricted to visible layout cards.
+ */
 export const detectPaneDropCollisions: CollisionDetection = (args) => {
   const visible = visibleLayoutTargets(args);
-  return args.active.data.current?.type === "layout" ? closestCenter(visible) : rectIntersection(visible);
+  const activeType = args.active.data.current?.type;
+  if (activeType !== "layout" && activeType !== "layout-group") return rectIntersection(visible);
+  const pointer = args.pointerCoordinates;
+  if (!pointer) return closestCenter(visible);
+  const under = pointerWithin(visible);
+  if (under.length > 0) return under;
+  const at = { left: pointer.x, right: pointer.x, top: pointer.y, bottom: pointer.y, width: 0, height: 0 };
+  return closestCenter({ ...visible, collisionRect: at });
 };

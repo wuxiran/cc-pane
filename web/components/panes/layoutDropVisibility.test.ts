@@ -89,12 +89,27 @@ describe("layout scroll viewport drop visibility", () => {
     expect(input.droppableContainers).toEqual([card]);
   });
 
-  it("retains closest-center layout reordering within the viewport", () => {
+  it("resolves layout-strip drags by the card under the pointer within the viewport", () => {
     const strip = viewport();
     const input = args([
       target("visible", rect(500, 200), strip.node), target("hidden", rect(704, 200), strip.node),
     ], rect(610, 80, 110, 40), { x: 650, y: 130 }, "layout");
-    expect(route(input)).toEqual({ kind: "reorder-layouts", fromIndex: 0, toIndex: 1 });
+    expect(route(input)).toEqual({
+      kind: "layout-strip-drop", active: { kind: "layout", id: "current" }, over: { kind: "layout", id: "visible" },
+    });
+  });
+
+  it("group chips in the strip are layout-drag targets; gaps fall back to the nearest card by pointer", () => {
+    const strip = viewport();
+    const chip = target("layout-group:g", rect(400, 60), strip.node, { type: "layout-group", groupId: "g" });
+    const card = target("visible", rect(500, 150), strip.node);
+    expect(route(args([chip, card], rect(610, 80, 110, 40), { x: 420, y: 130 }, "layout")))
+      .toMatchObject({ over: { kind: "group", groupId: "g" } });
+    // 指针落在两者之间的缝里（460–500）：取离指针最近的中心
+    expect(route(args([chip, card], rect(610, 80, 110, 40), { x: 495, y: 130 }, "layout")))
+      .toMatchObject({ over: { kind: "group", groupId: "g" } });
+    expect(route(args([chip, card], rect(400, 80, 110, 40), { x: 560, y: 130 }, "layout")))
+      .toMatchObject({ over: { kind: "layout", id: "visible" } });
   });
 
   it("allows pointerless collision detection while still excluding hidden cards", () => {
@@ -102,7 +117,7 @@ describe("layout scroll viewport drop visibility", () => {
     const input = args([
       target("visible", rect(500, 200), strip.node), target("hidden", rect(704, 200), strip.node),
     ], rect(720, 80, 110, 40), null, "layout");
-    expect(route(input)).toEqual({ kind: "reorder-layouts", fromIndex: 0, toIndex: 1 });
+    expect(route(input)).toMatchObject({ kind: "layout-strip-drop", over: { kind: "layout", id: "visible" } });
   });
 
   it("keeps corner layouts and ordinary pane edge targets outside the strip unchanged", () => {

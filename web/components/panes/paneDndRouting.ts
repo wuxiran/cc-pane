@@ -4,13 +4,14 @@
 // dnd-kit 的碰撞检测只在同一个 context 的 droppable registry 内做，layout tab 条
 // 若自带 context 就永远不可能被 tab 命中。合并后靠 active.data.type 分流。
 import type { LayoutEntry, PaneNode, Tab } from "@/types";
+import type { LayoutStripDragNode } from "@/components/layoutbar/layoutStripReorder";
 
 export type DndDropAction =
   | { kind: "reorder-tabs"; paneId: string; fromIndex: number; toIndex: number }
   | { kind: "move-tab"; fromPaneId: string; toPaneId: string; tabId: string; toIndex?: number }
   | { kind: "split-move-tab"; fromPaneId: string; toPaneId: string; tabId: string; edge: "right" | "bottom" }
   | { kind: "move-tab-to-layout"; fromPaneId: string; tabId: string; toLayoutId: string }
-  | { kind: "reorder-layouts"; fromIndex: number; toIndex: number }
+  | { kind: "layout-strip-drop"; active: LayoutStripDragNode; over: LayoutStripDragNode }
   | null;
 
 export interface PaneDndContextData {
@@ -26,6 +27,15 @@ interface DragNode {
   data?: Record<string, unknown>;
 }
 
+function toStripNode(node: DragNode): LayoutStripDragNode | null {
+  if (node.data?.type === "layout") return { kind: "layout", id: (node.data.layoutId as string | undefined) ?? node.id };
+  if (node.data?.type === "layout-group") {
+    const groupId = node.data.groupId as string | undefined;
+    return groupId ? { kind: "group", groupId } : null;
+  }
+  return null;
+}
+
 export function resolveDndDrop(
   active: DragNode,
   over: DragNode | null,
@@ -36,14 +46,13 @@ export function resolveDndDrop(
   const activeType = active.data?.type;
   const overType = over.data?.type;
 
-  if (activeType === "layout") {
-    // 布局条内重排序。索引对原始 layouts 数组算（含星标项），与合并前的
-    // LayoutTopBar.handleLayoutDragEnd 逐字等价。
-    if (overType !== "layout") return null;
-    const fromIndex = ctx.layouts.findIndex((layout) => layout.id === active.id);
-    const toIndex = ctx.layouts.findIndex((layout) => layout.id === over.id);
-    if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return null;
-    return { kind: "reorder-layouts", fromIndex, toIndex };
+  if (activeType === "layout" || activeType === "layout-group") {
+    // 布局条内拖放：落点（前/后/合并）与分组规则由 DndPaneProvider 按指针算命中区后交给
+    // layoutGroupCommands.dropOnLayoutStrip，规则见 layoutStripReorder。
+    const activeNode = toStripNode(active);
+    const overNode = toStripNode(over);
+    if (!activeNode || !overNode) return null;
+    return { kind: "layout-strip-drop", active: activeNode, over: overNode };
   }
 
   if (activeType !== "tab") return null;

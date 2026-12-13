@@ -234,6 +234,21 @@ describe("usePanesStore layouts", () => {
     expect(usePanesStore.getState().layouts.map((layout) => layout.id)).toEqual(before);
   });
 
+  it("setLayoutOrder 按 id 序列整体改写顺序；不是现有布局的排列时忽略", () => {
+    const currentRoot = usePanesStore.getState().rootPane;
+    pushNumberedLayouts(2, 3);
+    const ids = () => usePanesStore.getState().layouts.map((layout) => layout.id);
+
+    usePanesStore.getState().setLayoutOrder(["layout-starred", "layout-3", "layout-1", "layout-2"]);
+    expect(ids()).toEqual(["layout-starred", "layout-3", "layout-1", "layout-2"]);
+    expect(usePanesStore.getState().rootPane).toBe(currentRoot);
+
+    usePanesStore.getState().setLayoutOrder(["layout-1", "layout-2"]);
+    usePanesStore.getState().setLayoutOrder(["layout-starred", "layout-1", "layout-1", "layout-2"]);
+    usePanesStore.getState().setLayoutOrder(["layout-starred", "layout-1", "layout-2", "nope"]);
+    expect(ids()).toEqual(["layout-starred", "layout-3", "layout-1", "layout-2"]);
+  });
+
   it("switchLayoutByIndex 按布局列表顺序切换，reorderLayouts 后按新顺序切换", () => {
     pushNumberedLayouts(2, 3);
 

@@ -31,6 +31,7 @@ export type LayoutActions = Pick<
   | "switchLayout"
   | "switchLayoutByIndex"
   | "reorderLayouts"
+  | "setLayoutOrder"
   | "listLayouts"
   | "bindLayoutWorkspace"
   | "unbindLayoutWorkspace"
@@ -155,6 +156,16 @@ export function createLayoutActions({ set, get }: PanesStoreAccess): LayoutActio
         if (fromIndex === toIndex) return;
         const [moved] = state.layouts.splice(fromIndex, 1);
         state.layouts.splice(toIndex, 0, moved);
+      });
+    },
+
+    setLayoutOrder: (layoutIds) => {
+      set((state) => {
+        if (layoutIds.length !== state.layouts.length) return;
+        const byId = new Map(state.layouts.map((layout) => [layout.id, layout]));
+        if (new Set(layoutIds).size !== layoutIds.length || layoutIds.some((id) => !byId.has(id))) return;
+        if (layoutIds.every((id, index) => state.layouts[index].id === id)) return;
+        state.layouts = layoutIds.map((id) => byId.get(id)!);
       });
     },
 
