@@ -64,6 +64,10 @@ mod launch_profile_tools;
 mod launch_prompt;
 #[path = "orchestrator_service/session/launch_runtime.rs"]
 mod launch_runtime;
+#[path = "orchestrator_service/session/launch_service.rs"]
+mod launch_service;
+#[path = "orchestrator_service/session/launch_spec.rs"]
+mod launch_spec;
 #[path = "orchestrator_service/lifecycle.rs"]
 mod lifecycle;
 #[path = "orchestrator_service/admin/mcp_config_tools.rs"]
@@ -179,6 +183,8 @@ mod workflow_tools;
 use dispatch::*;
 use launch::*;
 use launch_prompt::*;
+use launch_service::*;
+use launch_spec::*;
 use open_terminal_tab::McpOpenTerminalTabParams;
 use params_collaboration::*;
 use params_dispatch::*;
