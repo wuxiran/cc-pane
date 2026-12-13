@@ -569,6 +569,10 @@ pub(super) fn emit_workflow_changed(ui: &dyn ports::OrchestratorUi, id: &str) {
 mod e2e_tests;
 
 #[cfg(test)]
+#[path = "workflow_driver_tests.rs"]
+mod driver_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cc_panes_core::models::workflow::WorkflowTaskSpec;

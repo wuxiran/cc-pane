@@ -186,6 +186,8 @@ pub(super) enum NotifierCall {
 pub(super) struct RecordingNotifier {
     pub(super) calls: Mutex<Vec<NotifierCall>>,
     pub(super) trigger_error: Mutex<Option<String>>,
+    /// `trigger` 收到的完整请求（`calls` 只记 kind / source）。
+    pub(super) trigger_requests: Mutex<Vec<NotificationRequest>>,
 }
 
 impl ports::OrchestratorNotifier for RecordingNotifier {
@@ -193,6 +195,7 @@ impl ports::OrchestratorNotifier for RecordingNotifier {
         &self,
         request: NotificationRequest,
     ) -> std::result::Result<crate::services::NotificationTriggerResult, String> {
+        self.trigger_requests.lock().unwrap().push(request.clone());
         self.calls.lock().unwrap().push(NotifierCall::Trigger {
             kind: request.kind,
             source: request.source,
