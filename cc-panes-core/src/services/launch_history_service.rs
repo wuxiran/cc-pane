@@ -256,6 +256,30 @@ impl LaunchHistoryService {
         )
     }
 
+    /// 同 [`Self::update_session_started`]，但返回落库后的 resume id / 来源（hook 的 resume id
+    /// 可能因来源优先级被拒，例如用户手动指定过）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_session_started_with_result(
+        &self,
+        launch_id: &str,
+        pty_session_id: &str,
+        resume_session_id: &str,
+        cli_tool: &str,
+        runtime_kind: &str,
+        wsl_distro: Option<&str>,
+        launch_cwd: Option<&str>,
+    ) -> Result<Option<SessionStartedUpsertResult>, String> {
+        self.repo.update_session_started_with_result(
+            launch_id,
+            pty_session_id,
+            resume_session_id,
+            cli_tool,
+            runtime_kind,
+            wsl_distro,
+            launch_cwd,
+        )
+    }
+
     /// CAS invalidate the current Claude identity for one PTY after `/clear`.
     /// A stale clear is a no-op when SessionStart has already installed a new id.
     pub fn clear_session_identity_by_pty_if_matches(

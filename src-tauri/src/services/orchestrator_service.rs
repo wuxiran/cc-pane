@@ -4852,21 +4852,29 @@ async fn handle_session_started(
         );
     }
 
-    let update_result = state.launch_history_service.update_session_started(
-        &req.launch_id,
-        &req.pty_session_id,
-        &req.resume_session_id,
-        &req.cli_tool,
-        &req.runtime_kind,
-        req.wsl_distro.as_deref(),
-        req.cwd.as_deref(),
-    );
+    // 来源优先级在仓库层裁决（hook 不覆盖 manual）；广播落库后的值，不是请求里的值。
+    let update_result = state
+        .launch_history_service
+        .update_session_started_with_result(
+            &req.launch_id,
+            &req.pty_session_id,
+            &req.resume_session_id,
+            &req.cli_tool,
+            &req.runtime_kind,
+            req.wsl_distro.as_deref(),
+            req.cwd.as_deref(),
+        );
 
     match update_result {
-        Ok(Some(record_id)) => {
-            let _ = state
-                .launch_history_service
-                .update_resume_source(record_id, "hook");
+        Ok(Some(stored)) => {
+            let record_id = stored.record_id;
+            if stored.resume_session_id != req.resume_session_id {
+                info!(
+                    launch_id = %req.launch_id,
+                    stored_source = ?stored.resume_source,
+                    "REST::session_started kept the higher-priority resume id"
+                );
+            }
             let _ = state.app_handle.emit(
                 "history-updated",
                 serde_json::json!({
@@ -4874,8 +4882,8 @@ async fn handle_session_started(
                     "recordId": record_id,
                     "launchId": req.launch_id,
                     "ptySessionId": req.pty_session_id,
-                    "resumeSessionId": req.resume_session_id,
-                    "resumeSource": "hook",
+                    "resumeSessionId": stored.resume_session_id,
+                    "resumeSource": stored.resume_source,
                 }),
             );
             (
