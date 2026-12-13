@@ -532,3 +532,98 @@ async fn mcp_internal_resume_with_prompt_keeps_both() {
     assert_eq!(creates[0].resume_id.as_deref(), Some("r-9"));
     assert_eq!(creates[0].initial_prompt.as_deref(), Some("continue here"));
 }
+
+/// 包一层 UI 端口：发 `orchestrator-launch-task` 的那一刻调用 `on_launch`（其余照转）。
+struct LaunchSnapshotUi {
+    inner: Arc<RecordingUi>,
+    on_launch: Box<dyn Fn(&serde_json::Value) + Send + Sync>,
+}
+
+impl ports::OrchestratorUi for LaunchSnapshotUi {
+    fn emit_json(&self, event: &str, payload_json: String) -> std::result::Result<(), String> {
+        if event == events::LAUNCH_TASK {
+            (self.on_launch)(&serde_json::from_str(&payload_json).expect("payload"));
+        }
+        self.inner.emit_json(event, payload_json)
+    }
+
+    fn emit_json_to(
+        &self,
+        target: &str,
+        event: &str,
+        payload_json: String,
+    ) -> std::result::Result<(), String> {
+        self.inner.emit_json_to(target, event, payload_json)
+    }
+
+    fn pending_queries(&self) -> &ports::PendingQueryMap {
+        self.inner.pending_queries()
+    }
+
+    fn ccchan_say(&self, text: String, duration_ms: u64) -> std::result::Result<(), String> {
+        self.inner.ccchan_say(text, duration_ms)
+    }
+}
+
+/// 发 launch 事件那一刻绑定的 (session_id, status) 与事件里的 sessionId。
+type BindingAtAnnounce = (Option<String>, TaskBindingStatus, String);
+
+/// 经持久化派发进入启动管线时（只有 MCP 会这样）：建会话请求带派发环境变量；发 launch 事件
+/// 之前 TaskBinding 已挂上会话并转 running（早于 dispatch_task 拿到回执后的最终回写，
+/// 极短命的 worker 退出时也找得到绑定）。
+#[tokio::test]
+async fn dispatch_launch_injects_env_and_marks_binding_before_announce() {
+    let (app, backend, project) = launch_app();
+    let bindings = app.state.task_binding_service.clone();
+    let seen: Arc<Mutex<Vec<BindingAtAnnounce>>> = Arc::default();
+    let seen_in_ui = seen.clone();
+    let mut state = app.state.clone();
+    state.ui = Arc::new(LaunchSnapshotUi {
+        inner: app.ui.clone(),
+        on_launch: Box::new(move |payload| {
+            let items = bindings
+                .query(crate::models::task_binding::TaskBindingQuery::default())
+                .unwrap()
+                .items;
+            assert_eq!(items.len(), 1, "launch 事件时只有这一条派发绑定");
+            seen_in_ui.lock().unwrap().push((
+                items[0].session_id.clone(),
+                items[0].status.clone(),
+                payload["sessionId"].as_str().unwrap().to_string(),
+            ));
+        }),
+    });
+    let params: McpLaunchTaskParams = serde_json::from_value(
+        serde_json::json!({ "projectPath": project, "prompt": "work", "cliTool": "claude" }),
+    )
+    .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(
+        &McpToolHandler::new(state)
+            .dispatch_task(Parameters(params), Extensions::default())
+            .await,
+    )
+    .unwrap();
+    let binding_id = reply["bindingId"].as_str().expect("bindingId").to_string();
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let (session_at_announce, status_at_announce, announced_session) = &seen[0];
+    assert_eq!(
+        session_at_announce.as_deref(),
+        Some(announced_session.as_str())
+    );
+    assert_eq!(*status_at_announce, TaskBindingStatus::Running);
+
+    let creates = backend.creates.lock().unwrap().clone();
+    assert_eq!(creates.len(), 1);
+    let env = creates[0].extra_env.clone().expect("派发环境变量");
+    assert_eq!(
+        env.get("CC_PANES_TASK_BINDING_ID").map(String::as_str),
+        Some(binding_id.as_str())
+    );
+    assert!(
+        env.get("CC_PANES_DISPATCH_TASK_ID")
+            .is_some_and(|id| !id.trim().is_empty()),
+        "{env:?}"
+    );
+}
