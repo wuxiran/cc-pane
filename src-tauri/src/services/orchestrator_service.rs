@@ -4159,6 +4159,14 @@ fn session_identity_cleared_history_payload(
     })
 }
 
+/// REST `/api/notifications/trigger`：默认 `source = "api"`，错误串原样返回。
+fn rest_trigger_notification(
+    notifier: &dyn ports::OrchestratorNotifier,
+    req: TriggerNotificationRequest,
+) -> std::result::Result<crate::services::NotificationTriggerResult, String> {
+    ports::trigger_with_default_source(notifier, req.into(), "api")
+}
+
 impl From<TriggerNotificationRequest> for NotificationRequest {
     fn from(value: TriggerNotificationRequest) -> Self {
         Self {
@@ -4462,7 +4470,7 @@ async fn handle_trigger_notification(
         );
     }
 
-    match ports::trigger_with_default_source(state.notifier.as_ref(), req.into(), "api") {
+    match rest_trigger_notification(state.notifier.as_ref(), req) {
         Ok(result) => (StatusCode::OK, Json(serde_json::json!(result))),
         Err(error) => (
             StatusCode::BAD_REQUEST,

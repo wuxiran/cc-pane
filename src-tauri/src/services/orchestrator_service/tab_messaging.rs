@@ -166,10 +166,10 @@ pub(super) async fn query_frontend(
 }
 
 async fn query_tab_locations(
-    state: &AppState,
+    ui: &dyn ports::OrchestratorUi,
     timeout: std::time::Duration,
 ) -> Option<Vec<TabLocation>> {
-    let json = match query_frontend(state.ui.as_ref(), PANES_QUERY_EVENT, timeout).await {
+    let json = match query_frontend(ui, PANES_QUERY_EVENT, timeout).await {
         Ok(json) => json,
         Err(error) => {
             warn!(error = %error, "tab-messaging: 前端面板查询失败");
@@ -183,6 +183,13 @@ async fn query_tab_locations(
             None
         }
     }
+}
+
+/// list_sessions / 派发方标签解析：面板只做补充，按 [`SESSION_ENRICH_TIMEOUT`]（2 秒）放弃。
+pub(super) async fn query_tab_locations_for_enrich(
+    ui: &dyn ports::OrchestratorUi,
+) -> Option<Vec<TabLocation>> {
+    query_tab_locations(ui, SESSION_ENRICH_TIMEOUT).await
 }
 
 // ============ tabId → 会话解析 ============
@@ -692,7 +699,7 @@ pub(super) async fn resolve_dispatcher_tab(
         return None;
     }
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
+        query_tab_locations_for_enrich(state.ui.as_ref()),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     dispatcher_tab(
@@ -719,7 +726,7 @@ pub(super) async fn message_tab(
         return "错误: message 不能为空".to_string();
     }
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, PANES_QUERY_TIMEOUT),
+        query_tab_locations(state.ui.as_ref(), PANES_QUERY_TIMEOUT),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     let snapshot = snapshot
@@ -868,7 +875,7 @@ pub(super) async fn list_sessions_json(state: &AppState) -> String {
         Err(error) => return format!("错误: 获取会话列表失败: {}", error),
     };
     let (locations, snapshot) = tokio::join!(
-        query_tab_locations(state, SESSION_ENRICH_TIMEOUT),
+        query_tab_locations_for_enrich(state.ui.as_ref()),
         backend_call(state, |backend| backend.adoption_snapshot()),
     );
     let locations = locations.unwrap_or_default();

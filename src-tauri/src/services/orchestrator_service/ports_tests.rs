@@ -498,6 +498,11 @@ async fn list_open_files_reports_closed_channel() {
 
 #[tokio::test(start_paused = true)]
 async fn panes_query_keeps_old_timeout_message_and_cleans_up() {
+    // message_tab / list_panes 的超时字面值钉死为 5 秒。
+    assert_eq!(
+        tab_messaging::PANES_QUERY_TIMEOUT,
+        std::time::Duration::from_secs(5)
+    );
     let ui = RecordingUi::new();
     let started = tokio::time::Instant::now();
     let result = tab_messaging::query_frontend(
@@ -512,6 +517,37 @@ async fn panes_query_keeps_old_timeout_message_and_cleans_up() {
     let emitted = ui.emitted();
     assert_eq!(emitted[0].event, "orchestrator-query-panes");
     assert_eq!(emitted[0].pending_at_emit.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_enrich_panes_query_gives_up_after_2s() {
+    // list_sessions / 派发方标签解析（tab_messaging 两处）用 2 秒，而不是 message_tab 的 5 秒。
+    let silent = RecordingUi::new();
+    let started = tokio::time::Instant::now();
+    assert!(tab_messaging::query_tab_locations_for_enrich(&silent)
+        .await
+        .is_none());
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(2));
+    assert!(silent.pending_ids().is_empty());
+    assert_eq!(silent.emitted()[0].event, "orchestrator-query-panes");
+
+    // KeepWaiting：发送失败也照等满 2 秒。
+    let failing = RecordingUi::new();
+    failing.fail_emits("no webview");
+    let started = tokio::time::Instant::now();
+    assert!(tab_messaging::query_tab_locations_for_enrich(&failing)
+        .await
+        .is_none());
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(2));
+    assert!(failing.pending_ids().is_empty());
+}
+
+#[tokio::test]
+async fn session_enrich_panes_query_parses_reply() {
+    let ui = RecordingUi::new();
+    ui.reply_with(r#"{"layouts":[]}"#);
+    let locations = tab_messaging::query_tab_locations_for_enrich(&ui).await;
+    assert_eq!(locations.map(|locations| locations.len()), Some(0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -575,10 +611,13 @@ async fn ai_panel_change_carries_delivery_id_and_reads_receipt() {
 async fn ai_panel_change_unknown_on_emit_failure_or_timeout() {
     let failing = RecordingUi::new();
     failing.fail_emits("x");
+    let failed_at = tokio::time::Instant::now();
     let (delivery, _) =
         emit_ai_panel_change_and_await_delivery(&failing, "update", &panel(), AiPanelDisplay::Auto)
             .await;
     assert_eq!(delivery, "unknown");
+    // 发送失败走 Abort：不等超时（KeepWaiting 会等满 1.5 秒）。
+    assert_eq!(failed_at.elapsed(), std::time::Duration::ZERO);
     assert!(failing.pending_ids().is_empty());
 
     let silent = RecordingUi::new();
@@ -587,10 +626,8 @@ async fn ai_panel_change_unknown_on_emit_failure_or_timeout() {
         emit_ai_panel_change_and_await_delivery(&silent, "open", &panel(), AiPanelDisplay::Auto)
             .await;
     assert_eq!(delivery, "unknown");
-    assert_eq!(
-        started.elapsed(),
-        std::time::Duration::from_millis(AI_PANEL_DELIVERY_TIMEOUT_MS)
-    );
+    // 字面值钉死，不复用生产常量。
+    assert_eq!(started.elapsed(), std::time::Duration::from_millis(1500));
     assert!(silent.pending_ids().is_empty());
 }
 
@@ -759,14 +796,23 @@ fn mcp_trigger_returns_error_text() {
     );
 }
 
+fn rest_request(source: Option<&str>) -> TriggerNotificationRequest {
+    let mut value = serde_json::json!({ "kind": "turn_end", "title": "done" });
+    if let Some(source) = source {
+        value["source"] = serde_json::Value::from(source);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
 #[test]
 fn rest_trigger_defaults_source_to_api_and_propagates_error() {
+    // 走 REST handler 实际调用的 `rest_trigger_notification`，默认值不由测试传入。
     let notifier = RecordingNotifier::default();
-    let result = trigger_with_default_source(&notifier, notification(None), "api").unwrap();
+    let result = rest_trigger_notification(&notifier, rest_request(None)).unwrap();
     assert!(result.sent);
     *notifier.trigger_error.lock().unwrap() = Some("bad".into());
     assert_eq!(
-        trigger_with_default_source(&notifier, notification(Some("hook")), "api").unwrap_err(),
+        rest_trigger_notification(&notifier, rest_request(Some("hook"))).unwrap_err(),
         "bad"
     );
     assert_eq!(
