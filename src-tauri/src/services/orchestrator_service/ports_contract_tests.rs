@@ -294,10 +294,16 @@ async fn gh_merge_confirm_failure_paths_clean_up() {
 
 #[test]
 fn small_event_payloads() {
-    let ui = RecordingUi::new();
-    workflow_tools::emit_workflow_changed(&ui, "wf-1");
-    emit_last_prompt(&ui, "pty-1", "hello");
-    bot_tools::emit_bots_changed(&ui);
+    let ui = Arc::new(RecordingUi::new());
+    // workflow-changed 由 core 驱动器经 EventEmitter 发出，桌面适配到 UI 端口。
+    workflow_tools::ui_event_emitter(ui.clone())
+        .emit(
+            workflow_tools::WORKFLOW_CHANGED_EVENT,
+            serde_json::json!({ "id": "wf-1" }),
+        )
+        .unwrap();
+    emit_last_prompt(ui.as_ref(), "pty-1", "hello");
+    bot_tools::emit_bots_changed(ui.as_ref());
     let emitted = ui.emitted();
     assert_eq!(emitted[0].event, "workflow-changed");
     assert_eq!(emitted[0].payload_json, r#"{"id":"wf-1"}"#);

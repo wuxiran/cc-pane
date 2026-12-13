@@ -60,7 +60,11 @@ impl DriverApp {
     }
 
     async fn advance(&self, id: &str) {
-        advance_one(&self.app.state, &self.service, id).await;
+        advance_one(
+            &desktop_workflow_driver(&self.app.state, self.service.clone()),
+            id,
+        )
+        .await;
     }
 
     fn workflow(&self, id: &str) -> Workflow {

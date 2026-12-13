@@ -29,7 +29,9 @@ pub(crate) mod events {
     /// AI 面板变更（open/update/claim 带回执往返，close 单发）。
     pub(crate) const AI_PANEL_CHANGED: &str = "ai-panel-changed";
     pub(crate) const STATUS_CHANGED: &str = "orchestrator-status-changed";
-    pub(crate) const WORKFLOW_CHANGED: &str = "workflow-changed";
+    /// 名字归 core 的 workflow 驱动器所有（`workflow_driver::WORKFLOW_CHANGED_EVENT`）。
+    pub(crate) const WORKFLOW_CHANGED: &str =
+        cc_panes_core::services::workflow_driver::WORKFLOW_CHANGED_EVENT;
     /// REST `session-started` / `session-identity-cleared` 回写 launch history 后通知前端。
     pub(crate) const HISTORY_UPDATED: &str = "history-updated";
     /// REST `/api/plan/tag` 落库后通知前端。

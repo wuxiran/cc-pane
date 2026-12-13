@@ -4,8 +4,12 @@
 //! workflow creation/approval, by child TaskBindings reaching a terminal status,
 //! and by a slow safety tick. All dispatch goes through `run_durable_dispatch`.
 use super::*;
+use cc_panes_core::events::EventEmitter;
 use cc_panes_core::models::workflow::{
     CreateWorkflowRequest, StageSelector, Workflow, WorkflowStageSpec, WorkflowStatus,
+};
+use cc_panes_core::services::workflow_driver::{
+    DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice, WorkflowNotifier,
 };
 use cc_panes_core::services::{json_schema_lite, workflow_engine, DispatchJob, WorkflowService};
 use serde_json::{json, Value};
@@ -396,23 +400,92 @@ pub(super) fn spawn_workflow_driver(
                 let _ = tx.send(parent.clone());
             }
         }));
-    Some(tokio::spawn(run_driver(state, service, rx, cancel)))
+    let driver = desktop_workflow_driver(&state, service);
+    Some(tokio::spawn(run_driver(driver, rx, cancel)))
+}
+
+/// The desktop's driver: durable dispatch, desktop notifications, frontend events.
+pub(super) fn desktop_workflow_driver(
+    state: &AppState,
+    service: Arc<WorkflowService>,
+) -> WorkflowDriver {
+    WorkflowDriver {
+        workflows: service,
+        bindings: state.task_binding_service.clone(),
+        dispatcher: Arc::new(DurableWorkflowDispatcher {
+            state: state.clone(),
+        }),
+        notifier: Arc::new(DesktopWorkflowNotifier {
+            notifier: state.notifier.clone(),
+        }),
+        emitter: ui_event_emitter(state.ui.clone()),
+    }
+}
+
+/// Workflow jobs go through the same durable path as dispatch_task.
+struct DurableWorkflowDispatcher {
+    state: AppState,
+}
+
+impl WorkflowDispatcher for DurableWorkflowDispatcher {
+    fn dispatch<'a>(&'a self, job: &'a DispatchJob) -> DispatchFuture<'a> {
+        Box::pin(async move {
+            let launch = launch_params_for(job)?;
+            let response = McpToolHandler::new(self.state.clone())
+                .run_durable_dispatch(launch, Extensions::default())
+                .await;
+            binding_id_from_response(&response).ok_or_else(|| bounded_dispatch_error(&response))
+        })
+    }
+}
+
+/// Approval requests become desktop notifications.
+struct DesktopWorkflowNotifier {
+    notifier: Arc<dyn ports::OrchestratorNotifier>,
+}
+
+impl WorkflowNotifier for DesktopWorkflowNotifier {
+    fn notify(&self, notice: &WorkflowNotice) -> Result<(), String> {
+        let request = serde_json::from_value::<crate::services::NotificationRequest>(json!({
+            "kind": notice.kind,
+            "title": notice.title,
+            "body": notice.body,
+            "source": notice.source,
+            "dedupeKey": notice.dedupe_key,
+        }))
+        .map_err(|error| error.to_string())?;
+        self.notifier.trigger(request).map(|_| ())
+    }
+}
+
+/// Driver events go to the frontend through the UI port.
+struct UiEventEmitter {
+    ui: Arc<dyn ports::OrchestratorUi>,
+}
+
+impl EventEmitter for UiEventEmitter {
+    fn emit(&self, event: &str, payload: Value) -> anyhow::Result<()> {
+        self.ui.emit(event, &payload).map_err(anyhow::Error::msg)
+    }
+}
+
+pub(super) fn ui_event_emitter(ui: Arc<dyn ports::OrchestratorUi>) -> Arc<dyn EventEmitter> {
+    Arc::new(UiEventEmitter { ui })
 }
 
 async fn run_driver(
-    state: AppState,
-    service: Arc<WorkflowService>,
+    driver: WorkflowDriver,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
 ) {
     // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    match service.recover_claims(&state.task_binding_service) {
+    match driver.workflows.recover_claims(&driver.bindings) {
         Ok(ids) if !ids.is_empty() => info!(count = ids.len(), "[workflow] recovered claims"),
         Ok(_) => {}
         Err(error) => warn!(%error, "[workflow] claim recovery failed"),
     }
     let mut pending = BTreeSet::new();
-    enqueue_active(&service, &mut pending);
+    enqueue_active(&driver.workflows, &mut pending);
     let mut tick = tokio::time::interval(SAFETY_TICK);
     tick.tick().await;
     loop {
@@ -420,7 +493,7 @@ async fn run_driver(
             if *cancel.borrow() {
                 return;
             }
-            advance_one(&state, &service, &id).await;
+            advance_one(&driver, &id).await;
             while let Ok(id) = rx.try_recv() {
                 pending.insert(id);
             }
@@ -431,7 +504,7 @@ async fn run_driver(
                     return;
                 }
             }
-            _ = tick.tick() => enqueue_active(&service, &mut pending),
+            _ = tick.tick() => enqueue_active(&driver.workflows, &mut pending),
             id = rx.recv() => match id {
                 Some(id) => { pending.insert(id); }
                 None => return,
@@ -447,8 +520,8 @@ fn enqueue_active(service: &WorkflowService, pending: &mut BTreeSet<String>) {
     }
 }
 
-async fn advance_one(state: &AppState, service: &WorkflowService, id: &str) {
-    let outcome = match service.advance(id, &state.task_binding_service) {
+async fn advance_one(driver: &WorkflowDriver, id: &str) {
+    let outcome = match driver.workflows.advance(id, &driver.bindings) {
         Ok(Some(outcome)) => outcome,
         Ok(None) => return,
         Err(error) => {
@@ -457,66 +530,55 @@ async fn advance_one(state: &AppState, service: &WorkflowService, id: &str) {
         }
     };
     if let Some(index) = outcome.entered_approval {
-        notify_approval(state, &outcome.workflow, index);
+        notify_approval(driver, &outcome.workflow, index);
     }
     if outcome.workflow.status.is_terminal() {
-        finish_owned_parent(state, &outcome.workflow);
+        finish_owned_parent(driver, &outcome.workflow);
     }
     let changed = outcome.changed || !outcome.jobs.is_empty();
     for job in &outcome.jobs {
-        dispatch_job(state, service, job).await;
+        dispatch_job(driver, job).await;
     }
     if changed {
-        emit_changed(state, id);
+        emit_changed(driver, id);
     }
 }
 
-async fn dispatch_job(state: &AppState, service: &WorkflowService, job: &DispatchJob) {
+async fn dispatch_job(driver: &WorkflowDriver, job: &DispatchJob) {
     info!(workflow_id = %job.workflow_id, stage = job.stage_index, task = %job.task_key, "[workflow] dispatch");
-    let settled = match launch_params_for(job) {
-        Err(error) => service.dispatch_failed(job, &error),
-        Ok(launch) => {
-            let response = McpToolHandler::new(state.clone())
-                .run_durable_dispatch(launch, Extensions::default())
-                .await;
-            match binding_id_from_response(&response) {
-                Some(binding_id) => service.dispatch_succeeded(job, &binding_id),
-                None => service.dispatch_failed(job, &bounded_dispatch_error(&response)),
-            }
-        }
+    let settled = match driver.dispatcher.dispatch(job).await {
+        Ok(binding_id) => driver.workflows.dispatch_succeeded(job, &binding_id),
+        Err(error) => driver.workflows.dispatch_failed(job, &error),
     };
     if let Err(error) = settled {
         warn!(workflow_id = %job.workflow_id, task = %job.task_key, %error, "[workflow] settle failed");
     }
 }
 
-fn notify_approval(state: &AppState, workflow: &Workflow, index: u32) {
+fn notify_approval(driver: &WorkflowDriver, workflow: &Workflow, index: u32) {
     let stage = workflow.stages.get(index as usize);
-    let title = state
-        .task_binding_service
+    let title = driver
+        .bindings
         .get(&workflow.id)
         .ok()
         .flatten()
         .map(|binding| binding.title)
         .unwrap_or_else(|| "Workflow".into());
-    let request = serde_json::from_value::<crate::services::NotificationRequest>(json!({
-        "kind": "workflow_approval",
-        "title": "Workflow approval needed",
-        "body": format!("{title} · {}", stage.map(|s| s.key.as_str()).unwrap_or("?")),
-        "source": "workflow",
-        "dedupeKey": format!("workflow_approval:{}:{index}", workflow.id),
-    }));
-    let result = request
-        .map_err(|error| error.to_string())
-        .and_then(|request| state.notifier.trigger(request));
-    if let Err(error) = result {
+    let notice = WorkflowNotice {
+        kind: "workflow_approval",
+        title: "Workflow approval needed",
+        body: format!("{title} · {}", stage.map(|s| s.key.as_str()).unwrap_or("?")),
+        source: "workflow",
+        dedupe_key: format!("workflow_approval:{}:{index}", workflow.id),
+    };
+    if let Err(error) = driver.notifier.notify(&notice) {
         warn!(workflow_id = %workflow.id, %error, "[workflow] approval notification failed");
     }
 }
 
 /// A parent created by create_workflow mirrors the workflow's terminal outcome.
-fn finish_owned_parent(state: &AppState, workflow: &Workflow) {
-    let Ok(Some(parent)) = state.task_binding_service.get(&workflow.id) else {
+fn finish_owned_parent(driver: &WorkflowDriver, workflow: &Workflow) {
+    let Ok(Some(parent)) = driver.bindings.get(&workflow.id) else {
         return;
     };
     let owned = parent
@@ -544,7 +606,7 @@ fn finish_owned_parent(state: &AppState, workflow: &Workflow) {
                 .unwrap_or_else(|| "workflow failed".into()),
         ),
     };
-    if let Err(error) = state.task_binding_service.update(
+    if let Err(error) = driver.bindings.update(
         &workflow.id,
         UpdateTaskBindingRequest {
             status: Some(status),
@@ -556,12 +618,10 @@ fn finish_owned_parent(state: &AppState, workflow: &Workflow) {
     }
 }
 
-fn emit_changed(state: &AppState, id: &str) {
-    emit_workflow_changed(state.ui.as_ref(), id);
-}
-
-pub(super) fn emit_workflow_changed(ui: &dyn ports::OrchestratorUi, id: &str) {
-    let _ = ui.emit(WORKFLOW_CHANGED_EVENT, &json!({ "id": id }));
+fn emit_changed(driver: &WorkflowDriver, id: &str) {
+    let _ = driver
+        .emitter
+        .emit(WORKFLOW_CHANGED_EVENT, json!({ "id": id }));
 }
 
 #[cfg(test)]
