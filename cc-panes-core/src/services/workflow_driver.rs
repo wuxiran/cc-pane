@@ -207,3 +207,7 @@ fn emit_changed(driver: &WorkflowDriver, id: &str) {
         .emitter
         .emit(WORKFLOW_CHANGED_EVENT, json!({ "id": id }));
 }
+
+#[cfg(test)]
+#[path = "workflow_driver_tests.rs"]
+mod tests;
