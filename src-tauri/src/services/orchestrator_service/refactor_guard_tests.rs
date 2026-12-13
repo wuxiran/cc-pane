@@ -219,6 +219,8 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "session_io_tool_router",
             McpToolHandler::session_io_tool_router(),
         ),
+        ("binding_tool_router", McpToolHandler::binding_tool_router()),
+        ("plan_tool_router", McpToolHandler::plan_tool_router()),
     ]
 }
 
