@@ -184,6 +184,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "memory_todo_skill_tool_router",
             McpToolHandler::memory_todo_skill_tool_router(),
         ),
+        (
+            "task_status_tool_router",
+            McpToolHandler::task_status_tool_router(),
+        ),
     ]
 }
 
