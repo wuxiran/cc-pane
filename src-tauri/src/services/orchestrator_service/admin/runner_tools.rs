@@ -412,7 +412,7 @@ pub(super) async fn wait_for_session_root_pid<T: RunnerTerminal + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::local_runtime;
+    use super::super::test_support::local_runtime;
     use super::*;
 
     #[derive(Clone, Default)]
