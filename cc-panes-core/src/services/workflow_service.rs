@@ -14,12 +14,35 @@ use crate::utils::error::{AppError, AppResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Metadata key on a child binding pointing back at its workflow task (the receipt).
 pub const WORKFLOW_TASK_METADATA_KEY: &str = "workflowTask";
 
 type Waker = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Claim recovery only touches claims at least this old (docs/121 §3.1).
+///
+/// A younger claim may still be mid-dispatch in another driver — a second
+/// process, or this process's previous driver winding down — and releasing it
+/// would launch the task twice (§4.5 W1). A launch gives up after about 50 s plus
+/// a 10 s paste wait, so ten minutes leaves a wide margin. This is a backstop;
+/// the real fix is the driver lease (W1). The driver retries recovery on every
+/// safety tick, so a claim skipped at startup is recovered once it ages.
+pub const STALE_CLAIM_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Whether a claim last written at `updated_at` is old enough to recover.
+/// An unreadable timestamp counts as stale (recovery behaved that way before
+/// the guard); one in the future counts as fresh.
+pub fn claim_is_stale(updated_at: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    match chrono::DateTime::parse_from_rfc3339(updated_at) {
+        Ok(at) => now
+            .signed_duration_since(at)
+            .to_std()
+            .is_ok_and(|age| age >= STALE_CLAIM_AGE),
+        Err(_) => true,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DispatchJob {
@@ -302,21 +325,24 @@ impl WorkflowService {
     }
 
     /// Resolve tasks left `claimed` by a crash. Must run before the driver
-    /// dispatches anything in this process. Returns the touched workflow ids.
+    /// dispatches anything in this process. Claims younger than
+    /// [`STALE_CLAIM_AGE`] are left alone. Returns the touched workflow ids.
     pub fn recover_claims(&self, bindings: &TaskBindingService) -> AppResult<Vec<String>> {
+        let now = chrono::Utc::now();
         let mut touched = Vec::new();
         for workflow in self.list(true, 200)? {
-            let claimed: Vec<(u32, String)> = workflow
-                .stages
-                .iter()
-                .flat_map(|stage| {
-                    stage
-                        .tasks
-                        .iter()
-                        .filter(|task| task.status == WorkflowTaskStatus::Claimed)
-                        .map(move |task| (stage.index, task.key.clone()))
-                })
-                .collect();
+            let mut claimed: Vec<(u32, String)> = Vec::new();
+            for (stage_index, key, updated_at) in self
+                .repo
+                .claimed_tasks(&workflow.id)
+                .map_err(AppError::from)?
+            {
+                if claim_is_stale(&updated_at, now) {
+                    claimed.push((stage_index, key));
+                } else {
+                    debug!(workflow_id = %workflow.id, stage_index, task_key = %key, %updated_at, "workflow claim too recent to recover");
+                }
+            }
             if claimed.is_empty() {
                 continue;
             }

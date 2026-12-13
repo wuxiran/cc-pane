@@ -79,6 +79,7 @@ impl EventEmitter for RecordingEmitter {
 }
 
 struct Fixture {
+    db: Arc<Database>,
     driver: WorkflowDriver,
     dispatcher: Arc<FakeDispatcher>,
     notifier: Arc<RecordingNotifier>,
@@ -101,6 +102,7 @@ fn fixture() -> Fixture {
     let notifier = Arc::new(RecordingNotifier::default());
     let emitter = Arc::new(RecordingEmitter::default());
     Fixture {
+        db,
         driver: WorkflowDriver {
             workflows,
             bindings,
@@ -260,6 +262,19 @@ impl Fixture {
             })
             .unwrap()
             .items
+    }
+
+    /// Backdate every claimed task as if it had been claimed `minutes` ago.
+    fn age_claims(&self, minutes: i64) {
+        let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+        self.db
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE workflow_tasks SET updated_at = ?1 WHERE status = 'claimed'",
+                [at],
+            )
+            .unwrap();
     }
 
     /// Wire wakers like the desktop's spawn_workflow_driver and start the loop.
@@ -564,6 +579,8 @@ async fn driver_recovers_claims_before_dispatching() {
         Some(jobs[2].receipt_metadata()),
     );
 
+    // The crash was long ago: every claim is past the age guard.
+    f.age_claims(11);
     let (cancel, handle) = f.spawn();
     eventually("release re-dispatched", || {
         f.task(&release, 0, "r").status == WorkflowTaskStatus::Running
@@ -594,6 +611,40 @@ async fn driver_recovers_claims_before_dispatching() {
         f.workflow(&adopt).status == WorkflowStatus::Done
     })
     .await;
+    stop(cancel, handle).await;
+}
+
+/// Age guard: a claim younger than STALE_CLAIM_AGE at startup may belong to a driver
+/// that is still dispatching it, so it is left alone; the safety tick recovers it
+/// once it has aged.
+#[tokio::test(start_paused = true)]
+async fn fresh_claims_are_recovered_on_a_later_safety_tick() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Fresh",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    let (cancel, handle) = f.spawn();
+
+    // Startup and a tick later: still claimed, never dispatched.
+    tokio::time::sleep(SAFETY_TICK + Duration::from_secs(1)).await;
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Claimed);
+    assert!(f.dispatched().is_empty());
+
+    // Once the claim is stale the next tick releases it and the driver dispatches it.
+    f.age_claims(11);
+    tokio::time::sleep(SAFETY_TICK).await;
+    eventually("stale claim re-dispatched", || {
+        f.task(&wf, 0, "x").status == WorkflowTaskStatus::Running
+    })
+    .await;
+    assert_eq!(f.dispatched(), ["s.x"]);
     stop(cancel, handle).await;
 }
 
