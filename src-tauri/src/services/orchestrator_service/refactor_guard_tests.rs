@@ -69,6 +69,19 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/ui/browser_tools.rs",
         "src/services/orchestrator_service/admin/runner_tools.rs",
         "src/services/orchestrator_service/admin/cursor_bridge_tools.rs",
+        "src/services/orchestrator_service/transport/router.rs",
+        "src/services/orchestrator_service/transport/auth.rs",
+        "src/services/orchestrator_service/transport/rest_launch.rs",
+        "src/services/orchestrator_service/transport/rest_sessions.rs",
+        "src/services/orchestrator_service/transport/rest_hooks.rs",
+        "src/services/orchestrator_service/transport/rest_memory.rs",
+        "src/services/orchestrator_service/transport/rest_plan.rs",
+        "src/services/orchestrator_service/collaboration/binding_tools.rs",
+        "src/services/orchestrator_service/collaboration/plan_tools.rs",
+        "src/services/orchestrator_service/dispatch/dispatch.rs",
+        "src/services/orchestrator_service/session/launch.rs",
+        "src/services/orchestrator_service/session/launch_prompt.rs",
+        "src/services/orchestrator_service/hooks/transition_listeners.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),
@@ -153,7 +166,11 @@ fn mcp_tool_catalog_matches_golden() {
 
 fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
     vec![
-        ("base_tool_router", McpToolHandler::base_tool_router()),
+        (
+            "dispatch_tool_router",
+            McpToolHandler::dispatch_tool_router(),
+        ),
+        ("launch_tool_router", McpToolHandler::launch_tool_router()),
         (
             "workflow_tool_router",
             McpToolHandler::workflow_tool_router(),
@@ -212,6 +229,8 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "session_io_tool_router",
             McpToolHandler::session_io_tool_router(),
         ),
+        ("binding_tool_router", McpToolHandler::binding_tool_router()),
+        ("plan_tool_router", McpToolHandler::plan_tool_router()),
     ]
 }
 

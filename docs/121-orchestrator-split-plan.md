@@ -1,6 +1,6 @@
 # CC-Panes Orchestrator 拆分计划（基于 `dev/v0.13.10` @ `a2f75e00`）
 
-> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成；批次 3（T1、1.9、1.11、1.12）已在再叠一层的 `refactor/orch-split-3` 分支完成。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
+> 状态：阶段 0 与阶段 1 批次 1（1.1–1.5）已在 `refactor/orch-split` 分支完成；批次 2（1.6–1.8、1.16–1.19）已在叠加其上的 `refactor/orch-split-2` 分支完成；批次 3（T1、1.9、1.11、1.12）已在再叠一层的 `refactor/orch-split-3` 分支完成。批次 4（1.10、1.13、1.14、1.15）已在 `refactor/orch-split-4` 分支完成，阶段 1 至此全部完成（§4.1i）。执行记录与修订见 4.1–4.3（2026-12-13）。下文 1–3 节的行号是规划时基于 `a2f75e00` 的快照；4.3 的符号表按当前分支核对过。原规划：所有行号基于 `a2f75e00`，实施前需按当时代码重新核对。规模用 `wc -l`、`grep` 按 fn/impl 边界实测。主文件中 `#[cfg(test)] mod tests` 起始于 16041 行，这条线以前算生产代码，以后算测试。
 
 ---
 
@@ -394,6 +394,40 @@ orchestrator_service/
 - `status_listener_tests.rs` 追加 4 个：`DirectiveTestBackend` 覆盖 `apply_hook_status`，记下每次写回和写回时通知端口已收到的调用数，断言每次跃迁先写回、后通知；登记活跃 runner instance，分别验证 `pty-exit` 和 SessionEnd 两条 `mark_exited_by_session` 路径；从没有 tokio 上下文的 `std::thread` 触发 ToolRunning，验证注入的 spawner 仍把 60 秒复查排上运行时。变异：删写回、把写回挪到通知之后、删 `pty-exit` 的 `mark_exited_by_session`、删 SessionEnd 的 `mark_exited_by_session`、测试 spawner 换成依赖当前上下文的 `tokio::spawn`，五种各自只让对应的新测试失败。
 - §4.2 的 middleware 顺序原先写反了，已按 `build_router` 实际代码更正（见 1.10 一条）。
 
+### 4.1i 批次 4（1.10、1.13、1.14、1.15）记录
+
+分支 `refactor/orch-split-4`，基于 `dev/v0.13.10` @ `89645c00`（2.1–2.6 已合入）。途中 `dev/v0.13.10` 合入 #244（agy 升级，改了 REST `handle_session_started` 与 `session_started_history_payload` 的签名），在 1.10 纯搬移**之前**以 merge commit `54eb672f` 并入（没有 rebase），所以纯搬移提交里的 `rest_hooks.rs` 已是新版代码。每个提交后 `cargo clippy --workspace -- -D warnings`、`cargo fmt --all --check`、`cargo test -p cc-panes --lib` 都通过（1160 → 1202 passed）；工具目录 golden 字节不变；REST inventory 与扫描护栏只扩充了模块清单，没有放宽断言。
+
+**主文件生产代码（`#[cfg(test)] mod tests` 之前）**：5652（批次开始）→ 5682（合入 #244）→ 3665（1.10）→ 2965（1.13）→ 1488（1.14）→ **858**（1.15）。目标 < 1500 已达成。整个主文件 7251 → 1889 行。
+
+| 步骤 | 提交（★ = 纯搬移，已登记 `.git-blame-ignore-revs`） | 去处 |
+|---|---|---|
+| 1.10 | `23798200` 抽出 `bridge_credentials`；`3c595c8e` 测试；★`7509fd03`；`9d5fc1f9` 护栏清单 | `transport/router.rs`（`transport_router`：`ApiError`、`TASK_QUEUE_PERMISSION_REQUEST_PATH`、`BridgeSubRouters`、`bridge_credentials`、`build_router`）、`transport/auth.rs`（`transport_auth`：两个 MCP 中间件、`verify_token`、`check_rate_limit`）、`transport/rest_launch.rs`、`rest_sessions.rs`、`rest_hooks.rs`、`rest_memory.rs`、`rest_plan.rs`；`TaskStatus` → `dispatch/task_status.rs`；`generate_token` → `lifecycle.rs`。随迁单测 8 个 |
+| 1.13 | `d78dfe76` 测试；★`02698e94`；`2bc55b0e` 护栏清单 | `collaboration/binding_tools.rs`（`binding_tool_router`，11 个工具 + `task_binding_query_json`、`compact_task_bindings` 及 2 个单测）、`collaboration/plan_tools.rs`（`plan_tool_router`，8 个工具 + `collect_plan_live_sessions`） |
+| 1.14 | `a2d87f21` 测试；★`cc2f03aa`；`d7b8c59b` 护栏清单 | `dispatch/dispatch.rs`（`dispatch`，`dispatch_tool_router`：派发辅助、pipe-event、`resolve_dispatch_plan`/`create_dispatch_binding`/`mark_dispatch_binding_*`、`dispatch_running_status`、`dispatch_task`、`run_durable_dispatch`，12 个单测）、`session/launch.rs`（`launch`，`launch_tool_router`：`parse_provider_selection`、`resolve_parent_session_from_caller`、`record_launching_task`、`launch_task`、`create_launch_session`、`ResolvedLaunchProvider`、`create_backend_session_with_deadline`、`submit_text_to_session`）、`session/launch_prompt.rs`（`launch_prompt`：prompt 常量与投递，2 个单测）。`base_tool_router` 搬空后删除 |
+| 1.15 | `1e3606d6` 抽出补投 listener 与 heavy job 回退；`f1b24675` `install_transition_listeners`；`d8878b4a` 测试；★`dde52b4c`；`52d4e96d` 护栏清单 | `hooks/transition_listeners.rs`（`transition_listeners`：`install_transition_listeners`、`TimerSpawner`、`subscribe_status_notification_listener`、`subscribe_worker_report_flush_listener`）；`lifecycle.rs`：`OrchestratorService::start`（独立 `impl` 块）、`heavy_job_gate_or_passthrough` |
+
+**与原规划的偏差**：
+- **模块名**：平铺 `#[path]` 下与已有模块不冲突即可，用了 `transport_router`/`transport_auth`/`rest_*`、`binding_tools`/`plan_tools`、`dispatch`/`launch`/`launch_prompt`、`transition_listeners`。新 `#[tool_router]` 块都带 `vis = "pub(super)"`，在 `tool_router()` 合并、登记进 `sub_tool_routers()`。`tool_router()` 现在以 `dispatch_tool_router() + launch_tool_router()` 开头，再接原来的子路由，末尾追加 binding/plan；golden 按名字排序，不受影响。
+- **纯搬移里的必要改动**（都写在提交说明里）：只加 `pub(super)`（含 `private_interfaces` 要求的 REST 请求体、`BridgeSubRouters` 字段、跨文件用到的方法与字段、被同级测试调用的工具方法）；`router.rs` 里 `super::mcp_hub_handler` 改为 `super::super::`；两个跨模块路由常量写成 `super::dispatch_retry::RETRY_PATH`、`super::worker_permissions::WAIT_PATH`，P0.3 扫描器按模块路径解析常量；随迁单测补 `use super::super::test_support::*`；1.14 删掉搬空的 `base_tool_router` 壳和无内容的「辅助函数」分节注释。纯搬移提交都用 token 级比对核过：删掉的 token 全部原样出现在新增里，新增多出的只有模块声明、`use`、文件头注释、`impl` 包装和 `pub(super)`。
+- **公开路径**：`LaunchTaskRequest`、`LaunchTaskResponse`、`ProjectInfo`、`ProjectsResponse`、`ApiError`、`TaskStatus` 在父模块 `pub use`，原路径不变；外部 `orchestrator_service::` 引用（`services/mod.rs`、`commands/orchestrator_commands.rs`）不受影响。
+- **1.15 的 `start()`**：没有按「拿到 AppState 之后」整段做成可测函数。只提出了两样能独立测的：两个 listener 经 `install_transition_listeners` 按固定顺序注册（补投任务与长工具复查共用注入的 spawner），`heavy_job_gate` 回退提成 `heavy_job_gate_or_passthrough`。`start()` 整体原样搬到 `lifecycle.rs`。runtime 线程里的 `spawn_workflow_driver`、`worker_supervision::install`、三个 level scan / transition consumer 的 spawn 以及四个桥 State 的构造仍在 `start()` 里，依赖 `AppHandle` 与真实运行时，没有测试。
+- **测试放置**：新测试是 `#[cfg(test)]` 的平铺同级模块（`transport/router_tests.rs`、`transport/rest_tests.rs`、`collaboration/binding_tools_tests.rs`、`dispatch/dispatch_tools_tests.rs`、`hooks/transition_listeners_tests.rs`），请求级夹具在新的 `test_support_http.rs`（经 `test_support::*` 再导出）。
+
+**新增测试（42 个）与变异结果**：
+- 1.10（24 个，`router_tests.rs` 11 + `rest_tests.rs` 13）：每条 REST 路由缺令牌 / 错令牌 401 且无副作用（与 `EXPECTED_REST_ROUTES` 同步）、health 公开、JSON extractor 先于 handler 鉴权（415/422）、`/mcp` `/mcp-full` `/mcp-hub` 的 Bearer 与 `?token=`、令牌轮换下一请求生效、404/405、CORS 在鉴权外层且只回显本地 origin、10MB 体积上限、Accept 补齐、限流按端点分桶且在鉴权后校验前（hook-event 不限流）、桥凭证共享令牌句柄；launch 校验顺序与成功路径、task-status 404、projects 合并去重、会话 I/O、ccchan、hook-event 驱动状态机与通知 listener、惰性服务按请求解析、权限请求 204、session-started / identity-cleared、memory recall、plan-as-memory。14 种变异全部被抓住。
+- 1.13（9 个）：终态新 revision 只自动汇报一次、report_to_leader 结果形状、ask_leader / answer_worker_permission / retry_task（熔断）/ send_to_worker 的入口校验与错误文本、空闲送达与忙时排队、「自动汇报 → 指令 → 提问」先后、CRUD 与 query fields/compact、plan 工具。8 种变异全部被抓住。
+- 1.14（5 个）：dispatch 回执字段集合与 running 回写、子任务 worker 守则与 pipe 事件 queued → flowing → delivered、建会话失败回写 failed 与 failed 事件、校验失败不留痕、MCP launch_task 回执字段集合（与 REST 不同：多 `launchId`/`notice`/`profileId`/`providerId`/`providerAccountId`）。8 种变异抓住 6 种；存活的两种（最终回写去掉 status、去掉 metadata）在本地 claude 场景下与原代码等价：`mark_dispatch_binding_started` 已提前写 running，额外 metadata 建绑定时已落库。取消、超时回收、provenance、晚到成功回收沿用 `session_ports.rs` 与 `launch_timeout_*` 的已有覆盖。
+- 1.15（4 个）：通知 listener 的状态回写先于补投派发、只在 Idle 且有排队时派补投、leader 退出清队列并推 leader-exited 事件、heavy job 门禁优先用 manage 的那份否则现建替身。5 种变异全部被抓住。turn_end 去重、runner 记账、ToolRunning 60 秒复查仍由 `session/status_listener_tests.rs` 覆盖。
+
+**主文件剩下的生产代码（858 行）**：`use`/模块声明（约 270 行）、事件 DTO（`OrchestratorLaunchEvent` 等）、`StartLocks`、`AppState`、`backend_call*`、`caller_launch_id_from_extensions`、`OrchestratorService` 结构与除 `start()` 外的方法、`McpSurface`/`MCP_SURFACE_MOUNTS`、`McpToolHandler` 结构与 `new`/`for_surface`/`router_for_surface`/`workspace_of_project`/`caller_launch_record`/`tool_router()`、路径白名单。
+
+**留给 2.7–2.8 与阶段 3**：
+- 2.7：`ReportRuntime`/`DirectiveRuntime` 并进 `CollabCtx`；`AppState` 与 `backend_call*` 可随之迁到 `context.rs`。`workspace_of_project`、`caller_launch_record` 被派发、协作和 AI 面板共用，仍在主文件。
+- 2.8：REST `handle_launch_task`（`transport/rest_launch.rs`）与 MCP `launch_task`（`session/launch.rs`）合并。两条路径的差异已有测试锁住：响应字段集合、REST 先限流后校验、两边都写 `tasks` 表与 launch_history、MCP 带父字段改走持久化派发。
+- `start()` 的 runtime 线程（manifest、驱动器 / 监督 / 扫描 spawn、桥 State 构造）仍不可测；要测得先把 `AppHandle` 依赖收进端口。
+- 阶段 3：`lifecycle.rs`（818 行）和 `dispatch/dispatch.rs`（1075 行，含 12 个单测）是新的最大文件，可按需再拆。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
@@ -404,10 +438,10 @@ orchestrator_service/
    - 2.1 同时补上 P0.4 事件契约断言（`RecordingUi`）——已做；
    - 2.6：`AppState::for_test`、launch/浏览器/通知/`LateServices`/状态通知 listener 端到端——已做（§4.1h）。
 3. **高风险搬移**。按下面的顺序，每项先补本项的特征测试（都基于 `AppState::for_test`），再搬：
-   1. **1.10（REST）**：先补 Router 请求级测试，覆盖 401、404、405、限流、token 轮换、middleware 顺序（Axum 里后加的 `.layer` 包在外层，所以请求进来依次经过 `DefaultBodyLimit` → CORS → `mcp_auth_middleware` → `inject_mcp_accept_headers` → handler），桥子路由的生产构造（`start()` 里的 `BridgeCredentials`），以及 `handle_hook_event` 的状态跃迁。`app_state_wiring_tests.rs` 的 `test_router`/`send` 可以复用。然后把 `build_router`、`BridgeSubRouters`、认证中间件和 REST handler 搬到 `transport/*.rs`。
-   2. **1.13（binding 和 plan 工具）**：先补 TaskBinding 更新、report revision 的测试，以及自动汇报与权限、回答、重试、发送之间先后顺序的测试，再搬。
-   3. **1.14（dispatch 和 launch）**：先补测试，覆盖 durable receipt、状态写入、spawn 失败、取消、provenance、晚到成功回收、`run_durable_dispatch` 失败回写，以及 REST 和 MCP 两份 launch 的差异（2.8 要用）。再搬 `launch_task`、`create_launch_session` 等。
-   4. **1.15（listener 和 `start()`）**：通知 listener 已经提成 `subscribe_status_notification_listener`（§4.1h），只剩搬到 `hooks/transition_listeners.rs`。另外把 worker report 补投 listener 也提出来，补「注册顺序」测试。把 `start()` 在拿到 AppState 之后的部分（`heavy_job_gate` 回退、spawn 驱动器和扫描）做成可测函数。
+   1. **1.10（REST）**（已完成，§4.1i）：先补 Router 请求级测试，覆盖 401、404、405、限流、token 轮换、middleware 顺序（Axum 里后加的 `.layer` 包在外层，所以请求进来依次经过 `DefaultBodyLimit` → CORS → `mcp_auth_middleware` → `inject_mcp_accept_headers` → handler），桥子路由的生产构造（`start()` 里的 `BridgeCredentials`），以及 `handle_hook_event` 的状态跃迁。`app_state_wiring_tests.rs` 的 `test_router`/`send` 可以复用。然后把 `build_router`、`BridgeSubRouters`、认证中间件和 REST handler 搬到 `transport/*.rs`。
+   2. **1.13（binding 和 plan 工具）**（已完成，§4.1i）：先补 TaskBinding 更新、report revision 的测试，以及自动汇报与权限、回答、重试、发送之间先后顺序的测试，再搬。
+   3. **1.14（dispatch 和 launch）**（已完成，§4.1i）：先补测试，覆盖 durable receipt、状态写入、spawn 失败、取消、provenance、晚到成功回收、`run_durable_dispatch` 失败回写，以及 REST 和 MCP 两份 launch 的差异（2.8 要用）。再搬 `launch_task`、`create_launch_session` 等。
+   4. **1.15（listener 和 `start()`）**（已完成，§4.1i）：通知 listener 已经提成 `subscribe_status_notification_listener`（§4.1h），只剩搬到 `hooks/transition_listeners.rs`。另外把 worker report 补投 listener 也提出来，补「注册顺序」测试。把 `start()` 在拿到 AppState 之后的部分（`heavy_job_gate` 回退、spawn 驱动器和扫描）做成可测函数。
 4. **2.7–2.8**：窄上下文；合并两份 launch。
 5. **阶段 3**。
 

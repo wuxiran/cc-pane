@@ -780,4 +780,5 @@ pub(super) fn local_runtime() -> ResolvedLaunchRuntime {
 }
 
 pub(super) use super::test_support_app_state::*;
+pub(super) use super::test_support_http::*;
 pub(super) use super::test_support_recording::*;

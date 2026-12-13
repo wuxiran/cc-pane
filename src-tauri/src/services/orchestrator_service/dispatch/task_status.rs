@@ -2,6 +2,19 @@
 //! 以及启动任务表的状态刷新与过期清理。
 use super::*;
 
+/// 任务状态
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStatus {
+    pub task_id: String,
+    pub session_id: String,
+    pub status: String,
+    pub error: Option<String>,
+    /// 创建时间，用于定期清理已完成任务（不序列化）
+    #[serde(skip)]
+    pub created_at: std::time::Instant,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpGetTaskStatusParams {
     /// launch_task 返回的 taskId
