@@ -709,7 +709,8 @@ impl OrchestratorService {
                     heavy_jobs.spawn_reaper();
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
-                    let supervision = worker_supervision::install(state.clone());
+                    let supervision =
+                        worker_supervision::install(CollabCtx::from_app_state(&state));
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
                     // AppState 的两枚令牌（同一份 Arc，轮换可见）。
                     let bridge_creds = bridge_credentials(&state);

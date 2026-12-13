@@ -195,9 +195,14 @@ pub(super) async fn handle_task_queue_permission_request(
                 &tool_name,
                 &tool_input,
             );
-            if worker_supervision::notify_leader(&state, &leader_id, &worker, text)
-                .await
-                .is_ok()
+            if worker_supervision::notify_leader(
+                &CollabCtx::from_app_state(&state),
+                &leader_id,
+                &worker,
+                text,
+            )
+            .await
+            .is_ok()
             {
                 info!(worker_id = %worker.id, request_id, tool_name, "permission request held for leader");
                 return (

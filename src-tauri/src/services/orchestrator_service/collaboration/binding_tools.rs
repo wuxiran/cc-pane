@@ -199,7 +199,14 @@ impl McpToolHandler {
             &params.options,
             params.recommended.as_deref(),
         );
-        match worker_supervision::notify_leader(&self.state, &leader_id, &worker, text).await {
+        match worker_supervision::notify_leader(
+            &CollabCtx::from_app_state(&self.state),
+            &leader_id,
+            &worker,
+            text,
+        )
+        .await
+        {
             Ok(()) => reply(serde_json::json!({
                 "sent": true,
                 "next": "结束本轮等待：leader 会用 [leader-directive] 回答你。不要用 AskUserQuestion，也不要轮询。",
