@@ -4,6 +4,7 @@
 // 两种模式共用 usePanesStore 的同一份 layouts 状态，随时互切、互不丢数据。
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import type { LayoutGroup } from "@/types";
 
 export type LayoutSwitcherMode = "corner" | "topbar";
 export type LayoutBarDensity = "comfortable" | "compact";
@@ -22,8 +23,15 @@ interface LayoutUiState {
    * 键用 repoKey 而非 project.id——项目移除再导入时 id 会变，展开状态不该丢。
    */
   expandedWorktreeGroups: string[];
-  /** 布局条上被折叠的工作空间分组（按绑定的 workspaceName）。 */
+  /**
+   * 旧版：布局条上被折叠的工作空间分组（按 workspaceName）。分组改为手动后只在
+   * 首次播种 layoutGroups 时读取一次，把折叠状态带过去。
+   */
   collapsedLayoutGroups: string[];
+  /** 布局条的手动分组（Chrome 标签组式），模型见 layoutGroupModel。 */
+  layoutGroups: LayoutGroup[];
+  /** 是否已从旧的工作空间自动分组播种过；播种只做一次。 */
+  layoutGroupsSeeded: boolean;
   /** 固定的布局：只显示图标，常驻在布局条一端，不随卡片区滚动。 */
   pinnedLayoutIds: string[];
   pinnedLayoutSide: PinnedLayoutSide;
@@ -31,7 +39,11 @@ interface LayoutUiState {
   setLayoutBarDensity: (density: LayoutBarDensity) => void;
   toggleWorkspaceGroup: (group: string) => void;
   toggleWorktreeGroup: (repoKey: string) => void;
-  setLayoutGroupCollapsed: (group: string, collapsed: boolean) => void;
+  /** 按分组 id 折叠 / 展开。 */
+  setLayoutGroupCollapsed: (groupId: string, collapsed: boolean) => void;
+  setLayoutGroups: (groups: LayoutGroup[]) => void;
+  /** 写入播种结果并标记已播种。 */
+  seedLayoutGroups: (groups: LayoutGroup[]) => void;
   setLayoutPinned: (layoutId: string, pinned: boolean) => void;
   setPinnedLayoutSide: (side: PinnedLayoutSide) => void;
 }
@@ -44,6 +56,8 @@ export const useLayoutUiStore = create<LayoutUiState>()(
       collapsedWorkspaceGroups: [],
       expandedWorktreeGroups: [],
       collapsedLayoutGroups: [],
+      layoutGroups: [],
+      layoutGroupsSeeded: false,
       pinnedLayoutIds: [],
       pinnedLayoutSide: "left",
       setSwitcherMode: (mode) => set({ switcherMode: mode }),
@@ -66,15 +80,15 @@ export const useLayoutUiStore = create<LayoutUiState>()(
             : [...state.expandedWorktreeGroups, normalized],
         };
       }),
-      setLayoutGroupCollapsed: (group, collapsed) => set((state) => {
-        const normalized = group.trim();
-        if (!normalized || state.collapsedLayoutGroups.includes(normalized) === collapsed) return state;
+      setLayoutGroupCollapsed: (groupId, collapsed) => set((state) => {
+        const target = state.layoutGroups.find((group) => group.id === groupId);
+        if (!target || target.collapsed === collapsed) return state;
         return {
-          collapsedLayoutGroups: collapsed
-            ? [...state.collapsedLayoutGroups, normalized]
-            : state.collapsedLayoutGroups.filter((item) => item !== normalized),
+          layoutGroups: state.layoutGroups.map((group) => group === target ? { ...group, collapsed } : group),
         };
       }),
+      setLayoutGroups: (layoutGroups) => set({ layoutGroups }),
+      seedLayoutGroups: (layoutGroups) => set({ layoutGroups, layoutGroupsSeeded: true }),
       setLayoutPinned: (layoutId, pinned) => set((state) => {
         if (!layoutId || state.pinnedLayoutIds.includes(layoutId) === pinned) return state;
         return {
@@ -94,6 +108,10 @@ export const useLayoutUiStore = create<LayoutUiState>()(
           next.pinnedLayoutSide = current.pinnedLayoutSide;
         }
         if (!Array.isArray(next.pinnedLayoutIds)) next.pinnedLayoutIds = current.pinnedLayoutIds;
+        if (!Array.isArray(next.layoutGroups)) {
+          next.layoutGroups = current.layoutGroups;
+          next.layoutGroupsSeeded = false;
+        }
         return next;
       },
     },

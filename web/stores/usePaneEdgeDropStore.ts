@@ -5,6 +5,12 @@ export interface PaneEdgeDropPreview {
   edge: "right" | "bottom";
 }
 
+/** 布局条拖布局时的落点提示：悬停目标（布局 id 或组头 sortable id）+ 命中区。 */
+export interface LayoutDropHint {
+  overId: string;
+  zone: "before" | "merge" | "after";
+}
+
 interface PaneEdgeDropState {
   /** 正在拖拽 tab：边缘落点条只在此期间渲染，避免与 tab 落点常驻竞争碰撞。 */
   draggingTab: boolean;
@@ -12,6 +18,8 @@ interface PaneEdgeDropState {
   preview: PaneEdgeDropPreview | null;
   setDraggingTab: (dragging: boolean) => void;
   setPreview: (preview: PaneEdgeDropPreview | null) => void;
+  layoutHint: LayoutDropHint | null;
+  setLayoutHint: (hint: LayoutDropHint | null) => void;
 }
 
 /** 拖拽落边分屏的瞬态 UI 状态（DndPaneProvider 写，Panel/PaneEdgeDropZones 读）。 */
@@ -20,4 +28,6 @@ export const usePaneEdgeDropStore = create<PaneEdgeDropState>((set) => ({
   preview: null,
   setDraggingTab: (draggingTab) => set({ draggingTab }),
   setPreview: (preview) => set({ preview }),
+  layoutHint: null,
+  setLayoutHint: (layoutHint) => set({ layoutHint }),
 }));

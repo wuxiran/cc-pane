@@ -73,12 +73,24 @@ describe("resolveDndDrop", () => {
     expect(resolveDndDrop(tabNode("t1", "pane-1"), layoutNode("layout-1"), ctx)).toBeNull();
   });
 
-  it("布局条内 layout→layout 仍是重排序（合并 context 后行为不变）", () => {
+  it("布局条内 layout→layout / 组头 → 交给布局条落点规则（命中区由 provider 算）", () => {
     expect(resolveDndDrop(layoutNode("layout-1"), layoutNode("layout-2"), ctx)).toEqual({
-      kind: "reorder-layouts",
-      fromIndex: 0,
-      toIndex: 1,
+      kind: "layout-strip-drop",
+      active: { kind: "layout", id: "layout-1" },
+      over: { kind: "layout", id: "layout-2" },
     });
+    const group = { id: "layout-group:g1", data: { type: "layout-group", groupId: "g1" } };
+    expect(resolveDndDrop(group, layoutNode("layout-2"), ctx)).toEqual({
+      kind: "layout-strip-drop",
+      active: { kind: "group", groupId: "g1" },
+      over: { kind: "layout", id: "layout-2" },
+    });
+    expect(resolveDndDrop(layoutNode("layout-1"), group, ctx)).toMatchObject({ over: { kind: "group", groupId: "g1" } });
+  });
+
+  it("tab 拖到组头上 → 不处理", () => {
+    expect(resolveDndDrop(tabNode("t1", "pane-1"), { id: "layout-group:g1", data: { type: "layout-group", groupId: "g1" } }, ctx))
+      .toBeNull();
   });
 
   it("layout 拖到 tab 上 → 拒绝", () => {

@@ -3,19 +3,22 @@
 import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { TERMINAL_STATUS_PRESENTATION } from "@/lib/statusPresentation";
-import type { LayoutEntry, PaneNode, TerminalStatusInfo } from "@/types";
+import type { LayoutEntry, LayoutGroup, PaneNode, TerminalStatusInfo } from "@/types";
 import { deriveLayoutStatusSummary, mostUrgentLayoutStatus } from "./layoutStatusSummary";
 import { deriveLayoutTypeSummary } from "./layoutTypeSummary";
-import { useWorkspaceAppearance } from "./useWorkspaceAppearance";
+import { useLayoutGroupAppearance } from "./useWorkspaceAppearance";
 
 export interface LayoutSwitchSection {
+  /** 分组 id；null = 未分组段 */
   key: string | null;
+  group?: LayoutGroup | null;
   members: LayoutEntry[];
 }
 
-function SectionHeader({ name }: { name: string | null }) {
+function SectionHeader({ group }: { group: LayoutGroup | null }) {
   const { t } = useTranslation("panes");
-  const { label, color } = useWorkspaceAppearance(name ?? "");
+  const { label, color } = useLayoutGroupAppearance(group);
+  const name = group ? label : null;
   return (
     <div
       className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[length:var(--text-micro)] font-semibold"
@@ -46,7 +49,7 @@ export default function LayoutSwitchList({
     <div role="listbox" className="flex flex-col">
       {sections.map((section) => (
         <div key={section.key ?? "\u0000ungrouped"} role="group">
-          {hideHeaders ? null : <SectionHeader name={section.key} />}
+          {hideHeaders ? null : <SectionHeader group={section.group ?? null} />}
           {section.members.map((layout) => {
             const current = layout.id === currentLayoutId;
             const tree = current ? liveRootPane : layout.rootPane;

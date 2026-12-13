@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 import { fireEvent, render as rtlRender, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DndContext } from "@dnd-kit/core";
+import DndPaneProvider from "@/components/panes/DndPaneProvider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createPanel } from "@/lib/paneTree";
 import {
@@ -19,7 +19,8 @@ import LayoutTopBar from "./LayoutTopBar";
 vi.mock("@/components/ui/toast", () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ WebviewWindow: { getByLabel: vi.fn() } }));
 
-const render = (ui: ReactElement) => rtlRender(<TooltipProvider><DndContext>{ui}</DndContext></TooltipProvider>);
+// 用真实的 DndPaneProvider（8px 激活距离）：组头 / 卡片的点击不会被当成拖拽。
+const render = (ui: ReactElement) => rtlRender(<TooltipProvider><DndPaneProvider>{ui}</DndPaneProvider></TooltipProvider>);
 
 function layout(id: string, name: string, workspaceName?: string): LayoutEntry {
   const rootPane = createPanel();
@@ -42,25 +43,37 @@ beforeEach(() => {
     poppedOutTabs: new Set<string>(),
   });
   useActivityBarStore.setState({ appViewMode: "panes" });
-  useLayoutUiStore.setState({ switcherMode: "topbar", layoutBarDensity: "comfortable", collapsedLayoutGroups: [], pinnedLayoutIds: [], pinnedLayoutSide: "left" });
+  useLayoutUiStore.setState({
+    switcherMode: "topbar",
+    layoutBarDensity: "comfortable",
+    collapsedLayoutGroups: [],
+    layoutGroups: [],
+    layoutGroupsSeeded: false,
+    pinnedLayoutIds: [],
+    pinnedLayoutSide: "left",
+  });
   useTerminalStatusStore.setState({ statusMap: new Map() });
   useWorkspacesStore.setState({
     workspaces: [{ id: "w1", name: "frontend", alias: "前端", color: "cyan", createdAt: "2026-11-01", projects: [] }],
   });
 });
 
+const groups = () => useLayoutUiStore.getState().layoutGroups;
+
 function tabNames() {
   return screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-layout-id"));
 }
 
-describe("布局条工作空间分组", () => {
-  it("同一工作空间的布局成组排在一起，点组头折叠成一叠卡片，再点弹出列表可切换或展开", async () => {
+describe("布局条手动分组", () => {
+  it("首次加载从工作空间自动分组播种；同组布局排在一起，点组头折叠成一叠卡片，再点弹出列表可切换或展开", async () => {
     const user = userEvent.setup();
     render(<LayoutTopBar />);
     expect(tabNames()).toEqual(["l1", "l3", "l4", "l2"]);
+    expect(groups()).toMatchObject([{ workspaceName: "frontend", memberIds: ["l1", "l3", "l4"], collapsed: false }]);
+    expect(useLayoutUiStore.getState().layoutGroupsSeeded).toBe(true);
 
     await user.click(screen.getByRole("button", { name: /折叠分组「前端」|Collapse group/ }));
-    expect(useLayoutUiStore.getState().collapsedLayoutGroups).toEqual(["frontend"]);
+    expect(groups()[0].collapsed).toBe(true);
     expect(tabNames()).toEqual(["l2"]);
 
     const deck = screen.getByRole("button", { name: /前端：3 个布局|前端: 3 layouts/ });
@@ -73,7 +86,7 @@ describe("布局条工作空间分组", () => {
 
     await user.click(screen.getByRole("button", { name: /前端：3 个布局|前端: 3 layouts/ }));
     await user.click(await screen.findByRole("button", { name: /展开分组「前端」|Expand group/ }));
-    expect(useLayoutUiStore.getState().collapsedLayoutGroups).toEqual([]);
+    expect(groups()[0].collapsed).toBe(false);
   });
 
   it("右键组内布局可折叠整组", async () => {
@@ -81,7 +94,69 @@ describe("布局条工作空间分组", () => {
     render(<LayoutTopBar />);
     fireEvent.contextMenu(screen.getAllByRole("tab")[0]);
     await user.click(await screen.findByRole("menuitem", { name: /折叠分组「前端」|Collapse group/ }));
-    expect(useLayoutUiStore.getState().collapsedLayoutGroups).toEqual(["frontend"]);
+    expect(groups()[0].collapsed).toBe(true);
+  });
+
+  it("旧的按工作空间折叠状态随播种带过来；已播种过就不再按工作空间推导", () => {
+    useLayoutUiStore.setState({ collapsedLayoutGroups: ["frontend"] });
+    const { unmount } = render(<LayoutTopBar />);
+    expect(groups()[0].collapsed).toBe(true);
+    unmount();
+
+    useLayoutUiStore.setState({ layoutGroups: [] });
+    render(<LayoutTopBar />);
+    expect(tabNames()).toEqual(["l1", "l2", "l3", "l4"]);
+    expect(screen.queryByRole("button", { name: /前端/ })).toBeNull();
+  });
+
+  it("右键布局：新建分组 / 移到分组 / 移出分组；成员只剩 1 个时组自动解散", async () => {
+    const user = userEvent.setup();
+    render(<LayoutTopBar />);
+    const card = (id: string) => screen.getAllByRole("tab").find((tab) => tab.getAttribute("data-layout-id") === id)!;
+
+    fireEvent.contextMenu(card("l2"));
+    await user.click(await screen.findByRole("menuitem", { name: /^新建分组$|^New group$/ }));
+    expect(groups()).toHaveLength(2);
+    expect(groups()[1]).toMatchObject({ memberIds: ["l2"] });
+    expect(screen.getAllByRole("button", { name: /未命名分组|Unnamed group/ })).toHaveLength(1);
+
+    fireEvent.contextMenu(card("l1"));
+    await user.click(await screen.findByRole("menuitem", { name: /^移到分组$|^Move to group$/ }));
+    // 子菜单项用 fireEvent：user.click 的指针移动会先触发子菜单的离开收起
+    fireEvent.click(await screen.findByRole("menuitem", { name: /未命名分组|Unnamed group/ }));
+    expect(groups()[1].memberIds).toEqual(["l2", "l1"]);
+    expect(tabNames()).toEqual(["l3", "l4", "l2", "l1"]);
+
+    fireEvent.contextMenu(card("l3"));
+    await user.click(await screen.findByRole("menuitem", { name: /^移出分组$|^Remove from group$/ }));
+    // 前端组只剩 l4 → 解散
+    expect(groups().map((group) => group.memberIds)).toEqual([["l2", "l1"]]);
+    expect(tabNames()).toEqual(["l4", "l3", "l2", "l1"]);
+  });
+
+  it("右键组头：重命名、解散分组", async () => {
+    const user = userEvent.setup();
+    render(<LayoutTopBar />);
+    fireEvent.contextMenu(screen.getByRole("button", { name: /折叠分组「前端」|Collapse group/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /重命名分组|Rename group/ }));
+    const input = await screen.findByRole("textbox", { name: /重命名分组|Rename group/ });
+    await user.type(input, "前端组{Enter}");
+    expect(groups()[0].name).toBe("前端组");
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /折叠分组「前端组」|Collapse group "前端组"/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /解散分组|Ungroup/ }));
+    expect(groups()).toEqual([]);
+    // 解散后成员原地留下
+    expect(tabNames()).toEqual(["l1", "l3", "l4", "l2"]);
+  });
+
+  it("组头是可拖拽节点（整组拖动），点击仍是折叠", async () => {
+    const user = userEvent.setup();
+    render(<LayoutTopBar />);
+    const chip = screen.getByRole("button", { name: /折叠分组「前端」|Collapse group/ });
+    expect(chip.closest("[data-layout-group-shell]")).not.toBeNull();
+    await user.click(chip);
+    expect(groups()[0].collapsed).toBe(true);
   });
 
   it("「全部布局」下拉可搜索并切换", async () => {

@@ -8,6 +8,7 @@ import {
   type DragStartEvent,
   type DragEndEvent,
   type DragOverEvent,
+  type DragMoveEvent,
 } from "@dnd-kit/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,12 +19,36 @@ import type { Tab } from "@/types";
 import { devDebugLog } from "@/utils/devLogger";
 import { resolveDndDrop } from "./paneDndRouting";
 import { detectPaneDropCollisions } from "./layoutDropVisibility";
+import { dropOnLayoutStrip } from "@/components/layoutbar/layoutGroupCommands";
+import { layoutDropZone, type LayoutDropZone } from "@/components/layoutbar/layoutStripReorder";
 
 interface DndPaneProviderProps {
   children: React.ReactNode;
 }
 
 const DND_DEBUG = import.meta.env.DEV;
+
+type ZoneEvent = Pick<DragMoveEvent, "active" | "over" | "activatorEvent" | "delta">;
+
+function stripNodeKind(type: unknown): "layout" | "group" | null {
+  if (type === "layout") return "layout";
+  if (type === "layout-group") return "group";
+  return null;
+}
+
+/**
+ * 拖布局 / 组头时的命中区（前 / 合并 / 后），按指针横坐标落在目标矩形的位置算。
+ * 拖终端 tab 时恒为 null——合并命中区只对布局生效。
+ */
+function layoutZoneOf(event: ZoneEvent): LayoutDropZone | null {
+  const { active, over, activatorEvent, delta } = event;
+  const activeKind = stripNodeKind(active.data.current?.type);
+  const overKind = stripNodeKind(over?.data.current?.type);
+  if (!activeKind || !overKind || !over || active.id === over.id) return null;
+  const startX = activatorEvent && "clientX" in activatorEvent ? (activatorEvent as PointerEvent).clientX : null;
+  const pointerX = startX === null ? over.rect.left + over.rect.width / 2 : startX + delta.x;
+  return layoutDropZone(pointerX, over.rect, activeKind, overKind);
+}
 
 function debugDnd(event: string, payload: Record<string, unknown>): void {
   if (!DND_DEBUG) return;
@@ -40,7 +65,6 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
   const reorderTabs = usePanesStore((s) => s.reorderTabs);
   const allPanels = usePanesStore((s) => s.allPanels);
   const moveTabToLayoutPane = usePanesStore((s) => s.moveTabToLayoutPane);
-  const reorderLayouts = usePanesStore((s) => s.reorderLayouts);
 
   const [activeTab, setActiveTab] = useState<Tab | null>(null);
 
@@ -85,12 +109,21 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
     if (edgeDrop.preview) edgeDrop.setPreview(null);
   }, []);
 
+  const handleDragMove = useCallback((event: DragMoveEvent) => {
+    const zone = layoutZoneOf(event);
+    const edgeDrop = usePaneEdgeDropStore.getState();
+    const hint = zone && event.over ? { overId: String(event.over.id), zone } : null;
+    const prev = edgeDrop.layoutHint;
+    if (prev?.overId !== hint?.overId || prev?.zone !== hint?.zone) edgeDrop.setLayoutHint(hint);
+  }, []);
+
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event;
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
     edgeDrop.setPreview(null);
+    edgeDrop.setLayoutHint(null);
 
     const store = usePanesStore.getState();
     const action = resolveDndDrop(
@@ -140,18 +173,21 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
         toast.success(t("tabMovedToLayout", { name: target?.name ?? "" }));
         break;
       }
-      case "reorder-layouts":
-        debugDnd("drag.end.reorder-layouts", action);
-        reorderLayouts(action.fromIndex, action.toIndex);
+      case "layout-strip-drop": {
+        const zone = layoutZoneOf(event) ?? "after";
+        debugDnd("drag.end.layout-strip", { ...action, zone });
+        dropOnLayoutStrip(action.active, action.over, zone);
         break;
+      }
     }
-  }, [allPanels, moveTab, moveTabToLayoutPane, reorderLayouts, reorderTabs, t]);
+  }, [allPanels, moveTab, moveTabToLayoutPane, reorderTabs, t]);
 
   const handleDragCancel = useCallback(() => {
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
     edgeDrop.setPreview(null);
+    edgeDrop.setLayoutHint(null);
   }, []);
 
   return (
@@ -160,6 +196,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
       collisionDetection={detectPaneDropCollisions}
       onDragStart={handleDragStart}
       onDragOver={handleDragOver}
+      onDragMove={handleDragMove}
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >

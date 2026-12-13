@@ -18,7 +18,8 @@ import {
 import { LayoutWorkspaceBadge, LayoutWorkspaceMenuItems } from "./LayoutWorkspaceMenu";
 import { getLayoutWorkspaceBinding } from "@/utils/layoutWorkspace";
 import type { LayoutBarDensity } from "@/stores";
-import type { LayoutEntry, PaneNode, TerminalStatusInfo } from "@/types";
+import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
+import type { LayoutEntry, LayoutGroup, PaneNode, TerminalStatusInfo } from "@/types";
 import LayoutStatusRow from "./LayoutStatusRow";
 import LayoutStatusGrid from "./LayoutStatusGrid";
 import LayoutTypeCounts from "./LayoutTypeCounts";
@@ -26,7 +27,8 @@ import { nonEmptyGroups } from "./layoutTypeSummary";
 import type { LayoutTypeSummary } from "./layoutTypeSummary";
 import type { LayoutStatusSummary } from "./layoutStatusSummary";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useWorkspaceAppearance } from "./useWorkspaceAppearance";
+import { useLayoutGroupAppearance } from "./useWorkspaceAppearance";
+import { LayoutCardGroupMenuItems } from "./LayoutGroupMenus";
 
 /** 计数桁是卡片按钮的兄弟节点（避免嵌套 button），绑定名要按桁数给它让位。 */
 const TYPE_COUNT_SLOT_PX = 34;
@@ -76,7 +78,7 @@ export default function SortableLayoutTab({
   onRequestDelete,
   onToggleDensity,
   onJumpToTab,
-  groupKey = null,
+  group = null,
   onCollapseGroup,
   onPin,
 }: {
@@ -97,14 +99,17 @@ export default function SortableLayoutTab({
   onRequestDelete: () => void;
   onToggleDensity: () => void;
   onJumpToTab: (paneId: string, tabId: string) => void;
-  /** 所属工作空间分组（≥2 个布局才成组）；底部画一条组色线，右键可折叠整组。 */
-  groupKey?: string | null;
+  /** 所属手动分组；底部画一条组色线，右键可折叠整组 / 移出分组。 */
+  group?: LayoutGroup | null;
   onCollapseGroup?: () => void;
   /** 固定：缩成图标常驻布局条一端。 */
   onPin?: () => void;
 }) {
   const { t } = useTranslation("panes");
-  const groupAppearance = useWorkspaceAppearance(groupKey ?? "");
+  const groupKey = group?.id ?? null;
+  const groupAppearance = useLayoutGroupAppearance(group);
+  // 拖「布局」悬停在本卡片上时的命中区：前 / 合并 / 后（DndPaneProvider 写入）。
+  const layoutHint = usePaneEdgeDropStore((s) => s.layoutHint?.overId === layout.id ? s.layoutHint.zone : null);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging, isOver } =
     useSortable({
       id: layout.id,
@@ -117,7 +122,9 @@ export default function SortableLayoutTab({
   const draggingTab = active?.data.current?.type === "tab";
   const reserved = layout.kind === "starred";
   const canAcceptTab = draggingTab && !reserved && !selected;
-  const dropState = canAcceptTab ? (isOver ? "active" : "candidate") : undefined;
+  const dropState = canAcceptTab
+    ? (isOver ? "active" : "candidate")
+    : layoutHint === "merge" ? "active" : undefined;
 
   const DensityIcon = density === "comfortable" ? Rows2 : Rows3;
   const statusDots = layout.kind === "starred"
@@ -264,6 +271,14 @@ export default function SortableLayoutTab({
         </span>
       ) : null}
       {deleteButton}
+      {layoutHint === "before" || layoutHint === "after" ? (
+        <span
+          aria-hidden="true"
+          data-layout-drop-hint={layoutHint}
+          className={`pointer-events-none absolute inset-y-1 w-[2px] rounded-full ${layoutHint === "before" ? "-left-[3px]" : "-right-[3px]"}`}
+          style={{ background: "var(--app-accent)" }}
+        />
+      ) : null}
       {groupKey ? (
         <span
           aria-hidden="true"
@@ -292,6 +307,8 @@ export default function SortableLayoutTab({
                 {t("pinLayout")}
               </ContextMenuItem>
             ) : null}
+            <ContextMenuSeparator />
+            <LayoutCardGroupMenuItems layoutId={layout.id} groupId={groupKey} />
             {groupKey && onCollapseGroup ? (
               <ContextMenuItem onSelect={onCollapseGroup}>
                 <FoldHorizontal />

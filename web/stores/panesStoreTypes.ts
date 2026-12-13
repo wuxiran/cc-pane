@@ -214,6 +214,8 @@ export interface PanesState extends BrowserTabActions, ReviewTabActions {
   switchLayout: (id: string) => void;
   switchLayoutByIndex: (index: number) => void;
   reorderLayouts: (fromIndex: number, toIndex: number) => void;
+  /** 按给定 id 序列整体改写布局顺序（布局条按显示顺序拖拽用）；必须是现有布局的一个排列，否则忽略。 */
+  setLayoutOrder: (layoutIds: readonly string[]) => void;
   ensureStarredLayout: () => string;
   listLayouts: () => LayoutEntry[];
   bindLayoutWorkspace: (layoutId: string, workspaceName: string) => void;
