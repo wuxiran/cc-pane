@@ -1,7 +1,26 @@
 //! worker report 投递（共享状态见 `context::CollabCtx`）：`LeaderReportResult`、投递锁、待投 worker report 队列
 //! （入队 / 取出 / TTL / 丢弃事件 / 补投 / 周期扫描）、DSH leader，以及
 //! `send_worker_report_to_leader_*` 的 leader 投递。
+//!
+//! 队列纯逻辑（入队 / 取出 / 清空 / 版本与去重 / 关联 id / 补投动作）在
+//! `cc_panes_core::orchestration::report_queue`（docs/121 3.2）。
 use super::*;
+
+#[cfg(test)]
+pub(super) use cc_panes_core::orchestration::report_queue::PENDING_REPORT_TTL_SECS;
+use cc_panes_core::orchestration::report_queue::{
+    clear_pending_reports, dropped_pending_report, is_delivery_failure_reason,
+    pending_level_action, report_delivery_key,
+};
+pub(super) use cc_panes_core::orchestration::report_queue::{
+    enqueue_pending_report_at_attempt, enqueue_pending_report_with_queued_at, pending_flush_action,
+    report_correlation_id, take_pending_reports, DroppedPendingReport, PendingFlushAction,
+};
+#[cfg(test)]
+use cc_panes_core::orchestration::report_queue::{
+    PendingEnqueueResult, PENDING_REPORT_MAX_PER_LEADER,
+};
+pub use cc_panes_core::orchestration::report_queue::{PendingReportMap, PendingWorkerReport};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,188 +79,7 @@ fn report_delivery_lock(state: &CollabCtx, key: &str) -> Arc<tokio::sync::Mutex<
     lock
 }
 
-fn report_delivery_key(worker: &TaskBinding, leader_session_id: &str) -> ReportDeliveryKey {
-    ReportDeliveryKey {
-        worker_id: worker.id.clone(),
-        report_revision: worker.report_revision,
-        status: worker.status.to_string(),
-        leader_session_id: leader_session_id.to_owned(),
-    }
-}
-
-// ============ worker report 补投队列 ============
-//
-// leader busy/initializing 时 report 不丢弃而是入队（key = leader PTY session_id），
-// 状态机 listener 在 leader 跃迁回 Idle 时补投。队列元素存 worker
-// TaskBinding **快照**（保住 MCP report_to_leader 覆写的 status/summary，不重查 DB）。
-
-pub(super) const PENDING_REPORT_TTL_SECS: u64 = 30 * 60;
-const PENDING_REPORT_MAX_PER_LEADER: usize = 32;
 const PENDING_REPORT_SCAN_INTERVAL_SECS: u64 = 60;
-
-#[derive(Debug, Clone)]
-pub struct PendingWorkerReport {
-    pub(super) worker: TaskBinding,
-    pub(super) correlation_id: String,
-    pub(super) workspace_id: String,
-    pub(super) attempt: u32,
-    pub(super) queued_at: std::time::Instant,
-}
-
-/// key = leader 的 PTY session_id（与 StateTransition.pty_session_id 同域）
-pub type PendingReportMap = HashMap<String, Vec<PendingWorkerReport>>;
-
-#[derive(Debug, Clone)]
-pub(super) struct DroppedPendingReport {
-    pub(super) report: PendingWorkerReport,
-    pub(super) leader_session_id: String,
-    pub(super) reason: &'static str,
-    pub(super) age_secs: u64,
-}
-
-pub(super) struct PendingEnqueueResult {
-    pub(super) queue_len: usize,
-    pub(super) accepted: bool,
-    pub(super) dropped: Vec<DroppedPendingReport>,
-}
-
-pub(super) struct PendingReportBatch {
-    pub(super) reports: Vec<PendingWorkerReport>,
-    pub(super) dropped: Vec<DroppedPendingReport>,
-}
-
-fn pending_report_expired(report: &PendingWorkerReport, now: std::time::Instant) -> bool {
-    now.saturating_duration_since(report.queued_at).as_secs() > PENDING_REPORT_TTL_SECS
-}
-
-fn dropped_pending_report(
-    report: &PendingWorkerReport,
-    leader_session_id: &str,
-    reason: &'static str,
-    now: std::time::Instant,
-) -> DroppedPendingReport {
-    DroppedPendingReport {
-        report: report.clone(),
-        leader_session_id: leader_session_id.to_string(),
-        reason,
-        age_secs: now.saturating_duration_since(report.queued_at).as_secs(),
-    }
-}
-
-/// Queue the newest report revision per worker. Equal versions retain their first body and TTL.
-pub(super) fn enqueue_pending_report_at_attempt(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    worker: TaskBinding,
-    attempt: u32,
-    now: std::time::Instant,
-) -> PendingEnqueueResult {
-    enqueue_pending_report_with_queued_at(map, leader_session_id, worker, attempt, now, now)
-}
-
-pub(super) fn enqueue_pending_report_with_queued_at(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    worker: TaskBinding,
-    attempt: u32,
-    now: std::time::Instant,
-    queued_at: std::time::Instant,
-) -> PendingEnqueueResult {
-    let queue = map.entry(leader_session_id.to_string()).or_default();
-    let mut dropped = Vec::new();
-    queue.retain(|report| {
-        if pending_report_expired(report, now) {
-            dropped.push(dropped_pending_report(
-                report,
-                leader_session_id,
-                "expired",
-                now,
-            ));
-            false
-        } else {
-            true
-        }
-    });
-    if let Some(existing) = queue
-        .iter_mut()
-        .find(|report| report.worker.id == worker.id)
-    {
-        if existing.worker.report_revision > worker.report_revision {
-            return PendingEnqueueResult {
-                queue_len: queue.len(),
-                accepted: false,
-                dropped,
-            };
-        }
-        if existing.worker.report_revision == worker.report_revision {
-            if existing.worker.status == worker.status {
-                // An old batch can be drained while an explicit retry queues the same
-                // version. Restore the earliest body/deadline, never extend its TTL.
-                if queued_at < existing.queued_at {
-                    existing.correlation_id =
-                        report_correlation_id(&worker, Some(leader_session_id));
-                    existing.workspace_id = pipe_workspace_id(
-                        worker.workspace_name.as_deref(),
-                        Some(&worker.project_path),
-                    );
-                    existing.worker = worker;
-                    existing.queued_at = queued_at;
-                }
-                existing.attempt = existing.attempt.max(attempt);
-                return PendingEnqueueResult {
-                    queue_len: queue.len(),
-                    accepted: true,
-                    dropped,
-                };
-            }
-            if existing.queued_at > queued_at {
-                return PendingEnqueueResult {
-                    queue_len: queue.len(),
-                    accepted: false,
-                    dropped,
-                };
-            }
-        }
-    }
-    queue.retain(|report| {
-        if report.worker.id == worker.id {
-            dropped.push(dropped_pending_report(
-                report,
-                leader_session_id,
-                "superseded",
-                now,
-            ));
-            false
-        } else {
-            true
-        }
-    });
-
-    queue.push(PendingWorkerReport {
-        correlation_id: report_correlation_id(&worker, Some(leader_session_id)),
-        workspace_id: pipe_workspace_id(
-            worker.workspace_name.as_deref(),
-            Some(&worker.project_path),
-        ),
-        worker,
-        attempt,
-        queued_at,
-    });
-    if queue.len() > PENDING_REPORT_MAX_PER_LEADER {
-        let dropped_report = queue.remove(0);
-        dropped.push(dropped_pending_report(
-            &dropped_report,
-            leader_session_id,
-            "queue-overflow",
-            now,
-        ));
-    }
-    PendingEnqueueResult {
-        queue_len: queue.len(),
-        accepted: true,
-        dropped,
-    }
-}
 
 #[cfg(test)]
 fn enqueue_pending_report(
@@ -251,28 +89,6 @@ fn enqueue_pending_report(
     now: std::time::Instant,
 ) -> PendingEnqueueResult {
     enqueue_pending_report_at_attempt(map, leader_session_id, worker, 0, now)
-}
-
-pub(super) fn take_pending_reports(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    now: std::time::Instant,
-) -> PendingReportBatch {
-    let mut reports = Vec::new();
-    let mut dropped = Vec::new();
-    for report in map.remove(leader_session_id).unwrap_or_default() {
-        if pending_report_expired(&report, now) {
-            dropped.push(dropped_pending_report(
-                &report,
-                leader_session_id,
-                "expired",
-                now,
-            ));
-        } else {
-            reports.push(report);
-        }
-    }
-    PendingReportBatch { reports, dropped }
 }
 
 /// 在 worker metadata 上记 `reportDropped`：回执确定送不出去时的可见标记，
@@ -291,26 +107,6 @@ fn mark_report_dropped(
             "failed to persist dropped worker report metadata"
         );
     }
-}
-
-pub(super) fn report_correlation_id(
-    worker: &TaskBinding,
-    leader_session_id: Option<&str>,
-) -> String {
-    let dispatch = worker
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("dispatchEnvelope"))
-        .and_then(|envelope| envelope.get("taskId"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&worker.id);
-    format!(
-        "report:{dispatch}:{}:r{}:{}:to:{}",
-        worker.id,
-        worker.report_revision,
-        worker.status,
-        leader_session_id.unwrap_or("unresolved")
-    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -369,10 +165,6 @@ fn claim_report_failure(
             (correlation_id.to_string(), attempt),
             std::time::Instant::now(),
         )
-}
-
-fn is_delivery_failure_reason(reason: &str) -> bool {
-    reason != "superseded"
 }
 
 fn emit_report_pipe_event(state: &CollabCtx, worker: &TaskBinding, event: ReportPipeEvent<'_>) {
@@ -451,14 +243,6 @@ fn emit_dropped_pending_report_events(state: &CollabCtx, dropped: &[DroppedPendi
     }
 }
 
-/// 丢弃该 leader 的全部排队 report，返回丢弃条数
-fn clear_pending_reports(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-) -> Vec<PendingWorkerReport> {
-    map.remove(leader_session_id).unwrap_or_default()
-}
-
 pub(super) fn clear_pending_reports_and_emit(
     state: &CollabCtx,
     leader_session_id: &str,
@@ -479,34 +263,6 @@ pub(super) fn clear_pending_reports_and_emit(
     record_dropped_pending_reports(&state.task_binding_service, &dropped);
     emit_dropped_pending_report_events(state, &dropped);
     dropped.len()
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PendingFlushAction {
-    Flush,
-    Clear,
-    None,
-}
-
-/// 状态机跃迁 → 补投动作。不检查 from：Initializing→Idle 也必须 flush
-/// （initializing 期间入队的 report 靠这次边沿投出）。
-pub(super) fn pending_flush_action(to: SessionStatus) -> PendingFlushAction {
-    // WaitingInput means the agent is blocked on a user decision, not ready for a prompt.
-    // Keep queued messages intact until a real Idle transition or level observation.
-    match to {
-        SessionStatus::Idle => PendingFlushAction::Flush,
-        SessionStatus::Exited | SessionStatus::Error => PendingFlushAction::Clear,
-        SessionStatus::Initializing
-        | SessionStatus::Thinking
-        | SessionStatus::ToolRunning
-        | SessionStatus::Compacting
-        | SessionStatus::WaitingInput
-        | SessionStatus::Active => PendingFlushAction::None,
-    }
-}
-
-fn pending_level_action(status: Option<SessionStatus>) -> PendingFlushAction {
-    status.map_or(PendingFlushAction::Clear, pending_flush_action)
 }
 
 /// 补投：锁内取走队列立即放锁，逐条顺序重跑 send_worker_report_to_leader
@@ -1252,6 +1008,7 @@ pub(super) async fn send_worker_report_to_leader_with_attempt_and_queued_at(
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use cc_panes_core::orchestration::report_delivery_cache::ReportDeliveryKey;
 
     #[test]
     fn pending_report_enqueue_dedupes_by_worker_id_keeping_latest() {

@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-pub(super) const REPORT_CACHE_CAPACITY: usize = 4096;
-pub(super) const REPORT_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const REPORT_CACHE_CAPACITY: usize = 4096;
+pub const REPORT_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct ReportDeliveryKey {
+pub struct ReportDeliveryKey {
     pub worker_id: String,
     pub report_revision: i64,
     pub status: String,
@@ -34,7 +34,7 @@ impl<K> Default for BoundedReportCache<K> {
 }
 
 impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
-    pub(super) fn contains(&mut self, key: &K, now: Instant) -> bool {
+    pub fn contains(&mut self, key: &K, now: Instant) -> bool {
         self.prune(now);
         self.sequence = self.sequence.wrapping_add(1);
         if let Some(receipt) = self.receipts.get_mut(key) {
@@ -45,7 +45,7 @@ impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
         }
     }
 
-    pub(super) fn insert(&mut self, key: K, now: Instant) -> bool {
+    pub fn insert(&mut self, key: K, now: Instant) -> bool {
         if self.contains(&key, now) {
             return false;
         }
@@ -76,8 +76,8 @@ impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
     }
 }
 
-pub(super) type SentReportCache = BoundedReportCache<ReportDeliveryKey>;
-pub(super) type FailedReportCache = BoundedReportCache<(String, u32)>;
+pub type SentReportCache = BoundedReportCache<ReportDeliveryKey>;
+pub type FailedReportCache = BoundedReportCache<(String, u32)>;
 
 #[cfg(test)]
 mod tests {

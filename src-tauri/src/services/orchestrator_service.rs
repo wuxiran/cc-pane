@@ -97,8 +97,6 @@ pub(crate) mod ports;
 mod refactor_guard_tests;
 #[path = "orchestrator_service/replay_account.rs"]
 mod replay_account;
-#[path = "orchestrator_service/report_delivery_cache.rs"]
-mod report_delivery_cache;
 #[path = "orchestrator_service/collaboration/reports.rs"]
 mod reports;
 #[path = "orchestrator_service/transport/rest_hooks.rs"]
@@ -180,6 +178,7 @@ pub use lifecycle::*;
 use ports::events;
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
+use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use dispatch::*;
 use launch::*;
 use launch_prompt::*;
@@ -189,7 +188,6 @@ use open_terminal_tab::McpOpenTerminalTabParams;
 use params_collaboration::*;
 use params_dispatch::*;
 use params_session::*;
-use report_delivery_cache::{FailedReportCache, ReportDeliveryKey, SentReportCache};
 use reports::*;
 pub use reports::{PendingReportMap, PendingWorkerReport};
 use rest_hooks::*;

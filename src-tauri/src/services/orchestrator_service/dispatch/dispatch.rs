@@ -114,16 +114,7 @@ pub(super) fn dispatch_binding_metadata_with(
     metadata
 }
 
-pub(super) fn pipe_workspace_id(
-    workspace_name: Option<&str>,
-    project_path: Option<&str>,
-) -> String {
-    workspace_name
-        .filter(|value| !value.trim().is_empty())
-        .or(project_path)
-        .unwrap_or("unknown")
-        .to_string()
-}
+pub(super) use cc_panes_core::orchestration::pipe::pipe_workspace_id;
 
 #[derive(Debug, Clone)]
 pub(super) struct PipeEventSpec {
