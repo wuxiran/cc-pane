@@ -582,6 +582,38 @@ pub(super) async fn emit_ai_panel_change_and_await_delivery(
     (delivery, hint)
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpOpenAiPanelParams {
+    title: String,
+    format: AiPanelFormat,
+    content: String,
+    panel_id: Option<String>,
+    display: Option<AiPanelDisplay>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpUpdateAiPanelParams {
+    panel_id: String,
+    content: String,
+    title: Option<String>,
+    display: Option<AiPanelDisplay>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpAiPanelIdParams {
+    panel_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpGetAiPanelEventsParams {
+    panel_id: String,
+    after_seq: Option<u64>,
+}
+
 #[tool_router(router = ai_panel_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 打开（或按 panelId 替换）本会话的 AI 面板。display: auto / dialog / dock / silent。

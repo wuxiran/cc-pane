@@ -2,6 +2,42 @@
 //! list_resume_sessions、list_claude_sessions。
 use super::*;
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListLaunchHistoryParams {
+    /// 按项目路径筛选（可选）
+    #[serde(rename = "projectPath")]
+    project_path: Option<String>,
+    /// 返回数量上限（默认 20）
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListClaudeSessionsParams {
+    /// 项目路径（可选，不传则返回所有项目的会话）
+    #[serde(rename = "projectPath")]
+    project_path: Option<String>,
+    /// 返回数量上限（默认 20）
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListResumeSessionsParams {
+    /// CLI 工具类型：`"claude"` | `"codex"` | `"opencode"` | `"cursor"` | `"freehand"`（仅本机），默认 `"claude"`
+    #[serde(rename = "cliTool")]
+    cli_tool: Option<String>,
+    /// 运行环境：`"local"` | `"wsl"`，默认 `"local"`
+    #[serde(rename = "runtimeKind")]
+    runtime_kind: Option<String>,
+    /// WSL distro 名称（可选，不传则使用默认 distro）
+    #[serde(rename = "wslDistro")]
+    wsl_distro: Option<String>,
+    /// 项目路径（可选，不传则返回所有项目的会话）
+    #[serde(rename = "projectPath")]
+    project_path: Option<String>,
+    /// 返回数量上限（默认 20）
+    limit: Option<usize>,
+}
+
 #[tool_router(router = history_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     // ============ Launch History / Resume Sessions Tools ============

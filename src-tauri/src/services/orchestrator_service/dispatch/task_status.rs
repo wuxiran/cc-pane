@@ -2,6 +2,23 @@
 //! 以及启动任务表的状态刷新与过期清理。
 use super::*;
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpGetTaskStatusParams {
+    /// launch_task 返回的 taskId
+    #[serde(rename = "taskId")]
+    task_id: Option<String>,
+    /// 或传 bindingId：返回 TaskBinding 及其派发信封（原 get_task_dispatch）
+    #[serde(rename = "bindingId")]
+    binding_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskDispatchStatusResponse {
+    binding: TaskBinding,
+    dispatch_envelope: TaskDispatchEnvelope,
+}
+
 #[tool_router(router = task_status_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 查任务状态：传 taskId 看启动状态；传 bindingId 看 TaskBinding 与派发信封。
