@@ -183,6 +183,164 @@ fn deliver_reply_takes_first_responder_only() {
     assert_eq!(rx.try_recv().unwrap(), "first");
 }
 
+// ============ 请求关联：并发往返各拿各的应答（审阅 S1） ============
+
+fn query_with_id(id: &str, timeout_ms: u64, on_emit_error: OnEmitError) -> FrontendQuery<'static> {
+    FrontendQuery {
+        event: events::QUERY_PANES,
+        target: None,
+        request_id: id.to_string(),
+        timeout: std::time::Duration::from_millis(timeout_ms),
+        on_emit_error,
+    }
+}
+
+fn payload_for(id: &str) -> OrchestratorQueryEvent {
+    OrchestratorQueryEvent {
+        request_id: id.to_string(),
+    }
+}
+
+/// 让出执行权直到 pending 表恰好是 `ids`（两个并发查询都已登记）。
+async fn until_pending(ui: &RecordingUi, ids: &[&str]) {
+    for _ in 0..1000 {
+        if ui.pending_ids() == ids {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("pending never became {ids:?}: {:?}", ui.pending_ids());
+}
+
+#[tokio::test]
+async fn recording_ui_auto_reply_answers_only_the_emitted_request_id() {
+    let ui = RecordingUi::new();
+    let (other_tx, mut other_rx) = tokio::sync::oneshot::channel::<String>();
+    ui.pending_queries()
+        .lock()
+        .unwrap()
+        .insert("other".into(), other_tx);
+    ui.reply_with("mine");
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let reply = dyn_ui
+        .query_frontend(
+            query_with_id("req-a", 5_000, OnEmitError::KeepWaiting),
+            &payload_for("req-a"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "mine");
+    assert_eq!(ui.emitted()[0].pending_at_emit, vec!["other", "req-a"]);
+    // 另一个等待中的请求没有被顺手应答。
+    assert_eq!(ui.pending_ids(), vec!["other".to_string()]);
+    assert!(other_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn concurrent_queries_answered_in_reverse_order_get_their_own_data() {
+    let ui = RecordingUi::new();
+    let p_req_a = payload_for("req-a");
+    let p_req_b = payload_for("req-b");
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let first = dyn_ui.query_frontend(
+        query_with_id("req-a", 5_000, OnEmitError::KeepWaiting),
+        &p_req_a,
+    );
+    let second = dyn_ui.query_frontend(
+        query_with_id("req-b", 5_000, OnEmitError::KeepWaiting),
+        &p_req_b,
+    );
+    let frontend = async {
+        until_pending(&ui, &["req-a", "req-b"]).await;
+        assert!(ui.reply("req-b", "data-b"));
+        assert!(ui.reply("req-a", "data-a"));
+    };
+    let (first, second, ()) = tokio::join!(first, second, frontend);
+    assert_eq!(first.unwrap(), "data-a");
+    assert_eq!(second.unwrap(), "data-b");
+    assert!(ui.pending_ids().is_empty());
+}
+
+#[tokio::test]
+async fn wrong_id_and_duplicate_reply_leave_the_other_request_waiting() {
+    let ui = RecordingUi::new();
+    let p_req_a = payload_for("req-a");
+    let p_req_b = payload_for("req-b");
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let first = dyn_ui.query_frontend(
+        query_with_id("req-a", 5_000, OnEmitError::KeepWaiting),
+        &p_req_a,
+    );
+    let second = dyn_ui.query_frontend(
+        query_with_id("req-b", 5_000, OnEmitError::KeepWaiting),
+        &p_req_b,
+    );
+    let frontend = async {
+        until_pending(&ui, &["req-a", "req-b"]).await;
+        assert!(!ui.reply("req-zzz", "stray"), "未知 id 被丢弃");
+        assert!(ui.reply("req-a", "data-a"));
+        assert!(!ui.reply("req-a", "dup"), "重复应答被丢弃");
+        assert_eq!(ui.pending_ids(), vec!["req-b".to_string()]);
+        assert!(ui.reply("req-b", "data-b"));
+    };
+    let (first, second, ()) = tokio::join!(first, second, frontend);
+    assert_eq!(first.unwrap(), "data-a");
+    assert_eq!(second.unwrap(), "data-b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_request_timing_out_leaves_the_other_pending() {
+    let ui = RecordingUi::new();
+    let p_req_long = payload_for("req-long");
+    let p_req_short = payload_for("req-short");
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let started = tokio::time::Instant::now();
+    let short = dyn_ui.query_frontend(
+        query_with_id("req-short", 1_000, OnEmitError::KeepWaiting),
+        &p_req_short,
+    );
+    let long = dyn_ui.query_frontend(
+        query_with_id("req-long", 5_000, OnEmitError::KeepWaiting),
+        &p_req_long,
+    );
+    let frontend = async {
+        until_pending(&ui, &["req-long", "req-short"]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        // 短的已超时清理，长的原样还在。
+        assert_eq!(ui.pending_ids(), vec!["req-long".to_string()]);
+        assert!(!ui.reply("req-short", "late"));
+        assert!(ui.reply("req-long", "data-long"));
+    };
+    let (short, long, ()) = tokio::join!(short, long, frontend);
+    assert!(matches!(short, Err(FrontendQueryError::Timeout)));
+    assert_eq!(long.unwrap(), "data-long");
+    assert_eq!(started.elapsed(), std::time::Duration::from_millis(1_500));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_request_failing_to_send_leaves_the_other_pending() {
+    let ui = RecordingUi::new();
+    ui.fail_emits_for("req-b", "webview gone");
+    let p_req_a = payload_for("req-a");
+    let p_req_b = payload_for("req-b");
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let first = dyn_ui.query_frontend(
+        query_with_id("req-a", 5_000, OnEmitError::KeepWaiting),
+        &p_req_a,
+    );
+    let frontend = async {
+        until_pending(&ui, &["req-a"]).await;
+        let failed = dyn_ui
+            .query_frontend(query_with_id("req-b", 5_000, OnEmitError::Abort), &p_req_b)
+            .await;
+        assert!(matches!(failed, Err(FrontendQueryError::Emit(ref e)) if e == "webview gone"));
+        assert_eq!(ui.pending_ids(), vec!["req-a".to_string()]);
+        assert!(ui.reply("req-a", "data-a"));
+    };
+    let (first, ()) = tokio::join!(first, frontend);
+    assert_eq!(first.unwrap(), "data-a");
+}
+
 fn launch_event() -> OrchestratorLaunchEvent {
     OrchestratorLaunchEvent {
         task_id: "t".into(),

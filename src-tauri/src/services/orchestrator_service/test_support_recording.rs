@@ -23,12 +23,17 @@ impl RecordedEmit {
 }
 
 /// 记录型 [`ports::OrchestratorUi`]：记下每次 emit；可配置发送失败、
-/// 在 emit 内同步应答全部 pending（模拟前端在 emit 返回前就回包）、或丢弃发送端。
+/// 在 emit 内同步应答（模拟前端在 emit 返回前就回包）、或丢弃发送端。
+///
+/// 应答与丢弃都**只针对本次 payload 携带的关联 id**（`requestId` / `deliveryId`），
+/// 与真实前端按 `request_id` 调 `respond_orchestrator_query` 一致；同时在等的其它请求不受影响。
 #[derive(Default)]
 pub(super) struct RecordingUi {
     pending: ports::PendingQueryMap,
     emitted: Mutex<Vec<RecordedEmit>>,
     fail_with: Mutex<Option<String>>,
+    /// 只让携带这些关联 id 的 emit 失败（id → 错误文本）。
+    fail_for: Mutex<HashMap<String, String>>,
     reply: Mutex<Option<String>>,
     drop_pending: AtomicBool,
     pub(super) ccchan_says: Mutex<Vec<(String, u64)>>,
@@ -44,18 +49,31 @@ impl RecordingUi {
         *self.fail_with.lock().unwrap() = Some(message.to_string());
     }
 
-    /// 之后每次 emit 都用 `data` 应答当时全部 pending 查询。
+    /// 只让携带关联 id `request_id` 的 emit 返回 `Err(message)`（仍会被记录）。
+    pub(super) fn fail_emits_for(&self, request_id: &str, message: &str) {
+        self.fail_for
+            .lock()
+            .unwrap()
+            .insert(request_id.to_string(), message.to_string());
+    }
+
+    /// 之后每次 emit 都用 `data` 应答本次 payload 携带的那个关联 id。
     pub(super) fn reply_with(&self, data: &str) {
         *self.reply.lock().unwrap() = Some(data.to_string());
     }
 
-    /// 之后每次 emit 都把 pending 表里的发送端直接丢掉（不应答）。
+    /// 之后每次 emit 都把本次关联 id 的发送端直接丢掉（不应答）。
     pub(super) fn drop_pending_on_emit(&self) {
         self.drop_pending.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn emitted(&self) -> Vec<RecordedEmit> {
         self.emitted.lock().unwrap().clone()
+    }
+
+    /// 模拟前端对 `request_id` 应答（走生产的 [`ports::deliver_frontend_reply`]）。
+    pub(super) fn reply(&self, request_id: &str, data: &str) -> bool {
+        ports::deliver_frontend_reply(&self.pending, request_id, data.to_string())
     }
 
     pub(super) fn pending_ids(&self) -> Vec<String> {
@@ -74,22 +92,38 @@ impl RecordingUi {
         self.emitted.lock().unwrap().push(RecordedEmit {
             target: target.map(str::to_string),
             event: event.to_string(),
-            payload_json,
-            pending_at_emit: pending_at_emit.clone(),
+            payload_json: payload_json.clone(),
+            pending_at_emit,
         });
+        let request_id = correlation_id(&payload_json);
         if let Some(message) = self.fail_with.lock().unwrap().clone() {
             return Err(message);
         }
+        if let Some(message) = request_id
+            .as_deref()
+            .and_then(|id| self.fail_for.lock().unwrap().get(id).cloned())
+        {
+            return Err(message);
+        }
+        let Some(request_id) = request_id else {
+            return Ok(());
+        };
         if self.drop_pending.load(Ordering::SeqCst) {
-            self.pending.lock().unwrap().clear();
+            self.pending.lock().unwrap().remove(&request_id);
         }
         if let Some(data) = self.reply.lock().unwrap().clone() {
-            for id in pending_at_emit {
-                ports::deliver_frontend_reply(&self.pending, &id, data.clone());
-            }
+            ports::deliver_frontend_reply(&self.pending, &request_id, data);
         }
         Ok(())
     }
+}
+
+/// payload 顶层携带的往返关联 id：查询事件 / gh 确认框用 `requestId`，AI 面板用 `deliveryId`。
+fn correlation_id(payload_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    ["requestId", "deliveryId"]
+        .iter()
+        .find_map(|key| value.get(key)?.as_str().map(str::to_string))
 }
 
 impl ports::OrchestratorUi for RecordingUi {
