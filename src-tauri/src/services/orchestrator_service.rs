@@ -38,6 +38,9 @@ mod directives;
 mod dispatch_attribution;
 #[path = "orchestrator_service/dispatch_retry.rs"]
 mod dispatch_retry;
+#[cfg(test)]
+#[path = "orchestrator_service/dispatch/dispatch_tools_tests.rs"]
+mod dispatch_tools_tests;
 #[path = "orchestrator_service/ui/files_panes.rs"]
 mod files_panes;
 #[path = "orchestrator_service/github_tools.rs"]
