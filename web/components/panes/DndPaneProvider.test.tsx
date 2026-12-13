@@ -7,6 +7,7 @@ import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import DndPaneProvider from "./DndPaneProvider";
 
 interface CapturedDndProps {
+  collisionDetection: (args: unknown) => unknown;
   onDragStart: (event: unknown) => void;
   onDragOver: (event: unknown) => void;
   onDragMove: (event: unknown) => void;
@@ -42,6 +43,7 @@ vi.mock("@dnd-kit/core", () => ({
   useSensors: vi.fn((...sensors: unknown[]) => sensors),
   closestCenter: vi.fn(() => []),
   rectIntersection: vi.fn(() => []),
+  pointerWithin: vi.fn(() => []),
   useDndContext: vi.fn(() => ({ active: null })),
 }));
 
@@ -202,6 +204,31 @@ describe("DndPaneProvider", () => {
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l3", "l1", "l2"]);
     expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+  });
+
+  // dnd-kit 6.3.1 的 delta 含滚动补偿，而 over.rect 已按滚动更新：两者相加会把滚动量算两遍。
+  // 命中区必须用碰撞检测拿到的 pointerCoordinates（与 over.rect 同一视口坐标系）。
+  it("uses the collision pointer, not start+delta, so scrolling the strip mid-drag does not shift the zone", () => {
+    const setLayoutOrder = seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    // 指针真实位于 l1 卡片正中（x=150）；条横向滚了 50px，delta.x 因含滚动补偿变成 200。
+    const event = layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 200);
+    act(() => {
+      dndProps!.collisionDetection({
+        active: event.active,
+        pointerCoordinates: { x: 150, y: 10 },
+        collisionRect: { left: 140, right: 160, top: 0, bottom: 20, width: 20, height: 20 },
+        droppableContainers: [],
+        droppableRects: new Map(),
+      });
+      dndProps!.onDragMove(event);
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "merge" });
+    act(() => {
+      dndProps!.onDragEnd(event);
+    });
+    expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
+    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"] }]);
   });
 
   it("drag cancel clears the layout drop hint without changing order", () => {
