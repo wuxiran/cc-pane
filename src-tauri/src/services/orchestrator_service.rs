@@ -13,6 +13,8 @@
 mod ai_panel;
 #[path = "orchestrator_service/bot_tools.rs"]
 mod bot_tools;
+#[path = "orchestrator_service/ui/browser_control.rs"]
+mod browser_control;
 #[path = "orchestrator_service/ui/browser_tools.rs"]
 mod browser_tools;
 #[path = "orchestrator_service/create_worktree.rs"]
@@ -94,6 +96,7 @@ mod worker_supervision;
 #[path = "orchestrator_service/admin/workspace_tools.rs"]
 mod workspace_tools;
 pub use ai_panel::*;
+use browser_control::*;
 use browser_tools::*;
 use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
@@ -715,6 +718,8 @@ pub struct AppState {
     pub app_handle: AppHandle,
     /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
     session_creator: Arc<dyn SessionCreator>,
+    /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
+    browser_control: Arc<dyn BrowserControl>,
     pub app_paths: Arc<AppPaths>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     /// 简易频率限制：最近请求时间戳
@@ -1077,6 +1082,7 @@ impl OrchestratorService {
             session_state_machine: self.session_state_machine.clone(),
             app_handle: app_handle.clone(),
             session_creator: Arc::new(TauriSessionCreator::new(app_handle.clone())),
+            browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
             last_request_times: Arc::new(Mutex::new(Vec::new())),

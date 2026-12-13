@@ -13,13 +13,13 @@ pub(super) enum BrowserWebviewAttach {
 
 /// 给前端一点时间按真实视口建 webview；超时仍没有就由后端隐藏补建。
 pub(super) async fn ensure_browser_webview(
-    app: &AppHandle,
+    browser: &Arc<dyn BrowserControl>,
     tab_id: &str,
     url: &str,
 ) -> Result<BrowserWebviewAttach, String> {
     const FRONTEND_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
     const POLL: std::time::Duration = std::time::Duration::from_millis(50);
-    let manager = Arc::clone(app.state::<Arc<BrowserTabManager>>().inner());
+    let manager = Arc::clone(browser);
     let deadline = tokio::time::Instant::now() + FRONTEND_GRACE;
     while tokio::time::Instant::now() < deadline {
         if manager.contains(tab_id) {
@@ -27,12 +27,11 @@ pub(super) async fn ensure_browser_webview(
         }
         tokio::time::sleep(POLL).await;
     }
-    let app = app.clone();
     let tab_id = tab_id.to_string();
     let url = url.to_string();
     let created = tokio::task::spawn_blocking(move || {
         manager
-            .ensure_background(&app, &tab_id, &url)
+            .ensure_background(&tab_id, &url)
             .map_err(|error| error.to_string())
     })
     .await
@@ -42,6 +41,19 @@ pub(super) async fn ensure_browser_webview(
     } else {
         BrowserWebviewAttach::Frontend
     })
+}
+
+/// 前端对 `orchestrator-open-browser-tab` 的应答里取实际 tabId（空白视为无效）。
+pub(super) fn browser_tab_id_from_response(response: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(response)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("tabId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|value| !value.trim().is_empty())
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -197,22 +209,14 @@ impl McpToolHandler {
                 return "错误: 打开浏览器标签超时，前端未确认实际 tabId".to_string();
             }
         };
-        let actual_tab_id = serde_json::from_str::<serde_json::Value>(&response)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("tabId")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
-            .filter(|value| !value.trim().is_empty());
+        let actual_tab_id = browser_tab_id_from_response(&response);
         let Some(actual_tab_id) = actual_tab_id else {
             return "错误: 前端未返回有效的浏览器 tabId".to_string();
         };
         // 前端只在标签可见时建原生 webview。标签落在用户没在看的布局里时，
         // 不补建的话后续 browser_* 工具全会报 unknown browser tab。
         let attached = match ensure_browser_webview(
-            &self.state.app_handle,
+            &self.state.browser_control,
             &actual_tab_id,
             &event.url,
         )
@@ -247,13 +251,8 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpBrowserNavigateParams>,
     ) -> String {
         debug!(tab_id = %params.tab_id, url = %params.url, "mcp::browser_navigate");
-        let manager = Arc::clone(
-            self.state
-                .app_handle
-                .state::<Arc<BrowserTabManager>>()
-                .inner(),
-        );
-        match manager.navigate(&self.state.app_handle, &params.tab_id, &params.url) {
+        let manager = &self.state.browser_control;
+        match manager.navigate(&params.tab_id, &params.url) {
             Ok(()) => serde_json::json!({
                 "success": true,
                 "tabId": params.tab_id,
@@ -271,16 +270,8 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpBrowserEvaluateParams>,
     ) -> String {
         debug!(tab_id = %params.tab_id, script_len = params.js.len(), "mcp::browser_evaluate");
-        let manager = Arc::clone(
-            self.state
-                .app_handle
-                .state::<Arc<BrowserTabManager>>()
-                .inner(),
-        );
-        match manager
-            .evaluate(&self.state.app_handle, &params.tab_id, &params.js)
-            .await
-        {
+        let manager = &self.state.browser_control;
+        match manager.evaluate(&params.tab_id, &params.js).await {
             Ok(result) => serde_json::json!({
                 "success": true,
                 "tabId": params.tab_id,
@@ -298,18 +289,9 @@ impl McpToolHandler {
         Parameters(params): Parameters<McpBrowserTabParams>,
     ) -> String {
         debug!(tab_id = %params.tab_id, "mcp::browser_screenshot");
-        let manager = Arc::clone(
-            self.state
-                .app_handle
-                .state::<Arc<BrowserTabManager>>()
-                .inner(),
-        );
+        let manager = &self.state.browser_control;
         match manager
-            .screenshot(
-                &self.state.app_handle,
-                &params.tab_id,
-                &ScreenshotService::screenshots_dir(),
-            )
+            .screenshot(&params.tab_id, &ScreenshotService::screenshots_dir())
             .await
         {
             Ok(path) => serde_json::json!({
@@ -326,16 +308,8 @@ impl McpToolHandler {
     #[tool]
     async fn browser_click(&self, Parameters(params): Parameters<McpBrowserClickParams>) -> String {
         debug!(tab_id = %params.tab_id, x = params.x, y = params.y, "mcp::browser_click");
-        let manager = Arc::clone(
-            self.state
-                .app_handle
-                .state::<Arc<BrowserTabManager>>()
-                .inner(),
-        );
-        match manager
-            .click(&self.state.app_handle, &params.tab_id, params.x, params.y)
-            .await
-        {
+        let manager = &self.state.browser_control;
+        match manager.click(&params.tab_id, params.x, params.y).await {
             Ok(()) => serde_json::json!({
                 "success": true,
                 "tabId": params.tab_id,
@@ -350,8 +324,8 @@ impl McpToolHandler {
     /// 列出 CC-Panes 内置浏览器标签，仅操作这些标签，不涉及桌面其他应用。
     #[tool]
     async fn browser_list_tabs(&self) -> String {
-        let manager = self.state.app_handle.state::<Arc<BrowserTabManager>>();
-        match manager.list_tabs(&self.state.app_handle) {
+        let manager = &self.state.browser_control;
+        match manager.list_tabs() {
             Ok(tabs) => serde_json::json!({"success":true,"tabs":tabs}).to_string(),
             Err(error) => format!("错误: {error}"),
         }
@@ -363,16 +337,8 @@ impl McpToolHandler {
         &self,
         Parameters(params): Parameters<McpBrowserTabParams>,
     ) -> String {
-        let manager = self
-            .state
-            .app_handle
-            .state::<Arc<BrowserTabManager>>()
-            .inner()
-            .clone();
-        match manager
-            .snapshot(&self.state.app_handle, &params.tab_id)
-            .await
-        {
+        let manager = &self.state.browser_control;
+        match manager.snapshot(&params.tab_id).await {
             Ok(snapshot) => {
                 serde_json::json!({"success":true,"tabId":params.tab_id,"snapshot":snapshot})
                     .to_string()
@@ -387,19 +353,9 @@ impl McpToolHandler {
         &self,
         Parameters(params): Parameters<McpBrowserElementParams>,
     ) -> String {
-        let manager = self
-            .state
-            .app_handle
-            .state::<Arc<BrowserTabManager>>()
-            .inner()
-            .clone();
+        let manager = &self.state.browser_control;
         match manager
-            .click_element(
-                &self.state.app_handle,
-                &params.tab_id,
-                &params.page_token,
-                params.element_id,
-            )
+            .click_element(&params.tab_id, &params.page_token, params.element_id)
             .await
         {
             Ok(()) => serde_json::json!({"success":true,"tabId":params.tab_id}).to_string(),
@@ -410,15 +366,9 @@ impl McpToolHandler {
     /// 将快照中可编辑文本字段替换为给定内容，通过内置浏览器原生输入发送；不额外发送Enter按键，页面自身的input事件仍可能触发提交。
     #[tool]
     async fn browser_fill(&self, Parameters(params): Parameters<McpBrowserFillParams>) -> String {
-        let manager = self
-            .state
-            .app_handle
-            .state::<Arc<BrowserTabManager>>()
-            .inner()
-            .clone();
+        let manager = &self.state.browser_control;
         match manager
             .fill(
-                &self.state.app_handle,
                 &params.tab_id,
                 &params.page_token,
                 params.element_id,
@@ -437,19 +387,9 @@ impl McpToolHandler {
         &self,
         Parameters(params): Parameters<McpBrowserKeyParams>,
     ) -> String {
-        let manager = self
-            .state
-            .app_handle
-            .state::<Arc<BrowserTabManager>>()
-            .inner()
-            .clone();
+        let manager = &self.state.browser_control;
         match manager
-            .press_key(
-                &self.state.app_handle,
-                &params.tab_id,
-                &params.page_token,
-                &params.key,
-            )
+            .press_key(&params.tab_id, &params.page_token, &params.key)
             .await
         {
             Ok(()) => serde_json::json!({"success":true,"tabId":params.tab_id}).to_string(),
@@ -463,15 +403,9 @@ impl McpToolHandler {
         &self,
         Parameters(params): Parameters<McpBrowserScrollParams>,
     ) -> String {
-        let manager = self
-            .state
-            .app_handle
-            .state::<Arc<BrowserTabManager>>()
-            .inner()
-            .clone();
+        let manager = &self.state.browser_control;
         match manager
             .scroll(
-                &self.state.app_handle,
                 &params.tab_id,
                 &params.page_token,
                 params.delta_x,
@@ -487,8 +421,8 @@ impl McpToolHandler {
     /// 关闭指定的CC-Panes内置浏览器原生视图；不关闭系统浏览器或其他应用。
     #[tool]
     async fn browser_close(&self, Parameters(params): Parameters<McpBrowserTabParams>) -> String {
-        let manager = self.state.app_handle.state::<Arc<BrowserTabManager>>();
-        match manager.close(&self.state.app_handle, &params.tab_id) {
+        let manager = &self.state.browser_control;
+        match manager.close(&params.tab_id) {
             Ok(()) => match self.state.app_handle.emit_to(
                 "main",
                 "orchestrator-close-browser-tab",
