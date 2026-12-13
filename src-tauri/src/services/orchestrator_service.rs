@@ -5649,10 +5649,22 @@ mod tests {
             .nth(1)
             .expect("open_browser_tab exists");
         let body = &body[..body.find("\n    }\n").unwrap()];
-        let ensure = body
+        assert!(
+            body.contains(
+                "finish_open_browser_tab(&self.state.browser_control, &event, &response)"
+            ),
+            "open_browser_tab must hand the frontend reply to finish_open_browser_tab"
+        );
+        // 收尾步骤（取实际 tabId → 补建 webview → 报成功）的行为测试在 browser_control.rs。
+        let finish = production
+            .split("async fn finish_open_browser_tab(")
+            .nth(1)
+            .expect("finish_open_browser_tab exists");
+        let finish = &finish[..finish.find("\n}\n").unwrap()];
+        let ensure = finish
             .find("ensure_browser_webview(")
             .expect("open_browser_tab must ensure the native webview");
-        let success = body.find("\"success\": true").unwrap();
+        let success = finish.find("\"success\": true").unwrap();
         assert!(
             ensure < success,
             "webview must exist before success is reported"

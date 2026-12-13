@@ -178,87 +178,159 @@ impl BrowserControl for TauriBrowserControl {
     }
 }
 
-/// 2.5 特征测试：`ensure_browser_webview` 返回 Ok 必须代表 webview 已就绪——
-/// 要么前端在宽限期内建好，要么宽限期过后由后端补建成功；只有标签记录不算。
+/// 2.5 特征测试：只钉**编排层契约**——宽限期多长、多久探测一次、过期后对同一 tabId + URL
+/// 调一次 `ensure_background`、按它的结果报 Frontend / Background / 错误，以及工具层把前端
+/// 应答里的实际 tabId 交给端口。原生 webview 是否真的就绪由 `BrowserTabManager` 负责，
+/// 假实现证明不了，需要集成测试覆盖。
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::AppError;
+    use std::collections::HashMap;
+    use std::time::Duration;
 
     const URL: &str = "http://localhost:3000/";
 
-    /// 前端在第 `ready_after` 次探测时建好 webview（`None` = 从不）；
-    /// 后端补建按 `ensure_result` 返回，`Ok(true)` 时视为已建好。
+    /// 原生 view 是谁建的。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ViewOrigin {
+        Frontend,
+        Backend,
+    }
+
+    /// 假浏览器只维护「哪些 tab 有原生 view、谁建的」，不替编排层自证就绪：
+    /// - 前端在第 `frontend_ready_at_probe` 次 `contains` 探测时建好 view（`None` = 宽限期内从不）；
+    /// - `frontend_lands_before_ensure`：前端恰好在宽限期过后、后端补建之前建好——
+    ///   这是 `ensure_background` 返回 `Ok(false)`（已存在）的唯一真实来源；
+    /// - `ensure_background` 按 view 的真实状态作答：已有 → `Ok(false)`，没有 → 后端建一个并 `Ok(true)`。
+    ///   假实现不会凭空返回 `Ok(false)`。
     struct FakeBrowser {
-        ready_after: Option<usize>,
-        ensure_result: Mutex<Option<AppResult<bool>>>,
-        contains_calls: Mutex<Vec<String>>,
-        ensure_calls: Mutex<Vec<(String, String)>>,
-        backend_created: Mutex<Vec<String>>,
+        frontend_ready_at_probe: Option<usize>,
+        frontend_lands_before_ensure: bool,
+        ensure_error: Mutex<Option<AppError>>,
+        views: Mutex<HashMap<String, ViewOrigin>>,
+        probes: Mutex<Vec<(String, tokio::time::Instant)>>,
+        ensure_calls: Mutex<Vec<(String, String, tokio::time::Instant)>>,
     }
 
     impl FakeBrowser {
-        fn new(ready_after: Option<usize>, ensure_result: AppResult<bool>) -> Arc<Self> {
+        fn new(frontend_ready_at_probe: Option<usize>) -> Arc<Self> {
             Arc::new(Self {
-                ready_after,
-                ensure_result: Mutex::new(Some(ensure_result)),
-                contains_calls: Mutex::new(Vec::new()),
+                frontend_ready_at_probe,
+                frontend_lands_before_ensure: false,
+                ensure_error: Mutex::new(None),
+                views: Mutex::new(HashMap::new()),
+                probes: Mutex::new(Vec::new()),
                 ensure_calls: Mutex::new(Vec::new()),
-                backend_created: Mutex::new(Vec::new()),
             })
         }
 
-        fn contains_calls(&self) -> Vec<String> {
-            self.contains_calls
+        fn frontend_lands_before_ensure() -> Arc<Self> {
+            let mut fake = Arc::into_inner(Self::new(None)).expect("sole owner");
+            fake.frontend_lands_before_ensure = true;
+            Arc::new(fake)
+        }
+
+        fn failing(error: &str) -> Arc<Self> {
+            let fake = Self::new(None);
+            *fake.ensure_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(AppError::from(error));
+            fake
+        }
+
+        fn probe_ids(&self) -> Vec<String> {
+            self.probes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
+
+        /// 每次探测相对 `started` 的偏移。
+        fn probe_offsets(&self, started: tokio::time::Instant) -> Vec<Duration> {
+            self.probes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(_, at)| at.duration_since(started))
+                .collect()
         }
 
         fn ensure_calls(&self) -> Vec<(String, String)> {
             self.ensure_calls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
+                .map(|(id, url, _)| (id.clone(), url.clone()))
+                .collect()
+        }
+
+        fn ensure_offsets(&self, started: tokio::time::Instant) -> Vec<Duration> {
+            self.ensure_calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(_, _, at)| at.duration_since(started))
+                .collect()
+        }
+
+        fn view(&self, tab_id: &str) -> Option<ViewOrigin> {
+            self.views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(tab_id)
+                .copied()
         }
     }
 
     impl BrowserControl for FakeBrowser {
         fn contains(&self, tab_id: &str) -> bool {
-            let mut calls = self
-                .contains_calls
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            calls.push(tab_id.to_string());
-            let frontend_ready = self.ready_after.is_some_and(|n| calls.len() >= n);
-            drop(calls);
-            frontend_ready
-                || self
-                    .backend_created
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .any(|id| id == tab_id)
+            let probe_count = {
+                let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+                probes.push((tab_id.to_string(), tokio::time::Instant::now()));
+                probes.len()
+            };
+            let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+            if self
+                .frontend_ready_at_probe
+                .is_some_and(|n| probe_count >= n)
+            {
+                views
+                    .entry(tab_id.to_string())
+                    .or_insert(ViewOrigin::Frontend);
+            }
+            views.contains_key(tab_id)
         }
 
         fn ensure_background(&self, tab_id: &str, url: &str) -> AppResult<bool> {
             self.ensure_calls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((tab_id.to_string(), url.to_string()));
-            let result = self
-                .ensure_result
+                .push((
+                    tab_id.to_string(),
+                    url.to_string(),
+                    tokio::time::Instant::now(),
+                ));
+            let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+            if self.frontend_lands_before_ensure {
+                views
+                    .entry(tab_id.to_string())
+                    .or_insert(ViewOrigin::Frontend);
+            }
+            if let Some(error) = self
+                .ensure_error
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .expect("ensure_background called once");
-            if matches!(result, Ok(true)) {
-                self.backend_created
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(tab_id.to_string());
+            {
+                return Err(error);
             }
-            result
+            if views.contains_key(tab_id) {
+                return Ok(false);
+            }
+            views.insert(tab_id.to_string(), ViewOrigin::Backend);
+            Ok(true)
         }
 
         fn navigate(&self, _tab_id: &str, _url: &str) -> AppResult<()> {
@@ -322,82 +394,111 @@ mod tests {
         }
     }
 
-    async fn ensure(
-        fake: &Arc<FakeBrowser>,
-        tab_id: &str,
-    ) -> (Result<BrowserWebviewAttach, String>, std::time::Duration) {
+    struct Run {
+        result: Result<BrowserWebviewAttach, String>,
+        started: tokio::time::Instant,
+        elapsed: Duration,
+    }
+
+    async fn ensure(fake: &Arc<FakeBrowser>, tab_id: &str) -> Run {
         let browser: Arc<dyn BrowserControl> = fake.clone();
         let started = tokio::time::Instant::now();
         let result = ensure_browser_webview(&browser, tab_id, URL).await;
-        (result, started.elapsed())
+        Run {
+            result,
+            started,
+            elapsed: started.elapsed(),
+        }
+    }
+
+    /// 0ms、50ms、…、1450ms：宽限期内共 30 次探测。
+    fn probe_schedule() -> Vec<Duration> {
+        (0..30).map(|i| Duration::from_millis(50 * i)).collect()
+    }
+
+    #[test]
+    fn grace_and_poll_constants_are_pinned() {
+        assert_eq!(BROWSER_FRONTEND_GRACE, Duration::from_millis(1500));
+        assert_eq!(BROWSER_FRONTEND_POLL, Duration::from_millis(50));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn frontend_webview_ready_immediately_skips_backend() {
-        let fake = FakeBrowser::new(Some(1), Ok(true));
-        let (result, elapsed) = ensure(&fake, "tab-1").await;
+    async fn frontend_view_present_at_first_probe_skips_backend() {
+        let fake = FakeBrowser::new(Some(1));
+        let run = ensure(&fake, "tab-1").await;
 
-        assert_eq!(result, Ok(BrowserWebviewAttach::Frontend));
-        assert_eq!(elapsed, std::time::Duration::ZERO);
-        assert_eq!(fake.contains_calls(), ["tab-1"]);
+        assert_eq!(run.result, Ok(BrowserWebviewAttach::Frontend));
+        assert_eq!(run.elapsed, Duration::ZERO);
+        assert_eq!(fake.probe_ids(), ["tab-1"]);
         assert!(fake.ensure_calls().is_empty(), "前端已建好就不能再补建");
     }
 
+    /// 宽限期最后一刻（1450ms，第 30 次探测）前端才建好：仍在等待窗口内，按 Frontend 报告，
+    /// 不调后端补建。宽限期被缩短时这里会退化成补建。
     #[tokio::test(start_paused = true)]
-    async fn frontend_webview_ready_within_grace_skips_backend() {
-        let fake = FakeBrowser::new(Some(5), Ok(true));
-        let (result, elapsed) = ensure(&fake, "tab-1").await;
+    async fn frontend_view_at_last_probe_before_grace_skips_backend() {
+        let fake = FakeBrowser::new(Some(30));
+        let run = ensure(&fake, "tab-1").await;
 
-        assert_eq!(result, Ok(BrowserWebviewAttach::Frontend));
-        assert_eq!(fake.contains_calls().len(), 5);
-        assert!(
-            elapsed < std::time::Duration::from_millis(1500),
-            "{elapsed:?}"
-        );
-        assert!(fake.ensure_calls().is_empty());
+        assert_eq!(run.result, Ok(BrowserWebviewAttach::Frontend));
+        assert_eq!(fake.probe_offsets(run.started), probe_schedule());
+        assert_eq!(run.elapsed, Duration::from_millis(1450));
+        assert!(fake.ensure_calls().is_empty(), "宽限期内不能补建");
+        assert_eq!(fake.view("tab-1"), Some(ViewOrigin::Frontend));
     }
 
-    /// 前端宽限期（1.5s）内一直没建：由后端按同一 tabId + URL 隐藏补建，
-    /// 返回 Background 时 webview 必须真的存在。
+    /// 前端始终没建：每 50ms 探测一次直到 1450ms，恰好在 1500ms（不早不晚）按同一 tabId + URL
+    /// 调一次后端补建，`Ok(true)` 报 Background。
     #[tokio::test(start_paused = true)]
-    async fn frontend_timeout_falls_back_to_backend_webview() {
-        let fake = FakeBrowser::new(None, Ok(true));
-        let (result, elapsed) = ensure(&fake, "tab-hidden").await;
+    async fn never_ready_frontend_triggers_backend_create_exactly_at_grace() {
+        let fake = FakeBrowser::new(None);
+        let run = ensure(&fake, "tab-hidden").await;
 
-        assert_eq!(result, Ok(BrowserWebviewAttach::Background));
-        assert!(
-            elapsed >= std::time::Duration::from_millis(1500),
-            "必须先给前端完整的宽限期: {elapsed:?}"
+        assert_eq!(run.result, Ok(BrowserWebviewAttach::Background));
+        assert_eq!(
+            fake.probe_offsets(run.started),
+            probe_schedule(),
+            "宽限期内按 50ms 轮询，到 1500ms 停止"
         );
-        assert!(fake.contains_calls().len() > 1, "宽限期内要轮询");
+        assert_eq!(
+            fake.ensure_offsets(run.started),
+            [Duration::from_millis(1500)],
+            "补建恰好发生在宽限期结束时"
+        );
+        assert_eq!(run.elapsed, Duration::from_millis(1500));
         assert_eq!(
             fake.ensure_calls(),
             [("tab-hidden".to_string(), URL.to_string())]
         );
-        assert!(
-            fake.contains("tab-hidden"),
-            "Ok 必须代表 webview 已就绪，不只是有标签记录"
-        );
+        assert_eq!(fake.view("tab-hidden"), Some(ViewOrigin::Backend));
     }
 
-    /// 补建时发现已存在（前端恰好在宽限期结束后建好）：按 Frontend 报告。
+    /// 宽限期刚过前端才建好，后端补建发现已存在（`Ok(false)`）：按 Frontend 报告。
     #[tokio::test(start_paused = true)]
-    async fn backend_ensure_finding_existing_webview_reports_frontend() {
-        let fake = FakeBrowser::new(None, Ok(false));
-        let (result, _) = ensure(&fake, "tab-1").await;
+    async fn view_created_externally_after_grace_reports_frontend() {
+        let fake = FakeBrowser::frontend_lands_before_ensure();
+        let run = ensure(&fake, "tab-1").await;
 
-        assert_eq!(result, Ok(BrowserWebviewAttach::Frontend));
-        assert_eq!(fake.ensure_calls().len(), 1);
+        assert_eq!(run.result, Ok(BrowserWebviewAttach::Frontend));
+        assert_eq!(
+            fake.ensure_calls(),
+            [("tab-1".to_string(), URL.to_string())]
+        );
+        assert_eq!(
+            fake.view("tab-1"),
+            Some(ViewOrigin::Frontend),
+            "Ok(false) 只对应外部（前端）已建好的 view，后端没有再建"
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn backend_ensure_failure_propagates() {
-        let fake = FakeBrowser::new(None, Err(AppError::from("webview boom")));
-        let (result, _) = ensure(&fake, "tab-1").await;
+        let fake = FakeBrowser::failing("webview boom");
+        let run = ensure(&fake, "tab-1").await;
 
-        let error = result.expect_err("补建失败不能报成功");
+        let error = run.result.expect_err("补建失败不能报成功");
         assert!(error.contains("webview boom"), "{error}");
-        assert!(!fake.contains("tab-1"));
+        assert_eq!(fake.view("tab-1"), None);
     }
 
     #[test]
@@ -417,19 +518,94 @@ mod tests {
         }
     }
 
-    /// 前端应答里的实际 tabId（不是 requestId、不是事件里的预分配 id）原样交给端口。
-    #[tokio::test(start_paused = true)]
-    async fn actual_tab_id_from_reply_is_what_reaches_the_port() {
-        let fake = FakeBrowser::new(None, Ok(true));
-        let tab_id = browser_tab_id_from_response(r#"{"tabId":"tab-actual","requestId":"req-1"}"#)
-            .expect("tab id");
-        let (result, _) = ensure(&fake, &tab_id).await;
+    fn open_event() -> BrowserOpenTabEvent {
+        let mut event =
+            BrowserOpenTabEvent::try_new_with(URL, Some("Dev"), None, true).expect("event");
+        event.request_id = Some("req-1".to_string());
+        assert_ne!(event.tab_id, "tab-actual");
+        event
+    }
 
-        assert_eq!(result, Ok(BrowserWebviewAttach::Background));
-        assert!(fake.contains_calls().iter().all(|id| id == "tab-actual"));
+    async fn finish(fake: &Arc<FakeBrowser>, event: &BrowserOpenTabEvent, reply: &str) -> String {
+        let browser: Arc<dyn BrowserControl> = fake.clone();
+        finish_open_browser_tab(&browser, event, reply).await
+    }
+
+    /// `open_browser_tab` 的收尾步骤：前端复用已有标签时应答里的 tabId 与事件预分配的不同，
+    /// 端口收到的、工具返回的都必须是应答里的那个。
+    #[tokio::test(start_paused = true)]
+    async fn open_browser_tab_uses_reply_tab_id_not_preallocated_one() {
+        let fake = FakeBrowser::new(None);
+        let event = open_event();
+        let output = finish(
+            &fake,
+            &event,
+            r#"{"tabId":"tab-actual","requestId":"req-1"}"#,
+        )
+        .await;
+
+        assert!(!fake.probe_ids().is_empty());
+        assert!(
+            fake.probe_ids().iter().all(|id| id == "tab-actual"),
+            "{:?}",
+            fake.probe_ids()
+        );
         assert_eq!(
             fake.ensure_calls(),
-            [("tab-actual".to_string(), URL.to_string())]
+            [("tab-actual".to_string(), event.url.clone())]
         );
+        let value: serde_json::Value = serde_json::from_str(&output).expect(&output);
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "success": true,
+                "tabId": "tab-actual",
+                "url": URL,
+                "title": "Dev",
+                "background": true,
+                "note": "标签在用户当前没在看的布局里，页面已在后台加载，browser_* 工具可以直接用",
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_browser_tab_visible_frontend_view_has_no_background_note() {
+        let fake = FakeBrowser::new(Some(1));
+        let event = open_event();
+        let output = finish(&fake, &event, r#"{"tabId":"tab-actual"}"#).await;
+
+        assert_eq!(fake.probe_ids(), ["tab-actual"]);
+        let value: serde_json::Value = serde_json::from_str(&output).expect(&output);
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "success": true,
+                "tabId": "tab-actual",
+                "url": URL,
+                "title": "Dev",
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_browser_tab_rejects_reply_without_tab_id_before_touching_port() {
+        let fake = FakeBrowser::new(Some(1));
+        let output = finish(&fake, &open_event(), r#"{"requestId":"req-1"}"#).await;
+
+        assert_eq!(output, "错误: 前端未返回有效的浏览器 tabId");
+        assert!(fake.probe_ids().is_empty());
+        assert!(fake.ensure_calls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_browser_tab_reports_backend_failure_with_reply_tab_id() {
+        let fake = FakeBrowser::failing("webview boom");
+        let output = finish(&fake, &open_event(), r#"{"tabId":"tab-actual"}"#).await;
+
+        assert!(
+            output.starts_with("错误: 标签 tab-actual 已打开"),
+            "{output}"
+        );
+        assert!(output.contains("webview boom"), "{output}");
     }
 }

@@ -11,21 +11,25 @@ pub(super) enum BrowserWebviewAttach {
     Background,
 }
 
+/// 前端按真实视口建 webview 的宽限期；过了仍没有就由后端隐藏补建。
+pub(super) const BROWSER_FRONTEND_GRACE: std::time::Duration =
+    std::time::Duration::from_millis(1500);
+/// 宽限期内探测前端 webview 的间隔。
+pub(super) const BROWSER_FRONTEND_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// 给前端一点时间按真实视口建 webview；超时仍没有就由后端隐藏补建。
 pub(super) async fn ensure_browser_webview(
     browser: &Arc<dyn BrowserControl>,
     tab_id: &str,
     url: &str,
 ) -> Result<BrowserWebviewAttach, String> {
-    const FRONTEND_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
-    const POLL: std::time::Duration = std::time::Duration::from_millis(50);
     let manager = Arc::clone(browser);
-    let deadline = tokio::time::Instant::now() + FRONTEND_GRACE;
+    let deadline = tokio::time::Instant::now() + BROWSER_FRONTEND_GRACE;
     while tokio::time::Instant::now() < deadline {
         if manager.contains(tab_id) {
             return Ok(BrowserWebviewAttach::Frontend);
         }
-        tokio::time::sleep(POLL).await;
+        tokio::time::sleep(BROWSER_FRONTEND_POLL).await;
     }
     let tab_id = tab_id.to_string();
     let url = url.to_string();
@@ -54,6 +58,43 @@ pub(super) fn browser_tab_id_from_response(response: &str) -> Option<String> {
                 .map(str::to_string)
         })
         .filter(|value| !value.trim().is_empty())
+}
+
+/// `open_browser_tab` 拿到前端应答之后的收尾：取应答里的**实际** tabId（前端复用已有标签时
+/// 与事件里预分配的 `event.tab_id` 不同），确保它的原生 webview 存在，再拼工具结果。
+/// 从工具方法里拆出来只为可测（工具方法要 AppState / emit），行为不变。
+pub(super) async fn finish_open_browser_tab(
+    browser: &Arc<dyn BrowserControl>,
+    event: &BrowserOpenTabEvent,
+    response: &str,
+) -> String {
+    let actual_tab_id = browser_tab_id_from_response(response);
+    let Some(actual_tab_id) = actual_tab_id else {
+        return "错误: 前端未返回有效的浏览器 tabId".to_string();
+    };
+    // 前端只在标签可见时建原生 webview。标签落在用户没在看的布局里时，
+    // 不补建的话后续 browser_* 工具全会报 unknown browser tab。
+    let attached = match ensure_browser_webview(browser, &actual_tab_id, &event.url).await {
+        Ok(attached) => attached,
+        Err(error) => {
+            return format!(
+                "错误: 标签 {actual_tab_id} 已打开，但浏览器页面没能创建，后续浏览器工具无法操作它: {error}"
+            )
+        }
+    };
+    let mut result = serde_json::json!({
+        "success": true,
+        "tabId": actual_tab_id,
+        "url": event.url,
+        "title": event.title,
+    });
+    if attached == BrowserWebviewAttach::Background {
+        result["background"] = serde_json::Value::Bool(true);
+        result["note"] = serde_json::Value::String(
+            "标签在用户当前没在看的布局里，页面已在后台加载，browser_* 工具可以直接用".into(),
+        );
+    }
+    result.to_string()
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -209,39 +250,7 @@ impl McpToolHandler {
                 return "错误: 打开浏览器标签超时，前端未确认实际 tabId".to_string();
             }
         };
-        let actual_tab_id = browser_tab_id_from_response(&response);
-        let Some(actual_tab_id) = actual_tab_id else {
-            return "错误: 前端未返回有效的浏览器 tabId".to_string();
-        };
-        // 前端只在标签可见时建原生 webview。标签落在用户没在看的布局里时，
-        // 不补建的话后续 browser_* 工具全会报 unknown browser tab。
-        let attached = match ensure_browser_webview(
-            &self.state.browser_control,
-            &actual_tab_id,
-            &event.url,
-        )
-        .await
-        {
-            Ok(attached) => attached,
-            Err(error) => {
-                return format!(
-                    "错误: 标签 {actual_tab_id} 已打开，但浏览器页面没能创建，后续浏览器工具无法操作它: {error}"
-                )
-            }
-        };
-        let mut result = serde_json::json!({
-            "success": true,
-            "tabId": actual_tab_id,
-            "url": event.url,
-            "title": event.title,
-        });
-        if attached == BrowserWebviewAttach::Background {
-            result["background"] = serde_json::Value::Bool(true);
-            result["note"] = serde_json::Value::String(
-                "标签在用户当前没在看的布局里，页面已在后台加载，browser_* 工具可以直接用".into(),
-            );
-        }
-        result.to_string()
+        finish_open_browser_tab(&self.state.browser_control, &event, &response).await
     }
 
     /// 导航已由 CC-Panes 创建的浏览器标签；只接受 http/https URL。
