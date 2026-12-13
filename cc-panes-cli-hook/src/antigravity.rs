@@ -15,6 +15,7 @@
 //! 输出一律 `{}`（不注入任何步骤）。adapter 不装 `PreToolUse`：那里的 `{}` 会被 agy 当成拒绝。
 
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -68,31 +69,70 @@ fn conversation_id(payload: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// adapter 下发的显式启动目录（只在启动请求带了 cwd 时有），见 cc-cli-adapters
+/// `antigravity::LAUNCH_CWD_ENV`。
+const LAUNCH_CWD_ENV: &str = cc_cli_adapters::ANTIGRAVITY_LAUNCH_CWD_ENV;
+
+/// 本会话的 staging 目录：`<数据目录>/skill-staging/<PTY 会话 id>`（与 adapter 的
+/// `skill_mounts::session_staging_dir` 同一个函数）。数据目录按 hook 的统一口径解析
+/// （`CC_PANES_DATA_DIR` 优先）。
+fn session_staging_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let session = env("CC_PANES_PTY_SESSION_ID")?;
+    let data_dir = match env("CC_PANES_DATA_DIR").filter(|dir| !dir.trim().is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => cc_panes_paths::DataDirResolver::from_env().data_dir(),
+    };
+    cc_cli_adapters::skill_mounts::session_staging_dir(&data_dir, session.trim())
+}
+
+/// `path` 是不是本会话 staging（或其中的子目录）。比较规范化前后两种形态（macOS 的
+/// `/var` → `/private/var` 之类）。
+fn is_session_staging(path: &Path, staging: &Path) -> bool {
+    if path.starts_with(staging) {
+        return true;
+    }
+    match (dunce::canonicalize(path), dunce::canonicalize(staging)) {
+        (Ok(path), Ok(staging)) => path.starts_with(staging),
+        _ => false,
+    }
+}
+
 /// 回报给 launch history 的启动目录（resume 时 PTY 在这里重开）。
 ///
-/// agy 的 `cwd` 一般是项目目录，但启动目录未被信任时工作区只剩 `--add-dir` 的 staging
+/// agy 的 `cwd` 一般是启动目录，但启动目录未被信任时工作区只剩 `--add-dir` 的 staging
 /// （1.5.22 实测 `cwd` / `workspacePaths` 都只有 staging），把它记成启动目录会让 resume
-/// 落进一个会被回收的临时目录。排除 staging 后再取，取不到退回会话环境里的路径。
-fn launch_cwd(payload: &Value) -> Option<String> {
-    let is_staging = |path: &str| {
-        std::path::Path::new(path)
-            .components()
-            .any(|part| part.as_os_str() == "skill-staging")
-    };
+/// 落进一个会被回收的临时目录。只按「数据目录 + 本会话 id」认 staging（用户自己叫
+/// `skill-staging` 的目录不受影响）；输入里没有别的路径时依次退回显式启动目录、工作空间、项目。
+fn resume_cwd(payload: &Value, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let staging = session_staging_dir(env);
     let workspace_paths = payload
         .get("workspacePaths")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str);
-    payload
+    let from_payload = payload
         .get("cwd")
         .and_then(Value::as_str)
         .into_iter()
         .chain(workspace_paths)
         .map(str::trim)
-        .find(|path| !path.is_empty() && !is_staging(path))
-        .map(str::to_string)
+        .find(|path| {
+            !path.is_empty()
+                && !staging
+                    .as_deref()
+                    .is_some_and(|staging| is_session_staging(Path::new(path), staging))
+        })
+        .map(str::to_string);
+    from_payload.or_else(|| {
+        [
+            LAUNCH_CWD_ENV,
+            "CC_PANES_WORKSPACE_PATH",
+            "CC_PANES_PROJECT_PATH",
+        ]
+        .into_iter()
+        .find_map(|key| env(key).filter(|value| !value.trim().is_empty()))
+    })
 }
 
 fn report_conversation_id(payload: &Value) {
@@ -100,10 +140,7 @@ fn report_conversation_id(payload: &Value) {
         eprintln!("[ccpanes-hook] antigravity: conversationId missing in SessionStart payload");
         return;
     };
-    let cwd = launch_cwd(payload)
-        .or_else(|| optional_env("CC_PANES_WORKSPACE_PATH"))
-        .or_else(|| optional_env("CC_PANES_PROJECT_PATH"))
-        .unwrap_or_default();
+    let cwd = resume_cwd(payload, &optional_env).unwrap_or_default();
     if let Err(error) =
         crate::session_start::send_session_started(id, CLI_TOOL, detect_runtime_kind(), cwd)
     {
@@ -155,26 +192,85 @@ mod tests {
         assert_eq!(conversation_id(&json!({"conversationId": "  "})), None);
     }
 
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
     #[test]
     fn launch_cwd_skips_the_per_session_staging_dir() {
+        let env = env_of(&[
+            ("CC_PANES_DATA_DIR", "/data"),
+            ("CC_PANES_PTY_SESSION_ID", "s1"),
+            ("CC_PANES_PROJECT_PATH", "/work/proj"),
+        ]);
         let trusted = json!({
             "cwd": "/work/proj",
             "workspacePaths": ["/work/proj", "/data/skill-staging/s1"]
         });
-        assert_eq!(launch_cwd(&trusted).as_deref(), Some("/work/proj"));
-
-        // 实测：启动目录未被信任时 cwd / workspacePaths 只剩 staging
-        let untrusted = json!({
-            "cwd": "/data/skill-staging/s1",
-            "workspacePaths": ["/data/skill-staging/s1"]
-        });
-        assert_eq!(launch_cwd(&untrusted), None);
+        assert_eq!(resume_cwd(&trusted, &env).as_deref(), Some("/work/proj"));
 
         let workspace = json!({
             "cwd": "/data/skill-staging/s1",
             "workspacePaths": ["/data/skill-staging/s1", "/work/ws"]
         });
-        assert_eq!(launch_cwd(&workspace).as_deref(), Some("/work/ws"));
+        assert_eq!(resume_cwd(&workspace, &env).as_deref(), Some("/work/ws"));
+    }
+
+    /// 审阅 #7：只按「数据目录 + 本会话 id」认 staging；用户自己叫 skill-staging 的目录照常用。
+    #[test]
+    fn staging_is_identified_by_full_root_and_session_id() {
+        let env = env_of(&[
+            ("CC_PANES_DATA_DIR", "/data"),
+            ("CC_PANES_PTY_SESSION_ID", "s1"),
+        ]);
+        let users_dir = json!({ "cwd": "/home/me/skill-staging/notes" });
+        assert_eq!(
+            resume_cwd(&users_dir, &env).as_deref(),
+            Some("/home/me/skill-staging/notes")
+        );
+        // 别的会话的 staging 也不是本会话的，但它不可能出现在本会话的输入里；这里只验证
+        // 判定只认本会话
+        let other_session = json!({ "cwd": "/data/skill-staging/s2" });
+        assert_eq!(
+            resume_cwd(&other_session, &env).as_deref(),
+            Some("/data/skill-staging/s2")
+        );
+        let nested = json!({ "cwd": "/data/skill-staging/s1/.agents" });
+        assert_eq!(resume_cwd(&nested, &env), None);
+    }
+
+    /// 输入里只有 staging（启动目录未被信任）：显式启动目录 → 工作空间 → 项目。
+    #[test]
+    fn staging_only_payload_falls_back_to_launch_cwd_then_workspace_then_project() {
+        let untrusted = json!({
+            "cwd": "/data/skill-staging/s1",
+            "workspacePaths": ["/data/skill-staging/s1"]
+        });
+        let base = [
+            ("CC_PANES_DATA_DIR", "/data"),
+            ("CC_PANES_PTY_SESSION_ID", "s1"),
+            ("CC_PANES_PROJECT_PATH", "/work/ws/app"),
+        ];
+        let mut all = base.to_vec();
+        all.push(("CC_PANES_WORKSPACE_PATH", "/work/ws"));
+        all.push((LAUNCH_CWD_ENV, "/work/ws/app/sub"));
+        assert_eq!(
+            resume_cwd(&untrusted, &env_of(&all)).as_deref(),
+            Some("/work/ws/app/sub")
+        );
+        all.pop();
+        assert_eq!(
+            resume_cwd(&untrusted, &env_of(&all)).as_deref(),
+            Some("/work/ws")
+        );
+        assert_eq!(
+            resume_cwd(&untrusted, &env_of(&base)).as_deref(),
+            Some("/work/ws/app")
+        );
     }
 
     #[test]

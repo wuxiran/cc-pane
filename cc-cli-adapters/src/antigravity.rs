@@ -123,6 +123,18 @@ fn osc7501_env() -> Option<(String, String)> {
         .then(|| (ANTIGRAVITY_OSC7501_ENV.to_string(), "on".to_string()))
 }
 
+/// 显式启动目录（启动请求带了 cwd 时）下发给 hook 的环境变量。启动目录未被信任时 agy 的
+/// SessionStart 输入里只剩 staging，cli-hook 回报 resume 目录时先退回它（再到工作空间、项目）。
+pub const ANTIGRAVITY_LAUNCH_CWD_ENV: &str = "CC_PANES_LAUNCH_CWD";
+
+fn explicit_launch_cwd(ctx: &CliAdapterContext) -> Option<&str> {
+    ctx.adapter_options
+        .get(crate::LAUNCH_CWD_OPTION)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+}
+
 /// 推理强度 flag（`agy --help`：`--effort low|medium|high|xhigh|max`，档位按模型而定）。
 pub const ANTIGRAVITY_EFFORT_FLAG: &str = "--effort";
 
@@ -564,6 +576,10 @@ impl CliToolAdapter for AntigravityAdapter {
             env_inject: {
                 let mut env = mcp.env;
                 env.extend(osc7501_env());
+                env.extend(
+                    explicit_launch_cwd(ctx)
+                        .map(|cwd| (ANTIGRAVITY_LAUNCH_CWD_ENV.to_string(), cwd.to_string())),
+                );
                 env
             },
         })
@@ -618,6 +634,24 @@ pub(crate) mod tests {
             "only the OSC 7501 terminal-status switch is injected"
         );
         assert!(result.env_remove.is_empty());
+    }
+
+    /// 显式启动目录下发给 hook（resume 目录的第一退路）；没有显式目录时不下发。
+    #[test]
+    fn explicit_launch_cwd_is_passed_to_the_hook_env() {
+        let mut ctx = context();
+        ctx.adapter_options
+            .insert(crate::LAUNCH_CWD_OPTION.to_string(), json!("/work/app/sub"));
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+        assert_eq!(
+            result
+                .env_inject
+                .get(ANTIGRAVITY_LAUNCH_CWD_ENV)
+                .map(String::as_str),
+            Some("/work/app/sub")
+        );
+        let result = AntigravityAdapter::new().build_command(&context()).unwrap();
+        assert!(!result.env_inject.contains_key(ANTIGRAVITY_LAUNCH_CWD_ENV));
     }
 
     #[test]
