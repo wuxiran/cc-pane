@@ -9,6 +9,8 @@
 //!
 //! 投递（写 PTY、读后端状态、发管道事件、记 metadata）留在桌面端
 //! `src-tauri/src/services/orchestrator_service/`。
+#[cfg(test)]
+mod boundary_tests;
 pub mod directive_queue;
 pub mod pipe;
 pub mod report_delivery_cache;

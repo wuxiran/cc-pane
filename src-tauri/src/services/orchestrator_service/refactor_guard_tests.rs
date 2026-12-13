@@ -104,6 +104,55 @@ fn scanned_tree_covers_declared_modules_only() {
     );
 }
 
+/// docs/121 3.2：report / directive 队列纯逻辑、wait 观测、回执缓存与 pipe 工作空间 id
+/// 只在 `cc_panes_core::orchestration` 里有一份。桌面端再定义一份同名函数 / 类型，
+/// 两边规则就会悄悄分叉。测试辅助（`#[cfg(test)]`）不算生产代码，不受此限。
+#[test]
+fn moved_queue_and_wait_logic_has_a_single_home_in_core() {
+    let production = orchestrator_production_source();
+    for definition in [
+        "fn enqueue_pending_report_at_attempt(",
+        "fn enqueue_pending_report_with_queued_at(",
+        "fn take_pending_reports(",
+        "fn clear_pending_reports(",
+        "fn report_correlation_id(",
+        "fn report_delivery_key(",
+        "fn pending_flush_action(",
+        "fn pending_level_action(",
+        "struct PendingWorkerReport",
+        "struct BoundedReportCache",
+        "fn enqueue_pending_directive(",
+        "fn take_pending_directives(",
+        "fn clear_pending_directives(",
+        "fn prune_expired_pending_directives(",
+        "fn resolve_directive_targets(",
+        "struct PendingDirective",
+        "enum DirectiveKind",
+        "fn observe_wait_status(",
+        "fn wait_for_session_with_query(",
+        "fn normalized_wait_timeout_ms(",
+        "struct WaitForSessionResult",
+        "fn pipe_workspace_id(",
+    ] {
+        assert!(
+            !production.contains(definition),
+            "`{definition}` 又在 orchestrator_service 里定义了一份；它属于 cc_panes_core::orchestration"
+        );
+    }
+    for module in [
+        "cc_panes_core::orchestration::report_queue",
+        "cc_panes_core::orchestration::report_delivery_cache",
+        "cc_panes_core::orchestration::directive_queue",
+        "cc_panes_core::orchestration::wait",
+        "cc_panes_core::orchestration::pipe",
+    ] {
+        assert!(
+            production.contains(module),
+            "orchestrator_service 应经 `{module}` 使用搬进 core 的逻辑"
+        );
+    }
+}
+
 // ============ P0.1 工具目录快照 ============
 
 /// 按生产挂载表 [`MCP_SURFACE_MOUNTS`] 出快照：每个挂载点的工具集合就是
