@@ -118,7 +118,12 @@ pub const ANTIGRAVITY_OSC7501_ENV: &str = "AGY_CLI_OSC7501";
 
 /// 会话环境里的 OSC 7501 开关：用户自己设过（如 `off`）就不覆盖。
 fn osc7501_env() -> Option<(String, String)> {
-    std::env::var_os(ANTIGRAVITY_OSC7501_ENV)
+    osc7501_env_given(std::env::var_os(ANTIGRAVITY_OSC7501_ENV))
+}
+
+/// [`osc7501_env`] 的纯函数部分（测试不依赖开发者自己的环境变量）。
+fn osc7501_env_given(existing: Option<std::ffi::OsString>) -> Option<(String, String)> {
+    existing
         .is_none()
         .then(|| (ANTIGRAVITY_OSC7501_ENV.to_string(), "on".to_string()))
 }
@@ -635,12 +640,22 @@ pub(crate) mod tests {
 
         assert_eq!(result.command, "agy-test");
         assert!(result.args.is_empty());
+        // 只注入 OSC 7501 开关；开发者自己设过 AGY_CLI_OSC7501 时不覆盖（与其取值无关）
         assert_eq!(
             result.env_inject,
-            HashMap::from([("AGY_CLI_OSC7501".to_string(), "on".to_string())]),
+            osc7501_env().into_iter().collect::<HashMap<_, _>>(),
             "only the OSC 7501 terminal-status switch is injected"
         );
         assert!(result.env_remove.is_empty());
+    }
+
+    #[test]
+    fn osc7501_switch_respects_a_user_value() {
+        assert_eq!(
+            osc7501_env_given(None),
+            Some(("AGY_CLI_OSC7501".to_string(), "on".to_string()))
+        );
+        assert_eq!(osc7501_env_given(Some("off".into())), None);
     }
 
     /// 显式启动目录下发给 hook（resume 目录的第一退路）；没有显式目录时不下发。
