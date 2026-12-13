@@ -719,4 +719,44 @@ mod tests {
             }
         );
     }
+
+    /// 补投 report 的寿命与上限按字面值锁住（不经常量）：30 分钟（含整 30 分钟那一刻），
+    /// 每个 leader 32 条，溢出丢最老的。改动要同步 skill 文档与用户可见的 `reportDropped` 语义。
+    #[test]
+    fn pending_report_lifetime_and_cap_match_the_contract() {
+        let now = std::time::Instant::now();
+        let mut map = PendingReportMap::new();
+        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w"), now);
+        let kept = take_pending_reports(
+            &mut map,
+            "leader-s",
+            now + std::time::Duration::from_secs(1_800),
+        );
+        assert_eq!(kept.reports.len(), 1);
+        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w"), now);
+        let gone = take_pending_reports(
+            &mut map,
+            "leader-s",
+            now + std::time::Duration::from_secs(1_801),
+        );
+        assert!(gone.reports.is_empty());
+        assert_eq!(gone.dropped[0].reason, "expired");
+
+        for index in 0..32 {
+            let result = enqueue_pending_report(
+                &mut map,
+                "leader-s",
+                test_pending_report_worker(&format!("w{index}")),
+                now,
+            );
+            assert!(result.dropped.is_empty(), "{index}");
+        }
+        assert_eq!(map["leader-s"].len(), 32);
+        let overflow =
+            enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w32"), now);
+        assert_eq!(overflow.queue_len, 32);
+        assert_eq!(overflow.dropped.len(), 1);
+        assert_eq!(overflow.dropped[0].reason, "queue-overflow");
+        assert_eq!(overflow.dropped[0].report.worker().id, "w0");
+    }
 }

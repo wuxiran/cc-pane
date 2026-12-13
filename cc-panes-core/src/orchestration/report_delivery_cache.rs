@@ -112,4 +112,28 @@ mod tests {
         }
         assert_eq!(cache.receipts.len(), REPORT_CACHE_CAPACITY);
     }
+
+    /// 回执缓存的容量与寿命按字面值锁住（不经常量）：4096 条、24 小时（满 24 小时即失效）。
+    /// 寿命必须长于 30 分钟的补投 TTL，否则排队中的重复投递会被当成新结果。
+    #[test]
+    fn capacity_and_lifetime_match_the_contract() {
+        let now = Instant::now();
+        let mut cache = BoundedReportCache::default();
+        for key in 0..4096usize {
+            assert!(cache.insert(key, now));
+        }
+        assert_eq!(cache.receipts.len(), 4096);
+        assert!(cache.contains(&0, now));
+        assert!(cache.insert(4096, now));
+        assert_eq!(cache.receipts.len(), 4096);
+        assert!(
+            !cache.contains(&1, now),
+            "the least recently used receipt is evicted"
+        );
+
+        let mut cache = BoundedReportCache::default();
+        assert!(cache.insert("receipt", now));
+        assert!(cache.contains(&"receipt", now + Duration::from_secs(86_399)));
+        assert!(!cache.contains(&"receipt", now + Duration::from_secs(86_400)));
+    }
 }

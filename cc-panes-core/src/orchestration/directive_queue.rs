@@ -586,4 +586,48 @@ mod tests {
         let id = leader.id.clone();
         (leader, id)
     }
+
+    /// 补投 directive 的寿命与上限按字面值锁住（不经常量）：30 分钟（含整 30 分钟那一刻），
+    /// 每个目标会话每个类别 32 条（leader 指令与 tab 消息互不挤占）。
+    #[test]
+    fn pending_directive_lifetime_and_per_kind_cap_match_the_contract() {
+        let now = std::time::Instant::now();
+        let mut map = PendingDirectiveMap::new();
+        let directive = test_pending_directive("leader", "worker", "session", "ttl", now);
+        enqueue_pending_directive(&mut map, "session", directive.clone(), now);
+        let kept = take_pending_directives(
+            &mut map,
+            "session",
+            now + std::time::Duration::from_secs(1_800),
+        );
+        assert_eq!(kept.directives.len(), 1);
+        enqueue_pending_directive(&mut map, "session", directive, now);
+        let gone = take_pending_directives(
+            &mut map,
+            "session",
+            now + std::time::Duration::from_secs(1_801),
+        );
+        assert!(gone.directives.is_empty());
+        assert_eq!(gone.discarded[0].reason, "expired");
+
+        for index in 0..32 {
+            let leader =
+                test_pending_directive("leader", "worker", "session", &format!("l{index}"), now);
+            let mut tab = test_pending_directive("", "", "session", &format!("t{index}"), now);
+            tab.kind = DirectiveKind::TabMessage;
+            assert!(enqueue_pending_directive(&mut map, "session", leader, now)
+                .discarded
+                .is_empty());
+            assert!(enqueue_pending_directive(&mut map, "session", tab, now)
+                .discarded
+                .is_empty());
+        }
+        assert_eq!(map["session"].len(), 64);
+        let overflow = test_pending_directive("leader", "worker", "session", "l32", now);
+        let result = enqueue_pending_directive(&mut map, "session", overflow, now);
+        assert_eq!(result.queue_len, 64);
+        assert_eq!(result.discarded.len(), 1);
+        assert_eq!(result.discarded[0].reason, "queue-overflow");
+        assert_eq!(result.discarded[0].directive.message, "message-l0");
+    }
 }
