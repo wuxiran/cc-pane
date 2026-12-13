@@ -1,6 +1,6 @@
 import "@/i18n";
 import type { ReactElement } from "react";
-import { fireEvent, render as rtlRender, screen } from "@testing-library/react";
+import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import { DndContext } from "@dnd-kit/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SortableLayoutTab from "./SortableLayoutTab";
@@ -8,6 +8,7 @@ import { deriveLayoutTypeSummary } from "./layoutTypeSummary";
 import type { LayoutStatusSummary } from "./layoutStatusSummary";
 import { createPanel } from "@/lib/paneTree";
 import { useWorkspacesStore } from "@/stores";
+import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import type { LayoutEntry, PaneNode, Tab } from "@/types";
 
 const render = (ui: ReactElement) => rtlRender(<DndContext>{ui}</DndContext>);
@@ -82,6 +83,22 @@ function renderTab(overrides: {
 describe("SortableLayoutTab", () => {
   beforeEach(() => {
     useWorkspacesStore.setState({ workspaces: [] });
+    usePaneEdgeDropStore.setState({ draggingTab: false, layoutHint: null });
+  });
+
+  // 「正在拖终端 tab」读 usePaneEdgeDropStore 的布尔标志，而不是订阅 useDndContext
+  // （后者每次指针移动都会让每张卡片重渲染）。
+  it("拖终端 tab 期间：非当前布局给候选落点态，当前布局不给", () => {
+    renderTab();
+    expect(screen.getByRole("tab")).not.toHaveAttribute("data-drop-target");
+    act(() => usePaneEdgeDropStore.getState().setDraggingTab(true));
+    expect(screen.getByRole("tab")).toHaveAttribute("data-drop-target", "candidate");
+  });
+
+  it("拖终端 tab 期间当前布局不是候选", () => {
+    usePaneEdgeDropStore.setState({ draggingTab: true });
+    renderTab({ selected: true });
+    expect(screen.getByRole("tab")).not.toHaveAttribute("data-drop-target");
   });
 
   describe("工作空间绑定标签", () => {

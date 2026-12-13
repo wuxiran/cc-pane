@@ -46,7 +46,12 @@ export function isStripLayout(layout: Pick<LayoutEntry, "id" | "kind">, pinnedId
 }
 
 export function stripIdsOf(state: Pick<LayoutGroupState, "layouts" | "pinnedIds">): string[] {
-  return state.layouts.filter((layout) => isStripLayout(layout, state.pinnedIds)).map((layout) => layout.id);
+  return stripLayoutsOf(state).map((layout) => layout.id);
+}
+
+/** 条内布局（去掉星标、固定），原始顺序。 */
+export function stripLayoutsOf<T extends StripLayout>(state: { layouts: readonly T[]; pinnedIds: readonly string[] }): T[] {
+  return state.layouts.filter((layout) => isStripLayout(layout, state.pinnedIds));
 }
 
 /**
@@ -69,19 +74,28 @@ export function resolveLayoutGroups(groups: readonly LayoutGroup[], stripIds: re
   return resolved;
 }
 
-/** 条内 id 的显示顺序：每组成员连续排在该组第一个成员原本的位置。 */
+/** 条内 id 的显示顺序：每组成员连续排在该组第一个成员原本的位置。O(n + Σ成员)。 */
 export function contiguousOrder(stripIds: readonly string[], groups: readonly LayoutGroup[]): string[] {
   const groupOf = new Map<string, LayoutGroup>();
   for (const group of groups) for (const id of group.memberIds) if (!groupOf.has(id)) groupOf.set(id, group);
-  const present = new Set(stripIds);
+  // 每组在条内出现的成员（按条内顺序，去重）
+  const membersOf = new Map<LayoutGroup, string[]>();
+  const seen = new Set<string>();
+  for (const id of stripIds) {
+    const group = groupOf.get(id);
+    if (!group || seen.has(id)) continue;
+    seen.add(id);
+    const members = membersOf.get(group);
+    if (members) members.push(id);
+    else membersOf.set(group, [id]);
+  }
   const emitted = new Set<string>();
   const result: string[] = [];
   for (const id of stripIds) {
     if (emitted.has(id)) continue;
     const group = groupOf.get(id);
-    const ids = group ? stripIds.filter((member) => groupOf.get(member) === group) : [id];
-    for (const member of ids) {
-      if (!present.has(member) || emitted.has(member)) continue;
+    for (const member of group ? membersOf.get(group)! : [id]) {
+      if (emitted.has(member)) continue;
       emitted.add(member);
       result.push(member);
     }
@@ -144,7 +158,8 @@ export function groupOfId(work: WorkingState, layoutId: string): LayoutGroup | n
 
 /** 组成员按当前显示顺序。 */
 export function membersInOrder(work: WorkingState, group: LayoutGroup): string[] {
-  return work.order.filter((id) => group.memberIds.includes(id));
+  const members = new Set(group.memberIds);
+  return work.order.filter((id) => members.has(id));
 }
 
 /** 把布局移出所在组；组只剩 1 个成员时解散（原本就只有 1 个的显式单成员组随之消失）。 */

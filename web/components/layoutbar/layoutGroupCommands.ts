@@ -1,5 +1,5 @@
 // 布局分组命令：从 store 取状态 → 调 layoutGroupModel / layoutStripReorder 纯函数 →
-// 同时写回布局原始顺序（usePanesStore.setLayoutOrder）与分组（useLayoutUiStore）。
+// 同时写回布局原始顺序（usePanesStore.setLayoutOrder）与分组（useLayoutGroupsStore）。
 // 拖放（DndPaneProvider）与右键菜单共用这一层，保证两条路径结果一致。
 import { useEffect, useRef } from "react";
 import { generateId } from "@/lib/paneTree";
@@ -15,12 +15,14 @@ import {
   pruneDeletedLayoutMembers,
   regroup,
   seedLayoutGroups,
+  stripLayoutsOf,
   triageAutoJoinCandidates,
   updateGroup,
   type LayoutGroupChange,
   type LayoutGroupState,
 } from "./layoutGroupModel";
 import { applyLayoutStripDrop, type LayoutDropZone, type LayoutStripDragNode } from "./layoutStripReorder";
+import { buildLayoutStripEntries, groupBoundaryHint } from "./layoutStripGroups";
 
 export function readLayoutGroupState(): LayoutGroupState {
   return {
@@ -94,6 +96,30 @@ export function renameLayoutGroup(groupId: string, name: string): void {
 export function recolorLayoutGroup(groupId: string, color: WorkspaceColor): void {
   const store = useLayoutGroupsStore.getState();
   store.setLayoutGroups(updateGroup(store.layoutGroups, groupId, { color }));
+}
+
+/**
+ * 拖动中的落点提示目标。拖组头到另一组（组头或成员）上时，落点是整组之前 / 之后，
+ * 提示画在那一组的边界上，而不是悬停的那张卡片上。
+ */
+export function layoutDropHintFor(
+  active: LayoutStripDragNode,
+  over: LayoutStripDragNode,
+  overDndId: string,
+  zone: LayoutDropZone,
+): { overId: string; zone: LayoutDropZone } {
+  if (active.kind !== "group" || zone === "merge") return { overId: overDndId, zone };
+  const panes = usePanesStore.getState();
+  const state = readLayoutGroupState();
+  const entries = buildLayoutStripEntries(stripLayoutsOf({ layouts: panes.layouts, pinnedIds: state.pinnedIds }), {
+    currentLayoutId: panes.currentLayoutId,
+    groups: state.groups,
+  });
+  const overGroupId = over.kind === "group"
+    ? over.groupId
+    : entries.find((entry) => entry.type === "layout" && entry.layout.id === over.id && entry.group)?.group?.key;
+  if (!overGroupId || overGroupId === active.groupId) return { overId: overDndId, zone };
+  return groupBoundaryHint(entries, overGroupId, zone);
 }
 
 /**

@@ -12,13 +12,25 @@ export interface LayoutSwitchSection {
   /** 分组 id；null = 未分组段 */
   key: string | null;
   group?: LayoutGroup | null;
+  /** 「已固定」段（固定的布局不归入分组显示） */
+  pinned?: boolean;
   members: LayoutEntry[];
 }
 
-function SectionHeader({ group }: { group: LayoutGroup | null }) {
+function SectionHeader({ group, pinned = false }: { group: LayoutGroup | null; pinned?: boolean }) {
   const { t } = useTranslation("panes");
   const { label, color } = useLayoutGroupAppearance(group);
   const name = group ? label : null;
+  if (pinned) {
+    return (
+      <div
+        className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[length:var(--text-micro)] font-semibold"
+        style={{ color: "var(--app-text-tertiary)" }}
+      >
+        <span className="truncate">{t("layoutsPinned")}</span>
+      </div>
+    );
+  }
   return (
     <div
       className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[length:var(--text-micro)] font-semibold"
@@ -49,7 +61,7 @@ export default function LayoutSwitchList({
     <div role="listbox" className="flex flex-col">
       {sections.map((section) => (
         <div key={section.key ?? "\u0000ungrouped"} role="group">
-          {hideHeaders ? null : <SectionHeader group={section.group ?? null} />}
+          {hideHeaders ? null : <SectionHeader group={section.group ?? null} pinned={section.pinned} />}
           {section.members.map((layout) => {
             const current = layout.id === currentLayoutId;
             const tree = current ? liveRootPane : layout.rootPane;

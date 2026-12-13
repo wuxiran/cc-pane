@@ -231,6 +231,33 @@ describe("DndPaneProvider", () => {
     expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"] }]);
   });
 
+  it("the drop hint is also updated from onDragOver (no one-frame lag when the target changes)", () => {
+    seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragOver(layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 150));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "merge" });
+  });
+
+  it("dragging a group chip over another group's member shows the hint at that whole group's boundary", () => {
+    seedStrip([{ id: "g1", memberIds: ["l1"] }, { id: "g2", memberIds: ["l2", "l3"] }]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "l2", "layout", 110));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "layout-group:g2", zone: "before" });
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "l2", "layout", 180));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l3", zone: "after" });
+    // 组头右半：整组之后，同样画在组尾
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "layout-group:g1", type: "layout-group" }, "layout-group:g2", "layout-group", 180));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l3", zone: "after" });
+  });
+
   it("drag cancel clears the layout drop hint without changing order", () => {
     const setLayoutOrder = seedStrip([]);
     render(<DndPaneProvider>{null}</DndPaneProvider>);

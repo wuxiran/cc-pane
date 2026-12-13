@@ -28,8 +28,22 @@ describe("buildLayoutStripEntries", () => {
 
 describe("groupLayoutsForMenu", () => {
   it("按手动分组分段，未分组的放最后", () => {
-    const sections = groupLayoutsForMenu(state.layouts as never, state.groups);
+    const sections = groupLayoutsForMenu(state.layouts as never, state.groups, []);
     expect(sections.map((section) => [section.key, section.members.map((item) => item.id)]))
       .toEqual([["fe", ["a", "d", "e"]], [null, ["b", "c"]]]);
+  });
+
+  it("分段按各组第一个成员在实际布局顺序里的位置排（整组拖动后随之变化），不按存储顺序", () => {
+    const layouts = [layout("c"), layout("d"), layout("a"), layout("b"), layout("x")];
+    const sections = groupLayoutsForMenu(layouts as never, [group("ab", ["a", "b"]), group("cd", ["c", "d"])], []);
+    expect(sections.map((section) => [section.key, section.members.map((item) => item.id)]))
+      .toEqual([["cd", ["c", "d"]], ["ab", ["a", "b"]], [null, ["x"]]]);
+  });
+
+  it("固定的布局单独成「已固定」段（放最前），不出现在所属分组里；只剩固定成员的组不成段", () => {
+    const layouts = [layout("a"), layout("p"), layout("b"), layout("q"), layout("x")];
+    const sections = groupLayoutsForMenu(layouts as never, [group("g", ["a", "p", "b"]), group("only-pinned", ["q"])], ["p", "q"]);
+    expect(sections.map((section) => [section.key, section.pinned ?? false, section.members.map((item) => item.id)]))
+      .toEqual([["pinned", true, ["p", "q"]], ["g", false, ["a", "b"]], [null, false, ["x"]]]);
   });
 });

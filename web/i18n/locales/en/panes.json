@@ -776,6 +776,7 @@
   "searchLayouts": "Search layouts",
   "noMatchingLayouts": "No matching layouts",
   "layoutsUngrouped": "Ungrouped",
+  "layoutsPinned": "Pinned",
   "pinLayout": "Pin",
   "unpinLayout": "Unpin",
   "pinnedLayoutsToRight": "Move pinned to the right",
