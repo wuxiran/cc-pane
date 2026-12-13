@@ -10,12 +10,20 @@ import {
   type StorageHealthSnapshot,
 } from "@/services/storageHealthService";
 
+/** 健康查询最多尝试几次（含首次）。 */
+export const STORAGE_HEALTH_MAX_ATTEMPTS = 3;
+/** 第 n 次失败后等待 `BASE * 2^(n-1)` 毫秒再试。 */
+export const STORAGE_HEALTH_RETRY_BASE_MS = 1_000;
+
 /**
  * 主库/记忆库退回内存库时的常驻告警。
  *
  * 后端为了让 app 还能打开会改用内存库，但内存库退出即整体丢弃——此前只写一行
  * error 日志，用户会白干一整天。这里用 danger 横幅钉在顶部，没有关闭叉，
  * 只能点「我知道了」确认（确认只在本次运行内生效，下次启动仍降级会再出现）。
+ * 文案按组件说明丢什么（主库记录 / 记忆），不声称项目文件会丢。
+ *
+ * 健康查询失败时按指数退避重试有限次；仍失败就保持隐藏并记 error 日志。
  */
 export default function StorageFallbackBanner() {
   const { t } = useTranslation("common");
@@ -24,16 +32,30 @@ export default function StorageFallbackBanner() {
 
   useEffect(() => {
     let cancelled = false;
-    storageHealthService
-      .getStorageHealth()
-      .then((snapshot) => {
-        if (!cancelled) setHealth(snapshot);
-      })
-      .catch((error: unknown) => {
-        console.error("[storage-health] failed to query storage health", error);
-      });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (n: number) => {
+      storageHealthService
+        .getStorageHealth()
+        .then((snapshot) => {
+          if (!cancelled) setHealth(snapshot);
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          if (n >= STORAGE_HEALTH_MAX_ATTEMPTS) {
+            console.error(
+              `[storage-health] failed to query storage health after ${n} attempts; banner stays hidden`,
+              error,
+            );
+            return;
+          }
+          console.warn(`[storage-health] query attempt ${n} failed, retrying`, error);
+          timer = setTimeout(() => attempt(n + 1), STORAGE_HEALTH_RETRY_BASE_MS * 2 ** (n - 1));
+        });
+    };
+    attempt(1);
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, []);
 
@@ -61,12 +83,15 @@ export default function StorageFallbackBanner() {
         {health.fallbacks.map((fallback) => (
           <li
             key={`${fallback.component}:${fallback.path}`}
+            data-component={fallback.component}
             className={alertBannerDescClass}
           >
             <span className="font-medium text-[var(--app-text-primary)]">
               {t(`storageFallback.component.${fallback.component}`)}
             </span>
             {": "}
+            {t(`storageFallback.loss.${fallback.component}`)}
+            <br />
             <code className="break-all">{fallback.path}</code>
             {" — "}
             <span className="break-all">{fallback.error}</span>
