@@ -294,6 +294,16 @@ orchestrator_service/
 
 **留给 2.4–2.6**：browser 往返可直接用 `state.ui.query_frontend(FrontendQuery { target: Some(events::MAIN_WINDOW), on_emit_error: OnEmitError::Abort, .. }, &event)`，事件名请加进 `ports::events`；2.6 去掉 `app_handle` 时，`start()` 里的端口构造就是组合根，`AppState::for_test` 直接塞 `RecordingUi`/`RecordingNotifier`/`LateServices`（用 `Late::new(|| None)` 或测试槽位）。
 
+**审阅后补充（Codex 审阅 "Approve with nits"，新增提交，不改历史；1074 → 1091 测试）**：
+- S1 `RecordingUi` 的自动应答 / 丢弃发送端只针对本次 payload 的 `requestId`/`deliveryId`；新增 `reply(id)`、`fail_emits_for(id)`。补并发关联测试：逆序应答各拿各的、错误 id / 重复应答不影响另一个、一个超时或 Abort 发送失败不动另一个的 pending。
+- S2 抽出 `tab_messaging::query_tab_locations_for_enrich`（list_sessions 与派发方标签解析共用 2 秒），超时断言一律用字面值（1500ms / 2s / 5s / 180s），AI 面板发送失败断言零虚拟时间（Abort）。
+- S3 `bots-changed` 只剩 `bot_service::emit_changed_via(emit 闭包)` 一份策略，`emit_changed(&AppHandle)` 与端口路径 `bot_tools::emit_bots_changed` 都委托它；`ports::events` 不再登记 `BOTS_CHANGED`。上表 2.1 行「复刻」一句已过时。
+- S4 REST 通知抽出 `rest_trigger_notification`，测试直接调它，默认 `"api"` 不由测试传入。**TODO（2.6）**：`LateServices` 的生产接线测试（`build_router` 时 McpHubService 的解析时机等）等 `AppState::for_test` 落地再补。
+- S5 固定 JSON 契约：`plan-recorded`（抽 `plan_recorded_payload`）、AI 面板 close（抽 `ai_panel_closed_event`）、状态事件手写期望文本、history-updated 原始文本、`TaskDispatchStatusResponse` 顶层键名、`McpLaunchTaskParams` 的 `serde(skip)` 内部字段 / 默认值 / 无 snake_case 别名。
+- I1 端口 `emit`/`emit_to`/`announce_launch` 先按 Tauri 规则校验事件名再序列化，序列化失败文本为 `tauri::Error::Json` 的 `JSON error: …`。
+- I3 测试拆到 `ports_tests.rs`（`ports.rs` 内 `#[path]` 子模块）与 `test_support_recording.rs`（经 `test_support::*` 再导出）。
+- 变异检查（确认失败后已还原）：假实现改回「应答全部 pending」、逆序测试互换 id、`SESSION_ENRICH_TIMEOUT` 2→5 s、`AI_PANEL_DELIVERY_TIMEOUT_MS` 1500→5000、AI 面板 `Abort`→`KeepWaiting`、REST `"api"`→`"mcp"`，各自都有测试失败。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
