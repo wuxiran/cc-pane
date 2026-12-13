@@ -27,9 +27,20 @@
 //!   自定义地址用 `GOOGLE_GEMINI_BASE_URL`（CHANGELOG）。
 //! - 默认登录 → 不加参数，用 agy 自己在 `~/.gemini` 里的登录。
 //!
+//! 多目录（workspace）：工作空间启动时 cwd 是工作空间根，项目路径经 `--add-dir` 加进工作区
+//! （与 Claude 同口径；1.5.22 实测 `--add-dir` 可重复，hook 输入的 `workspacePaths` 列出全部目录）。
+//!
+//! 推理强度（`--effort low|medium|high|xhigh|max`）：档位**按模型而定**，传了当前模型没有的档位
+//! agy 直接退出（1.5.22 实测 `--effort xhigh` + Gemini 4 Carbon →
+//! `gemini-4-carbon has no "xhigh" effort (available: low, medium, high)`，exit 1）。
+//! `--effort` 不带 `--model` 时作用于用户在 agy 里选中的模型（CHANGELOG），选中的模型记在
+//! `<gemini 目录>/antigravity-cli/settings.json` 的 `model`（显示名，如 `Gemini 4 Carbon (Medium)`）。
+//! 按 `agy models`（2026-12）的目录把请求档位**向下收敛**到该模型支持的最高档：
+//! Neon / Hydrogen 有 low..xhigh；Carbon、Claude Opus / Sonnet 有 low..high；Orchestrator 没有档位
+//! （不传）；认不出的模型按 low..high 收敛（默认模型 Carbon 的档位，最不容易崩）。
+//!
 //! 仍然不接：
-//! - `--model` / `--effort`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让
-//!   启动直接失败。
+//! - `--model`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让启动直接失败。
 //! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）、hooks、
 //!   `--append-system-prompt` 类能力（agy 无对应 flag）。
 //! - MCP：**1.5.22 实测只读全局 `<gemini 目录>/config/mcp_config.json`**，工作区
@@ -91,6 +102,49 @@ pub fn antigravity_provider_args(provider: Option<&crate::CliProvider>) -> Vec<S
     Vec::new()
 }
 
+/// 推理强度 flag（`agy --help`：`--effort low|medium|high|xhigh|max`，档位按模型而定）。
+pub const ANTIGRAVITY_EFFORT_FLAG: &str = "--effort";
+
+/// 从低到高的全部档位（`agy --help` 的枚举顺序）。
+const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// 某个模型支持的档位上限（含）在 [`EFFORT_LEVELS`] 里的下标；None = 该模型没有档位。
+///
+/// 依据 `agy models`（1.5.22，2026-12）：`gemini-4-neon-*` / `gemini-4-hydrogen-*` 有 low..xhigh，
+/// `gemini-4-carbon-*`、`claude-opus-5-5-*`、`claude-sonnet-5-5-*` 有 low..high，
+/// `gemini-pro-orchestrator*` 没有档位变体。认不出的按 low..high（默认模型 Carbon 的档位）。
+fn effort_ceiling_for_model(model: Option<&str>) -> Option<usize> {
+    let model = model.unwrap_or_default().to_ascii_lowercase();
+    if model.contains("orchestrator") {
+        None
+    } else if model.contains("neon") || model.contains("hydrogen") {
+        Some(3)
+    } else {
+        Some(2)
+    }
+}
+
+/// 请求档位收敛到模型支持的最高档：`xhigh` / `max` 在只有 low..high 的模型上落成 `high`；
+/// 模型没有档位（Orchestrator）或请求无效时返回 None（不传 `--effort`，传了 agy 会直接退出）。
+pub fn antigravity_effort_for_model(requested: &str, model: Option<&str>) -> Option<&'static str> {
+    let requested = EFFORT_LEVELS
+        .iter()
+        .position(|level| level.eq_ignore_ascii_case(requested.trim()))?;
+    let ceiling = effort_ceiling_for_model(model)?;
+    Some(EFFORT_LEVELS[requested.min(ceiling)])
+}
+
+/// 用户在 agy 里选中的模型（`<gemini 目录>/antigravity-cli/settings.json` 的 `model`）。
+fn selected_model(provider: Option<&crate::CliProvider>) -> Option<String> {
+    let dir = crate::antigravity_mcp::gemini_dir(provider)?;
+    let raw = std::fs::read_to_string(dir.join("antigravity-cli").join("settings.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    settings
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
 /// 登录账号的 `--gemini_dir` 目录（换掉 `~/.gemini`）；没有时 None。全局 MCP 配置跟着它走
 /// （[`crate::antigravity_mcp::gemini_dir`]）。
 pub(crate) fn gemini_dir_override(provider: Option<&crate::CliProvider>) -> Option<&str> {
@@ -99,6 +153,15 @@ pub(crate) fn gemini_dir_override(provider: Option<&crate::CliProvider>) -> Opti
         .as_deref()
         .map(str::trim)
         .filter(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_file())
+}
+
+/// 工作空间启动时要 `--add-dir` 的项目目录：有工作空间路径、且项目路径不是启动目录本身。
+fn workspace_project_dir(ctx: &CliAdapterContext) -> Option<&str> {
+    ctx.workspace_path
+        .as_deref()
+        .filter(|workspace| !workspace.trim().is_empty())?;
+    let project = ctx.project_path.trim();
+    (!project.is_empty() && project != ctx.launch_dir()).then_some(project)
 }
 
 pub struct AntigravityAdapter {
@@ -129,7 +192,8 @@ impl AntigravityAdapter {
                 supports_mcp: true,
                 // agy 无 --append-system-prompt 类 flag
                 supports_system_prompt: false,
-                supports_workspace: false,
+                // 工作空间启动：项目路径经 `--add-dir` 加进工作区
+                supports_workspace: true,
                 supports_project_hooks: false,
                 supports_issued_session_id: false,
                 supports_rpc: false,
@@ -138,8 +202,8 @@ impl AntigravityAdapter {
                 supports_yolo: true,
                 // 编排启动链路未实机验证
                 supports_orchestrated_launch: false,
-                // --effort 档位按模型而定，v1 不透传（见模块头）
-                supports_effort_option: false,
+                // --effort，按选中模型收敛档位（见模块头）
+                supports_effort_option: true,
                 supports_verbose_option: false,
                 supports_max_turns_option: false,
                 compatible_provider_types: vec!["gemini".into()],
@@ -197,6 +261,28 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(ANTIGRAVITY_YOLO_FLAG.to_string());
         }
 
+        if let Some(requested) = crate::effort_from_options(&ctx.adapter_options) {
+            let model = selected_model(ctx.provider.as_ref());
+            match antigravity_effort_for_model(&requested, model.as_deref()) {
+                Some(level) => {
+                    args.push(ANTIGRAVITY_EFFORT_FLAG.to_string());
+                    args.push(level.to_string());
+                }
+                None => info!(
+                    session_id = %ctx.session_id,
+                    requested = %requested,
+                    model = ?model,
+                    "antigravity: selected model has no effort levels, --effort skipped"
+                ),
+            }
+        }
+
+        // 多目录：工作空间启动时 cwd 是工作空间根，项目路径加进工作区（同 Claude）。
+        if let Some(project_dir) = workspace_project_dir(ctx) {
+            args.push("--add-dir".to_string());
+            args.push(project_dir.to_string());
+        }
+
         // 技能挂载（docs/110 批 1）：`--add-dir` 把目录加进工作区（antigravity.google/docs/cli/
         // reference），agy 读每个工作区根下的 `.agents/skills/<name>/`（docs/skills），故 staging
         // 里摆一份 `.agents/skills`。
@@ -225,7 +311,7 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(prompt.to_string());
         }
 
-        // model / effort / append_system_prompt 有意不消费（见模块头），
+        // model / append_system_prompt 有意不消费（见模块头），
         // 静默忽略好过拼出 agy 不认的参数导致启动即崩。
 
         // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
@@ -340,9 +426,9 @@ mod tests {
         let mut ctx = context();
         ctx.append_system_prompt = Some("Follow the repository instructions".to_string());
         ctx.adapter_options
-            .insert("effort".to_string(), json!("high"));
-        ctx.adapter_options
             .insert("__ccpanesModelId".to_string(), json!("some-model"));
+        ctx.adapter_options
+            .insert("effort".to_string(), json!("default"));
 
         let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
 
@@ -446,6 +532,101 @@ mod tests {
     }
 
     #[test]
+    fn effort_clamps_to_the_selected_models_levels() {
+        let carbon = Some("Gemini 4 Carbon (Medium)");
+        assert_eq!(antigravity_effort_for_model("low", carbon), Some("low"));
+        assert_eq!(antigravity_effort_for_model("HIGH", carbon), Some("high"));
+        assert_eq!(antigravity_effort_for_model("xhigh", carbon), Some("high"));
+        assert_eq!(antigravity_effort_for_model("max", carbon), Some("high"));
+
+        let neon = Some("Gemini 4 Neon (High)");
+        assert_eq!(antigravity_effort_for_model("xhigh", neon), Some("xhigh"));
+        assert_eq!(antigravity_effort_for_model("max", neon), Some("xhigh"));
+        let hydrogen = Some("gemini-4-hydrogen-low");
+        assert_eq!(antigravity_effort_for_model("max", hydrogen), Some("xhigh"));
+
+        let claude = Some("Claude Opus 5.5 (Low)");
+        assert_eq!(antigravity_effort_for_model("max", claude), Some("high"));
+
+        // Orchestrator 没有档位变体：传了会让 agy 直接退出
+        assert_eq!(
+            antigravity_effort_for_model("high", Some("Orchestrator (Carbon)")),
+            None
+        );
+        // 读不到选中模型：按默认模型 Carbon 的 low..high 收敛
+        assert_eq!(antigravity_effort_for_model("max", None), Some("high"));
+        assert_eq!(antigravity_effort_for_model("turbo", None), None);
+    }
+
+    fn login_provider_with_model(dir: &std::path::Path, model: &str) -> crate::CliProvider {
+        let settings_dir = dir.join("antigravity-cli");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        std::fs::write(
+            settings_dir.join("settings.json"),
+            serde_json::to_string(&json!({ "model": model })).unwrap(),
+        )
+        .unwrap();
+        gemini_provider(Some(&dir.to_string_lossy()))
+    }
+
+    #[test]
+    fn effort_option_reads_the_selected_model_from_the_account_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context();
+        ctx.provider = Some(login_provider_with_model(
+            dir.path(),
+            "Gemini 4 Neon (High)",
+        ));
+        ctx.adapter_options
+            .insert("effort".to_string(), json!("max"));
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert_eq!(
+            &result.args[2..],
+            &["--effort".to_string(), "xhigh".to_string()]
+        );
+    }
+
+    #[test]
+    fn effort_option_is_dropped_for_models_without_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context();
+        ctx.provider = Some(login_provider_with_model(
+            dir.path(),
+            "Orchestrator (Carbon)",
+        ));
+        ctx.adapter_options
+            .insert("effort".to_string(), json!("high"));
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert!(!result.args.iter().any(|arg| arg == "--effort"));
+    }
+
+    #[test]
+    fn workspace_launch_adds_the_project_directory() {
+        let mut ctx = context();
+        ctx.workspace_path = Some("/ws".to_string());
+        ctx.project_path = "/ws/app".to_string();
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert_eq!(result.args, vec!["--add-dir", "/ws/app"]);
+    }
+
+    #[test]
+    fn workspace_launch_in_the_project_directory_adds_nothing() {
+        let mut ctx = context();
+        ctx.workspace_path = Some("/ws".to_string());
+        ctx.project_path = "/ws".to_string();
+
+        let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+
+        assert!(result.args.is_empty());
+    }
+
+    #[test]
     fn capabilities_match_v1_integration_surface() {
         let adapter = AntigravityAdapter::new();
         let info = adapter.info();
@@ -461,13 +642,13 @@ mod tests {
         // 全局 `~/.gemini/config/mcp_config.json` 注入
         assert!(caps.supports_mcp);
         assert!(!caps.supports_system_prompt);
-        assert!(!caps.supports_workspace);
+        assert!(caps.supports_workspace);
         assert!(!caps.supports_project_hooks);
         assert!(!caps.supports_issued_session_id);
         assert!(!caps.supports_rpc);
         assert!(!caps.supports_structured_result);
         assert!(!caps.supports_orchestrated_launch);
-        assert!(!caps.supports_effort_option);
+        assert!(caps.supports_effort_option);
         assert!(!caps.supports_verbose_option);
         assert!(!caps.supports_max_turns_option);
         assert_eq!(caps.compatible_provider_types, vec!["gemini".to_string()]);
