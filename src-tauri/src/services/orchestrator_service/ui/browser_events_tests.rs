@@ -279,3 +279,102 @@ fn close_sync_failure_is_reported_after_view_closed() {
     );
     assert_eq!(browser.closed().len(), 1);
 }
+
+// ============ 阶段 2.6：经 AppState::for_test 走真实 MCP 工具方法 ============
+
+fn browser_test_app() -> TestApp {
+    AppState::for_test(Arc::new(DirectiveTestBackend::default()))
+}
+
+/// `open_browser_tab` 工具：事件发给主窗口、带上本次 requestId；前端应答里的**实际** tabId
+/// （复用已有标签时与预分配的不同）决定补建哪个 webview、工具结果回哪个 tabId。
+#[tokio::test(start_paused = true)]
+async fn open_browser_tab_tool_uses_actual_reply_tab_id_end_to_end() {
+    let app = browser_test_app();
+    app.ui.reply_with(r#"{"tabId":"tab-actual"}"#);
+    let params: McpOpenBrowserTabParams =
+        serde_json::from_value(serde_json::json!({ "url": URL })).expect("params");
+
+    let output = McpToolHandler::new(app.state.clone())
+        .open_browser_tab(Parameters(params), Extensions::default())
+        .await;
+
+    let emitted = app.ui.emitted();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].event, events::OPEN_BROWSER_TAB);
+    assert_eq!(emitted[0].target.as_deref(), Some(events::MAIN_WINDOW));
+    let payload = emitted[0].payload();
+    let request_id = payload["requestId"]
+        .as_str()
+        .expect("requestId")
+        .to_string();
+    assert_eq!(emitted[0].pending_at_emit, vec![request_id]);
+    let pre_allocated = payload["tabId"].as_str().expect("tabId").to_string();
+    assert_ne!(pre_allocated, "tab-actual");
+    assert_eq!(payload["url"], URL);
+
+    // 前端没建 webview：宽限期满后按实际 tabId 补建，结果也回实际 tabId。
+    assert_eq!(
+        app.browser.ensured.lock().unwrap().clone(),
+        vec![("tab-actual".to_string(), URL.to_string())]
+    );
+    let result: serde_json::Value = serde_json::from_str(&output).expect("json result");
+    assert_eq!(result["success"], true);
+    assert_eq!(result["tabId"], "tab-actual");
+    assert_eq!(result["url"], URL);
+    assert_eq!(result["background"], true);
+    assert!(app.ui.pending_ids().is_empty());
+}
+
+/// 前端已按实际 tabId 建好 webview：不补建，结果不带 background。
+#[tokio::test(start_paused = true)]
+async fn open_browser_tab_tool_skips_backfill_when_frontend_view_exists() {
+    let app = browser_test_app();
+    app.browser
+        .frontend_views
+        .lock()
+        .unwrap()
+        .push("tab-actual".to_string());
+    app.ui.reply_with(r#"{"tabId":"tab-actual"}"#);
+    let params: McpOpenBrowserTabParams =
+        serde_json::from_value(serde_json::json!({ "url": URL })).expect("params");
+
+    let output = McpToolHandler::new(app.state.clone())
+        .open_browser_tab(Parameters(params), Extensions::default())
+        .await;
+
+    assert!(app.browser.ensured.lock().unwrap().is_empty());
+    let result: serde_json::Value = serde_json::from_str(&output).expect("json result");
+    assert_eq!(result["tabId"], "tab-actual");
+    assert!(result.get("background").is_none());
+}
+
+/// `browser_close` 工具：关原生视图，成功后同步主窗口；关闭失败不发事件。
+#[test]
+fn browser_close_tool_closes_view_then_syncs_main_window_end_to_end() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let app = browser_test_app();
+    let params: McpBrowserTabParams =
+        serde_json::from_value(serde_json::json!({ "tabId": "tab-9" })).expect("params");
+    let output =
+        runtime.block_on(McpToolHandler::new(app.state.clone()).browser_close(Parameters(params)));
+
+    assert_eq!(output, r#"{"success":true,"tabId":"tab-9"}"#);
+    assert_eq!(app.browser.closed.lock().unwrap().clone(), vec!["tab-9"]);
+    let emitted = app.ui.emitted();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].event, events::CLOSE_BROWSER_TAB);
+    assert_eq!(emitted[0].target.as_deref(), Some(events::MAIN_WINDOW));
+    assert_eq!(emitted[0].payload_json, r#"{"tabId":"tab-9"}"#);
+
+    let failing = browser_test_app();
+    *failing.browser.close_error.lock().unwrap() = Some("unknown browser tab".to_string());
+    let params: McpBrowserTabParams =
+        serde_json::from_value(serde_json::json!({ "tabId": "tab-9" })).expect("params");
+    let output = runtime
+        .block_on(McpToolHandler::new(failing.state.clone()).browser_close(Parameters(params)));
+    assert_eq!(output, "错误: unknown browser tab");
+    assert!(failing.ui.emitted().is_empty());
+}

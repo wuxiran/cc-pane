@@ -11,6 +11,12 @@
 
 #[path = "orchestrator_service/ui/ai_panel.rs"]
 mod ai_panel;
+#[cfg(test)]
+#[path = "orchestrator_service/app_state_tests.rs"]
+mod app_state_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/app_state_wiring_tests.rs"]
+mod app_state_wiring_tests;
 #[path = "orchestrator_service/bot_tools.rs"]
 mod bot_tools;
 #[path = "orchestrator_service/ui/browser_control.rs"]
@@ -87,6 +93,9 @@ mod task_status;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support.rs"]
 mod test_support;
+#[cfg(test)]
+#[path = "orchestrator_service/test_support_app_state.rs"]
+mod test_support_app_state;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support_recording.rs"]
 mod test_support_recording;

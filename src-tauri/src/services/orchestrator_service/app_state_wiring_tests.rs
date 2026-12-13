@@ -1,0 +1,220 @@
+//! 阶段 2.6：生产接线测试——`build_router` 的路由与子路由挂载、REST 通知的默认 source、
+//! `LateServices` 的解析时机与回退（§4.1e S4 留下的 TODO）。全部基于 `AppState::for_test`。
+use super::test_support::*;
+use super::*;
+use axum::body::Body;
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+
+fn stub_bridge(tag: &'static str) -> Router {
+    Router::new().route("/ping", get(move || async move { tag }))
+}
+
+fn router_with(state: AppState, bridge: BridgeSubRouters) -> Router {
+    let heavy_jobs = Arc::new(crate::services::HeavyJobGateState::new(
+        state.token.clone(),
+        Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
+    ));
+    build_router(state, heavy_jobs, bridge)
+}
+
+fn test_router(state: AppState) -> Router {
+    router_with(
+        state,
+        BridgeSubRouters {
+            acp: stub_bridge("acp"),
+            mesh: stub_bridge("mesh"),
+            automations: stub_bridge("automations"),
+            provider_export: stub_bridge("provider-export"),
+        },
+    )
+}
+
+async fn send(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn test_app() -> TestApp {
+    AppState::for_test(Arc::new(DirectiveTestBackend::default()))
+}
+
+/// `start()` 交进来的四个桥子路由挂在原来的前缀上，各归各位。
+#[tokio::test]
+async fn build_router_mounts_bridge_sub_routers_at_their_prefixes() {
+    let app = test_app();
+    let router = test_router(app.state.clone());
+    for (prefix, tag) in [
+        ("/acp", "acp"),
+        ("/mesh", "mesh"),
+        ("/automations", "automations"),
+        ("/provider-export", "provider-export"),
+    ] {
+        let (status, body) = send(&router, "GET", &format!("{prefix}/ping"), None).await;
+        assert_eq!(status, StatusCode::OK, "{prefix}");
+        assert_eq!(body, tag, "{prefix} 挂错了子路由");
+    }
+}
+
+/// REST `/api/notifications/trigger` 经路由走到通知端口：没给 source 时默认 `"api"`，
+/// 给了就原样保留；端口报错时 400 并带原错误串。
+#[tokio::test]
+async fn rest_trigger_notification_defaults_source_to_api_through_router() {
+    let app = test_app();
+    let router = test_router(app.state.clone());
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/api/notifications/trigger",
+        Some(serde_json::json!({ "kind": "info", "title": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(
+        &router,
+        "POST",
+        "/api/notifications/trigger",
+        Some(serde_json::json!({ "kind": "info", "title": "hi", "source": "ctl" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        app.notifier.calls.lock().unwrap().clone(),
+        vec![
+            NotifierCall::Trigger {
+                kind: "info".to_string(),
+                source: Some("api".to_string()),
+            },
+            NotifierCall::Trigger {
+                kind: "info".to_string(),
+                source: Some("ctl".to_string()),
+            },
+        ]
+    );
+
+    *app.notifier.trigger_error.lock().unwrap() = Some("notifications disabled".to_string());
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/api/notifications/trigger",
+        Some(serde_json::json!({ "kind": "info", "title": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"],
+        "notifications disabled"
+    );
+}
+
+/// 每个惰性服务解析时记一笔名字；全部返回「未注册」。
+fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServices {
+    macro_rules! late {
+        ($name:literal) => {{
+            let log = log.clone();
+            ports::Late::new(move || {
+                log.lock().unwrap().push($name);
+                None
+            })
+        }};
+    }
+    ports::LateServices {
+        workflow: late!("workflow"),
+        bots: late!("bots"),
+        acp_chat: late!("acp_chat"),
+        bot_mesh: late!("bot_mesh"),
+        transfer: late!("transfer"),
+        device_tokens: late!("device_tokens"),
+        github_cli: late!("github_cli"),
+        cursor_bridge_hub: late!("cursor_bridge_hub"),
+        notify_popup: late!("notify_popup"),
+        heavy_job_gate: late!("heavy_job_gate"),
+        heavy_command_recorder: late!("heavy_command_recorder"),
+        session_index: late!("session_index"),
+        mcp_hub: late!("mcp_hub"),
+    }
+}
+
+/// 构造 AppState 不解析任何惰性服务；`build_router` 只解析 McpHubService，且只解析一次
+/// （缺失时就地自建回退，不写回解析器）；之后的请求不再解析。
+#[tokio::test]
+async fn build_router_resolves_only_mcp_hub_once() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut app = test_app();
+    app.state.late_services = logging_late_services(&log);
+    let state = app.state.clone();
+    assert!(log.lock().unwrap().is_empty(), "构造期不解析");
+
+    let router = test_router(state);
+    assert_eq!(log.lock().unwrap().clone(), vec!["mcp_hub"]);
+
+    let (status, _) = send(&router, "GET", "/api/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = send(
+        &router,
+        "GET",
+        cc_panes_core::services::mcp_hub::HUB_PATH,
+        None,
+    )
+    .await;
+    assert_eq!(
+        log.lock().unwrap().clone(),
+        vec!["mcp_hub"],
+        "请求期不再解析"
+    );
+}
+
+/// McpHubService：已注册就用注册的那一份（与资源库 Hub 卡片共用缓存）；尚未注册时
+/// `build_router` 就地自建回退，之后注册的不影响已建好的路由，但下一次解析能拿到。
+#[tokio::test]
+async fn build_router_uses_registered_mcp_hub_else_builds_fallback() {
+    let slot: LateSlot<cc_panes_core::services::McpHubService> = LateSlot::default();
+    let mut app = test_app();
+    app.state.late_services.mcp_hub = slot.late();
+    let hub = Arc::new(cc_panes_core::services::McpHubService::new(
+        app.state.shared_mcp_service.clone(),
+    ));
+
+    // 尚未注册：回退自建；之后再注册，已建路由不再回头解析。
+    let fallback_router = test_router(app.state.clone());
+    assert_eq!(slot.resolutions(), 1);
+    slot.register(hub.clone());
+    let before = Arc::strong_count(&hub);
+    let _ = send(
+        &fallback_router,
+        "GET",
+        cc_panes_core::services::mcp_hub::HUB_PATH,
+        None,
+    )
+    .await;
+    assert_eq!(slot.resolutions(), 1);
+    assert_eq!(Arc::strong_count(&hub), before, "已建路由用的是回退实例");
+
+    // 注册之后再建：解析器现查，拿到并持有注册的那一份（不是又自建一个）。
+    let registered_router = test_router(app.state.clone());
+    assert_eq!(slot.resolutions(), 2);
+    assert!(
+        Arc::strong_count(&hub) > before,
+        "路由必须持有已注册的 McpHubService"
+    );
+    drop(registered_router);
+    assert_eq!(Arc::strong_count(&hub), before);
+}
