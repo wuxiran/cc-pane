@@ -105,6 +105,11 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 # 门禁路由测试用 `ServiceExt::oneshot` 直打 Router，不起端口。
 tower = "0.5"
+# orchestrator 拆分护栏的源码扫描器：按模块声明解析源文件、剔除注释与 #[cfg(test)] 项、
+# 从 AST 取 REST 路由清单与 #[tool] 声明。span-locations 用来按字节区间剔除测试项。
+# 两者都已在 Cargo.lock 中（proc-macro 依赖链），不引入新包。
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.38.2"
