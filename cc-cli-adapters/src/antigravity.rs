@@ -9,7 +9,10 @@
 //! - `--dangerously-skip-permissions` → YOLO；`-i, --prompt-interactive <prompt>` 带初始 prompt
 //!   进交互会话（`-p` 是 headless print，跑完即退，**不能**当初始 prompt）；
 //!   `--conversation <id>` 续接会话（未知 id 只警告 `conversation ... not found` 并照常启动）。
-//!   cc-pane 没有 agy 会话 id 的捕获来源，`supports_resume` 保持 false。
+//!   会话 id 不能预先发号（未知 id 只警告），由 SessionStart hook 的 `conversationId` 回报
+//!   （[`crate::antigravity_hooks`]，来源 `hook`）；2026-12-13 实测 `--conversation <id>` 续接后
+//!   模型记得上一轮内容。续接的会话**不再触发 SessionStart**（`-p` 续接只触发 PreInvocation /
+//!   Stop，交互续接一个 hook 都不触发），续接会话的状态只靠 OSC 7501。
 //! - `--add-dir <dir>`：把目录加进工作区（日志 `workspaceDirs=[项目, staging]`）。
 //! - `--settings <json|文件>`：本次会话的设置，不落盘。
 //! - 数据目录：一律 `$HOME/.gemini`（`config/`、`antigravity-cli/` 含会话历史与日志）。
@@ -236,8 +239,8 @@ impl AntigravityAdapter {
                 // 只接 Gemini 类型供应商（见模块头）：登录账号 `--gemini_dir`，
                 // 密钥账号 `GEMINI_API_KEY` + `--settings {"modelProvider":"gemini"}`。
                 supports_provider: true,
-                // --conversation 已接线，但没有 resume id 来源
-                supports_resume: false,
+                // --conversation <id>；id 来自 SessionStart hook 的 conversationId
+                supports_resume: true,
                 // 全局 `~/.gemini/config/mcp_config.json`，所有权收据合并（antigravity_mcp）
                 supports_mcp: true,
                 // agy 无 --append-system-prompt 类 flag
@@ -776,7 +779,7 @@ pub(crate) mod tests {
         let caps = adapter.capabilities();
         assert!(caps.supports_yolo);
         assert!(caps.supports_provider);
-        assert!(!caps.supports_resume);
+        assert!(caps.supports_resume);
         // 全局 `~/.gemini/config/mcp_config.json` 注入
         assert!(caps.supports_mcp);
         assert!(!caps.supports_system_prompt);
