@@ -1574,12 +1574,7 @@ fn build_router(state: AppState, heavy_jobs: Arc<crate::services::HeavyJobGateSt
     // M1: 收紧 CORS — 仅允许本地 Origin
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::predicate(|origin, _| {
-            let s = origin.as_bytes();
-            s.starts_with(b"http://localhost")
-                || s.starts_with(b"https://localhost")
-                || s.starts_with(b"http://127.0.0.1")
-                || s.starts_with(b"https://127.0.0.1")
-                || s == b"tauri://localhost"
+            crate::services::local_origin::is_allowed_local_origin(origin.as_bytes())
         }))
         .allow_methods(tower_http::cors::Any)
         .allow_headers(tower_http::cors::Any);

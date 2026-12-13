@@ -23,6 +23,7 @@ pub mod heavy_job_routes;
 pub mod im_bridge;
 pub mod keep_awake_runtime;
 mod launch_backfill_service;
+pub(crate) mod local_origin;
 mod mcp_hub_handler;
 mod mcp_market;
 pub(crate) mod notification_preferences;
