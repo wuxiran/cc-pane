@@ -1,12 +1,13 @@
 // 布局条右端的「全部布局」下拉（VS Code / JetBrains 式溢出入口）：
-// 按工作空间分段、可搜索、带状态；折叠分组里的、滚出视野的布局都能从这里直接切换。
+// 按手动分组分段（未分组在末尾）、可搜索、带状态；折叠分组里的、滚出视野的布局都能从这里直接切换。
 import { useMemo, useState } from "react";
 import { ChevronDown, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { LayoutEntry, PaneNode, TerminalStatusInfo } from "@/types";
-import { groupLayoutsByWorkspace } from "./layoutStripGroups";
+import { useLayoutUiStore } from "@/stores";
+import { groupLayoutsForMenu } from "./layoutStripGroups";
 import LayoutSwitchList from "./LayoutSwitchList";
 
 export default function LayoutAllMenu({
@@ -25,13 +26,14 @@ export default function LayoutAllMenu({
   const { t } = useTranslation("panes");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const groups = useLayoutUiStore((s) => s.layoutGroups);
   const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const matched = needle
       ? layouts.filter((layout) => layout.name.toLowerCase().includes(needle))
       : layouts;
-    return groupLayoutsByWorkspace(matched, currentLayoutId, liveRootPane);
-  }, [layouts, query, currentLayoutId, liveRootPane]);
+    return groupLayoutsForMenu(matched, groups);
+  }, [layouts, query, groups]);
   const label = t("allLayouts");
 
   return (

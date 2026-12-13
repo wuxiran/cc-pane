@@ -2,6 +2,7 @@
  * 面板树类型定义
  * 用于表示动态分屏布局结构
  */
+import type { WorkspaceColor } from "./workspace";
 
 import type { Tab } from "./terminal";
 
@@ -36,6 +37,22 @@ export interface LayoutEntry {
   workspaceName?: string;
   /** 最近激活时间戳，同工作空间命中多个布局时取最近使用者 */
   lastActiveAt?: number;
+}
+
+/**
+ * 布局条手动分组（Chrome 标签组式）。存于 useLayoutUiStore.layoutGroups；
+ * 成员顺序无意义，条内顺序以 layouts 为准。纯函数见 components/layoutbar/layoutGroupModel。
+ */
+export interface LayoutGroup {
+  id: string;
+  /** 用户命名；为空时回落来源工作空间别名，再回落「未命名分组」。 */
+  name?: string;
+  /** 用户选的颜色；为空时回落来源工作空间颜色，再回落灰色。 */
+  color?: WorkspaceColor;
+  collapsed: boolean;
+  memberIds: string[];
+  /** 从工作空间自动分组迁移而来时的来源工作空间名；新建布局按它归组。 */
+  workspaceName?: string;
 }
 
 /** 面板操作类型 */

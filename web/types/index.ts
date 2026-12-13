@@ -16,6 +16,7 @@ export type {
   Panel,
   SplitPane,
   LayoutEntry,
+  LayoutGroup,
   SplitDirection,
   AutoSplitDirection,
   PaneContextAction,

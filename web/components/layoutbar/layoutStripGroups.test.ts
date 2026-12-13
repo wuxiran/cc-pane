@@ -1,38 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { createPanel } from "@/lib/paneTree";
-import type { LayoutEntry } from "@/types";
-import { buildLayoutStripEntries, groupLayoutsByWorkspace } from "./layoutStripGroups";
+import type { LayoutGroupState } from "./layoutGroupModel";
+import { groupLayoutsForMenu } from "./layoutStripGroups";
+import { display, group, layout } from "./layoutStripTestUtils";
 
-function layout(id: string, workspaceName?: string): LayoutEntry {
-  const rootPane = createPanel();
-  return { id, name: id, kind: "normal", rootPane, activePaneId: rootPane.id, workspaceName };
-}
-
-function shape(entries: ReturnType<typeof buildLayoutStripEntries>) {
-  return entries.map((entry) => entry.type === "group"
-    ? `[${entry.group.key}${entry.group.collapsed ? "+" : ""}]`
-    : entry.layout.id);
-}
-
-const layouts = [layout("a", "fe"), layout("b"), layout("c", "be"), layout("d", "fe"), layout("e", "fe")];
+const state: LayoutGroupState = {
+  layouts: [layout("a"), layout("b"), layout("c"), layout("d"), layout("e")],
+  pinnedIds: [],
+  groups: [group("fe", ["a", "d", "e"]), group("ghost", ["zzz"])],
+};
 
 describe("buildLayoutStripEntries", () => {
-  it("≥2 个布局的工作空间成组：组头在第一个成员处，成员连续排列；单个的不成组", () => {
-    const entries = buildLayoutStripEntries(layouts, { currentLayoutId: "b", collapsedGroups: [] });
-    expect(shape(entries)).toEqual(["[fe]", "a", "d", "e", "b", "c"]);
+  it("组头在第一个成员处，成员连续排列；未分组照常平铺；不存在的成员 / 空组忽略", () => {
+    expect(display(state, "b")).toEqual(["[fe]", "a", "d", "e", "b", "c"]);
   });
 
   it("折叠的组只剩组头，当前布局在组里时仍紧跟组头", () => {
-    expect(shape(buildLayoutStripEntries(layouts, { currentLayoutId: "b", collapsedGroups: ["fe"] })))
-      .toEqual(["[fe+]", "b", "c"]);
-    expect(shape(buildLayoutStripEntries(layouts, { currentLayoutId: "d", collapsedGroups: ["fe"] })))
-      .toEqual(["[fe+]", "d", "b", "c"]);
+    const collapsed = { ...state, groups: [group("fe", ["a", "d", "e"], { collapsed: true })] };
+    expect(display(collapsed, "b")).toEqual(["[fe+]", "b", "c"]);
+    expect(display(collapsed, "d")).toEqual(["[fe+]", "d", "b", "c"]);
+  });
+
+  it("一个布局只归第一个组", () => {
+    const dup = { ...state, groups: [group("x", ["a", "b"]), group("y", ["b", "c"])] };
+    expect(display(dup)).toEqual(["[x]", "a", "b", "[y]", "c", "d", "e"]);
   });
 });
 
-describe("groupLayoutsByWorkspace", () => {
-  it("按工作空间分段，未绑定的放最后", () => {
-    expect(groupLayoutsByWorkspace(layouts, "a").map((section) => [section.key, section.members.map((item) => item.id)]))
-      .toEqual([["fe", ["a", "d", "e"]], ["be", ["c"]], [null, ["b"]]]);
+describe("groupLayoutsForMenu", () => {
+  it("按手动分组分段，未分组的放最后", () => {
+    const sections = groupLayoutsForMenu(state.layouts as never, state.groups);
+    expect(sections.map((section) => [section.key, section.members.map((item) => item.id)]))
+      .toEqual([["fe", ["a", "d", "e"]], [null, ["b", "c"]]]);
   });
 });

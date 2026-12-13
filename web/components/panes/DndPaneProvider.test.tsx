@@ -2,12 +2,14 @@ import { render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Panel, Tab } from "@/types";
-import { usePanesStore } from "@/stores";
+import { useLayoutUiStore, usePanesStore } from "@/stores";
+import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import DndPaneProvider from "./DndPaneProvider";
 
 interface CapturedDndProps {
   onDragStart: (event: unknown) => void;
   onDragOver: (event: unknown) => void;
+  onDragMove: (event: unknown) => void;
   onDragEnd: (event: unknown) => void;
   onDragCancel: () => void;
 }
@@ -137,27 +139,98 @@ describe("DndPaneProvider", () => {
     expect(moveTab).not.toHaveBeenCalled();
   });
 
-  it("reorders layouts when a layout tab is dragged (shared context, not swallowed)", () => {
-    const reorderLayouts = vi.fn();
+  // 布局卡片矩形 left=100,width=100；指针起点 x=0，delta.x 即指针横坐标。
+  function layoutDrag(active: { id: string; type: "layout" | "layout-group" }, overId: string, overType: "layout" | "layout-group", pointerX: number) {
+    const data = (id: string, type: string) => type === "layout"
+      ? { type, layoutId: id }
+      : { type, groupId: id.replace("layout-group:", "") };
+    return {
+      active: { id: active.id, data: { current: data(active.id, active.type) } },
+      over: { id: overId, rect: { left: 100, width: 100 }, data: { current: data(overId, overType) } },
+      activatorEvent: { clientX: 0 },
+      delta: { x: pointerX, y: 0 },
+    };
+  }
+
+  function seedStrip(groups: Array<{ id: string; memberIds: string[]; collapsed?: boolean }>) {
+    const setLayoutOrder = vi.fn();
     usePanesStore.setState({
       allPanels: () => [],
-      reorderLayouts,
-      currentLayoutId: "layout-1",
-      layouts: [
-        { id: "layout-1", name: "L1" },
-        { id: "layout-2", name: "L2" },
-      ],
+      setLayoutOrder,
+      currentLayoutId: "l1",
+      layouts: ["l1", "l2", "l3"].map((id) => ({ id, name: id, kind: "normal" })),
     } as never);
+    useLayoutUiStore.setState({
+      pinnedLayoutIds: [],
+      layoutGroupsSeeded: true,
+      layoutGroups: groups.map((group) => ({ collapsed: false, ...group })),
+    });
+    return setLayoutOrder;
+  }
 
+  it("reorders layouts in display order when a layout card is dropped on another card's edge", () => {
+    const setLayoutOrder = seedStrip([]);
     render(<DndPaneProvider>{null}</DndPaneProvider>);
     act(() => {
-      dndProps!.onDragEnd({
-        active: { id: "layout-1", data: { current: { type: "layout", layoutId: "layout-1" } } },
-        over: { id: "layout-2", data: { current: { type: "layout", layoutId: "layout-2" } } },
+      dndProps!.onDragEnd(layoutDrag({ id: "l1", type: "layout" }, "l2", "layout", 190));
+    });
+    expect(setLayoutOrder).toHaveBeenCalledWith(["l2", "l1", "l3"]);
+    expect(useLayoutUiStore.getState().layoutGroups).toEqual([]);
+  });
+
+  it("dropping a layout on the middle of a card shows a merge hint, then creates a group", () => {
+    const setLayoutOrder = seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    const event = layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 150);
+    act(() => {
+      dndProps!.onDragMove(event);
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "merge" });
+    act(() => {
+      dndProps!.onDragEnd(event);
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toBeNull();
+    expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
+    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"], collapsed: false }]);
+  });
+
+  it("dragging a group chip moves the whole (collapsed) group as a block", () => {
+    const setLayoutOrder = seedStrip([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragEnd(layoutDrag({ id: "layout-group:g", type: "layout-group" }, "l3", "layout", 180));
+    });
+    expect(setLayoutOrder).toHaveBeenCalledWith(["l3", "l1", "l2"]);
+    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+  });
+
+  it("drag cancel clears the layout drop hint without changing order", () => {
+    const setLayoutOrder = seedStrip([]);
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragMove(layoutDrag({ id: "l3", type: "layout" }, "l1", "layout", 110));
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toEqual({ overId: "l1", zone: "before" });
+    act(() => {
+      dndProps!.onDragCancel();
+    });
+    expect(usePaneEdgeDropStore.getState().layoutHint).toBeNull();
+    expect(setLayoutOrder).not.toHaveBeenCalled();
+  });
+
+  it("a terminal tab over a layout card never gets a merge hint", () => {
+    seedStrip([]);
+    const tabA = makeTab("tab-a");
+    render(<DndPaneProvider>{null}</DndPaneProvider>);
+    act(() => {
+      dndProps!.onDragMove({
+        active: { id: "tab-a", data: { current: { type: "tab", tab: tabA, paneId: "pane-1" } } },
+        over: { id: "l2", rect: { left: 100, width: 100 }, data: { current: { type: "layout", layoutId: "l2" } } },
+        activatorEvent: { clientX: 0 },
+        delta: { x: 150, y: 0 },
       });
     });
-
-    expect(reorderLayouts).toHaveBeenCalledWith(0, 1);
+    expect(usePaneEdgeDropStore.getState().layoutHint).toBeNull();
   });
 
   it("moves the tab with target index when dropping onto a tab in another pane", () => {
