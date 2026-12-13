@@ -82,6 +82,17 @@ pub(super) struct AiPanelChangedEvent {
     delivery_id: Option<String>,
 }
 
+/// `close` 单发事件：不带 panel 与 deliveryId（前端无需回执），display 固定 `Auto`。
+pub(super) fn ai_panel_closed_event(panel_id: String) -> AiPanelChangedEvent {
+    AiPanelChangedEvent {
+        operation: "close".to_string(),
+        panel_id,
+        panel: None,
+        display: AiPanelDisplay::Auto,
+        delivery_id: None,
+    }
+}
+
 pub(super) struct AiPanelRecord {
     owner_session_id: String,
     panel: AiPanel,
@@ -728,13 +739,7 @@ impl McpToolHandler {
                 if let Err(error) = self.state.ai_panel_repo.set_owner(&panel.panel_id, None) {
                     warn!(panel_id = %panel.panel_id, err = %error, "failed to release ai panel owner");
                 }
-                let event = AiPanelChangedEvent {
-                    operation: "close".to_string(),
-                    panel_id: panel.panel_id.clone(),
-                    panel: None,
-                    display: AiPanelDisplay::Auto,
-                    delivery_id: None,
-                };
+                let event = ai_panel_closed_event(panel.panel_id.clone());
                 if let Err(error) = self.state.ui.emit(events::AI_PANEL_CHANGED, &event) {
                     warn!(panel_id = %panel.panel_id, err = %error, "mcp::close_ai_panel failed to emit");
                 }

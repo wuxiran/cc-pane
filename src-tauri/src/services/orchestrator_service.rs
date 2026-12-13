@@ -4129,6 +4129,14 @@ struct SessionIdentityClearedRequest {
     old_resume_session_id: String,
 }
 
+/// `plan-recorded` payload，前端契约。
+fn plan_recorded_payload(plan_id: i64, archived_path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "planId": plan_id,
+        "archivedPath": archived_path,
+    })
+}
+
 /// `history-updated`（session-started）payload，前端契约。
 fn session_started_history_payload(
     record_id: impl Serialize,
@@ -5074,10 +5082,7 @@ async fn handle_plan_tag(
             }
             let _ = state.ui.emit(
                 events::PLAN_RECORDED,
-                &serde_json::json!({
-                    "planId": plan_id,
-                    "archivedPath": req.archived_path,
-                }),
+                &plan_recorded_payload(plan_id, &req.archived_path),
             );
             (
                 StatusCode::OK,

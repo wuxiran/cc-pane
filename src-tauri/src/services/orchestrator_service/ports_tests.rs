@@ -409,12 +409,11 @@ fn status_change_emits_snapshot_after_update() {
     let emitted = ui.emitted();
     assert_eq!(emitted.len(), 1);
     assert_eq!(emitted[0].event, "orchestrator-status-changed");
-    let expected = status.lock().unwrap().clone();
+    // 手写期望文本（前端 OrchestratorStatus 类型），不从同一结构体再序列化。
     assert_eq!(
         emitted[0].payload_json,
-        serde_json::to_string(&expected).unwrap()
+        r#"{"port":4242,"bind":null,"lifecycle":"ready","attempt":null,"lastError":null,"nextRetryAt":null}"#
     );
-    assert_eq!(emitted[0].payload()["port"], 4242);
 }
 
 #[test]
@@ -752,6 +751,83 @@ fn bots_changed_has_a_single_policy_shared_by_port_and_app_handle() {
     let app_body = fn_body(include_str!("../bot_service.rs"), "pub fn emit_changed(");
     assert!(app_body.contains("emit_changed_via("), "{app_body}");
     assert!(!app_body.contains("webview_emits_allowed"), "{app_body}");
+}
+
+#[test]
+fn plan_recorded_payload_contract() {
+    let ui = RecordingUi::new();
+    (&ui as &dyn OrchestratorUi)
+        .emit(
+            events::PLAN_RECORDED,
+            &plan_recorded_payload(42, "/plans/archive/p.md"),
+        )
+        .unwrap();
+    let emitted = ui.emitted();
+    assert_eq!(emitted[0].event, "plan-recorded");
+    assert_eq!(emitted[0].target, None);
+    assert_eq!(
+        emitted[0].payload_json,
+        r#"{"archivedPath":"/plans/archive/p.md","planId":42}"#
+    );
+}
+
+#[test]
+fn ai_panel_close_event_omits_panel_and_delivery_id() {
+    let ui = RecordingUi::new();
+    (&ui as &dyn OrchestratorUi)
+        .emit(
+            events::AI_PANEL_CHANGED,
+            &ai_panel_closed_event("p1".into()),
+        )
+        .unwrap();
+    let emitted = ui.emitted();
+    assert_eq!(emitted[0].event, "ai-panel-changed");
+    assert_eq!(emitted[0].target, None);
+    assert_eq!(
+        emitted[0].payload_json,
+        r#"{"operation":"close","panelId":"p1","display":"auto"}"#
+    );
+    assert!(ui.pending_ids().is_empty(), "close 不等回执");
+}
+
+#[test]
+fn history_updated_emitted_json_text() {
+    // 经端口发出的原始 JSON 文本（serde_json 未开 preserve_order：键按字典序）。
+    let started: SessionStartedRequest = serde_json::from_value(serde_json::json!({
+        "launchId": "l", "ptySessionId": "p", "resumeSessionId": "r",
+        "cliTool": "claude", "runtimeKind": "local"
+    }))
+    .unwrap();
+    let cleared: SessionIdentityClearedRequest = serde_json::from_value(serde_json::json!({
+        "launchId": "l", "ptySessionId": "p", "oldResumeSessionId": "o"
+    }))
+    .unwrap();
+    let ui = RecordingUi::new();
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    dyn_ui
+        .emit(
+            events::HISTORY_UPDATED,
+            &session_started_history_payload(5_i64, &started),
+        )
+        .unwrap();
+    dyn_ui
+        .emit(
+            events::HISTORY_UPDATED,
+            &session_identity_cleared_history_payload(6_i64, &cleared),
+        )
+        .unwrap();
+    let emitted = ui.emitted();
+    assert!(emitted
+        .iter()
+        .all(|e| e.event == "history-updated" && e.target.is_none()));
+    assert_eq!(
+        emitted[0].payload_json,
+        r#"{"launchId":"l","ptySessionId":"p","recordId":5,"resumeSessionId":"r","resumeSource":"hook","source":"session-started"}"#
+    );
+    assert_eq!(
+        emitted[1].payload_json,
+        r#"{"launchId":"l","oldResumeSessionId":"o","ptySessionId":"p","recordId":6,"resumeSessionId":null,"source":"session-clear"}"#
+    );
 }
 
 #[test]
