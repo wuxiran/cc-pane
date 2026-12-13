@@ -13,6 +13,7 @@ import { focusTab } from "@/hooks/useFocusTab";
 import { asTabId } from "@/types/ids";
 import {
   useActivityBarStore,
+  useLayoutGroupsStore,
   useLayoutUiStore,
   usePanesStore,
   useTerminalStatusStore,
@@ -53,8 +54,8 @@ export default function LayoutTopBar() {
   const setAppViewMode = useActivityBarStore((s) => s.setAppViewMode);
   const density = useLayoutUiStore((s) => s.layoutBarDensity);
   const setDensity = useLayoutUiStore((s) => s.setLayoutBarDensity);
-  const layoutGroups = useLayoutUiStore((s) => s.layoutGroups);
-  const setGroupCollapsed = useLayoutUiStore((s) => s.setLayoutGroupCollapsed);
+  const layoutGroups = useLayoutGroupsStore((s) => s.layoutGroups);
+  const setGroupCollapsed = useLayoutGroupsStore((s) => s.setLayoutGroupCollapsed);
   const pinnedIds = useLayoutUiStore((s) => s.pinnedLayoutIds);
   const pinnedSide = useLayoutUiStore((s) => s.pinnedLayoutSide);
   const setLayoutPinned = useLayoutUiStore((s) => s.setLayoutPinned);

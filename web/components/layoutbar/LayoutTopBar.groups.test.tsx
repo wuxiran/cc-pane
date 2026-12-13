@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { createPanel } from "@/lib/paneTree";
 import {
   useActivityBarStore,
+  useLayoutGroupsStore,
   useLayoutUiStore,
   usePanesStore,
   useTerminalStatusStore,
@@ -47,18 +48,17 @@ beforeEach(() => {
     switcherMode: "topbar",
     layoutBarDensity: "comfortable",
     collapsedLayoutGroups: [],
-    layoutGroups: [],
-    layoutGroupsSeeded: false,
     pinnedLayoutIds: [],
     pinnedLayoutSide: "left",
   });
+  useLayoutGroupsStore.setState({ layoutGroups: [], layoutGroupsSeeded: false });
   useTerminalStatusStore.setState({ statusMap: new Map() });
   useWorkspacesStore.setState({
     workspaces: [{ id: "w1", name: "frontend", alias: "前端", color: "cyan", createdAt: "2026-11-01", projects: [] }],
   });
 });
 
-const groups = () => useLayoutUiStore.getState().layoutGroups;
+const groups = () => useLayoutGroupsStore.getState().layoutGroups;
 
 function tabNames() {
   return screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-layout-id"));
@@ -70,7 +70,7 @@ describe("布局条手动分组", () => {
     render(<LayoutTopBar />);
     expect(tabNames()).toEqual(["l1", "l3", "l4", "l2"]);
     expect(groups()).toMatchObject([{ workspaceName: "frontend", memberIds: ["l1", "l3", "l4"], collapsed: false }]);
-    expect(useLayoutUiStore.getState().layoutGroupsSeeded).toBe(true);
+    expect(useLayoutGroupsStore.getState().layoutGroupsSeeded).toBe(true);
 
     await user.click(screen.getByRole("button", { name: /折叠分组「前端」|Collapse group/ }));
     expect(groups()[0].collapsed).toBe(true);
@@ -103,7 +103,7 @@ describe("布局条手动分组", () => {
     expect(groups()[0].collapsed).toBe(true);
     unmount();
 
-    useLayoutUiStore.setState({ layoutGroups: [] });
+    useLayoutGroupsStore.setState({ layoutGroups: [] });
     render(<LayoutTopBar />);
     expect(tabNames()).toEqual(["l1", "l2", "l3", "l4"]);
     expect(screen.queryByRole("button", { name: /前端/ })).toBeNull();

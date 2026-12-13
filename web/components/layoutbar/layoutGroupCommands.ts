@@ -3,7 +3,7 @@
 // 拖放（DndPaneProvider）与右键菜单共用这一层，保证两条路径结果一致。
 import { useEffect, useRef } from "react";
 import { generateId } from "@/lib/paneTree";
-import { useLayoutUiStore, usePanesStore } from "@/stores";
+import { useLayoutGroupsStore, useLayoutUiStore, usePanesStore } from "@/stores";
 import type { WorkspaceColor } from "@/types";
 import {
   assignNewLayouts,
@@ -20,18 +20,17 @@ import {
 import { applyLayoutStripDrop, type LayoutDropZone, type LayoutStripDragNode } from "./layoutStripReorder";
 
 export function readLayoutGroupState(): LayoutGroupState {
-  const ui = useLayoutUiStore.getState();
   return {
     layouts: usePanesStore.getState().layouts,
-    pinnedIds: ui.pinnedLayoutIds,
-    groups: ui.layoutGroups,
+    pinnedIds: useLayoutUiStore.getState().pinnedLayoutIds,
+    groups: useLayoutGroupsStore.getState().layoutGroups,
   };
 }
 
 function apply(change: LayoutGroupChange | null): boolean {
   if (!change) return false;
   usePanesStore.getState().setLayoutOrder(change.order);
-  useLayoutUiStore.getState().setLayoutGroups(change.groups);
+  useLayoutGroupsStore.getState().setLayoutGroups(change.groups);
   return true;
 }
 
@@ -58,21 +57,22 @@ export function dissolveLayoutGroup(groupId: string): boolean {
 }
 
 export function renameLayoutGroup(groupId: string, name: string): void {
-  const ui = useLayoutUiStore.getState();
-  ui.setLayoutGroups(updateGroup(ui.layoutGroups, groupId, { name: name.trim() || undefined }));
+  const store = useLayoutGroupsStore.getState();
+  store.setLayoutGroups(updateGroup(store.layoutGroups, groupId, { name: name.trim() || undefined }));
 }
 
 export function recolorLayoutGroup(groupId: string, color: WorkspaceColor): void {
-  const ui = useLayoutUiStore.getState();
-  ui.setLayoutGroups(updateGroup(ui.layoutGroups, groupId, { color }));
+  const store = useLayoutGroupsStore.getState();
+  store.setLayoutGroups(updateGroup(store.layoutGroups, groupId, { color }));
 }
 
 /** 首次加载：按旧的工作空间自动分组播种（只做一次），并把旧折叠状态带过去。 */
 export function seedLayoutGroupsOnce(): void {
   const ui = useLayoutUiStore.getState();
-  if (ui.layoutGroupsSeeded) return;
+  const store = useLayoutGroupsStore.getState();
+  if (store.layoutGroupsSeeded) return;
   const panes = usePanesStore.getState();
-  ui.seedLayoutGroups(seedLayoutGroups(
+  store.seedLayoutGroups(seedLayoutGroups(
     { layouts: panes.layouts, pinnedIds: ui.pinnedLayoutIds },
     {
       currentLayoutId: panes.currentLayoutId,
@@ -103,12 +103,13 @@ export function useLayoutGroupSync(): void {
     knownIds.current = ids;
     if (!previous) return;
     const ui = useLayoutUiStore.getState();
+    const store = useLayoutGroupsStore.getState();
     const stripIds = stripIdsOf({ layouts, pinnedIds: ui.pinnedLayoutIds });
     const fresh = stripIds.filter((id) => !previous.has(id));
     const candidates = [...new Set([...lastFresh.current, ...fresh])].filter((id) => stripIds.includes(id));
     lastFresh.current = fresh;
     if (candidates.length === 0) return;
-    const next = assignNewLayouts(ui.layoutGroups, layouts, candidates);
-    if (JSON.stringify(next) !== JSON.stringify(ui.layoutGroups)) ui.setLayoutGroups(next);
+    const next = assignNewLayouts(store.layoutGroups, layouts, candidates);
+    if (JSON.stringify(next) !== JSON.stringify(store.layoutGroups)) store.setLayoutGroups(next);
   }, [layouts]);
 }

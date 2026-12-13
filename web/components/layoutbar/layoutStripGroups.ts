@@ -1,6 +1,6 @@
 // 布局条的分组展示（Chrome 标签组式，手动分组）：纯函数，不碰 store。
 //
-// - 分组来自存储（useLayoutUiStore.layoutGroups，模型见 layoutGroupModel）。
+// - 分组来自存储（useLayoutGroupsStore.layoutGroups，模型见 layoutGroupModel）。
 // - 组成员在条内连续排列，整组落在第一个成员原本的位置上，组头放在最前。
 // - 折叠的组只剩组头；当前布局若在折叠组里，仍紧跟组头完整显示，避免「看不到自己在哪」。
 import type { LayoutEntry } from "@/types";

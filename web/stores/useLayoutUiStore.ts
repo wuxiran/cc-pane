@@ -4,7 +4,6 @@
 // 两种模式共用 usePanesStore 的同一份 layouts 状态，随时互切、互不丢数据。
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { LayoutGroup } from "@/types";
 
 export type LayoutSwitcherMode = "corner" | "topbar";
 export type LayoutBarDensity = "comfortable" | "compact";
@@ -25,13 +24,10 @@ interface LayoutUiState {
   expandedWorktreeGroups: string[];
   /**
    * 旧版：布局条上被折叠的工作空间分组（按 workspaceName）。分组改为手动后只在
-   * 首次播种 layoutGroups 时读取一次，把折叠状态带过去。
+   * 首次播种手动分组时读取一次，把折叠状态带过去。
+   * 手动分组本身在 useLayoutGroupsStore（独立持久化键，避免多窗口互相覆盖）。
    */
   collapsedLayoutGroups: string[];
-  /** 布局条的手动分组（Chrome 标签组式），模型见 layoutGroupModel。 */
-  layoutGroups: LayoutGroup[];
-  /** 是否已从旧的工作空间自动分组播种过；播种只做一次。 */
-  layoutGroupsSeeded: boolean;
   /** 固定的布局：只显示图标，常驻在布局条一端，不随卡片区滚动。 */
   pinnedLayoutIds: string[];
   pinnedLayoutSide: PinnedLayoutSide;
@@ -39,11 +35,6 @@ interface LayoutUiState {
   setLayoutBarDensity: (density: LayoutBarDensity) => void;
   toggleWorkspaceGroup: (group: string) => void;
   toggleWorktreeGroup: (repoKey: string) => void;
-  /** 按分组 id 折叠 / 展开。 */
-  setLayoutGroupCollapsed: (groupId: string, collapsed: boolean) => void;
-  setLayoutGroups: (groups: LayoutGroup[]) => void;
-  /** 写入播种结果并标记已播种。 */
-  seedLayoutGroups: (groups: LayoutGroup[]) => void;
   setLayoutPinned: (layoutId: string, pinned: boolean) => void;
   setPinnedLayoutSide: (side: PinnedLayoutSide) => void;
 }
@@ -56,8 +47,6 @@ export const useLayoutUiStore = create<LayoutUiState>()(
       collapsedWorkspaceGroups: [],
       expandedWorktreeGroups: [],
       collapsedLayoutGroups: [],
-      layoutGroups: [],
-      layoutGroupsSeeded: false,
       pinnedLayoutIds: [],
       pinnedLayoutSide: "left",
       setSwitcherMode: (mode) => set({ switcherMode: mode }),
@@ -80,15 +69,6 @@ export const useLayoutUiStore = create<LayoutUiState>()(
             : [...state.expandedWorktreeGroups, normalized],
         };
       }),
-      setLayoutGroupCollapsed: (groupId, collapsed) => set((state) => {
-        const target = state.layoutGroups.find((group) => group.id === groupId);
-        if (!target || target.collapsed === collapsed) return state;
-        return {
-          layoutGroups: state.layoutGroups.map((group) => group === target ? { ...group, collapsed } : group),
-        };
-      }),
-      setLayoutGroups: (layoutGroups) => set({ layoutGroups }),
-      seedLayoutGroups: (layoutGroups) => set({ layoutGroups, layoutGroupsSeeded: true }),
       setLayoutPinned: (layoutId, pinned) => set((state) => {
         if (!layoutId || state.pinnedLayoutIds.includes(layoutId) === pinned) return state;
         return {
@@ -101,17 +81,26 @@ export const useLayoutUiStore = create<LayoutUiState>()(
     }),
     {
       name: LAYOUT_UI_STORAGE_KEY,
-      // 手改坏的固定区方向回落 left，其余字段照旧浅合并。
+      // 只写数据字段；旧版写在本键里的 layoutGroups / layoutGroupsSeeded 已迁到
+      // useLayoutGroupsStore，下次写回时自然丢掉。
+      partialize: (state) => ({
+        switcherMode: state.switcherMode,
+        layoutBarDensity: state.layoutBarDensity,
+        collapsedWorkspaceGroups: state.collapsedWorkspaceGroups,
+        expandedWorktreeGroups: state.expandedWorktreeGroups,
+        collapsedLayoutGroups: state.collapsedLayoutGroups,
+        pinnedLayoutIds: state.pinnedLayoutIds,
+        pinnedLayoutSide: state.pinnedLayoutSide,
+      }),
+      // 手改坏的固定区方向回落 left，其余字段照旧浅合并（旧版分组字段不进本 store）。
       merge: (persisted, current) => {
-        const next = { ...current, ...(persisted as Partial<LayoutUiState> | undefined) };
+        const { layoutGroups: _groups, layoutGroupsSeeded: _seeded, ...rest } =
+          (persisted ?? {}) as Partial<LayoutUiState> & { layoutGroups?: unknown; layoutGroupsSeeded?: unknown };
+        const next = { ...current, ...rest };
         if (next.pinnedLayoutSide !== "left" && next.pinnedLayoutSide !== "right") {
           next.pinnedLayoutSide = current.pinnedLayoutSide;
         }
         if (!Array.isArray(next.pinnedLayoutIds)) next.pinnedLayoutIds = current.pinnedLayoutIds;
-        if (!Array.isArray(next.layoutGroups)) {
-          next.layoutGroups = current.layoutGroups;
-          next.layoutGroupsSeeded = false;
-        }
         return next;
       },
     },

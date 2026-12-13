@@ -1,6 +1,6 @@
 // 布局条的手动分组（Chrome 标签组式）：数据模型与纯函数，不碰 store。
 //
-// - 分组是存储状态（useLayoutUiStore.layoutGroups），不再按工作空间实时推导；
+// - 分组是存储状态（useLayoutGroupsStore.layoutGroups），不再按工作空间实时推导；
 //   顺序仍以 usePanesStore.layouts 的原始顺序为准。
 // - 组成员在条内连续：显示时整组落在第一个成员处（contiguousOrder），
 //   每次分组/拖拽操作都把原始顺序一并改写成显示顺序，保证二者一致。

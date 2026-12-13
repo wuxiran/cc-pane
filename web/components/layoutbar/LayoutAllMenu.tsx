@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { LayoutEntry, PaneNode, TerminalStatusInfo } from "@/types";
-import { useLayoutUiStore } from "@/stores";
+import { useLayoutGroupsStore } from "@/stores";
 import { groupLayoutsForMenu } from "./layoutStripGroups";
 import LayoutSwitchList from "./LayoutSwitchList";
 
@@ -26,7 +26,7 @@ export default function LayoutAllMenu({
   const { t } = useTranslation("panes");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const groups = useLayoutUiStore((s) => s.layoutGroups);
+  const groups = useLayoutGroupsStore((s) => s.layoutGroups);
   const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const matched = needle

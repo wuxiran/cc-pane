@@ -11,7 +11,7 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import WorkspaceColorDot from "@/components/sidebar/WorkspaceColorDot";
-import { useLayoutUiStore } from "@/stores";
+import { useLayoutGroupsStore } from "@/stores";
 import { WORKSPACE_COLORS, type LayoutGroup, type WorkspaceColor } from "@/types";
 import {
   createLayoutGroupFor,
@@ -46,7 +46,7 @@ function GroupTargetItem({ group, onSelect }: { group: LayoutGroup; onSelect: ()
 /** 布局卡片右键：分组相关菜单项。 */
 export function LayoutCardGroupMenuItems({ layoutId, groupId }: { layoutId: string; groupId: string | null }) {
   const { t } = useTranslation("panes");
-  const groups = useLayoutUiStore((s) => s.layoutGroups);
+  const groups = useLayoutGroupsStore((s) => s.layoutGroups);
   const targets = groups.filter((group) => group.id !== groupId);
   return (
     <>
@@ -113,8 +113,8 @@ export function LayoutGroupChipMenuItems({
           <ContextMenuItem
             disabled={!group.color}
             aria-label={t("layoutGroupColorReset")}
-            onSelect={() => useLayoutUiStore.getState().setLayoutGroups(
-              useLayoutUiStore.getState().layoutGroups.map((item) =>
+            onSelect={() => useLayoutGroupsStore.getState().setLayoutGroups(
+              useLayoutGroupsStore.getState().layoutGroups.map((item) =>
                 item.id === group.id ? { ...item, color: undefined } : item),
             )}
             className="size-5 justify-center rounded-full p-0"

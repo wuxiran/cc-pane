@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Panel, Tab } from "@/types";
-import { useLayoutUiStore, usePanesStore } from "@/stores";
+import { useLayoutGroupsStore, useLayoutUiStore, usePanesStore } from "@/stores";
 import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import DndPaneProvider from "./DndPaneProvider";
 
@@ -162,8 +162,8 @@ describe("DndPaneProvider", () => {
       currentLayoutId: "l1",
       layouts: ["l1", "l2", "l3"].map((id) => ({ id, name: id, kind: "normal" })),
     } as never);
-    useLayoutUiStore.setState({
-      pinnedLayoutIds: [],
+    useLayoutUiStore.setState({ pinnedLayoutIds: [] });
+    useLayoutGroupsStore.setState({
       layoutGroupsSeeded: true,
       layoutGroups: groups.map((group) => ({ collapsed: false, ...group })),
     });
@@ -177,7 +177,7 @@ describe("DndPaneProvider", () => {
       dndProps!.onDragEnd(layoutDrag({ id: "l1", type: "layout" }, "l2", "layout", 190));
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l2", "l1", "l3"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toEqual([]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toEqual([]);
   });
 
   it("dropping a layout on the middle of a card shows a merge hint, then creates a group", () => {
@@ -193,7 +193,7 @@ describe("DndPaneProvider", () => {
     });
     expect(usePaneEdgeDropStore.getState().layoutHint).toBeNull();
     expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"], collapsed: false }]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"], collapsed: false }]);
   });
 
   it("dragging a group chip moves the whole (collapsed) group as a block", () => {
@@ -203,7 +203,7 @@ describe("DndPaneProvider", () => {
       dndProps!.onDragEnd(layoutDrag({ id: "layout-group:g", type: "layout-group" }, "l3", "layout", 180));
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l3", "l1", "l2"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ id: "g", memberIds: ["l1", "l2"], collapsed: true }]);
   });
 
   // dnd-kit 6.3.1 的 delta 含滚动补偿，而 over.rect 已按滚动更新：两者相加会把滚动量算两遍。
@@ -228,7 +228,7 @@ describe("DndPaneProvider", () => {
       dndProps!.onDragEnd(event);
     });
     expect(setLayoutOrder).toHaveBeenCalledWith(["l1", "l3", "l2"]);
-    expect(useLayoutUiStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"] }]);
+    expect(useLayoutGroupsStore.getState().layoutGroups).toMatchObject([{ memberIds: ["l1", "l3"] }]);
   });
 
   it("drag cancel clears the layout drop hint without changing order", () => {
