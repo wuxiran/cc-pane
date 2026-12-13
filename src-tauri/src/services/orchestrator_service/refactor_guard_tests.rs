@@ -176,6 +176,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "mcp_config_tool_router",
             McpToolHandler::mcp_config_tool_router(),
         ),
+        (
+            "workspace_tool_router",
+            McpToolHandler::workspace_tool_router(),
+        ),
     ]
 }
 
