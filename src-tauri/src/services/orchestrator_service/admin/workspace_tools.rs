@@ -127,6 +127,77 @@ fn update_workspace_path_impl(
     }))
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpGetWorkspaceParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName")]
+    workspace_name: String,
+    /// 是否列出已归档的项目。默认 false。（工作空间本身即使已归档也照常返回）
+    #[serde(rename = "includeArchived")]
+    include_archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpCreateWorkspaceParams {
+    /// 工作空间名称
+    name: String,
+    /// 可选的根目录路径
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpAddProjectToWorkspaceParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName")]
+    workspace_name: String,
+    /// 项目路径（必须是存在的目录）
+    #[serde(rename = "projectPath")]
+    project_path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListWorkspacesParams {
+    /// 是否包含已归档（逻辑删除）的工作空间。默认 false。
+    #[serde(rename = "includeArchived")]
+    include_archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpSetWorkspaceArchivedParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName")]
+    workspace_name: String,
+    /// true = 归档，false = 恢复
+    archived: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpSetWorkspaceProjectArchivedParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName")]
+    workspace_name: String,
+    /// 项目 ID（get_workspace 返回的 projects[].id）
+    #[serde(rename = "projectId")]
+    project_id: String,
+    /// true = 归档，false = 恢复
+    archived: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpUpdateWorkspacePathParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName")]
+    workspace_name: String,
+    /// 新的根目录路径；传 null 清空
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpScanDirectoryParams {
+    /// 要扫描的目录路径
+    path: String,
+}
+
 #[tool_router(router = workspace_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 列出所有已注册的项目（DB 项目 + 工作空间项目）

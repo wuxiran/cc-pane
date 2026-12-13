@@ -2,6 +2,127 @@
 //! （`RunnerTerminal` 接缝、`start_runner_coordinator`）。
 use super::*;
 
+// ============ Runner Registry Params ============
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpListRunnerProfilesParams {
+    /// 项目绝对路径
+    project_path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpUpsertRunnerProfileParams {
+    /// 启动配置 ID（提供则更新，缺省则新建）
+    #[serde(default)]
+    id: Option<String>,
+    /// 项目绝对路径
+    project_path: String,
+    /// 可选：所属工作空间名
+    #[serde(default)]
+    workspace_name: Option<String>,
+    /// 配置名（如 "frontend dev"）
+    name: String,
+    /// 启动命令（如 "npm run dev"）
+    command: String,
+    /// 工作目录
+    cwd: String,
+    /// local / wsl / ssh
+    runtime_kind: String,
+    /// WSL distro 名（runtime_kind=wsl 时必填）
+    #[serde(default)]
+    wsl_distro: Option<String>,
+    /// SSH machine ID（runtime_kind=ssh 时必填）
+    #[serde(default)]
+    ssh_machine_id: Option<String>,
+    /// 额外环境变量
+    #[serde(default)]
+    env: std::collections::HashMap<String, String>,
+    /// 期望监听的端口（用于启动前预演冲突）
+    #[serde(default)]
+    expected_ports: Vec<u16>,
+    /// 工具提示：npm / cargo / mvn / sh / docker（元信息）
+    #[serde(default)]
+    tool_hint: Option<String>,
+}
+
+impl From<McpUpsertRunnerProfileParams> for cc_panes_core::models::RunnerProfileDraft {
+    fn from(p: McpUpsertRunnerProfileParams) -> Self {
+        Self {
+            id: p.id,
+            project_path: p.project_path,
+            workspace_name: p.workspace_name,
+            name: p.name,
+            command: p.command,
+            cwd: p.cwd,
+            runtime_kind: p.runtime_kind,
+            wsl_distro: p.wsl_distro,
+            ssh_machine_id: p.ssh_machine_id,
+            env: p.env,
+            expected_ports: p.expected_ports,
+            tool_hint: p.tool_hint,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpDeleteRunnerProfileParams {
+    /// 启动配置 ID
+    id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpPlanRunnerLaunchParams {
+    /// 启动配置 ID
+    profile_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpStartRunnerParams {
+    /// 启动配置 ID
+    profile_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpWorkspacePortReservationsParams {
+    /// 工作空间名称
+    workspace_name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpListActiveRunnersParams {
+    /// 可选：按项目路径过滤
+    #[serde(default)]
+    project_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpListPortConflictsParams {
+    /// 要查询的端口列表
+    ports: Vec<u16>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpKillRunnerPidParams {
+    /// 目标 PID
+    pid: u32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpStopRunnerParams {
+    /// 运行实例 ID
+    instance_id: String,
+}
+
 #[tool_router(router = runner_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     // ============ Runner Registry Tools ============
@@ -412,7 +533,7 @@ pub(super) async fn wait_for_session_root_pid<T: RunnerTerminal + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::local_runtime;
+    use super::super::test_support::local_runtime;
     use super::*;
 
     #[derive(Clone, Default)]

@@ -83,6 +83,68 @@ fn to_masked_mcp_json<T: Serialize>(value: &T) -> serde_json::Value {
     }
 }
 
+// ============ MCP Config MCP 参数 ============
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpProjectMcpParams {
+    /// 项目路径（必须是已注册项目）
+    #[serde(rename = "projectPath")]
+    project_path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpNamedProjectMcpParams {
+    /// 项目路径（必须是已注册项目）
+    #[serde(rename = "projectPath")]
+    project_path: String,
+    /// MCP Server 名称
+    name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpUpsertProjectMcpServerParams {
+    /// 项目路径（必须是已注册项目）
+    #[serde(rename = "projectPath")]
+    project_path: String,
+    /// MCP Server 名称
+    name: String,
+    /// 启动命令，例如 npx、node、python
+    command: String,
+    /// 命令参数；不传则默认为空数组
+    args: Option<Vec<String>>,
+    /// 环境变量；不传则默认为空对象
+    env: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpUpsertSharedMcpServerParams {
+    /// 共享 MCP Server 名称
+    name: String,
+    /// 原始启动命令，例如 npx、node、python
+    command: String,
+    /// 原始命令参数；不传则更新时保留原值，创建时默认为空数组
+    args: Option<Vec<String>>,
+    /// 环境变量；不传则更新时保留原值，创建时默认为空对象
+    env: Option<HashMap<String, String>>,
+    /// 是否启用共享；不传则更新时保留原值，创建时默认为 true
+    shared: Option<bool>,
+    /// HTTP 端口；不传则更新时保留原值，创建时自动分配
+    port: Option<u16>,
+    /// 桥接模式：mcp-proxy 或 native-http
+    bridge_mode: Option<String>,
+    /// 写入配置后是否启动；默认 false
+    start: Option<bool>,
+    /// 如果该共享 MCP 正在运行，是否重启以应用新配置；start=true 时会自动重启
+    restart_if_running: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpSharedMcpServerNameParams {
+    /// 共享 MCP Server 名称
+    name: String,
+}
+
 #[tool_router(router = mcp_config_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 列出项目覆盖层的 MCP Server 配置（<project>/.ccpanes/mcp.json，docs/98）。

@@ -41,6 +41,223 @@ impl McpToolHandler {
     }
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpQueryTodosParams {
+    /// 按状态筛选：todo, in_progress, done
+    status: Option<String>,
+    /// 按优先级筛选：high, medium, low
+    priority: Option<String>,
+    /// 按范围筛选：global, workspace, project
+    scope: Option<String>,
+    /// 范围引用（如工作空间名称或项目路径）
+    #[serde(rename = "scopeRef")]
+    scope_ref: Option<String>,
+    /// 搜索关键词
+    search: Option<String>,
+    /// 按标签精确筛选（tags 数组含该标签即命中）
+    tag: Option<String>,
+    /// 按任务类型精确筛选。AI 创建的派工工作项约定为 "ai-work-item"
+    #[serde(rename = "todoType")]
+    todo_type: Option<String>,
+    /// 排除指定任务类型。如 excludeTodoType="ai-work-item" 可过滤掉 AI 工作项、只看用户任务（type 为空的任务不受影响）
+    #[serde(rename = "excludeTodoType")]
+    exclude_todo_type: Option<String>,
+    /// 返回数量上限
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpCreateTodoParams {
+    /// 任务标题
+    title: String,
+    /// 任务描述
+    description: Option<String>,
+    /// 优先级：high, medium, low
+    priority: Option<String>,
+    /// 范围：global, workspace, project
+    scope: Option<String>,
+    /// 范围引用（如工作空间名称或项目路径）
+    #[serde(rename = "scopeRef")]
+    scope_ref: Option<String>,
+    /// 标签列表
+    tags: Option<Vec<String>>,
+    /// 任务类型。AI 代替用户创建的派工工作项必须传 "ai-work-item"，以便 UI 与查询区分人/AI 任务
+    #[serde(rename = "todoType")]
+    todo_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpUpdateTodoParams {
+    /// Todo ID
+    id: String,
+    /// 新标题
+    title: Option<String>,
+    /// 新状态：todo, in_progress, done
+    status: Option<String>,
+    /// 新优先级：high, medium, low
+    priority: Option<String>,
+    /// 新描述
+    description: Option<String>,
+    /// 新标签列表（整体替换）
+    tags: Option<Vec<String>>,
+    /// 新任务类型（如 "ai-work-item"）
+    #[serde(rename = "todoType")]
+    todo_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpMemorySearchParams {
+    /// 搜索关键词。兼容 query/search 两个字段。
+    #[serde(alias = "search")]
+    query: Option<String>,
+    /// 作用域：global, workspace, project, session
+    scope: Option<String>,
+    /// 类别：decision, lesson, preference, pattern, fact, plan 或自定义字符串
+    category: Option<String>,
+    /// 最低重要度：1-5
+    #[serde(rename = "minImportance", alias = "min_importance")]
+    min_importance: Option<u8>,
+    /// 工作空间名称
+    #[serde(rename = "workspaceName", alias = "workspace_name")]
+    workspace_name: Option<String>,
+    /// 项目路径
+    #[serde(rename = "projectPath", alias = "project_path")]
+    project_path: Option<String>,
+    /// 会话 ID
+    #[serde(rename = "sessionId", alias = "session_id")]
+    session_id: Option<String>,
+    /// 标签过滤
+    tags: Option<Vec<String>>,
+    /// 排序：relevance, created_at, updated_at, importance
+    #[serde(rename = "sortBy", alias = "sort_by")]
+    sort_by: Option<String>,
+    /// 返回数量上限
+    limit: Option<u32>,
+    /// 分页偏移
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpMemoryAddParams {
+    /// 短标题（最多 200 字符）
+    title: String,
+    /// 记忆正文
+    content: String,
+    /// 作用域：global, workspace, project, session；默认 project
+    scope: Option<String>,
+    /// 类别：decision, lesson, preference, pattern, fact, plan 或自定义字符串；默认 fact
+    category: Option<String>,
+    /// 重要度：1-5；importance >= 4 才会作为核心记忆优先召回
+    importance: Option<u8>,
+    /// 工作空间名称；workspace/project 作用域建议填写
+    #[serde(rename = "workspaceName", alias = "workspace_name")]
+    workspace_name: Option<String>,
+    /// 项目路径；project 作用域必填
+    #[serde(rename = "projectPath", alias = "project_path")]
+    project_path: Option<String>,
+    /// 会话 ID；session 作用域必填
+    #[serde(rename = "sessionId", alias = "session_id")]
+    session_id: Option<String>,
+    /// 标签
+    tags: Option<Vec<String>>,
+    /// 来源；默认 mcp
+    source: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpMemoryUpdateParams {
+    /// Memory ID
+    id: String,
+    /// 新标题
+    title: Option<String>,
+    /// 新正文
+    content: Option<String>,
+    /// 新类别
+    category: Option<String>,
+    /// 新重要度：1-5
+    importance: Option<u8>,
+    /// 新标签列表
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpMemoryIdParams {
+    /// Memory ID
+    id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpMemoryStatsParams {
+    /// 工作空间名称
+    #[serde(rename = "workspaceName", alias = "workspace_name")]
+    workspace_name: Option<String>,
+    /// 项目路径
+    #[serde(rename = "projectPath", alias = "project_path")]
+    project_path: Option<String>,
+}
+
+impl McpMemorySearchParams {
+    fn into_query(self) -> std::result::Result<MemoryQuery, String> {
+        Ok(MemoryQuery {
+            search: self.query.filter(|value| !value.trim().is_empty()),
+            scope: parse_memory_scope(self.scope.as_deref())?,
+            category: self.category.as_deref().map(MemoryCategory::parse),
+            min_importance: self.min_importance,
+            workspace_name: self.workspace_name,
+            project_path: self.project_path,
+            session_id: self.session_id,
+            tags: self.tags,
+            from_date: None,
+            to_date: None,
+            sort_by: self.sort_by,
+            limit: self.limit,
+            offset: self.offset,
+        })
+    }
+}
+
+impl McpMemoryAddParams {
+    fn into_request(self) -> std::result::Result<StoreMemoryRequest, String> {
+        Ok(StoreMemoryRequest {
+            title: self.title,
+            content: self.content,
+            scope: parse_memory_scope(self.scope.as_deref())?,
+            category: self.category.as_deref().map(MemoryCategory::parse),
+            importance: self.importance,
+            workspace_name: self.workspace_name,
+            project_path: self.project_path,
+            session_id: self.session_id,
+            tags: self.tags,
+            source: Some(self.source.unwrap_or_else(|| "mcp".to_string())),
+        })
+    }
+}
+
+impl McpMemoryUpdateParams {
+    fn into_request(self) -> UpdateMemoryRequest {
+        UpdateMemoryRequest {
+            title: self.title,
+            content: self.content,
+            category: self.category.as_deref().map(MemoryCategory::parse),
+            importance: self.importance,
+            tags: self.tags,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListSkillsParams {
+    /// 项目路径
+    #[serde(rename = "projectPath")]
+    project_path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpListExternalSkillsParams {
+    /// 外部 Skill 来源：claude / codex / plugin；不传则返回全部
+    source: Option<String>,
+}
+
 #[tool_router(router = memory_todo_skill_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 搜索记忆，可按 scope / project / workspace / importance 过滤。

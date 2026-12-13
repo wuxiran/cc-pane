@@ -875,6 +875,183 @@ impl McpToolHandler {
     }
 }
 
+// ============ CLI Launcher MCP 参数 ============
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpCliLauncherToolParams {
+    /// CLI 工具 ID，例如 claude、codex、gemini、kimi、opencode、cursor。
+    #[serde(alias = "cli_tool_id", alias = "cliTool")]
+    pub(super) cli_tool_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpSetCliLauncherOverrideParams {
+    /// CLI 工具 ID，例如 claude、codex、gemini、kimi、opencode、cursor。
+    #[serde(alias = "cli_tool_id", alias = "cliTool")]
+    pub(super) cli_tool_id: String,
+    /// 要用于新本地会话的可执行程序路径或命令名，例如 reclaude 或 C:\...\reclaude.exe。
+    pub(super) command: String,
+}
+
+// ============ Runtime Config MCP 参数 ============
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpRuntimeMcpPolicyParams {
+    /// MCP 模式：default / custom / disabled
+    pub(super) mode: Option<String>,
+    /// custom 模式下启用的 MCP server ID/name
+    pub(super) enabled_server_ids: Option<Vec<String>>,
+    /// default/custom 模式下禁用的 MCP server ID/name
+    pub(super) disabled_server_ids: Option<Vec<String>>,
+    /// 是否注入 CC-Panes 自身 orchestrator MCP
+    pub(super) include_ccpanes_mcp: Option<bool>,
+    /// 是否注入共享 MCP server
+    pub(super) include_shared_mcp: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpRuntimeSkillPolicyParams {
+    /// Skill 模式：core / custom / disabled
+    pub(super) mode: Option<String>,
+    /// custom 模式下启用的 Skill ID
+    pub(super) enabled_skill_ids: Option<Vec<String>>,
+    /// core/custom 模式下禁用的 Skill ID
+    pub(super) disabled_skill_ids: Option<Vec<String>>,
+    /// 是否启用工作空间项目 Skill
+    pub(super) include_project_skills: Option<bool>,
+    /// 是否允许 Claude 全局 Agent Skills
+    pub(super) include_external_claude_skills: Option<bool>,
+    /// 是否允许 Codex 全局 Skills
+    pub(super) include_external_codex_skills: Option<bool>,
+    /// 是否允许 Claude plugin 注入的 Skills
+    pub(super) include_external_plugin_skills: Option<bool>,
+    /// Skill 注入目标，当前主要使用 session
+    pub(super) target: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpRuntimeSharedMcpServerParams {
+    /// 共享 MCP server 名称，也是运行配置中引用的 server ID
+    pub(super) name: String,
+    /// 原始启动命令，如 npx
+    pub(super) command: String,
+    /// 命令参数，如 ["-y", "@upstash/context7-mcp"]
+    pub(super) args: Option<Vec<String>>,
+    /// 环境变量
+    pub(super) env: Option<HashMap<String, String>>,
+    /// 是否作为共享 MCP 启用，默认 true
+    pub(super) shared: Option<bool>,
+    /// 指定端口；不传则复用同名 server 端口或从共享 MCP 端口池分配
+    pub(super) port: Option<u16>,
+    /// 桥接模式：mcp-proxy / native-http
+    pub(super) bridge_mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpCreateRuntimeConfigParams {
+    /// 可选：指定已有运行配置 ID 时更新该配置
+    pub(super) profile_id: Option<String>,
+    /// 运行配置名称
+    pub(super) name: String,
+    /// 可选别名；不传时后端会默认使用 name
+    pub(super) alias: Option<String>,
+    /// 描述
+    pub(super) description: Option<String>,
+    /// 绑定 Provider ID
+    pub(super) provider_id: Option<String>,
+    /// 从该 Provider 选择的模型 ID；不传时使用 Provider 默认模型
+    pub(super) model_id: Option<String>,
+    /// 适用 CLI 工具，如 ["claude"] 或 ["codex"]；不传表示全部
+    pub(super) target_tools: Option<Vec<String>>,
+    /// 适用运行时：local / wsl / ssh；不传表示全部
+    pub(super) target_runtime: Option<String>,
+    /// 是否启用 YOLO（会向 CLI 注入危险的跳过权限参数）。仅当用户在设置中显式开启
+    /// orchestrator.allowMcpYoloProfiles 时允许。
+    pub(super) yolo_mode: Option<bool>,
+    /// MCP 策略
+    pub(super) mcp_policy: Option<McpRuntimeMcpPolicyParams>,
+    /// Skill 策略
+    pub(super) skill_policy: Option<McpRuntimeSkillPolicyParams>,
+    /// 可选：同时创建/更新共享 MCP server
+    pub(super) shared_mcp_servers: Option<Vec<McpRuntimeSharedMcpServerParams>>,
+    /// 是否立即启动 sharedMcpServers 中声明的 server，默认 false
+    pub(super) start_shared_mcp_servers: Option<bool>,
+    /// 可选：绑定目标工作空间
+    pub(super) workspace_name: Option<String>,
+    /// 可选：绑定目标项目 ID
+    pub(super) project_id: Option<String>,
+    /// 可选：绑定目标项目路径
+    pub(super) project_path: Option<String>,
+    /// 是否将该运行配置设为工作空间默认配置，默认 false
+    pub(super) bind_to_workspace: Option<bool>,
+    /// 是否将该运行配置设为项目配置，默认 false
+    pub(super) bind_to_project: Option<bool>,
+    /// 是否设为系统默认运行配置，默认 false
+    pub(super) set_default: Option<bool>,
+    /// name/alias 已存在时是否更新已有配置，默认 false
+    pub(super) overwrite_existing: Option<bool>,
+    /// 只返回计划，不写入配置文件或启动进程
+    pub(super) dry_run: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpRuntimeConfigResult {
+    pub(super) profile: Option<LaunchProfile>,
+    pub(super) planned_draft: Option<LaunchProfileDraft>,
+    pub(super) resolution: Option<LaunchProfileResolution>,
+    pub(super) created_profile: bool,
+    pub(super) updated_profile: bool,
+    pub(super) planned_mcp_servers: Vec<String>,
+    pub(super) upserted_mcp_servers: Vec<String>,
+    pub(super) started_mcp_servers: Vec<String>,
+    pub(super) bound_workspace: Option<String>,
+    pub(super) bound_project: Option<String>,
+    pub(super) warnings: Vec<String>,
+    pub(super) dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpLaunchProfileIdParams {
+    /// 要删除的启动配置 ID
+    profile_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpBindWorkspaceLaunchProfileParams {
+    /// 目标工作空间名称
+    pub(super) workspace_name: String,
+    /// 要绑定的启动配置 ID；传 null 表示解绑
+    pub(super) profile_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpLaunchProfileSummary {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) cli_tool: Option<String>,
+    pub(super) runtime: Option<String>,
+    pub(super) yolo: bool,
+    pub(super) is_default: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpBindWorkspaceLaunchProfileResult {
+    pub(super) workspace_name: String,
+    pub(super) profile_id: Option<String>,
+    pub(super) bound: bool,
+}
+
 #[tool_router(router = launch_profile_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 列出全部启动配置的 id、名称、CLI、运行时、YOLO 标记和默认标记。

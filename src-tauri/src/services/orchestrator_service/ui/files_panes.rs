@@ -2,6 +2,29 @@
 //! 工具（`ui_files_tool_router`），以及前端面板布局往返查询 `query_frontend_panes`、`apply_pane_locations`。
 use super::*;
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpOpenFolderParams {
+    /// 要在文件浏览器中打开的目录路径
+    path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpOpenFileParams {
+    /// 文件完整路径
+    #[serde(rename = "filePath")]
+    file_path: String,
+    /// 文件所属项目路径（可选，自动推断）
+    #[serde(rename = "projectPath")]
+    project_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpCloseFileParams {
+    /// 要关闭的文件路径
+    #[serde(rename = "filePath")]
+    file_path: String,
+}
+
 #[tool_router(router = ui_files_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     // ============ File Tools ============

@@ -44,6 +44,92 @@ pub(super) async fn ensure_browser_webview(
     })
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpOpenBrowserTabParams {
+    /// 要在 CC-Panes 浏览器标签中打开的 http/https URL
+    url: String,
+    /// 落位到指定窗格(可选,由 list_panes 获取)。不传则落在当前活动窗格。
+    #[serde(rename = "paneId")]
+    pane_id: Option<String>,
+    /// 已存在同 URL 的浏览器标签时是否复用(默认 true)。
+    /// 传 false 才会强制新开——需要同一页面并排比对时才这么做。
+    reuse: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpBrowserNavigateParams {
+    /// Browser tab ID returned by CC-Panes
+    #[serde(rename = "tabId")]
+    tab_id: String,
+    /// 要导航到的完整 http/https URL
+    url: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpBrowserEvaluateParams {
+    /// Browser tab ID returned by CC-Panes
+    #[serde(rename = "tabId")]
+    tab_id: String,
+    /// 要在页面上下文执行的 JavaScript
+    js: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpBrowserTabParams {
+    /// Browser tab ID returned by CC-Panes
+    #[serde(rename = "tabId")]
+    tab_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpBrowserClickParams {
+    /// Browser tab ID returned by CC-Panes
+    #[serde(rename = "tabId")]
+    tab_id: String,
+    /// Browser viewport X coordinate in logical CSS pixels
+    x: f64,
+    /// Browser viewport Y coordinate in logical CSS pixels
+    y: f64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpBrowserElementParams {
+    tab_id: String,
+    /// Token returned by the latest browser_snapshot. Refresh after navigation.
+    page_token: String,
+    /// Stable element number returned by browser_snapshot.
+    element_id: u32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpBrowserFillParams {
+    tab_id: String,
+    page_token: String,
+    element_id: u32,
+    /// Replacement text for the observed editable field; at most 32 KiB.
+    text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpBrowserKeyParams {
+    tab_id: String,
+    page_token: String,
+    /// Enter, Tab, Escape, Backspace, Delete, ArrowLeft/Up/Right/Down, Home, End, PageUp, PageDown.
+    key: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpBrowserScrollParams {
+    tab_id: String,
+    page_token: String,
+    delta_x: f64,
+    delta_y: f64,
+}
+
 #[tool_router(router = browser_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// 在 CC-Panes 中打开浏览器标签。优先用于 localhost 或内网开发预览；仅支持 http/https URL。

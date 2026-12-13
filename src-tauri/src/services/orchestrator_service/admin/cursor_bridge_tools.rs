@@ -2,6 +2,58 @@
 //! init / context / do / status / model / session 各动作实现与参数解析辅助。
 use super::*;
 
+/// Single-tool Cursor Bridge surface (docs/96). Action enum, not six MCP tools.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpCursorBridgeParams {
+    /// init | context | do | status | model | session
+    action: String,
+    /// Workspace whose registry to use. Optional: derived from projectPath, then from the
+    /// caller's own launch, then from the last `init`.
+    #[serde(rename = "workspaceName")]
+    workspace_name: Option<String>,
+    /// Project inside the workspace. Optional: falls back to the caller's project, then the
+    /// registry default set by `init`, then the workspace's first project.
+    #[serde(rename = "projectPath")]
+    project_path: Option<String>,
+    query: Option<String>,
+    task: Option<String>,
+    #[serde(rename = "sessionMode")]
+    session_mode: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    #[serde(rename = "readOnly")]
+    read_only: Option<bool>,
+    #[serde(rename = "allowedPaths")]
+    allowed_paths: Option<Vec<String>>,
+    #[serde(rename = "modelId")]
+    model_id: Option<String>,
+    effort: Option<String>,
+    /// model action: context | do | both
+    target: Option<String>,
+    /// session action: close | forget | reconcile | abandon
+    #[serde(rename = "sessionAction")]
+    session_action: Option<String>,
+    confirm: Option<bool>,
+    #[serde(rename = "runtimeKind")]
+    runtime_kind: Option<String>,
+    title: Option<String>,
+    #[serde(rename = "paneId")]
+    pane_id: Option<String>,
+    #[serde(rename = "layoutId")]
+    layout_id: Option<String>,
+    #[serde(rename = "layoutName")]
+    layout_name: Option<String>,
+    placement: Option<String>,
+    /// context only. Default true: block until the print worker exits and return the
+    /// evidence text inline. false = return the launch receipt immediately.
+    wait: Option<bool>,
+    /// context only. Wait budget in ms (clamped like wait_for_session; default 180000).
+    #[serde(rename = "timeoutMs")]
+    timeout_ms: Option<u64>,
+}
+
 #[tool_router(router = cursor_bridge_tool_router, vis = "pub(super)")]
 impl McpToolHandler {
     /// Cursor Bridge: bind a workspace, run a read-only context query, or dispatch a bounded Cursor Agent CLI task.
