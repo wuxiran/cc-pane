@@ -37,6 +37,9 @@ pub struct SharedMcpService {
     config_path: PathBuf,
     /// 持久化配置
     config: Mutex<SharedMcpConfig>,
+    /// 最近一次加载没能确认磁盘上的原文件已妥善保留（读失败，或解析失败且备份失败）时的原因。
+    /// 非 None 时拒绝保存，避免用内存里的默认值覆盖用户真实配置；下次加载成功后清除。
+    save_blocked: Mutex<Option<String>>,
     /// 运行中的 server（name → runtime）
     running: Mutex<HashMap<String, ServerRuntime>>,
     /// running 集合变化时的通知钩子（daemon 模式下用于把新表推给 daemon）。
@@ -161,8 +164,8 @@ fn merge_agent_servers(raw: Vec<RawAgentServer>) -> Vec<AgentMcpServer> {
     merged
 }
 
-/// 把读不了 / 解析不了的配置文件改名为 `<name>.corrupt-<unix 秒>` 保留下来，返回备份路径。
-/// 改名失败时退回复制；都失败返回 None（调用方只记日志）。
+/// 把解析不了的配置文件改名为 `<name>.corrupt-<unix 秒>` 保留下来，返回备份路径。
+/// 改名失败时退回复制；都失败返回 None（调用方据此阻止后续保存覆盖原文件）。
 fn quarantine_corrupt_config(path: &std::path::Path) -> Option<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -185,14 +188,22 @@ fn quarantine_corrupt_config(path: &std::path::Path) -> Option<PathBuf> {
     }
 }
 
+/// `load_config_from_path` 的结果。
+struct LoadedConfig {
+    /// `None`：读失败，调用方应保留已有的内存配置
+    config: Option<SharedMcpConfig>,
+    save_blocked: Option<String>,
+}
+
 impl SharedMcpService {
     pub fn new(app_paths: &AppPaths) -> Self {
         let config_path = app_paths.data_dir().join("shared-mcp.json");
-        let config = Self::load_config_from_path(&config_path);
+        let loaded = Self::load_config_from_path(&config_path);
 
         Self {
             config_path,
-            config: Mutex::new(config),
+            config: Mutex::new(loaded.config.unwrap_or_default()),
+            save_blocked: Mutex::new(loaded.save_blocked),
             running: Mutex::new(HashMap::new()),
             on_running_changed: Mutex::new(None),
             health_check_running: AtomicBool::new(false),
@@ -203,48 +214,90 @@ impl SharedMcpService {
 
     // ========== 配置 CRUD ==========
 
-    /// 加载配置
+    /// 加载配置。读失败时保留内存里的现有配置并进入「加载失败」状态（拒绝保存），
+    /// 返回的是内存中的配置。
     pub fn load_config(&self) -> SharedMcpConfig {
-        let config = Self::load_config_from_path(&self.config_path);
-        if let Ok(mut guard) = self.config.lock() {
-            *guard = config.clone();
+        let loaded = Self::load_config_from_path(&self.config_path);
+        *self.save_blocked.lock().unwrap_or_else(|e| e.into_inner()) = loaded.save_blocked;
+        let mut guard = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(config) = loaded.config {
+            *guard = config;
         }
-        config
+        guard.clone()
     }
 
-    fn load_config_from_path(path: &PathBuf) -> SharedMcpConfig {
+    /// 读文件：
+    /// - 不存在 → 默认值，可保存；
+    /// - 读失败（权限 / IO）→ 不动原文件、不隔离，`config = None`（调用方保留现有值），阻止保存；
+    /// - 解析失败 → 隔离为 `.corrupt-*` 备份后用默认值；备份失败则阻止保存。
+    fn load_config_from_path(path: &std::path::Path) -> LoadedConfig {
         match std::fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
-                // 解析失败时先把原文件挪成备份再用默认值：否则下一次 save 会用默认值
-                // 覆盖用户真实的配置（截断写入、手改出错时尤其常见）。
-                let backup = quarantine_corrupt_config(path);
-                error!(
-                    "[shared-mcp] Failed to parse config {}: {}; using defaults, original kept at {}",
-                    path.display(),
-                    e,
-                    backup
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "<backup failed>".to_string())
-                );
-                SharedMcpConfig::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SharedMcpConfig::default(),
+            Ok(content) => match serde_json::from_str(&content) {
+                Ok(config) => LoadedConfig {
+                    config: Some(config),
+                    save_blocked: None,
+                },
+                Err(e) => {
+                    // 解析失败时先把原文件挪成备份再用默认值：否则下一次 save 会用默认值
+                    // 覆盖用户真实的配置（截断写入、手改出错时尤其常见）。
+                    match quarantine_corrupt_config(path) {
+                        Some(backup) => {
+                            error!(
+                                "[shared-mcp] Failed to parse config {}: {}; using defaults, original kept at {}",
+                                path.display(),
+                                e,
+                                backup.display()
+                            );
+                            LoadedConfig {
+                                config: Some(SharedMcpConfig::default()),
+                                save_blocked: None,
+                            }
+                        }
+                        None => {
+                            let reason = format!(
+                                "Shared MCP config {} could not be parsed ({}) and could not be backed up; refusing to overwrite it",
+                                path.display(),
+                                e
+                            );
+                            error!("[shared-mcp] {reason}");
+                            LoadedConfig {
+                                config: Some(SharedMcpConfig::default()),
+                                save_blocked: Some(reason),
+                            }
+                        }
+                    }
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => LoadedConfig {
+                config: Some(SharedMcpConfig::default()),
+                save_blocked: None,
+            },
             Err(e) => {
-                let backup = quarantine_corrupt_config(path);
-                error!(
-                    "[shared-mcp] Failed to read config {}: {}; using defaults, original kept at {:?}",
+                // 读失败（权限、IO）不代表文件坏了：不隔离、不覆盖，等下次加载成功。
+                let reason = format!(
+                    "Shared MCP config {} could not be read ({}); refusing to overwrite it until it loads",
                     path.display(),
-                    e,
-                    backup
+                    e
                 );
-                SharedMcpConfig::default()
+                error!("[shared-mcp] {reason}");
+                LoadedConfig {
+                    config: None,
+                    save_blocked: Some(reason),
+                }
             }
         }
     }
 
-    /// 保存配置到磁盘
+    /// 保存配置到磁盘。最近一次加载没能保住原文件时拒绝（见 `save_blocked`）。
     pub fn save_config(&self) -> Result<(), String> {
+        if let Some(reason) = self
+            .save_blocked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(reason);
+        }
         let config = self
             .config
             .lock()
@@ -252,7 +305,7 @@ impl SharedMcpService {
             .clone();
         let json =
             serde_json::to_string_pretty(&config).map_err(|e| format!("Serialize error: {}", e))?;
-        // 原子写（同目录临时文件 + fsync + rename）：中途崩溃只会留下旧内容或新内容。
+        // 原子写（同目录临时文件 + fsync + rename），Unix 上权限 0600（含 env / headers 密钥）。
         crate::utils::atomic_file::write_atomic(&self.config_path, json)
             .map_err(|e| format!("Write error: {:#}", e))?;
         info!(
@@ -1099,6 +1152,99 @@ mod tests {
         svc.save_config().unwrap();
         assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), truncated);
         assert_eq!(corrupt_backups(&data_dir).len(), 1);
+    }
+
+    fn sample_server() -> SharedMcpServerConfig {
+        SharedMcpServerConfig {
+            command: "npx".to_string(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            shared: false,
+            port: 3101,
+            bridge_mode: BridgeMode::McpProxy,
+            remote: None,
+        }
+    }
+
+    /// 读失败（这里用「路径是目录」模拟 IO 错误）不隔离原文件，并阻止保存覆盖。
+    #[test]
+    fn read_error_does_not_quarantine_and_blocks_saves() {
+        let (_dir, paths) = test_paths();
+        let data_dir = paths.data_dir().to_path_buf();
+        let config_path = data_dir.join("shared-mcp.json");
+        std::fs::create_dir_all(&config_path).unwrap();
+        std::fs::write(config_path.join("keep"), "user data").unwrap();
+
+        let svc = SharedMcpService::new(&paths);
+        assert!(
+            corrupt_backups(&data_dir).is_empty(),
+            "read errors are not quarantined"
+        );
+        let error = svc
+            .save_config()
+            .expect_err("save must be blocked after a read error");
+        assert!(error.contains("could not be read"), "{error}");
+        assert!(svc.upsert_server("x", sample_server()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(config_path.join("keep")).unwrap(),
+            "user data"
+        );
+
+        // 原文件恢复可读后，一次成功的加载解除阻止。
+        std::fs::remove_dir_all(&config_path).unwrap();
+        std::fs::write(&config_path, r#"{"servers":{}}"#).unwrap();
+        svc.load_config();
+        svc.save_config().unwrap();
+    }
+
+    /// 重新加载时读失败：保留内存中已有的配置，不回落到默认值。
+    #[cfg(unix)]
+    #[test]
+    fn reload_read_error_keeps_in_memory_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = test_paths();
+        let svc = SharedMcpService::new(&paths);
+        svc.upsert_server("github", sample_server()).unwrap();
+        let config_path = paths.data_dir().join("shared-mcp.json");
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_to_string(&config_path).is_ok() {
+            // 以 root 运行时权限位不起作用，无法模拟读失败
+            return;
+        }
+
+        let config = svc.load_config();
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(config.servers.contains_key("github"));
+        assert!(svc.save_config().is_err());
+        assert!(corrupt_backups(paths.data_dir()).is_empty());
+    }
+
+    /// 解析失败且备份（改名 / 复制）都失败：阻止保存，原文件不被覆盖。
+    #[cfg(unix)]
+    #[test]
+    fn unpreservable_corrupt_config_blocks_saves() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = test_paths();
+        let data_dir = paths.data_dir().to_path_buf();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config_path = data_dir.join("shared-mcp.json");
+        std::fs::write(&config_path, "{not json").unwrap();
+        // 目录只读：改名和复制都会失败（文件本身仍可读）
+        std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let probe = data_dir.join("probe");
+        if std::fs::write(&probe, "x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return; // root：无法模拟
+        }
+
+        let svc = SharedMcpService::new(&paths);
+        let saved = svc.save_config();
+        std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let error = saved.expect_err("save must be blocked when the original was not preserved");
+        assert!(error.contains("could not be backed up"), "{error}");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "{not json");
     }
 
     #[test]
