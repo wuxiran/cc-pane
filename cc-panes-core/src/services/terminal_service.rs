@@ -7287,6 +7287,20 @@ fn apply_osc_signal(
                 serde_json::json!({"exit_code": exit_code, "source": "osc"}),
             ),
         },
+        // agy 7501 idle：真进过 working 的一轮 → TurnEnd；只是启动确认框结束 → SessionInit
+        // （回到「启动中」，不加 turn、不发「完成」）。两者都不洗掉已有的 Error。
+        OscSignal::AgyIdle { turn_ended } => (
+            if turn_ended {
+                CcPaneEvent::TurnEnd
+            } else {
+                CcPaneEvent::SessionInit
+            },
+            serde_json::json!({
+                "source": "osc",
+                "agyIdle": true,
+                crate::services::session_state_machine::PRESERVE_ERROR_KEY: true,
+            }),
+        ),
         // OSC 9;4 进度是独立徽章通道（F5.1），由 apply_osc_progress_signal 落盘到
         // 旁路存储，**绝不进状态机**。这里显式吞掉，既修复非穷尽匹配，也防止
         // 未来误把 Progress 接进状态跃迁、覆盖 hook 权威。

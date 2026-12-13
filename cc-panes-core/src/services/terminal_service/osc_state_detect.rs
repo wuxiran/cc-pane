@@ -16,9 +16,17 @@
 //! `working`（可带 msg）、`blocked` + `kind=permission`（信任目录 / 工具审批）或
 //! `kind=auth`（启动瞬间、登录态加载前的一闪）、`done`（msg 是最终回复）、`idle`。
 //! 映射：working → prompt-before；blocked（auth 以外）→ waiting-input；done → turn-end；
-//! idle 只在上一个状态是 working / blocked 时补一个 turn-end（中途取消），done 之后紧跟的
-//! idle 不重复上报；failed / error（CHANGELOG 有「failed」，值名未实录）→ error。
-//! 同一状态连发（working 换 msg）只报第一次。
+//! failed / error（CHANGELOG 有「failed」，值名未实录）→ error。同一状态连发（working 换 msg）
+//! 只报第一次。边界（审阅后修订）：
+//! - idle 只在上一个状态是 working / blocked 时上报 [`OscSignal::AgyIdle`]：这一轮真进过
+//!   working（中途取消）才算一轮结束；没进过（启动时的信任目录确认）只回到「启动中」。
+//!   两者都不洗掉已有的 Error（HTTP 的 Stop hook 报了 error 之后 agy 再报 idle）。done 之后紧跟的
+//!   idle 不重复上报。
+//! - `kind=auth` 启动瞬间必闪一次，先挂起；工作过之后再出现、或持续超过 [`AGY_AUTH_PERSIST`]
+//!   （有新输出时判定）才报 waiting-input。
+//! - 长 `done`：msg 是 base64 的最终回复。缓冲只存前 [`OSC_MAX`]（2 KiB，状态字段都在前面），
+//!   之后最多再跳过 [`OSC7501_SKIP_MAX`]（256 KiB）找结束符（BEL 或 ST），照常上报；更长的整条丢弃，
+//!   解析回到 Ground，后续序列不受影响。
 //! 来源限定（[`Osc7501Scope`]）：agy 自己的 PTY 收带 `app=antigravity` 或不带 app 的；shell
 //! 标签页只收带 `app=antigravity` 的；别的 CLI 的 PTY 一概不收。`133;D`（命令结束）清掉这次
 //! 运行的 7501 状态，同一个 shell 里再跑 agy 不继承上一次的去重记忆。
@@ -36,6 +44,8 @@
 //! （hook 先阻塞 POST 再输出 OSC，HTTP 恒先应用），去重在
 //! `SessionStateMachine::on_event_with_channel` 做，本模块只负责解析。
 
+use std::time::{Duration, Instant};
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const OSC_INTRO: u8 = b']';
@@ -50,6 +60,9 @@ const OSC7501_SKIP_MAX: usize = 256 * 1024;
 const OSC7501_PREFIX: &[u8] = b"7501;";
 /// agy 在 7501 里自报的 `app` 值（1.5.22 实录）。
 const AGY_APP: &str = "antigravity";
+/// `blocked:kind=auth` 在启动瞬间（登录态加载前）必闪一次；没工作过且持续超过这么久才算真的
+/// 在等登录。只在有新输出时判定（读线程没有定时器），登录页会持续输出提示 / 回显。
+const AGY_AUTH_PERSIST: Duration = Duration::from_secs(5);
 
 /// 已知 agent CLI 命令名（`133;C` 命令行匹配 + `777` 标记白名单）
 const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode"];
@@ -77,6 +90,10 @@ pub(super) enum OscSignal {
     Event { name: String },
     /// `133;D;<exit>`：武装期间的命令结束，退出码可能缺失
     CommandExited { exit_code: Option<i32> },
+    /// agy 7501 `state=idle`，且上一个状态是 working / blocked。`turn_ended` = 这一轮真的进过
+    /// working（中途取消）；false = 只是启动时的确认框（信任目录 / 登录）结束，不算一轮。
+    /// 两者都**不清除 Error**（HTTP hook 报了 error 之后 agy 再报 idle）。
+    AgyIdle { turn_ended: bool },
     /// `9;4;<state>[;<progress>]`：ConEmu 进度协议，**仅用于前端活动徽章动画**
     /// （F5 兜底通道），不参与状态机跃迁。progress 为 0-100（state=0 无意义）。
     Progress { state: ProgressState, progress: u8 },
@@ -140,6 +157,14 @@ pub(super) struct OscStateDetector {
     armed: bool,
     /// 上一个 OSC 7501 状态（去重连发 + 判断 idle 是否要补 turn-end）
     agy_state: Option<AgyTerminalState>,
+    /// 这一轮（上一次 done / idle 之后）进过 working
+    agy_turn_working: bool,
+    /// 这次运行里进过 working（之后的 auth 不再是启动闪烁）
+    agy_seen_working: bool,
+    /// 挂起的 `blocked:kind=auth` 的开始时间（启动闪烁还是真的在等登录，见 [`AGY_AUTH_PERSIST`]）
+    agy_auth_since: Option<Instant>,
+    /// 当前处理的这段输出的时间（[`Self::process_at`]）
+    now: Instant,
     /// 当前 OSC 7501 体超过 [`OSC_MAX`] 后跳过的字节数（0 = 未截断）
     osc_truncated: usize,
 }
@@ -153,6 +178,10 @@ impl OscStateDetector {
             osc: Vec::new(),
             armed: false,
             agy_state: None,
+            agy_turn_working: false,
+            agy_seen_working: false,
+            agy_auth_since: None,
+            now: Instant::now(),
             osc_truncated: 0,
         }
     }
@@ -168,7 +197,19 @@ impl OscStateDetector {
     /// 热路径：TUI 刷屏时几乎每个 chunk 都含 ESC（CSI/SGR 洪流），逐字节
     /// 状态机会让读线程遍历量翻倍。Ground 态用 position() 直接跳到下一个
     /// ESC，普通输出段零逐字节分发。
-    pub(super) fn process<F: FnMut(OscSignal)>(&mut self, input: &[u8], mut emit: F) {
+    pub(super) fn process<F: FnMut(OscSignal)>(&mut self, input: &[u8], emit: F) {
+        self.process_at(input, Instant::now(), emit);
+    }
+
+    /// [`Self::process`]，时间由调用方给（测试用；读线程传 `Instant::now()`）。
+    pub(super) fn process_at<F: FnMut(OscSignal)>(
+        &mut self,
+        input: &[u8],
+        now: Instant,
+        mut emit: F,
+    ) {
+        self.now = now;
+        self.check_pending_auth(&mut emit);
         let mut i = 0;
         while i < input.len() {
             if self.state == State::Ground {
@@ -280,38 +321,70 @@ impl OscStateDetector {
         }
         let next = match state {
             Some("working") => AgyTerminalState::Working,
-            // 启动瞬间（登录态加载前）必闪一次 kind=auth，不是真的等用户
-            Some("blocked") if kind == Some("auth") => return,
+            Some("blocked") if kind == Some("auth") && !self.agy_seen_working => {
+                // 启动瞬间（登录态加载前）必闪一次 kind=auth，先挂起；持续才算等待输入
+                self.agy_auth_since.get_or_insert(self.now);
+                self.armed = true;
+                self.check_pending_auth(emit);
+                return;
+            }
             Some("blocked") => AgyTerminalState::Blocked,
             Some("done") => AgyTerminalState::Done,
             Some("idle") => AgyTerminalState::Idle,
             Some("failed" | "error") => AgyTerminalState::Failed,
             _ => return,
         };
+        self.agy_auth_since = None;
+        // agy 自报状态即证明 agent 在跑：同 777 静默自武装，让 shell 标签页的 133;D 能报退出
+        self.armed = true;
         let previous = self.agy_state.replace(next);
+        let turn_working = self.agy_turn_working;
+        match next {
+            AgyTerminalState::Working => {
+                self.agy_turn_working = true;
+                self.agy_seen_working = true;
+            }
+            AgyTerminalState::Done | AgyTerminalState::Idle => self.agy_turn_working = false,
+            AgyTerminalState::Blocked | AgyTerminalState::Failed => {}
+        }
         if previous == Some(next) {
             return;
         }
-        let event = match next {
-            AgyTerminalState::Working => "prompt-before",
-            AgyTerminalState::Blocked => "waiting-input",
-            AgyTerminalState::Done => "turn-end",
-            AgyTerminalState::Failed => "error",
+        let signal = match next {
+            AgyTerminalState::Working => event_signal("prompt-before"),
+            AgyTerminalState::Blocked => event_signal("waiting-input"),
+            AgyTerminalState::Done => event_signal("turn-end"),
+            AgyTerminalState::Failed => event_signal("error"),
             AgyTerminalState::Idle => match previous {
-                Some(AgyTerminalState::Working | AgyTerminalState::Blocked) => "turn-end",
+                Some(AgyTerminalState::Working | AgyTerminalState::Blocked) => OscSignal::AgyIdle {
+                    turn_ended: turn_working,
+                },
                 _ => return,
             },
         };
-        // agy 自报状态即证明 agent 在跑：同 777 静默自武装，让 shell 标签页的 133;D 能报退出
-        self.armed = true;
-        emit(OscSignal::Event {
-            name: event.to_string(),
-        });
+        emit(signal);
+    }
+
+    /// 挂起的 auth 持续超过 [`AGY_AUTH_PERSIST`] → 报一次等待输入。
+    fn check_pending_auth<F: FnMut(OscSignal)>(&mut self, emit: &mut F) {
+        let Some(since) = self.agy_auth_since else {
+            return;
+        };
+        if self.now.saturating_duration_since(since) < AGY_AUTH_PERSIST {
+            return;
+        }
+        self.agy_auth_since = None;
+        if self.agy_state.replace(AgyTerminalState::Blocked) != Some(AgyTerminalState::Blocked) {
+            emit(event_signal("waiting-input"));
+        }
     }
 
     /// 清掉一次 agy 运行的 7501 状态（去重记忆等）。
     fn reset_agy_run(&mut self) {
         self.agy_state = None;
+        self.agy_turn_working = false;
+        self.agy_seen_working = false;
+        self.agy_auth_since = None;
     }
 
     /// `9;4;<state>[;<progress>]` → Progress 信号。
@@ -428,9 +501,16 @@ impl OscStateDetector {
     }
 }
 
+fn event_signal(name: &str) -> OscSignal {
+    OscSignal::Event {
+        name: name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn run(d: &mut OscStateDetector, input: &[u8]) -> Vec<OscSignal> {
         let mut out = Vec::new();
@@ -557,7 +637,7 @@ mod tests {
             run(&mut d, &input),
             vec![
                 event("prompt-before"),
-                event("turn-end"),
+                OscSignal::AgyIdle { turn_ended: true },
                 event("prompt-before"),
                 event("error"),
             ]
@@ -659,6 +739,136 @@ mod tests {
             }]
         );
         // 第二次：首个 working 不能被当成「同一状态连发」吞掉
+        assert_eq!(
+            run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
+            vec![event("prompt-before")]
+        );
+    }
+
+    fn run_at(d: &mut OscStateDetector, input: &[u8], now: Instant) -> Vec<OscSignal> {
+        let mut out = Vec::new();
+        d.process_at(input, now, |s| out.push(s));
+        out
+    }
+
+    /// 审阅 #5：启动时的信任目录确认 → idle 没进过 working，不算一轮结束（不加 turn、不发
+    /// 「完成」）；回到「启动中」。
+    #[test]
+    fn agy_osc7501_trust_prompt_then_idle_is_not_a_turn_end() {
+        let mut d = OscStateDetector::new();
+        let input = [
+            osc_bel("7501;state=blocked:kind=auth:app=antigravity"),
+            osc_bel(
+                "7501;state=blocked:kind=permission:app=antigravity:msg=VHJ1c3QgdGhpcyBmb2xkZXI/",
+            ),
+            osc_bel("7501;state=idle:app=antigravity"),
+        ]
+        .concat();
+        assert_eq!(
+            run(&mut d, &input),
+            vec![
+                event("waiting-input"),
+                OscSignal::AgyIdle { turn_ended: false }
+            ]
+        );
+        // 真正的一轮：working → 审批 → idle（中途取消）才算结束
+        let turn = [
+            osc_bel("7501;state=working:app=antigravity"),
+            osc_bel("7501;state=blocked:kind=permission:app=antigravity"),
+            osc_bel("7501;state=idle:app=antigravity"),
+        ]
+        .concat();
+        assert_eq!(
+            run(&mut d, &turn),
+            vec![
+                event("prompt-before"),
+                event("waiting-input"),
+                OscSignal::AgyIdle { turn_ended: true }
+            ]
+        );
+    }
+
+    /// auth 只在启动瞬间一闪时忽略：持续超过阈值、或已经工作过之后再出现，就是真的在等登录。
+    #[test]
+    fn agy_osc7501_persistent_auth_becomes_waiting_input() {
+        let t0 = Instant::now();
+        let mut d = OscStateDetector::new();
+        let auth = osc_bel("7501;state=blocked:kind=auth:app=antigravity");
+        assert!(run_at(&mut d, &auth, t0).is_empty());
+        // 阈值内的后续输出：仍按启动闪烁处理
+        assert!(run_at(&mut d, b"redraw", t0 + AGY_AUTH_PERSIST / 2).is_empty());
+        // 超过阈值的下一段输出：报等待输入（只报一次）
+        assert_eq!(
+            run_at(&mut d, b"login url", t0 + AGY_AUTH_PERSIST),
+            vec![event("waiting-input")]
+        );
+        assert!(run_at(&mut d, &auth, t0 + AGY_AUTH_PERSIST * 2).is_empty());
+
+        // 工作过之后的 auth（登录过期）立即算等待输入
+        let mut d = OscStateDetector::new();
+        run_at(&mut d, &osc_bel("7501;state=working:app=antigravity"), t0);
+        run_at(&mut d, &osc_bel("7501;state=done:app=antigravity"), t0);
+        assert_eq!(run_at(&mut d, &auth, t0), vec![event("waiting-input")]);
+    }
+
+    /// 启动闪烁后很快 idle：不报任何东西，挂起的 auth 也清掉（之后不会迟到地报等待输入）。
+    #[test]
+    fn agy_osc7501_auth_flash_cleared_by_idle_never_reports_late() {
+        let t0 = Instant::now();
+        let mut d = OscStateDetector::new();
+        let input = [
+            osc_bel("7501;state=blocked:kind=auth:app=antigravity"),
+            osc_bel("7501;state=idle:app=antigravity"),
+        ]
+        .concat();
+        assert!(run_at(&mut d, &input, t0).is_empty());
+        assert!(run_at(&mut d, b"later output", t0 + AGY_AUTH_PERSIST * 3).is_empty());
+    }
+
+    /// 审阅 #6：done 的 msg 跨过 2 KiB 缓冲上限时，BEL / ST 两种结束符、分多个 chunk 到达都要报。
+    #[test]
+    fn agy_osc7501_long_done_across_the_cap_with_bel_and_st() {
+        let header = "7501;state=done:app=antigravity:msg=";
+        for body_len in [OSC_MAX - 1, OSC_MAX, OSC_MAX + 1, OSC_MAX * 40] {
+            let msg = "A".repeat(body_len.saturating_sub(header.len()));
+            let body = format!("{header}{msg}");
+            for seq in [osc_bel(&body), osc(&body)] {
+                let mut d = OscStateDetector::new();
+                run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
+                // 拆成 4 KiB 的 chunk 喂（PTY 读线程的 buf 大小）
+                let mut got = Vec::new();
+                for chunk in seq.chunks(4096) {
+                    got.extend(run(&mut d, chunk));
+                }
+                assert_eq!(got, vec![event("turn-end")], "len {body_len}");
+                assert_eq!(d.state, State::Ground);
+                assert!(d.osc.is_empty() && d.osc_truncated == 0);
+            }
+        }
+    }
+
+    /// 超过 2 KiB + 256 KiB 的 7501 整条丢弃，之后的序列照常解析（不会吞掉后续输出）。
+    #[test]
+    fn agy_osc7501_overflow_beyond_skip_limit_recovers() {
+        let mut d = OscStateDetector::new();
+        run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
+        let msg = "B".repeat(OSC_MAX + OSC7501_SKIP_MAX + 16);
+        let runaway = osc_bel(&format!("7501;state=done:app=antigravity:msg={msg}"));
+        let mut got = Vec::new();
+        for chunk in runaway.chunks(4096) {
+            got.extend(run(&mut d, chunk));
+        }
+        assert!(got.is_empty(), "runaway sequence is dropped: {got:?}");
+        assert_eq!(
+            run(
+                &mut d,
+                &osc_bel("7501;state=done:app=antigravity:msg=RE9ORQ==")
+            ),
+            vec![event("turn-end")]
+        );
+        // 非 7501 的超长 OSC 不会把截断标记带进下一条
+        let long_title = osc(&format!("0;{}", "t".repeat(OSC_MAX * 2)));
+        assert!(run(&mut d, &long_title).is_empty());
         assert_eq!(
             run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
             vec![event("prompt-before")]

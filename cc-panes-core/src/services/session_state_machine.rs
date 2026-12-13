@@ -44,6 +44,10 @@ pub enum EventChannel {
 /// 又远小于相邻两次真实 hook 事件的最短间隔。
 const CROSS_CHANNEL_DEDUP_WINDOW_SECS: u64 = 2;
 
+/// 事件 payload 里的标记：这个 TurnEnd / SessionInit 只是「CLI 回到空闲」的推断（agy OSC 7501 的
+/// `idle`），会话已经处于 Error 时不覆盖它——HTTP hook 报了 error、随后 OSC 才报 idle。
+pub const PRESERVE_ERROR_KEY: &str = "preserveError";
+
 /// 去重记忆条数。单槽会被重排击穿：A(Http)→B(Http)→A(Osc) 序列里
 /// A 的 OSC 副本因记忆已被 B 覆盖而重复应用（如 turn_seq 多计）。
 const DEDUP_MEMORY: usize = 4;
@@ -254,8 +258,17 @@ impl SessionStateMachine {
         entry.last_hook_event_at = Instant::now();
         entry.updated_at = current_epoch_millis();
 
+        // agy OSC 7501 的 idle（[`PRESERVE_ERROR_KEY`]）：已经是 Error 时不洗掉、不加 turn。
+        let preserve_error = matches!(from, SessionStatus::Error)
+            && matches!(event, CcPaneEvent::TurnEnd | CcPaneEvent::SessionInit)
+            && payload
+                .get(PRESERVE_ERROR_KEY)
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+
         // 状态转移表（§4.2）
         let (next, tool_use_id_change, tool_name_change) = match event {
+            _ if preserve_error => (from, None, None),
             CcPaneEvent::SessionInit | CcPaneEvent::SessionResume => {
                 (SessionStatus::Initializing, None, None)
             }
@@ -687,6 +700,130 @@ mod tests {
         assert_eq!(s3, SessionStatus::Idle);
         let snap = sm.snapshot(sid).unwrap();
         assert_eq!(snap.turn_seq, 1);
+    }
+
+    fn osc(sm: &SessionStateMachine, sid: &str, event: CcPaneEvent, payload: serde_json::Value) {
+        sm.on_event_with_channel(sid, &event, None, &payload, EventChannel::Osc);
+    }
+
+    fn agy_idle_payload() -> serde_json::Value {
+        json!({"source": "osc", PRESERVE_ERROR_KEY: true})
+    }
+
+    /// 审阅 #5：HTTP 报 error（agy Stop hook 的 terminationReason=ERROR）之后 OSC 7501 的 idle
+    /// 不能把 Error 洗成 Idle，也不加 turn。
+    #[test]
+    fn agy_http_error_then_osc_idle_keeps_error() {
+        let sm = SessionStateMachine::new();
+        let sid = "pty-agy-error";
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::PromptBefore,
+            json!({"source": "osc"}),
+        );
+        sm.on_event(sid, &CcPaneEvent::Error, None, &json!({"error": "boom"}));
+        let turn_seq = sm.snapshot(sid).unwrap().turn_seq;
+
+        osc(&sm, sid, CcPaneEvent::TurnEnd, agy_idle_payload());
+        osc(&sm, sid, CcPaneEvent::SessionInit, agy_idle_payload());
+
+        let snap = sm.snapshot(sid).unwrap();
+        assert_eq!(snap.status, SessionStatus::Error);
+        assert_eq!(snap.turn_seq, turn_seq);
+        // 下一轮开始照常清掉 Error
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::PromptBefore,
+            json!({"source": "osc"}),
+        );
+        assert_eq!(sm.snapshot(sid).unwrap().status, SessionStatus::Thinking);
+    }
+
+    /// 没有 Error 时 agy 的 idle（中途取消）照常结束一轮。
+    #[test]
+    fn agy_osc_idle_without_error_ends_the_turn() {
+        let sm = SessionStateMachine::new();
+        let sid = "pty-agy-cancel";
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::PromptBefore,
+            json!({"source": "osc"}),
+        );
+        osc(&sm, sid, CcPaneEvent::TurnEnd, agy_idle_payload());
+        let snap = sm.snapshot(sid).unwrap();
+        assert_eq!(snap.status, SessionStatus::Idle);
+        assert_eq!(snap.turn_seq, 1);
+    }
+
+    /// HTTP / OSC 交错：Stop hook（HTTP turn-end）与 OSC done（turn-end）同一轮只记一次，
+    /// 不论谁先到；之后的 OSC idle（done 之后）由检测器吞掉，这里不会出现。
+    #[test]
+    fn agy_mixed_http_and_osc_turn_end_counts_once_either_order() {
+        for http_first in [true, false] {
+            let sm = SessionStateMachine::new();
+            let sid = "pty-agy-mixed";
+            sm.on_event(sid, &CcPaneEvent::PromptBefore, None, &empty_payload());
+            osc(
+                &sm,
+                sid,
+                CcPaneEvent::PromptBefore,
+                json!({"source": "osc"}),
+            );
+            if http_first {
+                sm.on_event(sid, &CcPaneEvent::TurnEnd, None, &empty_payload());
+                osc(&sm, sid, CcPaneEvent::TurnEnd, json!({"source": "osc"}));
+            } else {
+                osc(&sm, sid, CcPaneEvent::TurnEnd, json!({"source": "osc"}));
+                sm.on_event(sid, &CcPaneEvent::TurnEnd, None, &empty_payload());
+            }
+            let snap = sm.snapshot(sid).unwrap();
+            assert_eq!(snap.status, SessionStatus::Idle, "http_first={http_first}");
+            assert_eq!(snap.turn_seq, 1, "http_first={http_first}");
+        }
+    }
+
+    /// OSC 先报 waiting-input（工具审批），随后 HTTP 的 tool-after / OSC working 接着跑：
+    /// 交错到达不会卡在 WaitingInput。
+    #[test]
+    fn agy_mixed_waiting_input_then_resume_work() {
+        let sm = SessionStateMachine::new();
+        let sid = "pty-agy-approve";
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::PromptBefore,
+            json!({"source": "osc"}),
+        );
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::WaitingInput,
+            json!({"source": "osc"}),
+        );
+        assert_eq!(
+            sm.snapshot(sid).unwrap().status,
+            SessionStatus::WaitingInput
+        );
+        sm.on_event(
+            sid,
+            &CcPaneEvent::ToolAfter(ToolMatcher::any()),
+            None,
+            &empty_payload(),
+        );
+        osc(
+            &sm,
+            sid,
+            CcPaneEvent::PromptBefore,
+            json!({"source": "osc"}),
+        );
+        assert_eq!(sm.snapshot(sid).unwrap().status, SessionStatus::Thinking);
+        sm.on_event(sid, &CcPaneEvent::Error, None, &empty_payload());
+        osc(&sm, sid, CcPaneEvent::Error, json!({"source": "osc"}));
+        osc(&sm, sid, CcPaneEvent::TurnEnd, agy_idle_payload());
+        assert_eq!(sm.snapshot(sid).unwrap().status, SessionStatus::Error);
     }
 
     #[test]

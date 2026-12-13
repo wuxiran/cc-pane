@@ -378,3 +378,50 @@ fn sustained_output_streak_ignores_non_idle_status() {
     }
     assert!(hook.lock().unwrap().is_some());
 }
+
+/// agy OSC 7501 端到端（检测器 → apply_osc_signal → 状态机）：启动信任框 → idle 回到「启动中」
+/// 而不是「完成」；一轮里 HTTP 报了 error 之后的 idle 不洗掉 Error；别的 CLI 的 PTY 不受影响。
+#[test]
+fn agy_osc7501_idle_paths_reach_the_state_machine_correctly() {
+    let machine = crate::services::SessionStateMachine::new();
+    let machine = Arc::new(machine);
+    let mut detector = osc_state_detect::OscStateDetector::new()
+        .with_osc7501_scope(osc_state_detect::Osc7501Scope::for_cli_tool("antigravity"));
+    let mut feed = |body: &str| {
+        let seq = format!("\x1b]7501;{body}\x07");
+        detector.process(seq.as_bytes(), |signal| {
+            apply_osc_signal(&machine, "agy", signal)
+        });
+    };
+    feed("state=blocked:kind=permission:app=antigravity");
+    assert_eq!(
+        machine.snapshot("agy").unwrap().status,
+        SessionStatus::WaitingInput
+    );
+    feed("state=idle:app=antigravity");
+    let snap = machine.snapshot("agy").unwrap();
+    assert_eq!(snap.status, SessionStatus::Initializing);
+    assert_eq!(snap.turn_seq, 0, "trust prompt is not a turn");
+
+    feed("state=working");
+    machine.on_event(
+        "agy",
+        &cc_cli_adapters::CcPaneEvent::Error,
+        None,
+        &serde_json::json!({"terminationReason": "ERROR"}),
+    );
+    feed("state=idle");
+    assert_eq!(
+        machine.snapshot("agy").unwrap().status,
+        SessionStatus::Error
+    );
+
+    let mut other = osc_state_detect::OscStateDetector::new()
+        .with_osc7501_scope(osc_state_detect::Osc7501Scope::for_cli_tool("codex"));
+    let mut signals = Vec::new();
+    other.process(
+        b"\x1b]7501;state=working:app=antigravity\x07\x1b]7501;state=idle\x07",
+        |signal| signals.push(signal),
+    );
+    assert!(signals.is_empty());
+}
