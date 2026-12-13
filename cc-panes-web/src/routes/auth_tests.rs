@@ -434,3 +434,87 @@ mod acp;
 
 #[path = "acp_handoff_tests.rs"]
 mod acp_handoff;
+
+async fn login_status(app: axum::Router, password: &str) -> StatusCode {
+    app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"username":"operator","password":"{password}"}}"#
+            )))
+            .expect("login request"),
+    )
+    .await
+    .expect("login response")
+    .status()
+}
+
+#[tokio::test]
+async fn password_changed_on_disk_applies_without_restart_and_revokes_sessions() {
+    let state = test_state("password-rotation");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let app = super::build_router(state);
+    let old_cookie = login_cookie(app.clone()).await;
+
+    // 桌面端是另一个进程：用独立的 SettingsService 直接改磁盘上的密码。
+    let desktop = SettingsService::new_with_config_path(config_path);
+    let mut settings = desktop.get_settings();
+    settings
+        .web_access
+        .set_password("rotated")
+        .expect("set new password");
+    desktop
+        .update_settings(settings)
+        .expect("write new password");
+
+    assert_eq!(
+        login_status(app.clone(), "secret").await,
+        StatusCode::UNAUTHORIZED,
+        "old password must stop working without restarting the web server"
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .header(header::COOKIE, old_cookie)
+                .body(Body::empty())
+                .expect("request with old cookie"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "sessions issued under the old password are revoked"
+    );
+    assert_eq!(login_status(app, "rotated").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_cleared_on_disk_applies_without_restart() {
+    let state = test_state("password-cleared");
+    enable_auth(&state);
+    let config_path = state.settings_service.config_path().to_path_buf();
+    let app = super::build_router(state);
+    assert_eq!(
+        login_status(app.clone(), "wrong").await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let desktop = SettingsService::new_with_config_path(config_path);
+    let mut settings = desktop.get_settings();
+    settings
+        .web_access
+        .set_password("")
+        .expect("clear password");
+    desktop
+        .update_settings(settings)
+        .expect("write cleared password");
+
+    // 密码清空后不再要求登录：任意口令都返回 authenticated。
+    assert_eq!(login_status(app, "wrong").await, StatusCode::OK);
+}

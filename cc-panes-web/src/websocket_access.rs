@@ -35,7 +35,9 @@ impl Access {
 
     /// Does not refresh idle time: output/heartbeats must not keep a session unlocked.
     pub fn permissions(&self, state: &AppState) -> Option<bool> {
-        let settings = state.settings_service.get_settings().web_access;
+        let settings = state
+            .web_auth
+            .current_web_access(&state.settings_service, false);
         if let Some(token) = &self.device_token {
             let allowed = state.web_auth.verify_device_token_from(token, self.peer)
                 && self.peer.is_none_or(|ip| {

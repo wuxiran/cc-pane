@@ -14,13 +14,17 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use cc_panes_core::models::settings::WebAccessSettings;
-use cc_panes_core::services::DeviceTokenService;
+use cc_panes_core::services::{DeviceTokenService, SettingsService};
 use std::sync::Arc;
 
 use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "ccp_web_session";
 const SESSION_TTL: Duration = Duration::from_secs(60 * 60 * 24 * 7);
+/// 鉴权相关请求重读 config.toml 的最短间隔。桌面端改密码写的是磁盘，本进程的
+/// SettingsService 只缓存启动时的值；不重读的话旧密码会一直有效直到重启。
+/// 登录接口不受此间隔限制（每次都重读）。
+const SETTINGS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 桌面端（拉起本进程的 CC-Panes）用来管理网页登录会话的控制令牌，经环境变量下发、
 /// 启动时立即从环境里删掉（不让本进程派生的终端继承）。
@@ -201,8 +205,26 @@ pub async fn read_only_guard(
     next.run(request).await
 }
 
+/// 磁盘设置的刷新节流 + 上次见到的凭据指纹（变了就吊销全部网页会话）。
+#[derive(Default)]
+struct SettingsRefresh {
+    last_reload: Option<Instant>,
+    credential_fingerprint: Option<CredentialFingerprint>,
+}
+
+type CredentialFingerprint = (String, Option<String>, Option<String>);
+
+fn credential_fingerprint(settings: &WebAccessSettings) -> CredentialFingerprint {
+    (
+        settings.username.clone(),
+        settings.password_hash.clone(),
+        settings.password_salt.clone(),
+    )
+}
+
 pub struct WebAuthStore {
     revocations: tokio::sync::watch::Sender<u64>,
+    settings_refresh: Mutex<SettingsRefresh>,
     sessions: Mutex<HashMap<String, WebSession>>,
     /// 其他 CC-Panes 设备的 Bearer 令牌（docs/111-multi-device.md）
     device_tokens: Option<Arc<DeviceTokenService>>,
@@ -216,6 +238,7 @@ impl Default for WebAuthStore {
         Self {
             sessions: Mutex::new(HashMap::new()),
             revocations: tokio::sync::watch::channel(0).0,
+            settings_refresh: Mutex::new(SettingsRefresh::default()),
             device_tokens: None,
             require_auth: false,
         }
@@ -258,6 +281,50 @@ impl WebAuthStore {
     fn locked_without_password(&self, settings: &WebAccessSettings) -> bool {
         self.require_auth && !settings.auth_required()
     }
+    /// 取最新的 Web 访问设置：按 `SETTINGS_REFRESH_INTERVAL` 节流从磁盘重读
+    /// （`force` 时无条件重读），重读失败保留内存旧值（见 `reload_from_disk` 约定）。
+    /// 用户名 / 密码哈希 / 盐与上次所见不同（桌面端改了或清了密码）时吊销全部网页会话，
+    /// 旧密码登录出来的 cookie 立即失效。
+    pub fn current_web_access(
+        &self,
+        settings_service: &SettingsService,
+        force: bool,
+    ) -> WebAccessSettings {
+        let mut refresh = self
+            .settings_refresh
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let due = force
+            || refresh
+                .last_reload
+                .is_none_or(|at| at.elapsed() >= SETTINGS_REFRESH_INTERVAL);
+        if due {
+            if let Err(error) = settings_service.reload_from_disk() {
+                tracing::warn!(
+                    "[web-auth] reload settings from disk failed, keeping cached: {:#}",
+                    error
+                );
+            }
+            refresh.last_reload = Some(Instant::now());
+        }
+        let web_access = settings_service.get_settings().web_access;
+        let fingerprint = credential_fingerprint(&web_access);
+        let changed = refresh
+            .credential_fingerprint
+            .as_ref()
+            .is_some_and(|previous| *previous != fingerprint);
+        refresh.credential_fingerprint = Some(fingerprint);
+        drop(refresh);
+        if changed {
+            let revoked = self.revoke_sessions_except(None);
+            tracing::info!(
+                revoked,
+                "[web-auth] web access credentials changed on disk, revoked web sessions"
+            );
+        }
+        web_access
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.revocations.subscribe()
     }
@@ -401,7 +468,9 @@ pub struct LoginResponse {
 }
 
 pub async fn status(State(state): State<AppState>, request: Request<Body>) -> Json<AuthStatus> {
-    let settings = state.settings_service.get_settings().web_access;
+    let settings = state
+        .web_auth
+        .current_web_access(&state.settings_service, false);
     let device_authenticated = bearer_from_headers(request.headers())
         .is_some_and(|token| state.web_auth.verify_device_token(&token));
     let auth_required =
@@ -444,7 +513,10 @@ pub async fn login(
     headers: HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> Response {
-    let settings = state.settings_service.get_settings().web_access;
+    // 登录每次都重读磁盘：桌面端刚改 / 清的密码必须立刻生效，旧密码不能再登进来。
+    let settings = state
+        .web_auth
+        .current_web_access(&state.settings_service, true);
     if !settings.auth_required() {
         return Json(LoginResponse {
             authenticated: true,
@@ -501,7 +573,9 @@ pub async fn access_control(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
-    let settings = state.settings_service.get_settings().web_access;
+    let settings = state
+        .web_auth
+        .current_web_access(&state.settings_service, false);
 
     let remote_ip = request
         .extensions()
