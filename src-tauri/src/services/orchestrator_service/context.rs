@@ -1,4 +1,6 @@
-//! 窄上下文（docs/121 2.7）：从 `AppState` 组合根取出某一领域实际要用的那几个共享句柄。
+//! 组合根与窄上下文（docs/121 2.7）：`AppState`（axum / MCP 共享状态，`start()` 组装）、
+//! `backend_call*`（在阻塞线程上调 `TerminalBackend`），以及从 `AppState` 取出某一领域
+//! 实际要用的那几个共享句柄的窄上下文。
 //!
 //! `CollabCtx` 合并了原来的 `ReportRuntime`（worker report 补投）与 `DirectiveRuntime`
 //! （leader directive / 跨面板消息补投）：两者本来就取同一个 `AppState` 里的同一组 `Arc`，
@@ -39,4 +41,107 @@ impl CollabCtx {
             directive_delivery_locks: state.directive_delivery_locks.clone(),
         }
     }
+}
+
+/// axum 路由共享状态
+#[derive(Clone)]
+pub struct AppState {
+    pub(super) retry_gate: Arc<dispatch_retry::RetryGate>,
+    /// 共享句柄：「更换令牌」后旧令牌在下一个请求即失效。
+    pub token: crate::services::OrchestratorToken,
+    /// cc-panes-web 代理专用的桥令牌（不注入任何会话，见 `bridge_auth`）。
+    pub bridge_token: crate::services::OrchestratorToken,
+    pub started_at: u64,
+    pub local_terminal_service: Arc<TerminalService>,
+    pub terminal_backend: Arc<TerminalBackendState>,
+    /// launch_task / runner 创建的会话也必须写出生凭证，否则 app 重启后被
+    /// identity-mismatch 永久拦下（实测缺凭证会话里绝大多数是 launch_task 派发的 worker）。
+    pub session_restore_service: Arc<SessionRestoreService>,
+    pub provider_service: Arc<ProviderService>,
+    pub launch_profile_service: Arc<LaunchProfileService>,
+    pub shared_mcp_service: Arc<SharedMcpService>,
+    pub mcp_config_service: Arc<crate::services::McpConfigService>,
+    pub project_service: Arc<ProjectService>,
+    pub workspace_service: Arc<WorkspaceService>,
+    pub ssh_machine_service: Arc<SshMachineService>,
+    pub todo_service: Arc<TodoService>,
+    pub memory_service: Arc<MemoryService>,
+    pub task_binding_service: Arc<crate::services::TaskBindingService>,
+    pub task_queue_service: Arc<TaskQueueService>,
+    pub spec_service: Arc<SpecService>,
+    pub skill_service: Arc<SkillService>,
+    pub external_skill_registry: Arc<ExternalSkillRegistry>,
+    pub launch_history_service: Arc<LaunchHistoryService>,
+    pub history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
+    pub notification_service: Arc<NotificationService>,
+    pub ccchan_service: Arc<CCChanService>,
+    pub settings_service: Arc<SettingsService>,
+    pub plan_archive_service: Arc<crate::services::PlanArchiveService>,
+    /// Runner Registry：项目运行实例 + 端口/PID 跟踪
+    pub runner_service: Arc<cc_panes_core::services::RunnerService>,
+    /// dsh 实例注册表：dsh leader 的回执投递要按 workspaceKey 实时解析端口
+    pub dsh_service: Arc<cc_panes_core::services::DshService>,
+    pub start_locks: Arc<StartLocks>,
+    /// hook 驱动的会话状态机（阶段 2.2 引入）
+    pub session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
+    /// 前端事件与往返查询端口（阶段 2.1）；生产实现 `ports::TauriUi`。
+    pub(crate) ui: Arc<dyn ports::OrchestratorUi>,
+    /// 桌面通知端口（阶段 2.2）；生产实现 `ports::TauriNotifier`。
+    pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
+    /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
+    pub(crate) late_services: ports::LateServices,
+    /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
+    pub(super) session_creator: Arc<dyn SessionCreator>,
+    /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
+    pub(super) browser_control: Arc<dyn BrowserControl>,
+    pub app_paths: Arc<AppPaths>,
+    pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
+    /// REST 分端点限流（每端点一个滑动窗口桶）
+    pub last_request_times: Arc<RestRateLimiter>,
+    /// 前端查询的 pending 请求（request_id → oneshot 发送端）
+    pub pending_queries: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
+    /// leader busy 时排队的 worker report（key = leader 的 PTY session_id），
+    /// leader 状态跃迁回 Idle 时由状态机 listener 补投
+    pub pending_worker_reports: Arc<Mutex<PendingReportMap>>,
+    pub(super) report_delivery_locks: Arc<ReportDeliveryLocks>,
+    pub(super) sent_report_keys: Arc<Mutex<SentReportCache>>,
+    /// 已发射的 report 失败键，避免 leader 清理与发送失败并发时重复发事件。
+    pub failed_report_events: Arc<Mutex<FailedReportCache>>,
+    /// 目标会话 busy 时排队的通用 directive（key = 目标 PTY session_id）。
+    pub pending_directives: Arc<Mutex<PendingDirectiveMap>>,
+    pub(super) directive_delivery_locks: Arc<DirectiveDeliveryLocks>,
+    pub pipe_event_service: Arc<PipeEventService>,
+    pub cursor_bridge_hub: Arc<CursorBridgeHub>,
+    /// 活跃面板集：持有事件环与当前持有者，进程内生命周期。
+    pub(super) ai_panels: Arc<Mutex<AiPanelRegistry>>,
+    /// 面板历史：跨重启持久化，按工作空间分组，只由用户显式删除。
+    pub(super) ai_panel_repo: Arc<cc_panes_core::repository::AiPanelRepository>,
+    /// MCP 工具调用计数（docs/89 §5）：只计数不记内容，fire-and-forget 落本机 data.db。
+    pub(super) mcp_tool_call_stats_repo: Arc<cc_panes_core::repository::McpToolCallStatsRepository>,
+}
+
+pub(super) async fn backend_call_for_state<T, F>(
+    terminal_backend: Arc<TerminalBackendState>,
+    operation: F,
+) -> std::result::Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<dyn TerminalBackend>) -> cc_panes_core::utils::AppResult<T> + Send + 'static,
+{
+    let backend = terminal_backend.backend();
+    tokio::task::spawn_blocking(move || operation(backend))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+pub(super) async fn backend_call<T, F>(
+    state: &AppState,
+    operation: F,
+) -> std::result::Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<dyn TerminalBackend>) -> cc_panes_core::utils::AppResult<T> + Send + 'static,
+{
+    backend_call_for_state(state.terminal_backend.clone(), operation).await
 }
