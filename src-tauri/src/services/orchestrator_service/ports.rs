@@ -62,8 +62,19 @@ pub(crate) fn deliver_frontend_reply(
     }
 }
 
-fn payload_json<S: Serialize + ?Sized>(payload: &S) -> std::result::Result<String, String> {
-    serde_json::to_string(payload).map_err(|error| error.to_string())
+/// 与 Tauri `emit(&payload)` 同序同文：先校验事件名（`EventName::new` 的规则与
+/// `IllegalEventName` 错误文本），再序列化（失败时为 `tauri::Error::Json` 的 `JSON error: …`）。
+fn event_payload_json<S: Serialize + ?Sized>(
+    event: &str,
+    payload: &S,
+) -> std::result::Result<String, String> {
+    let valid = event
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'));
+    if !valid {
+        return Err(tauri::Error::IllegalEventName(event.to_string()).to_string());
+    }
+    serde_json::to_string(payload).map_err(|error| tauri::Error::from(error).to_string())
 }
 
 /// 编排器对前端的全部 UI 能力。实现必须线程安全：listener 闭包和多个 runtime 共用。
@@ -84,7 +95,10 @@ pub(crate) trait OrchestratorUi: Send + Sync {
 
     /// 新会话已建好，通知前端开标签（`orchestrator-launch-task`）。
     fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
-        self.emit_json(events::LAUNCH_TASK, payload_json(event)?)
+        self.emit_json(
+            events::LAUNCH_TASK,
+            event_payload_json(events::LAUNCH_TASK, event)?,
+        )
     }
 }
 
@@ -125,7 +139,7 @@ impl dyn OrchestratorUi + '_ {
         event: &str,
         payload: &S,
     ) -> std::result::Result<(), String> {
-        self.emit_json(event, payload_json(payload)?)
+        self.emit_json(event, event_payload_json(event, payload)?)
     }
 
     /// 定向发事件（payload 先序列化）。
@@ -135,7 +149,7 @@ impl dyn OrchestratorUi + '_ {
         event: &str,
         payload: &S,
     ) -> std::result::Result<(), String> {
-        self.emit_json_to(target, event, payload_json(payload)?)
+        self.emit_json_to(target, event, event_payload_json(event, payload)?)
     }
 
     /// 前端往返：**先**登记 pending 再发事件（前端可能在 emit 返回前就应答），

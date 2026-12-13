@@ -81,6 +81,35 @@ fn emit_serializes_struct_fields_in_declaration_order() {
     );
 }
 
+#[test]
+fn emit_errors_match_tauri_text_and_order() {
+    // 序列化失败：与 Tauri `emit(&payload)` 一样是 `tauri::Error::Json` 的文本。
+    let bad: HashMap<(i32, i32), i32> = HashMap::from([((1, 2), 3)]);
+    let ui = RecordingUi::new();
+    let dyn_ui: &dyn OrchestratorUi = &ui;
+    let error = dyn_ui.emit(events::OPEN_FILE, &bad).unwrap_err();
+    assert_eq!(error, "JSON error: key must be a string");
+    assert_eq!(
+        error,
+        tauri::Error::from(serde_json::to_string(&bad).unwrap_err()).to_string()
+    );
+    assert_eq!(
+        dyn_ui.emit_to(events::MAIN_WINDOW, events::OPEN_FILE, &bad),
+        Err(error)
+    );
+
+    // 事件名非法时先报事件名（Tauri 先 `EventName::new` 再序列化），payload 也坏也一样。
+    let illegal = "bad event!";
+    let expected =
+        r#"only alphanumeric, '-', '/', ':', '_' permitted for event names: "bad event!""#;
+    assert_eq!(dyn_ui.emit(illegal, &bad), Err(expected.to_string()));
+    assert_eq!(
+        dyn_ui.emit_to(events::MAIN_WINDOW, illegal, &serde_json::Value::Null),
+        Err(expected.to_string())
+    );
+    assert!(ui.emitted().is_empty(), "两种失败都不会走到 emit_json");
+}
+
 #[tokio::test]
 async fn query_registers_pending_before_emit_and_returns_reply() {
     let ui = RecordingUi::new();
