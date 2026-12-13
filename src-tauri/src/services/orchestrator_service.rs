@@ -17,6 +17,9 @@ mod app_state_tests;
 #[cfg(test)]
 #[path = "orchestrator_service/app_state_wiring_tests.rs"]
 mod app_state_wiring_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/collaboration/binding_tools_tests.rs"]
+mod binding_tools_tests;
 #[path = "orchestrator_service/bot_tools.rs"]
 mod bot_tools;
 #[path = "orchestrator_service/ui/browser_control.rs"]
