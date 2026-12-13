@@ -621,4 +621,184 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["lastOutputAt", "sessionId", "status"]);
     }
+
+    // ---- docs/121 3.2 特征测试：wait 观测搬进 core 之前锁住现状 ----
+
+    #[test]
+    fn missing_session_is_an_error_unless_waiting_for_exit() {
+        let state_machine = cc_panes_core::services::SessionStateMachine::new();
+        let error = observe_wait_status(&state_machine, "ghost", &[SessionStatus::Idle], None, 7)
+            .err()
+            .expect("missing session must error");
+        assert_eq!(error, "会话 'ghost' 不存在");
+
+        let WaitObservation::Done(result) = observe_wait_status(
+            &state_machine,
+            "ghost",
+            &[SessionStatus::Idle, SessionStatus::Exited],
+            None,
+            7,
+        )
+        .expect("exit wait") else {
+            panic!("missing session satisfies an exit wait");
+        };
+        assert_eq!(
+            result,
+            WaitForSessionResult {
+                satisfied: true,
+                final_status: SessionStatus::Exited,
+                blocked_reason: None,
+                waited_ms: 7,
+                turn_seq: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn explicitly_awaited_blocking_status_is_satisfied_not_blocked() {
+        let state_machine = cc_panes_core::services::SessionStateMachine::new();
+        for status in [SessionStatus::WaitingInput, SessionStatus::Error] {
+            let WaitObservation::Done(result) = observe_wait_status(
+                &state_machine,
+                "s",
+                &[status],
+                Some(wait_test_status("s", status)),
+                3,
+            )
+            .expect("observation") else {
+                panic!("awaited status must finish the wait");
+            };
+            assert!(result.satisfied, "{status:?}");
+            assert_eq!(result.blocked_reason, None);
+            assert_eq!(result.final_status, status);
+        }
+    }
+
+    #[test]
+    fn non_matching_live_status_continues_with_snapshot_turn_seq() {
+        let state_machine = cc_panes_core::services::SessionStateMachine::new();
+        for event in [
+            cc_cli_adapters::CcPaneEvent::PromptBefore,
+            cc_cli_adapters::CcPaneEvent::TurnEnd,
+            cc_cli_adapters::CcPaneEvent::PromptBefore,
+            cc_cli_adapters::CcPaneEvent::TurnEnd,
+            cc_cli_adapters::CcPaneEvent::PromptBefore,
+        ] {
+            state_machine.on_event("busy", &event, None, &serde_json::json!({}));
+        }
+        for status in [
+            SessionStatus::Thinking,
+            SessionStatus::ToolRunning,
+            SessionStatus::Compacting,
+            SessionStatus::Active,
+            SessionStatus::Initializing,
+            SessionStatus::Exited,
+        ] {
+            match observe_wait_status(
+                &state_machine,
+                "busy",
+                &[SessionStatus::Idle],
+                Some(wait_test_status("busy", status)),
+                11,
+            )
+            .expect("observation")
+            {
+                WaitObservation::Continue {
+                    final_status,
+                    turn_seq,
+                } => {
+                    assert_eq!(final_status, status);
+                    assert_eq!(turn_seq, 2);
+                }
+                WaitObservation::Done(result) => {
+                    panic!("{status:?} must not finish an idle wait: {result:?}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wait_result_json_shape_is_camel_case_and_omits_missing_blocked_reason() {
+        let plain = serde_json::to_value(WaitForSessionResult {
+            satisfied: false,
+            final_status: SessionStatus::Thinking,
+            blocked_reason: None,
+            waited_ms: 15,
+            turn_seq: 3,
+        })
+        .unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({
+                "satisfied": false,
+                "finalStatus": "thinking",
+                "waitedMs": 15,
+                "turnSeq": 3,
+            })
+        );
+        let blocked = serde_json::to_value(WaitForSessionResult {
+            satisfied: false,
+            final_status: SessionStatus::WaitingInput,
+            blocked_reason: Some("waiting-input".to_string()),
+            waited_ms: 0,
+            turn_seq: 0,
+        })
+        .unwrap();
+        assert_eq!(blocked["blockedReason"], "waiting-input");
+        assert_eq!(blocked["finalStatus"], "waitingInput");
+    }
+
+    #[tokio::test]
+    async fn wait_for_session_propagates_query_errors() {
+        let result = wait_for_session_with_query(
+            Arc::new(cc_panes_core::services::SessionStateMachine::new()),
+            "s".to_string(),
+            vec![SessionStatus::Idle],
+            std::time::Duration::from_secs(1),
+            || async { Err("backend down".to_string()) },
+        )
+        .await;
+        assert_eq!(result, Err("backend down".to_string()));
+    }
+
+    #[tokio::test]
+    async fn transitions_of_other_sessions_do_not_requery() {
+        let state_machine = Arc::new(cc_panes_core::services::SessionStateMachine::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let query_calls = calls.clone();
+        let waiter = tokio::spawn(wait_for_session_with_query(
+            state_machine.clone(),
+            "mine".to_string(),
+            vec![SessionStatus::Idle],
+            std::time::Duration::from_millis(200),
+            move || {
+                query_calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Some(wait_test_status("mine", SessionStatus::Thinking))) }
+            },
+        ));
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..3 {
+            state_machine.on_event(
+                "someone-else",
+                &cc_cli_adapters::CcPaneEvent::PromptBefore,
+                None,
+                &serde_json::json!({}),
+            );
+            state_machine.on_event(
+                "someone-else",
+                &cc_cli_adapters::CcPaneEvent::TurnEnd,
+                None,
+                &serde_json::json!({}),
+            );
+        }
+        let result = waiter.await.expect("wait task").expect("wait result");
+        assert!(!result.satisfied);
+        assert_eq!(result.final_status, SessionStatus::Thinking);
+        assert!(result.blocked_reason.is_none());
+        assert!(result.waited_ms >= 200);
+        // 两次快照 + 超时时一次；别的会话的跃迁不触发重查。
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
 }

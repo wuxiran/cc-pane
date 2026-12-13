@@ -1630,4 +1630,224 @@ mod tests {
 
         assert_eq!(sanitized.chars().count(), 500);
     }
+
+    // ---- docs/121 3.2 特征测试：队列纯逻辑搬进 core 之前锁住现状 ----
+
+    #[test]
+    fn report_correlation_id_format_prefers_dispatch_task_and_marks_unresolved_leader() {
+        let mut worker = test_pending_report_worker("w1");
+        assert_eq!(
+            report_correlation_id(&worker, Some("leader-s")),
+            "report:w1:w1:r0:completed:to:leader-s"
+        );
+        worker.report_revision = 3;
+        worker.status = TaskBindingStatus::Failed;
+        worker.metadata = Some(serde_json::json!({
+            "dispatchEnvelope": { "taskId": "task-9" }
+        }));
+        assert_eq!(
+            report_correlation_id(&worker, None),
+            "report:task-9:w1:r3:failed:to:unresolved"
+        );
+        // taskId 不是字符串时退回 worker id。
+        worker.metadata = Some(serde_json::json!({
+            "dispatchEnvelope": { "taskId": 42 }
+        }));
+        assert_eq!(
+            report_correlation_id(&worker, Some("l")),
+            "report:w1:w1:r3:failed:to:l"
+        );
+    }
+
+    #[test]
+    fn pipe_workspace_id_prefers_non_blank_workspace_then_project_then_unknown() {
+        assert_eq!(pipe_workspace_id(Some("ws"), Some("D:/repo")), "ws");
+        assert_eq!(pipe_workspace_id(Some("  "), Some("D:/repo")), "D:/repo");
+        assert_eq!(pipe_workspace_id(None, Some("D:/repo")), "D:/repo");
+        assert_eq!(pipe_workspace_id(Some(""), None), "unknown");
+        assert_eq!(pipe_workspace_id(None, None), "unknown");
+    }
+
+    #[test]
+    fn pending_report_carries_correlation_and_workspace_identity() {
+        let mut map = PendingReportMap::new();
+        let now = std::time::Instant::now();
+        let mut worker = test_pending_report_worker("w1");
+        worker.workspace_name = Some(" ".to_string());
+        enqueue_pending_report_at_attempt(&mut map, "leader-s", worker.clone(), 4, now);
+        let queued = &map["leader-s"][0];
+        assert_eq!(
+            queued.correlation_id,
+            report_correlation_id(&worker, Some("leader-s"))
+        );
+        assert_eq!(queued.workspace_id, "D:/repo");
+        assert_eq!(queued.attempt, 4);
+        assert_eq!(queued.queued_at, now);
+    }
+
+    #[test]
+    fn pending_report_ttl_is_strictly_greater_than_ttl_secs() {
+        let mut map = PendingReportMap::new();
+        let now = std::time::Instant::now();
+        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w1"), now);
+        let at_ttl = now + std::time::Duration::from_secs(PENDING_REPORT_TTL_SECS);
+        let kept = take_pending_reports(&mut map, "leader-s", at_ttl);
+        assert_eq!(kept.reports.len(), 1);
+        assert!(kept.dropped.is_empty());
+
+        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w1"), now);
+        let past_ttl = now + std::time::Duration::from_secs(PENDING_REPORT_TTL_SECS + 1);
+        let expired = take_pending_reports(&mut map, "leader-s", past_ttl);
+        assert!(expired.reports.is_empty());
+        assert_eq!(expired.dropped.len(), 1);
+        assert_eq!(expired.dropped[0].reason, "expired");
+        assert_eq!(expired.dropped[0].leader_session_id, "leader-s");
+        assert_eq!(expired.dropped[0].age_secs, PENDING_REPORT_TTL_SECS + 1);
+    }
+
+    #[test]
+    fn pending_report_enqueue_prunes_expired_reports_of_other_workers() {
+        let mut map = PendingReportMap::new();
+        let now = std::time::Instant::now();
+        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("old"), now);
+        let later = now + std::time::Duration::from_secs(PENDING_REPORT_TTL_SECS + 1);
+        let result = enqueue_pending_report(
+            &mut map,
+            "leader-s",
+            test_pending_report_worker("new"),
+            later,
+        );
+        assert!(result.accepted);
+        assert_eq!(result.queue_len, 1);
+        assert_eq!(result.dropped.len(), 1);
+        assert_eq!(result.dropped[0].reason, "expired");
+        assert_eq!(result.dropped[0].report.worker.id, "old");
+        assert_eq!(map["leader-s"][0].worker.id, "new");
+    }
+
+    #[test]
+    fn older_report_revision_is_rejected_without_touching_the_queue() {
+        let mut map = PendingReportMap::new();
+        let now = std::time::Instant::now();
+        let mut newer = test_pending_report_worker("w1");
+        newer.report_revision = 2;
+        newer.completion_summary = Some("newer".to_string());
+        enqueue_pending_report(&mut map, "leader-s", newer, now);
+        let mut older = test_pending_report_worker("w1");
+        older.report_revision = 1;
+        let later = now + std::time::Duration::from_secs(1);
+        let result = enqueue_pending_report_at_attempt(&mut map, "leader-s", older, 9, later);
+        assert!(!result.accepted);
+        assert!(result.dropped.is_empty());
+        assert_eq!(result.queue_len, 1);
+        let queued = &map["leader-s"][0];
+        assert_eq!(queued.worker.report_revision, 2);
+        assert_eq!(queued.worker.completion_summary.as_deref(), Some("newer"));
+        assert_eq!(queued.attempt, 0);
+    }
+
+    #[test]
+    fn same_revision_same_status_keeps_first_body_and_ttl_and_raises_attempt_only() {
+        let mut map = PendingReportMap::new();
+        let first_at = std::time::Instant::now();
+        let mut first = test_pending_report_worker("w1");
+        first.completion_summary = Some("first".to_string());
+        enqueue_pending_report_at_attempt(&mut map, "leader-s", first, 2, first_at);
+
+        let later = first_at + std::time::Duration::from_secs(5);
+        let mut second = test_pending_report_worker("w1");
+        second.completion_summary = Some("second".to_string());
+        let result = enqueue_pending_report_at_attempt(&mut map, "leader-s", second, 5, later);
+        assert!(result.accepted);
+        assert!(result.dropped.is_empty());
+        let queued = &map["leader-s"][0];
+        assert_eq!(queued.worker.completion_summary.as_deref(), Some("first"));
+        assert_eq!(queued.queued_at, first_at);
+        assert_eq!(queued.attempt, 5);
+
+        // 较低的 attempt 不会把计数调回去。
+        let third = test_pending_report_worker("w1");
+        enqueue_pending_report_at_attempt(&mut map, "leader-s", third, 1, later);
+        assert_eq!(map["leader-s"][0].attempt, 5);
+        assert_eq!(map["leader-s"].len(), 1);
+    }
+
+    #[test]
+    fn same_revision_status_change_supersedes_unless_snapshot_is_older() {
+        let mut map = PendingReportMap::new();
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + std::time::Duration::from_secs(10);
+        let t2 = t0 + std::time::Duration::from_secs(20);
+        enqueue_pending_report_with_queued_at(
+            &mut map,
+            "leader-s",
+            test_pending_report_worker("w1"),
+            1,
+            t1,
+            t1,
+        );
+
+        // 同版本、状态不同、入队时间更早：拒收，原条目不动。
+        let mut failed_older = test_pending_report_worker("w1");
+        failed_older.status = TaskBindingStatus::Failed;
+        let rejected =
+            enqueue_pending_report_with_queued_at(&mut map, "leader-s", failed_older, 3, t2, t0);
+        assert!(!rejected.accepted);
+        assert!(rejected.dropped.is_empty());
+        assert_eq!(
+            map["leader-s"][0].worker.status,
+            TaskBindingStatus::Completed
+        );
+        assert_eq!(map["leader-s"][0].attempt, 1);
+
+        // 同版本、状态不同、入队时间不早于原条目：取代原条目。
+        let mut failed_newer = test_pending_report_worker("w1");
+        failed_newer.status = TaskBindingStatus::Failed;
+        let replaced =
+            enqueue_pending_report_with_queued_at(&mut map, "leader-s", failed_newer, 3, t2, t1);
+        assert!(replaced.accepted);
+        assert_eq!(replaced.dropped.len(), 1);
+        assert_eq!(replaced.dropped[0].reason, "superseded");
+        assert_eq!(
+            replaced.dropped[0].report.worker.status,
+            TaskBindingStatus::Completed
+        );
+        assert_eq!(map["leader-s"].len(), 1);
+        assert_eq!(map["leader-s"][0].worker.status, TaskBindingStatus::Failed);
+        assert_eq!(map["leader-s"][0].attempt, 3);
+        assert_eq!(map["leader-s"][0].queued_at, t1);
+    }
+
+    #[test]
+    fn pending_report_queues_are_isolated_per_leader_session() {
+        let mut map = PendingReportMap::new();
+        let now = std::time::Instant::now();
+        enqueue_pending_report(&mut map, "leader-a", test_pending_report_worker("w1"), now);
+        enqueue_pending_report(&mut map, "leader-b", test_pending_report_worker("w1"), now);
+        let batch = take_pending_reports(&mut map, "leader-a", now);
+        assert_eq!(batch.reports.len(), 1);
+        assert_eq!(map["leader-b"].len(), 1);
+        assert_eq!(
+            map["leader-b"][0].correlation_id,
+            "report:w1:w1:r0:completed:to:leader-b"
+        );
+        assert_eq!(clear_pending_reports(&mut map, "leader-b").len(), 1);
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn report_delivery_key_is_worker_revision_status_and_leader_session() {
+        let mut worker = test_pending_report_worker("w1");
+        worker.report_revision = 7;
+        worker.status = TaskBindingStatus::Failed;
+        assert_eq!(
+            report_delivery_key(&worker, "leader-s"),
+            ReportDeliveryKey {
+                worker_id: "w1".to_string(),
+                report_revision: 7,
+                status: "failed".to_string(),
+                leader_session_id: "leader-s".to_string(),
+            }
+        );
+    }
 }
