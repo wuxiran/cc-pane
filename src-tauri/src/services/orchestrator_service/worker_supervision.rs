@@ -231,7 +231,7 @@ pub(super) async fn notify_leader(
         tab_route: None,
     };
     match dispatch_directive(
-        DirectiveRuntime::from_app_state(state),
+        CollabCtx::from_app_state(state),
         directive,
         DirectiveDeliverySource::Initial,
     )

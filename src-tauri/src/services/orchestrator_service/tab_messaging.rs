@@ -736,7 +736,7 @@ pub(super) async fn message_tab(
         Ok(target) => target,
         Err(error) => return format!("错误: {error}"),
     };
-    let runtime = DirectiveRuntime::from_app_state(state);
+    let runtime = CollabCtx::from_app_state(state);
     match query_directive_session_status(&runtime, &target.session_id).await {
         Ok(Some(status)) if is_live_status(status) => {}
         Ok(Some(status)) => {

@@ -681,7 +681,7 @@ impl cc_panes_core::events::EventEmitter for RecordingPipeEmitter {
 pub(super) fn directive_test_runtime_with_events(
     backend: Arc<DirectiveTestBackend>,
     service: Arc<crate::services::TaskBindingService>,
-) -> (DirectiveRuntime, Arc<Mutex<Vec<serde_json::Value>>>) {
+) -> (CollabCtx, Arc<Mutex<Vec<serde_json::Value>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let emitter = RecordingPipeEmitter {
         events: events.clone(),
@@ -714,7 +714,7 @@ pub(super) fn directive_test_runtime_with_events(
 pub(super) fn directive_test_runtime(
     backend: Arc<DirectiveTestBackend>,
     service: Arc<crate::services::TaskBindingService>,
-) -> DirectiveRuntime {
+) -> CollabCtx {
     directive_test_runtime_with_events(backend, service).0
 }
 

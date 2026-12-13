@@ -703,7 +703,7 @@ impl OrchestratorService {
                     });
 
                     let level_scan_state = CollabCtx::from_app_state(&state);
-                    let directive_runtime = DirectiveRuntime::from_app_state(&state);
+                    let directive_runtime = CollabCtx::from_app_state(&state);
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs = heavy_job_gate_or_passthrough(&state);
                     heavy_jobs.spawn_reaper();

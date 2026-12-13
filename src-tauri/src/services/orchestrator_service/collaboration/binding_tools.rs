@@ -334,7 +334,7 @@ impl McpToolHandler {
             }
         };
 
-        let runtime = DirectiveRuntime::from_app_state(&self.state);
+        let runtime = CollabCtx::from_app_state(&self.state);
         let submit = params.submit.unwrap_or(true);
         for target in targets {
             let Some(session_id) = target.session_id.clone() else {
