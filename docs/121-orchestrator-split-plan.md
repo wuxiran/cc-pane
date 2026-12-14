@@ -808,6 +808,101 @@ orchestrator_service/
 - core lib 2476，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。在 `3f7c8bd3` 上那一轮，`task_verification::editing_then_reverting…` 失败过一次，单独重跑 3 次都通过，是 §4.1k 记过的同一个时序抖动。
 - `6c464ea1` 单独检出验证过：clippy、core 的 `repository::` 和 `workflow` 测试都通过。
 
+#### 第三轮审阅（Codex）后的修改
+
+Codex 确认以下几项成立：世代 CAS、条件保存、V51 重放、时钟重新武装、独占启动恢复。本轮提交：`f205231a`（V51 增列）、`e2ab733f`（逻辑与测试），以及随后的文档提交。
+
+**1. 已知的启动不得再变成可释放（MUST-FIX）。** V51 还没发布，所以直接在 V51 里加一列 `receipt_binding_id TEXT`，不另开 V52。
+- 写入时机：dispatcher 建好子绑定、启动任何会话之前，调用 `WorkflowService::bind_receipt(metadata, binding_id)` 把它记到 claimed 任务行上。这是对 generation 的 CAS，而且只写一次。
+- 返回 `Some(false)` 表示 claim 已经丢了，这时不启动。
+- 桌面的持久派发（`dispatch.rs`，建绑定之后）经 `workflow_tools::bind_workflow_receipt` 做这一步：失败就把绑定标为 failed，不启动会话。
+- `WorkflowDispatcher` 的文档写明了这条契约；core 的假 dispatcher 也照做。
+
+恢复先认这一列：
+- 绑定还在：有会话就接管，没有就判失败；
+- 绑定已被删：判失败；
+- 无论哪种情况都**不会释放**，绑定的 metadata 之后被怎么改写都不影响。
+
+Codex 的复现序列（启动成功 → `dispatch_succeeded` 落库失败 → 恢复结算也失败 → metadata 被普通更新覆盖）写成 `a_recorded_receipt_survives_metadata_replacement`：独占启动恢复也是接管，不释放。其他测试：
+- `bind_receipt_is_write_once_for_the_holder`（仓库层）；
+- `bind_receipt_refuses_a_lost_claim`；
+- 桌面 `durable_dispatch_records_the_receipt_before_launch_and_refuses_a_lost_claim`：真实持久派发后任务行上有回执；持旧世代的 job 不建会话。
+
+**2. 拷贝来的 metadata 会把恢复带偏（MUST-FIX）。**
+- 主路径是第 1 条的持久关联。
+- 回执指针新增 `claimGeneration`。
+- metadata 查找只作为旧数据的兜底，必须满足：
+  - 出处：绑定是该工作流的子任务，**或者**它自己的派发信封 `dispatchEnvelope.bindingId` 就是它本身；
+  - `stageIndex` 必须是 JSON 整数（`json_type = 'integer'`），JSON `false` 不再匹配阶段 0；
+  - 指针里带了 `claimGeneration` 的话，必须是整数，而且等于当前世代（旧指针没有这个字段，照样接受）。
+
+测试：
+- `legacy_receipt_lookup_requires_provenance`：别的父任务下、比它新、有会话、metadata 是拷贝来的绑定；无父任务的拷贝；`stageIndex` 为 `false` 或 `"0"`；旧世代。这些都不会胜出，真正的回执仍然被找到。
+- `legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live`。
+
+**3. 扣住期间的唤醒被丢弃（SHOULD-FIX）。**
+- 驱动器把落在被扣工作流上的唤醒放进 `deferred`；每次恢复之后，不再被扣的部分重新入队。
+- 批准时同一事务里也刷新 `workflows.updated_at`。这样做是安全的：条件保存只比较 status，不比较时间戳。
+
+测试：
+- `wake_ups_deferred_by_a_hold_are_requeued_when_it_clears`：200 个更新的活跃工作流把被唤醒的那个挤出重扫列表；第一个 tick 就要把它派发出去；
+- `approval_bumps_the_workflow_timestamp`。
+
+**4. 向已失败的工作流启动（SHOULD-FIX）。** `claim_task` 和 `refresh_claim` 在同一条 SQL 里要求两件事：工作流不是终态（running / waiting_approval），任务所在的阶段是 running。串行的批量启动在每次启动前都要续期，所以工作流或阶段一旦失败，排在后面的兄弟任务就续不了期，也就不启动。
+
+测试：
+- `claims_and_renewals_require_a_live_workflow_and_running_stage`（仓库层）；
+- `queued_siblings_do_not_launch_into_a_failed_workflow`：a 挂起期间别的写者让工作流失败，b 不派发。
+
+仓库测试里原先直接对未开始的阶段 claim 的那几处，改为先用 `started()` 把阶段 0 置为 running（与归约器的顺序一致）。
+
+**5. 批量 claim 中途出错（SHOULD-FIX）。** 改为 `claim_batch`：某个 claim 出错时，本批已经拿到的 claim 按世代放回 pending，然后再返回错误。测试 `a_failed_batch_claim_unwinds_the_claims_already_taken` 用触发器让 b 的 claim 失败，然后验证 a 已回到 pending；去掉触发器后，两个任务都能 claim。
+
+**6. 混合版本写者（文档）。** §4.5 的 W1 / W6 已改：年龄护栏 + CAS **不足以**兜住混合版本的重叠运行。V50 及更早的二进制不认世代和回执列，会无条件结算、按整行写进度。所以在出现任何混合版本的重叠运行之前，W1 / W6 必须先保证写者独占。
+
+**7.** 恢复隔离测试改用固定 id（`wf-a` / `wf-b` / `wf-c`），出错的工作流排在中间，并断言扫描顺序。claim 与回执直接经仓库建立，不依赖 UUID 的排序。
+
+**8.**
+- 仓库测试里「最近 claim」的判断改用时间差的绝对值，所以 2999 年的时间判为不通过。
+- V51 迁移测试：重放之前先写入非零世代、另一个 `claimed_at` 和回执 id，重放之后断言三者都保持不变。
+
+**本轮变异检查**（在 `e2ab733f` 上做，方法同上），共 22 种，第一轮就全部被抓住：
+- 第 1 条（7 种）：
+  - 恢复不看已记录的回执；
+  - 已记录的回执绑定被删后，按无回执释放；
+  - `bind_receipt` 不比世代；
+  - `bind_receipt` 允许覆盖已有回执；
+  - 桌面不记录回执；
+  - 桌面在 claim 已丢时照样启动；
+  - 回执指针不带世代。
+- 第 2 条（4 种）：
+  - 不要求出处；
+  - 不认自身信封作为出处；
+  - 不检查整数类型；
+  - 不比世代。
+- 第 3 条（3 种）：
+  - 扣住期间的唤醒被丢弃；
+  - `deferred` 从不重新入队；
+  - 批准不刷新工作流时间戳。
+- 第 4 条（4 种）：
+  - 可 claim 条件不看工作流状态；
+  - 可 claim 条件不看阶段状态；
+  - 续期不检查可 claim 条件；
+  - claim 不检查可 claim 条件。
+- 第 5 条（2 种）：
+  - 不回滚已拿到的 claim；
+  - 吞掉 claim 错误。
+- 第 8 条（2 种）：
+  - V51 重放时覆盖 `claimed_at`；
+  - V51 重放时重置世代和回执。
+
+**本轮门禁**（在 `e2ab733f` 上跑完整一遍）：
+- clippy `-D warnings` 通过；all-targets 报错集合与基线相同（40 条）。
+- fmt 通过；golden 字节相同。
+- 桌面 lib 1211（新增 1 个）。
+- core lib 2485，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
+- `f205231a` 单独检出验证过：clippy 通过，core 的 `repository::` 和 `workflow` 测试都通过。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
@@ -1059,12 +1154,12 @@ core 的 `tests/it` 175、`runner_launch_ownership` 1 全程不变。core 唯一
 | 步 | 内容 |
 |---|---|
 | W0（ADR） | 在两条路线里选一条。**A**：daemon 宿主驱动器，并提供一个最小 worker 面。**B**：daemon 常驻占用编排固定端口，充当前门；桌面通过 control WS 注册成 UI 提供者，仅 UI 类工具（browser、panes、open file）转发给桌面，桌面不在就报"桌面未运行"。**推荐 B 作为终态**：CLI 会话里的 MCP URL 是启动时写死的，没法在两个进程之间切换，A 的 worker 面没有办法被已在运行的会话访问到 |
-| W1 状态归属 | 新建 `orchestration_leases(name, owner_kind, pid, started_at, heartbeat_at, epoch)` 表，由桌面迁移创建。只有持有租约的一方运行 `recover_claims` 和派发；心跳 10 秒，超过 30 秒视为过期可接管。**不加租约就让两个进程同时跑驱动器是危险的**：B 进程的恢复逻辑会把 A 进程正在派发、还没回执的 claimed 任务放回 pending，导致重复派发。3.1 的年龄护栏只是兜底 |
+| W1 状态归属 | 新建 `orchestration_leases(name, owner_kind, pid, started_at, heartbeat_at, epoch)` 表，由桌面迁移创建。只有持有租约的一方运行 `recover_claims` 和派发；心跳 10 秒，超过 30 秒视为过期可接管。**不加租约就让两个进程同时跑驱动器是危险的**：B 进程的恢复逻辑会把 A 进程正在派发、还没回执的 claimed 任务放回 pending，导致重复派发。3.1b 的年龄护栏、世代 CAS 和持久回执只在**同一版本、同一时刻只有一个写者**的前提下成立，不能替代租约（见 §4.1l 第三轮第 6 条） |
 | W2 持久化 | daemon 以 follower 身份打开 data.db：不跑迁移，读取 schema 版本，只有落在自己支持的区间内才启用驱动器，否则让桌面继续驱动。WAL 支持多进程。**daemon 跑在 WSL 里、数据目录是 `/mnt/c` 的情况下不启用**：WAL 依赖共享内存，在 drvfs 上不安全（`main.rs` 的 `normalize_host_path` 说明 WSL daemon 存在） |
 | W3 唤醒 | 桌面侧的 `create_workflow`、`approve_workflow_stage`（`commands/workflow_commands.rs:17`）改为调用 daemon 的 `POST /api/workflows/wake`；子任务终态通过 daemon 本地的 PTY 退出直接调 `record_terminal_exit`；其余情况靠 60 秒 tick 兜底 |
 | W4 派发 | daemon 用 3.3 的 `session_launch` 加自己的 `LaunchEnvironment`：密钥沿用 follower 的钥匙串回退；Claude 目录信任写入需要搬过去或者跳过（**待确认**）。桌面不在时没人接 `orchestrator-launch-task` 事件，会话要等桌面启动后经现有 adoption 流程（docs/61，`terminal_commands.rs:512–590`）落成标签。需要验证 launch_history 和 provenance 足够让这些会话被正确采纳 |
 | W5 桌面职责 | 编排 UI、审批按钮、通知展示（daemon 经 control WS 推 `workflow-changed` 和审批事件，复用 `ControlSessionNotifier` 的模式；桌面重连时拉一次快照补齐，参考 `identity_routes.rs` 的做法）；租约的后备持有者 |
-| W6 版本兼容 | **新桌面 + 旧 daemon**：daemon 没有 `capabilities.workflowDriver`，桌面照旧自己驱动（即现状）。**新桌面 + 新 daemon**：daemon 持有租约，桌面驱动器待命，只监视租约。**旧桌面 + 新 daemon**（降级，或者 daemon 因有活会话暂缓换代，见 `terminal_daemon_lifecycle.rs:185`）：旧桌面不认租约。因此 daemon 只在当前连接的桌面声明了 `workflow_lease_v1` 时才驱动，一旦有不声明的桌面连上就立即让出。残留风险：旧桌面在连上 control WS 之前就已启动了自己的驱动器，这时只能靠年龄护栏和 CAS claim 兜底。所有新增的 status 字段都必须允许缺失（CLAUDE.md:355） |
+| W6 版本兼容 | **新桌面 + 旧 daemon**：daemon 没有 `capabilities.workflowDriver`，桌面照旧自己驱动（即现状）。**新桌面 + 新 daemon**：daemon 持有租约，桌面驱动器待命，只监视租约。**旧桌面 + 新 daemon**（降级，或者 daemon 因有活会话暂缓换代，见 `terminal_daemon_lifecycle.rs:185`）：旧桌面不认租约。因此 daemon 只在当前连接的桌面声明了 `workflow_lease_v1` 时才驱动，一旦有不声明的桌面连上就立即让出。残留风险：旧桌面在连上 control WS 之前就已启动了自己的驱动器。**年龄护栏加 CAS 不足以兜住这种情况**：V50 及更早的二进制不认 `claim_generation` / `receipt_binding_id`，会按旧语义无条件结算、按旧快照整行写进度。所以在出现任何混合版本的重叠运行之前，W1 / W6 必须先保证写者独占（只有持有租约、且声明了 `workflow_lease_v1` 的一方写工作流表；daemon 在无法确认这一点时不驱动）。所有新增的 status 字段都必须允许缺失（CLAUDE.md:355） |
 
 ---
 
