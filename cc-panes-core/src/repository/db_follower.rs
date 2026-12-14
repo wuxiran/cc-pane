@@ -653,6 +653,7 @@ mod write;
 pub use write::FollowerWriteError;
 #[path = "db_follower_handle.rs"]
 mod handle;
+pub(crate) use handle::{gate_error, HeldStatement};
 pub use handle::{FollowerReader, FollowerTx};
 #[path = "db_follower_sql.rs"]
 mod sql;

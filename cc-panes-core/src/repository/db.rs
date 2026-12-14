@@ -1506,6 +1506,9 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+#[path = "db_access.rs"]
+mod access;
+pub use access::{DbRead, DbStatement, DbWrite, FromDbAccess};
 #[path = "db_companion.rs"]
 mod companion;
 #[path = "db_follower.rs"]
