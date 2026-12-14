@@ -299,6 +299,17 @@ impl McpToolHandler {
             &runtime,
         )?);
 
+        // 只带 parentSessionId：解析成父会话的绑定（没有就登记 leader），之后与 parentBindingId
+        // 同一条路（docs/121 2.8b）。放在全部校验之后，校验失败不留 leader。
+        if plan.envelope.parent_binding_id.is_none() {
+            if let Some(session_id) = plan.envelope.parent_session_id.clone() {
+                plan.envelope.parent_binding_id = Some(self.adopt_parent_session_binding(
+                    &session_id,
+                    launch,
+                    plan.envelope.workspace_name.clone(),
+                )?);
+            }
+        }
         if let Some(parent_id) = plan.envelope.parent_binding_id.clone() {
             let parent = self
                 .state

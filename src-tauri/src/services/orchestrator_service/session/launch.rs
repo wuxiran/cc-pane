@@ -1,6 +1,7 @@
 //! 启动 CLI 会话（docs/121 1.14）：launch_task 工具（管线在 `launch_service.rs`，2.8）、
 //! 父会话推导与 tasks 表登记、建会话（带截止时间与晚到回收）和智能提交。
 use super::*;
+use crate::models::task_binding::SessionLeaderRequest;
 pub(super) use cc_panes_core::services::session_launch::create::*;
 pub(super) use cc_panes_core::services::session_launch::{
     parse_provider_selection, record_launching_task, resolve_parent_session,
@@ -17,6 +18,44 @@ impl McpToolHandler {
             &self.state.launch_history_service,
             caller_launch_id,
         )
+    }
+
+    /// 只带 `parentSessionId`（没有 `parentBindingId`）的派发：父会话的绑定（按会话查，同
+    /// `find_task_binding_by_session`），没有就为它登记一个 leader（docs/121 2.8b）。返回的
+    /// id 当作 `parentBindingId`，子任务因此有 `parent_id`，`report_to_leader` 与
+    /// `[worker-report]` 推送照常工作。新 leader 的项目 / 工作空间 / CLI 取父会话的
+    /// launch_history，查不到时用子任务的。
+    pub(super) fn adopt_parent_session_binding(
+        &self,
+        parent_session_id: &str,
+        launch: &McpLaunchTaskParams,
+        workspace_name: Option<String>,
+    ) -> std::result::Result<String, String> {
+        let history = self
+            .state
+            .launch_history_service
+            .find_by_pty_session_id(parent_session_id.trim())
+            .ok()
+            .flatten();
+        let request = match history {
+            Some(record) => SessionLeaderRequest {
+                session_id: parent_session_id.to_string(),
+                project_path: record.project_path,
+                workspace_name: record.workspace_name,
+                cli_tool: Some(record.cli_tool),
+            },
+            None => SessionLeaderRequest {
+                session_id: parent_session_id.to_string(),
+                project_path: launch.project_path.clone(),
+                workspace_name,
+                cli_tool: None,
+            },
+        };
+        self.state
+            .task_binding_service
+            .find_or_register_session_leader(request)
+            .map(|binding| binding.id)
+            .map_err(|error| format!("登记父会话 leader 失败: {}", error))
     }
 
     /// 见 [`record_launching_task`]。

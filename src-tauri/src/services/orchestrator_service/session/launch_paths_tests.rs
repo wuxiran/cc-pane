@@ -445,22 +445,36 @@ async fn parent_session_is_derived_only_on_mcp_from_caller_launch_id() {
     );
 }
 
-/// MCP `launch_task` 只带 `parentSessionId`（没有 `parentBindingId`）也改走持久化派发：
-/// 回执带 `bindingId`，并真的建了一条 TaskBinding（普通 launch 不建）。
+fn all_bindings(app: &TestApp) -> Vec<TaskBinding> {
+    app.state
+        .task_binding_service
+        .query(crate::models::task_binding::TaskBindingQuery::default())
+        .unwrap()
+        .items
+}
+
+fn dispatch_phases(app: &TestApp) -> Vec<String> {
+    app.pipe_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "dispatch")
+        .map(|event| event["phase"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// MCP `launch_task` 只带 `parentSessionId`（没有 `parentBindingId`）改走持久化派发，并解析成
+/// 父会话的绑定（2.8b 修复；之前 `parent_id` 为空、不发 pipe 事件，父会话只记在信封里）：
+/// 父会话是已登记的 plan leader 时，子任务挂到它下面、成为 worker、发 queued → flowing →
+/// delivered，与传 `parentBindingId` 相同；不另建 leader。
 #[tokio::test]
-async fn mcp_launch_with_parent_session_only_routes_to_durable_dispatch() {
+async fn mcp_launch_with_parent_session_only_links_to_the_session_binding() {
     let (app, _backend, project) = launch_app();
     let (leader, _) = register_directive_plan(&app.state.task_binding_service, &[]);
     // 子任务归属会向前端查 panes；立即应答，免得等查询超时。
     app.ui.reply_with("{\"panes\":[]}");
     let leader_session = leader.session_id.clone().expect("leader session");
-    let before = app
-        .state
-        .task_binding_service
-        .query(crate::models::task_binding::TaskBindingQuery::default())
-        .unwrap()
-        .items
-        .len();
+    let before = all_bindings(&app).len();
     let output = mcp_launch(
         app.state.clone(),
         serde_json::json!({
@@ -475,25 +489,131 @@ async fn mcp_launch_with_parent_session_only_routes_to_durable_dispatch() {
     let binding_id = reply["bindingId"]
         .as_str()
         .unwrap_or_else(|| panic!("{reply}"));
-    let items = app
-        .state
-        .task_binding_service
-        .query(crate::models::task_binding::TaskBindingQuery::default())
-        .unwrap()
-        .items;
-    assert_eq!(items.len(), before + 1);
+    let items = all_bindings(&app);
+    assert_eq!(items.len(), before + 1, "只多出子任务，不另建 leader");
     let binding = items.iter().find(|b| b.id == binding_id).expect("binding");
-    // 现状：只有 parentBindingId 才设 parent_id、才发 pipe 事件；只带 parentSessionId 时父会话
-    // 记在派发信封（binding metadata）里。
-    assert_eq!(binding.parent_id, None);
-    assert!(
-        serde_json::to_string(&binding.metadata)
-            .unwrap()
-            .contains(&leader_session),
-        "{:?}",
-        binding.metadata
+    assert_eq!(binding.parent_id.as_deref(), Some(leader.id.as_str()));
+    assert_eq!(binding.role, TaskBindingRole::Worker);
+    assert_eq!(binding.plan_path, leader.plan_path);
+    let envelope = dispatch_envelope_from_binding(binding).expect("envelope");
+    assert_eq!(
+        envelope.parent_binding_id.as_deref(),
+        Some(leader.id.as_str())
     );
-    assert!(app.pipe_events.lock().unwrap().is_empty());
+    assert_eq!(
+        envelope.parent_session_id.as_deref(),
+        Some(leader_session.as_str())
+    );
+    assert_eq!(dispatch_phases(&app), ["queued", "flowing", "delivered"]);
+}
+
+/// 端到端（2.8b）：父会话没有任何绑定时，只带 `parentSessionId` 的 launch 先为它登记一个
+/// leader（项目 / CLI 取父会话的 launch_history），worker 的 `parent_id` 指向它；worker
+/// `report_to_leader` 成功，leader 会话收到 `[worker-report]`。校验失败的同类请求不留 leader。
+#[tokio::test]
+async fn parent_session_only_launch_registers_leader_and_worker_reports_reach_it() {
+    let backend = Arc::new(DirectiveTestBackend::default());
+    let app = AppState::for_test(backend.clone());
+    let project = registered_project(&app);
+    app.ui.reply_with("{\"panes\":[]}");
+    let leader_session = "leader-pty";
+    backend.set_status(leader_session, SessionStatus::Idle);
+    app.state.session_state_machine.on_event(
+        leader_session,
+        &cc_cli_adapters::CcPaneEvent::TurnEnd,
+        None,
+        &serde_json::json!({}),
+    );
+    seed_history(&app, &project, "orch-leader", leader_session);
+
+    let rejected = mcp_launch(
+        app.state.clone(),
+        serde_json::json!({
+            "projectPath": project, "prompt": "child", "cliTool": "nope",
+            "parentSessionId": leader_session,
+        }),
+        Extensions::default(),
+    )
+    .await;
+    assert!(rejected.starts_with("错误: "), "{rejected}");
+    assert!(all_bindings(&app).is_empty(), "校验失败不登记 leader");
+
+    let output = mcp_launch(
+        app.state.clone(),
+        serde_json::json!({
+            "projectPath": project, "prompt": "child", "cliTool": "claude",
+            "parentSessionId": leader_session,
+        }),
+        Extensions::default(),
+    )
+    .await;
+    let reply: serde_json::Value =
+        serde_json::from_str(&output).unwrap_or_else(|_| panic!("{output}"));
+    let worker_id = reply["bindingId"].as_str().expect("bindingId").to_string();
+    let service = &app.state.task_binding_service;
+    let leader = service
+        .find_by_session_id(leader_session)
+        .unwrap()
+        .expect("父会话登记了 leader");
+    assert_eq!(leader.role, TaskBindingRole::Leader);
+    assert_eq!(leader.status, TaskBindingStatus::Running);
+    assert_eq!(leader.project_path, project);
+    assert_eq!(leader.cli_tool, "claude");
+    let worker = service.get(&worker_id).unwrap().expect("worker");
+    assert_eq!(worker.parent_id.as_deref(), Some(leader.id.as_str()));
+    assert_eq!(worker.role, TaskBindingRole::Worker);
+    assert_eq!(dispatch_phases(&app), ["queued", "flowing", "delivered"]);
+
+    // 第二个子任务复用同一个 leader。
+    let second: serde_json::Value = serde_json::from_str(
+        &mcp_launch(
+            app.state.clone(),
+            serde_json::json!({
+                "projectPath": project, "prompt": "child 2", "cliTool": "claude",
+                "parentSessionId": leader_session,
+            }),
+            Extensions::default(),
+        )
+        .await,
+    )
+    .unwrap();
+    let second = service
+        .get(second["bindingId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.parent_id.as_deref(), Some(leader.id.as_str()));
+    assert_eq!(
+        all_bindings(&app)
+            .iter()
+            .filter(|b| b.role == TaskBindingRole::Leader)
+            .count(),
+        1
+    );
+
+    let report: serde_json::Value = serde_json::from_str(
+        &McpToolHandler::new(app.state.clone())
+            .report_to_leader(Parameters(
+                serde_json::from_value(serde_json::json!({
+                    "workerId": worker_id, "status": "completed", "summary": "all done",
+                }))
+                .unwrap(),
+            ))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({ "sent": true, "skipReason": null })
+    );
+    let to_leader: Vec<String> = backend
+        .submits()
+        .into_iter()
+        .filter(|(session, _)| session == leader_session)
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(to_leader.len(), 1, "{to_leader:?}");
+    assert!(to_leader[0].contains("[worker-report]"), "{}", to_leader[0]);
+    assert!(to_leader[0].contains("all done"), "{}", to_leader[0]);
 }
 
 /// 账号回放（读 launch_history）与工作空间解析的先后两侧相同：先解析后回放（2.8b 统一；
