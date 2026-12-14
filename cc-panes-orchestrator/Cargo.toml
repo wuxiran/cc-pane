@@ -11,6 +11,7 @@ edition = "2021"
 # 依赖 Tauri 的部分（端口实现、(b) 类工具、组合根）留在 src-tauri。
 [dependencies]
 cc-panes-core = { path = "../cc-panes-core" }
+cc-cli-adapters = { path = "../cc-cli-adapters" }
 rmcp = { version = "1.3", features = ["server", "macros", "transport-streamable-http-server"] }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }

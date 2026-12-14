@@ -638,3 +638,63 @@ fn session_started_payload_broadcasts_stored_identity_not_request() {
         })
     );
 }
+
+/// 端口视图（docs/123 S6 第二片）：`erased` 不缓存，每次 `get` 只现查一次内层解析器，
+/// 拿到的就是托管的同一个对象。
+#[test]
+fn erased_late_service_resolves_through_inner_every_call() {
+    trait Named: Send + Sync {
+        fn name(&self) -> String;
+    }
+    impl Named for String {
+        fn name(&self) -> String {
+            self.clone()
+        }
+    }
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = count.clone();
+    let (slot, _) = slot::<String>();
+    let inner_slot = slot.clone();
+    let late: Late<String> = Late::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        inner_slot.lock().unwrap().clone()
+    });
+    let erased: Late<dyn Named> = late.erased(|value| value as Arc<dyn Named>);
+    assert_eq!(
+        count.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "构造不解析"
+    );
+    assert!(erased.get().is_none());
+    let shared = Arc::new("bot".to_string());
+    *slot.lock().unwrap() = Some(shared.clone());
+    let got = erased.get().expect("registered");
+    assert_eq!(got.name(), "bot");
+    assert_eq!(
+        Arc::as_ptr(&got) as *const u8,
+        Arc::as_ptr(&shared) as *const u8,
+        "同一个托管对象"
+    );
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// 桌面专属解析器挂在 `AppState.host` 上：`for_test` 放的那一份取得到；没放（非桌面宿主）
+/// 时 `DesktopLateServices::of` 为 `None`，Bot / Mesh 工具按「服务未就绪」回错。
+#[tokio::test]
+async fn desktop_late_services_live_in_host_extensions() {
+    let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
+    let desktop = ports::DesktopLateServices::of(&app.state).expect("for_test installs it");
+    assert!(desktop.bots.get().is_none());
+
+    let mut state = app.state.clone();
+    state.host = cc_panes_orchestrator::host_ports::HostExtensions::new();
+    assert!(ports::DesktopLateServices::of(&state).is_none());
+    let handler = McpToolHandler::new(state);
+    let reply =
+        handler.get_bot_impl(serde_json::from_value(serde_json::json!({"bot": "x"})).unwrap());
+    assert!(reply.contains("BOT_SERVICE_UNAVAILABLE"), "{reply}");
+    let reply = handler
+        .list_contacts_impl(serde_json::from_value(serde_json::json!({})).unwrap())
+        .await;
+    assert!(reply.contains("ACP_HOST_UNAVAILABLE"), "{reply}");
+}

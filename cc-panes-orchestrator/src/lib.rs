@@ -19,6 +19,7 @@ pub mod dispatch_attribution;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod host_ports;
 pub mod launch_spec;
 pub mod mcp;
 pub mod notification;

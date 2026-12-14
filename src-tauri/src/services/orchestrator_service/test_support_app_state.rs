@@ -44,7 +44,11 @@ impl TestApp {
 
 impl AppState {
     pub(super) fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp {
-        Self::for_test_with_late_services(backend, empty_late_services())
+        Self::for_test_with_late_services(
+            backend,
+            empty_late_services(),
+            empty_desktop_late_services(),
+        )
     }
 
     /// 同 [`AppState::for_test`]，但惰性服务解析器在构造**之前**就交进来——
@@ -52,6 +56,7 @@ impl AppState {
     pub(super) fn for_test_with_late_services(
         backend: Arc<dyn TerminalBackend>,
         late_services: ports::LateServices,
+        desktop_late: ports::DesktopLateServices,
     ) -> TestApp {
         use cc_panes_core::repository as repo;
         use cc_panes_core::services as core;
@@ -159,6 +164,7 @@ impl AppState {
             ui: ui.clone(),
             notifier: notifier.clone(),
             late_services,
+            host: cc_panes_orchestrator::host_ports::HostExtensions::new().with(desktop_late),
             browser_control: browser.clone(),
             cursor_bridge_hub: Arc::new(CursorBridgeHub::new(app_paths.clone())),
             app_paths,
@@ -188,24 +194,31 @@ impl AppState {
     }
 }
 
-/// 13 个惰性服务全部「尚未注册」。需要某个服务时，测试直接替换对应字段。
+/// 惰性服务全部「尚未注册」。需要某个服务时，测试直接替换对应字段。
 pub(super) fn empty_late_services() -> ports::LateServices {
     ports::LateServices {
         workflow: ports::Late::new(|| None),
-        bots: ports::Late::new(|| None),
+        bot_names: ports::Late::new(|| None),
         acp_chat: ports::Late::new(|| None),
-        bot_mesh: ports::Late::new(|| None),
         transfer: ports::Late::new(|| None),
         device_tokens: ports::Late::new(|| None),
         github_cli: ports::Late::new(|| None),
         cursor_bridge_hub: ports::Late::new(|| None),
         notify_popup: ports::Late::new(|| None),
-        heavy_job_gate: ports::Late::new(|| None),
         heavy_command_recorder: ports::Late::new(|| None),
         session_index: ports::Late::new(|| None),
         mcp_hub: ports::Late::new(|| None),
         workbench: ports::Late::new(|| None),
         orchestration_lease: ports::Late::new(|| None),
+    }
+}
+
+/// 桌面专属惰性服务全部「尚未注册」。
+pub(super) fn empty_desktop_late_services() -> ports::DesktopLateServices {
+    ports::DesktopLateServices {
+        bots: ports::Late::new(|| None),
+        bot_mesh: ports::Late::new(|| None),
+        heavy_job_gate: ports::Late::new(|| None),
     }
 }
 

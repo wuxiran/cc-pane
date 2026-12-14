@@ -479,6 +479,7 @@ impl OrchestratorService {
         // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
         // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
         let late_services = ports::LateServices::from_tauri(&app_handle);
+        let desktop_late = ports::DesktopLateServices::from_tauri(&app_handle);
         let cursor_bridge_hub = late_services
             .cursor_bridge_hub
             .get()
@@ -519,6 +520,8 @@ impl OrchestratorService {
             ui,
             notifier,
             late_services,
+            host: cc_panes_orchestrator::host_ports::HostExtensions::new()
+                .with(desktop_late.clone()),
             browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
             app_paths,
             tasks: Arc::new(Mutex::new(HashMap::new())),
@@ -705,7 +708,8 @@ impl OrchestratorService {
                     let level_scan_state = CollabCtx::from_app_state(&state);
                     let directive_runtime = CollabCtx::from_app_state(&state);
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
-                    let heavy_jobs = heavy_job_gate_or_passthrough(&state);
+                    let heavy_jobs =
+                        heavy_job_gate_or_passthrough(&desktop_late.heavy_job_gate, &state.token);
                     heavy_jobs.spawn_reaper();
                     // 租约并发申请，不推迟 serve；只有驱动器等第一次申请结束
                     // （docs/123 S1：行为中性，拿不到也照常起驱动器；等待中 cancel 就不起）。
@@ -737,6 +741,7 @@ impl OrchestratorService {
                     // AppState 的两枚令牌（同一份 Arc，轮换可见）。
                     let bridge_creds = bridge_credentials(&state);
                     let bridge = BridgeSubRouters {
+                        heavy_jobs: crate::services::heavy_job_routes::router(heavy_jobs),
                         acp: crate::services::acp_bridge_routes::router(
                             crate::services::acp_bridge_routes::AcpBridgeState::new(
                                 bridge_creds.clone(),
@@ -762,7 +767,7 @@ impl OrchestratorService {
                             ),
                         ),
                     };
-                    let app = build_router(state, heavy_jobs, bridge);
+                    let app = build_router(state, bridge);
 
                     tokio::spawn(run_pending_report_level_scan(level_scan_state));
                     tokio::spawn(run_pending_directive_level_scan(directive_runtime.clone()));
@@ -831,12 +836,13 @@ impl OrchestratorService {
 /// W8 门禁状态由 lib.rs manage（带设置 / 台账 / 事件）；拿不到就挂一个
 /// 永远透传的替身，路由存在但不生效，ctl 侧表现为"门禁关"。
 pub(super) fn heavy_job_gate_or_passthrough(
-    state: &AppState,
+    heavy_job_gate: &ports::Late<crate::services::HeavyJobGateState>,
+    token: &crate::services::OrchestratorToken,
 ) -> Arc<crate::services::HeavyJobGateState> {
-    state.late_services.heavy_job_gate.get().unwrap_or_else(|| {
+    heavy_job_gate.get().unwrap_or_else(|| {
         warn!("[orchestrator] heavy job gate state missing; routes passthrough");
         Arc::new(crate::services::HeavyJobGateState::new(
-            state.token.clone(),
+            token.clone(),
             Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
         ))
     })

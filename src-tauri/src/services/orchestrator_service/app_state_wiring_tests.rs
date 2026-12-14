@@ -12,17 +12,22 @@ fn stub_bridge(tag: &'static str) -> Router {
 }
 
 fn router_with(state: AppState, bridge: BridgeSubRouters) -> Router {
-    let heavy_jobs = Arc::new(crate::services::HeavyJobGateState::new(
+    build_router(state, bridge)
+}
+
+/// 生产路由；重负载门禁用透传替身（与 `start()` 拿不到托管门禁时相同）。
+fn passthrough_heavy_jobs(state: &AppState) -> Router {
+    crate::services::heavy_job_routes::router(Arc::new(crate::services::HeavyJobGateState::new(
         state.token.clone(),
         Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
-    ));
-    build_router(state, heavy_jobs, bridge)
+    )))
 }
 
 fn test_router(state: AppState) -> Router {
     router_with(
-        state,
+        state.clone(),
         BridgeSubRouters {
+            heavy_jobs: passthrough_heavy_jobs(&state),
             acp: stub_bridge("acp"),
             mesh: stub_bridge("mesh"),
             automations: stub_bridge("automations"),
@@ -179,20 +184,38 @@ fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServ
     }
     ports::LateServices {
         workflow: late!("workflow"),
-        bots: late!("bots"),
+        bot_names: late!("bot_names"),
         acp_chat: late!("acp_chat"),
-        bot_mesh: late!("bot_mesh"),
         transfer: late!("transfer"),
         device_tokens: late!("device_tokens"),
         github_cli: late!("github_cli"),
         cursor_bridge_hub: late!("cursor_bridge_hub"),
         notify_popup: late!("notify_popup"),
-        heavy_job_gate: late!("heavy_job_gate"),
         heavy_command_recorder: late!("heavy_command_recorder"),
         session_index: late!("session_index"),
         mcp_hub: late!("mcp_hub"),
         workbench: late!("workbench"),
         orchestration_lease: late!("orchestration_lease"),
+    }
+}
+
+/// 桌面专属的惰性服务（`AppState.host` 里那份），同样每次解析记一笔名字。
+fn logging_desktop_late_services(
+    log: &Arc<Mutex<Vec<&'static str>>>,
+) -> ports::DesktopLateServices {
+    macro_rules! late {
+        ($name:literal) => {{
+            let log = log.clone();
+            ports::Late::new(move || {
+                log.lock().unwrap().push($name);
+                None
+            })
+        }};
+    }
+    ports::DesktopLateServices {
+        bots: late!("bots"),
+        bot_mesh: late!("bot_mesh"),
+        heavy_job_gate: late!("heavy_job_gate"),
     }
 }
 
@@ -210,6 +233,7 @@ async fn app_state_construction_resolves_nothing_and_build_router_resolves_mcp_h
     let app = AppState::for_test_with_late_services(
         Arc::new(DirectiveTestBackend::default()),
         logging_late_services(&log),
+        logging_desktop_late_services(&log),
     );
     assert!(log.lock().unwrap().is_empty(), "构造期不解析");
     let state = app.state.clone();

@@ -19,8 +19,8 @@ pub(super) fn rest_router(state: AppState) -> Router {
     ));
     build_router(
         state,
-        heavy_jobs,
         BridgeSubRouters {
+            heavy_jobs: crate::services::heavy_job_routes::router(heavy_jobs),
             acp: stub_bridge("acp"),
             mesh: stub_bridge("mesh"),
             automations: stub_bridge("automations"),

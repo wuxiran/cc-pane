@@ -12,10 +12,12 @@ pub struct ApiError {
 
 const TASK_QUEUE_PERMISSION_REQUEST_PATH: &str = "/api/task-queue/permission-request";
 
-/// 挂在编排端口上的四个桥子路由（`/acp`、`/mesh`、`/automations`、`/provider-export`）。
-/// 它们的 State 直接持有 `AppHandle`，由组合根 `start()` 构造好交给 [`build_router`]（阶段 2.6）；
-/// 挂载路径仍在 `build_router` 里。
+/// 挂在编排端口上的宿主子路由：四个桥子路由（`/acp`、`/mesh`、`/automations`、
+/// `/provider-export`，State 直接持有 `AppHandle`）与重负载门禁（`/api/heavy-jobs`，
+/// `HeavyJobGateState` 在 src-tauri）。由组合根 `start()` 构造好交给 [`build_router`]
+/// （阶段 2.6；门禁自 docs/123 S6 第二片起）；挂载路径仍在 `build_router` 里。
 pub(super) struct BridgeSubRouters {
+    pub(super) heavy_jobs: Router,
     pub(super) acp: Router,
     pub(super) mesh: Router,
     pub(super) automations: Router,
@@ -32,11 +34,7 @@ pub(super) fn bridge_credentials(
     )
 }
 
-pub(super) fn build_router(
-    state: AppState,
-    heavy_jobs: Arc<crate::services::HeavyJobGateState>,
-    bridge: BridgeSubRouters,
-) -> Router {
+pub(super) fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
     };
@@ -122,10 +120,7 @@ pub(super) fn build_router(
         .route("/api/plan/archive", post(handle_plan_set_archived))
         .route("/api/health", get(handle_health))
         // W8 重负载门禁：独立小路由，自带 Bearer 校验；WSL 会话也只能到这里（到不了 daemon）
-        .nest_service(
-            "/api/heavy-jobs",
-            crate::services::heavy_job_routes::router(heavy_jobs),
-        )
+        .nest_service("/api/heavy-jobs", bridge.heavy_jobs)
         // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
         .nest_service("/acp", bridge.acp)
         // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
