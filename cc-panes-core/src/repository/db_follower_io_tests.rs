@@ -62,7 +62,8 @@ fn open(
 }
 
 fn insert_todo(db: &Database, id: &str) -> Result<usize, String> {
-    db.connection()
+    db.conn
+        .lock()
         .expect("conn")
         .execute(
             "INSERT INTO todos (id, title, created_at, updated_at) VALUES (?1, 't', 'now', 'now')",
@@ -72,7 +73,8 @@ fn insert_todo(db: &Database, id: &str) -> Result<usize, String> {
 }
 
 fn count_todos(db: &Database) -> i64 {
-    db.connection()
+    db.conn
+        .lock()
         .expect("conn")
         .query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0))
         .expect("count")
@@ -323,7 +325,8 @@ fn insert_workbench_task_tx(db: &Database, id: &str) -> Result<usize, FollowerWr
 }
 
 fn count_workbench_tasks(db: &Database) -> i64 {
-    db.connection()
+    db.conn
+        .lock()
         .expect("conn")
         .query_row("SELECT COUNT(*) FROM workbench_tasks", [], |row| row.get(0))
         .expect("count")
@@ -343,7 +346,8 @@ fn read_write_follower_never_migrates_a_genuinely_older_in_window_db() {
     );
     let workbench_tables: i64 = follower
         .database
-        .connection()
+        .conn
+        .lock()
         .expect("conn")
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'workbench_%'",
@@ -418,7 +422,8 @@ fn write_tx_rejects_writes_to_tables_created_after_open_once_the_schema_leaves_t
 
 /// 句柄本身是否只读（`query_only` 也报 readonly，所以单看写入错误分不出来）。
 fn handle_is_read_only(db: &Database) -> bool {
-    db.connection()
+    db.conn
+        .lock()
         .expect("conn")
         .is_readonly(rusqlite::DatabaseName::Main)
         .expect("is_readonly")
@@ -474,7 +479,8 @@ fn read_write_follower_refuses_writes_outside_write_tx() {
     ] {
         let error = follower
             .database
-            .connection()
+            .conn
+            .lock()
             .expect("conn")
             .execute(sql, [])
             .expect_err(sql)

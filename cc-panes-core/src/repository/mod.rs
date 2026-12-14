@@ -22,9 +22,9 @@ mod workflow_repo;
 pub use ai_panel_repo::AiPanelRepository;
 pub use db::{
     daemon_follower_window, parse_drvfs_mounts, Database, FollowerAccess, FollowerDatabase,
-    FollowerOpenError, FollowerOptions, FollowerStatus, FollowerWriteError, HostPlatform,
-    ReadOnlyReason, SchemaPosition, WhenOlder, DAEMON_FOLLOWER_MIN_SCHEMA_VERSION,
-    LATEST_SCHEMA_VERSION,
+    FollowerOpenError, FollowerOptions, FollowerReader, FollowerStatus, FollowerTx,
+    FollowerWriteError, HostPlatform, ReadOnlyReason, SchemaPosition, WhenOlder,
+    DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
 };
 pub use heavy_commands_repo::HeavyCommandsRepository;
 pub use history_file_repo::HistoryFileRepository;

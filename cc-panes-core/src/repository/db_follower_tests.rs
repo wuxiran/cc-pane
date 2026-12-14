@@ -78,7 +78,8 @@ fn try_write(follower: &FollowerDatabase) -> Result<usize, FollowerWriteError> {
 fn try_raw_write(follower: &FollowerDatabase) -> Result<usize, rusqlite::Error> {
     follower
         .database
-        .connection()
+        .conn
+        .lock()
         .expect("conn")
         .execute(PROBE_INSERT, [])
 }
@@ -184,7 +185,8 @@ fn db_one_above_max_opens_read_only_and_reads_still_work() {
     try_write(&follower).expect_err("write must fail");
     let todos: i64 = follower
         .database
-        .connection()
+        .conn
+        .lock()
         .expect("conn")
         .query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0))
         .expect("read");
@@ -195,7 +197,7 @@ fn db_one_above_max_opens_read_only_and_reads_still_work() {
 fn read_write_follower_uses_the_same_connection_settings_as_new() {
     let (_dir, path) = seeded_db(LATEST_SCHEMA_VERSION);
     let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
-    let conn = follower.database.connection().expect("conn");
+    let conn = follower.database.conn.lock().expect("conn");
     let journal: String = conn
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .expect("journal_mode");

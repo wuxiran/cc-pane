@@ -1470,9 +1470,9 @@ const MIGRATIONS: &[Migration] = &[
 mod follower;
 pub use follower::{
     daemon_follower_window, parse_drvfs_mounts, FollowerAccess, FollowerDatabase,
-    FollowerOpenError, FollowerOptions, FollowerStatus, FollowerWriteError, HostPlatform,
-    ReadOnlyReason, SchemaPosition, WhenOlder, DAEMON_FOLLOWER_MIN_SCHEMA_VERSION,
-    LATEST_SCHEMA_VERSION,
+    FollowerOpenError, FollowerOptions, FollowerReader, FollowerStatus, FollowerTx,
+    FollowerWriteError, HostPlatform, ReadOnlyReason, SchemaPosition, WhenOlder,
+    DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
 };
 
 /// 数据库连接管理
@@ -1757,7 +1757,20 @@ impl Database {
     }
 
     /// 获取数据库连接的可变引用
+    ///
+    /// follower（[`Database::open_follower`]）一律返回 `DB_FOLLOWER_RAW_CONNECTION`：
+    /// 裸连接能关掉 `query_only` 绕过窗口检查。follower 只能经 `follower_read` /
+    /// `follower_write_tx` 访问。
     pub fn connection(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
+        if self.follower.is_some() {
+            return Err(AppError::coded_with_params(
+                "DB_FOLLOWER_RAW_CONNECTION",
+                "follower databases do not hand out the raw connection; \
+                 use follower_read / follower_write_tx"
+                    .to_string(),
+                std::collections::HashMap::new(),
+            ));
+        }
         self.conn.lock().map_err(|_| {
             error!("Database lock poisoned");
             AppError::from("Database lock poisoned")

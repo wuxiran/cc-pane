@@ -1,0 +1,200 @@
+//! follower 交给调用方的受限句柄：[`FollowerReader`]（只读）和 [`FollowerTx`]（写事务内）。
+//!
+//! 两者都**不**解引用成 `Connection`，只暴露单条语句的执行 / 查询；每条 SQL 先过
+//! `db_follower_sql` 的闸门（拒 PRAGMA、ATTACH、事务控制、DDL、多语句、`OR ROLLBACK` /
+//! `OR FAIL`）。写句柄每条语句之后检查 `is_autocommit()`：外层事务被提前结束（例如 schema 里
+//! 带 `RAISE(ROLLBACK)` 的触发器）时，句柄作废，之后的语句一律拒绝，`follower_write_tx`
+//! 返回 `TransactionEnded`。
+//!
+//! 同一线程上的重入（回调里再调 `follower_write_tx` / `follower_read` / `refresh_follower`）
+//! 由线程局部的登记表检出并返回类型化错误，不会在 `Database::conn` 上自锁死。
+
+use super::sql::{self, SqlRejection, READ_KEYWORDS, WRITE_KEYWORDS};
+use crate::repository::Database;
+use crate::utils::error::AppError;
+use rusqlite::{Connection, OptionalExtension, Params, Row, Statement};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+pub(super) const SQL_REJECTED: &str = "DB_FOLLOWER_SQL_REJECTED";
+pub(super) const TX_ENDED: &str = "DB_FOLLOWER_TX_ENDED";
+
+thread_local! {
+    /// 本线程上正在回调里的 follower（按 `Database` 地址）。
+    static ACTIVE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 登记「本线程正在这个 follower 的回调里」；离开作用域（含 panic 展开）时注销。
+pub(super) struct ReentryGuard(usize);
+
+impl ReentryGuard {
+    /// 已经登记过（重入）时返回 `None`。
+    pub(super) fn enter(db: &Database) -> Option<Self> {
+        let key = db as *const Database as usize;
+        ACTIVE.with(|active| {
+            let mut active = active.borrow_mut();
+            if active.contains(&key) {
+                return None;
+            }
+            active.push(key);
+            Some(Self(key))
+        })
+    }
+}
+
+impl Drop for ReentryGuard {
+    fn drop(&mut self) {
+        ACTIVE.with(|active| active.borrow_mut().retain(|key| *key != self.0));
+    }
+}
+
+/// 只读句柄（[`Database::follower_read`]）：只能跑单条 `SELECT` / `WITH` / `VALUES`，
+/// 且 SQLite 认定语句只读（`sqlite3_stmt_readonly`）。
+pub struct FollowerReader<'a> {
+    conn: &'a Connection,
+}
+
+/// 写事务句柄（[`Database::follower_write_tx`]）：单条 DML / 查询，事务被提前结束后作废。
+pub struct FollowerTx<'a> {
+    conn: &'a Connection,
+    ended: Cell<bool>,
+}
+
+impl<'a> FollowerReader<'a> {
+    pub(super) fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn query_row<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, AppError> {
+        let mut stmt = prepare_read(self.conn, sql)?;
+        stmt.query_row(params, map).map_err(sqlite)
+    }
+
+    pub fn query_row_optional<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, AppError> {
+        let mut stmt = prepare_read(self.conn, sql)?;
+        stmt.query_row(params, map).optional().map_err(sqlite)
+    }
+
+    pub fn query_rows<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, AppError> {
+        let mut stmt = prepare_read(self.conn, sql)?;
+        let rows = stmt.query_map(params, map).map_err(sqlite)?;
+        rows.collect::<rusqlite::Result<Vec<T>>>().map_err(sqlite)
+    }
+}
+
+impl<'a> FollowerTx<'a> {
+    pub(super) fn new(conn: &'a Connection) -> Self {
+        Self {
+            conn,
+            ended: Cell::new(false),
+        }
+    }
+
+    /// 外层事务是否已被提前结束（结束后句柄作废）。
+    pub(super) fn ended(&self) -> bool {
+        self.ended.get() || self.conn.is_autocommit()
+    }
+
+    /// 执行一条 `INSERT` / `REPLACE` / `UPDATE` / `DELETE`（或查询），返回影响行数。
+    pub fn execute<P: Params>(&self, sql: &str, params: P) -> Result<usize, AppError> {
+        self.run(sql, |stmt| stmt.execute(params))
+    }
+
+    pub fn query_row<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, AppError> {
+        self.run(sql, |stmt| stmt.query_row(params, map))
+    }
+
+    pub fn query_row_optional<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, AppError> {
+        self.run(sql, |stmt| stmt.query_row(params, map).optional())
+    }
+
+    pub fn query_rows<T, P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, AppError> {
+        self.run(sql, |stmt| {
+            stmt.query_map(params, map)?
+                .collect::<rusqlite::Result<Vec<T>>>()
+        })
+    }
+
+    pub fn last_insert_rowid(&self) -> i64 {
+        self.conn.last_insert_rowid()
+    }
+
+    fn run<T>(
+        &self,
+        sql: &str,
+        op: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, AppError> {
+        if self.ended() {
+            self.ended.set(true);
+            return Err(tx_ended());
+        }
+        sql::check(sql, WRITE_KEYWORDS).map_err(rejected)?;
+        let result = self.conn.prepare(sql).and_then(|mut stmt| op(&mut stmt));
+        if self.conn.is_autocommit() {
+            self.ended.set(true);
+            return Err(tx_ended());
+        }
+        result.map_err(sqlite)
+    }
+}
+
+fn prepare_read<'c>(conn: &'c Connection, sql: &str) -> Result<Statement<'c>, AppError> {
+    sql::check(sql, READ_KEYWORDS).map_err(rejected)?;
+    let stmt = conn.prepare(sql).map_err(sqlite)?;
+    if !stmt.readonly() {
+        return Err(rejected(SqlRejection::Keyword(
+            "non-read-only statement".to_string(),
+        )));
+    }
+    Ok(stmt)
+}
+
+fn sqlite(error: rusqlite::Error) -> AppError {
+    AppError::from(error.to_string())
+}
+
+fn rejected(reason: SqlRejection) -> AppError {
+    AppError::coded_with_params(
+        SQL_REJECTED,
+        format!("SQL rejected on follower connection: {reason}"),
+        HashMap::new(),
+    )
+}
+
+fn tx_ended() -> AppError {
+    AppError::coded_with_params(
+        TX_ENDED,
+        "the follower write transaction ended early; no further statements are allowed".to_string(),
+        HashMap::new(),
+    )
+}

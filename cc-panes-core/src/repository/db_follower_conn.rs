@@ -5,8 +5,9 @@
 //!
 //! 读写连接平时也是 `query_only = ON`：任何写入都必须走
 //! [`Database::follower_write_tx`](super::Database::follower_write_tx)，它在
-//! `BEGIN IMMEDIATE` 之后重读版本、确认仍在窗口内才放行。直接拿 `connection()` 写会报
-//! `attempt to write a readonly database`。
+//! `BEGIN IMMEDIATE` 之后重读版本、确认仍在窗口内才放行。`query_only` 只是第二道保险：
+//! follower 的 `Database::connection()` 直接报错，调用方拿不到能关掉它的裸连接；
+//! 注意 SQLite 在 `query_only` 下仍允许 checkpoint，所以受限句柄同样拒绝一切 PRAGMA。
 
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, DatabaseName, OpenFlags};

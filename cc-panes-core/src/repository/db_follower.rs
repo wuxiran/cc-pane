@@ -284,6 +284,9 @@ pub enum FollowerOpenError {
     OnDrvfs { path: PathBuf },
     /// 库文件不存在。follower 不建库：建库和迁移都归桌面。
     Missing { path: PathBuf },
+    /// 主库文件是 0 字节。SQLite 读这种库时会删掉旁边的 `-wal`（只读连接也会），
+    /// 所以在探测之前就拒绝，WAL 原样留给桌面恢复。
+    EmptyMainFile { path: PathBuf },
     /// 库比窗口下限旧，且调用方要求拒绝。
     SchemaTooOld {
         found: i64,
@@ -303,6 +306,7 @@ impl FollowerOpenError {
             Self::InvalidWindow { .. } => "DB_FOLLOWER_INVALID_WINDOW",
             Self::OnDrvfs { .. } => "DB_FOLLOWER_ON_DRVFS",
             Self::Missing { .. } => "DB_FOLLOWER_MISSING",
+            Self::EmptyMainFile { .. } => "DB_FOLLOWER_EMPTY_MAIN",
             Self::SchemaTooOld { .. } => "DB_SCHEMA_TOO_OLD",
             Self::NotWal { .. } => "DB_FOLLOWER_NOT_WAL",
             Self::Sqlite { .. } => "DB_FOLLOWER_OPEN_FAILED",
@@ -327,6 +331,12 @@ impl std::fmt::Display for FollowerOpenError {
             Self::Missing { path } => write!(
                 f,
                 "database does not exist (followers never create it): {}",
+                path.display()
+            ),
+            Self::EmptyMainFile { path } => write!(
+                f,
+                "database main file is empty (a -wal next to it would be discarded); \
+                 start the desktop app to recover it: {}",
                 path.display()
             ),
             Self::SchemaTooOld { found, window } => write!(
@@ -366,6 +376,7 @@ impl From<FollowerOpenError> for AppError {
             }
             FollowerOpenError::OnDrvfs { path }
             | FollowerOpenError::Missing { path }
+            | FollowerOpenError::EmptyMainFile { path }
             | FollowerOpenError::NotWal { path, .. }
             | FollowerOpenError::Sqlite { path, .. } => {
                 params.insert("path".to_string(), path.display().to_string());
@@ -431,6 +442,11 @@ impl Database {
                 path: db_path.to_path_buf(),
             });
         }
+        if std::fs::metadata(db_path).is_ok_and(|meta| meta.len() == 0) {
+            return Err(FollowerOpenError::EmptyMainFile {
+                path: db_path.to_path_buf(),
+            });
+        }
         let sqlite_err = |message: String| FollowerOpenError::Sqlite {
             path: db_path.to_path_buf(),
             message,
@@ -485,7 +501,11 @@ impl Database {
     /// 读当前 schema 版本，不建 `schema_migrations`（表不存在时为 0）。
     /// route B 的宿主在每次申请租约前用它和 [`SchemaPosition::classify`] 重查窗口。
     pub fn read_schema_version(&self) -> Result<i64, AppError> {
-        let conn = self.connection()?;
+        let Some(state) = self.follower.as_ref() else {
+            return read_schema_version(&*self.connection()?);
+        };
+        let _reentry = handle::ReentryGuard::enter(self).ok_or(FollowerWriteError::Reentrant)?;
+        let conn = write::lock_follower(self, state)?;
         read_schema_version(&conn)
     }
 
@@ -507,7 +527,9 @@ impl Database {
         let Some(state) = self.follower.as_ref() else {
             return Ok(None);
         };
-        let mut connection = self.connection()?;
+        let _reentry = handle::ReentryGuard::enter(self).ok_or(FollowerWriteError::Reentrant)?;
+        // 锁中毒（之前有回调 panic）：`lock_follower` 标 `VerificationFailed` 并报 `Poisoned`。
+        let mut connection = write::lock_follower(self, state)?;
         let mut status = state.status.lock().unwrap_or_else(|p| p.into_inner());
         match refresh_connection(state, &mut connection) {
             Ok((version, access)) => {
@@ -626,11 +648,19 @@ mod conn;
 #[path = "db_follower_write.rs"]
 mod write;
 pub use write::FollowerWriteError;
+#[path = "db_follower_handle.rs"]
+mod handle;
+pub use handle::{FollowerReader, FollowerTx};
+#[path = "db_follower_sql.rs"]
+mod sql;
 
 #[cfg(test)]
 #[path = "db_follower_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "db_follower_guard_tests.rs"]
+mod guard_tests;
 #[cfg(test)]
 #[path = "db_follower_io_tests.rs"]
 mod io_tests;
