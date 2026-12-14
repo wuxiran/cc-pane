@@ -36,6 +36,8 @@ mod context;
 mod create_worktree;
 #[path = "orchestrator_service/admin/cursor_bridge_tools.rs"]
 mod cursor_bridge_tools;
+#[path = "orchestrator_service/desktop_tools.rs"]
+mod desktop_tools;
 #[path = "orchestrator_service/collaboration/directives.rs"]
 mod directives;
 #[path = "orchestrator_service/dispatch/dispatch.rs"]
@@ -179,6 +181,7 @@ use browser_instruction::*;
 use browser_tools::*;
 pub use context::AppState;
 use context::*;
+use desktop_tools::*;
 use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
 use files_panes::*;
@@ -698,6 +701,10 @@ enum McpSurface {
 const MCP_SURFACE_MOUNTS: [(&str, McpSurface); 2] =
     [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)];
 
+/// 宿主追加的 MCP 工具（docs/123 S6 第三片）：桌面是 Bot / Mesh / 内置浏览器
+/// （`desktop_tools::desktop_tool_router`），无桌面的宿主给空路由。
+type HostToolRouter = fn() -> ToolRouter<McpToolHandler>;
+
 /// MCP 工具处理器
 #[derive(Clone)]
 struct McpToolHandler {
@@ -714,17 +721,19 @@ impl McpToolHandler {
 
     /// 按工具面构造 handler；工具集合只由 [`Self::router_for_surface`] 决定。
     fn for_surface(state: AppState, surface: McpSurface) -> Self {
+        let host_tools = (state.host_tools)();
         Self {
             state,
-            tool_router: Self::router_for_surface(surface),
+            tool_router: Self::router_for_surface(surface, host_tools),
             surface,
         }
     }
 
     /// 某个工具面实际暴露的路由（纯函数，生产与拆分护栏共用同一推导）：
     /// Full = 全量；Core = 全量减去不在 [`CORE_MCP_TOOLS`] 里的。
-    fn router_for_surface(surface: McpSurface) -> ToolRouter<Self> {
-        let mut tool_router = Self::tool_router();
+    /// `host_tools` 是宿主追加的工具（`AppState.host_tools`；桌面见 `desktop_tools`）。
+    fn router_for_surface(surface: McpSurface, host_tools: ToolRouter<Self>) -> ToolRouter<Self> {
+        let mut tool_router = Self::tool_router() + host_tools;
         if surface == McpSurface::Core {
             let names: Vec<String> = tool_router
                 .list_all()
@@ -775,7 +784,6 @@ impl McpToolHandler {
             + Self::launch_tool_router()
             + Self::workflow_tool_router()
             + Self::ai_panel_tool_router()
-            + Self::browser_tool_router()
             + Self::runner_tool_router()
             + Self::cursor_bridge_tool_router()
             + Self::launch_profile_tool_router()
@@ -786,8 +794,6 @@ impl McpToolHandler {
             + Self::open_terminal_tab_tool_router()
             + Self::create_worktree_tool_router()
             + Self::ssh_machine_tool_router()
-            + Self::mesh_tool_router()
-            + Self::bot_tool_router()
             + Self::github_tool_router()
             + Self::ui_files_tool_router()
             + Self::history_tool_router()
@@ -878,7 +884,7 @@ mod tests {
     /// core 清单里的每个名字都必须真有对应 `#[tool]`，否则是拼错了、会静默从 core 消失。
     #[test]
     fn core_tool_names_all_exist() {
-        let router = McpToolHandler::tool_router();
+        let router = McpToolHandler::tool_router() + desktop_tool_router();
         let missing: Vec<&str> = CORE_MCP_TOOLS
             .iter()
             .copied()
@@ -901,12 +907,14 @@ mod tests {
     /// core 面 = 全量减非 core；管理台工具不能漏进会话。
     #[test]
     fn core_surface_excludes_admin_tools() {
-        let all = McpToolHandler::router_for_surface(McpSurface::Full).list_all();
-        let names: Vec<String> = McpToolHandler::router_for_surface(McpSurface::Core)
-            .list_all()
-            .into_iter()
-            .map(|tool| tool.name.to_string())
-            .collect();
+        let all =
+            McpToolHandler::router_for_surface(McpSurface::Full, desktop_tool_router()).list_all();
+        let names: Vec<String> =
+            McpToolHandler::router_for_surface(McpSurface::Core, desktop_tool_router())
+                .list_all()
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
         assert_eq!(names.len(), CORE_MCP_TOOLS.len());
         for admin in [
             "create_workspace",
@@ -1798,7 +1806,7 @@ mod tests {
 
     #[test]
     fn browser_agent_tools_are_registered_with_camel_case_tab_ids_and_risk_text() {
-        let router = McpToolHandler::tool_router();
+        let router = McpToolHandler::tool_router() + desktop_tool_router();
         for name in [
             "browser_navigate",
             "browser_evaluate",

@@ -164,6 +164,7 @@ impl AppState {
             ui: ui.clone(),
             notifier: notifier.clone(),
             late_services,
+            host_tools: desktop_tool_router,
             host: cc_panes_orchestrator::host_ports::HostExtensions::new().with(desktop_late),
             browser_control: browser.clone(),
             cursor_bridge_hub: Arc::new(CursorBridgeHub::new(app_paths.clone())),

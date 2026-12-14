@@ -232,7 +232,7 @@ struct McpBrowserScrollParams {
 }
 
 #[tool_router(router = browser_tool_router, vis = "pub(super)")]
-impl McpToolHandler {
+impl DesktopTools {
     /// 在 CC-Panes 中打开浏览器标签。优先用于 localhost 或内网开发预览；仅支持 http/https URL。
     /// 默认落在**调用方自己所在的布局/窗格**（不会飞到用户当前正看着的布局）；
     /// 传 paneId 可指定落位，跨布局的 paneId 也认。

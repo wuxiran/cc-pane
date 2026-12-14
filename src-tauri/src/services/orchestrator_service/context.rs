@@ -113,6 +113,8 @@ pub struct AppState {
     pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
     /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
     pub(crate) late_services: ports::LateServices,
+    /// 宿主追加的 MCP 工具（docs/123 S6 第三片）：桌面放 `desktop_tool_router`。
+    pub(super) host_tools: HostToolRouter,
     /// 宿主专属值（docs/123 S6 第二片）：桌面放 `ports::DesktopLateServices`，宿主无关代码不读。
     pub(crate) host: cc_panes_orchestrator::host_ports::HostExtensions,
     /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
