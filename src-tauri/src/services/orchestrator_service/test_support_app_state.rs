@@ -1,7 +1,7 @@
 //! `AppState::for_test`（阶段 2.6）：不经 `AppHandle` 拼出完整的 `AppState`。
 //!
 //! 五个端口塞假实现（`RecordingUi`、`RecordingNotifier`、[`TestBrowserControl`]、
-//! `BackendSessionCreator`、全空的 `LateServices`），其余服务一律用内存库 + 临时目录，
+//! `DesktopSessionBackend` + `BackendSessionCreator`、全空的 `LateServices`），其余服务一律用内存库 + 临时目录，
 //! 不启动任何桌面服务。临时目录由返回的 [`TestApp`] 持有，活到测试结束。
 //! 共享状态（pending 表、队列、锁、缓存）的组织方式与 `OrchestratorService::start` 相同：
 //! `pending_queries` 就是 UI 端口那一张表，两个 collaboration runtime 从同一个 AppState 取 `Arc`。
@@ -17,6 +17,8 @@ use std::sync::atomic::AtomicUsize;
 /// `AppState::for_test` 的产物：状态本身 + 各假端口的具体类型句柄 + 临时目录守卫。
 pub(super) struct TestApp {
     pub(super) state: AppState,
+    /// `state.terminal_backend`（`DesktopSessionBackend`）里包着的那一份终端后端状态。
+    pub(super) terminal: Arc<TerminalBackendState>,
     pub(super) ui: Arc<RecordingUi>,
     pub(super) notifier: Arc<RecordingNotifier>,
     pub(super) browser: Arc<TestBrowserControl>,
@@ -29,11 +31,24 @@ impl TestApp {
     pub(super) fn data_dir(&self) -> &Path {
         self._dir.path()
     }
+
+    /// `state` 的克隆，建会话边界换成 `creator`；终端后端状态仍是 [`TestApp::terminal`] 同一份
+    /// （等价于 docs/123 S6 第二片之前的 `state.session_creator = creator`）。
+    pub(super) fn state_with_creator(&self, creator: Arc<dyn SessionCreator>) -> AppState {
+        let mut state = self.state.clone();
+        state.terminal_backend =
+            Arc::new(DesktopSessionBackend::new(self.terminal.clone(), creator));
+        state
+    }
 }
 
 impl AppState {
     pub(super) fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp {
-        Self::for_test_with_late_services(backend, empty_late_services())
+        Self::for_test_with_late_services(
+            backend,
+            empty_late_services(),
+            empty_desktop_late_services(),
+        )
     }
 
     /// 同 [`AppState::for_test`]，但惰性服务解析器在构造**之前**就交进来——
@@ -41,6 +56,7 @@ impl AppState {
     pub(super) fn for_test_with_late_services(
         backend: Arc<dyn TerminalBackend>,
         late_services: ports::LateServices,
+        desktop_late: ports::DesktopLateServices,
     ) -> TestApp {
         use cc_panes_core::repository as repo;
         use cc_panes_core::services as core;
@@ -73,6 +89,7 @@ impl AppState {
         ))));
         let turn_notify = Arc::new(crate::services::TurnNotifyRegistry::new());
 
+        let terminal = Arc::new(TerminalBackendState::new(backend));
         let ui = Arc::new(RecordingUi::new());
         let notifier = Arc::new(RecordingNotifier::default());
         let browser = Arc::new(TestBrowserControl::default());
@@ -85,7 +102,10 @@ impl AppState {
             bridge_token: crate::services::OrchestratorToken::new("test-bridge".to_string()),
             started_at: 0,
             local_terminal_service,
-            terminal_backend: Arc::new(TerminalBackendState::new(backend)),
+            terminal_backend: Arc::new(DesktopSessionBackend::new(
+                terminal.clone(),
+                backend_session_creator(),
+            )),
             session_restore_service: Arc::new(SessionRestoreService::new(
                 db.clone(),
                 app_paths.clone(),
@@ -129,11 +149,6 @@ impl AppState {
             history_watch_manager: Arc::new(core::HistoryWatchManager::new(Arc::new(
                 core::HistoryService::new(),
             ))),
-            notification_service: Arc::new(NotificationService::new(turn_notify.clone())),
-            ccchan_service: Arc::new(CCChanService::new(
-                settings_service.clone(),
-                app_paths.clone(),
-            )),
             settings_service,
             plan_archive_service: Arc::new(crate::services::PlanArchiveService::new(Arc::new(
                 repo::PlanRepository::new(db.clone()),
@@ -149,7 +164,7 @@ impl AppState {
             ui: ui.clone(),
             notifier: notifier.clone(),
             late_services,
-            session_creator: backend_session_creator(),
+            host: cc_panes_orchestrator::host_ports::HostExtensions::new().with(desktop_late),
             browser_control: browser.clone(),
             cursor_bridge_hub: Arc::new(CursorBridgeHub::new(app_paths.clone())),
             app_paths,
@@ -168,6 +183,7 @@ impl AppState {
         };
         TestApp {
             state,
+            terminal,
             ui,
             notifier,
             browser,
@@ -178,24 +194,31 @@ impl AppState {
     }
 }
 
-/// 13 个惰性服务全部「尚未注册」。需要某个服务时，测试直接替换对应字段。
+/// 惰性服务全部「尚未注册」。需要某个服务时，测试直接替换对应字段。
 pub(super) fn empty_late_services() -> ports::LateServices {
     ports::LateServices {
         workflow: ports::Late::new(|| None),
-        bots: ports::Late::new(|| None),
+        bot_names: ports::Late::new(|| None),
         acp_chat: ports::Late::new(|| None),
-        bot_mesh: ports::Late::new(|| None),
         transfer: ports::Late::new(|| None),
         device_tokens: ports::Late::new(|| None),
         github_cli: ports::Late::new(|| None),
         cursor_bridge_hub: ports::Late::new(|| None),
         notify_popup: ports::Late::new(|| None),
-        heavy_job_gate: ports::Late::new(|| None),
         heavy_command_recorder: ports::Late::new(|| None),
         session_index: ports::Late::new(|| None),
         mcp_hub: ports::Late::new(|| None),
         workbench: ports::Late::new(|| None),
         orchestration_lease: ports::Late::new(|| None),
+    }
+}
+
+/// 桌面专属惰性服务全部「尚未注册」。
+pub(super) fn empty_desktop_late_services() -> ports::DesktopLateServices {
+    ports::DesktopLateServices {
+        bots: ports::Late::new(|| None),
+        bot_mesh: ports::Late::new(|| None),
+        heavy_job_gate: ports::Late::new(|| None),
     }
 }
 

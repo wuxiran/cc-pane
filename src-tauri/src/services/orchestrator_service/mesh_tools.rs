@@ -52,7 +52,9 @@ pub(super) fn caller_bot_from_extensions(extensions: &Extensions) -> Option<Stri
 }
 
 fn mesh(handler: &McpToolHandler) -> Option<Arc<BotMeshService>> {
-    handler.state.late_services.bot_mesh.get()
+    ports::DesktopLateServices::of(&handler.state)?
+        .bot_mesh
+        .get()
 }
 
 fn error_text(code: &str, message: &str) -> String {

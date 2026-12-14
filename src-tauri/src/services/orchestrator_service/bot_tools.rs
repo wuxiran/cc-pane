@@ -73,7 +73,7 @@ pub(super) struct McpGetBotParams {
 }
 
 fn bot_service(handler: &McpToolHandler) -> Option<Arc<BotService>> {
-    handler.state.late_services.bots.get()
+    ports::DesktopLateServices::of(&handler.state)?.bots.get()
 }
 
 fn error_json(code: &str, message: &str) -> String {

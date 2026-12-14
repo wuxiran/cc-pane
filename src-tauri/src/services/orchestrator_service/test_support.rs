@@ -406,6 +406,17 @@ pub(super) fn backend_session_creator() -> Arc<dyn SessionCreator> {
     Arc::new(BackendSessionCreator)
 }
 
+/// 测试用的 `AppState.terminal_backend` 端口：`backend` 包进一份新的 `TerminalBackendState`，
+/// 建会话边界是 [`BackendSessionCreator`]（与 `AppState::for_test` 同口径）。
+pub(super) fn test_session_backend(
+    backend: Arc<dyn TerminalBackend>,
+) -> Arc<dyn LaunchSessionBackend> {
+    Arc::new(DesktopSessionBackend::new(
+        Arc::new(TerminalBackendState::new(backend)),
+        backend_session_creator(),
+    ))
+}
+
 pub(super) fn launch_prompt_test_request() -> CoreCreateSessionRequest {
     CoreCreateSessionRequest {
         launch_id: Some("launch-id".to_string()),
@@ -711,7 +722,7 @@ pub(super) fn directive_test_runtime_with_events(
         events: events.clone(),
     };
     let runtime = CollabCtx {
-        terminal_backend: Arc::new(TerminalBackendState::new(backend)),
+        terminal_backend: test_session_backend(backend),
         session_state_machine: Arc::new(cc_panes_core::services::SessionStateMachine::new()),
         task_binding_service: service,
         pipe_event_service: Arc::new(PipeEventService::new(Arc::new(emitter))),

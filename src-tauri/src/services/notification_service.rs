@@ -5,7 +5,6 @@ use super::notify_popup_service::{
 use super::notify_popup_window;
 use crate::services::{SettingsService, TaskBindingService, TurnNotifyRegistry};
 use cc_panes_core::models::settings::{NotificationCompleteAction, NotificationSettings};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,58 +12,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tracing::{info, warn};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationRequest {
-    pub kind: String,
-    pub title: String,
-    #[serde(default)]
-    pub body: Option<String>,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub dedupe_key: Option<String>,
-    #[serde(default)]
-    pub group_key: Option<String>,
-    #[serde(default)]
-    pub only_when_unfocused: Option<bool>,
-    #[serde(default)]
-    pub metadata: Option<serde_json::Value>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub requires_input: Option<bool>,
-    #[serde(default)]
-    pub input_placeholder: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationTriggerResult {
-    pub sent: bool,
-    pub skipped: bool,
-    pub reason: Option<String>,
-}
-
-impl NotificationTriggerResult {
-    fn sent() -> Self {
-        Self {
-            sent: true,
-            skipped: false,
-            reason: None,
-        }
-    }
-
-    fn skipped(reason: impl Into<String>) -> Self {
-        Self {
-            sent: false,
-            skipped: true,
-            reason: Some(reason.into()),
-        }
-    }
-}
+// DTO 在 cc-panes-orchestrator（docs/123 S6：`OrchestratorNotifier` 端口宿主无关）。
+pub use cc_panes_orchestrator::notification::{NotificationRequest, NotificationTriggerResult};
 
 #[derive(Debug, Clone)]
 struct PreparedNotificationRequest {

@@ -384,7 +384,7 @@ fn open_terminal_tab_is_on_the_core_surface_with_optional_params() {
 async fn shell_ready_when_bracketed_paste_is_announced_and_command_is_submitted() {
     let backend = Arc::new(ShellReadyTestBackend::default());
     backend.paste_ready.store(true, Ordering::SeqCst);
-    let state = Arc::new(TerminalBackendState::new(backend.clone()));
+    let state = test_session_backend(backend.clone());
     submit_command_when_ready(
         state,
         "shell-1",
@@ -406,7 +406,7 @@ async fn shell_ready_after_quiet_prompt_without_bracketed_paste() {
         "Last login: Mon",
         "me@host ~ $",
     ]));
-    let state = Arc::new(TerminalBackendState::new(backend.clone()));
+    let state = test_session_backend(backend.clone());
     assert_eq!(
         wait_for_shell_ready(state, "shell-1", READY_TEST_TIMEOUT, READY_TEST_QUIET).await,
         ShellReadiness::Ready
@@ -418,7 +418,7 @@ async fn shell_never_ready_on_auth_prompt_and_command_is_withheld() {
     let backend = Arc::new(ShellReadyTestBackend::with_lines(&["me@heze's password:"]));
     // Even a DECSET 2004 from somewhere upstream must not override a visible password prompt.
     backend.paste_ready.store(true, Ordering::SeqCst);
-    let state = Arc::new(TerminalBackendState::new(backend.clone()));
+    let state = test_session_backend(backend.clone());
     let error =
         submit_command_when_ready(state, "shell-1", "ls", READY_TEST_TIMEOUT, READY_TEST_QUIET)
             .await
@@ -430,7 +430,7 @@ async fn shell_never_ready_on_auth_prompt_and_command_is_withheld() {
 #[tokio::test]
 async fn shell_without_any_output_times_out_and_command_is_withheld() {
     let backend = Arc::new(ShellReadyTestBackend::default());
-    let state = Arc::new(TerminalBackendState::new(backend.clone()));
+    let state = test_session_backend(backend.clone());
     assert_eq!(
         wait_for_shell_ready(
             state.clone(),
@@ -457,7 +457,7 @@ async fn shell_without_any_output_times_out_and_command_is_withheld() {
 async fn shell_exit_stops_the_wait_without_submitting() {
     let backend = Arc::new(ShellReadyTestBackend::with_lines(&["$"]));
     backend.exited.store(true, Ordering::SeqCst);
-    let state = Arc::new(TerminalBackendState::new(backend.clone()));
+    let state = test_session_backend(backend.clone());
     assert_eq!(
         wait_for_shell_ready(state, "shell-1", READY_TEST_TIMEOUT, READY_TEST_QUIET).await,
         ShellReadiness::Exited
