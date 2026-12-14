@@ -41,9 +41,23 @@ const ORCHESTRATOR_CRATE_ROOT_FILE: &str = "../cc-panes-orchestrator/src/lib.rs"
 /// 新 crate 里 `crate::X` 相对的就是 crate 根。
 const ORCHESTRATOR_CRATE_ROOT_MODULE: &[&str] = &[];
 
-/// `cc-panes-orchestrator` 模块树（从 `lib.rs` 出发）的生产代码视图。
+/// 新 crate 里只在测试 / `guard-scan` feature 下编译的文件。`cfg(any(test, feature = ..))`
+/// 不被 `is_cfg_test` 剔除，按文件显式排除（与新 crate 的 `crate_guard_tests` 同口径）。
+const ORCHESTRATOR_CRATE_TEST_ONLY_FILES: &[&str] = &["guard_scan.rs"];
+
+fn is_orchestrator_crate_test_only(path: &std::path::Path) -> bool {
+    let crate_src = manifest_dir().join("../cc-panes-orchestrator/src");
+    ORCHESTRATOR_CRATE_TEST_ONLY_FILES.iter().any(|file| {
+        std::fs::canonicalize(crate_src.join(file)).ok() == std::fs::canonicalize(path).ok()
+    })
+}
+
+/// `cc-panes-orchestrator` 模块树（从 `lib.rs` 出发）的生产代码视图（不含测试专用文件）。
 fn orchestrator_crate_modules() -> Vec<scan::ScannedModule> {
     scan::scan_module_tree(&manifest_dir().join(ORCHESTRATOR_CRATE_ROOT_FILE))
+        .into_iter()
+        .filter(|module| !is_orchestrator_crate_test_only(&module.path))
+        .collect()
 }
 
 /// 两棵树合起来：src-tauri 的 orchestrator_service 在前，新 crate 在后。
@@ -133,6 +147,20 @@ fn scanned_tree_covers_declared_modules_only() {
             "{expected} 未被扫描: {crate_files:?}"
         );
     }
+    // 扫描器本身（`cfg(any(test, feature = "guard-scan"))`）不在生产视图里，
+    // 但它确实在新 crate 的模块树上（否则排除是空操作）。
+    assert!(
+        !crate_files
+            .iter()
+            .any(|f| f.ends_with("cc-panes-orchestrator/src/guard_scan.rs")),
+        "guard_scan.rs 不该算生产代码: {crate_files:?}"
+    );
+    assert!(
+        scan::scan_module_tree(&manifest_dir().join(ORCHESTRATOR_CRATE_ROOT_FILE))
+            .iter()
+            .any(|module| is_orchestrator_crate_test_only(&module.path)),
+        "ORCHESTRATOR_CRATE_TEST_ONLY_FILES 过时：模块树里找不到 guard_scan.rs"
+    );
     let production = orchestrator_production_source();
     assert!(
         production.contains("pub struct McpLaunchTaskParams")

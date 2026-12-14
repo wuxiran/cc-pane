@@ -107,15 +107,16 @@ fn lock_parser_sees_transitive_and_versioned_entries() {
 name = "cc-panes-orchestrator"
 version = "0.1.0"
 dependencies = [
- "middle",
- "other 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "middle 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "other",
 ]
 
 [[package]]
 name = "middle"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
- "tauri-runtime",
+ "tauri-runtime 2.0.0",
 ]
 
 [[package]]
@@ -126,11 +127,16 @@ version = "1.0.0"
 name = "tauri-runtime"
 version = "2.0.0"
 "#;
+    // 唯一通往 tauri 的路径要经过两条带版本的依赖项（`name ver (source)` 与 `name ver`）：
+    // 解析器若把版本号当成包名的一部分，就走不到 `tauri-runtime`，这里会失败。
     assert_eq!(
         forbidden_in_closure(lock),
         vec!["tauri-runtime".to_string()]
     );
-    let clean = lock.replace(" \"tauri-runtime\",\n", "");
+    let graph = lock_graph(lock);
+    assert!(dependency_closure(&graph, CRATE_NAME).contains("middle"));
+    let clean = lock.replace(" \"tauri-runtime 2.0.0\",\n", "");
+    assert_ne!(clean, lock, "fixture 替换没生效");
     assert!(forbidden_in_closure(&clean).is_empty());
 }
 
@@ -170,11 +176,46 @@ fn rust_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// 从 `lib.rs` 出发经模块声明收集文件（剔除注释与 `#[cfg(test)]` 项），生产代码不得出现
 /// [`PRODUCTION_FORBIDDEN`]；`src/` 下每个 `.rs` 都必须被声明（生产或测试模块），
 /// 没被声明的游离文件不会编译，也就逃过了本护栏，同样判失败。
+/// 只在测试 / `guard-scan` feature 下编译的模块。扫描器按 `is_cfg_test` 只剔除
+/// `cfg(test)` / `cfg(all(test, ..))`，`cfg(any(test, feature = ".."))` 会被当成生产代码，
+/// 所以这里按文件显式排除。
+const TEST_ONLY_FILES: &[&str] = &["guard_scan.rs"];
+
+/// 本 crate 的生产代码视图：模块树扫描结果去掉 [`TEST_ONLY_FILES`]。
+fn production_modules(root: &Path) -> Vec<crate::guard_scan::ScannedModule> {
+    let test_only: Vec<_> = TEST_ONLY_FILES
+        .iter()
+        .map(|file| canonical(&src_dir().join(file)))
+        .collect();
+    crate::guard_scan::scan_module_tree(root)
+        .into_iter()
+        .filter(|module| !test_only.contains(&canonical(&module.path)))
+        .collect()
+}
+
 #[test]
 fn production_source_is_free_of_desktop_dependencies() {
     let root = src_dir().join("lib.rs");
-    let production = crate::guard_scan::scan_module_tree(&root);
+    let production = production_modules(&root);
     let production_files: Vec<_> = production.iter().map(|m| canonical(&m.path)).collect();
+    // 测试专用模块不在生产视图里，但确实被声明了（否则排除是空操作，也说明文件名过时了）。
+    let declared_all: Vec<_> = crate::guard_scan::declared_files(&root)
+        .iter()
+        .map(|path| canonical(path))
+        .collect();
+    for file in TEST_ONLY_FILES {
+        let file = canonical(&src_dir().join(file));
+        assert!(
+            !production_files.contains(&file),
+            "{} 只在测试 / guard-scan 构建里编译，不该算生产代码",
+            file.display()
+        );
+        assert!(
+            declared_all.contains(&file),
+            "{} 没被声明：TEST_ONLY_FILES 过时",
+            file.display()
+        );
+    }
     // 自检：扫描确实走进了子模块（含 `mcp.rs` 声明的 `mcp/` 目录）。
     for expected in [
         "lib.rs",
