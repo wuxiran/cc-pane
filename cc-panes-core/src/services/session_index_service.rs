@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const SESSION_SCAN_INTERVAL_SECS: u64 = 300;
 // 3：解析 CLI 自带标题（title 列），老索引需全量重扫。
@@ -48,6 +48,8 @@ pub struct SessionIndexService {
     learned_cache: Mutex<std::collections::HashSet<String>>,
     /// 供应商服务：登录账号各有自己的目录，扫描时要并进去，列出时要标出属于哪个账号。
     providers: Mutex<Option<Arc<ProviderService>>>,
+    /// 后台扫描每轮写库前问一次（docs/123 S2b）；桌面不设置，恒放行。
+    background_write_gate: crate::services::BackgroundWriteGate,
 }
 
 impl SessionIndexService {
@@ -67,7 +69,17 @@ impl SessionIndexService {
             last_scan_report: Mutex::new(SessionIndexScanReport::default()),
             learned_cache: Mutex::new(Default::default()),
             providers: Mutex::new(None),
+            background_write_gate: Default::default(),
         }
+    }
+
+    /// 后台写库的许可（docs/123 S2b）：扫描每次写库前取一个，取不到（`None`）就整轮停下。
+    /// 桌面不调用，恒放行。
+    pub fn set_background_write_gate(
+        &self,
+        gate: impl Fn() -> Option<crate::services::BackgroundWritePermit> + Send + Sync + 'static,
+    ) {
+        self.background_write_gate.set(gate);
     }
 
     /// 接上供应商服务：之后的扫描会覆盖各登录账号的目录，列出的条目带账号归属。
@@ -195,7 +207,13 @@ impl SessionIndexService {
                 return;
             }
         }
-        match self.repo.learn_root(cli_tool, &root_str) {
+        let Some(permit) = self.background_write_gate.try_write() else {
+            debug!(root = %root_str, "Learning transcript root deferred: database writes are paused");
+            return;
+        };
+        let learned = self.repo.learn_root(cli_tool, &root_str);
+        drop(permit);
+        match learned {
             Ok(is_new) => {
                 if let Ok(mut known) = self.learned_cache.lock() {
                     known.insert(root_str.clone());
@@ -247,9 +265,15 @@ impl SessionIndexService {
         }
         let _guard = ScanGuard(&self.scan_running);
 
-        self.repo
-            .ensure_scan_algo_version(SESSION_INDEX_ALGO_VERSION)
-            .map_err(AppError::from)?;
+        {
+            let _permit = self
+                .background_write_gate
+                .try_write()
+                .ok_or_else(|| AppError::from(crate::services::BACKGROUND_WRITES_PAUSED))?;
+            self.repo
+                .ensure_scan_algo_version(SESSION_INDEX_ALGO_VERSION)
+                .map_err(AppError::from)?;
+        }
         let report = self.scan_all().map_err(AppError::from)?;
         if let Ok(mut current) = self.last_scan_report.lock() {
             *current = report.clone();
@@ -264,6 +288,10 @@ impl SessionIndexService {
     }
 
     async fn refresh_from_cache_logged(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Session index background scan skipped: database writes are paused");
+            return;
+        }
         match self.refresh_from_cache_async().await {
             Ok(report) => info!(
                 roots = report.roots_scanned,
@@ -341,6 +369,10 @@ impl SessionIndexService {
                     &mut pi_launch_records,
                     &codex_names,
                 ) {
+                    if error == crate::services::BACKGROUND_WRITES_PAUSED {
+                        // 写库暂停（随附 web 的库变只读）：整轮停下，报告不更新。
+                        return Err(error);
+                    }
                     warn!(path = %path.display(), err = %error, "Failed to index session transcript");
                 }
             }
@@ -396,11 +428,18 @@ impl SessionIndexService {
                 parsed.title = name.clone();
             }
         }
-        self.backfill_pi_resume_session(root, &parsed, pi_launch_records);
+        // 每次写库各取一个短许可（docs/123 S2b 第二轮 HIGH）：Pi / OMP 的绑定写的是持久的
+        // 启动历史，不是可重建的缓存；取不到就整轮停下。读日志、解析不持许可。
+        let paused = || crate::services::BACKGROUND_WRITES_PAUSED.to_string();
+        {
+            let _permit = self.background_write_gate.try_write().ok_or_else(paused)?;
+            self.backfill_pi_resume_session(root, &parsed, pi_launch_records);
+        }
         let identity = self.resolve_identity(&parsed.session_id, &parsed.cwd, registered, root);
         if parsed.cwd.is_empty() {
             parsed.cwd = identity.project_path_norm.clone();
         }
+        let _permit = self.background_write_gate.try_write().ok_or_else(paused)?;
         self.repo.upsert_session(&SessionIndexEntry {
             session_id: parsed.session_id,
             cli_tool: root.cli_tool.to_string(),
@@ -981,6 +1020,104 @@ mod tests {
         }
     }
 
+    /// 一条待绑定的 Pi 启动记录 + 对应的会话文件。
+    fn pi_binding_fixture(
+        dir: &std::path::Path,
+        session_id: &str,
+    ) -> (
+        Arc<LaunchHistoryService>,
+        SessionIndexService,
+        ScanRoot,
+        std::path::PathBuf,
+    ) {
+        let db = Arc::new(Database::new_in_memory().expect("db"));
+        let history = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+            db.clone(),
+        ))));
+        history
+            .add_with_pty_session(
+                "pi-launch",
+                "pi-project",
+                "/workspace/pi",
+                "pty-pi",
+                "pi",
+                "local",
+                None,
+                None,
+                None,
+                Some("/workspace/pi"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("seed Pi launch history");
+        let service = SessionIndexService::new(
+            Arc::new(SessionIndexRepository::new(db)),
+            history.clone(),
+            Arc::new(WorkspaceService::new(dir.join("workspaces"))),
+        );
+        let path = write_pi_session_file(dir, session_id, "/workspace/pi");
+        let root = ScanRoot {
+            cli_tool: "pi",
+            path: dir.to_path_buf(),
+            source: "local",
+            wsl_distro: None,
+            wsl_default_distro: false,
+        };
+        (history, service, root, path)
+    }
+
+    fn pi_binding(history: &LaunchHistoryService) -> Option<String> {
+        history
+            .find_by_pty_session_id("pty-pi")
+            .expect("find history")
+            .expect("record exists")
+            .resume_session_id
+    }
+
+    /// docs/123 S2b 第二轮 HIGH：扫描已放行后库变只读（gate 不再发许可）。Pi 绑定写的是
+    /// 持久的启动历史，必须和索引写入一样在写之前取许可，取不到就停、一行都不写。
+    #[test]
+    fn pi_scan_writes_nothing_once_the_gate_stops_issuing_permits() {
+        let dir = tempdir().expect("temp dir");
+        let (history, service, root, path) = pi_binding_fixture(dir.path(), "pi-paused");
+        service.set_background_write_gate(|| None);
+        let error = service
+            .scan_file(&root, &path, &[], &mut SessionIndexScanReport::default())
+            .expect_err("paused");
+        assert_eq!(error, crate::services::BACKGROUND_WRITES_PAUSED);
+        assert_eq!(pi_binding(&history), None, "no launch-history binding");
+        assert!(service
+            .list_sessions(SessionIndexQuery::default())
+            .expect("list")
+            .is_empty());
+    }
+
+    /// 同上：只给第一个许可（Pi 绑定那一步）。索引写入必须自己再取许可，取不到就不写。
+    #[test]
+    fn pi_scan_index_write_takes_its_own_permit() {
+        let dir = tempdir().expect("temp dir");
+        let (history, service, root, path) = pi_binding_fixture(dir.path(), "pi-one-permit");
+        let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = issued.clone();
+        service.set_background_write_gate(move || {
+            (counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0)
+                .then(crate::services::BackgroundWritePermit::unrestricted)
+        });
+        let error = service
+            .scan_file(&root, &path, &[], &mut SessionIndexScanReport::default())
+            .expect_err("paused");
+        assert_eq!(error, crate::services::BACKGROUND_WRITES_PAUSED);
+        assert_eq!(pi_binding(&history).as_deref(), Some("pi-one-permit"));
+        assert!(service
+            .list_sessions(SessionIndexQuery::default())
+            .expect("list")
+            .is_empty());
+    }
+
     fn write_pi_session_file(
         root: &std::path::Path,
         session_id: &str,
@@ -1003,5 +1140,41 @@ mod tests {
         });
         fs::write(&path, format!("{header}\n{message}\n")).expect("write Pi session");
         path
+    }
+}
+
+#[cfg(test)]
+mod background_gate_tests {
+    use super::SessionIndexService;
+    use crate::repository::{Database, HistoryRepository, SessionIndexRepository};
+    use crate::services::{LaunchHistoryService, WorkspaceService};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// docs/123 S2b（Codex S2 第二轮 #10）：门关着时后台扫描在碰库之前就返回。
+    #[tokio::test]
+    async fn closed_gate_skips_the_background_scan() {
+        let db = Arc::new(Database::new_in_memory().expect("db"));
+        let workspaces = tempfile::tempdir().expect("workspaces");
+        let service = Arc::new(SessionIndexService::new(
+            Arc::new(SessionIndexRepository::new(db.clone())),
+            Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+                db.clone(),
+            )))),
+            Arc::new(WorkspaceService::new(workspaces.path().to_path_buf())),
+        ));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        service.set_background_write_gate(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        service.clone().refresh_from_cache_logged().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "gate consulted once");
+        assert_eq!(
+            service.last_scan_report(),
+            Default::default(),
+            "no scan ran while the gate was closed"
+        );
     }
 }

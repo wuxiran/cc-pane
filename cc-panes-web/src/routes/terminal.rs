@@ -1462,6 +1462,7 @@ mod tests {
             default_cwd: "/default/project".to_string(),
             output_mode: crate::state::TerminalOutputMode::Emitter,
             acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
+            db_access: Default::default(),
         };
         (state, database)
     }
@@ -2497,5 +2498,98 @@ mod tests {
             .await
             .expect("lookup");
         assert_eq!(unknown.session_id, None);
+    }
+
+    /// docs/123 S2b（Codex S2 第二轮 #1、#2）：data.db 只读时，建会话和接管会话在碰后端
+    /// 之前就被写路由策略拒掉——不会先 spawn PTY / 拿 claim 再因为写不进库而回滚。
+    #[tokio::test]
+    async fn read_only_db_rejects_create_and_adopt_before_touching_the_backend() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        async fn post(
+            router: &axum::Router,
+            uri: &str,
+            body: serde_json::Value,
+        ) -> (StatusCode, serde_json::Value) {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let older = crate::db_open::fixtures::DesktopDb::older("terminal-read-only");
+        let backend = Arc::new(MockTerminalBackend {
+            claims_supported: true,
+            ..Default::default()
+        });
+        *backend.adoption_owner.lock().unwrap() = Some("owner".to_string());
+        let mut state = test_state(backend.clone());
+        state.db_access = crate::db_open::open_web_database(
+            &older.path,
+            crate::db_open::EffectiveDbMode::Follower,
+            cc_panes_core::repository::HostPlatform::default(),
+        )
+        .expect("open companion")
+        .access;
+        let router = crate::routes::build_router(state);
+
+        let (status, body) = post(
+            &router,
+            "/api/sessions",
+            json!({"projectPath": "/default/project", "cliTool": "none"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["code"], crate::route_policy::DB_READ_ONLY_CODE);
+        assert!(backend.created.lock().unwrap().is_empty(), "no PTY spawned");
+
+        for force in [false, true] {
+            let (status, body) = post(
+                &router,
+                "/api/sessions/session-1/adopt",
+                json!({"force": force}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(body["code"], crate::route_policy::DB_READ_ONLY_CODE);
+        }
+        assert!(backend.adopted.lock().unwrap().is_empty(), "no claim taken");
+        assert!(
+            backend.force_adopted.lock().unwrap().is_empty(),
+            "no owner displaced"
+        );
+        assert!(backend.releases.lock().unwrap().is_empty());
+
+        // 对照：库可写时同一个路由器配置确实能走到后端。
+        let current = crate::db_open::fixtures::DesktopDb::new("terminal-writable");
+        let mut state = test_state(backend.clone());
+        state.db_access = crate::db_open::open_web_database(
+            &current.path,
+            crate::db_open::EffectiveDbMode::Follower,
+            cc_panes_core::repository::HostPlatform::default(),
+        )
+        .expect("open companion")
+        .access;
+        let router = crate::routes::build_router(state);
+        let (status, body) = post(
+            &router,
+            "/api/sessions/session-1/adopt",
+            json!({"force": false}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(backend.adopted.lock().unwrap().as_slice(), ["session-1"]);
     }
 }

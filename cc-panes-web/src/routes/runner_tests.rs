@@ -217,6 +217,7 @@ fn test_state(name: &str, pid: Option<u32>) -> (AppState, std::path::PathBuf) {
         default_cwd: root.to_string_lossy().to_string(),
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
+        db_access: Default::default(),
     };
     (state, root)
 }

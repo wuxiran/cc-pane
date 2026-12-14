@@ -69,6 +69,8 @@ pub struct AppState {
     pub output_mode: TerminalOutputMode,
     /// ACP 移动桥的上游（桌面 app 内 orchestrator，docs/112 §3）。
     pub acp_host: Arc<crate::routes::acp::AcpHost>,
+    /// data.db 写入门控（docs/123 S2b）。migrate 模式、测试为不受限。
+    pub db_access: crate::db_access::DbAccess,
 }
 
 #[cfg(test)]

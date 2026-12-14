@@ -1178,6 +1178,7 @@ dependencies = [
  "rand 0.8.5",
  "reqwest",
  "rust-embed",
+ "same-file",
  "serde",
  "serde_json",
  "socket2",
