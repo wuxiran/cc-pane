@@ -28,6 +28,7 @@ fn host(db: &Arc<Database>, id: &str, at: DateTime<Utc>) -> Arc<LeaseService> {
 
 /// 宿主 A 持有租约（epoch 1），以及一个时钟晚 31 秒、随时可以接管的宿主 B。
 struct Hosts {
+    db: Arc<Database>,
     a: Arc<LeaseService>,
     b: Arc<LeaseService>,
 }
@@ -42,7 +43,7 @@ impl Hosts {
             a.acquire().expect("A acquires"),
             AcquireOutcome::Acquired(_)
         ));
-        Self { a, b }
+        Self { db, a, b }
     }
 
     fn fence_of_a(&self, enforce: bool) -> LaunchFence {
@@ -199,7 +200,7 @@ async fn a_fence_lost_during_create_kills_the_session_and_writes_nothing() {
         ]
     );
     let message = error.mcp_message();
-    assert!(message.contains(LAUNCH_FENCED_MARKER), "{message}");
+    assert_eq!(clean_fenced_launch_epoch(&message), Some(1), "{message}");
     assert!(!message.contains(LAUNCH_FENCED_UNCLEAN_MARKER));
     let after = binding_now(&fx, &binding.id);
     assert_eq!(after.session_id, None, "running must not be written");
@@ -288,4 +289,236 @@ async fn the_check_uses_the_captured_epoch_not_the_cache() {
         .expect_err("stale epoch");
     assert!(matches!(error, LaunchError::Fenced { .. }));
     assert!(env.creates().is_empty());
+}
+
+fn taking_over_during_create(backend: FakeBackend, hosts: &Hosts) -> Arc<FakeEnv> {
+    let mut env = FakeEnv::new(backend, TerminalBackendKind::InProcess);
+    let b = hosts.b.clone();
+    env.on_create = Some(Box::new(move || Hosts::take_over(&b)));
+    Arc::new(env)
+}
+
+/// Review MUST-FIX 1: with `leaseEnforce` off nothing may sit between creating the
+/// session and attaching the dispatch binding. The lease database is held locked,
+/// so any fence read on the critical path would stall the launch; the attach must
+/// still happen, a worker exiting at once must have its exit recorded exactly as
+/// without a fence, and the observation log runs later, off the path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enforce_off_reads_no_lease_between_create_and_attach() {
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let fence = hosts.fence_of_a(false);
+    let binding = dispatch_binding(&fx);
+    let env = in_process_env();
+
+    let lease_db = hosts.db.clone();
+    let held = std::thread::Builder::new()
+        .name("hold-lease-db".into())
+        .spawn(move || {
+            let _guard = lease_db.connection().expect("lock lease db");
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        })
+        .expect("spawn");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_millis(1000),
+        launch(&fx, &env, fenced_spec(&fx, &binding, fence)),
+    )
+    .await
+    .expect("an unenforced fence must not delay the launch")
+    .expect("launch");
+    assert!(
+        !env.steps().iter().any(|step| step.contains("fence")),
+        "{:?}",
+        env.steps()
+    );
+    let attached = binding_now(&fx, &binding.id);
+    assert_eq!(
+        attached.session_id.as_deref(),
+        Some(outcome.session_id.as_str())
+    );
+    assert_eq!(attached.status, TaskBindingStatus::Running);
+
+    // The worker exits right away: recorded against the attached binding.
+    fx.ctx
+        .task_binding_service
+        .record_terminal_exit(&outcome.session_id, 1)
+        .expect("record exit");
+    assert_eq!(
+        binding_now(&fx, &binding.id).status,
+        TaskBindingStatus::Failed
+    );
+    held.join().expect("join");
+}
+
+/// Review MUST-FIX 2: a kill whose exit was not observed is unclean; recovery must
+/// not re-dispatch on it.
+#[tokio::test]
+async fn an_unconfirmed_exit_is_unclean() {
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let binding = dispatch_binding(&fx);
+    let env = taking_over_during_create(
+        FakeBackend {
+            kill_confirmation: Some(KillConfirmation::Unconfirmed("still there".into())),
+            ..FakeBackend::default()
+        },
+        &hosts,
+    );
+    let error = launch(
+        &fx,
+        &env,
+        fenced_spec(&fx, &binding, hosts.fence_of_a(true)),
+    )
+    .await
+    .expect_err("fenced");
+    let message = error.mcp_message();
+    assert!(message.contains(LAUNCH_FENCED_UNCLEAN_MARKER), "{message}");
+    assert!(message.contains("still there"), "{message}");
+    assert_eq!(clean_fenced_launch_epoch(&message), None);
+    assert_eq!(*env.fake_backend().kills.lock().unwrap(), ["sess-1"]);
+}
+
+/// Review SHOULD-FIX 5: the deferred prompt is not pasted into a session whose
+/// launch lost the lease; the session is compensated instead.
+#[tokio::test]
+async fn a_fence_lost_before_pasting_kills_without_pasting() {
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let binding = dispatch_binding(&fx);
+    let env = taking_over_during_create(
+        FakeBackend {
+            paste_ready: true,
+            ..FakeBackend::default()
+        },
+        &hosts,
+    );
+    let mut spec = fenced_spec(&fx, &binding, hosts.fence_of_a(true));
+    spec.prompt = Some("a\nb".into());
+    let error = launch(&fx, &env, spec).await.expect_err("fenced");
+    assert!(
+        matches!(
+            &error,
+            LaunchError::Fenced {
+                stage: FenceStage::BeforePaste,
+                kill_error: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(env.fake_backend().submits.lock().unwrap().is_empty());
+    assert_eq!(*env.fake_backend().kills.lock().unwrap(), ["sess-1"]);
+    assert_eq!(binding_now(&fx, &binding.id).session_id, None);
+}
+
+/// Review SHOULD-FIX 5: a paste that fails after the lease moved still runs the
+/// post-check: the session is compensated and the error is fenced, not a plain
+/// create failure that leaves the session alive.
+#[tokio::test]
+async fn a_failed_paste_still_runs_the_post_check() {
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let b = hosts.b.clone();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            paste_ready: true,
+            submit_error: Some("paste broke".into()),
+            on_submit: Some(Box::new(move || Hosts::take_over(&b))),
+            ..FakeBackend::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let binding = dispatch_binding(&fx);
+    let mut spec = fenced_spec(&fx, &binding, hosts.fence_of_a(true));
+    spec.prompt = Some("a\nb".into());
+    let error = launch(&fx, &env, spec).await.expect_err("fenced");
+    assert!(
+        matches!(
+            &error,
+            LaunchError::Fenced {
+                stage: FenceStage::AfterCreate,
+                kill_error: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(*env.fake_backend().kills.lock().unwrap(), ["sess-1"]);
+
+    // The lease still held: the paste failure stays a create failure, as before.
+    let fresh = Hosts::new();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            paste_ready: true,
+            submit_error: Some("paste broke".into()),
+            ..FakeBackend::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let mut spec = fenced_spec(&fx, &dispatch_binding(&fx), fresh.fence_of_a(true));
+    spec.prompt = Some("a\nb".into());
+    let error = launch(&fx, &env, spec).await.expect_err("paste failed");
+    assert!(
+        matches!(error, LaunchError::CreateSession { .. }),
+        "{error:?}"
+    );
+    assert!(env.fake_backend().kills.lock().unwrap().is_empty());
+}
+
+/// Review SHOULD-FIX 5: when paste readiness times out, a launch that lost the
+/// lease does not create the retry session; the first one is left for the
+/// pipeline to compensate.
+#[tokio::test]
+async fn a_fence_lost_before_the_paste_retry_creates_no_second_session() {
+    let hosts = Hosts::new();
+    let env = taking_over_during_create(FakeBackend::default(), &hosts);
+    let fence = hosts.fence_of_a(true);
+    let error = launch_session_fenced(
+        env.clone(),
+        None,
+        bare_request(),
+        Some("a\nb".into()),
+        std::time::Duration::from_millis(20),
+        Some(&fence),
+    )
+    .await
+    .expect_err("fenced");
+    assert_eq!(
+        error,
+        LaunchSessionError::Fenced {
+            stage: FenceStage::BeforeRetry,
+            reason: error_reason(&error),
+            live: Some("sess-1".into()),
+        }
+    );
+    assert_eq!(env.creates().len(), 1, "no retry session");
+    assert!(env.fake_backend().kills.lock().unwrap().is_empty());
+
+    // Unfenced: the retry happens as before.
+    let env = in_process_env();
+    launch_session_fenced(
+        env.clone(),
+        None,
+        bare_request(),
+        Some("a\nb".into()),
+        std::time::Duration::from_millis(20),
+        None,
+    )
+    .await
+    .expect("retry");
+    assert_eq!(env.creates().len(), 2);
+}
+
+fn error_reason(error: &LaunchSessionError) -> String {
+    match error {
+        LaunchSessionError::Fenced { reason, .. } => reason.clone(),
+        other => panic!("not fenced: {other:?}"),
+    }
+}
+
+fn bare_request() -> CoreCreateSessionRequest {
+    serde_json::from_value(serde_json::json!({"projectPath": "/repo", "cols": 120, "rows": 30}))
+        .expect("request")
 }

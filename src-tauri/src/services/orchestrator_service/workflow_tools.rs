@@ -475,6 +475,7 @@ impl WorkflowDispatcher for DurableWorkflowDispatcher {
     fn dispatch<'a>(&'a self, job: &'a DispatchJob) -> DispatchFuture<'a> {
         Box::pin(async move {
             let mut launch = launch_params_for(job)?;
+            launch.binding_metadata = Some(self.workflows.receipt_metadata(job));
             launch.launch_fence = self.workflows.launch_fence(job);
             let response = McpToolHandler::new(self.state.clone())
                 .run_durable_dispatch(launch, Extensions::default())

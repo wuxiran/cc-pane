@@ -14,6 +14,7 @@ use crate::models::{
     SshConnectionInfo, Workspace, WorkspaceLaunchEnvironment, WslLaunchInfo,
 };
 use crate::services::terminal_service::KillReason;
+use crate::services::KillConfirmation;
 use crate::services::{
     dispatch_permission_yolo_mode, resolve_dispatch_cwd, LaunchHistoryService,
     LaunchProfileService, ProjectService, SessionRestoreService, SettingsService,

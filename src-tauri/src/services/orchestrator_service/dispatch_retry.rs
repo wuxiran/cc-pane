@@ -193,6 +193,14 @@ fn retry_params(binding: &TaskBinding) -> Result<McpLaunchTaskParams, String> {
     if binding.status != TaskBindingStatus::Failed {
         return Err("Only failed tasks can be retried".into());
     }
+    // docs/123 S4: a fenced or orphaned workflow child is the workflow's to
+    // re-dispatch; a manual retry here would race it and run the task twice.
+    if cc_panes_core::services::is_workflow_recovery_owned(binding) {
+        return Err(
+            "This workflow task is being recovered by its workflow; it cannot be retried by hand"
+                .into(),
+        );
+    }
     let envelope = dispatch_envelope_from_binding(binding)?;
     let (prompt, resume_id, fork_session_id) = match envelope.mode {
         TaskDispatchMode::Prompt => (binding.prompt.clone(), None, None),
@@ -292,6 +300,31 @@ mod tests {
             .unwrap();
         assert_ne!(plan.envelope.task_id, "old-task");
         assert!(plan.envelope.binding_id.is_none());
+    }
+
+    /// docs/123 S4 review SHOULD-FIX 6: a fenced or orphaned workflow child is
+    /// re-dispatched by its workflow; a manual retry would run the task twice.
+    #[test]
+    fn retry_refuses_workflow_children_under_workflow_recovery() {
+        let mut binding = failed_binding();
+        binding.metadata.as_mut().unwrap()["workflowTask"] =
+            json!({"workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1});
+        for summary in [
+            "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s killed and exited",
+            "错误: [LAUNCH_FENCED_UNCLEAN] epoch=1 launch fenced after_create: lost",
+            "workflow receipt never committed (dispatched under lease epoch 1); task released",
+        ] {
+            binding.completion_summary = Some(summary.into());
+            let error = retry_params(&binding).unwrap_err();
+            assert!(error.contains("recovered by its workflow"), "{summary}: {error}");
+        }
+        // An ordinary workflow child failure, and a fenced non-workflow binding,
+        // stay retryable as before.
+        binding.completion_summary = Some("错误: worker crashed".into());
+        assert!(retry_params(&binding).is_ok());
+        let mut plain = failed_binding();
+        plain.completion_summary = Some("错误: [LAUNCH_FENCED] epoch=1 x".into());
+        assert!(retry_params(&plain).is_ok());
     }
 
     #[test]

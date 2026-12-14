@@ -22,10 +22,41 @@ pub const LAUNCH_FENCED_MARKER: &str = "[LAUNCH_FENCED]";
 /// 后检失败但 kill 没成功：会话可能还活着，恢复不得据此重派。
 pub const LAUNCH_FENCED_UNCLEAN_MARKER: &str = "[LAUNCH_FENCED_UNCLEAN]";
 
+/// How long a fenced launch waits for its killed session's exit to be observed
+/// before calling the compensation unclean (docs/123 S4 review, MUST-FIX 2).
+pub const FENCED_KILL_CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Canonical head of a clean fenced-launch error: `[LAUNCH_FENCED] epoch=<E> `.
+/// The epoch is the lease epoch the launch was dispatched under, so recovery
+/// can tie the evidence to the claim's recorded `launch_epoch`.
+pub fn launch_fenced_head(epoch: i64) -> String {
+    format!("{LAUNCH_FENCED_MARKER} epoch={epoch} ")
+}
+
+/// The lease epoch of a *clean* fenced-launch error (no session survives), or
+/// `None`. Accepts only the canonical head at the very start, optionally after
+/// the MCP `错误: ` prefix; the unclean marker and free text containing the
+/// marker do not match.
+pub fn clean_fenced_launch_epoch(summary: &str) -> Option<i64> {
+    let text = summary.strip_prefix("错误: ").unwrap_or(summary);
+    let rest = text
+        .strip_prefix(LAUNCH_FENCED_MARKER)?
+        .strip_prefix(" epoch=")?;
+    let (digits, tail) = rest.split_once(' ')?;
+    if tail.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 /// 前检还是后检。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceStage {
     BeforeCreate,
+    /// The session exists; its deferred prompt is about to be pasted.
+    BeforePaste,
+    /// Paste readiness timed out; a second session is about to be created.
+    BeforeRetry,
     AfterCreate,
 }
 
@@ -33,6 +64,8 @@ impl FenceStage {
     pub fn as_str(self) -> &'static str {
         match self {
             FenceStage::BeforeCreate => "before_create",
+            FenceStage::BeforePaste => "before_paste",
+            FenceStage::BeforeRetry => "before_retry",
             FenceStage::AfterCreate => "after_create",
         }
     }
@@ -120,4 +153,14 @@ impl LaunchFence {
             Ok(())
         }
     }
+}
+
+/// `leaseEnforce` off: the fence is only observed, after the dispatch binding is
+/// attached, on a detached task, so nothing waits between create and attach
+/// (docs/123 S4 review, MUST-FIX 1).
+pub fn observe_unenforced_fence(fence: LaunchFence) {
+    debug_assert!(!fence.enforce());
+    tokio::spawn(async move {
+        let _ = fence.admit(FenceStage::AfterCreate).await;
+    });
 }

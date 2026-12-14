@@ -9,7 +9,9 @@ use cc_panes_core::models::orchestration_lease::{
     AcquireOutcome, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
 };
 use cc_panes_core::repository::{LeaseRepository, WorkflowRepository};
-use cc_panes_core::services::session_launch::LAUNCH_FENCED_MARKER;
+use cc_panes_core::services::session_launch::{
+    clean_fenced_launch_epoch, LAUNCH_FENCED_UNCLEAN_MARKER,
+};
 use cc_panes_core::services::{LeaseService, RecoveryMode, WorkflowLease};
 use chrono::{DateTime, Utc};
 use std::sync::mpsc;
@@ -155,12 +157,19 @@ async fn a_host_taken_over_mid_create_compensates_and_the_new_host_redispatches_
     let child_a = r.d.binding(&child_a.id);
     assert_eq!(child_a.status, TaskBindingStatus::Failed);
     assert_eq!(child_a.session_id, None, "running must never be written");
-    assert!(child_a
-        .completion_summary
-        .as_deref()
-        .is_some_and(|summary| summary.contains(LAUNCH_FENCED_MARKER)));
+    assert_eq!(
+        child_a
+            .completion_summary
+            .as_deref()
+            .and_then(clean_fenced_launch_epoch),
+        Some(1)
+    );
     assert_eq!(r.d.task(&r.wf, 0, "x").status, WorkflowTaskStatus::Claimed);
     assert!(r.live_launches().is_empty());
+    assert!(
+        r.d.backend.alive().is_empty(),
+        "no backend process survives"
+    );
 
     // B 再恢复：见到 fenced 回执 → 放回 pending；B 推进并重派。
     assert_eq!(r.b_recovers(), [r.wf.clone()]);
@@ -178,6 +187,56 @@ async fn a_host_taken_over_mid_create_compensates_and_the_new_host_redispatches_
     assert_eq!(live.len(), 1, "exactly one successful launch: {live:?}");
     assert_eq!(live[0].id, second);
     assert_eq!(live[0].session_id.as_deref(), Some("launch-session-2"));
+    assert_eq!(
+        r.d.backend.alive(),
+        ["launch-session-2"],
+        "one worker process"
+    );
+}
+
+/// Review MUST-FIX 2: the kill did not stop A's worker. The compensation is
+/// unclean, so B never re-dispatches; it fails the claim after the window and
+/// exactly one worker process (A's) exists throughout.
+#[tokio::test]
+async fn an_unconfirmed_kill_is_never_redispatched() {
+    let r = race(true).await;
+    r.d.backend
+        .kill_does_not_stop
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (entered_rx, release) = r.park_next_create();
+    let driver_a = desktop_workflow_driver(&r.d.app.state, r.d.service.clone());
+    let wf = r.wf.clone();
+    let a = tokio::spawn(async move { advance_one(&driver_a, &wf).await });
+    entered(entered_rx).await;
+    r.b_takes_over();
+    release.send(()).expect("release A");
+    tokio::time::timeout(BOUND, a)
+        .await
+        .expect("A finished")
+        .expect("A join");
+    let child_a = r.d.children(&r.wf).pop().expect("A's child");
+    let summary =
+        r.d.binding(&child_a.id)
+            .completion_summary
+            .unwrap_or_default();
+    assert!(summary.contains(LAUNCH_FENCED_UNCLEAN_MARKER), "{summary}");
+    assert_eq!(r.d.backend.alive(), ["launch-session-1"]);
+
+    let bindings = &r.d.app.state.task_binding_service;
+    let now = Utc::now();
+    assert!(r
+        .host_b
+        .recover_claims_at(bindings, now, RecoveryMode::Shared)
+        .expect("recover")
+        .settled
+        .is_empty());
+    let after = now + cc_panes_core::services::in_flight_launch_window();
+    r.host_b
+        .recover_claims_at(bindings, after, RecoveryMode::Shared)
+        .expect("recover");
+    assert_eq!(r.d.task(&r.wf, 0, "x").status, WorkflowTaskStatus::Failed);
+    assert_eq!(r.d.creates(), 1, "never re-dispatched");
+    assert_eq!(r.d.backend.alive(), ["launch-session-1"]);
 }
 
 /// 新宿主等不到旧宿主（旧宿主在建会话中途死掉、没有补偿）：窗口过后按旧规则判失败，

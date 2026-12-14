@@ -89,6 +89,8 @@ pub enum LaunchError {
     /// `kill_error`：后检失败后关会话出错（会话可能还活着）。
     Fenced {
         stage: FenceStage,
+        /// The lease epoch this launch was dispatched under.
+        epoch: i64,
         reason: String,
         session_id: Option<String>,
         kill_error: Option<String>,
@@ -108,21 +110,24 @@ impl LaunchError {
     /// Shared 恢复靠标记判断「确定没有会话活着」。
     fn fenced_detail(
         stage: &FenceStage,
+        epoch: i64,
         reason: &str,
         session_id: &Option<String>,
         kill_error: &Option<String>,
     ) -> String {
         match (session_id, kill_error) {
             (Some(session), Some(error)) => format!(
-                "{LAUNCH_FENCED_UNCLEAN_MARKER} launch fenced {}: {reason}; killing session {session} failed: {error}",
+                "{LAUNCH_FENCED_UNCLEAN_MARKER} epoch={epoch} launch fenced {}: {reason}; session {session} not confirmed dead: {error}",
                 stage.as_str()
             ),
             (Some(session), None) => format!(
-                "{LAUNCH_FENCED_MARKER} launch fenced {}: {reason}; session {session} killed",
+                "{}launch fenced {}: {reason}; session {session} killed and exited",
+                launch_fenced_head(epoch),
                 stage.as_str()
             ),
             (None, _) => format!(
-                "{LAUNCH_FENCED_MARKER} launch fenced {}: {reason}; no session created",
+                "{}launch fenced {}: {reason}; no session created",
+                launch_fenced_head(epoch),
                 stage.as_str()
             ),
         }
@@ -163,10 +168,11 @@ impl LaunchError {
             ),
             LaunchError::Fenced {
                 stage,
+                epoch,
                 reason,
                 session_id,
                 kill_error,
-            } => Self::fenced_detail(stage, reason, session_id, kill_error),
+            } => Self::fenced_detail(stage, *epoch, reason, session_id, kill_error),
         }
     }
 
@@ -198,12 +204,13 @@ impl LaunchError {
             ),
             LaunchError::Fenced {
                 stage,
+                epoch,
                 reason,
                 session_id,
                 kill_error,
             } => format!(
                 "错误: {}",
-                Self::fenced_detail(stage, reason, session_id, kill_error)
+                Self::fenced_detail(stage, *epoch, reason, session_id, kill_error)
             ),
         }
     }

@@ -329,7 +329,7 @@ fn a_fenced_receipt_is_released_and_redispatched() {
     h.b_takes_over();
     h.fail_child(
         &child.id,
-        "错误: [LAUNCH_FENCED] launch fenced after_create: lost; session s1 killed",
+        "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s1 killed and exited",
     );
     let report =
         h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
@@ -364,7 +364,7 @@ fn a_fenced_receipt_is_released_and_redispatched() {
     h.b_takes_over();
     h.fail_child(
         &child.id,
-        &format!("错误: {LAUNCH_FENCED_UNCLEAN_MARKER} killing session s1 failed"),
+        &format!("错误: {LAUNCH_FENCED_UNCLEAN_MARKER} epoch=1 launch fenced after_create: lost; session s1 not confirmed dead: x"),
     );
     h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
         .unwrap();
@@ -448,4 +448,170 @@ fn a_stale_cached_fence_cannot_claim() {
             .jobs
             .remove(0);
     assert_eq!(job.lease_epoch, Some(2));
+}
+
+/// Review SHOULD-FIX 4: only canonical clean evidence for the receipt's own launch
+/// epoch releases a fenced receipt, and only while enforcing.
+#[test]
+fn fenced_evidence_must_be_canonical_for_the_receipt_epoch_and_enforced() {
+    for summary in [
+        // The marker quoted inside other text.
+        "错误: launch failed: worker printed [LAUNCH_FENCED] epoch=1 x",
+        // Another launch's epoch.
+        "错误: [LAUNCH_FENCED] epoch=7 launch fenced after_create: lost; session s1 killed and exited",
+        // No epoch (pre-review format).
+        "错误: [LAUNCH_FENCED] launch fenced after_create: lost; session s1 killed",
+    ] {
+        let h = two_hosts(true);
+        let (_job, child) = h.a_launching();
+        h.b_takes_over();
+        h.fail_child(&child.id, summary);
+        h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+            .unwrap();
+        assert_eq!(h.task().status, WorkflowTaskStatus::Claimed, "{summary}");
+    }
+
+    // Enforcement off: even canonical evidence decides as before S4 (fail).
+    let h = two_hosts(false);
+    let (_job, child) = h.a_launching();
+    h.fail_child(
+        &child.id,
+        "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s1 killed and exited",
+    );
+    h.f.workflows
+        .recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::ExclusiveStartup)
+        .unwrap();
+    assert_eq!(h.task().status, WorkflowTaskStatus::Failed);
+}
+
+impl TwoHosts {
+    /// A claims and creates its child with the stamped metadata the durable
+    /// dispatcher writes, but has not bound the receipt yet.
+    fn a_created_child(&self) -> (DispatchJob, TaskBinding) {
+        let mut job = self
+            .f
+            .workflows
+            .advance(&self.parent, &self.f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+        assert!(self.f.workflows.renew_claim(&mut job).unwrap());
+        let metadata = self.f.workflows.receipt_metadata(&job);
+        assert_eq!(metadata["workflowTask"]["leaseEpoch"], json!(1));
+        let child = binding(&self.f, Some(&self.parent), Some(metadata));
+        (job, child)
+    }
+}
+
+/// Review MUST-FIX 3: B takes over after A created its child but before A's
+/// receipt CAS. A's fenced bind fails; B must return the task to pending (and
+/// re-dispatch it), not pin the child as a legacy receipt and fail the task.
+#[test]
+fn a_takeover_before_the_receipt_cas_returns_the_task_to_pending() {
+    let h = two_hosts(true);
+    let (job, child) = h.a_created_child();
+    h.b_takes_over();
+    let fence = h.f.workflows.launch_fence(&job).unwrap();
+    assert_eq!(
+        h.f.workflows
+            .bind_receipt(
+                &h.f.workflows.receipt_metadata(&job),
+                &child.id,
+                Some(&fence)
+            )
+            .unwrap(),
+        Some(false),
+        "A's fenced bind loses"
+    );
+    h.fail_child(&child.id, "错误: claim lost before launch");
+    let report =
+        h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+            .unwrap();
+    assert_eq!(report.settled, std::slice::from_ref(&h.parent));
+    let task = h.task();
+    assert_eq!(task.status, WorkflowTaskStatus::Pending);
+    assert_eq!(task.binding_id, None);
+    let job =
+        h.b.advance(&h.parent, &h.f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+    assert_eq!(job.lease_epoch, Some(2), "B re-dispatches");
+
+    // A crashed before binding (child never failed): released too, child failed.
+    let h = two_hosts(true);
+    let (_job, child) = h.a_created_child();
+    h.b_takes_over();
+    h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(h.task().status, WorkflowTaskStatus::Pending);
+    let orphan = h.f.bindings.get(&child.id).unwrap().unwrap();
+    assert_eq!(orphan.status, TaskBindingStatus::Failed);
+    assert!(is_workflow_recovery_owned(&orphan));
+}
+
+/// Our own epoch's uncommitted child may still be bound by our dispatcher: the
+/// age rule applies and it is not pinned. A legacy child (no stamp) keeps the
+/// pre-S4 rule: pinned and failed.
+#[test]
+fn uncommitted_children_of_our_epoch_and_legacy_children_keep_their_rules() {
+    let h = two_hosts(true);
+    let (job, child) = h.a_created_child();
+    h.f.workflows
+        .recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(h.task().status, WorkflowTaskStatus::Claimed);
+    assert_eq!(h.claim().receipt_binding_id, None, "not pinned");
+    let fence = h.f.workflows.launch_fence(&job).unwrap();
+    assert_eq!(
+        h.f.workflows
+            .bind_receipt(
+                &h.f.workflows.receipt_metadata(&job),
+                &child.id,
+                Some(&fence)
+            )
+            .unwrap(),
+        Some(true),
+        "our dispatcher still binds it"
+    );
+
+    let h = two_hosts(true);
+    let mut job =
+        h.f.workflows
+            .advance(&h.parent, &h.f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+    assert!(h.f.workflows.renew_claim(&mut job).unwrap());
+    let legacy = binding(&h.f, Some(&h.parent), Some(job.receipt_metadata()));
+    h.fail_child(&legacy.id, "错误: boom");
+    h.b_takes_over();
+    h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(h.task().status, WorkflowTaskStatus::Failed);
+    assert_eq!(h.task().binding_id.as_deref(), Some(legacy.id.as_str()));
+}
+
+#[test]
+fn workflow_recovery_owns_fenced_and_orphaned_children_only() {
+    let h = two_hosts(true);
+    let (_job, child) = h.a_launching();
+    let owned = |summary: &str| {
+        h.fail_child(&child.id, summary);
+        is_workflow_recovery_owned(&h.f.bindings.get(&child.id).unwrap().unwrap())
+    };
+    assert!(owned(
+        "错误: [LAUNCH_FENCED] epoch=1 launch fenced before_create: x"
+    ));
+    assert!(owned(&format!("{LAUNCH_FENCED_UNCLEAN_MARKER} epoch=1 x")));
+    assert!(owned("workflow receipt never committed (x)"));
+    assert!(!owned("错误: worker crashed"));
+    let plain = binding(&h.f, None, None);
+    h.fail_child(&plain.id, "错误: [LAUNCH_FENCED] epoch=1 x");
+    assert!(!is_workflow_recovery_owned(
+        &h.f.bindings.get(&plain.id).unwrap().unwrap()
+    ));
 }

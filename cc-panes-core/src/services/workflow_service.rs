@@ -6,11 +6,12 @@
 //! [`WorkflowService::dispatch_failed`].
 
 use crate::models::orchestration_lease::LeaseFence;
-use crate::models::task_binding::{TaskBinding, TaskBindingStatus};
+use crate::models::task_binding::{TaskBinding, TaskBindingStatus, UpdateTaskBindingRequest};
 use crate::models::workflow::*;
 use crate::repository::{ClaimedTask, WorkflowRepository};
 use crate::services::session_launch::{
-    LaunchFence, CREATE_LAUNCH_DEADLINE, LAUNCH_FENCED_MARKER, PASTE_READY_WAIT_TIMEOUT,
+    clean_fenced_launch_epoch, LaunchFence, CREATE_LAUNCH_DEADLINE, LAUNCH_FENCED_MARKER,
+    LAUNCH_FENCED_UNCLEAN_MARKER, PASTE_READY_WAIT_TIMEOUT,
 };
 use crate::services::workflow_engine::{self, TaskRef};
 use crate::services::{LeaseService, TaskBindingService};
@@ -176,9 +177,6 @@ pub fn claim_recovery(receipt: Option<&TaskBinding>, age: ClaimAge) -> ClaimReco
         (Some(binding), _) if binding.session_id.as_deref().is_some_and(|s| !s.is_empty()) => {
             ClaimRecovery::Adopt(binding.id.clone())
         }
-        (Some(binding), _) if fenced_without_session(binding) => {
-            ClaimRecovery::ReleaseFenced(binding.id.clone())
-        }
         (Some(binding), _) => ClaimRecovery::Fail(binding.id.clone()),
         (None, ClaimAge::Stale) => ClaimRecovery::Release,
         (None, ClaimAge::Fresh) => ClaimRecovery::Wait,
@@ -186,17 +184,59 @@ pub fn claim_recovery(receipt: Option<&TaskBinding>, age: ClaimAge) -> ClaimReco
     }
 }
 
-/// A receipt binding that a fenced launch failed (S4) and that never got a
-/// session: the launcher either created nothing or killed what it created. Only
-/// written with `leaseEnforce` on (see [`LAUNCH_FENCED_MARKER`]).
-fn fenced_without_session(binding: &TaskBinding) -> bool {
+/// A receipt binding that a fenced launch failed cleanly (S4) and that never got
+/// a session: its launcher created nothing, or killed what it created and saw it
+/// exit. The evidence must be the canonical clean head (never the unclean one, never
+/// the marker somewhere in free text) and carry the epoch recorded with this very
+/// receipt (`launch_epoch`, written by the generation CAS that bound it).
+/// Only consulted with `leaseEnforce` on.
+pub fn fenced_without_session(binding: &TaskBinding, launch_epoch: Option<i64>) -> bool {
+    let Some(launch_epoch) = launch_epoch else {
+        return false;
+    };
     binding.status == TaskBindingStatus::Failed
         && binding.session_id.as_deref().is_none_or(str::is_empty)
         && binding
             .completion_summary
             .as_deref()
-            .is_some_and(|summary| summary.contains(LAUNCH_FENCED_MARKER))
+            .and_then(clean_fenced_launch_epoch)
+            == Some(launch_epoch)
 }
+
+/// The lease epoch a modern (S4, enforcing) dispatch stamped on its child binding
+/// before trying to bind it as the receipt (see [`WorkflowService::receipt_metadata`]).
+/// Legacy children have none.
+fn stamped_lease_epoch(binding: &TaskBinding) -> Option<i64> {
+    binding
+        .metadata
+        .as_ref()?
+        .get(WORKFLOW_TASK_METADATA_KEY)?
+        .get(RECEIPT_LEASE_EPOCH_KEY)?
+        .as_i64()
+}
+
+/// Head of the summary recovery writes on an orphan child (MUST-FIX 3).
+pub const UNCOMMITTED_RECEIPT_SUMMARY: &str = "workflow receipt never committed";
+
+/// A workflow child whose failure belongs to workflow recovery, not to a manual
+/// retry (S4 review, SHOULD-FIX 6): it was fenced (clean or unclean) or orphaned
+/// by a takeover. Recovery re-dispatches the task (or deliberately fails it while
+/// a session may survive); an independent retry would run it twice.
+pub fn is_workflow_recovery_owned(binding: &TaskBinding) -> bool {
+    let owned = binding
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.get(WORKFLOW_TASK_METADATA_KEY).is_some());
+    let summary = binding.completion_summary.as_deref().unwrap_or_default();
+    let summary = summary.strip_prefix("错误: ").unwrap_or(summary);
+    owned
+        && (summary.starts_with(LAUNCH_FENCED_MARKER)
+            || summary.starts_with(LAUNCH_FENCED_UNCLEAN_MARKER)
+            || summary.starts_with(UNCOMMITTED_RECEIPT_SUMMARY))
+}
+
+/// Metadata key (inside `workflowTask`) for the dispatching host's lease epoch.
+pub const RECEIPT_LEASE_EPOCH_KEY: &str = "leaseEpoch";
 
 /// Shared recovery's S4 rule (docs/123 §5.6): a receipt without a session whose
 /// launch was recorded under another lease epoch, less than
@@ -318,6 +358,17 @@ impl WorkflowService {
             },
             lease.enforce,
         ))
+    }
+
+    /// [`DispatchJob::receipt_metadata`], plus — when enforcing — the job's lease
+    /// epoch, so recovery can tell a modern child whose receipt was never committed
+    /// (it never launched) from a genuine legacy receipt (S4 review, MUST-FIX 3).
+    pub fn receipt_metadata(&self, job: &DispatchJob) -> Value {
+        let mut metadata = job.receipt_metadata();
+        if let (Some(_), Some(epoch)) = (self.enforced_lease(), job.lease_epoch) {
+            metadata[WORKFLOW_TASK_METADATA_KEY][RECEIPT_LEASE_EPOCH_KEY] = json!(epoch);
+        }
+        metadata
     }
 
     /// Whether the driver may recover and dispatch now: always without enforcement;
@@ -729,7 +780,13 @@ impl WorkflowService {
         // the claim is adopted or failed, never released, whatever the binding's
         // metadata says now (or if the binding is gone).
         if let Some(binding_id) = &claim.receipt_binding_id {
+            let enforcing = self.enforced_lease().is_some();
             let recovery = match bindings.get(binding_id)? {
+                Some(binding)
+                    if enforcing && fenced_without_session(&binding, claim.launch_epoch) =>
+                {
+                    ClaimRecovery::ReleaseFenced(binding.id.clone())
+                }
                 Some(binding) => claim_recovery(Some(&binding), age),
                 None => ClaimRecovery::Fail(binding_id.clone()),
             };
@@ -758,6 +815,11 @@ impl WorkflowService {
         }
         let receipt = candidates.pop();
         if let Some(found) = &receipt {
+            if let Some(recovery) = self.uncommitted_modern_receipt(bindings, claim, found, age) {
+                return self.apply_recovery(claim, recovery);
+            }
+        }
+        if let Some(found) = &receipt {
             // Pin the legacy receipt before settling: if settling fails and the
             // binding's metadata is later replaced, the next pass still knows it.
             let Ok(fence) = self.current_write_fence() else {
@@ -785,6 +847,51 @@ impl WorkflowService {
             }
         }
         self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age))
+    }
+
+    /// S4 review MUST-FIX 3, enforcing only. `found` matched the claim by metadata
+    /// but was never bound as its receipt, and it carries a dispatching lease epoch:
+    /// a modern dispatch writes the receipt *before* starting a session, so it never
+    /// launched (unless it has a session, which the legacy path keeps handling).
+    /// - stamped under another epoch: that host can no longer commit its fenced bind,
+    ///   so the task goes back to pending now, and the orphan child is failed;
+    /// - stamped under our epoch: our own dispatch may still bind it; decide as if
+    ///   there were no receipt (age rule), without pinning it.
+    fn uncommitted_modern_receipt(
+        &self,
+        bindings: &TaskBindingService,
+        claim: &ClaimedTask,
+        found: &TaskBinding,
+        age: ClaimAge,
+    ) -> Option<ClaimRecovery> {
+        let lease = self.enforced_lease()?;
+        let stamped = stamped_lease_epoch(found)?;
+        if found.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
+            return None;
+        }
+        let current = lease.service.fence().map(|fence| fence.epoch);
+        if current == Some(stamped) {
+            return Some(claim_recovery(None, age));
+        }
+        info!(workflow_id = %claim.workflow_id, task_key = %claim.task_key, binding_id = %found.id, stamped, ?current, "child of another epoch never committed its receipt; releasing the claim");
+        if !matches!(
+            found.status,
+            TaskBindingStatus::Completed | TaskBindingStatus::Failed
+        ) {
+            if let Err(error) = bindings.update(
+                &found.id,
+                UpdateTaskBindingRequest {
+                    status: Some(TaskBindingStatus::Failed),
+                    completion_summary: Some(format!(
+                        "{UNCOMMITTED_RECEIPT_SUMMARY} (dispatched under lease epoch {stamped}); task released"
+                    )),
+                    ..Default::default()
+                },
+            ) {
+                warn!(binding_id = %found.id, %error, "could not fail the uncommitted workflow child");
+            }
+        }
+        Some(ClaimRecovery::Release)
     }
 
     /// S4 (docs/123 §5.6), Shared mode with enforcement only: turn a `Fail` into a

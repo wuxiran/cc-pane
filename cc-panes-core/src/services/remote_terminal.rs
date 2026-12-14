@@ -386,6 +386,20 @@ impl TerminalBackend for RoutingTerminalBackend {
         }
         result
     }
+    fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+        within: std::time::Duration,
+    ) -> AppResult<crate::services::terminal_backend::KillConfirmation> {
+        let result = self
+            .route(session_id)
+            .kill_and_confirm(session_id, reason, within);
+        if result.is_ok() {
+            self.router.unregister(session_id);
+        }
+        result
+    }
     fn cancel_launch(&self, launch_id: &str) -> AppResult<()> {
         self.local.cancel_launch(launch_id)
     }
