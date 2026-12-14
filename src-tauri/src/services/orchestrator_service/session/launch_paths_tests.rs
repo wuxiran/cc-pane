@@ -529,13 +529,17 @@ async fn parent_session_only_launch_registers_leader_and_worker_reports_reach_it
     let rejected = mcp_launch(
         app.state.clone(),
         serde_json::json!({
-            "projectPath": project, "prompt": "child", "cliTool": "nope",
-            "parentSessionId": leader_session,
+            "projectPath": project, "prompt": "child", "cliTool": "claude",
+            "profileId": "no-such-profile", "parentSessionId": leader_session,
         }),
         Extensions::default(),
     )
     .await;
-    assert!(rejected.starts_with("错误: "), "{rejected}");
+    // 启动档是派发计划里最后一道校验：它失败时也不能已经登记了 leader。
+    assert_eq!(
+        rejected,
+        "错误: Launch profile 'no-such-profile' was not found"
+    );
     assert!(all_bindings(&app).is_empty(), "校验失败不登记 leader");
 
     let output = mcp_launch(

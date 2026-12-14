@@ -518,6 +518,51 @@ orchestrator_service/
   - T8a 建会话请求不带工作空间根目录 → `workspace_path_fork_and_null_fields_differ_between_surfaces` 与 `orchestrator_project_profile_shared_request_projection_covers_mcp_and_rest`；T8b 事件 / history 不带 → 前者；
   - T9 MCP 回执去掉 `notice` 键 → `workspace_path_fork_and_null_fields_differ_between_surfaces` 与 `mcp_launch_task_receipt_differs_from_rest_and_creates_no_binding`。
 
+### 2.8b REST/MCP 统一（用户确认 2026-12-14）
+
+用户确认 REST `/api/launch-task` 与 MCP `launch_task` 的行为必须一致。分支 `fix/rest-mcp-unify`，基于 `dev/v0.13.10` @ `1371e7a8`。原则：校验全部通过之前不产生副作用；记账（launch_history、resumeId、Codex backfill）两侧相同；校验顺序两侧相同。只保留对外契约：响应形状与键、REST 限流、传输层鉴权、错误文本与状态码，以及只属于一侧的入口参数。上文「2.8 合并后仍保留的对外差异」表格与「留给后面的」里的前三条由本节取代。
+
+| 差异 | 之前 | 之后 | 测试 |
+|---|---|---|---|
+| 同时出错先报谁 | REST：cliTool → providerSelection → permissionMode；MCP：permissionMode → providerSelection → cliTool | **统一**为 cliTool → providerSelection → permissionMode（与持久化派发 `resolve_dispatch_plan` 的顺序一致） | `launch_error_precedence_matches_between_surfaces` |
+| 超长 prompt 落盘 | REST 在运行时 / cwd 校验之前；MCP 在 fork 校验之后；两侧都在启动档校验之前（启动档不存在时两侧都留文件） | **统一**到全部校验（运行时、cwd、fork、启动档）**之后**，任一校验失败都不留文件；成功时两侧各落 1 个 | `long_prompt_is_externalized_only_after_validation_on_both_surfaces`（取代 `long_prompt_is_externalized_before_runtime_checks_only_on_rest` 与 `long_prompt_leftovers_per_failure_point`） |
+| 账号回放与工作空间解析的先后 | REST 先回放后解析；MCP 先解析后回放 | **统一**为先解析后回放（回放离建会话最近） | `account_replay_and_workspace_resolution_order_matches_between_surfaces`；core `resume_replays_the_recorded_account_in_the_same_order_on_both_surfaces` |
+| launch_history：已知 resumeId | REST 去空白后绑定；MCP 不绑 | **统一**：两侧都去空白后绑定（`record_rest_launch`，文件名沿用） | `history_resume_binding_and_codex_backfill_match_between_surfaces` |
+| launch_history：Codex backfill | 只有 MCP 给新本地 / WSL Codex 会话派 | **统一**：两侧都派（resume 启动两侧都不派） | 同上；core `codex_backfill_is_requested_on_both_surfaces` |
+| launch_history：落库失败 | REST 降级说明进 `notice`；MCP 只告警 | **统一**：两侧都把降级说明并进 `notice` | 无新测试（逻辑已不分入口，`rest_launch_history` 的单测 `merge_notice_keeps_both_sides` 覆盖拼接） |
+| launch_history 与 `tasks` 的先后 | REST 先 history 后 `tasks`；MCP 相反 | **统一**为先 history、再 `tasks`、再 backfill | 不可观测，无测试 |
+| 工作空间根（未显式给 workspacePath） | 两侧都取工作空间解析结果（未锁） | 不变，现在锁住 | `workspace_root_matches_and_contract_fields_stay_per_surface` |
+| 只带 `parentSessionId`（MCP launch_task / dispatch_task） | 建了 TaskBinding，但 `parent_id` 为空、不发 pipe 事件、无 worker 守则；`report_to_leader` 报 `worker has no parent` | **修复**：解析成父会话的绑定（`find_by_session_id`，同 `find_task_binding_by_session`）；没有就用 `TaskBindingService::find_or_register_session_leader` 在同一事务里登记一个 running、无 plan 的 leader（项目 / 工作空间 / CLI 取父会话的 launch_history，查不到用子任务的）。其 id 当作 `parentBindingId`：子任务 `parent_id` 指向它；父是 leader 时子任务成为 worker；发 queued → flowing → delivered；带 worker 守则。解析放在 `resolve_dispatch_plan` 的全部校验之后，校验失败不登记 leader | `mcp_launch_with_parent_session_only_links_to_the_session_binding`（取代 `…_routes_to_durable_dispatch`）、`parent_session_only_launch_registers_leader_and_worker_reports_reach_it`（端到端：登记 leader → worker 有 `parent_id` → `report_to_leader` 返回 sent → leader 会话收到 `[worker-report]`）；core `session_leader_reuses_the_session_binding_or_registers_one_leader` |
+
+**保留的差异**（契约，或语义不明确，留给用户定）：
+
+| 差异 | 为什么保留 |
+|---|---|
+| 鉴权 / 限流（REST 先鉴权、限流） | 传输层契约 |
+| 错误文本与状态码（REST 400/500 英文 `{"error"}`；MCP `错误: 中文`） | 响应契约；客户端按文本 / 状态码判断 |
+| 响应形状（REST 无 `launchId`、启动档键叫 `launchProfileId`、空字段省略；MCP 有 `launchId`、`profileId`、空字段显式 null） | 响应契约；`run_durable_dispatch` 与 cursor bridge 也按 MCP 文本解析 |
+| 父字段改走持久化派发 | REST 请求体没有 `parentBindingId` / `parentSessionId`；给 REST 加父字段是新功能，未做 |
+| 父会话推导（MCP 按 `?launchId=`；REST 带了也不推导） | 调用方 launchId 是 MCP URL 上的传输层身份，REST 客户端（ctl / 外部）没有。**待确认**：是否要 REST 也认 `?launchId=` |
+| REST 显式 `workspacePath`（优先于解析结果；MCP 没有此参数） | 入口参数契约；去掉会破坏 REST 客户端，给 MCP 加参数会改工具目录 golden。**待确认**：显式值与解析出的工作空间不一致时是否应以解析结果为准 |
+| fork / 内部 resume+prompt / 派发环境变量 / adapter 选项只在 MCP | REST 请求体没有这些字段（`forkSessionId` 传了也忽略）。**待确认**：REST 是否需要 fork |
+| 日志标签（`REST::launch_task` / `mcp::launch_task`） | 只是日志 |
+
+`LaunchSurface` 在管线里只剩日志标签一个用途。工具目录 golden 未变（没有改工具描述）。
+
+**变异检查**（对统一后的代码逐个改回旧行为 → 跑 `orchestrator_service`、core `session_launch` 与 `task_binding` 的测试 → 还原），10 种全部被抓住：
+
+- U1 MCP 改回 permissionMode 先报 → `launch_error_precedence_matches_between_surfaces`；
+- U2 REST 改回在运行时校验前落盘、U3 两侧改回在启动档校验前落盘 → `long_prompt_is_externalized_only_after_validation_on_both_surfaces`；
+- U4 REST 改回先回放后解析 → `account_replay_and_workspace_resolution_order_matches_between_surfaces` 与 core `resume_replays_the_recorded_account_in_the_same_order_on_both_surfaces`；
+- U5 MCP 不绑 resumeId → `history_resume_binding_and_codex_backfill_match_between_surfaces`；
+- U6 REST 不派 Codex backfill → 同上与 core `codex_backfill_is_requested_on_both_surfaces`；
+- P1 去掉 parentSessionId 解析 → 两个 parentSessionId 测试；
+- P2 不查已有绑定、总是新登记 → 两个 parentSessionId 测试与 core `session_leader_reuses_the_session_binding_or_registers_one_leader`；
+- P3 解析挪到校验之前 → 端到端测试（第一版用 `cliTool: "nope"` 作失败请求，被派发计划提前拦下，变异**存活**；改用最后一道校验「启动档不存在」后被抓住）；
+- P4 新登记的父绑定角色改为 Task → 端到端测试与 core 测试。
+
+**测试数**：`cargo test -p cc-panes --lib` 1215 → 1217 passed（5 ignored）；`cc-panes-orchestrator` 30 → 30；`cargo test -p cc-panes-core` lib 2689 → 2690 passed（外加已知的 `macos_privacy::spawned_child_inherits_our_responsibility`），集成测试 175 → 175。
+
 ### 4.1k 3.1 记录（workflow 驱动器迁入 core）
 
 分支 `refactor/orch-p31`，基于 `dev/v0.13.10` @ `a6d86078`（2.1–2.8 已合入）。与 3.2（`refactor/orch-p32`，新建 `cc-panes-core::orchestration`）并行；本批不建 `orchestration` 模块，对 `services/mod.rs` 只加一行 `pub mod workflow_driver;`。3.2 合入（PR #247）后按 `git merge --no-ff origin/dev/v0.13.10` 合并，没有 rebase。
