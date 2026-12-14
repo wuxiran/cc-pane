@@ -2815,6 +2815,95 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 - `FORWARD_DEADLINES` 的 `gh_pr_merge` 185 s 照规格，规格本身写着「实施时按实测再定」。
 - 测试数里的 `mcp_tool_catalog_matches_golden` 等桌面护栏仍在 src-tauri，与 crate 的 golden 测试读同一个文件，两边算一份断言、两个入口。
 
+### 8.4d S8b-1 记录
+
+分支 `feat/rb-s8b1-readonly`，从 `feat/rb-s8b0-seams` 拉出；先 `--no-ff` 合入 `dev/v0.13.10`（S8b-R，`d32607ce`），S8b-0 落地（#273 `33b3dbcf`）后再 `--no-ff` 合入一次（`0fcec2e0`）并改用 `HostSurface`。没有 rebase。做的是 §8.4.7 的 S8b-1「只读工具面」：auto 模式下 daemon 赢得任期后，在 follower `Database` 上组一份 `AppState`，用 crate 的 `build_router` 在任期自己的 tokio runtime 上服务 `/mcp`、`/mcp-full` 和 REST；任期一结束，runtime 整个关掉。默认 `host = desktop` 不进这里，桌面代码一行没改，golden 字节相同。
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 合入 S8b-R | `d32607ce` | 见偏差 1 |
+| K4 跟盘 | `33b9599c` | core：`utils::disk_follower::DiskFollower`（mtime + 长度的戳 + 节流，文件消失不算变化）；`SshMachineService::following_disk(interval)`、`SharedMcpService::new_following_disk(paths, interval)`：读之前按戳重读，解析失败保留上一份好配置，不隔离、不保存。桌面实例不变 |
+| 工具面 | `1dd55e55` | daemon：`policy.rs`、`host_ports.rs`、`surface.rs`、`supervisor.rs` / `listener.rs` / `mod.rs` / `main.rs` 接线；测试 `policy_tests.rs`、`surface_tests.rs` |
+| 合入 S8b-0 | `0fcec2e0` | #273（含快路径 `f7d6fa57`） |
+| 适配 | `6ce375d3` | `AppState.host_surface = HostSurface::new(DaemonSurfacePolicy, GateAdmission)`；两者都不覆盖 `is_passthrough()`（默认 `false`），daemon 永远不走快路径 |
+| 文档 | （本节） | |
+
+**daemon 服务什么**（`DaemonSurfacePolicy`，`cc-panes-daemon/src/orchestrator_host/policy.rs`）
+
+| 类 | 数量 | 处置 | 正文 |
+|---|---|---|---|
+| 只读工具（§8.4.2 的 43 个减 `check_ssh_machine`，偏差 2） | 42 | `Local`，在 follower 上执行 | — |
+| D（`is_desktop_owned`） | 36 | `ForwardToDesktop` → `NoUiTools` | `DESKTOP_NOT_RUNNING`（转发是 S8b-3） |
+| 写入（§8.4.2 的 43 个，含 `message_tab`（U4），加 `check_ssh_machine`） | 44 | `Unavailable` | `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S8b-2"` |
+| 启动类 | 9 | `Unavailable` | `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S9"` |
+| 未分类（新加的工具没进表） | — | `Unavailable` | `liftedBy: "unclassified"`（默认拒绝） |
+
+四组两两不交，并集等于 golden 的 131 个（`daemon_policy_covers_every_tool_and_route` 读 golden 核对）。
+
+REST（`for_route` 只看路径：路由模板，或挂载点前缀）：
+- `Local`：`GET /api/health` 与只读 7 条（`/api/projects`、`/api/task-status/{task_id}`、`/api/sessions`、`/api/session-status/{session_id}`、`/api/plan/recent`、`/api/plan/search`、`/api/memory/recall`）；挂载点 `/mcp`、`/mcp-full`（工具调用在 `call_tool` 里按上表处置）。
+- `503 NOT_YET_IN_DAEMON_HOST`：写入 10 条与 `/mcp-hub` → `S8b-2`；`/api/ccchan/say` → `S8b-3`；`/api/launch-task`、`/api/retry-dispatched-task`、`/api/notifications/trigger` → `S9`；`/api/heavy-jobs`、`/acp`、`/mesh`、`/automations`、`/provider-export` → `S11`（偏差 3）；没列出的 → `unclassified`。
+- 挂载点下的请求，middleware 拿到的可能是原始路径（`/acp/anything`），所以 `classify_path` 先精确匹配，再按「等于前缀或前缀 + `/`」归到挂载点（`/mcp-fullx` 不算 `/mcp-full`）。503 正文里的 `path` 是 middleware 给的路径。
+- 鉴权在前：不带令牌先 401（S8b-0 的 middleware 行为，e2e 逐条验）。
+
+**进门**：`GateAdmission { gate: InflightGate }`：`Write` → `gate.enter()`，guard 装进 `AdmissionGuard::holding`；`Exempt` → `unheld`。让出排空时闸门一关，`Local` 的读回 `ORCHESTRATOR_HANDOVER`，D 与健康检查照常。
+
+**任期工具面**（`surface.rs`）
+- `HostSeed`：进程级对象（`AppPaths`、`SettingsService`、终端服务与 `TerminalBackend`、provider / 启动档 / 外部 skill、`WorkspaceService`、SSH 凭证、`EventEmitter`），`main.rs` 构造一次，跨任期共用。
+- `TermSurface::build(seed, db, gate, TermIdentity{token, bridge_token, started_at})`：建任期 runtime（2 个 worker，线程名 `cc-panes-orchestrator-term`），在 runtime 里 `assemble` 出 `AppState`（仓储全部走 `HostDb::database()` 的 follower；每个任期一份新的 `SessionStateMachine`、内存表、pending），再 `build_router`。桥挂载点（`/acp`、`/mesh`、`/automations`、`/provider-export`）给 503 的兜底 router。
+- 端口实现（`host_ports.rs`）：`DaemonUi`（事件经 control 下行 `orchestratorEvent`；`answers_queries() = false`；`ccchan_say` 回 `DESKTOP_NOT_RUNNING`）、`DaemonNotifier`（`trigger` → `NOT_YET` S9，其余只记 debug，U5：不推状态变化通知）、`DaemonSessionBackend`（`create_session` → `NOT_YET`）、`UnavailableBrowserControl`（一律 `DESKTOP_NOT_RUNNING`）、`DaemonWorkbenchEnvironment`。
+- `LateServices`：workflow（只读）、github_cli、cursor_bridge_hub、workbench、orchestration_lease 为 `Some`，其余 `None`。
+- 拆除：每个出口（让出、`LeaseLost`、建工具面之后的任何早退）都 `surface.shutdown(LOST_TERM_DRAIN = 2 s)`，即 `spawn_blocking(runtime.shutdown_timeout)`；`Drop` 兜底 `shutdown_background`。axum 的连接任务（包括一直开着的 MCP GET 订阅流）只有 runtime 关掉才会死，这正是每个任期一个 runtime 的原因。
+- `listener.rs`：占位 router 删掉；`ServeHandle::spawn_on(runtime, listener, router)`；测试构建里 `bind()` 遇到 47821 / 47822 / 18080 直接 panic。
+
+**与规格的偏差 / 规格与代码不一致时取的安全做法**
+1. **提前合入 S8b-R。** S8b-0 分支上还没有 follower 仓储，S8b-1 离不开它，所以在 S8b-0 落地前先把 `dev/v0.13.10` 合进来；S8b-0 落地后又合一次。都是 `--no-ff`。
+2. **`check_ssh_machine` 归写入（S8b-2）。** §8.4.2 把它列为只读，但它会写 `known_hosts`。daemon 现在不该写用户文件，所以拒绝，`liftedBy: "S8b-2"`。
+3. **`/api/heavy-jobs` 不透传，回 `NOT_YET` S11。** §8.4.7 写的是「heavy-jobs 透传」，但这条挂载点的实现（`HeavyJobGateState`）在 src-tauri，daemon 拿不到；`/api/ccchan/say` 依赖桌面，归 S8b-3。
+4. **工具面在发布 manifest 之前建**（规格写的是之后）。建失败就 `end_unserved(SurfaceFailed)`，不会发布一个端口上没有服务的 manifest。
+5. **没有跨任期缓存的 `HostServices`。** 服务每个任期在 `assemble` 里新建，只有 `HostSeed` 跨任期；省掉「缓存里的服务还指着上个任期的 runtime / 状态」这一类问题，代价是每次取得宿主多一次构造（毫秒级）。
+6. **K4（设置 / SSH / 共享 MCP 的缓存）**：设置已由 `settings_host_mode` 每 2 s 重读同一个 `Arc`；SSH 与共享 MCP 用新的跟盘实例（1 s 节流）。跟盘实例永远不隔离文件、不保存。
+
+**测试**（全部 tempdir、端口 0；不碰 `~/.cc-panes`）
+- `policy_tests.rs`：`daemon_policy_covers_every_tool_and_route`（读 golden；四表不交、并集；逐工具处置与 `liftedBy`；路由与挂载点集合；挂载前缀归类；源码护栏：`router.rs` 生产部分 22 个 `.route(`、7 个 `.nest_service(`，新路由要先进表）；`gate_admission_counts_writes_and_lets_exempt_calls_through`。
+- `surface_tests.rs`（真实 supervisor、真实 data.db、真实 HTTP；原始 JSON-RPC over streamable-HTTP 客户端）：
+  - `daemon_host_serves_the_golden_catalog`：`/mcp`、`/mcp-full` 的 `tools/list` 重新序列化成 `{"core","full"}` 后与 golden 文件**逐字节**相同；
+  - `read_only_tools_answer_from_the_follower`：宿主起来之后桌面写绑定 / todo / 工作空间，daemon 的 `query_task_bindings` / `query_todos` / `list_workspaces` / `get_task_status` 读得到；REST `GET /api/sessions`、`POST /api/plan/search` 200；
+  - `write_tools_are_not_yet_until_s8b_2`：44 个逐字比正文；参数合法的 `create_todo` / `create_task_binding` 也被拒，库里什么都没有；36 个 D 回 `DESKTOP_NOT_RUNNING`；REST 写入 503；
+  - `launch_family_is_not_yet_in_daemon_host`：9 个工具（两个挂载点）、3 条 REST、4 个桥挂载点、heavy-jobs、`/mcp-hub`，各带 `liftedBy`；不带令牌 401；
+  - `a_closed_gate_answers_tool_calls_with_handover`、`each_term_gets_a_fresh_state`（含「不走快路径」）、`a_new_term_publishes_a_new_bridge_token`、`term_runtime_shutdown_kills_open_streams`（开着 GET 订阅流时偷走租约：任期在上限内结束、流被关、端口放开）。
+- S8a 的 `supervisor_tests` 改用真实工具面：无令牌 401、`POST /api/launch-task` 503 S9、`GET /api/sessions` 200；排空用 `GET /api/projects` → 503 `ORCHESTRATOR_HANDOVER`；冒充旧桌面的 foreign host 改成只答 health 的小 router。
+- core：`disk_follower` 2 个；`a_disk_following_instance_sees_another_writer_and_keeps_the_last_good_config`；`a_disk_following_instance_reads_changes_and_never_quarantines`。
+
+**变异**（10 个，全部杀死）
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | S8b-2 写入工具 → `Local` | `daemon_policy_covers_every_tool_and_route`、`write_tools_are_not_yet_until_s8b_2` |
+| M2 | `for_tool` 一律 `Local` | 同上 + `launch_family_is_not_yet_in_daemon_host` |
+| M3 | `Write` 不进闸门 | `gate_admission_…`、`release_waits_for_in_flight_work_…`、`a_closed_gate_answers_tool_calls_with_handover` |
+| M4 | `LeaseLost` 拆除不关任期 runtime（`mem::forget`） | `term_runtime_shutdown_kills_open_streams` |
+| M5 | daemon 策略 `is_passthrough() = true` | `each_term_gets_a_fresh_state` |
+| M6 | 去掉挂载前缀归类 | `daemon_policy_covers_…`、`launch_family_…` |
+| M7 | 去掉测试里的生产端口护栏 | `binding_a_production_port_in_a_test_panics` |
+| M8 | SSH 跟盘实例不重读 | `a_disk_following_instance_sees_another_writer_…` |
+| M9 | 共享 MCP 跟盘实例不重读 | `a_disk_following_instance_reads_changes_…` |
+| M10 | `Exempt` 也进闸门 | `gate_admission_…`、`release_waits_…`、`a_closed_gate_…` |
+
+**门禁**
+（`CARGO_TARGET_DIR` 独立；基线在另一个 worktree 里跑 dev `33b3dbcf`）
+- `cargo clippy -p cc-panes -p cc-panes-orchestrator -p cc-panes-core -p cc-panes-daemon -p cc-panes-api -p cc-panes-web -- -D warnings`：干净。`cargo fmt --all --check`：通过。
+- `--all-targets --keep-going`，按包跑，按「文件 + 信息」去行号比：与基线逐条相同（cc-panes 11 条、cc-panes-core 30 条、cc-panes-web 2 条，其余 0 条，都是既有的）。
+- golden：`git diff 33b3dbcf HEAD -- cc-panes-orchestrator/testdata` 为空；crate 与 src-tauri 的 golden 测试都通过，daemon e2e 逐字节比同一个文件。
+- 测试（基线 → 本片，`--list` 按名字比，一个不少）：cc-panes lib 1145 / 4 忽略 → 相同；cc-panes-orchestrator 164 / 1 → 相同；cc-panes-core lib 2840 → 2844（新增 4 个）+ 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（两边相同）；core `tests/it` 175 → 175；cc-panes-daemon 191 → 203（新增 12 个）；cc-panes-api 16；cc-panes-web 300。没遇到 flaky（`task_verification` 这次没超时）。
+- 生产代码没有新增 `std::thread::spawn`；测试只绑端口 0。
+
+**拿不准的**
+- 偏差 2、3 需要审阅者确认：`check_ssh_machine` 如果确认可以在 daemon 里写 `known_hosts`，挪回只读表即可；heavy-jobs 要透传，得先把 `HeavyJobGateState` 搬出 src-tauri。
+- `/api/plan/search` 等只读 REST 在 daemon 上按 `session_id` 反查绑定，查的是 follower：桌面刚写的绑定，要等 follower 追上（S8b-R 的窗口）才看得到。
+- 503 正文里挂载点的 `path` 是请求路径（`/acp/anything`），不是挂载前缀；S8b-0 的 middleware 对 `nest_service` 有时拿不到 `MatchedPath`。分类不受影响（按前缀），只是正文字段不统一。
+- `DaemonUi` 的事件下行到 control 连接；没有桌面连着时就丢了（U5：不做状态变化通知），这是预期，但还没有端到端验证桌面一侧收到后的表现。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
