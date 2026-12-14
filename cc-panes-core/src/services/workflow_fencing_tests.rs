@@ -46,11 +46,13 @@ fn two_hosts(enforce: bool) -> TwoHosts {
     f.workflows.set_lease(Some(WorkflowLease {
         service: lease_a.clone(),
         enforce,
+        startup: LeaseStartup::SingleInstance,
     }));
     let b = WorkflowService::new(Arc::new(WorkflowRepository::new(f.db.clone())));
     b.set_lease(Some(WorkflowLease {
         service: lease_b.clone(),
         enforce,
+        startup: LeaseStartup::SingleInstance,
     }));
     let parent = binding(&f, None, None).id;
     create(
@@ -772,6 +774,7 @@ fn a_stale_recovery_cannot_touch_another_hosts_committed_launch() {
     h.f.workflows.set_lease(Some(WorkflowLease {
         service: a_again,
         enforce: true,
+        startup: LeaseStartup::SingleInstance,
     }));
     let settled =
         h.f.workflows
@@ -808,6 +811,7 @@ fn a_valid_release_and_the_orphan_mark_land_together_before_the_receipt() {
     h.f.workflows.set_lease(Some(WorkflowLease {
         service: a_again,
         enforce: true,
+        startup: LeaseStartup::SingleInstance,
     }));
     assert!(h
         .f
@@ -954,4 +958,110 @@ fn a_recovery_owned_child_is_never_marked_failed_without_its_marker() {
         assert_eq!(mark, FailedChildMark::Plain);
         assert!(plain_marked);
     }
+}
+
+/// S8b-4 (docs/123 §8.4): the startup mode follows the lease's grant. Matrix of
+/// enforce × clean handover, for the S1 desktop (`SingleInstance`) and a route B
+/// term (`Term`, which never assumes it is alone, enforcing or not).
+#[test]
+fn startup_mode_follows_the_grant() {
+    use RecoveryMode::{ExclusiveStartup as Exclusive, Shared};
+    let f = fixture();
+    let t0 = Utc::now();
+    let mode = |lease: Option<WorkflowLease>| {
+        f.workflows.set_lease(lease);
+        f.workflows.startup_recovery_mode(Exclusive)
+    };
+    let with = |service: &Arc<LeaseService>, enforce: bool, startup: LeaseStartup| {
+        Some(WorkflowLease {
+            service: service.clone(),
+            enforce,
+            startup,
+        })
+    };
+    assert_eq!(mode(None), Exclusive);
+
+    // Clean: the first grant on the seeded (free, clean) row.
+    let clean = lease_host(&f.db, "host-a", t0);
+    assert!(matches!(
+        clean.acquire().unwrap(),
+        AcquireOutcome::Acquired(grant) if grant.allows_exclusive_startup()
+    ));
+    // Unclean: A releases without a drain (S1's only release), B takes over.
+    let unclean = lease_host(&f.db, "host-b", t0);
+    assert!(clean.release_unclean().unwrap());
+    assert!(matches!(
+        unclean.acquire().unwrap(),
+        AcquireOutcome::Acquired(grant) if !grant.allows_exclusive_startup()
+    ));
+    // `clean` no longer holds; give it its own clean grant on a fresh database.
+    let g = fixture();
+    let clean = lease_host(&g.db, "host-a", t0);
+    assert!(matches!(
+        clean.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+
+    for (enforce, clean_grant, startup, expected) in [
+        // S1 desktop default: unchanged without enforcement, whatever the grant.
+        (false, true, LeaseStartup::SingleInstance, Exclusive),
+        (false, false, LeaseStartup::SingleInstance, Exclusive),
+        // S1 desktop enforcing: the grant decides.
+        (true, true, LeaseStartup::SingleInstance, Exclusive),
+        (true, false, LeaseStartup::SingleInstance, Shared),
+        // A term: the term's grant decides, enforcing or not.
+        (
+            false,
+            true,
+            LeaseStartup::Term {
+                exclusive_startup: true,
+            },
+            Exclusive,
+        ),
+        (
+            false,
+            false,
+            LeaseStartup::Term {
+                exclusive_startup: false,
+            },
+            Shared,
+        ),
+        (
+            true,
+            true,
+            LeaseStartup::Term {
+                exclusive_startup: true,
+            },
+            Exclusive,
+        ),
+        (
+            true,
+            false,
+            LeaseStartup::Term {
+                exclusive_startup: false,
+            },
+            Shared,
+        ),
+    ] {
+        let service = if clean_grant { &clean } else { &unclean };
+        assert_eq!(
+            mode(with(service, enforce, startup)),
+            expected,
+            "enforce={enforce} clean={clean_grant} {startup:?}"
+        );
+    }
+    // Shared is never upgraded.
+    f.workflows.set_lease(with(
+        &clean,
+        true,
+        LeaseStartup::Term {
+            exclusive_startup: true,
+        },
+    ));
+    assert_eq!(f.workflows.startup_recovery_mode(Shared), Shared);
+    // Enforcing S1 desktop that lost its clean holding: Shared.
+    f.workflows
+        .set_lease(with(&clean, true, LeaseStartup::SingleInstance));
+    assert!(clean.release_unclean().unwrap());
+    assert_eq!(f.workflows.startup_recovery_mode(Exclusive), Shared);
 }

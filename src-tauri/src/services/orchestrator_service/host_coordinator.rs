@@ -124,9 +124,22 @@ pub(crate) fn decide(
 pub(crate) struct DesktopHostTerm {
     pub service: Arc<LeaseService>,
     pub fence: LeaseFence,
+    /// 申请到这个 fence 的 grant 是否 clean 交接（`allows_exclusive_startup`，S8b-4）：
+    /// 决定驱动器的启动恢复模式，不看 enforce。
+    pub exclusive_startup: bool,
 }
 
 impl DesktopHostTerm {
+    /// 协调器用 `service` 申请到 `fence` 之后调：`exclusive_startup` 取自那次 grant。
+    pub(crate) fn acquired(service: Arc<LeaseService>, fence: LeaseFence) -> Self {
+        let exclusive_startup = service.grant_allows_exclusive_startup(&fence);
+        Self {
+            service,
+            fence,
+            exclusive_startup,
+        }
+    }
+
     /// 对数据库核对：这个 fence 还持有租约吗？查不清按「不是」（fail closed）。
     pub(crate) async fn still_ours(&self) -> bool {
         let service = self.service.clone();
@@ -342,6 +355,10 @@ pub(crate) fn spawn_term_heartbeat(
 
 /// S4：auto 任期交给 workflow 服务的租约。服务就是申请到任期的那个实例，缓存的 fence
 /// 即任期 fence；默认路径（无任期）为 None，由 S1 租约任务提供。
+///
+/// S8b-4：启动恢复按任期的 grant 选（`LeaseStartup::Term`）——clean 交接才
+/// `ExclusiveStartup`，否则 `Shared`，**不看 enforce**：桌面与 daemon 轮流当宿主，
+/// 「单实例即独占」在 auto 下不成立。
 pub(crate) fn term_workflow_lease(
     term: Option<&DesktopHostTerm>,
     enforce: bool,
@@ -349,6 +366,9 @@ pub(crate) fn term_workflow_lease(
     term.map(|term| cc_panes_core::services::WorkflowLease {
         service: term.service.clone(),
         enforce,
+        startup: cc_panes_core::services::LeaseStartup::Term {
+            exclusive_startup: term.exclusive_startup,
+        },
     })
 }
 

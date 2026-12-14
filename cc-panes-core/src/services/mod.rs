@@ -202,7 +202,7 @@ pub use mcp_config_service::{
 pub use mcp_hub::McpHubService;
 pub use memory_service::MemoryService;
 pub use orchestration_lease_service::{
-    LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick, TermHeartbeat,
+    LeaseAcquiredHook, LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick, TermHeartbeat,
 };
 pub use pi_rpc_service::{
     PiRpcCommandResponse, PiRpcEvent, PiRpcLaunchSpec, PiRpcService, PiRpcSessionPhase,
@@ -306,8 +306,8 @@ pub use workflow_service::{
     claim_age, claim_recovery, fenced_without_session, in_flight_launch_window,
     is_workflow_recovery_owned, launch_may_be_in_flight, observe_binding,
     record_failed_workflow_child, recovery_metadata_patch, AdvanceOutcome, ClaimAge, ClaimRecovery,
-    DispatchJob, FailedChildMark, RecoveryMode, RecoveryReason, RecoveryReport, WorkflowLease,
-    WorkflowService, CLAIM_CLOCK_SKEW, LAUNCH_FENCE_GRACE, STALE_CLAIM_AGE,
+    DispatchJob, FailedChildMark, LeaseStartup, RecoveryMode, RecoveryReason, RecoveryReport,
+    WorkflowLease, WorkflowService, CLAIM_CLOCK_SKEW, LAUNCH_FENCE_GRACE, STALE_CLAIM_AGE,
     WORKFLOW_CHILD_MARK_ATTEMPTS, WORKFLOW_TASK_METADATA_KEY,
 };
 pub use workspace_health::{check_project_paths, classify_path, PathStatusKind, ProjectPathStatus};

@@ -24,6 +24,10 @@ use tracing::{debug, info, warn};
 
 pub type LeaseClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
+/// Called by [`LeaseHeartbeat`] when a tick acquires the lease after not holding it
+/// (docs/123 §8.4 S8b-4: wake the workflow driver instead of waiting for its safety tick).
+pub type LeaseAcquiredHook = Arc<dyn Fn() + Send + Sync>;
+
 /// What one heartbeat tick did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseTick {
@@ -46,6 +50,10 @@ pub struct LeaseService {
     owner: LeaseOwner,
     clock: LeaseClock,
     fence: Mutex<Option<LeaseFence>>,
+    /// The fence the latest new holding (not a renewal) started with, and whether
+    /// that grant allowed exclusive startup (docs/123 §5.2, S8b-4).
+    opened: Mutex<Option<(LeaseFence, bool)>>,
+    on_acquired: Mutex<Option<LeaseAcquiredHook>>,
 }
 
 impl LeaseService {
@@ -60,6 +68,8 @@ impl LeaseService {
             owner,
             clock,
             fence: Mutex::new(None),
+            opened: Mutex::new(None),
+            on_acquired: Mutex::new(None),
         }
     }
 
@@ -79,6 +89,42 @@ impl LeaseService {
         *self.fence.lock().unwrap_or_else(|error| error.into_inner()) = fence;
     }
 
+    /// Whether the grant that opened `fence`'s holding (this service's acquire) was a
+    /// clean handover, i.e. [`LeaseGrant::allows_exclusive_startup`]. A renewal of the
+    /// same fence keeps the original answer; an unknown fence is `false`.
+    pub fn grant_allows_exclusive_startup(&self, fence: &LeaseFence) -> bool {
+        matches!(
+            &*self.opened.lock().unwrap_or_else(|error| error.into_inner()),
+            Some((opened, true)) if opened == fence
+        )
+    }
+
+    /// [`Self::grant_allows_exclusive_startup`] for the currently cached fence:
+    /// `false` while not holding.
+    pub fn holding_allows_exclusive_startup(&self) -> bool {
+        self.fence()
+            .is_some_and(|fence| self.grant_allows_exclusive_startup(&fence))
+    }
+
+    /// Install (or clear) the hook [`LeaseHeartbeat`] calls on [`LeaseTick::Acquired`].
+    pub fn set_on_acquired(&self, hook: Option<LeaseAcquiredHook>) {
+        *self
+            .on_acquired
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = hook;
+    }
+
+    fn notify_acquired(&self) {
+        let hook = self
+            .on_acquired
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     pub fn acquire(&self) -> AppResult<AcquireOutcome> {
         let outcome = match self.repo.try_acquire(&self.name, &self.owner, &*self.clock) {
             Ok(outcome) => outcome,
@@ -88,7 +134,17 @@ impl LeaseService {
             }
         };
         match &outcome {
-            AcquireOutcome::Acquired(grant) => self.set_fence(Some(grant.fence.clone())),
+            AcquireOutcome::Acquired(grant) => {
+                let mut opened = self
+                    .opened
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if opened.as_ref().map(|(fence, _)| fence) != Some(&grant.fence) {
+                    *opened = Some((grant.fence.clone(), grant.allows_exclusive_startup()));
+                }
+                drop(opened);
+                self.set_fence(Some(grant.fence.clone()));
+            }
             AcquireOutcome::HeldByOther(_) => self.set_fence(None),
         }
         Ok(outcome)
@@ -417,6 +473,11 @@ async fn heartbeat_loop(
             });
         if let Some(done) = first_attempt.take() {
             let _ = done.send(true);
+        }
+        // Not holding before this tick, holding now: whoever waits for the lease
+        // (the enforcing workflow driver) may start at once (S8b-4).
+        if matches!(tick, Ok(LeaseTick::Acquired(_))) {
+            service.notify_acquired();
         }
         // Repeated "held by other" at the same epoch is logged once.
         let quiet = match &tick {
