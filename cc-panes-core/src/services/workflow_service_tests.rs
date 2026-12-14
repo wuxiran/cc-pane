@@ -1315,3 +1315,44 @@ fn advance_retries_after_a_concurrent_write() {
         WorkflowTaskStatus::Running
     );
 }
+
+/// Round 4 item 1: if the legacy receipt cannot be pinned (the claim changed
+/// underneath), nothing is settled and the workflow is held for the next pass.
+#[test]
+fn a_legacy_receipt_that_cannot_be_pinned_settles_nothing() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let child = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+    with_session(&f, &child.id);
+    // The pin's UPDATE silently changes no row, as if the claim moved on.
+    f.db.connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_pin BEFORE UPDATE ON workflow_tasks
+             WHEN NEW.receipt_binding_id IS NOT OLD.receipt_binding_id
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert!(report.settled.is_empty(), "{report:?}");
+    assert_eq!(report.incomplete, [parent.id.as_str()]);
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Claimed
+    );
+}
