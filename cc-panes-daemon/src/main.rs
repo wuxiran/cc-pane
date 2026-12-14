@@ -265,22 +265,29 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         },
     );
     let ws_emitter = Arc::new(WsEmitter::new());
-    let (terminal_backend, output_store, terminal_service, ssh_credential_service, app_paths) =
-        create_terminal_backend(
-            args.data_dir.as_deref(),
-            daemon_paths,
-            ws_emitter.clone(),
-            settings_service.clone(),
-        );
+    let TerminalParts {
+        terminal_backend,
+        output_store,
+        terminal_service,
+        ssh_credential_service,
+        app_paths,
+        host_seed,
+    } = create_terminal_backend(
+        args.data_dir.as_deref(),
+        daemon_paths,
+        ws_emitter.clone(),
+        settings_service.clone(),
+    );
     ws_emitter.set_output_store(output_store.clone());
     // 显式持到最终 flush：store 内部是 Weak（强引用会与 emitter 成环）。它现在
     // 之所以还能 upgrade，只是因为 session_reaper 线程恰好握着强引用——把最终
     // 落盘的正确性挂在旁路线程的存活上太脆。
     let _terminal_service_guard = terminal_service;
+    let ssh_credential_service_for_host = ssh_credential_service.clone();
     let config = DaemonConfig::new(
         token,
         local_addr,
-        terminal_backend,
+        terminal_backend.clone(),
         ssh_credential_service,
         ws_emitter,
         cwd_str.clone(),
@@ -309,8 +316,22 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         ),
         app_paths.data_dir().to_path_buf(),
         app_paths.database_path(),
-        settings_service.clone(),
-        Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
+        // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
+        // supervisor 不起，它们一次也不会被任期用到。
+        Arc::new(orchestrator_host::HostSeed {
+            app_paths: app_paths.clone(),
+            settings: settings_service.clone(),
+            terminal_service: _terminal_service_guard.clone(),
+            terminal_backend,
+            provider_service: host_seed.provider_service,
+            launch_profile_service: host_seed.launch_profile_service,
+            external_skill_registry: host_seed.external_skill_registry,
+            workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
+            ssh_credentials: ssh_credential_service_for_host,
+            events: Arc::new(control_notifier::ControlEventEmitter::new(
+                config.ws_emitter(),
+            )),
+        }),
         config.orchestrator().clone(),
         config.shutdown_signal(),
     );
@@ -348,13 +369,22 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-type TerminalParts = (
-    Arc<dyn TerminalBackend>,
-    Arc<SessionOutputStore>,
-    Arc<TerminalService>,
-    Arc<SshCredentialService>,
-    Arc<AppPaths>,
-);
+/// 编排宿主任期要用、在 `create_terminal_backend` 里顺手构造好的进程级对象（docs/123 §8.4.1
+/// `HostSeed`）。
+struct HostSeedParts {
+    provider_service: Arc<ProviderService>,
+    launch_profile_service: Arc<LaunchProfileService>,
+    external_skill_registry: Arc<ExternalSkillRegistry>,
+}
+
+struct TerminalParts {
+    terminal_backend: Arc<dyn TerminalBackend>,
+    output_store: Arc<SessionOutputStore>,
+    terminal_service: Arc<TerminalService>,
+    ssh_credential_service: Arc<SshCredentialService>,
+    app_paths: Arc<AppPaths>,
+    host_seed: HostSeedParts,
+}
 
 fn create_terminal_backend(
     explicit_data_dir: Option<&str>,
@@ -380,8 +410,13 @@ fn create_terminal_backend(
     let external_skill_registry = Arc::new(ExternalSkillRegistry::new(cli_registry.clone()));
     let launch_profile_service = Arc::new(LaunchProfileService::new_with_external_skill_registry(
         app_paths.launch_profiles_path(),
-        external_skill_registry,
+        external_skill_registry.clone(),
     ));
+    let host_seed = HostSeedParts {
+        provider_service: provider_service.clone(),
+        launch_profile_service: launch_profile_service.clone(),
+        external_skill_registry,
+    };
     let workspace_service = Arc::new(WorkspaceService::new(app_paths.workspaces_dir()));
     let shared_mcp_service = Arc::new(SharedMcpService::new(&app_paths));
     let project_cli_hooks_service = Arc::new(ProjectCliHooksService::new(cli_registry.clone()));
@@ -406,13 +441,14 @@ fn create_terminal_backend(
         &terminal_service,
         app_paths.clone(),
     ));
-    (
-        Arc::new(InProcessTerminalBackend::new(terminal_service.clone())),
+    TerminalParts {
+        terminal_backend: Arc::new(InProcessTerminalBackend::new(terminal_service.clone())),
         output_store,
         terminal_service,
         ssh_credential_service,
         app_paths,
-    )
+        host_seed,
+    }
 }
 
 impl Default for Args {

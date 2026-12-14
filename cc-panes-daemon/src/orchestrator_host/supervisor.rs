@@ -21,6 +21,7 @@ use super::db::HostDb;
 use super::election::{decide, ElectionInputs, Ineligible, StandReason, Verdict};
 use super::listener::{self, ServeHandle};
 use super::manifest::{self, HostIdentity};
+use super::surface::{TermIdentity, TermSurface, LOST_TERM_DRAIN};
 use super::HostContext;
 
 /// supervisor 此刻在做什么（测试与日志用；`/api/daemon/status` 用它的投影）。
@@ -74,6 +75,8 @@ pub enum TermEnding {
     ListenerDied,
     /// manifest 写不进去。
     ManifestFailed,
+    /// 任期工具面组装不起来（S8b-1）：不发布、不 serve，按拿到时的状态释放。
+    SurfaceFailed,
 }
 
 /// 释放租约的结局。
@@ -461,15 +464,42 @@ impl Supervisor {
         };
         let actual_port = bound.local_addr().map(|addr| addr.port()).unwrap_or(port);
         report.port = Some(actual_port);
+        // 任期工具面（§8.4.3 第 4 步）：桥 token 先生成好，同时交给工具面和 manifest。在发布
+        // **之前**组装：组装不起来就不发布、不 serve（S8b-1 记录，§8.4d）。
+        let bridge_token = manifest::generate_token();
+        let surface = {
+            let seed = self.ctx.seed.clone();
+            let surface_db = db.clone();
+            let gate = self.ctx.gate.clone();
+            let term_identity = TermIdentity {
+                token: token.clone(),
+                bridge_token: bridge_token.clone(),
+                started_at: identity.started_at,
+            };
+            blocking(move || TermSurface::build(&seed, &surface_db, gate, term_identity))
+                .await
+                .and_then(|built| built)
+        };
+        let surface = match surface {
+            Ok(surface) => surface,
+            Err(error) => {
+                warn!(%error, "[orchestrator-host] the term surface could not be built; not hosting");
+                drop(bound);
+                return Some(
+                    self.end_unserved(report, heartbeat, TermEnding::SurfaceFailed, None)
+                        .await,
+                );
+            }
+        };
         if let Some(hook) = &self.ctx.hooks.after_bind {
             hook();
         }
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);
+            surface.shutdown(LOST_TERM_DRAIN).await;
             return Some(self.end_unserved(report, heartbeat, ending, None).await);
         }
-        let value =
-            manifest::manifest_value(actual_port, &token, &manifest::generate_token(), identity);
+        let value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
         let publish_dir = data_dir.clone();
         let published =
             blocking(move || manifest::publish(&publish_dir, value).map_err(|e| e.to_string()))
@@ -478,6 +508,7 @@ impl Supervisor {
         if let Err(error) = published {
             warn!(%error, "[orchestrator-host] manifest publication failed");
             drop(bound);
+            surface.shutdown(LOST_TERM_DRAIN).await;
             return Some(
                 self.end_unserved(report, heartbeat, TermEnding::ManifestFailed, None)
                     .await,
@@ -488,20 +519,20 @@ impl Supervisor {
         }
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);
+            surface.shutdown(LOST_TERM_DRAIN).await;
             return Some(
                 self.end_unserved(report, heartbeat, ending, Some(identity))
                     .await,
             );
         }
         self.ctx.gate.open();
-        let serving = match ServeHandle::spawn(
-            bound,
-            listener::router(&token, identity, self.ctx.gate.clone()),
-        ) {
+        // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
+        let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
+                surface.shutdown(LOST_TERM_DRAIN).await;
                 return Some(
                     self.end_unserved(report, heartbeat, TermEnding::ListenerDied, Some(identity))
                         .await,
@@ -524,9 +555,13 @@ impl Supervisor {
             .await;
         report.ending = ending.clone();
         if ending == TermEnding::LeaseLost {
-            // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。
+            // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的
+            // runtime 连同还开着的连接（MCP 流、长轮询）在 `LOST_TERM_DRAIN` 内收掉（§8.4.3）。
             self.ctx.gate.close();
-            serving.stop(timings.listener_stop).await;
+            serving
+                .stop(timings.listener_stop.min(LOST_TERM_DRAIN))
+                .await;
+            surface.shutdown(LOST_TERM_DRAIN).await;
             self.retire(identity).await;
             report.drained = false;
             report.release = self.release(heartbeat, false).await;
@@ -543,6 +578,7 @@ impl Supervisor {
                 );
             }
             serving.stop(timings.listener_stop).await;
+            surface.shutdown(LOST_TERM_DRAIN).await;
             self.retire(identity).await;
             // 只有排空了、且拿到时就是 clean 的，才能告诉下一任「可以独占启动」。
             report.release = self
