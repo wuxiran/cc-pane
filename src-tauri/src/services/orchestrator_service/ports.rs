@@ -61,6 +61,10 @@ impl OrchestratorUi for TauriUi {
             .say(&self.app, text, duration_ms)
             .map_err(|error| error.to_string())
     }
+
+    fn emits_allowed(&self) -> bool {
+        crate::webview_reliability::webview_emits_allowed()
+    }
 }
 
 /// [`OrchestratorNotifier`] 的 Tauri 实现。

@@ -362,7 +362,7 @@ fn record_live_prompt(state: &AppState, pty_session_id: &str, payload: &serde_js
 }
 
 pub(super) fn emit_last_prompt(ui: &dyn ports::OrchestratorUi, pty_session_id: &str, prompt: &str) {
-    if crate::webview_reliability::webview_emits_allowed() {
+    if ui.emits_allowed() {
         let _ = ui.emit(
             events::SESSION_LAST_PROMPT,
             &serde_json::json!({ "ptySessionId": pty_session_id, "prompt": prompt }),

@@ -104,6 +104,11 @@ pub(crate) trait OrchestratorUi: Send + Sync {
     fn pending_queries(&self) -> &PendingQueryMap;
     /// ccchan 桌宠气泡：要先拉起 ccchan 窗口，属于 Tauri 原生能力。
     fn ccchan_say(&self, text: String, duration_ms: u64) -> std::result::Result<(), String>;
+    /// 宿主此刻是否允许发前端事件（桌面：Windows WebView2 恢复期间暂停，见
+    /// `webview_reliability::webview_emits_allowed`）。没有这种暂停的宿主用默认值。
+    fn emits_allowed(&self) -> bool {
+        true
+    }
 
     /// 新会话已建好，通知前端开标签（`orchestrator-launch-task`）。
     fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
