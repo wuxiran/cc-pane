@@ -530,6 +530,116 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - 有旧桌面连着就让出，**并且在它断开之前不再申请租约**；
   - 降级到 V50 之前，必须先停掉 daemon 宿主（§7、§10）。
 
+### 5.5a S3 记录（TaskBinding 读改写跨进程安全）
+
+> 分支 `feat/rb-s3-binding-xproc`，基于 `dev/v0.13.10` @ `7770d81f`，后来合入了 `374cdd09`（S5）。只改了 core 的 repo / service 层：没有迁移，没有改调用方，src-tauri 和 cc-panes-web 的代码都没动。后来又合入 `c641013f`（S6 第一片）和 S7（#255）。本节写的是 Codex 第三轮审阅修订之后的状态。
+
+**做法：一个 `BEGIN IMMEDIATE` 事务包住整段读改写。**
+- 新增 `TaskBindingRepository::write_tx`（`cc-panes-core/src/repository/task_binding_write_tx.rs`）。闭包里只能用 `BindingTx` 上的方法，它们都跑在同一个事务里：读（`get`、`find_by_session_id`、`find_leader_by_plan`、`find_worker_for_registration`、`find_workers_of`），写（`insert`、`update_with_result_reset`、`update_if_unchanged`、`delete`、`delete_cascade`）。写锁在第一次读之前就已拿到，所以另一个进程的写者必须等这边提交，它随后读到的是已提交的行。
+- 服务里所有会发事件的写入都走 `write_and_publish`，事务也都由它来开：`create`、`update`、`update_returning_previous_status`、`update_returning_previous_report_revision`、`update_patch`、`append_metadata_array_item`、`record_terminal_exit`、`delete`、`delete_cascade`、`register_plan_leader`、`register_plan_worker`、`reconcile_plan_collaboration`。
+  - 每个方法都在同一个事务里完成「读旧值 → 决策 → 写 → 读回本次写入的行」。
+  - 返回值和事件 payload 用的都是事务内读回的那一行。
+- `register_plan_worker` 在事务内解析 leader。并发的 `delete_cascade` 只有两种结果：要么先删掉 leader，注册失败；要么连新 worker 一起删掉。不会留下孤儿 worker（`parent_id` 没有外键）。
+- 注册 worker 时，session / resume id 先 trim 再查找和写入，`" pty-2 "` 不会再建出第二行。
+- `delete_cascade` 原来用 deferred 事务，现在也走 `write_tx`（IMMEDIATE）。在它等锁期间别人提交的子行，也会一起删掉。
+- reconcile 仍先在事务外读一次、算出要改什么，但写入改成条件 UPDATE（`update_if_unchanged`）：
+  - 条件是 `session_id IS <读到的值> AND report_revision = <读到的值>`；改 waiting 时再加 `AND status = 'running'`。
+  - 读到之后 worker 被重新注册（新 session，revision 也随之 +1），或者别的写者写进了结果，这一行就不会被改成 waiting，也不会被回写成旧会话的 pane / tab。
+  - 没有任何要改的时候不开写事务。
+- report revision 的自增本来就在 SQL 里（`report_revision + CASE …`），DB 层不会丢增量。S3 修的是它周围的读：旧 revision 和返回的行现在来自同一个事务，跨进程不会再出现「两边都看到 0→1、都去通知 leader」。
+
+**发布顺序与回调（`cc-panes-core/src/services/task_binding_publish.rs`）。**
+- `write_and_publish` 的步骤：
+  1. 拿到进程内锁 `publish_order`；
+  2. 开事务并提交；
+  3. 仍持锁，把这次产生的事件和观察者调用追加进 outbox；
+  4. 放锁；
+  5. 排空 outbox。
+- 这样 outbox 的顺序就是本进程的提交顺序。update 先提交、delete 后提交时，前端一定先收到 update、再收到 delete，不会被一个过期的 update「复活」。
+- 回调（emitter、终端观察者、未上报退出观察者）在排空时执行，**不持有任何服务锁**。同一时刻只有一个线程在排空，按 FIFO 顺序。
+- 回调里同步写回服务（比如终端观察者里调 `update_patch`）不会死锁：内层写入照常提交，它的发布追加到 outbox，由同一轮排空在当前回调结束后发出，仍按提交顺序。代价是内层调用返回时，它自己的发布还没发出去。
+- 每个回调单独包在 `catch_unwind` 里（未上报退出观察者是逐个包的）。panic 只记一条 error 日志，排空照常继续：
+  - 别的写者排在后面的发布不会滞留，不需要等第三次写入才发出，服务被丢弃时也不会因此丢失；
+  - 正在排空的写者照常返回自己已提交的结果，不会因为替别人发布时回调 panic 而 unwind。例如 `worker_report_requests.rs` 仍能拿到返回值、安排 leader 上报。
+- panic 之后的收尾本身也可能 unwind，所以另有两道防护：
+  - **payload 析构**：payload 的析构函数可能再次 panic。payload 放在自己的 `catch_unwind` 里析构，若再产生第二个 payload，就 `mem::forget` 掉。日志只写固定文案，外加 `&str` / `String` 的 downcast，不对 payload 做别的操作。
+  - **兜底 `DrainGuard`**：如果排空循环仍以某种方式 unwind，RAII 守卫会把 `draining` 复位。这样下一个写者会把积压的发布按原顺序全部发出，包括更早入队的，而不是看到 `draining == true` 就直接返回、让它们永久滞留。
+- `publish_order` 只管发布顺序，不承担读改写的正确性；后者由 SQL 事务保证，跨进程同样成立。
+
+**SQLITE_BUSY 的处理。**
+- 用了 `BEGIN IMMEDIATE`，再加上 WAL，竞争只会出现在 `BEGIN` 这一步。事务内的语句已经持有写锁，所以闭包只执行一次，不会重放。
+- `BEGIN` 只靠连接的 `busy_timeout` 等待（5 秒，由 `Database::new` 设置，S3 没改），**不额外重试**。最坏情况和 S3 之前一次普通写入相同：等 5 秒后返回 `database is locked`，什么都没写。第一版的「再重试 2 次」在审阅后去掉了，因为最坏可能在 tokio worker 上持有连接互斥锁约 15 秒。
+- `record_terminal_exit` 先做一次不加锁的读。终端没有对应的绑定（大多数情况）时直接返回，不碰写锁。
+- `Database::new_fallback`（内存库）没有设 `busy_timeout`，但它只有一个连接，不存在竞争。
+
+**单进程行为保持不变**（`task_binding_rmw_tests.rs` 的特征测试先在旧代码上写好并通过，提交 `27668044`）。下面几处有细微差别：
+- `update` 和 `update_returning_*` 现在先校验请求，再开事务。校验失败时与原来一样：返回错误、不写库、不发事件，只是不再先读一次旧值。
+- 发布改为「提交 → 入队 → 放锁后排空」。单线程调用的顺序和时机与原来相同；只有回调里嵌套写入时，内层调用会在自己的事件发出前返回（见上）。
+- `register_plan_worker`、`create`、`delete`、reconcile 原来连进程内的锁都没加，现在都在事务里、按顺序发布。同一 session 并发注册不会再建出两行。
+- 原来的 `update` 写完之后再另读一次行，跨进程时可能读到别人的写入。现在返回的一定是本次写入的那一行。
+
+**测试：**
+- `task_binding_xproc_tests.rs`：两个 `TaskBindingService` 各自用 `Database::new` 打开同一个临时文件，即两条连接、两把 `publish_order`，等同于两个进程。
+  - 每个用例先跑一轮确定性阶段：第三条连接持写锁 300 ms，两边的调用都排在锁后，然后放锁。之后再跑多轮 barrier 竞速。
+  - 覆盖的场景：status 跃迁只被观察到一次；report revision 并发时 `(prev, new)` 恰为连续的 `(k, k+1)`；相同结果只有一个调用看到 revision 变化；未上报退出只通知一次；metadata 追加和 merge-patch 不丢。
+  - 这 4 个用例在旧实现上全部失败。
+- `task_binding_race_tests.rs`：审阅修订的回归测试。交错由仅测试可见的钩子确定性地制造：事务前（`BeforeTx`）、提交后（`AfterCommit`）、等 `publish_order` 时（`OrderContended`）。不靠 sleep，只有 `delete_cascade` 那一条例外（见下表）。
+- 以上用例都连续跑过 10 遍，全部通过。
+
+**变异检查（第一轮）：**
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M1 | `update_returning_previous_status` 的旧值改在事务外读 | 被杀（status 跃迁用例） |
+| M2 | `update_returning_previous_report_revision` 的旧值改在事务外读 | 被杀（revision 用例） |
+| M3 | `BEGIN IMMEDIATE` 改成 `DEFERRED` | 被杀（4 个跨进程用例 + busy 用例） |
+| M4 | 去掉 reconcile 条件 UPDATE 的状态条件 | 被杀（第一轮的 repo 用例 + 原有 reconcile 用例） |
+| M5 | revision 方法返回提交后另读的行 | 第一轮存活；审阅修订后由 R10a 杀掉 |
+| M6 | `record_terminal_exit` 的查找移到事务外 | 被杀（未上报退出用例） |
+| M7 | `append_metadata_array_item` 的读移到事务外 | 被杀（metadata 用例） |
+| M8 | `publish_order` 换成每次一把新锁 | 第一轮存活；审阅修订后由 R4 杀掉 |
+
+**审阅修订（Codex 第一轮）与变异检查：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| #1 worker 注册在事务外解析 leader，可能留下孤儿 | leader 解析移进事务 | `worker_registration_never_orphans_…`：A 的 `BeforeTx` 里由 B 提交 `delete_cascade` | R1 解析移回事务外 → 被杀 |
+| #2 reconcile 的 CAS 只比 status，pane / tab 回写没有身份条件 | `update_if_unchanged`：session + revision（+ status） | `reconcile_leaves_a_worker_that_was_re_registered_meanwhile`（waiting 和 pane 两种情况）；repo 用例逐个条件验证 | R2a 不带条件 / R2b 同时去掉 session 和 revision / R2c 只去 session / R2d 只去 revision → 全部被杀（R2c、R2d 由 repo 用例杀掉；服务层用例里两个条件互为冗余，因为换 session 一定会让 revision +1） |
+| #3 BUSY 时最坏卡 15 秒；没有绑定的终端退出也要拿写锁 | 去掉 BEGIN 重试；先做一次不加锁的读 | `busy_begin_waits_one_busy_timeout_…`（300 ms 超时，断言耗时 < 600 ms，有重试时至少 1050 ms）；`terminal_exit_without_a_binding_…`（写锁被占时仍立即返回） | R3a 去掉预读 → 被杀；R3b 加回 2 次重试 → 被杀 |
+| #4 普通 update / delete / worker 注册绕过 `publish_order` | 所有发事件的写入都走 `write_and_publish` | `a_stale_update_is_never_published_after_a_later_delete`：A 在 `AfterCommit` 放行 B 去删除，然后等 B 报告「卡在 publish_order 上」或「已完成」。只靠 channel，没有 sleep | R4（= M8）`publish_order` 每次一把新锁 → 被杀 |
+| #5 回调在持锁时执行，写回服务会死锁 | 选 (b)：outbox，回调在锁外执行，保持 FIFO | `an_observer_can_write_back_…`：终端观察者同步调 `update_patch`，30 秒 `recv_timeout` 兜底，并断言事件顺序 | R5 在持锁时排空 → 被杀（死锁，30 秒后超时） |
+| #8 `delete_cascade` 用 deferred 事务 | 改走 `write_tx` | `cascade_delete_includes_a_child_committed_while_it_waited`：第三条连接持锁、插入子行，300 ms 后提交。**这一条用了 sleep**：要等 deferred 实现先完成读，才能复现窗口 | R8 `write_tx` 改成 DEFERRED → 被杀（另有 5 个用例同时失败） |
+| #9 注册 worker 时用原始 session 查找、用 trim 后的值写入 | 查找和写入都用 trim 后的值（resume 同样处理） | `worker_registration_trims_the_session_…` | R9 改回原始值 → 被杀 |
+| #10 M5 缺测试 | 加了仅测试可见的 `AfterCommit` 钩子 | `returned_row_and_event_are_this_writers_…`：A 提交后、返回前，由 B 提交新结果；A 的返回值和事件 payload 仍是 A 自己写入的 revision 和摘要 | R10a 返回值改为提交后另读 → 被杀；R10b 事件 payload 改为发出时另读 → 被杀 |
+
+**审阅修订（Codex 第二轮）：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| 回调 panic 会让别的写者已提交的通知滞留或丢失；替别人发布时 panic 会让排空的写者 unwind（`task_binding_publish.rs` 的排空循环与 `DrainReset`） | 每个回调包 `catch_unwind(AssertUnwindSafe)`，记日志后继续排空；`DrainReset` 随之删除 | `a_panicking_callback_does_not_strand_or_unwind_other_writers`：A 的终端回调先把排空挂住，由 B 提交 `record_terminal_exit`（B 只入队就返回），然后 A 的回调 panic，B 的终端回调也 panic。断言 A 返回 `Ok`，并且不经过第三次写入，B 的 update 事件和未上报退出回调都已发出。同步只用 channel | P0 用修订前的 `task_binding_publish.rs` → 被杀；P1 `guarded` 不加 `catch_unwind` → 被杀 |
+
+**审阅修订（Codex 第三轮）：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| 捕获 panic 之后，`error!` 或 payload 析构仍可能让写者在 `draining == true` 时 unwind；`DrainReset` 已删，之后所有写者都会直接返回，事件永久滞留 | (b) payload 在独立的 `catch_unwind` 里析构，第二个 payload 用 `forget` 丢掉；日志只取 `&str` / `String`。(a) 恢复 RAII 守卫 `DrainGuard` 作兜底 | `a_panic_payload_whose_drop_panics_is_contained`：A 的回调用 `panic_any` 抛出一个析构时会 panic 的 payload，期间 B 已入队；断言 A 返回 `Ok`、B 的事件都已发出。`after_a_drain_unwinds_the_next_writer_drains_the_backlog`：用仅测试可见的 `AfterDeliver` 钩子在受保护的回调之外强制 unwind，留下 A 的终端回调；断言下一个写者按顺序先发出这条积压，再发自己的事件 | Q1 payload 直接析构 → 被杀；Q2 守卫不复位 → 被杀 |
+| 测试里存在不设上限的 `recv()` | 全部改为 `recv_timeout(5s)` | — | — |
+
+未覆盖：多个未上报退出观察者里，前一个 panic 时后一个仍会执行（逐个包裹）这一点没有确定性测试。观察者存在 `HashMap` 里，执行顺序不固定。
+
+**后续工作（审阅提出，早于 S3 就存在，本次不修）：**
+- **调用方自己做的读改写，事务开得太晚**：
+  - `cc-panes-core/src/services/workflow_driver.rs` 的 `finish_owned_parent`（约 :270 处 `get`、:298 处 `update`）；
+  - `src-tauri/…/dispatch/dispatch.rs`（约 :439、:485）；
+  - `src-tauri/…/workflow_tools.rs` 的 `merge_validated_result` / `store_validated_result`（约 :330、:349）。
+  - 它们都是先 `get`、在服务外做决策，再调 `update`，事务到 `update` 才开始，读和写之间仍可能被别的写者插入。需要为这些场景增加服务方法：在 `write_and_publish` 里带条件读改写，或者用 `update_if_unchanged` 那样的 CAS。
+- **只通知一次 ≠ 只投递一次**：kill 哨兵 `-1` 先触发一次上报入队，随后真实退出码到达，按 revision 把它判为过期。结果 leader 一次都没收到。去重口径要从「revision 变化」改成「对 leader 的投递是否完成」，这是 report 管线的问题，不在 binding 层。
+- **在执行器上阻塞**：服务方法是同步的，持有共享连接的互斥锁时可能最多等一个 `busy_timeout`（5 秒）。从 tokio worker 上调用时，这段时间会占住一个 worker。应把调用方改为 `spawn_blocking`，或者给服务包一层异步外壳。本次只把最坏情况压回到 S3 之前的水平。
+
+**不在 S3 范围内的写者：**
+- `cc-panes-ctl/src/offline_db.rs` 离线模式自带 `UPDATE task_bindings` SQL，不走 `TaskBindingService`。
+- `task_completion` 本来就是事务加 `revision` 条件 UPDATE。
+
 ### 5.6 在途启动的 fencing
 
 **问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
