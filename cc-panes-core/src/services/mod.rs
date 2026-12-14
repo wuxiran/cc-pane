@@ -62,6 +62,7 @@ mod memory_service;
 pub mod mesh_proof;
 pub mod native_config;
 pub mod opencode_session_service;
+pub mod orchestration_lease_service;
 pub mod pi_rpc_service;
 pub(crate) mod pi_session_service;
 pub mod pipe_event_service;
@@ -194,6 +195,7 @@ pub use mcp_config_service::{
 };
 pub use mcp_hub::McpHubService;
 pub use memory_service::MemoryService;
+pub use orchestration_lease_service::{run_lease_heartbeat, LeaseClock, LeaseService, LeaseTick};
 pub use pi_rpc_service::{
     PiRpcCommandResponse, PiRpcEvent, PiRpcLaunchSpec, PiRpcService, PiRpcSessionPhase,
     PiRpcSessionSnapshot,

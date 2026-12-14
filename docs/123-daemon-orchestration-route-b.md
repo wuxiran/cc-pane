@@ -471,7 +471,7 @@ daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "da
 
 ### 5.2 租约表（W1）
 
-由桌面的 V52 迁移创建。V51 是目前的最新版本（`db.rs:1372–1386`）。
+由桌面的 V53 迁移创建（S1 已落地，见 §8.1）。本文初稿写的是 V52，但 V52 在基线上已被工作台（docs/118）占用，顺延为 V53。
 
 ```sql
 CREATE TABLE IF NOT EXISTS orchestration_leases (
@@ -509,7 +509,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - **不建 `schema_migrations`，不跑迁移**；
   - 读 `MAX(version)`（`db.rs:1640–1652`），不在窗口内就返回 `SchemaOutOfWindow`。
 - **窗口**：
-  - 下限 = daemon 依赖的最老版本（route B 需要 V52 租约表）；
+  - 下限 = daemon 依赖的最老版本（route B 需要 V53 租约表）；
   - 上限 = daemon 编译时 `MIGRATIONS` 的最大版本。
   - DB 比 daemon 新（新桌面迁过了、旧 daemon 因活会话没换代）时，daemon 不当宿主，按 §3.3 让出。
   - 窗口每次开机检查一次，每次申请租约前再检查一次。
@@ -534,7 +534,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 **问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
 
 **设计**（S4，建立在 V51 `claim_generation` 和 `receipt_binding_id` 之上）：
-1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。V52 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`，由 `bind_receipt` 在同一条 CAS 里写入。
+1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。新迁移 V54 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`（不改 V53，理由见 §8.1），由 `bind_receipt` 在同一条 CAS 里写入。
 2. **建会话前后各查一次 fence。**
    - 调 `SessionCreator::create_session` 之前确认租约 epoch 仍是自己的；
    - 建完之后再确认一次。如果租约已经丢了，就 kill 刚建出来的会话，把绑定标成 `failed: fenced`，不写 running。
@@ -648,11 +648,11 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | 步 | 内容 | 开关 / kill switch | 测试 | 风险 |
 |---|---|---|---|---|
 | S0 | 本文（W0） | — | — | — |
-| S1 [前置] ∥ | V52 迁移：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V52 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
+| S1 [前置] ∥ | V53 迁移（原写 V52，已被工作台占用）：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V53 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
 | S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
 | S2b ∥ | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级 | 中 |
 | S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
-| S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V52 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
+| S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V54 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
 | **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
 | S6 ∥（launch 区域在 S5 之后） | 新 crate `cc-panes-orchestrator`（Q8）：纯搬移 `McpToolHandler`、参数、路由、REST、auth、(a) 工具；端口保持 trait；golden 和 REST 护栏随迁；src-tauri 只留端口实现、(b) 工具和组合根 | — | golden 字节相同；`--color-moved`；护栏扩充到新 crate | 中（冲突） |
 | S7 ∥（与 S6 并行） | control WS 协议 v1：hello、welcome、`uiCall/uiResult/uiCancel/uiBusy`、`orchestratorEvent`、`launchAck`；每条连接的可靠队列；`/api/orchestrator/snapshot`；DTO 放 cc-panes-api（docs/121 §3.2）；桌面实现 UI 提供者 | 桌面 hello 由 `orchestrator.host != desktop` 控制 | 双侧契约测试；旧 daemon 忽略；旧桌面忽略未知下行；队列满返回 `DESKTOP_BUSY` 而不是丢消息 | 中 |
@@ -666,6 +666,127 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 关键路径：S1 → S4 → (S5) → S8 → S9 → S13。S2、S3、S6、S7 和它们并行。
 **3.3 的位置**：它就是 S5，是 S9 的硬前置。S6 搬 launch 区域必须排在 S5 之后，避免同一段代码搬两次。
+
+### 8.1 S1 记录（编排租约）
+
+分支 `feat/rb-s1-lease`，基于 `dev/v0.13.10` @ `7770d81f`。
+
+**迁移号：V53，不是 V52。** 基线上 V52 已经是工作台（`workbench_*`，docs/118）。租约表按 §5.2 的列原样建在 V53：`name / owner_id / owner_kind / pid / started_at / heartbeat_at / epoch / protocol / released_clean`。同一条迁移插入种子行 `('orchestration', heartbeat_at = 1970-01-01, epoch = 0, released_clean = 1)`。种子行无主、算 clean：从来没有持有者，也就没有在途工作。重放靠 `CREATE TABLE IF NOT EXISTS` 加 `INSERT OR IGNORE`，不会覆盖已有的行。
+
+**S4 用 V54，不改 V53。** 迁移只追加：dev 构建一旦跑过 V53，`schema_migrations` 里就记下了 53，之后再改 V53 的内容也不会重跑，补的列会悄悄缺失。另外 `launch_epoch` / `launch_started_at` 加在 `workflow_tasks` 上，和租约表没有关系，没有理由塞进同一条迁移。所以 §5.6 和 §8 S4 行已改成 V54。
+**S2 / S8：** S2 在 `db_follower.rs` 里加了 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`（尚未合入）。S8 让 daemon 申请租约时，必须把这个下限提到 **53**（租约表所在版本），见 §5.4「下限」。
+
+**实现**（core 不依赖 tauri，没有 `std::thread::spawn`）：
+- `cc-panes-core/src/models/orchestration_lease.rs`：
+  - 常量：`LEASE_HEARTBEAT_INTERVAL` = 10 秒，`LEASE_TTL` = 30 秒，`LEASE_CLOCK_SKEW` = 60 秒，`ORCHESTRATOR_PROTOCOL` = 1；
+  - `lease_vacancy(row, now)`：判断 Free / Expired / Live；
+  - `LeaseGrant::allows_exclusive_startup()`：只有「非续期、非过期接管、旧 `released_clean = 1`」才为真（§5.2）；
+  - `lease_fence_clause(epoch_param, owner_param)`：fence 子句，见下。
+- `cc-panes-core/src/repository/orchestration_lease_repo.rs`（`LeaseRepository`）：`try_acquire`、`heartbeat`、`release`、`holds`、`read`。调用方传入 `now`，仓库自己不读时钟。
+- `cc-panes-core/src/services/orchestration_lease_service.rs`（`LeaseService`）：
+  - 固定一个持有者身份，时钟可注入；
+  - 在内存里缓存当前 `LeaseFence`；
+  - `tick()`：持有时心跳，没持有或刚丢时重新申请；
+  - `run_lease_heartbeat`：先立即 tick 一次，之后每 10 秒一次。tick 内部没有 await，所以 abort 并 await 之后不会还有申请在进行。
+- 桌面 `OS/lease.rs` + `lifecycle.rs`：
+  - 端口绑好、manifest 写好之后，`spawn_workflow_driver` 之前，起心跳任务；
+  - 服务器停下、驱动器 abort 之后，`stop()`（abort 心跳 → 等它结束 → 释放，`released_clean = 1`）；
+  - 身份：`app_instance_id()`、`desktop`、pid、编排 `startedAt`；
+  - 仓库经 `LateServices.orchestration_lease` 取（`lib.rs` 里 manage 了 `Arc<LeaseRepository>`）。
+
+**与 §5.2 草案的差别：**
+- **申请不是单条 UPDATE。** §5.2 要求返回旧的 `released_clean`，但 `UPDATE … RETURNING` 只能返回新值。所以改成两步：
+  - 先读行；
+  - 再以 `epoch`、`owner_id`、`heartbeat_at` 三者都等于读到的值为条件做 CAS 更新（`epoch + 1`、`released_clean = 0`）；
+  - CAS 落空就重读，最多 4 次。
+  - 两个连接同时抢时，SQLite 把写串行化，输的一方影响 0 行。
+- **过期判断在 Rust 里做，不在 SQL 里比字符串。** 理由：`heartbeat_at` 可能是别的 RFC 3339 写法，也可能是垃圾值。写入一律用 UTC、固定微秒精度。
+- **时钟偏差：**
+  - 心跳超前当前时间 ≤ 60 秒：视为时钟回拨，仍算 Live；
+  - 超前更多，或无法解析：算 Expired。远未来的时间不会把租约钉死。
+  - 持有者的心跳和释放只看 `owner_id + epoch`，不看时间，所以时钟怎么跳，持有者都能续上。
+  - 时钟前跳超过 30 秒时，别人可以接管。旧持有者下一次心跳失败，丢掉 fence；它之后的写入被 fence 挡掉。
+- **释放清空全部持有者字段**（`owner_id`、`owner_kind`、`pid`、`started_at`），epoch 不变。同一持有者释放后再申请，拿到新的 epoch。
+- **申请放在端口之后、驱动器之前。** 这样改动最小，所有提前 return 的路径都不持有租约。§3.3 要求「租约 → 排空 → 端口」，这个顺序由 S8 在交接协议里调整。
+
+**fence 子句（S4 直接用）：**
+- 用法：`… WHERE <原条件> AND {lease_fence_clause(i, j)}`，`?i` 绑定 `fence.epoch`，`?j` 绑定 `fence.owner_id`。
+- 生成的 SQL：`EXISTS (SELECT 1 FROM orchestration_leases WHERE name='orchestration' AND epoch=?i AND owner_id=?j)`。
+- 它只查归属，不查新鲜度。过期但没人接管的租约仍然属于原持有者；接管必然让 epoch +1。
+- 想先问一次再决定（S4 的前检 / 后检）：用 `LeaseService::holds()`。它用的是同一个子句。
+
+**`orchestrator.leaseEnforce`：**
+- 默认关。在 S1 里开和关都**不拦截任何东西**。
+- 唯一的区别：「租约在别人手里」的日志级别从 info 提到 warn。
+- 桌面拿不到租约（或者没 manage 仓库）时，照常起驱动器，照常用 `ExclusiveStartup`。
+- 日志里记下 `exclusive_startup_allowed`，供 S4 / S9 对照。
+- TS 类型加了 `leaseEnforce?`，没有设置界面。
+
+**测试**：core 新增 25 个，桌面新增 3 个。
+- 申请 / 续期：
+  - 种子行；
+  - 首次申请（clean 交接）；
+  - Live 时拒绝他人；同一持有者续期，epoch 不变；
+  - 心跳让租约跨过 TTL 仍然 Live。
+- 过期接管：接管后，旧持有者的心跳、释放、`holds` 全部落空。
+- 释放：clean 释放；同一持有者释放后再申请拿到新 epoch；释放后旧 epoch 被 fence 挡掉。
+- epoch：跨 12 轮接管和释放，严格 +1。
+- 时钟：
+  - 边界用字面量钉住（29 / 30 秒、60 / 61 秒）；
+  - 回拨 50 秒仍 Live，持有者照常续期；
+  - 2099 年的心跳可以被接管；
+  - 前跳 5 分钟后被接管，旧持有者心跳失败；
+  - 垃圾时间戳按过期处理。
+- CAS：
+  - 读到的心跳已变 → 落空；
+  - 读到的 epoch 已变（同一时间戳又被申请、释放过一轮）→ 落空。
+- fence 子句：挡住伪造的 owner、旧 epoch、已释放的租约、同一持有者的旧 epoch。
+- V53 迁移：
+  - 用文件 DB 删表，回到 V52，重开后表和种子行都在；
+  - 持有中删掉 53 及以后的版本记录再重开，行逐字段不变，fence 仍然有效。
+- 并发：
+  - 两个 `LeaseService` 各开一条连接，打开同一个文件 DB，用 barrier 在 blocking 线程上同时申请：40 轮里每轮恰好一个赢（或者原持有者续期），另一个被拒；
+  - 另有 30 轮，每轮换新的持有者身份，epoch 每轮恰好 +1。
+- service：`tick` 的取得 → 续期 → 被接管 → 报 Lost → 重新取得；心跳失败立刻丢掉 fence；暂停时钟下心跳循环按 10 秒间隔续期。
+- 桌面：
+  - `start_desktop_lease` 第一个 tick 就取得租约，身份字段正确，`stop` 之后 clean 释放；
+  - 租约被别人持有时，`enforce` 开和关都不拦截，`stop` 不动别人的租约；
+  - 没 manage 仓库时返回 None。
+- `orchestrator_settings`：`leaseEnforce` 默认关，能往返序列化。
+- 既有测试 `migration_42_…` 的已应用版本列表补上了 53。
+
+**变异检查**（改坏 → 跑 core `orchestration_lease` + `db::tests`，或桌面 `lease::tests` → 还原），共 28 种，全部被抓住。其中 2 种第一轮**存活**，补了测试之后才被抓住：
+- M9：申请的 CAS 去掉 epoch 比较。原因：心跳时间戳比较几乎总能兜住。补了 `takeover_compares_the_epoch_it_read`。
+- M19：心跳失败后不清 fence。原因：`tick` 随后的申请会顺带清掉。补了 `failed_heartbeat_drops_the_fence`。
+
+其余 26 种（第一轮就被抓住）：
+- 过期判断：TTL 边界 `>=` 改成 `>`；去掉偏差上限；偏差从 60 秒改成 600 秒；无法解析的时间算 Live。
+- `allows_exclusive_startup`：不看是否过期接管。
+- fence 子句：去掉 epoch；去掉 owner。
+- 接管：去掉心跳 CAS；epoch 不 +1；不清 `released_clean`；Live 也接管；同一持有者走接管分支。
+- 心跳：不比 epoch。
+- 释放：不置 clean；不比 epoch；不清 owner。
+- 行被删后不补种子。
+- service：释放不清 fence；丢了租约不重新申请。
+- 心跳间隔改成 20 秒。
+- 种子行：`released_clean = 0`；没有种子行；重放用 `INSERT OR REPLACE`。
+- 桌面：`stop` 不释放；`startedAt` 写错；心跳任务不 tick。
+
+**门禁：**
+- clippy `-D warnings` 通过。
+- all-targets 报错集合与基线逐条相同：40 条，9 条 cc-panes、31 条 core，都是既有的。
+- fmt 通过。
+- golden 字节相同。
+- `cargo test -p cc-panes --lib`：1214 → 1217，含 REST 清单和扫描护栏。
+- core lib：2536 → 2561 通过，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
+
+**留给 S4：**
+- 新列走 **V54**。
+- `DispatchJob.lease_epoch` 取自 `LeaseService::fence()`。它是心跳 / 申请成功后的缓存，可能已经过时，所以真正的保证在 SQL 里：把 `lease_fence_clause` AND 进 claim、续期、结算、`bind_receipt`。
+- 前检 / 后检用 `holds()`。
+- 现在 `LeaseService` 只活在 `lifecycle.rs` 的 `DesktopLease` 里，还没进 `AppState` / 驱动器。S4 要把它（或 `Arc<LeaseService>`）接进 `DurableWorkflowDispatcher` 和 `WorkflowService`。
+- `leaseEnforce` 打开时的语义由 S4 定义。建议：不持有租约就不起驱动器，fence 落空时按「结算落空」处理。
+- 桌面释放时按 clean 处理，但驱动器只是 abort，并没有排空在途启动。§3.3 的排空由 S8 补上；在那之前，`released_clean = 1` 只等价于今天「桌面重启即独占恢复」的假设。
 
 ---
 

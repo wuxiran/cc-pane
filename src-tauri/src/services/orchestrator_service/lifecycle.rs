@@ -707,6 +707,16 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs = heavy_job_gate_or_passthrough(&state);
                     heavy_jobs.spawn_reaper();
+                    // 租约在驱动器之前申请（docs/123 S1：行为中性，拿不到也照常起驱动器）。
+                    let host_lease = lease::start_desktop_lease(
+                        state.late_services.orchestration_lease.get(),
+                        lease::desktop_lease_owner(started_at),
+                        state
+                            .settings_service
+                            .get_settings()
+                            .orchestrator
+                            .lease_enforce,
+                    );
                     let workflow_driver =
                         workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
                     let supervision =
@@ -759,6 +769,9 @@ impl OrchestratorService {
                     }
                     for task in supervision {
                         task.abort();
+                    }
+                    if let Some(host_lease) = host_lease {
+                        host_lease.stop().await;
                     }
                     let cancelled = *cancel_rx.borrow();
                     if let Err(error) =

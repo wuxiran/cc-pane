@@ -29,6 +29,10 @@ pub struct OrchestratorSettings {
     /// leader 2 分钟内没回再照常弹给用户（docs/120）。默认关闭：开启等于让 agent 替你批权限。
     #[serde(default)]
     pub leader_reviews_worker_permissions: bool,
+    /// 编排宿主租约（docs/123 §5.2，route B S1）是否「强制」。S1 只申请、心跳、释放并记日志，
+    /// 开与关都**不拦截**任何编排行为；开启只把租约冲突提到 warn。S4 / S8 起才按它放行 / 拦截。
+    #[serde(default)]
+    pub lease_enforce: bool,
 }
 
 impl Default for OrchestratorSettings {
@@ -38,6 +42,7 @@ impl Default for OrchestratorSettings {
             allow_mcp_yolo_profiles: false,
             follow_agent_launch: false,
             leader_reviews_worker_permissions: false,
+            lease_enforce: false,
         }
     }
 }
@@ -65,6 +70,18 @@ mod tests {
         assert_eq!(parsed.bind_mode, "auto");
         assert!(!parsed.allow_mcp_yolo_profiles);
         assert!(!parsed.follow_agent_launch);
+        assert!(!parsed.lease_enforce);
+    }
+
+    #[test]
+    fn lease_enforce_defaults_off_and_round_trips() {
+        assert!(!OrchestratorSettings::default().lease_enforce);
+        let parsed: OrchestratorSettings =
+            serde_json::from_str(r#"{"leaseEnforce":true}"#).unwrap();
+        assert!(parsed.lease_enforce);
+        assert!(serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("\"leaseEnforce\":true"));
     }
 
     #[test]
