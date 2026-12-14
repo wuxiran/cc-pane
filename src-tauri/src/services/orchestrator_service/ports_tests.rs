@@ -30,7 +30,10 @@ fn event_names_are_the_frontend_contract() {
     assert_eq!(events::CONFIRM_GH_MERGE, "orchestrator-confirm-gh-merge");
     assert_eq!(events::AI_PANEL_CHANGED, "ai-panel-changed");
     assert_eq!(events::STATUS_CHANGED, "orchestrator-status-changed");
-    assert_eq!(events::WORKFLOW_CHANGED, "workflow-changed");
+    assert_eq!(
+        cc_panes_core::services::workflow_driver::WORKFLOW_CHANGED_EVENT,
+        "workflow-changed"
+    );
     assert_eq!(events::HISTORY_UPDATED, "history-updated");
     assert_eq!(events::PLAN_RECORDED, "plan-recorded");
     assert_eq!(events::SESSION_LAST_PROMPT, "session-last-prompt");
@@ -43,10 +46,6 @@ fn event_names_are_the_frontend_contract() {
     assert_eq!(events::MAIN_WINDOW, "main");
     // 旧的公开别名仍指向同一值。
     assert_eq!(ORCHESTRATOR_STATUS_CHANGED_EVENT, events::STATUS_CHANGED);
-    assert_eq!(
-        workflow_tools::WORKFLOW_CHANGED_EVENT,
-        events::WORKFLOW_CHANGED
-    );
     assert_eq!(tab_messaging::PANES_QUERY_EVENT, events::QUERY_PANES);
 }
 

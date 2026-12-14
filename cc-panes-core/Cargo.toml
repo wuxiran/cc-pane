@@ -69,7 +69,8 @@ secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 [dev-dependencies]
 tempfile = "3"
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
-# 唤醒路径用受控时钟验证（src-tauri 的 dev-dependencies 已开同一 feature，锁文件不变）。
+# 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证
+# （src-tauri 的 dev-dependencies 已开同一 feature，锁文件不变）。
 tokio = { version = "1", features = ["test-util"] }
 
 # macOS 发版的 x86_64 包从 arm64 runner 交叉编译,pkg-config 禁止跨架构探测系统

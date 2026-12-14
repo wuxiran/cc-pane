@@ -129,6 +129,7 @@ pub mod usage_activity;
 pub mod usage_stats_service;
 mod user_skill_service;
 mod wallpaper_service;
+pub mod workflow_driver;
 pub mod workflow_engine;
 mod workflow_service;
 mod workspace_health;

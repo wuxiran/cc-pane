@@ -2,6 +2,7 @@
 //! 未注册时报不可用、之后注册即被下一次调用拿到；进入审批点时经通知端口发 `source = "workflow"`。
 use super::super::test_support::*;
 use super::*;
+use cc_panes_core::services::workflow_driver::{advance_one, WORKFLOW_CHANGED_EVENT};
 
 fn in_memory_workflow_service() -> Arc<WorkflowService> {
     let db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
@@ -61,7 +62,11 @@ async fn workflow_service_registered_later_is_picked_up_and_approval_notifies_as
     assert!(service.get(&workflow_id).expect("get").is_some());
 
     // 驱动器推进一步：第一阶段进入审批，通知走端口且 source 为 "workflow"，不派发任务。
-    advance_one(&app.state, &service, &workflow_id).await;
+    advance_one(
+        &desktop_workflow_driver(&app.state, service.clone()),
+        &workflow_id,
+    )
+    .await;
     let calls = app.notifier.calls.lock().unwrap().clone();
     assert_eq!(
         calls,
@@ -74,5 +79,5 @@ async fn workflow_service_registered_later_is_picked_up_and_approval_notifies_as
         .ui
         .emitted()
         .iter()
-        .any(|emit| emit.event == events::WORKFLOW_CHANGED));
+        .any(|emit| emit.event == WORKFLOW_CHANGED_EVENT));
 }

@@ -85,6 +85,7 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/context.rs",
         "src/services/orchestrator_service/session/launch_service.rs",
         "src/services/orchestrator_service/session/launch_spec.rs",
+        "src/services/orchestrator_service/workflow_tools.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),
@@ -631,5 +632,55 @@ fn rest_path_and_method_inventory_matches_source() {
             "for (path, service) in mcp_surface_services {\n        router = router.nest_service(path, service);"
         ),
         "build_router 必须按 MCP_SURFACE_MOUNTS 挂载 /mcp 与 /mcp-full"
+    );
+}
+
+// ============ 3.1 workflow 驱动器归 core ============
+
+/// 驱动器（docs/121 3.1）在 `cc-panes-core::services::workflow_driver`：桌面只装唤醒器、
+/// 提供三个端口实现，不再自带驱动逻辑；core 侧不依赖 tauri、不开系统线程。
+#[test]
+fn workflow_driver_lives_in_core_without_tauri() {
+    let production = orchestrator_production_source();
+    for moved in [
+        "fn run_driver(",
+        "fn enqueue_active(",
+        "fn advance_one(",
+        "fn dispatch_job(",
+        "fn notify_approval(",
+        "fn finish_owned_parent(",
+        "fn emit_changed(",
+    ] {
+        assert!(
+            !production.contains(moved),
+            "{moved} 应只在 cc-panes-core/src/services/workflow_driver.rs"
+        );
+    }
+    assert!(
+        production.contains("tokio::spawn(run_driver(driver, rx, cancel))"),
+        "桌面必须经 core 的 run_driver 启动驱动器"
+    );
+
+    let core = scan::scan_module_tree(
+        &manifest_dir().join("../cc-panes-core/src/services/workflow_driver.rs"),
+    );
+    assert_eq!(core.len(), 1, "测试模块不算生产代码");
+    let core = &core[0].production;
+    for name in [
+        "fn run_driver(",
+        "fn advance_one(",
+        "fn dispatch_job(",
+        "fn notify_approval(",
+        "fn finish_owned_parent(",
+        "fn emit_changed(",
+        "trait WorkflowDispatcher",
+        "trait WorkflowNotifier",
+    ] {
+        assert!(core.contains(name), "core workflow_driver.rs 缺少 {name}");
+    }
+    assert!(!core.contains("tauri"), "core 驱动器不得依赖 tauri");
+    assert!(
+        !core.contains("thread::spawn"),
+        "clippy.toml 禁止 std::thread::spawn"
     );
 }

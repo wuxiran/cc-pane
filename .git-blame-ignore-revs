@@ -40,6 +40,9 @@ dde52b4c2cf06380259546748ad2fcfb49cedf9a
 # docs/121 orchestrator 拆分 阶段 2 批次 5（2.7、2.8）
 122cb8819a089eb110441c1b561951be23bed1e6
 
+# docs/121 orchestrator 拆分 阶段 3（3.1 workflow 驱动器迁入 core）
+0bffc64b6b4a1d98ac8442fa225520af2a1d5923
+
 # docs/121 orchestrator 拆分 阶段 3 步骤 3.2（report / directive 队列与 wait 观测迁入 core）
 df21f943423ad5f90bd6a2713a0c4f6f4e11c0d6
 3d090ba82a5db0cfec1b99f59ccc772409f7eaf8
