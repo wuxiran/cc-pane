@@ -724,9 +724,44 @@ impl OrchestratorService {
                             move || driver_gate.close(),
                         )
                     };
-                    let serve_result = axum::serve(listener, app)
-                        .with_graceful_shutdown(stop_signal)
-                        .await;
+                    // auto 任期失去租约：不等连接排空，立即退役 manifest、置失败、停监督任务。
+                    let supervision_aborts: Vec<_> =
+                        supervision.iter().map(|task| task.abort_handle()).collect();
+                    let on_lost = {
+                        let driver_gate = driver_gate.clone();
+                        let status = status.clone();
+                        let ui = ui_for_status.clone();
+                        let data_dir = app_paths_for_config.data_dir().to_path_buf();
+                        move || {
+                            driver_gate.close();
+                            for task in &supervision_aborts {
+                                task.abort();
+                            }
+                            if let Err(error) =
+                                cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(
+                                    &data_dir,
+                                    std::process::id(),
+                                    started_at,
+                                )
+                            {
+                                warn!("[orchestrator] Could not retire owned endpoint: {error}");
+                            }
+                            update_orchestrator_status(&status, ui.as_ref(), |current| {
+                                current.mark_failed(
+                                    "编排租约已被其他宿主接管，编排服务已停止".to_string(),
+                                )
+                            });
+                        }
+                    };
+                    let serve_result = host_coordinator::serve_term(
+                        std::future::IntoFuture::into_future(
+                            axum::serve(listener, app).with_graceful_shutdown(stop_signal),
+                        ),
+                        term_lost.clone(),
+                        on_lost,
+                        host_coordinator::LOST_TERM_DRAIN,
+                    )
+                    .await;
                     driver_gate.close();
                     for task in supervision {
                         task.abort();

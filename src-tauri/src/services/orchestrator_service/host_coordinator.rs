@@ -377,6 +377,48 @@ pub(crate) async fn shutdown_or_lost(
     }
 }
 
+/// 失去租约后，在途连接（例如长连的 MCP SSE 流）最多再给这么久收尾，然后强制关闭。
+pub(crate) const LOST_TERM_DRAIN: Duration = Duration::from_secs(2);
+
+/// 跑服务器（已挂好 graceful 停止信号的 `axum::serve` future）。auto 任期续租失败时：
+/// **立即** `on_lost`（退役 manifest、状态置失败、停驱动器与监督任务），不等连接排空；
+/// 然后 graceful 最多等 `drain`，到时丢掉 serve future（监听随之关闭；剩下的连接任务随
+/// 编排 runtime 结束被取消）。默认路径（无任期）原样等服务器结束。
+pub(crate) async fn serve_term<F>(
+    serve: F,
+    lost: Option<tokio::sync::watch::Receiver<bool>>,
+    on_lost: impl FnOnce(),
+    drain: Duration,
+) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
+    let Some(mut lost) = lost else {
+        return serve.await;
+    };
+    let mut serve = std::pin::pin!(serve);
+    tokio::select! {
+        result = &mut serve => return result,
+        changed = async { lost.wait_for(|lost| *lost).await.is_ok() } => {
+            if !changed {
+                // 心跳任务没了却没报失去：照默认路径等服务器结束。
+                return serve.await;
+            }
+        }
+    }
+    on_lost();
+    match tokio::time::timeout(drain, &mut serve).await {
+        Ok(result) => result,
+        Err(_) => {
+            warn!(
+                "[orchestrator] connections still open {} ms after the lease was lost; closing them",
+                drain.as_millis()
+            );
+            Ok(())
+        }
+    }
+}
+
 /// auto 任期结束：停续租，unclean 交还（桌面不排空，同 S1），有上限。
 pub(crate) async fn end_term(heartbeat: Option<cc_panes_core::services::TermHeartbeat>) {
     if let Some(heartbeat) = heartbeat {

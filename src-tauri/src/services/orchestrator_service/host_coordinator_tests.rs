@@ -681,3 +681,85 @@ fn shutdown_cancels_a_registered_coordinator_and_takes_the_pending_term_path() {
     service.shutdown();
     assert!(cancelled.try_recv().is_ok());
 }
+
+// ---- 失去租约时不被长连接拖住（第二轮审阅 MF1） ----
+
+/// 一条一直开着的流式连接（模拟 MCP SSE）不能拖住失去租约后的清理：`on_lost` 立即执行，
+/// 服务器在排空上限后被强制收掉。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_stream_does_not_hold_up_cleanup_after_the_lease_is_lost() {
+    use std::future::IntoFuture;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let router = axum::Router::new().route(
+        "/stream",
+        axum::routing::get(|| async {
+            let first = futures_util::stream::once(async {
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: hi\n\n"))
+            });
+            axum::body::Body::from_stream(futures_util::StreamExt::chain(
+                first,
+                futures_util::stream::pending(),
+            ))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
+    let (cleaned_tx, cleaned_rx) = tokio::sync::oneshot::channel::<()>();
+    let drain = Duration::from_secs(3);
+    let server = {
+        let lost = lost_rx.clone();
+        tokio::spawn(async move {
+            let signal = shutdown_or_lost(std::future::pending::<()>(), Some(lost), || {});
+            serve_term(
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(signal)
+                    .into_future(),
+                Some(lost_rx),
+                move || {
+                    let _ = cleaned_tx.send(());
+                },
+                drain,
+            )
+            .await
+        })
+    };
+
+    // 打开流并读到第一块：连接确实在服务中。
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client
+        .write_all(b"GET /stream HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 1024];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !String::from_utf8_lossy(&seen).contains("data: hi") {
+            let n = client.read(&mut buf).await.unwrap();
+            assert!(n > 0, "stream closed early");
+            seen.extend_from_slice(&buf[..n]);
+        }
+    })
+    .await
+    .expect("the stream is open");
+
+    let lost_at = Instant::now();
+    lost_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), cleaned_rx)
+        .await
+        .expect("cleanup runs at once, not after the drain")
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the server is force-closed after the drain bound")
+        .unwrap();
+    assert!(result.is_ok());
+    assert!(
+        lost_at.elapsed() >= drain,
+        "the open stream did get its drain window"
+    );
+    drop(client);
+}
