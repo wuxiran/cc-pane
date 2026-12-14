@@ -1,0 +1,136 @@
+//! 在途工作的闸门（docs/123 §3.3 第 2–3 步）：交接 / 关停时先「停止接新的」，再
+//! 「排空在途的」，之后才关监听、退役 manifest、释放租约。
+//!
+//! S8a 的宿主还没有启动管线（工具都返回 `NOT_YET_IN_DAEMON_HOST`），在途的只有编排监听上
+//! 正在处理的请求；S9 的 daemon 启动管线在建会话期间同样持一个 [`InflightGuard`]。
+//! 计数放在 `watch` 里：排空方 `wait_for(inflight == 0)`，不会丢唤醒。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::watch;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GateState {
+    open: bool,
+    inflight: usize,
+}
+
+#[derive(Debug)]
+pub struct InflightGate {
+    state: watch::Sender<GateState>,
+}
+
+/// 一件在途工作；drop 时计数减一。
+#[derive(Debug)]
+pub struct InflightGuard {
+    gate: Arc<InflightGate>,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.gate.state.send_modify(|state| {
+            state.inflight = state.inflight.saturating_sub(1);
+        });
+    }
+}
+
+impl InflightGate {
+    /// 新闸门是**关着**的：只有宿主任期开始时才打开。
+    pub fn new() -> Arc<Self> {
+        let (state, _) = watch::channel(GateState {
+            open: false,
+            inflight: 0,
+        });
+        Arc::new(Self { state })
+    }
+
+    pub fn open(&self) {
+        self.state.send_modify(|state| state.open = true);
+    }
+
+    /// 停止接新的工作；已经在途的不受影响。
+    pub fn close(&self) {
+        self.state.send_modify(|state| state.open = false);
+    }
+
+    pub fn inflight(&self) -> usize {
+        self.state.borrow().inflight
+    }
+
+    /// 开着时登记一件在途工作；关着（交接 / 关停中）返回 `None`，调用方回
+    /// `ORCHESTRATOR_HANDOVER`（可重试）。判断和计数在同一次修改里，与 [`Self::close`]
+    /// 不会交错出「关了之后又进来一件」。
+    pub fn enter(self: &Arc<Self>) -> Option<InflightGuard> {
+        let mut admitted = false;
+        self.state.send_if_modified(|state| {
+            if state.open {
+                state.inflight += 1;
+                admitted = true;
+            }
+            admitted
+        });
+        admitted.then(|| InflightGuard { gate: self.clone() })
+    }
+
+    /// 等在途工作清零，最多等 `deadline`。`true` = 排空了。调用方应先 [`Self::close`]。
+    pub async fn drain(&self, deadline: Duration) -> bool {
+        let mut rx = self.state.subscribe();
+        let drained = tokio::time::timeout(deadline, async {
+            rx.wait_for(|state| state.inflight == 0).await.is_ok()
+        })
+        .await;
+        drained.unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closed_gate_refuses_and_open_gate_counts() {
+        let gate = InflightGate::new();
+        assert!(gate.enter().is_none(), "a new gate starts closed");
+        gate.open();
+        let first = gate.enter().expect("open gate admits");
+        let second = gate.enter().expect("open gate admits");
+        assert_eq!(gate.inflight(), 2);
+        gate.close();
+        assert!(gate.enter().is_none(), "closing stops new work");
+        assert_eq!(gate.inflight(), 2, "closing does not cancel in-flight work");
+        drop(first);
+        drop(second);
+        assert_eq!(gate.inflight(), 0);
+    }
+
+    #[tokio::test]
+    async fn drain_waits_for_in_flight_work_and_is_bounded() {
+        let gate = InflightGate::new();
+        gate.open();
+        let guard = gate.enter().expect("admitted");
+        gate.close();
+        assert!(
+            !gate.drain(Duration::from_millis(50)).await,
+            "drain must not report success while work is in flight"
+        );
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let holder = tokio::spawn(async move {
+            let _ = release_rx.await;
+            drop(guard);
+        });
+        let draining = {
+            let gate = gate.clone();
+            tokio::spawn(async move { gate.drain(Duration::from_secs(5)).await })
+        };
+        release_tx.send(()).expect("holder alive");
+        assert!(draining.await.expect("drain task"));
+        holder.await.expect("holder task");
+    }
+
+    #[tokio::test]
+    async fn drain_of_an_idle_gate_returns_at_once() {
+        let gate = InflightGate::new();
+        assert!(gate.drain(Duration::from_millis(1)).await);
+    }
+}

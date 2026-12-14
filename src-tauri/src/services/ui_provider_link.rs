@@ -72,6 +72,16 @@ pub(crate) fn ui_provider_enabled(settings: &OrchestratorSettings) -> bool {
     !settings.desktop_is_host()
 }
 
+/// [`ui_provider_enabled`] 的纯函数版本（环境变量值由调用方给）。
+#[cfg(test)]
+pub(crate) fn ui_provider_enabled_with_env(
+    settings: &OrchestratorSettings,
+    env: Option<&str>,
+) -> bool {
+    settings.host_mode_with_env(env)
+        != cc_panes_core::models::orchestrator_settings::OrchestratorHostMode::Desktop
+}
+
 /// 本桌面的 hello。**不声明 `workflow_lease_v1`**：租约语义（S1）落地前声明它，
 /// daemon 就会以为可以安全地驱动工作流。
 pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
@@ -82,6 +92,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::UI_PROVIDER_V1.to_string(),
             capabilities::ORCHESTRATOR_EVENT_V1.to_string(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+            capabilities::HOST_COORDINATION_V1.to_string(),
         ],
         orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),

@@ -335,7 +335,7 @@ fn takeover_compares_the_row_it_read() {
     )
     .unwrap();
     let now = lease_timestamp(t0() + Duration::seconds(31));
-    assert_eq!(take(&conn, NAME, &owner("b"), &stale, &now).unwrap(), None);
+    assert_eq!(take(&*conn, NAME, &owner("b"), &stale, &now).unwrap(), None);
     drop(conn);
     assert_eq!(
         repo.read(NAME).unwrap().unwrap().owner_id.as_deref(),
@@ -406,7 +406,7 @@ fn takeover_compares_the_epoch_it_read() {
     conn.execute("UPDATE orchestration_leases SET epoch = epoch + 2", [])
         .unwrap();
     let now = lease_timestamp(t0());
-    assert_eq!(take(&conn, NAME, &owner("b"), &stale, &now).unwrap(), None);
+    assert_eq!(take(&*conn, NAME, &owner("b"), &stale, &now).unwrap(), None);
     drop(conn);
     assert_eq!(repo.read(NAME).unwrap().unwrap().owner_id, None);
 }
@@ -504,4 +504,70 @@ fn unclean_release_frees_the_lease_without_claiming_a_drain() {
     assert!(!b.took_over_expired, "free at once, no TTL wait");
     assert!(!b.previous_released_clean);
     assert!(!b.allows_exclusive_startup());
+}
+
+// --- follower (route B S8a): the daemon's lease writes go through follower_write_tx ---
+
+fn follower_repo(dir: &tempfile::TempDir) -> (LeaseRepository, LeaseRepository) {
+    let path = dir.path().join("data.db");
+    let desktop = LeaseRepository::new(Arc::new(Database::new(path.clone()).unwrap()));
+    let follower = Database::open_follower(&path, crate::repository::daemon_follower_window())
+        .unwrap()
+        .database;
+    (desktop, LeaseRepository::new(Arc::new(follower)))
+}
+
+fn bump_schema_past_the_window(path: &std::path::Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO schema_migrations (version, description) VALUES (?1, 'test')",
+        params![crate::repository::LATEST_SCHEMA_VERSION + 1],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_follower_acquires_heartbeats_and_releases_like_the_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (desktop, follower) = follower_repo(&dir);
+    let daemon = LeaseOwner {
+        kind: LeaseOwnerKind::Daemon,
+        ..owner("daemon")
+    };
+    let g = grant(follower.try_acquire(NAME, &daemon, &t0).unwrap());
+    assert_eq!(g.fence.epoch, 1);
+    assert!(g.allows_exclusive_startup());
+    // The desktop sees the daemon's row and is refused.
+    let row = held(desktop.try_acquire(NAME, &owner("desk"), &t0).unwrap());
+    assert_eq!(row.owner_kind.as_deref(), Some("daemon"));
+    assert!(follower.holds(&g.fence).unwrap());
+    assert!(follower.heartbeat(NAME, &g.fence, &t0).unwrap());
+    assert!(follower.release(NAME, &g.fence, &t0).unwrap());
+    let row = follower.read(NAME).unwrap().unwrap();
+    assert!(row.owner_id.is_none() && row.released_clean);
+    // A second release is a no-op, not an error.
+    assert!(!follower.release(NAME, &g.fence, &t0).unwrap());
+    let next = grant(desktop.try_acquire(NAME, &owner("desk"), &t0).unwrap());
+    assert_eq!(next.fence.epoch, 2);
+    assert!(!follower.holds(&g.fence).unwrap());
+}
+
+#[test]
+fn a_follower_never_writes_the_lease_outside_its_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (desktop, follower) = follower_repo(&dir);
+    let daemon = LeaseOwner {
+        kind: LeaseOwnerKind::Daemon,
+        ..owner("daemon")
+    };
+    let g = grant(follower.try_acquire(NAME, &daemon, &t0).unwrap());
+    bump_schema_past_the_window(&dir.path().join("data.db"));
+    assert!(follower.heartbeat(NAME, &g.fence, &t0).is_err());
+    assert!(follower.release(NAME, &g.fence, &t0).is_err());
+    assert!(follower.try_acquire(NAME, &daemon, &t0).is_err());
+    // Reads still work, and the row is exactly what the follower last wrote.
+    let row = desktop.read(NAME).unwrap().unwrap();
+    assert_eq!(row.owner_id.as_deref(), Some("daemon"));
+    assert_eq!(row.epoch, 1);
+    assert!(follower.holds(&g.fence).unwrap());
 }

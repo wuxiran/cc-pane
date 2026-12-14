@@ -8,13 +8,14 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use cc_panes_api::control::{
-    ControlUplink, OrchestratorHostState, OrchestratorSnapshot, PendingLaunch,
+    capabilities, ControlUplink, OrchestratorHostState, OrchestratorSnapshot, PendingLaunch,
     CONTROL_PROTOCOL_VERSION,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use tracing::{debug, warn};
 
+use crate::orchestrator_host::link::HostLink;
 use crate::server::{authorize, DaemonConfig};
 use crate::ui_provider::{DirectedQueue, UiProviderRegistry};
 
@@ -74,6 +75,8 @@ pub struct OrchestratorControl {
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
     host: RwLock<OrchestratorHostState>,
+    /// 与宿主 supervisor 共享：桌面连接分类、交接请求、状态细节（S8）。
+    host_link: HostLink,
 }
 
 impl Default for OrchestratorControl {
@@ -88,7 +91,12 @@ impl OrchestratorControl {
             providers,
             outbox: LaunchOutbox::default(),
             host: RwLock::new(OrchestratorHostState::vacant()),
+            host_link: HostLink::default(),
         }
+    }
+
+    pub fn host_link(&self) -> &HostLink {
+        &self.host_link
     }
 
     pub fn providers(&self) -> &UiProviderRegistry {
@@ -105,7 +113,6 @@ impl OrchestratorControl {
     }
 
     /// S8 在取得 / 交出宿主身份时更新；welcome 与快照都读它。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_host_state(&self, host: OrchestratorHostState) {
         *self.host.write() = host;
     }
@@ -147,6 +154,13 @@ impl OrchestratorControl {
                     );
                     return UplinkOutcome::Handled;
                 }
+                // 宿主选举（§3.4）只看 hello 是否声明了 `host_coordination_v1`，不管是否被接受为
+                // 提供者：没声明的桌面会无条件起自己的监听，按旧桌面让出。
+                self.host_link.hello(
+                    conn.conn_id,
+                    hello.orchestrator_protocol,
+                    hello.has_capability(capabilities::HOST_COORDINATION_V1),
+                );
                 if self
                     .providers
                     .register(conn.conn_id, &hello, &conn.queue, &self.host_state())
@@ -177,9 +191,16 @@ impl OrchestratorControl {
         UplinkOutcome::Handled
     }
 
+    /// 连接建立（宿主选举要知道有哪些桌面连着、多久没 hello）。
+    pub fn connection_opened(&self, conn: &ControlConnection) {
+        self.host_link
+            .connection_opened(conn.conn_id, conn.is_desktop);
+    }
+
     /// 连接结束。
     pub fn connection_closed(&self, conn: &ControlConnection) {
         self.providers.unregister(conn.conn_id);
+        self.host_link.connection_closed(conn.conn_id);
     }
 }
 

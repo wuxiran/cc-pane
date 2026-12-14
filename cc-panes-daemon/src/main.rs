@@ -4,6 +4,7 @@ mod identity_routes;
 mod keep_awake;
 mod logging;
 mod orchestrator_control;
+mod orchestrator_host;
 mod self_check;
 mod server;
 mod session_output_store;
@@ -14,6 +15,7 @@ mod ws_emitter;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cc_cli_adapters::CliToolRegistry;
 use cc_panes_core::{
@@ -65,6 +67,10 @@ struct Args {
     /// settings reload (session TTL etc.) reading the same file the app writes.
     #[arg(long)]
     config_path: Option<PathBuf>,
+
+    /// Route B orchestration host flags (docs/123 §3.2, S8).
+    #[command(flatten)]
+    orchestrator: orchestrator_host::HostArgs,
 }
 
 struct DaemonPathResolution {
@@ -259,7 +265,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         },
     );
     let ws_emitter = Arc::new(WsEmitter::new());
-    let (terminal_backend, output_store, terminal_service, ssh_credential_service) =
+    let (terminal_backend, output_store, terminal_service, ssh_credential_service, app_paths) =
         create_terminal_backend(
             args.data_dir.as_deref(),
             daemon_paths,
@@ -291,6 +297,23 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     config.set_provider_secret_store(_terminal_service_guard.provider_secret_store());
     // create_session 前限频重读 config.toml：app 改了并行度/性能设置，新会话立即生效。
     config.set_settings_service(settings_service.clone());
+    // 编排宿主（route B S8a）：默认 `desktop` 下桌面不传 `--orchestrator-host`，这里只记
+    // 「disabled」，不打开 data.db、不碰租约和端口。
+    let orchestrator_host = orchestrator_host::start(
+        orchestrator_host::HostLaunch::from_args(
+            &args.orchestrator,
+            std::env::var(orchestrator_host::DAEMON_ORCHESTRATOR_ENV)
+                .ok()
+                .as_deref(),
+            running_under_wsl(),
+        ),
+        app_paths.data_dir().to_path_buf(),
+        app_paths.database_path(),
+        settings_service.clone(),
+        Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
+        config.orchestrator().clone(),
+        config.shutdown_signal(),
+    );
     // 孤儿会话回收：无人查看超过 TTL（设置可调，0=禁用）的会话按 FIFO 回收。
     // agent 工作时阻止系统空闲休眠（会话在 daemon 里跑，关掉桌面窗口也照样生效）。
     keep_awake::spawn_keep_awake(config.clone(), settings_service.clone());
@@ -314,21 +337,31 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     // 不在这里落盘，下次启动就没有任何可重放的历史。
     // 必须先于 `?` 传播 serve 错误：serve 异常退出恰恰是最需要保住历史的场景。
     output_store.persist_all();
+    // 宿主先按 §3.3 排空、关编排监听、退役 manifest、释放租约，进程才退出。
+    if let Some(host) = orchestrator_host {
+        host.join(
+            orchestrator_host::HostTimings::production().drain_deadline + Duration::from_secs(15),
+        )
+        .await;
+    }
     serve_result?;
     Ok(())
 }
+
+type TerminalParts = (
+    Arc<dyn TerminalBackend>,
+    Arc<SessionOutputStore>,
+    Arc<TerminalService>,
+    Arc<SshCredentialService>,
+    Arc<AppPaths>,
+);
 
 fn create_terminal_backend(
     explicit_data_dir: Option<&str>,
     daemon_paths: DaemonPathResolution,
     ws_emitter: Arc<WsEmitter>,
     settings_service: Arc<SettingsService>,
-) -> (
-    Arc<dyn TerminalBackend>,
-    Arc<SessionOutputStore>,
-    Arc<TerminalService>,
-    Arc<SshCredentialService>,
-) {
+) -> TerminalParts {
     let settings_data_dir = settings_service.get_settings().general.data_dir;
     let data_dir = resolve_data_dir(explicit_data_dir, settings_data_dir, &daemon_paths);
     let app_paths = Arc::new(AppPaths::new(data_dir));
@@ -369,12 +402,16 @@ fn create_terminal_backend(
     // 不再是 NoopNotifier：会话副作用经 control 通道回到桌面，见 control_notifier。
     terminal_service.set_notifier(Arc::new(ControlSessionNotifier::new(ws_emitter)));
 
-    let output_store = Arc::new(SessionOutputStore::new(&terminal_service, app_paths));
+    let output_store = Arc::new(SessionOutputStore::new(
+        &terminal_service,
+        app_paths.clone(),
+    ));
     (
         Arc::new(InProcessTerminalBackend::new(terminal_service.clone())),
         output_store,
         terminal_service,
         ssh_credential_service,
+        app_paths,
     )
 }
 
@@ -388,6 +425,7 @@ impl Default for Args {
             cwd: ".".to_string(),
             data_dir: None,
             config_path: None,
+            orchestrator: orchestrator_host::HostArgs::default(),
         }
     }
 }

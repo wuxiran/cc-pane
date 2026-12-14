@@ -135,7 +135,7 @@ fn hello_is_gated_by_orchestrator_host_setting() {
     let default = OrchestratorSettings::default();
     assert_eq!(default.host, "desktop");
     assert!(
-        !ui_provider_enabled(&default),
+        !ui_provider_enabled_with_env(&default, None),
         "default keeps today's behaviour"
     );
 
@@ -143,7 +143,16 @@ fn hello_is_gated_by_orchestrator_host_setting() {
         host: "auto".to_string(),
         ..Default::default()
     };
-    assert!(ui_provider_enabled(&auto));
+    assert!(ui_provider_enabled_with_env(&auto, None));
+    assert!(ui_provider_enabled_with_env(&default, Some("auto")));
+    assert!(!ui_provider_enabled_with_env(&auto, Some("desktop")));
+    // 生产入口按进程环境解析，结果与纯函数一致。
+    let env =
+        std::env::var(cc_panes_core::models::orchestrator_settings::ORCHESTRATOR_HOST_ENV).ok();
+    assert_eq!(
+        ui_provider_enabled(&auto),
+        ui_provider_enabled_with_env(&auto, env.as_deref())
+    );
 }
 
 #[test]
@@ -155,6 +164,7 @@ fn hello_declares_only_implemented_capabilities() {
     assert!(hello.has_capability(capabilities::UI_PROVIDER_V1));
     assert!(hello.has_capability(capabilities::ORCHESTRATOR_EVENT_V1));
     assert!(hello.has_capability(capabilities::UI_CALL_HANDSHAKE_V1));
+    assert!(hello.has_capability(capabilities::HOST_COORDINATION_V1));
     assert!(
         !hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
         "lease semantics are not implemented on the desktop yet"

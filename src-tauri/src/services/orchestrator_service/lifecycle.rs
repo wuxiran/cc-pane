@@ -2,20 +2,12 @@
 //! `OrchestratorStatus` 状态与 `orchestrator-status-changed` 事件。
 use super::*;
 
-/// 监听绑定决策（供状态查询与 WSL 安全网提示）
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorBindDecision {
-    /// 实际绑定地址："127.0.0.1" 或 "0.0.0.0"
-    pub host: String,
-    /// 设置值："auto" | "loopback" | "all"
-    pub mode: String,
-    /// 决策原因（面向 UI 展示）
-    pub reason: String,
-    /// WSL 是否为 mirrored 网络（None = 未检测/无 .wslconfig）。
-    /// mirrored 下 WSL 内 127.0.0.1 直达 Windows 服务，回环绑定不影响 WSL MCP。
-    pub wsl_mirrored: Option<bool>,
-}
+// 绑定决策的纯函数部分在 core（daemon 宿主共用，docs/123 §3.2 第 3 条）。
+use cc_panes_core::utils::orchestrator_bind;
+#[cfg(test)]
+pub(super) use cc_panes_core::utils::orchestrator_bind::parse_wsl_networking_mirrored;
+pub use cc_panes_core::utils::orchestrator_bind::OrchestratorBindDecision;
+pub(super) use cc_panes_core::utils::orchestrator_bind::{decide_bind, wsl_networking_mirrored};
 
 /// 按设置解析 orchestrator 绑定地址。auto 模式：
 /// - 无 WSL 使用信号 → 回环
@@ -41,112 +33,19 @@ pub fn resolve_bind_decision(
     decide_bind(&mode, wsl_signal, mirrored)
 }
 
-/// 读取 %USERPROFILE%\.wslconfig 判断 WSL2 是否启用 mirrored 网络。
-/// None = 文件不存在/不可读（按 NAT 保守处理）。
-pub(super) fn wsl_networking_mirrored() -> Option<bool> {
-    let home = std::env::var("USERPROFILE").ok()?;
-    let content = std::fs::read_to_string(std::path::Path::new(&home).join(".wslconfig")).ok()?;
-    Some(parse_wsl_networking_mirrored(&content))
-}
-
-pub(super) fn parse_wsl_networking_mirrored(config: &str) -> bool {
-    config.lines().any(|line| {
-        let line = line.trim();
-        if line.starts_with('#') || line.starts_with(';') {
-            return false;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        key.trim().eq_ignore_ascii_case("networkingMode")
-            && value.trim().eq_ignore_ascii_case("mirrored")
-    })
-}
-
-/// 纯决策：mode + WSL 使用信号 + WSL 网络模式 → 绑定地址（信号仅 auto 模式提供）
-pub(super) fn decide_bind(
-    mode: &str,
-    wsl_signal: Option<Result<Option<String>, String>>,
-    wsl_mirrored: Option<bool>,
-) -> OrchestratorBindDecision {
-    let mode = mode.to_string();
-    match mode.as_str() {
-        "loopback" => OrchestratorBindDecision {
-            host: "127.0.0.1".to_string(),
-            mode,
-            reason: "settings: loopback".to_string(),
-            wsl_mirrored,
-        },
-        "all" => OrchestratorBindDecision {
-            host: "0.0.0.0".to_string(),
-            mode,
-            reason: "settings: all interfaces".to_string(),
-            wsl_mirrored,
-        },
-        _ => match wsl_signal.unwrap_or(Ok(None)) {
-            Ok(Some(signal)) if wsl_mirrored == Some(true) => OrchestratorBindDecision {
-                host: "127.0.0.1".to_string(),
-                mode,
-                reason: format!(
-                    "auto: WSL usage ({signal}) with mirrored networking; loopback reachable from WSL"
-                ),
-                wsl_mirrored,
-            },
-            Ok(Some(signal)) => OrchestratorBindDecision {
-                host: "0.0.0.0".to_string(),
-                mode,
-                reason: format!("auto: WSL usage detected ({signal}), NAT/unknown networking"),
-                wsl_mirrored,
-            },
-            Ok(None) => OrchestratorBindDecision {
-                host: "127.0.0.1".to_string(),
-                mode,
-                reason: "auto: no WSL usage detected".to_string(),
-                wsl_mirrored,
-            },
-            Err(error) => {
-                warn!(
-                    "[orchestrator] WSL usage detection failed ({error}); \
-                     falling back to 0.0.0.0 to keep WSL MCP reachable"
-                );
-                OrchestratorBindDecision {
-                    host: "0.0.0.0".to_string(),
-                    mode,
-                    reason: format!("auto: detection failed ({error}), fail-open"),
-                    wsl_mirrored,
-                }
-            }
-        },
-    }
-}
-
 /// WSL 使用信号：Ok(Some(描述)) 命中，Ok(None) 未命中，Err 读取失败
 pub(super) fn wsl_usage_detected(
     workspace_service: &WorkspaceService,
     launch_history_service: &LaunchHistoryService,
 ) -> Result<Option<String>, String> {
     let workspaces = workspace_service.list_workspaces()?;
-    for workspace in &workspaces {
-        let cli_default_wsl = workspace
-            .cli_environment_defaults
-            .as_ref()
-            .is_some_and(|defaults| {
-                defaults.claude == Some(WorkspaceLaunchEnvironment::Wsl)
-                    || defaults.codex == Some(WorkspaceLaunchEnvironment::Wsl)
-            });
-        if workspace.default_environment == WorkspaceLaunchEnvironment::Wsl
-            || workspace.wsl.is_some()
-            || cli_default_wsl
-            || workspace
-                .projects
-                .iter()
-                .any(|project| project.wsl_remote_path.is_some())
-        {
-            return Ok(Some(format!("workspace '{}'", workspace.name)));
-        }
+    if let Some(signal) = orchestrator_bind::workspace_wsl_signal(&workspaces) {
+        return Ok(Some(signal));
     }
-    let records = launch_history_service.list(500)?;
-    if records.iter().any(|record| record.runtime_kind == "wsl") {
+    let records = launch_history_service.list(orchestrator_bind::WSL_SIGNAL_RECENT_LAUNCHES)?;
+    if orchestrator_bind::recent_launches_signal_wsl(
+        records.iter().map(|record| record.runtime_kind.as_str()),
+    ) {
         return Ok(Some("launch history".to_string()));
     }
     Ok(None)
@@ -545,6 +444,8 @@ impl OrchestratorService {
             }),
         );
 
+        // auto（route B S8a）：协调器交来的任期；默认 `desktop` 为 None，下面的守卫全是空操作。
+        let host_term = self.take_host_term();
         let listen_port = self.listen_port;
         let token = self.token.current();
         let bridge_token = self.bridge_token.current();
@@ -666,6 +567,14 @@ impl OrchestratorService {
                     let config_path = app_paths_for_config
                         .data_dir()
                         .join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE);
+                    if !host_coordinator::term_still_ours(host_term.as_ref(), "publication").await {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current.mark_failed(
+                                "编排租约已被其他宿主接管，未发布 endpoint".to_string(),
+                            )
+                        });
+                        return;
+                    }
                     match cc_panes_core::utils::orchestrator_manifest_lifecycle::publish(
                         app_paths_for_config.data_dir(),
                         config,
@@ -706,22 +615,63 @@ impl OrchestratorService {
                     heavy_jobs.spawn_reaper();
                     // 租约并发申请，不推迟 serve；只有驱动器等第一次申请结束
                     // （docs/123 S1：行为中性，拿不到也照常起驱动器；等待中 cancel 就不起）。
-                    let host_lease = lease::start_desktop_lease(
-                        state.late_services.orchestration_lease.get(),
-                        lease::desktop_lease_owner(started_at),
-                        state
-                            .settings_service
-                            .get_settings()
-                            .orchestrator
-                            .lease_enforce,
-                        cancel_rx.clone(),
-                    );
-                    let driver_gate = {
+                    // auto 任期不走 S1 的租约任务（它只记日志、失去后会重新申请），改由
+                    // 只续本 fence 的任期心跳守住（host_coordinator）。
+                    let host_lease = if host_term.is_none() {
+                        lease::start_desktop_lease(
+                            state.late_services.orchestration_lease.get(),
+                            lease::desktop_lease_owner(started_at),
+                            state
+                                .settings_service
+                                .get_settings()
+                                .orchestrator
+                                .lease_enforce,
+                            cancel_rx.clone(),
+                        )
+                    } else {
+                        None
+                    };
+                    let term_heartbeat = host_coordinator::spawn_term_heartbeat(host_term.as_ref());
+                    let term_lost = term_heartbeat
+                        .as_ref()
+                        .map(cc_panes_core::services::TermHeartbeat::lost);
+                    if !host_coordinator::term_still_ours(host_term.as_ref(), "the workflow driver")
+                        .await
+                    {
+                        host_coordinator::end_term(term_heartbeat).await;
+                        if let Err(error) =
+                            cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(
+                                app_paths_for_config.data_dir(),
+                                std::process::id(),
+                                started_at,
+                            )
+                        {
+                            warn!("[orchestrator] Could not retire owned endpoint: {error}");
+                        }
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current
+                                .mark_failed("编排租约已被其他宿主接管，编排服务已停止".to_string())
+                        });
+                        return;
+                    }
+                    let driver_gate = Arc::new({
                         let state = state.clone();
                         let driver_cancel = cancel_rx.clone();
+                        // auto 任期没有 S1 租约任务：S4 的 fencing 用任期自己的租约服务（它缓存的
+                        // 就是任期 fence），enforce 同样取 `orchestrator.lease_enforce`。
                         let workflow_lease = host_lease
                             .as_ref()
-                            .map(lease::DesktopLeaseRun::workflow_lease);
+                            .map(lease::DesktopLeaseRun::workflow_lease)
+                            .or_else(|| {
+                                host_coordinator::term_workflow_lease(
+                                    host_term.as_ref(),
+                                    state
+                                        .settings_service
+                                        .get_settings()
+                                        .orchestrator
+                                        .lease_enforce,
+                                )
+                            });
                         lease::spawn_gated_driver(
                             host_lease
                                 .as_ref()
@@ -736,7 +686,7 @@ impl OrchestratorService {
                                 )
                             },
                         )
-                    };
+                    });
                     let supervision =
                         worker_supervision::install(CollabCtx::from_app_state(&state));
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
@@ -780,9 +730,52 @@ impl OrchestratorService {
 
                     // 启动服务器
                     info!("[orchestrator] axum::serve starting...");
-                    let serve_result = axum::serve(listener, app)
-                        .with_graceful_shutdown(wait_for_orchestrator_shutdown(cancel_rx.clone()))
-                        .await;
+                    let stop_signal = {
+                        let driver_gate = driver_gate.clone();
+                        host_coordinator::shutdown_or_lost(
+                            wait_for_orchestrator_shutdown(cancel_rx.clone()),
+                            term_lost.clone(),
+                            move || driver_gate.close(),
+                        )
+                    };
+                    // auto 任期失去租约：不等连接排空，立即退役 manifest、置失败、停监督任务。
+                    let supervision_aborts: Vec<_> =
+                        supervision.iter().map(|task| task.abort_handle()).collect();
+                    let on_lost = {
+                        let driver_gate = driver_gate.clone();
+                        let status = status.clone();
+                        let ui = ui_for_status.clone();
+                        let data_dir = app_paths_for_config.data_dir().to_path_buf();
+                        move || {
+                            driver_gate.close();
+                            for task in &supervision_aborts {
+                                task.abort();
+                            }
+                            if let Err(error) =
+                                cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(
+                                    &data_dir,
+                                    std::process::id(),
+                                    started_at,
+                                )
+                            {
+                                warn!("[orchestrator] Could not retire owned endpoint: {error}");
+                            }
+                            update_orchestrator_status(&status, ui.as_ref(), |current| {
+                                current.mark_failed(
+                                    "编排租约已被其他宿主接管，编排服务已停止".to_string(),
+                                )
+                            });
+                        }
+                    };
+                    let serve_result = host_coordinator::serve_term(
+                        std::future::IntoFuture::into_future(
+                            axum::serve(listener, app).with_graceful_shutdown(stop_signal),
+                        ),
+                        term_lost.clone(),
+                        on_lost,
+                        host_coordinator::LOST_TERM_DRAIN,
+                    )
+                    .await;
                     driver_gate.close();
                     for task in supervision {
                         task.abort();
@@ -791,6 +784,8 @@ impl OrchestratorService {
                     if let Some(host_lease) = host_lease {
                         host_lease.finish().await;
                     }
+                    let lease_lost = term_lost.as_ref().is_some_and(|lost| *lost.borrow());
+                    host_coordinator::end_term(term_heartbeat).await;
                     let cancelled = *cancel_rx.borrow();
                     if let Err(error) =
                         cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(
@@ -806,6 +801,11 @@ impl OrchestratorService {
                     }
                     if cancelled {
                         info!("[orchestrator] server stopped after application shutdown");
+                    } else if lease_lost {
+                        update_orchestrator_status(&status, ui_for_status.as_ref(), |current| {
+                            current
+                                .mark_failed("编排租约已被其他宿主接管，编排服务已停止".to_string())
+                        });
                     } else {
                         let message = serve_result
                             .as_ref()
