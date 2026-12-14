@@ -603,7 +603,7 @@ orchestrator_service/
 
 分支 `refactor/orch-p31b`，基于 `dev/v0.13.10` @ `c6b8b683`（3.1、3.2 已合入）。按 §4.1k「年龄护栏延后到 3.1b」列出的 Codex 意见重做，逻辑在 `cf2afb96`，变异检查补的测试在 `c497925a`（都没有搬移，不登记 blame-ignore）。门禁同 §4.1k。
 
-**不改 schema。claim 令牌就是 claimed 行的 `updated_at`。** 理由：
+**不改 schema。claim 令牌就是 claimed 行的 `updated_at`。**（第二轮审阅后作废，改为 V51 迁移，见下「第二轮审阅（Codex）后的修改」。） 理由：
 - 迁移由桌面独占，daemon 永远不跑迁移（W2）。新增一列意味着旧 daemon / 旧桌面看到的表和新代码不一致，§4.5 W6 的版本组合要多考虑一种情况。
 - `updated_at` 已经是 TEXT NOT NULL，claimed 期间原本只有 `claim_task` 和结算会写它，只要让 `save_progress` 不碰 claimed 行（第 5 条），它就只由 claim 持有者改写，可以直接当令牌。
 - 令牌是纳秒精度的 RFC 3339（`claim_token()`），同一进程内严格递增，时钟停住或回拨也一样（原子变量取 `max(墙钟, 上次 + 1ns)`）。同一行每次重新 claim 之前都要先回到 pending，所以同一行不会复用旧令牌；两个进程在同一纳秒给同一行发出相同令牌，才会撞上，实际可以忽略。
@@ -632,7 +632,7 @@ orchestrator_service/
 7. **tick 接管会通知且不重复。** `run_driver` 维护一个 `recovered` 集合，被恢复的工作流在下一轮推进时 `announce = true`，和这一轮本身的变化合并成一次 `workflow-changed`。`advance_one` 的公开签名不变（内部改调 `advance_announcing(.., false)`）。
 8. 见上面的时间戳策略。
 
-**行为变化（需要知道的）**：崩溃后重启，没有回执的 claim 不再立即重派，要等到取得之后满 10 分钟（之后最多再等一个 tick）。这正是第 1 条要求的保守取舍：派发可能还在别的进程里进行。有回执的 claim 行为不变（立即处理）。
+**行为变化（需要知道的；第二轮已改回：桌面启动是独占恢复，立即重派）**：崩溃后重启，没有回执的 claim 不再立即重派，要等到取得之后满 10 分钟（之后最多再等一个 tick）。这正是第 1 条要求的保守取舍：派发可能还在别的进程里进行。有回执的 claim 行为不变（立即处理）。
 
 **新增 / 修改的测试**（全部在 core，桌面只调整了一处）：
 - 仓库：`two_driver_race_cannot_settle_a_newer_claim`（第 3 条）、`save_progress_skips_claimed_and_unchanged_rows`（第 5 条）、`claim_tokens_strictly_increase`；`claim_is_compare_and_set` 改为带令牌。
@@ -685,6 +685,128 @@ orchestrator_service/
 **留给后面的**：
 - 两个进程同时跑驱动器仍然要先有 W1 租约。令牌 CAS 保证两个驱动器不会互相覆盖结算，但阻止不了「对方的 claim 陈旧后被释放并重派」：比如对方挂在一次超过 10 分钟的启动上。
 - 结算落空、等恢复接管的那次启动，最迟要到下一个 tick 才会被接管（这里不主动唤醒）。
+
+#### 第二轮审阅（Codex）后的修改
+
+本轮提交：`6c464ea1`（V51 迁移）、`3f7c8bd3`（逻辑）、`5f7d900f`、`89a9764b`（补测试）。上面「不改 schema」那一段**作废**，改为下面的设计。
+
+**改用迁移（V51）。** 用 `updated_at` 当令牌有两个问题。一是令牌跨进程不唯一。二是进程内的高水位 `LAST`：时钟往回跳之后，重新武装出来的令牌一直处在「未来」，在跳回的那段时间里始终是 Untrusted。所以新增两列：
+- `claim_generation INTEGER NOT NULL DEFAULT 0`：每次 claim 和续期都 +1，作为 CAS。它由数据库原子递增，跨进程唯一。
+- `claimed_at TEXT`：最近一次 claim 或续期的墙钟时间，只用来判断陈旧。
+
+迁移的约定：
+- 迁移只追加，归桌面所有；daemon 不跑迁移，以后在 W2 里检查 schema 版本。
+- 只加列，旧代码照常读写这张表。
+- 已经是 claimed 的存量行，回填 `claimed_at = updated_at`，也就是此前 3.1b 用的值。
+- 迁移按语句执行，重放时撞上已存在的列只跳过那一条（与 V42 的约定一致）。
+- 测试 `migration_v51_adds_claim_generation_and_backfills_claimed_at` 把表重建成 V50 结构，验证回填，再在已有列上重放一遍 V51。`migration_42_…` 里的已应用版本列表照惯例加上 51。
+
+改成迁移之后：
+- 去掉了 `claim_token()` 和 `LAST`；`DispatchJob.claim_token` 改为 `claim_generation: i64`；`ClaimedTask` 改为带 `generation` 和 `claimed_at`。
+- `claim_task` 和 `refresh_claim` 用 `UPDATE … RETURNING claim_generation`。
+- 新增 `rearm_claim`：只把 `claimed_at` 改成现在，**世代不变**，所以不会把 claim 从持有者手里拿走。
+- 时钟往回跳之后，`claimed_at` 超前超过 2 分钟 → Untrusted → 重新武装成「现在」。这时已经没有 `LAST`，「现在」就是真实时间，10 分钟后正常变成 Stale。
+
+**1. 陈旧的进度保存（MUST-FIX）。** `save_progress(before, after)` 改为：
+- 只写归约器真正改动的行，并且每一行都带上原状态作条件：
+  - workflows 行要求 `status = before.status`；
+  - stage 行要求 `status` 和 `error` 等于原值；
+  - task 行要求 `status` 和 `binding_id` 等于原值。
+- 任何一行条件不满足，就整个事务回滚，返回 `Ok(false)`。
+- 涉及 `claimed` 的转换直接拒绝（`Err`），因为归约器从不 claim，也不结算 claim。
+- `advance` 遇到冲突就重新读取、重新归约，最多 8 次（`ADVANCE_ATTEMPTS`）。`fail_orphan` 走同一套。
+
+这样，「B 用旧快照把已 running 的任务写回 pending，然后再 claim 一次」以及「旧的 claimed 快照复活一个已结算的 claim」都做不到了。仓库层的 SQLite 复现测试是 `stale_progress_save_cannot_resurrect_a_settled_task`。服务层有两个测试：
+- `a_stale_reduction_is_discarded_and_reduced_again`：旧快照这一轮什么都不写，也不 claim；
+- `advance_retries_after_a_concurrent_write`：用一个只在测试里编译的钩子 `before_save`，在保存前插入一次「另一个写者」，`advance` 应重新归约，不报错、也不重派。
+
+同一个桌面进程里的竞态也就此堵上，例如驱动器与审批命令之间。
+
+**2. 恢复中途出错（MUST-FIX）。** `recover_claims` 返回 `RecoveryReport { settled, incomplete }`：
+- 某个工作流出错，只停下这个工作流（进 `incomplete`），其余工作流照常处理；已经结算的照常通知。
+- 只有列出 claimed 行这一步本身失败才返回 `Err`。
+
+驱动器这一侧：
+- `incomplete` 里的工作流不推进；如果是 `Err`，就什么都不推进。
+- 下一个 tick 重新恢复，并用新结果替换上面这份清单。
+- 欠着的通知（`recovered`）在每次恢复后重新入队，被扣住的工作流以后还会补发通知。
+
+测试：
+- 服务层 `a_recovery_error_holds_back_only_its_workflow`：用 SQLite 触发器只让一个任务的更新失败。
+- 驱动器 `a_workflow_whose_recovery_failed_is_held_until_a_tick_completes_it`：被扣住的工作流里，pending 的兄弟任务不派发；另一个工作流的接管照常通知；tick 补完恢复之后，阶段失败。
+
+**5. 桌面启动恢复（SHOULD-FIX）。** 新增 `RecoveryMode`，作为 `run_driver` 的第 4 个参数：
+- `ExclusiveStartup`：没有回执的 claim 无论多新都立即释放。桌面启动时传这个值。理由是 single-instance 守卫、编排循环守卫，以及回执在会话创建之前已经写入。
+- `Shared`：tick 和以后的共享驱动器都用这个，仍然按年龄判断。
+
+护栏改成检查桌面以 `run_driver(driver, rx, cancel, RecoveryMode::ExclusiveStartup)` 启动（比较时去掉空白）。桌面测试去掉了「调旧 11 分钟」，改为断言重启后立即重派。
+
+另外，安全 tick 在两轮推进之间也会检查（`tick_due`：`biased` 的 `select!` 加一个立即就绪的分支），所以连续不断的唤醒不会把恢复饿死。测试是 `the_safety_tick_recovers_even_while_dispatch_never_idles`：16 个串行任务，每个 10 秒，期间另一个工作流的回执在 75 秒内被接管。
+
+**6. 回执查找（SHOULD-FIX）。** 改为 `TaskBindingService::find_workflow_receipt`：
+- 按 metadata 的 `workflowTask.{workflowId, stageIndex, taskKey}` 一条查询直接找，不再分页遍历父任务的子任务，也不要求 `parent_id`，因为回执本身已经能确定是哪个任务。
+- metadata 不是合法 JSON 的行，用 `json_valid` 跳过。
+- 匹配到多个时，有会话的优先，其次取最新的。
+
+测试 `recovery_finds_the_receipt_by_its_metadata` 覆盖四种情况：回执不挂在父任务下；有坏 metadata 的兄弟；比它新、但没有会话的重复回执；比它新、有会话、但属于别的阶段或别的工作流的回执。
+
+**8.** `settles_compare_the_claim_generation` 在落空的结算之前就记下 `woken_before`，并断言落空之后唤醒次数不变。
+
+**7. 留给 W1 的前提（不在本批实现）。**
+- **正在进行的启动需要 fencing。** 第二个驱动器在 A 还在启动时看到「有回执、无会话」，会按规则把任务判失败（`dispatch.rs:571/630` 之间的窗口），于是一个本来健康的启动被判失败。要堵住它，回执或启动流程需要带上 claim 世代，由持有者 fence。
+- **恢复的所有权必须独占。** 只有持有 W1 租约的一方可以跑 `Shared` 恢复和派发。`ExclusiveStartup` 只能由确知自己独占的进程使用（今天只有桌面）。
+
+在 W1 落地之前，daemon 不得启用驱动器（同 §5）。
+
+**本轮变异检查**（在 `5f7d900f` 上做，方法同上；桌面两种跑桌面测试），共 32 种，全部被抓住。其中 8 种第一轮**存活**，由 `89a9764b` 补测试后被抓住：
+- 第 1 条：
+  - task 行不比原状态（R1a，存活后补）；
+  - stage 行不比原状态；
+  - workflows 行不比原状态（R1c，存活后补）；
+  - 允许涉及 claimed 的转换；
+  - 冲突被忽略、照用旧归约；
+  - 不重试；
+  - 冲突时提交了一半（R1g，存活后补）；
+  - 未变化的行也写。
+  - 补的测试是 `every_changed_row_checks_its_own_prior_state`。
+- 第 2 条：
+  - 出错就中止整轮；
+  - 驱动器不看被扣清单（`held`）；
+  - 被扣清单从不清空；
+  - 列 claimed 行失败时不扣住（R2d，存活后补）；
+  - 出错的工作流后面的 claim 照常处理（R2e，存活后补）。
+  - 补的测试：`nothing_advances_while_claims_cannot_be_listed`（让一行 claimed 的世代不是整数，只有列表查询会失败）；在 `a_recovery_error_holds_back_only_its_workflow` 里加上 `b-later`。
+- 世代 / 时钟（第 3、4 条）：
+  - 结算不比世代；
+  - claim 时世代不 +1；
+  - 续期时世代不 +1；
+  - 续期不重置 `claimed_at`（R4d，存活后补：`renew_and_rearm_reset_claimed_at`）；
+  - 重新武装不比世代；
+  - 重新武装时世代 +1；
+  - 陈旧仍按 `updated_at` 判断；
+  - 迁移不回填。
+- 第 5 条：
+  - 启动模式被忽略；
+  - tick 用了独占模式（R5b，存活后补：tick 期间另一个工作流里新鲜、无回执的 claim 必须保持 claimed）；
+  - 两轮推进之间不检查 tick；
+  - 启动恢复固定用 Shared；
+  - 桌面以 Shared 启动（桌面恢复测试抓住）；
+  - 桌面以 Shared 启动（护栏抓住）。
+- 第 6 条：
+  - 查找时不比 taskKey；
+  - 不比 stageIndex（R6b，存活后补）；
+  - 去掉 `json_valid` 保护；
+  - 优先选没有会话的回执。
+- 第 8 条：落空的结算也唤醒驱动器。
+
+第一轮的 28 种变异作用在已经改写的代码上（令牌、`save_progress` 的旧条件），本轮没有原样重跑；它们对应的行为由本轮这 32 种重新覆盖。
+
+**本轮门禁**（在 `89a9764b` 上跑完整一遍）：
+- clippy `-D warnings` 通过；all-targets 报错集合与基线相同（40 条）。中途新测试里多出过一条 `await_holding_lock`，在提交前改掉了。
+- fmt 通过；golden 字节相同。
+- 桌面 lib 1210。
+- core lib 2476，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。在 `3f7c8bd3` 上那一轮，`task_verification::editing_then_reverting…` 失败过一次，单独重跑 3 次都通过，是 §4.1k 记过的同一个时序抖动。
+- `6c464ea1` 单独检出验证过：clippy、core 的 `repository::` 和 `workflow` 测试都通过。
 
 ### 4.2 修订后的执行顺序
 
