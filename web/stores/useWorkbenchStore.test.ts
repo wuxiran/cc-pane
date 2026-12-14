@@ -162,6 +162,9 @@ describe("useWorkbenchStore", () => {
     store.requestFocus("x");
     store.requestFocus("x");
     expect(useWorkbenchStore.getState().focusRequest).toEqual({ taskId: "x", nonce: 2 });
+    expect(useWorkbenchStore.getState().focusRequest).not.toHaveProperty("view");
+    store.requestFocus("y", "switch");
+    expect(useWorkbenchStore.getState().focusRequest).toEqual({ taskId: "y", nonce: 3, view: "switch" });
 
     store.showRecap({ taskId: "x", sessionId: "s", title: "T", stoppedAt: null, question: null });
     expect(useWorkbenchStore.getState().recap).toMatchObject({ taskId: "x", sessionId: "s" });

@@ -75,6 +75,13 @@ describe("workbenchActions", () => {
     openWorkbench("t9");
     expect(useWorkbenchStore.getState().homeMode).toBe("workbench");
     expect(useWorkbenchStore.getState().focusRequest?.taskId).toBe("t9");
+    expect(useWorkbenchStore.getState().focusRequest?.view).toBeUndefined();
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+  });
+
+  it("openWorkbench 带视图：把视图交给定位请求（看切换图）", () => {
+    openWorkbench("t9", "switch");
+    expect(useWorkbenchStore.getState().focusRequest).toMatchObject({ taskId: "t9", view: "switch" });
     expect(useActivityBarStore.getState().appViewMode).toBe("home");
   });
 });

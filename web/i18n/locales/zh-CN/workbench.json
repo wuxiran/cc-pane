@@ -334,5 +334,13 @@
     "escape": "取消选择 / 关闭弹窗"
   },
   "splitDefaultTitle": "{{title}}（续）",
-  "snoozedUntil": "{{time}} 提醒"
+  "snoozedUntil": "{{time}} 提醒",
+  "autoSplit": {
+    "inPane": "窗格 {{pane}} 自动切到新任务『{{title}}』",
+    "noPane": "自动切到新任务『{{title}}』",
+    "actions": "自动切段操作",
+    "locate": "定位",
+    "showSwitch": "看切换图",
+    "undo": "撤销"
+  }
 }

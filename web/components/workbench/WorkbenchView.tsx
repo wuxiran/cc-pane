@@ -93,10 +93,18 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
     [model],
   );
 
-  // 侧栏「去工作台」/ 其它入口请求飞到某张卡。
+  // 侧栏「去工作台」/ 自动切段提示等入口：飞到某张卡，或切到指定视图并选中它。
   useEffect(() => {
-    if (focusRequest) fly(focusRequest.taskId);
-  }, [focusRequest, fly]);
+    if (!focusRequest) return;
+    if (!focusRequest.view || focusRequest.view === "canvas") {
+      fly(focusRequest.taskId);
+      return;
+    }
+    if (!sheetIncludes(sheetRef.current, focusRequest.taskId)) model.switchSheet(ALL_CANVAS_ID);
+    model.setView(focusRequest.view);
+    setSelectedTaskId(focusRequest.taskId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest]);
 
   const flyToFirst = (state: WorkbenchState) => {
     const first = sortForDisplay(onSheet).find((thread) => thread.state === state);

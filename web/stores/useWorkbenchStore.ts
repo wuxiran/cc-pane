@@ -45,12 +45,22 @@ export interface WorkbenchRecap {
   shownAt: number;
 }
 
+/** 工作台的三个视图：画布 / 时间线 / 切换图。 */
+export type WorkbenchFocusView = "canvas" | "timeline" | "switch";
+
+/** 让工作台定位到某张卡；给了 view 就先切到那个视图（例如自动切段提示的「看切换图」）。 */
+export interface WorkbenchFocusRequest {
+  taskId: string;
+  nonce: number;
+  view?: WorkbenchFocusView;
+}
+
 interface WorkbenchStoreState {
   threads: TaskThread[];
   loaded: boolean;
   error: string | null;
-  /** 让画布飞到这张卡（侧栏「去工作台」、计数胶囊点击） */
-  focusRequest: { taskId: string; nonce: number } | null;
+  /** 让画布飞到这张卡（侧栏「去工作台」、计数胶囊点击、自动切段提示） */
+  focusRequest: WorkbenchFocusRequest | null;
   recap: WorkbenchRecap | null;
   homeMode: HomeMode;
   setHomeMode: (mode: HomeMode) => void;
@@ -61,7 +71,7 @@ interface WorkbenchStoreState {
   init: () => () => void;
   applyThread: (thread: TaskThread) => void;
   removeThread: (id: string) => void;
-  requestFocus: (taskId: string) => void;
+  requestFocus: (taskId: string, view?: WorkbenchFocusView) => void;
   showRecap: (recap: Omit<WorkbenchRecap, "shownAt">) => void;
   dismissRecap: () => void;
 }
@@ -186,8 +196,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   removeThread: (id) => set((state) => ({ threads: state.threads.filter((thread) => thread.id !== id) })),
 
-  requestFocus: (taskId) =>
-    set((state) => ({ focusRequest: { taskId, nonce: (state.focusRequest?.nonce ?? 0) + 1 } })),
+  requestFocus: (taskId, view) =>
+    set((state) => ({
+      focusRequest: { taskId, nonce: (state.focusRequest?.nonce ?? 0) + 1, ...(view ? { view } : {}) },
+    })),
 
   showRecap: (recap) => set({ recap: { ...recap, shownAt: Date.now() } }),
 

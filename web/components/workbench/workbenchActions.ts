@@ -7,7 +7,7 @@ import { toast } from "@/components/ui/toast";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
-import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenchStore";
 import { resumableSession, targetSession } from "@/lib/workbench/threads";
 import type { OpenTerminalOptions } from "@/types";
 import type { TaskThread } from "@/types/workbench";
@@ -86,11 +86,11 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
   return continueTask(thread, openTerminal);
 }
 
-/** 打开首页工作台；给了任务就让画布飞到那张卡。 */
-export function openWorkbench(taskId?: string): void {
+/** 打开首页工作台；给了任务就让画布飞到那张卡，给了视图就先切过去（例如切换图）。 */
+export function openWorkbench(taskId?: string, view?: WorkbenchFocusView): void {
   const store = useWorkbenchStore.getState();
   store.setHomeMode("workbench");
-  if (taskId) store.requestFocus(taskId);
+  if (taskId) store.requestFocus(taskId, view);
   useActivityBarStore.getState().setAppViewMode("home");
 }
 

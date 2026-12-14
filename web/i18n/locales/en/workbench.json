@@ -334,5 +334,13 @@
     "escape": "Clear selection / close popups"
   },
   "splitDefaultTitle": "{{title}} (cont.)",
-  "snoozedUntil": "Reminder at {{time}}"
+  "snoozedUntil": "Reminder at {{time}}",
+  "autoSplit": {
+    "inPane": "Pane {{pane}} switched to a new task “{{title}}”",
+    "noPane": "Switched to a new task “{{title}}”",
+    "actions": "Auto-split actions",
+    "locate": "Locate",
+    "showSwitch": "Switch graph",
+    "undo": "Undo"
+  }
 }

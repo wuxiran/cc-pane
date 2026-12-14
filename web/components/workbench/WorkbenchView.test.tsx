@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CANVAS_STORAGE_KEY } from "@/lib/workbench/canvasLayout";
 import { CANVAS_BOOK_STORAGE_KEY } from "@/lib/workbench/canvasBook";
 import { iso, makeSession, makeThread, needsYouThread, T0 } from "@/test/utils/workbenchFixtures";
-import { resetWorkbenchStoreForTests } from "@/stores/useWorkbenchStore";
+import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { TaskThread } from "@/types/workbench";
 import WorkbenchView from "./WorkbenchView";
 
@@ -216,5 +216,13 @@ describe("WorkbenchView", () => {
       }),
     );
     expect(await screen.findByTestId("workbench-card-snoozed")).toHaveTextContent("提醒");
+  });
+
+  it("外部请求带视图：切到切换图并选中那张卡（自动切段提示「看切换图」）", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    act(() => useWorkbenchStore.getState().requestFocus("b", "switch"));
+    expect(await screen.findByTestId("workbench-switch-row")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "切换图" })).toHaveAttribute("aria-selected", "true");
   });
 });
