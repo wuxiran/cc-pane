@@ -117,11 +117,19 @@ fn test_dir(name: &str) -> std::path::PathBuf {
 }
 
 pub(in crate::routes) fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
+    test_state_with_db(name, Arc::new(Database::new_fallback().expect("db")))
+}
+
+/// 同 [`test_state`]，但所有库服务都用调用方给的 `db`（例如只读 follower）。
+pub(in crate::routes) fn test_state_with_db(
+    name: &str,
+    db: Arc<Database>,
+) -> (AppState, std::path::PathBuf) {
     let root = test_dir(name);
     let app_paths = Arc::new(AppPaths::new(Some(
         root.join("data").to_string_lossy().to_string(),
     )));
-    let db = Arc::new(Database::new_fallback().expect("db"));
+    let schema_access = crate::schema_guard::SchemaAccess::for_database(&db);
     let project_repo = Arc::new(ProjectRepository::new(db.clone()));
     let todo_repo = Arc::new(TodoRepository::new(db.clone()));
     let spec_repo = Arc::new(SpecRepository::new(db.clone()));
@@ -217,6 +225,7 @@ pub(in crate::routes) fn test_state(name: &str) -> (AppState, std::path::PathBuf
         default_cwd: root.to_string_lossy().to_string(),
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
+        schema_access,
     };
     (state, root)
 }

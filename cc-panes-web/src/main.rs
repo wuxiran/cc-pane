@@ -2,6 +2,7 @@ mod browser_trust;
 mod db_open;
 mod push;
 mod routes;
+mod schema_guard;
 mod shutdown;
 mod state;
 mod web_auth;
@@ -422,6 +423,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         "CC-Panes Web database opened"
     );
     let database = opened_database.database;
+    let schema_access = schema_guard::SchemaAccess::for_database(&database);
     let project_repo = Arc::new(ProjectRepository::new(database.clone()));
     let todo_repo = Arc::new(TodoRepository::new(database.clone()));
     let spec_repo = Arc::new(SpecRepository::new(database.clone()));
@@ -516,7 +518,6 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         provider_service.clone(),
         settings_service.clone(),
     ));
-    usage_stats_service.start_background_tasks();
     let session_index_service = Arc::new(SessionIndexService::new_with_settings(
         session_index_repo,
         launch_history_service.clone(),
@@ -526,7 +527,19 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     session_index_service.set_provider_service(provider_service.clone());
     // 会话列表（Claude / Codex 历史）也扫各登录账号目录。
     cc_panes_core::services::login_account::register_account_root_source(&provider_service);
-    session_index_service.start_background_tasks();
+    // 只写库的后台任务（用量统计、会话索引）推迟到 data.db 可写之后（docs/123 S2b）：
+    // follower 只读期间不跑，桌面迁移完成后自动开始。非 follower 立即开始。
+    {
+        let access = schema_access.clone();
+        let usage = usage_stats_service.clone();
+        let index = session_index_service.clone();
+        tokio::spawn(async move {
+            schema_guard::wait_until_writable(access, schema_guard::BACKGROUND_RECHECK_INTERVAL)
+                .await;
+            usage.start_background_tasks();
+            index.start_background_tasks();
+        });
+    }
 
     let device_tokens = Arc::new(DeviceTokenService::in_data_dir(app_paths.data_dir()));
     routes::attachments::init_dir(app_paths.data_dir());
@@ -609,6 +622,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         acp_host: Arc::new(routes::acp::AcpHost::from_data_dir(
             app_paths.data_dir().to_path_buf(),
         )),
+        schema_access: schema_access.clone(),
     };
 
     let app = routes::build_router(state);

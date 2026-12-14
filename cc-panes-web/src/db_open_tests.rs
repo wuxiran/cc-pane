@@ -24,7 +24,8 @@ impl Drop for ScratchDir {
 }
 
 /// 迁到最新后把 `schema_migrations` 截到 `version`，模拟「桌面还没升级」的库。
-fn db_at(version: i64) -> (ScratchDir, PathBuf) {
+/// 第三项是打开之前（由「桌面」连接）量出的 `schema_migrations` 行数，作为基线。
+fn db_at(version: i64) -> (ScratchDir, PathBuf, i64) {
     let dir = ScratchDir::new("db");
     let path = dir.0.join("data.db");
     let db = Database::new(path.clone()).expect("migrate");
@@ -35,7 +36,8 @@ fn db_at(version: i64) -> (ScratchDir, PathBuf) {
             [version],
         )
         .expect("trim");
-    (dir, path)
+    let baseline = migration_count(&db);
+    (dir, path, baseline)
 }
 
 fn migration_count(db: &Database) -> i64 {
@@ -101,7 +103,7 @@ fn web_window_is_exactly_the_latest_schema() {
 
 #[test]
 fn follower_mode_on_an_old_db_is_read_only_and_does_not_migrate() {
-    let (_dir, path) = db_at(LATEST_SCHEMA_VERSION - 1);
+    let (_dir, path, baseline) = db_at(LATEST_SCHEMA_VERSION - 1);
     let opened =
         open_web_database(&path, EffectiveDbMode::Follower, HostPlatform::default()).expect("open");
     assert_eq!(opened.mode, EffectiveDbMode::Follower);
@@ -113,13 +115,14 @@ fn follower_mode_on_an_old_db_is_read_only_and_does_not_migrate() {
         opened.database.read_schema_version().expect("version"),
         LATEST_SCHEMA_VERSION - 1
     );
+    assert_eq!(migration_count(&opened.database), baseline);
     let error = insert_todo(&opened.database).expect_err("read-only");
     assert!(error.contains("readonly"), "{error}");
 }
 
 #[test]
 fn migrate_fallback_on_an_old_db_migrates_and_writes() {
-    let (_dir, path) = db_at(LATEST_SCHEMA_VERSION - 1);
+    let (_dir, path, baseline) = db_at(LATEST_SCHEMA_VERSION - 1);
     let opened =
         open_web_database(&path, EffectiveDbMode::Migrate, HostPlatform::default()).expect("open");
     assert_eq!(opened.mode, EffectiveDbMode::Migrate);
@@ -128,18 +131,19 @@ fn migrate_fallback_on_an_old_db_migrates_and_writes() {
         opened.database.read_schema_version().expect("version"),
         LATEST_SCHEMA_VERSION
     );
+    assert_eq!(migration_count(&opened.database), baseline + 1);
     assert_eq!(insert_todo(&opened.database), Ok(1));
 }
 
 #[test]
 fn follower_mode_on_a_current_db_reads_and_writes_without_migrating() {
-    let (_dir, path) = db_at(LATEST_SCHEMA_VERSION);
+    let (_dir, path, baseline) = db_at(LATEST_SCHEMA_VERSION);
     let opened =
         open_web_database(&path, EffectiveDbMode::Follower, HostPlatform::default()).expect("open");
-    let before = migration_count(&opened.database);
+    assert_eq!(migration_count(&opened.database), baseline);
     assert_eq!(opened.access, FollowerAccess::ReadWrite);
     assert_eq!(insert_todo(&opened.database), Ok(1));
-    assert_eq!(migration_count(&opened.database), before);
+    assert_eq!(migration_count(&opened.database), baseline);
 }
 
 #[test]

@@ -165,10 +165,13 @@ impl SpecService {
     ) -> AppResult<()> {
         let entry = self.get_spec_entry(spec_id)?;
         let path = self.resolve_spec_path(project_path, &entry);
+        // 先更新 updated_at 再写文件：库写不进去（例如只读 follower）时直接报错，
+        // 文件保持原样；不能吞掉这个错误后照样返回成功。
+        self.spec_repo
+            .update(spec_id, None, None, None, None, None)
+            .map_err(|e| AppError::from(format!("Failed to update spec metadata: {}", e)))?;
         std::fs::write(&path, content)
             .map_err(|e| AppError::from(format!("Failed to write spec file: {}", e)))?;
-        // 更新 updated_at
-        let _ = self.spec_repo.update(spec_id, None, None, None, None, None);
         Ok(())
     }
 
@@ -836,3 +839,7 @@ mod tests {
         assert_eq!(md, "- [x] Task A\n- [ ] Task B");
     }
 }
+
+#[cfg(test)]
+#[path = "spec_service_save_tests.rs"]
+mod save_tests;
