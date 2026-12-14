@@ -1,0 +1,5 @@
+{
+  "type": "launchAck",
+  "sessionId": "sess-1",
+  "tabId": "tab-1"
+}

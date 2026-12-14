@@ -1,0 +1,10 @@
+{
+  "type": "uiResult",
+  "callId": "ui-8",
+  "ok": false,
+  "error": {
+    "code": "UI_CALL_TIMEOUT",
+    "message": "desktop deadline 30000ms elapsed",
+    "retryable": false
+  }
+}

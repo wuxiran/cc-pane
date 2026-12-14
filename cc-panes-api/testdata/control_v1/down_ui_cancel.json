@@ -1,0 +1,5 @@
+{
+  "type": "uiCancel",
+  "callId": "ui-7",
+  "reason": "clientCancelled"
+}

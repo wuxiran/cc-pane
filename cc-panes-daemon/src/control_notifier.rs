@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use cc_panes_core::events::SessionNotifier;
+use cc_panes_core::events::{EventEmitter, SessionNotifier};
 
 use crate::ws_emitter::WsEmitter;
 
@@ -39,5 +39,53 @@ impl SessionNotifier for ControlSessionNotifier {
     fn cleanup_session(&self, session_id: &str) {
         self.emitter
             .publish_notifier_event("cleanup", session_id, None);
+    }
+}
+
+/// 宿主侧编排服务（`TaskBindingService`、`PipeEventService`、驱动器……）的事件出口：
+/// 转成 control 下行 `orchestratorEvent`，桌面按原事件名、原 payload 转给前端
+/// （docs/123 §4.4）。S8 / S9 在 daemon 当宿主时装上；S7 只提供实现与契约测试。
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct ControlEventEmitter {
+    emitter: Arc<WsEmitter>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl ControlEventEmitter {
+    pub fn new(emitter: Arc<WsEmitter>) -> Self {
+        Self { emitter }
+    }
+}
+
+impl EventEmitter for ControlEventEmitter {
+    fn emit(&self, event: &str, payload: serde_json::Value) -> anyhow::Result<()> {
+        self.emitter.publish_orchestrator_event(event, payload);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cc_panes_api::control::{ControlDownlink, OrchestratorEvent};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn orchestrator_events_reach_control_subscribers_without_a_session_id() {
+        let ws = Arc::new(WsEmitter::new());
+        let mut control = ws.subscribe_control();
+        let emitter = ControlEventEmitter::new(ws.clone());
+        emitter
+            .emit("workflow-changed", json!({ "id": "wf-1" }))
+            .unwrap();
+        let text = control.try_recv().expect("orchestratorEvent on control");
+        assert_eq!(
+            ControlDownlink::parse(&text).unwrap(),
+            Some(ControlDownlink::OrchestratorEvent(OrchestratorEvent {
+                event: "workflow-changed".to_string(),
+                payload: json!({ "id": "wf-1" }),
+            }))
+        );
     }
 }

@@ -1,0 +1,7 @@
+{
+  "type": "orchestratorEvent",
+  "event": "workflow-changed",
+  "payload": {
+    "id": "wf-1"
+  }
+}

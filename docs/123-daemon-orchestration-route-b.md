@@ -1075,8 +1075,187 @@ Codex 没有发现生产代码需要修改。唯一的阻断是一个复现出�
   - `cargo test -p cc-panes --lib` 1182 个通过（合入 S6 第一片之后的数；本轮没有增减测试）。
   - core lib 2600 个通过，外加已知的 `macos_privacy` 失败。
   - `tests/it` 175 个通过。整套第一次跑时 `task_verification::timeout_preserves_output_and_kills_descendants` 因机器负载超过 8 秒上限失败了一次，与租约无关；单独重跑 3 次、整套重跑 1 次都通过。
+### 8.2 S7 记录
+
+分支 `feat/rb-s7-control-proto`，基于 `dev/v0.13.10` @ `374cdd09`，实现提交 `a5b99458`。门禁：`cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-api -p cc-panes-daemon -- -D warnings` 干净；`--all-targets --keep-going` 的错误集与基线相同（40 条，均为既有，按「文件 + 消息」比对，行号随编辑漂移）；`cargo fmt --all --check`；`mcp_tool_catalog.golden.json` 与基线字节相同；四个 crate 全部测试，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败。
+
+**协议 v1（`cc-panes-api/src/control/`）**
+
+| 方向 | `type` | 字段 | 说明 |
+|---|---|---|---|
+| W→D | `uiProviderHello` | `protocol`、`instanceId`、`capabilities`、`orchestratorProtocol`、`appVersion`、`bridgeEndpoint?` | 除 `protocol` / `instanceId` 外都可缺省 |
+| D→W | `uiProviderWelcome` | `protocol`、`accepted`、`primary`、`host`（`daemon`/`desktop`/`none`）、`leaseEpoch?`、`capabilities`、`reason?` | 缺 `ui_provider_v1` 或 `protocol = 0` 时 `accepted = false` 并注销该连接；welcome 入不了队时 hello 不生效并关连接 |
+| D→W | `uiCall` | `callId`、`tool`、`surface`（`core`/`full`）、`args`、`callerLaunchId?`、`deadlineMs` | 走定向队列；`deadlineMs` 是**写出时的剩余预算**，已撤销 / 已过期的不写出 |
+| W→D | `uiResult` | `callId`、`ok`、`text?`、`error? {code, message, retryable}` | 只认发起连接的回执，迟到的丢 |
+| D→W | `uiCancel` | `callId`、`reason`（`timeout`/`clientCancelled`/`hostChanged`） | 只为已写出的调用发；走独立的优先通道，容量 = 在途上限，必然入得了队 |
+| W→D | `uiBusy` | `callId`、`reason?` | → `DESKTOP_NOT_READY` |
+| D→W | `orchestratorEvent` | `event`、`payload` | 走广播、可丢，快照兜底；桌面只转发 §4.4 白名单里的事件名 |
+| W→D | `launchAck` | `sessionId`、`tabId?` | 只认 primary，出 outbox |
+
+- 能力常量：`ui_provider_v1`、`workflow_lease_v1`、`orchestrator_event_v1`；协议号 `CONTROL_PROTOCOL_VERSION = ORCHESTRATOR_PROTOCOL_VERSION = 1`。
+- 错误码：`DESKTOP_NOT_RUNNING`、`DESKTOP_NOT_READY`、`DESKTOP_BUSY`（这三个 `retryable = true`）、`DESKTOP_DISCONNECTED`、`UI_CALL_TIMEOUT`、`UI_TOOL_FAILED`。`UiError::tool_error_text(tool)` 给出 §4.2 的 `isError` 文本。
+- 解析：`ControlUplink::parse` / `ControlDownlink::parse` 先读 `type`；不属于本协议 → `Ok(None)`，交给原有解析器；属于本协议但字段坏了 → `Err`（留痕，不当成「不是我的」）。没有给 `ControlInboundMessage` / `DaemonControlMessage` 加任何变体，旧解析器即旧对端的行为。
+- 快照：`GET /api/orchestrator/snapshot` → `{protocol, host {role, epoch?, port?, lifecycle}, workflows [{id, updatedAt}], pendingLaunches [{sessionId, payload}], pendingNotifications [{dedupeKey, title, body?, count, lastAtMs}]}`，列表都可缺省。路径常量在 core `daemon_client::ORCHESTRATOR_SNAPSHOT_PATH`，api 重导出。
+- 金样：`cc-panes-api/testdata/control_v1/*.json`（每种消息至少一份，`uiResult` 成功 / 失败各一份，外加快照）。`fixtures` feature 把它们暴露给 daemon 与桌面的 dev-dependency，双侧用同一份字节。改协议时 `CC_PANES_BLESS_CONTROL_GOLDEN=1` 重写，再在评审里看 diff。
+
+**daemon**
+- `ui_provider.rs`：`UiProviderRegistry` + `DirectedQueue`（每条 control 连接一条 `mpsc(64)`，在 `handle_control_ws` 的 select 里和广播并列排空）。`call()`：没有 primary → `DESKTOP_NOT_RUNNING`；`try_send` 满 → 立刻 `DESKTOP_BUSY`，不入队、不登记 pending、不会晚到；`deadline + 2s` 超时 → 发 `uiCancel{timeout}`、返回 `UI_CALL_TIMEOUT`；调用方 drop future → drop guard 发 `uiCancel{clientCancelled}`；连接断开 → 绑在它上面的 pending 全部 `DESKTOP_DISCONNECTED`。welcome 在注册锁内入队，一定排在该连接的任何 `uiCall` 之前。
+- 选主（§4.3）：primary = `hello_seq` 最大的已接受连接；重发 hello 刷新顺位；断开后自动顺延；在途调用不迁移；`kind != desktop` 的连接发 hello 被忽略。
+- `orchestrator_control.rs`：`OrchestratorControl { providers, outbox, host }`、`LaunchOutbox`（内存、按 `sessionId` 覆盖、`launchAck` 或会话退出时移除）、快照路由。宿主状态恒为 `none` / `stopped`、`workflows` 为空——S8 填。
+- `ControlEventEmitter`（`control_notifier.rs`）：core `EventEmitter` → `WsEmitter::publish_orchestrator_event`，绕开 `emit` 的 sessionId 守卫。S8 / S9 才装到宿主服务上。
+- `call()`、`outbox().push()` 在生产二进制里还没有调用方（S8 的 `call_tool` 拦截点、S9 的 `announce_launch`），用 `cfg_attr(not(test), allow(dead_code))` 标出，与 `ws_emitter.rs` 的既有做法一致。
+
+**桌面**
+- 设置 `orchestrator.host`：`"desktop"`（默认）| `"auto"`，其他值由 `merge_missing_defaults` 修回 `desktop`。环境变量 `CC_PANES_ORCHESTRATOR_HOST` 覆盖留给 S8（§8 S8 行）。前端类型 `web/types/settings.ts` 没加字段：文件正好在 500 行棘轮上限，而本步没有 UI。
+- `services/ui_provider_link.rs`（不依赖 tauri）：`UiProviderSession` 把下行变成动作（`Emit` / `PullSnapshot`），在 tokio 任务里执行 `uiCall`（自带 `deadlineMs` 超时 → `uiResult{UI_CALL_TIMEOUT}`），`uiCancel` 与断线都 `abort` 任务且不回传结果，重复 `callId` 只执行一次。
+- 工具分发经 `UiToolDispatcher` 端口。**本步没有接真实的 (b) 工具**：`McpToolHandler::call_tool` 需要 rmcp 的 `RequestContext`（带 peer），桌面侧要么起进程内 MCP 回环、要么按名字直调 `#[tool]` 方法，两种都要动 `orchestrator_service/mcp`，而 S6 正把它搬进 `cc-panes-orchestrator`。默认 `UnwiredUiToolDispatcher` 对每个调用回 `uiBusy`（→ `DESKTOP_NOT_READY`，可重试），不会假装成功；S8 在组合根调 `set_ui_tool_dispatcher`。
+- `terminal_daemon_control_link.rs`：每次连上时，只有 `orchestrator.host != desktop` 才建会话、发 hello（在 hidden / sharedMcpUrls 补发之后）；开关关闭时本协议的下行直接落到旧解析器（即被忽略），行为与旧桌面相同。welcome 被接受后在阻塞池里拉一次快照：每个工作流发一次本地 `workflow-changed {id}`，每个待播报启动发一次 `orchestrator-launch-task`（原 payload）。`orchestratorEvent` 按原事件名、原 payload `app.emit`，受 WebView 门禁约束。hello 不声明 `workflow_lease_v1`（S1 的租约语义落地前声明它，daemon 会以为可以驱动）。`launchAck` 的发送函数已备好，前端建完标签后的回执接线随 S9。
+
+**没有登记进 `boundary_events.rs`**：那张表管的是终端 daemon 的事件族，TS 镜像（`daemonEventContract.ts`）与扫源测试按 `ControlInboundMessage` / `DaemonControlMessage` 的变体核对。协议 v1 另有自己的契约：api 的金样测试要求每个 `TYPES` 都有金样，daemon 测试要求每份上行金样都被协议处理器消费（不落到旧解析器），桌面测试要求每份下行金样都被会话处理。
+
+**测试**（基线 → 本步）：cc-panes-api 3 → 15；cc-panes-daemon 99 → 126；cc-panes-core 2748 → 2750（+1 设置、+1 快照客户端）；cc-panes lib 1197 → 1214。
+- 契约：金样逐字节等于 Rust 规范值并能解析回同一个值、序列化后再解析不变、上下行不串、关键键名单独钉住；最小 hello / 新版 hello（多字段、未知能力）/ 未知枚举值 / 旧 daemon 的残缺快照都按降级解析。
+- 旧对端：daemon `legacy_inbound_parser_ignores_every_protocol_v1_uplink`（每份上行金样在旧 `ControlInboundMessage` 里都是 `Unknown`）；桌面 `legacy_parser_ignores_every_protocol_v1_downlink`（每份下行金样在旧 `parse_control_event` 里都是 `None`）。
+- 超时 / 取消 / 忙：daemon 侧 `timeout_returns_ui_call_timeout_and_cancels_on_the_desktop`（等满 deadline + 宽限）、`dropping_the_call_future_sends_client_cancelled`、`completed_call_does_not_send_a_cancel`、`full_queue_returns_desktop_busy_without_dropping_anything`（已入队的仍在且有序，被拒的从未入队，排空后恢复）、`busy_reply_is_desktop_not_ready`、`closed_queue_is_desktop_disconnected`；桌面侧 deadline、取消（分发 future 被 drop、无结果）、未就绪、未接线分发、断线中止。
+- 多窗口 / 多实例：`multi_instance_picks_exactly_one_primary_by_latest_hello`（调用只到 primary、非属主回执无效、primary 断开时在途调用 `DESKTOP_DISCONNECTED` 且不迁移、顺延后可用）、`re_hello_makes_an_instance_primary_again`、web 连接的 hello 不注册（单元 + 真实 WS）、`launchAck` 只认 primary。
+- 重连 + 快照：真实监听 + tokio-tungstenite 的 `reconnect_fails_in_flight_calls_and_snapshot_survives_until_acked`（断线 → 在途调用 `DESKTOP_DISCONNECTED` → 注销 → 重连 hello 重新成为 primary → 快照仍带断线期间的启动 → primary `launchAck` 后出队）；桌面侧 `reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again`、`snapshot_replays_workflows_and_pending_launches_as_local_events`；core 快照客户端（带 token、404 → `None`、401 → 错误）。
+
+**变异检查**（每次只改一处，跑对应 crate 的测试后还原）：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| api `ControlUplink::parse` 不再按 `TYPES` 过滤（认领旧消息） | `legacy_and_unrelated_messages_are_not_claimed`、`every_golden_round_trips_through_parse` |
+| `DESKTOP_BUSY` 不再 retryable | `retryable_flag_follows_the_error_code` |
+| `callerLaunchId` 线上改名 | `golden_fixtures_match_canonical_values`、`every_golden_round_trips_through_parse` |
+| `UiCancelReason` 去掉 `#[serde(other)]` | `unknown_enum_values_from_newer_peers_degrade` |
+| primary 改成最早 hello | `multi_instance_picks_exactly_one_primary_by_latest_hello`、`re_hello_makes_an_instance_primary_again`、`launch_ack_only_counts_from_the_primary` |
+| 队列满时不报 BUSY（入不了队也登记 pending 干等） | `full_queue_returns_desktop_busy_without_dropping_anything` |
+| drop guard 不发 `uiCancel{clientCancelled}` | `dropping_the_call_future_sends_client_cancelled` |
+| 超时不发 `uiCancel{timeout}` | `timeout_returns_ui_call_timeout_and_cancels_on_the_desktop` |
+| 去掉 2 秒宽限 | 同上（断言等满 deadline + 宽限） |
+| 接受非属主连接的 `uiResult` | `multi_instance_picks_exactly_one_primary_by_latest_hello` |
+| `uiBusy` 映射成 `UI_TOOL_FAILED` | `busy_reply_is_desktop_not_ready` |
+| web 连接的 hello 也注册 | `hello_on_a_web_connection_is_ignored`、WS `hello_on_a_web_connection_gets_no_welcome` |
+| `launchAck` 不查 primary | `launch_ack_only_counts_from_the_primary` |
+| outbox 重复放入时追加而不是覆盖 | `outbox_keeps_order_replaces_in_place_and_removes` |
+| 快照不带 outbox | `snapshot_reflects_host_state_and_outbox`、WS 重连测试 |
+| `handle_control_ws` 退出时不注销连接 | WS `reconnect_fails_in_flight_calls_and_snapshot_survives_until_acked` |
+| `handle_control_ws` 不走协议处理器 | WS 重连测试、`desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket` |
+| `ControlEventEmitter` 什么也不发 | `orchestrator_events_reach_control_subscribers_without_a_session_id` |
+| 非法 `host` 不修回 `desktop` | `orchestrator_host_round_trips_and_invalid_values_fall_back_to_desktop` |
+| 默认 `host` 改成 `auto` | 同上 + `missing_fields_fall_back_to_defaults` |
+| 快照客户端把 404 当错误 | `orchestrator_snapshot_is_fetched_with_auth_and_absent_on_legacy_daemons` |
+| 快照客户端不带 token | 同上 |
+| 桌面无视 `host` 设置总发 hello | `hello_is_gated_by_orchestrator_host_setting` |
+| 桌面声明 `workflow_lease_v1` | `hello_declares_only_implemented_capabilities` |
+| `uiCancel` 只摘表不 abort | `cancel_aborts_the_call_and_suppresses_its_result` |
+| 会话 drop 时不 abort | `dropping_the_session_aborts_in_flight_calls` |
+| 重复 `callId` 执行两次 | `duplicate_call_ids_are_dispatched_once` |
+| 被拒的 welcome 也拉快照 | `rejected_welcome_does_not_pull_a_snapshot` |
+| 快照补播丢掉待播报启动 | `snapshot_replays_workflows_and_pending_launches_as_local_events`、`reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again` |
+| 未就绪回成 `uiResult` 失败 | `not_ready_answers_ui_busy`、`unwired_dispatcher_answers_busy_not_success` |
+| 桌面 deadline 到期什么也不回 | `desktop_deadline_gives_up_with_ui_call_timeout` |
+
+共 34 个变异：30 个直接被杀死；1 个（outbox 去掉 `return`）编译不过，改写成「查找永不命中」后被 `outbox_keeps_order_replaces_in_place_and_removes` 杀死（两者都计入上表，共 31 行）；3 个存活，逐个核对后都是等价变异：
+- `welcome.primary` 写成 `accepted`：被接受的 hello 一定拿到最大的 `hello_seq`，所以那一刻它必然是 primary，两者恒等。
+- 断线时不显式发 `DESKTOP_DISCONNECTED`：`PendingCall` 被移除后 reply 发送端一起 drop，`call()` 走 `RecvError` 分支，返回的错误码和文案完全相同。显式发送保留，只为可读性。
+- 桌面任务在「已被取消」时仍发结果：取消路径本身会 `abort` 任务，这个检查只在「分发刚好完成、还没摘表」的竞态窗口里起作用，单元测试无法稳定构造。
+- 另有一处没有单元测试覆盖：control link 里 `ui_provider_enabled(&app_handle)` 的接线本身（需要 `AppHandle`）。判定函数 `ui_provider_link::ui_provider_enabled` 有测试（T1），接线是一行 `.then(..)`。
+
+**拿不准、需要审阅者留意的：**
+- `orchestratorEvent` 的 payload 是 `serde_json::Value`，转发后对象键按字母序（`Value` 默认不保序），不是 §4.4 说的「原 payload 字节」。前端按字段读，不受影响；真要逐字节，需要开 serde_json 的 `raw_value` 并放弃 tag 枚举。
+- primary 切换时不会给被降级的连接补发 welcome（`primary=false`）；桌面目前不依赖这个字段做决定。S8 若需要，可以在 `register` 里给其余 provider 推一条更新。
+- `/api/daemon/status` 没加 `capabilities`：S7 的 daemon 不能当宿主，不应声明 `orchestrator_host_v1`。桌面靠「发了 hello 没收到 welcome」识别旧 daemon，不需要提前探测。
+- 设置改动在 control link 下次（重）连时生效，不会热切换。
+
+#### 评审修复（第二轮）
+
+Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空操作（dev 仍在 `374cdd09`，分支已包含）。下面每一项都带「没有修复就失败」的测试，并做了变异检查。上文描述与此处冲突时以此处为准。
+
+**必修 1：超时 / 取消后的调用仍可能被执行。** 原来 `call()` 超时或被 drop 时只摘 pending、`try_push` 一个 `uiCancel`；队列满时取消丢了，原 `uiCall` 仍在队里，桌面收到后又起算一整段 `deadlineMs`。现在：
+- 定向队列分两条通道：普通帧 `Outbound::{Text, Call{call, expires_at}}`（容量 64），`uiCancel` 走独立优先通道。写端 `DirectedReceiver::next(&registry)` 用 `biased` select 先排空取消。
+- `uiCall` 在**出队时**才序列化：`prepare_call` 查 pending 还在、属于本连接、未过期，才标 `sent = true`，并把 `deadlineMs` 改写成此刻剩余预算（至少 1ms）。已撤销或已过期的调用被压下，永不写出。采用的是剩余预算方案，不是 epoch 毫秒，因为不依赖两侧时钟。
+- `cancel()` 只为 `sent` 的调用发 `uiCancel`。没写出的不用发（写端会压下）。
+- 取消必然入队：每个 provider 有在途上限 `MAX_IN_FLIGHT_PER_PROVIDER = 32`，计入「pending 调用 + 已入取消通道、未写出的 `uiCancel`」；取消通道容量也是 32；写端写出一条取消就 `cancel_written` 归还名额。
+- 测试：
+  - `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`：满队列里一个超时、一个被 drop，排空后只有 welcome，也没有多余的 `uiCancel`。
+  - `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue`。
+  - `deadline_is_rewritten_to_the_remaining_budget_at_send_time`。
+  - `call_that_expired_in_the_queue_is_suppressed`。
+
+**建议 2：在途上限。** 见上。`in_flight_limit_bounds_outstanding_calls_per_provider` 覆盖三点：超限返回 `DESKTOP_BUSY`；未写出的取消占名额；写出后名额归还。
+
+**建议 3：桌面重复投递。** `UiProviderSession` 用 `CallTable{running, finished(LRU 1024)}`。完成或取消（包括取消先于调用到达）都记入历史，`seen()` 命中就忽略。测试：`duplicate_arriving_after_completion_is_not_executed_again`、`call_arriving_after_its_cancel_is_not_executed`、`finished_call_history_is_bounded`。
+
+**建议 4：登记以 welcome 入队为条件。** `register` 先在锁内推 welcome，入队成功才登记。失败时：
+- 撤掉该连接原有登记（primary 回落到别的连接，在途调用 `DESKTOP_DISCONNECTED`）；
+- 返回 `WelcomeNotQueued`；
+- `handle_text` 返回 `UplinkOutcome::Close`，`handle_control_ws` 断开连接，桌面重连后重新 hello。
+
+测试：`re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection`。
+
+**建议 5：快照补播围栏。** 每次 welcome 发出的 `PullSnapshot` 都带一张 `SnapshotTicket`；会话 drop（断线）时作废全部票。补播在 `ticket.apply_if_current` 内、持围栏锁执行。测试：
+- `snapshot_responses_completing_out_of_order_apply_only_the_newest`；
+- `snapshot_arriving_after_disconnect_is_dropped`。
+
+**建议 6：补播不抢焦点。**
+- 桌面给快照里的待播报启动加 `replayed: true`。
+- 前端 `isQuietLaunch`（`silent` 或 `replayed`）的启动遵守以下规则：
+  - 不切布局、不切视图、不弹落位提示；
+  - 重复启动不 `selectTab`；
+  - 落位经 `placeWithoutFocus` 执行：前后记下并恢复各布局面板的 `activeTabId` 与活动面板。原来空着的面板保持新标签激活，新分出的面板不受影响。
+- 新文件 `web/hooks/orchestratorLaunchFocus.ts`，`useOrchestratorListener.ts` 由 413 行增至 419 行（棘轮 471）。
+- vitest：
+  - `replayed 启动落位但不改当前面板的选中标签`；
+  - `placement=silent 分屏落位也不移动活动面板与选中`；
+  - `replayed 的重复启动不把已存在的标签切到前台`。
+
+**建议 7：每份快照一次对齐。** 快照补播改为恰好一次 `workflow-changed {id: null, source: "snapshot", workflowIds}`，空快照也发。前端收到任何 `workflow-changed` 都整表重查，所以断线期间删掉的工作流也会被清掉。测试：`snapshot_reconciles_workflows_once_and_marks_replayed_launches`、`empty_snapshot_still_reconciles_the_workflow_table`。
+
+**建议 8：事件名白名单。** 桌面只转发 `FORWARDED_EVENTS`：`workflow-changed`、`orchestrator-launch-task`、`task-binding-changed`、`orchestration-pipe-event`、`history-updated`、`plan-recorded`。其他事件名 warn 后丢弃，比如往返查询类的 `orchestrator-query-panes` 和确认框 `orchestrator-confirm-gh-merge`。测试：`orchestrator_events_outside_the_allowlist_are_dropped`、`forwarded_event_names_match_their_owners`。
+
+**测试数**（上一轮 → 本轮）：cc-panes-api 15 → 15；cc-panes-daemon 126 → 133；cc-panes-core 2750 → 2750（仍只有既知的 `macos_privacy` 失败）；cc-panes lib 1214 → 1222；前端 `useOrchestratorListener.test.tsx` +3（全量 vitest 923 个文件、8023 个通过）。门禁同上一轮：clippy `-D warnings` 干净、all-targets 错误集仍是基线 40 条、fmt、MCP 金样字节不变、`tsc --noEmit` 干净。
+
+**变异检查（本轮 27 个，26 个被杀死）：**
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| 写端照发已撤销的调用 | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted` |
+| 写端照发队列里已过期的调用 | `call_that_expired_in_the_queue_is_suppressed` |
+| `deadlineMs` 不改写成剩余预算 | `deadline_is_rewritten_to_the_remaining_budget_at_send_time` |
+| 不标 `sent`（已写出的调用不发取消） | 超时 / drop 取消测试、`cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 没写出的调用也发 `uiCancel` | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`、`call_that_expired_in_the_queue_is_suppressed` |
+| 取消改走可满的普通队列 | `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 去掉在途上限 | `in_flight_limit_bounds_outstanding_calls_per_provider` |
+| 未写出的取消不占名额 | 同上 |
+| 写出取消后不归还名额 | 同上 |
+| welcome 入不了队仍登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 失败的重发 hello 保留旧登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters` |
+| welcome 失败不要求关连接 | `hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 桌面忽略已完成历史 | `duplicate_arriving_after_completion_is_not_executed_again` |
+| 取消先到时不记历史 | `call_arriving_after_its_cancel_is_not_executed` |
+| 历史不淘汰 | `finished_call_history_is_bounded` |
+| 围栏永不拒绝 | `snapshot_responses_completing_out_of_order_apply_only_the_newest`、`snapshot_arriving_after_disconnect_is_dropped` |
+| 断线不作废票 | `snapshot_arriving_after_disconnect_is_dropped` |
+| 新拉取不取代旧票 | `snapshot_responses_completing_out_of_order_apply_only_the_newest` |
+| 白名单关闭 | `orchestrator_events_outside_the_allowlist_are_dropped` |
+| 空快照不对齐 | `empty_snapshot_still_reconciles_the_workflow_table` |
+| 补播启动不带 `replayed` | `snapshot_reconciles_workflows_once_and_marks_replayed_launches` |
+| 重复的补播启动仍 `selectTab` | vitest「replayed 的重复启动不把已存在的标签切到前台」 |
+| 安静启动不经 `placeWithoutFocus` | vitest「replayed 启动落位…」「placement=silent 分屏落位…」 |
+| `isQuietLaunch` 不认 `replayed` | vitest「replayed 启动落位…」 |
+| 不恢复活动面板 | vitest「placement=silent 分屏落位…」 |
+| 不恢复面板选中标签 | vitest「replayed 启动落位…」 |
+
+存活 1 个：`handle_control_ws` 收到 `UplinkOutcome::Close` 时 `continue` 而不是 `break`。真实 WS 测试里写端一直在排空定向队列，构造不出「welcome 入不了队」。判定逻辑（返回 `Close`、撤销登记）由上面的单元测试锁住，服务器循环里只剩一行 `=> break`。
 
 ---
+
+#### 第二轮 Codex 复审（2026-12-14，MERGEABLE）
+
+- 原 must-fix（排队中已撤回 / 超时的调用仍被发出）确认修复；取消通道名额无泄漏（pending 移除与取消计数同锁，断线清零）。
+- **S8 前必须解决（should-fix）**：出队后超时竞态。剩 100 ms 的调用已序列化，随后 socket 写或桌面端读卡住 3 s；daemon 在 2 s 宽限后向调用方报超时，桌面端之后先收到 `uiCall` 再收到 `uiCancel`，仍会以新的 100 ms 预算执行。相对截止时间解决了时钟偏差，但解决不了传输延迟。今天不可达：生产中没有 daemon 调用方，`host=auto` 时桌面端 dispatcher 也返回 `uiBusy`。S8 需要的保证可选：桌面端执行前的确认握手，或调用方以「可能已执行」处理超时（幂等 / 结果对账）。
+- 已完成 id 表是 FIFO 而非 LRU；淘汰后理论上可重放旧的已取消 id，但当前 daemon id 唯一、不重试、连接有序，不可达。S8 若引入重试须改为带代际的去重。
 
 ## 9. 已拍板的问题
 

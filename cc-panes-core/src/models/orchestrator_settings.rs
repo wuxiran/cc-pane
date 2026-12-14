@@ -33,6 +33,10 @@ pub struct OrchestratorSettings {
     /// 开与关都**不拦截**任何编排行为；开启只把租约冲突提到 warn。S4 / S8 起才按它放行 / 拦截。
     #[serde(default)]
     pub lease_enforce: bool,
+    /// 编排宿主（docs/123 §8 S7 / S8）。`"desktop"`（默认）：桌面自己当宿主，行为同今天；
+    /// `"auto"`：桌面经 control WS 注册成 UI 提供者，由选举决定宿主。
+    #[serde(default = "default_orchestrator_host")]
+    pub host: String,
 }
 
 impl Default for OrchestratorSettings {
@@ -43,6 +47,7 @@ impl Default for OrchestratorSettings {
             follow_agent_launch: false,
             leader_reviews_worker_permissions: false,
             lease_enforce: false,
+            host: default_orchestrator_host(),
         }
     }
 }
@@ -52,7 +57,21 @@ impl OrchestratorSettings {
         if !matches!(self.bind_mode.as_str(), "auto" | "loopback" | "all") {
             self.bind_mode = default_orchestrator_bind_mode();
         }
+        if !matches!(self.host.as_str(), ORCHESTRATOR_HOST_DESKTOP | "auto") {
+            self.host = default_orchestrator_host();
+        }
     }
+
+    /// 桌面是否自己当编排宿主（不注册 UI 提供者）。
+    pub fn desktop_is_host(&self) -> bool {
+        self.host == ORCHESTRATOR_HOST_DESKTOP
+    }
+}
+
+const ORCHESTRATOR_HOST_DESKTOP: &str = "desktop";
+
+fn default_orchestrator_host() -> String {
+    ORCHESTRATOR_HOST_DESKTOP.to_string()
 }
 
 fn default_orchestrator_bind_mode() -> String {
@@ -71,6 +90,8 @@ mod tests {
         assert!(!parsed.allow_mcp_yolo_profiles);
         assert!(!parsed.follow_agent_launch);
         assert!(!parsed.lease_enforce);
+        assert_eq!(parsed.host, "desktop");
+        assert!(parsed.desktop_is_host());
     }
 
     #[test]
@@ -82,6 +103,21 @@ mod tests {
         assert!(serde_json::to_string(&parsed)
             .unwrap()
             .contains("\"leaseEnforce\":true"));
+    }
+
+    #[test]
+    fn orchestrator_host_round_trips_and_invalid_values_fall_back_to_desktop() {
+        assert!(OrchestratorSettings::default().desktop_is_host());
+
+        let auto: OrchestratorSettings = serde_json::from_str(r#"{"host":"auto"}"#).unwrap();
+        assert!(!auto.desktop_is_host());
+        assert!(serde_json::to_string(&auto)
+            .unwrap()
+            .contains(r#""host":"auto""#));
+
+        let mut bogus: OrchestratorSettings = serde_json::from_str(r#"{"host":"daemon"}"#).unwrap();
+        bogus.merge_missing_defaults();
+        assert_eq!(bogus.host, "desktop");
     }
 
     #[test]
