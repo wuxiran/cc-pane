@@ -166,6 +166,9 @@ impl OrchestratorControl {
                     return UplinkOutcome::Close;
                 }
             }
+            ControlUplink::UiAccept(accept) => {
+                self.providers.on_accept(conn.conn_id, accept);
+            }
             ControlUplink::UiResult(result) => {
                 self.providers.on_result(conn.conn_id, result);
             }

@@ -39,6 +39,12 @@ pub mod capabilities {
     pub const WORKFLOW_LEASE_V1: &str = "workflow_lease_v1";
     /// 桌面认识 `orchestratorEvent` 下行，会按原事件名转成本地事件。
     pub const ORCHESTRATOR_EVENT_V1: &str = "orchestrator_event_v1";
+    /// 执行握手（docs/123 §4.2「执行握手」）：`uiCall` → `uiAccept` → `uiGo` / `uiCancel`，
+    /// 桌面只在收到 `uiGo` 后执行。hello 与 welcome **双方都声明**才算协商成功：
+    /// - daemon 拒绝没声明它的桌面（welcome `accepted = false`），从不等旧桌面的 `uiAccept`；
+    /// - 桌面在 welcome 没声明它时（旧 daemon）对每个 `uiCall` 立刻回 `uiBusy`，
+    ///   从不等旧 daemon 的 `uiGo`，也不在没有握手的情况下执行。
+    pub const UI_CALL_HANDSHAKE_V1: &str = "ui_call_handshake_v1";
 }
 
 /// UI 工具转发失败时返回给 MCP 调用方的错误码（docs/123 §4.2）。
@@ -51,8 +57,12 @@ pub mod codes {
     pub const DESKTOP_BUSY: &str = "DESKTOP_BUSY";
     /// 调用途中连接断开。结果未知（`browser_click` 之类不幂等），不自动重试。
     pub const DESKTOP_DISCONNECTED: &str = "DESKTOP_DISCONNECTED";
-    /// 超过 `deadline + 宽限` 仍没有结果。
+    /// 调用在接单窗口内没拿到 `uiGo`。**保证没有执行**：daemon 报出它之后，
+    /// 桌面对这个调用只会收到 `uiCancel`，永远收不到 `uiGo`。
     pub const UI_CALL_TIMEOUT: &str = "UI_CALL_TIMEOUT";
+    /// 已经放行（`uiGo`）但在执行期限 + 宽限内没有结果，或桌面执行到期放弃。
+    /// **可能已经执行**（部分或全部），调用方必须按结果未知处理，不能当成没执行而重试。
+    pub const UI_CALL_EXECUTION_TIMEOUT: &str = "UI_CALL_EXECUTION_TIMEOUT";
     /// 桌面执行了工具但工具本身报错（`uiResult.ok = false` 且没带错误体时的兜底码）。
     pub const UI_TOOL_FAILED: &str = "UI_TOOL_FAILED";
 }

@@ -280,7 +280,10 @@ fn hello(control: &OrchestratorControl, conn: &ControlConnection, orchestrator_p
     let text = ControlUplink::UiProviderHello(UiProviderHello {
         protocol: 1,
         instance_id: format!("app-test-{}", conn.conn_id),
-        capabilities: vec!["ui_provider_v1".to_string()],
+        capabilities: vec![
+            "ui_provider_v1".to_string(),
+            cc_panes_api::control::capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+        ],
         orchestrator_protocol,
         app_version: "test".to_string(),
         bridge_endpoint: None,

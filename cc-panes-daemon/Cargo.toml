@@ -25,6 +25,9 @@ parking_lot = "0.12"
 
 [dev-dependencies]
 cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }
+# test-util：`#[tokio::test(start_paused = true)]` + `time::advance`，UI 调用握手的竞态测试
+# 用虚拟时钟精确推进到接单窗口 / 执行期限的边界，不靠 sleep。
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.27"
 tower = "0.5"
 tempfile = "3"
