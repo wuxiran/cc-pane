@@ -39,7 +39,7 @@ struct Migration {
 /// V48 = workflows / workflow_stages / workflow_tasks（多阶段持久工作流，docs/114）
 /// V49 = mesh_peers（Bot 组网对端地址候选，docs/112 §5）
 /// V50 = usage 活跃度：usage_stats.turn_count + usage_model_stats + usage_sessions
-/// V51 = workflow_tasks.claim_generation / claimed_at（claim 世代 CAS 与陈旧判定，docs/121 3.1b）
+/// V51 = workflow_tasks.claim_generation / claimed_at / receipt_binding_id（claim 世代 CAS、陈旧判定、持久回执，docs/121 3.1b）
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -1370,14 +1370,16 @@ const MIGRATIONS: &[Migration] = &[
         ",
     },
     // V51：workflow claim 世代（docs/121 3.1b）。claim_generation 每次 claim / 续期 +1，
-    // 所有结算按它做 CAS；claimed_at 只用来判断陈旧。只加列，旧代码照常读写；
+    // 所有结算按它做 CAS；claimed_at 只用来判断陈旧；receipt_binding_id 在启动会话之前
+    // 写下回执绑定，之后不再改，恢复先认它。只加列，旧代码照常读写；
     // 存量 claimed 行以 updated_at 作为 claimed_at（等同 3.1b 之前的取值）。
     Migration {
         version: 51,
-        description: "workflow task claim generation and claimed_at",
+        description: "workflow task claim generation, claimed_at and receipt binding",
         up_sql: "
             ALTER TABLE workflow_tasks ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE workflow_tasks ADD COLUMN claimed_at TEXT;
+            ALTER TABLE workflow_tasks ADD COLUMN receipt_binding_id TEXT;
             UPDATE workflow_tasks SET claimed_at = updated_at
              WHERE status = 'claimed' AND claimed_at IS NULL;
         ",
@@ -2276,31 +2278,52 @@ mod tests {
         )
         .unwrap();
 
-        for pass in 1..=2 {
-            if pass == 2 {
-                // Replay V51 over its own columns: each ALTER is skipped, nothing is lost.
-                conn.execute("DELETE FROM schema_migrations WHERE version = 51", [])
-                    .unwrap();
-            }
-            Database::run_migrations(&conn).unwrap_or_else(|e| panic!("pass {pass}: {e}"));
-            assert_eq!(
-                Database::get_current_version(&conn).unwrap(),
-                MIGRATIONS.last().unwrap().version
-            );
-            let read = |key: &str| -> (i64, Option<String>) {
-                conn.query_row(
-                    "SELECT claim_generation, claimed_at FROM workflow_tasks WHERE task_key = ?1",
-                    [key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap()
-            };
-            assert_eq!(
-                read("claimed"),
-                (0, Some("2026-01-01T00:00:00+00:00".to_string()))
-            );
-            assert_eq!(read("pending"), (0, None));
-        }
+        type Row = (i64, Option<String>, Option<String>);
+        let read = |key: &str| -> Row {
+            conn.query_row(
+                "SELECT claim_generation, claimed_at, receipt_binding_id FROM workflow_tasks
+                 WHERE task_key = ?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        Database::run_migrations(&conn).unwrap();
+        assert_eq!(
+            Database::get_current_version(&conn).unwrap(),
+            MIGRATIONS.last().unwrap().version
+        );
+        assert_eq!(
+            read("claimed"),
+            (0, Some("2026-01-01T00:00:00+00:00".to_string()), None)
+        );
+        assert_eq!(read("pending"), (0, None, None));
+
+        // Values written after V51 survive a replay over its own columns (each
+        // ALTER is skipped; the backfill only fills a missing claimed_at).
+        conn.execute(
+            "UPDATE workflow_tasks SET claim_generation = 7,
+                claimed_at = '2026-03-03T03:03:03+00:00', receipt_binding_id = 'child'
+             WHERE task_key = 'claimed'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version = 51", [])
+            .unwrap();
+        Database::run_migrations(&conn).unwrap();
+        assert_eq!(
+            Database::get_current_version(&conn).unwrap(),
+            MIGRATIONS.last().unwrap().version
+        );
+        assert_eq!(
+            read("claimed"),
+            (
+                7,
+                Some("2026-03-03T03:03:03+00:00".to_string()),
+                Some("child".to_string())
+            )
+        );
+        assert_eq!(read("pending"), (0, None, None));
     }
 
     #[test]
