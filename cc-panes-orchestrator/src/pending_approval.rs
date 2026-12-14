@@ -14,7 +14,7 @@
 use cc_panes_core::services::terminal_service::SessionStatus;
 
 /// Rendered rows inspected from the bottom of the screen.
-pub(crate) const APPROVAL_SCAN_LINES: usize = 40;
+pub const APPROVAL_SCAN_LINES: usize = 40;
 const MAX_PROMPT_CHARS: usize = 200;
 
 const QUESTION_MARKERS: &[&str] = &[
@@ -41,7 +41,7 @@ fn strip_frame(line: &str) -> &str {
 
 /// Returns the visible approval question, if the bottom of the rendered screen
 /// currently shows an approval dialog.
-pub(crate) fn detect_pending_approval(lines: &[String]) -> Option<String> {
+pub fn detect_pending_approval(lines: &[String]) -> Option<String> {
     let start = lines.len().saturating_sub(APPROVAL_SCAN_LINES);
     let window = &lines[start..];
     let lowered: Vec<String> = window.iter().map(|line| line.to_lowercase()).collect();
@@ -64,7 +64,7 @@ pub(crate) fn detect_pending_approval(lines: &[String]) -> Option<String> {
 
 /// Only live, non-blocked states can be hiding a dialog. `waitingInput` is already
 /// correct; `exited` / `error` must never be upgraded.
-pub(super) fn status_may_hide_approval(status: SessionStatus) -> bool {
+pub fn status_may_hide_approval(status: SessionStatus) -> bool {
     !matches!(
         status,
         SessionStatus::WaitingInput | SessionStatus::Exited | SessionStatus::Error
