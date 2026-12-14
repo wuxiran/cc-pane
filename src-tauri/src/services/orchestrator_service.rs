@@ -58,6 +58,11 @@ mod launch;
 #[cfg(test)]
 #[path = "orchestrator_service/session/launch_paths_tests.rs"]
 mod launch_paths_tests;
+#[path = "orchestrator_service/session/launch_ports.rs"]
+mod launch_ports;
+#[cfg(test)]
+#[path = "orchestrator_service/session/launch_ports_tests.rs"]
+mod launch_ports_tests;
 #[path = "orchestrator_service/admin/launch_profile_tools.rs"]
 mod launch_profile_tools;
 #[path = "orchestrator_service/session/launch_prompt.rs"]
@@ -95,8 +100,6 @@ pub(crate) mod ports;
 #[cfg(test)]
 #[path = "orchestrator_service/refactor_guard_tests.rs"]
 mod refactor_guard_tests;
-#[path = "orchestrator_service/replay_account.rs"]
-mod replay_account;
 #[path = "orchestrator_service/collaboration/reports.rs"]
 mod reports;
 #[path = "orchestrator_service/transport/rest_hooks.rs"]
@@ -183,6 +186,7 @@ mod workflow_tools;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use dispatch::*;
 use launch::*;
+use launch_ports::*;
 use launch_prompt::*;
 use launch_service::*;
 use launch_spec::*;
@@ -216,11 +220,13 @@ use crate::models::task_binding::{
 use crate::models::todo::{
     CreateTodoRequest, TodoPriority, TodoQuery, TodoScope, TodoStatus, UpdateTodoRequest,
 };
+#[cfg(test)]
+use crate::models::WslLaunchInfo;
 use crate::models::{
     CliTool, LaunchProfile, LaunchProfileDraft, LaunchProfileMcpMode, LaunchProfileMcpPolicy,
     LaunchProfilePreviewRequest, LaunchProfileResolution, LaunchProfileSkillMode,
     LaunchProfileSkillPolicy, LaunchProviderSelection, SshConnectionInfo, Workspace,
-    WorkspaceLaunchEnvironment, WslLaunchInfo,
+    WorkspaceLaunchEnvironment,
 };
 use crate::services::rest_rate_limit::{RestEndpoint, RestRateLimiter};
 use crate::services::{
@@ -240,7 +246,9 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use cc_cli_adapters::{normalize_cli_command, CliToolRegistry, CORE_MCP_TOOLS};
+#[cfg(test)]
+use cc_cli_adapters::CliToolRegistry;
+use cc_cli_adapters::{normalize_cli_command, CORE_MCP_TOOLS};
 use cc_memory::models::{
     MemoryCategory, MemoryQuery, MemoryScope, StoreMemoryRequest, UpdateMemoryRequest,
 };
@@ -266,7 +274,7 @@ use cc_panes_core::services::{
 };
 use cc_panes_core::services::{PipeEventRequest, PipeEventService};
 use cc_panes_core::utils::orchestrator_manifest;
-use cc_panes_core::utils::{mint_birth_anchors, project_identity_key, simplify_path_str};
+use cc_panes_core::utils::{mint_birth_anchors, simplify_path_str};
 use rmcp::{
     handler::server::router::tool::ToolRouter,
     handler::server::wrapper::Parameters,
@@ -277,6 +285,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -286,55 +295,7 @@ use tracing::{debug, error, info, warn};
 
 // ============ 数据模型 ============
 
-/// 前端事件 payload
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorLaunchEvent {
-    pub task_id: String,
-    pub session_id: String,
-    pub project_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub launch_cwd: Option<String>,
-    pub project_id: String,
-    pub workspace_name: Option<String>,
-    pub provider_id: Option<String>,
-    /// 实际用的供应商账号；前端 tab 原样记下，之后恢复 / 续接回到同一个账号。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_id: Option<String>,
-    pub provider_selection: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub launch_profile_id: Option<String>,
-    pub workspace_path: Option<String>,
-    pub title: Option<String>,
-    pub resume_id: Option<String>,
-    pub pane_id: Option<String>,
-    pub layout_id: Option<String>,
-    pub layout_name: Option<String>,
-    /// 出生锚点：本次派发**预先分配**的 tab / terminal-pane id，前端必须原样采用
-    /// （不要自己 `generateId`）。它们已写进 daemon 的不可变出生凭证，两侧一致
-    /// 才能让会话在 app 重启后被自动接管；前端另起 id 会让凭证锚点对不上真实窗格。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tab_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub terminal_pane_id: Option<String>,
-    pub cli_tool: Option<String>,
-    pub runtime_kind: String,
-    pub runtime_source: String,
-    pub notice: Option<String>,
-    pub wsl: Option<WslLaunchInfo>,
-    pub ssh: Option<SshConnectionInfo>,
-    /// 新会话落位方式：`"beside"`（默认，调用者 pane 旁边分屏）| `"tab"`（调用者 pane 标签页）。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub placement: Option<String>,
-    /// 调用方（caller）所在 PTY 会话 id。
-    /// 仅当本次 launch_task 由某个已知 Claude 实例发起、且能解析出其 launchId
-    /// 时才会被设置；前端据此在已有 tab 中找到父 tab，给新建 tab 设置
-    /// `parentTabId`，从而渲染层级编号 `#N.M`。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_session_id: Option<String>,
-}
+pub use cc_panes_core::services::session_launch::OrchestratorLaunchEvent;
 
 /// 文件浏览器导航事件
 #[derive(Debug, Clone, Serialize)]
@@ -729,14 +690,9 @@ impl McpToolHandler {
 
 // ============ 路径白名单 ============
 
-/// Canonical project identity key used by registration and runtime lookups.
-fn normalize_path(p: &str) -> String {
-    project_identity_key(p)
-}
-
-fn registered_path_matches(registered: &str, requested: &str) -> bool {
-    normalize_path(registered) == normalize_path(requested)
-}
+use cc_panes_core::services::session_launch::{
+    normalize_path, project_path_is_registered, registered_path_matches,
+};
 
 fn mark_project_path_seen(seen: &mut HashSet<String>, path: &str) -> bool {
     seen.insert(normalize_path(path))
@@ -744,30 +700,7 @@ fn mark_project_path_seen(seen: &mut HashSet<String>, path: &str) -> bool {
 
 /// 检查项目路径是否在已注册列表中（DB 项目 + 工作空间项目）
 fn is_project_registered(state: &AppState, path: &str) -> bool {
-    // 1. 查 DB projects 表
-    if let Ok(projects) = state.project_service.list_projects() {
-        if projects
-            .iter()
-            .any(|p| registered_path_matches(&p.path, path))
-        {
-            return true;
-        }
-    }
-
-    // 2. 查工作空间项目
-    if let Ok(workspaces) = state.workspace_service.list_workspaces() {
-        for ws in &workspaces {
-            if ws
-                .projects
-                .iter()
-                .any(|p| registered_path_matches(&p.path, path))
-            {
-                return true;
-            }
-        }
-    }
-
-    false
+    project_path_is_registered(&state.project_service, &state.workspace_service, path)
 }
 
 #[cfg(test)]

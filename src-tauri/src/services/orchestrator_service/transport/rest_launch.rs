@@ -120,7 +120,7 @@ pub(super) async fn handle_launch_task(
     }
 
     // 校验、建会话、记账与 launch 事件都在共享管线里；REST 没有调用方 launchId，父信息留空。
-    match LaunchService::new(&state)
+    match desktop_launch_service(&state)
         .launch(LaunchSpec::from_rest(req))
         .await
     {
