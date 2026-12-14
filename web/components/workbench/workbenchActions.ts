@@ -26,6 +26,15 @@ export function markSeen(sessionId: string): void {
   void workbenchService.markSeen(sessionId).catch(() => undefined);
 }
 
+/** 给 `openTerminal` 的 `onLaunchId`：把这次启动登记到卡上（10 分钟认领仍是兜底）。 */
+export function bindLaunchToTask(taskId: string): (launchId: string) => void {
+  return (launchId) => {
+    void workbenchService.expectLaunch(taskId, launchId).catch((error) => {
+      console.warn("[workbench] expect launch failed:", error);
+    });
+  };
+}
+
 /**
  * 会话都关了：用最近一个可续接的会话 resume；没有就在原项目里用同一个 CLI 开新会话。
  * 还没开始过的手建卡：先重开认领窗口，新会话提交第一句话时认领这张卡（而不是另建一张）。
@@ -47,6 +56,7 @@ export async function continueTask(thread: TaskThread, openTerminal: OpenTermina
     workspaceName: thread.project.workspace ?? undefined,
     cliTool,
     resumeId: resumable?.resumeId ?? undefined,
+    onLaunchId: bindLaunchToTask(thread.id),
   });
   useActivityBarStore.getState().setAppViewMode("panes");
   return "resumed";

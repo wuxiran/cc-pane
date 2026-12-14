@@ -384,6 +384,11 @@ export interface OpenTerminalOptions {
   adapterOptions?: LaunchAdapterOptions;
   /** 续接时即使这个对话已有 PTY 在跑也新开一份（默认会改为打开在跑的那个）。 */
   forceNewResume?: boolean;
+  /**
+   * 真的开了新终端时回调这次启动的 launch id（续接到已在跑的 PTY 时不回调）。
+   * 工作台用它把从卡上开的会话精确挂到那张卡上。
+   */
+  onLaunchId?: (launchId: string) => void;
 }
 
 /** 终端输出事件 */

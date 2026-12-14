@@ -27,7 +27,7 @@ import { WorkbenchTimeline } from "./WorkbenchTimeline";
 import { WorkbenchSwitchGraph } from "./WorkbenchSwitchGraph";
 import { useTaskOperations } from "./useTaskOperations";
 import { stateColor } from "./stateStyle";
-import { takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 
 export type WorkbenchViewMode = "canvas" | "timeline" | "switch";
@@ -99,12 +99,13 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
     if (at) model.reserveSlot(created.id, at);
     setSelectedTaskId(created.id);
     if (initialPrompt) {
-      // 启动的会话提交第一句话时，同项目同 CLI 的这张卡会被它认领（后端 claimable_task）。
+      // 这次启动登记到卡上，新会话一出现就挂过来；同项目同 CLI 认领是兜底。
       onOpenTerminal({
         path: request.projectPath,
         workspaceName: request.workspaceName,
         cliTool: request.pendingCli,
         initialPrompt,
+        onLaunchId: bindLaunchToTask(created.id),
       });
     }
   };

@@ -10,6 +10,8 @@ use crate::services::terminal_service::SessionStatus;
 
 /// 接入时在脉络里记一笔（前端按 code 本地化）。
 pub const ADOPTED_CODE: &str = "adopted";
+/// 从卡上开的终端挂上了这张卡。
+pub const SESSION_STARTED_CODE: &str = "session_started";
 
 impl WorkbenchService {
     /// 对账一次，返回新接入会话所在的任务 id（去重）。没有新接入时不发变更事件。
@@ -56,8 +58,10 @@ impl WorkbenchService {
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty());
-        // 还没说过话的会话等它的第一句 hook 再建卡（docs/118 §4）；worker 跟着 binding 归队。
-        if prompt.is_none() && context.binding.is_none() {
+        // 还没说过话的会话等它的第一句 hook 再建卡（docs/118 §4）；worker 跟着 binding 归队；
+        // 从卡上开的终端直接挂上那张卡。
+        let launched_from_card = self.expects_launch(&context, now);
+        if prompt.is_none() && context.binding.is_none() && !launched_from_card {
             return Ok(None);
         }
         let task_id = self.resolve_task_for_new_session(session_id, &context, prompt, None, now)?;
@@ -99,13 +103,18 @@ impl WorkbenchService {
                 Some(session_id),
             )?;
         }
+        let code = if launched_from_card {
+            SESSION_STARTED_CODE
+        } else {
+            ADOPTED_CODE
+        };
         self.add_event(
             &task_id,
             now,
             "step",
             "system",
             "",
-            Some(ADOPTED_CODE),
+            Some(code),
             Some(session_id),
         )?;
         Ok(Some(task_id))

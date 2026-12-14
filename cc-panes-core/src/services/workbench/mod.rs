@@ -8,12 +8,15 @@
 //! 输出：[`WorkbenchService::list_threads`] / [`WorkbenchService::get_thread`]，状态实时推导、不存。
 pub mod digest;
 mod env;
+mod launches;
 mod ops;
 mod reconcile;
 mod signals;
 pub mod state;
 pub mod thread;
 
+#[cfg(test)]
+mod launches_tests;
 #[cfg(test)]
 mod reconcile_tests;
 #[cfg(test)]
@@ -36,6 +39,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use thread::Snapshot;
 
 pub use env::{is_agent_cli, StandardWorkbenchEnvironment, StatusSource};
+pub use launches::EXPECTED_LAUNCH_TTL_MINUTES;
 
 /// 自动建任务时标题取 prompt 前多少字（docs/118 §4）。
 pub const AUTO_TITLE_CHARS: usize = 40;
@@ -54,6 +58,8 @@ pub struct SessionContext {
     pub workspace_name: Option<String>,
     pub resume_id: Option<String>,
     pub binding: Option<BindingContext>,
+    /// 这次启动的 launch id（launch_history 每次启动一行，列名叫 project_id）
+    pub launch_id: Option<String>,
 }
 
 /// 会话挂着的编排记录。
@@ -99,6 +105,8 @@ pub struct WorkbenchService {
     write_lock: Mutex<()>,
     /// 会话 → 上次 fallback 摘要时间（60 秒防抖）
     digest_at: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// 从卡上开的终端：launch id → (任务, 登记时间)。新会话按它精确归位。
+    expected_launches: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
 }
 
 fn now_string(now: DateTime<Utc>) -> String {
@@ -149,6 +157,7 @@ impl WorkbenchService {
             emitter: RwLock::new(Arc::new(NoopEmitter)),
             write_lock: Mutex::new(()),
             digest_at: Mutex::new(HashMap::new()),
+            expected_launches: Mutex::new(HashMap::new()),
         }
     }
 

@@ -33,6 +33,12 @@ impl FakeEnv {
         entry.binding = Some(binding);
     }
 
+    pub(super) fn launched_as(&self, session: &str, launch_id: &str) {
+        let mut map = self.contexts.lock().unwrap();
+        let entry = map.get_mut(session).expect("context first");
+        entry.launch_id = Some(launch_id.to_string());
+    }
+
     pub(super) fn history(&self, session: &str, history: SessionHistory) {
         self.histories
             .lock()

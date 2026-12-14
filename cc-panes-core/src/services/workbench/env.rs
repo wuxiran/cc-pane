@@ -120,12 +120,17 @@ impl WorkbenchEnvironment for StandardWorkbenchEnvironment {
                 todo_id: binding.todo_id.clone(),
             }
         });
+        let launch_id = launch
+            .as_ref()
+            .map(|record| record.project_id.clone())
+            .filter(|id| !id.is_empty());
         Some(SessionContext {
             cli_tool,
             project_path,
             workspace_name,
             resume_id,
             binding,
+            launch_id,
         })
     }
 

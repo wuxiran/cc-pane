@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { continueTask, openWorkbench, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, continueTask, openWorkbench, takeMeThere } from "./workbenchActions";
 
 const focusNotificationSession = vi.fn<(sessionId: string) => Promise<boolean>>();
 vi.mock("@/components/notifications/notificationActions", () => ({
@@ -27,6 +27,26 @@ describe("workbenchActions", () => {
     expect(mockInvoke).toHaveBeenCalledWith("workbench_update_task", { id: "m", request: { pendingCli: "codex" } });
     expect(openTerminal).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo/alpha", cliTool: "codex", resumeId: undefined }));
     expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+  });
+
+  it("从卡上开的终端把 launch id 登记到这张卡", async () => {
+    const openTerminal = vi.fn();
+    const thread = makeThread({ id: "m", pendingCli: "claude", sessions: [] });
+    await continueTask(thread, openTerminal);
+    const onLaunchId = openTerminal.mock.calls[0]?.[0]?.onLaunchId as (id: string) => void;
+    expect(onLaunchId).toBeTypeOf("function");
+    onLaunchId("launch-abc");
+    expect(mockInvoke).toHaveBeenCalledWith("workbench_expect_launch", { taskId: "m", launchId: "launch-abc" });
+  });
+
+  it("登记失败只记日志", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockInvoke.mockRejectedValueOnce(new Error("gone"));
+    bindLaunchToTask("x")("launch-1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("会话都关了：用最近的 main 会话 resume，不再走认领", async () => {

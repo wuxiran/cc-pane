@@ -74,6 +74,11 @@ export function useOpenTerminal(): (opts: OpenTerminalOptions) => void {
       function launch() {
         const projectId = `proj-${crypto.randomUUID()}`;
         const launchId = `launch-${crypto.randomUUID()}`;
+        try {
+          opts.onLaunchId?.(launchId);
+        } catch (error) {
+          console.error("[open-terminal] onLaunchId callback failed:", error);
+        }
         const workspaceSnapshotId = opts.workspaceSnapshotId ?? `ws-snapshot-${crypto.randomUUID()}`;
         const targetScope = ssh?.machineId
           ? sshMachineLayoutScope(ssh.machineId)

@@ -40,6 +40,11 @@ export const workbenchService = {
     return invoke<string[]>("workbench_reconcile");
   },
 
+  /** 从卡上开了一个终端：登记这次启动，新会话第一次出现就归到这张卡。 */
+  expectLaunch(taskId: string, launchId: string): Promise<void> {
+    return invoke<void>("workbench_expect_launch", { taskId, launchId });
+  },
+
   attachSession(taskId: string, sessionId: string): Promise<TaskThread> {
     return invoke<TaskThread>("workbench_attach_session", { taskId, sessionId });
   },

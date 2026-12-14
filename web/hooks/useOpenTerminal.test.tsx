@@ -59,6 +59,35 @@ describe("useOpenTerminal host path guard", () => {
     expect(recorded?.[8]).toBe("/worktree");
   });
 
+  it("onLaunchId 拿到的就是写进标签与启动记录的那个 launch id", () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const add = vi.spyOn(historyService, "add").mockResolvedValue(1);
+    vi.spyOn(localHistoryService, "initProjectHistory").mockResolvedValue(undefined);
+    const openProject = vi.fn();
+    usePanesStore.setState({ openProject } as never);
+    const onLaunchId = vi.fn();
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/repo", cliTool: "claude", onLaunchId }));
+    expect(onLaunchId).toHaveBeenCalledTimes(1);
+    const launchId = onLaunchId.mock.calls[0]?.[0];
+    expect(launchId).toMatch(/^launch-/);
+    expect(openProject).toHaveBeenCalledWith(expect.objectContaining({ launchId }));
+    expect(add.mock.calls[add.mock.calls.length - 1]?.[0]).toBe(launchId);
+  });
+
+  it("onLaunchId 抛错不挡开终端", () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    vi.spyOn(historyService, "add").mockResolvedValue(1);
+    vi.spyOn(localHistoryService, "initProjectHistory").mockResolvedValue(undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const openProject = vi.fn();
+    usePanesStore.setState({ openProject } as never);
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/repo", cliTool: "claude", onLaunchId: () => { throw new Error("boom"); } }));
+    expect(openProject).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalled();
+  });
+
   it("consumes a worktree launch without letting workspace ownership override its actual cwd", () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     const add = vi.spyOn(historyService, "add").mockResolvedValue(1);

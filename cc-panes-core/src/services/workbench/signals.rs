@@ -72,6 +72,12 @@ impl WorkbenchService {
         follows: Option<(&WorkbenchTaskSession, TaskSplit)>,
         now: DateTime<Utc>,
     ) -> AppResult<String> {
+        // 0. 这个终端就是从某张卡上开的：直接归位（最强的意图）。
+        if follows.is_none() {
+            if let Some(task_id) = self.take_expected_launch(context, now)? {
+                return Ok(task_id);
+            }
+        }
         let segments = self.repo.list_sessions()?;
         // 1. 编排：worker 归到 leader 所在任务；同一个 binding 的会话归到一起。
         if let Some(binding) = &context.binding {

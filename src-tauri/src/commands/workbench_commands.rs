@@ -114,3 +114,13 @@ pub async fn workbench_reconcile(
 ) -> AppResult<Vec<String>> {
     blocking(&service, |svc| svc.reconcile_live()).await
 }
+
+/// 从卡上开了一个终端：登记 launch id，新会话第一次出现就归到这张卡。
+#[tauri::command]
+pub async fn workbench_expect_launch(
+    service: State<'_, Arc<WorkbenchService>>,
+    task_id: String,
+    launch_id: String,
+) -> AppResult<()> {
+    blocking(&service, move |svc| svc.expect_launch(&task_id, &launch_id)).await
+}

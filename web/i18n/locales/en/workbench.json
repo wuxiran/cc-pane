@@ -119,7 +119,8 @@
     "reopened": "Reopened",
     "parent_set": "Parent set",
     "parent_cleared": "Detached from parent",
-    "adopted": "Picked up an already-running session"
+    "adopted": "Picked up an already-running session",
+    "session_started": "Started a session from this card"
   },
   "timelineKinds": {
     "goal": "Goal",

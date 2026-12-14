@@ -119,7 +119,8 @@
     "reopened": "重新打开",
     "parent_set": "设了父任务",
     "parent_cleared": "脱离父任务",
-    "adopted": "接手了已经在跑的会话"
+    "adopted": "接手了已经在跑的会话",
+    "session_started": "从这张卡开了会话"
   },
   "timelineKinds": {
     "goal": "目标",
