@@ -225,6 +225,7 @@ fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
         db_access: Default::default(),
+        data_db_guard: Default::default(),
     };
     (state, root)
 }

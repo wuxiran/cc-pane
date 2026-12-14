@@ -803,6 +803,9 @@ pub async fn fs_read_file(
     Query(query): Query<FsPathQuery>,
 ) -> Result<Json<FileContent>, (StatusCode, String)> {
     state
+        .data_db_guard
+        .check_file(std::path::Path::new(&query.path))?;
+    state
         .filesystem_service
         .read_file(&query.path)
         .map(Json)
@@ -828,25 +831,30 @@ pub async fn search_project_contents(
     State(state): State<AppState>,
     Query(query): Query<FsSearchQuery>,
 ) -> Result<Json<ProjectContentSearchResult>, (StatusCode, String)> {
+    // 内容搜索会逐个打开文件：搜索根包含数据目录时跳过 data.db 系列文件。
+    let guard = state.data_db_guard.clone();
     state
         .filesystem_service
-        .search_project_contents(
+        .search_project_contents_skipping(
             &query.root,
             &query.query,
             ContentSearchLimits {
                 max_results: query.limit.unwrap_or(300).clamp(1, 300),
                 ..ContentSearchLimits::default()
             },
+            &|path| guard.is_data_db_file(path),
         )
         .map(Json)
         .map_err(service_error)
 }
 
 pub async fn fs_read_raw_file(
+    State(state): State<AppState>,
     Query(query): Query<FsPathQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     validate_path(&query.path).map_err(service_error)?;
     let file_path = std::path::Path::new(&query.path);
+    state.data_db_guard.check_file(file_path)?;
     let metadata = std::fs::metadata(file_path).map_err(service_error)?;
     if !metadata.is_file() {
         return Err((
@@ -881,6 +889,9 @@ pub async fn fs_write_file(
     Json(req): Json<FsWriteRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     state
+        .data_db_guard
+        .check_file(std::path::Path::new(&req.path))?;
+    state
         .filesystem_service
         .write_file(&req.path, &req.content)
         .map_err(service_error)?;
@@ -891,6 +902,9 @@ pub async fn fs_create_file(
     State(state): State<AppState>,
     Json(req): Json<FsCreateRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    state
+        .data_db_guard
+        .check_file(std::path::Path::new(&req.path))?;
     state
         .filesystem_service
         .create_file(&req.path)
@@ -903,6 +917,9 @@ pub async fn fs_create_directory(
     Json(req): Json<FsCreateRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     state
+        .data_db_guard
+        .check_file(std::path::Path::new(&req.path))?;
+    state
         .filesystem_service
         .create_directory(&req.path)
         .map_err(service_error)?;
@@ -914,6 +931,9 @@ pub async fn fs_delete_entry(
     Json(req): Json<FsDeleteRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     state
+        .data_db_guard
+        .check_tree(std::path::Path::new(&req.path))?;
+    state
         .filesystem_service
         .delete_entry(&req.path, req.permanent)
         .map_err(service_error)?;
@@ -924,6 +944,13 @@ pub async fn fs_rename_entry(
     State(state): State<AppState>,
     Json(req): Json<FsRenameRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    let source = std::path::Path::new(&req.old_path);
+    state.data_db_guard.check_tree(source)?;
+    if let Some(parent) = source.parent() {
+        state
+            .data_db_guard
+            .check_file(&parent.join(&req.new_name))?;
+    }
     state
         .filesystem_service
         .rename_entry(&req.old_path, &req.new_name)
@@ -935,6 +962,7 @@ pub async fn fs_copy_entry(
     State(state): State<AppState>,
     Json(req): Json<FsCopyMoveRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    check_copy_move(&state, &req)?;
     state
         .filesystem_service
         .copy_entry(&req.src, &req.dest_dir)
@@ -946,11 +974,24 @@ pub async fn fs_move_entry(
     State(state): State<AppState>,
     Json(req): Json<FsCopyMoveRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    check_copy_move(&state, &req)?;
     state
         .filesystem_service
         .move_entry(&req.src, &req.dest_dir)
         .map_err(service_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 复制 / 移动：源不能是（或包含）data.db 系列文件，落点不能是 data.db 系列文件。
+fn check_copy_move(state: &AppState, req: &FsCopyMoveRequest) -> Result<(), (StatusCode, String)> {
+    let source = std::path::Path::new(&req.src);
+    state.data_db_guard.check_tree(source)?;
+    if let Some(name) = source.file_name() {
+        state
+            .data_db_guard
+            .check_file(&std::path::Path::new(&req.dest_dir).join(name))?;
+    }
+    Ok(())
 }
 
 pub async fn fs_get_entry_info(

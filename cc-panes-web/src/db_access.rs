@@ -76,6 +76,9 @@ pub fn read_only_hint(reason: ReadOnlyReason) -> &'static str {
         ReadOnlyReason::VerificationFailed => {
             "cc-panes-web could not verify the data.db schema version; retrying"
         }
+        ReadOnlyReason::Switching => {
+            "cc-panes-web is switching data.db access right now; retry in a moment"
+        }
     }
 }
 
@@ -87,6 +90,7 @@ pub fn reason_label(reason: ReadOnlyReason) -> &'static str {
         ReadOnlyReason::NotWal => "notWal",
         ReadOnlyReason::FileNotWritable => "fileNotWritable",
         ReadOnlyReason::VerificationFailed => "verificationFailed",
+        ReadOnlyReason::Switching => "switching",
     }
 }
 
@@ -273,7 +277,7 @@ impl Inner {
     /// 不等待地取读锁（Codex S2b 第二轮 MEDIUM）：缓存检查和取锁之间，别的任务可能已经
     /// 发布「待只读」并让切换排上写锁；tokio 的 `RwLock` 写者优先，`read_owned().await`
     /// 会排在所有在途许可后面。所以这里只 `try_read_owned`，取不到就按只读拒绝
-    /// （切换正在进行），取到后再复查缓存。
+    /// （切换正在进行：缓存还是可写时原因报 `Switching`），取到后再复查缓存。
     fn try_permit(&self) -> Result<OwnedRwLockReadGuard<()>, FollowerStatus> {
         let cached = self.cached();
         if cached.access != FollowerAccess::ReadWrite {
@@ -283,7 +287,7 @@ impl Inner {
             let status = self.cached();
             return Err(match status.access {
                 FollowerAccess::ReadWrite => FollowerStatus {
-                    access: FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed),
+                    access: FollowerAccess::ReadOnly(ReadOnlyReason::Switching),
                     ..status
                 },
                 FollowerAccess::ReadOnly(_) => status,

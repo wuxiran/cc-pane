@@ -1463,6 +1463,7 @@ mod tests {
             output_mode: crate::state::TerminalOutputMode::Emitter,
             acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
             db_access: Default::default(),
+            data_db_guard: Default::default(),
         };
         (state, database)
     }

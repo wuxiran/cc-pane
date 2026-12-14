@@ -1659,7 +1659,7 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 - `WriteAllowed`：有写操作但不写 data.db（文件、进程、git、钥匙串、memory.db、转给桌面的 `ANY` 代理），只读时照常放行。`POST /api/usage-stats/input` 也在这里：它只累加内存里的增量，写库由受门控的后台 flush 做，写失败时增量保留。
 - `DbWrite`：经 `ProjectService`、`TodoService`、`SpecService`、`TaskBindingService`、`TaskVerificationService`（criteria、accept）、`LaunchHistoryService`、`LayoutSnapshotService`、`SessionRestoreService`、`RunnerService` 写库的非 GET 路由，外加 `POST /api/sessions`（#1）、`POST /api/sessions/{id}/adopt`（#2）、`POST /api/workspace-snapshots/{…}/restore`。`POST /api/task-bindings/{id}/verification/run` 不在这里：它只写数据目录下的证据文件，data.db 只读，所以是 `WriteAllowed`（复审前误归 `DbWrite`，一次检查会占许可 300–600 秒）。
 - `DbCacheRebuild`：`POST /api/usage-stats/refresh`、`POST /api/session-index/refresh`，重扫日志、写 data.db（会话索引、用量统计，以及 Pi / OMP 会话绑定到启动历史——后者是持久数据，不是缓存），耗时不定。只读时同样 503，放行后**不持路由许可**：扫描里每次写库各取一个短许可（与后台扫描同一套 `BackgroundWriteGate`），取不到（只读、待只读、正在切换）就停下；读日志、解析期间不持许可、不挡切换。
-- `DbWrite`、`DbCacheRebuild` 只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
+- `DbWrite`、`DbCacheRebuild` 只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed|switching","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
 - **deny-by-default**：查不到的「方法 + 模板」、没有 `MatchedPath`、不认识的方法（如 `OPTIONS`）一律按 `DbWrite`。新路由默认受限。
 - 穷举测试（`route_policy_tests.rs`）：从 `routes/mod.rs` 的 `build_router`、`fork_review.rs`、`task_verification.rs`（挂在 `/api` 下）源码里解析出全部 `.route(...)` 和链式方法（`get(a).post(b)`、带 `.layer(...)`、闭包 handler），与表做双向比对（缺的、多的、重复的）；另外断言其他路由模块和 `main.rs` / `web_auth.rs` / `ws_handler.rs` 里没有 `.route(` / `.nest(` / `.route_service(`，`src/routes/` 下新增的源文件必须登记进扫描清单，`build_router` 只有那一个 `/api` nest。运行时测试（`routes/db_read_only_tests.rs`）对表里**每一条** `DbWrite` 路由发真实请求，确认只读时都是 `503 DB_READ_ONLY`。
 - 分类依据：对每个 handler 做了调用闭包扫描（handler 及同模块被调函数里出现的持库服务），再人工核对 `WriteAllowed` 清单（工作空间 / 迁移 / git / 技能等服务不持有 `Database`）。
@@ -1677,9 +1677,20 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 
 - **仓储 follower 化**：web 的仓储改走 `follower_read` / `follower_write_tx`（或编排写入改由宿主代理，Q9），去掉 `open_companion` 这条普通连接。在那之前，可写期间 web 的写不受「事务内重查窗口」保护（见上「代价」）。
 - **#4 的 core 顺序问题**（桌面和 web 共有，不随 follower 出现，本步不改以保持桌面行为不变）：
-  - `SpecService::delete_spec`（`spec_service.rs` `delete_spec`）先删关联 Todo、再删文件（错误只记日志）、最后删库记录：库删除失败时文件已经没了。修法：先在事务里删库记录，提交后删文件；删文件失败留下孤儿文件（可补偿、可重放），而不是孤儿记录。
-  - `SpecService::archive_spec_file` 先 rename 到 `archived/`，再 `let _ =` 吞掉 `file_name` 更新的错误：库写失败时记录指向不存在的文件。修法：更新失败时把文件 rename 回去并返回错误；或先改库、提交后 rename、rename 失败时把库改回。
-  - `RunnerService::kill_instance` 先杀进程再 `mark_instance_exited`：记录失败时进程已死、库里仍是运行中。进程不能「先记录后杀」，只能补偿：记录失败时返回错误并让下一次端口 / 进程扫描（`refresh_port_claims`、`mark_exited_by_session`）把它对账成已退出。
+  - ~~`SpecService::delete_spec`（`spec_service.rs` `delete_spec`）先删关联 Todo、再删文件（错误只记日志）、最后删库记录：库删除失败时文件已经没了。~~ **已修**（`deb4d06a`）：`SpecRepository::delete_with_todo` 在一个事务里删记录和关联 Todo（含子任务），提交后才删文件；删文件失败只记日志、返回成功，留下孤儿文件而不是孤儿记录。测试 `spec_service::ordering_tests::delete_that_fails_in_the_database_keeps_the_file_and_the_todo`、`delete_leaves_an_orphan_file_rather_than_an_orphan_record`。
+  - ~~`SpecService::archive_spec_file` 先 rename 到 `archived/`，再 `let _ =` 吞掉 `file_name` 更新的错误：库写失败时记录指向不存在的文件。~~ **已修**（`deb4d06a`，Codex R1 后返工）。最终做法是「先改库、事务内挪文件、再提交」：
+    - `SpecRepository::update_then` 在一个事务里先 UPDATE（归档后的文件名、状态、`archived_at` 在同一条语句里），再挪文件，最后提交。UPDATE 写不进去时文件不动；挪文件失败就回滚。
+    - 事务从 UPDATE 起持写锁，spec 保存（`touch_then`）在同一个库上与它串行：进程内靠连接互斥，跨进程靠 SQLite 写锁。
+    - 只有「挪完之后 COMMIT 失败」才需要把文件挪回去。挪回去**绝不覆盖**（Codex R1 HIGH）：用 `hard_link`（目标已存在时原子地失败）再删归档名。原路径上已有新文件时（提交失败到挪回之间被重新保存、或被外部编辑器重建），保留归档文件、不动新文件，返回点名两条路径的错误并记日志。
+    - 不支持硬链接的文件系统退回「先查再 rename」，查和挪之间还有一个很小的窗口。
+    - 测试（`spec_service::ordering_tests`）：`archive_that_fails_in_the_database_leaves_the_file_in_place`；`archive_failing_after_the_rename_moves_the_file_back`；`archive_rollback_never_overwrites_a_recreated_original`，用测试注入点在挪完之后重建原文件并让提交前失败，断言新内容保留、归档副本还在、错误含两条路径。
+  - `RunnerService::kill_instance` 先杀进程再 `mark_instance_exited`：记录失败时进程已死、库里仍是运行中。**部分**：记录失败时报错这一条原来就有（`?`），本分支只补了测试 `runner_service::tests::kill_whose_exit_record_fails_returns_the_error`。对账需要 Alive/Gone/Unknown 三态 + 后代/监听端口确认 + 单事务 + PID 身份校验（重试 kill 的 PID 复用是既有问题），留给 S10。
+    - 曾试过「根进程不在就标成已退出」的对账（`refresh_port_claims` 和重试 kill 里），Codex R1（发现 2–6）否掉了，本分支已撤回。理由如下：
+      - 启动器（`npm`、shell 包装）先退出、子进程仍在监听端口时，会被误判成已退出。
+      - sysinfo 枚举失败（Windows 上常见）时返回「没有这个进程」，被当成「确认已死」，需要区分「未知」。
+      - 清端口登记和标成已退出分两次提交，中间失败会留下半截状态。
+      - `register_implicit_instance` 登记后立即刷新端口，对账若把它标成退出，返回给调用方的却仍是登记时的 Running。
+      - 重试 kill 按 `root_pid` 杀，PID 被复用时会杀错进程（既有问题，与对账无关，但对账依赖同一个 PID，需要身份校验，例如启动时间）。
   - spec 保存（`save_spec_content`）的独立 bug 已由 dev 上的 #262 修复，本分支合并时以 dev 为准。
 - **非路由的写者**：web 进程里除了上面两类后台任务，其他不经路由的写库路径（例如 in-process 终端后端、push 监视器只读不写）在只读期间会撞上 `query_only` 报错并记日志，不会提交；没有逐一改成看门。
 - `/ws/*` 的消息通道不经路由守卫（升级请求是 GET，归 `Read`）；目前 WS 消息只转发终端 I/O，不写 data.db。S10 若在 WS 上加写库消息，需要在消息层复用 `DbAccess::begin_write`。
@@ -1767,8 +1778,12 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 - `learn_root`（hook 上报新的会话根目录）也改成先取许可，但没有单独的测试和变异。
 
 第二轮之后仍留给 S10：
-- 文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。这些是用户主动操作的通用文件路由，不在随附打开路径上，本步没有拦。S10 可以让它们拒绝数据目录下的 `data.db*`。
-- `begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）；客户端拿到 503 后重试即可。
+- ~~文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。~~ **已修**（`deb4d06a`）：新增 `cc-panes-web/src/data_db_guard.rs`（`AppState::data_db_guard`，`main` 用数据目录构造，测试默认不保护）。`/api/fs/read|raw|write|create-file|create-directory` 拒绝目标，`delete|rename|copy|move` 拒绝源（是 data.db 系列文件或包含数据目录的目录），也拒绝落点（改名 / 复制 / 移动成 data.db 系列文件）；本地历史的 7 个带 `filePath` 的路由同样拒绝，统一回 `403`，正文以 `PROTECTED_DATA_DB:` 开头；内容搜索（`/api/fs/search/contents`）经 core 新增的 `search_project_contents_skipping` 跳过这些文件。判定方式：文件名不分大小写、所在目录与数据目录 (dev, inode) 相同；手动跟符号链接（含悬空链接，链接环按受保护处理）；链接数大于 1 的文件再比 (dev, inode) 认硬链接。Unix 上只 `lstat` / `stat` / `readlink`，复用 `db_open::same_identity`，**不打开目标**。Windows 上身份比较用 `same-file`，会开句柄（`LockFileEx` 按句柄计，不丢锁）。
+  - Codex R1 MEDIUM 曾促使先用大小、修改时间筛，再比身份。Codex R2 HIGH 指出这会漏掉真正的硬链接：两次 `stat` 之间 WAL 一追加，大小就变了。现在去掉了这层筛，任何会变的元数据都不参与判定。
+  - Unix：对每个普通文件直接比 (dev, inode)（只 `stat`，不开文件）。
+  - Windows：stable Rust 拿不到不开句柄的文件身份（`file_index`、`number_of_links` 都是 nightly），所以对每个普通文件都开句柄比，正确性优先，代价是内容搜索时多开句柄。
+  - 测试 `data_db_guard::tests::hard_link_is_recognised_whatever_the_size_or_mtime`（WAL 追加前后都认出）。顺序测试构造不出两次 `stat` 之间的竞态，所以另加源码守卫 `identity_decision_never_consults_mutable_metadata`，锁住「判定里不出现会变的元数据」。没拦的：`/api/fs/list`、`/api/fs/info`、`/api/fs/search/files` 只 `stat` / 列目录，不开文件；本地历史的整项目操作（`init`、`labels/restore` 等）仍靠 `HistoryService::set_protected_roots`，它只拒绝数据目录**内部**的项目，祖先目录（例如把家目录当项目）的监听快照没有拦。测试 `data_db_guard::tests` 6 个（含 data.db 权限 000 时硬链接照样认出）、`resources_tests::fs_routes_refuse_the_data_db_files`、`local_history_tests::local_history_file_routes_refuse_the_data_db_files`。
+- ~~`begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）~~ **已修**（`deb4d06a`）：core 的 `ReadOnlyReason` 新增 `Switching`，标签 `switching`。`try_read_owned` 取不到、缓存仍可写时报它（HTTP 写请求和后台许可都走这里）。前端没有镜像这个枚举的 TS 类型，所以 TS 侧没改。测试 `db_access_tests::write_admission_fails_closed_when_a_transition_is_queued`（改为断言 `Switching`）。
 
 #### Codex S2b 第三轮复审（2026-12-14）与修复
 

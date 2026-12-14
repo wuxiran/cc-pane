@@ -1,4 +1,5 @@
 mod browser_trust;
+mod data_db_guard;
 mod db_access;
 mod db_open;
 mod push;
@@ -614,6 +615,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
             app_paths.data_dir().to_path_buf(),
         )),
         db_access,
+        data_db_guard: data_db_guard::DataDbGuard::new(app_paths.data_dir()),
     };
 
     let app = routes::build_router(state);
