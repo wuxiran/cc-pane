@@ -932,6 +932,7 @@ dependencies = [
  "cc-memory",
  "cc-notify",
  "cc-panes-core",
+ "cc-panes-orchestrator",
  "chrono",
  "cron",
  "dirs",
@@ -1125,6 +1126,15 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "cc-panes-orchestrator"
+version = "0.9.17"
+dependencies = [
+ "axum",
+ "cc-panes-core",
+ "rmcp",
 ]
 
 [[package]]

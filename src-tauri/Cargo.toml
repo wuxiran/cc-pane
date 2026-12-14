@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 cc-panes-core = { path = "../cc-panes-core" }
+# docs/123 S6：编排的宿主无关部分（MCP 参数、REST 鉴权原语、拆分护栏扫描器……）。
+cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 cc-memory = { path = "../cc-memory" }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
 cc-notify = { path = "../cc-notify" }

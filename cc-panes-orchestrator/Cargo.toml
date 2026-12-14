@@ -1,0 +1,15 @@
+[package]
+name = "cc-panes-orchestrator"
+version = "0.9.17"
+description = "CC-Panes orchestrator: MCP tool handler, REST routes and auth, free of Tauri (docs/123 S6, Q8)"
+authors = ["wuxiran"]
+license = "MIT"
+edition = "2021"
+
+# docs/123 Q8：编排的 MCP 工具面、REST 与鉴权放在这里，桌面（src-tauri）与 daemon 宿主
+# 链接同一份代码。**不得依赖 tauri**——护栏 `crate_guard_tests` 沿 Cargo.lock 检查依赖闭包。
+# 依赖 Tauri 的部分（端口实现、(b) 类工具、组合根）留在 src-tauri。
+[dependencies]
+cc-panes-core = { path = "../cc-panes-core" }
+rmcp = { version = "1.3", features = ["server", "macros", "transport-streamable-http-server"] }
+axum = "0.8"

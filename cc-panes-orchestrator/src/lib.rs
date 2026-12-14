@@ -1,0 +1,11 @@
+//! CC-Panes 编排（orchestrator）的宿主无关部分（docs/123 S6，决策 Q8）。
+//!
+//! 目标形态：`McpToolHandler`、MCP 参数、工具路由、REST、鉴权，以及只依赖
+//! cc-panes-core 服务和端口 trait 的工具都在这里；桌面（src-tauri）只留端口的 Tauri
+//! 实现、必须有桌面的 (b) 类工具和组合根，daemon 宿主（S8）链接同一份代码。
+//!
+//! 本 crate 依赖 cc-panes-core、rmcp、axum，**不依赖 tauri**（护栏见
+//! `crate_guard_tests`）。搬移进度与尚未搬走的部分见 docs/123 §8.2「S6 记录」。
+
+#[cfg(test)]
+mod crate_guard_tests;
