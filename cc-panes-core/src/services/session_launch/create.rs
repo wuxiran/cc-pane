@@ -196,7 +196,7 @@ pub fn needs_codex_launch_history_backfill(
 
 /// `launch_task` 的建会话步骤：先取 Codex launch-history backfill 的扫描起点，再建 PTY。
 /// 起点必须早于 PTY spawn，否则 rollout 已生成但 mtime 早于扫描起点会被跳过。
-/// 从 `launch_task` 拆出来只为可测（工具方法要 AppState），行为不变。
+/// 只依赖 [`LaunchSessionBackend`] 端口，桌面与 daemon 宿主各自实现。
 pub async fn launch_session_with_backfill_start(
     sessions: Arc<dyn LaunchSessionBackend>,
     session_restore_service: Option<Arc<SessionRestoreService>>,

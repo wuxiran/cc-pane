@@ -10,7 +10,7 @@ pub fn registered_path_matches(registered: &str, requested: &str) -> bool {
     normalize_path(registered) == normalize_path(requested)
 }
 
-/// 见 [`is_project_registered`]；启动管线只拿到这两个服务。
+/// 桌面 `is_project_registered(state, path)` 的服务版：启动管线只拿到这两个服务。
 pub fn project_path_is_registered(
     project_service: &ProjectService,
     workspace_service: &WorkspaceService,

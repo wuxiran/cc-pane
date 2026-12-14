@@ -1,10 +1,11 @@
 //! 统一启动管线（docs/121 2.8）：REST `/api/launch-task` 与 MCP `launch_task` 共用的
-//! `LaunchService::launch(LaunchSpec)`。输入输出类型在 `launch_spec.rs`。
+//! `LaunchService::launch(LaunchSpec)`。输入输出类型在 [`spec`](super::spec)；
+//! 进程相关能力经 [`LaunchEnvironment`] 端口（docs/121 3.3）。
 //!
 //! 两个入口只剩各自的传输层职责：REST 鉴权、限流、渲染 `LaunchTaskResponse` / `ApiError`；
 //! MCP 带父字段改走持久化派发、取调用方 launchId、渲染 JSON 文本 / `错误: …`。
 //! 合并前两条路径对外可见的差异原样保留，集中在 [`LaunchSurface`] 分支里
-//! （由 `session/launch_paths_tests.rs` 锁住）：
+//! （由 src-tauri `session/launch_paths_tests.rs` 锁住）：
 //! - 校验与建会话失败的错误文本、状态码（[`LaunchError::rest_message`] / [`LaunchError::mcp_message`]）；
 //! - cliTool / providerSelection / permissionMode 同时出错时先报哪个（[`parse_launch_choices`]）；
 //! - REST 在运行时校验**之前**把超长 prompt 落盘，MCP 在之后；

@@ -53,3 +53,6 @@ pub use runtime::*;
 pub use service::*;
 pub use spec::*;
 pub use tasks::*;
+
+#[cfg(test)]
+mod service_tests;

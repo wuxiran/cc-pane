@@ -1,6 +1,6 @@
 //! 统一启动管线的输入输出（docs/121 2.8）：入口标记 [`LaunchSurface`]、两个入口参数的并集
 //! [`LaunchSpec`]，以及按入口分别渲染的 [`LaunchError`] / [`LaunchOutcome`]。管线本身见
-//! `launch_service.rs`。
+//! [`service`](super::service)。
 use super::*;
 
 /// 启动请求从哪个入口进来。决定错误渲染之外的少数几处行为差异（见模块文档）。

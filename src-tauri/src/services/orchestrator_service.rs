@@ -60,6 +60,9 @@ mod launch;
 mod launch_paths_tests;
 #[path = "orchestrator_service/session/launch_ports.rs"]
 mod launch_ports;
+#[cfg(test)]
+#[path = "orchestrator_service/session/launch_ports_tests.rs"]
+mod launch_ports_tests;
 #[path = "orchestrator_service/admin/launch_profile_tools.rs"]
 mod launch_profile_tools;
 #[path = "orchestrator_service/session/launch_prompt.rs"]
