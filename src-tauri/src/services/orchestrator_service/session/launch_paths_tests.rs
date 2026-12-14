@@ -665,11 +665,19 @@ fn delivered_prompts(backend: &DirectiveTestBackend) -> String {
         .join("\n")
 }
 
-/// 只带 `parentSessionId`、父会话没有绑定且终端后端不认得它（已退出）时：不登记 leader，
-/// 子任务不挂父任务、不发 pipe 事件，父会话只记在信封里（修复前的行为）。
+/// 只带 `parentSessionId`、父会话没有绑定且不活着时：不登记 leader，子任务不挂父任务、不发
+/// pipe 事件，父会话只记在信封里（修复前的行为）。两种「不活着」：终端后端不认得（`gone-pty`），
+/// 以及刚退出、仍保留着 `Exited` 状态（`exited-pty`，终端服务会把退出的会话留几分钟）。
 #[tokio::test]
 async fn parent_session_only_launch_to_a_dead_session_stays_unlinked() {
+    for parent in ["gone-pty", "exited-pty"] {
+        dead_parent_session_stays_unlinked(parent).await;
+    }
+}
+
+async fn dead_parent_session_stays_unlinked(parent: &str) {
     let backend = directive_launch_backend();
+    backend.set_status("exited-pty", SessionStatus::Exited);
     let app = AppState::for_test(backend.clone());
     let project = registered_project(&app);
     app.ui.reply_with("{\"panes\":[]}");
@@ -677,7 +685,7 @@ async fn parent_session_only_launch_to_a_dead_session_stays_unlinked() {
         app.state.clone(),
         serde_json::json!({
             "projectPath": project, "prompt": "child", "cliTool": "claude",
-            "parentSessionId": "gone-pty",
+            "parentSessionId": parent,
         }),
         Extensions::default(),
     )
@@ -685,14 +693,18 @@ async fn parent_session_only_launch_to_a_dead_session_stays_unlinked() {
     let reply: serde_json::Value =
         serde_json::from_str(&output).unwrap_or_else(|_| panic!("{output}"));
     let items = all_bindings(&app);
-    assert_eq!(items.len(), 1, "只有子任务，没有 leader：{items:?}");
+    assert_eq!(
+        items.len(),
+        1,
+        "{parent}: 只有子任务，没有 leader：{items:?}"
+    );
     let child = &items[0];
     assert_eq!(child.id, reply["bindingId"].as_str().unwrap());
     assert_eq!(child.parent_id, None);
     assert_eq!(child.role, TaskBindingRole::Task);
     let envelope = dispatch_envelope_from_binding(child).expect("envelope");
     assert_eq!(envelope.parent_binding_id, None);
-    assert_eq!(envelope.parent_session_id.as_deref(), Some("gone-pty"));
+    assert_eq!(envelope.parent_session_id.as_deref(), Some(parent));
     assert!(dispatch_phases(&app).is_empty());
     assert!(!delivered_prompts(&backend).contains("ask_leader"));
 }

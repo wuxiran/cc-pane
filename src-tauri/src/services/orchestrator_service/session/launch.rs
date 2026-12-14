@@ -47,11 +47,12 @@ impl McpToolHandler {
     }
 
     /// 只带显式 `parentSessionId`（没有 `parentBindingId`）的派发：父会话已有绑定就用它（按会话
-    /// 查，同 `find_task_binding_by_session`）；没有绑定时，只有终端后端认得这个会话（活着）
-    /// 才为它登记一个 leader（docs/121 2.8b）。返回的 id 当作 `parentBindingId`，子任务因此有
-    /// `parent_id`，`report_to_leader` 与 `[worker-report]` 推送照常工作。会话不在了返回
-    /// `None`：不挂父任务，父会话只记在信封里（修复前的行为），不给死会话造 leader。新 leader
-    /// 的项目 / 工作空间 / CLI 取父会话的 launch_history，查不到时用子任务的。
+    /// 查，同 `find_task_binding_by_session`）；没有绑定时，只有终端后端报告这个会话、且状态不是
+    /// 终态（退出的会话会以 Exited 保留几分钟）才为它登记一个 leader（docs/121 2.8b）。返回的
+    /// id 当作 `parentBindingId`，子任务因此有 `parent_id`，`report_to_leader` 与
+    /// `[worker-report]` 推送照常工作。会话不活着返回 `None`：不挂父任务，父会话只记在信封里
+    /// （修复前的行为），不给死会话造 leader。新 leader 的项目 / 工作空间 / CLI 取父会话的
+    /// launch_history，查不到时用子任务的。
     pub(super) fn adopt_parent_session_binding(
         &self,
         parent_session_id: &str,
@@ -73,7 +74,8 @@ impl McpToolHandler {
             .get_session_status(session_id)
             .ok()
             .flatten()
-            .is_some();
+            // 退出的会话还会保留几分钟（状态 Exited），存在不等于活着。
+            .is_some_and(|status| !status.status.is_terminal());
         if !alive {
             warn!(
                 parent_session_id = session_id,
