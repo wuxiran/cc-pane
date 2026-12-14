@@ -739,7 +739,65 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 3. `announce_launch`：有 primary UI 提供者时经 `orchestratorEvent` 下发，并且总是写 launch outbox（§6.3）。
 4. `spawn_launch_history_backfill`：daemon 版不依赖 `AppHandle`（桌面版经 `SessionCreator` 起 tauri 异步任务）。
 5. `LaunchCtx`：用 follower 连接（§5.4）构造的服务组装；`tasks` 表是宿主进程内的，`get_task_status` 要读同一张。
-6. 传输层：daemon 的 REST / MCP 入口要有自己的 `LaunchSpec` 转换（桌面的 `DesktopLaunchSpec` 在 src-tauri；S6 搬 crate 时可一并移走）。
+6. 传输层：daemon 的 REST / MCP 入口要有自己的 `LaunchSpec` 转换（桌面的 `DesktopLaunchSpec` 在 src-tauri；S6 搬 crate 时可一并移走）。**S6 已移到 `cc_panes_orchestrator::launch_spec`**，见 §8.2。
+
+### 8.2 S6 记录（第一片）
+
+分支 `refactor/rb-s6-orch-crate`，基于 `dev/v0.13.10` @ `374cdd09`（S5 已合入）。**本步只落了第一片**：新 crate 建好、护栏扩到新 crate、与 `AppState` 无关的叶子件纯搬移过去；`McpToolHandler`、工具、REST handler 与路由**还没搬**，原因和剩余步骤见下。
+
+门禁每个提交都跑（`CARGO_TARGET_DIR` 独立）：`cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-orchestrator -- -D warnings` 干净；`--all-targets --keep-going` 的错误集与基线逐条相同（40 条，均为既有，按「文件 + 信息」比，忽略行号）；`cargo fmt --all --check`；golden 与 `374cdd09` 字节相同（sha 校验）；cc-panes lib、cc-panes-core（`--no-fail-fast`）、cc-panes-orchestrator 全部测试，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败。
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 骨架 | `aa5d774b` | 新 crate `cc-panes-orchestrator`（依赖 core、rmcp、axum，不依赖 tauri）；工作区成员 + src-tauri 依赖；护栏 `dependency_closure_has_no_tauri` |
+| 搬移 1 | ★`49b68300` | 拆分护栏扫描器 `refactor_guard_scan.rs`（+ 单测）→ `guard_scan.rs`，`cfg(any(test, feature = "guard-scan"))`，src-tauri 以 dev-dependency 打开 feature |
+| 搬移 2 | ★`cbe110f0` | `OrchestratorToken` → `token.rs`；`RestRateLimiter` / `RestEndpoint` → `rest_rate_limit.rs`；`inject_mcp_accept_headers` / `verify_token` / `check_rate_limit` → `auth.rs` |
+| 搬移 3 | ★`6d633b67` | `mcp/params_{session,dispatch,collaboration}.rs`（26 个 `Mcp*Params` + `notification_metadata_schema`）→ `mcp/`；`pending_approval.rs`；`InheritedAttribution` → `dispatch_attribution.rs` |
+| 搬移 4 | ★`99178da6` | REST 启动 DTO（`LaunchTaskRequest` / `LaunchTaskResponse` / `ProjectInfo` / `ProjectsResponse`）→ `transport/rest_launch.rs`；`DesktopLaunchSpec` / `RestLaunchOutcome` → `launch_spec.rs`（§8.1 S9 第 6 条） |
+| 护栏 | `a547c4fe` | 见下 |
+| 收尾 | （本提交） | blame-ignore 登记四次搬移；本节；`launch_spec.rs` 过时注释 |
+
+四次搬移逐行比对（`git show -M --unified=0`，增删行按多重集求差）：删除侧多出的只有 `pub(super)` / `pub(crate)`（改为 `pub`）、`#[path] mod` 声明和 `use super::*`；新增侧只有显式 `use`、`pub use` / `pub(super) use` 引回、`mod` 声明和模块文档。唯一挪位置的是 `impl From<McpTriggerNotificationParams> for NotificationRequest`：`NotificationRequest` 是 src-tauri 类型，原样留在 src-tauri（挪进 `session/io_tools.rs`，测试模块之前）。src-tauri 的外部路径全部不变（`services::rest_rate_limit`、`services::OrchestratorToken`、`orchestrator_service::{LaunchTaskRequest, ..}`、`orchestrator_service::pending_approval` 都改成 re-export）。
+
+**测试数**：src-tauri lib 1197 → 1171（−26 = 扫描器 8 + 鉴权 4 + 令牌 1 + 限流 4 + pending_approval 6 + 参数 3，全部随文件迁移，名字未改）；新 crate 0 → 29（26 个迁入 + 3 个新护栏）；cc-panes-core 2748 通过 / 1 既知失败，前后相同。
+
+**护栏**：
+- src-tauri `refactor_guard_tests` 改为同时看 `orchestrator_service` 与 `cc-panes-orchestrator` 两棵模块树：源码扫描 `orchestrator_production_source`、单一归属（queue / wait、launch 管线）、`#[tool]` 声明唯一性、REST 路径+方法清单。REST 常量按各自 crate 根解析（新 crate 的 `crate::X` 相对它自己的根），两边清单合并后必须与 `EXPECTED_REST_ROUTES` / `EXPECTED_NESTED_PREFIXES` 完全一致，所以路由搬过去不用改清单，两边各挂一次会多出一条而失败。清单与 golden 都没改。`scanned_tree_covers_declared_modules_only` 自检新 crate 的参数 / DTO / 转换文件确实被扫到。
+- 新 crate `crate_guard_tests`：`dependency_closure_has_no_tauri`（按 `Cargo.lock` 走依赖闭包，出现 `tauri*` / `wry` / `tao` / `cc-panes` 失败，含合成锁文件的解析器自检）；`production_source_is_free_of_desktop_dependencies`（生产代码不含 `tauri`、`AppHandle`、`Emitter`、`TerminalBackendState`、`cc_panes_lib`、`thread::spawn`；`src/` 下无游离 `.rs`）。
+- golden 测试 `mcp_tool_catalog_matches_golden` 仍在 src-tauri（它要 `McpToolHandler::router_for_surface`），参数 schema 已来自新 crate 的 derive，字节相同。
+
+**变异检查**（每次只改一处，跑后还原），全部被杀死：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| `Cargo.lock` 里给本 crate 加依赖 `"tauri"` | `dependency_closure_has_no_tauri` |
+| 新 crate 加一条 `.route("/api/mutant", get(..))` | `rest_path_and_method_inventory_matches_source` |
+| 新 crate 定义 `take_pending_reports` | `moved_queue_and_wait_logic_has_a_single_home_in_core` |
+| 新 crate 生产代码出现 `"tauri::AppHandle"` 字面量 | `production_source_is_free_of_desktop_dependencies` |
+| 新 crate `src/stray.rs` 未声明 | 同上 |
+| 合并扫描漏掉新 crate（`all_orchestrator_modules` 只返回 src-tauri 树） | `scanned_tree_covers_declared_modules_only` |
+
+**还在 src-tauri、需要 Tauri 类型且没有端口的东西**（这是没把 `McpToolHandler` 搬走的原因）：
+1. **`AppState`**（`OS/context.rs`）直接持有 src-tauri 类型：
+   - `terminal_backend: Arc<TerminalBackendState>`（`:75`）。工具只用 `backend()` / `kind()` 和 `backend_call*`，但 `SessionCreator::create_session(&TerminalBackendState, ..)`（`OS/session_ports.rs:17–19`）和 `DesktopSessionBackend` 要具体类型。需要 core 侧的句柄（把 `TerminalBackendState` 的后端切换 / 远程路由部分移进 core，`create_session_with_recovery(&AppHandle)` 留成桌面扩展），或者 `AppState` 改存 trait 对象、`SessionCreator` 自己持有 `TerminalBackendState`。
+   - `notification_service: Arc<NotificationService>`、`ccchan_service: Arc<CCChanService>`（`:95–96`）：没有工具读，只有组合根（`OS/lifecycle.rs:463/467`）用来构造端口，可以直接从 `AppState` 拿掉——但会碰 `test_support_app_state.rs`，与 S1 冲突，本片没做。
+   - `late_services: LateServices`（`OS/ports.rs:433`）里有 6 个 src-tauri 类型（`BotService`、`AcpChatService`、`BotMeshService`、`NotifyPopupService`、`HeavyJobGateState`、`HeavyCommandRecorder`），需要按用途拆成端口 trait（docs/123 §2.4 C3）。
+   - 端口 trait 本身：`OrchestratorNotifier` 的签名用 src-tauri 的 `NotificationRequest` / `NotificationTriggerResult`（`OS/ports.rs:14`、`:260–266`）；`BrowserControl`（`OS/ui/browser_control.rs:16`）用 `BrowserTabInfo` / `BrowserDomSnapshot`（src-tauri `browser_service`）；`SessionCreator` 见上；`OrchestratorUi` 的 `event_payload_json` 借用 `tauri::Error` 生成错误文本（`OS/ports.rs:72–82`），搬走时要按原文本手写（逻辑改动，单独提交）。`ports.rs` 是 S1 正在改的文件，本片不碰。
+2. **`McpToolHandler` 和全部 128 个工具**：`#[tool_router]` / `#[tool]` 在 `impl McpToolHandler` 里生成固有方法，固有 impl 只能写在定义类型的 crate 里，所以 handler、`tool_router()` 合并与 (a) 工具必须一起搬，前提是上面的 `AppState` 先变成无 Tauri 类型。(b) 类工具留在 src-tauri 的做法（下一片用）：src-tauri 定义 `DesktopTools(McpToolHandler)` 并 `Deref` 到 handler（工具体里的 `self.state`、`self.caller_launch_record()` 一字不改），在它上面写 `#[tool_router]`，再把 `ToolRouter<DesktopTools>` 的每条 `ToolRoute` 用 `ToolRoute::new_dyn` 重新包成 `ToolRouter<McpToolHandler>`（`ToolCallContext` 字段全 pub）。`ToolRouter::list_all` 按名字排序，golden 不受合并来源影响。
+3. **REST handler、`build_router`、`mcp_auth_middleware`、`mcp/handler.rs`**：都取 `State<AppState>` / `self.state`，跟着第 1 条走。
+4. **组合根 `OS/lifecycle.rs` / `start()`、`ports.rs`、`test_support_app_state.rs`、`app_state_wiring_tests.rs`**：按约定留在 src-tauri，减少与 S1 的冲突。
+
+**下一片的顺序建议**（每步单独提交，逻辑改动与搬移分开）：
+1. S1 合入后：`AppState` 去掉 `notification_service` / `ccchan_service`；端口 trait 的 DTO（`NotificationRequest`、`NotificationTriggerResult`、`BrowserTabInfo`、`BrowserDomSnapshot`）纯搬移到新 crate 或 core；`event_payload_json` 去掉 `tauri::Error`（保持错误文本，ports_contract_tests 已钉住）。
+2. `TerminalBackendState` 拆分（或 `AppState.terminal_backend` 换成 core 句柄）——这一步碰 `terminal_backend_state.rs` 与 `SessionCreator`，需要先补端口委托测试。
+3. `LateServices` 按 C3 拆端口：Bot / Mesh / ACP / Automation / HeavyJob 的工具留在 src-tauri 当 (b)/(c)，其余 core 类型直接搬。
+4. 端口 trait、`AppState`、`CollabCtx`、`backend_call*` 纯搬移进新 crate；然后 `McpToolHandler` + (a) 工具 + REST handler + 路由 + `mcp/handler.rs` 纯搬移（golden、REST 清单、`--color-moved` 照本节做法核对）；(b) 工具改挂 `DesktopTools` 适配。
+5. `refactor_guard_tests` 中只依赖源码的部分随代码搬进新 crate；golden 测试跟 `McpToolHandler` 走，golden 文件原样 `git mv`。
+
+**拿不准的点**：
+- 扫描器在新 crate 里用 `cfg(any(test, feature = "guard-scan"))` 编译，`syn` / `proc-macro2` 是可选依赖。resolver 2 下 dev-dependency 打开的 feature 不进 src-tauri 的正常构建，但 `Cargo.lock` 里本 crate 的依赖列表会多出 `syn` / `proc-macro2`（无害，闭包护栏不受影响）。
+- `DesktopLaunchSpec` 这个名字现在在宿主无关的 crate 里，留到工具与 REST handler 搬完再改名，避免现在改调用点。
+- `pending_approval` 的可见性从 `pub(crate)` 放宽为 `pub`（跨 crate 必需），调用点没变。
 
 ---
 

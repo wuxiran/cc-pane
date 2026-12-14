@@ -4,9 +4,10 @@ use crate::mcp::params_dispatch::McpLaunchTaskParams;
 use crate::transport::rest_launch::{LaunchTaskRequest, LaunchTaskResponse};
 use cc_panes_core::services::session_launch::spec::{LaunchOutcome, LaunchSpec, LaunchSurface};
 
-// ---- 桌面传输层的 DTO 转换（REST `LaunchTaskRequest` / `LaunchTaskResponse`、MCP
-// `McpLaunchTaskParams` 都是 src-tauri 的类型）。写成扩展 trait，调用点仍是
-// `LaunchSpec::from_rest(req)` / `outcome.into_rest_response()`。
+// ---- 传输层的 DTO 转换（REST `LaunchTaskRequest` / `LaunchTaskResponse`、MCP
+// `McpLaunchTaskParams` 是本 crate 的类型，`LaunchSpec` / `LaunchOutcome` 在 core）。写成扩展
+// trait，调用点仍是 `LaunchSpec::from_rest(req)` / `outcome.into_rest_response()`。名字里的
+// `Desktop` 是搬移前的历史名，daemon 宿主（S8）同样用它；改名留到工具与 REST handler 搬完。
 
 /// 两个入口的参数 → [`LaunchSpec`]。
 pub trait DesktopLaunchSpec: Sized {
