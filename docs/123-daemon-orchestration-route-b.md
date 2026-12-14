@@ -859,9 +859,9 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 ## S2 记录
 
-分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
+分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）和 S6 第一片（`c641013f`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
 
-**范围（Codex 第二轮后重定）**：S2 只交付 core 的 follower API。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
+**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，待修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
 
 ### S2：`Database::open_follower`
 
@@ -869,16 +869,20 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 - `db_follower.rs`：打开、窗口判定、drvfs、`refresh_follower`。它是 `db.rs` 的子模块，可以直接访问 `Database` 的私有字段和 `MIGRATIONS`，不用放宽可见性。
 - `db_follower_conn.rs`：只读 / 读写两种连接的打开方式。
-- `db_follower_write.rs`：唯一的写入口 `Database::follower_write_tx`。
-- 测试：`db_follower_tests.rs`（窗口、drvfs、错误码）、`db_follower_io_tests.rs`（写入边界、文件字节、并发升级）。
+- `db_follower_write.rs`：唯一的写入口 `Database::follower_write_tx`、只读入口 `Database::follower_read`、清理守卫。
+- `db_follower_handle.rs`：交给回调的受限句柄 `FollowerTx` / `FollowerReader`，以及重入登记。
+- `db_follower_sql.rs`：受限句柄的 SQL 闸门（词法扫描）。
+- 测试：`db_follower_tests.rs`（窗口、drvfs、错误码）、`db_follower_io_tests.rs`（写入边界、文件字节、并发升级）、`db_follower_guard_tests.rs`（第三轮：裸连接、panic、重入、事务提前结束、空主库、清理失败）。
 
 **入口**：
 
 - `Database::open_follower(path, window)`：库旧于窗口时报错，平台自动探测；
 - `Database::open_follower_with(path, FollowerOptions { window, when_older, platform })`：完整版；
-- `Database::follower_write_tx(|tx| ...)`：follower 的**唯一**写入口（见下）；
+- `Database::follower_write_tx(|tx: &FollowerTx| ...)`：follower 的**唯一**写入口（见下）；
+- `Database::follower_read(|r: &FollowerReader| ...)`：follower 的只读访问；
 - `Database::refresh_follower()`：重查版本，在只读 / 读写句柄之间切换；
 - `Database::follower_status()`、`Database::read_schema_version()`。
+- **follower 的 `Database::connection()` 一律返回 `DB_FOLLOWER_RAW_CONNECTION`**（第三轮第 1 条）。桌面（非 follower）的 `connection()` 不变。这意味着现有仓储（`SpecRepository` 等，内部都调 `connection()`）不能直接挂在 follower 上；S8 需要的读写要写成 `follower_read` / `follower_write_tx` 的回调。
 
 **窗口判定**（`SchemaPosition::classify`，两端都闭）：
 
@@ -898,8 +902,23 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 **错误**：
 
-- `FollowerOpenError`：`InvalidWindow`、`OnDrvfs`、`Missing`、`SchemaTooOld`、`NotWal`、`Sqlite`，错误码依次是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_NOT_WAL`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
-- `FollowerWriteError`：`NotFollower`（`DB_FOLLOWER_NOT_FOLLOWER`）、`NotWritable { access }`（`DB_FOLLOWER_READ_ONLY`）、`OutOfWindow { found, window }`（`DB_SCHEMA_OUT_OF_WINDOW`，带 `found`、`min`、`max`）、`Sqlite`（`DB_FOLLOWER_WRITE_FAILED`）、`Writer(AppError)`（闭包自己的错误，原样转回 `AppError`）。
+- `FollowerOpenError`：`InvalidWindow`、`OnDrvfs`、`Missing`、`EmptyMainFile`、`SchemaTooOld`、`NotWal`、`Sqlite`，错误码依次是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_FOLLOWER_EMPTY_MAIN`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_NOT_WAL`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
+- `FollowerWriteError`（第三轮第 6 条：原注释说「只有 `Writer` 表示回调执行过」是错的，`Sqlite` 也可能发生在回调之后，甚至提交之后。现在拆开，契约写在类型注释的表里，另有 `committed()`）：
+
+| 变体 | 错误码 | 回调执行了吗 | 提交了吗 |
+|---|---|---|---|
+| `NotFollower` | `DB_FOLLOWER_NOT_FOLLOWER` | 否 | 否 |
+| `Reentrant` | `DB_FOLLOWER_REENTRANT` | 否 | 否 |
+| `Poisoned` | `DB_FOLLOWER_POISONED` | 否 | 否 |
+| `NotWritable { access }` | `DB_FOLLOWER_READ_ONLY` | 否 | 否 |
+| `OutOfWindow { found, window }` | `DB_SCHEMA_OUT_OF_WINDOW`（带 `found`、`min`、`max`） | 否 | 否 |
+| `Begin` | `DB_FOLLOWER_WRITE_FAILED` | 否 | 否 |
+| `Writer(AppError)` | 回调自己的错误码 | 是 | 否（已回滚） |
+| `TransactionEnded` | `DB_FOLLOWER_TX_ENDED` | 是 | 否（已回滚） |
+| `CommitFailed` | `DB_FOLLOWER_WRITE_FAILED` | 是 | 否（已尝试回滚） |
+| `CommittedButCleanupFailed` | `DB_FOLLOWER_CLEANUP_FAILED` | 是 | **是** |
+
+- 受限句柄拒绝语句时，句柄方法返回 `AppError` `DB_FOLLOWER_SQL_REJECTED`；事务已被提前结束后返回 `DB_FOLLOWER_TX_ENDED`。
 
 **窗口常量**：
 
@@ -914,6 +933,8 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 **不迁移、不建库**：不调 `run_migrations`，不建 `schema_migrations`（版本用 `read_schema_version` 读，表不存在时为 0）；打开不带 `SQLITE_OPEN_CREATE`，库不存在返回 `Missing`。
 
+**空主库**（第三轮第 5 条）：主库文件 0 字节、旁边 `-wal` 非空时，SQLite 读第一页 schema 就会删掉这个 WAL，只读连接也一样。follower 在探测之前检查文件长度，0 字节直接返回 `EmptyMainFile`，WAL 原样留给桌面恢复。
+
 **文件字节**：
 
 - 版本和 `journal_mode` 用 `SQLITE_OPEN_READ_ONLY` 连接探测；窗口外留用这条只读连接。
@@ -922,24 +943,32 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - `-wal` 原本不存在时，WAL 读者最多建出一个**空**的 `-wal`；`-shm` 是 wal-index（共享内存，不是库内容），读者靠它取读锁，可能被创建或改写。
 - 不改 `journal_mode`（见上，非 WAL 返回 `NotWal` 或在 refresh 时保持只读）。
 
-**写入边界**（Codex 第二轮第 3 条）：
+**写入边界**（Codex 第二轮第 3 条、第三轮第 1–4 条）：
 
-- 读写句柄平时是 `query_only = ON`：直接拿 `connection()` 写会报 `attempt to write a readonly database`。
 - **唯一的写入口是 `Database::follower_write_tx(|tx| ...)`。follower 的每个写者（S8 的 daemon）都必须用它写库。**它：
-  1. 缓存状态不是 `ReadWrite`（窗口外、句柄只读、上次重查失败）→ `NotWritable`，不碰库；
+  1. 同一线程重入、连接锁中毒、缓存状态不是 `ReadWrite` → 对应错误，不碰库；
   2. 临时关 `query_only`，`BEGIN IMMEDIATE` 拿写锁——桌面的迁移也要写锁，插不进来；
-  3. 在事务内重读 `MAX(schema_migrations.version)`：不在窗口内 → 回滚、状态降为 `ReadOnly(SchemaOlder|SchemaNewer)`、返回 `OutOfWindow`，闭包不执行；
-  4. 执行闭包；`Ok` 提交，`Err` 回滚并返回 `Writer`；
-  5. 无论结果都恢复 `query_only = ON`；恢复失败则状态记为 `VerificationFailed`。
-- 第一轮的 TEMP 触发器（打开时给每张表装 `BEFORE INSERT/UPDATE/DELETE`）**已去掉**：它们只覆盖打开时已有的表，Codex 用 V52 的 workbench 表复现了漏洞；而且每行都查一次 `MAX(version)`，Codex 测到批量删除明显变慢。既然写入只能走 `follower_write_tx`，触发器作为纵深防御也没有意义，干脆不留。
-- 不在 core 范围内的：闭包里写文件、杀进程等非 DB 副作用，事务回滚不了，由调用方保证「先 DB 后外部效果」或可补偿（S8 / S10 的事）。
+  3. 在事务内重读 `MAX(schema_migrations.version)`：不在窗口内 → 回滚、状态降为 `ReadOnly(SchemaOlder|SchemaNewer)`、返回 `OutOfWindow`，回调不执行；
+  4. 回调拿到 `&FollowerTx`；回调返回后若事务已被提前结束 → `TransactionEnded`（并标 `VerificationFailed`）；回调 `Err` → 回滚、`Writer`；`Ok` → `COMMIT`；
+  5. 恢复 `query_only = ON`。提交后恢复失败 → `CommittedButCleanupFailed`；其他路径上恢复失败 → 返回原错误，状态同样标 `VerificationFailed`。
+- **没有裸连接**（第三轮第 1 条）：原来 `connection()` 直接交出 `MutexGuard<Connection>`，调用方关掉 `query_only` 就能绕过窗口检查直接写。现在 follower 的 `connection()` 返回错误，桌面调用方不受影响。`query_only` 只剩第二道保险。注意：**SQLite 在 `query_only` 下仍然允许 checkpoint**（`PRAGMA wal_checkpoint`），所以受限句柄拒绝一切 PRAGMA。
+- **受限句柄**（第三轮第 4 条）：`FollowerTx` / `FollowerReader` 不解引用成 `Connection`，只暴露单条语句的 `execute` / `query_row` / `query_row_optional` / `query_rows`（`FollowerTx` 另有 `last_insert_rowid`）。每条 SQL 先过 `db_follower_sql` 的闸门：
+  - 首关键字白名单：读句柄 `SELECT` / `WITH` / `VALUES`，并要求 `sqlite3_stmt_readonly`（挡住 `WITH … DELETE`）；写句柄另加 `INSERT` / `REPLACE` / `UPDATE` / `DELETE`。PRAGMA、ATTACH / DETACH、BEGIN / COMMIT / ROLLBACK / SAVEPOINT、DDL、VACUUM 都被拒；
+  - 只允许一条语句（rusqlite 0.32 未开 `extra_check` 时会静默忽略第二条，所以自己检查）；
+  - 拒绝 `OR ROLLBACK`（会结束外层事务）和 `OR FAIL`（会留下半条语句的效果）；
+  - 词法扫描跳过注释、字符串和带引号的标识符，字符串里的关键字不算。它不是解析器，真正兜底的是下一条。
+- **事务被提前结束**（第三轮第 4 条）：Codex 的复现是 `INSERT OR ROLLBACK` 撞主键结束了事务，回退的 `UPDATE` 随后在自动提交下写进库、绕过窗口检查。现在 `OR ROLLBACK` 直接被拒；对闸门挡不住的情况（例如 schema 里带 `RAISE(ROLLBACK)` 的触发器），写句柄在**每条语句之后**检查 `is_autocommit()`：一旦事务已结束，句柄作废，之后的语句一律返回 `DB_FOLLOWER_TX_ENDED`，不会在自动提交下执行；回调返回后 `follower_write_tx` 报 `TransactionEnded` 并把 follower 标为 `VerificationFailed`。结束前的写入随那次回滚撤销。
+- **panic 安全**（第三轮第 2 条）：清理放在 `WriteScope` 的 `Drop` 里，回调 panic 展开时同样执行：回滚未结束的事务、恢复 `query_only`、把 follower 标为 `VerificationFailed`。之后连接锁处于中毒状态：`follower_write_tx` / `follower_read` / `read_schema_version` / `refresh_follower` 都返回 `Poisoned`（`DB_FOLLOWER_POISONED`），并在缓存里标 `VerificationFailed`——即使中毒不是经 `follower_write_tx` 造成的。中毒不清除：写者 panic 过的 follower 要重新打开。
+- **重入**（第三轮第 3 条）：回调运行时持有连接锁，回调里再调同一个 follower 的 `follower_write_tx` / `follower_read` / `refresh_follower` / `read_schema_version` 原本会自锁死。现在用线程局部登记表（按 `Database` 地址）检出，返回 `Reentrant`（`DB_FOLLOWER_REENTRANT`）；登记在离开作用域（含 panic 展开）时清掉。
+- 第一轮的 TEMP 触发器（打开时给每张表装 `BEFORE INSERT/UPDATE/DELETE`）**已去掉**：它们只覆盖打开时已有的表，Codex 用 V52 的 workbench 表复现了漏洞；而且每行都查一次 `MAX(version)`，Codex 测到批量删除明显变慢。
+- 不在 core 范围内的：回调里写文件、杀进程等非 DB 副作用，事务回滚不了，由调用方保证「先 DB 后外部效果」或可补偿（S8 / S10 的事）。
 
 **句柄的真实权限**（Codex 第二轮第 8 条）：打开后、refresh 升级后都核对 `is_readonly(Main)`。主库文件不可写时 SQLite 会**静默**给只读句柄，此时报 `ReadOnly(FileNotWritable)` 而不是读写。
 
 **refresh**（Codex 第二轮第 6 条）：
 
 - `refresh_follower()` 重读版本并按**句柄的实际状态**切换：旧库被迁进窗口 → 换读写句柄（要求 WAL，否则 `ReadOnly(NotWal)`）；迁出窗口 → 换只读句柄。
-- 失败时**不**沿用旧状态：状态改成 `ReadOnly(VerificationFailed)` 并返回错误，调用方必须按不可写处理；`follower_write_tx` 也会因此拒绝写入，直到下一次 refresh 成功。
+- 失败时**不**沿用旧状态：状态改成 `ReadOnly(VerificationFailed)` 并返回错误，调用方必须按不可写处理；`follower_write_tx` 也会因此拒绝写入，直到下一次 refresh 成功。连接锁中毒时 refresh 同样标 `VerificationFailed` 并返回 `Poisoned`（见上）。
 - refresh 只为让状态及时；真正的窗口检查在 `follower_write_tx` 的事务里，不依赖轮询。
 
 ### S2b 推迟到 S10
@@ -960,14 +989,17 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 - **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
 - 第一轮 S2b 里仍然成立、S10 可以直接沿用的结论：独立部署（Dockerfile、`--headless` 远程）没有桌面替它迁移，不能一律用 follower；随附标记要在 tokio runtime 起来之前从 web 自身环境里删掉，避免传给它拉起的终端会话；drvfs 上 migrate 模式只告警不拒绝（WSL web 读 Windows 桌面数据目录是现有用法）。
 
-### spec 保存（与 follower 无关的独立 bug，保留修复）
+### spec 保存：独立 bug，待修
 
-`SpecService::save_spec_content` 原来先写文件、再 `let _ =` 吞掉元数据更新的错误。现在（Codex 第一轮第 2 条、第二轮第 11 条）：
+与 follower 无关，第三轮决定从本分支撤出（`0c3b34ab` 把 `spec_service.rs`、`spec_repo.rs` 恢复到 `origin/dev`，删掉 `spec_service_save_tests.rs`），单独修。
 
-- 新的 `SpecRepository::touch_then(id, before_commit)`：在一个事务里 `UPDATE specs SET updated_at`；**影响行数为 0 返回 `Ok(false)`**，不调 `before_commit`；`UPDATE` 失败直接返回错误；`before_commit` 失败则回滚；都成功才提交。
-- `before_commit` 里用现有的 `utils::atomic_file::write_atomic_preserving_mode` 写文件：同目录临时文件、fsync、rename，沿用原文件权限；rename 失败时删掉临时文件。
-- 结果：库写不进去 → 文件不动；文件写不成 → 元数据回滚；行不存在 → `SPEC_NOT_FOUND`。
-- 剩下的窗口：rename 成功之后 `COMMIT` 本身失败（磁盘满、I/O 错误），此时文件已是新内容、`updated_at` 没前进，返回错误。这是两种存储之间不可能消除的最后一步，方向是「内容不丢、时间戳旧」。
+- **bug**：`SpecService::save_spec_content` 先 `std::fs::write` 覆盖 spec 文件，再 `let _ = self.spec_repo.update(...)` 吞掉元数据更新的错误。库写不进去（只读、锁超时）时照样返回成功；文件是原地截断重写，写到一半失败会留下残缺文件。
+- **本分支试过的修法**（`2c24819e`，已撤）：`SpecRepository::touch_then(id, before_commit)` 在一个事务里 `UPDATE specs SET updated_at`，影响行数为 0 返回 `Ok(false)`，`before_commit` 里用 `utils::atomic_file::write_atomic_preserving_mode` 写文件，成功后才 `COMMIT`。
+- **Codex 指出、修 bug 时要一起处理的问题**，都在 `utils::atomic_file` 这个共用助手里：
+  - 父目录不存在时会**重建**它（`create_dir_all`）：spec 目录被删掉后保存会悄悄把它建回来，而不是报错；
+  - 目标是符号链接时，rename 会**替换链接本身**，而不是写进链接指向的文件；
+  - 临时文件名是「原文件名 + `.tmp-<pid>-<纳秒>`」，长 slug 的 spec 文件名加上后缀会超过 255 字节的文件名上限，保存直接失败。
+- 剩下的结构性窗口（修法不变时）：rename 之后 `COMMIT` 本身失败，文件已是新内容、`updated_at` 没前进。
 
 ### 测试
 
@@ -981,12 +1013,23 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 崩溃现场：只读 follower（两种窗口）、读写 follower（窗口内、没有别的连接）关闭后主库和 `-wal` 不变；桌面开着库时读写 follower 打开关闭不写。
   - **Codex 第二轮第 3 条的复现**：V51 打开、窗口 `51..=52`；另一条连接跑真实 V52（建 workbench 表）后，经 `follower_write_tx` 写 `workbench_tasks` 成功；桌面升到 V53 后再写被拒（`OutOfWindow { found: 53 }`、`DB_SCHEMA_OUT_OF_WINDOW`），行数不变、状态降为 `SchemaNewer`、再写 `NotWritable`；refresh 后句柄真的换成只读（`is_readonly`）。
   - `BEGIN IMMEDIATE`：follower 写事务进行中，桌面插入新版本拿不到锁（`busy_timeout=0` 立即报 locked），follower 的写照常提交，版本不变。
-  - 绕过写入口直接 INSERT / UPDATE / DELETE 都报 readonly；写入口提交后、闭包出错回滚后 `query_only` 都恢复。
+  - 内部连接上直接 INSERT / UPDATE / DELETE 都报 readonly（`query_only` 这第二道保险仍在）；写入口提交后、闭包出错回滚后 `query_only` 都恢复。
   - 只读 follower 和普通 `Database` 调写入口分别得到 `NotWritable`、`NotFollower`。
   - 主库 `chmod 0444`：窗口内打开报 `FileNotWritable`；旧库只读打开、桌面用早已开着的可写句柄迁进窗口后 refresh 也报 `FileNotWritable`（桌面连接要一直开着：同一进程里 SQLite 会把已关闭连接的 `O_RDWR` fd 留给同一 inode 复用，新句柄其实可写）。
   - 用真实 `Database::new` 把旧库迁进窗口后 refresh 升为读写、能写；非 WAL 库迁进窗口后 `ReadOnly(NotWal)`。
   - 版本表被破坏时 refresh 返回错误、状态为 `VerificationFailed`、写入口拒绝。
-- spec：`spec_repo.rs` 2 个（行不存在 `Ok(false)` 且不调 hook；hook 失败回滚、成功才提交）；`spec_service_save_tests.rs` 3 个（只读库时报错且文件不动；目标被目录占住时 rename 失败、元数据不提交、不留临时文件；保存后 inode 改变、旧 inode 内容不变，即整体替换而非原地重写）。
+- `db_follower_guard_tests.rs`（12 个，第三轮）：
+  - follower 的 `connection()` 报 `DB_FOLLOWER_RAW_CONNECTION`，桌面的照常；
+  - 读句柄只跑单条只读查询：`PRAGMA query_only = OFF`、`PRAGMA wal_checkpoint`、INSERT、`SELECT 1; DELETE`、ATTACH、`WITH … DELETE`、BEGIN 都报 `DB_FOLLOWER_SQL_REJECTED`，`query_only` 仍为 1；
+  - 写句柄拒绝 PRAGMA、COMMIT / ROLLBACK / SAVEPOINT、DDL、`OR ROLLBACK` / `OR FAIL`、多语句；字符串里的关键字不算；
+  - SQL 闸门的词法：注释、带引号的标识符、`''` 转义、结尾分号；
+  - 回调 panic（`catch_unwind`）：半截写入回滚、`query_only` 恢复为 1、状态 `VerificationFailed`；之后写入 `Poisoned`、refresh 报 `DB_FOLLOWER_POISONED`；
+  - 锁在 `follower_write_tx` 之外中毒时，refresh 自己标 `VerificationFailed`；
+  - 回调里重入 `follower_write_tx` / `follower_read` / `refresh_follower` / `read_schema_version` 都得到 `Reentrant`，外层照常提交，之后不再算重入；
+  - schema 里带 `RAISE(ROLLBACK)` 的触发器结束事务：触发语句和之后的回退写入都报 `DB_FOLLOWER_TX_ENDED`，整体 `TransactionEnded`，库里没有任何一行，状态 `VerificationFailed`；
+  - Codex 的 `INSERT OR ROLLBACK` + 回退 `UPDATE`：`OR ROLLBACK` 被拒，回退 `UPDATE` 留在受检事务里提交；
+  - 主库 0 字节 + 非空 `-wal`：两种窗口都报 `EmptyMainFile`，`-wal` 字节不变；
+  - 提交后恢复 `query_only` 失败（测试注入）：`CommittedButCleanupFailed`、`committed()` 为真、行确实写进去了、状态 `VerificationFailed`；回调出错路径上恢复失败：返回 `Writer`，状态同样 `VerificationFailed`。
 - 桌面：`web_access_lifecycle.rs` 2 个（无 manifest 时也设随附标记；有 manifest 时标记和租约身份都设）。
 
 ### 变异检查
