@@ -11,12 +11,20 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 mod access;
+mod ai_panel;
 mod guard;
 mod history;
+mod mcp_stats;
 mod plan;
 mod project;
+mod runner;
 mod session_restore;
+mod spec;
+mod task_binding;
+mod task_queue;
 mod todo;
+mod workbench;
+mod workflow;
 
 /// 一个被测的库：主库或 follower。
 pub(super) struct Side {

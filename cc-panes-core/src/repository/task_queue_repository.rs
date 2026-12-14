@@ -21,28 +21,28 @@ impl TaskQueueRepository {
     }
 
     pub fn runtime(&self) -> AppResult<TaskQueueRuntime> {
-        self.db.read(|conn| read_runtime(&conn))
+        self.db.read(read_runtime)
     }
 
     pub fn set_global_enabled(&self, enabled: bool, now: i64) -> AppResult<TaskQueueRuntime> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_runtime(&tx, now)?;
+            ensure_runtime(tx, now)?;
             tx.execute(
                 "UPDATE task_queue_runtime
                  SET enabled = ?1, dispatch_generation = dispatch_generation + 1, updated_at = ?2
                  WHERE id = 1",
                 params![enabled as i64, now],
             )?;
-            let runtime = read_runtime(&tx)?;
+            let runtime = read_runtime(tx)?;
             Ok(runtime)
         })
     }
 
     pub fn snapshot(&self, session_id: &str) -> AppResult<TaskQueueSnapshot> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_runtime(&tx, 0)?;
-            ensure_queue(&tx, session_id, 0)?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            ensure_runtime(tx, 0)?;
+            ensure_queue(tx, session_id, 0)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -55,8 +55,8 @@ impl TaskQueueRepository {
     ) -> AppResult<TaskQueueSnapshot> {
         let draft = draft.validated()?;
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_runtime(&tx, now)?;
-            ensure_queue(&tx, session_id, now)?;
+            ensure_runtime(tx, now)?;
+            ensure_queue(tx, session_id, now)?;
             let count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM terminal_task_queue_items WHERE session_id = ?1",
                 params![session_id],
@@ -83,8 +83,8 @@ impl TaskQueueRepository {
                  VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
                 params![id, session_id, position, draft.text, image_refs, now],
             )?;
-            bump_queue_revision(&tx, session_id, now)?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            bump_queue_revision(tx, session_id, now)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -96,7 +96,7 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_queue(&tx, session_id, now)?;
+            ensure_queue(tx, session_id, now)?;
             let row: Option<(i64, String)> = tx
                 .query_row(
                     "SELECT position, state FROM terminal_task_queue_items
@@ -126,15 +126,15 @@ impl TaskQueueRepository {
                  WHERE session_id = ?2 AND position > ?3",
                 params![now, session_id, position],
             )?;
-            bump_queue_revision(&tx, session_id, now)?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            bump_queue_revision(tx, session_id, now)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
 
     pub fn clear_queue(&self, session_id: &str, now: i64) -> AppResult<TaskQueueSnapshot> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_queue(&tx, session_id, now)?;
+            ensure_queue(tx, session_id, now)?;
             tx.execute(
                 "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND state != 'dispatching'",
                 params![session_id],
@@ -146,7 +146,7 @@ impl TaskQueueRepository {
                  WHERE session_id = ?2 AND active_dispatch_token IS NULL",
                 params![now, session_id],
             )?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -159,7 +159,7 @@ impl TaskQueueRepository {
     ) -> AppResult<TaskQueueSnapshot> {
         patch.validate()?;
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_queue(&tx, session_id, now)?;
+            ensure_queue(tx, session_id, now)?;
             if let Some(paused) = patch.paused {
                 tx.execute(
                     "UPDATE terminal_task_queues SET paused = ?1, updated_at = ?2 WHERE session_id = ?3",
@@ -172,8 +172,8 @@ impl TaskQueueRepository {
                     params![unattended as i64, now, session_id],
                 )?;
             }
-            bump_queue_revision(&tx, session_id, now)?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            bump_queue_revision(tx, session_id, now)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -185,7 +185,7 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_queue(&tx, session_id, now)?;
+            ensure_queue(tx, session_id, now)?;
             let affected = tx.execute(
                 "UPDATE terminal_task_queue_items
                  SET state = 'queued', dispatch_token = NULL, last_error_code = NULL,
@@ -219,7 +219,7 @@ impl TaskQueueRepository {
                  WHERE session_id = ?2",
                 params![now, session_id],
             )?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -232,8 +232,8 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_runtime(&tx, now)?;
-            ensure_queue(&tx, session_id, now)?;
+            ensure_runtime(tx, now)?;
+            ensure_queue(tx, session_id, now)?;
             let reason = reason.map(TaskQueueReason::as_db_str);
             tx.execute(
                 "UPDATE terminal_task_queues
@@ -242,7 +242,7 @@ impl TaskQueueRepository {
                    AND (runtime_state != ?1 OR reason IS NOT ?2)",
                 params![state.as_db_str(), reason, now, session_id],
             )?;
-            let snapshot = read_snapshot(&tx, session_id)?;
+            let snapshot = read_snapshot(tx, session_id)?;
             Ok(snapshot)
         })
     }
@@ -254,7 +254,7 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<Option<TaskQueueClaim>> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            let runtime = read_runtime(&tx)?;
+            let runtime = read_runtime(tx)?;
             if !runtime.enabled || runtime.dispatch_generation != expected_generation {
                 return Ok(None);
             }
@@ -271,7 +271,7 @@ impl TaskQueueRepository {
             if paused != 0 || active_token.is_some() {
                 return Ok(None);
             }
-            let item = fetch_head(&tx, session_id)?;
+            let item = fetch_head(tx, session_id)?;
             let Some(mut item) = item else {
                 return Ok(None);
             };
@@ -446,9 +446,9 @@ impl TaskQueueRepository {
     ) -> AppResult<PermissionDecisionRecord> {
         validate_permission_decision_key(tool_use_id, request_fingerprint)?;
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            ensure_queue(&tx, session_id, now)?;
+            ensure_queue(tx, session_id, now)?;
             let result =
-                upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
+                upsert_permission_decision(tx, session_id, tool_use_id, request_fingerprint, now)?;
             Ok(result)
         })
     }
@@ -481,7 +481,7 @@ impl TaskQueueRepository {
             }
 
             let result =
-                upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
+                upsert_permission_decision(tx, session_id, tool_use_id, request_fingerprint, now)?;
             Ok(Some(result))
         })
     }

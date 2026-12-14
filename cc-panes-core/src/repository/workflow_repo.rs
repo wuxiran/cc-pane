@@ -157,7 +157,7 @@ impl WorkflowRepository {
                 )
                 .map_err(err)?;
                 for task in &stage.tasks {
-                    insert_task(&tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
+                    insert_task(tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
                 }
             }
             Ok(())
@@ -165,7 +165,7 @@ impl WorkflowRepository {
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Workflow>, String> {
-        self.db.read(|conn| load(&conn, id))
+        self.db.read(|conn| load(conn, id))
     }
 
     /// Workflows ordered by most recent update. `active_only` keeps non-terminal ones.
@@ -186,7 +186,7 @@ impl WorkflowRepository {
                 .map_err(err)?;
             let mut workflows = Vec::with_capacity(ids.len());
             for id in ids {
-                if let Some(workflow) = load(&conn, &id)? {
+                if let Some(workflow) = load(conn, &id)? {
                     workflows.push(workflow);
                 }
             }
@@ -297,7 +297,7 @@ impl WorkflowRepository {
         key: &str,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        self.db.read(|conn| {
+        self.db.write(|conn| {
             let (epoch, owner) = fence_params(fence);
             conn.query_row(
                 &format!(
@@ -339,7 +339,7 @@ impl WorkflowRepository {
         generation: i64,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        self.db.read(|conn| {
+        self.db.write(|conn| {
             let (epoch, owner) = fence_params(fence);
             conn.query_row(
                 &format!(
@@ -538,7 +538,7 @@ impl WorkflowRepository {
     ) -> Result<bool, String> {
         self.db.write(|conn| {
             settle_on(
-                &conn,
+                conn,
                 (id, stage_index, key, generation),
                 (status, binding_id, error),
                 None,
@@ -566,7 +566,7 @@ impl WorkflowRepository {
     ) -> Result<bool, String> {
         self.db.write(|conn| {
             settle_on(
-                &conn,
+                conn,
                 (id, stage_index, key, generation),
                 (status, binding_id, error),
                 Some(expected_receipt),

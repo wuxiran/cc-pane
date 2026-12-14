@@ -40,7 +40,7 @@ impl TaskBindingRepository {
 
     /// 插入新 TaskBinding
     pub fn insert(&self, binding: &TaskBinding) -> Result<(), String> {
-        self.db.write(|conn| Self::insert_on(&conn, binding))
+        self.db.write(|conn| Self::insert_on(conn, binding))
     }
 
     fn insert_on(conn: &DbWrite<'_>, binding: &TaskBinding) -> Result<(), String> {
@@ -90,7 +90,7 @@ impl TaskBindingRepository {
 
     /// 获取单个 TaskBinding
     pub fn get(&self, id: &str) -> Result<Option<TaskBinding>, String> {
-        self.db.read(|conn| Self::get_on(&conn, id))
+        self.db.read(|conn| Self::get_on(conn, id))
     }
 
     fn get_on(conn: &DbRead<'_>, id: &str) -> Result<Option<TaskBinding>, String> {
@@ -103,7 +103,7 @@ impl TaskBindingRepository {
     /// 根据 session_id 查找 TaskBinding
     pub fn find_by_session_id(&self, session_id: &str) -> Result<Option<TaskBinding>, String> {
         self.db
-            .read(|conn| Self::find_by_session_id_on(&conn, session_id))
+            .read(|conn| Self::find_by_session_id_on(conn, session_id))
     }
 
     fn find_by_session_id_on(
@@ -186,7 +186,7 @@ impl TaskBindingRepository {
         project_path: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
         self.db
-            .read(|conn| Self::find_leader_by_plan_on(&conn, normalized_plan_path, project_path))
+            .read(|conn| Self::find_leader_by_plan_on(conn, normalized_plan_path, project_path))
     }
 
     fn find_leader_by_plan_on(
@@ -229,7 +229,7 @@ impl TaskBindingRepository {
 
     pub fn find_workers_of(&self, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
         self.db
-            .read(|conn| Self::find_workers_of_on(&conn, parent_id))
+            .read(|conn| Self::find_workers_of_on(conn, parent_id))
     }
 
     fn find_workers_of_on(conn: &DbRead<'_>, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
@@ -259,7 +259,7 @@ impl TaskBindingRepository {
         resume_id: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
         self.db.read(|conn| {
-            Self::find_worker_for_registration_on(&conn, parent_id, session_id, resume_id)
+            Self::find_worker_for_registration_on(conn, parent_id, session_id, resume_id)
         })
     }
 
@@ -311,7 +311,7 @@ impl TaskBindingRepository {
         reset_result: bool,
     ) -> Result<bool, String> {
         self.db
-            .write(|conn| Self::update_on(&conn, id, req, reset_result, None))
+            .write(|conn| Self::update_on(conn, id, req, reset_result, None))
     }
 
     fn update_on(
@@ -435,7 +435,7 @@ impl TaskBindingRepository {
 
     /// 删除 TaskBinding
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        self.db.write(|conn| Self::delete_on(&conn, id))
+        self.db.write(|conn| Self::delete_on(conn, id))
     }
 
     fn delete_on(conn: &DbWrite<'_>, id: &str) -> Result<bool, String> {
