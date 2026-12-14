@@ -120,6 +120,12 @@ pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
         router = router.nest_service(path, service);
     }
     router
+        // docs/123 §8.4.2：REST 的策略与进门，在鉴权里层（未鉴权的请求先 401）。
+        // 桌面是 `AllLocal` + `AlwaysAdmit`，等于直接放行。
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            host_surface::host_surface_middleware,
+        ))
         .layer(middleware::from_fn(inject_mcp_accept_headers))
         .layer(middleware::from_fn_with_state(
             state.clone(),

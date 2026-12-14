@@ -40,6 +40,8 @@ guard-scan = ["dep:syn", "dep:proc-macro2"]
 test-support = []
 
 [dev-dependencies]
+# `#[tokio::test(start_paused = true)]`（虚拟时钟）。
+tokio = { version = "1", features = ["test-util"] }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 tempfile = "3"

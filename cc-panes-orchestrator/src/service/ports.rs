@@ -105,6 +105,12 @@ pub trait OrchestratorUi: Send + Sync {
     fn emits_allowed(&self) -> bool {
         true
     }
+    /// 前端会不会应答往返查询（docs/123 §8.4.1）。不应答的宿主（daemon）让
+    /// [`query_frontend`](dyn OrchestratorUi::query_frontend) 立即以
+    /// [`FrontendQueryError::Emit`] 降级，而不是白等到超时。桌面用默认值。
+    fn answers_queries(&self) -> bool {
+        true
+    }
 
     /// 新会话已建好，通知前端开标签（`orchestrator-launch-task`）。
     fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
@@ -179,6 +185,11 @@ impl dyn OrchestratorUi + '_ {
             timeout,
             on_emit_error,
         } = query;
+        if !self.answers_queries() {
+            return Err(FrontendQueryError::Emit(format!(
+                "no frontend answers queries on this host ({event})"
+            )));
+        }
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let remove_pending = || {
             self.pending_queries()

@@ -34,6 +34,8 @@ pub mod files_panes;
 pub mod github_tools;
 #[path = "service/session/history_tools.rs"]
 pub mod history_tools;
+#[path = "service/host_surface.rs"]
+pub mod host_surface;
 #[path = "service/session/io_tools.rs"]
 pub mod io_tools;
 #[path = "service/session/launch.rs"]
@@ -282,6 +284,23 @@ pub fn caller_launch_id_from_extensions(extensions: &Extensions) -> Option<Strin
             query.split('&').find_map(|pair| {
                 pair.strip_prefix("launchId=")
                     .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
+        })
+}
+
+/// MCP URL 上的 `acpChatId=bot-<id>` → 调用方 Bot id（调用方是 Bot 时）。
+pub fn caller_bot_from_extensions(extensions: &Extensions) -> Option<String> {
+    extensions
+        .get::<http::request::Parts>()
+        .and_then(|parts| parts.uri.query())
+        .and_then(|query| {
+            query.split('&').find_map(|pair| {
+                let value = pair.strip_prefix("acpChatId=")?;
+                let value = urlencoding::decode(value).ok()?.into_owned();
+                value
+                    .strip_prefix(crate::dispatch_attribution::BOT_CHAT_PREFIX)
+                    .filter(|id| !id.is_empty())
                     .map(str::to_string)
             })
         })

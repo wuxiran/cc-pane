@@ -413,6 +413,9 @@ impl OrchestratorService {
             notifier,
             late_services,
             host_tools: desktop_tool_router,
+            surface_policy: Arc::new(host_surface::AllLocal),
+            admission: Arc::new(host_surface::AlwaysAdmit),
+            ui_tools: Arc::new(LocalDesktopTools),
             host: cc_panes_orchestrator::host_ports::HostExtensions::new()
                 .with(desktop_late.clone()),
             browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),

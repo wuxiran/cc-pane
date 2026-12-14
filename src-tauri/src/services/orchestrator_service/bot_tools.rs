@@ -13,6 +13,7 @@ use crate::services::bot_mesh::RemotePolicy;
 use crate::services::bot_service::bot_chat_id;
 use crate::services::{Bot, BotService};
 use crate::utils::AppError;
+use cc_panes_orchestrator::service::host_surface::UiToolInvocation;
 
 const AVATAR_MAX_CHARS: usize = 16;
 const COLOR_MAX_CHARS: usize = 32;
@@ -72,8 +73,8 @@ pub(super) struct McpGetBotParams {
     pub(super) bot: String,
 }
 
-fn bot_service(handler: &McpToolHandler) -> Option<Arc<BotService>> {
-    ports::DesktopLateServices::of(&handler.state)?.bots.get()
+fn bot_service(state: &AppState) -> Option<Arc<BotService>> {
+    ports::DesktopLateServices::of(state)?.bots.get()
 }
 
 fn error_json(code: &str, message: &str) -> String {
@@ -224,82 +225,81 @@ fn save_error_json(service: &BotService, error: &AppError) -> String {
     app_error_json(error)
 }
 
-impl DesktopTools {
-    pub(super) async fn create_bot_impl(&self, params: McpCreateBotParams) -> String {
-        let Some(service) = bot_service(self) else {
-            return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-        };
-        let draft = match create_draft(params) {
-            Ok(draft) => draft,
-            Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
-        };
-        match service.save(draft).await {
-            Ok(bot) => {
-                info!(bot = %bot.id, engine = %bot.engine_id, "mcp::create_bot");
-                emit_bots_changed(self.state.ui.as_ref());
-                let mut view = bot_view(&service, &bot);
-                view["note"] = serde_json::Value::String(
-                    "新建 Bot 默认不共享给其他设备、不自动放行工具；远程权限只能在桌面 UI 调整"
-                        .into(),
-                );
-                view.to_string()
-            }
-            Err(error) => save_error_json(&service, &error),
-        }
-    }
-
-    pub(super) async fn update_bot_impl(
-        &self,
-        params: McpUpdateBotParams,
-        extensions: Extensions,
-    ) -> String {
-        let Some(service) = bot_service(self) else {
-            return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-        };
-        let Some(existing) = service.find(&params.bot) else {
-            return error_json(
-                "BOT_NOT_FOUND",
-                &format!(
-                    "找不到 Bot '{}'（先用 list_contacts 查）",
-                    params.bot.trim()
-                ),
+/// `create_bot` 的函数体（`LocalDesktopTools` 调用）。
+pub(super) async fn create_bot(state: &AppState, params: McpCreateBotParams) -> String {
+    let Some(service) = bot_service(state) else {
+        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
+    };
+    let draft = match create_draft(params) {
+        Ok(draft) => draft,
+        Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
+    };
+    match service.save(draft).await {
+        Ok(bot) => {
+            info!(bot = %bot.id, engine = %bot.engine_id, "mcp::create_bot");
+            emit_bots_changed(state.ui.as_ref());
+            let mut view = bot_view(&service, &bot);
+            view["note"] = serde_json::Value::String(
+                "新建 Bot 默认不共享给其他设备、不自动放行工具；远程权限只能在桌面 UI 调整".into(),
             );
-        };
-        let draft = match apply_update(&existing, params) {
-            Ok(draft) => draft,
-            Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
-        };
-        let caller_bot = super::mesh_tools::caller_bot_from_extensions(&extensions);
-        if resets_own_thread(caller_bot.as_deref(), &existing, &draft) {
-            return error_json(
-                "BOT_SELF_RESET",
-                "不能在自己的会话里改自己的引擎或工作目录（会结束当前会话）；请让用户或其他会话来改",
-            );
+            view.to_string()
         }
-        match service.save(draft).await {
-            Ok(bot) => {
-                info!(bot = %bot.id, "mcp::update_bot");
-                emit_bots_changed(self.state.ui.as_ref());
-                bot_view(&service, &bot).to_string()
-            }
-            Err(error) => save_error_json(&service, &error),
-        }
+        Err(error) => save_error_json(&service, &error),
     }
+}
 
-    pub(super) fn get_bot_impl(&self, params: McpGetBotParams) -> String {
-        let Some(service) = bot_service(self) else {
-            return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-        };
-        match service.find(&params.bot) {
-            Some(bot) => bot_view(&service, &bot).to_string(),
-            None => error_json(
-                "BOT_NOT_FOUND",
-                &format!(
-                    "找不到 Bot '{}'（先用 list_contacts 查）",
-                    params.bot.trim()
-                ),
+/// `update_bot` 的函数体；`caller_bot` 取自 MCP URL 的 `acpChatId`。
+pub(super) async fn update_bot(
+    state: &AppState,
+    params: McpUpdateBotParams,
+    caller_bot: Option<&str>,
+) -> String {
+    let Some(service) = bot_service(state) else {
+        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
+    };
+    let Some(existing) = service.find(&params.bot) else {
+        return error_json(
+            "BOT_NOT_FOUND",
+            &format!(
+                "找不到 Bot '{}'（先用 list_contacts 查）",
+                params.bot.trim()
             ),
+        );
+    };
+    let draft = match apply_update(&existing, params) {
+        Ok(draft) => draft,
+        Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
+    };
+    if resets_own_thread(caller_bot, &existing, &draft) {
+        return error_json(
+            "BOT_SELF_RESET",
+            "不能在自己的会话里改自己的引擎或工作目录（会结束当前会话）；请让用户或其他会话来改",
+        );
+    }
+    match service.save(draft).await {
+        Ok(bot) => {
+            info!(bot = %bot.id, "mcp::update_bot");
+            emit_bots_changed(state.ui.as_ref());
+            bot_view(&service, &bot).to_string()
         }
+        Err(error) => save_error_json(&service, &error),
+    }
+}
+
+/// `get_bot` 的函数体。
+pub(super) fn get_bot(state: &AppState, params: McpGetBotParams) -> String {
+    let Some(service) = bot_service(state) else {
+        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
+    };
+    match service.find(&params.bot) {
+        Some(bot) => bot_view(&service, &bot).to_string(),
+        None => error_json(
+            "BOT_NOT_FOUND",
+            &format!(
+                "找不到 Bot '{}'（先用 list_contacts 查）",
+                params.bot.trim()
+            ),
+        ),
     }
 }
 
@@ -308,8 +308,12 @@ impl DesktopTools {
     /// 新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。
     /// 新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。
     #[tool]
-    async fn create_bot(&self, Parameters(params): Parameters<McpCreateBotParams>) -> String {
-        self.create_bot_impl(params).await
+    async fn create_bot(
+        &self,
+        call: UiToolInvocation,
+        Parameters(_): Parameters<McpCreateBotParams>,
+    ) -> std::result::Result<String, String> {
+        self.run_ui_tool(call).await
     }
 
     /// 修改本机 Bot 的名字 / 人设 / 引擎 / 工作目录 / 头像，只改传了的字段。
@@ -317,16 +321,20 @@ impl DesktopTools {
     #[tool]
     async fn update_bot(
         &self,
-        Parameters(params): Parameters<McpUpdateBotParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.update_bot_impl(params, extensions).await
+        call: UiToolInvocation,
+        Parameters(_): Parameters<McpUpdateBotParams>,
+    ) -> std::result::Result<String, String> {
+        self.run_ui_tool(call).await
     }
 
     /// 读本机某个 Bot 的完整设置（人设、引擎、目录、远程权限档），按 id 或名字查。
     #[tool]
-    async fn get_bot(&self, Parameters(params): Parameters<McpGetBotParams>) -> String {
-        self.get_bot_impl(params)
+    async fn get_bot(
+        &self,
+        call: UiToolInvocation,
+        Parameters(_): Parameters<McpGetBotParams>,
+    ) -> std::result::Result<String, String> {
+        self.run_ui_tool(call).await
     }
 }
 

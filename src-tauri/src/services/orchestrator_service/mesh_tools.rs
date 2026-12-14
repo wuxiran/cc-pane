@@ -4,8 +4,8 @@
 //! traceId / hops 会接力下去，bot→bot→bot 的环被 hops≤3 与 traceId 去重截断。
 use super::*;
 use crate::services::bot_mesh::outbound::{SendRequest, Sender};
-use crate::services::bot_service::BOT_CHAT_PREFIX;
 use crate::services::BotMeshService;
+use cc_panes_orchestrator::service::host_surface::UiToolInvocation;
 
 const DEFAULT_WAIT_SECS: u64 = 300;
 const MAX_WAIT_SECS: u64 = 1800;
@@ -34,92 +34,72 @@ pub(super) struct McpMessageContactParams {
     pub(super) timeout_secs: Option<u64>,
 }
 
-/// MCP URL 上的 `acpChatId=bot-<id>` → 调用方 Bot id。
-pub(super) fn caller_bot_from_extensions(extensions: &Extensions) -> Option<String> {
-    extensions
-        .get::<http::request::Parts>()
-        .and_then(|parts| parts.uri.query())
-        .and_then(|query| {
-            query.split('&').find_map(|pair| {
-                let value = pair.strip_prefix("acpChatId=")?;
-                let value = urlencoding::decode(value).ok()?.into_owned();
-                value
-                    .strip_prefix(BOT_CHAT_PREFIX)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string)
-            })
-        })
-}
-
-fn mesh(handler: &McpToolHandler) -> Option<Arc<BotMeshService>> {
-    ports::DesktopLateServices::of(&handler.state)?
-        .bot_mesh
-        .get()
+fn mesh(state: &AppState) -> Option<Arc<BotMeshService>> {
+    ports::DesktopLateServices::of(state)?.bot_mesh.get()
 }
 
 fn error_text(code: &str, message: &str) -> String {
     serde_json::json!({"error": {"code": code, "message": message}}).to_string()
 }
 
-impl DesktopTools {
-    pub(super) async fn list_contacts_impl(&self, params: McpListContactsParams) -> String {
-        let Some(mesh) = mesh(self) else {
-            return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
-        };
-        let view = mesh.contacts(params.refresh, true).await;
-        serde_json::to_string(&view).unwrap_or_default()
-    }
+/// `list_contacts` 的函数体（`LocalDesktopTools` 调用）。
+pub(super) async fn list_contacts(state: &AppState, params: McpListContactsParams) -> String {
+    let Some(mesh) = mesh(state) else {
+        return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
+    };
+    let view = mesh.contacts(params.refresh, true).await;
+    serde_json::to_string(&view).unwrap_or_default()
+}
 
-    pub(super) async fn message_contact_impl(
-        &self,
-        params: McpMessageContactParams,
-        extensions: Extensions,
-    ) -> String {
-        let Some(mesh) = mesh(self) else {
-            return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
+/// `message_contact` 的函数体；`caller_bot` 取自 MCP URL 的 `acpChatId`。
+pub(super) async fn message_contact(
+    state: &AppState,
+    params: McpMessageContactParams,
+    caller_bot: Option<String>,
+) -> String {
+    let Some(mesh) = mesh(state) else {
+        return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
+    };
+    let contacts = mesh.contacts(false, true).await;
+    let (device_id, bot_id) =
+        match resolve_contact(&contacts, params.device.as_deref(), &params.bot) {
+            Ok(found) => found,
+            Err(message) => return error_text("BOT_NOT_FOUND", &message),
         };
-        let caller_bot = caller_bot_from_extensions(&extensions);
-        let contacts = mesh.contacts(false, true).await;
-        let (device_id, bot_id) =
-            match resolve_contact(&contacts, params.device.as_deref(), &params.bot) {
-                Ok(found) => found,
-                Err(message) => return error_text("BOT_NOT_FOUND", &message),
-            };
-        info!(device = %device_id, bot = %bot_id, caller = ?caller_bot, "mcp::message_contact");
-        let sender = Sender {
-            label: caller_bot
-                .as_ref()
-                .map(|id| format!("bot:{id}"))
-                .unwrap_or_else(|| "mcp".to_string()),
-            caller_bot,
-            agent: true,
-        };
-        let request = SendRequest {
-            device_id: Some(device_id),
-            bot_id,
-            text: params.text,
-            prompt_id: None,
-        };
-        let entry = match mesh.send(request, sender).await {
-            Ok(entry) => entry,
-            Err(error) => {
-                return error_text(error.code().unwrap_or("MESH_ERROR"), error.message());
-            }
-        };
-        if !params.wait_reply.unwrap_or(true) {
-            return serde_json::to_string(&entry).unwrap_or_default();
+    info!(device = %device_id, bot = %bot_id, caller = ?caller_bot, "mcp::message_contact");
+    let sender = Sender {
+        label: caller_bot
+            .as_ref()
+            .map(|id| format!("bot:{id}"))
+            .unwrap_or_else(|| "mcp".to_string()),
+        caller_bot,
+        agent: true,
+    };
+    let request = SendRequest {
+        device_id: Some(device_id),
+        bot_id,
+        text: params.text,
+        prompt_id: None,
+    };
+    let entry = match mesh.send(request, sender).await {
+        Ok(entry) => entry,
+        Err(error) => {
+            return error_text(error.code().unwrap_or("MESH_ERROR"), error.message());
         }
-        let wait = params
-            .timeout_secs
-            .unwrap_or(DEFAULT_WAIT_SECS)
-            .clamp(1, MAX_WAIT_SECS);
-        match mesh
-            .wait(&entry.id, std::time::Duration::from_secs(wait))
-            .await
-        {
-            Ok(result) => serde_json::to_string(&result).unwrap_or_default(),
-            Err(error) => error_text(error.code().unwrap_or("MESH_ERROR"), error.message()),
-        }
+    };
+    if !params.wait_reply.unwrap_or(true) {
+        return serde_json::to_string(&entry).unwrap_or_default();
+    }
+    let wait = params
+        .timeout_secs
+        .unwrap_or(DEFAULT_WAIT_SECS)
+        .clamp(1, MAX_WAIT_SECS);
+    match mesh
+        .wait(&entry.id, std::time::Duration::from_secs(wait))
+        .await
+    {
+        Ok(result) => serde_json::to_string(&result).unwrap_or_default(),
+        Err(error) => error_text(error.code().unwrap_or("MESH_ERROR"), error.message()),
     }
 }
 
@@ -128,8 +108,12 @@ impl DesktopTools {
     /// Bot 通讯录：本机 Bot + 各已配对电脑上共享的 Bot（按电脑分组，含在线状态 / deviceId / 远程权限档）。
     /// 给其中某个 Bot 发消息用 message_contact。
     #[tool]
-    async fn list_contacts(&self, Parameters(params): Parameters<McpListContactsParams>) -> String {
-        self.list_contacts_impl(params).await
+    async fn list_contacts(
+        &self,
+        call: UiToolInvocation,
+        Parameters(_): Parameters<McpListContactsParams>,
+    ) -> std::result::Result<String, String> {
+        self.run_ui_tool(call).await
     }
 
     /// 给通讯录里的 Bot（本机或其他电脑）发一条消息，默认等它回复（status=done 时 reply 为回复正文）。
@@ -138,10 +122,10 @@ impl DesktopTools {
     #[tool]
     async fn message_contact(
         &self,
-        Parameters(params): Parameters<McpMessageContactParams>,
-        extensions: Extensions,
-    ) -> String {
-        self.message_contact_impl(params, extensions).await
+        call: UiToolInvocation,
+        Parameters(_): Parameters<McpMessageContactParams>,
+    ) -> std::result::Result<String, String> {
+        self.run_ui_tool(call).await
     }
 }
 

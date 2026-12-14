@@ -45,6 +45,9 @@ mod dispatch_tools_tests;
 #[path = "orchestrator_service/host_coordinator.rs"]
 pub(crate) mod host_coordinator;
 #[cfg(test)]
+#[path = "orchestrator_service/host_surface_desktop_tests.rs"]
+mod host_surface_desktop_tests;
+#[cfg(test)]
 #[path = "orchestrator_service/session/launch_paths_tests.rs"]
 mod launch_paths_tests;
 #[cfg(test)]
@@ -99,11 +102,12 @@ use {
     crate::models::task_binding::UpdateTaskBindingRequest, crate::models::CliTool,
     crate::models::LaunchProfileDraft, crate::models::LaunchProviderSelection,
     crate::models::SshConnectionInfo, crate::models::WslLaunchInfo, axum::extract::Json,
-    axum::extract::Request, axum::http::HeaderMap, axum::http::StatusCode, axum::routing::get,
-    axum::routing::post, axum::Router, browser_tools::*, cc_cli_adapters::CliToolRegistry,
-    cc_cli_adapters::CORE_MCP_TOOLS, cc_memory::models::MemoryQuery,
-    cc_panes_core::models::RunnerProfile, cc_panes_core::models::RunnerStartStatus,
-    cc_panes_core::models::TaskDispatchEnvelope, cc_panes_core::models::TaskDispatchRequest,
+    axum::extract::Request, axum::http, axum::http::HeaderMap, axum::http::StatusCode,
+    axum::routing::get, axum::routing::post, axum::Router, browser_tools::*,
+    cc_cli_adapters::CliToolRegistry, cc_cli_adapters::CORE_MCP_TOOLS,
+    cc_memory::models::MemoryQuery, cc_panes_core::models::RunnerProfile,
+    cc_panes_core::models::RunnerStartStatus, cc_panes_core::models::TaskDispatchEnvelope,
+    cc_panes_core::models::TaskDispatchRequest,
     cc_panes_core::services::session_launch::registered_path_matches,
     cc_panes_core::services::terminal_service::KillReason,
     cc_panes_core::services::TaskDispatchService, cc_panes_core::utils::mint_birth_anchors,
@@ -118,7 +122,7 @@ use {
     cc_panes_orchestrator::service::open_terminal_tab::McpOpenTerminalTabParams,
     cc_panes_orchestrator::service::rest_plan::*, cc_panes_orchestrator::service::rest_sessions::*,
     cc_panes_orchestrator::service::transport_auth::*, params_collaboration::*, params_dispatch::*,
-    params_session::*, std::collections::HashSet, std::path::PathBuf,
+    params_session::*, rmcp::model::Extensions, std::collections::HashSet, std::path::PathBuf,
 };
 #[path = "orchestrator_service/ports.rs"]
 pub(crate) mod ports;
@@ -174,7 +178,6 @@ use crate::services::{
 };
 use crate::utils::AppPaths;
 use anyhow::Result;
-use axum::http;
 use cc_panes_core::models::CreateSessionRequest as CoreCreateSessionRequest;
 use cc_panes_core::services::terminal_service::SessionStatus;
 use cc_panes_core::services::terminal_service::SessionStatusInfo;
@@ -184,7 +187,6 @@ use cc_panes_core::services::TerminalBackend;
 use cc_panes_core::utils::orchestrator_manifest;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::Extensions;
 use rmcp::tool;
 use rmcp::tool_router;
 use serde::{Deserialize, Serialize};
@@ -513,15 +515,17 @@ mod tests {
         // 函数可能被拆分搬到 orchestrator_service/ 下任意文件，扫全部生产代码段。
         let production = super::refactor_guard_tests::orchestrator_production_source();
         let production = production.as_str();
-        let body = production
+        // docs/123 S8b-0：声明（crate，经 `UiToolHost`）与函数体（`LocalDesktopTools` 调的
+        // `browser_tools::open_browser_tab`）分开了，函数体是其中一处同名定义。
+        let bodies: Vec<&str> = production
             .split("async fn open_browser_tab(")
-            .nth(1)
-            .expect("open_browser_tab exists");
-        let body = &body[..body.find("\n    }\n").unwrap()];
+            .skip(1)
+            .map(|rest| &rest[..rest.find("\n}\n").unwrap_or(rest.len())])
+            .collect();
+        assert!(!bodies.is_empty(), "open_browser_tab exists");
         assert!(
-            body.contains(
-                "finish_open_browser_tab(&self.state.browser_control, &event, &response)"
-            ),
+            bodies.iter().any(|body| body
+                .contains("finish_open_browser_tab(&state.browser_control, &event, &response)")),
             "open_browser_tab must hand the frontend reply to finish_open_browser_tab"
         );
         // 收尾步骤（取实际 tabId → 补建 webview → 报成功）的行为测试在 browser_control.rs。

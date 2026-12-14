@@ -689,13 +689,16 @@ async fn desktop_late_services_live_in_host_extensions() {
     let mut state = app.state.clone();
     state.host = cc_panes_orchestrator::host_ports::HostExtensions::new();
     assert!(ports::DesktopLateServices::of(&state).is_none());
-    let handler = DesktopTools::new(McpToolHandler::new(state));
-    let reply =
-        handler.get_bot_impl(serde_json::from_value(serde_json::json!({"bot": "x"})).unwrap());
+    let reply = super::super::bot_tools::get_bot(
+        &state,
+        serde_json::from_value(serde_json::json!({"bot": "x"})).unwrap(),
+    );
     assert!(reply.contains("BOT_SERVICE_UNAVAILABLE"), "{reply}");
-    let reply = handler
-        .list_contacts_impl(serde_json::from_value(serde_json::json!({})).unwrap())
-        .await;
+    let reply = super::super::mesh_tools::list_contacts(
+        &state,
+        serde_json::from_value(serde_json::json!({})).unwrap(),
+    )
+    .await;
     assert!(reply.contains("ACP_HOST_UNAVAILABLE"), "{reply}");
 }
 
@@ -722,12 +725,12 @@ async fn desktop_bot_and_mesh_resolve_after_late_registration() {
         desktop,
     );
     assert_eq!(bots.resolutions() + mesh.resolutions(), 0, "构造不解析");
-    let handler = DesktopTools::new(McpToolHandler::new(app.state.clone()));
+    let handler = app.state.clone();
     let get_bot = |bot: &str| -> super::super::bot_tools::McpGetBotParams {
         serde_json::from_value(serde_json::json!({ "bot": bot })).unwrap()
     };
 
-    let before = handler.get_bot_impl(get_bot("helper"));
+    let before = super::super::bot_tools::get_bot(&handler, get_bot("helper"));
     assert!(before.contains("BOT_SERVICE_UNAVAILABLE"), "{before}");
     assert_eq!(bots.resolutions(), 1);
 
@@ -747,16 +750,21 @@ async fn desktop_bot_and_mesh_resolve_after_late_registration() {
     let saved = service.save(draft).await.expect("save bot");
     bots.register(service);
 
-    let after: serde_json::Value =
-        serde_json::from_str(&handler.get_bot_impl(get_bot("helper"))).expect("json");
+    let after: serde_json::Value = serde_json::from_str(&super::super::bot_tools::get_bot(
+        &handler,
+        get_bot("helper"),
+    ))
+    .expect("json");
     assert_eq!(after["botId"], saved.id.as_str());
     assert_eq!(after["name"], "helper");
     assert_eq!(bots.resolutions(), 2, "每次调用现查");
 
     for expected in 1..=2 {
-        let reply = handler
-            .list_contacts_impl(serde_json::from_value(serde_json::json!({})).unwrap())
-            .await;
+        let reply = super::super::mesh_tools::list_contacts(
+            &handler,
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+        )
+        .await;
         assert!(reply.contains("ACP_HOST_UNAVAILABLE"), "{reply}");
         assert_eq!(
             mesh.resolutions(),
