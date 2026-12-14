@@ -10,7 +10,7 @@ import {
   type TimelineWindowHours,
 } from "@/lib/workbench/timeline";
 import type { TaskThread } from "@/types/workbench";
-import { stateColor } from "./stateStyle";
+import { stateColor, WORKER_EDGE_COLOR } from "./stateStyle";
 
 interface WorkbenchTimelineProps {
   threads: readonly TaskThread[];
@@ -21,13 +21,25 @@ interface WorkbenchTimelineProps {
   onOpenTask: (taskId: string) => void;
 }
 
+interface LaneRow {
+  lane: TimelineLane;
+  label: string;
+  /** 标签用的是窗格标题（不是「worker · cli」这类兜底名），worker 要另外标一下身份 */
+  titled: boolean;
+  /** 缩进的 worker：leader 泳道的标签（读屏用） */
+  leaderLabel: string | null;
+  /** 缩进的 worker 实际在另一个布局里：注明在哪 */
+  elsewhere: string | null;
+}
+
 interface LaneGroup {
   key: string;
   label: string;
-  lanes: Array<{ lane: TimelineLane; label: string }>;
+  lanes: LaneRow[];
 }
 
 const LABEL_W = 168;
+const UNPLACED = "__none__";
 
 function hourTicks(startMs: number, endMs: number, windowHours: number): number[] {
   const step = windowHours <= 6 ? 1 : windowHours <= 24 ? 3 : 24;
@@ -55,28 +67,38 @@ export function WorkbenchTimeline({ threads, now, selectedTaskId, onSelectTask, 
   const groups = useMemo<LaneGroup[]>(() => {
     const find = usePanesStore.getState().findTabBySessionAcrossLayouts;
     const map = new Map<string, LaneGroup>();
+    // 顶层泳道落在哪个组：缩进的 worker 跟着 leader 走（buildTimeline 已保证 leader 排在它前面）
+    const placed = new Map<string, { key: string; label: string }>();
     for (const lane of data.lanes) {
       const location = find(lane.sessionId);
-      const key = location?.layoutId ?? "__none__";
+      const ownKey = location?.layoutId ?? UNPLACED;
+      const leader = lane.depth === 1 && lane.leaderSessionId ? placed.get(lane.leaderSessionId) : undefined;
+      const key = leader?.key ?? ownKey;
       const group = map.get(key) ?? {
         key,
         label: location?.layoutName ?? t("timelineView.unplaced"),
         lanes: [],
       };
+      const fallback = lane.role === "worker" ? t("workerLabel", { cli: lane.cli }) : t("timelineView.lane", { cli: lane.cli });
+      const label = location?.tab.title || fallback;
       group.lanes.push({
         lane,
-        label: location?.tab.title || t("timelineView.lane", { cli: lane.cli }),
+        label,
+        titled: Boolean(location?.tab.title),
+        leaderLabel: leader?.label ?? null,
+        elsewhere: leader && location && ownKey !== leader.key ? location.layoutName : null,
       });
       map.set(key, group);
+      if (lane.depth === 0) placed.set(lane.sessionId, { key, label });
     }
-    return [...map.values()].sort((a, b) => Number(a.key === "__none__") - Number(b.key === "__none__"));
+    return [...map.values()].sort((a, b) => Number(a.key === UNPLACED) - Number(b.key === UNPLACED));
     // layouts 变化（标签改名、搬动）时重新反查
   }, [data, layouts, t]);
   const ticks = useMemo(() => hourTicks(data.startMs, data.endMs, windowHours), [data, windowHours]);
 
   return (
     <div className="flex h-full flex-col" data-testid="workbench-timeline">
-      <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-14">
+      <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-24">
         <span className="text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">{t("timelineView.window")}</span>
         <SegmentedTabs
           size="sm"
@@ -115,73 +137,124 @@ export function WorkbenchTimeline({ threads, now, selectedTaskId, onSelectTask, 
                 <h4 className="mb-1 text-[length:var(--text-caption)] font-semibold text-[var(--app-text-secondary)]">
                   {group.label}
                 </h4>
-                {group.lanes.map(({ lane, label }) => (
-                  <div key={lane.sessionId} className="flex h-9 items-center border-b border-[var(--app-border)]" data-testid="workbench-timeline-lane">
-                    <div style={{ width: LABEL_W }} className="shrink-0 truncate pr-2 text-[length:var(--text-small)] text-[var(--app-text-primary)]">
-                      {label}
-                      {!lane.alive && (
-                        <span className="ml-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">· {t("timelineView.closedLane")}</span>
-                      )}
-                    </div>
-                    <div className="relative h-full flex-1">
-                      {ticks.map((tick) => (
-                        <span
-                          key={tick}
-                          className="absolute bottom-0 top-0 w-px bg-[var(--app-border)] opacity-50"
-                          style={{ left: `${timeToRatio(tick, data) * 100}%` }}
-                          aria-hidden="true"
-                        />
-                      ))}
-                      {lane.segments.map((segment) => {
-                        const left = timeToRatio(segment.startMs, data) * 100;
-                        const width = Math.max(0.6, (timeToRatio(segment.endMs, data) - timeToRatio(segment.startMs, data)) * 100);
-                        const color = stateColor(segment.state);
-                        const waitLeft = segment.waitingSinceMs === null ? null : timeToRatio(segment.waitingSinceMs, data) * 100;
-                        return (
-                          <button
-                            key={`${segment.taskId}:${segment.startMs}`}
-                            type="button"
-                            className="absolute top-1.5 flex h-6 items-center overflow-hidden rounded px-1.5 text-left text-[length:var(--text-caption)] text-[var(--app-text-primary)]"
+                {group.lanes.map((row) => {
+                  const { lane } = row;
+                  const nested = lane.depth === 1;
+                  return (
+                    <div
+                      key={lane.sessionId}
+                      className={`flex items-center border-b border-[var(--app-border)] ${nested ? "h-7" : "h-9"}`}
+                      data-testid="workbench-timeline-lane"
+                      data-depth={lane.depth}
+                      data-role={lane.role}
+                    >
+                      <LaneLabel row={row} />
+                      <div className="relative h-full flex-1">
+                        {ticks.map((tick) => (
+                          <span
+                            key={tick}
+                            className="absolute bottom-0 top-0 w-px bg-[var(--app-border)] opacity-50"
+                            style={{ left: `${timeToRatio(tick, data) * 100}%` }}
+                            aria-hidden="true"
+                          />
+                        ))}
+                        {lane.segments.map((segment) => {
+                          const left = timeToRatio(segment.startMs, data) * 100;
+                          const width = Math.max(0.6, (timeToRatio(segment.endMs, data) - timeToRatio(segment.startMs, data)) * 100);
+                          const color = stateColor(segment.state);
+                          const waitLeft = segment.waitingSinceMs === null ? null : timeToRatio(segment.waitingSinceMs, data) * 100;
+                          return (
+                            <button
+                              key={`${segment.taskId}:${segment.startMs}`}
+                              type="button"
+                              className={`absolute flex items-center overflow-hidden rounded px-1.5 text-left text-[length:var(--text-caption)] text-[var(--app-text-primary)] ${
+                                nested ? "top-1 h-5" : "top-1.5 h-6"
+                              }`}
+                              style={{
+                                left: `${left}%`,
+                                width: `${width}%`,
+                                background: `color-mix(in srgb, ${color} 22%, var(--app-panel-bg))`,
+                                border: `1px solid ${color}`,
+                                outline: selectedTaskId === segment.taskId ? "2px solid var(--app-accent)" : undefined,
+                              }}
+                              onClick={() => onSelectTask(segment.taskId)}
+                              onDoubleClick={() => onOpenTask(segment.taskId)}
+                            >
+                              {waitLeft !== null && (
+                                <span
+                                  className="workbench-waiting-stripes absolute bottom-0 top-0"
+                                  style={{ left: `${((waitLeft - left) / width) * 100}%`, right: 0 }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="relative truncate">{segment.title}</span>
+                            </button>
+                          );
+                        })}
+                        {lane.nodes.map((node) => (
+                          <span
+                            key={`${node.taskId}:${node.atMs}:${node.kind}`}
+                            className="absolute top-0.5 size-1.5 -translate-x-1/2 rounded-full"
                             style={{
-                              left: `${left}%`,
-                              width: `${width}%`,
-                              background: `color-mix(in srgb, ${color} 22%, var(--app-panel-bg))`,
-                              border: `1px solid ${color}`,
-                              outline: selectedTaskId === segment.taskId ? "2px solid var(--app-accent)" : undefined,
+                              left: `${timeToRatio(node.atMs, data) * 100}%`,
+                              background: node.kind === "blocker" ? "var(--app-status-warning)" : "var(--app-text-tertiary)",
                             }}
-                            onClick={() => onSelectTask(segment.taskId)}
-                            onDoubleClick={() => onOpenTask(segment.taskId)}
-                          >
-                            {waitLeft !== null && (
-                              <span
-                                className="workbench-waiting-stripes absolute bottom-0 top-0"
-                                style={{ left: `${((waitLeft - left) / width) * 100}%`, right: 0 }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span className="relative truncate">{segment.title}</span>
-                          </button>
-                        );
-                      })}
-                      {lane.nodes.map((node) => (
-                        <span
-                          key={`${node.taskId}:${node.atMs}:${node.kind}`}
-                          className="absolute top-0.5 size-1.5 -translate-x-1/2 rounded-full"
-                          style={{
-                            left: `${timeToRatio(node.atMs, data) * 100}%`,
-                            background: node.kind === "blocker" ? "var(--app-status-warning)" : "var(--app-text-tertiary)",
-                          }}
-                          aria-hidden="true"
-                        />
-                      ))}
+                            aria-hidden="true"
+                          />
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </section>
             ))}
             <span className="pointer-events-none absolute bottom-0 right-0 top-0 w-px bg-[var(--app-accent)]" aria-hidden="true" />
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** 泳道标签：worker 缩进一级，前面一个「└」形连接线挂到 leader 上（docs/118 §7.1）。 */
+function LaneLabel({ row }: { row: LaneRow }) {
+  const { t } = useTranslation("workbench");
+  const { lane, label } = row;
+  const nested = lane.depth === 1;
+  return (
+    <div style={{ width: LABEL_W }} className={`flex shrink-0 items-center gap-1 pr-2 ${nested ? "pl-3" : ""}`}>
+      {nested && (
+        <span
+          role="img"
+          aria-label={t("timelineView.workerOf", { leader: row.leaderLabel ?? "" })}
+          className="mb-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l"
+          style={{ borderColor: WORKER_EDGE_COLOR }}
+        />
+      )}
+      <span
+        className={`min-w-0 truncate ${
+          nested
+            ? "text-[length:var(--text-caption)] text-[var(--app-text-secondary)]"
+            : "text-[length:var(--text-small)] text-[var(--app-text-primary)]"
+        }`}
+      >
+        {label}
+      </span>
+      {lane.role === "worker" && row.titled && (
+        <span
+          className="shrink-0 rounded px-1 text-[length:var(--text-micro)]"
+          style={{ color: WORKER_EDGE_COLOR, border: `1px solid ${WORKER_EDGE_COLOR}` }}
+        >
+          {t("timelineView.workerTag")}
+        </span>
+      )}
+      {row.elsewhere && (
+        <span className="shrink-0 truncate text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">
+          {t("timelineView.otherLayout", { layout: row.elsewhere })}
+        </span>
+      )}
+      {!lane.alive && (
+        <span className="shrink-0 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">· {t("timelineView.closedLane")}</span>
       )}
     </div>
   );

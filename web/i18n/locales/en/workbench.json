@@ -195,7 +195,10 @@
     "unplaced": "Not in any layout",
     "range3": "Last 3 h",
     "range24": "Last 24 h",
-    "range168": "Last 7 days"
+    "range168": "Last 7 days",
+    "workerTag": "worker",
+    "workerOf": "Worker dispatched by {{leader}}",
+    "otherLayout": "in “{{layout}}”"
   },
   "switchView": {
     "empty": "No sessions yet",

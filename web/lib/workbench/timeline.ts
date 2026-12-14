@@ -26,10 +26,18 @@ export interface TimelineNode {
   by: string;
 }
 
+export type TimelineLaneRole = "main" | "worker";
+
 export interface TimelineLane {
   sessionId: string;
   cli: string;
   alive: boolean;
+  /** 会话最近一段的身份：worker 是 leader 派出去干活的 */
+  role: TimelineLaneRole;
+  /** worker 的 leader：同任务（或父任务）里派它出来的 main 会话；main 泳道恒为 null */
+  leaderSessionId: string | null;
+  /** 0 = 顶层；1 = 缩进挂在 leader 泳道下面（leader 泳道也在这条时间线里才挂） */
+  depth: 0 | 1;
   segments: TimelineSegment[];
   nodes: TimelineNode[];
 }
@@ -49,6 +57,7 @@ interface RawSegment {
   sessionId: string;
   cli: string;
   alive: boolean;
+  role: TimelineLaneRole;
   rangeFrom: number;
   joinedMs: number;
   endedMs: number | null;
@@ -72,6 +81,7 @@ function rawSegments(threads: readonly TaskThread[]): Map<string, RawSegment[]> 
         sessionId: session.sessionId,
         cli: session.cli,
         alive: session.alive,
+        role: session.role === "worker" ? "worker" : "main",
         rangeFrom: turnOf(session.range.from),
         joinedMs,
         endedMs: parseTime(session.endedAt),
@@ -86,6 +96,64 @@ function rawSegments(threads: readonly TaskThread[]): Map<string, RawSegment[]> 
   return bySession;
 }
 
+/** 一个 main 会话「在场」的程度：worker 加入时它正做着这件事 > 它更早加入 > 其他。 */
+function leaderScore(joinedMs: number, endedMs: number | null, atMs: number): number {
+  if (joinedMs > atMs) return 0;
+  return endedMs === null || endedMs >= atMs ? 2 : 1;
+}
+
+/** 在一个任务里找派出 worker 的 main 会话；同分取加入时间离 worker 最近的。 */
+function pickLeader(thread: TaskThread, workerId: string, atMs: number): string | null {
+  let best: { sessionId: string; score: number; distance: number } | null = null;
+  for (const session of thread.sessions) {
+    if (session.role !== "main" || session.sessionId === workerId) continue;
+    const joinedMs = parseTime(session.joinedAt);
+    if (joinedMs === null) continue;
+    const score = leaderScore(joinedMs, parseTime(session.endedAt), atMs);
+    const distance = Math.abs(atMs - joinedMs);
+    if (!best || score > best.score || (score === best.score && distance < best.distance)) {
+      best = { sessionId: session.sessionId, score, distance };
+    }
+  }
+  return best?.sessionId ?? null;
+}
+
+/**
+ * worker 的 leader：编排时 worker 归到 leader 所在任务（后端 signals.rs），
+ * 所以先在同任务里找 main 会话；同任务没有再看父任务（拆出去的子任务）。
+ */
+function leaderOf(raws: readonly RawSegment[], byId: ReadonlyMap<string, TaskThread>): string | null {
+  for (let index = raws.length - 1; index >= 0; index -= 1) {
+    const raw = raws[index];
+    if (raw.role !== "worker") continue;
+    const own = pickLeader(raw.thread, raw.sessionId, raw.joinedMs);
+    if (own) return own;
+    const parent = raw.thread.relations.parent ? byId.get(raw.thread.relations.parent) : undefined;
+    const fromParent = parent ? pickLeader(parent, raw.sessionId, raw.joinedMs) : null;
+    if (fromParent) return fromParent;
+  }
+  return null;
+}
+
+/**
+ * worker 泳道紧跟在它的 leader 泳道后面、缩进一级（借 Neon 时间线「worker 作为子泳道」的做法，
+ * 这里按真实的 leader 会话挂，而不是只按布局分组）。leader 不在这条时间线里的 worker 留在顶层。
+ */
+export function nestWorkerLanes(lanes: readonly TimelineLane[]): TimelineLane[] {
+  const mains = new Set(lanes.filter((lane) => lane.role === "main").map((lane) => lane.sessionId));
+  const workersByLeader = new Map<string, TimelineLane[]>();
+  const top: TimelineLane[] = [];
+  for (const lane of lanes) {
+    const leader = lane.role === "worker" ? lane.leaderSessionId : null;
+    if (leader && mains.has(leader)) {
+      workersByLeader.set(leader, [...(workersByLeader.get(leader) ?? []), { ...lane, depth: 1 }]);
+    } else {
+      top.push({ ...lane, depth: 0 });
+    }
+  }
+  return top.flatMap((lane) => [lane, ...(workersByLeader.get(lane.sessionId) ?? [])]);
+}
+
 /** 按会话排出泳道。`windowHours` 只裁剪显示范围，不丢数据。 */
 export function buildTimeline(
   threads: readonly TaskThread[],
@@ -93,6 +161,7 @@ export function buildTimeline(
   windowHours: number = 24,
 ): TimelineData {
   const startMs = now - windowHours * HOUR_MS;
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const lanes: TimelineLane[] = [];
   for (const [sessionId, raws] of rawSegments(threads)) {
     const segments: TimelineSegment[] = [];
@@ -134,10 +203,19 @@ export function buildTimeline(
       }
     }
     const last = raws[raws.length - 1];
-    lanes.push({ sessionId, cli: last.cli, alive: last.alive && last.current, segments, nodes: dedupeNodes(nodes) });
+    lanes.push({
+      sessionId,
+      cli: last.cli,
+      alive: last.alive && last.current,
+      role: last.role,
+      leaderSessionId: last.role === "worker" ? leaderOf(raws, byId) : null,
+      depth: 0,
+      segments,
+      nodes: dedupeNodes(nodes),
+    });
   }
   lanes.sort((a, b) => Number(b.alive) - Number(a.alive) || a.segments[0].startMs - b.segments[0].startMs);
-  return { startMs, endMs: now, lanes };
+  return { startMs, endMs: now, lanes: nestWorkerLanes(lanes) };
 }
 
 function dedupeNodes(nodes: TimelineNode[]): TimelineNode[] {

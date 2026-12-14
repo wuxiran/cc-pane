@@ -195,7 +195,10 @@
     "unplaced": "不在任何布局",
     "range3": "近 3 小时",
     "range24": "近 24 小时",
-    "range168": "近 7 天"
+    "range168": "近 7 天",
+    "workerTag": "worker",
+    "workerOf": "{{leader}} 派出的 worker",
+    "otherLayout": "在「{{layout}}」"
   },
   "switchView": {
     "empty": "还没有会话",
