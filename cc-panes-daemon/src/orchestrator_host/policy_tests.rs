@@ -80,8 +80,19 @@ fn daemon_policy_covers_every_tool_and_route() {
         .into_iter()
         .collect()
     );
-    assert_eq!(S8B1_READ_TOOLS.len() + 1, 43);
+    assert_eq!(S8B1_READ_TOOLS.len() + 1 + GITHUB_READ_TOOLS.len(), 43);
     assert!(S8B2_TOOLS.contains(&"check_ssh_machine"));
+    for tool in GITHUB_READ_TOOLS {
+        assert!(
+            S8B2_TOOLS.contains(&tool) && !S8B1_READ_TOOLS.contains(&tool),
+            "{tool}: an uncancellable subprocess stays out of the daemon term"
+        );
+        assert_eq!(
+            policy.for_tool(tool),
+            ToolDisposition::Unavailable(Unavailable::not_yet("S8b-2")),
+            "{tool}"
+        );
+    }
     assert!(
         S8B2_TOOLS.contains(&"message_tab"),
         "U4: message_tab runs in the daemon, with the writes (S8b-2)"

@@ -1169,7 +1169,10 @@ mod tests {
     #[test]
     fn a_disk_following_instance_reads_changes_and_never_quarantines() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let app_paths = AppPaths::new(Some(dir.path().to_string_lossy().to_string()));
+        let app_paths = AppPaths::with_config_dir(
+            dir.path().join("config"),
+            Some(dir.path().to_string_lossy().to_string()),
+        );
         let path = dir.path().join("shared-mcp.json");
         let following = SharedMcpService::new_following_disk(&app_paths, std::time::Duration::ZERO);
         assert!(following.get_config().servers.is_empty());

@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,9 +93,15 @@ pub struct TermIdentity {
     pub started_at: u64,
 }
 
+/// 拆除时等残留线程退出期间，多久报一次还剩几个。
+const LINGERING_THREAD_REPORT: Duration = Duration::from_secs(5);
+
 /// 一个任期的工具面。
 pub struct TermSurface {
     runtime: Option<Runtime>,
+    /// 本任期 runtime 当前活着的线程数：worker 与阻塞池（`spawn_blocking`）都算，
+    /// `on_thread_start` / `on_thread_stop` 维护。拆除要等它归零（见 [`Self::shutdown`]）。
+    live_threads: Arc<AtomicUsize>,
     router: Router,
     /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
     #[cfg(test)]
@@ -110,9 +117,17 @@ impl TermSurface {
         gate: Arc<InflightGate>,
         identity: TermIdentity,
     ) -> Result<Self, String> {
+        let live_threads = Arc::new(AtomicUsize::new(0));
+        let (started, stopped) = (live_threads.clone(), live_threads.clone());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("cc-panes-orchestrator-term")
+            .on_thread_start(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+            .on_thread_stop(move || {
+                stopped.fetch_sub(1, Ordering::SeqCst);
+            })
             .enable_all()
             .build()
             .map_err(|error| format!("cannot create the term runtime: {error}"))?;
@@ -128,6 +143,7 @@ impl TermSurface {
                 drop(state);
                 Ok(Self {
                     runtime: Some(runtime),
+                    live_threads,
                     router,
                     #[cfg(test)]
                     state,
@@ -156,15 +172,29 @@ impl TermSurface {
         &self.state
     }
 
-    /// 关掉本任期 runtime：最多等 `bound`，剩下的任务（一直开着的 MCP 流、长轮询）直接丢掉。
+    /// 关掉本任期 runtime，并且**等本任期的线程全部退出才返回**（Codex S8b-1 第一轮第 1 条）。
+    ///
+    /// - 异步任务（一直开着的 MCP 流、长轮询）：最多等 `bound`，之后在下一个 await 点丢掉。
+    /// - 已经在跑的阻塞工作（`spawn_blocking` 里的 follower 读、调用计数写、终端后端调用，
+    ///   以及 worker 线程上正在执行的同步代码）取消不了：`shutdown_timeout` 到点就返回、线程
+    ///   还在跑。这里接着等 `live_threads` 归零，所以调用方（supervisor）在本任期的工作全部
+    ///   结束之前不会退役 manifest、不会释放租约，下一个任期也不会在这份库上开始。还没开始
+    ///   跑的阻塞任务随 runtime 丢掉，不会再碰库。
+    /// - 不设上限：daemon 上开放的阻塞工作都是进程内的短操作（能跑 90 s 的 `gh` 子进程不开放，
+    ///   见 `policy::GITHUB_READ_TOOLS`）；每 [`LINGERING_THREAD_REPORT`] 记一条 warn。
+    ///
     /// 在阻塞线程上做（runtime 不能在异步上下文里阻塞关闭）。
     pub async fn shutdown(mut self, bound: Duration) {
         let Some(runtime) = self.runtime.take() else {
             return;
         };
+        let live_threads = self.live_threads.clone();
         let started = std::time::Instant::now();
-        if let Err(error) =
-            tokio::task::spawn_blocking(move || runtime.shutdown_timeout(bound)).await
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            runtime.shutdown_timeout(bound);
+            wait_for_term_threads(&live_threads);
+        })
+        .await
         {
             warn!(%error, "[orchestrator-term] term runtime shutdown task failed");
         }
@@ -172,6 +202,27 @@ impl TermSurface {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "[orchestrator-term] term surface shut down"
         );
+    }
+}
+
+/// 阻塞等本任期 runtime 的线程数归零（runtime 已经关了，不会再起新线程）。
+fn wait_for_term_threads(live_threads: &AtomicUsize) {
+    let waiting = std::time::Instant::now();
+    let mut next_report = LINGERING_THREAD_REPORT;
+    loop {
+        let live = live_threads.load(Ordering::SeqCst);
+        if live == 0 {
+            return;
+        }
+        if waiting.elapsed() >= next_report {
+            warn!(
+                live,
+                waited_ms = waiting.elapsed().as_millis() as u64,
+                "[orchestrator-term] term work still running after shutdown; waiting for it"
+            );
+            next_report += LINGERING_THREAD_REPORT;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -305,7 +356,7 @@ fn assemble(
         task_queue_service: Arc::new(TaskQueueService::new(
             Arc::new(TaskQueueRepository::new(database.clone())),
             app_paths.task_queue_images_dir(),
-            screenshots_dir(),
+            screenshots_dir(&seed.app_paths),
         )),
         spec_service: Arc::new(SpecService::new(
             Arc::new(SpecRepository::new(database.clone())),
@@ -368,7 +419,8 @@ fn late<T: ?Sized + Send + Sync + 'static>(value: Option<Arc<T>>) -> Late<T> {
 }
 
 /// 与桌面 `ScreenshotService::screenshots_dir()` 同一个目录（只取路径，不建目录）。只有任务
-/// 队列的写入路径用到它（S8b-2）。
-fn screenshots_dir() -> PathBuf {
-    cc_panes_core::utils::app_config_dir().join("screenshots")
+/// 队列的写入路径用到它（S8b-2）。取 `AppPaths` 的配置目录（生产就是 `app_config_dir()`），
+/// 测试里它在 tempdir 下。
+fn screenshots_dir(app_paths: &AppPaths) -> PathBuf {
+    app_paths.default_data_dir().join("screenshots")
 }

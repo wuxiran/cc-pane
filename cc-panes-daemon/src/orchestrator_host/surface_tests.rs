@@ -57,7 +57,11 @@ impl EventEmitter for RecordingEvents {
 
 /// 全部落在 `data_dir`（tempdir）里的进程级对象，与 `main.rs` 同一组构造。
 pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>) {
-    let app_paths = Arc::new(AppPaths::new(Some(data_dir.to_string_lossy().to_string())));
+    // 配置目录也放进 tempdir：`AppPaths::new` 会解析并创建真实的 `~/.cc-panes*`。
+    let app_paths = Arc::new(AppPaths::with_config_dir(
+        data_dir.join("config"),
+        Some(data_dir.to_string_lossy().to_string()),
+    ));
     let settings = Arc::new(SettingsService::new_with_config_path(
         data_dir.join("config.toml"),
     ));
@@ -556,6 +560,12 @@ async fn a_closed_gate_answers_tool_calls_with_handover() {
 fn each_term_gets_a_fresh_state() {
     let env = Env::new();
     let (seed, _) = test_seed(env.data_dir());
+    assert!(
+        seed.app_paths
+            .default_data_dir()
+            .starts_with(env.data_dir()),
+        "the test config dir is in the tempdir, never the real ~/.cc-panes*"
+    );
     let db = super::db::HostDb::open(&env.db_path).expect("follower");
     let gate = super::gate::InflightGate::new();
     let identity = |bridge: &str| TermIdentity {
@@ -674,4 +684,52 @@ async fn term_runtime_shutdown_kills_open_streams() {
         .ok();
     assert!(port_is_free(port));
     stop(running).await;
+}
+
+/// 拆除等本任期的阻塞工作跑完（Codex S8b-1 第一轮第 1 条）：`shutdown_timeout` 到点就返回，
+/// 但已经在跑的 `spawn_blocking`（follower 读、调用计数写）还活着；`shutdown` 必须等它结束
+/// 才返回，supervisor 才会退役 manifest、释放租约、开下一个任期。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn term_shutdown_waits_for_running_blocking_work() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let env = Env::new();
+    let (seed, _) = test_seed(env.data_dir());
+    let db = super::db::HostDb::open(&env.db_path).expect("follower");
+    let surface = TermSurface::build(
+        &seed,
+        &db,
+        super::gate::InflightGate::new(),
+        TermIdentity {
+            token: "t".to_string(),
+            bridge_token: "b".to_string(),
+            started_at: 1,
+        },
+    )
+    .expect("surface");
+    let (began, finished) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (began_in, finished_in) = (began.clone(), finished.clone());
+    // 一次慢的阻塞读：比拆除的上限长得多。
+    drop(surface.handle().spawn_blocking(move || {
+        began_in.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(800));
+        finished_in.store(true, Ordering::SeqCst);
+    }));
+    let deadline = std::time::Instant::now() + WAIT;
+    while !began.load(Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the blocking read starts"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let started = std::time::Instant::now();
+    surface.shutdown(Duration::from_millis(50)).await;
+    assert!(
+        finished.load(Ordering::SeqCst),
+        "shutdown returned after {:?} while term work was still running",
+        started.elapsed()
+    );
 }

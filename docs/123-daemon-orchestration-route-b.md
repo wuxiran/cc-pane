@@ -2832,9 +2832,9 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 
 | 类 | 数量 | 处置 | 正文 |
 |---|---|---|---|
-| 只读工具（§8.4.2 的 43 个减 `check_ssh_machine`，偏差 2） | 42 | `Local`，在 follower 上执行 | — |
+| 只读工具（§8.4.2 的 43 个减 `check_ssh_machine`（偏差 2）与 4 个 `gh_*` 读（偏差 7）） | 38 | `Local`，在 follower 上执行 | — |
 | D（`is_desktop_owned`） | 36 | `ForwardToDesktop` → `NoUiTools` | `DESKTOP_NOT_RUNNING`（转发是 S8b-3） |
-| 写入（§8.4.2 的 43 个，含 `message_tab`（U4），加 `check_ssh_machine`） | 44 | `Unavailable` | `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S8b-2"` |
+| 写入（§8.4.2 的 43 个，含 `message_tab`（U4），加 `check_ssh_machine` 与 `gh_pr_status` / `gh_ci_failed_logs` / `gh_issue_list` / `gh_issue_view`） | 48 | `Unavailable` | `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S8b-2"` |
 | 启动类 | 9 | `Unavailable` | `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S9"` |
 | 未分类（新加的工具没进表） | — | `Unavailable` | `liftedBy: "unclassified"`（默认拒绝） |
 
@@ -2853,7 +2853,7 @@ REST（`for_route` 只看路径：路由模板，或挂载点前缀）：
 - `TermSurface::build(seed, db, gate, TermIdentity{token, bridge_token, started_at})`：建任期 runtime（2 个 worker，线程名 `cc-panes-orchestrator-term`），在 runtime 里 `assemble` 出 `AppState`（仓储全部走 `HostDb::database()` 的 follower；每个任期一份新的 `SessionStateMachine`、内存表、pending），再 `build_router`。桥挂载点（`/acp`、`/mesh`、`/automations`、`/provider-export`）给 503 的兜底 router。
 - 端口实现（`host_ports.rs`）：`DaemonUi`（事件经 control 下行 `orchestratorEvent`；`answers_queries() = false`；`ccchan_say` 回 `DESKTOP_NOT_RUNNING`）、`DaemonNotifier`（`trigger` → `NOT_YET` S9，其余只记 debug，U5：不推状态变化通知）、`DaemonSessionBackend`（`create_session` → `NOT_YET`）、`UnavailableBrowserControl`（一律 `DESKTOP_NOT_RUNNING`）、`DaemonWorkbenchEnvironment`。
 - `LateServices`：workflow（只读）、github_cli、cursor_bridge_hub、workbench、orchestration_lease 为 `Some`，其余 `None`。
-- 拆除：每个出口（让出、`LeaseLost`、建工具面之后的任何早退）都 `surface.shutdown(LOST_TERM_DRAIN = 2 s)`，即 `spawn_blocking(runtime.shutdown_timeout)`；`Drop` 兜底 `shutdown_background`。axum 的连接任务（包括一直开着的 MCP GET 订阅流）只有 runtime 关掉才会死，这正是每个任期一个 runtime 的原因。
+- 拆除：每个出口（让出、`LeaseLost`、建工具面之后的任何早退）都 `surface.shutdown(LOST_TERM_DRAIN = 2 s)`：在阻塞线程上 `runtime.shutdown_timeout(bound)`，**再等本任期 runtime 的线程全部退出**才返回（Codex 第一轮第 1 条，见下「第一轮审查后」）；`Drop` 兜底 `shutdown_background`（只在 panic 展开时走到，那时 supervisor 本身也结束了，不会有下一个任期）。axum 的连接任务（包括一直开着的 MCP GET 订阅流）只有 runtime 关掉才会死，这正是每个任期一个 runtime 的原因。
 - `listener.rs`：占位 router 删掉；`ServeHandle::spawn_on(runtime, listener, router)`；测试构建里 `bind()` 遇到 47821 / 47822 / 18080 直接 panic。
 
 **与规格的偏差 / 规格与代码不一致时取的安全做法**
@@ -2863,19 +2863,28 @@ REST（`for_route` 只看路径：路由模板，或挂载点前缀）：
 4. **工具面在发布 manifest 之前建**（规格写的是之后）。建失败就 `end_unserved(SurfaceFailed)`，不会发布一个端口上没有服务的 manifest。
 5. **没有跨任期缓存的 `HostServices`。** 服务每个任期在 `assemble` 里新建，只有 `HostSeed` 跨任期；省掉「缓存里的服务还指着上个任期的 runtime / 状态」这一类问题，代价是每次取得宿主多一次构造（毫秒级）。
 6. **K4（设置 / SSH / 共享 MCP 的缓存）**：设置已由 `settings_host_mode` 每 2 s 重读同一个 `Arc`；SSH 与共享 MCP 用新的跟盘实例（1 s 节流）。跟盘实例永远不隔离文件、不保存。
+7. **4 个 GitHub 读（`gh_pr_status`、`gh_ci_failed_logs`、`gh_issue_list`、`gh_issue_view`）不开放**，`liftedBy: "S8b-2"`：它们的 `gh` 子进程取消不了，会把任期拆除拖到 90 s（见「第一轮审查后」）。子进程能随任期取消（进程组 + 取消令牌）之后再挪回只读表。
 
-**测试**（全部 tempdir、端口 0；不碰 `~/.cc-panes`）
+**第一轮审查后（Codex R1，两条）**
+- **[P1] 拆除留下还在跑的阻塞工作。** `shutdown_timeout` 到点就返回，已经在跑的 `spawn_blocking`（`gh` 子进程最长 90 s；`call_tool` 里 fire-and-forget 的调用计数写；follower 读；终端后端调用）和 worker 线程上正在执行的同步代码都还活着，可能在 manifest 退役、租约释放、下一个任期开始之后还在碰 data.db。改法：
+  1. 任期 runtime 用 `on_thread_start` / `on_thread_stop` 数活着的线程（worker 与阻塞池都算）。`TermSurface::shutdown` 在 `shutdown_timeout` 之后接着等这个数归零才返回；supervisor 在它返回之后才退役 manifest、释放租约，所以下一个任期不会与上一任的残留工作同时在这份库上。还没开始跑的阻塞任务随 runtime 丢掉，不会再碰库。调用计数因此不用改：在跑的会被等完，没跑的被丢掉。
+  2. 等待不设上限（每 5 s 记一条 warn），所以能跑很久的工作不能开放：4 个 `gh_*` 读每次起 `gh` 子进程、最长 90 s、取消不了，改回 `NOT_YET_IN_DAEMON_HOST`（`liftedBy: "S8b-2"`，偏差 7）。剩下的阻塞工作都是进程内的短操作（follower 读、计数写、进程内终端后端、工作台列表）。
+  3. 测试 `term_shutdown_waits_for_running_blocking_work`：在任期 runtime 上起一个 800 ms 的阻塞「读」，用 50 ms 的上限拆除，断言 `shutdown` 返回时它已经跑完。
+- **[P2] 测试碰真实配置目录。** `AppPaths::new(Some(tempdir))` 只把数据目录放进 tempdir，配置目录仍按环境变量 / home 解析并 `create_dir_all`（debug 构建是 `~/.cc-panes-dev`）。改法：core 新增 `AppPaths::with_config_dir(config_dir, data_dir)`（`new` 委托它，行为不变）；`test_seed` 与 `a_disk_following_instance_reads_changes_and_never_quarantines` 把配置目录也放进 tempdir；`screenshots_dir` 改取 `AppPaths` 的配置目录（生产就是 `app_config_dir()`），不再直接调全局函数。`each_term_gets_a_fresh_state` 断言测试的配置目录在 tempdir 下。排查：`~/.cc-panes-dev` 是早已存在的开发数据目录（109 项，最早 2026-04），今天没有任何文件被改动；对已存在目录的 `create_dir_all` 是空操作，控制中心子目录都建在数据目录（tempdir）下，所以测试没有在里面留下东西。
+- 新增变异（4 个，全部杀死）：M11 `shutdown` 不等线程 → `term_shutdown_waits_for_running_blocking_work`；M12 等待在线程还活着时就放弃 → 同上；M13 `gh_issue_list` 换进只读表 → `daemon_policy_covers_every_tool_and_route`、`write_tools_are_not_yet_until_s8b_2`；M14 `test_seed` 用真实配置目录 → `each_term_gets_a_fresh_state`。
+
+**测试**（全部 tempdir（数据与配置目录）、端口 0；不碰 `~/.cc-panes*`）
 - `policy_tests.rs`：`daemon_policy_covers_every_tool_and_route`（读 golden；四表不交、并集；逐工具处置与 `liftedBy`；路由与挂载点集合；挂载前缀归类；源码护栏：`router.rs` 生产部分 22 个 `.route(`、7 个 `.nest_service(`，新路由要先进表）；`gate_admission_counts_writes_and_lets_exempt_calls_through`。
 - `surface_tests.rs`（真实 supervisor、真实 data.db、真实 HTTP；原始 JSON-RPC over streamable-HTTP 客户端）：
   - `daemon_host_serves_the_golden_catalog`：`/mcp`、`/mcp-full` 的 `tools/list` 重新序列化成 `{"core","full"}` 后与 golden 文件**逐字节**相同；
   - `read_only_tools_answer_from_the_follower`：宿主起来之后桌面写绑定 / todo / 工作空间，daemon 的 `query_task_bindings` / `query_todos` / `list_workspaces` / `get_task_status` 读得到；REST `GET /api/sessions`、`POST /api/plan/search` 200；
-  - `write_tools_are_not_yet_until_s8b_2`：44 个逐字比正文；参数合法的 `create_todo` / `create_task_binding` 也被拒，库里什么都没有；36 个 D 回 `DESKTOP_NOT_RUNNING`；REST 写入 503；
+  - `write_tools_are_not_yet_until_s8b_2`：48 个逐字比正文；参数合法的 `create_todo` / `create_task_binding` 也被拒，库里什么都没有；36 个 D 回 `DESKTOP_NOT_RUNNING`；REST 写入 503；
   - `launch_family_is_not_yet_in_daemon_host`：9 个工具（两个挂载点）、3 条 REST、4 个桥挂载点、heavy-jobs、`/mcp-hub`，各带 `liftedBy`；不带令牌 401；
   - `a_closed_gate_answers_tool_calls_with_handover`、`each_term_gets_a_fresh_state`（含「不走快路径」）、`a_new_term_publishes_a_new_bridge_token`、`term_runtime_shutdown_kills_open_streams`（开着 GET 订阅流时偷走租约：任期在上限内结束、流被关、端口放开）。
 - S8a 的 `supervisor_tests` 改用真实工具面：无令牌 401、`POST /api/launch-task` 503 S9、`GET /api/sessions` 200；排空用 `GET /api/projects` → 503 `ORCHESTRATOR_HANDOVER`；冒充旧桌面的 foreign host 改成只答 health 的小 router。
 - core：`disk_follower` 2 个；`a_disk_following_instance_sees_another_writer_and_keeps_the_last_good_config`；`a_disk_following_instance_reads_changes_and_never_quarantines`。
 
-**变异**（10 个，全部杀死）
+**变异**（10 个，全部杀死；第一轮审查后另加 4 个，见上）
 
 | # | 变异 | 杀死它的测试 |
 |---|---|---|
@@ -2895,8 +2904,8 @@ REST（`for_route` 只看路径：路由模板，或挂载点前缀）：
 - `cargo clippy -p cc-panes -p cc-panes-orchestrator -p cc-panes-core -p cc-panes-daemon -p cc-panes-api -p cc-panes-web -- -D warnings`：干净。`cargo fmt --all --check`：通过。
 - `--all-targets --keep-going`，按包跑，按「文件 + 信息」去行号比：与基线逐条相同（cc-panes 11 条、cc-panes-core 30 条、cc-panes-web 2 条，其余 0 条，都是既有的）。
 - golden：`git diff 33b3dbcf HEAD -- cc-panes-orchestrator/testdata` 为空；crate 与 src-tauri 的 golden 测试都通过，daemon e2e 逐字节比同一个文件。
-- 测试（基线 → 本片，`--list` 按名字比，一个不少）：cc-panes lib 1145 / 4 忽略 → 相同；cc-panes-orchestrator 164 / 1 → 相同；cc-panes-core lib 2840 → 2844（新增 4 个）+ 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（两边相同）；core `tests/it` 175 → 175；cc-panes-daemon 191 → 203（新增 12 个）；cc-panes-api 16；cc-panes-web 300。没遇到 flaky（`task_verification` 这次没超时）。
-- 生产代码没有新增 `std::thread::spawn`；测试只绑端口 0。
+- 测试（基线 → 本片，`--list` 按名字比，一个不少）：cc-panes lib 1145 / 4 忽略 → 相同；cc-panes-orchestrator 164 / 1 → 相同；cc-panes-core lib 2840 → 2845（新增 5 个）+ 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（两边相同）；core `tests/it` 175 → 175；cc-panes-daemon 191 → 204（新增 13 个）；cc-panes-api 16；cc-panes-web 300。没遇到 flaky（`task_verification` 这次没超时）。
+- 生产代码没有新增 `std::thread::spawn`；测试只绑端口 0。以上门禁在第一轮审查的修复之后重跑过，结果如上。
 
 **拿不准的**
 - 偏差 2、3 需要审阅者确认：`check_ssh_machine` 如果确认可以在 daemon 里写 `known_hosts`，挪回只读表即可；heavy-jobs 要透传，得先把 `HeavyJobGateState` 搬出 src-tauri。

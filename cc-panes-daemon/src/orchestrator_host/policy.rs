@@ -18,9 +18,9 @@ use cc_panes_orchestrator::service::host_surface::{
 
 use super::gate::InflightGate;
 
-/// S8b-1 在 daemon 上本地执行的只读工具（§8.4.2「只读的 43 个」去掉 `check_ssh_machine`，
-/// 见 [`S8B2_TOOLS`]）。
-pub const S8B1_READ_TOOLS: [&str; 42] = [
+/// S8b-1 在 daemon 上本地执行的只读工具（§8.4.2「只读的 43 个」去掉 `check_ssh_machine`
+/// 与 4 个 GitHub 读，见 [`S8B2_TOOLS`]）。
+pub const S8B1_READ_TOOLS: [&str; 38] = [
     // 会话读
     "get_session_output",
     "get_session_status",
@@ -66,21 +66,35 @@ pub const S8B1_READ_TOOLS: [&str; 42] = [
     // 状态
     "get_task_status",
     "get_workflow_status",
-    // SSH / GitHub 读
+    // SSH 读
     "list_ssh_machines",
+];
+
+/// GitHub 的 4 个读：§8.4.2 算只读，但每次在阻塞线程里起 `gh` 子进程，最长 90 s，取消不了
+/// （Codex S8b-1 第一轮第 1 条）。任期拆除要等本任期的线程全部退出（`TermSurface::shutdown`），
+/// 一个跑着的 `gh` 会把让出 / 丢租约后的拆除拖到 90 s。S8b-1 不开放，等子进程能随任期取消
+/// 再挪回只读表；记在 docs/123 §8.4d。它们在 [`S8B2_TOOLS`] 里（策略按那张表拒绝）；这张表
+/// 只给 `policy_tests` 钉住「这 4 个不在只读表里」。
+#[cfg(test)]
+pub const GITHUB_READ_TOOLS: [&str; 4] = [
     "gh_pr_status",
     "gh_ci_failed_logs",
     "gh_issue_list",
     "gh_issue_view",
 ];
 
-/// 有写入或副作用、S8b-2 才开放的工具：§8.4.2 的 43 个，加上 `check_ssh_machine`。
+/// 有写入或副作用、S8b-2 才开放的工具：§8.4.2 的 43 个，加上 `check_ssh_machine` 与
+/// [`GITHUB_READ_TOOLS`]。
 ///
 /// `check_ssh_machine` 在 §8.4.2 里算只读，但它对没见过的主机按「首次信任」把主机密钥写进
 /// `ssh-known-hosts`（`ssh_connection_service.rs`），桌面也写同一个文件。与文档不一致时取安全
 /// 的一边：S8b-1 不开放，记在 docs/123 §8.4d。
-pub const S8B2_TOOLS: [&str; 44] = [
+pub const S8B2_TOOLS: [&str; 48] = [
     "check_ssh_machine",
+    "gh_pr_status",
+    "gh_ci_failed_logs",
+    "gh_issue_list",
+    "gh_issue_view",
     // 会话 I/O
     "write_to_session",
     "submit_to_session",
