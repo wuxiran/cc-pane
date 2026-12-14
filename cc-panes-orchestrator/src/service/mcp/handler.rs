@@ -1,11 +1,12 @@
-//! `impl ServerHandler for McpToolHandler`：call_tool 调用计数拦截、list_tools / get_tool、
+//! `impl ServerHandler for McpToolHandler`：call_tool 调用计数与宿主策略 / 进门拦截、list_tools / get_tool、
 //! 各工具面的 get_info instructions。
 use super::*;
 
 // 不用 `#[tool_handler]`：宏会无条件生成 call_tool/list_tools/get_tool 且不可拦截，
-// 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），唯一差异是 call_tool
-// 委托 tool_router 前先做单点调用计数（docs/89 §5 埋点）。全部工具的分发仍走
-// tool_router，逐工具零改动（各工具面的工具数见 testdata/mcp_tool_catalog.golden.json）。
+// 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），差异只在 call_tool 委托
+// tool_router 前：单点调用计数（docs/89 §5 埋点），然后宿主策略与进门（docs/123
+// §8.4.2，桌面上都是中性的）。全部工具的分发仍走
+// tool_router，逐工具零改动（各工具面的工具数见 crate 根的 testdata/mcp_tool_catalog.golden.json）。
 impl ServerHandler for McpToolHandler {
     async fn call_tool(
         &self,
@@ -21,6 +22,25 @@ impl ServerHandler for McpToolHandler {
                 if let Err(error) = repo.record_call(&tool_name) {
                     warn!("[mcp-stats] record_call({}) failed: {}", tool_name, error);
                 }
+            });
+        }
+        // docs/123 §8.4.2：先策略（`Unavailable` 直接回，不进门、不进路由），再进门（凭证
+        // 持有到本次调用结束），最后进路由或转发。桌面的策略与进门都是中性的
+        // （`AllLocal` / `AlwaysAdmit`），所以桌面上这一段等于直接进路由。
+        let (forward, _admitted) = match self.state.host_surface.tool_preflight(&request.name) {
+            host_surface::ToolPreflight::Reject(result) => return Ok(result),
+            host_surface::ToolPreflight::Proceed { forward, guard } => (forward, guard),
+        };
+        if forward {
+            let invocation = host_surface::UiToolInvocation::from_parts(
+                &request.name,
+                request.arguments.as_ref(),
+                &context.extensions,
+            );
+            let content = |text| vec![rmcp::model::Content::text(text)];
+            return Ok(match self.run_ui_tool(invocation).await {
+                Ok(text) => rmcp::model::CallToolResult::success(content(text)),
+                Err(text) => rmcp::model::CallToolResult::error(content(text)),
             });
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);

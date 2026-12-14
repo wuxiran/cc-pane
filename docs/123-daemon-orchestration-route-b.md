@@ -2726,6 +2726,95 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 - `set_lease` 换租约时不卸旧服务上的钩子：旧服务之后取得租约会多 kick 一次，只是多一轮恢复。生产上每个 `WorkflowService` 只装一次租约。
 - `lifecycle.rs` 没改：auto 任期与 S1 路径的分派仍由 `term_workflow_lease` / `workflow_lease` 决定。`lib.rs` 里 `DesktopHostTerm::acquired` 的调用位置和以前一样只靠审阅（Tauri `start()` 起不来）。
 
+### 8.4c S8b-0 记录
+
+分支 `feat/rb-s8b0-seams`，基于 `dev/v0.13.10` @ `1285b51c`（#271 S6c 已合入）。做的是 §8.4.7 的 S8b-0「接缝」：`AppState` 上加三个端口，桌面实现全部行为中性；按 U3 把 `DesktopTools` 的 17 个工具声明搬进 crate，函数体走端口。桌面行为不变，golden 字节相同，护栏没放宽，生产代码没有 `std::thread::spawn`。
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 接缝 | `7a05df5c` | crate 新模块 `service/host_surface.rs`：三个端口、错误码与正文、`call_tool` 的顺序、REST middleware、`DESKTOP_OWNED_TOOLS` / `DESKTOP_HOSTED_TOOLS` / `FORWARD_DEADLINES`、提取器 `UiToolInvocation`；`OrchestratorUi::answers_queries`；src-tauri 的 `LocalDesktopTools`。17 个工具的声明仍在 src-tauri，但函数体已经改成 `self.run_ui_tool(call).await`，原函数体原样挪成 `LocalDesktopTools` 调的自由函数 |
+| **纯搬移** | ★`b1480e64` | 17 个声明与 14 个参数类型搬进 crate，见下；已加进 `.git-blame-ignore-revs` |
+| 收尾 | `43d0d726` | 删 `HostToolRouter` / `AppState.host_tools` / `desktop_tool_router`；`tool_router()` 直接含三组路由，`router_for_surface(surface)` 不再接受宿主输入；golden `git mv` 进 crate；crate 级 golden 测试与声明形状护栏 |
+| 文档 | （本节） | |
+
+**三个端口**（都在 `cc_panes_orchestrator::service::host_surface`，`AppState` 新字段 `host_surface`（策略 + 进门，见下「快路径」）与 `ui_tools`）
+
+| 端口 | 形状 | 桌面实现 |
+|---|---|---|
+| `HostSurfacePolicy` | `for_tool(name) -> ToolDisposition{Local, ForwardToDesktop, Unavailable(Unavailable{code, lifted_by})}`；`for_route(method, path) -> RouteDisposition{Local, Unavailable(..)}`，`path` 是路由模板（`/api/task-status/{task_id}`）或挂载前缀（`/mcp`） | `AllLocal` |
+| `Admission` | `enter(AdmissionKind{Write, Exempt}) -> Option<AdmissionGuard>`，`None` = 闸门关着；`AdmissionGuard::holding(T)` 让 daemon 把 `InflightGate` 的 guard 塞进去 | `AlwaysAdmit` |
+| `UiToolHost`（规格名 `DesktopToolHost`） | `call(&self, state: &AppState, call: UiToolCall{tool, surface, args: Value, caller_launch_id, caller_bot_id}) -> Pin<Box<Future<Output = Result<String, String>>>>`，`Err` = `isError` 正文 | `LocalDesktopTools`（src-tauri `desktop_tools.rs`，按名字 `match` 17 个） |
+
+- `call_tool`（`service/mcp/handler.rs`）：调用计数（不变）→ `tool_preflight`：策略 `Unavailable` 直接回 `isError`，不进门；→ 进门，闸门关着回 `isError` `ORCHESTRATOR_HANDOVER`；凭证持有到调用结束 → `ForwardToDesktop` 不进路由，直接 `run_ui_tool`；否则进路由。正文逐字按 §8.4.2。
+- 豁免进门：工具 = D（36 个）+ `wait_for_session`；REST = `GET /api/health`、`POST /api/task-queue/permission-request/wait`，以及 MCP 挂载点（`/mcp`、`/mcp-full`、`/mcp-hub`；工具调用在 `call_tool` 里进门）。
+- REST：`host_surface_middleware` 叠在 `inject_mcp_accept_headers` 里层，即在 `mcp_auth_middleware` 之后。`Unavailable` 回 `503 {"code":"NOT_YET_IN_DAEMON_HOST","retryable":false,"path":…,"liftedBy":…,"message":…}`，闸门关着回 `503 ORCHESTRATOR_HANDOVER`。REST handler 各自鉴权，不经 `mcp_auth_middleware`，所以要拒绝时先看凭证：没带有效的会话令牌或桥令牌（Bearer 或 `?token=`）就回与 handler 相同的 401。这样仍是「鉴权在前」，与 S8a 占位监听一致。放行时不看凭证。
+- 声明的函数体：`async fn create_bot(&self, call: UiToolInvocation, Parameters(_): Parameters<McpCreateBotParams>) -> Result<String, String> { self.run_ui_tool(call).await }`。`UiToolInvocation` 是 rmcp 提取器，写在 `Parameters` 前面，**克隆**原始参数，并取出工具名、`launchId`、`acpChatId=bot-<id>`。参数校验仍由 rmcp 按声明的类型做，坏参数到不了端口。返回类型 `Result<String, String>` 不产生 output schema，golden 不变。
+- `OrchestratorUi::answers_queries()`（默认 `true`）：为 `false` 时 `query_frontend` 不登记 pending、不发事件，立即返回 `FrontendQueryError::Emit`。
+- 常量：`NOT_YET_IN_DAEMON_HOST`、`ORCHESTRATOR_HANDOVER`、`DESKTOP_NOT_RUNNING` 进 crate。另有 `NoUiTools`（一律 `DESKTOP_NOT_RUNNING`，正文同 S7 `UiError::tool_error_text`），供测试桩和尚未接转发的宿主用。
+- `FORWARD_DEADLINES`：照 §8.4.2 的表；`message_contact` 是 `WaitArg`，`clamp(timeoutSecs 或 300, 1, 1800) + 10 s`，`waitReply = false` 时只算 10 s。`forward_deadline(tool, args)` 给 S8b-3 用。
+
+- **快路径**（Codex 审查后补）：策略与进门不各自挂在 `AppState` 上，而是装进 `HostSurface { policy, admission, passthrough }`。字段私有，只能经 `HostSurface::new(policy, admission)` 构造，构造时算一次 `passthrough = policy.is_passthrough() && admission.is_passthrough()`。两个 trait 的 `is_passthrough()` 默认 `false`，只有 `AllLocal` / `AlwaysAdmit` 回 `true`。桌面用 `HostSurface::desktop()`。为真时 REST middleware 直接 `next.run(req)`，`HostSurface::tool_preflight` 直接放行（本地、不持有凭证）：每次请求只多一次分支，不分配路径字符串、不克隆方法、不调 trait、不查表。换端口只能整体重建，所以这个 `bool` 不会与端口不一致。`D` 的成员判断改成 `is_desktop_owned`（36 个分支的 `match`），不再线性扫。测试：crate `host_surface_fast_path_only_when_both_ports_pass_through`、`is_desktop_owned_matches_the_set`；src-tauri `desktop_host_surface_takes_the_fast_path`（经生产路由，看策略有没有被问到）。变异 4 个，都被杀死：关掉 middleware 快路径、关掉工具快路径、`&&` 改 `||`、`match` 少一个分支。
+
+**搬了什么**（`git show -M b1480e64`）
+- `src-tauri/.../bot_tools.rs` 的 `McpCreateBotParams` / `McpUpdateBotParams` / `McpGetBotParams` 与 `bot_tool_router` 块 → `cc-panes-orchestrator/src/service/desktop_owned/bot_tools.rs`；`mesh_tools.rs` 的 2 个参数类型与 `mesh_tool_router` → `desktop_owned/mesh_tools.rs`；`ui/browser_tools.rs` 的 9 个参数类型与 `browser_tool_router` → `desktop_owned/browser_tools.rs`。名字、描述（文档注释）、schema、路由名都没变；`list_all` 按名字排序，顺序也不变。
+- 搬移提交里的修补只有这些：`impl DesktopTools` → `impl McpToolHandler`；`pub(super)` 与浏览器参数的私有字段 → `pub`；`vis = "pub(super)"` → `"pub"`；新文件头与 `use`；`service.rs` 的模块声明；src-tauri 从 crate 重新导入参数类型；`desktop_tool_router()` 直接加三组 `McpToolHandler` 路由，于是已经没用的 `DesktopTools` 与 `rehost_desktop_routes` 一起删掉，`refactor_guard_tests` 的 `sub_tool_routers` 改列新主人；没用了的导入挪进 `cfg(test)` 块。按行比对：目标文件比源多出的只有文件头和 `use`。
+- 函数体留在 src-tauri（`bot_tools.rs`、`mesh_tools.rs`、`ui/browser_tools.rs`），由 `LocalDesktopTools` 调用。和原来的差别只有两处：`self.state` 改成 `state`；调用方身份不再从 `Extensions` 取，而是取 `UiToolCall`（`caller_bot_from_extensions` 搬进 crate 根模块；新增 `resolve_caller_session_id_for_launch_id`，原 `resolve_caller_session_id_for` 改为委托它）。逐函数脚本比对过。
+- golden：`src-tauri/src/services/orchestrator_service/testdata/mcp_tool_catalog.golden.json` → `cc-panes-orchestrator/testdata/mcp_tool_catalog.golden.json`（`git mv`，sha1 `dfe5dbe7…` 前后相同）。src-tauri 的 `mcp_tool_catalog_matches_golden` 改读新路径，照旧比对。
+
+**与 §8.4 规格的偏差（有意为之）**
+1. **`DesktopToolHost` 在代码里叫 `UiToolHost`。** `app_state_holds_no_desktop_types` 拒绝 `AppState` 字段类型里任何以 `Desktop` 开头的标识符，`Arc<dyn DesktopToolHost>` 过不了。不放宽护栏，就只能改名；取 S7 `uiCall` 的同一个词。字段名是 `ui_tools`，不是 `desktop_tools`。集合常量仍叫 `DESKTOP_OWNED_TOOLS`（常量不受该规则约束）。
+2. **D 的 36 个里，只有 17 个的函数体总是走端口。** 另外 19 个（编辑器 / 布局 5、AI 面板 5、`ccchan_say`、`gh_pr_merge`、`trigger_notification`、共享 MCP 6）的声明和函数体 S6c 时就在 crate 里，函数体经 `OrchestratorUi` 等端口。S8b-0 没有把它们的函数体挪到端口后面，而是让策略多一个 `ForwardToDesktop`：daemon 的策略对 D 返回它，`call_tool` 就不进路由、整体交给 `UiToolHost`；桌面的 `AllLocal` 下它们照旧在路由里执行。这样 19 个工具一行没改，daemon 上又能整体转发。代价是：S8b-3 桌面执行**转发来的**调用时，`LocalDesktopTools` 还得为这 19 个各加一个按名执行的入口，函数体在 crate 里，要拆出可调用的函数。所以 `local_desktop_tools_cover_exactly_…` 这里比对的是 `DESKTOP_HOSTED_TOOLS`（17 个），不是 D。
+3. **`UiToolCall` 比规格多一个 `caller_bot_id`。** `update_bot`（防止 Bot 改自己的引擎或目录）和 `message_contact`（转发链接力）要用 MCP URL 上的 `acpChatId`；跨进程转发拿不到 `Extensions`，只能把它和 `launchId` 一起取出来带上。
+4. **端口返回 `Result<String, String>`**，不是规格写的 `BoxFuture<String>`。`Err` 映射成 `isError`，`ForwardingDesktopTools` 的失败就靠它。
+5. **REST middleware 的「鉴权在前」**：见上。规格没写这一点。不这样做的话，daemon 上没带令牌的请求会先拿到 503，而 S8a 占位监听回的是 401。
+6. `NOT_YET_IN_DAEMON_HOST` / `ORCHESTRATOR_HANDOVER` 常量进了 crate，但 daemon 的 `listener.rs` 还用它自己那两个同值常量：daemon 目前不依赖 `cc-panes-orchestrator`，加这条依赖属于 S8b-1。
+7. 规格测试计划里的 `policy_never_changes_the_listing` 没写成测试，因为现在按构造就成立：`for_surface` 只调 `router_for_surface(surface)`，不读 `AppState` 的任何端口，策略只在 `call_tool` 里起作用。同理，crate 级 golden 测试没用 `UiToolHost` 桩：列表根本不经过它。
+
+**测试**（新增，全部不绑端口）
+- crate `host_surface_tests`（13 个）：`policy_hook_short_circuits_before_admission_and_router`（正文逐字，不进门）、`closed_admission_returns_orchestrator_handover`、`exempt_tools_do_not_enter_the_gate`、`forward_disposition_skips_the_router`、`desktop_policy_and_admission_are_neutral`、`route_preflight_rejects_unavailable_routes_and_a_closed_gate`、`route_exemptions_cover_health_long_poll_and_mcp_mounts`、`nested_matched_paths_reduce_to_their_mount`、`desktop_owned_sets_are_consistent`、`forward_deadlines_cover_every_desktop_owned_tool`、`message_contact_deadline_follows_its_wait`、`invocation_carries_raw_args_and_caller_identity`、`query_frontend_fails_fast_when_the_ui_does_not_answer_queries`（虚拟时钟：0 等待、不发事件、pending 为空；对照组照旧等满 5 s）。
+- crate `catalog_golden_tests`（3 个）：`crate_alone_produces_the_golden_tool_catalog`（只用本 crate 产出 core / full 两面，与 golden 逐字节比；`UPDATE_GOLDEN=1` 可重写）、`desktop_owned_tools_are_in_the_golden_catalog`（D ⊆ golden）、`desktop_hosted_declarations_only_forward_to_the_port`（按 AST 检查 `desktop_owned/` 下每个 `#[tool]` 的函数体恰好是 `self.run_ui_tool(call).await`，名字集合恰好是 `DESKTOP_HOSTED_TOOLS`）。
+- src-tauri `host_surface_desktop_tests`（5 个），走生产 `build_router` 发真实 MCP（`initialize` → `notifications/initialized` → `tools/call`，解析 SSE）和 REST 请求：
+  - `desktop_owned_tools_go_through_the_port_with_the_caller_launch_id`：17 个工具各调一次，记录桩收到的 `UiToolCall` 与预期逐个相等（工具面、原始参数、`launchId`、`acpChatId`）；core 面上工具面为 `Core`；坏参数（`remotePolicy`）被 rmcp 拒绝，到不了端口。
+  - `local_desktop_tools_cover_exactly_the_desktop_hosted_set`：全量目录里的每个名字都交给 `LocalDesktopTools`，有分支的恰好是那 17 个。
+  - `call_tool_applies_policy_then_admission_then_router`：`Unavailable` 正文逐字；`ForwardToDesktop` 的 `list_panes` 进端口，前端收不到查询；闸门关着时 `memory_stats` 回 HANDOVER，D 里的 `get_bot` 豁免、照常执行。
+  - `rest_middleware_applies_policy_by_route_template`：没带令牌先 401；`GET /api/task-status/abc` 按模板 `/api/task-status/{task_id}` 判为 503；闸门关着时 `kill-session` 回 503 HANDOVER；健康检查与 `/mcp` 豁免。
+  - `local_desktop_tool_bodies_never_touch_orchestration_tables`：`desktop_tools.rs`、`bot_tools.rs`、`mesh_tools.rs`、`ui/browser_tools.rs` 的生产代码里没有 `task_binding_service`、`late_services.workflow`、`WorkflowService`。
+- 改动的既有测试只有调用方式：`browser_events_tests` 的 4 处、`ports_contract_tests` 的 2 个用例原来调 `DesktopTools::new(..).xxx(_impl)`，现在调自由函数。断言一行没改。`open_browser_tab_ensures_a_webview_before_reporting_success` 原来取第一个 `async fn open_browser_tab(`，现在第一个是 crate 里的声明，所以改成在全部同名定义里找函数体那一个，断言的字串只把 `&self.state.browser_control` 换成 `&state.browser_control`。`scanned_tree_covers_declared_modules_only` 和 crate 的 `production_source_is_free_of_desktop_dependencies` 的自检清单只**加**了 `host_surface.rs` 与 `desktop_owned/*`。
+
+**变异检查**（一次改一处，跑相关过滤器，然后还原），10 个全部被杀死：
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | `call_tool` 无视 `Unavailable`（当 `Local`） | `call_tool_applies_policy_then_admission_then_router` |
+| M2 | `call_tool` 跳过进门 | `call_tool_applies_policy_then_admission_then_router` |
+| M3 | `ForwardToDesktop` 当 `Local` | `call_tool_applies_policy_then_admission_then_router` |
+| M4 | 豁免表为空 | `call_tool_applies_policy_then_admission_then_router` |
+| M5 | `answers_queries` 被忽略 | `query_frontend_fails_fast_when_the_ui_does_not_answer_queries` |
+| M6 | `build_router` 不挂 REST middleware | `rest_middleware_applies_policy_by_route_template` |
+| M7 | `LocalDesktopTools` 少一个分支（`browser_scroll`） | `local_desktop_tools_cover_exactly_the_desktop_hosted_set` |
+| M8 | 提取器不带 `acpChatId` | `desktop_owned_tools_go_through_the_port_with_the_caller_launch_id` |
+| M9 | crate 里某个声明自己回结果、不走端口 | `desktop_hosted_declarations_only_forward_to_the_port` |
+| M10 | REST middleware 拒绝前不看凭证 | `rest_middleware_applies_policy_by_route_template` |
+
+**门禁**（`CARGO_TARGET_DIR` 独立；基线在另一个 worktree 里跑同一提交 `1285b51c`）
+- `cargo clippy -p cc-panes -p cc-panes-orchestrator -p cc-panes-core -p cc-panes-daemon -p cc-panes-api -p cc-panes-web -- -D warnings`：干净。`cargo fmt --all --check`：通过。
+- `--all-targets --keep-going`，按包跑，按「文件 + 信息」去行号比：与基线逐条相同（cc-panes 11 条、cc-panes-core 31 条、cc-panes-web 2 条，其余 0 条，都是既有的）。
+- golden：`cc-panes-orchestrator/testdata/mcp_tool_catalog.golden.json` 与基线的旧路径文件 sha1 相同；crate 与 src-tauri 两处 golden 测试都通过。
+- 测试（基线 → 本片）：cc-panes lib 1139 通过 / 4 忽略 → 1144 / 4（`--list` 按名字比：一个不少，新增 5 个）；cc-panes-orchestrator 146 / 1 → 162 / 1（一个不少，新增 16 个）；cc-panes-core lib 2797 通过 + 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（名单不变）；core `tests/it` 175；cc-panes-daemon 191；cc-panes-api 16；cc-panes-web 300。名单都与基线相同。没遇到 flaky。
+
+**留给 S8b-1 / S8b-3 的**
+1. daemon 依赖 `cc-panes-orchestrator`，`listener.rs` 改用 crate 的两个常量。
+2. `DaemonSurfacePolicy`：D 的 36 个返回 `ForwardToDesktop`，其余照 §8.4.2 的表；`InflightGate` 包成 `Admission`，guard 放进 `AdmissionGuard::holding`。
+3. `ForwardingDesktopTools`：`forward_deadline(tool, args)` 已经备好。
+4. 桌面执行转发来的调用时：`tool ∈ DESKTOP_OWNED_TOOLS` 与工具面检查；为 19 个函数体在 crate 里的 D 工具加按名执行入口（偏差 2）。
+5. 规格 §8.4.6 第 0 片的 `forward_deadlines_cover_every_desktop_owned_tool` 已在 crate 里；`local_desktop_tools_cover_exactly_the_desktop_owned_set` 要等第 4 条做完，才能从 17 个扩到 36 个。
+
+**拿不准的**
+- 偏差 1（改名）和偏差 2（19 个工具靠策略整体转发，不改函数体）需要审阅者拍板。偏差 2 如果要改成规格原样，19 个工具的 `#[tool]` 函数体都得改成走端口，`LocalDesktopTools` 再调 crate 里拆出来的函数。工作量与 S8b-3 第 4 条相同，只是提前做。
+- 新增的 REST middleware 在桌面上是纯透传，但它确实多了一层：每个请求多一次 `MatchedPath` 查找、一次虚调用。按 §8.4.2 它属于 S8b-0 / S8b-1 的接缝，现在加上是为了在桌面默认路径上先把「行为不变」钉住。
+- `FORWARD_DEADLINES` 的 `gh_pr_merge` 185 s 照规格，规格本身写着「实施时按实测再定」。
+- 测试数里的 `mcp_tool_catalog_matches_golden` 等桌面护栏仍在 src-tauri，与 crate 的 golden 测试读同一个文件，两边算一份断言、两个入口。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。

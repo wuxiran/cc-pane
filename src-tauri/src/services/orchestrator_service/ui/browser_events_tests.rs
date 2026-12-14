@@ -295,9 +295,7 @@ async fn open_browser_tab_tool_uses_actual_reply_tab_id_end_to_end() {
     let params: McpOpenBrowserTabParams =
         serde_json::from_value(serde_json::json!({ "url": URL })).expect("params");
 
-    let output = DesktopTools::new(McpToolHandler::new(app.state.clone()))
-        .open_browser_tab(Parameters(params), Extensions::default())
-        .await;
+    let output = open_browser_tab(&app.state, params, None).await;
 
     let emitted = app.ui.emitted();
     assert_eq!(emitted.len(), 1);
@@ -339,9 +337,7 @@ async fn open_browser_tab_tool_skips_backfill_when_frontend_view_exists() {
     let params: McpOpenBrowserTabParams =
         serde_json::from_value(serde_json::json!({ "url": URL })).expect("params");
 
-    let output = DesktopTools::new(McpToolHandler::new(app.state.clone()))
-        .open_browser_tab(Parameters(params), Extensions::default())
-        .await;
+    let output = open_browser_tab(&app.state, params, None).await;
 
     assert!(app.browser.ensured.lock().unwrap().is_empty());
     let result: serde_json::Value = serde_json::from_str(&output).expect("json result");
@@ -358,9 +354,7 @@ fn browser_close_tool_closes_view_then_syncs_main_window_end_to_end() {
     let app = browser_test_app();
     let params: McpBrowserTabParams =
         serde_json::from_value(serde_json::json!({ "tabId": "tab-9" })).expect("params");
-    let output = runtime.block_on(
-        DesktopTools::new(McpToolHandler::new(app.state.clone())).browser_close(Parameters(params)),
-    );
+    let output = runtime.block_on(browser_close(&app.state, params));
 
     assert_eq!(output, r#"{"success":true,"tabId":"tab-9"}"#);
     assert_eq!(app.browser.closed.lock().unwrap().clone(), vec!["tab-9"]);
@@ -374,10 +368,7 @@ fn browser_close_tool_closes_view_then_syncs_main_window_end_to_end() {
     *failing.browser.close_error.lock().unwrap() = Some("unknown browser tab".to_string());
     let params: McpBrowserTabParams =
         serde_json::from_value(serde_json::json!({ "tabId": "tab-9" })).expect("params");
-    let output = runtime.block_on(
-        DesktopTools::new(McpToolHandler::new(failing.state.clone()))
-            .browser_close(Parameters(params)),
-    );
+    let output = runtime.block_on(browser_close(&failing.state, params));
     assert_eq!(output, "错误: unknown browser tab");
     assert!(failing.ui.emitted().is_empty());
 }

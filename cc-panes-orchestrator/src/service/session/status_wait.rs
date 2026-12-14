@@ -33,7 +33,22 @@ pub fn resolve_caller_session_id_for(
     extensions: &Extensions,
     operation: &str,
 ) -> std::result::Result<String, String> {
-    let launch_id = caller_launch_id_from_extensions(extensions)
+    resolve_caller_session_id_for_launch_id(
+        state,
+        caller_launch_id_from_extensions(extensions).as_deref(),
+        operation,
+    )
+}
+
+/// 同 [`resolve_caller_session_id_for`]，调用方身份已经从 MCP URL 取出（`launchId`）：
+/// 经 `UiToolHost` 执行的工具只拿得到这个值，拿不到 `Extensions`。
+pub fn resolve_caller_session_id_for_launch_id(
+    state: &AppState,
+    launch_id: Option<&str>,
+    operation: &str,
+) -> std::result::Result<String, String> {
+    let launch_id = launch_id
+        .map(str::to_string)
         .ok_or_else(|| format!("拒绝 {}：调用方缺少 launchId 身份上下文", operation))?;
     if let Some(session_id) = state
         .terminal_backend

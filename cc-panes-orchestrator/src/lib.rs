@@ -10,6 +10,8 @@
 pub mod auth;
 pub mod browser;
 #[cfg(test)]
+mod catalog_golden_tests;
+#[cfg(test)]
 mod crate_guard_tests;
 pub mod dispatch_attribution;
 pub mod dsh_workspace_sync;

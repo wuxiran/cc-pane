@@ -113,8 +113,11 @@ pub struct AppState {
     pub notifier: Arc<dyn ports::OrchestratorNotifier>,
     /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
     pub late_services: ports::LateServices,
-    /// 宿主追加的 MCP 工具（docs/123 S6 第三片）：桌面放 `desktop_tool_router`。
-    pub host_tools: HostToolRouter,
+    /// 工具 / 路由在本宿主上怎么处理（`HostSurfacePolicy`）与进门（`Admission`）（docs/123
+    /// §8.4.1，S8b-0）；桌面 `HostSurface::desktop()`（`AllLocal` + `AlwaysAdmit`，快路径）。
+    pub host_surface: host_surface::HostSurface,
+    /// 「桌面执行」工具的函数体（S8b-0，规格名 `DesktopToolHost`）；桌面 `LocalDesktopTools`。
+    pub ui_tools: Arc<dyn host_surface::UiToolHost>,
     /// 宿主专属值（docs/123 S6 第二片）：桌面放 `ports::DesktopLateServices`，宿主无关代码不读。
     pub host: crate::host_ports::HostExtensions,
     /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
