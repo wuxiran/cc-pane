@@ -38,15 +38,26 @@ pub fn launch_fenced_head(epoch: i64) -> String {
 /// the MCP `错误: ` prefix; the unclean marker and free text containing the
 /// marker do not match.
 pub fn clean_fenced_launch_epoch(summary: &str) -> Option<i64> {
+    match fenced_launch_head(summary)? {
+        (epoch, true) => Some(epoch),
+        (_, false) => None,
+    }
+}
+
+/// `(epoch, clean)` of a canonical fenced-launch head (clean `[LAUNCH_FENCED]`
+/// or unclean `[LAUNCH_FENCED_UNCLEAN]`, then ` epoch=<digits> `), at the very
+/// start, optionally after the MCP `错误: ` prefix.
+pub fn fenced_launch_head(summary: &str) -> Option<(i64, bool)> {
     let text = summary.strip_prefix("错误: ").unwrap_or(summary);
-    let rest = text
-        .strip_prefix(LAUNCH_FENCED_MARKER)?
-        .strip_prefix(" epoch=")?;
-    let (digits, tail) = rest.split_once(' ')?;
+    let (rest, clean) = match text.strip_prefix(LAUNCH_FENCED_MARKER) {
+        Some(rest) => (rest, true),
+        None => (text.strip_prefix(LAUNCH_FENCED_UNCLEAN_MARKER)?, false),
+    };
+    let (digits, tail) = rest.strip_prefix(" epoch=")?.split_once(' ')?;
     if tail.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    Some((digits.parse().ok()?, clean))
 }
 
 /// 前检还是后检。

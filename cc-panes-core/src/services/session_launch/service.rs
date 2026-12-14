@@ -192,7 +192,7 @@ impl LaunchService {
     }
 
     /// 后检：租约易主就补偿 `session_id`。只对 enforce 的 fence 调用。
-    async fn fence_after_create(
+    pub(super) async fn fence_after_create(
         &self,
         fence: &LaunchFence,
         stage: FenceStage,

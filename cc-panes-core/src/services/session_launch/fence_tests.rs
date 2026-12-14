@@ -522,3 +522,117 @@ fn bare_request() -> CoreCreateSessionRequest {
     serde_json::from_value(serde_json::json!({"projectPath": "/repo", "cols": 120, "rows": 30}))
         .expect("request")
 }
+
+/// Review round 2, MUST-FIX 3: an enforced paste-timeout retry tears the first
+/// session down with a *confirmed* exit, then re-checks ownership right before
+/// the retry create.
+#[tokio::test]
+async fn an_enforced_paste_retry_confirms_teardown_and_rechecks_before_creating() {
+    // Teardown not confirmed (lease still held): no second session; the first
+    // session is reported so the pipeline's post-check stays responsible for it.
+    let hosts = Hosts::new();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            kill_confirmation: Some(KillConfirmation::Unconfirmed("still there".into())),
+            ..FakeBackend::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let fence = hosts.fence_of_a(true);
+    let error = launch_session_fenced(
+        env.clone(),
+        None,
+        bare_request(),
+        Some("a\nb".into()),
+        std::time::Duration::from_millis(20),
+        Some(&fence),
+    )
+    .await
+    .expect_err("unconfirmed teardown");
+    assert!(
+        matches!(&error, LaunchSessionError::FailedWithSession { session_id, error }
+            if session_id == "sess-1" && error.contains("still there")),
+        "{error:?}"
+    );
+    assert_eq!(env.creates().len(), 1, "no retry session");
+
+    // The lease moves while the first session is torn down (confirmed): the
+    // re-check stops the retry; nothing of this launch is alive.
+    let hosts = Hosts::new();
+    let b = hosts.b.clone();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            on_kill: Some(Box::new(move || Hosts::take_over(&b))),
+            ..FakeBackend::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let fence = hosts.fence_of_a(true);
+    let error = launch_session_fenced(
+        env.clone(),
+        None,
+        bare_request(),
+        Some("a\nb".into()),
+        std::time::Duration::from_millis(20),
+        Some(&fence),
+    )
+    .await
+    .expect_err("fenced before the retry create");
+    assert!(
+        matches!(
+            &error,
+            LaunchSessionError::Fenced {
+                stage: FenceStage::BeforeRetry,
+                live: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(env.creates().len(), 1, "no retry session");
+    assert_eq!(*env.fake_backend().kills.lock().unwrap(), ["sess-1"]);
+}
+
+/// Review round 2, MUST-FIX 3, through the pipeline: teardown unconfirmed and the
+/// lease moved meanwhile ends UNCLEAN, never with a clean head.
+#[tokio::test]
+async fn an_unconfirmed_retry_teardown_never_ends_clean() {
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let b = hosts.b.clone();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            kill_confirmation: Some(KillConfirmation::Unconfirmed("still there".into())),
+            on_kill: Some(Box::new(move || {
+                let _ = b.acquire();
+            })),
+            ..FakeBackend::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let fence = hosts.fence_of_a(true);
+    let error = match launch_session_fenced(
+        env.clone(),
+        None,
+        bare_request(),
+        Some("a\nb".into()),
+        std::time::Duration::from_millis(20),
+        Some(&fence),
+    )
+    .await
+    {
+        Err(LaunchSessionError::FailedWithSession { session_id, .. }) => {
+            // What the pipeline does next: its post-check compensates.
+            let service = LaunchService::new(fx.ctx.clone(), env.clone());
+            service
+                .fence_after_create(&fence, FenceStage::AfterCreate, &session_id)
+                .await
+                .expect_err("lease moved")
+        }
+        other => panic!("expected FailedWithSession, got {other:?}"),
+    };
+    let message = error.mcp_message();
+    assert!(message.contains(LAUNCH_FENCED_UNCLEAN_MARKER), "{message}");
+    assert_eq!(clean_fenced_launch_epoch(&message), None);
+    assert_eq!(env.creates().len(), 1);
+}

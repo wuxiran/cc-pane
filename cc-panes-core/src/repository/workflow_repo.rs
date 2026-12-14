@@ -482,36 +482,104 @@ impl WorkflowRepository {
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
-        let (epoch, owner) = fence_params(fence);
-        let changed = conn
-            .execute(
-                &format!(
-                    "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7,
-                        receipt_binding_id = CASE WHEN ?4 = 'pending'
-                            THEN NULL ELSE receipt_binding_id END,
-                        launch_epoch = CASE WHEN ?4 = 'pending' THEN NULL ELSE launch_epoch END,
-                        launch_started_at = CASE WHEN ?4 = 'pending'
-                            THEN NULL ELSE launch_started_at END
-                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                       AND status = 'claimed' AND claim_generation = ?8 AND {}",
-                    optional_fence(9, 10)
-                ),
-                params![
-                    id,
-                    stage_index,
-                    key,
-                    status.as_str(),
-                    binding_id,
-                    error,
-                    now(),
-                    generation,
-                    epoch,
-                    owner
-                ],
-            )
-            .map_err(err)?;
-        Ok(changed == 1)
+        settle_on(
+            &conn,
+            (id, stage_index, key, generation),
+            (status, binding_id, error),
+            None,
+            fence,
+        )
     }
+
+    /// Recovery's settle (S4 review round 2): also requires the claim's receipt to
+    /// still be exactly `expected_receipt` (`None` = no receipt). A receipt
+    /// committed by another host after recovery read the claim makes it a no-op,
+    /// so a stale recovery can never release (and wipe) a launch that started.
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_recovered_claim_fenced(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        status: WorkflowTaskStatus,
+        binding_id: Option<&str>,
+        error: Option<&str>,
+        expected_receipt: Option<&str>,
+        fence: Option<&LeaseFence>,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(err)?;
+        settle_on(
+            &conn,
+            (id, stage_index, key, generation),
+            (status, binding_id, error),
+            Some(expected_receipt),
+            fence,
+        )
+    }
+
+    /// Release a claim that has **no** receipt back to pending, on `conn` (a
+    /// caller's open write transaction), fenced. Used by recovery together with
+    /// failing the orphan child in the same transaction (S4 review round 2).
+    pub fn release_receiptless_on(
+        conn: &Connection,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        fence: &LeaseFence,
+    ) -> Result<bool, String> {
+        settle_on(
+            conn,
+            (id, stage_index, key, generation),
+            (WorkflowTaskStatus::Pending, None, None),
+            Some(None),
+            Some(fence),
+        )
+    }
+}
+
+/// The claim settle CAS. `receipt`: `None` = do not look at the receipt;
+/// `Some(r)` = the claim's `receipt_binding_id` must be `r` (`NULL` for `None`).
+fn settle_on(
+    conn: &Connection,
+    (id, stage_index, key, generation): (&str, u32, &str, i64),
+    (status, binding_id, error): (WorkflowTaskStatus, Option<&str>, Option<&str>),
+    receipt: Option<Option<&str>>,
+    fence: Option<&LeaseFence>,
+) -> Result<bool, String> {
+    let (epoch, owner) = fence_params(fence);
+    let changed = conn
+        .execute(
+            &format!(
+                "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7,
+                    receipt_binding_id = CASE WHEN ?4 = 'pending'
+                        THEN NULL ELSE receipt_binding_id END,
+                    launch_epoch = CASE WHEN ?4 = 'pending' THEN NULL ELSE launch_epoch END,
+                    launch_started_at = CASE WHEN ?4 = 'pending'
+                        THEN NULL ELSE launch_started_at END
+                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                   AND status = 'claimed' AND claim_generation = ?8 AND {}
+                   AND (?11 = 0 OR receipt_binding_id IS ?12)",
+                optional_fence(9, 10)
+            ),
+            params![
+                id,
+                stage_index,
+                key,
+                status.as_str(),
+                binding_id,
+                error,
+                now(),
+                generation,
+                epoch,
+                owner,
+                receipt.is_some(),
+                receipt.flatten()
+            ],
+        )
+        .map_err(err)?;
+    Ok(changed == 1)
 }
 
 /// One task row of [`WorkflowRepository::save_progress`]. The reducer never

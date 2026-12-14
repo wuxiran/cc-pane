@@ -416,6 +416,36 @@ impl McpToolHandler {
             .map_err(|error| format!("回填任务派发会话失败: {}", error))
     }
 
+    /// [`Self::mark_dispatch_binding_failed`], and — for a child dispatched under an
+    /// enforced lease (stamped `leaseEpoch`) whose receipt was lost or whose launch
+    /// was fenced — hand it to workflow recovery in the same write (docs/123 S4
+    /// review round 2): a manual retry would race the automatic redispatch.
+    /// Unstamped children (enforcement off, non-workflow) are marked exactly as before.
+    pub(crate) fn mark_workflow_child_failed(
+        &self,
+        binding_id: &str,
+        launch_error: &str,
+        metadata: Option<&serde_json::Value>,
+        receipt_lost: bool,
+    ) {
+        use cc_panes_core::services::{recovery_metadata_patch, RecoveryReason};
+        let Some(mut patch) = RecoveryReason::of_failed_dispatch(receipt_lost, launch_error)
+            .and_then(|reason| recovery_metadata_patch(metadata, reason))
+        else {
+            return self.mark_dispatch_binding_failed(binding_id, launch_error);
+        };
+        patch["status"] = serde_json::json!("failed");
+        patch["completionSummary"] = serde_json::json!(bounded_dispatch_error(launch_error));
+        if let Err(error) = self
+            .state
+            .task_binding_service
+            .update_patch(binding_id, patch)
+        {
+            warn!(binding_id, err = %error, "mcp::dispatch_task failed to hand the workflow child to recovery");
+            self.mark_dispatch_binding_failed(binding_id, launch_error);
+        }
+    }
+
     fn mark_dispatch_binding_failed(&self, binding_id: &str, launch_error: &str) {
         if let Err(error) = self.state.task_binding_service.update(
             binding_id,
@@ -494,7 +524,12 @@ impl McpToolHandler {
         let binding_id = binding.id;
         if let Err(error) = workflow_tools::bind_workflow_receipt(&self.state, &launch, &binding_id)
         {
-            self.mark_dispatch_binding_failed(&binding_id, &error);
+            self.mark_workflow_child_failed(
+                &binding_id,
+                &error,
+                launch.binding_metadata.as_ref(),
+                true,
+            );
             return format!("错误: {error}");
         }
         workflow_tools::append_result_instruction(&mut launch, &binding_id);
@@ -555,7 +590,12 @@ impl McpToolHandler {
         let launch_response = match serde_json::from_str::<LaunchTaskResponse>(&launch_output) {
             Ok(response) => response,
             Err(_) => {
-                self.mark_dispatch_binding_failed(&binding_id, &launch_output);
+                self.mark_workflow_child_failed(
+                    &binding_id,
+                    &launch_output,
+                    extra_metadata.as_ref(),
+                    false,
+                );
                 if has_parent {
                     emit_pipe_event(
                         &self.state.pipe_event_service,

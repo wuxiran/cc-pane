@@ -6,12 +6,12 @@
 //! [`WorkflowService::dispatch_failed`].
 
 use crate::models::orchestration_lease::LeaseFence;
-use crate::models::task_binding::{TaskBinding, TaskBindingStatus, UpdateTaskBindingRequest};
+use crate::models::task_binding::{TaskBinding, TaskBindingStatus};
 use crate::models::workflow::*;
 use crate::repository::{ClaimedTask, WorkflowRepository};
 use crate::services::session_launch::{
-    clean_fenced_launch_epoch, LaunchFence, CREATE_LAUNCH_DEADLINE, LAUNCH_FENCED_MARKER,
-    LAUNCH_FENCED_UNCLEAN_MARKER, PASTE_READY_WAIT_TIMEOUT,
+    clean_fenced_launch_epoch, fenced_launch_head, LaunchFence, CREATE_LAUNCH_DEADLINE,
+    PASTE_READY_WAIT_TIMEOUT,
 };
 use crate::services::workflow_engine::{self, TaskRef};
 use crate::services::{LeaseService, TaskBindingService};
@@ -218,21 +218,81 @@ fn stamped_lease_epoch(binding: &TaskBinding) -> Option<i64> {
 /// Head of the summary recovery writes on an orphan child (MUST-FIX 3).
 pub const UNCOMMITTED_RECEIPT_SUMMARY: &str = "workflow receipt never committed";
 
+/// Metadata key (inside `workflowTask`) recording that the child's task belongs
+/// to workflow recovery: `{"reason": .., "leaseEpoch": ..}` (S4 review round 2).
+pub const RECOVERY_METADATA_KEY: &str = "recovery";
+
+/// Why a stamped child was handed to workflow recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryReason {
+    /// Its receipt CAS lost (or never ran): it never launched.
+    ReceiptNotCommitted,
+    /// Its fenced launch was compensated with a confirmed exit.
+    LaunchFenced,
+    /// Its fenced launch could not confirm the worker died.
+    LaunchFencedUnclean,
+}
+
+impl RecoveryReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecoveryReason::ReceiptNotCommitted => "receiptNotCommitted",
+            RecoveryReason::LaunchFenced => "launchFenced",
+            RecoveryReason::LaunchFencedUnclean => "launchFencedUnclean",
+        }
+    }
+
+    /// The reason a failed dispatch of a stamped child records: a lost receipt
+    /// (`receipt_lost`), or a fenced launch recognised by its canonical head.
+    pub fn of_failed_dispatch(receipt_lost: bool, error: &str) -> Option<Self> {
+        if receipt_lost {
+            return Some(RecoveryReason::ReceiptNotCommitted);
+        }
+        match fenced_launch_head(error) {
+            Some((_, true)) => Some(RecoveryReason::LaunchFenced),
+            Some((_, false)) => Some(RecoveryReason::LaunchFencedUnclean),
+            None => None,
+        }
+    }
+}
+
+/// Binding patch (for [`TaskBindingService::update_patch`]: metadata is merged
+/// under `metadata`; callers may add `status` / `completionSummary`) that hands a stamped
+/// child to workflow recovery, or `None` when `metadata` carries no lease-epoch
+/// stamp (unenforced / legacy dispatch: nothing changes, as on dev).
+pub fn recovery_metadata_patch(metadata: Option<&Value>, reason: RecoveryReason) -> Option<Value> {
+    let epoch = metadata?
+        .get(WORKFLOW_TASK_METADATA_KEY)?
+        .get(RECEIPT_LEASE_EPOCH_KEY)?
+        .as_i64()?;
+    Some(
+        json!({ "metadata": { WORKFLOW_TASK_METADATA_KEY: { RECOVERY_METADATA_KEY: {
+            "reason": reason.as_str(),
+            "leaseEpoch": epoch,
+        }}}}),
+    )
+}
+
 /// A workflow child whose failure belongs to workflow recovery, not to a manual
-/// retry (S4 review, SHOULD-FIX 6): it was fenced (clean or unclean) or orphaned
-/// by a takeover. Recovery re-dispatches the task (or deliberately fails it while
-/// a session may survive); an independent retry would run it twice.
+/// retry (S4 review SHOULD-FIX 6, round 2): it was dispatched under an enforced
+/// lease (stamped `leaseEpoch`), never got a session, and recovery ownership was
+/// recorded on it (`workflowTask.recovery`). Summary text alone never counts, and
+/// an unstamped child (lease enforcement off) retries exactly as before.
 pub fn is_workflow_recovery_owned(binding: &TaskBinding) -> bool {
-    let owned = binding
+    let Some(pointer) = binding
         .metadata
         .as_ref()
-        .is_some_and(|metadata| metadata.get(WORKFLOW_TASK_METADATA_KEY).is_some());
-    let summary = binding.completion_summary.as_deref().unwrap_or_default();
-    let summary = summary.strip_prefix("错误: ").unwrap_or(summary);
-    owned
-        && (summary.starts_with(LAUNCH_FENCED_MARKER)
-            || summary.starts_with(LAUNCH_FENCED_UNCLEAN_MARKER)
-            || summary.starts_with(UNCOMMITTED_RECEIPT_SUMMARY))
+        .and_then(|metadata| metadata.get(WORKFLOW_TASK_METADATA_KEY))
+    else {
+        return false;
+    };
+    pointer
+        .get(RECEIPT_LEASE_EPOCH_KEY)
+        .is_some_and(Value::is_i64)
+        && pointer
+            .get(RECOVERY_METADATA_KEY)
+            .is_some_and(Value::is_object)
+        && binding.session_id.as_deref().is_none_or(str::is_empty)
 }
 
 /// Metadata key (inside `workflowTask`) for the dispatching host's lease epoch.
@@ -791,7 +851,7 @@ impl WorkflowService {
                 None => ClaimRecovery::Fail(binding_id.clone()),
             };
             let recovery = self.wait_for_in_flight_launch(claim, recovery, now, mode);
-            return self.apply_recovery(claim, recovery);
+            return self.apply_recovery(claim, recovery, Some(binding_id.as_str()));
         }
         let mut candidates = bindings.find_workflow_receipts(
             WORKFLOW_TASK_METADATA_KEY,
@@ -815,8 +875,8 @@ impl WorkflowService {
         }
         let receipt = candidates.pop();
         if let Some(found) = &receipt {
-            if let Some(recovery) = self.uncommitted_modern_receipt(bindings, claim, found, age) {
-                return self.apply_recovery(claim, recovery);
+            if let Some(settled) = self.uncommitted_modern_receipt(bindings, claim, found, age) {
+                return settled;
             }
         }
         if let Some(found) = &receipt {
@@ -846,52 +906,77 @@ impl WorkflowService {
                 )));
             }
         }
-        self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age))
+        let expected = receipt.as_ref().map(|found| found.id.as_str());
+        self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age), expected)
     }
 
     /// S4 review MUST-FIX 3, enforcing only. `found` matched the claim by metadata
     /// but was never bound as its receipt, and it carries a dispatching lease epoch:
     /// a modern dispatch writes the receipt *before* starting a session, so it never
     /// launched (unless it has a session, which the legacy path keeps handling).
-    /// - stamped under another epoch: that host can no longer commit its fenced bind,
-    ///   so the task goes back to pending now, and the orphan child is failed;
+    /// - stamped under another epoch: that host can no longer commit its fenced bind.
+    ///   Release the claim and fail the orphan child **in one transaction**, and
+    ///   only if the claim is still this generation, still receiptless, and our
+    ///   fence still holds (round 2: a stale reader must change nothing);
     /// - stamped under our epoch: our own dispatch may still bind it; decide as if
     ///   there were no receipt (age rule), without pinning it.
+    ///
+    /// `None`: not such a child. `Some(Ok(settled))`: decided here.
     fn uncommitted_modern_receipt(
         &self,
         bindings: &TaskBindingService,
         claim: &ClaimedTask,
         found: &TaskBinding,
         age: ClaimAge,
-    ) -> Option<ClaimRecovery> {
+    ) -> Option<AppResult<bool>> {
         let lease = self.enforced_lease()?;
         let stamped = stamped_lease_epoch(found)?;
         if found.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
             return None;
         }
-        let current = lease.service.fence().map(|fence| fence.epoch);
-        if current == Some(stamped) {
-            return Some(claim_recovery(None, age));
+        let Some(fence) = lease.service.fence() else {
+            warn!(workflow_id = %claim.workflow_id, task_key = %claim.task_key, "orchestration lease not held; recovery settles nothing");
+            return Some(Ok(false));
+        };
+        if fence.epoch == stamped {
+            return Some(self.apply_recovery(claim, claim_recovery(None, age), None));
         }
-        info!(workflow_id = %claim.workflow_id, task_key = %claim.task_key, binding_id = %found.id, stamped, ?current, "child of another epoch never committed its receipt; releasing the claim");
-        if !matches!(
-            found.status,
-            TaskBindingStatus::Completed | TaskBindingStatus::Failed
-        ) {
-            if let Err(error) = bindings.update(
-                &found.id,
-                UpdateTaskBindingRequest {
-                    status: Some(TaskBindingStatus::Failed),
-                    completion_summary: Some(format!(
+        let (id, stage_index, key, generation) = (
+            claim.workflow_id.as_str(),
+            claim.stage_index,
+            claim.task_key.as_str(),
+            claim.generation,
+        );
+        let released = bindings.patch_if_guard(
+            &found.id,
+            |conn| {
+                WorkflowRepository::release_receiptless_on(
+                    conn, id, stage_index, key, generation, &fence,
+                )
+                .map_err(AppError::from)
+            },
+            |child| {
+                if child.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
+                    return None;
+                }
+                let mut patch = recovery_metadata_patch(
+                    child.metadata.as_ref(),
+                    RecoveryReason::ReceiptNotCommitted,
+                )?;
+                if !matches!(
+                    child.status,
+                    TaskBindingStatus::Completed | TaskBindingStatus::Failed
+                ) {
+                    patch["status"] = json!("failed");
+                    patch["completionSummary"] = json!(format!(
                         "{UNCOMMITTED_RECEIPT_SUMMARY} (dispatched under lease epoch {stamped}); task released"
-                    )),
-                    ..Default::default()
-                },
-            ) {
-                warn!(binding_id = %found.id, %error, "could not fail the uncommitted workflow child");
-            }
-        }
-        Some(ClaimRecovery::Release)
+                    ));
+                }
+                Some(patch)
+            },
+        );
+        info!(workflow_id = %id, stage_index, task_key = %key, binding_id = %found.id, stamped, current = fence.epoch, ?released, "child of another epoch never committed its receipt; release + orphan");
+        Some(released)
     }
 
     /// S4 (docs/123 §5.6), Shared mode with enforcement only: turn a `Fail` into a
@@ -924,7 +1009,14 @@ impl WorkflowService {
     }
 
     /// Apply one decision as a compare-and-set on the claim generation.
-    fn apply_recovery(&self, claim: &ClaimedTask, recovery: ClaimRecovery) -> AppResult<bool> {
+    /// `expected_receipt`: the receipt the decision was made on (`None` = none);
+    /// the settle only lands while the claim still has exactly that receipt.
+    fn apply_recovery(
+        &self,
+        claim: &ClaimedTask,
+        recovery: ClaimRecovery,
+        expected_receipt: Option<&str>,
+    ) -> AppResult<bool> {
         let (id, stage_index, key) = (&claim.workflow_id, claim.stage_index, &claim.task_key);
         let (status, binding, error) = match &recovery {
             ClaimRecovery::Wait => {
@@ -956,7 +1048,7 @@ impl WorkflowService {
         };
         let settled = self
             .repo
-            .settle_claim_fenced(
+            .settle_recovered_claim_fenced(
                 id,
                 stage_index,
                 key,
@@ -964,6 +1056,7 @@ impl WorkflowService {
                 status,
                 binding,
                 error,
+                expected_receipt,
                 fence.as_ref(),
             )
             .map_err(AppError::from)?;

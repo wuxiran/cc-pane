@@ -302,29 +302,47 @@ mod tests {
         assert!(plan.envelope.binding_id.is_none());
     }
 
-    /// docs/123 S4 review SHOULD-FIX 6: a fenced or orphaned workflow child is
-    /// re-dispatched by its workflow; a manual retry would run the task twice.
+    /// docs/123 S4 review SHOULD-FIX 6 (round 2): only a child dispatched under an
+    /// enforced lease (stamped `leaseEpoch`), without a session, whose recovery
+    /// ownership was recorded, is refused. Summary text never decides, and an
+    /// unstamped child (enforcement off) retries exactly as on dev.
     #[test]
-    fn retry_refuses_workflow_children_under_workflow_recovery() {
-        let mut binding = failed_binding();
-        binding.metadata.as_mut().unwrap()["workflowTask"] =
+    fn retry_refuses_only_recovery_owned_workflow_children() {
+        let mut owned = failed_binding();
+        owned.completion_summary = Some("错误: workflow claim lost before launch".into());
+        owned.metadata.as_mut().unwrap()["workflowTask"] = json!({
+            "workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1,
+            "leaseEpoch": 2, "recovery": {"reason": "receiptNotCommitted", "leaseEpoch": 2}
+        });
+        let error = retry_params(&owned).unwrap_err();
+        assert!(error.contains("recovered by its workflow"), "{error}");
+
+        // Same child with a session: not recovery's.
+        let mut with_session = owned.clone();
+        with_session.session_id = Some("s".into());
+        assert!(retry_params(&with_session).is_ok());
+
+        // Stamped but no recorded ownership (an ordinary failure): retryable.
+        let mut ordinary = owned.clone();
+        ordinary.metadata.as_mut().unwrap()["workflowTask"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recovery");
+        ordinary.completion_summary = Some("错误: [LAUNCH_FENCED] epoch=2 launch fenced x".into());
+        assert!(retry_params(&ordinary).is_ok());
+
+        // Enforcement off: unstamped workflow child, whatever its text says.
+        let mut off = failed_binding();
+        off.metadata.as_mut().unwrap()["workflowTask"] =
             json!({"workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1});
         for summary in [
-            "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s killed and exited",
-            "错误: [LAUNCH_FENCED_UNCLEAN] epoch=1 launch fenced after_create: lost",
-            "workflow receipt never committed (dispatched under lease epoch 1); task released",
+            "workflow receipt never committed (x)",
+            "错误: [LAUNCH_FENCED] epoch=1 launch fenced x",
+            "错误: workflow claim lost before launch",
         ] {
-            binding.completion_summary = Some(summary.into());
-            let error = retry_params(&binding).unwrap_err();
-            assert!(error.contains("recovered by its workflow"), "{summary}: {error}");
+            off.completion_summary = Some(summary.into());
+            assert!(retry_params(&off).is_ok(), "{summary}");
         }
-        // An ordinary workflow child failure, and a fenced non-workflow binding,
-        // stay retryable as before.
-        binding.completion_summary = Some("错误: worker crashed".into());
-        assert!(retry_params(&binding).is_ok());
-        let mut plain = failed_binding();
-        plain.completion_summary = Some("错误: [LAUNCH_FENCED] epoch=1 x".into());
-        assert!(retry_params(&plain).is_ok());
     }
 
     #[test]

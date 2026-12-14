@@ -293,3 +293,61 @@ async fn enforce_off_launch_is_unchanged_by_a_takeover() {
     );
     assert_eq!(r.live_launches().len(), 1);
 }
+
+/// Review round 2, MUST-FIX 2: the real lost-CAS path records recovery ownership
+/// on a stamped child (so a manual retry is refused, whatever order the other
+/// host's release runs in), and leaves an unstamped child exactly as on dev.
+#[tokio::test]
+async fn a_lost_receipt_cas_hands_a_stamped_child_to_recovery_only() {
+    let d = driver_app();
+    let bindings = &d.app.state.task_binding_service;
+    let handler = McpToolHandler::new(d.app.state.clone());
+    let child = |metadata: Value| {
+        bindings
+            .create(
+                serde_json::from_value(json!({
+                    "title": "child", "projectPath": d.project, "metadata": metadata,
+                }))
+                .expect("request"),
+            )
+            .expect("create")
+    };
+    let stamped_meta = json!({"workflowTask": {
+        "workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1, "leaseEpoch": 1
+    }});
+    let stamped = child(stamped_meta.clone());
+    handler.mark_workflow_child_failed(
+        &stamped.id,
+        "workflow claim lost before launch",
+        Some(&stamped_meta),
+        true,
+    );
+    let stamped = bindings.get(&stamped.id).unwrap().unwrap();
+    assert_eq!(stamped.status, TaskBindingStatus::Failed);
+    assert!(cc_panes_core::services::is_workflow_recovery_owned(
+        &stamped
+    ));
+    assert_eq!(
+        stamped.metadata.as_ref().unwrap()["workflowTask"]["recovery"]["reason"],
+        json!("receiptNotCommitted")
+    );
+
+    let plain_meta = json!({"workflowTask": {
+        "workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1
+    }});
+    let plain = child(plain_meta.clone());
+    handler.mark_workflow_child_failed(
+        &plain.id,
+        "workflow claim lost before launch",
+        Some(&plain_meta),
+        true,
+    );
+    let plain = bindings.get(&plain.id).unwrap().unwrap();
+    assert_eq!(plain.status, TaskBindingStatus::Failed);
+    assert_eq!(
+        plain.metadata,
+        Some(plain_meta),
+        "unstamped: metadata untouched"
+    );
+    assert!(!cc_panes_core::services::is_workflow_recovery_owned(&plain));
+}

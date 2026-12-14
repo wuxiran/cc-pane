@@ -524,7 +524,14 @@ fn a_takeover_before_the_receipt_cas_returns_the_task_to_pending() {
         Some(false),
         "A's fenced bind loses"
     );
-    h.fail_child(&child.id, "错误: claim lost before launch");
+    // A records the lost CAS as the desktop dispatcher does (status, summary and
+    // the recovery marker in one write).
+    let mut patch =
+        recovery_metadata_patch(child.metadata.as_ref(), RecoveryReason::ReceiptNotCommitted)
+            .expect("stamped");
+    patch["status"] = json!("failed");
+    patch["completionSummary"] = json!("错误: workflow claim lost before launch");
+    h.f.bindings.update_patch(&child.id, patch).unwrap();
     let report =
         h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
             .unwrap();
@@ -539,6 +546,13 @@ fn a_takeover_before_the_receipt_cas_returns_the_task_to_pending() {
             .jobs
             .remove(0);
     assert_eq!(job.lease_epoch, Some(2), "B re-dispatches");
+    let orphan = h.f.bindings.get(&child.id).unwrap().unwrap();
+    assert!(is_workflow_recovery_owned(&orphan));
+    assert_eq!(
+        orphan.completion_summary.as_deref(),
+        Some("错误: workflow claim lost before launch"),
+        "A's own failure text is kept"
+    );
 
     // A crashed before binding (child never failed): released too, child failed.
     let h = two_hosts(true);
@@ -596,22 +610,223 @@ fn uncommitted_children_of_our_epoch_and_legacy_children_keep_their_rules() {
 }
 
 #[test]
-fn workflow_recovery_owns_fenced_and_orphaned_children_only() {
+fn workflow_recovery_owns_only_stamped_sessionless_children_with_a_recorded_reason() {
+    let h = two_hosts(true);
+    let (_job, child) = h.a_created_child();
+    let get = |id: &str| h.f.bindings.get(id).unwrap().unwrap();
+    // Summary text alone never makes a child recovery-owned.
+    h.fail_child(
+        &child.id,
+        "错误: [LAUNCH_FENCED] epoch=1 launch fenced before_create: x",
+    );
+    assert!(!is_workflow_recovery_owned(&get(&child.id)));
+    let patch = recovery_metadata_patch(
+        get(&child.id).metadata.as_ref(),
+        RecoveryReason::LaunchFenced,
+    )
+    .expect("stamped");
+    h.f.bindings.update_patch(&child.id, patch).unwrap();
+    assert!(is_workflow_recovery_owned(&get(&child.id)));
+
+    // Unstamped (lease enforcement off / legacy): no patch, never owned, whatever
+    // the text says.
+    let plain = binding(
+        &h.f,
+        Some(&h.parent),
+        Some(json!({"workflowTask": {"workflowId": "w"}})),
+    );
+    assert_eq!(
+        recovery_metadata_patch(plain.metadata.as_ref(), RecoveryReason::ReceiptNotCommitted),
+        None
+    );
+    h.fail_child(&plain.id, "workflow receipt never committed (x)");
+    assert!(!is_workflow_recovery_owned(&get(&plain.id)));
+    h.f.bindings
+        .update_patch(
+            &plain.id,
+            json!({"metadata": {"workflowTask": {"recovery": {"reason": "launchFenced"}}}}),
+        )
+        .unwrap();
+    assert!(
+        !is_workflow_recovery_owned(&get(&plain.id)),
+        "unstamped never owned"
+    );
+
+    // The reason a failed dispatch records.
+    assert_eq!(
+        RecoveryReason::of_failed_dispatch(true, "错误: workflow claim lost before launch"),
+        Some(RecoveryReason::ReceiptNotCommitted)
+    );
+    assert_eq!(
+        RecoveryReason::of_failed_dispatch(false, "错误: [LAUNCH_FENCED] epoch=1 launch fenced x"),
+        Some(RecoveryReason::LaunchFenced)
+    );
+    assert_eq!(
+        RecoveryReason::of_failed_dispatch(
+            false,
+            "错误: [LAUNCH_FENCED_UNCLEAN] epoch=1 launch fenced x"
+        ),
+        Some(RecoveryReason::LaunchFencedUnclean)
+    );
+    assert_eq!(
+        RecoveryReason::of_failed_dispatch(false, "错误: worker said [LAUNCH_FENCED] epoch=1 x"),
+        None
+    );
+}
+
+impl TwoHosts {
+    /// After B took over (epoch 2): B claims and creates its stamped child, and
+    /// returns A's snapshot of the claim taken *before* B binds the receipt.
+    fn b_created_child_and_a_snapshot(&self) -> (DispatchJob, TaskBinding, ClaimedTask) {
+        let mut job = self
+            .b
+            .advance(&self.parent, &self.f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+        assert_eq!(job.lease_epoch, Some(2));
+        assert!(self.b.renew_claim(&mut job).unwrap());
+        let metadata = self.b.receipt_metadata(&job);
+        assert_eq!(metadata["workflowTask"]["leaseEpoch"], json!(2));
+        let child = binding(&self.f, Some(&self.parent), Some(metadata));
+        let snapshot = self.claim();
+        assert_eq!(snapshot.receipt_binding_id, None);
+        (job, child, snapshot)
+    }
+
+    fn b_binds(&self, job: &DispatchJob, child: &TaskBinding) -> Option<bool> {
+        let fence = self.b.launch_fence(job).unwrap();
+        self.b
+            .bind_receipt(&self.b.receipt_metadata(job), &child.id, Some(&fence))
+            .unwrap()
+    }
+}
+
+/// Review round 2, MUST-FIX 1, ordering 1: A still caches epoch 1 after B took
+/// epoch 2. A reads B's claim before B's receipt commits; B commits and launches;
+/// A's recovery then runs on its stale snapshot. A changes nothing: B's child is
+/// not failed and B's receipt is not wiped.
+#[test]
+fn a_stale_recovery_cannot_touch_another_hosts_committed_launch() {
+    let h = two_hosts(true);
+    h.b_takes_over();
+    let (job, child, snapshot) = h.b_created_child_and_a_snapshot();
+    // Before B binds: A's stale fence (epoch 1) cannot release the claim.
+    assert!(!h
+        .f
+        .workflows
+        .recover_claim(&h.f.bindings, &snapshot, Utc::now(), RecoveryMode::Shared)
+        .unwrap());
+    assert_eq!(h.task().status, WorkflowTaskStatus::Claimed);
+    assert!(!is_workflow_recovery_owned(
+        &h.f.bindings.get(&child.id).unwrap().unwrap()
+    ));
+    assert_eq!(h.b_binds(&job, &child), Some(true));
+
+    let settled =
+        h.f.workflows
+            .recover_claim(&h.f.bindings, &snapshot, Utc::now(), RecoveryMode::Shared)
+            .unwrap();
+    assert!(!settled);
+    let after = h.f.bindings.get(&child.id).unwrap().unwrap();
+    assert_eq!(after.status, child.status, "B's child untouched");
+    assert!(!is_workflow_recovery_owned(&after));
+    assert_eq!(
+        h.claim().receipt_binding_id.as_deref(),
+        Some(child.id.as_str())
+    );
+
+    // Worse case: A re-acquires (epoch 3) before running on the stale snapshot.
+    // The release CAS needs the claim receiptless, so B's receipt survives.
+    let a_again = lease_host(
+        &h.f.db,
+        "host-a",
+        Utc::now() + chrono::Duration::seconds(62),
+    );
+    assert!(
+        matches!(a_again.acquire().unwrap(), AcquireOutcome::Acquired(grant) if grant.fence.epoch == 3)
+    );
+    h.f.workflows.set_lease(Some(WorkflowLease {
+        service: a_again,
+        enforce: true,
+    }));
+    let settled =
+        h.f.workflows
+            .recover_claim(&h.f.bindings, &snapshot, Utc::now(), RecoveryMode::Shared)
+            .unwrap();
+    assert!(!settled);
+    assert_eq!(h.task().status, WorkflowTaskStatus::Claimed);
+    assert_eq!(
+        h.claim().receipt_binding_id.as_deref(),
+        Some(child.id.as_str())
+    );
+    let after = h.f.bindings.get(&child.id).unwrap().unwrap();
+    assert_eq!(after.status, child.status);
+    assert!(!is_workflow_recovery_owned(&after));
+}
+
+/// Review round 2, MUST-FIX 1, ordering 2: the releasing host wins (it holds a
+/// valid fence, epoch 3, and the claim is still receiptless). The release and the
+/// orphan mark land together, and B's receipt CAS then loses, so B never launches.
+#[test]
+fn a_valid_release_and_the_orphan_mark_land_together_before_the_receipt() {
+    let h = two_hosts(true);
+    h.b_takes_over();
+    let (job, child, snapshot) = h.b_created_child_and_a_snapshot();
+    let a_again = lease_host(
+        &h.f.db,
+        "host-a",
+        Utc::now() + chrono::Duration::seconds(62),
+    );
+    assert!(matches!(
+        a_again.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    h.f.workflows.set_lease(Some(WorkflowLease {
+        service: a_again,
+        enforce: true,
+    }));
+    assert!(h
+        .f
+        .workflows
+        .recover_claim(&h.f.bindings, &snapshot, Utc::now(), RecoveryMode::Shared)
+        .unwrap());
+    assert_eq!(h.task().status, WorkflowTaskStatus::Pending);
+    let orphan = h.f.bindings.get(&child.id).unwrap().unwrap();
+    assert_eq!(orphan.status, TaskBindingStatus::Failed);
+    assert!(is_workflow_recovery_owned(&orphan));
+    assert_eq!(
+        h.b_binds(&job, &child),
+        Some(false),
+        "B's receipt CAS loses"
+    );
+}
+
+/// The recovery settle CAS requires the receipt it decided on.
+#[test]
+fn the_recovery_settle_requires_the_expected_receipt() {
     let h = two_hosts(true);
     let (_job, child) = h.a_launching();
-    let owned = |summary: &str| {
-        h.fail_child(&child.id, summary);
-        is_workflow_recovery_owned(&h.f.bindings.get(&child.id).unwrap().unwrap())
+    let claim = h.claim();
+    let fence = h.lease_a.fence();
+    let settle = |expected: Option<&str>| {
+        h.f.workflows
+            .repo
+            .settle_recovered_claim_fenced(
+                &claim.workflow_id,
+                claim.stage_index,
+                &claim.task_key,
+                claim.generation,
+                WorkflowTaskStatus::Pending,
+                None,
+                None,
+                expected,
+                fence.as_ref(),
+            )
+            .unwrap()
     };
-    assert!(owned(
-        "错误: [LAUNCH_FENCED] epoch=1 launch fenced before_create: x"
-    ));
-    assert!(owned(&format!("{LAUNCH_FENCED_UNCLEAN_MARKER} epoch=1 x")));
-    assert!(owned("workflow receipt never committed (x)"));
-    assert!(!owned("错误: worker crashed"));
-    let plain = binding(&h.f, None, None);
-    h.fail_child(&plain.id, "错误: [LAUNCH_FENCED] epoch=1 x");
-    assert!(!is_workflow_recovery_owned(
-        &h.f.bindings.get(&plain.id).unwrap().unwrap()
-    ));
+    assert!(!settle(None), "a receiptless release cannot wipe a receipt");
+    assert!(!settle(Some("other")));
+    assert!(settle(Some(child.id.as_str())));
 }

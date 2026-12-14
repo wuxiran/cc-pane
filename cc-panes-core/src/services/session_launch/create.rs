@@ -115,11 +115,43 @@ pub async fn launch_session_fenced(
     // the stale one is then compensated (with confirmation) by the pipeline.
     checkpoint(FenceStage::BeforeRetry, session_id.clone()).await?;
     let stale_session_id = session_id.clone();
-    blocking_backend_call(sessions.backend(), move |backend| {
-        backend.kill(&stale_session_id)
-    })
-    .await
-    .map_err(after_session)?;
+    match fence {
+        // Enforced (S4 review round 2): the first session must be *confirmed* dead
+        // before a second one may exist, and ownership is re-checked right before
+        // the retry create. Unconfirmed teardown is a failure with the first session
+        // still accounted for, so the pipeline's post-check can only end unclean.
+        Some(fence) => {
+            let confirmed = blocking_backend_call(sessions.backend(), move |backend| {
+                backend.kill_and_confirm(
+                    &stale_session_id,
+                    KillReason::LaunchTimeout,
+                    FENCED_KILL_CONFIRM_TIMEOUT,
+                )
+            })
+            .await
+            .map_err(after_session)?;
+            if let KillConfirmation::Unconfirmed(why) = confirmed {
+                return Err(after_session(format!(
+                    "paste-timeout teardown of {session_id} not confirmed: {why}"
+                )));
+            }
+            fence
+                .admit(FenceStage::BeforeRetry)
+                .await
+                .map_err(|reason| LaunchSessionError::Fenced {
+                    stage: FenceStage::BeforeRetry,
+                    reason: format!("{reason} (first session {session_id} confirmed dead)"),
+                    live: None,
+                })?;
+        }
+        None => {
+            blocking_backend_call(sessions.backend(), move |backend| {
+                backend.kill(&stale_session_id)
+            })
+            .await
+            .map_err(after_session)?;
+        }
+    }
 
     request.initial_prompt = Some(prompt);
     let (session_id, _, _, resolved_model_id, resolved_provider) =

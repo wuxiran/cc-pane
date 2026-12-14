@@ -27,6 +27,8 @@ struct FakeBackend {
     submit_error: Option<String>,
     /// submit 时调用（S4：粘贴期间租约易主）。
     on_submit: Option<CreateHook>,
+    /// kill 时调用（S4 复审第二轮：重建前拆旧会话期间租约易主）。
+    on_kill: Option<CreateHook>,
 }
 
 impl TerminalBackend for FakeBackend {
@@ -64,6 +66,9 @@ impl TerminalBackend for FakeBackend {
 
     fn kill(&self, session_id: &str) -> AppResult<()> {
         self.kills.lock().unwrap().push(session_id.to_string());
+        if let Some(hook) = &self.on_kill {
+            hook();
+        }
         match &self.kill_error {
             Some(error) => Err(AppError::from(error.as_str())),
             None => Ok(()),
