@@ -678,7 +678,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | 搬移 2 | ★`12bebabb` | `LaunchSpec` / `LaunchOutcome` / `LaunchError`（`spec.rs`）、`LaunchService`（`service.rs`）、建会话 deadline / 晚到回收 / backfill 起点（`create.rs`） |
 | 测试 + 护栏 | `2715d7bc` | 见下；blame-ignore 登记两次搬移 |
 
-两次搬移的 token 级比对：删除侧多出的只有 `pub(super)` 里的 `(`、`super`、`)`（改为 `pub`）、一个 `#[path]` 字符串和失效的 import；新增侧只有 `use` / `mod` / `pub` / 模块文档。22 个纯逻辑测试随文件进 core，名字逐一对照（src-tauri 1214 → 1192，core 2536 → 2558）。测试 + 护栏之后 src-tauri 1197（+3 端口委托 + 2 护栏），core 2566（+8 假环境）。
+两次搬移的 token 级比对：删除侧多出的只有 `pub(super)` 里的 `(`、`super`、`)`（改为 `pub`）、一个 `#[path]` 字符串和失效的 import；新增侧只有 `use` / `mod` / `pub` / 模块文档。22 个纯逻辑测试随文件进 core，名字逐一对照（src-tauri 1214 → 1192，core 2536 → 2558）。测试 + 护栏之后 src-tauri 1197（+3 端口委托 + 2 护栏），core 2566（+8 假环境）；审阅后加强测试，core 2567（+1 接管测试，REST 顺序测试并入 resume 测试）。
 
 **src-tauri 留下的**：`DesktopLaunchSpec::{from_rest, from_mcp}` 与 `RestLaunchOutcome::into_rest_response`（扩展 trait，传输层 DTO 是 src-tauri 类型；调用点 `LaunchSpec::from_rest(req)` / `outcome.into_rest_response()` 不变）、`desktop_launch_service(&AppState)` 组装、测试步骤轨迹、两个桌面端口实现、旧签名包装、`is_project_registered(state, path)`。`launch_ports.rs` / `launch_runtime.rs` / `launch_prompt.rs` 成为一行 re-export（护栏 `scanned_tree_covers_declared_modules_only` 要求这些文件存在，未放宽）。
 
@@ -688,7 +688,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 3. **`TerminalBackend` 参数化（第 5 条）经端口完成**：管线只通过 `LaunchSessionBackend::backend()` / `backend_kind()` 取后端，daemon 直接返回自己的 `InProcessTerminalBackend` 即可。
 
 **测试：**
-- core `session_launch/service_tests.rs`：假环境把端口调用记进同一本流水账，钉住：MCP 先 `resolve_context` 后 `replay_account`、REST 相反；`create` → `attach_dispatch_binding` → `log_session_created` → （MCP 本地新 Codex）`backfill` → `announce`；校验失败一个端口都不碰；建会话失败不写 `tasks`、不通告；通告那一刻派发绑定已是 running 且带会话 id，建会话请求带 `CC_PANES_TASK_BINDING_ID` / `CC_PANES_DISPATCH_TASK_ID`；Codex backfill 只在 MCP、扫描目录是实际启动目录；多行 prompt 只在 InProcess 后端等就绪后粘贴，Daemon 走位置参数；父会话先问端口后端（后端赢过 history），查不到退回 launch_history；事件的 tab / pane 就是写进建会话请求的出生锚点。
+- core `session_launch/service_tests.rs`：假环境把端口调用（含 `backend()` / `backend_kind()` 读取）记进同一本流水账，钉住：MCP 先 `resolve_context` 后 `replay_account`、REST 相反，且两个入口 resume 时都把 launch_history 里记的供应商 + 账号放回建会话请求；`create` → `attach_dispatch_binding` → `log_session_created` → （MCP 本地新 Codex）`backfill` → `announce`；校验失败一个端口都不碰（连后端都不读）；建会话失败不写 `tasks`、不通告；走到成功日志那一步时派发绑定已真实写成 running 且带会话 id（看数据库，不只看标记），通告时同样，建会话请求带 `CC_PANES_TASK_BINDING_ID` / `CC_PANES_DISPATCH_TASK_ID`；Codex backfill 只在 MCP，端口被调用时 launch_history 行已在，扫描目录是实际启动目录（项目下子目录 cwd，不是项目根）；`LaunchService` 建好后 daemon 才接管，这次启动照样按 daemon 走（构造时不读后端，种类与父会话反查都用新后端）；多行 prompt 只在 InProcess 后端等就绪后粘贴，Daemon 走位置参数；父会话先问端口后端（后端赢过 history），查不到退回 launch_history；事件的 tab / pane 就是写进建会话请求的出生锚点。
 - src-tauri `session/launch_ports_tests.rs`：`LaunchCtx::from(&AppState)` 与 AppState 共享每一个句柄（`ptr_eq`，含 `tasks` 与 `cli_registry`）；`DesktopSessionBackend` 把同一个 `TerminalBackendState` 指针和请求交给 `SessionCreator`，backfill 原样转发，`try_enable_daemon` 之后种类与后端立即跟随；`DesktopLaunchEnvironment` 经 `OrchestratorUi` 发 `orchestrator-launch-task`，`observe_step` 进步骤轨迹。
 - 护栏：`launch_pipeline_has_a_single_home_in_core`（被搬的 65 个函数 / 类型名不得在 orchestrator_service 生产代码里再定义；REST、MCP 都必须经 `desktop_launch_service(..).launch(LaunchSpec::from_*(..))`）；`core_session_launch_production_is_free_of_desktop_dependencies`（core 生产代码不含 `tauri`、`AppHandle`、`AppState`、`TerminalBackendState`、`SessionCreator`、`OrchestratorUi`、`Emitter`、`thread::spawn`，目录里无游离文件）。
 
@@ -701,7 +701,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | 去掉 `observe_step("attach_dispatch_binding")` | core `dispatch_binding_is_attached_before_the_log_step_and_announce`；src-tauri `dispatch_launch_injects_env_and_marks_binding_before_announce` |
 | 先通告后记账 | core 4 个；src-tauri `dispatch_launch_injects_env_and_marks_binding_before_announce` |
 | 跳过 Codex backfill | core `codex_backfill_is_requested_only_on_mcp`；src-tauri `history_resume_binding_and_codex_backfill_differ_between_surfaces` |
-| 父会话先查 history 再问后端 | core `parent_session_is_resolved_through_the_port_backend_then_history`（src-tauri 特征测试**没**杀死） |
+| 父会话先查 history 再问后端 | core `parent_session_is_resolved_through_the_port_backend_then_history`；src-tauri `parent_session_is_derived_only_on_mcp_from_caller_launch_id`（初版记录写成「src-tauri 没杀死」是错的：那次只跑了 core 过滤器，审阅后补跑确认被杀死） |
 | Daemon 后端也延后粘贴多行 prompt | core `prompt::tests::launch_prompt_selection_defers_only_in_process_multiline_text`、`multiline_prompt_is_pasted_only_on_in_process_backends`（src-tauri 特征测试没杀死） |
 | 桌面 `backend_kind` 写死 InProcess | src-tauri `desktop_session_backend_delegates_to_terminal_state_and_creator` |
 | `LaunchCtx` 用新的空 `tasks` 表 | src-tauri `launch_ctx_from_app_state_shares_every_handle`（`launch_paths_tests` **没**杀死：它们不经 `get_task_status` 读表） |
@@ -713,7 +713,18 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | core 生产代码出现 `"tauri::AppHandle"` 字面量 | 护栏 `core_session_launch_production_is_free_of_desktop_dependencies` |
 | core 目录放一个未声明的 `stray.rs` | 同上 |
 
-16 个变异全部被杀死。其中 3 个只有本步新增的测试能杀死，说明这几处原来没有覆盖。
+16 个变异全部被杀死。其中 2 个（Daemon 也延后粘贴、`LaunchCtx` 用新 `tasks` 表）只有本步新增的测试能杀死，说明这几处原来没有覆盖。
+
+**审阅（Codex）后加强测试**，每条都有对应变异，全部被杀死：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| 派发绑定的真实写入挪到成功日志之后，`attach_dispatch_binding` 标记留在原处 | `dispatch_binding_is_attached_before_the_log_step_and_announce`（在 `log_session_created` 步骤读库） |
+| 校验之前读 `backend_kind()` / `backend()`（两种） | `validation_failure_touches_no_port` |
+| 构造 `LaunchService` 时缓存后端种类 | `backend_taken_over_after_construction_is_the_one_used`、`validation_failure_touches_no_port` |
+| backfill 拿 `spec.project_path` 而不是 `plan.launch_cwd` | `codex_backfill_is_requested_only_on_mcp`（cwd 为项目子目录） |
+| backfill 挪到写 launch_history 行之前 | 同上（端口被调用时查行） |
+| 回放账号变成空操作 / 只在 MCP 上跳过 | `resume_replays_the_recorded_account_in_per_surface_order`（两种） |
 
 **拿不准、需要审阅者留意的行为点：**
 - `LaunchCtx` 与 `DesktopLaunchEnvironment` 每次调用现组装（REST 每个请求、MCP 每次 `launch_task`），只克隆十几个 `Arc`；`backend()` / `backend_kind()` 仍在用到时现读 `TerminalBackendState`，所以 daemon 晚到接管的时机语义不变（端口测试锁住）。

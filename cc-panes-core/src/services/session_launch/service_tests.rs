@@ -94,31 +94,58 @@ impl TerminalBackend for FakeBackend {
 // ---------- 假环境：所有端口调用记进同一本流水账 ----------
 
 type AnnounceHook = Box<dyn Fn(&OrchestratorLaunchEvent) + Send + Sync>;
+type StepHook = Box<dyn Fn(&'static str) + Send + Sync>;
 
+/// 后端与种类都可换（模拟 daemon 晚到接管）；管线每次经端口读取都记进流水账
+/// （`backend` / `backend_kind`），所以「提前读」「构造时缓存」都看得见。
 struct FakeEnv {
-    backend: Arc<FakeBackend>,
-    kind: TerminalBackendKind,
+    backend: Mutex<Arc<FakeBackend>>,
+    kind: Mutex<TerminalBackendKind>,
     /// 每次 create 的结果：Ok(session_id) / Err(文本)。用完后默认成功（`sess-N`）。
     outcomes: Mutex<VecDeque<Result<String, String>>>,
     creates: Mutex<Vec<CoreCreateSessionRequest>>,
     backfills: Mutex<Vec<LaunchHistoryBackfillRequest>>,
     announced: Mutex<Vec<OrchestratorLaunchEvent>>,
+    /// 每次 backfill 端口被调用时，launch_history 里是否已有这次 launch 的行。
+    history_row_at_backfill: Mutex<Vec<bool>>,
     journal: Mutex<Vec<String>>,
     on_announce: Option<AnnounceHook>,
+    on_step: Option<StepHook>,
 }
 
 impl FakeEnv {
     fn new(backend: FakeBackend, kind: TerminalBackendKind) -> Self {
         Self {
-            backend: Arc::new(backend),
-            kind,
+            backend: Mutex::new(Arc::new(backend)),
+            kind: Mutex::new(kind),
             outcomes: Mutex::new(VecDeque::new()),
             creates: Mutex::new(Vec::new()),
             backfills: Mutex::new(Vec::new()),
             announced: Mutex::new(Vec::new()),
+            history_row_at_backfill: Mutex::new(Vec::new()),
             journal: Mutex::new(Vec::new()),
             on_announce: None,
+            on_step: None,
         }
+    }
+
+    /// 换后端（daemon 接管）；不记流水账。
+    fn take_over(&self, backend: FakeBackend, kind: TerminalBackendKind) {
+        *self.backend.lock().unwrap() = Arc::new(backend);
+        *self.kind.lock().unwrap() = kind;
+    }
+
+    /// 测试自己看后端用；不记流水账。
+    fn fake_backend(&self) -> Arc<FakeBackend> {
+        self.backend.lock().unwrap().clone()
+    }
+
+    /// 去掉后端读取的流水账：只看有副作用 / 有顺序约束的端口调用。
+    fn steps(&self) -> Vec<String> {
+        self.journal()
+            .into_iter()
+            .filter(|entry| entry != "backend" && entry != "backend_kind")
+            .collect()
     }
 
     fn log(&self, entry: impl Into<String>) {
@@ -145,21 +172,30 @@ impl FakeEnv {
 impl LaunchHistoryBackfill for FakeEnv {
     fn spawn_launch_history_backfill(
         &self,
-        _launch_history_service: Arc<LaunchHistoryService>,
+        launch_history_service: Arc<LaunchHistoryService>,
         request: LaunchHistoryBackfillRequest,
     ) {
         self.log("backfill");
+        let row = launch_history_service
+            .find_by_launch_id(&request.launch_id)
+            .expect("history lookup");
+        self.history_row_at_backfill
+            .lock()
+            .unwrap()
+            .push(row.is_some());
         self.backfills.lock().unwrap().push(request);
     }
 }
 
 impl LaunchSessionBackend for FakeEnv {
     fn backend(&self) -> Arc<dyn TerminalBackend> {
-        self.backend.clone()
+        self.log("backend");
+        self.fake_backend()
     }
 
     fn backend_kind(&self) -> TerminalBackendKind {
-        self.kind
+        self.log("backend_kind");
+        *self.kind.lock().unwrap()
     }
 
     fn create_session(
@@ -181,7 +217,7 @@ impl LaunchSessionBackend for FakeEnv {
         let session_id = outcome.map_err(|error| AppError::from(error.as_str()))?;
         Ok(CreatedTerminalSession {
             session_id,
-            backend: self.backend.clone(),
+            backend: self.fake_backend(),
             reused_existing: false,
             resolved_model_id: None,
             resolved_account_id: None,
@@ -202,6 +238,9 @@ impl LaunchEnvironment for FakeEnv {
 
     fn observe_step(&self, step: &'static str) {
         self.log(format!("step:{step}"));
+        if let Some(hook) = &self.on_step {
+            hook(step);
+        }
     }
 }
 
@@ -321,7 +360,7 @@ async fn mcp_launch_goes_through_the_environment_in_order() {
         .expect("launch");
 
     assert_eq!(
-        env.journal(),
+        env.steps(),
         [
             "step:resolve_context",
             "step:replay_account",
@@ -372,24 +411,74 @@ async fn mcp_launch_goes_through_the_environment_in_order() {
     );
 }
 
-/// REST 先回放账号再解析工作空间（合并前的顺序），其余顺序与 MCP 相同。
+/// resume 回到源会话当时的账号：在 launch_history 里记一行（供应商 + 账号 + resume id），
+/// 两个入口建会话请求里都带回这对值。回放与工作空间解析的先后按入口保持合并前的顺序：
+/// REST 先回放后解析，MCP 先解析后回放（MCP 的新建路径另见上面的测试）。
 #[tokio::test]
-async fn rest_launch_replays_account_before_resolving_context() {
+async fn resume_replays_the_recorded_account_in_per_surface_order() {
     let fx = fixture();
-    let env = in_process_env();
-    launch(&fx, &env, spec(LaunchSurface::Rest, &fx.project, "hello"))
-        .await
-        .expect("launch");
-    assert_eq!(
-        env.journal(),
-        [
-            "step:replay_account",
-            "step:resolve_context",
-            "create",
-            "step:log_session_created",
-            "announce",
-        ]
-    );
+    let row = fx
+        .ctx
+        .launch_history_service
+        .add(
+            "orch-source",
+            "repo",
+            &fx.project,
+            "claude",
+            "local",
+            None,
+            None,
+            None,
+            None,
+            Some("anthropic-work"),
+            Some("acct-7"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("history row");
+    fx.ctx
+        .launch_history_service
+        .update_session_id(row, "conversation")
+        .expect("bind resume id");
+
+    for (surface, order) in [
+        (
+            LaunchSurface::Rest,
+            ["step:replay_account", "step:resolve_context"],
+        ),
+        (
+            LaunchSurface::Mcp,
+            ["step:resolve_context", "step:replay_account"],
+        ),
+    ] {
+        let env = in_process_env();
+        let mut resume = spec(surface, &fx.project, "unused");
+        resume.prompt = None;
+        resume.resume_id = Some("conversation".to_string());
+        launch(&fx, &env, resume).await.expect("resume launch");
+
+        let mut expected: Vec<&str> = order.to_vec();
+        expected.extend(["create", "step:log_session_created", "announce"]);
+        assert_eq!(env.steps(), expected, "{surface:?}");
+        let request = &env.creates()[0];
+        assert_eq!(
+            request.resume_id.as_deref(),
+            Some("conversation"),
+            "{surface:?}"
+        );
+        assert_eq!(
+            request.provider_id.as_deref(),
+            Some("anthropic-work"),
+            "{surface:?}"
+        );
+        assert_eq!(
+            request.provider_account_id.as_deref(),
+            Some("acct-7"),
+            "{surface:?}"
+        );
+    }
 }
 
 /// 校验失败时一个端口都不碰。
@@ -404,7 +493,8 @@ async fn validation_failure_touches_no_port() {
         error,
         LaunchError::ProjectNotRegistered("/not/registered".to_string())
     );
-    assert!(env.journal().is_empty());
+    // 连后端都不该读（`backend()` / `backend_kind()` 也记在流水账里）。
+    assert!(env.journal().is_empty(), "{:?}", env.journal());
     assert!(fx.ctx.tasks.lock().unwrap().is_empty());
 }
 
@@ -425,7 +515,7 @@ async fn create_failure_skips_bookkeeping_and_announce() {
         other => panic!("unexpected error {other:?}"),
     }
     assert_eq!(
-        env.journal(),
+        env.steps(),
         ["step:resolve_context", "step:replay_account", "create"]
     );
     assert!(fx.ctx.tasks.lock().unwrap().is_empty());
@@ -448,15 +538,34 @@ async fn dispatch_binding_is_attached_before_the_log_step_and_announce() {
             .expect("binding request"),
         )
         .expect("create binding");
-    let bindings = fx.ctx.task_binding_service.clone();
-    let binding_id = binding.id.clone();
+    let read_binding = {
+        let bindings = fx.ctx.task_binding_service.clone();
+        let binding_id = binding.id.clone();
+        move || {
+            let current = bindings.get(&binding_id).expect("get").expect("binding");
+            (current.session_id, current.status)
+        }
+    };
     let seen = Arc::new(Mutex::new(None));
-    let seen_in_hook = seen.clone();
+    let seen_at_log = Arc::new(Mutex::new(None));
     let mut env = FakeEnv::new(FakeBackend::default(), TerminalBackendKind::InProcess);
-    env.on_announce = Some(Box::new(move |_event| {
-        let current = bindings.get(&binding_id).expect("get").expect("binding");
-        *seen_in_hook.lock().unwrap() = Some((current.session_id, current.status));
-    }));
+    {
+        let read_binding = read_binding.clone();
+        let seen = seen.clone();
+        env.on_announce = Some(Box::new(move |_event| {
+            *seen.lock().unwrap() = Some(read_binding());
+        }));
+    }
+    {
+        // 看真实写入而不是 `attach_dispatch_binding` 标记：标记还在、写入挪到成功日志之后，
+        // 这里就会读到尚未挂会话的绑定。
+        let seen_at_log = seen_at_log.clone();
+        env.on_step = Some(Box::new(move |step| {
+            if step == "log_session_created" {
+                *seen_at_log.lock().unwrap() = Some(read_binding());
+            }
+        }));
+    }
     let env = Arc::new(env);
 
     let mut spec = spec(LaunchSurface::Mcp, &fx.project, "hello");
@@ -465,7 +574,7 @@ async fn dispatch_binding_is_attached_before_the_log_step_and_announce() {
     let outcome = launch(&fx, &env, spec).await.expect("launch");
 
     assert_eq!(
-        env.journal(),
+        env.steps(),
         [
             "step:resolve_context",
             "step:replay_account",
@@ -488,22 +597,25 @@ async fn dispatch_binding_is_attached_before_the_log_step_and_announce() {
             .map(String::as_str),
         Some("dispatch-1")
     );
-    assert_eq!(
-        seen.lock().unwrap().clone(),
-        Some((Some(outcome.session_id), TaskBindingStatus::Running))
-    );
+    let attached = Some((Some(outcome.session_id), TaskBindingStatus::Running));
+    assert_eq!(seen_at_log.lock().unwrap().clone(), attached);
+    assert_eq!(seen.lock().unwrap().clone(), attached);
 }
 
-/// 新的本地 Codex 会话只在 MCP 上派 backfill（记账之后、通告之前），扫描目录是实际启动目录。
+/// 新的本地 Codex 会话只在 MCP 上派 backfill（launch_history 行写好之后、通告之前），
+/// 扫描目录是实际启动目录（项目下的子目录），不是项目根。
 #[tokio::test]
 async fn codex_backfill_is_requested_only_on_mcp() {
     let fx = fixture();
+    let sub = std::path::Path::new(&fx.project).join("pkg");
+    std::fs::create_dir_all(&sub).expect("sub dir");
     let env = in_process_env();
     let mut mcp = spec(LaunchSurface::Mcp, &fx.project, "hello");
     mcp.cli_tool = Some("codex".to_string());
+    mcp.cwd = Some(sub.to_string_lossy().to_string());
     let outcome = launch(&fx, &env, mcp).await.expect("mcp launch");
     assert_eq!(
-        env.journal(),
+        env.steps(),
         [
             "step:resolve_context",
             "step:replay_account",
@@ -518,10 +630,17 @@ async fn codex_backfill_is_requested_only_on_mcp() {
     assert_eq!(backfills[0].launch_id, outcome.launch_id);
     assert_eq!(backfills[0].pty_session_id, outcome.session_id);
     assert_eq!(backfills[0].cli_tool, "codex");
+    let launch_cwd = env.creates()[0].launch_cwd.clone().expect("launch cwd");
+    assert!(
+        launch_cwd.ends_with("pkg") && launch_cwd != fx.project,
+        "{launch_cwd}"
+    );
     assert_eq!(
         backfills[0].workspace_path.as_deref(),
-        Some(fx.project.as_str())
+        Some(launch_cwd.as_str())
     );
+    assert_eq!(backfills[0].project_path, fx.project);
+    assert_eq!(*env.history_row_at_backfill.lock().unwrap(), [true]);
 
     let env = in_process_env();
     let mut rest = spec(LaunchSurface::Rest, &fx.project, "hello");
@@ -547,7 +666,7 @@ async fn multiline_prompt_is_pasted_only_on_in_process_backends() {
         .expect("launch");
     assert_eq!(env.creates()[0].initial_prompt, None);
     assert_eq!(
-        env.backend.submits.lock().unwrap().clone(),
+        env.fake_backend().submits.lock().unwrap().clone(),
         [(outcome.session_id.clone(), "a\nb".to_string())]
     );
 
@@ -562,7 +681,7 @@ async fn multiline_prompt_is_pasted_only_on_in_process_backends() {
         .await
         .expect("launch");
     assert_eq!(env.creates()[0].initial_prompt.as_deref(), Some("a\nb"));
-    assert!(env.backend.submits.lock().unwrap().is_empty());
+    assert!(env.fake_backend().submits.lock().unwrap().is_empty());
 }
 
 /// 父会话：先问端口给的后端（daemon 里活着的会话），查不到再退回 launch_history。
@@ -619,5 +738,51 @@ async fn parent_session_is_resolved_through_the_port_backend_then_history() {
     assert_eq!(
         env.announced()[0].parent_session_id.as_deref(),
         Some("history-parent")
+    );
+}
+
+/// 后端与种类在用到时才经端口读：`LaunchService` 建好之后、`launch` 之前 daemon 接管，
+/// 这次启动就按 daemon 走（多行 prompt 走位置参数、不粘贴），父会话也到新后端反查。
+/// 构造时缓存种类或后端的回归会在这里失败。
+#[tokio::test]
+async fn backend_taken_over_after_construction_is_the_one_used() {
+    let fx = fixture();
+    let env = Arc::new(FakeEnv::new(
+        FakeBackend {
+            paste_ready: true,
+            ..Default::default()
+        },
+        TerminalBackendKind::InProcess,
+    ));
+    let service = LaunchService::new(fx.ctx.clone(), env.clone());
+    assert!(
+        env.journal().is_empty(),
+        "构造时不该读后端: {:?}",
+        env.journal()
+    );
+
+    let in_process = env.fake_backend();
+    let mut live = HashMap::new();
+    live.insert("orch-caller".to_string(), "daemon-parent".to_string());
+    env.take_over(
+        FakeBackend {
+            paste_ready: true,
+            live_launches: live,
+            ..Default::default()
+        },
+        TerminalBackendKind::Daemon,
+    );
+    let daemon = env.fake_backend();
+
+    let mut spec = spec(LaunchSurface::Mcp, &fx.project, "a\nb");
+    spec.caller_launch_id = Some("orch-caller".to_string());
+    service.launch(spec).await.expect("launch");
+
+    assert_eq!(env.creates()[0].initial_prompt.as_deref(), Some("a\nb"));
+    assert!(in_process.submits.lock().unwrap().is_empty());
+    assert!(daemon.submits.lock().unwrap().is_empty());
+    assert_eq!(
+        env.announced()[0].parent_session_id.as_deref(),
+        Some("daemon-parent")
     );
 }
