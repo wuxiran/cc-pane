@@ -133,6 +133,60 @@ impl<'a> FollowerReader<'a> {
         let rows = stmt.query_map(params, map).map_err(sqlite)?;
         rows.collect::<rusqlite::Result<Vec<T>>>().map_err(sqlite)
     }
+
+    /// 仓储访问层（`db_access`）用：同样的闸门和忙标志，但把 SQLite 的错误原样交回
+    /// （调用方要分辨 `QueryReturnedNoRows` 等），闸门 / 重入错误包成
+    /// [`gate_error`]（`rusqlite::Error::UserFunctionError` 里装 `AppError`）。
+    /// 交给 `op` 的语句只读（`sqlite3_stmt_readonly`）；它拿不到连接。
+    pub(crate) fn with_statement_raw<T>(
+        &self,
+        sql: &str,
+        op: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        let mut stmt = prepare_read(self.conn, sql).map_err(gate_error)?;
+        op(&mut stmt)
+    }
+
+    /// `PRAGMA main.data_version`（固定语句，不经闸门；只读、无副作用），
+    /// 供分页查询判定快照是否变化。
+    pub(crate) fn data_version(&self) -> rusqlite::Result<i64> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        data_version(self.conn)
+    }
+
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
+    /// 仓储访问层用：预备一条只读语句交给调用方持有。持有期间句柄的忙标志一直置位，
+    /// 同一句柄上的其他语句返回 `DB_FOLLOWER_REENTRANT`。
+    pub(crate) fn prepare_held(&self, sql: &str) -> rusqlite::Result<HeldStatement<'_>> {
+        let op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        let stmt = prepare_read(self.conn, sql).map_err(gate_error)?;
+        Ok(HeldStatement { stmt, _op: op })
+    }
+}
+
+/// 调用方持有的只读语句（[`FollowerReader::prepare_held`] / [`FollowerTx::prepare_held`]）：
+/// 语句先于忙标志释放。只读语句（`sqlite3_stmt_readonly`）不会结束外层事务。
+pub(crate) struct HeldStatement<'h> {
+    stmt: Statement<'h>,
+    _op: OperationGuard<'h>,
+}
+
+impl<'h> std::ops::Deref for HeldStatement<'h> {
+    type Target = Statement<'h>;
+
+    fn deref(&self) -> &Statement<'h> {
+        &self.stmt
+    }
+}
+
+impl std::ops::DerefMut for HeldStatement<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.stmt
+    }
 }
 
 impl<'a> FollowerTx<'a> {
@@ -188,23 +242,86 @@ impl<'a> FollowerTx<'a> {
         self.conn.last_insert_rowid()
     }
 
+    /// 上一条语句改动的行数（`sqlite3_changes`）。
+    pub fn changes(&self) -> u64 {
+        self.conn.changes()
+    }
+
     fn run<T>(
         &self,
         sql: &str,
         op: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, AppError> {
-        let _op = OperationGuard::enter(&self.busy)?;
+        self.with_statement_raw(sql, op).map_err(from_raw)
+    }
+
+    /// 仓储访问层（`db_access`）用：闸门、忙标志、事务提前结束的检查与 [`Self::execute`]
+    /// 等相同，但 SQLite 的错误原样交回，闸门 / 重入 / 事务结束错误包成 [`gate_error`]。
+    /// `op` 返回后（含出错）检查 `is_autocommit()`：事务已结束则句柄作废。
+    pub(crate) fn with_statement_raw<T>(
+        &self,
+        sql: &str,
+        op: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
         if self.ended() {
             self.ended.set(true);
-            return Err(tx_ended());
+            return Err(gate_error(tx_ended()));
         }
-        sql::check(sql, WRITE_KEYWORDS).map_err(rejected)?;
+        sql::check(sql, WRITE_KEYWORDS)
+            .map_err(rejected)
+            .map_err(gate_error)?;
         let result = self.conn.prepare(sql).and_then(|mut stmt| op(&mut stmt));
         if self.conn.is_autocommit() {
             self.ended.set(true);
-            return Err(tx_ended());
+            return Err(gate_error(tx_ended()));
         }
-        result.map_err(sqlite)
+        result
+    }
+}
+
+impl FollowerTx<'_> {
+    /// 同 [`FollowerReader::data_version`]。
+    pub(crate) fn data_version(&self) -> rusqlite::Result<i64> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        data_version(self.conn)
+    }
+
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
+    /// 仓储访问层用：写事务里预备一条**只读**语句交给调用方持有（同读句柄的闸门与只读检查）。
+    /// 写语句只能走 [`Self::with_statement_raw`]，每条之后检查事务是否已结束。
+    pub(crate) fn prepare_held(&self, sql: &str) -> rusqlite::Result<HeldStatement<'_>> {
+        let op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        if self.ended() {
+            self.ended.set(true);
+            return Err(gate_error(tx_ended()));
+        }
+        let stmt = prepare_read(self.conn, sql).map_err(gate_error)?;
+        Ok(HeldStatement { stmt, _op: op })
+    }
+}
+
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))
+}
+
+/// 闸门 / 重入 / 事务结束这类 follower 自己的错误，放进 `rusqlite::Error` 交给只认
+/// `rusqlite::Result` 的仓储代码；`AppError::from(rusqlite::Error)` 会原样取回（保留错误码）。
+pub(crate) fn gate_error(error: AppError) -> rusqlite::Error {
+    rusqlite::Error::UserFunctionError(Box::new(error))
+}
+
+/// [`gate_error`] 的反向：包着的 `AppError` 原样取回，其余 SQLite 错误同 [`sqlite`]。
+fn from_raw(error: rusqlite::Error) -> AppError {
+    match error {
+        rusqlite::Error::UserFunctionError(inner) => match inner.downcast::<AppError>() {
+            Ok(app) => *app,
+            Err(other) => sqlite(rusqlite::Error::UserFunctionError(other)),
+        },
+        other => sqlite(other),
     }
 }
 

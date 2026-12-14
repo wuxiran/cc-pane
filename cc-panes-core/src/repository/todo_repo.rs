@@ -18,77 +18,80 @@ impl TodoRepository {
 
     /// 插入新 Todo
     pub fn insert(&self, todo: &TodoItem) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let tags_json = serde_json::to_string(&todo.tags)
-            .map_err(|e| format!("Failed to serialize tags: {}", e))?;
+        self.db.write(|conn| {
+            let tags_json = serde_json::to_string(&todo.tags)
+                .map_err(|e| format!("Failed to serialize tags: {}", e))?;
 
-        conn.execute(
-            "INSERT INTO todos (id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-            params![
-                todo.id,
-                todo.title,
-                todo.description.as_deref().unwrap_or(""),
-                todo.status.as_str(),
-                todo.priority.as_str(),
-                todo.scope.as_str(),
-                todo.scope_ref,
-                tags_json,
-                todo.due_date,
-                todo.my_day as i32,
-                todo.my_day_date,
-                todo.reminder_at,
-                todo.recurrence,
-                todo.todo_type,
-                todo.sort_order,
-                todo.created_at,
-                todo.updated_at,
-                todo.issue_url,
-                todo.issue_number,
-            ],
-        )
-        .map_err(|e| {
-            error!(table = "todos", id = %todo.id, err = %e, "SQL insert failed");
-            e.to_string()
-        })?;
+            conn.execute(
+                "INSERT INTO todos (id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![
+                    todo.id,
+                    todo.title,
+                    todo.description.as_deref().unwrap_or(""),
+                    todo.status.as_str(),
+                    todo.priority.as_str(),
+                    todo.scope.as_str(),
+                    todo.scope_ref,
+                    tags_json,
+                    todo.due_date,
+                    todo.my_day as i32,
+                    todo.my_day_date,
+                    todo.reminder_at,
+                    todo.recurrence,
+                    todo.todo_type,
+                    todo.sort_order,
+                    todo.created_at,
+                    todo.updated_at,
+                    todo.issue_url,
+                    todo.issue_number,
+                ],
+            )
+            .map_err(|e| {
+                error!(table = "todos", id = %todo.id, err = %e, "SQL insert failed");
+                e.to_string()
+            })?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 按 GitHub Issue 链接查已导入的 Todo id（导入去重用）。
     pub fn find_id_by_issue_url(&self, issue_url: &str) -> Result<Option<String>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        match conn.query_row(
-            "SELECT id FROM todos WHERE issue_url = ?1 LIMIT 1",
-            params![issue_url],
-            |row| row.get::<_, String>(0),
-        ) {
-            Ok(id) => Ok(Some(id)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => {
-                error!(table = "todos", err = %e, "SQL find_id_by_issue_url failed");
-                Err(e.to_string())
+        self.db.read(|conn| {
+            match conn.query_row(
+                "SELECT id FROM todos WHERE issue_url = ?1 LIMIT 1",
+                params![issue_url],
+                |row| row.get::<_, String>(0),
+            ) {
+                Ok(id) => Ok(Some(id)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => {
+                    error!(table = "todos", err = %e, "SQL find_id_by_issue_url failed");
+                    Err(e.to_string())
+                }
             }
-        }
+        })
     }
 
     /// 获取单个 Todo（含 subtasks）
     pub fn get(&self, id: &str) -> Result<Option<TodoItem>, String> {
         // 查询 todo 主记录，连接在块结束时释放
         let todo_opt = {
-            let conn = self.db.connection().map_err(|e| e.to_string())?;
-            let result = conn.query_row(
-                "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
-                 FROM todos WHERE id = ?1",
-                params![id],
-                |row| Ok(Self::row_to_todo(row)),
-            );
+            self.db.read(|conn| {
+                let result = conn.query_row(
+                    "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
+                     FROM todos WHERE id = ?1",
+                    params![id],
+                    |row| Ok(Self::row_to_todo(row)),
+                );
 
-            match result {
-                Ok(todo_result) => Some(todo_result.map_err(|e| e.to_string())?),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e.to_string()),
-            }
+                match result {
+                    Ok(todo_result) => Ok(Some(todo_result.map_err(|e| e.to_string())?)),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                }
+            })?
         };
 
         // 连接已释放，安全地调用 list_subtasks
@@ -103,97 +106,100 @@ impl TodoRepository {
 
     /// 更新 Todo（动态字段）
     pub fn update(&self, id: &str, req: &UpdateTodoRequest) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.write(|conn| {
+            let mut sets = Vec::new();
+            let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-        let mut sets = Vec::new();
-        let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+            if let Some(ref title) = req.title {
+                sets.push("title = ?");
+                values.push(Box::new(title.clone()));
+            }
+            if let Some(ref description) = req.description {
+                sets.push("description = ?");
+                values.push(Box::new(description.clone()));
+            }
+            if let Some(ref status) = req.status {
+                sets.push("status = ?");
+                values.push(Box::new(status.as_str().to_string()));
+            }
+            if let Some(ref priority) = req.priority {
+                sets.push("priority = ?");
+                values.push(Box::new(priority.as_str().to_string()));
+            }
+            if let Some(ref scope) = req.scope {
+                sets.push("scope = ?");
+                values.push(Box::new(scope.as_str().to_string()));
+            }
+            if let Some(ref scope_ref) = req.scope_ref {
+                sets.push("scope_ref = ?");
+                values.push(Box::new(scope_ref.clone()));
+            }
+            if let Some(ref tags) = req.tags {
+                sets.push("tags = ?");
+                let tags_json = serde_json::to_string(tags)
+                    .map_err(|e| format!("Failed to serialize tags: {}", e))?;
+                values.push(Box::new(tags_json));
+            }
+            if let Some(ref due_date) = req.due_date {
+                sets.push("due_date = ?");
+                values.push(Box::new(due_date.clone()));
+            }
+            if let Some(my_day) = req.my_day {
+                sets.push("my_day = ?");
+                values.push(Box::new(my_day as i32));
+            }
+            if let Some(ref my_day_date) = req.my_day_date {
+                sets.push("my_day_date = ?");
+                values.push(Box::new(my_day_date.clone()));
+            }
+            if let Some(ref reminder_at) = req.reminder_at {
+                sets.push("reminder_at = ?");
+                values.push(Box::new(reminder_at.clone()));
+            }
+            if let Some(ref recurrence) = req.recurrence {
+                sets.push("recurrence = ?");
+                values.push(Box::new(recurrence.clone()));
+            }
+            if let Some(ref todo_type) = req.todo_type {
+                sets.push("todo_type = ?");
+                values.push(Box::new(todo_type.clone()));
+            }
 
-        if let Some(ref title) = req.title {
-            sets.push("title = ?");
-            values.push(Box::new(title.clone()));
-        }
-        if let Some(ref description) = req.description {
-            sets.push("description = ?");
-            values.push(Box::new(description.clone()));
-        }
-        if let Some(ref status) = req.status {
-            sets.push("status = ?");
-            values.push(Box::new(status.as_str().to_string()));
-        }
-        if let Some(ref priority) = req.priority {
-            sets.push("priority = ?");
-            values.push(Box::new(priority.as_str().to_string()));
-        }
-        if let Some(ref scope) = req.scope {
-            sets.push("scope = ?");
-            values.push(Box::new(scope.as_str().to_string()));
-        }
-        if let Some(ref scope_ref) = req.scope_ref {
-            sets.push("scope_ref = ?");
-            values.push(Box::new(scope_ref.clone()));
-        }
-        if let Some(ref tags) = req.tags {
-            sets.push("tags = ?");
-            let tags_json = serde_json::to_string(tags)
-                .map_err(|e| format!("Failed to serialize tags: {}", e))?;
-            values.push(Box::new(tags_json));
-        }
-        if let Some(ref due_date) = req.due_date {
-            sets.push("due_date = ?");
-            values.push(Box::new(due_date.clone()));
-        }
-        if let Some(my_day) = req.my_day {
-            sets.push("my_day = ?");
-            values.push(Box::new(my_day as i32));
-        }
-        if let Some(ref my_day_date) = req.my_day_date {
-            sets.push("my_day_date = ?");
-            values.push(Box::new(my_day_date.clone()));
-        }
-        if let Some(ref reminder_at) = req.reminder_at {
-            sets.push("reminder_at = ?");
-            values.push(Box::new(reminder_at.clone()));
-        }
-        if let Some(ref recurrence) = req.recurrence {
-            sets.push("recurrence = ?");
-            values.push(Box::new(recurrence.clone()));
-        }
-        if let Some(ref todo_type) = req.todo_type {
-            sets.push("todo_type = ?");
-            values.push(Box::new(todo_type.clone()));
-        }
+            if sets.is_empty() {
+                return Ok(false);
+            }
 
-        if sets.is_empty() {
-            return Ok(false);
-        }
+            // 总是更新 updated_at
+            sets.push("updated_at = ?");
+            let now = chrono::Utc::now().to_rfc3339();
+            values.push(Box::new(now));
 
-        // 总是更新 updated_at
-        sets.push("updated_at = ?");
-        let now = chrono::Utc::now().to_rfc3339();
-        values.push(Box::new(now));
+            values.push(Box::new(id.to_string()));
 
-        values.push(Box::new(id.to_string()));
+            let sql = format!("UPDATE todos SET {} WHERE id = ?", sets.join(", "));
+            let params: Vec<&dyn rusqlite::types::ToSql> =
+                values.iter().map(|v| v.as_ref()).collect();
 
-        let sql = format!("UPDATE todos SET {} WHERE id = ?", sets.join(", "));
-        let params: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
+            let affected = conn.execute(&sql, params.as_slice()).map_err(|e| {
+                error!(table = "todos", id = %id, err = %e, "SQL update failed");
+                e.to_string()
+            })?;
 
-        let affected = conn.execute(&sql, params.as_slice()).map_err(|e| {
-            error!(table = "todos", id = %id, err = %e, "SQL update failed");
-            e.to_string()
-        })?;
-
-        Ok(affected > 0)
+            Ok(affected > 0)
+        })
     }
 
     /// 删除 Todo（CASCADE 删除 subtasks）
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::delete_on(&conn, id)
+        self.db.write(|conn| Self::delete_on(conn, id))
     }
 
     /// 在给定连接（可以是事务）上删除一条 Todo 及其子任务；`delete` 和
     /// `SpecRepository::delete_with_todo` 共用，删法只有这一份。
-    pub(crate) fn delete_on(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    pub(crate) fn delete_on(
+        conn: &crate::repository::DbWrite<'_>,
+        id: &str,
+    ) -> Result<bool, String> {
         // 手动删除 subtasks（兼容未启用外键约束的情况）
         conn.execute("DELETE FROM todo_subtasks WHERE todo_id = ?1", params![id])
             .map_err(|e| {
@@ -213,116 +219,117 @@ impl TodoRepository {
     pub fn query(&self, query: &TodoQuery) -> Result<TodoQueryResult, String> {
         // 查询主记录，连接在块结束时释放（避免与 list_subtasks 死锁）
         let (todos, total, has_more) = {
-            let conn = self.db.connection().map_err(|e| e.to_string())?;
+            self.db.read(|conn| {
 
-            let mut conditions = Vec::new();
-            let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+                let mut conditions = Vec::new();
+                let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-            if let Some(ref status) = query.status {
-                conditions.push("status = ?");
-                values.push(Box::new(status.as_str().to_string()));
-            }
-            if let Some(ref priority) = query.priority {
-                conditions.push("priority = ?");
-                values.push(Box::new(priority.as_str().to_string()));
-            }
-            if let Some(ref scope) = query.scope {
-                conditions.push("scope = ?");
-                values.push(Box::new(scope.as_str().to_string()));
-            }
-            if let Some(ref scope_ref) = query.scope_ref {
-                conditions.push("scope_ref = ?");
-                values.push(Box::new(scope_ref.clone()));
-            }
-            if let Some(ref search) = query.search {
-                conditions.push("(title LIKE ? OR description LIKE ?)");
-                let pattern = format!("%{}%", search);
-                values.push(Box::new(pattern.clone()));
-                values.push(Box::new(pattern));
-            }
-            if let Some(ref tag) = query.tag {
-                conditions.push("tags LIKE ?");
-                values.push(Box::new(format!("%\"{}\"%", tag)));
-            }
-            if let Some(ref todo_type) = query.todo_type {
-                conditions.push("todo_type = ?");
-                values.push(Box::new(todo_type.clone()));
-            }
-            if let Some(ref exclude) = query.exclude_todo_type {
-                // IFNULL 兜底：NULL != 'x' 在 SQL 里为 NULL（假），历史行若为 NULL 会被误排除
-                conditions.push("IFNULL(todo_type, '') != ?");
-                values.push(Box::new(exclude.clone()));
-            }
-            if let Some(true) = query.my_day {
-                conditions.push("my_day = 1 AND my_day_date = ?");
-                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                values.push(Box::new(today));
-            }
-            if let Some(true) = query.inbox {
-                conditions.push("status != 'done' AND my_day = 0 AND due_date IS NULL");
-            }
-            if let Some(true) = query.overdue {
-                conditions.push("due_date IS NOT NULL AND due_date < ? AND status != 'done'");
-                values.push(Box::new(chrono::Utc::now().to_rfc3339()));
-            }
+                if let Some(ref status) = query.status {
+                    conditions.push("status = ?");
+                    values.push(Box::new(status.as_str().to_string()));
+                }
+                if let Some(ref priority) = query.priority {
+                    conditions.push("priority = ?");
+                    values.push(Box::new(priority.as_str().to_string()));
+                }
+                if let Some(ref scope) = query.scope {
+                    conditions.push("scope = ?");
+                    values.push(Box::new(scope.as_str().to_string()));
+                }
+                if let Some(ref scope_ref) = query.scope_ref {
+                    conditions.push("scope_ref = ?");
+                    values.push(Box::new(scope_ref.clone()));
+                }
+                if let Some(ref search) = query.search {
+                    conditions.push("(title LIKE ? OR description LIKE ?)");
+                    let pattern = format!("%{}%", search);
+                    values.push(Box::new(pattern.clone()));
+                    values.push(Box::new(pattern));
+                }
+                if let Some(ref tag) = query.tag {
+                    conditions.push("tags LIKE ?");
+                    values.push(Box::new(format!("%\"{}\"%", tag)));
+                }
+                if let Some(ref todo_type) = query.todo_type {
+                    conditions.push("todo_type = ?");
+                    values.push(Box::new(todo_type.clone()));
+                }
+                if let Some(ref exclude) = query.exclude_todo_type {
+                    // IFNULL 兜底：NULL != 'x' 在 SQL 里为 NULL（假），历史行若为 NULL 会被误排除
+                    conditions.push("IFNULL(todo_type, '') != ?");
+                    values.push(Box::new(exclude.clone()));
+                }
+                if let Some(true) = query.my_day {
+                    conditions.push("my_day = 1 AND my_day_date = ?");
+                    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    values.push(Box::new(today));
+                }
+                if let Some(true) = query.inbox {
+                    conditions.push("status != 'done' AND my_day = 0 AND due_date IS NULL");
+                }
+                if let Some(true) = query.overdue {
+                    conditions.push("due_date IS NOT NULL AND due_date < ? AND status != 'done'");
+                    values.push(Box::new(chrono::Utc::now().to_rfc3339()));
+                }
 
-            let where_clause = if conditions.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", conditions.join(" AND "))
-            };
+                let where_clause = if conditions.is_empty() {
+                    String::new()
+                } else {
+                    format!("WHERE {}", conditions.join(" AND "))
+                };
 
-            // 排序
-            let order = match query.sort_by.as_deref() {
-                Some("created_at") => "created_at DESC",
-                Some("updated_at") => "updated_at DESC",
-                Some("priority") => "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 END ASC, sort_order ASC",
-                Some("due_date") => "due_date ASC NULLS LAST, sort_order ASC",
-                _ => "sort_order ASC, created_at DESC",
-            };
+                // 排序
+                let order = match query.sort_by.as_deref() {
+                    Some("created_at") => "created_at DESC",
+                    Some("updated_at") => "updated_at DESC",
+                    Some("priority") => "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 END ASC, sort_order ASC",
+                    Some("due_date") => "due_date ASC NULLS LAST, sort_order ASC",
+                    _ => "sort_order ASC, created_at DESC",
+                };
 
-            // 获取总数
-            let count_sql = format!("SELECT COUNT(*) FROM todos {}", where_clause);
-            let count_params: Vec<&dyn rusqlite::types::ToSql> =
-                values.iter().map(|v| v.as_ref()).collect();
-            let total: u32 = conn
-                .query_row(&count_sql, count_params.as_slice(), |row| row.get(0))
-                .map_err(|e| {
-                    error!(table = "todos", err = %e, "SQL count query failed");
+                // 获取总数
+                let count_sql = format!("SELECT COUNT(*) FROM todos {}", where_clause);
+                let count_params: Vec<&dyn rusqlite::types::ToSql> =
+                    values.iter().map(|v| v.as_ref()).collect();
+                let total: u32 = conn
+                    .query_row(&count_sql, count_params.as_slice(), |row| row.get(0))
+                    .map_err(|e| {
+                        error!(table = "todos", err = %e, "SQL count query failed");
+                        e.to_string()
+                    })?;
+
+                // 分页
+                let limit = query.limit.unwrap_or(50);
+                let offset = query.offset.unwrap_or(0);
+
+                let data_sql = format!(
+                    "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
+                     FROM todos {} ORDER BY {} LIMIT ? OFFSET ?",
+                    where_clause, order
+                );
+
+                values.push(Box::new(limit));
+                values.push(Box::new(offset));
+                let data_params: Vec<&dyn rusqlite::types::ToSql> =
+                    values.iter().map(|v| v.as_ref()).collect();
+
+                let mut stmt = conn.prepare(&data_sql).map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL prepare failed");
                     e.to_string()
                 })?;
+                let todos: Vec<TodoItem> = stmt
+                    .query_map(data_params.as_slice(), |row| Ok(Self::row_to_todo(row)))
+                    .map_err(|e| {
+                        error!(table = "todos", err = %e, "SQL query_map failed");
+                        e.to_string()
+                    })?
+                    .filter_map(|r| r.ok())
+                    .filter_map(|r| r.ok())
+                    .collect();
 
-            // 分页
-            let limit = query.limit.unwrap_or(50);
-            let offset = query.offset.unwrap_or(0);
-
-            let data_sql = format!(
-                "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
-                 FROM todos {} ORDER BY {} LIMIT ? OFFSET ?",
-                where_clause, order
-            );
-
-            values.push(Box::new(limit));
-            values.push(Box::new(offset));
-            let data_params: Vec<&dyn rusqlite::types::ToSql> =
-                values.iter().map(|v| v.as_ref()).collect();
-
-            let mut stmt = conn.prepare(&data_sql).map_err(|e| {
-                error!(table = "todos", err = %e, "SQL prepare failed");
-                e.to_string()
-            })?;
-            let todos: Vec<TodoItem> = stmt
-                .query_map(data_params.as_slice(), |row| Ok(Self::row_to_todo(row)))
-                .map_err(|e| {
-                    error!(table = "todos", err = %e, "SQL query_map failed");
-                    e.to_string()
-                })?
-                .filter_map(|r| r.ok())
-                .filter_map(|r| r.ok())
-                .collect();
-
-            let has_more = (offset + limit) < total;
-            (todos, total, has_more)
+                let has_more = (offset + limit) < total;
+                Ok::<_, String>((todos, total, has_more))
+            })?
         };
 
         // 连接已释放，安全地为每个 todo 加载 subtasks
@@ -341,38 +348,40 @@ impl TodoRepository {
 
     /// 重新排序 Todos
     pub fn reorder(&self, todo_ids: &[String]) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        for (i, id) in todo_ids.iter().enumerate() {
-            conn.execute(
-                "UPDATE todos SET sort_order = ?1 WHERE id = ?2",
-                params![i as i32, id],
-            )
-            .map_err(|e| {
-                error!(table = "todos", id = %id, err = %e, "SQL reorder failed");
-                e.to_string()
-            })?;
-        }
-        Ok(())
+        self.db.write(|conn| {
+            for (i, id) in todo_ids.iter().enumerate() {
+                conn.execute(
+                    "UPDATE todos SET sort_order = ?1 WHERE id = ?2",
+                    params![i as i32, id],
+                )
+                .map_err(|e| {
+                    error!(table = "todos", id = %id, err = %e, "SQL reorder failed");
+                    e.to_string()
+                })?;
+            }
+            Ok(())
+        })
     }
 
     /// 批量更新状态
     pub fn batch_update_status(&self, ids: &[String], status: &TodoStatus) -> Result<u32, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let mut count: u32 = 0;
-        for id in ids {
-            let affected = conn
-                .execute(
-                    "UPDATE todos SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![status.as_str(), now, id],
-                )
-                .map_err(|e| {
-                    error!(table = "todos", id = %id, err = %e, "SQL batch_update_status failed");
-                    e.to_string()
-                })?;
-            count += affected as u32;
-        }
-        Ok(count)
+        self.db.write(|conn| {
+            let now = chrono::Utc::now().to_rfc3339();
+            let mut count: u32 = 0;
+            for id in ids {
+                let affected = conn
+                    .execute(
+                        "UPDATE todos SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![status.as_str(), now, id],
+                    )
+                    .map_err(|e| {
+                        error!(table = "todos", id = %id, err = %e, "SQL batch_update_status failed");
+                        e.to_string()
+                    })?;
+                count += affected as u32;
+            }
+            Ok(count)
+        })
     }
 
     /// 获取统计信息
@@ -381,179 +390,186 @@ impl TodoRepository {
         scope: Option<&TodoScope>,
         scope_ref: Option<&str>,
     ) -> Result<TodoStats, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.read(|conn| {
 
-        let mut conditions = Vec::new();
-        let mut values: Vec<String> = Vec::new();
+            let mut conditions = Vec::new();
+            let mut values: Vec<String> = Vec::new();
 
-        if let Some(s) = scope {
-            conditions.push("scope = ?");
-            values.push(s.as_str().to_string());
-        }
-        if let Some(sr) = scope_ref {
-            conditions.push("scope_ref = ?");
-            values.push(sr.to_string());
-        }
+            if let Some(s) = scope {
+                conditions.push("scope = ?");
+                values.push(s.as_str().to_string());
+            }
+            if let Some(sr) = scope_ref {
+                conditions.push("scope_ref = ?");
+                values.push(sr.to_string());
+            }
 
-        let where_clause = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
+            let where_clause = if conditions.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", conditions.join(" AND "))
+            };
 
-        // 总数
-        let total_sql = format!("SELECT COUNT(*) FROM todos {}", where_clause);
-        let params_ref: Vec<&dyn rusqlite::types::ToSql> = values
-            .iter()
-            .map(|v| v as &dyn rusqlite::types::ToSql)
-            .collect();
-        let total: u32 = conn
-            .query_row(&total_sql, params_ref.as_slice(), |row| row.get(0))
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats total query failed");
-                e.to_string()
-            })?;
-
-        // 按状态统计
-        let by_status_sql = format!(
-            "SELECT status, COUNT(*) FROM todos {} GROUP BY status",
-            where_clause
-        );
-        let mut by_status = std::collections::HashMap::new();
-        let mut stmt = conn.prepare(&by_status_sql).map_err(|e| {
-            error!(table = "todos", err = %e, "SQL stats by_status prepare failed");
-            e.to_string()
-        })?;
-        let rows = stmt
-            .query_map(params_ref.as_slice(), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
-            })
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats by_status query failed");
-                e.to_string()
-            })?;
-        for row in rows.flatten() {
-            by_status.insert(row.0, row.1);
-        }
-
-        // 按作用域统计
-        let by_scope_sql = format!(
-            "SELECT scope, COUNT(*) FROM todos {} GROUP BY scope",
-            where_clause
-        );
-        let mut by_scope = std::collections::HashMap::new();
-        let mut stmt = conn.prepare(&by_scope_sql).map_err(|e| {
-            error!(table = "todos", err = %e, "SQL stats by_scope prepare failed");
-            e.to_string()
-        })?;
-        let rows = stmt
-            .query_map(params_ref.as_slice(), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
-            })
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats by_scope query failed");
-                e.to_string()
-            })?;
-        for row in rows.flatten() {
-            by_scope.insert(row.0, row.1);
-        }
-
-        // 按优先级统计
-        let by_priority_sql = format!(
-            "SELECT priority, COUNT(*) FROM todos {} GROUP BY priority",
-            where_clause
-        );
-        let mut by_priority = std::collections::HashMap::new();
-        let mut stmt = conn.prepare(&by_priority_sql).map_err(|e| {
-            error!(table = "todos", err = %e, "SQL stats by_priority prepare failed");
-            e.to_string()
-        })?;
-        let rows = stmt
-            .query_map(params_ref.as_slice(), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
-            })
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats by_priority query failed");
-                e.to_string()
-            })?;
-        for row in rows.flatten() {
-            by_priority.insert(row.0, row.1);
-        }
-
-        // 过期数量
-        let now = chrono::Utc::now().to_rfc3339();
-        let overdue: u32 = if conditions.is_empty() {
-            conn.query_row(
-                "SELECT COUNT(*) FROM todos WHERE due_date IS NOT NULL AND due_date < ?1 AND status != 'done'",
-                params![now],
-                |row| row.get(0),
-            )
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats overdue query failed");
-                e.to_string()
-            })?
-        } else {
-            let mut overdue_conds = conditions.clone();
-            overdue_conds.push("due_date IS NOT NULL");
-            overdue_conds.push("due_date < ?");
-            overdue_conds.push("status != 'done'");
-            let overdue_where = format!("WHERE {}", overdue_conds.join(" AND "));
-            let overdue_sql = format!("SELECT COUNT(*) FROM todos {}", overdue_where);
-            let mut overdue_vals = values.clone();
-            overdue_vals.push(now);
-            let overdue_params: Vec<&dyn rusqlite::types::ToSql> = overdue_vals
+            // 总数
+            let total_sql = format!("SELECT COUNT(*) FROM todos {}", where_clause);
+            let params_ref: Vec<&dyn rusqlite::types::ToSql> = values
                 .iter()
                 .map(|v| v as &dyn rusqlite::types::ToSql)
                 .collect();
-            conn.query_row(&overdue_sql, overdue_params.as_slice(), |row| row.get(0))
+            let total: u32 = conn
+                .query_row(&total_sql, params_ref.as_slice(), |row| row.get(0))
                 .map_err(|e| {
-                    error!(table = "todos", err = %e, "SQL stats overdue filtered query failed");
+                    error!(table = "todos", err = %e, "SQL stats total query failed");
+                    e.to_string()
+                })?;
+
+            // 按状态统计
+            let by_status_sql = format!(
+                "SELECT status, COUNT(*) FROM todos {} GROUP BY status",
+                where_clause
+            );
+            let mut by_status = std::collections::HashMap::new();
+            let mut stmt = conn.prepare(&by_status_sql).map_err(|e| {
+                error!(table = "todos", err = %e, "SQL stats by_status prepare failed");
+                e.to_string()
+            })?;
+            let rows = stmt
+                .query_map(params_ref.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+                })
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats by_status query failed");
+                    e.to_string()
+                })?;
+            for row in rows.flatten() {
+                by_status.insert(row.0, row.1);
+            }
+            // follower 上持有的语句占着句柄，先放掉再跑下一条。
+            drop(stmt);
+
+            // 按作用域统计
+            let by_scope_sql = format!(
+                "SELECT scope, COUNT(*) FROM todos {} GROUP BY scope",
+                where_clause
+            );
+            let mut by_scope = std::collections::HashMap::new();
+            let mut stmt = conn.prepare(&by_scope_sql).map_err(|e| {
+                error!(table = "todos", err = %e, "SQL stats by_scope prepare failed");
+                e.to_string()
+            })?;
+            let rows = stmt
+                .query_map(params_ref.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+                })
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats by_scope query failed");
+                    e.to_string()
+                })?;
+            for row in rows.flatten() {
+                by_scope.insert(row.0, row.1);
+            }
+            // follower 上持有的语句占着句柄，先放掉再跑下一条。
+            drop(stmt);
+
+            // 按优先级统计
+            let by_priority_sql = format!(
+                "SELECT priority, COUNT(*) FROM todos {} GROUP BY priority",
+                where_clause
+            );
+            let mut by_priority = std::collections::HashMap::new();
+            let mut stmt = conn.prepare(&by_priority_sql).map_err(|e| {
+                error!(table = "todos", err = %e, "SQL stats by_priority prepare failed");
+                e.to_string()
+            })?;
+            let rows = stmt
+                .query_map(params_ref.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+                })
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats by_priority query failed");
+                    e.to_string()
+                })?;
+            for row in rows.flatten() {
+                by_priority.insert(row.0, row.1);
+            }
+            // follower 上持有的语句占着句柄，先放掉再跑下一条。
+            drop(stmt);
+
+            // 过期数量
+            let now = chrono::Utc::now().to_rfc3339();
+            let overdue: u32 = if conditions.is_empty() {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM todos WHERE due_date IS NOT NULL AND due_date < ?1 AND status != 'done'",
+                    params![now],
+                    |row| row.get(0),
+                )
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats overdue query failed");
                     e.to_string()
                 })?
-        };
+            } else {
+                let mut overdue_conds = conditions.clone();
+                overdue_conds.push("due_date IS NOT NULL");
+                overdue_conds.push("due_date < ?");
+                overdue_conds.push("status != 'done'");
+                let overdue_where = format!("WHERE {}", overdue_conds.join(" AND "));
+                let overdue_sql = format!("SELECT COUNT(*) FROM todos {}", overdue_where);
+                let mut overdue_vals = values.clone();
+                overdue_vals.push(now);
+                let overdue_params: Vec<&dyn rusqlite::types::ToSql> = overdue_vals
+                    .iter()
+                    .map(|v| v as &dyn rusqlite::types::ToSql)
+                    .collect();
+                conn.query_row(&overdue_sql, overdue_params.as_slice(), |row| row.get(0))
+                    .map_err(|e| {
+                        error!(table = "todos", err = %e, "SQL stats overdue filtered query failed");
+                        e.to_string()
+                    })?
+            };
 
-        let mut inbox_conds = conditions.clone();
-        inbox_conds.push("status != 'done'");
-        inbox_conds.push("my_day = 0");
-        inbox_conds.push("due_date IS NULL");
-        let inbox_sql = format!(
-            "SELECT COUNT(*) FROM todos WHERE {}",
-            inbox_conds.join(" AND ")
-        );
-        let inbox: u32 = conn
-            .query_row(&inbox_sql, params_ref.as_slice(), |row| row.get(0))
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats inbox query failed");
-                e.to_string()
-            })?;
+            let mut inbox_conds = conditions.clone();
+            inbox_conds.push("status != 'done'");
+            inbox_conds.push("my_day = 0");
+            inbox_conds.push("due_date IS NULL");
+            let inbox_sql = format!(
+                "SELECT COUNT(*) FROM todos WHERE {}",
+                inbox_conds.join(" AND ")
+            );
+            let inbox: u32 = conn
+                .query_row(&inbox_sql, params_ref.as_slice(), |row| row.get(0))
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats inbox query failed");
+                    e.to_string()
+                })?;
 
-        let mut my_day_conds = conditions.clone();
-        my_day_conds.push("my_day = 1 AND my_day_date = ?");
-        let my_day_sql = format!(
-            "SELECT COUNT(*) FROM todos WHERE {}",
-            my_day_conds.join(" AND ")
-        );
-        let mut my_day_values = values.clone();
-        my_day_values.push(chrono::Local::now().format("%Y-%m-%d").to_string());
-        let my_day_params: Vec<&dyn rusqlite::types::ToSql> = my_day_values
-            .iter()
-            .map(|value| value as &dyn rusqlite::types::ToSql)
-            .collect();
-        let my_day: u32 = conn
-            .query_row(&my_day_sql, my_day_params.as_slice(), |row| row.get(0))
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL stats my_day query failed");
-                e.to_string()
-            })?;
+            let mut my_day_conds = conditions.clone();
+            my_day_conds.push("my_day = 1 AND my_day_date = ?");
+            let my_day_sql = format!(
+                "SELECT COUNT(*) FROM todos WHERE {}",
+                my_day_conds.join(" AND ")
+            );
+            let mut my_day_values = values.clone();
+            my_day_values.push(chrono::Local::now().format("%Y-%m-%d").to_string());
+            let my_day_params: Vec<&dyn rusqlite::types::ToSql> = my_day_values
+                .iter()
+                .map(|value| value as &dyn rusqlite::types::ToSql)
+                .collect();
+            let my_day: u32 = conn
+                .query_row(&my_day_sql, my_day_params.as_slice(), |row| row.get(0))
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL stats my_day query failed");
+                    e.to_string()
+                })?;
 
-        Ok(TodoStats {
-            total,
-            by_status,
-            by_scope,
-            by_priority,
-            overdue,
-            inbox,
-            my_day,
+            Ok(TodoStats {
+                total,
+                by_status,
+                by_scope,
+                by_priority,
+                overdue,
+                inbox,
+                my_day,
+            })
         })
     }
 
@@ -564,108 +580,113 @@ impl TodoRepository {
         action: &str,
         detail: Option<&str>,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO todo_activities (id, todo_id, action, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                todo_id,
-                action,
-                detail,
-                chrono::Utc::now().to_rfc3339(),
-            ],
-        )
-        .map_err(|e| {
-            error!(table = "todo_activities", todo_id = %todo_id, err = %e, "SQL add_activity failed");
-            e.to_string()
-        })?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO todo_activities (id, todo_id, action, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    todo_id,
+                    action,
+                    detail,
+                    chrono::Utc::now().to_rfc3339(),
+                ],
+            )
+            .map_err(|e| {
+                error!(table = "todo_activities", todo_id = %todo_id, err = %e, "SQL add_activity failed");
+                e.to_string()
+            })?;
+            Ok(())
+        })
     }
 
     /// 列出一个任务的最近活动记录。
     pub fn list_activities(&self, todo_id: &str, limit: u32) -> Result<Vec<TodoActivity>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, todo_id, action, detail, created_at FROM todo_activities WHERE todo_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
-            )
-            .map_err(|e| e.to_string())?;
-        let activities = stmt
-            .query_map(params![todo_id, limit], |row| {
-                Ok(TodoActivity {
-                    id: row.get(0)?,
-                    todo_id: row.get(1)?,
-                    action: row.get(2)?,
-                    detail: row.get(3)?,
-                    created_at: row.get(4)?,
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, todo_id, action, detail, created_at FROM todo_activities WHERE todo_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let activities = stmt
+                .query_map(params![todo_id, limit], |row| {
+                    Ok(TodoActivity {
+                        id: row.get(0)?,
+                        todo_id: row.get(1)?,
+                        action: row.get(2)?,
+                        detail: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(activities)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(activities)
+        })
     }
 
     /// 获取最大 sort_order
     pub fn max_sort_order(&self) -> Result<i32, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let max: Option<i32> = conn
-            .query_row("SELECT MAX(sort_order) FROM todos", [], |row| row.get(0))
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL max_sort_order query failed");
-                e.to_string()
-            })?;
-        Ok(max.unwrap_or(0))
+        self.db.read(|conn| {
+            let max: Option<i32> = conn
+                .query_row("SELECT MAX(sort_order) FROM todos", [], |row| row.get(0))
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL max_sort_order query failed");
+                    e.to_string()
+                })?;
+            Ok(max.unwrap_or(0))
+        })
     }
 
     /// 获取到期提醒的 Todo 列表（reminder_at <= now AND status != 'done'）
     pub fn get_due_reminders(&self, now: &str) -> Result<Vec<TodoItem>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
-                 FROM todos WHERE reminder_at IS NOT NULL AND reminder_at <= ?1 AND status != 'done'",
-            )
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL get_due_reminders prepare failed");
-                e.to_string()
-            })?;
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, description, status, priority, scope, scope_ref, tags, due_date, my_day, my_day_date, reminder_at, recurrence, todo_type, sort_order, created_at, updated_at, issue_url, issue_number
+                     FROM todos WHERE reminder_at IS NOT NULL AND reminder_at <= ?1 AND status != 'done'",
+                )
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL get_due_reminders prepare failed");
+                    e.to_string()
+                })?;
 
-        let todos: Vec<TodoItem> = stmt
-            .query_map(params![now], |row| Ok(Self::row_to_todo(row)))
-            .map_err(|e| {
-                error!(table = "todos", err = %e, "SQL get_due_reminders query failed");
-                e.to_string()
-            })?
-            .filter_map(|r| r.ok())
-            .filter_map(|r| r.ok())
-            .collect();
+            let todos: Vec<TodoItem> = stmt
+                .query_map(params![now], |row| Ok(Self::row_to_todo(row)))
+                .map_err(|e| {
+                    error!(table = "todos", err = %e, "SQL get_due_reminders query failed");
+                    e.to_string()
+                })?
+                .filter_map(|r| r.ok())
+                .filter_map(|r| r.ok())
+                .collect();
 
-        Ok(todos)
+            Ok(todos)
+        })
     }
 
     // ============ Subtask CRUD ============
 
     /// 插入子任务
     pub fn insert_subtask(&self, subtask: &TodoSubtask) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO todo_subtasks (id, todo_id, title, completed, sort_order, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                subtask.id,
-                subtask.todo_id,
-                subtask.title,
-                subtask.completed as i32,
-                subtask.sort_order,
-                subtask.created_at,
-            ],
-        )
-        .map_err(|e| {
-            error!(table = "todo_subtasks", id = %subtask.id, err = %e, "SQL insert_subtask failed");
-            e.to_string()
-        })?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO todo_subtasks (id, todo_id, title, completed, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    subtask.id,
+                    subtask.todo_id,
+                    subtask.title,
+                    subtask.completed as i32,
+                    subtask.sort_order,
+                    subtask.created_at,
+                ],
+            )
+            .map_err(|e| {
+                error!(table = "todo_subtasks", id = %subtask.id, err = %e, "SQL insert_subtask failed");
+                e.to_string()
+            })?;
+            Ok(())
+        })
     }
 
     /// 更新子任务
@@ -675,139 +696,145 @@ impl TodoRepository {
         title: Option<&str>,
         completed: Option<bool>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.write(|conn| {
+            let mut sets = Vec::new();
+            let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-        let mut sets = Vec::new();
-        let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+            if let Some(t) = title {
+                sets.push("title = ?");
+                values.push(Box::new(t.to_string()));
+            }
+            if let Some(c) = completed {
+                sets.push("completed = ?");
+                values.push(Box::new(c as i32));
+            }
 
-        if let Some(t) = title {
-            sets.push("title = ?");
-            values.push(Box::new(t.to_string()));
-        }
-        if let Some(c) = completed {
-            sets.push("completed = ?");
-            values.push(Box::new(c as i32));
-        }
+            if sets.is_empty() {
+                return Ok(false);
+            }
 
-        if sets.is_empty() {
-            return Ok(false);
-        }
+            values.push(Box::new(id.to_string()));
+            let sql = format!("UPDATE todo_subtasks SET {} WHERE id = ?", sets.join(", "));
+            let params: Vec<&dyn rusqlite::types::ToSql> =
+                values.iter().map(|v| v.as_ref()).collect();
 
-        values.push(Box::new(id.to_string()));
-        let sql = format!("UPDATE todo_subtasks SET {} WHERE id = ?", sets.join(", "));
-        let params: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-
-        let affected = conn.execute(&sql, params.as_slice()).map_err(|e| {
-            error!(table = "todo_subtasks", id = %id, err = %e, "SQL update_subtask failed");
-            e.to_string()
-        })?;
-        Ok(affected > 0)
+            let affected = conn.execute(&sql, params.as_slice()).map_err(|e| {
+                error!(table = "todo_subtasks", id = %id, err = %e, "SQL update_subtask failed");
+                e.to_string()
+            })?;
+            Ok(affected > 0)
+        })
     }
 
     /// 删除子任务
     pub fn delete_subtask(&self, id: &str) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let affected = conn
-            .execute("DELETE FROM todo_subtasks WHERE id = ?1", params![id])
-            .map_err(|e| {
-                error!(table = "todo_subtasks", id = %id, err = %e, "SQL delete_subtask failed");
-                e.to_string()
-            })?;
-        Ok(affected > 0)
+        self.db.write(|conn| {
+            let affected = conn
+                .execute("DELETE FROM todo_subtasks WHERE id = ?1", params![id])
+                .map_err(|e| {
+                    error!(table = "todo_subtasks", id = %id, err = %e, "SQL delete_subtask failed");
+                    e.to_string()
+                })?;
+            Ok(affected > 0)
+        })
     }
 
     /// 列出某 Todo 的所有子任务
     pub fn list_subtasks(&self, todo_id: &str) -> Result<Vec<TodoSubtask>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, todo_id, title, completed, sort_order, created_at
-                 FROM todo_subtasks WHERE todo_id = ?1 ORDER BY sort_order ASC",
-            )
-            .map_err(|e| {
-                error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL list_subtasks prepare failed");
-                e.to_string()
-            })?;
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, todo_id, title, completed, sort_order, created_at
+                     FROM todo_subtasks WHERE todo_id = ?1 ORDER BY sort_order ASC",
+                )
+                .map_err(|e| {
+                    error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL list_subtasks prepare failed");
+                    e.to_string()
+                })?;
 
-        let subtasks = stmt
-            .query_map(params![todo_id], |row| {
-                Ok(TodoSubtask {
-                    id: row.get(0)?,
-                    todo_id: row.get(1)?,
-                    title: row.get(2)?,
-                    completed: row.get::<_, i32>(3)? != 0,
-                    sort_order: row.get(4)?,
-                    created_at: row.get(5)?,
+            let subtasks = stmt
+                .query_map(params![todo_id], |row| {
+                    Ok(TodoSubtask {
+                        id: row.get(0)?,
+                        todo_id: row.get(1)?,
+                        title: row.get(2)?,
+                        completed: row.get::<_, i32>(3)? != 0,
+                        sort_order: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
                 })
-            })
-            .map_err(|e| {
-                error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL list_subtasks query failed");
-                e.to_string()
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
+                .map_err(|e| {
+                    error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL list_subtasks query failed");
+                    e.to_string()
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
 
-        Ok(subtasks)
+            Ok(subtasks)
+        })
     }
 
     /// 获取子任务的最大 sort_order
     pub fn max_subtask_sort_order(&self, todo_id: &str) -> Result<i32, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let max: Option<i32> = conn
-            .query_row(
-                "SELECT MAX(sort_order) FROM todo_subtasks WHERE todo_id = ?1",
-                params![todo_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| {
-                error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL max_subtask_sort_order query failed");
-                e.to_string()
-            })?;
-        Ok(max.unwrap_or(0))
+        self.db.read(|conn| {
+            let max: Option<i32> = conn
+                .query_row(
+                    "SELECT MAX(sort_order) FROM todo_subtasks WHERE todo_id = ?1",
+                    params![todo_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| {
+                    error!(table = "todo_subtasks", todo_id = %todo_id, err = %e, "SQL max_subtask_sort_order query failed");
+                    e.to_string()
+                })?;
+            Ok(max.unwrap_or(0))
+        })
     }
 
     /// 重排子任务
     pub fn reorder_subtasks(&self, subtask_ids: &[String]) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        for (i, id) in subtask_ids.iter().enumerate() {
-            conn.execute(
-                "UPDATE todo_subtasks SET sort_order = ?1 WHERE id = ?2",
-                params![i as i32, id],
-            )
-            .map_err(|e| {
-                error!(table = "todo_subtasks", id = %id, err = %e, "SQL reorder_subtasks failed");
-                e.to_string()
-            })?;
-        }
-        Ok(())
+        self.db.write(|conn| {
+            for (i, id) in subtask_ids.iter().enumerate() {
+                conn.execute(
+                    "UPDATE todo_subtasks SET sort_order = ?1 WHERE id = ?2",
+                    params![i as i32, id],
+                )
+                .map_err(|e| {
+                    error!(table = "todo_subtasks", id = %id, err = %e, "SQL reorder_subtasks failed");
+                    e.to_string()
+                })?;
+            }
+            Ok(())
+        })
     }
 
     /// 获取子任务（含 completed 状态）
     pub fn get_subtask(&self, id: &str) -> Result<Option<TodoSubtask>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let result = conn.query_row(
-            "SELECT id, todo_id, title, completed, sort_order, created_at FROM todo_subtasks WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok(TodoSubtask {
-                    id: row.get(0)?,
-                    todo_id: row.get(1)?,
-                    title: row.get(2)?,
-                    completed: row.get::<_, i32>(3)? != 0,
-                    sort_order: row.get(4)?,
-                    created_at: row.get(5)?,
-                })
-            },
-        );
+        self.db.read(|conn| {
+            let result = conn.query_row(
+                "SELECT id, todo_id, title, completed, sort_order, created_at FROM todo_subtasks WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(TodoSubtask {
+                        id: row.get(0)?,
+                        todo_id: row.get(1)?,
+                        title: row.get(2)?,
+                        completed: row.get::<_, i32>(3)? != 0,
+                        sort_order: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
+                },
+            );
 
-        match result {
-            Ok(subtask) => Ok(Some(subtask)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => {
-                error!(table = "todo_subtasks", id = %id, err = %e, "SQL get_subtask query failed");
-                Err(e.to_string())
+            match result {
+                Ok(subtask) => Ok(Some(subtask)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => {
+                    error!(table = "todo_subtasks", id = %id, err = %e, "SQL get_subtask query failed");
+                    Err(e.to_string())
+                }
             }
-        }
+        })
     }
 
     // ============ 内部辅助 ============
