@@ -616,7 +616,40 @@ mod tests {
         assert_eq!(task.binding_id.as_deref(), Some("b"));
     }
 
-    /// Rearming restarts the claim clock but keeps the holder's generation.
+    fn claimed_recently(repo: &WorkflowRepository, key: &str) -> bool {
+        let claimed_at = claim_of(repo, key).unwrap().claimed_at.unwrap();
+        let claimed_at = chrono::DateTime::parse_from_rfc3339(&claimed_at).unwrap();
+        (chrono::Utc::now() - claimed_at.with_timezone(&chrono::Utc)).num_seconds() < 60
+    }
+
+    fn set_claimed_at(repo: &WorkflowRepository, at: &str) {
+        repo.db
+            .connection()
+            .unwrap()
+            .execute("UPDATE workflow_tasks SET claimed_at = ?1", [at])
+            .unwrap();
+    }
+
+    /// Renewal restarts the claim clock with a new generation; rearming restarts
+    /// it but keeps the holder's generation.
+    #[test]
+    fn renew_and_rearm_reset_claimed_at() {
+        let repo = repo();
+        repo.insert(&sample()).unwrap();
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        assert!(claimed_recently(&repo, "a"));
+        set_claimed_at(&repo, "2000-01-01T00:00:00Z");
+        let renewed = repo
+            .refresh_claim("wf", 0, "a", generation)
+            .unwrap()
+            .unwrap();
+        assert!(claimed_recently(&repo, "a"), "renewal keeps the old clock");
+        set_claimed_at(&repo, "2999-01-01T00:00:00Z");
+        assert!(repo.rearm_claim("wf", 0, "a", renewed).unwrap());
+        assert_eq!(claim_of(&repo, "a").unwrap().generation, renewed);
+        assert!(claimed_recently(&repo, "a"), "rearm keeps the future clock");
+    }
+
     #[test]
     fn rearm_resets_claimed_at_and_keeps_the_generation() {
         let repo = repo();
@@ -686,6 +719,50 @@ mod tests {
         forged.stages[0].tasks[0].status = WorkflowTaskStatus::Claimed;
         assert!(repo.save_progress(&current, &forged).is_err());
         assert_eq!(task_of(&repo, 0, "a").status, WorkflowTaskStatus::Running);
+    }
+
+    /// Each changed row is checked against its own prior state, and a conflict
+    /// anywhere writes nothing (not even the rows before it).
+    #[test]
+    fn every_changed_row_checks_its_own_prior_state() {
+        // Task row: another writer finished 'a' (running → done); the stale save
+        // wants running → failed, plus earlier workflow and stage changes.
+        let repo = repo();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let running = WorkflowTaskStatus::Running;
+        repo.settle_claim("wf", 0, "a", generation, running, Some("c1"), None)
+            .unwrap();
+        let read = repo.get("wf").unwrap().unwrap();
+        let mut done = read.clone();
+        done.stages[0].tasks[0].status = WorkflowTaskStatus::Done;
+        assert!(repo.save_progress(&read, &done).unwrap());
+        let mut stale = read.clone();
+        stale.status = WorkflowStatus::Failed;
+        stale.stages[0].error = Some("stale".into());
+        stale.stages[0].tasks[0].status = WorkflowTaskStatus::Failed;
+        assert!(!repo.save_progress(&read, &stale).unwrap());
+        let now = repo.get("wf").unwrap().unwrap();
+        assert_eq!(
+            now.status,
+            WorkflowStatus::Running,
+            "partial save committed"
+        );
+        assert!(now.stages[0].error.is_none(), "partial save committed");
+        assert_eq!(now.stages[0].tasks[0].status, WorkflowTaskStatus::Done);
+
+        // Workflow row: another writer failed the workflow; a stale save that
+        // only touches a task must not apply.
+        let repo = WorkflowRepository::new(Arc::new(Database::new_in_memory().unwrap()));
+        repo.insert(&fresh).unwrap();
+        let mut failed = fresh.clone();
+        failed.status = WorkflowStatus::Failed;
+        assert!(repo.save_progress(&fresh, &failed).unwrap());
+        let mut stale = fresh.clone();
+        stale.stages[1].tasks[0].error = Some("stale".into());
+        assert!(!repo.save_progress(&fresh, &stale).unwrap());
+        assert!(task_of(&repo, 1, "z").error.is_none());
     }
 
     /// Only rows the reducer changed are written; a claimed row and its claim

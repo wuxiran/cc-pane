@@ -748,25 +748,30 @@ fn exclusive_startup_releases_fresh_receiptless_claims_at_once() {
 fn a_recovery_error_holds_back_only_its_workflow() {
     let f = fixture();
     let mut ids = Vec::new();
-    for name in ["a-ok", "b-broken", "c-ok"] {
+    for names in [&["a-ok"][..], &["b-broken", "b-later"], &["c-ok"]] {
         let parent = binding(&f, None, None);
+        let tasks: Vec<Value> = names
+            .iter()
+            .map(|name| json!({"key": name, "prompt": "p"}))
+            .collect();
         f.workflows
             .create(
                 serde_json::from_value(json!({"workflowId": parent.id, "stages": [
-                    {"key": "s", "tasks": [{"key": name, "prompt": "p"}]}
+                    {"key": "s", "tasks": tasks}
                 ]}))
                 .unwrap(),
             )
             .unwrap();
-        let job = f
+        let jobs = f
             .workflows
             .advance(&parent.id, &f.bindings)
             .unwrap()
             .unwrap()
-            .jobs
-            .remove(0);
-        let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
-        with_session(&f, &receipt.id);
+            .jobs;
+        for job in jobs {
+            let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+            with_session(&f, &receipt.id);
+        }
         ids.push(parent.id);
     }
     f.db.connection()
@@ -792,6 +797,11 @@ fn a_recovery_error_holds_back_only_its_workflow() {
         task_of(&f, &ids[1], "b-broken").status,
         WorkflowTaskStatus::Claimed
     );
+    // The workflow's recovery stops at its first error; later claims wait too.
+    assert_eq!(
+        task_of(&f, &ids[1], "b-later").status,
+        WorkflowTaskStatus::Claimed
+    );
     for (id, key) in [(&ids[0], "a-ok"), (&ids[2], "c-ok")] {
         assert_eq!(task_of(&f, id, key).status, WorkflowTaskStatus::Running);
     }
@@ -806,6 +816,10 @@ fn a_recovery_error_holds_back_only_its_workflow() {
         .unwrap();
     assert_eq!(retry.settled, [ids[1].as_str()]);
     assert!(retry.incomplete.is_empty());
+    assert_eq!(
+        task_of(&f, &ids[1], "b-later").status,
+        WorkflowTaskStatus::Running
+    );
 }
 
 /// Round 2 item 6: the receipt is found by its own metadata, not by paging the
@@ -826,13 +840,8 @@ fn recovery_finds_the_receipt_by_its_metadata() {
         .unwrap()
         .jobs
         .remove(0);
-    // Unrelated bindings with broken or foreign metadata do not disturb the lookup.
+    // Unrelated bindings with broken metadata do not disturb the lookup.
     binding(&f, Some(&parent.id), Some(json!("not an object")));
-    binding(
-        &f,
-        Some(&parent.id),
-        Some(json!({"workflowTask": {"workflowId": parent.id, "stageIndex": 1, "taskKey": "x"}})),
-    );
     f.db.connection()
         .unwrap()
         .execute(
@@ -844,6 +853,14 @@ fn recovery_finds_the_receipt_by_its_metadata() {
     with_session(&f, &receipt.id);
     // A newer duplicate without a session does not hide the live one.
     binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+    // Newer live receipts of another stage / workflow with the same key are not it.
+    for pointer in [
+        json!({"workflowId": parent.id, "stageIndex": 1, "taskKey": "x"}),
+        json!({"workflowId": "other", "stageIndex": 0, "taskKey": "x"}),
+    ] {
+        let foreign = binding(&f, Some(&parent.id), Some(json!({"workflowTask": pointer})));
+        with_session(&f, &foreign.id);
+    }
 
     let report = f
         .workflows

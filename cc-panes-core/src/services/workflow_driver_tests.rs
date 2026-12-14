@@ -979,6 +979,17 @@ async fn tick_adoption_of_a_running_child_is_announced() {
         .unwrap()
         .jobs
         .remove(0);
+    // Another live driver is still launching this one: no receipt yet.
+    let launching = f.create(
+        true,
+        "Launching",
+        json!({ "stages": [{ "key": "l", "tasks": [{ "key": "y", "prompt": "y" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&launching, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
     let (_wake, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
     // Shared: the claim belongs to another, live driver.
@@ -1012,6 +1023,12 @@ async fn tick_adoption_of_a_running_child_is_announced() {
     // The next tick advances it again with nothing changed: no second announcement.
     tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(f.events(), [changed(&wf)]);
+    // Ticks are shared recovery: the fresh claim without a receipt is left alone.
+    assert_eq!(
+        f.task(&launching, 0, "y").status,
+        WorkflowTaskStatus::Claimed
+    );
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
     stop(cancel, handle).await;
 }
 
@@ -1173,4 +1190,53 @@ async fn the_safety_tick_recovers_even_while_dispatch_never_idles() {
         .await
         .expect("driver stops")
         .unwrap();
+}
+
+/// Round 2 item 2: when claimed rows cannot even be listed, nothing advances
+/// until a later tick lists them.
+#[tokio::test(start_paused = true)]
+async fn nothing_advances_while_claims_cannot_be_listed() {
+    let f = fixture();
+    let broken = f.create(
+        true,
+        "Broken",
+        json!({ "stages": [{ "key": "b", "tasks": [{ "key": "bad", "prompt": "b" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&broken, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    // A claimed row whose generation is not an integer breaks the listing only.
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 'garbled' WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    let wf = f.create(
+        true,
+        "Waiting",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Pending);
+
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 1 WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eventually("dispatched after the tick", || {
+        f.dispatched().contains(&"s.x".to_string())
+    })
+    .await;
+    stop(cancel, handle).await;
 }
