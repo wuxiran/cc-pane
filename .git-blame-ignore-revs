@@ -62,3 +62,6 @@ cbe110f092703b1759d11f9597fc7b6a83cb5ea5
 
 # Route B S6 slice 3: pure move of McpToolHandler, tools, REST handlers and build_router into cc-panes-orchestrator
 f7155720421c2f39a1b7a5dfb8e1e9fbac8f0c02
+
+# Route B S8b-0: pure move of the 17 desktop tool declarations (Bot / Mesh / browser) into cc-panes-orchestrator
+b1480e64e556b507164e114c2c3509542eeb1eba

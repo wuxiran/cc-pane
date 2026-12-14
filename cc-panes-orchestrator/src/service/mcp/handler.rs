@@ -1,10 +1,11 @@
-//! `impl ServerHandler for McpToolHandler`：call_tool 调用计数拦截、list_tools / get_tool、
+//! `impl ServerHandler for McpToolHandler`：call_tool 调用计数与宿主策略 / 进门拦截、list_tools / get_tool、
 //! 各工具面的 get_info instructions。
 use super::*;
 
 // 不用 `#[tool_handler]`：宏会无条件生成 call_tool/list_tools/get_tool 且不可拦截，
-// 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），唯一差异是 call_tool
-// 委托 tool_router 前先做单点调用计数（docs/89 §5 埋点）。全部工具的分发仍走
+// 这里手写三个方法（与 rmcp-macros 1.3 生成物逐字等价），差异只在 call_tool 委托
+// tool_router 前：单点调用计数（docs/89 §5 埋点），然后宿主策略与进门（docs/123
+// §8.4.2，桌面上都是中性的）。全部工具的分发仍走
 // tool_router，逐工具零改动（各工具面的工具数见 crate 根的 testdata/mcp_tool_catalog.golden.json）。
 impl ServerHandler for McpToolHandler {
     async fn call_tool(
