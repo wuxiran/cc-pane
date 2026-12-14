@@ -20,7 +20,7 @@ pub struct HostDb {
 }
 
 impl HostDb {
-    /// 以 daemon 窗口（`53..=LATEST`）打开。打不开（库不存在、比窗口旧、drvfs、非 WAL …）
+    /// 以 daemon 窗口（`54..=LATEST`）打开。打不开（库不存在、比窗口旧、drvfs、非 WAL …）
     /// 返回带错误码的 [`Ineligible::Database`]。
     pub fn open(path: &Path) -> Result<Self, Ineligible> {
         let opened = Database::open_follower(path, daemon_follower_window())

@@ -1,6 +1,7 @@
 use crate::models::{PortClaim, RunnerInstance, RunnerInstanceStatus, RunnerProfile};
 use crate::repository::Database;
 use rusqlite::params;
+use rusqlite::TransactionBehavior;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -20,96 +21,99 @@ impl RunnerRepository {
 
     /// 新建或更新启动配置（按 (project_path, name) UNIQUE，提供 id 则按 id 更新）
     pub fn upsert_profile(&self, profile: &RunnerProfile) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let env_json = serde_json::to_string(&profile.env).map_err(|e| e.to_string())?;
-        let ports_json =
-            serde_json::to_string(&profile.expected_ports).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO runner_profiles
-                (id, project_path, workspace_name, name, command, cwd, runtime_kind,
-                 wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
-                 last_started_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-             ON CONFLICT(id) DO UPDATE SET
-                project_path = excluded.project_path,
-                workspace_name = excluded.workspace_name,
-                name = excluded.name,
-                command = excluded.command,
-                cwd = excluded.cwd,
-                runtime_kind = excluded.runtime_kind,
-                wsl_distro = excluded.wsl_distro,
-                ssh_machine_id = excluded.ssh_machine_id,
-                env_json = excluded.env_json,
-                expected_ports_json = excluded.expected_ports_json,
-                tool_hint = excluded.tool_hint,
-                last_started_at = excluded.last_started_at,
-                updated_at = excluded.updated_at",
-            params![
-                profile.id,
-                profile.project_path,
-                profile.workspace_name,
-                profile.name,
-                profile.command,
-                profile.cwd,
-                profile.runtime_kind,
-                profile.wsl_distro,
-                profile.ssh_machine_id,
-                env_json,
-                ports_json,
-                profile.tool_hint,
-                profile.last_started_at,
-                profile.created_at,
-                profile.updated_at,
-            ],
-        )
-        .map_err(|e| {
-            error!(table = "runner_profiles", err = %e, "upsert failed");
-            e.to_string()
-        })?;
-        Ok(())
+        self.db.write(|conn| {
+            let env_json = serde_json::to_string(&profile.env).map_err(|e| e.to_string())?;
+            let ports_json =
+                serde_json::to_string(&profile.expected_ports).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO runner_profiles
+                    (id, project_path, workspace_name, name, command, cwd, runtime_kind,
+                     wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
+                     last_started_at, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(id) DO UPDATE SET
+                    project_path = excluded.project_path,
+                    workspace_name = excluded.workspace_name,
+                    name = excluded.name,
+                    command = excluded.command,
+                    cwd = excluded.cwd,
+                    runtime_kind = excluded.runtime_kind,
+                    wsl_distro = excluded.wsl_distro,
+                    ssh_machine_id = excluded.ssh_machine_id,
+                    env_json = excluded.env_json,
+                    expected_ports_json = excluded.expected_ports_json,
+                    tool_hint = excluded.tool_hint,
+                    last_started_at = excluded.last_started_at,
+                    updated_at = excluded.updated_at",
+                params![
+                    profile.id,
+                    profile.project_path,
+                    profile.workspace_name,
+                    profile.name,
+                    profile.command,
+                    profile.cwd,
+                    profile.runtime_kind,
+                    profile.wsl_distro,
+                    profile.ssh_machine_id,
+                    env_json,
+                    ports_json,
+                    profile.tool_hint,
+                    profile.last_started_at,
+                    profile.created_at,
+                    profile.updated_at,
+                ],
+            )
+            .map_err(|e| {
+                error!(table = "runner_profiles", err = %e, "upsert failed");
+                e.to_string()
+            })?;
+            Ok(())
+        })
     }
 
     pub fn get_profile(&self, id: &str) -> Result<Option<RunnerProfile>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let result = conn.query_row(
-            "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
-                    wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
-                    last_started_at, created_at, updated_at
-             FROM runner_profiles WHERE id = ?1",
-            params![id],
-            Self::map_profile_row,
-        );
-        match result {
-            Ok(profile) => Ok(Some(profile)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => {
-                error!(table = "runner_profiles", err = %e, "get failed");
-                Err(e.to_string())
+        self.db.read(|conn| {
+            let result = conn.query_row(
+                "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
+                        wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
+                        last_started_at, created_at, updated_at
+                 FROM runner_profiles WHERE id = ?1",
+                params![id],
+                Self::map_profile_row,
+            );
+            match result {
+                Ok(profile) => Ok(Some(profile)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => {
+                    error!(table = "runner_profiles", err = %e, "get failed");
+                    Err(e.to_string())
+                }
             }
-        }
+        })
     }
 
     pub fn list_profiles_by_project(
         &self,
         project_path: &str,
     ) -> Result<Vec<RunnerProfile>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
-                        wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
-                        last_started_at, created_at, updated_at
-                 FROM runner_profiles
-                 WHERE project_path = ?1
-                 ORDER BY COALESCE(last_started_at, created_at) DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![project_path], Self::map_profile_row)
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
+                            wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
+                            last_started_at, created_at, updated_at
+                     FROM runner_profiles
+                     WHERE project_path = ?1
+                     ORDER BY COALESCE(last_started_at, created_at) DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![project_path], Self::map_profile_row)
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// 按 workspace_name 列出该工作空间下所有 profile（供 list_workspace_port_reservations 用）
@@ -117,78 +121,82 @@ impl RunnerRepository {
         &self,
         workspace_name: &str,
     ) -> Result<Vec<RunnerProfile>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
-                        wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
-                        last_started_at, created_at, updated_at
-                 FROM runner_profiles
-                 WHERE workspace_name = ?1
-                 ORDER BY project_path, name",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![workspace_name], Self::map_profile_row)
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, project_path, workspace_name, name, command, cwd, runtime_kind,
+                            wsl_distro, ssh_machine_id, env_json, expected_ports_json, tool_hint,
+                            last_started_at, created_at, updated_at
+                     FROM runner_profiles
+                     WHERE workspace_name = ?1
+                     ORDER BY project_path, name",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![workspace_name], Self::map_profile_row)
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     pub fn delete_profile(&self, id: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM runner_profiles WHERE id = ?1", params![id])
-            .map_err(|e| {
-                error!(table = "runner_profiles", err = %e, "delete failed");
-                e.to_string()
-            })?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute("DELETE FROM runner_profiles WHERE id = ?1", params![id])
+                .map_err(|e| {
+                    error!(table = "runner_profiles", err = %e, "delete failed");
+                    e.to_string()
+                })?;
+            Ok(())
+        })
     }
 
     pub fn touch_profile_last_started(&self, id: &str, when: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE runner_profiles SET last_started_at = ?1, updated_at = ?1 WHERE id = ?2",
-            params![when, id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE runner_profiles SET last_started_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![when, id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
 
     // ============ RunnerInstance ============
 
     pub fn record_instance_start(&self, instance: &RunnerInstance) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let metadata = instance
-            .metadata
-            .as_ref()
-            .map(|v| serde_json::to_string(v).unwrap_or_default());
-        conn.execute(
-            "INSERT INTO runner_instances
-                (id, profile_id, project_path, workspace_name, session_id, root_pid,
-                 runtime_kind, command, cwd, started_at, status, metadata)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                instance.id,
-                instance.profile_id,
-                instance.project_path,
-                instance.workspace_name,
-                instance.session_id,
-                instance.root_pid,
-                instance.runtime_kind,
-                instance.command,
-                instance.cwd,
-                instance.started_at,
-                instance.status.as_str(),
-                metadata,
-            ],
-        )
-        .map_err(|e| {
-            error!(table = "runner_instances", err = %e, "record_start failed");
-            e.to_string()
-        })?;
-        Ok(())
+        self.db.write(|conn| {
+            let metadata = instance
+                .metadata
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap_or_default());
+            conn.execute(
+                "INSERT INTO runner_instances
+                    (id, profile_id, project_path, workspace_name, session_id, root_pid,
+                     runtime_kind, command, cwd, started_at, status, metadata)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    instance.id,
+                    instance.profile_id,
+                    instance.project_path,
+                    instance.workspace_name,
+                    instance.session_id,
+                    instance.root_pid,
+                    instance.runtime_kind,
+                    instance.command,
+                    instance.cwd,
+                    instance.started_at,
+                    instance.status.as_str(),
+                    metadata,
+                ],
+            )
+            .map_err(|e| {
+                error!(table = "runner_instances", err = %e, "record_start failed");
+                e.to_string()
+            })?;
+            Ok(())
+        })
     }
 
     pub fn mark_instance_exited(
@@ -198,105 +206,110 @@ impl RunnerRepository {
         exit_code: Option<i32>,
         status: RunnerInstanceStatus,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE runner_instances
-             SET exited_at = ?1, exit_code = ?2, status = ?3
-             WHERE id = ?4",
-            params![exited_at, exit_code, status.as_str(), id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE runner_instances
+                 SET exited_at = ?1, exit_code = ?2, status = ?3
+                 WHERE id = ?4",
+                params![exited_at, exit_code, status.as_str(), id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
 
     pub fn get_instance(&self, id: &str) -> Result<Option<RunnerInstance>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let result = conn.query_row(
-            "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
-                    runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
-             FROM runner_instances WHERE id = ?1",
-            params![id],
-            Self::map_instance_row,
-        );
-        match result {
-            Ok(inst) => Ok(Some(inst)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        self.db.read(|conn| {
+            let result = conn.query_row(
+                "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
+                        runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
+                 FROM runner_instances WHERE id = ?1",
+                params![id],
+                Self::map_instance_row,
+            );
+            match result {
+                Ok(inst) => Ok(Some(inst)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        })
     }
 
     pub fn list_active_instances(
         &self,
         project_path: Option<&str>,
     ) -> Result<Vec<RunnerInstance>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let (sql, want_filter) = if project_path.is_some() {
-            (
-                "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
-                        runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
-                 FROM runner_instances
-                 WHERE status = 'running' AND project_path = ?1
-                 ORDER BY started_at DESC",
-                true,
-            )
-        } else {
-            (
-                "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
-                        runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
-                 FROM runner_instances
-                 WHERE status = 'running'
-                 ORDER BY started_at DESC",
-                false,
-            )
-        };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let rows = if want_filter {
-            stmt.query_map(params![project_path.unwrap()], Self::map_instance_row)
-        } else {
-            stmt.query_map([], Self::map_instance_row)
-        }
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let (sql, want_filter) = if project_path.is_some() {
+                (
+                    "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
+                            runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
+                     FROM runner_instances
+                     WHERE status = 'running' AND project_path = ?1
+                     ORDER BY started_at DESC",
+                    true,
+                )
+            } else {
+                (
+                    "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
+                            runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
+                     FROM runner_instances
+                     WHERE status = 'running'
+                     ORDER BY started_at DESC",
+                    false,
+                )
+            };
+            let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+            let rows = if want_filter {
+                stmt.query_map(params![project_path.unwrap()], Self::map_instance_row)
+            } else {
+                stmt.query_map([], Self::map_instance_row)
+            }
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+            Ok(rows)
+        })
     }
 
     /// 按 profile_id 列出仍在 running 的 instances（最新启动优先）
     pub fn list_active_by_profile(&self, profile_id: &str) -> Result<Vec<RunnerInstance>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
-                        runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
-                 FROM runner_instances
-                 WHERE status = 'running' AND profile_id = ?1
-                 ORDER BY started_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![profile_id], Self::map_instance_row)
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
+                            runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
+                     FROM runner_instances
+                     WHERE status = 'running' AND profile_id = ?1
+                     ORDER BY started_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![profile_id], Self::map_instance_row)
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     pub fn find_active_instance_by_pid(&self, pid: u32) -> Result<Option<RunnerInstance>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let result = conn.query_row(
-            "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
-                    runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
-             FROM runner_instances
-             WHERE status = 'running' AND root_pid = ?1
-             LIMIT 1",
-            params![pid],
-            Self::map_instance_row,
-        );
-        match result {
-            Ok(inst) => Ok(Some(inst)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        self.db.read(|conn| {
+            let result = conn.query_row(
+                "SELECT id, profile_id, project_path, workspace_name, session_id, root_pid,
+                        runtime_kind, command, cwd, started_at, exited_at, exit_code, status, metadata
+                 FROM runner_instances
+                 WHERE status = 'running' AND root_pid = ?1
+                 LIMIT 1",
+                params![pid],
+                Self::map_instance_row,
+            );
+            match result {
+                Ok(inst) => Ok(Some(inst)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        })
     }
 
     // ============ PortClaim ============
@@ -307,63 +320,64 @@ impl RunnerRepository {
         instance_id: &str,
         claims: &[PortClaim],
     ) -> Result<(), String> {
-        let mut conn = self.db.connection().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM port_claims WHERE instance_id = ?1",
-            params![instance_id],
-        )
-        .map_err(|e| e.to_string())?;
-        for c in claims {
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
             tx.execute(
-                "INSERT OR IGNORE INTO port_claims
-                    (instance_id, pid, port, protocol, listen_addr, detected_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    instance_id,
-                    c.pid,
-                    c.port,
-                    c.protocol,
-                    c.listen_addr,
-                    c.detected_at,
-                ],
+                "DELETE FROM port_claims WHERE instance_id = ?1",
+                params![instance_id],
             )
             .map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
+            for c in claims {
+                tx.execute(
+                    "INSERT OR IGNORE INTO port_claims
+                        (instance_id, pid, port, protocol, listen_addr, detected_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        instance_id,
+                        c.pid,
+                        c.port,
+                        c.protocol,
+                        c.listen_addr,
+                        c.detected_at,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
     }
 
     pub fn list_claims_by_port(&self, port: u16) -> Result<Vec<PortClaim>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, instance_id, pid, port, protocol, listen_addr, detected_at
-                 FROM port_claims WHERE port = ?1 ORDER BY detected_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![port], Self::map_claim_row)
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, instance_id, pid, port, protocol, listen_addr, detected_at
+                     FROM port_claims WHERE port = ?1 ORDER BY detected_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![port], Self::map_claim_row)
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     pub fn list_claims_by_instance(&self, instance_id: &str) -> Result<Vec<PortClaim>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, instance_id, pid, port, protocol, listen_addr, detected_at
-                 FROM port_claims WHERE instance_id = ?1 ORDER BY port ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![instance_id], Self::map_claim_row)
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, instance_id, pid, port, protocol, listen_addr, detected_at
+                     FROM port_claims WHERE instance_id = ?1 ORDER BY port ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![instance_id], Self::map_claim_row)
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     // ============ Row mapping helpers ============

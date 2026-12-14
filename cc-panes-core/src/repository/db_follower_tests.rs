@@ -95,9 +95,9 @@ fn latest_schema_version_tracks_the_last_migration() {
 }
 
 #[test]
-fn daemon_window_is_v53_to_latest() {
-    assert_eq!(DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, 53);
-    assert_eq!(daemon_follower_window(), 53..=LATEST_SCHEMA_VERSION);
+fn daemon_window_is_v54_to_latest() {
+    assert_eq!(DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, 54);
+    assert_eq!(daemon_follower_window(), 54..=LATEST_SCHEMA_VERSION);
 }
 
 #[test]

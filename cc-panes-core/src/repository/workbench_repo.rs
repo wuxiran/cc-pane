@@ -8,6 +8,7 @@ use crate::models::workbench::{
 };
 use crate::repository::Database;
 use crate::utils::{AppError, AppResult};
+use rusqlite::TransactionBehavior;
 use rusqlite::{params, OptionalExtension, Row};
 use std::sync::Arc;
 
@@ -115,240 +116,245 @@ impl WorkbenchRepository {
     // ============ tasks ============
 
     pub fn upsert_task(&self, task: &WorkbenchTask) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        let split_json = task
-            .split
-            .as_ref()
-            .and_then(|split| serde_json::to_string(split).ok());
-        conn.execute(
-            &format!(
-                "INSERT INTO workbench_tasks ({TASK_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                 ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title,
-                    title_locked = excluded.title_locked,
-                    title_placeholder = excluded.title_placeholder,
-                    goal = excluded.goal,
-                    project_path = excluded.project_path,
-                    workspace_name = excluded.workspace_name,
-                    lifecycle = excluded.lifecycle,
-                    snooze_until = excluded.snooze_until,
-                    todo_id = excluded.todo_id,
-                    parent_id = excluded.parent_id,
-                    follows_id = excluded.follows_id,
-                    split_json = excluded.split_json,
-                    origin = excluded.origin,
-                    pending_cli = excluded.pending_cli,
-                    updated_at = excluded.updated_at,
-                    last_touched_at = excluded.last_touched_at,
-                    done_at = excluded.done_at"
-            ),
-            params![
-                task.id,
-                task.title,
-                task.title_locked as i64,
-                task.title_placeholder as i64,
-                task.goal,
-                task.project_path,
-                task.workspace_name,
-                task.lifecycle.as_str(),
-                task.snooze_until,
-                task.todo_id,
-                task.parent_id,
-                task.follows_id,
-                split_json,
-                task.origin,
-                task.pending_cli,
-                task.created_at,
-                task.updated_at,
-                task.last_touched_at,
-                task.done_at,
-            ],
-        )
-        .map_err(|e| db_err("Failed to upsert workbench task", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            let split_json = task
+                .split
+                .as_ref()
+                .and_then(|split| serde_json::to_string(split).ok());
+            conn.execute(
+                &format!(
+                    "INSERT INTO workbench_tasks ({TASK_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                     ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        title_locked = excluded.title_locked,
+                        title_placeholder = excluded.title_placeholder,
+                        goal = excluded.goal,
+                        project_path = excluded.project_path,
+                        workspace_name = excluded.workspace_name,
+                        lifecycle = excluded.lifecycle,
+                        snooze_until = excluded.snooze_until,
+                        todo_id = excluded.todo_id,
+                        parent_id = excluded.parent_id,
+                        follows_id = excluded.follows_id,
+                        split_json = excluded.split_json,
+                        origin = excluded.origin,
+                        pending_cli = excluded.pending_cli,
+                        updated_at = excluded.updated_at,
+                        last_touched_at = excluded.last_touched_at,
+                        done_at = excluded.done_at"
+                ),
+                params![
+                    task.id,
+                    task.title,
+                    task.title_locked as i64,
+                    task.title_placeholder as i64,
+                    task.goal,
+                    task.project_path,
+                    task.workspace_name,
+                    task.lifecycle.as_str(),
+                    task.snooze_until,
+                    task.todo_id,
+                    task.parent_id,
+                    task.follows_id,
+                    split_json,
+                    task.origin,
+                    task.pending_cli,
+                    task.created_at,
+                    task.updated_at,
+                    task.last_touched_at,
+                    task.done_at,
+                ],
+            )
+            .map_err(|e| db_err("Failed to upsert workbench task", e))?;
+            Ok(())
+        })
     }
 
     pub fn get_task(&self, id: &str) -> AppResult<Option<WorkbenchTask>> {
-        let conn = self.db.connection()?;
-        conn.query_row(
-            &format!("SELECT {TASK_COLUMNS} FROM workbench_tasks WHERE id = ?1"),
-            [id],
-            map_task,
-        )
-        .optional()
-        .map_err(|e| db_err("Failed to load workbench task", e))
+        self.db.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM workbench_tasks WHERE id = ?1"),
+                [id],
+                map_task,
+            )
+            .optional()
+            .map_err(|e| db_err("Failed to load workbench task", e))
+        })
     }
 
     /// 全部任务（含已归档），按创建时间排序。任务量是「人手里的事」量级，全量读即可。
     pub fn list_tasks(&self, include_archived: bool) -> AppResult<Vec<WorkbenchTask>> {
-        let conn = self.db.connection()?;
-        let sql = if include_archived {
-            format!("SELECT {TASK_COLUMNS} FROM workbench_tasks ORDER BY created_at, id")
-        } else {
-            format!(
-                "SELECT {TASK_COLUMNS} FROM workbench_tasks
-                 WHERE lifecycle != 'archived' ORDER BY created_at, id"
-            )
-        };
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| db_err("Failed to prepare workbench task list", e))?;
-        let rows = stmt
-            .query_map([], map_task)
-            .map_err(|e| db_err("Failed to list workbench tasks", e))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err("Failed to read workbench task row", e))
+        self.db.read(|conn| {
+            let sql = if include_archived {
+                format!("SELECT {TASK_COLUMNS} FROM workbench_tasks ORDER BY created_at, id")
+            } else {
+                format!(
+                    "SELECT {TASK_COLUMNS} FROM workbench_tasks
+                     WHERE lifecycle != 'archived' ORDER BY created_at, id"
+                )
+            };
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| db_err("Failed to prepare workbench task list", e))?;
+            let rows = stmt
+                .query_map([], map_task)
+                .map_err(|e| db_err("Failed to list workbench tasks", e))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| db_err("Failed to read workbench task row", e))
+        })
     }
 
     pub fn delete_task(&self, id: &str) -> AppResult<bool> {
-        let mut conn = self.db.connection()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| db_err("Failed to begin workbench delete", e))?;
-        for table in [
-            "workbench_task_sessions",
-            "workbench_task_events",
-            "workbench_digests",
-        ] {
-            tx.execute(&format!("DELETE FROM {table} WHERE task_id = ?1"), [id])
-                .map_err(|e| db_err("Failed to delete workbench task children", e))?;
-        }
-        tx.execute(
-            "UPDATE workbench_tasks SET parent_id = NULL WHERE parent_id = ?1",
-            [id],
-        )
-        .map_err(|e| db_err("Failed to detach workbench children", e))?;
-        tx.execute(
-            "UPDATE workbench_tasks SET follows_id = NULL WHERE follows_id = ?1",
-            [id],
-        )
-        .map_err(|e| db_err("Failed to detach workbench followers", e))?;
-        let removed = tx
-            .execute("DELETE FROM workbench_tasks WHERE id = ?1", [id])
-            .map_err(|e| db_err("Failed to delete workbench task", e))?;
-        tx.commit()
-            .map_err(|e| db_err("Failed to commit workbench delete", e))?;
-        Ok(removed > 0)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            for table in [
+                "workbench_task_sessions",
+                "workbench_task_events",
+                "workbench_digests",
+            ] {
+                tx.execute(&format!("DELETE FROM {table} WHERE task_id = ?1"), [id])
+                    .map_err(|e| db_err("Failed to delete workbench task children", e))?;
+            }
+            tx.execute(
+                "UPDATE workbench_tasks SET parent_id = NULL WHERE parent_id = ?1",
+                [id],
+            )
+            .map_err(|e| db_err("Failed to detach workbench children", e))?;
+            tx.execute(
+                "UPDATE workbench_tasks SET follows_id = NULL WHERE follows_id = ?1",
+                [id],
+            )
+            .map_err(|e| db_err("Failed to detach workbench followers", e))?;
+            let removed = tx
+                .execute("DELETE FROM workbench_tasks WHERE id = ?1", [id])
+                .map_err(|e| db_err("Failed to delete workbench task", e))?;
+            Ok(removed > 0)
+        })
     }
 
     // ============ sessions ============
 
     pub fn upsert_session(&self, session: &WorkbenchTaskSession) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            &format!(
-                "INSERT INTO workbench_task_sessions ({SESSION_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-                 ON CONFLICT(task_id, session_id, range_from) DO UPDATE SET
-                    cli_tool = excluded.cli_tool,
-                    role = excluded.role,
-                    binding_id = excluded.binding_id,
-                    resume_id = excluded.resume_id,
-                    transcript_path = excluded.transcript_path,
-                    ended_at = excluded.ended_at,
-                    exit_code = excluded.exit_code,
-                    last_seen_at = excluded.last_seen_at,
-                    last_turn_end_at = excluded.last_turn_end_at,
-                    needs_since = excluded.needs_since,
-                    range_to = excluded.range_to,
-                    turns = excluded.turns,
-                    first_prompt = excluded.first_prompt,
-                    last_prompt = excluded.last_prompt"
-            ),
-            params![
-                session.task_id,
-                session.session_id,
-                session.cli_tool,
-                session.role.as_str(),
-                session.binding_id,
-                session.resume_id,
-                session.transcript_path,
-                session.joined_at,
-                session.ended_at,
-                session.exit_code,
-                session.last_seen_at,
-                session.last_turn_end_at,
-                session.needs_since,
-                session.range_from,
-                session.range_to,
-                session.turns,
-                session.first_prompt,
-                session.last_prompt,
-            ],
-        )
-        .map_err(|e| db_err("Failed to upsert workbench session", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO workbench_task_sessions ({SESSION_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                     ON CONFLICT(task_id, session_id, range_from) DO UPDATE SET
+                        cli_tool = excluded.cli_tool,
+                        role = excluded.role,
+                        binding_id = excluded.binding_id,
+                        resume_id = excluded.resume_id,
+                        transcript_path = excluded.transcript_path,
+                        ended_at = excluded.ended_at,
+                        exit_code = excluded.exit_code,
+                        last_seen_at = excluded.last_seen_at,
+                        last_turn_end_at = excluded.last_turn_end_at,
+                        needs_since = excluded.needs_since,
+                        range_to = excluded.range_to,
+                        turns = excluded.turns,
+                        first_prompt = excluded.first_prompt,
+                        last_prompt = excluded.last_prompt"
+                ),
+                params![
+                    session.task_id,
+                    session.session_id,
+                    session.cli_tool,
+                    session.role.as_str(),
+                    session.binding_id,
+                    session.resume_id,
+                    session.transcript_path,
+                    session.joined_at,
+                    session.ended_at,
+                    session.exit_code,
+                    session.last_seen_at,
+                    session.last_turn_end_at,
+                    session.needs_since,
+                    session.range_from,
+                    session.range_to,
+                    session.turns,
+                    session.first_prompt,
+                    session.last_prompt,
+                ],
+            )
+            .map_err(|e| db_err("Failed to upsert workbench session", e))?;
+            Ok(())
+        })
     }
 
     /// 会话当前所在的那一段（`range_to IS NULL`）。理论上最多一行；多于一行时取最新加入的。
     pub fn current_segment(&self, session_id: &str) -> AppResult<Option<WorkbenchTaskSession>> {
-        let conn = self.db.connection()?;
-        conn.query_row(
-            &format!(
-                "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
-                 WHERE session_id = ?1 AND range_to IS NULL
-                 ORDER BY joined_at DESC LIMIT 1"
-            ),
-            [session_id],
-            map_session,
-        )
-        .optional()
-        .map_err(|e| db_err("Failed to load workbench session segment", e))
+        self.db.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
+                     WHERE session_id = ?1 AND range_to IS NULL
+                     ORDER BY joined_at DESC LIMIT 1"
+                ),
+                [session_id],
+                map_session,
+            )
+            .optional()
+            .map_err(|e| db_err("Failed to load workbench session segment", e))
+        })
     }
 
     /// 会话最近的一段（不论是否已定格），切段时用它接续。
     pub fn latest_segment(&self, session_id: &str) -> AppResult<Option<WorkbenchTaskSession>> {
-        let conn = self.db.connection()?;
-        conn.query_row(
-            &format!(
-                "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
-                 WHERE session_id = ?1 ORDER BY range_from DESC, joined_at DESC LIMIT 1"
-            ),
-            [session_id],
-            map_session,
-        )
-        .optional()
-        .map_err(|e| db_err("Failed to load latest workbench session segment", e))
+        self.db.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
+                     WHERE session_id = ?1 ORDER BY range_from DESC, joined_at DESC LIMIT 1"
+                ),
+                [session_id],
+                map_session,
+            )
+            .optional()
+            .map_err(|e| db_err("Failed to load latest workbench session segment", e))
+        })
     }
 
     pub fn list_sessions(&self) -> AppResult<Vec<WorkbenchTaskSession>> {
-        let conn = self.db.connection()?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions ORDER BY joined_at, range_from"
-            ))
-            .map_err(|e| db_err("Failed to prepare workbench session list", e))?;
-        let rows = stmt
-            .query_map([], map_session)
-            .map_err(|e| db_err("Failed to list workbench sessions", e))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err("Failed to read workbench session row", e))
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions ORDER BY joined_at, range_from"
+                ))
+                .map_err(|e| db_err("Failed to prepare workbench session list", e))?;
+            let rows = stmt
+                .query_map([], map_session)
+                .map_err(|e| db_err("Failed to list workbench sessions", e))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| db_err("Failed to read workbench session row", e))
+        })
     }
 
     pub fn sessions_of_task(&self, task_id: &str) -> AppResult<Vec<WorkbenchTaskSession>> {
-        let conn = self.db.connection()?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
-                 WHERE task_id = ?1 ORDER BY joined_at, range_from"
-            ))
-            .map_err(|e| db_err("Failed to prepare workbench task sessions", e))?;
-        let rows = stmt
-            .query_map([task_id], map_session)
-            .map_err(|e| db_err("Failed to list workbench task sessions", e))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err("Failed to read workbench task session row", e))
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {SESSION_COLUMNS} FROM workbench_task_sessions
+                     WHERE task_id = ?1 ORDER BY joined_at, range_from"
+                ))
+                .map_err(|e| db_err("Failed to prepare workbench task sessions", e))?;
+            let rows = stmt
+                .query_map([task_id], map_session)
+                .map_err(|e| db_err("Failed to list workbench task sessions", e))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| db_err("Failed to read workbench task session row", e))
+        })
     }
 
     /// 把一个任务的全部会话段改挂到另一个任务（合并回去）。
     pub fn move_sessions(&self, from_task: &str, into_task: &str) -> AppResult<usize> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "UPDATE OR REPLACE workbench_task_sessions SET task_id = ?2 WHERE task_id = ?1",
-            params![from_task, into_task],
-        )
-        .map_err(|e| db_err("Failed to move workbench sessions", e))
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE OR REPLACE workbench_task_sessions SET task_id = ?2 WHERE task_id = ?1",
+                params![from_task, into_task],
+            )
+            .map_err(|e| db_err("Failed to move workbench sessions", e))
+        })
     }
 
     /// 同一任务里同一会话的相邻两段（`a.range_to == b.range_from`）拼回一段。
@@ -358,138 +364,146 @@ impl WorkbenchRepository {
         session_id: &str,
         range_from: i64,
     ) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "DELETE FROM workbench_task_sessions WHERE task_id = ?1 AND session_id = ?2 AND range_from = ?3",
-            params![task_id, session_id, range_from],
-        )
-        .map_err(|e| db_err("Failed to delete workbench session segment", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "DELETE FROM workbench_task_sessions WHERE task_id = ?1 AND session_id = ?2 AND range_from = ?3",
+                params![task_id, session_id, range_from],
+            )
+            .map_err(|e| db_err("Failed to delete workbench session segment", e))?;
+            Ok(())
+        })
     }
 
     /// 标记会话看过：更新它所有段（看过就是看过，与切段无关）。
     pub fn set_last_seen(&self, session_id: &str, at: &str) -> AppResult<usize> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "UPDATE workbench_task_sessions SET last_seen_at = ?2 WHERE session_id = ?1",
-            params![session_id, at],
-        )
-        .map_err(|e| db_err("Failed to mark workbench session seen", e))
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE workbench_task_sessions SET last_seen_at = ?2 WHERE session_id = ?1",
+                params![session_id, at],
+            )
+            .map_err(|e| db_err("Failed to mark workbench session seen", e))
+        })
     }
 
     // ============ events ============
 
     pub fn add_event(&self, event: &WorkbenchEvent) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "INSERT INTO workbench_task_events (task_id, at, kind, text, by_source, code, session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                event.task_id,
-                event.at,
-                event.kind,
-                event.text,
-                event.by,
-                event.code,
-                event.session_id,
-            ],
-        )
-        .map_err(|e| db_err("Failed to add workbench event", e))?;
-        conn.execute(
-            "DELETE FROM workbench_task_events WHERE task_id = ?1 AND id NOT IN (
-                SELECT id FROM workbench_task_events WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2
-             )",
-            params![event.task_id, MAX_EVENTS_PER_TASK],
-        )
-        .map_err(|e| db_err("Failed to trim workbench events", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO workbench_task_events (task_id, at, kind, text, by_source, code, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    event.task_id,
+                    event.at,
+                    event.kind,
+                    event.text,
+                    event.by,
+                    event.code,
+                    event.session_id,
+                ],
+            )
+            .map_err(|e| db_err("Failed to add workbench event", e))?;
+            conn.execute(
+                "DELETE FROM workbench_task_events WHERE task_id = ?1 AND id NOT IN (
+                    SELECT id FROM workbench_task_events WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2
+                 )",
+                params![event.task_id, MAX_EVENTS_PER_TASK],
+            )
+            .map_err(|e| db_err("Failed to trim workbench events", e))?;
+            Ok(())
+        })
     }
 
     /// 全部节点（按任务分组前的原始列表，时间正序）。
     pub fn list_events(&self) -> AppResult<Vec<WorkbenchEvent>> {
-        let conn = self.db.connection()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, task_id, at, kind, text, by_source, code, session_id
-                 FROM workbench_task_events ORDER BY id",
-            )
-            .map_err(|e| db_err("Failed to prepare workbench events", e))?;
-        let rows = stmt
-            .query_map([], map_event)
-            .map_err(|e| db_err("Failed to list workbench events", e))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err("Failed to read workbench event row", e))
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, task_id, at, kind, text, by_source, code, session_id
+                     FROM workbench_task_events ORDER BY id",
+                )
+                .map_err(|e| db_err("Failed to prepare workbench events", e))?;
+            let rows = stmt
+                .query_map([], map_event)
+                .map_err(|e| db_err("Failed to list workbench events", e))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| db_err("Failed to read workbench event row", e))
+        })
     }
 
     pub fn move_events(&self, from_task: &str, into_task: &str) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "UPDATE workbench_task_events SET task_id = ?2 WHERE task_id = ?1",
-            params![from_task, into_task],
-        )
-        .map_err(|e| db_err("Failed to move workbench events", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE workbench_task_events SET task_id = ?2 WHERE task_id = ?1",
+                params![from_task, into_task],
+            )
+            .map_err(|e| db_err("Failed to move workbench events", e))?;
+            Ok(())
+        })
     }
 
     // ============ digests ============
 
     pub fn upsert_digest(&self, digest: &WorkbenchDigest) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "INSERT INTO workbench_digests (task_id, session_id, source, goal, done, stopped_at,
-                needs_you, next_step, suggest_done, generated_at, input_cursor)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(task_id, session_id) DO UPDATE SET
-                source = excluded.source,
-                goal = excluded.goal,
-                done = excluded.done,
-                stopped_at = excluded.stopped_at,
-                needs_you = excluded.needs_you,
-                next_step = excluded.next_step,
-                suggest_done = excluded.suggest_done,
-                generated_at = excluded.generated_at,
-                input_cursor = excluded.input_cursor",
-            params![
-                digest.task_id,
-                digest.session_id,
-                digest.source,
-                digest.goal,
-                digest.done,
-                digest.stopped_at,
-                digest.needs_you,
-                digest.next_step,
-                digest.suggest_done as i64,
-                digest.generated_at,
-                digest.input_cursor,
-            ],
-        )
-        .map_err(|e| db_err("Failed to upsert workbench digest", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO workbench_digests (task_id, session_id, source, goal, done, stopped_at,
+                    needs_you, next_step, suggest_done, generated_at, input_cursor)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(task_id, session_id) DO UPDATE SET
+                    source = excluded.source,
+                    goal = excluded.goal,
+                    done = excluded.done,
+                    stopped_at = excluded.stopped_at,
+                    needs_you = excluded.needs_you,
+                    next_step = excluded.next_step,
+                    suggest_done = excluded.suggest_done,
+                    generated_at = excluded.generated_at,
+                    input_cursor = excluded.input_cursor",
+                params![
+                    digest.task_id,
+                    digest.session_id,
+                    digest.source,
+                    digest.goal,
+                    digest.done,
+                    digest.stopped_at,
+                    digest.needs_you,
+                    digest.next_step,
+                    digest.suggest_done as i64,
+                    digest.generated_at,
+                    digest.input_cursor,
+                ],
+            )
+            .map_err(|e| db_err("Failed to upsert workbench digest", e))?;
+            Ok(())
+        })
     }
 
     pub fn list_digests(&self) -> AppResult<Vec<WorkbenchDigest>> {
-        let conn = self.db.connection()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT task_id, session_id, source, goal, done, stopped_at, needs_you, next_step,
-                        suggest_done, generated_at, input_cursor
-                 FROM workbench_digests ORDER BY generated_at",
-            )
-            .map_err(|e| db_err("Failed to prepare workbench digests", e))?;
-        let rows = stmt
-            .query_map([], map_digest)
-            .map_err(|e| db_err("Failed to list workbench digests", e))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| db_err("Failed to read workbench digest row", e))
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_id, session_id, source, goal, done, stopped_at, needs_you, next_step,
+                            suggest_done, generated_at, input_cursor
+                     FROM workbench_digests ORDER BY generated_at",
+                )
+                .map_err(|e| db_err("Failed to prepare workbench digests", e))?;
+            let rows = stmt
+                .query_map([], map_digest)
+                .map_err(|e| db_err("Failed to list workbench digests", e))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| db_err("Failed to read workbench digest row", e))
+        })
     }
 
     pub fn delete_digests_of_task(&self, task_id: &str) -> AppResult<()> {
-        let conn = self.db.connection()?;
-        conn.execute(
-            "DELETE FROM workbench_digests WHERE task_id = ?1",
-            [task_id],
-        )
-        .map_err(|e| db_err("Failed to delete workbench digests", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "DELETE FROM workbench_digests WHERE task_id = ?1",
+                [task_id],
+            )
+            .map_err(|e| db_err("Failed to delete workbench digests", e))?;
+            Ok(())
+        })
     }
 }
