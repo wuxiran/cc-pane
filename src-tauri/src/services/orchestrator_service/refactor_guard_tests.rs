@@ -975,8 +975,18 @@ fn core_session_launch_production_is_free_of_desktop_dependencies() {
 /// src-tauri / Tauri 专属类型——它们只能经端口 trait（`LaunchSessionBackend`、
 /// `host_ports::*`、`OrchestratorUi` …）或宿主无关类型到达工具与 handler。
 /// 只给桌面用的解析器在 `DesktopLateServices`（放在 `AppState.host` 类型表里）。
+///
+/// 规则（[`desktop_type_violations`]）：类型路径里任何一段
+/// - 以 `tauri` 开头（`tauri::WebviewWindow`、`tauri_plugin_*::..`）；
+/// - 以 `Tauri` 或 `Desktop` 开头（桌面端口实现：`TauriUi`、`TauriNotifier`、`TauriSessionCreator`、
+///   `TauriBrowserControl`、`DesktopSessionBackend`、`DesktopLaunchEnvironment`、
+///   `DesktopLateServices` …）；
+/// - 或在 [`APP_STATE_FORBIDDEN_TYPES`] 里（src-tauri 服务与经 `use` 引入的 Tauri 类型）。
 const APP_STATE_FORBIDDEN_TYPES: &[&str] = &[
     "AppHandle",
+    "WebviewWindow",
+    "Webview",
+    "Window",
     "TerminalBackendState",
     "SessionCreator",
     "NotificationService",
@@ -987,12 +997,11 @@ const APP_STATE_FORBIDDEN_TYPES: &[&str] = &[
     "NotifyPopupService",
     "HeavyJobGateState",
     "HeavyCommandRecorder",
-    "DesktopLateServices",
     "BrowserTabManager",
 ];
 
-#[test]
-fn app_state_holds_no_desktop_types() {
+/// 一个字段类型里违规的路径段（空 = 合格）。
+fn desktop_type_violations(ty: &syn::Type) -> Vec<String> {
     use syn::visit::Visit;
 
     #[derive(Default)]
@@ -1004,6 +1013,62 @@ fn app_state_holds_no_desktop_types() {
         }
     }
 
+    let mut idents = Idents::default();
+    idents.visit_type(ty);
+    idents
+        .0
+        .into_iter()
+        .filter(|ident| {
+            ident.starts_with("tauri")
+                || ident.starts_with("Tauri")
+                || ident.starts_with("Desktop")
+                || APP_STATE_FORBIDDEN_TYPES.contains(&ident.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn desktop_type_rule_rejects_tauri_paths_and_desktop_adapters() {
+    let ty = |src: &str| syn::parse_str::<syn::Type>(src).expect(src);
+    for rejected in [
+        "Arc<tauri::WebviewWindow>",
+        "Arc<WebviewWindow>",
+        "tauri::AppHandle",
+        "Option<tauri_plugin_notification::NotificationBuilder>",
+        "Arc<DesktopSessionBackend>",
+        "Arc<DesktopLaunchEnvironment>",
+        "Arc<ports::TauriUi>",
+        "Arc<ports::TauriNotifier>",
+        "Arc<dyn Fn(&TauriBrowserControl) + Send>",
+        "ports::DesktopLateServices",
+        "Late<crate::services::BotMeshService>",
+        "Arc<TerminalBackendState>",
+        "HashMap<String, Arc<crate::services::HeavyJobGateState>>",
+    ] {
+        assert!(
+            !desktop_type_violations(&ty(rejected)).is_empty(),
+            "`{rejected}` 应被判违规"
+        );
+    }
+    for accepted in [
+        "Arc<dyn LaunchSessionBackend>",
+        "Arc<dyn ports::OrchestratorUi>",
+        "Late<dyn host_ports::TurnClock>",
+        "Late<cc_panes_core::services::WorkflowService>",
+        "cc_panes_orchestrator::host_ports::HostExtensions",
+        "Arc<TerminalService>",
+        "crate::services::OrchestratorToken",
+    ] {
+        assert_eq!(
+            desktop_type_violations(&ty(accepted)),
+            Vec::<String>::new(),
+            "`{accepted}` 是宿主无关类型"
+        );
+    }
+}
+
+#[test]
+fn app_state_holds_no_desktop_types() {
     let mut checked = std::collections::BTreeSet::new();
     for module in orchestrator_modules() {
         for item in &module.ast.items {
@@ -1015,20 +1080,17 @@ fn app_state_holds_no_desktop_types() {
                 continue;
             }
             for field in &item.fields {
-                let mut idents = Idents::default();
-                idents.visit_type(&field.ty);
-                for forbidden in APP_STATE_FORBIDDEN_TYPES {
-                    assert!(
-                        !idents.0.iter().any(|ident| ident == forbidden),
-                        "{name}.{} 的类型含 `{forbidden}`（{}）：桌面类型经端口 trait 进来",
-                        field
-                            .ident
-                            .as_ref()
-                            .map(ToString::to_string)
-                            .unwrap_or_default(),
-                        module.path.display()
-                    );
-                }
+                let violations = desktop_type_violations(&field.ty);
+                assert!(
+                    violations.is_empty(),
+                    "{name}.{} 的类型含 {violations:?}（{}）：桌面类型经端口 trait 进来",
+                    field
+                        .ident
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    module.path.display()
+                );
             }
             checked.insert(name);
         }

@@ -698,3 +698,70 @@ async fn desktop_late_services_live_in_host_extensions() {
         .await;
     assert!(reply.contains("ACP_HOST_UNAVAILABLE"), "{reply}");
 }
+
+/// 晚注册（正向）：桌面 Bot / Mesh 解析器在 `AppState` 建好之后才拿到服务，下一次工具调用
+/// 就能用上——`host` 里存的是解析器，不是解析结果。
+///
+/// Bot：注册前 `BOT_SERVICE_UNAVAILABLE`；注册并存一个 Bot 后，同一个 handler 的 `get_bot`
+/// 返回它。Mesh：`BotMeshService::new` 需要 `AppHandle`，单测造不出实例，这里只锁「每次调用
+/// 都经 `host` 里那份解析器现查」（注册后的成功路径与 Bot 同一套 `Late` 机制）。
+#[tokio::test]
+async fn desktop_bot_and_mesh_resolve_after_late_registration() {
+    use crate::services::{AcpChatService, BotService};
+
+    let bots: LateSlot<BotService> = LateSlot::default();
+    let mesh: LateSlot<crate::services::BotMeshService> = LateSlot::default();
+    let desktop = ports::DesktopLateServices {
+        bots: bots.late(),
+        bot_mesh: mesh.late(),
+        heavy_job_gate: ports::Late::new(|| None),
+    };
+    let app = AppState::for_test_with_late_services(
+        Arc::new(DirectiveTestBackend::default()),
+        empty_late_services(),
+        desktop,
+    );
+    assert_eq!(bots.resolutions() + mesh.resolutions(), 0, "构造不解析");
+    let handler = McpToolHandler::new(app.state.clone());
+    let get_bot = |bot: &str| -> super::super::bot_tools::McpGetBotParams {
+        serde_json::from_value(serde_json::json!({ "bot": bot })).unwrap()
+    };
+
+    let before = handler.get_bot_impl(get_bot("helper"));
+    assert!(before.contains("BOT_SERVICE_UNAVAILABLE"), "{before}");
+    assert_eq!(bots.resolutions(), 1);
+
+    let temp = tempfile::tempdir().unwrap();
+    let service = Arc::new(BotService::new(
+        temp.path().join("bots"),
+        Arc::new(AcpChatService::new(temp.path().join("agent-chats"))),
+        Arc::new(AppPaths::new(Some(
+            temp.path().to_string_lossy().into_owned(),
+        ))),
+    ));
+    let draft = super::super::bot_tools::create_draft(
+        serde_json::from_value(serde_json::json!({ "name": "helper", "engineId": "claude" }))
+            .unwrap(),
+    )
+    .unwrap();
+    let saved = service.save(draft).await.expect("save bot");
+    bots.register(service);
+
+    let after: serde_json::Value =
+        serde_json::from_str(&handler.get_bot_impl(get_bot("helper"))).expect("json");
+    assert_eq!(after["botId"], saved.id.as_str());
+    assert_eq!(after["name"], "helper");
+    assert_eq!(bots.resolutions(), 2, "每次调用现查");
+
+    for expected in 1..=2 {
+        let reply = handler
+            .list_contacts_impl(serde_json::from_value(serde_json::json!({})).unwrap())
+            .await;
+        assert!(reply.contains("ACP_HOST_UNAVAILABLE"), "{reply}");
+        assert_eq!(
+            mesh.resolutions(),
+            expected,
+            "Mesh 每次调用经 host 里的解析器现查"
+        );
+    }
+}

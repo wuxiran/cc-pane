@@ -119,6 +119,34 @@ async fn build_router_mounts_bridge_sub_routers_at_their_prefixes() {
     }
 }
 
+/// `/api/heavy-jobs` 由 `start()` 构造好放进 `BridgeSubRouters.heavy_jobs`（docs/123 S6 第二片），
+/// 经生产 `build_router`（含外层 middleware 栈）仍挂在原前缀：带令牌 `acquire` 透传；不带令牌 401；
+/// 轮换后旧令牌 401、新令牌通过（门禁与 AppState 共用同一个令牌句柄，不是快照）。
+#[tokio::test]
+async fn build_router_serves_heavy_jobs_acquire_with_auth_and_token_rotation() {
+    let app = test_app();
+    let router = test_router(app.state.clone());
+    let acquire = |token: Option<&'static str>| {
+        HttpCall::new("POST", "/api/heavy-jobs/acquire")
+            .token(token)
+            .json(serde_json::json!({ "sessionId": "s1", "cmd": "cargo build", "wait": false }))
+    };
+
+    let granted = http(&router, acquire(Some(TOKEN))).await;
+    assert_eq!(granted.status, StatusCode::OK, "{}", granted.body);
+    assert_eq!(granted.json()["outcome"], "passthrough", "{}", granted.body);
+
+    let anonymous = http(&router, acquire(None)).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    app.state.token.replace("rotated-token".to_string());
+    let stale = http(&router, acquire(Some(TOKEN))).await;
+    assert_eq!(stale.status, StatusCode::UNAUTHORIZED);
+    let fresh = http(&router, acquire(Some("rotated-token"))).await;
+    assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
+    assert_eq!(fresh.json()["outcome"], "passthrough");
+}
+
 /// REST `/api/notifications/trigger` 经路由走到通知端口：没给 source 时默认 `"api"`，
 /// 给了就原样保留；端口报错时 400 并带原错误串。
 #[tokio::test]
