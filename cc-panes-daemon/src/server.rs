@@ -4212,3 +4212,7 @@ mod tests {
 #[cfg(test)]
 #[path = "orchestrator_control_ws_tests.rs"]
 mod orchestrator_control_ws_tests;
+
+#[cfg(test)]
+#[path = "orchestrator_host_ws_tests.rs"]
+mod orchestrator_host_ws_tests;

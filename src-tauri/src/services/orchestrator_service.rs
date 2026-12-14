@@ -51,6 +51,8 @@ mod files_panes;
 mod github_tools;
 #[path = "orchestrator_service/session/history_tools.rs"]
 mod history_tools;
+#[path = "orchestrator_service/host_coordinator.rs"]
+pub(crate) mod host_coordinator;
 #[path = "orchestrator_service/session/io_tools.rs"]
 mod io_tools;
 #[path = "orchestrator_service/session/launch.rs"]
@@ -388,6 +390,8 @@ pub struct OrchestratorService {
     ai_panels: Arc<Mutex<AiPanelRegistry>>,
     /// hook 驱动状态机：进程级单例，所有 session 共享
     session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
+    /// `orchestrator.host = auto` 时的宿主协调线程（route B S8a）；默认 `desktop` 下恒为空。
+    host_coordinator: Mutex<Option<host_coordinator::CoordinatorHandle>>,
 }
 
 impl OrchestratorService {
@@ -430,7 +434,36 @@ impl OrchestratorService {
             directive_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
             ai_panels: Arc::new(Mutex::new(AiPanelRegistry::default())),
             session_state_machine: Arc::new(cc_panes_core::services::SessionStateMachine::new()),
+            host_coordinator: Mutex::new(None),
         }
+    }
+
+    /// 桌面的租约身份（与 `start()` 内 S1 租约任务同一个，协调器先拿到的租约由它续租）。
+    pub(crate) fn host_lease_owner(
+        &self,
+    ) -> cc_panes_core::models::orchestration_lease::LeaseOwner {
+        lease::desktop_lease_owner(self.started_at)
+    }
+
+    /// 采纳 manifest 里的会话 token（route B S8a）：daemon 当宿主期间写的 manifest 里的
+    /// token 才是这段时间启动的 CLI 会话拿到的值。返回是否换了。
+    pub(crate) fn adopt_manifest_token(&self, data_dir: &std::path::Path) -> bool {
+        match orchestrator_manifest::read_endpoint(data_dir) {
+            Some((_, token)) if token != self.token.current() => {
+                self.token.replace(token);
+                info!("[orchestrator] adopted the session token from the previous host's manifest");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 登记 auto 模式的宿主协调线程，`shutdown()` 时一起停。
+    pub(crate) fn set_host_coordinator(&self, handle: host_coordinator::CoordinatorHandle) {
+        *self
+            .host_coordinator
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(handle);
     }
 
     /// 获取服务器端口
@@ -458,6 +491,14 @@ impl OrchestratorService {
     }
 
     pub fn shutdown(&self) {
+        if let Some(mut coordinator) = self
+            .host_coordinator
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            coordinator.cancel();
+        }
         if let Some(cancel_tx) = self
             .cancel_tx
             .lock()

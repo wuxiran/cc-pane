@@ -137,6 +137,15 @@ impl Supervisor {
             lease_refusals: 0,
             eligible: false,
         });
+        // 在 supervisor 线程第一次判定之前就报「启动中」：桌面不能把初始的 `disabled`
+        // 误读成「daemon 不会当宿主」而抢先申请。
+        ctx.control
+            .host_link()
+            .set_detail(DaemonOrchestratorStatus {
+                enabled: true,
+                phase: HostPhase::Starting.code().to_string(),
+                ..DaemonOrchestratorStatus::default()
+            });
         Self { ctx, status }
     }
 

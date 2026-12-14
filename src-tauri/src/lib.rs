@@ -751,6 +751,120 @@ struct TerminalLifecycleEventPayload {
     exit_code: Option<i32>,
 }
 
+/// 起桌面编排监听（`OrchestratorService::start`）。默认 `desktop` 模式在 setup 里直接调；
+/// `orchestrator.host = auto` 时由宿主协调线程在桌面拿到租约后调（route B S8a）。
+fn start_desktop_orchestrator(app: &tauri::AppHandle) {
+    let orch_svc = app.state::<Arc<OrchestratorService>>();
+    let term_svc = app.state::<Arc<TerminalService>>();
+    let terminal_backend_state = app.state::<Arc<TerminalBackendState>>();
+    let session_restore_svc = app.state::<Arc<SessionRestoreService>>();
+    let prov_svc = app.state::<Arc<ProviderService>>();
+    let launch_profile_svc = app.state::<Arc<LaunchProfileService>>();
+    let shared_mcp_svc = app.state::<Arc<SharedMcpService>>();
+    let mcp_config_svc = app.state::<Arc<McpConfigService>>();
+    let proj_svc = app.state::<Arc<ProjectService>>();
+    let ws_svc_orch = app.state::<Arc<WorkspaceService>>();
+    let ssh_machine_svc = app.state::<Arc<SshMachineService>>();
+    let todo_svc = app.state::<Arc<TodoService>>();
+    let memory_svc = app.state::<Arc<MemoryService>>();
+    let tb_svc = app.state::<Arc<TaskBindingService>>();
+    let spec_svc = app.state::<Arc<SpecService>>();
+    let skill_svc = app.state::<Arc<SkillService>>();
+    let external_skill_registry = app.state::<Arc<ExternalSkillRegistry>>();
+    let lh_svc = app.state::<Arc<LaunchHistoryService>>();
+    let history_watch_manager = app.state::<Arc<HistoryWatchManager>>();
+    let notif_svc = app.state::<Arc<NotificationService>>();
+    let ccchan_svc = app.state::<Arc<CCChanService>>();
+    let settings_svc = app.state::<Arc<SettingsService>>();
+    let plan_archive_svc = app.state::<Arc<PlanArchiveService>>();
+    let runner_svc = app.state::<Arc<cc_panes_core::services::RunnerService>>();
+    let dsh_svc = app.state::<Arc<DshService>>();
+    let ai_panel_repo_state = app.state::<Arc<cc_panes_core::repository::AiPanelRepository>>();
+    let mcp_tool_call_stats_repo_state =
+        app.state::<Arc<cc_panes_core::repository::McpToolCallStatsRepository>>();
+    let turn_notify_registry_state = app.state::<Arc<services::TurnNotifyRegistry>>();
+    let start_locks = app.state::<Arc<StartLocks>>();
+    let paths = app.state::<Arc<AppPaths>>();
+    if let Err(e) = orch_svc.start(
+        term_svc.inner().clone(),
+        terminal_backend_state.inner().clone(),
+        session_restore_svc.inner().clone(),
+        prov_svc.inner().clone(),
+        launch_profile_svc.inner().clone(),
+        shared_mcp_svc.inner().clone(),
+        mcp_config_svc.inner().clone(),
+        proj_svc.inner().clone(),
+        ws_svc_orch.inner().clone(),
+        ssh_machine_svc.inner().clone(),
+        todo_svc.inner().clone(),
+        memory_svc.inner().clone(),
+        tb_svc.inner().clone(),
+        app.state::<Arc<TaskQueueService>>().inner().clone(),
+        spec_svc.inner().clone(),
+        skill_svc.inner().clone(),
+        external_skill_registry.inner().clone(),
+        lh_svc.inner().clone(),
+        history_watch_manager.inner().clone(),
+        notif_svc.inner().clone(),
+        ccchan_svc.inner().clone(),
+        settings_svc.inner().clone(),
+        plan_archive_svc.inner().clone(),
+        runner_svc.inner().clone(),
+        dsh_svc.inner().clone(),
+        ai_panel_repo_state.inner().clone(),
+        mcp_tool_call_stats_repo_state.inner().clone(),
+        turn_notify_registry_state.inner().clone(),
+        start_locks.inner().clone(),
+        app.clone(),
+        paths.inner().clone(),
+    ) {
+        error!("[orchestrator] Failed to start: {}", e);
+    }
+}
+
+/// `orchestrator.host = auto`：daemon 可能是编排宿主。起协调线程，租约空出来（且 daemon
+/// 不会接）时桌面再申请租约、采纳 manifest token、起编排监听（docs/123 §3.4）。
+fn coordinate_orchestrator_host(app: &tauri::AppHandle) {
+    use services::orchestrator_service::host_coordinator;
+    let orch_svc = app.state::<Arc<OrchestratorService>>().inner().clone();
+    let repo = (*app
+        .state::<Arc<cc_panes_core::repository::LeaseRepository>>()
+        .inner()
+        .clone())
+    .clone();
+    let backend = app.state::<Arc<TerminalBackendState>>().inner().clone();
+    let data_dir = app.state::<Arc<AppPaths>>().data_dir().to_path_buf();
+    let world = host_coordinator::DesktopWorld {
+        lease: Arc::new(cc_panes_core::services::LeaseService::new(
+            repo.clone(),
+            orch_svc.host_lease_owner(),
+        )),
+        repo,
+        daemon_status: Box::new(move || {
+            backend
+                .daemon_client()
+                .map(|client| client.status().map_err(|error| error.to_string()))
+        }),
+    };
+    let starter = {
+        let app = app.clone();
+        let orch_svc = orch_svc.clone();
+        move || {
+            orch_svc.adopt_manifest_token(&data_dir);
+            start_desktop_orchestrator(&app);
+        }
+    };
+    info!("[orchestrator] orchestrator.host = auto: coordinating the host role with the daemon");
+    match host_coordinator::spawn(Box::new(world), Box::new(starter)) {
+        Ok(handle) => orch_svc.set_host_coordinator(handle),
+        Err(error) => {
+            // 起不了协调线程：退回桌面默认行为（立即起），不让编排面消失。
+            error!("[orchestrator] host coordinator could not start ({error}); starting directly");
+            start_desktop_orchestrator(app);
+        }
+    }
+}
+
 /// Keep TaskBinding terminal outcomes durable even while the frontend is not
 /// listening. `session-killed` intentionally uses -1 because that event has
 /// no process exit code; a later terminal-exit event can replace it.
@@ -3099,69 +3213,15 @@ pub fn run() {
                 let orch_svc = app.state::<Arc<OrchestratorService>>();
                 let term_svc = app.state::<Arc<TerminalService>>();
                 let terminal_backend_state = app.state::<Arc<TerminalBackendState>>();
-                let session_restore_svc = app.state::<Arc<SessionRestoreService>>();
-                let prov_svc = app.state::<Arc<ProviderService>>();
-                let launch_profile_svc = app.state::<Arc<LaunchProfileService>>();
-                let shared_mcp_svc = app.state::<Arc<SharedMcpService>>();
-                let mcp_config_svc = app.state::<Arc<McpConfigService>>();
-                let proj_svc = app.state::<Arc<ProjectService>>();
-                let ws_svc_orch = app.state::<Arc<WorkspaceService>>();
-                let ssh_machine_svc = app.state::<Arc<SshMachineService>>();
-                let todo_svc = app.state::<Arc<TodoService>>();
-                let memory_svc = app.state::<Arc<MemoryService>>();
                 let tb_svc = app.state::<Arc<TaskBindingService>>();
-                let spec_svc = app.state::<Arc<SpecService>>();
-                let skill_svc = app.state::<Arc<SkillService>>();
-                let external_skill_registry = app.state::<Arc<ExternalSkillRegistry>>();
                 let lh_svc = app.state::<Arc<LaunchHistoryService>>();
-                let history_watch_manager = app.state::<Arc<HistoryWatchManager>>();
-                let notif_svc = app.state::<Arc<NotificationService>>();
-                let ccchan_svc = app.state::<Arc<CCChanService>>();
                 let settings_svc = app.state::<Arc<SettingsService>>();
-                let plan_archive_svc = app.state::<Arc<PlanArchiveService>>();
-                let runner_svc = app.state::<Arc<cc_panes_core::services::RunnerService>>();
-                let dsh_svc = app.state::<Arc<DshService>>();
-                let ai_panel_repo_state =
-                    app.state::<Arc<cc_panes_core::repository::AiPanelRepository>>();
-                let mcp_tool_call_stats_repo_state =
-                    app.state::<Arc<cc_panes_core::repository::McpToolCallStatsRepository>>();
                 let turn_notify_registry_state = app.state::<Arc<services::TurnNotifyRegistry>>();
-                let start_locks = app.state::<Arc<StartLocks>>();
-                let paths = app.state::<Arc<AppPaths>>();
-                if let Err(e) = orch_svc.start(
-                    term_svc.inner().clone(),
-                    terminal_backend_state.inner().clone(),
-                    session_restore_svc.inner().clone(),
-                    prov_svc.inner().clone(),
-                    launch_profile_svc.inner().clone(),
-                    shared_mcp_svc.inner().clone(),
-                    mcp_config_svc.inner().clone(),
-                    proj_svc.inner().clone(),
-                    ws_svc_orch.inner().clone(),
-                    ssh_machine_svc.inner().clone(),
-                    todo_svc.inner().clone(),
-                    memory_svc.inner().clone(),
-                    tb_svc.inner().clone(),
-                    app.state::<Arc<TaskQueueService>>().inner().clone(),
-                    spec_svc.inner().clone(),
-                    skill_svc.inner().clone(),
-                    external_skill_registry.inner().clone(),
-                    lh_svc.inner().clone(),
-                    history_watch_manager.inner().clone(),
-                    notif_svc.inner().clone(),
-                    ccchan_svc.inner().clone(),
-                    settings_svc.inner().clone(),
-                    plan_archive_svc.inner().clone(),
-                    runner_svc.inner().clone(),
-                    dsh_svc.inner().clone(),
-                    ai_panel_repo_state.inner().clone(),
-                    mcp_tool_call_stats_repo_state.inner().clone(),
-                    turn_notify_registry_state.inner().clone(),
-                    start_locks.inner().clone(),
-                    app.handle().clone(),
-                    paths.inner().clone(),
-                ) {
-                    error!("[orchestrator] Failed to start: {}", e);
+                // route B S8a：默认 `desktop` 照旧立即起；`auto` 先看租约（daemon 可能是宿主）。
+                if settings_svc.get_settings().orchestrator.desktop_is_host() {
+                    start_desktop_orchestrator(app.handle());
+                } else {
+                    coordinate_orchestrator_host(app.handle());
                 }
                 // 注入 Orchestrator 连接信息到 TerminalService
                 if let Some(port) = orch_svc.port() {

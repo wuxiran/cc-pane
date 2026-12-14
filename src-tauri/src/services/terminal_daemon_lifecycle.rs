@@ -318,6 +318,8 @@ fn start_daemon_process(
         // 与 data_dir/config.toml 不是同一份；显式传给 daemon 保证设置热重读一致。
         .arg("--config-path")
         .arg(config_path)
+        // route B S8a：只有 `orchestrator.host = auto` 才带宿主参数；默认 `desktop` 不加任何参数。
+        .args(orchestrator_host_args(config_path))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -346,6 +348,36 @@ fn start_daemon_process(
 
     info!(binary = %daemon_binary.display(), "terminal daemon start requested");
     Ok(())
+}
+
+/// daemon 的编排宿主参数（docs/123 §3.2）。默认 `desktop` 返回空：daemon 命令行与之前逐字节相同。
+fn orchestrator_host_args(config_path: &Path) -> Vec<String> {
+    let settings =
+        cc_panes_core::services::SettingsService::new_with_config_path(config_path.to_path_buf())
+            .get_settings()
+            .orchestrator;
+    let port_env =
+        std::env::var(cc_panes_core::utils::orchestrator_manifest::ORCHESTRATOR_PORT_ENV).ok();
+    orchestrator_host_args_for(&settings, port_env.as_deref())
+}
+
+fn orchestrator_host_args_for(
+    settings: &cc_panes_core::models::orchestrator_settings::OrchestratorSettings,
+    port_env: Option<&str>,
+) -> Vec<String> {
+    if settings.desktop_is_host() {
+        return Vec::new();
+    }
+    // 与桌面 `decide_port` 同一套规则：逃生阀非法时退回固定端口。
+    let port = cc_panes_core::utils::orchestrator_manifest::resolve_orchestrator_port(port_env)
+        .unwrap_or(cc_panes_core::utils::orchestrator_manifest::ORCHESTRATOR_FIXED_PORT);
+    vec![
+        "--orchestrator-host".to_string(),
+        "--orchestrator-port".to_string(),
+        port.to_string(),
+        "--orchestrator-bind-mode".to_string(),
+        settings.bind_mode.clone(),
+    ]
 }
 
 fn wait_for_manifest(manifest_path: &Path, timeout: Duration) -> AppResult<TerminalDaemonClient> {
@@ -455,6 +487,49 @@ fn daemon_binary_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orchestrator_host_args_are_empty_unless_the_switch_is_auto() {
+        use cc_panes_core::models::orchestrator_settings::{
+            resolve_orchestrator_host_mode, OrchestratorHostMode,
+        };
+        let mut settings =
+            cc_panes_core::models::orchestrator_settings::OrchestratorSettings::default();
+        // The env override is process-global; only assert the auto branch when it agrees.
+        let env =
+            std::env::var(cc_panes_core::models::orchestrator_settings::ORCHESTRATOR_HOST_ENV).ok();
+        if resolve_orchestrator_host_mode(&settings.host, env.as_deref())
+            == OrchestratorHostMode::Desktop
+        {
+            assert!(orchestrator_host_args_for(&settings, None).is_empty());
+        }
+        settings.host = "auto".to_string();
+        settings.bind_mode = "loopback".to_string();
+        if resolve_orchestrator_host_mode(&settings.host, env.as_deref())
+            == OrchestratorHostMode::Auto
+        {
+            let fixed = cc_panes_core::utils::orchestrator_manifest::ORCHESTRATOR_FIXED_PORT;
+            assert_eq!(
+                orchestrator_host_args_for(&settings, None),
+                vec![
+                    "--orchestrator-host".to_string(),
+                    "--orchestrator-port".to_string(),
+                    fixed.to_string(),
+                    "--orchestrator-bind-mode".to_string(),
+                    "loopback".to_string(),
+                ]
+            );
+            assert_eq!(
+                orchestrator_host_args_for(&settings, Some("40001"))[2],
+                "40001"
+            );
+            assert_eq!(
+                orchestrator_host_args_for(&settings, Some("0"))[2],
+                fixed.to_string(),
+                "an invalid escape hatch falls back to the fixed port"
+            );
+        }
+    }
 
     #[test]
     fn daemon_upgrade_compares_binary_identity_and_preserves_live_clients() {

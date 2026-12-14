@@ -998,3 +998,17 @@ async fn a_drain_that_times_out_releases_unclean() {
     );
     drop(stuck);
 }
+
+/// 桌面读 `/api/daemon/status` 决定要不要等 daemon：supervisor 一建好（第一次判定之前）
+/// 就必须报「启动中」，不能还是初始的 `disabled`。current_thread 运行时里 spawn 出去的
+/// 任务在测试第一次 await 之前不会跑，所以这里读到的就是 `Supervisor::new` 留下的值。
+#[tokio::test]
+async fn the_status_says_starting_before_the_first_decision() {
+    let env = Env::new();
+    let running = spawn(&env);
+    let detail = running.control.host_link().detail();
+    assert!(detail.enabled);
+    assert_eq!(detail.phase, "starting");
+    assert!(!detail.host);
+    stop(running).await;
+}
