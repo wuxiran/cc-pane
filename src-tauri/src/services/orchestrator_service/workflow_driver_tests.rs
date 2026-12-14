@@ -314,6 +314,8 @@ async fn dispatch_failure_fails_the_task_stage_workflow_and_owned_parent() {
     let d = driver_app();
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
+    // 先让驱动器进入空闲等待：否则启动扫描与创建唤醒会把工作流排两次，掩盖缺失的失败唤醒。
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let wf = d
         .create(json!({ "stages": [{ "key": "s", "tasks": [
             { "key": "bad", "prompt": "x", "permissionMode": "bogus-mode" },

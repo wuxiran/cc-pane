@@ -478,6 +478,9 @@ async fn dispatch_failure_fails_the_workflow_and_owned_parent_through_the_loop()
     let f = fixture();
     f.fail_dispatch("bad", "no runtime");
     let (cancel, handle) = f.spawn();
+    // Let the driver reach its idle wait first; otherwise the startup scan and the
+    // creation wake-up queue the workflow twice and mask a missing failure wake-up.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let wf = f.create(
         true,
         "Fails",
