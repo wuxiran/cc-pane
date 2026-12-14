@@ -17,14 +17,14 @@ pub(super) fn parse_provider_selection(
 /// caller_launch_id 由 MCP URL query 注入；外部 Claude Code 或 REST 直连时为
 /// None，结果落到顶层。launch_task、open_terminal_tab 与派发归属共用。
 pub(super) fn resolve_parent_session(
-    state: &AppState,
+    sessions: &dyn LaunchSessionBackend,
+    launch_history_service: &LaunchHistoryService,
     caller_launch_id: Option<String>,
 ) -> Option<String> {
     let caller_launch_id = caller_launch_id?;
     // daemon 模式下会话建在 daemon 进程，必须走 backend 反查；失败再退回
     // launch_history DB（跨进程持久，但异步 backfill 可能尚未落库）。
-    if let Some(session_id) = state
-        .terminal_backend
+    if let Some(session_id) = sessions
         .backend()
         .find_session_id_by_launch_id(&caller_launch_id)
         .ok()
@@ -33,10 +33,7 @@ pub(super) fn resolve_parent_session(
         return Some(session_id);
     }
 
-    match state
-        .launch_history_service
-        .find_by_launch_id(&caller_launch_id)
-    {
+    match launch_history_service.find_by_launch_id(&caller_launch_id) {
         Ok(Some(rec)) => rec.pty_session_id,
         Ok(None) => {
             debug!(
@@ -57,8 +54,12 @@ pub(super) fn resolve_parent_session(
 }
 
 /// 记录 `launching` 任务状态（`get_task_status(taskId)` / `/api/task-status` 的数据源）并清理旧任务。
-pub(super) fn record_launching_task(state: &AppState, task_id: &str, session_id: &str) {
-    let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
+pub(super) fn record_launching_task(
+    tasks: &Mutex<HashMap<String, TaskStatus>>,
+    task_id: &str,
+    session_id: &str,
+) {
+    let mut tasks = tasks.lock().unwrap_or_else(|e| e.into_inner());
     cleanup_stale_tasks(&mut tasks);
     tasks.insert(
         task_id.to_string(),
@@ -78,12 +79,16 @@ impl McpToolHandler {
         &self,
         caller_launch_id: Option<String>,
     ) -> Option<String> {
-        resolve_parent_session(&self.state, caller_launch_id)
+        resolve_parent_session(
+            &DesktopSessionBackend::from_app_state(&self.state),
+            &self.state.launch_history_service,
+            caller_launch_id,
+        )
     }
 
     /// 见 [`record_launching_task`]。
     pub(super) fn record_launching_task(&self, task_id: &str, session_id: &str) {
-        record_launching_task(&self.state, task_id, session_id);
+        record_launching_task(&self.state.tasks, task_id, session_id);
     }
 }
 
@@ -108,7 +113,7 @@ impl McpToolHandler {
         // 在写 MCP URL 时附带）。读不到时调用方可能不是 cc-pane 启动的 Claude（外部
         // claude code、REST、测试），此时父信息留空 → 顶层编号。
         let caller_launch_id = caller_launch_id_from_extensions(&extensions);
-        match LaunchService::new(&self.state)
+        match desktop_launch_service(&self.state)
             .launch(LaunchSpec::from_mcp(params, caller_launch_id))
             .await
         {
@@ -118,29 +123,26 @@ impl McpToolHandler {
     }
 }
 
-pub(super) async fn create_launch_session(
-    terminal_backend: Arc<TerminalBackendState>,
+pub(super) async fn launch_session(
+    sessions: Arc<dyn LaunchSessionBackend>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    session_creator: Arc<dyn SessionCreator>,
     mut request: CoreCreateSessionRequest,
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
 ) -> std::result::Result<(String, Option<String>, ResolvedLaunchProvider), String> {
-    let (session_id, _, _, resolved_model_id, resolved_provider) =
-        create_backend_session_with_deadline(
-            terminal_backend.clone(),
-            session_restore_service.clone(),
-            session_creator.clone(),
-            request.clone(),
-        )
-        .await?;
+    let (session_id, _, _, resolved_model_id, resolved_provider) = create_session_with_deadline(
+        sessions.clone(),
+        session_restore_service.clone(),
+        request.clone(),
+    )
+    .await?;
 
     let Some(prompt) = deferred_prompt else {
         return Ok((session_id, resolved_model_id, resolved_provider));
     };
 
-    if wait_for_paste_ready(terminal_backend.clone(), &session_id, ready_timeout).await? {
-        submit_text_to_session(terminal_backend.backend(), &session_id, &prompt)
+    if wait_for_paste_ready(sessions.as_ref(), &session_id, ready_timeout).await? {
+        submit_text_to_session(sessions.backend(), &session_id, &prompt)
             .await
             .map_err(|error| error.to_string())?;
         return Ok((session_id, resolved_model_id, resolved_provider));
@@ -152,20 +154,14 @@ pub(super) async fn create_launch_session(
         "paste readiness timed out; restarting launch with positional prompt"
     );
     let stale_session_id = session_id.clone();
-    backend_call_for_state(terminal_backend.clone(), move |backend| {
+    blocking_backend_call(sessions.backend(), move |backend| {
         backend.kill(&stale_session_id)
     })
     .await?;
 
     request.initial_prompt = Some(prompt);
     let (session_id, _, _, resolved_model_id, resolved_provider) =
-        create_backend_session_with_deadline(
-            terminal_backend,
-            session_restore_service,
-            session_creator,
-            request,
-        )
-        .await?;
+        create_session_with_deadline(sessions, session_restore_service, request).await?;
     Ok((session_id, resolved_model_id, resolved_provider))
 }
 
@@ -180,10 +176,9 @@ pub(super) struct ResolvedLaunchProvider {
 
 /// 所有 orchestrator 侧的会话创建都汇到这里（launch_task 两次创建路径 + runner），
 /// 因此出生凭证落库也放在这一层的成功出口——上层任何新增调用点自动获得凭证。
-pub(super) async fn create_backend_session_with_deadline(
-    terminal_backend: Arc<TerminalBackendState>,
+pub(super) async fn create_session_with_deadline(
+    sessions: Arc<dyn LaunchSessionBackend>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    session_creator: Arc<dyn SessionCreator>,
     request: CoreCreateSessionRequest,
 ) -> std::result::Result<
     (
@@ -197,10 +192,10 @@ pub(super) async fn create_backend_session_with_deadline(
 > {
     let launch_id = request.launch_id.clone();
     let mut observation_request = request.clone();
-    let recover_state = terminal_backend.clone();
+    let creator = sessions.clone();
     let mut create_task = tokio::task::spawn_blocking(move || {
-        session_creator
-            .create_session(&recover_state, request)
+        creator
+            .create_session(request)
             .map(|created| {
                 (
                     created.session_id,
@@ -262,7 +257,7 @@ pub(super) async fn create_backend_session_with_deadline(
         }
         Err(_) => {
             if let Some(launch_id) = launch_id {
-                let cancel_backend = terminal_backend.backend();
+                let cancel_backend = sessions.backend();
                 tokio::spawn(async move {
                     let _ = tokio::task::spawn_blocking(move || {
                         cancel_backend.cancel_launch(&launch_id)

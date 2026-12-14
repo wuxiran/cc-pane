@@ -58,6 +58,8 @@ mod launch;
 #[cfg(test)]
 #[path = "orchestrator_service/session/launch_paths_tests.rs"]
 mod launch_paths_tests;
+#[path = "orchestrator_service/session/launch_ports.rs"]
+mod launch_ports;
 #[path = "orchestrator_service/admin/launch_profile_tools.rs"]
 mod launch_profile_tools;
 #[path = "orchestrator_service/session/launch_prompt.rs"]
@@ -183,6 +185,7 @@ mod workflow_tools;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use dispatch::*;
 use launch::*;
+use launch_ports::*;
 use launch_prompt::*;
 use launch_service::*;
 use launch_spec::*;
@@ -744,8 +747,17 @@ fn mark_project_path_seen(seen: &mut HashSet<String>, path: &str) -> bool {
 
 /// 检查项目路径是否在已注册列表中（DB 项目 + 工作空间项目）
 fn is_project_registered(state: &AppState, path: &str) -> bool {
+    project_path_is_registered(&state.project_service, &state.workspace_service, path)
+}
+
+/// 见 [`is_project_registered`]；启动管线只拿到这两个服务。
+fn project_path_is_registered(
+    project_service: &ProjectService,
+    workspace_service: &WorkspaceService,
+    path: &str,
+) -> bool {
     // 1. 查 DB projects 表
-    if let Ok(projects) = state.project_service.list_projects() {
+    if let Ok(projects) = project_service.list_projects() {
         if projects
             .iter()
             .any(|p| registered_path_matches(&p.path, path))
@@ -755,7 +767,7 @@ fn is_project_registered(state: &AppState, path: &str) -> bool {
     }
 
     // 2. 查工作空间项目
-    if let Ok(workspaces) = state.workspace_service.list_workspaces() {
+    if let Ok(workspaces) = workspace_service.list_workspaces() {
         for ws in &workspaces {
             if ws
                 .projects

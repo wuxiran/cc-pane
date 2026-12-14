@@ -408,12 +408,11 @@ pub(super) fn select_launch_runtime_kind(
 
 /// 分叉必须在源会话所在的环境里启动：CLI 是到当前环境的会话库里按 ID 找历史的。
 pub(super) fn validate_fork_runtime(
-    state: &AppState,
+    launch_history_service: &LaunchHistoryService,
     fork_session_id: &str,
     runtime: &ResolvedLaunchRuntime,
 ) -> std::result::Result<(), String> {
-    let source_runtime = state
-        .launch_history_service
+    let source_runtime = launch_history_service
         .find_by_resume_session_id(fork_session_id)
         .ok()
         .flatten()
@@ -449,11 +448,10 @@ pub(super) fn resolve_launch_runtime(
     cli_tool: Option<&str>,
     requested_runtime: Option<&str>,
     resume_id: Option<&str>,
-    state: &AppState,
+    ctx: &LaunchCtx,
 ) -> std::result::Result<ResolvedLaunchRuntime, String> {
     let effective_cli = effective_cli_default_key(cli_tool);
-    let workspace =
-        find_workspace_for_launch(project_path, workspace_name, &state.workspace_service);
+    let workspace = find_workspace_for_launch(project_path, workspace_name, &ctx.workspace_service);
     let explicit_runtime = requested_runtime
         .map(str::trim)
         .filter(|runtime| !runtime.is_empty())
@@ -462,8 +460,7 @@ pub(super) fn resolve_launch_runtime(
     // 源会话（resume / fork 的来源）的启动记录：没显式指定环境时它决定环境；
     // 指定了 wsl 时它仍然决定发行版——会话库在记录的那个发行版里。
     let history_record = resume_id.and_then(|id| {
-        state
-            .launch_history_service
+        ctx.launch_history_service
             .find_by_resume_session_id(id)
             .ok()
             .flatten()
@@ -550,7 +547,7 @@ pub(super) fn resolve_launch_runtime(
 
     let ssh = if kind == LaunchRuntimeKind::Ssh {
         let resolved =
-            resolve_ssh_launch_info(project_path, workspace.as_ref(), &state.ssh_machine_service);
+            resolve_ssh_launch_info(project_path, workspace.as_ref(), &ctx.ssh_machine_service);
         if resolved.is_none() {
             return Err(match source {
                 "explicit" => {

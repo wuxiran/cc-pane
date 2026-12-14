@@ -314,10 +314,14 @@ impl McpToolHandler {
                 .resume_id
                 .as_deref()
                 .or(plan.envelope.fork_session_id.as_deref()),
-            &self.state,
+            &LaunchCtx::from(&self.state),
         )?;
         if let Some(fork_session_id) = plan.envelope.fork_session_id.as_deref() {
-            validate_fork_runtime(&self.state, fork_session_id, &runtime)?;
+            validate_fork_runtime(
+                &self.state.launch_history_service,
+                fork_session_id,
+                &runtime,
+            )?;
         }
         let launch_profile_id = resolve_orchestrator_launch_profile(
             &self.state.launch_profile_service,
@@ -478,17 +482,15 @@ impl McpToolHandler {
 /// very short-lived worker could emit `terminal-exit` while its durable
 /// binding still had no session id.
 pub(super) fn mark_dispatch_binding_started(
-    state: &AppState,
+    task_binding_service: &crate::services::TaskBindingService,
     binding_id: &str,
     session_id: &str,
 ) -> std::result::Result<TaskBinding, String> {
-    let existing = state
-        .task_binding_service
+    let existing = task_binding_service
         .get(binding_id)
         .map_err(|error| format!("查询任务派发绑定失败: {}", error))?
         .ok_or_else(|| format!("TaskBinding '{}' 不存在", binding_id))?;
-    state
-        .task_binding_service
+    task_binding_service
         .update(
             binding_id,
             UpdateTaskBindingRequest {

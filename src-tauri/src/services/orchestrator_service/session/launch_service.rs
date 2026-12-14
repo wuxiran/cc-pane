@@ -14,36 +14,10 @@
 //!   只有 REST 有 `workspacePath`（这些字段在另一侧的 spec 里恒为空）。
 use super::*;
 
-// ---- 步骤轨迹（只在测试构建里记录）----
-// 回放账号、解析工作空间、提前挂派发绑定、建会话成功日志这几步彼此没有可观测的副作用，
-// 顺序却是合并前就有的约束（见 `launch_paths_tests` 的顺序测试）。测试构建里按调用顺序
-// 记进线程局部轨迹；生产构建里 `trace_step` 是空函数。
-
-#[cfg(test)]
-thread_local! {
-    static LAUNCH_STEP_TRACE: std::cell::RefCell<Vec<&'static str>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn trace_step(step: &'static str) {
-    LAUNCH_STEP_TRACE.with(|trace| trace.borrow_mut().push(step));
-}
-
-#[cfg(not(test))]
-#[inline(always)]
-fn trace_step(_step: &'static str) {}
-
-/// 取走并清空当前线程的步骤轨迹。
-#[cfg(test)]
-pub(super) fn take_launch_step_trace() -> Vec<&'static str> {
-    LAUNCH_STEP_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
-}
-
 /// 建会话成功日志。放在提前挂派发绑定之后（见 `LaunchService::record`）。
-fn log_session_created(surface: LaunchSurface, session_id: &str) {
+fn log_session_created(env: &dyn LaunchEnvironment, surface: LaunchSurface, session_id: &str) {
     info!(surface = surface.log_tag(), session_id = %session_id, "launch_task session created");
-    trace_step("log_session_created");
+    env.observe_step("log_session_created");
 }
 
 /// 校验通过后解析出的启动计划。
@@ -75,7 +49,7 @@ struct CreatedLaunch {
 }
 
 /// 校验请求形状并规范化 fork / resume id。两个入口的检查顺序相同（REST 的 spec 没有 fork）。
-fn validate_launch_spec(state: &AppState, spec: &mut LaunchSpec) -> Result<(), LaunchError> {
+fn validate_launch_spec(ctx: &LaunchCtx, spec: &mut LaunchSpec) -> Result<(), LaunchError> {
     if spec.prompt.is_some() && spec.resume_id.is_some() && !spec.allow_resume_with_prompt {
         return Err(LaunchError::PromptAndResume);
     }
@@ -109,7 +83,11 @@ fn validate_launch_spec(state: &AppState, spec: &mut LaunchSpec) -> Result<(), L
         *resume_id = resume_id.trim().to_string();
     }
     // 白名单校验（DB 项目 + 工作空间项目）
-    if !is_project_registered(state, &spec.project_path) {
+    if !project_path_is_registered(
+        &ctx.project_service,
+        &ctx.workspace_service,
+        &spec.project_path,
+    ) {
         return Err(LaunchError::ProjectNotRegistered(spec.project_path.clone()));
     }
     Ok(())
@@ -119,15 +97,12 @@ fn validate_launch_spec(state: &AppState, spec: &mut LaunchSpec) -> Result<(), L
 /// 先报哪个：REST 按 cliTool → providerSelection → permissionMode，MCP 按
 /// permissionMode → providerSelection → cliTool（合并前两边的代码顺序）。
 fn parse_launch_choices(
-    state: &AppState,
+    ctx: &LaunchCtx,
     spec: &LaunchSpec,
 ) -> Result<(CliTool, LaunchProviderSelection, Option<bool>), LaunchError> {
     let cli_tool = || {
-        parse_launch_cli_tool(
-            state.local_terminal_service.cli_registry(),
-            spec.cli_tool.as_deref(),
-        )
-        .map_err(LaunchError::Invalid)
+        parse_launch_cli_tool(&ctx.cli_registry, spec.cli_tool.as_deref())
+            .map_err(LaunchError::Invalid)
     };
     let selection = || {
         parse_provider_selection(spec.provider_selection.as_deref()).map_err(LaunchError::Invalid)
@@ -149,22 +124,28 @@ fn parse_launch_choices(
     }
 }
 
-/// 统一启动管线；见模块文档。持有 `AppState` 的引用，不拷贝。
-pub(super) struct LaunchService<'a> {
-    state: &'a AppState,
+/// 统一启动管线；见模块文档。共享服务在 [`LaunchCtx`]（只克隆 `Arc`），进程相关的能力
+/// （建会话、backfill、前端通告）经 [`LaunchEnvironment`] 端口。
+pub(super) struct LaunchService {
+    ctx: LaunchCtx,
+    env: Arc<dyn LaunchEnvironment>,
 }
 
-impl<'a> LaunchService<'a> {
-    pub(super) fn new(state: &'a AppState) -> Self {
-        Self { state }
+impl LaunchService {
+    pub(super) fn new(ctx: LaunchCtx, env: Arc<dyn LaunchEnvironment>) -> Self {
+        Self { ctx, env }
     }
 
     pub(super) async fn launch(&self, mut spec: LaunchSpec) -> Result<LaunchOutcome, LaunchError> {
-        validate_launch_spec(self.state, &mut spec)?;
+        validate_launch_spec(&self.ctx, &mut spec)?;
         let plan = self.plan(&mut spec)?;
         let created = self.create(&spec, &plan).await?;
         let degraded_notice = self.record(&spec, &plan, &created);
-        let parent_session_id = resolve_parent_session(self.state, spec.caller_launch_id.clone());
+        let parent_session_id = resolve_parent_session(
+            self.env.as_ref(),
+            &self.ctx.launch_history_service,
+            spec.caller_launch_id.clone(),
+        );
         self.announce(&spec, &plan, &created, parent_session_id);
         Ok(LaunchOutcome {
             task_id: plan.task_id,
@@ -194,7 +175,7 @@ impl<'a> LaunchService<'a> {
             } else {
                 prompt
             },
-            self.state.terminal_backend.kind(),
+            self.env.backend_kind(),
         )
     }
 
@@ -206,9 +187,9 @@ impl<'a> LaunchService<'a> {
         source_session_id: Option<&str>,
         provider_selection: LaunchProviderSelection,
     ) {
-        trace_step("replay_account");
+        self.env.observe_step("replay_account");
         replay_account::replay_recorded_account(
-            &self.state.launch_history_service,
+            &self.ctx.launch_history_service,
             source_session_id,
             provider_selection,
             &mut spec.provider_id,
@@ -218,18 +199,18 @@ impl<'a> LaunchService<'a> {
 
     /// 工作空间和项目绑定由共享解析器决定；Provider、模型和推理强度仍由 TerminalService 解析。
     fn resolve_context(&self, spec: &LaunchSpec) -> ProjectLaunchContext {
-        trace_step("resolve_context");
+        self.env.observe_step("resolve_context");
         resolve_project_launch_context(
             &spec.project_path,
             spec.workspace_name.as_deref(),
             spec.profile_id.as_deref(),
-            &self.state.workspace_service,
+            &self.ctx.workspace_service,
         )
     }
 
     fn plan(&self, spec: &mut LaunchSpec) -> Result<LaunchPlan, LaunchError> {
-        let state = self.state;
-        let (cli_tool, provider_selection, yolo_mode) = parse_launch_choices(state, spec)?;
+        let ctx = &self.ctx;
+        let (cli_tool, provider_selection, yolo_mode) = parse_launch_choices(ctx, spec)?;
         let source_session_id = spec.source_session_id().map(str::to_string);
         // 账号回放（读 launch_history）与工作空间解析（读工作空间配置）的先后保持合并前
         // 各自的顺序：REST 先回放后解析，MCP 先解析后回放。
@@ -261,7 +242,7 @@ impl<'a> LaunchService<'a> {
             Some(cli_tool.as_id()),
             spec.runtime_kind.as_deref(),
             source_session_id.as_deref(),
-            state,
+            ctx,
         )
         .map_err(LaunchError::Invalid)?;
         let launch_cwd =
@@ -273,13 +254,12 @@ impl<'a> LaunchService<'a> {
             None => self.prepare_prompt(spec, &task_id),
         };
         let launch_profile_id = resolve_orchestrator_launch_profile(
-            &state.launch_profile_service,
+            &ctx.launch_profile_service,
             context.launch_profile_id.as_deref(),
             cli_tool.as_id(),
             runtime.kind.as_str(),
             yolo_mode,
-            state
-                .settings_service
+            ctx.settings_service
                 .get_settings()
                 .orchestrator
                 .allow_mcp_yolo_profiles,
@@ -315,7 +295,7 @@ impl<'a> LaunchService<'a> {
         if !cc_cli_adapters::supports_session_fork(cli_tool.as_id()) {
             return Err(LaunchError::ForkUnsupported(cli_tool.as_id().to_string()));
         }
-        validate_fork_runtime(self.state, &fork_session_id, runtime)
+        validate_fork_runtime(&self.ctx.launch_history_service, &fork_session_id, runtime)
             .map_err(LaunchError::Invalid)?;
         let options = spec.adapter_options.get_or_insert_with(HashMap::new);
         options.insert(
@@ -376,10 +356,9 @@ impl<'a> LaunchService<'a> {
         };
         apply_project_launch_context_to_request(&mut create_request, &plan.context);
         create_request.launch_profile_id = plan.launch_profile_id.clone();
-        match create_launch_session_with_backfill_start(
-            self.state.terminal_backend.clone(),
-            Some(self.state.session_restore_service.clone()),
-            self.state.session_creator.clone(),
+        match launch_session_with_backfill_start(
+            self.env.clone(),
+            Some(self.ctx.session_restore_service.clone()),
             create_request,
             plan.prompt.deferred_prompt.clone(),
             PASTE_READY_WAIT_TIMEOUT,
@@ -412,13 +391,15 @@ impl<'a> LaunchService<'a> {
         plan: &LaunchPlan,
         created: &CreatedLaunch,
     ) -> Option<String> {
-        let state = self.state;
+        let ctx = &self.ctx;
         let session_id = created.session_id.as_str();
         // 派发绑定先挂上会话：极短命的 worker 可能在 dispatch_task 最终回写之前就 terminal-exit。
         // dispatch_task 的最终回写仍会写完整信封，这里只是更早的一次。
         if let Some(binding_id) = spec.dispatch_binding_id.as_deref() {
-            trace_step("attach_dispatch_binding");
-            if let Err(error) = mark_dispatch_binding_started(state, binding_id, session_id) {
+            self.env.observe_step("attach_dispatch_binding");
+            if let Err(error) =
+                mark_dispatch_binding_started(&ctx.task_binding_service, binding_id, session_id)
+            {
                 warn!(
                     binding_id,
                     session_id,
@@ -429,8 +410,8 @@ impl<'a> LaunchService<'a> {
         }
         // 成功日志放在提前挂会话之后：不在建会话与挂绑定之间多插一步同步工作，
         // 免得拉长极短命 worker 的 terminal-exit 竞态窗口。
-        log_session_created(spec.surface, session_id);
-        if let Err(error) = state
+        log_session_created(self.env.as_ref(), spec.surface, session_id);
+        if let Err(error) = ctx
             .history_watch_manager
             .on_session_created(session_id, &spec.project_path)
         {
@@ -446,7 +427,7 @@ impl<'a> LaunchService<'a> {
             LaunchSurface::Rest => {
                 // launch_history 回写（含已知 resume id 直落 + 失败降级说明），见 rest_launch_history。
                 let degraded = crate::services::rest_launch_history::record_rest_launch(
-                    &state.launch_history_service,
+                    &ctx.launch_history_service,
                     crate::services::rest_launch_history::RestLaunchRecord {
                         project_id: &plan.launch_id,
                         project_path: &spec.project_path,
@@ -465,11 +446,11 @@ impl<'a> LaunchService<'a> {
                         resume_id: spec.resume_id.as_deref(),
                     },
                 );
-                record_launching_task(state, &plan.task_id, session_id);
+                record_launching_task(&ctx.tasks, &plan.task_id, session_id);
                 degraded
             }
             LaunchSurface::Mcp => {
-                record_launching_task(state, &plan.task_id, session_id);
+                record_launching_task(&ctx.tasks, &plan.task_id, session_id);
                 self.record_mcp_history(spec, plan, created, workspace_path.as_deref(), wsl_distro);
                 None
             }
@@ -491,13 +472,13 @@ impl<'a> LaunchService<'a> {
         workspace_path: Option<&str>,
         wsl_distro: Option<&str>,
     ) {
-        let state = self.state;
+        let ctx = &self.ctx;
         let project_name = std::path::Path::new(&spec.project_path)
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(spec.project_path.as_str())
             .to_string();
-        if let Err(error) = state.launch_history_service.add_with_pty_session(
+        if let Err(error) = ctx.launch_history_service.add_with_pty_session(
             &plan.launch_id,
             &project_name,
             &spec.project_path,
@@ -521,9 +502,9 @@ impl<'a> LaunchService<'a> {
                 "mcp::launch_task: failed to insert launch_history; grandchild numbering may degrade"
             );
         }
-        spawn_codex_launch_history_backfill_if_needed(
-            state.session_creator.as_ref(),
-            state.launch_history_service.clone(),
+        spawn_codex_backfill_if_needed(
+            self.env.as_ref(),
+            ctx.launch_history_service.clone(),
             plan.cli_tool,
             spec.resume_id.as_deref(),
             plan.runtime.kind.as_str(),
@@ -582,6 +563,42 @@ impl<'a> LaunchService<'a> {
             // 只有 MCP 调用带 caller launchId；REST（GUI / 外部客户端直连）落到顶层编号。
             parent_session_id,
         };
-        let _ = self.state.ui.announce_launch(&event);
+        let _ = self.env.announce_launch(&event);
     }
+}
+
+// ---- 桌面组装（docs/121 3.3）：`AppState` → `LaunchCtx` + `DesktopLaunchEnvironment` ----
+
+/// REST / MCP 两个入口用的管线实例；每次调用现组装，只克隆 `Arc`。
+pub(super) fn desktop_launch_service(state: &AppState) -> LaunchService {
+    LaunchService::new(
+        LaunchCtx::from(state),
+        Arc::new(DesktopLaunchEnvironment::from_app_state(state)),
+    )
+}
+
+// ---- 步骤轨迹（只在测试构建里记录）----
+// 回放账号、解析工作空间、提前挂派发绑定、建会话成功日志这几步彼此没有可观测的副作用，
+// 顺序却是合并前就有的约束（见 `launch_paths_tests` 的顺序测试）。测试构建里按调用顺序
+// 记进线程局部轨迹；生产构建里 `trace_step` 是空函数。
+
+#[cfg(test)]
+thread_local! {
+    static LAUNCH_STEP_TRACE: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn trace_step(step: &'static str) {
+    LAUNCH_STEP_TRACE.with(|trace| trace.borrow_mut().push(step));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn trace_step(_step: &'static str) {}
+
+/// 取走并清空当前线程的步骤轨迹。
+#[cfg(test)]
+pub(super) fn take_launch_step_trace() -> Vec<&'static str> {
+    LAUNCH_STEP_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
 }

@@ -86,14 +86,14 @@ pub(super) fn externalize_long_prompt(project_path: &str, id: &str, prompt: Stri
 }
 
 pub(super) async fn wait_for_paste_ready(
-    terminal_backend: Arc<TerminalBackendState>,
+    sessions: &dyn LaunchSessionBackend,
     session_id: &str,
     timeout: std::time::Duration,
 ) -> std::result::Result<bool, String> {
     let started_at = std::time::Instant::now();
     loop {
         let sid = session_id.to_string();
-        let ready = backend_call_for_state(terminal_backend.clone(), move |backend| {
+        let ready = blocking_backend_call(sessions.backend(), move |backend| {
             backend.is_paste_ready(&sid)
         })
         .await?;
