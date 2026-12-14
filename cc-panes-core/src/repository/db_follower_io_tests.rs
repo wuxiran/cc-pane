@@ -329,6 +329,31 @@ fn count_workbench_tasks(db: &Database) -> i64 {
         .expect("count")
 }
 
+/// 窗口内但不是最新的真实旧库（V51，窗口 51..=52）：读写 follower 打开后既不补跑 V52，
+/// 也不写 `schema_migrations`。截短 `schema_migrations` 的夹具测不出这一点——在那种库上
+/// 重跑迁移会因重复加列失败并回滚。
+#[test]
+fn read_write_follower_never_migrates_a_genuinely_older_in_window_db() {
+    let (_dir, path) = genuine_db_at(51, true);
+    let follower = open(&path, 51..=52, WhenOlder::Reject).expect("open at V51");
+    assert_eq!(follower.access, FollowerAccess::ReadWrite);
+    assert_eq!(
+        follower.database.read_schema_version().expect("version"),
+        51
+    );
+    let workbench_tables: i64 = follower
+        .database
+        .connection()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'workbench_%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("tables");
+    assert_eq!(workbench_tables, 0, "V52 must not have been applied");
+}
+
 /// Codex 第二轮第 3 条的复现：打开时 V51、窗口 51..=52；另一条连接跑真实的 V52（建 workbench
 /// 表，打开之后才出现的表），再升到 V53。之后经 `follower_write_tx` 写 V52 的表必须被拒。
 #[test]
