@@ -707,8 +707,30 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs = heavy_job_gate_or_passthrough(&state);
                     heavy_jobs.spawn_reaper();
-                    let workflow_driver =
-                        workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
+                    // 租约并发申请，不推迟 serve；只有驱动器等第一次申请结束
+                    // （docs/123 S1：行为中性，拿不到也照常起驱动器；等待中 cancel 就不起）。
+                    let host_lease = lease::start_desktop_lease(
+                        state.late_services.orchestration_lease.get(),
+                        lease::desktop_lease_owner(started_at),
+                        state
+                            .settings_service
+                            .get_settings()
+                            .orchestrator
+                            .lease_enforce,
+                        cancel_rx.clone(),
+                    );
+                    let driver_gate = {
+                        let state = state.clone();
+                        let driver_cancel = cancel_rx.clone();
+                        lease::spawn_gated_driver(
+                            host_lease
+                                .as_ref()
+                                .map(lease::DesktopLeaseRun::first_attempt),
+                            cancel_rx.clone(),
+                            lease::FIRST_ATTEMPT_WAIT,
+                            move || workflow_tools::spawn_workflow_driver(state, driver_cancel),
+                        )
+                    };
                     let supervision =
                         worker_supervision::install(CollabCtx::from_app_state(&state));
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
@@ -754,11 +776,13 @@ impl OrchestratorService {
                     let serve_result = axum::serve(listener, app)
                         .with_graceful_shutdown(wait_for_orchestrator_shutdown(cancel_rx.clone()))
                         .await;
-                    if let Some(driver) = workflow_driver {
-                        driver.abort();
-                    }
+                    driver_gate.close();
                     for task in supervision {
                         task.abort();
+                    }
+                    // 租约任务在 runtime 结束前必定 join（cancel 时它已先行释放）。
+                    if let Some(host_lease) = host_lease {
+                        host_lease.finish().await;
                     }
                     let cancelled = *cancel_rx.borrow();
                     if let Err(error) =
