@@ -721,3 +721,141 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - `src-tauri/src/services/terminal_backend_state.rs`
 - `cc-panes-core/src/utils/orchestrator_manifest.rs`、`cc-panes-core/src/utils/orchestrator_manifest_lifecycle.rs`
 - `cc-panes-core/src/repository/db.rs`、`cc-panes-core/src/services/workflow_service.rs`、`cc-panes-core/src/services/task_binding_service.rs`
+
+---
+
+## S2 记录
+
+分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 API。
+
+### S2：`Database::open_follower`
+
+代码在 `cc-panes-core/src/repository/db_follower.rs`（`db.rs` 的子模块，可以直接访问 `Database` 的私有字段和 `MIGRATIONS`，不用放宽可见性），测试在同目录的 `db_follower_tests.rs`。
+
+- **入口**：
+  - `Database::open_follower(path, window)`：库旧于窗口时报错，平台自动探测；
+  - `Database::open_follower_with(path, FollowerOptions { window, when_older, platform })`：完整版。
+- **从不迁移**：
+  - 不调 `run_migrations`，不建 `schema_migrations`。
+  - 版本用 `read_schema_version` 读，表不存在时返回 0。它也作为 `Database::read_schema_version()` 公开，S8 每次申请租约前用它和 `SchemaPosition::classify` 重查窗口（§5.4）。
+  - 打开时不带 `SQLITE_OPEN_CREATE`，库文件不存在就返回 `Missing`，不建库。
+- **窗口判定**（`SchemaPosition::classify`，两端都闭）：
+  - 低于下限：默认返回 `FollowerOpenError::SchemaTooOld { found, window }`。调用方传 `WhenOlder::ReadOnly` 时改为只读打开，原因是 `ReadOnlyReason::SchemaOlder`。
+  - 高于上限：只读打开，原因是 `ReadOnlyReason::SchemaNewer`。这是任务要求的「受限模式」。§5.4 原文写的是返回 `SchemaOutOfWindow`，这里改成只读打开，并把位置放进 `FollowerDatabase::position()`。S8 看到 `Newer` 就不当宿主，按 §3.3 让出，结论和原文一致，只是 daemon 还能读。
+  - 窗口内：读写打开。连接参数和 `Database::new` 相同：WAL、`synchronous=NORMAL`、`busy_timeout=5000`、外键。
+- **只读的实现**：用 `PRAGMA query_only = ON`，任何写入都报 `attempt to write a readonly database`。只读时不动 `journal_mode`，保证 follower 一个字节都不写。
+- **drvfs**（`HostPlatform`）：
+  - `under_wsl` 时，下面两类路径直接返回 `OnDrvfs`，在打开文件之前判断：
+    - `/mnt/<单个字母>[/…]`；
+    - `/proc/mounts` 里类型为 `drvfs`，或者 `9p` 加 `aname=drvfs` 的挂载点。后者覆盖 `wsl.conf` 改过 automount root 的情况。
+  - 字面判断之后，还会按解析符号链接后的真实路径再判一次。
+  - 非 WSL 平台恒不拒绝。`HostPlatform::detect()` 读 `/proc/sys/kernel/osrelease` 和 `/proc/mounts`，判断方式与 daemon 的 `running_under_wsl` 相同。测试直接构造 `HostPlatform`，所以 macOS 上也能测。
+- **错误**：`FollowerOpenError` 是带类型的枚举，有 `InvalidWindow`、`OnDrvfs`、`Missing`、`SchemaTooOld`、`Sqlite` 五种。它实现了 `From<FollowerOpenError> for AppError`，错误码分别是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
+- **窗口常量**：
+  - `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，现在是 **52**，新增迁移时自动前进。
+  - `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`：V51 是 3.1b claim 世代 CAS 依赖的最老版本。
+  - `daemon_follower_window()` = `51..=LATEST_SCHEMA_VERSION`，现在是 `51..=52`。
+  - 编译期断言 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION`。
+  - **租约迁移落地时只改一行**：把 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION` 改成租约迁移的版本号。上限会随 `MIGRATIONS` 自动带上。
+  - **注意版本号**：本文 §5.2 写的是「V51 最新，租约是 V52」。但基线 `7770d81f` 上 V52 已经被 workbench 表占用（`db.rs` 的 `workbench_tasks` 等），所以 S1 的租约迁移实际会是 V53 或更后。这里没有写死 52，避免和 S1 冲突。
+
+### S2b：cc-panes-web 改用 follower
+
+代码在 `cc-panes-web/src/db_open.rs`，测试在 `db_open_tests.rs`。`main.rs` 的改动：新增 `--db-mode` 参数和 `effective_db_mode`，把原来的 `Database::new` 换成 `db_open::open_web_database`，启动日志里记下实际的模式和权限。
+
+- **回退开关**：`--db-mode` 或环境变量 `CCPANES_WEB_DB_MODE`，前缀沿用 web 现有的 `CCPANES_WEB_DATA_DIR`。取值：
+  - `auto`（默认）：桌面随附时用 follower。判断依据是带了 `--app-instance-id` / `CCPANES_APP_INSTANCE_ID`，桌面 spawn 随附 web 时一定会带（`web_access_lifecycle.rs:21`）。独立部署时用 migrate。
+  - `follower`：强制用 follower。
+  - `migrate`：**回退**，即 S2b 之前的打开即迁移（`Database::new`）。
+- **为什么 `auto` 不对所有 web 都用 follower**：独立部署（Dockerfile、`device_deploy.rs` 的 `--headless` 远程服务器）没有桌面替它迁移。如果一律用 follower，新装的实例会因为库不存在直接起不来，老实例升级后会永久只读。§5.3「web 和桌面同版本发布、不需要自己迁移」这个前提只对随附 web 成立。
+- **web 的窗口**：`WEB_MIN_SCHEMA_VERSION = LATEST_SCHEMA_VERSION`，窗口是 `52..=52`，随迁移自动前进（同版本发布）。
+  - 库旧于 web 时，用 `WhenOlder::ReadOnly` 只读打开，并 `warn!` 提示「先启动桌面完成升级」；
+  - 库新于 web 时同样只读，并提示升级 web；
+  - drvfs 或库不存在时启动失败，错误信息里提示可以设 `CCPANES_WEB_DB_MODE=migrate`。
+- **没做的**：只读状态目前只写日志，没有接进前端的存储告警。`STORAGE_HEALTH` 的语义是「内存库，退出丢数据」，不适合复用。
+- **之后的步骤**：web 写 `task_bindings` 仍然是直写，S10 改成代理到宿主。
+
+### 测试
+
+- **S2**（`db_follower_tests.rs`，24 个）。都在真实文件库上跑：先用 `Database::new` 建库，再截短或补写 `schema_migrations`，模拟库旧于或新于窗口。
+  - 窗口：
+    - `classify` 两端闭区间；
+    - 恰在下限、恰在上限时读写打开；
+    - 下限减 1 时返回 `SchemaTooOld`，或者按要求只读打开；
+    - 上限加 1 时只读打开，读照常可用，写报 readonly；
+    - 空窗口报错。
+  - 不迁移：
+    - 窗口内、旧库只读、新库只读三种打开后，`schema_migrations` 的行数和 `MAX(version)` 都不变；
+    - 被拒的旧库不被迁移；
+    - 没有 `schema_migrations` 的库不会被建出这张表；
+    - 库不存在时不建文件；
+    - 只读打开后库文件逐字节不变，`journal_mode` 仍是 wal。
+  - drvfs：
+    - `/mnt/c`、`/mnt/d` 只在 WSL 下拒绝；
+    - `/mnt/wsl`、`/mnt/cc`、相对路径、`/var/mnt/c` 不拒绝；
+    - 自定义挂载点拒绝；
+    - 指向 drvfs 挂载点的符号链接拒绝；
+    - 在打开文件之前就拒绝（返回的是 `OnDrvfs` 而不是 `Missing`）；
+    - 真实库在注入的 drvfs 挂载点下被拒绝，换成原生平台则能打开；
+    - `/proc/mounts` 解析覆盖 WSL1 和 WSL2，以及 `\040` 转义；
+    - WSL 内核串识别。
+  - 错误码映射到 `AppError`。
+- **S2b**（`db_open_tests.rs` 10 个，`main.rs` 2 个）：
+  - companion 判定（空白 id 不算）；
+  - `auto`、`follower`、`migrate` 三种取值的解析结果；
+  - clap 解析 `--db-mode`，非法值报错；
+  - `effective_db_mode`：带 app instance id 默认用 follower，回退开关打开时用 migrate；
+  - 用 follower 打开旧库：只读、不迁移、写入失败；
+  - 用 migrate 打开旧库：迁到最新、可写；
+  - 用 follower 打开当前版本的库：可写，`schema_migrations` 不变；
+  - 库不存在时：follower 报错，报错里带开关名，并且不建文件；migrate 建库；
+  - follower 拒绝 drvfs。
+- **变异检查**（每次改一处，只跑新测试）：
+  - S2 共 14 个变异，全部被杀：
+    - 去掉 drvfs 检查；
+    - 下界改为开区间；
+    - 上界改为开区间；
+    - 新库改为读写；
+    - follower 里跑迁移；
+    - 不设 `query_only`；
+    - 不检查文件存在；
+    - 任意 `/mnt/<名>` 都算 drvfs；
+    - 忽略 `under_wsl`；
+    - 不认 `9p aname=drvfs`；
+    - 不解析符号链接；
+    - 表不存在时建 `schema_migrations`；
+    - `Reject` 变成只读；
+    - 只读时改 `journal_mode`。
+  - 最后一个第一轮存活，补了「只读打开后库文件逐字节不变」这个测试后被杀。
+  - S2b 共 11 个变异，全部被杀：
+    - 回退开关失效；
+    - `follower` 开关失效；
+    - companion 走 migrate；
+    - 独立部署走 follower；
+    - 旧库改为拒绝；
+    - 忽略注入的平台；
+    - 空白 id 算 companion；
+    - web 窗口下限改为 1；
+    - migrate 分支改走 follower；
+    - `main` 忽略 companion；
+    - 报错里没有开关名。
+
+### 门禁
+
+每个提交后都跑，`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-p2b`：
+
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-web -- -D warnings`：通过。
+- `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。
+- `cargo fmt --all --check`：通过。
+- 工具目录 golden 字节相同（`dfe5dbe7…`）；REST inventory 和扫描护栏随 `cargo test -p cc-panes --lib` 通过。
+- 测试数，基线 → S2 → S2b：
+
+| 测试 | 基线 | S2 | S2b |
+|---|---|---|---|
+| `cargo test -p cc-panes --lib` | 1214 | 1214 | 1214 |
+| `cc-panes-core` lib | 2536 | 2560 | 2560 |
+| `cc-panes-core` `tests/it` | 175 | 175 | 175 |
+| `cargo test -p cc-panes-web` | 249 | 249 | 261 |
+
+  - cc-panes 三栏都另有 5 个 ignored。
+  - `cc-panes-core` lib 三栏都另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
