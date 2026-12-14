@@ -1586,7 +1586,7 @@ api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_n
   - 状态来源：每 5 秒重读 `MAX(schema_migrations.version)`；缓存为只读时，写请求当场再重查一次，桌面刚迁完就不用等下一个周期。可写 → 只读只在库变得比 web 新（或重查失败）时发生。
   - migrate 模式是 `DbAccess::unrestricted()`：不加锁、不门控，与之前相同。
   - `/api/health` 多了 `dbReadOnly` / `dbReadOnlyReason` / `schemaVersion`（公开探针，不带路径）。
-- **记忆库别名检查**（S2 记录要求 S10 带回来，这里带回）：随附模式下 `general.memoryDbPath` 是 SQLite `file:` URI（`MemoryDatabase::new` 开着 URI 解析，文件系统比较对它无效），或与 data.db 是同一个文件（同路径、符号链接、硬链接；两者都存在时用 `same-file` 比文件身份：Unix (dev, inode)、Windows（卷序列号, 文件索引）；否则 canonicalize）时拒绝，退回内存库并登记到 `StorageHealth`（前端会提示，不是静默）。随附模式下 data.db 本身拒绝 `:memory:`、空串、`file:` URI、相对路径（§5.4 / S2 记录没有规定这一条，按任务补的路径规范化检查）。
+- **记忆库别名检查**（S2 记录要求 S10 带回来，这里带回）：随附模式下 `general.memoryDbPath` 是 SQLite `file:` URI（`MemoryDatabase::new` 开着 URI 解析，文件系统比较对它无效），或与 data.db 是同一个文件（同路径、符号链接、硬链接；两者都存在时比文件身份：Unix 只 `stat` 比 (dev, inode)、**从不打开文件**（见第二轮 CRITICAL），Windows 用 `same-file` 比（卷序列号, 文件索引）；否则 canonicalize）时拒绝，退回内存库并登记到 `StorageHealth`（前端会提示，不是静默）。随附模式下 data.db 本身拒绝 `:memory:`、空串、`file:` URI、相对路径（§5.4 / S2 记录没有规定这一条，按任务补的路径规范化检查）。
 
 #### 仓储访问的决定
 
@@ -1602,7 +1602,7 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 - `Read`：不写 data.db。所有 GET，以及按精确路径登记的 POST 查询：`/api/todos/query`、`/api/task-bindings/query`、`/api/git/diff`、`/api/terminal/path-link/resolve`、`/api/runner/ports/conflicts`、`/api/agent-transcript`、`/api/memories/search|session-context|format`、`/api/launch-profiles/preview`、两个 migration preview、`/api/providers/{id}/credentials`、`/api/skill-library/probe|check`。**没有任何前缀或后缀豁免**（S2 时的 `/query` 结尾豁免已去掉）。
 - `WriteAllowed`：有写操作但不写 data.db（文件、进程、git、钥匙串、memory.db、转给桌面的 `ANY` 代理），只读时照常放行。`POST /api/usage-stats/input` 也在这里：它只累加内存里的增量，写库由受门控的后台 flush 做，写失败时增量保留。
 - `DbWrite`：经 `ProjectService`、`TodoService`、`SpecService`、`TaskBindingService`、`TaskVerificationService`（criteria、accept）、`LaunchHistoryService`、`LayoutSnapshotService`、`SessionRestoreService`、`RunnerService` 写库的非 GET 路由，外加 `POST /api/sessions`（#1）、`POST /api/sessions/{id}/adopt`（#2）、`POST /api/workspace-snapshots/{…}/restore`。`POST /api/task-bindings/{id}/verification/run` 不在这里：它只写数据目录下的证据文件，data.db 只读，所以是 `WriteAllowed`（复审前误归 `DbWrite`，一次检查会占许可 300–600 秒）。
-- `DbCacheRebuild`：`POST /api/usage-stats/refresh`、`POST /api/session-index/refresh`，重扫日志重建 data.db 里可再生的缓存，耗时不定。只读时同样 503，放行后**不持许可**：中途变只读时剩下的写被 `query_only` 拒掉（切换在事务之间，不会半截提交），缓存下次重扫补齐。
+- `DbCacheRebuild`：`POST /api/usage-stats/refresh`、`POST /api/session-index/refresh`，重扫日志、写 data.db（会话索引、用量统计，以及 Pi / OMP 会话绑定到启动历史——后者是持久数据，不是缓存），耗时不定。只读时同样 503，放行后**不持路由许可**：扫描里每次写库各取一个短许可（与后台扫描同一套 `BackgroundWriteGate`），取不到（只读、待只读、正在切换）就停下；读日志、解析期间不持许可、不挡切换。
 - `DbWrite`、`DbCacheRebuild` 只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
 - **deny-by-default**：查不到的「方法 + 模板」、没有 `MatchedPath`、不认识的方法（如 `OPTIONS`）一律按 `DbWrite`。新路由默认受限。
 - 穷举测试（`route_policy_tests.rs`）：从 `routes/mod.rs` 的 `build_router`、`fork_review.rs`、`task_verification.rs`（挂在 `/api` 下）源码里解析出全部 `.route(...)` 和链式方法（`get(a).post(b)`、带 `.layer(...)`、闭包 handler），与表做双向比对（缺的、多的、重复的）；另外断言其他路由模块和 `main.rs` / `web_auth.rs` / `ws_handler.rs` 里没有 `.route(` / `.nest(` / `.route_service(`，`src/routes/` 下新增的源文件必须登记进扫描清单，`build_router` 只有那一个 `/api` nest。运行时测试（`routes/db_read_only_tests.rs`）对表里**每一条** `DbWrite` 路由发真实请求，确认只读时都是 `503 DB_READ_ONLY`。
@@ -1630,12 +1630,12 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 
 #### 测试
 
-| 测试 | 基线 `1371e7a8` | 复审前 | 复审修复后（已合入 dev `5122ec21`） |
-|---|---|---|---|
-| `cargo test -p cc-panes-web` | 249 | 281 | 287（+6：URI 记忆库、放弃的切换、4 个许可范围） |
-| `cc-panes-core` lib | 2689（+1 已知失败） | 2702（+1 已知失败：`macos_privacy::spawned_child_inherits_our_responsibility`） | 2734（+1 同一已知失败；含 #262 带来的测试和本次 2 个） |
-| `cc-panes-core` `tests/it` | 175 | 175 | 175 |
-| `cargo test -p cc-panes --lib` | 1215 | 1215（src-tauri 无改动，golden 随之字节相同） | 1222（增量全部来自 #261；src-tauri 与 dev 无差异） |
+| 测试 | 基线 `1371e7a8` | 复审前 | 复审修复后（已合入 dev `5122ec21`） | 第二轮修复后 |
+|---|---|---|---|---|
+| `cargo test -p cc-panes-web` | 249 | 281 | 287（+6：URI 记忆库、放弃的切换、4 个许可范围） | 290（+3：Unix 不开文件、准入不排队、后台许可挡切换） |
+| `cc-panes-core` lib | 2689（+1 已知失败） | 2702（+1 已知失败：`macos_privacy::spawned_child_inherits_our_responsibility`） | 2734（+1 同一已知失败；含 #262 带来的测试和本次 2 个） | 2739（+5：Pi 绑定 / 索引写各自取许可、用量扫描、flush、许可持有令牌；+1 同一已知失败） |
+| `cc-panes-core` `tests/it` | 175 | 175 | 175 | 175 |
+| `cargo test -p cc-panes --lib` | 1215 | 1215（src-tauri 无改动，golden 随之字节相同） | 1222（增量全部来自 #261；src-tauri 与 dev 无差异） | 1222 |
 
 - web 新增 32 个：`route_policy_tests.rs` 6 个（表与源码双向一致、只在扫描清单里注册路由、扫描器解析链式方法、精确分类与 deny-by-default、GET 全是 Read、`src/routes/` 新文件必须登记）；`db_open_tests.rs` 10 个（旧库不迁移且只读、窗口内经普通仓储可写、不建缺失的库、migrate 模式是旧行为、drvfs 拒绝、`:memory:` / URI / 相对路径拒绝、打开的文件核对、记忆库别名（同路径 / 符号链接 / 硬链接）、模式解析、标记只认 `1`）；`db_access_tests.rs` 8 个（桌面迁移后不重启即可写、写请求重查过期的只读缓存、**切换等在途写请求**、权限不变的重查不等、不受限不门控、拒绝 follower 库、健康字段、文件不可写时只读）；`routes/db_read_only_tests.rs` 5 个（**每一条** `DbWrite` 路由只读时 503、spec 删 / 归档 / 改内容无文件副作用、`WriteAllowed` 照常、迁移后恢复、`/api/health`）；`terminal.rs` 1 个（#1、#2）；`main.rs` 2 个（`--db-mode` 解析、随附判定与回退开关）。
 - core 新增 13 个：`db_companion_tests.rs` 6 个、`background_write_gate` 1 个、`usage_stats_flush_tests.rs` 5 个、`session_index_service::background_gate_tests` 1 个。
@@ -1687,12 +1687,39 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 
 `same_file` 的 Windows 分支无法在本机变异。
 
+#### Codex S2b 第二轮复审（2026-12-14，NOT MERGEABLE）与修复
+
+第一轮的 3（取消与 spec 回收）、4、5 确认关闭。另外确认没有新问题的部分：独立任务里 handler panic 的处理、请求扩展、请求体提取、流式路由、WS 升级、验证运行改类、桌面的 spec 同步。
+
+| 级别 | 问题 | 修复 | 测试 |
+|---|---|---|---|
+| CRITICAL | `same-file` 要打开、关闭文件才能取身份，而 `ensure_opened_file_is`（和记忆库别名检查）在随附连接打开**之后**调用它。Unix 上关闭本进程对 data.db 的任何 fd 都会丢掉该进程的 SQLite POSIX 锁（sqlite.org/howtocorrupt.html），桌面可能在随附连接还活着时 checkpoint 并删掉 `-wal` | Unix 上回到只用 `std::fs::metadata` 比 (dev, inode)，不开 fd；`same-file` 只在 Windows 上编译和使用（Windows 的 `LockFileEx` 锁按句柄计，没有这个问题）。审计随附路径：探测连接在随附连接打开之前就关了；打开之后对 data.db 路径的使用只剩 `ensure_opened_file_is` 和记忆库别名检查，两者都走 `same_file`；`DbAccess` 的重查（版本、只读句柄）全走 SQLite 连接本身，不碰文件；web 和 core 里别处没有按路径访问 data.db | `db_open_tests::same_file_on_unix_never_opens_the_file`：硬链接的原文件权限改成 000，只 `stat` 的实现照样认出同一文件，要 `open` 的实现会失败、退回路径比较、判成不同（root 下探针无效，测试跳过） |
+| HIGH | `DbCacheRebuild` 不只写可重建的缓存：会话索引扫描会把 Pi / OMP 会话绑定写进持久的启动历史。已放行的扫描可能在「待只读」发布之后还在写，而此时另一个 `DbWrite` 让 `query_only` 仍然关着 | `BackgroundWriteGate` 从「返回 bool」改成「发许可」：web 的许可就是一把 `try_read_owned` 拿到的切换读锁，持有期间不会切只读；只读、待只读、正在切换时不给。会话索引的 Pi 绑定、`upsert_session` + `upsert_scan_state`、`ensure_scan_algo_version`、`learn_root`，用量扫描的每个文件的写入、算法版本重置，以及 flush 的每条增量，都在写之前各取一个许可，写完就放；取不到时扫描整轮停下（错误文本 `BACKGROUND_WRITES_PAUSED`，不对每个文件各报一次），flush 把剩下的增量放回内存。读日志、解析期间不持许可。桌面不设 gate，许可恒给、是空的 | core：`session_index_service::tests::pi_scan_writes_nothing_once_the_gate_stops_issuing_permits`（没有启动历史绑定、没有索引行）、`flush_tests::usage_scan_file_writes_nothing_without_a_permit`、`flush_tests::flush_without_a_permit_keeps_every_delta`、`background_write_gate::tests::permit_holds_the_host_token_until_dropped`；web：`db_access_tests::background_permit_holds_off_the_read_only_switch` |
+| MEDIUM | 第一轮第 2 条没做完：请求看到缓存可写之后、`read_owned().await` 之前，别的任务可能已发布「待只读」并让切换排上写锁；tokio 的 `RwLock` 写者优先，请求会排在所有在途许可后面 | 取锁改成 `try_read_owned()`：取不到就按只读拒绝（503；缓存还是可写时原因报 `verificationFailed`，表示切换正在进行），取到之后再复查缓存。HTTP 写请求和后台许可共用这一步 | `db_access_tests::write_admission_fails_closed_when_a_transition_is_queued`：持有一个在途许可、直接排一个写者（缓存仍可写），`begin_write` 1 秒内被拒，后台许可也不给；在途许可放掉后写者完成、写请求恢复 |
+
+第二轮修复的变异检查（只对这三处守卫）：
+- 9 个变异，8 个被杀：
+  - CRITICAL：Unix 比身份前先打开两个文件；Unix 只比路径。
+  - HIGH：
+    - 会话索引的 Pi 绑定不取许可。
+    - 索引写入不取许可。第一次存活：gate 全拒时绑定那一步先停了，写入的守卫没被走到。补了「只给一个许可」的测试后被杀。
+    - 用量扫描的写入不取许可。
+    - flush 的增量不取许可。
+    - web 的后台许可不拿锁（只看缓存）。
+  - MEDIUM：写入准入改回 `read_owned().await`。
+- 存活 1 个：取到读锁之后不再复查缓存。缓存检查和 `try_read_owned` 之间没有 `.await`，所以只有另一个线程恰好在这两步之间发布「待只读」、且切换还没排上写锁时，两种写法的行为才不同，无法确定性地构造。这种交错下请求会被放行，但切换要等它的许可，连接在它跑完之前保持可写，不会出现半截写入；复查只是把这个窗口再缩小。
+- `learn_root`（hook 上报新的会话根目录）也改成先取许可，但没有单独的测试和变异。
+
+第二轮之后仍留给 S10：
+- 文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。这些是用户主动操作的通用文件路由，不在随附打开路径上，本步没有拦。S10 可以让它们拒绝数据目录下的 `data.db*`。
+- `begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）；客户端拿到 503 后重试即可。
+
 #### 门禁
 
 `CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-web`：
 
 - `cargo clippy -p cc-panes-web -p cc-panes-core -p cc-panes -p cc-panes-orchestrator -- -D warnings`：通过。
-- `--all-targets --keep-going`：错误集合（lint 文本 + 文件）与基线 `1371e7a8`（在 `git archive` 导出的干净副本上测）逐条相同，42 条，都是既有的。复审修复后（合入 dev 之后）重跑，仍逐条相同。
+- `--all-targets --keep-going`：错误集合（lint 文本 + 文件）与基线 `1371e7a8`（在 `git archive` 导出的干净副本上测）逐条相同，42 条，都是既有的。复审修复后（合入 dev 之后）、第二轮修复后各重跑一次，仍逐条相同。
 - `cargo fmt --all --check`：通过。
 - 生产代码没有新增 `std::thread::spawn`（`main.rs` 测试里那一处是既有的，在 42 条基线里）；core、web 不依赖 tauri；src-tauri 没有改动，桌面行为不变（core 的新入口桌面都不调用；共用的行为变化只有两处：`flush_pending` 写失败时不再丢增量；`sync_tasks` 回收打勾失败时报错、不重写文件）。
 

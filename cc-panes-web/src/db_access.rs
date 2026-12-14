@@ -131,7 +131,8 @@ impl DbAccess {
         self.inner.as_ref().map(|inner| inner.cached())
     }
 
-    /// 按缓存状态判断现在能不能写（后台任务用；不受限时恒为 `true`）。
+    /// 按缓存状态判断现在能不能写（不受限时恒为 `true`）。后台写库走许可（`background_gate`），这里只给测试用。
+    #[cfg(test)]
     pub fn is_writable(&self) -> bool {
         self.status()
             .is_none_or(|status| status.access == FollowerAccess::ReadWrite)
