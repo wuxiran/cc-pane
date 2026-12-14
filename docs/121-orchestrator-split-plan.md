@@ -561,7 +561,7 @@ orchestrator_service/
 - P3 解析挪到校验之前 → 端到端测试（第一版用 `cliTool: "nope"` 作失败请求，被派发计划提前拦下，变异**存活**；改用最后一道校验「启动档不存在」后被抓住）；
 - P4 新登记的父绑定角色改为 Task → 端到端测试与 core 测试。
 
-**测试数**：`cargo test -p cc-panes --lib` 1215 → 1217 passed（5 ignored）；`cc-panes-orchestrator` 30 → 30；`cargo test -p cc-panes-core` lib 2689 → 2690 passed（外加已知的 `macos_privacy::spawned_child_inherits_our_responsibility`），集成测试 175 → 175。
+**测试数**：`cargo test -p cc-panes --lib` 1215 → 1215 passed（5 ignored；`launch_paths_tests` 12 → 12：两个超长 prompt 测试合成一个，新增端到端测试）；`cc-panes-orchestrator` 30 → 30；`cargo test -p cc-panes-core` lib 2689 → 2690 passed（外加已知的 `macos_privacy::spawned_child_inherits_our_responsibility`），集成测试 175 → 175。
 
 ### 4.1k 3.1 记录（workflow 驱动器迁入 core）
 
