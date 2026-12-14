@@ -8,9 +8,10 @@
 //!   记忆库 memory.db、转给桌面的代理），data.db 只读时照常放行；
 //! - [`RouteClass::DbWrite`]：会写 data.db（直接或经服务间接），data.db 只读时在 handler
 //!   之前返回 `503 DB_READ_ONLY`；
-//! - [`RouteClass::DbCacheRebuild`]：重扫日志、重建 data.db 里可再生的缓存，耗时不定。
-//!   只读时同样 503，但放行后**不持写许可**：中途库变只读时剩下的写由连接层
-//!   `query_only` 拒掉（事务之间切换，不会半截提交），缓存下次重扫补齐。
+//! - [`RouteClass::DbCacheRebuild`]：重扫日志、写 data.db（会话索引、用量统计，以及 Pi / OMP
+//!   会话绑定到启动历史），耗时不定。只读时同样 503，但放行后**不持路由许可**：扫描里每次
+//!   写库各取一个短许可（`BackgroundWriteGate`，与后台扫描同一套），取不到（只读、待只读、
+//!   正在切换）就停下，读日志、解析期间不挡切换。
 //!
 //! **没登记的路由一律按 `DbWrite` 处理**（新路由默认受限）；`route_policy_tests` 穷举
 //! 路由注册源码，表和注册不一致就失败。

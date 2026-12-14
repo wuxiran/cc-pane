@@ -26,14 +26,17 @@ async fn desktop_migration_makes_web_writable_without_restart() {
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder)
     );
     let gate = opened.access.background_gate();
-    assert!(!gate(), "background writers paused while read-only");
+    assert!(
+        gate().is_none(),
+        "background writers paused while read-only"
+    );
 
     set_version(&fx.path, LATEST_SCHEMA_VERSION);
     let status = opened.access.refresh().await.expect("restricted");
     assert_eq!(status.access, FollowerAccess::ReadWrite);
     assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
     assert!(!opened.database.query_only().expect("query_only"));
-    assert!(gate(), "background writers resume");
+    assert!(gate().is_some(), "background writers resume");
 }
 
 #[tokio::test]
@@ -74,7 +77,7 @@ async fn read_only_transition_waits_for_in_flight_writes() {
         access_of(&opened),
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
-    assert!(!opened.access.background_gate()());
+    assert!(opened.access.background_gate()().is_none());
     let rejected = tokio::time::timeout(Duration::from_secs(1), opened.access.begin_write())
         .await
         .expect("begin_write does not queue behind the transition");
@@ -133,6 +136,72 @@ async fn abandoned_transition_is_completed_by_the_next_refresh() {
     );
 }
 
+/// Codex S2b 第二轮 MEDIUM：请求看到缓存可写之后、取读锁之前，切换已经排上写锁
+/// （这里直接排一个写者，缓存还没来得及改）。tokio 的 `RwLock` 写者优先，
+/// `read_owned().await` 会排在所有在途许可后面；必须不等待、按只读拒绝。
+#[tokio::test]
+async fn write_admission_fails_closed_when_a_transition_is_queued() {
+    let fx = DesktopDb::new("queued-writer");
+    let opened = open(&fx);
+    let in_flight = opened.access.begin_write().await.expect("writable");
+    let transition = opened
+        .access
+        .inner
+        .as_ref()
+        .expect("restricted")
+        .transition
+        .clone();
+    let writer = tokio::spawn(async move { drop(transition.write_owned().await) });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !writer.is_finished(),
+        "writer queued behind the in-flight permit"
+    );
+    assert_eq!(
+        access_of(&opened),
+        FollowerAccess::ReadWrite,
+        "cache still writable"
+    );
+
+    let admitted = tokio::time::timeout(Duration::from_secs(1), opened.access.begin_write())
+        .await
+        .expect("admission does not queue behind the transition");
+    let status = admitted.expect_err("fails closed");
+    assert!(matches!(status.access, FollowerAccess::ReadOnly(_)));
+    assert!(opened.access.try_write_now().is_err());
+    assert!(opened.access.background_gate()().is_none());
+
+    drop(in_flight);
+    tokio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .expect("writer proceeds")
+        .expect("join");
+    assert!(opened.access.begin_write().await.is_ok());
+}
+
+/// 后台写库的许可是真的写许可：持有期间切换要等它。
+#[tokio::test]
+async fn background_permit_holds_off_the_read_only_switch() {
+    let fx = DesktopDb::new("background-permit");
+    let opened = open(&fx);
+    let permit = opened.access.background_gate()().expect("permit");
+    set_version(&fx.path, LATEST_SCHEMA_VERSION + 1);
+    let access = opened.access.clone();
+    let refresh = tokio::spawn(async move { access.refresh().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !refresh.is_finished(),
+        "switch waits for the background write"
+    );
+    assert!(!opened.database.query_only().expect("query_only"));
+    drop(permit);
+    tokio::time::timeout(Duration::from_secs(5), refresh)
+        .await
+        .expect("switch completes")
+        .expect("join");
+    assert!(opened.database.query_only().expect("query_only"));
+}
+
 #[tokio::test]
 async fn unchanged_access_refresh_does_not_wait_for_writers() {
     let fx = DesktopDb::new("no-wait");
@@ -153,7 +222,7 @@ async fn unrestricted_access_never_gates() {
     assert!(access.status().is_none());
     assert!(access.refresh().await.is_none());
     assert!(access.begin_write().await.expect("ok").is_none());
-    assert!((access.background_gate())());
+    assert!((access.background_gate())().is_some());
     let health = access.health_fields();
     assert_eq!(health["dbReadOnly"], false);
 }

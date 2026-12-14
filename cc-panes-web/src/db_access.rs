@@ -28,6 +28,7 @@ use std::time::Duration;
 use cc_panes_core::repository::{
     Database, FollowerAccess, FollowerStatus, ReadOnlyReason, SchemaPosition,
 };
+use cc_panes_core::services::BackgroundWritePermit;
 use cc_panes_core::utils::error::AppError;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use tracing::{info, warn};
@@ -136,10 +137,18 @@ impl DbAccess {
             .is_none_or(|status| status.access == FollowerAccess::ReadWrite)
     }
 
-    /// 给后台写库任务的开关（`set_background_write_gate`）。
-    pub fn background_gate(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+    /// 给后台写库任务的开关（`set_background_write_gate`）：每次写库前取一个短许可，
+    /// 持有期间不会切成只读；只读、待只读或正在切换时不给。
+    pub fn background_gate(
+        &self,
+    ) -> impl Fn() -> Option<BackgroundWritePermit> + Send + Sync + 'static {
         let access = self.clone();
-        move || access.is_writable()
+        move || {
+            access
+                .try_write_now()
+                .ok()
+                .map(BackgroundWritePermit::holding)
+        }
     }
 
     /// 重查一次并按需切换权限；不受限时返回 `None`。
@@ -169,14 +178,15 @@ impl DbAccess {
                 return Err(status);
             }
         }
-        // 缓存可写时才排读锁；这时若有切换在等写锁，它已经发布了「待只读」，
-        // 拿到锁后的复查会拒绝。
-        let permit = inner.transition.clone().read_owned().await;
-        let status = inner.cached();
-        if status.access == FollowerAccess::ReadWrite {
-            Ok(Some(permit))
-        } else {
-            Err(status)
+        inner.try_permit().map(Some)
+    }
+
+    /// 同步、不等待地取一个写许可（后台写库任务每次写之前用）；不受限时 `Ok(None)`。
+    /// 规则与 [`DbAccess::begin_write`] 的取锁一步相同，但不做当场重查。
+    pub fn try_write_now(&self) -> Result<WritePermit, FollowerStatus> {
+        match self.inner.as_ref() {
+            None => Ok(None),
+            Some(inner) => inner.try_permit().map(Some),
         }
     }
 
@@ -257,6 +267,33 @@ async fn run_blocking(
 impl Inner {
     fn cached(&self) -> FollowerStatus {
         *self.status.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 不等待地取读锁（Codex S2b 第二轮 MEDIUM）：缓存检查和取锁之间，别的任务可能已经
+    /// 发布「待只读」并让切换排上写锁；tokio 的 `RwLock` 写者优先，`read_owned().await`
+    /// 会排在所有在途许可后面。所以这里只 `try_read_owned`，取不到就按只读拒绝
+    /// （切换正在进行），取到后再复查缓存。
+    fn try_permit(&self) -> Result<OwnedRwLockReadGuard<()>, FollowerStatus> {
+        let cached = self.cached();
+        if cached.access != FollowerAccess::ReadWrite {
+            return Err(cached);
+        }
+        let Ok(permit) = self.transition.clone().try_read_owned() else {
+            let status = self.cached();
+            return Err(match status.access {
+                FollowerAccess::ReadWrite => FollowerStatus {
+                    access: FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed),
+                    ..status
+                },
+                FollowerAccess::ReadOnly(_) => status,
+            });
+        };
+        let status = self.cached();
+        if status.access == FollowerAccess::ReadWrite {
+            Ok(permit)
+        } else {
+            Err(status)
+        }
     }
 
     fn set_cached(&self, status: FollowerStatus) {

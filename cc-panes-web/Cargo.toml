@@ -43,11 +43,13 @@ reqwest = { version = "0.13", default-features = false, features = ["http2", "ru
 # 已随 rustls 进依赖树（同版本），这里直接用它做 APNs 令牌的 ES256 签名，不再另引 JWT 库。
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 sysinfo = "0.33"
-# 随附模式判断记忆库是否就是 data.db：Unix 比 (dev, inode)，Windows 比（卷序列号, 文件索引），硬链接也认得出。
-same-file = "1"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
+# 随附模式判断记忆库是否就是 data.db：Windows 上比（卷序列号, 文件索引），硬链接也认得出。
+# 只在 Windows 用：它要打开文件取身份，Unix 上关闭 data.db 的任何 fd 会丢掉本进程的 SQLite
+# POSIX 锁（Unix 走 metadata 比 (dev, inode)，不开 fd）。
+same-file = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

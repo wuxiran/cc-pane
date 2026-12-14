@@ -379,9 +379,12 @@ impl UsageStatsService {
         }
     }
 
-    /// 后台写库的开关（docs/123 S2b）：返回 `false` 时 flush 和定时扫描跳过本周期，
-    /// 累积的输入增量留在内存里等下次。桌面不调用，恒放行。
-    pub fn set_background_write_gate(&self, gate: impl Fn() -> bool + Send + Sync + 'static) {
+    /// 后台写库的许可（docs/123 S2b）：flush 和扫描每次写库前取一个，取不到（返回 `None`）
+    /// 就跳过这次写——flush 把增量留在内存里，扫描就此停下。桌面不调用，恒放行。
+    pub fn set_background_write_gate(
+        &self,
+        gate: impl Fn() -> Option<crate::services::BackgroundWritePermit> + Send + Sync + 'static,
+    ) {
         self.background_write_gate.set(gate);
     }
 
@@ -404,6 +407,11 @@ impl UsageStatsService {
                 workspace_name: key.workspace_name.clone(),
                 char_count,
                 ..UsageStatsDelta::default()
+            };
+            let Some(_permit) = self.background_write_gate.try_write() else {
+                debug!("Usage input flush paused: database writes are paused");
+                self.restore_pending(std::iter::once((key, char_count)).chain(remaining));
+                return Ok(());
             };
             if let Err(error) = self.repo.upsert_pty_input(&delta) {
                 self.restore_pending(std::iter::once((key, char_count)).chain(remaining));
@@ -999,6 +1007,10 @@ impl UsageStatsService {
         match self.repo.get_scan_state(USAGE_SCAN_ALGO_VERSION_KEY) {
             Ok(Some(state)) if state.last_byte_offset == USAGE_SCAN_ALGO_VERSION => {}
             Ok(_) => {
+                let Some(_permit) = self.background_write_gate.try_write() else {
+                    debug!("Usage scan algo upgrade deferred: database writes are paused");
+                    return;
+                };
                 info!(
                     version = USAGE_SCAN_ALGO_VERSION,
                     "Usage scan algorithm changed; forcing full rescan"
@@ -1039,12 +1051,16 @@ impl UsageStatsService {
             extend_with_login_account_roots(&mut roots, &providers.list_providers());
         }
         for root in roots {
-            self.scan_root(&root);
+            if !self.scan_root(&root) {
+                debug!("Usage scan stopped: database writes are paused");
+                break;
+            }
         }
         Ok(())
     }
 
-    fn scan_root(&self, root: &ScanRoot) {
+    /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
+    fn scan_root(&self, root: &ScanRoot) -> bool {
         let paths = match root.source {
             UsageScanSource::Jsonl => collect_jsonl_files(&root.path),
             UsageScanSource::Gemini => {
@@ -1067,6 +1083,9 @@ impl UsageStatsService {
                 continue;
             }
             if let Err(error) = self.scan_file(root.cli, root.source, &path) {
+                if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
+                    return false;
+                }
                 let first_failure = self
                     .scan_failure_warned
                     .lock()
@@ -1090,6 +1109,7 @@ impl UsageStatsService {
                 }
             }
         }
+        true
     }
 
     fn scan_file(&self, cli_tool: &str, source: UsageScanSource, path: &Path) -> Result<()> {
@@ -1138,6 +1158,11 @@ impl UsageStatsService {
         .map_err(|e| anyhow!(e))
         .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
 
+        // 写库许可只包住下面两次写，不包住上面的读日志 / 解析（docs/123 S2b）。
+        let _permit = self
+            .background_write_gate
+            .try_write()
+            .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
         // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
         if scan.entries.is_empty() && scan.turn_dates.is_empty() {
             self.repo

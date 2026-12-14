@@ -91,7 +91,10 @@ async fn flush_cycle_respects_the_gate() {
     service.record_input_chars("pty-a", 4).expect("record");
     let open = Arc::new(AtomicBool::new(false));
     let flag = open.clone();
-    service.set_background_write_gate(move || flag.load(Ordering::SeqCst));
+    service.set_background_write_gate(move || {
+        flag.load(Ordering::SeqCst)
+            .then(crate::services::BackgroundWritePermit::unrestricted)
+    });
     service.clone().flush_cycle().await;
     assert_eq!(stored_chars(&db), 0, "closed gate: nothing flushed");
     open.store(true, Ordering::SeqCst);
@@ -105,7 +108,10 @@ fn background_write_gate_defaults_open_and_follows_the_setter() {
     assert!(service.background_write_gate.allows_writes());
     let open = Arc::new(AtomicBool::new(false));
     let flag = open.clone();
-    service.set_background_write_gate(move || flag.load(Ordering::SeqCst));
+    service.set_background_write_gate(move || {
+        flag.load(Ordering::SeqCst)
+            .then(crate::services::BackgroundWritePermit::unrestricted)
+    });
     assert!(!service.background_write_gate.allows_writes());
     open.store(true, Ordering::SeqCst);
     assert!(service.background_write_gate.allows_writes());
@@ -145,7 +151,10 @@ async fn closed_gate_skips_the_background_scan_and_open_gate_scans() {
     };
     let open = Arc::new(AtomicBool::new(false));
     let flag = open.clone();
-    service.set_background_write_gate(move || flag.load(Ordering::SeqCst));
+    service.set_background_write_gate(move || {
+        flag.load(Ordering::SeqCst)
+            .then(crate::services::BackgroundWritePermit::unrestricted)
+    });
 
     service
         .clone()
@@ -159,4 +168,58 @@ async fn closed_gate_skips_the_background_scan_and_open_gate_scans() {
         .refresh_usage_stats_from_cache_logged()
         .await;
     assert!(rows(&db) > 0, "open gate: the scan writes");
+}
+
+/// docs/123 S2b 第二轮：flush 每条增量写库前取许可；取不到就把剩下的全部留在内存里。
+#[test]
+fn flush_without_a_permit_keeps_every_delta() {
+    let (service, db) = service();
+    service.record_input_chars("pty-a", 7).expect("record");
+    service.record_input_chars("pty-b", 5).expect("record");
+    let open = Arc::new(AtomicBool::new(false));
+    let flag = open.clone();
+    service.set_background_write_gate(move || {
+        flag.load(Ordering::SeqCst)
+            .then(crate::services::BackgroundWritePermit::unrestricted)
+    });
+    service
+        .flush_pending()
+        .expect("paused flush is not an error");
+    assert_eq!(stored_chars(&db), 0);
+    open.store(true, Ordering::SeqCst);
+    service.flush_pending().expect("flush");
+    assert_eq!(stored_chars(&db), 12, "nothing lost while paused");
+}
+
+/// docs/123 S2b 第二轮 HIGH：已经开始的扫描在写库前取许可；取不到就报「暂停」，不写。
+#[test]
+fn usage_scan_file_writes_nothing_without_a_permit() {
+    let home = tempfile::tempdir().expect("home");
+    let path = home
+        .path()
+        .join("11111111-2222-3333-4444-555555555555.jsonl");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    std::fs::write(
+        &path,
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{now}\",\"requestId\":\"r1\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":20}}}}}}\n"
+        ),
+    )
+    .expect("transcript");
+    let (service, db) = service();
+    service.set_background_write_gate(|| None);
+    let error = service
+        .scan_file("claude", super::UsageScanSource::Jsonl, &path)
+        .expect_err("paused");
+    assert_eq!(error.to_string(), crate::services::BACKGROUND_WRITES_PAUSED);
+    let rows: i64 = db
+        .connection()
+        .expect("conn")
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM usage_stats) + (SELECT COUNT(*) FROM usage_scan_state)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(rows, 0);
 }

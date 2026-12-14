@@ -153,6 +153,33 @@ fn opened_file_check_rejects_memory_and_other_files() {
     assert!(ensure_opened_file_is(&other, &fx.path).is_err());
 }
 
+/// Codex S2b 第二轮 CRITICAL：Unix 上比较 data.db 的身份**不得打开文件**——关闭本进程对
+/// data.db 的任何 fd 都会丢掉随附连接的 SQLite POSIX 锁。把文件权限改成 000：只 `stat`
+/// 的实现照样认出硬链接，要 `open` 的实现（如 `same-file`）会失败并退回路径比较，判成不同。
+#[cfg(unix)]
+#[test]
+fn same_file_on_unix_never_opens_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = DesktopDb::new("same-file-no-open");
+    let target = fx.root.join("locked.db");
+    std::fs::write(&target, b"x").expect("write");
+    let link = fx.root.join("locked-link.db");
+    std::fs::hard_link(&target, &link).expect("hard link");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::File::open(&target).is_ok() {
+        // root 无视权限位，这个探针无效。
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).ok();
+        return;
+    }
+    let same = same_file(&target, &link);
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("restore");
+    assert!(
+        same,
+        "hard link recognised by metadata alone, without opening"
+    );
+    assert!(!same_file(&target, &fx.path));
+}
+
 #[test]
 fn memory_db_aliasing_data_db_falls_back_loudly_in_companion_mode() {
     let fx = DesktopDb::new("memory-alias");

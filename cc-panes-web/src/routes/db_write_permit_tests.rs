@@ -203,7 +203,7 @@ async fn pending_read_only_rejects_new_writes_immediately() {
         "transition waits for the first write"
     );
     assert_eq!(access_of(&h.opened), NEWER, "read-only published at once");
-    assert!(!gate(), "background writers see it at once");
+    assert!(gate().is_none(), "background writers see it at once");
 
     let second = tokio::time::timeout(
         Duration::from_secs(1),

@@ -226,17 +226,40 @@ pub fn follower_open_hint(error: &FollowerOpenError) -> String {
     }
 }
 
-/// 两个路径是否指向同一个文件：两者都存在时比文件身份（Unix (dev, inode)，Windows
-/// （卷序列号, 文件索引）），硬链接也算；否则解析符号链接和 `..`（文件不存在时按父目录解析）
-/// 后比较。
+/// 两个路径是否指向同一个文件：两者都存在时比文件身份，硬链接也算；否则解析符号链接和
+/// `..`（文件不存在时按父目录解析）后比较。
+///
+/// **Unix 上绝不打开文件**（Codex S2b 第二轮 CRITICAL）：随附连接打开之后还会用它比较
+/// data.db，而 POSIX 记录锁按进程计，关闭本进程对 data.db 的**任何** fd 都会丢掉 SQLite
+/// 连接持有的锁（sqlite.org/howtocorrupt.html §2.2），桌面就可能在随附连接还活着时
+/// checkpoint 并删掉 `-wal`。所以 Unix 上只用 `stat`（`std::fs::metadata`）比 (dev, inode)。
+/// Windows 的锁（`LockFileEx`）按句柄计，没有这个问题，用 `same-file` 比（卷序列号, 文件索引）。
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    if let Ok(same) = same_file::is_same_file(a, b) {
+    if let Some(same) = same_identity(a, b) {
         return same;
     }
     match (resolve_path(a), resolve_path(b)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// 两者都存在时按文件身份比较；任一不存在（或取不到身份）时 `None`。
+#[cfg(unix)]
+fn same_identity(a: &Path, b: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (ma, mb) = (std::fs::metadata(a).ok()?, std::fs::metadata(b).ok()?);
+    Some(ma.dev() == mb.dev() && ma.ino() == mb.ino())
+}
+
+#[cfg(windows)]
+fn same_identity(a: &Path, b: &Path) -> Option<bool> {
+    same_file::is_same_file(a, b).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_identity(_a: &Path, _b: &Path) -> Option<bool> {
+    None
 }
 
 fn resolve_path(path: &Path) -> Option<PathBuf> {
