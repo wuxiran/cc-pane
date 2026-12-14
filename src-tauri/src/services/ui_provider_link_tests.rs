@@ -5,8 +5,8 @@ use std::time::Duration;
 use cc_panes_api::control::fixtures::DOWNLINKS;
 use cc_panes_api::control::{
     capabilities, codes, ControlDownlink, ControlUplink, HostRole, OrchestratorHostState,
-    OrchestratorSnapshot, PendingLaunch, ToolSurface, UiCall, UiCancel, UiCancelReason, UiError,
-    UiProviderWelcome, WorkflowStamp,
+    OrchestratorSnapshot, PendingLaunch, ToolSurface, UiAccept, UiCall, UiCancel, UiCancelReason,
+    UiError, UiGo, UiProviderWelcome, WorkflowStamp,
 };
 use cc_panes_core::models::settings::OrchestratorSettings;
 use futures_util::future::BoxFuture;
@@ -53,6 +53,55 @@ fn session_with(
 ) -> (UiProviderSession, mpsc::Receiver<String>) {
     let (tx, rx) = mpsc::channel(OUTBOUND_CAPACITY);
     (UiProviderSession::new(dispatcher, tx), rx)
+}
+
+/// 已被 daemon 接受、协商了执行握手的会话。
+fn ready_session(
+    dispatcher: Arc<dyn UiToolDispatcher>,
+) -> (UiProviderSession, mpsc::Receiver<String>) {
+    let (mut session, rx) = session_with(dispatcher);
+    session.handle(handshake_welcome());
+    (session, rx)
+}
+
+fn handshake_welcome() -> ControlDownlink {
+    ControlDownlink::UiProviderWelcome(UiProviderWelcome {
+        protocol: 1,
+        accepted: true,
+        primary: true,
+        host: HostRole::Daemon,
+        lease_epoch: None,
+        capabilities: vec![
+            capabilities::UI_PROVIDER_V1.to_string(),
+            capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+        ],
+        reason: None,
+    })
+}
+
+fn go(call_id: &str, deadline_ms: u64) -> ControlDownlink {
+    ControlDownlink::UiGo(UiGo {
+        call_id: call_id.to_string(),
+        deadline_ms,
+    })
+}
+
+/// 走完握手：uiCall → 期待 uiAccept → uiGo。
+async fn run(
+    session: &mut UiProviderSession,
+    rx: &mut mpsc::Receiver<String>,
+    call_id: &str,
+    tool: &str,
+    deadline_ms: u64,
+) {
+    session.handle(call(call_id, tool, deadline_ms));
+    assert_eq!(
+        next_uplink(rx).await,
+        ControlUplink::UiAccept(UiAccept {
+            call_id: call_id.to_string(),
+        })
+    );
+    session.handle(go(call_id, deadline_ms));
 }
 
 fn call(call_id: &str, tool: &str, deadline_ms: u64) -> ControlDownlink {
@@ -105,6 +154,7 @@ fn hello_declares_only_implemented_capabilities() {
     assert_eq!(hello.instance_id, "app-1");
     assert!(hello.has_capability(capabilities::UI_PROVIDER_V1));
     assert!(hello.has_capability(capabilities::ORCHESTRATOR_EVENT_V1));
+    assert!(hello.has_capability(capabilities::UI_CALL_HANDSHAKE_V1));
     assert!(
         !hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
         "lease semantics are not implemented on the desktop yet"
@@ -158,7 +208,9 @@ async fn every_downlink_golden_is_understood_by_the_session() {
                     payload: event.payload,
                 }]
             ),
-            ControlDownlink::UiCall(_) | ControlDownlink::UiCancel(_) => {
+            ControlDownlink::UiCall(_)
+            | ControlDownlink::UiGo(_)
+            | ControlDownlink::UiCancel(_) => {
                 assert!(actions.is_empty())
             }
         }
@@ -166,7 +218,7 @@ async fn every_downlink_golden_is_understood_by_the_session() {
     assert_eq!(
         dispatcher.calls.load(Ordering::SeqCst),
         1,
-        "the uiCall golden was dispatched"
+        "the uiCall golden was released by the uiGo golden and dispatched"
     );
     // 金样里的 uiCancel 撤掉了 uiCall 金样那次调用（同一个 callId）。
     assert_eq!(session.in_flight_count(), 0);
@@ -174,8 +226,8 @@ async fn every_downlink_golden_is_understood_by_the_session() {
 
 #[tokio::test]
 async fn successful_call_returns_the_tool_text_verbatim() {
-    let (mut session, mut rx) = session_with(Arc::new(FakeDispatcher::default()));
-    session.handle(call("c1", "ok", 5_000));
+    let (mut session, mut rx) = ready_session(Arc::new(FakeDispatcher::default()));
+    run(&mut session, &mut rx, "c1", "ok", 5_000).await;
     assert_eq!(
         next_uplink(&mut rx).await,
         ControlUplink::UiResult(UiResult::ok("c1", "ran 7"))
@@ -185,8 +237,8 @@ async fn successful_call_returns_the_tool_text_verbatim() {
 
 #[tokio::test]
 async fn failing_tool_returns_its_error() {
-    let (mut session, mut rx) = session_with(Arc::new(FakeDispatcher::default()));
-    session.handle(call("c2", "fail", 5_000));
+    let (mut session, mut rx) = ready_session(Arc::new(FakeDispatcher::default()));
+    run(&mut session, &mut rx, "c2", "fail", 5_000).await;
     assert_eq!(
         next_uplink(&mut rx).await,
         ControlUplink::UiResult(UiResult::err("c2", UiError::new("TAB_GONE", "tab closed")))
@@ -195,8 +247,8 @@ async fn failing_tool_returns_its_error() {
 
 #[tokio::test]
 async fn not_ready_answers_ui_busy() {
-    let (mut session, mut rx) = session_with(Arc::new(FakeDispatcher::default()));
-    session.handle(call("c3", "busy", 5_000));
+    let (mut session, mut rx) = ready_session(Arc::new(FakeDispatcher::default()));
+    run(&mut session, &mut rx, "c3", "busy", 5_000).await;
     assert_eq!(
         next_uplink(&mut rx).await,
         ControlUplink::UiBusy(cc_panes_api::control::UiBusy {
@@ -208,8 +260,8 @@ async fn not_ready_answers_ui_busy() {
 
 #[tokio::test]
 async fn unwired_dispatcher_answers_busy_not_success() {
-    let (mut session, mut rx) = session_with(Arc::new(UnwiredUiToolDispatcher));
-    session.handle(call("c4", "list_panes", 5_000));
+    let (mut session, mut rx) = ready_session(Arc::new(UnwiredUiToolDispatcher));
+    run(&mut session, &mut rx, "c4", "list_panes", 5_000).await;
     let ControlUplink::UiBusy(busy) = next_uplink(&mut rx).await else {
         panic!("unwired dispatch must answer uiBusy");
     };
@@ -220,14 +272,17 @@ async fn unwired_dispatcher_answers_busy_not_success() {
 #[tokio::test]
 async fn desktop_deadline_gives_up_with_ui_call_timeout() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, mut rx) = session_with(dispatcher.clone());
-    session.handle(call("c5", "slow", 30));
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
+    run(&mut session, &mut rx, "c5", "slow", 30).await;
     let ControlUplink::UiResult(result) = next_uplink(&mut rx).await else {
         panic!("timeout must answer uiResult");
     };
     assert_eq!(result.call_id, "c5");
     assert!(!result.ok);
-    assert_eq!(result.error.unwrap().code, codes::UI_CALL_TIMEOUT);
+    // 已经开始执行：到期放弃是「可能已执行」，不是「没执行」。
+    let error = result.error.unwrap();
+    assert_eq!(error.code, codes::UI_CALL_EXECUTION_TIMEOUT);
+    assert!(!error.never_executed());
     assert_eq!(session.in_flight_count(), 0);
     assert!(
         dispatcher.slow_dropped.load(Ordering::SeqCst),
@@ -238,8 +293,8 @@ async fn desktop_deadline_gives_up_with_ui_call_timeout() {
 #[tokio::test]
 async fn cancel_aborts_the_call_and_suppresses_its_result() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, mut rx) = session_with(dispatcher.clone());
-    session.handle(call("c6", "slow", 60_000));
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
+    run(&mut session, &mut rx, "c6", "slow", 60_000).await;
     assert_eq!(session.in_flight_count(), 1);
     session.handle(ControlDownlink::UiCancel(UiCancel {
         call_id: "c6".to_string(),
@@ -258,10 +313,12 @@ async fn cancel_aborts_the_call_and_suppresses_its_result() {
 #[tokio::test]
 async fn duplicate_call_ids_are_dispatched_once() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, _rx) = session_with(dispatcher.clone());
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
+    run(&mut session, &mut rx, "c7", "slow", 60_000).await;
     session.handle(call("c7", "slow", 60_000));
-    session.handle(call("c7", "slow", 60_000));
+    session.handle(go("c7", 60_000));
     assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 1);
+    assert_silent(&mut rx).await;
     assert_eq!(session.in_flight_count(), 1);
 }
 
@@ -269,14 +326,15 @@ async fn duplicate_call_ids_are_dispatched_once() {
 #[tokio::test]
 async fn duplicate_arriving_after_completion_is_not_executed_again() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, mut rx) = session_with(dispatcher.clone());
-    session.handle(call("c20", "ok", 5_000));
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
+    run(&mut session, &mut rx, "c20", "ok", 5_000).await;
     assert_eq!(
         next_uplink(&mut rx).await,
         ControlUplink::UiResult(cc_panes_api::control::UiResult::ok("c20", "ran 7"))
     );
     assert_eq!(session.in_flight_count(), 0);
     session.handle(call("c20", "ok", 5_000));
+    session.handle(go("c20", 5_000));
     assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 1);
     assert_silent(&mut rx).await;
 }
@@ -285,12 +343,13 @@ async fn duplicate_arriving_after_completion_is_not_executed_again() {
 #[tokio::test]
 async fn call_arriving_after_its_cancel_is_not_executed() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, mut rx) = session_with(dispatcher.clone());
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
     session.handle(ControlDownlink::UiCancel(UiCancel {
         call_id: "c21".to_string(),
         reason: UiCancelReason::Timeout,
     }));
     session.handle(call("c21", "ok", 5_000));
+    session.handle(go("c21", 5_000));
     assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 0);
     assert_silent(&mut rx).await;
 }
@@ -311,8 +370,8 @@ fn finished_call_history_is_bounded() {
 #[tokio::test]
 async fn dropping_the_session_aborts_in_flight_calls() {
     let dispatcher = Arc::new(FakeDispatcher::default());
-    let (mut session, mut rx) = session_with(dispatcher.clone());
-    session.handle(call("c8", "slow", 60_000));
+    let (mut session, mut rx) = ready_session(dispatcher.clone());
+    run(&mut session, &mut rx, "c8", "slow", 60_000).await;
     drop(session);
     tokio::task::yield_now().await;
     for _ in 0..50 {
@@ -490,7 +549,7 @@ async fn reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again() {
         primary: true,
         host: HostRole::Daemon,
         lease_epoch: Some(4),
-        capabilities: Vec::new(),
+        capabilities: vec![capabilities::UI_CALL_HANDSHAKE_V1.to_string()],
         reason: None,
     });
 
@@ -500,7 +559,7 @@ async fn reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again() {
         first.handle(welcome.clone()).as_slice(),
         [ProviderAction::PullSnapshot(_)]
     ));
-    first.handle(call("c9", "slow", 60_000));
+    run(&mut first, &mut first_rx, "c9", "slow", 60_000).await;
     drop(first);
     assert!(first_rx.recv().await.is_none());
 
@@ -513,9 +572,12 @@ async fn reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again() {
     ));
     assert_eq!(second.welcome().unwrap().lease_epoch, Some(4));
     assert_eq!(snapshot_actions(&snapshot()).len(), 2);
-    second.handle(call("c10", "ok", 5_000));
+    run(&mut second, &mut second_rx, "c10", "ok", 5_000).await;
     assert_eq!(
         next_uplink(&mut second_rx).await,
         ControlUplink::UiResult(UiResult::ok("c10", "ran 7"))
     );
 }
+
+#[path = "ui_provider_link_handshake_tests.rs"]
+mod handshake;

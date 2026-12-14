@@ -365,12 +365,13 @@
 
 ```json
 {"type":"uiProviderHello","protocol":1,"instanceId":"app-…",
- "capabilities":["ui_provider_v1","workflow_lease_v1","orchestrator_event_v1"],
+ "capabilities":["ui_provider_v1","ui_call_handshake_v1","workflow_lease_v1","orchestrator_event_v1"],
  "orchestratorProtocol":1,"appVersion":"0.13.x",
  "bridgeEndpoint":{"url":"http://127.0.0.1:<rand>","token":"…"}}
 ```
 
 - `ui_provider_v1`：桌面能执行 §4.2 的 `uiCall`。
+- `ui_call_handshake_v1`：桌面遵守 §4.2 的执行握手（收到 `uiGo` 才执行）。daemon 在 welcome 里也声明它；双方都声明才转发 `uiCall`。
 - `workflow_lease_v1`：桌面认识 W1 租约，所以不会在没有租约时自己驱动，也会把编排写入交给宿主（§5.5）。**daemon 只在所有在线桌面都声明了它的情况下才驱动**（docs/121 §4.5 W6）。
 - `bridgeEndpoint`：可选，见 §4.6。
 
@@ -388,16 +389,25 @@ daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "da
 
 | 方向 | 消息 | 字段 |
 |---|---|---|
-| D→W | `uiCall` | `callId`、`tool`、`surface`（core/full）、`args`（原样 JSON）、`callerLaunchId`（取自 MCP URL 的 `launchId`，`OS.rs:393–404`）、`deadlineMs` |
+| D→W | `uiCall` | `callId`、`tool`、`surface`（core/full）、`args`（原样 JSON）、`callerLaunchId`（取自 MCP URL 的 `launchId`，`OS.rs:393–404`）、`deadlineMs`（接单窗口） |
+| W→D | `uiAccept` | `callId`：桌面收到 `uiCall`，**尚未执行任何东西** |
+| D→W | `uiGo` | `callId`、`deadlineMs`（执行预算）：调用仍在途且在窗口内，daemon 已标成执行中；桌面**只有**收到它才执行 |
 | W→D | `uiResult` | `callId`、`ok`、`text`（工具原始返回字符串）或 `error` |
 | D→W | `uiCancel` | `callId`、`reason`（`timeout` / `clientCancelled` / `hostChanged`） |
 | W→D | `uiBusy` | `callId`：桌面拒绝（前端未就绪等），daemon 立即按 `DESKTOP_NOT_READY` 返回 |
 
 **桌面侧执行**：桌面保留一个**只挂 (b) 工具**的进程内 `McpToolHandler`，State 用现有的 Tauri 端口实现。`uiCall` 直接调用对应的 `#[tool]` 方法，返回字符串原样回传。这样转发前后的工具行为逐字节相同，也不需要在 daemon 里重写 UI 逻辑。
 
+**执行握手**（能力 `ui_call_handshake_v1`，hello 与 welcome 双方都声明才生效；见 §8.2「S8 前置修复：出队后超时竞态」）：
+- `uiCall` → 桌面回 `uiAccept` → daemon 在判超时的同一把锁里决定：仍在途、属于该连接、窗口未过 → 标成执行中、回 `uiGo`；否则回 `uiCancel`（已撤销的调用在撤销时就已发过）。
+- 桌面只在收到 `uiGo` 后执行。所以 daemon 一旦报了 `UI_CALL_TIMEOUT`，该调用就再也拿不到 `uiGo`，与传输耽搁多久无关。
+- 兼容：daemon 拒绝没声明握手的桌面（`accepted = false`）；桌面在 welcome 没声明握手时对每个 `uiCall` 立刻回 `uiBusy`。双方都不会等对方永远不会发的帧。
+
 **超时**：
-- `deadlineMs` 由 daemon 按工具设定，取「工具现有前端超时 + 2 秒」；
-- 桌面到期自行放弃，daemon 等 `deadline + 2s` 后发 `uiCancel`，返回 `UI_CALL_TIMEOUT`；
+- `deadline` 由 daemon 按工具设定，取「工具现有前端超时 + 2 秒」。它既是接单窗口（`uiCall.deadlineMs` 写出时的剩余部分），也是执行预算（`uiGo.deadlineMs` 整段）；
+- 窗口内没放行 → `uiCancel{timeout}`，返回 `UI_CALL_TIMEOUT`（**确定没执行**）。窗口不加宽限；
+- 放行后 `执行预算 + 2s` 内没结果 → `uiCancel{timeout}`，返回 `UI_CALL_EXECUTION_TIMEOUT`（**可能已执行**）。桌面执行到期自行放弃，也回这个码；
+- `isError` 文本带 `mayHaveExecuted`（`UiError::never_executed` 的取反），调用方据此决定能否重试；
 - 迟到的 `uiResult` 直接丢弃，语义同 `deliver_frontend_reply`：没有 pending 就丢（`OS/ports.rs:56–68`）。
 
 **取消**：MCP 客户端取消请求，rmcp 丢弃 future 时，daemon 的 drop guard 发 `uiCancel {clientCancelled}`。桌面能中止的就中止（前端往返），不能中止的执行完就丢弃结果。
@@ -1370,7 +1380,7 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 
 **建议 2：在途上限。** 见上。`in_flight_limit_bounds_outstanding_calls_per_provider` 覆盖三点：超限返回 `DESKTOP_BUSY`；未写出的取消占名额；写出后名额归还。
 
-**建议 3：桌面重复投递。** `UiProviderSession` 用 `CallTable{running, finished(LRU 1024)}`。完成或取消（包括取消先于调用到达）都记入历史，`seen()` 命中就忽略。测试：`duplicate_arriving_after_completion_is_not_executed_again`、`call_arriving_after_its_cancel_is_not_executed`、`finished_call_history_is_bounded`。
+**建议 3：桌面重复投递。** `UiProviderSession` 用 `CallTable{running, finished(FIFO 1024)}`（先进先出淘汰，不是 LRU；见下文「S8 前置修复」的去重说明）。完成或取消（包括取消先于调用到达）都记入历史，`seen()` 命中就忽略。测试：`duplicate_arriving_after_completion_is_not_executed_again`、`call_arriving_after_its_cancel_is_not_executed`、`finished_call_history_is_bounded`。
 
 **建议 4：登记以 welcome 入队为条件。** `register` 先在锁内推 welcome，入队成功才登记。失败时：
 - 撤掉该连接原有登记（primary 回落到别的连接，在途调用 `DESKTOP_DISCONNECTED`）；
@@ -1441,6 +1451,118 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 - 原 must-fix（排队中已撤回 / 超时的调用仍被发出）确认修复；取消通道名额无泄漏（pending 移除与取消计数同锁，断线清零）。
 - **S8 前必须解决（should-fix）**：出队后超时竞态。剩 100 ms 的调用已序列化，随后 socket 写或桌面端读卡住 3 s；daemon 在 2 s 宽限后向调用方报超时，桌面端之后先收到 `uiCall` 再收到 `uiCancel`，仍会以新的 100 ms 预算执行。相对截止时间解决了时钟偏差，但解决不了传输延迟。今天不可达：生产中没有 daemon 调用方，`host=auto` 时桌面端 dispatcher 也返回 `uiBusy`。S8 需要的保证可选：桌面端执行前的确认握手，或调用方以「可能已执行」处理超时（幂等 / 结果对账）。
 - 已完成 id 表是 FIFO 而非 LRU；淘汰后理论上可重放旧的已取消 id，但当前 daemon id 唯一、不重试、连接有序，不可达。S8 若引入重试须改为带代际的去重。
+
+（以上两条均已在下一节处理。）
+
+#### S8 前置修复：出队后超时竞态
+
+分支 `fix/rb-s7-dequeue-race`，基于 `dev/v0.13.10` @ `1371e7a8`。
+
+**问题**（上节 Codex 复审）：`deadlineMs` 是写出时的剩余预算。剩 100 ms 的 `uiCall` 已经序列化，随后 socket 写或桌面读卡住 3 s。daemon 在超时后向调用方报 `UI_CALL_TIMEOUT`、发 `uiCancel`；桌面之后先收到 `uiCall`，以新的 100 ms 预算执行，再收到 `uiCancel` 时工具可能已经做完了。相对期限解决了时钟偏差，但解决不了传输延迟：只要「开始执行」是桌面单方面决定的，daemon 就无法保证「报了超时 = 没执行」。
+
+**保证**：daemon 一旦向调用方报告**放行前**的超时（`UI_CALL_TIMEOUT`）或放行前的撤销（调用方在 `uiGo` 决定之前取消），桌面就永远不会开始执行该调用。放行（daemon 已决定发 `uiGo`）之后的取消是尽力而为：即使 `uiGo` 还在队列里，桌面仍可能执行，调用方收到的类型是「可能已执行」（见 `ui_provider_handshake_tests.rs` 的放行后取消用例）。已经开始执行的调用另有自己的有界期限，超时报 `UI_CALL_EXECUTION_TIMEOUT`，类型上与「确定没执行」分开。
+
+**设计：执行握手**（能力 `ui_call_handshake_v1`）
+
+1. daemon 写出 `uiCall`（仍在出队时序列化、压下已撤销 / 已过期的、改写剩余预算）。此时它只是「请接单」，`deadlineMs` 是接单窗口。
+2. 桌面收到后登记为「等放行」，回 `uiAccept{callId}`。**不执行任何东西。**
+3. daemon 的 `on_accept` 持注册表锁判定：
+   - 调用仍在途、属于这条连接、已写上线、`now < expires_at` → 标成执行中（`executing_until = now + 执行预算`），经优先通道回 `uiGo{callId, deadlineMs = 执行预算}`；
+   - 窗口已过、但调用方计时器还没来得及处理 → 就地判 `UI_CALL_TIMEOUT` 回给调用方，回 `uiCancel{timeout}`；
+   - 调用已不在途（超时 / 撤销 / 完成）→ 什么也不发：已写上线的调用在撤销时已经发过 `uiCancel`；
+   - 非属主连接、还没写上线、重复的 accept → 忽略。
+4. 桌面只在收到 `uiGo`、且该 id 在「等放行」表里时执行（取出即删，所以恰好一次），执行期限取 `uiGo.deadlineMs`，到期回 `UI_CALL_EXECUTION_TIMEOUT`。收到 `uiCancel` 就把它从「等放行」表里删掉、记入历史，之后的 `uiGo` / 重复 `uiCall` 都不再执行。
+5. `call()` 的计时器到点时也持同一把锁判定（`wake`）：没放行且窗口已过 → 摘表、发 `uiCancel`（若已写上线）、返回 `UI_CALL_TIMEOUT`；已放行 → 睡到 `executing_until + 宽限`，到点仍无结果 → 摘表、发 `uiCancel{timeout}`、返回 `UI_CALL_EXECUTION_TIMEOUT`。
+
+**为什么成立**：「报超时」和「放行」都只在 `UiProviderRegistry.state` 锁里发生，且两者互斥——报超时会把调用摘表（之后的 accept 只能得到 `Unknown`），放行只对在表里、未过期、未放行的调用做（窗口一过 accept 自己就判超时）。桌面执行的唯一入口是 `uiGo`，而 `uiGo` 只由放行产生。所以「向调用方报了 `UI_CALL_TIMEOUT`」与「该调用的 `uiGo` 曾经入队」不可能同时成立。传输延迟只会让放行晚到，晚到的放行对应的调用在 daemon 侧已是执行中，超时会被报成「可能已执行」——偏保守，但类型正确。
+
+**为什么不用备选方案（调用方把超时一律当「可能已执行」）**：握手可行，代价只是每次调用多一个往返（本机 loopback WS，相对 UI 工具的秒级耗时可以忽略）。备选方案把幂等 / 结果对账的负担推给每个 (b) 工具的调用方，而 `browser_click` 之类根本无法对账。
+
+**细节**：
+- 接单窗口不加宽限：窗口一过就能确定「没执行」，没有理由让调用方多等。2 s 宽限只用在放行之后等结果。
+- 执行预算 = 整段 `deadline`（工具的前端超时 + 2 s），从放行时起算；不是窗口剩余部分。调用方最长等待 = 窗口 + 预算 + 宽限。
+- `uiGo` 与 `uiCancel` 走同一条优先 FIFO，同一调用的 `uiGo` 一定先于它的 `uiCancel`（放行后被取消 → 桌面先开始、再中止）。一个调用最多同时占两条优先帧，所以优先通道容量改为在途上限的两倍；未写出的 `uiGo` 和 `uiCancel` 一样占在途名额（`unsent_priority`），写出后归还。`uiGo` 万一入不了队（不变式被破坏）就不标执行中，调用照常按窗口判 `UI_CALL_TIMEOUT`。
+- 桌面「等放行」最多等 `uiCall.deadlineMs + GO_WAIT_SLACK(2 s)`，从收到时起算，到点丢弃并记入历史。daemon 只在窗口内放行，这个上限只为让表有界；放弃之后再到的 `uiGo` 不执行（daemon 侧报「可能已执行」，偏保守）。
+- 桌面计时都在收到帧时取 `Instant`（`sleep_until` / `timeout_at`），不在任务第一次被调度时起算。
+- daemon 侧时钟统一换成 `tokio::time::Instant`，测试能用虚拟时钟。
+- `uiResult` 先于 `uiGo` 到达（违反协议的桌面）仍照常交付：它就是真实结果，不影响上面的保证（保证只关乎「报了超时之后」）。
+- 断线：`DESKTOP_DISCONNECTED` 仍是「结果未知」，没有按是否已放行细分（见「拿不准」）。
+
+**错误分类**（`UiError::never_executed`，`isError` 文本新增 `mayHaveExecuted`）：
+
+| 码 | 含义 | 可能已执行 |
+|---|---|---|
+| `DESKTOP_NOT_RUNNING` / `DESKTOP_NOT_READY` / `DESKTOP_BUSY` | 没有桌面 / 桌面拒绝 / 队列或在途已满 | 否 |
+| `UI_CALL_TIMEOUT` | 接单窗口内没放行 | 否（握手保证） |
+| `UI_CALL_EXECUTION_TIMEOUT` | 放行后执行预算 + 宽限内没结果，或桌面执行到期放弃 | **是** |
+| `DESKTOP_DISCONNECTED`、`UI_TOOL_FAILED`、工具自身的错误码 | 断线 / 工具报错 | 是 |
+
+**协议与兼容**：
+- 新增上行 `uiAccept{callId}`、下行 `uiGo{callId, deadlineMs}`；新增能力 `ui_call_handshake_v1`；新增错误码 `UI_CALL_EXECUTION_TIMEOUT`。`CONTROL_PROTOCOL_VERSION` 不变（仍为 1）：新帧是增量的，按 S7 规则旧对端把它们当未知类型忽略（旧 daemon 的 `ControlInboundMessage::Unknown`、旧桌面的 `parse_control_event → None`，两侧原有的「每份金样都被旧解析器忽略」测试自动覆盖了新金样）；是否使用握手由能力协商决定，而不是协议号。
+- 新桌面 + 旧 daemon：旧 welcome 不带 `ui_call_handshake_v1` → 桌面对每个 `uiCall` 立刻回 `uiBusy`（→ `DESKTOP_NOT_READY`），不执行、不等 `uiGo`。S7 的 daemon 生产代码里没有 `call()` 调用方，实际不会发 `uiCall`。
+- 旧桌面 + 新 daemon：hello 不带 `ui_call_handshake_v1` → welcome `accepted = false`、不登记，调用方得到 `DESKTOP_NOT_RUNNING`（可重试）；daemon 从不等旧桌面的 `uiAccept`。S7 的桌面本来就对每个调用回 `uiBusy`（未接线分发），没有损失。
+- 被拒的 welcome 即使带了能力也不算协商成功。还没收到 welcome 时同样按「未协商」处理。
+- 金样：新增 `up_ui_accept.json`、`down_ui_go.json`；`up_ui_provider_hello.json`、`down_ui_provider_welcome.json` 的能力列表加 `ui_call_handshake_v1`；`up_ui_result_error.json` 改为桌面执行到期的真实形态（`UI_CALL_EXECUTION_TIMEOUT`）。
+
+**去重（FIFO vs LRU）**：桌面的已结束 id 表是 FIFO（容量 1024），上文「建议 3」原写作 LRU，已更正。本次没有引入重试或重复投递路径，所以没有改成带代际的去重，而是写明不变式：callId 在一条连接内唯一（daemon 进程内单调 `ui-N`、不重试；daemon 重启必然断线，桌面换新会话和新表）。握手还让 FIFO 淘汰变得无害：被淘汰的旧 id 即使被重放，桌面也只会回 `uiAccept`，daemon 没有对应的在途调用，不会回 `uiGo`。S8 若引入 daemon 侧重试，仍须改为带代际的去重。
+
+**测试**（全部用 `start_paused` 虚拟时钟 + `time::advance` 精确推进到边界，调用 future 用 `poll!` 手动推进，或有界 yield；不用 sleep）。daemon 侧 `cc-panes-daemon/src/ui_provider_handshake_tests.rs`：
+- `stalled_transport_after_serialization_never_gets_a_go`：Codex 的原场景。剩 100 ms 时序列化，推进 3 s，调用方得到 `UI_CALL_TIMEOUT`；之后到的 `uiAccept` 是 `Unknown`，桌面只收到 `uiCancel{timeout}`，没有 `uiGo`。
+- `accept_arriving_after_the_window_is_refused_with_a_cancel`：窗口刚过、调用方计时器还没跑，判定来自 `on_accept`。
+- `accept_inside_the_window_goes_with_the_full_execution_budget`：差 1 ms 放行，过了窗口也不再判 `UI_CALL_TIMEOUT`。
+- `normal_path_goes_exactly_once`：恰好一个 `uiGo`，重复 accept 被忽略，成功后没有 `uiCancel`。
+- `client_cancel_while_the_accept_is_in_flight_never_goes`、`client_cancel_after_go_is_ordered_behind_the_go`：接单期间取消的两种先后顺序。
+- `timeouts_are_classified_by_whether_the_call_was_released`：没放行的恰好在窗口处 `UI_CALL_TIMEOUT`；放行的恰好在 放行 + 预算 + 宽限 处 `UI_CALL_EXECUTION_TIMEOUT`，并发 `uiCancel{timeout}`。
+- `accept_is_only_honoured_from_the_owner_for_a_transmitted_call`、`unsent_go_holds_an_in_flight_slot`。
+- 旧桌面：`hello_without_the_execution_handshake_is_rejected`（`ui_provider_tests.rs`）。WS 端到端 `desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket` 改为走完整握手。
+
+桌面侧 `src-tauri/src/services/ui_provider_link_handshake_tests.rs`：
+- `late_call_followed_by_its_cancel_never_executes`：桌面视角的原场景，`uiCall` 晚到、紧跟 `uiCancel`，之后乱序的 `uiGo` / 重复 `uiCall` 都不执行。
+- `cancel_during_accept_drops_the_call`、`release_executes_exactly_once_with_the_go_budget`（预算取自 `uiGo`，精确到 1 ms）、`unreleased_call_is_abandoned_after_the_accept_window`、`dropping_the_session_discards_calls_awaiting_release`。
+- 旧 daemon：`without_a_negotiated_handshake_calls_are_declined_not_awaited`（没有 welcome / welcome 不带能力）、`rejected_welcome_does_not_enable_the_handshake`。
+- 原有执行类测试改为先走握手；`desktop_deadline_gives_up_with_ui_call_timeout` 断言新码 `UI_CALL_EXECUTION_TIMEOUT`。
+
+api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_names_are_the_documented_ones` 钉住 `uiGo` / `uiAccept` 的键名与能力名。
+
+**测试数**（基线 `1371e7a8` → 本步）：cc-panes-api 15 → 16；cc-panes-daemon 133 → 143；cc-panes lib 1215 → 1222；cc-panes-orchestrator 30 → 30。门禁：clippy `-D warnings` 干净；`--all-targets --keep-going` 错误集与基线相同（40 条，按「文件 + 消息」比对）；`cargo fmt --all --check`；没有 `std::thread::spawn`。没有改前端。
+
+**变异检查**（每次只改一处，跑对应 crate 的测试后还原；脚本化执行，24 个全部被杀死）：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| M1 `on_accept` 不查接单窗口（过期也放行） | `accept_arriving_after_the_window_is_refused_with_a_cancel` |
+| M2 `on_accept` 不查属主连接 | `accept_is_only_honoured_from_the_owner_for_a_transmitted_call` |
+| M3 `on_accept` 放行还没写上线的调用 | 同上 |
+| M4 重复的 `uiAccept` 再放行一次 | `normal_path_goes_exactly_once` |
+| M5 计时器报超时却不摘表（之后的 accept 仍找得到它） | `stalled_transport_after_serialization_never_gets_a_go`、`timeouts_are_classified_by_whether_the_call_was_released`，以及 4 个原有的取消 / 名额测试 |
+| M6 放行后的超时报成 `UI_CALL_TIMEOUT` | `timeouts_are_classified_by_whether_the_call_was_released` |
+| M7 放行后不加宽限 | 同上 |
+| M8 `wake` 不看执行中状态（放行后仍按窗口判超时） | 同上、`accept_inside_the_window_goes_with_the_full_execution_budget` |
+| M9 未写出的 `uiGo` 不占在途名额 | `unsent_go_holds_an_in_flight_slot` |
+| M10 `uiGo` 走普通帧队列 | `client_cancel_after_go_is_ordered_behind_the_go`、`timeouts_are_classified_…`、`unsent_go_holds_an_in_flight_slot` |
+| M11 hello 不要求 `ui_call_handshake_v1` | `hello_without_the_execution_handshake_is_rejected` |
+| M12 接单窗口加宽限 | `timeouts_are_classified_by_whether_the_call_was_released` |
+| W1 桌面收到 `uiCall` 就执行（原缺陷） | `late_call_followed_by_its_cancel_never_executes`、`cancel_during_accept_drops_the_call`、`release_executes_exactly_once_with_the_go_budget`、`unreleased_call_is_abandoned_after_the_accept_window`、`dropping_the_session_discards_calls_awaiting_release`、`desktop_deadline_gives_up_with_ui_call_timeout` |
+| W2 `uiCancel` 不清「等放行」表 | `late_call_followed_by_its_cancel_never_executes`、`cancel_during_accept_drops_the_call`、`unreleased_call_is_abandoned_after_the_accept_window` |
+| W3 不管 daemon 是否声明握手都接单 | `without_a_negotiated_handshake_calls_are_declined_not_awaited`、`rejected_welcome_does_not_enable_the_handshake` |
+| W4 被拒的 welcome 也开启握手 | `rejected_welcome_does_not_enable_the_handshake` |
+| W5 等放行超时后不丢弃 | `unreleased_call_is_abandoned_after_the_accept_window` |
+| W6 等放行不加 `GO_WAIT_SLACK` | 同上 |
+| W7 `uiGo` 不消费「等放行」项（重复 `uiGo` 再执行） | `release_executes_exactly_once_with_the_go_budget`、`duplicate_call_ids_are_dispatched_once` |
+| W8 执行预算不取 `uiGo.deadlineMs` | 同上 |
+| W9 桌面执行到期报 `UI_CALL_TIMEOUT` | `desktop_deadline_gives_up_with_ui_call_timeout`、`release_executes_exactly_once_with_the_go_budget` |
+| W10 会话 drop 不清「等放行」表 | `dropping_the_session_discards_calls_awaiting_release` |
+| A1 `UI_CALL_EXECUTION_TIMEOUT` 算作「确定没执行」 | `timeouts_are_classified_by_whether_the_tool_may_have_run` |
+| A2 `mayHaveExecuted` 恒为 false | 同上 |
+
+没有存活的变异。没有单测的接线：`handle_uplink` 里 `UiAccept → on_accept` 这一行由 WS 端到端测试覆盖（去掉它，桌面收不到 `uiGo`）。
+
+**拿不准、需要审阅者留意的：**
+- 新 daemon 拒绝 S7 首版桌面（没有握手能力）。这是有意的：保证不能对它成立，而它本来也不执行任何工具。若 S8 前已有用户装着 S7 首版桌面且开了 `host=auto`，它们会看到 `DESKTOP_NOT_RUNNING` 而不是 `DESKTOP_NOT_READY`。
+- 每次 UI 调用多一个 WS 往返。本机 loopback 下是亚毫秒级，没有实测。
+- `uiGo.deadlineMs` 不在写出时改写：`uiGo` 在传输里被耽搁时，桌面仍拿整段预算从收到时起算，daemon 的执行期限从放行时起算，两者会错开耽搁的时长。结果只是更多的 `UI_CALL_EXECUTION_TIMEOUT`（类型正确）。
+- `DESKTOP_DISCONNECTED` 没有按「是否已放行」细分。放行前断线其实可以确定没执行（桌面会话随断线丢弃，「等放行」表一起清掉），S8 若需要可以拆出一个不可能已执行的码。
+- 窗口不加宽限，`UI_CALL_TIMEOUT` 比原来早 2 s 报出。这只影响没放行的调用（桌面没回 accept），对它们多等没有意义。
 
 ### 8.2 S2b 记录
 
@@ -1594,7 +1716,7 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 
 分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）、S6 第一片（`c641013f`）以及 S7、S1、S3（`08a2dc67`）、S6b（`48c34e62`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
 
-**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，待修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
+**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，已修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
 
 ### S2：`Database::open_follower`
 
@@ -1726,7 +1848,7 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 - **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
 - 第一轮 S2b 里仍然成立、S10 可以直接沿用的结论：独立部署（Dockerfile、`--headless` 远程）没有桌面替它迁移，不能一律用 follower；随附标记要在 tokio runtime 起来之前从 web 自身环境里删掉，避免传给它拉起的终端会话；drvfs 上 migrate 模式只告警不拒绝（WSL web 读 Windows 桌面数据目录是现有用法）。
 
-### spec 保存：独立 bug，待修
+### spec 保存：独立 bug，已修
 
 与 follower 无关，第三轮决定从本分支撤出（`0c3b34ab` 把 `spec_service.rs`、`spec_repo.rs` 恢复到 `origin/dev`，删掉 `spec_service_save_tests.rs`），单独修。
 
@@ -1736,7 +1858,15 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 父目录不存在时会**重建**它（`create_dir_all`）：spec 目录被删掉后保存会悄悄把它建回来，而不是报错；
   - 目标是符号链接时，rename 会**替换链接本身**，而不是写进链接指向的文件；
   - 临时文件名是「原文件名 + `.tmp-<pid>-<纳秒>`」，长 slug 的 spec 文件名加上后缀会超过 255 字节的文件名上限，保存直接失败。
-- 剩下的结构性窗口（修法不变时）：rename 之后 `COMMIT` 本身失败，文件已是新内容、`updated_at` 没前进。
+- **已修**（分支 `fix/spec-atomic-save`，基于 `origin/dev/v0.13.10` 的 `1371e7a8`）：
+  - `SpecRepository::touch_then(id, before_commit)`：一个事务里 `UPDATE specs SET updated_at`；0 行返回 `Ok(false)`（服务层报 `SPEC_NOT_FOUND`）；`UPDATE` 失败直接返回错误、不碰文件；在事务里读出这一行交给 `before_commit`（文件位置按这份数据算），钩子成功后才 `COMMIT`，失败回滚。
+  - 写文件不再用 `write_atomic_preserving_mode`，改用新的 `utils::atomic_file::replace_user_file_atomic`（`write_atomic` / `write_atomic_preserving_mode` 原样保留，别的调用方不受影响），三个问题逐条处理：父目录不存在就报错、不建；目标是符号链接时 `canonicalize` 后在真实文件旁暂存并 rename，链接保留，解析失败（悬空、循环）报错；暂存名固定为 17 字节的 `.ccp-<8 位十六进制>.tmp`，`create_new` 撞名时换名重试、不碰已有文件。另外：沿用原权限（新文件按 umask，和 `fs::write` 一样），任何一步失败都删掉暂存文件。
+  - Codex 复审（NOT MERGEABLE）后补的：暂存前检查解析后的目标——已存在就必须是普通文件（FIFO、socket、目录、设备直接或经链接都报错，不拿普通文件顶掉），并以写方式（不截断、不创建）试开一次，打不开就报错，所以 0444 的 spec 和原来 `fs::write` 一样存不进去（暂存 + rename 只要目录可写，不检查会绕过只读）；查目标时除 NotFound 以外的元数据错误一律上报（原来会被当成普通路径、丢掉权限）。
+  - Codex 第二轮复审：先 stat 再 open 有竞争窗口——其间目标被换成 FIFO（或指向 FIFO 的链接），阻塞的写打开会一直等读者，而此时持有 SQLite 事务和库连接锁。Unix 上改为直接以 `O_NONBLOCK | O_NOFOLLOW` 写打开，再用**打开的句柄**的元数据确认是普通文件（无读者的 FIFO 立即 `ENXIO`，有读者时被句柄检查拒绝，换进来的链接 `ELOOP`），不是就报错、什么都不写；非 Unix 保持原样。
+  - **与 `fs::write` 的有意差异**：悬空符号链接即使链接目标的父目录存在也报错（`fs::write` 会顺着链接新建目标文件）；rename 换 inode，硬链接会分开、属主变成当前用户。
+  - 顺序：刷新 `updated_at` → 暂存 + fsync + rename → `COMMIT`。**剩下的窗口**：rename 已完成而 `COMMIT` 失败——文件是新内容、`updated_at` 没前进，调用方收到错误。文件系统和 SQLite 没有共同的提交点，这一步合不掉；`touch_then` 和 `save_spec_content` 的注释里都写明了。
+  - 测试：`cc-panes-core/src/services/spec_service_save_tests.rs`（原 bug 两条：库写不进去时报错且文件不动、整体替换而非原地截断；另有行不存在、写文件失败回滚且无暂存残留、项目被移走不重建目录、符号链接写穿、悬空链接报错（链接目标的父目录不存在 / 存在两种）、255 字节文件名、权限保留、只读 spec 拒绝、FIFO / socket 拒绝、归档 spec），`atomic_file.rs` 里 `user_file_write_*`（含 `refuses_a_read_only_file`、`refuses_non_regular_targets`、`reports_unexpected_metadata_errors`、`rejects_a_dangling_symlink_with_an_existing_parent`）/ `staging_name_is_short_and_fixed_length` / `failed_user_file_write_*`，`spec_repo.rs` 里 `touch_then_*`。每个守卫都做了变异检查（14 个：建父目录、不解析链接、悬空链接退回写链接本身、旧的长暂存名、不清暂存、不保留权限两种、撞名删文件、撞名不重试、忽略 0 行（仓库层、服务层各一）、钩子失败照样提交、吞掉 UPDATE 错误、原地 `fs::write`），全部被测试杀死；复审后新加的两道守卫（只读检查、非普通文件拒绝）各做一个变异，也都被杀死；第二轮的打开探测（`probe_returns_promptly_with_an_error_for_a_fifo` 限时 5 秒、`probe_does_not_follow_a_swapped_in_symlink`）对去掉 `O_NONBLOCK`、去掉 `O_NOFOLLOW`、去掉句柄元数据检查三个变异也都杀死。
+  - 没动：`sync_tasks` / `append_log` 仍用 `std::fs::write` 原地写 spec 文件；归档、删除的「先文件后库」问题（Codex 第四轮第 4 条）属 S10。
 
 ### 测试
 

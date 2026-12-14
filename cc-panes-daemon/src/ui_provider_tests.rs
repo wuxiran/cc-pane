@@ -14,7 +14,10 @@ fn hello(instance_id: &str) -> UiProviderHello {
     UiProviderHello {
         protocol: 1,
         instance_id: instance_id.to_string(),
-        capabilities: vec![capabilities::UI_PROVIDER_V1.to_string()],
+        capabilities: vec![
+            capabilities::UI_PROVIDER_V1.to_string(),
+            capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+        ],
         orchestrator_protocol: 1,
         app_version: "test".to_string(),
         bridge_endpoint: None,
@@ -210,8 +213,9 @@ async fn timeout_of_a_sent_call_returns_ui_call_timeout_and_cancels_on_the_deskt
     let error = task.await.unwrap().unwrap_err();
     assert_eq!(error.code, codes::UI_CALL_TIMEOUT);
     assert!(!error.retryable);
-    // deadline + 宽限都要等满，不能提前判超时。
-    assert!(started.elapsed() >= Duration::from_millis(50));
+    assert!(error.never_executed(), "never accepted, so never run");
+    // 接单窗口要等满，不能提前判超时（窗口不加宽限，见 ui_provider_handshake 测试）。
+    assert!(started.elapsed() >= Duration::from_millis(30));
     assert_eq!(registry.pending_count(), 0);
 
     assert_eq!(
@@ -618,3 +622,34 @@ async fn welcome_reports_the_current_host_state() {
     assert_eq!(welcome.host, HostRole::Daemon);
     assert_eq!(welcome.lease_epoch, Some(7));
 }
+
+#[tokio::test]
+async fn hello_without_the_execution_handshake_is_rejected() {
+    // S7 首版桌面：只声明 ui_provider_v1，收到 uiCall 就执行。daemon 不用它。
+    let registry = UiProviderRegistry::default();
+    let a = Desktop::connect(&registry, 8);
+    let mut legacy = hello("app-old");
+    legacy.capabilities = vec![capabilities::UI_PROVIDER_V1.to_string()];
+    let welcome = registry
+        .register(
+            a.conn_id,
+            &legacy,
+            &a.queue,
+            &OrchestratorHostState::vacant(),
+        )
+        .unwrap();
+    assert!(!welcome.accepted && !welcome.primary);
+    assert!(welcome
+        .reason
+        .unwrap()
+        .contains(capabilities::UI_CALL_HANDSHAKE_V1));
+    assert_eq!(registry.provider_count(), 0);
+    let error = registry
+        .call(request("browser_click", Duration::from_secs(1)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, codes::DESKTOP_NOT_RUNNING);
+}
+
+#[path = "ui_provider_handshake_tests.rs"]
+mod handshake;

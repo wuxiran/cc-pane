@@ -34,7 +34,7 @@ fn drain_one(control: &OrchestratorControl, rx: &mut DirectedReceiver) -> Option
     rx.next(control.providers()).now_or_never().flatten()
 }
 
-const HELLO: &str = r#"{"type":"uiProviderHello","protocol":1,"instanceId":"app-a","capabilities":["ui_provider_v1"]}"#;
+const HELLO: &str = r#"{"type":"uiProviderHello","protocol":1,"instanceId":"app-a","capabilities":["ui_provider_v1","ui_call_handshake_v1"]}"#;
 
 fn hello_text(instance_id: &str) -> String {
     HELLO.replace("app-a", instance_id)
