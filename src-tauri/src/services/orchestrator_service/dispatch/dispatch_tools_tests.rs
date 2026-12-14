@@ -230,8 +230,7 @@ async fn dispatch_spawn_failure_marks_binding_failed_and_emits_failed_pipe_event
     // 子任务归属会向前端查 panes；立即应答，免得每次等查询超时。
     app.ui.reply_with("{\"panes\":[]}");
     let creator = Arc::new(FailingSessionCreator::default());
-    let mut state = app.state.clone();
-    state.session_creator = creator.clone();
+    let state = app.state_with_creator(creator.clone());
     let handler = McpToolHandler::new(state);
 
     let output = handler
