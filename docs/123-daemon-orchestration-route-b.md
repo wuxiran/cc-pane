@@ -529,6 +529,56 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - 有旧桌面连着就让出，**并且在它断开之前不再申请租约**；
   - 降级到 V50 之前，必须先停掉 daemon 宿主（§7、§10）。
 
+### 5.5a S3 记录（TaskBinding 读改写跨进程安全）
+
+> 分支 `feat/rb-s3-binding-xproc`，基于 `dev/v0.13.10` @ `7770d81f`。只改 core 的 repo / service 层，没有迁移，没有改调用方，src-tauri 和 cc-panes-web 的代码没动。
+
+**做法：一个 `BEGIN IMMEDIATE` 事务包住整段读改写。**
+- 新增 `TaskBindingRepository::write_tx`（`cc-panes-core/src/repository/task_binding_write_tx.rs`）。闭包里只能用 `BindingTx` 上的 `get / find_by_session_id / find_leader_by_plan / find_worker_for_registration / insert / update_with_result_reset`。写锁在第一次读之前就拿到了，所以另一个进程的写者只能等这边提交，之后读到的是已提交的行。
+- 走这条路径的服务方法：`update`、`update_returning_previous_status`、`update_returning_previous_report_revision`、`update_patch`、`append_metadata_array_item`、`record_terminal_exit`、`register_plan_leader`、`register_plan_worker`。它们都在同一个事务里完成「读旧值 → 决策 → 写 → 读回本次写入的行」。返回值和事件 payload 用的都是事务内读回的这一行，不再是提交后另读一次。
+- `reconcile_plan_collaboration` 把 running 改成 waiting 的那一步，改为条件 UPDATE（新增 `TaskBindingRepository::update_if_status`，`… WHERE id = ? AND status = 'running'`）。这样另一个写者刚写进去的结果不会被覆盖成 waiting。
+- report revision 的自增本来就在 SQL 里（`report_revision + CASE …`），DB 层不会丢增量。S3 修的是它周围的读：旧 revision 和返回的行现在都来自同一个事务，跨进程不会再出现「两边都看到 0→1、都去通知 leader」。
+
+**`update_lock` 的去向。**
+- 改名为 `publish_order`，只用来保证本进程内事件 / 观察者的发出顺序和提交顺序一致，加锁范围与原来相同。
+- 它不再承担正确性：把它换成每次调用一把新锁（变异 M8），全部测试照样通过。
+- 事件和观察者一律在**提交之后**发出，不在事务里发。原因是 emitter / observer 回调可能会再调进服务，而事务期间持有 `Database` 的连接互斥锁，在事务里发会死锁。
+
+**SQLITE_BUSY 的处理。**
+- 用了 `BEGIN IMMEDIATE`，加上 WAL，竞争只会出现在 `BEGIN` 这一步。事务内的语句已经持有写锁，所以闭包只执行一次，不会重放（因此闭包里可以有副作用式的决策）。
+- 遇到忙时，先由连接的 `busy_timeout` 等待（5 秒，`Database::new` 设置，S3 没改）。还拿不到锁，就再重试 `BEGIN_RETRIES = 2` 次，退避 50 ms、100 ms。最坏情况下约 15 秒后返回 `database is locked`，这时什么都没写。
+- `Database::new_fallback`（内存库）没有设 `busy_timeout`，但它只有一个连接，不存在竞争。
+
+**单进程行为保持不变**（`task_binding_rmw_tests.rs` 的特征测试先在旧代码上写好并通过，提交 `27668044`）。以下几点有细微差别：
+- `update` 和 `update_returning_*` 现在先校验请求，再开事务。校验失败时与原来一样，返回错误、不写库、不发事件，只是不再先读一次旧值。
+- `record_terminal_exit` 即使最后什么都不改，也会短暂持有写锁（查找、判断和写入在同一个事务里）。
+- `register_plan_worker` 原来连进程内的锁都没加，现在查找和建 / 改也在同一个事务里。同一 session 并发注册不会再建出两行。
+- 原来的 `update` 写完之后另读一次行，跨进程时可能读到别人的写入。现在返回的一定是本次写入的那一行。
+
+**测试**（`task_binding_xproc_tests.rs`）：
+- 两个 `TaskBindingService` 各自 `Database::new` 同一个临时文件，即两条连接、两把 `publish_order`，等同于两个进程。
+- 每个用例先跑一轮确定性阶段：第三条连接持写锁 300 ms，两边的调用都在锁后排队，然后放锁。事务外的读会在这段时间里读到同一个旧值，所以旧代码必挂。之后再跑多轮 barrier 竞速。
+- 用例：status 跃迁只被观察到一次；report revision 并发时 `(prev, new)` 恰为 `(k, k+1)` 连续不重复，最终 revision 等于调用次数，相同结果只有一个调用看到 revision 变化；未上报退出只通知一次；metadata 追加和 merge-patch 不丢。
+- 4 个跨进程用例在旧实现（`27668044` 的代码）上全部失败；新实现上连续跑 10 遍全部通过。
+
+**变异检查：**
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M1 | `update_returning_previous_status` 的旧值改在事务外读 | 被杀（status 跃迁用例） |
+| M2 | `update_returning_previous_report_revision` 的旧值改在事务外读 | 被杀（revision 用例） |
+| M3 | `BEGIN IMMEDIATE` 改成 `DEFERRED` | 被杀（4 个跨进程用例 + busy 用例） |
+| M4 | 去掉 `update_if_status` 的 `AND status = ?` | 被杀（`update_if_status` 用例 + 原有 reconcile 用例） |
+| M5 | revision 方法返回提交后另读的行，而不是事务内读回的行 | **存活**：提交和另读之间的窗口是微秒级，另一个写者的 busy 轮询是毫秒级，靠时序抓不到；不加测试钩子无法确定性复现 |
+| M6 | `record_terminal_exit` 的查找移到事务外 | 被杀（未上报退出用例） |
+| M7 | `append_metadata_array_item` 的读移到事务外 | 被杀（metadata 用例） |
+| M8 | `publish_order` 换成每次一把新锁（等于不加锁） | 存活，符合预期：证明锁不承担正确性 |
+
+**不在 S3 范围内的写者：**
+- `cc-panes-ctl/src/offline_db.rs` 离线模式自带 `UPDATE task_bindings` SQL，不走 `TaskBindingService`。
+- `task_completion` 本来就是事务加 `revision` 条件 UPDATE。
+- reconcile 里的 pane / tab 回写仍是无条件写，写入的是当下的活值，最后写者胜可以接受。
+
 ### 5.6 在途启动的 fencing
 
 **问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
