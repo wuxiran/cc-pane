@@ -836,3 +836,7 @@ mod tests {
         assert_eq!(md, "- [x] Task A\n- [ ] Task B");
     }
 }
+
+#[cfg(test)]
+#[path = "spec_service_save_tests.rs"]
+mod save_tests;
