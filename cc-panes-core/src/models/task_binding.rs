@@ -263,6 +263,17 @@ pub struct PlanCollaborationKey {
 }
 
 /// 登记 Plan leader 请求
+/// `TaskBindingService::find_or_register_session_leader` 的输入：只带 `parentSessionId`
+/// 的派发为父会话找（或登记）一个 leader 绑定（docs/121 2.8b）。
+#[derive(Debug, Clone)]
+pub struct SessionLeaderRequest {
+    pub session_id: String,
+    /// 新登记时用：父会话的项目（查不到时用子任务的项目）。
+    pub project_path: String,
+    pub workspace_name: Option<String>,
+    pub cli_tool: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterPlanLeaderRequest {
