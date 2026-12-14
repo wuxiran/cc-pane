@@ -156,6 +156,35 @@ impl SpecRepository {
         Ok(rows > 0)
     }
 
+    /// 在一个事务里刷新 `updated_at`，`before_commit` 成功之后才提交（用于「先写文件、再提交元数据」）。
+    ///
+    /// - 行不存在：返回 `Ok(false)`，不调用 `before_commit`；
+    /// - `UPDATE` 失败：返回 `Err`，不调用 `before_commit`；
+    /// - `before_commit` 失败：回滚，原样返回它的错误。
+    pub fn touch_then(
+        &self,
+        id: &str,
+        before_commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
+        let rows = tx
+            .execute(
+                "UPDATE specs SET updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![chrono::Utc::now().to_rfc3339(), id],
+            )
+            .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
+        if rows == 0 {
+            return Ok(false);
+        }
+        before_commit()?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit spec metadata: {}", e))?;
+        Ok(true)
+    }
+
     /// 取消项目中所有 active spec（用于激活新 spec 前）
     pub fn deactivate_all(&self, project_path: &str) -> Result<(), String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
@@ -377,5 +406,55 @@ mod tests {
 
         assert!(repo.delete("spec-d").unwrap());
         assert!(repo.get("spec-d").unwrap().is_none());
+    }
+
+    fn insert_draft(repo: &SpecRepository, id: &str) {
+        repo.insert(&SpecEntry {
+            id: id.to_string(),
+            project_path: "/project".to_string(),
+            title: "T".to_string(),
+            file_name: format!("{id}.spec.md"),
+            status: SpecStatus::Draft,
+            todo_id: None,
+            created_at: "2026-03-15T00:00:00Z".to_string(),
+            updated_at: "2026-03-15T00:00:00Z".to_string(),
+            archived_at: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn touch_then_reports_a_missing_row_without_running_the_hook() {
+        let repo = setup();
+        let mut ran = false;
+        let touched = repo
+            .touch_then("missing", || {
+                ran = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!touched);
+        assert!(!ran);
+    }
+
+    #[test]
+    fn touch_then_commits_only_after_the_hook_succeeds() {
+        let repo = setup();
+        insert_draft(&repo, "spec-t");
+        let error = repo
+            .touch_then("spec-t", || Err("disk full".to_string()))
+            .unwrap_err();
+        assert_eq!(error, "disk full");
+        assert_eq!(
+            repo.get("spec-t").unwrap().unwrap().updated_at,
+            "2026-03-15T00:00:00Z",
+            "hook failure rolls the metadata back"
+        );
+
+        assert!(repo.touch_then("spec-t", || Ok(())).unwrap());
+        assert_ne!(
+            repo.get("spec-t").unwrap().unwrap().updated_at,
+            "2026-03-15T00:00:00Z"
+        );
     }
 }
