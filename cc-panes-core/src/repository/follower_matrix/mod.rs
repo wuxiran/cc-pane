@@ -20,12 +20,17 @@ pub(super) struct Side {
     pub db: Arc<Database>,
     /// 同一文件上的桌面连接（主库时就是 `db` 本身）。
     pub desktop: Arc<Database>,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Side {
     pub fn is_follower(&self) -> bool {
         self.db.follower_status().is_some()
+    }
+
+    /// 库文件路径（给测试另开一条外部连接用）。
+    pub fn desktop_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("data.db")
     }
 }
 
@@ -36,7 +41,7 @@ pub(super) fn leader() -> Side {
         label: "leader",
         desktop: db.clone(),
         db,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -51,7 +56,7 @@ pub(super) fn follower() -> Side {
         label: "follower",
         db: Arc::new(opened.database),
         desktop,
-        _dir: dir,
+        dir,
     }
 }
 

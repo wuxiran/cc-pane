@@ -209,3 +209,70 @@ fn follower_gate_errors_keep_their_code() {
         .unwrap_err();
     assert!(text.contains("DB_FOLLOWER_SQL_REJECTED"), "{text}");
 }
+
+#[test]
+fn read_snapshot_sees_one_snapshot_on_both() {
+    on_both(|side| {
+        side.db
+            .write(|w| seed(w, "a").map_err(AppError::from))
+            .unwrap();
+        let (before, after, version_before, version_after) = side
+            .db
+            .read_snapshot(|r| {
+                let version_before = r.data_version()?;
+                let before: i64 =
+                    r.query_row("SELECT COUNT(*) FROM mcp_tool_call_stats", [], |row| {
+                        row.get(0)
+                    })?;
+                // Another connection commits in the middle of the snapshot.
+                let other = rusqlite::Connection::open(side.desktop_path()).unwrap();
+                other
+                    .execute(
+                        "INSERT INTO mcp_tool_call_stats (tool_name, call_count, last_called_at) VALUES ('b', 1, 'now')",
+                        [],
+                    )
+                    .unwrap();
+                let after: i64 =
+                    r.query_row("SELECT COUNT(*) FROM mcp_tool_call_stats", [], |row| {
+                        row.get(0)
+                    })?;
+                Ok::<_, AppError>((before, after, version_before, r.data_version()?))
+            })
+            .unwrap();
+        assert_eq!((before, after), (1, 1), "{}", side.label);
+        assert_eq!(version_before, version_after, "{}", side.label);
+        // Outside the snapshot the commit is visible and the version moved.
+        let (now, version_now) = side
+            .db
+            .read(|r| {
+                let n: i64 =
+                    r.query_row("SELECT COUNT(*) FROM mcp_tool_call_stats", [], |row| {
+                        row.get(0)
+                    })?;
+                Ok::<_, AppError>((n, r.data_version()?))
+            })
+            .unwrap();
+        assert_eq!(now, 2, "{}", side.label);
+        assert_ne!(version_now, version_before, "{}", side.label);
+    });
+}
+
+#[test]
+fn execute_batch_is_desktop_only() {
+    let side = leader();
+    side.db
+        .write(|w| {
+            w.execute_batch("CREATE TEMP TABLE scratch(x); DROP TABLE scratch;")
+                .map_err(AppError::from)
+        })
+        .unwrap();
+    let side = follower();
+    let error = side
+        .db
+        .write(|w| {
+            w.execute_batch("DELETE FROM mcp_tool_call_stats")
+                .map_err(AppError::from)
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), Some("DB_FOLLOWER_SQL_REJECTED"), "{error}");
+}
