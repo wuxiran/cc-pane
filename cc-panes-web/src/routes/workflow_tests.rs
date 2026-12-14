@@ -225,6 +225,7 @@ pub(in crate::routes) fn test_state_with_db(
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
         db_access: Default::default(),
+        data_db_guard: Default::default(),
     };
     (state, root)
 }

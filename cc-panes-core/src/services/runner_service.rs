@@ -249,6 +249,9 @@ impl RunnerService {
     }
 
     /// 杀掉 instance 的根进程树（委托 ProcessMonitorService）
+    ///
+    /// 进程不能「先记录后杀」：先杀、再记录。记录失败时返回错误（进程已死、库里仍是运行中），
+    /// 不报成功。把这种记录对账成已退出留给 S10（docs/123「留给 S10」）。
     pub fn kill_instance(&self, instance_id: &str) -> Result<bool, String> {
         let inst = self
             .repo
@@ -754,5 +757,48 @@ mod tests {
             port
         );
         drop(listener);
+    }
+
+    /// 杀掉之后记录失败：返回错误，不报成功（docs/123「留给 S10」）。
+    #[cfg(unix)]
+    #[test]
+    fn kill_whose_exit_record_fails_returns_the_error() {
+        let db = Arc::new(Database::new_in_memory().expect("db"));
+        let svc = RunnerService::new(
+            Arc::new(RunnerRepository::new(db.clone())),
+            Arc::new(ProcessMonitorService::new()),
+        );
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let inst = svc
+            .register_instance(
+                None,
+                "/proj",
+                None,
+                None,
+                child.id(),
+                "local",
+                "sleep 30",
+                "/proj",
+            )
+            .expect("register");
+        db.connection()
+            .expect("conn")
+            .execute_batch(
+                "CREATE TRIGGER block_runner_updates BEFORE UPDATE ON runner_instances \
+                 BEGIN SELECT RAISE(ABORT, 'runner_instances is not writable'); END;",
+            )
+            .expect("trigger");
+        let result = svc.kill_instance(&inst.id);
+        let _ = child.kill();
+        let _ = child.wait();
+        let error = result.expect_err("a failed exit record must not report success");
+        assert!(error.contains("not writable"), "{error}");
+        assert_eq!(
+            svc.repo.get_instance(&inst.id).unwrap().unwrap().status,
+            RunnerInstanceStatus::Running
+        );
     }
 }
