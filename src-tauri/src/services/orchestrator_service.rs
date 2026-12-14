@@ -93,6 +93,8 @@ pub(crate) use cc_panes_orchestrator::pending_approval;
 mod plan_tools;
 #[path = "orchestrator_service/ports.rs"]
 pub(crate) mod ports;
+#[path = "orchestrator_service/ports_shared.rs"]
+mod ports_shared;
 #[cfg(test)]
 #[path = "orchestrator_service/refactor_guard_tests.rs"]
 mod refactor_guard_tests;
@@ -175,6 +177,7 @@ use launch_profile_tools::*;
 use launch_runtime::*;
 pub use lifecycle::*;
 use ports::events;
+use ports::FromTauri;
 #[path = "orchestrator_service/workbench_tools.rs"]
 mod workbench_tools;
 #[path = "orchestrator_service/workflow_tools.rs"]
