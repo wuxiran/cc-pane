@@ -154,10 +154,16 @@ async fn own_lease(
 impl DesktopLeaseRun {
     /// 交给 workflow 服务的租约（S4）：驱动器 claim 时捕获 epoch，启动时带着它做前检 /
     /// 后检。`enforce` 关时只记 `launch_epoch` 与日志，行为与 S1 相同。
+    ///
+    /// S8b-4：启动恢复模式 `SingleInstance`——enforce 关时照旧独占；enforce 开时按
+    /// 「开启当前持有的那次 grant」选（S1 只做 unclean 释放，所以除了库里第一次申请——种子行是 clean——和前任 daemon
+    /// 任期 clean 释放之后，都是 `Shared`）。
+    /// enforce 开时心跳在 `Acquired` 上唤醒驱动器（`WorkflowService::set_lease` 装钩子）。
     pub(super) fn workflow_lease(&self) -> cc_panes_core::services::WorkflowLease {
         cc_panes_core::services::WorkflowLease {
             service: self.service.clone(),
             enforce: self.enforce,
+            startup: cc_panes_core::services::LeaseStartup::SingleInstance,
         }
     }
 

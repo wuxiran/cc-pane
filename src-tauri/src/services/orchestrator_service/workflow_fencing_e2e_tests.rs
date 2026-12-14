@@ -12,7 +12,7 @@ use cc_panes_core::repository::{LeaseRepository, WorkflowRepository};
 use cc_panes_core::services::session_launch::{
     clean_fenced_launch_epoch, LAUNCH_FENCED_UNCLEAN_MARKER,
 };
-use cc_panes_core::services::{LeaseService, RecoveryMode, WorkflowLease};
+use cc_panes_core::services::{LeaseService, LeaseStartup, RecoveryMode, WorkflowLease};
 use chrono::{DateTime, Utc};
 use std::sync::mpsc;
 
@@ -56,6 +56,7 @@ async fn race(enforce: bool) -> Race {
     d.service.set_lease(Some(WorkflowLease {
         service: lease_a,
         enforce,
+        startup: LeaseStartup::SingleInstance,
     }));
     let host_b = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
         d.workflow_db.clone(),
@@ -63,6 +64,7 @@ async fn race(enforce: bool) -> Race {
     host_b.set_lease(Some(WorkflowLease {
         service: lease_b.clone(),
         enforce,
+        startup: LeaseStartup::SingleInstance,
     }));
     let wf = d.create(json!({ "stages": single_task("x") })).await;
     Race {

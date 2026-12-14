@@ -2502,6 +2502,97 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 
 ---
 
+### 8.4b S8b-4 记录
+
+分支 `feat/rb-s8b4-recovery-wake`，基于 `dev/v0.13.10` @ `fc678070`（S8b 设计 #268）。做的是 S4 记录「留给 S8」的两条，也就是 §8.4.3 末尾「S4 留下的两条」：按 grant 选恢复模式；首次取得租约即唤醒驱动器。daemon 仍然不跑驱动器，S9 起驱动器时直接复用这里的 core API（`LeaseStartup::Term`、`kick`）。
+
+**做了什么**
+1. **core `LeaseService`**（`orchestration_lease_service.rs`）
+   - 缓存「开启当前持有的那次 grant」：`opened: (LeaseFence, allows_exclusive_startup)`。只在 fence 变化时记录。续期 grant（`renewed = true`，fence 不变）保留原来的答案，不会把 clean 洗成 unclean；进程重启后续上自己旧 epoch 的那次「续期」是本实例没见过的 fence，按 grant 记为 `false`。
+   - `grant_allows_exclusive_startup(&fence)`、`holding_allows_exclusive_startup()`（不持有恒 `false`）。
+   - `set_on_acquired(hook)`。S1 `LeaseHeartbeat` 某次 tick 的结果是 `LeaseTick::Acquired` 时调用这个钩子，即「之前没持有 → 本次取得」。`Renewed` / `HeldByOther` / `Lost` / 出错都不调。`TermHeartbeat` 不调：任期本来就是先拿租约再起驱动器。
+2. **core `WorkflowService` / 驱动器**
+   - `WorkflowLease` 增加 `startup: LeaseStartup`（**与 §8.4.3 的形状有偏差**，见下）：
+     - `SingleInstance`：S1 桌面默认路径。enforce 关时照旧返回 `requested`。enforce 开时看 `holding_allows_exclusive_startup()`。
+     - `Term { exclusive_startup }`：route B 任期。clean 才返回 `requested`，否则 `Shared`，**不看 enforce**。
+   - `startup_recovery_mode` 按上面的规则判定；`Shared` 不会被升级。
+   - 驱动器改成在**真正跑启动恢复的那一刻**（`start_when_allowed`）才调 `startup_recovery_mode`，不再在 `run_driver` 开头算。enforce 时驱动器可能先等租约，等拿到时 grant 才确定。enforce 关时两者等价。
+   - `kick()` / `kicked()`（`Arc<Notify>`）。`run_driver` 的 `select!` 多一个分支，收到 kick 立刻跑一次 `on_tick`。还在等租约时跑启动恢复；已经开始驱动时跑 Shared 恢复，并放出 deferred 的唤醒。
+   - `set_lease` 在 **enforce 开时**把 `kick` 装成租约服务的 acquired 钩子。enforce 关时不装：默认路径下驱动器本来就不等租约，多一次 kick 等于多一轮恢复，属于行为变化。
+   - 启动恢复刚跑完时，顺手吃掉起驱动器之前积下的 kick。原因：S1 的第一次 tick 早于闸门放行驱动器，那次 kick 已经被这轮启动恢复覆盖，不需要再跑一轮。
+3. **桌面**
+   - `DesktopHostTerm` 增加 `exclusive_startup`，由 `DesktopHostTerm::acquired(service, fence)` 从协调器那次申请的 grant 取（`lib.rs` 改用它）。
+   - `term_workflow_lease` 传 `LeaseStartup::Term { exclusive_startup }`。
+   - S1 的 `DesktopLeaseRun::workflow_lease` 传 `SingleInstance`。
+
+**与 §8.4.3 规格的偏差（有意为之）**
+
+规格要求 `spawn_workflow_driver`（`workflow_tools.rs`）不再写死 `ExclusiveStartup`、改由调用方传入；auto 任期按 grant 传，并且不看 enforce。本片没有改 `workflow_tools.rs`：这个文件里有 `#[tool]` handler，另一条并行的线（S6c）正在把工具和 REST handler 搬进 `cc-panes-orchestrator`，这次明确要求不碰这些文件。
+
+行为上等价的做法是把「不看 enforce」放进 `WorkflowLease` 本身，即上面的 `LeaseStartup::Term`：
+- 桌面仍然传 `ExclusiveStartup`；
+- core 对 `Term { exclusive_startup: false }` 一律降成 `Shared`。
+
+refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::ExclusiveStartup,))` 因此一字未改。S9 的 daemon 起驱动器时传 `WorkflowLease { startup: Term { exclusive_startup: inherited_clean }, .. }`，`requested` 传什么都行。S6c 合入之后，如果仍想把模式改成由调用方传入，只需在 `spawn_workflow_driver` 加一个参数，core 不用动。
+
+**默认 `desktop` 的行为**
+- `leaseEnforce` 关（默认）：启动恢复仍是 `ExclusiveStartup`，不装 kick 钩子，驱动器循环与之前逐步相同。唯一的差别是 `select!` 多一个永远不会就绪的分支，外加启动后一次立即完成的空 poll。
+- `leaseEnforce` 开：S4 记录写的是「enforce 时一律 `Shared`」，并说明「S8 做了 clean 交接，就应该按 `grant.allows_exclusive_startup()` 选模式」。本片照这句做了。
+  - §8.4.3 说 S1 缓存的这个值「恒为 false，行为不变」，**这个前提不完全成立**。
+  - V5x 迁移种下的租约行是空的、`released_clean = 1`。所以这个库**第一次**被申请时，grant 允许独占（`first_acquire_takes_the_seeded_row_with_a_clean_handover`）。
+  - 前任是 clean 释放的 daemon 任期（之前用过 `auto`）时也一样。
+  - 这两种情况下，enforce 开的 S1 桌面现在会以 `ExclusiveStartup` 起，而不是 `Shared`。按 §5.2 的语义这样做是对的：从没有人持有过，或者前任已经排空，就不会有在途启动。
+  - 其余情况仍是 `Shared`：S1 只做 unclean 释放；同一 `app_instance_id` 重启后续上旧 epoch 算续期；过期接管不是 clean 交接。
+  - 如果审阅者认为 S1 应该恒为 `Shared`，只要把 `SingleInstance` 的 enforce 分支改成 `false`，变异 M2 正好就是这个改动。
+- auto 任期：之前 enforce 关时是 `ExclusiveStartup`、开时是 `Shared`；现在两种情况都按任期 grant 选。这正是 §8.4.3 第 6 步「不看 enforce」的要求，只影响 `auto`。
+
+**测试**
+- core
+  - `the_opening_grant_decides_exclusive_startup`：首次 grant 为 clean；续期保留答案；unclean 释放后的新 epoch 为 `false`；不持有为 `false`；clean 释放后再申请为 `true`。
+  - `the_heartbeat_calls_the_acquired_hook_only_when_it_acquires`：被别人持有时不调；取得时调 1 次；之后 3 次续期不调。
+  - `startup_mode_follows_the_grant`：enforce × clean × `SingleInstance/Term` 共 8 格；`Shared` 不升级；S1 enforce 下失去持有后为 `Shared`。
+  - `first_acquire_kicks_the_driver`：虚拟时钟。另一个进程先持有，enforce 驱动器在等。对方 unclean 释放，心跳周期 5 s，`Acquired` 之后 5 s 虚拟时间内就派发了，远早于 `SAFETY_TICK`（60 s）。
+  - `only_an_enforcing_lease_kicks_the_driver`：enforce 关时取得租约不留 kick，开时留。
+- 桌面 `an_auto_term_starts_shared_unless_inherited_clean`：真实 data.db。
+  - 种子行上的 clean grant → `ExclusiveStartup`（enforce 开 / 关都是）；
+  - 前任 daemon unclean 释放 → `Shared`（开 / 关都是）；
+  - 前任 clean 释放 → 又是 `ExclusiveStartup`。
+- 改动的既有测试只有一种：`WorkflowLease` 字面量补上 `startup: LeaseStartup::SingleInstance`（core fencing 4 处、driver 1 处、src-tauri e2e 2 处），`real_term` 改用 `DesktopHostTerm::acquired`。断言一行没改。
+- 测试不绑端口，只用内存库或 tempdir。
+
+**变异检查**（一次改一处，跑相关过滤器，然后还原），11 个全部被杀死：
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | `Term` 无视 grant（恒独占） | `startup_mode_follows_the_grant` |
+| M2 | S1 enforce 无视 grant（恒 `Shared`） | `startup_mode_follows_the_grant` |
+| M3 | 驱动器 `select!` 去掉 kick 分支 | `first_acquire_kicks_the_driver` |
+| M4 | 心跳 `Acquired` 不调钩子 | `first_acquire_kicks_the_driver`、`the_heartbeat_calls_the_acquired_hook_only_when_it_acquires` |
+| M5 | `set_lease` 不装钩子 | `first_acquire_kicks_the_driver` |
+| M6 | 续期覆盖开启 grant 的答案 | `the_opening_grant_decides_exclusive_startup` |
+| M7 | 每次成功 tick 都调钩子（续期也调） | `the_heartbeat_calls_the_acquired_hook_only_when_it_acquires` |
+| M8 | S1 enforce 关也按 grant 选 | `enforce_off_writes_and_decides_exactly_as_before`、`startup_mode_follows_the_grant` |
+| M9 | enforce 关也装 kick 钩子 | `only_an_enforcing_lease_kicks_the_driver` |
+| M10 | `DesktopHostTerm::acquired` 无视 grant（恒独占） | `an_auto_term_starts_shared_unless_inherited_clean` |
+| M11 | auto 任期传 `SingleInstance` | `an_auto_term_starts_shared_unless_inherited_clean` |
+
+**门禁**
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-orchestrator -p cc-panes-daemon -- -D warnings`：干净。
+- `--all-targets --keep-going`：没有 error。告警集与 `fc678070` 相同，都是 42 条，按「文件 + 消息」比对，忽略行号。
+- `cargo fmt --all --check`：通过。`mcp_tool_catalog.golden.json` 没有改动，golden 测试在 cc-panes lib 里通过。
+- 测试：
+  - core lib：2787 通过，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败；
+  - core `tests/it`：175 通过；
+  - cc-panes `--lib`：1255 通过；
+  - daemon：191 通过；
+  - orchestrator：30 通过。
+
+**拿不准的**
+- 上面的形状偏差（`LeaseStartup` 代替「调用方传模式」）和 S1 enforce「恒为 false」前提的出入，需要审阅者拍板。
+- 「启动恢复在真正跑时才判定模式」与「启动后吃掉积下的 kick」两处没有专门的变异测试。前者只会让 S1 enforce 的判定更贴近恢复时刻：没持有时一律 `Shared`，所以它只会更保守或相同。后者去掉只会多一轮 Shared 恢复。
+- `set_lease` 换租约时不卸旧服务上的钩子：旧服务之后取得租约会多 kick 一次，只是多一轮恢复。生产上每个 `WorkflowService` 只装一次租约。
+- `lifecycle.rs` 没改：auto 任期与 S1 路径的分派仍由 `term_workflow_lease` / `workflow_lease` 决定。`lib.rs` 里 `DesktopHostTerm::acquired` 的调用位置和以前一样只靠审阅（Tauri `start()` 起不来）。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
