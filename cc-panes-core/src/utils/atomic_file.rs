@@ -119,9 +119,16 @@ fn write_atomic_with_policy(path: &Path, content: &[u8], policy: ModePolicy) -> 
 /// - **暂存文件名定长**：`.ccp-<8 位十六进制>.tmp`，和目标文件名长短无关，
 ///   不会因为长文件名超出 255 字节上限；`create_new` 撞名时换名重试，不碰已有文件；
 /// - **沿用原权限**（目标不存在时按 umask 新建，和 `fs::write` 一样）；
+/// - **只读文件照样拒绝**：暂存前先以写方式（不截断、不创建）打开已有目标，打不开就报错，
+///   和 `fs::write` 一样——否则「暂存 + rename」只需要目录可写，会绕过文件本身的只读；
+/// - **只替换普通文件**：目标（含链接解析后的目标）已存在但不是普通文件
+///   （目录、FIFO、socket、设备）时报错，不拿普通文件顶掉它；
+/// - 查目标时除「不存在」以外的元数据错误（权限不足等）一律上报，不当成新文件处理；
 /// - 任何一步失败都删掉暂存文件，目标保持原样。
 ///
-/// rename 会换 inode：硬链接会分开，属主变成当前用户（与 `fs::write` 原地写不同）。
+/// 与 `fs::write` 的有意差异：
+/// - rename 会换 inode：硬链接会分开，属主变成当前用户；
+/// - 悬空符号链接（即使链接目标的父目录存在）报错，`fs::write` 会顺着链接新建目标文件。
 pub fn replace_user_file_atomic(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     replace_user_file_atomic_with(path, content.as_ref(), random_staging_name)
 }
@@ -143,8 +150,14 @@ fn replace_user_file_atomic_with(
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
+    let existing = existing_target(&target)?;
     #[cfg(unix)]
-    let mode = final_mode(&target, ModePolicy::PreserveExisting);
+    let mode = existing.as_ref().map(|metadata| {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o7777
+    });
+    #[cfg(not(unix))]
+    let _ = &existing;
 
     let (temp_path, mut file) = {
         let mut attempt = 0;
@@ -194,12 +207,39 @@ fn replace_user_file_atomic_with(
 }
 
 /// 目标是符号链接时解析到真实文件（多级链接一并解析）；解析失败报错，不退回写链接本身。
+/// 除「不存在」以外的元数据错误照样上报。
 fn resolve_write_target(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => fs::canonicalize(path)
             .with_context(|| format!("failed to resolve symlink {}", path.display())),
-        _ => Ok(path.to_path_buf()),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", path.display())),
     }
+}
+
+/// 暂存之前检查（已解析的）目标：不存在返回 `None`；已存在时必须是普通文件，
+/// 而且当前进程能写它（以写方式打开，不截断、不创建，跟 `fs::write` 的权限判断一致）。
+fn existing_target(target: &Path) -> Result<Option<fs::Metadata>> {
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {}", target.display()))
+        }
+    };
+    if metadata.is_file() {
+        // 只对普通文件试开：FIFO 以写方式打开会一直阻塞到有读者。
+        fs::OpenOptions::new()
+            .write(true)
+            .open(target)
+            .with_context(|| format!("{} is not writable", target.display()))?;
+        return Ok(Some(metadata));
+    }
+    Err(anyhow::anyhow!(
+        "refusing to replace {}: not a regular file",
+        target.display()
+    ))
 }
 
 fn sibling_temp_path(path: &Path) -> PathBuf {
@@ -528,5 +568,128 @@ mod tests {
             assert_eq!(mode_of(&path), mode, "{mode:o}");
             assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         }
+    }
+
+    #[cfg(unix)]
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid 没有前置条件，不会失败。
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// `fs::write` 对 0444 文件报 EACCES；暂存 + rename 只要目录可写，不能借此绕过只读。
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_refuses_a_read_only_file() {
+        if running_as_root() {
+            return; // root 无视权限位，fs::write 也能写
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spec.md");
+        fs::write(&path, "old").unwrap();
+        set_mode(&path, 0o444);
+        assert!(fs::write(&path, "probe").is_err(), "fs::write baseline");
+
+        let error = replace_user_file_atomic(&path, "new").unwrap_err();
+
+        assert!(format!("{error:#}").contains("not writable"), "{error:#}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(mode_of(&path), 0o444);
+        assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
+    }
+
+    /// 已存在的非普通文件（FIFO、socket，直接或经符号链接）不能被普通文件顶掉。
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_refuses_non_regular_targets() {
+        use std::os::unix::fs::FileTypeExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        make_fifo(&fifo);
+        let socket = dir.path().join("sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let fifo_link = dir.path().join("fifo-link");
+        std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
+        let socket_link = dir.path().join("sock-link");
+        std::os::unix::fs::symlink(&socket, &socket_link).unwrap();
+
+        for path in [&fifo, &socket, &fifo_link, &socket_link] {
+            let error = replace_user_file_atomic(path, "new").unwrap_err();
+            assert!(
+                format!("{error:#}").contains("not a regular file"),
+                "{}: {error:#}",
+                path.display()
+            );
+        }
+
+        assert!(fs::symlink_metadata(&fifo).unwrap().file_type().is_fifo());
+        assert!(fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket());
+        assert!(fs::symlink_metadata(&fifo_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&socket_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            entries(dir.path()),
+            vec!["fifo", "fifo-link", "sock", "sock-link"]
+        );
+    }
+
+    /// 查目标时的非 NotFound 错误要上报，不当成「新文件」继续往下走。
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_reports_unexpected_metadata_errors() {
+        if running_as_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let path = locked.join("a.spec.md");
+        fs::write(&path, "old").unwrap();
+        set_mode(&locked, 0o000);
+
+        let result = replace_user_file_atomic(&path, "new");
+        set_mode(&locked, 0o755);
+
+        let error = result.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("failed to inspect"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    /// 行为差异（有意）：悬空链接即使链接目标的父目录存在也报错；`fs::write` 会新建目标。
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_rejects_a_dangling_symlink_with_an_existing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("target.md");
+        let link = dir.path().join("a.spec.md");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+
+        assert!(replace_user_file_atomic(&link, "new").is_err());
+
+        assert!(!missing.exists());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
     }
 }

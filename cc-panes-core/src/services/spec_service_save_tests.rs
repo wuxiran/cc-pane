@@ -13,13 +13,14 @@ fn service(db: Arc<Database>) -> SpecService {
 }
 
 struct Fixture {
-    dir: tempfile::TempDir,
     project_dir: PathBuf,
     project: String,
     db: Arc<Database>,
     service: SpecService,
     spec: SpecEntry,
     file: PathBuf,
+    /// 最后声明、最后 drop：库和服务先释放，再删临时目录（Windows 上文件占用会删不掉）。
+    dir: tempfile::TempDir,
 }
 
 fn fixture_titled(title: &str) -> Fixture {
@@ -328,4 +329,100 @@ fn save_of_an_archived_spec_writes_the_archived_file() {
         std::fs::read_to_string(&archived_file).expect("archived file"),
         "archived edit"
     );
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    // SAFETY: geteuid 没有前置条件，不会失败。
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// 只读的 spec：原来 `fs::write` 报错，现在同样报错，文件、权限、元数据都不动。
+#[cfg(unix)]
+#[test]
+fn save_refuses_a_read_only_spec_file() {
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        return;
+    }
+    let f = fixture();
+    let before = std::fs::read_to_string(&f.file).expect("spec file");
+    std::fs::set_permissions(&f.file, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    pin_updated_at(&f.db, &f.spec.id);
+
+    f.service
+        .save_spec_content(&f.project, &f.spec.id, "overwritten")
+        .expect_err("read-only spec");
+
+    assert_eq!(std::fs::read_to_string(&f.file).expect("spec file"), before);
+    let mode = std::fs::metadata(&f.file)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o444);
+    assert_eq!(updated_at(&f.db, &f.spec.id), PINNED, "not committed");
+    assert_eq!(
+        names_in(f.file.parent().expect("dir")),
+        vec![f.spec.file_name.clone()]
+    );
+}
+
+/// spec 路径上是 FIFO（经符号链接）或 socket：报错，不拿普通文件顶掉。
+#[cfg(unix)]
+#[test]
+fn save_refuses_a_non_regular_spec_path() {
+    use std::os::unix::fs::FileTypeExt;
+    let f = fixture();
+    pin_updated_at(&f.db, &f.spec.id);
+    std::fs::remove_file(&f.file).expect("remove spec");
+    let fifo = f.dir.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    std::os::unix::fs::symlink(&fifo, &f.file).expect("link to fifo");
+
+    f.service
+        .save_spec_content(&f.project, &f.spec.id, "x")
+        .expect_err("fifo behind a link");
+    assert!(std::fs::symlink_metadata(&fifo)
+        .expect("fifo")
+        .file_type()
+        .is_fifo());
+
+    std::fs::remove_file(&f.file).expect("remove link");
+    let _listener = std::os::unix::net::UnixListener::bind(&f.file).expect("socket");
+    f.service
+        .save_spec_content(&f.project, &f.spec.id, "x")
+        .expect_err("socket");
+    assert!(std::fs::symlink_metadata(&f.file)
+        .expect("socket")
+        .file_type()
+        .is_socket());
+    assert_eq!(updated_at(&f.db, &f.spec.id), PINNED, "not committed");
+}
+
+/// 行为差异（有意）：悬空链接即使链接目标的父目录存在也报错。原来 `fs::write`
+/// 会顺着链接新建目标文件；现在要先能解析链接。
+#[cfg(unix)]
+#[test]
+fn save_through_a_dangling_symlink_with_an_existing_parent_errors() {
+    let f = fixture();
+    pin_updated_at(&f.db, &f.spec.id);
+    std::fs::remove_file(&f.file).expect("remove spec");
+    let missing = f.dir.path().join("real.spec.md");
+    std::os::unix::fs::symlink(&missing, &f.file).expect("dangling link");
+
+    f.service
+        .save_spec_content(&f.project, &f.spec.id, "x")
+        .expect_err("dangling link");
+
+    assert!(!missing.exists());
+    assert!(std::fs::symlink_metadata(&f.file)
+        .expect("link")
+        .file_type()
+        .is_symlink());
+    assert_eq!(updated_at(&f.db, &f.spec.id), PINNED, "not committed");
 }
