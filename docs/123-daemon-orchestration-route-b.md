@@ -2,7 +2,7 @@
 
 > 状态：W0（ADR + 设计），只有文档，不改生产代码。路线由用户拍板为 **B**；本文回答「B 具体怎么落」。
 > 基线：`dev/v0.13.10` @ `ce79eb4d`。orchestrator 拆分阶段 1–2、3.1（驱动器进 core）、3.1b（V51 claim 世代与持久回执）、3.2 都已合入（docs/121 §4.1k、§4.1l）。
-> 下文所有 `file:line` 都在该提交上核对过。缩写：`OS/` = `src-tauri/src/services/orchestrator_service/`，`OS.rs` = `src-tauri/src/services/orchestrator_service.rs`。
+> 下文所有 `file:line` 都在该提交上核对过。缩写：`OS/` = `src-tauri/src/services/orchestrator_service/`，`OS.rs` = `src-tauri/src/services/orchestrator_service.rs`。S6 第三片（§8.2）之后，搬走的文件在 `cc-panes-orchestrator/src/service/` 下的同名相对路径（`OS/X` → `cc-panes-orchestrator/src/service/X`；`mcp_hub_handler.rs`、`session_prompt_service.rs` → crate 根的 `mcp_hub_handler.rs`、`session_prompt.rs`），下文按提交核对的 `file:line` 不改。
 > 上游文档：docs/121 §3.2（crate 边界）、§4.1k / §4.1l（3.1 / 3.1b 及其留给 W1 / W6 的前提）、§4.5（W0–W6 子计划）；docs/17（daemon）；docs/61（无主会话接管）。
 
 ---

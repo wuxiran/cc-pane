@@ -37,7 +37,7 @@ Claude Code 原生支持 MCP tool search：工具多时启动只给模型看工�
 
 ```
 会话 ──HTTP──▶ orchestrator /mcp-hub?token=…&servers=a,b   （rmcp StreamableHttpService）
-                    │  McpHubHandler（src-tauri/src/services/mcp_hub_handler.rs）
+                    │  McpHubHandler（cc-panes-orchestrator/src/mcp_hub_handler.rs）
                     ▼
               McpHubService（cc-panes-core/src/services/mcp_hub/，app 管理的单例）
                     │  缓存 + 检索 + 转发（reqwest，Streamable HTTP 客户端）

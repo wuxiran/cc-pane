@@ -170,7 +170,7 @@ dsh 的输入框在选定工作区之前是禁用的（占位文案「选择一�
 `POST /api/workspace.create` 可从外部调（实测通过），对同一路径**幂等**
 （「creates at most one record per canonical path」），所以每次实例启动都推一遍是安全的。
 
-实现在命令层 `src-tauri/src/commands/dsh_workspace_sync.rs`（service 只管起进程，
+实现在 `cc-panes-orchestrator/src/dsh_workspace_sync.rs`（src-tauri `commands::dsh_workspace_sync` 原路径 re-export）（service 只管起进程，
 「推什么」属于装配，且 reqwest 只在这一层）。**尽力而为**：失败只记日志——推送失败的后果是
 用户自己点一下选择工作区，做成硬失败会让整个标签打不开。跳过归档项目（`archivedAt` 是逻辑
 删除标记，推过去等于在 dsh 侧复活）与不存在的目录。

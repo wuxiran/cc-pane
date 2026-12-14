@@ -23,7 +23,7 @@
 | 解析与截断 | `github_cli/parse.rs`（纯函数） | auth / PR / checks / run / job / issue 的 JSON 解析，日志分组与截断 |
 | 业务 | `github_cli/mod.rs` | `GithubCliService`：可用性缓存、PR / CI / Issue 操作 |
 | Issue → Todo | `github_cli/import.rs` | `issue_to_todo_request` + `import_issues` + `mark_imported` |
-| MCP | `src-tauri/src/services/orchestrator_service/github_tools.rs` | 7 个 `gh_*` 工具；合并确认往返 |
+| MCP | `cc-panes-orchestrator/src/service/github_tools.rs` | 7 个 `gh_*` 工具；合并确认往返 |
 | Tauri 命令 | `src-tauri/src/commands/github_commands.rs` | `github_cli_status` / `github_list_issues` / `github_import_issues` |
 | 前端 | `web/services/githubService.ts`、`web/stores/useGithubStore.ts`、`web/components/todo/GithubIssueImportDialog.tsx`、`web/hooks/useGithubMergeConfirm.ts` | 状态探测、导入对话框、合并确认框 |
 
