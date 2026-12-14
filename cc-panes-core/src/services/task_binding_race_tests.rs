@@ -6,11 +6,16 @@ use super::publish::test_hooks::Hook;
 use super::*;
 use crate::repository::Database;
 use serde_json::{json, Value};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
 type Log = Arc<parking_lot::Mutex<Vec<String>>>;
+
+/// Bound for every cross-thread hand-off, so a broken interleaving fails instead
+/// of hanging the test run.
+const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct LogEmitter(Log);
 
@@ -194,12 +199,12 @@ fn a_stale_update_is_never_published_after_a_later_delete() {
     // publish_order or has finished (only possible without the ordering).
     service.test_hooks.set(Hook::AfterCommit, move || {
         go_tx.send(()).unwrap();
-        state_rx.recv().unwrap();
+        state_rx.recv_timeout(RECV_TIMEOUT).unwrap();
     });
     std::thread::scope(|scope| {
         let (deleting, id) = (&service, &binding.id);
         let deleter = scope.spawn(move || {
-            go_rx.recv().unwrap();
+            go_rx.recv_timeout(RECV_TIMEOUT).unwrap();
             assert!(deleting.delete(id).unwrap());
             let _ = state_tx.send("done");
         });
@@ -299,7 +304,7 @@ fn cascade_delete_includes_a_child_committed_while_it_waited() {
     });
     std::thread::scope(|scope| {
         let deleting = scope.spawn(|| a.delete_cascade(&root.id));
-        started_rx.recv().unwrap();
+        started_rx.recv_timeout(RECV_TIMEOUT).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         blocker.execute_batch("COMMIT").unwrap();
         assert!(deleting.join().unwrap().unwrap());
@@ -407,7 +412,7 @@ fn a_panicking_callback_does_not_strand_or_unwind_other_writers() {
         if done.id == a_id {
             if let Some(tx) = in_callback_tx.lock().take() {
                 tx.send(()).unwrap();
-                b_returned_rx.lock().recv().unwrap();
+                b_returned_rx.lock().recv_timeout(RECV_TIMEOUT).unwrap();
             }
         }
         panic!("observer failure for {}", done.id);
@@ -431,7 +436,7 @@ fn a_panicking_callback_does_not_strand_or_unwind_other_writers() {
                 },
             )
         });
-        in_callback_rx.recv().unwrap();
+        in_callback_rx.recv_timeout(RECV_TIMEOUT).unwrap();
         // B commits while A is draining: B only queues and returns.
         let exited = service.record_terminal_exit("pty-b", 1).unwrap().unwrap();
         assert_eq!(exited.status, TaskBindingStatus::Failed);
@@ -450,6 +455,149 @@ fn a_panicking_callback_does_not_strand_or_unwind_other_writers() {
             format!("update:{}:completed:1:-", a.id),
             format!("update:{}:failed:2:-", b.id),
             format!("unreported:{}", b.id),
+        ]
+    );
+}
+
+/// A panic payload whose destructor panics again.
+struct PanickyDrop;
+
+impl Drop for PanickyDrop {
+    fn drop(&mut self) {
+        panic!("panic payload destructor panicked");
+    }
+}
+
+fn service_with_child(log_unreported: bool) -> (Arc<TaskBindingService>, Log, TaskBinding) {
+    let service = Arc::new(TaskBindingService::new(Arc::new(
+        TaskBindingRepository::new(Arc::new(Database::new_in_memory().unwrap())),
+    )));
+    let log = logged(&service);
+    let parent = create(&service, json!({}));
+    let child = create(&service, json!({ "parentId": parent.id }));
+    if log_unreported {
+        let unreported = log.clone();
+        service.set_unreported_exit_observer(
+            "test",
+            Arc::new(move |binding: &TaskBinding| {
+                unreported.lock().push(format!("unreported:{}", binding.id));
+            }),
+        );
+    }
+    (service, log, child)
+}
+
+/// Review round 3 (b): a payload whose Drop panics is contained too, so the
+/// draining writer returns Ok and another writer's queued events still go out.
+#[test]
+fn a_panic_payload_whose_drop_panics_is_contained() {
+    let (service, log, a) = service_with_child(true);
+    let b = create(
+        &service,
+        json!({ "parentId": a.parent_id, "sessionId": "pty-b" }),
+    );
+    service
+        .update(
+            &b.id,
+            UpdateTaskBindingRequest {
+                status: Some(TaskBindingStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let (in_callback_tx, in_callback_rx) = mpsc::channel::<()>();
+    let (b_returned_tx, b_returned_rx) = mpsc::channel::<()>();
+    let in_callback_tx = parking_lot::Mutex::new(Some(in_callback_tx));
+    let b_returned_rx = parking_lot::Mutex::new(b_returned_rx);
+    let a_id = a.id.clone();
+    service.set_terminal_observer(Arc::new(move |done: &TaskBinding| {
+        if done.id == a_id {
+            if let Some(tx) = in_callback_tx.lock().take() {
+                tx.send(()).unwrap();
+                b_returned_rx.lock().recv_timeout(RECV_TIMEOUT).unwrap();
+                std::panic::panic_any(PanickyDrop);
+            }
+        }
+    }));
+    log.lock().clear();
+
+    std::thread::scope(|scope| {
+        let writer_a = scope.spawn(|| {
+            service.update(
+                &a.id,
+                UpdateTaskBindingRequest {
+                    status: Some(TaskBindingStatus::Completed),
+                    ..Default::default()
+                },
+            )
+        });
+        in_callback_rx.recv_timeout(RECV_TIMEOUT).unwrap();
+        service.record_terminal_exit("pty-b", 1).unwrap().unwrap();
+        b_returned_tx.send(()).unwrap();
+        let updated = writer_a
+            .join()
+            .expect("writer A must not unwind")
+            .expect("writer A's commit succeeded");
+        assert_eq!(updated.status, TaskBindingStatus::Completed);
+    });
+    assert_eq!(
+        *log.lock(),
+        vec![
+            format!("update:{}:completed:1:-", a.id),
+            format!("update:{}:failed:2:-", b.id),
+            format!("unreported:{}", b.id),
+        ]
+    );
+}
+
+/// Review round 3 (a): if the drain unwinds anyway (forced here by a test hook
+/// outside the contained callbacks), the guard clears `draining`, and the next
+/// writer drains the backlog left behind, in order, before its own events.
+#[test]
+fn after_a_drain_unwinds_the_next_writer_drains_the_backlog() {
+    let (service, log, child) = service_with_child(false);
+    let other = create(&service, json!({}));
+    let terminal = log.clone();
+    service.set_terminal_observer(Arc::new(move |done: &TaskBinding| {
+        terminal.lock().push(format!("terminal:{}", done.id));
+    }));
+    log.lock().clear();
+
+    // Unwind right after A's update event, leaving A's terminal callback queued.
+    service
+        .test_hooks
+        .set(Hook::AfterDeliver, || panic!("drain unwound"));
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        service.update(
+            &child.id,
+            UpdateTaskBindingRequest {
+                status: Some(TaskBindingStatus::Completed),
+                ..Default::default()
+            },
+        )
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(
+        *log.lock(),
+        vec![format!("update:{}:completed:1:-", child.id)]
+    );
+
+    service
+        .update(
+            &other.id,
+            UpdateTaskBindingRequest {
+                title: Some("next".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        *log.lock(),
+        vec![
+            format!("update:{}:completed:1:-", child.id),
+            format!("terminal:{}", child.id),
+            format!("update:{}:pending:0:-", other.id),
         ]
     );
 }

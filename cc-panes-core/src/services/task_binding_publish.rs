@@ -16,7 +16,10 @@
 //!
 //! Each callback runs under `catch_unwind`: a panic is logged and the drain goes
 //! on, so publications another writer queued behind it are not stranded, and the
-//! draining writer still returns its committed result.
+//! draining writer still returns its committed result. The panic payload is
+//! dropped under its own `catch_unwind` (a second payload is forgotten), and the
+//! log line only reads a `&str` / `String` payload. If the drain unwinds anyway,
+//! `DrainGuard` clears `draining` so the next writer drains the whole backlog.
 //!
 //! `publish_order` only orders publications. Correctness of the read-modify-write
 //! itself (previous values, notify once, report revisions) comes from the SQL
@@ -84,6 +87,21 @@ struct OutboxState {
     draining: bool,
 }
 
+/// Backstop: if the drain unwinds anyway (a panic outside a contained callback),
+/// clear `draining` so the next writer drains the backlog instead of returning.
+struct DrainGuard<'a> {
+    outbox: &'a Outbox,
+    armed: bool,
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.outbox.0.lock().draining = false;
+        }
+    }
+}
+
 impl TaskBindingService {
     pub(super) fn write_and_publish<T>(
         &self,
@@ -125,6 +143,10 @@ impl TaskBindingService {
             }
             state.draining = true;
         }
+        let mut guard = DrainGuard {
+            outbox: &self.outbox,
+            armed: true,
+        };
         loop {
             let next = {
                 let mut state = self.outbox.0.lock();
@@ -133,6 +155,7 @@ impl TaskBindingService {
                     // Cleared under the same lock as the empty check, so a writer
                     // that appends after this point drains its own publications.
                     state.draining = false;
+                    guard.armed = false;
                 }
                 next
             };
@@ -140,6 +163,8 @@ impl TaskBindingService {
                 return;
             };
             self.deliver(publication);
+            #[cfg(test)]
+            self.test_hooks.fire(test_hooks::Hook::AfterDeliver);
         }
     }
 
@@ -170,13 +195,22 @@ impl TaskBindingService {
 /// publications other writers queued behind this one are still delivered, and the
 /// draining writer's own (already committed) call still returns normally.
 fn guarded(callback: &str, binding_id: &str, run: impl FnOnce()) {
-    if let Err(panic) = catch_unwind(AssertUnwindSafe(run)) {
-        let message = panic
-            .downcast_ref::<&str>()
-            .map(|message| message.to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "non-string panic payload".to_string());
-        error!(callback, binding_id, %message, "task binding callback panicked");
+    let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
+        return;
+    };
+    let message: Option<&str> = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    error!(
+        callback,
+        binding_id,
+        message = message.unwrap_or("<non-string payload>"),
+        "task binding callback panicked"
+    );
+    // A payload's destructor may itself panic; never let that unwind the drain.
+    if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        std::mem::forget(second);
     }
 }
 
@@ -193,6 +227,8 @@ pub(super) mod test_hooks {
         AfterCommit,
         /// `publish_order` is held by another writer; fired before blocking on it.
         OrderContended,
+        /// In the drain loop after one publication was delivered, outside `guarded`.
+        AfterDeliver,
     }
 
     type Callback = Box<dyn FnOnce() + Send>;

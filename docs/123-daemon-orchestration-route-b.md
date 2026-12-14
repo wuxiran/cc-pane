@@ -531,7 +531,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 
 ### 5.5a S3 记录（TaskBinding 读改写跨进程安全）
 
-> 分支 `feat/rb-s3-binding-xproc`，基于 `dev/v0.13.10` @ `7770d81f`，后来合入了 `374cdd09`（S5）。只改了 core 的 repo / service 层：没有迁移，没有改调用方，src-tauri 和 cc-panes-web 的代码都没动。后来又合入 `c641013f`（S6 第一片）。本节写的是 Codex 第二轮审阅修订之后的状态。
+> 分支 `feat/rb-s3-binding-xproc`，基于 `dev/v0.13.10` @ `7770d81f`，后来合入了 `374cdd09`（S5）。只改了 core 的 repo / service 层：没有迁移，没有改调用方，src-tauri 和 cc-panes-web 的代码都没动。后来又合入 `c641013f`（S6 第一片）和 S7（#255）。本节写的是 Codex 第三轮审阅修订之后的状态。
 
 **做法：一个 `BEGIN IMMEDIATE` 事务包住整段读改写。**
 - 新增 `TaskBindingRepository::write_tx`（`cc-panes-core/src/repository/task_binding_write_tx.rs`）。闭包里只能用 `BindingTx` 上的方法，它们都跑在同一个事务里：读（`get`、`find_by_session_id`、`find_leader_by_plan`、`find_worker_for_registration`、`find_workers_of`），写（`insert`、`update_with_result_reset`、`update_if_unchanged`、`delete`、`delete_cascade`）。写锁在第一次读之前就已拿到，所以另一个进程的写者必须等这边提交，它随后读到的是已提交的行。
@@ -560,6 +560,9 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 - 每个回调单独包在 `catch_unwind` 里（未上报退出观察者是逐个包的）。panic 只记一条 error 日志，排空照常继续：
   - 别的写者排在后面的发布不会滞留，不需要等第三次写入才发出，服务被丢弃时也不会因此丢失；
   - 正在排空的写者照常返回自己已提交的结果，不会因为替别人发布时回调 panic 而 unwind。例如 `worker_report_requests.rs` 仍能拿到返回值、安排 leader 上报。
+- panic 之后的收尾本身也可能 unwind，所以另有两道防护：
+  - **payload 析构**：payload 的析构函数可能再次 panic。payload 放在自己的 `catch_unwind` 里析构，若再产生第二个 payload，就 `mem::forget` 掉。日志只写固定文案，外加 `&str` / `String` 的 downcast，不对 payload 做别的操作。
+  - **兜底 `DrainGuard`**：如果排空循环仍以某种方式 unwind，RAII 守卫会把 `draining` 复位。这样下一个写者会把积压的发布按原顺序全部发出，包括更早入队的，而不是看到 `draining == true` 就直接返回、让它们永久滞留。
 - `publish_order` 只管发布顺序，不承担读改写的正确性；后者由 SQL 事务保证，跨进程同样成立。
 
 **SQLITE_BUSY 的处理。**
@@ -613,6 +616,13 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 | 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
 |---|---|---|---|
 | 回调 panic 会让别的写者已提交的通知滞留或丢失；替别人发布时 panic 会让排空的写者 unwind（`task_binding_publish.rs` 的排空循环与 `DrainReset`） | 每个回调包 `catch_unwind(AssertUnwindSafe)`，记日志后继续排空；`DrainReset` 随之删除 | `a_panicking_callback_does_not_strand_or_unwind_other_writers`：A 的终端回调先把排空挂住，由 B 提交 `record_terminal_exit`（B 只入队就返回），然后 A 的回调 panic，B 的终端回调也 panic。断言 A 返回 `Ok`，并且不经过第三次写入，B 的 update 事件和未上报退出回调都已发出。同步只用 channel | P0 用修订前的 `task_binding_publish.rs` → 被杀；P1 `guarded` 不加 `catch_unwind` → 被杀 |
+
+**审阅修订（Codex 第三轮）：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| 捕获 panic 之后，`error!` 或 payload 析构仍可能让写者在 `draining == true` 时 unwind；`DrainReset` 已删，之后所有写者都会直接返回，事件永久滞留 | (b) payload 在独立的 `catch_unwind` 里析构，第二个 payload 用 `forget` 丢掉；日志只取 `&str` / `String`。(a) 恢复 RAII 守卫 `DrainGuard` 作兜底 | `a_panic_payload_whose_drop_panics_is_contained`：A 的回调用 `panic_any` 抛出一个析构时会 panic 的 payload，期间 B 已入队；断言 A 返回 `Ok`、B 的事件都已发出。`after_a_drain_unwinds_the_next_writer_drains_the_backlog`：用仅测试可见的 `AfterDeliver` 钩子在受保护的回调之外强制 unwind，留下 A 的终端回调；断言下一个写者按顺序先发出这条积压，再发自己的事件 | Q1 payload 直接析构 → 被杀；Q2 守卫不复位 → 被杀 |
+| 测试里存在不设上限的 `recv()` | 全部改为 `recv_timeout(5s)` | — | — |
 
 未覆盖：多个未上报退出观察者里，前一个 panic 时后一个仍会执行（逐个包裹）这一点没有确定性测试。观察者存在 `HashMap` 里，执行顺序不固定。
 
