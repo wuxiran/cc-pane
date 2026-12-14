@@ -250,64 +250,37 @@ async fn first_attempt_resolves_when_the_lease_is_held_elsewhere() {
 }
 
 /// Codex should-fix 3: stop must wait for a tick still running on the blocking
-/// pool. Here the tick is an acquire stuck behind the database mutex. If stop
-/// released without joining it, release would find nothing to release, and the
-/// stuck acquire would then take the lease after "shutdown".
+/// pool. Here the in-flight tick is the first acquire, parked by the clock hook
+/// after it read the (free) row. If stop released without joining it, release
+/// would find nothing to release (`Ok(false)`) and the parked acquire would then
+/// take the lease after "shutdown".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_waits_for_an_in_flight_tick_before_releasing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("data.db");
-    let db = file_db(&path);
-    let clock = ManualClock::default();
-    let other = service(&file_db(&path), "other", &clock);
-    assert!(matches!(
-        other.acquire().unwrap(),
-        AcquireOutcome::Acquired(_)
-    ));
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let (svc, mut hook) = hooked_service(&db, "a");
+    hook.arm();
+    let heartbeat = LeaseHeartbeat::spawn_every(svc.clone(), false, LONG);
+    hook.wait_entered().await;
 
-    let svc = Arc::new(service(&db, "a", &clock));
-    let mut heartbeat =
-        LeaseHeartbeat::spawn_every(svc.clone(), false, std::time::Duration::from_millis(20));
-    heartbeat.first_attempt().await;
-    assert_eq!(svc.fence(), None);
-
-    // Hold a's connection on the blocking pool, then free the lease elsewhere:
-    // a's next tick becomes an acquire that waits on the mutex.
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel::<()>();
-    let holder_db = db.clone();
-    let holder = tokio::task::spawn_blocking(move || {
-        let _guard = holder_db.connection().unwrap();
-        locked_tx.send(()).unwrap();
-        let _ = unlock_rx.recv();
-    });
-    tokio::task::spawn_blocking(move || locked_rx.recv().unwrap())
-        .await
-        .unwrap();
-    assert!(other.release().unwrap());
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-    let stopping = tokio::spawn(heartbeat.stop_and_release());
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let mut stopping = tokio::spawn(heartbeat.stop_and_release());
+    // Bounded negative check: while the tick is parked, stop cannot finish. (A stop
+    // that does not join finishes in microseconds, well inside this window.)
     assert!(
-        !stopping.is_finished(),
+        tokio::time::timeout(NEGATIVE_WINDOW, &mut stopping)
+            .await
+            .is_err(),
         "stop returned with a tick in flight"
     );
+    assert!(hook.is_parked());
 
-    unlock_tx.send(()).unwrap();
-    let bounded = std::time::Duration::from_secs(5);
-    tokio::time::timeout(bounded, holder)
-        .await
-        .unwrap()
-        .unwrap();
-    let released = tokio::time::timeout(bounded, stopping)
+    hook.unblock();
+    let released = tokio::time::timeout(BOUND, stopping)
         .await
         .expect("stop finished");
     assert!(
         released.unwrap().unwrap(),
         "released the lease the tick took"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let row = LeaseRepository::new(db)
         .read(ORCHESTRATION_LEASE_NAME)
         .unwrap()
@@ -395,34 +368,98 @@ fn failed_heartbeat_drops_the_fence() {
 }
 
 /// Codex should-fix 3: ticks run on the blocking pool. On a single-threaded
-/// runtime, a tick stuck behind the database mutex for ~1 s must not stall
-/// other tasks (a 50 ms sleep still finishes on time).
+/// runtime, park the first tick inside its database call and prove another task
+/// still runs to completion while the tick is parked. A tick run inline would park
+/// the only runtime thread, so the other task could only run after the hook gave
+/// up, when `is_parked()` is already false.
 #[tokio::test]
 async fn a_slow_tick_does_not_block_the_runtime() {
     let db = Arc::new(Database::new_in_memory().unwrap());
-    let clock = ManualClock::default();
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-    let holder_db = db.clone();
-    let holder = tokio::task::spawn_blocking(move || {
-        let _guard = holder_db.connection().unwrap();
-        locked_tx.send(()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-    });
-    tokio::task::spawn_blocking(move || locked_rx.recv().unwrap())
-        .await
-        .unwrap();
-
-    let svc = Arc::new(service(&db, "a", &clock));
+    let (svc, mut hook) = hooked_service(&db, "a");
+    hook.arm();
     let mut heartbeat = LeaseHeartbeat::spawn(svc.clone(), false);
-    let started = std::time::Instant::now();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    hook.wait_entered().await;
+
+    let (ran_tx, ran_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = ran_tx.send(());
+    });
+    tokio::time::timeout(BOUND, ran_rx)
+        .await
+        .expect("another task ran")
+        .unwrap();
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(600),
-        "runtime was blocked for {:?}",
-        started.elapsed()
+        hook.is_parked(),
+        "the other task ran while the tick was parked"
     );
-    holder.await.unwrap();
-    heartbeat.first_attempt().await;
+
+    hook.unblock();
+    tokio::time::timeout(BOUND, heartbeat.first_attempt())
+        .await
+        .expect("first attempt finished");
     assert!(svc.fence().is_some());
     assert!(heartbeat.stop_and_release().await.unwrap());
+}
+
+const BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+/// How long a must-not-finish check waits.
+const NEGATIVE_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long a parked call waits for `unblock` before giving up.
+const PARK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A clock that, once armed, parks the next database call that reads it: the call
+/// announces itself on `entered`, stays parked until `unblock` (at most
+/// [`PARK_LIMIT`]), and `is_parked` tells whether it is still waiting.
+struct Hook {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    parked: Arc<std::sync::atomic::AtomicBool>,
+    entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl Hook {
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+    fn is_parked(&self) -> bool {
+        self.parked.load(Ordering::SeqCst)
+    }
+    async fn wait_entered(&mut self) {
+        tokio::time::timeout(BOUND, self.entered.recv())
+            .await
+            .expect("hooked call reached the clock")
+            .unwrap();
+    }
+    fn unblock(&self) {
+        let _ = self.release.send(());
+    }
+}
+
+fn hooked_service(db: &Arc<Database>, id: &str) -> (Arc<LeaseService>, Hook) {
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let (clock_armed, clock_parked) = (armed.clone(), parked.clone());
+    let clock: LeaseClock = Arc::new(move || {
+        if clock_armed.swap(false, Ordering::SeqCst) {
+            clock_parked.store(true, Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv_timeout(PARK_LIMIT);
+            clock_parked.store(false, Ordering::SeqCst);
+        }
+        t0()
+    });
+    let service = LeaseService::with_clock(LeaseRepository::new(db.clone()), owner(id), clock);
+    (
+        Arc::new(service),
+        Hook {
+            armed,
+            parked,
+            entered,
+            release,
+        },
+    )
 }

@@ -1050,6 +1050,32 @@ Codex 判定 `12c3fdde` 不可合入。下面逐条对应修改。每条都有�
 - `cargo test -p cc-panes --lib`：1205 → 1208。
 - core lib：2599 → 2600 通过，外加已知的 `macos_privacy` 失败；`tests/it` 175 个通过。
 
+#### 第三轮审阅修订（Codex 审阅 `c11c9f93` 后，只改测试）
+
+Codex 没有发现生产代码需要修改。唯一的阻断是一个复现出来的测试抖动。
+- **`closing_the_gate_aborts_a_running_driver` 抖动**：
+  - 原因：`gate.settled()` 只说明闸门的等待者结束了，不说明驱动器已经被 poll 过。`close()` 可能在 `DropSignal` 构造之前就 abort 了驱动器，`done_tx` 于是被直接丢掉，没有发送。
+  - 修法：驱动器构造好守卫后立即发一次启动握手，测试收到握手（有上限）之后才 `close()`。
+- **两个 core 测试不再依赖调度：**
+  - `stop_waits_for_an_in_flight_tick_before_releasing`：去掉 150 毫秒的 sleep 和不设上限的 recv。改用与桌面测试相同的时钟钩子，把第一次申请停在「已读到空闲行、尚未写入」的位置，并通过通道通知。然后：
+    - 在 300 毫秒的有界窗口内确认 stop 没有结束（正确实现下不可能结束）；
+    - 放行后 stop 返回 `Ok(true)`，行已空出，没有被重新申请。
+  - `a_slow_tick_does_not_block_the_runtime`：去掉真实的 1 秒 sleep 和 600 毫秒的断言。在单线程 runtime 上用钩子停住 tick，另起一个任务并等它跑完，同时断言 tick 仍停在钩子里（`is_parked()`）。如果 tick 内联在唯一的 runtime 线程上，那个任务只能在钩子超时之后才跑，那时 `is_parked()` 已经是 false。
+  - 剩下的 `tokio::time::sleep` 只在 `start_paused` 的测试里，用的是虚拟时间，结果是确定的。
+- **连跑**（直接跑测试二进制）：
+  - 桌面 `lease::tests` 共 11 个，200 次 0 失败；
+  - core 中改写的 2 个加上 `heartbeat_loop_renews_every_interval`，200 次 0 失败；
+  - core `orchestration_lease` 整组，30 次 0 失败。
+- **变异**：三种都被抓住，没有挂住。
+  - stop 不等在途的 tick → `stop_waits_…`；
+  - tick 内联在 runtime 上 → `a_slow_tick_…`；
+  - close 不 abort 驱动器 → `closing_the_gate_…`。
+- **门禁**：
+  - clippy `-D warnings`、all-targets 报错集合（与基线相同的 40 条）、fmt、golden 全部通过。
+  - `cargo test -p cc-panes --lib` 1182 个通过（合入 S6 第一片之后的数；本轮没有增减测试）。
+  - core lib 2600 个通过，外加已知的 `macos_privacy` 失败。
+  - `tests/it` 175 个通过。整套第一次跑时 `task_verification::timeout_preserves_output_and_kills_descendants` 因机器负载超过 8 秒上限失败了一次，与租约无关；单独重跑 3 次、整套重跑 1 次都通过。
+
 ---
 
 ## 9. 已拍板的问题

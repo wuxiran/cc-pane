@@ -326,18 +326,19 @@ async fn a_closed_gate_never_spawns_a_late_driver() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_the_gate_aborts_a_running_driver() {
     let (_cancel_tx, cancel) = watch::channel(false);
-    let (handle_tx, handle_rx) = oneshot::channel::<AbortHandle>();
+    let (started_tx, started_rx) = oneshot::channel::<()>();
     let (done_tx, done_rx) = oneshot::channel::<()>();
     let mut gate = spawn_gated_driver(None, cancel, LONG, move || {
-        let driver = tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let _guard = DropSignal(Some(done_tx));
+            // Startup handshake: the guard exists before the test may close the gate,
+            // so an abort always drops it (and signals) instead of dropping `done_tx` raw.
+            let _ = started_tx.send(());
             std::future::pending::<()>().await;
-        });
-        let _ = handle_tx.send(driver.abort_handle());
-        Some(driver)
+        }))
     });
     bounded(gate.settled()).await;
-    let _ = bounded(handle_rx).await.unwrap();
+    bounded(started_rx).await.expect("driver started");
     gate.close();
     bounded(done_rx).await.expect("driver was aborted");
 }
