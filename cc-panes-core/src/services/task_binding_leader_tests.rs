@@ -172,3 +172,60 @@ fn leader_reregistration_rejects_invalid_changes_without_resetting_the_result() 
     );
     assert!(emitter.0.lock().unwrap().is_empty());
 }
+
+fn session_leader(session_id: &str) -> SessionLeaderRequest {
+    SessionLeaderRequest {
+        session_id: session_id.to_string(),
+        project_path: "D:/repo".to_string(),
+        workspace_name: Some("ws".to_string()),
+        cli_tool: Some("codex".to_string()),
+    }
+}
+
+/// parentSessionId 只带会话时（docs/121 2.8b）：会话已有绑定就原样复用（不改角色）；没有就
+/// 登记一个 running 的 leader，再调用返回同一条，不重复登记。
+#[test]
+fn session_leader_reuses_the_session_binding_or_registers_one_leader() {
+    let service = service();
+    let plan_leader = service.register_plan_leader(request("pty-plan")).unwrap();
+    let reused = service
+        .find_or_register_session_leader(session_leader(" pty-plan "))
+        .unwrap();
+    assert_eq!(reused.id, plan_leader.id);
+
+    let task = service
+        .create(
+            serde_json::from_value(json!({
+                "title": "Task", "projectPath": "D:/repo", "sessionId": "pty-task"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let reused = service
+        .find_or_register_session_leader(session_leader("pty-task"))
+        .unwrap();
+    assert_eq!(reused.id, task.id);
+    assert_eq!(reused.role, TaskBindingRole::Task);
+
+    let emitter = Arc::new(RecordingEmitter::default());
+    service.set_emitter(emitter.clone());
+    let leader = service
+        .find_or_register_session_leader(session_leader("pty-fresh"))
+        .unwrap();
+    assert_eq!(leader.role, TaskBindingRole::Leader);
+    assert_eq!(leader.status, TaskBindingStatus::Running);
+    assert_eq!(leader.session_id.as_deref(), Some("pty-fresh"));
+    assert_eq!(leader.parent_id, None);
+    assert_eq!(leader.plan_path, None);
+    assert_eq!(leader.workspace_name.as_deref(), Some("ws"));
+    assert_eq!(leader.cli_tool, "codex");
+    assert!(!emitter.0.lock().unwrap().is_empty(), "登记要发变更事件");
+    let again = service
+        .find_or_register_session_leader(session_leader("pty-fresh"))
+        .unwrap();
+    assert_eq!(again.id, leader.id);
+
+    assert!(service
+        .find_or_register_session_leader(session_leader("  "))
+        .is_err());
+}

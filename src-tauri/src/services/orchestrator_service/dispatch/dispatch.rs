@@ -226,6 +226,7 @@ impl McpToolHandler {
         parent_binding_id: Option<String>,
         parent_session_id: Option<String>,
     ) -> std::result::Result<TaskDispatchPlan, String> {
+        self.validate_durable_launch_inputs(launch)?;
         let mut plan = TaskDispatchService::default().plan(TaskDispatchRequest {
             cli_tool: launch.cli_tool.clone(),
             project_path: launch.project_path.clone(),
@@ -299,6 +300,18 @@ impl McpToolHandler {
             &runtime,
         )?);
 
+        // 只带显式 parentSessionId：解析成父会话的绑定（没有且会话活着就登记 leader），之后与
+        // parentBindingId 同一条路（docs/121 2.8b）。放在全部校验之后，校验失败不留 leader。
+        // 调用方归属（attribute_dispatch）填的 parentSessionId 在这之后才写，不会走到这里。
+        if plan.envelope.parent_binding_id.is_none() {
+            if let Some(session_id) = plan.envelope.parent_session_id.clone() {
+                plan.envelope.parent_binding_id = self.adopt_parent_session_binding(
+                    &session_id,
+                    launch,
+                    plan.envelope.workspace_name.clone(),
+                )?;
+            }
+        }
         if let Some(parent_id) = plan.envelope.parent_binding_id.clone() {
             let parent = self
                 .state
@@ -521,6 +534,10 @@ impl McpToolHandler {
             Ok(binding) => binding,
             Err(error) => return format!("错误: {}", error),
         };
+        // worker 守则（ask_leader / 等 [leader-directive]）只给真正的 worker：父绑定是 leader 时
+        // apply_dispatch_parent 才把子任务设成 Worker；挂在普通任务下的子任务仍是 Task，
+        // send_to_worker 不认它，守则会让它空等。
+        let is_worker = binding.role == TaskBindingRole::Worker;
         let binding_id = binding.id;
         if let Err(error) = workflow_tools::bind_workflow_receipt(&self.state, &launch, &binding_id)
         {
@@ -533,8 +550,7 @@ impl McpToolHandler {
             return format!("错误: {error}");
         }
         workflow_tools::append_result_instruction(&mut launch, &binding_id);
-        if plan.envelope.parent_binding_id.is_some() && plan.envelope.mcp.can_control_orchestration
-        {
+        if is_worker && plan.envelope.mcp.can_control_orchestration {
             if let Some(prompt) = launch.prompt.as_mut() {
                 prompt.push_str(&worker_supervision::worker_etiquette(&binding_id));
             }

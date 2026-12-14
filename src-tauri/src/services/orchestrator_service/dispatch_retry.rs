@@ -236,8 +236,10 @@ fn retry_params(binding: &TaskBinding) -> Result<McpLaunchTaskParams, String> {
         "providerId":envelope.provider_id, "providerAccountId":envelope.provider_account_id,
         "providerSelection":envelope.provider_selection,
         "parentBindingId":envelope.parent_binding_id,
-        // Parent binding is stable; resolve its current session instead of replaying a stale PTY id.
-        "parentSessionId":if envelope.parent_binding_id.is_none() { envelope.parent_session_id.clone() } else { None },
+        // Never replay parentSessionId as an explicit parent: the parent binding is stable (its
+        // current session is resolved from it), and without one the session was attribution only
+        // (caller PTY). It travels in `inherited_attribution` so retry never registers a leader
+        // for it (docs/121 2.8b).
         "title":binding.title, "prompt":prompt, "resumeId":resume_id,
         "forkSessionId":fork_session_id,
         "placement":"beside"
@@ -355,6 +357,27 @@ mod tests {
             retry.dispatch_origin,
             Some(cc_panes_core::models::TaskDispatchOrigin::Retry)
         );
+    }
+
+    /// 旧信封只有 parentSessionId（调用方归属，或修复前没挂上父任务的显式值）：重派只把它当
+    /// 归属带过去，不当显式 parentSessionId，所以不会给（可能已退出的）会话登记 leader。
+    #[test]
+    fn retry_carries_a_bare_parent_session_as_attribution_only() {
+        let mut binding = failed_binding();
+        let envelope = &mut binding.metadata.as_mut().unwrap()["dispatchEnvelope"];
+        envelope["parentBindingId"] = serde_json::Value::Null;
+        envelope["parentSessionId"] = json!("caller-pty");
+        let retry = retry_params(&binding).unwrap();
+        assert!(retry.parent_binding_id.is_none());
+        assert!(retry.parent_session_id.is_none(), "不当显式父会话");
+        let inherited = retry.inherited_attribution.expect("归属");
+        assert_eq!(inherited.parent_session_id.as_deref(), Some("caller-pty"));
+
+        // 有父绑定时父会话从绑定解析，不另带。
+        let retry = retry_params(&failed_binding()).unwrap();
+        assert!(retry
+            .inherited_attribution
+            .is_none_or(|inherited| inherited.parent_session_id.is_none()));
     }
 
     #[test]
