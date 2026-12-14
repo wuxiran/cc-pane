@@ -412,6 +412,53 @@ impl TaskBindingService {
         })
     }
 
+    /// The binding that owns `session_id`, or a new Running leader registered for it
+    /// (docs/121 2.8b). A dispatch that names only `parentSessionId` uses this so the
+    /// child gets a real `parent_id`: `report_to_leader`, `[worker-report]` pushes and
+    /// `send_to_worker` then work as with `parentBindingId`. An existing binding is
+    /// reused whatever its role (same lookup as `find_task_binding_by_session`); a new
+    /// one is a plan-less leader shaped like `register_plan_leader`'s. Lookup and insert
+    /// share one transaction, so concurrent children of one session adopt one leader.
+    pub fn find_or_register_session_leader(
+        &self,
+        req: SessionLeaderRequest,
+    ) -> AppResult<TaskBinding> {
+        let session_id = clean_optional(Some(req.session_id))
+            .ok_or_else(|| AppError::from("parentSessionId cannot be empty"))?;
+        let project_path = req.project_path.trim().to_string();
+        if project_path.is_empty() {
+            return Err(AppError::from("projectPath cannot be empty"));
+        }
+        self.write_and_publish(|tx, publications| {
+            if let Some(existing) = tx.find_by_session_id(&session_id)? {
+                return Ok(existing);
+            }
+            let created = new_binding(CreateTaskBindingRequest {
+                title: format!("Leader: {session_id}"),
+                role: Some(TaskBindingRole::Leader),
+                parent_id: None,
+                plan_path: None,
+                normalized_plan_path: None,
+                prompt: None,
+                session_id: Some(session_id.clone()),
+                resume_id: None,
+                pane_id: None,
+                tab_id: None,
+                todo_id: None,
+                project_path,
+                workspace_name: req.workspace_name,
+                cli_tool: req.cli_tool,
+                worker_kind: None,
+                metadata: None,
+            })?;
+            tx.insert(&created)?;
+            let binding = write_update(tx, &created.id, &running(), false)?;
+            publications.updated(&binding, false);
+            publications.changed(TaskBindingChangeOp::Register, &binding);
+            Ok(binding)
+        })
+    }
+
     pub fn register_plan_worker(&self, req: RegisterPlanWorkerRequest) -> AppResult<TaskBinding> {
         let key = PlanCollaborationKey {
             leader_id: req.leader_id.clone(),

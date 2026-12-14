@@ -7,13 +7,16 @@
 //!
 //! 单独成文件而非内联进 `orchestrator_service.rs`：那个文件已经一万四千行，
 //! 且受行数棘轮约束。
+//!
+//! 2.8b（docs/121）起 MCP `launch_task` 也走这里：两个入口的 launch_history 记账相同。
+//! 文件名沿用历史名，不改。
 
 use std::sync::Arc;
 
 use crate::services::LaunchHistoryService;
 use tracing::warn;
 
-/// 一次 REST 启动的回写输入。字段全部来自已解析好的请求 + 运行时决议结果。
+/// 一次启动（REST / MCP）的回写输入。字段全部来自已解析好的请求 + 运行时决议结果。
 pub struct RestLaunchRecord<'a> {
     pub project_id: &'a str,
     pub project_path: &'a str,
@@ -69,7 +72,7 @@ pub fn record_rest_launch(
         warn!(
             project_id = %record.project_id,
             err = %error,
-            "REST::launch_task failed to insert launch_history; session will not be resumable"
+            "launch_task failed to insert launch_history; session will not be resumable"
         );
         degraded = Some(format!(
             "会话已启动，但 launch_history 落库失败（{error}）：本会话无法 resume，重启后不会恢复。"
@@ -83,7 +86,7 @@ pub fn record_rest_launch(
             warn!(
                 session_id = %record.session_id,
                 err = %error,
-                "REST::launch_task failed to bind known resume id"
+                "launch_task failed to bind known resume id"
             );
         }
     }

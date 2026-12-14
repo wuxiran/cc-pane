@@ -205,6 +205,12 @@ impl McpToolHandler {
             if envelope.parent_title.is_none() {
                 envelope.parent_title = inherited.parent_title;
             }
+            if envelope.parent_binding_id.is_none()
+                && envelope.parent_session_id.is_none()
+                && envelope.parent_chat_id.is_none()
+            {
+                envelope.parent_session_id = inherited.parent_session_id;
+            }
         }
         if envelope.mode == TaskDispatchMode::Resume && internal_origin.is_none() {
             if let Some(resume_id) = envelope.resume_id.clone() {
