@@ -13,6 +13,7 @@ fn canonical_uplink(file: &str) -> ControlUplink {
             capabilities: vec![
                 capabilities::UI_PROVIDER_V1.to_string(),
                 capabilities::ORCHESTRATOR_EVENT_V1.to_string(),
+                capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             ],
             orchestrator_protocol: 1,
             app_version: "0.13.10".to_string(),
@@ -21,12 +22,18 @@ fn canonical_uplink(file: &str) -> ControlUplink {
                 token: "bridge-token".to_string(),
             }),
         }),
+        "up_ui_accept.json" => ControlUplink::UiAccept(UiAccept {
+            call_id: "ui-7".to_string(),
+        }),
         "up_ui_result_ok.json" => {
             ControlUplink::UiResult(UiResult::ok("ui-7", "{\"tabId\":\"browser-1\"}"))
         }
         "up_ui_result_error.json" => ControlUplink::UiResult(UiResult::err(
             "ui-8",
-            UiError::new(codes::UI_CALL_TIMEOUT, "desktop deadline 30000ms elapsed"),
+            UiError::new(
+                codes::UI_CALL_EXECUTION_TIMEOUT,
+                "desktop execution deadline 30000ms elapsed; the tool may have run",
+            ),
         )),
         "up_ui_busy.json" => ControlUplink::UiBusy(UiBusy {
             call_id: "ui-9".to_string(),
@@ -48,7 +55,10 @@ fn canonical_downlink(file: &str) -> ControlDownlink {
             primary: true,
             host: HostRole::Vacant,
             lease_epoch: Some(3),
-            capabilities: vec![capabilities::UI_PROVIDER_V1.to_string()],
+            capabilities: vec![
+                capabilities::UI_PROVIDER_V1.to_string(),
+                capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+            ],
             reason: None,
         }),
         "down_ui_call.json" => ControlDownlink::UiCall(UiCall {
@@ -58,6 +68,10 @@ fn canonical_downlink(file: &str) -> ControlDownlink {
             args: json!({ "url": "https://example.com", "background": false }),
             caller_launch_id: Some("launch-1".to_string()),
             deadline_ms: 32_000,
+        }),
+        "down_ui_go.json" => ControlDownlink::UiGo(UiGo {
+            call_id: "ui-7".to_string(),
+            deadline_ms: 30_000,
         }),
         "down_ui_cancel.json" => ControlDownlink::UiCancel(UiCancel {
             call_id: "ui-7".to_string(),
@@ -230,6 +244,30 @@ fn wire_field_names_are_the_documented_ones() {
     let welcome: serde_json::Value = serde_json::from_str(DOWNLINKS[0].json).unwrap();
     assert_eq!(welcome["host"], "none");
     assert_eq!(welcome["leaseEpoch"], 3);
+    // 执行握手（docs/123 §4.2）。
+    let go: serde_json::Value = serde_json::from_str(golden("down_ui_go.json").json).unwrap();
+    assert_eq!(go["type"], "uiGo");
+    assert_eq!(go["callId"], "ui-7");
+    assert_eq!(go["deadlineMs"], 30_000);
+    let accept: serde_json::Value = serde_json::from_str(golden("up_ui_accept.json").json).unwrap();
+    assert_eq!(accept, json!({ "type": "uiAccept", "callId": "ui-7" }));
+    assert_eq!(capabilities::UI_CALL_HANDSHAKE_V1, "ui_call_handshake_v1");
+    assert!(hello["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("ui_call_handshake_v1")));
+    assert!(welcome["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("ui_call_handshake_v1")));
+}
+
+fn golden(file: &str) -> &'static Golden {
+    UPLINKS
+        .iter()
+        .chain(DOWNLINKS)
+        .find(|g| g.file == file)
+        .unwrap_or_else(|| panic!("no golden {file}"))
 }
 
 #[test]
@@ -362,6 +400,7 @@ fn retryable_flag_follows_the_error_code() {
     for code in [
         codes::DESKTOP_DISCONNECTED,
         codes::UI_CALL_TIMEOUT,
+        codes::UI_CALL_EXECUTION_TIMEOUT,
         codes::UI_TOOL_FAILED,
     ] {
         assert!(!UiError::new(code, "").retryable, "{code}");
@@ -370,8 +409,34 @@ fn retryable_flag_follows_the_error_code() {
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         parsed,
-        json!({"code":"DESKTOP_NOT_RUNNING","retryable":true,"tool":"list_panes","message":"no desktop"})
+        json!({"code":"DESKTOP_NOT_RUNNING","retryable":true,"mayHaveExecuted":false,"tool":"list_panes","message":"no desktop"})
     );
+}
+
+/// 两种超时必须分得开：接单窗口超时 = 确定没执行；放行后超时 = 可能已执行。
+#[test]
+fn timeouts_are_classified_by_whether_the_tool_may_have_run() {
+    for code in [
+        codes::DESKTOP_NOT_RUNNING,
+        codes::DESKTOP_NOT_READY,
+        codes::DESKTOP_BUSY,
+        codes::UI_CALL_TIMEOUT,
+    ] {
+        assert!(UiError::new(code, "").never_executed(), "{code}");
+    }
+    for code in [
+        codes::UI_CALL_EXECUTION_TIMEOUT,
+        codes::DESKTOP_DISCONNECTED,
+        codes::UI_TOOL_FAILED,
+        "TAB_GONE",
+    ] {
+        assert!(!UiError::new(code, "").never_executed(), "{code}");
+    }
+    let text =
+        UiError::new(codes::UI_CALL_EXECUTION_TIMEOUT, "late").tool_error_text("browser_click");
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["mayHaveExecuted"], true);
+    assert_eq!(parsed["retryable"], false);
 }
 
 #[test]
