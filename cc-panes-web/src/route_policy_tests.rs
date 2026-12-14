@@ -355,6 +355,23 @@ fn classification_is_exact_method_plus_path_and_denies_by_default() {
             Some("/api/automations"),
             RouteClass::WriteAllowed,
         ),
+        // Codex S2b 复审 MUST-FIX 2：一次检查跑 300–600 s、只写证据文件，不能占写许可；
+        // 两个重建缓存的 refresh 只读时拒绝、放行后不持许可。
+        (
+            Method::POST,
+            Some("/api/task-bindings/{id}/verification/run"),
+            RouteClass::WriteAllowed,
+        ),
+        (
+            Method::POST,
+            Some("/api/usage-stats/refresh"),
+            RouteClass::DbCacheRebuild,
+        ),
+        (
+            Method::POST,
+            Some("/api/session-index/refresh"),
+            RouteClass::DbCacheRebuild,
+        ),
         // 没登记的路由、没有模板、不认识的方法：一律按 DbWrite。
         (
             Method::POST,

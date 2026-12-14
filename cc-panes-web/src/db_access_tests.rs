@@ -112,6 +112,11 @@ async fn abandoned_transition_is_completed_by_the_next_refresh() {
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
     assert!(!opened.database.query_only().expect("query_only"));
+    // 写请求的当场重查不等在途写请求：拿不到写锁就按「待只读」立刻拒绝。
+    let rejected = tokio::time::timeout(Duration::from_secs(1), opened.access.begin_write())
+        .await
+        .expect("begin_write re-check does not wait for in-flight writes");
+    assert!(rejected.is_err());
 
     drop(permit);
     let status = tokio::time::timeout(Duration::from_secs(5), opened.access.refresh())
