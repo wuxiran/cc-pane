@@ -17,6 +17,17 @@ axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
+# docs/123 S6 第三片：`service`（McpToolHandler、工具、REST、路由）随代码搬入的依赖。
+cc-memory = { path = "../cc-memory" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+dirs = "6"
+urlencoding = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "socks"] }
 # 拆分护栏扫描器（`guard_scan`）只在测试里用：src-tauri 以 dev-dependency 打开 `guard-scan`。
 # span-locations 用来按字节区间剔除测试项。两者都已在 Cargo.lock 中。
 syn = { version = "2", features = ["full", "visit"], optional = true }
@@ -24,6 +35,9 @@ proc-macro2 = { version = "1", features = ["span-locations"], optional = true }
 
 [features]
 guard-scan = ["dep:syn", "dep:proc-macro2"]
+# src-tauri 的测试夹具要用到的 `cfg(test)` 项（启动步骤轨迹、测试专用入口等）：src-tauri 以
+# dev-dependency 打开，生产构建不含。
+test-support = []
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }

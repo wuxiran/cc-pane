@@ -689,7 +689,7 @@ async fn desktop_late_services_live_in_host_extensions() {
     let mut state = app.state.clone();
     state.host = cc_panes_orchestrator::host_ports::HostExtensions::new();
     assert!(ports::DesktopLateServices::of(&state).is_none());
-    let handler = McpToolHandler::new(state);
+    let handler = DesktopTools::new(McpToolHandler::new(state));
     let reply =
         handler.get_bot_impl(serde_json::from_value(serde_json::json!({"bot": "x"})).unwrap());
     assert!(reply.contains("BOT_SERVICE_UNAVAILABLE"), "{reply}");
@@ -722,7 +722,7 @@ async fn desktop_bot_and_mesh_resolve_after_late_registration() {
         desktop,
     );
     assert_eq!(bots.resolutions() + mesh.resolutions(), 0, "构造不解析");
-    let handler = McpToolHandler::new(app.state.clone());
+    let handler = DesktopTools::new(McpToolHandler::new(app.state.clone()));
     let get_bot = |bot: &str| -> super::super::bot_tools::McpGetBotParams {
         serde_json::from_value(serde_json::json!({ "bot": bot })).unwrap()
     };

@@ -147,11 +147,46 @@ version = "2.0.0"
 const PRODUCTION_FORBIDDEN: &[&str] = &[
     "tauri",
     "AppHandle",
-    "Emitter",
     "TerminalBackendState",
     "cc_panes_lib",
     "thread::spawn",
 ];
+
+/// 按完整标识符匹配的禁用名：`tauri::Emitter`。按子串匹配会误伤 core 的
+/// `cc_panes_core::events::EventEmitter`（宿主无关的事件 trait，S6 第三片随
+/// `workflow_tools` 搬进来）；`Emitter` 本身无论怎么写（`use tauri::Emitter`、
+/// `tauri::Emitter as _`、`impl Emitter`）都仍是一个独立标识符，照样被拦。
+const PRODUCTION_FORBIDDEN_IDENTS: &[&str] = &["Emitter"];
+
+/// `text` 里是否出现了完整标识符 `ident`（前后都不是标识符字符）。
+fn contains_ident(text: &str, ident: &str) -> bool {
+    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(ident).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + ident.len()..].chars().next();
+        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
+    })
+}
+
+#[test]
+fn forbidden_idents_match_whole_identifiers_only() {
+    for hit in [
+        "use tauri_x::Emitter;",
+        "impl Emitter for X {}",
+        "Emitter as _",
+        "x:Emitter,",
+    ] {
+        assert!(contains_ident(hit, "Emitter"), "{hit}");
+    }
+    for miss in [
+        "use cc_panes_core::events::EventEmitter;",
+        "struct UiEventEmitter;",
+        "EmitterLike",
+        "my_Emitter",
+    ] {
+        assert!(!contains_ident(miss, "Emitter"), "{miss}");
+    }
+}
 
 fn src_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -222,6 +257,9 @@ fn production_source_is_free_of_desktop_dependencies() {
         "mcp.rs",
         "mcp/params_session.rs",
         "launch_spec.rs",
+        "service.rs",
+        "service/transport/router.rs",
+        "service/workflow_tools.rs",
     ] {
         assert!(
             production_files.contains(&canonical(&src_dir().join(expected))),
@@ -237,6 +275,13 @@ fn production_source_is_free_of_desktop_dependencies() {
             assert!(
                 !module.production.contains(needle),
                 "{} 的生产代码出现了 `{needle}`：桌面依赖留在 src-tauri（docs/123 Q8）",
+                module.path.display()
+            );
+        }
+        for ident in PRODUCTION_FORBIDDEN_IDENTS {
+            assert!(
+                !contains_ident(&module.production, ident),
+                "{} 的生产代码出现了 `{ident}`：桌面依赖留在 src-tauri（docs/123 Q8）",
                 module.path.display()
             );
         }

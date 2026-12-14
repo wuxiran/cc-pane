@@ -38,7 +38,7 @@ mod engine_bot;
 pub use ask::{BotAskRegistry, BotAskReply, ExternalTurn};
 
 pub const BOTS_CHANGED_EVENT: &str = "bots-changed";
-pub const BOT_CHAT_PREFIX: &str = "bot-";
+pub use cc_panes_orchestrator::dispatch_attribution::BOT_CHAT_PREFIX;
 /// 界面据此在用户气泡上标出「来自 IM」。
 pub const EXTERNAL_PROMPT_EVENT_KIND: &str = "external_prompt";
 

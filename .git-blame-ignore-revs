@@ -59,3 +59,6 @@ cbe110f092703b1759d11f9597fc7b6a83cb5ea5
 
 # Route B S6 slice 2: pure move of notification/browser DTOs into cc-panes-orchestrator
 03e006eaa20dfc416eb77985344583eaca7f5452
+
+# Route B S6 slice 3: pure move of McpToolHandler, tools, REST handlers and build_router into cc-panes-orchestrator
+f7155720421c2f39a1b7a5dfb8e1e9fbac8f0c02
