@@ -8,125 +8,128 @@
 //! - 随机 Bearer Token 认证
 //! - 项目路径白名单校验
 //! - 请求频率限制
+//!
+//! docs/123 S6 第三片起，`McpToolHandler`、宿主无关的工具、REST handler、`build_router`、
+//! `AppState` 与端口定义在 `cc_panes_orchestrator::service`（这里 re-export）；本模块只留
+//! 组合根（`OrchestratorService` / `start()`）、端口的 Tauri 实现、桌面工具与测试。
 
-#[path = "orchestrator_service/ui/ai_panel.rs"]
-mod ai_panel;
 #[cfg(test)]
 #[path = "orchestrator_service/app_state_tests.rs"]
 mod app_state_tests;
 #[cfg(test)]
 #[path = "orchestrator_service/app_state_wiring_tests.rs"]
 mod app_state_wiring_tests;
-#[path = "orchestrator_service/collaboration/binding_tools.rs"]
-mod binding_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/collaboration/binding_tools_desktop_tests.rs"]
+mod binding_tools_desktop_tests;
 #[cfg(test)]
 #[path = "orchestrator_service/collaboration/binding_tools_tests.rs"]
 mod binding_tools_tests;
 #[path = "orchestrator_service/bot_tools.rs"]
 mod bot_tools;
-#[path = "orchestrator_service/ui/browser_control.rs"]
-mod browser_control;
 #[path = "orchestrator_service/ui/browser_tools.rs"]
 mod browser_tools;
-#[path = "orchestrator_service/context.rs"]
-mod context;
-#[path = "orchestrator_service/create_worktree.rs"]
-mod create_worktree;
-#[path = "orchestrator_service/admin/cursor_bridge_tools.rs"]
-mod cursor_bridge_tools;
-#[path = "orchestrator_service/collaboration/directives.rs"]
-mod directives;
-#[path = "orchestrator_service/dispatch/dispatch.rs"]
-mod dispatch;
-#[path = "orchestrator_service/dispatch_attribution.rs"]
-mod dispatch_attribution;
-#[path = "orchestrator_service/dispatch_retry.rs"]
-mod dispatch_retry;
+#[path = "orchestrator_service/desktop_tools.rs"]
+mod desktop_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/collaboration/directives_desktop_tests.rs"]
+mod directives_desktop_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/dispatch/dispatch_desktop_tests.rs"]
+mod dispatch_desktop_tests;
+#[path = "orchestrator_service/dispatch_retry_client.rs"]
+mod dispatch_retry_client;
 #[cfg(test)]
 #[path = "orchestrator_service/dispatch/dispatch_tools_tests.rs"]
 mod dispatch_tools_tests;
-#[path = "orchestrator_service/ui/files_panes.rs"]
-mod files_panes;
-#[path = "orchestrator_service/github_tools.rs"]
-mod github_tools;
-#[path = "orchestrator_service/session/history_tools.rs"]
-mod history_tools;
 #[path = "orchestrator_service/host_coordinator.rs"]
 pub(crate) mod host_coordinator;
-#[path = "orchestrator_service/session/io_tools.rs"]
-mod io_tools;
-#[path = "orchestrator_service/session/launch.rs"]
-mod launch;
 #[cfg(test)]
 #[path = "orchestrator_service/session/launch_paths_tests.rs"]
 mod launch_paths_tests;
-#[path = "orchestrator_service/session/launch_ports.rs"]
-mod launch_ports;
 #[cfg(test)]
 #[path = "orchestrator_service/session/launch_ports_tests.rs"]
 mod launch_ports_tests;
-#[path = "orchestrator_service/admin/launch_profile_tools.rs"]
-mod launch_profile_tools;
-#[path = "orchestrator_service/session/launch_prompt.rs"]
-mod launch_prompt;
-#[path = "orchestrator_service/session/launch_runtime.rs"]
-mod launch_runtime;
-#[path = "orchestrator_service/session/launch_service.rs"]
-mod launch_service;
-#[path = "orchestrator_service/session/launch_spec.rs"]
-mod launch_spec;
 #[path = "orchestrator_service/lease.rs"]
 mod lease;
 #[path = "orchestrator_service/lifecycle.rs"]
 mod lifecycle;
-#[path = "orchestrator_service/admin/mcp_config_tools.rs"]
-mod mcp_config_tools;
-#[path = "orchestrator_service/mcp/handler.rs"]
-mod mcp_handler;
-#[path = "orchestrator_service/admin/memory_todo_skill_tools.rs"]
-mod memory_todo_skill_tools;
 #[path = "orchestrator_service/mesh_tools.rs"]
 mod mesh_tools;
-#[path = "orchestrator_service/open_terminal_tab.rs"]
-mod open_terminal_tab;
-use cc_panes_orchestrator::mcp::{params_collaboration, params_dispatch, params_session};
-pub(crate) use cc_panes_orchestrator::pending_approval;
-#[path = "orchestrator_service/collaboration/plan_tools.rs"]
-mod plan_tools;
+#[cfg(test)]
+#[path = "orchestrator_service/collaboration/reports_desktop_tests.rs"]
+mod reports_desktop_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/admin/runner_tools_desktop_tests.rs"]
+mod runner_tools_desktop_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/session/status_wait_desktop_tests.rs"]
+mod status_wait_desktop_tests;
+#[cfg(test)]
+#[path = "orchestrator_service/dispatch/task_status_desktop_tests.rs"]
+mod task_status_desktop_tests;
+#[path = "orchestrator_service/ui/tauri_browser_control.rs"]
+mod tauri_browser_control;
+#[cfg(test)]
+#[path = "orchestrator_service/workflow_tools_desktop_tests.rs"]
+mod workflow_tools_desktop_tests;
+pub use cc_panes_orchestrator::service::ai_panel::*;
+use cc_panes_orchestrator::service::browser_control::*;
+use cc_panes_orchestrator::service::context::*;
+use cc_panes_orchestrator::service::directives::*;
+use cc_panes_orchestrator::service::launch_ports::*;
+use cc_panes_orchestrator::service::reports::*;
+use cc_panes_orchestrator::service::rest_hooks::*;
+use cc_panes_orchestrator::service::status_wait::*;
+use cc_panes_orchestrator::service::transport_router::*;
+use cc_panes_orchestrator::service::*;
+pub use cc_panes_orchestrator::service::{
+    ApiError, AppState, LaunchTaskRequest, LaunchTaskResponse, OrchestratorCloseFileEvent,
+    OrchestratorLaunchEvent, OrchestratorOpenFileEvent, OrchestratorOpenFolderEvent,
+    OrchestratorQueryEvent, PendingDirective, PendingDirectiveMap, PendingReportMap,
+    PendingWorkerReport, ProjectInfo, ProjectsResponse, StartLocks, TaskStatus,
+};
+// 只有测试（`use super::*`）用到的导入：被测实现自 docs/123 S6 第三片起在
+// `cc_panes_orchestrator::service`，测试仍按原来的方式从本模块取名字。
+#[cfg(test)]
+use {
+    crate::models::task_binding::CreateTaskBindingRequest,
+    crate::models::task_binding::TaskBindingQueryResult,
+    crate::models::task_binding::TaskBindingRole, crate::models::task_binding::TaskBindingStatus,
+    crate::models::task_binding::UpdateTaskBindingRequest, crate::models::CliTool,
+    crate::models::LaunchProfileDraft, crate::models::LaunchProviderSelection,
+    crate::models::SshConnectionInfo, crate::models::WslLaunchInfo, axum::extract::Json,
+    axum::extract::Request, axum::http::HeaderMap, axum::http::StatusCode, axum::routing::get,
+    axum::routing::post, axum::Router, browser_tools::*, cc_cli_adapters::CliToolRegistry,
+    cc_cli_adapters::CORE_MCP_TOOLS, cc_memory::models::MemoryQuery,
+    cc_panes_core::models::RunnerProfile, cc_panes_core::models::RunnerStartStatus,
+    cc_panes_core::models::TaskDispatchEnvelope, cc_panes_core::models::TaskDispatchRequest,
+    cc_panes_core::services::session_launch::registered_path_matches,
+    cc_panes_core::services::terminal_service::KillReason,
+    cc_panes_core::services::TaskDispatchService, cc_panes_core::utils::mint_birth_anchors,
+    cc_panes_orchestrator::mcp::params_collaboration, cc_panes_orchestrator::mcp::params_dispatch,
+    cc_panes_orchestrator::mcp::params_session, cc_panes_orchestrator::service::dispatch::*,
+    cc_panes_orchestrator::service::files_panes::*, cc_panes_orchestrator::service::io_tools::*,
+    cc_panes_orchestrator::service::launch::*,
+    cc_panes_orchestrator::service::launch_profile_tools::*,
+    cc_panes_orchestrator::service::launch_prompt::*,
+    cc_panes_orchestrator::service::launch_runtime::*,
+    cc_panes_orchestrator::service::launch_service::*,
+    cc_panes_orchestrator::service::open_terminal_tab::McpOpenTerminalTabParams,
+    cc_panes_orchestrator::service::rest_plan::*, cc_panes_orchestrator::service::rest_sessions::*,
+    cc_panes_orchestrator::service::transport_auth::*, params_collaboration::*, params_dispatch::*,
+    params_session::*, std::collections::HashSet, std::path::PathBuf,
+};
 #[path = "orchestrator_service/ports.rs"]
 pub(crate) mod ports;
 #[cfg(test)]
 #[path = "orchestrator_service/refactor_guard_tests.rs"]
 mod refactor_guard_tests;
-#[path = "orchestrator_service/collaboration/reports.rs"]
-mod reports;
-#[path = "orchestrator_service/transport/rest_hooks.rs"]
-mod rest_hooks;
-#[path = "orchestrator_service/transport/rest_launch.rs"]
-mod rest_launch;
-#[path = "orchestrator_service/transport/rest_memory.rs"]
-mod rest_memory;
-#[path = "orchestrator_service/transport/rest_plan.rs"]
-mod rest_plan;
-#[path = "orchestrator_service/transport/rest_sessions.rs"]
-mod rest_sessions;
-#[path = "orchestrator_service/admin/runner_tools.rs"]
-mod runner_tools;
 #[path = "orchestrator_service/session_ports.rs"]
 mod session_ports;
-#[path = "orchestrator_service/ssh_machine_tools.rs"]
-mod ssh_machine_tools;
 #[cfg(test)]
 #[path = "orchestrator_service/session/status_listener_tests.rs"]
 mod status_listener_tests;
-#[path = "orchestrator_service/session/status_wait.rs"]
-mod status_wait;
-#[path = "orchestrator_service/tab_message_recovery.rs"]
-mod tab_message_recovery;
-#[path = "orchestrator_service/tab_messaging.rs"]
-mod tab_messaging;
-#[path = "orchestrator_service/dispatch/task_status.rs"]
-mod task_status;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support.rs"]
 mod test_support;
@@ -139,93 +142,29 @@ mod test_support_http;
 #[cfg(test)]
 #[path = "orchestrator_service/test_support_recording.rs"]
 mod test_support_recording;
-#[path = "orchestrator_service/transfer_tools.rs"]
-mod transfer_tools;
 #[path = "orchestrator_service/hooks/transition_listeners.rs"]
 mod transition_listeners;
 #[cfg(test)]
 #[path = "orchestrator_service/hooks/transition_listeners_tests.rs"]
 mod transition_listeners_tests;
-#[path = "orchestrator_service/transport/auth.rs"]
-mod transport_auth;
 #[cfg(test)]
 #[path = "orchestrator_service/transport/rest_tests.rs"]
 mod transport_rest_tests;
-#[path = "orchestrator_service/transport/router.rs"]
-mod transport_router;
 #[cfg(test)]
 #[path = "orchestrator_service/transport/router_tests.rs"]
 mod transport_router_tests;
-#[path = "orchestrator_service/worker_permissions.rs"]
-mod worker_permissions;
-#[path = "orchestrator_service/worker_report_requests.rs"]
-mod worker_report_requests;
-#[path = "orchestrator_service/worker_supervision.rs"]
-mod worker_supervision;
-#[path = "orchestrator_service/admin/workspace_tools.rs"]
-mod workspace_tools;
-pub use ai_panel::*;
-use browser_control::*;
-use browser_tools::*;
-pub use context::AppState;
-use context::*;
-use directives::*;
-pub use directives::{PendingDirective, PendingDirectiveMap};
-use files_panes::*;
-use io_tools::*;
-use launch_profile_tools::*;
-use launch_runtime::*;
+use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
+use desktop_tools::*;
 pub use lifecycle::*;
 use ports::events;
-#[path = "orchestrator_service/workbench_tools.rs"]
-mod workbench_tools;
-#[path = "orchestrator_service/workflow_tools.rs"]
-mod workflow_tools;
-use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
-use dispatch::*;
-use launch::*;
-use launch_ports::*;
-use launch_prompt::*;
-use launch_service::*;
-use launch_spec::*;
-use open_terminal_tab::McpOpenTerminalTabParams;
-use params_collaboration::*;
-use params_dispatch::*;
-use params_session::*;
-use reports::*;
-pub use reports::{PendingReportMap, PendingWorkerReport};
-use rest_hooks::*;
-use rest_launch::*;
-pub use rest_launch::{LaunchTaskRequest, LaunchTaskResponse, ProjectInfo, ProjectsResponse};
-use rest_memory::*;
-use rest_plan::*;
-use rest_sessions::*;
+use ports::FromTauri;
 use session_ports::*;
-use status_wait::*;
-use tab_messaging::McpMessageTabParams;
-pub use task_status::TaskStatus;
-use task_status::*;
+use tauri_browser_control::*;
 use transition_listeners::*;
-use transport_auth::*;
-pub use transport_router::ApiError;
-use transport_router::*;
 
 use crate::ccchan_service::CCChanService;
-use crate::models::task_binding::{
-    CreateTaskBindingRequest, TaskBinding, TaskBindingQueryResult, TaskBindingRole,
-    TaskBindingStatus, UpdateTaskBindingRequest,
-};
-use crate::models::todo::{
-    CreateTodoRequest, TodoPriority, TodoQuery, TodoScope, TodoStatus, UpdateTodoRequest,
-};
-#[cfg(test)]
-use crate::models::WslLaunchInfo;
-use crate::models::{
-    CliTool, LaunchProfile, LaunchProfileDraft, LaunchProfileMcpMode, LaunchProfileMcpPolicy,
-    LaunchProfilePreviewRequest, LaunchProfileResolution, LaunchProfileSkillMode,
-    LaunchProfileSkillPolicy, LaunchProviderSelection, SshConnectionInfo, Workspace,
-};
-use crate::services::rest_rate_limit::{RestEndpoint, RestRateLimiter};
+use crate::models::task_binding::TaskBinding;
+use crate::services::rest_rate_limit::RestRateLimiter;
 use crate::services::{
     BrowserOpenTabEvent, BrowserTabManager, ExternalSkillRegistry, LaunchHistoryService,
     LaunchProfileService, MemoryService, NotificationRequest, NotificationService, ProjectService,
@@ -233,135 +172,30 @@ use crate::services::{
     SkillService, SpecService, SshMachineService, TaskQueueService, TerminalBackendKind,
     TerminalBackendState, TerminalService, TodoService, WorkspaceService,
 };
-use crate::utils::{validate_command, validate_mcp_name, validate_path, AppPaths};
+use crate::utils::AppPaths;
 use anyhow::Result;
-use axum::{
-    extract::{DefaultBodyLimit, Json, Path as AxumPath, Query, Request, State},
-    http::{self, HeaderMap, Method, StatusCode},
-    middleware,
-    response::{IntoResponse, Response},
-    routing::{get, post},
-    Router,
-};
-#[cfg(test)]
-use cc_cli_adapters::CliToolRegistry;
-use cc_cli_adapters::{normalize_cli_command, CORE_MCP_TOOLS};
-use cc_memory::models::{
-    MemoryCategory, MemoryQuery, MemoryScope, StoreMemoryRequest, UpdateMemoryRequest,
-};
-use cc_panes_core::events::{PipeEventKind, PipeEventPhase};
-use cc_panes_core::models::settings::CliLauncherOverride;
-use cc_panes_core::models::shared_mcp::{
-    BridgeMode, SharedMcpConfig, SharedMcpServerConfig, SharedMcpServerStatus,
-};
-use cc_panes_core::models::{
-    CreateSessionRequest as CoreCreateSessionRequest, CursorBridgeAction, CursorBridgeModelPref,
-    CursorBridgeModelTarget, CursorBridgeSessionControl, CursorBridgeSessionMode, PortReservation,
-    RunnerInstance, RunnerInstanceStatus, RunnerProfile, RunnerStartResult, RunnerStartStatus,
-    TaskDispatchEnvelope, TaskDispatchPlan, TaskDispatchRequest,
-};
-use cc_panes_core::services::mcp_config_service::McpServerConfig;
-use cc_panes_core::services::terminal_service::{
-    wrap_bracketed_paste, KillReason, SessionStatus, SessionStatusInfo,
-};
+use axum::http;
+use cc_panes_core::models::CreateSessionRequest as CoreCreateSessionRequest;
+use cc_panes_core::services::terminal_service::SessionStatus;
+use cc_panes_core::services::terminal_service::SessionStatusInfo;
+use cc_panes_core::services::CursorBridgeHub;
+use cc_panes_core::services::PipeEventService;
 use cc_panes_core::services::TerminalBackend;
-use cc_panes_core::services::{
-    dispatch_permission_yolo_mode, resolve_dispatch_cwd, CursorBridgeCreateSpec, CursorBridgeHub,
-    CursorBridgeService, TaskDispatchService,
-};
-use cc_panes_core::services::{PipeEventRequest, PipeEventService};
 use cc_panes_core::utils::orchestrator_manifest;
-use cc_panes_core::utils::{mint_birth_anchors, simplify_path_str};
-use rmcp::{
-    handler::server::router::tool::ToolRouter,
-    handler::server::wrapper::Parameters,
-    model::{Extensions, ServerCapabilities, ServerInfo},
-    tool, tool_router, ServerHandler,
-};
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::Extensions;
+use rmcp::tool;
+use rmcp::tool_router;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
-#[cfg(test)]
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{debug, error, info, warn};
-
-// ============ 数据模型 ============
-
-pub use cc_panes_core::services::session_launch::OrchestratorLaunchEvent;
-
-/// 文件浏览器导航事件
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorOpenFolderEvent {
-    pub path: String,
-}
-
-/// 编辑器打开文件事件
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorOpenFileEvent {
-    pub file_path: String,
-    pub project_path: String,
-    pub title: String,
-    /// 发起本次打开的 PTY 会话 id（MCP 调用方）。前端据此把编辑器标签落到
-    /// **指挥者所在布局**；None = 无调用方身份，落当前布局。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub caller_session_id: Option<String>,
-}
-
-/// 编辑器关闭文件事件
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorCloseFileEvent {
-    pub file_path: String,
-}
-
-/// 前端查询请求事件（携带 request_id 用于匹配响应）
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorQueryEvent {
-    pub request_id: String,
-}
-
-// ============ 共享状态 ============
-
-/// Per-profile start locks prevent duplicate runner launches between the
-/// active-instance check and PTY/session registration.
-#[derive(Default)]
-pub struct StartLocks {
-    locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-}
-
-impl StartLocks {
-    async fn acquire(&self, profile_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = {
-            let mut locks = self.locks.lock().await;
-            locks
-                .entry(profile_id.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
-        lock.lock_owned().await
-    }
-}
-
-fn caller_launch_id_from_extensions(extensions: &Extensions) -> Option<String> {
-    extensions
-        .get::<http::request::Parts>()
-        .and_then(|parts| parts.uri.query())
-        .and_then(|query| {
-            query.split('&').find_map(|pair| {
-                pair.strip_prefix("launchId=")
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            })
-        })
-}
 
 // ============ OrchestratorService ============
 
@@ -650,147 +484,12 @@ impl OrchestratorService {
     }
 }
 
-// ============ MCP Server 层 ============
-
-// ---- Workspace MCP 参数 ----
-
-// ---- Todo MCP 参数 ----
-
-// ---- Memory MCP 参数 ----
-
-// ---- Skill MCP 参数 ----
-
-// ---- File MCP 参数 ----
-
-// ---- PTY Control MCP 参数 ----
-
-// ---- Launch History / Resume Sessions MCP 参数 ----
-
-/// `/mcp`（core，会话常驻）还是 `/mcp-full`（全量，ctl / UI 用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum McpSurface {
-    Core,
-    Full,
-}
-
-/// 编排端口上 MCP 工具面的挂载点：`/mcp` 是注入给 CLI 会话的 core 面，
-/// `/mcp-full` 是全量面（ctl / UI）。`build_router` 按此表挂载，拆分护栏按此表出快照。
-const MCP_SURFACE_MOUNTS: [(&str, McpSurface); 2] =
-    [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)];
-
-/// MCP 工具处理器
-#[derive(Clone)]
-struct McpToolHandler {
-    state: AppState,
-    tool_router: ToolRouter<McpToolHandler>,
-    surface: McpSurface,
-}
-
-impl McpToolHandler {
-    /// 全量工具面（`/mcp-full`）。
-    fn new(state: AppState) -> Self {
-        Self::for_surface(state, McpSurface::Full)
-    }
-
-    /// 按工具面构造 handler；工具集合只由 [`Self::router_for_surface`] 决定。
-    fn for_surface(state: AppState, surface: McpSurface) -> Self {
-        Self {
-            state,
-            tool_router: Self::router_for_surface(surface),
-            surface,
-        }
-    }
-
-    /// 某个工具面实际暴露的路由（纯函数，生产与拆分护栏共用同一推导）：
-    /// Full = 全量；Core = 全量减去不在 [`CORE_MCP_TOOLS`] 里的。
-    fn router_for_surface(surface: McpSurface) -> ToolRouter<Self> {
-        let mut tool_router = Self::tool_router();
-        if surface == McpSurface::Core {
-            let names: Vec<String> = tool_router
-                .list_all()
-                .into_iter()
-                .map(|tool| tool.name.to_string())
-                .collect();
-            for name in names {
-                if !CORE_MCP_TOOLS.contains(&name.as_str()) {
-                    tool_router.remove_route(&name);
-                }
-            }
-        }
-        tool_router
-    }
-
-    /// Which workspace owns a registered project path.
-    fn workspace_of_project(&self, path: &str) -> Option<String> {
-        let workspaces = self.state.workspace_service.list_workspaces().ok()?;
-        workspaces
-            .into_iter()
-            .find(|ws| {
-                ws.projects
-                    .iter()
-                    .any(|p| registered_path_matches(&p.path, path))
-            })
-            .map(|ws| ws.name)
-    }
-
-    /// The caller's launch record (workspace + project it is running in), if the MCP call
-    /// carries a launchId.
-    fn caller_launch_record(
-        &self,
-        extensions: &Extensions,
-    ) -> Option<cc_panes_core::repository::LaunchRecord> {
-        let launch_id = caller_launch_id_from_extensions(extensions)?;
-        self.state
-            .launch_history_service
-            .find_by_launch_id(&launch_id)
-            .ok()
-            .flatten()
-    }
-}
-
-impl McpToolHandler {
-    /// 全部工具 = 主路由 + 各子模块路由（子模块只在这里追加一项）。
-    fn tool_router() -> ToolRouter<Self> {
-        Self::dispatch_tool_router()
-            + Self::launch_tool_router()
-            + Self::workflow_tool_router()
-            + Self::ai_panel_tool_router()
-            + Self::browser_tool_router()
-            + Self::runner_tool_router()
-            + Self::cursor_bridge_tool_router()
-            + Self::launch_profile_tool_router()
-            + Self::mcp_config_tool_router()
-            + Self::workspace_tool_router()
-            + Self::memory_todo_skill_tool_router()
-            + Self::task_status_tool_router()
-            + Self::open_terminal_tab_tool_router()
-            + Self::create_worktree_tool_router()
-            + Self::ssh_machine_tool_router()
-            + Self::mesh_tool_router()
-            + Self::bot_tool_router()
-            + Self::github_tool_router()
-            + Self::ui_files_tool_router()
-            + Self::history_tool_router()
-            + Self::session_io_tool_router()
-            + Self::binding_tool_router()
-            + Self::plan_tool_router()
-            + Self::workbench_tool_router()
-    }
-}
-
-// ============ 路径白名单 ============
-
-use cc_panes_core::services::session_launch::{
-    normalize_path, project_path_is_registered, registered_path_matches,
-};
-
-fn mark_project_path_seen(seen: &mut HashSet<String>, path: &str) -> bool {
-    seen.insert(normalize_path(path))
-}
-
-/// 检查项目路径是否在已注册列表中（DB 项目 + 工作空间项目）
-fn is_project_registered(state: &AppState, path: &str) -> bool {
-    project_path_is_registered(&state.project_service, &state.workspace_service, path)
+/// 桥子路由的凭证：取自 AppState 的两枚令牌（同一份句柄，轮换可见）。
+fn bridge_credentials(state: &AppState) -> crate::services::bridge_auth::BridgeCredentials {
+    crate::services::bridge_auth::BridgeCredentials::new(
+        state.token.clone(),
+        state.bridge_token.clone(),
+    )
 }
 
 #[cfg(test)]
@@ -858,7 +557,7 @@ mod tests {
     /// core 清单里的每个名字都必须真有对应 `#[tool]`，否则是拼错了、会静默从 core 消失。
     #[test]
     fn core_tool_names_all_exist() {
-        let router = McpToolHandler::tool_router();
+        let router = McpToolHandler::tool_router() + desktop_tool_router();
         let missing: Vec<&str> = CORE_MCP_TOOLS
             .iter()
             .copied()
@@ -881,12 +580,14 @@ mod tests {
     /// core 面 = 全量减非 core；管理台工具不能漏进会话。
     #[test]
     fn core_surface_excludes_admin_tools() {
-        let all = McpToolHandler::router_for_surface(McpSurface::Full).list_all();
-        let names: Vec<String> = McpToolHandler::router_for_surface(McpSurface::Core)
-            .list_all()
-            .into_iter()
-            .map(|tool| tool.name.to_string())
-            .collect();
+        let all =
+            McpToolHandler::router_for_surface(McpSurface::Full, desktop_tool_router()).list_all();
+        let names: Vec<String> =
+            McpToolHandler::router_for_surface(McpSurface::Core, desktop_tool_router())
+                .list_all()
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
         assert_eq!(names.len(), CORE_MCP_TOOLS.len());
         for admin in [
             "create_workspace",
@@ -1778,7 +1479,7 @@ mod tests {
 
     #[test]
     fn browser_agent_tools_are_registered_with_camel_case_tab_ids_and_risk_text() {
-        let router = McpToolHandler::tool_router();
+        let router = McpToolHandler::tool_router() + desktop_tool_router();
         for name in [
             "browser_navigate",
             "browser_evaluate",

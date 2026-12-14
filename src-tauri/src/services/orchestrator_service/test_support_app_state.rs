@@ -42,8 +42,19 @@ impl TestApp {
     }
 }
 
-impl AppState {
-    pub(super) fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp {
+/// `AppState` 的测试构造（docs/123 S6 第三片起 `AppState` 在 `cc-panes-orchestrator`，
+/// 固有 impl 写不到这里，改成扩展 trait；`AppState::for_test(..)` 写法不变）。
+pub(super) trait AppStateTestExt {
+    fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp;
+    fn for_test_with_late_services(
+        backend: Arc<dyn TerminalBackend>,
+        late_services: ports::LateServices,
+        desktop_late: ports::DesktopLateServices,
+    ) -> TestApp;
+}
+
+impl AppStateTestExt for AppState {
+    fn for_test(backend: Arc<dyn TerminalBackend>) -> TestApp {
         Self::for_test_with_late_services(
             backend,
             empty_late_services(),
@@ -53,7 +64,7 @@ impl AppState {
 
     /// 同 [`AppState::for_test`]，但惰性服务解析器在构造**之前**就交进来——
     /// 想观察「构造期是否解析」的测试必须走这里，事后替换字段看不到构造过程。
-    pub(super) fn for_test_with_late_services(
+    fn for_test_with_late_services(
         backend: Arc<dyn TerminalBackend>,
         late_services: ports::LateServices,
         desktop_late: ports::DesktopLateServices,
@@ -164,6 +175,7 @@ impl AppState {
             ui: ui.clone(),
             notifier: notifier.clone(),
             late_services,
+            host_tools: desktop_tool_router,
             host: cc_panes_orchestrator::host_ports::HostExtensions::new().with(desktop_late),
             browser_control: browser.clone(),
             cursor_bridge_hub: Arc::new(CursorBridgeHub::new(app_paths.clone())),

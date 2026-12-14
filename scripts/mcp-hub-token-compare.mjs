@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const HUB_TOOLS = join(repoRoot, "cc-panes-core/src/services/mcp_hub/hub_tools.json");
-const HUB_HANDLER = join(repoRoot, "src-tauri/src/services/mcp_hub_handler.rs");
+const HUB_HANDLER = join(repoRoot, "cc-panes-orchestrator/src/mcp_hub_handler.rs");
 const TIMEOUT_MS = 20_000;
 
 function parseArgs(argv) {

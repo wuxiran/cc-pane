@@ -16,7 +16,7 @@
 
 | 机制 | 实现 |
 |---|---|
-| 未上报退出 → 叫醒 leader | `TaskBindingService::record_terminal_exit` 在进行中（pending/running/waiting）的子任务被判 failed 时回调 `set_unreported_exit_observer`；`orchestrator_service/worker_supervision.rs` 把它转成 `[worker-report] status=failed summary=worker 会话已退出（exit=N），没有上报结果（第 k/3 次尝试）…`，走现有 worker-report 投递（leader 空闲才提交、忙/弹框时排队）。已自行上报 completed/failed 的不触发。 |
+| 未上报退出 → 叫醒 leader | `TaskBindingService::record_terminal_exit` 在进行中（pending/running/waiting）的子任务被判 failed 时回调 `set_unreported_exit_observer`；`cc-panes-orchestrator/src/service/worker_supervision.rs` 把它转成 `[worker-report] status=failed summary=worker 会话已退出（exit=N），没有上报结果（第 k/3 次尝试）…`，走现有 worker-report 投递（leader 空闲才提交、忙/弹框时排队）。已自行上报 completed/failed 的不触发。 |
 | 重派 + 熔断 | MCP `retry_task(bindingId)` = 现有 `retry_binding`（原 prompt/CLI/工作区、新会话、仍挂原 leader，链路记在 `metadata.ui.retryOf`）。沿 `retryOf` 数尝试次数，满 `MAX_TASK_ATTEMPTS = 3` 拒绝。不做自动重派：重跑可能重复副作用，由 leader 判断。 |
 | 卡住报警 | 每 60s 扫 running 且有 parent 的 worker：状态机 `Thinking/Compacting` 10 分钟、`ToolRunning` 15 分钟没有任何 hook 事件 → 给 leader 投一行 `[worker-alert]`，同一段沉默（同一 `updated_at`）只报一次。只看 hook 事件不看 PTY 输出：Claude 的 spinner 每秒重绘。 |
 | 不轮询 | core MCP instructions 的「派发」一行、`mcp-guide`、`plantocodex` 的软超时表改为「结束本轮等推送」；`wait_for_session` 只留给没有 parent / 不支持 MCP 的 CLI。 |

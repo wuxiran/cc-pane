@@ -1136,16 +1136,26 @@ dependencies = [
 name = "cc-panes-orchestrator"
 version = "0.9.17"
 dependencies = [
+ "anyhow",
  "axum",
  "cc-cli-adapters",
+ "cc-memory",
  "cc-panes-core",
+ "chrono",
+ "dirs",
  "proc-macro2",
+ "reqwest",
  "rmcp",
  "schemars 1.2.1",
  "serde",
  "serde_json",
  "syn 2.0.114",
  "tempfile",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "urlencoding",
+ "uuid",
 ]
 
 [[package]]

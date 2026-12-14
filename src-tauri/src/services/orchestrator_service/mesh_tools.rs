@@ -61,7 +61,7 @@ fn error_text(code: &str, message: &str) -> String {
     serde_json::json!({"error": {"code": code, "message": message}}).to_string()
 }
 
-impl McpToolHandler {
+impl DesktopTools {
     pub(super) async fn list_contacts_impl(&self, params: McpListContactsParams) -> String {
         let Some(mesh) = mesh(self) else {
             return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
@@ -124,7 +124,7 @@ impl McpToolHandler {
 }
 
 #[tool_router(router = mesh_tool_router, vis = "pub(super)")]
-impl McpToolHandler {
+impl DesktopTools {
     /// Bot 通讯录：本机 Bot + 各已配对电脑上共享的 Bot（按电脑分组，含在线状态 / deviceId / 远程权限档）。
     /// 给其中某个 Bot 发消息用 message_contact。
     #[tool]

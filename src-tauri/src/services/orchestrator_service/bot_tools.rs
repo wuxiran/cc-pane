@@ -224,7 +224,7 @@ fn save_error_json(service: &BotService, error: &AppError) -> String {
     app_error_json(error)
 }
 
-impl McpToolHandler {
+impl DesktopTools {
     pub(super) async fn create_bot_impl(&self, params: McpCreateBotParams) -> String {
         let Some(service) = bot_service(self) else {
             return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
@@ -304,7 +304,7 @@ impl McpToolHandler {
 }
 
 #[tool_router(router = bot_tool_router, vis = "pub(super)")]
-impl McpToolHandler {
+impl DesktopTools {
     /// 新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。
     /// 新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。
     #[tool]

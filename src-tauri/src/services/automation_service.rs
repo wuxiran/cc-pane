@@ -32,8 +32,7 @@ use crate::utils::{AppError, AppResult};
 use cc_panes_core::utils::AppPaths;
 
 pub const AUTOMATIONS_CHANGED_EVENT: &str = "automations-changed";
-/// Automation 运行时的 chat id 前缀（`auto-<automationId>-<ms>`）；派发归属据此认出来源。
-pub const AUTOMATION_CHAT_PREFIX: &str = "auto-";
+pub use cc_panes_orchestrator::dispatch_attribution::AUTOMATION_CHAT_PREFIX;
 
 /// 调度 tick 周期。cron 的最小粒度是分钟，30s 足够且撞不上边界抖动。
 const TICK_INTERVAL: Duration = Duration::from_secs(30);

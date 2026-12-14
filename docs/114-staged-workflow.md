@@ -106,7 +106,7 @@ pending ─(驱动器 CAS 认领)─▶ claimed ─(派发成功，回填 bindin
 
 ## 5. 驱动器（src-tauri）
 
-`orchestrator_service/workflow_tools.rs` 里一个单消费者 tokio 任务，随编排服务启动：
+`cc-panes-orchestrator/src/service/workflow_tools.rs` 里一个单消费者 tokio 任务，随编排服务启动：
 
 - **唤醒源**：`create_workflow` / `approve_stage`（WorkflowService 的 waker）；子 binding 进入终态
   （TaskBindingService 的终态观察者——覆盖 MCP 更新、终端退出、UI 修改所有写入路径）；
@@ -174,7 +174,7 @@ pending ─(驱动器 CAS 认领)─▶ claimed ─(派发成功，回填 bindin
 | `approve_stage` | `workflowId` + `stageKey`（或 `stageIndex`）；只对 `waiting_approval` 生效，重复批准幂等 |
 | `get_workflow_status` | 阶段 / 子任务状态、binding id、结构化结果 |
 
-注册集中在 `orchestrator_service/workflow_tools.rs` 的独立 `#[tool_router(router = workflow_tool_router)]`，
+注册集中在 `cc-panes-orchestrator/src/service/workflow_tools.rs` 的独立 `#[tool_router(router = workflow_tool_router)]`，
 主路由只做一次合并；`CORE_MCP_TOOLS` 只追加三行。
 
 ## 10. 审批通道
