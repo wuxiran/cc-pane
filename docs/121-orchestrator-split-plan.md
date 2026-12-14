@@ -520,9 +520,9 @@ orchestrator_service/
 
 ### 4.1k 3.1 记录（workflow 驱动器迁入 core）
 
-分支 `refactor/orch-p31`，基于 `dev/v0.13.10` @ `a6d86078`（2.1–2.8 已合入）。途中 `dev/v0.13.10` 未移动，没有合并。与 3.2（`refactor/orch-p32`，新建 `cc-panes-core::orchestration`）并行；本批不建 `orchestration` 模块，对 `services/mod.rs` 只加一行 `pub mod workflow_driver;`。
+分支 `refactor/orch-p31`，基于 `dev/v0.13.10` @ `a6d86078`（2.1–2.8 已合入）。与 3.2（`refactor/orch-p32`，新建 `cc-panes-core::orchestration`）并行；本批不建 `orchestration` 模块，对 `services/mod.rs` 只加一行 `pub mod workflow_driver;`。3.2 合入（PR #247）后按 `git merge --no-ff origin/dev/v0.13.10` 合并，没有 rebase。
 
-**门禁**（每个提交后）：`cargo clippy -p cc-panes -p cc-panes-core -- -D warnings` 通过；`--all-targets` 按包加 `--keep-going` 跑（不加时 cargo 在第一个失败的 crate 处停下，报错集合随调度变化，没法比对），报错集合（「lint 文本 + 文件」）与 `a6d86078` 逐条相同：cc-panes 9 条（§4.1c / §4.1j 记过的那 9 条），cc-panes-core 的测试 / 示例目标 31 条既有报错；`cargo fmt --check` 通过；工具目录 golden 字节相同；REST inventory 未改，扫描护栏只扩充。`cargo test -p cc-panes --lib`：1217（基线）→ 1224 → 1224 → 1224 → 1224 → 1225 → 1225 → 1225 passed，5 ignored。`cargo test -p cc-panes-core` 的 lib：2392（基线）→ 2392 → 2392 → 2392 → 2392 → 2400 → 2404 → 2405 passed，外加已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。这个失败会让 cargo 跳过后面的集成测试，所以从 `3e5e0ca2` 起加 `--no-fail-fast`，集成测试 `tests/it` 175 个也跑（`0bffc64b` 那一轮 `task_verification::editing_then_reverting_during_check_is_stale_but_ignored_build_output_is_not` 失败一次，与本批无关，单独重跑 5 次都通过，是负载下的时序抖动）。
+**门禁**（每个提交后）：`cargo clippy -p cc-panes -p cc-panes-core -- -D warnings` 通过；`--all-targets` 按包加 `--keep-going` 跑（不加时 cargo 在第一个失败的 crate 处停下，报错集合随调度变化，没法比对），报错集合（「lint 文本 + 文件」）与基线逐条相同：cc-panes 9 条（§4.1c / §4.1j 记过的那 9 条），cc-panes-core 的测试 / 示例目标 31 条既有报错；`cargo fmt --check` 通过；工具目录 golden 字节相同；REST inventory 未改，扫描护栏只扩充。`cargo test -p cc-panes --lib`：基线 1217，3.1 各提交后 1224 / 1225。`cargo test -p cc-panes-core` 的 lib：基线 2392，最终 2404，外加已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。这个失败会让 cargo 跳过后面的集成测试，所以从 `3e5e0ca2` 起加 `--no-fail-fast`，集成测试 `tests/it` 175 个也跑。期间两个与本批无关的测试各失败过一次，单独重跑都通过，是负载下的时序抖动：`task_verification::editing_then_reverting_during_check_is_stale_but_ignored_build_output_is_not`（`0bffc64b` 那一轮）、`dsh_service::sync::tests::a_session_whose_lease_is_held_is_left_alone`（`087008e6` 那一轮）。
 
 | 步骤 | 提交（★ = 纯搬移，已登记 `.git-blame-ignore-revs`） | 内容 |
 |---|---|---|
@@ -530,39 +530,74 @@ orchestrator_service/
 | 端口 | `4b95645c` | core 新建 `services/workflow_driver.rs`，只放端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id, reason> }`（返回 `DispatchFuture`，对象安全）、`WorkflowNotifier { notify(&WorkflowNotice) }`、已有的 `EventEmitter`，以及依赖包 `WorkflowDriver { workflows, bindings, dispatcher, notifier, emitter }` 和 `WORKFLOW_CHANGED_EVENT`。桌面驱动器函数改收 `&WorkflowDriver`；三个桌面实现：`DurableWorkflowDispatcher`（`launch_params_for` + `run_durable_dispatch`，取不到 `bindingId` 时用 `bounded_dispatch_error` 作原因）、`DesktopWorkflowNotifier`（按原 JSON 拼 `NotificationRequest` 再 `trigger`）、`UiEventEmitter`（经 `OrchestratorUi::emit`，payload 字节不变）。`emit_workflow_changed` 删除，`ports_contract_tests` 改走适配器断言同样的字节 |
 | 准备 | `3e5e0ca2` | `emit_changed` 直接用 core 常量；删掉桌面 `events::WORKFLOW_CHANGED` 与 `workflow_tools::WORKFLOW_CHANGED_EVENT` 两个别名（搬移后它们在生产代码里没有使用者，留着会触发 dead_code），测试改为断言 core 常量的值 |
 | 搬移 | ★`0bffc64b` | `run_driver`、`enqueue_active`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed` 以及 `SAFETY_TICK`、`WORKFLOW_OWNED_KEY` 原样剪到 core。token 级比对：两侧差异只有 `use` 行和三个 `pub`（`run_driver`、`advance_one`、`WORKFLOW_OWNED_KEY`） |
-| core 测试 + 护栏 | `6a6dea87` | `cc-panes-core/src/services/workflow_driver_tests.rs`（8 个）：假 dispatcher 跑完整工作流（见下）。`refactor_guard_tests` 的扫描清单加入 `workflow_tools.rs`；新增 `workflow_driver_lives_in_core_without_tauri` |
-| 年龄护栏 | `68536d75` | 见下 |
-| 补测试 | `b2614caa` | 变异检查发现的两处缺口（见下） |
+| core 测试 + 护栏 | `6a6dea87` | `cc-panes-core/src/services/workflow_driver_tests.rs`：假 dispatcher 跑完整工作流（见下）。`refactor_guard_tests` 的扫描清单加入 `workflow_tools.rs`；新增 `workflow_driver_lives_in_core_without_tauri` |
+| 年龄护栏（已撤回） | `68536d75`，由 `087008e6` revert | 见下「年龄护栏延后到 3.1b」 |
+| 补测试 | `b2614caa` | 变异检查发现的两处缺口：恢复释放的任务重派时持久化状态没变也要发事件；`failed_recovery_stops_the_stage_before_siblings_dispatch`（恢复判失败的 claim 先让阶段失败，同阶段 pending 兄弟不派发）。其中把 claim 调旧的那行只为护栏而写，随 `087008e6` 一并去掉，测试本身保留（不依赖护栏） |
+| 审阅补测试 | `4d97fa6a`、`4aa4623b` | Codex 审阅 finding 9 的三处缺口（见下）；后者是变异检查发现 (c) 仍有缺口后补的 |
 
-**年龄护栏（`68536d75`）**：`WorkflowService::recover_claims` 只回收 `updated_at` 早于 `STALE_CLAIM_AGE`（**10 分钟**，`workflow_service.rs` 的公开常量）的 claimed 任务。取 10 分钟的理由：一次启动最长约 50 秒（`[LAUNCH_TIMEOUT]`）加 10 秒粘贴等待，10 分钟约是它的 10 倍。不需要迁移：新增 `WorkflowRepository::claimed_tasks` 直接读 `workflow_tasks.updated_at`。判定函数 `claim_is_stale`：时间戳读不出时按过期（等于护栏之前的行为），比当前时间还晚时按新鲜，不同时区偏移按时刻比较，正好 10 分钟算过期。**同一提交里驱动器每个安全 tick（60 秒）先重跑恢复再入队**：只加护栏的话，崩溃后 10 分钟内重启，被跳过的 claim 就会一直卡住，要等下一次重启才恢复。驱动器在 `select!` 等待时没有在途派发，所以在 tick 上重跑恢复不会碰到自己的 claim。
+撤回之后，生产代码与 `6a6dea87` 逐字节相同（`git diff 6a6dea87 087008e6` 只剩测试、文档与 blame-ignore）。
+
+**年龄护栏延后到 3.1b**：`68536d75` 让 `recover_claims` 只回收 `updated_at` 早于 10 分钟的 claim，并在每个安全 tick 重跑恢复。Codex 审阅指出它在现有设计上不安全，问题包括：
+- 有回执的 claim（会话已起，或已判失败）也被年龄挡住。崩溃发生在 `dispatch_succeeded` 之前时，护栏期间子绑定的 metadata 改了或绑定被删，就会导致重复启动；
+- 恢复只扫活跃工作流，且受 200 条列表上限限制；
+- 没有 claim 世代 / 令牌做 CAS，结算不检查受影响行数，两个驱动器之间的竞态可复现；
+- `advance` 一次 claim 整批任务再串行启动，16 × 50 秒会超过 10 分钟窗口；
+- `save_progress` 会刷新未变化的 claimed 行的 `updated_at`；
+- tick 上接管回执时不发 `workflow-changed`；
+- 时间戳策略无界：未来时间会把 claim 卡住，格式错误又允许立即释放。
+
+在 W1 租约之前没有任何东西依赖这个护栏（桌面只有一个驱动器），所以从本分支 revert 掉（`087008e6`），在独立分支 `refactor/orch-p31b` 上按这些问题重做，记录见「3.1b」。本分支的 `recover_claims` 恢复为 3.1 之前的语义：启动时无条件恢复，tick 不恢复。
 
 **新增测试**：
-- 桌面（`workflow_driver_tests.rs`，7 个，真实持久化派发）：审批点（通知逐字段：kind / title / body / source / dedupeKey；只通知一次；批准前不派发；各步 `workflow-changed` 计数）；并发池（`p:1` 时 a 起 b 等、c 在不限量的 claude 池同时起，a 完成后 b 起）；派发失败（非法 `permissionMode`，不留子绑定；**本轮只记任务失败，工作流失败要到 `dispatch_failed` 唤醒的下一轮才归约**）；子任务失败终止后续阶段，自建父任务收尾为 failed，已终结的工作流不再改写父任务；调用方提供的父任务不被改写；启动恢复（释放后重派 / 接管 / 判失败，只重派被释放的那个）；驱动循环经唤醒器跑完整个工作流。测试后端设 `ready = true`，否则每次派发要等 10 秒粘贴轮询，并且会建两次会话。
-- core（`workflow_driver_tests.rs`，10 个，`FakeDispatcher` 按派发路径建带回执的子绑定、可按任务注入失败；`RecordingNotifier`、`RecordingEmitter`）：上面这些场景再在 core 里跑一遍，另加：派发拿到的是渲染后的 prompt；孤儿工作流不通知、通知失败不影响推进；恢复判失败的 claim 先让阶段失败，同阶段的 pending 兄弟任务不派发；被释放的任务重派时持久化状态没变也要发事件；新鲜 claim 启动时不回收，变旧后由下一个安全 tick 回收并派发（`start_paused`，core 的 dev-dependencies 加了 tokio `test-util`，Cargo.lock 不变）；唤醒通道关闭驱动器即退出。
-- core `workflow_service_tests.rs`（+3）：新鲜 / 9 分钟的 claim 不回收、11 分钟的回收；时间戳读不出按过期；`claim_is_stale` 的边界表。原有两个恢复测试改为先把 claim 调旧。
+- 桌面（`workflow_driver_tests.rs`，7 个，真实持久化派发）：
+  - 审批点：通知逐字段核对（kind / title / body / source / dedupeKey）；只通知一次；批准前不派发；各步 `workflow-changed` 计数。
+  - 并发池：`p:1` 时 a 起 b 等，c 在不限量的 claude 池同时起；a 完成后 b 起。
+  - 派发失败：非法 `permissionMode`，不留子绑定。**`4d97fa6a` 起只经 `spawn_workflow_driver` 的运行循环推进，不再手动推第二轮。**
+  - 子任务失败终止后续阶段，自建父任务收尾为 failed；已终结的工作流不再改写父任务。
+  - 调用方提供的父任务不被改写。
+  - 启动恢复：释放后重派 / 接管 / 判失败，只重派被释放的那个。
+  - 驱动循环经唤醒器跑完整个工作流。
+  - 测试后端设 `ready = true`，否则每次派发要等 10 秒粘贴轮询，并且会建两次会话。
+- core（`workflow_driver_tests.rs`，12 个）：
+  - 假端口：`FakeDispatcher` 按派发路径建带回执的子绑定，可按任务注入失败，`4d97fa6a` 起可挂一个闸门让派发挂起；另有 `RecordingNotifier`、`RecordingEmitter`。
+  - 上面的桌面场景在 core 里再跑一遍，另加：派发拿到的是渲染后的 prompt；孤儿工作流不通知，通知失败不影响推进；恢复判失败的 claim 先让阶段失败；被释放的任务重派时持久化状态没变也发事件；唤醒通道关闭驱动器即退出。
+  - `4d97fa6a` 补的三个：
+    - (a) `a_suspended_dispatch_holds_its_claim_and_finishes_before_cancel`：派发挂起期间任务保持 claimed、无回执、不发事件、占住池名额；期间被唤醒的工作流排在后面；挂起中收到取消不会丢下这次派发，许可放行后 claim 照常结算，驱动器在推进下一个工作流之前退出。
+    - (b) `safety_tick_rescans_active_workflows_every_sixty_seconds`：不装唤醒器，`start_paused`，用字面量 59 秒 / 61 秒钉住 60 秒的安全 tick，不引用生产常量。core 的 dev-dependencies 加 tokio `test-util`，Cargo.lock 不变；3.2 也加了同一行，合并时取一份。
+    - (c) `dispatch_failure_fails_the_workflow_and_owned_parent_through_the_loop`：派发失败只经运行循环变成工作流失败。另留一个单轮测试，锁住「本轮只结算任务」。
 - 护栏：编排树的生产代码里不得再定义这 7 个驱动器函数；桌面必须经 `tokio::spawn(run_driver(driver, rx, cancel))` 启动；core `workflow_driver.rs` 的生产代码不含 `tauri`、`thread::spawn`。
 
-**变异检查**（改坏 → 跑 core `workflow_` 与桌面 `workflow` 两组测试 → 还原；护栏跑 `refactor_guard`），共 34 种：
-- 驱动器 21 种。D6、D18 第一版编译不过，改写成 D6b、D18c 后重跑。第一轮存活 3 种：
-  - D12「只在持久化状态变化时发事件」、D16「先推进一轮再恢复」：补测试（`b2614caa`）后都被抓住。
-  - D21「wake 只在 pending 清空后才收」仍存活，视为等价变异：结果相同，只改变同一批 id 的处理时机。
-- 被抓住的包括：去掉审批通知、每轮都通知、通知 body / dedupeKey 改错、不看 `workflowOwned`、改写已终结的父任务、失败写成 completed、失败摘要变通用文本、不收尾父任务、派发失败不回写、失败原因丢失、每轮都发事件、payload 键名改错、启动不恢复、tick 不恢复、启动不入队、忽略取消、唤醒通道关闭不退出。
-- 年龄护栏 6 种，全部被抓住：护栏关掉、边界改成 `>`、读不出按新鲜、未来按过期、N 改成 5 分钟、永不回收。
+**变异检查**（撤回之后、在 `4d97fa6a` 上做：改坏 → 跑 core `workflow_` 与桌面 `workflow` 两组测试 → 还原；护栏跑 `refactor_guard`），共 34 种：
+
+- 驱动器 20 种，19 种被抓住：
+  - 去掉审批通知、每轮都通知、通知 body / dedupeKey 改错；
+  - 不看 `workflowOwned`、改写已终结的父任务（D6b）、失败写成 completed、失败摘要变通用文本、不收尾父任务；
+  - 派发失败不回写、失败原因丢失；
+  - 「只在持久化状态变化时发事件」（D12）、每轮都发事件、payload 键名改错；
+  - 启动不恢复、先推进一轮再恢复（D16b；第一版变异没去掉原有的恢复块，写错了，改正后重跑）、启动不入队（D18c）；
+  - 忽略取消、唤醒通道关闭不退出。
+
+  唯一存活的 D21「wake 只在 pending 清空后才收」视为等价变异：结果相同，只改变同一批 id 的处理时机。
+- finding 9 对应 7 种，全部被抓住：
+  - (a) 派发结算前就发事件、推进下一个工作流前不查取消、挂起中的派发被丢弃（超时即判失败）；
+  - (b) tick 改成 30 秒、改成 120 秒、tick 不重扫；
+  - (c) `dispatch_failed` 不唤醒。这一种第一轮**存活**：测试在驱动器开跑前就建了工作流，启动扫描与创建唤醒把它排了两次，掩盖了缺失的唤醒。`4aa4623b` 让 core 与桌面两个测试都先等驱动器空闲再建工作流，重跑后被两者抓住。
 - 桌面端口实现 4 种，全部被抓住：通知 source 改成 `mcp`、派发失败原因不再截断、emitter 吞事件、丢 dedupeKey。
-- 新护栏 3 种，全部被抓住：桌面重新出现驱动器函数、core 驱动器出现 `tauri`、桌面不再经 `run_driver` 启动。
+- 护栏 3 种，全部被抓住：桌面重新出现驱动器函数、core 驱动器出现 `tauri`、桌面不再经 `run_driver` 启动。
+- 撤回前对年龄护栏做过的 6 种变异随护栏一起作废，3.1b 重做。
 
 **与原规划的偏差**：
 - **多了一个准备提交 `3e5e0ca2`**：搬移后两个事件名别名在生产代码里没有使用者，dead_code 会让 clippy 失败。所以先把它们和测试引用切到 core 常量，搬移提交才能保持纯搬移。
 - **`spawn_workflow_driver` 留在桌面**：它装唤醒器（`WorkflowService::set_waker`、`TaskBindingService::set_terminal_observer`）、构造三个桌面端口，再 `tokio::spawn(core::run_driver)`。core 测试按同样方式接线。daemon 要用的话，这十几行可以下沉成 core 的 `spawn` 辅助，这次没做。
 - **`WorkflowNotice` 由 core 填好全部内容**（kind / title / body / source / dedupeKey），桌面只负责转成 `NotificationRequest`。这样通知文本跟着驱动器走，daemon 不用重复拼。
-- **年龄护栏的 tick 重试和护栏放在同一个提交**：两者分开就会出现一个「claim 永远卡住」的中间版本。
+- **plan 里写在 3.1 的年龄护栏没有随本分支落地**，延后到 3.1b（原因见上）。
 - 门禁做法同 §4.1j，另外 all-targets 改为按包 `--keep-going`（原因见上）。
 
 **留给后面的**：
-- `save_progress` 每次保存会把该工作流**所有**任务的 `updated_at` 刷新，包括仍在 claimed 的任务。同阶段其他任务不断推进时，一个崩溃遗留的 claim 会一直「看起来新鲜」，恢复被推迟到这些推进停下后 10 分钟。改法是只更新变化了的任务行，需要另开一步并补测试。
-- 年龄护栏只是兜底。两个进程同时跑驱动器仍须先做 W1 租约；没有租约之前 daemon 不得启用驱动器（§5）。
+- 3.1b：重做 stale-claim 护栏。
+- 两个进程同时跑驱动器仍须先做 W1 租约；没有租约之前 daemon 不得启用驱动器（§5）。
 - `DurableWorkflowDispatcher` 仍经 `run_durable_dispatch` 的 JSON 文本取 `bindingId`（同 §4.1j 的遗留项）；daemon 侧的 dispatcher 要等 3.3 的 `session_launch`。
-- 桌面 `workflow_tools.rs` 698 → 609 行；core `workflow_driver.rs` 222 行，测试 754 行。
+- 桌面 `workflow_tools.rs` 698 → 609 行；core `workflow_driver.rs` 213 行。
 
 ### 4.2 修订后的执行顺序
 
@@ -708,7 +743,7 @@ orchestrator_service/
 
 | 步 | 范围 | 规模 | 风险 |
 |---|---|---|---|
-| **3.1【关键：这一步让驱动器可以迁入 daemon】**（已完成，§4.1k） | 把 `run_driver`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed`（`workflow_tools.rs:379–562`）搬到 `cc-panes-core/src/services/workflow_driver.rs`。它只依赖 `WorkflowService`、`TaskBindingService` 和三个端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id> }`、`EventEmitter`（已有）、`WorkflowNotifier`。桌面端用 `run_durable_dispatch` 实现 dispatcher。同时把 `recover_claims` 改成只回收 `updated_at` 早于 N 分钟的 claimed 任务（年龄护栏，不需要迁移） | ~400 | 中。验证：用假 dispatcher 跑完整工作流（审批、并发池、失败、恢复） |
+| **3.1【关键：这一步让驱动器可以迁入 daemon】**（已完成，§4.1k；年龄护栏延后到 3.1b） | 把 `run_driver`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed`（`workflow_tools.rs:379–562`）搬到 `cc-panes-core/src/services/workflow_driver.rs`。它只依赖 `WorkflowService`、`TaskBindingService` 和三个端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id> }`、`EventEmitter`（已有）、`WorkflowNotifier`。桌面端用 `run_durable_dispatch` 实现 dispatcher。同时把 `recover_claims` 改成只回收 `updated_at` 早于 N 分钟的 claimed 任务（年龄护栏，不需要迁移） | ~400 | 中。验证：用假 dispatcher 跑完整工作流（审批、并发池、失败、恢复） |
 | 3.2 | report 和 directive 队列的纯逻辑、wait 观测搬到 `cc-panes-core::orchestration` | ~1200 | 中 |
 | 3.3 | 启动管线核心搬到 core 的 `session_launch`，带 `LaunchEnvironment` 端口（密钥、信任、placement 通告）。**这一步让 daemon 也能派发** | ~1500 | 高。和 terminal_service 的拆分错开做 |
 | 3.4 | cc-panes-api 只承载路由常量和 DTO 契约；如果 daemon 不挂共享路由，就继续保持空壳 | ~200 | 低 |
