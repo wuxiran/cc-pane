@@ -73,6 +73,8 @@ mod launch_runtime;
 mod launch_service;
 #[path = "orchestrator_service/session/launch_spec.rs"]
 mod launch_spec;
+#[path = "orchestrator_service/lease.rs"]
+mod lease;
 #[path = "orchestrator_service/lifecycle.rs"]
 mod lifecycle;
 #[path = "orchestrator_service/admin/mcp_config_tools.rs"]
