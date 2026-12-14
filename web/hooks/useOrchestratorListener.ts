@@ -24,6 +24,7 @@ import {
 } from "./orchestratorOpenRouting";
 import type { CliTool } from "@/types";
 import type { OrchestratorLaunchPayload } from "./orchestratorLaunchPayload";
+import { isQuietLaunch, placeWithoutFocus } from "./orchestratorLaunchFocus";
 
 function registerAsyncListener(
   pending: Promise<UnlistenFn>,
@@ -44,7 +45,7 @@ function focusExistingLaunch(payload: OrchestratorLaunchPayload): boolean {
   ].find((location) => location != null);
   if (!existing) return false;
   console.info("[Orchestrator] Ignoring duplicate launch-task event:", { sessionId: payload.sessionId, tabId: payload.tabId, existingTabId: existing.tab.id });
-  if (existing.layoutId === panes.currentLayoutId) panes.selectTab(existing.panel.id, existing.tab.id);
+  if (!isQuietLaunch(payload) && existing.layoutId === panes.currentLayoutId) panes.selectTab(existing.panel.id, existing.tab.id);
   return true;
 }
 
@@ -95,7 +96,8 @@ export function useOrchestratorListener() {
           if (focusExistingLaunch(event.payload)) return;
 
           const placement = event.payload.placement;
-          const silent = placement === "silent";
+          // silent 与重连补播（replayed）都只落位：不切布局 / 视图、不改选中、不弹落位提示。
+          const silent = isQuietLaunch(event.payload);
           const followAgentLaunch =
             useSettingsStore.getState().settings?.orchestrator?.followAgentLaunch === true;
 
@@ -216,15 +218,19 @@ export function useOrchestratorListener() {
             .find((layout) => layout.id === resolvedLayoutId);
           const fallbackPaneId = targetLayoutEntry?.activePaneId ?? targetLayoutEntry?.rootPane.id;
 
-          if (explicitPaneId || targetPaneId) {
-            const paneId = explicitPaneId ?? parentPaneId ?? fallbackPaneId;
-            if (paneId) latestPanesStore.addTab(paneId, tabOpts, writeLayoutId);
-          } else if (parentPaneId && !wantsTab) {
-            latestPanesStore.openSessionBesidePane(parentPaneId, "auto", tabOpts, writeLayoutId);
-          } else {
-            const basePaneId = parentPaneId ?? fallbackPaneId;
-            if (basePaneId) latestPanesStore.addTab(basePaneId, tabOpts, writeLayoutId);
-          }
+          const place = () => {
+            if (explicitPaneId || targetPaneId) {
+              const paneId = explicitPaneId ?? parentPaneId ?? fallbackPaneId;
+              if (paneId) latestPanesStore.addTab(paneId, tabOpts, writeLayoutId);
+            } else if (parentPaneId && !wantsTab) {
+              latestPanesStore.openSessionBesidePane(parentPaneId, "auto", tabOpts, writeLayoutId);
+            } else {
+              const basePaneId = parentPaneId ?? fallbackPaneId;
+              if (basePaneId) latestPanesStore.addTab(basePaneId, tabOpts, writeLayoutId);
+            }
+          };
+          if (silent) placeWithoutFocus(place);
+          else place();
           // PTY 由后端派发时建好，不走 TerminalView 的建会话链路：落位后在这里拍运行配置快照。
           const landed = sessionId ? usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId) : null;
           if (landed) void usePanesStore.getState().captureTerminalLaunchProfileSnapshot(landed.tab.id, tabOpts.terminalPaneId);

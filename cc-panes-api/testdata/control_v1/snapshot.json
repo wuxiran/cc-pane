@@ -1,0 +1,35 @@
+{
+  "protocol": 1,
+  "host": {
+    "role": "daemon",
+    "epoch": 3,
+    "port": 47821,
+    "lifecycle": "ready"
+  },
+  "workflows": [
+    {
+      "id": "wf-1",
+      "updatedAt": "2026-12-14T08:00:00Z"
+    }
+  ],
+  "pendingLaunches": [
+    {
+      "sessionId": "sess-1",
+      "payload": {
+        "projectId": "p1",
+        "projectPath": "/work/demo",
+        "sessionId": "sess-1",
+        "taskId": "task-1"
+      }
+    }
+  ],
+  "pendingNotifications": [
+    {
+      "dedupeKey": "approval:wf-1",
+      "title": "Stage awaiting approval",
+      "body": "wf-1 / review",
+      "count": 2,
+      "lastAtMs": 1765699200000
+    }
+  ]
+}

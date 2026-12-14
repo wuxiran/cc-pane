@@ -1,0 +1,11 @@
+{
+  "type": "uiProviderWelcome",
+  "protocol": 1,
+  "accepted": true,
+  "primary": true,
+  "host": "none",
+  "leaseEpoch": 3,
+  "capabilities": [
+    "ui_provider_v1"
+  ]
+}

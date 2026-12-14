@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, RwLock};
 use tracing::info;
 
+use crate::orchestrator_control::{ControlConnection, OrchestratorControl, UplinkOutcome};
+use crate::ui_provider::{DirectedQueue, DIRECTED_QUEUE_CAPACITY};
 use crate::ws_emitter::WsEmitter;
 
 const MANIFEST_FILE: &str = "daemon-manifest.json";
@@ -91,6 +93,7 @@ impl DaemonConfig {
                 restore_creation_locks: parking_lot::Mutex::new(HashMap::new()),
                 settings_reload: parking_lot::Mutex::new(SettingsReloadGate::default()),
                 keep_awake: parking_lot::Mutex::new(None),
+                orchestrator: Arc::new(OrchestratorControl::default()),
             }),
         }
     }
@@ -345,6 +348,11 @@ impl DaemonConfig {
         }
     }
 
+    /// 路线 B 的 control 协议状态（UI 提供者、outbox、快照）。
+    pub fn orchestrator(&self) -> &Arc<OrchestratorControl> {
+        &self.inner.orchestrator
+    }
+
     pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
         self.inner.shutdown_tx.subscribe()
     }
@@ -441,6 +449,8 @@ struct DaemonState {
     settings_reload: parking_lot::Mutex<SettingsReloadGate>,
     /// 保持唤醒服务（启动时注册）；None = 未启用（测试 / 嵌入场景）。
     keep_awake: parking_lot::Mutex<Option<Arc<KeepAwakeService>>>,
+    /// 路线 B control 协议 v1：UI 提供者注册表、launch outbox、宿主状态（docs/123 §4）。
+    orchestrator: Arc<OrchestratorControl>,
 }
 
 #[derive(Default)]
@@ -784,6 +794,10 @@ pub fn router(config: DaemonConfig) -> Router {
         .route("/api/sessions/{id}/claim", post(claim_session))
         .route("/api/sessions/{id}/claim", delete(release_session_claim))
         .route("/api/sessions/{id}", delete(kill_session))
+        .route(
+            cc_panes_api::control::ORCHESTRATOR_SNAPSHOT_PATH,
+            get(crate::orchestrator_control::get_snapshot),
+        )
         .route("/ws/control", get(ws_control))
         .route("/ws/{id}", get(ws_session))
         .with_state(config)
@@ -1912,10 +1926,28 @@ async fn handle_control_ws(
     }
 
     let mut control_rx = config.ws_emitter().subscribe_control();
+    // 定向可靠队列（docs/123 §4.2）：uiCall / welcome / uiCancel 只发给这条连接，
+    // 满了由入队方以 DESKTOP_BUSY 报错，不经可丢的广播通道。
+    let orchestrator = config.orchestrator().clone();
+    let conn_id = orchestrator.providers().next_connection_id();
+    let (queue, mut directed_rx) = DirectedQueue::channel(conn_id, DIRECTED_QUEUE_CAPACITY);
+    let protocol_conn = ControlConnection {
+        conn_id,
+        is_desktop,
+        queue,
+    };
     let (mut ws_tx, mut ws_rx) = socket.split();
     loop {
         tokio::select! {
             message = control_rx.recv() => {
+                let Some(message) = message else { break };
+                if ws_tx.send(Message::Text(message.into())).await.is_err() {
+                    break;
+                }
+            }
+            message = directed_rx.next(orchestrator.providers()) => {
+                // 本连接自己持有发送端，接收端不会先于循环关闭。已撤销 / 已过期的
+                // uiCall 在 next() 里被压下，不会写上线。
                 let Some(message) = message else { break };
                 if ws_tx.send(Message::Text(message.into())).await.is_err() {
                     break;
@@ -1931,6 +1963,13 @@ async fn handle_control_ws(
                     }
                     Message::Close(_) => break,
                     Message::Text(text) => {
+                        // 先试协议 v1（hello / uiResult / uiBusy / launchAck）；
+                        // 不是它的消息原样落到下面的既有解析器。
+                        match orchestrator.handle_text(&protocol_conn, &text) {
+                            UplinkOutcome::Handled => continue,
+                            UplinkOutcome::Close => break,
+                            UplinkOutcome::NotMine => {}
+                        }
                         match serde_json::from_str::<ControlInboundMessage>(&text) {
                             Ok(ControlInboundMessage::HiddenSessions { sessions }) => {
                                 config
@@ -1973,6 +2012,9 @@ async fn handle_control_ws(
             }
         }
     }
+    // 在途 uiCall 以 DESKTOP_DISCONNECTED 结束，primary 顺延（docs/123 §4.3）。
+    orchestrator.connection_closed(&protocol_conn);
+
     // 连接结束：清掉它的 hidden 标记，否则重连后的新订阅会被旧标记压住，
     // 表现为「重连后永久收不到输出」且零报错。
     config.ws_emitter().clear_connection_hidden(&connection_id);
@@ -2209,6 +2251,21 @@ mod tests {
         }
     }
 
+    /// docs/123 §7：旧 daemon 忽略新 hello。`ControlInboundMessage` 就是旧 daemon 的
+    /// 入站解析器（本步没有给它加变体），协议 v1 的每条上行到它这里都只能是 Unknown。
+    #[test]
+    fn legacy_inbound_parser_ignores_every_protocol_v1_uplink() {
+        for golden in cc_panes_api::control::fixtures::UPLINKS {
+            let msg: ControlInboundMessage = serde_json::from_str(golden.json)
+                .unwrap_or_else(|e| panic!("{}: {e}", golden.file));
+            assert!(
+                matches!(msg, ControlInboundMessage::Unknown),
+                "{} must be ignored by a pre-S7 daemon",
+                golden.file
+            );
+        }
+    }
+
     #[test]
     fn control_inbound_unknown_is_tolerated() {
         let msg: ControlInboundMessage =
@@ -2262,7 +2319,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MockTerminalBackend {
+    pub(super) struct MockTerminalBackend {
         created: Mutex<Vec<CoreCreateSessionRequest>>,
         preparation_gate:
             Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -2507,7 +2564,11 @@ mod tests {
         }
     }
 
-    fn test_config(token: &str, addr: &str, backend: Arc<MockTerminalBackend>) -> DaemonConfig {
+    pub(super) fn test_config(
+        token: &str,
+        addr: &str,
+        backend: Arc<MockTerminalBackend>,
+    ) -> DaemonConfig {
         DaemonConfig::new(
             token.to_string(),
             addr.parse().expect("socket addr"),
@@ -4133,3 +4194,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
+
+#[cfg(test)]
+#[path = "orchestrator_control_ws_tests.rs"]
+mod orchestrator_control_ws_tests;
