@@ -45,6 +45,10 @@ pub mod capabilities {
     /// - 桌面在 welcome 没声明它时（旧 daemon）对每个 `uiCall` 立刻回 `uiBusy`，
     ///   从不等旧 daemon 的 `uiGo`，也不在没有握手的情况下执行。
     pub const UI_CALL_HANDSHAKE_V1: &str = "ui_call_handshake_v1";
+    /// 桌面参与宿主协调（docs/123 §3.4，route B S8a）：`auto` 下先看租约再决定起不起自己的
+    /// 编排监听，daemon 是宿主时不起。**没声明它的桌面会无条件 `start()`**（S7 首版、
+    /// S8a 之前的 dev），daemon 必须把它当旧桌面让出——发了 hello 不等于会协调。
+    pub const HOST_COORDINATION_V1: &str = "host_coordination_v1";
 }
 
 /// UI 工具转发失败时返回给 MCP 调用方的错误码（docs/123 §4.2）。

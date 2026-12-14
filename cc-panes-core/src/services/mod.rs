@@ -159,8 +159,9 @@ pub use cursor_bridge_prompts::{
 };
 pub use cursor_bridge_service::{CursorBridgeCreateSpec, CursorBridgeService};
 pub use daemon_client::{
-    app_instance_id, ClaimOutcome, TerminalDaemonClient, TerminalDaemonManifest,
-    TerminalDaemonStatus, FORCE_CLAIM_UNSUPPORTED, ORCHESTRATOR_SNAPSHOT_PATH,
+    app_instance_id, ClaimOutcome, DaemonOrchestratorStatus, TerminalDaemonClient,
+    TerminalDaemonManifest, TerminalDaemonStatus, DAEMON_CAPABILITY_ORCHESTRATOR_HOST,
+    FORCE_CLAIM_UNSUPPORTED, ORCHESTRATOR_SNAPSHOT_PATH,
 };
 pub use default_skill_service::{
     BundledSkillInfo, DefaultSkillCleanupReport, DefaultSkillService, SkillGateContext,
@@ -200,7 +201,9 @@ pub use mcp_config_service::{
 };
 pub use mcp_hub::McpHubService;
 pub use memory_service::MemoryService;
-pub use orchestration_lease_service::{LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick};
+pub use orchestration_lease_service::{
+    LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick, TermHeartbeat,
+};
 pub use pi_rpc_service::{
     PiRpcCommandResponse, PiRpcEvent, PiRpcLaunchSpec, PiRpcService, PiRpcSessionPhase,
     PiRpcSessionSnapshot,

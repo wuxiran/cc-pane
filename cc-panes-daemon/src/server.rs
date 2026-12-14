@@ -20,8 +20,9 @@ use cc_panes_core::models::{ResourcePolicyStatus, SessionResourcePolicy};
 use cc_panes_core::services::keep_awake::{KeepAwakeService, KeepAwakeStatus};
 use cc_panes_core::services::terminal_service::{KillReason, SessionOutput, SessionStatus};
 use cc_panes_core::services::{
-    ProviderSecretStore, SessionStatusInfo, SettingsService, SshCredentialService,
-    TerminalAdoptionSnapshot, TerminalBackend,
+    DaemonOrchestratorStatus, ProviderSecretStore, SessionStatusInfo, SettingsService,
+    SshCredentialService, TerminalAdoptionSnapshot, TerminalBackend,
+    DAEMON_CAPABILITY_ORCHESTRATOR_HOST,
 };
 use cc_panes_core::utils::error::AppError;
 use cc_panes_core::utils::project_paths_equivalent;
@@ -209,6 +210,8 @@ impl DaemonConfig {
             desktop_client_count: self.desktop_client_count(),
             claims_supported: true,
             keep_awake: self.keep_awake_status(),
+            capabilities: vec![DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string()],
+            orchestrator: Some(self.inner.orchestrator.host_link().detail()),
         }
     }
 
@@ -522,6 +525,12 @@ pub struct DaemonStatus {
     /// 保持唤醒状态；旧 daemon 无此字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<KeepAwakeStatus>,
+    /// daemon 能力（docs/123 §4.1）。本版本起声明 `orchestrator_host_v1`。
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 编排宿主状态（docs/123 §3.7）；旧 daemon 无此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<DaemonOrchestratorStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -797,6 +806,10 @@ pub fn router(config: DaemonConfig) -> Router {
         .route(
             cc_panes_api::control::ORCHESTRATOR_SNAPSHOT_PATH,
             get(crate::orchestrator_control::get_snapshot),
+        )
+        .route(
+            "/api/orchestrator/handover",
+            post(crate::orchestrator_host::routes::handover),
         )
         .route("/ws/control", get(ws_control))
         .route("/ws/{id}", get(ws_session))
@@ -1936,6 +1949,7 @@ async fn handle_control_ws(
         is_desktop,
         queue,
     };
+    orchestrator.connection_opened(&protocol_conn);
     let (mut ws_tx, mut ws_rx) = socket.split();
     loop {
         tokio::select! {
@@ -4198,3 +4212,7 @@ mod tests {
 #[cfg(test)]
 #[path = "orchestrator_control_ws_tests.rs"]
 mod orchestrator_control_ws_tests;
+
+#[cfg(test)]
+#[path = "orchestrator_host_ws_tests.rs"]
+mod orchestrator_host_ws_tests;

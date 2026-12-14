@@ -31,3 +31,4 @@ tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.27"
 tower = "0.5"
 tempfile = "3"
+cc-panes-ctl = { path = "../cc-panes-ctl", default-features = false }

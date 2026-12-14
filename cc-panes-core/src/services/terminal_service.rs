@@ -1421,7 +1421,7 @@ pub struct OrchestratorInfo {
 /// 无关本地进程回收；裸 connect 会误判可达，进而把真实 token 注入陌生进程。
 /// 这里改为对 `/api/health` 发一个最小 HTTP 请求，校验返回体是本 orchestrator 独有的
 /// `{"status":"ok"}`——陌生监听者不会实现该路由与该载荷，从而杜绝 token 外泄。
-fn local_orchestrator_endpoint_reachable(port: u16, data_dir: &std::path::Path) -> bool {
+pub fn local_orchestrator_endpoint_reachable(port: u16, data_dir: &std::path::Path) -> bool {
     use std::io::{Read, Write};
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));

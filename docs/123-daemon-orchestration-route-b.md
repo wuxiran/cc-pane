@@ -1947,6 +1947,98 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 
 **门禁（第五轮，精简）**：先 `--no-ff` 合入 `cd967b4d`（S2b，#264；docs/123 冲突按两边都保留解决，S2b 记录在前、S4 在后），再在合并结果上跑。定向测试（src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2775 通过（含 #264 带来的新增）+ 既知 `macos_privacy` 失败；core `tests/it` 175；cc-panes lib 1234（本轮新增 1）；orchestrator 30；daemon 143。
 
+### 8.3 S8a 记录（daemon 宿主骨架）
+
+S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、租约、端口、manifest、health 身份、心跳、让出 / 交接、排空后释放，以及桌面在 daemon 当宿主时不起自己的监听；**S8b** 在 S6 第三片之后把工具面搬进 daemon 宿主。S8a 的工具面全部是占位。
+
+**开关与默认行为**
+- daemon 参数 `--orchestrator-host`、`--orchestrator-port`、`--orchestrator-bind-mode auto|loopback|all`（`cc-panes-daemon/src/orchestrator_host/mod.rs`）。环境变量 `CC_PANES_DAEMON_ORCHESTRATOR=0|false|off|no` 是硬关；WSL 内的 daemon 不当宿主；没有端口不当宿主。这些都是进程级的静态原因：supervisor 根本不起，`/api/daemon/status` 报 `orchestrator.phase = disabled` 和原因码。
+- 设置 `orchestrator.host = desktop|auto`（默认 `desktop`），环境变量 `CC_PANES_ORCHESTRATOR_HOST` 只在取值合法时覆盖（`OrchestratorSettings::effective_host_mode`；纯函数版本 `host_mode_with_env` 供测试，不受进程环境影响）。daemon 每 2 秒至多重读一次设置，运行中切回 `desktop` 会让出；**配置文件在但读不了 / 解析失败时按 `desktop`**（不沿用内存里上次的 `auto`），文件不存在时按默认设置 + 环境变量。
+- **默认 `desktop` 下什么都不变**：桌面 `lib.rs` 照旧直接调 `start()`；`start_daemon_process` 不加任何宿主参数（daemon 命令行逐字节相同）；即使 daemon 带了 `--orchestrator-host`，开关为 `desktop` 时它也不打开 data.db、不碰租约和端口（判定顺序：开关 → 打开 follower → 窗口）。`desktop` 模式的桌面不发 hello，在 daemon 眼里是「旧桌面」，即使 daemon 正在当宿主也会在 hello 超时（5 s）内让出——在桌面约 15 s 的绑定重试窗口之内。
+
+**选举（`orchestrator_host/election.rs`，纯函数）** 优先级：没资格 > 交接请求 > 旧桌面（`kind=desktop` 连接超过 5 s 没发 `uiProviderHello`）> 更新协议的桌面（Q4：协议高者胜，相等归 daemon）> 不在宿主时：还有未定类的桌面连接、或 manifest 显示别的进程正在当宿主且 health 身份探活通过 > 申请。判定为申请之后仍要租约裁决：拿不到租约就不绑端口——**端口不是互斥，租约才是**。
+
+**任期（`orchestrator_host/supervisor.rs`）**
+1. 以每任期一个的持有者身份 `daemon-{pid}-{startedAt}` 经 follower 申请租约（`LeaseRepository` 在 follower 上一律走 `follower_write_tx`：每次写入都在 `BEGIN IMMEDIATE` 里重查 schema 窗口）。`startedAt` 是取得宿主身份的时刻，也是 manifest / health 报的值。
+2. 心跳 10 s，用 core 新增的**只续不抢**的 `TermHeartbeat`：只续本任期的 fence，任何一次续租没成功（被接管、被释放、出错）本任期就结束，绝不像 S1 的 `LeaseHeartbeat` 那样重新申请、在新 epoch 下继续；释放也只针对本任期的 fence（`release_fence`）。S1 桌面默认路径仍用 `LeaseHeartbeat`，没有改。
+3. 绑端口：§3.2 第 4 条的 1/2/4/8 s 重试，5 次都失败 → 按拿到时的状态释放租约、冷却 30 s。每次绑定前对数据库核对 fence 与资格；退避期间续租失败、关停立即结束任期，连接 / hello / 交接请求变化立即重判。绑定地址沿用桌面的规则（`decide_bind` 等搬到 `cc-panes-core/src/utils/orchestrator_bind.rs`，桌面 re-export，行为不变）。
+4. manifest：与桌面同形；会话 token 沿用上一任宿主留下的 manifest（已在运行的 CLI 会话不断联），没有才生成；桥 token 每任期新生成。发布之前、开门（`InflightGate::open` + serve）之前各对**数据库**核对一次 fence（`holds_fence`）、资格与选举，任一不过就不发布 / 退役已发布的、释放。先写 manifest 再 serve。core `health_matches_manifest` 和 ctl `validate_identity` 都接受 daemon 宿主（测试覆盖）。
+5. 当宿主期间：续租失败立即结束；每个周期（生产 1 s）监听是否还活着、对数据库核对 fence、重跑选举（`hosting = true`：未定类桌面与外来 manifest 不再让 daemon 让出，旧桌面 / 更新协议 / 交接 / 开关 / 窗口仍会）。
+6. 结束：
+   - 让出或关停：`orchestrator.host` 状态置 `draining` → 关门（新请求 503 `ORCHESTRATOR_HANDOVER`，retryable）→ 排空（上限 60 s）→ 关监听 → 退役 manifest（保留 token）→ 释放租约。**只有排空完成、且拿到时就是 clean 交接（`allows_exclusive_startup`）才 clean 释放**，否则 unclean：继承来的 unclean 不会被洗白。
+   - 租约被接管或查不清（`LeaseLost`）：不排空，立即关门、停监听、退役；释放落空（`NotOwned`）。
+   - 当宿主期间库被迁出窗口：让出；follower 不在窗口外写，所以释放失败、租约等 30 s 过期——fail closed。
+- 宿主 runtime 是 `thread::Builder` 线程上的 2 worker tokio runtime（Q1）；daemon 关停时先 `join`（排空 + 释放），再 `persist_all`。
+
+**工具面占位（`orchestrator_host/listener.rs`）** `GET /api/health` 报 `{status, service, pid, startedAt}`；其余路径先鉴权（Bearer 或 `?token=`，常量时间比较，401），通过后返回 503 `NOT_YET_IN_DAEMON_HOST`。`McpToolHandler` 和工具没有搬动。
+
+**daemon 私有 API**
+- `/api/daemon/status` 新增 `capabilities: ["orchestrator_host_v1"]` 和 `orchestrator`（`DaemonOrchestratorStatus`：`enabled / eligible / host / phase / reason / leaseEpoch / port / inflightLaunches`，全部可缺省）。supervisor 一建好就报 `starting`，桌面不会把初始的 `disabled` 误读成「daemon 不会当宿主」。
+- `POST /api/orchestrator/handover`（daemon token）：请求 daemon 交出宿主身份；daemon 让出并在 30 s 保持期内不再申请。
+- control WS：`handle_control_ws` 登记连接、hello 记录 `orchestratorProtocol` 与是否声明 `host_coordination_v1`、断开时注销（`OrchestratorControl` 三处一行的钩子，S7 的协议和队列没有改）。宿主状态经已有的 `set_host_state` 进 welcome 和快照。
+
+**桌面（只在 `auto`）** `orchestrator_service/host_coordinator.rs`：协调线程（`thread::Builder`）每 2 s 看一次——租约在别人手里且活着 → 不起监听（UI 提供者照 S7 挂在 daemon 上）；租约空着时，daemon 不存在 / 旧 daemon / 明确不当宿主 → 以 S1 桌面身份申请；daemon 可能当宿主（`starting / acquiring / binding / hosting`，或在等我们 hello）或问不到 → 先让 10 s。
+- 拿到租约后把 **fence** 作为 `DesktopHostTerm` 交给 `start()`：auto 任期不起 S1 的租约任务，改用 `TermHeartbeat` 只续这个 fence；**发布 manifest 之前、起驱动器之前各对数据库核对一次**，不过就不发布 / 退役、不起驱动器、释放；续租失败时先 abort 驱动器，再关监听（graceful），退役 manifest，状态报 failed。默认 `desktop` 下 `take_host_term()` 为 `None`，这些守卫全是空操作，S1 路径不变。
+- 取消：取消句柄在协调线程起来**之前**登记；申请前、`start()` 前各查一次取消；`start_host_term` 与 `shutdown()` 在同一把锁下互斥，关停之后不会再起；拿到租约后被取消就 unclean 交还。协调线程起不来时 **fail closed**（不起编排监听）。
+- hello 声明新能力 `host_coordination_v1`。daemon 只把声明了它的桌面当作会协调的桌面；发了 hello 却没声明的（S7 首版、S8a 之前的 dev：它们在 `auto` 下照样无条件 `start()`）立即按旧桌面让出。
+- 拉起 daemon 时的宿主参数取自桌面启动时的设置快照（`TerminalDaemonLifecycle::snapshot_orchestrator_host_args`），不再每次拉起都重读配置文件。
+- WSL 信号的启动历史一半：桌面与 daemon 同一条规则——最近 500 次启动（`orchestrator_bind::recent_launches_signal_wsl` / `RECENT_LAUNCH_RUNTIME_KINDS_SQL`）。
+
+**覆盖的矩阵行**（`orchestrator_host/supervisor_tests.rs`，真实 data.db + follower + 临时端口；`host_coordinator_tests.rs`；`orchestrator_host_ws_tests.rs`）
+| 行 | 测试 |
+|---|---|
+| #2 N 桌面 + L daemon | `daemon_hints_are_read_from_the_status`（缺 capability → Legacy → 桌面立即申请）、`without_a_daemon_host_the_desktop_starts_at_once` |
+| #3 同协议新桌面 | `equal_protocol_keeps_the_daemon_and_a_newer_desktop_takes_precedence`（welcome 报 `host: daemon` 与 epoch）、`the_desktop_waits_while_the_daemon_hosts_and_takes_over_when_it_goes_away`、`real_lease_handover_from_a_daemon_host_to_the_desktop` |
+| #4 桌面协议更新 / 库超出窗口 | 同上（协议 2 的桌面）、`a_database_newer_than_the_window_keeps_the_daemon_out`、`a_migration_past_the_window_while_hosting_makes_the_daemon_step_down` |
+| #5 旧桌面 | `a_legacy_desktop_makes_the_daemon_yield_until_it_disconnects`（让出、断开前不申请、旧桌面租约活着时不绑端口、unclean 退出后接手且不宣称 clean）、`a_live_foreign_manifest_is_respected`、`control_connections_feed_the_host_election` |
+| #6 无桌面 | `without_a_desktop_the_daemon_hosts_with_a_verifiable_identity`（manifest、health、ctl 身份、占位工具面、clean 关停）、`the_daemon_reuses_the_previous_hosts_session_token` |
+| #10 开关 | `switch_desktop_never_touches_lease_port_or_manifest`、`switching_to_desktop_while_hosting_yields`、`static_kill_switches_never_start_the_supervisor`、`orchestrator_host_args_are_empty_unless_the_switch_is_auto` |
+| 选举 / 交接 | `desktop_and_daemon_racing_never_produce_two_hosts`（8 轮，屏障同时起跑）、`a_daemon_restart_hands_over_clean_with_a_higher_epoch`、`a_desktop_restart_hands_the_host_to_the_daemon_without_claiming_a_drain`、`the_lease_is_the_arbiter_and_no_lease_means_no_port`、`a_handover_request_yields_and_holds_off_for_the_hold`、`a_stolen_lease_stops_the_host_at_once`、`bind_failure_releases_the_lease` |
+| 排空 | `release_waits_for_in_flight_work_and_is_clean_after_the_drain`（排空中仍持租约、503 `ORCHESTRATOR_HANDOVER`、health 仍通）、`a_drain_that_times_out_releases_unclean` |
+
+所有等待都有上限（10 s，watch 驱动），「某事不发生」用 300 ms 有界窗口断言。测试只绑 `127.0.0.1:0` 分到的端口，不碰 47821 / 47822 / 18080。
+
+**变异检查**（第一轮，全部被测试抓住）：clean 释放不看继承状态；跳过排空；去掉 fence 检查；忽略开关；排空时不关门；忽略旧桌面；协议相等归桌面；忽略外来 manifest；`stopped` manifest 当活着；占位监听不鉴权；协调器无视活租约；协调器不让 daemon。
+
+**留给 S8b / S9 的**
+- S8b（S6 第三片之后）：daemon 宿主上的 (a) 工具、(b) 经 S7 握手路径（`uiAccept / uiGo`，#261）转发给桌面、(c) 继续 `NOT_YET_IN_DAEMON_HOST`；MCP golden 与 REST 护栏随之。auto 模式下 daemon 当宿主期间 MCP / REST 不可用——这是 `auto` 仍不能当默认值的原因。
+- 在途计数（`InflightGate`）现在只有测试会进；S8b 的工具调用和 S9 的启动要经它进门，排空才有意义。
+- 桌面 → daemon 的运行期交接（桌面当宿主时 daemon 变得有资格）没有做：桌面一旦起了监听就当到退出。桌面退出时 S1 仍是 unclean 释放，daemon 接手后不能独占启动。
+- 桌面不调 `POST /api/orchestrator/handover`；daemon 在 `desktop` 开关下靠「没 hello = 旧桌面」让出。桌面启动时主动请求让出（矩阵 #10 原文）留给 S13 灰度前。
+- daemon 是在桌面启动时按当时的开关拉起的：运行中把开关从 `desktop` 改成 `auto`，要等 daemon 换代才带上宿主参数（之前桌面看到 `notRequested`，自己当宿主）。
+- S9：daemon 的 `LaunchEnvironment`、驱动器进 daemon（`RecoveryMode` 按 §5.2，`allows_exclusive_startup` 已经如实传递）、outbox、hook / 状态机。
+
+**拿不准的**
+- 桌面的「让 daemon 10 s」与 daemon 的 hello 超时 5 s 是经验值，没在真机上调过。
+- `a_migration_past_the_window_while_hosting…` 接受两种结局（窗口让出或 fence 查不清）：哪一个先发生取决于这一轮先查 fence 还是先查窗口，两者都停服务、都不在窗口外写。
+- 选举每轮在不当宿主时会对外来 manifest 发一次 HTTP 探活（只在其余条件都允许申请时）。
+- ~~发了 hello 的 S7 首版桌面按「会协调」算~~：第一版记录在这里写错了——S7 首版和 S8a 之前的 dev 在 `auto` 下会发 hello，**同时**无条件 `start()`。已改为看 `host_coordination_v1`（见下）。
+- auto 任期失去租约时（第二轮审阅修订）：**立即**退役 manifest、状态置失败、停驱动器和监督任务，不等连接排空；graceful 排空最多 2 s（`LOST_TERM_DRAIN`），到时丢掉 serve future、关监听，剩下的连接任务（例如长连的 MCP SSE）随编排 runtime 结束被取消（`end_term` 释放有 7 s 上限，所以最多再多几秒）。这几秒里已在处理中的请求的编排写入还没有 fence（S4 的事），仍可能与新宿主交错。测试 `an_open_stream_does_not_hold_up_cleanup_after_the_lease_is_lost`（真实 axum + 一直开着的流式响应：清理 1 s 内完成，服务器在排空上限后被收掉）。变异 3 个全部被杀死：清理等排空之后才做；排空不设上限；无视失去信号。
+
+#### S8a 审阅修订（Codex 第一轮：不可合并 → 修订）
+
+| # | 问题 | 修法 | 测试 |
+|---|---|---|---|
+| M1 | auto 下桌面可以在不持有租约时服务：协调器把授予压成 bool，`start()` 之后靠 S1 只记日志的心跳；暂停后被接管再恢复仍会发布、起驱动器；协调线程起不来就跳过申请 | fence 作为 `DesktopHostTerm` 交给 `start()`；发布前、起驱动器前对数据库核对；任期心跳只续该 fence，丢失即 abort 驱动器、关监听、退役；协调线程起不来不起监听 | `the_term_guard_checks_the_database_and_passes_the_default_path`、`losing_the_term_stops_the_server_and_the_driver`、`ending_a_lost_term_does_not_touch_the_new_holder`、`start_receives_the_acquired_fence` |
+| M2 | daemon 绑定退避只看关停；当宿主时 fence 只在缓存变了才查库 | 每次绑定前、发布前、开门前、每个周期都对数据库核对 fence 与资格；退避期间续租失败 / 关停立即结束，连接 / 交接变化立即重判 | `a_stolen_lease_stops_the_host_within_a_poll_not_a_heartbeat`（心跳 1 h，靠每周期查库）、`losing_the_lease_during_bind_backoff_ends_the_term_before_publication`、`a_handover_during_bind_backoff_ends_the_term_before_publication` |
+| M3 | 复用的 S1 心跳失去后会重新申请，拿到更新的 epoch 后仍按原授予的 `inherited_clean` 释放 | core `TermHeartbeat`（只续不抢，丢失即结束）+ `release_fence`；S1 默认不变 | core `a_term_heartbeat_never_reacquires_and_releases_only_its_own_fence`、`a_term_heartbeat_renews_and_releases_its_fence`；daemon `after_a_takeover_the_next_term_carries_the_unclean_state` |
+| M4 | 协调器只在失败的一轮后查取消，查状态 / 申请期间到达的关停会漏掉 | 申请前、`start()` 前查取消；句柄先登记后起线程；`start_host_term` 与 `shutdown` 互斥；取消后交还租约 | `a_cancel_that_arrives_during_a_status_read_stops_before_acquiring`、`a_cancel_that_arrives_during_the_acquire_hands_the_lease_back`、`a_start_refused_by_shutdown_hands_the_lease_back`、`after_shutdown_the_coordinator_can_neither_register_nor_start`、`shutdown_cancels_a_registered_coordinator_and_takes_the_pending_term_path` |
+| S5 | hello ≠ 会协调 | `host_coordination_v1`；没声明的 hello 立即按旧桌面 | `a_hello_without_host_coordination_counts_as_a_legacy_desktop`、`a_desktop_that_does_not_coordinate_is_yielded_to_like_a_legacy_one` |
+| S6 | WSL 启动历史规则不一致（500 条 vs 全部） | core 共用规则 | `only_the_recent_launch_window_counts`、`the_wsl_launch_signal_uses_the_desktops_recent_window` |
+| S7 | 默认模式下每次拉起 daemon 都同步重读配置；daemon 配置坏了仍沿用旧 `auto` | 启动快照；坏配置 → `desktop` | `orchestrator_host_args_are_empty_unless_the_switch_is_auto`、`a_failed_reload_never_keeps_a_previous_auto`、`a_corrupt_config_file_turns_hosting_off` |
+| S8 | 测试：竞态用裸 socket；被接管只证明「最终停了」；临时端口预留在用之前就放掉；设置测试依赖进程环境 | 竞态里桌面一方按 auto 桌面的顺序（申请 → 绑定 → 查库 → 发布）走，并断言只有赢家发布 manifest；接管测试把心跳设成 1 h、断言 5 s 内停；端口占位到用之前（再由绑定重试兜底）；设置判定改纯函数传 env | 同上 |
+
+另：任期结束后状态没有离开 `hosting`（`/api/daemon/status` 会短暂报 `host: true`），新测试抓到后改为任期结束即置 `standby(cooldown)`。
+
+**变异检查（第二轮，只针对必修项的守卫；每次改一处，跑对应 crate 的测试后还原）**，21 个全部被杀死：
+- daemon：`recheck` 忽略数据库 fence；退避不理续租失败；退避不理连接 / 交接变化；当宿主周期不查库；当宿主不理续租失败；发布前不核对；开门前不核对。后三个第一轮存活，为此加了测试钩子 `TermHooks`（绑定后、发布后各一个插入点，生产为空）和三个测试：`a_takeover_between_bind_and_publication_never_publishes`、`a_takeover_between_publication_and_admission_never_admits`、`a_failed_renewal_ends_the_term_without_waiting_for_a_poll`。
+- core：`TermHeartbeat` 失去后重新申请；失去不通知；释放用缓存的 fence 而不是任期 fence。最后一个第一轮存活，加了 `a_term_release_ignores_a_newer_cached_fence`。
+- 桌面：任期守卫恒放行；忽略续租失败；失去时不 abort 驱动器；申请前不查取消；申请后不查取消；`start_host_term` 不看关停；`register_host_coordinator` 不看关停；`start` 被拒后不交还租约。
+
+**与 S4（#265）的衔接**：S4 的 workflow fencing 从 S1 租约任务拿租约（`DesktopLeaseRun::workflow_lease`）。auto 任期不起 S1 租约任务，合入后若不处理，auto 桌面的驱动器就**完全没有** S4 fencing。已改为 auto 任期用任期自己的租约服务（`term_workflow_lease`，缓存的 fence 即任期 fence），enforce 同样取 `orchestrator.lease_enforce`；默认路径不变。测试 `an_auto_term_hands_its_own_fence_to_the_workflow_fencing`。S4 记录里「留给 S8」的两条（按 `allows_exclusive_startup` 选恢复模式、首次取得租约即唤醒驱动器）S8a 没做：daemon 宿主还不跑驱动器，留给 S8b。
+
+没覆盖到的：`lifecycle.rs` 里调用这些守卫的位置（Tauri `start()` 在单测里起不来）和 `lib.rs` 协调线程起不来时的 fail closed，都只靠代码审阅。
+
 ---
 
 ## 9. 已拍板的问题

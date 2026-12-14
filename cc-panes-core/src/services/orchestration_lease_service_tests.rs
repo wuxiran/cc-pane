@@ -463,3 +463,149 @@ fn hooked_service(db: &Arc<Database>, id: &str) -> (Arc<LeaseService>, Hook) {
         },
     )
 }
+
+// --- TermHeartbeat (route B S8): renew-only, loss ends the term ---
+
+fn grant_of(outcome: AcquireOutcome) -> LeaseGrant {
+    match outcome {
+        AcquireOutcome::Acquired(grant) => grant,
+        other => panic!("expected Acquired, got {other:?}"),
+    }
+}
+
+/// S1's heartbeat re-acquires after a loss and carries on under the new epoch. A term
+/// heartbeat must not: after an unclean holder came and went, the term is over and its
+/// release (against the captured fence) touches nothing — the newer epoch is never
+/// released clean on the old term's say-so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_term_heartbeat_never_reacquires_and_releases_only_its_own_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("data.db"));
+    let a = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("a"),
+    ));
+    let grant = grant_of(a.acquire().unwrap());
+    assert!(grant.allows_exclusive_startup());
+    let heartbeat = TermHeartbeat::spawn(
+        a.clone(),
+        grant.fence.clone(),
+        std::time::Duration::from_millis(20),
+    );
+    let mut lost = heartbeat.lost();
+
+    // Someone takes the row over (expiry rules), then releases unclean.
+    let repo = LeaseRepository::new(db.clone());
+    {
+        let conn = db.connection().unwrap();
+        conn.execute(
+            "UPDATE orchestration_leases SET owner_id = 'b', epoch = epoch + 1 WHERE name = ?1",
+            [ORCHESTRATION_LEASE_NAME],
+        )
+        .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), lost.wait_for(|l| *l))
+        .await
+        .expect("loss is reported")
+        .unwrap();
+    let thief = LeaseFence {
+        epoch: grant.fence.epoch + 1,
+        owner_id: "b".to_string(),
+    };
+    assert!(repo
+        .release_unclean(ORCHESTRATION_LEASE_NAME, &thief, &Utc::now)
+        .unwrap());
+
+    // The term heartbeat stays stopped: give it many periods to (wrongly) re-acquire.
+    let before = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let after = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
+    assert_eq!(after, before, "a term heartbeat never re-acquires");
+    assert!(after.owner_id.is_none() && !after.released_clean);
+
+    // Clean release against the old fence is a no-op: the unclean state stands.
+    assert!(!heartbeat.stop_and_release(true).await.unwrap());
+    let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
+    assert!(!row.released_clean);
+    assert_eq!(row.epoch, grant.fence.epoch + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_term_heartbeat_renews_and_releases_its_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("data.db"));
+    let a = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("a"),
+    ));
+    let grant = grant_of(a.acquire().unwrap());
+    let repo = LeaseRepository::new(db.clone());
+    let first = repo
+        .read(ORCHESTRATION_LEASE_NAME)
+        .unwrap()
+        .unwrap()
+        .heartbeat_at;
+    let heartbeat = TermHeartbeat::spawn(
+        a.clone(),
+        grant.fence.clone(),
+        std::time::Duration::from_millis(20),
+    );
+    let renewed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
+            if row.heartbeat_at != first {
+                return row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("renewed");
+    assert_eq!(renewed.epoch, grant.fence.epoch);
+    assert!(!*heartbeat.lost().borrow());
+    assert!(heartbeat.stop_and_release(false).await.unwrap());
+    let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
+    assert!(row.owner_id.is_none() && !row.released_clean);
+}
+
+/// 释放只针对任期自己的 fence：即使同一个服务的缓存后来换成了更新的 epoch（例如别处
+/// 又用它申请了一次），旧任期的 clean 释放也不能碰新 epoch。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_term_release_ignores_a_newer_cached_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("data.db"));
+    let a = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("a"),
+    ));
+    let first = grant_of(a.acquire().unwrap());
+    let heartbeat = TermHeartbeat::spawn(
+        a.clone(),
+        first.fence.clone(),
+        std::time::Duration::from_secs(3600),
+    );
+    // 本任期的租约被接管又 unclean 释放，然后同一个服务再申请：缓存换成新 epoch。
+    {
+        let conn = db.connection().unwrap();
+        conn.execute(
+            "UPDATE orchestration_leases SET owner_id = NULL, epoch = epoch + 1, released_clean = 0
+             WHERE name = ?1",
+            [ORCHESTRATION_LEASE_NAME],
+        )
+        .unwrap();
+    }
+    let newer = grant_of(a.acquire().unwrap());
+    assert!(newer.fence.epoch > first.fence.epoch);
+    assert_eq!(a.fence(), Some(newer.fence.clone()));
+
+    assert!(
+        !heartbeat.stop_and_release(true).await.unwrap(),
+        "the old term has nothing to release"
+    );
+    let row = LeaseRepository::new(db)
+        .read(ORCHESTRATION_LEASE_NAME)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.owner_id.as_deref(), Some("a"));
+    assert_eq!(row.epoch, newer.fence.epoch, "the newer epoch is untouched");
+}
