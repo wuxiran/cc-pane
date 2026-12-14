@@ -425,3 +425,27 @@ fn launch_may_be_in_flight_decision_table() {
     // The window covers a second create and the readiness wait.
     assert_eq!(window, 50 + 50 + 10 + 30);
 }
+
+/// A host whose cached fence is stale (taken over, its next heartbeat not run
+/// yet) still believes it may drive; the claim itself is fenced in SQL, so it
+/// claims nothing, and the task stays pending for the new holder.
+#[test]
+fn a_stale_cached_fence_cannot_claim() {
+    let h = two_hosts(true);
+    h.b_takes_over();
+    assert!(h.f.workflows.may_drive(), "A's cache still says epoch 1");
+    let outcome =
+        h.f.workflows
+            .advance(&h.parent, &h.f.bindings)
+            .unwrap()
+            .unwrap();
+    assert!(outcome.jobs.is_empty());
+    assert_eq!(h.task().status, WorkflowTaskStatus::Pending);
+    let job =
+        h.b.advance(&h.parent, &h.f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+    assert_eq!(job.lease_epoch, Some(2));
+}
