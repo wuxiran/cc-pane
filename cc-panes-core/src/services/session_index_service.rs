@@ -1020,11 +1020,16 @@ mod tests {
         }
     }
 
-    /// docs/123 S2b 第二轮 HIGH：扫描已放行后库变只读（gate 不再发许可）。Pi 绑定写的是
-    /// 持久的启动历史，必须和索引写入一样在写之前取许可，取不到就停、一行都不写。
-    #[test]
-    fn pi_scan_writes_nothing_once_the_gate_stops_issuing_permits() {
-        let dir = tempdir().expect("temp dir");
+    /// 一条待绑定的 Pi 启动记录 + 对应的会话文件。
+    fn pi_binding_fixture(
+        dir: &std::path::Path,
+        session_id: &str,
+    ) -> (
+        Arc<LaunchHistoryService>,
+        SessionIndexService,
+        ScanRoot,
+        std::path::PathBuf,
+    ) {
         let db = Arc::new(Database::new_in_memory().expect("db"));
         let history = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
             db.clone(),
@@ -1052,30 +1057,61 @@ mod tests {
         let service = SessionIndexService::new(
             Arc::new(SessionIndexRepository::new(db)),
             history.clone(),
-            Arc::new(WorkspaceService::new(dir.path().join("workspaces"))),
+            Arc::new(WorkspaceService::new(dir.join("workspaces"))),
         );
-        service.set_background_write_gate(|| None);
-        let path = write_pi_session_file(dir.path(), "pi-paused", "/workspace/pi");
+        let path = write_pi_session_file(dir, session_id, "/workspace/pi");
         let root = ScanRoot {
             cli_tool: "pi",
-            path: dir.path().to_path_buf(),
+            path: dir.to_path_buf(),
             source: "local",
             wsl_distro: None,
             wsl_default_distro: false,
         };
+        (history, service, root, path)
+    }
 
+    fn pi_binding(history: &LaunchHistoryService) -> Option<String> {
+        history
+            .find_by_pty_session_id("pty-pi")
+            .expect("find history")
+            .expect("record exists")
+            .resume_session_id
+    }
+
+    /// docs/123 S2b 第二轮 HIGH：扫描已放行后库变只读（gate 不再发许可）。Pi 绑定写的是
+    /// 持久的启动历史，必须和索引写入一样在写之前取许可，取不到就停、一行都不写。
+    #[test]
+    fn pi_scan_writes_nothing_once_the_gate_stops_issuing_permits() {
+        let dir = tempdir().expect("temp dir");
+        let (history, service, root, path) = pi_binding_fixture(dir.path(), "pi-paused");
+        service.set_background_write_gate(|| None);
         let error = service
             .scan_file(&root, &path, &[], &mut SessionIndexScanReport::default())
             .expect_err("paused");
         assert_eq!(error, crate::services::BACKGROUND_WRITES_PAUSED);
-        let record = history
-            .find_by_pty_session_id("pty-pi")
-            .expect("find history")
-            .expect("record exists");
-        assert!(
-            record.resume_session_id.is_none(),
-            "no launch-history binding"
-        );
+        assert_eq!(pi_binding(&history), None, "no launch-history binding");
+        assert!(service
+            .list_sessions(SessionIndexQuery::default())
+            .expect("list")
+            .is_empty());
+    }
+
+    /// 同上：只给第一个许可（Pi 绑定那一步）。索引写入必须自己再取许可，取不到就不写。
+    #[test]
+    fn pi_scan_index_write_takes_its_own_permit() {
+        let dir = tempdir().expect("temp dir");
+        let (history, service, root, path) = pi_binding_fixture(dir.path(), "pi-one-permit");
+        let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = issued.clone();
+        service.set_background_write_gate(move || {
+            (counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0)
+                .then(crate::services::BackgroundWritePermit::unrestricted)
+        });
+        let error = service
+            .scan_file(&root, &path, &[], &mut SessionIndexScanReport::default())
+            .expect_err("paused");
+        assert_eq!(error, crate::services::BACKGROUND_WRITES_PAUSED);
+        assert_eq!(pi_binding(&history).as_deref(), Some("pi-one-permit"));
         assert!(service
             .list_sessions(SessionIndexQuery::default())
             .expect("list")
