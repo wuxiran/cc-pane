@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-pub(super) const REPORT_CACHE_CAPACITY: usize = 4096;
-pub(super) const REPORT_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const REPORT_CACHE_CAPACITY: usize = 4096;
+pub const REPORT_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct ReportDeliveryKey {
+pub struct ReportDeliveryKey {
     pub worker_id: String,
     pub report_revision: i64,
     pub status: String,
@@ -34,7 +34,7 @@ impl<K> Default for BoundedReportCache<K> {
 }
 
 impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
-    pub(super) fn contains(&mut self, key: &K, now: Instant) -> bool {
+    pub fn contains(&mut self, key: &K, now: Instant) -> bool {
         self.prune(now);
         self.sequence = self.sequence.wrapping_add(1);
         if let Some(receipt) = self.receipts.get_mut(key) {
@@ -45,7 +45,7 @@ impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
         }
     }
 
-    pub(super) fn insert(&mut self, key: K, now: Instant) -> bool {
+    pub fn insert(&mut self, key: K, now: Instant) -> bool {
         if self.contains(&key, now) {
             return false;
         }
@@ -76,8 +76,8 @@ impl<K: Clone + Eq + Hash> BoundedReportCache<K> {
     }
 }
 
-pub(super) type SentReportCache = BoundedReportCache<ReportDeliveryKey>;
-pub(super) type FailedReportCache = BoundedReportCache<(String, u32)>;
+pub type SentReportCache = BoundedReportCache<ReportDeliveryKey>;
+pub type FailedReportCache = BoundedReportCache<(String, u32)>;
 
 #[cfg(test)]
 mod tests {
@@ -111,5 +111,29 @@ mod tests {
             cache.insert(key, now);
         }
         assert_eq!(cache.receipts.len(), REPORT_CACHE_CAPACITY);
+    }
+
+    /// 回执缓存的容量与寿命按字面值锁住（不经常量）：4096 条、24 小时（满 24 小时即失效）。
+    /// 寿命必须长于 30 分钟的补投 TTL，否则排队中的重复投递会被当成新结果。
+    #[test]
+    fn capacity_and_lifetime_match_the_contract() {
+        let now = Instant::now();
+        let mut cache = BoundedReportCache::default();
+        for key in 0..4096usize {
+            assert!(cache.insert(key, now));
+        }
+        assert_eq!(cache.receipts.len(), 4096);
+        assert!(cache.contains(&0, now));
+        assert!(cache.insert(4096, now));
+        assert_eq!(cache.receipts.len(), 4096);
+        assert!(
+            !cache.contains(&1, now),
+            "the least recently used receipt is evicted"
+        );
+
+        let mut cache = BoundedReportCache::default();
+        assert!(cache.insert("receipt", now));
+        assert!(cache.contains(&"receipt", now + Duration::from_secs(86_399)));
+        assert!(!cache.contains(&"receipt", now + Duration::from_secs(86_400)));
     }
 }

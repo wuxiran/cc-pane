@@ -169,7 +169,7 @@ async fn r10_queued_explicit_override_retains_the_original_version_body_and_ttl(
     let completed = complete_request_worker(&fixture);
     wait_for_report_phase(&fixture, "queued", 1).await;
     let queued_at =
-        fixture.runtime.pending_worker_reports.lock().unwrap()["leader-session"][0].queued_at;
+        fixture.runtime.pending_worker_reports.lock().unwrap()["leader-session"][0].queued_at();
     let queued = worker_report_requests::report(
         fixture.runtime.clone(),
         explicit_completion_request(&fixture),
@@ -179,13 +179,13 @@ async fn r10_queued_explicit_override_retains_the_original_version_body_and_ttl(
     {
         let queues = fixture.runtime.pending_worker_reports.lock().unwrap();
         assert_eq!(queues["leader-session"].len(), 1);
-        assert_eq!(queues["leader-session"][0].queued_at, queued_at);
+        assert_eq!(queues["leader-session"][0].queued_at(), queued_at);
         assert_eq!(
-            queues["leader-session"][0].worker.completion_summary,
+            queues["leader-session"][0].worker().completion_summary,
             completed.completion_summary
         );
         assert_eq!(
-            queues["leader-session"][0].worker.report_revision,
+            queues["leader-session"][0].worker().report_revision,
             completed.report_revision
         );
     }
@@ -332,15 +332,15 @@ async fn r10_new_attempt_can_complete_again_and_old_flush_cannot_override_it() {
     wait_for_report_phase(&fixture, "queued", 2).await;
     let stale = send_worker_report_to_leader_with_attempt_and_queued_at(
         fixture.runtime.clone(),
-        old_batch.reports[0].worker.clone(),
+        old_batch.reports[0].worker().clone(),
         1,
-        Some(old_batch.reports[0].queued_at),
+        Some(old_batch.reports[0].queued_at()),
     )
     .await;
     assert!(!stale.sent && !stale.queued);
     assert_eq!(
         fixture.runtime.pending_worker_reports.lock().unwrap()["leader-session"][0]
-            .worker
+            .worker()
             .report_revision,
         new.report_revision
     );
@@ -465,19 +465,19 @@ fn r10_same_revision_drained_batch_restores_earliest_body_and_ttl() {
     let merged = enqueue_pending_report_with_queued_at(
         &mut map,
         "leader-session",
-        batch.reports[0].worker.clone(),
+        batch.reports[0].worker().clone(),
         2,
         later_at,
-        batch.reports[0].queued_at,
+        batch.reports[0].queued_at(),
     );
     assert!(merged.accepted);
     let queued = &map["leader-session"][0];
-    assert_eq!(queued.queued_at, first_at);
+    assert_eq!(queued.queued_at(), first_at);
     assert_eq!(
-        queued.worker.completion_summary,
+        queued.worker().completion_summary,
         original.completion_summary
     );
-    assert_eq!(queued.attempt, 2);
+    assert_eq!(queued.attempt(), 2);
     let expired = take_pending_reports(
         &mut map,
         "leader-session",

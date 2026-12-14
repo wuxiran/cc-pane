@@ -1,11 +1,21 @@
 //! leader directive 补投队列（共享状态见 `context::CollabCtx`）：待投 directive 的入队 / 取出 / 过期清理、
 //! 投递（立即 / 排队 / 状态跃迁补投 / 周期扫描）与 send_to_worker 目标解析。
+//!
+//! 队列纯逻辑（入队 / 取出 / 清空 / 过期清理）与目标解析在
+//! `cc_panes_core::orchestration::directive_queue`（docs/121 3.2）。
 use super::*;
 
-// ============ leader directive 补投队列 ============
+#[cfg(test)]
+pub(super) use cc_panes_core::orchestration::directive_queue::PENDING_DIRECTIVE_MAX_PER_SESSION;
+use cc_panes_core::orchestration::directive_queue::{
+    clear_pending_directives, prune_expired_pending_directives, take_pending_directives,
+};
+pub(super) use cc_panes_core::orchestration::directive_queue::{
+    enqueue_pending_directive, resolve_directive_targets, DirectiveKind, DiscardedDirective,
+    TabMessageRoute,
+};
+pub use cc_panes_core::orchestration::directive_queue::{PendingDirective, PendingDirectiveMap};
 
-const PENDING_DIRECTIVE_TTL_SECS: u64 = 30 * 60;
-pub(super) const PENDING_DIRECTIVE_MAX_PER_SESSION: usize = 32;
 const PENDING_DIRECTIVE_SCAN_INTERVAL_SECS: u64 = 60;
 const DIRECTIVE_EVENT_MAX_ITEMS: usize = 100;
 
@@ -30,60 +40,6 @@ pub(super) fn directive_delivery_lock(
     lock
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct DirectiveTarget {
-    pub(super) worker_binding_id: String,
-    pub(super) session_id: Option<String>,
-    pub(super) project_path: String,
-}
-
-/// 补投队列里一条消息的来源类别。两类共用同一条「忙时排队、空闲补投」引擎，
-/// 只在投递文本前缀与 leader 元数据记账上有区别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DirectiveKind {
-    /// send_to_worker：leader → 已登记 worker，文本带 `[leader-directive]` 前缀，
-    /// 事件记进 leader TaskBinding 的 `directiveEvents`。
-    LeaderDirective,
-    /// message_tab：按 tabId 寻址的跨面板消息。来源头已由调用方拼进 `message`，
-    /// 无 TaskBinding 可记账（两个 binding id 均为空串），寻址信息在 `tab_route`。
-    TabMessage,
-}
-
-/// TabMessage 的寻址与回执信息：目标会话终止/不存在时按 `tab_id` 重新解析转投，
-/// 仍投不了就给发送方 tab 回投一条「未送达」说明（见 `tab_message_recovery`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct TabMessageRoute {
-    /// 目标标签（跨重启稳定）
-    pub(super) tab_id: String,
-    /// 发送方标签；未知时未送达只能打 warn 日志
-    pub(super) sender_tab_id: Option<String>,
-    /// 发送时发送方所在会话：provenance 解析不到发送方 tab 时的兜底回执地址
-    pub(super) sender_session_id: Option<String>,
-    /// 已转投次数（有上限，防来回弹）
-    pub(super) reroutes: u8,
-    /// 本条就是「未送达」回执：自身再失败只记日志，不再回执
-    pub(super) notice: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingDirective {
-    pub(super) id: String,
-    pub(super) kind: DirectiveKind,
-    pub(super) leader_binding_id: String,
-    pub(super) worker_binding_id: String,
-    pub(super) worker_session_id: String,
-    pub(super) workspace_id: String,
-    pub(super) message: String,
-    pub(super) submit: bool,
-    pub(super) attempt: u32,
-    pub(super) queued_at: std::time::Instant,
-    /// 仅 TabMessage 有值
-    pub(super) tab_route: Option<TabMessageRoute>,
-}
-
-/// 通用目标 session 队列；角色和授权规则不进入存储层。
-pub type PendingDirectiveMap = HashMap<String, Vec<PendingDirective>>;
-
 /// 管道事件里的 (from, to) binding；tab 消息没有 TaskBinding，空串一律不上报。
 fn directive_binding_ids(directive: &PendingDirective) -> (Option<&str>, Option<&str>) {
     fn non_empty(value: &str) -> Option<&str> {
@@ -93,137 +49,6 @@ fn directive_binding_ids(directive: &PendingDirective) -> (Option<&str>, Option<
         non_empty(&directive.leader_binding_id),
         non_empty(&directive.worker_binding_id),
     )
-}
-
-#[derive(Debug)]
-pub(super) struct DiscardedDirective {
-    pub(super) directive: PendingDirective,
-    pub(super) reason: &'static str,
-}
-
-pub(super) struct DirectiveEnqueueResult {
-    pub(super) queue_len: usize,
-    pub(super) discarded: Vec<DiscardedDirective>,
-}
-
-struct PendingDirectiveBatch {
-    directives: Vec<PendingDirective>,
-    discarded: Vec<DiscardedDirective>,
-}
-
-fn pending_directive_expired(directive: &PendingDirective, now: std::time::Instant) -> bool {
-    now.saturating_duration_since(directive.queued_at).as_secs() > PENDING_DIRECTIVE_TTL_SECS
-}
-
-/// Independent message IDs are FIFO. A repeated internal delivery ID retains its
-/// original position, content and TTL; another call, even with equal text, is a new message.
-/// TTL pruning and the bounded oldest-first overflow policy remain unchanged.
-pub(super) fn enqueue_pending_directive(
-    map: &mut PendingDirectiveMap,
-    target_session_id: &str,
-    directive: PendingDirective,
-    now: std::time::Instant,
-) -> DirectiveEnqueueResult {
-    let queue = map.entry(target_session_id.to_string()).or_default();
-    let mut discarded = Vec::new();
-    queue.retain(|queued| {
-        let reason = if pending_directive_expired(queued, now) {
-            Some("expired")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            discarded.push(DiscardedDirective {
-                directive: queued.clone(),
-                reason,
-            });
-            false
-        } else {
-            true
-        }
-    });
-    if let Some(existing) = queue.iter_mut().find(|queued| queued.id == directive.id) {
-        existing.attempt = existing.attempt.max(directive.attempt);
-        return DirectiveEnqueueResult {
-            queue_len: queue.len(),
-            discarded,
-        };
-    }
-    // 上限按类别分开计数：tab 消息再多也挤不掉 leader 指令，反之亦然。
-    let kind = directive.kind;
-    queue.push(directive);
-    if queue.iter().filter(|queued| queued.kind == kind).count() > PENDING_DIRECTIVE_MAX_PER_SESSION
-    {
-        if let Some(oldest) = queue.iter().position(|queued| queued.kind == kind) {
-            discarded.push(DiscardedDirective {
-                directive: queue.remove(oldest),
-                reason: "queue-overflow",
-            });
-        }
-    }
-    DirectiveEnqueueResult {
-        queue_len: queue.len(),
-        discarded,
-    }
-}
-
-fn take_pending_directives(
-    map: &mut PendingDirectiveMap,
-    target_session_id: &str,
-    now: std::time::Instant,
-) -> PendingDirectiveBatch {
-    let mut directives = Vec::new();
-    let mut discarded = Vec::new();
-    for directive in map.remove(target_session_id).unwrap_or_default() {
-        if pending_directive_expired(&directive, now) {
-            discarded.push(DiscardedDirective {
-                directive,
-                reason: "expired",
-            });
-        } else {
-            directives.push(directive);
-        }
-    }
-    PendingDirectiveBatch {
-        directives,
-        discarded,
-    }
-}
-
-fn clear_pending_directives(
-    map: &mut PendingDirectiveMap,
-    target_session_id: &str,
-) -> Vec<PendingDirective> {
-    map.remove(target_session_id).unwrap_or_default()
-}
-
-fn prune_expired_pending_directives(
-    map: &mut PendingDirectiveMap,
-    target_session_id: &str,
-    now: std::time::Instant,
-) -> Vec<DiscardedDirective> {
-    let mut discarded = Vec::new();
-    let remove_key = {
-        let Some(queue) = map.get_mut(target_session_id) else {
-            return discarded;
-        };
-        queue.retain(|directive| {
-            if pending_directive_expired(directive, now) {
-                discarded.push(DiscardedDirective {
-                    directive: directive.clone(),
-                    reason: "expired",
-                });
-                false
-            } else {
-                true
-            }
-        });
-        queue.is_empty()
-    };
-    if remove_key {
-        map.remove(target_session_id);
-    }
-    discarded
 }
 
 fn directive_message_preview(message: &str) -> String {
@@ -757,81 +582,6 @@ pub(super) async fn run_pending_directive_transition_consumer(
     }
 }
 
-pub(super) fn resolve_directive_targets(
-    service: &crate::services::TaskBindingService,
-    caller_session_id: &str,
-    worker_session_id: Option<&str>,
-    plan_id: Option<&str>,
-) -> std::result::Result<(TaskBinding, Vec<DirectiveTarget>), String> {
-    let leader = service
-        .find_by_session_id(caller_session_id)
-        .map_err(|error| format!("查询调用方 TaskBinding 失败: {}", error))?
-        .ok_or_else(|| "拒绝 send_to_worker：调用方未登记 TaskBinding".to_string())?;
-    if leader.role != TaskBindingRole::Leader {
-        return Err("拒绝 send_to_worker：调用方不是已登记的 plan leader".to_string());
-    }
-
-    match (worker_session_id, plan_id) {
-        (Some(worker_session_id), None) => {
-            let worker_session_id = worker_session_id.trim();
-            if worker_session_id.is_empty() {
-                return Err("workerSessionId 不能为空".to_string());
-            }
-            let worker = service
-                .find_by_session_id(worker_session_id)
-                .map_err(|error| format!("查询 worker TaskBinding 失败: {}", error))?
-                .ok_or_else(|| format!("workerSessionId '{}' 未登记", worker_session_id))?;
-            if worker.role != TaskBindingRole::Worker
-                || worker.parent_id.as_deref() != Some(leader.id.as_str())
-            {
-                return Err("拒绝 send_to_worker：目标不是该 leader 的已登记 worker".to_string());
-            }
-            Ok((
-                leader,
-                vec![DirectiveTarget {
-                    worker_binding_id: worker.id,
-                    session_id: worker.session_id,
-                    project_path: worker.project_path,
-                }],
-            ))
-        }
-        (None, Some(plan_id)) => {
-            let plan_id = plan_id.trim();
-            if plan_id.is_empty() {
-                return Err("planId 不能为空".to_string());
-            }
-            if plan_id != leader.id {
-                return Err("拒绝 send_to_worker：planId 不属于调用方 leader".to_string());
-            }
-            let collaboration = service
-                .get_plan_collaboration(
-                    crate::models::task_binding::PlanCollaborationKey {
-                        leader_id: Some(plan_id.to_string()),
-                        plan_path: None,
-                        normalized_plan_path: None,
-                    },
-                    true,
-                )
-                .map_err(|error| format!("查询 plan workers 失败: {}", error))?;
-            if collaboration.workers.is_empty() {
-                return Err("planId 尚未登记 worker".to_string());
-            }
-            let targets = collaboration
-                .workers
-                .into_iter()
-                .map(|worker| DirectiveTarget {
-                    worker_binding_id: worker.id,
-                    session_id: worker.session_id,
-                    project_path: worker.project_path,
-                })
-                .collect();
-            Ok((leader, targets))
-        }
-        (Some(_), Some(_)) => Err("workerSessionId 与 planId 只能提供一个".to_string()),
-        (None, None) => Err("必须提供 workerSessionId 或 planId".to_string()),
-    }
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DirectiveFailure {
@@ -855,73 +605,6 @@ pub(super) struct SendToWorkerResult {
 mod tests {
     use super::super::test_support::*;
     use super::*;
-
-    #[test]
-    fn pending_directive_queue_enforces_message_identity_fifo_ttl_and_limit() {
-        let now = std::time::Instant::now();
-        let mut map = PendingDirectiveMap::new();
-        let first = test_pending_directive("leader", "worker", "session", "first", now);
-        let second = test_pending_directive("leader", "worker", "session", "second", now);
-        enqueue_pending_directive(&mut map, "session", first.clone(), now);
-        enqueue_pending_directive(&mut map, "session", second.clone(), now);
-        let mut duplicate = first.clone();
-        duplicate.queued_at = now + std::time::Duration::from_secs(1);
-        duplicate.attempt = 2;
-        duplicate.message = "must not replace the original".to_owned();
-        let deduped = enqueue_pending_directive(&mut map, "session", duplicate, now);
-        assert_eq!(deduped.queue_len, 2);
-        assert!(deduped.discarded.is_empty());
-        assert_eq!(map["session"][0].id, first.id);
-        assert_eq!(map["session"][0].queued_at, now);
-        assert_eq!(map["session"][0].message, first.message);
-        assert_eq!(map["session"][0].attempt, 2);
-        assert_eq!(map["session"][1].id, second.id);
-
-        let later = now + std::time::Duration::from_secs(PENDING_DIRECTIVE_TTL_SECS + 1);
-        let batch = take_pending_directives(&mut map, "session", later);
-        assert!(batch.directives.is_empty());
-        assert_eq!(batch.discarded.len(), 2);
-        assert!(batch
-            .discarded
-            .iter()
-            .all(|discarded| discarded.reason == "expired"));
-
-        for index in 0..=PENDING_DIRECTIVE_MAX_PER_SESSION {
-            let directive = test_pending_directive(
-                "leader",
-                "worker",
-                "session",
-                &format!("item-{index}"),
-                now,
-            );
-            enqueue_pending_directive(&mut map, "session", directive, now);
-        }
-        assert_eq!(map["session"].len(), PENDING_DIRECTIVE_MAX_PER_SESSION);
-        assert!(map["session"]
-            .iter()
-            .all(|directive| directive.message != "message-item-0"));
-    }
-
-    #[test]
-    fn directive_target_resolution_authorizes_leader_and_plan_broadcast() {
-        let service = directive_test_service();
-        let (leader, workers) = register_directive_plan(&service, &["worker-idle", "worker-busy"]);
-
-        let (_, plan_targets) =
-            resolve_directive_targets(&service, "leader-session", None, Some(&leader.id))
-                .expect("leader plan broadcast");
-        assert_eq!(plan_targets.len(), 2);
-
-        let (_, single_target) =
-            resolve_directive_targets(&service, "leader-session", Some("worker-idle"), None)
-                .expect("leader single worker");
-        assert_eq!(single_target.len(), 1);
-        assert_eq!(single_target[0].worker_binding_id, workers[0].id);
-
-        let denied = resolve_directive_targets(&service, "worker-idle", Some("worker-busy"), None)
-            .expect_err("worker cannot impersonate leader");
-        assert!(denied.contains("不是已登记的 plan leader"));
-    }
 
     #[tokio::test]
     async fn idle_directive_delivers_immediately_and_records_trace() {
@@ -1142,4 +825,6 @@ mod tests {
         assert_eq!(queued, vec!["worker-busy"]);
         assert_eq!(workers.len(), 2);
     }
+
+    // ---- docs/121 3.2 特征测试：队列纯逻辑与目标解析搬进 core 之前锁住现状 ----
 }

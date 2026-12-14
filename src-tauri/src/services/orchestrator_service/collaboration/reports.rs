@@ -1,7 +1,24 @@
 //! worker report 投递（共享状态见 `context::CollabCtx`）：`LeaderReportResult`、投递锁、待投 worker report 队列
 //! （入队 / 取出 / TTL / 丢弃事件 / 补投 / 周期扫描）、DSH leader，以及
 //! `send_worker_report_to_leader_*` 的 leader 投递。
+//!
+//! 队列纯逻辑（入队 / 取出 / 清空 / 版本与去重 / 关联 id / 补投动作）在
+//! `cc_panes_core::orchestration::report_queue`（docs/121 3.2）。
 use super::*;
+
+#[cfg(test)]
+use cc_panes_core::orchestration::report_queue::PendingEnqueueResult;
+#[cfg(test)]
+pub(super) use cc_panes_core::orchestration::report_queue::PENDING_REPORT_TTL_SECS;
+use cc_panes_core::orchestration::report_queue::{
+    clear_pending_reports, dropped_pending_report, is_delivery_failure_reason,
+    pending_level_action, report_delivery_key,
+};
+pub(super) use cc_panes_core::orchestration::report_queue::{
+    enqueue_pending_report_at_attempt, enqueue_pending_report_with_queued_at, pending_flush_action,
+    report_correlation_id, take_pending_reports, DroppedPendingReport, PendingFlushAction,
+};
+pub use cc_panes_core::orchestration::report_queue::{PendingReportMap, PendingWorkerReport};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,188 +77,7 @@ fn report_delivery_lock(state: &CollabCtx, key: &str) -> Arc<tokio::sync::Mutex<
     lock
 }
 
-fn report_delivery_key(worker: &TaskBinding, leader_session_id: &str) -> ReportDeliveryKey {
-    ReportDeliveryKey {
-        worker_id: worker.id.clone(),
-        report_revision: worker.report_revision,
-        status: worker.status.to_string(),
-        leader_session_id: leader_session_id.to_owned(),
-    }
-}
-
-// ============ worker report 补投队列 ============
-//
-// leader busy/initializing 时 report 不丢弃而是入队（key = leader PTY session_id），
-// 状态机 listener 在 leader 跃迁回 Idle 时补投。队列元素存 worker
-// TaskBinding **快照**（保住 MCP report_to_leader 覆写的 status/summary，不重查 DB）。
-
-pub(super) const PENDING_REPORT_TTL_SECS: u64 = 30 * 60;
-const PENDING_REPORT_MAX_PER_LEADER: usize = 32;
 const PENDING_REPORT_SCAN_INTERVAL_SECS: u64 = 60;
-
-#[derive(Debug, Clone)]
-pub struct PendingWorkerReport {
-    pub(super) worker: TaskBinding,
-    pub(super) correlation_id: String,
-    pub(super) workspace_id: String,
-    pub(super) attempt: u32,
-    pub(super) queued_at: std::time::Instant,
-}
-
-/// key = leader 的 PTY session_id（与 StateTransition.pty_session_id 同域）
-pub type PendingReportMap = HashMap<String, Vec<PendingWorkerReport>>;
-
-#[derive(Debug, Clone)]
-pub(super) struct DroppedPendingReport {
-    pub(super) report: PendingWorkerReport,
-    pub(super) leader_session_id: String,
-    pub(super) reason: &'static str,
-    pub(super) age_secs: u64,
-}
-
-pub(super) struct PendingEnqueueResult {
-    pub(super) queue_len: usize,
-    pub(super) accepted: bool,
-    pub(super) dropped: Vec<DroppedPendingReport>,
-}
-
-pub(super) struct PendingReportBatch {
-    pub(super) reports: Vec<PendingWorkerReport>,
-    pub(super) dropped: Vec<DroppedPendingReport>,
-}
-
-fn pending_report_expired(report: &PendingWorkerReport, now: std::time::Instant) -> bool {
-    now.saturating_duration_since(report.queued_at).as_secs() > PENDING_REPORT_TTL_SECS
-}
-
-fn dropped_pending_report(
-    report: &PendingWorkerReport,
-    leader_session_id: &str,
-    reason: &'static str,
-    now: std::time::Instant,
-) -> DroppedPendingReport {
-    DroppedPendingReport {
-        report: report.clone(),
-        leader_session_id: leader_session_id.to_string(),
-        reason,
-        age_secs: now.saturating_duration_since(report.queued_at).as_secs(),
-    }
-}
-
-/// Queue the newest report revision per worker. Equal versions retain their first body and TTL.
-pub(super) fn enqueue_pending_report_at_attempt(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    worker: TaskBinding,
-    attempt: u32,
-    now: std::time::Instant,
-) -> PendingEnqueueResult {
-    enqueue_pending_report_with_queued_at(map, leader_session_id, worker, attempt, now, now)
-}
-
-pub(super) fn enqueue_pending_report_with_queued_at(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    worker: TaskBinding,
-    attempt: u32,
-    now: std::time::Instant,
-    queued_at: std::time::Instant,
-) -> PendingEnqueueResult {
-    let queue = map.entry(leader_session_id.to_string()).or_default();
-    let mut dropped = Vec::new();
-    queue.retain(|report| {
-        if pending_report_expired(report, now) {
-            dropped.push(dropped_pending_report(
-                report,
-                leader_session_id,
-                "expired",
-                now,
-            ));
-            false
-        } else {
-            true
-        }
-    });
-    if let Some(existing) = queue
-        .iter_mut()
-        .find(|report| report.worker.id == worker.id)
-    {
-        if existing.worker.report_revision > worker.report_revision {
-            return PendingEnqueueResult {
-                queue_len: queue.len(),
-                accepted: false,
-                dropped,
-            };
-        }
-        if existing.worker.report_revision == worker.report_revision {
-            if existing.worker.status == worker.status {
-                // An old batch can be drained while an explicit retry queues the same
-                // version. Restore the earliest body/deadline, never extend its TTL.
-                if queued_at < existing.queued_at {
-                    existing.correlation_id =
-                        report_correlation_id(&worker, Some(leader_session_id));
-                    existing.workspace_id = pipe_workspace_id(
-                        worker.workspace_name.as_deref(),
-                        Some(&worker.project_path),
-                    );
-                    existing.worker = worker;
-                    existing.queued_at = queued_at;
-                }
-                existing.attempt = existing.attempt.max(attempt);
-                return PendingEnqueueResult {
-                    queue_len: queue.len(),
-                    accepted: true,
-                    dropped,
-                };
-            }
-            if existing.queued_at > queued_at {
-                return PendingEnqueueResult {
-                    queue_len: queue.len(),
-                    accepted: false,
-                    dropped,
-                };
-            }
-        }
-    }
-    queue.retain(|report| {
-        if report.worker.id == worker.id {
-            dropped.push(dropped_pending_report(
-                report,
-                leader_session_id,
-                "superseded",
-                now,
-            ));
-            false
-        } else {
-            true
-        }
-    });
-
-    queue.push(PendingWorkerReport {
-        correlation_id: report_correlation_id(&worker, Some(leader_session_id)),
-        workspace_id: pipe_workspace_id(
-            worker.workspace_name.as_deref(),
-            Some(&worker.project_path),
-        ),
-        worker,
-        attempt,
-        queued_at,
-    });
-    if queue.len() > PENDING_REPORT_MAX_PER_LEADER {
-        let dropped_report = queue.remove(0);
-        dropped.push(dropped_pending_report(
-            &dropped_report,
-            leader_session_id,
-            "queue-overflow",
-            now,
-        ));
-    }
-    PendingEnqueueResult {
-        queue_len: queue.len(),
-        accepted: true,
-        dropped,
-    }
-}
 
 #[cfg(test)]
 fn enqueue_pending_report(
@@ -251,28 +87,6 @@ fn enqueue_pending_report(
     now: std::time::Instant,
 ) -> PendingEnqueueResult {
     enqueue_pending_report_at_attempt(map, leader_session_id, worker, 0, now)
-}
-
-pub(super) fn take_pending_reports(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-    now: std::time::Instant,
-) -> PendingReportBatch {
-    let mut reports = Vec::new();
-    let mut dropped = Vec::new();
-    for report in map.remove(leader_session_id).unwrap_or_default() {
-        if pending_report_expired(&report, now) {
-            dropped.push(dropped_pending_report(
-                &report,
-                leader_session_id,
-                "expired",
-                now,
-            ));
-        } else {
-            reports.push(report);
-        }
-    }
-    PendingReportBatch { reports, dropped }
 }
 
 /// 在 worker metadata 上记 `reportDropped`：回执确定送不出去时的可见标记，
@@ -291,26 +105,6 @@ fn mark_report_dropped(
             "failed to persist dropped worker report metadata"
         );
     }
-}
-
-pub(super) fn report_correlation_id(
-    worker: &TaskBinding,
-    leader_session_id: Option<&str>,
-) -> String {
-    let dispatch = worker
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("dispatchEnvelope"))
-        .and_then(|envelope| envelope.get("taskId"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&worker.id);
-    format!(
-        "report:{dispatch}:{}:r{}:{}:to:{}",
-        worker.id,
-        worker.report_revision,
-        worker.status,
-        leader_session_id.unwrap_or("unresolved")
-    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -371,10 +165,6 @@ fn claim_report_failure(
         )
 }
 
-fn is_delivery_failure_reason(reason: &str) -> bool {
-    reason != "superseded"
-}
-
 fn emit_report_pipe_event(state: &CollabCtx, worker: &TaskBinding, event: ReportPipeEvent<'_>) {
     let spec = PipeEventSpec::new(
         report_correlation_id(worker, event.leader_session_id),
@@ -400,7 +190,7 @@ fn record_dropped_pending_reports(
     let mut updated = 0;
     for dropped_report in dropped {
         warn!(
-            worker_id = %dropped_report.report.worker.id,
+            worker_id = %dropped_report.report.worker().id,
             reason = dropped_report.reason,
             age_secs = dropped_report.age_secs,
             "pending worker report dropped before delivery"
@@ -409,12 +199,12 @@ fn record_dropped_pending_reports(
             continue;
         }
         match task_binding_service.update_patch(
-            &dropped_report.report.worker.id,
+            &dropped_report.report.worker().id,
             serde_json::json!({ "metadata": { "reportDropped": true } }),
         ) {
             Ok(_) => updated += 1,
             Err(error) => warn!(
-                worker_id = %dropped_report.report.worker.id,
+                worker_id = %dropped_report.report.worker().id,
                 reason = dropped_report.reason,
                 age_secs = dropped_report.age_secs,
                 error = %error,
@@ -434,29 +224,24 @@ fn emit_dropped_pending_report_events(state: &CollabCtx, dropped: &[DroppedPendi
         emit_pipe_event_once(
             state,
             PipeEventSpec::new(
-                report.correlation_id.clone(),
-                report.workspace_id.clone(),
+                report.correlation_id().to_string(),
+                report.workspace_id().to_string(),
                 PipeEventKind::Report,
                 PipeEventPhase::Failed,
             )
-            .attempt(report.attempt)
-            .bindings(Some(&report.worker.id), report.worker.parent_id.as_deref())
+            .attempt(report.attempt())
+            .bindings(
+                Some(&report.worker().id),
+                report.worker().parent_id.as_deref(),
+            )
             .sessions(
-                report.worker.session_id.as_deref(),
+                report.worker().session_id.as_deref(),
                 Some(&dropped_report.leader_session_id),
             )
             .summary("worker report delivery failed")
             .reason(Some(dropped_report.reason)),
         );
     }
-}
-
-/// 丢弃该 leader 的全部排队 report，返回丢弃条数
-fn clear_pending_reports(
-    map: &mut PendingReportMap,
-    leader_session_id: &str,
-) -> Vec<PendingWorkerReport> {
-    map.remove(leader_session_id).unwrap_or_default()
 }
 
 pub(super) fn clear_pending_reports_and_emit(
@@ -481,34 +266,6 @@ pub(super) fn clear_pending_reports_and_emit(
     dropped.len()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PendingFlushAction {
-    Flush,
-    Clear,
-    None,
-}
-
-/// 状态机跃迁 → 补投动作。不检查 from：Initializing→Idle 也必须 flush
-/// （initializing 期间入队的 report 靠这次边沿投出）。
-pub(super) fn pending_flush_action(to: SessionStatus) -> PendingFlushAction {
-    // WaitingInput means the agent is blocked on a user decision, not ready for a prompt.
-    // Keep queued messages intact until a real Idle transition or level observation.
-    match to {
-        SessionStatus::Idle => PendingFlushAction::Flush,
-        SessionStatus::Exited | SessionStatus::Error => PendingFlushAction::Clear,
-        SessionStatus::Initializing
-        | SessionStatus::Thinking
-        | SessionStatus::ToolRunning
-        | SessionStatus::Compacting
-        | SessionStatus::WaitingInput
-        | SessionStatus::Active => PendingFlushAction::None,
-    }
-}
-
-fn pending_level_action(status: Option<SessionStatus>) -> PendingFlushAction {
-    status.map_or(PendingFlushAction::Clear, pending_flush_action)
-}
-
 /// 补投：锁内取走队列立即放锁，逐条顺序重跑 send_worker_report_to_leader
 /// （保序；期间 leader 再次变 busy 时其内部会重新入队等下次边沿）。
 pub(super) async fn flush_pending_reports(state: CollabCtx, leader_session_id: String) {
@@ -530,12 +287,14 @@ pub(super) async fn flush_pending_reports(state: CollabCtx, leader_session_id: S
         "flushing pending worker reports to leader"
     );
     for report in batch.reports {
-        let worker_id = report.worker.id.clone();
+        let worker_id = report.worker().id.clone();
+        let attempt = report.attempt().saturating_add(1);
+        let queued_at = report.queued_at();
         let result = send_worker_report_to_leader_with_attempt_and_queued_at(
             state.clone(),
-            report.worker,
-            report.attempt.saturating_add(1),
-            Some(report.queued_at),
+            report.into_worker(),
+            attempt,
+            Some(queued_at),
         )
         .await;
         debug!(
@@ -1254,61 +1013,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_report_enqueue_dedupes_by_worker_id_keeping_latest() {
-        let mut map = PendingReportMap::new();
-        let now = std::time::Instant::now();
-        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w1"), now);
-        let mut updated = test_pending_report_worker("w1");
-        updated.completion_summary = Some("newer".to_string());
-        updated.report_revision += 1;
-        let result = enqueue_pending_report(&mut map, "leader-s", updated, now);
-
-        assert_eq!(result.queue_len, 1);
-        assert_eq!(result.dropped.len(), 1);
-        assert_eq!(result.dropped[0].reason, "superseded");
-        assert_eq!(result.dropped[0].report.worker.id, "w1");
-        let queue = map.get("leader-s").expect("queue exists");
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue[0].worker.completion_summary.as_deref(), Some("newer"));
-    }
-
-    #[test]
-    fn stale_flush_requeue_does_not_replace_newer_worker_snapshot() {
-        let mut map = PendingReportMap::new();
-        let first_queued_at = std::time::Instant::now();
-        enqueue_pending_report_at_attempt(
-            &mut map,
-            "leader-s",
-            test_pending_report_worker("w1"),
-            1,
-            first_queued_at,
-        );
-        let batch = take_pending_reports(&mut map, "leader-s", first_queued_at);
-        let newer_queued_at = first_queued_at + std::time::Duration::from_secs(1);
-        let mut newer = test_pending_report_worker("w1");
-        newer.completion_summary = Some("newer".to_string());
-        newer.report_revision += 1;
-        let newer_result =
-            enqueue_pending_report_at_attempt(&mut map, "leader-s", newer, 2, newer_queued_at);
-        assert!(newer_result.accepted);
-
-        let stale_result = enqueue_pending_report_with_queued_at(
-            &mut map,
-            "leader-s",
-            batch.reports[0].worker.clone(),
-            2,
-            newer_queued_at,
-            batch.reports[0].queued_at,
-        );
-        assert!(!stale_result.accepted);
-        assert!(stale_result.dropped.is_empty());
-        let queue = map.get("leader-s").expect("newer queue remains");
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue[0].worker.completion_summary.as_deref(), Some("newer"));
-        assert_eq!(queue[0].queued_at, newer_queued_at);
-    }
-
-    #[test]
     fn superseded_pending_report_is_not_delivery_failure() {
         assert!(!is_delivery_failure_reason("superseded"));
         assert!(is_delivery_failure_reason("expired"));
@@ -1363,111 +1067,6 @@ mod tests {
         assert!(!claim_report_failure(&failures, "correlation-1", 3));
         assert!(claim_report_failure(&failures, "correlation-1", 4));
         assert!(claim_report_failure(&failures, "correlation-2", 3));
-    }
-
-    #[test]
-    fn pending_report_drop_reasons_preserve_report_identity() {
-        let mut map = PendingReportMap::new();
-        let now = std::time::Instant::now();
-        let mut first = test_pending_report_worker("w1");
-        first.workspace_name = Some("workspace-a".to_string());
-        first.metadata = Some(serde_json::json!({
-            "dispatchEnvelope": { "taskId": "correlation-1" }
-        }));
-        let first_result =
-            enqueue_pending_report_at_attempt(&mut map, "leader-s", first.clone(), 7, now);
-        assert!(first_result.dropped.is_empty());
-
-        let first_correlation = report_correlation_id(&first, Some("leader-s"));
-        let mut next = first;
-        next.report_revision += 1;
-        let second_result = enqueue_pending_report_at_attempt(&mut map, "leader-s", next, 8, now);
-        assert_eq!(second_result.dropped.len(), 1);
-        let superseded = &second_result.dropped[0];
-        assert_eq!(superseded.reason, "superseded");
-        assert_eq!(superseded.report.correlation_id, first_correlation);
-        assert_eq!(superseded.report.workspace_id, "workspace-a");
-        assert_eq!(superseded.report.attempt, 7);
-        assert_eq!(
-            superseded.report.worker.parent_id.as_deref(),
-            Some("leader-1")
-        );
-        assert_eq!(
-            superseded.report.worker.session_id.as_deref(),
-            Some("session-w1")
-        );
-
-        let mut overflow_map = PendingReportMap::new();
-        for index in 0..=PENDING_REPORT_MAX_PER_LEADER {
-            enqueue_pending_report_at_attempt(
-                &mut overflow_map,
-                "leader-s",
-                test_pending_report_worker(&format!("w{index}")),
-                index as u32,
-                now,
-            );
-        }
-        let overflow = overflow_map
-            .get("leader-s")
-            .expect("overflow queue")
-            .first()
-            .expect("queue remains");
-        assert_eq!(overflow.worker.id, "w1");
-        let dropped = enqueue_pending_report_at_attempt(
-            &mut overflow_map,
-            "leader-s",
-            test_pending_report_worker("w-final"),
-            99,
-            now,
-        );
-        assert_eq!(dropped.dropped.len(), 1);
-        assert_eq!(dropped.dropped[0].reason, "queue-overflow");
-        assert_eq!(dropped.dropped[0].report.worker.id, "w1");
-        assert_eq!(dropped.dropped[0].report.attempt, 1);
-    }
-
-    #[test]
-    fn pending_report_enqueue_drops_oldest_over_limit() {
-        let mut map = PendingReportMap::new();
-        let now = std::time::Instant::now();
-        for index in 0..=PENDING_REPORT_MAX_PER_LEADER {
-            enqueue_pending_report(
-                &mut map,
-                "leader-s",
-                test_pending_report_worker(&format!("w{index}")),
-                now,
-            );
-        }
-        let queue = map.get("leader-s").expect("queue exists");
-        assert_eq!(queue.len(), PENDING_REPORT_MAX_PER_LEADER);
-        // 最老的 w0 被丢弃
-        assert!(queue.iter().all(|report| report.worker.id != "w0"));
-    }
-
-    #[test]
-    fn pending_report_take_filters_expired_and_removes_key() {
-        let mut map = PendingReportMap::new();
-        let now = std::time::Instant::now();
-        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w1"), now);
-        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w2"), now);
-        // 用"未来的 now"制造过期（往 Instant 加时长总是安全；往回减在 CI
-        // 新虚拟机上会因 uptime 不足而下溢 panic）。w2 的入队时间也前移，
-        // 使其在 later 时刻仍未过期。
-        let later = now + std::time::Duration::from_secs(PENDING_REPORT_TTL_SECS + 1);
-        map.get_mut("leader-s").unwrap()[1].queued_at = now + std::time::Duration::from_secs(2);
-
-        let batch = take_pending_reports(&mut map, "leader-s", later);
-        assert_eq!(batch.reports.len(), 1);
-        assert_eq!(batch.reports[0].worker.id, "w2");
-        assert_eq!(batch.dropped.len(), 1);
-        assert_eq!(batch.dropped[0].report.worker.id, "w1");
-        assert!(batch.dropped[0].age_secs > PENDING_REPORT_TTL_SECS);
-        assert!(!map.contains_key("leader-s"));
-
-        // 空 map 再取
-        assert!(take_pending_reports(&mut map, "leader-s", later)
-            .reports
-            .is_empty());
     }
 
     #[test]
@@ -1569,37 +1168,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_report_clear_returns_dropped_count() {
-        let mut map = PendingReportMap::new();
-        let now = std::time::Instant::now();
-        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w1"), now);
-        enqueue_pending_report(&mut map, "leader-s", test_pending_report_worker("w2"), now);
-
-        let dropped = clear_pending_reports(&mut map, "leader-s");
-        assert_eq!(dropped.len(), 2);
-        assert_eq!(clear_pending_reports(&mut map, "leader-s").len(), 0);
-    }
-
-    #[test]
-    fn test_pending_flush_action_covers_all_statuses() {
-        assert_eq!(pending_level_action(None), PendingFlushAction::Clear);
-        let cases = [
-            (SessionStatus::Idle, PendingFlushAction::Flush),
-            (SessionStatus::WaitingInput, PendingFlushAction::None),
-            (SessionStatus::Exited, PendingFlushAction::Clear),
-            (SessionStatus::Error, PendingFlushAction::Clear),
-            (SessionStatus::Initializing, PendingFlushAction::None),
-            (SessionStatus::Thinking, PendingFlushAction::None),
-            (SessionStatus::ToolRunning, PendingFlushAction::None),
-            (SessionStatus::Compacting, PendingFlushAction::None),
-            (SessionStatus::Active, PendingFlushAction::None),
-        ];
-        for (status, expected) in cases {
-            assert_eq!(pending_flush_action(status), expected, "status {status:?}");
-        }
-    }
-
-    #[test]
     fn leader_report_result_serialization_keeps_legacy_format() {
         let sent = serde_json::to_string(&LeaderReportResult::sent()).unwrap();
         assert!(!sent.contains("queued"));
@@ -1630,4 +1198,6 @@ mod tests {
 
         assert_eq!(sanitized.chars().count(), 500);
     }
+
+    // ---- docs/121 3.2 特征测试：队列纯逻辑搬进 core 之前锁住现状 ----
 }
