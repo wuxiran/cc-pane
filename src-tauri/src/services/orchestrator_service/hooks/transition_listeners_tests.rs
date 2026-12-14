@@ -202,9 +202,24 @@ async fn idle_leader_flush_delivers_queued_report_to_its_leader() {
     backend.set_status(LEADER, SessionStatus::Idle);
     hook(&app, "turn-end");
 
+    // 等 delivered 事件，而不是等 submits：submit 在 spawn_blocking 线程里记下，补投任务要
+    // 再被调度一次才推 delivered。只等 submits 会在两者之间读事件（偶发 delivered 为空）。
+    let delivered_events = || -> Vec<serde_json::Value> {
+        app.pipe_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["phase"] == "delivered")
+            .cloned()
+            .collect()
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while backend.submits().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "补投没有送达");
+    while delivered_events().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "补投没有送达: submits={:?}",
+            backend.submits()
+        );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let submits = backend.submits();
@@ -212,14 +227,7 @@ async fn idle_leader_flush_delivers_queued_report_to_its_leader() {
     assert_eq!(submits[0].0, LEADER);
     assert!(submits[0].1.contains("flushed summary"), "{}", submits[0].1);
     assert_eq!(pending_len(&app), 0);
-    let delivered: Vec<serde_json::Value> = app
-        .pipe_events
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|event| event["phase"] == "delivered")
-        .cloned()
-        .collect();
+    let delivered = delivered_events();
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert_eq!(delivered[0]["toSession"], LEADER);
     assert_eq!(delivered[0]["fromBinding"], worker.id.as_str());
