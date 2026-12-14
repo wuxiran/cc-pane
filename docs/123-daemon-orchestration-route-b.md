@@ -1605,7 +1605,7 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 - `WriteAllowed`：有写操作但不写 data.db（文件、进程、git、钥匙串、memory.db、转给桌面的 `ANY` 代理），只读时照常放行。`POST /api/usage-stats/input` 也在这里：它只累加内存里的增量，写库由受门控的后台 flush 做，写失败时增量保留。
 - `DbWrite`：经 `ProjectService`、`TodoService`、`SpecService`、`TaskBindingService`、`TaskVerificationService`（criteria、accept）、`LaunchHistoryService`、`LayoutSnapshotService`、`SessionRestoreService`、`RunnerService` 写库的非 GET 路由，外加 `POST /api/sessions`（#1）、`POST /api/sessions/{id}/adopt`（#2）、`POST /api/workspace-snapshots/{…}/restore`。`POST /api/task-bindings/{id}/verification/run` 不在这里：它只写数据目录下的证据文件，data.db 只读，所以是 `WriteAllowed`（复审前误归 `DbWrite`，一次检查会占许可 300–600 秒）。
 - `DbCacheRebuild`：`POST /api/usage-stats/refresh`、`POST /api/session-index/refresh`，重扫日志、写 data.db（会话索引、用量统计，以及 Pi / OMP 会话绑定到启动历史——后者是持久数据，不是缓存），耗时不定。只读时同样 503，放行后**不持路由许可**：扫描里每次写库各取一个短许可（与后台扫描同一套 `BackgroundWriteGate`），取不到（只读、待只读、正在切换）就停下；读日志、解析期间不持许可、不挡切换。
-- `DbWrite`、`DbCacheRebuild` 只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
+- `DbWrite`、`DbCacheRebuild` 只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed|switching","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
 - **deny-by-default**：查不到的「方法 + 模板」、没有 `MatchedPath`、不认识的方法（如 `OPTIONS`）一律按 `DbWrite`。新路由默认受限。
 - 穷举测试（`route_policy_tests.rs`）：从 `routes/mod.rs` 的 `build_router`、`fork_review.rs`、`task_verification.rs`（挂在 `/api` 下）源码里解析出全部 `.route(...)` 和链式方法（`get(a).post(b)`、带 `.layer(...)`、闭包 handler），与表做双向比对（缺的、多的、重复的）；另外断言其他路由模块和 `main.rs` / `web_auth.rs` / `ws_handler.rs` 里没有 `.route(` / `.nest(` / `.route_service(`，`src/routes/` 下新增的源文件必须登记进扫描清单，`build_router` 只有那一个 `/api` nest。运行时测试（`routes/db_read_only_tests.rs`）对表里**每一条** `DbWrite` 路由发真实请求，确认只读时都是 `503 DB_READ_ONLY`。
 - 分类依据：对每个 handler 做了调用闭包扫描（handler 及同模块被调函数里出现的持库服务），再人工核对 `WriteAllowed` 清单（工作空间 / 迁移 / git / 技能等服务不持有 `Database`）。
@@ -1623,9 +1623,20 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 
 - **仓储 follower 化**：web 的仓储改走 `follower_read` / `follower_write_tx`（或编排写入改由宿主代理，Q9），去掉 `open_companion` 这条普通连接。在那之前，可写期间 web 的写不受「事务内重查窗口」保护（见上「代价」）。
 - **#4 的 core 顺序问题**（桌面和 web 共有，不随 follower 出现，本步不改以保持桌面行为不变）：
-  - `SpecService::delete_spec`（`spec_service.rs` `delete_spec`）先删关联 Todo、再删文件（错误只记日志）、最后删库记录：库删除失败时文件已经没了。修法：先在事务里删库记录，提交后删文件；删文件失败留下孤儿文件（可补偿、可重放），而不是孤儿记录。
-  - `SpecService::archive_spec_file` 先 rename 到 `archived/`，再 `let _ =` 吞掉 `file_name` 更新的错误：库写失败时记录指向不存在的文件。修法：更新失败时把文件 rename 回去并返回错误；或先改库、提交后 rename、rename 失败时把库改回。
-  - `RunnerService::kill_instance` 先杀进程再 `mark_instance_exited`：记录失败时进程已死、库里仍是运行中。进程不能「先记录后杀」，只能补偿：记录失败时返回错误并让下一次端口 / 进程扫描（`refresh_port_claims`、`mark_exited_by_session`）把它对账成已退出。
+  - ~~`SpecService::delete_spec`（`spec_service.rs` `delete_spec`）先删关联 Todo、再删文件（错误只记日志）、最后删库记录：库删除失败时文件已经没了。~~ **已修**（`deb4d06a`）：`SpecRepository::delete_with_todo` 在一个事务里删记录和关联 Todo（含子任务），提交后才删文件；删文件失败只记日志、返回成功，留下孤儿文件而不是孤儿记录。测试 `spec_service::ordering_tests::delete_that_fails_in_the_database_keeps_the_file_and_the_todo`、`delete_leaves_an_orphan_file_rather_than_an_orphan_record`。
+  - ~~`SpecService::archive_spec_file` 先 rename 到 `archived/`，再 `let _ =` 吞掉 `file_name` 更新的错误：库写失败时记录指向不存在的文件。~~ **已修**（`deb4d06a`，Codex R1 后返工）。最终做法是「先改库、事务内挪文件、再提交」：
+    - `SpecRepository::update_then` 在一个事务里先 UPDATE（归档后的文件名、状态、`archived_at` 在同一条语句里），再挪文件，最后提交。UPDATE 写不进去时文件不动；挪文件失败就回滚。
+    - 事务从 UPDATE 起持写锁，spec 保存（`touch_then`）在同一个库上与它串行：进程内靠连接互斥，跨进程靠 SQLite 写锁。
+    - 只有「挪完之后 COMMIT 失败」才需要把文件挪回去。挪回去**绝不覆盖**（Codex R1 HIGH）：用 `hard_link`（目标已存在时原子地失败）再删归档名。原路径上已有新文件时（提交失败到挪回之间被重新保存、或被外部编辑器重建），保留归档文件、不动新文件，返回点名两条路径的错误并记日志。
+    - 不支持硬链接的文件系统退回「先查再 rename」，查和挪之间还有一个很小的窗口。
+    - 测试（`spec_service::ordering_tests`）：`archive_that_fails_in_the_database_leaves_the_file_in_place`；`archive_failing_after_the_rename_moves_the_file_back`；`archive_rollback_never_overwrites_a_recreated_original`，用测试注入点在挪完之后重建原文件并让提交前失败，断言新内容保留、归档副本还在、错误含两条路径。
+  - `RunnerService::kill_instance` 先杀进程再 `mark_instance_exited`：记录失败时进程已死、库里仍是运行中。**部分**：记录失败时报错这一条原来就有（`?`），本分支只补了测试 `runner_service::tests::kill_whose_exit_record_fails_returns_the_error`。对账需要 Alive/Gone/Unknown 三态 + 后代/监听端口确认 + 单事务 + PID 身份校验（重试 kill 的 PID 复用是既有问题），留给 S10。
+    - 曾试过「根进程不在就标成已退出」的对账（`refresh_port_claims` 和重试 kill 里），Codex R1（发现 2–6）否掉了，本分支已撤回。理由如下：
+      - 启动器（`npm`、shell 包装）先退出、子进程仍在监听端口时，会被误判成已退出。
+      - sysinfo 枚举失败（Windows 上常见）时返回「没有这个进程」，被当成「确认已死」，需要区分「未知」。
+      - 清端口登记和标成已退出分两次提交，中间失败会留下半截状态。
+      - `register_implicit_instance` 登记后立即刷新端口，对账若把它标成退出，返回给调用方的却仍是登记时的 Running。
+      - 重试 kill 按 `root_pid` 杀，PID 被复用时会杀错进程（既有问题，与对账无关，但对账依赖同一个 PID，需要身份校验，例如启动时间）。
   - spec 保存（`save_spec_content`）的独立 bug 已由 dev 上的 #262 修复，本分支合并时以 dev 为准。
 - **非路由的写者**：web 进程里除了上面两类后台任务，其他不经路由的写库路径（例如 in-process 终端后端、push 监视器只读不写）在只读期间会撞上 `query_only` 报错并记日志，不会提交；没有逐一改成看门。
 - `/ws/*` 的消息通道不经路由守卫（升级请求是 GET，归 `Read`）；目前 WS 消息只转发终端 I/O，不写 data.db。S10 若在 WS 上加写库消息，需要在消息层复用 `DbAccess::begin_write`。
@@ -1713,8 +1724,12 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 - `learn_root`（hook 上报新的会话根目录）也改成先取许可，但没有单独的测试和变异。
 
 第二轮之后仍留给 S10：
-- 文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。这些是用户主动操作的通用文件路由，不在随附打开路径上，本步没有拦。S10 可以让它们拒绝数据目录下的 `data.db*`。
-- `begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）；客户端拿到 503 后重试即可。
+- ~~文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。~~ **已修**（`deb4d06a`）：新增 `cc-panes-web/src/data_db_guard.rs`（`AppState::data_db_guard`，`main` 用数据目录构造，测试默认不保护）。`/api/fs/read|raw|write|create-file|create-directory` 拒绝目标，`delete|rename|copy|move` 拒绝源（是 data.db 系列文件或包含数据目录的目录），也拒绝落点（改名 / 复制 / 移动成 data.db 系列文件）；本地历史的 7 个带 `filePath` 的路由同样拒绝，统一回 `403`，正文以 `PROTECTED_DATA_DB:` 开头；内容搜索（`/api/fs/search/contents`）经 core 新增的 `search_project_contents_skipping` 跳过这些文件。判定方式：文件名不分大小写、所在目录与数据目录 (dev, inode) 相同；手动跟符号链接（含悬空链接，链接环按受保护处理）；链接数大于 1 的文件再比 (dev, inode) 认硬链接。Unix 上只 `lstat` / `stat` / `readlink`，复用 `db_open::same_identity`，**不打开目标**。Windows 上身份比较用 `same-file`，会开句柄（`LockFileEx` 按句柄计，不丢锁）。
+  - Codex R1 MEDIUM 曾促使先用大小、修改时间筛，再比身份。Codex R2 HIGH 指出这会漏掉真正的硬链接：两次 `stat` 之间 WAL 一追加，大小就变了。现在去掉了这层筛，任何会变的元数据都不参与判定。
+  - Unix：对每个普通文件直接比 (dev, inode)（只 `stat`，不开文件）。
+  - Windows：stable Rust 拿不到不开句柄的文件身份（`file_index`、`number_of_links` 都是 nightly），所以对每个普通文件都开句柄比，正确性优先，代价是内容搜索时多开句柄。
+  - 测试 `data_db_guard::tests::hard_link_is_recognised_whatever_the_size_or_mtime`（WAL 追加前后都认出）。顺序测试构造不出两次 `stat` 之间的竞态，所以另加源码守卫 `identity_decision_never_consults_mutable_metadata`，锁住「判定里不出现会变的元数据」。没拦的：`/api/fs/list`、`/api/fs/info`、`/api/fs/search/files` 只 `stat` / 列目录，不开文件；本地历史的整项目操作（`init`、`labels/restore` 等）仍靠 `HistoryService::set_protected_roots`，它只拒绝数据目录**内部**的项目，祖先目录（例如把家目录当项目）的监听快照没有拦。测试 `data_db_guard::tests` 6 个（含 data.db 权限 000 时硬链接照样认出）、`resources_tests::fs_routes_refuse_the_data_db_files`、`local_history_tests::local_history_file_routes_refuse_the_data_db_files`。
+- ~~`begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）~~ **已修**（`deb4d06a`）：core 的 `ReadOnlyReason` 新增 `Switching`，标签 `switching`。`try_read_owned` 取不到、缓存仍可写时报它（HTTP 写请求和后台许可都走这里）。前端没有镜像这个枚举的 TS 类型，所以 TS 侧没改。测试 `db_access_tests::write_admission_fails_closed_when_a_transition_is_queued`（改为断言 `Switching`）。
 
 #### Codex S2b 第三轮复审（2026-12-14）与修复
 
@@ -2432,6 +2447,97 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 | **U7** | 仓储 follower 化原定在 S10（随 web），现在必须提前到 S8b-R，可以吗？ | **可以** | 这是 S8b 的硬前置。web 在 S10 直接复用这层抽象，工作量不会重复 |
 
 ---
+
+### 8.4b S8b-4 记录
+
+分支 `feat/rb-s8b4-recovery-wake`，基于 `dev/v0.13.10` @ `fc678070`（S8b 设计 #268）。做的是 S4 记录「留给 S8」的两条，也就是 §8.4.3 末尾「S4 留下的两条」：按 grant 选恢复模式；首次取得租约即唤醒驱动器。daemon 仍然不跑驱动器，S9 起驱动器时直接复用这里的 core API（`LeaseStartup::Term`、`kick`）。
+
+**做了什么**
+1. **core `LeaseService`**（`orchestration_lease_service.rs`）
+   - 缓存「开启当前持有的那次 grant」：`opened: (LeaseFence, allows_exclusive_startup)`。只在 fence 变化时记录。续期 grant（`renewed = true`，fence 不变）保留原来的答案，不会把 clean 洗成 unclean；进程重启后续上自己旧 epoch 的那次「续期」是本实例没见过的 fence，按 grant 记为 `false`。
+   - `grant_allows_exclusive_startup(&fence)`、`holding_allows_exclusive_startup()`（不持有恒 `false`）。
+   - `set_on_acquired(hook)`。S1 `LeaseHeartbeat` 某次 tick 的结果是 `LeaseTick::Acquired` 时调用这个钩子，即「之前没持有 → 本次取得」。`Renewed` / `HeldByOther` / `Lost` / 出错都不调。`TermHeartbeat` 不调：任期本来就是先拿租约再起驱动器。
+2. **core `WorkflowService` / 驱动器**
+   - `WorkflowLease` 增加 `startup: LeaseStartup`（**与 §8.4.3 的形状有偏差**，见下）：
+     - `SingleInstance`：S1 桌面默认路径。enforce 关时照旧返回 `requested`。enforce 开时看 `holding_allows_exclusive_startup()`。
+     - `Term { exclusive_startup }`：route B 任期。clean 才返回 `requested`，否则 `Shared`，**不看 enforce**。
+   - `startup_recovery_mode` 按上面的规则判定；`Shared` 不会被升级。
+   - 驱动器改成在**真正跑启动恢复的那一刻**（`start_when_allowed`）才调 `startup_recovery_mode`，不再在 `run_driver` 开头算。enforce 时驱动器可能先等租约，等拿到时 grant 才确定。enforce 关时两者等价。
+   - `kick()` / `kicked()`（`Arc<Notify>`）。`run_driver` 的 `select!` 多一个分支，收到 kick 立刻跑一次 `on_tick`。还在等租约时跑启动恢复；已经开始驱动时跑 Shared 恢复，并放出 deferred 的唤醒。
+   - `set_lease` 在 **enforce 开时**把 `kick` 装成租约服务的 acquired 钩子。enforce 关时不装：默认路径下驱动器本来就不等租约，多一次 kick 等于多一轮恢复，属于行为变化。
+   - 启动恢复刚跑完时，顺手吃掉起驱动器之前积下的 kick。原因：S1 的第一次 tick 早于闸门放行驱动器，那次 kick 已经被这轮启动恢复覆盖，不需要再跑一轮。
+3. **桌面**
+   - `DesktopHostTerm` 增加 `exclusive_startup`，由 `DesktopHostTerm::acquired(service, fence)` 从协调器那次申请的 grant 取（`lib.rs` 改用它）。
+   - `term_workflow_lease` 传 `LeaseStartup::Term { exclusive_startup }`。
+   - S1 的 `DesktopLeaseRun::workflow_lease` 传 `SingleInstance`。
+
+**与 §8.4.3 规格的偏差（有意为之）**
+
+规格要求 `spawn_workflow_driver`（`workflow_tools.rs`）不再写死 `ExclusiveStartup`、改由调用方传入；auto 任期按 grant 传，并且不看 enforce。本片没有改 `workflow_tools.rs`：这个文件里有 `#[tool]` handler，另一条并行的线（S6c）正在把工具和 REST handler 搬进 `cc-panes-orchestrator`，这次明确要求不碰这些文件。
+
+行为上等价的做法是把「不看 enforce」放进 `WorkflowLease` 本身，即上面的 `LeaseStartup::Term`：
+- 桌面仍然传 `ExclusiveStartup`；
+- core 对 `Term { exclusive_startup: false }` 一律降成 `Shared`。
+
+refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::ExclusiveStartup,))` 因此一字未改。S9 的 daemon 起驱动器时传 `WorkflowLease { startup: Term { exclusive_startup: inherited_clean }, .. }`，`requested` 传什么都行。S6c 合入之后，如果仍想把模式改成由调用方传入，只需在 `spawn_workflow_driver` 加一个参数，core 不用动。
+
+**默认 `desktop` 的行为**
+- `leaseEnforce` 关（默认）：启动恢复仍是 `ExclusiveStartup`，不装 kick 钩子，驱动器循环与之前逐步相同。唯一的差别是 `select!` 多一个永远不会就绪的分支，外加启动后一次立即完成的空 poll。
+- `leaseEnforce` 开：S4 记录写的是「enforce 时一律 `Shared`」，并说明「S8 做了 clean 交接，就应该按 `grant.allows_exclusive_startup()` 选模式」。本片照这句做了。
+  - §8.4.3 说 S1 缓存的这个值「恒为 false，行为不变」，**这个前提不完全成立**。
+  - V5x 迁移种下的租约行是空的、`released_clean = 1`。所以这个库**第一次**被申请时，grant 允许独占（`first_acquire_takes_the_seeded_row_with_a_clean_handover`）。
+  - 前任是 clean 释放的 daemon 任期（之前用过 `auto`）时也一样。
+  - 这两种情况下，enforce 开的 S1 桌面现在会以 `ExclusiveStartup` 起，而不是 `Shared`。按 §5.2 的语义这样做是对的：从没有人持有过，或者前任已经排空，就不会有在途启动。
+  - 其余情况仍是 `Shared`：S1 只做 unclean 释放；同一 `app_instance_id` 重启后续上旧 epoch 算续期；过期接管不是 clean 交接。
+  - 如果审阅者认为 S1 应该恒为 `Shared`，只要把 `SingleInstance` 的 enforce 分支改成 `false`，变异 M2 正好就是这个改动。
+- auto 任期：之前 enforce 关时是 `ExclusiveStartup`、开时是 `Shared`；现在两种情况都按任期 grant 选。这正是 §8.4.3 第 6 步「不看 enforce」的要求，只影响 `auto`。
+
+**测试**
+- core
+  - `the_opening_grant_decides_exclusive_startup`：首次 grant 为 clean；续期保留答案；unclean 释放后的新 epoch 为 `false`；不持有为 `false`；clean 释放后再申请为 `true`。
+  - `the_heartbeat_calls_the_acquired_hook_only_when_it_acquires`：被别人持有时不调；取得时调 1 次；之后 3 次续期不调。
+  - `startup_mode_follows_the_grant`：enforce × clean × `SingleInstance/Term` 共 8 格；`Shared` 不升级；S1 enforce 下失去持有后为 `Shared`。
+  - `first_acquire_kicks_the_driver`：虚拟时钟。另一个进程先持有，enforce 驱动器在等。对方 unclean 释放，心跳周期 5 s，`Acquired` 之后 5 s 虚拟时间内就派发了，远早于 `SAFETY_TICK`（60 s）。
+  - `only_an_enforcing_lease_kicks_the_driver`：enforce 关时取得租约不留 kick，开时留。
+- 桌面 `an_auto_term_starts_shared_unless_inherited_clean`：真实 data.db。
+  - 种子行上的 clean grant → `ExclusiveStartup`（enforce 开 / 关都是）；
+  - 前任 daemon unclean 释放 → `Shared`（开 / 关都是）；
+  - 前任 clean 释放 → 又是 `ExclusiveStartup`。
+- 改动的既有测试只有一种：`WorkflowLease` 字面量补上 `startup: LeaseStartup::SingleInstance`（core fencing 4 处、driver 1 处、src-tauri e2e 2 处），`real_term` 改用 `DesktopHostTerm::acquired`。断言一行没改。
+- 测试不绑端口，只用内存库或 tempdir。
+
+**变异检查**（一次改一处，跑相关过滤器，然后还原），11 个全部被杀死：
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | `Term` 无视 grant（恒独占） | `startup_mode_follows_the_grant` |
+| M2 | S1 enforce 无视 grant（恒 `Shared`） | `startup_mode_follows_the_grant` |
+| M3 | 驱动器 `select!` 去掉 kick 分支 | `first_acquire_kicks_the_driver` |
+| M4 | 心跳 `Acquired` 不调钩子 | `first_acquire_kicks_the_driver`、`the_heartbeat_calls_the_acquired_hook_only_when_it_acquires` |
+| M5 | `set_lease` 不装钩子 | `first_acquire_kicks_the_driver` |
+| M6 | 续期覆盖开启 grant 的答案 | `the_opening_grant_decides_exclusive_startup` |
+| M7 | 每次成功 tick 都调钩子（续期也调） | `the_heartbeat_calls_the_acquired_hook_only_when_it_acquires` |
+| M8 | S1 enforce 关也按 grant 选 | `enforce_off_writes_and_decides_exactly_as_before`、`startup_mode_follows_the_grant` |
+| M9 | enforce 关也装 kick 钩子 | `only_an_enforcing_lease_kicks_the_driver` |
+| M10 | `DesktopHostTerm::acquired` 无视 grant（恒独占） | `an_auto_term_starts_shared_unless_inherited_clean` |
+| M11 | auto 任期传 `SingleInstance` | `an_auto_term_starts_shared_unless_inherited_clean` |
+
+**门禁**
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-orchestrator -p cc-panes-daemon -- -D warnings`：干净。
+- `--all-targets --keep-going`：没有 error。告警集与 `fc678070` 相同，都是 42 条，按「文件 + 消息」比对，忽略行号。
+- `cargo fmt --all --check`：通过。`mcp_tool_catalog.golden.json` 没有改动，golden 测试在 cc-panes lib 里通过。
+- 测试：
+  - core lib：2787 通过，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败；
+  - core `tests/it`：175 通过；
+  - cc-panes `--lib`：1255 通过；
+  - daemon：191 通过；
+  - orchestrator：30 通过。
+
+**拿不准的**
+- 上面的形状偏差（`LeaseStartup` 代替「调用方传模式」）和 S1 enforce「恒为 false」前提的出入，需要审阅者拍板。
+- 「启动恢复在真正跑时才判定模式」与「启动后吃掉积下的 kick」两处没有专门的变异测试。前者只会让 S1 enforce 的判定更贴近恢复时刻：没持有时一律 `Shared`，所以它只会更保守或相同。后者去掉只会多一轮 Shared 恢复。
+- `set_lease` 换租约时不卸旧服务上的钩子：旧服务之后取得租约会多 kick 一次，只是多一轮恢复。生产上每个 `WorkflowService` 只装一次租约。
+- `lifecycle.rs` 没改：auto 任期与 S1 路径的分派仍由 `term_workflow_lease` / `workflow_lease` 决定。`lib.rs` 里 `DesktopHostTerm::acquired` 的调用位置和以前一样只靠审阅（Tauri `start()` 起不来）。
 
 ## 9. 已拍板的问题
 

@@ -216,6 +216,7 @@ fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
         db_access: Default::default(),
+        data_db_guard: Default::default(),
     };
     (state, root)
 }
@@ -484,4 +485,55 @@ async fn local_history_routes_return_empty_queries_for_new_project() {
     .await
     .expect("worktree changes");
     assert!(worktree_changes.is_empty());
+}
+
+/// 本地历史的文件路由拒绝 data.db 系列文件（docs/123「第二轮之后仍留给 S10」）。
+#[tokio::test]
+async fn local_history_file_routes_refuse_the_data_db_files() {
+    let (mut state, root) = test_state("data-db-guard");
+    let data_dir = root.join("data");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    std::fs::write(data_dir.join("data.db"), "db").expect("db");
+    state.data_db_guard = crate::data_db_guard::DataDbGuard::new(&data_dir);
+
+    let (status, message) = restore_file_version(
+        State(state.clone()),
+        Json(RestoreFileVersionRequest {
+            project_path: root.to_string_lossy().to_string(),
+            file_path: "data/data.db".to_string(),
+            version_id: "v1".to_string(),
+        }),
+    )
+    .await
+    .expect_err("restore refused");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{message}");
+
+    let (status, _) = get_version_diff(
+        State(state.clone()),
+        Query(VersionContentQuery {
+            project_path: data_dir.to_string_lossy().to_string(),
+            file_path: "data.db-wal".to_string(),
+            version_id: "v1".to_string(),
+        }),
+    )
+    .await
+    .expect_err("diff refused");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = list_file_versions(
+        State(state.clone()),
+        Query(FileVersionQuery {
+            project_path: root.to_string_lossy().to_string(),
+            file_path: data_dir.join("data.db").to_string_lossy().to_string(),
+        }),
+    )
+    .await
+    .expect_err("versions refused");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("data.db")).expect("db"),
+        "db"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

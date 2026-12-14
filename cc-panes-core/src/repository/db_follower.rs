@@ -84,6 +84,9 @@ pub enum ReadOnlyReason {
     FileNotWritable,
     /// 最近一次重查版本失败：状态未知，一律按不可写处理。
     VerificationFailed,
+    /// 读写权限正在切换（cc-panes-web 的「待只读」已排上、在途写请求还没结束）：
+    /// 这一刻不放行新的写入，切换完成后重试即可。只由 web 的写入准入报出。
+    Switching,
 }
 
 /// follower 连接的权限。

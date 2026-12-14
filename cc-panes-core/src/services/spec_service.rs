@@ -188,6 +188,8 @@ impl SpecService {
     pub fn update_spec(&self, spec_id: &str, req: UpdateSpecRequest) -> AppResult<SpecEntry> {
         debug!("svc::update_spec");
         let entry = self.get_spec_entry(spec_id)?;
+        // 归档要挪的文件（docs/123「留给 S10」）：下面在库事务里挪，不在这里挪
+        let mut archived_move: Option<ArchivedMove> = None;
 
         // 状态转换逻辑
         if let Some(ref new_status) = req.status {
@@ -199,8 +201,8 @@ impl SpecService {
                         .map_err(AppError::from)?;
                 }
                 SpecStatus::Archived => {
-                    // 归档时移动文件
-                    self.archive_spec_file(&entry)?;
+                    // 归档时移动文件（事务内）
+                    archived_move = self.plan_archive(&entry)?;
                 }
                 SpecStatus::Draft => {
                     // Draft 允许从 Active 回退
@@ -214,44 +216,78 @@ impl SpecService {
             None
         };
 
-        self.spec_repo
-            .update(
-                spec_id,
-                req.title.as_deref(),
-                None,
-                req.status.as_ref(),
-                None,
-                archived_at.as_deref(),
-            )
-            .map_err(AppError::from)?;
-
-        self.get_spec_entry(spec_id)
-    }
-
-    /// 删除 Spec（级联清理：Todo 子任务 → Todo → 文件 → DB）
-    pub fn delete_spec(&self, project_path: &str, spec_id: &str) -> AppResult<()> {
-        debug!("svc::delete_spec");
-        let entry = self.spec_repo.get(spec_id).map_err(AppError::from)?;
-
-        if let Some(entry) = &entry {
-            // 1. 删除关联 Todo（级联删除子任务）
-            if let Some(ref todo_id) = entry.todo_id {
-                if let Err(e) = self.todo_service.delete_todo(todo_id) {
-                    error!("Failed to delete spec todo {}: {}", todo_id, e);
-                }
+        match &archived_move {
+            None => {
+                self.spec_repo
+                    .update(
+                        spec_id,
+                        req.title.as_deref(),
+                        None,
+                        req.status.as_ref(),
+                        None,
+                        archived_at.as_deref(),
+                    )
+                    .map_err(AppError::from)?;
             }
-
-            // 2. 删除 Spec 文件
-            let path = self.resolve_spec_path(project_path, entry);
-            if path.exists() {
-                if let Err(e) = std::fs::remove_file(&path) {
-                    error!("Failed to delete spec file {:?}: {}", path, e);
+            // 归档：一个事务里先写库（新文件名和状态在同一条 UPDATE 里），再挪文件，最后提交。
+            // UPDATE 写不进去时文件不动；挪文件失败时回滚；COMMIT 失败时把文件挪回去（不覆盖）。
+            // 事务持写锁期间 spec 保存（`touch_then`）进不来，挪文件和保存不会交错。
+            Some(plan) => {
+                let renamed = std::cell::Cell::new(false);
+                let updated = self.spec_repo.update_then(
+                    spec_id,
+                    req.title.as_deref(),
+                    Some(&plan.archived_name),
+                    req.status.as_ref(),
+                    archived_at.as_deref(),
+                    || {
+                        std::fs::rename(&plan.src, &plan.dst)
+                            .map_err(|e| format!("Failed to archive spec file: {}", e))?;
+                        renamed.set(true);
+                        info!("Spec file archived: {:?} → {:?}", plan.src, plan.dst);
+                        #[cfg(test)]
+                        test_hooks::after_archive_rename()?;
+                        Ok(())
+                    },
+                );
+                if let Err(e) = updated {
+                    if renamed.get() {
+                        if let Err(undo) = plan.undo() {
+                            return Err(AppError::from(format!("{e}; {undo}")));
+                        }
+                    }
+                    return Err(AppError::from(e));
                 }
             }
         }
 
-        // 3. 删除 DB 记录
-        self.spec_repo.delete(spec_id).map_err(AppError::from)?;
+        self.get_spec_entry(spec_id)
+    }
+
+    /// 删除 Spec（先库后文件，docs/123「留给 S10」）
+    ///
+    /// 1. 一个事务里删 Spec 记录和关联 Todo（含子任务）。失败时整体回滚、文件不动、返回错误。
+    /// 2. 提交之后删文件。删不掉只记日志、照样返回成功：留下的是可以手动清掉的孤儿文件，
+    ///    而不是指向不存在文件的孤儿记录。
+    pub fn delete_spec(&self, project_path: &str, spec_id: &str) -> AppResult<()> {
+        debug!("svc::delete_spec");
+        let Some(entry) = self
+            .spec_repo
+            .delete_with_todo(spec_id)
+            .map_err(AppError::from)?
+        else {
+            return Ok(());
+        };
+
+        let path = self.resolve_spec_path(project_path, &entry);
+        if path.exists() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                error!(
+                    "Spec {} deleted but its file {:?} could not be removed (orphan file left): {}",
+                    spec_id, path, e
+                );
+            }
+        }
         Ok(())
     }
 
@@ -651,29 +687,27 @@ impl SpecService {
         result.join("\n")
     }
 
-    /// 归档 spec 文件（移动到 archived/ 子目录）
-    fn archive_spec_file(&self, entry: &SpecEntry) -> AppResult<()> {
+    /// 归档前的准备（不挪文件）：建好 archived/，算出归档后的文件名。
+    /// 文件不存在时返回 `None`（不挪、文件名不变）。
+    fn plan_archive(&self, entry: &SpecEntry) -> AppResult<Option<ArchivedMove>> {
         let spec_dir = Self::spec_dir(&entry.project_path);
         let archived_dir = spec_dir.join("archived");
         std::fs::create_dir_all(&archived_dir)
             .map_err(|e| AppError::from(format!("Failed to create archived dir: {}", e)))?;
 
         let src = spec_dir.join(&entry.file_name);
-        if src.exists() {
-            // 添加日期前缀避免冲突
-            let date_prefix = chrono::Local::now().format("%Y%m%d").to_string();
-            let archived_name = format!("{}_{}", date_prefix, entry.file_name);
-            let dst = archived_dir.join(&archived_name);
-            std::fs::rename(&src, &dst)
-                .map_err(|e| AppError::from(format!("Failed to archive spec file: {}", e)))?;
-
-            // 更新 DB 的 file_name 为归档后的文件名
-            let _ = self
-                .spec_repo
-                .update(&entry.id, None, Some(&archived_name), None, None, None);
-            info!("Spec file archived: {:?} → {:?}", src, dst);
+        if !src.exists() {
+            return Ok(None);
         }
-        Ok(())
+        // 添加日期前缀避免冲突
+        let date_prefix = chrono::Local::now().format("%Y%m%d").to_string();
+        let archived_name = format!("{}_{}", date_prefix, entry.file_name);
+        let dst = archived_dir.join(&archived_name);
+        Ok(Some(ArchivedMove {
+            src,
+            dst,
+            archived_name,
+        }))
     }
 
     /// 去掉标题中的优先级后缀 "(高优先级)" 等
@@ -852,6 +886,88 @@ fn spec_not_found(spec_id: &str) -> AppError {
     )
 }
 
+/// 一次归档挪动：`src` → `dst`（`archived/<archived_name>`）。
+struct ArchivedMove {
+    src: PathBuf,
+    dst: PathBuf,
+    archived_name: String,
+}
+
+impl ArchivedMove {
+    /// 提交失败时把文件挪回原处，**绝不覆盖**：原路径上已经有文件（提交失败到这里之间被
+    /// 重新保存、或被外部编辑器重建）时保留归档文件、不动新文件，返回点名两条路径的错误。
+    ///
+    /// 不覆盖靠 `hard_link`（目标已存在时原子地失败）再删归档名；文件系统不支持硬链接时
+    /// 退回「先查再 rename」，查和挪之间仍有一个很小的窗口。
+    fn undo(&self) -> Result<(), String> {
+        let kept = || {
+            let message = format!(
+                "spec archive could not be rolled back: '{}' exists again, so the archived copy \
+                 was kept at '{}' instead of overwriting it",
+                self.src.display(),
+                self.dst.display()
+            );
+            error!("{}", message);
+            Err(message)
+        };
+        match std::fs::hard_link(&self.dst, &self.src) {
+            Ok(()) => {
+                if let Err(e) = std::fs::remove_file(&self.dst) {
+                    warn!(
+                        "Spec archive rolled back to {:?}, but the archived name {:?} could not be removed: {}",
+                        self.src, self.dst, e
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return kept(),
+            Err(_) => {
+                if std::fs::symlink_metadata(&self.src).is_ok() {
+                    return kept();
+                }
+                std::fs::rename(&self.dst, &self.src).map_err(|e| {
+                    let message = format!(
+                        "spec archive could not be rolled back from '{}' to '{}': {}",
+                        self.dst.display(),
+                        self.src.display(),
+                        e
+                    );
+                    error!("{}", message);
+                    message
+                })?;
+            }
+        }
+        info!("Spec archive rolled back: {:?} → {:?}", self.dst, self.src);
+        Ok(())
+    }
+}
+
+/// 测试用的故障注入点：归档在事务里挪完文件之后、提交之前。
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce() -> Result<(), String>>;
+
+    thread_local! {
+        static AFTER_ARCHIVE_RENAME: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub fn set_after_archive_rename(hook: impl FnOnce() -> Result<(), String> + 'static) {
+        AFTER_ARCHIVE_RENAME.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn after_archive_rename() -> Result<(), String> {
+        match AFTER_ARCHIVE_RENAME.with(|slot| slot.borrow_mut().take()) {
+            Some(hook) => hook(),
+            None => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "spec_service_save_tests.rs"]
 mod save_tests;
+
+#[cfg(test)]
+#[path = "spec_service_ordering_tests.rs"]
+mod ordering_tests;

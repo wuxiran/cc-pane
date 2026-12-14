@@ -69,12 +69,21 @@ pub async fn run_driver(
     startup: RecoveryMode,
 ) {
     let mut state = LoopState {
-        // With `leaseEnforce` on the driver cannot assume it is alone (docs/123 S4).
-        startup: Some(driver.workflows.startup_recovery_mode(startup)),
+        // The lease decides, when the recovery runs, whether `startup` stands
+        // (docs/123 S4, §8.4 S8b-4).
+        startup: Some(startup),
         ..LoopState::default()
     };
     // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    start_when_allowed(&driver, &mut state);
+    if start_when_allowed(&driver, &mut state) {
+        // A kick from before the start (the lease's first acquire) is covered by
+        // the startup recovery that just ran.
+        tokio::select! {
+            biased;
+            _ = driver.workflows.kicked() => {}
+            () = std::future::ready(()) => {}
+        }
+    }
     let mut tick = tokio::time::interval(SAFETY_TICK);
     tick.tick().await;
     loop {
@@ -118,6 +127,8 @@ pub async fn run_driver(
                 }
             }
             _ = tick.tick() => on_tick(&driver, &mut state),
+            // The lease was just acquired (S8b-4): do not wait for the safety tick.
+            _ = driver.workflows.kicked() => on_tick(&driver, &mut state),
             id = rx.recv() => match id {
                 Some(id) => { state.pending.insert(id); }
                 None => return,
@@ -162,7 +173,8 @@ fn start_when_allowed(driver: &WorkflowDriver, state: &mut LoopState) -> bool {
         info!("[workflow] orchestration lease not held (leaseEnforce); driver waiting");
         return false;
     }
-    if let Some(mode) = state.startup.take() {
+    if let Some(requested) = state.startup.take() {
+        let mode = driver.workflows.startup_recovery_mode(requested);
         recover(driver, state, mode);
         enqueue_active(&driver.workflows, &mut state.pending);
     }

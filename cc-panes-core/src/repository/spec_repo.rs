@@ -1,5 +1,5 @@
 use crate::models::spec::{SpecEntry, SpecStatus};
-use crate::repository::Database;
+use crate::repository::{Database, DbWrite};
 use crate::utils::error::AppError;
 use rusqlite::TransactionBehavior;
 use std::sync::Arc;
@@ -111,6 +111,50 @@ impl SpecRepository {
         todo_id: Option<&str>,
         archived_at: Option<&str>,
     ) -> Result<bool, String> {
+        self.db
+            .write(|conn| Self::update_on(conn, id, title, file_name, status, todo_id, archived_at))
+    }
+
+    /// 在一个事务里更新元数据（字段同 [`Self::update`]），`before_commit` 成功之后才提交
+    /// （「先改库、事务内做外部效果、再提交」）。事务从 `UPDATE` 起就持有写锁，同一个库上的
+    /// [`Self::touch_then`]（spec 保存）因此和它串行：进程内靠连接互斥，跨进程靠 SQLite 写锁。
+    ///
+    /// - 行不存在：返回 `Ok(false)`，不调用 `before_commit`；
+    /// - `UPDATE` 失败：返回 `Err`，不调用 `before_commit`；
+    /// - `before_commit` 失败：回滚，原样返回它的错误；
+    /// - `COMMIT` 失败：返回 `Err`，`before_commit` 的外部效果要由调用方撤销。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_then(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        file_name: Option<&str>,
+        status: Option<&SpecStatus>,
+        archived_at: Option<&str>,
+        before_commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // `before_commit` 动文件（rename 进 / 出 `archived/`）：同 `touch_then`，follower 上不允许。
+        self.refuse_side_effect_on_follower("update_then")?;
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            // 行不存在时什么都没写，提交与回滚等价。
+            if !Self::update_on(tx, id, title, file_name, status, None, archived_at)? {
+                return Ok(false);
+            }
+            before_commit()?;
+            Ok(true)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_on(
+        conn: &DbWrite<'_>,
+        id: &str,
+        title: Option<&str>,
+        file_name: Option<&str>,
+        status: Option<&SpecStatus>,
+        todo_id: Option<&str>,
+        archived_at: Option<&str>,
+    ) -> Result<bool, String> {
         let mut sets = vec![];
         let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
 
@@ -147,19 +191,17 @@ impl SpecRepository {
             params.len()
         );
 
-        self.db.write(|conn| {
-            let rows = conn
-                .execute(
-                    &sql,
-                    params
-                        .iter()
-                        .map(|p| p.as_ref())
-                        .collect::<Vec<_>>()
-                        .as_slice(),
-                )
-                .map_err(|e| format!("Failed to update spec: {}", e))?;
-            Ok(rows > 0)
-        })
+        let rows = conn
+            .execute(
+                &sql,
+                params
+                    .iter()
+                    .map(|p| p.as_ref())
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            )
+            .map_err(|e| format!("Failed to update spec: {}", e))?;
+        Ok(rows > 0)
     }
 
     /// 在一个事务里刷新 `updated_at`，`before_commit` 成功之后才提交
@@ -178,13 +220,7 @@ impl SpecRepository {
     ) -> Result<bool, String> {
         // `before_commit` 写文件：follower 的写事务里不允许非 DB 副作用（docs/123 S2 记录），
         // 回滚不了。daemon 上的 spec 保存要先改成「先 DB 后文件」，留给 S8b-2。
-        if self.db.follower_status().is_some() {
-            return Err(AppError::coded(
-                "DB_FOLLOWER_SIDE_EFFECT_IN_TX",
-                "touch_then runs a file write inside the transaction; not allowed on a follower",
-            )
-            .to_string());
-        }
+        self.refuse_side_effect_on_follower("touch_then")?;
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
             let rows = tx
                 .execute(
@@ -252,6 +288,48 @@ impl SpecRepository {
                 .map_err(|e| format!("Failed to delete spec: {}", e))?;
             Ok(rows > 0)
         })
+    }
+
+    /// 在一个事务里删除 Spec 记录和它关联的 Todo（含子任务），返回删掉的那一行。
+    /// 关联的 `todo_id` 在事务里读，和删除的是同一份数据。行不存在时返回 `Ok(None)`、什么都不删。
+    /// 任何一步失败都回滚：记录和 Todo 一起留着。
+    pub fn delete_with_todo(&self, id: &str) -> Result<Option<SpecEntry>, String> {
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        let entry = tx
+            .query_row(
+                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                 FROM specs WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok(Self::row_to_entry(row)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query spec: {}", e))?;
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        if let Some(todo_id) = entry.todo_id.as_deref() {
+            crate::repository::TodoRepository::delete_on(tx, todo_id)
+                .map_err(|e| format!("Failed to delete spec todo: {}", e))?;
+        }
+        tx.execute("DELETE FROM specs WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| format!("Failed to delete spec: {}", e))?;
+        Ok(Some(entry))
+        })
+    }
+
+    /// 事务里回调做文件副作用的方法（`touch_then`、`update_then`）在 follower 上一律拒绝：
+    /// follower 的写事务里不允许非 DB 副作用（docs/123 S2 记录、§8.4a）。
+    fn refuse_side_effect_on_follower(&self, method: &str) -> Result<(), String> {
+        if !self.db.is_follower() {
+            return Ok(());
+        }
+        Err(AppError::coded(
+            "DB_FOLLOWER_SIDE_EFFECT_IN_TX",
+            format!(
+                "{method} runs a file operation inside the transaction; not allowed on a follower"
+            ),
+        )
+        .to_string())
     }
 
     /// 行映射

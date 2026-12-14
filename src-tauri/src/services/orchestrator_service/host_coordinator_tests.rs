@@ -556,13 +556,7 @@ fn real_term(dir: &tempfile::TempDir) -> (DesktopHostTerm, Arc<Database>) {
     let AcquireOutcome::Acquired(grant) = service.acquire().unwrap() else {
         panic!("acquire");
     };
-    (
-        DesktopHostTerm {
-            service,
-            fence: grant.fence,
-        },
-        db,
-    )
+    (DesktopHostTerm::acquired(service, grant.fence), db)
 }
 
 fn steal(db: &Database) {
@@ -776,4 +770,73 @@ fn an_auto_term_hands_its_own_fence_to_the_workflow_fencing() {
     assert_eq!(lease.service.fence(), Some(term.fence.clone()));
     assert!(lease.enforce);
     assert!(!term_workflow_lease(Some(&term), false).unwrap().enforce);
+}
+
+/// S8b-4：auto 任期的启动恢复按申请到任期的那次 grant 选，不看 enforce——clean 交接
+/// 才 `ExclusiveStartup`，前任 unclean 释放（S1 的唯一释放方式）或过期接管都是 `Shared`。
+#[test]
+fn an_auto_term_starts_shared_unless_inherited_clean() {
+    use cc_panes_core::repository::WorkflowRepository;
+    use cc_panes_core::services::{RecoveryMode, WorkflowService};
+    let startup_mode = |term: &DesktopHostTerm, db: &Arc<Database>, enforce: bool| {
+        let workflows = WorkflowService::new(Arc::new(WorkflowRepository::new(db.clone())));
+        workflows.set_lease(term_workflow_lease(Some(term), enforce));
+        workflows.startup_recovery_mode(RecoveryMode::ExclusiveStartup)
+    };
+    let owner = |id: &str| LeaseOwner {
+        id: id.to_string(),
+        kind: LeaseOwnerKind::Daemon,
+        pid: 1,
+        started_at: 1,
+        protocol: 1,
+    };
+
+    // 种子行空着且 clean：第一次申请即 clean 交接。
+    let dir = tempfile::tempdir().unwrap();
+    let (clean, db) = real_term(&dir);
+    assert!(clean.exclusive_startup);
+    for enforce in [false, true] {
+        assert_eq!(
+            startup_mode(&clean, &db, enforce),
+            RecoveryMode::ExclusiveStartup
+        );
+    }
+
+    // 前任（daemon 任期）unclean 释放之后桌面申请到任期。
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::new(dir.path().join("data.db")).unwrap());
+    let previous = LeaseService::new(LeaseRepository::new(db.clone()), owner("daemon-1"));
+    assert!(matches!(
+        previous.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    assert!(previous.release_unclean().unwrap());
+    let service = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("app-desktop"),
+    ));
+    let AcquireOutcome::Acquired(grant) = service.acquire().unwrap() else {
+        panic!("acquire");
+    };
+    let unclean = DesktopHostTerm::acquired(service, grant.fence);
+    assert!(!unclean.exclusive_startup);
+    for enforce in [false, true] {
+        assert_eq!(startup_mode(&unclean, &db, enforce), RecoveryMode::Shared);
+    }
+
+    // 前任 clean 释放（排空过的 daemon 任期）：再次可以独占。
+    assert!(unclean.service.release_fence(&unclean.fence, true).unwrap());
+    let next = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("app-desktop-2"),
+    ));
+    let AcquireOutcome::Acquired(grant) = next.acquire().unwrap() else {
+        panic!("acquire after a clean release");
+    };
+    let handed_over = DesktopHostTerm::acquired(next, grant.fence);
+    assert!(handed_over.exclusive_startup);
+    assert_eq!(
+        startup_mode(&handed_over, &db, false),
+        RecoveryMode::ExclusiveStartup
+    );
 }

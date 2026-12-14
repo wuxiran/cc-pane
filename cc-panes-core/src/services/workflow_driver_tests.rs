@@ -1437,6 +1437,7 @@ async fn an_enforcing_driver_waits_for_the_lease() {
         .set_lease(Some(crate::services::WorkflowLease {
             service: lease.clone(),
             enforce: true,
+            startup: crate::services::LeaseStartup::SingleInstance,
         }));
     let (cancel, handle) = f.spawn();
     let wf = f.create(
@@ -1465,4 +1466,103 @@ async fn an_enforcing_driver_waits_for_the_lease() {
     let job = f.dispatcher.jobs.lock().unwrap()[0].clone();
     assert_eq!(job.lease_epoch, Some(1));
     stop(cancel, handle).await;
+}
+
+/// S8b-4 (docs/123 §8.4): an enforcing driver waiting for the lease starts as
+/// soon as the S1 heartbeat acquires it — a kick, not the next safety tick.
+#[tokio::test(start_paused = true)]
+async fn first_acquire_kicks_the_driver() {
+    use crate::models::orchestration_lease::{
+        AcquireOutcome, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
+    };
+    let f = fixture();
+    let owner = |id: &str| LeaseOwner {
+        id: id.into(),
+        kind: LeaseOwnerKind::Desktop,
+        pid: 1,
+        started_at: 0,
+        protocol: ORCHESTRATOR_PROTOCOL,
+    };
+    let repo = crate::repository::LeaseRepository::new(f.db.clone());
+    let other = crate::services::LeaseService::new(repo.clone(), owner("other"));
+    assert!(matches!(
+        other.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    let lease = Arc::new(crate::services::LeaseService::new(repo, owner("host")));
+    f.driver
+        .workflows
+        .set_lease(Some(crate::services::WorkflowLease {
+            service: lease.clone(),
+            enforce: true,
+            startup: crate::services::LeaseStartup::SingleInstance,
+        }));
+    let period = Duration::from_secs(5);
+    let mut heartbeat = crate::services::LeaseHeartbeat::spawn_every(lease.clone(), true, period);
+    heartbeat.first_attempt().await;
+    assert_eq!(lease.fence(), None, "held by the other process");
+    let (cancel, handle) = f.spawn();
+    let _wf = f.create(
+        false,
+        "wf",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty());
+
+    // The other process lets go; the heartbeat acquires at t = 5 s. The driver
+    // must start right then, far before its first safety tick (t = 60 s).
+    assert!(other.release_unclean().unwrap());
+    let started = tokio::time::Instant::now();
+    eventually("dispatch right after the acquire", || {
+        f.dispatched() == ["s.x"]
+    })
+    .await;
+    assert!(lease.fence().is_some());
+    assert!(
+        started.elapsed() < SAFETY_TICK / 2,
+        "{:?}",
+        started.elapsed()
+    );
+    stop(cancel, handle).await;
+    assert!(heartbeat.stop_and_release_unclean().await.unwrap());
+}
+
+/// S8b-4: only an enforcing lease kicks the driver on acquire. Without
+/// `leaseEnforce` (the desktop default) the driver never waits for the lease, and
+/// a kick would add a recovery pass that did not happen before.
+#[tokio::test(start_paused = true)]
+async fn only_an_enforcing_lease_kicks_the_driver() {
+    use crate::models::orchestration_lease::{LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL};
+    use futures_util::FutureExt;
+    for enforce in [false, true] {
+        let f = fixture();
+        let lease = Arc::new(crate::services::LeaseService::new(
+            crate::repository::LeaseRepository::new(f.db.clone()),
+            LeaseOwner {
+                id: "host".into(),
+                kind: LeaseOwnerKind::Desktop,
+                pid: 1,
+                started_at: 0,
+                protocol: ORCHESTRATOR_PROTOCOL,
+            },
+        ));
+        f.driver
+            .workflows
+            .set_lease(Some(crate::services::WorkflowLease {
+                service: lease.clone(),
+                enforce,
+                startup: crate::services::LeaseStartup::SingleInstance,
+            }));
+        let mut heartbeat =
+            crate::services::LeaseHeartbeat::spawn_every(lease.clone(), enforce, SAFETY_TICK);
+        heartbeat.first_attempt().await;
+        assert!(lease.fence().is_some());
+        assert_eq!(
+            f.driver.workflows.kicked().now_or_never().is_some(),
+            enforce,
+            "enforce={enforce}"
+        );
+        assert!(heartbeat.stop_and_release_unclean().await.unwrap());
+    }
 }

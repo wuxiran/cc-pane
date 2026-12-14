@@ -191,21 +191,28 @@ impl TodoRepository {
 
     /// 删除 Todo（CASCADE 删除 subtasks）
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        self.db.write(|conn| {
-            // 手动删除 subtasks（兼容未启用外键约束的情况）
-            conn.execute("DELETE FROM todo_subtasks WHERE todo_id = ?1", params![id])
-                .map_err(|e| {
-                    error!(table = "todo_subtasks", todo_id = %id, err = %e, "SQL delete subtasks failed");
-                    e.to_string()
-                })?;
-            let affected = conn
-                .execute("DELETE FROM todos WHERE id = ?1", params![id])
-                .map_err(|e| {
-                    error!(table = "todos", id = %id, err = %e, "SQL delete failed");
-                    e.to_string()
-                })?;
-            Ok(affected > 0)
-        })
+        self.db.write(|conn| Self::delete_on(conn, id))
+    }
+
+    /// 在给定连接（可以是事务）上删除一条 Todo 及其子任务；`delete` 和
+    /// `SpecRepository::delete_with_todo` 共用，删法只有这一份。
+    pub(crate) fn delete_on(
+        conn: &crate::repository::DbWrite<'_>,
+        id: &str,
+    ) -> Result<bool, String> {
+        // 手动删除 subtasks（兼容未启用外键约束的情况）
+        conn.execute("DELETE FROM todo_subtasks WHERE todo_id = ?1", params![id])
+            .map_err(|e| {
+                error!(table = "todo_subtasks", todo_id = %id, err = %e, "SQL delete subtasks failed");
+                e.to_string()
+            })?;
+        let affected = conn
+            .execute("DELETE FROM todos WHERE id = ?1", params![id])
+            .map_err(|e| {
+                error!(table = "todos", id = %id, err = %e, "SQL delete failed");
+                e.to_string()
+            })?;
+        Ok(affected > 0)
     }
 
     /// 查询 Todo 列表（动态 WHERE）

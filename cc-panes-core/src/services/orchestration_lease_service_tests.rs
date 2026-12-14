@@ -609,3 +609,79 @@ async fn a_term_release_ignores_a_newer_cached_fence() {
     assert_eq!(row.owner_id.as_deref(), Some("a"));
     assert_eq!(row.epoch, newer.fence.epoch, "the newer epoch is untouched");
 }
+
+/// S8b-4: the service remembers whether the grant that opened its holding allowed
+/// exclusive startup. A renewal keeps the answer; a new epoch after an unclean
+/// release (S1's only release) does not allow it; not holding never does.
+#[test]
+fn the_opening_grant_decides_exclusive_startup() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let a = service(&db, "a", &clock);
+    assert!(!a.holding_allows_exclusive_startup());
+
+    // The seeded row is free and clean: the first ever grant allows it.
+    let AcquireOutcome::Acquired(first) = a.acquire().unwrap() else {
+        panic!("acquire");
+    };
+    assert!(first.allows_exclusive_startup());
+    assert!(a.holding_allows_exclusive_startup());
+    // A renewal (same fence) is not a handover and keeps the opening answer.
+    let AcquireOutcome::Acquired(renewal) = a.acquire().unwrap() else {
+        panic!("renew");
+    };
+    assert!(renewal.renewed && !renewal.allows_exclusive_startup());
+    assert!(a.holding_allows_exclusive_startup());
+    assert!(a.grant_allows_exclusive_startup(&first.fence));
+
+    assert!(a.release_unclean().unwrap());
+    assert!(!a.holding_allows_exclusive_startup(), "not holding");
+    let AcquireOutcome::Acquired(second) = a.acquire().unwrap() else {
+        panic!("reacquire");
+    };
+    assert_eq!(second.fence.epoch, 2);
+    assert!(!a.holding_allows_exclusive_startup());
+    assert!(!a.grant_allows_exclusive_startup(&first.fence), "old fence");
+
+    assert!(a.release().unwrap());
+    let AcquireOutcome::Acquired(third) = a.acquire().unwrap() else {
+        panic!("after a clean release");
+    };
+    assert!(third.allows_exclusive_startup());
+    assert!(a.grant_allows_exclusive_startup(&third.fence));
+}
+
+/// S8b-4: the heartbeat calls the acquired hook when a tick acquires the lease
+/// after not holding it — not on renewals, not while someone else holds it.
+#[tokio::test(start_paused = true)]
+async fn the_heartbeat_calls_the_acquired_hook_only_when_it_acquires() {
+    use std::sync::atomic::AtomicUsize;
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let other = service(&db, "other", &clock);
+    assert!(matches!(
+        other.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    let svc = Arc::new(service(&db, "a", &clock));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    svc.set_on_acquired(Some(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    })));
+    let period = std::time::Duration::from_secs(10);
+    let mut heartbeat = LeaseHeartbeat::spawn_every(svc.clone(), true, period);
+    heartbeat.first_attempt().await;
+    assert_eq!(svc.fence(), None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "held by another");
+
+    assert!(other.release_unclean().unwrap());
+    tokio::time::sleep(period + std::time::Duration::from_millis(500)).await;
+    assert!(svc.fence().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "acquired");
+
+    clock.set(10);
+    tokio::time::sleep(period * 3).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "renewals do not call it");
+    assert!(heartbeat.stop_and_release_unclean().await.unwrap());
+}

@@ -12,6 +12,18 @@ use serde::Deserialize;
 
 use crate::state::AppState;
 
+/// 本地历史的文件路由（版本列表、内容、恢复、diff……）：`project_path/file_path` 落到
+/// 数据目录下的 data.db 系列文件时回 `403`（docs/123 S10 前置），不读不写它。
+fn check_history_file(
+    state: &AppState,
+    project_path: &str,
+    file_path: &str,
+) -> Result<(), (StatusCode, String)> {
+    state
+        .data_db_guard
+        .check_file(&Path::new(project_path).join(file_path))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectHistoryRequest {
@@ -132,6 +144,7 @@ pub async fn list_file_versions(
     State(state): State<AppState>,
     Query(query): Query<FileVersionQuery>,
 ) -> Result<Json<Vec<FileVersion>>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .list_versions(Path::new(&query.project_path), &query.file_path)
@@ -143,6 +156,7 @@ pub async fn get_version_content(
     State(state): State<AppState>,
     Query(query): Query<VersionContentQuery>,
 ) -> Result<Json<String>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .get_version_content(
@@ -159,6 +173,7 @@ pub async fn restore_file_version(
     State(state): State<AppState>,
     Json(req): Json<RestoreFileVersionRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    check_history_file(&state, &req.project_path, &req.file_path)?;
     state
         .history_service
         .restore_version(
@@ -218,6 +233,7 @@ pub async fn get_version_diff(
     State(state): State<AppState>,
     Query(query): Query<VersionContentQuery>,
 ) -> Result<Json<DiffResult>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .get_version_diff(
@@ -233,6 +249,7 @@ pub async fn get_versions_diff(
     State(state): State<AppState>,
     Query(query): Query<VersionsDiffQuery>,
 ) -> Result<Json<DiffResult>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .get_versions_diff(
@@ -363,6 +380,7 @@ pub async fn get_file_branches(
     State(state): State<AppState>,
     Query(query): Query<FileVersionQuery>,
 ) -> Result<Json<Vec<String>>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .get_file_branches(Path::new(&query.project_path), &query.file_path)
@@ -374,6 +392,7 @@ pub async fn list_file_versions_by_branch(
     State(state): State<AppState>,
     Query(query): Query<BranchVersionsQuery>,
 ) -> Result<Json<Vec<FileVersion>>, (StatusCode, String)> {
+    check_history_file(&state, &query.project_path, &query.file_path)?;
     state
         .history_service
         .list_versions_by_branch(

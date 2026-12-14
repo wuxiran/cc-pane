@@ -98,6 +98,53 @@ fn spec_repository_matrix() {
             assert!(!repo.touch_then("missing", |_| Ok(())).unwrap());
         }
 
+        // update_then: same split as touch_then (file rename inside the transaction).
+        let mut renamed = false;
+        let updated = repo.update_then("b", Some("Renamed"), None, None, None, || {
+            renamed = true;
+            Ok(())
+        });
+        if side.is_follower() {
+            let error = updated.unwrap_err();
+            assert!(error.contains("DB_FOLLOWER_SIDE_EFFECT_IN_TX"), "{error}");
+            assert!(!renamed);
+            assert_eq!(repo.get("b").unwrap().unwrap().title, "New");
+        } else {
+            assert!(updated.unwrap());
+            assert!(renamed);
+            let error = repo
+                .update_then("b", Some("Rolled back"), None, None, None, || {
+                    Err("boom".into())
+                })
+                .unwrap_err();
+            assert_eq!(error, "boom");
+            assert!(!repo
+                .update_then("missing", Some("x"), None, None, None, || Ok(()))
+                .unwrap());
+            // Put the title back so both sides end with the same data.
+            repo.update("b", Some("New"), None, None, None, None)
+                .unwrap();
+        }
+
+        // delete_with_todo: spec row and its todo go in one write transaction.
+        let todos = crate::repository::TodoRepository::new(side.db.clone());
+        let mut todo: crate::models::todo::TodoItem = serde_json::from_value(serde_json::json!({
+            "id": "todo-d", "title": "t", "status": "todo", "priority": "medium",
+            "scope": "global", "tags": [], "myDay": false, "todoType": "",
+            "sortOrder": 0, "createdAt": "now", "updatedAt": "now", "subtasks": []
+        }))
+        .unwrap();
+        todo.description = None;
+        todos.insert(&todo).unwrap();
+        let mut d = entry("d", SpecStatus::Draft);
+        d.todo_id = Some("todo-d".into());
+        repo.insert(&d).unwrap();
+        let removed = repo.delete_with_todo("d").unwrap().unwrap();
+        assert_eq!(removed.todo_id.as_deref(), Some("todo-d"), "{}", side.label);
+        assert!(repo.get("d").unwrap().is_none(), "{}", side.label);
+        assert!(todos.get("todo-d").unwrap().is_none(), "{}", side.label);
+        assert!(repo.delete_with_todo("d").unwrap().is_none());
+
         assert!(repo.delete("c").unwrap(), "{}", side.label);
         assert!(!repo.delete("c").unwrap());
         let on_disk = SpecRepository::new(side.desktop.clone());
