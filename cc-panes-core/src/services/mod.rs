@@ -1,4 +1,6 @@
 pub mod agent_edit_service;
+mod background_write_gate;
+pub use background_write_gate::BackgroundWriteGate;
 mod fork_review_service;
 pub use fork_review_service::ForkReviewService;
 mod repository_snapshot;

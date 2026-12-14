@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, Duration};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const GLOBAL_WORKSPACE: &str = "_global";
 const UNKNOWN_CLI: &str = "unknown";
@@ -158,6 +158,8 @@ pub struct UsageStatsService {
     native_scan_home: Option<PathBuf>,
     allow_wsl_scan: bool,
     use_scan_environment_overrides: bool,
+    /// 后台 flush / 扫描每个周期写库前问一次（docs/123 S2b）；桌面不设置，恒放行。
+    background_write_gate: crate::services::BackgroundWriteGate,
 }
 
 impl UsageStatsService {
@@ -211,6 +213,7 @@ impl UsageStatsService {
             session_costs: Mutex::new(HashMap::new()),
             session_cost_reads: Mutex::new(HashSet::new()),
             scan_failure_warned: Mutex::new(HashSet::new()),
+            background_write_gate: Default::default(),
             settings,
             native_scan_home,
             allow_wsl_scan,
@@ -306,6 +309,10 @@ impl UsageStatsService {
         handle.spawn(async move {
             loop {
                 sleep(Duration::from_secs(30)).await;
+                if !flush_service.background_write_gate.allows_writes() {
+                    debug!("Usage input flush skipped: database writes are paused");
+                    continue;
+                }
                 let svc = flush_service.clone();
                 match tokio::task::spawn_blocking(move || svc.flush_pending()).await {
                     Ok(Ok(())) => {}
@@ -368,6 +375,14 @@ impl UsageStatsService {
         Ok(())
     }
 
+    /// 后台写库的开关（docs/123 S2b）：返回 `false` 时 flush 和定时扫描跳过本周期，
+    /// 累积的输入增量留在内存里等下次。桌面不调用，恒放行。
+    pub fn set_background_write_gate(&self, gate: impl Fn() -> bool + Send + Sync + 'static) {
+        self.background_write_gate.set(gate);
+    }
+
+    /// 把累积的输入增量写库。写失败时，**没写进去的**增量放回累加器（Codex S2 第二轮 #10：
+    /// 原来先 `mem::take` 再写，写失败就丢了）；已经写进去的不放回，避免重复计数。
     pub fn flush_pending(&self) -> AppResult<()> {
         let pending = {
             let mut guard = self
@@ -377,24 +392,31 @@ impl UsageStatsService {
             std::mem::take(&mut *guard)
         };
 
-        if pending.is_empty() {
-            return Ok(());
-        }
-
-        let deltas = pending
-            .into_iter()
-            .map(|(key, char_count)| UsageStatsDelta {
-                date: key.date,
-                cli_tool: key.cli_tool,
-                workspace_name: key.workspace_name,
+        let mut remaining = pending.into_iter();
+        while let Some((key, char_count)) = remaining.next() {
+            let delta = UsageStatsDelta {
+                date: key.date.clone(),
+                cli_tool: key.cli_tool.clone(),
+                workspace_name: key.workspace_name.clone(),
                 char_count,
                 ..UsageStatsDelta::default()
-            })
-            .collect::<Vec<_>>();
-        self.repo
-            .upsert_pty_inputs(&deltas)
-            .map_err(AppError::from)?;
+            };
+            if let Err(error) = self.repo.upsert_pty_input(&delta) {
+                self.restore_pending(std::iter::once((key, char_count)).chain(remaining));
+                return Err(AppError::from(error));
+            }
+        }
         Ok(())
+    }
+
+    fn restore_pending(&self, unsaved: impl Iterator<Item = (UsageKey, u64)>) {
+        let mut guard = self
+            .pending_inputs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, char_count) in unsaved {
+            *guard.entry(key).or_insert(0) += char_count;
+        }
     }
 
     pub async fn refresh_usage_stats(self: Arc<Self>) -> AppResult<()> {
@@ -925,6 +947,10 @@ impl UsageStatsService {
     }
 
     async fn refresh_usage_stats_from_cache_logged(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Usage stats background scan skipped: database writes are paused");
+            return;
+        }
         // A spawned async task still occupies a Tokio worker until it yields.
         // Directory walks, transcript parsing and SQLite belong on the blocking pool.
         match tokio::task::spawn_blocking(move || self.refresh_usage_stats_from_cache()).await {
@@ -3172,3 +3198,7 @@ mod background_tests;
 #[cfg(test)]
 #[path = "usage_activity_scan_tests.rs"]
 mod activity_scan_tests;
+
+#[cfg(test)]
+#[path = "usage_stats_flush_tests.rs"]
+mod flush_tests;

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const SESSION_SCAN_INTERVAL_SECS: u64 = 300;
 // 3：解析 CLI 自带标题（title 列），老索引需全量重扫。
@@ -48,6 +48,8 @@ pub struct SessionIndexService {
     learned_cache: Mutex<std::collections::HashSet<String>>,
     /// 供应商服务：登录账号各有自己的目录，扫描时要并进去，列出时要标出属于哪个账号。
     providers: Mutex<Option<Arc<ProviderService>>>,
+    /// 后台扫描每轮写库前问一次（docs/123 S2b）；桌面不设置，恒放行。
+    background_write_gate: crate::services::BackgroundWriteGate,
 }
 
 impl SessionIndexService {
@@ -67,7 +69,13 @@ impl SessionIndexService {
             last_scan_report: Mutex::new(SessionIndexScanReport::default()),
             learned_cache: Mutex::new(Default::default()),
             providers: Mutex::new(None),
+            background_write_gate: Default::default(),
         }
+    }
+
+    /// 后台写库的开关（docs/123 S2b）：返回 `false` 时后台扫描跳过本轮。桌面不调用，恒放行。
+    pub fn set_background_write_gate(&self, gate: impl Fn() -> bool + Send + Sync + 'static) {
+        self.background_write_gate.set(gate);
     }
 
     /// 接上供应商服务：之后的扫描会覆盖各登录账号的目录，列出的条目带账号归属。
@@ -264,6 +272,10 @@ impl SessionIndexService {
     }
 
     async fn refresh_from_cache_logged(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Session index background scan skipped: database writes are paused");
+            return;
+        }
         match self.refresh_from_cache_async().await {
             Ok(report) => info!(
                 roots = report.roots_scanned,
@@ -1003,5 +1015,41 @@ mod tests {
         });
         fs::write(&path, format!("{header}\n{message}\n")).expect("write Pi session");
         path
+    }
+}
+
+#[cfg(test)]
+mod background_gate_tests {
+    use super::SessionIndexService;
+    use crate::repository::{Database, HistoryRepository, SessionIndexRepository};
+    use crate::services::{LaunchHistoryService, WorkspaceService};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// docs/123 S2b（Codex S2 第二轮 #10）：门关着时后台扫描在碰库之前就返回。
+    #[tokio::test]
+    async fn closed_gate_skips_the_background_scan() {
+        let db = Arc::new(Database::new_in_memory().expect("db"));
+        let workspaces = tempfile::tempdir().expect("workspaces");
+        let service = Arc::new(SessionIndexService::new(
+            Arc::new(SessionIndexRepository::new(db.clone())),
+            Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+                db.clone(),
+            )))),
+            Arc::new(WorkspaceService::new(workspaces.path().to_path_buf())),
+        ));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        service.set_background_write_gate(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+        service.clone().refresh_from_cache_logged().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "gate consulted once");
+        assert_eq!(
+            service.last_scan_report(),
+            Default::default(),
+            "no scan ran while the gate was closed"
+        );
     }
 }
