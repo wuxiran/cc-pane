@@ -8,6 +8,7 @@
 //! `crate_guard_tests`）。搬移进度与尚未搬走的部分见 docs/123 §8.2「S6 记录」。
 
 pub mod auth;
+pub mod browser;
 #[cfg(test)]
 mod crate_guard_tests;
 pub mod dispatch_attribution;
@@ -20,6 +21,7 @@ pub mod guard_scan;
 mod guard_scan_tests;
 pub mod launch_spec;
 pub mod mcp;
+pub mod notification;
 pub mod pending_approval;
 pub mod rest_rate_limit;
 pub mod token;
