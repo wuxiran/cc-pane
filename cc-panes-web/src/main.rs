@@ -1,4 +1,5 @@
 mod browser_trust;
+mod db_open;
 mod push;
 mod routes;
 mod shutdown;
@@ -14,7 +15,7 @@ use cc_cli_adapters::CliToolRegistry;
 use cc_panes_core::{
     events::{EventEmitter, NoopNotifier},
     repository::{
-        Database, HistoryRepository, ProjectRepository, RunnerRepository, SessionIndexRepository,
+        HistoryRepository, ProjectRepository, RunnerRepository, SessionIndexRepository,
         SpecRepository, TaskBindingRepository, TodoRepository, UsageStatsRepository,
     },
     services::{
@@ -77,6 +78,12 @@ struct Args {
     /// same install instead of "another CC-Panes instance". Standalone servers leave it unset.
     #[arg(long, env = "CCPANES_APP_INSTANCE_ID")]
     app_instance_id: Option<String>,
+
+    /// How to open data.db (docs/123 S2b). `auto`: follower (never migrates) when spawned by
+    /// the desktop app, migrate-on-open when standalone. `migrate` is the fallback switch that
+    /// restores the old migrate-on-open behaviour; `follower` forces follower mode.
+    #[arg(long, env = db_open::DB_MODE_ENV, value_enum, default_value_t = db_open::DbMode::Auto)]
+    db_mode: db_open::DbMode,
 
     #[command(subcommand)]
     command: Option<CliCommand>,
@@ -194,6 +201,13 @@ fn resolve_data_dir(
         );
     }
     web_paths.default_data_dir.clone()
+}
+
+/// `--db-mode` 加上「是不是桌面随附」得出实际打开方式（docs/123 S2b）。
+fn effective_db_mode(args: &Args) -> db_open::EffectiveDbMode {
+    args.db_mode.resolve(db_open::is_desktop_companion(
+        args.app_instance_id.as_deref(),
+    ))
 }
 
 fn non_empty_path(value: Option<&str>) -> Option<&str> {
@@ -387,10 +401,17 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         source = web_paths.source,
         "CC-Panes Web data directory resolved"
     );
-    let database = Arc::new(
-        Database::new(app_paths.database_path())
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?,
+    let opened_database = db_open::open_web_database(
+        &app_paths.database_path(),
+        effective_db_mode(&args),
+        cc_panes_core::repository::HostPlatform::detect(),
+    )?;
+    info!(
+        mode = ?opened_database.mode,
+        access = ?opened_database.access,
+        "CC-Panes Web database opened"
     );
+    let database = opened_database.database;
     let project_repo = Arc::new(ProjectRepository::new(database.clone()));
     let todo_repo = Arc::new(TodoRepository::new(database.clone()));
     let spec_repo = Arc::new(SpecRepository::new(database.clone()));
@@ -807,6 +828,50 @@ mod tests {
 
     use super::*;
 
+    /// S2b 回退开关：`--db-mode migrate` 恢复打开即迁移；不传时默认 `auto`。
+    #[test]
+    fn db_mode_flag_parses_and_defaults_to_auto() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["cc-panes-web"];
+            argv.extend_from_slice(extra);
+            Args::try_parse_from(argv).expect("parse args").db_mode
+        };
+        assert_eq!(parse(&["--db-mode", "migrate"]), db_open::DbMode::Migrate);
+        assert_eq!(parse(&["--db-mode", "follower"]), db_open::DbMode::Follower);
+        assert_eq!(parse(&["--db-mode", "auto"]), db_open::DbMode::Auto);
+        assert!(Args::try_parse_from(["cc-panes-web", "--db-mode", "bogus"]).is_err());
+        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
+            assert_eq!(parse(&[]), db_open::DbMode::Auto);
+        }
+    }
+
+    /// 随附 web（带 app instance id）默认 follower；回退开关打开时恢复迁移。
+    #[test]
+    fn db_mode_companion_follows_unless_the_fallback_switch_is_on() {
+        let mode = |extra: &[&str]| {
+            let mut argv = vec!["cc-panes-web"];
+            argv.extend_from_slice(extra);
+            effective_db_mode(&Args::try_parse_from(argv).expect("parse args"))
+        };
+        if std::env::var_os(db_open::DB_MODE_ENV).is_none()
+            && std::env::var_os("CCPANES_APP_INSTANCE_ID").is_none()
+        {
+            assert_eq!(
+                mode(&["--app-instance-id", "app-1"]),
+                db_open::EffectiveDbMode::Follower
+            );
+            assert_eq!(mode(&[]), db_open::EffectiveDbMode::Migrate);
+        }
+        assert_eq!(
+            mode(&["--app-instance-id", "app-1", "--db-mode", "migrate"]),
+            db_open::EffectiveDbMode::Migrate
+        );
+        assert_eq!(
+            mode(&["--db-mode", "follower"]),
+            db_open::EffectiveDbMode::Follower
+        );
+    }
+
     fn test_dir(name: &str) -> String {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -824,7 +889,7 @@ mod tests {
         let external_skill_registry = Arc::new(
             cc_panes_core::services::ExternalSkillRegistry::new(cli_registry.clone()),
         );
-        let db = Arc::new(Database::new_fallback().expect("db"));
+        let db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
         let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(db.clone()))));
         BackendConfig {
             app_paths: app_paths.clone(),
