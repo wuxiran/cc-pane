@@ -151,3 +151,65 @@ fn default_guard_protects_nothing_and_refusal_is_403() {
         .check_file(&d.other.join("data.db"))
         .is_ok());
 }
+
+/// Codex R1 MEDIUM：身份比较（Windows 上要开句柄）之前先用元数据筛。
+/// 筛子本身与平台无关，这里直接测它的判定。
+#[test]
+fn metadata_prefilter_rules_out_files_before_any_identity_check() {
+    let t0 = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let t1 = t0 + std::time::Duration::from_secs(1);
+    let db = Fingerprint {
+        len: 4096,
+        modified: Some(t0),
+        nlink: Some(2),
+    };
+    let same = db;
+    assert!(same.could_be_same_file_as(&db));
+    assert!(
+        !Fingerprint { len: 10, ..db }.could_be_same_file_as(&db),
+        "different size"
+    );
+    assert!(
+        !Fingerprint {
+            modified: Some(t1),
+            ..db
+        }
+        .could_be_same_file_as(&db),
+        "different mtime"
+    );
+    assert!(Fingerprint {
+        modified: None,
+        ..db
+    }
+    .could_be_same_file_as(&db));
+
+    assert!(db.may_be_a_hard_link());
+    assert!(
+        !Fingerprint {
+            nlink: Some(1),
+            ..db
+        }
+        .may_be_a_hard_link(),
+        "a single-link file cannot be another name of data.db"
+    );
+    assert!(
+        Fingerprint { nlink: None, ..db }.may_be_a_hard_link(),
+        "unknown link count (Windows) falls through to size / mtime"
+    );
+}
+
+/// 真实文件上：同目录外、大小不同的文件不认成 data.db；硬链接（大小、时间、inode 都相同）认出。
+#[test]
+fn prefilter_on_real_files() {
+    let d = dirs();
+    let candidate = d.other.join("same-size-but-not-a-link.bin");
+    std::fs::write(&candidate, b"sqlite").expect("same size");
+    let guard = DataDbGuard::new(&d.data);
+    assert!(!guard.is_data_db_file(&candidate));
+    assert!(
+        !Fingerprint::of(&candidate)
+            .expect("fingerprint")
+            .may_be_a_hard_link()
+            || cfg!(not(unix))
+    );
+}

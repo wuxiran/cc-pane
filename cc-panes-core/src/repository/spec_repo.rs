@@ -106,6 +106,51 @@ impl SpecRepository {
         todo_id: Option<&str>,
         archived_at: Option<&str>,
     ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::update_on(&conn, id, title, file_name, status, todo_id, archived_at)
+    }
+
+    /// 在一个事务里更新元数据（字段同 [`Self::update`]），`before_commit` 成功之后才提交
+    /// （「先改库、事务内做外部效果、再提交」）。事务从 `UPDATE` 起就持有写锁，同一个库上的
+    /// [`Self::touch_then`]（spec 保存）因此和它串行：进程内靠连接互斥，跨进程靠 SQLite 写锁。
+    ///
+    /// - 行不存在：返回 `Ok(false)`，不调用 `before_commit`；
+    /// - `UPDATE` 失败：返回 `Err`，不调用 `before_commit`；
+    /// - `before_commit` 失败：回滚，原样返回它的错误；
+    /// - `COMMIT` 失败：返回 `Err`，`before_commit` 的外部效果要由调用方撤销。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_then(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        file_name: Option<&str>,
+        status: Option<&SpecStatus>,
+        archived_at: Option<&str>,
+        before_commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Failed to update spec: {}", e))?;
+        if !Self::update_on(&tx, id, title, file_name, status, None, archived_at)? {
+            return Ok(false);
+        }
+        before_commit()?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit spec update: {}", e))?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+        title: Option<&str>,
+        file_name: Option<&str>,
+        status: Option<&SpecStatus>,
+        todo_id: Option<&str>,
+        archived_at: Option<&str>,
+    ) -> Result<bool, String> {
         let mut sets = vec![];
         let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
 
@@ -142,7 +187,6 @@ impl SpecRepository {
             params.len()
         );
 
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
         let rows = conn
             .execute(
                 &sql,

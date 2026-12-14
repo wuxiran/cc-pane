@@ -1,7 +1,8 @@
 //! `delete_spec` / 归档的库与文件顺序（docs/123「留给 S10」）。
 //!
 //! - 删除：先在事务里删记录和关联 Todo，提交后才删文件；库删不掉时文件和 Todo 都不动。
-//! - 归档：文件先挪进 `archived/`，库更新失败时挪回去并返回错误。
+//! - 归档：一个事务里先写库、再挪文件、最后提交。库写不进去时文件不动；挪完之后失败时
+//!   把文件挪回去，但原路径上已经有新文件时绝不覆盖。
 
 use super::*;
 use crate::repository::{Database, SpecRepository, TodoRepository};
@@ -173,7 +174,7 @@ fn running_as_root() -> bool {
 
 /// 原 bug：rename 之后 `let _ =` 吞掉 `file_name` 更新的错误，记录指向不存在的文件。
 #[test]
-fn archive_that_fails_in_the_database_moves_the_file_back() {
+fn archive_that_fails_in_the_database_leaves_the_file_in_place() {
     let f = fixture();
     let before = std::fs::read_to_string(&f.file).expect("spec file");
     exec(
@@ -238,4 +239,84 @@ fn archive_that_fails_in_the_database_moves_the_file_back() {
             .expect("archived content"),
         before
     );
+}
+
+fn archive_request() -> UpdateSpecRequest {
+    UpdateSpecRequest {
+        title: None,
+        status: Some(SpecStatus::Archived),
+    }
+}
+
+fn archived_dir(f: &Fixture) -> PathBuf {
+    f.project_dir
+        .join(".ccpanes")
+        .join("specs")
+        .join("archived")
+}
+
+fn archived_files(f: &Fixture) -> Vec<PathBuf> {
+    std::fs::read_dir(archived_dir(f))
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+/// 挪完文件之后、提交之前失败：文件挪回原处，记录回滚。
+#[test]
+fn archive_failing_after_the_rename_moves_the_file_back() {
+    let f = fixture();
+    let before = std::fs::read_to_string(&f.file).expect("spec file");
+    test_hooks::set_after_archive_rename(|| Err("injected commit failure".to_string()));
+
+    let error = f
+        .service
+        .update_spec(&f.spec.id, archive_request())
+        .expect_err("failure after the rename must surface");
+    assert!(error.message().contains("injected"), "{}", error.message());
+    assert_eq!(
+        std::fs::read_to_string(&f.file).expect("moved back"),
+        before
+    );
+    assert!(archived_files(&f).is_empty(), "{:?}", archived_files(&f));
+    let entry = f.service.get_spec_entry(&f.spec.id).expect("entry");
+    assert_eq!(entry.file_name, f.spec.file_name);
+    assert_ne!(entry.status, SpecStatus::Archived);
+}
+
+/// Codex R1 HIGH：rename 之后原路径被重新建出来（并发保存、外部编辑器）。回滚不能把归档
+/// 文件盖到更新的内容上：新内容保留，归档文件留在 archived/，错误点名两条路径。
+#[test]
+fn archive_rollback_never_overwrites_a_recreated_original() {
+    let f = fixture();
+    let before = std::fs::read_to_string(&f.file).expect("spec file");
+    let original = f.file.clone();
+    test_hooks::set_after_archive_rename(move || {
+        std::fs::write(&original, "newer content saved meanwhile").expect("recreate");
+        Err("injected commit failure".to_string())
+    });
+
+    let error = f
+        .service
+        .update_spec(&f.spec.id, archive_request())
+        .expect_err("failure after the rename must surface");
+    let message = error.message().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&f.file).expect("newer file"),
+        "newer content saved meanwhile",
+        "the newer content survives"
+    );
+    let archived = archived_files(&f);
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(
+        std::fs::read_to_string(&archived[0]).expect("archived copy"),
+        before,
+        "the archived copy is kept, not lost"
+    );
+    assert!(message.contains(&f.file.display().to_string()), "{message}");
+    assert!(
+        message.contains(&archived[0].display().to_string()),
+        "{message}"
+    );
+    let entry = f.service.get_spec_entry(&f.spec.id).expect("entry");
+    assert_eq!(entry.file_name, f.spec.file_name, "record rolled back");
 }
