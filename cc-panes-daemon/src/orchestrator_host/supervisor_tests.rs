@@ -145,6 +145,16 @@ fn spawn_on(
     timings: HostTimings,
     control: Arc<OrchestratorControl>,
 ) -> Running {
+    spawn_hooked(env, mode, timings, control, TermHooks::default())
+}
+
+fn spawn_hooked(
+    env: &Env,
+    mode: OrchestratorHostMode,
+    timings: HostTimings,
+    control: Arc<OrchestratorControl>,
+    hooks: TermHooks,
+) -> Running {
     env.unreserve();
     let mode = Arc::new(Mutex::new(mode));
     let gate = InflightGate::new();
@@ -170,6 +180,7 @@ fn spawn_on(
         }),
         bind_host: Arc::new(|_, _| "127.0.0.1".to_string()),
         pid: std::process::id(),
+        hooks,
     });
     let supervisor = Supervisor::new(ctx);
     let status = supervisor.subscribe();
@@ -1227,5 +1238,102 @@ async fn the_status_says_starting_before_the_first_decision() {
     assert!(detail.enabled);
     assert_eq!(detail.phase, "starting");
     assert!(!detail.host);
+    stop(running).await;
+}
+
+// ---- 任期窗口里丢租约（第二轮变异检查要求的隔离测试） ----
+
+fn steal_db(db: &Database) {
+    db.connection()
+        .expect("conn")
+        .execute(
+            "UPDATE orchestration_leases SET owner_id = 'thief', owner_kind = 'desktop',
+                    epoch = epoch + 1, heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE name = 'orchestration'",
+            [],
+        )
+        .expect("steal");
+}
+
+fn stealing_hook(env: &Env) -> Arc<dyn Fn() + Send + Sync> {
+    let db = env.desktop_db.clone();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Arc::new(move || {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            steal_db(&db);
+        }
+    })
+}
+
+/// 心跳 1 h、轮询 1 h：两个周期都靠不上。
+fn slow_timings() -> HostTimings {
+    HostTimings {
+        heartbeat: Duration::from_secs(3600),
+        poll: Duration::from_secs(3600),
+        ..test_timings()
+    }
+}
+
+/// 端口绑上之后、发布之前被接管：不发布、不开门。
+#[tokio::test]
+async fn a_takeover_between_bind_and_publication_never_publishes() {
+    let env = Env::new();
+    let hooks = TermHooks {
+        after_bind: Some(stealing_hook(&env)),
+        ..TermHooks::default()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        slow_timings(),
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    let snapshot = until(&mut running.status, "term ended", |s| s.terms.len() == 1).await;
+    assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
+    assert!(env.manifest().is_none(), "never published");
+    assert!(port_is_free(env.port));
+    assert!(running.gate.enter().is_none(), "admission never opened");
+    stop(running).await;
+}
+
+/// 发布之后、开门之前被接管：退役刚发布的 manifest，不开门。
+#[tokio::test]
+async fn a_takeover_between_publication_and_admission_never_admits() {
+    let env = Env::new();
+    let hooks = TermHooks {
+        after_publish: Some(stealing_hook(&env)),
+        ..TermHooks::default()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        slow_timings(),
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    let snapshot = until(&mut running.status, "term ended", |s| s.terms.len() == 1).await;
+    assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
+    assert_eq!(env.manifest().expect("manifest")["lifecycle"], "stopped");
+    assert!(port_is_free(env.port));
+    assert!(running.gate.enter().is_none(), "admission never opened");
+    stop(running).await;
+}
+
+/// 续租失败本身就结束任期，不等下一个周期（这里周期是 1 h）。
+#[tokio::test]
+async fn a_failed_renewal_ends_the_term_without_waiting_for_a_poll() {
+    let env = Env::new();
+    let timings = HostTimings {
+        heartbeat: Duration::from_millis(50),
+        poll: Duration::from_secs(3600),
+        ..test_timings()
+    };
+    let mut running = spawn_with(&env, OrchestratorHostMode::Auto, timings);
+    let (_, port) = wait_hosting(&mut running.status).await;
+    steal(&env, "thief");
+    let snapshot = until(&mut running.status, "term ended", |s| s.terms.len() == 1).await;
+    assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
+    assert!(port_is_free(port));
     stop(running).await;
 }

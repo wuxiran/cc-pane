@@ -461,6 +461,9 @@ impl Supervisor {
         };
         let actual_port = bound.local_addr().map(|addr| addr.port()).unwrap_or(port);
         report.port = Some(actual_port);
+        if let Some(hook) = &self.ctx.hooks.after_bind {
+            hook();
+        }
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);
             return Some(self.end_unserved(report, heartbeat, ending, None).await);
@@ -479,6 +482,9 @@ impl Supervisor {
                 self.end_unserved(report, heartbeat, TermEnding::ManifestFailed, None)
                     .await,
             );
+        }
+        if let Some(hook) = &self.ctx.hooks.after_publish {
+            hook();
         }
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);

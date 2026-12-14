@@ -179,6 +179,15 @@ pub struct HostContext {
     pub probe: ForeignProbe,
     pub bind_host: BindHostResolver,
     pub pid: u32,
+    /// 测试在任期的两个窗口里插入动作（例如接管租约）；生产为空。
+    pub hooks: TermHooks,
+}
+
+/// 任期里两个容易漏核对的窗口：端口绑上之后、发布 manifest 之前；发布之后、开门之前。
+#[derive(Default, Clone)]
+pub struct TermHooks {
+    pub after_bind: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub after_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。重读失败时
@@ -304,6 +313,7 @@ pub fn start(
         }),
         bind_host: production_bind_host(workspaces),
         pid: std::process::id(),
+        hooks: TermHooks::default(),
     });
     let supervisor = Supervisor::new(ctx);
     let (done_tx, done) = oneshot::channel();

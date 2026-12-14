@@ -567,3 +567,45 @@ async fn a_term_heartbeat_renews_and_releases_its_fence() {
     let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
     assert!(row.owner_id.is_none() && !row.released_clean);
 }
+
+/// 释放只针对任期自己的 fence：即使同一个服务的缓存后来换成了更新的 epoch（例如别处
+/// 又用它申请了一次），旧任期的 clean 释放也不能碰新 epoch。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_term_release_ignores_a_newer_cached_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("data.db"));
+    let a = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        owner("a"),
+    ));
+    let first = grant_of(a.acquire().unwrap());
+    let heartbeat = TermHeartbeat::spawn(
+        a.clone(),
+        first.fence.clone(),
+        std::time::Duration::from_secs(3600),
+    );
+    // 本任期的租约被接管又 unclean 释放，然后同一个服务再申请：缓存换成新 epoch。
+    {
+        let conn = db.connection().unwrap();
+        conn.execute(
+            "UPDATE orchestration_leases SET owner_id = NULL, epoch = epoch + 1, released_clean = 0
+             WHERE name = ?1",
+            [ORCHESTRATION_LEASE_NAME],
+        )
+        .unwrap();
+    }
+    let newer = grant_of(a.acquire().unwrap());
+    assert!(newer.fence.epoch > first.fence.epoch);
+    assert_eq!(a.fence(), Some(newer.fence.clone()));
+
+    assert!(
+        !heartbeat.stop_and_release(true).await.unwrap(),
+        "the old term has nothing to release"
+    );
+    let row = LeaseRepository::new(db)
+        .read(ORCHESTRATION_LEASE_NAME)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.owner_id.as_deref(), Some("a"));
+    assert_eq!(row.epoch, newer.fence.epoch, "the newer epoch is untouched");
+}
