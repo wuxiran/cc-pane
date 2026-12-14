@@ -590,6 +590,12 @@ fn each_term_gets_a_fresh_state() {
     assert!(Arc::ptr_eq(&a.settings_service, &b.settings_service));
     // daemon 的端口实现：不应答前端查询，`DaemonSurfacePolicy` 不是桌面的 `AllLocal`。
     assert!(!a.ui.answers_queries());
+    assert!(
+        !a.host_surface.is_passthrough(),
+        "the daemon never takes the desktop's passthrough fast path"
+    );
+    assert!(!a.host_surface.policy().is_passthrough());
+    assert!(!a.host_surface.admission().is_passthrough());
     drop(first);
     drop(second);
 }

@@ -40,7 +40,7 @@ use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::host_ports::HostExtensions;
 use cc_panes_orchestrator::rest_rate_limit::RestRateLimiter;
 use cc_panes_orchestrator::service::dispatch_retry::RetryGate;
-use cc_panes_orchestrator::service::host_surface::{NoUiTools, Unavailable};
+use cc_panes_orchestrator::service::host_surface::{HostSurface, NoUiTools, Unavailable};
 use cc_panes_orchestrator::service::ports::{Late, LateServices};
 use cc_panes_orchestrator::service::transport_router::{build_router, BridgeSubRouters};
 use cc_panes_orchestrator::service::{AiPanelRegistry, AppState, StartLocks};
@@ -334,8 +334,12 @@ fn assemble(
         ui,
         notifier: Arc::new(DaemonNotifier),
         late_services,
-        surface_policy: Arc::new(DaemonSurfacePolicy),
-        admission: Arc::new(GateAdmission::new(gate)),
+        // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
+        // 桌面的快路径，每次调用都过策略表和在途闸门。
+        host_surface: HostSurface::new(
+            Arc::new(DaemonSurfacePolicy),
+            Arc::new(GateAdmission::new(gate)),
+        ),
         // S8b-3 换成经握手转发桌面的实现；在那之前 D 一律 `DESKTOP_NOT_RUNNING`。
         ui_tools: Arc::new(NoUiTools),
         // `DesktopLateServices`（bots / bot_mesh / heavy_job_gate）不放：用它们的工具在 D 里。
