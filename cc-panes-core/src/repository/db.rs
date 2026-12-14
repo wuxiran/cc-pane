@@ -39,6 +39,7 @@ struct Migration {
 /// V48 = workflows / workflow_stages / workflow_tasks（多阶段持久工作流，docs/114）
 /// V49 = mesh_peers（Bot 组网对端地址候选，docs/112 §5）
 /// V50 = usage 活跃度：usage_stats.turn_count + usage_model_stats + usage_sessions
+/// V51 = workflow_tasks.claim_generation / claimed_at（claim 世代 CAS 与陈旧判定，docs/121 3.1b）
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -1368,6 +1369,19 @@ const MIGRATIONS: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_usage_sessions_end_date ON usage_sessions(end_date);
         ",
     },
+    // V51：workflow claim 世代（docs/121 3.1b）。claim_generation 每次 claim / 续期 +1，
+    // 所有结算按它做 CAS；claimed_at 只用来判断陈旧。只加列，旧代码照常读写；
+    // 存量 claimed 行以 updated_at 作为 claimed_at（等同 3.1b 之前的取值）。
+    Migration {
+        version: 51,
+        description: "workflow task claim generation and claimed_at",
+        up_sql: "
+            ALTER TABLE workflow_tasks ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE workflow_tasks ADD COLUMN claimed_at TEXT;
+            UPDATE workflow_tasks SET claimed_at = updated_at
+             WHERE status = 'claimed' AND claimed_at IS NULL;
+        ",
+    },
 ];
 
 /// 数据库连接管理
@@ -2157,7 +2171,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50]);
+        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51]);
     }
 
     #[test]
@@ -2238,6 +2252,55 @@ mod tests {
             "issue_url must be unique"
         );
         Database::run_migrations(&conn).expect("v47 migration remains idempotent");
+    }
+
+    /// V51 adds the claim columns to a V50 database, backfills claimed_at for rows
+    /// already claimed, and replays safely over its own columns.
+    #[test]
+    fn migration_v51_adds_claim_generation_and_backfills_claimed_at() {
+        let db = Database::new_in_memory().unwrap();
+        let conn = db.connection().unwrap();
+        // Rebuild workflow tables as V48 created them, i.e. a V50 database.
+        conn.execute_batch(
+            "DROP TABLE workflow_tasks; DROP TABLE workflow_stages; DROP TABLE workflows;
+             DELETE FROM schema_migrations WHERE version = 51;",
+        )
+        .unwrap();
+        let v48 = MIGRATIONS.iter().find(|m| m.version == 48).unwrap();
+        conn.execute_batch(v48.up_sql).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workflow_tasks (workflow_id, stage_index, task_key, spec_json, pool,
+                status, updated_at)
+             VALUES ('wf', 0, 'claimed', '{}', 'claude', 'claimed', '2026-01-01T00:00:00+00:00'),
+                    ('wf', 0, 'pending', '{}', 'claude', 'pending', '2026-01-02T00:00:00+00:00');",
+        )
+        .unwrap();
+
+        for pass in 1..=2 {
+            if pass == 2 {
+                // Replay V51 over its own columns: each ALTER is skipped, nothing is lost.
+                conn.execute("DELETE FROM schema_migrations WHERE version = 51", [])
+                    .unwrap();
+            }
+            Database::run_migrations(&conn).unwrap_or_else(|e| panic!("pass {pass}: {e}"));
+            assert_eq!(
+                Database::get_current_version(&conn).unwrap(),
+                MIGRATIONS.last().unwrap().version
+            );
+            let read = |key: &str| -> (i64, Option<String>) {
+                conn.query_row(
+                    "SELECT claim_generation, claimed_at FROM workflow_tasks WHERE task_key = ?1",
+                    [key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                read("claimed"),
+                (0, Some("2026-01-01T00:00:00+00:00".to_string()))
+            );
+            assert_eq!(read("pending"), (0, None));
+        }
     }
 
     #[test]
