@@ -167,8 +167,21 @@ async fn write_admission_fails_closed_when_a_transition_is_queued() {
         .await
         .expect("admission does not queue behind the transition");
     let status = admitted.expect_err("fails closed");
-    assert!(matches!(status.access, FollowerAccess::ReadOnly(_)));
-    assert!(opened.access.try_write_now().is_err());
+    // 原因报「切换中」，不是「无法确认版本」（docs/123「第二轮之后仍留给 S10」）。
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::Switching)
+    );
+    assert_eq!(reason_label(ReadOnlyReason::Switching), "switching");
+    assert_eq!(
+        opened
+            .access
+            .try_write_now()
+            .map(|_| ())
+            .expect_err("background admission")
+            .access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::Switching)
+    );
     assert!(opened.access.background_gate()().is_none());
 
     drop(in_flight);

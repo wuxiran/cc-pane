@@ -218,6 +218,7 @@ fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
         output_mode: TerminalOutputMode::Emitter,
         acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
         db_access: Default::default(),
+        data_db_guard: Default::default(),
     };
     (state, root)
 }
@@ -803,16 +804,19 @@ async fn filesystem_routes_match_core_service_operations() {
 
 #[tokio::test]
 async fn fs_raw_route_returns_binary_bytes_with_content_type() {
-    let (_state, root) = test_state("filesystem-raw");
+    let (state, root) = test_state("filesystem-raw");
     let image = root.join("tiny.png");
     let bytes = [
         0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0x00, 0x00, 0x00,
     ];
     std::fs::write(&image, bytes).expect("write image");
 
-    let response = fs_read_raw_file(Query(FsPathQuery {
-        path: image.to_string_lossy().to_string(),
-    }))
+    let response = fs_read_raw_file(
+        State(state),
+        Query(FsPathQuery {
+            path: image.to_string_lossy().to_string(),
+        }),
+    )
     .await
     .expect("read raw")
     .into_response();
@@ -829,4 +833,169 @@ async fn fs_raw_route_returns_binary_bytes_with_content_type() {
         .await
         .expect("body bytes");
     assert_eq!(&body[..], &bytes);
+}
+
+/// 文件路由拒绝数据目录下的 data.db 系列文件（docs/123「第二轮之后仍留给 S10」）：
+/// 读、原始读、写、建、删、重命名、复制、移动都回 403，文件不变；内容搜索跳过它们。
+#[tokio::test]
+async fn fs_routes_refuse_the_data_db_files() {
+    let (mut state, root) = test_state("data-db-guard");
+    let data_dir = root.join("data");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    let db = data_dir.join("data.db");
+    std::fs::write(&db, "needle in the database").expect("db");
+    std::fs::write(data_dir.join("data.db-wal"), "needle in the wal").expect("wal");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).expect("project");
+    std::fs::write(project.join("notes.txt"), "needle in notes").expect("notes");
+    state.data_db_guard = crate::data_db_guard::DataDbGuard::new(&data_dir);
+
+    let db_str = db.to_string_lossy().to_string();
+    let forbidden = |result: Result<(), (StatusCode, String)>| {
+        let (status, message) = result.expect_err("refused");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{message}");
+        assert!(message.starts_with("PROTECTED_DATA_DB"), "{message}");
+    };
+
+    forbidden(
+        fs_read_file(
+            State(state.clone()),
+            Query(FsPathQuery {
+                path: db_str.clone(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_read_raw_file(
+            State(state.clone()),
+            Query(FsPathQuery {
+                path: data_dir.join("DATA.DB-WAL").to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_write_file(
+            State(state.clone()),
+            Json(FsWriteRequest {
+                path: db_str.clone(),
+                content: "overwritten".to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_create_file(
+            State(state.clone()),
+            Json(FsCreateRequest {
+                path: data_dir
+                    .join("data.db-journal")
+                    .to_string_lossy()
+                    .to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_delete_entry(
+            State(state.clone()),
+            Json(FsDeleteRequest {
+                path: data_dir.to_string_lossy().to_string(),
+                permanent: true,
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_rename_entry(
+            State(state.clone()),
+            Json(FsRenameRequest {
+                old_path: db_str.clone(),
+                new_name: "gone.db".to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    // 把数据目录里别的文件改名成 data.db-shm 也不行（会顶替 SQLite 的共享内存文件）。
+    let stray = data_dir.join("stray.txt");
+    std::fs::write(&stray, "stray").expect("stray");
+    forbidden(
+        fs_rename_entry(
+            State(state.clone()),
+            Json(FsRenameRequest {
+                old_path: stray.to_string_lossy().to_string(),
+                new_name: "data.db-shm".to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_copy_entry(
+            State(state.clone()),
+            Json(FsCopyMoveRequest {
+                src: db_str.clone(),
+                dest_dir: project.to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+    forbidden(
+        fs_move_entry(
+            State(state.clone()),
+            Json(FsCopyMoveRequest {
+                src: root.to_string_lossy().to_string(),
+                dest_dir: project.to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .map(|_| ()),
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&db).expect("db intact"),
+        "needle in the database"
+    );
+    assert!(!data_dir.join("data.db-journal").exists());
+    assert!(stray.exists());
+    assert!(!data_dir.join("data.db-shm").exists());
+    assert!(project.join("notes.txt").exists());
+    assert!(!project.join("data.db").exists());
+
+    // 内容搜索覆盖数据目录时只搜到普通文件。
+    let Json(found) = search_project_contents(
+        State(state.clone()),
+        Query(FsSearchQuery {
+            root: root.to_string_lossy().to_string(),
+            query: "needle".to_string(),
+            limit: None,
+        }),
+    )
+    .await
+    .expect("search");
+    let paths: Vec<_> = found.matches.iter().map(|m| m.path.as_str()).collect();
+    assert_eq!(paths, vec!["project/notes.txt"]);
+
+    // 数据目录里别的文件、别处同名的 data.db 照常可用。
+    let other_db = project.join("data.db");
+    std::fs::write(&other_db, "user's own sqlite file").expect("user db");
+    let Json(content) = fs_read_file(
+        State(state.clone()),
+        Query(FsPathQuery {
+            path: other_db.to_string_lossy().to_string(),
+        }),
+    )
+    .await
+    .expect("other data.db is readable");
+    assert_eq!(content.content, "user's own sqlite file");
+
+    let _ = std::fs::remove_dir_all(root);
 }

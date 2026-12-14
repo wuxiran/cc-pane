@@ -240,6 +240,37 @@ impl SpecRepository {
         Ok(rows > 0)
     }
 
+    /// 在一个事务里删除 Spec 记录和它关联的 Todo（含子任务），返回删掉的那一行。
+    /// 关联的 `todo_id` 在事务里读，和删除的是同一份数据。行不存在时返回 `Ok(None)`、什么都不删。
+    /// 任何一步失败都回滚：记录和 Todo 一起留着。
+    pub fn delete_with_todo(&self, id: &str) -> Result<Option<SpecEntry>, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Failed to delete spec: {}", e))?;
+        let entry = tx
+            .query_row(
+                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                 FROM specs WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok(Self::row_to_entry(row)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query spec: {}", e))?;
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        if let Some(todo_id) = entry.todo_id.as_deref() {
+            crate::repository::TodoRepository::delete_on(&tx, todo_id)
+                .map_err(|e| format!("Failed to delete spec todo: {}", e))?;
+        }
+        tx.execute("DELETE FROM specs WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| format!("Failed to delete spec: {}", e))?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit spec deletion: {}", e))?;
+        Ok(Some(entry))
+    }
+
     /// 行映射
     fn row_to_entry(row: &rusqlite::Row) -> SpecEntry {
         let status_str: String = row.get(4).unwrap_or_default();

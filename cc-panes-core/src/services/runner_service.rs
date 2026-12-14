@@ -249,6 +249,10 @@ impl RunnerService {
     }
 
     /// 杀掉 instance 的根进程树（委托 ProcessMonitorService）
+    ///
+    /// 进程不能「先记录后杀」，所以顺序是先杀、再记录。记录失败时返回错误（进程已死、
+    /// 库里仍是运行中）；下一次对账把它补成已退出：`refresh_port_claims`、再点一次
+    /// kill（根进程已不在时直接对账），或会话退出时的 `mark_exited_by_session`。
     pub fn kill_instance(&self, instance_id: &str) -> Result<bool, String> {
         let inst = self
             .repo
@@ -259,9 +263,47 @@ impl RunnerService {
             .kill_process(inst.root_pid)
             .map_err(|e| e.to_string())?;
         if killed {
-            self.mark_instance_exited(instance_id, None, RunnerInstanceStatus::Exited)?;
+            self.mark_instance_exited(instance_id, None, RunnerInstanceStatus::Exited)
+                .map_err(|e| {
+                    format!(
+                        "Runner instance {instance_id} was killed but could not be marked exited \
+                         (the next port refresh reconciles it): {e}"
+                    )
+                })?;
+        } else if inst.status == RunnerInstanceStatus::Running {
+            self.reconcile_if_root_gone(&inst)?;
         }
         Ok(killed)
+    }
+
+    /// 对账：本机 instance 的根进程已经不在了（被杀后记录失败、或没有会话 hook 报退出），
+    /// 库里却还是运行中——清掉端口登记并标成已退出。返回是否做了对账。
+    /// 只认 `local`：wsl / ssh 的 `root_pid` 不一定是本机进程号，本机查不到不代表它退出了。
+    fn reconcile_if_root_gone(&self, inst: &RunnerInstance) -> Result<bool, String> {
+        if inst.runtime_kind != "local" || self.local_process_alive(inst.root_pid) {
+            return Ok(false);
+        }
+        self.repo.replace_port_claims_for_instance(&inst.id, &[])?;
+        self.mark_instance_exited(&inst.id, None, RunnerInstanceStatus::Exited)?;
+        debug!(
+            instance_id = inst.id,
+            root_pid = inst.root_pid,
+            "runner instance reconciled as exited"
+        );
+        Ok(true)
+    }
+
+    /// 本机进程是否还活着（僵尸算已退出）。
+    fn local_process_alive(&self, pid: u32) -> bool {
+        let pid = Pid::from_u32(pid);
+        let mut sys = self.sys.lock();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        sys.process(pid)
+            .is_some_and(|process| process.status() != sysinfo::ProcessStatus::Zombie)
     }
 
     pub fn list_active_instances(
@@ -292,6 +334,9 @@ impl RunnerService {
             .get_instance(instance_id)?
             .ok_or_else(|| format!("RunnerInstance not found: {}", instance_id))?;
         if inst.status != RunnerInstanceStatus::Running {
+            return Ok(Vec::new());
+        }
+        if self.reconcile_if_root_gone(&inst)? {
             return Ok(Vec::new());
         }
 
@@ -754,5 +799,151 @@ mod tests {
             port
         );
         drop(listener);
+    }
+
+    // ===== kill 之后记录失败的对账（docs/123「留给 S10」） =====
+
+    fn make_service_with_db() -> (RunnerService, Arc<Database>) {
+        let db = Arc::new(Database::new_in_memory().expect("db"));
+        let repo = Arc::new(RunnerRepository::new(db.clone()));
+        let monitor = Arc::new(ProcessMonitorService::new());
+        (RunnerService::new(repo, monitor), db)
+    }
+
+    fn block_instance_updates(db: &Database, blocked: bool) {
+        let sql = if blocked {
+            "CREATE TRIGGER block_runner_updates BEFORE UPDATE ON runner_instances \
+             BEGIN SELECT RAISE(ABORT, 'runner_instances is not writable'); END;"
+        } else {
+            "DROP TRIGGER block_runner_updates;"
+        };
+        db.connection()
+            .expect("conn")
+            .execute_batch(sql)
+            .expect("trigger");
+    }
+
+    #[cfg(unix)]
+    fn spawn_sleeper() -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep")
+    }
+
+    /// 杀掉之后记录失败：返回错误（不是成功），下一次端口刷新把它对账成已退出。
+    #[cfg(unix)]
+    #[test]
+    fn kill_whose_record_fails_errors_and_the_next_refresh_marks_it_exited() {
+        let (svc, db) = make_service_with_db();
+        let mut child = spawn_sleeper();
+        let inst = svc
+            .register_instance(
+                None,
+                "/proj",
+                None,
+                None,
+                child.id(),
+                "local",
+                "sleep 30",
+                "/proj",
+            )
+            .expect("register");
+
+        block_instance_updates(&db, true);
+        let error = svc
+            .kill_instance(&inst.id)
+            .expect_err("a failed exit record must not report success");
+        assert!(error.contains("could not be marked exited"), "{error}");
+        child.wait().expect("reap killed child");
+        assert_eq!(
+            svc.repo.get_instance(&inst.id).unwrap().unwrap().status,
+            RunnerInstanceStatus::Running,
+            "the record step failed, so the row is still running"
+        );
+
+        block_instance_updates(&db, false);
+        let claims = svc.refresh_port_claims(&inst.id).expect("refresh");
+        assert!(claims.is_empty());
+        let after = svc.repo.get_instance(&inst.id).unwrap().unwrap();
+        assert_eq!(after.status, RunnerInstanceStatus::Exited);
+        assert!(after.exited_at.is_some());
+        assert!(svc.list_active_instances(None).unwrap().is_empty());
+    }
+
+    /// 同样的失败之后，再点一次 kill 也会对账（进程已不在 → 标成已退出）。
+    #[cfg(unix)]
+    #[test]
+    fn retrying_kill_after_a_failed_record_reconciles_the_instance() {
+        let (svc, db) = make_service_with_db();
+        let mut child = spawn_sleeper();
+        let inst = svc
+            .register_instance(
+                None,
+                "/proj",
+                None,
+                None,
+                child.id(),
+                "local",
+                "sleep 30",
+                "/proj",
+            )
+            .expect("register");
+
+        block_instance_updates(&db, true);
+        svc.kill_instance(&inst.id).expect_err("record fails");
+        child.wait().expect("reap killed child");
+        block_instance_updates(&db, false);
+
+        assert!(
+            !svc.kill_instance(&inst.id).expect("retry"),
+            "nothing left to kill"
+        );
+        assert_eq!(
+            svc.repo.get_instance(&inst.id).unwrap().unwrap().status,
+            RunnerInstanceStatus::Exited
+        );
+    }
+
+    /// 对账只认本机：ssh / wsl 的 root_pid 不是本机进程号，本机查不到不代表退出。
+    #[cfg(unix)]
+    #[test]
+    fn refresh_does_not_reconcile_remote_instances() {
+        let (svc, _db) = make_service_with_db();
+        let mut child = spawn_sleeper();
+        let pid = child.id();
+        child.kill().expect("kill");
+        child.wait().expect("reap");
+        let inst = svc
+            .register_instance(None, "/proj", None, None, pid, "ssh", "remote dev", "/proj")
+            .expect("register");
+        svc.refresh_port_claims(&inst.id).expect("refresh");
+        assert_eq!(
+            svc.repo.get_instance(&inst.id).unwrap().unwrap().status,
+            RunnerInstanceStatus::Running
+        );
+    }
+
+    /// 根进程还活着时刷新不动记录。
+    #[test]
+    fn refresh_keeps_a_live_instance_running() {
+        let (svc, _db) = make_service_with_db();
+        let inst = svc
+            .register_instance(
+                None,
+                "/proj",
+                None,
+                None,
+                std::process::id(),
+                "local",
+                "self",
+                "/proj",
+            )
+            .expect("register");
+        svc.refresh_port_claims(&inst.id).expect("refresh");
+        assert_eq!(
+            svc.repo.get_instance(&inst.id).unwrap().unwrap().status,
+            RunnerInstanceStatus::Running
+        );
     }
 }

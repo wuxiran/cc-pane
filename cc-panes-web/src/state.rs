@@ -71,6 +71,8 @@ pub struct AppState {
     pub acp_host: Arc<crate::routes::acp::AcpHost>,
     /// data.db 写入门控（docs/123 S2b）。migrate 模式、测试为不受限。
     pub db_access: crate::db_access::DbAccess,
+    /// 文件类路由拒绝数据目录下的 data.db 系列文件（docs/123 S10 前置）。测试默认不保护。
+    pub data_db_guard: crate::data_db_guard::DataDbGuard,
 }
 
 #[cfg(test)]
