@@ -92,7 +92,11 @@ pub async fn run_driver(
                 continue;
             }
             let announce = state.recovered.remove(&id);
-            advance_announcing(&driver, &id, announce).await;
+            if !advance_announcing(&driver, &id, announce).await {
+                // A failed pass changed nothing that would bring it back (the
+                // rescan only lists the newest workflows): retry on the next tick.
+                state.deferred.insert(id);
+            }
             while let Ok(id) = rx.try_recv() {
                 state.pending.insert(id);
             }
@@ -186,18 +190,19 @@ pub async fn advance_one(driver: &WorkflowDriver, id: &str) {
     advance_announcing(driver, id, false).await;
 }
 
-/// One pass. `announce` forces a single `workflow-changed` (recovery already
-/// changed the workflow), folded into the pass's own announcement.
-async fn advance_announcing(driver: &WorkflowDriver, id: &str, announce: bool) {
+/// One pass; `false` when it failed and should be retried. `announce` forces a
+/// single `workflow-changed` (recovery already changed the workflow), folded into
+/// the pass's own announcement.
+async fn advance_announcing(driver: &WorkflowDriver, id: &str, announce: bool) -> bool {
     let outcome = match driver.workflows.advance(id, &driver.bindings) {
         Ok(Some(outcome)) => outcome,
-        Ok(None) => return,
+        Ok(None) => return true,
         Err(error) => {
-            warn!(workflow_id = %id, %error, "[workflow] advance failed");
+            warn!(workflow_id = %id, %error, "[workflow] advance failed; retrying on the next tick");
             if announce {
                 emit_changed(driver, id);
             }
-            return;
+            return false;
         }
     };
     if let Some(index) = outcome.entered_approval {
@@ -213,6 +218,7 @@ async fn advance_announcing(driver: &WorkflowDriver, id: &str, announce: bool) {
     if changed {
         emit_changed(driver, id);
     }
+    true
 }
 
 async fn dispatch_job(driver: &WorkflowDriver, mut job: DispatchJob) {

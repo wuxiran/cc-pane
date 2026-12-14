@@ -1345,3 +1345,69 @@ async fn wake_ups_deferred_by_a_hold_are_requeued_when_it_clears() {
     .await;
     stop(cancel, handle).await;
 }
+
+/// Round 4 item 3: a pass that fails (here a transient claim error, fully
+/// unwound, nothing persisted) is retried on the next tick, even for a workflow
+/// the rescan of the 200 newest no longer lists.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pass_is_retried_on_the_next_tick() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Old",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    // Stage already running and the task back to pending: the next pass saves
+    // nothing, so a failure there leaves updated_at untouched.
+    let job = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    WorkflowRepository::new(f.db.clone())
+        .settle_claim(
+            &wf,
+            0,
+            "x",
+            job.claim_generation,
+            WorkflowTaskStatus::Pending,
+            None,
+            None,
+        )
+        .unwrap();
+    // 200 newer workflows that stay active (waiting for approval).
+    for index in 0..200 {
+        f.create(
+            true,
+            &format!("filler {index}"),
+            json!({ "stages": [{ "key": "g", "requiresApproval": true,
+                "tasks": [{ "key": "t", "prompt": "t" }] }] }),
+        );
+    }
+    f.db.connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE workflows SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = '{wf}';
+             CREATE TRIGGER no_claim BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.workflow_id = '{wf}' AND NEW.status = 'claimed'
+             BEGIN SELECT RAISE(ABORT, 'transient'); END;"
+        ))
+        .unwrap();
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.driver.workflows.wake(&wf);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Pending);
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER no_claim;")
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(58)).await; // first tick at t = 60 s
+    eventually("retried after the tick", || f.dispatched() == ["s.x"]).await;
+    stop(cancel, handle).await;
+}

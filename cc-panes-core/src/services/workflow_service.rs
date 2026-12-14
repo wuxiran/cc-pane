@@ -538,13 +538,47 @@ impl WorkflowService {
             };
             return self.apply_recovery(claim, recovery);
         }
-        let receipt = bindings.find_workflow_receipt(
+        let mut candidates = bindings.find_workflow_receipts(
             WORKFLOW_TASK_METADATA_KEY,
             &claim.workflow_id,
             claim.stage_index,
             &claim.task_key,
             claim.generation,
         )?;
+        if candidates.len() > 1 {
+            // Never guess: adopting the wrong one or releasing could duplicate the
+            // task. The workflow stays held (incomplete) until a human resolves it.
+            let ids: Vec<&str> = candidates
+                .iter()
+                .map(|binding| binding.id.as_str())
+                .collect();
+            return Err(AppError::from(format!(
+                "ambiguous receipts for workflow '{}' task '{}' (stage {}): {ids:?}; \
+                 resolve by hand (remove the wrong binding's workflowTask metadata)",
+                claim.workflow_id, claim.task_key, claim.stage_index
+            )));
+        }
+        let receipt = candidates.pop();
+        if let Some(found) = &receipt {
+            // Pin the legacy receipt before settling: if settling fails and the
+            // binding's metadata is later replaced, the next pass still knows it.
+            let pinned = self
+                .repo
+                .bind_receipt(
+                    &claim.workflow_id,
+                    claim.stage_index,
+                    &claim.task_key,
+                    claim.generation,
+                    &found.id,
+                )
+                .map_err(AppError::from)?;
+            if !pinned {
+                return Err(AppError::from(format!(
+                    "claim of workflow '{}' task '{}' changed while recording its receipt",
+                    claim.workflow_id, claim.task_key
+                )));
+            }
+        }
         self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age))
     }
 

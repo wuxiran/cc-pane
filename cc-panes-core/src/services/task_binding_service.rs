@@ -135,16 +135,16 @@ impl TaskBindingService {
         Ok(self.repo.get(id)?)
     }
 
-    /// 按 metadata 回指找工作流任务的回执绑定（docs/121 3.1b）
-    pub fn find_workflow_receipt(
+    /// 按 metadata 回指找工作流任务的回执候选（docs/121 3.1b，最多 2 个；多于 1 个即有歧义）
+    pub fn find_workflow_receipts(
         &self,
         pointer_key: &str,
         workflow_id: &str,
         stage_index: u32,
         task_key: &str,
         generation: i64,
-    ) -> AppResult<Option<TaskBinding>> {
-        Ok(self.repo.find_workflow_receipt(
+    ) -> AppResult<Vec<TaskBinding>> {
+        Ok(self.repo.find_workflow_receipts(
             pointer_key,
             workflow_id,
             stage_index,

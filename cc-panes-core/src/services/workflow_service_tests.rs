@@ -891,9 +891,9 @@ fn legacy_receipt_lookup_requires_provenance() {
 }
 
 /// Round 3 item 2: a binding outside the workflow counts when its own dispatch
-/// envelope names it; a newer sessionless duplicate does not hide a live one.
+/// envelope names it.
 #[test]
-fn legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live() {
+fn legacy_receipt_lookup_accepts_its_own_envelope() {
     let f = fixture();
     let parent = binding(&f, None, None);
     create(
@@ -921,7 +921,6 @@ fn legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live() {
             },
         )
         .unwrap();
-    binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
 
     f.workflows
         .recover_claims(&f.bindings, RecoveryMode::Shared)
@@ -929,6 +928,170 @@ fn legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live() {
     let task = task_of(&f, &parent.id, "x");
     assert_eq!(task.status, WorkflowTaskStatus::Running);
     assert_eq!(task.binding_id.as_deref(), Some(receipt.id.as_str()));
+}
+
+/// Round 4 item 2: a sibling under the same workflow that copied the receipt
+/// metadata, but whose own envelope names another binding, is not a candidate.
+#[test]
+fn a_sibling_whose_envelope_names_another_binding_is_not_a_receipt() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+    let mut own = job.receipt_metadata();
+    own["dispatchEnvelope"] = json!({ "bindingId": receipt.id });
+    f.bindings
+        .update(
+            &receipt.id,
+            UpdateTaskBindingRequest {
+                metadata: Some(own),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let sibling = binding(&f, Some(&parent.id), None);
+    let mut copied = job.receipt_metadata();
+    copied["dispatchEnvelope"] = json!({ "bindingId": receipt.id });
+    f.bindings
+        .update(
+            &sibling.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-sibling".into()),
+                metadata: Some(copied),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(report.settled, [parent.id.as_str()]);
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Failed, "{task:?}");
+    assert_eq!(task.binding_id.as_deref(), Some(receipt.id.as_str()));
+}
+
+/// Round 4 item 2: two equally plausible receipts are ambiguous. Recovery neither
+/// adopts nor releases, even on exclusive startup; the workflow stays held.
+#[test]
+fn ambiguous_legacy_receipts_hold_the_workflow() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let first = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+    with_session(&f, &first.id);
+    binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+
+    for mode in [RecoveryMode::ExclusiveStartup, RecoveryMode::Shared] {
+        let report = f.workflows.recover_claims(&f.bindings, mode).unwrap();
+        assert!(report.settled.is_empty(), "{report:?}");
+        assert_eq!(report.incomplete, [parent.id.as_str()]);
+        let task = task_of(&f, &parent.id, "x");
+        assert_eq!(task.status, WorkflowTaskStatus::Claimed);
+        assert!(task.binding_id.is_none());
+    }
+    let stale = Utc::now() + chrono::Duration::minutes(11);
+    let report = f
+        .workflows
+        .recover_claims_at(&f.bindings, stale, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(report.incomplete, [parent.id.as_str()]);
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Claimed
+    );
+}
+
+/// Round 4 item 1 (Codex repro): a V50 claim whose live child is found through
+/// metadata, settling fails, then an update replaces the metadata. The receipt
+/// was pinned before settling, so a later stale pass adopts it instead of
+/// releasing the claim for a second launch.
+#[test]
+fn a_legacy_receipt_is_pinned_before_settling() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    // V50 pointer: no claim generation.
+    let legacy = json!({"workflowTask": {
+        "workflowId": job.workflow_id, "stageIndex": job.stage_index, "taskKey": job.task_key
+    }});
+    let child = binding(&f, Some(&parent.id), Some(legacy));
+    with_session(&f, &child.id);
+    f.db.connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_settle BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.task_key = 'x' AND NEW.status <> 'claimed'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(report.incomplete, [parent.id.as_str()]);
+    f.bindings
+        .update(
+            &child.id,
+            UpdateTaskBindingRequest {
+                metadata: Some(json!({"replaced": true})),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER no_settle;")
+        .unwrap();
+
+    let stale = Utc::now() + chrono::Duration::minutes(11);
+    let report = f
+        .workflows
+        .recover_claims_at(&f.bindings, stale, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(report.settled, [parent.id.as_str()]);
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(
+        task.status,
+        WorkflowTaskStatus::Running,
+        "released: {task:?}"
+    );
+    assert_eq!(task.binding_id.as_deref(), Some(child.id.as_str()));
 }
 
 /// Round 3 item 1 (Codex repro): the launch was recorded, settling it failed

@@ -110,16 +110,17 @@ impl TaskBindingRepository {
     /// Provenance is required: the binding is a child of the workflow, or its own
     /// dispatch envelope names it. Numbers must be JSON integers, and a pointer
     /// that carries a claim generation must carry this one. One query, so a
-    /// concurrent delete cannot shift a match out of view. With several matches a
-    /// binding with a session wins, then the newest.
-    pub fn find_workflow_receipt(
+    /// concurrent delete cannot shift a match out of view. A binding whose own
+    /// dispatch envelope names a different binding is never a candidate. Returns
+    /// at most two candidates; more than one means the receipt is ambiguous.
+    pub fn find_workflow_receipts(
         &self,
         pointer_key: &str,
         workflow_id: &str,
         stage_index: u32,
         task_key: &str,
         generation: i64,
-    ) -> Result<Option<TaskBinding>, String> {
+    ) -> Result<Vec<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
         let sql = format!(
             "WITH b AS (
@@ -133,26 +134,31 @@ impl TaskBindingRepository {
                AND json_extract(m, ?5) = ?6
                AND (json_type(m, ?7) IS NULL
                     OR (json_type(m, ?7) = 'integer' AND json_extract(m, ?7) = ?8))
+               AND (json_type(m, '$.dispatchEnvelope.bindingId') IS NULL
+                    OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
                AND (parent_id = ?2 OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
-             ORDER BY (session_id IS NOT NULL AND session_id <> '') DESC, created_at DESC, rid DESC
-             LIMIT 1"
+             ORDER BY created_at, rid
+             LIMIT 2"
         );
-        conn.query_row(
-            &sql,
-            params![
-                format!("$.{pointer_key}.workflowId"),
-                workflow_id,
-                format!("$.{pointer_key}.stageIndex"),
-                i64::from(stage_index),
-                format!("$.{pointer_key}.taskKey"),
-                task_key,
-                format!("$.{pointer_key}.claimGeneration"),
-                generation
-            ],
-            Self::row_to_binding,
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let candidates = statement
+            .query_map(
+                params![
+                    format!("$.{pointer_key}.workflowId"),
+                    workflow_id,
+                    format!("$.{pointer_key}.stageIndex"),
+                    i64::from(stage_index),
+                    format!("$.{pointer_key}.taskKey"),
+                    task_key,
+                    format!("$.{pointer_key}.claimGeneration"),
+                    generation
+                ],
+                Self::row_to_binding,
+            )
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(candidates)
     }
 
     pub fn find_leader_by_plan(
