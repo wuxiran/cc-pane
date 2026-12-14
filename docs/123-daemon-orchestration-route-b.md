@@ -1630,12 +1630,12 @@ S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONN
 
 #### 测试
 
-| 测试 | 基线 `1371e7a8` | 复审前 | 复审修复后（已合入 dev `5122ec21`） | 第二轮修复后 |
-|---|---|---|---|---|
-| `cargo test -p cc-panes-web` | 249 | 281 | 287（+6：URI 记忆库、放弃的切换、4 个许可范围） | 290（+3：Unix 不开文件、准入不排队、后台许可挡切换） |
-| `cc-panes-core` lib | 2689（+1 已知失败） | 2702（+1 已知失败：`macos_privacy::spawned_child_inherits_our_responsibility`） | 2734（+1 同一已知失败；含 #262 带来的测试和本次 2 个） | 2739（+5：Pi 绑定 / 索引写各自取许可、用量扫描、flush、许可持有令牌；+1 同一已知失败） |
-| `cc-panes-core` `tests/it` | 175 | 175 | 175 | 175 |
-| `cargo test -p cc-panes --lib` | 1215 | 1215（src-tauri 无改动，golden 随之字节相同） | 1222（增量全部来自 #261；src-tauri 与 dev 无差异） | 1222 |
+| 测试 | 基线 `1371e7a8` | 复审前 | 复审修复后（已合入 dev `5122ec21`） | 第二轮修复后 | 第三轮修复后（已合入 #263） |
+|---|---|---|---|---|---|
+| `cargo test -p cc-panes-web` | 249 | 281 | 287（+6：URI 记忆库、放弃的切换、4 个许可范围） | 290（+3：Unix 不开文件、准入不排队、后台许可挡切换） | 290 |
+| `cc-panes-core` lib | 2689（+1 已知失败） | 2702（+1 已知失败：`macos_privacy::spawned_child_inherits_our_responsibility`） | 2734（+1 同一已知失败；含 #262 带来的测试和本次 2 个） | 2739（+5：Pi 绑定 / 索引写各自取许可、用量扫描、flush、许可持有令牌；+1 同一已知失败） | 2742（+2 本轮，其余来自 #263；+1 同一已知失败） |
+| `cc-panes-core` `tests/it` | 175 | 175 | 175 | 175 | 175 |
+| `cargo test -p cc-panes --lib` | 1215 | 1215（src-tauri 无改动，golden 随之字节相同） | 1222（增量全部来自 #261；src-tauri 与 dev 无差异） | 1222 | 1226（增量来自 #263；src-tauri 与 dev 无差异） |
 
 - web 新增 32 个：`route_policy_tests.rs` 6 个（表与源码双向一致、只在扫描清单里注册路由、扫描器解析链式方法、精确分类与 deny-by-default、GET 全是 Read、`src/routes/` 新文件必须登记）；`db_open_tests.rs` 10 个（旧库不迁移且只读、窗口内经普通仓储可写、不建缺失的库、migrate 模式是旧行为、drvfs 拒绝、`:memory:` / URI / 相对路径拒绝、打开的文件核对、记忆库别名（同路径 / 符号链接 / 硬链接）、模式解析、标记只认 `1`）；`db_access_tests.rs` 8 个（桌面迁移后不重启即可写、写请求重查过期的只读缓存、**切换等在途写请求**、权限不变的重查不等、不受限不门控、拒绝 follower 库、健康字段、文件不可写时只读）；`routes/db_read_only_tests.rs` 5 个（**每一条** `DbWrite` 路由只读时 503、spec 删 / 归档 / 改内容无文件副作用、`WriteAllowed` 照常、迁移后恢复、`/api/health`）；`terminal.rs` 1 个（#1、#2）；`main.rs` 2 个（`--db-mode` 解析、随附判定与回退开关）。
 - core 新增 13 个：`db_companion_tests.rs` 6 个、`background_write_gate` 1 个、`usage_stats_flush_tests.rs` 5 个、`session_index_service::background_gate_tests` 1 个。
@@ -1714,12 +1714,26 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 - 文件类路由（文件浏览、读文件、历史快照等）若被用户指向 data.db 本身，同样会在本进程里开关 data.db 的 fd、丢掉 SQLite 锁。这些是用户主动操作的通用文件路由，不在随附打开路径上，本步没有拦。S10 可以让它们拒绝数据目录下的 `data.db*`。
 - `begin_write` 在切换进行中报的原因是 `verificationFailed`（`ReadOnlyReason` 没有「切换中」这一项）；客户端拿到 503 后重试即可。
 
+#### Codex S2b 第三轮复审（2026-12-14）与修复
+
+第二轮的 CRITICAL（Unix 不开 data.db 的 fd）和 MEDIUM（准入不排队）确认关闭；没有发现桌面回退、flush 增量丢失或锁顺序反转。先 `--no-ff` 合入 `origin/dev/v0.13.10`（#263 启动统一），无冲突。剩下的两处都在 `usage_stats_service.rs`：
+
+| 级别 | 问题 | 修复 | 测试 |
+|---|---|---|---|
+| HIGH | 用量扫描在 `resolve_session_workspace()` **之前**就取了许可；Codex、Pi / OMP 的归属要重新打开并解析会话文件，慢文件系统会在持许可期间挡住只读切换 | 归属工作空间和三份聚合（按日、按模型、会话记录）都在取许可之前算完，许可只包住 `replace_file_usage` / `delete_jsonl_stats` 和 `upsert_scan_state` 两次写 | `flush_tests::usage_scan_resolves_the_workspace_before_taking_the_permit`：gate 在发许可的那一刻删掉 Codex 会话文件；先归属的实现读得到 `session_meta`，行落在启动历史里的工作空间 `ws-a`；先取许可的实现退回文件名作会话 id，落到全局工作空间 |
+| MEDIUM | 算法版本要重置、却拿不到许可时，`ensure_scan_algo_version()` 不告诉调用方，扫描带着旧的 `scan_state` 继续：本该重算的文件会因为 mtime + size 没变被跳过 | `ensure_scan_algo_version()` 返回 `bool`，需要重置却被暂停时为 `false`，`refresh_usage_stats_from_cache` 整轮停下（返回 `Ok`，与 flush 暂停一致：暂停不是错误）。读版本失败、清空失败仍按原来的行为继续扫 | `flush_tests::deferred_algo_reset_stops_the_whole_scan`：gate 只拒绝第一次（重置），之后照常发许可；整轮只问了一次 gate，`usage_stats` 和 `usage_scan_state` 都是空的 |
+
+变异检查（3 个，全部被杀）：
+- 在归属之前先取一次许可。
+- 重置被暂停后仍继续扫描。
+- 重置被暂停时 `ensure_scan_algo_version()` 报「没问题」。
+
 #### 门禁
 
 `CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-web`：
 
 - `cargo clippy -p cc-panes-web -p cc-panes-core -p cc-panes -p cc-panes-orchestrator -- -D warnings`：通过。
-- `--all-targets --keep-going`：错误集合（lint 文本 + 文件）与基线 `1371e7a8`（在 `git archive` 导出的干净副本上测）逐条相同，42 条，都是既有的。复审修复后（合入 dev 之后）、第二轮修复后各重跑一次，仍逐条相同。
+- `--all-targets --keep-going`：错误集合（lint 文本 + 文件）与基线 `1371e7a8`（在 `git archive` 导出的干净副本上测）逐条相同，42 条，都是既有的。复审修复后（合入 dev 之后）、第二轮、第三轮修复后（合入 #263 之后）各重跑一次，仍逐条相同。
 - `cargo fmt --all --check`：通过。
 - 生产代码没有新增 `std::thread::spawn`（`main.rs` 测试里那一处是既有的，在 42 条基线里）；core、web 不依赖 tauri；src-tauri 没有改动，桌面行为不变（core 的新入口桌面都不调用；共用的行为变化只有两处：`flush_pending` 写失败时不再丢增量；`sync_tasks` 回收打勾失败时报错、不重写文件）。
 
