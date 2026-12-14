@@ -24,7 +24,7 @@ mod clipboard_commands;
 mod codex_desktop_commands;
 pub use codex_desktop_commands::*;
 mod dsh_commands;
-pub(crate) mod dsh_workspace_sync;
+pub(crate) use cc_panes_orchestrator::dsh_workspace_sync;
 mod filesystem_commands;
 mod git_commands;
 mod github_commands;

@@ -2,10 +2,10 @@
 //! 惰性解析器的 Tauri 构造（[`FromTauri`]）、[`DesktopLateServices`] 与 src-tauri 服务对
 //! `host_ports` 窄端口的实现。宿主无关的端口定义（trait、`events`、`FrontendQuery`、`Late`、
 //! `LateServices`）在 `ports_shared.rs`，这里原样 re-export，`ports::X` 路径不变。
-pub(crate) use super::ports_shared::*;
 use super::*;
 use crate::services::NotificationTriggerResult;
 use cc_panes_orchestrator::host_ports;
+pub(crate) use cc_panes_orchestrator::service::ports::*;
 
 /// 从 Tauri 托管状态构造惰性解析器（原 `Late::from_tauri` / `LateServices::from_tauri`
 /// 固有方法；`Late` / `LateServices` 宿主无关，Tauri 构造改成扩展 trait，调用写法不变）。

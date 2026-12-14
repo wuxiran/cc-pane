@@ -257,6 +257,9 @@ fn production_source_is_free_of_desktop_dependencies() {
         "mcp.rs",
         "mcp/params_session.rs",
         "launch_spec.rs",
+        "service.rs",
+        "service/transport/router.rs",
+        "service/workflow_tools.rs",
     ] {
         assert!(
             production_files.contains(&canonical(&src_dir().join(expected))),

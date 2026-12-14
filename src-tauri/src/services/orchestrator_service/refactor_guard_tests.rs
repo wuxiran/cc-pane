@@ -95,28 +95,8 @@ fn scanned_tree_covers_declared_modules_only() {
     assert_eq!(files[0], "src/services/orchestrator_service.rs");
     for expected in [
         "src/services/orchestrator_service/lifecycle.rs",
-        "src/services/orchestrator_service/ui/ai_panel.rs",
         "src/services/orchestrator_service/ui/browser_tools.rs",
-        "src/services/orchestrator_service/admin/runner_tools.rs",
-        "src/services/orchestrator_service/admin/cursor_bridge_tools.rs",
-        "src/services/orchestrator_service/transport/router.rs",
-        "src/services/orchestrator_service/transport/auth.rs",
-        "src/services/orchestrator_service/transport/rest_launch.rs",
-        "src/services/orchestrator_service/transport/rest_sessions.rs",
-        "src/services/orchestrator_service/transport/rest_hooks.rs",
-        "src/services/orchestrator_service/transport/rest_memory.rs",
-        "src/services/orchestrator_service/transport/rest_plan.rs",
-        "src/services/orchestrator_service/collaboration/binding_tools.rs",
-        "src/services/orchestrator_service/collaboration/plan_tools.rs",
-        "src/services/orchestrator_service/dispatch/dispatch.rs",
-        "src/services/orchestrator_service/session/launch.rs",
-        "src/services/orchestrator_service/session/launch_prompt.rs",
-        "src/services/orchestrator_service/session/launch_ports.rs",
         "src/services/orchestrator_service/hooks/transition_listeners.rs",
-        "src/services/orchestrator_service/context.rs",
-        "src/services/orchestrator_service/session/launch_service.rs",
-        "src/services/orchestrator_service/session/launch_spec.rs",
-        "src/services/orchestrator_service/workflow_tools.rs",
     ] {
         assert!(
             files.iter().any(|f| f == expected),
@@ -141,6 +121,27 @@ fn scanned_tree_covers_declared_modules_only() {
         "cc-panes-orchestrator/src/launch_spec.rs",
         "cc-panes-orchestrator/src/transport/rest_launch.rs",
         "cc-panes-orchestrator/src/auth.rs",
+        // S6 第三片：McpToolHandler、工具、REST handler 与 build_router。
+        "cc-panes-orchestrator/src/service/ui/ai_panel.rs",
+        "cc-panes-orchestrator/src/service/admin/runner_tools.rs",
+        "cc-panes-orchestrator/src/service/admin/cursor_bridge_tools.rs",
+        "cc-panes-orchestrator/src/service/transport/router.rs",
+        "cc-panes-orchestrator/src/service/transport/auth.rs",
+        "cc-panes-orchestrator/src/service/transport/rest_launch.rs",
+        "cc-panes-orchestrator/src/service/transport/rest_sessions.rs",
+        "cc-panes-orchestrator/src/service/transport/rest_hooks.rs",
+        "cc-panes-orchestrator/src/service/transport/rest_memory.rs",
+        "cc-panes-orchestrator/src/service/transport/rest_plan.rs",
+        "cc-panes-orchestrator/src/service/collaboration/binding_tools.rs",
+        "cc-panes-orchestrator/src/service/collaboration/plan_tools.rs",
+        "cc-panes-orchestrator/src/service/dispatch/dispatch.rs",
+        "cc-panes-orchestrator/src/service/session/launch.rs",
+        "cc-panes-orchestrator/src/service/session/launch_prompt.rs",
+        "cc-panes-orchestrator/src/service/session/launch_ports.rs",
+        "cc-panes-orchestrator/src/service/context.rs",
+        "cc-panes-orchestrator/src/service/session/launch_service.rs",
+        "cc-panes-orchestrator/src/service/session/launch_spec.rs",
+        "cc-panes-orchestrator/src/service/workflow_tools.rs",
     ] {
         assert!(
             crate_files.iter().any(|f| f.ends_with(expected)),
@@ -1081,7 +1082,8 @@ fn desktop_type_rule_rejects_tauri_paths_and_desktop_adapters() {
 #[test]
 fn app_state_holds_no_desktop_types() {
     let mut checked = std::collections::BTreeSet::new();
-    for module in orchestrator_modules() {
+    // S6 第三片起 AppState / CollabCtx / LateServices 定义在新 crate，两棵树都看。
+    for module in all_orchestrator_modules() {
         for item in &module.ast.items {
             let syn::Item::Struct(item) = item else {
                 continue;
