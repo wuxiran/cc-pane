@@ -429,6 +429,38 @@ impl McpToolHandler {
             .map_err(|error| format!("回填任务派发会话失败: {}", error))
     }
 
+    /// [`Self::mark_dispatch_binding_failed`], and — for a child dispatched under an
+    /// enforced lease (stamped `leaseEpoch`) whose receipt was lost or whose launch
+    /// was fenced — hand it to workflow recovery in the same write (docs/123 S4
+    /// review round 2): a manual retry would race the automatic redispatch. Such a
+    /// child is never published Failed without the marker; if the atomic write keeps
+    /// failing it is left unmarked (round 3, see `record_failed_workflow_child`).
+    /// Unstamped children (enforcement off, non-workflow) are marked exactly as before.
+    pub(crate) fn mark_workflow_child_failed(
+        &self,
+        binding_id: &str,
+        launch_error: &str,
+        metadata: Option<&serde_json::Value>,
+        receipt_lost: bool,
+    ) {
+        let bindings = &self.state.task_binding_service;
+        let mark = cc_panes_core::services::record_failed_workflow_child(
+            metadata,
+            launch_error,
+            &bounded_dispatch_error(launch_error),
+            receipt_lost,
+            |patch| bindings.update_patch(binding_id, patch.clone()).map(|_| ()),
+            || self.mark_dispatch_binding_failed(binding_id, launch_error),
+        );
+        if let cc_panes_core::services::FailedChildMark::LeftUnmarked(reason) = mark {
+            warn!(
+                binding_id,
+                ?reason,
+                "mcp::dispatch_task left the workflow child unmarked (fail closed)"
+            );
+        }
+    }
+
     fn mark_dispatch_binding_failed(&self, binding_id: &str, launch_error: &str) {
         if let Err(error) = self.state.task_binding_service.update(
             binding_id,
@@ -511,7 +543,14 @@ impl McpToolHandler {
         let binding_id = binding.id;
         if let Err(error) = workflow_tools::bind_workflow_receipt(&self.state, &launch, &binding_id)
         {
-            self.mark_dispatch_binding_failed(&binding_id, &error);
+            // Only a real CAS loss hands the child to recovery; a storage error
+            // leaves an ordinary failure (the claim may still be ours to settle).
+            self.mark_workflow_child_failed(
+                &binding_id,
+                &error.to_string(),
+                launch.binding_metadata.as_ref(),
+                error == workflow_tools::ReceiptBindError::Lost,
+            );
             return format!("错误: {error}");
         }
         workflow_tools::append_result_instruction(&mut launch, &binding_id);
@@ -571,7 +610,12 @@ impl McpToolHandler {
         let launch_response = match serde_json::from_str::<LaunchTaskResponse>(&launch_output) {
             Ok(response) => response,
             Err(_) => {
-                self.mark_dispatch_binding_failed(&binding_id, &launch_output);
+                self.mark_workflow_child_failed(
+                    &binding_id,
+                    &launch_output,
+                    extra_metadata.as_ref(),
+                    false,
+                );
                 if has_parent {
                     emit_pipe_event(
                         &self.state.pipe_event_service,

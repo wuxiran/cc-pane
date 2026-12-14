@@ -57,6 +57,8 @@ pub(super) fn desktop_lease_owner(started_at: u64) -> LeaseOwner {
 
 /// 正在运行的租约任务。
 pub(super) struct DesktopLeaseRun {
+    service: Arc<LeaseService>,
+    enforce: bool,
     first_attempt: watch::Receiver<bool>,
     server_done: Option<oneshot::Sender<()>>,
     task: JoinHandle<LeaseExit>,
@@ -97,11 +99,13 @@ pub(super) fn start_lease_run(
     release_wait: Duration,
     cancel: watch::Receiver<bool>,
 ) -> DesktopLeaseRun {
-    let heartbeat = LeaseHeartbeat::spawn_every(service, enforce, period);
+    let heartbeat = LeaseHeartbeat::spawn_every(service.clone(), enforce, period);
     let first_attempt = heartbeat.first_attempt_signal();
     let (server_done, server_done_rx) = oneshot::channel();
     let task = tokio::spawn(own_lease(heartbeat, release_wait, cancel, server_done_rx));
     DesktopLeaseRun {
+        service,
+        enforce,
         first_attempt,
         server_done: Some(server_done),
         task,
@@ -148,6 +152,15 @@ async fn own_lease(
 }
 
 impl DesktopLeaseRun {
+    /// 交给 workflow 服务的租约（S4）：驱动器 claim 时捕获 epoch，启动时带着它做前检 /
+    /// 后检。`enforce` 关时只记 `launch_epoch` 与日志，行为与 S1 相同。
+    pub(super) fn workflow_lease(&self) -> cc_panes_core::services::WorkflowLease {
+        cc_panes_core::services::WorkflowLease {
+            service: self.service.clone(),
+            enforce: self.enforce,
+        }
+    }
+
     /// 第一次申请是否结束（`true` 之后不会再变）。
     pub(super) fn first_attempt(&self) -> watch::Receiver<bool> {
         self.first_attempt.clone()

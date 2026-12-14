@@ -124,8 +124,23 @@ impl LaunchService {
     pub async fn launch(&self, mut spec: LaunchSpec) -> Result<LaunchOutcome, LaunchError> {
         validate_launch_spec(&self.ctx, &mut spec)?;
         let plan = self.plan(&mut spec)?;
-        let created = self.create(&spec, &plan).await?;
+        // S4 fencing（docs/123 §5.6）。只有 enforce 的 fence 才进关键路径：建会话前、粘贴
+        // deferred prompt 前、粘贴超时重建前、建会话后各查一次，失败就补偿（kill 并确认退出）、
+        // 不写 running。enforce 关时建会话与挂绑定之间不插任何 await（否则 worker 秒退的
+        // exit 找不到绑定，被记成 running）；只在挂绑定之后异步记一条日志。
+        let enforced = spec.launch_fence.clone().filter(LaunchFence::enforce);
+        if let Some(fence) = &enforced {
+            self.fence_before_create(fence).await?;
+        }
+        let created = self.create(&spec, &plan, enforced.as_ref()).await?;
+        if let Some(fence) = &enforced {
+            self.fence_after_create(fence, FenceStage::AfterCreate, &created.session_id)
+                .await?;
+        }
         let degraded_notice = self.record(&spec, &plan, &created);
+        if let Some(fence) = spec.launch_fence.clone().filter(|fence| !fence.enforce()) {
+            observe_unenforced_fence(fence);
+        }
         let parent_session_id = resolve_parent_session(
             self.env.as_ref(),
             &self.ctx.launch_history_service,
@@ -143,6 +158,76 @@ impl LaunchService {
             provider_id: created.resolved_provider.provider_id,
             provider_account_id: created.resolved_provider.account_id,
         })
+    }
+
+    /// 前检：租约已不属于派发宿主就不建会话。只对 enforce 的 fence 调用。
+    async fn fence_before_create(&self, fence: &LaunchFence) -> Result<(), LaunchError> {
+        self.env.observe_step("fence_before_create");
+        fence
+            .admit(FenceStage::BeforeCreate)
+            .await
+            .map_err(|reason| LaunchError::Fenced {
+                stage: FenceStage::BeforeCreate,
+                epoch: fence.epoch(),
+                reason,
+                session_id: None,
+                kill_error: None,
+            })
+    }
+
+    /// 后检：租约易主就补偿 `session_id`。只对 enforce 的 fence 调用。
+    pub(super) async fn fence_after_create(
+        &self,
+        fence: &LaunchFence,
+        stage: FenceStage,
+        session_id: &str,
+    ) -> Result<(), LaunchError> {
+        self.env.observe_step("fence_after_create");
+        let Err(reason) = fence.admit(stage).await else {
+            return Ok(());
+        };
+        Err(self.compensate(fence, stage, reason, session_id).await)
+    }
+
+    /// 关掉被 fence 掉的启动建出的会话，并且要确认进程退出（docs/123 S4 复审 MUST-FIX 2）：
+    /// 只有 [`KillConfirmation::Exited`] 才是干净补偿；kill 失败、超时未见退出、后端无法确认、
+    /// 会话已查不到（看不到它的退出）都记成 unclean，恢复不会据此重派。
+    async fn compensate(
+        &self,
+        fence: &LaunchFence,
+        stage: FenceStage,
+        reason: String,
+        session_id: &str,
+    ) -> LaunchError {
+        let doomed = session_id.to_string();
+        let confirmed = blocking_backend_call(self.env.backend(), move |backend| {
+            match backend.kill_and_confirm(
+                &doomed,
+                KillReason::LaunchTimeout,
+                FENCED_KILL_CONFIRM_TIMEOUT,
+            ) {
+                Err(crate::utils::AppError::NotFound(_)) => Ok(KillConfirmation::Unconfirmed(
+                    "session not found; its exit was not observed".into(),
+                )),
+                other => other,
+            }
+        })
+        .await;
+        let kill_error = match confirmed {
+            Ok(KillConfirmation::Exited(_)) => None,
+            Ok(KillConfirmation::Unconfirmed(why)) => Some(why),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = &kill_error {
+            error!(session_id, err = %error, "fenced launch: session not confirmed dead");
+        }
+        LaunchError::Fenced {
+            stage,
+            epoch: fence.epoch(),
+            reason,
+            session_id: Some(session_id.to_string()),
+            kill_error,
+        }
     }
 
     /// prompt 的投递方式；resume（非内部 resume+prompt）时不投 prompt。超长 prompt 会落盘。
@@ -284,6 +369,7 @@ impl LaunchService {
         &self,
         spec: &LaunchSpec,
         plan: &LaunchPlan,
+        fence: Option<&LaunchFence>,
     ) -> Result<CreatedLaunch, LaunchError> {
         let birth_anchors = mint_birth_anchors();
         let mut create_request = CoreCreateSessionRequest {
@@ -324,12 +410,20 @@ impl LaunchService {
         };
         apply_project_launch_context_to_request(&mut create_request, &plan.context);
         create_request.launch_profile_id = plan.launch_profile_id.clone();
-        match launch_session_with_backfill_start(
+        let failed = |error: String| {
+            error!(surface = spec.surface.log_tag(), project = %spec.project_path, err = %error, "launch_task failed to create session");
+            LaunchError::CreateSession {
+                runtime_notice: plan.runtime.notice.clone(),
+                error,
+            }
+        };
+        match launch_session_with_backfill_start_fenced(
             self.env.clone(),
             Some(self.ctx.session_restore_service.clone()),
             create_request,
             plan.prompt.deferred_prompt.clone(),
             PASTE_READY_WAIT_TIMEOUT,
+            fence,
         )
         .await
         {
@@ -342,13 +436,33 @@ impl LaunchService {
                     birth_anchors,
                 })
             }
-            Err(error) => {
-                error!(surface = spec.surface.log_tag(), project = %spec.project_path, err = %error, "launch_task failed to create session");
-                Err(LaunchError::CreateSession {
-                    runtime_notice: plan.runtime.notice.clone(),
-                    error,
-                })
+            Err(LaunchSessionError::Failed(error)) => Err(failed(error)),
+            // A session exists but pasting / submitting / retrying failed: an enforced
+            // launch still runs its post-check, so a lost lease compensates it.
+            Err(LaunchSessionError::FailedWithSession { session_id, error }) => {
+                if let Some(fence) = fence {
+                    self.fence_after_create(fence, FenceStage::AfterCreate, &session_id)
+                        .await?;
+                }
+                Err(failed(error))
             }
+            Err(LaunchSessionError::Fenced {
+                stage,
+                reason,
+                live,
+            }) => match (fence, live) {
+                (Some(fence), Some(session_id)) => {
+                    Err(self.compensate(fence, stage, reason, &session_id).await)
+                }
+                (fence, None) => Err(LaunchError::Fenced {
+                    stage,
+                    epoch: fence.map_or(0, LaunchFence::epoch),
+                    reason,
+                    session_id: None,
+                    kill_error: None,
+                }),
+                (None, Some(_)) => Err(failed(reason)),
+            },
         }
     }
     /// 建会话之后的记账：派发绑定提前挂上会话、启动本地 history watcher、launch_history、

@@ -33,6 +33,12 @@ pub(crate) struct RowExpectation<'a> {
 }
 
 impl BindingTx<'_> {
+    /// The transaction's connection, for a conditional write on another table of
+    /// the same database that must commit or roll back with this one (S4).
+    pub(crate) fn connection(&self) -> &Connection {
+        self.conn
+    }
+
     pub(crate) fn get(&self, id: &str) -> AppResult<Option<TaskBinding>> {
         Ok(TaskBindingRepository::get_on(self.conn, id)?)
     }

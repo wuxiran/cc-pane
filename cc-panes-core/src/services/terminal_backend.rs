@@ -18,6 +18,16 @@ use crate::services::{SessionStatusInfo, TerminalLinkContext};
 use crate::utils::error::AppError;
 use crate::utils::AppResult;
 
+/// Outcome of [`TerminalBackend::kill_and_confirm`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KillConfirmation {
+    /// The process was reaped with this exit code.
+    Exited(i32),
+    /// Killed as far as the backend knows, but the exit was not observed (kill
+    /// failed, no exit within the bound, or the backend cannot tell).
+    Unconfirmed(String),
+}
+
 /// One generation-consistent daemon snapshot used by startup reconciliation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +129,20 @@ pub trait TerminalBackend: Send + Sync {
     /// `session-killed` 事件携带来源、前端分流关标签/保留标签。
     fn kill_with_reason(&self, session_id: &str, _reason: KillReason) -> AppResult<()> {
         self.kill(session_id)
+    }
+    /// Kill and report whether the process is proven gone (docs/123 S4). The default
+    /// kills and reports [`KillConfirmation::Unconfirmed`]: a backend that cannot
+    /// observe the exit must not let a fenced launch be re-dispatched. Blocking.
+    fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+        _within: std::time::Duration,
+    ) -> AppResult<KillConfirmation> {
+        self.kill_with_reason(session_id, reason)?;
+        Ok(KillConfirmation::Unconfirmed(
+            "this terminal backend cannot confirm process exit".into(),
+        ))
     }
     /// Cancel an in-flight launch. Backends that cannot cancel before a session id exists may
     /// still kill a session already indexed by launch id; the default is best-effort.
@@ -663,6 +687,15 @@ impl TerminalBackend for TerminalService {
         TerminalService::kill_with_reason(self, session_id, reason)
     }
 
+    fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+        within: std::time::Duration,
+    ) -> AppResult<KillConfirmation> {
+        TerminalService::kill_and_confirm(self, session_id, reason, within)
+    }
+
     fn cancel_launch(&self, launch_id: &str) -> AppResult<()> {
         TerminalService::cancel_launch(self, launch_id)
     }
@@ -831,6 +864,15 @@ impl TerminalBackend for InProcessTerminalBackend {
             session_id,
             reason,
         )
+    }
+
+    fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+        within: std::time::Duration,
+    ) -> AppResult<KillConfirmation> {
+        TerminalService::kill_and_confirm(self.service.as_ref(), session_id, reason, within)
     }
 
     fn cancel_launch(&self, launch_id: &str) -> AppResult<()> {

@@ -5,25 +5,104 @@ use super::*;
 pub async fn launch_session(
     sessions: Arc<dyn LaunchSessionBackend>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
-    mut request: CoreCreateSessionRequest,
+    request: CoreCreateSessionRequest,
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
 ) -> std::result::Result<(String, Option<String>, ResolvedLaunchProvider), String> {
+    launch_session_fenced(
+        sessions,
+        session_restore_service,
+        request,
+        deferred_prompt,
+        ready_timeout,
+        None,
+    )
+    .await
+    .map_err(LaunchSessionError::into_message)
+}
+
+/// A created session: id, resolved model id, resolved provider.
+pub type LaunchedSession = (String, Option<String>, ResolvedLaunchProvider);
+
+/// Why [`launch_session_fenced`] stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchSessionError {
+    /// Nothing of this launch is alive (as before S4).
+    Failed(String),
+    /// A session exists and then a later step (paste readiness, submit, killing
+    /// the stale session before the retry) failed. A fenced launch must still run
+    /// its post-check on `session_id`.
+    FailedWithSession { session_id: String, error: String },
+    /// An enforced fence was lost at a checkpoint inside the create step (before
+    /// pasting the deferred prompt, or before the retry create). `live` is the
+    /// session that exists at that point and must be compensated.
+    Fenced {
+        stage: FenceStage,
+        reason: String,
+        live: Option<String>,
+    },
+}
+
+impl LaunchSessionError {
+    /// The pre-S4 error text (fenced errors only occur with a fence).
+    pub fn into_message(self) -> String {
+        match self {
+            LaunchSessionError::Failed(error)
+            | LaunchSessionError::FailedWithSession { error, .. } => error,
+            LaunchSessionError::Fenced { reason, .. } => reason,
+        }
+    }
+}
+
+/// [`launch_session`] with the S4 checkpoints of an *enforced* launch fence
+/// (docs/123 §5.6): before the deferred prompt is pasted into the new session,
+/// and before the paste-timeout retry creates a second one. `None` is exactly
+/// [`launch_session`]. The pre-create and post-create checks are the pipeline's.
+pub async fn launch_session_fenced(
+    sessions: Arc<dyn LaunchSessionBackend>,
+    session_restore_service: Option<Arc<SessionRestoreService>>,
+    mut request: CoreCreateSessionRequest,
+    deferred_prompt: Option<String>,
+    ready_timeout: std::time::Duration,
+    fence: Option<&LaunchFence>,
+) -> std::result::Result<LaunchedSession, LaunchSessionError> {
     let (session_id, _, _, resolved_model_id, resolved_provider) = create_session_with_deadline(
         sessions.clone(),
         session_restore_service.clone(),
         request.clone(),
     )
-    .await?;
+    .await
+    .map_err(LaunchSessionError::Failed)?;
 
     let Some(prompt) = deferred_prompt else {
         return Ok((session_id, resolved_model_id, resolved_provider));
     };
+    let after_session = |error: String| LaunchSessionError::FailedWithSession {
+        session_id: session_id.clone(),
+        error,
+    };
+    let checkpoint = |stage: FenceStage, live: String| async move {
+        match fence {
+            Some(fence) => fence
+                .admit(stage)
+                .await
+                .map_err(|reason| LaunchSessionError::Fenced {
+                    stage,
+                    reason,
+                    live: Some(live),
+                }),
+            None => Ok(()),
+        }
+    };
 
-    if wait_for_paste_ready(sessions.as_ref(), &session_id, ready_timeout).await? {
+    let ready = wait_for_paste_ready(sessions.as_ref(), &session_id, ready_timeout)
+        .await
+        .map_err(after_session)?;
+    if ready {
+        checkpoint(FenceStage::BeforePaste, session_id.clone()).await?;
         submit_text_to_session(sessions.backend(), &session_id, &prompt)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| after_session(error.to_string()))?;
         return Ok((session_id, resolved_model_id, resolved_provider));
     }
 
@@ -32,15 +111,53 @@ pub async fn launch_session(
         timeout_ms = ready_timeout.as_millis() as u64,
         "paste readiness timed out; restarting launch with positional prompt"
     );
+    // A fenced launch must not start a second session after losing the lease;
+    // the stale one is then compensated (with confirmation) by the pipeline.
+    checkpoint(FenceStage::BeforeRetry, session_id.clone()).await?;
     let stale_session_id = session_id.clone();
-    blocking_backend_call(sessions.backend(), move |backend| {
-        backend.kill(&stale_session_id)
-    })
-    .await?;
+    match fence {
+        // Enforced (S4 review round 2): the first session must be *confirmed* dead
+        // before a second one may exist, and ownership is re-checked right before
+        // the retry create. Unconfirmed teardown is a failure with the first session
+        // still accounted for, so the pipeline's post-check can only end unclean.
+        Some(fence) => {
+            let confirmed = blocking_backend_call(sessions.backend(), move |backend| {
+                backend.kill_and_confirm(
+                    &stale_session_id,
+                    KillReason::LaunchTimeout,
+                    FENCED_KILL_CONFIRM_TIMEOUT,
+                )
+            })
+            .await
+            .map_err(after_session)?;
+            if let KillConfirmation::Unconfirmed(why) = confirmed {
+                return Err(after_session(format!(
+                    "paste-timeout teardown of {session_id} not confirmed: {why}"
+                )));
+            }
+            fence
+                .admit(FenceStage::BeforeRetry)
+                .await
+                .map_err(|reason| LaunchSessionError::Fenced {
+                    stage: FenceStage::BeforeRetry,
+                    reason: format!("{reason} (first session {session_id} confirmed dead)"),
+                    live: None,
+                })?;
+        }
+        None => {
+            blocking_backend_call(sessions.backend(), move |backend| {
+                backend.kill(&stale_session_id)
+            })
+            .await
+            .map_err(after_session)?;
+        }
+    }
 
     request.initial_prompt = Some(prompt);
     let (session_id, _, _, resolved_model_id, resolved_provider) =
-        create_session_with_deadline(sessions, session_restore_service, request).await?;
+        create_session_with_deadline(sessions, session_restore_service, request)
+            .await
+            .map_err(LaunchSessionError::Failed)?;
     Ok((session_id, resolved_model_id, resolved_provider))
 }
 
@@ -204,13 +321,35 @@ pub async fn launch_session_with_backfill_start(
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
 ) -> std::result::Result<((String, Option<String>, ResolvedLaunchProvider), String), String> {
-    let backfill_after_ts = chrono::Utc::now().to_rfc3339();
-    let created = launch_session(
+    launch_session_with_backfill_start_fenced(
         sessions,
         session_restore_service,
         request,
         deferred_prompt,
         ready_timeout,
+        None,
+    )
+    .await
+    .map_err(LaunchSessionError::into_message)
+}
+
+/// [`launch_session_with_backfill_start`] with an enforced launch fence (S4).
+pub async fn launch_session_with_backfill_start_fenced(
+    sessions: Arc<dyn LaunchSessionBackend>,
+    session_restore_service: Option<Arc<SessionRestoreService>>,
+    request: CoreCreateSessionRequest,
+    deferred_prompt: Option<String>,
+    ready_timeout: std::time::Duration,
+    fence: Option<&LaunchFence>,
+) -> std::result::Result<(LaunchedSession, String), LaunchSessionError> {
+    let backfill_after_ts = chrono::Utc::now().to_rfc3339();
+    let created = launch_session_fenced(
+        sessions,
+        session_restore_service,
+        request,
+        deferred_prompt,
+        ready_timeout,
+        fence,
     )
     .await?;
     Ok((created, backfill_after_ts))

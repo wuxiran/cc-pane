@@ -37,6 +37,21 @@ pub(super) struct LaunchPromptTestBackend {
     pub(super) omit_provenance: AtomicBool,
     /// 后端里活着的会话的 launch_id → session_id（`find_session_id_by_launch_id` 的数据源）
     pub(super) live_launches: Mutex<HashMap<String, String>>,
+    /// 下一次 create_session 里（阻塞线程上）跑一次：让测试把启动停在建会话中途（S4）。
+    pub(super) on_next_create: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// 后端里还活着的进程（S4：补偿后数存活进程）。create 加入，确认退出的 kill 移除。
+    pub(super) alive: Mutex<Vec<String>>,
+    /// kill 不起作用：进程留着，`kill_and_confirm` 报 Unconfirmed（S4 复审 MUST-FIX 2）。
+    pub(super) kill_does_not_stop: AtomicBool,
+}
+
+impl LaunchPromptTestBackend {
+    pub(super) fn alive(&self) -> Vec<String> {
+        self.alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
 }
 
 impl TerminalBackend for LaunchPromptTestBackend {
@@ -44,12 +59,25 @@ impl TerminalBackend for LaunchPromptTestBackend {
         &self,
         request: CoreCreateSessionRequest,
     ) -> cc_panes_core::utils::AppResult<String> {
+        let hook = self
+            .on_next_create
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.creates
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push(request);
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(format!("launch-session-{sequence}"))
+        let session_id = format!("launch-session-{sequence}");
+        self.alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(session_id.clone());
+        Ok(session_id)
     }
 
     fn write(&self, _session_id: &str, _data: &str) -> cc_panes_core::utils::AppResult<()> {
@@ -98,7 +126,33 @@ impl TerminalBackend for LaunchPromptTestBackend {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push(session_id.to_string());
+        if !self.kill_does_not_stop.load(Ordering::SeqCst) {
+            self.alive
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|alive| alive != session_id);
+        }
         Ok(())
+    }
+
+    fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        _reason: KillReason,
+        _within: std::time::Duration,
+    ) -> cc_panes_core::utils::AppResult<cc_panes_core::services::KillConfirmation> {
+        self.kill(session_id)?;
+        let still_alive = self
+            .alive
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|alive| alive == session_id);
+        Ok(if still_alive {
+            cc_panes_core::services::KillConfirmation::Unconfirmed("process still running".into())
+        } else {
+            cc_panes_core::services::KillConfirmation::Exited(-1)
+        })
     }
 
     fn get_all_status(&self) -> cc_panes_core::utils::AppResult<Vec<SessionStatusInfo>> {

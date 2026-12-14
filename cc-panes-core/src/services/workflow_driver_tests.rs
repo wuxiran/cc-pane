@@ -54,7 +54,7 @@ impl WorkflowDispatcher for FakeDispatcher {
             // Port contract: record the receipt before any session starts.
             match self
                 .workflows
-                .bind_receipt(&job.receipt_metadata(), &child.id)
+                .bind_receipt(&job.receipt_metadata(), &child.id, None)
             {
                 Ok(Some(true)) => {}
                 other => return Err(format!("receipt not recorded: {other:?}")),
@@ -1409,5 +1409,60 @@ async fn a_failed_pass_is_retried_on_the_next_tick() {
 
     tokio::time::sleep(Duration::from_secs(58)).await; // first tick at t = 60 s
     eventually("retried after the tick", || f.dispatched() == ["s.x"]).await;
+    stop(cancel, handle).await;
+}
+
+/// S4 (docs/123 §5.6): with `leaseEnforce` on, the driver neither recovers nor
+/// advances (not even a progress save) until this process holds the lease; the
+/// first safety tick after it is acquired runs the startup recovery (`Shared`)
+/// and dispatches.
+#[tokio::test(start_paused = true)]
+async fn an_enforcing_driver_waits_for_the_lease() {
+    use crate::models::orchestration_lease::{
+        AcquireOutcome, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
+    };
+    let f = fixture();
+    let lease = Arc::new(crate::services::LeaseService::new(
+        crate::repository::LeaseRepository::new(f.db.clone()),
+        LeaseOwner {
+            id: "host".into(),
+            kind: LeaseOwnerKind::Desktop,
+            pid: 1,
+            started_at: 0,
+            protocol: ORCHESTRATOR_PROTOCOL,
+        },
+    ));
+    f.driver
+        .workflows
+        .set_lease(Some(crate::services::WorkflowLease {
+            service: lease.clone(),
+            enforce: true,
+        }));
+    let (cancel, handle) = f.spawn();
+    let wf = f.create(
+        false,
+        "wf",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    // Wake-up delivered and a safety tick passes: nothing moves without the lease.
+    tokio::time::sleep(SAFETY_TICK + Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty());
+    assert_ne!(
+        f.workflow(&wf).stages[0].status,
+        WorkflowStageStatus::Running
+    );
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Pending);
+
+    assert!(matches!(
+        lease.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    tokio::time::sleep(SAFETY_TICK).await;
+    eventually("dispatch after the lease is held", || {
+        f.dispatched() == ["s.x"]
+    })
+    .await;
+    let job = f.dispatcher.jobs.lock().unwrap()[0].clone();
+    assert_eq!(job.lease_epoch, Some(1));
     stop(cancel, handle).await;
 }

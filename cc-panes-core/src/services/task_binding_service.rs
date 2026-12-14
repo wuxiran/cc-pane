@@ -269,6 +269,32 @@ impl TaskBindingService {
         })
     }
 
+    /// docs/123 S4 review round 2: in one `BEGIN IMMEDIATE` transaction, run
+    /// `guard` (a conditional write on another table of the same database) and,
+    /// only if it applied, merge-patch binding `id` with whatever `patch` returns
+    /// for its current row. `false`: the guard did not apply, nothing was written.
+    pub(crate) fn patch_if_guard(
+        &self,
+        id: &str,
+        guard: impl FnOnce(&rusqlite::Connection) -> AppResult<bool>,
+        patch: impl FnOnce(&TaskBinding) -> Option<serde_json::Value>,
+    ) -> AppResult<bool> {
+        self.write_and_publish(|tx, publications| {
+            if !guard(tx.connection())? {
+                return Ok(false);
+            }
+            let Some(existing) = tx.get(id)? else {
+                return Ok(true);
+            };
+            if let Some(patch) = patch(&existing) {
+                let req = prepare_update(task_binding_patch_to_update_request(&existing, patch)?)?;
+                let binding = write_update(tx, id, &req, false)?;
+                publications.updated(&binding, true);
+            }
+            Ok(true)
+        })
+    }
+
     /// Atomically append an item to a metadata array while preserving the
     /// binding's other metadata fields. Oldest items are trimmed first.
     pub fn append_metadata_array_item(

@@ -666,6 +666,8 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
    - 旧宿主挂在建会话上时被接管 → 新宿主等待 → 旧宿主后检失败并补偿 → 新宿主判失败并重派；
    - 不允许出现两次启动都成功的结果。
 
+> **落地（S4，见 §8.2 S4 记录）**：钩子不放在派发器外、也不放在 `LaunchEnvironment` 上，而是 fence 随 `LaunchSpec` 进 core 管线；宽限取到覆盖一次 paste 重建（窗口 140 秒）；等待规则只在 `leaseEnforce` 开时生效；另加一条「fenced 回执（确定无会话）立即放回 pending 重派」，否则 §5.6 第 4 条里的「重派」无从发生（工作流没有任务级重试）。
+
 ---
 
 ## 6. daemon 建会话（W4）
@@ -806,7 +808,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 **与 §6.1 的偏差（有意）：**
 1. **没有把 `create_session_with_recovery` 拆成 6 个端口方法。** `LaunchSessionBackend::create_session` 是一个粗粒度方法，桌面实现原样调 `SessionCreator::create_session(&TerminalBackendState, request)`，YOLO pin、Claude 目录信任、SSH 密码、provider 密钥、脱敏网关预检、daemon 换代复检、掉线重连都还在 `terminal_backend_state.rs` 里。理由：这些步骤在 `create_session_with_recovery` 内部互相交织（重连后要重做密钥推送等），拆开就要动 terminal_service / `TerminalBackendState` 的内部，而本步要求不碰；粗粒度也足够让 daemon 写自己的实现（它的版本本来就不需要换代复检与重连）。S9 实现 daemon 的 `create_session` 时，若想与桌面共享信任 / YOLO / 网关判定，再从 `terminal_backend_state.rs` 抽 core 函数。
-2. **没有 fence 钩子（§6.1 第 4 条）。** S4 尚未落地，没有 epoch 可查；钩子形状应由 S4 决定。S9 可以在 daemon 的 `create_session` 实现里前后包检查，或者给 `LaunchEnvironment` 加带默认实现的 `before_create` / `after_create`（对桌面零影响）。
+2. **没有 fence 钩子（§6.1 第 4 条）。** S4 尚未落地，没有 epoch 可查；钩子形状应由 S4 决定（**S4 已定：fence 随 `LaunchSpec` 进 core 管线，见 §8.2 S4 记录**）。S9 可以在 daemon 的 `create_session` 实现里前后包检查，或者给 `LaunchEnvironment` 加带默认实现的 `before_create` / `after_create`（对桌面零影响）。
 3. **`TerminalBackend` 参数化（第 5 条）经端口完成**：管线只通过 `LaunchSessionBackend::backend()` / `backend_kind()` 取后端，daemon 直接返回自己的 `InProcessTerminalBackend` 即可。
 
 **测试：**
@@ -1737,6 +1739,214 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 - `cargo fmt --all --check`：通过。
 - 生产代码没有新增 `std::thread::spawn`（`main.rs` 测试里那一处是既有的，在 42 条基线里）；core、web 不依赖 tauri；src-tauri 没有改动，桌面行为不变（core 的新入口桌面都不调用；共用的行为变化只有两处：`flush_pending` 写失败时不再丢增量；`sync_tasks` 回收打勾失败时报错、不重写文件）。
 
+---
+
+### 8.2 S4 记录（在途启动 fencing）
+
+分支 `feat/rb-s4-fencing`，基于 `dev/v0.13.10` @ `7c004c4f`（已含 S1），中途 `--no-ff` 合入 `08a2dc67`（S3，#257）。门禁：
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-orchestrator -p cc-panes-daemon -- -D warnings` 干净。
+- `--all-targets --keep-going` 的告警集与 `7c004c4f` 基线相同：39 条，按「文件 + 消息」比对，忽略行号。第一次跑多出 1 条，是本步新测试里的 `[x.clone()]`，已改成 `slice::from_ref`。
+- `cargo fmt --all --check` 通过；`mcp_tool_catalog.golden.json` 与 `7c004c4f` 字节相同。
+- REST 清单护栏、扫描护栏都在 cc-panes lib 测试里，通过。refactor guard 一行没改。
+
+**做了什么**
+1. **V54**（不改 V53）：`workflow_tasks.launch_epoch INTEGER`、`launch_started_at TEXT`，只加列，重放时 ALTER 被跳过。
+2. **仓库**（`workflow_repo.rs`）：新增 `claim_task_fenced` / `refresh_claim_fenced` / `bind_receipt_fenced` / `settle_claim_fenced`。
+   - 原方法保留，等于传 `None`，SQL 语义与原来相同。
+   - 带 fence 时把 `(?e IS NULL OR lease_fence_clause(e, o))` AND 进同一条语句。
+   - `bind_receipt_fenced` 在写回执的同一条 CAS 里写 `launch_epoch` / `launch_started_at`，只在第一次写回执时写，同一回执重复绑定不改。
+   - 结算回 pending 时清掉 `receipt_binding_id` 和两列 launch。今天的代码路径里不会出现「pending 带回执」，所以只影响下面的 fenced 放回。
+   - `ClaimedTask` 多带这两列。
+3. **`DispatchJob.lease_epoch: Option<i64>`**：claim 时取 `LeaseService::fence()`（缓存）的 epoch。enforce 时 claim 本身就按这个 fence 做了 SQL fence，所以这个 epoch 在 claim 那一刻是真的。
+4. **`WorkflowService` 接上租约**：
+   - `set_lease(Option<WorkflowLease { service: Arc<LeaseService>, enforce }>)`；
+   - 桌面 `DesktopLeaseRun::workflow_lease()` → `spawn_workflow_driver(state, cancel, lease)`，在起驱动器之前装上；
+   - `DurableWorkflowDispatcher` 持有 `Arc<WorkflowService>`，派发时 `launch.launch_fence = workflows.launch_fence(job)`；
+   - `bind_workflow_receipt` 把这个 fence 交给 `bind_receipt`，它记 epoch，enforce 时 fence 这次写。
+5. **core 启动管线的前检 / 后检 / 补偿**（`session_launch/fence.rs` + `service.rs`）：
+   - `LaunchFence { lease, fence, enforce }` 随 `LaunchSpec.launch_fence` 走。在 MCP 参数里它是 `#[serde(skip)] #[schemars(skip)]` 的内部字段，调用方传不进来，golden 不变。
+   - 顺序：`plan` → **前检** → `create` → **后检** → `record`（挂派发绑定 = 写 running）→ 通告。
+   - 两次检查都用 `LeaseService::holds_fence(&captured)` 查库，在 blocking 线程池上跑，不用缓存的 `holds()`。
+   - 后检失败：补偿 = `TerminalBackend::kill_and_confirm`（复审后，见下文「复审第一轮」），返回 `LaunchError::Fenced`，不挂绑定、不写 `tasks` / launch_history、不通告。
+   - 错误文本以 `[LAUNCH_FENCED] epoch=<E> ` 开头；退出没有被确认（kill 失败、超时没见退出、后端无法确认、会话已查不到）时改以 `[LAUNCH_FENCED_UNCLEAN] epoch=<E> ` 开头。
+   - **只有 enforce 的 fence 进关键路径**（复审后）。enforce 关时管线里没有任何 fence 检查，只在挂绑定之后异步记一条日志。
+   - `run_durable_dispatch` 照旧把这段文本经 `mark_dispatch_binding_failed` 写进子绑定的 `completion_summary`。这个函数用 `TaskBindingService::update`，即 S3 的 `write_tx` + 有序发布路径，所以「failed: fenced」也按 S3 的提交顺序发布。
+6. **恢复规则**（`workflow_service.rs`）：
+   - **等待（只在 Shared 且 enforce）**：回执无会话，且 `launch_epoch ≠ 当前 epoch`，且 `now - launch_started_at < CREATE_LAUNCH_DEADLINE + LAUNCH_FENCE_GRACE` → `Wait`。超时后按原规则 `Fail`。
+     - 「当前 epoch」= 恢复方缓存的 fence epoch；enforce 时恢复方必然持有租约。
+     - 任何一项未知（没有 epoch、时间解析不了、时间超前超过 `CLAIM_CLOCK_SKEW`）都按原规则。
+     - `LAUNCH_FENCE_GRACE` = 50 + 10 + 30 秒。同一次启动可能建两次会话（paste 就绪超时 → kill → 带位置参数再建一次），所以宽限覆盖第二个 deadline、就绪等待，再加规划、后检和补偿的 30 秒。窗口合计 140 秒。
+   - **fenced 放回（只在 enforce，复审后收紧）**：回执绑定是 Failed、没有会话、`completion_summary` 以规范的 clean 头 `[LAUNCH_FENCED] epoch=<E> ` 开头（可带 MCP 的 `错误: ` 前缀），且 `E` 等于这张回执 CAS 时记下的 `launch_epoch` → `ClaimRecovery::ReleaseFenced` → 结算回 pending → 重派。
+     - 这个标记只在「确定没有会话活着」时写：前检失败（没建），或后检失败且 kill 成功。
+     - unclean 标记不放回：照常等待，窗口过后判失败。
+     - enforce 关时从不写这个标记，所以这条对桌面默认零影响。
+   - 恢复的结算、旧回执的 pin，在 enforce 时都按恢复方当前的 fence 做 SQL fence；不持有租约时什么都不结算。
+7. **驱动器**（`workflow_driver.rs`）：
+   - `run_driver` 开头用 `startup_recovery_mode`：enforce 时把 `ExclusiveStartup` 降成 `Shared`（见下），否则原样。
+   - enforce 且不持有租约（缓存 fence 为空）时不恢复、不推进，连进度保存都不做。唤醒先放进 deferred；之后某个 safety tick 发现已持有租约，才跑启动恢复并入队。
+   - 不 enforce 时 `may_drive()` 恒真，循环与原来逐步相同。
+
+**钩子形状：都不选。fence 随 `LaunchSpec` 进 core 管线，由管线自己查。** 理由：
+- **派发器外包（`DurableWorkflowDispatcher` 前后各查一次）太粗。** `run_durable_dispatch` → `launch_task` 返回时，core 的 `record()` 已经提前把会话挂到派发绑定上（写了 running），也已经通告前端建标签。后检和补偿必须落在「建会话」和「挂绑定」之间，只有管线看得见这条缝。
+- **`LaunchEnvironment::before_create/after_create` 不合适。**
+  - 环境是宿主级的端口：桌面按调用现组装，daemon（S9）会有自己的实现。fence 却属于某一次派发（job 捕获的 epoch）。
+  - 放在环境上，每个宿主都得把 per-job 状态塞进环境，还得各自实现 kill 补偿。
+  - 放在管线里，检查和补偿在 core 只写一份，S9 的 daemon 环境什么都不用加。
+- 对桌面零影响：`launch_fence` 只在 workflow 派发时为 `Some`。其它所有启动（REST、MCP `launch_task` / `dispatch_task`、cursor bridge）都是 `None`，管线一步不多。§8.1 S5 记录「偏差 2」由此关闭。
+
+**`leaseEnforce` 语义**
+- **关（默认）：桌面行为与今天相同。**
+  - 驱动器照常起，`ExclusiveStartup` 不变；
+  - claim / 续期 / 回执 / 结算的 SQL 不带 fence；
+  - 恢复不用等待规则；
+  - 管线里不做 fence 检查（复审 MUST-FIX 1）；挂绑定之后在一个脱离的任务里查一次库、只记 info（「enforce 会拦下这次启动」），从不拦截。
+  - 唯一的新副作用：每次 workflow 派发多一次脱离关键路径的索引读，回执多写两列。
+- **开：**
+  - 不持有租约就不驱动；
+  - 启动恢复用 `Shared`（S1 从不 clean 释放，在 S8 做排空 + clean 释放之前，没有任何 grant 满足 `allows_exclusive_startup`）；
+  - claim / 续期 / 回执 / 结算都做 SQL fence；
+  - 前检 / 后检失败就停下或补偿；
+  - 丢了 fence 的结算不落地（`settle` 返回 false 并记「lost (or fenced)」），由新宿主的恢复决定去向；
+  - Shared 恢复用等待规则；
+  - 查不了库（`holds_fence` 出错）按丢失处理（fail closed）。
+
+**单桌面为什么不会误判**
+- epoch 只在「易主」或「释放后再申请」时变。同一持有者心跳失败后，下一次 tick 以续期拿回**同一个** epoch（S1）。`holds_fence` 只查归属不查新鲜度：心跳晚到、甚至租约已过期但没人接管时，它仍然成立。所以心跳抖动不会让前检 / 后检失败。
+- 第一次申请还没结束：驱动器本来就经闸门等它（≤10 秒）。enforce 关时 job 没有 epoch 就不带 fence，什么都不查。enforce 开时没有 fence 就不驱动，不会拿一个空 epoch 去查。
+- 心跳出错使缓存 fence 暂时为空：enforce 时驱动器在下一个 safety tick 之前暂停（不 claim），但在途 job 用的是自己捕获的 fence 查库，不受缓存影响。
+- 唯一会让单桌面在 enforce 时「被 fence」的是数据库错误（fail closed）。此时 kill 掉新会话，结算按 job 的 fence 能落地，任务记 Failed，不会重复启动。
+
+**测试**（全部用内存 SQLite；两个宿主 = 同一个库上两个 `WorkflowService` + 两个 `LeaseService`，各自注入时钟，B 比 A 的心跳晚 31 秒，申请即接管；交错用钩子强制，等待都有上限，没有 sleep）
+- core `session_launch/fence_tests.rs`（6 个，复用 `service_tests` 的假环境，新增 `on_create` 钩子与 kill 失败开关）：
+  - `a_held_fence_is_checked_around_create_and_launches_normally`：流水账钉住顺序 `fence_before_create → create → fence_after_create → attach_dispatch_binding → log → announce`；
+  - `a_lost_fence_before_create_creates_no_session`：前检失败，不建会话；
+  - `a_fence_lost_during_create_kills_the_session_and_writes_nothing`：建会话钩子里 B 接管 → kill、绑定无会话且仍 pending、不写 `tasks`、不通告；
+  - `a_failed_compensation_is_reported_unclean`；
+  - `enforce_off_only_logs_a_lost_fence`：前后都丢失，照常启动；
+  - `the_check_uses_the_captured_epoch_not_the_cache`：A 释放后又拿到更新的 epoch，旧 fence 仍失效。
+- core `workflow_fencing_tests.rs`（9 个）：
+  - `bind_receipt_records_the_launch_epoch_in_the_same_write`；
+  - `a_host_that_lost_the_lease_cannot_renew_bind_or_settle`：续期、回执、两种结算都被挡；`may_drive`、启动模式；
+  - `enforce_off_writes_and_decides_exactly_as_before`；
+  - `shared_recovery_waits_for_another_epochs_launch_then_falls_back`：窗口内三个时间点都等待，`ExclusiveStartup` 不等，窗口边界判失败；
+  - `the_wait_rule_needs_a_different_recorded_epoch`：同 epoch、无 epoch 都按原规则；
+  - `a_fenced_receipt_is_released_and_redispatched`：放回、B 在 epoch 2 重新 claim、新回执被接受、结算成功；unclean 不放回；
+  - `recovery_without_the_lease_settles_nothing`；
+  - `launch_may_be_in_flight_decision_table`；
+  - `a_stale_cached_fence_cannot_claim`（变异 M16 之后补的）。
+- core `workflow_driver_tests::an_enforcing_driver_waits_for_the_lease`：暂停时钟；跨过一个 safety tick 都不推进（连阶段状态都不变）；拿到租约后的下一个 tick 派发，job 带 epoch 1。
+- src-tauri `workflow_fencing_e2e_tests.rs`（3 个，走真实 `run_durable_dispatch` 与 core 管线；测试后端加了 `on_next_create` 停车钩子）：
+  - `a_host_taken_over_mid_create_compensates_and_the_new_host_redispatches_once`，即 §5.6 第 4 条：A 停在建会话里 → B 接管、Shared 恢复等待 → 放行 A，后检失败、kill `launch-session-1`、子绑定 failed 且带标记、无会话、任务仍 claimed（A 的结算被 fence）→ B 恢复放回 pending → B 重派 → `launch-session-2`。断言全程**只有一次**成功启动。
+  - `without_compensation_the_new_host_fails_the_claim_after_the_window`：A 死在建会话中途，B 窗口内等，窗口后判失败，不重派。
+  - `enforce_off_launch_is_unchanged_by_a_takeover`：同样的接管，启动照常完成，不 kill。
+- enforce 关时桌面不变：docs/121 §4.1i 的 launch 特征测试（`launch_paths_tests`、`launch_ports_tests`、`dispatch_tools_tests`）和全部 workflow 驱动器特征测试一行没改，照过。refactor guard（`tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::ExclusiveStartup,))`）也没改。enforce 时降成 `Shared` 的决定在 core 的 `startup_recovery_mode` 里做。
+
+**变异检查**（每次只改一处，跑相关过滤器，还原；脚本化执行）
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | 去掉前检 | core `a_lost_fence_before_create_creates_no_session`、`the_check_uses_the_captured_epoch_not_the_cache`、两个流水账测试 |
+| M2 | 去掉后检 | core `a_fence_lost_during_create_…`、`a_failed_compensation_…`、`a_held_fence_…`；src-tauri `a_host_taken_over_mid_create_…` |
+| M3 | 后检失败但不 kill（补偿） | core `a_fence_lost_during_create_…`、`a_failed_compensation_…`；src-tauri `a_host_taken_over_mid_create_…` |
+| M4 | 去掉 Shared 等待规则 | core `shared_recovery_waits_…`、`a_fenced_receipt_…`；src-tauri `a_host_taken_over_mid_create_…`、`without_compensation_…` |
+| M5 | 回执 CAS 不写 `launch_epoch` | core `bind_receipt_records_the_launch_epoch_…`、`shared_recovery_waits_…`、`a_fenced_receipt_…`；src-tauri 两个竞态测试 |
+| M6 | 检查用缓存的 `holds()` 而不是 `holds_fence` | core `the_check_uses_the_captured_epoch_not_the_cache` |
+| M7 | 忽略 enforce（关也拦） | core `enforce_off_only_logs_a_lost_fence`；src-tauri `enforce_off_launch_is_unchanged_by_a_takeover` |
+| M8 | 结算不做 SQL fence | core `a_host_that_lost_the_lease_cannot_renew_bind_or_settle`；src-tauri `a_host_taken_over_mid_create_…` |
+| M9 | fenced 回执不放回 | core `a_fenced_receipt_is_released_and_redispatched`；src-tauri `a_host_taken_over_mid_create_…` |
+| M10 | 放回 pending 不清旧回执 | 同上两个（重派的新回执被拒） |
+| M11 | 驱动器不按租约闸住 | core `an_enforcing_driver_waits_for_the_lease` |
+| M12 | unclean 标记当成 clean | core `a_fenced_receipt_is_released_and_redispatched` |
+| M13 | 派发器不带 launch fence | src-tauri `a_host_taken_over_mid_create_…`、`without_compensation_…` |
+| M14 | 回执写入不做 SQL fence | core `a_host_that_lost_the_lease_cannot_renew_bind_or_settle` |
+| M15 | 后检挪到挂绑定（写 running）之后 | core `a_held_fence_…`、`a_fence_lost_during_create_…`；src-tauri `a_host_taken_over_mid_create_…` |
+| M16 | claim 不做 SQL fence | 第一轮**存活**：每个测试里要么缓存为空（提前返回），要么缓存有效。补了 `a_stale_cached_fence_cannot_claim`（B 已接管、A 的心跳还没跑，A 推进 claim 不到）之后被杀死 |
+
+16 种，最终全部被杀死；M16 第一轮存活，补测试之后被杀死。新测试连跑 30 次：core 那组（fence_tests + workflow fencing + 驱动器）0 失败，src-tauri `fencing` 那组 0 失败。
+
+**测试数**（基线 = `7c004c4f`；合入 S3 后的基线 = 下表减去本步新增）
+- cc-panes lib：1207 → 1210（+3 端到端；S3 在此 crate 没加测试）。
+- core lib：2602 → 2643 通过，外加既知的 `macos_privacy` 失败。其中本步 +16（6 + 9 + 1），其余 +25 来自 S3。`tests/it` 175 个通过。
+- orchestrator 29（改了 1 个测试，没有增减）；daemon 133。
+
+**留给 S8 / S9**
+- **S8：clean 释放 + 排空。** 在那之前，enforce 时启动恢复一律 `Shared`：claim 了但没回执的任务要等 `STALE_CLAIM_AGE`（10 分钟）才放回；回执无会话的走等待规则后判失败。S8 做了 clean 交接，就应该按 `grant.allows_exclusive_startup()` 选模式（`LeaseService` 目前只缓存 fence、不缓存 grant，届时要一并存下）。
+- **S8：首次取得租约后立即开始驱动。** enforce 时如果第一次申请没在闸门的 10 秒内成功，驱动器要等下一个 safety tick（≤60 秒）才开始。可以让心跳在 `Acquired` 时唤醒驱动器。
+- **S9：daemon 的 `LaunchEnvironment` 不需要为 fencing 做任何事。** 只要它的派发器像桌面一样设 `launch.launch_fence = workflows.launch_fence(job)`，并且 `set_lease` 传 `enforce = true`。
+- **S9 / S10：`save_progress`（归约器的状态转移）没有 fence。** 它不碰 claim，只按「读到的旧状态」做条件写；两个宿主都在推进时，最坏是重复做同一个转移，被条件写挡掉一次。写者独占（§5.5）由 S10 收口。`rearm_claim` 同样没 fence（它不改归属，只重启陈旧时钟）。
+- **残留窗口：** 后检通过之后、`record()` 挂绑定之前，宿主停顿超过整个窗口（140 秒），新宿主会按原规则判失败（不重派）。那个会话会以「绑定 running、任务 failed」的形态留下来。这不会造成重复启动，因为只有带 clean 标记才会重派，但会有一个游离会话。缩小它要么给 TaskBinding 写入也加租约 fence（跨表，S10），要么让 `record()` 前再查一次（只是缩小，消不掉）。
+- **daemon 后端的会话在宿主崩溃时不随进程消失。** A 崩溃在建会话中途时，daemon 里可能留下一个没人认领的会话，B 只会判失败、不会重派。清理这类孤儿属于 §6.3 的 outbox / 接管（S9）。
+
+**拿不准、需要审阅者留意的点**
+- kill 用的是 `KillReason::LaunchTimeout`，不是新的 reason。前端把它归为「回收类」（保留标签显示退出）；而被 fence 的会话从未通告，前端根本没有标签，所以用现有值最省事。如果日后要在日志 / 遥测里区分，要同时改 TS 的 `KillReason`。
+- 被 kill 的会话的出生凭证（session restore 行）不清理。这与 paste 就绪超时重建时 kill 旧会话的既有路径一致。
+- fenced 放回依赖 `completion_summary` 里的标记字符串，加上「Failed 且无会话」两个条件。别的写者若把带这个标记的文本写进一个无会话的失败绑定，会触发一次重派。我们自己的代码不会这么写。改成结构化字段需要新列或改 metadata（会覆盖回执指针），所以没做（复审后已收紧，见下）。
+
+#### 复审第一轮（Codex）与处理
+
+先 `--no-ff` 合入 S6 第二片（#258，`48c34e62`），再合入 S2（#259，`1371e7a8`），都没有冲突。S6 那次 `AppState` 改成 `terminal_backend: Arc<dyn LaunchSessionBackend>`、`host_ports` 拆分，本步代码不受影响。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| MUST-FIX 1 | enforce 关时日志型后检在建会话和挂绑定之间 await 一次查库：worker 秒退时 `record_terminal_exit` 找不到绑定，死 worker 被记成 running；driver 中途被取消还会留下没挂绑定的会话 | 只有 `enforce` 的 fence 进管线（`spec.launch_fence.filter(enforce)`）。关时管线里没有任何 fence 步骤，挂绑定之后由 `observe_unenforced_fence` 在 `tokio::spawn` 的脱离任务里查库记日志 | core `enforce_off_reads_no_lease_between_create_and_attach`：把租约库锁住 1.5 秒，启动必须在 1 秒内完成并挂上绑定，流水账里没有 fence 步骤，随后 `record_terminal_exit` 把绑定记成 Failed（与 dev 相同） | R1 |
+| MUST-FIX 2 | 补偿成功不代表 worker 停了：`kill_with_reason` 忽略 `process.kill()` 的结果 | 新增 `TerminalBackend::kill_and_confirm(id, reason, within) -> KillConfirmation`。trait 默认实现 = kill 后报 `Unconfirmed`（无法确认的后端不得触发重派）。`TerminalService` 的实现返回真实的 kill 结果，并在 `FENCED_KILL_CONFIRM_TIMEOUT`（5 秒）内轮询 wait 线程写入的 exit code。进程内后端、路由后端委托它。只有 `Exited` 才写 clean 头；kill 失败、超时、NotFound、后端无法确认都写 `[LAUNCH_FENCED_UNCLEAN]`，恢复不重派。`kill_with_reason` 的外部行为不变（多了一条 kill 失败的 warn） | core `kill_and_confirm_needs_a_successful_kill_and_an_observed_exit`、`an_unconfirmed_exit_is_unclean`；src-tauri `an_unconfirmed_kill_is_never_redispatched`（测试后端记录存活进程：kill 无效时 A 的进程一直活着，B 窗口后判失败、不重派，全程只有一个进程）；原端到端测试增加断言：补偿后没有存活进程，重派后只有 `launch-session-2` | R2 R3 R4 |
+| MUST-FIX 3 | enforce 时在回执 CAS 前被接管：A 已建子绑定（带 workflowTask），B 接管，A 的 fenced bind 失败；B 的旧回执查找找到这个子绑定，pin 成 null epoch 回执并判任务失败——一个从未启动的任务被永久判失败 | enforce 时派发器在子绑定的 `workflowTask` 里加 `leaseEpoch`（`WorkflowService::receipt_metadata`）。恢复时旧回执查找找到的候选若带这个戳且没有会话，就是「现代、回执从未提交」：现代派发先写回执、再建会话，所以它从未启动。戳是**别的** epoch：那个宿主的 fenced bind 永远不可能成功 → 任务立即放回 pending，子绑定若未终态则标 Failed（`workflow receipt never committed …`）。戳是**本** epoch：本进程的派发器还可能 bind 成功 → 按「没有回执」的年龄规则处理，不 pin。没有戳的（真正的旧回执）规则不变 | core `a_takeover_before_the_receipt_cas_returns_the_task_to_pending`（真实的 fenced bind 失败 → B 恢复放回 pending → B 在 epoch 2 重派；以及 A 在 bind 前崩溃的变体）、`uncommitted_children_of_our_epoch_and_legacy_children_keep_their_rules` | R5 R6 R7 |
+| SHOULD-FIX 4 | 用 `contains("[LAUNCH_FENCED]")` 匹配标记太宽，而且 enforce 关时也生效 | 规范格式 `[LAUNCH_FENCED] epoch=<E> …`，只认开头（允许 MCP 的 `错误: ` 前缀）；unclean 头不匹配；`E` 必须等于这张回执 CAS 时写下的 `launch_epoch`（同一条 CAS 绑定 generation）；只在 enforce 时生效。没做成独立结构化列：要么加列，要么改 metadata（会覆盖回执指针），这一轮不值得 | core `fenced_evidence_must_be_canonical_for_the_receipt_epoch_and_enforced`（文中引用、别的 epoch、旧格式都不放回；enforce 关时规范头也按原规则判失败） | R8 R9 R10 M12 |
+| SHOULD-FIX 5 | paste 重试没有单独 fence；paste / submit 出错会跳过后检 | `launch_session_fenced`（旧的 `launch_session*` 等于传 `None`，签名不变）在 deferred prompt 粘贴前（`BeforePaste`）、paste 超时重建前（`BeforeRetry`）各设一个检查点，失败返回 `LaunchSessionError::Fenced { live }`，由管线补偿 `live`。会话已存在之后的错误（就绪查询、submit、kill 旧会话失败）返回 `FailedWithSession`，enforce 时管线照样跑后检；租约仍在手时与原来一样报建会话失败 | core `a_fence_lost_before_pasting_kills_without_pasting`、`a_fence_lost_before_the_paste_retry_creates_no_second_session`、`a_failed_paste_still_runs_the_post_check` | R11 R12 R13 |
+| SHOULD-FIX 6 | 手动重试（`dispatch_retry`）会和自动重派赛跑 | `retry_params` 拒绝「归工作流恢复管」的子绑定：带 `workflowTask` 指针，且摘要以 fenced 头（clean 或 unclean）或 `workflow receipt never committed` 开头（`is_workflow_recovery_owned`）。普通失败的工作流子任务和非工作流绑定仍可重试 | src-tauri `retry_refuses_workflow_children_under_workflow_recovery`；core `workflow_recovery_owns_fenced_and_orphaned_children_only` | R14 |
+
+**变异（第二轮）**：M1–M16 按新代码重新定位后重跑，R1–R14 是新增的。除 M7 外全部被杀死。M7（`admit` 忽略 enforce）现在是**等价变异**：`admit` 只在 enforce 时于管线里调用，enforce 关时只在脱离任务里调用、结果被丢弃，所以分支只影响日志。「关也拦」这一行为改由 R1（把未 enforce 的 fence 放回管线）守护，R1 被杀死。
+
+**门禁与测试数（第二轮，合入 S6 第二片与 S2 之后）**
+- clippy `-D warnings` 干净（新加的两处复杂类型改成别名 `LaunchedSession`、`ExitCodeSlot`）；`--all-targets` 告警集与 `7c004c4f` 基线相同（39 条）；fmt 通过；golden 与 `7c004c4f` 字节相同。
+- core lib 2715 通过 + 既知 `macos_privacy` 失败（本轮新增 10：fence_tests 5、workflow fencing 4、`terminal_service` 1）；core `tests/it` 175 通过（`task_verification::timeout_preserves_output_and_kills_descendants` 第一次失败、单独重跑通过，本步未改动相关代码）；cc-panes lib 1220（本轮新增 2：端到端 1、重试 1）；orchestrator 30；daemon 133。
+
+**仍然拿不准**
+- daemon 后端（`DaemonTerminalBackend`）没有覆盖 `kill_and_confirm`，走默认 `Unconfirmed`。所以桌面跑 daemon 后端且 enforce 时，被 fence 的启动一律是 unclean：任务在窗口后判失败、不重派。安全（不重复），但 §5.6 第 4 条的「重派」只在进程内后端上成立。daemon 要能确认，需要协议里带回退出码（S9）。
+- 会话在 kill 前已经自己退出、从会话表里移除时，`kill_and_confirm` 返回 NotFound，被归为 unclean。保守，代价是这种情形下任务判失败。
+- `kill_and_confirm` 在 blocking 线程上以 10 ms 间隔轮询 exit code，最多 5 秒。只在 fenced 补偿时用。
+
+#### 复审第二轮（Codex）与处理
+
+第二轮确认已关闭：#1（OFF 时 create→attach 路径干净）、#4；脱离任务里的 OFF 观测没问题；5 秒确认只在 fenced 补偿里用；普通 kill 路径不变；真正丢了的回执 CAS 进不了 `create_session`。上一张表里 SHOULD-FIX 6 一行的「按摘要前缀判断」已被下表第 2 行取代。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| MUST-FIX 1 | 陈旧的恢复会破坏别的宿主正在进行的启动：A 还缓存 epoch 1，B 已拿到 epoch 2；A 在 B 的回执提交前读到 claim，B 提交回执并进入建会话，A 再把 B 带戳、无会话的子绑定当孤儿标 Failed（先于有 fence 的结算），结算虽然失败但子绑定已被改。更糟：A 恢复途中重新拿到 epoch 3，结算成功并抹掉 B 已提交的回执（CAS 只比 generation 不比 `receipt_binding_id IS NULL`） | 「放回 pending」与「把孤儿标 Failed + 记恢复归属」放进**同一个** `BEGIN IMMEDIATE` 事务（`TaskBindingService::patch_if_guard`，走 S3 的写路径和有序发布）：先在事务里跑 `WorkflowRepository::release_receiptless_on`（同一 generation、`status = 'claimed'`、`receipt_binding_id IS NULL`、恢复方当前 fence 有效），只有它生效才改子绑定。所有恢复结算改用 `settle_recovered_claim_fenced`，额外要求 claim 的回执恰好是做决定时看到的那张（`receipt_binding_id IS ?`，无回执即 `IS NULL`）。前提：`workflow_tasks` 与 `task_bindings` 在同一个库（生产就是同一个 `data.db`；桌面端到端测试的工作流库是独立的，那条路径没在那里跑） | core `a_stale_recovery_cannot_touch_another_hosts_committed_launch`（B 绑定前 A 的陈旧 fence 放不回；B 提交后 A 不改子绑定；A 再拿到 epoch 3 也抹不掉 B 的回执）、`a_valid_release_and_the_orphan_mark_land_together_before_the_receipt`（另一顺序：A 持有效 fence 先放回，孤儿标记同时落地，B 的回执 CAS 失败）、`the_recovery_settle_requires_the_expected_receipt` | R15 R16 R17 R18 |
+| MUST-FIX 2 | 手动重试仍会复制一个真正丢了回执 CAS 的孤儿：A 记的是「workflow claim lost before launch」，B 看到子绑定已 Failed 就不写孤儿摘要、直接放回，重试守卫两者都不认；反过来守卫只看摘要前缀、不要求 `leaseEpoch` 出处也不要求无会话，OFF 下普通 worker 的报告里碰巧有这段文字就不能重试（回归） | 恢复归属改成子绑定上的结构化元数据 `workflowTask.recovery = {reason, leaseEpoch}`（`RecoveryReason`：`receiptNotCommitted` / `launchFenced` / `launchFencedUnclean`），只写在带戳（`leaseEpoch`）的子绑定上：桌面派发在回执 CAS 丢失或启动被 fence 时与 Failed 同一次写入（`mark_workflow_child_failed`）；恢复的孤儿事务里也写（子绑定已是 Failed 时只补元数据、保留原摘要）。重试守卫 `is_workflow_recovery_owned` = 带戳 + 有 `recovery` + 无会话，**从不看摘要**。不带戳（enforce 关 / 旧派发）的子绑定元数据不变、重试与 dev 完全一样 | core `a_takeover_before_the_receipt_cas_returns_the_task_to_pending`（顺序一：A 先记 lost-CAS，B 后放回，归属保持、A 的原文保留）与 `a_valid_release_and_…`（顺序二）、`workflow_recovery_owns_only_stamped_sessionless_children_with_a_recorded_reason`；src-tauri `a_lost_receipt_cas_hands_a_stamped_child_to_recovery_only`（真实派发标记；不带戳的子绑定元数据原样）、`retry_refuses_only_recovery_owned_workflow_children`（带戳+归属拒绝；有会话、无归属、OFF 不带戳且摘要含各种标记都可重试） | R19 R20 R21 R22 |
+| MUST-FIX 3 | paste 超时重建绕过了确认式拆除：`BeforeRetry` 之后用普通 `backend.kill()`（仍吞掉真实 kill 失败）；拆除期间租约易主时位置参数重建不再检查；之后对第二个会话的确认式补偿会写出 CLEAN，尽管第一个会话从未确认死亡 | 只对 enforce 的启动：`BeforeRetry` 检查 → 第一个会话 `kill_and_confirm` → 未确认就返回 `FailedWithSession`（第一个会话仍记在账上，管线后检只能以 unclean 收场，绝不建第二个）→ 确认退出后**紧挨着重建再查一次**归属，失败则 `Fenced { live: None }`（此时确实没有会话活着）。OFF 与非 workflow 路径（`fence = None`）仍是原来的普通 kill + 重建 | core `an_enforced_paste_retry_confirms_teardown_and_rechecks_before_creating`（拆除未确认：不重建；拆除期间被接管：重查拦下、只建过一次）、`an_unconfirmed_retry_teardown_never_ends_clean`（未确认 + 易主 → 管线后检得 unclean）；`a_fence_lost_before_the_paste_retry_creates_no_second_session` 的 `None` 分支照旧重建 | R23 R24 |
+
+**变异（第三轮）**：M1–M16、R1–R14 按第二轮代码重新定位后重跑，新增 R15–R24。除 M7（等价变异，理由同上）外全部被杀死。
+
+**门禁与测试数（第三轮，合入 #261、#262、#263 之后）**：#263（REST/MCP 启动统一）自动合并、无冲突；统一校验（`validate_launch_choices`）在 `validate_launch_spec` 里、先于 plan / 前检 / 建会话 / 后检，两者都保留。clippy `-D warnings` 干净；`--all-targets` 告警集与 `7c004c4f` 基线相同（39 条）；fmt 通过；golden 不变。core lib 2751 通过 + 既知 `macos_privacy` 失败（本轮新增 6）；core `tests/it` 175；cc-panes lib 1232（本轮新增 1）；orchestrator 30；daemon 143。
+
+**拿不准（第二轮新增）**
+- 事务式放回依赖两张表同库。生产成立；若将来 workflow 库和 task binding 库分开（例如 daemon 用 follower 打开不同文件），`release_receiptless_on` 会在事务里报「no such table」，恢复把该工作流记为 incomplete（不会误放回）。
+- 拆除未确认但租约仍在手时，结果是普通的建会话失败（任务判失败、不重派），不是 unclean fenced：此时没有接管者，也就没有重派的竞争。
+
+#### 复审第三轮（Codex）与处理
+
+第三轮确认已关闭：事务式孤儿放回 / 回执 CAS、paste 超时拆除；enforce 关无回归（不带戳的子绑定保持 dev 的重试行为、不写元数据、热路径不多一次事务）；#263 后 fencing 与校验的顺序完好；无锁倒置（`publish_order → write_tx → connection`）。剩下两条只涉及 enforce 开。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| HIGH 1 | 恢复归属元数据写失败会重新打开重复派发：`update_patch` 遇到瞬时 `SQLITE_BUSY`、只写状态的兜底却成功时，恢复仍看到 clean 摘要而重派，手动重试又因为没有元数据被放行 | 标记策略挪进 core 的 `record_failed_workflow_child`（桌面派发只调用它）：带戳且归恢复管的子绑定（真实 CAS 丢失或规范 fenced 头）**从不**在没有归属标记时被写成 Failed。那一次原子补丁（状态、摘要、`workflowTask.recovery`）最多试 `WORKFLOW_CHILD_MARK_ATTEMPTS`（3）次，每次本身已在 `busy_timeout` 里等过 BUSY；仍失败就 **fail closed**：没有只写状态的兜底，子绑定原样留着。恢复那边：回执已提交的，子绑定不是「Failed + 规范 clean 头 + 结构化 `launchFenced` 归属且 epoch 相同」就不放回，窗口后判失败、不重派；回执没提交的，由恢复自己的事务放回并标孤儿。干净重派规则 `fenced_without_session` 现在同时要求摘要与结构化归属 | core `a_recovery_owned_child_is_never_marked_failed_without_its_marker`（写入一直失败：尝试 3 次、从不兜底、结果 `LeftUnmarked`；第二次成功：一次原子写入带归属；不带戳 / 存储错误：走普通标记）、`a_clean_summary_without_recorded_ownership_is_not_redispatched`（只有摘要：窗口内等待、窗口后判失败） | R25 R26 |
+| MEDIUM 2 | 回执存储错误被当成 CAS 丢失：`bind_workflow_receipt` 对数据库错误和真实 CAS 丢失都返回 `Err`，两者都打上 `receiptNotCommitted` 归属；瞬时错误过去后 `dispatch_failed` 仍能结算自己的 claim，工作流结束了，手动重试却永远被拒。单宿主即可触发 | `bind_workflow_receipt` 返回类型化的 `ReceiptBindError { Lost, Storage(String) }`：只有 `bind_receipt` 的 `Some(false)`（claim 已被放回 / 重新 claim，或 enforce 时租约易主）是 `Lost`；工作流服务不可用、写库出错都是 `Storage`。派发只在 `Lost` 时传 `receipt_lost = true`；`Storage` 走普通失败标记（不写归属，可手动重试） | src-tauri `a_receipt_storage_error_is_an_ordinary_failure`（真实 `run_durable_dispatch`，工作流服务不可用：子绑定 Failed、无 `recovery`、不归恢复管、从未建会话） | R27 R28 |
+
+**变异（第四轮，按要求只查这两处守卫）**：R25–R28 全部被杀死。派发端本身不再有兜底分支（`LeftUnmarked` 只记日志），兜底与否完全由 core 的 `record_failed_workflow_child` 决定，R25 守着它。
+
+**门禁（第四轮，精简）**：定向测试（core `workflow` / `session_launch`，src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2753 通过 + 既知 `macos_privacy` 失败（本轮新增 2）；core `tests/it` 175；cc-panes lib 1233（本轮新增 1）；orchestrator 30；daemon 143。
+
+#### 复审第四轮（Codex）与处理
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| 1 | 带戳子绑定因存储错误失败后，在 `dispatch_failed` 结算它的 claim 之前就能手动重试。如果这次结算也失败，手动重试会启动一个替身，而原 claim 仍没有回执；同 epoch 的恢复随后把这条过期 claim 放回（`workflow_service.rs` 同 epoch 分支）并自动重派，任务跑两次 | 手动重试多一道守卫 `refuse_while_workflow_claim_outstanding`（`dispatch_retry.rs`，在 `retry_params` 之后、校验工作区之前）：只对带 `workflowTask.leaseEpoch` 戳的子绑定生效，按子绑定指针（`workflowId` / `stageIndex` / `taskKey` / `claimGeneration`）调用 `WorkflowService::retry_blocked_by_outstanding_claim`，后者查 `WorkflowRepository::claim_is_outstanding_without_receipt`：同一任务、`status = 'claimed'`、**同一代** `claim_generation`、`receipt_binding_id IS NULL`。只在这条 claim 仍未结算时拒绝；一旦被结算、放回或重新 claim（代数变了），普通存储失败照常可重试，不会被永久挡住。工作流服务未就绪时拒绝（稍后可重试）。不带戳的子绑定（enforce 关）不查工作流，保持 dev 行为 | src-tauri `manual_retry_waits_until_the_childs_claim_is_settled`（真实 claim + `receipt_metadata` 戳：claim 未结算时拒绝；`dispatch_failed` 结算后放行；去掉戳后不查工作流、直接放行） | R29 |
+
+**变异（第五轮，只查这一处守卫）**：R29（守卫恒不拒绝）被 `manual_retry_waits_until_the_childs_claim_is_settled` 杀死。
+
+**门禁（第五轮，精简）**：先 `--no-ff` 合入 `cd967b4d`（S2b，#264；docs/123 冲突按两边都保留解决，S2b 记录在前、S4 在后），再在合并结果上跑。定向测试（src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2775 通过（含 #264 带来的新增）+ 既知 `macos_privacy` 失败；core `tests/it` 175；cc-panes lib 1234（本轮新增 1）；orchestrator 30；daemon 143。
+
 ### 8.3 S8a 记录（daemon 宿主骨架）
 
 S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、租约、端口、manifest、health 身份、心跳、让出 / 交接、排空后释放，以及桌面在 daemon 当宿主时不起自己的监听；**S8b** 在 S6 第三片之后把工具面搬进 daemon 宿主。S8a 的工具面全部是占位。
@@ -1827,6 +2037,7 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 
 没覆盖到的：`lifecycle.rs` 里调用这些守卫的位置（Tauri `start()` 在单测里起不来）和 `lib.rs` 协调线程起不来时的 fail closed，都只靠代码审阅。
 
+---
 
 ## 9. 已拍板的问题
 

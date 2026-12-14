@@ -68,10 +68,13 @@ pub async fn run_driver(
     mut cancel: tokio::sync::watch::Receiver<bool>,
     startup: RecoveryMode,
 ) {
-    let mut state = LoopState::default();
+    let mut state = LoopState {
+        // With `leaseEnforce` on the driver cannot assume it is alone (docs/123 S4).
+        startup: Some(driver.workflows.startup_recovery_mode(startup)),
+        ..LoopState::default()
+    };
     // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    recover(&driver, &mut state, startup);
-    enqueue_active(&driver.workflows, &mut state.pending);
+    start_when_allowed(&driver, &mut state);
     let mut tick = tokio::time::interval(SAFETY_TICK);
     tick.tick().await;
     loop {
@@ -82,6 +85,13 @@ pub async fn run_driver(
             // Continuous wake-ups must not starve the safety tick's recovery.
             if tick_due(&mut tick).await {
                 on_tick(&driver, &mut state);
+            }
+            if state.startup.is_some() || !driver.workflows.may_drive() {
+                // `leaseEnforce` on and the lease is not held: park wake-ups until a
+                // tick finds it held again. Always allowed without enforcement.
+                let parked = std::mem::take(&mut state.pending);
+                state.deferred.extend(parked);
+                break;
             }
             let Some(id) = state.pending.pop_first() else {
                 break;
@@ -118,6 +128,8 @@ pub async fn run_driver(
 
 #[derive(Default)]
 struct LoopState {
+    /// Startup recovery not run yet (only while waiting for the lease).
+    startup: Option<RecoveryMode>,
     pending: BTreeSet<String>,
     /// Workflows whose claims recovery settled: their next pass announces a change.
     recovered: BTreeSet<String>,
@@ -143,7 +155,31 @@ async fn tick_due(tick: &mut tokio::time::Interval) -> bool {
     }
 }
 
+/// Run the startup recovery once the driver may drive (at once without
+/// `leaseEnforce`). `false` while it still waits for the lease.
+fn start_when_allowed(driver: &WorkflowDriver, state: &mut LoopState) -> bool {
+    if !driver.workflows.may_drive() {
+        info!("[workflow] orchestration lease not held (leaseEnforce); driver waiting");
+        return false;
+    }
+    if let Some(mode) = state.startup.take() {
+        recover(driver, state, mode);
+        enqueue_active(&driver.workflows, &mut state.pending);
+    }
+    true
+}
+
 fn on_tick(driver: &WorkflowDriver, state: &mut LoopState) {
+    if state.startup.is_some() {
+        start_when_allowed(driver, state);
+        return;
+    }
+    if !driver.workflows.may_drive() {
+        warn!(
+            "[workflow] orchestration lease not held (leaseEnforce); recovery and dispatch paused"
+        );
+        return;
+    }
     recover(driver, state, RecoveryMode::Shared);
     enqueue_active(&driver.workflows, &mut state.pending);
 }
