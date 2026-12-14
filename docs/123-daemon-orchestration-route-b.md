@@ -1,0 +1,723 @@
+# 123 · 编排迁入 daemon：路线 B（W0 决策与设计，基于 `dev/v0.13.10` @ `ce79eb4d`）
+
+> 状态：W0（ADR + 设计），只有文档，不改生产代码。路线由用户拍板为 **B**；本文回答「B 具体怎么落」。
+> 基线：`dev/v0.13.10` @ `ce79eb4d`。orchestrator 拆分阶段 1–2、3.1（驱动器进 core）、3.1b（V51 claim 世代与持久回执）、3.2 都已合入（docs/121 §4.1k、§4.1l）。
+> 下文所有 `file:line` 都在该提交上核对过。缩写：`OS/` = `src-tauri/src/services/orchestrator_service/`，`OS.rs` = `src-tauri/src/services/orchestrator_service.rs`。
+> 上游文档：docs/121 §3.2（crate 边界）、§4.1k / §4.1l（3.1 / 3.1b 及其留给 W1 / W6 的前提）、§4.5（W0–W6 子计划）；docs/17（daemon）；docs/61（无主会话接管）。
+
+---
+
+## 0. 结论摘要
+
+- **路线 B**：daemon 常驻，持有编排固定端口（release 47821 / dev 47822），作为 MCP、REST、hook 的唯一前门。桌面运行时通过 control WS 注册成 **UI 提供者**，daemon 只把 UI 类工具转发给它；桌面不在时，这类工具返回 `DESKTOP_NOT_RUNNING`，其余编排照常运行。
+- **盘点**：128 个 MCP 工具里，(a) daemon 原生 82、(b) 转发桌面 25、(c) 需先移植或搬迁 21。22 条 REST 路由加 8 个挂载点里，(a) 20、(b) 1、(c) 9（§2）。(a) 类全部依赖 daemon 能以 follower 身份打开 data.db（W2）。
+- **「编排宿主」由三样东西一起定义**：DB 租约（W1）、端口、写者。三者必须属于同一个进程，切换顺序固定为**租约 → 排空 → 端口**。端口不能当互斥锁用（§3.3、§10）。
+- **桌面宿主路径不删**。它在整个兼容窗口里都是回退：旧 daemon、schema 超出 daemon 窗口、桌面比 daemon 新、开关关闭时，都由桌面驱动（§7）。
+- **3.3（`session_launch` + `LaunchEnvironment`）是 daemon 能派发的硬前置**（§6）。它排在 S5，必须先于 S9（daemon 派发）。
+- 有 11 个问题需要用户拍板，每个都附了推荐答案（§9）。最关键的两个是 Q1（宿主与 PTY 同进程的升级冻结问题）和 Q4（宿主选举规则）。
+
+---
+
+## 1. 背景与决策
+
+### 1.1 现状：编排长在桌面进程里
+
+- 桌面 `setup` 创建 `OrchestratorService::new`（`src-tauri/src/lib.rs:2177`），在 `lib.rs:3095` 调 `start()`。
+- `start()`（`OS/lifecycle.rs:404`）做的事依次是：
+  1. 起一条专用线程和 2 worker 的 tokio runtime（`OS/lifecycle.rs:569`）；
+  2. 绑定固定端口（`:603`），失败最多重试 5 次，间隔 1/2/4/8 秒（`:239–240`）；
+  3. 发布 manifest（`:652–676`）；
+  4. 之后才 spawn workflow 驱动器（`:711`）和 worker 监督（`:713`），构造 4 个持有 `AppHandle` 的桥子路由（`:717–741`），最后 `build_router` 并 `axum::serve`（`:743`、`:755`）。
+- 应用退出时 `orchestrator_cleanup.shutdown()`（`lib.rs:4239`）。退出后 `retire` 只在 pid/startedAt 都匹配时才把 manifest 标成 `stopped`（`OS/lifecycle.rs:765`，`cc-panes-core/src/utils/orchestrator_manifest_lifecycle.rs:49–67`）。
+- daemon（`cc-panes-daemon`）只托管 PTY：
+  - 它自己持有 `TerminalService` 和 `InProcessTerminalBackend`（`cc-panes-daemon/src/main.rs:355–376`）；
+  - 默认绑 `127.0.0.1:0`（`main.rs:35–42`、`:233–236`）；
+  - **不打开 data.db**（`main.rs` 里没有 `Database`），也不跑迁移；
+  - 由桌面按设置拉起（`terminal.daemon_enabled` 默认 `true`，`cc-panes-core/src/models/settings.rs:488–489`、`:604–606`；拉起逻辑在 `lib.rs:2610–2650`）。
+- docs/121 §4.5 已指出：只搬驱动器不够。
+  - worker 收尾用的 `update_task_binding` 是 MCP 调用，hook 打到桌面端口。
+  - `record_terminal_exit` 依赖桌面的 Tauri 事件监听：`lib.rs:2817–2860` 监听 `TERMINAL_EXIT` / `SESSION_KILLED`，再调 `record_task_binding_terminal_exit`（`lib.rs:751–790`），最终写入 `TaskBindingService::record_terminal_exit`（`cc-panes-core/src/services/task_binding_service.rs:168`）。
+  - 所以桌面不在时，子任务的完成信号根本到不了 daemon。
+
+### 1.2 为什么选 B 而不是 A
+
+核心理由：**CLI 会话里的 MCP 端点是启动时写死的，没法在两个进程之间迁移。** 证据如下：
+
+1. **MCP URL 写进了每个会话的配置。**
+   - Claude 适配器生成 `http://127.0.0.1:{port}/mcp?token=…&launchId=…`，并带 `Authorization` 头（`cc-cli-adapters/src/claude.rs:350–365`）。
+   - WSL Codex 写 `http://{windows_host}:{port}/mcp?token=…`（`cc-panes-core/src/services/terminal_service/wsl_codex.rs:681`，`launchId` 在 `:699`）。
+   - `ORCHESTRATOR_FIXED_PORT` 的注释写明了：「CLI 自己的 MCP client 只在进程启动时解析一次端点……端口一漂移就永久失联」（`cc-panes-core/src/utils/orchestrator_manifest.rs:5–24`）。
+2. **hook 环境变量也写进了会话。** `CC_PANES_API_PORT/TOKEN/BASE_URL` 在建会话时注入（`cc-panes-core/src/services/terminal_service.rs:3612–3623`）。cli-hook 先用环境变量，只在环境变量缺失或探活失败时才读 manifest（`cc-panes-cli-hook/src/common/http.rs:26–49`，`cc-panes-ctl/src/discovery.rs:124–139`）。
+3. **能逐次重新解析端点的 stdio 代理是灰度开关，默认关闭**（`mcpProxyEnabled` 缺省 `false`，`cc-cli-adapters/src/lib.rs:1789–1795`）。绝大多数在跑的会话走 HTTP 直连。
+4. 今天桌面重启之所以不断联，靠的是「**同端口 + 复用旧 token**」：
+   - `OrchestratorService::new` 从 manifest 读回上一轮的 token（`OS.rs:436–452`）；
+   - 端口只来自常量或逃生阀（`OS.rs:418–420`、`:463`，`OS/lifecycle.rs:158–180`）。
+
+推论：在 A（daemon 宿主驱动器，再加一个最小 worker 面）里，worker 面必须是另一个端点，已在运行的会话永远到不了它。B 让**端口保持不变、换的是端口背后的进程**，这正好沿用了「桌面重启不断联」的机制。
+
+### 1.3 路线 B 在本文里的精确定义
+
+「编排宿主（orchestration host）」是**同时满足下面三条的那个进程**：
+
+1. **持有 W1 租约**（§5.2），而且租约 epoch 是当前值；
+2. **监听固定端口**，并发布 `mcp-orchestrator.json`（pid / startedAt 是自己的）；
+3. **是编排表的唯一写者**（`workflow_*`、`task_bindings`，§5.5）。
+
+稳态下宿主是 daemon。桌面只在兼容回退时当宿主（§7）。**不允许**三者分属不同进程：例如 daemon 持端口、桌面跑驱动器。
+
+### 1.4 本文不做的事
+
+- 不改任何生产代码，不定实现细节以外的 UI 文案。
+- 不把 Bot、Mesh、ACP、Automation 这些 Tauri 绑定的服务移植到 core（列为 (c)，另行排期）。
+- 不改变工具名、描述、参数 schema，不改 REST 路径和事件名（沿用 docs/121 §5 的禁令）。
+
+---
+
+## 2. 盘点：每个 MCP 工具和 REST 路由归哪一类
+
+### 2.1 分类口径
+
+- **(a) daemon 原生**：实现只依赖 cc-panes-core 的服务、`TerminalBackend` 和 data.db 仓库，daemon 可以自己构造这些依赖。
+- **(b) 转发桌面**：本质上需要桌面的 webview、窗口或前端状态，包括原生浏览器视图、布局 / 标签、编辑器、前端往返和确认框。
+- **(c) 需先移植或搬迁**：今天依赖 src-tauri 里的非 UI 实现（启动管线、通知、Tauri 绑定的服务），或者需要先定进程归属。
+
+依据有两个：
+- 工具目录 golden `OS/testdata/mcp_tool_catalog.golden.json`（`core` 78 个，`full` 128 个；`core` 是 `full` 的子集）；
+- REST 清单护栏 `EXPECTED_REST_ROUTES` / `EXPECTED_NESTED_PREFIXES`（`OS/refactor_guard_tests.rs:524–555`，断言在 `:604`）。
+
+工具位置用 `#[tool]` 修饰的 `async fn` 逐个核对过（全部 128 个都找到了）。
+
+今天所有 Tauri 依赖都经 `AppState`（`OS/context.rs:47–121`）上的 5 个端口字段访问：
+- `ui`（`:88`），实现是 `TauriUi`，`OS/ports.rs:207`；
+- `notifier`（`:90`）；
+- `late_services`（`:92`，`OS/ports.rs:433–447`）；
+- `session_creator`（`:94`，`OS/session_ports.rs:26`）；
+- `browser_control`（`:96`）。
+
+这为 B 提供了现成的接缝：daemon 给这 5 个端口各提供一个非 Tauri 实现。
+
+另外有一个**全局前提**：每次工具调用都会先写 `mcp_tool_call_stats_repo`（`OS/mcp/handler.rs:10–27`）。所以即使是最简单的 (a) 工具，也要求 daemon 能打开 data.db（W2）。
+
+### 2.2 MCP 工具（128）
+
+#### (a) daemon 原生：82 个
+
+| 依赖 | 工具（实现位置） |
+|---|---|
+| 只要 `TerminalBackend` | `write_to_session`（`OS/session/io_tools.rs:117`）、`submit_to_session`（`:140`）、`kill_session`（`:255`）、`get_session_output`（`:307`） |
+| `TerminalBackend` + `SessionStateMachine`（core；**依赖 hook 也在宿主**，见 (c) 的 `/api/hook-event`） | `get_session_status`（`io_tools.rs:178`）、`wait_for_session`（`:192`）、`list_sessions`（`:248`；可选的标签补全走 UI，桌面不在时降级成无 tabId） |
+| `TaskBindingService`（data.db） | `create_task_binding`（`OS/collaboration/binding_tools.rs:9`）、`update_task_binding`（`:45`）、`delete_task_binding`（`:99`）、`find_task_binding_by_session`（`:117`）、`get_task_dispatch`（`:135`）、`query_task_bindings`（`:396`）、`register_plan_leader`（`OS/collaboration/plan_tools.rs:9`）、`register_plan_worker`（`:52`）、`register_plan_child`（`:84`）、`get_plan_collaboration`（`:116`）、`reconcile_plan_collaboration`（`:142`；可选的 panes 补全走 UI） |
+| 协作队列（`CollabCtx`：TaskBinding + backend + pending 队列 + DSH） | `report_to_leader`（`binding_tools.rs:144`）、`ask_leader`（`:157`）、`answer_worker_permission`（`:223`；进程内的 held 表在 `OS/worker_permissions.rs:29–31`，**必须与权限 hook 路由在同一进程**）、`send_to_worker`（`:307`） |
+| Plan 归档、Todo、Memory、Skill（core） | `list_recent_plans`（`plan_tools.rs:169`）、`search_plans`（`:190`）、`set_plan_archived`（`:210`）、`memory_search` / `memory_add` / `memory_get` / `memory_update` / `memory_delete` / `memory_stats`（`OS/admin/memory_todo_skill_tools.rs:265/280/295/306/318/328`）、`query_todos`（`:344`）、`create_todo`（`:367`）、`update_todo`（`:389`）、`list_skills`（`:414`）、`list_external_skills`（`:424`） |
+| 工作空间、项目、启动档、MCP 配置（core；daemon 已有 Workspace / LaunchProfile / SharedMcp / Settings，`cc-panes-daemon/src/main.rs:340–351`） | `list_projects`（`OS/admin/workspace_tools.rs:205`）、`list_workspaces`（`:258`）、`get_workspace`（`:294`）、`create_workspace`（`:341`）、`add_project_to_workspace`（`:360`）、`set_workspace_archived`（`:383`）、`set_workspace_project_archived`（`:407`）、`update_workspace_path`（`:431`）、`scan_directory`（`:452`）、`list_launch_profiles`（`OS/admin/launch_profile_tools.rs:1059`）、`create_runtime_config`（`:1071`）、`delete_launch_profile`（`:1085`）、`bind_workspace_launch_profile`（`:1107`）、`list_cli_launcher_overrides`（`:1130`）、`set_cli_launcher_override`（`:1138`）、`clear_cli_launcher_override`（`:1152`）、`list_mcp_servers` / `get_mcp_server` / `upsert_mcp_server` / `remove_mcp_server`（`OS/admin/mcp_config_tools.rs:152/177/200/243`）、`get_shared_mcp_config`（`:271`）、`import_shared_mcp_from_claude`（`:417`） |
+| Runner（`RunnerService` 基于 data.db，但不建 PTY） | `list_runner_profiles` / `upsert_runner_profile` / `delete_runner_profile`（`OS/admin/runner_tools.rs:135/152/166`）、`plan_runner_launch`（`:179`）、`list_workspace_port_reservations`（`:208`）、`list_active_runners`（`:238`）、`list_port_conflicts`（`:255`）、`kill_runner_pid`（`:272`）、`stop_runner`（`:285`） |
+| 历史与会话档案（core，读 data.db 或 CLI 目录） | `list_launch_history`（`OS/session/history_tools.rs:47`）、`list_resume_sessions`（`:90`）、`list_claude_sessions`（`:269`）、`list_ai_panel_history`（`OS/ui/ai_panel.rs:867`，只读仓库） |
+| 其他 core 服务 | `get_task_status`（`OS/dispatch/task_status.rs:39`；`taskId` 路径读的是进程内 `tasks` 表，由 launch 写入，`OS/session/launch.rs:61`，所以**必须与 launch 在同一进程**）、`get_workflow_status`（`OS/workflow_tools.rs:101`）、`check_ssh_machine`（`OS/ssh_machine_tools.rs:142`）、`list_ssh_machines`（`:134`）、`gh_pr_status` / `gh_pr_create` / `gh_ci_failed_logs` / `gh_ci_rerun` / `gh_issue_list` / `gh_issue_view`（`OS/github_tools.rs:271/277/289/295/301/307`；daemon 要自己构造 `GithubCliService`）、`send_to_phone`（`OS/session/io_tools.rs:288`；Transfer 和 DeviceToken 都在 core） |
+
+(a) 的注意事项：
+- **写入缓存失效。** 工作空间、启动档、设置类工具写的是桌面也在缓存的文件，今天它们不发变更事件。daemon 当宿主后，要经 `orchestratorEvent`（§4.4）通知桌面重读。
+- **跨进程写。** `update_task_binding` 等写入依赖 `TaskBindingService` 的**进程内** `update_lock`（`task_binding_service.rs:22`，用途说明在 `:238–253`）。跨进程时这把锁失效，见 §5.5 / S3。
+
+#### (b) 转发桌面：25 个
+
+| 类别 | 工具（实现位置） | 依赖 |
+|---|---|---|
+| 内置浏览器（原生 webview） | `open_browser_tab`（`OS/ui/browser_tools.rs:240`）、`browser_navigate`（`:278`）、`browser_evaluate`（`:297`）、`browser_screenshot`（`:316`）、`browser_click`（`:338`）、`browser_list_tabs`（`:355`）、`browser_snapshot`（`:365`）、`browser_click_element`（`:381`）、`browser_fill`（`:397`）、`browser_press_key`（`:415`）、`browser_scroll`（`:431`）、`browser_close`（`:452`） | `browser_control`（`BrowserTabManager`）；`open_browser_tab` 和 `browser_close` 另有前端往返 / `emit_to(main)` |
+| 编辑器、文件、布局 | `open_folder`（`OS/ui/files_panes.rs:37`）、`open_file`（`:60`）、`close_file`（`:134`）、`list_open_files`（`:156`）、`list_panes`（`:164`）、`message_tab`（`:180`） | `ui.emit` 或 `query_frontend`（`OS/ports.rs:162–204`）。`message_tab` 在前端不应答时，会退回后端的会话档案解析（`OS/tab_messaging.rs:409–411`），可以部分降级 |
+| AI 面板 | `open_ai_panel`（`OS/ui/ai_panel.rs:612`）、`update_ai_panel`（`:668`）、`close_ai_panel`（`:720`）、`claim_ai_panel`（`:760`）、`get_ai_panel_events`（`:880`） | 进程内的 `ai_panels` 注册表（`OS/context.rs:116`），由前端经 `record_ai_panel_event` 填充（`OS.rs:571`，Tauri 命令 `src-tauri/src/commands/orchestrator_commands.rs:90`）。**整个注册表留在桌面** |
+| 原生窗口 / 确认框 | `ccchan_say`（`OS/session/io_tools.rs:298`）、`gh_pr_merge`（`OS/github_tools.rs:283`；合并前弹确认框 `confirm_merge_with_user`，`:231`、`:245`） | ccchan 窗口；`CONFIRM_GH_MERGE` 往返 |
+
+#### (c) 需先移植或搬迁：21 个
+
+| 卡点 | 工具（实现位置） | 现在卡在哪 |
+|---|---|---|
+| **C1 启动管线（3.3）** | `dispatch_task`（`OS/dispatch/dispatch.rs:519`）、`retry_task`（`OS/collaboration/binding_tools.rs:267`）、`launch_task`（`OS/session/launch.rs:95`）、`open_terminal_tab`（`OS/open_terminal_tab.rs:746`）、`start_runner`（`OS/admin/runner_tools.rs:194`）、`create_worktree`（`OS/create_worktree.rs:191`；可选的 setup 会开终端标签）、`cursor_bridge`（`OS/admin/cursor_bridge_tools.rs:69`；`do` 走 `launch_task`）、`create_workflow`（`OS/workflow_tools.rs:69`）、`approve_stage`（`:82`） | `session_creator` → `create_session_with_recovery(&AppHandle)`（`src-tauri/src/services/terminal_backend_state.rs:239–315`），再加 `announce_launch`（`OS/session/launch_service.rs:587`）。workflow 两个工具本身只写库，但推进要靠驱动器派发（`OS/workflow_tools.rs:409–438`、`:458` 起的 `DurableWorkflowDispatcher`） |
+| **C2 通知端口** | `trigger_notification`（`OS/session/io_tools.rs:277`） | `NotificationService` 在 src-tauri（`src-tauri/src/services/notification_service.rs:138`），投递是系统通知加弹出卡片窗口 |
+| **C3 Tauri 绑定的服务** | `list_contacts`（`OS/mesh_tools.rs:129`）、`message_contact`（`:137`）、`create_bot`（`OS/bot_tools.rs:311`）、`update_bot`（`:318`）、`get_bot` （`:328`） | `late_services.bot_mesh` / `.bots`（`OS/mesh_tools.rs:55`、`OS/bot_tools.rs:76`）。`BotService` 和 `BotMeshService` 在 src-tauri，持有 `AppHandle` |
+| **C4 进程归属未定** | `get_shared_mcp_status`（`OS/admin/mcp_config_tools.rs:281`）、`upsert_shared_mcp_server`（`:291`）、`remove_shared_mcp_server`（`:352`）、`start_shared_mcp_server`（`:365`）、`stop_shared_mcp_server`（`:378`）、`restart_shared_mcp_server`（`:404`） | 共享 MCP 的 server 子进程**归 app 所有**，daemon 侧的 running map 恒为空，只能靠桌面推送（`cc-panes-daemon/src/server.rs:1881–1883`，处理在 `:1955`）。daemon 宿主如果直接 start，会和桌面的 `SharedMcpService` 争端口和进程 |
+
+### 2.3 REST 路由（22）与挂载点（8）
+
+路由注册在 `OS/transport/router.rs:80–123`，挂载在 `:124–140`。
+
+| 路由 | handler | 类 | 依赖 / 说明 |
+|---|---|---|---|
+| `GET /api/health` | `OS/transport/rest_launch.rs:81` | a | 返回 `service/pid/startedAt`，是 ctl 和 core 身份核对的锚点（§3.5） |
+| `GET /api/projects` | `rest_launch.rs:140` | a | ProjectService（data.db） |
+| `GET /api/task-status/{task_id}` | `rest_launch.rs:203` | a | 进程内 `tasks` 表，必须和 launch 在同一进程 |
+| `GET /api/sessions` | `OS/transport/rest_sessions.rs:107` | a | backend |
+| `GET /api/session-status/{session_id}` | `rest_sessions.rs:150` | a | backend |
+| `POST /api/write-to-session` | `rest_sessions.rs:192` | a | backend |
+| `POST /api/submit-to-session` | `rest_sessions.rs:237` | a | backend |
+| `POST /api/kill-session` | `rest_sessions.rs:290` | a | backend |
+| `POST /api/terminal/session-started` | `OS/transport/rest_hooks.rs:331` | a | LaunchHistoryService；`history-updated` 事件改走 §4.4 |
+| `POST /api/terminal/session-identity-cleared` | `rest_hooks.rs:410` | a | 同上 |
+| `POST /api/task-queue/permission-request` | `rest_hooks.rs:129` | a | TaskQueue + CollabCtx（core） |
+| `POST /api/task-queue/permission-request/wait` | `OS/worker_permissions.rs:201`（路径常量 `:15`） | a | 读进程内 held 表（`:29–31`），和上一条必须同进程 |
+| `POST /api/memory/recall` | `OS/transport/rest_memory.rs:4` | a | MemoryService |
+| `POST /api/plan/tag` | `OS/transport/rest_plan.rs:56` | a | PlanArchive / TB / Memory；`plan-recorded` 事件走 §4.4 |
+| `GET /api/plan/recent` | `rest_plan.rs:245` | a | data.db |
+| `POST /api/plan/search` | `rest_plan.rs:274` | a | data.db |
+| `POST /api/plan/archive` | `rest_plan.rs:313` | a | data.db |
+| `POST /api/ccchan/say` | `rest_sessions.rs:370` | **b** | ccchan 窗口 |
+| `POST /api/launch-task` | `rest_launch.rs:93` | **c**（C1） | LaunchService |
+| `POST /api/retry-dispatched-task` | `OS/dispatch_retry.rs:93`（路径常量 `:37`） | **c**（C1） | `run_durable_dispatch`。桌面 UI 的「重试」本来就经 HTTP 打到自己的编排端口（`OS/dispatch_retry.rs:45–70`），宿主换成 daemon 后自然跟过去 |
+| `POST /api/notifications/trigger` | `rest_sessions.rs:337` | **c**（C2） | notifier |
+| `POST /api/hook-event` | `rest_hooks.rs:227` | **c**（C2 + 搬迁） | 驱动 `SessionStateMachine.on_event`（`:277`），这一条决定 `wait_for_session` 等 (a) 工具的正确性；用到 `late_services.heavy_command_recorder`（`:257`，在 src-tauri）；状态跃迁 listener 会发通知（`OS/hooks/transition_listeners.rs`） |
+| 挂载 `/mcp`、`/mcp-full` | `router.rs:53–61`、`:138–140`，表在 `OS.rs:625–626` | a | 传输层本身；工具按上表分类 |
+| 挂载 `/mcp-hub` | `router.rs:64–77`、`:137`；`src-tauri/src/services/mcp_hub_handler.rs` | a | 只依赖 core 的 `McpHubService` 和 `SharedMcpService`（`cc-panes-core/src/services/mcp_hub/mod.rs:97–103`） |
+| 挂载 `/api/heavy-jobs` | `src-tauri/src/services/heavy_job_routes.rs:224` | c（C3） | `HeavyJobGateState` 在 src-tauri（取自 `OS/lifecycle.rs:809–819`）；没有直接用 `AppHandle`，属于搬迁，不属于 UI |
+| 挂载 `/acp` | `src-tauri/src/services/acp_bridge_routes.rs:67` | c（C3） | `AcpBridgeState` 持有 `AppHandle`，并经 `try_state` 取 `AcpChatService`；含 WS 推流 |
+| 挂载 `/mesh` | `src-tauri/src/services/bot_mesh/routes.rs:45` | c（C3） | BotMeshService |
+| 挂载 `/automations` | `src-tauri/src/services/automation_routes.rs:60` | c（C3） | AutomationService |
+| 挂载 `/provider-export` | `src-tauri/src/services/provider_export_routes.rs:48` | c（C3） | 服务在 core，但 State 持有 `AppHandle` 并直接 emit；daemon 的 ProviderService 是只读 follower |
+
+这 4 个桥子路由由组合根传入 `app_handle` 来构造（`OS/lifecycle.rs:717–741`，`OS/transport/router.rs:18–33`）。
+
+### 2.4 (b) / (c) 依赖的 Tauri 专属件清单
+
+- **`AppState.ui`**：
+  - 事件名表 `OS/ports.rs:17–47`；
+  - `query_frontend` `:162–204`；
+  - pending 表 `OS/context.rs:102`，应答入口 `deliver_frontend_reply`（`OS/ports.rs:56–68`）。
+- **`AppState.notifier`**：trait 在 `OS/ports.rs:260–283`，Tauri 实现在 `:300–330`。
+- **`AppState.late_services`**（`OS/ports.rs:433–447`）里属于 src-tauri 的：
+  - `BotService`、`AcpChatService`、`BotMeshService`、`NotifyPopupService`、`HeavyJobGateState`、`HeavyCommandRecorder`。
+  - 其余（Workflow、Transfer、DeviceToken、GithubCli、CursorBridgeHub、SessionIndex、McpHub）是 core 类型。
+- **`AppState.session_creator`**：`OS/session_ports.rs:26–45`，Tauri 实现 `:45–70`。它包住了 `create_session_with_recovery` 里的 6 件事：
+  - daemon 换代复检（`terminal_backend_state.rs:244`）；
+  - YOLO pin（`:246`、`:634–646`）；
+  - Claude 目录信任写入（`:248`、`:379–464`）；
+  - SSH 密码（`:249`、`:466–494`）；
+  - 供应商密钥推送（`:251–255`、`:496–512`）；
+  - 脱敏网关预检（`:258–263`、`:531`）。
+- **`AppState.browser_control`**：`OS/context.rs:96`。
+- **AppState 里直接持有的 src-tauri 类型**（daemon 要换成 core 类型或端口）：
+  - `terminal_backend: Arc<TerminalBackendState>`（`OS/context.rs:56`）；
+  - `notification_service`、`ccchan_service`（`:75–76`）。
+  - 其余服务字段都是 core 类型，可以直接迁过去。
+
+### 2.5 计数
+
+| | (a) | (b) | (c) | 合计 |
+|---|---|---|---|---|
+| MCP 工具（core 面 78） | 51 | 19 | 8 | 78 |
+| MCP 工具（仅 full 面） | 31 | 6 | 13 | 50 |
+| **MCP 工具合计** | **82** | **25** | **21** | **128** |
+| REST 路由 | 17 | 1 | 4 | 22 |
+| 挂载点 | 3 | 0 | 5 | 8 |
+| **REST + 挂载合计** | **20** | **1** | **9** | **30** |
+
+---
+
+## 3. 端口归属与交接
+
+### 3.1 现状事实
+
+- **端口固定，不回退 `:0`。**
+  - release 用 47821，dev 用 47822，由 `cfg!(debug_assertions)` 决定（`orchestrator_manifest.rs:24`）；
+  - 逃生阀是 `CC_PANES_ORCHESTRATOR_PORT`，不接受 0（`:27–48`）；
+  - 绑定失败只重试，不换端口（`OS/lifecycle.rs:207–246`）。
+- **绑定地址按设置和 WSL 信号决定。**
+  - `auto` 模式：没有 WSL 信号绑回环；WSL 走 NAT 时绑 `0.0.0.0`（`OS/lifecycle.rs:20–41`、`:67–121`）。
+  - WSL 信号要读工作空间和 **launch history**（`:124–155`），后者在 data.db 里。
+- **manifest**：
+  - 内容是 `service/pid/startedAt/mcpServers.ccpanes/bridge.token`（`OS/lifecycle.rs:652–668`）；
+  - 发布和退役都在跨进程文件锁下进行（`orchestrator_manifest_lifecycle.rs:12–67`）；
+  - 退役保留 token（同文件 `:1–2`）。
+- **token**：
+  - 会话 token 跨重启复用（`OS.rs:441–452`）；
+  - 桥 token 每次启动新生成，只给 cc-panes-web 用（`OS.rs:412–414`、`:457`）；
+  - 轮换 `rotate_token` 同时改 manifest 和内存（`OS.rs:528–541`）。
+- **身份核对**：
+  - core 的 `health_matches_manifest` 要求 `service == "cc-panes-orchestrator"`，且 pid / startedAt 与 manifest 一致（`orchestrator_manifest.rs:107–143`）；
+  - 建会话前探活用的就是它（`terminal_service.rs:1424–1465`，`healthy_orchestrator_info` `:6995–7036`）；
+  - ctl 的 `validate_identity` 对「字段存在但不匹配」直接硬失败（`cc-panes-ctl/src/discovery.rs:257–288`），这一规则见 CLAUDE.md:355。
+- **daemon 自己的 API** 绑 `127.0.0.1:{随机}`，用另一枚 token（`cc-panes-daemon/src/main.rs:35–46`、`:233`）。这枚 token 能 kill 会话、推密钥、关停 daemon（`server.rs:723–790`、`:834–841`）。
+
+### 3.2 daemon 怎么绑定 47821 / 47822
+
+1. **两个监听器，绝不合并。**
+   - daemon 维持现有的私有 API 监听（随机端口、daemon token）；
+   - 另起一个**编排监听**：固定端口，用编排 token，只挂 §2 的路由表。
+   - 理由：编排 token 会注入每一个 CLI 会话（`terminal_service.rs:3617–3623`），不能让它获得 daemon API 的权限。
+   - router.rs:124 的注释（「WSL 会话也只能到这里（到不了 daemon）」）说明，今天的安全边界本来就是这样划的。
+2. **端口和数据目录由桌面显式传入，不靠 daemon 自己的 `cfg!`。**
+   - 新增启动参数：`--orchestrator-port <u16>`、`--orchestrator-bind-mode <auto|loopback|all>`，以及开关 `--orchestrator-host`（S8）。
+   - 理由：`ORCHESTRATOR_FIXED_PORT` 和 `APP_DIR_NAME` 都取决于**编译者**的 `debug_assertions`。dev 桌面配 release daemon（`CCPANES_TERMINAL_DAEMON_BIN`，`terminal_daemon_lifecycle.rs:14`、`:370–375`）时，两边会对不上。CLAUDE.md:349 记录过 dev / release 串台无法自察的事故。
+   - daemon 把实际生效的端口写进 `/api/daemon/status`，供桌面核对。
+3. **绑定地址复用 `decide_bind`**（搬到 core）：
+   - 工作空间信号 daemon 已经能拿到；
+   - launch-history 信号经 follower DB 只读获取；
+   - 拿不到时按原逻辑 fail-open 到 `0.0.0.0`（`OS/lifecycle.rs:107–119`）。
+4. **重试**沿用 1/2/4/8 秒、5 次（`OS/lifecycle.rs:239–240`）。5 次都失败时：**释放租约**，状态里报 `bindFailed`，让桌面回退当宿主（§3.3）。
+5. **`/api/health` 的身份字段**：
+   - 编排监听上必须报 `service: "cc-panes-orchestrator"`，`pid` = daemon pid，`startedAt` = **本次取得宿主身份的时刻**（不是 daemon 进程的启动时刻）。
+   - daemon 私有监听继续报 `cc-panes-daemon`（`server.rs:817–824`）。
+   - 这样 `health_matches_manifest` 和 ctl 都不用改。
+
+### 3.3 宿主选举与交接协议
+
+**选举**（推荐规则，Q4）：
+
+- daemon **有资格当宿主**，要同时满足 5 条：
+  - 以 `--orchestrator-host` 启动；
+  - 不在 WSL 里（`running_under_wsl`，`main.rs:172–179`）；
+  - 数据目录不在 drvfs；
+  - DB 的 schema 版本落在自己支持的窗口内（§5.4）；
+  - 开关不是 `desktop`。
+- 有 route-B 感知的桌面在线时：
+  - daemon 有资格、且 `daemon.orchestratorProtocol >= desktop.orchestratorProtocol` → daemon 当宿主；
+  - 否则桌面当宿主，daemon 让出。
+- 有不感知 route B 的旧桌面在线时：daemon 让出（§3.4）。
+- 没有桌面时：daemon 有资格就当宿主。
+- **租约是唯一裁决。** 端口跟着租约走，选举只决定「谁去申请」。
+
+**交接 X → Y**（每次换宿主都走这一套，包括桌面 ↔ daemon，以及 daemon 换代）：
+
+1. Y 发起（经 control WS 或 daemon 私有 API 的 `POST /api/orchestrator/handover`）。
+2. X **停止接新的启动**：
+   - 启动类工具返回可重试错误 `ORCHESTRATOR_HANDOVER`；
+   - 驱动器停止 claim。
+3. X **排空在途启动**：
+   - 上限是 `CREATE_LAUNCH_DEADLINE` 50 秒（`OS/session/launch_prompt.rs:12`）加余量；
+   - 用的是现成的「请求随 graceful shutdown 排空」语义（`OS/dispatch_retry.rs:54–56` 注释，`OS/lifecycle.rs:755`）。
+4. X 依次：关监听（axum graceful），`retire` manifest（保留 token），**以 clean 标记释放租约**。
+5. Y 申请租约（epoch + 1）→ 从 manifest 读回 token（同 `OS.rs:441–452`）→ 绑端口（带重试）→ 发布 manifest（自己的 pid / startedAt）→ 启动驱动器：
+   - 只有租约是从 clean 状态拿到的，才用 `RecoveryMode::ExclusiveStartup`；
+   - 否则用 `Shared`（`cc-panes-core/src/services/workflow_service.rs:87–96`）。
+6. **顺序不可颠倒：先排空，再放端口。** 如果 X 先放端口，Y（或旧桌面）会以 `ExclusiveStartup` 起驱动器。这时 X 那次已写回执、尚无会话的启动会被判失败（3.1b 第三轮第 1 条的回执路径），或者在 V50 语义下被释放后重派。
+
+交接期间不可避免的损失，今天桌面重启时同样存在：
+- MCP streamable-http 的会话是进程内的 `LocalSessionManager`（`OS/transport/router.rs:53–61`），CLI 端会重新 initialize；
+- cli-hook 超时只有 750 毫秒（`cc-panes-cli-hook/src/common/http.rs:59–65`），这期间的 hook 会丢失；
+- 进程内的 report / directive 队列（`OS/context.rs:104–114`）和权限 held 表会丢失。
+
+### 3.4 旧桌面已经占着端口，或者旧桌面后启动
+
+- **新 daemon 启动时，旧桌面正占着 47821。**
+  - daemon 先看 manifest：`lifecycle == ready` 且身份探活通过，说明别人是宿主。
+  - 这时它**不去抢**，不申请租约，也不绑端口（旧桌面不认识租约）。
+  - 只有 manifest 是 `stopped`，或者 pid 已死、探活不通，并且没有不感知 route B 的桌面连着 control WS，才开始申请。
+- **新 daemon 已是宿主，旧桌面后启动**（降级，或者 daemon 跨版本存活）：
+  - 旧桌面绑不上端口：5 次共约 15 秒后进入 Failed（`OS/lifecycle.rs:603–627`）。
+  - **它的驱动器不会启动**，因为 `spawn_workflow_driver` 在绑定成功之后（`:711` 晚于 `:603`）。所以不会出现双驱动器。
+  - daemon 在 control WS 上看到 `kind=desktop` 的连接（`server.rs:1833`），如果在 T（推荐 5 秒）内没收到 `uiProviderHello`，就判为旧桌面，执行让出（§3.3 第 2–4 步）。
+  - 如果排空超过旧桌面的重试窗口，旧桌面会停在 Failed，需要用户重启它。§7 记作残留风险。
+  - 旧桌面的 `healthy_orchestrator_info` 读的是 manifest。daemon 当宿主时，旧桌面新建的会话会注入 daemon 的端口和 token。这能正常工作，只是 UI 工具会返回「桌面未运行」。
+- **旧桌面关掉了 daemon 模式**（`daemon_enabled=false`）：它不连 control WS，daemon 察觉不到。这是残留风险（§7 第 7 行）。
+
+### 3.5 token 和 manifest 怎么迁
+
+- **会话 token**：新宿主一律从 manifest 读回（`orchestrator_manifest::read_endpoint`），不自己生成。只有 manifest 不存在时才生成。
+- **桥 token**：每次取得宿主身份时新生成，写进 manifest。cc-panes-web 每个请求都重读 manifest（`cc-panes-web/src/routes/acp.rs:96–106`），所以自动跟上。
+- **轮换**：`rotate_token`（`OS.rs:528–541`）只改本进程内存。宿主换成 daemon 后，桌面设置页的「更换令牌」必须改成请求宿主执行（S12）。否则桌面改了 manifest 文件，daemon 内存里仍是旧值，新会话会拿到错的 token。
+- **manifest 退役**：`retire` 比对 pid / startedAt（`orchestrator_manifest_lifecycle.rs:59–63`）。桌面退出时不会误退役 daemon 发布的 manifest，这一条现有行为天然成立。
+- **manifest 文件锁**：Unix 用 `flock`，Windows 用 `share_mode(0)` 独占打开（`orchestrator_manifest_lifecycle.rs:12–38`）。daemon 和桌面共用同一把，不用改。
+
+### 3.6 端口冲突、dev 与 release
+
+- **dev 和 release**：数据目录、manifest、端口一一对应（`orchestrator_manifest.rs:15–24`），每套各有自己的 daemon（daemon manifest 在 `{data_dir}/runtime/`，`terminal_daemon_lifecycle.rs:45`）。只要按 §3.2 第 2 条显式传参，就不会串台。
+- **同类型重复实例**：被 single-instance 插件拦住（`lib.rs:2207–2210`）。
+- **第三方占端口**：和今天一样报错，引导使用逃生阀。逃生阀必须由桌面经 `--orchestrator-port` 传给 daemon。daemon 跨桌面重启存活，不能靠继承环境变量：`start_daemon_process` 不清环境，但也只在拉起那一刻继承（`terminal_daemon_lifecycle.rs:301–345`）。
+- **不要把 bind 当互斥锁。**
+  - 绑 `0.0.0.0` 和绑 `127.0.0.1` 同一端口会不会冲突，在不同 OS 上语义不同。Windows 上，未设 `SO_EXCLUSIVEADDRUSE` 时，「通配 + 具体地址」的组合**是否被拒需要实测**。现有 Windows 绑定代码没有设这个选项（`OS/lifecycle.rs:191–203`）。
+  - 所以排他性只由租约保证，端口冲突只是辅助信号。
+
+### 3.7 与 daemon 换代的交互（`terminal_daemon_lifecycle.rs:186`）
+
+- **现有换代守卫**：
+  - 有活会话就推迟（`terminal_daemon_lifecycle.rs:186–193`）；
+  - 有其他桌面连着就推迟（`:194–203`）；
+  - 换代流程是 shutdown → 最多等 5 秒退出 → 拉起新进程（`:219–244`、`:248–258`）。
+  - CLAUDE.md:345 记录过 daemon 带着 22 个会话存活 23 小时的情况。
+- **路线 B 的直接后果：编排代码的升级被 PTY 的寿命冻结。** 只要有会话活着，旧 daemon 里的编排逻辑就一直在线。这是 Q1 / Q4 的来源。
+  - 推荐的「协议更新者当宿主」规则（§3.3）让新桌面在线时接管编排，缓解冻结。
+  - 桌面退出后，旧 daemon 在 schema 窗口内恢复宿主身份，跑的是旧代码。可用性不低于今天：今天桌面一退出就没有编排。
+- **新增的换代守卫输入**：
+  - `/api/daemon/status` 增加可缺失字段 `orchestrator: { host: bool, inflightLaunches: u32, leaseEpoch }`（遵守 CLAUDE.md:355）；
+  - `decide_daemon_upgrade`（`:166–217`）在 `inflightLaunches > 0` 时推迟。
+- **shutdown 的顺序**：现在的 `/api/daemon/shutdown` 立即 `request_shutdown`（`server.rs:834–841`）。宿主 daemon 的关停必须先走 §3.3 的排空和退役，而桌面的 `wait_for_daemon_exit` 只等 5 秒（`terminal_daemon_lifecycle.rs:237`）。所以桌面换代前要先调 handover（把宿主收回桌面或置空），再 shutdown。
+- **self-check 被取代退出**（`cc-panes-daemon/src/self_check.rs:75–127`）这条路径也必须先释放租约，再退出。
+
+### 3.8 WSL
+
+- daemon 可以跑在 WSL 里（例如在 WSL 里直连 cc-panes-web 的场景）。这时它会把 Windows 数据目录翻译成 `/mnt/c/...`（`main.rs:136–150`、`:152–170`）。
+- 规则：**WSL 里的 daemon 永远不当编排宿主，也不打开 data.db。**
+  - mirrored 网络下，WSL 的 `127.0.0.1` 直达宿主（`OS/lifecycle.rs:21–23` 的注释），WSL daemon 绑 47821 会和 Windows 侧的宿主撞端口；
+  - drvfs 上的 WAL 不安全（§5.4）。
+- WSL 里的 CLI 会话照旧经 Windows 宿主 IP 回连（`wsl_codex.rs:681`）。宿主（Windows 原生 daemon）的绑定地址按 §3.2 第 3 条决定。
+
+---
+
+## 4. 桌面作为 UI 提供者
+
+### 4.1 注册与能力声明
+
+现有 control WS 的形态：
+- URL 是 `ws://{addr}/ws/control?token=&kind=desktop&instanceId=`（`cc-panes-core/src/services/daemon_client.rs:288–296`）；
+- daemon 按 `kind == desktop` 计数（`server.rs:1833`、`:1894`）；
+- 入站消息是 tag 枚举，未知类型被 `#[serde(other)] Unknown` 静默忽略（`server.rs:1870–1885`、`:1966–1968`）。所以**新版桌面给旧 daemon 发新消息是安全的**；
+- 桌面侧有指数退避重连（1–60 秒，`src-tauri/src/services/terminal_daemon_control_link.rs:17–18`、`:240–330`），每次连上都会重发全量状态（`:278–325`）。
+
+新增上行消息 `uiProviderHello`。每次连上都发，与 hidden 列表同一时机：
+
+```json
+{"type":"uiProviderHello","protocol":1,"instanceId":"app-…",
+ "capabilities":["ui_provider_v1","workflow_lease_v1","orchestrator_event_v1"],
+ "orchestratorProtocol":1,"appVersion":"0.13.x",
+ "bridgeEndpoint":{"url":"http://127.0.0.1:<rand>","token":"…"}}
+```
+
+- `ui_provider_v1`：桌面能执行 §4.2 的 `uiCall`。
+- `workflow_lease_v1`：桌面认识 W1 租约，所以不会在没有租约时自己驱动，也会把编排写入交给宿主（§5.5）。**daemon 只在所有在线桌面都声明了它的情况下才驱动**（docs/121 §4.5 W6）。
+- `bridgeEndpoint`：可选，见 §4.6。
+
+daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "daemon"|"desktop"|"none", leaseEpoch}`。daemon 的 `/api/daemon/status` 增加可缺失字段 `capabilities: ["orchestrator_host_v1", …]`。桌面侧的 `TerminalDaemonClient` 状态结构已经按 `Option` 解析新字段（`daemon_client.rs:56–61`），照这个做法即可。
+
+### 4.2 UI 工具转发协议
+
+**接入点**：daemon 的 MCP handler 在 `call_tool` 这个唯一拦截点（对应今天的 `OS/mcp/handler.rs:10–27`）按工具名查 §2.2 (b) 表：
+- **是 (b) 工具**：
+  - 有 primary 提供者就转发；
+  - 没有就返回 `isError: true`，文本是 JSON `{"code":"DESKTOP_NOT_RUNNING","retryable":true,"tool":"…"}`。
+- **`tools/list` 不变。** (b) 工具照常列出，schema 与 golden 逐字节一致。客户端会缓存工具列表，而且 golden 是契约（docs/121 §5）。
+
+**帧格式**（daemon ↔ 桌面，走同一条 control WS）：
+
+| 方向 | 消息 | 字段 |
+|---|---|---|
+| D→W | `uiCall` | `callId`、`tool`、`surface`（core/full）、`args`（原样 JSON）、`callerLaunchId`（取自 MCP URL 的 `launchId`，`OS.rs:393–404`）、`deadlineMs` |
+| W→D | `uiResult` | `callId`、`ok`、`text`（工具原始返回字符串）或 `error` |
+| D→W | `uiCancel` | `callId`、`reason`（`timeout` / `clientCancelled` / `hostChanged`） |
+| W→D | `uiBusy` | `callId`：桌面拒绝（前端未就绪等），daemon 立即按 `DESKTOP_NOT_READY` 返回 |
+
+**桌面侧执行**：桌面保留一个**只挂 (b) 工具**的进程内 `McpToolHandler`，State 用现有的 Tauri 端口实现。`uiCall` 直接调用对应的 `#[tool]` 方法，返回字符串原样回传。这样转发前后的工具行为逐字节相同，也不需要在 daemon 里重写 UI 逻辑。
+
+**超时**：
+- `deadlineMs` 由 daemon 按工具设定，取「工具现有前端超时 + 2 秒」；
+- 桌面到期自行放弃，daemon 等 `deadline + 2s` 后发 `uiCancel`，返回 `UI_CALL_TIMEOUT`；
+- 迟到的 `uiResult` 直接丢弃，语义同 `deliver_frontend_reply`：没有 pending 就丢（`OS/ports.rs:56–68`）。
+
+**取消**：MCP 客户端取消请求，rmcp 丢弃 future 时，daemon 的 drop guard 发 `uiCancel {clientCancelled}`。桌面能中止的就中止（前端往返），不能中止的执行完就丢弃结果。
+
+**幂等**：`uiCall` **不自动重试**。连接在调用中途断开时返回 `DESKTOP_DISCONNECTED`，文本注明「结果未知」，因为 `browser_click` 之类的操作不幂等。
+
+**通道**：现在的 control 下行是对所有订阅者的广播，满了就丢（`cc-panes-daemon/src/ws_emitter.rs:22`、`:57`、`:259–264`、`:405–417`）。`uiCall` 不能走这条通道，**每条连接要另开一条有界、可靠的定向队列**（满了就返回 `DESKTOP_BUSY`，不丢消息）。
+
+### 4.3 多窗口与多实例
+
+- **多窗口**（main、ccchan、通知弹窗……）是桌面进程内部的事。转发只到「桌面进程」这一层，到桌面之后仍由现有的 `emit_to(MAIN_WINDOW)` 等路由（`OS/ports.rs:46`）。
+- **多实例**：
+  - 同构建类型的第二个桌面被 single-instance 拦住（`lib.rs:2207`）；
+  - dev 和 release 各连各的 daemon；
+  - 但 `desktopClientCount > 1` 确实出现过（docs/61 事故，`server.rs:212–216` 的注释）。
+- **规则**：
+  - primary = 最近一次发送 hello 的 route-B 感知桌面；
+  - primary 断开后，按 hello 时间顺延到下一个；
+  - 在途的 `uiCall` 以 `DESKTOP_DISCONNECTED` 结束，不迁移到别的实例；
+  - cc-panes-web 之类非 desktop kind 的连接不参与。
+- **AI 面板注册表**（`OS/context.rs:116`）属于 primary 桌面进程。primary 切换后，面板状态以新 primary 为准。这是可接受的降级，因为面板本来就是进程内生命周期（`:115` 的注释）。
+
+### 4.4 下行事件（`orchestratorEvent`）
+
+- **问题**：daemon 的 `WsEmitter::emit` 会丢掉所有不带 `sessionId` 的事件（`ws_emitter.rs:426–428`），所以 `workflow-changed`、TaskBinding 变更、pipe 事件、`history-updated`、`plan-recorded` 都过不去。
+- **做法**：
+  - 新增控制消息类型 `{"type":"orchestratorEvent","event":"…","payload":…}`；
+  - 宿主侧给 `TaskBindingService`、`PipeEventService`、驱动器的 `EventEmitter`（`cc-panes-core/src/services/workflow_driver.rs:57–63`）、`OrchestratorUi::emit_json` 装一个 `ControlEventEmitter`；
+  - 桌面 control link 收到后，用**原事件名、原 payload 字节**调用 `app.emit`。前端不需要改。
+- **通道**：走广播通道，可以丢。每类事件都有「重连拉快照」兜底（§4.5），这与 `ws_emitter.rs:410–413` 注释里的既有约定一致。
+
+### 4.5 重连与快照同步
+
+- **现成模式**：control 不重放，桌面连上后拉一次 `/api/sessions/identity` 补齐（`cc-panes-daemon/src/identity_routes.rs:9–21`；桌面侧 `replay_identity_events` 在 `terminal_daemon_control_link.rs:278`）。
+- **照做**：daemon 私有 API 增加 `GET /api/orchestrator/snapshot`，返回：
+  - 宿主状态（host / epoch / port / lifecycle）；
+  - 活跃工作流的 `{id, updatedAt}`；
+  - **待播报的启动**（launch outbox，§6.3）；
+  - 待投递的通知摘要（Q5）。
+- **桌面在 `uiProviderWelcome` 之后拉一次快照**：
+  - 对每个工作流发一次本地 `workflow-changed`，前端照常重新查询；
+  - 对 outbox 逐条走 `orchestrator-launch-task` 的现有监听。前端按 `sessionId` 去重（`web/hooks/useOrchestratorListener.ts:39–49`），重复播报是幂等的。
+
+### 4.6 桥子路由（`/acp`、`/mesh`、`/automations`、`/provider-export`）
+
+- 这 4 个子路由是 (c)，背后的服务短期不会进 core，而且 `/acp` 含 WebSocket 推流（`acp_bridge_routes.rs:5`、`:16`）。在 control WS 上隧道化代价太高。
+- **推荐（Q7）**：
+  - 桌面另起一个 **loopback 私有监听**（随机端口 + 独立 token），把这 4 个子路由原样挂在上面；
+  - 地址经 `uiProviderHello.bridgeEndpoint` 上报；
+  - daemon 编排监听上的这 4 个前缀做**反向代理**，桥 token 校验仍由子路由自己的 `BridgeCredentials` 完成（`OS/transport/router.rs:26–33`）；
+  - 桌面不在时返回 503 + `HOST_UNAVAILABLE`。这与 cc-panes-web 今天在桌面关闭时看到的结果一致（`cc-panes-web/src/routes/acp.rs:113–115`）。
+- **`/api/heavy-jobs`** 没有 `AppHandle`，属于搬迁项：
+  - S14 之前同样反代给桌面；
+  - 桌面不在时透传关闭，对应现有的 `DisabledHeavyJobEnvironment` 替身语义（`OS/lifecycle.rs:809–819`）。
+
+---
+
+## 5. 状态归属（W1 / W2）
+
+### 5.1 现状：谁在写编排表
+
+| 写者 | 写什么 | 位置 |
+|---|---|---|
+| 桌面编排（MCP / REST / 驱动器） | `task_bindings`、`workflow_*` | `OS/collaboration/*`、`cc-panes-core/src/services/workflow_driver.rs` |
+| 桌面 Tauri 命令（UI） | `task_bindings` 的增删改；批准工作流阶段 | `src-tauri/src/commands/task_binding_commands.rs:8–90`；`src-tauri/src/commands/workflow_commands.rs:16–23` |
+| 桌面 PTY 退出监听 | `task_bindings.status/exit_code` | `lib.rs:751–790` |
+| **cc-panes-web** | `task_bindings` 的增删改 | `cc-panes-web/src/routes/mod.rs:862–886`，持有自己的 `TaskBindingService`（`cc-panes-web/src/main.rs:406`） |
+
+两个关键事实：
+- `TaskBindingService` 靠**进程内** `update_lock` 保证「读旧值 + 写新值」的原子性（`task_binding_service.rs:22`、`:238–253`）。跨进程时，这个保证今天就已经不成立，因为 web 是第二个写者。
+- `Database::new` **总是跑迁移**（`cc-panes-core/src/repository/db.rs:1396–1437`，`run_migrations` 在 `:1534`）。cc-panes-web 用的就是它（`cc-panes-web/src/main.rs:390–393`），所以 docs/121 所说的「迁移由桌面独占」今天在 web 上就不成立。
+
+### 5.2 租约表（W1）
+
+由桌面的 V52 迁移创建。V51 是目前的最新版本（`db.rs:1372–1386`）。
+
+```sql
+CREATE TABLE IF NOT EXISTS orchestration_leases (
+  name           TEXT PRIMARY KEY,          -- 固定 'orchestration'
+  owner_id       TEXT,                      -- app_instance_id / daemon 进程标识，NULL = 无主
+  owner_kind     TEXT,                      -- 'desktop' | 'daemon'
+  pid            INTEGER,
+  started_at     INTEGER,                   -- 该持有者取得宿主身份的时刻（= manifest startedAt）
+  heartbeat_at   TEXT NOT NULL,             -- RFC3339，同机同时钟
+  epoch          INTEGER NOT NULL DEFAULT 0,-- 每次易主 +1，fencing token
+  protocol       INTEGER NOT NULL DEFAULT 0,-- orchestratorProtocol
+  released_clean INTEGER NOT NULL DEFAULT 0 -- 持有者按 §3.3 排空后释放 = 1
+);
+```
+
+- **申请**：单条 `UPDATE … SET owner_id=?, epoch=epoch+1, heartbeat_at=now, released_clean=0 WHERE name='orchestration' AND (owner_id IS NULL OR heartbeat_at < now-30s OR owner_id=?) RETURNING epoch, <旧 released_clean>`。
+  - 心跳 10 秒，30 秒算过期（docs/121 §4.5 W1）。
+  - 同一持有者重复申请算续期，epoch 不变。
+- **释放**：`SET owner_id=NULL, released_clean=1 WHERE owner_id=? AND epoch=?`。
+- **fencing**：
+  - 驱动器的 claim / 续期 / 结算 / `bind_receipt` SQL 增加条件 `AND EXISTS (SELECT 1 FROM orchestration_leases WHERE name='orchestration' AND epoch=? AND owner_id=?)`。
+  - 这和 3.1b 的世代 CAS 放在同一条语句里（`workflow_service.rs:317`、`:410–432`、`:435`）。
+  - 租约一旦易主，旧持有者的写入就全部落空（影响 0 行），走现有的「结算落空不唤醒、等恢复」路径（docs/121 §4.1l 第 3 条）。
+- **`ExclusiveStartup` 的使用条件**：只有申请时读到的旧 `released_clean = 1`，才允许以 `RecoveryMode::ExclusiveStartup` 起驱动器（语义见 `workflow_service.rs:87–96`）。租约是过期接管的，一律用 `Shared`。这替代了今天「桌面单实例即独占」的假设（`OS/workflow_tools.rs:430–437` 的注释）。
+
+### 5.3 谁跑迁移
+
+- **只有桌面跑迁移，daemon 永远不跑。** 这保持 docs/121 §4.1l 的约定。
+- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。
+
+### 5.4 daemon 作为 follower 打开 data.db（W2）
+
+- **新增 `Database::open_follower(path, window: RangeInclusive<i64>)`**：
+  - 设置 WAL、`busy_timeout`、外键这些连接参数，与 `Database::new` 相同（`db.rs:1411–1430`）；
+  - **不建 `schema_migrations`，不跑迁移**；
+  - 读 `MAX(version)`（`db.rs:1640–1652`），不在窗口内就返回 `SchemaOutOfWindow`。
+- **窗口**：
+  - 下限 = daemon 依赖的最老版本（route B 需要 V52 租约表）；
+  - 上限 = daemon 编译时 `MIGRATIONS` 的最大版本。
+  - DB 比 daemon 新（新桌面迁过了、旧 daemon 因活会话没换代）时，daemon 不当宿主，按 §3.3 让出。
+  - 窗口每次开机检查一次，每次申请租约前再检查一次。
+- **drvfs**：跑在 WSL 里、数据目录在 `/mnt/<盘符>/` 下时直接拒绝（§3.8）。WAL 依赖共享内存，在 drvfs 上不安全（docs/121 §4.5 W2）。
+- **follower 打不开时**：(a) 类工具无法运行，daemon 不当宿主。端口要么留给桌面，要么没人监听（与今天桌面不在时相同）。
+
+### 5.5 写者独占
+
+- **规则**：编排表（`workflows`、`workflow_stages`、`workflow_tasks`、`task_bindings`）**只由宿主写**。
+- **非宿主进程的写入改为请求宿主**：
+  - 桌面的 `task_binding_commands.rs` 和 `workflow_commands.rs`，在宿主是 daemon 时，改调宿主的私有 API（S10）。桌面的「重试」已经是 HTTP，见 `OS/dispatch_retry.rs:45–70`。
+  - cc-panes-web 的 `/api/task-bindings*` 改为代理到宿主（S10）。
+  - PTY 退出回写在 daemon 当宿主时，由 daemon 本地完成（§6.4）。桌面的 `lib.rs:2817–2860` 监听要关掉，否则会出现第二个写者。
+- **兜底（S3，独立于宿主迁移）**：把 `update_lock` 保护的「读旧值 + 写新值」改成 SQLite 事务（`BEGIN IMMEDIATE`）或条件 UPDATE。这样即使出现第二个写者（今天的 web、兼容期的旧桌面），也不会丢更新、不会重复通知 leader。
+- **混合 V50 / V51 写者**：V50 及更早的二进制不认识 `claim_generation` / `receipt_binding_id`，会无条件结算、按整行写进度（docs/121 §4.1l 第三轮第 6 条）。只靠 CAS 兜不住，所以：
+  - daemon 只在所有在线桌面都声明了 `workflow_lease_v1` 时才驱动（§4.1）；
+  - 有旧桌面连着就让出，**并且在它断开之前不再申请租约**；
+  - 降级到 V50 之前，必须先停掉 daemon 宿主（§7、§10）。
+
+### 5.6 在途启动的 fencing
+
+**问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
+
+**设计**（S4，建立在 V51 `claim_generation` 和 `receipt_binding_id` 之上）：
+1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。V52 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`，由 `bind_receipt` 在同一条 CAS 里写入。
+2. **建会话前后各查一次 fence。**
+   - 调 `SessionCreator::create_session` 之前确认租约 epoch 仍是自己的；
+   - 建完之后再确认一次。如果租约已经丢了，就 kill 刚建出来的会话，把绑定标成 `failed: fenced`，不写 running。
+   - 「建会话」这个副作用没法和 SQL 原子化，只能用「前检 + 后检 + 补偿」。
+3. **恢复规则补一行**（只在 `Shared` 模式下）：`receipt 且无会话 且 launch_epoch ≠ 当前 epoch 且 now - launch_started_at < CREATE_LAUNCH_DEADLINE + 宽限` → **等待**，不判失败。超时后再按原规则判失败。旧宿主的后检会在那之前 kill 掉可能建出的会话。
+4. 测试沿用 3.1b 的做法，用内存 SQLite 加两个服务实例复现，参照 `two_driver_race_cannot_settle_a_newer_claim`：
+   - 旧宿主挂在建会话上时被接管 → 新宿主等待 → 旧宿主后检失败并补偿 → 新宿主判失败并重派；
+   - 不允许出现两次启动都成功的结果。
+
+---
+
+## 6. daemon 建会话（W4）
+
+### 6.1 3.3 必须提供什么
+
+docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它至少要满足下面几条：
+
+1. **`LaunchEnvironment` 端口**。把 `create_session_with_recovery` 里依赖 `AppHandle` 的 6 件事拆成方法（`terminal_backend_state.rs:239–315`）：
+   - `pin_effective_yolo`（`:634–646`；只用 LaunchProfile 和 Workspace，core 能做）；
+   - `trust_directories`（`:379–464`；核心逻辑已在 `cc-panes-core/src/services/claude_trust_service.rs`）；
+   - `ssh_password`（`:466–494`）；
+   - `provider_secrets`（`:496–512`）；
+   - `redact_gateway_precheck`（`:531`）；
+   - `before_create` 钩子：桌面实现里放「daemon 换代复检」（`:244`）和「掉线重连」（`:267–314`）；daemon 实现里为空。
+2. **`announce(OrchestratorLaunchEvent)`** 和 **`backfill_launch_history`**（`OS/session_ports.rs:39–45`）作为端口方法：
+   - 桌面实现 = 现在的 `TauriUi::announce_launch` 加上 backfill；
+   - daemon 实现 = 有 primary UI 提供者就经 `orchestratorEvent` 发出去，**并且总是写入 launch outbox**（§6.3）。
+3. **留在 core、两边共用的部分**：
+   - deadline、取消、晚到成功回收（`OS/session/launch.rs:183–260`，`CREATE_LAUNCH_DEADLINE` 在 `OS/session/launch_prompt.rs:12`）；
+   - 出生凭证落库（`persist_created_session_or_cleanup`，`cc-panes-core/src/services/session_provenance_persist.rs:59`）；
+   - `tasks` 表；
+   - 运行时、prompt、MCP / skills 解析。
+4. **fence 钩子**：`create_session` 前后可以插入 §5.6 的 epoch 检查。
+5. **`TerminalBackend` 参数化**：桌面传 `TerminalBackendState`；daemon 传它自己的 `InProcessTerminalBackend`（`cc-panes-daemon/src/main.rs:372`），不经 HTTP 回连自己。
+
+### 6.2 daemon 的 `LaunchEnvironment` 实现
+
+- **密钥**：daemon 进程内的 `TerminalService` 直接解析。`ProviderService::follower` 在没收到推送时会自己读钥匙串（`main.rs:338–343`）。桌面在线时，桌面仍可以先推送（`sync_provider_secrets`，`terminal_backend_state.rs:513–528`），避免 daemon 读钥匙串。无桌面时是否允许 daemon 读钥匙串，见 Q3。
+- **SSH 密码**：`SshMachineService` 在 core（`cc-panes-core/src/services/ssh_machine_service.rs`），daemon 构造一个即可，同样存在 Q3 的钥匙串问题。
+- **Claude 目录信任**：见 Q2。推荐 daemon 调用同一个 core 函数，读同一个设置开关 `terminal.auto_trust_registered_projects`（`terminal_backend_state.rs:387–390`）。`ensure_trusted` 与 CLI 共用 `.claude.json.lock` 目录锁，持锁后会重读（`claude_trust_service.rs:7–10`、`:98–115`），所以多进程同时写是安全的。
+- **YOLO pin、脱敏网关**：都在 daemon 进程内判定。
+- **出生凭证**：daemon 构造 `SessionRestoreService`（core），写入同一个 data.db（follower 连接）。
+
+### 6.3 无桌面时建的会话，桌面上线后怎么变成标签
+
+**现状**：
+- 建会话后，`announce_launch` 通知前端建标签（`OS/session/launch_service.rs:587`；失败被忽略）。
+- docs/61 规定：没有 UI leaf 锚点的 MCP / runner 会话**只允许人工接管**（docs/61「阶段 3」）。人工接管入口是 `adopt_terminal_session`（`src-tauri/src/commands/terminal_commands.rs:557–634`），快照是 `get_terminal_adoption_snapshot`（`:512–519`）。
+
+**设计：launch outbox**
+
+- daemon 宿主每次成功建会话，就把完整的 `OrchestratorLaunchEvent` 放进**进程内** outbox，以 `sessionId` 为键。
+- outbox 只放在内存里就够了：它的寿命不超过 PTY 的寿命，两者都在 daemon 进程里（前提是 Q1 选择同进程）。
+- 出队条件：
+  - primary 桌面回执 `launchAck {sessionId, tabId}`（新的上行消息）；
+  - 或者会话退出。
+- 桌面上线后经快照（§4.5）拿到 outbox，逐条走现有的 `orchestrator-launch-task` 监听。
+  - 监听按 `sessionId` 去重（`web/hooks/useOrchestratorListener.ts:39–49`），并用 `sessionId` 建绑定到已有 PTY 的标签（`:160–175`），**不会新建 PTY**。
+  - 建好标签之后，前端正常的布局持久化会写入 observation，会话就有了 leaf 锚点，不再停留在 manual-only。
+
+**S9 必须验证的项**（目前没有证据证明已经成立，列为测试项）：
+1. 经 launch 事件建出的标签，attach 时是否会对「非本实例创建」的会话申请 docs/61 租约（claim）。daemon 本地建的会话没有任何实例 claim 过，按「有租约才强制」规则，所有实例都能写。
+2. placement / layout 路由（`useOrchestratorListener.ts:150–160` 一带）在桌面重启后，对已经不存在的 layout 是否有合理回退。
+3. `launch_history` 和 provenance 是否足以让 `find_live_session_for_resume`（`terminal_commands.rs:530–556`）把这些会话识别为活会话，避免用户手动续接时开出第二份。
+
+### 6.4 PTY 退出回写与 hook
+
+- **PTY 退出**：daemon 宿主给自己的 `TerminalService` 装一个「tee」emitter，`terminal-exit` / `session-killed` 照常交给 `WsEmitter`，同时调用 `TaskBindingService::record_terminal_exit`（逻辑同 `lib.rs:751–790`）。桌面侧的 `lib.rs:2817–2860` 回写在 daemon 当宿主时关闭（§5.5）。
+- **hook**：
+  - `/api/hook-event`、权限请求和 wait、`session-started` 都在宿主上；
+  - `SessionStateMachine` 和状态跃迁 listener 随宿主走，注册顺序约束见 docs/121 §5；
+  - daemon 本来就有 `apply_hook_status`（`terminal_service.rs:7054`），宿主可以直接调用，不再经过 `/api/sessions/{id}/hook-status` 往返（`server.rs:748`）。
+- **通知**（C2）：
+  - 宿主的 `OrchestratorNotifier` 实现：有 primary 就发 `notifyRequest`，由桌面用现有的 `NotificationService::trigger` 显示；
+  - 没有 primary 就按 Q5 处理。
+  - `ControlSessionNotifier`（`cc-panes-daemon/src/control_notifier.rs:18–43`）是现成的同类模式。
+
+---
+
+## 7. 版本兼容矩阵（W6）
+
+记号：
+- 桌面 **L** = 不认识 route B（不发 `uiProviderHello`）；**N** = 认识。
+- daemon **L** = 没有 `orchestrator_host_v1`；**N** = 有。
+- 「驱动」= 谁持有租约、谁跑驱动器、谁写编排表。三者恒为同一进程。
+
+| # | 组合 | 谁监听 47821 / 47822 | 谁驱动 | 说明 |
+|---|---|---|---|---|
+| 1 | L 桌面 + L daemon | 桌面 | 桌面 | 今天的行为 |
+| 2 | N 桌面 + L daemon | 桌面 | 桌面（持租约） | daemon 的 status 没有 capability（按 serde 缺省解析）→ 桌面回退当宿主。daemon 之后换代成 N（0 会话、`terminal_daemon_lifecycle.rs:166–217`）后，下次桌面启动、或换代完成时立即按 §3.3 交接给 daemon |
+| 3 | N 桌面 + N daemon，daemon 有资格且协议 ≥ 桌面 | daemon | daemon | 桌面注册 UI 提供者，不起自己的监听和驱动器，编排写入经宿主（§5.5） |
+| 4 | N 桌面 + N daemon，桌面协议更新，或 DB 超出 daemon 窗口 | 桌面 | 桌面 | daemon 让出（§3.3）。桌面退出时排空、释放租约，daemon 重新评估：在窗口内就恢复宿主身份（旧代码），否则没有宿主（同今天桌面关闭后的状态） |
+| 5 | L 桌面 + N daemon（降级，或 daemon 跨版本存活） | daemon → 让出后归桌面 | daemon → 让出后归桌面 | 旧桌面绑不上端口时驱动器不启动（`OS/lifecycle.rs:711` 晚于 `:603`）。daemon 在 T 秒内没收到 hello → 排空、退役、释放。如果排空超过旧桌面约 15 秒的重试窗口，旧桌面停在 Failed，**需要重启旧桌面**。旧桌面断开前 daemon 不再申请租约 |
+| 6 | 无桌面 + N daemon | daemon（有资格时） | daemon | (b) 工具返回 `DESKTOP_NOT_RUNNING`；启动进 outbox；桥子路由返回 503 |
+| 7 | 无桌面 + L daemon | 无 | 无 | 今天的行为：MCP 失联，ctl 经 daemon 降级（CLAUDE.md:354） |
+| 8 | L 桌面（`daemon_enabled=false`）+ N daemon 仍在运行 | daemon | daemon | 旧桌面不连 control WS，daemon 察觉不到，旧桌面的编排绑不上端口。旧桌面 UI 直接写编排表 → **混合写者**。旧桌面是 V51 时，靠 3.1b 的条件保存兜住 workflow 表，task_bindings 靠 S3；是 V50 时没有兜底 → 列为必须避免的操作（§10） |
+| 9 | 混合 V50 / V51 写者（任意组合里出现了 V50 桌面） | 必须只有 V50 桌面一方 | V50 桌面 | 只可能经 #5 / #8 进入。#5 由「让出 + 断开前不申请」保证独占；#8 无法自动保证 |
+| 10 | N 桌面 + N daemon，开关 = `desktop`（kill switch） | 桌面 | 桌面 | 桌面启动时请求 daemon 让出；daemon 以 `--orchestrator-host` 启动但开关关闭时不申请 |
+
+规则汇总：
+- 所有新增的 status / hello 字段都可以缺失：缺失时降级，不能当成失败（CLAUDE.md:355）。
+- 新版桌面给旧 daemon 发新消息是安全的（`server.rs:1885`）。
+- 旧版桌面收到新下行消息：现有 control link 对未知 `type` 的处理需要在 S7 核对，补一个忽略未知类型的测试。
+
+---
+
+## 8. 分阶段落地
+
+标记：**[前置]** = 后续步骤依赖它；**∥** = 可以和同组的其他步骤并行。每一步都单独成 PR（或 PR 组），沿用 docs/121 §4 的门禁：clippy `-D warnings` 不接管道、golden 字节相同、REST 清单护栏、`cargo test` 基线比对。
+
+| 步 | 内容 | 开关 / kill switch | 测试 | 风险 |
+|---|---|---|---|---|
+| S0 | 本文（W0） | — | — | — |
+| S1 [前置] ∥ | V52 迁移：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V52 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
+| S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
+| S2b ∥ | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级 | 中 |
+| S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
+| S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V52 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
+| **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
+| S6 ∥（launch 区域在 S5 之后） | 新 crate `cc-panes-orchestrator`（Q8）：纯搬移 `McpToolHandler`、参数、路由、REST、auth、(a) 工具；端口保持 trait；golden 和 REST 护栏随迁；src-tauri 只留端口实现、(b) 工具和组合根 | — | golden 字节相同；`--color-moved`；护栏扩充到新 crate | 中（冲突） |
+| S7 ∥（与 S6 并行） | control WS 协议 v1：hello、welcome、`uiCall/uiResult/uiCancel/uiBusy`、`orchestratorEvent`、`launchAck`；每条连接的可靠队列；`/api/orchestrator/snapshot`；DTO 放 cc-panes-api（docs/121 §3.2）；桌面实现 UI 提供者 | 桌面 hello 由 `orchestrator.host != desktop` 控制 | 双侧契约测试；旧 daemon 忽略；旧桌面忽略未知下行；队列满返回 `DESKTOP_BUSY` 而不是丢消息 | 中 |
+| S8 [依赖 S1、S2、S6、S7] | daemon 宿主骨架：`--orchestrator-host/port/bind-mode`；follower DB；选举；租约；绑定；manifest；health 身份；(a) 工具；(b) 转发；(c) 暂时返回 `NOT_YET_IN_DAEMON_HOST`；交接和让出协议；桌面在 daemon 当宿主时不起自己的监听 | **设置 `orchestrator.host = desktop|auto`（默认 `desktop`）**，环境变量 `CC_PANES_ORCHESTRATOR_HOST` 覆盖；daemon 侧环境变量 `CC_PANES_DAEMON_ORCHESTRATOR=0` 是硬关 | 矩阵 #2–#6、#10 的集成测试（独立 dev 数据目录）；`health_matches_manifest` 和 ctl `validate_identity` 通过；交接期间 hook 和 MCP 重新 initialize | 高 |
+| S9 [依赖 S4、S5、S8] | daemon 派发：daemon 的 `LaunchEnvironment`；驱动器进 daemon（RecoveryMode 按 §5.2）；launch outbox；PTY 退出 tee；hook、状态机、listener；notifier 转发 | 同 S8 | 无桌面跑完整工作流（审批靠 `approve_stage` 工具）；桌面上线后 outbox 成标签、不重复建 PTY；§6.3 的三个验证项 | 高 |
+| S10 [依赖 S8] | 桌面和 web 的编排写入改经宿主（§5.5）；桌面在 daemon 当宿主时关闭 PTY 退出回写 | 随 S8 开关 | 两边同时写的回归测试；开关关闭时恢复直写 | 中 |
+| S11 [依赖 S7、S8] | 桥子路由反代（§4.6）和 heavy-jobs 反代 | 随 S8 开关 | web 代理链路 `/api/acp`、WS 推流；无桌面时返回 503 | 中 |
+| S12 [依赖 S8] | token 轮换、编排状态 UI 改为查询宿主；更新 ctl 文案（`cc-panes-ctl/src/discovery.rs:158–162`）；CLAUDE.md:354 的能力分层 | — | 轮换后新会话拿到新 token，旧会话 401 | 低 |
+| S13 [依赖全部] | 灰度：参照 docs/61 的生产前置清单，独立 dev 数据目录 + 独立 daemon；Windows / macOS / WSL 都要验收；之后默认值切到 `auto` | 开关回到 `desktop` 即回滚 | 矩阵全部行 | — |
+| S14（另行排期） | C3 / C4 移植：Bot、Mesh、ACP、Automation 进 core；共享 MCP 进程归属（Q10）；HeavyJobGate 进 core | 各自开关 | — | — |
+
+关键路径：S1 → S4 → (S5) → S8 → S9 → S13。S2、S3、S6、S7 和它们并行。
+**3.3 的位置**：它就是 S5，是 S9 的硬前置。S6 搬 launch 区域必须排在 S5 之后，避免同一段代码搬两次。
+
+---
+
+## 9. 已拍板的问题
+
+> 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
+
+| # | 问题 | 推荐答案 | 理由 |
+|---|---|---|---|
+| Q1 | 编排宿主放在 PTY daemon **同一进程**，还是同一二进制的**独立进程**（`--role orchestrator`，经 `TerminalDaemonClient` 访问 PTY）？ | **同一进程**（按已定决策）。同时做两件事：编排跑在独立的 tokio runtime 里（同桌面今天的 2 worker，`OS/lifecycle.rs:569`），并采用 Q4 的「协议更新者当宿主」规则 | 同进程时，launch outbox 和 PTY 寿命一致（§6.3），PTY 退出回写可靠（§6.4），不必再造一条 daemon→编排的可靠事件通道（control 广播会丢，`ws_emitter.rs:405–417`）。代价是编排的 panic 会波及 PTY，编排升级被会话寿命冻结（§3.7）。如果灰度期出现编排导致的崩溃，再拆进程 |
+| Q2 | Claude 目录信任写入放在 daemon 里做吗？（docs/121 §4.5 W4「待确认」） | **做**。daemon 调用 core 的 `claude_trust_service`，读同一个设置开关，只对 local runtime 生效；WSL daemon 不做 | 核心逻辑已在 core；与 CLI 共用目录锁，持锁后重读（`claude_trust_service.rs:7–10`、`:98–115`）；跳过它会让无桌面启动的 Claude 卡在信任弹窗上 |
+| Q3 | 无桌面时，daemon 自己读钥匙串（供应商密钥、SSH 密码）可以吗？macOS 的授权弹窗记在谁名下？ | **允许**（今天 web 直连 daemon 时已经是这样，`main.rs:338–343`），但要在 macOS 实测。实测如果出现记在 daemon / CLI 名下的弹窗，就把托管供应商和 SSH 密码类启动在无桌面时 fail-closed，报 `DESKTOP_REQUIRED_FOR_SECRETS` | TCC 归属依赖 daemon 由 app 直接 spawn（`terminal_daemon_lifecycle.rs:297–300`），而且会漂移（`:160–185`）。钥匙串弹窗不能在后台无人值守时出现 |
+| Q4 | 新桌面和新 daemon 都有资格时，谁当宿主？ | **协议号更高的一方当宿主，相同时 daemon 当宿主** | 缓解编排升级被冻结的问题（§3.7）。代价是桌面退出时会多一次交接 |
+| Q5 | 无桌面时，`trigger_notification` 和状态跃迁通知怎么办？ | daemon 在内存里按 dedupeKey 保留最近 N 条（推荐 50），桌面上线后在快照里汇总投递；IM 推送等 S14 移植 Bot 之后再做 | 通知本来就是给人看的。丢了会漏掉审批提醒；全量补投又会刷屏 |
+| Q6 | 无桌面时 `open_terminal_tab` 的语义？（它是 (c)，既建会话也开标签） | **照常建会话 + 进 outbox**，返回值里标注 `tabPending: true` | 和 `dispatch_task` 一致，桌面上线后成为标签 |
+| Q7 | 桥子路由和 heavy-jobs 怎么转发？ | 桌面私有 loopback 监听 + daemon 反向代理（§4.6）；UI 工具走 control WS 的 RPC | `/acp` 有 WS 推流，在 control WS 上隧道化代价高；HTTP 反代天然支持超时和取消 |
+| Q8 | `McpToolHandler` 等放在哪个 crate？ | 新建 **`cc-panes-orchestrator`**（依赖 core、rmcp、axum，不依赖 tauri）；cc-panes-api 只放路由常量、DTO 和 control 协议类型 | rmcp 目前只在 src-tauri（`src-tauri/Cargo.toml:73`），core 不应该引入 MCP 服务端框架；桌面回退当宿主时也要链接同一份代码 |
+| Q9 | cc-panes-web 今天自己跑迁移，还直接写 `task_bindings`，怎么处理？ | 改用 follower 打开（S2b），binding 写入代理到宿主（S10） | 让「迁移只在桌面」「写者独占」真正成立 |
+| Q10 | 共享 MCP server 进程归谁？ | 短期**仍归桌面**：6 个生命周期工具在 daemon 宿主上按 (b) 转发给桌面执行，无桌面时返回 `DESKTOP_NOT_RUNNING`。是否移到 daemon，等 S14 单独决定 | 今天 daemon 的 running map 恒为空，依赖桌面推送 URL（`server.rs:1881–1883`）；两个进程同时管同一组 server 会争端口 |
+| Q11 | 默认值和灰度节奏？ | 第一个版本带上能力，默认 `desktop`；在 dev 数据目录上灰度通过（S13 清单）后的下一个版本切到 `auto`；桌面宿主回退路径至少保留到支持窗口内的最老 daemon 都退役 | 参照 docs/61 的灰度纪律；daemon 跨版本存活是常态（CLAUDE.md:345） |
+
+---
+
+## 10. 风险与禁止事项
+
+**不要做：**
+- 不要把编排监听合并进 daemon 私有 API 监听，也不要让编排 token 获得 daemon API 的权限（§3.2 第 1 条）。
+- 不要让 daemon 跑迁移；不要在 WSL daemon 或 drvfs 上打开 data.db；不要让 WSL daemon 当宿主（§3.8、§5.3、§5.4）。
+- 不要在没有租约和 fencing 的情况下，让两个进程同时驱动或同时写编排表（docs/121 §5 原有禁令，本文扩展到 `task_bindings`）。
+- 交接时**不要先放端口、后排空在途启动**（§3.3 第 6 条）。
+- 不要把端口 bind 当作互斥锁（§3.6）。
+- 不要在 `tools/list` 里隐藏 (b) 工具，不要改工具 schema、REST 路径和事件名（golden、P0.3、P0.4 契约）。
+- 不要用 control 的广播通道承载 `uiCall`，它满了会丢（§4.2）；不要用 `WsEmitter::emit` 发编排事件，没有 sessionId 的会被吞掉（§4.4）。
+- 不要按 daemon 自身的 `cfg!(debug_assertions)` 决定端口和数据目录（§3.2 第 2 条）。
+- 兼容窗口内不要删除桌面宿主路径（§7）。
+- 不要在仍有 N daemon 宿主运行时把桌面降级到 V50。降级前先关掉 daemon 宿主（开关设为 `desktop`，或者在没有会话时停掉 daemon），见 §7 #8 / #9。
+- 不要假设 daemon 已经换代。验证 daemon 侧的修复前，先确认 manifest 的 `startedAt`（CLAUDE.md:345）。
+
+**主要风险：**
+1. **升级冻结**：编排代码随 PTY daemon 的寿命存活（§3.7）。缓解：Q4、`inflightLaunches` 换代守卫、桌面回退。
+2. **崩溃半径**：同进程时，编排的 panic 会波及全部 PTY（Q1）。缓解：编排用独立 runtime，工具边界做 panic 隔离，灰度期监控。
+3. **混合写者**：旧桌面、web、关了 daemon 模式的旧桌面（§7 #8）。缓解：S3、S10、让出协议，再加上文档化的禁止操作。
+4. **交接期间的瞬时损失**：MCP 会话需要重新 initialize，hook 丢失，进程内队列丢失（§3.3 末尾）。这和今天桌面重启时一样，不额外承诺。
+5. **旧桌面停在 Failed**：排空超过旧桌面约 15 秒的重试窗口时出现（§3.4），需要重启旧桌面。
+6. **Windows 绑定语义未验证**：通配地址和具体地址同端口的组合要实测（§3.6）。
+7. **钥匙串和 TCC**：无桌面读钥匙串的行为在 macOS 上未验证（Q3）。
+8. **daemon 建的会话被采纳**：§6.3 的三个验证项目前没有证据证明成立，S9 必须先补测试。
+
+### 实施最关键的文件
+- `cc-panes-daemon/src/main.rs`、`cc-panes-daemon/src/server.rs`、`cc-panes-daemon/src/ws_emitter.rs`
+- `src-tauri/src/services/terminal_daemon_lifecycle.rs`、`src-tauri/src/services/terminal_daemon_control_link.rs`
+- `src-tauri/src/services/orchestrator_service/lifecycle.rs`、`OS/ports.rs`、`OS/session_ports.rs`、`OS/transport/router.rs`
+- `src-tauri/src/services/terminal_backend_state.rs`
+- `cc-panes-core/src/utils/orchestrator_manifest.rs`、`cc-panes-core/src/utils/orchestrator_manifest_lifecycle.rs`
+- `cc-panes-core/src/repository/db.rs`、`cc-panes-core/src/services/workflow_service.rs`、`cc-panes-core/src/services/task_binding_service.rs`
