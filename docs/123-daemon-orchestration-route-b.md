@@ -10,7 +10,7 @@
 ## 0. 结论摘要
 
 - **路线 B**：daemon 常驻，持有编排固定端口（release 47821 / dev 47822），作为 MCP、REST、hook 的唯一前门。桌面运行时通过 control WS 注册成 **UI 提供者**，daemon 只把 UI 类工具转发给它；桌面不在时，这类工具返回 `DESKTOP_NOT_RUNNING`，其余编排照常运行。
-- **盘点**：128 个 MCP 工具里，(a) daemon 原生 82、(b) 转发桌面 25、(c) 需先移植或搬迁 21。22 条 REST 路由加 8 个挂载点里，(a) 20、(b) 1、(c) 9（§2）。(a) 类全部依赖 daemon 能以 follower 身份打开 data.db（W2）。
+- **盘点**：131 个 MCP 工具里，(a) daemon 原生 85、(b) 转发桌面 25、(c) 需先移植或搬迁 21。22 条 REST 路由加 8 个挂载点里，(a) 20、(b) 1、(c) 9（§2）。(a) 类全部依赖 daemon 能以 follower 身份打开 data.db（W2）。
 - **「编排宿主」由三样东西一起定义**：DB 租约（W1）、端口、写者。三者必须属于同一个进程，切换顺序固定为**租约 → 排空 → 端口**。端口不能当互斥锁用（§3.3、§10）。
 - **桌面宿主路径不删**。它在整个兼容窗口里都是回退：旧 daemon、schema 超出 daemon 窗口、桌面比 daemon 新、开关关闭时，都由桌面驱动（§7）。
 - **3.3（`session_launch` + `LaunchEnvironment`）是 daemon 能派发的硬前置**（§6）。它排在 S5，必须先于 S9（daemon 派发）。
@@ -82,10 +82,10 @@
 - **(c) 需先移植或搬迁**：今天依赖 src-tauri 里的非 UI 实现（启动管线、通知、Tauri 绑定的服务），或者需要先定进程归属。
 
 依据有两个：
-- 工具目录 golden `OS/testdata/mcp_tool_catalog.golden.json`（`core` 78 个，`full` 128 个；`core` 是 `full` 的子集）；
+- 工具目录 golden `OS/testdata/mcp_tool_catalog.golden.json`（`core` 81 个，`full` 131 个；`core` 是 `full` 的子集。初版写成 78 / 128，漏了工作台的 3 个工具，S6 第二片按 golden 订正）；
 - REST 清单护栏 `EXPECTED_REST_ROUTES` / `EXPECTED_NESTED_PREFIXES`（`OS/refactor_guard_tests.rs:524–555`，断言在 `:604`）。
 
-工具位置用 `#[tool]` 修饰的 `async fn` 逐个核对过（全部 128 个都找到了）。
+工具位置用 `#[tool]` 修饰的 `async fn` 逐个核对过（全部 131 个都找到了）。
 
 今天所有 Tauri 依赖都经 `AppState`（`OS/context.rs:47–121`）上的 5 个端口字段访问：
 - `ui`（`:88`），实现是 `TauriUi`，`OS/ports.rs:207`；
@@ -98,9 +98,9 @@
 
 另外有一个**全局前提**：每次工具调用都会先写 `mcp_tool_call_stats_repo`（`OS/mcp/handler.rs:10–27`）。所以即使是最简单的 (a) 工具，也要求 daemon 能打开 data.db（W2）。
 
-### 2.2 MCP 工具（128）
+### 2.2 MCP 工具（131）
 
-#### (a) daemon 原生：82 个
+#### (a) daemon 原生：85 个
 
 | 依赖 | 工具（实现位置） |
 |---|---|
@@ -112,6 +112,7 @@
 | 工作空间、项目、启动档、MCP 配置（core；daemon 已有 Workspace / LaunchProfile / SharedMcp / Settings，`cc-panes-daemon/src/main.rs:340–351`） | `list_projects`（`OS/admin/workspace_tools.rs:205`）、`list_workspaces`（`:258`）、`get_workspace`（`:294`）、`create_workspace`（`:341`）、`add_project_to_workspace`（`:360`）、`set_workspace_archived`（`:383`）、`set_workspace_project_archived`（`:407`）、`update_workspace_path`（`:431`）、`scan_directory`（`:452`）、`list_launch_profiles`（`OS/admin/launch_profile_tools.rs:1059`）、`create_runtime_config`（`:1071`）、`delete_launch_profile`（`:1085`）、`bind_workspace_launch_profile`（`:1107`）、`list_cli_launcher_overrides`（`:1130`）、`set_cli_launcher_override`（`:1138`）、`clear_cli_launcher_override`（`:1152`）、`list_mcp_servers` / `get_mcp_server` / `upsert_mcp_server` / `remove_mcp_server`（`OS/admin/mcp_config_tools.rs:152/177/200/243`）、`get_shared_mcp_config`（`:271`）、`import_shared_mcp_from_claude`（`:417`） |
 | Runner（`RunnerService` 基于 data.db，但不建 PTY） | `list_runner_profiles` / `upsert_runner_profile` / `delete_runner_profile`（`OS/admin/runner_tools.rs:135/152/166`）、`plan_runner_launch`（`:179`）、`list_workspace_port_reservations`（`:208`）、`list_active_runners`（`:238`）、`list_port_conflicts`（`:255`）、`kill_runner_pid`（`:272`）、`stop_runner`（`:285`） |
 | 历史与会话档案（core，读 data.db 或 CLI 目录） | `list_launch_history`（`OS/session/history_tools.rs:47`）、`list_resume_sessions`（`:90`）、`list_claude_sessions`（`:269`）、`list_ai_panel_history`（`OS/ui/ai_panel.rs:867`，只读仓库） |
+| 工作台（`WorkbenchService`，core，data.db；docs/118） | `workbench_list_tasks`（`OS/workbench_tools.rs:187`）、`workbench_get_task`（`:239`）、`workbench_create_task`（`:295`；每个调用方 10 分钟内限 10 张，进程内表）。list / get 的 `sessions[].pane` 经 UI 往返补齐，2 秒等不到就不填（契约允许为空），桌面不在时降级 |
 | 其他 core 服务 | `get_task_status`（`OS/dispatch/task_status.rs:39`；`taskId` 路径读的是进程内 `tasks` 表，由 launch 写入，`OS/session/launch.rs:61`，所以**必须与 launch 在同一进程**）、`get_workflow_status`（`OS/workflow_tools.rs:101`）、`check_ssh_machine`（`OS/ssh_machine_tools.rs:142`）、`list_ssh_machines`（`:134`）、`gh_pr_status` / `gh_pr_create` / `gh_ci_failed_logs` / `gh_ci_rerun` / `gh_issue_list` / `gh_issue_view`（`OS/github_tools.rs:271/277/289/295/301/307`；daemon 要自己构造 `GithubCliService`）、`send_to_phone`（`OS/session/io_tools.rs:288`；Transfer 和 DeviceToken 都在 core） |
 
 (a) 的注意事项：
@@ -201,9 +202,9 @@
 
 | | (a) | (b) | (c) | 合计 |
 |---|---|---|---|---|
-| MCP 工具（core 面 78） | 51 | 19 | 8 | 78 |
+| MCP 工具（core 面 81） | 54 | 19 | 8 | 81 |
 | MCP 工具（仅 full 面） | 31 | 6 | 13 | 50 |
-| **MCP 工具合计** | **82** | **25** | **21** | **128** |
+| **MCP 工具合计** | **85** | **25** | **21** | **131** |
 | REST 路由 | 17 | 1 | 4 | 22 |
 | 挂载点 | 3 | 0 | 5 | 8 |
 | **REST + 挂载合计** | **20** | **1** | **9** | **30** |
