@@ -1,0 +1,12 @@
+{
+  "type": "uiCall",
+  "callId": "ui-7",
+  "tool": "open_browser_tab",
+  "surface": "core",
+  "args": {
+    "background": false,
+    "url": "https://example.com"
+  },
+  "callerLaunchId": "launch-1",
+  "deadlineMs": 32000
+}

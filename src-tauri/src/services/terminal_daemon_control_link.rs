@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 
 use cc_panes_core::constants::events as EV;
 
+use crate::services::ui_provider_link::{self, ProviderAction, UiProviderSession};
 use crate::services::TerminalDaemonClient;
 
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
@@ -324,8 +325,50 @@ async fn run_control_link(
                             ),
                         }
                     }
+                    // 路线 B control 协议 v1（docs/123 §4）：只有 `orchestrator.host != desktop`
+                    // 时才注册 UI 提供者；默认 desktop 下不发 hello、不认本协议的下行，
+                    // 行为与旧桌面一致。设置改动在下次（重）连时生效。
+                    let (provider_tx, mut provider_rx) =
+                        tokio::sync::mpsc::channel::<String>(ui_provider_link::OUTBOUND_CAPACITY);
+                    let mut provider = ui_provider_enabled(&app_handle).then(|| {
+                        UiProviderSession::new(
+                            ui_provider_link::current_ui_tool_dispatcher(),
+                            provider_tx.clone(),
+                        )
+                    });
+                    if provider.is_some() {
+                        use futures_util::SinkExt;
+                        let hello = cc_panes_api::control::ControlUplink::UiProviderHello(
+                            ui_provider_link::hello(cc_panes_core::services::app_instance_id()),
+                        )
+                        .to_json();
+                        if let Err(error) = ws
+                            .send(tokio_tungstenite::tungstenite::Message::Text(hello.into()))
+                            .await
+                        {
+                            debug!(%error, "ui provider hello send failed; reconnect will retry");
+                        }
+                    }
                     loop {
                         let message = tokio::select! {
+                            frame = provider_rx.recv() => {
+                                // provider_tx 活在本作用域里，recv 不会返回 None。
+                                if let Some(frame) = frame {
+                                    use futures_util::SinkExt;
+                                    if ws
+                                        .send(tokio_tungstenite::tungstenite::Message::Text(
+                                            frame.into(),
+                                        ))
+                                        .await
+                                        .is_err()
+                                    {
+                                        // 结果丢了：daemon 侧会以 DESKTOP_DISCONNECTED 结束该调用。
+                                        debug!("ui provider frame send failed; reconnecting");
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
                             changed = client_rx.changed() => {
                                 if changed.is_err() {
                                     return;
@@ -428,7 +471,23 @@ async fn run_control_link(
                         if !message.is_text() {
                             continue;
                         }
-                        match parse_control_event(message.to_text().unwrap_or_default()) {
+                        let text = message.to_text().unwrap_or_default();
+                        if let Some(session) = provider.as_mut() {
+                            match cc_panes_api::control::ControlDownlink::parse(text) {
+                                Ok(Some(downlink)) => {
+                                    for action in session.handle(downlink) {
+                                        apply_provider_action(&app_handle, &client, action);
+                                    }
+                                    continue;
+                                }
+                                Ok(None) => {}
+                                // 字段坏了的协议帧：留痕后交给旧解析器（它会当 Unknown 忽略）。
+                                Err(error) => {
+                                    warn!(error = %error, "invalid control protocol v1 frame")
+                                }
+                            }
+                        }
+                        match parse_control_event(text) {
                             Ok(Some(ControlAction::Emit(event))) => {
                                 if crate::webview_reliability::webview_emits_allowed() {
                                     if let Err(error) = app_handle.emit(event.name, event.payload) {
@@ -491,6 +550,67 @@ async fn run_control_link(
             }
             backoff = (backoff * 2).min(RECONNECT_MAX);
         }
+    }
+}
+
+fn ui_provider_enabled(app_handle: &tauri::AppHandle) -> bool {
+    app_handle
+        .try_state::<Arc<cc_panes_core::services::SettingsService>>()
+        .is_some_and(|settings| {
+            ui_provider_link::ui_provider_enabled(&settings.get_settings().orchestrator)
+        })
+}
+
+/// 执行 UI 提供者会话交出来的动作。
+fn apply_provider_action(
+    app_handle: &tauri::AppHandle,
+    client: &TerminalDaemonClient,
+    action: ProviderAction,
+) {
+    match action {
+        ProviderAction::Emit { event, payload } => {
+            emit_orchestrator_event(app_handle, &event, payload)
+        }
+        ProviderAction::PullSnapshot => {
+            // daemon client 是阻塞 HTTP：放到阻塞池里拉，拉完逐条补播（§4.5）。
+            let handle = app_handle.clone();
+            let client = client.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let snapshot = match client.orchestrator_snapshot() {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => return,
+                    Err(error) => {
+                        warn!(error = %error, "orchestrator snapshot pull failed");
+                        return;
+                    }
+                };
+                let snapshot = match serde_json::from_value::<
+                    cc_panes_api::control::OrchestratorSnapshot,
+                >(snapshot)
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        warn!(error = %error, "orchestrator snapshot has an unexpected shape");
+                        return;
+                    }
+                };
+                for action in ui_provider_link::snapshot_actions(&snapshot) {
+                    if let ProviderAction::Emit { event, payload } = action {
+                        emit_orchestrator_event(&handle, &event, payload);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// `orchestratorEvent` 与快照补播：原事件名、原 payload，受 WebView 门禁约束。
+fn emit_orchestrator_event(app_handle: &tauri::AppHandle, event: &str, payload: serde_json::Value) {
+    if !crate::webview_reliability::webview_emits_allowed() {
+        return;
+    }
+    if let Err(error) = app_handle.emit(event, payload) {
+        warn!(error = %error, event, "orchestrator event emit failed");
     }
 }
 
@@ -1014,6 +1134,22 @@ mod tests {
         assert!(parse_control_event(r#"{"type":"futureEvent"}"#)
             .expect("unknown message must still parse")
             .is_none());
+    }
+
+    /// docs/123 §7：旧桌面忽略未知下行。`parse_control_event` / `DaemonControlMessage`
+    /// 就是旧桌面的解析器（本步没给它加变体，协议 v1 另走 `ControlDownlink::parse`），
+    /// daemon 发出的每条协议 v1 下行到它这里都只能是「忽略」。默认 `orchestrator.host =
+    /// desktop` 时新桌面也只走这条路。
+    #[test]
+    fn legacy_parser_ignores_every_protocol_v1_downlink() {
+        for golden in cc_panes_api::control::fixtures::DOWNLINKS {
+            assert_eq!(
+                parse_control_event(golden.json).unwrap_or_else(|e| panic!("{}: {e}", golden.file)),
+                None,
+                "{} must be ignored by a pre-S7 desktop",
+                golden.file
+            );
+        }
     }
 
     /// 自唤醒环回归守卫（docs/93）。
