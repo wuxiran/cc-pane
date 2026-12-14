@@ -36,7 +36,6 @@ pub mod performance_recorder;
 mod pi_rpc_event_bridge;
 pub(crate) mod process_guard;
 pub mod provider_export_routes;
-pub mod rest_launch_history;
 pub(crate) mod rest_rate_limit;
 mod resume_binding_service;
 pub(crate) mod screenshot_events;
@@ -79,6 +78,7 @@ pub use browser_service::{
     BrowserSpikeReport, BrowserTabInfo, BrowserTabManager, BrowserViewport, BrowserViewportRequest,
     BrowserViewportResult, BrowserWindowMode,
 };
+pub use cc_panes_core::services::session_launch::rest_launch_history;
 pub use heavy_command_recorder::HeavyCommandRecorder;
 pub use heavy_command_sampler::HeavyCommandSampler;
 pub use heavy_job_routes::{AppHeavyJobEnvironment, HeavyJobGateState};

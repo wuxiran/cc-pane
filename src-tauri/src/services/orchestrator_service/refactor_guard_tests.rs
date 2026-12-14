@@ -81,6 +81,7 @@ fn scanned_tree_covers_declared_modules_only() {
         "src/services/orchestrator_service/dispatch/dispatch.rs",
         "src/services/orchestrator_service/session/launch.rs",
         "src/services/orchestrator_service/session/launch_prompt.rs",
+        "src/services/orchestrator_service/session/launch_ports.rs",
         "src/services/orchestrator_service/hooks/transition_listeners.rs",
         "src/services/orchestrator_service/context.rs",
         "src/services/orchestrator_service/session/launch_service.rs",
@@ -689,4 +690,196 @@ fn workflow_driver_lives_in_core_without_tauri() {
         !core.contains("thread::spawn"),
         "clippy.toml 禁止 std::thread::spawn"
     );
+}
+
+// ============ 3.3 启动管线归 core ============
+
+/// docs/121 3.3：启动管线（参数解析、运行时 / prompt 解析、建会话的 deadline 与回收、
+/// history / `tasks` 记账、端口与窄上下文）只在 `cc_panes_core::services::session_launch`
+/// 里有一份。桌面端只留端口实现（`DesktopSessionBackend` / `DesktopLaunchEnvironment`）、
+/// 传输层 DTO 转换与旧签名包装；再定义一份同名函数 / 类型，两边规则就会悄悄分叉。
+/// `record_launching_task`、`is_project_registered` 这类桌面方法 / 包装不在名单里。
+#[test]
+fn launch_pipeline_has_a_single_home_in_core() {
+    let modules = orchestrator_modules();
+    let defined = defined_identifiers(&modules);
+    for known in [
+        "DesktopSessionBackend",
+        "DesktopLaunchEnvironment",
+        "desktop_launch_service",
+    ] {
+        assert!(defined.contains(known), "标识符收集漏掉了 `{known}`");
+    }
+    for name in [
+        // 端口与窄上下文
+        "LaunchCtx",
+        "LaunchEnvironment",
+        "LaunchSessionBackend",
+        "LaunchHistoryBackfill",
+        "LaunchHistoryBackfillRequest",
+        "CreatedTerminalSession",
+        "TerminalBackendKind",
+        "blocking_backend_call",
+        // 管线与输入输出
+        "LaunchService",
+        "LaunchSpec",
+        "LaunchSurface",
+        "LaunchError",
+        "LaunchOutcome",
+        "LaunchPlan",
+        "CreatedLaunch",
+        "validate_launch_spec",
+        "parse_launch_choices",
+        "log_session_created",
+        "OrchestratorLaunchEvent",
+        // 建会话
+        "launch_session",
+        "launch_session_with_backfill_start",
+        "create_session_with_deadline",
+        "spawn_codex_backfill_if_needed",
+        "needs_codex_launch_history_backfill",
+        "ResolvedLaunchProvider",
+        // prompt / 运行时
+        "LaunchPromptDelivery",
+        "prepare_launch_prompt",
+        "externalize_long_prompt",
+        "write_prompt_file",
+        "wait_for_paste_ready",
+        "LaunchRuntimeKind",
+        "ResolvedLaunchRuntime",
+        "ProjectLaunchContext",
+        "resolve_launch_runtime",
+        "resolve_runtime_launch_cwd",
+        "select_launch_runtime_kind",
+        "runtime_notice",
+        "validate_fork_runtime",
+        "fork_runtime_conflict",
+        "resolve_project_launch_context",
+        "apply_project_launch_context_to_request",
+        "find_workspace_for_launch",
+        "parse_wsl_unc_path",
+        "resolve_wsl_launch_info",
+        "resolve_ssh_launch_info",
+        // 记账与查找
+        "replay_recorded_account",
+        "apply_recorded_account",
+        "RestLaunchRecord",
+        "record_rest_launch",
+        "merge_notice",
+        "TaskStatus",
+        "cleanup_stale_tasks",
+        "cleanup_stale_tasks_at",
+        "resolve_parent_session",
+        "normalize_path",
+        "registered_path_matches",
+        "project_path_is_registered",
+        // 参数解析与派发绑定
+        "parse_launch_cli_tool",
+        "parse_provider_selection",
+        "trim_optional_string",
+        "ensure_mcp_yolo_profile_allowed",
+        "resolve_orchestrator_launch_profile",
+        "dispatch_task_environment",
+        "mark_dispatch_binding_started",
+        "dispatch_running_status",
+    ] {
+        assert!(
+            !defined.contains(name),
+            "`{name}` 又在 orchestrator_service 里定义了一份；它属于 cc_panes_core::services::session_launch"
+        );
+    }
+    let production = orchestrator_production_source();
+    assert!(
+        production.contains("cc_panes_core::services::session_launch"),
+        "orchestrator_service 应经 cc_panes_core::services::session_launch 使用启动管线"
+    );
+    // 两个入口都经桌面组装进 core 的管线，而不是各自拼一份。
+    let compact: String = production.split_whitespace().collect();
+    assert!(
+        compact.contains("desktop_launch_service(&state).launch(LaunchSpec::from_rest(req))"),
+        "REST /api/launch-task 必须走 core 管线"
+    );
+    assert!(
+        compact.contains(
+            "desktop_launch_service(&self.state).launch(LaunchSpec::from_mcp(params,caller_launch_id))"
+        ),
+        "MCP launch_task 必须走 core 管线"
+    );
+}
+
+/// core 启动管线的生产代码里不该出现的片段：Tauri、桌面组合根与桌面端口实现、系统线程。
+/// （`tokio::spawn` / `spawn_blocking` / `TerminalBackend` 是管线本身要用的，不在此列。）
+const CORE_SESSION_LAUNCH_FORBIDDEN: &[&str] = &[
+    "tauri",
+    "AppHandle",
+    "AppState",
+    "TerminalBackendState",
+    "SessionCreator",
+    "OrchestratorUi",
+    "Emitter",
+    "thread::spawn",
+];
+
+fn core_session_launch_dir() -> std::path::PathBuf {
+    manifest_dir().join("../cc-panes-core/src/services/session_launch")
+}
+
+/// docs/121 3.3 边界护栏：从 `session_launch/mod.rs` 出发经模块声明递归收集文件，按 AST
+/// 剔除 `#[cfg(test)]` 项与注释，剩下的生产代码不得出现 [`CORE_SESSION_LAUNCH_FORBIDDEN`]；
+/// 目录里每个 `.rs` 都必须被声明（生产或测试），游离文件判失败。
+#[test]
+fn core_session_launch_production_is_free_of_desktop_dependencies() {
+    let dir = core_session_launch_dir();
+    let root = dir.join("mod.rs");
+    let production = scan::scan_module_tree(&root);
+    let production_files: Vec<_> = production.iter().map(|m| canonical(&m.path)).collect();
+    for expected in [
+        "mod.rs",
+        "choices.rs",
+        "create.rs",
+        "dispatch_binding.rs",
+        "event.rs",
+        "lookup.rs",
+        "ports.rs",
+        "prompt.rs",
+        "replay_account.rs",
+        "rest_launch_history.rs",
+        "runtime.rs",
+        "service.rs",
+        "spec.rs",
+        "tasks.rs",
+    ] {
+        assert!(
+            production_files.contains(&canonical(&dir.join(expected))),
+            "{expected} 未作为生产代码被扫描: {production_files:?}"
+        );
+    }
+    assert!(
+        !production_files.contains(&canonical(&dir.join("service_tests.rs"))),
+        "service_tests.rs 只在测试构建里编译，不该算生产代码"
+    );
+    for module in &production {
+        for needle in CORE_SESSION_LAUNCH_FORBIDDEN {
+            assert!(
+                !module.production.contains(needle),
+                "{} 的生产代码出现了 `{needle}`：桌面依赖不属于 core::session_launch",
+                module.path.display()
+            );
+        }
+    }
+
+    let declared: Vec<_> = scan::declared_files(&root)
+        .iter()
+        .map(|path| canonical(path))
+        .collect();
+    let mut on_disk = Vec::new();
+    rust_files_recursive(&dir, &mut on_disk);
+    for file in on_disk {
+        let file = canonical(&file);
+        assert!(
+            declared.contains(&file),
+            "{} 没被任何 mod 声明（游离文件不会编译，也逃过了本护栏）；删掉或声明它",
+            file.display()
+        );
+    }
 }

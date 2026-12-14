@@ -1,19 +1,9 @@
 //! 任务状态：`get_task_status` 工具（`task_status_tool_router`）、TaskBinding 派发状态查询，
 //! 以及启动任务表的状态刷新与过期清理。
 use super::*;
-
-/// 任务状态
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskStatus {
-    pub task_id: String,
-    pub session_id: String,
-    pub status: String,
-    pub error: Option<String>,
-    /// 创建时间，用于定期清理已完成任务（不序列化）
-    #[serde(skip)]
-    pub created_at: std::time::Instant,
-}
+#[cfg(test)]
+use cc_panes_core::services::session_launch::cleanup_stale_tasks_at;
+pub use cc_panes_core::services::session_launch::TaskStatus;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpGetTaskStatusParams {
@@ -92,26 +82,6 @@ impl McpToolHandler {
         })
         .unwrap_or_else(|error| format!("错误: 序列化失败: {}", error))
     }
-}
-
-/// L2: 清理已完成/超时/错误的旧任务（30 分钟淘汰）
-pub(super) fn cleanup_stale_tasks(tasks: &mut HashMap<String, TaskStatus>) {
-    cleanup_stale_tasks_at(tasks, std::time::Instant::now());
-}
-
-/// 注入 now 以便单测（CI 新虚拟机 uptime 短，构造"过去的 Instant"会下溢 panic）
-pub(super) fn cleanup_stale_tasks_at(
-    tasks: &mut HashMap<String, TaskStatus>,
-    now: std::time::Instant,
-) {
-    let ttl = std::time::Duration::from_secs(30 * 60);
-    tasks.retain(|_, t| {
-        let is_terminal = matches!(
-            t.status.as_str(),
-            "completed" | "error" | "timeout" | "exited"
-        );
-        !(is_terminal && now.saturating_duration_since(t.created_at) > ttl)
-    });
 }
 
 pub(super) fn task_status_from_session_status(
