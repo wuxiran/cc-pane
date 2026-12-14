@@ -471,7 +471,7 @@ daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "da
 
 ### 5.2 租约表（W1）
 
-由桌面的 V53 迁移创建（S1 已落地，见 §8.1）。本文初稿写的是 V52，但 V52 在基线上已被工作台（docs/118）占用，顺延为 V53。
+由桌面的 V53 迁移创建（S1 已落地，见 §8.2）。本文初稿写的是 V52，但 V52 在基线上已被工作台（docs/118）占用，顺延为 V53。
 
 ```sql
 CREATE TABLE IF NOT EXISTS orchestration_leases (
@@ -534,7 +534,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 **问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
 
 **设计**（S4，建立在 V51 `claim_generation` 和 `receipt_binding_id` 之上）：
-1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。新迁移 V54 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`（不改 V53，理由见 §8.1），由 `bind_receipt` 在同一条 CAS 里写入。
+1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。新迁移 V54 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`（不改 V53，理由见 §8.2），由 `bind_receipt` 在同一条 CAS 里写入。
 2. **建会话前后各查一次 fence。**
    - 调 `SessionCreator::create_session` 之前确认租约 epoch 仍是自己的；
    - 建完之后再确认一次。如果租约已经丢了，就 kill 刚建出来的会话，把绑定标成 `failed: fenced`，不写 running。
@@ -667,11 +667,11 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 关键路径：S1 → S4 → (S5) → S8 → S9 → S13。S2、S3、S6、S7 和它们并行。
 **3.3 的位置**：它就是 S5，是 S9 的硬前置。S6 搬 launch 区域必须排在 S5 之后，避免同一段代码搬两次。
 
-### 8.1 S1 记录（编排租约）
+### 8.2 S1 记录（编排租约）
 
 分支 `feat/rb-s1-lease`，基于 `dev/v0.13.10` @ `7770d81f`。
 
-**迁移号：V53，不是 V52。** 基线上 V52 已经是工作台（`workbench_*`，docs/118）。租约表按 §5.2 的列原样建在 V53：`name / owner_id / owner_kind / pid / started_at / heartbeat_at / epoch / protocol / released_clean`。同一条迁移插入种子行 `('orchestration', heartbeat_at = 1970-01-01, epoch = 0, released_clean = 1)`。种子行无主、算 clean：从来没有持有者，也就没有在途工作。重放靠 `CREATE TABLE IF NOT EXISTS` 加 `INSERT OR IGNORE`，不会覆盖已有的行。
+**迁移号：V53，不是 V52。** 基线上 V52 已经是工作台（`workbench_*`，docs/118）。租约表按 §5.2 的列原样建在 V53：`name / owner_id / owner_kind / pid / started_at / heartbeat_at / epoch / protocol / released_clean`。同一条迁移插入种子行 `('orchestration', heartbeat_at = 1970-01-01, epoch = 0, released_clean = 1)`。种子行无主、算 clean：从来没有持有者，也就没有在途工作。重放靠 `CREATE TABLE IF NOT EXISTS` 加 `INSERT OR IGNORE`，不会覆盖已有的行。种子行**只由迁移插入**：运行时发现行不见了直接报错，不补种子（见下「审阅修订」第 2 条）。
 
 **S4 用 V54，不改 V53。** 迁移只追加：dev 构建一旦跑过 V53，`schema_migrations` 里就记下了 53，之后再改 V53 的内容也不会重跑，补的列会悄悄缺失。另外 `launch_epoch` / `launch_started_at` 加在 `workflow_tasks` 上，和租约表没有关系，没有理由塞进同一条迁移。所以 §5.6 和 §8 S4 行已改成 V54。
 **S2 / S8：** S2 在 `db_follower.rs` 里加了 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`（尚未合入）。S8 让 daemon 申请租约时，必须把这个下限提到 **53**（租约表所在版本），见 §5.4「下限」。
@@ -682,15 +682,16 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
   - `lease_vacancy(row, now)`：判断 Free / Expired / Live；
   - `LeaseGrant::allows_exclusive_startup()`：只有「非续期、非过期接管、旧 `released_clean = 1`」才为真（§5.2）；
   - `lease_fence_clause(epoch_param, owner_param)`：fence 子句，见下。
-- `cc-panes-core/src/repository/orchestration_lease_repo.rs`（`LeaseRepository`）：`try_acquire`、`heartbeat`、`release`、`holds`、`read`。调用方传入 `now`，仓库自己不读时钟。
+- `cc-panes-core/src/repository/orchestration_lease_repo.rs`（`LeaseRepository`）：`try_acquire`、`heartbeat`、`release`、`holds`、`read`。调用方传入时钟，仓库在拿到连接、读完要判断的那一行之后才取时间，CAS 每次重试都重新取（审阅修订第 1 条）。
 - `cc-panes-core/src/services/orchestration_lease_service.rs`（`LeaseService`）：
   - 固定一个持有者身份，时钟可注入；
   - 在内存里缓存当前 `LeaseFence`；
   - `tick()`：持有时心跳，没持有或刚丢时重新申请；
-  - `run_lease_heartbeat`：先立即 tick 一次，之后每 10 秒一次。tick 内部没有 await，所以 abort 并 await 之后不会还有申请在进行。
+  - `LeaseHeartbeat`：先立即 tick 一次，之后每 10 秒一次；每次 tick 在 blocking 线程池上跑；`first_attempt()` 等第一次申请结束；`stop_and_release()` 发停止信号、等循环结束（在途的 tick 跑完）再释放（审阅修订第 3、4 条）。
+  - `holds_fence(&LeaseFence)`：按调用方捕获的 epoch + owner 查库（审阅修订第 6 条）。
 - 桌面 `OS/lease.rs` + `lifecycle.rs`：
-  - 端口绑好、manifest 写好之后，`spawn_workflow_driver` 之前，起心跳任务；
-  - 服务器停下、驱动器 abort 之后，`stop()`（abort 心跳 → 等它结束 → 释放，`released_clean = 1`）；
+  - 端口绑好、manifest 写好之后起心跳任务，**等第一次申请结束**再 `spawn_workflow_driver`；
+  - 退出：cancel 一到就 abort 驱动器 → 停心跳 → 释放（`released_clean = 1`）→ 回执，不等 axum 排空；`shutdown()` 最多等 2 秒拿回执。服务器自己停下（没有 cancel）时，serve 返回后释放（审阅修订第 5 条）；
   - 身份：`app_instance_id()`、`desktop`、pid、编排 `startedAt`；
   - 仓库经 `LateServices.orchestration_lease` 取（`lib.rs` 里 manage 了 `Arc<LeaseRepository>`）。
 
@@ -713,7 +714,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - 用法：`… WHERE <原条件> AND {lease_fence_clause(i, j)}`，`?i` 绑定 `fence.epoch`，`?j` 绑定 `fence.owner_id`。
 - 生成的 SQL：`EXISTS (SELECT 1 FROM orchestration_leases WHERE name='orchestration' AND epoch=?i AND owner_id=?j)`。
 - 它只查归属，不查新鲜度。过期但没人接管的租约仍然属于原持有者；接管必然让 epoch +1。
-- 想先问一次再决定（S4 的前检 / 后检）：用 `LeaseService::holds()`。它用的是同一个子句。
+- 想先问一次再决定（S4 的前检 / 后检）：用 `LeaseService::holds_fence(&job.fence)`，传 job 捕获的 fence。它用的是同一个子句。`holds()` 只查当前缓存的 fence，缓存可能已经换成本进程更新的 epoch，不能用来验证旧 job。
 
 **`orchestrator.leaseEnforce`：**
 - 默认关。在 S1 里开和关都**不拦截任何东西**。
@@ -722,7 +723,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - 日志里记下 `exclusive_startup_allowed`，供 S4 / S9 对照。
 - TS 类型加了 `leaseEnforce?`，没有设置界面。
 
-**测试**：core 新增 25 个，桌面新增 3 个。
+**测试**（首版，审阅修订另见下）：core 新增 25 个，桌面新增 3 个。
 - 申请 / 续期：
   - 种子行；
   - 首次申请（clean 交接）；
@@ -766,7 +767,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - 接管：去掉心跳 CAS；epoch 不 +1；不清 `released_clean`；Live 也接管；同一持有者走接管分支。
 - 心跳：不比 epoch。
 - 释放：不置 clean；不比 epoch；不清 owner。
-- 行被删后不补种子。
+- 行被删后不补种子（审阅修订后此项改为 F2：补种子即被抓住）。
 - service：释放不清 fence；丢了租约不重新申请。
 - 心跳间隔改成 20 秒。
 - 种子行：`released_clean = 0`；没有种子行；重放用 `INSERT OR REPLACE`。
@@ -783,10 +784,79 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 **留给 S4：**
 - 新列走 **V54**。
 - `DispatchJob.lease_epoch` 取自 `LeaseService::fence()`。它是心跳 / 申请成功后的缓存，可能已经过时，所以真正的保证在 SQL 里：把 `lease_fence_clause` AND 进 claim、续期、结算、`bind_receipt`。
-- 前检 / 后检用 `holds()`。
+- 前检 / 后检用 `holds_fence(&captured)`，不要用 `holds()`。
 - 现在 `LeaseService` 只活在 `lifecycle.rs` 的 `DesktopLease` 里，还没进 `AppState` / 驱动器。S4 要把它（或 `Arc<LeaseService>`）接进 `DurableWorkflowDispatcher` 和 `WorkflowService`。
 - `leaseEnforce` 打开时的语义由 S4 定义。建议：不持有租约就不起驱动器，fence 落空时按「结算落空」处理。
 - 桌面释放时按 clean 处理，但驱动器只是 abort，并没有排空在途启动。§3.3 的排空由 S8 补上；在那之前，`released_clean = 1` 只等价于今天「桌面重启即独占恢复」的假设。
+
+#### 审阅修订（Codex 审阅 `12c3fdde` 后）
+
+Codex 判定 `12c3fdde` 不可合入。下面逐条对应修改。每条都有一个测试，在 `12c3fdde` 的行为下会失败：用变异把 `12c3fdde` 的写法放回去，测试即失败。
+
+**必须修：**
+1. **延迟的竞争者会偷走健康的租约。**
+   - 原因：`now` 在拿数据库互斥之前就取好了，CAS 重试时也一直沿用。B 在 t=1 取时间，卡住；A 在 t=70 心跳；B 恢复后看到的心跳比 `now` 超前 69 秒，超出 60 秒偏差，按过期处理，于是接管。
+   - 修法：仓库改为接收时钟，在拿到连接、读完要判断的那一行之后才取时间，每次重试重新取。心跳和释放也是拿到连接之后才取时间。
+   - 测试：
+     - `a_delayed_contender_cannot_steal_a_freshly_renewed_lease`：文件 DB，两条连接；时钟钩子在 B 取时间的那一刻让 A 在另一条连接上心跳；
+     - `every_acquire_retry_samples_the_clock_again`：第一次 CAS 落空，重试时必须用新的时间。
+2. **运行时补种子会让 epoch 回到 0。**
+   - 原因：行被删后补种子，epoch 从 0 重来，下一个持有者又拿到 epoch 1，旧的 (A, 1) fence 重新有效。
+   - 修法：行缺失直接报错（fail closed），种子只由 V53 迁移插入。
+   - 测试：`a_deleted_row_fails_closed_instead_of_restarting_the_epoch`，替换原来认可这条不安全路径的 `a_deleted_row_is_reseeded`。
+
+**应该修：**
+3. **心跳阻塞 runtime。**
+   - 修法：`LeaseHeartbeat` 的每次 tick 走 `spawn_blocking`。循环先把在途的 tick 等完，再看停止信号；`stop_and_release` 发停止信号，等循环结束后才释放（释放也在 blocking 线程池上跑）。
+   - 测试：
+     - `a_slow_tick_does_not_block_the_runtime`：单线程 runtime，tick 被互斥卡住约 1 秒，50 毫秒的 sleep 仍按时完成；
+     - `stop_waits_for_an_in_flight_tick_before_releasing`：在途的 tick 是一次被互斥卡住的申请。若 stop 不等它，释放时手里没有租约，卡住的申请之后又会拿到租约。
+4. **租约只是排在驱动器之前，并没有在驱动器之前取得。**
+   - 修法：`start_desktop_lease` 改为 async，等第一次申请结束（成功、被拒、出错都算，上限 10 秒）才返回；`lifecycle.rs` 在它之后才 `spawn_workflow_driver`。
+   - 测试：
+     - `desktop_lease_is_acquired_before_start_returns_and_released_clean_on_stop`：返回之后、不让出执行，立即检查 fence 和行；
+     - `first_attempt_resolves_when_the_lease_is_held_elsewhere`：被拒也算一次申请结束。
+5. **正常退出不保证 clean 释放。**
+   - 修法：选「在退出路径上直接释放，有上限地等回执」。
+     - `spawn_release_on_cancel`：cancel 一到，不等 axum 优雅排空，abort 驱动器 → 停心跳 → 释放 → 发回执；
+     - `OrchestratorService::shutdown()` 发出 cancel 后，最多等 2 秒拿回执，超时打 warn（租约 30 秒后自然过期）；
+     - 没有租约时立即丢掉回执发送端，`shutdown()` 不必等；
+     - 服务器自己停下（没有 cancel）时，serve 返回后由 `LeaseShutdown::finish` 释放。
+   - 为什么安全：释放之前驱动器已被 abort，所以 clean 释放时本进程不再写编排表。axum 上仍在排空的 MCP 请求在 S1 不受 fence 约束，行为与今天相同。
+   - 测试：`cancel_releases_the_lease_and_acks_without_waiting_for_the_server`、`finish_releases_when_the_server_stops_without_cancel`、`no_lease_means_shutdown_does_not_wait`、`ack_wait_is_bounded`、`shutdown_waits_for_the_release_ack`（服务层：回执 200 毫秒后到，`shutdown()` 必须等到它）。
+6. **`holds()` 查的是当前缓存的 fence，对 S4 来说 epoch 不对。**
+   - 修法：新增 `holds_fence(&LeaseFence)`，按调用方捕获的 epoch 和 owner 查库。上面「fence 子句」和「留给 S4」已改成用它。
+   - 测试：`holds_fence_checks_the_captured_epoch_not_the_cached_one`，走 A/1 → B/2 → A/3 的序列，A/1 必须失败。
+7. **心跳返回 Err 时仍保留缓存的 fence。**
+   - 修法：心跳和申请只要不是明确成功，都丢掉 fence（fail closed）。下一次 tick 会以续期的方式拿回同一个 epoch。
+   - 测试：`a_heartbeat_or_acquire_error_drops_the_fence`。
+
+**变异检查**（做法同上）：新增 17 种，全部被抓住。
+- F1a：取时间放在拿连接之前，即 `12c3fdde` 的写法。
+- F1b：取时间放在第一次读之前，且只取一次。
+- F1c：重试时沿用第一次的时间。
+- F2：补种子，即 `12c3fdde` 的写法。
+- F3a：stop 用 abort，不等循环结束。
+- F3b：tick 直接在 runtime worker 上跑。被 `a_slow_tick_…` 抓住；`stop_waits_…` 在这个变异下会死锁，进程被手动杀掉。
+- F4a：start 不等第一次申请。
+- F4b：第一次申请的信号在 tick 之前就发出。
+- F5a：cancel 时不释放。
+- F5b：`shutdown` 不等回执。
+- F5c：cancel 时不 abort 驱动器。第一轮是挂住而不是失败，于是给测试里等驱动器的地方加了 5 秒上限，重跑后正常失败。
+- F5d：服务器自己停下时不释放。
+- F6：`holds_fence` 查缓存的 fence。
+- F7a：心跳 Err 保留 fence，即 `12c3fdde` 的写法。
+- F7b：申请 Err 保留 fence。
+- M19′：心跳落空（`Ok(false)`）保留 fence。
+- M26′：stop 不释放。
+- M28′：心跳任务不 tick。
+
+首版 28 种里，代码没变的 24 种在新代码上重跑，仍然全部被抓住。
+
+**门禁：**
+- clippy `-D warnings` 通过；all-targets 报错集合与基线逐条相同（40 条）；fmt 通过；golden 字节相同。
+- `cargo test -p cc-panes --lib`：1217 → 1222。
+- core lib：2561 → 2568 通过，外加已知的 `macos_privacy` 失败；`tests/it` 175 个通过。
 
 ---
 

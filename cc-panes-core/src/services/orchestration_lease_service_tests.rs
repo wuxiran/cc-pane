@@ -199,36 +199,184 @@ async fn racing_newcomers_bump_the_epoch_exactly_once_per_round() {
     }
 }
 
-/// The loop ticks at once and then every 10 s; aborting it leaves no tick in flight.
+/// The loop ticks at once and then every 10 s; stop joins it and releases.
 #[tokio::test(start_paused = true)]
 async fn heartbeat_loop_renews_every_interval() {
     let db = Arc::new(Database::new_in_memory().unwrap());
     let clock = ManualClock::default();
     let svc = Arc::new(service(&db, "a", &clock));
     let repo = LeaseRepository::new(db.clone());
-    let task = tokio::spawn(run_lease_heartbeat(svc.clone(), false));
-    tokio::task::yield_now().await;
+    let mut heartbeat = LeaseHeartbeat::spawn(svc.clone(), false);
+    heartbeat.first_attempt().await;
     assert_eq!(svc.fence().map(|fence| fence.epoch), Some(1));
 
+    let read = || repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
     clock.set(9);
     tokio::time::sleep(std::time::Duration::from_secs(9)).await;
-    tokio::task::yield_now().await;
-    let read = || repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
     assert_eq!(read().heartbeat_at, lease_timestamp(t0()));
 
     clock.set(10);
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     assert_eq!(
         read().heartbeat_at,
         lease_timestamp(t0() + Duration::seconds(10))
     );
 
-    task.abort();
-    let _ = task.await;
-    assert!(svc.release().unwrap());
+    assert!(heartbeat.stop_and_release().await.unwrap());
     assert_eq!(read().owner_id, None);
     assert!(read().released_clean);
+}
+
+/// The first-attempt signal fires for a refusal too, not only for a success.
+#[tokio::test(start_paused = true)]
+async fn first_attempt_resolves_when_the_lease_is_held_elsewhere() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let other = service(&db, "other", &clock);
+    assert!(matches!(
+        other.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    let svc = Arc::new(service(&db, "a", &clock));
+    let mut heartbeat = LeaseHeartbeat::spawn(svc.clone(), true);
+    heartbeat.first_attempt().await;
+    heartbeat.first_attempt().await; // idempotent
+    assert_eq!(svc.fence(), None);
+    assert!(!heartbeat.stop_and_release().await.unwrap());
+    assert!(
+        other.holds().unwrap(),
+        "stopping leaves the other holder alone"
+    );
+}
+
+/// Codex should-fix 3: stop must wait for a tick still running on the blocking
+/// pool. Here the tick is an acquire stuck behind the database mutex. If stop
+/// released without joining it, release would find nothing to release, and the
+/// stuck acquire would then take the lease after "shutdown".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_waits_for_an_in_flight_tick_before_releasing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+    let db = file_db(&path);
+    let clock = ManualClock::default();
+    let other = service(&file_db(&path), "other", &clock);
+    assert!(matches!(
+        other.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+
+    let svc = Arc::new(service(&db, "a", &clock));
+    let mut heartbeat =
+        LeaseHeartbeat::spawn_every(svc.clone(), false, std::time::Duration::from_millis(20));
+    heartbeat.first_attempt().await;
+    assert_eq!(svc.fence(), None);
+
+    // Hold a's connection on the blocking pool, then free the lease elsewhere:
+    // a's next tick becomes an acquire that waits on the mutex.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel::<()>();
+    let holder_db = db.clone();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _guard = holder_db.connection().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = unlock_rx.recv();
+    });
+    tokio::task::spawn_blocking(move || locked_rx.recv().unwrap())
+        .await
+        .unwrap();
+    assert!(other.release().unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let stopping = tokio::spawn(heartbeat.stop_and_release());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        !stopping.is_finished(),
+        "stop returned with a tick in flight"
+    );
+
+    unlock_tx.send(()).unwrap();
+    let bounded = std::time::Duration::from_secs(5);
+    tokio::time::timeout(bounded, holder)
+        .await
+        .unwrap()
+        .unwrap();
+    let released = tokio::time::timeout(bounded, stopping)
+        .await
+        .expect("stop finished");
+    assert!(
+        released.unwrap().unwrap(),
+        "released the lease the tick took"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let row = LeaseRepository::new(db)
+        .read(ORCHESTRATION_LEASE_NAME)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.owner_id, None, "nothing re-acquired after release");
+    assert!(row.released_clean);
+}
+
+/// Codex should-fix 6: a fence captured earlier (S4: a dispatch job) is checked
+/// as captured. A/1 -> B/2 -> A/3: the stale A/1 fails even though A holds again.
+#[test]
+fn holds_fence_checks_the_captured_epoch_not_the_cached_one() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let a = service(&db, "a", &clock);
+    let b = service(&db, "b", &clock);
+    let AcquireOutcome::Acquired(a1) = a.acquire().unwrap() else {
+        panic!("a/1");
+    };
+    assert!(a.holds_fence(&a1.fence).unwrap());
+    clock.set(30);
+    let AcquireOutcome::Acquired(b2) = b.acquire().unwrap() else {
+        panic!("b/2");
+    };
+    assert!(b.release().unwrap());
+    let AcquireOutcome::Acquired(a3) = a.acquire().unwrap() else {
+        panic!("a/3");
+    };
+    assert_eq!((a1.fence.epoch, b2.fence.epoch, a3.fence.epoch), (1, 2, 3));
+    assert!(a.holds().unwrap(), "cached fence is A/3");
+    assert!(!a.holds_fence(&a1.fence).unwrap(), "captured A/1 is stale");
+    assert!(!a.holds_fence(&b2.fence).unwrap());
+    assert!(a.holds_fence(&a3.fence).unwrap());
+}
+
+/// Codex nit 7: an Err from the database drops the cached fence too (fail closed),
+/// and the next tick recovers it as a renewal of the same epoch.
+#[test]
+fn a_heartbeat_or_acquire_error_drops_the_fence() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let a = service(&db, "a", &clock);
+    let break_table = |broken: bool| {
+        let sql = if broken {
+            "ALTER TABLE orchestration_leases RENAME TO leases_away"
+        } else {
+            "ALTER TABLE leases_away RENAME TO orchestration_leases"
+        };
+        db.connection().unwrap().execute_batch(sql).unwrap();
+    };
+
+    assert!(matches!(a.acquire().unwrap(), AcquireOutcome::Acquired(_)));
+    break_table(true);
+    assert!(a.heartbeat().is_err());
+    assert_eq!(a.fence(), None, "heartbeat error fails closed");
+    break_table(false);
+
+    assert!(matches!(a.acquire().unwrap(), AcquireOutcome::Acquired(_)));
+    assert!(a.fence().is_some());
+    break_table(true);
+    assert!(a.acquire().is_err());
+    assert_eq!(a.fence(), None, "acquire error fails closed");
+    break_table(false);
+
+    let LeaseTick::Acquired(grant) = a.tick().unwrap() else {
+        panic!("tick should re-acquire");
+    };
+    assert!(grant.renewed);
+    assert_eq!(grant.fence.epoch, 1);
 }
 
 /// A heartbeat that finds the lease gone drops the cached fence at once, so
@@ -244,4 +392,37 @@ fn failed_heartbeat_drops_the_fence() {
     assert!(matches!(b.acquire().unwrap(), AcquireOutcome::Acquired(_)));
     assert!(!a.heartbeat().unwrap());
     assert_eq!(a.fence(), None);
+}
+
+/// Codex should-fix 3: ticks run on the blocking pool. On a single-threaded
+/// runtime, a tick stuck behind the database mutex for ~1 s must not stall
+/// other tasks (a 50 ms sleep still finishes on time).
+#[tokio::test]
+async fn a_slow_tick_does_not_block_the_runtime() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let clock = ManualClock::default();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let holder_db = db.clone();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _guard = holder_db.connection().unwrap();
+        locked_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    });
+    tokio::task::spawn_blocking(move || locked_rx.recv().unwrap())
+        .await
+        .unwrap();
+
+    let svc = Arc::new(service(&db, "a", &clock));
+    let mut heartbeat = LeaseHeartbeat::spawn(svc.clone(), false);
+    let started = std::time::Instant::now();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(600),
+        "runtime was blocked for {:?}",
+        started.elapsed()
+    );
+    holder.await.unwrap();
+    heartbeat.first_attempt().await;
+    assert!(svc.fence().is_some());
+    assert!(heartbeat.stop_and_release().await.unwrap());
 }

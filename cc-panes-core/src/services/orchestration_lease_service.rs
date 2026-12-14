@@ -2,17 +2,24 @@
 //!
 //! Wraps [`LeaseRepository`] with one owner identity and an injectable clock, and
 //! keeps the current [`LeaseFence`] in memory for callers that need to fence SQL.
-//! [`run_lease_heartbeat`] keeps the lease alive (re-acquiring when it was lost)
-//! until it is aborted; the caller then releases.
+//! [`LeaseHeartbeat`] keeps the lease alive (re-acquiring when it was lost) on the
+//! blocking pool, reports when its first acquire attempt has finished, and on
+//! [`LeaseHeartbeat::stop_and_release`] waits for any in-flight database call
+//! before releasing.
+//!
+//! The cached fence fails closed: any error or miss from acquire / heartbeat
+//! drops it, so callers never keep fencing SQL with an epoch they cannot vouch for.
 //!
 //! S1 is behaviour-neutral: nothing is gated on holding the lease yet. The
 //! `enforce` flag only changes how loudly losing it is logged (S4 / S8 will gate).
 
 use crate::models::orchestration_lease::*;
 use crate::repository::LeaseRepository;
-use crate::utils::error::AppResult;
+use crate::utils::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 pub type LeaseClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -73,9 +80,13 @@ impl LeaseService {
     }
 
     pub fn acquire(&self) -> AppResult<AcquireOutcome> {
-        let outcome = self
-            .repo
-            .try_acquire(&self.name, &self.owner, (self.clock)())?;
+        let outcome = match self.repo.try_acquire(&self.name, &self.owner, &*self.clock) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.set_fence(None);
+                return Err(error);
+            }
+        };
         match &outcome {
             AcquireOutcome::Acquired(grant) => self.set_fence(Some(grant.fence.clone())),
             AcquireOutcome::HeldByOther(_) => self.set_fence(None),
@@ -83,16 +94,18 @@ impl LeaseService {
         Ok(outcome)
     }
 
-    /// `false` = not holding (never acquired, released, or taken over).
+    /// `Ok(false)` = not holding (never acquired, released, or taken over).
+    /// `Err` = could not tell; the cached fence is dropped either way (fail closed),
+    /// and the next [`Self::tick`] tries to acquire again (a renewal if still ours).
     pub fn heartbeat(&self) -> AppResult<bool> {
         let Some(fence) = self.fence() else {
             return Ok(false);
         };
-        let renewed = self.repo.heartbeat(&self.name, &fence, (self.clock)())?;
-        if !renewed {
+        let renewed = self.repo.heartbeat(&self.name, &fence, &*self.clock);
+        if !matches!(renewed, Ok(true)) {
             self.set_fence(None);
         }
-        Ok(renewed)
+        renewed
     }
 
     /// Release after draining. `false` = there was nothing of ours to release.
@@ -101,15 +114,24 @@ impl LeaseService {
             return Ok(false);
         };
         self.set_fence(None);
-        self.repo.release(&self.name, &fence, (self.clock)())
+        self.repo.release(&self.name, &fence, &*self.clock)
     }
 
-    /// Ask the database whether our fence still owns the lease.
+    /// Ask the database whether the *currently cached* fence still owns the lease.
+    /// To check work that captured an epoch earlier (S4: a dispatch job), use
+    /// [`Self::holds_fence`] with that captured fence instead: the cache may have
+    /// moved on to a newer epoch of ours in the meantime.
     pub fn holds(&self) -> AppResult<bool> {
         match self.fence() {
             Some(fence) => self.repo.holds(&fence),
             None => Ok(false),
         }
+    }
+
+    /// Ask the database whether `fence` (epoch + owner, as captured by the caller)
+    /// still owns the lease. Same clause as [`lease_fence_clause`].
+    pub fn holds_fence(&self, fence: &LeaseFence) -> AppResult<bool> {
+        self.repo.holds(fence)
     }
 
     /// One heartbeat period: renew if holding, otherwise (or if just lost) try to acquire.
@@ -169,18 +191,103 @@ fn log_tick(tick: &AppResult<LeaseTick>, enforce: bool) {
     }
 }
 
-/// Heartbeat loop: tick immediately, then every [`LEASE_HEARTBEAT_INTERVAL`].
+/// Background heartbeat: ticks at once, then every [`LEASE_HEARTBEAT_INTERVAL`].
 ///
-/// Runs until the task is aborted. Each tick is synchronous (no await inside), so
-/// once an aborted handle has been awaited no tick is in flight and the caller can
-/// [`LeaseService::release`] without racing a re-acquire.
-pub async fn run_lease_heartbeat(service: Arc<LeaseService>, enforce: bool) {
-    let mut interval = tokio::time::interval(LEASE_HEARTBEAT_INTERVAL);
+/// Every tick runs on the blocking pool (SQLite may wait up to the busy timeout),
+/// never on a runtime worker. The loop awaits each tick to completion before it
+/// looks at the stop signal again, so once [`Self::stop_and_release`] has joined
+/// the loop no database call of ours is in flight and the release cannot be
+/// followed by a stray re-acquire.
+pub struct LeaseHeartbeat {
+    service: Arc<LeaseService>,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+    first_attempt: Option<oneshot::Receiver<()>>,
+}
+
+impl LeaseHeartbeat {
+    /// Start the loop on the current tokio runtime.
+    pub fn spawn(service: Arc<LeaseService>, enforce: bool) -> Self {
+        Self::spawn_every(service, enforce, LEASE_HEARTBEAT_INTERVAL)
+    }
+
+    /// [`Self::spawn`] with a custom period (tests).
+    pub fn spawn_every(
+        service: Arc<LeaseService>,
+        enforce: bool,
+        period: std::time::Duration,
+    ) -> Self {
+        let (stop, stop_rx) = watch::channel(false);
+        let (first_tx, first_rx) = oneshot::channel();
+        let task = tokio::spawn(heartbeat_loop(
+            service.clone(),
+            enforce,
+            period,
+            stop_rx,
+            first_tx,
+        ));
+        Self {
+            service,
+            stop,
+            task,
+            first_attempt: Some(first_rx),
+        }
+    }
+
+    pub fn service(&self) -> &Arc<LeaseService> {
+        &self.service
+    }
+
+    /// Resolves once the first acquire attempt has finished, whatever its outcome
+    /// (acquired, held by another process, or an error). Later calls return at once.
+    pub async fn first_attempt(&mut self) {
+        if let Some(receiver) = self.first_attempt.take() {
+            // A dropped sender means the loop ended early; the attempt is over too.
+            let _ = receiver.await;
+        }
+    }
+
+    /// Stop ticking, wait for any in-flight tick, then release (on the blocking pool).
+    /// `Ok(false)` = the lease was not ours at that point.
+    pub async fn stop_and_release(self) -> AppResult<bool> {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+        let service = self.service;
+        tokio::task::spawn_blocking(move || service.release())
+            .await
+            .map_err(|error| AppError::from(format!("lease release task failed: {error}")))?
+    }
+}
+
+async fn heartbeat_loop(
+    service: Arc<LeaseService>,
+    enforce: bool,
+    period: std::time::Duration,
+    mut stop: watch::Receiver<bool>,
+    first_attempt: oneshot::Sender<()>,
+) {
+    let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut first_attempt = Some(first_attempt);
     let mut last_quiet: Option<i64> = None;
     loop {
-        interval.tick().await;
-        let tick = service.tick();
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            _ = interval.tick() => {}
+        }
+        if *stop.borrow() {
+            break;
+        }
+        let ticking = service.clone();
+        let tick = tokio::task::spawn_blocking(move || ticking.tick())
+            .await
+            .unwrap_or_else(|error| {
+                Err(AppError::from(format!("lease tick task failed: {error}")))
+            });
+        if let Some(done) = first_attempt.take() {
+            let _ = done.send(());
+        }
         // Repeated "held by other" at the same epoch is logged once.
         let quiet = match &tick {
             Ok(LeaseTick::HeldByOther(row)) => Some(row.epoch),

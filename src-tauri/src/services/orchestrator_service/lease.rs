@@ -1,20 +1,32 @@
 //! 编排宿主租约（docs/123 §5.2，route B S1）：桌面编排 `start()` 在驱动器起来之前申请
-//! `orchestration_leases` 租约，每 10 秒心跳，服务器停下后释放。
+//! `orchestration_leases` 租约，每 10 秒心跳，退出时释放。
 //!
 //! S1 行为中性：桌面今天就是唯一宿主，拿不到租约也照常起驱动器、照常写编排表，
 //! 只记日志。`orchestrator.leaseEnforce`（默认关）在 S1 同样不拦截，只把「租约在别人
 //! 手里」从 info 提到 warn；真正按租约放行 / 拦截由 S4（fencing）、S8（daemon 宿主）接上。
+//!
+//! 时序（codex S1 审阅 4、5）：
+//! - [`start_desktop_lease`] 等**第一次申请结束**（拿到、被拒或出错都算）才返回，驱动器在它之后起；
+//! - [`spawn_release_on_cancel`]：应用退出发出 cancel 时，**不等 axum 优雅排空**，直接 abort
+//!   驱动器 → 停心跳（等在途的数据库调用）→ 释放 → 回执；`OrchestratorService::shutdown`
+//!   最多等 [`RELEASE_ACK_TIMEOUT`] 拿这个回执。服务器意外停下（没有 cancel）时，
+//!   由 `start()` 在 serve 返回后调 [`LeaseShutdown::finish`] 释放。
 use super::*;
 use cc_panes_core::models::orchestration_lease::{
     LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
 };
 use cc_panes_core::repository::LeaseRepository;
-use cc_panes_core::services::{run_lease_heartbeat, LeaseService};
+use cc_panes_core::services::{LeaseHeartbeat, LeaseService};
+use std::time::Duration;
 
-/// 正在心跳的桌面租约。`stop` 之前一直由心跳任务续期 / 失而复得。
+/// 第一次申请最多等这么久（SQLite busy_timeout 是 5 秒，再留余量）；超时照常起驱动器。
+pub(super) const FIRST_ATTEMPT_WAIT: Duration = Duration::from_secs(10);
+/// `shutdown()` 等释放回执的上限。
+pub(super) const RELEASE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 正在心跳的桌面租约。
 pub(super) struct DesktopLease {
-    service: Arc<LeaseService>,
-    heartbeat: tokio::task::JoinHandle<()>,
+    heartbeat: LeaseHeartbeat,
 }
 
 /// 桌面的租约身份：本进程的 `app_instance_id`、pid、编排 `startedAt`（与 manifest 一致）。
@@ -28,9 +40,9 @@ pub(super) fn desktop_lease_owner(started_at: u64) -> LeaseOwner {
     }
 }
 
-/// 起心跳任务（首个 tick 立即申请）。必须在编排 runtime 里调用。
+/// 起心跳，并等第一次申请结束后返回（之后才能起驱动器）。必须在编排 runtime 里调用。
 /// 拿不到租约仓库（未 manage）时返回 None，编排照常运行。
-pub(super) fn start_desktop_lease(
+pub(super) async fn start_desktop_lease(
     repo: Option<Arc<LeaseRepository>>,
     owner: LeaseOwner,
     enforce: bool,
@@ -45,17 +57,20 @@ pub(super) fn start_desktop_lease(
         "[orchestrator] starting orchestration lease heartbeat (S1: log only, never blocks)"
     );
     let service = Arc::new(LeaseService::new((*repo).clone(), owner));
-    let heartbeat = tokio::spawn(run_lease_heartbeat(service.clone(), enforce));
-    Some(DesktopLease { service, heartbeat })
+    let mut heartbeat = LeaseHeartbeat::spawn(service, enforce);
+    if tokio::time::timeout(FIRST_ATTEMPT_WAIT, heartbeat.first_attempt())
+        .await
+        .is_err()
+    {
+        warn!("[orchestrator] first lease attempt still running after {FIRST_ATTEMPT_WAIT:?}; starting anyway (S1)");
+    }
+    Some(DesktopLease { heartbeat })
 }
 
 impl DesktopLease {
-    /// 停心跳并释放。先 abort 并等心跳任务结束：tick 内部没有 await，等到之后不会再有
-    /// 正在进行的申请，释放之后也就不会被自己重新拿回去。
+    /// 停心跳（等在途调用结束）并释放，`released_clean = 1`。
     pub(super) async fn stop(self) {
-        self.heartbeat.abort();
-        let _ = self.heartbeat.await;
-        match self.service.release() {
+        match self.heartbeat.stop_and_release().await {
             Ok(true) => info!("[orchestrator] orchestration lease released"),
             Ok(false) => info!("[orchestrator] orchestration lease was not held at shutdown"),
             Err(error) => warn!("[orchestrator] could not release orchestration lease: {error}"),
@@ -64,74 +79,79 @@ impl DesktopLease {
 
     #[cfg(test)]
     pub(super) fn service(&self) -> &Arc<LeaseService> {
-        &self.service
+        self.heartbeat.service()
+    }
+}
+
+/// 退出路径上的租约：cancel 触发释放，或 serve 返回后由 [`Self::finish`] 释放，只释放一次。
+pub(super) struct LeaseShutdown {
+    slot: Arc<tokio::sync::Mutex<Option<DesktopLease>>>,
+    watcher: tokio::task::JoinHandle<()>,
+}
+
+/// cancel（应用退出）一到就释放租约并发回执，不等 axum 优雅排空：
+/// 先 abort 驱动器（不再有编排写入），再停心跳、释放。没有租约时立即丢掉回执发送端，
+/// `shutdown()` 也就不必等。
+pub(super) fn spawn_release_on_cancel(
+    lease: Option<DesktopLease>,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+    driver: Option<tokio::task::AbortHandle>,
+    ack: std::sync::mpsc::Sender<()>,
+) -> LeaseShutdown {
+    let has_lease = lease.is_some();
+    let slot = Arc::new(tokio::sync::Mutex::new(lease));
+    let watched = slot.clone();
+    let watcher = tokio::spawn(async move {
+        if !has_lease {
+            drop(ack);
+            return;
+        }
+        if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+            return;
+        }
+        if let Some(driver) = driver {
+            driver.abort();
+        }
+        let lease = watched.lock().await.take();
+        if let Some(lease) = lease {
+            lease.stop().await;
+        }
+        let _ = ack.send(());
+    });
+    LeaseShutdown { slot, watcher }
+}
+
+impl LeaseShutdown {
+    /// serve 返回后调用：cancel 路径已释放就什么也不做，否则（服务器意外停下）在这里释放。
+    pub(super) async fn finish(self) {
+        let lease = self.slot.lock().await.take();
+        if let Some(lease) = lease {
+            self.watcher.abort();
+            lease.stop().await;
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReleaseAck {
+    Released,
+    /// 没有租约要释放，或编排线程已经结束。
+    NothingToWaitFor,
+    TimedOut,
+}
+
+/// `shutdown()` 用：最多等 `timeout` 拿释放回执（同步等待，退出路径不在 async 上下文里）。
+pub(super) fn wait_release_ack(
+    ack: &std::sync::mpsc::Receiver<()>,
+    timeout: Duration,
+) -> ReleaseAck {
+    match ack.recv_timeout(timeout) {
+        Ok(()) => ReleaseAck::Released,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => ReleaseAck::NothingToWaitFor,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => ReleaseAck::TimedOut,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cc_panes_core::models::orchestration_lease::ORCHESTRATION_LEASE_NAME;
-    use cc_panes_core::repository::Database;
-
-    fn repo() -> Arc<LeaseRepository> {
-        Arc::new(LeaseRepository::new(Arc::new(
-            Database::new_fallback().unwrap(),
-        )))
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn desktop_lease_is_acquired_at_start_and_released_clean_on_stop() {
-        let repo = repo();
-        let lease = start_desktop_lease(Some(repo.clone()), desktop_lease_owner(1_234), false)
-            .expect("repo present");
-        tokio::task::yield_now().await;
-        let fence = lease.service().fence().expect("acquired on the first tick");
-        assert_eq!(fence.epoch, 1);
-        assert_eq!(fence.owner_id, cc_panes_core::services::app_instance_id());
-        let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
-        assert_eq!(row.owner_kind.as_deref(), Some("desktop"));
-        assert_eq!(row.pid, Some(i64::from(std::process::id())));
-        assert_eq!(row.started_at, Some(1_234));
-
-        lease.stop().await;
-        let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
-        assert_eq!(row.owner_id, None);
-        assert!(row.released_clean);
-        assert_eq!(row.epoch, 1);
-    }
-
-    /// Held by someone else: S1 only logs. The lease handle still exists and the
-    /// caller goes on (the driver is not gated), with or without enforce.
-    #[tokio::test(start_paused = true)]
-    async fn lease_held_elsewhere_never_blocks_start() {
-        for enforce in [false, true] {
-            let repo = repo();
-            let other = LeaseOwner {
-                id: "daemon-x".into(),
-                kind: LeaseOwnerKind::Daemon,
-                pid: 9,
-                started_at: 0,
-                protocol: ORCHESTRATOR_PROTOCOL,
-            };
-            repo.try_acquire(ORCHESTRATION_LEASE_NAME, &other, chrono::Utc::now())
-                .unwrap();
-            let lease = start_desktop_lease(Some(repo.clone()), desktop_lease_owner(1), enforce)
-                .expect("handle even when the lease is taken");
-            tokio::task::yield_now().await;
-            assert_eq!(lease.service().fence(), None);
-            lease.stop().await;
-            let row = repo.read(ORCHESTRATION_LEASE_NAME).unwrap().unwrap();
-            assert_eq!(
-                row.owner_id.as_deref(),
-                Some("daemon-x"),
-                "stop leaves it alone"
-            );
-        }
-    }
-
-    #[test]
-    fn missing_repository_runs_without_a_lease() {
-        assert!(start_desktop_lease(None, desktop_lease_owner(1), false).is_none());
-    }
-}
+#[path = "lease_tests.rs"]
+mod tests;

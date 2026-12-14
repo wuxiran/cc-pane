@@ -424,6 +424,9 @@ pub struct OrchestratorService {
     listen_port: u16,
     binding_loop_active: Arc<AtomicBool>,
     cancel_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    /// 编排租约的释放回执（docs/123 S1）：`shutdown()` 发出 cancel 后最多等
+    /// `lease::RELEASE_ACK_TIMEOUT`，让租约在进程退出前 clean 释放。
+    lease_release_ack: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     pending_queries: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
     pending_worker_reports: Arc<Mutex<PendingReportMap>>,
     report_delivery_locks: Arc<ReportDeliveryLocks>,
@@ -467,6 +470,7 @@ impl OrchestratorService {
             listen_port: decide_port(),
             binding_loop_active: Arc::new(AtomicBool::new(false)),
             cancel_tx: Mutex::new(None),
+            lease_release_ack: Mutex::new(None),
             pending_queries: Arc::new(Mutex::new(HashMap::new())),
             pending_worker_reports: Arc::new(Mutex::new(HashMap::new())),
             report_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -511,6 +515,22 @@ impl OrchestratorService {
             .take()
         {
             let _ = cancel_tx.send(true);
+        }
+        // 租约释放不等 axum 优雅排空（见 lease.rs）；这里有上限地等回执。
+        let ack = self
+            .lease_release_ack
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(ack) = ack {
+            match lease::wait_release_ack(&ack, lease::RELEASE_ACK_TIMEOUT) {
+                lease::ReleaseAck::Released => info!("[orchestrator] lease released before exit"),
+                lease::ReleaseAck::NothingToWaitFor => {}
+                lease::ReleaseAck::TimedOut => warn!(
+                    "[orchestrator] lease release not confirmed within {:?}; it expires in 30 s",
+                    lease::RELEASE_ACK_TIMEOUT
+                ),
+            }
         }
     }
 

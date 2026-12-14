@@ -50,7 +50,7 @@ fn migration_seeds_a_free_clean_row() {
 #[test]
 fn first_acquire_takes_the_seeded_row_with_a_clean_handover() {
     let repo = repo();
-    let first = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let first = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     assert_eq!(first.fence.epoch, 1);
     assert!(!first.renewed && !first.took_over_expired);
     assert!(first.previous_released_clean);
@@ -69,16 +69,16 @@ fn first_acquire_takes_the_seeded_row_with_a_clean_handover() {
 #[test]
 fn live_lease_is_refused_and_same_owner_renews_without_a_new_epoch() {
     let repo = repo();
-    grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
 
     let row = held(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(29))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(29))
             .unwrap(),
     );
     assert_eq!(row.owner_id.as_deref(), Some("a"));
 
     let again = grant(
-        repo.try_acquire(NAME, &owner("a"), t0() + Duration::seconds(5))
+        repo.try_acquire(NAME, &owner("a"), &|| t0() + Duration::seconds(5))
             .unwrap(),
     );
     assert_eq!(again.fence.epoch, 1);
@@ -93,13 +93,13 @@ fn live_lease_is_refused_and_same_owner_renews_without_a_new_epoch() {
 #[test]
 fn heartbeat_keeps_the_lease_live_past_the_ttl() {
     let repo = repo();
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     assert!(repo
-        .heartbeat(NAME, &a.fence, t0() + Duration::seconds(20))
+        .heartbeat(NAME, &a.fence, &|| t0() + Duration::seconds(20))
         .unwrap());
     // 40 s after acquire, 20 s after the heartbeat: still live.
     held(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(40))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(40))
             .unwrap(),
     );
 }
@@ -107,9 +107,9 @@ fn heartbeat_keeps_the_lease_live_past_the_ttl() {
 #[test]
 fn expired_lease_is_taken_over_and_fences_the_old_holder() {
     let repo = repo();
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     let b = grant(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(30))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(30))
             .unwrap(),
     );
     assert_eq!(b.fence.epoch, 2);
@@ -118,8 +118,8 @@ fn expired_lease_is_taken_over_and_fences_the_old_holder() {
     assert!(!b.allows_exclusive_startup(), "expired takeover is Shared");
 
     let later = t0() + Duration::seconds(31);
-    assert!(!repo.heartbeat(NAME, &a.fence, later).unwrap());
-    assert!(!repo.release(NAME, &a.fence, later).unwrap());
+    assert!(!repo.heartbeat(NAME, &a.fence, &|| later).unwrap());
+    assert!(!repo.release(NAME, &a.fence, &|| later).unwrap());
     assert!(!repo.holds(&a.fence).unwrap());
     assert!(repo.holds(&b.fence).unwrap());
     let row = repo.read(NAME).unwrap().unwrap();
@@ -130,9 +130,9 @@ fn expired_lease_is_taken_over_and_fences_the_old_holder() {
 #[test]
 fn clean_release_frees_the_lease_and_allows_exclusive_startup() {
     let repo = repo();
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     assert!(repo
-        .release(NAME, &a.fence, t0() + Duration::seconds(1))
+        .release(NAME, &a.fence, &|| t0() + Duration::seconds(1))
         .unwrap());
     let row = repo.read(NAME).unwrap().unwrap();
     assert_eq!(row.owner_id, None);
@@ -144,7 +144,7 @@ fn clean_release_frees_the_lease_and_allows_exclusive_startup() {
 
     // Released, so free at once (no TTL wait), and the handover was clean.
     let b = grant(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(2))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(2))
             .unwrap(),
     );
     assert_eq!(b.fence.epoch, 2);
@@ -152,10 +152,10 @@ fn clean_release_frees_the_lease_and_allows_exclusive_startup() {
     assert!(b.allows_exclusive_startup());
     // The same owner coming back after its own release gets a new epoch too.
     assert!(repo
-        .release(NAME, &b.fence, t0() + Duration::seconds(3))
+        .release(NAME, &b.fence, &|| t0() + Duration::seconds(3))
         .unwrap());
     let b2 = grant(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(4))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(4))
             .unwrap(),
     );
     assert_eq!(b2.fence.epoch, 3);
@@ -169,11 +169,11 @@ fn epoch_never_goes_back_across_takeovers_and_releases() {
     let mut last = 0;
     for round in 0..12 {
         let id = format!("owner-{}", round % 3);
-        let g = grant(repo.try_acquire(NAME, &owner(&id), now).unwrap());
+        let g = grant(repo.try_acquire(NAME, &owner(&id), &|| now).unwrap());
         assert_eq!(g.fence.epoch, last + 1, "round {round}");
         last = g.fence.epoch;
         if round % 2 == 0 {
-            repo.release(NAME, &g.fence, now).unwrap();
+            repo.release(NAME, &g.fence, &|| now).unwrap();
             now += Duration::seconds(1);
         } else {
             now += Duration::seconds(31);
@@ -185,16 +185,16 @@ fn epoch_never_goes_back_across_takeovers_and_releases() {
 #[test]
 fn clock_jumps_are_bounded() {
     let repo = repo();
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
 
     // Clock went back 50 s: the heartbeat looks 50 s ahead, within skew; still live.
     held(
-        repo.try_acquire(NAME, &owner("b"), t0() - Duration::seconds(50))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() - Duration::seconds(50))
             .unwrap(),
     );
     // The holder itself renews regardless of how its clock moved.
     assert!(repo
-        .heartbeat(NAME, &a.fence, t0() - Duration::seconds(50))
+        .heartbeat(NAME, &a.fence, &|| t0() - Duration::seconds(50))
         .unwrap());
     assert_eq!(
         repo.read(NAME).unwrap().unwrap().heartbeat_at,
@@ -205,25 +205,25 @@ fn clock_jumps_are_bounded() {
     let far = DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
-    assert!(repo.heartbeat(NAME, &a.fence, far).unwrap());
-    let b = grant(repo.try_acquire(NAME, &owner("b"), t0()).unwrap());
+    assert!(repo.heartbeat(NAME, &a.fence, &|| far).unwrap());
+    let b = grant(repo.try_acquire(NAME, &owner("b"), &t0).unwrap());
     assert!(b.took_over_expired);
     assert_eq!(b.fence.epoch, 2);
 
     // Clock jumped forward past the TTL: a contender may take over; the old holder's
     // writes are fenced off from then on.
     let c = grant(
-        repo.try_acquire(NAME, &owner("c"), t0() + Duration::minutes(5))
+        repo.try_acquire(NAME, &owner("c"), &|| t0() + Duration::minutes(5))
             .unwrap(),
     );
     assert_eq!(c.fence.epoch, 3);
-    assert!(!repo.heartbeat(NAME, &b.fence, t0()).unwrap());
+    assert!(!repo.heartbeat(NAME, &b.fence, &t0).unwrap());
 }
 
 #[test]
 fn unparsable_heartbeat_counts_as_expired() {
     let repo = repo();
-    grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     repo.db
         .connection()
         .unwrap()
@@ -232,20 +232,29 @@ fn unparsable_heartbeat_counts_as_expired() {
             [NAME],
         )
         .unwrap();
-    let b = grant(repo.try_acquire(NAME, &owner("b"), t0()).unwrap());
+    let b = grant(repo.try_acquire(NAME, &owner("b"), &t0).unwrap());
     assert!(b.took_over_expired);
 }
 
+/// Only migration V53 seeds the row. A row that vanished at runtime is an error:
+/// recreating it would restart the epoch at 0, so the next holder would get
+/// epoch 1 again and an old (owner, 1) fence would come back to life.
 #[test]
-fn a_deleted_row_is_reseeded() {
+fn a_deleted_row_fails_closed_instead_of_restarting_the_epoch() {
     let repo = repo();
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
+    assert_eq!(a.fence.epoch, 1);
     repo.db
         .connection()
         .unwrap()
         .execute("DELETE FROM orchestration_leases", [])
         .unwrap();
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
-    assert_eq!(a.fence.epoch, 1);
+    let later = || t0() + Duration::seconds(1);
+    assert!(repo.try_acquire(NAME, &owner("a"), &later).is_err());
+    assert!(repo.try_acquire(NAME, &owner("b"), &later).is_err());
+    assert_eq!(repo.read(NAME).unwrap(), None, "nothing was recreated");
+    assert!(!repo.heartbeat(NAME, &a.fence, &later).unwrap());
+    assert!(!repo.holds(&a.fence).unwrap(), "the old fence stays dead");
 }
 
 /// The fence clause, ANDed into an ordinary UPDATE, lets the write through only
@@ -273,7 +282,7 @@ fn fence_clause_gates_other_writes() {
             .execute(&sql, params![value, fence.epoch, fence.owner_id])
             .unwrap()
     };
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     assert_eq!(write(&a.fence, 1), 1);
     let forged = LeaseFence {
         epoch: a.fence.epoch,
@@ -281,26 +290,26 @@ fn fence_clause_gates_other_writes() {
     };
     assert_eq!(write(&forged, 9), 0, "owner must match");
     let b = grant(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(30))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(30))
             .unwrap(),
     );
     assert_eq!(write(&a.fence, 2), 0, "old epoch is fenced off");
     assert_eq!(write(&b.fence, 3), 1);
-    repo.release(NAME, &b.fence, t0() + Duration::seconds(31))
+    repo.release(NAME, &b.fence, &|| t0() + Duration::seconds(31))
         .unwrap();
     assert_eq!(write(&b.fence, 4), 0, "released lease fences too");
     // Same owner back with a new epoch: its old epoch stays fenced off.
     let b2 = grant(
-        repo.try_acquire(NAME, &owner("b"), t0() + Duration::seconds(32))
+        repo.try_acquire(NAME, &owner("b"), &|| t0() + Duration::seconds(32))
             .unwrap(),
     );
     assert_eq!(b2.fence.epoch, b.fence.epoch + 1);
     assert_eq!(write(&b.fence, 5), 0, "same owner, stale epoch");
     assert!(!repo
-        .heartbeat(NAME, &b.fence, t0() + Duration::seconds(33))
+        .heartbeat(NAME, &b.fence, &|| t0() + Duration::seconds(33))
         .unwrap());
     assert!(!repo
-        .release(NAME, &b.fence, t0() + Duration::seconds(33))
+        .release(NAME, &b.fence, &|| t0() + Duration::seconds(33))
         .unwrap());
     assert!(!repo.holds(&b.fence).unwrap());
     assert_eq!(write(&b2.fence, 3), 1);
@@ -316,7 +325,7 @@ fn fence_clause_gates_other_writes() {
 #[test]
 fn takeover_compares_the_row_it_read() {
     let repo = repo();
-    grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     let stale = repo.read(NAME).unwrap().unwrap();
     let conn = repo.db.connection().unwrap();
     // Holder heartbeats between the contender's read and its write.
@@ -370,7 +379,7 @@ fn v53_upgrades_a_v52_database_and_replays_idempotently() {
         (None, 0, true)
     );
 
-    let a = grant(repo.try_acquire(NAME, &owner("a"), t0()).unwrap());
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
     let held_row = repo.read(NAME).unwrap().unwrap();
     db.connection()
         .unwrap()
@@ -400,4 +409,76 @@ fn takeover_compares_the_epoch_it_read() {
     assert_eq!(take(&conn, NAME, &owner("b"), &stale, &now).unwrap(), None);
     drop(conn);
     assert_eq!(repo.read(NAME).unwrap().unwrap().owner_id, None);
+}
+
+fn file_repos(dir: &tempfile::TempDir) -> (LeaseRepository, LeaseRepository) {
+    let path = dir.path().join("data.db");
+    let open = || LeaseRepository::new(Arc::new(Database::new(path.clone()).unwrap()));
+    (open(), open())
+}
+
+/// Codex must-fix 1: contender B reads the clock at t=1, stalls until t=70, and
+/// in the meantime holder A heartbeats at t=70. B must judge A's heartbeat
+/// against a clock sampled no earlier than its read of the row; otherwise A's
+/// fresh heartbeat looks 69 s in the future (beyond the 60 s skew), is treated as
+/// expired, and a healthy lease is stolen. The clock hook runs A's heartbeat on
+/// a second connection to the same file at the moment B samples time.
+#[test]
+fn a_delayed_contender_cannot_steal_a_freshly_renewed_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo_a, repo_b) = file_repos(&dir);
+    let a = grant(repo_a.try_acquire(NAME, &owner("a"), &t0).unwrap());
+
+    let stalled = std::cell::Cell::new(false);
+    let delayed_clock = || {
+        if !stalled.replace(true) {
+            // B reads t=1, then stalls; while it waits, A renews at t=70.
+            let renewed = repo_a
+                .heartbeat(NAME, &a.fence, &|| t0() + Duration::seconds(70))
+                .unwrap();
+            assert!(renewed);
+            t0() + Duration::seconds(1)
+        } else {
+            t0() + Duration::seconds(70)
+        }
+    };
+    let outcome = repo_b
+        .try_acquire(NAME, &owner("b"), &delayed_clock)
+        .unwrap();
+    assert!(
+        matches!(outcome, AcquireOutcome::HeldByOther(_)),
+        "stole a live lease: {outcome:?}"
+    );
+    assert!(repo_a.holds(&a.fence).unwrap());
+}
+
+/// The clock is sampled again on every CAS retry. B's first attempt sees A's
+/// heartbeat at t=0 as expired at t=40, but A renews at t=105 before B's CAS
+/// lands, so the CAS misses. On the retry B re-reads the row; if it kept judging
+/// with t=40, A's t=105 heartbeat would look 65 s ahead, distrusted, and stolen.
+#[test]
+fn every_acquire_retry_samples_the_clock_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo_a, repo_b) = file_repos(&dir);
+    let a = grant(repo_a.try_acquire(NAME, &owner("a"), &t0).unwrap());
+
+    let calls = std::cell::Cell::new(0);
+    let clock = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            assert!(repo_a
+                .heartbeat(NAME, &a.fence, &|| t0() + Duration::seconds(105))
+                .unwrap());
+            t0() + Duration::seconds(40)
+        } else {
+            t0() + Duration::seconds(105)
+        }
+    };
+    let outcome = repo_b.try_acquire(NAME, &owner("b"), &clock).unwrap();
+    assert!(
+        matches!(outcome, AcquireOutcome::HeldByOther(_)),
+        "stole a live lease on retry: {outcome:?}"
+    );
+    assert!(calls.get() >= 2, "the retry sampled the clock again");
+    assert!(repo_a.holds(&a.fence).unwrap());
 }

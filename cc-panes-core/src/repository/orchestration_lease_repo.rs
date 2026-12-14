@@ -6,7 +6,14 @@
 //! `released_clean`, which `UPDATE … RETURNING` cannot give back) and then updates
 //! only if `epoch`, `owner_id` and `heartbeat_at` are still what it read.
 //!
-//! Callers pass `now`; the repository never reads the clock.
+//! Callers pass a clock, and the repository samples it only once it holds the
+//! connection and has read the row it is about to judge, again on every CAS
+//! retry. A `now` sampled earlier could be older than a heartbeat written while
+//! the caller waited; that heartbeat would then look far in the future and be
+//! wrongly distrusted as expired (codex review of S1, must-fix 1).
+//!
+//! The lease row is seeded by migration V53 only. A missing row at runtime is an
+//! error: recreating it would restart the epoch at 0 and revive old fences.
 
 use super::Database;
 use crate::models::orchestration_lease::*;
@@ -17,6 +24,16 @@ use std::sync::Arc;
 
 /// Attempts before acquire gives up on a row that keeps changing under it.
 const ACQUIRE_ATTEMPTS: usize = 4;
+
+/// Wall clock handed to the repository; sampled as late as possible.
+pub type LeaseNow<'a> = &'a dyn Fn() -> DateTime<Utc>;
+
+fn missing_row(name: &str) -> AppError {
+    AppError::from(format!(
+        "orchestration lease row '{name}' is missing (V53 seeds it; refusing to recreate \
+         it because that would restart the fencing epoch)"
+    ))
+}
 
 #[derive(Clone)]
 pub struct LeaseRepository {
@@ -52,7 +69,7 @@ impl LeaseRepository {
         Self { db }
     }
 
-    /// The row, or `None` if it was never seeded.
+    /// The row, or `None` if it is missing.
     pub fn read(&self, name: &str) -> AppResult<Option<LeaseRow>> {
         let conn = self.db.connection()?;
         read_row(&conn, name)
@@ -63,23 +80,14 @@ impl LeaseRepository {
         &self,
         name: &str,
         owner: &LeaseOwner,
-        now: DateTime<Utc>,
+        clock: LeaseNow<'_>,
     ) -> AppResult<AcquireOutcome> {
         let conn = self.db.connection()?;
-        let now_text = lease_timestamp(now);
         for _ in 0..ACQUIRE_ATTEMPTS {
-            let row = match read_row(&conn, name)? {
-                Some(row) => row,
-                None => {
-                    // V53 seeds the row; recreate it if someone deleted it.
-                    conn.execute(
-                        "INSERT OR IGNORE INTO orchestration_leases
-                            (name, heartbeat_at, released_clean) VALUES (?1, ?2, 1)",
-                        params![name, lease_timestamp(DateTime::<Utc>::UNIX_EPOCH)],
-                    )?;
-                    continue;
-                }
-            };
+            let row = read_row(&conn, name)?.ok_or_else(|| missing_row(name))?;
+            // Sampled after the read, per attempt: never older than the row it judges.
+            let now = clock();
+            let now_text = lease_timestamp(now);
             if row.owner_id.as_deref() == Some(owner.id.as_str()) {
                 if renew(&conn, name, owner, &row, &now_text)? {
                     return Ok(AcquireOutcome::Acquired(LeaseGrant {
@@ -112,25 +120,31 @@ impl LeaseRepository {
         }
         match read_row(&conn, name)? {
             Some(row) => Ok(AcquireOutcome::HeldByOther(row)),
-            None => Err(AppError::from("orchestration lease row is missing")),
+            None => Err(missing_row(name)),
         }
     }
 
     /// Renew the heartbeat. `false` = the lease is no longer ours (taken over or released).
-    pub fn heartbeat(&self, name: &str, fence: &LeaseFence, now: DateTime<Utc>) -> AppResult<bool> {
+    pub fn heartbeat(
+        &self,
+        name: &str,
+        fence: &LeaseFence,
+        clock: LeaseNow<'_>,
+    ) -> AppResult<bool> {
         let conn = self.db.connection()?;
         let changed = conn.execute(
             "UPDATE orchestration_leases SET heartbeat_at = ?2
              WHERE name = ?1 AND epoch = ?3 AND owner_id = ?4",
-            params![name, lease_timestamp(now), fence.epoch, fence.owner_id],
+            params![name, lease_timestamp(clock()), fence.epoch, fence.owner_id],
         )?;
         Ok(changed == 1)
     }
 
     /// Give the lease up after draining (marks `released_clean`). `false` = it was
     /// not ours any more, nothing changed.
-    pub fn release(&self, name: &str, fence: &LeaseFence, now: DateTime<Utc>) -> AppResult<bool> {
+    pub fn release(&self, name: &str, fence: &LeaseFence, clock: LeaseNow<'_>) -> AppResult<bool> {
         let conn = self.db.connection()?;
+        let now = clock();
         let changed = conn.execute(
             "UPDATE orchestration_leases
              SET owner_id = NULL, owner_kind = NULL, pid = NULL, started_at = NULL,
