@@ -334,7 +334,7 @@ fn a_fenced_receipt_is_released_and_redispatched() {
     let report =
         h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
             .unwrap();
-    assert_eq!(report.settled, [h.parent.clone()]);
+    assert_eq!(report.settled, std::slice::from_ref(&h.parent));
     let task = h.task();
     assert_eq!(task.status, WorkflowTaskStatus::Pending);
     assert_eq!(task.binding_id, None);
