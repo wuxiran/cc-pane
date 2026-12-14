@@ -116,6 +116,11 @@ pub trait HostSurfacePolicy: Send + Sync {
     fn for_tool(&self, name: &str) -> ToolDisposition;
     /// `path` 是路由模板（`/api/task-status/{task_id}`）或挂载前缀（`/mcp`）。
     fn for_route(&self, method: &Method, path: &str) -> RouteDisposition;
+    /// 对一切工具与路由都回 `Local`（桌面）。为真时 [`HostSurface`] 走快路径，根本不问策略；
+    /// 默认假，所以 daemon 的策略不会被误跳过。
+    fn is_passthrough(&self) -> bool {
+        false
+    }
 }
 
 /// 桌面的策略：一切本地执行（今天的行为）。
@@ -129,6 +134,10 @@ impl HostSurfacePolicy for AllLocal {
 
     fn for_route(&self, _method: &Method, _path: &str) -> RouteDisposition {
         RouteDisposition::Local
+    }
+
+    fn is_passthrough(&self) -> bool {
+        true
     }
 }
 
@@ -163,6 +172,10 @@ impl AdmissionGuard {
 /// 进门端口（§8.4.1）：`None` = 闸门关着，调用方回 `ORCHESTRATOR_HANDOVER`。
 pub trait Admission: Send + Sync {
     fn enter(&self, kind: AdmissionKind) -> Option<AdmissionGuard>;
+    /// 恒放行、凭证不持有任何东西（桌面）。为真时 [`HostSurface`] 走快路径，根本不进门；默认假。
+    fn is_passthrough(&self) -> bool {
+        false
+    }
 }
 
 /// 桌面：恒放行（今天没有闸门）。
@@ -173,6 +186,71 @@ impl Admission for AlwaysAdmit {
     fn enter(&self, _kind: AdmissionKind) -> Option<AdmissionGuard> {
         Some(AdmissionGuard::unheld())
     }
+
+    fn is_passthrough(&self) -> bool {
+        true
+    }
+}
+
+// ============ HostSurface：两个端口 + 构造时算好的快路径 ============
+
+/// `AppState` 上的策略与进门端口。两者都是 passthrough（桌面的 [`AllLocal`] +
+/// [`AlwaysAdmit`]）时，[`HostSurface::new`] 记下一个 `bool`：之后每次工具调用与 REST
+/// 请求只多一次分支，不分配、不调 trait、不查表。字段私有、只能经 `new` 换端口，所以这个
+/// `bool` 不会与端口不一致。
+#[derive(Clone)]
+pub struct HostSurface {
+    policy: Arc<dyn HostSurfacePolicy>,
+    admission: Arc<dyn Admission>,
+    passthrough: bool,
+}
+
+impl HostSurface {
+    pub fn new(policy: Arc<dyn HostSurfacePolicy>, admission: Arc<dyn Admission>) -> Self {
+        let passthrough = policy.is_passthrough() && admission.is_passthrough();
+        Self {
+            policy,
+            admission,
+            passthrough,
+        }
+    }
+
+    /// 桌面：[`AllLocal`] + [`AlwaysAdmit`]（今天的行为），走快路径。
+    pub fn desktop() -> Self {
+        Self::new(Arc::new(AllLocal), Arc::new(AlwaysAdmit))
+    }
+
+    /// 快路径：调用与请求不经策略、不进门。
+    pub fn is_passthrough(&self) -> bool {
+        self.passthrough
+    }
+
+    pub fn policy(&self) -> &dyn HostSurfacePolicy {
+        self.policy.as_ref()
+    }
+
+    pub fn admission(&self) -> &dyn Admission {
+        self.admission.as_ref()
+    }
+
+    /// `call_tool` 的入口：快路径直接放行（本地、不持有凭证），否则 [`tool_preflight`]。
+    pub fn tool_preflight(&self, name: &str) -> ToolPreflight {
+        if self.passthrough {
+            return ToolPreflight::Proceed {
+                forward: false,
+                guard: AdmissionGuard::unheld(),
+            };
+        }
+        tool_preflight(self.policy(), self.admission(), name)
+    }
+}
+
+impl std::fmt::Debug for HostSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSurface")
+            .field("passthrough", &self.passthrough)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 豁免进门的非 D 工具：长轮询，否则排空会被它拖满（§8.4.2）。
@@ -180,7 +258,7 @@ pub const EXEMPT_TOOLS: &[&str] = &["wait_for_session"];
 
 /// 工具的进门种类：D 集合（在桌面执行）与 [`EXEMPT_TOOLS`] 豁免，其余是 `Write`。
 pub fn tool_admission_kind(name: &str) -> AdmissionKind {
-    if EXEMPT_TOOLS.contains(&name) || DESKTOP_OWNED_TOOLS.contains(&name) {
+    if EXEMPT_TOOLS.contains(&name) || is_desktop_owned(name) {
         AdmissionKind::Exempt
     } else {
         AdmissionKind::Write
@@ -268,6 +346,9 @@ pub async fn host_surface_middleware(
     request: Request,
     next: middleware::Next,
 ) -> Response {
+    if state.host_surface.is_passthrough() {
+        return next.run(request).await;
+    }
     let path = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -275,8 +356,8 @@ pub async fn host_surface_middleware(
         .unwrap_or_else(|| request.uri().path().to_string());
     let method = request.method().clone();
     match route_preflight(
-        state.surface_policy.as_ref(),
-        state.admission.as_ref(),
+        state.host_surface.policy(),
+        state.host_surface.admission(),
         &method,
         &path,
     ) {
@@ -365,6 +446,49 @@ pub const DESKTOP_OWNED_TOOLS: [&str; 36] = [
     "stop_shared_mcp_server",
     "restart_shared_mcp_server",
 ];
+
+/// `name ∈ D`，编译成 `match`（不线性扫）。守卫测试：与 [`DESKTOP_OWNED_TOOLS`] 在全量目录上逐一一致。
+pub fn is_desktop_owned(name: &str) -> bool {
+    matches!(
+        name,
+        "open_browser_tab"
+            | "browser_navigate"
+            | "browser_evaluate"
+            | "browser_screenshot"
+            | "browser_click"
+            | "browser_list_tabs"
+            | "browser_snapshot"
+            | "browser_click_element"
+            | "browser_fill"
+            | "browser_press_key"
+            | "browser_scroll"
+            | "browser_close"
+            | "open_folder"
+            | "open_file"
+            | "close_file"
+            | "list_open_files"
+            | "list_panes"
+            | "open_ai_panel"
+            | "update_ai_panel"
+            | "close_ai_panel"
+            | "claim_ai_panel"
+            | "get_ai_panel_events"
+            | "ccchan_say"
+            | "gh_pr_merge"
+            | "trigger_notification"
+            | "list_contacts"
+            | "message_contact"
+            | "create_bot"
+            | "update_bot"
+            | "get_bot"
+            | "get_shared_mcp_status"
+            | "upsert_shared_mcp_server"
+            | "remove_shared_mcp_server"
+            | "start_shared_mcp_server"
+            | "stop_shared_mcp_server"
+            | "restart_shared_mcp_server"
+    )
+}
 
 /// D 里函数体只在桌面进程有的 17 个（Bot 3、Mesh 2、浏览器 12）：crate 里只有声明，
 /// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 19 个的函数体在

@@ -399,3 +399,94 @@ async fn query_frontend_fails_fast_when_the_ui_does_not_answer_queries() {
     assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
     assert_eq!(answering.emitted.load(Ordering::SeqCst), 1);
 }
+
+/// 记录被问了几次的策略；`passthrough` 决定它是否自称 passthrough。
+struct CountingPolicy {
+    passthrough: bool,
+    asked: AtomicUsize,
+}
+
+impl HostSurfacePolicy for CountingPolicy {
+    fn for_tool(&self, _name: &str) -> ToolDisposition {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        ToolDisposition::Local
+    }
+
+    fn for_route(&self, _method: &Method, _path: &str) -> RouteDisposition {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        RouteDisposition::Local
+    }
+
+    fn is_passthrough(&self) -> bool {
+        self.passthrough
+    }
+}
+
+/// 自称 passthrough、实则计数的进门。
+struct PassthroughCountingAdmission(CountingAdmission);
+
+impl Admission for PassthroughCountingAdmission {
+    fn enter(&self, kind: AdmissionKind) -> Option<AdmissionGuard> {
+        self.0.enter(kind)
+    }
+
+    fn is_passthrough(&self) -> bool {
+        true
+    }
+}
+
+/// 快路径只在两个端口都是 passthrough 时走：此时不问策略、不进门；否则两步照常。
+#[test]
+fn host_surface_fast_path_only_when_both_ports_pass_through() {
+    assert!(HostSurface::desktop().is_passthrough());
+
+    let policy = Arc::new(CountingPolicy {
+        passthrough: true,
+        asked: AtomicUsize::new(0),
+    });
+    let admission = Arc::new(PassthroughCountingAdmission(CountingAdmission::new(true)));
+    let fast = HostSurface::new(policy.clone(), admission.clone());
+    assert!(fast.is_passthrough());
+    assert!(matches!(
+        fast.tool_preflight("dispatch_task"),
+        ToolPreflight::Proceed { forward: false, .. }
+    ));
+    assert_eq!(policy.asked.load(Ordering::SeqCst), 0);
+    assert!(admission.0.entered().is_empty());
+
+    // 进门不是 passthrough：照常问策略、进门。
+    let slow = HostSurface::new(policy.clone(), Arc::new(CountingAdmission::new(true)));
+    assert!(!slow.is_passthrough());
+    slow.tool_preflight("dispatch_task");
+    assert_eq!(policy.asked.load(Ordering::SeqCst), 1);
+
+    // 策略不是 passthrough：同上。
+    let policy = Arc::new(CountingPolicy {
+        passthrough: false,
+        asked: AtomicUsize::new(0),
+    });
+    let slow = HostSurface::new(policy.clone(), Arc::new(AlwaysAdmit));
+    assert!(!slow.is_passthrough());
+    slow.tool_preflight("dispatch_task");
+    assert_eq!(policy.asked.load(Ordering::SeqCst), 1);
+    assert!(!FixedPolicy(ToolDisposition::Local, RouteDisposition::Local).is_passthrough());
+    assert!(!CountingAdmission::new(true).is_passthrough());
+}
+
+/// `is_desktop_owned`（`match`）与 [`DESKTOP_OWNED_TOOLS`] 在全量目录与集合上逐一一致。
+#[test]
+fn is_desktop_owned_matches_the_set() {
+    let catalog = McpToolHandler::router_for_surface(McpSurface::Full);
+    let mut checked = 0;
+    for tool in catalog.list_all() {
+        let name = tool.name.as_ref();
+        assert_eq!(
+            is_desktop_owned(name),
+            DESKTOP_OWNED_TOOLS.contains(&name),
+            "{name}"
+        );
+        checked += usize::from(is_desktop_owned(name));
+    }
+    assert_eq!(checked, DESKTOP_OWNED_TOOLS.len());
+    assert!(!is_desktop_owned("not_a_tool"));
+}
