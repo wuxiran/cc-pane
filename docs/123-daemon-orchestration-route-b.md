@@ -1488,12 +1488,11 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 
 **窗口常量**：
 
-- `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，现在是 **52**，新增迁移时自动前进。
-- `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`：V51 是 3.1b claim 世代 CAS 依赖的最老版本。
-- `daemon_follower_window()` = `51..=LATEST_SCHEMA_VERSION`，现在是 `51..=52`。
+- `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，并入 S1 后是 **53**，新增迁移时自动前进。
+- `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 53`：S1 的租约迁移 V53（`orchestration_leases`，§5.2）。daemon 当宿主必须先拿租约，没有这张表就不能当宿主；V51 的 claim 世代 CAS（docs/121 3.1b）随之包含在内。S2 最初取 51（租约迁移还没落地），并入 S1（#256）后按计划只改这一行提到 53。
+- `daemon_follower_window()` = `53..=LATEST_SCHEMA_VERSION`，现在是 `53..=53`。
 - 编译期断言 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION`。
-- **租约迁移落地时只改一行**：把 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION` 改成租约迁移的版本号，上限随 `MIGRATIONS` 自动带上。
-- **注意版本号**：§5.2 写的是「V51 最新，租约是 V52」，但基线上 V52 已被 workbench 表（`workbench_tasks` 等）占用，S1 的租约迁移实际会是 V53 或更后。这里没有写死 52，避免和 S1 冲突。
+- **版本号**：§5.2 原文写的是「V51 最新，租约是 V52」，实际 V52 被 workbench 表占用，租约落在 V53。窗口相关的测试里显式写 `51..=52` 的（「打开之后才建的表」复现、真实旧库不补迁移）用的是自带窗口，不依赖这个常量。
 
 ### follower 现在确切保证什么
 
@@ -1574,8 +1573,8 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 不迁移：三种打开后 `schema_migrations` 不变；被拒的旧库不被迁移；不建 `schema_migrations`；库不存在不建文件；只读打开后库文件逐字节不变。
   - drvfs：`/mnt/c`、`/mnt/d` 只在 WSL 下拒绝；`/mnt/wsl`、`/mnt/cc`、相对路径、`/var/mnt/c` 不拒绝；自定义挂载点、指向 drvfs 的符号链接拒绝；打开前就拒绝；`/proc/mounts` 解析（WSL1/2、`\040`）；WSL 内核串识别。
   - 错误码映射到 `AppError`。
-- `db_follower_io_tests.rs`（19 个）：夹具用 `Database::run_migrations_to` 真的只迁到指定版本（`workflow_tasks` 确实没有 `claim_generation` 列）。
-  - V50 被 daemon 窗口拒绝且不被迁移；窗口内的真实旧库（V51，窗口 `51..=52`）读写打开后不补跑 V52（没有 workbench 表、版本仍是 51）；回滚日志库窗口内 `NotWal` 且文件不变、窗口外只读且文件不变。
+- `db_follower_io_tests.rs`（20 个）：夹具用 `Database::run_migrations_to` 真的只迁到指定版本（`workflow_tasks` 确实没有 `claim_generation` 列）。
+  - daemon 窗口从 V53 开始：真实 V52 库（没有 `orchestration_leases`）被拒且文件不变，真实 V53 库读写打开、租约表在；V50 被 daemon 窗口拒绝且不被迁移；窗口内的真实旧库（V51，窗口 `51..=52`）读写打开后不补跑 V52（没有 workbench 表、版本仍是 51）；回滚日志库窗口内 `NotWal` 且文件不变、窗口外只读且文件不变。
   - 崩溃现场：只读 follower（两种窗口）、读写 follower（窗口内、没有别的连接）关闭后主库和 `-wal` 不变；桌面开着库时读写 follower 打开关闭不写。
   - **Codex 第二轮第 3 条的复现**：V51 打开、窗口 `51..=52`；另一条连接跑真实 V52（建 workbench 表）后，经 `follower_write_tx` 写 `workbench_tasks` 成功；桌面升到 V53 后再写被拒（`OutOfWindow { found: 53 }`、`DB_SCHEMA_OUT_OF_WINDOW`），行数不变、状态降为 `SchemaNewer`、再写 `NotWritable`；refresh 后句柄真的换成只读（`is_readonly`）。
   - `BEGIN IMMEDIATE`：follower 写事务进行中，桌面插入新版本拿不到锁（`busy_timeout=0` 立即报 locked），follower 的写照常提交，版本不变。
@@ -1600,39 +1599,46 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 
 ### 变异检查
 
-每次改一处，只跑相关测试。第二轮之后的版本：
+每次改一处，只跑相关测试。会自锁死的变异由运行器在 7 分钟后整组进程杀掉，记为「挂死」（等于被测试抓到）。
 
-- core follower：16 个，全部被杀。
+- **第三轮**：27 个，全部被杀（5 个以挂死被杀）。
+  - 裸连接 / SQL 闸门：follower 的 `connection()` 照常交出（挂死：重入测试里回调调 `connection()` 自锁死）；读句柄不过关键字闸门；读句柄不查 `stmt_readonly`；写句柄不过关键字闸门；放行 `OR ROLLBACK`；放行 `OR FAIL`；放行多语句；不跳注释；不跳引号。
+  - panic：`Drop` 不恢复 `query_only`；panic 时不标 `VerificationFailed`；`Drop` 不回滚；锁中毒时不标记；refresh 忽略中毒。
+  - 重入：写入口、读入口、`read_schema_version`、refresh 各自不查重入（4 个都挂死）；登记永不清除。
+  - 事务提前结束：回调后不查；查到不标记；句柄每条语句后不查 `is_autocommit`；句柄执行前不查是否已作废。
+  - 空主库不拒绝；提交后清理失败被吞掉；`finish` 失败不标记；`BEGIN` 代替 `BEGIN IMMEDIATE`。
+- **窗口下限提到 53**：把常量改回 52，被「daemon 窗口从 V53 开始」和常量测试抓到。
+- **第二轮**（`follower_write_tx` 之前的形状，第三轮改写后这些检查仍在对应位置）：
+  - core follower：16 个，全部被杀。
   - 事务内不重查窗口；`DEFERRED` 代替 `IMMEDIATE`（第一次存活，补了「写事务进行中桌面迁移不进来」后被杀）；事务后不恢复 `query_only`；读写句柄不设 `query_only`；不设 `NO_CKPT_ON_CLOSE`；打开后不核对 `is_readonly`；升级后不核对 `is_readonly`；refresh 失败沿用旧状态；写入口不看缓存状态；越窗后不降级状态；闭包出错照样提交；refresh 不换只读句柄（补了 `is_readonly` 断言，因为 `query_only` 也报 readonly）；refresh 不升级；非 WAL 原因标错。
   - 另有 1 个存活后**删掉了被测代码**：写入口里「句柄只读」的检查与缓存状态重复（状态在打开 / refresh 时就按句柄定下来；万一不一致，SQLite 自己也会拒写），删掉后无行为变化。
 - 第一轮的 core 变异在第二轮代码上重跑（代码已重排的按新位置改写）：17 个，杀死 16 个。
   - 杀死：去掉 drvfs 检查；下界开区间；上界开区间；新库读写；`Reject` 变只读；不检查文件存在；任意 `/mnt/<名>` 算 drvfs；忽略 `under_wsl`；不认 `9p aname=drvfs`；不解析符号链接；只读句柄用读写方式打开（原 HEAD 行为）；窗口内非 WAL 照样打开（原 HEAD 行为）；`run_migrations_to` 忽略目标版本；读写 follower 打开时跑迁移（第一次存活：截短 `schema_migrations` 的夹具上重跑迁移会失败回滚，补了真实 V51 夹具的测试后被杀）。
   - 存活 1 个，等价：「表不存在时建 `schema_migrations`」。现在读版本的句柄要么是 `SQLITE_OPEN_READ_ONLY`，要么是 `query_only`，注入的 `CREATE TABLE` 被 SQLite 拒掉；唯一能执行它的地方是 `follower_write_tx` 的事务里，而那时版本为 0、不在窗口内，事务回滚。这正是本轮要的保证。
   - 不再适用：「不设 `query_only`」并入上面的「读写句柄不设 `query_only`」；「只读时改 `journal_mode`」在只读句柄上执行不了；第一轮触发器守卫的 3 个变异随触发器删除。
-- spec：6 个，杀死 5 个。
-  - 杀死：行不存在不检测；先提交后写文件；原地 `fs::write` 代替临时文件 + rename；吞掉元数据错误（原 HEAD 行为）；吞掉 hook 错误。
-  - 存活 1 个：service 里 `!touched` 分支改成永不触发。只有「`get_spec_entry` 之后、`UPDATE` 之前行被删」这个竞态能走到，没有注入点；行数检测本身由仓储层测试覆盖。
+- spec：第二轮做过 6 个变异（杀死 5 个），代码已随第三轮撤出本分支。
 - 随附标记（桌面）：第一轮的 3 个桌面侧变异重跑，全部被杀（只在有 manifest 时设，即原 HEAD 行为；完全不设；无 manifest 时也设 instance id）。web 侧的变异随 S2b 撤掉。
 
 ### 门禁
 
-每个提交后都跑，`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-p2b`：
+每个提交后都跑，`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-p2b`（`65fa2998` 只改测试 lint，由紧随其后的合并提交的门禁覆盖）：
 
-- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-web -- -D warnings`：通过。
-- `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-web -p cc-panes-orchestrator -- -D warnings`：通过（并入 S6 后加上新 crate）。
+- `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。`68049aab` 曾新增 2 条（`err_expect`，在本分支的测试里），`65fa2998` 修掉。
 - `cargo fmt --all --check`：通过。
 - 工具目录 golden 字节相同（`dfe5dbe7…`）；REST inventory 和扫描护栏随 `cargo test -p cc-panes --lib` 通过。
-- 测试数（已含 S5 合并）：
+- 测试数（最终，已含 S5、S6、S7、S1、S3）：
 
-| 测试 | 基线 `7770d81f` | 并入 S5 后的 `origin/dev` | 本分支 |
+| 测试 | 基线 `7770d81f` | 当前 `origin/dev`（`08a2dc67`） | 本分支 |
 |---|---|---|---|
-| `cargo test -p cc-panes --lib` | 1214 | 1197 | 1199 |
-| `cc-panes-core` lib | 2536 | 2567 | 2615 |
+| `cargo test -p cc-panes --lib` | 1214 | 1207 | 1209 |
+| `cc-panes-core` lib | 2536 | 2627 | 2683 |
 | `cc-panes-core` `tests/it` | 175 | 175 | 175 |
 | `cargo test -p cc-panes-web` | 249 | 249 | 249 |
+| `cargo test -p cc-panes-orchestrator` | — | 29 | 29 |
 
   - cc-panes 另有 5 个 ignored；`cc-panes-core` lib 另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
-  - 本分支在 core 上新增 48 个测试：follower 43 个、spec 5 个；桌面新增 2 个；web 与 `origin/dev` 相同。
+  - 本分支新增：core 56 个（`db_follower_tests.rs` 24、`db_follower_io_tests.rs` 20、`db_follower_guard_tests.rs` 12），桌面 2 个（随附标记）；web、orchestrator 与 `origin/dev` 相同。
 
 ### 审阅经过
 
@@ -1642,4 +1648,11 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - `f77aa876`：web 恢复到 `origin/dev`（S2b 推迟到 S10）；
   - `28cbd51f`：`follower_write_tx`、去掉触发器、`NO_CKPT_ON_CLOSE`、`is_readonly` 核对、refresh 失败不沿用旧状态（Codex #3、#5、#6、#8）；
   - `2c24819e`：spec 保存的行数检查、原子写、写完文件再提交（Codex #11）；
+  - 本文档更新。
+- **第三轮（NOT MERGEABLE）**：Codex 确认 web 与 dev 同树、随附标记无条件、打开不迁移、`BEGIN IMMEDIATE` + 事务内版本检查能与桌面迁移正确串行。处理：
+  - 合并 S6 第一片（#254，`c641013f`，合并提交 `99f6a5d1`）；门禁加上新 crate `cc-panes-orchestrator` 的 clippy 和测试；
+  - `0c3b34ab`：撤掉 spec 保存修复，记为独立 bug；
+  - `68049aab`（+ `65fa2998` 测试 lint）：必改项 1–6（没有裸连接、受限句柄、panic 安全、重入、事务提前结束、空主库、错误契约）；
+  - 合并 S7（#255）、S1（#256）、S3（#257）（`1dfb6b8b`，`git merge --no-ff`，没有冲突；S1、S6、S7 记录在 §8，S3 在 §5.5a，本记录在文末，都保留）；
+  - `33962862`：窗口下限按计划提到 V53；
   - 本文档更新。
