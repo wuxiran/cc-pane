@@ -9,24 +9,27 @@
 //!
 //! `SQLITE_BUSY`: with `BEGIN IMMEDIATE` (and WAL), contention can only surface at
 //! `BEGIN`; statements inside the transaction already hold the write lock, so the
-//! closure runs once and is never replayed. `BEGIN` first waits in the connection's
-//! `busy_timeout` (5 s, set by `Database::new`), then is retried
-//! [`BEGIN_RETRIES`] more times after a short backoff. A writer that is still
+//! closure runs once and is never replayed. `BEGIN` waits in the connection's
+//! `busy_timeout` (5 s, set by `Database::new`) and is not retried, so the worst
+//! case stall is the same single 5 s a plain write had before S3. A writer still
 //! blocked after that gets the busy error back and nothing was written.
 use super::TaskBindingRepository;
 use crate::models::task_binding::{TaskBinding, TaskBindingStatus, UpdateTaskBindingRequest};
-use crate::utils::{AppError, AppResult};
-use rusqlite::{Connection, ErrorCode, TransactionBehavior};
-use std::time::Duration;
-use tracing::warn;
-
-/// Extra `BEGIN IMMEDIATE` attempts after the first one exhausts `busy_timeout`.
-const BEGIN_RETRIES: u32 = 2;
-const BEGIN_BACKOFF: Duration = Duration::from_millis(50);
+use crate::utils::AppResult;
+use rusqlite::{Connection, TransactionBehavior};
 
 /// Repository operations bound to an open write transaction.
 pub(crate) struct BindingTx<'c> {
     conn: &'c Connection,
+}
+
+/// The row a caller decided on: a conditional update only applies while the
+/// binding is still that attempt (same session, same report revision and, when
+/// given, the same status).
+pub(crate) struct RowExpectation<'a> {
+    pub session_id: Option<&'a str>,
+    pub report_revision: i64,
+    pub status: Option<&'a TaskBindingStatus>,
 }
 
 impl BindingTx<'_> {
@@ -63,6 +66,12 @@ impl BindingTx<'_> {
         )?)
     }
 
+    pub(crate) fn find_workers_of(&self, parent_id: &str) -> AppResult<Vec<TaskBinding>> {
+        Ok(TaskBindingRepository::find_workers_of_on(
+            self.conn, parent_id,
+        )?)
+    }
+
     pub(crate) fn insert(&self, binding: &TaskBinding) -> AppResult<()> {
         Ok(TaskBindingRepository::insert_on(self.conn, binding)?)
     }
@@ -78,8 +87,32 @@ impl BindingTx<'_> {
             id,
             req,
             reset_result,
-            None::<&TaskBindingStatus>,
+            None,
         )?)
+    }
+
+    /// Update only while the row still matches `expected`; `false` when it moved on.
+    pub(crate) fn update_if_unchanged(
+        &self,
+        id: &str,
+        expected: &RowExpectation<'_>,
+        req: &UpdateTaskBindingRequest,
+    ) -> AppResult<bool> {
+        Ok(TaskBindingRepository::update_on(
+            self.conn,
+            id,
+            req,
+            false,
+            Some(expected),
+        )?)
+    }
+
+    pub(crate) fn delete(&self, id: &str) -> AppResult<bool> {
+        Ok(TaskBindingRepository::delete_on(self.conn, id)?)
+    }
+
+    pub(crate) fn delete_cascade(&self, id: &str) -> AppResult<Vec<String>> {
+        Ok(TaskBindingRepository::delete_cascade_on(self.conn, id)?)
     }
 }
 
@@ -92,29 +125,11 @@ impl TaskBindingRepository {
         work: impl FnOnce(&BindingTx<'_>) -> AppResult<T>,
     ) -> AppResult<T> {
         let mut conn = self.db.connection()?;
-        let mut attempt = 0;
-        let tx = loop {
-            match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                Ok(tx) => break tx,
-                Err(error) if is_busy(&error) && attempt < BEGIN_RETRIES => {
-                    attempt += 1;
-                    warn!(attempt, %error, "task_bindings write lock busy; retrying");
-                    std::thread::sleep(BEGIN_BACKOFF * attempt);
-                }
-                Err(error) => return Err(AppError::from(error)),
-            }
-        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = work(&BindingTx { conn: &tx })?;
         tx.commit()?;
         Ok(out)
     }
-}
-
-fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-    )
 }
 
 #[cfg(test)]
@@ -122,29 +137,50 @@ mod tests {
     use super::*;
     use crate::repository::Database;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    #[test]
-    fn update_if_status_skips_a_row_whose_status_moved_on() {
+    fn repo_with_worker() -> TaskBindingRepository {
         let repo = TaskBindingRepository::new(Arc::new(Database::new_in_memory().unwrap()));
         let binding: TaskBinding = serde_json::from_value(serde_json::json!({
             "id": "worker", "title": "Worker", "role": "worker", "projectPath": "D:/repo",
-            "cliTool": "codex", "status": "completed", "progress": 100, "sortOrder": 0,
-            "completionSummary": "done", "createdAt": "t", "updatedAt": "t"
+            "cliTool": "codex", "status": "running", "progress": 0, "sortOrder": 0,
+            "sessionId": "s1", "reportRevision": 3, "createdAt": "t", "updatedAt": "t"
         }))
         .unwrap();
         repo.insert(&binding).unwrap();
+        repo
+    }
+
+    #[test]
+    fn update_if_unchanged_requires_the_same_session_revision_and_status() {
+        let repo = repo_with_worker();
         let waiting = UpdateTaskBindingRequest {
             status: Some(TaskBindingStatus::Waiting),
             ..Default::default()
         };
-        assert!(!repo
-            .update_if_status("worker", &TaskBindingStatus::Running, &waiting)
-            .unwrap());
+        let running = TaskBindingStatus::Running;
+        let completed = TaskBindingStatus::Completed;
+        let expect = |session_id, report_revision, status| RowExpectation {
+            session_id,
+            report_revision,
+            status,
+        };
+        // Each predicate on its own must reject a row that moved on.
+        for stale in [
+            expect(Some("s2"), 3, Some(&running)),
+            expect(None, 3, Some(&running)),
+            expect(Some("s1"), 2, Some(&running)),
+            expect(Some("s1"), 3, Some(&completed)),
+        ] {
+            assert!(!repo
+                .write_tx(|tx| tx.update_if_unchanged("worker", &stale, &waiting))
+                .unwrap());
+        }
         let row = repo.get("worker").unwrap().unwrap();
-        assert_eq!(row.status, TaskBindingStatus::Completed);
+        assert_eq!(row.status, TaskBindingStatus::Running);
         assert_eq!(row.updated_at, "t");
         assert!(repo
-            .update_if_status("worker", &TaskBindingStatus::Completed, &waiting)
+            .write_tx(|tx| tx.update_if_unchanged("worker", &expect(Some("s1"), 3, None), &waiting))
             .unwrap());
         assert_eq!(
             repo.get("worker").unwrap().unwrap().status,
@@ -153,24 +189,25 @@ mod tests {
     }
 
     #[test]
-    fn begin_gives_up_with_busy_after_bounded_retries_and_writes_nothing() {
+    fn busy_begin_waits_one_busy_timeout_without_retries_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data.db");
         let db = Database::new(path.clone()).unwrap();
-        db.connection()
-            .unwrap()
-            .busy_timeout(Duration::from_millis(20))
-            .unwrap();
+        let timeout = Duration::from_millis(300);
+        db.connection().unwrap().busy_timeout(timeout).unwrap();
         let repo = TaskBindingRepository::new(Arc::new(db));
         let blocker = Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut ran = false;
+        let started = Instant::now();
         let error = repo
             .write_tx(|_| {
                 ran = true;
                 Ok(())
             })
             .unwrap_err();
+        // One busy_timeout, no retry rounds on top (each would add another 300 ms).
+        assert!(started.elapsed() < timeout * 2, "{:?}", started.elapsed());
         assert!(!ran);
         assert!(error.to_string().contains("locked"), "{error}");
         blocker.execute_batch("COMMIT").unwrap();

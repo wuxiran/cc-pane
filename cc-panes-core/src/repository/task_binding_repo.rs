@@ -12,7 +12,7 @@ mod completion;
 
 #[path = "task_binding_write_tx.rs"]
 mod write_tx;
-pub(crate) use write_tx::BindingTx;
+pub(crate) use write_tx::{BindingTx, RowExpectation};
 
 #[cfg(test)]
 #[path = "task_binding_query_tests.rs"]
@@ -229,6 +229,10 @@ impl TaskBindingRepository {
 
     pub fn find_workers_of(&self, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::find_workers_of_on(&conn, parent_id)
+    }
+
+    fn find_workers_of_on(conn: &Connection, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
         let sql = format!(
             "SELECT {SELECT_FIELDS}
              FROM task_bindings
@@ -309,24 +313,12 @@ impl TaskBindingRepository {
         Self::update_on(&conn, id, req, reset_result, None)
     }
 
-    /// Update only while the row still has `expected` status: a conditional write
-    /// for callers that decided on the change from an earlier read (docs/123 S3).
-    pub fn update_if_status(
-        &self,
-        id: &str,
-        expected: &TaskBindingStatus,
-        req: &UpdateTaskBindingRequest,
-    ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::update_on(&conn, id, req, false, Some(expected))
-    }
-
     fn update_on(
         conn: &Connection,
         id: &str,
         req: &UpdateTaskBindingRequest,
         reset_result: bool,
-        expected_status: Option<&TaskBindingStatus>,
+        expected: Option<&RowExpectation<'_>>,
     ) -> Result<bool, String> {
         let mut sets: Vec<String> = Vec::new();
         let mut report_changes: Vec<String> = Vec::new();
@@ -416,9 +408,19 @@ impl TaskBindingRepository {
             idx
         );
         values.push(Box::new(id.to_string()));
-        if let Some(expected) = expected_status {
-            sql.push_str(&format!(" AND status = ?{}", idx + 1));
-            values.push(Box::new(expected.as_str().to_string()));
+        if let Some(expected) = expected {
+            // The row must still be the attempt the caller looked at (docs/123 S3).
+            sql.push_str(&format!(
+                " AND session_id IS ?{} AND report_revision = ?{}",
+                idx + 1,
+                idx + 2
+            ));
+            values.push(Box::new(expected.session_id.map(str::to_string)));
+            values.push(Box::new(expected.report_revision));
+            if let Some(status) = expected.status {
+                sql.push_str(&format!(" AND status = ?{}", idx + 3));
+                values.push(Box::new(status.as_str().to_string()));
+            }
         }
 
         let params: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
@@ -433,6 +435,10 @@ impl TaskBindingRepository {
     /// 删除 TaskBinding
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::delete_on(&conn, id)
+    }
+
+    fn delete_on(conn: &Connection, id: &str) -> Result<bool, String> {
         let affected = conn
             .execute("DELETE FROM task_bindings WHERE id = ?1", params![id])
             .map_err(|e| {
@@ -443,13 +449,17 @@ impl TaskBindingRepository {
     }
 
     /// 单事务删除指定 TaskBinding 及所有后代，返回已删除 id 列表。
+    /// Runs in a `BEGIN IMMEDIATE` transaction (docs/123 S3): the descendant list
+    /// and the delete see the same rows even with a writer in another process.
     pub fn delete_cascade(&self, id: &str) -> Result<Vec<String>, String> {
-        // fix(H3) review: 递归级联删除必须在后端事务内完成，避免前端多请求半删除。
-        let mut conn = self.db.connection().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        self.write_tx(|tx| tx.delete_cascade(id))
+            .map_err(|error| error.to_string())
+    }
 
+    fn delete_cascade_on(conn: &Connection, id: &str) -> Result<Vec<String>, String> {
+        // fix(H3) review: 递归级联删除必须在后端事务内完成，避免前端多请求半删除。
         let ids = {
-            let mut stmt = tx
+            let mut stmt = conn
                 .prepare(
                     "WITH RECURSIVE descendants(id) AS (
                         SELECT id FROM task_bindings WHERE id = ?1
@@ -469,11 +479,10 @@ impl TaskBindingRepository {
         };
 
         if ids.is_empty() {
-            tx.commit().map_err(|e| e.to_string())?;
             return Ok(Vec::new());
         }
 
-        let affected = tx
+        let affected = conn
             .execute(
                 "WITH RECURSIVE descendants(id) AS (
                     SELECT id FROM task_bindings WHERE id = ?1
@@ -497,7 +506,6 @@ impl TaskBindingRepository {
                 "task_bindings cascade delete count mismatch"
             );
         }
-        tx.commit().map_err(|e| e.to_string())?;
         Ok(ids)
     }
 

@@ -1,7 +1,7 @@
 use crate::events::EventEmitter;
 use crate::models::task_binding::*;
-use crate::repository::BindingTx;
 use crate::repository::TaskBindingRepository;
+use crate::repository::{BindingTx, RowExpectation};
 use crate::utils::error::{AppError, AppResult};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,19 +23,30 @@ mod rmw_tests;
 #[path = "task_binding_xproc_tests.rs"]
 mod xproc_tests;
 
+#[cfg(test)]
+#[path = "task_binding_race_tests.rs"]
+mod race_tests;
+
+#[path = "task_binding_publish.rs"]
+mod publish;
+
 /// TaskBinding 业务逻辑层
 pub struct TaskBindingService {
     repo: Arc<TaskBindingRepository>,
     emitter: parking_lot::RwLock<Option<Arc<dyn EventEmitter>>>,
-    /// 只保证本进程内事件 / 观察者的发出顺序与提交顺序一致。读改写的正确性
-    /// （旧值、只通知一次、report revision）由 `TaskBindingRepository::write_tx`
-    /// 的 SQL 事务保证，跨进程同样成立（docs/123 S3），不依赖这把锁。
+    /// 只保证本进程内事件 / 观察者按提交顺序发出（见 `task_binding_publish.rs`）。
+    /// 读改写的正确性（旧值、只通知一次、report revision）由 SQL 事务保证，
+    /// 跨进程同样成立（docs/123 S3），不依赖这把锁。
     publish_order: std::sync::Mutex<()>,
+    /// 已提交、待发出的事件与观察者回调；回调执行时不持有任何服务锁。
+    outbox: publish::Outbox,
     /// 子任务进入终态时的观察者（多阶段工作流驱动器用来唤醒，docs/114）。
     /// 覆盖所有写入路径（MCP / 终端退出 / UI）；回调只能做非阻塞的投递。
     terminal_observer: parking_lot::RwLock<Option<TerminalObserver>>,
     /// 子任务（有 parent）在进行中就退出、没上报结果时回调（docs/120 协同兜底）。
     unreported_exit_observers: parking_lot::RwLock<HashMap<&'static str, TerminalObserver>>,
+    #[cfg(test)]
+    test_hooks: publish::test_hooks::TestHooks,
 }
 
 /// Called after a child binding (one with a parent) is written in a terminal status.
@@ -47,8 +58,11 @@ impl TaskBindingService {
             repo,
             emitter: parking_lot::RwLock::new(None),
             publish_order: std::sync::Mutex::new(()),
+            outbox: publish::Outbox::default(),
             terminal_observer: parking_lot::RwLock::new(None),
             unreported_exit_observers: parking_lot::RwLock::new(HashMap::new()),
+            #[cfg(test)]
+            test_hooks: Default::default(),
         }
     }
 
@@ -84,24 +98,12 @@ impl TaskBindingService {
     /// 创建 TaskBinding
     pub fn create(&self, req: CreateTaskBindingRequest) -> AppResult<TaskBinding> {
         let binding = new_binding(req)?;
-        self.repo.insert(&binding)?;
-        self.emit_changed(TaskBindingChangeOp::Create, &binding.id, Some(&binding));
+        self.write_and_publish(|tx, publications| {
+            tx.insert(&binding)?;
+            publications.changed(TaskBindingChangeOp::Create, &binding);
+            Ok(())
+        })?;
         Ok(binding)
-    }
-
-    /// Hold while writing and publishing, so this process emits in commit order.
-    fn publish_order_guard(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.publish_order
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
-    /// Events and observers for a committed update. Never call inside `write_tx`.
-    fn publish_update(&self, binding: &TaskBinding, emit: bool) {
-        if emit {
-            self.emit_changed(TaskBindingChangeOp::Update, &binding.id, Some(binding));
-        }
-        self.notify_terminal_observer(binding);
     }
 
     pub(crate) fn completion_repository(&self) -> &TaskBindingRepository {
@@ -152,11 +154,15 @@ impl TaskBindingService {
         if session_id.is_empty() {
             return Ok(None);
         }
+        // Most exiting terminals own no binding: answer those from a plain read
+        // instead of taking the database write lock.
+        if self.repo.find_by_session_id(session_id)?.is_none() {
+            return Ok(None);
+        }
 
-        let guard = self.publish_order_guard();
         // Lookup, decision and write share one transaction, so only the writer that
         // actually flips the binding to failed reports it (docs/123 S3).
-        let outcome = self.repo.write_tx(|tx| {
+        self.write_and_publish(|tx, publications| {
             let Some(existing) = tx.find_by_session_id(session_id)? else {
                 return Ok(None);
             };
@@ -179,7 +185,7 @@ impl TaskBindingService {
             let exit_code = should_update_exit_code.then_some(exit_code);
 
             if status.is_none() && exit_code.is_none() {
-                return Ok(Some((existing, None)));
+                return Ok(Some(existing));
             }
 
             let flipped_to_failed = status.is_some();
@@ -193,36 +199,22 @@ impl TaskBindingService {
                 ..Default::default()
             })?;
             let binding = write_update(tx, &existing.id, &request, false)?;
-            Ok(Some((binding, Some(was_in_progress && flipped_to_failed))))
-        })?;
-        let Some((binding, written)) = outcome else {
-            return Ok(None);
-        };
-        let Some(unreported) = written else {
-            return Ok(Some(binding));
-        };
-        self.publish_update(&binding, true);
-        drop(guard);
-        if unreported && binding.parent_id.is_some() {
-            let observers: Vec<_> = self
-                .unreported_exit_observers
-                .read()
-                .values()
-                .cloned()
-                .collect();
-            for observer in observers {
-                observer(&binding);
+            publications.updated(&binding, true);
+            if was_in_progress && flipped_to_failed && binding.parent_id.is_some() {
+                publications.unreported_exit(&binding);
             }
-        }
-        Ok(Some(binding))
+            Ok(Some(binding))
+        })
     }
 
     /// 更新 TaskBinding
     pub fn update(&self, id: &str, req: UpdateTaskBindingRequest) -> AppResult<TaskBinding> {
         let req = prepare_update(req)?;
-        let binding = self.repo.write_tx(|tx| write_update(tx, id, &req, false))?;
-        self.publish_update(&binding, true);
-        Ok(binding)
+        self.write_and_publish(|tx, publications| {
+            let binding = write_update(tx, id, &req, false)?;
+            publications.updated(&binding, true);
+            Ok(binding)
+        })
     }
 
     /// 原子更新并返回更新前的 status。
@@ -237,13 +229,12 @@ impl TaskBindingService {
         req: UpdateTaskBindingRequest,
     ) -> AppResult<(Option<TaskBindingStatus>, TaskBinding)> {
         let req = prepare_update(req)?;
-        let _guard = self.publish_order_guard();
-        let (old_status, binding) = self.repo.write_tx(|tx| {
+        self.write_and_publish(|tx, publications| {
             let old_status = tx.get(id)?.map(|binding| binding.status);
-            Ok((old_status, write_update(tx, id, &req, false)?))
-        })?;
-        self.publish_update(&binding, true);
-        Ok((old_status, binding))
+            let binding = write_update(tx, id, &req, false)?;
+            publications.updated(&binding, true);
+            Ok((old_status, binding))
+        })
     }
 
     /// Keep report-version comparison atomic for concurrent completion updates,
@@ -255,29 +246,27 @@ impl TaskBindingService {
         req: UpdateTaskBindingRequest,
     ) -> AppResult<(Option<i64>, TaskBinding)> {
         let req = prepare_update(req)?;
-        let _guard = self.publish_order_guard();
-        let (previous, binding) = self.repo.write_tx(|tx| {
+        self.write_and_publish(|tx, publications| {
             let previous = tx.get(id)?.map(|binding| binding.report_revision);
-            Ok((previous, write_update(tx, id, &req, false)?))
-        })?;
-        self.publish_update(&binding, true);
-        Ok((previous, binding))
+            let binding = write_update(tx, id, &req, false)?;
+            publications.updated(&binding, true);
+            Ok((previous, binding))
+        })
     }
 
     /// JSON merge-patch style update. Only `metadata` is deeply merged; other
     /// fields follow UpdateTaskBindingRequest's existing "present means update"
     /// semantics.
     pub fn update_patch(&self, id: &str, patch: serde_json::Value) -> AppResult<TaskBinding> {
-        let _guard = self.publish_order_guard();
-        let binding = self.repo.write_tx(|tx| {
+        self.write_and_publish(|tx, publications| {
             let existing = tx
                 .get(id)?
                 .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
             let req = prepare_update(task_binding_patch_to_update_request(&existing, patch)?)?;
-            write_update(tx, id, &req, false)
-        })?;
-        self.publish_update(&binding, true);
-        Ok(binding)
+            let binding = write_update(tx, id, &req, false)?;
+            publications.updated(&binding, true);
+            Ok(binding)
+        })
     }
 
     /// Atomically append an item to a metadata array while preserving the
@@ -300,8 +289,7 @@ impl TaskBindingService {
             ));
         }
 
-        let _guard = self.publish_order_guard();
-        let binding = self.repo.write_tx(|tx| {
+        self.write_and_publish(|tx, publications| {
             let existing = tx
                 .get(id)?
                 .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
@@ -310,30 +298,33 @@ impl TaskBindingService {
                 metadata: Some(metadata),
                 ..Default::default()
             })?;
-            write_update(tx, id, &req, false)
-        })?;
-        self.publish_update(&binding, true);
-        Ok(binding)
+            let binding = write_update(tx, id, &req, false)?;
+            publications.updated(&binding, true);
+            Ok(binding)
+        })
     }
 
     /// 删除 TaskBinding
     pub fn delete(&self, id: &str) -> AppResult<bool> {
-        let deleted = self.repo.delete(id)?;
-        if deleted {
-            self.emit_changed(TaskBindingChangeOp::Delete, id, None);
-        }
-        Ok(deleted)
+        self.write_and_publish(|tx, publications| {
+            let deleted = tx.delete(id)?;
+            if deleted {
+                publications.deleted(id);
+            }
+            Ok(deleted)
+        })
     }
 
     /// 原子级联删除 TaskBinding 及所有后代。
     pub fn delete_cascade(&self, id: &str) -> AppResult<bool> {
         // fix(H3) review: 级联删除在后端单事务内完成，避免前端多次删除的半失败状态。
-        let deleted_ids = self.repo.delete_cascade(id)?;
-        let deleted = !deleted_ids.is_empty();
-        for deleted_id in deleted_ids {
-            self.emit_changed(TaskBindingChangeOp::Delete, &deleted_id, None);
-        }
-        Ok(deleted)
+        self.write_and_publish(|tx, publications| {
+            let deleted_ids = tx.delete_cascade(id)?;
+            for deleted_id in &deleted_ids {
+                publications.deleted(deleted_id);
+            }
+            Ok(!deleted_ids.is_empty())
+        })
     }
 
     /// 查询 TaskBindings
@@ -366,9 +357,8 @@ impl TaskBindingService {
         // Lookup and rebinding share one transaction, so an old session's terminal
         // exit (in this or another process) cannot mark the replacement leader
         // failed between them, and two registrations cannot both create a leader.
-        let _guard = self.publish_order_guard();
-        let binding = self.repo.write_tx(|tx| {
-            if let Some(existing) =
+        self.write_and_publish(|tx, publications| {
+            let binding = if let Some(existing) =
                 tx.find_leader_by_plan(&normalized_plan_path, Some(&project_path))?
             {
                 let reset_result = matches!(
@@ -389,63 +379,68 @@ impl TaskBindingService {
                     metadata: req.metadata,
                     ..Default::default()
                 })?;
-                return write_update(tx, &existing.id, &request, reset_result);
-            }
-
-            let title = req
-                .title
-                .unwrap_or_else(|| format!("Plan: {}", plan_file_name(&plan_path)));
-            let created = new_binding(CreateTaskBindingRequest {
-                title,
-                role: Some(TaskBindingRole::Leader),
-                parent_id: None,
-                plan_path: Some(plan_path),
-                normalized_plan_path: Some(normalized_plan_path),
-                prompt: req.prompt,
-                session_id: Some(session_id),
-                resume_id: req.resume_id,
-                pane_id: req.pane_id,
-                tab_id: req.tab_id,
-                todo_id: None,
-                project_path,
-                workspace_name: req.workspace_name,
-                cli_tool: req.cli_tool.or_else(|| Some("claude".to_string())),
-                worker_kind: None,
-                metadata: req.metadata,
-            })?;
-            tx.insert(&created)?;
-            write_update(tx, &created.id, &running(), false)
-        })?;
-        // fix(M1) review: register 的 create / update 静默，只发最终 Register 事件。
-        self.publish_update(&binding, false);
-        self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
-        Ok(binding)
+                write_update(tx, &existing.id, &request, reset_result)?
+            } else {
+                let title = req
+                    .title
+                    .unwrap_or_else(|| format!("Plan: {}", plan_file_name(&plan_path)));
+                let created = new_binding(CreateTaskBindingRequest {
+                    title,
+                    role: Some(TaskBindingRole::Leader),
+                    parent_id: None,
+                    plan_path: Some(plan_path),
+                    normalized_plan_path: Some(normalized_plan_path),
+                    prompt: req.prompt,
+                    session_id: Some(session_id),
+                    resume_id: req.resume_id,
+                    pane_id: req.pane_id,
+                    tab_id: req.tab_id,
+                    todo_id: None,
+                    project_path,
+                    workspace_name: req.workspace_name,
+                    cli_tool: req.cli_tool.or_else(|| Some("claude".to_string())),
+                    worker_kind: None,
+                    metadata: req.metadata,
+                })?;
+                tx.insert(&created)?;
+                write_update(tx, &created.id, &running(), false)?
+            };
+            // fix(M1) review: register 的 create / update 静默，只发最终 Register 事件。
+            publications.updated(&binding, false);
+            publications.changed(TaskBindingChangeOp::Register, &binding);
+            Ok(binding)
+        })
     }
 
     pub fn register_plan_worker(&self, req: RegisterPlanWorkerRequest) -> AppResult<TaskBinding> {
-        let leader = self.resolve_leader(&PlanCollaborationKey {
+        let key = PlanCollaborationKey {
             leader_id: req.leader_id.clone(),
             plan_path: req.plan_path.clone(),
             normalized_plan_path: req.plan_path.as_deref().map(normalize_plan_path),
-        })?;
-
-        let plan_path = req
-            .plan_path
-            .or_else(|| leader.plan_path.clone())
-            .ok_or_else(|| {
-                AppError::from("Plan worker requires planPath or a leader with planPath")
-            })?;
-        let normalized_plan_path = normalize_plan_path(&plan_path);
+        };
+        // Lookup and persist use the same normalized identity, so " pty-2 " finds
+        // the binding stored as "pty-2" instead of creating a duplicate.
+        let session_id = req.session_id.trim().to_string();
+        let resume_id = clean_optional(req.resume_id);
         let cli_tool = clean_optional(req.cli_tool).unwrap_or_else(|| "codex".to_string());
         let title = req.title.unwrap_or_else(|| format!("Worker: {}", cli_tool));
         let worker_kind = normalize_worker_kind(req.worker_kind);
 
-        let binding = self.repo.write_tx(|tx| {
-            if let Some(existing) = tx.find_worker_for_registration(
-                &leader.id,
-                &req.session_id,
-                req.resume_id.as_deref(),
-            )? {
+        // The leader is resolved inside the transaction: a concurrent delete_cascade
+        // either removes the leader first (this fails) or also removes this worker.
+        self.write_and_publish(|tx, publications| {
+            let leader = resolve_leader(tx, &key)?;
+            let plan_path = req
+                .plan_path
+                .or_else(|| leader.plan_path.clone())
+                .ok_or_else(|| {
+                    AppError::from("Plan worker requires planPath or a leader with planPath")
+                })?;
+            let normalized_plan_path = normalize_plan_path(&plan_path);
+
+            let binding = if let Some(existing) =
+                tx.find_worker_for_registration(&leader.id, &session_id, resume_id.as_deref())?
+            {
                 let request = prepare_update(UpdateTaskBindingRequest {
                     title: Some(title),
                     role: Some(TaskBindingRole::Worker),
@@ -453,43 +448,43 @@ impl TaskBindingService {
                     plan_path: Some(plan_path),
                     normalized_plan_path: Some(normalized_plan_path),
                     prompt: req.prompt,
-                    session_id: Some(req.session_id),
-                    resume_id: req.resume_id,
+                    session_id: Some(session_id),
+                    resume_id,
                     pane_id: req.pane_id,
                     tab_id: req.tab_id,
                     status: Some(TaskBindingStatus::Running),
-                    worker_kind: worker_kind.clone(),
+                    worker_kind,
                     metadata: req.metadata,
                     ..Default::default()
                 })?;
-                return write_update(tx, &existing.id, &request, false);
-            }
-
-            let created = new_binding(CreateTaskBindingRequest {
-                title,
-                role: Some(TaskBindingRole::Worker),
-                parent_id: Some(leader.id),
-                plan_path: Some(plan_path),
-                normalized_plan_path: Some(normalized_plan_path),
-                prompt: req.prompt,
-                session_id: Some(req.session_id),
-                resume_id: req.resume_id,
-                pane_id: req.pane_id,
-                tab_id: req.tab_id,
-                todo_id: None,
-                project_path: req.project_path,
-                workspace_name: req.workspace_name,
-                cli_tool: Some(cli_tool),
-                worker_kind,
-                metadata: req.metadata,
-            })?;
-            tx.insert(&created)?;
-            write_update(tx, &created.id, &running(), false)
-        })?;
-        // fix(M1) review: worker register 的 create / update 静默，只发最终 Register 事件。
-        self.publish_update(&binding, false);
-        self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
-        Ok(binding)
+                write_update(tx, &existing.id, &request, false)?
+            } else {
+                let created = new_binding(CreateTaskBindingRequest {
+                    title,
+                    role: Some(TaskBindingRole::Worker),
+                    parent_id: Some(leader.id),
+                    plan_path: Some(plan_path),
+                    normalized_plan_path: Some(normalized_plan_path),
+                    prompt: req.prompt,
+                    session_id: Some(session_id),
+                    resume_id,
+                    pane_id: req.pane_id,
+                    tab_id: req.tab_id,
+                    todo_id: None,
+                    project_path: req.project_path,
+                    workspace_name: req.workspace_name,
+                    cli_tool: Some(cli_tool),
+                    worker_kind,
+                    metadata: req.metadata,
+                })?;
+                tx.insert(&created)?;
+                write_update(tx, &created.id, &running(), false)?
+            };
+            // fix(M1) review: worker register 的 create / update 静默，只发最终 Register 事件。
+            publications.updated(&binding, false);
+            publications.changed(TaskBindingChangeOp::Register, &binding);
+            Ok(binding)
+        })
     }
 
     /// Backward-compatible wrapper for callers still using the old child name.
@@ -502,7 +497,7 @@ impl TaskBindingService {
         key: PlanCollaborationKey,
         verbose: bool,
     ) -> AppResult<PlanCollaboration> {
-        let leader = self.resolve_leader(&key)?;
+        let leader = resolve_leader(self.repo.as_ref(), &key)?;
         let workers = self.repo.find_workers_of(&leader.id)?;
         Ok(collaboration_from_bindings(
             leader,
@@ -523,98 +518,48 @@ impl TaskBindingService {
             .map(|session| (session.session_id.clone(), session))
             .collect::<HashMap<_, _>>();
 
-        let leader = self.resolve_leader(&key)?;
+        let leader = resolve_leader(self.repo.as_ref(), &key)?;
         let workers = self.repo.find_workers_of(&leader.id)?;
+        let changes = reconcile_changes(&leader, &workers, &live_map);
 
-        let mut reconciled_ids = Vec::new();
-        for binding in std::iter::once(&leader).chain(workers.iter()) {
-            let Some(session_id) = binding.session_id.as_deref() else {
-                continue;
-            };
-            let live = live_map.get(session_id);
-            if let Some(live) = live {
-                if (live.pane_id != binding.pane_id || live.tab_id != binding.tab_id)
-                    && self.repo.update(
-                        &binding.id,
-                        &UpdateTaskBindingRequest {
-                            pane_id: live.pane_id.clone(),
-                            tab_id: live.tab_id.clone(),
-                            ..Default::default()
-                        },
-                    )?
-                {
-                    reconciled_ids.push(binding.id.clone());
+        let (refreshed_leader, refreshed_workers) = if changes.is_empty() {
+            let refreshed = self
+                .repo
+                .get(&leader.id)?
+                .ok_or_else(|| AppError::from("Plan leader disappeared during reconcile"))?;
+            let workers = self.repo.find_workers_of(&refreshed.id)?;
+            (refreshed, workers)
+        } else {
+            self.write_and_publish(|tx, publications| {
+                let mut reconciled = false;
+                for (observed, request) in &changes {
+                    // Only while the row is still the attempt read above: a worker
+                    // re-registered meanwhile (new session, new revision) or a
+                    // result stored by another writer is left alone (docs/123 S3).
+                    let expected = RowExpectation {
+                        session_id: observed.session_id.as_deref(),
+                        report_revision: observed.report_revision,
+                        status: request.status.as_ref().map(|_| &observed.status),
+                    };
+                    reconciled |= tx.update_if_unchanged(&observed.id, &expected, request)?;
                 }
-                continue;
-            }
-
-            // Conditional on the status read above, so a result another writer stored
-            // meanwhile is never overwritten with `waiting` (docs/123 S3).
-            if binding.role == TaskBindingRole::Worker
-                && binding.status == TaskBindingStatus::Running
-                && self.repo.update_if_status(
-                    &binding.id,
-                    &TaskBindingStatus::Running,
-                    &UpdateTaskBindingRequest {
-                        status: Some(TaskBindingStatus::Waiting),
-                        ..Default::default()
-                    },
-                )?
-            {
-                reconciled_ids.push(binding.id.clone());
-            }
-        }
-
-        let refreshed_leader = self
-            .repo
-            .get(&leader.id)?
-            .ok_or_else(|| AppError::from("Plan leader disappeared during reconcile"))?;
-        let refreshed_workers = self.repo.find_workers_of(&refreshed_leader.id)?;
-        if !reconciled_ids.is_empty() {
-            // fix(M1) review: reconcile 批量更新后只发一次 Reconcile 事件，避免事件风暴。
-            self.emit_changed(
-                TaskBindingChangeOp::Reconcile,
-                &refreshed_leader.id,
-                Some(&refreshed_leader),
-            );
-        }
+                let refreshed = tx
+                    .get(&leader.id)?
+                    .ok_or_else(|| AppError::from("Plan leader disappeared during reconcile"))?;
+                let workers = tx.find_workers_of(&refreshed.id)?;
+                if reconciled {
+                    // fix(M1) review: reconcile 批量更新后只发一次 Reconcile 事件，避免事件风暴。
+                    publications.changed(TaskBindingChangeOp::Reconcile, &refreshed);
+                }
+                Ok((refreshed, workers))
+            })?
+        };
         Ok(collaboration_from_bindings(
             refreshed_leader,
             refreshed_workers,
             &live_map,
             verbose,
         ))
-    }
-
-    fn resolve_leader(&self, key: &PlanCollaborationKey) -> AppResult<TaskBinding> {
-        if let Some(leader_id) = key.leader_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            let binding = self
-                .repo
-                .get(leader_id)?
-                .ok_or_else(|| AppError::from(format!("Plan leader '{}' not found", leader_id)))?;
-            if binding.role != TaskBindingRole::Leader {
-                return Err(AppError::from(format!(
-                    "TaskBinding '{}' is not a plan leader",
-                    leader_id
-                )));
-            }
-            return Ok(binding);
-        }
-
-        let normalized_plan_path = key
-            .normalized_plan_path
-            .clone()
-            .or_else(|| key.plan_path.as_deref().map(normalize_plan_path))
-            .ok_or_else(|| AppError::from("leaderId or planPath is required"))?;
-
-        self.repo
-            .find_leader_by_plan(&normalized_plan_path, None)?
-            .ok_or_else(|| {
-                AppError::from(format!(
-                    "Plan leader for '{}' not found",
-                    key.plan_path.as_deref().unwrap_or(&normalized_plan_path)
-                ))
-            })
     }
 
     fn emit_changed(&self, op: TaskBindingChangeOp, id: &str, binding: Option<&TaskBinding>) {
@@ -630,6 +575,104 @@ impl TaskBindingService {
         }
         let _ = emitter.emit(TASK_BINDING_CHANGED_EVENT, payload);
     }
+}
+
+/// Reads a plan leader resolution needs; implemented outside and inside a write tx.
+trait LeaderLookup {
+    fn binding(&self, id: &str) -> AppResult<Option<TaskBinding>>;
+    fn leader_by_plan(&self, normalized_plan_path: &str) -> AppResult<Option<TaskBinding>>;
+}
+
+impl LeaderLookup for TaskBindingRepository {
+    fn binding(&self, id: &str) -> AppResult<Option<TaskBinding>> {
+        Ok(self.get(id)?)
+    }
+
+    fn leader_by_plan(&self, normalized_plan_path: &str) -> AppResult<Option<TaskBinding>> {
+        Ok(self.find_leader_by_plan(normalized_plan_path, None)?)
+    }
+}
+
+impl LeaderLookup for BindingTx<'_> {
+    fn binding(&self, id: &str) -> AppResult<Option<TaskBinding>> {
+        self.get(id)
+    }
+
+    fn leader_by_plan(&self, normalized_plan_path: &str) -> AppResult<Option<TaskBinding>> {
+        self.find_leader_by_plan(normalized_plan_path, None)
+    }
+}
+
+fn resolve_leader(
+    lookup: &impl LeaderLookup,
+    key: &PlanCollaborationKey,
+) -> AppResult<TaskBinding> {
+    if let Some(leader_id) = key.leader_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        let binding = lookup
+            .binding(leader_id)?
+            .ok_or_else(|| AppError::from(format!("Plan leader '{}' not found", leader_id)))?;
+        if binding.role != TaskBindingRole::Leader {
+            return Err(AppError::from(format!(
+                "TaskBinding '{}' is not a plan leader",
+                leader_id
+            )));
+        }
+        return Ok(binding);
+    }
+
+    let normalized_plan_path = key
+        .normalized_plan_path
+        .clone()
+        .or_else(|| key.plan_path.as_deref().map(normalize_plan_path))
+        .ok_or_else(|| AppError::from("leaderId or planPath is required"))?;
+
+    lookup
+        .leader_by_plan(&normalized_plan_path)?
+        .ok_or_else(|| {
+            AppError::from(format!(
+                "Plan leader for '{}' not found",
+                key.plan_path.as_deref().unwrap_or(&normalized_plan_path)
+            ))
+        })
+}
+
+/// What reconcile would change, decided from one read of the leader and workers:
+/// live sessions get their current pane/tab, dead running workers become waiting.
+fn reconcile_changes<'a>(
+    leader: &'a TaskBinding,
+    workers: &'a [TaskBinding],
+    live_map: &HashMap<String, PlanLiveSession>,
+) -> Vec<(&'a TaskBinding, UpdateTaskBindingRequest)> {
+    let mut changes = Vec::new();
+    for binding in std::iter::once(leader).chain(workers.iter()) {
+        let Some(session_id) = binding.session_id.as_deref() else {
+            continue;
+        };
+        if let Some(live) = live_map.get(session_id) {
+            if live.pane_id != binding.pane_id || live.tab_id != binding.tab_id {
+                let request = UpdateTaskBindingRequest {
+                    pane_id: live.pane_id.clone(),
+                    tab_id: live.tab_id.clone(),
+                    ..Default::default()
+                };
+                // A pane/tab of None writes nothing (no SET clause), as before.
+                if request.pane_id.is_some() || request.tab_id.is_some() {
+                    changes.push((binding, request));
+                }
+            }
+            continue;
+        }
+        if binding.role == TaskBindingRole::Worker && binding.status == TaskBindingStatus::Running {
+            changes.push((
+                binding,
+                UpdateTaskBindingRequest {
+                    status: Some(TaskBindingStatus::Waiting),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    changes
 }
 
 #[derive(Debug, Clone, Copy)]
