@@ -750,12 +750,12 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | 方向 | `type` | 字段 | 说明 |
 |---|---|---|---|
 | W→D | `uiProviderHello` | `protocol`、`instanceId`、`capabilities`、`orchestratorProtocol`、`appVersion`、`bridgeEndpoint?` | 除 `protocol` / `instanceId` 外都可缺省 |
-| D→W | `uiProviderWelcome` | `protocol`、`accepted`、`primary`、`host`（`daemon`/`desktop`/`none`）、`leaseEpoch?`、`capabilities`、`reason?` | 缺 `ui_provider_v1` 或 `protocol = 0` 时 `accepted = false` 并注销该连接 |
-| D→W | `uiCall` | `callId`、`tool`、`surface`（`core`/`full`）、`args`、`callerLaunchId?`、`deadlineMs` | 走定向队列 |
+| D→W | `uiProviderWelcome` | `protocol`、`accepted`、`primary`、`host`（`daemon`/`desktop`/`none`）、`leaseEpoch?`、`capabilities`、`reason?` | 缺 `ui_provider_v1` 或 `protocol = 0` 时 `accepted = false` 并注销该连接；welcome 入不了队时 hello 不生效并关连接 |
+| D→W | `uiCall` | `callId`、`tool`、`surface`（`core`/`full`）、`args`、`callerLaunchId?`、`deadlineMs` | 走定向队列；`deadlineMs` 是**写出时的剩余预算**，已撤销 / 已过期的不写出 |
 | W→D | `uiResult` | `callId`、`ok`、`text?`、`error? {code, message, retryable}` | 只认发起连接的回执，迟到的丢 |
-| D→W | `uiCancel` | `callId`、`reason`（`timeout`/`clientCancelled`/`hostChanged`） | 定向队列；入不了队只记 warn（桌面自己的 deadline 仍然兜底） |
+| D→W | `uiCancel` | `callId`、`reason`（`timeout`/`clientCancelled`/`hostChanged`） | 只为已写出的调用发；走独立的优先通道，容量 = 在途上限，必然入得了队 |
 | W→D | `uiBusy` | `callId`、`reason?` | → `DESKTOP_NOT_READY` |
-| D→W | `orchestratorEvent` | `event`、`payload` | 走广播、可丢，快照兜底 |
+| D→W | `orchestratorEvent` | `event`、`payload` | 走广播、可丢，快照兜底；桌面只转发 §4.4 白名单里的事件名 |
 | W→D | `launchAck` | `sessionId`、`tabId?` | 只认 primary，出 outbox |
 
 - 能力常量：`ui_provider_v1`、`workflow_lease_v1`、`orchestrator_event_v1`；协议号 `CONTROL_PROTOCOL_VERSION = ORCHESTRATOR_PROTOCOL_VERSION = 1`。
@@ -830,11 +830,90 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 **拿不准、需要审阅者留意的：**
 - `orchestratorEvent` 的 payload 是 `serde_json::Value`，转发后对象键按字母序（`Value` 默认不保序），不是 §4.4 说的「原 payload 字节」。前端按字段读，不受影响；真要逐字节，需要开 serde_json 的 `raw_value` 并放弃 tag 枚举。
-- 桌面收到 `orchestratorEvent` 时不限制事件名（daemon 有 token、是受信方）；如果担心 daemon 侧 bug 发出终端类事件名，可以加白名单。
-- `uiCancel` 入不了队（连接队列满）时只记 warn；此时桌面自己的 `deadlineMs` 仍然会在期限到时放弃。
 - primary 切换时不会给被降级的连接补发 welcome（`primary=false`）；桌面目前不依赖这个字段做决定。S8 若需要，可以在 `register` 里给其余 provider 推一条更新。
 - `/api/daemon/status` 没加 `capabilities`：S7 的 daemon 不能当宿主，不应声明 `orchestrator_host_v1`。桌面靠「发了 hello 没收到 welcome」识别旧 daemon，不需要提前探测。
 - 设置改动在 control link 下次（重）连时生效，不会热切换。
+
+#### 评审修复（第二轮）
+
+Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空操作（dev 仍在 `374cdd09`，分支已包含）。下面每一项都带「没有修复就失败」的测试，并做了变异检查。上文描述与此处冲突时以此处为准。
+
+**必修 1：超时 / 取消后的调用仍可能被执行。** 原来 `call()` 超时或被 drop 时只摘 pending、`try_push` 一个 `uiCancel`；队列满时取消丢了，原 `uiCall` 仍在队里，桌面收到后又起算一整段 `deadlineMs`。现在：
+- 定向队列分两条通道：普通帧 `Outbound::{Text, Call{call, expires_at}}`（容量 64），`uiCancel` 走独立优先通道。写端 `DirectedReceiver::next(&registry)` 用 `biased` select 先排空取消。
+- `uiCall` 在**出队时**才序列化：`prepare_call` 查 pending 还在、属于本连接、未过期，才标 `sent = true`，并把 `deadlineMs` 改写成此刻剩余预算（至少 1ms）。已撤销或已过期的调用被压下，永不写出。采用的是剩余预算方案，不是 epoch 毫秒，因为不依赖两侧时钟。
+- `cancel()` 只为 `sent` 的调用发 `uiCancel`。没写出的不用发（写端会压下）。
+- 取消必然入队：每个 provider 有在途上限 `MAX_IN_FLIGHT_PER_PROVIDER = 32`，计入「pending 调用 + 已入取消通道、未写出的 `uiCancel`」；取消通道容量也是 32；写端写出一条取消就 `cancel_written` 归还名额。
+- 测试：
+  - `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`：满队列里一个超时、一个被 drop，排空后只有 welcome，也没有多余的 `uiCancel`。
+  - `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue`。
+  - `deadline_is_rewritten_to_the_remaining_budget_at_send_time`。
+  - `call_that_expired_in_the_queue_is_suppressed`。
+
+**建议 2：在途上限。** 见上。`in_flight_limit_bounds_outstanding_calls_per_provider` 覆盖三点：超限返回 `DESKTOP_BUSY`；未写出的取消占名额；写出后名额归还。
+
+**建议 3：桌面重复投递。** `UiProviderSession` 用 `CallTable{running, finished(LRU 1024)}`。完成或取消（包括取消先于调用到达）都记入历史，`seen()` 命中就忽略。测试：`duplicate_arriving_after_completion_is_not_executed_again`、`call_arriving_after_its_cancel_is_not_executed`、`finished_call_history_is_bounded`。
+
+**建议 4：登记以 welcome 入队为条件。** `register` 先在锁内推 welcome，入队成功才登记。失败时：
+- 撤掉该连接原有登记（primary 回落到别的连接，在途调用 `DESKTOP_DISCONNECTED`）；
+- 返回 `WelcomeNotQueued`；
+- `handle_text` 返回 `UplinkOutcome::Close`，`handle_control_ws` 断开连接，桌面重连后重新 hello。
+
+测试：`re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection`。
+
+**建议 5：快照补播围栏。** 每次 welcome 发出的 `PullSnapshot` 都带一张 `SnapshotTicket`；会话 drop（断线）时作废全部票。补播在 `ticket.apply_if_current` 内、持围栏锁执行。测试：
+- `snapshot_responses_completing_out_of_order_apply_only_the_newest`；
+- `snapshot_arriving_after_disconnect_is_dropped`。
+
+**建议 6：补播不抢焦点。**
+- 桌面给快照里的待播报启动加 `replayed: true`。
+- 前端 `isQuietLaunch`（`silent` 或 `replayed`）的启动遵守以下规则：
+  - 不切布局、不切视图、不弹落位提示；
+  - 重复启动不 `selectTab`；
+  - 落位经 `placeWithoutFocus` 执行：前后记下并恢复各布局面板的 `activeTabId` 与活动面板。原来空着的面板保持新标签激活，新分出的面板不受影响。
+- 新文件 `web/hooks/orchestratorLaunchFocus.ts`，`useOrchestratorListener.ts` 由 413 行增至 419 行（棘轮 471）。
+- vitest：
+  - `replayed 启动落位但不改当前面板的选中标签`；
+  - `placement=silent 分屏落位也不移动活动面板与选中`；
+  - `replayed 的重复启动不把已存在的标签切到前台`。
+
+**建议 7：每份快照一次对齐。** 快照补播改为恰好一次 `workflow-changed {id: null, source: "snapshot", workflowIds}`，空快照也发。前端收到任何 `workflow-changed` 都整表重查，所以断线期间删掉的工作流也会被清掉。测试：`snapshot_reconciles_workflows_once_and_marks_replayed_launches`、`empty_snapshot_still_reconciles_the_workflow_table`。
+
+**建议 8：事件名白名单。** 桌面只转发 `FORWARDED_EVENTS`：`workflow-changed`、`orchestrator-launch-task`、`task-binding-changed`、`orchestration-pipe-event`、`history-updated`、`plan-recorded`。其他事件名 warn 后丢弃，比如往返查询类的 `orchestrator-query-panes` 和确认框 `orchestrator-confirm-gh-merge`。测试：`orchestrator_events_outside_the_allowlist_are_dropped`、`forwarded_event_names_match_their_owners`。
+
+**测试数**（上一轮 → 本轮）：cc-panes-api 15 → 15；cc-panes-daemon 126 → 133；cc-panes-core 2750 → 2750（仍只有既知的 `macos_privacy` 失败）；cc-panes lib 1214 → 1222；前端 `useOrchestratorListener.test.tsx` +3（全量 vitest 923 个文件、8023 个通过）。门禁同上一轮：clippy `-D warnings` 干净、all-targets 错误集仍是基线 40 条、fmt、MCP 金样字节不变、`tsc --noEmit` 干净。
+
+**变异检查（本轮 27 个，26 个被杀死）：**
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| 写端照发已撤销的调用 | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted` |
+| 写端照发队列里已过期的调用 | `call_that_expired_in_the_queue_is_suppressed` |
+| `deadlineMs` 不改写成剩余预算 | `deadline_is_rewritten_to_the_remaining_budget_at_send_time` |
+| 不标 `sent`（已写出的调用不发取消） | 超时 / drop 取消测试、`cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 没写出的调用也发 `uiCancel` | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`、`call_that_expired_in_the_queue_is_suppressed` |
+| 取消改走可满的普通队列 | `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 去掉在途上限 | `in_flight_limit_bounds_outstanding_calls_per_provider` |
+| 未写出的取消不占名额 | 同上 |
+| 写出取消后不归还名额 | 同上 |
+| welcome 入不了队仍登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 失败的重发 hello 保留旧登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters` |
+| welcome 失败不要求关连接 | `hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 桌面忽略已完成历史 | `duplicate_arriving_after_completion_is_not_executed_again` |
+| 取消先到时不记历史 | `call_arriving_after_its_cancel_is_not_executed` |
+| 历史不淘汰 | `finished_call_history_is_bounded` |
+| 围栏永不拒绝 | `snapshot_responses_completing_out_of_order_apply_only_the_newest`、`snapshot_arriving_after_disconnect_is_dropped` |
+| 断线不作废票 | `snapshot_arriving_after_disconnect_is_dropped` |
+| 新拉取不取代旧票 | `snapshot_responses_completing_out_of_order_apply_only_the_newest` |
+| 白名单关闭 | `orchestrator_events_outside_the_allowlist_are_dropped` |
+| 空快照不对齐 | `empty_snapshot_still_reconciles_the_workflow_table` |
+| 补播启动不带 `replayed` | `snapshot_reconciles_workflows_once_and_marks_replayed_launches` |
+| 重复的补播启动仍 `selectTab` | vitest「replayed 的重复启动不把已存在的标签切到前台」 |
+| 安静启动不经 `placeWithoutFocus` | vitest「replayed 启动落位…」「placement=silent 分屏落位…」 |
+| `isQuietLaunch` 不认 `replayed` | vitest「replayed 启动落位…」 |
+| 不恢复活动面板 | vitest「placement=silent 分屏落位…」 |
+| 不恢复面板选中标签 | vitest「replayed 启动落位…」 |
+
+存活 1 个：`handle_control_ws` 收到 `UplinkOutcome::Close` 时 `continue` 而不是 `break`。真实 WS 测试里写端一直在排空定向队列，构造不出「welcome 入不了队」。判定逻辑（返回 `Close`、撤销登记）由上面的单元测试锁住，服务器循环里只剩一行 `=> break`。
 
 ---
 

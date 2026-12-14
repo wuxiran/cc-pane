@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, RwLock};
 use tracing::info;
 
-use crate::orchestrator_control::{ControlConnection, OrchestratorControl};
+use crate::orchestrator_control::{ControlConnection, OrchestratorControl, UplinkOutcome};
 use crate::ui_provider::{DirectedQueue, DIRECTED_QUEUE_CAPACITY};
 use crate::ws_emitter::WsEmitter;
 
@@ -1928,10 +1928,11 @@ async fn handle_control_ws(
     let mut control_rx = config.ws_emitter().subscribe_control();
     // 定向可靠队列（docs/123 §4.2）：uiCall / welcome / uiCancel 只发给这条连接，
     // 满了由入队方以 DESKTOP_BUSY 报错，不经可丢的广播通道。
-    let (queue, mut directed_rx) = DirectedQueue::channel(DIRECTED_QUEUE_CAPACITY);
     let orchestrator = config.orchestrator().clone();
+    let conn_id = orchestrator.providers().next_connection_id();
+    let (queue, mut directed_rx) = DirectedQueue::channel(conn_id, DIRECTED_QUEUE_CAPACITY);
     let protocol_conn = ControlConnection {
-        conn_id: orchestrator.providers().next_connection_id(),
+        conn_id,
         is_desktop,
         queue,
     };
@@ -1944,8 +1945,9 @@ async fn handle_control_ws(
                     break;
                 }
             }
-            message = directed_rx.recv() => {
-                // 本连接自己持有一个发送端，接收端不会先于循环关闭。
+            message = directed_rx.next(orchestrator.providers()) => {
+                // 本连接自己持有发送端，接收端不会先于循环关闭。已撤销 / 已过期的
+                // uiCall 在 next() 里被压下，不会写上线。
                 let Some(message) = message else { break };
                 if ws_tx.send(Message::Text(message.into())).await.is_err() {
                     break;
@@ -1963,8 +1965,10 @@ async fn handle_control_ws(
                     Message::Text(text) => {
                         // 先试协议 v1（hello / uiResult / uiBusy / launchAck）；
                         // 不是它的消息原样落到下面的既有解析器。
-                        if orchestrator.handle_text(&protocol_conn, &text) {
-                            continue;
+                        match orchestrator.handle_text(&protocol_conn, &text) {
+                            UplinkOutcome::Handled => continue,
+                            UplinkOutcome::Close => break,
+                            UplinkOutcome::NotMine => {}
                         }
                         match serde_json::from_str::<ControlInboundMessage>(&text) {
                             Ok(ControlInboundMessage::HiddenSessions { sessions }) => {

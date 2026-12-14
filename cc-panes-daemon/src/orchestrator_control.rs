@@ -26,6 +26,16 @@ pub struct ControlConnection {
     pub queue: DirectedQueue,
 }
 
+/// 一条入站文本在协议 v1 层面的处置结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UplinkOutcome {
+    /// 不是本协议的消息，交给旧解析器。
+    NotMine,
+    Handled,
+    /// 这条连接已不能可靠地承载协议（welcome 入不了队），必须关闭。
+    Close,
+}
+
 /// 无桌面时建的会话等桌面上线后变成标签（§6.3）。只放内存：寿命不超过 PTY。
 #[derive(Default)]
 pub struct LaunchOutbox {
@@ -112,25 +122,22 @@ impl OrchestratorControl {
         }
     }
 
-    /// 尝试按协议 v1 处理一条入站文本。返回 `true` 表示已消费；`false` 时调用方
-    /// 继续交给终端 daemon 既有的 `ControlInboundMessage` 解析器（行为与旧版相同）。
-    pub fn handle_text(&self, conn: &ControlConnection, text: &str) -> bool {
+    /// 尝试按协议 v1 处理一条入站文本。`NotMine` 时调用方继续交给终端 daemon 既有的
+    /// `ControlInboundMessage` 解析器（行为与旧版相同）；`Close` 时调用方必须关闭连接。
+    pub fn handle_text(&self, conn: &ControlConnection, text: &str) -> UplinkOutcome {
         match ControlUplink::parse(text) {
-            Ok(Some(message)) => {
-                self.handle_uplink(conn, message);
-                true
-            }
-            Ok(None) => false,
+            Ok(Some(message)) => self.handle_uplink(conn, message),
+            Ok(None) => UplinkOutcome::NotMine,
             Err(error) => {
                 // 不是带 type 的 JSON，或者是本协议类型但字段坏了。前者旧解析器也会忽略；
                 // 后者说明两侧契约漂移，必须留痕。
                 warn!(conn_id = conn.conn_id, %error, "control frame is not a valid protocol v1 message");
-                false
+                UplinkOutcome::NotMine
             }
         }
     }
 
-    pub fn handle_uplink(&self, conn: &ControlConnection, message: ControlUplink) {
+    pub fn handle_uplink(&self, conn: &ControlConnection, message: ControlUplink) -> UplinkOutcome {
         match message {
             ControlUplink::UiProviderHello(hello) => {
                 if !conn.is_desktop {
@@ -138,10 +145,16 @@ impl OrchestratorControl {
                         conn_id = conn.conn_id,
                         "ui provider hello from a non-desktop connection ignored"
                     );
-                    return;
+                    return UplinkOutcome::Handled;
                 }
-                self.providers
-                    .register(conn.conn_id, &hello, &conn.queue, &self.host_state());
+                if self
+                    .providers
+                    .register(conn.conn_id, &hello, &conn.queue, &self.host_state())
+                    .is_err()
+                {
+                    // welcome 没能入队：登记已撤销，关掉连接让桌面重连后重新 hello。
+                    return UplinkOutcome::Close;
+                }
             }
             ControlUplink::UiResult(result) => {
                 self.providers.on_result(conn.conn_id, result);
@@ -153,11 +166,12 @@ impl OrchestratorControl {
                 // §6.3：只认 primary 的回执——标签建在 primary 上，别的实例回执不代表已经可见。
                 if !self.providers.is_primary(conn.conn_id) {
                     debug!(conn_id = conn.conn_id, session_id = %ack.session_id, "launchAck from a non-primary connection ignored");
-                    return;
+                    return UplinkOutcome::Handled;
                 }
                 self.outbox.remove(&ack.session_id);
             }
         }
+        UplinkOutcome::Handled
     }
 
     /// 连接结束。

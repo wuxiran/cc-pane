@@ -46,4 +46,9 @@ export interface OrchestratorLaunchPayload {
    * resolve a `parentTabId` for hierarchical numbering (#N.M).
    */
   parentSessionId?: string;
+  /**
+   * 重连快照补播的启动（桌面 control link 加上，docs/123 §4.5）。只落位，
+   * 不切布局、不切视图、不改当前选中。
+   */
+  replayed?: boolean;
 }

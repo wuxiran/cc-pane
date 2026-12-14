@@ -571,7 +571,7 @@ fn apply_provider_action(
         ProviderAction::Emit { event, payload } => {
             emit_orchestrator_event(app_handle, &event, payload)
         }
-        ProviderAction::PullSnapshot => {
+        ProviderAction::PullSnapshot(ticket) => {
             // daemon client 是阻塞 HTTP：放到阻塞池里拉，拉完逐条补播（§4.5）。
             let handle = app_handle.clone();
             let client = client.clone();
@@ -594,11 +594,14 @@ fn apply_provider_action(
                         return;
                     }
                 };
-                for action in ui_provider_link::snapshot_actions(&snapshot) {
-                    if let ProviderAction::Emit { event, payload } = action {
-                        emit_orchestrator_event(&handle, &event, payload);
+                // 围栏：连接已换、或更新的快照已经补播过，这份就作废。
+                ticket.apply_if_current(|| {
+                    for action in ui_provider_link::snapshot_actions(&snapshot) {
+                        if let ProviderAction::Emit { event, payload } = action {
+                            emit_orchestrator_event(&handle, &event, payload);
+                        }
                     }
-                }
+                });
             });
         }
     }
