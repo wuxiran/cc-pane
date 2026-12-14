@@ -54,7 +54,7 @@ const VERIFICATION_FAILED: FollowerAccess =
 #[test]
 fn followers_do_not_hand_out_the_raw_connection() {
     let (_dir, _path, follower) = writable_follower();
-    let error = follower.database.connection().err().expect("must refuse");
+    let error = follower.database.connection().expect_err("must refuse");
     assert_eq!(error.code(), Some("DB_FOLLOWER_RAW_CONNECTION"));
     // 桌面（非 follower）不受影响。
     let desktop = Database::new_in_memory().expect("db");
@@ -243,7 +243,7 @@ fn reentrant_calls_return_a_typed_error_instead_of_deadlocking() {
             db.read_schema_version().expect_err("reentrant").code(),
             Some("DB_FOLLOWER_REENTRANT")
         );
-        db.connection().err().expect("no raw connection");
+        db.connection().expect_err("no raw connection");
         insert(tx, "outer")
     })
     .expect("outer write commits");
