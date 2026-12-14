@@ -12,6 +12,7 @@
 
 use super::Database;
 use crate::utils::error::AppError;
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, DatabaseName, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -67,6 +68,10 @@ impl Database {
         .map_err(|e| open_err(e.to_string()))?;
         conn.busy_timeout(Duration::from_millis(5000))
             .map_err(|e| open_err(format!("busy_timeout: {e}")))?;
+        // 与 follower 连接相同：随附连接常常是最后一条连接（桌面已退出），关闭时不得
+        // checkpoint 或删 `-wal`——那等于替桌面收拾崩溃现场（Codex S2b 复审 SHOULD-FIX 5）。
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(|e| open_err(format!("no_ckpt_on_close: {e}")))?;
         conn.pragma_update(None, "query_only", "ON")
             .map_err(|e| open_err(format!("query_only: {e}")))?;
         conn.pragma_update(None, "synchronous", "NORMAL")

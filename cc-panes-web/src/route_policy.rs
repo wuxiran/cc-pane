@@ -7,16 +7,24 @@
 //! - [`RouteClass::WriteAllowed`]：有写操作，但不写 data.db（文件、进程、git、钥匙串、
 //!   记忆库 memory.db、转给桌面的代理），data.db 只读时照常放行；
 //! - [`RouteClass::DbWrite`]：会写 data.db（直接或经服务间接），data.db 只读时在 handler
-//!   之前返回 `503 DB_READ_ONLY`。
+//!   之前返回 `503 DB_READ_ONLY`；
+//! - [`RouteClass::DbCacheRebuild`]：重扫日志、重建 data.db 里可再生的缓存，耗时不定。
+//!   只读时同样 503，但放行后**不持写许可**：中途库变只读时剩下的写由连接层
+//!   `query_only` 拒掉（事务之间切换，不会半截提交），缓存下次重扫补齐。
 //!
 //! **没登记的路由一律按 `DbWrite` 处理**（新路由默认受限）；`route_policy_tests` 穷举
 //! 路由注册源码，表和注册不一致就失败。
 //!
-//! 守卫在 handler 运行期间持有 [`crate::db_access::WritePermit`]，权限切换要等它结束。
+//! `DbWrite` 的守卫（Codex S2b 复审 MUST-FIX 2、3）：
+//! - 先读完请求体、**再**取 [`crate::db_access::WritePermit`]：慢上传不占许可；
+//! - handler 在独立的 tokio 任务里跑完，许可跟着它走：客户端断开只丢掉响应，
+//!   不会出现「许可已释放、`spawn_blocking` 里的写还在跑」，切换照样等它结束。
+//!
+//! 随附模式之外（migrate 模式）守卫直接放行，行为与 S2b 之前相同。
 
 use axum::{
-    body::Body,
-    extract::{MatchedPath, State},
+    body::{Body, Bytes},
+    extract::{FromRequest, MatchedPath, State},
     http::{Method, Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -35,6 +43,7 @@ pub enum RouteClass {
     Read,
     WriteAllowed,
     DbWrite,
+    DbCacheRebuild,
 }
 
 /// 路由方法。`Any` 对应 `axum::routing::any`（转给桌面的代理）。
@@ -90,7 +99,7 @@ const fn r(method: RouteMethod, path: &'static str, class: RouteClass) -> RouteP
     }
 }
 
-use RouteClass::{DbWrite, Read, WriteAllowed};
+use RouteClass::{DbCacheRebuild, DbWrite, Read, WriteAllowed};
 use RouteMethod::{
     Any as ANY, Delete as DELETE, Get as GET, Patch as PATCH, Post as POST, Put as PUT,
 };
@@ -251,9 +260,9 @@ pub const ROUTE_POLICY: &[RoutePolicy] = &[
     r(GET, "/api/context-usage/{pty_session_id}", Read),
     r(GET, "/api/session-cost/{pty_session_id}", Read),
     r(POST, "/api/usage-stats/input", WriteAllowed),
-    r(POST, "/api/usage-stats/refresh", DbWrite),
+    r(POST, "/api/usage-stats/refresh", DbCacheRebuild),
     r(GET, "/api/session-index", Read),
-    r(POST, "/api/session-index/refresh", DbWrite),
+    r(POST, "/api/session-index/refresh", DbCacheRebuild),
     r(GET, "/api/session-index/codex-rollout-exists", Read),
     r(POST, "/api/agent-transcript", Read),
     r(POST, "/api/memories/search", Read),
@@ -437,7 +446,8 @@ pub const ROUTE_POLICY: &[RoutePolicy] = &[
     r(GET, "/api/fork-reviews/{id}", Read),
     r(POST, "/api/fork-reviews/{id}/apply", WriteAllowed),
     r(GET, "/api/task-bindings/{id}/verification", Read),
-    r(POST, "/api/task-bindings/{id}/verification/run", DbWrite),
+    // 只写证据文件（数据目录下的 task-verification/），data.db 只读。
+    r(POST, "/api/task-bindings/{id}/verification/run", WriteAllowed),
     r(POST, "/api/task-bindings/{id}/completion/criteria", DbWrite),
     r(POST, "/api/task-bindings/{id}/completion/accept", DbWrite),
 ];
@@ -485,23 +495,59 @@ pub fn read_only_response(status: &FollowerStatus) -> Response {
         .into_response()
 }
 
-/// 路由守卫：`DbWrite` 路由在 data.db 只读时直接拒绝，handler 一行都不执行；
-/// 放行时整个 handler 期间持有写许可。
+/// 路由守卫：`DbWrite`、`DbCacheRebuild` 路由在 data.db 只读时直接拒绝，handler 一行都不执行。
+/// `DbWrite` 放行时读完请求体再取写许可，handler 在独立任务里跑完才释放许可。
 pub async fn guard(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
+    if !state.db_access.is_restricted() {
+        return next.run(request).await;
+    }
     let matched = request
         .extensions()
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned());
-    if classify(request.method(), matched.as_deref()) != RouteClass::DbWrite {
-        return next.run(request).await;
+    match classify(request.method(), matched.as_deref()) {
+        RouteClass::Read | RouteClass::WriteAllowed => next.run(request).await,
+        RouteClass::DbCacheRebuild => match state.db_access.begin_write().await {
+            Ok(permit) => {
+                drop(permit);
+                next.run(request).await
+            }
+            Err(status) => read_only_response(&status),
+        },
+        RouteClass::DbWrite => guard_db_write(&state, request, next).await,
     }
+}
+
+async fn guard_db_write(state: &AppState, request: Request<Body>, next: Next) -> Response {
+    // 只读时不必读请求体（预检会当场重查一次，桌面刚迁移完照样放行）。
     match state.db_access.begin_write().await {
-        Ok(permit) => {
-            let response = next.run(request).await;
-            drop(permit);
-            response
+        Ok(permit) => drop(permit),
+        Err(status) => return read_only_response(&status),
+    }
+    // 请求体在取许可之前读完。用 axum 的 `Bytes` 提取器读：上限和拒绝码（413/400）与
+    // handler 自己的 `Json`/`Bytes` 提取器相同——守卫在路由级 `DefaultBodyLimit` 之外，
+    // 所以给 `DbWrite` 路由单独放宽上限时要同时改这里。
+    let (parts, body) = request.into_parts();
+    let bytes = match Bytes::from_request(Request::from_parts(parts.clone(), body), &()).await {
+        Ok(bytes) => bytes,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let request = Request::from_parts(parts, Body::from(bytes));
+    let permit = match state.db_access.begin_write().await {
+        Ok(permit) => permit,
+        Err(status) => return read_only_response(&status),
+    };
+    let handler = tokio::spawn(async move {
+        let response = next.run(request).await;
+        drop(permit);
+        response
+    });
+    match handler.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(err = %error, "DbWrite handler task failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
-        Err(status) => read_only_response(&status),
     }
 }
 

@@ -226,15 +226,12 @@ pub fn follower_open_hint(error: &FollowerOpenError) -> String {
     }
 }
 
-/// 两个路径是否指向同一个文件：Unix 上两者都存在时比 (dev, inode)，硬链接也算；
-/// 否则解析符号链接和 `..`（文件不存在时按父目录解析）后比较。
+/// 两个路径是否指向同一个文件：两者都存在时比文件身份（Unix (dev, inode)，Windows
+/// （卷序列号, 文件索引）），硬链接也算；否则解析符号链接和 `..`（文件不存在时按父目录解析）
+/// 后比较。
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
-        }
+    if let Ok(same) = same_file::is_same_file(a, b) {
+        return same;
     }
     match (resolve_path(a), resolve_path(b)) {
         (Some(a), Some(b)) => a == b,
@@ -250,8 +247,17 @@ fn resolve_path(path: &Path) -> Option<PathBuf> {
     Some(parent.join(path.file_name()?))
 }
 
-/// 打开记忆库。随附模式下 `general.memoryDbPath` 解析到 data.db 本身（直接、经符号链接或
-/// 硬链接）时拒绝：那会对 data.db 开第二条不受门控的可写连接、在里面建记忆表。
+/// SQLite 会不会把这个文件名当成 URI：`MemoryDatabase::new` 用 `Connection::open`，
+/// 默认开着 URI 解析，`file:` 开头的名字会被解析成 URI（可以指向 data.db 本身），
+/// 文件系统层面的比较对它无效，所以随附模式下直接拒绝。
+fn is_sqlite_uri(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text.get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("file:"))
+}
+
+/// 打开记忆库。随附模式下 `general.memoryDbPath` 是 SQLite URI（`file:`），或解析到 data.db
+/// 本身（直接、经符号链接或硬链接）时拒绝：那会对 data.db 开第二条不受门控的可写连接、在里面建记忆表。
 /// 打不开或被拒时退回内存库，并登记到 `health`（前端存储告警）——这与今天记忆库打不开时
 /// 的退路相同，且会被明确上报，不是静默的。
 pub fn open_memory_service(
@@ -260,7 +266,13 @@ pub fn open_memory_service(
     mode: EffectiveDbMode,
     health: &StorageHealth,
 ) -> MemoryService {
-    let opened = if mode == EffectiveDbMode::Follower && same_file(memory_db_path, data_db_path) {
+    let opened = if mode == EffectiveDbMode::Follower && is_sqlite_uri(memory_db_path) {
+        Err(
+            "memory db path is a SQLite URI; companion mode only accepts a plain \
+             file path for the memory db"
+                .to_string(),
+        )
+    } else if mode == EffectiveDbMode::Follower && same_file(memory_db_path, data_db_path) {
         Err(format!(
             "memory db path resolves to the main database {}; refusing to open it as the memory db",
             data_db_path.display()

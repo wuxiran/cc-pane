@@ -37,6 +37,8 @@ mod auth_tests;
 #[cfg(test)]
 mod db_read_only_tests;
 #[cfg(test)]
+mod db_write_permit_tests;
+#[cfg(test)]
 mod delivery_tests;
 
 use axum::{

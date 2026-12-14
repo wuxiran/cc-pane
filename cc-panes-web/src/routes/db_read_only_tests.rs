@@ -133,16 +133,18 @@ fn concrete(path: &str) -> String {
         .join("/")
 }
 
-/// 表里每一条 `DbWrite` 路由都真的经过守卫：只读时一律 503，handler 不执行。
+/// 表里每一条 `DbWrite`、`DbCacheRebuild` 路由都真的经过守卫：只读时一律 503，handler 不执行。
 #[tokio::test]
 async fn every_db_write_route_is_rejected_while_read_only() {
     let fx = fixture("every-route");
     let (router, _db) = companion_router(&fx);
     let mut checked = 0;
-    for entry in ROUTE_POLICY
-        .iter()
-        .filter(|entry| entry.class == RouteClass::DbWrite)
-    {
+    for entry in ROUTE_POLICY.iter().filter(|entry| {
+        matches!(
+            entry.class,
+            RouteClass::DbWrite | RouteClass::DbCacheRebuild
+        )
+    }) {
         assert_ne!(entry.method, RouteMethod::Any, "{}", entry.path);
         let uri = concrete(entry.path);
         let (status, body) = send(

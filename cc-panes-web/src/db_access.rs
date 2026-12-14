@@ -7,8 +7,13 @@
 //!
 //! 两层之间的竞态（Codex S2 第二轮 #4：预检通过、handler 跑到一半库变只读）用一把
 //! `tokio::sync::RwLock` 消掉：每个 `DbWrite` 请求在整个 handler 期间持有读锁（[`WritePermit`]）；
-//! 权限切换（改 `query_only`、改缓存状态）要拿写锁，也就是**等在途的写请求全部结束**。
+//! 把连接切成 `query_only` 要拿写锁，也就是**等在途的写请求全部结束**。
 //! 所以一个已放行的写请求从头到尾看到的都是可写的连接。
+//!
+//! 「待只读」（Codex S2b 复审 MUST-FIX 2）：发现库该变只读时，**先**把缓存状态改成只读
+//! 再去等写锁。从这一刻起新的 `DbWrite` 请求直接 503、后台写库任务直接跳过，不会排在
+//! 切换后面；只有已经放行的请求继续用可写连接跑完。缓存（对外的判定）和连接实际状态
+//! （`applied_writable`）因此分开记。
 //!
 //! 状态来源：每 [`REFRESH_INTERVAL`] 重读一次 `MAX(schema_migrations.version)`；缓存为只读时，
 //! 写请求会先当场重查一次，桌面刚迁移完就不用等下一个周期。
@@ -16,6 +21,7 @@
 //! migrate 模式（独立部署、回退开关）是 [`DbAccess::unrestricted`]：不加锁、不门控，行为与 S2b 之前相同。
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +48,8 @@ struct Inner {
     database: Arc<Database>,
     window: RangeInclusive<i64>,
     status: Mutex<FollowerStatus>,
+    /// 连接现在是否真的可写（`query_only = OFF`）。「待只读」期间缓存已是只读、这里还是 `true`。
+    applied_writable: AtomicBool,
     /// 读锁 = 在途的 `DbWrite` 请求；写锁 = 权限切换。
     transition: Arc<RwLock<()>>,
     /// 串行化 refresh，避免两次重查交错写缓存。
@@ -103,6 +111,7 @@ impl DbAccess {
             database,
             window,
             status: Mutex::new(initial),
+            applied_writable: AtomicBool::new(false),
             transition: Arc::new(RwLock::new(())),
             refreshing: tokio::sync::Mutex::new(()),
         });
@@ -135,31 +144,33 @@ impl DbAccess {
 
     /// 重查一次并按需切换权限；不受限时返回 `None`。
     ///
-    /// 权限有变化时先拿写锁（等在途的 `DbWrite` 请求结束），在锁内再查一次再套用。
+    /// 要变只读时先发布「待只读」（缓存立即改为只读），再拿写锁（等在途的 `DbWrite` 请求
+    /// 结束），在锁内再查一次再套用到连接上。
     pub async fn refresh(&self) -> Option<FollowerStatus> {
         let inner = self.inner.clone()?;
         let _serial = inner.refreshing.lock().await;
-        let probed = run_blocking(&inner, Inner::probe).await;
-        if probed.access == inner.cached().access {
-            inner.set_cached(probed);
-            return Some(probed);
-        }
-        let _exclusive = inner.transition.write().await;
-        Some(run_blocking(&inner, |inner| inner.apply(inner.probe())).await)
+        Some(refresh_serialized(&inner, true).await)
     }
 
     /// `DbWrite` 请求的入口：可写时返回许可（handler 结束前不要丢），只读时返回当前状态。
-    /// 缓存为只读时先当场重查一次。
+    ///
+    /// 缓存为只读时当场重查一次（桌面刚迁移完就不用等下一个周期），但**不排队**：
+    /// 别的重查正在进行、或者要等在途写请求结束才能切换时，直接按当前缓存拒绝。
     pub async fn begin_write(&self) -> Result<WritePermit, FollowerStatus> {
         let Some(inner) = self.inner.as_ref() else {
             return Ok(None);
         };
-        let permit = inner.transition.clone().read_owned().await;
-        if inner.cached().access == FollowerAccess::ReadWrite {
-            return Ok(Some(permit));
+        if inner.cached().access != FollowerAccess::ReadWrite {
+            if let Ok(_serial) = inner.refreshing.try_lock() {
+                refresh_serialized(inner, false).await;
+            }
+            let status = inner.cached();
+            if status.access != FollowerAccess::ReadWrite {
+                return Err(status);
+            }
         }
-        drop(permit);
-        self.refresh().await;
+        // 缓存可写时才排读锁；这时若有切换在等写锁，它已经发布了「待只读」，
+        // 拿到锁后的复查会拒绝。
         let permit = inner.transition.clone().read_owned().await;
         let status = inner.cached();
         if status.access == FollowerAccess::ReadWrite {
@@ -200,6 +211,30 @@ impl DbAccess {
     }
 }
 
+/// 调用方持有 `refreshing`。`wait = false` 时不等在途写请求：拿不到写锁就保持当前缓存
+/// （「待只读」照样已发布），留给下一次重查。
+async fn refresh_serialized(inner: &Arc<Inner>, wait: bool) -> FollowerStatus {
+    let probed = run_blocking(inner, Inner::probe).await;
+    let writable = probed.access == FollowerAccess::ReadWrite;
+    if writable == inner.applied_writable.load(Ordering::SeqCst) {
+        inner.set_cached(probed);
+        return probed;
+    }
+    if !writable {
+        // 待只读：新请求、后台任务立刻看到只读；在途请求继续用可写连接跑完。
+        inner.publish(probed);
+    }
+    let _exclusive = if wait {
+        inner.transition.clone().write_owned().await
+    } else {
+        match inner.transition.clone().try_write_owned() {
+            Ok(guard) => guard,
+            Err(_) => return inner.cached(),
+        }
+    };
+    run_blocking(inner, |inner| inner.apply(inner.probe())).await
+}
+
 async fn run_blocking(
     inner: &Arc<Inner>,
     f: impl FnOnce(&Inner) -> FollowerStatus + Send + 'static,
@@ -226,6 +261,20 @@ impl Inner {
 
     fn set_cached(&self, status: FollowerStatus) {
         *self.status.lock().unwrap_or_else(|p| p.into_inner()) = status;
+    }
+
+    /// 改缓存并在访问权限变化时记一条日志。
+    fn publish(&self, status: FollowerStatus) {
+        let previous = self.cached();
+        if previous.access != status.access {
+            info!(
+                from = ?previous.access,
+                to = ?status.access,
+                schema_version = status.schema_version,
+                "cc-panes-web data.db access changed"
+            );
+        }
+        self.set_cached(status);
     }
 
     /// 读版本并按窗口判定（阻塞）。读不出来按 `VerificationFailed` 处理。
@@ -266,21 +315,17 @@ impl Inner {
     /// 或者还在构造期（没有任何请求）。`query_only` 设不上时按只读处理并再尝试关死。
     fn apply(&self, mut status: FollowerStatus) -> FollowerStatus {
         let writable = status.access == FollowerAccess::ReadWrite;
-        if let Err(error) = self.database.set_query_only(!writable) {
-            warn!(err = %error, writable, "Failed to switch data.db query_only; treating it as read-only");
-            let _ = self.database.set_query_only(true);
-            status.access = FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed);
+        match self.database.set_query_only(!writable) {
+            Ok(()) => self.applied_writable.store(writable, Ordering::SeqCst),
+            Err(error) => {
+                warn!(err = %error, writable, "Failed to switch data.db query_only; treating it as read-only");
+                // 关不死时按「可能仍可写」记，下次重查会再试。
+                let closed = self.database.set_query_only(true).is_ok();
+                self.applied_writable.store(!closed, Ordering::SeqCst);
+                status.access = FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed);
+            }
         }
-        let previous = self.cached();
-        if previous.access != status.access {
-            info!(
-                from = ?previous.access,
-                to = ?status.access,
-                schema_version = status.schema_version,
-                "cc-panes-web data.db access changed"
-            );
-        }
-        self.set_cached(status);
+        self.publish(status);
         status
     }
 }

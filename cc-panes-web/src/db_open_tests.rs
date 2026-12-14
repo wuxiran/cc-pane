@@ -96,6 +96,8 @@ fn migrate_mode_is_the_old_behaviour() {
     assert_eq!(max_version(&fx.path), LATEST_SCHEMA_VERSION, "migrated");
 }
 
+/// WSL 只在 Linux 上存在；`/mnt/c/...` 在 Windows 上不是绝对路径，会先撞上相对路径检查。
+#[cfg(unix)]
 #[test]
 fn companion_mode_refuses_drvfs_under_wsl() {
     let path = PathBuf::from("/mnt/c/Users/me/.cc-panes/data.db");
@@ -203,6 +205,43 @@ fn memory_db_aliasing_data_db_falls_back_loudly_in_companion_mode() {
         &health,
     );
     assert!(!health.is_degraded());
+}
+
+fn memory_table_count(path: &Path) -> i64 {
+    Database::open_companion(path)
+        .expect("inspect")
+        .connection()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'memories%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count")
+}
+
+/// Codex S2b 复审 MUST-FIX 1：`MemoryDatabase::new` 开着 SQLite URI 解析，`file:` URI 能绕过
+/// 文件系统层面的同文件比较，对 data.db 开第二条不受门控的连接、在里面建记忆表。
+#[test]
+fn memory_db_sqlite_uri_is_refused_in_companion_mode() {
+    let fx = DesktopDb::new("memory-uri");
+    assert_eq!(memory_table_count(&fx.path), 0);
+    let uris = [
+        format!("file:{}", fx.path.display()),
+        format!("file:{}?mode=rw", fx.path.display()),
+        format!("FILE:{}", fx.path.display()),
+    ];
+    for uri in &uris {
+        let health = StorageHealth::new();
+        let _memory =
+            open_memory_service(Path::new(uri), &fx.path, EffectiveDbMode::Follower, &health);
+        assert!(health.is_degraded(), "{uri} refused and reported");
+    }
+    assert_eq!(
+        memory_table_count(&fx.path),
+        0,
+        "no memory tables in data.db"
+    );
 }
 
 #[test]

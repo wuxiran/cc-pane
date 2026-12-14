@@ -69,7 +69,16 @@ async fn read_only_transition_waits_for_in_flight_writes() {
         !opened.database.query_only().expect("query_only"),
         "connection stays writable for the in-flight request"
     );
-    assert_eq!(access_of(&opened), FollowerAccess::ReadWrite);
+    // 「待只读」已发布：新请求、后台任务立刻看到只读，不排在切换后面。
+    assert_eq!(
+        access_of(&opened),
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
+    );
+    assert!(!opened.access.background_gate()());
+    let rejected = tokio::time::timeout(Duration::from_secs(1), opened.access.begin_write())
+        .await
+        .expect("begin_write does not queue behind the transition");
+    assert!(rejected.is_err());
 
     drop(permit);
     let status = tokio::time::timeout(Duration::from_secs(5), refresh)
@@ -83,6 +92,40 @@ async fn read_only_transition_waits_for_in_flight_writes() {
     );
     assert!(opened.database.query_only().expect("query_only"));
     assert!(opened.access.begin_write().await.is_err());
+}
+
+/// 切换在等写锁时被取消（重查任务被丢弃）：「待只读」留在缓存里，但连接还可写。
+/// 下一次重查必须按连接的实际状态补上 `query_only`，不能因为缓存已是只读就跳过。
+#[tokio::test]
+async fn abandoned_transition_is_completed_by_the_next_refresh() {
+    let fx = DesktopDb::new("abandoned");
+    let opened = open(&fx);
+    let permit = opened.access.begin_write().await.expect("writable");
+    set_version(&fx.path, LATEST_SCHEMA_VERSION + 1);
+    let access = opened.access.clone();
+    let refresh = tokio::spawn(async move { access.refresh().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    refresh.abort();
+    let _ = refresh.await;
+    assert_eq!(
+        access_of(&opened),
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
+    );
+    assert!(!opened.database.query_only().expect("query_only"));
+
+    drop(permit);
+    let status = tokio::time::timeout(Duration::from_secs(5), opened.access.refresh())
+        .await
+        .expect("refresh")
+        .expect("restricted");
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
+    );
+    assert!(
+        opened.database.query_only().expect("query_only"),
+        "query_only applied"
+    );
 }
 
 #[tokio::test]
