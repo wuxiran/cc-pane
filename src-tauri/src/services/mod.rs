@@ -36,7 +36,7 @@ pub mod performance_recorder;
 mod pi_rpc_event_bridge;
 pub(crate) mod process_guard;
 pub mod provider_export_routes;
-pub(crate) mod rest_rate_limit;
+pub(crate) use cc_panes_orchestrator::rest_rate_limit;
 mod resume_binding_service;
 pub(crate) mod screenshot_events;
 pub mod screenshot_overlay;

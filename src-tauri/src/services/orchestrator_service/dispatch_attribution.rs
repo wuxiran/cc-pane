@@ -12,22 +12,8 @@ use crate::services::automation_service::AUTOMATION_CHAT_PREFIX;
 use crate::services::bot_service::BOT_CHAT_PREFIX;
 use cc_panes_core::models::{TaskDispatchEnvelope, TaskDispatchMode, TaskDispatchOrigin};
 
-/// 重派（重试）时从旧信封带过来的归属；这类派发没有调用方身份。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct InheritedAttribution {
-    pub(super) parent_chat_id: Option<String>,
-    pub(super) parent_title: Option<String>,
-}
-
-impl InheritedAttribution {
-    pub(super) fn from_envelope(envelope: &TaskDispatchEnvelope) -> Option<Self> {
-        let inherited = Self {
-            parent_chat_id: envelope.parent_chat_id.clone(),
-            parent_title: envelope.parent_title.clone(),
-        };
-        (inherited != Self::default()).then_some(inherited)
-    }
-}
+// `InheritedAttribution` 在 `cc_panes_orchestrator::dispatch_attribution`（docs/123 S6）。
+pub(super) use cc_panes_orchestrator::dispatch_attribution::InheritedAttribution;
 
 /// 本次 MCP 调用的调用方。
 #[derive(Debug, Clone, Default)]

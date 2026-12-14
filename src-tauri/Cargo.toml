@@ -20,6 +20,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 cc-panes-api = { path = "../cc-panes-api" }
 cc-panes-core = { path = "../cc-panes-core" }
+# docs/123 S6：编排的宿主无关部分（MCP 参数、REST 鉴权原语、拆分护栏扫描器……）。
+cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 cc-memory = { path = "../cc-memory" }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
 cc-notify = { path = "../cc-notify" }
@@ -113,6 +115,8 @@ tower = "0.5"
 # 两者都已在 Cargo.lock 中（proc-macro 依赖链），不引入新包。
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+# 扫描器本体在 cc-panes-orchestrator（docs/123 S6），测试构建打开它的 guard-scan。
+cc-panes-orchestrator = { path = "../cc-panes-orchestrator", features = ["guard-scan"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.38.2"
