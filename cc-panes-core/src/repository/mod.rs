@@ -33,6 +33,7 @@ pub use runner_repo::RunnerRepository;
 pub use session_index_repo::SessionIndexRepository;
 pub use session_restore_repo::SessionRestoreRepository;
 pub use spec_repo::SpecRepository;
+pub(crate) use task_binding_repo::BindingTx;
 pub use task_binding_repo::TaskBindingRepository;
 pub use task_queue_repository::TaskQueueRepository;
 pub use todo_repo::TodoRepository;

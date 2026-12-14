@@ -1,6 +1,6 @@
 use crate::models::task_binding::*;
 use crate::repository::Database;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 use tracing::{error, warn};
 
@@ -9,6 +9,10 @@ mod query_snapshot;
 
 #[path = "task_completion_repo.rs"]
 mod completion;
+
+#[path = "task_binding_write_tx.rs"]
+mod write_tx;
+pub(crate) use write_tx::BindingTx;
 
 #[cfg(test)]
 #[path = "task_binding_query_tests.rs"]
@@ -36,6 +40,10 @@ impl TaskBindingRepository {
     /// 插入新 TaskBinding
     pub fn insert(&self, binding: &TaskBinding) -> Result<(), String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::insert_on(&conn, binding)
+    }
+
+    fn insert_on(conn: &Connection, binding: &TaskBinding) -> Result<(), String> {
         let metadata = Self::metadata_to_text(&binding.metadata)?;
         conn.execute(
             "INSERT INTO task_bindings (
@@ -83,6 +91,10 @@ impl TaskBindingRepository {
     /// 获取单个 TaskBinding
     pub fn get(&self, id: &str) -> Result<Option<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::get_on(&conn, id)
+    }
+
+    fn get_on(conn: &Connection, id: &str) -> Result<Option<TaskBinding>, String> {
         let sql = format!("SELECT {SELECT_FIELDS} FROM task_bindings WHERE id = ?1");
         conn.query_row(&sql, params![id], Self::row_to_binding)
             .optional()
@@ -92,6 +104,13 @@ impl TaskBindingRepository {
     /// 根据 session_id 查找 TaskBinding
     pub fn find_by_session_id(&self, session_id: &str) -> Result<Option<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::find_by_session_id_on(&conn, session_id)
+    }
+
+    fn find_by_session_id_on(
+        conn: &Connection,
+        session_id: &str,
+    ) -> Result<Option<TaskBinding>, String> {
         let sql = format!(
             "SELECT {SELECT_FIELDS}
              FROM task_bindings
@@ -167,6 +186,14 @@ impl TaskBindingRepository {
         project_path: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::find_leader_by_plan_on(&conn, normalized_plan_path, project_path)
+    }
+
+    fn find_leader_by_plan_on(
+        conn: &Connection,
+        normalized_plan_path: &str,
+        project_path: Option<&str>,
+    ) -> Result<Option<TaskBinding>, String> {
         let sql = if project_path.is_some() {
             format!(
                 "SELECT {SELECT_FIELDS}
@@ -228,6 +255,15 @@ impl TaskBindingRepository {
         resume_id: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::find_worker_for_registration_on(&conn, parent_id, session_id, resume_id)
+    }
+
+    fn find_worker_for_registration_on(
+        conn: &Connection,
+        parent_id: &str,
+        session_id: &str,
+        resume_id: Option<&str>,
+    ) -> Result<Option<TaskBinding>, String> {
         if let Some(resume_id) = resume_id.filter(|value| !value.trim().is_empty()) {
             let sql = format!(
                 "SELECT {SELECT_FIELDS}
@@ -270,7 +306,28 @@ impl TaskBindingRepository {
         reset_result: bool,
     ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::update_on(&conn, id, req, reset_result, None)
+    }
 
+    /// Update only while the row still has `expected` status: a conditional write
+    /// for callers that decided on the change from an earlier read (docs/123 S3).
+    pub fn update_if_status(
+        &self,
+        id: &str,
+        expected: &TaskBindingStatus,
+        req: &UpdateTaskBindingRequest,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::update_on(&conn, id, req, false, Some(expected))
+    }
+
+    fn update_on(
+        conn: &Connection,
+        id: &str,
+        req: &UpdateTaskBindingRequest,
+        reset_result: bool,
+        expected_status: Option<&TaskBindingStatus>,
+    ) -> Result<bool, String> {
         let mut sets: Vec<String> = Vec::new();
         let mut report_changes: Vec<String> = Vec::new();
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -353,12 +410,16 @@ impl TaskBindingRepository {
         values.push(Box::new(now));
         idx += 1;
 
-        let sql = format!(
+        let mut sql = format!(
             "UPDATE task_bindings SET {} WHERE id = ?{}",
             sets.join(", "),
             idx
         );
         values.push(Box::new(id.to_string()));
+        if let Some(expected) = expected_status {
+            sql.push_str(&format!(" AND status = ?{}", idx + 1));
+            values.push(Box::new(expected.as_str().to_string()));
+        }
 
         let params: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
         let affected = conn.execute(&sql, params.as_slice()).map_err(|e| {

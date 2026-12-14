@@ -1,5 +1,6 @@
 use crate::events::EventEmitter;
 use crate::models::task_binding::*;
+use crate::repository::BindingTx;
 use crate::repository::TaskBindingRepository;
 use crate::utils::error::{AppError, AppResult};
 use std::collections::HashMap;
@@ -18,12 +19,18 @@ mod leader_tests;
 #[path = "task_binding_rmw_tests.rs"]
 mod rmw_tests;
 
+#[cfg(test)]
+#[path = "task_binding_xproc_tests.rs"]
+mod xproc_tests;
+
 /// TaskBinding 业务逻辑层
 pub struct TaskBindingService {
     repo: Arc<TaskBindingRepository>,
     emitter: parking_lot::RwLock<Option<Arc<dyn EventEmitter>>>,
-    /// 串行化 "读旧状态 + 更新" 这对操作（见 update_returning_previous_status）
-    update_lock: std::sync::Mutex<()>,
+    /// 只保证本进程内事件 / 观察者的发出顺序与提交顺序一致。读改写的正确性
+    /// （旧值、只通知一次、report revision）由 `TaskBindingRepository::write_tx`
+    /// 的 SQL 事务保证，跨进程同样成立（docs/123 S3），不依赖这把锁。
+    publish_order: std::sync::Mutex<()>,
     /// 子任务进入终态时的观察者（多阶段工作流驱动器用来唤醒，docs/114）。
     /// 覆盖所有写入路径（MCP / 终端退出 / UI）；回调只能做非阻塞的投递。
     terminal_observer: parking_lot::RwLock<Option<TerminalObserver>>,
@@ -39,7 +46,7 @@ impl TaskBindingService {
         Self {
             repo,
             emitter: parking_lot::RwLock::new(None),
-            update_lock: std::sync::Mutex::new(()),
+            publish_order: std::sync::Mutex::new(()),
             terminal_observer: parking_lot::RwLock::new(None),
             unreported_exit_observers: parking_lot::RwLock::new(HashMap::new()),
         }
@@ -76,58 +83,25 @@ impl TaskBindingService {
 
     /// 创建 TaskBinding
     pub fn create(&self, req: CreateTaskBindingRequest) -> AppResult<TaskBinding> {
-        self.create_with_emit(req, true)
+        let binding = new_binding(req)?;
+        self.repo.insert(&binding)?;
+        self.emit_changed(TaskBindingChangeOp::Create, &binding.id, Some(&binding));
+        Ok(binding)
     }
 
-    fn create_with_emit(
-        &self,
-        req: CreateTaskBindingRequest,
-        emit: bool,
-    ) -> AppResult<TaskBinding> {
-        debug!("svc::create_task_binding");
-        let title = req.title.trim().to_string();
-        if title.is_empty() {
-            return Err(AppError::from("TaskBinding title cannot be empty"));
-        }
+    /// Hold while writing and publishing, so this process emits in commit order.
+    fn publish_order_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publish_order
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
 
-        let plan_path = clean_optional(req.plan_path);
-        let normalized_plan_path = clean_optional(req.normalized_plan_path)
-            .or_else(|| plan_path.as_deref().map(normalize_plan_path));
-
-        let now = chrono::Utc::now().to_rfc3339();
-        let binding = TaskBinding {
-            id: uuid::Uuid::new_v4().to_string(),
-            title,
-            role: req.role.unwrap_or(TaskBindingRole::Task),
-            parent_id: clean_optional(req.parent_id),
-            plan_path,
-            normalized_plan_path,
-            prompt: req.prompt,
-            session_id: clean_optional(req.session_id),
-            resume_id: clean_optional(req.resume_id),
-            pane_id: clean_optional(req.pane_id),
-            tab_id: clean_optional(req.tab_id),
-            todo_id: clean_optional(req.todo_id),
-            project_path: req.project_path,
-            workspace_name: clean_optional(req.workspace_name),
-            cli_tool: clean_optional(req.cli_tool).unwrap_or_else(|| "claude".to_string()),
-            status: TaskBindingStatus::Pending,
-            report_revision: 0,
-            progress: 0,
-            completion_summary: None,
-            exit_code: None,
-            sort_order: 0,
-            worker_kind: clean_optional(req.worker_kind),
-            metadata: req.metadata,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-
-        self.repo.insert(&binding)?;
+    /// Events and observers for a committed update. Never call inside `write_tx`.
+    fn publish_update(&self, binding: &TaskBinding, emit: bool) {
         if emit {
-            self.emit_changed(TaskBindingChangeOp::Create, &binding.id, Some(&binding));
+            self.emit_changed(TaskBindingChangeOp::Update, &binding.id, Some(binding));
         }
-        Ok(binding)
+        self.notify_terminal_observer(binding);
     }
 
     pub(crate) fn completion_repository(&self) -> &TaskBindingRepository {
@@ -179,48 +153,57 @@ impl TaskBindingService {
             return Ok(None);
         }
 
-        let _guard = self.update_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(existing) = self.repo.find_by_session_id(session_id)? else {
-            return Ok(None);
-        };
+        let guard = self.publish_order_guard();
+        // Lookup, decision and write share one transaction, so only the writer that
+        // actually flips the binding to failed reports it (docs/123 S3).
+        let outcome = self.repo.write_tx(|tx| {
+            let Some(existing) = tx.find_by_session_id(session_id)? else {
+                return Ok(None);
+            };
 
-        let completed_by_worker = existing.status == TaskBindingStatus::Completed
-            && existing
-                .completion_summary
-                .as_deref()
-                .is_some_and(|summary| !summary.trim().is_empty());
-        let status = (!completed_by_worker && existing.status != TaskBindingStatus::Failed)
-            .then_some(TaskBindingStatus::Failed);
-        // `session-killed` has no process status and uses -1 as a sentinel.
-        // It may arrive after the real `terminal-exit`; never let that
-        // unknown value erase a code that was already observed.
-        let should_update_exit_code = match existing.exit_code {
-            Some(current) if exit_code == -1 && current != -1 => false,
-            Some(current) => current != exit_code,
-            None => true,
-        };
-        let exit_code = should_update_exit_code.then_some(exit_code);
+            let completed_by_worker = existing.status == TaskBindingStatus::Completed
+                && existing
+                    .completion_summary
+                    .as_deref()
+                    .is_some_and(|summary| !summary.trim().is_empty());
+            let status = (!completed_by_worker && existing.status != TaskBindingStatus::Failed)
+                .then_some(TaskBindingStatus::Failed);
+            // `session-killed` has no process status and uses -1 as a sentinel.
+            // It may arrive after the real `terminal-exit`; never let that
+            // unknown value erase a code that was already observed.
+            let should_update_exit_code = match existing.exit_code {
+                Some(current) if exit_code == -1 && current != -1 => false,
+                Some(current) => current != exit_code,
+                None => true,
+            };
+            let exit_code = should_update_exit_code.then_some(exit_code);
 
-        if status.is_none() && exit_code.is_none() {
-            return Ok(Some(existing));
-        }
+            if status.is_none() && exit_code.is_none() {
+                return Ok(Some((existing, None)));
+            }
 
-        let flipped_to_failed = status.is_some();
-        let was_in_progress = !matches!(
-            existing.status,
-            TaskBindingStatus::Completed | TaskBindingStatus::Failed
-        );
-        let binding = self.update_with_emit(
-            &existing.id,
-            UpdateTaskBindingRequest {
+            let flipped_to_failed = status.is_some();
+            let was_in_progress = !matches!(
+                existing.status,
+                TaskBindingStatus::Completed | TaskBindingStatus::Failed
+            );
+            let request = prepare_update(UpdateTaskBindingRequest {
                 status,
                 exit_code,
                 ..Default::default()
-            },
-            true,
-        )?;
-        drop(_guard);
-        if was_in_progress && flipped_to_failed && binding.parent_id.is_some() {
+            })?;
+            let binding = write_update(tx, &existing.id, &request, false)?;
+            Ok(Some((binding, Some(was_in_progress && flipped_to_failed))))
+        })?;
+        let Some((binding, written)) = outcome else {
+            return Ok(None);
+        };
+        let Some(unreported) = written else {
+            return Ok(Some(binding));
+        };
+        self.publish_update(&binding, true);
+        drop(guard);
+        if unreported && binding.parent_id.is_some() {
             let observers: Vec<_> = self
                 .unreported_exit_observers
                 .read()
@@ -236,100 +219,65 @@ impl TaskBindingService {
 
     /// 更新 TaskBinding
     pub fn update(&self, id: &str, req: UpdateTaskBindingRequest) -> AppResult<TaskBinding> {
-        self.update_with_emit(id, req, true)
+        let req = prepare_update(req)?;
+        let binding = self.repo.write_tx(|tx| write_update(tx, id, &req, false))?;
+        self.publish_update(&binding, true);
+        Ok(binding)
     }
 
     /// 原子更新并返回更新前的 status。
     ///
     /// 用于 leader 终态通知去重：调用方若"先 get 旧状态、再 update"，两个并发
     /// 更新会都读到同一个非终态旧值、都判定为"跃迁到终态"而重复通知 leader。
-    /// 这里用 update_lock 串行化 read-old + update，保证第二个调用读到的旧状态
-    /// 已是第一个写入的新值。
+    /// 这里在同一个 `BEGIN IMMEDIATE` 事务里读旧值并写新值，第二个调用（无论在
+    /// 哪个进程）读到的旧状态已是第一个提交的新值（docs/123 S3）。
     pub fn update_returning_previous_status(
         &self,
         id: &str,
         req: UpdateTaskBindingRequest,
     ) -> AppResult<(Option<TaskBindingStatus>, TaskBinding)> {
-        let _guard = self.update_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let old_status = self.repo.get(id)?.map(|binding| binding.status);
-        let binding = self.update_with_emit(id, req, true)?;
+        let req = prepare_update(req)?;
+        let _guard = self.publish_order_guard();
+        let (old_status, binding) = self.repo.write_tx(|tx| {
+            let old_status = tx.get(id)?.map(|binding| binding.status);
+            Ok((old_status, write_update(tx, id, &req, false)?))
+        })?;
+        self.publish_update(&binding, true);
         Ok((old_status, binding))
     }
 
-    /// Keep report-version comparison atomic for concurrent completion updates.
+    /// Keep report-version comparison atomic for concurrent completion updates,
+    /// across processes: the previous revision and the returned row come from the
+    /// same write transaction (docs/123 S3).
     pub fn update_returning_previous_report_revision(
         &self,
         id: &str,
         req: UpdateTaskBindingRequest,
     ) -> AppResult<(Option<i64>, TaskBinding)> {
-        let _guard = self
-            .update_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let previous = self.repo.get(id)?.map(|binding| binding.report_revision);
-        let binding = self.update_with_emit(id, req, true)?;
+        let req = prepare_update(req)?;
+        let _guard = self.publish_order_guard();
+        let (previous, binding) = self.repo.write_tx(|tx| {
+            let previous = tx.get(id)?.map(|binding| binding.report_revision);
+            Ok((previous, write_update(tx, id, &req, false)?))
+        })?;
+        self.publish_update(&binding, true);
         Ok((previous, binding))
-    }
-
-    fn update_with_emit(
-        &self,
-        id: &str,
-        req: UpdateTaskBindingRequest,
-        emit: bool,
-    ) -> AppResult<TaskBinding> {
-        self.update_with_result_reset(id, req, emit, false)
-    }
-
-    fn update_with_result_reset(
-        &self,
-        id: &str,
-        mut req: UpdateTaskBindingRequest,
-        emit: bool,
-        reset_result: bool,
-    ) -> AppResult<TaskBinding> {
-        debug!("svc::update_task_binding");
-        if let Some(ref title) = req.title {
-            if title.trim().is_empty() {
-                return Err(AppError::from("TaskBinding title cannot be empty"));
-            }
-        }
-
-        // 验证 progress 范围
-        if let Some(progress) = req.progress {
-            if !(0..=100).contains(&progress) {
-                return Err(AppError::from("Progress must be between 0 and 100"));
-            }
-        }
-
-        if req.normalized_plan_path.is_none() {
-            req.normalized_plan_path = req.plan_path.as_deref().map(normalize_plan_path);
-        }
-
-        self.repo.update_with_result_reset(id, &req, reset_result)?;
-        let binding = self
-            .get(id)?
-            .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
-        if emit {
-            self.emit_changed(TaskBindingChangeOp::Update, id, Some(&binding));
-        }
-        self.notify_terminal_observer(&binding);
-        Ok(binding)
     }
 
     /// JSON merge-patch style update. Only `metadata` is deeply merged; other
     /// fields follow UpdateTaskBindingRequest's existing "present means update"
     /// semantics.
     pub fn update_patch(&self, id: &str, patch: serde_json::Value) -> AppResult<TaskBinding> {
-        let _guard = self.update_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self
-            .repo
-            .get(id)?
-            .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
-        let mut req = task_binding_patch_to_update_request(&existing, patch)?;
-        if req.normalized_plan_path.is_none() {
-            req.normalized_plan_path = req.plan_path.as_deref().map(normalize_plan_path);
-        }
-        self.update_with_emit(id, req, true)
+        let _guard = self.publish_order_guard();
+        let binding = self.repo.write_tx(|tx| {
+            let existing = tx
+                .get(id)?
+                .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
+            let req = prepare_update(task_binding_patch_to_update_request(&existing, patch)?)?;
+            write_update(tx, id, &req, false)
+        })?;
+        self.publish_update(&binding, true);
+        Ok(binding)
     }
 
     /// Atomically append an item to a metadata array while preserving the
@@ -352,41 +300,20 @@ impl TaskBindingService {
             ));
         }
 
-        let _guard = self.update_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self
-            .repo
-            .get(id)?
-            .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
-        let mut metadata = existing
-            .metadata
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-        if !metadata.is_object() {
-            metadata = serde_json::Value::Object(serde_json::Map::new());
-        }
-        let items = metadata
-            .as_object_mut()
-            .expect("metadata was normalized to an object")
-            .entry(key.to_string())
-            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-        if !items.is_array() {
-            *items = serde_json::Value::Array(Vec::new());
-        }
-        let items = items
-            .as_array_mut()
-            .expect("metadata field was normalized to an array");
-        items.push(item);
-        if items.len() > max_items {
-            items.drain(..items.len() - max_items);
-        }
-
-        self.update_with_emit(
-            id,
-            UpdateTaskBindingRequest {
+        let _guard = self.publish_order_guard();
+        let binding = self.repo.write_tx(|tx| {
+            let existing = tx
+                .get(id)?
+                .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))?;
+            let metadata = append_metadata_item(existing.metadata, key, item, max_items);
+            let req = prepare_update(UpdateTaskBindingRequest {
                 metadata: Some(metadata),
                 ..Default::default()
-            },
-            true,
-        )
+            })?;
+            write_update(tx, id, &req, false)
+        })?;
+        self.publish_update(&binding, true);
+        Ok(binding)
     }
 
     /// 删除 TaskBinding
@@ -436,20 +363,19 @@ impl TaskBindingService {
             )
         })?;
 
-        // Serialize registration with terminal-exit reconciliation so an old session
-        // cannot mark the replacement leader failed between lookup and rebinding.
-        let _guard = self.update_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = self
-            .repo
-            .find_leader_by_plan(&normalized_plan_path, Some(&project_path))?
-        {
-            let reset_result = matches!(
-                existing.status,
-                TaskBindingStatus::Completed | TaskBindingStatus::Failed
-            ) || existing.session_id.as_deref() != Some(session_id.as_str());
-            let binding = self.update_with_result_reset(
-                &existing.id,
-                UpdateTaskBindingRequest {
+        // Lookup and rebinding share one transaction, so an old session's terminal
+        // exit (in this or another process) cannot mark the replacement leader
+        // failed between them, and two registrations cannot both create a leader.
+        let _guard = self.publish_order_guard();
+        let binding = self.repo.write_tx(|tx| {
+            if let Some(existing) =
+                tx.find_leader_by_plan(&normalized_plan_path, Some(&project_path))?
+            {
+                let reset_result = matches!(
+                    existing.status,
+                    TaskBindingStatus::Completed | TaskBindingStatus::Failed
+                ) || existing.session_id.as_deref() != Some(session_id.as_str());
+                let request = prepare_update(UpdateTaskBindingRequest {
                     title: req.title,
                     role: Some(TaskBindingRole::Leader),
                     plan_path: Some(plan_path),
@@ -462,20 +388,14 @@ impl TaskBindingService {
                     status: Some(TaskBindingStatus::Running),
                     metadata: req.metadata,
                     ..Default::default()
-                },
-                false,
-                reset_result,
-            )?;
-            // fix(M1) review: register 中间 update 静默，只发最终 Register 事件。
-            self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
-            return Ok(binding);
-        }
+                })?;
+                return write_update(tx, &existing.id, &request, reset_result);
+            }
 
-        let title = req
-            .title
-            .unwrap_or_else(|| format!("Plan: {}", plan_file_name(&plan_path)));
-        let created = self.create_with_emit(
-            CreateTaskBindingRequest {
+            let title = req
+                .title
+                .unwrap_or_else(|| format!("Plan: {}", plan_file_name(&plan_path)));
+            let created = new_binding(CreateTaskBindingRequest {
                 title,
                 role: Some(TaskBindingRole::Leader),
                 parent_id: None,
@@ -492,18 +412,12 @@ impl TaskBindingService {
                 cli_tool: req.cli_tool.or_else(|| Some("claude".to_string())),
                 worker_kind: None,
                 metadata: req.metadata,
-            },
-            false,
-        )?;
-        let binding = self.update_with_emit(
-            &created.id,
-            UpdateTaskBindingRequest {
-                status: Some(TaskBindingStatus::Running),
-                ..Default::default()
-            },
-            false,
-        )?;
-        // fix(M1) review: register create/update 静默，只发最终 Register 事件。
+            })?;
+            tx.insert(&created)?;
+            write_update(tx, &created.id, &running(), false)
+        })?;
+        // fix(M1) review: register 的 create / update 静默，只发最终 Register 事件。
+        self.publish_update(&binding, false);
         self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
         Ok(binding)
     }
@@ -526,14 +440,13 @@ impl TaskBindingService {
         let title = req.title.unwrap_or_else(|| format!("Worker: {}", cli_tool));
         let worker_kind = normalize_worker_kind(req.worker_kind);
 
-        if let Some(existing) = self.repo.find_worker_for_registration(
-            &leader.id,
-            &req.session_id,
-            req.resume_id.as_deref(),
-        )? {
-            let binding = self.update_with_emit(
-                &existing.id,
-                UpdateTaskBindingRequest {
+        let binding = self.repo.write_tx(|tx| {
+            if let Some(existing) = tx.find_worker_for_registration(
+                &leader.id,
+                &req.session_id,
+                req.resume_id.as_deref(),
+            )? {
+                let request = prepare_update(UpdateTaskBindingRequest {
                     title: Some(title),
                     role: Some(TaskBindingRole::Worker),
                     parent_id: Some(leader.id),
@@ -548,16 +461,11 @@ impl TaskBindingService {
                     worker_kind: worker_kind.clone(),
                     metadata: req.metadata,
                     ..Default::default()
-                },
-                false,
-            )?;
-            // fix(M1) review: worker register 中间 update 静默，只发最终 Register 事件。
-            self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
-            return Ok(binding);
-        }
+                })?;
+                return write_update(tx, &existing.id, &request, false);
+            }
 
-        let created = self.create_with_emit(
-            CreateTaskBindingRequest {
+            let created = new_binding(CreateTaskBindingRequest {
                 title,
                 role: Some(TaskBindingRole::Worker),
                 parent_id: Some(leader.id),
@@ -574,18 +482,12 @@ impl TaskBindingService {
                 cli_tool: Some(cli_tool),
                 worker_kind,
                 metadata: req.metadata,
-            },
-            false,
-        )?;
-        let binding = self.update_with_emit(
-            &created.id,
-            UpdateTaskBindingRequest {
-                status: Some(TaskBindingStatus::Running),
-                ..Default::default()
-            },
-            false,
-        )?;
-        // fix(M1) review: worker register create/update 静默，只发最终 Register 事件。
+            })?;
+            tx.insert(&created)?;
+            write_update(tx, &created.id, &running(), false)
+        })?;
+        // fix(M1) review: worker register 的 create / update 静默，只发最终 Register 事件。
+        self.publish_update(&binding, false);
         self.emit_changed(TaskBindingChangeOp::Register, &binding.id, Some(&binding));
         Ok(binding)
     }
@@ -646,10 +548,13 @@ impl TaskBindingService {
                 continue;
             }
 
+            // Conditional on the status read above, so a result another writer stored
+            // meanwhile is never overwritten with `waiting` (docs/123 S3).
             if binding.role == TaskBindingRole::Worker
                 && binding.status == TaskBindingStatus::Running
-                && self.repo.update(
+                && self.repo.update_if_status(
                     &binding.id,
+                    &TaskBindingStatus::Running,
                     &UpdateTaskBindingRequest {
                         status: Some(TaskBindingStatus::Waiting),
                         ..Default::default()
@@ -805,6 +710,119 @@ fn entry_from_binding(
         created_at: binding.created_at,
         updated_at: binding.updated_at,
     }
+}
+
+fn running() -> UpdateTaskBindingRequest {
+    UpdateTaskBindingRequest {
+        status: Some(TaskBindingStatus::Running),
+        ..Default::default()
+    }
+}
+
+/// Validate an update request and fill derived fields; pure, no DB access.
+fn prepare_update(mut req: UpdateTaskBindingRequest) -> AppResult<UpdateTaskBindingRequest> {
+    debug!("svc::update_task_binding");
+    if let Some(ref title) = req.title {
+        if title.trim().is_empty() {
+            return Err(AppError::from("TaskBinding title cannot be empty"));
+        }
+    }
+
+    // 验证 progress 范围
+    if let Some(progress) = req.progress {
+        if !(0..=100).contains(&progress) {
+            return Err(AppError::from("Progress must be between 0 and 100"));
+        }
+    }
+
+    if req.normalized_plan_path.is_none() {
+        req.normalized_plan_path = req.plan_path.as_deref().map(normalize_plan_path);
+    }
+    Ok(req)
+}
+
+/// Write a prepared update and read the row back inside the same transaction, so
+/// the returned binding is exactly what this writer committed.
+fn write_update(
+    tx: &BindingTx<'_>,
+    id: &str,
+    req: &UpdateTaskBindingRequest,
+    reset_result: bool,
+) -> AppResult<TaskBinding> {
+    tx.update_with_result_reset(id, req, reset_result)?;
+    tx.get(id)?
+        .ok_or_else(|| AppError::from(format!("TaskBinding '{}' not found", id)))
+}
+
+fn append_metadata_item(
+    metadata: Option<serde_json::Value>,
+    key: &str,
+    item: serde_json::Value,
+    max_items: usize,
+) -> serde_json::Value {
+    let mut metadata =
+        metadata.unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !metadata.is_object() {
+        metadata = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let items = metadata
+        .as_object_mut()
+        .expect("metadata was normalized to an object")
+        .entry(key.to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !items.is_array() {
+        *items = serde_json::Value::Array(Vec::new());
+    }
+    let items = items
+        .as_array_mut()
+        .expect("metadata field was normalized to an array");
+    items.push(item);
+    if items.len() > max_items {
+        items.drain(..items.len() - max_items);
+    }
+    metadata
+}
+
+/// Validate a create request and build the new Pending row (not yet persisted).
+fn new_binding(req: CreateTaskBindingRequest) -> AppResult<TaskBinding> {
+    debug!("svc::create_task_binding");
+    let title = req.title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::from("TaskBinding title cannot be empty"));
+    }
+
+    let plan_path = clean_optional(req.plan_path);
+    let normalized_plan_path = clean_optional(req.normalized_plan_path)
+        .or_else(|| plan_path.as_deref().map(normalize_plan_path));
+
+    let now = chrono::Utc::now().to_rfc3339();
+    Ok(TaskBinding {
+        id: uuid::Uuid::new_v4().to_string(),
+        title,
+        role: req.role.unwrap_or(TaskBindingRole::Task),
+        parent_id: clean_optional(req.parent_id),
+        plan_path,
+        normalized_plan_path,
+        prompt: req.prompt,
+        session_id: clean_optional(req.session_id),
+        resume_id: clean_optional(req.resume_id),
+        pane_id: clean_optional(req.pane_id),
+        tab_id: clean_optional(req.tab_id),
+        todo_id: clean_optional(req.todo_id),
+        project_path: req.project_path,
+        workspace_name: clean_optional(req.workspace_name),
+        cli_tool: clean_optional(req.cli_tool).unwrap_or_else(|| "claude".to_string()),
+        status: TaskBindingStatus::Pending,
+        report_revision: 0,
+        progress: 0,
+        completion_summary: None,
+        exit_code: None,
+        sort_order: 0,
+        worker_kind: clean_optional(req.worker_kind),
+        metadata: req.metadata,
+        created_at: now.clone(),
+        updated_at: now,
+    })
 }
 
 fn clean_optional(value: Option<String>) -> Option<String> {
