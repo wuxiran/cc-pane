@@ -327,6 +327,7 @@ fn spec(surface: LaunchSurface, project: &str, prompt: &str) -> LaunchSpec {
         dispatch_binding_id: None,
         dispatch_task_id: None,
         caller_launch_id: None,
+        launch_fence: None,
     }
 }
 

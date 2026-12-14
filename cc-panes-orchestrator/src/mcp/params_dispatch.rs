@@ -106,6 +106,11 @@ pub struct McpLaunchTaskParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub inherited_attribution: Option<dispatch_attribution::InheritedAttribution>,
+    /// Internal only: the dispatching host's lease fence for a workflow job
+    /// (docs/123 §5.6, S4). Checked before and after the session is created.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub launch_fence: Option<cc_panes_core::services::session_launch::LaunchFence>,
 }
 
 #[cfg(test)]
@@ -130,6 +135,7 @@ mod tests {
             "dispatchOrigin": "workflow", "dispatch_origin": "workflow",
             "inheritedAttribution": { "parentChatId": "c" },
             "inherited_attribution": { "parent_chat_id": "c" },
+            "launchFence": { "epoch": 1 }, "launch_fence": { "epoch": 1 },
         }))
         .unwrap();
         assert_eq!(params.project_path, "/p");
@@ -141,6 +147,7 @@ mod tests {
         assert!(params.inherited_parent_tab_id.is_none());
         assert!(params.dispatch_origin.is_none());
         assert!(params.inherited_attribution.is_none());
+        assert!(params.launch_fence.is_none());
     }
 
     #[test]

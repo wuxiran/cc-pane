@@ -53,6 +53,9 @@ pub struct LaunchSpec {
     pub dispatch_task_id: Option<String>,
     /// MCP only：调用方 MCP URL 上的 `?launchId=`，用来推导父会话。
     pub caller_launch_id: Option<String>,
+    /// MCP 内部（workflow 派发）：派发宿主在 claim 时捕获的租约 fence。管线在建会话前后
+    /// 各查一次（docs/123 §5.6，S4）；None = 不做 fencing（其它所有启动）。
+    pub launch_fence: Option<LaunchFence>,
 }
 
 impl LaunchSpec {
@@ -82,6 +85,14 @@ pub enum LaunchError {
         runtime_notice: Option<String>,
         error: String,
     },
+    /// 租约已不属于派发这次启动的宿主（S4，只在 `leaseEnforce` 打开时出现）。
+    /// `kill_error`：后检失败后关会话出错（会话可能还活着）。
+    Fenced {
+        stage: FenceStage,
+        reason: String,
+        session_id: Option<String>,
+        kill_error: Option<String>,
+    },
 }
 
 impl LaunchError {
@@ -92,9 +103,35 @@ impl LaunchError {
             .unwrap_or_default()
     }
 
+    /// 两个入口共用的 fenced 说明，带 [`LAUNCH_FENCED_MARKER`]（或 kill 失败时的
+    /// [`LAUNCH_FENCED_UNCLEAN_MARKER`]）：派发绑定的 `completion_summary` 就是这段文本，
+    /// Shared 恢复靠标记判断「确定没有会话活着」。
+    fn fenced_detail(
+        stage: &FenceStage,
+        reason: &str,
+        session_id: &Option<String>,
+        kill_error: &Option<String>,
+    ) -> String {
+        match (session_id, kill_error) {
+            (Some(session), Some(error)) => format!(
+                "{LAUNCH_FENCED_UNCLEAN_MARKER} launch fenced {}: {reason}; killing session {session} failed: {error}",
+                stage.as_str()
+            ),
+            (Some(session), None) => format!(
+                "{LAUNCH_FENCED_MARKER} launch fenced {}: {reason}; session {session} killed",
+                stage.as_str()
+            ),
+            (None, _) => format!(
+                "{LAUNCH_FENCED_MARKER} launch fenced {}: {reason}; no session created",
+                stage.as_str()
+            ),
+        }
+    }
+
     pub fn rest_status(&self) -> StatusCode {
         match self {
             LaunchError::CreateSession { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            LaunchError::Fenced { .. } => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -124,6 +161,12 @@ impl LaunchError {
                 Self::runtime_notice_prefix(runtime_notice),
                 error
             ),
+            LaunchError::Fenced {
+                stage,
+                reason,
+                session_id,
+                kill_error,
+            } => Self::fenced_detail(stage, reason, session_id, kill_error),
         }
     }
 
@@ -152,6 +195,15 @@ impl LaunchError {
                 "错误: 创建会话失败: {}{}",
                 Self::runtime_notice_prefix(runtime_notice),
                 error
+            ),
+            LaunchError::Fenced {
+                stage,
+                reason,
+                session_id,
+                kill_error,
+            } => format!(
+                "错误: {}",
+                Self::fenced_detail(stage, reason, session_id, kill_error)
             ),
         }
     }

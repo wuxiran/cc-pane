@@ -44,6 +44,7 @@ impl DesktopLaunchSpec for LaunchSpec {
             dispatch_binding_id: None,
             dispatch_task_id: None,
             caller_launch_id: None,
+            launch_fence: None,
         }
     }
 
@@ -77,6 +78,7 @@ impl DesktopLaunchSpec for LaunchSpec {
             dispatch_binding_id: params.dispatch_binding_id,
             dispatch_task_id: params.dispatch_task_id,
             caller_launch_id,
+            launch_fence: params.launch_fence,
         }
     }
 }

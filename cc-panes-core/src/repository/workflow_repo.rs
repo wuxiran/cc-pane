@@ -14,8 +14,16 @@
 //! live and the task's stage running. [`WorkflowRepository::save_progress`] writes
 //! only real reducer transitions, each conditional on the state the reducer
 //! started from.
+//!
+//! Lease fencing (docs/123 §5.6, route B S4): the `*_fenced` variants take an
+//! optional [`LeaseFence`] and, when one is given, AND [`lease_fence_clause`]
+//! into the same statement, so a host that lost the orchestration lease can no
+//! longer claim, renew, record a receipt or settle. `None` is today's statement.
+//! [`WorkflowRepository::bind_receipt_fenced`] also records the launching host's
+//! epoch and the receipt time (V54) in the same compare-and-set.
 
 use super::Database;
+use crate::models::orchestration_lease::{lease_fence_clause, LeaseFence};
 use crate::models::workflow::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
@@ -49,6 +57,28 @@ pub struct ClaimedTask {
     pub claimed_at: Option<String>,
     /// The child binding recorded before launch, if the launch got that far.
     pub receipt_binding_id: Option<String>,
+    /// Lease epoch of the host that recorded the receipt (V54; `None` for unfenced
+    /// launches and rows written before S4).
+    pub launch_epoch: Option<i64>,
+    /// When the receipt was recorded (V54).
+    pub launch_started_at: Option<String>,
+}
+
+/// SQL condition for an optional fence bound at `?epoch_param` / `?owner_param`:
+/// always true when the epoch parameter is NULL (unfenced), otherwise
+/// [`lease_fence_clause`].
+fn optional_fence(epoch_param: usize, owner_param: usize) -> String {
+    format!(
+        "(?{epoch_param} IS NULL OR {})",
+        lease_fence_clause(epoch_param, owner_param)
+    )
+}
+
+fn fence_params(fence: Option<&LeaseFence>) -> (Option<i64>, Option<&str>) {
+    (
+        fence.map(|fence| fence.epoch),
+        fence.map(|fence| fence.owner_id.as_str()),
+    )
 }
 
 /// SQL condition (params ?1 = workflow id, ?2 = stage index): the workflow is not
@@ -228,17 +258,30 @@ impl WorkflowRepository {
     /// Outbox claim: pending → claimed. Only one caller can win; the winner gets
     /// the new claim generation.
     pub fn claim_task(&self, id: &str, stage_index: u32, key: &str) -> Result<Option<i64>, String> {
+        self.claim_task_fenced(id, stage_index, key, None)
+    }
+
+    /// [`Self::claim_task`] that only lands while `fence` still owns the lease.
+    pub fn claim_task_fenced(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        fence: Option<&LeaseFence>,
+    ) -> Result<Option<i64>, String> {
         let conn = self.db.connection().map_err(err)?;
+        let (epoch, owner) = fence_params(fence);
         conn.query_row(
             &format!(
                 "UPDATE workflow_tasks
                     SET status = 'claimed', claim_generation = claim_generation + 1,
                         claimed_at = ?4, updated_at = ?4
                   WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                    AND status = 'pending' AND {CLAIMABLE}
-                 RETURNING claim_generation"
+                    AND status = 'pending' AND {CLAIMABLE} AND {}
+                 RETURNING claim_generation",
+                optional_fence(5, 6)
             ),
-            params![id, stage_index, key, now()],
+            params![id, stage_index, key, now(), epoch, owner],
             |row| row.get(0),
         )
         .optional()
@@ -255,16 +298,30 @@ impl WorkflowRepository {
         key: &str,
         generation: i64,
     ) -> Result<Option<i64>, String> {
+        self.refresh_claim_fenced(id, stage_index, key, generation, None)
+    }
+
+    /// [`Self::refresh_claim`] that only lands while `fence` still owns the lease.
+    pub fn refresh_claim_fenced(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        fence: Option<&LeaseFence>,
+    ) -> Result<Option<i64>, String> {
         let conn = self.db.connection().map_err(err)?;
+        let (epoch, owner) = fence_params(fence);
         conn.query_row(
             &format!(
                 "UPDATE workflow_tasks
                     SET claim_generation = claim_generation + 1, claimed_at = ?5, updated_at = ?5
                   WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                    AND status = 'claimed' AND claim_generation = ?4 AND {CLAIMABLE}
-                 RETURNING claim_generation"
+                    AND status = 'claimed' AND claim_generation = ?4 AND {CLAIMABLE} AND {}
+                 RETURNING claim_generation",
+                optional_fence(6, 7)
             ),
-            params![id, stage_index, key, generation, now()],
+            params![id, stage_index, key, generation, now(), epoch, owner],
             |row| row.get(0),
         )
         .optional()
@@ -282,14 +339,51 @@ impl WorkflowRepository {
         generation: i64,
         binding_id: &str,
     ) -> Result<bool, String> {
+        self.bind_receipt_fenced(id, stage_index, key, generation, binding_id, None, None)
+    }
+
+    /// [`Self::bind_receipt`] for a launch: in the same compare-and-set, record the
+    /// launching host's lease epoch and the receipt time (V54, first write only), and
+    /// when `fence` is given, land only while it still owns the lease.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_receipt_fenced(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        binding_id: &str,
+        launch_epoch: Option<i64>,
+        fence: Option<&LeaseFence>,
+    ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
+        let (epoch, owner) = fence_params(fence);
         let changed = conn
             .execute(
-                "UPDATE workflow_tasks SET receipt_binding_id = ?5
-                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'claimed' AND claim_generation = ?4
-                   AND (receipt_binding_id IS NULL OR receipt_binding_id = ?5)",
-                params![id, stage_index, key, generation, binding_id],
+                &format!(
+                    "UPDATE workflow_tasks SET
+                        launch_epoch = CASE WHEN receipt_binding_id IS NULL
+                            THEN ?6 ELSE launch_epoch END,
+                        launch_started_at = CASE WHEN receipt_binding_id IS NULL
+                            THEN ?7 ELSE launch_started_at END,
+                        receipt_binding_id = ?5
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                       AND status = 'claimed' AND claim_generation = ?4
+                       AND (receipt_binding_id IS NULL OR receipt_binding_id = ?5)
+                       AND {}",
+                    optional_fence(8, 9)
+                ),
+                params![
+                    id,
+                    stage_index,
+                    key,
+                    generation,
+                    binding_id,
+                    launch_epoch,
+                    now(),
+                    epoch,
+                    owner
+                ],
             )
             .map_err(err)?;
         Ok(changed == 1)
@@ -322,7 +416,7 @@ impl WorkflowRepository {
         let mut statement = conn
             .prepare(
                 "SELECT workflow_id, stage_index, task_key, claim_generation, claimed_at,
-                        receipt_binding_id
+                        receipt_binding_id, launch_epoch, launch_started_at
                  FROM workflow_tasks WHERE status = 'claimed'
                  ORDER BY workflow_id, stage_index, rowid",
             )
@@ -336,6 +430,8 @@ impl WorkflowRepository {
                     generation: row.get(3)?,
                     claimed_at: row.get(4)?,
                     receipt_binding_id: row.get(5)?,
+                    launch_epoch: row.get(6)?,
+                    launch_started_at: row.get(7)?,
                 })
             })
             .map_err(err)?
@@ -358,13 +454,60 @@ impl WorkflowRepository {
         binding_id: Option<&str>,
         error: Option<&str>,
     ) -> Result<bool, String> {
+        self.settle_claim_fenced(
+            id,
+            stage_index,
+            key,
+            generation,
+            status,
+            binding_id,
+            error,
+            None,
+        )
+    }
+
+    /// [`Self::settle_claim`] that only lands while `fence` still owns the lease.
+    /// Going back to pending also forgets the receipt and launch columns: the next
+    /// claim is a new launch with its own receipt (S4: a fenced launch is released).
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_claim_fenced(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        status: WorkflowTaskStatus,
+        binding_id: Option<&str>,
+        error: Option<&str>,
+        fence: Option<&LeaseFence>,
+    ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
+        let (epoch, owner) = fence_params(fence);
         let changed = conn
             .execute(
-                "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7
-                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'claimed' AND claim_generation = ?8",
-                params![id, stage_index, key, status.as_str(), binding_id, error, now(), generation],
+                &format!(
+                    "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7,
+                        receipt_binding_id = CASE WHEN ?4 = 'pending'
+                            THEN NULL ELSE receipt_binding_id END,
+                        launch_epoch = CASE WHEN ?4 = 'pending' THEN NULL ELSE launch_epoch END,
+                        launch_started_at = CASE WHEN ?4 = 'pending'
+                            THEN NULL ELSE launch_started_at END
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                       AND status = 'claimed' AND claim_generation = ?8 AND {}",
+                    optional_fence(9, 10)
+                ),
+                params![
+                    id,
+                    stage_index,
+                    key,
+                    status.as_str(),
+                    binding_id,
+                    error,
+                    now(),
+                    generation,
+                    epoch,
+                    owner
+                ],
             )
             .map_err(err)?;
         Ok(changed == 1)

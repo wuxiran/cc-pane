@@ -32,6 +32,7 @@ pub mod choices;
 pub mod create;
 pub mod dispatch_binding;
 pub mod event;
+pub mod fence;
 pub mod lookup;
 pub mod ports;
 pub mod prompt;
@@ -46,6 +47,7 @@ pub use choices::*;
 pub use create::*;
 pub use dispatch_binding::*;
 pub use event::*;
+pub use fence::*;
 pub use lookup::*;
 pub use ports::*;
 pub use prompt::*;
@@ -54,5 +56,7 @@ pub use service::*;
 pub use spec::*;
 pub use tasks::*;
 
+#[cfg(test)]
+mod fence_tests;
 #[cfg(test)]
 mod service_tests;

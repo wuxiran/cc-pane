@@ -295,8 +295,9 @@ pub use workbench::{
     WorkbenchEnvironment, WorkbenchService,
 };
 pub use workflow_service::{
-    claim_age, claim_recovery, observe_binding, AdvanceOutcome, ClaimAge, ClaimRecovery,
-    DispatchJob, RecoveryMode, RecoveryReport, WorkflowService, CLAIM_CLOCK_SKEW, STALE_CLAIM_AGE,
+    claim_age, claim_recovery, in_flight_launch_window, launch_may_be_in_flight, observe_binding,
+    AdvanceOutcome, ClaimAge, ClaimRecovery, DispatchJob, RecoveryMode, RecoveryReport,
+    WorkflowLease, WorkflowService, CLAIM_CLOCK_SKEW, LAUNCH_FENCE_GRACE, STALE_CLAIM_AGE,
     WORKFLOW_TASK_METADATA_KEY,
 };
 pub use workspace_health::{check_project_paths, classify_path, PathStatusKind, ProjectPathStatus};

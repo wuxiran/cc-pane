@@ -140,7 +140,11 @@ impl LaunchService {
     pub async fn launch(&self, mut spec: LaunchSpec) -> Result<LaunchOutcome, LaunchError> {
         validate_launch_spec(&self.ctx, &mut spec)?;
         let plan = self.plan(&mut spec)?;
+        // S4 fencing（docs/123 §5.6）：建会话前后各查一次 job 捕获的租约 fence。后检失败时
+        // 关掉刚建的会话，不挂派发绑定（不写 running）、不记账、不通告。
+        self.fence_before_create(&spec).await?;
         let created = self.create(&spec, &plan).await?;
+        self.fence_after_create(&spec, &created.session_id).await?;
         let degraded_notice = self.record(&spec, &plan, &created);
         let parent_session_id = resolve_parent_session(
             self.env.as_ref(),
@@ -158,6 +162,55 @@ impl LaunchService {
             notice: rest_launch_history::merge_notice(plan.runtime.notice, degraded_notice),
             provider_id: created.resolved_provider.provider_id,
             provider_account_id: created.resolved_provider.account_id,
+        })
+    }
+
+    /// 前检：租约已不属于派发宿主（且 enforce）就不建会话。
+    async fn fence_before_create(&self, spec: &LaunchSpec) -> Result<(), LaunchError> {
+        let Some(fence) = spec.launch_fence.as_ref() else {
+            return Ok(());
+        };
+        self.env.observe_step("fence_before_create");
+        fence
+            .admit(FenceStage::BeforeCreate)
+            .await
+            .map_err(|reason| LaunchError::Fenced {
+                stage: FenceStage::BeforeCreate,
+                reason,
+                session_id: None,
+                kill_error: None,
+            })
+    }
+
+    /// 后检：建会话期间租约易主（且 enforce）就关掉刚建的会话并报 fenced。
+    async fn fence_after_create(
+        &self,
+        spec: &LaunchSpec,
+        session_id: &str,
+    ) -> Result<(), LaunchError> {
+        let Some(fence) = spec.launch_fence.as_ref() else {
+            return Ok(());
+        };
+        self.env.observe_step("fence_after_create");
+        let Err(reason) = fence.admit(FenceStage::AfterCreate).await else {
+            return Ok(());
+        };
+        let doomed = session_id.to_string();
+        let killed = blocking_backend_call(self.env.backend(), move |backend| {
+            match backend.kill_with_reason(&doomed, KillReason::LaunchTimeout) {
+                Ok(()) | Err(crate::utils::AppError::NotFound(_)) => Ok(()),
+                Err(error) => Err(error),
+            }
+        })
+        .await;
+        if let Err(error) = &killed {
+            error!(session_id, err = %error, "fenced launch: killing the new session failed");
+        }
+        Err(LaunchError::Fenced {
+            stage: FenceStage::AfterCreate,
+            reason,
+            session_id: Some(session_id.to_string()),
+            kill_error: killed.err(),
         })
     }
 
