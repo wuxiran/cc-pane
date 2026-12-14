@@ -1743,6 +1743,8 @@ api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_n
 
 **变异（第三轮）**：M1–M16、R1–R14 按第二轮代码重新定位后重跑，新增 R15–R24。除 M7（等价变异，理由同上）外全部被杀死。
 
+**门禁与测试数（第三轮，合入 #261、#262、#263 之后）**：#263（REST/MCP 启动统一）自动合并、无冲突；统一校验（`validate_launch_choices`）在 `validate_launch_spec` 里、先于 plan / 前检 / 建会话 / 后检，两者都保留。clippy `-D warnings` 干净；`--all-targets` 告警集与 `7c004c4f` 基线相同（39 条）；fmt 通过；golden 不变。core lib 2751 通过 + 既知 `macos_privacy` 失败（本轮新增 6）；core `tests/it` 175；cc-panes lib 1232（本轮新增 1）；orchestrator 30；daemon 143。
+
 **拿不准（第二轮新增）**
 - 事务式放回依赖两张表同库。生产成立；若将来 workflow 库和 task binding 库分开（例如 daemon 用 follower 打开不同文件），`release_receiptless_on` 会在事务里报「no such table」，恢复把该工作流记为 incomplete（不会误放回）。
 - 拆除未确认但租约仍在手时，结果是普通的建会话失败（任务判失败、不重派），不是 unclean fenced：此时没有接管者，也就没有重派的竞争。
