@@ -546,7 +546,7 @@ orchestrator_service/
 - tick 上接管回执时不发 `workflow-changed`；
 - 时间戳策略无界：未来时间会把 claim 卡住，格式错误又允许立即释放。
 
-在 W1 租约之前没有任何东西依赖这个护栏（桌面只有一个驱动器），所以从本分支 revert 掉（`087008e6`），在独立分支 `refactor/orch-p31b` 上按这些问题重做，记录见「3.1b」。本分支的 `recover_claims` 恢复为 3.1 之前的语义：启动时无条件恢复，tick 不恢复。
+在 W1 租约之前没有任何东西依赖这个护栏（桌面只有一个驱动器），所以从本分支 revert 掉（`087008e6`），在独立分支 `refactor/orch-p31b` 上按这些问题重做，记录见 §4.1l。本分支的 `recover_claims` 恢复为 3.1 之前的语义：启动时无条件恢复，tick 不恢复。
 
 **新增测试**：
 - 桌面（`workflow_driver_tests.rs`，7 个，真实持久化派发）：
@@ -594,10 +594,97 @@ orchestrator_service/
 - 门禁做法同 §4.1j，另外 all-targets 改为按包 `--keep-going`（原因见上）。
 
 **留给后面的**：
-- 3.1b：重做 stale-claim 护栏。
+- 3.1b：重做 stale-claim 护栏（已完成，§4.1l）。
 - 两个进程同时跑驱动器仍须先做 W1 租约；没有租约之前 daemon 不得启用驱动器（§5）。
 - `DurableWorkflowDispatcher` 仍经 `run_durable_dispatch` 的 JSON 文本取 `bindingId`（同 §4.1j 的遗留项）；daemon 侧的 dispatcher 要等 3.3 的 `session_launch`。
 - 桌面 `workflow_tools.rs` 698 → 609 行；core `workflow_driver.rs` 213 行。
+
+### 4.1l 3.1b 记录（stale-claim 护栏重做）
+
+分支 `refactor/orch-p31b`，基于 `dev/v0.13.10` @ `c6b8b683`（3.1、3.2 已合入）。按 §4.1k「年龄护栏延后到 3.1b」列出的 Codex 意见重做，逻辑在 `cf2afb96`，变异检查补的测试在 `c497925a`（都没有搬移，不登记 blame-ignore）。门禁同 §4.1k。
+
+**不改 schema。claim 令牌就是 claimed 行的 `updated_at`。** 理由：
+- 迁移由桌面独占，daemon 永远不跑迁移（W2）。新增一列意味着旧 daemon / 旧桌面看到的表和新代码不一致，§4.5 W6 的版本组合要多考虑一种情况。
+- `updated_at` 已经是 TEXT NOT NULL，claimed 期间原本只有 `claim_task` 和结算会写它，只要让 `save_progress` 不碰 claimed 行（第 5 条），它就只由 claim 持有者改写，可以直接当令牌。
+- 令牌是纳秒精度的 RFC 3339（`claim_token()`），同一进程内严格递增，时钟停住或回拨也一样（原子变量取 `max(墙钟, 上次 + 1ns)`）。同一行每次重新 claim 之前都要先回到 pending，所以同一行不会复用旧令牌；两个进程在同一纳秒给同一行发出相同令牌，才会撞上，实际可以忽略。
+- 时间和令牌合在一个字段里，判断陈旧与 CAS 看的是同一个值，不会出现「令牌换了、时间没换」的不一致。
+- 旧版本写下的 claimed 行（`to_rfc3339()` 格式）照样能解析，也能做 CAS，升级不需要处理。
+
+**恢复规则**（`claim_recovery(receipt, claim_age(token, now))`，启动时和每个 60 秒安全 tick 都跑）：
+
+| 回执 | 令牌年龄 | 动作 |
+|---|---|---|
+| 有，且有会话 | 任意 | 立即接管（→ running，记 binding） |
+| 有，无会话 | 任意 | 立即判失败（"interrupted during launch"），所以同阶段的 pending 兄弟不会先被派发 |
+| 无 | Fresh（取得 / 续期后不到 10 分钟） | 等待（启动可能还在进行） |
+| 无 | Stale（≥ 10 分钟） | 释放回 pending |
+| 无 | Untrusted | 重新武装：以 CAS 换一个新令牌，10 分钟后再按 Stale 释放 |
+
+时间戳策略（第 8 条）：令牌比当前时间最多超前 2 分钟（`CLAIM_CLOCK_SKEW`），视为时钟偏差，按 Fresh 计，最迟 12 分钟后变 Stale；超前更多或无法解析视为 Untrusted。这样格式错误不会让 claim 立即被释放（派发可能正在进行），远未来的时间也不会把 claim 卡上一天，最坏的情况是晚 10 分钟加一个 tick 释放。Untrusted 只会出现在外部写入或时钟严重错误时，所以会打 warn。
+
+**逐条对应：**
+1. **回执优先，不看年龄。** 只有「无回执的释放」等陈旧。有回执的 claim 在启动和 tick 时立即结算，子绑定的 metadata 之后被改、或者绑定被删，都不会再导致重复启动。
+2. **顺序与终态工作流。** 启动时 `recover` 仍在 `enqueue_active` 和第一次推进之前；有回执无会话的 claim 立即判失败，同阶段兄弟不会先派发（`failed_recovery_stops_the_stage_before_siblings_dispatch` 仍然通过，这次不需要把 claim 调旧）。恢复不再经工作流列表，终态工作流里的 claim 也会被接管、判失败或释放。被恢复的工作流加入 pending，终态的也一样，所以也会通知。
+3. **令牌 CAS。** `claim_task` 返回令牌（`Option<String>`），`DispatchJob` 新增字段 `claim_token`。`settle_claim` / `refresh_claim` 条件里带 `updated_at = token`。`dispatch_succeeded` / `dispatch_failed` 返回 `AppResult<bool>`：结算落空时打 warn，**不唤醒**；那次启动的子绑定之后由恢复按回执接管。恢复的 `apply_recovery` 用读到的令牌做 CAS，按受影响行数判定是否算 touched。双驱动器竞态（Codex 的复现）写成仓库层测试 `two_driver_race_cannot_settle_a_newer_claim`（内存 SQLite，直接用仓库 SQL）。
+4. **排队的派发不会超出 claim 的有效期。** 仍然整批 claim（这样池名额照旧被占住），但 `dispatch_job` 在每次启动之前先 `renew_claim`：CAS 换新令牌，换不到就跳过这次启动。陈旧期因此只需覆盖一次启动（约 50 秒），不需要覆盖整批（16 × 50 秒）。本进程的驱动器是串行的，恢复只在两轮推进之间跑，所以不会释放自己正在启动的 claim；能抢走它的只有别的进程。
+5. **`save_progress`** 的 UPDATE 加上 `status <> 'claimed'`，并且只写有变化的行（`IS NOT` 比较 status / binding_id / result_json / error）。归约器从不修改 claimed 任务，所以跳过 claimed 行不会丢状态；顺带堵上了一个洞：拿着旧快照的进度保存以前会把 claimed 改回 pending。
+6. **直接查 claimed 行**：`WorkflowRepository::claimed_tasks()` 返回 `(workflow_id, stage_index, task_key, token)`，没有状态过滤，也没有条数上限。另有 `claimed_tasks_of(id)`，目前只有测试在用。
+7. **tick 接管会通知且不重复。** `run_driver` 维护一个 `recovered` 集合，被恢复的工作流在下一轮推进时 `announce = true`，和这一轮本身的变化合并成一次 `workflow-changed`。`advance_one` 的公开签名不变（内部改调 `advance_announcing(.., false)`）。
+8. 见上面的时间戳策略。
+
+**行为变化（需要知道的）**：崩溃后重启，没有回执的 claim 不再立即重派，要等到取得之后满 10 分钟（之后最多再等一个 tick）。这正是第 1 条要求的保守取舍：派发可能还在别的进程里进行。有回执的 claim 行为不变（立即处理）。
+
+**新增 / 修改的测试**（全部在 core，桌面只调整了一处）：
+- 仓库：`two_driver_race_cannot_settle_a_newer_claim`（第 3 条）、`save_progress_skips_claimed_and_unchanged_rows`（第 5 条）、`claim_tokens_strictly_increase`；`claim_is_compare_and_set` 改为带令牌。
+- 服务：
+  - `claim_recovery_decision_table`：扩展到 3 种年龄 × 回执状态，空 session 字符串当作无会话；
+  - `claim_age_policy_bounds_skew_and_distrusts_garbage`：用字面量 599 / 600 秒、120 / 121 秒钉住边界；
+  - `receipts_settle_at_once_and_only_receiptless_claims_wait_until_stale`（第 1 条）；
+  - `recovery_settles_claims_in_terminal_workflows`（第 2 条）；
+  - `recovery_finds_claims_beyond_the_listing_limit`（第 6 条，200 个更新的活跃工作流把目标挤出列表）；
+  - `untrusted_claim_tokens_are_rearmed_not_released_or_stranded`（第 8 条，格式错误与 2099 年两种情况）；
+  - `settles_compare_the_claim_token`：服务层的 CAS 与续期，结算落空时不唤醒。
+  - 两个已有的恢复测试，先把 claim 调旧 11 分钟（模拟很久以前的崩溃）。
+- 驱动器：
+  - `a_queued_job_whose_claim_was_taken_over_is_not_launched`（第 4 条）：第一个任务挂在闸门上时，另一个驱动器释放并重新 claim 第二个；放行后第二个不派发，对方的令牌不被改动。
+  - `tick_adoption_is_announced_once`（第 7 条，`start_paused`）：tick 接管一个已完成的子任务，同一轮推进到 Done，只发一次事件。
+  - `tick_adoption_of_a_running_child_is_announced`：接管仍在运行的子任务，推进本身没有变化，也要发一次。
+  - `driver_recovers_claims_before_dispatching` 只把无回执的那个 claim 调旧。
+- 桌面：`workflow_driver_tests::driver_recovers_claims_before_dispatching` 同样只把无回执的 claim 调旧（`DriverApp` 多持一个 `workflow_db`）；`workflow_tools` 的测试 `job()` 补上 `claim_token`。
+
+**变异检查**（在 `cf2afb96` 上做：改坏 → 跑 core `workflow` 测试 → 还原），共 28 种：
+
+全部被抓住，其中 1 种是第一轮存活后补测试才抓住的：
+- 第 1 条：有会话的回执也要等陈旧；无会话的回执也要等陈旧；新鲜的无回执 claim 立即释放。
+- 第 2 条：恢复只查活跃工作流；启动不恢复（只靠 tick）；启动时先推进一轮再恢复。
+- 第 3 条：结算不比令牌；续期不比令牌；结算丢弃受影响行数（恒为成功）；令牌只取秒级墙钟（不单调、会撞）。
+- 第 4 条：claim 丢了照样启动；启动前不续期；续期后 job 仍拿旧令牌。
+- 第 5 条：`save_progress` 写 claimed 行；`save_progress` 写未变化的行。
+- 第 6 条：恢复按列表的方式截到 200 条。
+- 第 7 条：
+  - tick 不恢复；
+  - 恢复后不通知；
+  - 恢复时单独发一次、推进时再发一次（重复）；
+  - recovered 集合不清空，以后每一轮都通知（B7d）。B7d 第一轮**存活**：没有测试让被恢复的工作流再推进第二轮。`c497925a` 让 `tick_adoption_of_a_running_child_is_announced` 再等一个 tick，断言事件仍然只有一次，重跑后被抓住。
+- 第 8 条：
+  - 格式错误按 Stale 处理；
+  - 不限制超前；
+  - Untrusted 永远等待；
+  - Untrusted 立即释放；
+  - 重新武装时不换令牌；
+  - 陈旧期改成 1 分钟；
+  - 偏差容忍改成 10 分钟。
+
+**门禁**（做法同 §4.1k）：
+- clippy `-D warnings` 通过；all-targets 报错集合与基线相同（40 条）。第一次跑多出 4 条 `[parent.id.clone()]`，都来自新测试，提交前改成 `as_str()`。
+- fmt 通过；golden 字节相同。
+- `cargo test -p cc-panes --lib`：1210，与基线相同。
+- core lib：2452 → 2464（新增 12 个），外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
+- 完整门禁是在 `c497925a` 上跑的。`cf2afb96` 跑的是提交前同一份代码（除那 4 处 `as_str` 以外），加上提交后的 core `workflow` 测试。
+
+**留给后面的**：
+- 两个进程同时跑驱动器仍然要先有 W1 租约。令牌 CAS 保证两个驱动器不会互相覆盖结算，但阻止不了「对方的 claim 陈旧后被释放并重派」：比如对方挂在一次超过 10 分钟的启动上。
+- 结算落空、等恢复接管的那次启动，最迟要到下一个 tick 才会被接管（这里不主动唤醒）。
 
 ### 4.2 修订后的执行顺序
 
@@ -743,7 +830,7 @@ orchestrator_service/
 
 | 步 | 范围 | 规模 | 风险 |
 |---|---|---|---|
-| **3.1【关键：这一步让驱动器可以迁入 daemon】**（已完成，§4.1k；年龄护栏延后到 3.1b） | 把 `run_driver`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed`（`workflow_tools.rs:379–562`）搬到 `cc-panes-core/src/services/workflow_driver.rs`。它只依赖 `WorkflowService`、`TaskBindingService` 和三个端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id> }`、`EventEmitter`（已有）、`WorkflowNotifier`。桌面端用 `run_durable_dispatch` 实现 dispatcher。同时把 `recover_claims` 改成只回收 `updated_at` 早于 N 分钟的 claimed 任务（年龄护栏，不需要迁移） | ~400 | 中。验证：用假 dispatcher 跑完整工作流（审批、并发池、失败、恢复） |
+| **3.1【关键：这一步让驱动器可以迁入 daemon】**（已完成，§4.1k；年龄护栏在 3.1b 重做，§4.1l） | 把 `run_driver`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed`（`workflow_tools.rs:379–562`）搬到 `cc-panes-core/src/services/workflow_driver.rs`。它只依赖 `WorkflowService`、`TaskBindingService` 和三个端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id> }`、`EventEmitter`（已有）、`WorkflowNotifier`。桌面端用 `run_durable_dispatch` 实现 dispatcher。同时把 `recover_claims` 改成只回收 `updated_at` 早于 N 分钟的 claimed 任务（年龄护栏，不需要迁移） | ~400 | 中。验证：用假 dispatcher 跑完整工作流（审批、并发池、失败、恢复） |
 | 3.2 | report 和 directive 队列的纯逻辑、wait 观测搬到 `cc-panes-core::orchestration` | ~1200 | 中 |
 | 3.3 | 启动管线核心搬到 core 的 `session_launch`，带 `LaunchEnvironment` 端口（密钥、信任、placement 通告）。**这一步让 daemon 也能派发** | ~1500 | 高。和 terminal_service 的拆分错开做 |
 | 3.4 | cc-panes-api 只承载路由常量和 DTO 契约；如果 daemon 不挂共享路由，就继续保持空壳 | ~200 | 低 |
