@@ -1609,6 +1609,22 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 - 会话在 kill 前已经自己退出、从会话表里移除时，`kill_and_confirm` 返回 NotFound，被归为 unclean。保守，代价是这种情形下任务判失败。
 - `kill_and_confirm` 在 blocking 线程上以 10 ms 间隔轮询 exit code，最多 5 秒。只在 fenced 补偿时用。
 
+#### 复审第二轮（Codex）与处理
+
+第二轮确认已关闭：#1（OFF 时 create→attach 路径干净）、#4；脱离任务里的 OFF 观测没问题；5 秒确认只在 fenced 补偿里用；普通 kill 路径不变；真正丢了的回执 CAS 进不了 `create_session`。上一张表里 SHOULD-FIX 6 一行的「按摘要前缀判断」已被下表第 2 行取代。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| MUST-FIX 1 | 陈旧的恢复会破坏别的宿主正在进行的启动：A 还缓存 epoch 1，B 已拿到 epoch 2；A 在 B 的回执提交前读到 claim，B 提交回执并进入建会话，A 再把 B 带戳、无会话的子绑定当孤儿标 Failed（先于有 fence 的结算），结算虽然失败但子绑定已被改。更糟：A 恢复途中重新拿到 epoch 3，结算成功并抹掉 B 已提交的回执（CAS 只比 generation 不比 `receipt_binding_id IS NULL`） | 「放回 pending」与「把孤儿标 Failed + 记恢复归属」放进**同一个** `BEGIN IMMEDIATE` 事务（`TaskBindingService::patch_if_guard`，走 S3 的写路径和有序发布）：先在事务里跑 `WorkflowRepository::release_receiptless_on`（同一 generation、`status = 'claimed'`、`receipt_binding_id IS NULL`、恢复方当前 fence 有效），只有它生效才改子绑定。所有恢复结算改用 `settle_recovered_claim_fenced`，额外要求 claim 的回执恰好是做决定时看到的那张（`receipt_binding_id IS ?`，无回执即 `IS NULL`）。前提：`workflow_tasks` 与 `task_bindings` 在同一个库（生产就是同一个 `data.db`；桌面端到端测试的工作流库是独立的，那条路径没在那里跑） | core `a_stale_recovery_cannot_touch_another_hosts_committed_launch`（B 绑定前 A 的陈旧 fence 放不回；B 提交后 A 不改子绑定；A 再拿到 epoch 3 也抹不掉 B 的回执）、`a_valid_release_and_the_orphan_mark_land_together_before_the_receipt`（另一顺序：A 持有效 fence 先放回，孤儿标记同时落地，B 的回执 CAS 失败）、`the_recovery_settle_requires_the_expected_receipt` | R15 R16 R17 R18 |
+| MUST-FIX 2 | 手动重试仍会复制一个真正丢了回执 CAS 的孤儿：A 记的是「workflow claim lost before launch」，B 看到子绑定已 Failed 就不写孤儿摘要、直接放回，重试守卫两者都不认；反过来守卫只看摘要前缀、不要求 `leaseEpoch` 出处也不要求无会话，OFF 下普通 worker 的报告里碰巧有这段文字就不能重试（回归） | 恢复归属改成子绑定上的结构化元数据 `workflowTask.recovery = {reason, leaseEpoch}`（`RecoveryReason`：`receiptNotCommitted` / `launchFenced` / `launchFencedUnclean`），只写在带戳（`leaseEpoch`）的子绑定上：桌面派发在回执 CAS 丢失或启动被 fence 时与 Failed 同一次写入（`mark_workflow_child_failed`）；恢复的孤儿事务里也写（子绑定已是 Failed 时只补元数据、保留原摘要）。重试守卫 `is_workflow_recovery_owned` = 带戳 + 有 `recovery` + 无会话，**从不看摘要**。不带戳（enforce 关 / 旧派发）的子绑定元数据不变、重试与 dev 完全一样 | core `a_takeover_before_the_receipt_cas_returns_the_task_to_pending`（顺序一：A 先记 lost-CAS，B 后放回，归属保持、A 的原文保留）与 `a_valid_release_and_…`（顺序二）、`workflow_recovery_owns_only_stamped_sessionless_children_with_a_recorded_reason`；src-tauri `a_lost_receipt_cas_hands_a_stamped_child_to_recovery_only`（真实派发标记；不带戳的子绑定元数据原样）、`retry_refuses_only_recovery_owned_workflow_children`（带戳+归属拒绝；有会话、无归属、OFF 不带戳且摘要含各种标记都可重试） | R19 R20 R21 R22 |
+| MUST-FIX 3 | paste 超时重建绕过了确认式拆除：`BeforeRetry` 之后用普通 `backend.kill()`（仍吞掉真实 kill 失败）；拆除期间租约易主时位置参数重建不再检查；之后对第二个会话的确认式补偿会写出 CLEAN，尽管第一个会话从未确认死亡 | 只对 enforce 的启动：`BeforeRetry` 检查 → 第一个会话 `kill_and_confirm` → 未确认就返回 `FailedWithSession`（第一个会话仍记在账上，管线后检只能以 unclean 收场，绝不建第二个）→ 确认退出后**紧挨着重建再查一次**归属，失败则 `Fenced { live: None }`（此时确实没有会话活着）。OFF 与非 workflow 路径（`fence = None`）仍是原来的普通 kill + 重建 | core `an_enforced_paste_retry_confirms_teardown_and_rechecks_before_creating`（拆除未确认：不重建；拆除期间被接管：重查拦下、只建过一次）、`an_unconfirmed_retry_teardown_never_ends_clean`（未确认 + 易主 → 管线后检得 unclean）；`a_fence_lost_before_the_paste_retry_creates_no_second_session` 的 `None` 分支照旧重建 | R23 R24 |
+
+**变异（第三轮）**：M1–M16、R1–R14 按第二轮代码重新定位后重跑，新增 R15–R24。除 M7（等价变异，理由同上）外全部被杀死。
+
+**拿不准（第二轮新增）**
+- 事务式放回依赖两张表同库。生产成立；若将来 workflow 库和 task binding 库分开（例如 daemon 用 follower 打开不同文件），`release_receiptless_on` 会在事务里报「no such table」，恢复把该工作流记为 incomplete（不会误放回）。
+- 拆除未确认但租约仍在手时，结果是普通的建会话失败（任务判失败、不重派），不是 unclean fenced：此时没有接管者，也就没有重派的竞争。
+
 ---
 
 ## 9. 已拍板的问题
