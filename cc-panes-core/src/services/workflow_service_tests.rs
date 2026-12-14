@@ -842,6 +842,8 @@ fn recovery_finds_the_receipt_by_its_metadata() {
         .unwrap();
     let receipt = binding(&f, None, Some(job.receipt_metadata()));
     with_session(&f, &receipt.id);
+    // A newer duplicate without a session does not hide the live one.
+    binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
 
     let report = f
         .workflows
