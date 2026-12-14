@@ -1647,7 +1647,12 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 
 另：任期结束后状态没有离开 `hosting`（`/api/daemon/status` 会短暂报 `host: true`），新测试抓到后改为任期结束即置 `standby(cooldown)`。
 
-**变异检查（第二轮，只针对必修项的守卫）**：见本节末尾的列表。
+**变异检查（第二轮，只针对必修项的守卫；每次改一处，跑对应 crate 的测试后还原）**，21 个全部被杀死：
+- daemon：`recheck` 忽略数据库 fence；退避不理续租失败；退避不理连接 / 交接变化；当宿主周期不查库；当宿主不理续租失败；发布前不核对；开门前不核对。后三个第一轮存活，为此加了测试钩子 `TermHooks`（绑定后、发布后各一个插入点，生产为空）和三个测试：`a_takeover_between_bind_and_publication_never_publishes`、`a_takeover_between_publication_and_admission_never_admits`、`a_failed_renewal_ends_the_term_without_waiting_for_a_poll`。
+- core：`TermHeartbeat` 失去后重新申请；失去不通知；释放用缓存的 fence 而不是任期 fence。最后一个第一轮存活，加了 `a_term_release_ignores_a_newer_cached_fence`。
+- 桌面：任期守卫恒放行；忽略续租失败；失去时不 abort 驱动器；申请前不查取消；申请后不查取消；`start_host_term` 不看关停；`register_host_coordinator` 不看关停；`start` 被拒后不交还租约。
+
+没覆盖到的：`lifecycle.rs` 里调用这些守卫的位置（Tauri `start()` 在单测里起不来）和 `lib.rs` 协调线程起不来时的 fail closed，都只靠代码审阅。
 
 ## 9. 已拍板的问题
 
