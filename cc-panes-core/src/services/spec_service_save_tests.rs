@@ -426,3 +426,55 @@ fn save_through_a_dangling_symlink_with_an_existing_parent_errors() {
         .is_symlink());
     assert_eq!(updated_at(&f.db, &f.spec.id), PINNED, "not committed");
 }
+
+/// Codex S2b 复审 MUST-FIX 3：回收打勾写库失败时（例如随附 web 的库刚变只读），
+/// `sync_tasks` 必须报错且不重写文件，不能按旧状态把已打的勾抹掉。
+#[test]
+fn sync_tasks_fails_without_rewriting_when_reclaiming_a_checkbox_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let project_dir = dir.path().join("project");
+    std::fs::create_dir_all(&project_dir).expect("project");
+    let project = project_dir.to_string_lossy().to_string();
+    let db = Arc::new(Database::new(dir.path().join("data.db")).expect("db"));
+    let service = service(db.clone());
+    let spec = service
+        .create_spec(CreateSpecRequest {
+            project_path: project.clone(),
+            title: "Sync Probe".to_string(),
+            tasks: Some(vec!["alpha".to_string(), "beta".to_string()]),
+        })
+        .expect("create");
+    let file = project_dir
+        .join(".ccpanes")
+        .join("specs")
+        .join(&spec.file_name);
+    let original = std::fs::read_to_string(&file).expect("read");
+    assert!(original.contains("- [ ] alpha"), "{original}");
+    let checked = original.replace("- [ ] alpha", "- [x] alpha");
+    std::fs::write(&file, &checked).expect("check alpha");
+
+    db.connection()
+        .expect("conn")
+        .execute_batch(
+            "CREATE TRIGGER block_subtask_updates BEFORE UPDATE ON todo_subtasks \
+             BEGIN SELECT RAISE(ABORT, 'subtasks are not writable'); END;",
+        )
+        .expect("install trigger");
+    assert!(service.sync_tasks(&project, &spec.id).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read"),
+        checked,
+        "spec file must not be rewritten from stale state"
+    );
+
+    db.connection()
+        .expect("conn")
+        .execute_batch("DROP TRIGGER block_subtask_updates;")
+        .expect("drop trigger");
+    service.sync_tasks(&project, &spec.id).expect("sync");
+    let synced = std::fs::read_to_string(&file).expect("read");
+    assert!(synced.contains("- [x] alpha"), "{synced}");
+    assert!(synced.contains("- [ ] beta"), "{synced}");
+    drop(service);
+    drop(db);
+}

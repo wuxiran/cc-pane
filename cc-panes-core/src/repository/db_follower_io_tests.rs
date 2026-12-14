@@ -310,6 +310,36 @@ fn read_write_follower_closing_last_never_checkpoints_a_crash_image() {
     assert_eq!(after[1], before[1], "-wal changed or was removed");
 }
 
+/// 随附连接（`Database::open_companion`）同样不得在关闭时 checkpoint 崩溃现场，
+/// 无论关闭时是 `query_only` 还是已经放开写（Codex S2b 复审 SHOULD-FIX 5）。
+#[test]
+fn companion_connection_closing_last_never_checkpoints_a_crash_image() {
+    for writable in [false, true] {
+        let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
+        let copy_dir = TempDir::new().expect("copy dir");
+        let copy = crash_image_with_pending_frames(&path, copy_dir.path());
+        let before = snapshot(&copy);
+        assert!(before[1].as_ref().is_some_and(|wal| wal.0 > 0));
+
+        let companion = Database::open_companion(&copy).expect("open companion");
+        if writable {
+            companion.set_query_only(false).expect("writable");
+        }
+        assert_eq!(count_todos(&companion), 1, "pending frame is visible");
+        drop(companion);
+
+        let after = snapshot(&copy);
+        assert_eq!(
+            after[0], before[0],
+            "main file changed on close (writable={writable})"
+        );
+        assert_eq!(
+            after[1], before[1],
+            "-wal changed or removed (writable={writable})"
+        );
+    }
+}
+
 /// 复制一个「WAL 里有未 checkpoint 的帧、没有任何连接」的崩溃现场到 `dir/data.db`。
 fn crash_image_with_pending_frames(path: &Path, dir: &Path) -> PathBuf {
     let copy = dir.join("data.db");

@@ -35,9 +35,14 @@ pub mod workflow;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
+mod db_read_only_tests;
+#[cfg(test)]
+mod db_write_permit_tests;
+#[cfg(test)]
 mod delivery_tests;
 
 use axum::{
+    extract::State,
     middleware,
     routing::{any, delete, get, patch, post, put},
     Router,
@@ -48,10 +53,20 @@ use crate::ws_handler::ws_upgrade;
 
 /// `/api/health` 响应体。`storageDegraded` 为 true 表示记忆库退回了内存库、
 /// 退出后数据不会保存（详情见服务端 error 日志；公开探针不暴露路径/错误）。
+///
+/// `dbReadOnly` / `dbReadOnlyReason` / `schemaVersion`（docs/123 S2b）：随附模式下 data.db
+/// 只读时为真（例如库比 web 旧：先启动桌面完成升级）；migrate 模式恒为假、版本为 null。
 fn health_body(
     storage: &cc_panes_core::models::storage_health::StorageHealth,
+    db_access: &crate::db_access::DbAccess,
 ) -> serde_json::Value {
-    serde_json::json!({ "ok": true, "storageDegraded": storage.is_degraded() })
+    let mut body = serde_json::json!({ "ok": true, "storageDegraded": storage.is_degraded() });
+    if let (Some(body), serde_json::Value::Object(fields)) =
+        (body.as_object_mut(), db_access.health_fields())
+    {
+        body.extend(fields);
+    }
+    body
 }
 
 /// Build the axum router with all routes.
@@ -938,18 +953,30 @@ pub fn build_router(state: AppState) -> Router {
     let auth = Router::new()
         .route(
             "/api/health",
-            get(|| async { axum::Json(health_body(&crate::state::STORAGE_HEALTH)) }),
+            get(|State(state): State<AppState>| async move {
+                axum::Json(health_body(&crate::state::STORAGE_HEALTH, &state.db_access))
+            }),
         )
         .route("/api/device/pair", post(device::pair_device))
         .route("/api/device/challenge", post(device::mesh_challenge))
         .route("/api/auth/status", get(crate::web_auth::status))
         .route("/api/auth/login", post(crate::web_auth::login))
-        .route("/api/auth/logout", post(crate::web_auth::logout));
+        .route("/api/auth/logout", post(crate::web_auth::logout))
+        // 写路由策略（docs/123 S2b）覆盖每一条注册路由，免鉴权的也不例外。
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::route_policy::guard,
+        ));
     // 层序：route_layer 后添加者更外层、先执行——access_control 必须先跑
     // （写入 RequestOrigin extension），read_only_guard 随后消费它。
     let protected = Router::new()
         .merge(api)
         .merge(ws)
+        // 最内层：鉴权和只读会话守卫先跑，未鉴权的请求拿到的是 401 而不是 503。
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::route_policy::guard,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::web_auth::read_only_guard,
@@ -978,14 +1005,18 @@ mod health_body_tests {
     #[test]
     fn reports_storage_degraded_without_leaking_details() {
         let storage = StorageHealth::new();
-        assert_eq!(health_body(&storage)["storageDegraded"], false);
+        let access = crate::db_access::DbAccess::unrestricted();
+        let body = health_body(&storage, &access);
+        assert_eq!(body["storageDegraded"], false);
+        assert_eq!(body["dbReadOnly"], false);
+        assert!(body["schemaVersion"].is_null());
 
         storage.record_fallback(
             StorageComponent::Memory,
             std::path::Path::new("/secret/memory.db"),
             "locked",
         );
-        let body = health_body(&storage);
+        let body = health_body(&storage, &access);
         assert_eq!(body["ok"], true);
         assert_eq!(body["storageDegraded"], true);
         assert!(!body.to_string().contains("/secret/memory.db"));

@@ -299,9 +299,10 @@ impl SpecService {
                 for subtask in &todo.subtasks {
                     let subtask_clean = Self::strip_priority_suffix(&subtask.title);
                     if subtask_clean == clean_title && !subtask.completed {
-                        let _ = self
-                            .todo_service
-                            .update_subtask(&subtask.id, None, Some(true));
+                        // 回收失败就整体失败：不能按没回收进去的旧状态重写文件，
+                        // 否则会把 AI 已经打上的勾抹掉（Codex S2b 复审 MUST-FIX 3）。
+                        self.todo_service
+                            .update_subtask(&subtask.id, None, Some(true))?;
                     }
                 }
             }

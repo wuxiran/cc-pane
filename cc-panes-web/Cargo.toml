@@ -46,6 +46,10 @@ sysinfo = "0.33"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
+# 随附模式判断记忆库是否就是 data.db：Windows 上比（卷序列号, 文件索引），硬链接也认得出。
+# 只在 Windows 用：它要打开文件取身份，Unix 上关闭 data.db 的任何 fd 会丢掉本进程的 SQLite
+# POSIX 锁（Unix 走 metadata 比 (dev, inode)，不开 fd）。
+same-file = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
