@@ -656,9 +656,11 @@ fn workflow_driver_lives_in_core_without_tauri() {
             "{moved} 应只在 cc-panes-core/src/services/workflow_driver.rs"
         );
     }
+    let compact: String = production.split_whitespace().collect();
     assert!(
-        production.contains("tokio::spawn(run_driver(driver, rx, cancel))"),
-        "桌面必须经 core 的 run_driver 启动驱动器"
+        compact
+            .contains("tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::ExclusiveStartup,))"),
+        "桌面必须经 core 的 run_driver 启动驱动器，并声明独占启动恢复"
     );
 
     let core = scan::scan_module_tree(

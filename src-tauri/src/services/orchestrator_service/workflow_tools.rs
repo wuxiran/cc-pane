@@ -12,7 +12,9 @@ use cc_panes_core::services::workflow_driver::{
     run_driver, DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice,
     WorkflowNotifier, WORKFLOW_OWNED_KEY,
 };
-use cc_panes_core::services::{json_schema_lite, workflow_engine, DispatchJob, WorkflowService};
+use cc_panes_core::services::{
+    json_schema_lite, workflow_engine, DispatchJob, RecoveryMode, WorkflowService,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -264,6 +266,32 @@ pub(super) fn check_result_schema(launch: &McpLaunchTaskParams) -> Result<(), St
     }
 }
 
+/// Record a workflow job's receipt binding on its claimed task before any
+/// session starts (docs/121 3.1b), so the launch can never look receiptless
+/// later. No-op for launches that are not workflow jobs.
+pub(super) fn bind_workflow_receipt(
+    state: &AppState,
+    launch: &McpLaunchTaskParams,
+    binding_id: &str,
+) -> Result<(), String> {
+    let Some(metadata) = launch.binding_metadata.as_ref() else {
+        return Ok(());
+    };
+    if metadata
+        .get(cc_panes_core::services::WORKFLOW_TASK_METADATA_KEY)
+        .is_none()
+    {
+        return Ok(());
+    }
+    match workflow_service(state)?
+        .bind_receipt(metadata, binding_id)
+        .map_err(|error| error.to_string())?
+    {
+        Some(false) => Err("workflow claim lost before launch".into()),
+        Some(true) | None => Ok(()),
+    }
+}
+
 /// Tell the worker how to hand back its result. No-op without a schema.
 pub(super) fn append_result_instruction(launch: &mut McpLaunchTaskParams, binding_id: &str) {
     let (Some(schema), Some(prompt)) = (launch.result_schema.as_ref(), launch.prompt.as_mut())
@@ -399,7 +427,14 @@ pub(super) fn spawn_workflow_driver(
             }
         }));
     let driver = desktop_workflow_driver(&state, service);
-    Some(tokio::spawn(run_driver(driver, rx, cancel)))
+    // The desktop is the only driver on its database: single-instance guard,
+    // one orchestrator loop, receipts persisted before sessions start.
+    Some(tokio::spawn(run_driver(
+        driver,
+        rx,
+        cancel,
+        RecoveryMode::ExclusiveStartup,
+    )))
 }
 
 /// The desktop's driver: durable dispatch, desktop notifications, frontend events.
@@ -492,6 +527,7 @@ mod tests {
             task_key: "rust".into(),
             prompt: "rendered".into(),
             spec,
+            claim_generation: 1,
         }
     }
 
@@ -517,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             launch.binding_metadata.unwrap()["workflowTask"],
-            json!({"workflowId": "wf", "stageIndex": 1, "taskKey": "rust"})
+            json!({"workflowId": "wf", "stageIndex": 1, "taskKey": "rust", "claimGeneration": 1})
         );
         assert!(launch_params_for(&job(WorkflowTaskSpec::default())).is_err());
     }

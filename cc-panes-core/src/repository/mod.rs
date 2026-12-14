@@ -36,4 +36,4 @@ pub use task_binding_repo::TaskBindingRepository;
 pub use task_queue_repository::TaskQueueRepository;
 pub use todo_repo::TodoRepository;
 pub use usage_stats_repo::UsageStatsRepository;
-pub use workflow_repo::WorkflowRepository;
+pub use workflow_repo::{ClaimedTask, WorkflowRepository};

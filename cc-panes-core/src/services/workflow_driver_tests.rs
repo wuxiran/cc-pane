@@ -13,11 +13,16 @@ use std::time::Duration;
 /// Creates the child binding (with the job's receipt) the way durable dispatch does.
 struct FakeDispatcher {
     bindings: Arc<TaskBindingService>,
+    workflows: Arc<WorkflowService>,
     jobs: Mutex<Vec<DispatchJob>>,
     /// task key → failure reason.
     failures: Mutex<HashMap<String, String>>,
     /// When set, every launch waits for a permit (a launch that takes a while).
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// When set, every launch takes this long.
+    delay: Mutex<Option<Duration>>,
+    /// Children finish as soon as they start.
+    finish: std::sync::atomic::AtomicBool,
 }
 
 impl WorkflowDispatcher for FakeDispatcher {
@@ -28,6 +33,15 @@ impl WorkflowDispatcher for FakeDispatcher {
             if let Some(gate) = gate {
                 gate.acquire().await.unwrap().forget();
             }
+            let delay = *self.delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            let status = if self.finish.load(std::sync::atomic::Ordering::SeqCst) {
+                TaskBindingStatus::Completed
+            } else {
+                TaskBindingStatus::Running
+            };
             if let Some(reason) = self.failures.lock().unwrap().get(&job.task_key) {
                 return Err(reason.clone());
             }
@@ -37,13 +51,21 @@ impl WorkflowDispatcher for FakeDispatcher {
                 &format!("{} · {}", job.stage_key, job.task_key),
                 Some(job.receipt_metadata()),
             );
+            // Port contract: record the receipt before any session starts.
+            match self
+                .workflows
+                .bind_receipt(&job.receipt_metadata(), &child.id)
+            {
+                Ok(Some(true)) => {}
+                other => return Err(format!("receipt not recorded: {other:?}")),
+            }
             let child = self
                 .bindings
                 .update(
                     &child.id,
                     UpdateTaskBindingRequest {
                         session_id: Some(format!("pty-{}", job.task_key)),
-                        status: Some(TaskBindingStatus::Running),
+                        status: Some(status),
                         ..Default::default()
                     },
                 )
@@ -102,9 +124,12 @@ fn fixture() -> Fixture {
     ))));
     let dispatcher = Arc::new(FakeDispatcher {
         bindings: bindings.clone(),
+        workflows: workflows.clone(),
         jobs: Mutex::default(),
         failures: Mutex::default(),
         gate: Mutex::default(),
+        delay: Mutex::default(),
+        finish: Default::default(),
     });
     let notifier = Arc::new(RecordingNotifier::default());
     let emitter = Arc::new(RecordingEmitter::default());
@@ -271,9 +296,20 @@ impl Fixture {
             .items
     }
 
-    /// Wire wakers like the desktop's spawn_workflow_driver and start the loop.
+    /// Wire wakers like the desktop's spawn_workflow_driver and start the loop
+    /// with the desktop's exclusive startup recovery.
     fn spawn(
         &self,
+    ) -> (
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        self.spawn_with(RecoveryMode::ExclusiveStartup)
+    }
+
+    fn spawn_with(
+        &self,
+        startup: RecoveryMode,
     ) -> (
         tokio::sync::watch::Sender<bool>,
         tokio::task::JoinHandle<()>,
@@ -291,7 +327,7 @@ impl Fixture {
                 }
             }));
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let handle = tokio::spawn(run_driver(self.driver.clone(), rx, cancel_rx));
+        let handle = tokio::spawn(run_driver(self.driver.clone(), rx, cancel_rx, startup));
         (cancel_tx, handle)
     }
 }
@@ -739,7 +775,12 @@ async fn safety_tick_rescans_active_workflows_every_sixty_seconds() {
     // No wakers installed and the wake channel stays silent.
     let (_wake, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
-    let handle = tokio::spawn(run_driver(f.driver.clone(), rx, cancel_rx));
+    let handle = tokio::spawn(run_driver(
+        f.driver.clone(),
+        rx,
+        cancel_rx,
+        RecoveryMode::ExclusiveStartup,
+    ));
     tokio::time::sleep(Duration::from_secs(1)).await;
     let wf = f.create(
         true,
@@ -804,10 +845,569 @@ async fn driver_stops_when_its_wake_channel_closes() {
     let f = fixture();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (_cancel, cancel_rx) = tokio::sync::watch::channel(false);
-    let handle = tokio::spawn(run_driver(f.driver.clone(), rx, cancel_rx));
+    let handle = tokio::spawn(run_driver(
+        f.driver.clone(),
+        rx,
+        cancel_rx,
+        RecoveryMode::ExclusiveStartup,
+    ));
     drop(tx);
     tokio::time::timeout(Duration::from_secs(5), handle)
         .await
         .expect("driver stops when every waker is gone")
         .unwrap();
+}
+
+/// Item 4: jobs of one pass launch serially. A queued job whose claim another
+/// driver released and re-claimed meanwhile is not launched by this driver.
+#[tokio::test]
+async fn a_queued_job_whose_claim_was_taken_over_is_not_launched() {
+    let f = fixture();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.dispatcher.gate.lock().unwrap() = Some(gate.clone());
+    let (cancel, handle) = f.spawn();
+    let wf = f.create(
+        true,
+        "Batch",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "a", "prompt": "a" },
+            { "key": "b", "prompt": "b" },
+        ]}]}),
+    );
+    eventually("a launching", || f.dispatched() == ["s.a"]).await;
+    assert_eq!(f.task(&wf, 0, "b").status, WorkflowTaskStatus::Claimed);
+
+    // Another driver's recovery released 'b' as stale and claimed it again.
+    let repo = WorkflowRepository::new(f.db.clone());
+    let stolen = repo
+        .claimed_tasks()
+        .unwrap()
+        .into_iter()
+        .find(|claim| claim.task_key == "b")
+        .unwrap();
+    assert!(repo
+        .settle_claim(
+            &wf,
+            0,
+            "b",
+            stolen.generation,
+            WorkflowTaskStatus::Pending,
+            None,
+            None
+        )
+        .unwrap());
+    let other_generation = repo.claim_task(&wf, 0, "b").unwrap().unwrap();
+
+    gate.add_permits(10);
+    eventually("a running", || {
+        f.task(&wf, 0, "a").status == WorkflowTaskStatus::Running
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.dispatched(), ["s.a"], "b launched twice");
+    assert_eq!(
+        repo.claimed_tasks().unwrap()[0].generation,
+        other_generation,
+        "the other driver's claim was touched"
+    );
+    stop(cancel, handle).await;
+}
+
+/// Item 7: a receipt that appears after startup is adopted by the safety tick and
+/// announced exactly once, even when the same pass also advances the workflow.
+#[tokio::test(start_paused = true)]
+async fn tick_adoption_is_announced_once() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Adopt",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    // Another driver claimed 'x' and is launching it.
+    let job = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let (_wake, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+    // Shared: the claim belongs to another, live driver.
+    let handle = tokio::spawn(run_driver(
+        f.driver.clone(),
+        rx,
+        cancel_rx,
+        RecoveryMode::Shared,
+    ));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Claimed);
+    assert!(f.events().is_empty(), "{:?}", f.events());
+
+    // It launched and the child already finished, then that driver died.
+    let child = child_binding(&f.driver.bindings, &wf, "x", Some(job.receipt_metadata()));
+    f.driver
+        .bindings
+        .update(
+            &child.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-x".into()),
+                status: Some(TaskBindingStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eventually("adopted and finished", || {
+        f.workflow(&wf).status == WorkflowStatus::Done
+    })
+    .await;
+    assert_eq!(
+        f.task(&wf, 0, "x").binding_id.as_deref(),
+        Some(child.id.as_str())
+    );
+    assert_eq!(f.events(), [changed(&wf)]);
+    assert!(f.dispatched().is_empty());
+    stop(cancel, handle).await;
+}
+
+/// Item 7: tick-time adoption of a child still running is announced on its own.
+#[tokio::test(start_paused = true)]
+async fn tick_adoption_of_a_running_child_is_announced() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Adopt",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    let job = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    // Another live driver is still launching this one: no receipt yet.
+    let launching = f.create(
+        true,
+        "Launching",
+        json!({ "stages": [{ "key": "l", "tasks": [{ "key": "y", "prompt": "y" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&launching, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    let (_wake, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+    // Shared: the claim belongs to another, live driver.
+    let handle = tokio::spawn(run_driver(
+        f.driver.clone(),
+        rx,
+        cancel_rx,
+        RecoveryMode::Shared,
+    ));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let child = child_binding(&f.driver.bindings, &wf, "x", Some(job.receipt_metadata()));
+    f.driver
+        .bindings
+        .update(
+            &child.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-x".into()),
+                status: Some(TaskBindingStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eventually("adopted", || {
+        f.task(&wf, 0, "x").status == WorkflowTaskStatus::Running
+    })
+    .await;
+    eventually("announced", || !f.events().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(f.events(), [changed(&wf)]);
+    // The next tick advances it again with nothing changed: no second announcement.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(f.events(), [changed(&wf)]);
+    // Ticks are shared recovery: the fresh claim without a receipt is left alone.
+    assert_eq!(
+        f.task(&launching, 0, "y").status,
+        WorkflowTaskStatus::Claimed
+    );
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    stop(cancel, handle).await;
+}
+
+/// Round 2 item 2: a workflow whose recovery fails part-way is not advanced
+/// (its pending sibling must not launch before the sessionless receipt fails),
+/// while the other workflows' recoveries stand and are announced. The next tick
+/// completes it.
+#[tokio::test(start_paused = true)]
+async fn a_workflow_whose_recovery_failed_is_held_until_a_tick_completes_it() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Held",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "half", "prompt": "h" },
+            { "key": "next", "prompt": "n" },
+        ]}]}),
+    );
+    let outcome = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    child_binding(
+        &f.driver.bindings,
+        &wf,
+        "receipt",
+        Some(outcome.jobs[0].receipt_metadata()),
+    );
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET status = 'pending' WHERE task_key = 'next'",
+            [],
+        )
+        .unwrap();
+    let ok = f.create(
+        true,
+        "Fine",
+        json!({ "stages": [{ "key": "o", "tasks": [{ "key": "live", "prompt": "l" }] }] }),
+    );
+    let job = f
+        .driver
+        .workflows
+        .advance(&ok, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let live = child_binding(
+        &f.driver.bindings,
+        &ok,
+        "live",
+        Some(job.receipt_metadata()),
+    );
+    f.driver
+        .bindings
+        .update(
+            &live.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-live".into()),
+                status: Some(TaskBindingStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.db.connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.task_key = 'half'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    assert_eq!(f.task(&wf, 0, "half").status, WorkflowTaskStatus::Claimed);
+    assert_eq!(f.task(&ok, 0, "live").status, WorkflowTaskStatus::Running);
+    assert_eq!(f.events(), [changed(&ok)]);
+
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken;")
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eventually("held workflow recovered", || {
+        f.workflow(&wf).status == WorkflowStatus::Failed
+    })
+    .await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    assert_eq!(f.task(&wf, 0, "next").status, WorkflowTaskStatus::Pending);
+    assert!(f.events().contains(&changed(&wf)));
+    stop(cancel, handle).await;
+}
+
+/// Round 2 item 5: a driver that never runs out of woken work still recovers on
+/// the safety tick.
+#[tokio::test(start_paused = true)]
+async fn the_safety_tick_recovers_even_while_dispatch_never_idles() {
+    let f = fixture();
+    *f.dispatcher.delay.lock().unwrap() = Some(Duration::from_secs(10));
+    f.dispatcher
+        .finish
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let other = f.create(
+        true,
+        "Other",
+        json!({ "stages": [{ "key": "o", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    // Another driver claimed 'x' and is launching it.
+    let job = f
+        .driver
+        .workflows
+        .advance(&other, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let tasks: Vec<Value> = (0..16)
+        .map(|i| json!({ "key": format!("t{i:02}"), "prompt": "p", "pool": "p" }))
+        .collect();
+    let busy = f.create(
+        true,
+        "Busy",
+        json!({ "pools": { "p": 1 }, "stages": [{ "key": "s", "tasks": tasks }] }),
+    );
+    let (cancel, handle) = f.spawn_with(RecoveryMode::Shared);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let child = child_binding(
+        &f.driver.bindings,
+        &other,
+        "x",
+        Some(job.receipt_metadata()),
+    );
+    f.driver
+        .bindings
+        .update(
+            &child.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-x".into()),
+                status: Some(TaskBindingStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(75)).await;
+    assert_eq!(f.task(&other, 0, "x").status, WorkflowTaskStatus::Running);
+    assert!(
+        f.dispatched().len() < 16 && f.workflow(&busy).status == WorkflowStatus::Running,
+        "the busy workflow should still be dispatching"
+    );
+    cancel.send(true).unwrap();
+    *f.dispatcher.delay.lock().unwrap() = None;
+    tokio::time::timeout(Duration::from_secs(30), handle)
+        .await
+        .expect("driver stops")
+        .unwrap();
+}
+
+/// Round 2 item 2: when claimed rows cannot even be listed, nothing advances
+/// until a later tick lists them.
+#[tokio::test(start_paused = true)]
+async fn nothing_advances_while_claims_cannot_be_listed() {
+    let f = fixture();
+    let broken = f.create(
+        true,
+        "Broken",
+        json!({ "stages": [{ "key": "b", "tasks": [{ "key": "bad", "prompt": "b" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&broken, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    // A claimed row whose generation is not an integer breaks the listing only.
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 'garbled' WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    let wf = f.create(
+        true,
+        "Waiting",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Pending);
+
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 1 WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    eventually("dispatched after the tick", || {
+        f.dispatched().contains(&"s.x".to_string())
+    })
+    .await;
+    stop(cancel, handle).await;
+}
+
+/// Round 3 item 4: once the workflow has failed (here: another writer), queued
+/// siblings of the same pass are not launched; their renewal is refused.
+#[tokio::test]
+async fn queued_siblings_do_not_launch_into_a_failed_workflow() {
+    let f = fixture();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.dispatcher.gate.lock().unwrap() = Some(gate.clone());
+    let (cancel, handle) = f.spawn();
+    let wf = f.create(
+        true,
+        "Doomed",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "a", "prompt": "a" },
+            { "key": "b", "prompt": "b" },
+        ]}]}),
+    );
+    eventually("a launching", || f.dispatched() == ["s.a"]).await;
+    let before = f.workflow(&wf);
+    let mut failed = before.clone();
+    failed.status = WorkflowStatus::Failed;
+    failed.stages[0].status = WorkflowStageStatus::Failed;
+    failed.stages[0].error = Some("failed elsewhere".into());
+    let repo = WorkflowRepository::new(f.db.clone());
+    assert!(repo.save_progress(&before, &failed).unwrap());
+
+    gate.add_permits(10);
+    eventually("a settled", || {
+        f.task(&wf, 0, "a").status != WorkflowTaskStatus::Claimed
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.dispatched(), ["s.a"], "b launched into a failed workflow");
+    stop(cancel, handle).await;
+}
+
+/// Round 3 item 3: a wake-up that arrives while the driver holds everything is
+/// kept and requeued when the hold clears, even for a workflow the rescan (200
+/// newest) no longer lists.
+#[tokio::test(start_paused = true)]
+async fn wake_ups_deferred_by_a_hold_are_requeued_when_it_clears() {
+    let f = fixture();
+    let broken = f.create(
+        true,
+        "Broken",
+        json!({ "stages": [{ "key": "b", "tasks": [{ "key": "bad", "prompt": "b" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&broken, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 'garbled' WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    // 200 newer active workflows (without parents: they fail as orphans once
+    // advanced) push the waiting one out of the rescan.
+    for index in 0..200 {
+        f.driver
+            .workflows
+            .create(
+                serde_json::from_value(json!({"workflowId": format!("filler-{index:03}"),
+                    "stages": [{ "key": "s", "tasks": [{ "key": "t", "prompt": "t" }] }]}))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let wf = f.create(
+        true,
+        "Woken while held",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    f.db.connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE workflows SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = '{wf}';
+             UPDATE workflow_tasks SET claim_generation = 1 WHERE task_key = 'bad';"
+        ))
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(59)).await; // first tick at t = 60 s
+    eventually("deferred wake-up served", || {
+        f.dispatched().contains(&"s.x".to_string())
+    })
+    .await;
+    stop(cancel, handle).await;
+}
+
+/// Round 4 item 3: a pass that fails (here a transient claim error, fully
+/// unwound, nothing persisted) is retried on the next tick, even for a workflow
+/// the rescan of the 200 newest no longer lists.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pass_is_retried_on_the_next_tick() {
+    let f = fixture();
+    let wf = f.create(
+        true,
+        "Old",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    // Stage already running and the task back to pending: the next pass saves
+    // nothing, so a failure there leaves updated_at untouched.
+    let job = f
+        .driver
+        .workflows
+        .advance(&wf, &f.driver.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    WorkflowRepository::new(f.db.clone())
+        .settle_claim(
+            &wf,
+            0,
+            "x",
+            job.claim_generation,
+            WorkflowTaskStatus::Pending,
+            None,
+            None,
+        )
+        .unwrap();
+    // 200 newer workflows that stay active (waiting for approval).
+    for index in 0..200 {
+        f.create(
+            true,
+            &format!("filler {index}"),
+            json!({ "stages": [{ "key": "g", "requiresApproval": true,
+                "tasks": [{ "key": "t", "prompt": "t" }] }] }),
+        );
+    }
+    f.db.connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE workflows SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = '{wf}';
+             CREATE TRIGGER no_claim BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.workflow_id = '{wf}' AND NEW.status = 'claimed'
+             BEGIN SELECT RAISE(ABORT, 'transient'); END;"
+        ))
+        .unwrap();
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.driver.workflows.wake(&wf);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(f.task(&wf, 0, "x").status, WorkflowTaskStatus::Pending);
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER no_claim;")
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(58)).await; // first tick at t = 60 s
+    eventually("retried after the tick", || f.dispatched() == ["s.x"]).await;
+    stop(cancel, handle).await;
 }

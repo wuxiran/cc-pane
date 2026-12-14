@@ -3,6 +3,17 @@
 //! Approval columns are written only by [`WorkflowRepository::approve`] and task
 //! claims only by [`WorkflowRepository::claim_task`] (compare-and-set), so a
 //! concurrent progress save can never erase an approval or double-claim a task.
+//!
+//! Claim generation (docs/121 3.1b, V51): `claim_generation` grows by one on every
+//! claim and renewal, and every settle compares it, so a holder whose claim was
+//! released (and maybe re-claimed by another driver) can no longer touch the row.
+//! `claimed_at` is the wall-clock time of the last claim or renewal and only feeds
+//! the staleness decision. `receipt_binding_id` is written once, before any
+//! session starts ([`WorkflowRepository::bind_receipt`]), so a known launch never
+//! looks receiptless again. Claims and renewals only succeed while the workflow is
+//! live and the task's stage running. [`WorkflowRepository::save_progress`] writes
+//! only real reducer transitions, each conditional on the state the reducer
+//! started from.
 
 use super::Database;
 use crate::models::workflow::*;
@@ -27,6 +38,25 @@ fn parse<T: std::str::FromStr<Err = String>>(text: String) -> rusqlite::Result<T
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
+
+/// A task currently `claimed`, with its claim generation and claim time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedTask {
+    pub workflow_id: String,
+    pub stage_index: u32,
+    pub task_key: String,
+    pub generation: i64,
+    pub claimed_at: Option<String>,
+    /// The child binding recorded before launch, if the launch got that far.
+    pub receipt_binding_id: Option<String>,
+}
+
+/// SQL condition (params ?1 = workflow id, ?2 = stage index): the workflow is not
+/// terminal and the stage is running, so a claim may be taken or kept.
+const CLAIMABLE: &str = "EXISTS (SELECT 1 FROM workflows w
+        WHERE w.id = ?1 AND w.status IN ('running', 'waiting_approval'))
+    AND EXISTS (SELECT 1 FROM workflow_stages s
+        WHERE s.workflow_id = ?1 AND s.stage_index = ?2 AND s.status = 'running')";
 
 impl WorkflowRepository {
     pub fn new(db: Arc<Database>) -> Self {
@@ -113,56 +143,54 @@ impl WorkflowRepository {
         Ok(workflows)
     }
 
-    /// Persist reducer output: statuses, errors, results and binding ids.
-    /// Never touches approval columns.
-    pub fn save_progress(&self, workflow: &Workflow) -> Result<(), String> {
+    /// Persist the transitions from `before` (the snapshot the reducer started
+    /// from) to `after`: statuses, errors, results and binding ids. Every changed
+    /// row is written only if it still holds its `before` state; otherwise nothing
+    /// is written and `Ok(false)` tells the caller to reload and reduce again.
+    /// Never touches approval columns, unchanged rows or claims.
+    pub fn save_progress(&self, before: &Workflow, after: &Workflow) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
         let tx = conn.unchecked_transaction().map_err(err)?;
         let at = now();
-        tx.execute(
-            "UPDATE workflows SET status = ?2, updated_at = ?3 WHERE id = ?1",
-            params![workflow.id, workflow.status.as_str(), at],
-        )
-        .map_err(err)?;
-        for stage in &workflow.stages {
-            tx.execute(
-                "UPDATE workflow_stages SET status = ?3, error = ?4, updated_at = ?5
-                 WHERE workflow_id = ?1 AND stage_index = ?2",
-                params![
-                    workflow.id,
-                    stage.index,
-                    stage.status.as_str(),
-                    stage.error,
-                    at
-                ],
+        let changed = tx
+            .execute(
+                "UPDATE workflows SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?2",
+                params![after.id, before.status.as_str(), after.status.as_str(), at],
             )
             .map_err(err)?;
-            for task in &stage.tasks {
-                let result = task
-                    .result
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
+        if changed != 1 {
+            return Ok(false);
+        }
+        for (old, new) in before.stages.iter().zip(&after.stages) {
+            if (old.status, &old.error) != (new.status, &new.error) {
+                let changed = tx
+                    .execute(
+                        "UPDATE workflow_stages SET status = ?5, error = ?6, updated_at = ?7
+                         WHERE workflow_id = ?1 AND stage_index = ?2
+                           AND status = ?3 AND error IS ?4",
+                        params![
+                            after.id,
+                            new.index,
+                            old.status.as_str(),
+                            old.error,
+                            new.status.as_str(),
+                            new.error,
+                            at
+                        ],
+                    )
                     .map_err(err)?;
-                tx.execute(
-                    "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, result_json = ?6,
-                        error = ?7, updated_at = ?8
-                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3",
-                    params![
-                        workflow.id,
-                        stage.index,
-                        task.key,
-                        task.status.as_str(),
-                        task.binding_id,
-                        result,
-                        task.error,
-                        at
-                    ],
-                )
-                .map_err(err)?;
+                if changed != 1 {
+                    return Ok(false);
+                }
+            }
+            for (old_task, new_task) in old.tasks.iter().zip(&new.tasks) {
+                if !save_task(&tx, &after.id, new.index, old_task, new_task, &at)? {
+                    return Ok(false);
+                }
             }
         }
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
 
     /// Record an approval once; only a stage waiting for approval accepts it.
@@ -174,7 +202,8 @@ impl WorkflowRepository {
         via: &str,
     ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
-        let changed = conn
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        let changed = tx
             .execute(
                 "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
                  WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
@@ -182,29 +211,149 @@ impl WorkflowRepository {
                 params![id, stage_index, approved_at, via],
             )
             .map_err(err)?;
+        if changed == 1 {
+            // Keep the workflow among the most recently updated (the driver's
+            // rescan lists active workflows by updated_at). Status is untouched, so
+            // conditional progress saves are unaffected.
+            tx.execute(
+                "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
+                params![id, now()],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
         Ok(changed == 1)
     }
 
-    /// Outbox claim: pending → claimed. Only one caller can win.
-    pub fn claim_task(&self, id: &str, stage_index: u32, key: &str) -> Result<bool, String> {
+    /// Outbox claim: pending → claimed. Only one caller can win; the winner gets
+    /// the new claim generation.
+    pub fn claim_task(&self, id: &str, stage_index: u32, key: &str) -> Result<Option<i64>, String> {
+        let conn = self.db.connection().map_err(err)?;
+        conn.query_row(
+            &format!(
+                "UPDATE workflow_tasks
+                    SET status = 'claimed', claim_generation = claim_generation + 1,
+                        claimed_at = ?4, updated_at = ?4
+                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                    AND status = 'pending' AND {CLAIMABLE}
+                 RETURNING claim_generation"
+            ),
+            params![id, stage_index, key, now()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    /// Renew a claim the caller still holds (right before launching it): a new
+    /// generation and a fresh claim time. `None` when the claim is gone or the
+    /// workflow / stage no longer accepts launches.
+    pub fn refresh_claim(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+    ) -> Result<Option<i64>, String> {
+        let conn = self.db.connection().map_err(err)?;
+        conn.query_row(
+            &format!(
+                "UPDATE workflow_tasks
+                    SET claim_generation = claim_generation + 1, claimed_at = ?5, updated_at = ?5
+                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                    AND status = 'claimed' AND claim_generation = ?4 AND {CLAIMABLE}
+                 RETURNING claim_generation"
+            ),
+            params![id, stage_index, key, generation, now()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    /// Record the receipt binding of the claim holder's launch, before any session
+    /// starts. Write-once: `false` when the claim is gone or another binding was
+    /// already recorded.
+    pub fn bind_receipt(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+        binding_id: &str,
+    ) -> Result<bool, String> {
         let conn = self.db.connection().map_err(err)?;
         let changed = conn
             .execute(
-                "UPDATE workflow_tasks SET status = 'claimed', updated_at = ?4
+                "UPDATE workflow_tasks SET receipt_binding_id = ?5
                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'pending'",
-                params![id, stage_index, key, now()],
+                   AND status = 'claimed' AND claim_generation = ?4
+                   AND (receipt_binding_id IS NULL OR receipt_binding_id = ?5)",
+                params![id, stage_index, key, generation, binding_id],
             )
             .map_err(err)?;
         Ok(changed == 1)
     }
 
-    /// Settle a claimed task: running with its receipt binding, back to pending, or failed.
+    /// Restart the staleness clock of a claim whose time cannot be trusted, without
+    /// taking it from its holder (the generation is unchanged).
+    pub fn rearm_claim(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(err)?;
+        let changed = conn
+            .execute(
+                "UPDATE workflow_tasks SET claimed_at = ?5
+                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                   AND status = 'claimed' AND claim_generation = ?4",
+                params![id, stage_index, key, generation, now()],
+            )
+            .map_err(err)?;
+        Ok(changed == 1)
+    }
+
+    /// Every claimed task, in any workflow (active or terminal).
+    pub fn claimed_tasks(&self) -> Result<Vec<ClaimedTask>, String> {
+        let conn = self.db.connection().map_err(err)?;
+        let mut statement = conn
+            .prepare(
+                "SELECT workflow_id, stage_index, task_key, claim_generation, claimed_at,
+                        receipt_binding_id
+                 FROM workflow_tasks WHERE status = 'claimed'
+                 ORDER BY workflow_id, stage_index, rowid",
+            )
+            .map_err(err)?;
+        let claimed = statement
+            .query_map([], |row| {
+                Ok(ClaimedTask {
+                    workflow_id: row.get(0)?,
+                    stage_index: row.get(1)?,
+                    task_key: row.get(2)?,
+                    generation: row.get(3)?,
+                    claimed_at: row.get(4)?,
+                    receipt_binding_id: row.get(5)?,
+                })
+            })
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        Ok(claimed)
+    }
+
+    /// Settle a claimed task: running with its receipt binding, back to pending, or
+    /// failed. Only the holder of `generation` can settle; `false` means the claim
+    /// is gone.
+    #[allow(clippy::too_many_arguments)]
     pub fn settle_claim(
         &self,
         id: &str,
         stage_index: u32,
         key: &str,
+        generation: i64,
         status: WorkflowTaskStatus,
         binding_id: Option<&str>,
         error: Option<&str>,
@@ -214,12 +363,62 @@ impl WorkflowRepository {
             .execute(
                 "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7
                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'claimed'",
-                params![id, stage_index, key, status.as_str(), binding_id, error, now()],
+                   AND status = 'claimed' AND claim_generation = ?8",
+                params![id, stage_index, key, status.as_str(), binding_id, error, now(), generation],
             )
             .map_err(err)?;
         Ok(changed == 1)
     }
+}
+
+/// One task row of [`WorkflowRepository::save_progress`]. The reducer never
+/// claims or settles claims, so a transition touching `claimed` is refused.
+fn save_task(
+    tx: &Connection,
+    id: &str,
+    stage_index: u32,
+    old: &WorkflowTask,
+    new: &WorkflowTask,
+    at: &str,
+) -> Result<bool, String> {
+    let unchanged = (old.status, &old.binding_id, &old.result, &old.error)
+        == (new.status, &new.binding_id, &new.result, &new.error);
+    if unchanged {
+        return Ok(true);
+    }
+    if old.status == WorkflowTaskStatus::Claimed || new.status == WorkflowTaskStatus::Claimed {
+        return Err(format!(
+            "progress save may not change claimed task '{}' of workflow '{id}'",
+            new.key
+        ));
+    }
+    let result = new
+        .result
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(err)?;
+    let changed = tx
+        .execute(
+            "UPDATE workflow_tasks SET status = ?6, binding_id = ?7, result_json = ?8,
+                error = ?9, updated_at = ?10
+             WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+               AND status = ?4 AND binding_id IS ?5",
+            params![
+                id,
+                stage_index,
+                new.key,
+                old.status.as_str(),
+                old.binding_id,
+                new.status.as_str(),
+                new.binding_id,
+                result,
+                new.error,
+                at
+            ],
+        )
+        .map_err(err)?;
+    Ok(changed == 1)
 }
 
 fn insert_task(
@@ -357,6 +556,112 @@ mod tests {
         initial_workflow(&request, "t0")
     }
 
+    /// The sample with stage 0 running, as the reducer leaves it before claiming.
+    fn started(repo: &WorkflowRepository) -> Workflow {
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
+        let mut running = fresh.clone();
+        running.stages[0].status = WorkflowStageStatus::Running;
+        assert!(repo.save_progress(&fresh, &running).unwrap());
+        repo.get("wf").unwrap().unwrap()
+    }
+
+    /// Round 3 item 4: claims and renewals need a live workflow and a running
+    /// stage, checked in the same statement.
+    #[test]
+    fn claims_and_renewals_require_a_live_workflow_and_running_stage() {
+        let repo = repo();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
+        assert!(
+            repo.claim_task("wf", 0, "a").unwrap().is_none(),
+            "stage not running yet"
+        );
+        let mut started = fresh.clone();
+        started.stages[0].status = WorkflowStageStatus::Running;
+        assert!(repo.save_progress(&fresh, &started).unwrap());
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let mut failed = started.clone();
+        failed.status = WorkflowStatus::Failed;
+        assert!(repo.save_progress(&started, &failed).unwrap());
+        assert!(
+            repo.refresh_claim("wf", 0, "a", generation)
+                .unwrap()
+                .is_none(),
+            "renewed a claim in a failed workflow"
+        );
+
+        let repo = WorkflowRepository::new(Arc::new(Database::new_in_memory().unwrap()));
+        let started = {
+            repo.insert(&fresh).unwrap();
+            let mut running = fresh.clone();
+            running.stages[0].status = WorkflowStageStatus::Running;
+            repo.save_progress(&fresh, &running).unwrap();
+            running
+        };
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let mut stage_failed = started.clone();
+        stage_failed.stages[0].status = WorkflowStageStatus::Failed;
+        assert!(repo.save_progress(&started, &stage_failed).unwrap());
+        assert!(
+            repo.refresh_claim("wf", 0, "a", generation)
+                .unwrap()
+                .is_none(),
+            "renewed a claim in a failed stage"
+        );
+        assert!(repo.claim_task("wf", 1, "z").unwrap().is_none());
+    }
+
+    /// Round 3 item 1: the receipt binding is write-once per claim and only for
+    /// the claim's holder.
+    #[test]
+    fn bind_receipt_is_write_once_for_the_holder() {
+        let repo = repo();
+        started(&repo);
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        assert!(!repo
+            .bind_receipt("wf", 0, "a", generation + 1, "x")
+            .unwrap());
+        assert!(repo
+            .bind_receipt("wf", 0, "a", generation, "child")
+            .unwrap());
+        assert!(repo
+            .bind_receipt("wf", 0, "a", generation, "child")
+            .unwrap());
+        assert!(!repo
+            .bind_receipt("wf", 0, "a", generation, "other")
+            .unwrap());
+        assert_eq!(
+            claim_of(&repo, "a").unwrap().receipt_binding_id.as_deref(),
+            Some("child")
+        );
+    }
+
+    /// Round 3 item 3: an approval also bumps the workflow's updated_at, so the
+    /// driver's rescan (newest first) keeps it in view.
+    #[test]
+    fn approval_bumps_the_workflow_timestamp() {
+        let repo = repo();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
+        let mut waiting = fresh.clone();
+        waiting.stages[1].status = WorkflowStageStatus::WaitingApproval;
+        repo.save_progress(&fresh, &waiting).unwrap();
+        repo.db
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE workflows SET updated_at = '2000-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        assert!(repo.approve("wf", 1, "t1", "desktop").unwrap());
+        assert_ne!(
+            repo.get("wf").unwrap().unwrap().updated_at,
+            "2000-01-01T00:00:00Z"
+        );
+    }
+
     #[test]
     fn round_trips_and_rejects_duplicates() {
         let repo = repo();
@@ -377,45 +682,296 @@ mod tests {
     #[test]
     fn claim_is_compare_and_set() {
         let repo = repo();
-        repo.insert(&sample()).unwrap();
-        assert!(repo.claim_task("wf", 0, "a").unwrap());
+        started(&repo);
+        let generation = repo.claim_task("wf", 0, "a").unwrap().expect("claimed");
+        assert_eq!(generation, 1);
         assert!(
-            !repo.claim_task("wf", 0, "a").unwrap(),
+            repo.claim_task("wf", 0, "a").unwrap().is_none(),
             "second claim must lose"
         );
+        let running = WorkflowTaskStatus::Running;
         assert!(repo
-            .settle_claim(
-                "wf",
-                0,
-                "a",
-                WorkflowTaskStatus::Running,
-                Some("child"),
-                None
-            )
+            .settle_claim("wf", 0, "a", generation, running, Some("child"), None)
             .unwrap());
+        let failed = WorkflowTaskStatus::Failed;
         assert!(!repo
-            .settle_claim("wf", 0, "a", WorkflowTaskStatus::Failed, None, Some("late"))
+            .settle_claim("wf", 0, "a", generation, failed, None, Some("late"))
             .unwrap());
         let task = &repo.get("wf").unwrap().unwrap().stages[0].tasks[0];
         assert_eq!(task.status, WorkflowTaskStatus::Running);
         assert_eq!(task.binding_id.as_deref(), Some("child"));
     }
 
+    fn claim_of(repo: &WorkflowRepository, key: &str) -> Option<ClaimedTask> {
+        repo.claimed_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|claim| claim.task_key == key)
+    }
+
+    fn task_of(repo: &WorkflowRepository, stage: usize, key: &str) -> WorkflowTask {
+        repo.get("wf").unwrap().unwrap().stages[stage]
+            .tasks
+            .iter()
+            .find(|task| task.key == key)
+            .unwrap()
+            .clone()
+    }
+
+    fn updated_at(repo: &WorkflowRepository, key: &str) -> String {
+        repo.db
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT updated_at FROM workflow_tasks WHERE task_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Two drivers on one database (Codex repro, docs/121 3.1b item 3): driver A
+    /// claims, driver B's recovery releases the claim as stale and B claims again.
+    /// A's late settle and renewal must miss B's claim; so must a recovery pass
+    /// that read the old generation.
+    #[test]
+    fn two_driver_race_cannot_settle_a_newer_claim() {
+        let repo = repo();
+        started(&repo);
+        let (pending, running) = (WorkflowTaskStatus::Pending, WorkflowTaskStatus::Running);
+        let gen_a = repo.claim_task("wf", 0, "a").unwrap().expect("A claims");
+        // B's recovery read the claim (generation A) and releases it.
+        assert_eq!(claim_of(&repo, "a").unwrap().generation, gen_a);
+        assert!(repo
+            .settle_claim("wf", 0, "a", gen_a, pending, None, None)
+            .unwrap());
+        let gen_b = repo.claim_task("wf", 0, "a").unwrap().expect("B claims");
+        assert_eq!(gen_b, gen_a + 1);
+
+        // A's dispatch finishes late; a second B recovery pass replays the old read.
+        assert!(repo.refresh_claim("wf", 0, "a", gen_a).unwrap().is_none());
+        assert!(!repo.rearm_claim("wf", 0, "a", gen_a).unwrap());
+        assert!(!repo
+            .settle_claim("wf", 0, "a", gen_a, running, Some("dup"), None)
+            .unwrap());
+        assert!(!repo
+            .settle_claim("wf", 0, "a", gen_a, pending, None, None)
+            .unwrap());
+        assert_eq!(claim_of(&repo, "a").unwrap().generation, gen_b);
+
+        let renewed = repo
+            .refresh_claim("wf", 0, "a", gen_b)
+            .unwrap()
+            .expect("B renews");
+        assert_eq!(renewed, gen_b + 1);
+        assert!(
+            !repo
+                .settle_claim("wf", 0, "a", gen_b, running, Some("b"), None)
+                .unwrap(),
+            "renewal retires the old generation"
+        );
+        assert!(repo
+            .settle_claim("wf", 0, "a", renewed, running, Some("b"), None)
+            .unwrap());
+        let task = task_of(&repo, 0, "a");
+        assert_eq!(task.status, WorkflowTaskStatus::Running);
+        assert_eq!(task.binding_id.as_deref(), Some("b"));
+    }
+
+    fn claimed_recently(repo: &WorkflowRepository, key: &str) -> bool {
+        let claimed_at = claim_of(repo, key).unwrap().claimed_at.unwrap();
+        let claimed_at = chrono::DateTime::parse_from_rfc3339(&claimed_at).unwrap();
+        (chrono::Utc::now() - claimed_at.with_timezone(&chrono::Utc))
+            .num_seconds()
+            .abs()
+            < 60
+    }
+
+    fn set_claimed_at(repo: &WorkflowRepository, at: &str) {
+        repo.db
+            .connection()
+            .unwrap()
+            .execute("UPDATE workflow_tasks SET claimed_at = ?1", [at])
+            .unwrap();
+    }
+
+    /// Renewal restarts the claim clock with a new generation; rearming restarts
+    /// it but keeps the holder's generation.
+    #[test]
+    fn renew_and_rearm_reset_claimed_at() {
+        let repo = repo();
+        started(&repo);
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        assert!(claimed_recently(&repo, "a"));
+        set_claimed_at(&repo, "2000-01-01T00:00:00Z");
+        let renewed = repo
+            .refresh_claim("wf", 0, "a", generation)
+            .unwrap()
+            .unwrap();
+        assert!(claimed_recently(&repo, "a"), "renewal keeps the old clock");
+        set_claimed_at(&repo, "2999-01-01T00:00:00Z");
+        assert!(repo.rearm_claim("wf", 0, "a", renewed).unwrap());
+        assert_eq!(claim_of(&repo, "a").unwrap().generation, renewed);
+        assert!(claimed_recently(&repo, "a"), "rearm keeps the future clock");
+    }
+
+    #[test]
+    fn rearm_resets_claimed_at_and_keeps_the_generation() {
+        let repo = repo();
+        started(&repo);
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        repo.db
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE workflow_tasks SET claimed_at = '2999-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        assert!(repo.rearm_claim("wf", 0, "a", generation).unwrap());
+        let claim = claim_of(&repo, "a").unwrap();
+        assert_eq!(claim.generation, generation);
+        let claimed_at = chrono::DateTime::parse_from_rfc3339(&claim.claimed_at.unwrap()).unwrap();
+        let distance = chrono::Utc::now() - claimed_at.with_timezone(&chrono::Utc);
+        assert!(distance.num_seconds().abs() < 60);
+    }
+
+    /// Codex repro (round 2, item 1): A and B read the new workflow; A claims and
+    /// settles 'a' to running; B's stale reduction must neither put 'a' back to
+    /// pending nor let B claim it again. A stale snapshot holding 'a' as claimed
+    /// must not resurrect the claim either.
+    #[test]
+    fn stale_progress_save_cannot_resurrect_a_settled_task() {
+        let repo = repo();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
+        let read_by_b = repo.get("wf").unwrap().unwrap();
+        let mut by_a = read_by_b.clone();
+        by_a.stages[0].status = WorkflowStageStatus::Running;
+        assert!(repo.save_progress(&read_by_b, &by_a).unwrap());
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let running = WorkflowTaskStatus::Running;
+        assert!(repo
+            .settle_claim("wf", 0, "a", generation, running, Some("child-a"), None)
+            .unwrap());
+
+        // B's stale reduction of the fresh workflow.
+        let mut by_b = read_by_b.clone();
+        by_b.stages[0].status = WorkflowStageStatus::Running;
+        by_b.stages[0].tasks[0].error = Some("stale".into());
+        assert!(!repo.save_progress(&read_by_b, &by_b).unwrap(), "conflict");
+        let task = task_of(&repo, 0, "a");
+        assert_eq!(task.status, WorkflowTaskStatus::Running);
+        assert_eq!(task.binding_id.as_deref(), Some("child-a"));
+        assert!(task.error.is_none(), "conflicting save must write nothing");
+        assert!(repo.claim_task("wf", 0, "a").unwrap().is_none());
+
+        // A stale snapshot from while 'a' was claimed.
+        let mut claimed_view = repo.get("wf").unwrap().unwrap();
+        claimed_view.stages[0].tasks[0].status = WorkflowTaskStatus::Claimed;
+        claimed_view.stages[0].tasks[0].binding_id = None;
+        let mut reduced = claimed_view.clone();
+        reduced.stages[1].tasks[0].error = Some("other".into());
+        assert!(
+            repo.save_progress(&claimed_view, &reduced).unwrap(),
+            "the unrelated transition still applies"
+        );
+        assert_eq!(task_of(&repo, 0, "a").status, WorkflowTaskStatus::Running);
+        assert!(claim_of(&repo, "a").is_none());
+
+        // A reducer output that tries to write a claim is refused outright.
+        let current = repo.get("wf").unwrap().unwrap();
+        let mut forged = current.clone();
+        forged.stages[0].tasks[0].status = WorkflowTaskStatus::Claimed;
+        assert!(repo.save_progress(&current, &forged).is_err());
+        assert_eq!(task_of(&repo, 0, "a").status, WorkflowTaskStatus::Running);
+    }
+
+    /// Each changed row is checked against its own prior state, and a conflict
+    /// anywhere writes nothing (not even the rows before it).
+    #[test]
+    fn every_changed_row_checks_its_own_prior_state() {
+        // Task row: another writer finished 'a' (running → done); the stale save
+        // wants running → failed, plus earlier workflow and stage changes.
+        let repo = repo();
+        let fresh = started(&repo);
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let running = WorkflowTaskStatus::Running;
+        repo.settle_claim("wf", 0, "a", generation, running, Some("c1"), None)
+            .unwrap();
+        let read = repo.get("wf").unwrap().unwrap();
+        let mut done = read.clone();
+        done.stages[0].tasks[0].status = WorkflowTaskStatus::Done;
+        assert!(repo.save_progress(&read, &done).unwrap());
+        let mut stale = read.clone();
+        stale.status = WorkflowStatus::Failed;
+        stale.stages[0].error = Some("stale".into());
+        stale.stages[0].tasks[0].status = WorkflowTaskStatus::Failed;
+        assert!(!repo.save_progress(&read, &stale).unwrap());
+        let now = repo.get("wf").unwrap().unwrap();
+        assert_eq!(
+            now.status,
+            WorkflowStatus::Running,
+            "partial save committed"
+        );
+        assert!(now.stages[0].error.is_none(), "partial save committed");
+        assert_eq!(now.stages[0].tasks[0].status, WorkflowTaskStatus::Done);
+
+        // Workflow row: another writer failed the workflow; a stale save that
+        // only touches a task must not apply.
+        let repo = WorkflowRepository::new(Arc::new(Database::new_in_memory().unwrap()));
+        repo.insert(&fresh).unwrap();
+        let mut failed = fresh.clone();
+        failed.status = WorkflowStatus::Failed;
+        assert!(repo.save_progress(&fresh, &failed).unwrap());
+        let mut stale = fresh.clone();
+        stale.stages[1].tasks[0].error = Some("stale".into());
+        assert!(!repo.save_progress(&fresh, &stale).unwrap());
+        assert!(task_of(&repo, 1, "z").error.is_none());
+    }
+
+    /// Only rows the reducer changed are written; a claimed row and its claim
+    /// columns are never touched.
+    #[test]
+    fn save_progress_skips_claimed_and_unchanged_rows() {
+        let repo = repo();
+        started(&repo);
+        repo.db
+            .connection()
+            .unwrap()
+            .execute("UPDATE workflow_tasks SET updated_at = 'before'", [])
+            .unwrap();
+        let generation = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        let claim = claim_of(&repo, "a").unwrap();
+        let before = repo.get("wf").unwrap().unwrap();
+        let mut after = before.clone();
+        after.stages[1].tasks[1].error = Some("changed".into());
+        assert!(repo.save_progress(&before, &after).unwrap());
+        assert_eq!(claim_of(&repo, "a"), Some(claim));
+        assert_eq!(claim_of(&repo, "a").unwrap().generation, generation);
+        assert_eq!(updated_at(&repo, "z"), "before", "unchanged row touched");
+        assert_ne!(updated_at(&repo, "b"), "before", "changed row not saved");
+        assert_eq!(task_of(&repo, 1, "b").error.as_deref(), Some("changed"));
+    }
+
     #[test]
     fn approval_survives_progress_saves_and_only_applies_when_waiting() {
         let repo = repo();
-        let mut workflow = sample();
-        repo.insert(&workflow).unwrap();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
         assert!(
             !repo.approve("wf", 1, "t1", "desktop").unwrap(),
             "not waiting yet"
         );
-        workflow.stages[1].status = WorkflowStageStatus::WaitingApproval;
-        repo.save_progress(&workflow).unwrap();
+        let mut waiting = fresh.clone();
+        waiting.stages[1].status = WorkflowStageStatus::WaitingApproval;
+        assert!(repo.save_progress(&fresh, &waiting).unwrap());
         assert!(repo.approve("wf", 1, "t1", "desktop").unwrap());
         assert!(!repo.approve("wf", 1, "t2", "mcp").unwrap(), "idempotent");
-        // A stale snapshot (approved_at = None) must not erase the approval.
-        repo.save_progress(&workflow).unwrap();
+        // A snapshot from before the approval (approved_at = None) must not erase it.
+        let mut running = waiting.clone();
+        running.stages[1].status = WorkflowStageStatus::Running;
+        assert!(repo.save_progress(&waiting, &running).unwrap());
         let stage = &repo.get("wf").unwrap().unwrap().stages[1];
         assert_eq!(stage.approved_at.as_deref(), Some("t1"));
         assert_eq!(stage.approved_via.as_deref(), Some("desktop"));
@@ -424,12 +980,13 @@ mod tests {
     #[test]
     fn lists_active_workflows_only_when_asked() {
         let repo = repo();
-        let mut workflow = sample();
-        repo.insert(&workflow).unwrap();
+        let fresh = sample();
+        repo.insert(&fresh).unwrap();
         assert_eq!(repo.list(true, 10).unwrap().len(), 1);
-        workflow.status = WorkflowStatus::Done;
-        workflow.stages[0].tasks[0].result = Some(serde_json::json!({"x": 1}));
-        repo.save_progress(&workflow).unwrap();
+        let mut done = fresh.clone();
+        done.status = WorkflowStatus::Done;
+        done.stages[0].tasks[0].result = Some(serde_json::json!({"x": 1}));
+        assert!(repo.save_progress(&fresh, &done).unwrap());
         assert!(repo.list(true, 10).unwrap().is_empty());
         let all = repo.list(false, 10).unwrap();
         assert_eq!(

@@ -573,6 +573,11 @@ impl McpToolHandler {
             Err(error) => return format!("错误: {}", error),
         };
         let binding_id = binding.id;
+        if let Err(error) = workflow_tools::bind_workflow_receipt(&self.state, &launch, &binding_id)
+        {
+            self.mark_dispatch_binding_failed(&binding_id, &error);
+            return format!("错误: {error}");
+        }
         workflow_tools::append_result_instruction(&mut launch, &binding_id);
         if plan.envelope.parent_binding_id.is_some() && plan.envelope.mcp.can_control_orchestration
         {
