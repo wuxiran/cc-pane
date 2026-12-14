@@ -3,7 +3,8 @@
 //! [`service`](super::service)。
 use super::*;
 
-/// 启动请求从哪个入口进来。决定错误渲染之外的少数几处行为差异（见模块文档）。
+/// 启动请求从哪个入口进来。2.8b 起只决定日志标签；错误与响应按入口渲染由调用方选择
+/// `rest_message` / `mcp_message`、`mcp_json` / REST 转换。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchSurface {
     Rest,
@@ -166,7 +167,7 @@ pub struct LaunchOutcome {
     pub runtime_kind: &'static str,
     pub runtime_source: &'static str,
     pub launch_profile_id: Option<String>,
-    /// 运行时提示，REST 另并上 launch_history 落库失败的降级说明。
+    /// 运行时提示，并上 launch_history 落库失败的降级说明（两个入口相同）。
     pub notice: Option<String>,
     pub provider_id: Option<String>,
     pub provider_account_id: Option<String>,
