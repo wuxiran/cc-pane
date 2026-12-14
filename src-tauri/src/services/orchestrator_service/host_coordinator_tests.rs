@@ -763,3 +763,17 @@ async fn an_open_stream_does_not_hold_up_cleanup_after_the_lease_is_lost() {
     );
     drop(client);
 }
+
+/// S4 × S8a：auto 任期的 workflow 租约就是任期的那个服务，缓存的 fence 是任期 fence；
+/// enforce 跟设置走；没有任期时不提供（默认路径由 S1 租约任务提供）。
+#[test]
+fn an_auto_term_hands_its_own_fence_to_the_workflow_fencing() {
+    assert!(term_workflow_lease(None, true).is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let (term, _db) = real_term(&dir);
+    let lease = term_workflow_lease(Some(&term), true).expect("a term fences workflows");
+    assert!(Arc::ptr_eq(&lease.service, &term.service));
+    assert_eq!(lease.service.fence(), Some(term.fence.clone()));
+    assert!(lease.enforce);
+    assert!(!term_workflow_lease(Some(&term), false).unwrap().enforce);
+}

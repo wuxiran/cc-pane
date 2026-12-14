@@ -664,9 +664,21 @@ impl OrchestratorService {
                     let driver_gate = Arc::new({
                         let state = state.clone();
                         let driver_cancel = cancel_rx.clone();
+                        // auto 任期没有 S1 租约任务：S4 的 fencing 用任期自己的租约服务（它缓存的
+                        // 就是任期 fence），enforce 同样取 `orchestrator.lease_enforce`。
                         let workflow_lease = host_lease
                             .as_ref()
-                            .map(lease::DesktopLeaseRun::workflow_lease);
+                            .map(lease::DesktopLeaseRun::workflow_lease)
+                            .or_else(|| {
+                                host_coordinator::term_workflow_lease(
+                                    host_term.as_ref(),
+                                    state
+                                        .settings_service
+                                        .get_settings()
+                                        .orchestrator
+                                        .lease_enforce,
+                                )
+                            });
                         lease::spawn_gated_driver(
                             host_lease
                                 .as_ref()

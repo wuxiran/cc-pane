@@ -340,6 +340,18 @@ pub(crate) fn spawn_term_heartbeat(
     })
 }
 
+/// S4：auto 任期交给 workflow 服务的租约。服务就是申请到任期的那个实例，缓存的 fence
+/// 即任期 fence；默认路径（无任期）为 None，由 S1 租约任务提供。
+pub(crate) fn term_workflow_lease(
+    term: Option<&DesktopHostTerm>,
+    enforce: bool,
+) -> Option<cc_panes_core::services::WorkflowLease> {
+    term.map(|term| cc_panes_core::services::WorkflowLease {
+        service: term.service.clone(),
+        enforce,
+    })
+}
+
 /// 发布 manifest / 起驱动器之前：auto 任期必须仍持有租约（查数据库）。没有任期 = 默认路径，放行。
 pub(crate) async fn term_still_ours(term: Option<&DesktopHostTerm>, before: &str) -> bool {
     let Some(term) = term else {

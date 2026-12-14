@@ -2035,6 +2035,8 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 - core：`TermHeartbeat` 失去后重新申请；失去不通知；释放用缓存的 fence 而不是任期 fence。最后一个第一轮存活，加了 `a_term_release_ignores_a_newer_cached_fence`。
 - 桌面：任期守卫恒放行；忽略续租失败；失去时不 abort 驱动器；申请前不查取消；申请后不查取消；`start_host_term` 不看关停；`register_host_coordinator` 不看关停；`start` 被拒后不交还租约。
 
+**与 S4（#265）的衔接**：S4 的 workflow fencing 从 S1 租约任务拿租约（`DesktopLeaseRun::workflow_lease`）。auto 任期不起 S1 租约任务，合入后若不处理，auto 桌面的驱动器就**完全没有** S4 fencing。已改为 auto 任期用任期自己的租约服务（`term_workflow_lease`，缓存的 fence 即任期 fence），enforce 同样取 `orchestrator.lease_enforce`；默认路径不变。测试 `an_auto_term_hands_its_own_fence_to_the_workflow_fencing`。S4 记录里「留给 S8」的两条（按 `allows_exclusive_startup` 选恢复模式、首次取得租约即唤醒驱动器）S8a 没做：daemon 宿主还不跑驱动器，留给 S8b。
+
 没覆盖到的：`lifecycle.rs` 里调用这些守卫的位置（Tauri `start()` 在单测里起不来）和 `lib.rs` 协调线程起不来时的 fail closed，都只靠代码审阅。
 
 ---
