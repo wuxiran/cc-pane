@@ -290,43 +290,45 @@ mod tests {
     }
 }
 
+/// [`OrchestratorService::start`] 与 [`OrchestratorService::ui_provider_state`] 共用的输入：
+/// 组合根（`lib.rs` 的 `orchestrator_state_inputs`）从 Tauri 托管状态里取出来的服务。
+pub struct OrchestratorStateInputs {
+    pub local_terminal_service: Arc<TerminalService>,
+    pub terminal_backend: Arc<TerminalBackendState>,
+    pub session_restore_service: Arc<SessionRestoreService>,
+    pub provider_service: Arc<ProviderService>,
+    pub launch_profile_service: Arc<LaunchProfileService>,
+    pub shared_mcp_service: Arc<SharedMcpService>,
+    pub mcp_config_service: Arc<crate::services::McpConfigService>,
+    pub project_service: Arc<ProjectService>,
+    pub workspace_service: Arc<WorkspaceService>,
+    pub ssh_machine_service: Arc<SshMachineService>,
+    pub todo_service: Arc<TodoService>,
+    pub memory_service: Arc<MemoryService>,
+    pub task_binding_service: Arc<crate::services::TaskBindingService>,
+    pub task_queue_service: Arc<TaskQueueService>,
+    pub spec_service: Arc<SpecService>,
+    pub skill_service: Arc<SkillService>,
+    pub external_skill_registry: Arc<ExternalSkillRegistry>,
+    pub launch_history_service: Arc<LaunchHistoryService>,
+    pub history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
+    pub notification_service: Arc<NotificationService>,
+    pub ccchan_service: Arc<CCChanService>,
+    pub settings_service: Arc<SettingsService>,
+    pub plan_archive_service: Arc<crate::services::PlanArchiveService>,
+    pub runner_service: Arc<cc_panes_core::services::RunnerService>,
+    pub dsh_service: Arc<cc_panes_core::services::DshService>,
+    pub ai_panel_repo: Arc<cc_panes_core::repository::AiPanelRepository>,
+    pub mcp_tool_call_stats_repo: Arc<cc_panes_core::repository::McpToolCallStatsRepository>,
+    pub turn_notify_registry: Arc<crate::services::TurnNotifyRegistry>,
+    pub start_locks: Arc<StartLocks>,
+    pub app_handle: AppHandle,
+    pub app_paths: Arc<AppPaths>,
+}
+
 impl OrchestratorService {
     /// 启动 HTTP + MCP 服务器（在 tokio runtime 中运行）
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &self,
-        local_terminal_service: Arc<TerminalService>,
-        terminal_backend: Arc<TerminalBackendState>,
-        session_restore_service: Arc<SessionRestoreService>,
-        provider_service: Arc<ProviderService>,
-        launch_profile_service: Arc<LaunchProfileService>,
-        shared_mcp_service: Arc<SharedMcpService>,
-        mcp_config_service: Arc<crate::services::McpConfigService>,
-        project_service: Arc<ProjectService>,
-        workspace_service: Arc<WorkspaceService>,
-        ssh_machine_service: Arc<SshMachineService>,
-        todo_service: Arc<TodoService>,
-        memory_service: Arc<MemoryService>,
-        task_binding_service: Arc<crate::services::TaskBindingService>,
-        task_queue_service: Arc<TaskQueueService>,
-        spec_service: Arc<SpecService>,
-        skill_service: Arc<SkillService>,
-        external_skill_registry: Arc<ExternalSkillRegistry>,
-        launch_history_service: Arc<LaunchHistoryService>,
-        history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
-        notification_service: Arc<NotificationService>,
-        ccchan_service: Arc<CCChanService>,
-        settings_service: Arc<SettingsService>,
-        plan_archive_service: Arc<crate::services::PlanArchiveService>,
-        runner_service: Arc<cc_panes_core::services::RunnerService>,
-        dsh_service: Arc<cc_panes_core::services::DshService>,
-        ai_panel_repo: Arc<cc_panes_core::repository::AiPanelRepository>,
-        mcp_tool_call_stats_repo: Arc<cc_panes_core::repository::McpToolCallStatsRepository>,
-        turn_notify_registry: Arc<crate::services::TurnNotifyRegistry>,
-        start_locks: Arc<StartLocks>,
-        app_handle: AppHandle,
-        app_paths: Arc<AppPaths>,
-    ) -> Result<()> {
+    pub fn start(&self, inputs: OrchestratorStateInputs) -> Result<()> {
         let Some(binding_loop_guard) = BindingLoopGuard::acquire(self.binding_loop_active.clone())
         else {
             warn!("[orchestrator] binding loop already active; duplicate start ignored");
@@ -338,27 +340,18 @@ impl OrchestratorService {
             .cancel_tx
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(cancel_tx);
-        let app_paths_for_config = app_paths.clone();
+        let app_paths_for_config = inputs.app_paths.clone();
 
         let bind = resolve_bind_decision(
-            &settings_service,
-            &workspace_service,
-            &launch_history_service,
+            &inputs.settings_service,
+            &inputs.workspace_service,
+            &inputs.launch_history_service,
         );
         info!(
             "[orchestrator] bind decision: host={} mode={} ({})",
             bind.host, bind.mode, bind.reason
         );
-        let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
-            app_handle.clone(),
-            self.pending_queries.clone(),
-            ccchan_service,
-        ));
-        let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
-            app_handle.clone(),
-            notification_service,
-            settings_service.clone(),
-        ));
+        let (ui, notifier) = self.tauri_ui_ports(&inputs);
         update_orchestrator_status(&self.status, ui.as_ref(), |status| {
             status.bind = Some(bind.clone());
             status.port = None;
@@ -368,83 +361,19 @@ impl OrchestratorService {
             status.next_retry_at = None;
         });
         let bind_host = bind.host;
-        // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
-        // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
-        let late_services = ports::LateServices::from_tauri(&app_handle);
-        let desktop_late = ports::DesktopLateServices::from_tauri(&app_handle);
-        let cursor_bridge_hub = late_services
-            .cursor_bridge_hub
-            .get()
-            .unwrap_or_else(|| Arc::new(CursorBridgeHub::new(app_paths.clone())));
-        let state = AppState {
-            retry_gate: self.retry_gate.clone(),
-            token: self.token.clone(),
-            bridge_token: self.bridge_token.clone(),
-            started_at: self.started_at,
-            local_terminal_service,
-            terminal_backend: Arc::new(DesktopSessionBackend::new(
-                terminal_backend,
-                Arc::new(TauriSessionCreator::new(app_handle.clone())),
-            )),
-            session_restore_service,
-            provider_service,
-            launch_profile_service,
-            shared_mcp_service,
-            mcp_config_service,
-            project_service,
-            workspace_service,
-            ssh_machine_service,
-            todo_service,
-            memory_service,
-            task_binding_service,
-            task_queue_service,
-            spec_service,
-            skill_service,
-            external_skill_registry,
-            launch_history_service,
-            history_watch_manager,
-            settings_service,
-            plan_archive_service,
-            runner_service,
-            dsh_service,
-            start_locks,
-            session_state_machine: self.session_state_machine.clone(),
-            ui,
-            notifier,
-            late_services,
-            host_surface: host_surface::HostSurface::desktop(),
-            ui_tools: Arc::new(LocalDesktopTools),
-            host: cc_panes_orchestrator::host_ports::HostExtensions::new()
-                .with(desktop_late.clone()),
-            browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
-            app_paths,
-            tasks: Arc::new(Mutex::new(HashMap::new())),
-            last_request_times: Arc::new(RestRateLimiter::new()),
-            pending_queries: self.pending_queries.clone(),
-            pending_worker_reports: self.pending_worker_reports.clone(),
-            report_delivery_locks: self.report_delivery_locks.clone(),
-            sent_report_keys: self.sent_report_keys.clone(),
-            failed_report_events: self.failed_report_events.clone(),
-            pending_directives: self.pending_directives.clone(),
-            directive_delivery_locks: self.directive_delivery_locks.clone(),
-            pipe_event_service: Arc::new(PipeEventService::new(Arc::new(
-                crate::emitter::TauriEmitter::new(app_handle.clone()),
-            ))),
-            cursor_bridge_hub,
-            ai_panels: self.ai_panels.clone(),
-            ai_panel_repo,
-            mcp_tool_call_stats_repo,
-        };
+        let desktop_late = ports::DesktopLateServices::from_tauri(&inputs.app_handle);
+        let state = self.assemble_state(&inputs, ui, notifier, &desktop_late);
 
         // 状态机 listener：状态回写 + 通知，然后 worker report 补投（顺序见
         // `install_transition_listeners`）。
         install_transition_listeners(
             &state,
-            turn_notify_registry,
+            inputs.turn_notify_registry.clone(),
             Arc::new(|task| {
                 tauri::async_runtime::spawn(task);
             }),
         );
+        let app_handle = inputs.app_handle;
 
         // auto（route B S8a）：协调器交来的任期；默认 `desktop` 为 None，下面的守卫全是空操作。
         let host_term = self.take_host_term();
@@ -834,6 +763,118 @@ impl OrchestratorService {
         }
 
         Ok(())
+    }
+}
+
+impl OrchestratorService {
+    /// `TauriUi` 与 `TauriNotifier`：构造时不订阅、不 spawn。
+    fn tauri_ui_ports(
+        &self,
+        inputs: &OrchestratorStateInputs,
+    ) -> (
+        Arc<dyn ports::OrchestratorUi>,
+        Arc<dyn ports::OrchestratorNotifier>,
+    ) {
+        let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
+            inputs.app_handle.clone(),
+            self.pending_queries.clone(),
+            inputs.ccchan_service.clone(),
+        ));
+        let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
+            inputs.app_handle.clone(),
+            inputs.notification_service.clone(),
+            inputs.settings_service.clone(),
+        ));
+        (ui, notifier)
+    }
+
+    /// 由输入与 `OrchestratorService` 上共享的表拼出 `AppState`。**只构造**：不绑端口、不发
+    /// manifest、不装状态机 listener、不起驱动器 / 监督 / 扫描（那些都在 `start()` 里）。
+    fn assemble_state(
+        &self,
+        inputs: &OrchestratorStateInputs,
+        ui: Arc<dyn ports::OrchestratorUi>,
+        notifier: Arc<dyn ports::OrchestratorNotifier>,
+        desktop_late: &ports::DesktopLateServices,
+    ) -> AppState {
+        let app_handle = &inputs.app_handle;
+        // 登记簿按工作空间分目录（docs/98），每个工作空间一个共享实例（一把锁）。lib.rs 已
+        // manage 了 hub 供 resume_binding_service 写回 resumeChatId；这里取同一份，拿不到才自建。
+        let late_services = ports::LateServices::from_tauri(app_handle);
+        let cursor_bridge_hub = late_services
+            .cursor_bridge_hub
+            .get()
+            .unwrap_or_else(|| Arc::new(CursorBridgeHub::new(inputs.app_paths.clone())));
+        AppState {
+            retry_gate: self.retry_gate.clone(),
+            token: self.token.clone(),
+            bridge_token: self.bridge_token.clone(),
+            started_at: self.started_at,
+            local_terminal_service: inputs.local_terminal_service.clone(),
+            terminal_backend: Arc::new(DesktopSessionBackend::new(
+                inputs.terminal_backend.clone(),
+                Arc::new(TauriSessionCreator::new(app_handle.clone())),
+            )),
+            session_restore_service: inputs.session_restore_service.clone(),
+            provider_service: inputs.provider_service.clone(),
+            launch_profile_service: inputs.launch_profile_service.clone(),
+            shared_mcp_service: inputs.shared_mcp_service.clone(),
+            mcp_config_service: inputs.mcp_config_service.clone(),
+            project_service: inputs.project_service.clone(),
+            workspace_service: inputs.workspace_service.clone(),
+            ssh_machine_service: inputs.ssh_machine_service.clone(),
+            todo_service: inputs.todo_service.clone(),
+            memory_service: inputs.memory_service.clone(),
+            task_binding_service: inputs.task_binding_service.clone(),
+            task_queue_service: inputs.task_queue_service.clone(),
+            spec_service: inputs.spec_service.clone(),
+            skill_service: inputs.skill_service.clone(),
+            external_skill_registry: inputs.external_skill_registry.clone(),
+            launch_history_service: inputs.launch_history_service.clone(),
+            history_watch_manager: inputs.history_watch_manager.clone(),
+            settings_service: inputs.settings_service.clone(),
+            plan_archive_service: inputs.plan_archive_service.clone(),
+            runner_service: inputs.runner_service.clone(),
+            dsh_service: inputs.dsh_service.clone(),
+            start_locks: inputs.start_locks.clone(),
+            session_state_machine: self.session_state_machine.clone(),
+            ui,
+            notifier,
+            late_services,
+            host_surface: host_surface::HostSurface::desktop(),
+            ui_tools: Arc::new(LocalDesktopTools),
+            host: cc_panes_orchestrator::host_ports::HostExtensions::new()
+                .with(desktop_late.clone()),
+            browser_control: Arc::new(TauriBrowserControl::new(app_handle.clone())),
+            app_paths: inputs.app_paths.clone(),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+            last_request_times: Arc::new(RestRateLimiter::new()),
+            pending_queries: self.pending_queries.clone(),
+            pending_worker_reports: self.pending_worker_reports.clone(),
+            report_delivery_locks: self.report_delivery_locks.clone(),
+            sent_report_keys: self.sent_report_keys.clone(),
+            failed_report_events: self.failed_report_events.clone(),
+            pending_directives: self.pending_directives.clone(),
+            directive_delivery_locks: self.directive_delivery_locks.clone(),
+            pipe_event_service: Arc::new(PipeEventService::new(Arc::new(
+                crate::emitter::TauriEmitter::new(app_handle.clone()),
+            ))),
+            cursor_bridge_hub,
+            ai_panels: self.ai_panels.clone(),
+            ai_panel_repo: inputs.ai_panel_repo.clone(),
+            mcp_tool_call_stats_repo: inputs.mcp_tool_call_stats_repo.clone(),
+        }
+    }
+
+    /// daemon 当宿主时桌面的「UI 提供者 `AppState`」（docs/123 §8.4.4 D1，S8b-3a）：只用来
+    /// 执行 daemon 经 control WS 转发来的「桌面执行」工具（[`super::forwarded_tools`]）。
+    /// 服务与 `start()` 相同；`pending_queries` / `ai_panels` 等与 `OrchestratorService`
+    /// 共用同一个 `Arc`，所以 `respond_orchestrator_query` / `record_ai_panel_event` 照常落到
+    /// 它身上。**不绑端口、不发 manifest，也不装 listener、驱动器、监督和扫描。**
+    pub fn ui_provider_state(&self, inputs: &OrchestratorStateInputs) -> AppState {
+        let (ui, notifier) = self.tauri_ui_ports(inputs);
+        let desktop_late = ports::DesktopLateServices::from_tauri(&inputs.app_handle);
+        self.assemble_state(inputs, ui, notifier, &desktop_late)
     }
 }
 

@@ -38,6 +38,7 @@ impl UiToolDispatcher for FakeDispatcher {
             match call.tool.as_str() {
                 "ok" => UiDispatchOutcome::Text(format!("ran {}", call.args["n"])),
                 "fail" => UiDispatchOutcome::Failed(UiError::new("TAB_GONE", "tab closed")),
+                "tool_error" => UiDispatchOutcome::ToolError("错误: 面板不存在".to_string()),
                 "busy" => UiDispatchOutcome::NotReady("frontend not ready".to_string()),
                 _ => {
                     let _flag = flag;
@@ -74,6 +75,7 @@ fn handshake_welcome() -> ControlDownlink {
         capabilities: vec![
             capabilities::UI_PROVIDER_V1.to_string(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+            capabilities::UI_TOOL_FORWARD_V1.to_string(),
         ],
         reason: None,
     })
@@ -111,6 +113,7 @@ fn call(call_id: &str, tool: &str, deadline_ms: u64) -> ControlDownlink {
         surface: ToolSurface::Core,
         args: json!({ "n": 7 }),
         caller_launch_id: None,
+        caller_bot_id: None,
         deadline_ms,
     })
 }
@@ -165,6 +168,7 @@ fn hello_declares_only_implemented_capabilities() {
     assert!(hello.has_capability(capabilities::ORCHESTRATOR_EVENT_V1));
     assert!(hello.has_capability(capabilities::UI_CALL_HANDSHAKE_V1));
     assert!(hello.has_capability(capabilities::HOST_COORDINATION_V1));
+    assert!(hello.has_capability(capabilities::UI_TOOL_FORWARD_V1));
     assert!(
         !hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
         "lease semantics are not implemented on the desktop yet"
@@ -225,10 +229,12 @@ async fn every_downlink_golden_is_understood_by_the_session() {
             }
         }
     }
+    // 金样 welcome 是 S7 形状（没有 `ui_tool_forward_v1`）：uiGo 金样放行了 uiCall 金样，
+    // 但照 S7 回 uiBusy，不交给真实分发（S8b-3a 的门控）。
     assert_eq!(
         dispatcher.calls.load(Ordering::SeqCst),
-        1,
-        "the uiCall golden was released by the uiGo golden and dispatched"
+        0,
+        "an S7-shaped welcome never reaches the real dispatcher"
     );
     // 金样里的 uiCancel 撤掉了 uiCall 金样那次调用（同一个 callId）。
     assert_eq!(session.in_flight_count(), 0);
@@ -253,6 +259,53 @@ async fn failing_tool_returns_its_error() {
         next_uplink(&mut rx).await,
         ControlUplink::UiResult(UiResult::err("c2", UiError::new("TAB_GONE", "tab closed")))
     );
+}
+
+/// S8b-3a：工具执行了、回了 `isError`：正文原样带回，`uiResult.isError = true`。
+#[tokio::test]
+async fn tool_error_is_returned_verbatim_with_the_is_error_flag() {
+    let (mut session, mut rx) = ready_session(Arc::new(FakeDispatcher::default()));
+    run(&mut session, &mut rx, "c2e", "tool_error", 5_000).await;
+    let ControlUplink::UiResult(result) = next_uplink(&mut rx).await else {
+        panic!("tool error must answer uiResult");
+    };
+    assert_eq!(result, UiResult::tool_error("c2e", "错误: 面板不存在"));
+    assert!(result.is_error);
+}
+
+/// S8b-3a 的门控：welcome 声明了握手、但没声明 `ui_tool_forward_v1`（S7 的 daemon）时，
+/// 放行之后也不交给真实分发，照 S7 回 `uiBusy`；握手本身照旧。
+#[tokio::test]
+async fn real_dispatch_requires_the_forward_capability_in_the_welcome() {
+    let dispatcher = Arc::new(FakeDispatcher::default());
+    let (mut session, mut rx) = session_with(dispatcher.clone());
+    session.handle(ControlDownlink::UiProviderWelcome(UiProviderWelcome {
+        protocol: 1,
+        accepted: true,
+        primary: true,
+        host: HostRole::Daemon,
+        lease_epoch: None,
+        capabilities: vec![
+            capabilities::UI_PROVIDER_V1.to_string(),
+            capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+        ],
+        reason: None,
+    }));
+    run(&mut session, &mut rx, "s7", "ok", 5_000).await;
+    let ControlUplink::UiBusy(busy) = next_uplink(&mut rx).await else {
+        panic!("an S7 daemon gets uiBusy after uiGo");
+    };
+    assert_eq!(busy.call_id, "s7");
+    assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 0);
+
+    // 同一个会话收到声明了它的 welcome（重新 hello 之后）：交给真实分发。
+    session.handle(handshake_welcome());
+    run(&mut session, &mut rx, "s8", "ok", 5_000).await;
+    assert_eq!(
+        next_uplink(&mut rx).await,
+        ControlUplink::UiResult(UiResult::ok("s8", "ran 7"))
+    );
+    assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -559,7 +612,10 @@ async fn reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again() {
         primary: true,
         host: HostRole::Daemon,
         lease_epoch: Some(4),
-        capabilities: vec![capabilities::UI_CALL_HANDSHAKE_V1.to_string()],
+        capabilities: vec![
+            capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+            capabilities::UI_TOOL_FORWARD_V1.to_string(),
+        ],
         reason: None,
     });
 

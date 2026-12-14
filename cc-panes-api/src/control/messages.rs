@@ -162,6 +162,10 @@ pub struct UiCall {
     /// 取自 MCP URL 的 `launchId`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_launch_id: Option<String>,
+    /// 取自 MCP URL 的 `acpChatId=bot-<id>`（调用方是 Bot 时）。只在协商了
+    /// `ui_tool_forward_v1` 时有意义；缺省即「调用方不是 Bot」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_bot_id: Option<String>,
     /// 写出时的剩余预算。握手模式（`ui_call_handshake_v1`）下它是**接单窗口**：
     /// 桌面收到后只回 `uiAccept`，不执行；daemon 只在窗口内回 `uiGo`。
     /// 执行预算在 `uiGo.deadlineMs` 里。
@@ -186,6 +190,11 @@ pub struct UiGo {
 }
 
 /// 桌面执行结果。`ok = true` 时 `text` 是工具原始返回字符串，否则看 `error`。
+///
+/// `isError = true`（只在协商了 `ui_tool_forward_v1` 时出现）：工具执行了、按 MCP 语义回了
+/// `isError`，`text` 是工具原始正文，调用方应原样回 `isError` 结果（[`Self::into_reply`]）。
+/// 这时 `ok = false` 且 `error` 是 `UI_TOOL_FAILED`（正文同 `text`）：不认识 `isError` 的
+/// 对端照旧当成「工具报错」，不会把它当成功。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiResult {
@@ -195,6 +204,19 @@ pub struct UiResult {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<UiError>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// [`UiResult`] 按 MCP 结果的三种形状折开。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiReply {
+    /// 工具正常返回：原样作为 MCP 文本结果。
+    Text(String),
+    /// 工具执行了、回了 `isError`：原样作为 `isError` 的文本结果。
+    ToolError(String),
+    /// 转发 / 执行层面的失败：调用方用 [`UiError::tool_error_text`] 出 `isError` 正文。
+    Failed(UiError),
 }
 
 impl UiResult {
@@ -204,6 +226,7 @@ impl UiResult {
             ok: true,
             text: Some(text.into()),
             error: None,
+            is_error: false,
         }
     }
 
@@ -213,6 +236,31 @@ impl UiResult {
             ok: false,
             text: None,
             error: Some(error),
+            is_error: false,
+        }
+    }
+
+    /// 工具执行了、回了 MCP `isError`（`ui_tool_forward_v1`）：`text` 是工具原始正文。
+    pub fn tool_error(call_id: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            call_id: call_id.into(),
+            ok: false,
+            error: Some(UiError::new(codes::UI_TOOL_FAILED, text.clone())),
+            text: Some(text),
+            is_error: true,
+        }
+    }
+
+    /// 折成 MCP 结果的三种形状。`isError` 优先于 `ok`；`ok = false` 却没带错误体时给
+    /// `UI_TOOL_FAILED`（同 [`Self::into_outcome`]）。
+    pub fn into_reply(self) -> UiReply {
+        if self.is_error {
+            return UiReply::ToolError(self.text.unwrap_or_default());
+        }
+        match self.into_outcome() {
+            Ok(text) => UiReply::Text(text),
+            Err(error) => UiReply::Failed(error),
         }
     }
 
@@ -265,6 +313,8 @@ impl UiError {
                 | codes::DESKTOP_NOT_READY
                 | codes::DESKTOP_BUSY
                 | codes::UI_CALL_TIMEOUT
+                | codes::UI_TOOL_NOT_FORWARDABLE
+                | codes::UI_TOOL_INVALID_PARAMS
         )
     }
 

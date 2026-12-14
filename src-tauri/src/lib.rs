@@ -751,75 +751,70 @@ struct TerminalLifecycleEventPayload {
     exit_code: Option<i32>,
 }
 
+/// `OrchestratorService::start` 与 `ui_provider_state` 的输入：从 Tauri 托管状态里取服务。
+fn orchestrator_state_inputs(
+    app: &tauri::AppHandle,
+) -> services::orchestrator_service::OrchestratorStateInputs {
+    fn shared<T: Send + Sync + 'static>(app: &tauri::AppHandle) -> Arc<T> {
+        app.state::<Arc<T>>().inner().clone()
+    }
+    services::orchestrator_service::OrchestratorStateInputs {
+        local_terminal_service: shared::<TerminalService>(app),
+        terminal_backend: shared::<TerminalBackendState>(app),
+        session_restore_service: shared::<SessionRestoreService>(app),
+        provider_service: shared::<ProviderService>(app),
+        launch_profile_service: shared::<LaunchProfileService>(app),
+        shared_mcp_service: shared::<SharedMcpService>(app),
+        mcp_config_service: shared::<McpConfigService>(app),
+        project_service: shared::<ProjectService>(app),
+        workspace_service: shared::<WorkspaceService>(app),
+        ssh_machine_service: shared::<SshMachineService>(app),
+        todo_service: shared::<TodoService>(app),
+        memory_service: shared::<MemoryService>(app),
+        task_binding_service: shared::<TaskBindingService>(app),
+        task_queue_service: shared::<TaskQueueService>(app),
+        spec_service: shared::<SpecService>(app),
+        skill_service: shared::<SkillService>(app),
+        external_skill_registry: shared::<ExternalSkillRegistry>(app),
+        launch_history_service: shared::<LaunchHistoryService>(app),
+        history_watch_manager: shared::<HistoryWatchManager>(app),
+        notification_service: shared::<NotificationService>(app),
+        ccchan_service: shared::<CCChanService>(app),
+        settings_service: shared::<SettingsService>(app),
+        plan_archive_service: shared::<PlanArchiveService>(app),
+        runner_service: shared::<cc_panes_core::services::RunnerService>(app),
+        dsh_service: shared::<DshService>(app),
+        ai_panel_repo: shared::<cc_panes_core::repository::AiPanelRepository>(app),
+        mcp_tool_call_stats_repo: shared::<cc_panes_core::repository::McpToolCallStatsRepository>(
+            app,
+        ),
+        turn_notify_registry: shared::<services::TurnNotifyRegistry>(app),
+        start_locks: shared::<StartLocks>(app),
+        app_handle: app.clone(),
+        app_paths: shared::<AppPaths>(app),
+    }
+}
+
 /// 起桌面编排监听（`OrchestratorService::start`）。默认 `desktop` 模式在 setup 里直接调；
 /// `orchestrator.host = auto` 时由宿主协调线程在桌面拿到租约后调（route B S8a）。
 fn start_desktop_orchestrator(app: &tauri::AppHandle) {
     let orch_svc = app.state::<Arc<OrchestratorService>>();
-    let term_svc = app.state::<Arc<TerminalService>>();
-    let terminal_backend_state = app.state::<Arc<TerminalBackendState>>();
-    let session_restore_svc = app.state::<Arc<SessionRestoreService>>();
-    let prov_svc = app.state::<Arc<ProviderService>>();
-    let launch_profile_svc = app.state::<Arc<LaunchProfileService>>();
-    let shared_mcp_svc = app.state::<Arc<SharedMcpService>>();
-    let mcp_config_svc = app.state::<Arc<McpConfigService>>();
-    let proj_svc = app.state::<Arc<ProjectService>>();
-    let ws_svc_orch = app.state::<Arc<WorkspaceService>>();
-    let ssh_machine_svc = app.state::<Arc<SshMachineService>>();
-    let todo_svc = app.state::<Arc<TodoService>>();
-    let memory_svc = app.state::<Arc<MemoryService>>();
-    let tb_svc = app.state::<Arc<TaskBindingService>>();
-    let spec_svc = app.state::<Arc<SpecService>>();
-    let skill_svc = app.state::<Arc<SkillService>>();
-    let external_skill_registry = app.state::<Arc<ExternalSkillRegistry>>();
-    let lh_svc = app.state::<Arc<LaunchHistoryService>>();
-    let history_watch_manager = app.state::<Arc<HistoryWatchManager>>();
-    let notif_svc = app.state::<Arc<NotificationService>>();
-    let ccchan_svc = app.state::<Arc<CCChanService>>();
-    let settings_svc = app.state::<Arc<SettingsService>>();
-    let plan_archive_svc = app.state::<Arc<PlanArchiveService>>();
-    let runner_svc = app.state::<Arc<cc_panes_core::services::RunnerService>>();
-    let dsh_svc = app.state::<Arc<DshService>>();
-    let ai_panel_repo_state = app.state::<Arc<cc_panes_core::repository::AiPanelRepository>>();
-    let mcp_tool_call_stats_repo_state =
-        app.state::<Arc<cc_panes_core::repository::McpToolCallStatsRepository>>();
-    let turn_notify_registry_state = app.state::<Arc<services::TurnNotifyRegistry>>();
-    let start_locks = app.state::<Arc<StartLocks>>();
-    let paths = app.state::<Arc<AppPaths>>();
-    if let Err(e) = orch_svc.start(
-        term_svc.inner().clone(),
-        terminal_backend_state.inner().clone(),
-        session_restore_svc.inner().clone(),
-        prov_svc.inner().clone(),
-        launch_profile_svc.inner().clone(),
-        shared_mcp_svc.inner().clone(),
-        mcp_config_svc.inner().clone(),
-        proj_svc.inner().clone(),
-        ws_svc_orch.inner().clone(),
-        ssh_machine_svc.inner().clone(),
-        todo_svc.inner().clone(),
-        memory_svc.inner().clone(),
-        tb_svc.inner().clone(),
-        app.state::<Arc<TaskQueueService>>().inner().clone(),
-        spec_svc.inner().clone(),
-        skill_svc.inner().clone(),
-        external_skill_registry.inner().clone(),
-        lh_svc.inner().clone(),
-        history_watch_manager.inner().clone(),
-        notif_svc.inner().clone(),
-        ccchan_svc.inner().clone(),
-        settings_svc.inner().clone(),
-        plan_archive_svc.inner().clone(),
-        runner_svc.inner().clone(),
-        dsh_svc.inner().clone(),
-        ai_panel_repo_state.inner().clone(),
-        mcp_tool_call_stats_repo_state.inner().clone(),
-        turn_notify_registry_state.inner().clone(),
-        start_locks.inner().clone(),
-        app.clone(),
-        paths.inner().clone(),
-    ) {
+    if let Err(e) = orch_svc.start(orchestrator_state_inputs(app)) {
         error!("[orchestrator] Failed to start: {}", e);
     }
+}
+
+/// daemon 当宿主时，桌面执行 daemon 经 control WS 转发来的「桌面执行」工具（docs/123
+/// §8.4.4 D1，S8b-3a）：装上真实的 UI 工具分发，替换 `UnwiredUiToolDispatcher`。只在
+/// `orchestrator.host != desktop` 时调（与 S7 UI 提供者同一个开关）。「UI 提供者
+/// `AppState`」在第一次真有转发调用时才构造（`ui_provider_state`：不绑端口、不装 listener）。
+fn install_forwarded_tool_dispatcher(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let dispatcher = services::orchestrator_service::ForwardedToolDispatcher::lazy(move || {
+        app.state::<Arc<OrchestratorService>>()
+            .ui_provider_state(&orchestrator_state_inputs(&app))
+    });
+    services::ui_provider_link::set_ui_tool_dispatcher(Arc::new(dispatcher));
 }
 
 /// `orchestrator.host = auto`：daemon 可能是编排宿主。起协调线程，租约空出来（且 daemon
@@ -3227,6 +3222,8 @@ pub fn run() {
                 if settings_svc.get_settings().orchestrator.desktop_is_host() {
                     start_desktop_orchestrator(app.handle());
                 } else {
+                    // S8b-3a：daemon 当宿主时执行它转发来的「桌面执行」工具（默认 `desktop` 不装）。
+                    install_forwarded_tool_dispatcher(app.handle());
                     coordinate_orchestrator_host(app.handle());
                 }
                 // 注入 Orchestrator 连接信息到 TerminalService

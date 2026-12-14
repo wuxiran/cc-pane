@@ -67,6 +67,7 @@ fn canonical_downlink(file: &str) -> ControlDownlink {
             surface: ToolSurface::Core,
             args: json!({ "url": "https://example.com", "background": false }),
             caller_launch_id: Some("launch-1".to_string()),
+            caller_bot_id: None,
             deadline_ms: 32_000,
         }),
         "down_ui_go.json" => ControlDownlink::UiGo(UiGo {
@@ -384,8 +385,65 @@ fn ui_result_folds_into_text_or_error() {
         ok: false,
         text: None,
         error: None,
+        is_error: false,
     };
     assert_eq!(bare.into_outcome().unwrap_err().code, codes::UI_TOOL_FAILED);
+}
+
+/// S8b-3（`ui_tool_forward_v1`）：工具回 `isError` 时原样带回正文；不认识 `isError` 的对端
+/// 读到的仍是失败（`ok = false` + `UI_TOOL_FAILED`），不会当成成功。
+#[test]
+fn tool_error_result_carries_the_raw_body_and_degrades_to_a_failure() {
+    let result = UiResult::tool_error("c", "错误: 面板不存在");
+    let wire = serde_json::to_value(&result).unwrap();
+    assert_eq!(wire["isError"], true);
+    assert_eq!(wire["ok"], false);
+    assert_eq!(wire["text"], "错误: 面板不存在");
+    assert_eq!(
+        result.clone().into_reply(),
+        UiReply::ToolError("错误: 面板不存在".to_string())
+    );
+    // 旧读法：失败，正文在 message 里。
+    let legacy = result.into_outcome().unwrap_err();
+    assert_eq!(legacy.code, codes::UI_TOOL_FAILED);
+    assert_eq!(legacy.message, "错误: 面板不存在");
+
+    // 普通结果不带 isError 字段（字节与 S7 相同），并按原样折开。
+    let ok = serde_json::to_value(UiResult::ok("c", "hi")).unwrap();
+    assert!(ok.get("isError").is_none(), "{ok}");
+    assert_eq!(
+        UiResult::ok("c", "hi").into_reply(),
+        UiReply::Text("hi".to_string())
+    );
+    let failure = UiError::new(codes::DESKTOP_NOT_READY, "nope");
+    assert_eq!(
+        UiResult::err("c", failure.clone()).into_reply(),
+        UiReply::Failed(failure)
+    );
+    // 旧桌面发来的结果没有 isError：缺省为 false。
+    let parsed: UiResult =
+        serde_json::from_value(json!({"callId": "c", "ok": true, "text": "x"})).unwrap();
+    assert!(!parsed.is_error);
+}
+
+/// `callerBotId` 可缺省：旧 daemon 不发它，新字段缺失时为 None；为 None 时不上线。
+#[test]
+fn caller_bot_id_is_optional_on_the_wire() {
+    let parsed: UiCall = serde_json::from_value(json!({
+        "callId": "ui-1", "tool": "get_bot", "surface": "full", "args": {}, "deadlineMs": 10
+    }))
+    .unwrap();
+    assert_eq!(parsed.caller_bot_id, None);
+    let with_bot = UiCall {
+        caller_bot_id: Some("b1".to_string()),
+        ..parsed.clone()
+    };
+    let wire = serde_json::to_value(&with_bot).unwrap();
+    assert_eq!(wire["callerBotId"], "b1");
+    assert!(serde_json::to_value(&parsed)
+        .unwrap()
+        .get("callerBotId")
+        .is_none());
 }
 
 #[test]
@@ -402,6 +460,8 @@ fn retryable_flag_follows_the_error_code() {
         codes::UI_CALL_TIMEOUT,
         codes::UI_CALL_EXECUTION_TIMEOUT,
         codes::UI_TOOL_FAILED,
+        codes::UI_TOOL_NOT_FORWARDABLE,
+        codes::UI_TOOL_INVALID_PARAMS,
     ] {
         assert!(!UiError::new(code, "").retryable, "{code}");
     }
@@ -421,6 +481,8 @@ fn timeouts_are_classified_by_whether_the_tool_may_have_run() {
         codes::DESKTOP_NOT_READY,
         codes::DESKTOP_BUSY,
         codes::UI_CALL_TIMEOUT,
+        codes::UI_TOOL_NOT_FORWARDABLE,
+        codes::UI_TOOL_INVALID_PARAMS,
     ] {
         assert!(UiError::new(code, "").never_executed(), "{code}");
     }
