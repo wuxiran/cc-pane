@@ -460,11 +460,11 @@ impl OrchestratorService {
         let ui: Arc<dyn ports::OrchestratorUi> = Arc::new(ports::TauriUi::new(
             app_handle.clone(),
             self.pending_queries.clone(),
-            ccchan_service.clone(),
+            ccchan_service,
         ));
         let notifier: Arc<dyn ports::OrchestratorNotifier> = Arc::new(ports::TauriNotifier::new(
             app_handle.clone(),
-            notification_service.clone(),
+            notification_service,
             settings_service.clone(),
         ));
         update_orchestrator_status(&self.status, ui.as_ref(), |status| {
@@ -507,8 +507,6 @@ impl OrchestratorService {
             external_skill_registry,
             launch_history_service,
             history_watch_manager,
-            notification_service,
-            ccchan_service,
             settings_service,
             plan_archive_service,
             runner_service,

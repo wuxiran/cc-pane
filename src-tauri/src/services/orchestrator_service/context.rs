@@ -92,8 +92,8 @@ pub struct AppState {
     pub external_skill_registry: Arc<ExternalSkillRegistry>,
     pub launch_history_service: Arc<LaunchHistoryService>,
     pub history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
-    pub notification_service: Arc<NotificationService>,
-    pub ccchan_service: Arc<CCChanService>,
+    // `NotificationService` / `CCChanService` 不在这里（docs/123 S6 第二片）：工具只经
+    // `notifier` / `ui` 端口用到它们，具体服务由组合根 `start()` 交给端口实现。
     pub settings_service: Arc<SettingsService>,
     pub plan_archive_service: Arc<crate::services::PlanArchiveService>,
     /// Runner Registry：项目运行实例 + 端口/PID 跟踪

@@ -129,11 +129,6 @@ impl AppState {
             history_watch_manager: Arc::new(core::HistoryWatchManager::new(Arc::new(
                 core::HistoryService::new(),
             ))),
-            notification_service: Arc::new(NotificationService::new(turn_notify.clone())),
-            ccchan_service: Arc::new(CCChanService::new(
-                settings_service.clone(),
-                app_paths.clone(),
-            )),
             settings_service,
             plan_archive_service: Arc::new(crate::services::PlanArchiveService::new(Arc::new(
                 repo::PlanRepository::new(db.clone()),
