@@ -12,6 +12,10 @@ use tempfile::TempDir;
 
 mod access;
 mod guard;
+mod history;
+mod plan;
+mod project;
+mod session_restore;
 mod todo;
 
 /// 一个被测的库：主库或 follower。
