@@ -111,6 +111,97 @@ fn write_atomic_with_policy(path: &Path, content: &[u8], policy: ModePolicy) -> 
     result
 }
 
+/// 原子替换用户已有的文件，语义尽量贴近 `std::fs::write`（用于 spec 这类用户项目里的文件）：
+///
+/// - **不建父目录**：父目录不存在就报错（项目被移走后保存不能悄悄把旧目录建回来）；
+/// - **符号链接**：先解析到真实目标，在目标所在目录里暂存并 rename，链接本身保留；
+///   解析失败（悬空链接、循环）直接报错；
+/// - **暂存文件名定长**：`.ccp-<8 位十六进制>.tmp`，和目标文件名长短无关，
+///   不会因为长文件名超出 255 字节上限；`create_new` 撞名时换名重试，不碰已有文件；
+/// - **沿用原权限**（目标不存在时按 umask 新建，和 `fs::write` 一样）；
+/// - 任何一步失败都删掉暂存文件，目标保持原样。
+///
+/// rename 会换 inode：硬链接会分开，属主变成当前用户（与 `fs::write` 原地写不同）。
+pub fn replace_user_file_atomic(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
+    replace_user_file_atomic_with(path, content.as_ref(), random_staging_name)
+}
+
+/// 暂存文件名：`.ccp-` + 8 位十六进制 + `.tmp`，固定 17 字节。
+fn random_staging_name() -> String {
+    format!(".ccp-{:08x}.tmp", rand::random::<u32>())
+}
+
+const STAGING_ATTEMPTS: usize = 16;
+
+fn replace_user_file_atomic_with(
+    path: &Path,
+    content: &[u8],
+    mut next_name: impl FnMut() -> String,
+) -> Result<()> {
+    let target = resolve_write_target(path)?;
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    #[cfg(unix)]
+    let mode = final_mode(&target, ModePolicy::PreserveExisting);
+
+    let (temp_path, mut file) = {
+        let mut attempt = 0;
+        loop {
+            let candidate = dir.join(next_name());
+            #[cfg(unix)]
+            let private_from_start = mode.is_some();
+            #[cfg(not(unix))]
+            let private_from_start = false;
+            match create_staging_file(&candidate, private_from_start) {
+                Ok(file) => break (candidate, file),
+                // 撞名：别人的文件，不删，换个名字。
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && attempt + 1 < STAGING_ATTEMPTS =>
+                {
+                    attempt += 1;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to create staging file in {}", dir.display())
+                    })
+                }
+            }
+        }
+    };
+
+    let staged = (|| -> Result<()> {
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .with_context(|| format!("failed to chmod staging file {}", temp_path.display()))?;
+        }
+        file.write_all(content)
+            .with_context(|| format!("failed to write staging file {}", temp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to fsync staging file {}", temp_path.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    let result = staged.and_then(|()| replace_file(&temp_path, &target));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
+/// 目标是符号链接时解析到真实文件（多级链接一并解析）；解析失败报错，不退回写链接本身。
+fn resolve_write_target(path: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => fs::canonicalize(path)
+            .with_context(|| format!("failed to resolve symlink {}", path.display())),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 fn sibling_temp_path(path: &Path) -> PathBuf {
     let mut file_name = path
         .file_name()
@@ -285,5 +376,157 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(mode_of(&path), 0o755);
+    }
+
+    // ---- replace_user_file_atomic ----
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn user_file_write_never_creates_a_missing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = dir.path().join("moved-project");
+        let path = moved.join(".ccpanes").join("specs").join("a.spec.md");
+
+        assert!(replace_user_file_atomic(&path, "new").is_err());
+        assert!(
+            !moved.exists(),
+            "the old project directory must not come back"
+        );
+    }
+
+    #[test]
+    fn user_file_write_creates_a_missing_file_in_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spec.md");
+
+        replace_user_file_atomic(&path, "new").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_goes_through_a_symlink_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        let link_dir = dir.path().join("links");
+        fs::create_dir(&real_dir).unwrap();
+        fs::create_dir(&link_dir).unwrap();
+        let real = real_dir.join("target.md");
+        fs::write(&real, "old").unwrap();
+        let link = link_dir.join("a.spec.md");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        replace_user_file_atomic(&link, "new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        // 暂存在真实目标旁边，两边都没有残留
+        assert_eq!(entries(&real_dir), vec!["target.md"]);
+        assert_eq!(entries(&link_dir), vec!["a.spec.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_rejects_a_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone").join("target.md");
+        let link = dir.path().join("a.spec.md");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+
+        assert!(replace_user_file_atomic(&link, "new").is_err());
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!dir.path().join("gone").exists());
+        assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
+    }
+
+    #[test]
+    fn user_file_write_handles_a_255_byte_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("{}.spec.md", "a".repeat(255 - ".spec.md".len()));
+        assert_eq!(name.len(), 255);
+        let path = dir.path().join(&name);
+        fs::write(&path, "old").unwrap();
+
+        replace_user_file_atomic(&path, "new").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(entries(dir.path()), vec![name]);
+    }
+
+    #[test]
+    fn staging_name_is_short_and_fixed_length() {
+        for _ in 0..32 {
+            let name = random_staging_name();
+            assert_eq!(name.len(), 17, "{name}");
+            assert!(
+                name.starts_with(".ccp-") && name.ends_with(".tmp"),
+                "{name}"
+            );
+            assert!(name[5..13].chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+        }
+    }
+
+    #[test]
+    fn user_file_write_skips_a_taken_staging_name_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spec.md");
+        fs::write(&path, "old").unwrap();
+        let taken = dir.path().join(".ccp-00000000.tmp");
+        fs::write(&taken, "someone else's").unwrap();
+        let mut names = [".ccp-00000000.tmp", ".ccp-00000001.tmp"].into_iter();
+
+        replace_user_file_atomic_with(&path, b"new", || names.next().unwrap().to_string()).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "someone else's");
+        assert_eq!(entries(dir.path()), vec![".ccp-00000000.tmp", "a.spec.md"]);
+    }
+
+    #[test]
+    fn failed_user_file_write_keeps_the_target_and_cleans_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("a.spec.md");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("keep"), "unchanged").unwrap();
+
+        assert!(replace_user_file_atomic(&blocked, "new").is_err());
+
+        assert_eq!(
+            fs::read_to_string(blocked.join("keep")).unwrap(),
+            "unchanged"
+        );
+        assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_file_write_keeps_the_existing_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spec.md");
+        for mode in [0o644, 0o640, 0o755, 0o600] {
+            fs::write(&path, "old").unwrap();
+            set_mode(&path, mode);
+            replace_user_file_atomic(&path, "new").unwrap();
+            assert_eq!(mode_of(&path), mode, "{mode:o}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        }
     }
 }
