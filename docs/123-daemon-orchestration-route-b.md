@@ -667,6 +667,69 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 关键路径：S1 → S4 → (S5) → S8 → S9 → S13。S2、S3、S6、S7 和它们并行。
 **3.3 的位置**：它就是 S5，是 S9 的硬前置。S6 搬 launch 区域必须排在 S5 之后，避免同一段代码搬两次。
 
+### 8.1 S5 / 3.3 记录
+
+分支 `feat/rb-s5-launch-core`，基于 `dev/v0.13.10` @ `7770d81f`。门禁每个提交都跑：`cargo clippy -p cc-panes -p cc-panes-core -- -D warnings` 干净；`--all-targets` 的错误集与基线逐条相同（40 条，均为既有）；`cargo fmt --check`；golden 与 `7770d81f` 字节相同；cc-panes lib 与 cc-panes-core 全部测试，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败。
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 端口 | `b8793cbf` | 行为不变地把管线改成「窄上下文 + 端口」：`LaunchCtx`（10 个服务句柄 + `cli_registry` + `tasks` 表，全是 `Arc` 克隆）、`LaunchHistoryBackfill` ⊂ `LaunchSessionBackend`（`backend()` / `backend_kind()` / 阻塞的 `create_session()`）⊂ `LaunchEnvironment`（`announce_launch`、默认空实现的 `observe_step`）。桌面实现 `DesktopSessionBackend`（`TerminalBackendState` + `SessionCreator`）与 `DesktopLaunchEnvironment`（再加 `OrchestratorUi`）。`LaunchService { ctx, env }`；原 `#[cfg(test)] trace_step` 改为经 `env.observe_step`，桌面实现转回 `launch_service::trace_step`（仍只在测试构建里记录）。旧签名（`&TerminalBackendState` + `&dyn SessionCreator`）留成包装，2.4 / 2.8 的特征测试一行没改 |
+| 搬移 1 | ★`f2981381` | 端口、`TerminalBackendKind` / `CreatedTerminalSession` / `LaunchHistoryBackfillRequest`、`OrchestratorLaunchEvent`、`tasks` 表、项目白名单与父会话反查、参数解析、派发绑定、`runtime` / `prompt` / `replay_account` / `rest_launch_history` 整文件 → `cc-panes-core/src/services/session_launch/` |
+| 搬移 2 | ★`12bebabb` | `LaunchSpec` / `LaunchOutcome` / `LaunchError`（`spec.rs`）、`LaunchService`（`service.rs`）、建会话 deadline / 晚到回收 / backfill 起点（`create.rs`） |
+| 测试 + 护栏 | `2715d7bc` | 见下；blame-ignore 登记两次搬移 |
+
+两次搬移的 token 级比对：删除侧多出的只有 `pub(super)` 里的 `(`、`super`、`)`（改为 `pub`）、一个 `#[path]` 字符串和失效的 import；新增侧只有 `use` / `mod` / `pub` / 模块文档。22 个纯逻辑测试随文件进 core，名字逐一对照（src-tauri 1214 → 1192，core 2536 → 2558）。测试 + 护栏之后 src-tauri 1197（+3 端口委托 + 2 护栏），core 2566（+8 假环境）。
+
+**src-tauri 留下的**：`DesktopLaunchSpec::{from_rest, from_mcp}` 与 `RestLaunchOutcome::into_rest_response`（扩展 trait，传输层 DTO 是 src-tauri 类型；调用点 `LaunchSpec::from_rest(req)` / `outcome.into_rest_response()` 不变）、`desktop_launch_service(&AppState)` 组装、测试步骤轨迹、两个桌面端口实现、旧签名包装、`is_project_registered(state, path)`。`launch_ports.rs` / `launch_runtime.rs` / `launch_prompt.rs` 成为一行 re-export（护栏 `scanned_tree_covers_declared_modules_only` 要求这些文件存在，未放宽）。
+
+**与 §6.1 的偏差（有意）：**
+1. **没有把 `create_session_with_recovery` 拆成 6 个端口方法。** `LaunchSessionBackend::create_session` 是一个粗粒度方法，桌面实现原样调 `SessionCreator::create_session(&TerminalBackendState, request)`，YOLO pin、Claude 目录信任、SSH 密码、provider 密钥、脱敏网关预检、daemon 换代复检、掉线重连都还在 `terminal_backend_state.rs` 里。理由：这些步骤在 `create_session_with_recovery` 内部互相交织（重连后要重做密钥推送等），拆开就要动 terminal_service / `TerminalBackendState` 的内部，而本步要求不碰；粗粒度也足够让 daemon 写自己的实现（它的版本本来就不需要换代复检与重连）。S9 实现 daemon 的 `create_session` 时，若想与桌面共享信任 / YOLO / 网关判定，再从 `terminal_backend_state.rs` 抽 core 函数。
+2. **没有 fence 钩子（§6.1 第 4 条）。** S4 尚未落地，没有 epoch 可查；钩子形状应由 S4 决定。S9 可以在 daemon 的 `create_session` 实现里前后包检查，或者给 `LaunchEnvironment` 加带默认实现的 `before_create` / `after_create`（对桌面零影响）。
+3. **`TerminalBackend` 参数化（第 5 条）经端口完成**：管线只通过 `LaunchSessionBackend::backend()` / `backend_kind()` 取后端，daemon 直接返回自己的 `InProcessTerminalBackend` 即可。
+
+**测试：**
+- core `session_launch/service_tests.rs`：假环境把端口调用记进同一本流水账，钉住：MCP 先 `resolve_context` 后 `replay_account`、REST 相反；`create` → `attach_dispatch_binding` → `log_session_created` → （MCP 本地新 Codex）`backfill` → `announce`；校验失败一个端口都不碰；建会话失败不写 `tasks`、不通告；通告那一刻派发绑定已是 running 且带会话 id，建会话请求带 `CC_PANES_TASK_BINDING_ID` / `CC_PANES_DISPATCH_TASK_ID`；Codex backfill 只在 MCP、扫描目录是实际启动目录；多行 prompt 只在 InProcess 后端等就绪后粘贴，Daemon 走位置参数；父会话先问端口后端（后端赢过 history），查不到退回 launch_history；事件的 tab / pane 就是写进建会话请求的出生锚点。
+- src-tauri `session/launch_ports_tests.rs`：`LaunchCtx::from(&AppState)` 与 AppState 共享每一个句柄（`ptr_eq`，含 `tasks` 与 `cli_registry`）；`DesktopSessionBackend` 把同一个 `TerminalBackendState` 指针和请求交给 `SessionCreator`，backfill 原样转发，`try_enable_daemon` 之后种类与后端立即跟随；`DesktopLaunchEnvironment` 经 `OrchestratorUi` 发 `orchestrator-launch-task`，`observe_step` 进步骤轨迹。
+- 护栏：`launch_pipeline_has_a_single_home_in_core`（被搬的 65 个函数 / 类型名不得在 orchestrator_service 生产代码里再定义；REST、MCP 都必须经 `desktop_launch_service(..).launch(LaunchSpec::from_*(..))`）；`core_session_launch_production_is_free_of_desktop_dependencies`（core 生产代码不含 `tauri`、`AppHandle`、`AppState`、`TerminalBackendState`、`SessionCreator`、`OrchestratorUi`、`Emitter`、`thread::spawn`，目录里无游离文件）。
+
+**变异检查**（每次只改一处，跑相关测试后还原）：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| REST 改成先解析后回放 | core `rest_launch_replays_account_before_resolving_context`；src-tauri `account_replay_and_workspace_resolution_keep_per_surface_order` |
+| 去掉 `observe_step("resolve_context")` | core 5 个流水账测试；src-tauri 同上 |
+| 去掉 `observe_step("attach_dispatch_binding")` | core `dispatch_binding_is_attached_before_the_log_step_and_announce`；src-tauri `dispatch_launch_injects_env_and_marks_binding_before_announce` |
+| 先通告后记账 | core 4 个；src-tauri `dispatch_launch_injects_env_and_marks_binding_before_announce` |
+| 跳过 Codex backfill | core `codex_backfill_is_requested_only_on_mcp`；src-tauri `history_resume_binding_and_codex_backfill_differ_between_surfaces` |
+| 父会话先查 history 再问后端 | core `parent_session_is_resolved_through_the_port_backend_then_history`（src-tauri 特征测试**没**杀死） |
+| Daemon 后端也延后粘贴多行 prompt | core `prompt::tests::launch_prompt_selection_defers_only_in_process_multiline_text`、`multiline_prompt_is_pasted_only_on_in_process_backends`（src-tauri 特征测试没杀死） |
+| 桌面 `backend_kind` 写死 InProcess | src-tauri `desktop_session_backend_delegates_to_terminal_state_and_creator` |
+| `LaunchCtx` 用新的空 `tasks` 表 | src-tauri `launch_ctx_from_app_state_shares_every_handle`（`launch_paths_tests` **没**杀死：它们不经 `get_task_status` 读表） |
+| 桌面建会话换一个 `TerminalBackendState` | src-tauri 两个端口委托测试 |
+| 桌面 `observe_step` 空实现 | src-tauri 端口测试 + 两个顺序特征测试 |
+| 桌面 `announce_launch` 空实现 | src-tauri 端口测试 + 4 个特征测试 |
+| 桌面环境丢掉 backfill 转发 | src-tauri `desktop_launch_environment_uses_the_app_state_ports` |
+| 桌面再定义一个 `merge_notice` | 护栏 `launch_pipeline_has_a_single_home_in_core` |
+| core 生产代码出现 `"tauri::AppHandle"` 字面量 | 护栏 `core_session_launch_production_is_free_of_desktop_dependencies` |
+| core 目录放一个未声明的 `stray.rs` | 同上 |
+
+16 个变异全部被杀死。其中 3 个只有本步新增的测试能杀死，说明这几处原来没有覆盖。
+
+**拿不准、需要审阅者留意的行为点：**
+- `LaunchCtx` 与 `DesktopLaunchEnvironment` 每次调用现组装（REST 每个请求、MCP 每次 `launch_task`），只克隆十几个 `Arc`；`backend()` / `backend_kind()` 仍在用到时现读 `TerminalBackendState`，所以 daemon 晚到接管的时机语义不变（端口测试锁住）。
+- `resolve_parent_session` 改收 `&dyn LaunchSessionBackend`，`backend()` 在确有 `caller_launch_id` 时才取（原来也是）。
+- `open_terminal_tab` 仍走旧签名包装 `create_launch_session(&TerminalBackendState, &dyn SessionCreator, ..)`，内部构造 `DesktopSessionBackend` 再进 core 的 `launch_session`；行为与原来相同，但它不经 `LaunchEnvironment`（它本来就自己发事件）。
+- 步骤轨迹从管线内的 `#[cfg(test)]` 调用变为端口调用：生产构建里 `observe_step` 多了一次虚调用（桌面实现是空函数）。
+- 跑门禁时见过一次 `task_verification::editing_then_reverting_during_check_is_stale_but_ignored_build_output_is_not` 失败，重跑通过，与本步无关（不碰该模块），记为既有 flaky。
+
+**S9 的 daemon `LaunchEnvironment` 还需要：**
+1. `create_session`：自己做 Claude 目录信任（`claude_trust_service::ensure_trusted`，读 `terminal.auto_trust_registered_projects`，Q2）、YOLO pin、SSH 密码与 provider 密钥（钥匙串，Q3）、脱敏网关预检——这些现在都在桌面的 `create_session_with_recovery` 里，core 管线不替它做。出生凭证（`persist_created_session_or_cleanup`）、deadline 与晚到回收已在 core `create.rs`，daemon 只需传入自己构造的 `SessionRestoreService`。
+2. fence：S4 的 epoch 前检 / 后检 / 补偿，放在 `create_session` 前后（见上偏差 2）。
+3. `announce_launch`：有 primary UI 提供者时经 `orchestratorEvent` 下发，并且总是写 launch outbox（§6.3）。
+4. `spawn_launch_history_backfill`：daemon 版不依赖 `AppHandle`（桌面版经 `SessionCreator` 起 tauri 异步任务）。
+5. `LaunchCtx`：用 follower 连接（§5.4）构造的服务组装；`tasks` 表是宿主进程内的，`get_task_status` 要读同一张。
+6. 传输层：daemon 的 REST / MCP 入口要有自己的 `LaunchSpec` 转换（桌面的 `DesktopLaunchSpec` 在 src-tauri；S6 搬 crate 时可一并移走）。
+
 ---
 
 ## 9. 已拍板的问题

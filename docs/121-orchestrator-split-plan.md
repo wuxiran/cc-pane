@@ -943,6 +943,10 @@ Codex 用分支上的 SQL 在内存 SQLite 里逐条复现，确认以下几项�
 - 桌面 lib 1211（无变化，本轮只改 core）。
 - core lib 2490（新增 5 个），外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
 
+### 4.1m 3.3 记录（启动管线迁入 core `session_launch`）
+
+3.3 按 docs/123 的 S5 落地，完整记录（提交、纯搬移、测试数、与 docs/123 §6.1 的偏差、变异检查、留给 S9 的事项）见 **docs/123 §8.1「S5 / 3.3 记录」**。要点：core 新模块 `cc-panes-core/src/services/session_launch/`（端口 `LaunchEnvironment` ⊃ `LaunchSessionBackend` ⊃ `LaunchHistoryBackfill`，窄上下文 `LaunchCtx`）；两次纯搬移 ★`f2981381`、★`12bebabb` 已登记 blame-ignore；src-tauri 只留 `DesktopSessionBackend` / `DesktopLaunchEnvironment`、传输层 DTO 转换与旧签名包装；§4.1i / §4.1j 的特征测试、步骤顺序测试、golden、REST 清单均未改动照过。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
@@ -1089,7 +1093,7 @@ Codex 用分支上的 SQL 在内存 SQLite 里逐条复现，确认以下几项�
 |---|---|---|---|
 | **3.1【关键：这一步让驱动器可以迁入 daemon】**（已完成，§4.1k；年龄护栏在 3.1b 重做，§4.1l） | 把 `run_driver`、`advance_one`、`dispatch_job`、`notify_approval`、`finish_owned_parent`、`emit_changed`（`workflow_tools.rs:379–562`）搬到 `cc-panes-core/src/services/workflow_driver.rs`。它只依赖 `WorkflowService`、`TaskBindingService` 和三个端口：`WorkflowDispatcher { dispatch(job) -> Result<binding_id> }`、`EventEmitter`（已有）、`WorkflowNotifier`。桌面端用 `run_durable_dispatch` 实现 dispatcher。同时把 `recover_claims` 改成只回收 `updated_at` 早于 N 分钟的 claimed 任务（年龄护栏，不需要迁移） | ~400 | 中。验证：用假 dispatcher 跑完整工作流（审批、并发池、失败、恢复） |
 | 3.2 | report 和 directive 队列的纯逻辑、wait 观测搬到 `cc-panes-core::orchestration` | ~1200 | 中 |
-| 3.3 | 启动管线核心搬到 core 的 `session_launch`，带 `LaunchEnvironment` 端口（密钥、信任、placement 通告）。**这一步让 daemon 也能派发** | ~1500 | 高。和 terminal_service 的拆分错开做 |
+| 3.3（已完成，§4.1m / docs/123 §8.1） | 启动管线核心搬到 core 的 `session_launch`，带 `LaunchEnvironment` 端口（密钥、信任、placement 通告）。**这一步让 daemon 也能派发** | ~1500 | 高。和 terminal_service 的拆分错开做 |
 | 3.4 | cc-panes-api 只承载路由常量和 DTO 契约；如果 daemon 不挂共享路由，就继续保持空壳 | ~200 | 低 |
 
 #### 3.2 记录（report / directive 队列纯逻辑与 wait 观测迁入 `cc-panes-core::orchestration`）
