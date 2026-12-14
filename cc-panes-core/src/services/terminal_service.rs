@@ -1490,6 +1490,9 @@ pub(crate) fn should_suppress_cold_replay(
     }
 }
 
+/// A session's exit code, filled by its wait thread when the process is reaped.
+type ExitCodeSlot = Arc<Mutex<Option<i32>>>;
+
 /// 终端服务 - 管理多个 PTY 会话
 pub struct TerminalService {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
@@ -6258,6 +6261,49 @@ impl TerminalService {
 
     /// 关闭终端会话并标注 kill 来源，随 `session-killed` 事件广播
     pub fn kill_with_reason(&self, session_id: &str, reason: KillReason) -> AppResult<()> {
+        self.kill_session_reporting(session_id, reason).map(|_| ())
+    }
+
+    /// Kill and confirm the process is gone (docs/123 S4: a fenced launch may only be
+    /// re-dispatched once its worker is proven dead). Same teardown as
+    /// [`Self::kill_with_reason`]; then the real `process.kill()` result must be Ok
+    /// and the wait thread must record an exit code within `within`. Anything less
+    /// is [`KillConfirmation::Unconfirmed`]. Blocking (polls the exit code).
+    pub fn kill_and_confirm(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+        within: Duration,
+    ) -> AppResult<crate::services::KillConfirmation> {
+        use crate::services::KillConfirmation;
+        let (killed, exit_code) = self.kill_session_reporting(session_id, reason)?;
+        if let Err(error) = killed {
+            return Ok(KillConfirmation::Unconfirmed(format!(
+                "process kill failed: {error}"
+            )));
+        }
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(code) = *exit_code.lock().unwrap_or_else(|error| error.into_inner()) {
+                return Ok(KillConfirmation::Exited(code));
+            }
+            if Instant::now() >= deadline {
+                return Ok(KillConfirmation::Unconfirmed(format!(
+                    "no exit observed within {}ms",
+                    within.as_millis()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Kill teardown; returns the real `process.kill()` result and the session's
+    /// exit-code slot (filled by the wait thread when the process is reaped).
+    fn kill_session_reporting(
+        &self,
+        session_id: &str,
+        reason: KillReason,
+    ) -> AppResult<(anyhow::Result<()>, ExitCodeSlot)> {
         info!(session_id = %session_id, reason = %reason.as_str(), "Terminal kill requested");
         // 在 sessions lock 外 drop session，避免进程终止阻塞全局会话锁
         let session = {
@@ -6345,7 +6391,10 @@ impl TerminalService {
             {
                 state_machine.force_exited(session_id);
             }
-            let _ = session.process.kill();
+            let killed = session.process.kill();
+            if let Err(error) = &killed {
+                warn!(session_id, %error, "process kill failed");
+            }
             if let Some(cleanup) = session.managed_pi_state_cleanup.as_ref() {
                 cleanup.cleanup();
             }
@@ -6354,7 +6403,7 @@ impl TerminalService {
             }
             // session-killed 已在 sessions.remove 后立即广播（见上），此处不再重复 emit
             // session 在此 drop，不再持有 sessions lock
-            Ok(())
+            Ok((killed, Arc::clone(&session.exit_code)))
         } else {
             // fix(H2) review: kill 缺失 session 返回 typed NotFound，由命令层判定幂等成功。
             Err(AppError::NotFound(format!(
@@ -8946,6 +8995,7 @@ mod tests {
     #[derive(Default)]
     struct FakePtyProcess {
         echo: Option<bool>,
+        kill_fails: bool,
     }
 
     impl PtyProcess for FakePtyProcess {
@@ -8962,6 +9012,9 @@ mod tests {
         }
 
         fn kill(&self) -> Result<()> {
+            if self.kill_fails {
+                return Err(anyhow!("kill refused"));
+            }
             Ok(())
         }
 
@@ -9427,6 +9480,55 @@ mod tests {
         assert!(matches!(error, AppError::NotFound(_)));
     }
 
+    /// docs/123 S4 review MUST-FIX 2: `kill_and_confirm` reports the real kill
+    /// result and only calls a kill confirmed once the exit code is recorded.
+    #[test]
+    fn kill_and_confirm_needs_a_successful_kill_and_an_observed_exit() {
+        use crate::services::KillConfirmation;
+        let within = Duration::from_millis(30);
+        let (service, _temp_dir) = terminal_service_for_test();
+
+        install_recording_session(&service, "no-exit", Arc::new(Mutex::new(Vec::new())));
+        assert!(matches!(
+            service.kill_and_confirm("no-exit", KillReason::LaunchTimeout, within),
+            Ok(KillConfirmation::Unconfirmed(_))
+        ));
+
+        install_recording_session(&service, "exited", Arc::new(Mutex::new(Vec::new())));
+        *service.sessions.lock().unwrap()["exited"]
+            .exit_code
+            .lock()
+            .unwrap() = Some(137);
+        assert_eq!(
+            service
+                .kill_and_confirm("exited", KillReason::LaunchTimeout, within)
+                .unwrap(),
+            KillConfirmation::Exited(137)
+        );
+
+        install_recording_session(&service, "refused", Arc::new(Mutex::new(Vec::new())));
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            let session = sessions.get_mut("refused").unwrap();
+            session.process = Arc::new(FakePtyProcess {
+                kill_fails: true,
+                ..Default::default()
+            });
+            *session.exit_code.lock().unwrap() = Some(0);
+        }
+        let refused = service
+            .kill_and_confirm("refused", KillReason::LaunchTimeout, within)
+            .unwrap();
+        assert!(
+            matches!(&refused, KillConfirmation::Unconfirmed(why) if why.contains("kill refused")),
+            "{refused:?}"
+        );
+        assert!(matches!(
+            service.kill_and_confirm("missing", KillReason::LaunchTimeout, within),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
     #[test]
     fn kill_with_reason_forces_state_machine_to_exited() {
         let (service, _temp_dir) = terminal_service_for_test();
@@ -9729,7 +9831,10 @@ mod tests {
                     runtime_kind: "local".to_string(),
                     wsl_distro: None,
                     cli_tool: session_cli_tool,
-                    process: Arc::new(FakePtyProcess { echo: pty_echo }),
+                    process: Arc::new(FakePtyProcess {
+                        echo: pty_echo,
+                        ..Default::default()
+                    }),
                     writer_tx,
                     status: Arc::new(Mutex::new(SessionStatus::Idle)),
                     hook_updated_at: Arc::new(Mutex::new(None)),

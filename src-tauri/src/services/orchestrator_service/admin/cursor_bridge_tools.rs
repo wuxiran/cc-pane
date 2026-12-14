@@ -583,6 +583,7 @@ impl McpToolHandler {
             inherited_parent_tab_id: None,
             dispatch_origin: None,
             inherited_attribution: None,
+            launch_fence: None,
         };
         let raw = self.launch_task(Parameters(launch), extensions).await;
         self.attach_cursor_bridge_launch(&scope.service, &plan, &raw)

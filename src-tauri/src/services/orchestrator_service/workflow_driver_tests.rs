@@ -316,7 +316,7 @@ async fn pool_limit_caps_in_flight_tasks_per_pool() {
 async fn dispatch_failure_fails_the_task_stage_workflow_and_owned_parent() {
     let d = driver_app();
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
+    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx, None).expect("driver");
     // 先让驱动器进入空闲等待：否则启动扫描与创建唤醒会把工作流排两次，掩盖缺失的失败唤醒。
     tokio::time::sleep(Duration::from_millis(50)).await;
     let wf = d
@@ -471,7 +471,7 @@ async fn driver_recovers_claims_before_dispatching() {
     }
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
+    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx, None).expect("driver");
 
     // 桌面是唯一的驱动器，启动恢复是独占的（docs/121 3.1b）：刚 claim 的任务也立即处理。
     // 无回执 → 放回 pending 后重新派发；有回执且有会话 → 接管不重派；有回执无会话 → 判失败。
@@ -514,7 +514,7 @@ async fn driver_recovers_claims_before_dispatching() {
 async fn running_driver_completes_a_workflow_through_its_wakers() {
     let d = driver_app();
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");
+    let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx, None).expect("driver");
 
     let wf = d
         .create(json!({ "title": "Loop", "pools": { "p": 1 }, "stages": [
@@ -615,3 +615,6 @@ async fn durable_dispatch_records_the_receipt_before_launch_and_refuses_a_lost_c
     assert_eq!(d.creates(), 1, "no session for a lost claim");
     assert_eq!(receipt_of("b"), None);
 }
+
+#[path = "workflow_fencing_e2e_tests.rs"]
+mod fencing;

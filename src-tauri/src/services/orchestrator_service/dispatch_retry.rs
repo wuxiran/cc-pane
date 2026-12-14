@@ -142,6 +142,7 @@ impl McpToolHandler {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Task binding no longer exists".to_string())?;
         let launch = retry_params(&original)?;
+        refuse_while_workflow_claim_outstanding(&self.state, &original)?;
         validate_retry_workspace(&launch, &self.state.workspace_service)?;
         if let Some(previous_id) = original
             .metadata
@@ -189,9 +190,52 @@ impl McpToolHandler {
     }
 }
 
+/// docs/123 S4 review round 4: a stamped (enforced-lease) workflow child whose own
+/// claim is still `claimed` without a receipt (e.g. a storage error before the
+/// workflow settled it) may still be released and re-dispatched by recovery, so a
+/// manual retry now could run the task twice. Refused only while that exact claim
+/// is outstanding; once it is settled, released or re-claimed the child retries as
+/// an ordinary failure. Unstamped children never reach the lookup.
+pub(super) fn refuse_while_workflow_claim_outstanding(
+    state: &AppState,
+    binding: &TaskBinding,
+) -> Result<(), String> {
+    let stamped = binding
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.pointer("/workflowTask/leaseEpoch"))
+        .is_some();
+    if !stamped {
+        return Ok(());
+    }
+    let workflows = state
+        .late_services
+        .workflow
+        .get()
+        .ok_or("The workflow service is not ready; retry this workflow task later")?;
+    if workflows
+        .retry_blocked_by_outstanding_claim(binding)
+        .map_err(|error| error.to_string())?
+    {
+        return Err(
+            "This workflow task's claim is still unsettled; retry it after the workflow settles it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn retry_params(binding: &TaskBinding) -> Result<McpLaunchTaskParams, String> {
     if binding.status != TaskBindingStatus::Failed {
         return Err("Only failed tasks can be retried".into());
+    }
+    // docs/123 S4: a fenced or orphaned workflow child is the workflow's to
+    // re-dispatch; a manual retry here would race it and run the task twice.
+    if cc_panes_core::services::is_workflow_recovery_owned(binding) {
+        return Err(
+            "This workflow task is being recovered by its workflow; it cannot be retried by hand"
+                .into(),
+        );
     }
     let envelope = dispatch_envelope_from_binding(binding)?;
     let (prompt, resume_id, fork_session_id) = match envelope.mode {
@@ -294,6 +338,49 @@ mod tests {
             .unwrap();
         assert_ne!(plan.envelope.task_id, "old-task");
         assert!(plan.envelope.binding_id.is_none());
+    }
+
+    /// docs/123 S4 review SHOULD-FIX 6 (round 2): only a child dispatched under an
+    /// enforced lease (stamped `leaseEpoch`), without a session, whose recovery
+    /// ownership was recorded, is refused. Summary text never decides, and an
+    /// unstamped child (enforcement off) retries exactly as on dev.
+    #[test]
+    fn retry_refuses_only_recovery_owned_workflow_children() {
+        let mut owned = failed_binding();
+        owned.completion_summary = Some("错误: workflow claim lost before launch".into());
+        owned.metadata.as_mut().unwrap()["workflowTask"] = json!({
+            "workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1,
+            "leaseEpoch": 2, "recovery": {"reason": "receiptNotCommitted", "leaseEpoch": 2}
+        });
+        let error = retry_params(&owned).unwrap_err();
+        assert!(error.contains("recovered by its workflow"), "{error}");
+
+        // Same child with a session: not recovery's.
+        let mut with_session = owned.clone();
+        with_session.session_id = Some("s".into());
+        assert!(retry_params(&with_session).is_ok());
+
+        // Stamped but no recorded ownership (an ordinary failure): retryable.
+        let mut ordinary = owned.clone();
+        ordinary.metadata.as_mut().unwrap()["workflowTask"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recovery");
+        ordinary.completion_summary = Some("错误: [LAUNCH_FENCED] epoch=2 launch fenced x".into());
+        assert!(retry_params(&ordinary).is_ok());
+
+        // Enforcement off: unstamped workflow child, whatever its text says.
+        let mut off = failed_binding();
+        off.metadata.as_mut().unwrap()["workflowTask"] =
+            json!({"workflowId": "wf", "stageIndex": 0, "taskKey": "x", "claimGeneration": 1});
+        for summary in [
+            "workflow receipt never committed (x)",
+            "错误: [LAUNCH_FENCED] epoch=1 launch fenced x",
+            "错误: workflow claim lost before launch",
+        ] {
+            off.completion_summary = Some(summary.into());
+            assert!(retry_params(&off).is_ok(), "{summary}");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::models::{
     SshConnectionInfo, Workspace, WorkspaceLaunchEnvironment, WslLaunchInfo,
 };
 use crate::services::terminal_service::KillReason;
+use crate::services::KillConfirmation;
 use crate::services::{
     dispatch_permission_yolo_mode, resolve_dispatch_cwd, LaunchHistoryService,
     LaunchProfileService, ProjectService, SessionRestoreService, SettingsService,
@@ -32,6 +33,7 @@ pub mod choices;
 pub mod create;
 pub mod dispatch_binding;
 pub mod event;
+pub mod fence;
 pub mod lookup;
 pub mod ports;
 pub mod prompt;
@@ -46,6 +48,7 @@ pub use choices::*;
 pub use create::*;
 pub use dispatch_binding::*;
 pub use event::*;
+pub use fence::*;
 pub use lookup::*;
 pub use ports::*;
 pub use prompt::*;

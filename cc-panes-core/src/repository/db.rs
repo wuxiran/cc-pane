@@ -42,6 +42,7 @@ struct Migration {
 /// V51 = workflow_tasks.claim_generation / claimed_at / receipt_binding_id（claim 世代 CAS、陈旧判定、持久回执，docs/121 3.1b）
 /// V52 = workbench_tasks / workbench_task_sessions / workbench_task_events / workbench_digests（工作台，docs/118）
 /// V53 = orchestration_leases（编排宿主租约与 fencing epoch，docs/123 §5.2 / S1）
+/// V54 = workflow_tasks.launch_epoch / launch_started_at（在途启动 fencing，docs/123 §5.6 / S4）
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -1491,6 +1492,18 @@ const MIGRATIONS: &[Migration] = &[
                 VALUES ('orchestration', '1970-01-01T00:00:00.000000Z', 1);
         ",
     },
+    // V54：在途启动 fencing（docs/123 §5.6，route B S4）。bind_receipt 在写回执的同一条
+    // CAS 里记下派发宿主的租约 epoch 与回执时间；Shared 恢复据此判断「回执无会话」是不是
+    // 前任宿主还在建会话（等待）而不是已经死掉（判失败）。只加列，旧代码不读；
+    // 不改 V53（已发布的迁移不重跑，见 docs/123 §8.2 S1 记录）。重放时 ALTER 被跳过。
+    Migration {
+        version: 54,
+        description: "workflow task launch epoch and launch start time (in-flight launch fencing)",
+        up_sql: "
+            ALTER TABLE workflow_tasks ADD COLUMN launch_epoch INTEGER;
+            ALTER TABLE workflow_tasks ADD COLUMN launch_started_at TEXT;
+        ",
+    },
 ];
 
 #[path = "db_companion.rs"]
@@ -2316,7 +2329,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             applied,
-            [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
+            [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
         );
     }
 
