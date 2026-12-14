@@ -220,6 +220,44 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf> {
 
 /// 暂存之前检查（已解析的）目标：不存在返回 `None`；已存在时必须是普通文件，
 /// 而且当前进程能写它（以写方式打开，不截断、不创建，跟 `fs::write` 的权限判断一致）。
+///
+/// Unix：直接用 `O_NONBLOCK | O_NOFOLLOW` 以写方式打开，再看**打开的句柄**的元数据。
+/// 先 stat 再 open 有竞争窗口：其间目标被换成 FIFO（或指向 FIFO 的链接）时，阻塞的
+/// 写打开会一直等读者——而调用方此时持有 SQLite 事务和库连接锁。`O_NONBLOCK` 让 FIFO
+/// 立即失败（无读者 `ENXIO`）或立即返回（有读者，再被句柄检查拒绝）；`O_NOFOLLOW`
+/// 让被换成链接的目标直接失败。
+#[cfg(unix)]
+fn existing_target(target: &Path) -> Result<Option<fs::Metadata>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(target);
+    let file =
+        match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // 打不开：区分「不是普通文件」和「普通文件但不可写」，只为错误信息准确。
+            Err(open_error) => {
+                return match fs::symlink_metadata(target) {
+                    Ok(metadata) if !metadata.is_file() => Err(not_a_regular_file(target)),
+                    Ok(_) => Err(open_error)
+                        .with_context(|| format!("{} is not writable", target.display())),
+                    Err(error) => Err(error)
+                        .with_context(|| format!("failed to inspect {}", target.display())),
+                };
+            }
+        };
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("failed to inspect {}", target.display()))?;
+    if !metadata.is_file() {
+        return Err(not_a_regular_file(target));
+    }
+    Ok(Some(metadata))
+}
+
+#[cfg(not(unix))]
 fn existing_target(target: &Path) -> Result<Option<fs::Metadata>> {
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) => metadata,
@@ -229,17 +267,20 @@ fn existing_target(target: &Path) -> Result<Option<fs::Metadata>> {
         }
     };
     if metadata.is_file() {
-        // 只对普通文件试开：FIFO 以写方式打开会一直阻塞到有读者。
         fs::OpenOptions::new()
             .write(true)
             .open(target)
             .with_context(|| format!("{} is not writable", target.display()))?;
         return Ok(Some(metadata));
     }
-    Err(anyhow::anyhow!(
+    Err(not_a_regular_file(target))
+}
+
+fn not_a_regular_file(target: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
         "refusing to replace {}: not a regular file",
         target.display()
-    ))
+    )
 }
 
 fn sibling_temp_path(path: &Path) -> PathBuf {
@@ -691,5 +732,66 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(entries(dir.path()), vec!["a.spec.md"]);
+    }
+
+    /// 在后台线程里跑探测，限时等结果：阻塞的写打开会在这里超时，而不是挂住整个测试。
+    #[cfg(unix)]
+    fn probe_with_deadline(path: &Path) -> Result<Option<fs::Metadata>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("probe".into())
+            .spawn(move || {
+                let _ = tx.send(existing_target(&path));
+            })
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("probe blocked: write-open on a FIFO must not wait for a reader")
+    }
+
+    /// 探测路径上的 FIFO（stat 和 open 之间被换进来的情形）：立即报错，不阻塞。
+    /// 无读者时 `O_NONBLOCK` 让 open 立即 `ENXIO`；有读者时 open 成功，被句柄元数据拒绝。
+    #[cfg(unix)]
+    #[test]
+    fn probe_returns_promptly_with_an_error_for_a_fifo() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        make_fifo(&fifo);
+
+        let error = probe_with_deadline(&fifo).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not a regular file"),
+            "{error:#}"
+        );
+
+        let _reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        let error = probe_with_deadline(&fifo).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not a regular file"),
+            "{error:#}"
+        );
+    }
+
+    /// 探测不跟随链接：目标在解析之后被换成链接（哪怕指向可写的普通文件）也报错。
+    #[cfg(unix)]
+    #[test]
+    fn probe_does_not_follow_a_swapped_in_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere.md");
+        fs::write(&elsewhere, "other").unwrap();
+        let link = dir.path().join("a.spec.md");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+        let error = probe_with_deadline(&link).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not a regular file"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "other");
     }
 }
