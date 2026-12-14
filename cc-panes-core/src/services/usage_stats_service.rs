@@ -455,7 +455,11 @@ impl UsageStatsService {
         }
         let _guard = ScanGuard(&self.scan_running);
 
-        self.ensure_scan_algo_version();
+        if !self.ensure_scan_algo_version() {
+            // 算法版本要重置但写库被暂停：按旧的 scan_state 扫会跳过本该重算的文件，整轮停下。
+            debug!("Usage scan stopped: algo-version reset deferred, database writes are paused");
+            return Ok(());
+        }
         self.scan_all_usage_files().map_err(AppError::from)
     }
 
@@ -1003,13 +1007,14 @@ impl UsageStatsService {
     }
 
     /// 统计算法版本门：版本变更时清空 scan_state，强制全量重扫重算历史聚合。
-    fn ensure_scan_algo_version(&self) {
+    /// 需要重置却拿不到写库许可时返回 `false`，调用方必须停止本轮扫描。
+    fn ensure_scan_algo_version(&self) -> bool {
         match self.repo.get_scan_state(USAGE_SCAN_ALGO_VERSION_KEY) {
             Ok(Some(state)) if state.last_byte_offset == USAGE_SCAN_ALGO_VERSION => {}
             Ok(_) => {
                 let Some(_permit) = self.background_write_gate.try_write() else {
                     debug!("Usage scan algo upgrade deferred: database writes are paused");
-                    return;
+                    return false;
                 };
                 info!(
                     version = USAGE_SCAN_ALGO_VERSION,
@@ -1017,7 +1022,7 @@ impl UsageStatsService {
                 );
                 if let Err(error) = self.repo.clear_all_scan_states() {
                     warn!(err = %error, "Failed to clear usage scan states for algo upgrade");
-                    return;
+                    return true;
                 }
                 if let Err(error) = self.repo.upsert_scan_state(
                     USAGE_SCAN_ALGO_VERSION_KEY,
@@ -1029,6 +1034,7 @@ impl UsageStatsService {
             }
             Err(error) => warn!(err = %error, "Failed to read usage scan algo version"),
         }
+        true
     }
 
     fn scan_all_usage_files(&self) -> Result<()> {
@@ -1158,26 +1164,33 @@ impl UsageStatsService {
         .map_err(|e| anyhow!(e))
         .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
 
-        // 写库许可只包住下面两次写，不包住上面的读日志 / 解析（docs/123 S2b）。
+        // 归属工作空间（Codex / Pi 会重新打开并解析会话文件）和聚合都在取许可之前做完：
+        // 许可只包住下面两次写，慢文件系统不挡只读切换（docs/123 S2b）。
+        let aggregated = if scan.entries.is_empty() && scan.turn_dates.is_empty() {
+            None
+        } else {
+            let workspace = self.resolve_session_workspace(cli_tool, path);
+            Some((
+                usage_activity::aggregate_scan(cli_tool, &workspace, &scan),
+                usage_activity::aggregate_models(cli_tool, &workspace, &scan),
+                usage_activity::session_record(cli_tool, &workspace, &scan),
+            ))
+        };
         let _permit = self
             .background_write_gate
             .try_write()
             .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
         // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
-        if scan.entries.is_empty() && scan.turn_dates.is_empty() {
-            self.repo
-                .delete_jsonl_stats(&path_string)
-                .map_err(|e| anyhow!(e))
-                .context("Failed to clear previous usage stats for file")?;
-        } else {
-            let workspace = self.resolve_session_workspace(cli_tool, path);
-            let deltas = usage_activity::aggregate_scan(cli_tool, &workspace, &scan);
-            let model_deltas = usage_activity::aggregate_models(cli_tool, &workspace, &scan);
-            let session = usage_activity::session_record(cli_tool, &workspace, &scan);
+        if let Some((deltas, model_deltas, session)) = aggregated {
             self.repo
                 .replace_file_usage(&path_string, &deltas, &model_deltas, session.as_ref())
                 .map_err(|e| anyhow!(e))
                 .context("Failed to upsert usage stats")?;
+        } else {
+            self.repo
+                .delete_jsonl_stats(&path_string)
+                .map_err(|e| anyhow!(e))
+                .context("Failed to clear previous usage stats for file")?;
         }
 
         // scan_state 现在只是 "mtime + size 缓存"，下次靠它跳过未变文件

@@ -223,3 +223,119 @@ fn usage_scan_file_writes_nothing_without_a_permit() {
         .expect("count");
     assert_eq!(rows, 0);
 }
+
+/// docs/123 S2b 第三轮 HIGH：归属工作空间要重新打开并解析会话文件（Codex / Pi），必须在
+/// 取写库许可**之前**做完。gate 在发许可的那一刻删掉会话文件：先取许可再归属的实现
+/// 读不到 `session_meta`，退回文件名作会话 id，落到全局工作空间。
+#[test]
+fn usage_scan_resolves_the_workspace_before_taking_the_permit() {
+    let home = tempfile::tempdir().expect("home");
+    let path = home.path().join("rollout-file-stem.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"type\":\"session_meta\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"payload\":{\"id\":\"codex-sess\",\"cwd\":\"/workspace/a\"}}\n",
+            "{\"type\":\"event_msg\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"hi\"}}\n",
+        ),
+    )
+    .expect("transcript");
+    let db = Arc::new(Database::new_in_memory().expect("db"));
+    let history = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+        db.clone(),
+    ))));
+    history
+        .add_with_pty_session(
+            "p",
+            "p",
+            "/workspace/a",
+            "pty-codex",
+            "codex",
+            "local",
+            None,
+            Some("ws-a"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("launch");
+    history
+        .update_resume_session_with_source_by_pty("pty-codex", "codex-sess", "issued")
+        .expect("bind");
+    let service = Arc::new(UsageStatsService::new(
+        Arc::new(UsageStatsRepository::new(db.clone())),
+        history,
+    ));
+    let doomed = path.clone();
+    service.set_background_write_gate(move || {
+        let _ = std::fs::remove_file(&doomed);
+        Some(crate::services::BackgroundWritePermit::unrestricted())
+    });
+    service
+        .scan_file("codex", super::UsageScanSource::Jsonl, &path)
+        .expect("scan");
+    let workspaces: Vec<String> = db
+        .connection()
+        .expect("conn")
+        .prepare("SELECT DISTINCT workspace_name FROM usage_stats")
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(workspaces, vec!["ws-a".to_string()]);
+}
+
+/// docs/123 S2b 第三轮 MEDIUM：算法版本要重置、却拿不到许可时，整轮扫描必须停下，
+/// 不能带着旧的 scan_state 接着扫（之后的许可照常发，旧实现就会写进行）。
+#[test]
+fn deferred_algo_reset_stops_the_whole_scan() {
+    let home = tempfile::tempdir().expect("home");
+    let project = home
+        .path()
+        .join(".claude")
+        .join("projects")
+        .join("-tmp-algo");
+    std::fs::create_dir_all(&project).expect("project");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    std::fs::write(
+        project.join("11111111-2222-3333-4444-555555555555.jsonl"),
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{now}\",\"requestId\":\"r1\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-4-5\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":20}}}}}}\n"
+        ),
+    )
+    .expect("transcript");
+    let db = Arc::new(Database::new_in_memory().expect("db"));
+    let history = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+        db.clone(),
+    ))));
+    let service = Arc::new(UsageStatsService::new_with_isolated_scan_home(
+        Arc::new(UsageStatsRepository::new(db.clone())),
+        history,
+        home.path().to_path_buf(),
+    ));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    service.set_background_write_gate(move || {
+        (counter.fetch_add(1, Ordering::SeqCst) > 0)
+            .then(crate::services::BackgroundWritePermit::unrestricted)
+    });
+    service
+        .refresh_usage_stats_from_cache()
+        .expect("paused is not an error");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "only the reset asked");
+    let rows: i64 = db
+        .connection()
+        .expect("conn")
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM usage_stats) + (SELECT COUNT(*) FROM usage_scan_state)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(rows, 0, "nothing scanned with stale scan state");
+}
