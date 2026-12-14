@@ -26,6 +26,7 @@ macro_rules! golden {
 /// 桌面 → daemon。
 pub const UPLINKS: &[Golden] = &[
     golden!("uiProviderHello", "up_ui_provider_hello.json"),
+    golden!("uiAccept", "up_ui_accept.json"),
     golden!("uiResult", "up_ui_result_ok.json"),
     golden!("uiResult", "up_ui_result_error.json"),
     golden!("uiBusy", "up_ui_busy.json"),
@@ -36,6 +37,7 @@ pub const UPLINKS: &[Golden] = &[
 pub const DOWNLINKS: &[Golden] = &[
     golden!("uiProviderWelcome", "down_ui_provider_welcome.json"),
     golden!("uiCall", "down_ui_call.json"),
+    golden!("uiGo", "down_ui_go.json"),
     golden!("uiCancel", "down_ui_cancel.json"),
     golden!("orchestratorEvent", "down_orchestrator_event.json"),
 ];
