@@ -7,6 +7,7 @@
 //! 本 crate 依赖 cc-panes-core、rmcp、axum，**不依赖 tauri**（护栏见
 //! `crate_guard_tests`）。搬移进度与尚未搬走的部分见 docs/123 §8.2「S6 记录」。
 
+pub mod auth;
 #[cfg(test)]
 mod crate_guard_tests;
 /// 拆分护栏的源码扫描器（仅测试 / `guard-scan` feature）：src-tauri 的
@@ -16,3 +17,5 @@ mod crate_guard_tests;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod rest_rate_limit;
+pub mod token;
