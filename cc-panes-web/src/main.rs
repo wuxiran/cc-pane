@@ -22,7 +22,7 @@ use cc_panes_core::{
     services::{
         DaemonTerminalBackend, DeviceTokenService, FileSystemService, HistoryService,
         InProcessTerminalBackend, JournalService, LaunchHistoryService, LaunchProfileService,
-        LayoutSnapshotService, McpConfigService, MemoryService, PlanService, ProcessMonitorService,
+        LayoutSnapshotService, McpConfigService, PlanService, ProcessMonitorService,
         ProjectCliHooksService, ProjectService, ProviderService, QuickCommandService,
         RunnerService, SessionIndexService, SessionRestoreService, SettingsService,
         SharedMcpService, SkillService, SpecService, SshCredentialService, SshMachineService,
@@ -420,6 +420,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     info!(
         mode = ?opened_database.mode,
         access = ?opened_database.access,
+        on_drvfs = opened_database.on_drvfs,
         "CC-Panes Web database opened"
     );
     let database = opened_database.database;
@@ -492,21 +493,11 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let memory_db_path =
         app_paths.memory_db_path(loaded_settings.general.memory_db_path.as_deref());
     info!(path = %memory_db_path.display(), "memory db resolved");
-    let memory_service = Arc::new(
-        MemoryService::new(memory_db_path.clone()).unwrap_or_else(|error| {
-            tracing::error!(
-                path = %memory_db_path.display(),
-                "MemoryService init failed: {}, using IN-MEMORY fallback: memories will NOT be saved",
-                error
-            );
-            state::STORAGE_HEALTH.record_fallback(
-                cc_panes_core::models::storage_health::StorageComponent::Memory,
-                &memory_db_path,
-                &error,
-            );
-            MemoryService::new_memory().expect("MemoryService fallback failed")
-        }),
-    );
+    let memory_service = Arc::new(db_open::open_memory_service(
+        &memory_db_path,
+        &app_paths.database_path(),
+        &state::STORAGE_HEALTH,
+    ));
     let user_skill_service = Arc::new(UserSkillService::new(app_paths.user_skills_dir()));
     let skill_library_service = Arc::new(cc_panes_core::services::SkillLibraryService::new(
         &app_paths,

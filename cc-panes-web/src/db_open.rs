@@ -14,10 +14,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use cc_panes_core::models::storage_health::{StorageComponent, StorageHealth};
 use cc_panes_core::repository::{
-    Database, FollowerAccess, FollowerOptions, HostPlatform, ReadOnlyReason, WhenOlder,
-    LATEST_SCHEMA_VERSION,
+    Database, FollowerAccess, FollowerOpenError, FollowerOptions, HostPlatform, ReadOnlyReason,
+    WhenOlder, LATEST_SCHEMA_VERSION,
 };
+use cc_panes_core::services::MemoryService;
 use tracing::{info, warn};
 
 /// 回退开关的环境变量名。
@@ -82,9 +84,15 @@ pub struct WebDatabase {
     pub database: Arc<Database>,
     pub mode: EffectiveDbMode,
     pub access: FollowerAccess,
+    /// 库在 WSL drvfs 上（只可能出现在 migrate 模式：follower 直接拒绝）。
+    pub on_drvfs: bool,
 }
 
-/// 按 `mode` 打开 web 的主库。`platform` 只在 follower 模式下用于 drvfs 拒绝。
+/// 按 `mode` 打开 web 的主库。
+///
+/// drvfs 策略：follower 模式直接拒绝（[`FollowerOpenError::OnDrvfs`]）；migrate 模式
+/// **只告警不拒绝**——独立部署的 WSL web 读 Windows 桌面数据目录（`/mnt/c/...`）是现有的
+/// 用法，直接拒绝会让它起不来；告警写日志并在返回值里标出 `on_drvfs`。
 pub fn open_web_database(
     path: &Path,
     mode: EffectiveDbMode,
@@ -93,12 +101,22 @@ pub fn open_web_database(
     match mode {
         EffectiveDbMode::Migrate => {
             info!(path = %path.display(), env = DB_MODE_ENV, "Opening database with migrations (migrate mode)");
+            let on_drvfs = platform.is_on_drvfs(path);
+            if on_drvfs {
+                warn!(
+                    path = %path.display(),
+                    "data.db is on WSL drvfs: SQLite WAL is NOT safe there (shared memory over 9p). \
+                     Move the data directory to native Linux storage (e.g. --data-dir ~/.cc-panes) \
+                     or run cc-panes-web on Windows."
+                );
+            }
             let database = Database::new(path.to_path_buf())
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
             Ok(WebDatabase {
                 database: Arc::new(database),
                 mode,
                 access: FollowerAccess::ReadWrite,
+                on_drvfs,
             })
         }
         EffectiveDbMode::Follower => {
@@ -110,9 +128,7 @@ pub fn open_web_database(
                     platform,
                 },
             )
-            .map_err(|error| {
-                anyhow::anyhow!("{error} (set {DB_MODE_ENV}=migrate to let cc-panes-web migrate the database itself)")
-            })?;
+            .map_err(|error| anyhow::anyhow!(follower_open_hint(&error)))?;
             if let FollowerAccess::ReadOnly(reason) = follower.access {
                 warn_read_only(path, follower.schema_version, reason);
             }
@@ -120,9 +136,75 @@ pub fn open_web_database(
                 database: Arc::new(follower.database),
                 mode,
                 access: follower.access,
+                on_drvfs: false,
             })
         }
     }
+}
+
+/// follower 打不开时给用户的处理办法。drvfs 单独给：`migrate` 绕过检查也不会让 drvfs 上的 WAL 变安全。
+pub fn follower_open_hint(error: &FollowerOpenError) -> String {
+    match error {
+        FollowerOpenError::OnDrvfs { .. } => format!(
+            "{error}. Move the CC-Panes data directory to native Linux storage \
+             (for example --data-dir ~/.cc-panes inside WSL) or run cc-panes-web on Windows; \
+             {DB_MODE_ENV}=migrate does not make WAL on drvfs safe."
+        ),
+        _ => format!(
+            "{error} (set {DB_MODE_ENV}=migrate to let cc-panes-web migrate the database itself)"
+        ),
+    }
+}
+
+/// 两个路径是否指向同一个文件：解析符号链接和 `..`；文件不存在时按父目录解析；
+/// Unix 上两者都存在时再比 (dev, inode)，硬链接也算。
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    match (resolve_path(a), resolve_path(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn resolve_path(path: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    let parent = std::fs::canonicalize(path.parent()?).ok()?;
+    Some(parent.join(path.file_name()?))
+}
+
+/// 打开记忆库。`general.memoryDbPath` 解析到 data.db 本身（直接或经符号链接）时拒绝：
+/// 那会对 data.db 开第二条可写连接、在里面建记忆表，绕过 follower 的只读和窗口守卫。
+/// 打不开或被拒时退回内存库，并登记到 `health`（前端存储告警）。
+pub fn open_memory_service(
+    memory_db_path: &Path,
+    data_db_path: &Path,
+    health: &StorageHealth,
+) -> MemoryService {
+    let opened = if same_file(memory_db_path, data_db_path) {
+        Err(format!(
+            "memory db path resolves to the main database {}; refusing to open it as the memory db",
+            data_db_path.display()
+        ))
+    } else {
+        MemoryService::new(memory_db_path.to_path_buf())
+    };
+    opened.unwrap_or_else(|error| {
+        tracing::error!(
+            path = %memory_db_path.display(),
+            "MemoryService init failed: {}, using IN-MEMORY fallback: memories will NOT be saved",
+            error
+        );
+        health.record_fallback(StorageComponent::Memory, memory_db_path, &error);
+        MemoryService::new_memory().expect("MemoryService fallback failed")
+    })
 }
 
 fn warn_read_only(path: &Path, found: i64, reason: ReadOnlyReason) {

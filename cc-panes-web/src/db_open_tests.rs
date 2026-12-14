@@ -177,5 +177,101 @@ fn follower_mode_refuses_drvfs() {
     )
     .err()
     .expect("drvfs");
-    assert!(error.to_string().contains("drvfs"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("drvfs"), "{message}");
+    assert!(message.contains("native Linux storage"), "{message}");
+    assert!(
+        !message.contains("migrate to let cc-panes-web"),
+        "drvfs must not recommend the migrate bypass: {message}"
+    );
+}
+
+/// migrate 模式在 drvfs 上只告警不拒绝（独立 WSL web 读 Windows 数据目录是现有用法）。
+#[test]
+fn migrate_mode_on_drvfs_opens_but_flags_it() {
+    let dir = ScratchDir::new("drvfs-migrate");
+    let path = dir.0.join("data.db");
+    let platform = HostPlatform {
+        under_wsl: true,
+        drvfs_mounts: vec![std::fs::canonicalize(&dir.0).expect("canon")],
+    };
+    let opened = open_web_database(&path, EffectiveDbMode::Migrate, platform).expect("open");
+    assert!(opened.on_drvfs);
+    let native = ScratchDir::new("native-migrate");
+    let opened = open_web_database(
+        &native.0.join("data.db"),
+        EffectiveDbMode::Migrate,
+        HostPlatform::default(),
+    )
+    .expect("open");
+    assert!(!opened.on_drvfs);
+}
+
+#[test]
+fn other_follower_errors_still_point_at_the_fallback_switch() {
+    let dir = ScratchDir::new("missing-hint");
+    let error = open_web_database(
+        &dir.0.join("data.db"),
+        EffectiveDbMode::Follower,
+        HostPlatform::default(),
+    )
+    .err()
+    .expect("missing");
+    assert!(error.to_string().contains("=migrate to let cc-panes-web"));
+}
+
+fn digest_of(path: &Path) -> Vec<u8> {
+    std::fs::read(path).expect("read")
+}
+
+#[cfg(unix)]
+#[test]
+fn memory_db_aliasing_data_db_is_refused_without_touching_it() {
+    let (dir, data_db, _) = db_at(LATEST_SCHEMA_VERSION);
+    let before = digest_of(&data_db);
+    let link = dir.0.join("memory-link.db");
+    std::os::unix::fs::symlink(&data_db, &link).expect("symlink");
+    let hard = dir.0.join("memory-hard.db");
+    std::fs::hard_link(&data_db, &hard).expect("hard link");
+    for alias in [
+        data_db.clone(),
+        link.clone(),
+        hard.clone(),
+        dir.0.join("sub").join("..").join("data.db"),
+    ] {
+        if alias.to_string_lossy().contains("sub") {
+            std::fs::create_dir_all(dir.0.join("sub")).expect("sub");
+        }
+        let health = StorageHealth::new();
+        let _memory = open_memory_service(&alias, &data_db, &health);
+        assert!(health.is_degraded(), "{} must be refused", alias.display());
+    }
+    assert_eq!(digest_of(&data_db), before, "data.db was modified");
+}
+
+#[test]
+fn a_separate_memory_db_opens_normally() {
+    let (dir, data_db, _) = db_at(LATEST_SCHEMA_VERSION);
+    let memory = dir.0.join("memory.db");
+    let health = StorageHealth::new();
+    let _memory = open_memory_service(&memory, &data_db, &health);
+    assert!(!health.is_degraded());
+    assert!(memory.exists());
+    assert!(!same_file(&memory, &data_db));
+    assert!(same_file(&data_db, &data_db));
+}
+
+/// 还不存在的记忆库路径按父目录解析：`sub/../memory.db` 与 `memory.db` 是同一个位置。
+#[test]
+fn same_file_resolves_paths_that_do_not_exist_yet() {
+    let dir = ScratchDir::new("same-file");
+    std::fs::create_dir_all(dir.0.join("sub")).expect("sub");
+    let direct = dir.0.join("memory.db");
+    let dotted = dir.0.join("sub").join("..").join("memory.db");
+    assert!(same_file(&direct, &dotted));
+    assert!(!same_file(&direct, &dir.0.join("other.db")));
+    assert!(!same_file(
+        &direct,
+        &dir.0.join("missing-dir").join("memory.db")
+    ));
 }
