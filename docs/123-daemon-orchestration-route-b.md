@@ -1945,7 +1945,7 @@ Codex 确认无误的部分：桌面和独立部署的 web 行为不变；路由
 
 **变异（第五轮，只查这一处守卫）**：R29（守卫恒不拒绝）被 `manual_retry_waits_until_the_childs_claim_is_settled` 杀死。
 
-**门禁（第五轮，精简）**：GATES_R4
+**门禁（第五轮，精简）**：先 `--no-ff` 合入 `cd967b4d`（S2b，#264；docs/123 冲突按两边都保留解决，S2b 记录在前、S4 在后），再在合并结果上跑。定向测试（src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2775 通过（含 #264 带来的新增）+ 既知 `macos_privacy` 失败；core `tests/it` 175；cc-panes lib 1234（本轮新增 1）；orchestrator 30；daemon 143。
 
 ---
 
