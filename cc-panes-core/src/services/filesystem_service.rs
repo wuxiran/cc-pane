@@ -649,6 +649,18 @@ impl FileSystemService {
         query: &str,
         limits: ContentSearchLimits,
     ) -> AppResult<ProjectContentSearchResult> {
+        self.search_project_contents_skipping(root, query, limits, &|_| false)
+    }
+
+    /// 同 [`Self::search_project_contents`]，但 `skip(path)` 为真的文件不打开、不搜索
+    /// （cc-panes-web 用它避开自己的 data.db：关掉本进程对 data.db 的 fd 会丢 SQLite 锁）。
+    pub fn search_project_contents_skipping(
+        &self,
+        root: &str,
+        query: &str,
+        limits: ContentSearchLimits,
+        skip: &dyn Fn(&Path) -> bool,
+    ) -> AppResult<ProjectContentSearchResult> {
         let root = Self::validate_path(root)?;
         if !root.is_dir() {
             return Err(format!("'{}' is not a directory", root.display()).into());
@@ -702,7 +714,7 @@ impl FileSystemService {
                     directories.push(path);
                     continue;
                 }
-                if !file_type.is_file() {
+                if !file_type.is_file() || skip(&path) {
                     continue;
                 }
                 match Self::search_file_contents(
@@ -1230,6 +1242,34 @@ mod tests {
         assert_eq!(result.matches[0].preview, "const needle = first;");
         assert!(!result.truncated);
         assert!(!result.timed_out);
+    }
+
+    #[test]
+    fn search_project_contents_skipping_never_opens_skipped_files() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("data")).unwrap();
+        fs::write(tmp.path().join("data/data.db-wal"), "needle").unwrap();
+        fs::write(tmp.path().join("data/notes.txt"), "needle").unwrap();
+
+        let skipped = std::sync::Mutex::new(Vec::new());
+        let result = svc()
+            .search_project_contents_skipping(
+                &path_str(tmp.path()),
+                "needle",
+                ContentSearchLimits::default(),
+                &|path| {
+                    let hit = path.file_name().is_some_and(|n| n == "data.db-wal");
+                    if hit {
+                        skipped.lock().unwrap().push(path.to_path_buf());
+                    }
+                    hit
+                },
+            )
+            .unwrap();
+
+        let paths: Vec<_> = result.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["data/notes.txt"]);
+        assert_eq!(skipped.lock().unwrap().len(), 1);
     }
 
     #[test]

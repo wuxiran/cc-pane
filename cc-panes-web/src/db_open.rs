@@ -246,19 +246,19 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 /// 两者都存在时按文件身份比较；任一不存在（或取不到身份）时 `None`。
 #[cfg(unix)]
-fn same_identity(a: &Path, b: &Path) -> Option<bool> {
+pub(crate) fn same_identity(a: &Path, b: &Path) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let (ma, mb) = (std::fs::metadata(a).ok()?, std::fs::metadata(b).ok()?);
     Some(ma.dev() == mb.dev() && ma.ino() == mb.ino())
 }
 
 #[cfg(windows)]
-fn same_identity(a: &Path, b: &Path) -> Option<bool> {
+pub(crate) fn same_identity(a: &Path, b: &Path) -> Option<bool> {
     same_file::is_same_file(a, b).ok()
 }
 
 #[cfg(not(any(unix, windows)))]
-fn same_identity(_a: &Path, _b: &Path) -> Option<bool> {
+pub(crate) fn same_identity(_a: &Path, _b: &Path) -> Option<bool> {
     None
 }
 

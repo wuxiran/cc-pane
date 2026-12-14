@@ -188,6 +188,12 @@ impl TodoRepository {
     /// 删除 Todo（CASCADE 删除 subtasks）
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
+        Self::delete_on(&conn, id)
+    }
+
+    /// 在给定连接（可以是事务）上删除一条 Todo 及其子任务；`delete` 和
+    /// `SpecRepository::delete_with_todo` 共用，删法只有这一份。
+    pub(crate) fn delete_on(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
         // 手动删除 subtasks（兼容未启用外键约束的情况）
         conn.execute("DELETE FROM todo_subtasks WHERE todo_id = ?1", params![id])
             .map_err(|e| {
