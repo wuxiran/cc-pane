@@ -9,7 +9,6 @@ const FORBIDDEN: &[&str] = &[
     ".transaction(",
     ".unchecked_transaction(",
     ".transaction_with_behavior(",
-    "execute_batch(",
     "rusqlite::Connection",
     "&Connection",
 ];

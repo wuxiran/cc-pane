@@ -25,7 +25,9 @@
 use super::Database;
 use crate::models::orchestration_lease::{lease_fence_clause, LeaseFence};
 use crate::models::workflow::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::repository::{DbRead, DbWrite};
+use rusqlite::TransactionBehavior;
+use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -35,6 +37,25 @@ pub struct WorkflowRepository {
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// [`WorkflowRepository::save_progress`] inside its transaction: a conflict rolls
+/// back like an error but is reported as `Ok(false)`.
+enum SaveError {
+    Conflict,
+    Failed(String),
+}
+
+impl SaveError {
+    fn failed(error: impl std::fmt::Display) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+impl crate::repository::FromDbAccess for SaveError {
+    fn from_db_access(error: crate::utils::error::AppError) -> Self {
+        Self::Failed(error.to_string())
+    }
 }
 
 fn parse<T: std::str::FromStr<Err = String>>(text: String) -> rusqlite::Result<T> {
@@ -95,82 +116,82 @@ impl WorkflowRepository {
 
     /// Insert a new workflow with all stages and tasks in one transaction.
     pub fn insert(&self, workflow: &Workflow) -> Result<(), String> {
-        let conn = self.db.connection().map_err(err)?;
-        let tx = conn.unchecked_transaction().map_err(err)?;
-        let pools = serde_json::to_string(&workflow.pools).map_err(err)?;
-        tx.execute(
-            "INSERT INTO workflows (id, pools_json, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                workflow.id,
-                pools,
-                workflow.status.as_str(),
-                workflow.created_at,
-                workflow.updated_at
-            ],
-        )
-        .map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(code, _)
-                if code.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                format!("workflow '{}' already exists", workflow.id)
-            }
-            other => other.to_string(),
-        })?;
-        for stage in &workflow.stages {
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let pools = serde_json::to_string(&workflow.pools).map_err(err)?;
             tx.execute(
-                "INSERT INTO workflow_stages (workflow_id, stage_index, stage_key, title,
-                    requires_approval, status, approved_at, approved_via, error, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO workflows (id, pools_json, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     workflow.id,
-                    stage.index,
-                    stage.key,
-                    stage.title,
-                    stage.requires_approval,
-                    stage.status.as_str(),
-                    stage.approved_at,
-                    stage.approved_via,
-                    stage.error,
+                    pools,
+                    workflow.status.as_str(),
+                    workflow.created_at,
                     workflow.updated_at
                 ],
             )
-            .map_err(err)?;
-            for task in &stage.tasks {
-                insert_task(&tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    format!("workflow '{}' already exists", workflow.id)
+                }
+                other => other.to_string(),
+            })?;
+            for stage in &workflow.stages {
+                tx.execute(
+                    "INSERT INTO workflow_stages (workflow_id, stage_index, stage_key, title,
+                        requires_approval, status, approved_at, approved_via, error, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        workflow.id,
+                        stage.index,
+                        stage.key,
+                        stage.title,
+                        stage.requires_approval,
+                        stage.status.as_str(),
+                        stage.approved_at,
+                        stage.approved_via,
+                        stage.error,
+                        workflow.updated_at
+                    ],
+                )
+                .map_err(err)?;
+                for task in &stage.tasks {
+                    insert_task(&tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
+                }
             }
-        }
-        tx.commit().map_err(err)
+            Ok(())
+        })
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Workflow>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        load(&conn, id)
+        self.db.read(|conn| load(&conn, id))
     }
 
     /// Workflows ordered by most recent update. `active_only` keeps non-terminal ones.
     pub fn list(&self, active_only: bool, limit: u32) -> Result<Vec<Workflow>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let sql = if active_only {
-            "SELECT id FROM workflows WHERE status IN ('running', 'waiting_approval')
-             ORDER BY updated_at DESC LIMIT ?1"
-        } else {
-            "SELECT id FROM workflows ORDER BY updated_at DESC LIMIT ?1"
-        };
-        let ids: Vec<String> = conn
-            .prepare(sql)
-            .map_err(err)?
-            .query_map(params![limit], |row| row.get(0))
-            .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
-        let mut workflows = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(workflow) = load(&conn, &id)? {
-                workflows.push(workflow);
+        self.db.read(|conn| {
+            let sql = if active_only {
+                "SELECT id FROM workflows WHERE status IN ('running', 'waiting_approval')
+                 ORDER BY updated_at DESC LIMIT ?1"
+            } else {
+                "SELECT id FROM workflows ORDER BY updated_at DESC LIMIT ?1"
+            };
+            let ids: Vec<String> = conn
+                .prepare(sql)
+                .map_err(err)?
+                .query_map(params![limit], |row| row.get(0))
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
+            let mut workflows = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(workflow) = load(&conn, &id)? {
+                    workflows.push(workflow);
+                }
             }
-        }
-        Ok(workflows)
+            Ok(workflows)
+        })
     }
 
     /// Persist the transitions from `before` (the snapshot the reducer started
@@ -179,48 +200,56 @@ impl WorkflowRepository {
     /// is written and `Ok(false)` tells the caller to reload and reduce again.
     /// Never touches approval columns, unchanged rows or claims.
     pub fn save_progress(&self, before: &Workflow, after: &Workflow) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let tx = conn.unchecked_transaction().map_err(err)?;
-        let at = now();
-        let changed = tx
-            .execute(
-                "UPDATE workflows SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?2",
-                params![after.id, before.status.as_str(), after.status.as_str(), at],
-            )
-            .map_err(err)?;
-        if changed != 1 {
-            return Ok(false);
-        }
-        for (old, new) in before.stages.iter().zip(&after.stages) {
-            if (old.status, &old.error) != (new.status, &new.error) {
-                let changed = tx
-                    .execute(
-                        "UPDATE workflow_stages SET status = ?5, error = ?6, updated_at = ?7
-                         WHERE workflow_id = ?1 AND stage_index = ?2
-                           AND status = ?3 AND error IS ?4",
-                        params![
-                            after.id,
-                            new.index,
-                            old.status.as_str(),
-                            old.error,
-                            new.status.as_str(),
-                            new.error,
-                            at
-                        ],
-                    )
-                    .map_err(err)?;
-                if changed != 1 {
-                    return Ok(false);
+        // A conflict must roll back the rows already written in this transaction,
+        // so it travels as an error out of `write_tx` and becomes `Ok(false)` here.
+        let saved = self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let at = now();
+            let changed = tx
+                .execute(
+                    "UPDATE workflows SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?2",
+                    params![after.id, before.status.as_str(), after.status.as_str(), at],
+                )
+                .map_err(SaveError::failed)?;
+            if changed != 1 {
+                return Err(SaveError::Conflict);
+            }
+            for (old, new) in before.stages.iter().zip(&after.stages) {
+                if (old.status, &old.error) != (new.status, &new.error) {
+                    let changed = tx
+                        .execute(
+                            "UPDATE workflow_stages SET status = ?5, error = ?6, updated_at = ?7
+                             WHERE workflow_id = ?1 AND stage_index = ?2
+                               AND status = ?3 AND error IS ?4",
+                            params![
+                                after.id,
+                                new.index,
+                                old.status.as_str(),
+                                old.error,
+                                new.status.as_str(),
+                                new.error,
+                                at
+                            ],
+                        )
+                        .map_err(SaveError::failed)?;
+                    if changed != 1 {
+                        return Err(SaveError::Conflict);
+                    }
+                }
+                for (old_task, new_task) in old.tasks.iter().zip(&new.tasks) {
+                    if !save_task(tx, &after.id, new.index, old_task, new_task, &at)
+                        .map_err(SaveError::Failed)?
+                    {
+                        return Err(SaveError::Conflict);
+                    }
                 }
             }
-            for (old_task, new_task) in old.tasks.iter().zip(&new.tasks) {
-                if !save_task(&tx, &after.id, new.index, old_task, new_task, &at)? {
-                    return Ok(false);
-                }
-            }
+            Ok(())
+        });
+        match saved {
+            Ok(()) => Ok(true),
+            Err(SaveError::Conflict) => Ok(false),
+            Err(SaveError::Failed(message)) => Err(message),
         }
-        tx.commit().map_err(err)?;
-        Ok(true)
     }
 
     /// Record an approval once; only a stage waiting for approval accepts it.
@@ -231,28 +260,27 @@ impl WorkflowRepository {
         approved_at: &str,
         via: &str,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let tx = conn.unchecked_transaction().map_err(err)?;
-        let changed = tx
-            .execute(
-                "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
-                 WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
-                   AND status = 'waiting_approval'",
-                params![id, stage_index, approved_at, via],
-            )
-            .map_err(err)?;
-        if changed == 1 {
-            // Keep the workflow among the most recently updated (the driver's
-            // rescan lists active workflows by updated_at). Status is untouched, so
-            // conditional progress saves are unaffected.
-            tx.execute(
-                "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
-                params![id, now()],
-            )
-            .map_err(err)?;
-        }
-        tx.commit().map_err(err)?;
-        Ok(changed == 1)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
+                       AND status = 'waiting_approval'",
+                    params![id, stage_index, approved_at, via],
+                )
+                .map_err(err)?;
+            if changed == 1 {
+                // Keep the workflow among the most recently updated (the driver's
+                // rescan lists active workflows by updated_at). Status is untouched, so
+                // conditional progress saves are unaffected.
+                tx.execute(
+                    "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
+                    params![id, now()],
+                )
+                .map_err(err)?;
+            }
+            Ok(changed == 1)
+        })
     }
 
     /// Outbox claim: pending → claimed. Only one caller can win; the winner gets
@@ -269,23 +297,24 @@ impl WorkflowRepository {
         key: &str,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let (epoch, owner) = fence_params(fence);
-        conn.query_row(
-            &format!(
-                "UPDATE workflow_tasks
-                    SET status = 'claimed', claim_generation = claim_generation + 1,
-                        claimed_at = ?4, updated_at = ?4
-                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                    AND status = 'pending' AND {CLAIMABLE} AND {}
-                 RETURNING claim_generation",
-                optional_fence(5, 6)
-            ),
-            params![id, stage_index, key, now(), epoch, owner],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(err)
+        self.db.read(|conn| {
+            let (epoch, owner) = fence_params(fence);
+            conn.query_row(
+                &format!(
+                    "UPDATE workflow_tasks
+                        SET status = 'claimed', claim_generation = claim_generation + 1,
+                            claimed_at = ?4, updated_at = ?4
+                      WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                        AND status = 'pending' AND {CLAIMABLE} AND {}
+                     RETURNING claim_generation",
+                    optional_fence(5, 6)
+                ),
+                params![id, stage_index, key, now(), epoch, owner],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
+        })
     }
 
     /// Renew a claim the caller still holds (right before launching it): a new
@@ -310,22 +339,23 @@ impl WorkflowRepository {
         generation: i64,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let (epoch, owner) = fence_params(fence);
-        conn.query_row(
-            &format!(
-                "UPDATE workflow_tasks
-                    SET claim_generation = claim_generation + 1, claimed_at = ?5, updated_at = ?5
-                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                    AND status = 'claimed' AND claim_generation = ?4 AND {CLAIMABLE} AND {}
-                 RETURNING claim_generation",
-                optional_fence(6, 7)
-            ),
-            params![id, stage_index, key, generation, now(), epoch, owner],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(err)
+        self.db.read(|conn| {
+            let (epoch, owner) = fence_params(fence);
+            conn.query_row(
+                &format!(
+                    "UPDATE workflow_tasks
+                        SET claim_generation = claim_generation + 1, claimed_at = ?5, updated_at = ?5
+                      WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                        AND status = 'claimed' AND claim_generation = ?4 AND {CLAIMABLE} AND {}
+                     RETURNING claim_generation",
+                    optional_fence(6, 7)
+                ),
+                params![id, stage_index, key, generation, now(), epoch, owner],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
+        })
     }
 
     /// Record the receipt binding of the claim holder's launch, before any session
@@ -356,37 +386,38 @@ impl WorkflowRepository {
         launch_epoch: Option<i64>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let (epoch, owner) = fence_params(fence);
-        let changed = conn
-            .execute(
-                &format!(
-                    "UPDATE workflow_tasks SET
-                        launch_epoch = CASE WHEN receipt_binding_id IS NULL
-                            THEN ?6 ELSE launch_epoch END,
-                        launch_started_at = CASE WHEN receipt_binding_id IS NULL
-                            THEN ?7 ELSE launch_started_at END,
-                        receipt_binding_id = ?5
-                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                       AND status = 'claimed' AND claim_generation = ?4
-                       AND (receipt_binding_id IS NULL OR receipt_binding_id = ?5)
-                       AND {}",
-                    optional_fence(8, 9)
-                ),
-                params![
-                    id,
-                    stage_index,
-                    key,
-                    generation,
-                    binding_id,
-                    launch_epoch,
-                    now(),
-                    epoch,
-                    owner
-                ],
-            )
-            .map_err(err)?;
-        Ok(changed == 1)
+        self.db.write(|conn| {
+            let (epoch, owner) = fence_params(fence);
+            let changed = conn
+                .execute(
+                    &format!(
+                        "UPDATE workflow_tasks SET
+                            launch_epoch = CASE WHEN receipt_binding_id IS NULL
+                                THEN ?6 ELSE launch_epoch END,
+                            launch_started_at = CASE WHEN receipt_binding_id IS NULL
+                                THEN ?7 ELSE launch_started_at END,
+                            receipt_binding_id = ?5
+                         WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                           AND status = 'claimed' AND claim_generation = ?4
+                           AND (receipt_binding_id IS NULL OR receipt_binding_id = ?5)
+                           AND {}",
+                        optional_fence(8, 9)
+                    ),
+                    params![
+                        id,
+                        stage_index,
+                        key,
+                        generation,
+                        binding_id,
+                        launch_epoch,
+                        now(),
+                        epoch,
+                        owner
+                    ],
+                )
+                .map_err(err)?;
+            Ok(changed == 1)
+        })
     }
 
     /// Restart the staleness clock of a claim whose time cannot be trusted, without
@@ -398,16 +429,17 @@ impl WorkflowRepository {
         key: &str,
         generation: i64,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let changed = conn
-            .execute(
-                "UPDATE workflow_tasks SET claimed_at = ?5
-                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'claimed' AND claim_generation = ?4",
-                params![id, stage_index, key, generation, now()],
-            )
-            .map_err(err)?;
-        Ok(changed == 1)
+        self.db.write(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE workflow_tasks SET claimed_at = ?5
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                       AND status = 'claimed' AND claim_generation = ?4",
+                    params![id, stage_index, key, generation, now()],
+                )
+                .map_err(err)?;
+            Ok(changed == 1)
+        })
     }
 
     /// Whether this exact claim (same generation) is still `claimed` and has no
@@ -419,46 +451,48 @@ impl WorkflowRepository {
         key: &str,
         generation: i64,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM workflow_tasks
-                WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                  AND status = 'claimed' AND claim_generation = ?4
-                  AND receipt_binding_id IS NULL)",
-            params![id, stage_index, key, generation],
-            |row| row.get(0),
-        )
-        .map_err(err)
+        self.db.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM workflow_tasks
+                    WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                      AND status = 'claimed' AND claim_generation = ?4
+                      AND receipt_binding_id IS NULL)",
+                params![id, stage_index, key, generation],
+                |row| row.get(0),
+            )
+            .map_err(err)
+        })
     }
 
     /// Every claimed task, in any workflow (active or terminal).
     pub fn claimed_tasks(&self) -> Result<Vec<ClaimedTask>, String> {
-        let conn = self.db.connection().map_err(err)?;
-        let mut statement = conn
-            .prepare(
-                "SELECT workflow_id, stage_index, task_key, claim_generation, claimed_at,
-                        receipt_binding_id, launch_epoch, launch_started_at
-                 FROM workflow_tasks WHERE status = 'claimed'
-                 ORDER BY workflow_id, stage_index, rowid",
-            )
-            .map_err(err)?;
-        let claimed = statement
-            .query_map([], |row| {
-                Ok(ClaimedTask {
-                    workflow_id: row.get(0)?,
-                    stage_index: row.get(1)?,
-                    task_key: row.get(2)?,
-                    generation: row.get(3)?,
-                    claimed_at: row.get(4)?,
-                    receipt_binding_id: row.get(5)?,
-                    launch_epoch: row.get(6)?,
-                    launch_started_at: row.get(7)?,
+        self.db.read(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT workflow_id, stage_index, task_key, claim_generation, claimed_at,
+                            receipt_binding_id, launch_epoch, launch_started_at
+                     FROM workflow_tasks WHERE status = 'claimed'
+                     ORDER BY workflow_id, stage_index, rowid",
+                )
+                .map_err(err)?;
+            let claimed = statement
+                .query_map([], |row| {
+                    Ok(ClaimedTask {
+                        workflow_id: row.get(0)?,
+                        stage_index: row.get(1)?,
+                        task_key: row.get(2)?,
+                        generation: row.get(3)?,
+                        claimed_at: row.get(4)?,
+                        receipt_binding_id: row.get(5)?,
+                        launch_epoch: row.get(6)?,
+                        launch_started_at: row.get(7)?,
+                    })
                 })
-            })
-            .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
-        Ok(claimed)
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
+            Ok(claimed)
+        })
     }
 
     /// Settle a claimed task: running with its receipt binding, back to pending, or
@@ -502,14 +536,15 @@ impl WorkflowRepository {
         error: Option<&str>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        settle_on(
-            &conn,
-            (id, stage_index, key, generation),
-            (status, binding_id, error),
-            None,
-            fence,
-        )
+        self.db.write(|conn| {
+            settle_on(
+                &conn,
+                (id, stage_index, key, generation),
+                (status, binding_id, error),
+                None,
+                fence,
+            )
+        })
     }
 
     /// Recovery's settle (S4 review round 2): also requires the claim's receipt to
@@ -529,21 +564,22 @@ impl WorkflowRepository {
         expected_receipt: Option<&str>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(err)?;
-        settle_on(
-            &conn,
-            (id, stage_index, key, generation),
-            (status, binding_id, error),
-            Some(expected_receipt),
-            fence,
-        )
+        self.db.write(|conn| {
+            settle_on(
+                &conn,
+                (id, stage_index, key, generation),
+                (status, binding_id, error),
+                Some(expected_receipt),
+                fence,
+            )
+        })
     }
 
     /// Release a claim that has **no** receipt back to pending, on `conn` (a
     /// caller's open write transaction), fenced. Used by recovery together with
     /// failing the orphan child in the same transaction (S4 review round 2).
     pub fn release_receiptless_on(
-        conn: &Connection,
+        conn: &DbWrite<'_>,
         id: &str,
         stage_index: u32,
         key: &str,
@@ -563,7 +599,7 @@ impl WorkflowRepository {
 /// The claim settle CAS. `receipt`: `None` = do not look at the receipt;
 /// `Some(r)` = the claim's `receipt_binding_id` must be `r` (`NULL` for `None`).
 fn settle_on(
-    conn: &Connection,
+    conn: &DbWrite<'_>,
     (id, stage_index, key, generation): (&str, u32, &str, i64),
     (status, binding_id, error): (WorkflowTaskStatus, Option<&str>, Option<&str>),
     receipt: Option<Option<&str>>,
@@ -606,7 +642,7 @@ fn settle_on(
 /// One task row of [`WorkflowRepository::save_progress`]. The reducer never
 /// claims or settles claims, so a transition touching `claimed` is refused.
 fn save_task(
-    tx: &Connection,
+    tx: &DbWrite<'_>,
     id: &str,
     stage_index: u32,
     old: &WorkflowTask,
@@ -654,7 +690,7 @@ fn save_task(
 }
 
 fn insert_task(
-    conn: &Connection,
+    conn: &DbWrite<'_>,
     workflow_id: &str,
     stage_index: u32,
     task: &WorkflowTask,
@@ -681,7 +717,7 @@ fn insert_task(
     Ok(())
 }
 
-fn load(conn: &Connection, id: &str) -> Result<Option<Workflow>, String> {
+fn load(conn: &DbRead<'_>, id: &str) -> Result<Option<Workflow>, String> {
     let head = conn
         .query_row(
             "SELECT pools_json, status, created_at, updated_at FROM workflows WHERE id = ?1",
@@ -715,7 +751,7 @@ fn load(conn: &Connection, id: &str) -> Result<Option<Workflow>, String> {
     }))
 }
 
-fn load_stages(conn: &Connection, id: &str) -> Result<Vec<WorkflowStage>, String> {
+fn load_stages(conn: &DbRead<'_>, id: &str) -> Result<Vec<WorkflowStage>, String> {
     conn.prepare(
         "SELECT stage_index, stage_key, title, requires_approval, status, approved_at,
             approved_via, error
@@ -740,7 +776,7 @@ fn load_stages(conn: &Connection, id: &str) -> Result<Vec<WorkflowStage>, String
     .map_err(err)
 }
 
-fn load_tasks(conn: &Connection, id: &str, stage_index: u32) -> Result<Vec<WorkflowTask>, String> {
+fn load_tasks(conn: &DbRead<'_>, id: &str, stage_index: u32) -> Result<Vec<WorkflowTask>, String> {
     // rowid keeps declaration order (tasks are inserted in order, never re-inserted).
     conn.prepare(
         "SELECT task_key, spec_json, pool, status, binding_id, result_json, error

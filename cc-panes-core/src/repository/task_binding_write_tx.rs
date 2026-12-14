@@ -15,12 +15,13 @@
 //! blocked after that gets the busy error back and nothing was written.
 use super::TaskBindingRepository;
 use crate::models::task_binding::{TaskBinding, TaskBindingStatus, UpdateTaskBindingRequest};
+use crate::repository::DbWrite;
 use crate::utils::AppResult;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 
 /// Repository operations bound to an open write transaction.
 pub(crate) struct BindingTx<'c> {
-    conn: &'c Connection,
+    conn: &'c DbWrite<'c>,
 }
 
 /// The row a caller decided on: a conditional update only applies while the
@@ -32,10 +33,10 @@ pub(crate) struct RowExpectation<'a> {
     pub status: Option<&'a TaskBindingStatus>,
 }
 
-impl BindingTx<'_> {
-    /// The transaction's connection, for a conditional write on another table of
+impl<'c> BindingTx<'c> {
+    /// The transaction's handle, for a conditional write on another table of
     /// the same database that must commit or roll back with this one (S4).
-    pub(crate) fn connection(&self) -> &Connection {
+    pub(crate) fn handle(&self) -> &DbWrite<'c> {
         self.conn
     }
 
@@ -125,16 +126,18 @@ impl BindingTx<'_> {
 impl TaskBindingRepository {
     /// Run `work` in one `BEGIN IMMEDIATE` transaction and commit if it returns `Ok`.
     /// An `Err` rolls everything back. `work` must only use the [`BindingTx`]: the
-    /// connection mutex is held, so calling back into the repository would deadlock.
+    /// connection mutex is held, so calling back into the repository would deadlock
+    /// (on a follower: fail with `DB_FOLLOWER_REENTRANT`). No file, process or
+    /// notification side effects inside `work`: publish after the commit.
     pub(crate) fn write_tx<T>(
         &self,
         work: impl FnOnce(&BindingTx<'_>) -> AppResult<T>,
     ) -> AppResult<T> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = work(&BindingTx { conn: &tx })?;
-        tx.commit()?;
-        Ok(out)
+        // Desktop: `BEGIN IMMEDIATE` on the connection, as before. Follower: one
+        // `follower_write_tx` (also `BEGIN IMMEDIATE`, window re-checked inside).
+        self.db.write_tx(TransactionBehavior::Immediate, |tx| {
+            work(&BindingTx { conn: tx })
+        })
     }
 }
 
@@ -202,7 +205,7 @@ mod tests {
         let timeout = Duration::from_millis(300);
         db.connection().unwrap().busy_timeout(timeout).unwrap();
         let repo = TaskBindingRepository::new(Arc::new(db));
-        let blocker = Connection::open(&path).unwrap();
+        let blocker = rusqlite::Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut ran = false;
         let started = Instant::now();

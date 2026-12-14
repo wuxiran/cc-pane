@@ -4,8 +4,10 @@ use crate::models::task_queue::{
     TaskQueueSnapshot, TaskQueueState,
 };
 use crate::repository::Database;
+use crate::repository::{DbRead, DbWrite};
 use crate::utils::error::{AppError, AppResult};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::TransactionBehavior;
+use rusqlite::{params, OptionalExtension};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -19,33 +21,30 @@ impl TaskQueueRepository {
     }
 
     pub fn runtime(&self) -> AppResult<TaskQueueRuntime> {
-        let conn = self.db.connection()?;
-        read_runtime(&conn)
+        self.db.read(|conn| read_runtime(&conn))
     }
 
     pub fn set_global_enabled(&self, enabled: bool, now: i64) -> AppResult<TaskQueueRuntime> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_runtime(&tx, now)?;
-        tx.execute(
-            "UPDATE task_queue_runtime
-             SET enabled = ?1, dispatch_generation = dispatch_generation + 1, updated_at = ?2
-             WHERE id = 1",
-            params![enabled as i64, now],
-        )?;
-        let runtime = read_runtime(&tx)?;
-        tx.commit()?;
-        Ok(runtime)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_runtime(&tx, now)?;
+            tx.execute(
+                "UPDATE task_queue_runtime
+                 SET enabled = ?1, dispatch_generation = dispatch_generation + 1, updated_at = ?2
+                 WHERE id = 1",
+                params![enabled as i64, now],
+            )?;
+            let runtime = read_runtime(&tx)?;
+            Ok(runtime)
+        })
     }
 
     pub fn snapshot(&self, session_id: &str) -> AppResult<TaskQueueSnapshot> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_runtime(&tx, 0)?;
-        ensure_queue(&tx, session_id, 0)?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_runtime(&tx, 0)?;
+            ensure_queue(&tx, session_id, 0)?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn add_item(
@@ -55,40 +54,39 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
         let draft = draft.validated()?;
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_runtime(&tx, now)?;
-        ensure_queue(&tx, session_id, now)?;
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM terminal_task_queue_items WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )?;
-        if count >= 100 {
-            return Err(AppError::coded(
-                "QUEUE_FULL",
-                "Task queue cannot contain more than 100 active items",
-            ));
-        }
-        let position: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0)
-             FROM terminal_task_queue_items WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )?;
-        let id = Uuid::new_v4().to_string();
-        let image_refs = serde_json::to_string(&draft.image_refs)
-            .map_err(|e| AppError::from(format!("Failed to serialize image refs: {e}")))?;
-        tx.execute(
-            "INSERT INTO terminal_task_queue_items
-                (id, session_id, position, text, image_refs_json, state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
-            params![id, session_id, position, draft.text, image_refs, now],
-        )?;
-        bump_queue_revision(&tx, session_id, now)?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_runtime(&tx, now)?;
+            ensure_queue(&tx, session_id, now)?;
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM terminal_task_queue_items WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            if count >= 100 {
+                return Err(AppError::coded(
+                    "QUEUE_FULL",
+                    "Task queue cannot contain more than 100 active items",
+                ));
+            }
+            let position: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0)
+                 FROM terminal_task_queue_items WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            let id = Uuid::new_v4().to_string();
+            let image_refs = serde_json::to_string(&draft.image_refs)
+                .map_err(|e| AppError::from(format!("Failed to serialize image refs: {e}")))?;
+            tx.execute(
+                "INSERT INTO terminal_task_queue_items
+                    (id, session_id, position, text, image_refs_json, state, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)",
+                params![id, session_id, position, draft.text, image_refs, now],
+            )?;
+            bump_queue_revision(&tx, session_id, now)?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn delete_item(
@@ -97,62 +95,60 @@ impl TaskQueueRepository {
         item_id: &str,
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_queue(&tx, session_id, now)?;
-        let row: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT position, state FROM terminal_task_queue_items
-                 WHERE session_id = ?1 AND id = ?2",
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_queue(&tx, session_id, now)?;
+            let row: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT position, state FROM terminal_task_queue_items
+                     WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, item_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((position, state)) = row else {
+                return Err(AppError::coded(
+                    "QUEUE_ITEM_NOT_FOUND",
+                    "Task queue item not found",
+                ));
+            };
+            if state == QueueItemState::Dispatching.as_db_str() {
+                return Err(AppError::coded(
+                    "QUEUE_ITEM_INVALID",
+                    "A dispatching task cannot be cancelled",
+                ));
+            }
+            tx.execute(
+                "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2",
                 params![session_id, item_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((position, state)) = row else {
-            return Err(AppError::coded(
-                "QUEUE_ITEM_NOT_FOUND",
-                "Task queue item not found",
-            ));
-        };
-        if state == QueueItemState::Dispatching.as_db_str() {
-            return Err(AppError::coded(
-                "QUEUE_ITEM_INVALID",
-                "A dispatching task cannot be cancelled",
-            ));
-        }
-        tx.execute(
-            "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2",
-            params![session_id, item_id],
-        )?;
-        tx.execute(
-            "UPDATE terminal_task_queue_items SET position = position - 1, updated_at = ?1
-             WHERE session_id = ?2 AND position > ?3",
-            params![now, session_id, position],
-        )?;
-        bump_queue_revision(&tx, session_id, now)?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+            )?;
+            tx.execute(
+                "UPDATE terminal_task_queue_items SET position = position - 1, updated_at = ?1
+                 WHERE session_id = ?2 AND position > ?3",
+                params![now, session_id, position],
+            )?;
+            bump_queue_revision(&tx, session_id, now)?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn clear_queue(&self, session_id: &str, now: i64) -> AppResult<TaskQueueSnapshot> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_queue(&tx, session_id, now)?;
-        tx.execute(
-            "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND state != 'dispatching'",
-            params![session_id],
-        )?;
-        tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
-                 dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
-             WHERE session_id = ?2 AND active_dispatch_token IS NULL",
-            params![now, session_id],
-        )?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_queue(&tx, session_id, now)?;
+            tx.execute(
+                "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND state != 'dispatching'",
+                params![session_id],
+            )?;
+            tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
+                     dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
+                 WHERE session_id = ?2 AND active_dispatch_token IS NULL",
+                params![now, session_id],
+            )?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn update_control(
@@ -162,25 +158,24 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
         patch.validate()?;
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_queue(&tx, session_id, now)?;
-        if let Some(paused) = patch.paused {
-            tx.execute(
-                "UPDATE terminal_task_queues SET paused = ?1, updated_at = ?2 WHERE session_id = ?3",
-                params![paused as i64, now, session_id],
-            )?;
-        }
-        if let Some(unattended) = patch.unattended {
-            tx.execute(
-                "UPDATE terminal_task_queues SET unattended = ?1, updated_at = ?2 WHERE session_id = ?3",
-                params![unattended as i64, now, session_id],
-            )?;
-        }
-        bump_queue_revision(&tx, session_id, now)?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_queue(&tx, session_id, now)?;
+            if let Some(paused) = patch.paused {
+                tx.execute(
+                    "UPDATE terminal_task_queues SET paused = ?1, updated_at = ?2 WHERE session_id = ?3",
+                    params![paused as i64, now, session_id],
+                )?;
+            }
+            if let Some(unattended) = patch.unattended {
+                tx.execute(
+                    "UPDATE terminal_task_queues SET unattended = ?1, updated_at = ?2 WHERE session_id = ?3",
+                    params![unattended as i64, now, session_id],
+                )?;
+            }
+            bump_queue_revision(&tx, session_id, now)?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn retry_item(
@@ -189,45 +184,44 @@ impl TaskQueueRepository {
         item_id: &str,
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_queue(&tx, session_id, now)?;
-        let affected = tx.execute(
-            "UPDATE terminal_task_queue_items
-             SET state = 'queued', dispatch_token = NULL, last_error_code = NULL,
-                 last_error_message = NULL, updated_at = ?1
-             WHERE session_id = ?2 AND id = ?3 AND state IN ('failed', 'delivery_unknown')",
-            params![now, session_id, item_id],
-        )?;
-        if affected == 0 {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2)",
-                params![session_id, item_id],
-                |row| row.get(0),
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_queue(&tx, session_id, now)?;
+            let affected = tx.execute(
+                "UPDATE terminal_task_queue_items
+                 SET state = 'queued', dispatch_token = NULL, last_error_code = NULL,
+                     last_error_message = NULL, updated_at = ?1
+                 WHERE session_id = ?2 AND id = ?3 AND state IN ('failed', 'delivery_unknown')",
+                params![now, session_id, item_id],
             )?;
-            return Err(AppError::coded(
-                if exists {
-                    "QUEUE_ITEM_INVALID"
-                } else {
-                    "QUEUE_ITEM_NOT_FOUND"
-                },
-                if exists {
-                    "Only failed or unknown tasks can be retried"
-                } else {
-                    "Task queue item not found"
-                },
-            ));
-        }
-        tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
-                 dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
-             WHERE session_id = ?2",
-            params![now, session_id],
-        )?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+            if affected == 0 {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2)",
+                    params![session_id, item_id],
+                    |row| row.get(0),
+                )?;
+                return Err(AppError::coded(
+                    if exists {
+                        "QUEUE_ITEM_INVALID"
+                    } else {
+                        "QUEUE_ITEM_NOT_FOUND"
+                    },
+                    if exists {
+                        "Only failed or unknown tasks can be retried"
+                    } else {
+                        "Task queue item not found"
+                    },
+                ));
+            }
+            tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
+                     dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
+                 WHERE session_id = ?2",
+                params![now, session_id],
+            )?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn set_runtime_status(
@@ -237,21 +231,20 @@ impl TaskQueueRepository {
         reason: Option<TaskQueueReason>,
         now: i64,
     ) -> AppResult<TaskQueueSnapshot> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_runtime(&tx, now)?;
-        ensure_queue(&tx, session_id, now)?;
-        let reason = reason.map(TaskQueueReason::as_db_str);
-        tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = ?1, reason = ?2, revision = revision + 1, updated_at = ?3
-             WHERE session_id = ?4 AND active_dispatch_token IS NULL
-               AND (runtime_state != ?1 OR reason IS NOT ?2)",
-            params![state.as_db_str(), reason, now, session_id],
-        )?;
-        let snapshot = read_snapshot(&tx, session_id)?;
-        tx.commit()?;
-        Ok(snapshot)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_runtime(&tx, now)?;
+            ensure_queue(&tx, session_id, now)?;
+            let reason = reason.map(TaskQueueReason::as_db_str);
+            tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = ?1, reason = ?2, revision = revision + 1, updated_at = ?3
+                 WHERE session_id = ?4 AND active_dispatch_token IS NULL
+                   AND (runtime_state != ?1 OR reason IS NOT ?2)",
+                params![state.as_db_str(), reason, now, session_id],
+            )?;
+            let snapshot = read_snapshot(&tx, session_id)?;
+            Ok(snapshot)
+        })
     }
 
     pub fn claim_next(
@@ -260,68 +253,61 @@ impl TaskQueueRepository {
         expected_generation: i64,
         now: i64,
     ) -> AppResult<Option<TaskQueueClaim>> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        let runtime = read_runtime(&tx)?;
-        if !runtime.enabled || runtime.dispatch_generation != expected_generation {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let queue: Option<(i64, Option<String>)> = tx
-            .query_row(
-                "SELECT paused, active_dispatch_token FROM terminal_task_queues WHERE session_id = ?1",
-                params![session_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((paused, active_token)) = queue else {
-            tx.commit()?;
-            return Ok(None);
-        };
-        if paused != 0 || active_token.is_some() {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let item = fetch_head(&tx, session_id)?;
-        let Some(mut item) = item else {
-            tx.commit()?;
-            return Ok(None);
-        };
-        if item.state != QueueItemState::Queued {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let token = Uuid::new_v4().to_string();
-        let changed = tx.execute(
-            "UPDATE terminal_task_queue_items
-             SET state = 'dispatching', dispatch_token = ?1, updated_at = ?2
-             WHERE session_id = ?3 AND id = ?4 AND state = 'queued' AND dispatch_token IS NULL",
-            params![token, now, session_id, item.id],
-        )?;
-        if changed != 1 {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let queue_changed = tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = 'dispatching', reason = NULL, active_dispatch_token = ?1,
-                 dispatch_started_at = ?2, revision = revision + 1, updated_at = ?2
-             WHERE session_id = ?3 AND active_dispatch_token IS NULL",
-            params![token, now, session_id],
-        )?;
-        if queue_changed != 1 {
-            return Err(AppError::coded(
-                "QUEUE_CLAIM_CONFLICT",
-                "Task queue dispatch claim changed concurrently",
-            ));
-        }
-        item.state = QueueItemState::Dispatching;
-        tx.commit()?;
-        Ok(Some(TaskQueueClaim {
-            token,
-            dispatch_generation: expected_generation,
-            item,
-        }))
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let runtime = read_runtime(&tx)?;
+            if !runtime.enabled || runtime.dispatch_generation != expected_generation {
+                return Ok(None);
+            }
+            let queue: Option<(i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT paused, active_dispatch_token FROM terminal_task_queues WHERE session_id = ?1",
+                    params![session_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((paused, active_token)) = queue else {
+                return Ok(None);
+            };
+            if paused != 0 || active_token.is_some() {
+                return Ok(None);
+            }
+            let item = fetch_head(&tx, session_id)?;
+            let Some(mut item) = item else {
+                return Ok(None);
+            };
+            if item.state != QueueItemState::Queued {
+                return Ok(None);
+            }
+            let token = Uuid::new_v4().to_string();
+            let changed = tx.execute(
+                "UPDATE terminal_task_queue_items
+                 SET state = 'dispatching', dispatch_token = ?1, updated_at = ?2
+                 WHERE session_id = ?3 AND id = ?4 AND state = 'queued' AND dispatch_token IS NULL",
+                params![token, now, session_id, item.id],
+            )?;
+            if changed != 1 {
+                return Ok(None);
+            }
+            let queue_changed = tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = 'dispatching', reason = NULL, active_dispatch_token = ?1,
+                     dispatch_started_at = ?2, revision = revision + 1, updated_at = ?2
+                 WHERE session_id = ?3 AND active_dispatch_token IS NULL",
+                params![token, now, session_id],
+            )?;
+            if queue_changed != 1 {
+                return Err(AppError::coded(
+                    "QUEUE_CLAIM_CONFLICT",
+                    "Task queue dispatch claim changed concurrently",
+                ));
+            }
+            item.state = QueueItemState::Dispatching;
+            Ok(Some(TaskQueueClaim {
+                token,
+                dispatch_generation: expected_generation,
+                item,
+            }))
+        })
     }
 
     pub fn complete_claim(
@@ -331,43 +317,41 @@ impl TaskQueueRepository {
         token: &str,
         now: i64,
     ) -> AppResult<bool> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        let position: Option<i64> = tx
-            .query_row(
-                "SELECT position FROM terminal_task_queue_items
-                 WHERE session_id = ?1 AND id = ?2 AND state = 'dispatching' AND dispatch_token = ?3
-                   AND EXISTS (
-                       SELECT 1 FROM terminal_task_queues q
-                       WHERE q.session_id = ?1 AND q.active_dispatch_token = ?3
-                   )",
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let position: Option<i64> = tx
+                .query_row(
+                    "SELECT position FROM terminal_task_queue_items
+                     WHERE session_id = ?1 AND id = ?2 AND state = 'dispatching' AND dispatch_token = ?3
+                       AND EXISTS (
+                           SELECT 1 FROM terminal_task_queues q
+                           WHERE q.session_id = ?1 AND q.active_dispatch_token = ?3
+                       )",
+                    params![session_id, item_id, token],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(position) = position else {
+                return Ok(false);
+            };
+            tx.execute(
+                "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2
+                 AND state = 'dispatching' AND dispatch_token = ?3",
                 params![session_id, item_id, token],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(position) = position else {
-            tx.commit()?;
-            return Ok(false);
-        };
-        tx.execute(
-            "DELETE FROM terminal_task_queue_items WHERE session_id = ?1 AND id = ?2
-             AND state = 'dispatching' AND dispatch_token = ?3",
-            params![session_id, item_id, token],
-        )?;
-        tx.execute(
-            "UPDATE terminal_task_queue_items SET position = position - 1, updated_at = ?1
-             WHERE session_id = ?2 AND position > ?3",
-            params![now, session_id, position],
-        )?;
-        let affected = tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
-                 dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
-             WHERE session_id = ?2 AND active_dispatch_token = ?3",
-            params![now, session_id, token],
-        )?;
-        tx.commit()?;
-        Ok(affected == 1)
+            )?;
+            tx.execute(
+                "UPDATE terminal_task_queue_items SET position = position - 1, updated_at = ?1
+                 WHERE session_id = ?2 AND position > ?3",
+                params![now, session_id, position],
+            )?;
+            let affected = tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = 'running', reason = NULL, active_dispatch_token = NULL,
+                     dispatch_started_at = NULL, revision = revision + 1, updated_at = ?1
+                 WHERE session_id = ?2 AND active_dispatch_token = ?3",
+                params![now, session_id, token],
+            )?;
+            Ok(affected == 1)
+        })
     }
 
     pub fn return_claim_to_queue(
@@ -428,30 +412,29 @@ impl TaskQueueRepository {
     }
 
     pub fn recover_inflight(&self, now: i64) -> AppResult<usize> {
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = 'action_required', reason = 'delivery_unknown',
-                 active_dispatch_token = NULL, dispatch_started_at = NULL,
-                 revision = revision + 1, updated_at = ?1
-             WHERE active_dispatch_token IS NOT NULL
-                OR EXISTS (
-                    SELECT 1 FROM terminal_task_queue_items i
-                    WHERE i.session_id = terminal_task_queues.session_id AND i.state = 'dispatching'
-                )",
-            params![now],
-        )?;
-        let affected = tx.execute(
-            "UPDATE terminal_task_queue_items
-             SET state = 'delivery_unknown', dispatch_token = NULL,
-                 last_error_code = 'DELIVERY_UNKNOWN',
-                 last_error_message = 'Dispatch was interrupted before acknowledgement', updated_at = ?1
-             WHERE state = 'dispatching'",
-            params![now],
-        )?;
-        tx.commit()?;
-        Ok(affected)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = 'action_required', reason = 'delivery_unknown',
+                     active_dispatch_token = NULL, dispatch_started_at = NULL,
+                     revision = revision + 1, updated_at = ?1
+                 WHERE active_dispatch_token IS NOT NULL
+                    OR EXISTS (
+                        SELECT 1 FROM terminal_task_queue_items i
+                        WHERE i.session_id = terminal_task_queues.session_id AND i.state = 'dispatching'
+                    )",
+                params![now],
+            )?;
+            let affected = tx.execute(
+                "UPDATE terminal_task_queue_items
+                 SET state = 'delivery_unknown', dispatch_token = NULL,
+                     last_error_code = 'DELIVERY_UNKNOWN',
+                     last_error_message = 'Dispatch was interrupted before acknowledgement', updated_at = ?1
+                 WHERE state = 'dispatching'",
+                params![now],
+            )?;
+            Ok(affected)
+        })
     }
 
     pub fn record_permission_decision(
@@ -462,13 +445,12 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<PermissionDecisionRecord> {
         validate_permission_decision_key(tool_use_id, request_fingerprint)?;
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        ensure_queue(&tx, session_id, now)?;
-        let result =
-            upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
-        tx.commit()?;
-        Ok(result)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            ensure_queue(&tx, session_id, now)?;
+            let result =
+                upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
+            Ok(result)
+        })
     }
 
     pub fn record_permission_decision_if_eligible(
@@ -479,44 +461,43 @@ impl TaskQueueRepository {
         now: i64,
     ) -> AppResult<Option<PermissionDecisionRecord>> {
         validate_permission_decision_key(tool_use_id, request_fingerprint)?;
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        let eligible = tx.query_row(
-            "SELECT EXISTS(
-                 SELECT 1
-                 FROM task_queue_runtime r
-                 JOIN terminal_task_queues q ON q.session_id = ?1
-                 WHERE r.id = 1 AND r.enabled = 1 AND q.unattended = 1
-                   AND EXISTS (
-                       SELECT 1 FROM terminal_task_queue_items i
-                       WHERE i.session_id = q.session_id
-                   )
-             )",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? != 0;
-        if !eligible {
-            tx.commit()?;
-            return Ok(None);
-        }
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let eligible = tx.query_row(
+                "SELECT EXISTS(
+                     SELECT 1
+                     FROM task_queue_runtime r
+                     JOIN terminal_task_queues q ON q.session_id = ?1
+                     WHERE r.id = 1 AND r.enabled = 1 AND q.unattended = 1
+                       AND EXISTS (
+                           SELECT 1 FROM terminal_task_queue_items i
+                           WHERE i.session_id = q.session_id
+                       )
+                 )",
+                params![session_id],
+                |row| row.get::<_, i64>(0),
+            )? != 0;
+            if !eligible {
+                return Ok(None);
+            }
 
-        let result =
-            upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
-        tx.commit()?;
-        Ok(Some(result))
+            let result =
+                upsert_permission_decision(&tx, session_id, tool_use_id, request_fingerprint, now)?;
+            Ok(Some(result))
+        })
     }
 
     pub fn active_session_ids(&self) -> AppResult<Vec<String>> {
-        let conn = self.db.connection()?;
-        let mut stmt = conn.prepare(
-            "SELECT q.session_id FROM terminal_task_queues q
-             WHERE EXISTS (SELECT 1 FROM terminal_task_queue_items i
-                           WHERE i.session_id = q.session_id)
-             ORDER BY q.updated_at ASC",
-        )?;
-        let rows = stmt.query_map([], |row| row.get(0))?;
-        rows.collect::<Result<Vec<String>, _>>()
-            .map_err(AppError::from)
+        self.db.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT q.session_id FROM terminal_task_queues q
+                 WHERE EXISTS (SELECT 1 FROM terminal_task_queue_items i
+                               WHERE i.session_id = q.session_id)
+                 ORDER BY q.updated_at ASC",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<Result<Vec<String>, _>>()
+                .map_err(AppError::from)
+        })
     }
 
     fn finish_claim(&self, finish: FinishClaim<'_>) -> AppResult<bool> {
@@ -529,58 +510,58 @@ impl TaskQueueRepository {
             message,
             now,
         } = finish;
-        let mut conn = self.db.connection()?;
-        let tx = conn.transaction()?;
-        let queue_state = match state {
-            QueueItemState::Queued => TaskQueueState::Running.as_db_str(),
-            QueueItemState::Failed => TaskQueueState::SendFailed.as_db_str(),
-            QueueItemState::DeliveryUnknown => TaskQueueState::ActionRequired.as_db_str(),
-            QueueItemState::Dispatching => TaskQueueState::Dispatching.as_db_str(),
-        };
-        let reason = match state {
-            QueueItemState::Queued => None,
-            QueueItemState::Failed => Some(TaskQueueReason::SubmitFailed.as_db_str()),
-            QueueItemState::DeliveryUnknown => Some(TaskQueueReason::DeliveryUnknown.as_db_str()),
-            QueueItemState::Dispatching => None,
-        };
-        let changed = tx.execute(
-            "UPDATE terminal_task_queue_items
-             SET state = ?1, dispatch_token = NULL, last_error_code = ?2,
-                 last_error_message = ?3, updated_at = ?4
-             WHERE session_id = ?5 AND id = ?6 AND state = 'dispatching' AND dispatch_token = ?7
-               AND EXISTS (
-                   SELECT 1 FROM terminal_task_queues q
-                   WHERE q.session_id = ?5 AND q.active_dispatch_token = ?7
-               )",
-            params![
-                state.as_db_str(),
-                code,
-                message,
-                now,
-                session_id,
-                item_id,
-                token
-            ],
-        )?;
-        if changed == 0 {
-            tx.commit()?;
-            return Ok(false);
-        }
-        let queue_changed = tx.execute(
-            "UPDATE terminal_task_queues
-             SET runtime_state = ?1, reason = ?2, active_dispatch_token = NULL,
-                 dispatch_started_at = NULL, revision = revision + 1, updated_at = ?3
-             WHERE session_id = ?4 AND active_dispatch_token = ?5",
-            params![queue_state, reason, now, session_id, token],
-        )?;
-        if queue_changed != 1 {
-            return Err(AppError::coded(
-                "QUEUE_CLAIM_CONFLICT",
-                "Task queue dispatch claim changed concurrently",
-            ));
-        }
-        tx.commit()?;
-        Ok(true)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let queue_state = match state {
+                QueueItemState::Queued => TaskQueueState::Running.as_db_str(),
+                QueueItemState::Failed => TaskQueueState::SendFailed.as_db_str(),
+                QueueItemState::DeliveryUnknown => TaskQueueState::ActionRequired.as_db_str(),
+                QueueItemState::Dispatching => TaskQueueState::Dispatching.as_db_str(),
+            };
+            let reason = match state {
+                QueueItemState::Queued => None,
+                QueueItemState::Failed => Some(TaskQueueReason::SubmitFailed.as_db_str()),
+                QueueItemState::DeliveryUnknown => {
+                    Some(TaskQueueReason::DeliveryUnknown.as_db_str())
+                }
+                QueueItemState::Dispatching => None,
+            };
+            let changed = tx.execute(
+                "UPDATE terminal_task_queue_items
+                 SET state = ?1, dispatch_token = NULL, last_error_code = ?2,
+                     last_error_message = ?3, updated_at = ?4
+                 WHERE session_id = ?5 AND id = ?6 AND state = 'dispatching' AND dispatch_token = ?7
+                   AND EXISTS (
+                       SELECT 1 FROM terminal_task_queues q
+                       WHERE q.session_id = ?5 AND q.active_dispatch_token = ?7
+                   )",
+                params![
+                    state.as_db_str(),
+                    code,
+                    message,
+                    now,
+                    session_id,
+                    item_id,
+                    token
+                ],
+            )?;
+            if changed == 0 {
+                return Ok(false);
+            }
+            let queue_changed = tx.execute(
+                "UPDATE terminal_task_queues
+                 SET runtime_state = ?1, reason = ?2, active_dispatch_token = NULL,
+                     dispatch_started_at = NULL, revision = revision + 1, updated_at = ?3
+                 WHERE session_id = ?4 AND active_dispatch_token = ?5",
+                params![queue_state, reason, now, session_id, token],
+            )?;
+            if queue_changed != 1 {
+                return Err(AppError::coded(
+                    "QUEUE_CLAIM_CONFLICT",
+                    "Task queue dispatch claim changed concurrently",
+                ));
+            }
+            Ok(true)
+        })
     }
 }
 
@@ -595,7 +576,7 @@ fn validate_permission_decision_key(tool_use_id: &str, fingerprint: &str) -> App
 }
 
 fn upsert_permission_decision(
-    conn: &Connection,
+    conn: &DbWrite<'_>,
     session_id: &str,
     tool_use_id: &str,
     request_fingerprint: &str,
@@ -643,7 +624,7 @@ struct FinishClaim<'a> {
     now: i64,
 }
 
-fn ensure_runtime(conn: &Connection, now: i64) -> AppResult<()> {
+fn ensure_runtime(conn: &DbWrite<'_>, now: i64) -> AppResult<()> {
     conn.execute(
         "INSERT OR IGNORE INTO task_queue_runtime(id, enabled, dispatch_generation, updated_at)
          VALUES (1, 1, 0, ?1)",
@@ -652,7 +633,7 @@ fn ensure_runtime(conn: &Connection, now: i64) -> AppResult<()> {
     Ok(())
 }
 
-fn ensure_queue(conn: &Connection, session_id: &str, now: i64) -> AppResult<()> {
+fn ensure_queue(conn: &DbWrite<'_>, session_id: &str, now: i64) -> AppResult<()> {
     conn.execute(
         "INSERT OR IGNORE INTO terminal_task_queues
          (session_id, created_at, updated_at) VALUES (?1, ?2, ?2)",
@@ -661,7 +642,7 @@ fn ensure_queue(conn: &Connection, session_id: &str, now: i64) -> AppResult<()> 
     Ok(())
 }
 
-fn bump_queue_revision(conn: &Connection, session_id: &str, now: i64) -> AppResult<()> {
+fn bump_queue_revision(conn: &DbWrite<'_>, session_id: &str, now: i64) -> AppResult<()> {
     conn.execute(
         "UPDATE terminal_task_queues SET revision = revision + 1, updated_at = ?1 WHERE session_id = ?2",
         params![now, session_id],
@@ -669,7 +650,7 @@ fn bump_queue_revision(conn: &Connection, session_id: &str, now: i64) -> AppResu
     Ok(())
 }
 
-fn read_runtime(conn: &Connection) -> AppResult<TaskQueueRuntime> {
+fn read_runtime(conn: &DbRead<'_>) -> AppResult<TaskQueueRuntime> {
     conn.query_row(
         "SELECT enabled, dispatch_generation, updated_at FROM task_queue_runtime WHERE id = 1",
         [],
@@ -685,7 +666,7 @@ fn read_runtime(conn: &Connection) -> AppResult<TaskQueueRuntime> {
     .ok_or_else(|| AppError::coded("QUEUE_RUNTIME_MISSING", "Task queue runtime row is missing"))
 }
 
-fn fetch_head(conn: &Connection, session_id: &str) -> AppResult<Option<TaskQueueItem>> {
+fn fetch_head(conn: &DbRead<'_>, session_id: &str) -> AppResult<Option<TaskQueueItem>> {
     let mut stmt = conn.prepare(
         "SELECT id, session_id, position, text, image_refs_json, state,
                 created_at, last_error_code, last_error_message
@@ -699,7 +680,7 @@ fn fetch_head(conn: &Connection, session_id: &str) -> AppResult<Option<TaskQueue
     parse_item(row).map(Some)
 }
 
-fn fetch_items(conn: &Connection, session_id: &str) -> AppResult<Vec<TaskQueueItem>> {
+fn fetch_items(conn: &DbRead<'_>, session_id: &str) -> AppResult<Vec<TaskQueueItem>> {
     let mut stmt = conn.prepare(
         "SELECT id, session_id, position, text, image_refs_json, state,
                 created_at, last_error_code, last_error_message
@@ -757,7 +738,7 @@ fn parse_raw_item(raw: RawTaskQueueItem) -> AppResult<TaskQueueItem> {
     })
 }
 
-fn read_snapshot(conn: &Connection, session_id: &str) -> AppResult<TaskQueueSnapshot> {
+fn read_snapshot(conn: &DbRead<'_>, session_id: &str) -> AppResult<TaskQueueSnapshot> {
     let runtime = read_runtime(conn)?;
     let queue = conn
         .query_row(

@@ -1,5 +1,7 @@
 use crate::models::spec::{SpecEntry, SpecStatus};
 use crate::repository::Database;
+use crate::utils::error::AppError;
+use rusqlite::TransactionBehavior;
 use std::sync::Arc;
 
 pub struct SpecRepository {
@@ -13,45 +15,47 @@ impl SpecRepository {
 
     /// 插入 Spec 记录
     pub fn insert(&self, entry: &SpecEntry) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO specs (id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![
-                entry.id,
-                entry.project_path,
-                entry.title,
-                entry.file_name,
-                entry.status.as_str(),
-                entry.todo_id,
-                entry.created_at,
-                entry.updated_at,
-                entry.archived_at,
-            ],
-        )
-        .map_err(|e| format!("Failed to insert spec: {}", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO specs (id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    entry.id,
+                    entry.project_path,
+                    entry.title,
+                    entry.file_name,
+                    entry.status.as_str(),
+                    entry.todo_id,
+                    entry.created_at,
+                    entry.updated_at,
+                    entry.archived_at,
+                ],
+            )
+            .map_err(|e| format!("Failed to insert spec: {}", e))?;
+            Ok(())
+        })
     }
 
     /// 根据 ID 获取 Spec
     pub fn get(&self, id: &str) -> Result<Option<SpecEntry>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
-                 FROM specs WHERE id = ?1",
-            )
-            .map_err(|e| format!("Failed to prepare spec query: {}", e))?;
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                     FROM specs WHERE id = ?1",
+                )
+                .map_err(|e| format!("Failed to prepare spec query: {}", e))?;
 
-        let result = stmt
-            .query_row(rusqlite::params![id], |row| Ok(Self::row_to_entry(row)))
-            .optional()
-            .map_err(|e| format!("Failed to query spec: {}", e))?;
+            let result = stmt
+                .query_row(rusqlite::params![id], |row| Ok(Self::row_to_entry(row)))
+                .optional()
+                .map_err(|e| format!("Failed to query spec: {}", e))?;
 
-        match result {
-            Some(entry) => Ok(Some(entry)),
-            None => Ok(None),
-        }
+            match result {
+                Some(entry) => Ok(Some(entry)),
+                None => Ok(None),
+            }
+        })
     }
 
     /// 按项目路径列出 Spec（可选按状态筛选）
@@ -60,40 +64,41 @@ impl SpecRepository {
         project_path: &str,
         status: Option<&SpecStatus>,
     ) -> Result<Vec<SpecEntry>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.read(|conn| {
 
-        let (sql, params): (String, Vec<Box<dyn rusqlite::types::ToSql>>) = match status {
-            Some(s) => (
-                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
-                 FROM specs WHERE project_path = ?1 AND status = ?2 ORDER BY created_at DESC"
-                    .to_string(),
-                vec![
-                    Box::new(project_path.to_string()),
-                    Box::new(s.as_str().to_string()),
-                ],
-            ),
-            None => (
-                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
-                 FROM specs WHERE project_path = ?1 ORDER BY created_at DESC"
-                    .to_string(),
-                vec![Box::new(project_path.to_string())],
-            ),
-        };
+            let (sql, params): (String, Vec<Box<dyn rusqlite::types::ToSql>>) = match status {
+                Some(s) => (
+                    "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                     FROM specs WHERE project_path = ?1 AND status = ?2 ORDER BY created_at DESC"
+                        .to_string(),
+                    vec![
+                        Box::new(project_path.to_string()),
+                        Box::new(s.as_str().to_string()),
+                    ],
+                ),
+                None => (
+                    "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                     FROM specs WHERE project_path = ?1 ORDER BY created_at DESC"
+                        .to_string(),
+                    vec![Box::new(project_path.to_string())],
+                ),
+            };
 
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("Failed to prepare list specs: {}", e))?;
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("Failed to prepare list specs: {}", e))?;
 
-        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
-            params.iter().map(|p| p.as_ref()).collect();
+            let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
 
-        let entries = stmt
-            .query_map(params_ref.as_slice(), |row| Ok(Self::row_to_entry(row)))
-            .map_err(|e| format!("Failed to query specs: {}", e))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to collect specs: {}", e))?;
+            let entries = stmt
+                .query_map(params_ref.as_slice(), |row| Ok(Self::row_to_entry(row)))
+                .map_err(|e| format!("Failed to query specs: {}", e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("Failed to collect specs: {}", e))?;
 
-        Ok(entries)
+            Ok(entries)
+        })
     }
 
     /// 更新 Spec 元数据
@@ -142,18 +147,19 @@ impl SpecRepository {
             params.len()
         );
 
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let rows = conn
-            .execute(
-                &sql,
-                params
-                    .iter()
-                    .map(|p| p.as_ref())
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-            )
-            .map_err(|e| format!("Failed to update spec: {}", e))?;
-        Ok(rows > 0)
+        self.db.write(|conn| {
+            let rows = conn
+                .execute(
+                    &sql,
+                    params
+                        .iter()
+                        .map(|p| p.as_ref())
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                )
+                .map_err(|e| format!("Failed to update spec: {}", e))?;
+            Ok(rows > 0)
+        })
     }
 
     /// 在一个事务里刷新 `updated_at`，`before_commit` 成功之后才提交
@@ -170,74 +176,82 @@ impl SpecRepository {
         id: &str,
         before_commit: impl FnOnce(&SpecEntry) -> Result<(), String>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
-        let rows = tx
-            .execute(
-                "UPDATE specs SET updated_at = ?1 WHERE id = ?2",
-                rusqlite::params![chrono::Utc::now().to_rfc3339(), id],
+        // `before_commit` 写文件：follower 的写事务里不允许非 DB 副作用（docs/123 S2 记录），
+        // 回滚不了。daemon 上的 spec 保存要先改成「先 DB 后文件」，留给 S8b-2。
+        if self.db.follower_status().is_some() {
+            return Err(AppError::coded(
+                "DB_FOLLOWER_SIDE_EFFECT_IN_TX",
+                "touch_then runs a file write inside the transaction; not allowed on a follower",
             )
-            .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
-        if rows == 0 {
-            return Ok(false);
+            .to_string());
         }
-        let entry = tx
-            .query_row(
-                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
-                 FROM specs WHERE id = ?1",
-                rusqlite::params![id],
-                |row| Ok(Self::row_to_entry(row)),
-            )
-            .map_err(|e| format!("Failed to read spec metadata: {}", e))?;
-        before_commit(&entry)?;
-        tx.commit()
-            .map_err(|e| format!("Failed to commit spec metadata: {}", e))?;
-        Ok(true)
+        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            let rows = tx
+                .execute(
+                    "UPDATE specs SET updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![chrono::Utc::now().to_rfc3339(), id],
+                )
+                .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
+            if rows == 0 {
+                return Ok(false);
+            }
+            let entry = tx
+                .query_row(
+                    "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                     FROM specs WHERE id = ?1",
+                    rusqlite::params![id],
+                    |row| Ok(Self::row_to_entry(row)),
+                )
+                .map_err(|e| format!("Failed to read spec metadata: {}", e))?;
+            before_commit(&entry)?;
+            Ok(true)
+        })
     }
 
     /// 取消项目中所有 active spec（用于激活新 spec 前）
     pub fn deactivate_all(&self, project_path: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE specs SET status = 'draft', updated_at = ?1 WHERE project_path = ?2 AND status = 'active'",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), project_path],
-        )
-        .map_err(|e| format!("Failed to deactivate specs: {}", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE specs SET status = 'draft', updated_at = ?1 WHERE project_path = ?2 AND status = 'active'",
+                rusqlite::params![chrono::Utc::now().to_rfc3339(), project_path],
+            )
+            .map_err(|e| format!("Failed to deactivate specs: {}", e))?;
+            Ok(())
+        })
     }
 
     /// 获取项目的 active spec
     pub fn get_active(&self, project_path: &str) -> Result<Option<SpecEntry>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
-                 FROM specs WHERE project_path = ?1 AND status = 'active' LIMIT 1",
-            )
-            .map_err(|e| format!("Failed to prepare active spec query: {}", e))?;
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
+                     FROM specs WHERE project_path = ?1 AND status = 'active' LIMIT 1",
+                )
+                .map_err(|e| format!("Failed to prepare active spec query: {}", e))?;
 
-        let result = stmt
-            .query_row(rusqlite::params![project_path], |row| {
-                Ok(Self::row_to_entry(row))
-            })
-            .optional()
-            .map_err(|e| format!("Failed to query active spec: {}", e))?;
+            let result = stmt
+                .query_row(rusqlite::params![project_path], |row| {
+                    Ok(Self::row_to_entry(row))
+                })
+                .optional()
+                .map_err(|e| format!("Failed to query active spec: {}", e))?;
 
-        match result {
-            Some(entry) => Ok(Some(entry)),
-            None => Ok(None),
-        }
+            match result {
+                Some(entry) => Ok(Some(entry)),
+                None => Ok(None),
+            }
+        })
     }
 
     /// 删除 Spec 记录
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let rows = conn
-            .execute("DELETE FROM specs WHERE id = ?1", rusqlite::params![id])
-            .map_err(|e| format!("Failed to delete spec: {}", e))?;
-        Ok(rows > 0)
+        self.db.write(|conn| {
+            let rows = conn
+                .execute("DELETE FROM specs WHERE id = ?1", rusqlite::params![id])
+                .map_err(|e| format!("Failed to delete spec: {}", e))?;
+            Ok(rows > 0)
+        })
     }
 
     /// 行映射

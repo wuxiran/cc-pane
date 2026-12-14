@@ -143,6 +143,24 @@ impl DbRead<'_> {
         }
     }
 
+    /// `PRAGMA main.data_version`：其他连接提交过就会变（分页快照的版本号）。
+    pub fn data_version(&self) -> rusqlite::Result<i64> {
+        match self.inner {
+            Inner::Leader(conn) => conn.query_row("PRAGMA main.data_version", [], |row| row.get(0)),
+            Inner::Reader(reader) => reader.data_version(),
+            Inner::Tx(tx) => tx.data_version(),
+        }
+    }
+
+    /// 同 `Connection::total_changes`（本连接累计改动的行数）。
+    pub fn total_changes(&self) -> u64 {
+        match self.inner {
+            Inner::Leader(conn) => conn.total_changes(),
+            Inner::Reader(reader) => reader.total_changes(),
+            Inner::Tx(tx) => tx.total_changes(),
+        }
+    }
+
     /// 同 `Connection::query_row`。
     pub fn query_row<T, P: Params>(
         &self,
@@ -179,6 +197,19 @@ impl DbWrite<'_> {
         }
     }
 
+    /// 同 `Connection::execute_batch`，**只在主库上可用**：follower 的闸门拒绝多语句、DDL、
+    /// 事务控制，这里直接返回 `DB_FOLLOWER_SQL_REJECTED`，不碰连接。用到它的仓储方法要在
+    /// follower 上另走一条单语句 DML 的路径。
+    pub fn execute_batch(&self, sql: &str) -> rusqlite::Result<()> {
+        match self.read.inner {
+            Inner::Leader(conn) => conn.execute_batch(sql),
+            _ => Err(super::follower::gate_error(AppError::coded(
+                "DB_FOLLOWER_SQL_REJECTED",
+                "execute_batch is not available on a follower",
+            ))),
+        }
+    }
+
     /// 同 `Connection::last_insert_rowid`。
     pub fn last_insert_rowid(&self) -> i64 {
         match self.read.inner {
@@ -199,7 +230,8 @@ impl DbWrite<'_> {
 }
 
 impl Database {
-    fn is_follower(&self) -> bool {
+    /// 是否是 follower 打开的库（daemon）。仓储里只有需要两条不同 SQL 路径时才看它。
+    pub fn is_follower(&self) -> bool {
         self.follower.is_some()
     }
 
@@ -223,6 +255,34 @@ impl Database {
         })
         .map_err(|e| E::from_db_access(e.into()))?;
         out.expect("follower_read ran the callback")
+    }
+
+    /// 在一个读事务里读（回调里的多条查询看同一个快照）。主库：`Deferred` 事务，回调 `Ok`
+    /// 后提交、`Err` 回滚；follower：[`Database::follower_read_snapshot`]。
+    pub fn read_snapshot<T, E: FromDbAccess>(
+        &self,
+        read: impl FnOnce(&DbRead<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !self.is_follower() {
+            let mut conn = self.connection().map_err(E::from_db_access)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|e| E::from_db_access(e.into()))?;
+            let out = read(&DbRead {
+                inner: Inner::Leader(&tx),
+            })?;
+            tx.commit().map_err(|e| E::from_db_access(e.into()))?;
+            return Ok(out);
+        }
+        let mut out = None;
+        self.follower_read_snapshot(|reader| {
+            out = Some(read(&DbRead {
+                inner: Inner::Reader(reader),
+            }));
+            Ok(())
+        })
+        .map_err(|e| E::from_db_access(e.into()))?;
+        out.expect("follower_read_snapshot ran the callback")
     }
 
     /// 写，主库上不开事务（逐条自动提交，与原来的仓储代码相同）；follower 上整段一个写事务。

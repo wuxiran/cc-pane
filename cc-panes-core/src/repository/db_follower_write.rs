@@ -200,6 +200,43 @@ impl Database {
         let connection = lock_follower(self, state)?;
         read(&FollowerReader::new(&connection)).map_err(FollowerWriteError::Writer)
     }
+
+    /// 同 [`Database::follower_read`]，但整个回调在一个读事务（`BEGIN DEFERRED`）里：
+    /// 回调里的多条查询看到同一个快照（S8b-R，`task_bindings` 分页查询要的一致性）。
+    /// 读句柄的闸门拒绝事务控制语句，回调结束不了这个事务；回调返回后提交（只读事务，
+    /// 提交只是放掉读锁）。回调出错或 panic 时由 [`ReadScope`] 回滚。
+    pub fn follower_read_snapshot<T>(
+        &self,
+        read: impl FnOnce(&FollowerReader<'_>) -> Result<T, AppError>,
+    ) -> Result<T, FollowerWriteError> {
+        let state = self
+            .follower
+            .as_ref()
+            .ok_or(FollowerWriteError::NotFollower)?;
+        let _reentry = ReentryGuard::enter(self).ok_or(FollowerWriteError::Reentrant)?;
+        let connection = lock_follower(self, state)?;
+        connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|e| FollowerWriteError::Begin(e.to_string()))?;
+        let scope = ReadScope(&connection);
+        let value = read(&FollowerReader::new(&connection)).map_err(FollowerWriteError::Writer)?;
+        drop(scope);
+        Ok(value)
+    }
+}
+
+/// 读事务的收尾：离开作用域（含错误返回、panic 展开）时结束仍在进行的读事务。
+/// 读事务没有写入，`ROLLBACK` 与 `COMMIT` 效果相同；失败时只记日志。
+struct ReadScope<'a>(&'a Connection);
+
+impl Drop for ReadScope<'_> {
+    fn drop(&mut self) {
+        if !self.0.is_autocommit() {
+            if let Err(error) = self.0.execute_batch("ROLLBACK") {
+                warn!(err = %error, "Could not end the follower read snapshot");
+            }
+        }
+    }
 }
 
 /// 拿连接锁；锁已中毒（之前有回调 panic）时标 `VerificationFailed` 并返回 `Poisoned`。

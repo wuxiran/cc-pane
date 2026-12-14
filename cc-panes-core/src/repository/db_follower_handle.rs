@@ -148,6 +148,17 @@ impl<'a> FollowerReader<'a> {
         op(&mut stmt)
     }
 
+    /// `PRAGMA main.data_version`（固定语句，不经闸门；只读、无副作用），
+    /// 供分页查询判定快照是否变化。
+    pub(crate) fn data_version(&self) -> rusqlite::Result<i64> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        data_version(self.conn)
+    }
+
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     /// 仓储访问层用：预备一条只读语句交给调用方持有。持有期间句柄的忙标志一直置位，
     /// 同一句柄上的其他语句返回 `DB_FOLLOWER_REENTRANT`。
     pub(crate) fn prepare_held(&self, sql: &str) -> rusqlite::Result<HeldStatement<'_>> {
@@ -270,6 +281,16 @@ impl<'a> FollowerTx<'a> {
 }
 
 impl FollowerTx<'_> {
+    /// 同 [`FollowerReader::data_version`]。
+    pub(crate) fn data_version(&self) -> rusqlite::Result<i64> {
+        let _op = OperationGuard::enter(&self.busy).map_err(gate_error)?;
+        data_version(self.conn)
+    }
+
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     /// 仓储访问层用：写事务里预备一条**只读**语句交给调用方持有（同读句柄的闸门与只读检查）。
     /// 写语句只能走 [`Self::with_statement_raw`]，每条之后检查事务是否已结束。
     pub(crate) fn prepare_held(&self, sql: &str) -> rusqlite::Result<HeldStatement<'_>> {
@@ -281,6 +302,10 @@ impl FollowerTx<'_> {
         let stmt = prepare_read(self.conn, sql).map_err(gate_error)?;
         Ok(HeldStatement { stmt, _op: op })
     }
+}
+
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))
 }
 
 /// 闸门 / 重入 / 事务结束这类 follower 自己的错误，放进 `rusqlite::Error` 交给只认

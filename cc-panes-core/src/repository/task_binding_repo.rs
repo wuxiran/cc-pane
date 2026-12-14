@@ -1,6 +1,7 @@
 use crate::models::task_binding::*;
 use crate::repository::Database;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::repository::{DbRead, DbWrite};
+use rusqlite::{params, OptionalExtension};
 use std::sync::Arc;
 use tracing::{error, warn};
 
@@ -39,11 +40,10 @@ impl TaskBindingRepository {
 
     /// 插入新 TaskBinding
     pub fn insert(&self, binding: &TaskBinding) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::insert_on(&conn, binding)
+        self.db.write(|conn| Self::insert_on(&conn, binding))
     }
 
-    fn insert_on(conn: &Connection, binding: &TaskBinding) -> Result<(), String> {
+    fn insert_on(conn: &DbWrite<'_>, binding: &TaskBinding) -> Result<(), String> {
         let metadata = Self::metadata_to_text(&binding.metadata)?;
         conn.execute(
             "INSERT INTO task_bindings (
@@ -90,11 +90,10 @@ impl TaskBindingRepository {
 
     /// 获取单个 TaskBinding
     pub fn get(&self, id: &str) -> Result<Option<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::get_on(&conn, id)
+        self.db.read(|conn| Self::get_on(&conn, id))
     }
 
-    fn get_on(conn: &Connection, id: &str) -> Result<Option<TaskBinding>, String> {
+    fn get_on(conn: &DbRead<'_>, id: &str) -> Result<Option<TaskBinding>, String> {
         let sql = format!("SELECT {SELECT_FIELDS} FROM task_bindings WHERE id = ?1");
         conn.query_row(&sql, params![id], Self::row_to_binding)
             .optional()
@@ -103,12 +102,12 @@ impl TaskBindingRepository {
 
     /// 根据 session_id 查找 TaskBinding
     pub fn find_by_session_id(&self, session_id: &str) -> Result<Option<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::find_by_session_id_on(&conn, session_id)
+        self.db
+            .read(|conn| Self::find_by_session_id_on(&conn, session_id))
     }
 
     fn find_by_session_id_on(
-        conn: &Connection,
+        conn: &DbRead<'_>,
         session_id: &str,
     ) -> Result<Option<TaskBinding>, String> {
         let sql = format!(
@@ -140,44 +139,45 @@ impl TaskBindingRepository {
         task_key: &str,
         generation: i64,
     ) -> Result<Vec<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let sql = format!(
-            "WITH b AS (
-                SELECT *, rowid AS rid,
-                    CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END AS m
-                FROM task_bindings WHERE metadata IS NOT NULL
-             )
-             SELECT {SELECT_FIELDS} FROM b
-             WHERE json_extract(m, ?1) = ?2
-               AND json_type(m, ?3) = 'integer' AND json_extract(m, ?3) = ?4
-               AND json_extract(m, ?5) = ?6
-               AND (json_type(m, ?7) IS NULL
-                    OR (json_type(m, ?7) = 'integer' AND json_extract(m, ?7) = ?8))
-               AND (json_type(m, '$.dispatchEnvelope.bindingId') IS NULL
-                    OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
-               AND (parent_id = ?2 OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
-             ORDER BY created_at, rid
-             LIMIT 2"
-        );
-        let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let candidates = statement
-            .query_map(
-                params![
-                    format!("$.{pointer_key}.workflowId"),
-                    workflow_id,
-                    format!("$.{pointer_key}.stageIndex"),
-                    i64::from(stage_index),
-                    format!("$.{pointer_key}.taskKey"),
-                    task_key,
-                    format!("$.{pointer_key}.claimGeneration"),
-                    generation
-                ],
-                Self::row_to_binding,
-            )
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(candidates)
+        self.db.read(|conn| {
+            let sql = format!(
+                "WITH b AS (
+                    SELECT *, rowid AS rid,
+                        CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END AS m
+                    FROM task_bindings WHERE metadata IS NOT NULL
+                 )
+                 SELECT {SELECT_FIELDS} FROM b
+                 WHERE json_extract(m, ?1) = ?2
+                   AND json_type(m, ?3) = 'integer' AND json_extract(m, ?3) = ?4
+                   AND json_extract(m, ?5) = ?6
+                   AND (json_type(m, ?7) IS NULL
+                        OR (json_type(m, ?7) = 'integer' AND json_extract(m, ?7) = ?8))
+                   AND (json_type(m, '$.dispatchEnvelope.bindingId') IS NULL
+                        OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
+                   AND (parent_id = ?2 OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
+                 ORDER BY created_at, rid
+                 LIMIT 2"
+            );
+            let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let candidates = statement
+                .query_map(
+                    params![
+                        format!("$.{pointer_key}.workflowId"),
+                        workflow_id,
+                        format!("$.{pointer_key}.stageIndex"),
+                        i64::from(stage_index),
+                        format!("$.{pointer_key}.taskKey"),
+                        task_key,
+                        format!("$.{pointer_key}.claimGeneration"),
+                        generation
+                    ],
+                    Self::row_to_binding,
+                )
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(candidates)
+        })
     }
 
     pub fn find_leader_by_plan(
@@ -185,12 +185,12 @@ impl TaskBindingRepository {
         normalized_plan_path: &str,
         project_path: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::find_leader_by_plan_on(&conn, normalized_plan_path, project_path)
+        self.db
+            .read(|conn| Self::find_leader_by_plan_on(&conn, normalized_plan_path, project_path))
     }
 
     fn find_leader_by_plan_on(
-        conn: &Connection,
+        conn: &DbRead<'_>,
         normalized_plan_path: &str,
         project_path: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
@@ -228,11 +228,11 @@ impl TaskBindingRepository {
     }
 
     pub fn find_workers_of(&self, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::find_workers_of_on(&conn, parent_id)
+        self.db
+            .read(|conn| Self::find_workers_of_on(&conn, parent_id))
     }
 
-    fn find_workers_of_on(conn: &Connection, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
+    fn find_workers_of_on(conn: &DbRead<'_>, parent_id: &str) -> Result<Vec<TaskBinding>, String> {
         let sql = format!(
             "SELECT {SELECT_FIELDS}
              FROM task_bindings
@@ -258,12 +258,13 @@ impl TaskBindingRepository {
         session_id: &str,
         resume_id: Option<&str>,
     ) -> Result<Option<TaskBinding>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::find_worker_for_registration_on(&conn, parent_id, session_id, resume_id)
+        self.db.read(|conn| {
+            Self::find_worker_for_registration_on(&conn, parent_id, session_id, resume_id)
+        })
     }
 
     fn find_worker_for_registration_on(
-        conn: &Connection,
+        conn: &DbRead<'_>,
         parent_id: &str,
         session_id: &str,
         resume_id: Option<&str>,
@@ -309,12 +310,12 @@ impl TaskBindingRepository {
         req: &UpdateTaskBindingRequest,
         reset_result: bool,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::update_on(&conn, id, req, reset_result, None)
+        self.db
+            .write(|conn| Self::update_on(&conn, id, req, reset_result, None))
     }
 
     fn update_on(
-        conn: &Connection,
+        conn: &DbWrite<'_>,
         id: &str,
         req: &UpdateTaskBindingRequest,
         reset_result: bool,
@@ -434,11 +435,10 @@ impl TaskBindingRepository {
 
     /// 删除 TaskBinding
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        Self::delete_on(&conn, id)
+        self.db.write(|conn| Self::delete_on(&conn, id))
     }
 
-    fn delete_on(conn: &Connection, id: &str) -> Result<bool, String> {
+    fn delete_on(conn: &DbWrite<'_>, id: &str) -> Result<bool, String> {
         let affected = conn
             .execute("DELETE FROM task_bindings WHERE id = ?1", params![id])
             .map_err(|e| {
@@ -456,7 +456,7 @@ impl TaskBindingRepository {
             .map_err(|error| error.to_string())
     }
 
-    fn delete_cascade_on(conn: &Connection, id: &str) -> Result<Vec<String>, String> {
+    fn delete_cascade_on(conn: &DbWrite<'_>, id: &str) -> Result<Vec<String>, String> {
         // fix(H3) review: 递归级联删除必须在后端事务内完成，避免前端多请求半删除。
         let ids = {
             let mut stmt = conn
@@ -511,9 +511,8 @@ impl TaskBindingRepository {
 
     /// 查询 TaskBindings
     pub fn query(&self, query: &TaskBindingQuery) -> Result<TaskBindingQueryResult, String> {
-        let mut conn = self.db.connection().map_err(|e| e.to_string())?;
         let ((items, total, has_more), revision) = query_snapshot::read(
-            &mut conn,
+            &self.db,
             &self.query_epoch,
             |conn| {
                 let mut conditions: Vec<String> = Vec::new();

@@ -276,11 +276,11 @@ impl TaskBindingService {
     pub(crate) fn patch_if_guard(
         &self,
         id: &str,
-        guard: impl FnOnce(&rusqlite::Connection) -> AppResult<bool>,
+        guard: impl FnOnce(&crate::repository::DbWrite<'_>) -> AppResult<bool>,
         patch: impl FnOnce(&TaskBinding) -> Option<serde_json::Value>,
     ) -> AppResult<bool> {
         self.write_and_publish(|tx, publications| {
-            if !guard(tx.connection())? {
+            if !guard(tx.handle())? {
                 return Ok(false);
             }
             let Some(existing) = tx.get(id)? else {
