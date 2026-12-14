@@ -1499,7 +1499,7 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 
 ## S2 记录
 
-分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）、S6 第一片（`c641013f`）以及 S7、S1、S3（`08a2dc67`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
+分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）、S6 第一片（`c641013f`）以及 S7、S1、S3（`08a2dc67`）、S6b（`48c34e62`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
 
 **范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，待修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
 
@@ -1707,15 +1707,15 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 - `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。`68049aab` 曾新增 2 条（`err_expect`，在本分支的测试里），`65fa2998` 修掉。
 - `cargo fmt --all --check`：通过。
 - 工具目录 golden 字节相同（`dfe5dbe7…`）；REST inventory 和扫描护栏随 `cargo test -p cc-panes --lib` 通过。
-- 测试数（最终，已含 S5、S6、S7、S1、S3）：
+- 测试数（最终，已含 S5、S6、S7、S1、S3、S6b）：
 
-| 测试 | 基线 `7770d81f` | 当前 `origin/dev`（`08a2dc67`） | 本分支 |
+| 测试 | 基线 `7770d81f` | 当前 `origin/dev`（`48c34e62`） | 本分支 |
 |---|---|---|---|
-| `cargo test -p cc-panes --lib` | 1214 | 1207 | 1209 |
+| `cargo test -p cc-panes --lib` | 1214 | 1213 | 1215 |
 | `cc-panes-core` lib | 2536 | 2627 | 2689 |
 | `cc-panes-core` `tests/it` | 175 | 175 | 175 |
 | `cargo test -p cc-panes-web` | 249 | 249 | 249 |
-| `cargo test -p cc-panes-orchestrator` | — | 29 | 29 |
+| `cargo test -p cc-panes-orchestrator` | — | 30 | 30 |
 
   - cc-panes 另有 5 个 ignored；`cc-panes-core` lib 另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
   - 本分支新增：core 62 个（`db_follower_tests.rs` 24、`db_follower_io_tests.rs` 20、`db_follower_guard_tests.rs` 18），桌面 2 个（随附标记）；web、orchestrator 与 `origin/dev` 相同。
@@ -1740,7 +1740,7 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 阻断项：句柄内重入（`ToSql` / 行映射闭包在语句操作内跑嵌套语句）→ 每个句柄同一时刻一个语句操作；
   - refresh 重设并核对 `query_only`；`Drop` 回滚失败或事务仍在时标 `VerificationFailed`；`Writer` 的错误码与转换后一致；
   - 文末附上 Codex 第二轮 #1、#2、#4、#10 原文，S10 段落改为按原文的要点。
-  - 开始前 fetch 过，`origin/dev/v0.13.10` 仍是 `08a2dc67`，无需合并。
+  - 做完后 dev 已合入 S6b（#258，`48c34e62`），以 `git merge --no-ff` 并入（`44f59477`），没有冲突，合并后门禁通过。
 
 ### 附录：Codex S2 第二轮审阅原文（发现 #1、#2、#4、#10，留给 S10）
 
