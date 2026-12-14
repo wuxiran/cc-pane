@@ -1,0 +1,15 @@
+{
+  "type": "uiProviderHello",
+  "protocol": 1,
+  "instanceId": "app-4242-18f0c0ffee",
+  "capabilities": [
+    "ui_provider_v1",
+    "orchestrator_event_v1"
+  ],
+  "orchestratorProtocol": 1,
+  "appVersion": "0.13.10",
+  "bridgeEndpoint": {
+    "url": "http://127.0.0.1:53117",
+    "token": "bridge-token"
+  }
+}

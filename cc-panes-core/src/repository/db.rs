@@ -40,6 +40,8 @@ struct Migration {
 /// V49 = mesh_peers（Bot 组网对端地址候选，docs/112 §5）
 /// V50 = usage 活跃度：usage_stats.turn_count + usage_model_stats + usage_sessions
 /// V51 = workflow_tasks.claim_generation / claimed_at / receipt_binding_id（claim 世代 CAS、陈旧判定、持久回执，docs/121 3.1b）
+/// V52 = workbench_tasks / workbench_task_sessions / workbench_task_events / workbench_digests（工作台，docs/118）
+/// V53 = orchestration_leases（编排宿主租约与 fencing epoch，docs/123 §5.2 / S1）
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -1464,6 +1466,31 @@ const MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    // V53：编排租约（docs/123 §5.2，route B S1）。一张单行表：谁是编排宿主、心跳、
+    // 每次易主 +1 的 epoch（fencing token）。docs/123 原写作 V52，V52 已被工作台占用，
+    // 顺延为 V53。种子行无主、released_clean = 1（从未有持有者，没有在途工作）。
+    // heartbeat_at 种成 1970 年，第一次申请即视为过期可取。只建表 / 插种子行，
+    // 旧代码不读这张表；重放靠 IF NOT EXISTS 与 INSERT OR IGNORE，不改已有行。
+    // S4 的 launch_epoch / launch_started_at 加在 workflow_tasks 上，另起 V54。
+    Migration {
+        version: 53,
+        description: "orchestration lease (route B host lease and fencing epoch)",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS orchestration_leases (
+                name TEXT PRIMARY KEY,
+                owner_id TEXT,
+                owner_kind TEXT,
+                pid INTEGER,
+                started_at INTEGER,
+                heartbeat_at TEXT NOT NULL,
+                epoch INTEGER NOT NULL DEFAULT 0,
+                protocol INTEGER NOT NULL DEFAULT 0,
+                released_clean INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO orchestration_leases (name, heartbeat_at, released_clean)
+                VALUES ('orchestration', '1970-01-01T00:00:00.000000Z', 1);
+        ",
+    },
 ];
 
 #[path = "db_follower.rs"]
@@ -2285,7 +2312,10 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]);
+        assert_eq!(
+            applied,
+            [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
+        );
     }
 
     #[test]
@@ -2491,6 +2521,7 @@ mod tests {
             "drama_episodes",
             "drama_shots",
             "heavy_commands",
+            "orchestration_leases",
         ];
         for table in &tables {
             let exists: bool = conn

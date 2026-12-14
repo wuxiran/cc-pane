@@ -3,10 +3,12 @@ mod control_notifier;
 mod identity_routes;
 mod keep_awake;
 mod logging;
+mod orchestrator_control;
 mod self_check;
 mod server;
 mod session_output_store;
 mod session_reaper;
+mod ui_provider;
 mod ws_emitter;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

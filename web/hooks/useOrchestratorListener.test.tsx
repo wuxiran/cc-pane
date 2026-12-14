@@ -394,6 +394,54 @@ describe("useOrchestratorListener layout placement", () => {
     expect(toastInfo).not.toHaveBeenCalled();
   });
 
+  // docs/123 S7 review 建议项 6：重连补播的启动只落位，不抢用户当前的选中。
+  it("replayed 启动落位但不改当前面板的选中标签", async () => {
+    seedCallerTab("user-focus");
+    const before = usePanesStore.getState();
+    const panelId = before.activePaneId;
+    const focusedTabId = collectPanels(before.rootPane)[0]!.activeTabId;
+
+    await fireLaunch({ taskId: "task-replayed", sessionId: "worker-replayed", replayed: true });
+
+    const state = usePanesStore.getState();
+    const panel = collectPanels(state.rootPane).find((p) => p.id === panelId)!;
+    expect(panel.tabs.some((tab) => tab.sessionId === "worker-replayed")).toBe(true);
+    expect(panel.activeTabId).toBe(focusedTabId);
+    expect(state.activePaneId).toBe(panelId);
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+  });
+
+  it("placement=silent 分屏落位也不移动活动面板与选中", async () => {
+    seedCallerTab("leader-silent");
+    const before = usePanesStore.getState();
+    const panelId = before.activePaneId;
+    const focusedTabId = collectPanels(before.rootPane)[0]!.activeTabId;
+
+    await fireLaunch({
+      taskId: "task-silent-beside",
+      sessionId: "worker-silent-beside",
+      parentSessionId: "leader-silent",
+      placement: "silent",
+    });
+
+    const state = usePanesStore.getState();
+    expect(state.findTabBySessionAcrossLayouts("worker-silent-beside")).not.toBeNull();
+    expect(state.activePaneId).toBe(panelId);
+    expect(collectPanels(state.rootPane).find((p) => p.id === panelId)!.activeTabId).toBe(focusedTabId);
+  });
+
+  it("replayed 的重复启动不把已存在的标签切到前台", async () => {
+    seedCallerTab("already-open");
+    seedCallerTab("user-focus-2");
+    const panel = collectPanels(usePanesStore.getState().rootPane)[0]!;
+    const focusedTabId = panel.activeTabId;
+
+    await fireLaunch({ taskId: "task-dup", sessionId: "already-open", replayed: true });
+
+    expect(collectPanels(usePanesStore.getState().rootPane)[0]!.activeTabId).toBe(focusedTabId);
+    expect(allTabs().filter((tab) => tab.sessionId === "already-open")).toHaveLength(1);
+  });
+
   it("query-panes 返回当前 panes 兼容字段和 layouts 详情", async () => {
     const secondLayoutId = usePanesStore.getState().createLayout("第二布局");
     usePanesStore.getState().switchLayout("layout-1");

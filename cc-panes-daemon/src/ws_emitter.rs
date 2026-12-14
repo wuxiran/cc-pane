@@ -385,6 +385,23 @@ impl WsEmitter {
         );
     }
 
+    /// 宿主侧编排事件（docs/123 §4.4，`orchestratorEvent`）。独立入口：`emit` 会吞掉
+    /// 不带 sessionId 的事件，`workflow-changed` 之类全都过不去。
+    ///
+    /// 走广播、可丢——每类事件都有「重连后拉 `/api/orchestrator/snapshot`」兜底。
+    /// 旧桌面不认识这个 type，按 `DaemonControlMessage::Unknown` 静默忽略。
+    pub(crate) fn publish_orchestrator_event(&self, event: &str, payload: Value) {
+        self.publish_control(
+            cc_panes_api::control::ControlDownlink::OrchestratorEvent(
+                cc_panes_api::control::OrchestratorEvent {
+                    event: event.to_string(),
+                    payload,
+                },
+            )
+            .to_json(),
+        );
+    }
+
     fn persist_session_output(&self, session_id: &str) {
         let store = self.output_store.read().clone();
         if let Some(store) = store {

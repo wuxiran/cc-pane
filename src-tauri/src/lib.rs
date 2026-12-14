@@ -1913,6 +1913,9 @@ pub fn run() {
     let workflow_service = Arc::new(cc_panes_core::services::WorkflowService::new(Arc::new(
         cc_panes_core::repository::WorkflowRepository::new(db.clone()),
     )));
+    // 编排宿主租约（docs/123 §5.2，S1）：编排 `start()` 经 LateServices 取用。
+    let orchestration_lease_repo =
+        Arc::new(cc_panes_core::repository::LeaseRepository::new(db.clone()));
     let task_verification_service = Arc::new(services::TaskVerificationService::new(
         app_paths.data_dir().to_path_buf(),
         task_binding_service.clone(),
@@ -2326,6 +2329,7 @@ pub fn run() {
         .manage(task_binding_service)
         .manage(workbench_service)
         .manage(workflow_service)
+        .manage(orchestration_lease_repo)
         .manage(task_verification_service)
         .manage(fork_review_service)
         .manage(task_queue_service)

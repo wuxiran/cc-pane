@@ -471,7 +471,7 @@ daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "da
 
 ### 5.2 租约表（W1）
 
-由桌面的 V52 迁移创建。V51 是目前的最新版本（`db.rs:1372–1386`）。
+由桌面的 V53 迁移创建（S1 已落地，见 §8.2）。本文初稿写的是 V52，但 V52 在基线上已被工作台（docs/118）占用，顺延为 V53。
 
 ```sql
 CREATE TABLE IF NOT EXISTS orchestration_leases (
@@ -509,7 +509,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - **不建 `schema_migrations`，不跑迁移**；
   - 读 `MAX(version)`（`db.rs:1640–1652`），不在窗口内就返回 `SchemaOutOfWindow`。
 - **窗口**：
-  - 下限 = daemon 依赖的最老版本（route B 需要 V52 租约表）；
+  - 下限 = daemon 依赖的最老版本（route B 需要 V53 租约表）；
   - 上限 = daemon 编译时 `MIGRATIONS` 的最大版本。
   - DB 比 daemon 新（新桌面迁过了、旧 daemon 因活会话没换代）时，daemon 不当宿主，按 §3.3 让出。
   - 窗口每次开机检查一次，每次申请租约前再检查一次。
@@ -530,12 +530,122 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - 有旧桌面连着就让出，**并且在它断开之前不再申请租约**；
   - 降级到 V50 之前，必须先停掉 daemon 宿主（§7、§10）。
 
+### 5.5a S3 记录（TaskBinding 读改写跨进程安全）
+
+> 分支 `feat/rb-s3-binding-xproc`，基于 `dev/v0.13.10` @ `7770d81f`，后来合入了 `374cdd09`（S5）。只改了 core 的 repo / service 层：没有迁移，没有改调用方，src-tauri 和 cc-panes-web 的代码都没动。后来又合入 `c641013f`（S6 第一片）和 S7（#255）。本节写的是 Codex 第三轮审阅修订之后的状态。
+
+**做法：一个 `BEGIN IMMEDIATE` 事务包住整段读改写。**
+- 新增 `TaskBindingRepository::write_tx`（`cc-panes-core/src/repository/task_binding_write_tx.rs`）。闭包里只能用 `BindingTx` 上的方法，它们都跑在同一个事务里：读（`get`、`find_by_session_id`、`find_leader_by_plan`、`find_worker_for_registration`、`find_workers_of`），写（`insert`、`update_with_result_reset`、`update_if_unchanged`、`delete`、`delete_cascade`）。写锁在第一次读之前就已拿到，所以另一个进程的写者必须等这边提交，它随后读到的是已提交的行。
+- 服务里所有会发事件的写入都走 `write_and_publish`，事务也都由它来开：`create`、`update`、`update_returning_previous_status`、`update_returning_previous_report_revision`、`update_patch`、`append_metadata_array_item`、`record_terminal_exit`、`delete`、`delete_cascade`、`register_plan_leader`、`register_plan_worker`、`reconcile_plan_collaboration`。
+  - 每个方法都在同一个事务里完成「读旧值 → 决策 → 写 → 读回本次写入的行」。
+  - 返回值和事件 payload 用的都是事务内读回的那一行。
+- `register_plan_worker` 在事务内解析 leader。并发的 `delete_cascade` 只有两种结果：要么先删掉 leader，注册失败；要么连新 worker 一起删掉。不会留下孤儿 worker（`parent_id` 没有外键）。
+- 注册 worker 时，session / resume id 先 trim 再查找和写入，`" pty-2 "` 不会再建出第二行。
+- `delete_cascade` 原来用 deferred 事务，现在也走 `write_tx`（IMMEDIATE）。在它等锁期间别人提交的子行，也会一起删掉。
+- reconcile 仍先在事务外读一次、算出要改什么，但写入改成条件 UPDATE（`update_if_unchanged`）：
+  - 条件是 `session_id IS <读到的值> AND report_revision = <读到的值>`；改 waiting 时再加 `AND status = 'running'`。
+  - 读到之后 worker 被重新注册（新 session，revision 也随之 +1），或者别的写者写进了结果，这一行就不会被改成 waiting，也不会被回写成旧会话的 pane / tab。
+  - 没有任何要改的时候不开写事务。
+- report revision 的自增本来就在 SQL 里（`report_revision + CASE …`），DB 层不会丢增量。S3 修的是它周围的读：旧 revision 和返回的行现在来自同一个事务，跨进程不会再出现「两边都看到 0→1、都去通知 leader」。
+
+**发布顺序与回调（`cc-panes-core/src/services/task_binding_publish.rs`）。**
+- `write_and_publish` 的步骤：
+  1. 拿到进程内锁 `publish_order`；
+  2. 开事务并提交；
+  3. 仍持锁，把这次产生的事件和观察者调用追加进 outbox；
+  4. 放锁；
+  5. 排空 outbox。
+- 这样 outbox 的顺序就是本进程的提交顺序。update 先提交、delete 后提交时，前端一定先收到 update、再收到 delete，不会被一个过期的 update「复活」。
+- 回调（emitter、终端观察者、未上报退出观察者）在排空时执行，**不持有任何服务锁**。同一时刻只有一个线程在排空，按 FIFO 顺序。
+- 回调里同步写回服务（比如终端观察者里调 `update_patch`）不会死锁：内层写入照常提交，它的发布追加到 outbox，由同一轮排空在当前回调结束后发出，仍按提交顺序。代价是内层调用返回时，它自己的发布还没发出去。
+- 每个回调单独包在 `catch_unwind` 里（未上报退出观察者是逐个包的）。panic 只记一条 error 日志，排空照常继续：
+  - 别的写者排在后面的发布不会滞留，不需要等第三次写入才发出，服务被丢弃时也不会因此丢失；
+  - 正在排空的写者照常返回自己已提交的结果，不会因为替别人发布时回调 panic 而 unwind。例如 `worker_report_requests.rs` 仍能拿到返回值、安排 leader 上报。
+- panic 之后的收尾本身也可能 unwind，所以另有两道防护：
+  - **payload 析构**：payload 的析构函数可能再次 panic。payload 放在自己的 `catch_unwind` 里析构，若再产生第二个 payload，就 `mem::forget` 掉。日志只写固定文案，外加 `&str` / `String` 的 downcast，不对 payload 做别的操作。
+  - **兜底 `DrainGuard`**：如果排空循环仍以某种方式 unwind，RAII 守卫会把 `draining` 复位。这样下一个写者会把积压的发布按原顺序全部发出，包括更早入队的，而不是看到 `draining == true` 就直接返回、让它们永久滞留。
+- `publish_order` 只管发布顺序，不承担读改写的正确性；后者由 SQL 事务保证，跨进程同样成立。
+
+**SQLITE_BUSY 的处理。**
+- 用了 `BEGIN IMMEDIATE`，再加上 WAL，竞争只会出现在 `BEGIN` 这一步。事务内的语句已经持有写锁，所以闭包只执行一次，不会重放。
+- `BEGIN` 只靠连接的 `busy_timeout` 等待（5 秒，由 `Database::new` 设置，S3 没改），**不额外重试**。最坏情况和 S3 之前一次普通写入相同：等 5 秒后返回 `database is locked`，什么都没写。第一版的「再重试 2 次」在审阅后去掉了，因为最坏可能在 tokio worker 上持有连接互斥锁约 15 秒。
+- `record_terminal_exit` 先做一次不加锁的读。终端没有对应的绑定（大多数情况）时直接返回，不碰写锁。
+- `Database::new_fallback`（内存库）没有设 `busy_timeout`，但它只有一个连接，不存在竞争。
+
+**单进程行为保持不变**（`task_binding_rmw_tests.rs` 的特征测试先在旧代码上写好并通过，提交 `27668044`）。下面几处有细微差别：
+- `update` 和 `update_returning_*` 现在先校验请求，再开事务。校验失败时与原来一样：返回错误、不写库、不发事件，只是不再先读一次旧值。
+- 发布改为「提交 → 入队 → 放锁后排空」。单线程调用的顺序和时机与原来相同；只有回调里嵌套写入时，内层调用会在自己的事件发出前返回（见上）。
+- `register_plan_worker`、`create`、`delete`、reconcile 原来连进程内的锁都没加，现在都在事务里、按顺序发布。同一 session 并发注册不会再建出两行。
+- 原来的 `update` 写完之后再另读一次行，跨进程时可能读到别人的写入。现在返回的一定是本次写入的那一行。
+
+**测试：**
+- `task_binding_xproc_tests.rs`：两个 `TaskBindingService` 各自用 `Database::new` 打开同一个临时文件，即两条连接、两把 `publish_order`，等同于两个进程。
+  - 每个用例先跑一轮确定性阶段：第三条连接持写锁 300 ms，两边的调用都排在锁后，然后放锁。之后再跑多轮 barrier 竞速。
+  - 覆盖的场景：status 跃迁只被观察到一次；report revision 并发时 `(prev, new)` 恰为连续的 `(k, k+1)`；相同结果只有一个调用看到 revision 变化；未上报退出只通知一次；metadata 追加和 merge-patch 不丢。
+  - 这 4 个用例在旧实现上全部失败。
+- `task_binding_race_tests.rs`：审阅修订的回归测试。交错由仅测试可见的钩子确定性地制造：事务前（`BeforeTx`）、提交后（`AfterCommit`）、等 `publish_order` 时（`OrderContended`）。不靠 sleep，只有 `delete_cascade` 那一条例外（见下表）。
+- 以上用例都连续跑过 10 遍，全部通过。
+
+**变异检查（第一轮）：**
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M1 | `update_returning_previous_status` 的旧值改在事务外读 | 被杀（status 跃迁用例） |
+| M2 | `update_returning_previous_report_revision` 的旧值改在事务外读 | 被杀（revision 用例） |
+| M3 | `BEGIN IMMEDIATE` 改成 `DEFERRED` | 被杀（4 个跨进程用例 + busy 用例） |
+| M4 | 去掉 reconcile 条件 UPDATE 的状态条件 | 被杀（第一轮的 repo 用例 + 原有 reconcile 用例） |
+| M5 | revision 方法返回提交后另读的行 | 第一轮存活；审阅修订后由 R10a 杀掉 |
+| M6 | `record_terminal_exit` 的查找移到事务外 | 被杀（未上报退出用例） |
+| M7 | `append_metadata_array_item` 的读移到事务外 | 被杀（metadata 用例） |
+| M8 | `publish_order` 换成每次一把新锁 | 第一轮存活；审阅修订后由 R4 杀掉 |
+
+**审阅修订（Codex 第一轮）与变异检查：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| #1 worker 注册在事务外解析 leader，可能留下孤儿 | leader 解析移进事务 | `worker_registration_never_orphans_…`：A 的 `BeforeTx` 里由 B 提交 `delete_cascade` | R1 解析移回事务外 → 被杀 |
+| #2 reconcile 的 CAS 只比 status，pane / tab 回写没有身份条件 | `update_if_unchanged`：session + revision（+ status） | `reconcile_leaves_a_worker_that_was_re_registered_meanwhile`（waiting 和 pane 两种情况）；repo 用例逐个条件验证 | R2a 不带条件 / R2b 同时去掉 session 和 revision / R2c 只去 session / R2d 只去 revision → 全部被杀（R2c、R2d 由 repo 用例杀掉；服务层用例里两个条件互为冗余，因为换 session 一定会让 revision +1） |
+| #3 BUSY 时最坏卡 15 秒；没有绑定的终端退出也要拿写锁 | 去掉 BEGIN 重试；先做一次不加锁的读 | `busy_begin_waits_one_busy_timeout_…`（300 ms 超时，断言耗时 < 600 ms，有重试时至少 1050 ms）；`terminal_exit_without_a_binding_…`（写锁被占时仍立即返回） | R3a 去掉预读 → 被杀；R3b 加回 2 次重试 → 被杀 |
+| #4 普通 update / delete / worker 注册绕过 `publish_order` | 所有发事件的写入都走 `write_and_publish` | `a_stale_update_is_never_published_after_a_later_delete`：A 在 `AfterCommit` 放行 B 去删除，然后等 B 报告「卡在 publish_order 上」或「已完成」。只靠 channel，没有 sleep | R4（= M8）`publish_order` 每次一把新锁 → 被杀 |
+| #5 回调在持锁时执行，写回服务会死锁 | 选 (b)：outbox，回调在锁外执行，保持 FIFO | `an_observer_can_write_back_…`：终端观察者同步调 `update_patch`，30 秒 `recv_timeout` 兜底，并断言事件顺序 | R5 在持锁时排空 → 被杀（死锁，30 秒后超时） |
+| #8 `delete_cascade` 用 deferred 事务 | 改走 `write_tx` | `cascade_delete_includes_a_child_committed_while_it_waited`：第三条连接持锁、插入子行，300 ms 后提交。**这一条用了 sleep**：要等 deferred 实现先完成读，才能复现窗口 | R8 `write_tx` 改成 DEFERRED → 被杀（另有 5 个用例同时失败） |
+| #9 注册 worker 时用原始 session 查找、用 trim 后的值写入 | 查找和写入都用 trim 后的值（resume 同样处理） | `worker_registration_trims_the_session_…` | R9 改回原始值 → 被杀 |
+| #10 M5 缺测试 | 加了仅测试可见的 `AfterCommit` 钩子 | `returned_row_and_event_are_this_writers_…`：A 提交后、返回前，由 B 提交新结果；A 的返回值和事件 payload 仍是 A 自己写入的 revision 和摘要 | R10a 返回值改为提交后另读 → 被杀；R10b 事件 payload 改为发出时另读 → 被杀 |
+
+**审阅修订（Codex 第二轮）：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| 回调 panic 会让别的写者已提交的通知滞留或丢失；替别人发布时 panic 会让排空的写者 unwind（`task_binding_publish.rs` 的排空循环与 `DrainReset`） | 每个回调包 `catch_unwind(AssertUnwindSafe)`，记日志后继续排空；`DrainReset` 随之删除 | `a_panicking_callback_does_not_strand_or_unwind_other_writers`：A 的终端回调先把排空挂住，由 B 提交 `record_terminal_exit`（B 只入队就返回），然后 A 的回调 panic，B 的终端回调也 panic。断言 A 返回 `Ok`，并且不经过第三次写入，B 的 update 事件和未上报退出回调都已发出。同步只用 channel | P0 用修订前的 `task_binding_publish.rs` → 被杀；P1 `guarded` 不加 `catch_unwind` → 被杀 |
+
+**审阅修订（Codex 第三轮）：**
+
+| 审阅项 | 修订 | 回归测试 | 变异 → 结果 |
+|---|---|---|---|
+| 捕获 panic 之后，`error!` 或 payload 析构仍可能让写者在 `draining == true` 时 unwind；`DrainReset` 已删，之后所有写者都会直接返回，事件永久滞留 | (b) payload 在独立的 `catch_unwind` 里析构，第二个 payload 用 `forget` 丢掉；日志只取 `&str` / `String`。(a) 恢复 RAII 守卫 `DrainGuard` 作兜底 | `a_panic_payload_whose_drop_panics_is_contained`：A 的回调用 `panic_any` 抛出一个析构时会 panic 的 payload，期间 B 已入队；断言 A 返回 `Ok`、B 的事件都已发出。`after_a_drain_unwinds_the_next_writer_drains_the_backlog`：用仅测试可见的 `AfterDeliver` 钩子在受保护的回调之外强制 unwind，留下 A 的终端回调；断言下一个写者按顺序先发出这条积压，再发自己的事件 | Q1 payload 直接析构 → 被杀；Q2 守卫不复位 → 被杀 |
+| 测试里存在不设上限的 `recv()` | 全部改为 `recv_timeout(5s)` | — | — |
+
+未覆盖：多个未上报退出观察者里，前一个 panic 时后一个仍会执行（逐个包裹）这一点没有确定性测试。观察者存在 `HashMap` 里，执行顺序不固定。
+
+**后续工作（审阅提出，早于 S3 就存在，本次不修）：**
+- **调用方自己做的读改写，事务开得太晚**：
+  - `cc-panes-core/src/services/workflow_driver.rs` 的 `finish_owned_parent`（约 :270 处 `get`、:298 处 `update`）；
+  - `src-tauri/…/dispatch/dispatch.rs`（约 :439、:485）；
+  - `src-tauri/…/workflow_tools.rs` 的 `merge_validated_result` / `store_validated_result`（约 :330、:349）。
+  - 它们都是先 `get`、在服务外做决策，再调 `update`，事务到 `update` 才开始，读和写之间仍可能被别的写者插入。需要为这些场景增加服务方法：在 `write_and_publish` 里带条件读改写，或者用 `update_if_unchanged` 那样的 CAS。
+- **只通知一次 ≠ 只投递一次**：kill 哨兵 `-1` 先触发一次上报入队，随后真实退出码到达，按 revision 把它判为过期。结果 leader 一次都没收到。去重口径要从「revision 变化」改成「对 leader 的投递是否完成」，这是 report 管线的问题，不在 binding 层。
+- **在执行器上阻塞**：服务方法是同步的，持有共享连接的互斥锁时可能最多等一个 `busy_timeout`（5 秒）。从 tokio worker 上调用时，这段时间会占住一个 worker。应把调用方改为 `spawn_blocking`，或者给服务包一层异步外壳。本次只把最坏情况压回到 S3 之前的水平。
+
+**不在 S3 范围内的写者：**
+- `cc-panes-ctl/src/offline_db.rs` 离线模式自带 `UPDATE task_bindings` SQL，不走 `TaskBindingService`。
+- `task_completion` 本来就是事务加 `revision` 条件 UPDATE。
+
 ### 5.6 在途启动的 fencing
 
 **问题**：在 `bind_workflow_receipt`（`OS/dispatch/dispatch.rs:576`）和 `mark_dispatch_binding_running`（`:686`）之间，夹着真正建会话的 `launch_task`（`:635`），最长 50 秒。这期间另一个宿主看到的是「有回执、无会话」，会按 3.1b 的规则判失败（docs/121 §4.1l 第二轮第 7 条）。
 
 **设计**（S4，建立在 V51 `claim_generation` 和 `receipt_binding_id` 之上）：
-1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。V52 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`，由 `bind_receipt` 在同一条 CAS 里写入。
+1. **回执带上宿主 epoch。** `DispatchJob` 增加 `lease_epoch`。新迁移 V54 给 `workflow_tasks` 增加 `launch_epoch INTEGER` 和 `launch_started_at TEXT`（不改 V53，理由见 §8.2），由 `bind_receipt` 在同一条 CAS 里写入。
 2. **建会话前后各查一次 fence。**
    - 调 `SessionCreator::create_session` 之前确认租约 epoch 仍是自己的；
    - 建完之后再确认一次。如果租约已经丢了，就 kill 刚建出来的会话，把绑定标成 `failed: fenced`，不写 running。
@@ -649,11 +759,11 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | 步 | 内容 | 开关 / kill switch | 测试 | 风险 |
 |---|---|---|---|---|
 | S0 | 本文（W0） | — | — | — |
-| S1 [前置] ∥ | V52 迁移：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V52 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
+| S1 [前置] ∥ | V53 迁移（原写 V52，已被工作台占用）：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V53 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
 | S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
 | S2b ∥（**推迟到 S10**） | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级；写路由 deny-by-default | 中 |
 | S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
-| S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V52 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
+| S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V54 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
 | **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
 | S6 ∥（launch 区域在 S5 之后） | 新 crate `cc-panes-orchestrator`（Q8）：纯搬移 `McpToolHandler`、参数、路由、REST、auth、(a) 工具；端口保持 trait；golden 和 REST 护栏随迁；src-tauri 只留端口实现、(b) 工具和组合根 | — | golden 字节相同；`--color-moved`；护栏扩充到新 crate | 中（冲突） |
 | S7 ∥（与 S6 并行） | control WS 协议 v1：hello、welcome、`uiCall/uiResult/uiCancel/uiBusy`、`orchestratorEvent`、`launchAck`；每条连接的可靠队列；`/api/orchestrator/snapshot`；DTO 放 cc-panes-api（docs/121 §3.2）；桌面实现 UI 提供者 | 桌面 hello 由 `orchestrator.host != desktop` 控制 | 双侧契约测试；旧 daemon 忽略；旧桌面忽略未知下行；队列满返回 `DESKTOP_BUSY` 而不是丢消息 | 中 |
@@ -800,7 +910,463 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - `DesktopLaunchSpec` 这个名字现在在宿主无关的 crate 里，留到工具与 REST handler 搬完再改名，避免现在改调用点。
 - `pending_approval` 的可见性从 `pub(crate)` 放宽为 `pub`（跨 crate 必需），调用点没变。
 
+### 8.2 S1 记录（编排租约）
+
+分支 `feat/rb-s1-lease`，基于 `dev/v0.13.10` @ `7770d81f`。
+
+**迁移号：V53，不是 V52。** 基线上 V52 已经是工作台（`workbench_*`，docs/118）。租约表按 §5.2 的列原样建在 V53：`name / owner_id / owner_kind / pid / started_at / heartbeat_at / epoch / protocol / released_clean`。同一条迁移插入种子行 `('orchestration', heartbeat_at = 1970-01-01, epoch = 0, released_clean = 1)`。种子行无主、算 clean：从来没有持有者，也就没有在途工作。重放靠 `CREATE TABLE IF NOT EXISTS` 加 `INSERT OR IGNORE`，不会覆盖已有的行。种子行**只由迁移插入**：运行时发现行不见了直接报错，不补种子（见下「审阅修订」第 2 条）。
+
+**S4 用 V54，不改 V53。** 迁移只追加：dev 构建一旦跑过 V53，`schema_migrations` 里就记下了 53，之后再改 V53 的内容也不会重跑，补的列会悄悄缺失。另外 `launch_epoch` / `launch_started_at` 加在 `workflow_tasks` 上，和租约表没有关系，没有理由塞进同一条迁移。所以 §5.6 和 §8 S4 行已改成 V54。
+**S2 / S8：** S2 在 `db_follower.rs` 里加了 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`（尚未合入）。S8 让 daemon 申请租约时，必须把这个下限提到 **53**（租约表所在版本），见 §5.4「下限」。
+
+**实现**（core 不依赖 tauri，没有 `std::thread::spawn`）：
+- `cc-panes-core/src/models/orchestration_lease.rs`：
+  - 常量：`LEASE_HEARTBEAT_INTERVAL` = 10 秒，`LEASE_TTL` = 30 秒，`LEASE_CLOCK_SKEW` = 60 秒，`ORCHESTRATOR_PROTOCOL` = 1；
+  - `lease_vacancy(row, now)`：判断 Free / Expired / Live；
+  - `LeaseGrant::allows_exclusive_startup()`：只有「非续期、非过期接管、旧 `released_clean = 1`」才为真（§5.2）；
+  - `lease_fence_clause(epoch_param, owner_param)`：fence 子句，见下。
+- `cc-panes-core/src/repository/orchestration_lease_repo.rs`（`LeaseRepository`）：`try_acquire`、`heartbeat`、`release`、`holds`、`read`。调用方传入时钟，仓库在拿到连接、读完要判断的那一行之后才取时间，CAS 每次重试都重新取（审阅修订第 1 条）。
+- `cc-panes-core/src/services/orchestration_lease_service.rs`（`LeaseService`）：
+  - 固定一个持有者身份，时钟可注入；
+  - 在内存里缓存当前 `LeaseFence`；
+  - `tick()`：持有时心跳，没持有或刚丢时重新申请；
+  - `LeaseHeartbeat`：先立即 tick 一次，之后每 10 秒一次；每次 tick 在 blocking 线程池上跑；`first_attempt()` 等第一次申请结束；`stop_and_release()` 发停止信号、等循环结束（在途的 tick 跑完）再释放（审阅修订第 3、4 条）。
+  - `holds_fence(&LeaseFence)`：按调用方捕获的 epoch + owner 查库（审阅修订第 6 条）。
+- 桌面 `OS/lease.rs` + `lifecycle.rs`：
+  - 端口绑好、manifest 写好之后起租约任务，**不等待**，服务器立即 serve；只有驱动器经闸门等第一次申请结束（上限 10 秒），等待中收到 cancel 就不起驱动器（第二轮修订第 1 条）；
+  - 退出：cancel 或服务器结束任一触发，租约任务停心跳 → **unclean** 释放（`released_clean` 保持 0），返回带类型的结局；`start()` 在 runtime 结束前 join 它；退出路径没有同步等待（第二轮修订第 2 条）；
+  - 身份：`app_instance_id()`、`desktop`、pid、编排 `startedAt`；
+  - 仓库经 `LateServices.orchestration_lease` 取（`lib.rs` 里 manage 了 `Arc<LeaseRepository>`）。
+
+**与 §5.2 草案的差别：**
+- **申请不是单条 UPDATE。** §5.2 要求返回旧的 `released_clean`，但 `UPDATE … RETURNING` 只能返回新值。所以改成两步：
+  - 先读行；
+  - 再以 `epoch`、`owner_id`、`heartbeat_at` 三者都等于读到的值为条件做 CAS 更新（`epoch + 1`、`released_clean = 0`）；
+  - CAS 落空就重读，最多 4 次。
+  - 两个连接同时抢时，SQLite 把写串行化，输的一方影响 0 行。
+- **过期判断在 Rust 里做，不在 SQL 里比字符串。** 理由：`heartbeat_at` 可能是别的 RFC 3339 写法，也可能是垃圾值。写入一律用 UTC、固定微秒精度。
+- **时钟偏差：**
+  - 心跳超前当前时间 ≤ 60 秒：视为时钟回拨，仍算 Live；
+  - 超前更多，或无法解析：算 Expired。远未来的时间不会把租约钉死。
+  - 持有者的心跳和释放只看 `owner_id + epoch`，不看时间，所以时钟怎么跳，持有者都能续上。
+  - 时钟前跳超过 30 秒时，别人可以接管。旧持有者下一次心跳失败，丢掉 fence；它之后的写入被 fence 挡掉。
+- **释放清空全部持有者字段**（`owner_id`、`owner_kind`、`pid`、`started_at`），epoch 不变。同一持有者释放后再申请，拿到新的 epoch。
+- **申请放在端口之后，与服务并发；只有驱动器等它。** 所有提前 return 的路径都不持有租约。§3.3 要求「租约 → 排空 → 端口」，这个顺序由 S8 在交接协议里调整。
+
+**fence 子句（S4 直接用）：**
+- 用法：`… WHERE <原条件> AND {lease_fence_clause(i, j)}`，`?i` 绑定 `fence.epoch`，`?j` 绑定 `fence.owner_id`。
+- 生成的 SQL：`EXISTS (SELECT 1 FROM orchestration_leases WHERE name='orchestration' AND epoch=?i AND owner_id=?j)`。
+- 它只查归属，不查新鲜度。过期但没人接管的租约仍然属于原持有者；接管必然让 epoch +1。
+- 想先问一次再决定（S4 的前检 / 后检）：用 `LeaseService::holds_fence(&job.fence)`，传 job 捕获的 fence。它用的是同一个子句。`holds()` 只查当前缓存的 fence，缓存可能已经换成本进程更新的 epoch，不能用来验证旧 job。
+
+**`orchestrator.leaseEnforce`：**
+- 默认关。在 S1 里开和关都**不拦截任何东西**。
+- 唯一的区别：「租约在别人手里」的日志级别从 info 提到 warn。
+- 桌面拿不到租约（或者没 manage 仓库）时，照常起驱动器，照常用 `ExclusiveStartup`。
+- 日志里记下 `exclusive_startup_allowed`，供 S4 / S9 对照。
+- TS 类型加了 `leaseEnforce?`，没有设置界面。
+
+**测试**（首版，审阅修订另见下）：core 新增 25 个，桌面新增 3 个。
+- 申请 / 续期：
+  - 种子行；
+  - 首次申请（clean 交接）；
+  - Live 时拒绝他人；同一持有者续期，epoch 不变；
+  - 心跳让租约跨过 TTL 仍然 Live。
+- 过期接管：接管后，旧持有者的心跳、释放、`holds` 全部落空。
+- 释放：clean 释放；同一持有者释放后再申请拿到新 epoch；释放后旧 epoch 被 fence 挡掉。
+- epoch：跨 12 轮接管和释放，严格 +1。
+- 时钟：
+  - 边界用字面量钉住（29 / 30 秒、60 / 61 秒）；
+  - 回拨 50 秒仍 Live，持有者照常续期；
+  - 2099 年的心跳可以被接管；
+  - 前跳 5 分钟后被接管，旧持有者心跳失败；
+  - 垃圾时间戳按过期处理。
+- CAS：
+  - 读到的心跳已变 → 落空；
+  - 读到的 epoch 已变（同一时间戳又被申请、释放过一轮）→ 落空。
+- fence 子句：挡住伪造的 owner、旧 epoch、已释放的租约、同一持有者的旧 epoch。
+- V53 迁移：
+  - 用文件 DB 删表，回到 V52，重开后表和种子行都在；
+  - 持有中删掉 53 及以后的版本记录再重开，行逐字段不变，fence 仍然有效。
+- 并发：
+  - 两个 `LeaseService` 各开一条连接，打开同一个文件 DB，用 barrier 在 blocking 线程上同时申请：40 轮里每轮恰好一个赢（或者原持有者续期），另一个被拒；
+  - 另有 30 轮，每轮换新的持有者身份，epoch 每轮恰好 +1。
+- service：`tick` 的取得 → 续期 → 被接管 → 报 Lost → 重新取得；心跳失败立刻丢掉 fence；暂停时钟下心跳循环按 10 秒间隔续期。
+- 桌面：
+  - `start_desktop_lease` 第一个 tick 就取得租约，身份字段正确，`stop` 之后 clean 释放；
+  - 租约被别人持有时，`enforce` 开和关都不拦截，`stop` 不动别人的租约；
+  - 没 manage 仓库时返回 None。
+- `orchestrator_settings`：`leaseEnforce` 默认关，能往返序列化。
+- 既有测试 `migration_42_…` 的已应用版本列表补上了 53。
+
+**变异检查**（改坏 → 跑 core `orchestration_lease` + `db::tests`，或桌面 `lease::tests` → 还原），共 28 种，全部被抓住。其中 2 种第一轮**存活**，补了测试之后才被抓住：
+- M9：申请的 CAS 去掉 epoch 比较。原因：心跳时间戳比较几乎总能兜住。补了 `takeover_compares_the_epoch_it_read`。
+- M19：心跳失败后不清 fence。原因：`tick` 随后的申请会顺带清掉。补了 `failed_heartbeat_drops_the_fence`。
+
+其余 26 种（第一轮就被抓住）：
+- 过期判断：TTL 边界 `>=` 改成 `>`；去掉偏差上限；偏差从 60 秒改成 600 秒；无法解析的时间算 Live。
+- `allows_exclusive_startup`：不看是否过期接管。
+- fence 子句：去掉 epoch；去掉 owner。
+- 接管：去掉心跳 CAS；epoch 不 +1；不清 `released_clean`；Live 也接管；同一持有者走接管分支。
+- 心跳：不比 epoch。
+- 释放：不置 clean；不比 epoch；不清 owner。
+- 行被删后不补种子（审阅修订后此项改为 F2：补种子即被抓住）。
+- service：释放不清 fence；丢了租约不重新申请。
+- 心跳间隔改成 20 秒。
+- 种子行：`released_clean = 0`；没有种子行；重放用 `INSERT OR REPLACE`。
+- 桌面：`stop` 不释放；`startedAt` 写错；心跳任务不 tick。
+
+**门禁：**
+- clippy `-D warnings` 通过。
+- all-targets 报错集合与基线逐条相同：40 条，9 条 cc-panes、31 条 core，都是既有的。
+- fmt 通过。
+- golden 字节相同。
+- `cargo test -p cc-panes --lib`：1214 → 1217，含 REST 清单和扫描护栏。
+- core lib：2536 → 2561 通过，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
+
+**留给 S4：**
+- 新列走 **V54**。
+- `DispatchJob.lease_epoch` 取自 `LeaseService::fence()`。它是心跳 / 申请成功后的缓存，可能已经过时，所以真正的保证在 SQL 里：把 `lease_fence_clause` AND 进 claim、续期、结算、`bind_receipt`。
+- 前检 / 后检用 `holds_fence(&captured)`，不要用 `holds()`。
+- 现在 `LeaseService` 只活在 `lifecycle.rs` 的 `DesktopLease` 里，还没进 `AppState` / 驱动器。S4 要把它（或 `Arc<LeaseService>`）接进 `DurableWorkflowDispatcher` 和 `WorkflowService`。
+- `leaseEnforce` 打开时的语义由 S4 定义。建议：不持有租约就不起驱动器，fence 落空时按「结算落空」处理。
+- **S1 从不写 `released_clean = 1`。** 退出时驱动器只是 abort，并没有排空在途启动，所以桌面只做 unclean 释放。**clean 释放必须和排空一起由 S8 实现**：排空在途启动（§3.3）之后才允许 `release()`（clean）。在那之前，下一个持有者拿到的都是 `allows_exclusive_startup() = false`；桌面今天仍无条件用 `ExclusiveStartup`，这是 S1 刻意保留的现状，S4 / S9 按租约选恢复模式时要改。
+
+#### 审阅修订（Codex 审阅 `12c3fdde` 后）
+
+Codex 判定 `12c3fdde` 不可合入。下面逐条对应修改。每条都有一个测试，在 `12c3fdde` 的行为下会失败：用变异把 `12c3fdde` 的写法放回去，测试即失败。
+
+**必须修：**
+1. **延迟的竞争者会偷走健康的租约。**
+   - 原因：`now` 在拿数据库互斥之前就取好了，CAS 重试时也一直沿用。B 在 t=1 取时间，卡住；A 在 t=70 心跳；B 恢复后看到的心跳比 `now` 超前 69 秒，超出 60 秒偏差，按过期处理，于是接管。
+   - 修法：仓库改为接收时钟，在拿到连接、读完要判断的那一行之后才取时间，每次重试重新取。心跳和释放也是拿到连接之后才取时间。
+   - 测试：
+     - `a_delayed_contender_cannot_steal_a_freshly_renewed_lease`：文件 DB，两条连接；时钟钩子在 B 取时间的那一刻让 A 在另一条连接上心跳；
+     - `every_acquire_retry_samples_the_clock_again`：第一次 CAS 落空，重试时必须用新的时间。
+2. **运行时补种子会让 epoch 回到 0。**
+   - 原因：行被删后补种子，epoch 从 0 重来，下一个持有者又拿到 epoch 1，旧的 (A, 1) fence 重新有效。
+   - 修法：行缺失直接报错（fail closed），种子只由 V53 迁移插入。
+   - 测试：`a_deleted_row_fails_closed_instead_of_restarting_the_epoch`，替换原来认可这条不安全路径的 `a_deleted_row_is_reseeded`。
+
+**应该修：**
+3. **心跳阻塞 runtime。**
+   - 修法：`LeaseHeartbeat` 的每次 tick 走 `spawn_blocking`。循环先把在途的 tick 等完，再看停止信号；`stop_and_release` 发停止信号，等循环结束后才释放（释放也在 blocking 线程池上跑）。
+   - 测试：
+     - `a_slow_tick_does_not_block_the_runtime`：单线程 runtime，tick 被互斥卡住约 1 秒，50 毫秒的 sleep 仍按时完成；
+     - `stop_waits_for_an_in_flight_tick_before_releasing`：在途的 tick 是一次被互斥卡住的申请。若 stop 不等它，释放时手里没有租约，卡住的申请之后又会拿到租约。
+4. **租约只是排在驱动器之前，并没有在驱动器之前取得。**（第二轮修订第 1 条改为：不推迟 serve，只有驱动器等。）
+   - 修法：`start_desktop_lease` 改为 async，等第一次申请结束（成功、被拒、出错都算，上限 10 秒）才返回；`lifecycle.rs` 在它之后才 `spawn_workflow_driver`。
+   - 测试：
+     - `desktop_lease_is_acquired_before_start_returns_and_released_clean_on_stop`：返回之后、不让出执行，立即检查 fence 和行；
+     - `first_attempt_resolves_when_the_lease_is_held_elsewhere`：被拒也算一次申请结束。
+5. **正常退出不保证 clean 释放。**（第二轮作废：S1 不做 clean 释放，见第二轮修订第 2 条。下面的安全性说法是错的，保留原文只为留痕。）
+   - 修法：选「在退出路径上直接释放，有上限地等回执」。
+     - `spawn_release_on_cancel`：cancel 一到，不等 axum 优雅排空，abort 驱动器 → 停心跳 → 释放 → 发回执；
+     - `OrchestratorService::shutdown()` 发出 cancel 后，最多等 2 秒拿回执，超时打 warn（租约 30 秒后自然过期）；
+     - 没有租约时立即丢掉回执发送端，`shutdown()` 不必等；
+     - 服务器自己停下（没有 cancel）时，serve 返回后由 `LeaseShutdown::finish` 释放。
+   - ~~为什么安全：释放之前驱动器已被 abort，所以 clean 释放时本进程不再写编排表。~~ **这条不成立**：abort 只是取消驱动器的 future，已经发出的启动（会话可能已建、回执可能已写）没有被排空；axum 上还在排空的 MCP 请求（`dispatch_task` 等）也会继续写编排表。把这种状态标成 `released_clean = 1`，会让下一个持有者以 `ExclusiveStartup` 立即重派，可能重复启动。所以第二轮改成 unclean 释放。
+   - 测试：`cancel_releases_the_lease_and_acks_without_waiting_for_the_server`、`finish_releases_when_the_server_stops_without_cancel`、`no_lease_means_shutdown_does_not_wait`、`ack_wait_is_bounded`、`shutdown_waits_for_the_release_ack`（服务层：回执 200 毫秒后到，`shutdown()` 必须等到它）。
+6. **`holds()` 查的是当前缓存的 fence，对 S4 来说 epoch 不对。**
+   - 修法：新增 `holds_fence(&LeaseFence)`，按调用方捕获的 epoch 和 owner 查库。上面「fence 子句」和「留给 S4」已改成用它。
+   - 测试：`holds_fence_checks_the_captured_epoch_not_the_cached_one`，走 A/1 → B/2 → A/3 的序列，A/1 必须失败。
+7. **心跳返回 Err 时仍保留缓存的 fence。**
+   - 修法：心跳和申请只要不是明确成功，都丢掉 fence（fail closed）。下一次 tick 会以续期的方式拿回同一个 epoch。
+   - 测试：`a_heartbeat_or_acquire_error_drops_the_fence`。
+
+**变异检查**（做法同上）：新增 17 种，全部被抓住。
+- F1a：取时间放在拿连接之前，即 `12c3fdde` 的写法。
+- F1b：取时间放在第一次读之前，且只取一次。
+- F1c：重试时沿用第一次的时间。
+- F2：补种子，即 `12c3fdde` 的写法。
+- F3a：stop 用 abort，不等循环结束。
+- F3b：tick 直接在 runtime worker 上跑。被 `a_slow_tick_…` 抓住；`stop_waits_…` 在这个变异下会死锁，进程被手动杀掉。
+- F4a：start 不等第一次申请。
+- F4b：第一次申请的信号在 tick 之前就发出。
+- F5a：cancel 时不释放。
+- F5b：`shutdown` 不等回执。
+- F5c：cancel 时不 abort 驱动器。第一轮是挂住而不是失败，于是给测试里等驱动器的地方加了 5 秒上限，重跑后正常失败。
+- F5d：服务器自己停下时不释放。
+- F6：`holds_fence` 查缓存的 fence。
+- F7a：心跳 Err 保留 fence，即 `12c3fdde` 的写法。
+- F7b：申请 Err 保留 fence。
+- M19′：心跳落空（`Ok(false)`）保留 fence。
+- M26′：stop 不释放。
+- M28′：心跳任务不 tick。
+
+首版 28 种里，代码没变的 24 种在新代码上重跑，仍然全部被抓住。
+
+**门禁：**
+- clippy `-D warnings` 通过；all-targets 报错集合与基线逐条相同（40 条）；fmt 通过；golden 字节相同。
+- `cargo test -p cc-panes --lib`：1217 → 1222。
+- core lib：2561 → 2568 通过，外加已知的 `macos_privacy` 失败；`tests/it` 175 个通过。
+
+#### 第二轮审阅修订（Codex 审阅 `ea6deae4` 后）
+
+核心原语（第一轮 1、2、3、6、7）已确认修好。剩下的问题都在桌面生命周期的协调上。范围收窄：S1 保持行为中性，真正的排空和 clean 交接归 S8。本轮基于 `8e234719`（已合入 S5）。
+
+1. **不推迟对外服务。**
+   - 问题：上一版的顺序是 bind → manifest → mark_ready → 等租约（最多 10 秒）→ 驱动器 → 路由 → serve，而 CLI hook 的超时只有 750 毫秒。
+   - 修法：
+     - `start_desktop_lease` 改回同步，只起任务、不等待，服务器照常立即 serve；
+     - 驱动器经 `spawn_gated_driver` 闸门起：等第一次申请结束（上限 10 秒）；等待期间收到 cancel 就不起；起之前再看一次 cancel；
+     - 闸门关闭（`DriverGate::close`）后不会再起驱动器，已起的会被 abort。
+   - 测试：
+     - `serving_is_not_delayed_by_a_blocked_first_acquire`：用时钟钩子把第一次申请卡在数据库调用里，此时 HTTP 探针照样拿到 200，驱动器没起；放行后驱动器才起；
+     - `cancel_during_the_first_acquire_skips_the_driver`；
+     - `a_closed_gate_never_spawns_a_late_driver`；
+     - `closing_the_gate_aborts_a_running_driver`。
+2. **S1 不做 clean 释放。**
+   - 修法：
+     - 新增 `release_unclean`（仓库、服务）和 `LeaseHeartbeat::stop_and_release_unclean`：清掉持有者，`released_clean` 保持 0。
+     - 选它而不是「停心跳等过期」，因为重启快：行立即空出来，重启后的桌面第一次 tick 就能拿到，不用等 30 秒、也不会在这期间打「被别人持有」。桌面今天无条件用 `ExclusiveStartup`、`leaseEnforce` 默认关，这两点不受影响。
+     - 一个任务（`own_lease`）独占租约：cancel 或服务器结束（`DesktopLeaseRun::finish`）任一触发；先停心跳并等在途的 tick，再做 unclean 释放，上限 7 秒。
+     - 结局带类型：`LeaseExit::{Released, NotOwned, Failed, Timeout}`。只有 `Released` 记「released」。
+     - `start()` 在 serve 返回后 `finish()`，也就是在 runtime 结束前一定会 join 这个任务。
+     - 去掉了 `shutdown()` 里 2 秒的同步等待和回执通道。cancel 一到，租约任务就自己释放，不等 axum 排空；进程先退出就让租约 30 秒后过期，这是尽力而为。
+   - 第一轮第 5 条里「为什么安全」的说法是错的，已划掉并说明原因。clean 释放必须和排空一起做，列为 S8 的要求（见上面「留给 S4」最后一条）。
+   - 测试：
+     - `cancel_alone_releases_before_the_server_stops`；
+     - `server_completion_alone_releases_unclean`；
+     - `cancel_racing_server_completion_with_a_blocked_heartbeat`：心跳卡在数据库调用里时，cancel 和服务器结束同时触发；只释放一次，epoch 不变，结局 `Released`；
+     - `a_failed_release_reports_failed`：表被改名，结局 `Failed`；
+     - `a_lease_held_elsewhere_reports_not_owned`：别人持有时驱动器照起，结局 `NotOwned`；
+     - `a_stuck_release_reports_timeout`；
+     - core：`unclean_release_frees_the_lease_without_claiming_a_drain`。
+3. **测试的写法。**
+   - 交错全部用显式钩子强制：时钟钩子把指定的那次数据库调用卡住，并通过通道通知「已进入」。
+   - 所有等待都有上限（5 秒），没有 sleep，不会挂住。
+   - 连跑 40 次没有失败。`a_closed_gate_…` 第一次连跑时失败过一次：被 abort 的等待者已经丢掉了接收端，导致 `send` 返回 Err。已改为忽略 `send` 的结果。
+
+**变异检查**：14 种，全部被抓住，没有一种挂住（每种上限 120 秒）。
+- G1：闸门等待时不看 cancel。被 `cancel_during_the_first_acquire_…` 抓住，即「cancel 后不起驱动器」。
+- G2：闸门不等第一次申请。
+- G3：闸门不看 Closed。
+- G4：close 不 abort 驱动器。
+- G5：退出写 `released_clean = 1`。
+- G6：NotOwned 报成 Released。
+- G7：Failed 报成 Released。
+- G8：释放不设上限。
+- G9：租约任务不响应 cancel。
+- G10：租约任务不响应服务器结束。
+- G11：start 内联同步申请。被 HTTP 探针测试抓住。
+- G12：stop 不等在途的 tick。
+- C1：`release_unclean` 写 clean。
+- C2：`release_unclean` 不比 epoch。
+
+**门禁：**
+- clippy `-D warnings` 通过。
+- all-targets 报错集合与基线逐条相同（40 条）。第一次跑多出 2 条：测试专用的 `service` 字段和方法没人用，删掉后恢复。
+- fmt 通过；golden 字节相同。
+- `cargo test -p cc-panes --lib`：1205 → 1208。
+- core lib：2599 → 2600 通过，外加已知的 `macos_privacy` 失败；`tests/it` 175 个通过。
+
+#### 第三轮审阅修订（Codex 审阅 `c11c9f93` 后，只改测试）
+
+Codex 没有发现生产代码需要修改。唯一的阻断是一个复现出来的测试抖动。
+- **`closing_the_gate_aborts_a_running_driver` 抖动**：
+  - 原因：`gate.settled()` 只说明闸门的等待者结束了，不说明驱动器已经被 poll 过。`close()` 可能在 `DropSignal` 构造之前就 abort 了驱动器，`done_tx` 于是被直接丢掉，没有发送。
+  - 修法：驱动器构造好守卫后立即发一次启动握手，测试收到握手（有上限）之后才 `close()`。
+- **两个 core 测试不再依赖调度：**
+  - `stop_waits_for_an_in_flight_tick_before_releasing`：去掉 150 毫秒的 sleep 和不设上限的 recv。改用与桌面测试相同的时钟钩子，把第一次申请停在「已读到空闲行、尚未写入」的位置，并通过通道通知。然后：
+    - 在 300 毫秒的有界窗口内确认 stop 没有结束（正确实现下不可能结束）；
+    - 放行后 stop 返回 `Ok(true)`，行已空出，没有被重新申请。
+  - `a_slow_tick_does_not_block_the_runtime`：去掉真实的 1 秒 sleep 和 600 毫秒的断言。在单线程 runtime 上用钩子停住 tick，另起一个任务并等它跑完，同时断言 tick 仍停在钩子里（`is_parked()`）。如果 tick 内联在唯一的 runtime 线程上，那个任务只能在钩子超时之后才跑，那时 `is_parked()` 已经是 false。
+  - 剩下的 `tokio::time::sleep` 只在 `start_paused` 的测试里，用的是虚拟时间，结果是确定的。
+- **连跑**（直接跑测试二进制）：
+  - 桌面 `lease::tests` 共 11 个，200 次 0 失败；
+  - core 中改写的 2 个加上 `heartbeat_loop_renews_every_interval`，200 次 0 失败；
+  - core `orchestration_lease` 整组，30 次 0 失败。
+- **变异**：三种都被抓住，没有挂住。
+  - stop 不等在途的 tick → `stop_waits_…`；
+  - tick 内联在 runtime 上 → `a_slow_tick_…`；
+  - close 不 abort 驱动器 → `closing_the_gate_…`。
+- **门禁**：
+  - clippy `-D warnings`、all-targets 报错集合（与基线相同的 40 条）、fmt、golden 全部通过。
+  - `cargo test -p cc-panes --lib` 1182 个通过（合入 S6 第一片之后的数；本轮没有增减测试）。
+  - core lib 2600 个通过，外加已知的 `macos_privacy` 失败。
+  - `tests/it` 175 个通过。整套第一次跑时 `task_verification::timeout_preserves_output_and_kills_descendants` 因机器负载超过 8 秒上限失败了一次，与租约无关；单独重跑 3 次、整套重跑 1 次都通过。
+### 8.2 S7 记录
+
+分支 `feat/rb-s7-control-proto`，基于 `dev/v0.13.10` @ `374cdd09`，实现提交 `a5b99458`。门禁：`cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-api -p cc-panes-daemon -- -D warnings` 干净；`--all-targets --keep-going` 的错误集与基线相同（40 条，均为既有，按「文件 + 消息」比对，行号随编辑漂移）；`cargo fmt --all --check`；`mcp_tool_catalog.golden.json` 与基线字节相同；四个 crate 全部测试，只有既知的 `macos_privacy::spawned_child_inherits_our_responsibility` 失败。
+
+**协议 v1（`cc-panes-api/src/control/`）**
+
+| 方向 | `type` | 字段 | 说明 |
+|---|---|---|---|
+| W→D | `uiProviderHello` | `protocol`、`instanceId`、`capabilities`、`orchestratorProtocol`、`appVersion`、`bridgeEndpoint?` | 除 `protocol` / `instanceId` 外都可缺省 |
+| D→W | `uiProviderWelcome` | `protocol`、`accepted`、`primary`、`host`（`daemon`/`desktop`/`none`）、`leaseEpoch?`、`capabilities`、`reason?` | 缺 `ui_provider_v1` 或 `protocol = 0` 时 `accepted = false` 并注销该连接；welcome 入不了队时 hello 不生效并关连接 |
+| D→W | `uiCall` | `callId`、`tool`、`surface`（`core`/`full`）、`args`、`callerLaunchId?`、`deadlineMs` | 走定向队列；`deadlineMs` 是**写出时的剩余预算**，已撤销 / 已过期的不写出 |
+| W→D | `uiResult` | `callId`、`ok`、`text?`、`error? {code, message, retryable}` | 只认发起连接的回执，迟到的丢 |
+| D→W | `uiCancel` | `callId`、`reason`（`timeout`/`clientCancelled`/`hostChanged`） | 只为已写出的调用发；走独立的优先通道，容量 = 在途上限，必然入得了队 |
+| W→D | `uiBusy` | `callId`、`reason?` | → `DESKTOP_NOT_READY` |
+| D→W | `orchestratorEvent` | `event`、`payload` | 走广播、可丢，快照兜底；桌面只转发 §4.4 白名单里的事件名 |
+| W→D | `launchAck` | `sessionId`、`tabId?` | 只认 primary，出 outbox |
+
+- 能力常量：`ui_provider_v1`、`workflow_lease_v1`、`orchestrator_event_v1`；协议号 `CONTROL_PROTOCOL_VERSION = ORCHESTRATOR_PROTOCOL_VERSION = 1`。
+- 错误码：`DESKTOP_NOT_RUNNING`、`DESKTOP_NOT_READY`、`DESKTOP_BUSY`（这三个 `retryable = true`）、`DESKTOP_DISCONNECTED`、`UI_CALL_TIMEOUT`、`UI_TOOL_FAILED`。`UiError::tool_error_text(tool)` 给出 §4.2 的 `isError` 文本。
+- 解析：`ControlUplink::parse` / `ControlDownlink::parse` 先读 `type`；不属于本协议 → `Ok(None)`，交给原有解析器；属于本协议但字段坏了 → `Err`（留痕，不当成「不是我的」）。没有给 `ControlInboundMessage` / `DaemonControlMessage` 加任何变体，旧解析器即旧对端的行为。
+- 快照：`GET /api/orchestrator/snapshot` → `{protocol, host {role, epoch?, port?, lifecycle}, workflows [{id, updatedAt}], pendingLaunches [{sessionId, payload}], pendingNotifications [{dedupeKey, title, body?, count, lastAtMs}]}`，列表都可缺省。路径常量在 core `daemon_client::ORCHESTRATOR_SNAPSHOT_PATH`，api 重导出。
+- 金样：`cc-panes-api/testdata/control_v1/*.json`（每种消息至少一份，`uiResult` 成功 / 失败各一份，外加快照）。`fixtures` feature 把它们暴露给 daemon 与桌面的 dev-dependency，双侧用同一份字节。改协议时 `CC_PANES_BLESS_CONTROL_GOLDEN=1` 重写，再在评审里看 diff。
+
+**daemon**
+- `ui_provider.rs`：`UiProviderRegistry` + `DirectedQueue`（每条 control 连接一条 `mpsc(64)`，在 `handle_control_ws` 的 select 里和广播并列排空）。`call()`：没有 primary → `DESKTOP_NOT_RUNNING`；`try_send` 满 → 立刻 `DESKTOP_BUSY`，不入队、不登记 pending、不会晚到；`deadline + 2s` 超时 → 发 `uiCancel{timeout}`、返回 `UI_CALL_TIMEOUT`；调用方 drop future → drop guard 发 `uiCancel{clientCancelled}`；连接断开 → 绑在它上面的 pending 全部 `DESKTOP_DISCONNECTED`。welcome 在注册锁内入队，一定排在该连接的任何 `uiCall` 之前。
+- 选主（§4.3）：primary = `hello_seq` 最大的已接受连接；重发 hello 刷新顺位；断开后自动顺延；在途调用不迁移；`kind != desktop` 的连接发 hello 被忽略。
+- `orchestrator_control.rs`：`OrchestratorControl { providers, outbox, host }`、`LaunchOutbox`（内存、按 `sessionId` 覆盖、`launchAck` 或会话退出时移除）、快照路由。宿主状态恒为 `none` / `stopped`、`workflows` 为空——S8 填。
+- `ControlEventEmitter`（`control_notifier.rs`）：core `EventEmitter` → `WsEmitter::publish_orchestrator_event`，绕开 `emit` 的 sessionId 守卫。S8 / S9 才装到宿主服务上。
+- `call()`、`outbox().push()` 在生产二进制里还没有调用方（S8 的 `call_tool` 拦截点、S9 的 `announce_launch`），用 `cfg_attr(not(test), allow(dead_code))` 标出，与 `ws_emitter.rs` 的既有做法一致。
+
+**桌面**
+- 设置 `orchestrator.host`：`"desktop"`（默认）| `"auto"`，其他值由 `merge_missing_defaults` 修回 `desktop`。环境变量 `CC_PANES_ORCHESTRATOR_HOST` 覆盖留给 S8（§8 S8 行）。前端类型 `web/types/settings.ts` 没加字段：文件正好在 500 行棘轮上限，而本步没有 UI。
+- `services/ui_provider_link.rs`（不依赖 tauri）：`UiProviderSession` 把下行变成动作（`Emit` / `PullSnapshot`），在 tokio 任务里执行 `uiCall`（自带 `deadlineMs` 超时 → `uiResult{UI_CALL_TIMEOUT}`），`uiCancel` 与断线都 `abort` 任务且不回传结果，重复 `callId` 只执行一次。
+- 工具分发经 `UiToolDispatcher` 端口。**本步没有接真实的 (b) 工具**：`McpToolHandler::call_tool` 需要 rmcp 的 `RequestContext`（带 peer），桌面侧要么起进程内 MCP 回环、要么按名字直调 `#[tool]` 方法，两种都要动 `orchestrator_service/mcp`，而 S6 正把它搬进 `cc-panes-orchestrator`。默认 `UnwiredUiToolDispatcher` 对每个调用回 `uiBusy`（→ `DESKTOP_NOT_READY`，可重试），不会假装成功；S8 在组合根调 `set_ui_tool_dispatcher`。
+- `terminal_daemon_control_link.rs`：每次连上时，只有 `orchestrator.host != desktop` 才建会话、发 hello（在 hidden / sharedMcpUrls 补发之后）；开关关闭时本协议的下行直接落到旧解析器（即被忽略），行为与旧桌面相同。welcome 被接受后在阻塞池里拉一次快照：每个工作流发一次本地 `workflow-changed {id}`，每个待播报启动发一次 `orchestrator-launch-task`（原 payload）。`orchestratorEvent` 按原事件名、原 payload `app.emit`，受 WebView 门禁约束。hello 不声明 `workflow_lease_v1`（S1 的租约语义落地前声明它，daemon 会以为可以驱动）。`launchAck` 的发送函数已备好，前端建完标签后的回执接线随 S9。
+
+**没有登记进 `boundary_events.rs`**：那张表管的是终端 daemon 的事件族，TS 镜像（`daemonEventContract.ts`）与扫源测试按 `ControlInboundMessage` / `DaemonControlMessage` 的变体核对。协议 v1 另有自己的契约：api 的金样测试要求每个 `TYPES` 都有金样，daemon 测试要求每份上行金样都被协议处理器消费（不落到旧解析器），桌面测试要求每份下行金样都被会话处理。
+
+**测试**（基线 → 本步）：cc-panes-api 3 → 15；cc-panes-daemon 99 → 126；cc-panes-core 2748 → 2750（+1 设置、+1 快照客户端）；cc-panes lib 1197 → 1214。
+- 契约：金样逐字节等于 Rust 规范值并能解析回同一个值、序列化后再解析不变、上下行不串、关键键名单独钉住；最小 hello / 新版 hello（多字段、未知能力）/ 未知枚举值 / 旧 daemon 的残缺快照都按降级解析。
+- 旧对端：daemon `legacy_inbound_parser_ignores_every_protocol_v1_uplink`（每份上行金样在旧 `ControlInboundMessage` 里都是 `Unknown`）；桌面 `legacy_parser_ignores_every_protocol_v1_downlink`（每份下行金样在旧 `parse_control_event` 里都是 `None`）。
+- 超时 / 取消 / 忙：daemon 侧 `timeout_returns_ui_call_timeout_and_cancels_on_the_desktop`（等满 deadline + 宽限）、`dropping_the_call_future_sends_client_cancelled`、`completed_call_does_not_send_a_cancel`、`full_queue_returns_desktop_busy_without_dropping_anything`（已入队的仍在且有序，被拒的从未入队，排空后恢复）、`busy_reply_is_desktop_not_ready`、`closed_queue_is_desktop_disconnected`；桌面侧 deadline、取消（分发 future 被 drop、无结果）、未就绪、未接线分发、断线中止。
+- 多窗口 / 多实例：`multi_instance_picks_exactly_one_primary_by_latest_hello`（调用只到 primary、非属主回执无效、primary 断开时在途调用 `DESKTOP_DISCONNECTED` 且不迁移、顺延后可用）、`re_hello_makes_an_instance_primary_again`、web 连接的 hello 不注册（单元 + 真实 WS）、`launchAck` 只认 primary。
+- 重连 + 快照：真实监听 + tokio-tungstenite 的 `reconnect_fails_in_flight_calls_and_snapshot_survives_until_acked`（断线 → 在途调用 `DESKTOP_DISCONNECTED` → 注销 → 重连 hello 重新成为 primary → 快照仍带断线期间的启动 → primary `launchAck` 后出队）；桌面侧 `reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again`、`snapshot_replays_workflows_and_pending_launches_as_local_events`；core 快照客户端（带 token、404 → `None`、401 → 错误）。
+
+**变异检查**（每次只改一处，跑对应 crate 的测试后还原）：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| api `ControlUplink::parse` 不再按 `TYPES` 过滤（认领旧消息） | `legacy_and_unrelated_messages_are_not_claimed`、`every_golden_round_trips_through_parse` |
+| `DESKTOP_BUSY` 不再 retryable | `retryable_flag_follows_the_error_code` |
+| `callerLaunchId` 线上改名 | `golden_fixtures_match_canonical_values`、`every_golden_round_trips_through_parse` |
+| `UiCancelReason` 去掉 `#[serde(other)]` | `unknown_enum_values_from_newer_peers_degrade` |
+| primary 改成最早 hello | `multi_instance_picks_exactly_one_primary_by_latest_hello`、`re_hello_makes_an_instance_primary_again`、`launch_ack_only_counts_from_the_primary` |
+| 队列满时不报 BUSY（入不了队也登记 pending 干等） | `full_queue_returns_desktop_busy_without_dropping_anything` |
+| drop guard 不发 `uiCancel{clientCancelled}` | `dropping_the_call_future_sends_client_cancelled` |
+| 超时不发 `uiCancel{timeout}` | `timeout_returns_ui_call_timeout_and_cancels_on_the_desktop` |
+| 去掉 2 秒宽限 | 同上（断言等满 deadline + 宽限） |
+| 接受非属主连接的 `uiResult` | `multi_instance_picks_exactly_one_primary_by_latest_hello` |
+| `uiBusy` 映射成 `UI_TOOL_FAILED` | `busy_reply_is_desktop_not_ready` |
+| web 连接的 hello 也注册 | `hello_on_a_web_connection_is_ignored`、WS `hello_on_a_web_connection_gets_no_welcome` |
+| `launchAck` 不查 primary | `launch_ack_only_counts_from_the_primary` |
+| outbox 重复放入时追加而不是覆盖 | `outbox_keeps_order_replaces_in_place_and_removes` |
+| 快照不带 outbox | `snapshot_reflects_host_state_and_outbox`、WS 重连测试 |
+| `handle_control_ws` 退出时不注销连接 | WS `reconnect_fails_in_flight_calls_and_snapshot_survives_until_acked` |
+| `handle_control_ws` 不走协议处理器 | WS 重连测试、`desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket` |
+| `ControlEventEmitter` 什么也不发 | `orchestrator_events_reach_control_subscribers_without_a_session_id` |
+| 非法 `host` 不修回 `desktop` | `orchestrator_host_round_trips_and_invalid_values_fall_back_to_desktop` |
+| 默认 `host` 改成 `auto` | 同上 + `missing_fields_fall_back_to_defaults` |
+| 快照客户端把 404 当错误 | `orchestrator_snapshot_is_fetched_with_auth_and_absent_on_legacy_daemons` |
+| 快照客户端不带 token | 同上 |
+| 桌面无视 `host` 设置总发 hello | `hello_is_gated_by_orchestrator_host_setting` |
+| 桌面声明 `workflow_lease_v1` | `hello_declares_only_implemented_capabilities` |
+| `uiCancel` 只摘表不 abort | `cancel_aborts_the_call_and_suppresses_its_result` |
+| 会话 drop 时不 abort | `dropping_the_session_aborts_in_flight_calls` |
+| 重复 `callId` 执行两次 | `duplicate_call_ids_are_dispatched_once` |
+| 被拒的 welcome 也拉快照 | `rejected_welcome_does_not_pull_a_snapshot` |
+| 快照补播丢掉待播报启动 | `snapshot_replays_workflows_and_pending_launches_as_local_events`、`reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again` |
+| 未就绪回成 `uiResult` 失败 | `not_ready_answers_ui_busy`、`unwired_dispatcher_answers_busy_not_success` |
+| 桌面 deadline 到期什么也不回 | `desktop_deadline_gives_up_with_ui_call_timeout` |
+
+共 34 个变异：30 个直接被杀死；1 个（outbox 去掉 `return`）编译不过，改写成「查找永不命中」后被 `outbox_keeps_order_replaces_in_place_and_removes` 杀死（两者都计入上表，共 31 行）；3 个存活，逐个核对后都是等价变异：
+- `welcome.primary` 写成 `accepted`：被接受的 hello 一定拿到最大的 `hello_seq`，所以那一刻它必然是 primary，两者恒等。
+- 断线时不显式发 `DESKTOP_DISCONNECTED`：`PendingCall` 被移除后 reply 发送端一起 drop，`call()` 走 `RecvError` 分支，返回的错误码和文案完全相同。显式发送保留，只为可读性。
+- 桌面任务在「已被取消」时仍发结果：取消路径本身会 `abort` 任务，这个检查只在「分发刚好完成、还没摘表」的竞态窗口里起作用，单元测试无法稳定构造。
+- 另有一处没有单元测试覆盖：control link 里 `ui_provider_enabled(&app_handle)` 的接线本身（需要 `AppHandle`）。判定函数 `ui_provider_link::ui_provider_enabled` 有测试（T1），接线是一行 `.then(..)`。
+
+**拿不准、需要审阅者留意的：**
+- `orchestratorEvent` 的 payload 是 `serde_json::Value`，转发后对象键按字母序（`Value` 默认不保序），不是 §4.4 说的「原 payload 字节」。前端按字段读，不受影响；真要逐字节，需要开 serde_json 的 `raw_value` 并放弃 tag 枚举。
+- primary 切换时不会给被降级的连接补发 welcome（`primary=false`）；桌面目前不依赖这个字段做决定。S8 若需要，可以在 `register` 里给其余 provider 推一条更新。
+- `/api/daemon/status` 没加 `capabilities`：S7 的 daemon 不能当宿主，不应声明 `orchestrator_host_v1`。桌面靠「发了 hello 没收到 welcome」识别旧 daemon，不需要提前探测。
+- 设置改动在 control link 下次（重）连时生效，不会热切换。
+
+#### 评审修复（第二轮）
+
+Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空操作（dev 仍在 `374cdd09`，分支已包含）。下面每一项都带「没有修复就失败」的测试，并做了变异检查。上文描述与此处冲突时以此处为准。
+
+**必修 1：超时 / 取消后的调用仍可能被执行。** 原来 `call()` 超时或被 drop 时只摘 pending、`try_push` 一个 `uiCancel`；队列满时取消丢了，原 `uiCall` 仍在队里，桌面收到后又起算一整段 `deadlineMs`。现在：
+- 定向队列分两条通道：普通帧 `Outbound::{Text, Call{call, expires_at}}`（容量 64），`uiCancel` 走独立优先通道。写端 `DirectedReceiver::next(&registry)` 用 `biased` select 先排空取消。
+- `uiCall` 在**出队时**才序列化：`prepare_call` 查 pending 还在、属于本连接、未过期，才标 `sent = true`，并把 `deadlineMs` 改写成此刻剩余预算（至少 1ms）。已撤销或已过期的调用被压下，永不写出。采用的是剩余预算方案，不是 epoch 毫秒，因为不依赖两侧时钟。
+- `cancel()` 只为 `sent` 的调用发 `uiCancel`。没写出的不用发（写端会压下）。
+- 取消必然入队：每个 provider 有在途上限 `MAX_IN_FLIGHT_PER_PROVIDER = 32`，计入「pending 调用 + 已入取消通道、未写出的 `uiCancel`」；取消通道容量也是 32；写端写出一条取消就 `cancel_written` 归还名额。
+- 测试：
+  - `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`：满队列里一个超时、一个被 drop，排空后只有 welcome，也没有多余的 `uiCancel`。
+  - `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue`。
+  - `deadline_is_rewritten_to_the_remaining_budget_at_send_time`。
+  - `call_that_expired_in_the_queue_is_suppressed`。
+
+**建议 2：在途上限。** 见上。`in_flight_limit_bounds_outstanding_calls_per_provider` 覆盖三点：超限返回 `DESKTOP_BUSY`；未写出的取消占名额；写出后名额归还。
+
+**建议 3：桌面重复投递。** `UiProviderSession` 用 `CallTable{running, finished(LRU 1024)}`。完成或取消（包括取消先于调用到达）都记入历史，`seen()` 命中就忽略。测试：`duplicate_arriving_after_completion_is_not_executed_again`、`call_arriving_after_its_cancel_is_not_executed`、`finished_call_history_is_bounded`。
+
+**建议 4：登记以 welcome 入队为条件。** `register` 先在锁内推 welcome，入队成功才登记。失败时：
+- 撤掉该连接原有登记（primary 回落到别的连接，在途调用 `DESKTOP_DISCONNECTED`）；
+- 返回 `WelcomeNotQueued`；
+- `handle_text` 返回 `UplinkOutcome::Close`，`handle_control_ws` 断开连接，桌面重连后重新 hello。
+
+测试：`re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection`。
+
+**建议 5：快照补播围栏。** 每次 welcome 发出的 `PullSnapshot` 都带一张 `SnapshotTicket`；会话 drop（断线）时作废全部票。补播在 `ticket.apply_if_current` 内、持围栏锁执行。测试：
+- `snapshot_responses_completing_out_of_order_apply_only_the_newest`；
+- `snapshot_arriving_after_disconnect_is_dropped`。
+
+**建议 6：补播不抢焦点。**
+- 桌面给快照里的待播报启动加 `replayed: true`。
+- 前端 `isQuietLaunch`（`silent` 或 `replayed`）的启动遵守以下规则：
+  - 不切布局、不切视图、不弹落位提示；
+  - 重复启动不 `selectTab`；
+  - 落位经 `placeWithoutFocus` 执行：前后记下并恢复各布局面板的 `activeTabId` 与活动面板。原来空着的面板保持新标签激活，新分出的面板不受影响。
+- 新文件 `web/hooks/orchestratorLaunchFocus.ts`，`useOrchestratorListener.ts` 由 413 行增至 419 行（棘轮 471）。
+- vitest：
+  - `replayed 启动落位但不改当前面板的选中标签`；
+  - `placement=silent 分屏落位也不移动活动面板与选中`；
+  - `replayed 的重复启动不把已存在的标签切到前台`。
+
+**建议 7：每份快照一次对齐。** 快照补播改为恰好一次 `workflow-changed {id: null, source: "snapshot", workflowIds}`，空快照也发。前端收到任何 `workflow-changed` 都整表重查，所以断线期间删掉的工作流也会被清掉。测试：`snapshot_reconciles_workflows_once_and_marks_replayed_launches`、`empty_snapshot_still_reconciles_the_workflow_table`。
+
+**建议 8：事件名白名单。** 桌面只转发 `FORWARDED_EVENTS`：`workflow-changed`、`orchestrator-launch-task`、`task-binding-changed`、`orchestration-pipe-event`、`history-updated`、`plan-recorded`。其他事件名 warn 后丢弃，比如往返查询类的 `orchestrator-query-panes` 和确认框 `orchestrator-confirm-gh-merge`。测试：`orchestrator_events_outside_the_allowlist_are_dropped`、`forwarded_event_names_match_their_owners`。
+
+**测试数**（上一轮 → 本轮）：cc-panes-api 15 → 15；cc-panes-daemon 126 → 133；cc-panes-core 2750 → 2750（仍只有既知的 `macos_privacy` 失败）；cc-panes lib 1214 → 1222；前端 `useOrchestratorListener.test.tsx` +3（全量 vitest 923 个文件、8023 个通过）。门禁同上一轮：clippy `-D warnings` 干净、all-targets 错误集仍是基线 40 条、fmt、MCP 金样字节不变、`tsc --noEmit` 干净。
+
+**变异检查（本轮 27 个，26 个被杀死）：**
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| 写端照发已撤销的调用 | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted` |
+| 写端照发队列里已过期的调用 | `call_that_expired_in_the_queue_is_suppressed` |
+| `deadlineMs` 不改写成剩余预算 | `deadline_is_rewritten_to_the_remaining_budget_at_send_time` |
+| 不标 `sent`（已写出的调用不发取消） | 超时 / drop 取消测试、`cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 没写出的调用也发 `uiCancel` | `withdrawn_calls_stuck_in_a_saturated_queue_are_never_transmitted`、`call_that_expired_in_the_queue_is_suppressed` |
+| 取消改走可满的普通队列 | `cancel_of_a_sent_call_is_delivered_ahead_of_a_saturated_queue` |
+| 去掉在途上限 | `in_flight_limit_bounds_outstanding_calls_per_provider` |
+| 未写出的取消不占名额 | 同上 |
+| 写出取消后不归还名额 | 同上 |
+| welcome 入不了队仍登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters`、`hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 失败的重发 hello 保留旧登记 | `re_hello_against_a_saturated_queue_rolls_back_and_deregisters` |
+| welcome 失败不要求关连接 | `hello_whose_welcome_cannot_be_queued_closes_the_connection` |
+| 桌面忽略已完成历史 | `duplicate_arriving_after_completion_is_not_executed_again` |
+| 取消先到时不记历史 | `call_arriving_after_its_cancel_is_not_executed` |
+| 历史不淘汰 | `finished_call_history_is_bounded` |
+| 围栏永不拒绝 | `snapshot_responses_completing_out_of_order_apply_only_the_newest`、`snapshot_arriving_after_disconnect_is_dropped` |
+| 断线不作废票 | `snapshot_arriving_after_disconnect_is_dropped` |
+| 新拉取不取代旧票 | `snapshot_responses_completing_out_of_order_apply_only_the_newest` |
+| 白名单关闭 | `orchestrator_events_outside_the_allowlist_are_dropped` |
+| 空快照不对齐 | `empty_snapshot_still_reconciles_the_workflow_table` |
+| 补播启动不带 `replayed` | `snapshot_reconciles_workflows_once_and_marks_replayed_launches` |
+| 重复的补播启动仍 `selectTab` | vitest「replayed 的重复启动不把已存在的标签切到前台」 |
+| 安静启动不经 `placeWithoutFocus` | vitest「replayed 启动落位…」「placement=silent 分屏落位…」 |
+| `isQuietLaunch` 不认 `replayed` | vitest「replayed 启动落位…」 |
+| 不恢复活动面板 | vitest「placement=silent 分屏落位…」 |
+| 不恢复面板选中标签 | vitest「replayed 启动落位…」 |
+
+存活 1 个：`handle_control_ws` 收到 `UplinkOutcome::Close` 时 `continue` 而不是 `break`。真实 WS 测试里写端一直在排空定向队列，构造不出「welcome 入不了队」。判定逻辑（返回 `Close`、撤销登记）由上面的单元测试锁住，服务器循环里只剩一行 `=> break`。
+
 ---
+
+#### 第二轮 Codex 复审（2026-12-14，MERGEABLE）
+
+- 原 must-fix（排队中已撤回 / 超时的调用仍被发出）确认修复；取消通道名额无泄漏（pending 移除与取消计数同锁，断线清零）。
+- **S8 前必须解决（should-fix）**：出队后超时竞态。剩 100 ms 的调用已序列化，随后 socket 写或桌面端读卡住 3 s；daemon 在 2 s 宽限后向调用方报超时，桌面端之后先收到 `uiCall` 再收到 `uiCancel`，仍会以新的 100 ms 预算执行。相对截止时间解决了时钟偏差，但解决不了传输延迟。今天不可达：生产中没有 daemon 调用方，`host=auto` 时桌面端 dispatcher 也返回 `uiBusy`。S8 需要的保证可选：桌面端执行前的确认握手，或调用方以「可能已执行」处理超时（幂等 / 结果对账）。
+- 已完成 id 表是 FIFO 而非 LRU；淘汰后理论上可重放旧的已取消 id，但当前 daemon id 唯一、不重试、连接有序，不可达。S8 若引入重试须改为带代际的去重。
 
 ## 9. 已拍板的问题
 

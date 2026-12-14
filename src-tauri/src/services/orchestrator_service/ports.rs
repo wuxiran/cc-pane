@@ -446,6 +446,8 @@ pub(crate) struct LateServices {
     pub(crate) mcp_hub: Late<cc_panes_core::services::McpHubService>,
     /// 工作台（docs/118）：hook 喂 prompt / clear / transcript，MCP 读写任务。
     pub(crate) workbench: Late<cc_panes_core::services::WorkbenchService>,
+    /// 编排宿主租约仓库（docs/123 §5.2，S1）：`start()` 用它申请并心跳租约。
+    pub(crate) orchestration_lease: Late<cc_panes_core::repository::LeaseRepository>,
 }
 
 impl LateServices {
@@ -465,6 +467,7 @@ impl LateServices {
             session_index: Late::from_tauri(app),
             mcp_hub: Late::from_tauri(app),
             workbench: Late::from_tauri(app),
+            orchestration_lease: Late::from_tauri(app),
         }
     }
 }

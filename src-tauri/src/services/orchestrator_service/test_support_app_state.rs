@@ -195,6 +195,7 @@ pub(super) fn empty_late_services() -> ports::LateServices {
         session_index: ports::Late::new(|| None),
         mcp_hub: ports::Late::new(|| None),
         workbench: ports::Late::new(|| None),
+        orchestration_lease: ports::Late::new(|| None),
     }
 }
 

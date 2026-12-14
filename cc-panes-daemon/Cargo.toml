@@ -10,6 +10,7 @@ edition = "2021"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
+cc-panes-api = { path = "../cc-panes-api" }
 cc-panes-core = { path = "../cc-panes-core" }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
@@ -23,5 +24,7 @@ futures-util = "0.3"
 parking_lot = "0.12"
 
 [dev-dependencies]
+cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }
+tokio-tungstenite = "0.27"
 tower = "0.5"
 tempfile = "3"
