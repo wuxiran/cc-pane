@@ -288,7 +288,8 @@ pub use user_skill_service::{
 pub use wallpaper_service::{WallpaperFileInfo, WallpaperService};
 pub use workflow_service::{
     claim_age, claim_recovery, observe_binding, AdvanceOutcome, ClaimAge, ClaimRecovery,
-    DispatchJob, WorkflowService, CLAIM_CLOCK_SKEW, STALE_CLAIM_AGE, WORKFLOW_TASK_METADATA_KEY,
+    DispatchJob, RecoveryMode, RecoveryReport, WorkflowService, CLAIM_CLOCK_SKEW, STALE_CLAIM_AGE,
+    WORKFLOW_TASK_METADATA_KEY,
 };
 pub use workspace_health::{check_project_paths, classify_path, PathStatusKind, ProjectPathStatus};
 pub use workspace_service::{WorkspaceProjectIdentityMigrationReport, WorkspaceService};

@@ -5,7 +5,7 @@
 //! reports back through [`WorkflowService::dispatch_succeeded`] /
 //! [`WorkflowService::dispatch_failed`].
 
-use crate::models::task_binding::{TaskBinding, TaskBindingQuery, TaskBindingStatus};
+use crate::models::task_binding::{TaskBinding, TaskBindingStatus};
 use crate::models::workflow::*;
 use crate::repository::{ClaimedTask, WorkflowRepository};
 use crate::services::workflow_engine::{self, TaskRef};
@@ -22,12 +22,14 @@ pub const WORKFLOW_TASK_METADATA_KEY: &str = "workflowTask";
 
 type Waker = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// A claim with no receipt is released (re-dispatched) only after it has been
-/// neither taken nor renewed for this long. The driver renews a claim right before
+/// A claim with no receipt is released (re-dispatched) by shared recovery only
+/// after it has been neither taken nor renewed for this long. The driver renews a claim right before
 /// each launch, so this bounds one launch (worst case ~50 s), not a whole batch.
 pub const STALE_CLAIM_AGE: chrono::Duration = chrono::Duration::minutes(10);
-/// How far in the future a claim token may be before it is distrusted (clock skew
-/// between processes sharing the database).
+/// Progress-save attempts before [`WorkflowService::advance`] gives up.
+const ADVANCE_ATTEMPTS: usize = 8;
+/// How far in the future a claim time may be before it is distrusted (clock skew
+/// between processes, or this clock jumped back).
 pub const CLAIM_CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(2);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +42,7 @@ pub struct DispatchJob {
     /// Prompt with earlier stage results already substituted.
     pub prompt: String,
     /// Proof of claim ownership; every settle compares it (docs/121 3.1b).
-    pub claim_token: String,
+    pub claim_generation: i64,
 }
 
 impl DispatchJob {
@@ -74,12 +76,34 @@ pub enum ClaimRecovery {
     Fail(String),
     /// No receipt but the claim is fresh: a launch may still be in flight.
     Wait,
-    /// No receipt and the claim token cannot be trusted as a time: restart its
-    /// clock (new token) so it becomes releasable after [`STALE_CLAIM_AGE`].
+    /// No receipt and the claim time cannot be trusted: restart its clock (same
+    /// generation) so it becomes releasable after [`STALE_CLAIM_AGE`].
     Rearm,
 }
 
-/// How old a claim is, judged from its token (docs/121 3.1b timestamp policy).
+/// Who else may be launching claimed tasks while recovery runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryMode {
+    /// Startup of the only driver on this database (the desktop: single-instance
+    /// guard, one orchestrator loop, receipts written before sessions start).
+    /// Nothing can be mid-launch, so a claim without a receipt is released at once.
+    ExclusiveStartup,
+    /// Any other pass (safety ticks, a future shared driver): claims without a
+    /// receipt wait until stale.
+    Shared,
+}
+
+/// Outcome of one recovery pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    /// Workflows with at least one claim settled in this pass.
+    pub settled: Vec<String>,
+    /// Workflows whose claims could not all be resolved (an error part-way). They
+    /// must not be advanced until a later pass completes them.
+    pub incomplete: Vec<String>,
+}
+
+/// How old a claim is, judged from its claim time (docs/121 3.1b timestamp policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimAge {
     /// Taken or renewed less than [`STALE_CLAIM_AGE`] ago (or slightly in the future).
@@ -89,8 +113,8 @@ pub enum ClaimAge {
     Untrusted,
 }
 
-pub fn claim_age(token: &str, now: DateTime<Utc>) -> ClaimAge {
-    let Ok(taken) = DateTime::parse_from_rfc3339(token) else {
+pub fn claim_age(claimed_at: Option<&str>, now: DateTime<Utc>) -> ClaimAge {
+    let Some(Ok(taken)) = claimed_at.map(DateTime::parse_from_rfc3339) else {
         return ClaimAge::Untrusted;
     };
     let taken = taken.with_timezone(&Utc);
@@ -117,19 +141,6 @@ pub fn claim_recovery(receipt: Option<&TaskBinding>, age: ClaimAge) -> ClaimReco
     }
 }
 
-fn is_receipt_for(binding: &TaskBinding, workflow_id: &str, stage_index: u32, key: &str) -> bool {
-    let Some(pointer) = binding
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(WORKFLOW_TASK_METADATA_KEY))
-    else {
-        return false;
-    };
-    pointer.get("workflowId").and_then(Value::as_str) == Some(workflow_id)
-        && pointer.get("stageIndex").and_then(Value::as_u64) == Some(u64::from(stage_index))
-        && pointer.get("taskKey").and_then(Value::as_str) == Some(key)
-}
-
 /// Map a child binding to what the reducer needs.
 pub fn observe_binding(binding: Option<&TaskBinding>) -> ChildObservation {
     let Some(binding) = binding else {
@@ -153,6 +164,9 @@ pub fn observe_binding(binding: Option<&TaskBinding>) -> ChildObservation {
 pub struct WorkflowService {
     repo: Arc<WorkflowRepository>,
     waker: parking_lot::RwLock<Option<Waker>>,
+    /// Test seam: runs once right before the next progress save (a concurrent writer).
+    #[cfg(test)]
+    before_save: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl WorkflowService {
@@ -160,6 +174,8 @@ impl WorkflowService {
         Self {
             repo,
             waker: parking_lot::RwLock::new(None),
+            #[cfg(test)]
+            before_save: parking_lot::Mutex::new(None),
         }
     }
 
@@ -218,15 +234,34 @@ impl WorkflowService {
             .ok_or_else(|| AppError::from(format!("workflow '{id}' not found")))
     }
 
-    /// Observe children, reduce, persist and claim what may start now.
+    /// Observe children, reduce, persist and claim what may start now. A
+    /// conflicting concurrent write makes it reload and reduce again.
     pub fn advance(
         &self,
         id: &str,
         bindings: &TaskBindingService,
     ) -> AppResult<Option<AdvanceOutcome>> {
-        let Some(workflow) = self.get(id)? else {
-            return Ok(None);
-        };
+        for _ in 0..ADVANCE_ATTEMPTS {
+            let Some(workflow) = self.get(id)? else {
+                return Ok(None);
+            };
+            if let Some(outcome) = self.advance_snapshot(workflow, bindings)? {
+                return Ok(Some(outcome));
+            }
+            info!(workflow_id = %id, "workflow changed underneath a progress save; reducing again");
+        }
+        Err(AppError::from(format!(
+            "workflow '{id}' kept changing during {ADVANCE_ATTEMPTS} progress saves"
+        )))
+    }
+
+    /// One attempt from `workflow` as read. `None` when the progress save lost to
+    /// a concurrent write (nothing was persisted or claimed).
+    fn advance_snapshot(
+        &self,
+        workflow: Workflow,
+        bindings: &TaskBindingService,
+    ) -> AppResult<Option<AdvanceOutcome>> {
         if workflow.status.is_terminal() {
             return Ok(Some(AdvanceOutcome {
                 workflow,
@@ -235,8 +270,8 @@ impl WorkflowService {
                 changed: false,
             }));
         }
-        if bindings.get(id)?.is_none() {
-            return self.fail_orphan(workflow).map(Some);
+        if bindings.get(&workflow.id)?.is_none() {
+            return self.fail_orphan(workflow);
         }
         let mut observations = HashMap::new();
         for task in workflow.stages.iter().flat_map(|stage| &stage.tasks) {
@@ -249,10 +284,8 @@ impl WorkflowService {
         }
         let reduction = workflow_engine::reduce(workflow.clone(), &observations);
         let changed = reduction.workflow != workflow;
-        if changed {
-            self.repo
-                .save_progress(&reduction.workflow)
-                .map_err(AppError::from)?;
+        if changed && !self.save(&workflow, &reduction.workflow)? {
+            return Ok(None);
         }
         let mut jobs = Vec::new();
         for picked in &reduction.dispatch {
@@ -268,8 +301,21 @@ impl WorkflowService {
         }))
     }
 
+    fn save(&self, before: &Workflow, after: &Workflow) -> AppResult<bool> {
+        #[cfg(test)]
+        {
+            let hook = self.before_save.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        self.repo
+            .save_progress(before, after)
+            .map_err(AppError::from)
+    }
+
     fn claim(&self, workflow: &Workflow, picked: &TaskRef) -> AppResult<Option<DispatchJob>> {
-        let Some(claim_token) = self
+        let Some(claim_generation) = self
             .repo
             .claim_task(&workflow.id, picked.stage_index, &picked.task_key)
             .map_err(AppError::from)?
@@ -289,12 +335,13 @@ impl WorkflowService {
             task_key: picked.task_key.clone(),
             prompt: workflow_engine::render_prompt(&task.spec.prompt, workflow, picked.stage_index),
             spec: task.spec.clone(),
-            claim_token,
+            claim_generation,
         }))
     }
 
-    fn fail_orphan(&self, mut workflow: Workflow) -> AppResult<AdvanceOutcome> {
-        warn!(workflow_id = %workflow.id, "workflow parent binding deleted; failing workflow");
+    fn fail_orphan(&self, before: Workflow) -> AppResult<Option<AdvanceOutcome>> {
+        warn!(workflow_id = %before.id, "workflow parent binding deleted; failing workflow");
+        let mut workflow = before.clone();
         workflow.status = WorkflowStatus::Failed;
         if let Some(stage) = workflow
             .stages
@@ -304,13 +351,15 @@ impl WorkflowService {
             stage.status = WorkflowStageStatus::Failed;
             stage.error = Some("parent binding deleted".into());
         }
-        self.repo.save_progress(&workflow).map_err(AppError::from)?;
-        Ok(AdvanceOutcome {
+        if !self.save(&before, &workflow)? {
+            return Ok(None);
+        }
+        Ok(Some(AdvanceOutcome {
             workflow,
             jobs: Vec::new(),
             entered_approval: None,
             changed: true,
-        })
+        }))
     }
 
     /// Record the launched child. `false` (no wake) when the claim was lost
@@ -341,12 +390,12 @@ impl WorkflowService {
                 &job.workflow_id,
                 job.stage_index,
                 &job.task_key,
-                &job.claim_token,
+                job.claim_generation,
             )
             .map_err(AppError::from)?;
         Ok(match renewed {
-            Some(token) => {
-                job.claim_token = token;
+            Some(generation) => {
+                job.claim_generation = generation;
                 true
             }
             None => false,
@@ -366,7 +415,7 @@ impl WorkflowService {
                 &job.workflow_id,
                 job.stage_index,
                 &job.task_key,
-                &job.claim_token,
+                job.claim_generation,
                 status,
                 binding_id,
                 error,
@@ -379,44 +428,67 @@ impl WorkflowService {
     }
 
     /// Resolve tasks left `claimed` (by a crash, or a dispatch that outlived its
-    /// claim) in any workflow, active or terminal. Safe to repeat; the driver runs
-    /// it before its first dispatch and on every safety tick. Returns the ids of
-    /// workflows whose tasks were settled.
-    pub fn recover_claims(&self, bindings: &TaskBindingService) -> AppResult<Vec<String>> {
-        self.recover_claims_at(bindings, Utc::now())
+    /// claim) in any workflow, active or terminal. Safe to repeat. An error in one
+    /// workflow stops only that workflow (reported as incomplete); `Err` means the
+    /// claimed rows could not even be listed.
+    pub fn recover_claims(
+        &self,
+        bindings: &TaskBindingService,
+        mode: RecoveryMode,
+    ) -> AppResult<RecoveryReport> {
+        self.recover_claims_at(bindings, Utc::now(), mode)
     }
 
     pub fn recover_claims_at(
         &self,
         bindings: &TaskBindingService,
         now: DateTime<Utc>,
-    ) -> AppResult<Vec<String>> {
+        mode: RecoveryMode,
+    ) -> AppResult<RecoveryReport> {
         let claimed = self.repo.claimed_tasks().map_err(AppError::from)?;
-        let mut children: HashMap<String, Vec<TaskBinding>> = HashMap::new();
-        let mut touched: Vec<String> = Vec::new();
+        let mut report = RecoveryReport::default();
         for claim in claimed {
-            if !children.contains_key(&claim.workflow_id) {
-                let found = children_of(bindings, &claim.workflow_id)?;
-                children.insert(claim.workflow_id.clone(), found);
+            if report.incomplete.contains(&claim.workflow_id) {
+                continue;
             }
-            let receipt = children[&claim.workflow_id].iter().find(|child| {
-                is_receipt_for(
-                    child,
-                    &claim.workflow_id,
-                    claim.stage_index,
-                    &claim.task_key,
-                )
-            });
-            let recovery = claim_recovery(receipt, claim_age(&claim.token, now));
-            if self.apply_recovery(&claim, recovery)? && !touched.contains(&claim.workflow_id) {
-                touched.push(claim.workflow_id.clone());
+            match self.recover_claim(bindings, &claim, now, mode) {
+                Ok(false) => {}
+                Ok(true) => {
+                    if !report.settled.contains(&claim.workflow_id) {
+                        report.settled.push(claim.workflow_id.clone());
+                    }
+                }
+                Err(error) => {
+                    warn!(workflow_id = %claim.workflow_id, task_key = %claim.task_key, %error, "workflow claim recovery failed; workflow held back");
+                    report.incomplete.push(claim.workflow_id.clone());
+                }
             }
         }
-        Ok(touched)
+        Ok(report)
     }
 
-    /// Apply one decision as a compare-and-set on the claim token. `true` when the
-    /// task left `claimed`.
+    /// `true` when the task left `claimed`.
+    fn recover_claim(
+        &self,
+        bindings: &TaskBindingService,
+        claim: &ClaimedTask,
+        now: DateTime<Utc>,
+        mode: RecoveryMode,
+    ) -> AppResult<bool> {
+        let receipt = bindings.find_workflow_receipt(
+            WORKFLOW_TASK_METADATA_KEY,
+            &claim.workflow_id,
+            claim.stage_index,
+            &claim.task_key,
+        )?;
+        let age = match mode {
+            RecoveryMode::ExclusiveStartup => ClaimAge::Stale,
+            RecoveryMode::Shared => claim_age(claim.claimed_at.as_deref(), now),
+        };
+        self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age))
+    }
+
+    /// Apply one decision as a compare-and-set on the claim generation.
     fn apply_recovery(&self, claim: &ClaimedTask, recovery: ClaimRecovery) -> AppResult<bool> {
         let (id, stage_index, key) = (&claim.workflow_id, claim.stage_index, &claim.task_key);
         let (status, binding, error) = match &recovery {
@@ -425,9 +497,9 @@ impl WorkflowService {
                 return Ok(false);
             }
             ClaimRecovery::Rearm => {
-                warn!(workflow_id = %id, stage_index, task_key = %key, token = %claim.token, "workflow claim token untrusted; restarting its clock");
+                warn!(workflow_id = %id, stage_index, task_key = %key, claimed_at = ?claim.claimed_at, "workflow claim time untrusted; restarting its clock");
                 self.repo
-                    .refresh_claim(id, stage_index, key, &claim.token)
+                    .rearm_claim(id, stage_index, key, claim.generation)
                     .map_err(AppError::from)?;
                 return Ok(false);
             }
@@ -443,29 +515,18 @@ impl WorkflowService {
         };
         let settled = self
             .repo
-            .settle_claim(id, stage_index, key, &claim.token, status, binding, error)
+            .settle_claim(
+                id,
+                stage_index,
+                key,
+                claim.generation,
+                status,
+                binding,
+                error,
+            )
             .map_err(AppError::from)?;
         info!(workflow_id = %id, stage_index, task_key = %key, ?recovery, settled, "workflow claim recovery");
         Ok(settled)
-    }
-}
-
-fn children_of(bindings: &TaskBindingService, parent_id: &str) -> AppResult<Vec<TaskBinding>> {
-    let mut children = Vec::new();
-    let mut offset = 0u32;
-    loop {
-        let page = bindings.query(TaskBindingQuery {
-            parent_id: Some(parent_id.to_string()),
-            limit: Some(200),
-            offset: Some(offset),
-            ..Default::default()
-        })?;
-        offset += page.items.len() as u32;
-        let more = page.has_more && !page.items.is_empty();
-        children.extend(page.items);
-        if !more {
-            return Ok(children);
-        }
     }
 }
 

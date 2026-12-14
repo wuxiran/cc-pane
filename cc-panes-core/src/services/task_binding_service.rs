@@ -135,6 +135,19 @@ impl TaskBindingService {
         Ok(self.repo.get(id)?)
     }
 
+    /// 按 metadata 回指找工作流任务的回执绑定（docs/121 3.1b）
+    pub fn find_workflow_receipt(
+        &self,
+        pointer_key: &str,
+        workflow_id: &str,
+        stage_index: u32,
+        task_key: &str,
+    ) -> AppResult<Option<TaskBinding>> {
+        Ok(self
+            .repo
+            .find_workflow_receipt(pointer_key, workflow_id, stage_index, task_key)?)
+    }
+
     /// 根据 session_id 查找
     pub fn find_by_session_id(&self, session_id: &str) -> AppResult<Option<TaskBinding>> {
         Ok(self.repo.find_by_session_id(session_id)?)

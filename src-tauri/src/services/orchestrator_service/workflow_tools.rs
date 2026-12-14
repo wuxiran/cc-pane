@@ -12,7 +12,9 @@ use cc_panes_core::services::workflow_driver::{
     run_driver, DispatchFuture, WorkflowDispatcher, WorkflowDriver, WorkflowNotice,
     WorkflowNotifier, WORKFLOW_OWNED_KEY,
 };
-use cc_panes_core::services::{json_schema_lite, workflow_engine, DispatchJob, WorkflowService};
+use cc_panes_core::services::{
+    json_schema_lite, workflow_engine, DispatchJob, RecoveryMode, WorkflowService,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -399,7 +401,14 @@ pub(super) fn spawn_workflow_driver(
             }
         }));
     let driver = desktop_workflow_driver(&state, service);
-    Some(tokio::spawn(run_driver(driver, rx, cancel)))
+    // The desktop is the only driver on its database: single-instance guard,
+    // one orchestrator loop, receipts persisted before sessions start.
+    Some(tokio::spawn(run_driver(
+        driver,
+        rx,
+        cancel,
+        RecoveryMode::ExclusiveStartup,
+    )))
 }
 
 /// The desktop's driver: durable dispatch, desktop notifications, frontend events.
@@ -492,7 +501,7 @@ mod tests {
             task_key: "rust".into(),
             prompt: "rendered".into(),
             spec,
-            claim_token: "token".into(),
+            claim_generation: 1,
         }
     }
 

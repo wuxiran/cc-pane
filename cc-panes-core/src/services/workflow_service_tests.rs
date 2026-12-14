@@ -26,12 +26,12 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Backdate the claim token of a claimed task (`None`: every claimed task).
-fn set_claim_token(f: &Fixture, key: Option<&str>, token: &str) {
+/// Set the claim time of a claimed task (`None`: every claimed task).
+fn set_claimed_at(f: &Fixture, key: Option<&str>, token: &str) {
     f.db.connection()
         .unwrap()
         .execute(
-            "UPDATE workflow_tasks SET updated_at = ?1
+            "UPDATE workflow_tasks SET claimed_at = ?1
              WHERE status = 'claimed' AND (?2 IS NULL OR task_key = ?2)",
             rusqlite::params![token, key],
         )
@@ -263,9 +263,12 @@ fn recovery_adopts_releases_or_fails_claimed_tasks() {
         Some(json!({"workflowTask": {"workflowId": "other", "stageIndex": 0, "taskKey": "never"}})),
     );
 
-    // Restart long after the crash: nothing may be re-dispatched before recovery.
-    set_claim_token(&f, None, &minutes_ago(11));
-    let touched = f.workflows.recover_claims(&f.bindings).unwrap();
+    // Restart: nothing may be re-dispatched before recovery.
+    let touched = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::ExclusiveStartup)
+        .unwrap()
+        .settled;
     assert_eq!(touched, [parent.id.clone()]);
     let workflow = f.workflows.get(&parent.id).unwrap().unwrap();
     let tasks = &workflow.stages[0].tasks;
@@ -310,9 +313,10 @@ fn recovery_redispatches_only_unreceipted_tasks_and_keeps_done_stages() {
         .unwrap()
         .unwrap();
     assert_eq!(second.jobs[0].task_key, "y");
-    // Crash right after the claim, before any binding existed; restart later.
-    set_claim_token(&f, None, &minutes_ago(11));
-    f.workflows.recover_claims(&f.bindings).unwrap();
+    // Crash right after the claim, before any binding existed; restart.
+    f.workflows
+        .recover_claims(&f.bindings, RecoveryMode::ExclusiveStartup)
+        .unwrap();
     let resumed = f
         .workflows
         .advance(&parent.id, &f.bindings)
@@ -414,19 +418,20 @@ fn claim_age_policy_bounds_skew_and_distrusts_garbage() {
         .unwrap()
         .with_timezone(&Utc);
     let at = |offset_secs: i64| (now + chrono::Duration::seconds(offset_secs)).to_rfc3339();
-    assert_eq!(claim_age(&at(0), now), ClaimAge::Fresh);
-    assert_eq!(claim_age(&at(-599), now), ClaimAge::Fresh);
-    assert_eq!(claim_age(&at(-600), now), ClaimAge::Stale);
-    assert_eq!(claim_age(&at(-86_400), now), ClaimAge::Stale);
+    assert_eq!(claim_age(Some(&at(0)), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(Some(&at(-599)), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(Some(&at(-600)), now), ClaimAge::Stale);
+    assert_eq!(claim_age(Some(&at(-86_400)), now), ClaimAge::Stale);
     // Up to two minutes ahead is clock skew; beyond that the token is not trusted.
-    assert_eq!(claim_age(&at(120), now), ClaimAge::Fresh);
-    assert_eq!(claim_age(&at(121), now), ClaimAge::Untrusted);
-    assert_eq!(claim_age(&at(86_400), now), ClaimAge::Untrusted);
-    assert_eq!(claim_age("", now), ClaimAge::Untrusted);
-    assert_eq!(claim_age("yesterday", now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(Some(&at(120)), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(Some(&at(121)), now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(Some(&at(86_400)), now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(None, now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(Some(""), now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(Some("yesterday"), now), ClaimAge::Untrusted);
     // Nanosecond tokens and other offsets parse.
     assert_eq!(
-        claim_age("2026-01-01T13:59:00.123456789+02:00", now),
+        claim_age(Some("2026-01-01T13:59:00.123456789+02:00"), now),
         ClaimAge::Fresh
     );
 }
@@ -463,8 +468,11 @@ fn receipts_settle_at_once_and_only_receiptless_claims_wait_until_stale() {
         Some(outcome.jobs[1].receipt_metadata()),
     );
 
-    let touched = f.workflows.recover_claims(&f.bindings).unwrap();
-    assert_eq!(touched, [parent.id.as_str()]);
+    let touched = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(touched.settled, [parent.id.as_str()]);
     let adopted = task_of(&f, &parent.id, "live");
     assert_eq!(adopted.status, WorkflowTaskStatus::Running);
     assert_eq!(adopted.binding_id.as_deref(), Some(live.id.as_str()));
@@ -480,12 +488,16 @@ fn receipts_settle_at_once_and_only_receiptless_claims_wait_until_stale() {
     let later = Utc::now() + chrono::Duration::minutes(9);
     assert!(f
         .workflows
-        .recover_claims_at(&f.bindings, later)
+        .recover_claims_at(&f.bindings, later, RecoveryMode::Shared)
         .unwrap()
+        .settled
         .is_empty());
     let stale = Utc::now() + chrono::Duration::minutes(11);
     assert_eq!(
-        f.workflows.recover_claims_at(&f.bindings, stale).unwrap(),
+        f.workflows
+            .recover_claims_at(&f.bindings, stale, RecoveryMode::Shared)
+            .unwrap()
+            .settled,
         [parent.id.as_str()]
     );
     assert_eq!(
@@ -528,10 +540,13 @@ fn recovery_settles_claims_in_terminal_workflows() {
         Some(outcome.jobs[1].receipt_metadata()),
     );
     with_session(&f, &slow.id);
-    set_claim_token(&f, Some("lost"), &minutes_ago(11));
+    set_claimed_at(&f, Some("lost"), &minutes_ago(11));
 
     assert_eq!(
-        f.workflows.recover_claims(&f.bindings).unwrap(),
+        f.workflows
+            .recover_claims(&f.bindings, RecoveryMode::Shared)
+            .unwrap()
+            .settled,
         [parent.id.as_str()]
     );
     let adopted = task_of(&f, &parent.id, "slow");
@@ -585,7 +600,9 @@ fn recovery_finds_claims_beyond_the_listing_limit() {
         .iter()
         .any(|workflow| workflow.id == parent.id));
 
-    f.workflows.recover_claims(&f.bindings).unwrap();
+    f.workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
     assert_eq!(
         task_of(&f, &parent.id, "x").status,
         WorkflowTaskStatus::Running
@@ -595,7 +612,7 @@ fn recovery_finds_claims_beyond_the_listing_limit() {
 /// Item 8: a malformed or far-future token neither releases at once nor
 /// strands the claim; its clock restarts and it is released one stale age later.
 #[test]
-fn untrusted_claim_tokens_are_rearmed_not_released_or_stranded() {
+fn untrusted_claim_times_are_rearmed_not_released_or_stranded() {
     for token in ["garbage", "2099-01-01T00:00:00+00:00"] {
         let f = fixture();
         let parent = binding(&f, None, None);
@@ -608,9 +625,12 @@ fn untrusted_claim_tokens_are_rearmed_not_released_or_stranded() {
             .advance(&parent.id, &f.bindings)
             .unwrap()
             .unwrap();
-        set_claim_token(&f, None, token);
+        set_claimed_at(&f, None, token);
 
-        assert!(f.workflows.recover_claims(&f.bindings).unwrap().is_empty());
+        let first = f
+            .workflows
+            .recover_claims(&f.bindings, RecoveryMode::Shared);
+        assert!(first.unwrap().settled.is_empty());
         assert_eq!(
             task_of(&f, &parent.id, "x").status,
             WorkflowTaskStatus::Claimed,
@@ -618,7 +638,10 @@ fn untrusted_claim_tokens_are_rearmed_not_released_or_stranded() {
         );
         let stale = Utc::now() + chrono::Duration::minutes(11);
         assert_eq!(
-            f.workflows.recover_claims_at(&f.bindings, stale).unwrap(),
+            f.workflows
+                .recover_claims_at(&f.bindings, stale, RecoveryMode::Shared)
+                .unwrap()
+                .settled,
             [parent.id.as_str()],
             "{token}: stranded"
         );
@@ -629,11 +652,10 @@ fn untrusted_claim_tokens_are_rearmed_not_released_or_stranded() {
     }
 }
 
-/// Item 3: recovery settles as a CAS on the claim token. A recovery pass holding
-/// an old token cannot touch a newer claim, and a dispatcher whose claim was
-/// taken over cannot settle it.
+/// Item 3: settles are a CAS on the claim generation. A dispatcher whose claim
+/// was taken over can neither renew nor settle it, and does not wake the driver.
 #[test]
-fn settles_compare_the_claim_token() {
+fn settles_compare_the_claim_generation() {
     let f = fixture();
     let parent = binding(&f, None, None);
     create(
@@ -648,8 +670,10 @@ fn settles_compare_the_claim_token() {
         .unwrap();
     let mut old_job = first.jobs[0].clone();
     // Another driver released the stale claim and claimed the task again.
-    set_claim_token(&f, None, &minutes_ago(11));
-    f.workflows.recover_claims(&f.bindings).unwrap();
+    set_claimed_at(&f, None, &minutes_ago(11));
+    f.workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
     let second = f
         .workflows
         .advance(&parent.id, &f.bindings)
@@ -657,6 +681,7 @@ fn settles_compare_the_claim_token() {
         .unwrap();
     assert_eq!(second.jobs.len(), 1);
 
+    let woken_before = f.woken.lock().unwrap().len();
     assert!(!f.workflows.renew_claim(&mut old_job).unwrap());
     assert!(!f.workflows.dispatch_failed(&old_job, "late").unwrap());
     assert!(!f
@@ -667,13 +692,246 @@ fn settles_compare_the_claim_token() {
         task_of(&f, &parent.id, "x").status,
         WorkflowTaskStatus::Claimed
     );
+    assert_eq!(
+        f.woken.lock().unwrap().len(),
+        woken_before,
+        "a lost settle must not wake the driver"
+    );
     let mut job = second.jobs[0].clone();
     assert!(f.workflows.renew_claim(&mut job).unwrap());
-    assert_ne!(job.claim_token, second.jobs[0].claim_token);
-    let woken_before = f.woken.lock().unwrap().len();
+    assert_eq!(job.claim_generation, second.jobs[0].claim_generation + 1);
     assert!(f.workflows.dispatch_succeeded(&job, "child").unwrap());
     assert_eq!(f.woken.lock().unwrap().len(), woken_before + 1);
     let task = task_of(&f, &parent.id, "x");
     assert_eq!(task.status, WorkflowTaskStatus::Running);
     assert_eq!(task.binding_id.as_deref(), Some("child"));
+}
+
+/// Round 2 item 5: the desktop's exclusive startup releases a claim without a
+/// receipt at once, however fresh; shared passes leave it.
+#[test]
+fn exclusive_startup_releases_fresh_receiptless_claims_at_once() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    f.workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    let shared = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared);
+    assert!(shared.unwrap().settled.is_empty());
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Claimed
+    );
+    set_claimed_at(&f, None, "2999-01-01T00:00:00+00:00");
+    let startup = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::ExclusiveStartup)
+        .unwrap();
+    assert_eq!(startup.settled, [parent.id.as_str()]);
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Pending
+    );
+}
+
+/// Round 2 item 2: an error in one workflow's recovery keeps what was already
+/// settled, recovers the other workflows, and reports the failing one.
+#[test]
+fn a_recovery_error_holds_back_only_its_workflow() {
+    let f = fixture();
+    let mut ids = Vec::new();
+    for name in ["a-ok", "b-broken", "c-ok"] {
+        let parent = binding(&f, None, None);
+        f.workflows
+            .create(
+                serde_json::from_value(json!({"workflowId": parent.id, "stages": [
+                    {"key": "s", "tasks": [{"key": name, "prompt": "p"}]}
+                ]}))
+                .unwrap(),
+            )
+            .unwrap();
+        let job = f
+            .workflows
+            .advance(&parent.id, &f.bindings)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+        let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+        with_session(&f, &receipt.id);
+        ids.push(parent.id);
+    }
+    f.db.connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.task_key = 'b-broken'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    let mut settled = report.settled.clone();
+    settled.sort();
+    let mut expected = vec![ids[0].clone(), ids[2].clone()];
+    expected.sort();
+    assert_eq!(settled, expected);
+    assert_eq!(report.incomplete, [ids[1].as_str()]);
+    assert_eq!(
+        task_of(&f, &ids[1], "b-broken").status,
+        WorkflowTaskStatus::Claimed
+    );
+    for (id, key) in [(&ids[0], "a-ok"), (&ids[2], "c-ok")] {
+        assert_eq!(task_of(&f, id, key).status, WorkflowTaskStatus::Running);
+    }
+
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken;")
+        .unwrap();
+    let retry = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(retry.settled, [ids[1].as_str()]);
+    assert!(retry.incomplete.is_empty());
+}
+
+/// Round 2 item 6: the receipt is found by its own metadata, not by paging the
+/// parent's children, so it is found even when it is not listed under the parent.
+#[test]
+fn recovery_finds_the_receipt_by_its_metadata() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    // Unrelated bindings with broken or foreign metadata do not disturb the lookup.
+    binding(&f, Some(&parent.id), Some(json!("not an object")));
+    binding(
+        &f,
+        Some(&parent.id),
+        Some(json!({"workflowTask": {"workflowId": parent.id, "stageIndex": 1, "taskKey": "x"}})),
+    );
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE task_bindings SET metadata = '{broken' WHERE metadata = '\"not an object\"'",
+            [],
+        )
+        .unwrap();
+    let receipt = binding(&f, None, Some(job.receipt_metadata()));
+    with_session(&f, &receipt.id);
+
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(report.settled, [parent.id.as_str()]);
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Running);
+    assert_eq!(task.binding_id.as_deref(), Some(receipt.id.as_str()));
+}
+
+/// Round 2 item 1: a pass reducing a stale snapshot persists and claims
+/// nothing; `advance` reloads and reduces the current state instead.
+#[test]
+fn a_stale_reduction_is_discarded_and_reduced_again() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let stale = f.workflows.get(&parent.id).unwrap().unwrap();
+    let first = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    let child = run_job(&f, &first.jobs[0], true);
+
+    assert!(f
+        .workflows
+        .advance_snapshot(stale, &f.bindings)
+        .unwrap()
+        .is_none());
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Running);
+    assert_eq!(task.binding_id.as_deref(), Some(child.id.as_str()));
+
+    complete(&f, &child.id, None);
+    let next = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    assert!(next.jobs.is_empty());
+    assert_eq!(next.workflow.status, WorkflowStatus::Done);
+}
+
+/// Round 2 item 1: when another writer advances the workflow between this pass's
+/// read and its save, `advance` reloads and reduces again instead of failing or
+/// writing its stale reduction.
+#[test]
+fn advance_retries_after_a_concurrent_write() {
+    let f = Arc::new(fixture());
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let other = f.clone();
+    let id = parent.id.clone();
+    let child_id = Arc::new(Mutex::new(None));
+    let seen = child_id.clone();
+    *f.workflows.before_save.lock() = Some(Box::new(move || {
+        let outcome = other
+            .workflows
+            .advance(&id, &other.bindings)
+            .unwrap()
+            .unwrap();
+        let child = run_job(&other, &outcome.jobs[0], true);
+        *seen.lock().unwrap() = Some(child.id);
+    }));
+
+    let outcome = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    assert!(
+        outcome.jobs.is_empty(),
+        "the concurrent writer already launched x"
+    );
+    let child = child_id.lock().unwrap().clone().expect("hook ran");
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Running);
+    assert_eq!(task.binding_id.as_deref(), Some(child.as_str()));
+    assert_eq!(
+        outcome.workflow.stages[0].tasks[0].status,
+        WorkflowTaskStatus::Running
+    );
 }

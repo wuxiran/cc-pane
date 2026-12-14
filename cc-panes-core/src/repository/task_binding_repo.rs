@@ -104,6 +104,44 @@ impl TaskBindingRepository {
             .map_err(|e| e.to_string())
     }
 
+    /// The binding whose metadata points back at one workflow task
+    /// (`metadata[pointer_key] = {workflowId, stageIndex, taskKey}`), found by a
+    /// single query so a concurrent delete cannot shift it out of view. If several
+    /// match, one with a session wins, then the newest.
+    pub fn find_workflow_receipt(
+        &self,
+        pointer_key: &str,
+        workflow_id: &str,
+        stage_index: u32,
+        task_key: &str,
+    ) -> Result<Option<TaskBinding>, String> {
+        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT {SELECT_FIELDS}
+             FROM task_bindings
+             WHERE metadata IS NOT NULL
+               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?1) = ?2
+               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?3) = ?4
+               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?5) = ?6
+             ORDER BY (session_id IS NOT NULL AND session_id <> '') DESC, created_at DESC, rowid DESC
+             LIMIT 1"
+        );
+        conn.query_row(
+            &sql,
+            params![
+                format!("$.{pointer_key}.workflowId"),
+                workflow_id,
+                format!("$.{pointer_key}.stageIndex"),
+                i64::from(stage_index),
+                format!("$.{pointer_key}.taskKey"),
+                task_key
+            ],
+            Self::row_to_binding,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     pub fn find_leader_by_plan(
         &self,
         normalized_plan_path: &str,

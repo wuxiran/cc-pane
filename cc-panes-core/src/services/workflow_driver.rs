@@ -8,7 +8,7 @@
 use crate::events::EventEmitter;
 use crate::models::task_binding::{TaskBindingStatus, UpdateTaskBindingRequest};
 use crate::models::workflow::{Workflow, WorkflowStatus};
-use crate::services::{DispatchJob, TaskBindingService, WorkflowService};
+use crate::services::{DispatchJob, RecoveryMode, TaskBindingService, WorkflowService};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -61,24 +61,33 @@ pub async fn run_driver(
     driver: WorkflowDriver,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
+    startup: RecoveryMode,
 ) {
-    let mut pending = BTreeSet::new();
-    // Workflows whose claims recovery settled: their next pass announces a change.
-    let mut recovered = BTreeSet::new();
+    let mut state = LoopState::default();
     // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    recover(&driver, &mut pending, &mut recovered);
-    enqueue_active(&driver.workflows, &mut pending);
+    recover(&driver, &mut state, startup);
+    enqueue_active(&driver.workflows, &mut state.pending);
     let mut tick = tokio::time::interval(SAFETY_TICK);
     tick.tick().await;
     loop {
-        while let Some(id) = pending.pop_first() {
+        while !state.pending.is_empty() {
             if *cancel.borrow() {
                 return;
             }
-            let announce = recovered.remove(&id);
+            // Continuous wake-ups must not starve the safety tick's recovery.
+            if tick_due(&mut tick).await {
+                on_tick(&driver, &mut state);
+            }
+            let Some(id) = state.pending.pop_first() else {
+                break;
+            };
+            if state.holds(&id) {
+                continue;
+            }
+            let announce = state.recovered.remove(&id);
             advance_announcing(&driver, &id, announce).await;
             while let Ok(id) = rx.try_recv() {
-                pending.insert(id);
+                state.pending.insert(id);
             }
         }
         tokio::select! {
@@ -87,35 +96,68 @@ pub async fn run_driver(
                     return;
                 }
             }
-            _ = tick.tick() => {
-                recover(&driver, &mut pending, &mut recovered);
-                enqueue_active(&driver.workflows, &mut pending);
-            }
+            _ = tick.tick() => on_tick(&driver, &mut state),
             id = rx.recv() => match id {
-                Some(id) => { pending.insert(id); }
+                Some(id) => { state.pending.insert(id); }
                 None => return,
             },
         }
     }
 }
 
-/// Settle claims with receipts and release stale ones, in every workflow
-/// (terminal ones included); the touched workflows are queued and announced.
-fn recover(
-    driver: &WorkflowDriver,
-    pending: &mut BTreeSet<String>,
-    recovered: &mut BTreeSet<String>,
-) {
-    match driver.workflows.recover_claims(&driver.bindings) {
-        Ok(ids) => {
-            if !ids.is_empty() {
-                info!(count = ids.len(), "[workflow] recovered claims");
-            }
-            pending.extend(ids.iter().cloned());
-            recovered.extend(ids);
-        }
-        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
+#[derive(Default)]
+struct LoopState {
+    pending: BTreeSet<String>,
+    /// Workflows whose claims recovery settled: their next pass announces a change.
+    recovered: BTreeSet<String>,
+    /// Workflows whose recovery did not complete; not advanced until it does.
+    held: BTreeSet<String>,
+    /// The last recovery could not even list claims: advance nothing.
+    held_all: bool,
+}
+
+impl LoopState {
+    fn holds(&self, id: &str) -> bool {
+        self.held_all || self.held.contains(id)
     }
+}
+
+async fn tick_due(tick: &mut tokio::time::Interval) -> bool {
+    tokio::select! {
+        biased;
+        _ = tick.tick() => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
+fn on_tick(driver: &WorkflowDriver, state: &mut LoopState) {
+    recover(driver, state, RecoveryMode::Shared);
+    enqueue_active(&driver.workflows, &mut state.pending);
+}
+
+/// Settle claims with receipts and release stale ones, in every workflow
+/// (terminal ones included). Settled workflows are queued and announced; ones
+/// whose recovery failed part-way are held back until a later pass completes.
+fn recover(driver: &WorkflowDriver, state: &mut LoopState, mode: RecoveryMode) {
+    match driver.workflows.recover_claims(&driver.bindings, mode) {
+        Ok(report) => {
+            if !report.settled.is_empty() {
+                info!(count = report.settled.len(), "[workflow] recovered claims");
+            }
+            if !report.incomplete.is_empty() {
+                warn!(workflows = ?report.incomplete, "[workflow] claim recovery incomplete; held back");
+            }
+            state.recovered.extend(report.settled);
+            state.held = report.incomplete.into_iter().collect();
+            state.held_all = false;
+        }
+        Err(error) => {
+            warn!(%error, "[workflow] claim recovery failed; nothing advances until it succeeds");
+            state.held_all = true;
+        }
+    }
+    // Owed announcements, including ones held back by an earlier pass.
+    state.pending.extend(state.recovered.iter().cloned());
 }
 
 fn enqueue_active(service: &WorkflowService, pending: &mut BTreeSet<String>) {
