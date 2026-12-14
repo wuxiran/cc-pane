@@ -976,5 +976,8 @@ async fn tick_adoption_of_a_running_child_is_announced() {
     eventually("announced", || !f.events().is_empty()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(f.events(), [changed(&wf)]);
+    // The next tick advances it again with nothing changed: no second announcement.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(f.events(), [changed(&wf)]);
     stop(cancel, handle).await;
 }
