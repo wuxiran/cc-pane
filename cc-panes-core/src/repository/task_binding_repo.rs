@@ -104,26 +104,37 @@ impl TaskBindingRepository {
             .map_err(|e| e.to_string())
     }
 
-    /// The binding whose metadata points back at one workflow task
-    /// (`metadata[pointer_key] = {workflowId, stageIndex, taskKey}`), found by a
-    /// single query so a concurrent delete cannot shift it out of view. If several
-    /// match, one with a session wins, then the newest.
+    /// Legacy receipt lookup for a claim without a recorded receipt binding: the
+    /// binding whose metadata points back at the workflow task
+    /// (`metadata[pointer_key] = {workflowId, stageIndex, taskKey, claimGeneration?}`).
+    /// Provenance is required: the binding is a child of the workflow, or its own
+    /// dispatch envelope names it. Numbers must be JSON integers, and a pointer
+    /// that carries a claim generation must carry this one. One query, so a
+    /// concurrent delete cannot shift a match out of view. With several matches a
+    /// binding with a session wins, then the newest.
     pub fn find_workflow_receipt(
         &self,
         pointer_key: &str,
         workflow_id: &str,
         stage_index: u32,
         task_key: &str,
+        generation: i64,
     ) -> Result<Option<TaskBinding>, String> {
         let conn = self.db.connection().map_err(|e| e.to_string())?;
         let sql = format!(
-            "SELECT {SELECT_FIELDS}
-             FROM task_bindings
-             WHERE metadata IS NOT NULL
-               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?1) = ?2
-               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?3) = ?4
-               AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, ?5) = ?6
-             ORDER BY (session_id IS NOT NULL AND session_id <> '') DESC, created_at DESC, rowid DESC
+            "WITH b AS (
+                SELECT *, rowid AS rid,
+                    CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END AS m
+                FROM task_bindings WHERE metadata IS NOT NULL
+             )
+             SELECT {SELECT_FIELDS} FROM b
+             WHERE json_extract(m, ?1) = ?2
+               AND json_type(m, ?3) = 'integer' AND json_extract(m, ?3) = ?4
+               AND json_extract(m, ?5) = ?6
+               AND (json_type(m, ?7) IS NULL
+                    OR (json_type(m, ?7) = 'integer' AND json_extract(m, ?7) = ?8))
+               AND (parent_id = ?2 OR json_extract(m, '$.dispatchEnvelope.bindingId') = id)
+             ORDER BY (session_id IS NOT NULL AND session_id <> '') DESC, created_at DESC, rid DESC
              LIMIT 1"
         );
         conn.query_row(
@@ -134,7 +145,9 @@ impl TaskBindingRepository {
                 format!("$.{pointer_key}.stageIndex"),
                 i64::from(stage_index),
                 format!("$.{pointer_key}.taskKey"),
-                task_key
+                task_key,
+                format!("$.{pointer_key}.claimGeneration"),
+                generation
             ],
             Self::row_to_binding,
         )

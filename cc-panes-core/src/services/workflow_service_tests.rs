@@ -743,37 +743,49 @@ fn exclusive_startup_releases_fresh_receiptless_claims_at_once() {
 }
 
 /// Round 2 item 2: an error in one workflow's recovery keeps what was already
-/// settled, recovers the other workflows, and reports the failing one.
+/// settled, recovers the other workflows, and reports the failing one. Fixed
+/// ids put the broken workflow in the middle of the scan order.
 #[test]
 fn a_recovery_error_holds_back_only_its_workflow() {
     let f = fixture();
-    let mut ids = Vec::new();
-    for names in [&["a-ok"][..], &["b-broken", "b-later"], &["c-ok"]] {
-        let parent = binding(&f, None, None);
-        let tasks: Vec<Value> = names
+    let repo = WorkflowRepository::new(f.db.clone());
+    for (id, keys) in [
+        ("wf-a", &["a-ok"][..]),
+        ("wf-b", &["b-broken", "b-later"]),
+        ("wf-c", &["c-ok"]),
+    ] {
+        let tasks: Vec<Value> = keys
             .iter()
-            .map(|name| json!({"key": name, "prompt": "p"}))
+            .map(|key| json!({"key": key, "prompt": "p"}))
             .collect();
-        f.workflows
+        let fresh = f
+            .workflows
             .create(
-                serde_json::from_value(json!({"workflowId": parent.id, "stages": [
+                serde_json::from_value(json!({"workflowId": id, "stages": [
                     {"key": "s", "tasks": tasks}
                 ]}))
                 .unwrap(),
             )
             .unwrap();
-        let jobs = f
-            .workflows
-            .advance(&parent.id, &f.bindings)
-            .unwrap()
-            .unwrap()
-            .jobs;
-        for job in jobs {
-            let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+        let mut running = fresh.clone();
+        running.stages[0].status = WorkflowStageStatus::Running;
+        assert!(repo.save_progress(&fresh, &running).unwrap());
+        for key in keys {
+            let generation = repo.claim_task(id, 0, key).unwrap().unwrap();
+            let receipt = binding(&f, None, None);
             with_session(&f, &receipt.id);
+            assert!(repo
+                .bind_receipt(id, 0, key, generation, &receipt.id)
+                .unwrap());
         }
-        ids.push(parent.id);
     }
+    let order: Vec<String> = repo
+        .claimed_tasks()
+        .unwrap()
+        .into_iter()
+        .map(|claim| claim.task_key)
+        .collect();
+    assert_eq!(order, ["a-ok", "b-broken", "b-later", "c-ok"]);
     f.db.connection()
         .unwrap()
         .execute_batch(
@@ -787,24 +799,20 @@ fn a_recovery_error_holds_back_only_its_workflow() {
         .workflows
         .recover_claims(&f.bindings, RecoveryMode::Shared)
         .unwrap();
-    let mut settled = report.settled.clone();
-    settled.sort();
-    let mut expected = vec![ids[0].clone(), ids[2].clone()];
-    expected.sort();
-    assert_eq!(settled, expected);
-    assert_eq!(report.incomplete, [ids[1].as_str()]);
-    assert_eq!(
-        task_of(&f, &ids[1], "b-broken").status,
-        WorkflowTaskStatus::Claimed
-    );
+    assert_eq!(report.settled, ["wf-a", "wf-c"]);
+    assert_eq!(report.incomplete, ["wf-b"]);
     // The workflow's recovery stops at its first error; later claims wait too.
-    assert_eq!(
-        task_of(&f, &ids[1], "b-later").status,
-        WorkflowTaskStatus::Claimed
-    );
-    for (id, key) in [(&ids[0], "a-ok"), (&ids[2], "c-ok")] {
-        assert_eq!(task_of(&f, id, key).status, WorkflowTaskStatus::Running);
+    for key in ["b-broken", "b-later"] {
+        assert_eq!(task_of(&f, "wf-b", key).status, WorkflowTaskStatus::Claimed);
     }
+    assert_eq!(
+        task_of(&f, "wf-a", "a-ok").status,
+        WorkflowTaskStatus::Running
+    );
+    assert_eq!(
+        task_of(&f, "wf-c", "c-ok").status,
+        WorkflowTaskStatus::Running
+    );
 
     f.db.connection()
         .unwrap()
@@ -814,18 +822,20 @@ fn a_recovery_error_holds_back_only_its_workflow() {
         .workflows
         .recover_claims(&f.bindings, RecoveryMode::Shared)
         .unwrap();
-    assert_eq!(retry.settled, [ids[1].as_str()]);
+    assert_eq!(retry.settled, ["wf-b"]);
     assert!(retry.incomplete.is_empty());
     assert_eq!(
-        task_of(&f, &ids[1], "b-later").status,
+        task_of(&f, "wf-b", "b-later").status,
         WorkflowTaskStatus::Running
     );
 }
 
-/// Round 2 item 6: the receipt is found by its own metadata, not by paging the
-/// parent's children, so it is found even when it is not listed under the parent.
+/// Round 3 item 2 (legacy path, no recorded receipt): the metadata lookup needs
+/// provenance (a child of the workflow, or its own dispatch envelope names it),
+/// integer stage indexes and a matching claim generation. Copied metadata on an
+/// unrelated binding never wins, however new or live.
 #[test]
-fn recovery_finds_the_receipt_by_its_metadata() {
+fn legacy_receipt_lookup_requires_provenance() {
     let f = fixture();
     let parent = binding(&f, None, None);
     create(
@@ -840,7 +850,27 @@ fn recovery_finds_the_receipt_by_its_metadata() {
         .unwrap()
         .jobs
         .remove(0);
-    // Unrelated bindings with broken metadata do not disturb the lookup.
+    let live = |parent_id: Option<&str>, metadata: Value| {
+        let child = binding(&f, parent_id, Some(metadata));
+        with_session(&f, &child.id);
+        child
+    };
+    let pointer = job.receipt_metadata()["workflowTask"].clone();
+    // The real receipt: under the workflow, no session yet.
+    let receipt = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+    // Newer, live, but not provably this launch.
+    let other_parent = binding(&f, None, None);
+    live(Some(&other_parent.id), job.receipt_metadata());
+    live(None, job.receipt_metadata());
+    let mut boolean_stage = pointer.clone();
+    boolean_stage["stageIndex"] = json!(false);
+    live(Some(&parent.id), json!({"workflowTask": boolean_stage}));
+    let mut string_stage = pointer.clone();
+    string_stage["stageIndex"] = json!("0");
+    live(Some(&parent.id), json!({"workflowTask": string_stage}));
+    let mut old_generation = pointer.clone();
+    old_generation["claimGeneration"] = json!(job.claim_generation - 1);
+    live(Some(&parent.id), json!({"workflowTask": old_generation}));
     binding(&f, Some(&parent.id), Some(json!("not an object")));
     f.db.connection()
         .unwrap()
@@ -849,18 +879,6 @@ fn recovery_finds_the_receipt_by_its_metadata() {
             [],
         )
         .unwrap();
-    let receipt = binding(&f, None, Some(job.receipt_metadata()));
-    with_session(&f, &receipt.id);
-    // A newer duplicate without a session does not hide the live one.
-    binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
-    // Newer live receipts of another stage / workflow with the same key are not it.
-    for pointer in [
-        json!({"workflowId": parent.id, "stageIndex": 1, "taskKey": "x"}),
-        json!({"workflowId": "other", "stageIndex": 0, "taskKey": "x"}),
-    ] {
-        let foreign = binding(&f, Some(&parent.id), Some(json!({"workflowTask": pointer})));
-        with_session(&f, &foreign.id);
-    }
 
     let report = f
         .workflows
@@ -868,8 +886,188 @@ fn recovery_finds_the_receipt_by_its_metadata() {
         .unwrap();
     assert_eq!(report.settled, [parent.id.as_str()]);
     let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Failed, "{task:?}");
+    assert_eq!(task.binding_id.as_deref(), Some(receipt.id.as_str()));
+}
+
+/// Round 3 item 2: a binding outside the workflow counts when its own dispatch
+/// envelope names it; a newer sessionless duplicate does not hide a live one.
+#[test]
+fn legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let receipt = binding(&f, None, Some(job.receipt_metadata()));
+    let mut metadata = job.receipt_metadata();
+    metadata["dispatchEnvelope"] = json!({ "bindingId": receipt.id });
+    f.bindings
+        .update(
+            &receipt.id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-live".into()),
+                metadata: Some(metadata),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+
+    f.workflows
+        .recover_claims(&f.bindings, RecoveryMode::Shared)
+        .unwrap();
+    let task = task_of(&f, &parent.id, "x");
     assert_eq!(task.status, WorkflowTaskStatus::Running);
     assert_eq!(task.binding_id.as_deref(), Some(receipt.id.as_str()));
+}
+
+/// Round 3 item 1 (Codex repro): the launch was recorded, settling it failed
+/// twice, and a later update replaced the binding's metadata. The recorded
+/// receipt still decides: adopted on a restart, never released.
+#[test]
+fn a_recorded_receipt_survives_metadata_replacement() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([
+            {"key": "s", "tasks": [{"key": "x", "prompt": "x"}, {"key": "y", "prompt": "y"}]}
+        ]),
+    );
+    let jobs = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs;
+    let mut receipts = Vec::new();
+    for job in &jobs {
+        let child = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
+        assert_eq!(
+            f.workflows
+                .bind_receipt(&job.receipt_metadata(), &child.id)
+                .unwrap(),
+            Some(true)
+        );
+        receipts.push(child);
+    }
+    // x launched; y's binding was then deleted. Both lost their metadata.
+    with_session(&f, &receipts[0].id);
+    f.bindings
+        .update(
+            &receipts[0].id,
+            UpdateTaskBindingRequest {
+                metadata: Some(json!({"unrelated": true})),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.bindings.delete(&receipts[1].id).unwrap();
+    assert_eq!(
+        f.workflows
+            .bind_receipt(&json!({"other": 1}), &receipts[0].id)
+            .unwrap(),
+        None
+    );
+
+    let report = f
+        .workflows
+        .recover_claims(&f.bindings, RecoveryMode::ExclusiveStartup)
+        .unwrap();
+    assert_eq!(report.settled, [parent.id.as_str()]);
+    let x = task_of(&f, &parent.id, "x");
+    assert_eq!(x.status, WorkflowTaskStatus::Running);
+    assert_eq!(x.binding_id.as_deref(), Some(receipts[0].id.as_str()));
+    let y = task_of(&f, &parent.id, "y");
+    assert_eq!(
+        y.status,
+        WorkflowTaskStatus::Failed,
+        "a deleted receipt is never released"
+    );
+    assert_eq!(y.binding_id.as_deref(), Some(receipts[1].id.as_str()));
+}
+
+/// Round 3 item 1: a dispatcher whose claim is gone learns it before launching.
+#[test]
+fn bind_receipt_refuses_a_lost_claim() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let mut job = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap()
+        .jobs
+        .remove(0);
+    let stale = job.receipt_metadata();
+    assert!(f.workflows.renew_claim(&mut job).unwrap());
+    let child = binding(&f, Some(&parent.id), Some(stale.clone()));
+    assert_eq!(
+        f.workflows.bind_receipt(&stale, &child.id).unwrap(),
+        Some(false)
+    );
+    let mut malformed = stale.clone();
+    malformed["workflowTask"]["stageIndex"] = json!("0");
+    assert!(f.workflows.bind_receipt(&malformed, &child.id).is_err());
+}
+
+/// Round 3 item 5: if a later claim of the batch errors, the earlier ones go
+/// back to pending instead of being stranded without a job.
+#[test]
+fn a_failed_batch_claim_unwinds_the_claims_already_taken() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([
+            {"key": "s", "tasks": [{"key": "a", "prompt": "a"}, {"key": "b", "prompt": "b"}]}
+        ]),
+    );
+    f.db.connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_b BEFORE UPDATE ON workflow_tasks
+             WHEN OLD.task_key = 'b' AND NEW.status = 'claimed'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    assert!(f.workflows.advance(&parent.id, &f.bindings).is_err());
+    assert_eq!(
+        task_of(&f, &parent.id, "a").status,
+        WorkflowTaskStatus::Pending
+    );
+    assert_eq!(
+        task_of(&f, &parent.id, "b").status,
+        WorkflowTaskStatus::Pending
+    );
+
+    f.db.connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER no_b;")
+        .unwrap();
+    let outcome = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.jobs.len(), 2);
 }
 
 /// Round 2 item 1: a pass reducing a stale snapshot persists and claims

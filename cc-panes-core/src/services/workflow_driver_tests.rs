@@ -13,6 +13,7 @@ use std::time::Duration;
 /// Creates the child binding (with the job's receipt) the way durable dispatch does.
 struct FakeDispatcher {
     bindings: Arc<TaskBindingService>,
+    workflows: Arc<WorkflowService>,
     jobs: Mutex<Vec<DispatchJob>>,
     /// task key → failure reason.
     failures: Mutex<HashMap<String, String>>,
@@ -50,6 +51,14 @@ impl WorkflowDispatcher for FakeDispatcher {
                 &format!("{} · {}", job.stage_key, job.task_key),
                 Some(job.receipt_metadata()),
             );
+            // Port contract: record the receipt before any session starts.
+            match self
+                .workflows
+                .bind_receipt(&job.receipt_metadata(), &child.id)
+            {
+                Ok(Some(true)) => {}
+                other => return Err(format!("receipt not recorded: {other:?}")),
+            }
             let child = self
                 .bindings
                 .update(
@@ -115,6 +124,7 @@ fn fixture() -> Fixture {
     ))));
     let dispatcher = Arc::new(FakeDispatcher {
         bindings: bindings.clone(),
+        workflows: workflows.clone(),
         jobs: Mutex::default(),
         failures: Mutex::default(),
         gate: Mutex::default(),
@@ -1235,6 +1245,101 @@ async fn nothing_advances_while_claims_cannot_be_listed() {
         .unwrap();
     tokio::time::sleep(Duration::from_secs(60)).await;
     eventually("dispatched after the tick", || {
+        f.dispatched().contains(&"s.x".to_string())
+    })
+    .await;
+    stop(cancel, handle).await;
+}
+
+/// Round 3 item 4: once the workflow has failed (here: another writer), queued
+/// siblings of the same pass are not launched; their renewal is refused.
+#[tokio::test]
+async fn queued_siblings_do_not_launch_into_a_failed_workflow() {
+    let f = fixture();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *f.dispatcher.gate.lock().unwrap() = Some(gate.clone());
+    let (cancel, handle) = f.spawn();
+    let wf = f.create(
+        true,
+        "Doomed",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "a", "prompt": "a" },
+            { "key": "b", "prompt": "b" },
+        ]}]}),
+    );
+    eventually("a launching", || f.dispatched() == ["s.a"]).await;
+    let before = f.workflow(&wf);
+    let mut failed = before.clone();
+    failed.status = WorkflowStatus::Failed;
+    failed.stages[0].status = WorkflowStageStatus::Failed;
+    failed.stages[0].error = Some("failed elsewhere".into());
+    let repo = WorkflowRepository::new(f.db.clone());
+    assert!(repo.save_progress(&before, &failed).unwrap());
+
+    gate.add_permits(10);
+    eventually("a settled", || {
+        f.task(&wf, 0, "a").status != WorkflowTaskStatus::Claimed
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(f.dispatched(), ["s.a"], "b launched into a failed workflow");
+    stop(cancel, handle).await;
+}
+
+/// Round 3 item 3: a wake-up that arrives while the driver holds everything is
+/// kept and requeued when the hold clears, even for a workflow the rescan (200
+/// newest) no longer lists.
+#[tokio::test(start_paused = true)]
+async fn wake_ups_deferred_by_a_hold_are_requeued_when_it_clears() {
+    let f = fixture();
+    let broken = f.create(
+        true,
+        "Broken",
+        json!({ "stages": [{ "key": "b", "tasks": [{ "key": "bad", "prompt": "b" }] }] }),
+    );
+    f.driver
+        .workflows
+        .advance(&broken, &f.driver.bindings)
+        .unwrap()
+        .unwrap();
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET claim_generation = 'garbled' WHERE task_key = 'bad'",
+            [],
+        )
+        .unwrap();
+    // 200 newer active workflows (without parents: they fail as orphans once
+    // advanced) push the waiting one out of the rescan.
+    for index in 0..200 {
+        f.driver
+            .workflows
+            .create(
+                serde_json::from_value(json!({"workflowId": format!("filler-{index:03}"),
+                    "stages": [{ "key": "s", "tasks": [{ "key": "t", "prompt": "t" }] }]}))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let (cancel, handle) = f.spawn();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let wf = f.create(
+        true,
+        "Woken while held",
+        json!({ "stages": [{ "key": "s", "tasks": [{ "key": "x", "prompt": "x" }] }] }),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(f.dispatched().is_empty(), "{:?}", f.dispatched());
+    f.db.connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE workflows SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = '{wf}';
+             UPDATE workflow_tasks SET claim_generation = 1 WHERE task_key = 'bad';"
+        ))
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(59)).await; // first tick at t = 60 s
+    eventually("deferred wake-up served", || {
         f.dispatched().contains(&"s.x".to_string())
     })
     .await;

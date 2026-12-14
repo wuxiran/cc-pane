@@ -16,6 +16,7 @@ struct DriverApp {
     app: TestApp,
     backend: Arc<LaunchPromptTestBackend>,
     service: Arc<WorkflowService>,
+    workflow_db: Arc<cc_panes_core::repository::Database>,
     project: String,
 }
 
@@ -28,7 +29,7 @@ fn driver_app() -> DriverApp {
     let mut app = AppState::for_test(backend.clone());
     let workflow_db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
     let service = Arc::new(WorkflowService::new(Arc::new(
-        cc_panes_core::repository::WorkflowRepository::new(workflow_db),
+        cc_panes_core::repository::WorkflowRepository::new(workflow_db.clone()),
     )));
     let late = service.clone();
     app.state.late_services.workflow = ports::Late::new(move || Some(late.clone()));
@@ -44,6 +45,7 @@ fn driver_app() -> DriverApp {
         app,
         backend,
         service,
+        workflow_db,
         project,
     }
 }
@@ -215,7 +217,8 @@ async fn approval_gate_blocks_dispatch_until_approved_and_notifies_once() {
     assert_eq!(child.title, "plan · a");
     assert_eq!(
         child.metadata.as_ref().unwrap()["workflowTask"],
-        json!({ "workflowId": wf, "stageIndex": 0, "taskKey": "a" })
+        // 世代 2：claim 时 1，启动前续期 +1（docs/121 3.1b）。
+        json!({ "workflowId": wf, "stageIndex": 0, "taskKey": "a", "claimGeneration": 2 })
     );
     assert!(d.approvals().is_empty());
     assert_eq!(d.changed_events(), vec![json!({ "id": wf }).to_string()]);
@@ -563,4 +566,52 @@ async fn running_driver_completes_a_workflow_through_its_wakers() {
         .await
         .expect("driver stops on cancel")
         .expect("driver task");
+}
+
+/// 3.1b 第三轮第 1 条：持久派发在启动会话之前把回执绑定记到任务行上（之后改写
+/// metadata 也不影响恢复）；claim 已被续期走的旧 job 不会启动会话。
+#[tokio::test]
+async fn durable_dispatch_records_the_receipt_before_launch_and_refuses_a_lost_claim() {
+    let d = driver_app();
+    let wf = d
+        .create(json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "a", "prompt": "a" },
+            { "key": "b", "prompt": "b" },
+        ]}]}))
+        .await;
+    let bindings = d.app.state.task_binding_service.clone();
+    let mut jobs = d.service.advance(&wf, &bindings).unwrap().unwrap().jobs;
+    assert_eq!(jobs.len(), 2);
+    let receipt_of = |key: &str| -> Option<String> {
+        d.workflow_db
+            .connection()
+            .expect("conn")
+            .query_row(
+                "SELECT receipt_binding_id FROM workflow_tasks WHERE task_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .expect("row")
+    };
+
+    let a = jobs.remove(0);
+    let response = McpToolHandler::new(d.app.state.clone())
+        .run_durable_dispatch(launch_params_for(&a).unwrap(), Extensions::default())
+        .await;
+    let child = binding_id_from_response(&response).unwrap_or_else(|| panic!("{response}"));
+    assert_eq!(receipt_of("a"), Some(child));
+    assert_eq!(d.creates(), 1);
+
+    let stale = jobs.remove(0);
+    let mut renewed = stale.clone();
+    assert!(d.service.renew_claim(&mut renewed).unwrap());
+    let response = McpToolHandler::new(d.app.state.clone())
+        .run_durable_dispatch(launch_params_for(&stale).unwrap(), Extensions::default())
+        .await;
+    assert!(
+        binding_id_from_response(&response).is_none(),
+        "lost claim launched: {response}"
+    );
+    assert_eq!(d.creates(), 1, "no session for a lost claim");
+    assert_eq!(receipt_of("b"), None);
 }

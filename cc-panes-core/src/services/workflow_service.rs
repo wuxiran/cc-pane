@@ -46,12 +46,14 @@ pub struct DispatchJob {
 }
 
 impl DispatchJob {
-    /// Metadata to put on the child binding so recovery can find it.
+    /// Metadata to put on the child binding. The dispatcher must also record the
+    /// binding with [`WorkflowService::bind_receipt`] before starting a session.
     pub fn receipt_metadata(&self) -> Value {
         json!({ WORKFLOW_TASK_METADATA_KEY: {
             "workflowId": self.workflow_id,
             "stageIndex": self.stage_index,
             "taskKey": self.task_key,
+            "claimGeneration": self.claim_generation,
         }})
     }
 }
@@ -287,12 +289,7 @@ impl WorkflowService {
         if changed && !self.save(&workflow, &reduction.workflow)? {
             return Ok(None);
         }
-        let mut jobs = Vec::new();
-        for picked in &reduction.dispatch {
-            if let Some(job) = self.claim(&reduction.workflow, picked)? {
-                jobs.push(job);
-            }
-        }
+        let jobs = self.claim_batch(&reduction.workflow, &reduction.dispatch)?;
         Ok(Some(AdvanceOutcome {
             workflow: reduction.workflow,
             jobs,
@@ -312,6 +309,30 @@ impl WorkflowService {
         self.repo
             .save_progress(before, after)
             .map_err(AppError::from)
+    }
+
+    /// Claim every picked task, or none: if one claim errors, the ones already
+    /// taken in this batch go back to pending (by generation) before the error is
+    /// returned, so no job is dropped while its task stays claimed.
+    fn claim_batch(&self, workflow: &Workflow, picked: &[TaskRef]) -> AppResult<Vec<DispatchJob>> {
+        let mut jobs = Vec::new();
+        for task in picked {
+            match self.claim(workflow, task) {
+                Ok(Some(job)) => jobs.push(job),
+                Ok(None) => {}
+                Err(error) => {
+                    for job in &jobs {
+                        if let Err(unwind) =
+                            self.settle(job, WorkflowTaskStatus::Pending, None, None)
+                        {
+                            warn!(workflow_id = %job.workflow_id, task_key = %job.task_key, %unwind, "workflow claim unwind failed");
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(jobs)
     }
 
     fn claim(&self, workflow: &Workflow, picked: &TaskRef) -> AppResult<Option<DispatchJob>> {
@@ -379,6 +400,34 @@ impl WorkflowService {
             self.wake(&job.workflow_id);
         }
         Ok(settled)
+    }
+
+    /// Record the receipt binding named by `metadata` (as built by
+    /// [`DispatchJob::receipt_metadata`]) on its claimed task. Dispatchers call this
+    /// after creating the child binding and before starting any session. `None`:
+    /// the metadata carries no workflow pointer; `Some(false)`: the claim is gone
+    /// (or another receipt was recorded), so do not launch.
+    pub fn bind_receipt(&self, metadata: &Value, binding_id: &str) -> AppResult<Option<bool>> {
+        let Some(pointer) = metadata.get(WORKFLOW_TASK_METADATA_KEY) else {
+            return Ok(None);
+        };
+        let (Some(id), Some(stage_index), Some(key), Some(generation)) = (
+            pointer.get("workflowId").and_then(Value::as_str),
+            pointer
+                .get("stageIndex")
+                .and_then(Value::as_u64)
+                .and_then(|index| u32::try_from(index).ok()),
+            pointer.get("taskKey").and_then(Value::as_str),
+            pointer.get("claimGeneration").and_then(Value::as_i64),
+        ) else {
+            return Err(AppError::from(format!(
+                "malformed workflow receipt pointer: {pointer}"
+            )));
+        };
+        self.repo
+            .bind_receipt(id, stage_index, key, generation, binding_id)
+            .map(Some)
+            .map_err(AppError::from)
     }
 
     /// Re-check and renew the job's claim right before launching it. `false`
@@ -475,16 +524,27 @@ impl WorkflowService {
         now: DateTime<Utc>,
         mode: RecoveryMode,
     ) -> AppResult<bool> {
+        let age = match mode {
+            RecoveryMode::ExclusiveStartup => ClaimAge::Stale,
+            RecoveryMode::Shared => claim_age(claim.claimed_at.as_deref(), now),
+        };
+        // A recorded receipt is authoritative: that launch may have started, so
+        // the claim is adopted or failed, never released, whatever the binding's
+        // metadata says now (or if the binding is gone).
+        if let Some(binding_id) = &claim.receipt_binding_id {
+            let recovery = match bindings.get(binding_id)? {
+                Some(binding) => claim_recovery(Some(&binding), age),
+                None => ClaimRecovery::Fail(binding_id.clone()),
+            };
+            return self.apply_recovery(claim, recovery);
+        }
         let receipt = bindings.find_workflow_receipt(
             WORKFLOW_TASK_METADATA_KEY,
             &claim.workflow_id,
             claim.stage_index,
             &claim.task_key,
+            claim.generation,
         )?;
-        let age = match mode {
-            RecoveryMode::ExclusiveStartup => ClaimAge::Stale,
-            RecoveryMode::Shared => claim_age(claim.claimed_at.as_deref(), now),
-        };
         self.apply_recovery(claim, claim_recovery(receipt.as_ref(), age))
     }
 

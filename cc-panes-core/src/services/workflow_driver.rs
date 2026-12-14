@@ -26,6 +26,11 @@ pub const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 pub type DispatchFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 
 /// Launches one claimed job as a child TaskBinding under the workflow.
+///
+/// Contract (docs/121 3.1b): after creating the child binding (with
+/// [`DispatchJob::receipt_metadata`]) and before starting any session, the
+/// dispatcher records it with [`WorkflowService::bind_receipt`] and does not
+/// launch if that returns `Some(false)`.
 pub trait WorkflowDispatcher: Send + Sync {
     /// `Ok(binding_id)` once the child binding (with the job's receipt metadata)
     /// exists; `Err(reason)` when nothing was launched.
@@ -82,6 +87,8 @@ pub async fn run_driver(
                 break;
             };
             if state.holds(&id) {
+                // Not lost: requeued once the hold that covers it clears.
+                state.deferred.insert(id);
                 continue;
             }
             let announce = state.recovered.remove(&id);
@@ -114,6 +121,8 @@ struct LoopState {
     held: BTreeSet<String>,
     /// The last recovery could not even list claims: advance nothing.
     held_all: bool,
+    /// Wake-ups that arrived for held workflows.
+    deferred: BTreeSet<String>,
 }
 
 impl LoopState {
@@ -156,8 +165,14 @@ fn recover(driver: &WorkflowDriver, state: &mut LoopState, mode: RecoveryMode) {
             state.held_all = true;
         }
     }
-    // Owed announcements, including ones held back by an earlier pass.
+    // Owed announcements, including ones held back by an earlier pass, and
+    // wake-ups deferred while their workflow was held.
     state.pending.extend(state.recovered.iter().cloned());
+    let deferred = std::mem::take(&mut state.deferred);
+    let (still_held, released): (BTreeSet<_>, BTreeSet<_>) =
+        deferred.into_iter().partition(|id| state.holds(id));
+    state.deferred = still_held;
+    state.pending.extend(released);
 }
 
 fn enqueue_active(service: &WorkflowService, pending: &mut BTreeSet<String>) {

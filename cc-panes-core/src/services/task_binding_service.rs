@@ -142,10 +142,15 @@ impl TaskBindingService {
         workflow_id: &str,
         stage_index: u32,
         task_key: &str,
+        generation: i64,
     ) -> AppResult<Option<TaskBinding>> {
-        Ok(self
-            .repo
-            .find_workflow_receipt(pointer_key, workflow_id, stage_index, task_key)?)
+        Ok(self.repo.find_workflow_receipt(
+            pointer_key,
+            workflow_id,
+            stage_index,
+            task_key,
+            generation,
+        )?)
     }
 
     /// 根据 session_id 查找
