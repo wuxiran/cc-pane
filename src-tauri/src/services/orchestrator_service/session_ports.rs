@@ -10,19 +10,6 @@ use super::*;
 use crate::services::terminal_backend_state::CreatedTerminalSession;
 use crate::utils::AppResult;
 
-/// `run_launch_history_backfill` 除 `AppHandle` / `LaunchHistoryService` 以外的参数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LaunchHistoryBackfillRequest {
-    pub(super) launch_id: String,
-    pub(super) pty_session_id: String,
-    pub(super) cli_tool: String,
-    pub(super) runtime_kind: String,
-    pub(super) wsl_distro: Option<String>,
-    pub(super) project_path: String,
-    pub(super) workspace_path: Option<String>,
-    pub(super) after_ts: String,
-}
-
 pub(super) trait SessionCreator: Send + Sync {
     /// 阻塞调用（调用方放在 `spawn_blocking` 里）。`terminal` 是 AppState 持有的同一份
     /// 后端状态；返回的 `backend` 是实际建出会话的那个（daemon 掉线重连后可能是新后端），

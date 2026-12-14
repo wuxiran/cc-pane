@@ -1,77 +1,9 @@
 //! 启动 CLI 会话（docs/121 1.14）：launch_task 工具（管线在 `launch_service.rs`，2.8）、
 //! 父会话推导与 tasks 表登记、建会话（带截止时间与晚到回收）和智能提交。
 use super::*;
-
-pub(super) fn parse_provider_selection(
-    provider_selection: Option<&str>,
-) -> std::result::Result<LaunchProviderSelection, String> {
-    match provider_selection.unwrap_or("inherit") {
-        "inherit" => Ok(LaunchProviderSelection::Inherit),
-        "explicit" => Ok(LaunchProviderSelection::Explicit),
-        "none" => Ok(LaunchProviderSelection::None),
-        other => Err(format!("Unknown providerSelection '{}'", other)),
-    }
-}
-
-/// 推导 parent_session_id：当前调用是否来自某个已知 CLI 实例。
-/// caller_launch_id 由 MCP URL query 注入；外部 Claude Code 或 REST 直连时为
-/// None，结果落到顶层。launch_task、open_terminal_tab 与派发归属共用。
-pub(super) fn resolve_parent_session(
-    sessions: &dyn LaunchSessionBackend,
-    launch_history_service: &LaunchHistoryService,
-    caller_launch_id: Option<String>,
-) -> Option<String> {
-    let caller_launch_id = caller_launch_id?;
-    // daemon 模式下会话建在 daemon 进程，必须走 backend 反查；失败再退回
-    // launch_history DB（跨进程持久，但异步 backfill 可能尚未落库）。
-    if let Some(session_id) = sessions
-        .backend()
-        .find_session_id_by_launch_id(&caller_launch_id)
-        .ok()
-        .flatten()
-    {
-        return Some(session_id);
-    }
-
-    match launch_history_service.find_by_launch_id(&caller_launch_id) {
-        Ok(Some(rec)) => rec.pty_session_id,
-        Ok(None) => {
-            debug!(
-                caller_launch_id = %caller_launch_id,
-                "mcp::launch: caller launch_id has no live session or history record yet"
-            );
-            None
-        }
-        Err(error) => {
-            warn!(
-                caller_launch_id = %caller_launch_id,
-                err = %error,
-                "mcp::launch: failed to look up caller launch record"
-            );
-            None
-        }
-    }
-}
-
-/// 记录 `launching` 任务状态（`get_task_status(taskId)` / `/api/task-status` 的数据源）并清理旧任务。
-pub(super) fn record_launching_task(
-    tasks: &Mutex<HashMap<String, TaskStatus>>,
-    task_id: &str,
-    session_id: &str,
-) {
-    let mut tasks = tasks.lock().unwrap_or_else(|e| e.into_inner());
-    cleanup_stale_tasks(&mut tasks);
-    tasks.insert(
-        task_id.to_string(),
-        TaskStatus {
-            task_id: task_id.to_string(),
-            session_id: session_id.to_string(),
-            status: "launching".to_string(),
-            error: None,
-            created_at: std::time::Instant::now(),
-        },
-    );
-}
+pub(super) use cc_panes_core::services::session_launch::{
+    parse_provider_selection, record_launching_task, resolve_parent_session,
+};
 
 impl McpToolHandler {
     /// 见 [`resolve_parent_session`]。

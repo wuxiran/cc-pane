@@ -11,6 +11,7 @@ use crate::services::{
 use crate::utils::{AppError, AppPaths, AppResult};
 use cc_panes_core::services::claude_trust_service::{self, TrustWriteOutcome};
 use cc_panes_core::services::remote_terminal::{RemoteSessionRouter, RoutingTerminalBackend};
+pub use cc_panes_core::services::session_launch::{CreatedTerminalSession, TerminalBackendKind};
 use tauri::Manager;
 use tracing::{info, warn};
 
@@ -28,22 +29,6 @@ struct TerminalBackendStateInner {
     kind: TerminalBackendKind,
     /// daemon 模式下保留 client 供控制链路 / 客户端计数查询使用
     daemon_client: Option<TerminalDaemonClient>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalBackendKind {
-    InProcess,
-    Daemon,
-}
-
-pub struct CreatedTerminalSession {
-    pub session_id: String,
-    pub backend: Arc<dyn TerminalBackend>,
-    pub reused_existing: bool,
-    pub resolved_model_id: Option<String>,
-    pub resolved_account_id: Option<String>,
-    /// 实际用的供应商，和 `resolved_account_id` 成对；原生启动为 None。
-    pub resolved_provider_id: Option<String>,
 }
 
 struct RecoveredTerminalDaemon {

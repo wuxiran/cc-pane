@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use cc_panes_core::services::LaunchHistoryService;
+use crate::services::LaunchHistoryService;
 use tracing::warn;
 
 /// 一次 REST 启动的回写输入。字段全部来自已解析好的请求 + 运行时决议结果。
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn rest_launch_records_actual_cwd_without_changing_workspace_or_project() {
-        use cc_panes_core::repository::{Database, HistoryRepository};
+        use crate::repository::{Database, HistoryRepository};
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(dir.path().join("history.db")).unwrap());
         let service = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
