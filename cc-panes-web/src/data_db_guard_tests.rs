@@ -152,64 +152,55 @@ fn default_guard_protects_nothing_and_refusal_is_403() {
         .is_ok());
 }
 
-/// Codex R1 MEDIUM：身份比较（Windows 上要开句柄）之前先用元数据筛。
-/// 筛子本身与平台无关，这里直接测它的判定。
+/// Codex R2 HIGH：身份判定不能被会变的元数据挡掉。硬链接在 data.db 被追加之后
+/// （大小、修改时间都变了）照样认出；同大小但不是链接的文件不认。
 #[test]
-fn metadata_prefilter_rules_out_files_before_any_identity_check() {
-    let t0 = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-    let t1 = t0 + std::time::Duration::from_secs(1);
-    let db = Fingerprint {
-        len: 4096,
-        modified: Some(t0),
-        nlink: Some(2),
-    };
-    let same = db;
-    assert!(same.could_be_same_file_as(&db));
-    assert!(
-        !Fingerprint { len: 10, ..db }.could_be_same_file_as(&db),
-        "different size"
-    );
-    assert!(
-        !Fingerprint {
-            modified: Some(t1),
-            ..db
-        }
-        .could_be_same_file_as(&db),
-        "different mtime"
-    );
-    assert!(Fingerprint {
-        modified: None,
-        ..db
+fn hard_link_is_recognised_whatever_the_size_or_mtime() {
+    let d = dirs();
+    let guard = DataDbGuard::new(&d.data);
+    let alias = d.other.join("alias.bin");
+    std::fs::hard_link(d.data.join("data.db-wal"), &alias).expect("hard link");
+    assert!(guard.is_data_db_file(&alias));
+    {
+        use std::io::Write;
+        let mut wal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(d.data.join("data.db-wal"))
+            .expect("wal");
+        wal.write_all(b"appended frame").expect("append");
     }
-    .could_be_same_file_as(&db));
+    assert!(
+        guard.is_data_db_file(&alias),
+        "still the same file after a WAL append"
+    );
 
-    assert!(db.may_be_a_hard_link());
-    assert!(
-        !Fingerprint {
-            nlink: Some(1),
-            ..db
-        }
-        .may_be_a_hard_link(),
-        "a single-link file cannot be another name of data.db"
-    );
-    assert!(
-        Fingerprint { nlink: None, ..db }.may_be_a_hard_link(),
-        "unknown link count (Windows) falls through to size / mtime"
-    );
+    let lookalike = d.other.join("same-size.bin");
+    std::fs::write(&lookalike, b"sqlite").expect("same size as data.db");
+    assert!(!guard.is_data_db_file(&lookalike));
 }
 
-/// 真实文件上：同目录外、大小不同的文件不认成 data.db；硬链接（大小、时间、inode 都相同）认出。
+/// 上面那个测试抓不到「用大小 / 修改时间筛」：硬链接共用一个 inode，同一时刻两个名字的元数据
+/// 总是相同，竞态只发生在两次分开的 `stat` 之间，顺序测试构造不出来。所以在源码层面锁住规则：
+/// 硬链接判定里不出现会变的元数据。
 #[test]
-fn prefilter_on_real_files() {
-    let d = dirs();
-    let candidate = d.other.join("same-size-but-not-a-link.bin");
-    std::fs::write(&candidate, b"sqlite").expect("same size");
-    let guard = DataDbGuard::new(&d.data);
-    assert!(!guard.is_data_db_file(&candidate));
+fn identity_decision_never_consults_mutable_metadata() {
+    let source = include_str!("data_db_guard.rs");
+    let start = source
+        .find("fn names_a_data_db_file(")
+        .expect("names_a_data_db_file");
+    let body = &source[start..];
+    let body = &body[..body.find("\n}\n").expect("fn end")];
+    for forbidden in [
+        ".len()",
+        ".modified()",
+        ".accessed()",
+        ".created()",
+        "nlink",
+    ] {
+        assert!(!body.contains(forbidden), "{forbidden} in:\n{body}");
+    }
     assert!(
-        !Fingerprint::of(&candidate)
-            .expect("fingerprint")
-            .may_be_a_hard_link()
-            || cfg!(not(unix))
+        body.contains("same_identity(path, &data_dir.join(name))"),
+        "{body}"
     );
 }

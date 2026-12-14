@@ -7,14 +7,17 @@
 //! （sqlite.org/howtocorrupt.html §2.2）。所以这些路由在动文件之前先问 [`DataDbGuard`]，
 //! 命中时回 `403`。
 //!
-//! 判定顺序是先便宜、后昂贵：先比文件名（不分大小写）和所在目录、手动跟符号链接；
-//! 按名字没认出来时，只有元数据（[`Fingerprint`]：大小、修改时间、Unix 上的链接数）与某个
-//! data.db 系列文件对得上，才做文件身份比较（[`crate::db_open::same_identity`]）。
+//! 判定：先比文件名（不分大小写）和所在目录、手动跟符号链接；按名字没认出来时，对普通文件
+//! 逐个与 data.db 系列文件比文件身份（[`crate::db_open::same_identity`]），认出硬链接。
+//! **不用大小、修改时间这类会变的元数据筛**（Codex R2 HIGH）：两次 `stat` 之间 WAL 一追加，
+//! 大小就变了，真正的硬链接会被漏掉。
 //!
-//! - **Unix**：全程只 `lstat` / `stat` / `readlink`，身份是 (dev, inode)，**绝不打开文件**。
-//! - **Windows**：身份比较用 `same-file`，它**会打开**两边的句柄（卷序列号 + 文件索引）。
-//!   Windows 的 SQLite 锁（`LockFileEx`）按句柄计，关掉别的句柄不会丢锁，所以这里可以开；
-//!   但元数据先过一遍筛，大小或修改时间不同的文件（内容搜索里的绝大多数）不会被打开。
+//! - **Unix**：身份是 `stat` 得到的 (dev, inode)，全程只 `lstat` / `stat` / `readlink`，
+//!   **绝不打开文件**；每个文件四次 `stat`，不再另设筛子。
+//! - **Windows**：stable Rust 拿不到不开句柄的文件身份（`file_index` / `volume_serial_number` /
+//!   `number_of_links` 都是 nightly），所以对每个普通文件都用 `same-file` 比
+//!   （卷序列号 + 文件索引），**会打开句柄**。Windows 的 SQLite 锁（`LockFileEx`）按句柄计，
+//!   关掉别的句柄不会丢锁；代价是内容搜索时每个文件多开几次句柄，正确性优先。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,7 +122,7 @@ fn refused(path: &Path) -> (StatusCode, String) {
 }
 
 /// 不跟末级符号链接：文件名（不分大小写）是 data.db 系列、且所在目录就是数据目录；
-/// 或者（文件存在、元数据对得上时）与某个 data.db 系列文件是同一个文件（硬链接）。
+/// 或者是普通文件、且与某个 data.db 系列文件是同一个文件（硬链接）。
 fn names_a_data_db_file(data_dir: &Path, path: &Path) -> bool {
     let name_matches = path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
@@ -130,67 +133,13 @@ fn names_a_data_db_file(data_dir: &Path, path: &Path) -> bool {
     if name_matches && crate::db_open::same_identity(parent_of(path), data_dir) == Some(true) {
         return true;
     }
-    let Some(candidate) = Fingerprint::of(path) else {
-        return false;
-    };
-    if !candidate.may_be_a_hard_link() {
+    // 「是不是普通文件」不随写入变化；大小、修改时间会变，不能拿来跳过身份比较。
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return false;
     }
-    DATA_DB_FILE_NAMES.iter().any(|name| {
-        let target = data_dir.join(name);
-        Fingerprint::of(&target).is_some_and(|known| candidate.could_be_same_file_as(&known))
-            && crate::db_open::same_identity(path, &target) == Some(true)
-    })
-}
-
-/// 只靠 `stat` 拿到的元数据，用来在比文件身份（Windows 上要开句柄）之前排除绝大多数文件。
-/// 同一个文件的两个名字（硬链接）大小、修改时间一定相同，Unix 上链接数也一定大于 1。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Fingerprint {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    /// 链接数；Windows 上 std 拿不到，为 `None`（不据此排除）。
-    nlink: Option<u64>,
-}
-
-impl Fingerprint {
-    /// 跟随符号链接取元数据；不存在或不是普通文件时 `None`。
-    fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        Some(Self {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            nlink: nlink(&meta),
-        })
-    }
-
-    /// 链接数已知且为 1：这个名字是唯一的名字，不可能是 data.db 的另一个名字。
-    fn may_be_a_hard_link(&self) -> bool {
-        self.nlink.is_none_or(|n| n > 1)
-    }
-
-    /// 元数据不排除「是同一个文件」：大小相同、修改时间相同（两边都取得到时）。
-    fn could_be_same_file_as(&self, other: &Self) -> bool {
-        self.len == other.len
-            && match (self.modified, other.modified) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
-    }
-}
-
-#[cfg(unix)]
-fn nlink(meta: &std::fs::Metadata) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Some(meta.nlink())
-}
-
-#[cfg(not(unix))]
-fn nlink(_meta: &std::fs::Metadata) -> Option<u64> {
-    None
+    DATA_DB_FILE_NAMES
+        .iter()
+        .any(|name| crate::db_open::same_identity(path, &data_dir.join(name)) == Some(true))
 }
 
 fn parent_of(path: &Path) -> &Path {
