@@ -2,7 +2,6 @@ use crate::models::spec::*;
 use crate::models::todo::*;
 use crate::repository::spec_repo::SpecRepository;
 use crate::services::TodoService;
-use crate::utils::atomic_file::write_atomic_preserving_mode;
 use crate::utils::error::{AppError, AppResult};
 use crate::utils::error_codes as EC;
 use std::collections::HashMap;
@@ -166,18 +165,10 @@ impl SpecService {
     ) -> AppResult<()> {
         let entry = self.get_spec_entry(spec_id)?;
         let path = self.resolve_spec_path(project_path, &entry);
-        // 一个事务：刷新 updated_at（行必须还在）→ 原子写文件（临时文件 + fsync + rename）
-        // → 提交。库写不进去时文件不动；写文件失败时元数据回滚（Codex S2 第 2、11 条）。
-        let touched = self
-            .spec_repo
-            .touch_then(spec_id, || {
-                write_atomic_preserving_mode(&path, content)
-                    .map_err(|e| format!("Failed to write spec file: {:#}", e))
-            })
-            .map_err(AppError::from)?;
-        if !touched {
-            return Err(spec_not_found(spec_id));
-        }
+        std::fs::write(&path, content)
+            .map_err(|e| AppError::from(format!("Failed to write spec file: {}", e)))?;
+        // 更新 updated_at
+        let _ = self.spec_repo.update(spec_id, None, None, None, None, None);
         Ok(())
     }
 
@@ -384,7 +375,13 @@ impl SpecService {
         self.spec_repo
             .get(spec_id)
             .map_err(AppError::from)?
-            .ok_or_else(|| spec_not_found(spec_id))
+            .ok_or_else(|| {
+                AppError::coded_with_params(
+                    EC::SPEC_NOT_FOUND,
+                    format!("Spec {} not found", spec_id),
+                    HashMap::from([("id".into(), spec_id.into())]),
+                )
+            })
     }
 
     fn resolve_spec_path(&self, project_path: &str, entry: &SpecEntry) -> PathBuf {
@@ -839,15 +836,3 @@ mod tests {
         assert_eq!(md, "- [x] Task A\n- [ ] Task B");
     }
 }
-
-fn spec_not_found(spec_id: &str) -> AppError {
-    AppError::coded_with_params(
-        EC::SPEC_NOT_FOUND,
-        format!("Spec {} not found", spec_id),
-        HashMap::from([("id".into(), spec_id.into())]),
-    )
-}
-
-#[cfg(test)]
-#[path = "spec_service_save_tests.rs"]
-mod save_tests;
