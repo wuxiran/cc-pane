@@ -143,14 +143,43 @@ impl LeaseRepository {
     /// Give the lease up after draining (marks `released_clean`). `false` = it was
     /// not ours any more, nothing changed.
     pub fn release(&self, name: &str, fence: &LeaseFence, clock: LeaseNow<'_>) -> AppResult<bool> {
+        self.release_as(name, fence, clock, true)
+    }
+
+    /// Give the lease up **without** claiming a drain: the row becomes free at once
+    /// (no TTL wait for the next holder) but `released_clean` stays 0, so the next
+    /// holder must not start in `ExclusiveStartup`. S1's desktop exit path uses this:
+    /// aborting the driver is not a drain (docs/123 §8.2).
+    pub fn release_unclean(
+        &self,
+        name: &str,
+        fence: &LeaseFence,
+        clock: LeaseNow<'_>,
+    ) -> AppResult<bool> {
+        self.release_as(name, fence, clock, false)
+    }
+
+    fn release_as(
+        &self,
+        name: &str,
+        fence: &LeaseFence,
+        clock: LeaseNow<'_>,
+        clean: bool,
+    ) -> AppResult<bool> {
         let conn = self.db.connection()?;
         let now = clock();
         let changed = conn.execute(
             "UPDATE orchestration_leases
              SET owner_id = NULL, owner_kind = NULL, pid = NULL, started_at = NULL,
-                 heartbeat_at = ?2, released_clean = 1
+                 heartbeat_at = ?2, released_clean = ?5
              WHERE name = ?1 AND epoch = ?3 AND owner_id = ?4",
-            params![name, lease_timestamp(now), fence.epoch, fence.owner_id],
+            params![
+                name,
+                lease_timestamp(now),
+                fence.epoch,
+                fence.owner_id,
+                i64::from(clean)
+            ],
         )?;
         Ok(changed == 1)
     }

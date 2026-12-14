@@ -447,11 +447,6 @@ impl OrchestratorService {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(cancel_tx);
         let app_paths_for_config = app_paths.clone();
-        let (lease_ack_tx, lease_ack_rx) = std::sync::mpsc::channel();
-        *self
-            .lease_release_ack
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(lease_ack_rx);
 
         let bind = resolve_bind_decision(
             &settings_service,
@@ -712,8 +707,8 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs = heavy_job_gate_or_passthrough(&state);
                     heavy_jobs.spawn_reaper();
-                    // 租约在驱动器之前申请，等第一次申请结束才起驱动器
-                    // （docs/123 S1：行为中性，拿不到也照常起驱动器）。
+                    // 租约并发申请，不推迟 serve；只有驱动器等第一次申请结束
+                    // （docs/123 S1：行为中性，拿不到也照常起驱动器；等待中 cancel 就不起）。
                     let host_lease = lease::start_desktop_lease(
                         state.late_services.orchestration_lease.get(),
                         lease::desktop_lease_owner(started_at),
@@ -722,16 +717,20 @@ impl OrchestratorService {
                             .get_settings()
                             .orchestrator
                             .lease_enforce,
-                    )
-                    .await;
-                    let workflow_driver =
-                        workflow_tools::spawn_workflow_driver(state.clone(), cancel_rx.clone());
-                    let lease_shutdown = lease::spawn_release_on_cancel(
-                        host_lease,
                         cancel_rx.clone(),
-                        workflow_driver.as_ref().map(|driver| driver.abort_handle()),
-                        lease_ack_tx,
                     );
+                    let driver_gate = {
+                        let state = state.clone();
+                        let driver_cancel = cancel_rx.clone();
+                        lease::spawn_gated_driver(
+                            host_lease
+                                .as_ref()
+                                .map(lease::DesktopLeaseRun::first_attempt),
+                            cancel_rx.clone(),
+                            lease::FIRST_ATTEMPT_WAIT,
+                            move || workflow_tools::spawn_workflow_driver(state, driver_cancel),
+                        )
+                    };
                     let supervision =
                         worker_supervision::install(CollabCtx::from_app_state(&state));
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
@@ -777,13 +776,14 @@ impl OrchestratorService {
                     let serve_result = axum::serve(listener, app)
                         .with_graceful_shutdown(wait_for_orchestrator_shutdown(cancel_rx.clone()))
                         .await;
-                    if let Some(driver) = workflow_driver {
-                        driver.abort();
-                    }
+                    driver_gate.close();
                     for task in supervision {
                         task.abort();
                     }
-                    lease_shutdown.finish().await;
+                    // 租约任务在 runtime 结束前必定 join（cancel 时它已先行释放）。
+                    if let Some(host_lease) = host_lease {
+                        host_lease.finish().await;
+                    }
                     let cancelled = *cancel_rx.borrow();
                     if let Err(error) =
                         cc_panes_core::utils::orchestrator_manifest_lifecycle::retire(

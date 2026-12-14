@@ -482,3 +482,26 @@ fn every_acquire_retry_samples_the_clock_again() {
     assert!(calls.get() >= 2, "the retry sampled the clock again");
     assert!(repo_a.holds(&a.fence).unwrap());
 }
+
+/// S1's desktop exit: free the row at once, but do not claim a drain. The next
+/// holder gets it without a TTL wait and is told the handover was not clean.
+#[test]
+fn unclean_release_frees_the_lease_without_claiming_a_drain() {
+    let repo = repo();
+    let a = grant(repo.try_acquire(NAME, &owner("a"), &t0).unwrap());
+    let later = || t0() + Duration::seconds(1);
+    assert!(repo.release_unclean(NAME, &a.fence, &later).unwrap());
+    let row = repo.read(NAME).unwrap().unwrap();
+    assert_eq!(
+        (row.owner_id, row.epoch, row.released_clean),
+        (None, 1, false)
+    );
+    assert!(!repo.holds(&a.fence).unwrap());
+    assert!(!repo.release_unclean(NAME, &a.fence, &later).unwrap());
+
+    let b = grant(repo.try_acquire(NAME, &owner("b"), &later).unwrap());
+    assert_eq!(b.fence.epoch, 2);
+    assert!(!b.took_over_expired, "free at once, no TTL wait");
+    assert!(!b.previous_released_clean);
+    assert!(!b.allows_exclusive_startup());
+}

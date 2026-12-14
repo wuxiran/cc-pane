@@ -18,7 +18,7 @@ use crate::repository::LeaseRepository;
 use crate::utils::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -117,6 +117,15 @@ impl LeaseService {
         self.repo.release(&self.name, &fence, &*self.clock)
     }
 
+    /// Release without a drain (`released_clean` stays 0). `false` = nothing of ours.
+    pub fn release_unclean(&self) -> AppResult<bool> {
+        let Some(fence) = self.fence() else {
+            return Ok(false);
+        };
+        self.set_fence(None);
+        self.repo.release_unclean(&self.name, &fence, &*self.clock)
+    }
+
     /// Ask the database whether the *currently cached* fence still owns the lease.
     /// To check work that captured an epoch earlier (S4: a dispatch job), use
     /// [`Self::holds_fence`] with that captured fence instead: the cache may have
@@ -202,7 +211,7 @@ pub struct LeaseHeartbeat {
     service: Arc<LeaseService>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
-    first_attempt: Option<oneshot::Receiver<()>>,
+    first_attempt: watch::Receiver<bool>,
 }
 
 impl LeaseHeartbeat {
@@ -218,7 +227,7 @@ impl LeaseHeartbeat {
         period: std::time::Duration,
     ) -> Self {
         let (stop, stop_rx) = watch::channel(false);
-        let (first_tx, first_rx) = oneshot::channel();
+        let (first_tx, first_rx) = watch::channel(false);
         let task = tokio::spawn(heartbeat_loop(
             service.clone(),
             enforce,
@@ -230,7 +239,7 @@ impl LeaseHeartbeat {
             service,
             stop,
             task,
-            first_attempt: Some(first_rx),
+            first_attempt: first_rx,
         }
     }
 
@@ -241,19 +250,34 @@ impl LeaseHeartbeat {
     /// Resolves once the first acquire attempt has finished, whatever its outcome
     /// (acquired, held by another process, or an error). Later calls return at once.
     pub async fn first_attempt(&mut self) {
-        if let Some(receiver) = self.first_attempt.take() {
-            // A dropped sender means the loop ended early; the attempt is over too.
-            let _ = receiver.await;
-        }
+        let mut signal = self.first_attempt_signal();
+        // Err = the loop ended before its first tick; the attempt is over too.
+        let _ = signal.wait_for(|done| *done).await;
+    }
+
+    /// The same signal as [`Self::first_attempt`], for a task that does not own the
+    /// heartbeat (the desktop's driver gate). `true` once the first attempt finished;
+    /// the sender is dropped if the loop stops before that.
+    pub fn first_attempt_signal(&self) -> watch::Receiver<bool> {
+        self.first_attempt.clone()
     }
 
     /// Stop ticking, wait for any in-flight tick, then release (on the blocking pool).
     /// `Ok(false)` = the lease was not ours at that point.
     pub async fn stop_and_release(self) -> AppResult<bool> {
+        self.stop_then(LeaseService::release).await
+    }
+
+    /// [`Self::stop_and_release`] without claiming a drain (`released_clean` stays 0).
+    pub async fn stop_and_release_unclean(self) -> AppResult<bool> {
+        self.stop_then(LeaseService::release_unclean).await
+    }
+
+    async fn stop_then(self, release: fn(&LeaseService) -> AppResult<bool>) -> AppResult<bool> {
         let _ = self.stop.send(true);
         let _ = self.task.await;
         let service = self.service;
-        tokio::task::spawn_blocking(move || service.release())
+        tokio::task::spawn_blocking(move || release(&service))
             .await
             .map_err(|error| AppError::from(format!("lease release task failed: {error}")))?
     }
@@ -264,7 +288,7 @@ async fn heartbeat_loop(
     enforce: bool,
     period: std::time::Duration,
     mut stop: watch::Receiver<bool>,
-    first_attempt: oneshot::Sender<()>,
+    first_attempt: watch::Sender<bool>,
 ) {
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -286,7 +310,7 @@ async fn heartbeat_loop(
                 Err(AppError::from(format!("lease tick task failed: {error}")))
             });
         if let Some(done) = first_attempt.take() {
-            let _ = done.send(());
+            let _ = done.send(true);
         }
         // Repeated "held by other" at the same epoch is logged once.
         let quiet = match &tick {
