@@ -1470,15 +1470,16 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
    - `LaunchFence { lease, fence, enforce }` 随 `LaunchSpec.launch_fence` 走。在 MCP 参数里它是 `#[serde(skip)] #[schemars(skip)]` 的内部字段，调用方传不进来，golden 不变。
    - 顺序：`plan` → **前检** → `create` → **后检** → `record`（挂派发绑定 = 写 running）→ 通告。
    - 两次检查都用 `LeaseService::holds_fence(&captured)` 查库，在 blocking 线程池上跑，不用缓存的 `holds()`。
-   - 后检失败：`kill_with_reason(LaunchTimeout)`（NotFound 也算关掉了），返回 `LaunchError::Fenced`，不挂绑定、不写 `tasks` / launch_history、不通告。
-   - 错误文本带 `[LAUNCH_FENCED]`。kill 失败时改带 `[LAUNCH_FENCED_UNCLEAN]`。
+   - 后检失败：补偿 = `TerminalBackend::kill_and_confirm`（复审后，见下文「复审第一轮」），返回 `LaunchError::Fenced`，不挂绑定、不写 `tasks` / launch_history、不通告。
+   - 错误文本以 `[LAUNCH_FENCED] epoch=<E> ` 开头；退出没有被确认（kill 失败、超时没见退出、后端无法确认、会话已查不到）时改以 `[LAUNCH_FENCED_UNCLEAN] epoch=<E> ` 开头。
+   - **只有 enforce 的 fence 进关键路径**（复审后）。enforce 关时管线里没有任何 fence 检查，只在挂绑定之后异步记一条日志。
    - `run_durable_dispatch` 照旧把这段文本经 `mark_dispatch_binding_failed` 写进子绑定的 `completion_summary`。这个函数用 `TaskBindingService::update`，即 S3 的 `write_tx` + 有序发布路径，所以「failed: fenced」也按 S3 的提交顺序发布。
 6. **恢复规则**（`workflow_service.rs`）：
    - **等待（只在 Shared 且 enforce）**：回执无会话，且 `launch_epoch ≠ 当前 epoch`，且 `now - launch_started_at < CREATE_LAUNCH_DEADLINE + LAUNCH_FENCE_GRACE` → `Wait`。超时后按原规则 `Fail`。
      - 「当前 epoch」= 恢复方缓存的 fence epoch；enforce 时恢复方必然持有租约。
      - 任何一项未知（没有 epoch、时间解析不了、时间超前超过 `CLAIM_CLOCK_SKEW`）都按原规则。
      - `LAUNCH_FENCE_GRACE` = 50 + 10 + 30 秒。同一次启动可能建两次会话（paste 就绪超时 → kill → 带位置参数再建一次），所以宽限覆盖第二个 deadline、就绪等待，再加规划、后检和补偿的 30 秒。窗口合计 140 秒。
-   - **fenced 放回（所有模式）**：回执绑定是 Failed、没有会话、`completion_summary` 带 `[LAUNCH_FENCED]` → `ClaimRecovery::ReleaseFenced` → 结算回 pending → 重派。
+   - **fenced 放回（只在 enforce，复审后收紧）**：回执绑定是 Failed、没有会话、`completion_summary` 以规范的 clean 头 `[LAUNCH_FENCED] epoch=<E> ` 开头（可带 MCP 的 `错误: ` 前缀），且 `E` 等于这张回执 CAS 时记下的 `launch_epoch` → `ClaimRecovery::ReleaseFenced` → 结算回 pending → 重派。
      - 这个标记只在「确定没有会话活着」时写：前检失败（没建），或后检失败且 kill 成功。
      - unclean 标记不放回：照常等待，窗口过后判失败。
      - enforce 关时从不写这个标记，所以这条对桌面默认零影响。
@@ -1501,8 +1502,8 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
   - 驱动器照常起，`ExclusiveStartup` 不变；
   - claim / 续期 / 回执 / 结算的 SQL 不带 fence；
   - 恢复不用等待规则；
-  - 前检 / 后检照常查库，但只记 info（「enforce 会拦下这次启动」），从不拦截。
-  - 唯一的新副作用：每次 workflow 派发多两次索引读，回执多写两列。
+  - 管线里不做 fence 检查（复审 MUST-FIX 1）；挂绑定之后在一个脱离的任务里查一次库、只记 info（「enforce 会拦下这次启动」），从不拦截。
+  - 唯一的新副作用：每次 workflow 派发多一次脱离关键路径的索引读，回执多写两列。
 - **开：**
   - 不持有租约就不驱动；
   - 启动恢复用 `Shared`（S1 从不 clean 释放，在 S8 做排空 + clean 释放之前，没有任何 grant 满足 `allows_exclusive_startup`）；
@@ -1582,7 +1583,31 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 **拿不准、需要审阅者留意的点**
 - kill 用的是 `KillReason::LaunchTimeout`，不是新的 reason。前端把它归为「回收类」（保留标签显示退出）；而被 fence 的会话从未通告，前端根本没有标签，所以用现有值最省事。如果日后要在日志 / 遥测里区分，要同时改 TS 的 `KillReason`。
 - 被 kill 的会话的出生凭证（session restore 行）不清理。这与 paste 就绪超时重建时 kill 旧会话的既有路径一致。
-- fenced 放回依赖 `completion_summary` 里的标记字符串，加上「Failed 且无会话」两个条件。别的写者若把带这个标记的文本写进一个无会话的失败绑定，会触发一次重派。我们自己的代码不会这么写。改成结构化字段需要新列或改 metadata（会覆盖回执指针），所以没做。
+- fenced 放回依赖 `completion_summary` 里的标记字符串，加上「Failed 且无会话」两个条件。别的写者若把带这个标记的文本写进一个无会话的失败绑定，会触发一次重派。我们自己的代码不会这么写。改成结构化字段需要新列或改 metadata（会覆盖回执指针），所以没做（复审后已收紧，见下）。
+
+#### 复审第一轮（Codex）与处理
+
+先 `--no-ff` 合入 S6 第二片（#258，`48c34e62`），再合入 S2（#259，`1371e7a8`），都没有冲突。S6 那次 `AppState` 改成 `terminal_backend: Arc<dyn LaunchSessionBackend>`、`host_ports` 拆分，本步代码不受影响。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| MUST-FIX 1 | enforce 关时日志型后检在建会话和挂绑定之间 await 一次查库：worker 秒退时 `record_terminal_exit` 找不到绑定，死 worker 被记成 running；driver 中途被取消还会留下没挂绑定的会话 | 只有 `enforce` 的 fence 进管线（`spec.launch_fence.filter(enforce)`）。关时管线里没有任何 fence 步骤，挂绑定之后由 `observe_unenforced_fence` 在 `tokio::spawn` 的脱离任务里查库记日志 | core `enforce_off_reads_no_lease_between_create_and_attach`：把租约库锁住 1.5 秒，启动必须在 1 秒内完成并挂上绑定，流水账里没有 fence 步骤，随后 `record_terminal_exit` 把绑定记成 Failed（与 dev 相同） | R1 |
+| MUST-FIX 2 | 补偿成功不代表 worker 停了：`kill_with_reason` 忽略 `process.kill()` 的结果 | 新增 `TerminalBackend::kill_and_confirm(id, reason, within) -> KillConfirmation`。trait 默认实现 = kill 后报 `Unconfirmed`（无法确认的后端不得触发重派）。`TerminalService` 的实现返回真实的 kill 结果，并在 `FENCED_KILL_CONFIRM_TIMEOUT`（5 秒）内轮询 wait 线程写入的 exit code。进程内后端、路由后端委托它。只有 `Exited` 才写 clean 头；kill 失败、超时、NotFound、后端无法确认都写 `[LAUNCH_FENCED_UNCLEAN]`，恢复不重派。`kill_with_reason` 的外部行为不变（多了一条 kill 失败的 warn） | core `kill_and_confirm_needs_a_successful_kill_and_an_observed_exit`、`an_unconfirmed_exit_is_unclean`；src-tauri `an_unconfirmed_kill_is_never_redispatched`（测试后端记录存活进程：kill 无效时 A 的进程一直活着，B 窗口后判失败、不重派，全程只有一个进程）；原端到端测试增加断言：补偿后没有存活进程，重派后只有 `launch-session-2` | R2 R3 R4 |
+| MUST-FIX 3 | enforce 时在回执 CAS 前被接管：A 已建子绑定（带 workflowTask），B 接管，A 的 fenced bind 失败；B 的旧回执查找找到这个子绑定，pin 成 null epoch 回执并判任务失败——一个从未启动的任务被永久判失败 | enforce 时派发器在子绑定的 `workflowTask` 里加 `leaseEpoch`（`WorkflowService::receipt_metadata`）。恢复时旧回执查找找到的候选若带这个戳且没有会话，就是「现代、回执从未提交」：现代派发先写回执、再建会话，所以它从未启动。戳是**别的** epoch：那个宿主的 fenced bind 永远不可能成功 → 任务立即放回 pending，子绑定若未终态则标 Failed（`workflow receipt never committed …`）。戳是**本** epoch：本进程的派发器还可能 bind 成功 → 按「没有回执」的年龄规则处理，不 pin。没有戳的（真正的旧回执）规则不变 | core `a_takeover_before_the_receipt_cas_returns_the_task_to_pending`（真实的 fenced bind 失败 → B 恢复放回 pending → B 在 epoch 2 重派；以及 A 在 bind 前崩溃的变体）、`uncommitted_children_of_our_epoch_and_legacy_children_keep_their_rules` | R5 R6 R7 |
+| SHOULD-FIX 4 | 用 `contains("[LAUNCH_FENCED]")` 匹配标记太宽，而且 enforce 关时也生效 | 规范格式 `[LAUNCH_FENCED] epoch=<E> …`，只认开头（允许 MCP 的 `错误: ` 前缀）；unclean 头不匹配；`E` 必须等于这张回执 CAS 时写下的 `launch_epoch`（同一条 CAS 绑定 generation）；只在 enforce 时生效。没做成独立结构化列：要么加列，要么改 metadata（会覆盖回执指针），这一轮不值得 | core `fenced_evidence_must_be_canonical_for_the_receipt_epoch_and_enforced`（文中引用、别的 epoch、旧格式都不放回；enforce 关时规范头也按原规则判失败） | R8 R9 R10 M12 |
+| SHOULD-FIX 5 | paste 重试没有单独 fence；paste / submit 出错会跳过后检 | `launch_session_fenced`（旧的 `launch_session*` 等于传 `None`，签名不变）在 deferred prompt 粘贴前（`BeforePaste`）、paste 超时重建前（`BeforeRetry`）各设一个检查点，失败返回 `LaunchSessionError::Fenced { live }`，由管线补偿 `live`。会话已存在之后的错误（就绪查询、submit、kill 旧会话失败）返回 `FailedWithSession`，enforce 时管线照样跑后检；租约仍在手时与原来一样报建会话失败 | core `a_fence_lost_before_pasting_kills_without_pasting`、`a_fence_lost_before_the_paste_retry_creates_no_second_session`、`a_failed_paste_still_runs_the_post_check` | R11 R12 R13 |
+| SHOULD-FIX 6 | 手动重试（`dispatch_retry`）会和自动重派赛跑 | `retry_params` 拒绝「归工作流恢复管」的子绑定：带 `workflowTask` 指针，且摘要以 fenced 头（clean 或 unclean）或 `workflow receipt never committed` 开头（`is_workflow_recovery_owned`）。普通失败的工作流子任务和非工作流绑定仍可重试 | src-tauri `retry_refuses_workflow_children_under_workflow_recovery`；core `workflow_recovery_owns_fenced_and_orphaned_children_only` | R14 |
+
+**变异（第二轮）**：M1–M16 按新代码重新定位后重跑，R1–R14 是新增的。除 M7 外全部被杀死。M7（`admit` 忽略 enforce）现在是**等价变异**：`admit` 只在 enforce 时于管线里调用，enforce 关时只在脱离任务里调用、结果被丢弃，所以分支只影响日志。「关也拦」这一行为改由 R1（把未 enforce 的 fence 放回管线）守护，R1 被杀死。
+
+**门禁与测试数（第二轮，合入 S6 第二片与 S2 之后）**
+- clippy `-D warnings` 干净（新加的两处复杂类型改成别名 `LaunchedSession`、`ExitCodeSlot`）；`--all-targets` 告警集与 `7c004c4f` 基线相同（39 条）；fmt 通过；golden 与 `7c004c4f` 字节相同。
+- core lib 2715 通过 + 既知 `macos_privacy` 失败（本轮新增 10：fence_tests 5、workflow fencing 4、`terminal_service` 1）；core `tests/it` 175 通过（`task_verification::timeout_preserves_output_and_kills_descendants` 第一次失败、单独重跑通过，本步未改动相关代码）；cc-panes lib 1220（本轮新增 2：端到端 1、重试 1）；orchestrator 30；daemon 133。
+
+**仍然拿不准**
+- daemon 后端（`DaemonTerminalBackend`）没有覆盖 `kill_and_confirm`，走默认 `Unconfirmed`。所以桌面跑 daemon 后端且 enforce 时，被 fence 的启动一律是 unclean：任务在窗口后判失败、不重派。安全（不重复），但 §5.6 第 4 条的「重派」只在进程内后端上成立。daemon 要能确认，需要协议里带回退出码（S9）。
+- 会话在 kill 前已经自己退出、从会话表里移除时，`kill_and_confirm` 返回 NotFound，被归为 unclean。保守，代价是这种情形下任务判失败。
+- `kill_and_confirm` 在 blocking 线程上以 10 ms 间隔轮询 exit code，最多 5 秒。只在 fenced 补偿时用。
 
 ---
 

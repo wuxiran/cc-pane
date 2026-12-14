@@ -21,6 +21,9 @@ pub async fn launch_session(
     .map_err(LaunchSessionError::into_message)
 }
 
+/// A created session: id, resolved model id, resolved provider.
+pub type LaunchedSession = (String, Option<String>, ResolvedLaunchProvider);
+
 /// Why [`launch_session_fenced`] stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchSessionError {
@@ -62,7 +65,7 @@ pub async fn launch_session_fenced(
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
     fence: Option<&LaunchFence>,
-) -> std::result::Result<(String, Option<String>, ResolvedLaunchProvider), LaunchSessionError> {
+) -> std::result::Result<LaunchedSession, LaunchSessionError> {
     let (session_id, _, _, resolved_model_id, resolved_provider) = create_session_with_deadline(
         sessions.clone(),
         session_restore_service.clone(),
@@ -306,10 +309,7 @@ pub async fn launch_session_with_backfill_start_fenced(
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
     fence: Option<&LaunchFence>,
-) -> std::result::Result<
-    ((String, Option<String>, ResolvedLaunchProvider), String),
-    LaunchSessionError,
-> {
+) -> std::result::Result<(LaunchedSession, String), LaunchSessionError> {
     let backfill_after_ts = chrono::Utc::now().to_rfc3339();
     let created = launch_session_fenced(
         sessions,

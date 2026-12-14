@@ -1490,6 +1490,9 @@ pub(crate) fn should_suppress_cold_replay(
     }
 }
 
+/// A session's exit code, filled by its wait thread when the process is reaped.
+type ExitCodeSlot = Arc<Mutex<Option<i32>>>;
+
 /// 终端服务 - 管理多个 PTY 会话
 pub struct TerminalService {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
@@ -6300,7 +6303,7 @@ impl TerminalService {
         &self,
         session_id: &str,
         reason: KillReason,
-    ) -> AppResult<(anyhow::Result<()>, Arc<Mutex<Option<i32>>>)> {
+    ) -> AppResult<(anyhow::Result<()>, ExitCodeSlot)> {
         info!(session_id = %session_id, reason = %reason.as_str(), "Terminal kill requested");
         // 在 sessions lock 外 drop session，避免进程终止阻塞全局会话锁
         let session = {
