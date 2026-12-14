@@ -1134,7 +1134,10 @@ version = "0.9.17"
 dependencies = [
  "axum",
  "cc-panes-core",
+ "proc-macro2",
  "rmcp",
+ "syn 2.0.114",
+ "tempfile",
 ]
 
 [[package]]

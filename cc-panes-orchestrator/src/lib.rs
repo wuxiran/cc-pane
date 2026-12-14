@@ -9,3 +9,10 @@
 
 #[cfg(test)]
 mod crate_guard_tests;
+/// 拆分护栏的源码扫描器（仅测试 / `guard-scan` feature）：src-tauri 的
+/// `refactor_guard_tests` 与本 crate 的护栏共用。
+#[cfg(any(test, feature = "guard-scan"))]
+#[doc(hidden)]
+pub mod guard_scan;
+#[cfg(test)]
+mod guard_scan_tests;

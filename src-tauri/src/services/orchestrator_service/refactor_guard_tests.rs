@@ -13,14 +13,11 @@
 //!   （AppState::for_test 落地后、步骤 1.10 之前）补上。
 //! - 源码扫描辅助 [`orchestrator_production_source`]：只收集从 orchestrator_service.rs
 //!   经模块声明可达的文件，剔除注释与所有 `#[cfg(test)]` 项后拼接，函数搬到哪个文件都能找到。
-//!   扫描器见 `refactor_guard_scan.rs`（自带单元测试）。
+//!   扫描器见 `cc_panes_orchestrator::guard_scan`（自带单元测试）。
 use super::*;
 use std::path::Path;
 
-#[path = "refactor_guard_scan.rs"]
-mod scan;
-#[path = "refactor_guard_scan_tests.rs"]
-mod scan_tests;
+use cc_panes_orchestrator::guard_scan as scan;
 
 const GOLDEN_RELATIVE_PATH: &str =
     "src/services/orchestrator_service/testdata/mcp_tool_catalog.golden.json";
