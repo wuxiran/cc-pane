@@ -122,8 +122,9 @@ use {
     cc_panes_orchestrator::service::open_terminal_tab::McpOpenTerminalTabParams,
     cc_panes_orchestrator::service::rest_plan::*, cc_panes_orchestrator::service::rest_sessions::*,
     cc_panes_orchestrator::service::transport_auth::*, params_collaboration::*, params_dispatch::*,
-    params_session::*, rmcp::handler::server::wrapper::Parameters, rmcp::model::Extensions,
-    std::collections::HashSet, std::path::PathBuf,
+    params_session::*, rmcp::handler::server::router::tool::ToolRouter,
+    rmcp::handler::server::wrapper::Parameters, rmcp::model::Extensions, std::collections::HashSet,
+    std::path::PathBuf,
 };
 #[path = "orchestrator_service/ports.rs"]
 pub(crate) mod ports;
@@ -186,7 +187,6 @@ use cc_panes_core::services::CursorBridgeHub;
 use cc_panes_core::services::PipeEventService;
 use cc_panes_core::services::TerminalBackend;
 use cc_panes_core::utils::orchestrator_manifest;
-use rmcp::handler::server::router::tool::ToolRouter;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::future::Future;
@@ -559,7 +559,7 @@ mod tests {
     /// core 清单里的每个名字都必须真有对应 `#[tool]`，否则是拼错了、会静默从 core 消失。
     #[test]
     fn core_tool_names_all_exist() {
-        let router = McpToolHandler::tool_router() + desktop_tool_router();
+        let router = McpToolHandler::tool_router();
         let missing: Vec<&str> = CORE_MCP_TOOLS
             .iter()
             .copied()
@@ -582,14 +582,12 @@ mod tests {
     /// core 面 = 全量减非 core；管理台工具不能漏进会话。
     #[test]
     fn core_surface_excludes_admin_tools() {
-        let all =
-            McpToolHandler::router_for_surface(McpSurface::Full, desktop_tool_router()).list_all();
-        let names: Vec<String> =
-            McpToolHandler::router_for_surface(McpSurface::Core, desktop_tool_router())
-                .list_all()
-                .into_iter()
-                .map(|tool| tool.name.to_string())
-                .collect();
+        let all = McpToolHandler::router_for_surface(McpSurface::Full).list_all();
+        let names: Vec<String> = McpToolHandler::router_for_surface(McpSurface::Core)
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
         assert_eq!(names.len(), CORE_MCP_TOOLS.len());
         for admin in [
             "create_workspace",
@@ -1481,7 +1479,7 @@ mod tests {
 
     #[test]
     fn browser_agent_tools_are_registered_with_camel_case_tab_ids_and_risk_text() {
-        let router = McpToolHandler::tool_router() + desktop_tool_router();
+        let router = McpToolHandler::tool_router();
         for name in [
             "browser_navigate",
             "browser_evaluate",

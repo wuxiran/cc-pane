@@ -19,8 +19,9 @@ use std::path::Path;
 
 use cc_panes_orchestrator::guard_scan as scan;
 
-const GOLDEN_RELATIVE_PATH: &str =
-    "src/services/orchestrator_service/testdata/mcp_tool_catalog.golden.json";
+/// docs/123 S8b-0 起 golden 随全部工具声明在 `cc-panes-orchestrator`（crate 自己的
+/// `catalog_golden_tests` 读同一个文件）；这里按桌面的路径再比一次。
+const GOLDEN_RELATIVE_PATH: &str = "../cc-panes-orchestrator/testdata/mcp_tool_catalog.golden.json";
 
 /// 扫描树的根模块在 crate 里的路径（解析 `crate::services::orchestrator_service::X` 用）。
 const ROOT_MODULE_IN_CRATE: &[&str] = &["services", "orchestrator_service"];
@@ -142,6 +143,11 @@ fn scanned_tree_covers_declared_modules_only() {
         "cc-panes-orchestrator/src/service/session/launch_service.rs",
         "cc-panes-orchestrator/src/service/session/launch_spec.rs",
         "cc-panes-orchestrator/src/service/workflow_tools.rs",
+        // S8b-0：端口与 17 个桌面工具的声明。
+        "cc-panes-orchestrator/src/service/host_surface.rs",
+        "cc-panes-orchestrator/src/service/desktop_owned/bot_tools.rs",
+        "cc-panes-orchestrator/src/service/desktop_owned/mesh_tools.rs",
+        "cc-panes-orchestrator/src/service/desktop_owned/browser_tools.rs",
     ] {
         assert!(
             crate_files.iter().any(|f| f.ends_with(expected)),
@@ -396,7 +402,7 @@ fn catalog_json() -> String {
             McpSurface::Core => "core",
             McpSurface::Full => "full",
         };
-        let tools = McpToolHandler::router_for_surface(surface, desktop_tool_router()).list_all();
+        let tools = McpToolHandler::router_for_surface(surface).list_all();
         let previous = catalog.insert(key.to_string(), serde_json::json!(tools));
         assert!(previous.is_none(), "工具面 {key} 被挂载了两次");
     }
@@ -527,9 +533,7 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
 #[test]
 fn sub_tool_routers_have_disjoint_names() {
     let parts = sub_tool_routers();
-    let merged = (McpToolHandler::tool_router() + desktop_tool_router())
-        .list_all()
-        .len();
+    let merged = McpToolHandler::tool_router().list_all().len();
     let mut seen: HashMap<String, &str> = HashMap::new();
     let mut duplicates = Vec::new();
     let mut sum = 0;

@@ -260,6 +260,10 @@ fn production_source_is_free_of_desktop_dependencies() {
         "service.rs",
         "service/transport/router.rs",
         "service/workflow_tools.rs",
+        "service/host_surface.rs",
+        "service/desktop_owned/bot_tools.rs",
+        "service/desktop_owned/mesh_tools.rs",
+        "service/desktop_owned/browser_tools.rs",
     ] {
         assert!(
             production_files.contains(&canonical(&src_dir().join(expected))),

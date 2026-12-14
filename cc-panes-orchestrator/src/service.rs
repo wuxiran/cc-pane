@@ -1,8 +1,9 @@
 //! 编排器的 MCP / REST 面（docs/123 S6 第三片自 src-tauri `orchestrator_service` 纯搬移）：
 //! `McpToolHandler` 与宿主无关的全部 MCP 工具、REST handler、`build_router`、
 //! `mcp_auth_middleware`、`AppState` 与端口定义。桌面专属部分（组合根 `start()`、端口的
-//! Tauri 实现、Bot / Mesh / 浏览器工具）留在 src-tauri，经 `AppState` 的端口与
-//! `host_tools` 接进来；daemon 宿主（S8b）链接同一份代码。
+//! Tauri 实现、Bot / Mesh / 浏览器工具的函数体）留在 src-tauri，经 `AppState` 的端口接进来；
+//! daemon 宿主（S8b）链接同一份代码。全部 131 个工具的声明都在本 crate（S8b-0），
+//! `tools/list` 只由本 crate 决定。
 //!
 //! 子模块沿用原来的 `use super::*` 组织：本文件的导入就是各子模块共用的作用域。
 
@@ -340,10 +341,6 @@ pub enum McpSurface {
 pub const MCP_SURFACE_MOUNTS: [(&str, McpSurface); 2] =
     [("/mcp", McpSurface::Core), ("/mcp-full", McpSurface::Full)];
 
-/// 宿主追加的 MCP 工具（docs/123 S6 第三片）：桌面是 Bot / Mesh / 内置浏览器
-/// （`desktop_tools::desktop_tool_router`），无桌面的宿主给空路由。
-pub type HostToolRouter = fn() -> ToolRouter<McpToolHandler>;
-
 /// MCP 工具处理器
 #[derive(Clone)]
 pub struct McpToolHandler {
@@ -360,22 +357,18 @@ impl McpToolHandler {
 
     /// 按工具面构造 handler；工具集合只由 [`Self::router_for_surface`] 决定。
     pub fn for_surface(state: AppState, surface: McpSurface) -> Self {
-        let host_tools = (state.host_tools)();
         Self {
             state,
-            tool_router: Self::router_for_surface(surface, host_tools),
+            tool_router: Self::router_for_surface(surface),
             surface,
         }
     }
 
     /// 某个工具面实际暴露的路由（纯函数，生产与拆分护栏共用同一推导）：
     /// Full = 全量；Core = 全量减去不在 [`CORE_MCP_TOOLS`] 里的。
-    /// `host_tools` 是宿主追加的工具（`AppState.host_tools`；桌面见 `desktop_tools`）。
-    pub fn router_for_surface(
-        surface: McpSurface,
-        host_tools: ToolRouter<Self>,
-    ) -> ToolRouter<Self> {
-        let mut tool_router = Self::tool_router() + host_tools;
+    /// 与宿主无关（S8b-0 起没有宿主注入的路由），桌面与 daemon 的目录按构造相同。
+    pub fn router_for_surface(surface: McpSurface) -> ToolRouter<Self> {
+        let mut tool_router = Self::tool_router();
         if surface == McpSurface::Core {
             let names: Vec<String> = tool_router
                 .list_all()
@@ -443,6 +436,10 @@ impl McpToolHandler {
             + Self::binding_tool_router()
             + Self::plan_tool_router()
             + Self::workbench_tool_router()
+            // docs/123 S8b-0：函数体只在桌面的 17 个（经 `UiToolHost`）。
+            + Self::bot_tool_router()
+            + Self::mesh_tool_router()
+            + Self::browser_tool_router()
     }
 }
 

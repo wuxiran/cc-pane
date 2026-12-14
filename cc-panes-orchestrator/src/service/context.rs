@@ -113,8 +113,6 @@ pub struct AppState {
     pub notifier: Arc<dyn ports::OrchestratorNotifier>,
     /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
     pub late_services: ports::LateServices,
-    /// 宿主追加的 MCP 工具（docs/123 S6 第三片）：桌面放 `desktop_tool_router`。
-    pub host_tools: HostToolRouter,
     /// 工具 / 路由在本宿主上怎么处理（docs/123 §8.4.1，S8b-0）；桌面 `host_surface::AllLocal`。
     pub surface_policy: Arc<dyn host_surface::HostSurfacePolicy>,
     /// 工具调用与 REST 请求进门（S8b-0）；桌面 `host_surface::AlwaysAdmit`。

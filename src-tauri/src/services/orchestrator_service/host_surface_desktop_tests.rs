@@ -229,7 +229,7 @@ async fn desktop_owned_tools_go_through_the_port_with_the_caller_launch_id() {
 #[tokio::test]
 async fn local_desktop_tools_cover_exactly_the_desktop_hosted_set() {
     let app = app();
-    let catalog = McpToolHandler::router_for_surface(McpSurface::Full, desktop_tool_router());
+    let catalog = McpToolHandler::router_for_surface(McpSurface::Full);
     let mut handled = Vec::new();
     for tool in catalog.list_all() {
         let name = tool.name.to_string();
@@ -367,5 +367,37 @@ async fn rest_middleware_applies_policy_by_route_template() {
             seen.iter().any(|(m, p)| m == expected.0 && p == expected.1),
             "{expected:?} not in {seen:?}"
         );
+    }
+}
+
+/// §8.4.2：`LocalDesktopTools` 执行的函数体（S8b-3 起也执行 daemon 转发来的调用）不写编排表：
+/// 不碰 `task_binding_service`，也不碰 `WorkflowService`。按生产代码（剔除注释与测试）扫。
+#[test]
+fn local_desktop_tool_bodies_never_touch_orchestration_tables() {
+    use cc_panes_orchestrator::guard_scan as scan;
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/services/orchestrator_service");
+    for file in [
+        "desktop_tools.rs",
+        "bot_tools.rs",
+        "mesh_tools.rs",
+        "ui/browser_tools.rs",
+    ] {
+        let source = std::fs::read_to_string(dir.join(file)).expect("read body file");
+        let production = scan::production_source(&source).expect("parse body file");
+        assert!(
+            production.contains("fn "),
+            "{file}: production view is empty"
+        );
+        for needle in [
+            "task_binding_service",
+            "late_services.workflow",
+            "WorkflowService",
+        ] {
+            assert!(
+                !production.contains(needle),
+                "{file} 的函数体碰了编排表（`{needle}`）"
+            );
+        }
     }
 }

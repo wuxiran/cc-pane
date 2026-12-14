@@ -412,7 +412,6 @@ impl OrchestratorService {
             ui,
             notifier,
             late_services,
-            host_tools: desktop_tool_router,
             surface_policy: Arc::new(host_surface::AllLocal),
             admission: Arc::new(host_surface::AlwaysAdmit),
             ui_tools: Arc::new(LocalDesktopTools),

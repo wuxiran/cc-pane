@@ -6,14 +6,6 @@ use cc_panes_orchestrator::service::host_surface::{
     UiToolCall, UiToolFuture, UiToolHost, UiToolOutcome,
 };
 
-/// 桌面宿主追加的工具（`AppState.host_tools`）：Bot、Mesh、内置浏览器三组。声明自 docs/123
-/// S8b-0 起在 `cc_panes_orchestrator::service::{bot_tools, mesh_tools, browser_tools}`。
-pub(super) fn desktop_tool_router() -> ToolRouter<McpToolHandler> {
-    McpToolHandler::bot_tool_router()
-        + McpToolHandler::mesh_tool_router()
-        + McpToolHandler::browser_tool_router()
-}
-
 // ============ LocalDesktopTools（docs/123 S8b-0） ============
 
 /// 桌面的 [`UiToolHost`]（规格名 `DesktopToolHost` 的桌面实现）：17 个「函数体只在桌面」的
