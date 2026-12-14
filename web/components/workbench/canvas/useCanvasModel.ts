@@ -1,102 +1,121 @@
 /**
- * 画布模型：卡片位置（本地持久化）、视口与详情面板位置、撤销/重做、新卡闪烁。
+ * 画布模型：画布本（多张画布，各自的卡片位置 / 区域框 / 绑定 / 相机，本地持久化）、
+ * 详情面板位置、每张画布自己的撤销历史、新卡闪烁。
  * 任务本身来自后端；这里只管「摆在哪」这一层视图状态，不改布局（layout）数据。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TaskThread } from "@/types/workbench";
+import { cardSize, placeMissing, prunePositions, type PanelRect, type Viewport, type XY } from "@/lib/workbench/canvasLayout";
 import {
-  loadCanvas,
-  placeMissing,
-  prunePositions,
-  saveCanvas,
-  type CanvasPersisted,
-  type PanelRect,
-  type Viewport,
-  type XY,
-} from "@/lib/workbench/canvasLayout";
+  activeSheet,
+  addTasksToSheet,
+  closeSheet,
+  createSheet,
+  loadBook,
+  newId,
+  rebindAfterMove,
+  removeTasksFromSheet,
+  renameSheet,
+  replaceSheet,
+  restoreSheet,
+  saveBook,
+  sheetThreads,
+  type CanvasBook,
+  type CanvasSheet,
+  type SheetView,
+  type SizeOf,
+} from "@/lib/workbench/canvasBook";
+import { useCanvasHistory, type CanvasHistory } from "./useCanvasHistory";
 
-/** 一条可撤销的操作。 */
-export interface CanvasCommand {
-  undo: () => void | Promise<unknown>;
-  redo: () => void | Promise<unknown>;
-}
+export type { CanvasCommand, CanvasHistory, HistoryEntry } from "./useCanvasHistory";
+export { HISTORY_LIMIT, useCanvasHistory } from "./useCanvasHistory";
 
-export const HISTORY_LIMIT = 50;
 export const FLASH_MS = 1800;
 const SAVE_DEBOUNCE_MS = 300;
 
-export interface CanvasHistory {
-  push: (command: CanvasCommand) => void;
-  undo: () => void;
-  redo: () => void;
-  canUndo: boolean;
-  canRedo: boolean;
-}
-
-/** 纯内存的撤销栈（画布历史不跨重启）。 */
-export function useCanvasHistory(): CanvasHistory {
-  const undoStack = useRef<CanvasCommand[]>([]);
-  const redoStack = useRef<CanvasCommand[]>([]);
-  const [version, setVersion] = useState(0);
-  const bump = useCallback(() => setVersion((value) => value + 1), []);
-
-  const push = useCallback(
-    (command: CanvasCommand) => {
-      undoStack.current = [...undoStack.current, command].slice(-HISTORY_LIMIT);
-      redoStack.current = [];
-      bump();
-    },
-    [bump],
-  );
-  const undo = useCallback(() => {
-    const command = undoStack.current[undoStack.current.length - 1];
-    if (!command) return;
-    undoStack.current = undoStack.current.slice(0, -1);
-    redoStack.current = [...redoStack.current, command];
-    bump();
-    void command.undo();
-  }, [bump]);
-  const redo = useCallback(() => {
-    const command = redoStack.current[redoStack.current.length - 1];
-    if (!command) return;
-    redoStack.current = redoStack.current.slice(0, -1);
-    undoStack.current = [...undoStack.current, command];
-    bump();
-    void command.redo();
-  }, [bump]);
-
-  const canUndo = undoStack.current.length > 0;
-  const canRedo = redoStack.current.length > 0;
-  // version 让栈变化后返回新对象（按钮可用态跟着变），栈不变时引用稳定。
-  return useMemo(
-    () => ({ push, undo, redo, canUndo, canRedo }),
-    [push, undo, redo, canUndo, canRedo, version],
-  );
-}
-
 export interface CanvasModel {
+  book: CanvasBook;
+  sheet: CanvasSheet;
+  /** 当前画布上的任务 */
+  threads: TaskThread[];
   positions: Record<string, XY>;
+  sizeOf: SizeOf;
+  /** 直接替换当前画布（拖动中的连续更新，不进历史） */
+  setSheet: (next: CanvasSheet) => void;
+  /** 当前画布从 before 变成 after，记一步可撤销的历史 */
+  commitSheet: (before: CanvasSheet, after: CanvasSheet, label: string) => void;
+  /** 在当前画布上做一步可撤销的改动 */
+  editSheet: (label: string, mutate: (sheet: CanvasSheet) => CanvasSheet) => void;
   /** 直接替换位置（拖动中的连续更新，不进历史） */
   setPositions: (next: Record<string, XY>) => void;
-  /** 替换位置并记一条可撤销的历史（拖动结束、整理） */
-  commitPositions: (before: Record<string, XY>, after: Record<string, XY>) => void;
+  /** 替换位置并记一条可撤销的历史（整理） */
+  commitPositions: (before: Record<string, XY>, after: Record<string, XY>, label: string) => void;
   /** 下一张出现的卡放在这里（右键「在这里新建」） */
   reserveSlot: (taskId: string, at: XY) => void;
   viewport: Viewport | null;
   setViewport: (viewport: Viewport) => void;
+  setView: (view: SheetView) => void;
   panel: PanelRect | null;
   setPanel: (panel: PanelRect) => void;
+  autoBind: boolean;
+  setAutoBind: (value: boolean) => void;
+  switchSheet: (id: string) => void;
+  createSheet: (name: string, taskIds?: readonly string[]) => string;
+  renameSheet: (id: string, name: string) => void;
+  closeSheet: (id: string) => void;
+  restoreSheet: (id: string) => void;
+  /** 加到另一张画布（不切过去） */
+  addToSheet: (sheetId: string, taskIds: readonly string[]) => void;
+  /** 从当前画布移出（任务本身还在），可撤销 */
+  removeFromSheet: (taskIds: readonly string[], label: string) => void;
   flashing: ReadonlySet<string>;
   flash: (taskId: string) => void;
   history: CanvasHistory;
 }
 
-export function useCanvasModel(threads: readonly TaskThread[], loaded: boolean): CanvasModel {
-  const [state, setState] = useState<CanvasPersisted>(() => loadCanvas());
+/** 撤销只回滚画布内容（位置 / 区域 / 绑定 / 成员），相机和视图模式保持当前。 */
+function restoreContent(current: CanvasSheet, snapshot: CanvasSheet): CanvasSheet {
+  return {
+    ...current,
+    positions: snapshot.positions,
+    zones: snapshot.zones,
+    bindings: snapshot.bindings,
+    taskIds: snapshot.taskIds,
+  };
+}
+
+function sameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolean): CanvasModel {
+  const [book, setBook] = useState<CanvasBook>(() => loadBook());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
-  const history = useCanvasHistory();
+  const sheet = activeSheet(book);
+  const history = useCanvasHistory(sheet.id);
   const knownIds = useRef<Set<string> | null>(null);
   const flashTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  // 只随成员变化重算（拖动时 sheet 每帧都变）。
+  const memberIds = sheet.taskIds;
+  const threads = useMemo(() => sheetThreads({ taskIds: memberIds } as CanvasSheet, allThreads), [memberIds, allThreads]);
+  const byId = useMemo(() => new Map(allThreads.map((thread) => [thread.id, thread])), [allThreads]);
+  const sizeOf = useCallback<SizeOf>((taskId) => {
+    const thread = byId.get(taskId);
+    return thread ? cardSize(thread) : { width: 0, height: 0 };
+  }, [byId]);
+  const sizeRef = useRef(sizeOf);
+  sizeRef.current = sizeOf;
+
+  const updateSheet = useCallback((id: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
+    setBook((current) => {
+      const target = current.sheets.find((item) => item.id === id);
+      if (!target) return current;
+      const next = mutate(target);
+      return next === target ? current : replaceSheet(current, next);
+    });
+  }, []);
 
   const flash = useCallback((taskId: string) => {
     setFlashing((current) => new Set(current).add(taskId));
@@ -124,71 +143,150 @@ export function useCanvasModel(threads: readonly TaskThread[], loaded: boolean):
     };
   }, []);
 
-  // 新任务出现：找位置（不动用户拖过的卡），首次加载之后出现的新卡闪一下（docs/118 §7.8）。
+  // 首次加载之后出现的新任务闪一下（docs/118 §7.8），按全部任务算，切画布不闪。
   useEffect(() => {
     if (!loaded) return;
-    const liveIds = new Set(threads.map((thread) => thread.id));
+    const liveIds = new Set(allThreads.map((thread) => thread.id));
     if (knownIds.current) {
       for (const id of liveIds) if (!knownIds.current.has(id)) flash(id);
     }
     knownIds.current = liveIds;
-    setState((current) => {
+  }, [allThreads, loaded, flash]);
+
+  // 当前画布上的新卡找位置（不动用户拖过的卡）；落进区域框且开着默认绑定就绑上。
+  const sheetId = sheet.id;
+  const autoBind = book.autoBind;
+  useEffect(() => {
+    if (!loaded) return;
+    const liveIds = new Set(threads.map((thread) => thread.id));
+    updateSheet(sheetId, (current) => {
       const pruned = prunePositions(current.positions, liveIds);
       const placed = placeMissing(threads, pruned);
-      const changed =
-        Object.keys(placed).length !== Object.keys(current.positions).length ||
-        Object.entries(placed).some(([id, at]) => current.positions[id] !== at);
-      return changed ? { ...current, positions: placed } : current;
+      const added = Object.keys(placed).filter((id) => !current.positions[id]);
+      const bindings: Record<string, string> = {};
+      for (const [taskId, zoneId] of Object.entries(current.bindings)) if (placed[taskId]) bindings[taskId] = zoneId;
+      if (sameKeys(placed, current.positions) && sameKeys(bindings, current.bindings)) return current;
+      const next = { ...current, positions: placed, bindings };
+      return added.length > 0 ? rebindAfterMove(next, added, autoBind, sizeRef.current) : next;
     });
-  }, [threads, loaded, flash]);
+  }, [threads, loaded, sheetId, autoBind, updateSheet]);
 
   // 视图状态防抖落盘。
   useEffect(() => {
-    const timer = setTimeout(() => saveCanvas(state), SAVE_DEBOUNCE_MS);
+    const timer = setTimeout(() => saveBook(book), SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [state]);
+  }, [book]);
 
-  const setPositions = useCallback((next: Record<string, XY>) => {
-    setState((current) => ({ ...current, positions: next }));
-  }, []);
+  const setSheet = useCallback((next: CanvasSheet) => updateSheet(next.id, () => next), [updateSheet]);
 
-  const commitPositions = useCallback(
-    (before: Record<string, XY>, after: Record<string, XY>) => {
-      setPositions(after);
+  const commitSheet = useCallback(
+    (before: CanvasSheet, after: CanvasSheet, label: string) => {
+      updateSheet(after.id, (current) => restoreContent(current, after));
       history.push({
-        undo: () => setState((current) => ({ ...current, positions: { ...current.positions, ...before } })),
-        redo: () => setState((current) => ({ ...current, positions: { ...current.positions, ...after } })),
+        label,
+        undo: () => updateSheet(before.id, (current) => restoreContent(current, before)),
+        redo: () => updateSheet(after.id, (current) => restoreContent(current, after)),
       });
     },
-    [history, setPositions],
+    [history, updateSheet],
   );
 
-  const reserveSlot = useCallback((taskId: string, at: XY) => {
-    setState((current) => ({ ...current, positions: { ...current.positions, [taskId]: at } }));
+  const editSheet = useCallback(
+    (label: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
+      const after = mutate(sheet);
+      if (after !== sheet) commitSheet(sheet, after, label);
+    },
+    [sheet, commitSheet],
+  );
+
+  const setPositions = useCallback(
+    (next: Record<string, XY>) => updateSheet(sheetId, (current) => ({ ...current, positions: next })),
+    [sheetId, updateSheet],
+  );
+
+  const commitPositions = useCallback(
+    (before: Record<string, XY>, after: Record<string, XY>, label: string) => {
+      commitSheet({ ...sheet, positions: before }, { ...sheet, positions: after }, label);
+    },
+    [sheet, commitSheet],
+  );
+
+  const reserveSlot = useCallback(
+    (taskId: string, at: XY) =>
+      updateSheet(sheetId, (current) => rebindAfterMove({ ...current, positions: { ...current.positions, [taskId]: at } }, [taskId], autoBind, sizeRef.current)),
+    [sheetId, autoBind, updateSheet],
+  );
+
+  const setViewport = useCallback(
+    (viewport: Viewport) => updateSheet(sheetId, (current) => ({ ...current, viewport })),
+    [sheetId, updateSheet],
+  );
+
+  const setView = useCallback(
+    (view: SheetView) => updateSheet(sheetId, (current) => (current.view === view ? current : { ...current, view })),
+    [sheetId, updateSheet],
+  );
+
+  const setPanel = useCallback((panel: PanelRect) => setBook((current) => ({ ...current, panel })), []);
+  const setAutoBind = useCallback((value: boolean) => setBook((current) => ({ ...current, autoBind: value })), []);
+  const switchSheet = useCallback(
+    (id: string) => setBook((current) => (current.sheets.some((item) => item.id === id) ? { ...current, activeId: id } : current)),
+    [],
+  );
+
+  const createSheetFn = useCallback((name: string, taskIds: readonly string[] = []) => {
+    const id = newId("cv");
+    setBook((current) => createSheet(current, name, taskIds, id));
+    return id;
   }, []);
 
-  const setViewport = useCallback((viewport: Viewport) => {
-    setState((current) => ({ ...current, viewport }));
-  }, []);
-
-  const setPanel = useCallback((panel: PanelRect) => {
-    setState((current) => ({ ...current, panel }));
-  }, []);
+  const renameSheetFn = useCallback((id: string, name: string) => setBook((current) => renameSheet(current, id, name)), []);
+  const closeSheetFn = useCallback((id: string) => setBook((current) => closeSheet(current, id)), []);
+  const restoreSheetFn = useCallback((id: string) => setBook((current) => restoreSheet(current, id)), []);
+  const addToSheet = useCallback(
+    (targetId: string, taskIds: readonly string[]) => setBook((current) => addTasksToSheet(current, targetId, taskIds)),
+    [],
+  );
+  const removeFromSheet = useCallback(
+    (taskIds: readonly string[], label: string) => editSheet(label, (current) => removeTasksFromSheet(current, taskIds)),
+    [editSheet],
+  );
 
   return useMemo(
     () => ({
-      positions: state.positions,
+      book,
+      sheet,
+      threads,
+      positions: sheet.positions,
+      sizeOf,
+      setSheet,
+      commitSheet,
+      editSheet,
       setPositions,
       commitPositions,
       reserveSlot,
-      viewport: state.viewport,
+      viewport: sheet.viewport,
       setViewport,
-      panel: state.panel,
+      setView,
+      panel: book.panel,
       setPanel,
+      autoBind: book.autoBind,
+      setAutoBind,
+      switchSheet,
+      createSheet: createSheetFn,
+      renameSheet: renameSheetFn,
+      closeSheet: closeSheetFn,
+      restoreSheet: restoreSheetFn,
+      addToSheet,
+      removeFromSheet,
       flashing,
       flash,
       history,
     }),
-    [state, setPositions, commitPositions, reserveSlot, setViewport, setPanel, flashing, flash, history],
+    [
+      book, sheet, threads, sizeOf, setSheet, commitSheet, editSheet, setPositions, commitPositions, reserveSlot,
+      setViewport, setView, setPanel, setAutoBind, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
+      restoreSheetFn, addToSheet, removeFromSheet, flashing, flash, history,
+    ],
   );
 }

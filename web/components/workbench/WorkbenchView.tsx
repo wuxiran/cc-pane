@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ReactFlowProvider } from "@xyflow/react";
 import { LayoutDashboard, Plus, Search } from "lucide-react";
@@ -21,6 +21,10 @@ import type { OpenTerminalOptions } from "@/types";
 import type { TaskThread, WorkbenchState } from "@/types/workbench";
 import { WorkbenchCanvas } from "./canvas/WorkbenchCanvas";
 import { useCanvasModel } from "./canvas/useCanvasModel";
+import { useCanvasActions } from "./canvas/useCanvasActions";
+import { CanvasTabs } from "./canvas/CanvasTabs";
+import { ALL_CANVAS_ID, sheetIncludes, type SheetView } from "@/lib/workbench/canvasBook";
+import { snoozeUntil, type SnoozeChoice } from "@/lib/workbench/snooze";
 import { TaskDetailPanel } from "./TaskDetailPanel";
 import { NewTaskDialog, type NewTaskDraft, type NewTaskSubmit } from "./NewTaskDialog";
 import { WorkbenchTimeline } from "./WorkbenchTimeline";
@@ -30,7 +34,7 @@ import { stateColor } from "./stateStyle";
 import { bindLaunchToTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 
-export type WorkbenchViewMode = "canvas" | "timeline" | "switch";
+export type WorkbenchViewMode = SheetView;
 
 interface WorkbenchViewProps {
   onOpenTerminal: (opts: OpenTerminalOptions) => void;
@@ -52,7 +56,6 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
   const focusRequest = useWorkbenchStore((s) => s.focusRequest);
   const init = useWorkbenchStore((s) => s.init);
   const now = useNow();
-  const [view, setView] = useState<WorkbenchViewMode>("canvas");
   const [query, setQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [flyTo, setFlyTo] = useState<{ taskId: string; nonce: number } | null>(null);
@@ -64,19 +67,31 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
   // 画布只放活跃任务（完成 / 归档不在主列表，docs/118 §5）；完成的留在画布上直到归档，方便看父任务进度。
   const visible = useMemo(() => threads.filter((thread) => thread.state !== "archived"), [threads]);
   const model = useCanvasModel(visible, loaded);
+  const actions = useCanvasActions(model);
   const ops = useTaskOperations(model.history.push);
-  const counts = useMemo(() => countByState(visible), [visible]);
+  // 三个视图看的是当前画布上的同一批任务；计数、搜索、详情也按当前画布。
+  const onSheet = model.threads;
+  const view = model.sheet.view;
+  const setView = model.setView;
+  const counts = useMemo(() => countByState(onSheet), [onSheet]);
   const matches = useMemo(() => {
     if (!query.trim()) return null;
-    return new Set(visible.filter((thread) => matchesSearch(thread, query)).map((thread) => thread.id));
-  }, [visible, query]);
+    return new Set(onSheet.filter((thread) => matchesSearch(thread, query)).map((thread) => thread.id));
+  }, [onSheet, query]);
   const selected = selectedTaskId ? visible.find((thread) => thread.id === selectedTaskId) ?? null : null;
 
-  const fly = useCallback((taskId: string) => {
-    setView("canvas");
-    setSelectedTaskId(taskId);
-    setFlyTo((current) => ({ taskId, nonce: (current?.nonce ?? 0) + 1 }));
-  }, []);
+  const sheetRef = useRef(model.sheet);
+  sheetRef.current = model.sheet;
+  const fly = useCallback(
+    (taskId: string) => {
+      // 当前画布上没有这张卡：回到「全部任务」再飞。
+      if (!sheetIncludes(sheetRef.current, taskId)) model.switchSheet(ALL_CANVAS_ID);
+      model.setView("canvas");
+      setSelectedTaskId(taskId);
+      setFlyTo((current) => ({ taskId, nonce: (current?.nonce ?? 0) + 1 }));
+    },
+    [model],
+  );
 
   // 侧栏「去工作台」/ 其它入口请求飞到某张卡。
   useEffect(() => {
@@ -84,7 +99,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
   }, [focusRequest, fly]);
 
   const flyToFirst = (state: WorkbenchState) => {
-    const first = sortForDisplay(visible).find((thread) => thread.state === state);
+    const first = sortForDisplay(onSheet).find((thread) => thread.state === state);
     if (first) fly(first.id);
   };
 
@@ -96,6 +111,8 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
     const at = dialog?.at;
     const created = await ops.create(request);
     if (!created) return;
+    // 在自定义画布上新建的卡也放到这张画布上。
+    if (model.sheet.id !== ALL_CANVAS_ID) model.addToSheet(model.sheet.id, [created.id]);
     if (at) model.reserveSlot(created.id, at);
     setSelectedTaskId(created.id);
     if (initialPrompt) {
@@ -119,6 +136,27 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
       });
     },
     [ops, t],
+  );
+
+  const handleSnooze = useCallback(
+    (thread: TaskThread, choice: SnoozeChoice | null) => void ops.snooze(thread, choice ? snoozeUntil(choice) : null),
+    [ops],
+  );
+
+  const handleSplitSession = useCallback(
+    (thread: TaskThread, sessionId: string) => {
+      void ops.splitSession(thread, sessionId, t("splitDefaultTitle", { title: thread.title })).then((created) => {
+        if (!created) return;
+        if (model.sheet.id !== ALL_CANVAS_ID) model.addToSheet(model.sheet.id, [created.id]);
+        setSelectedTaskId(created.id);
+      });
+    },
+    [model, ops, t],
+  );
+
+  const handleMoveSession = useCallback(
+    (sessionId: string, target: TaskThread) => void ops.moveSession(sessionId, target),
+    [ops],
   );
 
   const handleMergeBack = useCallback(
@@ -175,7 +213,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || !matches) return;
-                const first = sortForDisplay(visible).find((thread) => matches.has(thread.id));
+                const first = sortForDisplay(onSheet).find((thread) => matches.has(thread.id));
                 if (first) fly(first.id);
               }}
             />
@@ -197,12 +235,30 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
         </div>
       )}
 
+      {/* 画布多标签：所有视图共用（docs/118「画布多标签」） */}
+      <div className="pointer-events-none absolute left-0 right-0 top-12 z-20 flex items-center px-4">
+        <div className="pointer-events-auto min-w-0">
+          <CanvasTabs
+            book={model.book}
+            onSwitch={(id) => {
+              model.switchSheet(id);
+              setSelectedTaskId(null);
+            }}
+            onCreate={(name) => model.createSheet(name)}
+            onRename={model.renameSheet}
+            onClose={model.closeSheet}
+            onRestore={model.restoreSheet}
+          />
+        </div>
+      </div>
+
       <div className="relative min-h-0 flex-1">
         {view === "canvas" && (
-          <ReactFlowProvider>
+          <ReactFlowProvider key={model.sheet.id}>
             <WorkbenchCanvas
-              threads={visible}
+              allThreads={visible}
               model={model}
+              actions={actions}
               now={now}
               matches={matches}
               selectedTaskId={selectedTaskId}
@@ -217,12 +273,15 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
               onRefreshDigest={(thread) => void ops.refreshDigest(thread)}
               onDelete={setPendingDelete}
               onMakeParent={handleMakeParent}
+              onSnooze={handleSnooze}
+              onSplitSession={handleSplitSession}
+              onMoveSession={handleMoveSession}
             />
           </ReactFlowProvider>
         )}
         {view === "timeline" && (
           <WorkbenchTimeline
-            threads={visible}
+            threads={onSheet}
             now={now}
             selectedTaskId={selectedTaskId}
             onSelectTask={setSelectedTaskId}
@@ -234,7 +293,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
         )}
         {view === "switch" && (
           <WorkbenchSwitchGraph
-            threads={visible}
+            threads={onSheet}
             selectedTaskId={selectedTaskId}
             onSelectTask={setSelectedTaskId}
             onOpenTask={(taskId) => {
@@ -245,10 +304,14 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
           />
         )}
 
-        {loaded && visible.length === 0 && view === "canvas" && (
+        {loaded && onSheet.length === 0 && view === "canvas" && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center" data-testid="workbench-empty">
-            <p className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-secondary)]">{t("empty.title")}</p>
-            <p className="max-w-md text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">{t("empty.hint")}</p>
+            <p className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-secondary)]">
+              {model.sheet.id === ALL_CANVAS_ID ? t("empty.title") : t("empty.sheetTitle")}
+            </p>
+            <p className="max-w-md text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">
+              {model.sheet.id === ALL_CANVAS_ID ? t("empty.hint") : t("empty.sheetHint")}
+            </p>
           </div>
         )}
         {!loaded && (

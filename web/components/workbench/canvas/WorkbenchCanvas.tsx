@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import {
   Background,
   BackgroundVariant,
+  MiniMap,
   ReactFlow,
   SelectionMode,
   useOnViewportChange,
@@ -14,22 +15,31 @@ import "@xyflow/react/dist/style.css";
 import "../workbench.css";
 import { useTranslation } from "react-i18next";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { cardSize, nextFarMode, tidyLayout, translate, childSlot, type XY } from "@/lib/workbench/canvasLayout";
+import { cardSize, childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
+import { boundTasks, commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCardNode } from "./TaskCardNode";
 import { ZoneNode } from "./ZoneNode";
 import { WorkerNode } from "./WorkerNode";
-import { buildGraph, ZONE_PREFIX } from "./buildGraph";
+import { FrameNode } from "./FrameNode";
+import { buildGraph, FRAME_PREFIX, ZONE_PREFIX, type FrameHandlers } from "./buildGraph";
 import { CanvasToolbar, type CanvasTool } from "./CanvasToolbar";
-import { CanvasContextMenu, type MenuTarget } from "./CanvasContextMenu";
+import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget } from "./CanvasContextMenu";
+import { SelectionToolbar } from "./SelectionToolbar";
+import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
+import { stateColor } from "../stateStyle";
 
-const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode };
+const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode, frame: FrameNode };
 const FLY_ZOOM = 0.9;
 
-export interface WorkbenchCanvasProps {
-  threads: readonly TaskThread[];
+type ForwardedHandlers = Omit<CanvasMenuHandlers, "onNewTask" | "onNewZone" | "onEditZone" | "onGrouped" | "onTidy" | "onFit" | "onOpenDetail">;
+
+export interface WorkbenchCanvasProps extends ForwardedHandlers {
+  /** 全部可见任务（菜单候选用）；画布上画的是 model.threads */
+  allThreads: readonly TaskThread[];
   model: CanvasModel;
+  actions: CanvasActions;
   now: number;
   /** 搜索命中；null = 没在搜索 */
   matches: ReadonlySet<string> | null;
@@ -38,26 +48,35 @@ export interface WorkbenchCanvasProps {
   /** 飞到某张卡（nonce 变化即触发） */
   flyTo: { taskId: string; nonce: number } | null;
   onNewTask: (options: { at?: XY; parent?: TaskThread }) => void;
-  onTakeMeThere: (thread: TaskThread) => void;
-  onSetParent: (thread: TaskThread, parentId: string | null) => void;
-  onMarkDone: (threads: TaskThread[]) => void;
-  onReopen: (thread: TaskThread) => void;
-  onArchive: (thread: TaskThread) => void;
-  onRefreshDigest: (thread: TaskThread) => void;
-  onDelete: (thread: TaskThread) => void;
-  onMakeParent: (threads: TaskThread[]) => void;
+}
+
+function frameIdOf(nodeId: string): string | null {
+  return nodeId.startsWith(FRAME_PREFIX) ? nodeId.slice(FRAME_PREFIX.length) : null;
 }
 
 /** 任务画布（docs/118 §7.1）。位置只是视图状态，任务数据来自后端。 */
 export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const { t } = useTranslation("workbench");
   const flow = useReactFlow();
-  const { threads, model } = props;
+  const { model, actions } = props;
+  const threads = model.threads;
+  const sheet = model.sheet;
   const [tool, setTool] = useState<CanvasTool>("select");
   const [far, setFar] = useState(() => (model.viewport ? nextFarMode(false, model.viewport.zoom) : false));
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
-  const dragStart = useRef<Record<string, XY> | null>(null);
+  const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
+  const [dropZoneId, setDropZoneId] = useState<string | null>(null);
+  const [minimap, setMinimap] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // 拖动 / 拉伸期间：开始时的画布、最新的画布（回调里 props 可能还没刷新）、挪过的卡
+  const dragBase = useRef<CanvasSheet | null>(null);
+  const resizeBase = useRef<CanvasSheet | null>(null);
+  const latest = useRef(sheet);
+  latest.current = sheet;
+  const movedCards = useRef(new Set<string>());
+  const draggedFrame = useRef<string | null>(null);
   const byId = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
 
   useOnViewportChange({
@@ -66,10 +85,26 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const markDoneOne = useCallback((thread: TaskThread) => props.onMarkDone([thread]), [props]);
 
+  const frameHandlers = useMemo<FrameHandlers>(
+    () => ({
+      onRename: (zoneId, name) => actions.renameZone(zoneId, name),
+      onEditDone: () => setEditingZoneId(null),
+      onResizeStart: () => {
+        resizeBase.current = latest.current;
+      },
+      onResizeEnd: () => {
+        const before = resizeBase.current;
+        resizeBase.current = null;
+        if (before && before !== latest.current) model.commitSheet(before, latest.current, t("history.resizeZone"));
+      },
+    }),
+    [actions, model, t],
+  );
+
   const graph = useMemo(
     () =>
       buildGraph(threads, {
-        positions: model.positions,
+        positions: sheet.positions,
         selected,
         far,
         now: props.now,
@@ -77,8 +112,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         flashing: model.flashing,
         followsLabel: t("followsLabel"),
         onMarkDone: markDoneOne,
+        frames: { zones: sheet.zones, bindings: sheet.bindings, editingZoneId, dropZoneId, handlers: frameHandlers },
       }),
-    [threads, model.positions, model.flashing, selected, far, props.now, props.matches, t, markDoneOne],
+    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers],
   );
 
   // 选中的卡跟随外部（详情面板 / 飞到）同步；只在外部选中变化时同步，不随框选回写。
@@ -90,7 +126,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const flyToTask = useCallback(
     (taskId: string) => {
-      const at = model.positions[taskId];
+      const at = sheet.positions[taskId];
       const thread = byId.get(taskId);
       if (!at || !thread) return;
       const size = cardSize(thread);
@@ -100,7 +136,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
       });
       model.flash(taskId);
     },
-    [byId, flow, model],
+    [byId, flow, model, sheet.positions],
   );
 
   // nonce 变化才飞（同一张卡可以反复飞）。
@@ -114,102 +150,172 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      let positions = model.positions;
-      let moved = false;
+      let next = latest.current;
       let nextSelected: Set<string> | null = null;
       for (const change of changes) {
         if (change.type === "position" && change.position) {
-          if (change.id.startsWith(ZONE_PREFIX)) {
+          const frameId = frameIdOf(change.id);
+          if (frameId) {
+            if (change.dragging === undefined) {
+              // NodeResizer 从左 / 上边拉：只挪框本身
+              const { x, y } = change.position;
+              next = { ...next, zones: next.zones.map((zone) => (zone.id === frameId ? { ...zone, x, y } : zone)) };
+            } else {
+              const base = dragBase.current ?? next;
+              const origin = base.zones.find((zone) => zone.id === frameId);
+              if (origin) {
+                next = moveZone(base, frameId, { x: change.position.x - origin.x, y: change.position.y - origin.y });
+                draggedFrame.current = frameId;
+              }
+            }
+          } else if (change.id.startsWith(ZONE_PREFIX)) {
             const zoneNode = graph.nodes.find((node) => node.id === change.id);
             const members = graph.zoneMembers.get(change.id.slice(ZONE_PREFIX.length)) ?? [];
             if (zoneNode) {
-              positions = translate(positions, members, {
-                x: change.position.x - zoneNode.position.x,
-                y: change.position.y - zoneNode.position.y,
-              });
-              moved = true;
+              next = {
+                ...next,
+                positions: translate(next.positions, members, {
+                  x: change.position.x - zoneNode.position.x,
+                  y: change.position.y - zoneNode.position.y,
+                }),
+              };
             }
           } else if (byId.has(change.id)) {
-            positions = { ...positions, [change.id]: change.position };
-            moved = true;
+            next = { ...next, positions: { ...next.positions, [change.id]: change.position } };
+            movedCards.current.add(change.id);
           }
+        } else if (change.type === "dimensions" && change.dimensions && change.resizing) {
+          const frameId = frameIdOf(change.id);
+          const zone = frameId ? next.zones.find((item) => item.id === frameId) : null;
+          if (frameId && zone) next = resizeZone(next, frameId, { x: zone.x, y: zone.y, ...change.dimensions });
         } else if (change.type === "select" && byId.has(change.id)) {
           nextSelected ??= new Set(selected);
           if (change.selected) nextSelected.add(change.id);
           else nextSelected.delete(change.id);
         }
       }
-      if (moved) model.setPositions(positions);
+      if (next !== latest.current) {
+        latest.current = next;
+        model.setSheet(next);
+      }
       if (nextSelected) setSelected(nextSelected);
+      // 拖卡时高亮放下会绑定的区域框
+      const first = movedCards.current.values().next().value as string | undefined;
+      if (first && dragBase.current && model.autoBind) {
+        const at = next.positions[first];
+        const size = model.sizeOf(first);
+        const hit = at ? zoneAt(next.zones, { x: at.x + size.width / 2, y: at.y + size.height / 2 }) : null;
+        setDropZoneId(hit?.id ?? null);
+      }
     },
     [byId, graph, model, selected],
   );
 
   const onDragStart = useCallback(() => {
-    dragStart.current = model.positions;
-  }, [model.positions]);
+    dragBase.current = latest.current;
+    movedCards.current = new Set();
+    draggedFrame.current = null;
+  }, []);
 
   const onDragStop = useCallback(() => {
-    const before = dragStart.current;
-    dragStart.current = null;
-    if (!before || before === model.positions) return;
-    model.commitPositions(before, model.positions);
-  }, [model]);
+    const before = dragBase.current;
+    dragBase.current = null;
+    setDropZoneId(null);
+    if (!before) return;
+    const moved = [...movedCards.current];
+    const frameId = draggedFrame.current;
+    movedCards.current = new Set();
+    draggedFrame.current = null;
+    let after = latest.current;
+    if (after === before) return;
+    if (moved.length > 0) after = rebindAfterMove(after, moved, model.autoBind, model.sizeOf);
+    const zoneName = frameId ? before.zones.find((zone) => zone.id === frameId)?.name ?? "" : "";
+    const label = frameId
+      ? t("history.moveZone", { name: zoneName, count: boundTasks(before, frameId).length })
+      : moved.length === 1
+        ? t("history.move", { title: byId.get(moved[0])?.title ?? "" })
+        : moved.length > 1
+          ? t("history.moveMany", { count: moved.length })
+          : t("history.moveWorkspaceZone");
+    model.commitSheet(before, after, label);
+  }, [byId, model, t]);
+
+  const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
   const tidy = useCallback(() => {
-    model.commitPositions(model.positions, tidyLayout(threads));
-    window.setTimeout(() => void flow.fitView({ padding: 0.15, duration: 250 }), 50);
-  }, [flow, model, threads]);
+    actions.tidy(threads);
+    window.setTimeout(fit, 50);
+  }, [actions, fit, threads]);
 
-  const onNodeClick = useCallback(
-    (_event: unknown, node: Node) => {
-      if (byId.has(node.id)) props.onSelectTask(node.id);
-    },
-    [byId, props],
+  const viewCenter = useCallback((): XY => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+  }, [flow]);
+
+  const newZone = useCallback((at: XY) => setEditingZoneId(actions.newZone(at)), [actions]);
+
+  const selectedThreads = useMemo(
+    () => [...selected].map((id) => byId.get(id)).filter((thread): thread is TaskThread => Boolean(thread)),
+    [selected, byId],
   );
 
-  const onNodeDoubleClick = useCallback(
-    (_event: unknown, node: Node) => {
-      const thread = byId.get(node.id);
-      if (thread) props.onTakeMeThere(thread);
-    },
-    [byId, props],
-  );
+  const groupSelected = () => {
+    if (selectedThreads.length === 0) return;
+    const zoneId = actions.group(selectedThreads.map((thread) => thread.id));
+    if (zoneId) setEditingZoneId(zoneId);
+  };
+
+  const ungroupSelected = () => {
+    const shared = commonZone(sheet, selectedThreads.map((thread) => thread.id));
+    if (shared) actions.ungroup(shared);
+  };
 
   const newTaskBelow = useCallback(
     (options: { at?: XY; parent?: TaskThread }) => {
       if (options.parent) {
         const siblings = options.parent.relations.children.map((id) => byId.get(id)).filter((x): x is TaskThread => Boolean(x));
-        props.onNewTask({ parent: options.parent, at: childSlot(options.parent, siblings, model.positions) ?? undefined });
+        props.onNewTask({ parent: options.parent, at: childSlot(options.parent, siblings, sheet.positions) ?? undefined });
       } else {
         props.onNewTask(options);
       }
     },
-    [byId, model.positions, props],
+    [byId, sheet.positions, props],
   );
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     if (target.closest("input,textarea,[contenteditable=true]")) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.key.toLowerCase() === "z") {
+    const key = event.key.toLowerCase();
+    if (mod && key === "z") {
       event.preventDefault();
-      if (event.shiftKey) model.history.redo();
-      else model.history.undo();
-    } else if (mod && event.key.toLowerCase() === "a") {
+      void (event.shiftKey ? model.history.redo() : model.history.undo());
+    } else if (mod && key === "a") {
       event.preventDefault();
       setSelected(new Set(threads.map((thread) => thread.id)));
-    } else if (!mod && event.key === "0") {
-      void flow.fitView({ padding: 0.15, duration: 250 });
-    } else if (!mod && event.key.toLowerCase() === "v") {
+    } else if (mod && key === "g") {
+      event.preventDefault();
+      if (event.shiftKey) ungroupSelected();
+      else groupSelected();
+    } else if (mod) {
+      return;
+    } else if (event.key === "0") {
+      fit();
+    } else if (key === "v") {
       setTool("select");
-    } else if (!mod && event.key.toLowerCase() === "h") {
+    } else if (key === "h") {
       setTool("hand");
-    } else if (!mod && event.key.toLowerCase() === "n") {
+    } else if (key === "m") {
+      setMinimap((value) => !value);
+    } else if (event.key === "?") {
+      setHelpOpen((value) => !value);
+    } else if (key === "n") {
       event.preventDefault();
       props.onNewTask({});
     } else if (event.key === "Escape") {
       setSelected(new Set());
+      setHelpOpen(false);
       props.onSelectTask(null);
     }
   };
@@ -218,6 +324,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     <ContextMenu onOpenChange={(open) => !open && setMenuTarget(null)}>
       <ContextMenuTrigger asChild>
         <div
+          ref={containerRef}
           className="workbench-canvas relative h-full w-full outline-none"
           data-testid="workbench-canvas"
           data-tool={tool}
@@ -233,18 +340,24 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onNodeDragStop={onDragStop}
             onSelectionDragStart={onDragStart}
             onSelectionDragStop={onDragStop}
-            onNodeClick={onNodeClick}
-            onNodeDoubleClick={onNodeDoubleClick}
+            onNodeClick={(_event: unknown, node: Node) => {
+              if (byId.has(node.id)) props.onSelectTask(node.id);
+            }}
+            onNodeDoubleClick={(_event: unknown, node: Node) => {
+              const thread = byId.get(node.id);
+              if (thread) props.onTakeMeThere(thread);
+            }}
             onPaneClick={() => props.onSelectTask(null)}
-            onNodeContextMenu={(_event, node) => {
+            onNodeContextMenu={(event, node) => {
+              const frameId = frameIdOf(node.id);
+              if (frameId) {
+                setMenuTarget({ kind: "zone", zoneId: frameId, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
+                return;
+              }
               const thread = byId.get(node.id);
               if (!thread) return setMenuTarget(null);
               const multi = selected.has(node.id) && selected.size > 1;
-              setMenuTarget(
-                multi
-                  ? { kind: "selection", threads: [...selected].map((id) => byId.get(id)).filter((x): x is TaskThread => Boolean(x)) }
-                  : { kind: "card", thread },
-              );
+              setMenuTarget(multi ? { kind: "selection", threads: selectedThreads } : { kind: "card", thread });
             }}
             onSelectionContextMenu={(_event, nodes) => {
               const picked = nodes.map((node) => byId.get(node.id)).filter((x): x is TaskThread => Boolean(x));
@@ -270,25 +383,59 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             proOptions={{ hideAttribution: true }}
           >
             <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--app-border)" />
+            {minimap && (
+              <MiniMap
+                position="bottom-left"
+                pannable
+                zoomable
+                ariaLabel={t("toolbar.minimap")}
+                data-testid="workbench-minimap"
+                bgColor="var(--app-panel-bg)"
+                maskColor="color-mix(in srgb, var(--app-bg-deep) 70%, transparent)"
+                nodeColor={(node) => {
+                  const thread = byId.get(node.id);
+                  return thread ? stateColor(thread.state, thread.needsYou?.kind ?? null) : "transparent";
+                }}
+              />
+            )}
+            <SelectionToolbar
+              threads={selectedThreads}
+              sheet={sheet}
+              sheets={model.book.sheets}
+              actions={actions}
+              onGrouped={setEditingZoneId}
+              onMakeParent={props.onMakeParent}
+              onMarkDone={props.onMarkDone}
+            />
           </ReactFlow>
           <CanvasToolbar
             tool={tool}
             onToolChange={setTool}
             onNewTask={() => props.onNewTask({})}
+            onNewZone={() => newZone(viewCenter())}
             onTidy={tidy}
-            onUndo={model.history.undo}
-            onRedo={model.history.redo}
-            canUndo={model.history.canUndo}
-            canRedo={model.history.canRedo}
+            history={model.history}
+            autoBind={model.autoBind}
+            onAutoBindChange={model.setAutoBind}
+            minimap={minimap}
+            onMinimapChange={setMinimap}
+            helpOpen={helpOpen}
+            onHelpOpenChange={setHelpOpen}
           />
         </div>
       </ContextMenuTrigger>
       <CanvasContextMenu
         target={menuTarget}
-        threads={threads}
+        threads={props.allThreads}
+        sheet={sheet}
+        sheets={model.book.sheets}
+        actions={actions}
         onNewTask={newTaskBelow}
+        onNewZone={newZone}
+        onEditZone={setEditingZoneId}
+        onGrouped={setEditingZoneId}
         onTidy={tidy}
-        onFit={() => void flow.fitView({ padding: 0.15, duration: 250 })}
+        onFit={fit}
         onTakeMeThere={props.onTakeMeThere}
         onOpenDetail={(thread) => props.onSelectTask(thread.id)}
         onSetParent={props.onSetParent}
@@ -298,6 +445,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         onRefreshDigest={props.onRefreshDigest}
         onDelete={props.onDelete}
         onMakeParent={props.onMakeParent}
+        onSnooze={props.onSnooze}
+        onSplitSession={props.onSplitSession}
+        onMoveSession={props.onMoveSession}
       />
     </ContextMenu>
   );

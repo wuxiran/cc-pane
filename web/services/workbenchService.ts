@@ -45,6 +45,11 @@ export const workbenchService = {
     return invoke<void>("workbench_expect_launch", { taskId, launchId });
   },
 
+  /** 从当前会话拆出新任务：之后的轮次归新任务，新任务接续原任务。 */
+  splitSession(taskId: string, sessionId: string, title: string): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_split_session", { taskId, sessionId, title });
+  },
+
   attachSession(taskId: string, sessionId: string): Promise<TaskThread> {
     return invoke<TaskThread>("workbench_attach_session", { taskId, sessionId });
   },

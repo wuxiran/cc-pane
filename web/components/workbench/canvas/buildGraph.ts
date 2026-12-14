@@ -4,6 +4,7 @@
  * - 父子：灰色直角连线（可跨区域）
  * - 接续（follows）：紫色虚线箭头，标「接续」
  * - worker：卡片下方小条，青色虚线
+ * - 手动区域框：用户自己画的框，绑定的卡跟着框走（docs/118「绑定」）
  */
 import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { TaskThread } from "@/types/workbench";
@@ -18,12 +19,17 @@ import {
   type XY,
 } from "@/lib/workbench/canvasLayout";
 import { FOLLOWS_EDGE_COLOR, PARENT_EDGE_COLOR, WORKER_EDGE_COLOR } from "../stateStyle";
+import type { ManualZone } from "@/lib/workbench/canvasBook";
+import type { FrameData } from "./FrameNode";
 import type { TaskCardData } from "./TaskCardNode";
 import type { WorkerData } from "./WorkerNode";
 import type { ZoneData } from "./ZoneNode";
 
 export const ZONE_PREFIX = "zone:";
+export const FRAME_PREFIX = "frame:";
 export const WORKER_PREFIX = "worker:";
+
+export type FrameHandlers = Pick<FrameData, "onRename" | "onEditDone" | "onResizeStart" | "onResizeEnd">;
 
 export interface GraphOptions {
   positions: Readonly<Record<string, XY>>;
@@ -35,6 +41,14 @@ export interface GraphOptions {
   flashing: ReadonlySet<string>;
   followsLabel: string;
   onMarkDone: (thread: TaskThread) => void;
+  /** 手动区域框与绑定（缺省 = 没有） */
+  frames?: {
+    zones: readonly ManualZone[];
+    bindings: Readonly<Record<string, string>>;
+    editingZoneId: string | null;
+    dropZoneId: string | null;
+    handlers: FrameHandlers;
+  };
 }
 
 export interface Graph {
@@ -51,6 +65,34 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
   const nodes: Node[] = [];
   const edges: Edge[] = [];
   const zoneMembers = new Map<string, string[]>();
+
+  const frames = options.frames;
+  const zoneNames = new Map((frames?.zones ?? []).map((zone) => [zone.id, zone.name]));
+  for (const zone of frames?.zones ?? []) {
+    const bound = threads.filter((thread) => frames?.bindings[thread.id] === zone.id).length;
+    const data: FrameData = {
+      zoneId: zone.id,
+      name: zone.name,
+      bound,
+      far: options.far,
+      editing: frames?.editingZoneId === zone.id,
+      dropTarget: frames?.dropZoneId === zone.id,
+      ...frames!.handlers,
+    };
+    nodes.push({
+      id: `${FRAME_PREFIX}${zone.id}`,
+      type: "frame",
+      position: { x: zone.x, y: zone.y },
+      width: zone.width,
+      height: zone.height,
+      data,
+      draggable: true,
+      dragHandle: ".workbench-zone-handle",
+      selectable: false,
+      focusable: false,
+      zIndex: -1,
+    });
+  }
 
   for (const zone of groupZones(threads)) {
     const members = zone.taskIds.map((id) => byId.get(id)).filter((thread): thread is TaskThread => Boolean(thread));
@@ -69,7 +111,7 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
       dragHandle: ".workbench-zone-handle",
       selectable: false,
       focusable: false,
-      zIndex: -1,
+      zIndex: -2,
     });
   }
 
@@ -84,6 +126,7 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
       dimmed: options.matches !== null && !options.matches.has(thread.id),
       flash: options.flashing.has(thread.id),
       titles,
+      boundTo: frames?.bindings[thread.id] ? zoneNames.get(frames.bindings[thread.id]) ?? null : null,
       onMarkDone: options.onMarkDone,
     };
     nodes.push({

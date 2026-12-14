@@ -9,7 +9,8 @@ import { workbenchService } from "@/services/workbenchService";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { CreateWorkbenchTaskRequest, TaskThread, UpdateWorkbenchTaskRequest } from "@/types/workbench";
 import { runWorkbenchAction } from "./workbenchActions";
-import type { CanvasCommand } from "./canvas/useCanvasModel";
+import type { CanvasCommand } from "./canvas/useCanvasHistory";
+import type { HistoryLabelKey } from "./canvas/shortcuts";
 
 export interface TaskOperations {
   create: (request: CreateWorkbenchTaskRequest) => Promise<TaskThread | null>;
@@ -23,10 +24,20 @@ export interface TaskOperations {
   remove: (thread: TaskThread) => Promise<void>;
   mergeInto: (source: TaskThread, target: TaskThread) => Promise<void>;
   rename: (thread: TaskThread, title: string) => Promise<void>;
+  /** 稍后提醒（到点前算搁置）；null = 取消 */
+  snooze: (thread: TaskThread, until: string | null) => Promise<void>;
+  /** 从当前会话拆出新任务 */
+  splitSession: (thread: TaskThread, sessionId: string, title: string) => Promise<TaskThread | null>;
+  /** 把会话移到另一个任务（不可撤销，同合并） */
+  moveSession: (sessionId: string, target: TaskThread) => Promise<void>;
 }
 
 function store() {
   return useWorkbenchStore.getState();
+}
+
+function label(key: HistoryLabelKey, options: Record<string, unknown> = {}): string {
+  return i18n.t(`workbench:history.${key}`, options);
 }
 
 async function updateAndApply(id: string, request: UpdateWorkbenchTaskRequest): Promise<TaskThread | null> {
@@ -64,6 +75,7 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
       const previous = targets.map((thread) => [thread.id, thread.lifecycle] as const);
       await Promise.all(targets.map((thread) => updateAndApply(thread.id, { lifecycle: "done" })));
       record({
+        label: targets.length === 1 ? label("markDone", { title: targets[0].title }) : label("markDoneMany", { count: targets.length }),
         undo: () => Promise.all(previous.map(([id, lifecycle]) => updateAndApply(id, { lifecycle }))),
         redo: () => Promise.all(previous.map(([id]) => updateAndApply(id, { lifecycle: "done" }))),
       });
@@ -76,6 +88,7 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
       const before = thread.lifecycle;
       await updateAndApply(thread.id, { lifecycle: "active" });
       record({
+        label: label("reopen", { title: thread.title }),
         undo: () => updateAndApply(thread.id, { lifecycle: before }),
         redo: () => updateAndApply(thread.id, { lifecycle: "active" }),
       });
@@ -88,6 +101,7 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
       const before = thread.lifecycle;
       await updateAndApply(thread.id, { lifecycle: "archived" });
       record({
+        label: label("archive", { title: thread.title }),
         undo: () => updateAndApply(thread.id, { lifecycle: before }),
         redo: () => updateAndApply(thread.id, { lifecycle: "archived" }),
       });
@@ -101,6 +115,7 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
       const result = await updateAndApply(thread.id, { parent: parentId });
       if (!result) return;
       record({
+        label: label(parentId ? "setParent" : "clearParent", { title: thread.title }),
         undo: () => updateAndApply(thread.id, { parent: before }),
         redo: () => updateAndApply(thread.id, { parent: parentId }),
       });
@@ -151,6 +166,7 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
       if (!trimmed || trimmed === before) return;
       await updateAndApply(thread.id, { title: trimmed });
       record({
+        label: label("rename", { title: trimmed }),
         undo: () => updateAndApply(thread.id, { title: before }),
         redo: () => updateAndApply(thread.id, { title: trimmed }),
       });
@@ -158,8 +174,45 @@ export function useTaskOperations(pushHistory?: (command: CanvasCommand) => void
     [record],
   );
 
+  const snooze = useCallback(
+    async (thread: TaskThread, until: string | null) => {
+      const before = thread.snoozeUntil ?? null;
+      const result = await updateAndApply(thread.id, { snoozeUntil: until });
+      if (!result) return;
+      record({
+        label: label(until ? "snooze" : "unsnooze", { title: thread.title }),
+        undo: () => updateAndApply(thread.id, { snoozeUntil: before }),
+        redo: () => updateAndApply(thread.id, { snoozeUntil: until }),
+      });
+    },
+    [record],
+  );
+
+  const splitSession = useCallback(async (thread: TaskThread, sessionId: string, title: string) => {
+    const created = await runWorkbenchAction(() => workbenchService.splitSession(thread.id, sessionId, title));
+    if (!created) return null;
+    store().applyThread(created);
+    toast.success(i18n.t("workbench:toasts.split", { title: created.title }));
+    void store().load();
+    return created;
+  }, []);
+
+  const moveSession = useCallback(async (sessionId: string, target: TaskThread) => {
+    const moved = await runWorkbenchAction(() => workbenchService.attachSession(target.id, sessionId));
+    if (!moved) return;
+    store().applyThread(moved);
+    toast.success(i18n.t("workbench:toasts.sessionMoved", { title: moved.title }));
+    void store().load();
+  }, []);
+
   return useMemo(
-    () => ({ create, update, markDone, reopen, archive, setParent, makeParent, refreshDigest, remove, mergeInto, rename }),
-    [create, update, markDone, reopen, archive, setParent, makeParent, refreshDigest, remove, mergeInto, rename],
+    () => ({
+      create, update, markDone, reopen, archive, setParent, makeParent, refreshDigest, remove, mergeInto, rename,
+      snooze, splitSession, moveSession,
+    }),
+    [
+      create, update, markDone, reopen, archive, setParent, makeParent, refreshDigest, remove, mergeInto, rename,
+      snooze, splitSession, moveSession,
+    ],
   );
 }

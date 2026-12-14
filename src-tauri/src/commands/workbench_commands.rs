@@ -124,3 +124,17 @@ pub async fn workbench_expect_launch(
 ) -> AppResult<()> {
     blocking(&service, move |svc| svc.expect_launch(&task_id, &launch_id)).await
 }
+
+/// 从当前会话拆出新任务：这个会话之后的轮次归新任务，新任务接续原任务。
+#[tauri::command]
+pub async fn workbench_split_session(
+    service: State<'_, Arc<WorkbenchService>>,
+    task_id: String,
+    session_id: String,
+    title: String,
+) -> AppResult<TaskThread> {
+    blocking(&service, move |svc| {
+        svc.split_session(&task_id, &session_id, &title)
+    })
+    .await
+}

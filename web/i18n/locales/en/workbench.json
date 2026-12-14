@@ -59,7 +59,13 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "fit": "Fit to view",
-    "zoomLevel": "Current zoom"
+    "zoomLevel": "Current zoom",
+    "newZone": "Zone frame",
+    "autoBindOn": "Auto-bind: on (cards created in or dragged into a zone are bound)",
+    "autoBindOff": "Auto-bind: off",
+    "minimap": "Minimap",
+    "history": "Canvas history",
+    "shortcuts": "Keyboard shortcuts"
   },
   "menu": {
     "newTaskHere": "New task here",
@@ -78,7 +84,26 @@
     "makeParent": "Create parent task",
     "markSelectedDone": "Mark all done",
     "noParentCandidates": "No available parent",
-    "openDetail": "Show details"
+    "openDetail": "Show details",
+    "newZone": "New zone frame",
+    "newTaskInZone": "New task in this zone…",
+    "renameZone": "Rename zone",
+    "arrangeZone": "Arrange zone cards in a grid",
+    "bindInside": "Bind all cards in this zone",
+    "unbindAll": "Unbind all cards in this zone",
+    "removeZone": "Delete zone frame",
+    "arrange": "Arrange",
+    "addToCanvas": "Add to canvas",
+    "removeFromCanvas": "Remove from this canvas",
+    "snooze": "Remind me later",
+    "snoozeHour": "In 1 hour",
+    "snoozeMorning": "Tomorrow 9 AM",
+    "unsnooze": "Cancel reminder",
+    "splitSession": "Split a new task from the current session",
+    "moveSession": "Move session to task…",
+    "sessionLabel": "{{cli}} · {{role}}",
+    "moveToZone": "Move to zone",
+    "unbind": "Unbind"
   },
   "detail": {
     "close": "Close details",
@@ -120,7 +145,8 @@
     "parent_set": "Parent set",
     "parent_cleared": "Detached from parent",
     "adopted": "Picked up an already-running session",
-    "session_started": "Started a session from this card"
+    "session_started": "Started a session from this card",
+    "split_out": "Split out “{{text}}”"
   },
   "timelineKinds": {
     "goal": "Goal",
@@ -184,7 +210,9 @@
   },
   "empty": {
     "title": "No tasks yet",
-    "hint": "Submit a first message in any agent session and a card appears here. You can also right-click the empty canvas to create one."
+    "hint": "Submit a first message in any agent session and a card appears here. You can also right-click the empty canvas to create one.",
+    "sheetTitle": "This canvas is empty",
+    "sheetHint": "Right-click a card and choose “Add to canvas”, or multi-select and use “Add to canvas” on the toolbar."
   },
   "errors": {
     "loadFailed": "Failed to load workbench: {{message}}",
@@ -194,7 +222,9 @@
   "toasts": {
     "created": "Created task “{{title}}”",
     "merged": "Merged back into “{{title}}”",
-    "nothingToUndo": "Nothing to undo"
+    "nothingToUndo": "Nothing to undo",
+    "split": "Split out “{{title}}”",
+    "sessionMoved": "Session moved to “{{title}}”"
   },
   "placeholders": {
     "schedule": "Scheduled check-in (coming later)",
@@ -211,5 +241,95 @@
   "hud": {
     "views": "Views",
     "counts": "State counts"
-  }
+  },
+  "canvases": {
+    "label": "Canvases",
+    "all": "All tasks",
+    "untitled": "Untitled canvas",
+    "defaultName": "Canvas {{index}}",
+    "new": "New canvas",
+    "newWithSelection": "New canvas…",
+    "rename": "Rename",
+    "close": "Close canvas “{{name}}”",
+    "closeShort": "Close (to trash)",
+    "trash": "Trash",
+    "restore": "Restore “{{name}}”"
+  },
+  "zones": {
+    "untitled": "Untitled zone",
+    "newZoneName": "New zone",
+    "newGroupName": "New group",
+    "boundTo": "Bound to “{{name}}”",
+    "boundCount": "{{count}} bound cards"
+  },
+  "selection": {
+    "count": "{{count}} selected",
+    "group": "Group",
+    "ungroup": "Ungroup",
+    "bindTo": "Bind to zone",
+    "unbind": "Unbind",
+    "arrangeRow": "Arrange in a row",
+    "arrangeColumn": "Arrange in a column",
+    "arrangeGrid": "Arrange in a grid",
+    "addToCanvas": "Add to canvas",
+    "makeParent": "Make parent task",
+    "markAllDone": "Mark all done"
+  },
+  "roles": {
+    "main": "main",
+    "worker": "worker"
+  },
+  "history": {
+    "move": "Moved “{{title}}”",
+    "moveMany": "Moved {{count}} cards",
+    "moveWorkspaceZone": "Moved a workspace zone",
+    "moveZone": "Moved zone “{{name}}” (with {{count}} bound cards)",
+    "resizeZone": "Resized a zone frame",
+    "tidy": "Tidied the canvas",
+    "group": "Grouped {{count}} cards",
+    "ungroup": "Ungrouped “{{name}}”",
+    "bind": "Bound {{count}} cards to “{{name}}”",
+    "unbind": "Unbound {{count}} cards",
+    "arrange_row": "Arranged {{count}} cards in a row",
+    "arrange_column": "Arranged {{count}} cards in a column",
+    "arrange_grid": "Arranged {{count}} cards in a grid",
+    "newZone": "Added a zone frame",
+    "renameZone": "Renamed zone to “{{name}}”",
+    "removeZone": "Deleted zone “{{name}}”",
+    "bindInside": "Bound the cards in “{{name}}”",
+    "unbindAll": "Unbound all cards in “{{name}}”",
+    "arrangeZone": "Arranged zone “{{name}}”",
+    "removeFromCanvas": "Removed {{count}} cards from this canvas",
+    "markDone": "Marked “{{title}}” done",
+    "markDoneMany": "Marked {{count}} cards done",
+    "reopen": "Reopened “{{title}}”",
+    "archive": "Archived “{{title}}”",
+    "setParent": "Made “{{title}}” a subtask",
+    "clearParent": "Detached “{{title}}” from its parent",
+    "rename": "Renamed to “{{title}}”",
+    "snooze": "Snoozed “{{title}}”",
+    "unsnooze": "Cancelled the reminder for “{{title}}”"
+  },
+  "historyPanel": {
+    "title": "History of this canvas",
+    "empty": "No changes on this canvas yet",
+    "undoTo": "Undo to before this",
+    "redoTo": "Redo to here"
+  },
+  "shortcuts": {
+    "newTask": "New task",
+    "fit": "Fit view",
+    "select": "Select tool",
+    "hand": "Hand tool",
+    "undo": "Undo",
+    "redo": "Redo",
+    "selectAll": "Select all on this canvas",
+    "group": "Group selected cards",
+    "ungroup": "Ungroup selection",
+    "minimap": "Toggle minimap",
+    "help": "Keyboard shortcuts",
+    "escape": "Clear selection / close popups"
+  },
+  "splitDefaultTitle": "{{title}} (cont.)",
+  "snoozedUntil": "Reminder at {{time}}"
 }

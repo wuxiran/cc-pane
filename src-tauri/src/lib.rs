@@ -708,7 +708,8 @@ use commands::{approve_workflow_stage, list_workflows};
 use commands::{
     workbench_attach_session, workbench_create_task, workbench_delete_task,
     workbench_expect_launch, workbench_get_task, workbench_list_tasks, workbench_mark_seen,
-    workbench_merge_tasks, workbench_reconcile, workbench_refresh_digest, workbench_update_task,
+    workbench_merge_tasks, workbench_reconcile, workbench_refresh_digest, workbench_split_session,
+    workbench_update_task,
 };
 use repository::{
     Database, HistoryRepository, PlanRepository, ProjectRepository, SessionIndexRepository,
@@ -3962,6 +3963,7 @@ pub fn run() {
             workbench_refresh_digest,
             workbench_reconcile,
             workbench_expect_launch,
+            workbench_split_session,
             // Todo 命令
             create_todo,
             get_todo,

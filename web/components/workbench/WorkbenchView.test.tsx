@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CANVAS_STORAGE_KEY } from "@/lib/workbench/canvasLayout";
+import { CANVAS_BOOK_STORAGE_KEY } from "@/lib/workbench/canvasBook";
 import { iso, makeSession, makeThread, needsYouThread, T0 } from "@/test/utils/workbenchFixtures";
 import { resetWorkbenchStoreForTests } from "@/stores/useWorkbenchStore";
 import type { TaskThread } from "@/types/workbench";
@@ -37,10 +38,14 @@ function renderView() {
 describe("WorkbenchView", () => {
   beforeEach(() => {
     localStorage.removeItem(CANVAS_STORAGE_KEY);
+    localStorage.removeItem(CANVAS_BOOK_STORAGE_KEY);
     resetWorkbenchStoreForTests();
     mockInvoke.mockReset();
     mockInvoke.mockImplementation((cmd: string, args?: { id?: string; request?: { lifecycle?: string } }) => {
       if (cmd === "workbench_list_tasks") return Promise.resolve(threads);
+      if (cmd === "workbench_split_session") {
+        return Promise.resolve(makeThread({ id: "split", title: "Write release notes（续）", relations: { follows: "b" } }));
+      }
       if (cmd === "workbench_update_task") {
         const thread = threads.find((item) => item.id === args?.id)!;
         return Promise.resolve({ ...thread, lifecycle: args?.request?.lifecycle ?? thread.lifecycle });
@@ -96,5 +101,120 @@ describe("WorkbenchView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /新任务/ }));
     expect(await screen.findByTestId("workbench-new-task-dialog")).toBeInTheDocument();
+  });
+
+  it("多选：全选后浮出工具条，绑定成组出现区域框，⌘Z 撤回", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    const canvas = screen.getByTestId("workbench-canvas");
+    act(() => {
+      fireEvent.keyDown(canvas, { key: "a", metaKey: true });
+    });
+    const toolbar = await screen.findByTestId("workbench-selection-toolbar");
+    expect(within(toolbar).getByText("已选 2 张")).toBeInTheDocument();
+    act(() => {
+      fireEvent.click(within(toolbar).getByRole("button", { name: "绑定成组" }));
+    });
+    expect(await screen.findByTestId("workbench-frame")).toBeInTheDocument();
+    expect(screen.getAllByTestId("workbench-card-bound")).toHaveLength(2);
+
+    await act(async () => {
+      fireEvent.keyDown(canvas, { key: "z", metaKey: true });
+    });
+    await waitFor(() => expect(screen.queryByTestId("workbench-frame")).not.toBeInTheDocument());
+  });
+
+  it("画布多标签：新建的画布是空的，加到画布后出现；关闭进回收站", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    expect(screen.getByTestId("workbench-canvas-tab-all")).toHaveTextContent("全部任务");
+
+    // 右键卡片 → 加到画布 → 新画布（以卡片标题命名，并切过去）
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByText("Write release notes"));
+    });
+    const menu = await screen.findByTestId("workbench-card-menu");
+    expect(within(menu).getByText("加到画布")).toBeInTheDocument();
+    expect(within(menu).queryByText("从这张画布移出")).not.toBeInTheDocument();
+
+    fireEvent.pointerDown(screen.getByTestId("workbench-canvas-add"), { button: 0, ctrlKey: false });
+    await act(async () => {
+      fireEvent.click(await screen.findByText("新建画布"));
+    });
+    await waitFor(() => expect(screen.getByTestId("workbench-empty")).toHaveTextContent("这张画布还是空的"));
+    expect(screen.queryByText("Fix login flow")).not.toBeInTheDocument();
+  });
+
+  it("底部栏：画布历史、小地图开关、快捷键说明", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    fireEvent.click(screen.getByTestId("workbench-history-button"));
+    expect(await screen.findByTestId("workbench-history-empty")).toHaveTextContent("这张画布还没有改动");
+    fireEvent.click(screen.getByTestId("workbench-history-button"));
+
+    const canvas = screen.getByTestId("workbench-canvas");
+    act(() => {
+      fireEvent.keyDown(canvas, { key: "m" });
+    });
+    expect(screen.getByTestId("workbench-minimap-toggle")).toHaveAttribute("aria-pressed", "true");
+    act(() => {
+      fireEvent.keyDown(canvas, { key: "?" });
+    });
+    expect(await screen.findByTestId("workbench-shortcuts-help")).toHaveTextContent("选中的卡绑定成组");
+    act(() => {
+      fireEvent.keyDown(canvas, { key: "Escape" });
+    });
+    await waitFor(() => expect(screen.queryByTestId("workbench-shortcuts-help")).not.toBeInTheDocument());
+  });
+
+  it("右键卡片：稍后提醒、从当前会话拆出新任务、把会话移到任务", async () => {
+    renderView();
+    await act(async () => {
+      fireEvent.contextMenu(await screen.findByText("Write release notes"));
+    });
+    const menu = await screen.findByTestId("workbench-card-menu");
+    expect(within(menu).getByTestId("workbench-menu-snooze")).toHaveTextContent("稍后提醒");
+    expect(within(menu).getByTestId("workbench-menu-move-session")).toHaveTextContent("把会话移到任务…");
+    await act(async () => {
+      fireEvent.click(within(menu).getByTestId("workbench-menu-split"));
+    });
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("workbench_split_session", {
+        taskId: "b",
+        sessionId: "a-s",
+        title: "Write release notes（续）",
+      }),
+    );
+  });
+
+  it("稍后提醒：1 小时后 → 发 snoozeUntil，卡上出现提醒时间", async () => {
+    let current = threads;
+    mockInvoke.mockImplementation((cmd: string, args?: { id?: string; request?: { snoozeUntil?: string | null } }) => {
+      if (cmd === "workbench_list_tasks") return Promise.resolve(current);
+      if (cmd === "workbench_update_task") {
+        const next = { ...current.find((item) => item.id === args?.id)!, snoozeUntil: args?.request?.snoozeUntil ?? null };
+        current = current.map((item) => (item.id === next.id ? next : item));
+        return Promise.resolve(next);
+      }
+      return Promise.resolve([]);
+    });
+    renderView();
+    await act(async () => {
+      fireEvent.contextMenu(await screen.findByText("Write release notes"));
+    });
+    const menu = await screen.findByTestId("workbench-card-menu");
+    await act(async () => {
+      fireEvent.click(within(menu).getByTestId("workbench-menu-snooze"));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByText("1 小时后"));
+    });
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("workbench_update_task", {
+        id: "b",
+        request: { snoozeUntil: expect.any(String) },
+      }),
+    );
+    expect(await screen.findByTestId("workbench-card-snoozed")).toHaveTextContent("提醒");
   });
 });

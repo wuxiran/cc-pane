@@ -1,10 +1,18 @@
 import { memo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
+import { AlarmClock, Link2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { minutesSince, projectName, staleDays, waitUrgency } from "@/lib/workbench/threads";
+import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
+
+/** 提醒时间：今天只写时分，别的日子带上月/日。 */
+function snoozeLabel(at: Date, now: number): string {
+  const hm = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return at.toDateString() === new Date(now).toDateString() ? hm : `${at.getMonth() + 1}/${at.getDate()} ${hm}`;
+}
 
 export interface TaskCardData extends Record<string, unknown> {
   thread: TaskThread;
@@ -16,6 +24,8 @@ export interface TaskCardData extends Record<string, unknown> {
   /** 刚出现 / 被飞到：闪一下 */
   flash: boolean;
   titles: ReadonlyMap<string, string>;
+  /** 绑定的区域框名（卡片右上角链条图标） */
+  boundTo?: string | null;
   onMarkDone: (thread: TaskThread) => void;
 }
 
@@ -35,6 +45,7 @@ function needsGlow(color: string, urgency: "normal" | "warn" | "strong"): string
 function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardNodeType>) {
   const { t } = useTranslation("workbench");
   const { thread, far, now, dimmed, flash, titles } = data;
+  const snoozed = snoozedUntil(thread, now);
   const kind = thread.needsYou?.kind ?? null;
   const color = stateColor(thread.state, kind);
   const isParent = thread.relations.children.length > 0;
@@ -77,6 +88,24 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
       <Handle type="source" position={Position.Bottom} className={HIDDEN_HANDLE} isConnectable={false} />
       <Handle id="left" type="target" position={Position.Left} className={HIDDEN_HANDLE} isConnectable={false} />
       <Handle id="right" type="source" position={Position.Right} className={HIDDEN_HANDLE} isConnectable={false} />
+      {(data.boundTo != null || snoozed) && (
+        <span className="absolute right-1 top-1 z-10 flex items-center gap-1 text-[var(--app-text-tertiary)]">
+          {snoozed && (
+            <span
+              className="flex items-center gap-0.5 text-[length:var(--text-micro)] tabular-nums"
+              data-testid="workbench-card-snoozed"
+            >
+              <AlarmClock className="size-3" aria-hidden="true" />
+              {t("snoozedUntil", { time: snoozeLabel(snoozed, now) })}
+            </span>
+          )}
+          {data.boundTo != null && (
+            <span data-testid="workbench-card-bound" aria-label={t("zones.boundTo", { name: data.boundTo })} role="img">
+              <Link2 className="size-3" aria-hidden="true" />
+            </span>
+          )}
+        </span>
+      )}
       {compact ? (
         <div className="flex h-full items-center gap-2 px-3" style={{ background: stateBackground(thread.state, kind) }}>
           <span className="size-3 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />

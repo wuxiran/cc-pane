@@ -24,7 +24,8 @@ describe("buildGraph", () => {
     expect(ids).toEqual(expect.arrayContaining([`${ZONE_PREFIX}ws:ws-a`, `${ZONE_PREFIX}ws:ws-b`, "p", "c", "n", `${WORKER_PREFIX}c:w1`]));
     expect(graph.zoneMembers.get("ws:ws-a")).toEqual(["p", "c"]);
     const zone = graph.nodes.find((node) => node.id === `${ZONE_PREFIX}ws:ws-a`)!;
-    expect(zone.zIndex).toBe(-1);
+    // 工作空间区域垫在最底下（手动区域框 -1 在它上面）
+    expect(zone.zIndex).toBe(-2);
   });
 
   it("父子实线、接续紫色虚线箭头、worker 虚线", () => {

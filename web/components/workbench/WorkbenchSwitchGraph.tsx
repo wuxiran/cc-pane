@@ -50,7 +50,7 @@ export function WorkbenchSwitchGraph({ threads, selectedTaskId, onSelectTask, on
   }
 
   return (
-    <div className="app-scrollbar h-full overflow-auto px-4 pb-6 pt-14" data-testid="workbench-switch-graph">
+    <div className="app-scrollbar h-full overflow-auto px-4 pb-6 pt-24" data-testid="workbench-switch-graph">
       <ul className="flex flex-col gap-3">
         {rows.map((row) => (
           <li key={row.sessionId} className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] p-3" data-testid="workbench-switch-row">

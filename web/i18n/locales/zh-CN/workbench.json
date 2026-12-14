@@ -59,7 +59,13 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "fit": "适应窗口",
-    "zoomLevel": "当前缩放"
+    "zoomLevel": "当前缩放",
+    "newZone": "区域框",
+    "autoBindOn": "默认绑定：开（新建或拖进区域的卡自动绑定）",
+    "autoBindOff": "默认绑定：关",
+    "minimap": "小地图",
+    "history": "画布历史",
+    "shortcuts": "快捷键说明"
   },
   "menu": {
     "newTaskHere": "在这里新建任务",
@@ -78,7 +84,26 @@
     "makeParent": "建父任务",
     "markSelectedDone": "全部标记完成",
     "noParentCandidates": "没有可选的父任务",
-    "openDetail": "查看详情"
+    "openDetail": "查看详情",
+    "newZone": "新建区域框",
+    "newTaskInZone": "在这个区域新建任务…",
+    "renameZone": "重命名区域",
+    "arrangeZone": "区域里的卡排成网格",
+    "bindInside": "把区域里的卡都绑定成一组",
+    "unbindAll": "解绑区域里所有卡片",
+    "removeZone": "删除区域框",
+    "arrange": "排列",
+    "addToCanvas": "加到画布",
+    "removeFromCanvas": "从这张画布移出",
+    "snooze": "稍后提醒",
+    "snoozeHour": "1 小时后",
+    "snoozeMorning": "明早 9 点",
+    "unsnooze": "取消稍后提醒",
+    "splitSession": "从当前会话拆出新任务",
+    "moveSession": "把会话移到任务…",
+    "sessionLabel": "{{cli}} · {{role}}",
+    "moveToZone": "移到区域",
+    "unbind": "解除绑定"
   },
   "detail": {
     "close": "关闭详情",
@@ -120,7 +145,8 @@
     "parent_set": "设了父任务",
     "parent_cleared": "脱离父任务",
     "adopted": "接手了已经在跑的会话",
-    "session_started": "从这张卡开了会话"
+    "session_started": "从这张卡开了会话",
+    "split_out": "拆出了「{{text}}」"
   },
   "timelineKinds": {
     "goal": "目标",
@@ -184,7 +210,9 @@
   },
   "empty": {
     "title": "还没有任务",
-    "hint": "在任何 agent 会话里提交第一句话，这里就会出现一张卡；也可以右键空白处新建。"
+    "hint": "在任何 agent 会话里提交第一句话，这里就会出现一张卡；也可以右键空白处新建。",
+    "sheetTitle": "这张画布还是空的",
+    "sheetHint": "右键卡片选「加到画布」，或多选后点工具条上的「加到画布」。"
   },
   "errors": {
     "loadFailed": "加载工作台失败：{{message}}",
@@ -194,7 +222,9 @@
   "toasts": {
     "created": "已创建任务「{{title}}」",
     "merged": "已合并回「{{title}}」",
-    "nothingToUndo": "没有可撤销的操作"
+    "nothingToUndo": "没有可撤销的操作",
+    "split": "已拆出新任务「{{title}}」",
+    "sessionMoved": "会话已移到「{{title}}」"
   },
   "placeholders": {
     "schedule": "定时复查（后续版本）",
@@ -211,5 +241,95 @@
   "hud": {
     "views": "视图",
     "counts": "状态计数"
-  }
+  },
+  "canvases": {
+    "label": "画布",
+    "all": "全部任务",
+    "untitled": "未命名画布",
+    "defaultName": "画布 {{index}}",
+    "new": "新建画布",
+    "newWithSelection": "新画布…",
+    "rename": "改名",
+    "close": "关闭画布「{{name}}」",
+    "closeShort": "关闭（进回收站）",
+    "trash": "回收站",
+    "restore": "恢复「{{name}}」"
+  },
+  "zones": {
+    "untitled": "未命名区域",
+    "newZoneName": "新区域",
+    "newGroupName": "新分组",
+    "boundTo": "绑定在「{{name}}」",
+    "boundCount": "绑定了 {{count}} 张卡"
+  },
+  "selection": {
+    "count": "已选 {{count}} 张",
+    "group": "绑定成组",
+    "ungroup": "解散组",
+    "bindTo": "绑定到区域",
+    "unbind": "解绑",
+    "arrangeRow": "排成行",
+    "arrangeColumn": "排成列",
+    "arrangeGrid": "排成网格",
+    "addToCanvas": "加到画布",
+    "makeParent": "建父任务",
+    "markAllDone": "全部标记完成"
+  },
+  "roles": {
+    "main": "主会话",
+    "worker": "worker"
+  },
+  "history": {
+    "move": "移动「{{title}}」",
+    "moveMany": "移动 {{count}} 张卡",
+    "moveWorkspaceZone": "移动工作空间区域",
+    "moveZone": "移动区域「{{name}}」（带 {{count}} 张绑定的卡）",
+    "resizeZone": "调整区域框大小",
+    "tidy": "整理画布",
+    "group": "绑定成组（{{count}} 张卡）",
+    "ungroup": "解散组「{{name}}」",
+    "bind": "{{count}} 张卡绑定到「{{name}}」",
+    "unbind": "解绑 {{count}} 张卡",
+    "arrange_row": "{{count}} 张卡排成行",
+    "arrange_column": "{{count}} 张卡排成列",
+    "arrange_grid": "{{count}} 张卡排成网格",
+    "newZone": "新建区域框",
+    "renameZone": "区域改名为「{{name}}」",
+    "removeZone": "删除区域框「{{name}}」",
+    "bindInside": "把「{{name}}」里的卡绑定成一组",
+    "unbindAll": "解绑「{{name}}」里所有卡片",
+    "arrangeZone": "整理区域「{{name}}」",
+    "removeFromCanvas": "从这张画布移出 {{count}} 张卡",
+    "markDone": "标记完成「{{title}}」",
+    "markDoneMany": "标记完成 {{count}} 张卡",
+    "reopen": "重新打开「{{title}}」",
+    "archive": "归档「{{title}}」",
+    "setParent": "把「{{title}}」设为子任务",
+    "clearParent": "「{{title}}」脱离父任务",
+    "rename": "改名为「{{title}}」",
+    "snooze": "稍后提醒「{{title}}」",
+    "unsnooze": "取消提醒「{{title}}」"
+  },
+  "historyPanel": {
+    "title": "这张画布的历史",
+    "empty": "这张画布还没有改动",
+    "undoTo": "撤回到这步之前",
+    "redoTo": "重做到这"
+  },
+  "shortcuts": {
+    "newTask": "新建任务",
+    "fit": "适应视图",
+    "select": "选择工具",
+    "hand": "抓手工具",
+    "undo": "撤销",
+    "redo": "重做",
+    "selectAll": "全选当前画布",
+    "group": "选中的卡绑定成组",
+    "ungroup": "解散选中的组",
+    "minimap": "开关小地图",
+    "help": "快捷键说明",
+    "escape": "取消选择 / 关闭弹窗"
+  },
+  "splitDefaultTitle": "{{title}}（续）",
+  "snoozedUntil": "{{time}} 提醒"
 }

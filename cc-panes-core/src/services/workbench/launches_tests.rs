@@ -115,3 +115,47 @@ fn expect_launch_rejects_unknown_task_and_ignores_blank_id() {
     let card = manual(&svc, "空 id");
     assert!(svc.expect_launch(&card, "  ").is_ok());
 }
+
+// ============ 手动拆分（同一文件：都是「用户直接指定会话归属」） ============
+
+#[test]
+fn split_session_moves_later_turns_to_a_new_following_task() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    let first = svc.note_prompt("s1", Some("修登录")).unwrap().unwrap();
+    svc.note_prompt("s1", Some("再看看注册")).unwrap();
+
+    let split = svc.split_session(&first, "s1", "注册页改版").unwrap();
+
+    assert_eq!(split.title, "注册页改版");
+    assert_eq!(split.relations.follows.as_deref(), Some(first.as_str()));
+    let how = split
+        .relations
+        .split
+        .as_ref()
+        .map(|split| split.how.as_str());
+    assert_eq!(how, Some("user"));
+    assert_eq!(split.sessions[0].range.from, "turn:2");
+    let old = svc.get_thread(&first).unwrap().unwrap();
+    assert_eq!(old.sessions[0].range.to.as_deref(), Some("turn:2"));
+    assert!(old
+        .timeline
+        .iter()
+        .any(|entry| entry.code.as_deref() == Some("split_out")));
+    // 之后的 prompt 记在新任务上
+    assert_eq!(
+        svc.note_prompt("s1", Some("改按钮")).unwrap(),
+        Some(split.id)
+    );
+}
+
+#[test]
+fn split_session_requires_the_session_to_be_in_that_task() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    env.agent("s2", "claude", "/repo/b");
+    let first = svc.note_prompt("s1", Some("a")).unwrap().unwrap();
+    svc.note_prompt("s2", Some("b")).unwrap();
+    assert!(svc.split_session(&first, "s2", "x").is_err());
+    assert!(svc.split_session(&first, "s1", "  ").is_err());
+}
