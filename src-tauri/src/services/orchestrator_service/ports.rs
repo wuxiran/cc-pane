@@ -69,6 +69,10 @@ pub(crate) fn deliver_frontend_reply(
 
 /// 与 Tauri `emit(&payload)` 同序同文：先校验事件名（`EventName::new` 的规则与
 /// `IllegalEventName` 错误文本），再序列化（失败时为 `tauri::Error::Json` 的 `JSON error: …`）。
+///
+/// 错误文本按 tauri 2.11 `tauri::Error` 的 `#[error(..)]` 原样手写，不再借用 `tauri::Error`
+/// （docs/123 S6：端口宿主无关）；`ports_tests::emit_errors_match_tauri_text_and_order`
+/// 仍拿真实的 `tauri::Error` 文本比对，tauri 升级改了措辞会在那里失败。
 fn event_payload_json<S: Serialize + ?Sized>(
     event: &str,
     payload: &S,
@@ -77,9 +81,11 @@ fn event_payload_json<S: Serialize + ?Sized>(
         .chars()
         .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'));
     if !valid {
-        return Err(tauri::Error::IllegalEventName(event.to_string()).to_string());
+        return Err(format!(
+            "only alphanumeric, '-', '/', ':', '_' permitted for event names: {event:?}"
+        ));
     }
-    serde_json::to_string(payload).map_err(|error| tauri::Error::from(error).to_string())
+    serde_json::to_string(payload).map_err(|error| format!("JSON error: {error}"))
 }
 
 /// 编排器对前端的全部 UI 能力。实现必须线程安全：listener 闭包和多个 runtime 共用。
