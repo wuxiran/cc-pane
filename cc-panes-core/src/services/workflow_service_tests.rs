@@ -4,6 +4,7 @@ use crate::repository::{Database, TaskBindingRepository};
 use std::sync::Mutex;
 
 struct Fixture {
+    db: Arc<Database>,
     bindings: TaskBindingService,
     workflows: WorkflowService,
     woken: Arc<Mutex<Vec<String>>>,
@@ -18,10 +19,51 @@ fn fixture() -> Fixture {
         sink.lock().unwrap().push(id.to_string())
     }));
     Fixture {
+        db: db.clone(),
         bindings: TaskBindingService::new(Arc::new(TaskBindingRepository::new(db))),
         workflows,
         woken,
     }
+}
+
+/// Backdate the claim token of a claimed task (`None`: every claimed task).
+fn set_claim_token(f: &Fixture, key: Option<&str>, token: &str) {
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflow_tasks SET updated_at = ?1
+             WHERE status = 'claimed' AND (?2 IS NULL OR task_key = ?2)",
+            rusqlite::params![token, key],
+        )
+        .unwrap();
+}
+
+fn minutes_ago(minutes: i64) -> String {
+    (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339()
+}
+
+fn task_of(f: &Fixture, id: &str, key: &str) -> WorkflowTask {
+    f.workflows
+        .get(id)
+        .unwrap()
+        .unwrap()
+        .stages
+        .iter()
+        .flat_map(|stage| stage.tasks.clone())
+        .find(|task| task.key == key)
+        .unwrap()
+}
+
+fn with_session(f: &Fixture, id: &str) {
+    f.bindings
+        .update(
+            id,
+            UpdateTaskBindingRequest {
+                session_id: Some("pty-live".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 }
 
 fn binding(f: &Fixture, parent: Option<&str>, metadata: Option<Value>) -> TaskBinding {
@@ -221,7 +263,8 @@ fn recovery_adopts_releases_or_fails_claimed_tasks() {
         Some(json!({"workflowTask": {"workflowId": "other", "stageIndex": 0, "taskKey": "never"}})),
     );
 
-    // Restart: nothing may be re-dispatched before recovery.
+    // Restart long after the crash: nothing may be re-dispatched before recovery.
+    set_claim_token(&f, None, &minutes_ago(11));
     let touched = f.workflows.recover_claims(&f.bindings).unwrap();
     assert_eq!(touched, [parent.id.clone()]);
     let workflow = f.workflows.get(&parent.id).unwrap().unwrap();
@@ -267,7 +310,8 @@ fn recovery_redispatches_only_unreceipted_tasks_and_keeps_done_stages() {
         .unwrap()
         .unwrap();
     assert_eq!(second.jobs[0].task_key, "y");
-    // Crash right after the claim, before any binding existed.
+    // Crash right after the claim, before any binding existed; restart later.
+    set_claim_token(&f, None, &minutes_ago(11));
     f.workflows.recover_claims(&f.bindings).unwrap();
     let resumed = f
         .workflows
@@ -332,14 +376,304 @@ fn deleting_the_parent_fails_the_workflow() {
 fn claim_recovery_decision_table() {
     let f = fixture();
     let mut receipt = binding(&f, None, None);
-    assert_eq!(claim_recovery(None), ClaimRecovery::Release);
+    let ages = [ClaimAge::Fresh, ClaimAge::Stale, ClaimAge::Untrusted];
     assert_eq!(
-        claim_recovery(Some(&receipt)),
+        claim_recovery(None, ClaimAge::Stale),
+        ClaimRecovery::Release
+    );
+    assert_eq!(claim_recovery(None, ClaimAge::Fresh), ClaimRecovery::Wait);
+    assert_eq!(
+        claim_recovery(None, ClaimAge::Untrusted),
+        ClaimRecovery::Rearm
+    );
+    // Receipt evidence is never blocked by age.
+    for age in ages {
+        assert_eq!(
+            claim_recovery(Some(&receipt), age),
+            ClaimRecovery::Fail(receipt.id.clone())
+        );
+    }
+    receipt.session_id = Some(String::new());
+    assert_eq!(
+        claim_recovery(Some(&receipt), ClaimAge::Fresh),
         ClaimRecovery::Fail(receipt.id.clone())
     );
     receipt.session_id = Some("pty".into());
+    for age in ages {
+        assert_eq!(
+            claim_recovery(Some(&receipt), age),
+            ClaimRecovery::Adopt(receipt.id.clone())
+        );
+    }
+}
+
+/// docs/121 3.1b timestamp policy, pinned with literal durations.
+#[test]
+fn claim_age_policy_bounds_skew_and_distrusts_garbage() {
+    let now = DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let at = |offset_secs: i64| (now + chrono::Duration::seconds(offset_secs)).to_rfc3339();
+    assert_eq!(claim_age(&at(0), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(&at(-599), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(&at(-600), now), ClaimAge::Stale);
+    assert_eq!(claim_age(&at(-86_400), now), ClaimAge::Stale);
+    // Up to two minutes ahead is clock skew; beyond that the token is not trusted.
+    assert_eq!(claim_age(&at(120), now), ClaimAge::Fresh);
+    assert_eq!(claim_age(&at(121), now), ClaimAge::Untrusted);
+    assert_eq!(claim_age(&at(86_400), now), ClaimAge::Untrusted);
+    assert_eq!(claim_age("", now), ClaimAge::Untrusted);
+    assert_eq!(claim_age("yesterday", now), ClaimAge::Untrusted);
+    // Nanosecond tokens and other offsets parse.
     assert_eq!(
-        claim_recovery(Some(&receipt)),
-        ClaimRecovery::Adopt(receipt.id.clone())
+        claim_age("2026-01-01T13:59:00.123456789+02:00", now),
+        ClaimAge::Fresh
     );
+}
+
+/// Item 1: a live receipt is adopted and a sessionless one failed at once, even
+/// for a claim taken a moment ago; only a claim without receipt waits.
+#[test]
+fn receipts_settle_at_once_and_only_receiptless_claims_wait_until_stale() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [
+            {"key": "live", "prompt": "a"},
+            {"key": "dead", "prompt": "b"},
+            {"key": "none", "prompt": "c"}
+        ]}]),
+    );
+    let outcome = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    let live = binding(
+        &f,
+        Some(&parent.id),
+        Some(outcome.jobs[0].receipt_metadata()),
+    );
+    with_session(&f, &live.id);
+    let dead = binding(
+        &f,
+        Some(&parent.id),
+        Some(outcome.jobs[1].receipt_metadata()),
+    );
+
+    let touched = f.workflows.recover_claims(&f.bindings).unwrap();
+    assert_eq!(touched, [parent.id.as_str()]);
+    let adopted = task_of(&f, &parent.id, "live");
+    assert_eq!(adopted.status, WorkflowTaskStatus::Running);
+    assert_eq!(adopted.binding_id.as_deref(), Some(live.id.as_str()));
+    let failed = task_of(&f, &parent.id, "dead");
+    assert_eq!(failed.status, WorkflowTaskStatus::Failed);
+    assert_eq!(failed.binding_id.as_deref(), Some(dead.id.as_str()));
+    assert_eq!(
+        task_of(&f, &parent.id, "none").status,
+        WorkflowTaskStatus::Claimed,
+        "a fresh claim without receipt may still be launching"
+    );
+
+    let later = Utc::now() + chrono::Duration::minutes(9);
+    assert!(f
+        .workflows
+        .recover_claims_at(&f.bindings, later)
+        .unwrap()
+        .is_empty());
+    let stale = Utc::now() + chrono::Duration::minutes(11);
+    assert_eq!(
+        f.workflows.recover_claims_at(&f.bindings, stale).unwrap(),
+        [parent.id.as_str()]
+    );
+    assert_eq!(
+        task_of(&f, &parent.id, "none").status,
+        WorkflowTaskStatus::Pending
+    );
+}
+
+/// Item 2: a claim inside a workflow that already ended is still settled.
+#[test]
+fn recovery_settles_claims_in_terminal_workflows() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [
+            {"key": "bad", "prompt": "a"},
+            {"key": "slow", "prompt": "b"},
+            {"key": "lost", "prompt": "c"}
+        ]}]),
+    );
+    let outcome = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    f.workflows
+        .dispatch_failed(&outcome.jobs[0], "boom")
+        .unwrap();
+    let failed = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.workflow.status, WorkflowStatus::Failed);
+    let slow = binding(
+        &f,
+        Some(&parent.id),
+        Some(outcome.jobs[1].receipt_metadata()),
+    );
+    with_session(&f, &slow.id);
+    set_claim_token(&f, Some("lost"), &minutes_ago(11));
+
+    assert_eq!(
+        f.workflows.recover_claims(&f.bindings).unwrap(),
+        [parent.id.as_str()]
+    );
+    let adopted = task_of(&f, &parent.id, "slow");
+    assert_eq!(adopted.status, WorkflowTaskStatus::Running);
+    assert_eq!(adopted.binding_id.as_deref(), Some(slow.id.as_str()));
+    assert_eq!(
+        task_of(&f, &parent.id, "lost").status,
+        WorkflowTaskStatus::Pending
+    );
+}
+
+/// Item 6: recovery reads claimed rows directly, not the capped UI listing.
+#[test]
+fn recovery_finds_claims_beyond_the_listing_limit() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let outcome = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    let receipt = binding(
+        &f,
+        Some(&parent.id),
+        Some(outcome.jobs[0].receipt_metadata()),
+    );
+    with_session(&f, &receipt.id);
+    for index in 0..200 {
+        create(
+            &f,
+            &format!("busy-{index}"),
+            json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+        );
+    }
+    f.db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE workflows SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?1",
+            [&parent.id],
+        )
+        .unwrap();
+    assert!(!f
+        .workflows
+        .list(true, 200)
+        .unwrap()
+        .iter()
+        .any(|workflow| workflow.id == parent.id));
+
+    f.workflows.recover_claims(&f.bindings).unwrap();
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Running
+    );
+}
+
+/// Item 8: a malformed or far-future token neither releases at once nor
+/// strands the claim; its clock restarts and it is released one stale age later.
+#[test]
+fn untrusted_claim_tokens_are_rearmed_not_released_or_stranded() {
+    for token in ["garbage", "2099-01-01T00:00:00+00:00"] {
+        let f = fixture();
+        let parent = binding(&f, None, None);
+        create(
+            &f,
+            &parent.id,
+            json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+        );
+        f.workflows
+            .advance(&parent.id, &f.bindings)
+            .unwrap()
+            .unwrap();
+        set_claim_token(&f, None, token);
+
+        assert!(f.workflows.recover_claims(&f.bindings).unwrap().is_empty());
+        assert_eq!(
+            task_of(&f, &parent.id, "x").status,
+            WorkflowTaskStatus::Claimed,
+            "{token}: released while a launch may be in flight"
+        );
+        let stale = Utc::now() + chrono::Duration::minutes(11);
+        assert_eq!(
+            f.workflows.recover_claims_at(&f.bindings, stale).unwrap(),
+            [parent.id.as_str()],
+            "{token}: stranded"
+        );
+        assert_eq!(
+            task_of(&f, &parent.id, "x").status,
+            WorkflowTaskStatus::Pending
+        );
+    }
+}
+
+/// Item 3: recovery settles as a CAS on the claim token. A recovery pass holding
+/// an old token cannot touch a newer claim, and a dispatcher whose claim was
+/// taken over cannot settle it.
+#[test]
+fn settles_compare_the_claim_token() {
+    let f = fixture();
+    let parent = binding(&f, None, None);
+    create(
+        &f,
+        &parent.id,
+        json!([{"key": "s", "tasks": [{"key": "x", "prompt": "x"}]}]),
+    );
+    let first = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    let mut old_job = first.jobs[0].clone();
+    // Another driver released the stale claim and claimed the task again.
+    set_claim_token(&f, None, &minutes_ago(11));
+    f.workflows.recover_claims(&f.bindings).unwrap();
+    let second = f
+        .workflows
+        .advance(&parent.id, &f.bindings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.jobs.len(), 1);
+
+    assert!(!f.workflows.renew_claim(&mut old_job).unwrap());
+    assert!(!f.workflows.dispatch_failed(&old_job, "late").unwrap());
+    assert!(!f
+        .workflows
+        .dispatch_succeeded(&old_job, "late-child")
+        .unwrap());
+    assert_eq!(
+        task_of(&f, &parent.id, "x").status,
+        WorkflowTaskStatus::Claimed
+    );
+    let mut job = second.jobs[0].clone();
+    assert!(f.workflows.renew_claim(&mut job).unwrap());
+    assert_ne!(job.claim_token, second.jobs[0].claim_token);
+    let woken_before = f.woken.lock().unwrap().len();
+    assert!(f.workflows.dispatch_succeeded(&job, "child").unwrap());
+    assert_eq!(f.woken.lock().unwrap().len(), woken_before + 1);
+    let task = task_of(&f, &parent.id, "x");
+    assert_eq!(task.status, WorkflowTaskStatus::Running);
+    assert_eq!(task.binding_id.as_deref(), Some("child"));
 }

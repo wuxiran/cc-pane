@@ -492,6 +492,7 @@ mod tests {
             task_key: "rust".into(),
             prompt: "rendered".into(),
             spec,
+            claim_token: "token".into(),
         }
     }
 

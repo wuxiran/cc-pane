@@ -3,6 +3,15 @@
 //! Approval columns are written only by [`WorkflowRepository::approve`] and task
 //! claims only by [`WorkflowRepository::claim_task`] (compare-and-set), so a
 //! concurrent progress save can never erase an approval or double-claim a task.
+//!
+//! Claim token (docs/121 3.1b): while a task is `claimed`, its `updated_at` is the
+//! claim token. It is written when the claim is taken or renewed and every settle
+//! compares it, so a holder whose claim was released (and maybe re-claimed by
+//! another driver) can no longer touch the row. [`WorkflowRepository::save_progress`]
+//! never writes claimed rows, so nothing else changes the token. No new column:
+//! tokens are nanosecond RFC 3339 timestamps, strictly increasing per process
+//! ([`claim_token`]); every new claim of a row has passed through `pending`, so a
+//! token is never reused for the same row.
 
 use super::Database;
 use crate::models::workflow::*;
@@ -26,6 +35,35 @@ fn parse<T: std::str::FromStr<Err = String>>(text: String) -> rusqlite::Result<T
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+/// A fresh claim token: the current time with nanoseconds, strictly increasing
+/// within this process even if the clock stalls or steps back.
+pub fn claim_token() -> String {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
+    let wall = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .unwrap_or(i64::MAX - 1);
+    let mut last = LAST.load(Ordering::Relaxed);
+    let issued = loop {
+        let next = wall.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(seen) => last = seen,
+        }
+    };
+    chrono::DateTime::from_timestamp_nanos(issued)
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+}
+
+/// A task currently `claimed`, with its claim token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedTask {
+    pub workflow_id: String,
+    pub stage_index: u32,
+    pub task_key: String,
+    pub token: String,
 }
 
 impl WorkflowRepository {
@@ -144,10 +182,16 @@ impl WorkflowRepository {
                     .map(serde_json::to_string)
                     .transpose()
                     .map_err(err)?;
+                // Claimed rows belong to their claim holder (their updated_at is the
+                // claim token) and the reducer never changes them; unchanged rows
+                // keep their timestamp.
                 tx.execute(
                     "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, result_json = ?6,
                         error = ?7, updated_at = ?8
-                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3",
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                       AND status <> 'claimed'
+                       AND (status IS NOT ?4 OR binding_id IS NOT ?5
+                            OR result_json IS NOT ?6 OR error IS NOT ?7)",
                     params![
                         workflow.id,
                         stage.index,
@@ -185,26 +229,96 @@ impl WorkflowRepository {
         Ok(changed == 1)
     }
 
-    /// Outbox claim: pending → claimed. Only one caller can win.
-    pub fn claim_task(&self, id: &str, stage_index: u32, key: &str) -> Result<bool, String> {
+    /// Outbox claim: pending → claimed. Only one caller can win; the winner gets
+    /// the claim token.
+    pub fn claim_task(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+    ) -> Result<Option<String>, String> {
         let conn = self.db.connection().map_err(err)?;
+        let token = claim_token();
         let changed = conn
             .execute(
                 "UPDATE workflow_tasks SET status = 'claimed', updated_at = ?4
                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
                    AND status = 'pending'",
-                params![id, stage_index, key, now()],
+                params![id, stage_index, key, token],
             )
             .map_err(err)?;
-        Ok(changed == 1)
+        Ok((changed == 1).then_some(token))
     }
 
-    /// Settle a claimed task: running with its receipt binding, back to pending, or failed.
+    /// Renew a claim the caller still holds (right before launching it). Returns
+    /// the new token, or `None` when the claim was released or re-claimed.
+    pub fn refresh_claim(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        token: &str,
+    ) -> Result<Option<String>, String> {
+        let conn = self.db.connection().map_err(err)?;
+        let renewed = claim_token();
+        let changed = conn
+            .execute(
+                "UPDATE workflow_tasks SET updated_at = ?5
+                 WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                   AND status = 'claimed' AND updated_at = ?4",
+                params![id, stage_index, key, token, renewed],
+            )
+            .map_err(err)?;
+        Ok((changed == 1).then_some(renewed))
+    }
+
+    /// Every claimed task, in any workflow (active or terminal).
+    pub fn claimed_tasks(&self) -> Result<Vec<ClaimedTask>, String> {
+        self.claimed_where("", &[])
+    }
+
+    /// Claimed tasks of one workflow.
+    pub fn claimed_tasks_of(&self, id: &str) -> Result<Vec<ClaimedTask>, String> {
+        self.claimed_where("AND workflow_id = ?1", &[&id])
+    }
+
+    fn claimed_where(
+        &self,
+        filter: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<ClaimedTask>, String> {
+        let conn = self.db.connection().map_err(err)?;
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT workflow_id, stage_index, task_key, updated_at FROM workflow_tasks
+                 WHERE status = 'claimed' {filter}
+                 ORDER BY workflow_id, stage_index, rowid"
+            ))
+            .map_err(err)?;
+        let claimed = statement
+            .query_map(args, |row| {
+                Ok(ClaimedTask {
+                    workflow_id: row.get(0)?,
+                    stage_index: row.get(1)?,
+                    task_key: row.get(2)?,
+                    token: row.get(3)?,
+                })
+            })
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        Ok(claimed)
+    }
+
+    /// Settle a claimed task: running with its receipt binding, back to pending, or
+    /// failed. Only the holder of `token` can settle; `false` means the claim is gone.
+    #[allow(clippy::too_many_arguments)]
     pub fn settle_claim(
         &self,
         id: &str,
         stage_index: u32,
         key: &str,
+        token: &str,
         status: WorkflowTaskStatus,
         binding_id: Option<&str>,
         error: Option<&str>,
@@ -214,8 +328,8 @@ impl WorkflowRepository {
             .execute(
                 "UPDATE workflow_tasks SET status = ?4, binding_id = ?5, error = ?6, updated_at = ?7
                  WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
-                   AND status = 'claimed'",
-                params![id, stage_index, key, status.as_str(), binding_id, error, now()],
+                   AND status = 'claimed' AND updated_at = ?8",
+                params![id, stage_index, key, status.as_str(), binding_id, error, now(), token],
             )
             .map_err(err)?;
         Ok(changed == 1)
@@ -378,9 +492,9 @@ mod tests {
     fn claim_is_compare_and_set() {
         let repo = repo();
         repo.insert(&sample()).unwrap();
-        assert!(repo.claim_task("wf", 0, "a").unwrap());
+        let token = repo.claim_task("wf", 0, "a").unwrap().expect("claimed");
         assert!(
-            !repo.claim_task("wf", 0, "a").unwrap(),
+            repo.claim_task("wf", 0, "a").unwrap().is_none(),
             "second claim must lose"
         );
         assert!(repo
@@ -388,17 +502,170 @@ mod tests {
                 "wf",
                 0,
                 "a",
+                &token,
                 WorkflowTaskStatus::Running,
                 Some("child"),
                 None
             )
             .unwrap());
         assert!(!repo
-            .settle_claim("wf", 0, "a", WorkflowTaskStatus::Failed, None, Some("late"))
+            .settle_claim(
+                "wf",
+                0,
+                "a",
+                &token,
+                WorkflowTaskStatus::Failed,
+                None,
+                Some("late")
+            )
             .unwrap());
         let task = &repo.get("wf").unwrap().unwrap().stages[0].tasks[0];
         assert_eq!(task.status, WorkflowTaskStatus::Running);
         assert_eq!(task.binding_id.as_deref(), Some("child"));
+    }
+
+    fn token_of(repo: &WorkflowRepository, key: &str) -> Option<String> {
+        repo.claimed_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|claim| claim.task_key == key)
+            .map(|claim| claim.token)
+    }
+
+    fn updated_at(repo: &WorkflowRepository, key: &str) -> String {
+        repo.db
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT updated_at FROM workflow_tasks WHERE task_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Two drivers on one database (Codex repro, docs/121 3.1b item 3): driver A
+    /// claims, driver B's recovery releases the claim as stale and B claims again.
+    /// A's late settle and renewal must miss B's claim; so must a recovery pass
+    /// that read the old token.
+    #[test]
+    fn two_driver_race_cannot_settle_a_newer_claim() {
+        let repo = repo();
+        repo.insert(&sample()).unwrap();
+        let token_a = repo.claim_task("wf", 0, "a").unwrap().expect("A claims");
+        // B's recovery read the claim (token A) and releases it.
+        let seen_by_b = repo.claimed_tasks().unwrap();
+        assert_eq!(seen_by_b[0].token, token_a);
+        assert!(repo
+            .settle_claim(
+                "wf",
+                0,
+                "a",
+                &token_a,
+                WorkflowTaskStatus::Pending,
+                None,
+                None
+            )
+            .unwrap());
+        let token_b = repo.claim_task("wf", 0, "a").unwrap().expect("B claims");
+        assert_ne!(token_a, token_b);
+
+        // A's dispatch finishes late; a second B recovery pass replays the old read.
+        assert!(repo
+            .refresh_claim("wf", 0, "a", &token_a)
+            .unwrap()
+            .is_none());
+        assert!(!repo
+            .settle_claim(
+                "wf",
+                0,
+                "a",
+                &token_a,
+                WorkflowTaskStatus::Running,
+                Some("dup"),
+                None
+            )
+            .unwrap());
+        assert!(!repo
+            .settle_claim(
+                "wf",
+                0,
+                "a",
+                &token_a,
+                WorkflowTaskStatus::Pending,
+                None,
+                None
+            )
+            .unwrap());
+        assert_eq!(token_of(&repo, "a").as_deref(), Some(token_b.as_str()));
+
+        let renewed = repo
+            .refresh_claim("wf", 0, "a", &token_b)
+            .unwrap()
+            .expect("B renews");
+        assert!(renewed > token_b, "tokens increase");
+        assert!(
+            !repo
+                .settle_claim(
+                    "wf",
+                    0,
+                    "a",
+                    &token_b,
+                    WorkflowTaskStatus::Running,
+                    Some("b"),
+                    None
+                )
+                .unwrap(),
+            "renewal retires the old token"
+        );
+        assert!(repo
+            .settle_claim(
+                "wf",
+                0,
+                "a",
+                &renewed,
+                WorkflowTaskStatus::Running,
+                Some("b"),
+                None
+            )
+            .unwrap());
+        let task = &repo.get("wf").unwrap().unwrap().stages[0].tasks[0];
+        assert_eq!(task.status, WorkflowTaskStatus::Running);
+        assert_eq!(task.binding_id.as_deref(), Some("b"));
+    }
+
+    /// Item 5: a progress save (even from a stale snapshot) leaves a claimed row and
+    /// its token alone, and does not touch rows it does not change.
+    #[test]
+    fn save_progress_skips_claimed_and_unchanged_rows() {
+        let repo = repo();
+        let mut workflow = sample();
+        repo.insert(&workflow).unwrap();
+        repo.db
+            .connection()
+            .unwrap()
+            .execute("UPDATE workflow_tasks SET updated_at = 'before'", [])
+            .unwrap();
+        let token = repo.claim_task("wf", 0, "a").unwrap().unwrap();
+        // Snapshot from before the claim: 'a' still pending.
+        workflow.stages[1].tasks[1].error = Some("changed".into());
+        repo.save_progress(&workflow).unwrap();
+        assert_eq!(token_of(&repo, "a").as_deref(), Some(token.as_str()));
+        assert_eq!(updated_at(&repo, "z"), "before", "unchanged row touched");
+        assert_ne!(updated_at(&repo, "b"), "before", "changed row not saved");
+        assert_eq!(
+            repo.get("wf").unwrap().unwrap().stages[1].tasks[1]
+                .error
+                .as_deref(),
+            Some("changed")
+        );
+    }
+
+    #[test]
+    fn claim_tokens_strictly_increase() {
+        let tokens: Vec<String> = (0..1000).map(|_| claim_token()).collect();
+        assert!(tokens.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(chrono::DateTime::parse_from_rfc3339(&tokens[0]).is_ok());
     }
 
     #[test]

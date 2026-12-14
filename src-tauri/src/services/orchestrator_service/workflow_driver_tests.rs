@@ -16,6 +16,7 @@ struct DriverApp {
     app: TestApp,
     backend: Arc<LaunchPromptTestBackend>,
     service: Arc<WorkflowService>,
+    workflow_db: Arc<cc_panes_core::repository::Database>,
     project: String,
 }
 
@@ -28,7 +29,7 @@ fn driver_app() -> DriverApp {
     let mut app = AppState::for_test(backend.clone());
     let workflow_db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
     let service = Arc::new(WorkflowService::new(Arc::new(
-        cc_panes_core::repository::WorkflowRepository::new(workflow_db),
+        cc_panes_core::repository::WorkflowRepository::new(workflow_db.clone()),
     )));
     let late = service.clone();
     app.state.late_services.workflow = ports::Late::new(move || Some(late.clone()));
@@ -44,6 +45,7 @@ fn driver_app() -> DriverApp {
         app,
         backend,
         service,
+        workflow_db,
         project,
     }
 }
@@ -466,6 +468,16 @@ async fn driver_recovers_claims_before_dispatching() {
     for (id, key) in [(&release, "r"), (&adopt, "a"), (&fail, "f")] {
         assert_eq!(d.task(id, 0, key).status, WorkflowTaskStatus::Claimed);
     }
+    // 崩溃发生在很久以前：无回执的 claim 只有过了陈旧期才释放（docs/121 3.1b）。
+    let long_ago = (chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
+    d.workflow_db
+        .connection()
+        .expect("conn")
+        .execute(
+            "UPDATE workflow_tasks SET updated_at = ?1 WHERE task_key = 'r'",
+            [&long_ago],
+        )
+        .expect("backdate");
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let handle = spawn_workflow_driver(d.app.state.clone(), cancel_rx).expect("driver");

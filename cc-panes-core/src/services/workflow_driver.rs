@@ -62,13 +62,11 @@ pub async fn run_driver(
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
 ) {
-    // Recovery strictly precedes any dispatch in this process (docs/114 §6).
-    match driver.workflows.recover_claims(&driver.bindings) {
-        Ok(ids) if !ids.is_empty() => info!(count = ids.len(), "[workflow] recovered claims"),
-        Ok(_) => {}
-        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
-    }
     let mut pending = BTreeSet::new();
+    // Workflows whose claims recovery settled: their next pass announces a change.
+    let mut recovered = BTreeSet::new();
+    // Recovery strictly precedes any dispatch in this process (docs/114 §6).
+    recover(&driver, &mut pending, &mut recovered);
     enqueue_active(&driver.workflows, &mut pending);
     let mut tick = tokio::time::interval(SAFETY_TICK);
     tick.tick().await;
@@ -77,7 +75,8 @@ pub async fn run_driver(
             if *cancel.borrow() {
                 return;
             }
-            advance_one(&driver, &id).await;
+            let announce = recovered.remove(&id);
+            advance_announcing(&driver, &id, announce).await;
             while let Ok(id) = rx.try_recv() {
                 pending.insert(id);
             }
@@ -88,12 +87,34 @@ pub async fn run_driver(
                     return;
                 }
             }
-            _ = tick.tick() => enqueue_active(&driver.workflows, &mut pending),
+            _ = tick.tick() => {
+                recover(&driver, &mut pending, &mut recovered);
+                enqueue_active(&driver.workflows, &mut pending);
+            }
             id = rx.recv() => match id {
                 Some(id) => { pending.insert(id); }
                 None => return,
             },
         }
+    }
+}
+
+/// Settle claims with receipts and release stale ones, in every workflow
+/// (terminal ones included); the touched workflows are queued and announced.
+fn recover(
+    driver: &WorkflowDriver,
+    pending: &mut BTreeSet<String>,
+    recovered: &mut BTreeSet<String>,
+) {
+    match driver.workflows.recover_claims(&driver.bindings) {
+        Ok(ids) => {
+            if !ids.is_empty() {
+                info!(count = ids.len(), "[workflow] recovered claims");
+            }
+            pending.extend(ids.iter().cloned());
+            recovered.extend(ids);
+        }
+        Err(error) => warn!(%error, "[workflow] claim recovery failed"),
     }
 }
 
@@ -105,11 +126,20 @@ fn enqueue_active(service: &WorkflowService, pending: &mut BTreeSet<String>) {
 }
 
 pub async fn advance_one(driver: &WorkflowDriver, id: &str) {
+    advance_announcing(driver, id, false).await;
+}
+
+/// One pass. `announce` forces a single `workflow-changed` (recovery already
+/// changed the workflow), folded into the pass's own announcement.
+async fn advance_announcing(driver: &WorkflowDriver, id: &str, announce: bool) {
     let outcome = match driver.workflows.advance(id, &driver.bindings) {
         Ok(Some(outcome)) => outcome,
         Ok(None) => return,
         Err(error) => {
             warn!(workflow_id = %id, %error, "[workflow] advance failed");
+            if announce {
+                emit_changed(driver, id);
+            }
             return;
         }
     };
@@ -119,8 +149,8 @@ pub async fn advance_one(driver: &WorkflowDriver, id: &str) {
     if outcome.workflow.status.is_terminal() {
         finish_owned_parent(driver, &outcome.workflow);
     }
-    let changed = outcome.changed || !outcome.jobs.is_empty();
-    for job in &outcome.jobs {
+    let changed = announce || outcome.changed || !outcome.jobs.is_empty();
+    for job in outcome.jobs {
         dispatch_job(driver, job).await;
     }
     if changed {
@@ -128,11 +158,23 @@ pub async fn advance_one(driver: &WorkflowDriver, id: &str) {
     }
 }
 
-async fn dispatch_job(driver: &WorkflowDriver, job: &DispatchJob) {
+async fn dispatch_job(driver: &WorkflowDriver, mut job: DispatchJob) {
+    // Jobs of one pass launch serially; a queued one must not outlive its claim.
+    match driver.workflows.renew_claim(&mut job) {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!(workflow_id = %job.workflow_id, task = %job.task_key, "[workflow] claim lost before launch; skipped");
+            return;
+        }
+        Err(error) => {
+            warn!(workflow_id = %job.workflow_id, task = %job.task_key, %error, "[workflow] claim renewal failed; skipped");
+            return;
+        }
+    }
     info!(workflow_id = %job.workflow_id, stage = job.stage_index, task = %job.task_key, "[workflow] dispatch");
-    let settled = match driver.dispatcher.dispatch(job).await {
-        Ok(binding_id) => driver.workflows.dispatch_succeeded(job, &binding_id),
-        Err(error) => driver.workflows.dispatch_failed(job, &error),
+    let settled = match driver.dispatcher.dispatch(&job).await {
+        Ok(binding_id) => driver.workflows.dispatch_succeeded(&job, &binding_id),
+        Err(error) => driver.workflows.dispatch_failed(&job, &error),
     };
     if let Err(error) = settled {
         warn!(workflow_id = %job.workflow_id, task = %job.task_key, %error, "[workflow] settle failed");
