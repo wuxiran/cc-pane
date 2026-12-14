@@ -2,6 +2,7 @@ use crate::models::spec::*;
 use crate::models::todo::*;
 use crate::repository::spec_repo::SpecRepository;
 use crate::services::TodoService;
+use crate::utils::atomic_file::replace_user_file_atomic;
 use crate::utils::error::{AppError, AppResult};
 use crate::utils::error_codes as EC;
 use std::collections::HashMap;
@@ -163,12 +164,23 @@ impl SpecService {
         spec_id: &str,
         content: &str,
     ) -> AppResult<()> {
-        let entry = self.get_spec_entry(spec_id)?;
-        let path = self.resolve_spec_path(project_path, &entry);
-        std::fs::write(&path, content)
-            .map_err(|e| AppError::from(format!("Failed to write spec file: {}", e)))?;
-        // 更新 updated_at
-        let _ = self.spec_repo.update(spec_id, None, None, None, None, None);
+        // 一个事务：刷新 updated_at（行必须存在；库写不进去时到此为止，文件不动）
+        // → 原子替换文件（暂存 + fsync + rename；不建父目录、写穿符号链接、保留权限）
+        // → 提交。写文件失败时元数据回滚。
+        //
+        // 剩下的窗口：rename 已完成、COMMIT 失败——文件是新内容，updated_at 没前进，
+        // 调用方收到错误。文件系统和 SQLite 之间没有共同的提交点，这一步合不掉。
+        let touched = self
+            .spec_repo
+            .touch_then(spec_id, |entry| {
+                let path = self.resolve_spec_path(project_path, entry);
+                replace_user_file_atomic(&path, content)
+                    .map_err(|e| format!("Failed to write spec file: {:#}", e))
+            })
+            .map_err(AppError::from)?;
+        if !touched {
+            return Err(spec_not_found(spec_id));
+        }
         Ok(())
     }
 
@@ -375,13 +387,7 @@ impl SpecService {
         self.spec_repo
             .get(spec_id)
             .map_err(AppError::from)?
-            .ok_or_else(|| {
-                AppError::coded_with_params(
-                    EC::SPEC_NOT_FOUND,
-                    format!("Spec {} not found", spec_id),
-                    HashMap::from([("id".into(), spec_id.into())]),
-                )
-            })
+            .ok_or_else(|| spec_not_found(spec_id))
     }
 
     fn resolve_spec_path(&self, project_path: &str, entry: &SpecEntry) -> PathBuf {
@@ -836,3 +842,15 @@ mod tests {
         assert_eq!(md, "- [x] Task A\n- [ ] Task B");
     }
 }
+
+fn spec_not_found(spec_id: &str) -> AppError {
+    AppError::coded_with_params(
+        EC::SPEC_NOT_FOUND,
+        format!("Spec {} not found", spec_id),
+        HashMap::from([("id".into(), spec_id.into())]),
+    )
+}
+
+#[cfg(test)]
+#[path = "spec_service_save_tests.rs"]
+mod save_tests;
