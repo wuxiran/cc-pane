@@ -500,7 +500,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 ### 5.3 谁跑迁移
 
 - **只有桌面跑迁移，daemon 永远不跑。** 这保持 docs/121 §4.1l 的约定。
-- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。
+- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。**S2 审阅后推迟到 S10**：web 的文件 / 进程副作用和 DB 写入混在一起，做不到原子；在那之前 web 照旧打开即迁移。见文末「S2 记录」。
 
 ### 5.4 daemon 作为 follower 打开 data.db（W2）
 
@@ -514,6 +514,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - DB 比 daemon 新（新桌面迁过了、旧 daemon 因活会话没换代）时，daemon 不当宿主，按 §3.3 让出。
   - 窗口每次开机检查一次，每次申请租约前再检查一次。
 - **drvfs**：跑在 WSL 里、数据目录在 `/mnt/<盘符>/` 下时直接拒绝（§3.8）。WAL 依赖共享内存，在 drvfs 上不安全（docs/121 §4.5 W2）。
+- **写入（S2 实现时补充）**：follower 只能经 `Database::follower_write_tx` 写库：`BEGIN IMMEDIATE` 后在事务内重查窗口，不在窗口内就回滚并返回 `DB_SCHEMA_OUT_OF_WINDOW`；读写句柄平时是 `query_only`。S8 的 daemon 所有写入都必须走它。实际行为（不改 `journal_mode`、库旧于窗口默认报错、新于窗口只读打开）见文末「S2 记录」。
 - **follower 打不开时**：(a) 类工具无法运行，daemon 不当宿主。端口要么留给桌面，要么没人监听（与今天桌面不在时相同）。
 
 ### 5.5 写者独占
@@ -650,7 +651,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | S0 | 本文（W0） | — | — | — |
 | S1 [前置] ∥ | V52 迁移：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V52 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
 | S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
-| S2b ∥ | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级 | 中 |
+| S2b ∥（**推迟到 S10**） | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级；写路由 deny-by-default | 中 |
 | S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
 | S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V52 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
 | **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
@@ -800,119 +801,151 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 ## S2 记录
 
-分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 API。
+分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
+
+**范围（Codex 第二轮后重定）**：S2 只交付 core 的 follower API。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
 
 ### S2：`Database::open_follower`
 
-代码在 `cc-panes-core/src/repository/db_follower.rs`（`db.rs` 的子模块，可以直接访问 `Database` 的私有字段和 `MIGRATIONS`，不用放宽可见性），测试在同目录的 `db_follower_tests.rs`。
+代码在 `cc-panes-core/src/repository/`：
 
-- **入口**：
-  - `Database::open_follower(path, window)`：库旧于窗口时报错，平台自动探测；
-  - `Database::open_follower_with(path, FollowerOptions { window, when_older, platform })`：完整版。
-- **从不迁移**：
-  - 不调 `run_migrations`，不建 `schema_migrations`。
-  - 版本用 `read_schema_version` 读，表不存在时返回 0。它也作为 `Database::read_schema_version()` 公开，S8 每次申请租约前用它和 `SchemaPosition::classify` 重查窗口（§5.4）。
-  - 打开时不带 `SQLITE_OPEN_CREATE`，库文件不存在就返回 `Missing`，不建库。
-- **窗口判定**（`SchemaPosition::classify`，两端都闭）：
-  - 低于下限：默认返回 `FollowerOpenError::SchemaTooOld { found, window }`。调用方传 `WhenOlder::ReadOnly` 时改为只读打开，原因是 `ReadOnlyReason::SchemaOlder`。
-  - 高于上限：只读打开，原因是 `ReadOnlyReason::SchemaNewer`。这是任务要求的「受限模式」。§5.4 原文写的是返回 `SchemaOutOfWindow`，这里改成只读打开，并把位置放进 `FollowerDatabase::position()`。S8 看到 `Newer` 就不当宿主，按 §3.3 让出，结论和原文一致，只是 daemon 还能读。
-  - 窗口内：读写打开。**不改 `journal_mode`**：库必须已经是 WAL，否则返回 `NotWal`（见下方「审阅修订」第 4 条）。连接级参数和 `Database::new` 相同：`synchronous=NORMAL`、`busy_timeout=5000`、外键。
-- **只读的实现**：用 `SQLITE_OPEN_READ_ONLY` 连接（另加 `query_only` 作第二道保险），任何写入都报 `attempt to write a readonly database`。确切的写入保证见「审阅修订」第 4 条。
-- **drvfs**（`HostPlatform`）：
-  - `under_wsl` 时，下面两类路径直接返回 `OnDrvfs`，在打开文件之前判断：
-    - `/mnt/<单个字母>[/…]`；
-    - `/proc/mounts` 里类型为 `drvfs`，或者 `9p` 加 `aname=drvfs` 的挂载点。后者覆盖 `wsl.conf` 改过 automount root 的情况。
-  - 字面判断之后，还会按解析符号链接后的真实路径再判一次。
-  - 非 WSL 平台恒不拒绝。`HostPlatform::detect()` 读 `/proc/sys/kernel/osrelease` 和 `/proc/mounts`，判断方式与 daemon 的 `running_under_wsl` 相同。测试直接构造 `HostPlatform`，所以 macOS 上也能测。
-- **错误**：`FollowerOpenError` 是带类型的枚举，有 `InvalidWindow`、`OnDrvfs`、`Missing`、`SchemaTooOld`、`NotWal`、`Sqlite` 六种。它实现了 `From<FollowerOpenError> for AppError`，错误码分别是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_NOT_WAL`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
-- **窗口常量**：
-  - `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，现在是 **52**，新增迁移时自动前进。
-  - `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`：V51 是 3.1b claim 世代 CAS 依赖的最老版本。
-  - `daemon_follower_window()` = `51..=LATEST_SCHEMA_VERSION`，现在是 `51..=52`。
-  - 编译期断言 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION`。
-  - **租约迁移落地时只改一行**：把 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION` 改成租约迁移的版本号。上限会随 `MIGRATIONS` 自动带上。
-  - **注意版本号**：本文 §5.2 写的是「V51 最新，租约是 V52」。但基线 `7770d81f` 上 V52 已经被 workbench 表占用（`db.rs` 的 `workbench_tasks` 等），所以 S1 的租约迁移实际会是 V53 或更后。这里没有写死 52，避免和 S1 冲突。
+- `db_follower.rs`：打开、窗口判定、drvfs、`refresh_follower`。它是 `db.rs` 的子模块，可以直接访问 `Database` 的私有字段和 `MIGRATIONS`，不用放宽可见性。
+- `db_follower_conn.rs`：只读 / 读写两种连接的打开方式。
+- `db_follower_write.rs`：唯一的写入口 `Database::follower_write_tx`。
+- 测试：`db_follower_tests.rs`（窗口、drvfs、错误码）、`db_follower_io_tests.rs`（写入边界、文件字节、并发升级）。
 
-### S2b：cc-panes-web 改用 follower
+**入口**：
 
-代码在 `cc-panes-web/src/db_open.rs`，测试在 `db_open_tests.rs`。`main.rs` 的改动：新增 `--db-mode` 参数和 `effective_db_mode`，把原来的 `Database::new` 换成 `db_open::open_web_database`，启动日志里记下实际的模式和权限。
+- `Database::open_follower(path, window)`：库旧于窗口时报错，平台自动探测；
+- `Database::open_follower_with(path, FollowerOptions { window, when_older, platform })`：完整版；
+- `Database::follower_write_tx(|tx| ...)`：follower 的**唯一**写入口（见下）；
+- `Database::refresh_follower()`：重查版本，在只读 / 读写句柄之间切换；
+- `Database::follower_status()`、`Database::read_schema_version()`。
 
-- **回退开关**：`--db-mode` 或环境变量 `CCPANES_WEB_DB_MODE`，前缀沿用 web 现有的 `CCPANES_WEB_DATA_DIR`。取值：
-  - `auto`（默认）：桌面随附时用 follower，独立部署时用 migrate。判断依据是专用的随附标记（`--companion`，或桌面无条件设置的 `CCPANES_WEB_COMPANION=1`），**不是** `CCPANES_APP_INSTANCE_ID`，见「审阅修订」第 1 条。
-  - `follower`：强制用 follower。
-  - `migrate`：**回退**，即 S2b 之前的打开即迁移（`Database::new`）。
-- **为什么 `auto` 不对所有 web 都用 follower**：独立部署（Dockerfile、`device_deploy.rs` 的 `--headless` 远程服务器）没有桌面替它迁移。如果一律用 follower，新装的实例会因为库不存在直接起不来，老实例升级后会永久只读。§5.3「web 和桌面同版本发布、不需要自己迁移」这个前提只对随附 web 成立。
-- **web 的窗口**：`WEB_MIN_SCHEMA_VERSION = LATEST_SCHEMA_VERSION`，窗口是 `52..=52`，随迁移自动前进（同版本发布）。
-  - 库旧于 web 时，用 `WhenOlder::ReadOnly` 只读打开，并 `warn!` 提示「先启动桌面完成升级」；
-  - 库新于 web 时同样只读，并提示升级 web；
-  - 库不存在等错误时启动失败，错误信息里提示可以设 `CCPANES_WEB_DB_MODE=migrate`；drvfs 另给处理办法（「审阅修订」第 7 条）。
-- 只读期间的请求拦截、健康探针和后台任务见「审阅修订」第 2、5 条。
-- **之后的步骤**：web 写 `task_bindings` 仍然是直写，S10 改成代理到宿主。
+**窗口判定**（`SchemaPosition::classify`，两端都闭）：
+
+- 低于下限：默认返回 `FollowerOpenError::SchemaTooOld { found, window }`；调用方传 `WhenOlder::ReadOnly` 时改为只读打开，原因 `SchemaOlder`。
+- 高于上限：只读打开，原因 `SchemaNewer`。这是任务要求的「受限模式」。§5.4 原文写的是返回 `SchemaOutOfWindow`，这里改成只读打开，并把位置放进 `FollowerDatabase::position()`。S8 看到 `Newer` 就不当宿主，按 §3.3 让出，结论和原文一致，只是 daemon 还能读。
+- 窗口内：读写打开。**不改 `journal_mode`**：库必须已经是 WAL，否则返回 `NotWal`。理由：§5.4 只要求连接参数与 `Database::new` 一致，WAL 正是桌面的 `Database::new` 设的；一个非 WAL 的 data.db 说明桌面从没正常打开过它，follower 不该替它写这一笔。连接级参数与 `Database::new` 相同：`synchronous=NORMAL`、`busy_timeout=5000`、外键。
+
+**只读原因** `ReadOnlyReason`：`SchemaOlder`、`SchemaNewer`、`NotWal`（refresh 时库已进窗口但不是 WAL）、`FileNotWritable`（SQLite 静默给了只读句柄）、`VerificationFailed`（最近一次重查失败）。
+
+**drvfs**（`HostPlatform`）：
+
+- `under_wsl` 时，下面两类路径在打开文件之前直接返回 `OnDrvfs`：
+  - `/mnt/<单个字母>[/…]`；
+  - `/proc/mounts` 里类型为 `drvfs`，或 `9p` 加 `aname=drvfs` 的挂载点（覆盖 `wsl.conf` 改过 automount root 的情况）。
+- 字面判断之后，还按解析符号链接后的真实路径再判一次。
+- 非 WSL 平台恒不拒绝。`HostPlatform::detect()` 读 `/proc/sys/kernel/osrelease` 和 `/proc/mounts`，判断方式与 daemon 的 `running_under_wsl` 相同。测试直接构造 `HostPlatform`，macOS 上也能测。
+
+**错误**：
+
+- `FollowerOpenError`：`InvalidWindow`、`OnDrvfs`、`Missing`、`SchemaTooOld`、`NotWal`、`Sqlite`，错误码依次是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_NOT_WAL`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
+- `FollowerWriteError`：`NotFollower`（`DB_FOLLOWER_NOT_FOLLOWER`）、`NotWritable { access }`（`DB_FOLLOWER_READ_ONLY`）、`OutOfWindow { found, window }`（`DB_SCHEMA_OUT_OF_WINDOW`，带 `found`、`min`、`max`）、`Sqlite`（`DB_FOLLOWER_WRITE_FAILED`）、`Writer(AppError)`（闭包自己的错误，原样转回 `AppError`）。
+
+**窗口常量**：
+
+- `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，现在是 **52**，新增迁移时自动前进。
+- `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 51`：V51 是 3.1b claim 世代 CAS 依赖的最老版本。
+- `daemon_follower_window()` = `51..=LATEST_SCHEMA_VERSION`，现在是 `51..=52`。
+- 编译期断言 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION`。
+- **租约迁移落地时只改一行**：把 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION` 改成租约迁移的版本号，上限随 `MIGRATIONS` 自动带上。
+- **注意版本号**：§5.2 写的是「V51 最新，租约是 V52」，但基线上 V52 已被 workbench 表（`workbench_tasks` 等）占用，S1 的租约迁移实际会是 V53 或更后。这里没有写死 52，避免和 S1 冲突。
+
+### follower 现在确切保证什么
+
+**不迁移、不建库**：不调 `run_migrations`，不建 `schema_migrations`（版本用 `read_schema_version` 读，表不存在时为 0）；打开不带 `SQLITE_OPEN_CREATE`，库不存在返回 `Missing`。
+
+**文件字节**：
+
+- 版本和 `journal_mode` 用 `SQLITE_OPEN_READ_ONLY` 连接探测；窗口外留用这条只读连接。
+- **所有** follower 连接都设 `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`：关闭时不 checkpoint、不删 `-wal`，即使它是最后一条连接（Codex 第二轮第 5 条）。
+- 因此：只读 follower 和读写 follower **打开再关闭**（期间不写）都不改主库文件，也不改已存在的 `-wal`。测试覆盖「WAL 里有未 checkpoint 的帧、没有任何别的连接」的崩溃现场副本：只读窗口两种、读写窗口一种，关闭后主库和 `-wal` 逐字节相同。
+- `-wal` 原本不存在时，WAL 读者最多建出一个**空**的 `-wal`；`-shm` 是 wal-index（共享内存，不是库内容），读者靠它取读锁，可能被创建或改写。
+- 不改 `journal_mode`（见上，非 WAL 返回 `NotWal` 或在 refresh 时保持只读）。
+
+**写入边界**（Codex 第二轮第 3 条）：
+
+- 读写句柄平时是 `query_only = ON`：直接拿 `connection()` 写会报 `attempt to write a readonly database`。
+- **唯一的写入口是 `Database::follower_write_tx(|tx| ...)`。follower 的每个写者（S8 的 daemon）都必须用它写库。**它：
+  1. 缓存状态不是 `ReadWrite`（窗口外、句柄只读、上次重查失败）→ `NotWritable`，不碰库；
+  2. 临时关 `query_only`，`BEGIN IMMEDIATE` 拿写锁——桌面的迁移也要写锁，插不进来；
+  3. 在事务内重读 `MAX(schema_migrations.version)`：不在窗口内 → 回滚、状态降为 `ReadOnly(SchemaOlder|SchemaNewer)`、返回 `OutOfWindow`，闭包不执行；
+  4. 执行闭包；`Ok` 提交，`Err` 回滚并返回 `Writer`；
+  5. 无论结果都恢复 `query_only = ON`；恢复失败则状态记为 `VerificationFailed`。
+- 第一轮的 TEMP 触发器（打开时给每张表装 `BEFORE INSERT/UPDATE/DELETE`）**已去掉**：它们只覆盖打开时已有的表，Codex 用 V52 的 workbench 表复现了漏洞；而且每行都查一次 `MAX(version)`，Codex 测到批量删除明显变慢。既然写入只能走 `follower_write_tx`，触发器作为纵深防御也没有意义，干脆不留。
+- 不在 core 范围内的：闭包里写文件、杀进程等非 DB 副作用，事务回滚不了，由调用方保证「先 DB 后外部效果」或可补偿（S8 / S10 的事）。
+
+**句柄的真实权限**（Codex 第二轮第 8 条）：打开后、refresh 升级后都核对 `is_readonly(Main)`。主库文件不可写时 SQLite 会**静默**给只读句柄，此时报 `ReadOnly(FileNotWritable)` 而不是读写。
+
+**refresh**（Codex 第二轮第 6 条）：
+
+- `refresh_follower()` 重读版本并按**句柄的实际状态**切换：旧库被迁进窗口 → 换读写句柄（要求 WAL，否则 `ReadOnly(NotWal)`）；迁出窗口 → 换只读句柄。
+- 失败时**不**沿用旧状态：状态改成 `ReadOnly(VerificationFailed)` 并返回错误，调用方必须按不可写处理；`follower_write_tx` 也会因此拒绝写入，直到下一次 refresh 成功。
+- refresh 只为让状态及时；真正的窗口检查在 `follower_write_tx` 的事务里，不依赖轮询。
+
+### S2b 推迟到 S10
+
+Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副作用混在一起（spec 文件、runner 杀进程、带强制 provenance 的会话创建 / 接管），本步做不到原子。S10 里 web 的编排写入按 Q9 本来就要走宿主，届时一起做。
+
+已撤掉的 web 部分（`f77aa876`，revert 式提交，撤销 `67004f16`、`32cb4a8d`、`90db4958`、`aacbb8bc` 里 web 的改动）：`--db-mode` / `CCPANES_WEB_DB_MODE`、随附时自动用 follower、`schema_guard` 路由守卫和 `503 SCHEMA_READ_ONLY`、`/api/health` 的 schema 字段、后台任务等待可写、记忆库别名检查。
+
+**留给 S10 的起点**：
+
+- **Codex 路由审计**：第一轮的守卫覆盖了 60 条依赖 data.db 的写路由，漏了 2 条：`POST /api/sessions` 和会话 adopt。按前缀登记写路由（`DB_BACKED_WRITE_PREFIXES`）这种做法天然会漏，S10 应改成 **deny-by-default**：只读时除显式放行的读路由外一律拒绝，新路由默认受限。
+- **半截副作用**（Codex 第二轮 #1、#2、#4、#10）：协调方转来的只有摘要，下面按摘要记，完整复现步骤以 Codex 第二轮报告原文为准（本分支没有拿到原文）：
+  - spec 文件与 spec 元数据：删除、归档先动文件、后写库，库写失败时留下悬空记录或丢文件（第一轮已用 `DELETE /api/specs/{id}` 复现）；保存已在 core 修好，见下。
+  - runner：杀进程这种外部效果发生在写库之前或之外，库写失败无法补偿。
+  - 会话创建 / 接管：provenance 是强制的，PTY 已经建出来之后写库失败，会话就成了没有来源记录的孤儿；`POST /api/sessions` 和 adopt 也正是守卫漏掉的两条。
+  - S10 的处理方向：web 的编排写入改由宿主代理（Q9）；剩下的本地写入统一「先 DB（经 `follower_write_tx`）后外部效果」，外部效果失败时补偿，或者给出可重放的记录。
+- **记忆库指向 data.db**（第一轮第 6 条）：随 S2b 一起撤掉。它保护的是「follower 不写 data.db」这条不变量，只在 follower 模式下成立；migrate 模式下 web 本来就写 data.db。S10 恢复 follower 模式时要带回来（实现见 `aacbb8bc` 的 `db_open::open_memory_service`：Unix 上比 (dev, inode)，否则 canonicalize）。
+- **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
+- 第一轮 S2b 里仍然成立、S10 可以直接沿用的结论：独立部署（Dockerfile、`--headless` 远程）没有桌面替它迁移，不能一律用 follower；随附标记要在 tokio runtime 起来之前从 web 自身环境里删掉，避免传给它拉起的终端会话；drvfs 上 migrate 模式只告警不拒绝（WSL web 读 Windows 桌面数据目录是现有用法）。
+
+### spec 保存（与 follower 无关的独立 bug，保留修复）
+
+`SpecService::save_spec_content` 原来先写文件、再 `let _ =` 吞掉元数据更新的错误。现在（Codex 第一轮第 2 条、第二轮第 11 条）：
+
+- 新的 `SpecRepository::touch_then(id, before_commit)`：在一个事务里 `UPDATE specs SET updated_at`；**影响行数为 0 返回 `Ok(false)`**，不调 `before_commit`；`UPDATE` 失败直接返回错误；`before_commit` 失败则回滚；都成功才提交。
+- `before_commit` 里用现有的 `utils::atomic_file::write_atomic_preserving_mode` 写文件：同目录临时文件、fsync、rename，沿用原文件权限；rename 失败时删掉临时文件。
+- 结果：库写不进去 → 文件不动；文件写不成 → 元数据回滚；行不存在 → `SPEC_NOT_FOUND`。
+- 剩下的窗口：rename 成功之后 `COMMIT` 本身失败（磁盘满、I/O 错误），此时文件已是新内容、`updated_at` 没前进，返回错误。这是两种存储之间不可能消除的最后一步，方向是「内容不丢、时间戳旧」。
 
 ### 测试
 
-- **S2**（`db_follower_tests.rs`，24 个）。都在真实文件库上跑：先用 `Database::new` 建库，再截短或补写 `schema_migrations`，模拟库旧于或新于窗口。
-  - 窗口：
-    - `classify` 两端闭区间；
-    - 恰在下限、恰在上限时读写打开；
-    - 下限减 1 时返回 `SchemaTooOld`，或者按要求只读打开；
-    - 上限加 1 时只读打开，读照常可用，写报 readonly；
-    - 空窗口报错。
-  - 不迁移：
-    - 窗口内、旧库只读、新库只读三种打开后，`schema_migrations` 的行数和 `MAX(version)` 都不变；
-    - 被拒的旧库不被迁移；
-    - 没有 `schema_migrations` 的库不会被建出这张表；
-    - 库不存在时不建文件；
-    - 只读打开后库文件逐字节不变，`journal_mode` 仍是 wal。
-  - drvfs：
-    - `/mnt/c`、`/mnt/d` 只在 WSL 下拒绝；
-    - `/mnt/wsl`、`/mnt/cc`、相对路径、`/var/mnt/c` 不拒绝；
-    - 自定义挂载点拒绝；
-    - 指向 drvfs 挂载点的符号链接拒绝；
-    - 在打开文件之前就拒绝（返回的是 `OnDrvfs` 而不是 `Missing`）；
-    - 真实库在注入的 drvfs 挂载点下被拒绝，换成原生平台则能打开；
-    - `/proc/mounts` 解析覆盖 WSL1 和 WSL2，以及 `\040` 转义；
-    - WSL 内核串识别。
+- `db_follower_tests.rs`（24 个）：都在真实文件库上跑（`Database::new` 建库后截短或补写 `schema_migrations`）。
+  - 窗口：`classify` 两端闭；恰在下限、上限时读写打开、能经 `follower_write_tx` 写；下限减 1 时 `SchemaTooOld` 或按要求只读（写入口返回 `NotWritable`、直接写报 readonly）；上限加 1 时只读；空窗口报错；读写句柄的连接参数（`journal_mode=wal`、外键、`query_only=1`）。
+  - 不迁移：三种打开后 `schema_migrations` 不变；被拒的旧库不被迁移；不建 `schema_migrations`；库不存在不建文件；只读打开后库文件逐字节不变。
+  - drvfs：`/mnt/c`、`/mnt/d` 只在 WSL 下拒绝；`/mnt/wsl`、`/mnt/cc`、相对路径、`/var/mnt/c` 不拒绝；自定义挂载点、指向 drvfs 的符号链接拒绝；打开前就拒绝；`/proc/mounts` 解析（WSL1/2、`\040`）；WSL 内核串识别。
   - 错误码映射到 `AppError`。
-- **S2b**（`db_open_tests.rs` 10 个，`main.rs` 2 个）：
-  - companion 判定（空白 id 不算）；
-  - `auto`、`follower`、`migrate` 三种取值的解析结果；
-  - clap 解析 `--db-mode`，非法值报错；
-  - `effective_db_mode`：带 app instance id 默认用 follower，回退开关打开时用 migrate；
-  - 用 follower 打开旧库：只读、不迁移、写入失败；
-  - 用 migrate 打开旧库：迁到最新、可写；
-  - 用 follower 打开当前版本的库：可写，`schema_migrations` 不变；
-  - 库不存在时：follower 报错，报错里带开关名，并且不建文件；migrate 建库；
-  - follower 拒绝 drvfs。
-- **变异检查**（每次改一处，只跑新测试）：
-  - S2 共 14 个变异，全部被杀：
-    - 去掉 drvfs 检查；
-    - 下界改为开区间；
-    - 上界改为开区间；
-    - 新库改为读写；
-    - follower 里跑迁移；
-    - 不设 `query_only`；
-    - 不检查文件存在；
-    - 任意 `/mnt/<名>` 都算 drvfs；
-    - 忽略 `under_wsl`；
-    - 不认 `9p aname=drvfs`；
-    - 不解析符号链接；
-    - 表不存在时建 `schema_migrations`；
-    - `Reject` 变成只读；
-    - 只读时改 `journal_mode`。
-  - 最后一个第一轮存活，补了「只读打开后库文件逐字节不变」这个测试后被杀。
-  - S2b 共 11 个变异，全部被杀：
-    - 回退开关失效；
-    - `follower` 开关失效；
-    - companion 走 migrate；
-    - 独立部署走 follower；
-    - 旧库改为拒绝；
-    - 忽略注入的平台；
-    - 空白 id 算 companion；
-    - web 窗口下限改为 1；
-    - migrate 分支改走 follower；
-    - `main` 忽略 companion；
-    - 报错里没有开关名。
+- `db_follower_io_tests.rs`（19 个）：夹具用 `Database::run_migrations_to` 真的只迁到指定版本（`workflow_tasks` 确实没有 `claim_generation` 列）。
+  - V50 被 daemon 窗口拒绝且不被迁移；窗口内的真实旧库（V51，窗口 `51..=52`）读写打开后不补跑 V52（没有 workbench 表、版本仍是 51）；回滚日志库窗口内 `NotWal` 且文件不变、窗口外只读且文件不变。
+  - 崩溃现场：只读 follower（两种窗口）、读写 follower（窗口内、没有别的连接）关闭后主库和 `-wal` 不变；桌面开着库时读写 follower 打开关闭不写。
+  - **Codex 第二轮第 3 条的复现**：V51 打开、窗口 `51..=52`；另一条连接跑真实 V52（建 workbench 表）后，经 `follower_write_tx` 写 `workbench_tasks` 成功；桌面升到 V53 后再写被拒（`OutOfWindow { found: 53 }`、`DB_SCHEMA_OUT_OF_WINDOW`），行数不变、状态降为 `SchemaNewer`、再写 `NotWritable`；refresh 后句柄真的换成只读（`is_readonly`）。
+  - `BEGIN IMMEDIATE`：follower 写事务进行中，桌面插入新版本拿不到锁（`busy_timeout=0` 立即报 locked），follower 的写照常提交，版本不变。
+  - 绕过写入口直接 INSERT / UPDATE / DELETE 都报 readonly；写入口提交后、闭包出错回滚后 `query_only` 都恢复。
+  - 只读 follower 和普通 `Database` 调写入口分别得到 `NotWritable`、`NotFollower`。
+  - 主库 `chmod 0444`：窗口内打开报 `FileNotWritable`；旧库只读打开、桌面用早已开着的可写句柄迁进窗口后 refresh 也报 `FileNotWritable`（桌面连接要一直开着：同一进程里 SQLite 会把已关闭连接的 `O_RDWR` fd 留给同一 inode 复用，新句柄其实可写）。
+  - 用真实 `Database::new` 把旧库迁进窗口后 refresh 升为读写、能写；非 WAL 库迁进窗口后 `ReadOnly(NotWal)`。
+  - 版本表被破坏时 refresh 返回错误、状态为 `VerificationFailed`、写入口拒绝。
+- spec：`spec_repo.rs` 2 个（行不存在 `Ok(false)` 且不调 hook；hook 失败回滚、成功才提交）；`spec_service_save_tests.rs` 3 个（只读库时报错且文件不动；目标被目录占住时 rename 失败、元数据不提交、不留临时文件；保存后 inode 改变、旧 inode 内容不变，即整体替换而非原地重写）。
+- 桌面：`web_access_lifecycle.rs` 2 个（无 manifest 时也设随附标记；有 manifest 时标记和租约身份都设）。
+
+### 变异检查
+
+每次改一处，只跑相关测试。第二轮之后的版本：
+
+- core follower：16 个，全部被杀。
+  - 事务内不重查窗口；`DEFERRED` 代替 `IMMEDIATE`（第一次存活，补了「写事务进行中桌面迁移不进来」后被杀）；事务后不恢复 `query_only`；读写句柄不设 `query_only`；不设 `NO_CKPT_ON_CLOSE`；打开后不核对 `is_readonly`；升级后不核对 `is_readonly`；refresh 失败沿用旧状态；写入口不看缓存状态；越窗后不降级状态；闭包出错照样提交；refresh 不换只读句柄（补了 `is_readonly` 断言，因为 `query_only` 也报 readonly）；refresh 不升级；非 WAL 原因标错。
+  - 另有 1 个存活后**删掉了被测代码**：写入口里「句柄只读」的检查与缓存状态重复（状态在打开 / refresh 时就按句柄定下来；万一不一致，SQLite 自己也会拒写），删掉后无行为变化。
+- 第一轮的 core 变异在第二轮代码上重跑（代码已重排的按新位置改写）：17 个，杀死 16 个。
+  - 杀死：去掉 drvfs 检查；下界开区间；上界开区间；新库读写；`Reject` 变只读；不检查文件存在；任意 `/mnt/<名>` 算 drvfs；忽略 `under_wsl`；不认 `9p aname=drvfs`；不解析符号链接；只读句柄用读写方式打开（原 HEAD 行为）；窗口内非 WAL 照样打开（原 HEAD 行为）；`run_migrations_to` 忽略目标版本；读写 follower 打开时跑迁移（第一次存活：截短 `schema_migrations` 的夹具上重跑迁移会失败回滚，补了真实 V51 夹具的测试后被杀）。
+  - 存活 1 个，等价：「表不存在时建 `schema_migrations`」。现在读版本的句柄要么是 `SQLITE_OPEN_READ_ONLY`，要么是 `query_only`，注入的 `CREATE TABLE` 被 SQLite 拒掉；唯一能执行它的地方是 `follower_write_tx` 的事务里，而那时版本为 0、不在窗口内，事务回滚。这正是本轮要的保证。
+  - 不再适用：「不设 `query_only`」并入上面的「读写句柄不设 `query_only`」；「只读时改 `journal_mode`」在只读句柄上执行不了；第一轮触发器守卫的 3 个变异随触发器删除。
+- spec：6 个，杀死 5 个。
+  - 杀死：行不存在不检测；先提交后写文件；原地 `fs::write` 代替临时文件 + rename；吞掉元数据错误（原 HEAD 行为）；吞掉 hook 错误。
+  - 存活 1 个：service 里 `!touched` 分支改成永不触发。只有「`get_spec_entry` 之后、`UPDATE` 之前行被删」这个竞态能走到，没有注入点；行数检测本身由仓储层测试覆盖。
+- 随附标记（桌面）：第一轮的 3 个桌面侧变异重跑，全部被杀（只在有 manifest 时设，即原 HEAD 行为；完全不设；无 manifest 时也设 instance id）。web 侧的变异随 S2b 撤掉。
 
 ### 门禁
 
@@ -922,109 +955,24 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。
 - `cargo fmt --all --check`：通过。
 - 工具目录 golden 字节相同（`dfe5dbe7…`）；REST inventory 和扫描护栏随 `cargo test -p cc-panes --lib` 通过。
-- 测试数，基线 → S2 → S2b：
+- 测试数（已含 S5 合并）：
 
-| 测试 | 基线 | S2 | S2b |
+| 测试 | 基线 `7770d81f` | 并入 S5 后的 `origin/dev` | 本分支 |
 |---|---|---|---|
-| `cargo test -p cc-panes --lib` | 1214 | 1214 | 1214 |
-| `cc-panes-core` lib | 2536 | 2560 | 2560 |
+| `cargo test -p cc-panes --lib` | 1214 | 1197 | 1199 |
+| `cc-panes-core` lib | 2536 | 2567 | 2615 |
 | `cc-panes-core` `tests/it` | 175 | 175 | 175 |
-| `cargo test -p cc-panes-web` | 249 | 249 | 261 |
+| `cargo test -p cc-panes-web` | 249 | 249 | 249 |
 
-  - cc-panes 三栏都另有 5 个 ignored。
-  - `cc-panes-core` lib 三栏都另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
+  - cc-panes 另有 5 个 ignored；`cc-panes-core` lib 另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
+  - 本分支在 core 上新增 48 个测试：follower 43 个、spec 5 个；桌面新增 2 个；web 与 `origin/dev` 相同。
 
-### 审阅修订（Codex 第一轮：NOT MERGEABLE）
+### 审阅经过
 
-Codex 审阅 S2 / S2b 后给出 4 个必改项、4 个建议项，全部按下面处理。每个修复都有一个在原 HEAD 上会失败的测试（新 API 的测试在原 HEAD 上编译不过；另外用「把原 HEAD 的行为放回去」的变异逐条确认这些测试会失败，下表标 **HEAD**），并做了变异检查。都是普通提交，没有改历史。
-
-**必改项**
-
-1. **随附标记不能依赖 daemon manifest**（`32cb4a8d`）。
-   - 问题：桌面只在 `daemon-manifest.json` 存在时才设 `CCPANES_APP_INSTANCE_ID`（`web_access_lifecycle.rs` 原 `:166`）。会话共享关闭时，桌面拉起的 web 会把 `auto` 解析成 migrate，自己迁移共享库。
-   - 修复：
-     - 桌面抽出 `configure_companion_command`，**无条件**设 `CCPANES_WEB_COMPANION=1`；manifest 分支只额外加 `--daemon-manifest` 和租约身份。
-     - web 的 `auto` 只认 `--companion` 或 `CCPANES_WEB_COMPANION=1`（只认值 `1`）。
-   - 泄漏：web 在 tokio runtime 起来之前读取标记，并从**自身环境**删掉（`take_companion_marker_from_env`）。web 拉起的终端会话、以及会话里手动启动的独立 web 都继承不到。桌面只把它设在 web 子进程的 `Command` 上，不改自身环境，所以桌面直接拉起的其他进程也没有这个标记。
-2. **只读的 web 仍然会造成半截写入**（`90db4958`）。
-   - 问题：web 判定只读后只写日志就把状态丢了。例如 `DELETE /api/specs/{id}` 先删文件、再删库失败，留下悬空记录。
-   - 修复：
-     - `AppState.schema_access`（`cc-panes-web/src/schema_guard.rs`）加一层路由守卫。对依赖 data.db 的写请求（`DB_BACKED_WRITE_PREFIXES`，按路径段匹配；GET 和 `/query` 结尾的 POST 不拦），在 handler 执行前返回 `503 SCHEMA_READ_ONLY`。
-     - 响应体带 `reason`（`older` / `newer`）、`schemaVersion`、`min` / `max` 和可操作的说明。
-     - 守卫每次重查窗口，桌面迁移完成后不用重启 web 就恢复可写。
-     - 不拦 `POST /api/sessions`：建 PTY 是它的主效果，launch history 记录是尽力而为。
-   - `spec_service::save_spec_content` 改为先更新元数据、并把错误返回出去，不再吞掉错误后报告成功。这是和 follower 无关的独立 bug。
-3. **窗口检查会过期**（`ae2e12f5`）。
-   - 问题：web 读到 V52，桌面随后迁到 V53，web 继续不受限地写。
-   - 修复：
-     - 读写 follower 打开时，给 main 库每张普通表装 `BEFORE INSERT/UPDATE/DELETE` 三个 **TEMP 触发器**（`db_follower_conn.rs`）。触发器在同一条写语句、同一个事务里查 `MAX(schema_migrations.version)`，不在窗口内就 `RAISE(ABORT, 'CCPANES_SCHEMA_OUT_OF_WINDOW')`。
-     - 触发器只建在本连接的 temp 库里，不写 data.db。它在写语句拿到写锁之后执行（WAL 下写事务一定基于最新快照），所以竞态被关在事务里，不靠轮询。
-     - 反方向用 `Database::refresh_follower()`：重读版本，在只读和读写连接之间切换。旧库被迁进窗口后升为读写（要求库是 WAL，否则保持只读）；库被迁出窗口后降为只读。web 的守卫、健康探针和后台任务都调用它。
-4. **「一个字节都不写」不成立**（`ae2e12f5`）。
-   - 问题：原实现先用读写方式打开；窗口内的回滚日志库会被转成 WAL；`query_only` 连接关闭时仍可能 recover 或 checkpoint WAL。
-   - 修复：
-     - 版本和 `journal_mode` 用 `SQLITE_OPEN_READ_ONLY` 连接探测。
-     - 窗口外留用这条只读连接。
-     - 窗口内只核对 `journal_mode`、不修改：不是 WAL 就返回 `NotWal`，不打开。理由：§5.4 只要求连接参数与 `Database::new` 一致，WAL 正是由桌面的 `Database::new` 设置的；一个非 WAL 的 data.db 说明桌面从没正常打开过它，follower 不该替它做这个写入。
-   - **现在确切保证的是**：
-     - 探测和只读 follower 不改主库文件，也不改已存在的 `-wal`：不 checkpoint，不删除，不追加帧。
-     - `-wal` 原本不存在时，WAL 读者最多建出一个**空**的 `-wal`。
-     - `-shm` 是 wal-index（共享内存，不是库内容），读者靠它取读锁，可能被创建或改写。
-     - 读写 follower 打开和关闭时不改 `journal_mode`、不改主库；之后的写入就是普通的 SQLite 写入，受窗口守卫约束。
-
-**建议项**
-
-5. **降级要能被看到**（`90db4958`）。
-   - 随附 web 的 stdout 被桌面丢进 /dev/null，所以只读状态放进 `/api/health`：`schemaReadOnly`、`schemaReadOnlyReason`、`schemaVersion`。这是公开探针，不给路径。
-   - 只写库的后台任务（用量统计 flush、会话索引扫描）改为等 `wait_until_writable` 返回后才启动。只读期间不跑，桌面迁移完成后自动开始。
-   - 运行中从读写降为只读时，这两个任务不停，但写入会被窗口守卫或只读连接拒绝，只记日志。
-6. **记忆库不能指向 data.db**（`aacbb8bc`）。
-   - `db_open::open_memory_service` 先比较 `general.memoryDbPath` 与 data.db 是否是同一个文件：Unix 上两者都存在时比 (dev, inode)，硬链接也算；否则用 canonicalize，不存在的文件按父目录解析。
-   - 是同一个文件就拒绝，退回内存库，并登记到存储告警。data.db 保持逐字节不变。
-7. **drvfs 的处理办法**（`aacbb8bc`）。
-   - follower 的 `OnDrvfs` 单独给提示：把数据目录移到 WSL 原生 Linux 存储，或者在 Windows 上跑 web；并明确说明 `migrate` 不能让 drvfs 上的 WAL 变安全。
-   - migrate 模式选择**只告警、不拒绝**：独立 WSL web 读 Windows 桌面数据目录（`/mnt/c/...`，路径来源 `windows-desktop`）是现有用法，拒绝会让它直接起不来。告警会大声写日志，并在 `WebDatabase.on_drvfs` 和启动日志里标出。
-8. **补测试**：
-   - 回滚日志库：窗口内返回 `NotWal` 且文件不变；窗口外只读打开且文件不变。
-   - WAL 有未 checkpoint 的帧、没有别的连接（崩溃现场副本）：比对主库、`-wal`、`-shm`，保证内容如第 4 条所述。
-   - 桌面开着库时，读写 follower 打开和关闭都不写。
-   - 真实旧版本夹具：`Database::run_migrations_to` 只迁到 V50，`workflow_tasks` 确实没有 `claim_generation` 列。
-   - 并发升级两个方向：迁出窗口后不调 refresh，写入也在事务内被拦；用真实的 `Database::new` 迁入窗口后，refresh 升为读写。
-   - 非 WAL 库被迁进窗口后保持只读；窗口守卫覆盖每张表的三种写。
-   - 没有 manifest 的随附 web（桌面侧两个分支都测；web 侧 `--companion`、环境标记，以及只有 instance id 时不算随附）。
-   - 只读 HTTP 写请求返回 `503 SCHEMA_READ_ONLY`，没有文件副作用（删除、归档、保存三种）；迁移后不重启即恢复。
-   - 健康探针的字段；后台任务会等到可写。
-   - web 迁移计数的基线改在打开之前量。
-
-**变异检查**：每次改一处，只跑相关的新测试。
-
-- core：10 个，全部被杀。
-  - **HEAD** 行为 3 个：只读句柄用读写方式打开；窗口内非 WAL 照样打开；没有事务内的窗口守卫。
-  - 其他 7 个：守卫上界差一；守卫只装 INSERT；升级时不换读写连接；降级时不换只读连接；非 WAL 库也升级；refresh 不更新状态；`run_migrations_to` 忽略目标版本。
-- 随附标记：7 个，全部被杀。
-  - **HEAD** 行为 2 个：桌面只在有 manifest 时设标记；web 按 instance id 判断。
-  - 其他 5 个：桌面不设标记；无 manifest 时也设 instance id；web 不删环境变量；任意值都算标记；启动时不合并环境标记。
-- 只读守卫和 spec：11 个，全部被杀。
-  - **HEAD** 行为 2 个：没有守卫层；save 吞掉错误。
-  - 其他 9 个：specs 不算库写；`/query` 被拦；没有路径段边界；只用缓存状态不重查；健康探针恒为可写；后台任务不等待；状态码错误；说明不可操作；先写文件再更新元数据。
-- 记忆库别名和 drvfs：7 个，杀死 6 个。
-  - **HEAD** 行为 2 个：不检查别名；drvfs 也提示 migrate。
-  - 杀死的另外 4 个：不比 inode；不按父目录解析；migrate 不标 drvfs；其他错误丢了回退提示。
-  - 存活 1 个：去掉对文件本身的 canonicalize。这是 Unix 上的等价变异：两边都存在时已经先比 (dev, inode)，这一步只在 Windows 上起作用。
-
-**测试数**（基线 → 本轮修订后）：
-- `cargo test -p cc-panes --lib`：1214 → 1216；
-- `cc-panes-core` lib：2560 → 2572，另有已知失败 `macos_privacy`；
-- `cc-panes-core` `tests/it`：175 → 175；
-- `cargo test -p cc-panes-web`：261 → 273。
-
-每个提交后的门禁同上：clippy `-D warnings`；`--all-targets` 报错集合与基线逐条相同（42 条）；fmt；golden 字节相同；护栏通过。
-
-**合并 S5**：途中 `dev/v0.13.10` 合入 S5（#253，`374cdd09`），以 `git merge --no-ff` 并入（`db5a1dcb`，没有 rebase），没有冲突；S5 记录在 §8.1，本记录在文末，两份都保留。合并后门禁同样通过：
-- `--all-targets` 报错集合仍与基线逐条相同（42 条）；golden 字节相同。
-- 测试数：
-  - `cc-panes --lib` 1199：S5 记录里的 1197，加本轮 2；
-  - `cc-panes-core` lib 2603：基线 2536，加 S5 的 31、本分支的 36；
-  - `tests/it` 175；
-  - web 273。
-- 已知失败仍只有 `macos_privacy`。
+- **第一轮（NOT MERGEABLE）**：8 条全部处理（`67004f16`…`aacbb8bc`）。其中 web 相关的（随附 web 用 follower、只读守卫、健康字段、后台任务、记忆库别名、drvfs 提示）已随 S2b 撤掉；保留的是桌面随附标记、spec 保存修复和 core 的「只读探测 / 不改 `journal_mode` / 真实旧版本夹具」。第一轮用的 TEMP 触发器窗口守卫在第二轮被证明有漏洞，已换成 `follower_write_tx`。
+- **合并 S5**：`dev/v0.13.10` 合入 S5（#253，`374cdd09`）后以 `git merge --no-ff` 并入（`db5a1dcb`），没有冲突；S5 记录在 §8.1，本记录在文末。第二轮开始前再次 fetch，`origin/dev/v0.13.10` 仍是 `374cdd09`，无需再合并。
+- **第二轮（NOT MERGEABLE → 重定范围）**：
+  - `f77aa876`：web 恢复到 `origin/dev`（S2b 推迟到 S10）；
+  - `28cbd51f`：`follower_write_tx`、去掉触发器、`NO_CKPT_ON_CLOSE`、`is_readonly` 核对、refresh 失败不沿用旧状态（Codex #3、#5、#6、#8）；
+  - `2c24819e`：spec 保存的行数检查、原子写、写完文件再提交（Codex #11）；
+  - 本文档更新。
