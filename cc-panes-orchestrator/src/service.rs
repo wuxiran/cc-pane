@@ -10,10 +10,14 @@
 pub mod ai_panel;
 #[path = "service/collaboration/binding_tools.rs"]
 pub mod binding_tools;
+#[path = "service/desktop_owned/bot_tools.rs"]
+pub mod bot_tools;
 #[path = "service/ui/browser_control.rs"]
 pub mod browser_control;
 #[path = "service/ui/browser_instruction.rs"]
 pub mod browser_instruction;
+#[path = "service/desktop_owned/browser_tools.rs"]
+pub mod browser_tools;
 #[path = "service/context.rs"]
 pub mod context;
 #[path = "service/create_worktree.rs"]
@@ -58,6 +62,8 @@ pub mod mcp_config_tools;
 pub mod mcp_handler;
 #[path = "service/admin/memory_todo_skill_tools.rs"]
 pub mod memory_todo_skill_tools;
+#[path = "service/desktop_owned/mesh_tools.rs"]
+pub mod mesh_tools;
 #[path = "service/open_terminal_tab.rs"]
 pub mod open_terminal_tab;
 #[path = "service/collaboration/plan_tools.rs"]

@@ -13,65 +13,13 @@ use crate::services::bot_mesh::RemotePolicy;
 use crate::services::bot_service::bot_chat_id;
 use crate::services::{Bot, BotService};
 use crate::utils::AppError;
-use cc_panes_orchestrator::service::host_surface::UiToolInvocation;
+pub(super) use cc_panes_orchestrator::service::bot_tools::{
+    McpCreateBotParams, McpGetBotParams, McpUpdateBotParams,
+};
 
 const AVATAR_MAX_CHARS: usize = 16;
 const COLOR_MAX_CHARS: usize = 32;
 const PET_ID_MAX_CHARS: usize = 64;
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct McpCreateBotParams {
-    /// Bot 名字（必填，≤40 字）
-    pub(super) name: String,
-    /// ACP 引擎 id（如 claude / codex / gemini，或 engines.json 自定义的）
-    pub(super) engine_id: String,
-    /// 人设 / 系统提示（≤20000 字）
-    #[serde(default)]
-    pub(super) persona: Option<String>,
-    /// 绑定的项目目录（须已存在）；省略 = 住在 Bot 自己的家目录
-    #[serde(default)]
-    pub(super) cwd: Option<String>,
-    /// 头像：单个 emoji；省略 = 用名字首字
-    #[serde(default)]
-    pub(super) avatar: Option<String>,
-    /// 头像底色（CSS 颜色）
-    #[serde(default)]
-    pub(super) color: Option<String>,
-    /// 桌宠形象 id（ccchan 皮肤）；省略 = 默认角色
-    #[serde(default)]
-    pub(super) pet_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct McpUpdateBotParams {
-    /// 目标 Bot：id 或名字
-    pub(super) bot: String,
-    #[serde(default)]
-    pub(super) name: Option<String>,
-    /// 改引擎会结束当前线程，下次对话是新会话
-    #[serde(default)]
-    pub(super) engine_id: Option<String>,
-    #[serde(default)]
-    pub(super) persona: Option<String>,
-    /// 改目录会结束当前线程；空串 = 改回 Bot 家目录
-    #[serde(default)]
-    pub(super) cwd: Option<String>,
-    #[serde(default)]
-    pub(super) avatar: Option<String>,
-    #[serde(default)]
-    pub(super) color: Option<String>,
-    /// 空串 = 恢复默认角色
-    #[serde(default)]
-    pub(super) pet_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub(super) struct McpGetBotParams {
-    /// 目标 Bot：id 或名字
-    pub(super) bot: String,
-}
 
 fn bot_service(state: &AppState) -> Option<Arc<BotService>> {
     ports::DesktopLateServices::of(state)?.bots.get()
@@ -300,41 +248,6 @@ pub(super) fn get_bot(state: &AppState, params: McpGetBotParams) -> String {
                 params.bot.trim()
             ),
         ),
-    }
-}
-
-#[tool_router(router = bot_tool_router, vis = "pub(super)")]
-impl DesktopTools {
-    /// 新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。
-    /// 新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。
-    #[tool]
-    async fn create_bot(
-        &self,
-        call: UiToolInvocation,
-        Parameters(_): Parameters<McpCreateBotParams>,
-    ) -> std::result::Result<String, String> {
-        self.run_ui_tool(call).await
-    }
-
-    /// 修改本机 Bot 的名字 / 人设 / 引擎 / 工作目录 / 头像，只改传了的字段。
-    /// 改引擎或目录会结束当前线程；远程权限与自动放行不能经此修改，也没有删除工具（删除只在 UI）。
-    #[tool]
-    async fn update_bot(
-        &self,
-        call: UiToolInvocation,
-        Parameters(_): Parameters<McpUpdateBotParams>,
-    ) -> std::result::Result<String, String> {
-        self.run_ui_tool(call).await
-    }
-
-    /// 读本机某个 Bot 的完整设置（人设、引擎、目录、远程权限档），按 id 或名字查。
-    #[tool]
-    async fn get_bot(
-        &self,
-        call: UiToolInvocation,
-        Parameters(_): Parameters<McpGetBotParams>,
-    ) -> std::result::Result<String, String> {
-        self.run_ui_tool(call).await
     }
 }
 

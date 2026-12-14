@@ -463,10 +463,7 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "ai_panel_tool_router",
             McpToolHandler::ai_panel_tool_router(),
         ),
-        (
-            "browser_tool_router",
-            rehost_desktop_routes(DesktopTools::browser_tool_router()),
-        ),
+        ("browser_tool_router", McpToolHandler::browser_tool_router()),
         ("runner_tool_router", McpToolHandler::runner_tool_router()),
         (
             "cursor_bridge_tool_router",
@@ -504,14 +501,8 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "ssh_machine_tool_router",
             McpToolHandler::ssh_machine_tool_router(),
         ),
-        (
-            "mesh_tool_router",
-            rehost_desktop_routes(DesktopTools::mesh_tool_router()),
-        ),
-        (
-            "bot_tool_router",
-            rehost_desktop_routes(DesktopTools::bot_tool_router()),
-        ),
+        ("mesh_tool_router", McpToolHandler::mesh_tool_router()),
+        ("bot_tool_router", McpToolHandler::bot_tool_router()),
         ("github_tool_router", McpToolHandler::github_tool_router()),
         (
             "ui_files_tool_router",

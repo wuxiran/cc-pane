@@ -122,7 +122,8 @@ use {
     cc_panes_orchestrator::service::open_terminal_tab::McpOpenTerminalTabParams,
     cc_panes_orchestrator::service::rest_plan::*, cc_panes_orchestrator::service::rest_sessions::*,
     cc_panes_orchestrator::service::transport_auth::*, params_collaboration::*, params_dispatch::*,
-    params_session::*, rmcp::model::Extensions, std::collections::HashSet, std::path::PathBuf,
+    params_session::*, rmcp::handler::server::wrapper::Parameters, rmcp::model::Extensions,
+    std::collections::HashSet, std::path::PathBuf,
 };
 #[path = "orchestrator_service/ports.rs"]
 pub(crate) mod ports;
@@ -186,10 +187,7 @@ use cc_panes_core::services::PipeEventService;
 use cc_panes_core::services::TerminalBackend;
 use cc_panes_core::utils::orchestrator_manifest;
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::wrapper::Parameters;
-use rmcp::tool;
-use rmcp::tool_router;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
