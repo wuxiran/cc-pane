@@ -412,10 +412,10 @@ async fn mcp_launch_goes_through_the_environment_in_order() {
 }
 
 /// resume 回到源会话当时的账号：在 launch_history 里记一行（供应商 + 账号 + resume id），
-/// 两个入口建会话请求里都带回这对值。回放与工作空间解析的先后按入口保持合并前的顺序：
-/// REST 先回放后解析，MCP 先解析后回放（MCP 的新建路径另见上面的测试）。
+/// 两个入口建会话请求里都带回这对值。回放与工作空间解析的先后两侧相同：先解析后回放
+/// （docs/121 2.8b；MCP 的新建路径另见上面的测试）。
 #[tokio::test]
-async fn resume_replays_the_recorded_account_in_per_surface_order() {
+async fn resume_replays_the_recorded_account_in_the_same_order_on_both_surfaces() {
     let fx = fixture();
     let row = fx
         .ctx
@@ -446,7 +446,7 @@ async fn resume_replays_the_recorded_account_in_per_surface_order() {
     for (surface, order) in [
         (
             LaunchSurface::Rest,
-            ["step:replay_account", "step:resolve_context"],
+            ["step:resolve_context", "step:replay_account"],
         ),
         (
             LaunchSurface::Mcp,
@@ -602,10 +602,10 @@ async fn dispatch_binding_is_attached_before_the_log_step_and_announce() {
     assert_eq!(seen.lock().unwrap().clone(), attached);
 }
 
-/// 新的本地 Codex 会话只在 MCP 上派 backfill（launch_history 行写好之后、通告之前），
-/// 扫描目录是实际启动目录（项目下的子目录），不是项目根。
+/// 新的本地 Codex 会话两个入口都派 backfill（launch_history 行写好之后、通告之前；
+/// docs/121 2.8b 起 REST 也派），扫描目录是实际启动目录（项目下的子目录），不是项目根。
 #[tokio::test]
-async fn codex_backfill_is_requested_only_on_mcp() {
+async fn codex_backfill_is_requested_on_both_surfaces() {
     let fx = fixture();
     let sub = std::path::Path::new(&fx.project).join("pkg");
     std::fs::create_dir_all(&sub).expect("sub dir");
@@ -645,8 +645,11 @@ async fn codex_backfill_is_requested_only_on_mcp() {
     let env = in_process_env();
     let mut rest = spec(LaunchSurface::Rest, &fx.project, "hello");
     rest.cli_tool = Some("codex".to_string());
-    launch(&fx, &env, rest).await.expect("rest launch");
-    assert!(env.backfills().is_empty());
+    let outcome = launch(&fx, &env, rest).await.expect("rest launch");
+    let backfills = env.backfills();
+    assert_eq!(backfills.len(), 1);
+    assert_eq!(backfills[0].launch_id, outcome.launch_id);
+    assert_eq!(*env.history_row_at_backfill.lock().unwrap(), [true]);
 }
 
 /// 多行 prompt：只有进程内后端（读得到 paste-ready）等就绪后经端口给的后端粘贴；
