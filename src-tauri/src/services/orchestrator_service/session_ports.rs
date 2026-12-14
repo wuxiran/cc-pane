@@ -10,19 +10,6 @@ use super::*;
 use crate::services::terminal_backend_state::CreatedTerminalSession;
 use crate::utils::AppResult;
 
-/// `run_launch_history_backfill` 除 `AppHandle` / `LaunchHistoryService` 以外的参数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LaunchHistoryBackfillRequest {
-    pub(super) launch_id: String,
-    pub(super) pty_session_id: String,
-    pub(super) cli_tool: String,
-    pub(super) runtime_kind: String,
-    pub(super) wsl_distro: Option<String>,
-    pub(super) project_path: String,
-    pub(super) workspace_path: Option<String>,
-    pub(super) after_ts: String,
-}
-
 pub(super) trait SessionCreator: Send + Sync {
     /// 阻塞调用（调用方放在 `spawn_blocking` 里）。`terminal` 是 AppState 持有的同一份
     /// 后端状态；返回的 `backend` 是实际建出会话的那个（daemon 掉线重连后可能是新后端），
@@ -81,19 +68,137 @@ impl SessionCreator for TauriSessionCreator {
     }
 }
 
-/// 本地 / WSL Codex 经 orchestrator 启动时不装 hook、不会自报 resume_session_id，
-/// 需要后端兜底 backfill；resume 启动本就带 id，SSH 扫不到远端 rollout。
-pub(super) fn needs_codex_launch_history_backfill(
-    cli_tool: CliTool,
-    resume_id: Option<&str>,
-    runtime_kind: &str,
-) -> bool {
-    cli_tool == CliTool::Codex && resume_id.is_none() && matches!(runtime_kind, "local" | "wsl")
+// ---- 桌面端的启动端口实现（docs/121 3.3）----
+
+/// 桌面的建会话后端：`AppState` 的终端后端状态 + `SessionCreator`（Tauri 边界）。
+#[derive(Clone)]
+pub(super) struct DesktopSessionBackend {
+    terminal_backend: Arc<TerminalBackendState>,
+    session_creator: Arc<dyn SessionCreator>,
 }
 
-/// `launch_task` 的建会话步骤：先取 Codex launch-history backfill 的扫描起点，再建 PTY。
-/// 起点必须早于 PTY spawn，否则 rollout 已生成但 mtime 早于扫描起点会被跳过。
-/// 从 `launch_task` 拆出来只为可测（工具方法要 AppState），行为不变。
+impl DesktopSessionBackend {
+    pub(super) fn new(
+        terminal_backend: Arc<TerminalBackendState>,
+        session_creator: Arc<dyn SessionCreator>,
+    ) -> Self {
+        Self {
+            terminal_backend,
+            session_creator,
+        }
+    }
+
+    pub(super) fn from_app_state(state: &AppState) -> Self {
+        Self::new(
+            state.terminal_backend.clone(),
+            state.session_creator.clone(),
+        )
+    }
+}
+
+impl LaunchHistoryBackfill for DesktopSessionBackend {
+    fn spawn_launch_history_backfill(
+        &self,
+        launch_history_service: Arc<LaunchHistoryService>,
+        request: LaunchHistoryBackfillRequest,
+    ) {
+        self.session_creator
+            .spawn_launch_history_backfill(launch_history_service, request);
+    }
+}
+
+impl LaunchSessionBackend for DesktopSessionBackend {
+    fn backend(&self) -> Arc<dyn TerminalBackend> {
+        self.terminal_backend.backend()
+    }
+
+    fn backend_kind(&self) -> TerminalBackendKind {
+        self.terminal_backend.kind()
+    }
+
+    fn create_session(
+        &self,
+        request: CoreCreateSessionRequest,
+    ) -> AppResult<CreatedTerminalSession> {
+        self.session_creator
+            .create_session(&self.terminal_backend, request)
+    }
+}
+
+#[cfg(test)]
+/// 只有 backfill 能力的 `SessionCreator` 视图（旧签名的包装函数用）。
+struct CreatorBackfill<'a>(&'a dyn SessionCreator);
+
+#[cfg(test)]
+impl LaunchHistoryBackfill for CreatorBackfill<'_> {
+    fn spawn_launch_history_backfill(
+        &self,
+        launch_history_service: Arc<LaunchHistoryService>,
+        request: LaunchHistoryBackfillRequest,
+    ) {
+        self.0
+            .spawn_launch_history_backfill(launch_history_service, request);
+    }
+}
+
+/// 桌面的 [`LaunchEnvironment`]：建会话后端 + `OrchestratorUi` 通告 + 测试构建里的步骤轨迹。
+pub(super) struct DesktopLaunchEnvironment {
+    sessions: DesktopSessionBackend,
+    ui: Arc<dyn ports::OrchestratorUi>,
+}
+
+impl DesktopLaunchEnvironment {
+    pub(super) fn from_app_state(state: &AppState) -> Self {
+        Self {
+            sessions: DesktopSessionBackend::from_app_state(state),
+            ui: state.ui.clone(),
+        }
+    }
+}
+
+impl LaunchHistoryBackfill for DesktopLaunchEnvironment {
+    fn spawn_launch_history_backfill(
+        &self,
+        launch_history_service: Arc<LaunchHistoryService>,
+        request: LaunchHistoryBackfillRequest,
+    ) {
+        self.sessions
+            .spawn_launch_history_backfill(launch_history_service, request);
+    }
+}
+
+impl LaunchSessionBackend for DesktopLaunchEnvironment {
+    fn backend(&self) -> Arc<dyn TerminalBackend> {
+        self.sessions.backend()
+    }
+
+    fn backend_kind(&self) -> TerminalBackendKind {
+        self.sessions.backend_kind()
+    }
+
+    fn create_session(
+        &self,
+        request: CoreCreateSessionRequest,
+    ) -> AppResult<CreatedTerminalSession> {
+        self.sessions.create_session(request)
+    }
+}
+
+impl LaunchEnvironment for DesktopLaunchEnvironment {
+    fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
+        self.ui.announce_launch(event)
+    }
+
+    fn observe_step(&self, step: &'static str) {
+        launch_service::trace_step(step);
+    }
+}
+
+// ---- 旧签名（`TerminalBackendState` + `SessionCreator`）的包装：open_terminal_tab 与
+// 2.4 特征测试照旧调用（只有测试用的放在 `#[cfg(test)]` 下）----
+
+#[cfg(test)]
+/// 见 [`launch_session_with_backfill_start`]。
 pub(super) async fn create_launch_session_with_backfill_start(
     terminal_backend: Arc<TerminalBackendState>,
     session_restore_service: Option<Arc<SessionRestoreService>>,
@@ -102,21 +207,21 @@ pub(super) async fn create_launch_session_with_backfill_start(
     deferred_prompt: Option<String>,
     ready_timeout: std::time::Duration,
 ) -> std::result::Result<((String, Option<String>, ResolvedLaunchProvider), String), String> {
-    let backfill_after_ts = chrono::Utc::now().to_rfc3339();
-    let created = create_launch_session(
-        terminal_backend,
+    launch_session_with_backfill_start(
+        Arc::new(DesktopSessionBackend::new(
+            terminal_backend,
+            session_creator,
+        )),
         session_restore_service,
-        session_creator,
         request,
         deferred_prompt,
         ready_timeout,
     )
-    .await?;
-    Ok((created, backfill_after_ts))
+    .await
 }
 
-/// `launch_task` 建好会话、落 launch_history 行之后的 Codex 兜底回填：需要时按**实际启动目录**
-/// 与建会话前取的起点派一次 backfill。返回是否派了。拆出来只为可测，行为不变。
+#[cfg(test)]
+/// 见 [`spawn_codex_backfill_if_needed`]。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_codex_launch_history_backfill_if_needed(
     session_creator: &dyn SessionCreator,
@@ -131,25 +236,69 @@ pub(super) fn spawn_codex_launch_history_backfill_if_needed(
     launch_cwd: &str,
     after_ts: &str,
 ) -> bool {
-    if !needs_codex_launch_history_backfill(cli_tool, resume_id, runtime_kind) {
-        return false;
-    }
-    // Match the actual launch directory; detection normalizes Windows/UNC/POSIX
-    // representations without replacing workspace configuration metadata.
-    session_creator.spawn_launch_history_backfill(
+    spawn_codex_backfill_if_needed(
+        &CreatorBackfill(session_creator),
         launch_history_service,
-        LaunchHistoryBackfillRequest {
-            launch_id: launch_id.to_string(),
-            pty_session_id: pty_session_id.to_string(),
-            cli_tool: "codex".to_string(),
-            runtime_kind: runtime_kind.to_string(),
-            wsl_distro: wsl_distro.map(str::to_string),
-            project_path: project_path.to_string(),
-            workspace_path: Some(launch_cwd.to_string()),
-            after_ts: after_ts.to_string(),
-        },
-    );
-    true
+        cli_tool,
+        resume_id,
+        runtime_kind,
+        wsl_distro,
+        launch_id,
+        pty_session_id,
+        project_path,
+        launch_cwd,
+        after_ts,
+    )
+}
+
+/// 见 [`launch_session`]。
+pub(super) async fn create_launch_session(
+    terminal_backend: Arc<TerminalBackendState>,
+    session_restore_service: Option<Arc<SessionRestoreService>>,
+    session_creator: Arc<dyn SessionCreator>,
+    request: CoreCreateSessionRequest,
+    deferred_prompt: Option<String>,
+    ready_timeout: std::time::Duration,
+) -> std::result::Result<(String, Option<String>, ResolvedLaunchProvider), String> {
+    launch_session(
+        Arc::new(DesktopSessionBackend::new(
+            terminal_backend,
+            session_creator,
+        )),
+        session_restore_service,
+        request,
+        deferred_prompt,
+        ready_timeout,
+    )
+    .await
+}
+
+#[cfg(test)]
+/// 见 [`create_session_with_deadline`]。
+pub(super) async fn create_backend_session_with_deadline(
+    terminal_backend: Arc<TerminalBackendState>,
+    session_restore_service: Option<Arc<SessionRestoreService>>,
+    session_creator: Arc<dyn SessionCreator>,
+    request: CoreCreateSessionRequest,
+) -> std::result::Result<
+    (
+        String,
+        Arc<dyn TerminalBackend>,
+        bool,
+        Option<String>,
+        ResolvedLaunchProvider,
+    ),
+    String,
+> {
+    create_session_with_deadline(
+        Arc::new(DesktopSessionBackend::new(
+            terminal_backend,
+            session_creator,
+        )),
+        session_restore_service,
+        request,
+    )
+    .await
 }
 
 /// 2.4 特征测试：假 `SessionCreator` 只替换「建会话」这一个边界，其余（deadline、

@@ -7,9 +7,9 @@
 //! 这里只负责「放回去」，不负责兜底：账号后来被删了，解析层会报
 //! `PROVIDER_ACCOUNT_NOT_FOUND`，由调用方原样返回——不会退回默认账号重试。
 
-use cc_panes_core::models::LaunchProviderSelection;
-use cc_panes_core::repository::LaunchRecord;
-use cc_panes_core::services::LaunchHistoryService;
+use crate::models::LaunchProviderSelection;
+use crate::repository::LaunchRecord;
+use crate::services::LaunchHistoryService;
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -25,7 +25,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 ///   启动历史记的是**解析后实际用的供应商**（继承来的也记下是哪一家），所以之后默认
 ///   供应商换了，恢复仍回到原来那家的原账号。
 ///   只有旧数据（记账号之初、供应商继承时那一列是空的）才会只放回账号、供应商照旧继承。
-pub(super) fn apply_recorded_account(
+pub fn apply_recorded_account(
     record: Option<&LaunchRecord>,
     selection: LaunchProviderSelection,
     provider_id: &mut Option<String>,
@@ -55,7 +55,7 @@ pub(super) fn apply_recorded_account(
 
 /// 查出源会话（resume / fork 的来源）的启动记录并补全账号。查不到记录 = 不是 CC-Panes
 /// 启动的会话或旧数据，保持原请求。
-pub(super) fn replay_recorded_account(
+pub fn replay_recorded_account(
     history: &LaunchHistoryService,
     source_session_id: Option<&str>,
     selection: LaunchProviderSelection,
@@ -75,7 +75,7 @@ pub(super) fn replay_recorded_account(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cc_panes_core::repository::{Database, HistoryRepository};
+    use crate::repository::{Database, HistoryRepository};
     use std::sync::Arc;
 
     fn history_with(

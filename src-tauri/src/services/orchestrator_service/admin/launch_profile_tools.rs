@@ -1,6 +1,9 @@
 //! 启动配置 / runtime config / CLI launcher：MCP 工具（`launch_profile_tool_router`）、
 //! `McpToolHandler` 上的 `*_impl` 实现与配置解析辅助函数。
 use super::*;
+pub(super) use cc_panes_core::services::session_launch::{
+    ensure_mcp_yolo_profile_allowed, resolve_orchestrator_launch_profile, trim_optional_string,
+};
 
 pub(super) fn parse_runtime_mcp_mode(
     mode: Option<&str>,
@@ -30,12 +33,6 @@ pub(super) fn parse_bridge_mode(mode: Option<&str>) -> std::result::Result<Bridg
         "native-http" | "nativeHttp" => Ok(BridgeMode::NativeHttp),
         other => Err(format!("Unknown sharedMcpServers[].bridgeMode '{}'", other)),
     }
-}
-
-pub(super) fn trim_optional_string(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 pub(super) fn required_trimmed(value: &str, field: &str) -> std::result::Result<String, String> {
@@ -345,50 +342,6 @@ pub(super) fn find_runtime_project_index(
     }
 
     Ok(by_id.or(by_path))
-}
-
-pub(super) fn ensure_mcp_yolo_profile_allowed(
-    yolo_mode: bool,
-    allow_mcp_yolo_profiles: bool,
-) -> std::result::Result<(), String> {
-    if !yolo_mode || allow_mcp_yolo_profiles {
-        return Ok(());
-    }
-
-    Err(
-        "MCP YOLO launch profile management is disabled. 请在设置 -> Web 访问 -> MCP 编排服务中开启“允许 agent 管理 YOLO 启动配置”（orchestrator.allowMcpYoloProfiles）后重试；YOLO 会向 CLI 注入 --dangerously-skip-permissions。"
-            .to_string(),
-    )
-}
-
-pub(super) fn resolve_orchestrator_launch_profile(
-    service: &LaunchProfileService,
-    profile_id: Option<&str>,
-    cli_tool: &str,
-    runtime_kind: &str,
-    yolo_override: Option<bool>,
-    allow_mcp_yolo_profiles: bool,
-) -> std::result::Result<Option<String>, String> {
-    let profile_id = profile_id.map(str::trim).filter(|id| !id.is_empty());
-    if let Some(id) = profile_id {
-        if service.get_profile(id).is_none() {
-            return Err(format!("Launch profile '{}' was not found", id));
-        }
-    }
-    let resolved =
-        service.resolve_launch_profile(profile_id, None, None, Some(cli_tool), Some(runtime_kind));
-    if let Some(id) = profile_id {
-        // 运行配置不区分运行位置（runtime 不参与挑选），落空只可能是 CLI 不匹配。
-        if resolved.as_ref().map(|profile| profile.id.as_str()) != Some(id) {
-            return Err(format!(
-                "Launch profile '{}' does not support CLI '{}'",
-                id, cli_tool
-            ));
-        }
-    }
-    let yolo = yolo_override.unwrap_or_else(|| resolved.as_ref().is_some_and(|p| p.yolo_mode));
-    ensure_mcp_yolo_profile_allowed(yolo, allow_mcp_yolo_profiles)?;
-    Ok(resolved.map(|profile| profile.id))
 }
 
 pub(super) fn list_launch_profiles_impl(

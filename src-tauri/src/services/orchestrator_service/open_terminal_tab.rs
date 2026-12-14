@@ -572,7 +572,7 @@ impl McpToolHandler {
                 Some(CliTool::None.as_id()),
                 Some(runtime_kind.as_str()),
                 None,
-                &self.state,
+                &LaunchCtx::from(&self.state),
             ) {
                 Ok(runtime) => runtime,
                 Err(error) => return format!("错误: {}", error),
