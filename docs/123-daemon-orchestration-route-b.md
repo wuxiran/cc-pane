@@ -2815,6 +2815,99 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 - `FORWARD_DEADLINES` 的 `gh_pr_merge` 185 s 照规格，规格本身写着「实施时按实测再定」。
 - 测试数里的 `mcp_tool_catalog_matches_golden` 等桌面护栏仍在 src-tauri，与 crate 的 golden 测试读同一个文件，两边算一份断言、两个入口。
 
+### 8.4e S8b-3a 记录（桌面侧转发执行）
+
+分支 `feat/rb-s8b3a-desktop-forward`，基于 `dev/v0.13.10` @ `33b3dbcf`（#273 S8b-0 已合入）。做的是 S8b-3 的**桌面一半**：桌面能执行 daemon 经 S7 control WS 转发来的「桌面执行」工具（D，36 个）。daemon 一半（`ForwardingDesktopTools`、daemon 的 `AppState`、`DaemonSurfacePolicy`）不在本片，留给 S8b-3b；`cc-panes-daemon/src/orchestrator_host/` 没动。
+
+**怎么接上的**
+
+- **分发器**：src-tauri 新模块 `orchestrator_service/forwarded_tools.rs` 的 `ForwardedToolDispatcher` 实现 S7 的 `UiToolDispatcher`，替换 `UnwiredUiToolDispatcher`。它只是分发器，握手（`uiCall` → `uiAccept` → `uiGo` / `uiCancel`）、执行期限、取消照旧全在 `UiProviderSession` 里，一行没改。所以：
+  - daemon 判超时 / 已撤销（`uiCancel`）的调用、接单窗口过了还没 `uiGo` 的调用，根本到不了分发器，**永不执行**；
+  - 放行之后的 `uiCancel` 中止在跑的 future、不回结果，**尽力而为**（已经发出的前端事件、已经写下的 Bot 配置收不回）。
+- **先查后跑**（§8.4.2「转发的统一规则」）：`forwarded_tool_call(UiCall)`：
+  - `uiCall.surface` 是 `Unknown` → 拒绝；
+  - crate `host_surface::check_forwarded_call(tool, surface)`：`tool ∉ D` → `NOT_FORWARDABLE: …`；core 面上不存在（`CORE_MCP_TOOLS` 之外）→ `NOT_ON_SURFACE: …`；
+  - 拒绝回 `uiResult{error: UI_TOOL_NOT_FORWARDABLE}`（新码，见下），**确定没执行**；拒绝的调用连「UI 提供者 `AppState`」都不构造。
+- **同一个函数体**：通过的调用交给 `LocalDesktopTools`，它从 17 个扩到 36 个：
+  - 17 个桌面函数体（Bot 3、Mesh 2、浏览器 12）照旧；
+  - 19 个函数体在 crate 里的（编辑器 / 布局 5、AI 面板 5、`ccchan_say`、`gh_pr_merge`、`trigger_notification`、共享 MCP 6）走 crate 新增的 `McpToolHandler::run_crate_bodied_desktop_tool(call)`：按名调**同一个** `#[tool]` 方法（不是拆出来的副本），handler 用 `McpToolHandler::for_direct_call(state, surface)` 构造（空路由，不为 131 个工具生成 schema）。集合常量 `CRATE_BODIED_DESKTOP_TOOLS`（19 个）。
+  - 本地调用路径不变：桌面 `AllLocal` 下这 19 个照旧在路由里执行，到不了 `LocalDesktopTools`。
+- **调用方身份原样**：`uiCall.callerLaunchId` / `callerBotId` 原样进 `UiToolCall`。19 个里有 6 个要 `launchId`（`open_file` 与 AI 面板 5 个），原来直接拿 `extensions: Extensions`；改成 crate 新提取器 `CallerLaunchId(Option<String>)`（与 `caller_launch_id_from_extensions` 等价，不影响参数 schema），函数体里 `resolve_caller_session_id_for(&self.state, &extensions, op)` 换成等价的 `resolve_caller_session_id_for_launch_id(&self.state, caller_launch_id.as_deref(), op)`。这样方法可以不经 rmcp 直接调。
+- **结果与本地调用逐字相同**：
+  - `Ok(text)` → `uiResult{ok: true, text}`；
+  - `Err(text)` → `uiResult{isError: true, text}`（新字段，见下），转发方原样回 `isError`；
+  - 参数解析失败是例外：本地调用时 rmcp 回的是 JSON-RPC `invalid_params`，不是 `isError`。转发执行时 `LocalDesktopTools` / `forwarded_params` 产生同一句正文（前缀 `INVALID_PARAMS_PREFIX = "failed to deserialize parameters: "`，与 rmcp 1.3 逐字相同），分发器把它认成 `uiResult{error: UI_TOOL_INVALID_PARAMS}`（新码，确定没执行），由转发方还原成同一个协议错误。
+  - 今天 D 的 36 个函数体除参数错之外都回 `Ok`（`String`），所以本地调用 `isError` 恒为假；`isError` 通道是为「正文原样、标志原样」留的。
+- **D1「UI 提供者 `AppState`」**：`OrchestratorService::start` 的 31 个参数收成 `OrchestratorStateInputs`（`lib.rs` 的 `orchestrator_state_inputs(app)` 从 Tauri 托管状态取）；`AppState` 的拼装拆成 `assemble_state`（`start()` 与新方法共用，字段与原来逐一相同）。新方法 `ui_provider_state(&inputs)` 只拼 `AppState`：不绑端口、不发 manifest、不装状态机 listener、不起驱动器 / 监督 / 扫描、不 spawn。`pending_queries` / `ai_panels` 等与 `OrchestratorService` 共用同一个 `Arc`，`respond_orchestrator_query` / `record_ai_panel_event` 照常落到它身上。
+- **装配与开关**：`lib.rs` setup 里只有 `orchestrator.host != desktop`（与 S7 UI 提供者同一个判断 `desktop_is_host()`）的分支调 `install_forwarded_tool_dispatcher`；`AppState` 由 `ForwardedToolDispatcher::lazy` 在**第一次有调用通过检查时**才构造，之后复用。默认 `desktop` 下：不装分发器、不发 hello（S7 原样），本片代码一行都不跑。
+
+**协议（`cc-panes-api`，全部增量、按能力协商）**
+
+| 项 | 内容 |
+|---|---|
+| 能力 `ui_tool_forward_v1` | 桌面 hello 声明；daemon welcome 也声明才算协商成功。没声明（S7 的 daemon）时 `UiProviderSession` 放行之后照旧当 `UnwiredUiToolDispatcher`（回 `uiBusy`），与 S7 逐字相同 |
+| `uiCall.callerBotId` | 可缺省，`None` 不上线；S7 金样不变 |
+| `uiResult.isError` | 可缺省，`false` 不上线。为真时 `ok = false`、`error = UI_TOOL_FAILED`（正文同 `text`）：不认识它的对端照旧当「工具报错」，不会当成功。`UiResult::tool_error`、`UiResult::into_reply() -> UiReply{Text, ToolError, Failed}` 给 daemon 一半用 |
+| 码 `UI_TOOL_NOT_FORWARDABLE` | 集合外 / 工具面外；`never_executed`、不可重试 |
+| 码 `UI_TOOL_INVALID_PARAMS` | 参数解析失败，正文与 rmcp 相同；`never_executed`、不可重试。转发方应回 `ErrorData::invalid_params(message)` |
+
+daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None`（加字段的编译要求），转发时填它属于 daemon 一半。
+
+**与 §8.4 规格的偏差**
+1. 规格写的拒绝是 `uiResult{error: UI_TOOL_FAILED "NOT_FORWARDABLE"}`。`UI_TOOL_FAILED` 被 S7 归为「可能已执行」，对拒绝来说不对，所以新加 `UI_TOOL_NOT_FORWARDABLE`（确定没执行）；正文仍以 `NOT_FORWARDABLE` / `NOT_ON_SURFACE` 开头。
+2. 新加能力 `ui_tool_forward_v1` 与 `UI_TOOL_INVALID_PARAMS`、`isError`：规格没写，但「结果与 `isError` 原样」「调用方 Bot 身份」「参数错与本地相同」都需要协议多带一点东西，按「增量 + 能力门控」加。
+3. 规格 D1 说协调器「判定 daemon 当宿主时」构造 `AppState`、装分发器。这里改成：setup 在非 `desktop` 分支装分发器，`AppState` 第一次真有转发调用时才构造。原因：control link 每次连上时取当前分发器建会话，等协调器判定再装会有先后竞态；懒构造则把代价推到真有调用时，桌面自己当宿主时（daemon 不会转发）永远不构造。
+4. 19 个 crate 函数体没有「拆出可调用的函数」，而是把 `#[tool]` 方法本身改成 `pub(crate)`（参数类型同）直接按名调，6 个用 `CallerLaunchId` 提取器代替 `Extensions`。这样本地与转发执行的是同一个方法，不会漂移。
+
+**测试**（全部不绑端口；本地调用经生产 `build_router` + `tower::oneshot`）
+- src-tauri `forwarded_tools_tests`（9 个）：
+  - `forwarded_calls_match_local_calls_in_every_group`：Bot `get_bot`、Mesh `list_contacts`、浏览器 `browser_list_tabs`，以及 19 个里的 `list_panes`、`list_open_files`（前端往返）、`open_ai_panel`（带 `launchId`，拒绝正文里带着 `L-9`）、`ccchan_say`、`get_shared_mcp_status`、`trigger_notification`：转发执行的正文与 `isError` 与本地 MCP 调用逐字相同，`ccchan_say` 的副作用两边各一次；`AppState` 只构造一次。
+  - `forwarded_bad_params_match_the_local_invalid_params_error`：`create_bot`（桌面函数体）与 `ccchan_say`（crate 函数体）的坏参数，本地 `-32602` 的 message 与转发的 `UI_TOOL_INVALID_PARAMS` 正文相同，没执行。
+  - `forwarded_call_outside_the_set_is_refused`：`dispatch_task`、`create_task_binding`、`message_tab`、`memory_stats`、不存在的名字、空名字：`UI_TOOL_NOT_FORWARDABLE`，`AppState` 没构造，前端没收到任何事件。
+  - `forwarded_call_outside_its_surface_is_refused`：D 里不在 core 面的工具在 core 面上被拒（`NOT_ON_SURFACE`），同一个在 full 面照常执行；`Unknown` 面被拒。
+  - `caller_identity_flows_through_unchanged`、`every_desktop_owned_tool_has_exactly_one_body_entry`。
+  - `timed_out_or_cancelled_calls_never_execute_with_the_real_dispatcher`（虚拟时钟，真实分发 + 真实 `UiProviderSession`）：`uiCancel{timeout}` / `uiCancel{clientCancelled}` 之后再来 `uiGo`、取消先于调用到达、接单窗口过期后迟到的 `uiGo`：都不执行；放行的调用恰好执行一次，重复 `uiGo` 不再执行，`uiResult` 与本地调用的正文相同。
+  - `cancel_after_go_aborts_the_running_call_without_a_result`：`list_panes` 已把查询发给前端（副作用已发生）后 `uiCancel`：中止、不回结果。
+  - `ui_provider_state_installs_no_orchestration_side_effects`（D1 守卫，源码层）：`ui_provider_state` / `assemble_state` / `tauri_ui_ports` 的函数体里没有 `spawn`、`install_transition_listeners`、`subscribe`、`bind_fixed_port`、manifest 发布、驱动器、监督、扫描、`build_router`；`lib.rs` 只在非 `desktop` 分支装分发器。规格要的是运行期断言（订阅数为 0、没 spawn），但构造它要 Wry 的 `AppHandle`，`mock_app` 给不出，只能扫源码；运行期能测的部分（拒绝的调用不构造 `AppState`、构造只发生一次）在上面几条里。
+- src-tauri `ui_provider_link_tests`：新增 `tool_error_is_returned_verbatim_with_the_is_error_flag`、`real_dispatch_requires_the_forward_capability_in_the_welcome`（只声明握手的 welcome：放行后 `uiBusy`、分发器没被调；换成声明了的 welcome 后才调）。改动的既有用例：测试 welcome 加上新能力；`every_downlink_golden_is_understood_by_the_session` 的金样 welcome 是 S7 形状，断言从「分发 1 次」改为「0 次」（门控生效）；`reconnect_…` 的 welcome 加新能力；`hello_declares_only_implemented_capabilities` 多断言一条。
+- src-tauri `host_surface_desktop_tests`：`local_desktop_tools_cover_exactly_the_desktop_hosted_set` → `…_desktop_owned_set`（17 → 36，前端查询由假前端立即应答）；`local_desktop_tool_bodies_never_touch_orchestration_tables` 的扫描清单加 `forwarded_tools.rs`；三个 MCP 测试 helper 改 `pub(super)` 供复用。
+- crate `host_surface_tests`：`forwarded_calls_are_checked_against_the_set_and_the_surface`（全量目录逐个）、`crate_bodied_and_desktop_hosted_partition_the_desktop_owned_set`、`forwarded_params_errors_use_the_rmcp_wording`。
+- `cc-panes-api`：`tool_error_result_carries_the_raw_body_and_degrades_to_a_failure`、`caller_bot_id_is_optional_on_the_wire`；两个分类测试加上两个新码。
+
+**变异检查**（一次改一处，跑对应用例，然后还原）
+11 个全部被杀死（都是测试失败，不是编译失败）：
+
+| # | 变异 | 杀死它的测试 |
+|---|---|---|
+| M1 | 分发器跳过集合 / 工具面检查 | `forwarded_call_outside_the_set_is_refused` |
+| M2 | 工具面检查失效（core 面也放行全部 D） | `forwarded_call_outside_its_surface_is_refused` |
+| M3 | 会话无视 `ui_tool_forward_v1`，总交给真实分发 | `real_dispatch_requires_the_forward_capability_in_the_welcome` |
+| M4 | 工具 `isError` 当成功文本回传 | `tool_error_is_returned_verbatim_with_the_is_error_flag` |
+| M5 | 转发时丢掉 `callerBotId` | `caller_identity_flows_through_unchanged` |
+| M6 | crate 函数体拿不到 `launchId` | `forwarded_calls_match_local_calls_in_every_group` |
+| M7 | 参数错当 `isError` 回 | `forwarded_bad_params_match_the_local_invalid_params_error` |
+| M8 | `LocalDesktopTools` 漏一个 crate 函数体（`list_panes`） | `local_desktop_tools_cover_exactly_the_desktop_owned_set` |
+| M9 | `uiGo` 之前的 `uiCancel` 不丢掉等放行的调用（S7 保证） | `timed_out_or_cancelled_calls_never_execute_with_the_real_dispatcher` |
+| M10 | `ui_provider_state` 装状态机 listener | `ui_provider_state_installs_no_orchestration_side_effects` |
+| M11 | `desktop` 模式下也装真实分发 | `ui_provider_state_installs_no_orchestration_side_effects` |
+
+**门禁**（`CARGO_TARGET_DIR` 独立；基线在另一个 worktree 里跑 `33b3dbcf`）
+- `cargo clippy -p cc-panes -p cc-panes-orchestrator -p cc-panes-core -p cc-panes-daemon -p cc-panes-api -p cc-panes-web -- -D warnings`：干净。`cargo fmt --all --check`：通过。
+- `--all-targets --keep-going`，按包跑，按「文件 + 信息」去行号比：与基线逐条相同（cc-panes 10 条、cc-panes-core 21 条、cc-panes-web 2 条，其余 0 条，都是既有的）。
+- golden：`cc-panes-orchestrator/testdata/mcp_tool_catalog.golden.json` sha1 `dfe5dbe7…` 与基线相同；control 协议金样（`cc-panes-api` fixtures）没动。
+- 测试：cc-panes lib 1156 通过 / 4 忽略；cc-panes-orchestrator 167 / 1；cc-panes-core lib 2840 通过 + 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（第一次全量跑时 `dsh_service::sync::a_session_whose_lease_is_held_is_left_alone` 在机器高负载下失败过一次，单跑 3 次、全量重跑都通过；core 本片没改）；core `tests/it` 175；cc-panes-daemon 191；cc-panes-api 18；cc-panes-web 300。
+
+**留给 S8b-3b（daemon 一半）的**
+1. `ForwardingDesktopTools`：只在 primary 桌面的 hello 声明了 `ui_tool_forward_v1` 时转发（否则回 `DESKTOP_NOT_RUNNING` 或 `DESKTOP_NOT_READY`），welcome 声明它；`UiCallRequest` 加 `caller_bot_id` 并填进 `UiCall`。
+2. 结果折法用 `UiResult::into_reply()`：`Text` → 成功；`ToolError` → `isError` 正文原样；`Failed` 里 `UI_TOOL_INVALID_PARAMS` → `ErrorData::invalid_params(message, None)`（与本地 rmcp 相同），其余 → `UiError::tool_error_text(tool)`。
+3. 期限用 `forward_deadline(tool, args)`。
+
+**拿不准的**
+- 偏差 1 的新码与偏差 3 的「setup 时装、懒构造」需要审阅者拍板。
+- `gh_pr_merge` 的确认框弹在桌面主窗口，转发执行时也一样；期限 185 s 仍是规格的估计值，没实测。
+- `UiToolDispatcher::dispatch` 在会话持着在途表锁时同步调用；本实现在那里只做纯检查，`AppState` 的构造（取 Tauri 托管状态）放在返回的 future 里，不在锁内。
+- 运行期改 `orchestrator.host`（不重启）时：S8a 的协调器本来就只在 setup 时起，本片沿用；从 `desktop` 切到 `auto` 不重启的话，hello 会声明 `ui_tool_forward_v1` 但分发器仍是 `Unwired`，调用方拿到可重试的 `DESKTOP_NOT_READY`，不会误执行。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
