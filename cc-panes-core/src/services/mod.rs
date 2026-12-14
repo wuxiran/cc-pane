@@ -197,7 +197,9 @@ pub use mcp_config_service::{
 };
 pub use mcp_hub::McpHubService;
 pub use memory_service::MemoryService;
-pub use orchestration_lease_service::{LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick};
+pub use orchestration_lease_service::{
+    LeaseClock, LeaseHeartbeat, LeaseService, LeaseTick, TermHeartbeat,
+};
 pub use pi_rpc_service::{
     PiRpcCommandResponse, PiRpcEvent, PiRpcLaunchSpec, PiRpcService, PiRpcSessionPhase,
     PiRpcSessionSnapshot,

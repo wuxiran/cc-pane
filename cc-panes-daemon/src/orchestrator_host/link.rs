@@ -24,6 +24,8 @@ use super::election::DesktopView;
 struct DesktopConn {
     opened: Instant,
     hello_protocol: Option<u32>,
+    /// 发了 hello 但没声明 `host_coordination_v1`：它会无条件起自己的监听，按旧桌面算。
+    uncoordinated: bool,
 }
 
 pub struct HostLink {
@@ -64,6 +66,7 @@ impl HostLink {
             DesktopConn {
                 opened: Instant::now(),
                 hello_protocol: None,
+                uncoordinated: false,
             },
         );
         self.bump();
@@ -71,12 +74,15 @@ impl HostLink {
 
     /// 桌面发来 `uiProviderHello`（不管是否被接受为 UI 提供者：发 hello 就说明认识
     /// route B）。只认已登记的桌面连接。
-    pub fn hello(&self, conn_id: u64, orchestrator_protocol: u32) {
+    /// `coordinates` = hello 声明了 `host_coordination_v1`。没声明的立即按旧桌面算
+    /// （不必等 hello 超时）。
+    pub fn hello(&self, conn_id: u64, orchestrator_protocol: u32, coordinates: bool) {
         let mut desktops = self.desktops.lock();
         let Some(conn) = desktops.get_mut(&conn_id) else {
             return;
         };
         conn.hello_protocol = Some(orchestrator_protocol);
+        conn.uncoordinated = !coordinates;
         drop(desktops);
         self.bump();
     }
@@ -97,6 +103,10 @@ impl HostLink {
         let mut view = DesktopView::default();
         let mut next_deadline: Option<Instant> = None;
         for conn in self.desktops.lock().values() {
+            if conn.uncoordinated {
+                view.legacy += 1;
+                continue;
+            }
             match conn.hello_protocol {
                 Some(protocol) => {
                     view.newest_protocol =
@@ -149,8 +159,8 @@ mod tests {
         link.connection_opened(1, true);
         link.connection_opened(2, true);
         link.connection_opened(3, false);
-        link.hello(2, 1);
-        link.hello(3, 9); // web 连接：没登记，hello 不算
+        link.hello(2, 1, true);
+        link.hello(3, 9, true); // web 连接：没登记，hello 不算
         let now = Instant::now();
         let (view, deadline) = link.desktops(now, timeout);
         assert_eq!(view.awaiting_hello, 1);
@@ -170,13 +180,28 @@ mod tests {
         assert_eq!(deadline, None);
     }
 
+    /// S7 首版 / S8a 之前的桌面在 `auto` 下也发 hello，但会无条件起自己的监听：没声明
+    /// `host_coordination_v1` 的 hello 立即按旧桌面算，不等超时。
+    #[test]
+    fn a_hello_without_host_coordination_counts_as_a_legacy_desktop() {
+        let link = HostLink::default();
+        let timeout = Duration::from_secs(5);
+        link.connection_opened(1, true);
+        link.hello(1, 9, false);
+        let (view, deadline) = link.desktops(Instant::now(), timeout);
+        assert_eq!(view.legacy, 1);
+        assert_eq!(view.awaiting_hello, 0);
+        assert_eq!(view.newest_protocol, None, "its protocol is not a vote");
+        assert_eq!(deadline, None);
+    }
+
     #[test]
     fn changes_bump_the_generation() {
         let link = HostLink::default();
         let rx = link.subscribe();
         let before = *rx.borrow();
         link.connection_opened(7, true);
-        link.hello(7, 1);
+        link.hello(7, 1, true);
         link.request_handover();
         link.connection_closed(7);
         assert_eq!(*rx.borrow(), before + 4);

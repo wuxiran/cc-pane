@@ -143,6 +143,22 @@ impl LeaseService {
         self.repo.holds(fence)
     }
 
+    /// Renew exactly `fence` (no cache, no re-acquire). `Ok(false)` = that term is over.
+    /// Route B hosts (S8) use this through [`TermHeartbeat`]: a term that lost its lease
+    /// must end, never silently continue under a newer epoch.
+    pub fn renew_fence(&self, fence: &LeaseFence) -> AppResult<bool> {
+        self.repo.heartbeat(&self.name, fence, &*self.clock)
+    }
+
+    /// Release exactly `fence` (clean = drained). `Ok(false)` = it was not ours any more.
+    pub fn release_fence(&self, fence: &LeaseFence, clean: bool) -> AppResult<bool> {
+        if clean {
+            self.repo.release(&self.name, fence, &*self.clock)
+        } else {
+            self.repo.release_unclean(&self.name, fence, &*self.clock)
+        }
+    }
+
     /// One heartbeat period: renew if holding, otherwise (or if just lost) try to acquire.
     pub fn tick(&self) -> AppResult<LeaseTick> {
         let lost = match self.fence() {
@@ -278,6 +294,96 @@ impl LeaseHeartbeat {
         let _ = self.task.await;
         let service = self.service;
         tokio::task::spawn_blocking(move || release(&service))
+            .await
+            .map_err(|error| AppError::from(format!("lease release task failed: {error}")))?
+    }
+}
+
+/// Renew-only heartbeat for one hosting **term** (route B S8, docs/123 §5.2).
+///
+/// Unlike [`LeaseHeartbeat`] (S1's desktop default, which re-acquires after a loss and
+/// keeps going under whatever epoch it gets), a term heartbeat renews exactly the fence
+/// it was given. The first renewal that does not succeed — taken over, released, or an
+/// error (cannot tell, fail closed) — ends the term: [`Self::lost`] flips to `true` and
+/// the loop stops. Release is always against the captured fence, so a term can never
+/// hand over a later epoch it did not drain.
+pub struct TermHeartbeat {
+    service: Arc<LeaseService>,
+    fence: LeaseFence,
+    stop: watch::Sender<bool>,
+    lost: watch::Receiver<bool>,
+    task: JoinHandle<()>,
+}
+
+impl TermHeartbeat {
+    /// Start renewing `fence` every `period` (first renewal one period from now:
+    /// the grant itself just wrote the heartbeat). Needs a tokio runtime.
+    pub fn spawn(
+        service: Arc<LeaseService>,
+        fence: LeaseFence,
+        period: std::time::Duration,
+    ) -> Self {
+        let (stop, mut stop_rx) = watch::channel(false);
+        let (lost_tx, lost) = watch::channel(false);
+        let ticking = service.clone();
+        let renewing = fence.clone();
+        let task = tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop_rx.changed() => break,
+                    _ = interval.tick() => {}
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
+                let service = ticking.clone();
+                let fence = renewing.clone();
+                let renewed = tokio::task::spawn_blocking(move || service.renew_fence(&fence))
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(AppError::from(format!("lease renew task failed: {error}")))
+                    });
+                match renewed {
+                    Ok(true) => debug!(epoch = renewing.epoch, "[lease] term heartbeat"),
+                    other => {
+                        warn!(epoch = renewing.epoch, result = ?other,
+                            "[lease] term lease not renewed; the term is over");
+                        let _ = lost_tx.send(true);
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            service,
+            fence,
+            stop,
+            lost,
+            task,
+        }
+    }
+
+    pub fn fence(&self) -> &LeaseFence {
+        &self.fence
+    }
+
+    /// `true` once a renewal failed. Never goes back to `false`.
+    pub fn lost(&self) -> watch::Receiver<bool> {
+        self.lost.clone()
+    }
+
+    /// Stop renewing (waits for an in-flight renewal), then release the captured fence.
+    /// `Ok(false)` = it was not ours any more.
+    pub async fn stop_and_release(self, clean: bool) -> AppResult<bool> {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+        let service = self.service;
+        let fence = self.fence;
+        tokio::task::spawn_blocking(move || service.release_fence(&fence, clean))
             .await
             .map_err(|error| AppError::from(format!("lease release task failed: {error}")))?
     }

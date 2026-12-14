@@ -202,6 +202,9 @@ struct FakeWorld {
     hint: Mutex<DaemonHint>,
     acquire_ok: Mutex<bool>,
     acquires: AtomicUsize,
+    abandoned: AtomicUsize,
+    /// 申请时执行的动作（模拟申请期间到达的取消）。
+    on_acquire: Mutex<Option<PollAction>>,
     polls: AtomicUsize,
     /// 第 n 次看租约时执行的动作（模拟 daemon 退出等）。
     on_poll: Mutex<Option<(usize, PollAction)>>,
@@ -214,6 +217,8 @@ impl FakeWorld {
             hint: Mutex::new(hint),
             acquire_ok: Mutex::new(true),
             acquires: AtomicUsize::new(0),
+            abandoned: AtomicUsize::new(0),
+            on_acquire: Mutex::new(None),
             polls: AtomicUsize::new(0),
             on_poll: Mutex::new(None),
         }
@@ -236,9 +241,18 @@ impl HostWorld for FakeWorld {
     fn daemon_hint(&self) -> DaemonHint {
         *self.hint.lock()
     }
-    fn acquire(&self) -> bool {
+    fn acquire(&self) -> Option<LeaseFence> {
         self.acquires.fetch_add(1, Ordering::SeqCst);
-        *self.acquire_ok.lock()
+        if let Some(action) = self.on_acquire.lock().take() {
+            action(self);
+        }
+        self.acquire_ok.lock().then(|| LeaseFence {
+            epoch: 4,
+            owner_id: "app-me".to_string(),
+        })
+    }
+    fn abandon(&self, _fence: &LeaseFence) {
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -247,8 +261,9 @@ fn without_a_daemon_host_the_desktop_starts_at_once() {
     let world = FakeWorld::new(Some(row(None, Utc::now())), DaemonHint::Absent);
     let (_tx, rx) = mpsc::channel();
     let started = AtomicUsize::new(0);
-    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, || {
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
         started.fetch_add(1, Ordering::SeqCst);
+        true
     });
     assert_eq!(exit, CoordinatorExit::Started);
     assert_eq!(started.load(Ordering::SeqCst), 1);
@@ -271,8 +286,9 @@ fn the_desktop_waits_while_the_daemon_hosts_and_takes_over_when_it_goes_away() {
     ));
     let (_tx, rx) = mpsc::channel();
     let started = AtomicUsize::new(0);
-    let exit = run(&world, &rx, Duration::from_millis(5), DEFER_WINDOW, || {
+    let exit = run(&world, &rx, Duration::from_millis(5), DEFER_WINDOW, |_| {
         started.fetch_add(1, Ordering::SeqCst);
+        true
     });
     assert_eq!(exit, CoordinatorExit::Started);
     assert_eq!(world.polls.load(Ordering::SeqCst), 3);
@@ -293,8 +309,9 @@ fn a_refused_acquire_never_starts_the_listener() {
     ));
     let (_tx, rx) = mpsc::channel();
     let started = AtomicUsize::new(0);
-    let exit = run(&world, &rx, Duration::from_millis(5), DEFER_WINDOW, || {
+    let exit = run(&world, &rx, Duration::from_millis(5), DEFER_WINDOW, |_| {
         started.fetch_add(1, Ordering::SeqCst);
+        true
     });
     assert_eq!(exit, CoordinatorExit::Started);
     assert_eq!(world.acquires.load(Ordering::SeqCst), 4);
@@ -309,14 +326,14 @@ fn cancel_stops_a_waiting_coordinator_without_starting() {
     );
     let (tx, rx) = mpsc::channel();
     tx.send(()).unwrap();
-    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, || {
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
         panic!("must not start")
     });
     assert_eq!(exit, CoordinatorExit::Cancelled);
     // A dropped handle cancels too.
     let (tx, rx) = mpsc::channel::<()>();
     drop(tx);
-    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, || {
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
         panic!("must not start")
     });
     assert_eq!(exit, CoordinatorExit::Cancelled);
@@ -328,7 +345,7 @@ fn an_eligible_daemon_that_never_takes_the_lease_is_overtaken_after_the_window()
     let (_tx, rx) = mpsc::channel();
     let window = Duration::from_millis(60);
     let begun = Instant::now();
-    let exit = run(&world, &rx, Duration::from_millis(5), window, || {});
+    let exit = run(&world, &rx, Duration::from_millis(5), window, |_| true);
     assert_eq!(exit, CoordinatorExit::Started);
     assert!(begun.elapsed() >= window, "waited the defer window first");
     assert!(world.polls.load(Ordering::SeqCst) > 1);
@@ -412,7 +429,7 @@ fn real_lease_handover_from_a_daemon_host_to_the_desktop() {
         &rx,
         Duration::from_millis(5),
         DEFER_WINDOW,
-        || {},
+        |_| true,
     );
     releaser.join().unwrap();
     assert_eq!(exit, CoordinatorExit::Started);
@@ -444,7 +461,223 @@ impl HostWorld for CountingWorld {
     fn daemon_hint(&self) -> DaemonHint {
         self.inner.daemon_hint()
     }
-    fn acquire(&self) -> bool {
+    fn acquire(&self) -> Option<LeaseFence> {
         self.inner.acquire()
     }
+    fn abandon(&self, fence: &LeaseFence) {
+        self.inner.abandon(fence)
+    }
+}
+
+// ---- 取消与启动的竞态（must-fix 4） ----
+
+/// 取消在读租约 / 查 daemon 状态时到达：申请之前就停，不申请、不起。
+#[test]
+fn a_cancel_that_arrives_during_a_status_read_stops_before_acquiring() {
+    let world = FakeWorld::new(Some(row(None, Utc::now())), DaemonHint::Absent);
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(Some(tx));
+    *world.on_poll.lock() = Some((
+        1,
+        Box::new(move |_: &FakeWorld| {
+            let _ = tx.lock().take().expect("sender").send(());
+        }),
+    ));
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
+        panic!("must not start")
+    });
+    assert_eq!(exit, CoordinatorExit::Cancelled);
+    assert_eq!(world.acquires.load(Ordering::SeqCst), 0);
+}
+
+/// 取消在申请期间到达：拿到的租约 unclean 交还，不起。
+#[test]
+fn a_cancel_that_arrives_during_the_acquire_hands_the_lease_back() {
+    let world = FakeWorld::new(Some(row(None, Utc::now())), DaemonHint::Absent);
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(Some(tx));
+    *world.on_acquire.lock() = Some(Box::new(move |_: &FakeWorld| {
+        let _ = tx.lock().take().expect("sender").send(());
+    }));
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
+        panic!("must not start")
+    });
+    assert_eq!(exit, CoordinatorExit::Cancelled);
+    assert_eq!(world.acquires.load(Ordering::SeqCst), 1);
+    assert_eq!(world.abandoned.load(Ordering::SeqCst), 1);
+}
+
+/// `start` 在关停锁下发现已在关停（返回 false）：同样交还租约。
+#[test]
+fn a_start_refused_by_shutdown_hands_the_lease_back() {
+    let world = FakeWorld::new(Some(row(None, Utc::now())), DaemonHint::Absent);
+    let (_tx, rx) = mpsc::channel();
+    let exit = run(&world, &rx, Duration::from_secs(60), DEFER_WINDOW, |_| {
+        false
+    });
+    assert_eq!(exit, CoordinatorExit::Cancelled);
+    assert_eq!(world.abandoned.load(Ordering::SeqCst), 1);
+}
+
+/// 起 `start()` 时交出去的就是申请到的那个 fence。
+#[test]
+fn start_receives_the_acquired_fence() {
+    let world = FakeWorld::new(Some(row(None, Utc::now())), DaemonHint::Absent);
+    let (_tx, rx) = mpsc::channel();
+    let seen = Mutex::new(None);
+    let exit = run(
+        &world,
+        &rx,
+        Duration::from_secs(60),
+        DEFER_WINDOW,
+        |fence| {
+            *seen.lock() = Some(fence);
+            true
+        },
+    );
+    assert_eq!(exit, CoordinatorExit::Started);
+    assert_eq!(seen.lock().as_ref().map(|fence| fence.epoch), Some(4));
+}
+
+// ---- auto 任期的守卫（must-fix 1） ----
+
+fn real_term(dir: &tempfile::TempDir) -> (DesktopHostTerm, Arc<Database>) {
+    let db = Arc::new(Database::new(dir.path().join("data.db")).unwrap());
+    let service = Arc::new(LeaseService::new(
+        LeaseRepository::new(db.clone()),
+        LeaseOwner {
+            id: "app-desktop".to_string(),
+            kind: LeaseOwnerKind::Desktop,
+            pid: 9,
+            started_at: 10,
+            protocol: 1,
+        },
+    ));
+    let AcquireOutcome::Acquired(grant) = service.acquire().unwrap() else {
+        panic!("acquire");
+    };
+    (
+        DesktopHostTerm {
+            service,
+            fence: grant.fence,
+        },
+        db,
+    )
+}
+
+fn steal(db: &Database) {
+    db.connection()
+        .unwrap()
+        .execute(
+            "UPDATE orchestration_leases SET owner_id = 'daemon-x', epoch = epoch + 1
+             WHERE name = 'orchestration'",
+            [],
+        )
+        .unwrap();
+}
+
+/// 发布前 / 起驱动器前的核对查的是数据库：被接管就不放行；默认路径（无任期）恒放行。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_term_guard_checks_the_database_and_passes_the_default_path() {
+    assert!(term_still_ours(None, "publication").await);
+    let dir = tempfile::tempdir().unwrap();
+    let (term, db) = real_term(&dir);
+    assert!(term_still_ours(Some(&term), "publication").await);
+    steal(&db);
+    // 服务里缓存的 fence 还是旧的——核对不能信缓存。
+    assert_eq!(term.service.fence(), Some(term.fence.clone()));
+    assert!(!term_still_ours(Some(&term), "publication").await);
+    assert!(!term_still_ours(Some(&term), "the workflow driver").await);
+}
+
+/// 续租失败：先 abort 驱动器（`on_lost`），停止信号随即触发；默认路径只等应用关停。
+#[tokio::test]
+async fn losing_the_term_stops_the_server_and_the_driver() {
+    let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
+    let driver_aborted = Arc::new(AtomicUsize::new(0));
+    let aborted = driver_aborted.clone();
+    let signal = tokio::spawn(shutdown_or_lost(
+        std::future::pending::<()>(),
+        Some(lost_rx),
+        move || {
+            aborted.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+    lost_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), signal)
+        .await
+        .expect("the server is told to stop")
+        .unwrap();
+    assert_eq!(driver_aborted.load(Ordering::SeqCst), 1);
+
+    // 默认路径：没有任期，只有应用关停能停。
+    let default_path = tokio::spawn(shutdown_or_lost(std::future::pending::<()>(), None, || {
+        panic!("no term, nothing to lose")
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), default_path)
+            .await
+            .is_err(),
+        "without a term only the application shutdown stops the server"
+    );
+}
+
+/// 任期结束时只交还本任期的 fence；已被接管就什么也不改。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_lost_term_does_not_touch_the_new_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (term, db) = real_term(&dir);
+    let heartbeat = spawn_term_heartbeat(Some(&term));
+    steal(&db);
+    end_term(heartbeat).await;
+    let row = LeaseRepository::new(db)
+        .read(ORCHESTRATION_LEASE_NAME)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.owner_id.as_deref(), Some("daemon-x"));
+    assert_eq!(row.epoch, term.fence.epoch + 1);
+}
+
+// ---- OrchestratorService：关停与协调器启动互斥 ----
+
+fn service_in(dir: &tempfile::TempDir) -> crate::services::OrchestratorService {
+    let paths = crate::utils::AppPaths::new(Some(dir.path().to_string_lossy().to_string()));
+    crate::services::OrchestratorService::new(&paths)
+}
+
+#[test]
+fn after_shutdown_the_coordinator_can_neither_register_nor_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_in(&dir);
+    let (term, _db) = real_term(&dir);
+    service.shutdown();
+    let (handle, cancelled) = channel();
+    assert!(!service.register_host_coordinator(handle));
+    assert!(
+        cancelled.try_recv().is_ok(),
+        "a late handle is cancelled at once"
+    );
+    let started = AtomicUsize::new(0);
+    assert!(!service.start_host_term(term, || {
+        started.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn shutdown_cancels_a_registered_coordinator_and_takes_the_pending_term_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_in(&dir);
+    let (term, _db) = real_term(&dir);
+    let (handle, cancelled) = channel();
+    assert!(service.register_host_coordinator(handle));
+    assert!(cancelled.try_recv().is_err());
+    // start 在锁下拿到任期；start() 里 take_host_term 取到同一个 fence。
+    let mut taken = None;
+    assert!(service.start_host_term(term.clone(), || {
+        taken = service.take_host_term().map(|term| term.fence);
+    }));
+    assert_eq!(taken, Some(term.fence));
+    service.shutdown();
+    assert!(cancelled.try_recv().is_ok());
 }

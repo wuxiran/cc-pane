@@ -71,10 +71,13 @@ impl OrchestratorSettings {
     /// 生效的宿主开关（docs/123 §8 S8 行）：合法的环境变量 `CC_PANES_ORCHESTRATOR_HOST`
     /// 覆盖设置 `orchestrator.host`；桌面和 daemon 用同一个规则。
     pub fn effective_host_mode(&self) -> OrchestratorHostMode {
-        resolve_orchestrator_host_mode(
-            &self.host,
-            std::env::var(ORCHESTRATOR_HOST_ENV).ok().as_deref(),
-        )
+        self.host_mode_with_env(std::env::var(ORCHESTRATOR_HOST_ENV).ok().as_deref())
+    }
+
+    /// [`Self::effective_host_mode`] 的纯函数版本：环境变量的值由调用方给（测试不受
+    /// 进程环境影响）。
+    pub fn host_mode_with_env(&self, env: Option<&str>) -> OrchestratorHostMode {
+        resolve_orchestrator_host_mode(&self.host, env)
     }
 }
 
@@ -131,7 +134,10 @@ mod tests {
         assert!(!parsed.follow_agent_launch);
         assert!(!parsed.lease_enforce);
         assert_eq!(parsed.host, "desktop");
-        assert!(parsed.desktop_is_host());
+        assert_eq!(
+            parsed.host_mode_with_env(None),
+            OrchestratorHostMode::Desktop
+        );
     }
 
     #[test]
@@ -147,10 +153,17 @@ mod tests {
 
     #[test]
     fn orchestrator_host_round_trips_and_invalid_values_fall_back_to_desktop() {
-        assert!(OrchestratorSettings::default().desktop_is_host());
+        assert_eq!(
+            OrchestratorSettings::default().host_mode_with_env(None),
+            OrchestratorHostMode::Desktop
+        );
 
         let auto: OrchestratorSettings = serde_json::from_str(r#"{"host":"auto"}"#).unwrap();
-        assert!(!auto.desktop_is_host());
+        assert_eq!(auto.host_mode_with_env(None), OrchestratorHostMode::Auto);
+        assert_eq!(
+            auto.host_mode_with_env(Some("desktop")),
+            OrchestratorHostMode::Desktop
+        );
         assert!(serde_json::to_string(&auto)
             .unwrap()
             .contains(r#""host":"auto""#));

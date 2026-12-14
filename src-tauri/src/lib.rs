@@ -846,22 +846,32 @@ fn coordinate_orchestrator_host(app: &tauri::AppHandle) {
                 .map(|client| client.status().map_err(|error| error.to_string()))
         }),
     };
+    let lease = world.lease.clone();
     let starter = {
         let app = app.clone();
         let orch_svc = orch_svc.clone();
-        move || {
-            orch_svc.adopt_manifest_token(&data_dir);
-            start_desktop_orchestrator(&app);
+        move |fence| {
+            let term = host_coordinator::DesktopHostTerm {
+                service: lease,
+                fence,
+            };
+            // 与 shutdown() 互斥：关停之后不会再起。
+            orch_svc.start_host_term(term, || {
+                orch_svc.adopt_manifest_token(&data_dir);
+                start_desktop_orchestrator(&app);
+            })
         }
     };
     info!("[orchestrator] orchestrator.host = auto: coordinating the host role with the daemon");
-    match host_coordinator::spawn(Box::new(world), Box::new(starter)) {
-        Ok(handle) => orch_svc.set_host_coordinator(handle),
-        Err(error) => {
-            // 起不了协调线程：退回桌面默认行为（立即起），不让编排面消失。
-            error!("[orchestrator] host coordinator could not start ({error}); starting directly");
-            start_desktop_orchestrator(app);
-        }
+    // 句柄先登记、线程后起：关停与协调器启动之间没有空档。
+    let (handle, cancelled) = host_coordinator::channel();
+    if !orch_svc.register_host_coordinator(handle) {
+        info!("[orchestrator] shutting down; host coordinator not started");
+        return;
+    }
+    if let Err(error) = host_coordinator::spawn(cancelled, Box::new(world), Box::new(starter)) {
+        // fail closed：没有协调器就不知道租约归谁，不起编排监听（daemon 或下次启动接手）。
+        error!("[orchestrator] host coordinator could not start ({error}); not starting the orchestrator listener");
     }
 }
 
@@ -2756,11 +2766,10 @@ pub fn run() {
             app.manage(daemon_control_link.clone());
 
             // ---- terminal daemon lifecycle（设置开关或 env 覆盖）----
-            let daemon_enabled_by_settings = app
-                .state::<Arc<SettingsService>>()
-                .get_settings()
-                .terminal
-                .daemon_enabled;
+            let boot_settings = app.state::<Arc<SettingsService>>().get_settings();
+            let daemon_enabled_by_settings = boot_settings.terminal.daemon_enabled;
+            // route B S8a：拉起 daemon 时的宿主参数取自这份启动快照（默认 `desktop` 为空）。
+            TerminalDaemonLifecycle::snapshot_orchestrator_host_args(&boot_settings.orchestrator);
             if TerminalDaemonLifecycle::enabled_from_env() || daemon_enabled_by_settings {
                 let backend_state = app.state::<Arc<TerminalBackendState>>();
                 if backend_state.kind() != TerminalBackendKind::Daemon {

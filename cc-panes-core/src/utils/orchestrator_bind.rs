@@ -107,6 +107,23 @@ pub fn decide_bind(
     }
 }
 
+/// WSL 使用信号的启动历史一半只看最近这么多次启动（桌面与 daemon 宿主同一条规则）。
+pub const WSL_SIGNAL_RECENT_LAUNCHES: usize = 500;
+
+/// 最近 [`WSL_SIGNAL_RECENT_LAUNCHES`] 次启动的 `runtime_kind`，新的在前（与
+/// `LaunchHistoryRepository::list` 同序）。daemon 宿主经 follower 只读执行它。
+pub const RECENT_LAUNCH_RUNTIME_KINDS_SQL: &str =
+    "SELECT runtime_kind FROM launch_history ORDER BY launched_at DESC LIMIT ?1";
+
+/// 启动历史一半的判定：最近的启动里有没有 WSL 运行时。调用方只传最近
+/// [`WSL_SIGNAL_RECENT_LAUNCHES`] 条，这里再截一次，规则不随调用方漂移。
+pub fn recent_launches_signal_wsl<'a>(runtime_kinds: impl IntoIterator<Item = &'a str>) -> bool {
+    runtime_kinds
+        .into_iter()
+        .take(WSL_SIGNAL_RECENT_LAUNCHES)
+        .any(|kind| kind == "wsl")
+}
+
 /// WSL 使用信号的工作空间一半：任一工作空间默认 WSL、配了 WSL、CLI 默认 WSL，或有项目带
 /// WSL 远端路径，返回 `workspace '<名字>'`。
 pub fn workspace_wsl_signal(workspaces: &[Workspace]) -> Option<String> {
@@ -130,4 +147,19 @@ pub fn workspace_wsl_signal(workspaces: &[Workspace]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_recent_launch_window_counts() {
+        let mut kinds = vec!["local"; WSL_SIGNAL_RECENT_LAUNCHES];
+        assert!(!recent_launches_signal_wsl(kinds.iter().copied()));
+        kinds.push("wsl"); // the 501st most recent launch
+        assert!(!recent_launches_signal_wsl(kinds.iter().copied()));
+        kinds[WSL_SIGNAL_RECENT_LAUNCHES - 1] = "wsl";
+        assert!(recent_launches_signal_wsl(kinds.iter().copied()));
+    }
 }

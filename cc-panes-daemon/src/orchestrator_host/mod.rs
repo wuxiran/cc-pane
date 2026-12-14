@@ -181,21 +181,55 @@ pub struct HostContext {
     pub pid: u32,
 }
 
-/// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。
+/// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。重读失败时
+/// **不沿用**内存里之前的 `auto`（见 [`host_mode_after_reload`]）。
 fn settings_host_mode(settings: Arc<SettingsService>) -> HostModeSource {
-    let last_reload: Mutex<Option<Instant>> = Mutex::new(None);
+    let state: Mutex<(Option<Instant>, OrchestratorHostMode)> =
+        Mutex::new((None, OrchestratorHostMode::Desktop));
     Arc::new(move || {
+        let mut state = state.lock();
+        if state
+            .0
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
         {
-            let mut last = last_reload.lock();
-            if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
-                if let Err(error) = settings.reload_from_disk() {
-                    warn!(%error, "[orchestrator-host] settings reload failed; keeping the previous value");
-                }
-                *last = Some(Instant::now());
+            let reloaded = settings.reload_from_disk();
+            if let Err(error) = &reloaded {
+                warn!(%error, "[orchestrator-host] settings reload failed; not hosting until it reads again");
             }
+            let file_exists = settings.config_path().is_file();
+            let env =
+                std::env::var(cc_panes_core::models::orchestrator_settings::ORCHESTRATOR_HOST_ENV)
+                    .ok();
+            state.1 = host_mode_after_reload(
+                reloaded.is_ok(),
+                file_exists,
+                &settings.get_settings().orchestrator,
+                env.as_deref(),
+            );
+            state.0 = Some(Instant::now());
         }
-        settings.get_settings().orchestrator.effective_host_mode()
+        state.1
     })
+}
+
+/// 重读之后的开关：
+/// - 读到了 → 设置 + 环境变量覆盖；
+/// - 文件不存在 → 按默认设置（`desktop`）+ 环境变量覆盖（全新数据目录也能用环境变量开）；
+/// - 文件在但读不了 / 解析失败 → `desktop`：内存里残留的 `auto` 不能让 daemon 继续当宿主。
+fn host_mode_after_reload(
+    reloaded: bool,
+    file_exists: bool,
+    current: &cc_panes_core::models::orchestrator_settings::OrchestratorSettings,
+    env: Option<&str>,
+) -> OrchestratorHostMode {
+    if reloaded {
+        current.host_mode_with_env(env)
+    } else if !file_exists {
+        cc_panes_core::models::orchestrator_settings::OrchestratorSettings::default()
+            .host_mode_with_env(env)
+    } else {
+        OrchestratorHostMode::Desktop
+    }
 }
 
 /// 生产用的绑定地址：`auto` 按工作空间 + launch history 的 WSL 信号决定（§3.2 第 3 条，
@@ -296,4 +330,54 @@ pub fn start(
         return None;
     }
     Some(HostHandle { done })
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+    use cc_panes_core::models::orchestrator_settings::OrchestratorSettings;
+
+    fn auto() -> OrchestratorSettings {
+        OrchestratorSettings {
+            host: "auto".to_string(),
+            ..OrchestratorSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_reload_never_keeps_a_previous_auto() {
+        use OrchestratorHostMode::{Auto, Desktop};
+        assert_eq!(host_mode_after_reload(true, true, &auto(), None), Auto);
+        assert_eq!(
+            host_mode_after_reload(true, true, &auto(), Some("desktop")),
+            Desktop
+        );
+        // 文件在但读不了 / 解析失败：内存里的 auto（上次读到的）不算数，环境变量也不救。
+        assert_eq!(host_mode_after_reload(false, true, &auto(), None), Desktop);
+        assert_eq!(
+            host_mode_after_reload(false, true, &auto(), Some("auto")),
+            Desktop
+        );
+        // 文件不存在：按默认设置（desktop），环境变量可以显式打开。
+        assert_eq!(host_mode_after_reload(false, false, &auto(), None), Desktop);
+        assert_eq!(
+            host_mode_after_reload(false, false, &auto(), Some("auto")),
+            Auto
+        );
+    }
+
+    /// 真实 `SettingsService`：内存里是 `auto`，磁盘上的文件坏了 → 开关读成 `desktop`。
+    #[test]
+    fn a_corrupt_config_file_turns_hosting_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let settings = Arc::new(SettingsService::new_with_config_path(path.clone()));
+        let mut current = settings.get_settings();
+        current.orchestrator.host = "auto".to_string();
+        settings.update_settings(current).expect("save auto");
+        std::fs::write(&path, "this is [not toml").expect("corrupt");
+        assert_eq!(settings.get_settings().orchestrator.host, "auto");
+        let mode = settings_host_mode(settings.clone());
+        assert_eq!(mode(), OrchestratorHostMode::Desktop);
+    }
 }

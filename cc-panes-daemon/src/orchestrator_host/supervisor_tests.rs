@@ -46,12 +46,16 @@ fn test_timings() -> HostTimings {
     }
 }
 
+/// 系统分配的临时端口，**连同占位的监听一起**返回：端口在真正要用之前一直被占着，
+/// 别的测试（进程）拿不到它。用之前 [`Env::unreserve`]；之后的冲突由 supervisor 的绑定
+/// 重试兜住。
+fn reserve_port() -> (u16, std::net::TcpListener) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+    (listener.local_addr().expect("addr").port(), listener)
+}
+
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral")
-        .local_addr()
-        .expect("addr")
-        .port()
+    reserve_port().0
 }
 
 fn port_is_free(port: u16) -> bool {
@@ -64,6 +68,7 @@ struct Env {
     db_path: PathBuf,
     desktop_db: Arc<Database>,
     port: u16,
+    reservation: Mutex<Option<std::net::TcpListener>>,
 }
 
 impl Env {
@@ -72,12 +77,19 @@ impl Env {
         let db_path = dir.path().join("data.db");
         // 桌面打开即迁移（到 V53，租约种子行）。daemon 从不迁移。
         let desktop_db = Arc::new(Database::new(db_path.clone()).expect("desktop db"));
+        let (port, reservation) = reserve_port();
         Self {
             dir,
             db_path,
             desktop_db,
-            port: free_port(),
+            port,
+            reservation: Mutex::new(Some(reservation)),
         }
+    }
+
+    /// 放开占位，端口交给接下来要绑它的一方。
+    fn unreserve(&self) {
+        self.reservation.lock().take();
     }
 
     fn data_dir(&self) -> &Path {
@@ -133,6 +145,7 @@ fn spawn_on(
     timings: HostTimings,
     control: Arc<OrchestratorControl>,
 ) -> Running {
+    env.unreserve();
     let mode = Arc::new(Mutex::new(mode));
     let gate = InflightGate::new();
     let reading = mode.clone();
@@ -277,13 +290,27 @@ fn desktop_connection(control: &OrchestratorControl) -> (ControlConnection, Dire
 }
 
 fn hello(control: &OrchestratorControl, conn: &ControlConnection, orchestrator_protocol: u32) {
+    hello_with(control, conn, orchestrator_protocol, true);
+}
+
+/// `coordinates = false`：S7 首版 / S8a 之前的桌面（发 hello，但会无条件起自己的监听）。
+fn hello_with(
+    control: &OrchestratorControl,
+    conn: &ControlConnection,
+    orchestrator_protocol: u32,
+    coordinates: bool,
+) {
+    let mut capabilities = vec![
+        "ui_provider_v1".to_string(),
+        cc_panes_api::control::capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+    ];
+    if coordinates {
+        capabilities.push(cc_panes_api::control::capabilities::HOST_COORDINATION_V1.to_string());
+    }
     let text = ControlUplink::UiProviderHello(UiProviderHello {
         protocol: 1,
         instance_id: format!("app-test-{}", conn.conn_id),
-        capabilities: vec![
-            "ui_provider_v1".to_string(),
-            cc_panes_api::control::capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
-        ],
+        capabilities,
         orchestrator_protocol,
         app_version: "test".to_string(),
         bridge_endpoint: None,
@@ -717,6 +744,31 @@ async fn a_legacy_desktop_makes_the_daemon_yield_until_it_disconnects() {
     assert!(!env.lease_row().released_clean);
 }
 
+/// 发了 hello 却没声明 `host_coordination_v1` 的桌面会无条件起自己的监听：daemon 立即
+/// 按旧桌面让出（不等 hello 超时），它断开前不再申请。
+#[tokio::test]
+async fn a_desktop_that_does_not_coordinate_is_yielded_to_like_a_legacy_one() {
+    let env = Env::new();
+    let timings = HostTimings {
+        hello_timeout: Duration::from_secs(3600),
+        ..test_timings()
+    };
+    let mut running = spawn_with(&env, OrchestratorHostMode::Auto, timings);
+    let (_, port) = wait_hosting(&mut running.status).await;
+    let (old, _rx) = desktop_connection(&running.control);
+    hello_with(&running.control, &old, 1, false);
+    let snapshot = until(&mut running.status, "yield", |s| s.terms.len() == 1).await;
+    assert_eq!(
+        snapshot.terms[0].ending,
+        TermEnding::Yielded("legacyDesktop".into())
+    );
+    assert!(port_is_free(port));
+    never_hosts_within(&mut running.status, Duration::from_millis(300)).await;
+    running.control.connection_closed(&old);
+    wait_hosting(&mut running.status).await;
+    stop(running).await;
+}
+
 /// manifest 显示别的进程（例如不认识租约的旧桌面）正在当宿主且身份探活通过：不去抢。
 #[tokio::test]
 async fn a_live_foreign_manifest_is_respected() {
@@ -726,6 +778,7 @@ async fn a_live_foreign_manifest_is_respected() {
         pid: 999_999,
         started_at: 123,
     };
+    env.unreserve();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", env.port))
         .await
         .expect("foreign bind");
@@ -787,26 +840,47 @@ async fn the_lease_is_the_arbiter_and_no_lease_means_no_port() {
     stop(running).await;
 }
 
+const DESKTOP_HOST: super::manifest::HostIdentity = super::manifest::HostIdentity {
+    pid: 4242,
+    started_at: 7,
+};
+
 /// 桌面与 daemon 同时抢：每轮恰好一个宿主，端口只被赢家绑。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn desktop_and_daemon_racing_never_produce_two_hosts() {
     for round in 0..8 {
         let env = Env::new();
+        env.unreserve();
         let desktop = Arc::new(env.desktop_lease(&format!("app-race-{round}")));
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
         let desktop_side = {
             let desktop = desktop.clone();
             let barrier = barrier.clone();
             let port = env.port;
+            let data_dir = env.data_dir().to_path_buf();
             tokio::spawn(async move {
                 barrier.wait().await;
-                let won = tokio::task::spawn_blocking(move || {
-                    matches!(desktop.acquire(), Ok(AcquireOutcome::Acquired(_)))
+                // auto 模式桌面的顺序（host_coordinator + start() 的任期守卫）：申请租约 →
+                // 绑端口 → 对数据库核对 fence → 发布 manifest。真正的 Tauri `start()` 在 daemon
+                // 测试里起不来，这里按同样的顺序、同样的核心调用走一遍。
+                tokio::task::spawn_blocking(move || {
+                    let Ok(AcquireOutcome::Acquired(grant)) = desktop.acquire() else {
+                        return None;
+                    };
+                    let listener =
+                        std::net::TcpListener::bind(("127.0.0.1", port)).expect("winner binds");
+                    if !matches!(desktop.holds_fence(&grant.fence), Ok(true)) {
+                        return None;
+                    }
+                    super::manifest::publish(
+                        &data_dir,
+                        super::manifest::manifest_value(port, "desktop-token", "b", DESKTOP_HOST),
+                    )
+                    .expect("desktop publishes");
+                    Some(listener)
                 })
                 .await
-                .expect("desktop acquire");
-                // 桌面拿到租约才绑端口（auto 模式下的桌面顺序：租约 → 端口）。
-                won.then(|| std::net::TcpListener::bind(("127.0.0.1", port)).expect("winner binds"))
+                .expect("desktop side")
             })
         };
         barrier.wait().await;
@@ -827,6 +901,18 @@ async fn desktop_and_daemon_racing_never_produce_two_hosts() {
         assert_eq!(
             row.owner_kind.as_deref(),
             Some(if daemon_won { "daemon" } else { "desktop" })
+        );
+        // 只有赢家发布过 manifest。
+        let manifest = env.manifest().expect("the winner published");
+        let expected_pid = if daemon_won {
+            u64::from(std::process::id())
+        } else {
+            u64::from(DESKTOP_HOST.pid)
+        };
+        assert_eq!(
+            manifest["pid"].as_u64(),
+            Some(expected_pid),
+            "round {round}"
         );
         drop(desktop_listener);
         stop(running).await;
@@ -891,30 +977,157 @@ async fn a_handover_request_yields_and_holds_off_for_the_hold() {
     stop(running).await;
 }
 
-/// 租约被外人强行接管（例如时钟跳变后过期接管）：daemon 立即停服务，不排空、不释放别人的。
-#[tokio::test]
-async fn a_stolen_lease_stops_the_host_at_once() {
-    let env = Env::new();
-    let mut running = spawn(&env);
-    let (epoch, port) = wait_hosting(&mut running.status).await;
-    // 直接改行：模拟别的进程按过期规则接管（epoch + 1）。
+/// 模拟别的进程按过期规则接管（epoch + 1，心跳是现在）。
+fn steal(env: &Env, thief: &str) {
     env.desktop_db
         .connection()
         .expect("conn")
         .execute(
-            "UPDATE orchestration_leases SET owner_id = 'thief', owner_kind = 'desktop',
+            "UPDATE orchestration_leases SET owner_id = ?1, owner_kind = 'desktop',
                     epoch = epoch + 1, heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE name = 'orchestration'",
-            [],
+            [thief],
         )
         .expect("steal");
+}
+
+/// 租约被外人强行接管：daemon 不等心跳（这里心跳周期 1 小时），下一个周期对数据库核对
+/// fence 就停服务——不排空、不释放别人的。
+#[tokio::test]
+async fn a_stolen_lease_stops_the_host_within_a_poll_not_a_heartbeat() {
+    let env = Env::new();
+    let timings = HostTimings {
+        heartbeat: Duration::from_secs(3600),
+        ..test_timings()
+    };
+    let mut running = spawn_with(&env, OrchestratorHostMode::Auto, timings);
+    let (epoch, port) = wait_hosting(&mut running.status).await;
+    let token = orchestrator_manifest::read_active_endpoint(env.data_dir())
+        .expect("endpoint")
+        .1;
+    let stolen_at = std::time::Instant::now();
+    steal(&env, "thief");
     let snapshot = until(&mut running.status, "lease lost", |s| s.terms.len() == 1).await;
+    let reacted = stolen_at.elapsed();
     assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
+    assert!(!snapshot.terms[0].drained);
     assert_eq!(snapshot.terms[0].release, Release::NotOwned);
+    assert!(
+        reacted < Duration::from_secs(5),
+        "a DB fence check per poll (20 ms), not the 1 h heartbeat, ended the term: {reacted:?}"
+    );
+    // 停了就是停了：不再接请求（端口已关），manifest 已退役，租约仍是接管者的。
     assert!(port_is_free(port));
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err(),
+        "the listener is closed"
+    );
+    let _ = token;
+    assert_eq!(env.manifest().expect("manifest")["lifecycle"], "stopped");
     let row = env.lease_row();
     assert_eq!(row.owner_id.as_deref(), Some("thief"));
     assert_eq!(row.epoch, epoch + 1);
+    stop(running).await;
+}
+
+/// 接管者之后 unclean 释放：daemon 重新申请到的是**新任期**（更高的 epoch、继承 unclean），
+/// 关停时按新任期自己的状态释放——不会拿旧任期的 clean 继承去标记新 epoch（§5.2）。
+#[tokio::test]
+async fn after_a_takeover_the_next_term_carries_the_unclean_state() {
+    let env = Env::new();
+    let mut running = spawn(&env);
+    let (epoch, _) = wait_hosting(&mut running.status).await;
+    steal(&env, "thief");
+    until(&mut running.status, "lease lost", |s| s.terms.len() == 1).await;
+    let thief = cc_panes_core::models::orchestration_lease::LeaseFence {
+        epoch: epoch + 1,
+        owner_id: "thief".to_string(),
+    };
+    assert!(env
+        .desktop_lease("thief")
+        .release_fence(&thief, false)
+        .expect("thief exits"));
+    let snapshot = until(&mut running.status, "the term ended", |s| {
+        s.terms.len() == 1
+    })
+    .await;
+    assert!(
+        hosting(&snapshot).is_none(),
+        "an ended term is not reported as hosting"
+    );
+    assert!(!running.control.host_link().detail().host);
+    let (next_epoch, _) = wait_hosting(&mut running.status).await;
+    assert_eq!(next_epoch, epoch + 2);
+    let snapshot = stop(running).await;
+    assert_eq!(snapshot.terms.len(), 2);
+    assert!(
+        snapshot.terms[0].inherited_clean,
+        "the first term started from the clean seed"
+    );
+    let second = &snapshot.terms[1];
+    assert_eq!(second.epoch, epoch + 2);
+    assert!(!second.inherited_clean);
+    assert_eq!(second.release, Release::Unclean);
+    assert!(!env.lease_row().released_clean);
+}
+
+/// 绑定退避期间租约被接管：不等退避结束，任期立即结束，从不发布 manifest、从不开门。
+#[tokio::test]
+async fn losing_the_lease_during_bind_backoff_ends_the_term_before_publication() {
+    let env = Env::new();
+    env.unreserve();
+    let squatter = std::net::TcpListener::bind(("127.0.0.1", env.port)).expect("squat");
+    let timings = HostTimings {
+        bind_retry_delays: vec![Duration::from_secs(60); 4],
+        ..test_timings()
+    };
+    let mut running = spawn_with(&env, OrchestratorHostMode::Auto, timings);
+    until(&mut running.status, "first bind attempt failed", |s| {
+        s.phase == HostPhase::Binding { attempt: 1 }
+    })
+    .await;
+    steal(&env, "thief");
+    drop(squatter);
+    // 60 s 的退避里：续租（100 ms）失败就结束，不会熬到下一次绑定。
+    let snapshot = until(&mut running.status, "term ended", |s| s.terms.len() == 1).await;
+    assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
+    assert_eq!(snapshot.terms[0].release, Release::NotOwned);
+    assert!(env.manifest().is_none(), "a lost term never publishes");
+    assert!(port_is_free(env.port), "and never binds");
+    assert_eq!(env.lease_row().owner_id.as_deref(), Some("thief"));
+    stop(running).await;
+}
+
+/// 绑定退避期间来了交接请求（或开关被切走）：立即重判、让出，不发布。
+#[tokio::test]
+async fn a_handover_during_bind_backoff_ends_the_term_before_publication() {
+    let env = Env::new();
+    env.unreserve();
+    let squatter = std::net::TcpListener::bind(("127.0.0.1", env.port)).expect("squat");
+    let timings = HostTimings {
+        bind_retry_delays: vec![Duration::from_secs(60); 4],
+        heartbeat: Duration::from_secs(3600),
+        handover_hold: Duration::from_secs(60),
+        ..test_timings()
+    };
+    let mut running = spawn_with(&env, OrchestratorHostMode::Auto, timings);
+    until(&mut running.status, "first bind attempt failed", |s| {
+        s.phase == HostPhase::Binding { attempt: 1 }
+    })
+    .await;
+    drop(squatter);
+    running.control.host_link().request_handover();
+    let snapshot = until(&mut running.status, "term ended", |s| s.terms.len() == 1).await;
+    assert_eq!(
+        snapshot.terms[0].ending,
+        TermEnding::Yielded("handoverRequested".into())
+    );
+    assert_eq!(snapshot.terms[0].release, Release::Clean);
+    assert!(env.manifest().is_none());
+    assert!(port_is_free(env.port));
+    assert!(env.lease_row().owner_id.is_none());
     stop(running).await;
 }
 
@@ -922,6 +1135,7 @@ async fn a_stolen_lease_stops_the_host_at_once() {
 #[tokio::test]
 async fn bind_failure_releases_the_lease() {
     let env = Env::new();
+    env.unreserve();
     let squatter = std::net::TcpListener::bind(("127.0.0.1", env.port)).expect("squat");
     let mut running = spawn(&env);
     let snapshot = until(&mut running.status, "bind failure", |s| !s.terms.is_empty()).await;

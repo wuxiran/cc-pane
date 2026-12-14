@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use cc_panes_api::control::{HostRole, OrchestratorHostState};
 use cc_panes_core::models::orchestration_lease::{
-    AcquireOutcome, LeaseGrant, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
+    AcquireOutcome, LeaseFence, LeaseGrant, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
 };
 use cc_panes_core::models::orchestrator_settings::OrchestratorHostMode;
-use cc_panes_core::services::{DaemonOrchestratorStatus, LeaseHeartbeat, LeaseService};
+use cc_panes_core::services::{DaemonOrchestratorStatus, LeaseService, TermHeartbeat};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -322,6 +322,10 @@ impl Supervisor {
                     None => Next::Cooldown(self.ctx.timings.poll),
                     Some(report) => {
                         let ending = report.ending.clone();
+                        // 任期已结束：状态立刻离开 hosting / draining（桌面据此判断）。
+                        if ending != TermEnding::BindFailed {
+                            self.set_phase(HostPhase::Standby("cooldown".to_string()));
+                        }
                         self.status
                             .send_modify(|snapshot| snapshot.terms.push(report));
                         match ending {
@@ -389,8 +393,12 @@ impl Supervisor {
             took_over_expired = grant.took_over_expired,
             "[orchestrator-host] orchestration lease acquired"
         );
-        // 从这里起本任期持有租约：每条退出路径都要释放。
-        let heartbeat = LeaseHeartbeat::spawn_every(service.clone(), true, timings.heartbeat);
+        // 从这里起本任期持有租约：每条退出路径都要释放。只续这一个 fence（不重新申请）：
+        // 任何一次续租失败本任期就结束，释放也只针对这个 fence（§5.2）。
+        let heartbeat =
+            TermHeartbeat::spawn(service.clone(), grant.fence.clone(), timings.heartbeat);
+        let mut lost = heartbeat.lost();
+        let fence = grant.fence.clone();
         let mut report = TermReport {
             epoch,
             port: None,
@@ -410,6 +418,9 @@ impl Supervisor {
             .unwrap_or_else(|_| "0.0.0.0".to_string());
         let mut attempt = 0_u32;
         let bound = loop {
+            if let Err(ending) = self.recheck(&db, &service, &fence).await {
+                return Some(self.end_unserved(report, heartbeat, ending, None).await);
+            }
             attempt += 1;
             self.set_phase(HostPhase::Binding { attempt });
             match listener::bind(&bind_host, port) {
@@ -420,23 +431,27 @@ impl Supervisor {
                     else {
                         break None;
                     };
-                    if !wait_shutdown(shutdown, delay).await {
-                        report.ending = TermEnding::Shutdown;
-                        report.release = self.release(heartbeat, inherited_clean).await;
-                        return Some(report);
+                    // 退避期间：关停、租约丢失立即结束；连接 / 交接 / 开关变化立即重判。
+                    if let Err(ending) = self
+                        .backoff(&db, &service, &fence, delay, shutdown, changes, &mut lost)
+                        .await
+                    {
+                        return Some(self.end_unserved(report, heartbeat, ending, None).await);
                     }
                 }
             }
         };
         let Some(bound) = bound else {
             self.set_phase(HostPhase::BindFailed);
-            report.ending = TermEnding::BindFailed;
             // 没服务过任何请求：交出去的状态就是拿到时的状态。
-            report.release = self.release(heartbeat, inherited_clean).await;
-            return Some(report);
+            return Some(
+                self.end_unserved(report, heartbeat, TermEnding::BindFailed, None)
+                    .await,
+            );
         };
 
-        // manifest（§3.5）：先写 manifest，再 serve。
+        // manifest（§3.5）：先写 manifest，再 serve。写之前、开门之前各对数据库核对一次 fence
+        // 与资格：拿不准就不发布、不接请求。
         let data_dir = self.ctx.data_dir.clone();
         let token = {
             let data_dir = data_dir.clone();
@@ -446,6 +461,10 @@ impl Supervisor {
         };
         let actual_port = bound.local_addr().map(|addr| addr.port()).unwrap_or(port);
         report.port = Some(actual_port);
+        if let Err(ending) = self.recheck(&db, &service, &fence).await {
+            drop(bound);
+            return Some(self.end_unserved(report, heartbeat, ending, None).await);
+        }
         let value =
             manifest::manifest_value(actual_port, &token, &manifest::generate_token(), identity);
         let publish_dir = data_dir.clone();
@@ -456,9 +475,17 @@ impl Supervisor {
         if let Err(error) = published {
             warn!(%error, "[orchestrator-host] manifest publication failed");
             drop(bound);
-            report.ending = TermEnding::ManifestFailed;
-            report.release = self.release(heartbeat, inherited_clean).await;
-            return Some(report);
+            return Some(
+                self.end_unserved(report, heartbeat, TermEnding::ManifestFailed, None)
+                    .await,
+            );
+        }
+        if let Err(ending) = self.recheck(&db, &service, &fence).await {
+            drop(bound);
+            return Some(
+                self.end_unserved(report, heartbeat, ending, Some(identity))
+                    .await,
+            );
         }
         self.ctx.gate.open();
         let serving = match ServeHandle::spawn(
@@ -469,10 +496,10 @@ impl Supervisor {
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
-                self.retire(identity).await;
-                report.ending = TermEnding::ListenerDied;
-                report.release = self.release(heartbeat, inherited_clean).await;
-                return Some(report);
+                return Some(
+                    self.end_unserved(report, heartbeat, TermEnding::ListenerDied, Some(identity))
+                        .await,
+                );
             }
         };
         self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "ready");
@@ -483,9 +510,11 @@ impl Supervisor {
         });
         info!(epoch, port = actual_port, bind_host = %bind_host, "[orchestrator-host] daemon is the orchestration host");
 
-        // 当宿主：每个周期核对 fence 与选举。
+        // 当宿主：续租失败立即结束；每个周期对数据库核对 fence 与选举。
         let ending = self
-            .monitor(&db, &service, &grant, &serving, shutdown, changes)
+            .monitor(
+                &db, &service, &fence, &serving, shutdown, changes, &mut lost,
+            )
             .await;
         report.ending = ending.clone();
         if ending == TermEnding::LeaseLost {
@@ -520,49 +549,144 @@ impl Supervisor {
         Some(report)
     }
 
+    /// 还没开始服务就结束的任期：退役已发布的 manifest，按拿到时的状态释放
+    /// （租约丢了就 unclean——只会落空）。
+    async fn end_unserved(
+        &self,
+        mut report: TermReport,
+        heartbeat: TermHeartbeat,
+        ending: TermEnding,
+        published: Option<HostIdentity>,
+    ) -> TermReport {
+        if ending == TermEnding::BindFailed {
+            self.set_phase(HostPhase::BindFailed);
+        }
+        if let Some(identity) = published {
+            self.retire(identity).await;
+        }
+        let clean = report.inherited_clean && ending != TermEnding::LeaseLost;
+        report.drained = ending != TermEnding::LeaseLost;
+        report.ending = ending;
+        report.release = self.release(heartbeat, clean).await;
+        info!(epoch = report.epoch, ending = ?report.ending, release = ?report.release,
+            "[orchestrator-host] term ended before serving");
+        report
+    }
+
+    /// 对**数据库**核对本任期的 fence，再核对资格与选举（当宿主的视角）。
+    async fn recheck(
+        &self,
+        db: &HostDb,
+        service: &Arc<LeaseService>,
+        fence: &LeaseFence,
+    ) -> Result<(), TermEnding> {
+        let checking = service.clone();
+        let captured = fence.clone();
+        let holds = blocking(move || checking.holds_fence(&captured)).await;
+        if !matches!(holds, Ok(Ok(true))) {
+            warn!(epoch = fence.epoch, result = ?holds,
+                "[orchestrator-host] lease no longer ours; stopping at once");
+            return Err(TermEnding::LeaseLost);
+        }
+        let eligibility = if (self.ctx.host_mode)() != OrchestratorHostMode::Auto {
+            Err(Ineligible::SwitchDesktop)
+        } else {
+            let checking = db.clone();
+            blocking(move || checking.writable_in_window())
+                .await
+                .unwrap_or_else(|error| Err(Ineligible::NotWritable(error)))
+        };
+        self.set_eligible(eligibility.is_ok());
+        let (inputs, _) = self.inputs(eligibility, true).await;
+        if let Verdict::Stand(reason) = decide(&inputs) {
+            info!(reason = %reason.code(), "[orchestrator-host] yielding the orchestration host");
+            return Err(TermEnding::Yielded(stand_code(&reason)));
+        }
+        Ok(())
+    }
+
+    /// 绑定重试的退避：等满 `delay`；期间关停 / 续租失败立即结束，连接、hello、交接请求
+    /// 变化立即重判（[`Self::recheck`]）。
+    #[allow(clippy::too_many_arguments)]
+    async fn backoff(
+        &self,
+        db: &HostDb,
+        service: &Arc<LeaseService>,
+        fence: &LeaseFence,
+        delay: Duration,
+        shutdown: &mut watch::Receiver<bool>,
+        changes: &mut watch::Receiver<u64>,
+        lost: &mut watch::Receiver<bool>,
+    ) -> Result<(), TermEnding> {
+        let until = tokio::time::Instant::now() + delay;
+        loop {
+            if *shutdown.borrow() {
+                return Err(TermEnding::Shutdown);
+            }
+            if *lost.borrow() {
+                return Err(TermEnding::LeaseLost);
+            }
+            tokio::select! {
+                biased;
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return Err(TermEnding::Shutdown);
+                    }
+                }
+                _ = lost.changed() => return Err(TermEnding::LeaseLost),
+                _ = changes.changed() => self.recheck(db, service, fence).await?,
+                _ = tokio::time::sleep_until(until) => return Ok(()),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn monitor(
         &self,
         db: &HostDb,
         service: &Arc<LeaseService>,
-        grant: &LeaseGrant,
+        fence: &LeaseFence,
         serving: &ServeHandle,
         shutdown: &mut watch::Receiver<bool>,
         changes: &mut watch::Receiver<u64>,
+        lost: &mut watch::Receiver<bool>,
     ) -> TermEnding {
         let mut next_deadline = None;
         loop {
-            if !wait_event(shutdown, changes, next_deadline, self.ctx.timings.poll).await {
+            if *lost.borrow() {
+                return TermEnding::LeaseLost;
+            }
+            let wake_at = {
+                let periodic = Instant::now() + self.ctx.timings.poll;
+                next_deadline.map_or(periodic, |deadline: Instant| deadline.min(periodic))
+            };
+            tokio::select! {
+                biased;
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return TermEnding::Shutdown;
+                    }
+                }
+                _ = lost.changed() => return TermEnding::LeaseLost,
+                _ = changes.changed() => {}
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)) => {}
+            }
+            if *shutdown.borrow() {
                 return TermEnding::Shutdown;
             }
             if serving.is_finished() {
                 return TermEnding::ListenerDied;
             }
-            if service.fence().as_ref() != Some(&grant.fence) {
-                // 缓存的 fence 变了或被丢掉（心跳出错也会丢）：问数据库本任期的 fence 还在不在。
-                let checking = service.clone();
-                let fence = grant.fence.clone();
-                let holds = blocking(move || checking.holds_fence(&fence)).await;
-                if !matches!(holds, Ok(Ok(true))) {
-                    warn!(epoch = grant.fence.epoch, result = ?holds,
-                        "[orchestrator-host] lease no longer ours; stopping at once");
-                    return TermEnding::LeaseLost;
-                }
+            if let Err(ending) = self.recheck(db, service, fence).await {
+                return ending;
             }
-            let eligibility = if (self.ctx.host_mode)() != OrchestratorHostMode::Auto {
-                Err(Ineligible::SwitchDesktop)
-            } else {
-                let checking = db.clone();
-                blocking(move || checking.writable_in_window())
-                    .await
-                    .unwrap_or_else(|error| Err(Ineligible::NotWritable(error)))
-            };
-            self.set_eligible(eligibility.is_ok());
-            let (inputs, deadline) = self.inputs(eligibility, true).await;
-            next_deadline = deadline;
-            if let Verdict::Stand(reason) = decide(&inputs) {
-                info!(reason = %reason.code(), "[orchestrator-host] yielding the orchestration host");
-                return TermEnding::Yielded(stand_code(&reason));
-            }
+            let now = Instant::now();
+            next_deadline = self
+                .ctx
+                .control
+                .host_link()
+                .desktops(now, self.ctx.timings.hello_timeout)
+                .1;
         }
     }
 
@@ -578,16 +702,14 @@ impl Supervisor {
         }
     }
 
-    /// 停心跳（等在途 tick）再释放，有上限。
-    async fn release(&self, heartbeat: LeaseHeartbeat, clean: bool) -> Release {
-        let releasing = async move {
-            if clean {
-                heartbeat.stop_and_release().await
-            } else {
-                heartbeat.stop_and_release_unclean().await
-            }
-        };
-        match tokio::time::timeout(self.ctx.timings.release_wait, releasing).await {
+    /// 停心跳（等在途续租）再释放本任期的 fence，有上限。
+    async fn release(&self, heartbeat: TermHeartbeat, clean: bool) -> Release {
+        match tokio::time::timeout(
+            self.ctx.timings.release_wait,
+            heartbeat.stop_and_release(clean),
+        )
+        .await
+        {
             Ok(Ok(true)) if clean => Release::Clean,
             Ok(Ok(true)) => Release::Unclean,
             Ok(Ok(false)) => Release::NotOwned,
@@ -627,17 +749,5 @@ async fn wait_event(
         changed = shutdown.changed() => changed.is_ok() && !*shutdown.borrow(),
         _ = changes.changed() => !*shutdown.borrow(),
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)) => !*shutdown.borrow(),
-    }
-}
-
-/// 只等关停或 `delay`。返回 `false` = 该停了。
-async fn wait_shutdown(shutdown: &mut watch::Receiver<bool>, delay: Duration) -> bool {
-    if *shutdown.borrow() {
-        return false;
-    }
-    tokio::select! {
-        biased;
-        changed = shutdown.changed() => changed.is_ok() && !*shutdown.borrow(),
-        _ = tokio::time::sleep(delay) => !*shutdown.borrow(),
     }
 }

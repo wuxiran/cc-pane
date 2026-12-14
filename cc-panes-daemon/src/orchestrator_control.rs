@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use cc_panes_api::control::{
-    ControlUplink, OrchestratorHostState, OrchestratorSnapshot, PendingLaunch,
+    capabilities, ControlUplink, OrchestratorHostState, OrchestratorSnapshot, PendingLaunch,
     CONTROL_PROTOCOL_VERSION,
 };
 use parking_lot::{Mutex, RwLock};
@@ -154,9 +154,13 @@ impl OrchestratorControl {
                     );
                     return UplinkOutcome::Handled;
                 }
-                // 发 hello 就说明认识 route B（宿主选举 §3.4），不管是否被接受为提供者。
-                self.host_link
-                    .hello(conn.conn_id, hello.orchestrator_protocol);
+                // 宿主选举（§3.4）只看 hello 是否声明了 `host_coordination_v1`，不管是否被接受为
+                // 提供者：没声明的桌面会无条件起自己的监听，按旧桌面让出。
+                self.host_link.hello(
+                    conn.conn_id,
+                    hello.orchestrator_protocol,
+                    hello.has_capability(capabilities::HOST_COORDINATION_V1),
+                );
                 if self
                     .providers
                     .register(conn.conn_id, &hello, &conn.queue, &self.host_state())

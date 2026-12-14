@@ -95,6 +95,7 @@ async fn control_connections_feed_the_host_election() {
                 capabilities: vec![
                     "ui_provider_v1".to_string(),
                     cc_panes_api::control::capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+                    cc_panes_api::control::capabilities::HOST_COORDINATION_V1.to_string(),
                 ],
                 orchestrator_protocol: 1,
                 app_version: "test".to_string(),
