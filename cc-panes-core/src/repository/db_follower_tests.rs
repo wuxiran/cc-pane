@@ -62,13 +62,25 @@ fn open(
     Database::open_follower_with(path, options(window, when_older))
 }
 
-fn try_write(follower: &FollowerDatabase) -> Result<usize, rusqlite::Error> {
-    let conn = follower.database.connection().expect("conn");
-    conn.execute(
-        "INSERT INTO todos (id, title, status, priority, created_at, updated_at) \
-         VALUES ('follower-probe', 'probe', 'todo', 'medium', 'now', 'now')",
-        [],
-    )
+const PROBE_INSERT: &str =
+    "INSERT INTO todos (id, title, status, priority, created_at, updated_at) \
+     VALUES ('follower-probe', 'probe', 'todo', 'medium', 'now', 'now')";
+
+/// 经唯一写入口 `follower_write_tx` 写。
+fn try_write(follower: &FollowerDatabase) -> Result<usize, FollowerWriteError> {
+    follower.database.follower_write_tx(|tx| {
+        tx.execute(PROBE_INSERT, [])
+            .map_err(|e| AppError::from(e.to_string()))
+    })
+}
+
+/// 绕过写入口直接用连接写。
+fn try_raw_write(follower: &FollowerDatabase) -> Result<usize, rusqlite::Error> {
+    follower
+        .database
+        .connection()
+        .expect("conn")
+        .execute(PROBE_INSERT, [])
 }
 
 // ---- 窗口常量 ----
@@ -141,6 +153,11 @@ fn db_below_min_opens_read_only_when_asked() {
     assert!(follower.is_read_only());
     let error = try_write(&follower).expect_err("write must fail");
     assert!(
+        matches!(error, FollowerWriteError::NotWritable { .. }),
+        "unexpected error: {error:?}"
+    );
+    let error = try_raw_write(&follower).expect_err("raw write must fail");
+    assert!(
         error.to_string().contains("readonly"),
         "unexpected error: {error}"
     );
@@ -190,7 +207,7 @@ fn read_write_follower_uses_the_same_connection_settings_as_new() {
         .expect("query_only");
     assert_eq!(journal, "wal");
     assert_eq!(foreign_keys, 1);
-    assert_eq!(query_only, 0);
+    assert_eq!(query_only, 1, "writes only through follower_write_tx");
 }
 
 #[test]

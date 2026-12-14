@@ -1470,9 +1470,9 @@ const MIGRATIONS: &[Migration] = &[
 mod follower;
 pub use follower::{
     daemon_follower_window, parse_drvfs_mounts, FollowerAccess, FollowerDatabase,
-    FollowerOpenError, FollowerOptions, FollowerStatus, HostPlatform, ReadOnlyReason,
-    SchemaPosition, WhenOlder, DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
-    SCHEMA_OUT_OF_WINDOW_MARKER,
+    FollowerOpenError, FollowerOptions, FollowerStatus, FollowerWriteError, HostPlatform,
+    ReadOnlyReason, SchemaPosition, WhenOlder, DAEMON_FOLLOWER_MIN_SCHEMA_VERSION,
+    LATEST_SCHEMA_VERSION,
 };
 
 /// 数据库连接管理

@@ -13,10 +13,14 @@
 //! - 跑在 WSL 里、库文件落在 drvfs（`/mnt/<盘符>/…`，或 `/proc/mounts` 里登记的
 //!   drvfs 挂载点）上时直接拒绝：WAL 依赖共享内存，drvfs 上不安全（docs/123 §3.8）。
 //!
-//! 写入保证：
-//! - 探测版本用 `SQLITE_OPEN_READ_ONLY` 连接；窗口外留用这条只读连接（关闭时不 checkpoint）；
-//! - 读写连接装了窗口守卫（见 `db_follower_conn.rs`），每次写入在事务内重查版本；
-//! - [`Database::refresh_follower`] 按最新版本在只读 / 读写之间切换连接。
+//! 写入保证（docs/123「S2 记录」有完整说明）：
+//! - 探测版本用 `SQLITE_OPEN_READ_ONLY` 连接；窗口外留用这条只读连接；
+//! - 所有连接都设 `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`，关闭时不 checkpoint；
+//! - 读写连接平时 `query_only = ON`，**唯一**的写入口是 [`Database::follower_write_tx`]：
+//!   `BEGIN IMMEDIATE` 后在事务内重读版本，不在窗口内就回滚并返回
+//!   [`FollowerWriteError::OutOfWindow`]。follower 的写者（S8 的 daemon）必须用它；
+//! - 打开或换句柄后核对 `is_readonly`，SQLite 静默退回只读时报只读；
+//! - [`Database::refresh_follower`] 在只读 / 读写句柄间切换，失败时按不可写处理。
 
 use super::{Database, MIGRATIONS};
 use crate::utils::error::AppError;
@@ -74,6 +78,12 @@ pub enum ReadOnlyReason {
     SchemaOlder,
     /// 库比窗口上限新。
     SchemaNewer,
+    /// 版本已在窗口内，但库不是 WAL（只在 `refresh_follower` 升级时出现；打开时直接报 `NotWal`）。
+    NotWal,
+    /// 版本在窗口内，但 SQLite 拿不到可写句柄（文件或目录不可写时它会静默退回只读）。
+    FileNotWritable,
+    /// 最近一次重查版本失败：状态未知，一律按不可写处理。
+    VerificationFailed,
 }
 
 /// follower 连接的权限。
@@ -445,9 +455,10 @@ impl Database {
                         journal_mode,
                     });
                 }
-                conn::open_read_write(db_path, &window).map_err(sqlite_err)?
+                conn::open_read_write(db_path).map_err(sqlite_err)?
             }
         };
+        let access = effective_access(&connection, access).map_err(sqlite_err)?;
         log_open(db_path, schema_version, &window, access);
 
         let status = FollowerStatus {
@@ -484,47 +495,80 @@ impl Database {
         Some(*state.status.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
-    /// 重新读版本并按窗口升降级：
-    /// - 读写 → 只读：桌面已经迁出窗口（写入早已被连接内的窗口守卫拦住，这里换成只读连接）；
-    /// - 只读 → 读写：桌面把旧库迁进了窗口（要求库是 WAL，否则保持只读）。
+    /// 重新读版本并按窗口升降级（只读 ↔ 读写按**句柄的实际状态**切换）：
+    /// - 桌面把旧库迁进窗口：换成读写句柄（要求库是 WAL，否则保持只读）；
+    /// - 桌面迁出窗口：换成只读句柄。
     ///
-    /// 非 follower 返回 `Ok(None)`。
+    /// 失败时**不**沿用旧状态：缓存的权限改成 `ReadOnly(VerificationFailed)` 并返回错误，
+    /// 调用方必须按不可写处理。非 follower 返回 `Ok(None)`。
+    ///
+    /// 这只是为了让状态及时；真正的写入边界在 [`Database::follower_write_tx`] 的事务里。
     pub fn refresh_follower(&self) -> Result<Option<FollowerStatus>, AppError> {
         let Some(state) = self.follower.as_ref() else {
             return Ok(None);
         };
         let mut connection = self.connection()?;
-        let version = read_schema_version(&connection)?;
         let mut status = state.status.lock().unwrap_or_else(|p| p.into_inner());
-        let mut target = decide_access(version, &state.window, WhenOlder::ReadOnly)
-            .unwrap_or(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder));
-        let was_read_only = status.is_read_only();
-        let to_read_only = matches!(target, FollowerAccess::ReadOnly(_));
-        if was_read_only && !to_read_only {
-            let journal_mode = conn::journal_mode(&connection).map_err(AppError::from)?;
-            if journal_mode == "wal" {
-                *connection =
-                    conn::open_read_write(&state.path, &state.window).map_err(AppError::from)?;
-            } else {
+        match refresh_connection(state, &mut connection) {
+            Ok((version, access)) => {
+                if access != status.access {
+                    log_open(&state.path, version, &state.window, access);
+                }
+                *status = FollowerStatus {
+                    schema_version: version,
+                    access,
+                    ..*status
+                };
+                Ok(Some(*status))
+            }
+            Err(error) => {
+                warn!(err = %error, "Follower schema re-check failed; treating it as not writable");
+                status.access = FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// 打开 / 换句柄之后核对：SQLite 静默退回只读时，报只读而不是读写。
+fn effective_access(
+    connection: &Connection,
+    wanted: FollowerAccess,
+) -> Result<FollowerAccess, String> {
+    if wanted == FollowerAccess::ReadWrite && conn::is_read_only_handle(connection)? {
+        return Ok(FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable));
+    }
+    Ok(wanted)
+}
+
+/// 重读版本，按需换句柄，返回 (版本, 实际权限)。
+fn refresh_connection(
+    state: &FollowerState,
+    connection: &mut Connection,
+) -> Result<(i64, FollowerAccess), AppError> {
+    let version = read_schema_version(connection)?;
+    let target = decide_access(version, &state.window, WhenOlder::ReadOnly)
+        .unwrap_or(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder));
+    let have_writable = !conn::is_read_only_handle(connection).map_err(AppError::from)?;
+    match target {
+        FollowerAccess::ReadWrite if !have_writable => {
+            let journal_mode = conn::journal_mode(connection).map_err(AppError::from)?;
+            if journal_mode != "wal" {
                 warn!(
                     journal_mode,
                     "Follower stays read-only: database is not in WAL mode"
                 );
-                target = status.access;
+                return Ok((version, FollowerAccess::ReadOnly(ReadOnlyReason::NotWal)));
             }
-        } else if !was_read_only && to_read_only {
+            *connection = conn::open_read_write(&state.path).map_err(AppError::from)?;
+        }
+        FollowerAccess::ReadOnly(_) if have_writable => {
             *connection = conn::open_read_only(&state.path).map_err(AppError::from)?;
         }
-        if target != status.access {
-            log_open(&state.path, version, &state.window, target);
-        }
-        *status = FollowerStatus {
-            schema_version: version,
-            access: target,
-            ..*status
-        };
-        Ok(Some(*status))
+        _ => {}
     }
+    let access = effective_access(connection, target).map_err(AppError::from)?;
+    Ok((version, access))
 }
 
 /// follower 的运行时状态（`Database::follower`）。
@@ -544,7 +588,7 @@ fn log_open(
         FollowerAccess::ReadWrite => info!(
             path = %path.display(),
             schema_version,
-            "Database follower is read-write (no migrations, window guard installed)"
+            "Database follower is read-write (no migrations; writes only via follower_write_tx)"
         ),
         FollowerAccess::ReadOnly(reason) => warn!(
             path = %path.display(),
@@ -579,7 +623,9 @@ fn read_schema_version(conn: &Connection) -> Result<i64, AppError> {
 
 #[path = "db_follower_conn.rs"]
 mod conn;
-pub use conn::SCHEMA_OUT_OF_WINDOW_MARKER;
+#[path = "db_follower_write.rs"]
+mod write;
+pub use write::FollowerWriteError;
 
 #[cfg(test)]
 #[path = "db_follower_tests.rs"]

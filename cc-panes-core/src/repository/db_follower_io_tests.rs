@@ -1,4 +1,4 @@
-//! follower 的写入保证与并发升级（Codex 审阅第 3、4、8 条）。
+//! follower 的写入保证与并发升级（Codex 第一轮 3、4、8 条；第二轮 3、5、6、8 条）。
 //!
 //! 夹具都用「真的停在旧版本」的库：`Database::run_migrations_to` 只跑到指定版本，
 //! 表结构就是那个版本的，而不是最新结构改个版本号。
@@ -247,60 +247,332 @@ fn read_write_follower_open_and_close_writes_nothing() {
     assert_eq!(journal_mode_of(&path), "wal");
 }
 
-// ---- 窗口在打开之后变化 ----
-
-/// 竞态：follower 打开时在窗口内，之后桌面迁出窗口。不调 refresh，写入也必须在事务内被拦。
+/// 崩溃现场 + 窗口内 + 没有别的连接：读写 follower 是最后一条连接，关闭时也不得
+/// checkpoint（主库变）或删 `-wal`（Codex 第二轮第 5 条，`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`）。
 #[test]
-fn desktop_migrating_past_the_window_blocks_follower_writes_in_the_transaction() {
+fn read_write_follower_closing_last_never_checkpoints_a_crash_image() {
     let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
-    let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    let copy_dir = TempDir::new().expect("copy dir");
+    let copy = crash_image_with_pending_frames(&path, copy_dir.path());
+    let before = snapshot(&copy);
+    assert!(before[1].as_ref().is_some_and(|wal| wal.0 > 0));
+
+    let follower = open(&copy, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    assert_eq!(follower.access, FollowerAccess::ReadWrite);
     assert_eq!(
-        insert_todo(&follower.database, "before").expect("in window"),
+        count_todos(&follower.database),
+        1,
+        "pending frame is visible"
+    );
+    drop(follower);
+
+    let after = snapshot(&copy);
+    assert_eq!(
+        after[0], before[0],
+        "main database file changed (checkpoint on close)"
+    );
+    assert_eq!(after[1], before[1], "-wal changed or was removed");
+}
+
+/// 复制一个「WAL 里有未 checkpoint 的帧、没有任何连接」的崩溃现场到 `dir/data.db`。
+fn crash_image_with_pending_frames(path: &Path, dir: &Path) -> PathBuf {
+    let copy = dir.join("data.db");
+    let writer = Connection::open(path).expect("writer");
+    writer
+        .query_row("PRAGMA wal_autocheckpoint = 0", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect("no autocheckpoint");
+    writer
+        .execute(
+            "INSERT INTO todos (id, title, created_at, updated_at) VALUES ('w', 't', 'now', 'now')",
+            [],
+        )
+        .expect("write");
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(
+            format!("{}{suffix}", path.display()),
+            format!("{}{suffix}", copy.display()),
+        )
+        .expect("copy crash image");
+    }
+    copy
+}
+
+// ---- 写入边界：follower_write_tx ----
+
+fn insert_todo_tx(db: &Database, id: &str) -> Result<usize, FollowerWriteError> {
+    db.follower_write_tx(|tx| {
+        tx.execute(
+            "INSERT INTO todos (id, title, created_at, updated_at) VALUES (?1, 't', 'now', 'now')",
+            [id],
+        )
+        .map_err(|e| AppError::from(e.to_string()))
+    })
+}
+
+fn insert_workbench_task_tx(db: &Database, id: &str) -> Result<usize, FollowerWriteError> {
+    db.follower_write_tx(|tx| {
+        tx.execute(
+            "INSERT INTO workbench_tasks (id, title, project_path, created_at, updated_at, last_touched_at)
+             VALUES (?1, 't', '/p', 'now', 'now', 'now')",
+            [id],
+        )
+        .map_err(|e| AppError::from(e.to_string()))
+    })
+}
+
+fn count_workbench_tasks(db: &Database) -> i64 {
+    db.connection()
+        .expect("conn")
+        .query_row("SELECT COUNT(*) FROM workbench_tasks", [], |row| row.get(0))
+        .expect("count")
+}
+
+/// Codex 第二轮第 3 条的复现：打开时 V51、窗口 51..=52；另一条连接跑真实的 V52（建 workbench
+/// 表，打开之后才出现的表），再升到 V53。之后经 `follower_write_tx` 写 V52 的表必须被拒。
+#[test]
+fn write_tx_rejects_writes_to_tables_created_after_open_once_the_schema_leaves_the_window() {
+    let (_dir, path) = genuine_db_at(51, true);
+    let follower = open(&path, 51..=52, WhenOlder::Reject).expect("open at V51");
+    assert_eq!(follower.access, FollowerAccess::ReadWrite);
+
+    let desktop = Connection::open(&path).expect("desktop");
+    Database::run_migrations_to(&desktop, 52).expect("real V52");
+    assert_eq!(
+        insert_workbench_task_tx(&follower.database, "in-window").expect("V52 is in window"),
         1
     );
 
-    let desktop = Connection::open(&path).expect("desktop");
     desktop
         .execute(
-            "INSERT INTO schema_migrations (version, description) VALUES (?1, 'newer desktop')",
-            [LATEST_SCHEMA_VERSION + 1],
+            "INSERT INTO schema_migrations (version, description) VALUES (53, 'newer desktop')",
+            [],
         )
-        .expect("desktop migrates");
-
-    let error = insert_todo(&follower.database, "after").expect_err("must be blocked");
-    assert!(error.contains(SCHEMA_OUT_OF_WINDOW_MARKER), "{error}");
-    let error = follower
-        .database
-        .connection()
-        .expect("conn")
-        .execute("UPDATE todos SET title = 'x'", [])
-        .expect_err("update blocked")
-        .to_string();
-    assert!(error.contains(SCHEMA_OUT_OF_WINDOW_MARKER), "{error}");
-    let error = follower
-        .database
-        .connection()
-        .expect("conn")
-        .execute("DELETE FROM todos", [])
-        .expect_err("delete blocked")
-        .to_string();
-    assert!(error.contains(SCHEMA_OUT_OF_WINDOW_MARKER), "{error}");
-    assert_eq!(count_todos(&follower.database), 1);
+        .expect("desktop moves to V53");
+    let error =
+        insert_workbench_task_tx(&follower.database, "after").expect_err("must be rejected");
+    match &error {
+        FollowerWriteError::OutOfWindow { found, window } => {
+            assert_eq!(*found, 53);
+            assert_eq!(*window, 51..=52);
+        }
+        other => panic!("expected OutOfWindow, got {other:?}"),
+    }
+    assert_eq!(
+        AppError::from(error).code(),
+        Some("DB_SCHEMA_OUT_OF_WINDOW")
+    );
+    assert_eq!(count_workbench_tasks(&follower.database), 1);
+    assert_eq!(
+        follower.database.follower_status().map(|s| s.access),
+        Some(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer))
+    );
+    assert!(matches!(
+        insert_todo_tx(&follower.database, "again"),
+        Err(FollowerWriteError::NotWritable { .. })
+    ));
 
     let status = follower
         .database
         .refresh_follower()
         .expect("refresh")
         .expect("follower");
-    assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION + 1);
+    assert_eq!(status.schema_version, 53);
     assert_eq!(
         status.access,
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
-    assert_eq!(follower.database.follower_status(), Some(status));
-    let error = insert_todo(&follower.database, "later").expect_err("read-only now");
+    let error = insert_todo(&follower.database, "raw").expect_err("read-only handle now");
     assert!(error.contains("readonly"), "{error}");
+    assert!(
+        handle_is_read_only(&follower.database),
+        "refresh swaps in a read-only handle"
+    );
 }
+
+/// 句柄本身是否只读（`query_only` 也报 readonly，所以单看写入错误分不出来）。
+fn handle_is_read_only(db: &Database) -> bool {
+    db.connection()
+        .expect("conn")
+        .is_readonly(rusqlite::DatabaseName::Main)
+        .expect("is_readonly")
+}
+
+/// `BEGIN IMMEDIATE`：follower 写事务进行中，桌面的迁移拿不到写锁，插不进来。
+/// （DEFERRED 时桌面能在版本检查之后提交新版本，窗口检查就过期了。）
+#[test]
+fn desktop_cannot_migrate_while_a_follower_write_is_in_flight() {
+    let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
+    let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    let desktop = Connection::open(&path).expect("desktop");
+    desktop
+        .busy_timeout(std::time::Duration::ZERO)
+        .expect("no busy wait");
+    let bump = format!(
+        "INSERT INTO schema_migrations (version, description) VALUES ({}, 'newer desktop')",
+        LATEST_SCHEMA_VERSION + 1
+    );
+    let attempted = follower
+        .database
+        .follower_write_tx(|tx| {
+            let attempt = desktop.execute(&bump, []);
+            tx.execute(
+                "INSERT INTO todos (id, title, created_at, updated_at) VALUES ('f', 't', 'now', 'now')",
+                [],
+            )
+            .map_err(|e| AppError::from(e.to_string()))?;
+            Ok(attempt.map_err(|e| e.to_string()))
+        })
+        .expect("follower write commits");
+    let error = attempted.expect_err("desktop migration must wait for the follower write");
+    assert!(
+        error.contains("locked") || error.contains("busy"),
+        "{error}"
+    );
+    assert_eq!(count_todos(&follower.database), 1);
+    assert_eq!(
+        follower.database.read_schema_version().expect("version"),
+        LATEST_SCHEMA_VERSION
+    );
+}
+
+/// 绕过 `follower_write_tx` 直接拿连接写：读写 follower 平时 `query_only`，写不进去。
+#[test]
+fn read_write_follower_refuses_writes_outside_write_tx() {
+    let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
+    let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    for sql in [
+        "INSERT INTO todos (id, title, created_at, updated_at) VALUES ('x', 't', 'now', 'now')",
+        "UPDATE todos SET title = 'x'",
+        "DELETE FROM todos",
+    ] {
+        let error = follower
+            .database
+            .connection()
+            .expect("conn")
+            .execute(sql, [])
+            .expect_err(sql)
+            .to_string();
+        assert!(error.contains("readonly"), "{sql}: {error}");
+    }
+    assert_eq!(
+        insert_todo_tx(&follower.database, "ok").expect("write tx"),
+        1
+    );
+    insert_todo(&follower.database, "raw-after").expect_err("query_only restored after commit");
+}
+
+/// 写入闭包失败：整个事务回滚，`query_only` 照样恢复。
+#[test]
+fn write_tx_rolls_back_when_the_writer_fails() {
+    let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
+    let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    let error = follower
+        .database
+        .follower_write_tx(|tx| -> Result<(), AppError> {
+            tx.execute(
+                "INSERT INTO todos (id, title, created_at, updated_at) VALUES ('a', 't', 'now', 'now')",
+                [],
+            )
+            .map_err(|e| AppError::from(e.to_string()))?;
+            Err(AppError::from("writer gave up".to_string()))
+        })
+        .expect_err("writer error");
+    assert!(matches!(error, FollowerWriteError::Writer(_)), "{error:?}");
+    assert_eq!(count_todos(&follower.database), 0);
+    insert_todo(&follower.database, "raw").expect_err("query_only restored after rollback");
+    assert_eq!(
+        follower.database.follower_status().map(|s| s.access),
+        Some(FollowerAccess::ReadWrite)
+    );
+}
+
+#[test]
+fn write_tx_refuses_read_only_followers_and_plain_databases() {
+    let (_dir, path) = genuine_db_at(50, true);
+    let follower = open(&path, daemon_follower_window(), WhenOlder::ReadOnly).expect("open");
+    let error = insert_todo_tx(&follower.database, "x").expect_err("read-only");
+    assert!(matches!(
+        error,
+        FollowerWriteError::NotWritable {
+            access: FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder)
+        }
+    ));
+    assert_eq!(AppError::from(error).code(), Some("DB_FOLLOWER_READ_ONLY"));
+
+    let plain = Database::new_in_memory().expect("db");
+    assert!(matches!(
+        insert_todo_tx(&plain, "x"),
+        Err(FollowerWriteError::NotFollower)
+    ));
+}
+
+// ---- 句柄的真实权限（Codex 第二轮第 8 条）----
+
+/// 文件不可写时 SQLite 会静默给只读句柄：版本在窗口内也要报只读。
+#[cfg(unix)]
+#[test]
+fn unwritable_file_in_window_is_reported_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
+    assert_eq!(
+        follower.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable)
+    );
+    assert_eq!(
+        follower.database.follower_status().map(|s| s.access),
+        Some(follower.access)
+    );
+    assert!(matches!(
+        insert_todo_tx(&follower.database, "x"),
+        Err(FollowerWriteError::NotWritable { .. })
+    ));
+    let status = follower
+        .database
+        .refresh_follower()
+        .expect("refresh")
+        .expect("follower");
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable)
+    );
+}
+
+/// 旧库只读打开、文件不可写；桌面用它早就开着的可写句柄把库迁进窗口：refresh 升级时
+/// 重新打开拿到的是静默只读句柄，必须报只读。
+///
+/// 桌面连接要一直开着：SQLite 在同一进程里会把已关闭连接的 `O_RDWR` fd 留给同一 inode
+/// 复用（还有别的连接持锁时），那样新句柄其实可写，测不到静默退回。
+#[cfg(unix)]
+#[test]
+fn refresh_promotion_checks_the_handle_is_really_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, path) = genuine_db_at(50, true);
+    let desktop = Connection::open(&path).expect("desktop keeps a writable handle");
+    // 先读一次：让 `-wal` / `-shm` 以正常权限建出来（SQLite 建 `-wal` 时照抄主库的权限）。
+    let _: i64 = desktop
+        .query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0))
+        .expect("desktop read");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let follower = open(&path, daemon_follower_window(), WhenOlder::ReadOnly).expect("open");
+    Database::run_migrations_to(&desktop, LATEST_SCHEMA_VERSION).expect("migrate");
+    let status = follower
+        .database
+        .refresh_follower()
+        .expect("refresh")
+        .expect("follower");
+    assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable)
+    );
+    drop(desktop);
+}
+
+// ---- refresh ----
 
 /// 反方向：follower 因库旧而只读，桌面把库真的迁进窗口后，refresh 升为读写。
 #[test]
@@ -324,8 +596,9 @@ fn desktop_migrating_an_old_db_into_the_window_upgrades_the_follower() {
         .expect("follower");
     assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
     assert_eq!(status.access, FollowerAccess::ReadWrite);
+    assert!(!handle_is_read_only(&follower.database));
     assert_eq!(
-        insert_todo(&follower.database, "late").expect("writable"),
+        insert_todo_tx(&follower.database, "late").expect("writable"),
         1
     );
     drop(desktop);
@@ -345,32 +618,43 @@ fn refresh_keeps_a_non_wal_db_read_only() {
         .expect("refresh")
         .expect("follower");
     assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
-    assert!(status.is_read_only());
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::NotWal)
+    );
     insert_todo(&follower.database, "x").expect_err("still read-only");
     assert_eq!(journal_mode_of(&path), "delete");
 }
 
+/// Codex 第二轮第 6 条：重查失败不得沿用旧的「读写」状态。
 #[test]
-fn window_guard_covers_every_table_for_every_write_kind() {
+fn failed_refresh_reports_verification_failed_not_the_stale_status() {
     let (_dir, path) = genuine_db_at(LATEST_SCHEMA_VERSION, true);
     let follower = open(&path, 1..=LATEST_SCHEMA_VERSION, WhenOlder::Reject).expect("open");
-    let conn = follower.database.connection().expect("conn");
-    let tables: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("tables");
-    let triggers: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_temp_master WHERE type = 'trigger'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("triggers");
-    assert!(tables > 10);
-    assert_eq!(triggers, tables * 3);
+    assert_eq!(follower.access, FollowerAccess::ReadWrite);
+    {
+        let desktop = Connection::open(&path).expect("desktop");
+        desktop
+            .execute_batch(
+                "ALTER TABLE schema_migrations RENAME TO schema_migrations_old;
+                 CREATE TABLE schema_migrations (broken TEXT);",
+            )
+            .expect("break the version table");
+    }
+    follower
+        .database
+        .refresh_follower()
+        .expect_err("re-check must fail");
+    let status = follower.database.follower_status().expect("follower");
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed)
+    );
+    assert!(status.is_read_only());
+    assert!(matches!(
+        insert_todo_tx(&follower.database, "x"),
+        Err(FollowerWriteError::NotWritable { .. })
+    ));
 }
 
 #[test]
