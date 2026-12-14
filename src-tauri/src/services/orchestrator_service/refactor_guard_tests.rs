@@ -970,3 +970,72 @@ fn core_session_launch_production_is_free_of_desktop_dependencies() {
         );
     }
 }
+
+/// docs/123 S6 第二片：`AppState`、`LateServices`、`CollabCtx` 的字段类型里不得出现
+/// src-tauri / Tauri 专属类型——它们只能经端口 trait（`LaunchSessionBackend`、
+/// `host_ports::*`、`OrchestratorUi` …）或宿主无关类型到达工具与 handler。
+/// 只给桌面用的解析器在 `DesktopLateServices`（放在 `AppState.host` 类型表里）。
+const APP_STATE_FORBIDDEN_TYPES: &[&str] = &[
+    "AppHandle",
+    "TerminalBackendState",
+    "SessionCreator",
+    "NotificationService",
+    "CCChanService",
+    "BotService",
+    "AcpChatService",
+    "BotMeshService",
+    "NotifyPopupService",
+    "HeavyJobGateState",
+    "HeavyCommandRecorder",
+    "DesktopLateServices",
+    "BrowserTabManager",
+];
+
+#[test]
+fn app_state_holds_no_desktop_types() {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Idents(Vec<String>);
+    impl<'ast> Visit<'ast> for Idents {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            self.0.push(segment.ident.to_string());
+            syn::visit::visit_path_segment(self, segment);
+        }
+    }
+
+    let mut checked = std::collections::BTreeSet::new();
+    for module in orchestrator_modules() {
+        for item in &module.ast.items {
+            let syn::Item::Struct(item) = item else {
+                continue;
+            };
+            let name = item.ident.to_string();
+            if !matches!(name.as_str(), "AppState" | "LateServices" | "CollabCtx") {
+                continue;
+            }
+            for field in &item.fields {
+                let mut idents = Idents::default();
+                idents.visit_type(&field.ty);
+                for forbidden in APP_STATE_FORBIDDEN_TYPES {
+                    assert!(
+                        !idents.0.iter().any(|ident| ident == forbidden),
+                        "{name}.{} 的类型含 `{forbidden}`（{}）：桌面类型经端口 trait 进来",
+                        field
+                            .ident
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        module.path.display()
+                    );
+                }
+            }
+            checked.insert(name);
+        }
+    }
+    assert_eq!(
+        checked.into_iter().collect::<Vec<_>>(),
+        ["AppState", "CollabCtx", "LateServices"],
+        "三个结构体都必须被扫到"
+    );
+}
