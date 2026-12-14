@@ -1623,7 +1623,7 @@ api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_n
 
 分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）、S6 第一片（`c641013f`）以及 S7、S1、S3（`08a2dc67`）、S6b（`48c34e62`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
 
-**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，待修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
+**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，已修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
 
 ### S2：`Database::open_follower`
 
@@ -1753,7 +1753,7 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 - **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
 - 第一轮 S2b 里仍然成立、S10 可以直接沿用的结论：独立部署（Dockerfile、`--headless` 远程）没有桌面替它迁移，不能一律用 follower；随附标记要在 tokio runtime 起来之前从 web 自身环境里删掉，避免传给它拉起的终端会话；drvfs 上 migrate 模式只告警不拒绝（WSL web 读 Windows 桌面数据目录是现有用法）。
 
-### spec 保存：独立 bug，待修
+### spec 保存：独立 bug，已修
 
 与 follower 无关，第三轮决定从本分支撤出（`0c3b34ab` 把 `spec_service.rs`、`spec_repo.rs` 恢复到 `origin/dev`，删掉 `spec_service_save_tests.rs`），单独修。
 
@@ -1763,7 +1763,15 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 父目录不存在时会**重建**它（`create_dir_all`）：spec 目录被删掉后保存会悄悄把它建回来，而不是报错；
   - 目标是符号链接时，rename 会**替换链接本身**，而不是写进链接指向的文件；
   - 临时文件名是「原文件名 + `.tmp-<pid>-<纳秒>`」，长 slug 的 spec 文件名加上后缀会超过 255 字节的文件名上限，保存直接失败。
-- 剩下的结构性窗口（修法不变时）：rename 之后 `COMMIT` 本身失败，文件已是新内容、`updated_at` 没前进。
+- **已修**（分支 `fix/spec-atomic-save`，基于 `origin/dev/v0.13.10` 的 `1371e7a8`）：
+  - `SpecRepository::touch_then(id, before_commit)`：一个事务里 `UPDATE specs SET updated_at`；0 行返回 `Ok(false)`（服务层报 `SPEC_NOT_FOUND`）；`UPDATE` 失败直接返回错误、不碰文件；在事务里读出这一行交给 `before_commit`（文件位置按这份数据算），钩子成功后才 `COMMIT`，失败回滚。
+  - 写文件不再用 `write_atomic_preserving_mode`，改用新的 `utils::atomic_file::replace_user_file_atomic`（`write_atomic` / `write_atomic_preserving_mode` 原样保留，别的调用方不受影响），三个问题逐条处理：父目录不存在就报错、不建；目标是符号链接时 `canonicalize` 后在真实文件旁暂存并 rename，链接保留，解析失败（悬空、循环）报错；暂存名固定为 17 字节的 `.ccp-<8 位十六进制>.tmp`，`create_new` 撞名时换名重试、不碰已有文件。另外：沿用原权限（新文件按 umask，和 `fs::write` 一样），任何一步失败都删掉暂存文件。
+  - Codex 复审（NOT MERGEABLE）后补的：暂存前检查解析后的目标——已存在就必须是普通文件（FIFO、socket、目录、设备直接或经链接都报错，不拿普通文件顶掉），并以写方式（不截断、不创建）试开一次，打不开就报错，所以 0444 的 spec 和原来 `fs::write` 一样存不进去（暂存 + rename 只要目录可写，不检查会绕过只读）；查目标时除 NotFound 以外的元数据错误一律上报（原来会被当成普通路径、丢掉权限）。
+  - Codex 第二轮复审：先 stat 再 open 有竞争窗口——其间目标被换成 FIFO（或指向 FIFO 的链接），阻塞的写打开会一直等读者，而此时持有 SQLite 事务和库连接锁。Unix 上改为直接以 `O_NONBLOCK | O_NOFOLLOW` 写打开，再用**打开的句柄**的元数据确认是普通文件（无读者的 FIFO 立即 `ENXIO`，有读者时被句柄检查拒绝，换进来的链接 `ELOOP`），不是就报错、什么都不写；非 Unix 保持原样。
+  - **与 `fs::write` 的有意差异**：悬空符号链接即使链接目标的父目录存在也报错（`fs::write` 会顺着链接新建目标文件）；rename 换 inode，硬链接会分开、属主变成当前用户。
+  - 顺序：刷新 `updated_at` → 暂存 + fsync + rename → `COMMIT`。**剩下的窗口**：rename 已完成而 `COMMIT` 失败——文件是新内容、`updated_at` 没前进，调用方收到错误。文件系统和 SQLite 没有共同的提交点，这一步合不掉；`touch_then` 和 `save_spec_content` 的注释里都写明了。
+  - 测试：`cc-panes-core/src/services/spec_service_save_tests.rs`（原 bug 两条：库写不进去时报错且文件不动、整体替换而非原地截断；另有行不存在、写文件失败回滚且无暂存残留、项目被移走不重建目录、符号链接写穿、悬空链接报错（链接目标的父目录不存在 / 存在两种）、255 字节文件名、权限保留、只读 spec 拒绝、FIFO / socket 拒绝、归档 spec），`atomic_file.rs` 里 `user_file_write_*`（含 `refuses_a_read_only_file`、`refuses_non_regular_targets`、`reports_unexpected_metadata_errors`、`rejects_a_dangling_symlink_with_an_existing_parent`）/ `staging_name_is_short_and_fixed_length` / `failed_user_file_write_*`，`spec_repo.rs` 里 `touch_then_*`。每个守卫都做了变异检查（14 个：建父目录、不解析链接、悬空链接退回写链接本身、旧的长暂存名、不清暂存、不保留权限两种、撞名删文件、撞名不重试、忽略 0 行（仓库层、服务层各一）、钩子失败照样提交、吞掉 UPDATE 错误、原地 `fs::write`），全部被测试杀死；复审后新加的两道守卫（只读检查、非普通文件拒绝）各做一个变异，也都被杀死；第二轮的打开探测（`probe_returns_promptly_with_an_error_for_a_fifo` 限时 5 秒、`probe_does_not_follow_a_swapped_in_symlink`）对去掉 `O_NONBLOCK`、去掉 `O_NOFOLLOW`、去掉句柄元数据检查三个变异也都杀死。
+  - 没动：`sync_tasks` / `append_log` 仍用 `std::fs::write` 原地写 spec 文件；归档、删除的「先文件后库」问题（Codex 第四轮第 4 条）属 S10。
 
 ### 测试
 
