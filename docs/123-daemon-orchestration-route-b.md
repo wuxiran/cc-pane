@@ -1630,7 +1630,7 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 - `a_migration_past_the_window_while_hosting…` 接受两种结局（窗口让出或 fence 查不清）：哪一个先发生取决于这一轮先查 fence 还是先查窗口，两者都停服务、都不在窗口外写。
 - 选举每轮在不当宿主时会对外来 manifest 发一次 HTTP 探活（只在其余条件都允许申请时）。
 - ~~发了 hello 的 S7 首版桌面按「会协调」算~~：第一版记录在这里写错了——S7 首版和 S8a 之前的 dev 在 `auto` 下会发 hello，**同时**无条件 `start()`。已改为看 `host_coordination_v1`（见下）。
-- auto 任期失去租约时，监听 graceful 关闭：已在处理中的请求会跑完（驱动器已先 abort）。这些请求的编排写入还没有 fence（S4 的事），所以这一小段仍可能与新宿主交错。
+- auto 任期失去租约时（第二轮审阅修订）：**立即**退役 manifest、状态置失败、停驱动器和监督任务，不等连接排空；graceful 排空最多 2 s（`LOST_TERM_DRAIN`），到时丢掉 serve future、关监听，剩下的连接任务（例如长连的 MCP SSE）随编排 runtime 结束被取消（`end_term` 释放有 7 s 上限，所以最多再多几秒）。这几秒里已在处理中的请求的编排写入还没有 fence（S4 的事），仍可能与新宿主交错。测试 `an_open_stream_does_not_hold_up_cleanup_after_the_lease_is_lost`（真实 axum + 一直开着的流式响应：清理 1 s 内完成，服务器在排空上限后被收掉）。变异 3 个全部被杀死：清理等排空之后才做；排空不设上限；无视失去信号。
 
 #### S8a 审阅修订（Codex 第一轮：不可合并 → 修订）
 
