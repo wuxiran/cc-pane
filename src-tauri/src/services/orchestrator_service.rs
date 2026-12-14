@@ -222,7 +222,6 @@ use crate::models::{
     CliTool, LaunchProfile, LaunchProfileDraft, LaunchProfileMcpMode, LaunchProfileMcpPolicy,
     LaunchProfilePreviewRequest, LaunchProfileResolution, LaunchProfileSkillMode,
     LaunchProfileSkillPolicy, LaunchProviderSelection, SshConnectionInfo, Workspace,
-    WorkspaceLaunchEnvironment,
 };
 use crate::services::rest_rate_limit::{RestEndpoint, RestRateLimiter};
 use crate::services::{

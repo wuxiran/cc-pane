@@ -62,10 +62,50 @@ impl OrchestratorSettings {
         }
     }
 
-    /// 桌面是否自己当编排宿主（不注册 UI 提供者）。
+    /// 桌面是否自己当编排宿主（不注册 UI 提供者）。按 [`Self::effective_host_mode`]，
+    /// 即环境变量 `CC_PANES_ORCHESTRATOR_HOST` 覆盖设置。
     pub fn desktop_is_host(&self) -> bool {
-        self.host == ORCHESTRATOR_HOST_DESKTOP
+        self.effective_host_mode() == OrchestratorHostMode::Desktop
     }
+
+    /// 生效的宿主开关（docs/123 §8 S8 行）：合法的环境变量 `CC_PANES_ORCHESTRATOR_HOST`
+    /// 覆盖设置 `orchestrator.host`；桌面和 daemon 用同一个规则。
+    pub fn effective_host_mode(&self) -> OrchestratorHostMode {
+        resolve_orchestrator_host_mode(
+            &self.host,
+            std::env::var(ORCHESTRATOR_HOST_ENV).ok().as_deref(),
+        )
+    }
+}
+
+/// 覆盖 `orchestrator.host` 的环境变量。
+pub const ORCHESTRATOR_HOST_ENV: &str = "CC_PANES_ORCHESTRATOR_HOST";
+
+/// 编排宿主开关（docs/123 §8 S8 行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrchestratorHostMode {
+    /// 桌面自己当宿主，行为同今天（默认）。
+    Desktop,
+    /// 由选举决定：daemon 有资格时 daemon 当，桌面注册成 UI 提供者。
+    Auto,
+}
+
+impl OrchestratorHostMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            ORCHESTRATOR_HOST_DESKTOP => Some(Self::Desktop),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
+/// 纯函数：环境变量值合法（`desktop` / `auto`，大小写、首尾空白不计）就用它，否则用设置值；
+/// 设置值也不合法时回落 `desktop`（与 `merge_missing_defaults` 一致）。
+pub fn resolve_orchestrator_host_mode(setting: &str, env: Option<&str>) -> OrchestratorHostMode {
+    env.and_then(OrchestratorHostMode::parse)
+        .or_else(|| OrchestratorHostMode::parse(setting))
+        .unwrap_or(OrchestratorHostMode::Desktop)
 }
 
 const ORCHESTRATOR_HOST_DESKTOP: &str = "desktop";
@@ -118,6 +158,24 @@ mod tests {
         let mut bogus: OrchestratorSettings = serde_json::from_str(r#"{"host":"daemon"}"#).unwrap();
         bogus.merge_missing_defaults();
         assert_eq!(bogus.host, "desktop");
+    }
+
+    #[test]
+    fn env_overrides_the_host_setting_only_with_a_valid_value() {
+        use OrchestratorHostMode::{Auto, Desktop};
+        assert_eq!(resolve_orchestrator_host_mode("desktop", None), Desktop);
+        assert_eq!(resolve_orchestrator_host_mode("auto", None), Auto);
+        assert_eq!(
+            resolve_orchestrator_host_mode("desktop", Some("auto")),
+            Auto
+        );
+        assert_eq!(
+            resolve_orchestrator_host_mode("auto", Some(" DESKTOP ")),
+            Desktop
+        );
+        assert_eq!(resolve_orchestrator_host_mode("auto", Some("daemon")), Auto);
+        assert_eq!(resolve_orchestrator_host_mode("auto", Some("")), Auto);
+        assert_eq!(resolve_orchestrator_host_mode("bogus", None), Desktop);
     }
 
     #[test]

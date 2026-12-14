@@ -28,3 +28,4 @@ cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }
 tokio-tungstenite = "0.27"
 tower = "0.5"
 tempfile = "3"
+cc-panes-ctl = { path = "../cc-panes-ctl", default-features = false }

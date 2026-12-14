@@ -1116,6 +1116,7 @@ dependencies = [
  "cc-cli-adapters",
  "cc-panes-api",
  "cc-panes-core",
+ "cc-panes-ctl",
  "clap",
  "dirs",
  "futures-util",

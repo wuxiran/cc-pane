@@ -1,0 +1,299 @@
+//! daemon 作为编排宿主的骨架（docs/123 route B，S8a）。
+//!
+//! 「编排宿主」= 持有 W1 租约 + 监听固定端口并发布 manifest + 编排表的唯一写者，三者
+//! 同属一个进程（§1.3）。S8a 让 daemon 能完整地取得、持有、交出前两样；工具面
+//! （MCP / REST）还在 src-tauri，编排监听上一律回 `NOT_YET_IN_DAEMON_HOST`（S8b 接上）。
+//!
+//! 开关（§8 S8 行）：
+//! - `--orchestrator-host`：允许当宿主；没有它 daemon 永不打开 data.db、不碰租约和端口。
+//! - `--orchestrator-port` / `--orchestrator-bind-mode`：由桌面显式传入（§3.2 第 2 条）。
+//! - `CC_PANES_DAEMON_ORCHESTRATOR=0`：硬关。
+//! - 设置 `orchestrator.host = desktop|auto`（默认 `desktop`），环境变量
+//!   `CC_PANES_ORCHESTRATOR_HOST` 覆盖；`desktop` 时不申请，正在当宿主就让出。
+//!
+//! 时序（§3.3）：**租约 → 端口 → manifest**；交出时 **停接新的 → 排空 → 关监听 →
+//! 退役 manifest → 释放租约**。只有排空成功、且本任期拿到的租约本身是 clean 交接来的，
+//! 才以 clean 释放（否则会把上一任没恢复的在途工作「洗白」）。
+
+pub mod db;
+pub mod election;
+pub mod gate;
+pub mod link;
+pub mod listener;
+pub mod manifest;
+pub mod routes;
+pub mod supervisor;
+
+#[cfg(test)]
+mod supervisor_tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cc_panes_core::models::orchestrator_settings::OrchestratorHostMode;
+use cc_panes_core::services::{DaemonOrchestratorStatus, SettingsService, WorkspaceService};
+use cc_panes_core::utils::orchestrator_bind;
+use parking_lot::Mutex;
+use tokio::sync::{oneshot, watch};
+use tracing::{error, info, warn};
+
+use crate::orchestrator_control::OrchestratorControl;
+use election::Ineligible;
+use gate::InflightGate;
+pub use supervisor::Supervisor;
+
+/// 硬关开关（daemon 侧）。
+pub const DAEMON_ORCHESTRATOR_ENV: &str = "CC_PANES_DAEMON_ORCHESTRATOR";
+
+/// `--orchestrator-bind-mode`，取值与设置 `orchestrator.bindMode` 相同。
+#[derive(clap::ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BindMode {
+    #[default]
+    Auto,
+    Loopback,
+    All,
+}
+
+impl BindMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Loopback => "loopback",
+            Self::All => "all",
+        }
+    }
+}
+
+/// daemon 命令行里与宿主有关的参数。
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct HostArgs {
+    /// Allow this daemon to become the orchestration host (route B, docs/123 §3.2).
+    #[arg(long = "orchestrator-host", default_value_t = false)]
+    pub orchestrator_host: bool,
+
+    /// Fixed orchestrator port, passed in by the desktop (never derived from this binary's build type).
+    #[arg(long = "orchestrator-port", value_parser = clap::value_parser!(u16).range(1..))]
+    pub orchestrator_port: Option<u16>,
+
+    /// Listen address policy for the orchestrator port: auto | loopback | all.
+    #[arg(long = "orchestrator-bind-mode", value_enum, default_value_t = BindMode::Auto)]
+    pub orchestrator_bind_mode: BindMode,
+}
+
+/// `CC_PANES_DAEMON_ORCHESTRATOR` 的取值是否为硬关。
+pub fn hard_off(raw: Option<&str>) -> bool {
+    raw.map(|value| value.trim().to_ascii_lowercase())
+        .is_some_and(|value| matches!(value.as_str(), "0" | "false" | "off" | "no"))
+}
+
+/// 进程生命周期内不变的那部分配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostLaunch {
+    pub requested: bool,
+    pub port: Option<u16>,
+    pub bind_mode: BindMode,
+    pub hard_off: bool,
+    pub under_wsl: bool,
+}
+
+impl HostLaunch {
+    pub fn from_args(args: &HostArgs, daemon_env: Option<&str>, under_wsl: bool) -> Self {
+        Self {
+            requested: args.orchestrator_host,
+            port: args.orchestrator_port,
+            bind_mode: args.orchestrator_bind_mode,
+            hard_off: hard_off(daemon_env),
+            under_wsl,
+        }
+    }
+
+    /// 不会随运行改变的不合格原因；有就根本不起 supervisor。优先级：硬关 > 没要求 > WSL > 没端口。
+    pub fn static_ineligibility(&self) -> Option<Ineligible> {
+        if self.hard_off {
+            Some(Ineligible::HardOff)
+        } else if !self.requested {
+            Some(Ineligible::NotRequested)
+        } else if self.under_wsl {
+            Some(Ineligible::UnderWsl)
+        } else if self.port.is_none() {
+            Some(Ineligible::NoPort)
+        } else {
+            None
+        }
+    }
+}
+
+/// 节奏与上限。生产值见 [`HostTimings::production`]；测试用短值。
+#[derive(Debug, Clone)]
+pub struct HostTimings {
+    /// 不当宿主时重判、当宿主时自检的周期。
+    pub poll: Duration,
+    /// `kind=desktop` 连接多久不 hello 就算旧桌面（§3.4 的 T）。
+    pub hello_timeout: Duration,
+    /// 绑定重试间隔（§3.2 第 4 条：1/2/4/8 秒，共 5 次）。
+    pub bind_retry_delays: Vec<Duration>,
+    /// 绑定 5 次都失败后，多久再参加选举。
+    pub after_bind_failure: Duration,
+    /// 排空上限：`CREATE_LAUNCH_DEADLINE`（50 秒）加余量（§3.3 第 3 步）。
+    pub drain_deadline: Duration,
+    /// axum graceful 关监听的上限，超时 abort。
+    pub listener_stop: Duration,
+    /// 停心跳 + 释放的上限。
+    pub release_wait: Duration,
+    /// 租约心跳周期。
+    pub heartbeat: Duration,
+    /// 交接请求的保持期：期间不再申请，留给请求方去拿租约。
+    pub handover_hold: Duration,
+}
+
+impl HostTimings {
+    pub fn production() -> Self {
+        Self {
+            poll: Duration::from_secs(1),
+            hello_timeout: Duration::from_secs(5),
+            bind_retry_delays: [1, 2, 4, 8].map(Duration::from_secs).to_vec(),
+            after_bind_failure: Duration::from_secs(30),
+            drain_deadline: Duration::from_secs(60),
+            listener_stop: Duration::from_secs(5),
+            release_wait: Duration::from_secs(7),
+            heartbeat: cc_panes_core::models::orchestration_lease::LEASE_HEARTBEAT_INTERVAL,
+            handover_hold: Duration::from_secs(30),
+        }
+    }
+}
+
+pub type HostModeSource = Arc<dyn Fn() -> OrchestratorHostMode + Send + Sync>;
+pub type ForeignProbe = Arc<dyn Fn(u16, &std::path::Path) -> bool + Send + Sync>;
+pub type BindHostResolver = Arc<dyn Fn(BindMode, &db::HostDb) -> String + Send + Sync>;
+
+/// supervisor 的全部依赖。
+pub struct HostContext {
+    pub launch: HostLaunch,
+    pub timings: HostTimings,
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub host_mode: HostModeSource,
+    pub control: Arc<OrchestratorControl>,
+    pub gate: Arc<InflightGate>,
+    pub probe: ForeignProbe,
+    pub bind_host: BindHostResolver,
+    pub pid: u32,
+}
+
+/// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。
+fn settings_host_mode(settings: Arc<SettingsService>) -> HostModeSource {
+    let last_reload: Mutex<Option<Instant>> = Mutex::new(None);
+    Arc::new(move || {
+        {
+            let mut last = last_reload.lock();
+            if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
+                if let Err(error) = settings.reload_from_disk() {
+                    warn!(%error, "[orchestrator-host] settings reload failed; keeping the previous value");
+                }
+                *last = Some(Instant::now());
+            }
+        }
+        settings.get_settings().orchestrator.effective_host_mode()
+    })
+}
+
+/// 生产用的绑定地址：`auto` 按工作空间 + launch history 的 WSL 信号决定（§3.2 第 3 条，
+/// 与桌面同一个 `decide_bind`），拿不到信号时 fail-open 到 `0.0.0.0`。
+fn production_bind_host(workspaces: Arc<WorkspaceService>) -> BindHostResolver {
+    Arc::new(move |mode, db| {
+        let signal = (mode == BindMode::Auto).then(|| {
+            let listed = workspaces.list_workspaces()?;
+            if let Some(signal) = orchestrator_bind::workspace_wsl_signal(&listed) {
+                return Ok(Some(signal));
+            }
+            Ok(db
+                .wsl_launch_history()?
+                .then(|| "launch history".to_string()))
+        });
+        let decision = orchestrator_bind::decide_bind(
+            mode.as_str(),
+            signal,
+            orchestrator_bind::wsl_networking_mirrored(),
+        );
+        info!(host = %decision.host, reason = %decision.reason, "[orchestrator-host] bind decision");
+        decision.host
+    })
+}
+
+/// 跑在独立 runtime（Q1：编排与 PTY 同进程、不同 runtime）上的宿主 supervisor。
+pub struct HostHandle {
+    done: oneshot::Receiver<()>,
+}
+
+impl HostHandle {
+    /// daemon 关停：supervisor 已收到同一个关停信号，在这里等它排空、退役、释放完。
+    pub async fn join(self, bound: Duration) {
+        if tokio::time::timeout(bound, self.done).await.is_err() {
+            warn!(
+                "[orchestrator-host] host did not finish its handover before the daemon exit bound"
+            );
+        }
+    }
+}
+
+/// 生产入口。静态不合格时只记状态、不起线程（默认 `desktop` 下的 daemon 从不被传
+/// `--orchestrator-host`，走的就是这条）。
+pub fn start(
+    launch: HostLaunch,
+    data_dir: PathBuf,
+    db_path: PathBuf,
+    settings: Arc<SettingsService>,
+    workspaces: Arc<WorkspaceService>,
+    control: Arc<OrchestratorControl>,
+    shutdown: watch::Receiver<bool>,
+) -> Option<HostHandle> {
+    if let Some(reason) = launch.static_ineligibility() {
+        control
+            .host_link()
+            .set_detail(DaemonOrchestratorStatus::disabled(&reason.code()));
+        info!(reason = %reason.code(), "[orchestrator-host] orchestration hosting disabled");
+        return None;
+    }
+    let ctx = Arc::new(HostContext {
+        launch,
+        timings: HostTimings::production(),
+        data_dir: data_dir.clone(),
+        db_path,
+        host_mode: settings_host_mode(settings),
+        control,
+        gate: InflightGate::new(),
+        probe: Arc::new(|port, dir| {
+            cc_panes_core::services::terminal_service::local_orchestrator_endpoint_reachable(
+                port, dir,
+            )
+        }),
+        bind_host: production_bind_host(workspaces),
+        pid: std::process::id(),
+    });
+    let supervisor = Supervisor::new(ctx);
+    let (done_tx, done) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("cc-panes-orchestrator-host".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("cc-panes-orchestrator-host")
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    error!(%error, "[orchestrator-host] cannot create the host runtime");
+                    return;
+                }
+            };
+            runtime.block_on(supervisor.run(shutdown));
+            let _ = done_tx.send(());
+        });
+    if let Err(error) = spawned {
+        error!(%error, "[orchestrator-host] cannot start the host thread");
+        return None;
+    }
+    Some(HostHandle { done })
+}

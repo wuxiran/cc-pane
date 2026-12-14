@@ -2,20 +2,12 @@
 //! `OrchestratorStatus` 状态与 `orchestrator-status-changed` 事件。
 use super::*;
 
-/// 监听绑定决策（供状态查询与 WSL 安全网提示）
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestratorBindDecision {
-    /// 实际绑定地址："127.0.0.1" 或 "0.0.0.0"
-    pub host: String,
-    /// 设置值："auto" | "loopback" | "all"
-    pub mode: String,
-    /// 决策原因（面向 UI 展示）
-    pub reason: String,
-    /// WSL 是否为 mirrored 网络（None = 未检测/无 .wslconfig）。
-    /// mirrored 下 WSL 内 127.0.0.1 直达 Windows 服务，回环绑定不影响 WSL MCP。
-    pub wsl_mirrored: Option<bool>,
-}
+// 绑定决策的纯函数部分在 core（daemon 宿主共用，docs/123 §3.2 第 3 条）。
+use cc_panes_core::utils::orchestrator_bind;
+#[cfg(test)]
+pub(super) use cc_panes_core::utils::orchestrator_bind::parse_wsl_networking_mirrored;
+pub use cc_panes_core::utils::orchestrator_bind::OrchestratorBindDecision;
+pub(super) use cc_panes_core::utils::orchestrator_bind::{decide_bind, wsl_networking_mirrored};
 
 /// 按设置解析 orchestrator 绑定地址。auto 模式：
 /// - 无 WSL 使用信号 → 回环
@@ -41,109 +33,14 @@ pub fn resolve_bind_decision(
     decide_bind(&mode, wsl_signal, mirrored)
 }
 
-/// 读取 %USERPROFILE%\.wslconfig 判断 WSL2 是否启用 mirrored 网络。
-/// None = 文件不存在/不可读（按 NAT 保守处理）。
-pub(super) fn wsl_networking_mirrored() -> Option<bool> {
-    let home = std::env::var("USERPROFILE").ok()?;
-    let content = std::fs::read_to_string(std::path::Path::new(&home).join(".wslconfig")).ok()?;
-    Some(parse_wsl_networking_mirrored(&content))
-}
-
-pub(super) fn parse_wsl_networking_mirrored(config: &str) -> bool {
-    config.lines().any(|line| {
-        let line = line.trim();
-        if line.starts_with('#') || line.starts_with(';') {
-            return false;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        key.trim().eq_ignore_ascii_case("networkingMode")
-            && value.trim().eq_ignore_ascii_case("mirrored")
-    })
-}
-
-/// 纯决策：mode + WSL 使用信号 + WSL 网络模式 → 绑定地址（信号仅 auto 模式提供）
-pub(super) fn decide_bind(
-    mode: &str,
-    wsl_signal: Option<Result<Option<String>, String>>,
-    wsl_mirrored: Option<bool>,
-) -> OrchestratorBindDecision {
-    let mode = mode.to_string();
-    match mode.as_str() {
-        "loopback" => OrchestratorBindDecision {
-            host: "127.0.0.1".to_string(),
-            mode,
-            reason: "settings: loopback".to_string(),
-            wsl_mirrored,
-        },
-        "all" => OrchestratorBindDecision {
-            host: "0.0.0.0".to_string(),
-            mode,
-            reason: "settings: all interfaces".to_string(),
-            wsl_mirrored,
-        },
-        _ => match wsl_signal.unwrap_or(Ok(None)) {
-            Ok(Some(signal)) if wsl_mirrored == Some(true) => OrchestratorBindDecision {
-                host: "127.0.0.1".to_string(),
-                mode,
-                reason: format!(
-                    "auto: WSL usage ({signal}) with mirrored networking; loopback reachable from WSL"
-                ),
-                wsl_mirrored,
-            },
-            Ok(Some(signal)) => OrchestratorBindDecision {
-                host: "0.0.0.0".to_string(),
-                mode,
-                reason: format!("auto: WSL usage detected ({signal}), NAT/unknown networking"),
-                wsl_mirrored,
-            },
-            Ok(None) => OrchestratorBindDecision {
-                host: "127.0.0.1".to_string(),
-                mode,
-                reason: "auto: no WSL usage detected".to_string(),
-                wsl_mirrored,
-            },
-            Err(error) => {
-                warn!(
-                    "[orchestrator] WSL usage detection failed ({error}); \
-                     falling back to 0.0.0.0 to keep WSL MCP reachable"
-                );
-                OrchestratorBindDecision {
-                    host: "0.0.0.0".to_string(),
-                    mode,
-                    reason: format!("auto: detection failed ({error}), fail-open"),
-                    wsl_mirrored,
-                }
-            }
-        },
-    }
-}
-
 /// WSL 使用信号：Ok(Some(描述)) 命中，Ok(None) 未命中，Err 读取失败
 pub(super) fn wsl_usage_detected(
     workspace_service: &WorkspaceService,
     launch_history_service: &LaunchHistoryService,
 ) -> Result<Option<String>, String> {
     let workspaces = workspace_service.list_workspaces()?;
-    for workspace in &workspaces {
-        let cli_default_wsl = workspace
-            .cli_environment_defaults
-            .as_ref()
-            .is_some_and(|defaults| {
-                defaults.claude == Some(WorkspaceLaunchEnvironment::Wsl)
-                    || defaults.codex == Some(WorkspaceLaunchEnvironment::Wsl)
-            });
-        if workspace.default_environment == WorkspaceLaunchEnvironment::Wsl
-            || workspace.wsl.is_some()
-            || cli_default_wsl
-            || workspace
-                .projects
-                .iter()
-                .any(|project| project.wsl_remote_path.is_some())
-        {
-            return Ok(Some(format!("workspace '{}'", workspace.name)));
-        }
+    if let Some(signal) = orchestrator_bind::workspace_wsl_signal(&workspaces) {
+        return Ok(Some(signal));
     }
     let records = launch_history_service.list(500)?;
     if records.iter().any(|record| record.runtime_kind == "wsl") {
