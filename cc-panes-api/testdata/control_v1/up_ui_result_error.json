@@ -3,8 +3,8 @@
   "callId": "ui-8",
   "ok": false,
   "error": {
-    "code": "UI_CALL_TIMEOUT",
-    "message": "desktop deadline 30000ms elapsed",
+    "code": "UI_CALL_EXECUTION_TIMEOUT",
+    "message": "desktop execution deadline 30000ms elapsed; the tool may have run",
     "retryable": false
   }
 }

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use cc_panes_api::control::{
-    codes, ControlDownlink, ControlUplink, OrchestratorSnapshot, ToolSurface, UiProviderHello,
-    UiResult, ORCHESTRATOR_SNAPSHOT_PATH,
+    codes, ControlDownlink, ControlUplink, OrchestratorSnapshot, ToolSurface, UiAccept,
+    UiProviderHello, UiResult, ORCHESTRATOR_SNAPSHOT_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -44,7 +44,10 @@ fn hello_frame(instance: &str) -> WsMessage {
         ControlUplink::UiProviderHello(UiProviderHello {
             protocol: 1,
             instance_id: instance.to_string(),
-            capabilities: vec!["ui_provider_v1".to_string()],
+            capabilities: vec![
+                "ui_provider_v1".to_string(),
+                "ui_call_handshake_v1".to_string(),
+            ],
             orchestrator_protocol: 1,
             app_version: "test".to_string(),
             bridge_endpoint: None,
@@ -142,6 +145,22 @@ async fn desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket() {
     else {
         panic!("uiCall expected");
     };
+    // 执行握手：先接单，拿到 uiGo 才执行。
+    ws.send(WsMessage::Text(
+        ControlUplink::UiAccept(UiAccept {
+            call_id: ui_call.call_id.clone(),
+        })
+        .to_json()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let Some(ControlDownlink::UiGo(go)) = next_protocol(&mut ws, Duration::from_secs(5)).await
+    else {
+        panic!("uiGo expected");
+    };
+    assert_eq!(go.call_id, ui_call.call_id);
+    assert_eq!(go.deadline_ms, 5_000);
     ws.send(WsMessage::Text(
         ControlUplink::UiResult(UiResult::ok(&ui_call.call_id, "[]"))
             .to_json()

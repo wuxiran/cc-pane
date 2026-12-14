@@ -6,6 +6,12 @@
 //! 不会再发到桌面：没写上线的由写端压下，已写上线的经优先通道发 `uiCancel`，
 //! `deadlineMs` 一律是写出时的剩余预算。
 //!
+//! **执行握手**（`ui_call_handshake_v1`，docs/123 §4.2）：写上线的 `uiCall` 只是「请接单」。
+//! 桌面回 `uiAccept`，daemon 在**同一把锁**里判断调用是否仍在途、未过期：是 → 标成执行中、
+//! 回 `uiGo`（带执行预算）；否 → 回 `uiCancel`。超时判定也在这把锁里做，所以一旦向调用方报了
+//! `UI_CALL_TIMEOUT`，这个调用就再也拿不到 `uiGo`，桌面也就永远不会执行它——不管 `uiCall`
+//! 在传输里被耽搁了多久。放行之后的超时是 `UI_CALL_EXECUTION_TIMEOUT`（可能已执行）。
+//!
 //! 选主（§4.3）：primary = 最近一次发 hello 的 route-B 桌面；primary 断开后按 hello
 //! 时间顺延到下一个。在途调用不迁移，以 `DESKTOP_DISCONNECTED` 结束（结果未知）。
 
@@ -15,24 +21,28 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cc_panes_api::control::{
-    capabilities, codes, ControlDownlink, OrchestratorHostState, ToolSurface, UiBusy, UiCall,
-    UiCancel, UiCancelReason, UiError, UiProviderHello, UiProviderWelcome, UiResult,
+    capabilities, codes, ControlDownlink, OrchestratorHostState, ToolSurface, UiAccept, UiBusy,
+    UiCall, UiCancel, UiCancelReason, UiError, UiGo, UiProviderHello, UiProviderWelcome, UiResult,
     CONTROL_PROTOCOL_VERSION,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+// 统一用 tokio 的时钟：测试可以 `start_paused` 推进虚拟时间，而不是靠 sleep 赌调度。
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 /// 每条连接的定向队列容量。`uiCall` 是人/agent 节奏的低频调用，64 条排队已经说明桌面卡住了。
 pub const DIRECTED_QUEUE_CAPACITY: usize = 64;
-/// 每个 provider 的在途上限：未结束的调用 + 已决定发出、还没写上线的 `uiCancel`。
-/// 取消通道的容量就是它，所以取消永远入得了队（见 [`UiProviderRegistry::cancel`]）。
+/// 每个 provider 的在途上限：未结束的调用 + 已决定发出、还没写上线的优先帧（`uiGo` /
+/// `uiCancel`）。一个调用最多同时占两条优先帧（放行后又被撤销：`uiGo` + `uiCancel`），
+/// 所以优先通道容量是它的两倍，`uiGo` / `uiCancel` 永远入得了队。
 pub const MAX_IN_FLIGHT_PER_PROVIDER: usize = 32;
-/// daemon 在 `deadline` 之外再等多久（§4.2：「daemon 等 deadline + 2s」）。
+/// 放行之后，daemon 在执行预算之外再等多久结果（§4.2：「daemon 等 deadline + 2s」）。
+/// 接单窗口不加宽限：窗口一过就能确定「没执行」，没有理由让调用方多等。
 pub const UI_RESULT_GRACE: Duration = Duration::from_secs(2);
 
 /// 定向队列里的一帧。`uiCall` 不在入队时序列化：写出前要先确认它还活着，并把
@@ -45,19 +55,20 @@ pub enum Outbound {
 
 /// 一条 control 连接的定向下行队列（发送端）。
 ///
-/// 两条通道：普通帧（welcome / uiCall）有界 [`DIRECTED_QUEUE_CAPACITY`]；`uiCancel`
-/// 走独立的优先通道，容量等于在途上限，写端总是先排空它。
+/// 两条通道：普通帧（welcome / uiCall）有界 [`DIRECTED_QUEUE_CAPACITY`]；`uiGo` /
+/// `uiCancel` 走独立的优先通道（同一条 FIFO，所以同一调用的 `uiGo` 一定先于它的
+/// `uiCancel`），容量是在途上限的两倍，写端总是先排空它。
 #[derive(Clone, Debug)]
 pub struct DirectedQueue {
     frames: mpsc::Sender<Outbound>,
-    cancels: mpsc::Sender<String>,
+    priority: mpsc::Sender<String>,
 }
 
 /// 接收端，由该连接的 WS 循环经 [`DirectedReceiver::next`] 排空。
 pub struct DirectedReceiver {
     conn_id: u64,
     frames: mpsc::Receiver<Outbound>,
-    cancels: mpsc::Receiver<String>,
+    priority: mpsc::Receiver<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,23 +89,24 @@ impl DirectedQueue {
         Self::channel_with(conn_id, capacity, MAX_IN_FLIGHT_PER_PROVIDER)
     }
 
-    /// `cancel_capacity` 必须等于注册表的在途上限（测试用小值时两边一起改）。
+    /// `max_in_flight` 必须等于注册表的在途上限（测试用小值时两边一起改）；
+    /// 优先通道容量取它的两倍。
     pub fn channel_with(
         conn_id: u64,
         capacity: usize,
-        cancel_capacity: usize,
+        max_in_flight: usize,
     ) -> (Self, DirectedReceiver) {
         let (frames_tx, frames) = mpsc::channel(capacity);
-        let (cancels_tx, cancels) = mpsc::channel(cancel_capacity);
+        let (priority_tx, priority) = mpsc::channel(2 * max_in_flight);
         (
             Self {
                 frames: frames_tx,
-                cancels: cancels_tx,
+                priority: priority_tx,
             },
             DirectedReceiver {
                 conn_id,
                 frames,
-                cancels,
+                priority,
             },
         )
     }
@@ -112,15 +124,15 @@ impl DirectedQueue {
             .map_err(queue_error)
     }
 
-    fn try_push_cancel(&self, cancel: &UiCancel) -> Result<(), QueueError> {
-        self.cancels
-            .try_send(ControlDownlink::UiCancel(cancel.clone()).to_json())
+    fn try_push_priority(&self, message: ControlDownlink) -> Result<(), QueueError> {
+        self.priority
+            .try_send(message.to_json())
             .map_err(queue_error)
     }
 }
 
 impl DirectedReceiver {
-    /// 下一帧要写上线的文本。取消优先；已取消 / 已过期的 `uiCall` 在这里被压下，
+    /// 下一帧要写上线的文本。优先帧（`uiGo` / `uiCancel`）先出；已取消 / 已过期的 `uiCall` 在这里被压下，
     /// 永远不会发到桌面（docs/123 §4.2「取消」）。两条通道都关了返回 `None`。
     ///
     /// 可以放进 `select!`：出队之后不再 await，被丢弃时不会吞帧。
@@ -128,9 +140,9 @@ impl DirectedReceiver {
         loop {
             let frame = tokio::select! {
                 biased;
-                Some(cancel) = self.cancels.recv() => {
-                    registry.cancel_written(self.conn_id);
-                    return Some(cancel);
+                Some(frame) = self.priority.recv() => {
+                    registry.priority_written(self.conn_id);
+                    return Some(frame);
                 }
                 frame = self.frames.recv() => frame?,
             };
@@ -153,7 +165,10 @@ pub struct UiCallRequest {
     pub surface: ToolSurface,
     pub args: Value,
     pub caller_launch_id: Option<String>,
-    /// 桌面侧执行期限（「工具现有前端超时 + 2 秒」，由调用方按工具给）。
+    /// 「工具现有前端超时 + 2 秒」，由调用方按工具给。它同时是：
+    /// - 接单窗口：从入队起算，窗口内没放行 → `UI_CALL_TIMEOUT`（确定没执行）；
+    /// - 执行预算：放行时整段交给桌面（`uiGo.deadlineMs`），daemon 再加宽限等结果，
+    ///   到期 → `UI_CALL_EXECUTION_TIMEOUT`（可能已执行）。
     pub deadline: Duration,
 }
 
@@ -166,18 +181,49 @@ struct Provider {
 
 struct PendingCall {
     conn_id: u64,
+    tool: String,
     /// 是否已经写上线。没写上线的调用撤销时不需要（也不该）发 `uiCancel`。
     sent: bool,
+    /// 接单窗口的终点：此刻及之后到的 `uiAccept` 一律回 `uiCancel`。
+    expires_at: Instant,
+    /// 放行时交给桌面的执行预算。
+    exec_budget: Duration,
+    /// 放行（`uiGo` 已入队）之后的执行期限；`None` = 还没放行，桌面保证没在执行。
+    executing_until: Option<Instant>,
     reply: oneshot::Sender<Result<String, UiError>>,
+}
+
+/// [`UiProviderRegistry::on_accept`] 的处置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptOutcome {
+    /// 已放行：调用标成执行中，`uiGo` 已入优先通道。
+    Go,
+    /// 接单窗口已过：调用就地判超时（`UI_CALL_TIMEOUT`），桌面收到 `uiCancel`。
+    Refused,
+    /// 没有这个在途调用（已超时 / 已撤销 / 已完成）。若它曾写上线，`uiCancel`
+    /// 已经在撤销时入队，这里不重复发。
+    Unknown,
+    /// 不是属主连接、还没写上线、或重复的 accept：忽略。
+    Ignored,
+}
+
+/// 等待中的 `call()` 醒来时的判定。
+enum Wake {
+    /// 还没到期：睡到这个时刻再看。
+    Sleep(Instant),
+    /// 到期：调用已摘表（需要的 `uiCancel` 已入队），返回这个错误。
+    Expired(UiError),
+    /// 调用已经被别处了结（结果 / busy / 断线），结果就在 reply 通道里。
+    Settled,
 }
 
 #[derive(Default)]
 struct RegistryState {
     providers: Vec<Provider>,
     pending: HashMap<String, PendingCall>,
-    /// 每条连接已入取消通道、还没写上线的 `uiCancel` 数。按连接记（不挂在 Provider 上），
-    /// 重发 hello 重建 Provider 时不会清零。
-    unsent_cancels: HashMap<u64, usize>,
+    /// 每条连接已入优先通道、还没写上线的 `uiGo` / `uiCancel` 数。按连接记（不挂在
+    /// Provider 上），重发 hello 重建 Provider 时不会清零。
+    unsent_priority: HashMap<u64, usize>,
 }
 
 impl RegistryState {
@@ -195,7 +241,7 @@ impl RegistryState {
             .values()
             .filter(|call| call.conn_id == conn_id)
             .count();
-        calls + self.unsent_cancels.get(&conn_id).copied().unwrap_or(0)
+        calls + self.unsent_priority.get(&conn_id).copied().unwrap_or(0)
     }
 }
 
@@ -261,13 +307,16 @@ impl UiProviderRegistry {
     ) -> Result<UiProviderWelcome, WelcomeNotQueued> {
         let reason = if hello.protocol == 0 {
             Some("protocol 0 is not a route-B hello".to_string())
-        } else if !hello.has_capability(capabilities::UI_PROVIDER_V1) {
-            Some(format!(
-                "missing capability {}",
-                capabilities::UI_PROVIDER_V1
-            ))
         } else {
-            None
+            [
+                capabilities::UI_PROVIDER_V1,
+                // 没有执行握手的桌面（S7 首版）收到 uiCall 就执行，daemon 报超时之后它仍可能
+                // 执行——这里宁可不用它（调用方得到可重试的 DESKTOP_NOT_RUNNING）。
+                capabilities::UI_CALL_HANDSHAKE_V1,
+            ]
+            .into_iter()
+            .find(|capability| !hello.has_capability(capability))
+            .map(|missing| format!("missing capability {missing}"))
         };
         let accepted = reason.is_none();
 
@@ -279,7 +328,10 @@ impl UiProviderRegistry {
             primary: accepted,
             host: host.role,
             lease_epoch: host.epoch,
-            capabilities: vec![capabilities::UI_PROVIDER_V1.to_string()],
+            capabilities: vec![
+                capabilities::UI_PROVIDER_V1.to_string(),
+                capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+            ],
             reason,
         };
         if let Err(error) = queue.try_push(&ControlDownlink::UiProviderWelcome(welcome.clone())) {
@@ -317,7 +369,7 @@ impl UiProviderRegistry {
     pub fn unregister(&self, conn_id: u64) {
         let mut state = self.state.lock();
         self.remove_provider_locked(&mut state, conn_id, "during the call");
-        state.unsent_cancels.remove(&conn_id);
+        state.unsent_priority.remove(&conn_id);
     }
 
     fn remove_provider_locked(&self, state: &mut RegistryState, conn_id: u64, detail: &str) {
@@ -369,7 +421,8 @@ impl UiProviderRegistry {
     /// - 没有 primary → `DESKTOP_NOT_RUNNING`；
     /// - 该 provider 在途已达上限，或定向队列满 → `DESKTOP_BUSY`（没有入队，不会晚到）；
     /// - 桌面回 `uiBusy` → `DESKTOP_NOT_READY`；
-    /// - `deadline + 宽限` 内无结果 → 撤销，返回 `UI_CALL_TIMEOUT`；
+    /// - 接单窗口（`deadline`）内没放行 → 撤销，返回 `UI_CALL_TIMEOUT`（确定没执行）；
+    /// - 放行后 `deadline + 宽限` 内无结果 → 撤销，返回 `UI_CALL_EXECUTION_TIMEOUT`（可能已执行）；
     /// - 调用方丢弃本 future（MCP 客户端取消）→ drop guard 撤销；
     /// - 连接断开 → `DESKTOP_DISCONNECTED`。不自动重试。
     ///
@@ -399,6 +452,7 @@ impl UiProviderRegistry {
                 ));
             }
             let primary = state.provider(conn_id).expect("primary present");
+            let tool = request.tool.clone();
             let call = UiCall {
                 call_id: call_id.clone(),
                 tool: request.tool.clone(),
@@ -425,7 +479,11 @@ impl UiProviderRegistry {
                 call_id.clone(),
                 PendingCall {
                     conn_id,
+                    tool,
                     sent: false,
+                    expires_at,
+                    exec_budget: request.deadline,
+                    executing_until: None,
                     reply: reply_tx,
                 },
             );
@@ -436,21 +494,98 @@ impl UiProviderRegistry {
             call_id: &call_id,
             armed: true,
         };
-        let waited = tokio::time::timeout(request.deadline + self.grace, reply_rx).await;
+        let mut reply_rx = reply_rx;
+        let mut wake_at = expires_at;
+        let outcome = loop {
+            match tokio::time::timeout_at(wake_at, &mut reply_rx).await {
+                Ok(Ok(outcome)) => break outcome,
+                Ok(Err(_)) => break Err(disconnected("during the call")),
+                // 到期与否、属于哪种超时，都在注册表锁里判定：与 `on_accept` 线性化。
+                Err(_) => match self.wake(&call_id) {
+                    Wake::Sleep(at) => wake_at = at,
+                    Wake::Expired(error) => break Err(error),
+                    Wake::Settled => {
+                        break (&mut reply_rx)
+                            .await
+                            .unwrap_or_else(|_| Err(disconnected("during the call")))
+                    }
+                },
+            }
+        };
         guard.armed = false;
-        match waited {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(disconnected("during the call")),
-            Err(_) => {
-                self.cancel(&call_id, UiCancelReason::Timeout);
-                Err(UiError::new(
-                    codes::UI_CALL_TIMEOUT,
-                    format!(
-                        "desktop did not answer {} within {} ms",
-                        request.tool,
-                        (request.deadline + self.grace).as_millis()
-                    ),
-                ))
+        outcome
+    }
+
+    /// `call()` 的计时器到点：在锁里决定是继续等，还是撤销并报哪一种超时。
+    fn wake(&self, call_id: &str) -> Wake {
+        let mut state = self.state.lock();
+        let Some(pending) = state.pending.get(call_id) else {
+            return Wake::Settled;
+        };
+        let now = Instant::now();
+        let error = match pending.executing_until {
+            Some(until) => {
+                let limit = until + self.grace;
+                if now < limit {
+                    return Wake::Sleep(limit);
+                }
+                execution_timeout(&pending.tool, pending.exec_budget + self.grace)
+            }
+            None => {
+                if now < pending.expires_at {
+                    return Wake::Sleep(pending.expires_at);
+                }
+                accept_timeout(&pending.tool, pending.exec_budget)
+            }
+        };
+        self.withdraw_locked(&mut state, call_id, UiCancelReason::Timeout, None);
+        Wake::Expired(error)
+    }
+
+    /// 桌面确认接单（握手第一步）。在锁里判定：调用仍在途、属于这条连接、已写上线、
+    /// 接单窗口未过 → 标成执行中并回 `uiGo`；窗口已过 → 就地判超时并回 `uiCancel`。
+    pub fn on_accept(&self, conn_id: u64, accept: UiAccept) -> AcceptOutcome {
+        let call_id = accept.call_id;
+        let mut state = self.state.lock();
+        let Some(pending) = state.pending.get_mut(&call_id) else {
+            debug!(%call_id, conn_id, "uiAccept for a call that is no longer in flight");
+            return AcceptOutcome::Unknown;
+        };
+        if pending.conn_id != conn_id {
+            warn!(%call_id, conn_id, owner = pending.conn_id, "uiAccept from a connection that does not own the call ignored");
+            return AcceptOutcome::Ignored;
+        }
+        if !pending.sent || pending.executing_until.is_some() {
+            warn!(%call_id, conn_id, sent = pending.sent, "unexpected uiAccept ignored");
+            return AcceptOutcome::Ignored;
+        }
+        let now = Instant::now();
+        if now >= pending.expires_at {
+            let error = accept_timeout(&pending.tool, pending.exec_budget);
+            self.withdraw_locked(&mut state, &call_id, UiCancelReason::Timeout, Some(error));
+            return AcceptOutcome::Refused;
+        }
+        let budget = pending.exec_budget;
+        let go = ControlDownlink::UiGo(UiGo {
+            call_id: call_id.clone(),
+            deadline_ms: duration_ms(budget).max(1),
+        });
+        let Some(provider) = state.provider(conn_id) else {
+            return AcceptOutcome::Ignored;
+        };
+        match provider.queue.try_push_priority(go) {
+            Ok(()) => {
+                *state.unsent_priority.entry(conn_id).or_default() += 1;
+                if let Some(pending) = state.pending.get_mut(&call_id) {
+                    pending.executing_until = Some(now + budget);
+                }
+                AcceptOutcome::Go
+            }
+            Err(error) => {
+                // 优先通道容量是在途上限的两倍，入不了队说明不变式被破坏。没放行就不算执行中：
+                // 调用照常在接单窗口结束时判 `UI_CALL_TIMEOUT`，桌面收到 `uiCancel`。
+                warn!(%call_id, ?error, "uiGo could not be queued");
+                AcceptOutcome::Ignored
             }
         }
     }
@@ -482,32 +617,48 @@ impl UiProviderRegistry {
     /// 调用已经有结果时什么也不做。
     fn cancel(&self, call_id: &str, reason: UiCancelReason) {
         let mut state = self.state.lock();
+        self.withdraw_locked(&mut state, call_id, reason, None);
+    }
+
+    /// 摘表；`reply` 给了就先回给调用方。已写上线的调用经优先通道发 `uiCancel`。
+    fn withdraw_locked(
+        &self,
+        state: &mut RegistryState,
+        call_id: &str,
+        reason: UiCancelReason,
+        reply: Option<UiError>,
+    ) {
         let Some(call) = state.pending.remove(call_id) else {
             return;
         };
-        drop(call.reply);
+        match reply {
+            Some(error) => {
+                let _ = call.reply.send(Err(error));
+            }
+            None => drop(call.reply),
+        }
         if !call.sent {
             return;
         }
         let Some(provider) = state.provider(call.conn_id) else {
             return;
         };
-        let cancel = UiCancel {
+        let cancel = ControlDownlink::UiCancel(UiCancel {
             call_id: call_id.to_string(),
             reason,
-        };
-        match provider.queue.try_push_cancel(&cancel) {
-            // 这条取消占着在途名额，直到写端把它写上线（`cancel_written`）。
-            Ok(()) => *state.unsent_cancels.entry(call.conn_id).or_default() += 1,
-            // 取消通道容量 = 在途上限，而每条取消都占名额，所以 Full 说明不变式被破坏。
+        });
+        match provider.queue.try_push_priority(cancel) {
+            // 这条取消占着在途名额，直到写端把它写上线（`priority_written`）。
+            Ok(()) => *state.unsent_priority.entry(call.conn_id).or_default() += 1,
+            // 优先通道容量是在途上限的两倍，而每条优先帧都占名额，所以 Full 说明不变式被破坏。
             Err(error) => warn!(call_id, ?reason, ?error, "uiCancel could not be queued"),
         }
     }
 
-    /// 写端写出一条 `uiCancel` 后归还名额。
-    fn cancel_written(&self, conn_id: u64) {
+    /// 写端写出一条 `uiGo` / `uiCancel` 后归还名额。
+    fn priority_written(&self, conn_id: u64) {
         let mut state = self.state.lock();
-        if let Some(count) = state.unsent_cancels.get_mut(&conn_id) {
+        if let Some(count) = state.unsent_priority.get_mut(&conn_id) {
             *count = count.saturating_sub(1);
         }
     }
@@ -557,6 +708,26 @@ impl UiProviderRegistry {
             }
         }
     }
+}
+
+fn accept_timeout(tool: &str, window: Duration) -> UiError {
+    UiError::new(
+        codes::UI_CALL_TIMEOUT,
+        format!(
+            "desktop did not accept {tool} within {} ms; it was not executed",
+            window.as_millis()
+        ),
+    )
+}
+
+fn execution_timeout(tool: &str, waited: Duration) -> UiError {
+    UiError::new(
+        codes::UI_CALL_EXECUTION_TIMEOUT,
+        format!(
+            "desktop started {tool} but returned no result within {} ms; the tool may have executed",
+            waited.as_millis()
+        ),
+    )
 }
 
 fn duration_ms(duration: Duration) -> u64 {

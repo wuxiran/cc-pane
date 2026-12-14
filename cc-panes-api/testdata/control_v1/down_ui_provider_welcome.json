@@ -6,6 +6,7 @@
   "host": "none",
   "leaseEpoch": 3,
   "capabilities": [
-    "ui_provider_v1"
+    "ui_provider_v1",
+    "ui_call_handshake_v1"
   ]
 }
