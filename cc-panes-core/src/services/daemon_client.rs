@@ -22,6 +22,10 @@ use crate::utils::error::AppError;
 use crate::utils::AppResult;
 
 /// 控制面短超时：health/status/write/resize 等快操作
+/// daemon 私有 API：路线 B 编排快照（docs/123 §4.5）。`cc-panes-api` 重导出它，
+/// daemon 路由与本客户端共用这一个值。
+pub const ORCHESTRATOR_SNAPSHOT_PATH: &str = "/api/orchestrator/snapshot";
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 /// create_session 长超时：daemon 侧同步执行 WSL 冷启动 + 宿主探活 + 配置迁移 + spawn_pty
 const CREATE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -649,6 +653,22 @@ impl TerminalDaemonClient {
     /// 按既有分级原则（同文件 `get_session_provenance` 已如此处理）：
     /// 端点**缺失** → 降级成「不支持认领」的空快照，让上层走已经设计好的
     /// `claims-unsupported` 路径（提示可人工接管）；其余错误仍然硬失败。
+    /// 拉一次编排快照（原样 JSON，由调用方按 `cc-panes-api` 的 DTO 解析）。
+    /// 旧 daemon 没有这条路由（404 / 405）时返回 `None`，调用方据此跳过补播。
+    pub fn orchestrator_snapshot(&self) -> AppResult<Option<serde_json::Value>> {
+        let response = self.request("GET", ORCHESTRATOR_SNAPSHOT_PATH, true, None)?;
+        let (status, body) = split_http_response(&response)?;
+        if status == 404 || status == 405 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            return Err(daemon_http_error(status, body));
+        }
+        serde_json::from_str(body)
+            .map(Some)
+            .map_err(|error| AppError::from(error.to_string()))
+    }
+
     pub fn adoption_snapshot(&self) -> AppResult<TerminalAdoptionSnapshot> {
         let response = self.request("GET", "/api/sessions/adoption-snapshot", true, None)?;
         let (status, body) = split_http_response(&response)?;
@@ -1901,6 +1921,39 @@ mod tests {
         assert!(request.starts_with("POST /api/provider-secrets/temporary "));
         assert!(request.contains("Authorization: Bearer secret"));
         assert!(request.contains("\"p1/account/default/key\":\"sk-pushed\""));
+    }
+
+    #[test]
+    fn orchestrator_snapshot_is_fetched_with_auth_and_absent_on_legacy_daemons() {
+        let body = r#"{"protocol":1,"host":{"role":"none","lifecycle":"stopped"}}"#;
+        let (addr, rx) = spawn_response_server(http_json_response("200 OK", body));
+        let client = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_timeout(Duration::from_secs(1));
+        let snapshot = client
+            .orchestrator_snapshot()
+            .expect("snapshot")
+            .expect("present");
+        assert_eq!(snapshot["host"]["role"], "none");
+        let request = rx.recv().expect("captured request");
+        assert!(request.starts_with("GET /api/orchestrator/snapshot "));
+        assert!(request.contains("Authorization: Bearer secret"));
+
+        // 旧 daemon 没有这条路由：不是错误，只是没有可补播的东西。
+        let (addr, _rx) = spawn_response_server(http_json_response("404 Not Found", "{}"));
+        let legacy = TerminalDaemonClient::new(addr.to_string(), "secret")
+            .with_timeout(Duration::from_secs(1));
+        assert_eq!(
+            legacy.orchestrator_snapshot().expect("legacy answers"),
+            None
+        );
+
+        let (addr, _rx) = spawn_response_server(http_json_response(
+            "401 Unauthorized",
+            r#"{"error":"bad token"}"#,
+        ));
+        let rejected = TerminalDaemonClient::new(addr.to_string(), "wrong")
+            .with_timeout(Duration::from_secs(1));
+        assert!(rejected.orchestrator_snapshot().is_err());
     }
 
     #[test]

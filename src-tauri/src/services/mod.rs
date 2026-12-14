@@ -58,6 +58,7 @@ pub(crate) mod transfer_watch;
 pub mod tray_menu;
 mod tray_refresh;
 mod turn_notify_registry;
+mod ui_provider_link;
 pub mod voice_local;
 pub mod voice_service;
 mod web_access_lifecycle;
