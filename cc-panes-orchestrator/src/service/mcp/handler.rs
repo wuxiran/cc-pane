@@ -27,11 +27,7 @@ impl ServerHandler for McpToolHandler {
         // docs/123 §8.4.2：先策略（`Unavailable` 直接回，不进门、不进路由），再进门（凭证
         // 持有到本次调用结束），最后进路由或转发。桌面的策略与进门都是中性的
         // （`AllLocal` / `AlwaysAdmit`），所以桌面上这一段等于直接进路由。
-        let (forward, _admitted) = match host_surface::tool_preflight(
-            self.state.surface_policy.as_ref(),
-            self.state.admission.as_ref(),
-            &request.name,
-        ) {
+        let (forward, _admitted) = match self.state.host_surface.tool_preflight(&request.name) {
             host_surface::ToolPreflight::Reject(result) => return Ok(result),
             host_surface::ToolPreflight::Proceed { forward, guard } => (forward, guard),
         };

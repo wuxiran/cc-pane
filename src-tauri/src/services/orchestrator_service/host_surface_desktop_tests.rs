@@ -39,10 +39,14 @@ struct TablePolicy {
     tools: HashMap<&'static str, ToolDisposition>,
     routes: HashMap<&'static str, RouteDisposition>,
     seen_routes: Mutex<Vec<(String, String)>>,
+    seen_tools: Mutex<Vec<String>>,
+    /// 自称 passthrough：`HostSurface` 应走快路径、根本不问本策略。
+    claims_passthrough: bool,
 }
 
 impl HostSurfacePolicy for TablePolicy {
     fn for_tool(&self, name: &str) -> ToolDisposition {
+        self.seen_tools.lock().unwrap().push(name.to_string());
         self.tools
             .get(name)
             .copied()
@@ -58,6 +62,10 @@ impl HostSurfacePolicy for TablePolicy {
             .get(path)
             .copied()
             .unwrap_or(RouteDisposition::Local)
+    }
+
+    fn is_passthrough(&self) -> bool {
+        self.claims_passthrough
     }
 }
 
@@ -270,7 +278,8 @@ async fn call_tool_applies_policy_then_admission_then_router() {
     policy
         .tools
         .insert("list_panes", ToolDisposition::ForwardToDesktop);
-    app.state.surface_policy = Arc::new(policy);
+    app.state.host_surface =
+        host_surface::HostSurface::new(Arc::new(policy), Arc::new(host_surface::AlwaysAdmit));
     let router = rest_router(app.state.clone());
     let session = mcp_session(&router, "/mcp-full").await;
 
@@ -295,8 +304,8 @@ async fn call_tool_applies_policy_then_admission_then_router() {
 
     // 闸门关着：写工具回 HANDOVER；D 里的工具豁免，照常进路由（这里经端口）。
     let mut closed = app.state.clone();
-    closed.surface_policy = Arc::new(host_surface::AllLocal);
-    closed.admission = Arc::new(ClosedForWrites);
+    closed.host_surface =
+        host_surface::HostSurface::new(Arc::new(host_surface::AllLocal), Arc::new(ClosedForWrites));
     let router = rest_router(closed);
     let session = mcp_session(&router, "/mcp-full").await;
     let response = mcp_call(&router, "/mcp-full", &session, "memory_stats", json!({})).await;
@@ -326,8 +335,8 @@ async fn rest_middleware_applies_policy_by_route_template() {
         RouteDisposition::Unavailable(Unavailable::not_yet("S9")),
     );
     let policy = Arc::new(policy);
-    app.state.surface_policy = policy.clone();
-    app.state.admission = Arc::new(ClosedForWrites);
+    app.state.host_surface =
+        host_surface::HostSurface::new(policy.clone(), Arc::new(ClosedForWrites));
     let router = rest_router(app.state.clone());
 
     let unauthorized = http(
@@ -367,6 +376,61 @@ async fn rest_middleware_applies_policy_by_route_template() {
             seen.iter().any(|(m, p)| m == expected.0 && p == expected.1),
             "{expected:?} not in {seen:?}"
         );
+    }
+}
+
+/// Codex 审 S8b-0：桌面（`AllLocal` + `AlwaysAdmit`）每次工具调用与 REST 请求只多一次分支，
+/// 不问策略、不进门；任一端口不是 passthrough 就照常走策略与进门。经生产 `build_router`。
+#[tokio::test]
+async fn desktop_host_surface_takes_the_fast_path() {
+    assert!(
+        app().state.host_surface.is_passthrough(),
+        "desktop AppState"
+    );
+
+    for (claims_passthrough, admission, expect_fast) in [
+        (
+            true,
+            Arc::new(host_surface::AlwaysAdmit) as Arc<dyn Admission>,
+            true,
+        ),
+        (
+            false,
+            Arc::new(host_surface::AlwaysAdmit) as Arc<dyn Admission>,
+            false,
+        ),
+        (true, Arc::new(ClosedForWrites) as Arc<dyn Admission>, false),
+    ] {
+        let mut app = app();
+        let policy = Arc::new(TablePolicy {
+            claims_passthrough,
+            ..TablePolicy::default()
+        });
+        app.state.host_surface = host_surface::HostSurface::new(policy.clone(), admission);
+        assert_eq!(app.state.host_surface.is_passthrough(), expect_fast);
+        let router = rest_router(app.state.clone());
+
+        let health = http(&router, HttpCall::new("GET", "/api/health")).await;
+        assert_eq!(health.status, StatusCode::OK, "{}", health.body);
+        let session = mcp_session(&router, "/mcp-full").await;
+        // `wait_for_session` 豁免进门，闸门关着也进路由；这里只看策略问没问。
+        mcp_call(
+            &router,
+            "/mcp-full",
+            &session,
+            "wait_for_session",
+            json!({"sessionId": "nope", "timeoutSecs": 1}),
+        )
+        .await;
+
+        let routes = policy.seen_routes.lock().unwrap().len();
+        let tools = policy.seen_tools.lock().unwrap().clone();
+        if expect_fast {
+            assert_eq!((routes, tools.len()), (0, 0), "fast path asked the policy");
+        } else {
+            assert!(routes > 0, "slow path skipped the route policy");
+            assert_eq!(tools, vec!["wait_for_session".to_string()]);
+        }
     }
 }
 

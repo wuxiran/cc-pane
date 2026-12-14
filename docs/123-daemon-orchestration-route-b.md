@@ -2604,7 +2604,7 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 | 收尾 | `43d0d726` | 删 `HostToolRouter` / `AppState.host_tools` / `desktop_tool_router`；`tool_router()` 直接含三组路由，`router_for_surface(surface)` 不再接受宿主输入；golden `git mv` 进 crate；crate 级 golden 测试与声明形状护栏 |
 | 文档 | （本节） | |
 
-**三个端口**（都在 `cc_panes_orchestrator::service::host_surface`，`AppState` 新字段 `surface_policy` / `admission` / `ui_tools`）
+**三个端口**（都在 `cc_panes_orchestrator::service::host_surface`，`AppState` 新字段 `host_surface`（策略 + 进门，见下「快路径」）与 `ui_tools`）
 
 | 端口 | 形状 | 桌面实现 |
 |---|---|---|
@@ -2619,6 +2619,8 @@ refactor guard 里的 `tokio::spawn(run_driver(driver,rx,cancel,RecoveryMode::Ex
 - `OrchestratorUi::answers_queries()`（默认 `true`）：为 `false` 时 `query_frontend` 不登记 pending、不发事件，立即返回 `FrontendQueryError::Emit`。
 - 常量：`NOT_YET_IN_DAEMON_HOST`、`ORCHESTRATOR_HANDOVER`、`DESKTOP_NOT_RUNNING` 进 crate。另有 `NoUiTools`（一律 `DESKTOP_NOT_RUNNING`，正文同 S7 `UiError::tool_error_text`），供测试桩和尚未接转发的宿主用。
 - `FORWARD_DEADLINES`：照 §8.4.2 的表；`message_contact` 是 `WaitArg`，`clamp(timeoutSecs 或 300, 1, 1800) + 10 s`，`waitReply = false` 时只算 10 s。`forward_deadline(tool, args)` 给 S8b-3 用。
+
+- **快路径**（Codex 审查后补）：策略与进门不各自挂在 `AppState` 上，而是装进 `HostSurface { policy, admission, passthrough }`。字段私有，只能经 `HostSurface::new(policy, admission)` 构造，构造时算一次 `passthrough = policy.is_passthrough() && admission.is_passthrough()`。两个 trait 的 `is_passthrough()` 默认 `false`，只有 `AllLocal` / `AlwaysAdmit` 回 `true`。桌面用 `HostSurface::desktop()`。为真时 REST middleware 直接 `next.run(req)`，`HostSurface::tool_preflight` 直接放行（本地、不持有凭证）：每次请求只多一次分支，不分配路径字符串、不克隆方法、不调 trait、不查表。换端口只能整体重建，所以这个 `bool` 不会与端口不一致。`D` 的成员判断改成 `is_desktop_owned`（36 个分支的 `match`），不再线性扫。测试：crate `host_surface_fast_path_only_when_both_ports_pass_through`、`is_desktop_owned_matches_the_set`；src-tauri `desktop_host_surface_takes_the_fast_path`（经生产路由，看策略有没有被问到）。变异 4 个，都被杀死：关掉 middleware 快路径、关掉工具快路径、`&&` 改 `||`、`match` 少一个分支。
 
 **搬了什么**（`git show -M b1480e64`）
 - `src-tauri/.../bot_tools.rs` 的 `McpCreateBotParams` / `McpUpdateBotParams` / `McpGetBotParams` 与 `bot_tool_router` 块 → `cc-panes-orchestrator/src/service/desktop_owned/bot_tools.rs`；`mesh_tools.rs` 的 2 个参数类型与 `mesh_tool_router` → `desktop_owned/mesh_tools.rs`；`ui/browser_tools.rs` 的 9 个参数类型与 `browser_tool_router` → `desktop_owned/browser_tools.rs`。名字、描述（文档注释）、schema、路由名都没变；`list_all` 按名字排序，顺序也不变。
