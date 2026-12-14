@@ -501,7 +501,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 ### 5.3 谁跑迁移
 
 - **只有桌面跑迁移，daemon 永远不跑。** 这保持 docs/121 §4.1l 的约定。
-- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。
+- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。**S2 审阅后推迟到 S10**：web 的文件 / 进程副作用和 DB 写入混在一起，做不到原子；在那之前 web 照旧打开即迁移。见文末「S2 记录」。
 
 ### 5.4 daemon 作为 follower 打开 data.db（W2）
 
@@ -515,6 +515,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
   - DB 比 daemon 新（新桌面迁过了、旧 daemon 因活会话没换代）时，daemon 不当宿主，按 §3.3 让出。
   - 窗口每次开机检查一次，每次申请租约前再检查一次。
 - **drvfs**：跑在 WSL 里、数据目录在 `/mnt/<盘符>/` 下时直接拒绝（§3.8）。WAL 依赖共享内存，在 drvfs 上不安全（docs/121 §4.5 W2）。
+- **写入（S2 实现时补充）**：follower 只能经 `Database::follower_write_tx` 写库：`BEGIN IMMEDIATE` 后在事务内重查窗口，不在窗口内就回滚并返回 `DB_SCHEMA_OUT_OF_WINDOW`；读写句柄平时是 `query_only`。S8 的 daemon 所有写入都必须走它。实际行为（不改 `journal_mode`、库旧于窗口默认报错、新于窗口只读打开）见文末「S2 记录」。
 - **follower 打不开时**：(a) 类工具无法运行，daemon 不当宿主。端口要么留给桌面，要么没人监听（与今天桌面不在时相同）。
 
 ### 5.5 写者独占
@@ -763,7 +764,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | S0 | 本文（W0） | — | — | — |
 | S1 [前置] ∥ | V53 迁移（原写 V52，已被工作台占用）：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V53 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
 | S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
-| S2b ∥ | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级 | 中 |
+| S2b ∥（**推迟到 S10**） | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级；写路由 deny-by-default | 中 |
 | S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
 | S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V54 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
 | **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
@@ -1637,3 +1638,312 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 - `src-tauri/src/services/terminal_backend_state.rs`
 - `cc-panes-core/src/utils/orchestrator_manifest.rs`、`cc-panes-core/src/utils/orchestrator_manifest_lifecycle.rs`
 - `cc-panes-core/src/repository/db.rs`、`cc-panes-core/src/services/workflow_service.rs`、`cc-panes-core/src/services/task_binding_service.rs`
+
+---
+
+## S2 记录
+
+分支 `feat/rb-s2-follower`，基于 `dev/v0.13.10` @ `7770d81f`，途中 `git merge --no-ff` 并入 S5（`374cdd09`）、S6 第一片（`c641013f`）以及 S7、S1、S3（`08a2dc67`）、S6b（`48c34e62`）。本步不加迁移，不改 daemon（daemon 接入是 S8），只提供 S8 要用的 core API。
+
+**范围（Codex 第二、三轮后重定）**：S2 只交付 core 的 follower API；spec 保存的修复也已撤出本分支，记为独立 bug（见「spec 保存：独立 bug，待修」）。原计划的 S2b（cc-panes-web 改用 follower 打开 data.db）**推迟到 S10**，见下方「S2b 推迟到 S10」。web 的代码已用一个 revert 式提交（`f77aa876`）恢复到与 `origin/dev/v0.13.10` 完全相同；桌面无条件给随附 web 设 `CCPANES_WEB_COMPANION=1` 这一处保留（Codex 已确认无害，web 目前不读它，S10 用它区分随附和独立部署）。
+
+### S2：`Database::open_follower`
+
+代码在 `cc-panes-core/src/repository/`：
+
+- `db_follower.rs`：打开、窗口判定、drvfs、`refresh_follower`。它是 `db.rs` 的子模块，可以直接访问 `Database` 的私有字段和 `MIGRATIONS`，不用放宽可见性。
+- `db_follower_conn.rs`：只读 / 读写两种连接的打开方式。
+- `db_follower_write.rs`：唯一的写入口 `Database::follower_write_tx`、只读入口 `Database::follower_read`、清理守卫。
+- `db_follower_handle.rs`：交给回调的受限句柄 `FollowerTx` / `FollowerReader`，以及重入登记。
+- `db_follower_sql.rs`：受限句柄的 SQL 闸门（词法扫描）。
+- 测试：`db_follower_tests.rs`（窗口、drvfs、错误码）、`db_follower_io_tests.rs`（写入边界、文件字节、并发升级）、`db_follower_guard_tests.rs`（第三轮：裸连接、panic、重入、事务提前结束、空主库、清理失败）。
+
+**入口**：
+
+- `Database::open_follower(path, window)`：库旧于窗口时报错，平台自动探测；
+- `Database::open_follower_with(path, FollowerOptions { window, when_older, platform })`：完整版；
+- `Database::follower_write_tx(|tx: &FollowerTx| ...)`：follower 的**唯一**写入口（见下）；
+- `Database::follower_read(|r: &FollowerReader| ...)`：follower 的只读访问；
+- `Database::refresh_follower()`：重查版本，在只读 / 读写句柄之间切换；
+- `Database::follower_status()`、`Database::read_schema_version()`。
+- **follower 的 `Database::connection()` 一律返回 `DB_FOLLOWER_RAW_CONNECTION`**（第三轮第 1 条）。桌面（非 follower）的 `connection()` 不变。这意味着现有仓储（`SpecRepository` 等，内部都调 `connection()`）不能直接挂在 follower 上；S8 需要的读写要写成 `follower_read` / `follower_write_tx` 的回调。
+
+**窗口判定**（`SchemaPosition::classify`，两端都闭）：
+
+- 低于下限：默认返回 `FollowerOpenError::SchemaTooOld { found, window }`；调用方传 `WhenOlder::ReadOnly` 时改为只读打开，原因 `SchemaOlder`。
+- 高于上限：只读打开，原因 `SchemaNewer`。这是任务要求的「受限模式」。§5.4 原文写的是返回 `SchemaOutOfWindow`，这里改成只读打开，并把位置放进 `FollowerDatabase::position()`。S8 看到 `Newer` 就不当宿主，按 §3.3 让出，结论和原文一致，只是 daemon 还能读。
+- 窗口内：读写打开。**不改 `journal_mode`**：库必须已经是 WAL，否则返回 `NotWal`。理由：§5.4 只要求连接参数与 `Database::new` 一致，WAL 正是桌面的 `Database::new` 设的；一个非 WAL 的 data.db 说明桌面从没正常打开过它，follower 不该替它写这一笔。连接级参数与 `Database::new` 相同：`synchronous=NORMAL`、`busy_timeout=5000`、外键。
+
+**只读原因** `ReadOnlyReason`：`SchemaOlder`、`SchemaNewer`、`NotWal`（refresh 时库已进窗口但不是 WAL）、`FileNotWritable`（SQLite 静默给了只读句柄）、`VerificationFailed`（最近一次重查失败）。
+
+**drvfs**（`HostPlatform`）：
+
+- `under_wsl` 时，下面两类路径在打开文件之前直接返回 `OnDrvfs`：
+  - `/mnt/<单个字母>[/…]`；
+  - `/proc/mounts` 里类型为 `drvfs`，或 `9p` 加 `aname=drvfs` 的挂载点（覆盖 `wsl.conf` 改过 automount root 的情况）。
+- 字面判断之后，还按解析符号链接后的真实路径再判一次。
+- 非 WSL 平台恒不拒绝。`HostPlatform::detect()` 读 `/proc/sys/kernel/osrelease` 和 `/proc/mounts`，判断方式与 daemon 的 `running_under_wsl` 相同。测试直接构造 `HostPlatform`，macOS 上也能测。
+
+**错误**：
+
+- `FollowerOpenError`：`InvalidWindow`、`OnDrvfs`、`Missing`、`EmptyMainFile`、`SchemaTooOld`、`NotWal`、`Sqlite`，错误码依次是 `DB_FOLLOWER_INVALID_WINDOW`、`DB_FOLLOWER_ON_DRVFS`、`DB_FOLLOWER_MISSING`、`DB_FOLLOWER_EMPTY_MAIN`、`DB_SCHEMA_TOO_OLD`、`DB_FOLLOWER_NOT_WAL`、`DB_FOLLOWER_OPEN_FAILED`，参数里带 `found`、`min`、`max`、`path`。
+- `FollowerWriteError`（第三轮第 6 条：原注释说「只有 `Writer` 表示回调执行过」是错的，`Sqlite` 也可能发生在回调之后，甚至提交之后。现在拆开，契约写在类型注释的表里，另有 `committed()`）：
+
+| 变体 | 错误码 | 回调执行了吗 | 提交了吗 |
+|---|---|---|---|
+| `NotFollower` | `DB_FOLLOWER_NOT_FOLLOWER` | 否 | 否 |
+| `Reentrant` | `DB_FOLLOWER_REENTRANT` | 否 | 否 |
+| `Poisoned` | `DB_FOLLOWER_POISONED` | 否 | 否 |
+| `NotWritable { access }` | `DB_FOLLOWER_READ_ONLY` | 否 | 否 |
+| `OutOfWindow { found, window }` | `DB_SCHEMA_OUT_OF_WINDOW`（带 `found`、`min`、`max`） | 否 | 否 |
+| `Begin` | `DB_FOLLOWER_WRITE_FAILED` | 否 | 否 |
+| `Writer(AppError)` | 回调错误自己的码；没有码时为 `DB_FOLLOWER_WRITE_FAILED`。`code()` 与转换成 `AppError` 后的码一致（第四轮：原来 `code()` 恒为 `DB_FOLLOWER_WRITE_FAILED`，转换后却保留回调的码；无码的回调错误转换后现在带上 `DB_FOLLOWER_WRITE_FAILED`） | 是 | 否（已回滚） |
+| `TransactionEnded` | `DB_FOLLOWER_TX_ENDED` | 是 | 否（已回滚） |
+| `CommitFailed` | `DB_FOLLOWER_WRITE_FAILED` | 是 | 否（已尝试回滚） |
+| `CommittedButCleanupFailed` | `DB_FOLLOWER_CLEANUP_FAILED` | 是 | **是** |
+
+- 受限句柄拒绝语句时，句柄方法返回 `AppError` `DB_FOLLOWER_SQL_REJECTED`；事务已被提前结束后返回 `DB_FOLLOWER_TX_ENDED`；在同一句柄上嵌套执行语句返回 `DB_FOLLOWER_REENTRANT`。
+
+**窗口常量**：
+
+- `LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.len() - 1].version`：编译期常量，并入 S1 后是 **53**，新增迁移时自动前进。
+- `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION = 53`：S1 的租约迁移 V53（`orchestration_leases`，§5.2）。daemon 当宿主必须先拿租约，没有这张表就不能当宿主；V51 的 claim 世代 CAS（docs/121 3.1b）随之包含在内。S2 最初取 51（租约迁移还没落地），并入 S1（#256）后按计划只改这一行提到 53。
+- `daemon_follower_window()` = `53..=LATEST_SCHEMA_VERSION`，现在是 `53..=53`。
+- 编译期断言 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION`。
+- **版本号**：§5.2 原文写的是「V51 最新，租约是 V52」，实际 V52 被 workbench 表占用，租约落在 V53。窗口相关的测试里显式写 `51..=52` 的（「打开之后才建的表」复现、真实旧库不补迁移）用的是自带窗口，不依赖这个常量。
+
+### follower 现在确切保证什么
+
+**不迁移、不建库**：不调 `run_migrations`，不建 `schema_migrations`（版本用 `read_schema_version` 读，表不存在时为 0）；打开不带 `SQLITE_OPEN_CREATE`，库不存在返回 `Missing`。
+
+**空主库**（第三轮第 5 条）：主库文件 0 字节、旁边 `-wal` 非空时，SQLite 读第一页 schema 就会删掉这个 WAL，只读连接也一样。follower 在探测之前检查文件长度，0 字节直接返回 `EmptyMainFile`，WAL 原样留给桌面恢复。
+
+**文件字节**：
+
+- 版本和 `journal_mode` 用 `SQLITE_OPEN_READ_ONLY` 连接探测；窗口外留用这条只读连接。
+- **所有** follower 连接都设 `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`：关闭时不 checkpoint、不删 `-wal`，即使它是最后一条连接（Codex 第二轮第 5 条）。
+- 因此：只读 follower 和读写 follower **打开再关闭**（期间不写）都不改主库文件，也不改已存在的 `-wal`。测试覆盖「WAL 里有未 checkpoint 的帧、没有任何别的连接」的崩溃现场副本：只读窗口两种、读写窗口一种，关闭后主库和 `-wal` 逐字节相同。
+- `-wal` 原本不存在时，WAL 读者最多建出一个**空**的 `-wal`；`-shm` 是 wal-index（共享内存，不是库内容），读者靠它取读锁，可能被创建或改写。
+- 不改 `journal_mode`（见上，非 WAL 返回 `NotWal` 或在 refresh 时保持只读）。
+
+**写入边界**（Codex 第二轮第 3 条、第三轮第 1–4 条）：
+
+- **唯一的写入口是 `Database::follower_write_tx(|tx| ...)`。follower 的每个写者（S8 的 daemon）都必须用它写库。**它：
+  1. 同一线程重入、连接锁中毒、缓存状态不是 `ReadWrite` → 对应错误，不碰库；
+  2. 临时关 `query_only`，`BEGIN IMMEDIATE` 拿写锁——桌面的迁移也要写锁，插不进来；
+  3. 在事务内重读 `MAX(schema_migrations.version)`：不在窗口内 → 回滚、状态降为 `ReadOnly(SchemaOlder|SchemaNewer)`、返回 `OutOfWindow`，回调不执行；
+  4. 回调拿到 `&FollowerTx`；回调返回后若事务已被提前结束 → `TransactionEnded`（并标 `VerificationFailed`）；回调 `Err` → 回滚、`Writer`；`Ok` → `COMMIT`；
+  5. 恢复 `query_only = ON`。提交后恢复失败 → `CommittedButCleanupFailed`；其他路径上恢复失败 → 返回原错误，状态同样标 `VerificationFailed`。
+- **没有裸连接**（第三轮第 1 条）：原来 `connection()` 直接交出 `MutexGuard<Connection>`，调用方关掉 `query_only` 就能绕过窗口检查直接写。现在 follower 的 `connection()` 返回错误，桌面调用方不受影响。`query_only` 只剩第二道保险。注意：**SQLite 在 `query_only` 下仍然允许 checkpoint**（`PRAGMA wal_checkpoint`），所以受限句柄拒绝一切 PRAGMA。
+- **受限句柄**（第三轮第 4 条）：`FollowerTx` / `FollowerReader` 不解引用成 `Connection`，只暴露单条语句的 `execute` / `query_row` / `query_row_optional` / `query_rows`（`FollowerTx` 另有 `last_insert_rowid`）。每条 SQL 先过 `db_follower_sql` 的闸门：
+  - 首关键字白名单：读句柄 `SELECT` / `WITH` / `VALUES`，并要求 `sqlite3_stmt_readonly`（挡住 `WITH … DELETE`）；写句柄另加 `INSERT` / `REPLACE` / `UPDATE` / `DELETE`。PRAGMA、ATTACH / DETACH、BEGIN / COMMIT / ROLLBACK / SAVEPOINT、DDL、VACUUM 都被拒；
+  - 只允许一条语句（rusqlite 0.32 未开 `extra_check` 时会静默忽略第二条，所以自己检查）；
+  - 拒绝 `OR ROLLBACK`（会结束外层事务）和 `OR FAIL`（会留下半条语句的效果）；
+  - 词法扫描跳过注释、字符串和带引号的标识符，字符串里的关键字不算。它不是解析器，真正兜底的是下一条。
+- **事务被提前结束**（第三轮第 4 条）：Codex 的复现是 `INSERT OR ROLLBACK` 撞主键结束了事务，回退的 `UPDATE` 随后在自动提交下写进库、绕过窗口检查。现在 `OR ROLLBACK` 直接被拒；对闸门挡不住的情况（例如 schema 里带 `RAISE(ROLLBACK)` 的触发器），写句柄在**每条语句之后**检查 `is_autocommit()`：一旦事务已结束，句柄作废，之后的语句一律返回 `DB_FOLLOWER_TX_ENDED`，不会在自动提交下执行；回调返回后 `follower_write_tx` 报 `TransactionEnded` 并把 follower 标为 `VerificationFailed`。结束前的写入随那次回滚撤销。
+- **panic 安全**（第三轮第 2 条）：清理放在 `WriteScope` 的 `Drop` 里，回调 panic 展开时同样执行：回滚未结束的事务、恢复 `query_only`、把 follower 标为 `VerificationFailed`。回滚报错，或回滚后事务仍未结束（`!is_autocommit`），同样标 `VerificationFailed`（第四轮）。之后连接锁处于中毒状态：`follower_write_tx` / `follower_read` / `read_schema_version` / `refresh_follower` 都返回 `Poisoned`（`DB_FOLLOWER_POISONED`），并在缓存里标 `VerificationFailed`——即使中毒不是经 `follower_write_tx` 造成的。中毒不清除：写者 panic 过的 follower 要重新打开。
+- **句柄内的重入**（第四轮）：rusqlite 在语句操作**里面**才转换参数（`ToSql`）、调用行映射闭包，这两处的用户代码能在外层检查之后、SQLite 执行之前，用同一个 `FollowerTx` / `FollowerReader` 再跑语句。上面的线程局部登记表只管 `Database` 的入口，管不到句柄上的嵌套。现在每个句柄同一时刻只允许一个语句操作（`busy` 标志 + 随 `Drop` 复位的守卫，panic 展开时也复位），嵌套调用返回 `DB_FOLLOWER_REENTRANT`、不执行。
+- **重入**（第三轮第 3 条）：回调运行时持有连接锁，回调里再调同一个 follower 的 `follower_write_tx` / `follower_read` / `refresh_follower` / `read_schema_version` 原本会自锁死。现在用线程局部登记表（按 `Database` 地址）检出，返回 `Reentrant`（`DB_FOLLOWER_REENTRANT`）；登记在离开作用域（含 panic 展开）时清掉。
+- 第一轮的 TEMP 触发器（打开时给每张表装 `BEFORE INSERT/UPDATE/DELETE`）**已去掉**：它们只覆盖打开时已有的表，Codex 用 V52 的 workbench 表复现了漏洞；而且每行都查一次 `MAX(version)`，Codex 测到批量删除明显变慢。
+- 不在 core 范围内的：回调里写文件、杀进程等非 DB 副作用，事务回滚不了，由调用方保证「先 DB 后外部效果」或可补偿（S8 / S10 的事）。
+
+**句柄的真实权限**（Codex 第二轮第 8 条）：打开后、refresh 升级后都核对 `is_readonly(Main)`。主库文件不可写时 SQLite 会**静默**给只读句柄，此时报 `ReadOnly(FileNotWritable)` 而不是读写。
+
+**refresh**（Codex 第二轮第 6 条）：
+
+- `refresh_follower()` 重读版本并按**句柄的实际状态**切换：旧库被迁进窗口 → 换读写句柄（要求 WAL，否则 `ReadOnly(NotWal)`）；迁出窗口 → 换只读句柄。
+- 失败时**不**沿用旧状态：状态改成 `ReadOnly(VerificationFailed)` 并返回错误，调用方必须按不可写处理；`follower_write_tx` 也会因此拒绝写入，直到下一次 refresh 成功。连接锁中毒时 refresh 同样标 `VerificationFailed` 并返回 `Poisoned`（见上）。
+- refresh 成功前一律重新设 `query_only = ON` 并读回核对（第四轮）：`CommittedButCleanupFailed` 之后留着的句柄可能还是 `query_only = OFF`，原来成功的 refresh 会照样报读写。
+- refresh 只为让状态及时；真正的窗口检查在 `follower_write_tx` 的事务里，不依赖轮询。
+
+### S2b 推迟到 S10
+
+Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副作用混在一起（spec 文件、runner 杀进程、带强制 provenance 的会话创建 / 接管），本步做不到原子。S10 里 web 的编排写入按 Q9 本来就要走宿主，届时一起做。
+
+已撤掉的 web 部分（`f77aa876`，revert 式提交，撤销 `67004f16`、`32cb4a8d`、`90db4958`、`aacbb8bc` 里 web 的改动）：`--db-mode` / `CCPANES_WEB_DB_MODE`、随附时自动用 follower、`schema_guard` 路由守卫和 `503 SCHEMA_READ_ONLY`、`/api/health` 的 schema 字段、后台任务等待可写、记忆库别名检查。
+
+**留给 S10 的起点**：
+
+- **Codex 路由审计**：第一轮的守卫覆盖了 60 条依赖 data.db 的写路由，漏了 2 条：`POST /api/sessions` 和会话 adopt。按前缀登记写路由（`DB_BACKED_WRITE_PREFIXES`）这种做法天然会漏，S10 应改成 **deny-by-default**：只读时除显式放行的读路由外一律拒绝，新路由默认受限。Codex 的原话还要求：不要一刀切禁掉所有 POST；用精确的「方法 + 路径」分类取代对 `/query` 结尾的全局豁免（`POST /api/todos/query`、`POST /api/task-bindings/query` 是合法的查询）；加一个穷举所有路由的策略测试。审计口径：338 条路由声明、341 个方法注册。
+- **半截副作用**（Codex 第二轮 #1、#2、#4、#10）：原文见文末「附录：Codex S2 第二轮审阅原文」，下面是要点：
+  - #1 `POST /api/sessions`：daemon 支持 claims 时，建 PTY 之后还要强制写 provenance（可能还有首个 observation）；库只读时写入失败，web 再杀掉新建的会话（或释放复用的会话）并返回 500，进程在清理前已经跑起来了。要在 spawn 之前判断持久化能否成功。
+  - #2 会话接管（`POST /api/sessions/{id}/adopt`）：先拿 daemon claim，再执行 `transfer_observation_owner()` 的 UPDATE；强制接管顶掉别的 owner 后持久化失败，web 释放新拿的 claim、返回 500，但不恢复被顶掉的 owner。要在拿 claim 之前拦住。
+  - #4 预检挡不住并发迁移：中间件查完版本就放掉连接锁再跑 handler；桌面在中间迁到 V53 时，spec 删除先删了文件、再被拒绝删库记录（文件没了、记录还在）；归档先 rename 文件，文件名更新的错误还被忽略；`runner_service.rs` 先杀进程再记录退出。要用受检写事务加可逆的暂存或补偿。
+  - #10 后台写者只在启动时等可写：之后降级不会暂停它们；用量统计的 `flush_pending()` 先 `mem::take` 掉累积的增量再写库，写失败这些增量就丢了。要在每个写周期前重查权限，写失败时保留增量。
+  - S10 的处理方向：web 的编排写入改由宿主代理（Q9）；剩下的本地写入统一「先 DB（经 `follower_write_tx`）后外部效果」，外部效果失败时补偿，或者给出可重放的记录。
+- **记忆库指向 data.db**（第一轮第 6 条）：随 S2b 一起撤掉。它保护的是「follower 不写 data.db」这条不变量，只在 follower 模式下成立；migrate 模式下 web 本来就写 data.db。S10 恢复 follower 模式时要带回来（实现见 `aacbb8bc` 的 `db_open::open_memory_service`：Unix 上比 (dev, inode)，否则 canonicalize）。
+- **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
+- 第一轮 S2b 里仍然成立、S10 可以直接沿用的结论：独立部署（Dockerfile、`--headless` 远程）没有桌面替它迁移，不能一律用 follower；随附标记要在 tokio runtime 起来之前从 web 自身环境里删掉，避免传给它拉起的终端会话；drvfs 上 migrate 模式只告警不拒绝（WSL web 读 Windows 桌面数据目录是现有用法）。
+
+### spec 保存：独立 bug，待修
+
+与 follower 无关，第三轮决定从本分支撤出（`0c3b34ab` 把 `spec_service.rs`、`spec_repo.rs` 恢复到 `origin/dev`，删掉 `spec_service_save_tests.rs`），单独修。
+
+- **bug**：`SpecService::save_spec_content` 先 `std::fs::write` 覆盖 spec 文件，再 `let _ = self.spec_repo.update(...)` 吞掉元数据更新的错误。库写不进去（只读、锁超时）时照样返回成功；文件是原地截断重写，写到一半失败会留下残缺文件。
+- **本分支试过的修法**（`2c24819e`，已撤）：`SpecRepository::touch_then(id, before_commit)` 在一个事务里 `UPDATE specs SET updated_at`，影响行数为 0 返回 `Ok(false)`，`before_commit` 里用 `utils::atomic_file::write_atomic_preserving_mode` 写文件，成功后才 `COMMIT`。
+- **Codex 指出、修 bug 时要一起处理的问题**，都在 `utils::atomic_file` 这个共用助手里：
+  - 父目录不存在时会**重建**它（`create_dir_all`）：spec 目录被删掉后保存会悄悄把它建回来，而不是报错；
+  - 目标是符号链接时，rename 会**替换链接本身**，而不是写进链接指向的文件；
+  - 临时文件名是「原文件名 + `.tmp-<pid>-<纳秒>`」，长 slug 的 spec 文件名加上后缀会超过 255 字节的文件名上限，保存直接失败。
+- 剩下的结构性窗口（修法不变时）：rename 之后 `COMMIT` 本身失败，文件已是新内容、`updated_at` 没前进。
+
+### 测试
+
+- `db_follower_tests.rs`（24 个）：都在真实文件库上跑（`Database::new` 建库后截短或补写 `schema_migrations`）。
+  - 窗口：`classify` 两端闭；恰在下限、上限时读写打开、能经 `follower_write_tx` 写；下限减 1 时 `SchemaTooOld` 或按要求只读（写入口返回 `NotWritable`、直接写报 readonly）；上限加 1 时只读；空窗口报错；读写句柄的连接参数（`journal_mode=wal`、外键、`query_only=1`）。
+  - 不迁移：三种打开后 `schema_migrations` 不变；被拒的旧库不被迁移；不建 `schema_migrations`；库不存在不建文件；只读打开后库文件逐字节不变。
+  - drvfs：`/mnt/c`、`/mnt/d` 只在 WSL 下拒绝；`/mnt/wsl`、`/mnt/cc`、相对路径、`/var/mnt/c` 不拒绝；自定义挂载点、指向 drvfs 的符号链接拒绝；打开前就拒绝；`/proc/mounts` 解析（WSL1/2、`\040`）；WSL 内核串识别。
+  - 错误码映射到 `AppError`。
+- `db_follower_io_tests.rs`（20 个）：夹具用 `Database::run_migrations_to` 真的只迁到指定版本（`workflow_tasks` 确实没有 `claim_generation` 列）。
+  - daemon 窗口从 V53 开始：真实 V52 库（没有 `orchestration_leases`）被拒且文件不变，真实 V53 库读写打开、租约表在；V50 被 daemon 窗口拒绝且不被迁移；窗口内的真实旧库（V51，窗口 `51..=52`）读写打开后不补跑 V52（没有 workbench 表、版本仍是 51）；回滚日志库窗口内 `NotWal` 且文件不变、窗口外只读且文件不变。
+  - 崩溃现场：只读 follower（两种窗口）、读写 follower（窗口内、没有别的连接）关闭后主库和 `-wal` 不变；桌面开着库时读写 follower 打开关闭不写。
+  - **Codex 第二轮第 3 条的复现**：V51 打开、窗口 `51..=52`；另一条连接跑真实 V52（建 workbench 表）后，经 `follower_write_tx` 写 `workbench_tasks` 成功；桌面升到 V53 后再写被拒（`OutOfWindow { found: 53 }`、`DB_SCHEMA_OUT_OF_WINDOW`），行数不变、状态降为 `SchemaNewer`、再写 `NotWritable`；refresh 后句柄真的换成只读（`is_readonly`）。
+  - `BEGIN IMMEDIATE`：follower 写事务进行中，桌面插入新版本拿不到锁（`busy_timeout=0` 立即报 locked），follower 的写照常提交，版本不变。
+  - 内部连接上直接 INSERT / UPDATE / DELETE 都报 readonly（`query_only` 这第二道保险仍在）；写入口提交后、闭包出错回滚后 `query_only` 都恢复。
+  - 只读 follower 和普通 `Database` 调写入口分别得到 `NotWritable`、`NotFollower`。
+  - 主库 `chmod 0444`：窗口内打开报 `FileNotWritable`；旧库只读打开、桌面用早已开着的可写句柄迁进窗口后 refresh 也报 `FileNotWritable`（桌面连接要一直开着：同一进程里 SQLite 会把已关闭连接的 `O_RDWR` fd 留给同一 inode 复用，新句柄其实可写）。
+  - 用真实 `Database::new` 把旧库迁进窗口后 refresh 升为读写、能写；非 WAL 库迁进窗口后 `ReadOnly(NotWal)`。
+  - 版本表被破坏时 refresh 返回错误、状态为 `VerificationFailed`、写入口拒绝。
+- `db_follower_guard_tests.rs`（18 个，第三、四轮）：
+  - follower 的 `connection()` 报 `DB_FOLLOWER_RAW_CONNECTION`，桌面的照常；
+  - 读句柄只跑单条只读查询：`PRAGMA query_only = OFF`、`PRAGMA wal_checkpoint`、INSERT、`SELECT 1; DELETE`、ATTACH、`WITH … DELETE`、BEGIN 都报 `DB_FOLLOWER_SQL_REJECTED`，`query_only` 仍为 1；
+  - 写句柄拒绝 PRAGMA、COMMIT / ROLLBACK / SAVEPOINT、DDL、`OR ROLLBACK` / `OR FAIL`、多语句；字符串里的关键字不算；
+  - SQL 闸门的词法：注释、带引号的标识符、`''` 转义、结尾分号；
+  - 回调 panic（`catch_unwind`）：半截写入回滚、`query_only` 恢复为 1、状态 `VerificationFailed`；之后写入 `Poisoned`、refresh 报 `DB_FOLLOWER_POISONED`；
+  - 锁在 `follower_write_tx` 之外中毒时，refresh 自己标 `VerificationFailed`；
+  - 回调里重入 `follower_write_tx` / `follower_read` / `refresh_follower` / `read_schema_version` 都得到 `Reentrant`，外层照常提交，之后不再算重入；
+  - schema 里带 `RAISE(ROLLBACK)` 的触发器结束事务：触发语句和之后的回退写入都报 `DB_FOLLOWER_TX_ENDED`，整体 `TransactionEnded`，库里没有任何一行，状态 `VerificationFailed`；
+  - Codex 的 `INSERT OR ROLLBACK` + 回退 `UPDATE`：`OR ROLLBACK` 被拒，回退 `UPDATE` 留在受检事务里提交；
+  - 主库 0 字节 + 非空 `-wal`：两种窗口都报 `EmptyMainFile`，`-wal` 字节不变；
+  - 第四轮：`ToSql` 实现在参数转换时用同一写句柄插入、写句柄 `query_row` 的映射闭包里插入、读句柄 `query_rows` / `query_row_optional` 的映射闭包里查询，都得到 `DB_FOLLOWER_REENTRANT`、嵌套语句没执行，外层照常完成；映射 panic 后句柄可继续用；
+  - 第四轮：提交后清理失败、内部 `query_only` 确实为 0，refresh 成功后为 1；两种注入的回滚失败（报错但已回滚、报成功但事务还在）都标 `VerificationFailed`；`Writer` 的 `code()` 与转换后的码一致（有码、无码两种）；
+  - 提交后恢复 `query_only` 失败（测试注入）：`CommittedButCleanupFailed`、`committed()` 为真、行确实写进去了、状态 `VerificationFailed`；回调出错路径上恢复失败：返回 `Writer`，状态同样 `VerificationFailed`。
+- 桌面：`web_access_lifecycle.rs` 2 个（无 manifest 时也设随附标记；有 manifest 时标记和租约身份都设）。
+
+### 变异检查
+
+每次改一处，只跑相关测试。会自锁死的变异由运行器在 7 分钟后整组进程杀掉，记为「挂死」（等于被测试抓到）。
+
+- **第三轮**：27 个，全部被杀（5 个以挂死被杀）。
+  - 裸连接 / SQL 闸门：follower 的 `connection()` 照常交出（挂死：重入测试里回调调 `connection()` 自锁死）；读句柄不过关键字闸门；读句柄不查 `stmt_readonly`；写句柄不过关键字闸门；放行 `OR ROLLBACK`；放行 `OR FAIL`；放行多语句；不跳注释；不跳引号。
+  - panic：`Drop` 不恢复 `query_only`；panic 时不标 `VerificationFailed`；`Drop` 不回滚；锁中毒时不标记；refresh 忽略中毒。
+  - 重入：写入口、读入口、`read_schema_version`、refresh 各自不查重入（4 个都挂死）；登记永不清除。
+  - 事务提前结束：回调后不查；查到不标记；句柄每条语句后不查 `is_autocommit`；句柄执行前不查是否已作废。
+  - 空主库不拒绝；提交后清理失败被吞掉；`finish` 失败不标记；`BEGIN` 代替 `BEGIN IMMEDIATE`。
+- **第四轮**：12 个，全部被杀：写句柄不加操作守卫；读句柄 `query_row` / `query_row_optional` / `query_rows` 各自不加守卫；守卫不复位；守卫从不拒绝；refresh 不重设 `query_only`；重设时不真的设；`Drop` 忽略回滚结果；`Drop` 回滚后不复查 `is_autocommit`；`Writer` 的 `code()` 忽略回调的码；无码的回调错误原样透传。
+- **窗口下限提到 53**：把常量改回 52，被「daemon 窗口从 V53 开始」和常量测试抓到。
+- **第二轮**（`follower_write_tx` 之前的形状，第三轮改写后这些检查仍在对应位置）：
+  - core follower：16 个，全部被杀。
+  - 事务内不重查窗口；`DEFERRED` 代替 `IMMEDIATE`（第一次存活，补了「写事务进行中桌面迁移不进来」后被杀）；事务后不恢复 `query_only`；读写句柄不设 `query_only`；不设 `NO_CKPT_ON_CLOSE`；打开后不核对 `is_readonly`；升级后不核对 `is_readonly`；refresh 失败沿用旧状态；写入口不看缓存状态；越窗后不降级状态；闭包出错照样提交；refresh 不换只读句柄（补了 `is_readonly` 断言，因为 `query_only` 也报 readonly）；refresh 不升级；非 WAL 原因标错。
+  - 另有 1 个存活后**删掉了被测代码**：写入口里「句柄只读」的检查与缓存状态重复（状态在打开 / refresh 时就按句柄定下来；万一不一致，SQLite 自己也会拒写），删掉后无行为变化。
+- 第一轮的 core 变异在第二轮代码上重跑（代码已重排的按新位置改写）：17 个，杀死 16 个。
+  - 杀死：去掉 drvfs 检查；下界开区间；上界开区间；新库读写；`Reject` 变只读；不检查文件存在；任意 `/mnt/<名>` 算 drvfs；忽略 `under_wsl`；不认 `9p aname=drvfs`；不解析符号链接；只读句柄用读写方式打开（原 HEAD 行为）；窗口内非 WAL 照样打开（原 HEAD 行为）；`run_migrations_to` 忽略目标版本；读写 follower 打开时跑迁移（第一次存活：截短 `schema_migrations` 的夹具上重跑迁移会失败回滚，补了真实 V51 夹具的测试后被杀）。
+  - 存活 1 个，等价：「表不存在时建 `schema_migrations`」。现在读版本的句柄要么是 `SQLITE_OPEN_READ_ONLY`，要么是 `query_only`，注入的 `CREATE TABLE` 被 SQLite 拒掉；唯一能执行它的地方是 `follower_write_tx` 的事务里，而那时版本为 0、不在窗口内，事务回滚。这正是本轮要的保证。
+  - 不再适用：「不设 `query_only`」并入上面的「读写句柄不设 `query_only`」；「只读时改 `journal_mode`」在只读句柄上执行不了；第一轮触发器守卫的 3 个变异随触发器删除。
+- spec：第二轮做过 6 个变异（杀死 5 个），代码已随第三轮撤出本分支。
+- 随附标记（桌面）：第一轮的 3 个桌面侧变异重跑，全部被杀（只在有 manifest 时设，即原 HEAD 行为；完全不设；无 manifest 时也设 instance id）。web 侧的变异随 S2b 撤掉。
+
+### 门禁
+
+每个提交后都跑，`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-p2b`（`65fa2998` 只改测试 lint，由紧随其后的合并提交的门禁覆盖）：
+
+- `cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-web -p cc-panes-orchestrator -- -D warnings`：通过（并入 S6 后加上新 crate）。
+- `--all-targets --keep-going`：报错集合（「lint 文本 + 文件」）与基线逐条相同，共 42 条，都是既有报错。`68049aab` 曾新增 2 条（`err_expect`，在本分支的测试里），`65fa2998` 修掉。
+- `cargo fmt --all --check`：通过。
+- 工具目录 golden 字节相同（`dfe5dbe7…`）；REST inventory 和扫描护栏随 `cargo test -p cc-panes --lib` 通过。
+- 测试数（最终，已含 S5、S6、S7、S1、S3、S6b）：
+
+| 测试 | 基线 `7770d81f` | 当前 `origin/dev`（`48c34e62`） | 本分支 |
+|---|---|---|---|
+| `cargo test -p cc-panes --lib` | 1214 | 1213 | 1215 |
+| `cc-panes-core` lib | 2536 | 2627 | 2689 |
+| `cc-panes-core` `tests/it` | 175 | 175 | 175 |
+| `cargo test -p cc-panes-web` | 249 | 249 | 249 |
+| `cargo test -p cc-panes-orchestrator` | — | 30 | 30 |
+
+  - cc-panes 另有 5 个 ignored；`cc-panes-core` lib 另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
+  - 本分支新增：core 62 个（`db_follower_tests.rs` 24、`db_follower_io_tests.rs` 20、`db_follower_guard_tests.rs` 18），桌面 2 个（随附标记）；web、orchestrator 与 `origin/dev` 相同。
+
+### 审阅经过
+
+- **第一轮（NOT MERGEABLE）**：8 条全部处理（`67004f16`…`aacbb8bc`）。其中 web 相关的（随附 web 用 follower、只读守卫、健康字段、后台任务、记忆库别名、drvfs 提示）已随 S2b 撤掉；保留的是桌面随附标记、spec 保存修复和 core 的「只读探测 / 不改 `journal_mode` / 真实旧版本夹具」。第一轮用的 TEMP 触发器窗口守卫在第二轮被证明有漏洞，已换成 `follower_write_tx`。
+- **合并 S5**：`dev/v0.13.10` 合入 S5（#253，`374cdd09`）后以 `git merge --no-ff` 并入（`db5a1dcb`），没有冲突；S5 记录在 §8.1，本记录在文末。第二轮开始前再次 fetch，`origin/dev/v0.13.10` 仍是 `374cdd09`，无需再合并。
+- **第二轮（NOT MERGEABLE → 重定范围）**：
+  - `f77aa876`：web 恢复到 `origin/dev`（S2b 推迟到 S10）；
+  - `28cbd51f`：`follower_write_tx`、去掉触发器、`NO_CKPT_ON_CLOSE`、`is_readonly` 核对、refresh 失败不沿用旧状态（Codex #3、#5、#6、#8）；
+  - `2c24819e`：spec 保存的行数检查、原子写、写完文件再提交（Codex #11）；
+  - 本文档更新。
+- **第三轮（NOT MERGEABLE）**：Codex 确认 web 与 dev 同树、随附标记无条件、打开不迁移、`BEGIN IMMEDIATE` + 事务内版本检查能与桌面迁移正确串行。处理：
+  - 合并 S6 第一片（#254，`c641013f`，合并提交 `99f6a5d1`）；门禁加上新 crate `cc-panes-orchestrator` 的 clippy 和测试；
+  - `0c3b34ab`：撤掉 spec 保存修复，记为独立 bug；
+  - `68049aab`（+ `65fa2998` 测试 lint）：必改项 1–6（没有裸连接、受限句柄、panic 安全、重入、事务提前结束、空主库、错误契约）；
+  - 合并 S7（#255）、S1（#256）、S3（#257）（`1dfb6b8b`，`git merge --no-ff`，没有冲突；S1、S6、S7 记录在 §8，S3 在 §5.5a，本记录在文末，都保留）；
+  - `33962862`：窗口下限按计划提到 V53；
+  - 本文档更新。
+- **第四轮（NOT MERGEABLE，1 个阻断项）**：Codex 关闭了第三轮第 1、3、5 条和 V53 窗口，确认桌面行为不变、web / spec 文件与 dev 逐字节相同。处理（`7e76787f`）：
+  - 阻断项：句柄内重入（`ToSql` / 行映射闭包在语句操作内跑嵌套语句）→ 每个句柄同一时刻一个语句操作；
+  - refresh 重设并核对 `query_only`；`Drop` 回滚失败或事务仍在时标 `VerificationFailed`；`Writer` 的错误码与转换后一致；
+  - 文末附上 Codex 第二轮 #1、#2、#4、#10 原文，S10 段落改为按原文的要点。
+  - 做完后 dev 已合入 S6b（#258，`48c34e62`），以 `git merge --no-ff` 并入（`44f59477`），没有冲突，合并后门禁通过。
+
+### 附录：Codex S2 第二轮审阅原文（发现 #1、#2、#4、#10，留给 S10）
+
+下面四条是 Codex 第二轮审阅（审阅范围 `374cdd09...e41a5446`，即 web follower 模式还在本分支时）的原文，逐字照录，只把标题降一级。行号和文件（`schema_guard.rs`、`schema_read_only_tests.rs` 等）指的是那时的代码；web 的这部分已在 `f77aa876` 撤掉，S10 重做 web follower 模式时从这里的复现步骤开始。
+
+#### 1. [must-fix] POST /api/sessions requires database persistence
+
+**Location:** `cc-panes-web/src/schema_guard.rs:30`, `cc-panes-web/src/routes/terminal.rs:413`, `cc-panes-core/src/services/session_provenance_persist.rs:59`
+
+The explicit exemption assumes launch history is the only database write involved in session creation. That assumption is incorrect.
+
+With a claims-capable daemon:
+
+- Web creates the PTY.
+- `persist_created_session_or_cleanup()` writes mandatory provenance and potentially an initial observation.
+- The read-only database rejects persistence.
+- Web kills the newly created session or releases the reused session, returning HTTP 500.
+
+The current daemon explicitly advertises claims support at `cc-panes-daemon/src/server.rs:207`.
+
+This is precisely the partial-side-effect problem round one identified. A spawned process can execute before cleanup occurs.
+
+**Fix:** Reject session creation before spawning when mandatory persistence cannot succeed. Preserve the exemption only for backends that genuinely require no database persistence. Reverse the unconditional exemption asserted at `cc-panes-web/src/routes/schema_read_only_tests.rs:271`.
+
+#### 2. [must-fix] Session adoption is another uncovered database-writing route
+
+**Location:** `cc-panes-web/src/routes/mod.rs:113`, `cc-panes-web/src/routes/terminal.rs:730`, `cc-panes-core/src/repository/session_restore_repo.rs:236`
+
+`POST /api/sessions/{id}/adopt` first acquires the daemon claim, then calls `transfer_observation_owner()`, which executes an SQL `UPDATE`.
+
+**Scenario:** A forced adoption displaces another owner. Persistence subsequently fails because the follower is read-only. Web releases the newly acquired claim and returns 500, but does not restore the displaced owner's claim.
+
+**Fix:** Gate adoption before performing either normal or forced acquisition. Add an HTTP-level regression test asserting that the backend receives no adoption call during schema read-only mode.
+
+#### 4. [must-fix] Request preflight does not prevent concurrent migration from causing partial mutations
+
+**Location:** `cc-panes-web/src/schema_guard.rs:143`, `cc-panes-core/src/services/spec_service.rs:223`, `cc-panes-core/src/services/spec_service.rs:651`
+
+The middleware checks the version and releases the database mutex before executing the handler.
+
+**Scenario:**
+
+1. A spec deletion passes the V52 preflight.
+2. Desktop commits V53.
+3. The handler deletes the spec file.
+4. The TEMP trigger rejects the subsequent database deletion.
+
+The file is gone while its database record remains. Archiving has the equivalent problem: the rename occurs before persistence, and the filename update still ignores errors at `spec_service.rs:667`.
+
+Another example is `cc-panes-core/src/services/runner_service.rs:252`, where the process is killed before recording its exit.
+
+**Fix:** Protect mixed database/filesystem operations with a checked write transaction and reversible staging or compensation. The HTTP guard is useful for early rejection, but cannot independently guarantee atomicity.
+
+#### 10. [should-fix] Background writers are gated only at startup
+
+**Location:** `cc-panes-web/src/main.rs:521`, `cc-panes-core/src/services/usage_stats_service.rs:371`
+
+The implementation waits for writability once, then starts permanent background loops. A subsequent downgrade does not pause them.
+
+This is acknowledged in the S2 record, but the impact is more than logging: `flush_pending()` removes accumulated input statistics with `mem::take` before attempting persistence. A rejected flush loses those deltas.
+
+**Fix:** Recheck access before background write cycles and retain pending deltas when persistence fails.
