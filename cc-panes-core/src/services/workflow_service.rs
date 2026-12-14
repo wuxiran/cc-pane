@@ -64,6 +64,25 @@ pub fn in_flight_launch_window() -> chrono::Duration {
 pub struct WorkflowLease {
     pub service: Arc<LeaseService>,
     pub enforce: bool,
+    /// Which startup recovery the host's lease allows (docs/123 §8.4 S8b-4).
+    pub startup: LeaseStartup,
+}
+
+/// How a host's lease decides the driver's startup recovery mode (docs/123 §5.2,
+/// §8.4 S8b-4). Only a lease handed over by a clean release allows
+/// [`RecoveryMode::ExclusiveStartup`]; anything else starts [`RecoveryMode::Shared`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseStartup {
+    /// The S1 desktop default (`orchestrator.host = desktop`). Without `leaseEnforce`
+    /// the desktop's single-instance assumption stands (today's behaviour). With it,
+    /// exclusive only if the grant that opened the holding the driver starts under
+    /// was clean ([`LeaseService::holding_allows_exclusive_startup`], read when the
+    /// startup recovery actually runs).
+    SingleInstance,
+    /// A route B hosting term (desktop `auto` term; the daemon term in S9): the
+    /// desktop and the daemon take turns, so being one process never implies being
+    /// alone. Exclusive only when the term's grant was clean, enforcing or not.
+    Term { exclusive_startup: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,6 +437,8 @@ pub struct WorkflowService {
     repo: Arc<WorkflowRepository>,
     waker: parking_lot::RwLock<Option<Waker>>,
     lease: parking_lot::RwLock<Option<WorkflowLease>>,
+    /// Wakes the driver for an immediate pass (S8b-4: the lease was just acquired).
+    kick: Arc<tokio::sync::Notify>,
     /// Test seam: runs once right before the next progress save (a concurrent writer).
     #[cfg(test)]
     before_save: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -429,6 +450,7 @@ impl WorkflowService {
             repo,
             waker: parking_lot::RwLock::new(None),
             lease: parking_lot::RwLock::new(None),
+            kick: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
             before_save: parking_lot::Mutex::new(None),
         }
@@ -440,9 +462,28 @@ impl WorkflowService {
     }
 
     /// The host installs its orchestration lease (docs/123 §5.6, S4) before
-    /// starting the driver. Without one nothing is fenced.
+    /// starting the driver. Without one nothing is fenced. An enforcing lease kicks
+    /// the driver whenever its heartbeat acquires it (S8b-4), so a driver waiting
+    /// for the lease does not sit out a whole safety tick.
     pub fn set_lease(&self, lease: Option<WorkflowLease>) {
+        if let Some(lease) = lease.as_ref().filter(|lease| lease.enforce) {
+            let kick = self.kick.clone();
+            lease
+                .service
+                .set_on_acquired(Some(Arc::new(move || kick.notify_one())));
+        }
         *self.lease.write() = lease;
+    }
+
+    /// Wake the driver for one pass now (as a safety tick would). A kick with no
+    /// driver waiting is kept until the driver next waits.
+    pub fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    /// Resolves on the next [`Self::kick`].
+    pub fn kicked(&self) -> tokio::sync::futures::Notified<'_> {
+        self.kick.notified()
     }
 
     pub fn lease(&self) -> Option<WorkflowLease> {
@@ -543,14 +584,23 @@ impl WorkflowService {
         }
     }
 
-    /// The startup recovery mode to use. With enforcement the driver cannot assume
-    /// it is alone: until S8 drains and releases clean, no grant allows
-    /// `ExclusiveStartup` (docs/123 §8.2 S1), so it starts `Shared`.
+    /// The startup recovery mode to use (docs/123 §5.2, §8.4 S8b-4): `requested`
+    /// only when the lease allows exclusive startup (see [`LeaseStartup`]), else
+    /// `Shared`. Without a lease, or for the S1 desktop without enforcement,
+    /// `requested` as before.
     pub fn startup_recovery_mode(&self, requested: RecoveryMode) -> RecoveryMode {
-        if self.enforced_lease().is_some() {
-            RecoveryMode::Shared
-        } else {
+        let Some(lease) = self.lease() else {
+            return requested;
+        };
+        let exclusive = match lease.startup {
+            LeaseStartup::SingleInstance if !lease.enforce => true,
+            LeaseStartup::SingleInstance => lease.service.holding_allows_exclusive_startup(),
+            LeaseStartup::Term { exclusive_startup } => exclusive_startup,
+        };
+        if exclusive {
             requested
+        } else {
+            RecoveryMode::Shared
         }
     }
 

@@ -851,10 +851,7 @@ fn coordinate_orchestrator_host(app: &tauri::AppHandle) {
         let app = app.clone();
         let orch_svc = orch_svc.clone();
         move |fence| {
-            let term = host_coordinator::DesktopHostTerm {
-                service: lease,
-                fence,
-            };
+            let term = host_coordinator::DesktopHostTerm::acquired(lease, fence);
             // 与 shutdown() 互斥：关停之后不会再起。
             orch_svc.start_host_term(term, || {
                 orch_svc.adopt_manifest_token(&data_dir);
