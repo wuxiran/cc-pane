@@ -1,0 +1,150 @@
+//! docs/123 S2b：写入门控的状态切换（Codex S2 第二轮 #4、#10）。
+
+use std::time::Duration;
+
+use cc_panes_core::repository::{HostPlatform, LATEST_SCHEMA_VERSION};
+
+use super::*;
+use crate::db_open::fixtures::{set_version, DesktopDb};
+use crate::db_open::{open_web_database, EffectiveDbMode, WebDatabase};
+
+fn open(fx: &DesktopDb) -> WebDatabase {
+    open_web_database(&fx.path, EffectiveDbMode::Follower, HostPlatform::default())
+        .expect("open companion")
+}
+
+fn access_of(opened: &WebDatabase) -> FollowerAccess {
+    opened.access.status().expect("restricted").access
+}
+
+#[tokio::test]
+async fn desktop_migration_makes_web_writable_without_restart() {
+    let fx = DesktopDb::older("upgrade");
+    let opened = open(&fx);
+    assert_eq!(
+        access_of(&opened),
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder)
+    );
+    let gate = opened.access.background_gate();
+    assert!(!gate(), "background writers paused while read-only");
+
+    set_version(&fx.path, LATEST_SCHEMA_VERSION);
+    let status = opened.access.refresh().await.expect("restricted");
+    assert_eq!(status.access, FollowerAccess::ReadWrite);
+    assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
+    assert!(!opened.database.query_only().expect("query_only"));
+    assert!(gate(), "background writers resume");
+}
+
+#[tokio::test]
+async fn write_request_rechecks_a_stale_read_only_cache() {
+    let fx = DesktopDb::older("recheck");
+    let opened = open(&fx);
+    let status = opened.access.begin_write().await.expect_err("read-only");
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder)
+    );
+    // 桌面迁移完；没有后台重查，下一个写请求自己重查。
+    set_version(&fx.path, LATEST_SCHEMA_VERSION);
+    let permit = opened.access.begin_write().await.expect("writable now");
+    assert!(permit.is_some());
+}
+
+/// Codex S2 第二轮 #4：已放行的写请求跑到一半时，库变成不可写（这里是更新的桌面迁过），
+/// 权限切换必须等它结束，连接在它整个 handler 期间保持可写。
+#[tokio::test]
+async fn read_only_transition_waits_for_in_flight_writes() {
+    let fx = DesktopDb::new("transition");
+    let opened = open(&fx);
+    assert_eq!(access_of(&opened), FollowerAccess::ReadWrite);
+    let permit = opened.access.begin_write().await.expect("writable");
+
+    set_version(&fx.path, LATEST_SCHEMA_VERSION + 1);
+    let access = opened.access.clone();
+    let refresh = tokio::spawn(async move { access.refresh().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!refresh.is_finished(), "transition waits for the permit");
+    assert!(
+        !opened.database.query_only().expect("query_only"),
+        "connection stays writable for the in-flight request"
+    );
+    assert_eq!(access_of(&opened), FollowerAccess::ReadWrite);
+
+    drop(permit);
+    let status = tokio::time::timeout(Duration::from_secs(5), refresh)
+        .await
+        .expect("transition completes")
+        .expect("join")
+        .expect("restricted");
+    assert_eq!(
+        status.access,
+        FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
+    );
+    assert!(opened.database.query_only().expect("query_only"));
+    assert!(opened.access.begin_write().await.is_err());
+}
+
+#[tokio::test]
+async fn unchanged_access_refresh_does_not_wait_for_writers() {
+    let fx = DesktopDb::new("no-wait");
+    let opened = open(&fx);
+    let _permit = opened.access.begin_write().await.expect("writable");
+    let status = tokio::time::timeout(Duration::from_secs(5), opened.access.refresh())
+        .await
+        .expect("same-access refresh does not block on in-flight writes")
+        .expect("restricted");
+    assert_eq!(status.access, FollowerAccess::ReadWrite);
+}
+
+#[tokio::test]
+async fn unrestricted_access_never_gates() {
+    let access = DbAccess::unrestricted();
+    assert!(!access.is_restricted());
+    assert!(access.is_writable());
+    assert!(access.status().is_none());
+    assert!(access.refresh().await.is_none());
+    assert!(access.begin_write().await.expect("ok").is_none());
+    assert!((access.background_gate())());
+    let health = access.health_fields();
+    assert_eq!(health["dbReadOnly"], false);
+}
+
+#[test]
+fn companion_access_refuses_a_follower_database() {
+    let fx = DesktopDb::new("not-follower");
+    let follower = cc_panes_core::repository::Database::open_follower_with(
+        &fx.path,
+        cc_panes_core::repository::FollowerOptions {
+            window: 1..=LATEST_SCHEMA_VERSION,
+            when_older: cc_panes_core::repository::WhenOlder::Reject,
+            platform: HostPlatform::default(),
+        },
+    )
+    .expect("follower");
+    let status = cc_panes_core::repository::FollowerStatus {
+        schema_version: follower.schema_version,
+        min: 1,
+        max: LATEST_SCHEMA_VERSION,
+        access: follower.access,
+    };
+    assert!(DbAccess::companion(
+        std::sync::Arc::new(follower.database),
+        1..=LATEST_SCHEMA_VERSION,
+        status
+    )
+    .is_err());
+}
+
+#[test]
+fn health_fields_report_reason_without_paths() {
+    let fx = DesktopDb::older("health");
+    let opened = open(&fx);
+    let fields = opened.access.health_fields();
+    assert_eq!(fields["dbReadOnly"], true);
+    assert_eq!(fields["dbReadOnlyReason"], "schemaOlder");
+    assert_eq!(fields["schemaVersion"], LATEST_SCHEMA_VERSION - 1);
+    assert!(!fields
+        .to_string()
+        .contains(&fx.root.to_string_lossy().to_string()));
+}
