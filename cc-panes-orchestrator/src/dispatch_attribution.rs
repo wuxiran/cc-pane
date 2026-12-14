@@ -6,6 +6,9 @@ use cc_panes_core::models::TaskDispatchEnvelope;
 pub struct InheritedAttribution {
     pub parent_chat_id: Option<String>,
     pub parent_title: Option<String>,
+    /// 旧信封里没有父绑定时的父会话：只作归属（显示派发方），重派时不当作显式
+    /// `parentSessionId`，不会为它登记 leader（docs/121 2.8b）。
+    pub parent_session_id: Option<String>,
 }
 
 impl InheritedAttribution {
@@ -13,6 +16,11 @@ impl InheritedAttribution {
         let inherited = Self {
             parent_chat_id: envelope.parent_chat_id.clone(),
             parent_title: envelope.parent_title.clone(),
+            parent_session_id: envelope
+                .parent_binding_id
+                .is_none()
+                .then(|| envelope.parent_session_id.clone())
+                .flatten(),
         };
         (inherited != Self::default()).then_some(inherited)
     }

@@ -5,6 +5,7 @@ use crate::models::task_binding::SessionLeaderRequest;
 pub(super) use cc_panes_core::services::session_launch::create::*;
 pub(super) use cc_panes_core::services::session_launch::{
     parse_provider_selection, record_launching_task, resolve_parent_session,
+    validate_launch_choices,
 };
 
 impl McpToolHandler {
@@ -20,41 +21,89 @@ impl McpToolHandler {
         )
     }
 
-    /// 只带 `parentSessionId`（没有 `parentBindingId`）的派发：父会话的绑定（按会话查，同
-    /// `find_task_binding_by_session`），没有就为它登记一个 leader（docs/121 2.8b）。返回的
-    /// id 当作 `parentBindingId`，子任务因此有 `parent_id`，`report_to_leader` 与
-    /// `[worker-report]` 推送照常工作。新 leader 的项目 / 工作空间 / CLI 取父会话的
-    /// launch_history，查不到时用子任务的。
+    /// 持久化派发在登记父会话 leader、建绑定**之前**先跑启动管线会做的输入校验
+    /// （docs/121 2.8b）：cliTool → providerSelection → permissionMode（与启动管线同一个
+    /// [`validate_launch_choices`]，所以已注册但不能编排的 CLI 如 gemini 在这里就被拒），以及
+    /// 空白 prompt。这些都是管线里才有、派发计划（`TaskDispatchService::plan`）没有的检查；
+    /// 不先跑的话，派发会留下已登记的 leader 和失败的子任务。
+    pub(super) fn validate_durable_launch_inputs(
+        &self,
+        launch: &McpLaunchTaskParams,
+    ) -> std::result::Result<(), String> {
+        validate_launch_choices(
+            self.state.local_terminal_service.cli_registry(),
+            launch.cli_tool.as_deref(),
+            launch.provider_selection.as_deref(),
+            launch.permission_mode.as_deref(),
+        )?;
+        if launch
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.trim().is_empty())
+        {
+            return Err("prompt 不能为空".to_string());
+        }
+        Ok(())
+    }
+
+    /// 只带显式 `parentSessionId`（没有 `parentBindingId`）的派发：父会话已有绑定就用它（按会话
+    /// 查，同 `find_task_binding_by_session`）；没有绑定时，只有终端后端认得这个会话（活着）
+    /// 才为它登记一个 leader（docs/121 2.8b）。返回的 id 当作 `parentBindingId`，子任务因此有
+    /// `parent_id`，`report_to_leader` 与 `[worker-report]` 推送照常工作。会话不在了返回
+    /// `None`：不挂父任务，父会话只记在信封里（修复前的行为），不给死会话造 leader。新 leader
+    /// 的项目 / 工作空间 / CLI 取父会话的 launch_history，查不到时用子任务的。
     pub(super) fn adopt_parent_session_binding(
         &self,
         parent_session_id: &str,
         launch: &McpLaunchTaskParams,
         workspace_name: Option<String>,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<Option<String>, String> {
+        let session_id = parent_session_id.trim();
+        let service = &self.state.task_binding_service;
+        if let Some(existing) = service
+            .find_by_session_id(session_id)
+            .map_err(|error| format!("查询父会话绑定失败: {}", error))?
+        {
+            return Ok(Some(existing.id));
+        }
+        let alive = self
+            .state
+            .terminal_backend
+            .backend()
+            .get_session_status(session_id)
+            .ok()
+            .flatten()
+            .is_some();
+        if !alive {
+            warn!(
+                parent_session_id = session_id,
+                "dispatch parentSessionId is not a live session; child stays unlinked"
+            );
+            return Ok(None);
+        }
         let history = self
             .state
             .launch_history_service
-            .find_by_pty_session_id(parent_session_id.trim())
+            .find_by_pty_session_id(session_id)
             .ok()
             .flatten();
         let request = match history {
             Some(record) => SessionLeaderRequest {
-                session_id: parent_session_id.to_string(),
+                session_id: session_id.to_string(),
                 project_path: record.project_path,
                 workspace_name: record.workspace_name,
                 cli_tool: Some(record.cli_tool),
             },
             None => SessionLeaderRequest {
-                session_id: parent_session_id.to_string(),
+                session_id: session_id.to_string(),
                 project_path: launch.project_path.clone(),
                 workspace_name,
                 cli_tool: None,
             },
         };
-        self.state
-            .task_binding_service
+        service
             .find_or_register_session_leader(request)
-            .map(|binding| binding.id)
+            .map(|binding| Some(binding.id))
             .map_err(|error| format!("登记父会话 leader 失败: {}", error))
     }
 

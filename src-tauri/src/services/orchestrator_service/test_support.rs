@@ -449,6 +449,12 @@ pub(super) struct DirectiveTestBackend {
     pub(super) writes: Mutex<Vec<(String, String)>>,
     pub(super) submits: Mutex<Vec<(String, String)>>,
     pub(super) provenance: Mutex<HashMap<String, cc_panes_core::models::TerminalSessionProvenance>>,
+    /// 设了它，`create_session` 给每个会话一个不同的 id（`directive-session-N`）；默认都是
+    /// `directive-session`。
+    pub(super) distinct_sessions: AtomicBool,
+    pub(super) session_sequence: AtomicUsize,
+    /// `is_paste_ready` 的返回值；默认 false（与 trait 默认相同）。
+    pub(super) paste_ready: AtomicBool,
     /// `apply_hook_status` 的每次写回，按到达顺序。
     pub(super) hook_status_writes: Mutex<Vec<HookStatusWrite>>,
     /// 设了它，写回时顺带记下此刻通知端口已收到几次调用（用来断言「先写回、后通知」）。
@@ -502,7 +508,15 @@ impl TerminalBackend for DirectiveTestBackend {
         &self,
         _request: CoreCreateSessionRequest,
     ) -> cc_panes_core::utils::AppResult<String> {
+        if self.distinct_sessions.load(Ordering::SeqCst) {
+            let n = self.session_sequence.fetch_add(1, Ordering::SeqCst) + 1;
+            return Ok(format!("directive-session-{n}"));
+        }
         Ok("directive-session".to_string())
+    }
+
+    fn is_paste_ready(&self, _session_id: &str) -> cc_panes_core::utils::AppResult<bool> {
+        Ok(self.paste_ready.load(Ordering::SeqCst))
     }
 
     fn write(&self, session_id: &str, data: &str) -> cc_panes_core::utils::AppResult<()> {

@@ -95,18 +95,18 @@ fn validate_launch_spec(ctx: &LaunchCtx, spec: &mut LaunchSpec) -> Result<(), La
 
 /// cliTool、providerSelection、permissionMode 三个解析器都是纯函数；同时出错时两个入口
 /// 都按 cliTool → providerSelection → permissionMode 报第一个（2.8b 统一，与持久化派发
-/// 的校验顺序一致）。
+/// 的校验顺序一致，见 [`validate_launch_choices`]）。
 fn parse_launch_choices(
     ctx: &LaunchCtx,
     spec: &LaunchSpec,
 ) -> Result<(CliTool, LaunchProviderSelection, Option<bool>), LaunchError> {
-    let cli_tool = parse_launch_cli_tool(&ctx.cli_registry, spec.cli_tool.as_deref())
-        .map_err(LaunchError::Invalid)?;
-    let selection = parse_provider_selection(spec.provider_selection.as_deref())
-        .map_err(LaunchError::Invalid)?;
-    let yolo = dispatch_permission_yolo_mode(spec.permission_mode.as_deref())
-        .map_err(LaunchError::Invalid)?;
-    Ok((cli_tool, selection, yolo))
+    validate_launch_choices(
+        &ctx.cli_registry,
+        spec.cli_tool.as_deref(),
+        spec.provider_selection.as_deref(),
+        spec.permission_mode.as_deref(),
+    )
+    .map_err(LaunchError::Invalid)
 }
 
 /// 统一启动管线；见模块文档。共享服务在 [`LaunchCtx`]（只克隆 `Arc`），进程相关的能力

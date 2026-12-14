@@ -31,6 +31,21 @@ pub fn parse_launch_cli_tool(
     }
 }
 
+/// cliTool、providerSelection、permissionMode 三个纯解析器按统一顺序跑（docs/121 2.8b）：
+/// 同时出错时先报 cliTool，再 providerSelection，最后 permissionMode。启动管线与持久化派发
+/// （在登记父会话 leader、建绑定之前）共用它。
+pub fn validate_launch_choices(
+    registry: &CliToolRegistry,
+    cli_tool: Option<&str>,
+    provider_selection: Option<&str>,
+    permission_mode: Option<&str>,
+) -> std::result::Result<(CliTool, LaunchProviderSelection, Option<bool>), String> {
+    let cli_tool = parse_launch_cli_tool(registry, cli_tool)?;
+    let selection = parse_provider_selection(provider_selection)?;
+    let yolo = dispatch_permission_yolo_mode(permission_mode)?;
+    Ok((cli_tool, selection, yolo))
+}
+
 pub fn parse_provider_selection(
     provider_selection: Option<&str>,
 ) -> std::result::Result<LaunchProviderSelection, String> {

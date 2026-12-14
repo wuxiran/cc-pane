@@ -469,7 +469,9 @@ fn dispatch_phases(app: &TestApp) -> Vec<String> {
 /// delivered，与传 `parentBindingId` 相同；不另建 leader。
 #[tokio::test]
 async fn mcp_launch_with_parent_session_only_links_to_the_session_binding() {
-    let (app, _backend, project) = launch_app();
+    let (app, backend, project) = launch_app();
+    // worker 守则让 prompt 变成多行、改走粘贴：立即就绪，免得等 10 秒粘贴超时。
+    backend.ready.store(true, Ordering::SeqCst);
     let (leader, _) = register_directive_plan(&app.state.task_binding_service, &[]);
     // 子任务归属会向前端查 panes；立即应答，免得等查询超时。
     app.ui.reply_with("{\"panes\":[]}");
@@ -512,7 +514,7 @@ async fn mcp_launch_with_parent_session_only_links_to_the_session_binding() {
 /// `report_to_leader` 成功，leader 会话收到 `[worker-report]`。校验失败的同类请求不留 leader。
 #[tokio::test]
 async fn parent_session_only_launch_registers_leader_and_worker_reports_reach_it() {
-    let backend = Arc::new(DirectiveTestBackend::default());
+    let backend = directive_launch_backend();
     let app = AppState::for_test(backend.clone());
     let project = registered_project(&app);
     app.ui.reply_with("{\"panes\":[]}");
@@ -540,7 +542,31 @@ async fn parent_session_only_launch_registers_leader_and_worker_reports_reach_it
         rejected,
         "错误: Launch profile 'no-such-profile' was not found"
     );
-    assert!(all_bindings(&app).is_empty(), "校验失败不登记 leader");
+    // 派发计划放行、只有启动管线才拒的输入（已注册但不能编排的 CLI、空白 prompt）同样要在
+    // 登记 leader 之前拒掉。
+    for (extra, expected) in [
+        (
+            serde_json::json!({ "cliTool": "gemini" }),
+            "错误: CLI tool 'gemini' is not supported by launch_task yet; use direct terminal launch instead",
+        ),
+        (
+            serde_json::json!({ "cliTool": "claude", "prompt": "  \n " }),
+            "错误: prompt 不能为空",
+        ),
+    ] {
+        let mut body = serde_json::json!({
+            "projectPath": project, "prompt": "child", "parentSessionId": leader_session,
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = mcp_launch(app.state.clone(), body, Extensions::default()).await;
+        assert_eq!(output, expected, "{extra}");
+    }
+    assert!(
+        all_bindings(&app).is_empty(),
+        "校验失败不登记 leader、不建子任务"
+    );
 
     let output = mcp_launch(
         app.state.clone(),
@@ -618,6 +644,165 @@ async fn parent_session_only_launch_registers_leader_and_worker_reports_reach_it
     assert_eq!(to_leader.len(), 1, "{to_leader:?}");
     assert!(to_leader[0].contains("[worker-report]"), "{}", to_leader[0]);
     assert!(to_leader[0].contains("all done"), "{}", to_leader[0]);
+}
+
+/// 派发用的 DirectiveTestBackend：每个子会话一个不同的 PTY id，粘贴立即就绪（worker 守则让
+/// prompt 变成多行、改走粘贴，不就绪会等满 10 秒超时）。
+fn directive_launch_backend() -> Arc<DirectiveTestBackend> {
+    let backend = Arc::new(DirectiveTestBackend::default());
+    backend.distinct_sessions.store(true, Ordering::SeqCst);
+    backend.paste_ready.store(true, Ordering::SeqCst);
+    backend
+}
+
+/// 子会话收到的完整 prompt：启动参数里的加上粘贴进去的。
+fn delivered_prompts(backend: &DirectiveTestBackend) -> String {
+    backend
+        .submits()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 只带 `parentSessionId`、父会话没有绑定且终端后端不认得它（已退出）时：不登记 leader，
+/// 子任务不挂父任务、不发 pipe 事件，父会话只记在信封里（修复前的行为）。
+#[tokio::test]
+async fn parent_session_only_launch_to_a_dead_session_stays_unlinked() {
+    let backend = directive_launch_backend();
+    let app = AppState::for_test(backend.clone());
+    let project = registered_project(&app);
+    app.ui.reply_with("{\"panes\":[]}");
+    let output = mcp_launch(
+        app.state.clone(),
+        serde_json::json!({
+            "projectPath": project, "prompt": "child", "cliTool": "claude",
+            "parentSessionId": "gone-pty",
+        }),
+        Extensions::default(),
+    )
+    .await;
+    let reply: serde_json::Value =
+        serde_json::from_str(&output).unwrap_or_else(|_| panic!("{output}"));
+    let items = all_bindings(&app);
+    assert_eq!(items.len(), 1, "只有子任务，没有 leader：{items:?}");
+    let child = &items[0];
+    assert_eq!(child.id, reply["bindingId"].as_str().unwrap());
+    assert_eq!(child.parent_id, None);
+    assert_eq!(child.role, TaskBindingRole::Task);
+    let envelope = dispatch_envelope_from_binding(child).expect("envelope");
+    assert_eq!(envelope.parent_binding_id, None);
+    assert_eq!(envelope.parent_session_id.as_deref(), Some("gone-pty"));
+    assert!(dispatch_phases(&app).is_empty());
+    assert!(!delivered_prompts(&backend).contains("ask_leader"));
+}
+
+/// 父会话的绑定是普通任务（不是 leader）时，子任务挂在它下面但仍是 Task：report_to_leader
+/// 照样能用，但 send_to_worker 不认非 worker，所以**不**注入 worker 守则（ask_leader / 等
+/// [leader-directive]），免得子任务空等。父是 leader 时守则照常注入。
+#[tokio::test]
+async fn worker_etiquette_is_injected_only_for_children_of_a_leader() {
+    let backend = directive_launch_backend();
+    let app = AppState::for_test(backend.clone());
+    let project = registered_project(&app);
+    app.ui.reply_with("{\"panes\":[]}");
+    let service = &app.state.task_binding_service;
+    let task_parent = service
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "title": "plain task", "projectPath": project, "sessionId": "task-pty",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let (leader, _) = register_directive_plan(service, &[]);
+    let leader_session = leader.session_id.clone().unwrap();
+
+    for (parent_session, expect_worker) in [("task-pty", false), (leader_session.as_str(), true)] {
+        let before = backend.submits().len();
+        let output = mcp_launch(
+            app.state.clone(),
+            serde_json::json!({
+                "projectPath": project, "prompt": "child", "cliTool": "claude",
+                "parentSessionId": parent_session,
+            }),
+            Extensions::default(),
+        )
+        .await;
+        let reply: serde_json::Value =
+            serde_json::from_str(&output).unwrap_or_else(|_| panic!("{output}"));
+        let child = service
+            .get(reply["bindingId"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let expected_parent = if expect_worker {
+            &leader.id
+        } else {
+            &task_parent.id
+        };
+        assert_eq!(child.parent_id.as_deref(), Some(expected_parent.as_str()));
+        let role = if expect_worker {
+            TaskBindingRole::Worker
+        } else {
+            TaskBindingRole::Task
+        };
+        assert_eq!(child.role, role, "{parent_session}");
+        let delivered: String = backend.submits()[before..]
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect();
+        assert_eq!(
+            delivered.contains("ask_leader"),
+            expect_worker,
+            "{parent_session}: {delivered}"
+        );
+    }
+}
+
+/// 持久化派发（dispatch_task，以及带父字段的 launch_task）的参数错误先后与启动管线相同：
+/// cliTool → providerSelection → permissionMode（2.8b；之前派发先报 permissionMode）。都在
+/// 建绑定之前报。
+#[tokio::test]
+async fn durable_dispatch_reports_choice_errors_in_the_unified_order() {
+    let backend = directive_launch_backend();
+    let app = AppState::for_test(backend.clone());
+    let project = registered_project(&app);
+    let base = serde_json::json!({ "projectPath": project, "prompt": "x" });
+    let with = |extra: serde_json::Value| {
+        let mut body = base.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let cases = [
+        (
+            with(serde_json::json!({
+                "cliTool": "nope", "providerSelection": "weird", "permissionMode": "bogus",
+            })),
+            "Unknown cliTool 'nope'",
+        ),
+        (
+            with(serde_json::json!({ "providerSelection": "weird", "permissionMode": "bogus" })),
+            "Unknown providerSelection 'weird'",
+        ),
+        (
+            with(serde_json::json!({ "cliTool": "gemini", "permissionMode": "bogus" })),
+            "CLI tool 'gemini' is not supported by launch_task yet; use direct terminal launch instead",
+        ),
+    ];
+    let handler = McpToolHandler::new(app.state.clone());
+    for (body, error) in cases {
+        let params: McpLaunchTaskParams = serde_json::from_value(body.clone()).unwrap();
+        let output = handler
+            .dispatch_task(Parameters(params), Extensions::default())
+            .await;
+        assert_eq!(output, format!("错误: {error}"), "{body}");
+        // 同一个请求走普通 launch_task 报的也是同一个。
+        let output = mcp_launch(app.state.clone(), body.clone(), Extensions::default()).await;
+        assert_eq!(output, format!("错误: {error}"), "{body}");
+    }
+    assert!(all_bindings(&app).is_empty());
 }
 
 /// 账号回放（读 launch_history）与工作空间解析的先后两侧相同：先解析后回放（2.8b 统一；
