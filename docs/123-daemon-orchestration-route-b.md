@@ -2513,13 +2513,14 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 | `read(\|r: &DbRead\| ..)` | 拿连接锁后直接执行，与原来的 `connection()` 相同 | `follower_read`（读句柄、SQL 闸门） |
 | `write(\|w: &DbWrite\| ..)` | 拿连接锁，**不开事务**，逐条自动提交——与原来逐条 `execute` 完全相同 | `follower_write_tx`：整段一个 `BEGIN IMMEDIATE`，事务内重查窗口 |
 | `write_tx(behavior, \|w\| ..)` | `transaction_with_behavior(behavior)`，`Ok` 提交、`Err` 回滚——与原来的 `transaction()` / `unchecked_transaction()`（`Deferred`）、S3 的 `Immediate` 相同 | 同 `write` |
-| `read_snapshot(\|r\| ..)` | `Deferred` 读事务 | 新增 `Database::follower_read_snapshot`：`BEGIN DEFERRED` 读事务（读句柄结束不了它，结束时由 `ReadScope` 的 `Drop` 收尾，含 panic） |
+| `write_tx_outcome(behavior, \|w\| ..)` | 同 `write_tx`；回调返回 `TxOutcome::Rollback(v)` 时不提交（`Transaction` 的 drop 回滚）、交回 `v` | 回滚、交回 `v`（Codex 第一轮第 2 条，见下） |
+| `read_snapshot(\|r\| ..)` | `Deferred` 读事务 | 新增 `Database::follower_read_snapshot`：`BEGIN DEFERRED` 读事务（读句柄结束不了它，结束时由 `ReadScope` 的 `Drop` 收尾，含 panic）；句柄另带连接世代 |
 
-- **句柄**：`DbRead` / `DbWrite`（`DbWrite` 解引用成 `DbRead`），返回 `rusqlite::Result`，仓储里 `QueryReturnedNoRows`、`.optional()`、`e.to_string()` 的写法照旧。方法：`query_row`、`query_rows`、`with_statement`、`prepare`（只读语句，返回 `DbStatement`，解引用成 `Statement`）、`data_version`、`total_changes`；`DbWrite` 另有 `execute`、`last_insert_rowid`、`changes`、`execute_batch`（**只在主库可用**，follower 上直接 `DB_FOLLOWER_SQL_REJECTED`，不碰连接）。
-- **主库字节相同**：主库分支直接转给 `Connection` 的同名方法，同一条 SQL、同一组参数。唯一新增的检查是 `prepare` 拒绝写语句（`DB_ACCESS_WRITE_THROUGH_PREPARE`），两边一致，免得只在 follower 上暴露；写语句一律走 `execute` / `with_statement`。
+- **句柄**：`DbRead` / `DbWrite`（`DbWrite` 解引用成 `DbRead`），返回 `rusqlite::Result`，仓储里 `QueryReturnedNoRows`、`.optional()`、`e.to_string()` 的写法照旧。方法：`query_row`、`query_rows`（单次执行，写事务里可以是 `… RETURNING`）、`with_statement` / `prepare`（**只收只读语句**；`prepare` 返回 `DbStatement`，解引用成 `Statement`）、`data_version`、`total_changes`、`connection_generation`；`DbWrite` 另有 `execute`、`last_insert_rowid`、`changes`、`execute_batch`（**只在主库可用**，follower 上直接 `DB_FOLLOWER_SQL_REJECTED`，不碰连接）。
+- **主库字节相同**：主库分支直接转给 `Connection` 的同名方法，同一条 SQL、同一组参数。唯一新增的检查是 `prepare` / `with_statement` 拒绝写语句（主库 `DB_ACCESS_WRITE_THROUGH_PREPARE`、follower 是只读闸门的 `DB_FOLLOWER_SQL_REJECTED`），两边都拒，免得只在 follower 上暴露；写语句一律走单次执行的 `execute` / `query_row` / `query_rows`。
 - **follower 不变量**：
   - 没有裸连接：句柄只持有 `FollowerReader` / `FollowerTx` 的引用；`prepare` 交出的语句拿不到连接。
-  - 句柄忙标志：`FollowerReader` / `FollowerTx` 新增 `pub(crate)` 的 `with_statement_raw` / `prepare_held`，复用同一个 `OperationGuard`；`prepare_held` 交出的语句**持有期间**忙标志一直置位，同一回调里在它释放前再跑别的语句返回 `DB_FOLLOWER_REENTRANT`。写事务里只能持有只读语句（`sqlite3_stmt_readonly`），写语句每条之后照旧检查 `is_autocommit()`。
+  - 句柄忙标志：`FollowerReader` / `FollowerTx` 新增 `pub(crate)` 的 `with_statement_raw` / `prepare_held`，复用同一个 `OperationGuard`；`prepare_held` 交出的语句**持有期间**忙标志一直置位，同一回调里在它释放前再跑别的语句返回 `DB_FOLLOWER_REENTRANT`。写事务里只能持有只读语句（`sqlite3_stmt_readonly`）；写语句只有「一条 SQL、执行一次」的入口，每次执行之后照旧检查 `is_autocommit()`（`with_statement_raw` 的回调只由访问层给出，仓储拿不到）。
   - 重入：回调里再调同一个库的入口照旧 `DB_FOLLOWER_REENTRANT`（主库上同样的嵌套会自锁死，所以现有仓储本来就没有）。
   - 窗口：写入只经 `follower_write_tx`，事务内重查，没有别的写路径。
 - **错误**：闸门 / 重入 / 事务结束这类 follower 错误包在 `rusqlite::Error::UserFunctionError(AppError)` 里交给仓储；`AppError::from(rusqlite::Error)` 取回原 `AppError`，错误码不丢（桌面连接不会产生这种包装）。仓储自己的错误类型经 `FromDbAccess` 承载访问层错误：`AppError` 原样、`String` 等于原来的 `.map_err(|e| e.to_string())`、`anyhow::Error`。follower 写回调返回 `Err` 时，`follower_write_tx` 收到占位错误回滚，调用方拿到的是回调自己的错误。
@@ -2529,10 +2530,10 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 
 全部 14 个（§8.4.7 表里的清单）：`todo_repo`、`history_repo`、`workflow_repo`、`workbench_repo`、`task_queue_repository`、`runner_repo`、`task_binding_repo` + `task_binding_write_tx` + `task_binding_query_snapshot` + `task_binding_service` 的 S4 guard、`project_repo`、`spec_repo`（含 #269 的 `update_then` / `delete_with_todo`）、`session_restore_repo`、`plan_repo`、`ai_panel_repo`、`mcp_tool_call_stats_repo`、`task_completion_repo`。非测试代码里的 `connection()` 一处不剩。
 
-- **事务**：设计里列的 5 处之外还有 `history_repo` 4 处、`task_queue_repository` 14 处、`project_repo`、`plan_repo`、`session_restore_repo`、`task_completion_repo` 2 处、`spec_repo` 1 处、S3 的 `task_binding_write_tx` 1 处，加上 #269 带来的 `spec_repo` 2 处，共 32 处，全部改成 `write_tx`（S3 的 `BindingTx` 是 `Immediate`，其余 `Deferred`，与原来相同）。逐个核对了「事务里提前 `return Ok`、原来不提交」的路径：只有 `WorkflowRepository::save_progress` 在冲突前已写过行，改成以私有错误类型 `SaveError::Conflict` 走出 `write_tx`（回滚）再转成 `Ok(false)`；其余几处（`touch_then` 0 行、`history_repo` 3 处只读或 0 行）提交与回滚等价。
+- **事务**：设计里列的 5 处之外还有 `history_repo` 4 处、`task_queue_repository` 14 处、`project_repo`、`plan_repo`、`session_restore_repo`、`task_completion_repo` 2 处、`spec_repo` 1 处、S3 的 `task_binding_write_tx` 1 处，加上 #269 带来的 `spec_repo` 2 处，共 32 处，全部改成 `write_tx`（S3 的 `BindingTx` 是 `Immediate`，其余 `Deferred`，与原来相同）。逐个核对了「事务里提前 `return Ok`、原来不提交」的路径（见下「Codex 第一轮」第 2 条）：`WorkflowRepository::save_progress` 以私有错误类型 `SaveError::Conflict` 走出 `write_tx`（回滚）再转成 `Ok(false)`；其余 6 处改用 `write_tx_outcome` 的 `Rollback`，两边都照原来回滚。
 - **读写归类**：读方法进 `read`，有写的进 `write`。`WorkflowRepository::claim_task_fenced` / `refresh_claim_fenced` 用 `query_row` 跑 `UPDATE … RETURNING`，第一版误归 `read`（follower 读闸门拒掉，桌面因为裸连接照常），矩阵测试抓到，改为 `write`。之后扫过所有 `read` 闭包里的 `INSERT` / `UPDATE` / `DELETE` / `REPLACE` / `RETURNING`，没有别的。
 - **持有语句**：`TodoRepository::stats` 连续三次 `prepare` 用同一个变量名遮蔽，旧语句没释放，follower 上第二次 `prepare` 报 `DB_FOLLOWER_REENTRANT`；每次用完 `drop(stmt)`。
-- **写语句不再 `prepare` 一次多次执行**：`session_restore_repo::save_sessions`、`prune_generation` 改成每行一次 `execute`（同一条 SQL）；`plan_repo::bump_recall` 的 `INSERT … RETURNING` 改用 `with_statement`。
+- **写语句不再 `prepare` 一次多次执行**：`session_restore_repo::save_sessions`、`prune_generation` 改成每行一次 `execute`（同一条 SQL）；`plan_repo::bump_recall` 的 `INSERT … RETURNING` 改用单次执行的 `query_rows`（第一版用的 `with_statement` 见「Codex 第一轮」第 1 条）。
 - **闸门挡住的语句（K1）**，follower 上另走一条路径，主库 SQL 不变：
   - `task_bindings` 分页查询（`query_snapshot`）：原来在 `Deferred` 事务里读 `PRAGMA main.data_version`。改成 `read_snapshot` + `DbRead::data_version`（follower 上是句柄内部的固定语句，不经闸门、仍占忙标志）。
   - `SessionRestoreRepository::prune_generation`：原来建 TEMP 表暂存存活会话 id；follower 上改用 `json_each(?3)` 传 JSON 数组，删除条件相同（`prune_generation_follower`）。矩阵测试核对两条路径结果一致。
@@ -2555,6 +2556,7 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
   - `access.rs` 10 个：读写两边都落盘；`QueryReturnedNoRows` 原样；`prepare` 拒写语句；follower 写回调出错整段回滚并交回回调的错误；主库 `write` 仍是自动提交、`write_tx` 回滚；窗口外不执行回调；嵌套与持有语句返回 `DB_FOLLOWER_REENTRANT`；闸门错误保留错误码；`read_snapshot` 两边都看到同一个快照（中途另一条连接提交）；`execute_batch` 只在主库。
   - `guard.rs` 2 个：已改造仓储的非测试部分不得出现 `connection()`、`.transaction(`、`.unchecked_transaction(`、`.transaction_with_behavior(`、`rusqlite::Connection`、`&Connection`。
 - `task_binding_query_snapshot` 原有 3 个测试改成在真实 `Database` 上跑（第三个用 `write_tx` 里的写入模拟快照变化）。
+- Codex 第一轮之后另加的测试见下。
 
 **变异检查**（每次改一处、只跑相关测试，全部被杀）：`read` 不分派 follower；`write` 不分派 follower；follower 写回调的错误被替换；主库 `prepare` 放行写语句；`prepare_held` 不占忙标志；`AppError::from` 不取回包装的错误码；主库 `write_tx` 出错也提交；`follower_read_snapshot` 不开读事务；在已改造仓储里植入 `connection()`（护栏）；`save_progress` 冲突时提交。另有一个变异写法（回调错误时改为提交）编译不过，由「回调错误被替换」那一条代替。
 
@@ -2565,12 +2567,13 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 - `cargo clippy -p cc-panes-core -p cc-panes -p cc-panes-web -p cc-panes-daemon -p cc-panes-orchestrator -- -D warnings`（逐个 crate）：通过。
 - `cargo clippy --workspace --all-targets --keep-going -- -D warnings`：报错集合（「文件 + 消息」去重）与 dev 逐条相同，44 条，都是既有报错。
 - `cargo fmt --all --check`：通过。
-- 本分支相对 dev 只改了 `cc-panes-core/` 和本文档；src-tauri、orchestrator、web、daemon 无差异，MCP golden（`mcp_tool_catalog.golden.json`）字节相同。
-- 测试数：
+- 本分支相对 dev 只改了 `cc-panes-core/`、本文档，以及第一轮第 3 条带来的 `cc-panes-daemon/src/orchestrator_host/db.rs` 一行注释；src-tauri、orchestrator、web 无差异，MCP golden（`mcp_tool_catalog.golden.json`）字节相同。
+- 第一轮修复后重跑（dev 仍是 `1285b51c`）：逐 crate `clippy -D warnings` 通过；`fmt --check` 通过；`clippy -p <crate> --all-targets --keep-going` 的告警 / 报错集合（「文件 + 消息」去重，6 个 crate 共 33 条）与 dev 逐条相同。
+- 测试数（第一轮修复后）：
 
 | 测试 | dev `1285b51c` | 本分支 |
 |---|---|---|
-| `cc-panes-core` lib | 2797（+1 已知失败） | 2835（+38，全部是 `follower_matrix`；+1 同一已知失败 `macos_privacy::spawned_child_inherits_our_responsibility`） |
+| `cc-panes-core` lib | 2797（+1 已知失败） | 2840（+43：`follower_matrix` 42 个（第一版 38 + 第一轮 `r1.rs` 4 个），`task_binding_race_tests` 1 个；+1 同一已知失败 `macos_privacy::spawned_child_inherits_our_responsibility`） |
 | `cc-panes-core` `tests/it` | 175 | 175 |
 | `cargo test -p cc-panes --lib` | 1139（4 ignored） | 1139 |
 | `cargo test -p cc-panes-web` | 300 | 300 |
@@ -2578,6 +2581,50 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 | `cargo test -p cc-panes-orchestrator` | 146（1 ignored） | 146 |
 
   已知不稳定的 `task_verification` 超时用例这几轮没有失败。
+
+#### Codex 第一轮（NOT MERGEABLE，5 条）的处理
+
+1. **（高）`with_statement` 能在事务被提前结束后再写。** `DbRead::with_statement` / `FollowerTx::with_statement_raw` 把可重复执行的写语句交给回调，事务是否结束只在整个回调之后才查：触发器 `RAISE(ROLLBACK)` 结束事务后，回调再执行一次同一条语句就在自动提交下落盘。处理：
+   - `with_statement` 改成只收只读语句（内部走 `prepare`）。写语句只剩访问层自己给出的单次执行入口 `execute` / `query_row` / `query_rows`（私有 `run_once`），每次执行后立刻检查事务。
+   - `bump_recall` 改用 `query_rows`。
+   - 护栏另禁止已改造仓储里出现 `with_statement_raw`、`follower_write_tx(`、`follower_read(`。
+   - 测试 `r1::raise_rollback_ends_the_follower_write_and_nothing_autocommits_after_it`：follower 上的触发器在中途 `RAISE(ROLLBACK)`（分别经 `execute` 和 `INSERT … RETURNING` 的 `query_rows` 触发）。之后同一回调里的 `execute` 和 `query_rows` 都返回 `DB_FOLLOWER_TX_ENDED`，整个写入也报这个错，库里一行都没有。`r1::with_statement_only_takes_read_only_statements_on_both`：两边都拒绝 `with_statement` 收写语句。
+2. **（中）提前返回由回滚变成了提交。** 按 32 处事务逐一核对 dev 上的原代码：在 `commit()` 之前 `return Ok` 的有 9 处。`save_progress` 的 3 处已处理；其余 6 处是 `history_repo` 的 `update_resume_session_with_source_by_pty`、`update_session_started_with_result`、`mark_launch_failed_by_pty`，以及 `spec_repo` 的 `update_then`、`touch_then`、`delete_with_todo`。这 6 处改用新增的 `Database::write_tx_outcome`，提前返回时给 `TxOutcome::Rollback(..)`：
+   - 主库上不提交，`Transaction` 的 drop 回滚，与原来相同；
+   - follower 上交给 `follower_write_tx` 一个占位错误让它回滚，值照样交回。
+   
+   其余提前返回都先提交（`plan_repo` 1 处、`history_repo` 1 处、`task_queue_repository` 9 处），或者返回 `Err`（两边都回滚），都与原来相同。测试 `r1::write_tx_outcome_rolls_back_or_commits_on_both`：两边 `Rollback` 都不留行、交回值，回滚后 follower 仍可写；`Commit` 提交。
+3. **（高）V53 的 follower 能认领、却结算不了工作流任务。** S8b-R 之后 daemon 经 follower 跑 `claim_task_fenced` / `bind_receipt` / `release_receiptless` 等，这些 SQL 读写 V54 的 `launch_epoch` / `launch_started_at`，而窗口下限还是 V53。处理：按 S2 记录里「窗口下限随宿主依赖的最老 schema 走」的规则，把 `DAEMON_FOLLOWER_MIN_SCHEMA_VERSION` 提到 **54**，窗口现在是 `54..=54`。没有选只在工作流操作里单独判断：daemon 当宿主后的第一件事就是恢复 / 认领在途任务，V53 的库上当宿主没有意义，在打开时拒掉更简单，也不会留下「能拿租约、不能结算」的中间状态。
+   - 测试：`daemon_window_starts_at_the_launch_fencing_migration`（原 `daemon_window_starts_at_the_lease_migration`）。只迁移到 52 和只迁移到 53 的真实库都被 daemon 窗口拒绝（`SchemaTooOld`），文件不变；真实 V54 库读写打开，租约表和两列 launch 都在。常量测试改为 `daemon_window_is_v54_to_latest`。
+   - S2 记录里「窗口 = `53..=LATEST`」的说法到此为止；`cc-panes-daemon` 里一处注释同步改成 `54..=LATEST`，没有改代码。
+4. **（高）follower 上已提交的绑定更新可能丢通知。** `follower_write_tx` 的 `CommittedButCleanupFailed` 被访问层转成了普通错误，`write_and_publish` 在 `?` 处返回，提交后的通知没有入队。处理：访问层 `follower_write` 先把回调的值存起来；遇到 `CommittedButCleanupFailed` 且回调要求提交时，照样交回值并记一条告警，于是 `write_and_publish` 照常入队、发出通知，恰好一次。失败信号不丢：`follower_write_tx` 已把 follower 标成 `ReadOnly(VerificationFailed)`，之后的写入都被拒，要等 `refresh_follower` 重新核对 `query_only` 才恢复。
+   - 测试 `a_follower_write_committed_with_a_cleanup_failure_still_publishes_once`（`task_binding_race_tests.rs`）用 S2 的 `fail_restore_once` 注入恢复失败，核对四件事：
+     - `update` 返回新行，通知只发一条，桌面连接看得到这次写入；
+     - follower 状态为 `VerificationFailed`；
+     - 下一次写返回 `DB_FOLLOWER_READ_ONLY`，并且不发通知；
+     - `refresh_follower` 之后能再写。
+5. **（中）follower 换连接后，分页版本号可能撞上。** `refresh_follower` 在只读、读写之间切换时会换一条新连接，新连接的 `total_changes` 和 `data_version` 从头计数。处理：
+   - `FollowerState` 加连接世代 `generation`，在连接锁里换句柄时加一；
+   - `follower_read_snapshot` 在同一把连接锁里读出世代，交给句柄（`DbRead::connection_generation`）；
+   - follower 的版本号是 `task-page-v1:{epoch}:g{世代}:{total_changes}:{data_version}`，桌面的格式不变。
+   
+   测试 `r1::follower_page_revisions_carry_the_connection_generation` 的场景：桌面先迁出窗口，follower 刷新到只读；桌面再退回窗口内，follower 刷新回读写。世代从 g0 变成 g2，版本号随之不同；桌面版本号里没有世代。
+
+**§8.4.6 的主库 + follower 并发通知。** `task_binding_race_tests` 里两个跨连接用例，原来只在两个桌面主库上跑。现在改成对三种组合各跑一遍：两个主库、主库 + daemon follower、follower + 主库。这两个用例是：
+- `worker_registration_never_orphans_a_worker_under_a_concurrent_cascade_delete`：A 开事务前，B 级联删除了 leader；
+- `returned_row_and_event_are_this_writers_even_if_another_commits_right_after`：A 提交之后、返回之前，B 又提交了一次，A 返回的行和发出的通知仍是 A 自己的。
+
+两边各有一个 `TaskBindingService`，开在同一个库文件上。跨进程的 fixture（两个桌面进程）没有改。
+
+**第一轮的变异检查**（每次改一处，只跑相关测试）：
+- 被杀：
+  - `with_statement` 改回能执行写语句；
+  - 主库 `Rollback` 也提交；
+  - follower `Rollback` 也提交；
+  - `CommittedButCleanupFailed` 不交回值；
+  - 窗口下限改回 53（2 个用例失败）；
+  - 换连接不加世代。
+- 存活：把护栏里的 `with_statement_raw` 改名后护栏仍通过。这是因为已改造仓储里本来就没有这个调用，护栏只防以后新增。
 
 #### 留下的
 

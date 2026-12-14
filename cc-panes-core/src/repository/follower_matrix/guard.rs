@@ -49,6 +49,10 @@ const FORBIDDEN: &[&str] = &[
     ".transaction_with_behavior(",
     "rusqlite::Connection",
     "&Connection",
+    // 跳过访问层、直接拿 follower 的语句（Codex S8b-R 第一轮第 1 条）。
+    "with_statement_raw",
+    "follower_write_tx(",
+    "follower_read(",
 ];
 
 /// Everything before the `#[cfg(test)] mod …` block.

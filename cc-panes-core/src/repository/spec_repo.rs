@@ -1,5 +1,5 @@
 use crate::models::spec::{SpecEntry, SpecStatus};
-use crate::repository::{Database, DbWrite};
+use crate::repository::{Database, DbWrite, TxOutcome};
 use crate::utils::error::AppError;
 use rusqlite::TransactionBehavior;
 use std::sync::Arc;
@@ -135,14 +135,15 @@ impl SpecRepository {
     ) -> Result<bool, String> {
         // `before_commit` 动文件（rename 进 / 出 `archived/`）：同 `touch_then`，follower 上不允许。
         self.refuse_side_effect_on_follower("update_then")?;
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            // 行不存在时什么都没写，提交与回滚等价。
-            if !Self::update_on(tx, id, title, file_name, status, None, archived_at)? {
-                return Ok(false);
-            }
-            before_commit()?;
-            Ok(true)
-        })
+        self.db
+            .write_tx_outcome(TransactionBehavior::Deferred, |tx| {
+                // 行不存在：与原来一样回滚（原来提前返回、事务随 drop 回滚）。
+                if !Self::update_on(tx, id, title, file_name, status, None, archived_at)? {
+                    return Ok(TxOutcome::Rollback(false));
+                }
+                before_commit()?;
+                Ok(TxOutcome::Commit(true))
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -221,7 +222,7 @@ impl SpecRepository {
         // `before_commit` 写文件：follower 的写事务里不允许非 DB 副作用（docs/123 S2 记录），
         // 回滚不了。daemon 上的 spec 保存要先改成「先 DB 后文件」，留给 S8b-2。
         self.refuse_side_effect_on_follower("touch_then")?;
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        self.db.write_tx_outcome(TransactionBehavior::Deferred, |tx| {
             let rows = tx
                 .execute(
                     "UPDATE specs SET updated_at = ?1 WHERE id = ?2",
@@ -229,7 +230,7 @@ impl SpecRepository {
                 )
                 .map_err(|e| format!("Failed to update spec metadata: {}", e))?;
             if rows == 0 {
-                return Ok(false);
+                return Ok(TxOutcome::Rollback(false));
             }
             let entry = tx
                 .query_row(
@@ -240,7 +241,7 @@ impl SpecRepository {
                 )
                 .map_err(|e| format!("Failed to read spec metadata: {}", e))?;
             before_commit(&entry)?;
-            Ok(true)
+            Ok(TxOutcome::Commit(true))
         })
     }
 
@@ -294,7 +295,7 @@ impl SpecRepository {
     /// 关联的 `todo_id` 在事务里读，和删除的是同一份数据。行不存在时返回 `Ok(None)`、什么都不删。
     /// 任何一步失败都回滚：记录和 Todo 一起留着。
     pub fn delete_with_todo(&self, id: &str) -> Result<Option<SpecEntry>, String> {
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        self.db.write_tx_outcome(TransactionBehavior::Deferred, |tx| {
         let entry = tx
             .query_row(
                 "SELECT id, project_path, title, file_name, status, todo_id, created_at, updated_at, archived_at
@@ -305,7 +306,7 @@ impl SpecRepository {
             .optional()
             .map_err(|e| format!("Failed to query spec: {}", e))?;
         let Some(entry) = entry else {
-            return Ok(None);
+            return Ok(TxOutcome::Rollback(None));
         };
         if let Some(todo_id) = entry.todo_id.as_deref() {
             crate::repository::TodoRepository::delete_on(tx, todo_id)
@@ -313,7 +314,7 @@ impl SpecRepository {
         }
         tx.execute("DELETE FROM specs WHERE id = ?1", rusqlite::params![id])
             .map_err(|e| format!("Failed to delete spec: {}", e))?;
-        Ok(Some(entry))
+        Ok(TxOutcome::Commit(Some(entry)))
         })
     }
 

@@ -139,38 +139,44 @@ fn assert_unchanged_for_a_wal_reader(before: &[Option<Digest>; 3], after: &[Opti
     }
 }
 
-/// daemon 窗口的下限是 S1 的租约迁移（V53）：真实 V52 库（没有 `orchestration_leases`）
-/// 被拒且不被迁移；真实 V53 库读写打开，租约表在。
+/// daemon 窗口的下限是 S4 的在途启动 fencing 列（V54）：真实 V52 库（没有 `orchestration_leases`）
+/// 和真实 V53 库（有租约表、没有 `workflow_tasks.launch_epoch`）都被拒且不被迁移；
+/// 真实 V54 库读写打开，租约表和 launch 列都在（Codex S8b-R 第一轮第 3 条）。
 #[test]
-fn daemon_window_starts_at_the_lease_migration() {
-    let (_dir, path) = genuine_db_at(52, true);
-    let before = snapshot(&path);
-    let error = open(&path, daemon_follower_window(), WhenOlder::Reject)
-        .err()
-        .expect("V52 has no lease table");
-    assert_eq!(
-        error,
-        FollowerOpenError::SchemaTooOld {
-            found: 52,
-            window: daemon_follower_window(),
-        }
-    );
-    assert_unchanged_for_a_wal_reader(&before, &snapshot(&path));
+fn daemon_window_starts_at_the_launch_fencing_migration() {
+    for old in [52, 53] {
+        let (_dir, path) = genuine_db_at(old, true);
+        let before = snapshot(&path);
+        let error = open(&path, daemon_follower_window(), WhenOlder::Reject)
+            .err()
+            .expect("older than the daemon window");
+        assert_eq!(
+            error,
+            FollowerOpenError::SchemaTooOld {
+                found: old,
+                window: daemon_follower_window(),
+            }
+        );
+        assert_unchanged_for_a_wal_reader(&before, &snapshot(&path));
+    }
 
-    let (_dir53, path53) = genuine_db_at(53, true);
-    let follower = open(&path53, daemon_follower_window(), WhenOlder::Reject).expect("V53 opens");
+    let (_dir54, path54) = genuine_db_at(54, true);
+    let follower = open(&path54, daemon_follower_window(), WhenOlder::Reject).expect("V54 opens");
     assert_eq!(follower.access, FollowerAccess::ReadWrite);
-    let leases: i64 = follower
+    let (leases, launch_columns): (i64, i64) = follower
         .database
         .follower_read(|r| {
             r.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_leases'",
+                "SELECT
+                    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_leases'),
+                    (SELECT COUNT(*) FROM pragma_table_info('workflow_tasks')
+                      WHERE name IN ('launch_epoch', 'launch_started_at'))",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
         })
         .expect("read");
-    assert_eq!(leases, 1);
+    assert_eq!((leases, launch_columns), (1, 2));
 }
 
 // ---- 不改 journal_mode、只读连接不写 ----

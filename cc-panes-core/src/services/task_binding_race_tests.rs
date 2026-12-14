@@ -52,6 +52,38 @@ fn pair() -> (
     (dir, a, b)
 }
 
+/// 两个服务开在同一个库文件上的三种组合（docs/123 §8.4.6 / §8.4a）：两个桌面主库，
+/// 主库 + daemon follower，follower + 主库。follower 用 daemon 窗口打开（S8b-R）。
+fn pairs() -> Vec<(
+    tempfile::TempDir,
+    Arc<TaskBindingService>,
+    Arc<TaskBindingService>,
+)> {
+    let (leaders, a, b) = pair();
+    let mut out = vec![(leaders, a, b)];
+    for follower_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        let desktop = open(&path);
+        let follower = open_follower(&path);
+        out.push(if follower_first {
+            (dir, follower, desktop)
+        } else {
+            (dir, desktop, follower)
+        });
+    }
+    out
+}
+
+fn open_follower(path: &Path) -> Arc<TaskBindingService> {
+    let opened =
+        Database::open_follower(path, crate::repository::daemon_follower_window()).unwrap();
+    assert_eq!(opened.access, crate::repository::FollowerAccess::ReadWrite);
+    Arc::new(TaskBindingService::new(Arc::new(
+        TaskBindingRepository::new(Arc::new(opened.database)),
+    )))
+}
+
 fn logged(service: &TaskBindingService) -> Log {
     let log: Log = Arc::default();
     service.set_emitter(Arc::new(LogEmitter(log.clone())));
@@ -104,7 +136,12 @@ fn all_rows(service: &TaskBindingService) -> Vec<TaskBinding> {
 /// Review #1: the leader is resolved inside the write transaction.
 #[test]
 fn worker_registration_never_orphans_a_worker_under_a_concurrent_cascade_delete() {
-    let (_dir, a, b) = pair();
+    for (_dir, a, b) in pairs() {
+        orphan_case(a, b);
+    }
+}
+
+fn orphan_case(a: Arc<TaskBindingService>, b: Arc<TaskBindingService>) {
     let leader = leader(&a);
     let leader_id = leader.id.clone();
     // B commits the cascade delete after A was asked to register, before A's tx.
@@ -345,7 +382,12 @@ fn worker_registration_trims_the_session_before_lookup_and_persist() {
 /// return; the returned row and the event still describe this writer's write.
 #[test]
 fn returned_row_and_event_are_this_writers_even_if_another_commits_right_after() {
-    let (_dir, a, b) = pair();
+    for (_dir, a, b) in pairs() {
+        returned_row_case(a, b);
+    }
+}
+
+fn returned_row_case(a: Arc<TaskBindingService>, b: Arc<TaskBindingService>) {
     let log = logged(&a);
     let binding = create(&a, json!({}));
     log.lock().clear();
@@ -600,4 +642,76 @@ fn after_a_drain_unwinds_the_next_writer_drains_the_backlog() {
             format!("update:{}:pending:0:-", other.id),
         ]
     );
+}
+
+/// Codex S8b-R 第一轮第 4 条：follower 的写入已提交、但恢复 `query_only` 失败
+/// （`CommittedButCleanupFailed`）时，调用方照样拿到结果、提交后的通知照样发且只发一次；
+/// 失败信号留在 follower 状态里（不可写，要 refresh），refresh 之后能再写。
+#[test]
+fn a_follower_write_committed_with_a_cleanup_failure_still_publishes_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+    let desktop = open(&path);
+    let follower_db = Arc::new(
+        Database::open_follower(&path, crate::repository::daemon_follower_window())
+            .unwrap()
+            .database,
+    );
+    let service = Arc::new(TaskBindingService::new(Arc::new(
+        TaskBindingRepository::new(follower_db.clone()),
+    )));
+    let log = logged(&service);
+    let binding = create(&service, json!({}));
+    log.lock().clear();
+
+    let updated = crate::repository::fail_restore_once(|| {
+        service.update(
+            &binding.id,
+            UpdateTaskBindingRequest {
+                title: Some("committed".into()),
+                ..Default::default()
+            },
+        )
+    })
+    .expect("the write committed; the caller gets the row");
+    assert_eq!(updated.title, "committed");
+    let id = &binding.id;
+    assert_eq!(*log.lock(), vec![format!("update:{id}:pending:0:-")]);
+    assert_eq!(desktop.get(id).unwrap().unwrap().title, "committed");
+
+    let status = follower_db.follower_status().unwrap();
+    assert_eq!(
+        status.access,
+        crate::repository::FollowerAccess::ReadOnly(
+            crate::repository::ReadOnlyReason::VerificationFailed
+        )
+    );
+    let refused = service
+        .update(
+            id,
+            UpdateTaskBindingRequest {
+                title: Some("refused".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("DB_FOLLOWER_READ_ONLY"), "{refused}");
+    assert_eq!(
+        log.lock().len(),
+        1,
+        "nothing published for the refused write"
+    );
+
+    follower_db.refresh_follower().unwrap();
+    service
+        .update(
+            id,
+            UpdateTaskBindingRequest {
+                title: Some("after refresh".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(desktop.get(id).unwrap().unwrap().title, "after refresh");
+    assert_eq!(log.lock().len(), 2);
 }

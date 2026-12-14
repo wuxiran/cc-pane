@@ -201,12 +201,11 @@ impl PlanRepository {
             let insert_refs: Vec<&dyn rusqlite::ToSql> =
                 insert_params.iter().map(|b| b.as_ref()).collect();
 
-            // INSERT … RETURNING 是写语句：不能走只读的 `prepare`，用 `with_statement`
-            // （follower 上每条写语句之后检查事务是否已结束）。
+            // INSERT … RETURNING 是写语句：走单次执行的 `query_rows`（follower 上执行后立刻
+            // 检查事务是否已结束），不拿可重复执行的语句。
             let inserted_ids: Vec<i64> = tx
-                .with_statement(&insert_sql, |stmt| {
-                    stmt.query_map(insert_refs.as_slice(), |row| row.get::<_, i64>(0))?
-                        .collect::<Result<Vec<_>, _>>()
+                .query_rows(&insert_sql, insert_refs.as_slice(), |row| {
+                    row.get::<_, i64>(0)
                 })
                 .map_err(|e| e.to_string())?;
 

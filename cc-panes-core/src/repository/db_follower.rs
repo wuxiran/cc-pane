@@ -37,10 +37,12 @@ pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 /// route B 的 daemon 宿主依赖的最老 schema（窗口下限）。
 ///
-/// 现在取 V53：S1 的 `orchestration_leases`（宿主租约与 fencing 世代，docs/123 §5.2）。
-/// daemon 当宿主必须先拿租约，没有这张表就不能当宿主；V51 的 claim 世代 CAS（docs/121 3.1b）
-/// 随之包含在内。窗口上限是 [`LATEST_SCHEMA_VERSION`]，随 `MIGRATIONS` 自动前进。
-pub const DAEMON_FOLLOWER_MIN_SCHEMA_VERSION: i64 = 53;
+/// 现在取 V54：S4 的 `workflow_tasks.launch_epoch` / `launch_started_at`（在途启动 fencing，
+/// docs/123 §5.6）。S8b-R 起 daemon 经 follower 认领 / 结算工作流任务，这些 SQL 读写这两列；
+/// V53 的库能拿租约却结算不了自己认领的任务（Codex S8b-R 第一轮第 3 条），所以不当宿主。
+/// V53 的 `orchestration_leases`（S1 租约）和 V51 的 claim 世代 CAS 随之包含在内。
+/// 窗口上限是 [`LATEST_SCHEMA_VERSION`]，随 `MIGRATIONS` 自动前进。
+pub const DAEMON_FOLLOWER_MIN_SCHEMA_VERSION: i64 = 54;
 
 const _: () = assert!(DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION);
 
@@ -493,6 +495,7 @@ impl Database {
                     path: db_path.to_path_buf(),
                     window: window.clone(),
                     status: Mutex::new(status),
+                    generation: std::sync::atomic::AtomicU64::new(0),
                 }),
             },
             schema_version,
@@ -586,9 +589,11 @@ fn refresh_connection(
                 return Ok((version, FollowerAccess::ReadOnly(ReadOnlyReason::NotWal)));
             }
             *connection = conn::open_read_write(&state.path).map_err(AppError::from)?;
+            state.next_generation();
         }
         FollowerAccess::ReadOnly(_) if have_writable => {
             *connection = conn::open_read_only(&state.path).map_err(AppError::from)?;
+            state.next_generation();
         }
         _ => {}
     }
@@ -604,6 +609,22 @@ pub(super) struct FollowerState {
     path: PathBuf,
     window: RangeInclusive<i64>,
     status: Mutex<FollowerStatus>,
+    /// 连接世代：`refresh_follower` 每换一次句柄加一（在连接锁里换、在连接锁里读）。
+    /// 新连接的 `total_changes` / `data_version` 从头数，分页快照的版本号要带上它才不会撞
+    /// （Codex S8b-R 第一轮第 5 条）。
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl FollowerState {
+    fn next_generation(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 当前连接世代；调用方必须持有连接锁（换句柄也在连接锁里）。
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 fn log_open(
@@ -653,6 +674,8 @@ fn read_schema_version(conn: &Connection) -> Result<i64, AppError> {
 mod conn;
 #[path = "db_follower_write.rs"]
 mod write;
+#[cfg(test)]
+pub(crate) use write::fail_restore_once;
 pub use write::FollowerWriteError;
 #[path = "db_follower_handle.rs"]
 mod handle;

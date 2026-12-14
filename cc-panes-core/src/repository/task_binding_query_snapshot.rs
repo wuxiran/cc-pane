@@ -7,6 +7,10 @@
 //!
 //! The read transaction is [`Database::read_snapshot`]: a deferred transaction on
 //! the desktop connection, `follower_read_snapshot` on a follower (docs/123 §8.4a).
+//! A follower replaces its connection on refresh (read-only <-> read-write), and
+//! the new connection's counters start over; follower revisions therefore also
+//! carry the connection generation, sampled under the same connection lock
+//! (Codex S8b-R round 1 #5). Desktop revisions are unchanged.
 use super::{Database, DbRead};
 
 fn version(snapshot: &DbRead<'_>) -> Result<(u64, i64), String> {
@@ -40,10 +44,14 @@ fn page_with_revision<T>(
     }
     // Rollbacks and writes to unrelated tables can conservatively invalidate a
     // revision. Clients must treat it as opaque, not as a count or task version.
-    Ok((
-        page,
-        format!("task-page-v1:{epoch}:{}:{}", before.0, before.1),
-    ))
+    let revision = match snapshot.connection_generation() {
+        None => format!("task-page-v1:{epoch}:{}:{}", before.0, before.1),
+        Some(generation) => format!(
+            "task-page-v1:{epoch}:g{generation}:{}:{}",
+            before.0, before.1
+        ),
+    };
+    Ok((page, revision))
 }
 
 #[cfg(test)]

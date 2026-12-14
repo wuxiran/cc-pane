@@ -209,6 +209,14 @@ impl Database {
         &self,
         read: impl FnOnce(&FollowerReader<'_>) -> Result<T, AppError>,
     ) -> Result<T, FollowerWriteError> {
+        self.follower_read_snapshot_with_generation(|reader, _| read(reader))
+    }
+
+    /// 同 [`Database::follower_read_snapshot`]，回调另外拿到连接世代（在同一把连接锁里读出）。
+    pub(crate) fn follower_read_snapshot_with_generation<T>(
+        &self,
+        read: impl FnOnce(&FollowerReader<'_>, u64) -> Result<T, AppError>,
+    ) -> Result<T, FollowerWriteError> {
         let state = self
             .follower
             .as_ref()
@@ -219,7 +227,9 @@ impl Database {
             .execute_batch("BEGIN DEFERRED")
             .map_err(|e| FollowerWriteError::Begin(e.to_string()))?;
         let scope = ReadScope(&connection);
-        let value = read(&FollowerReader::new(&connection)).map_err(FollowerWriteError::Writer)?;
+        let generation = state.generation();
+        let value = read(&FollowerReader::new(&connection), generation)
+            .map_err(FollowerWriteError::Writer)?;
         drop(scope);
         Ok(value)
     }
@@ -372,7 +382,7 @@ thread_local! {
 
 /// 测试用：在 `f` 里让下一次恢复 `query_only` 失败。
 #[cfg(test)]
-pub(super) fn fail_restore_once<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn fail_restore_once<T>(f: impl FnOnce() -> T) -> T {
     FAIL_RESTORE.with(|flag| flag.set(true));
     let result = f();
     FAIL_RESTORE.with(|flag| flag.set(false));

@@ -17,6 +17,7 @@ mod history;
 mod mcp_stats;
 mod plan;
 mod project;
+mod r1;
 mod runner;
 mod session_restore;
 mod spec;

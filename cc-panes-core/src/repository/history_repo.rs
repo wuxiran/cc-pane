@@ -1,4 +1,4 @@
-use crate::repository::Database;
+use crate::repository::{Database, TxOutcome};
 use crate::services::{should_replace_source, should_retain_incoming};
 use crate::utils::simplify_opt_path_str;
 use chrono::Utc;
@@ -341,7 +341,7 @@ impl HistoryRepository {
         resume_session_id: &str,
         source: &str,
     ) -> Result<Option<SessionStartedUpsertResult>, String> {
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        self.db.write_tx_outcome(TransactionBehavior::Deferred, |tx| {
             let existing = tx
                 .query_row(
                     "SELECT id, resume_session_id, resume_source
@@ -364,7 +364,7 @@ impl HistoryRepository {
                     e.to_string()
                 })?;
             let Some((id, existing_resume_id, existing_source)) = existing else {
-                return Ok(None);
+                return Ok(TxOutcome::Rollback(None));
             };
 
             let retain_incoming = should_retain_incoming(
@@ -395,11 +395,11 @@ impl HistoryRepository {
                     e.to_string()
                 })?;
             }
-            Ok(Some(SessionStartedUpsertResult {
+            Ok(TxOutcome::Commit(Some(SessionStartedUpsertResult {
                 record_id: id,
                 resume_session_id: selected_resume_id,
                 resume_source: selected_resume_source,
-            }))
+            })))
         })
     }
 
@@ -507,7 +507,7 @@ impl HistoryRepository {
         launch_cwd: Option<&str>,
     ) -> Result<Option<SessionStartedUpsertResult>, String> {
         const SOURCE: &str = "hook";
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        self.db.write_tx_outcome(TransactionBehavior::Deferred, |tx| {
             // 入库防线：hook 上报的 cwd 曾是 `\\?\` 污染的主要来源
             let launch_cwd = simplify_opt_path_str(launch_cwd);
             let existing = tx
@@ -532,7 +532,7 @@ impl HistoryRepository {
                     e.to_string()
                 })?;
             let Some((id, existing_resume, existing_source)) = existing else {
-                return Ok(None);
+                return Ok(TxOutcome::Rollback(None));
             };
 
             let replace = should_replace_source(existing_source.as_deref(), SOURCE);
@@ -582,7 +582,7 @@ impl HistoryRepository {
                 e.to_string()
             })?;
 
-            Ok(Some(if replace {
+            Ok(TxOutcome::Commit(Some(if replace {
                 SessionStartedUpsertResult {
                     record_id: id,
                     resume_session_id: resume_session_id.to_string(),
@@ -594,7 +594,7 @@ impl HistoryRepository {
                     resume_session_id: existing_resume.unwrap_or_default(),
                     resume_source: existing_source,
                 }
-            }))
+            })))
         })
     }
 
@@ -655,7 +655,7 @@ impl HistoryRepository {
         failure_reason: &str,
         issued_resume_session_id: Option<&str>,
     ) -> Result<Option<i64>, String> {
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        self.db.write_tx_outcome(TransactionBehavior::Deferred, |tx| {
             let affected = tx
                 .execute(
                     "UPDATE launch_history
@@ -674,7 +674,7 @@ impl HistoryRepository {
                     e.to_string()
                 })?;
             if affected == 0 {
-                return Ok(None);
+                return Ok(TxOutcome::Rollback(None));
             }
             if let Some(issued) = issued_resume_session_id.filter(|value| !value.is_empty()) {
                 tx.execute(
@@ -704,7 +704,7 @@ impl HistoryRepository {
                     |row| row.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-            Ok(Some(id))
+            Ok(TxOutcome::Commit(Some(id)))
         })
     }
 

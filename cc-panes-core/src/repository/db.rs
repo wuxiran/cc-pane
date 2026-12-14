@@ -1508,11 +1508,13 @@ const MIGRATIONS: &[Migration] = &[
 
 #[path = "db_access.rs"]
 mod access;
-pub use access::{DbRead, DbStatement, DbWrite, FromDbAccess};
+pub use access::{DbRead, DbStatement, DbWrite, FromDbAccess, TxOutcome};
 #[path = "db_companion.rs"]
 mod companion;
 #[path = "db_follower.rs"]
 mod follower;
+#[cfg(test)]
+pub(crate) use follower::fail_restore_once;
 pub use follower::{
     daemon_follower_window, parse_drvfs_mounts, FollowerAccess, FollowerDatabase,
     FollowerOpenError, FollowerOptions, FollowerReader, FollowerStatus, FollowerTx,
