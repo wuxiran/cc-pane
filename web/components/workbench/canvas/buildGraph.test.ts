@@ -1,0 +1,55 @@
+import { describe, expect, it, vi } from "vitest";
+import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
+import { buildGraph, WORKER_PREFIX, ZONE_PREFIX } from "./buildGraph";
+
+const base = {
+  selected: new Set<string>(),
+  far: false,
+  now: 0,
+  matches: null,
+  flashing: new Set<string>(),
+  followsLabel: "接续",
+  onMarkDone: vi.fn(),
+};
+
+describe("buildGraph", () => {
+  const parent = makeThread({ id: "p", relations: { children: ["c"] } });
+  const child = makeThread({ id: "c", relations: { parent: "p" }, sessions: [makeSession({ sessionId: "w1", role: "worker" })] });
+  const next = makeThread({ id: "n", relations: { follows: "p" }, project: { workspace: "ws-b" } });
+  const positions = { p: { x: 0, y: 0 }, c: { x: 0, y: 200 }, n: { x: 600, y: 0 } };
+
+  it("每个工作空间一个区域框，卡片、worker 小条都在", () => {
+    const graph = buildGraph([parent, child, next], { ...base, positions });
+    const ids = graph.nodes.map((node) => node.id);
+    expect(ids).toEqual(expect.arrayContaining([`${ZONE_PREFIX}ws:ws-a`, `${ZONE_PREFIX}ws:ws-b`, "p", "c", "n", `${WORKER_PREFIX}c:w1`]));
+    expect(graph.zoneMembers.get("ws:ws-a")).toEqual(["p", "c"]);
+    const zone = graph.nodes.find((node) => node.id === `${ZONE_PREFIX}ws:ws-a`)!;
+    expect(zone.zIndex).toBe(-1);
+  });
+
+  it("父子实线、接续紫色虚线箭头、worker 虚线", () => {
+    const graph = buildGraph([parent, child, next], { ...base, positions });
+    const parentEdge = graph.edges.find((edge) => edge.id === "e-parent:p->c")!;
+    expect(parentEdge.style?.strokeDasharray).toBeUndefined();
+    const follows = graph.edges.find((edge) => edge.id === "e-follows:p->n")!;
+    expect(follows).toMatchObject({ label: "接续", sourceHandle: "right", targetHandle: "left" });
+    expect(follows.style?.strokeDasharray).toBeTruthy();
+    expect(follows.markerEnd).toBeTruthy();
+    expect(graph.edges.some((edge) => edge.id === `e-worker:${WORKER_PREFIX}c:w1`)).toBe(true);
+  });
+
+  it("没有位置的卡不出边；搜索未命中的卡变暗；选中态透传", () => {
+    const graph = buildGraph([parent, child, next], {
+      ...base,
+      positions: { p: positions.p, c: positions.c },
+      matches: new Set(["c"]),
+      selected: new Set(["p"]),
+    });
+    expect(graph.nodes.some((node) => node.id === "n")).toBe(false);
+    expect(graph.edges.some((edge) => edge.id.startsWith("e-follows"))).toBe(false);
+    const p = graph.nodes.find((node) => node.id === "p")!;
+    expect(p.selected).toBe(true);
+    expect((p.data as { dimmed: boolean }).dimmed).toBe(true);
+    expect((graph.nodes.find((node) => node.id === "c")!.data as { dimmed: boolean }).dimmed).toBe(false);
+  });
+});

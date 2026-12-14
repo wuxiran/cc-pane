@@ -25,6 +25,7 @@ import TabBar from "./TabBar";
 import PanelEmptyState from "./PanelEmptyState";
 import PaneEdgeDropZones from "./PaneEdgeDropZones";
 import TabContentRenderer from "./TabContentRenderer";
+import WorkbenchRecapBanner from "@/components/workbench/WorkbenchRecapBanner";
 import { useTabClosing } from "./useTabClosing";
 import { useReportPaneVisibility } from "./useReportPaneVisibility";
 import { TabCloseConfirmDialog } from "./TabCloseConfirmDialog";
@@ -462,6 +463,8 @@ export default memo(function Panel({ pane }: PanelProps) {
               onTerminalRef={(terminalPaneId, ref) => setTerminalRef(`${tab.id}:${terminalPaneId}`, ref)}
               onReconnect={tab.ssh ? (terminalPaneId) => handleReconnect(tab.id, terminalPaneId) : undefined}
             />
+            {/* 工作台「带我去」的回顾横幅（docs/118 §7.3），只在本标签含目标会话时出现 */}
+            {tab.id === pane.activeTabId && <WorkbenchRecapBanner tab={tab} />}
           </div>
         ))}
 

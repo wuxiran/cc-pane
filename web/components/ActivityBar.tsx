@@ -1,7 +1,7 @@
 import { ArrowUpCircle, Boxes, CalendarClock, Cloud, Contact, FolderTree, House, Settings } from "lucide-react";
 import { ACTIVITY_ICON_ACTIVE, ACTIVITY_ICON_IDLE } from "@/components/activityBarIconStyle";
 import { openAutomationsDialog } from "@/stores/useAutomationsDialogStore";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import LayoutBar from "@/components/LayoutBar";
 import ModuleAddMenu from "@/components/modules/ModuleAddMenu";
@@ -35,6 +35,8 @@ import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useAiPanelStore } from "@/stores/useAiPanelStore";
 import { useDialogStore, useLayoutUiStore, useOrchestratorStore } from "@/stores";
 import { useUpdateStore } from "@/stores/useUpdateStore";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+import { needsYouQueue } from "@/lib/workbench/threads";
 import { isTauriRuntime } from "@/services/runtime";
 // 直接从模块导入：与 StatusBar 更新按钮共用同一条 triggerUpdate 流程（重新 check → 原生确认 → 下载安装 → 重启）
 import { triggerUpdate } from "@/services/updaterService";
@@ -276,6 +278,9 @@ export default function ActivityBar() {
   const toggleView = useActivityBarStore((state) => state.toggleView);
   const toggleResourcesMode = useActivityBarStore((state) => state.toggleResourcesMode);
   const appViewMode = useActivityBarStore((state) => state.appViewMode);
+  // 工作台「需要你」数：首页图标上的琥珀徽标（docs/118 §7.2 侧栏收起时的去处）
+  const workbenchThreads = useWorkbenchStore((state) => state.threads);
+  const needsYouCount = useMemo(() => needsYouQueue(workbenchThreads).length, [workbenchThreads]);
   const orchestrationOverlayOpen = useActivityBarStore((state) => state.orchestrationOverlayOpen);
   const openSettings = useDialogStore((state) => state.openSettings);
   const bindings = useOrchestratorStore((state) => state.bindings);
@@ -320,6 +325,8 @@ export default function ActivityBar() {
               label={t("home")}
               active={appViewMode === "home"}
               onClick={useActivityBarStore.getState().toggleHomeMode}
+              badge={needsYouCount > 0 ? { tone: "amber", value: needsYouCount } : undefined}
+              testId="activity-bar-home"
             />
             <div
               className="h-px w-6"

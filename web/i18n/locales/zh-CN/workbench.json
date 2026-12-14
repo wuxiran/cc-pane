@@ -1,0 +1,213 @@
+{
+  "title": "工作台",
+  "enterWorkbench": "工作台",
+  "enterOverview": "概览",
+  "views": {
+    "canvas": "画布",
+    "timeline": "时间线",
+    "switch": "切换图"
+  },
+  "states": {
+    "needs_you": "需要你",
+    "running": "在跑",
+    "parked": "搁置",
+    "done": "完成",
+    "archived": "归档"
+  },
+  "needs": {
+    "reply": "等回复",
+    "permission": "等授权",
+    "error": "报错",
+    "review": "待验收"
+  },
+  "needsFallback": {
+    "reply": "在等你回复",
+    "permission": "在等你授权一个操作",
+    "error": "出错了，需要你看看",
+    "review": "跑完一轮了，等你验收"
+  },
+  "counts": {
+    "needsYou": "需要你 {{count}}",
+    "running": "在跑 {{count}}",
+    "parked": "搁置 {{count}}"
+  },
+  "waitedMinutes": "已等 {{count}} 分钟",
+  "waitedHours": "已等 {{count}} 小时",
+  "waitedJustNow": "刚刚",
+  "staleDays": "{{count}} 天没动",
+  "suggestDone": "看起来做完了？",
+  "parentTag": "父任务",
+  "childProgress": "子任务 {{total}} · 完成 {{done}}",
+  "fromChild": "子任务「{{title}}」在等你",
+  "sessionCount": "{{count}} 个会话",
+  "workerLabel": "worker · {{cli}}",
+  "noSession": "还没有会话",
+  "pendingClaim": "等 {{cli}} 会话认领",
+  "zoneTag": "工作空间",
+  "followsLabel": "接续",
+  "search": "搜索任务",
+  "searchNoMatch": "没有匹配的任务",
+  "newTask": "新任务",
+  "loading": "正在加载工作台…",
+  "toolbar": {
+    "select": "选择（框选多张卡）",
+    "hand": "抓手（拖动画布）",
+    "newTask": "新建任务",
+    "tidy": "整理",
+    "undo": "撤销",
+    "redo": "重做",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "fit": "适应窗口",
+    "zoomLevel": "当前缩放"
+  },
+  "menu": {
+    "newTaskHere": "在这里新建任务",
+    "tidy": "整理画布",
+    "fit": "适应窗口",
+    "takeMeThere": "去布局",
+    "continue": "继续会话",
+    "newChild": "新建子任务…",
+    "setParent": "设为子任务",
+    "detach": "脱离父任务",
+    "markDone": "标记完成",
+    "reopen": "重新打开",
+    "archive": "归档",
+    "refreshDigest": "刷新摘要",
+    "delete": "删除任务",
+    "makeParent": "建父任务",
+    "markSelectedDone": "全部标记完成",
+    "noParentCandidates": "没有可选的父任务",
+    "openDetail": "查看详情"
+  },
+  "detail": {
+    "close": "关闭详情",
+    "goal": "目标",
+    "stoppedAt": "停在哪",
+    "needsYou": "在等你",
+    "sessions": "会话",
+    "timeline": "脉络",
+    "relations": "关系",
+    "parent": "父任务",
+    "children": "子任务",
+    "follows": "接在后面",
+    "followedBy": "接着做了",
+    "earlier": "更早的节点已省略",
+    "noTimeline": "还没有脉络",
+    "digestFallback": "摘要来自确定性提取（未接模型）",
+    "alive": "运行中",
+    "ended": "已结束",
+    "segmentClosed": "已切走",
+    "takeMeThere": "带我去",
+    "continue": "继续",
+    "project": "项目",
+    "turns": "{{count}} 轮",
+    "rangeOpen": "第 {{from}} 轮起",
+    "rangeClosed": "第 {{from}}–{{to}} 轮",
+    "rename": "点击改名",
+    "noDigest": "还没有摘要，一轮结束后自动生成",
+    "dragHint": "拖动标题栏移动，拖右下角调整大小"
+  },
+  "timelineCodes": {
+    "waiting_input": "开始等你输入",
+    "error": "出错",
+    "session_exited": "会话退出",
+    "split": "从上一个任务切过来",
+    "merged": "合并了「{{text}}」",
+    "marked_done": "标记完成",
+    "archived": "归档",
+    "reopened": "重新打开",
+    "parent_set": "设了父任务",
+    "parent_cleared": "脱离父任务"
+  },
+  "timelineKinds": {
+    "goal": "目标",
+    "check": "确认",
+    "step": "步骤",
+    "decision": "决定",
+    "blocker": "卡点",
+    "handoff": "交接",
+    "done": "完成"
+  },
+  "dialog": {
+    "title": "新建任务",
+    "childTitle": "新建「{{parent}}」的子任务",
+    "name": "标题",
+    "namePlaceholder": "要做的事",
+    "goal": "目标（可选）",
+    "goalPlaceholder": "一句话说清楚做成什么样",
+    "prompt": "第一句话（可选）",
+    "promptPlaceholder": "填了就开一个会话，把这句话发给 agent",
+    "project": "项目",
+    "projectPlaceholder": "选择项目",
+    "cli": "Agent",
+    "create": "创建",
+    "createAndStart": "创建并开始",
+    "cancel": "取消",
+    "noProjects": "还没有项目，先在侧栏添加一个"
+  },
+  "strip": {
+    "title": "需要你",
+    "empty": "没有在等你的事",
+    "more": "+{{count}} 去工作台",
+    "open": "打开工作台"
+  },
+  "recap": {
+    "title": "回到「{{title}}」",
+    "stoppedAt": "停在：{{text}}",
+    "question": "在等你：{{text}}",
+    "dismiss": "关闭回顾"
+  },
+  "timelineView": {
+    "window": "时间范围",
+    "now": "现在",
+    "empty": "这段时间没有会话",
+    "lane": "{{cli}} 会话",
+    "closedLane": "已关闭",
+    "unplaced": "不在任何布局",
+    "range3": "近 3 小时",
+    "range24": "近 24 小时",
+    "range168": "近 7 天"
+  },
+  "switchView": {
+    "empty": "还没有会话",
+    "mergeBack": "合并回去",
+    "system": "确定性",
+    "model": "模型判断",
+    "user": "手动",
+    "confidence": "置信 {{value}}",
+    "row": "{{cli}} 窗口",
+    "current": "当前",
+    "noSwitch": "一直在做这一件"
+  },
+  "empty": {
+    "title": "还没有任务",
+    "hint": "在任何 agent 会话里提交第一句话，这里就会出现一张卡；也可以右键空白处新建。"
+  },
+  "errors": {
+    "loadFailed": "加载工作台失败：{{message}}",
+    "actionFailed": "操作失败：{{message}}",
+    "noLiveSession": "这件事的会话都已关闭，也没有可续接的记录"
+  },
+  "toasts": {
+    "created": "已创建任务「{{title}}」",
+    "merged": "已合并回「{{title}}」",
+    "nothingToUndo": "没有可撤销的操作"
+  },
+  "placeholders": {
+    "schedule": "定时复查（后续版本）",
+    "assistant": "工作台助手（后续版本）"
+  },
+  "badge": "{{count}} 件事需要你",
+  "confirmDelete": {
+    "title": "删除任务「{{title}}」？",
+    "description": "只删除工作台里的这张卡和它的脉络，不会关闭或删除任何会话。",
+    "confirm": "删除",
+    "cancel": "取消"
+  },
+  "defaultParentTitle": "新父任务（{{count}} 个子任务）",
+  "hud": {
+    "views": "视图",
+    "counts": "状态计数"
+  }
+}

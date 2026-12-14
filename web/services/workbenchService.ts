@@ -1,0 +1,56 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  WORKBENCH_CHANGED_EVENT,
+  type CreateWorkbenchTaskRequest,
+  type ListWorkbenchTasksQuery,
+  type TaskThread,
+  type UpdateWorkbenchTaskRequest,
+} from "@/types/workbench";
+
+/** 工作台（docs/118）的 invoke 封装。全部返回 `ccpanes.task-thread/1`。 */
+export const workbenchService = {
+  listTasks(query?: ListWorkbenchTasksQuery): Promise<TaskThread[]> {
+    return invoke<TaskThread[]>("workbench_list_tasks", { query: query ?? null });
+  },
+
+  getTask(id: string): Promise<TaskThread | null> {
+    return invoke<TaskThread | null>("workbench_get_task", { id });
+  },
+
+  createTask(request: CreateWorkbenchTaskRequest): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_create_task", { request });
+  },
+
+  updateTask(id: string, request: UpdateWorkbenchTaskRequest): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_update_task", { id, request });
+  },
+
+  deleteTask(id: string): Promise<boolean> {
+    return invoke<boolean>("workbench_delete_task", { id });
+  },
+
+  /** 合并回去：source 并进 target */
+  mergeTasks(source: string, target: string): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_merge_tasks", { source, target });
+  },
+
+  attachSession(taskId: string, sessionId: string): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_attach_session", { taskId, sessionId });
+  },
+
+  /** 用户看到了这个会话：清「待验收」 */
+  markSeen(sessionId: string): Promise<boolean> {
+    return invoke<boolean>("workbench_mark_seen", { sessionId });
+  },
+
+  refreshDigest(id: string): Promise<TaskThread> {
+    return invoke<TaskThread>("workbench_refresh_digest", { id });
+  },
+
+  onChanged(handler: (taskId: string | null) => void): Promise<UnlistenFn> {
+    return listen<{ taskId?: string | null }>(WORKBENCH_CHANGED_EVENT, (event) => {
+      handler(event.payload?.taskId ?? null);
+    });
+  },
+};

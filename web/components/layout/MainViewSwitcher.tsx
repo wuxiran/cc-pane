@@ -12,7 +12,8 @@ import DndPaneProvider from "@/components/panes/DndPaneProvider";
 import { lazyWithRetry } from "@/lib/lazyRetry";
 import TodoManager from "@/components/todo/TodoManager";
 import { SelfChatManager } from "@/components/selfchat";
-import { HomeDashboard } from "@/components/home";
+import { HomeRoot } from "@/components/home";
+import WorkbenchBackground from "@/components/workbench/WorkbenchBackground";
 import { ProvidersPanel } from "@/components/providers";
 import LayoutStage from "@/components/layout/LayoutStage";
 import LayoutTopBar from "@/components/layoutbar/LayoutTopBar";
@@ -194,7 +195,9 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
       </SidebarTransition>
 
       <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden" data-main-view-stage>
-      {/* 首页仪表盘 */}
+      {/* 工作台后台：订阅任务表 + 「看过」上报（侧栏「需要你」与活动栏徽标靠它常驻刷新） */}
+      <WorkbenchBackground />
+      {/* 首页：默认工作台，可切到概览仪表盘 */}
       {isMounted("home") && (
         <div
           className="main-view-layer absolute inset-0 overflow-hidden"
@@ -202,7 +205,7 @@ export default function MainViewSwitcher({ onOpenTerminal }: MainViewSwitcherPro
           {...layerA11yAttrs("home")}
           style={viewStyle("home")}
         >
-          <HomeDashboard onOpenTerminal={onOpenTerminal} />
+          <HomeRoot onOpenTerminal={onOpenTerminal} />
         </div>
       )}
       {/* Todo 主内容；任务列表由上方共享侧栏承载。 */}
