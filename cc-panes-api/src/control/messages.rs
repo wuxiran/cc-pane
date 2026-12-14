@@ -10,6 +10,7 @@ use super::{codes, message_type};
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ControlUplink {
     UiProviderHello(UiProviderHello),
+    UiAccept(UiAccept),
     UiResult(UiResult),
     UiBusy(UiBusy),
     LaunchAck(LaunchAck),
@@ -17,8 +18,13 @@ pub enum ControlUplink {
 
 impl ControlUplink {
     /// 本协议的全部上行 `type`。测试据此核对每个变体都有金样。
-    pub const TYPES: &'static [&'static str] =
-        &["uiProviderHello", "uiResult", "uiBusy", "launchAck"];
+    pub const TYPES: &'static [&'static str] = &[
+        "uiProviderHello",
+        "uiAccept",
+        "uiResult",
+        "uiBusy",
+        "launchAck",
+    ];
 
     /// `Ok(None)`：不是本协议的消息（交给旧解析器）；`Err`：是本协议的类型但字段坏了，
     /// 或者根本不是带 `type` 的 JSON。
@@ -41,6 +47,7 @@ impl ControlUplink {
 pub enum ControlDownlink {
     UiProviderWelcome(UiProviderWelcome),
     UiCall(UiCall),
+    UiGo(UiGo),
     UiCancel(UiCancel),
     OrchestratorEvent(OrchestratorEvent),
 }
@@ -49,6 +56,7 @@ impl ControlDownlink {
     pub const TYPES: &'static [&'static str] = &[
         "uiProviderWelcome",
         "uiCall",
+        "uiGo",
         "uiCancel",
         "orchestratorEvent",
     ];
@@ -154,7 +162,26 @@ pub struct UiCall {
     /// 取自 MCP URL 的 `launchId`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_launch_id: Option<String>,
-    /// 桌面侧的执行期限。到期桌面自行放弃并回 `UI_CALL_TIMEOUT`。
+    /// 写出时的剩余预算。握手模式（`ui_call_handshake_v1`）下它是**接单窗口**：
+    /// 桌面收到后只回 `uiAccept`，不执行；daemon 只在窗口内回 `uiGo`。
+    /// 执行预算在 `uiGo.deadlineMs` 里。
+    pub deadline_ms: u64,
+}
+
+/// 桌面收到 `uiCall` 后、执行任何东西之前的确认（握手第一步，docs/123 §4.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiAccept {
+    pub call_id: String,
+}
+
+/// daemon 对 `uiAccept` 的放行：调用仍在途、未过期，daemon 已把它标成「执行中」。
+/// 桌面**只有**收到它才开始执行，执行期限是 `deadlineMs`（到期回
+/// `UI_CALL_EXECUTION_TIMEOUT`）。daemon 已判超时 / 已撤销的调用拿到的是 `uiCancel`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiGo {
+    pub call_id: String,
     pub deadline_ms: u64,
 }
 
@@ -228,11 +255,26 @@ impl UiError {
         }
     }
 
+    /// 工具**确定没有执行**：没有桌面 / 桌面未就绪 / 队列满 / 接单窗口内没放行
+    /// （`UI_CALL_TIMEOUT`，握手保证桌面之后也不会执行）。其余错误（断线、执行超时、
+    /// 工具自身报错）一律视为「可能已执行」，调用方不能据此重放非幂等操作。
+    pub fn never_executed(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            codes::DESKTOP_NOT_RUNNING
+                | codes::DESKTOP_NOT_READY
+                | codes::DESKTOP_BUSY
+                | codes::UI_CALL_TIMEOUT
+        )
+    }
+
     /// 返回给 MCP 调用方的 `isError` 文本（§4.2：JSON `{"code","retryable","tool",...}`）。
+    /// `mayHaveExecuted` 把 [`Self::never_executed`] 的分类带给调用方。
     pub fn tool_error_text(&self, tool: &str) -> String {
         serde_json::json!({
             "code": self.code,
             "retryable": self.retryable,
+            "mayHaveExecuted": !self.never_executed(),
             "tool": tool,
             "message": self.message,
         })
