@@ -37,10 +37,10 @@ pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 /// route B 的 daemon 宿主依赖的最老 schema（窗口下限）。
 ///
-/// 现在取 V51：workflow 驱动器的 claim 世代 CAS（docs/121 3.1b）依赖它。
-/// S1 的租约迁移落地后，**只改这一行**，把它提到租约迁移的版本号即可；
-/// 窗口上限是 [`LATEST_SCHEMA_VERSION`]，随 `MIGRATIONS` 自动前进。
-pub const DAEMON_FOLLOWER_MIN_SCHEMA_VERSION: i64 = 51;
+/// 现在取 V53：S1 的 `orchestration_leases`（宿主租约与 fencing 世代，docs/123 §5.2）。
+/// daemon 当宿主必须先拿租约，没有这张表就不能当宿主；V51 的 claim 世代 CAS（docs/121 3.1b）
+/// 随之包含在内。窗口上限是 [`LATEST_SCHEMA_VERSION`]，随 `MIGRATIONS` 自动前进。
+pub const DAEMON_FOLLOWER_MIN_SCHEMA_VERSION: i64 = 53;
 
 const _: () = assert!(DAEMON_FOLLOWER_MIN_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION);
 

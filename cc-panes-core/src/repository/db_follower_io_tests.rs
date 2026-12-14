@@ -139,6 +139,40 @@ fn assert_unchanged_for_a_wal_reader(before: &[Option<Digest>; 3], after: &[Opti
     }
 }
 
+/// daemon 窗口的下限是 S1 的租约迁移（V53）：真实 V52 库（没有 `orchestration_leases`）
+/// 被拒且不被迁移；真实 V53 库读写打开，租约表在。
+#[test]
+fn daemon_window_starts_at_the_lease_migration() {
+    let (_dir, path) = genuine_db_at(52, true);
+    let before = snapshot(&path);
+    let error = open(&path, daemon_follower_window(), WhenOlder::Reject)
+        .err()
+        .expect("V52 has no lease table");
+    assert_eq!(
+        error,
+        FollowerOpenError::SchemaTooOld {
+            found: 52,
+            window: daemon_follower_window(),
+        }
+    );
+    assert_unchanged_for_a_wal_reader(&before, &snapshot(&path));
+
+    let (_dir53, path53) = genuine_db_at(53, true);
+    let follower = open(&path53, daemon_follower_window(), WhenOlder::Reject).expect("V53 opens");
+    assert_eq!(follower.access, FollowerAccess::ReadWrite);
+    let leases: i64 = follower
+        .database
+        .follower_read(|r| {
+            r.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_leases'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("read");
+    assert_eq!(leases, 1);
+}
+
 // ---- 不改 journal_mode、只读连接不写 ----
 
 #[test]
