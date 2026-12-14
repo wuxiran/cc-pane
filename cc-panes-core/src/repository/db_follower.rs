@@ -8,22 +8,23 @@
 //!     调用方可以用 [`WhenOlder::ReadOnly`] 改为只读打开（cc-panes-web 的降级路径）；
 //!   - 版本 > max（新桌面迁过、旧二进制还活着）：只读打开，
 //!     [`FollowerAccess::ReadOnly`] + [`ReadOnlyReason::SchemaNewer`]，调用方据此不当宿主；
-//!   - 在窗口内：读写打开，连接参数与 `Database::new` 相同（WAL、`synchronous`、
-//!     `busy_timeout`、外键）。
+//!   - 在窗口内：读写打开，不改 `journal_mode`（库必须已经是 WAL，否则
+//!     [`FollowerOpenError::NotWal`]），连接级参数与 `Database::new` 相同。
 //! - 跑在 WSL 里、库文件落在 drvfs（`/mnt/<盘符>/…`，或 `/proc/mounts` 里登记的
 //!   drvfs 挂载点）上时直接拒绝：WAL 依赖共享内存，drvfs 上不安全（docs/123 §3.8）。
 //!
-//! 只读靠 `PRAGMA query_only = ON` 实现：任何写语句都报 `SQLITE_READONLY`，
-//! 只读模式下也不改 `journal_mode`，保证 follower 不往库里写一个字节。
+//! 写入保证：
+//! - 探测版本用 `SQLITE_OPEN_READ_ONLY` 连接；窗口外留用这条只读连接（关闭时不 checkpoint）；
+//! - 读写连接装了窗口守卫（见 `db_follower_conn.rs`），每次写入在事务内重查版本；
+//! - [`Database::refresh_follower`] 按最新版本在只读 / 读写之间切换连接。
 
 use super::{Database, MIGRATIONS};
 use crate::utils::error::AppError;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 use tracing::{info, warn};
 
 /// 本二进制编译进来的最新 schema 版本（= `MIGRATIONS` 最后一项）。
@@ -249,6 +250,21 @@ impl FollowerDatabase {
     }
 }
 
+/// follower 连接当前的版本与权限（[`Database::refresh_follower`] 会更新它）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowerStatus {
+    pub schema_version: i64,
+    pub min: i64,
+    pub max: i64,
+    pub access: FollowerAccess,
+}
+
+impl FollowerStatus {
+    pub fn is_read_only(&self) -> bool {
+        matches!(self.access, FollowerAccess::ReadOnly(_))
+    }
+}
+
 /// follower 打不开的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowerOpenError {
@@ -263,6 +279,9 @@ pub enum FollowerOpenError {
         found: i64,
         window: RangeInclusive<i64>,
     },
+    /// 库在窗口内但不是 WAL。follower 不改 `journal_mode`（那是写库），
+    /// 也不在非 WAL 库上读写打开；WAL 由桌面的 `Database::new` 设置。
+    NotWal { path: PathBuf, journal_mode: String },
     /// SQLite 层面的失败（打不开、pragma 失败、读不了版本）。
     Sqlite { path: PathBuf, message: String },
 }
@@ -275,6 +294,7 @@ impl FollowerOpenError {
             Self::OnDrvfs { .. } => "DB_FOLLOWER_ON_DRVFS",
             Self::Missing { .. } => "DB_FOLLOWER_MISSING",
             Self::SchemaTooOld { .. } => "DB_SCHEMA_TOO_OLD",
+            Self::NotWal { .. } => "DB_FOLLOWER_NOT_WAL",
             Self::Sqlite { .. } => "DB_FOLLOWER_OPEN_FAILED",
         }
     }
@@ -306,6 +326,12 @@ impl std::fmt::Display for FollowerOpenError {
                 window.start(),
                 window.end()
             ),
+            Self::NotWal { path, journal_mode } => write!(
+                f,
+                "database {} uses journal_mode={journal_mode}, not WAL; followers never change it \
+                 (start the desktop app once to initialise it)",
+                path.display()
+            ),
             Self::Sqlite { path, message } => {
                 write!(
                     f,
@@ -330,6 +356,7 @@ impl From<FollowerOpenError> for AppError {
             }
             FollowerOpenError::OnDrvfs { path }
             | FollowerOpenError::Missing { path }
+            | FollowerOpenError::NotWal { path, .. }
             | FollowerOpenError::Sqlite { path, .. } => {
                 params.insert("path".to_string(), path.display().to_string());
             }
@@ -338,6 +365,22 @@ impl From<FollowerOpenError> for AppError {
             params.insert("found".to_string(), found.to_string());
         }
         AppError::coded_with_params(error.code(), error.to_string(), params)
+    }
+}
+
+/// 版本 + 策略 → 权限。
+fn decide_access(
+    version: i64,
+    window: &RangeInclusive<i64>,
+    when_older: WhenOlder,
+) -> Option<FollowerAccess> {
+    match SchemaPosition::classify(version, window) {
+        SchemaPosition::InWindow => Some(FollowerAccess::ReadWrite),
+        SchemaPosition::Newer => Some(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)),
+        SchemaPosition::Older => match when_older {
+            WhenOlder::Reject => None,
+            WhenOlder::ReadOnly => Some(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder)),
+        },
     }
 }
 
@@ -353,6 +396,9 @@ impl Database {
     }
 
     /// [`Database::open_follower`] 的完整版：可指定「库旧于窗口」的处理方式和平台探测结果。
+    ///
+    /// 先用 `SQLITE_OPEN_READ_ONLY` 连接探测版本和 `journal_mode`，探测本身不写库；
+    /// 窗口外直接留用这条只读连接；窗口内且是 WAL 才另开读写连接（不改 `journal_mode`）。
     pub fn open_follower_with(
         db_path: &Path,
         options: FollowerOptions,
@@ -375,57 +421,49 @@ impl Database {
                 path: db_path.to_path_buf(),
             });
         }
-
         let sqlite_err = |message: String| FollowerOpenError::Sqlite {
             path: db_path.to_path_buf(),
             message,
         };
-        // 不带 SQLITE_OPEN_CREATE：follower 永远不建库。
-        let conn = Connection::open_with_flags(
-            db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| sqlite_err(e.to_string()))?;
-        conn.busy_timeout(Duration::from_millis(5000))
-            .map_err(|e| sqlite_err(format!("busy_timeout: {e}")))?;
 
-        let schema_version = read_schema_version(&conn).map_err(|e| sqlite_err(e.to_string()))?;
-        let access = match SchemaPosition::classify(schema_version, &window) {
-            SchemaPosition::InWindow => FollowerAccess::ReadWrite,
-            SchemaPosition::Newer => FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer),
-            SchemaPosition::Older => match when_older {
-                WhenOlder::Reject => {
-                    return Err(FollowerOpenError::SchemaTooOld {
-                        found: schema_version,
-                        window,
-                    })
-                }
-                WhenOlder::ReadOnly => FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder),
-            },
+        let probe = conn::open_read_only(db_path).map_err(sqlite_err)?;
+        let schema_version = read_schema_version(&probe).map_err(|e| sqlite_err(e.to_string()))?;
+        let journal_mode = conn::journal_mode(&probe).map_err(sqlite_err)?;
+        let Some(access) = decide_access(schema_version, &window, when_older) else {
+            return Err(FollowerOpenError::SchemaTooOld {
+                found: schema_version,
+                window,
+            });
         };
-        configure_follower_connection(&conn, access).map_err(sqlite_err)?;
+        let connection = match access {
+            FollowerAccess::ReadOnly(_) => probe,
+            FollowerAccess::ReadWrite => {
+                drop(probe);
+                if journal_mode != "wal" {
+                    return Err(FollowerOpenError::NotWal {
+                        path: db_path.to_path_buf(),
+                        journal_mode,
+                    });
+                }
+                conn::open_read_write(db_path, &window).map_err(sqlite_err)?
+            }
+        };
+        log_open(db_path, schema_version, &window, access);
 
-        match access {
-            FollowerAccess::ReadWrite => info!(
-                path = %db_path.display(),
-                schema_version,
-                "Opened database as follower (read-write, no migrations)"
-            ),
-            FollowerAccess::ReadOnly(reason) => warn!(
-                path = %db_path.display(),
-                schema_version,
-                min = *window.start(),
-                max = *window.end(),
-                ?reason,
-                "Opened database as follower in READ-ONLY mode: schema outside the supported window"
-            ),
-        }
-
+        let status = FollowerStatus {
+            schema_version,
+            min: *window.start(),
+            max: *window.end(),
+            access,
+        };
         Ok(FollowerDatabase {
             database: Database {
-                conn: Mutex::new(conn),
+                conn: Mutex::new(connection),
+                follower: Some(FollowerState {
+                    path: db_path.to_path_buf(),
+                    window: window.clone(),
+                    status: Mutex::new(status),
+                }),
             },
             schema_version,
             window,
@@ -438,6 +476,84 @@ impl Database {
     pub fn read_schema_version(&self) -> Result<i64, AppError> {
         let conn = self.connection()?;
         read_schema_version(&conn)
+    }
+
+    /// follower 最近一次确认的版本与权限；非 follower 返回 `None`。
+    pub fn follower_status(&self) -> Option<FollowerStatus> {
+        let state = self.follower.as_ref()?;
+        Some(*state.status.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// 重新读版本并按窗口升降级：
+    /// - 读写 → 只读：桌面已经迁出窗口（写入早已被连接内的窗口守卫拦住，这里换成只读连接）；
+    /// - 只读 → 读写：桌面把旧库迁进了窗口（要求库是 WAL，否则保持只读）。
+    ///
+    /// 非 follower 返回 `Ok(None)`。
+    pub fn refresh_follower(&self) -> Result<Option<FollowerStatus>, AppError> {
+        let Some(state) = self.follower.as_ref() else {
+            return Ok(None);
+        };
+        let mut connection = self.connection()?;
+        let version = read_schema_version(&connection)?;
+        let mut status = state.status.lock().unwrap_or_else(|p| p.into_inner());
+        let mut target = decide_access(version, &state.window, WhenOlder::ReadOnly)
+            .unwrap_or(FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder));
+        let was_read_only = status.is_read_only();
+        let to_read_only = matches!(target, FollowerAccess::ReadOnly(_));
+        if was_read_only && !to_read_only {
+            let journal_mode = conn::journal_mode(&connection).map_err(AppError::from)?;
+            if journal_mode == "wal" {
+                *connection =
+                    conn::open_read_write(&state.path, &state.window).map_err(AppError::from)?;
+            } else {
+                warn!(
+                    journal_mode,
+                    "Follower stays read-only: database is not in WAL mode"
+                );
+                target = status.access;
+            }
+        } else if !was_read_only && to_read_only {
+            *connection = conn::open_read_only(&state.path).map_err(AppError::from)?;
+        }
+        if target != status.access {
+            log_open(&state.path, version, &state.window, target);
+        }
+        *status = FollowerStatus {
+            schema_version: version,
+            access: target,
+            ..*status
+        };
+        Ok(Some(*status))
+    }
+}
+
+/// follower 的运行时状态（`Database::follower`）。
+pub(super) struct FollowerState {
+    path: PathBuf,
+    window: RangeInclusive<i64>,
+    status: Mutex<FollowerStatus>,
+}
+
+fn log_open(
+    path: &Path,
+    schema_version: i64,
+    window: &RangeInclusive<i64>,
+    access: FollowerAccess,
+) {
+    match access {
+        FollowerAccess::ReadWrite => info!(
+            path = %path.display(),
+            schema_version,
+            "Database follower is read-write (no migrations, window guard installed)"
+        ),
+        FollowerAccess::ReadOnly(reason) => warn!(
+            path = %path.display(),
+            schema_version,
+            min = *window.start(),
+            max = *window.end(),
+            ?reason,
+            "Database follower is READ-ONLY: schema outside the supported window"
+        ),
     }
 }
 
@@ -461,27 +577,14 @@ fn read_schema_version(conn: &Connection) -> Result<i64, AppError> {
     .map_err(|e| AppError::from(format!("Failed to query schema version: {e}")))
 }
 
-/// 读写：与 `Database::new` 同样的连接参数。只读：`query_only`，不动 `journal_mode`。
-fn configure_follower_connection(conn: &Connection, access: FollowerAccess) -> Result<(), String> {
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .map_err(|e| format!("foreign_keys: {e}"))?;
-    match access {
-        FollowerAccess::ReadWrite => {
-            conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| format!("journal_mode: {e}"))?;
-            conn.pragma_update(None, "synchronous", "NORMAL")
-                .map_err(|e| format!("synchronous: {e}"))?;
-        }
-        FollowerAccess::ReadOnly(_) => {
-            conn.pragma_update(None, "query_only", "ON")
-                .map_err(|e| format!("query_only: {e}"))?;
-        }
-    }
-    Ok(())
-}
+#[path = "db_follower_conn.rs"]
+mod conn;
+pub use conn::SCHEMA_OUT_OF_WINDOW_MARKER;
 
 #[cfg(test)]
 #[path = "db_follower_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "db_follower_io_tests.rs"]
+mod io_tests;

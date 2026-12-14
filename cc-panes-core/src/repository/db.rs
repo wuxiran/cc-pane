@@ -1470,13 +1470,16 @@ const MIGRATIONS: &[Migration] = &[
 mod follower;
 pub use follower::{
     daemon_follower_window, parse_drvfs_mounts, FollowerAccess, FollowerDatabase,
-    FollowerOpenError, FollowerOptions, HostPlatform, ReadOnlyReason, SchemaPosition, WhenOlder,
-    DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
+    FollowerOpenError, FollowerOptions, FollowerStatus, HostPlatform, ReadOnlyReason,
+    SchemaPosition, WhenOlder, DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
+    SCHEMA_OUT_OF_WINDOW_MARKER,
 };
 
 /// 数据库连接管理
 pub struct Database {
     conn: Mutex<Connection>,
+    /// follower 打开时的窗口与当前权限（`Database::new` / 内存库为 `None`）。
+    follower: Option<follower::FollowerState>,
 }
 
 impl Database {
@@ -1521,6 +1524,7 @@ impl Database {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            follower: None,
         })
     }
 
@@ -1538,6 +1542,7 @@ impl Database {
         Self::run_migrations(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            follower: None,
         })
     }
 }
@@ -1620,6 +1625,12 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
 impl Database {
     /// 执行版本化数据库迁移
     fn run_migrations(conn: &Connection) -> Result<(), AppError> {
+        Self::run_migrations_to(conn, i64::MAX)
+    }
+
+    /// 只迁到 `target`（含）为止。生产只走 [`Self::run_migrations`]；测试用它造出
+    /// 「真的停在旧版本」的库（表结构就是旧的），而不是最新结构改个版本号。
+    fn run_migrations_to(conn: &Connection, target: i64) -> Result<(), AppError> {
         // 确保 schema_migrations 表存在
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1636,7 +1647,7 @@ impl Database {
         let current_version = Self::get_current_version(conn)?;
         let pending: Vec<&Migration> = MIGRATIONS
             .iter()
-            .filter(|m| m.version > current_version)
+            .filter(|m| m.version > current_version && m.version <= target)
             .collect();
 
         if pending.is_empty() {
