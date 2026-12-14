@@ -5,8 +5,9 @@
 //! 库比 web 需要的旧（桌面还没升级完）或比 web 新时，web 只读打开并提示先启动桌面。
 //!
 //! 回退开关 `CCPANES_WEB_DB_MODE` / `--db-mode`：
-//! - `auto`（默认）：桌面随附（带 `--app-instance-id` / `CCPANES_APP_INSTANCE_ID`）时用
-//!   follower；独立部署（Docker、`--headless` 远程服务器）没有桌面替它迁移，仍按旧行为迁移；
+//! - `auto`（默认）：桌面随附（带 companion 标记：`--companion` 或桌面无条件设置的
+//!   `CCPANES_WEB_COMPANION=1`）时用 follower；独立部署（Docker、`--headless` 远程服务器）
+//!   没有桌面替它迁移，仍按旧行为迁移；
 //! - `follower`：强制 follower；
 //! - `migrate`：回退到旧行为（`Database::new`，打开即迁移）。
 
@@ -56,9 +57,24 @@ impl DbMode {
     }
 }
 
-/// 桌面随附启动时一定带非空的 `--app-instance-id`（`web_access_lifecycle.rs`），独立部署不带。
-pub fn is_desktop_companion(app_instance_id: Option<&str>) -> bool {
-    app_instance_id.is_some_and(|id| !id.trim().is_empty())
+/// 桌面拉起随附 web 时无条件设置的标记（`web_access_lifecycle.rs` 的 `WEB_COMPANION_ENV`）。
+///
+/// 不用 `CCPANES_APP_INSTANCE_ID` 判断：桌面只在 daemon manifest 存在时才设它，
+/// 会话共享关闭时随附 web 会被误判为独立部署而自己迁移共享库。
+pub const COMPANION_ENV: &str = "CCPANES_WEB_COMPANION";
+
+/// 标记值是否表示「随附」。只认 `1`，其他值（含空串）一律不算。
+pub fn companion_marker_set(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// 读取并**从本进程环境删除** companion 标记，防止它传给 web 拉起的终端会话、
+/// 再被会话里手动启动的独立 cc-panes-web 继承。必须在 tokio runtime 起来之前调用
+/// （此时进程还是单线程，改环境变量是安全的）。
+pub fn take_companion_marker_from_env() -> bool {
+    let value = std::env::var_os(COMPANION_ENV);
+    std::env::remove_var(COMPANION_ENV);
+    companion_marker_set(value.as_deref())
 }
 
 /// 打开结果。

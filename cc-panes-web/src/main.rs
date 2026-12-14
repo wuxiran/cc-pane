@@ -79,6 +79,11 @@ struct Args {
     #[arg(long, env = "CCPANES_APP_INSTANCE_ID")]
     app_instance_id: Option<String>,
 
+    /// Mark this process as the desktop app's companion web server. The desktop always sets
+    /// `CCPANES_WEB_COMPANION=1` instead; either one makes `--db-mode auto` open as follower.
+    #[arg(long)]
+    companion: bool,
+
     /// How to open data.db (docs/123 S2b). `auto`: follower (never migrates) when spawned by
     /// the desktop app, migrate-on-open when standalone. `migrate` is the fallback switch that
     /// restores the old migrate-on-open behaviour; `follower` forces follower mode.
@@ -203,11 +208,15 @@ fn resolve_data_dir(
     web_paths.default_data_dir.clone()
 }
 
+/// `--companion` 与环境里的随附标记任一成立即算随附。
+fn with_companion_marker(mut args: Args, env_marker: bool) -> Args {
+    args.companion |= env_marker;
+    args
+}
+
 /// `--db-mode` 加上「是不是桌面随附」得出实际打开方式（docs/123 S2b）。
 fn effective_db_mode(args: &Args) -> db_open::EffectiveDbMode {
-    args.db_mode.resolve(db_open::is_desktop_companion(
-        args.app_instance_id.as_deref(),
-    ))
+    args.db_mode.resolve(args.companion)
 }
 
 fn non_empty_path(value: Option<&str>) -> Option<&str> {
@@ -353,7 +362,8 @@ fn run_cli_command(command: CliCommand, data_dir: Option<&str>) -> anyhow::Resul
 fn main() -> anyhow::Result<()> {
     // 必须在 runtime（多线程）起来之前：读取并从环境里删掉桌面端下发的控制令牌。
     web_auth::install_control_token_from_env();
-    let args = Args::parse();
+    // 同样必须在 runtime 之前：读完即从环境删掉，不让 web 拉起的进程继承随附标记。
+    let args = with_companion_marker(Args::parse(), db_open::take_companion_marker_from_env());
     if let Some(command) = args.command {
         return run_cli_command(command, args.data_dir.as_deref());
     }
@@ -853,19 +863,31 @@ mod tests {
             argv.extend_from_slice(extra);
             effective_db_mode(&Args::try_parse_from(argv).expect("parse args"))
         };
-        if std::env::var_os(db_open::DB_MODE_ENV).is_none()
-            && std::env::var_os("CCPANES_APP_INSTANCE_ID").is_none()
-        {
+        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
+            // 随附但没有 daemon manifest / app instance id：仍是 follower。
+            assert_eq!(mode(&["--companion"]), db_open::EffectiveDbMode::Follower);
+            // 只有 app instance id 不再算随附（桌面只在 manifest 存在时才设它）。
             assert_eq!(
                 mode(&["--app-instance-id", "app-1"]),
-                db_open::EffectiveDbMode::Follower
+                db_open::EffectiveDbMode::Migrate
             );
             assert_eq!(mode(&[]), db_open::EffectiveDbMode::Migrate);
         }
         assert_eq!(
-            mode(&["--app-instance-id", "app-1", "--db-mode", "migrate"]),
+            mode(&["--companion", "--db-mode", "migrate"]),
             db_open::EffectiveDbMode::Migrate
         );
+        // 桌面设的环境标记（没有 manifest、没有 --companion）同样算随附。
+        let from_env = with_companion_marker(
+            Args::try_parse_from(["cc-panes-web"]).expect("parse args"),
+            true,
+        );
+        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
+            assert_eq!(
+                effective_db_mode(&from_env),
+                db_open::EffectiveDbMode::Follower
+            );
+        }
         assert_eq!(
             mode(&["--db-mode", "follower"]),
             db_open::EffectiveDbMode::Follower

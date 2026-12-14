@@ -58,11 +58,22 @@ fn insert_todo(db: &Database) -> Result<usize, String> {
 }
 
 #[test]
-fn only_a_non_empty_app_instance_id_marks_the_desktop_companion() {
-    assert!(is_desktop_companion(Some("app-123")));
-    assert!(!is_desktop_companion(Some("  ")));
-    assert!(!is_desktop_companion(Some("")));
-    assert!(!is_desktop_companion(None));
+fn only_the_value_1_marks_the_desktop_companion() {
+    use std::ffi::OsStr;
+    assert!(companion_marker_set(Some(OsStr::new("1"))));
+    assert!(!companion_marker_set(Some(OsStr::new("0"))));
+    assert!(!companion_marker_set(Some(OsStr::new(""))));
+    assert!(!companion_marker_set(Some(OsStr::new("true"))));
+    assert!(!companion_marker_set(None));
+}
+
+/// 读完即删：web 拉起的终端会话、以及会话里手动启动的独立 web 都继承不到标记。
+#[test]
+fn companion_marker_is_removed_from_the_environment_once_read() {
+    std::env::set_var(COMPANION_ENV, "1");
+    assert!(take_companion_marker_from_env());
+    assert_eq!(std::env::var_os(COMPANION_ENV), None);
+    assert!(!take_companion_marker_from_env());
 }
 
 #[test]
