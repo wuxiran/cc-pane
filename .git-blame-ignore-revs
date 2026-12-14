@@ -50,3 +50,9 @@ df21f943423ad5f90bd6a2713a0c4f6f4e11c0d6
 # docs/121 阶段 3 步骤 3.3 / docs/123 S5（启动管线迁入 core session_launch）
 f2981381936d370be17b2d366c5d2c0e8a4d0a2e
 12bebabb488f361738e314e71c6e668caa001f15
+
+# docs/123 S6（新 crate cc-panes-orchestrator：扫描器、鉴权原语 / 令牌 / 限流、MCP 参数、REST 启动 DTO）
+49b683003b4f1838aeee0ec538053b94312d7230
+cbe110f092703b1759d11f9597fc7b6a83cb5ea5
+6d633b67ae9509b9d83194c3671ee235226a1cba
+99178da68f4874d6c5dc68ff0c6aa85900bf9e9d

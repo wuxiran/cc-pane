@@ -1,5 +1,5 @@
 //! `refactor_guard_scan` 的单元测试：用临时目录里的小模块树验证扫描器本身。
-use super::scan;
+use crate::guard_scan as scan;
 use std::path::Path;
 
 fn write(dir: &Path, relative: &str, content: &str) {
