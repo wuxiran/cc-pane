@@ -250,6 +250,53 @@ fn manual_task_is_claimed_by_next_matching_session() {
     assert_eq!(thread.pending_cli, None);
 }
 
+#[test]
+fn unstarted_task_can_be_rearmed_for_claim_after_window_expires() {
+    let (svc, env) = service();
+    let created = svc
+        .create_task(CreateWorkbenchTaskRequest {
+            title: "整理发版清单".into(),
+            project_path: "/repo/a".into(),
+            pending_cli: Some("claude".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let later = Utc::now() + Duration::minutes(CLAIM_WINDOW_MINUTES + 20);
+    // 窗口过了：新会话不认领，自己建卡
+    env.agent("late", "claude", "/repo/a");
+    let other = svc
+        .note_prompt_at("late", Some("别的事"), later)
+        .unwrap()
+        .unwrap();
+    assert_ne!(other, created.id);
+    // 「继续」重开认领窗口，下一个同项目同 CLI 的会话认领这张卡
+    svc.update_task(
+        &created.id,
+        UpdateWorkbenchTaskRequest {
+            pending_cli: Some("claude".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    env.agent("s2", "claude", "/repo/a");
+    let claimed = svc
+        .note_prompt_at("s2", Some("开始吧"), Utc::now() + Duration::minutes(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed, created.id);
+    // 已有会话的任务不再接受认领
+    let thread = svc
+        .update_task(
+            &created.id,
+            UpdateWorkbenchTaskRequest {
+                pending_cli: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(thread.pending_cli, None);
+}
+
 // ============ /clear 切段 ============
 
 #[test]

@@ -139,6 +139,8 @@ export interface UpdateWorkbenchTaskRequest {
   lifecycle?: WorkbenchLifecycle;
   parent?: string | null;
   snoozeUntil?: string | null;
+  /** 重新等这个 CLI 的会话认领（只对还没有会话的任务生效，并重开认领窗口） */
+  pendingCli?: string;
 }
 
 export interface ListWorkbenchTasksQuery {

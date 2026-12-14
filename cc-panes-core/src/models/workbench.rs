@@ -266,6 +266,10 @@ pub struct UpdateWorkbenchTaskRequest {
     pub parent: Option<Option<String>>,
     #[serde(default, with = "double_option")]
     pub snooze_until: Option<Option<String>>,
+    /// 重新等这个 CLI 的会话来认领（「继续」一张还没开始的卡时用）。只对还没有会话的任务生效，
+    /// 并重开认领窗口（窗口从 `updated_at` 起算）。
+    #[serde(default)]
+    pub pending_cli: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

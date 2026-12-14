@@ -26,8 +26,11 @@ export function markSeen(sessionId: string): void {
   void workbenchService.markSeen(sessionId).catch(() => undefined);
 }
 
-/** 会话都关了：用最近一个可续接的会话 resume；没有就在原项目里用同一个 CLI 开新会话。 */
-export function continueTask(thread: TaskThread, openTerminal: OpenTerminal | undefined): TakeMeThereResult {
+/**
+ * 会话都关了：用最近一个可续接的会话 resume；没有就在原项目里用同一个 CLI 开新会话。
+ * 还没开始过的手建卡：先重开认领窗口，新会话提交第一句话时认领这张卡（而不是另建一张）。
+ */
+export async function continueTask(thread: TaskThread, openTerminal: OpenTerminal | undefined): Promise<TakeMeThereResult> {
   if (!openTerminal) {
     toast.error(i18n.t("workbench:errors.noLiveSession"));
     return "unavailable";
@@ -35,6 +38,10 @@ export function continueTask(thread: TaskThread, openTerminal: OpenTerminal | un
   const resumable = resumableSession(thread);
   const last = thread.sessions[thread.sessions.length - 1];
   const cliTool = resumable?.cli ?? last?.cli ?? thread.pendingCli ?? undefined;
+  if (thread.sessions.length === 0 && thread.pendingCli) {
+    const rearmed = await runWorkbenchAction(() => workbenchService.updateTask(thread.id, { pendingCli: thread.pendingCli! }));
+    if (!rearmed) return "unavailable";
+  }
   openTerminal({
     path: thread.project.path,
     workspaceName: thread.project.workspace ?? undefined,

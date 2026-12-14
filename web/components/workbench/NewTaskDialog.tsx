@@ -100,7 +100,8 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
           projectPath: project.path,
           workspaceName: project.workspaceName,
           parent: draft?.parent?.id,
-          pendingCli: hasPrompt ? cli : undefined,
+          // 记下用哪个 CLI：填了第一句话的马上开会话认领；没填的之后点「继续」再开（docs/118 §7.1）
+          pendingCli: cli,
           origin: "user",
         },
         initialPrompt: hasPrompt ? prompt.trim() : null,

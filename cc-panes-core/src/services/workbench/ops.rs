@@ -128,6 +128,17 @@ impl WorkbenchService {
             if let Some(snooze) = request.snooze_until {
                 task.snooze_until = snooze;
             }
+            if let Some(cli) = request
+                .pending_cli
+                .as_deref()
+                .map(str::trim)
+                .filter(|cli| !cli.is_empty())
+            {
+                // 已经有会话的任务不再等认领：续接走 resume，不会和别的新会话抢卡。
+                if self.repo.sessions_of_task(id)?.is_empty() {
+                    task.pending_cli = Some(cli.to_string());
+                }
+            }
             if let Some(lifecycle) = request.lifecycle {
                 if lifecycle != task.lifecycle {
                     let code = match lifecycle {

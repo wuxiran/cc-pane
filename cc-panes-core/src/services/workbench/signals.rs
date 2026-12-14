@@ -144,10 +144,11 @@ impl WorkbenchService {
             .filter(|task| task.pending_cli.is_some())
             .filter(|task| task.pending_cli.as_deref() == Some(context.cli_tool.as_str()))
             .filter(|task| same_project(&task.project_path, &context.project_path))
-            .filter(|task| parse_time(&task.created_at).is_some_and(|at| at >= cutoff))
+            // 认领窗口从最近一次「准备认领」起算（新建或「继续」都会刷新 updated_at）。
+            .filter(|task| parse_time(&task.updated_at).is_some_and(|at| at >= cutoff))
             .filter(|task| !segments.iter().any(|row| row.task_id == task.id))
             .collect();
-        candidates.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(candidates.into_iter().next().map(|task| task.id))
     }
 
