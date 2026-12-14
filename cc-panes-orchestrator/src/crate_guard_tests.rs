@@ -1,4 +1,5 @@
-//! crate 边界护栏（docs/123 Q8）：本 crate 的依赖闭包里不能有 tauri。
+//! crate 边界护栏（docs/123 Q8）：本 crate 的依赖闭包里不能有 tauri，生产源码里也不能
+//! 出现桌面专属类型（见 [`production_source_is_free_of_desktop_dependencies`]）。
 //!
 //! 按工作区 `Cargo.lock` 从本 crate 出发走依赖图（含 dev 依赖——锁文件不区分，偏保守），
 //! 闭包里出现 `tauri*`、`wry`、`tao` 或桌面 crate `cc-panes` 即失败。直接依赖与经
@@ -131,4 +132,87 @@ version = "2.0.0"
     );
     let clean = lock.replace(" \"tauri-runtime\",\n", "");
     assert!(forbidden_in_closure(&clean).is_empty());
+}
+
+// ============ 源码边界 ============
+
+/// 本 crate 生产代码里不该出现的片段：Tauri 与桌面专属类型、系统线程（clippy.toml 禁用）。
+/// 注释与 `#[cfg(test)]` 项不算（扫描器先剔除）。
+const PRODUCTION_FORBIDDEN: &[&str] = &[
+    "tauri",
+    "AppHandle",
+    "Emitter",
+    "TerminalBackendState",
+    "cc_panes_lib",
+    "thread::spawn",
+];
+
+fn src_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn canonical(path: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()))
+}
+
+fn rust_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rust_files_recursive(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// 从 `lib.rs` 出发经模块声明收集文件（剔除注释与 `#[cfg(test)]` 项），生产代码不得出现
+/// [`PRODUCTION_FORBIDDEN`]；`src/` 下每个 `.rs` 都必须被声明（生产或测试模块），
+/// 没被声明的游离文件不会编译，也就逃过了本护栏，同样判失败。
+#[test]
+fn production_source_is_free_of_desktop_dependencies() {
+    let root = src_dir().join("lib.rs");
+    let production = crate::guard_scan::scan_module_tree(&root);
+    let production_files: Vec<_> = production.iter().map(|m| canonical(&m.path)).collect();
+    // 自检：扫描确实走进了子模块（含 `mcp.rs` 声明的 `mcp/` 目录）。
+    for expected in [
+        "lib.rs",
+        "mcp.rs",
+        "mcp/params_session.rs",
+        "launch_spec.rs",
+    ] {
+        assert!(
+            production_files.contains(&canonical(&src_dir().join(expected))),
+            "{expected} 未作为生产代码被扫描: {production_files:?}"
+        );
+    }
+    assert!(
+        !production_files.contains(&canonical(&src_dir().join("crate_guard_tests.rs"))),
+        "crate_guard_tests.rs 只在测试构建里编译，不该算生产代码"
+    );
+    for module in &production {
+        for needle in PRODUCTION_FORBIDDEN {
+            assert!(
+                !module.production.contains(needle),
+                "{} 的生产代码出现了 `{needle}`：桌面依赖留在 src-tauri（docs/123 Q8）",
+                module.path.display()
+            );
+        }
+    }
+
+    let declared: Vec<_> = crate::guard_scan::declared_files(&root)
+        .iter()
+        .map(|path| canonical(path))
+        .collect();
+    let mut on_disk = Vec::new();
+    rust_files_recursive(&src_dir(), &mut on_disk);
+    for file in on_disk {
+        let file = canonical(&file);
+        assert!(
+            declared.contains(&file),
+            "{} 没被任何 mod 声明（游离文件不会编译，也逃过了本护栏）；删掉或声明它",
+            file.display()
+        );
+    }
 }
