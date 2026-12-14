@@ -1479,12 +1479,12 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 | `NotWritable { access }` | `DB_FOLLOWER_READ_ONLY` | 否 | 否 |
 | `OutOfWindow { found, window }` | `DB_SCHEMA_OUT_OF_WINDOW`（带 `found`、`min`、`max`） | 否 | 否 |
 | `Begin` | `DB_FOLLOWER_WRITE_FAILED` | 否 | 否 |
-| `Writer(AppError)` | 回调自己的错误码 | 是 | 否（已回滚） |
+| `Writer(AppError)` | 回调错误自己的码；没有码时为 `DB_FOLLOWER_WRITE_FAILED`。`code()` 与转换成 `AppError` 后的码一致（第四轮：原来 `code()` 恒为 `DB_FOLLOWER_WRITE_FAILED`，转换后却保留回调的码；无码的回调错误转换后现在带上 `DB_FOLLOWER_WRITE_FAILED`） | 是 | 否（已回滚） |
 | `TransactionEnded` | `DB_FOLLOWER_TX_ENDED` | 是 | 否（已回滚） |
 | `CommitFailed` | `DB_FOLLOWER_WRITE_FAILED` | 是 | 否（已尝试回滚） |
 | `CommittedButCleanupFailed` | `DB_FOLLOWER_CLEANUP_FAILED` | 是 | **是** |
 
-- 受限句柄拒绝语句时，句柄方法返回 `AppError` `DB_FOLLOWER_SQL_REJECTED`；事务已被提前结束后返回 `DB_FOLLOWER_TX_ENDED`。
+- 受限句柄拒绝语句时，句柄方法返回 `AppError` `DB_FOLLOWER_SQL_REJECTED`；事务已被提前结束后返回 `DB_FOLLOWER_TX_ENDED`；在同一句柄上嵌套执行语句返回 `DB_FOLLOWER_REENTRANT`。
 
 **窗口常量**：
 
@@ -1523,7 +1523,8 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
   - 拒绝 `OR ROLLBACK`（会结束外层事务）和 `OR FAIL`（会留下半条语句的效果）；
   - 词法扫描跳过注释、字符串和带引号的标识符，字符串里的关键字不算。它不是解析器，真正兜底的是下一条。
 - **事务被提前结束**（第三轮第 4 条）：Codex 的复现是 `INSERT OR ROLLBACK` 撞主键结束了事务，回退的 `UPDATE` 随后在自动提交下写进库、绕过窗口检查。现在 `OR ROLLBACK` 直接被拒；对闸门挡不住的情况（例如 schema 里带 `RAISE(ROLLBACK)` 的触发器），写句柄在**每条语句之后**检查 `is_autocommit()`：一旦事务已结束，句柄作废，之后的语句一律返回 `DB_FOLLOWER_TX_ENDED`，不会在自动提交下执行；回调返回后 `follower_write_tx` 报 `TransactionEnded` 并把 follower 标为 `VerificationFailed`。结束前的写入随那次回滚撤销。
-- **panic 安全**（第三轮第 2 条）：清理放在 `WriteScope` 的 `Drop` 里，回调 panic 展开时同样执行：回滚未结束的事务、恢复 `query_only`、把 follower 标为 `VerificationFailed`。之后连接锁处于中毒状态：`follower_write_tx` / `follower_read` / `read_schema_version` / `refresh_follower` 都返回 `Poisoned`（`DB_FOLLOWER_POISONED`），并在缓存里标 `VerificationFailed`——即使中毒不是经 `follower_write_tx` 造成的。中毒不清除：写者 panic 过的 follower 要重新打开。
+- **panic 安全**（第三轮第 2 条）：清理放在 `WriteScope` 的 `Drop` 里，回调 panic 展开时同样执行：回滚未结束的事务、恢复 `query_only`、把 follower 标为 `VerificationFailed`。回滚报错，或回滚后事务仍未结束（`!is_autocommit`），同样标 `VerificationFailed`（第四轮）。之后连接锁处于中毒状态：`follower_write_tx` / `follower_read` / `read_schema_version` / `refresh_follower` 都返回 `Poisoned`（`DB_FOLLOWER_POISONED`），并在缓存里标 `VerificationFailed`——即使中毒不是经 `follower_write_tx` 造成的。中毒不清除：写者 panic 过的 follower 要重新打开。
+- **句柄内的重入**（第四轮）：rusqlite 在语句操作**里面**才转换参数（`ToSql`）、调用行映射闭包，这两处的用户代码能在外层检查之后、SQLite 执行之前，用同一个 `FollowerTx` / `FollowerReader` 再跑语句。上面的线程局部登记表只管 `Database` 的入口，管不到句柄上的嵌套。现在每个句柄同一时刻只允许一个语句操作（`busy` 标志 + 随 `Drop` 复位的守卫，panic 展开时也复位），嵌套调用返回 `DB_FOLLOWER_REENTRANT`、不执行。
 - **重入**（第三轮第 3 条）：回调运行时持有连接锁，回调里再调同一个 follower 的 `follower_write_tx` / `follower_read` / `refresh_follower` / `read_schema_version` 原本会自锁死。现在用线程局部登记表（按 `Database` 地址）检出，返回 `Reentrant`（`DB_FOLLOWER_REENTRANT`）；登记在离开作用域（含 panic 展开）时清掉。
 - 第一轮的 TEMP 触发器（打开时给每张表装 `BEFORE INSERT/UPDATE/DELETE`）**已去掉**：它们只覆盖打开时已有的表，Codex 用 V52 的 workbench 表复现了漏洞；而且每行都查一次 `MAX(version)`，Codex 测到批量删除明显变慢。
 - 不在 core 范围内的：回调里写文件、杀进程等非 DB 副作用，事务回滚不了，由调用方保证「先 DB 后外部效果」或可补偿（S8 / S10 的事）。
@@ -1534,6 +1535,7 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 
 - `refresh_follower()` 重读版本并按**句柄的实际状态**切换：旧库被迁进窗口 → 换读写句柄（要求 WAL，否则 `ReadOnly(NotWal)`）；迁出窗口 → 换只读句柄。
 - 失败时**不**沿用旧状态：状态改成 `ReadOnly(VerificationFailed)` 并返回错误，调用方必须按不可写处理；`follower_write_tx` 也会因此拒绝写入，直到下一次 refresh 成功。连接锁中毒时 refresh 同样标 `VerificationFailed` 并返回 `Poisoned`（见上）。
+- refresh 成功前一律重新设 `query_only = ON` 并读回核对（第四轮）：`CommittedButCleanupFailed` 之后留着的句柄可能还是 `query_only = OFF`，原来成功的 refresh 会照样报读写。
 - refresh 只为让状态及时；真正的窗口检查在 `follower_write_tx` 的事务里，不依赖轮询。
 
 ### S2b 推迟到 S10
@@ -1544,11 +1546,12 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 
 **留给 S10 的起点**：
 
-- **Codex 路由审计**：第一轮的守卫覆盖了 60 条依赖 data.db 的写路由，漏了 2 条：`POST /api/sessions` 和会话 adopt。按前缀登记写路由（`DB_BACKED_WRITE_PREFIXES`）这种做法天然会漏，S10 应改成 **deny-by-default**：只读时除显式放行的读路由外一律拒绝，新路由默认受限。
-- **半截副作用**（Codex 第二轮 #1、#2、#4、#10）：协调方转来的只有摘要，下面按摘要记，完整复现步骤以 Codex 第二轮报告原文为准（本分支没有拿到原文）：
-  - spec 文件与 spec 元数据：删除、归档先动文件、后写库，库写失败时留下悬空记录或丢文件（第一轮已用 `DELETE /api/specs/{id}` 复现）；保存已在 core 修好，见下。
-  - runner：杀进程这种外部效果发生在写库之前或之外，库写失败无法补偿。
-  - 会话创建 / 接管：provenance 是强制的，PTY 已经建出来之后写库失败，会话就成了没有来源记录的孤儿；`POST /api/sessions` 和 adopt 也正是守卫漏掉的两条。
+- **Codex 路由审计**：第一轮的守卫覆盖了 60 条依赖 data.db 的写路由，漏了 2 条：`POST /api/sessions` 和会话 adopt。按前缀登记写路由（`DB_BACKED_WRITE_PREFIXES`）这种做法天然会漏，S10 应改成 **deny-by-default**：只读时除显式放行的读路由外一律拒绝，新路由默认受限。Codex 的原话还要求：不要一刀切禁掉所有 POST；用精确的「方法 + 路径」分类取代对 `/query` 结尾的全局豁免（`POST /api/todos/query`、`POST /api/task-bindings/query` 是合法的查询）；加一个穷举所有路由的策略测试。审计口径：338 条路由声明、341 个方法注册。
+- **半截副作用**（Codex 第二轮 #1、#2、#4、#10）：原文见文末「附录：Codex S2 第二轮审阅原文」，下面是要点：
+  - #1 `POST /api/sessions`：daemon 支持 claims 时，建 PTY 之后还要强制写 provenance（可能还有首个 observation）；库只读时写入失败，web 再杀掉新建的会话（或释放复用的会话）并返回 500，进程在清理前已经跑起来了。要在 spawn 之前判断持久化能否成功。
+  - #2 会话接管（`POST /api/sessions/{id}/adopt`）：先拿 daemon claim，再执行 `transfer_observation_owner()` 的 UPDATE；强制接管顶掉别的 owner 后持久化失败，web 释放新拿的 claim、返回 500，但不恢复被顶掉的 owner。要在拿 claim 之前拦住。
+  - #4 预检挡不住并发迁移：中间件查完版本就放掉连接锁再跑 handler；桌面在中间迁到 V53 时，spec 删除先删了文件、再被拒绝删库记录（文件没了、记录还在）；归档先 rename 文件，文件名更新的错误还被忽略；`runner_service.rs` 先杀进程再记录退出。要用受检写事务加可逆的暂存或补偿。
+  - #10 后台写者只在启动时等可写：之后降级不会暂停它们；用量统计的 `flush_pending()` 先 `mem::take` 掉累积的增量再写库，写失败这些增量就丢了。要在每个写周期前重查权限，写失败时保留增量。
   - S10 的处理方向：web 的编排写入改由宿主代理（Q9）；剩下的本地写入统一「先 DB（经 `follower_write_tx`）后外部效果」，外部效果失败时补偿，或者给出可重放的记录。
 - **记忆库指向 data.db**（第一轮第 6 条）：随 S2b 一起撤掉。它保护的是「follower 不写 data.db」这条不变量，只在 follower 模式下成立；migrate 模式下 web 本来就写 data.db。S10 恢复 follower 模式时要带回来（实现见 `aacbb8bc` 的 `db_open::open_memory_service`：Unix 上比 (dev, inode)，否则 canonicalize）。
 - **桌面侧已就绪**：`CCPANES_WEB_COMPANION=1` 无条件设置（`web_access_lifecycle.rs::configure_companion_command`），不依赖 daemon manifest；S10 的 web 用它区分随附和独立部署，不能用 `CCPANES_APP_INSTANCE_ID`（只在 manifest 存在时才设）。
@@ -1583,7 +1586,7 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 主库 `chmod 0444`：窗口内打开报 `FileNotWritable`；旧库只读打开、桌面用早已开着的可写句柄迁进窗口后 refresh 也报 `FileNotWritable`（桌面连接要一直开着：同一进程里 SQLite 会把已关闭连接的 `O_RDWR` fd 留给同一 inode 复用，新句柄其实可写）。
   - 用真实 `Database::new` 把旧库迁进窗口后 refresh 升为读写、能写；非 WAL 库迁进窗口后 `ReadOnly(NotWal)`。
   - 版本表被破坏时 refresh 返回错误、状态为 `VerificationFailed`、写入口拒绝。
-- `db_follower_guard_tests.rs`（12 个，第三轮）：
+- `db_follower_guard_tests.rs`（18 个，第三、四轮）：
   - follower 的 `connection()` 报 `DB_FOLLOWER_RAW_CONNECTION`，桌面的照常；
   - 读句柄只跑单条只读查询：`PRAGMA query_only = OFF`、`PRAGMA wal_checkpoint`、INSERT、`SELECT 1; DELETE`、ATTACH、`WITH … DELETE`、BEGIN 都报 `DB_FOLLOWER_SQL_REJECTED`，`query_only` 仍为 1；
   - 写句柄拒绝 PRAGMA、COMMIT / ROLLBACK / SAVEPOINT、DDL、`OR ROLLBACK` / `OR FAIL`、多语句；字符串里的关键字不算；
@@ -1594,6 +1597,8 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - schema 里带 `RAISE(ROLLBACK)` 的触发器结束事务：触发语句和之后的回退写入都报 `DB_FOLLOWER_TX_ENDED`，整体 `TransactionEnded`，库里没有任何一行，状态 `VerificationFailed`；
   - Codex 的 `INSERT OR ROLLBACK` + 回退 `UPDATE`：`OR ROLLBACK` 被拒，回退 `UPDATE` 留在受检事务里提交；
   - 主库 0 字节 + 非空 `-wal`：两种窗口都报 `EmptyMainFile`，`-wal` 字节不变；
+  - 第四轮：`ToSql` 实现在参数转换时用同一写句柄插入、写句柄 `query_row` 的映射闭包里插入、读句柄 `query_rows` / `query_row_optional` 的映射闭包里查询，都得到 `DB_FOLLOWER_REENTRANT`、嵌套语句没执行，外层照常完成；映射 panic 后句柄可继续用；
+  - 第四轮：提交后清理失败、内部 `query_only` 确实为 0，refresh 成功后为 1；两种注入的回滚失败（报错但已回滚、报成功但事务还在）都标 `VerificationFailed`；`Writer` 的 `code()` 与转换后的码一致（有码、无码两种）；
   - 提交后恢复 `query_only` 失败（测试注入）：`CommittedButCleanupFailed`、`committed()` 为真、行确实写进去了、状态 `VerificationFailed`；回调出错路径上恢复失败：返回 `Writer`，状态同样 `VerificationFailed`。
 - 桌面：`web_access_lifecycle.rs` 2 个（无 manifest 时也设随附标记；有 manifest 时标记和租约身份都设）。
 
@@ -1607,6 +1612,7 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 重入：写入口、读入口、`read_schema_version`、refresh 各自不查重入（4 个都挂死）；登记永不清除。
   - 事务提前结束：回调后不查；查到不标记；句柄每条语句后不查 `is_autocommit`；句柄执行前不查是否已作废。
   - 空主库不拒绝；提交后清理失败被吞掉；`finish` 失败不标记；`BEGIN` 代替 `BEGIN IMMEDIATE`。
+- **第四轮**：12 个，全部被杀：写句柄不加操作守卫；读句柄 `query_row` / `query_row_optional` / `query_rows` 各自不加守卫；守卫不复位；守卫从不拒绝；refresh 不重设 `query_only`；重设时不真的设；`Drop` 忽略回滚结果；`Drop` 回滚后不复查 `is_autocommit`；`Writer` 的 `code()` 忽略回调的码；无码的回调错误原样透传。
 - **窗口下限提到 53**：把常量改回 52，被「daemon 窗口从 V53 开始」和常量测试抓到。
 - **第二轮**（`follower_write_tx` 之前的形状，第三轮改写后这些检查仍在对应位置）：
   - core follower：16 个，全部被杀。
@@ -1632,13 +1638,13 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
 | 测试 | 基线 `7770d81f` | 当前 `origin/dev`（`08a2dc67`） | 本分支 |
 |---|---|---|---|
 | `cargo test -p cc-panes --lib` | 1214 | 1207 | 1209 |
-| `cc-panes-core` lib | 2536 | 2627 | 2683 |
+| `cc-panes-core` lib | 2536 | 2627 | 2689 |
 | `cc-panes-core` `tests/it` | 175 | 175 | 175 |
 | `cargo test -p cc-panes-web` | 249 | 249 | 249 |
 | `cargo test -p cc-panes-orchestrator` | — | 29 | 29 |
 
   - cc-panes 另有 5 个 ignored；`cc-panes-core` lib 另有已知的环境性失败 `macos_privacy::spawned_child_inherits_our_responsibility`。
-  - 本分支新增：core 56 个（`db_follower_tests.rs` 24、`db_follower_io_tests.rs` 20、`db_follower_guard_tests.rs` 12），桌面 2 个（随附标记）；web、orchestrator 与 `origin/dev` 相同。
+  - 本分支新增：core 62 个（`db_follower_tests.rs` 24、`db_follower_io_tests.rs` 20、`db_follower_guard_tests.rs` 18），桌面 2 个（随附标记）；web、orchestrator 与 `origin/dev` 相同。
 
 ### 审阅经过
 
@@ -1656,3 +1662,70 @@ Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副�
   - 合并 S7（#255）、S1（#256）、S3（#257）（`1dfb6b8b`，`git merge --no-ff`，没有冲突；S1、S6、S7 记录在 §8，S3 在 §5.5a，本记录在文末，都保留）；
   - `33962862`：窗口下限按计划提到 V53；
   - 本文档更新。
+- **第四轮（NOT MERGEABLE，1 个阻断项）**：Codex 关闭了第三轮第 1、3、5 条和 V53 窗口，确认桌面行为不变、web / spec 文件与 dev 逐字节相同。处理（`7e76787f`）：
+  - 阻断项：句柄内重入（`ToSql` / 行映射闭包在语句操作内跑嵌套语句）→ 每个句柄同一时刻一个语句操作；
+  - refresh 重设并核对 `query_only`；`Drop` 回滚失败或事务仍在时标 `VerificationFailed`；`Writer` 的错误码与转换后一致；
+  - 文末附上 Codex 第二轮 #1、#2、#4、#10 原文，S10 段落改为按原文的要点。
+  - 开始前 fetch 过，`origin/dev/v0.13.10` 仍是 `08a2dc67`，无需合并。
+
+### 附录：Codex S2 第二轮审阅原文（发现 #1、#2、#4、#10，留给 S10）
+
+下面四条是 Codex 第二轮审阅（审阅范围 `374cdd09...e41a5446`，即 web follower 模式还在本分支时）的原文，逐字照录，只把标题降一级。行号和文件（`schema_guard.rs`、`schema_read_only_tests.rs` 等）指的是那时的代码；web 的这部分已在 `f77aa876` 撤掉，S10 重做 web follower 模式时从这里的复现步骤开始。
+
+#### 1. [must-fix] POST /api/sessions requires database persistence
+
+**Location:** `cc-panes-web/src/schema_guard.rs:30`, `cc-panes-web/src/routes/terminal.rs:413`, `cc-panes-core/src/services/session_provenance_persist.rs:59`
+
+The explicit exemption assumes launch history is the only database write involved in session creation. That assumption is incorrect.
+
+With a claims-capable daemon:
+
+- Web creates the PTY.
+- `persist_created_session_or_cleanup()` writes mandatory provenance and potentially an initial observation.
+- The read-only database rejects persistence.
+- Web kills the newly created session or releases the reused session, returning HTTP 500.
+
+The current daemon explicitly advertises claims support at `cc-panes-daemon/src/server.rs:207`.
+
+This is precisely the partial-side-effect problem round one identified. A spawned process can execute before cleanup occurs.
+
+**Fix:** Reject session creation before spawning when mandatory persistence cannot succeed. Preserve the exemption only for backends that genuinely require no database persistence. Reverse the unconditional exemption asserted at `cc-panes-web/src/routes/schema_read_only_tests.rs:271`.
+
+#### 2. [must-fix] Session adoption is another uncovered database-writing route
+
+**Location:** `cc-panes-web/src/routes/mod.rs:113`, `cc-panes-web/src/routes/terminal.rs:730`, `cc-panes-core/src/repository/session_restore_repo.rs:236`
+
+`POST /api/sessions/{id}/adopt` first acquires the daemon claim, then calls `transfer_observation_owner()`, which executes an SQL `UPDATE`.
+
+**Scenario:** A forced adoption displaces another owner. Persistence subsequently fails because the follower is read-only. Web releases the newly acquired claim and returns 500, but does not restore the displaced owner's claim.
+
+**Fix:** Gate adoption before performing either normal or forced acquisition. Add an HTTP-level regression test asserting that the backend receives no adoption call during schema read-only mode.
+
+#### 4. [must-fix] Request preflight does not prevent concurrent migration from causing partial mutations
+
+**Location:** `cc-panes-web/src/schema_guard.rs:143`, `cc-panes-core/src/services/spec_service.rs:223`, `cc-panes-core/src/services/spec_service.rs:651`
+
+The middleware checks the version and releases the database mutex before executing the handler.
+
+**Scenario:**
+
+1. A spec deletion passes the V52 preflight.
+2. Desktop commits V53.
+3. The handler deletes the spec file.
+4. The TEMP trigger rejects the subsequent database deletion.
+
+The file is gone while its database record remains. Archiving has the equivalent problem: the rename occurs before persistence, and the filename update still ignores errors at `spec_service.rs:667`.
+
+Another example is `cc-panes-core/src/services/runner_service.rs:252`, where the process is killed before recording its exit.
+
+**Fix:** Protect mixed database/filesystem operations with a checked write transaction and reversible staging or compensation. The HTTP guard is useful for early rejection, but cannot independently guarantee atomicity.
+
+#### 10. [should-fix] Background writers are gated only at startup
+
+**Location:** `cc-panes-web/src/main.rs:521`, `cc-panes-core/src/services/usage_stats_service.rs:371`
+
+The implementation waits for writability once, then starts permanent background loops. A subsequent downgrade does not pause them.
+
+This is acknowledged in the S2 record, but the impact is more than logging: `flush_pending()` removes accumulated input statistics with `mem::take` before attempting persistence. A rejected flush loses those deltas.
+
+**Fix:** Recheck access before background write cycles and retain pending deltas when persistence fails.
