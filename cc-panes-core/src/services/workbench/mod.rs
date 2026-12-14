@@ -162,6 +162,7 @@ impl WorkbenchService {
             .ok_or_else(|| AppError::NotFound(format!("workbench task not found: {id}")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_event(
         &self,
         task_id: &str,

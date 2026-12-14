@@ -23,7 +23,7 @@ pub struct Snapshot {
     pub digests: Vec<WorkbenchDigest>,
 }
 
-fn group<'a, T>(items: &'a [T], key: impl Fn(&T) -> &str) -> HashMap<&'a str, Vec<&'a T>> {
+fn group<T>(items: &[T], key: impl Fn(&T) -> &str) -> HashMap<&str, Vec<&T>> {
     let mut map: HashMap<&str, Vec<&T>> = HashMap::new();
     for item in items {
         map.entry(key(item)).or_default().push(item);
