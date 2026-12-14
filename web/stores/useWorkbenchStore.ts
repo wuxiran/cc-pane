@@ -7,6 +7,7 @@ import { workbenchService } from "@/services/workbenchService";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import { isTauriRuntime } from "@/services/runtime";
 import type { TaskThread } from "@/types/workbench";
+import type { TerminalStatusInfo } from "@/types";
 
 /** 终端状态事件很密（每次跃迁一条），合并成一次重拉。 */
 export const STATUS_RELOAD_DEBOUNCE_MS = 400;
@@ -54,6 +55,8 @@ interface WorkbenchStoreState {
   homeMode: HomeMode;
   setHomeMode: (mode: HomeMode) => void;
   load: () => Promise<void>;
+  /** 对账已经活着的 agent 会话（启动时、发现新会话时、慢速兜底）。失败只记日志。 */
+  reconcile: () => Promise<void>;
   /** 订阅后端事件与终端状态（引用计数，多处挂载共享一份订阅）。返回取消函数。 */
   init: () => () => void;
   applyThread: (thread: TaskThread) => void;
@@ -67,6 +70,26 @@ let subscribers = 0;
 let teardown: (() => void) | null = null;
 let inflight: Promise<void> | null = null;
 let reloadQueued = false;
+let reconciling: Promise<void> | null = null;
+/** 已经对账过的会话：只有「没见过的会话」出现才触发一次对账，状态跃迁不触发。 */
+const reconcileSeen = new Set<string>();
+
+/** 终端状态表里、还没对账过也不在任何任务里的活会话。 */
+export function unseenLiveSessions(
+  statusMap: ReadonlyMap<string, TerminalStatusInfo>,
+  threads: readonly TaskThread[],
+  seen: ReadonlySet<string>,
+): string[] {
+  if (!(statusMap instanceof Map)) return [];
+  const known = new Set<string>();
+  for (const thread of threads) for (const session of thread.sessions) known.add(session.sessionId);
+  const result: string[] = [];
+  for (const [sessionId, info] of statusMap) {
+    if (info.status === "exited" || known.has(sessionId) || seen.has(sessionId)) continue;
+    result.push(sessionId);
+  }
+  return result;
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -118,9 +141,31 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     return inflight;
   },
 
+  reconcile: async () => {
+    if (!isTauriRuntime()) return;
+    if (reconciling) return reconciling;
+    reconciling = (async () => {
+      try {
+        // 有新接入时后端会发 workbench-changed，订阅那边会重拉
+        await workbenchService.reconcile();
+      } catch (error) {
+        console.warn("[workbench] reconcile failed:", errorMessage(error));
+      } finally {
+        reconciling = null;
+      }
+    })();
+    return reconciling;
+  },
+
   init: () => {
     subscribers += 1;
-    if (subscribers === 1) teardown = startSubscriptions(() => void get().load());
+    if (subscribers === 1) {
+      teardown = startSubscriptions(
+        () => void get().load(),
+        () => get().reconcile(),
+        () => get().threads,
+      );
+    }
     return () => {
       subscribers = Math.max(0, subscribers - 1);
       if (subscribers === 0 && teardown) {
@@ -166,15 +211,25 @@ function debounce(fn: () => void, ms: number): { call: () => void; cancel: () =>
   };
 }
 
-function startSubscriptions(reload: () => void): () => void {
-  reload();
+function startSubscriptions(
+  reload: () => void,
+  reconcile: () => Promise<void>,
+  threads: () => readonly TaskThread[],
+): () => void {
   let disposed = false;
+  // 先对账再拉：打开工作台时已经在跑的会话直接在卡上，不等它下一句话。
+  void reconcile().finally(() => {
+    if (!disposed) reload();
+  });
   // 退订是异步的：退订生效前到达的事件不能再排一次重拉。
   const guarded = () => {
     if (!disposed) reload();
   };
   const onChanged = debounce(guarded, CHANGED_RELOAD_DEBOUNCE_MS);
   const onStatus = debounce(guarded, STATUS_RELOAD_DEBOUNCE_MS);
+  const onUnseen = debounce(() => {
+    if (!disposed) void reconcile();
+  }, STATUS_RELOAD_DEBOUNCE_MS);
   let unlisten: (() => void) | null = null;
   if (isTauriRuntime()) {
     void workbenchService
@@ -189,13 +244,23 @@ function startSubscriptions(reload: () => void): () => void {
   }
   // 状态推导依赖终端实时状态：终端状态表一变（新会话、跃迁、退出）就重拉。
   const unsubscribeStatus = useTerminalStatusStore.subscribe((state, previous) => {
-    if (state.statusMap !== previous.statusMap) onStatus.call();
+    if (state.statusMap === previous.statusMap) return;
+    onStatus.call();
+    const unseen = unseenLiveSessions(state.statusMap, threads(), reconcileSeen);
+    if (unseen.length > 0) {
+      for (const sessionId of unseen) reconcileSeen.add(sessionId);
+      onUnseen.call();
+    }
   });
-  const interval = setInterval(reload, PERIODIC_RELOAD_MS);
+  // 慢速兜底：hook 没回到本进程、或还没说话的会话后来开口了
+  const interval = setInterval(() => {
+    void reconcile().finally(guarded);
+  }, PERIODIC_RELOAD_MS);
   return () => {
     disposed = true;
     onChanged.cancel();
     onStatus.cancel();
+    onUnseen.cancel();
     unsubscribeStatus();
     clearInterval(interval);
     unlisten?.();
@@ -209,6 +274,8 @@ export function resetWorkbenchStoreForTests(): void {
   subscribers = 0;
   inflight = null;
   reloadQueued = false;
+  reconciling = null;
+  reconcileSeen.clear();
   useWorkbenchStore.setState({
     threads: [],
     loaded: false,

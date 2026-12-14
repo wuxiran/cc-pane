@@ -106,3 +106,11 @@ pub async fn workbench_refresh_digest(
 ) -> AppResult<TaskThread> {
     blocking(&service, move |svc| svc.refresh_task_digest(&id)).await
 }
+
+/// 对账：把已经活着、工作台还不认识的 agent 会话归入任务。返回新接入的任务 id。
+#[tauri::command]
+pub async fn workbench_reconcile(
+    service: State<'_, Arc<WorkbenchService>>,
+) -> AppResult<Vec<String>> {
+    blocking(&service, |svc| svc.reconcile_live()).await
+}

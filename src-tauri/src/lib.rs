@@ -707,8 +707,8 @@ use commands::{
 use commands::{approve_workflow_stage, list_workflows};
 use commands::{
     workbench_attach_session, workbench_create_task, workbench_delete_task, workbench_get_task,
-    workbench_list_tasks, workbench_mark_seen, workbench_merge_tasks, workbench_refresh_digest,
-    workbench_update_task,
+    workbench_list_tasks, workbench_mark_seen, workbench_merge_tasks, workbench_reconcile,
+    workbench_refresh_digest, workbench_update_task,
 };
 use repository::{
     Database, HistoryRepository, PlanRepository, ProjectRepository, SessionIndexRepository,
@@ -2001,7 +2001,7 @@ pub fn run() {
         Err(e) => warn!("[workspace] ensure agent-chat workspace failed: {}", e),
     }
     let session_index_service = Arc::new(SessionIndexService::new_with_settings(
-        session_index_repo,
+        session_index_repo.clone(),
         launch_history_service.clone(),
         workspace_service.clone(),
         settings_service.clone(),
@@ -2160,6 +2160,7 @@ pub fn run() {
         let env = Arc::new(cc_panes_core::services::StandardWorkbenchEnvironment::new(
             launch_history_service.clone(),
             task_binding_service.clone(),
+            session_index_repo.clone(),
             statuses,
         ));
         Arc::new(cc_panes_core::services::WorkbenchService::new(
@@ -3959,6 +3960,7 @@ pub fn run() {
             workbench_attach_session,
             workbench_mark_seen,
             workbench_refresh_digest,
+            workbench_reconcile,
             // Todo 命令
             create_todo,
             get_todo,

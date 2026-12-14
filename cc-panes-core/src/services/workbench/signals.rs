@@ -64,7 +64,7 @@ impl WorkbenchService {
     }
 
     /// 新会话该进哪个任务（docs/118 §4）。返回 `(task_id, 是否新建)`。
-    fn resolve_task_for_new_session(
+    pub(super) fn resolve_task_for_new_session(
         &self,
         session_id: &str,
         context: &SessionContext,

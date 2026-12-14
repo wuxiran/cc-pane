@@ -2,94 +2,16 @@ use super::digest::{
     closing_question, fallback_fields, first_sentence, last_assistant_in_lines, last_question,
     truncate_chars,
 };
-use super::state::{is_error_exit, LiveSessionStatus};
+use super::state::is_error_exit;
 use super::*;
 use crate::models::workbench::{
     CreateWorkbenchTaskRequest, ListWorkbenchTasksQuery, NeedsYouKind, UpdateWorkbenchTaskRequest,
     WorkbenchLifecycle, WorkbenchSessionRole, WorkbenchState, TASK_THREAD_SCHEMA,
 };
-use crate::repository::Database;
 use crate::services::terminal_service::SessionStatus;
 use chrono::{Duration, TimeZone, Utc};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
-#[derive(Default)]
-struct FakeEnv {
-    contexts: Mutex<HashMap<String, SessionContext>>,
-    live: Mutex<HashMap<String, LiveSessionStatus>>,
-}
-
-impl FakeEnv {
-    fn agent(&self, session: &str, cli: &str, project: &str) {
-        self.contexts.lock().unwrap().insert(
-            session.to_string(),
-            SessionContext {
-                cli_tool: cli.to_string(),
-                project_path: project.to_string(),
-                workspace_name: Some("ws".to_string()),
-                ..Default::default()
-            },
-        );
-    }
-
-    fn with_binding(&self, session: &str, binding: BindingContext) {
-        let mut map = self.contexts.lock().unwrap();
-        let entry = map.get_mut(session).expect("context first");
-        entry.binding = Some(binding);
-    }
-
-    fn status(&self, session: &str, status: SessionStatus) {
-        self.status_full(session, status, None, None);
-    }
-
-    fn status_full(
-        &self,
-        session: &str,
-        status: SessionStatus,
-        exit_code: Option<i32>,
-        tool: Option<&str>,
-    ) {
-        self.live.lock().unwrap().insert(
-            session.to_string(),
-            LiveSessionStatus {
-                status,
-                exit_code,
-                updated_at_ms: 1_700_000_000_000,
-                tool_name: tool.map(str::to_string),
-            },
-        );
-    }
-}
-
-impl WorkbenchEnvironment for FakeEnv {
-    fn session_context(&self, session_id: &str) -> Option<SessionContext> {
-        self.contexts.lock().unwrap().get(session_id).cloned()
-    }
-
-    fn live_statuses(&self) -> HashMap<String, LiveSessionStatus> {
-        self.live.lock().unwrap().clone()
-    }
-}
-
-fn service() -> (WorkbenchService, Arc<FakeEnv>) {
-    let db = Arc::new(Database::new_in_memory().expect("in-memory db"));
-    let env = Arc::new(FakeEnv::default());
-    let svc = WorkbenchService::new(WorkbenchRepository::new(db), env.clone());
-    (svc, env)
-}
-
-fn all() -> ListWorkbenchTasksQuery {
-    ListWorkbenchTasksQuery {
-        include_archived: true,
-        ..Default::default()
-    }
-}
-
-fn thread_of(svc: &WorkbenchService, session: &str) -> TaskThread {
-    let id = svc.task_id_of_session(session).unwrap().expect("task");
-    svc.get_thread(&id).unwrap().expect("thread")
-}
+use super::test_support::{all, service, thread_of};
 
 // ============ 自动建任务 ============
 

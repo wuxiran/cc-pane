@@ -9,10 +9,15 @@
 pub mod digest;
 mod env;
 mod ops;
+mod reconcile;
 mod signals;
 pub mod state;
 pub mod thread;
 
+#[cfg(test)]
+mod reconcile_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;
 
@@ -65,11 +70,25 @@ pub struct BindingContext {
 }
 
 /// 服务对外部世界的全部依赖：查会话上下文、取终端实时状态。测试里换成假实现。
+/// 会话已经发生过的对话（对账用：会话比工作台先跑起来，hook 没赶上）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionHistory {
+    /// 第一句话（转录 → 会话索引 → 启动记录，按可信度取第一个有的）
+    pub first_prompt: Option<String>,
+    pub last_prompt: Option<String>,
+    /// 已经提交过的用户轮数（读不到转录时为 0）
+    pub user_turns: i64,
+}
+
 pub trait WorkbenchEnvironment: Send + Sync {
     /// 普通 shell 会话（不是 agent CLI）返回 `None`，不建任务。
     fn session_context(&self, session_id: &str) -> Option<SessionContext>;
     /// 此刻全部会话的终端状态。会话不在了就不在表里。
     fn live_statuses(&self) -> HashMap<String, LiveSessionStatus>;
+    /// 会话在工作台接手之前已经说过什么。默认什么都不知道。
+    fn session_history(&self, _session_id: &str, _context: &SessionContext) -> SessionHistory {
+        SessionHistory::default()
+    }
 }
 
 pub struct WorkbenchService {

@@ -1,30 +1,47 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { makeThread } from "@/test/utils/workbenchFixtures";
+import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
+import type { TerminalStatusInfo } from "@/types";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import {
   CHANGED_RELOAD_DEBOUNCE_MS,
   HOME_MODE_STORAGE_KEY,
   resetWorkbenchStoreForTests,
   STATUS_RELOAD_DEBOUNCE_MS,
+  unseenLiveSessions,
   useWorkbenchStore,
 } from "./useWorkbenchStore";
 
 const mockInvoke = invoke as ReturnType<typeof vi.fn>;
 const mockListen = listen as unknown as ReturnType<typeof vi.fn>;
 
+function callsOf(command: string): number {
+  return mockInvoke.mock.calls.filter(([cmd]) => cmd === command).length;
+}
+
 function listCalls(): number {
-  return mockInvoke.mock.calls.filter(([cmd]) => cmd === "workbench_list_tasks").length;
+  return callsOf("workbench_list_tasks");
+}
+
+function status(sessionId: string, value: TerminalStatusInfo["status"] = "idle"): TerminalStatusInfo {
+  return { sessionId, status: value, lastOutputAt: 0, updatedAt: 0 } as TerminalStatusInfo;
+}
+
+function setStatuses(...items: TerminalStatusInfo[]): void {
+  useTerminalStatusStore.setState({ statusMap: new Map(items.map((item) => [item.sessionId, item])) });
 }
 
 describe("useWorkbenchStore", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mockInvoke.mockReset();
-    mockInvoke.mockImplementation((cmd: string) =>
-      cmd === "workbench_list_tasks" ? Promise.resolve([makeThread()]) : Promise.reject(new Error(cmd)),
-    );
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "workbench_list_tasks") return Promise.resolve([makeThread()]);
+      if (cmd === "workbench_reconcile") return Promise.resolve([]);
+      return Promise.reject(new Error(cmd));
+    });
+    useTerminalStatusStore.setState({ statusMap: new Map() });
     resetWorkbenchStoreForTests();
   });
 
@@ -70,7 +87,7 @@ describe("useWorkbenchStore", () => {
     await vi.advanceTimersByTimeAsync(CHANGED_RELOAD_DEBOUNCE_MS + 1);
     expect(listCalls()).toBe(base + 1);
 
-    useTerminalStatusStore.setState({ statusMap: { ...useTerminalStatusStore.getState().statusMap } });
+    useTerminalStatusStore.setState({ statusMap: new Map(useTerminalStatusStore.getState().statusMap) });
     await vi.advanceTimersByTimeAsync(STATUS_RELOAD_DEBOUNCE_MS + 1);
     expect(listCalls()).toBe(base + 2);
 
@@ -79,6 +96,59 @@ describe("useWorkbenchStore", () => {
     changed!();
     await vi.advanceTimersByTimeAsync(CHANGED_RELOAD_DEBOUNCE_MS + 1);
     expect(listCalls()).toBe(base + 2);
+  });
+
+  it("挂载时先对账已经活着的会话，再拉任务表", async () => {
+    const stop = useWorkbenchStore.getState().init();
+    await vi.advanceTimersByTimeAsync(0);
+    const commands = mockInvoke.mock.calls.map(([cmd]) => cmd);
+    expect(commands.indexOf("workbench_reconcile")).toBeGreaterThanOrEqual(0);
+    expect(commands.indexOf("workbench_reconcile")).toBeLessThan(commands.indexOf("workbench_list_tasks"));
+    stop();
+  });
+
+  it("对账失败不挡任务表", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === "workbench_list_tasks" ? Promise.resolve([makeThread()]) : Promise.reject(new Error("no daemon")),
+    );
+    const stop = useWorkbenchStore.getState().init();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorkbenchStore.getState().threads).toHaveLength(1);
+    expect(warn).toHaveBeenCalled();
+    stop();
+    warn.mockRestore();
+  });
+
+  it("出现没见过的会话才对账一次；同一会话的状态跃迁不再触发", async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "workbench_list_tasks" ? [makeThread({ sessions: [makeSession()] })] : []),
+    );
+    const stop = useWorkbenchStore.getState().init();
+    await vi.advanceTimersByTimeAsync(0);
+    const base = callsOf("workbench_reconcile");
+
+    setStatuses(status("new-1"));
+    await vi.advanceTimersByTimeAsync(STATUS_RELOAD_DEBOUNCE_MS + 1);
+    expect(callsOf("workbench_reconcile")).toBe(base + 1);
+
+    setStatuses(status("new-1", "thinking"));
+    await vi.advanceTimersByTimeAsync(STATUS_RELOAD_DEBOUNCE_MS + 1);
+    expect(callsOf("workbench_reconcile")).toBe(base + 1);
+
+    // 已经在任务里的会话（s1）不触发
+    setStatuses(status("new-1"), status("s1"));
+    await vi.advanceTimersByTimeAsync(STATUS_RELOAD_DEBOUNCE_MS + 1);
+    expect(callsOf("workbench_reconcile")).toBe(base + 1);
+    stop();
+  });
+
+  it("unseenLiveSessions 跳过已退出、已在任务里、已对账过的会话", () => {
+    const map = new Map(
+      [status("a"), status("b", "exited"), status("c"), status("d")].map((item) => [item.sessionId, item]),
+    );
+    const threads = [makeThread({ sessions: [makeSession({ sessionId: "c" })] })];
+    expect(unseenLiveSessions(map, threads, new Set(["d"]))).toEqual(["a"]);
   });
 
   it("applyThread / removeThread / requestFocus / recap", () => {

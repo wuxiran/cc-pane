@@ -35,6 +35,11 @@ export const workbenchService = {
     return invoke<TaskThread>("workbench_merge_tasks", { source, target });
   },
 
+  /** 对账：把已经活着、工作台还不认识的 agent 会话归入任务。返回新接入的任务 id。 */
+  reconcile(): Promise<string[]> {
+    return invoke<string[]>("workbench_reconcile");
+  },
+
   attachSession(taskId: string, sessionId: string): Promise<TaskThread> {
     return invoke<TaskThread>("workbench_attach_session", { taskId, sessionId });
   },

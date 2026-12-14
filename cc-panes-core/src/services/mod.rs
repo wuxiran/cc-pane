@@ -288,8 +288,8 @@ pub use user_skill_service::{
 };
 pub use wallpaper_service::{WallpaperFileInfo, WallpaperService};
 pub use workbench::{
-    BindingContext, SessionContext, StandardWorkbenchEnvironment, WorkbenchEnvironment,
-    WorkbenchService,
+    BindingContext, SessionContext, SessionHistory, StandardWorkbenchEnvironment,
+    WorkbenchEnvironment, WorkbenchService,
 };
 pub use workflow_service::{
     claim_age, claim_recovery, observe_binding, AdvanceOutcome, ClaimAge, ClaimRecovery,

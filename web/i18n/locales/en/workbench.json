@@ -118,7 +118,8 @@
     "archived": "Archived",
     "reopened": "Reopened",
     "parent_set": "Parent set",
-    "parent_cleared": "Detached from parent"
+    "parent_cleared": "Detached from parent",
+    "adopted": "Picked up an already-running session"
   },
   "timelineKinds": {
     "goal": "Goal",
