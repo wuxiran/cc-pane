@@ -2039,6 +2039,398 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 
 没覆盖到的：`lifecycle.rs` 里调用这些守卫的位置（Tauri `start()` 在单测里起不来）和 `lib.rs` 协调线程起不来时的 fail closed，都只靠代码审阅。
 
+### 8.4 S8b 设计（实施前）
+
+> 状态：设计，未实施。基线 `dev/v0.13.10` @ `86e9265e`（S8a #267 已合入）。本节的 `file:line` 都在该提交上核对过。S6 第三片（下称 S6c，分支 `refactor/rb-s6c-move-surface`，进行中）会把 `McpToolHandler`、工具、REST handler、`build_router`、`mcp_auth_middleware`、`mcp/handler.rs` 搬进 `cc-panes-orchestrator`。这些文件搬走后路径会变，实施时**以符号名为准**。
+> 范围：§8 的 S8 行里 S8a 没做的部分，即 daemon 宿主上的 (a) 工具、(b) 转发、(c) 返回 `NOT_YET_IN_DAEMON_HOST`，再加上 S8a「留给 S8b」的三条（§8.3 末尾）：工具调用经 `InflightGate` 进门、S4 留下的两条驱动器事项、MCP golden 与 REST 护栏随之。
+> 不在范围：daemon 建会话、派发、驱动器真正在 daemon 里跑（S9）；桌面 / web 的编排写入改经宿主（S10）；桥子路由反代（S11）；token 轮换与状态 UI（S12）。
+
+#### 8.4.0 结论
+
+- **一套路由，两个宿主。** daemon 直接用 S6c 之后 crate 里的 `build_router` 和 `McpToolHandler`，不另写一份。宿主差异全部经 `AppState` 上的端口注入：已有 5 个，S8b-0 再加 3 个，即 `HostSurfacePolicy`、`Admission`、`DesktopToolHost`（§8.4.1）。所以 `tools/list` 在两个宿主上由同一段代码生成，golden 天然相同（§8.4.2 末）。
+- **分类（S8b 完成时）**：
+  - MCP 131 个：(a) daemon 执行 86 个；(b) 经握手转发桌面 UI 24 个；(c) 21 个。(c) 又分两种：
+    - (c1) 12 个：只有桌面有实现，经同一条握手转发，桌面不在时返回 `DESKTOP_NOT_RUNNING`；
+    - (c2) 9 个：启动类，一律返回 `NOT_YET_IN_DAEMON_HOST`，S9 解除。
+  - REST 22 条加挂载点 8 个：(a) 22、(b) 1、(c2) 7。
+  - 与 §2 相比有三处变化，都列在 §8.4.2：`message_tab` 由 (b) 改为 (a)；`/api/hook-event` 由 (c) 改为 (a)；C2、C3、C4 由「需先移植」改为「转发桌面」（C4 即 Q10 原定的做法）。
+- **硬前置（阻塞）**：data.db 的仓储几乎全部直接调 `Database::connection()`。这个方法在 follower 上一律返回 `DB_FOLLOWER_RAW_CONNECTION`（`cc-panes-core/src/repository/db.rs:1806`）；目前只有 `LeaseRepository` 走 `follower_read` / `follower_write_tx`（`orchestration_lease_repo.rs:91–104` 的分派宏）。
+  - 后果：不先把仓储改成 follower 可用，daemon 上**任何**碰 data.db 的 (a) 工具都会失败，连 `call_tool` 开头的调用计数也写不进去（`OS/mcp/handler.rs:17–25`）。
+  - 这件事 S2b 原本推到 S10（「逐个仓储改 follower 句柄留给 S10」，§5.3）。S8b 必须把它提前，单列为 S8b-R（§8.4.7）。
+- **另一个协调点**：S6c 原计划让 (b) 类工具以 `DesktopTools` 的形式留在 src-tauri，再用 `ToolRoute::new_dyn` 重新包装（§8.2 S6 第一片第 2 条）。这样 daemon 链接不到这些工具的声明，`tools/list` 就对不上。
+  - S8b-0 的做法：把这 36 个「桌面执行」工具的**声明**（`#[tool]`、描述、参数类型）也放进 crate，函数体统一走 `DesktopToolHost` 端口。
+  - 如果 S6c 还没合入，最好让 S6c 直接按这个形状做，免得同一批工具搬两次（【待拍板】U3）。
+
+#### 8.4.1 daemon 侧的 `AppState`
+
+**构造分两层**
+- **`HostServices`**：随 `HostDb` 走，follower 打开一次就构造一次，缓存在 supervisor 里（与 `cached_db` 同生命周期，`supervisor.rs:345` 的 `term(db, cached_db, ..)`）。里面是全部无状态或基于 data.db、文件的服务。
+  - 新增：`orchestrator_host::start`（`cc-panes-daemon/src/orchestrator_host/mod.rs:285`）多收一个 `HostSeed`，内容是 daemon 已经构造好的进程级对象：`TerminalService`、`InProcessTerminalBackend`、`CliToolRegistry`、`ProviderService`（follower）、`LaunchProfileService`、`SharedMcpService`、`ExternalSkillRegistry`、`WsEmitter`。
+  - 这些对象今天在 `create_terminal_backend`（`cc-panes-daemon/src/main.rs:359`）里构造后就被丢掉，要扩展 `TerminalParts` 把它们带出来。调用点在 `main.rs:302`。
+- **每任期一份的 `AppState`**：会话 token、桥 token、`started_at`，以及所有进程内的表（`tasks`、pending 队列、delivery 锁、`ai_panels`、`pending_queries`），**每个任期都新建**。`SessionStateMachine` 也每任期新建，理由见 §8.4.3 第 5 步。
+  - 这样上一任期的在途状态不会带进下一任期；§3.3 已经接受交接时丢掉这部分进程内状态。
+
+**字段逐个落实**（行号是 `src-tauri/src/services/orchestrator_service/context.rs` 的，S6c 会把它搬进 crate）。分类：**实现** = daemon 自己做；**转发** = 经 S7 control WS 和握手交给桌面；**不可用** = 返回错误码。
+
+| 字段 | 位置 | daemon 实现 | 类 | 片 |
+|---|---|---|---|---|
+| `retry_gate` | `:68` | 新建 `RetryGate`；只有 `/api/retry-dispatched-task` 用，这条路由是 (c2) | 实现（闲置） | 1 |
+| `token` | `:70` | `OrchestratorToken::new(本任期会话 token)`，token 取自上一任 manifest（`supervisor.rs:455–460`）。`mcp_auth_middleware` 用它，轮换留 S12 | 实现 | 1 |
+| `bridge_token` | `:72` | 本任期新生成的桥 token。**改动**：`manifest_value(.., &generate_token(), ..)`（`supervisor.rs:472`）里现生成、写进 manifest 的那枚，要先生成好，同时交给 manifest 和 `AppState` | 实现 | 1 |
+| `started_at` | `:73` | `HostIdentity.started_at`（取得宿主身份的时刻）。`handle_health`（`OS/transport/rest_launch.rs:12`）报 `std::process::id()` 和它，与 S8a 占位监听报的值相同（`listener.rs:72–79`） | 实现 | 1 |
+| `local_terminal_service` | `:74` | daemon 的 `TerminalService` | 实现 | 1 |
+| `terminal_backend: Arc<dyn LaunchSessionBackend>` | `:79`；trait 在 `cc-panes-core/src/services/session_launch/ports.rs:43` | 新增 `DaemonSessionBackend`：`backend()` 返回 `InProcessTerminalBackend`；`backend_kind()` 返回 `Local`；`create_session()` 返回 `AppError` `NOT_YET_IN_DAEMON_HOST`（S9 换成 daemon 的 `LaunchEnvironment`）；`spawn_launch_history_backfill()` 空操作（S9） | 实现 / 建会话不可用 | 1 |
+| `session_restore_service` | `:82` | core `SessionRestoreService`（follower 仓储） | 实现 | R→1 |
+| `provider_service` | `:83` | daemon 的 follower `ProviderService`（`main.rs` 中的 `ProviderService::follower`） | 实现 | 1 |
+| `launch_profile_service` | `:84` | daemon 已有一份；按文件戳重读（`launch_profile_service.rs:83–167`），跨进程安全 | 实现 | 1 |
+| `shared_mcp_service` | `:85` | daemon 已有一份；它的 running map 由桌面推送（`server.rs:1881–1883`）。生命周期工具是 (c1) | 实现（配置） | 1 |
+| `mcp_config_service` | `:86` | core `McpConfigService::new(..)` | 实现 | 1 |
+| `project_service` | `:87` | core，follower 仓储（`project_repo`） | 实现 | R→1 |
+| `workspace_service` | `:88` | daemon 已有一份（`main.rs:313` 那份，与 `HostContext` 共用） | 实现 | 1 |
+| `ssh_machine_service` | `:89` | core。**注意**：配置缓存在内存里（`ssh_machine_service.rs:32`），daemon 侧要在每次读之前重读，见风险 K4 | 实现 | 1 |
+| `todo_service` | `:90` | core，follower 仓储（`todo_repo`） | 实现 | R→1/2 |
+| `memory_service` | `:91` | core `MemoryService::new(memory_db_path)`。memory.db 是独立库，`cc-memory/src/db.rs` 只做 `CREATE TABLE IF NOT EXISTS`，不属于 data.db 的迁移约定 | 实现 | 1 |
+| `task_binding_service` | `:92` | core，follower 仓储（`task_binding_repo` + `task_binding_write_tx`）。S3 的 `BEGIN IMMEDIATE` 要改成 `follower_write_tx` | 实现 | R→2 |
+| `task_queue_service` | `:93` | core（`task_queue_repository`） | 实现 | R→2 |
+| `spec_service` / `skill_service` / `external_skill_registry` | `:94–96` | core；registry 用 daemon 已建的那份 | 实现 | 1 |
+| `launch_history_service` | `:97` | core（`history_repo`，24 处裸连接） | 实现 | R→1/2 |
+| `history_watch_manager` | `:98` | core `HistoryWatchManager::new(..)` | 实现 | 1 |
+| `settings_service` | `:101` | daemon 的那份。**注意**：`Mutex<AppSettings>` 是内存缓存（`settings_service.rs:10`），见风险 K4 | 实现 | 1 |
+| `plan_archive_service` | `:102` | core（`plan_repo`） | 实现 | R→1/2 |
+| `runner_service` | `:104` | core（`runner_repo`，含 `conn.transaction()`，`runner_repo.rs:311`） | 实现 | R→1/2 |
+| `dsh_service` | `:106` | core `DshService` | 实现 | 1 |
+| `start_locks` | `:107` | 新建（只有启动类工具用） | 实现（闲置） | 1 |
+| `session_state_machine` | `:109` | **每任期新建**；`/api/hook-event` 在 S8b-2 进 daemon 后由它驱动 | 实现 | 2 |
+| `ui: Arc<dyn OrchestratorUi>` | `:111`；trait 在 `ports.rs:93` | 新增 `DaemonUi`，四个方法分别处理：<br>`emit_json` / `emit_json_to` → `WsEmitter::publish_orchestrator_event`（`ws_emitter.rs:393`），桌面只转发 `FORWARDED_EVENTS` 白名单（`ui_provider_link.rs:45`）；<br>`pending_queries` → 一张永远空的表；<br>`ccchan_say` → 有 primary 时 fire-and-forget 发一个 `uiCall{tool:"ccchan_say"}`，没有时 `Err(DESKTOP_NOT_RUNNING)`；<br>`announce_launch` → S9 的 outbox。<br>**新增 trait 方法** `answers_queries() -> bool`（默认 `true`，`DaemonUi` 为 `false`）：为 `false` 时 `query_frontend` 立即返回 `FrontendQueryError::Emit`，不再按 `OnEmitError::KeepWaiting` 白等到超时（`query_frontend`，`ports.rs:166–210`） | 事件：实现；查询：不可用（立即降级）；ccchan：转发 | 0/1 |
+| `notifier: Arc<dyn OrchestratorNotifier>` | `:113`；trait 在 `ports.rs:267` | 新增 `DaemonNotifier`：`trigger` 返回 `Err(NOT_YET_IN_DAEMON_HOST)`；`turn_end` / `waiting_input` / `error` / `session_exited` / `slow_tool` 只记 debug 日志。实时投递和 Q5 的内存环都是 S9 的「notifier 转发」（【待拍板】U5） | 不可用（S9） | 1 |
+| `late_services.workflow` | `ports.rs:453` | core `WorkflowService`（follower `workflow_repo`）。S8b 只读（`get_workflow_status`），不 `set_waker`、不起驱动器 | 实现（只读） | R→1 |
+| `late_services.bot_names` / `.acp_chat` | `ports.rs:455` / `:457`；trait 在 `host_ports.rs:18` / `:24` | `Late::new(\|\| None)`；派发归属里的 Bot 名、对话标题缺省。只有派发路径用到，派发是 (c2) | 不可用（缺省值） | 1 |
+| `late_services.transfer` / `.device_tokens` | `ports.rs:458–459` | core `TransferService`、`DeviceTokenService`，`send_to_phone` 要用。daemon 构造不出来时用 `None`，工具回原有的「服务未就绪」文本 | 实现 | 2 |
+| `late_services.github_cli` | `ports.rs:460` | core `GithubCliService::new(..)` | 实现 | 1 |
+| `late_services.cursor_bridge_hub`，以及 `AppState.cursor_bridge_hub`（`:137`） | `ports.rs:461` | core `CursorBridgeHub::new(app_paths)`；`cursor_bridge` 工具是 (c2) | 实现（闲置） | 1 |
+| `late_services.notify_popup`（`TurnClock`） | `ports.rs:463`；trait 在 `host_ports.rs:29` | `None`：桌面弹窗的轮次时钟由桌面的 hook 镜像驱动（§8.4.4 D2） | 不可用（桌面镜像代做） | 2 |
+| `late_services.heavy_command_recorder` | `ports.rs:465`；trait 在 `host_ports.rs:36` | `None`；`handle_hook_event` 已经按 `if let Some` 跳过（`OS/transport/rest_hooks.rs:257`）。桌面镜像代做 | 不可用（桌面镜像代做） | 2 |
+| `late_services.session_index` | `ports.rs:466` | `None`：会话索引只由桌面写（桌面镜像代做），避免两个写者 | 不可用（桌面代做） | 2 |
+| `late_services.mcp_hub` | `ports.rs:467` | core `McpHubService`，供 `/mcp-hub` 挂载用 | 实现 | 2 |
+| `late_services.workbench` | `ports.rs:469` | core `WorkbenchService`（`workbench_repo` 含 `.transaction()`，`:207`） | 实现 | R→1/2 |
+| `late_services.orchestration_lease` | `ports.rs:471` | 本任期的 `LeaseRepository`（`HostDb::lease_repository`，`db.rs:49`） | 实现 | 1 |
+| `host: HostExtensions` | `:117`；`host_ports.rs:46` | 空表。`DesktopLateServices`（`ports.rs:503–506`：bots / bot_mesh / heavy_job_gate）不放进去。用它的 Bot / Mesh 工具在 daemon 上走 `DesktopToolHost` 转发，永远不会在 daemon 里执行 | 不可用（工具转发） | 0 |
+| `browser_control` | `:119`；trait 在 `ui/browser_control.rs:16` | `UnavailableBrowserControl`：每个方法返回 `AppError` `DESKTOP_NOT_RUNNING`。浏览器工具都是 (b)，在 daemon 上不会调到它，这个实现只是兜底 | 不可用 | 0 |
+| `app_paths` | `:120` | daemon 的 `AppPaths` | 实现 | 1 |
+| `tasks` | `:121` | 每任期新建、为空；只有 launch 往里写（S9）。`get_task_status` 的 `taskId` 路径回原有的未找到文本 | 实现（空） | 1 |
+| `last_request_times` | `:123` | 新建 | 实现 | 1 |
+| `pending_queries` | `:125` | 新建（永远空） | 实现（闲置） | 1 |
+| `pending_worker_reports` … `directive_delivery_locks` | `:128–135` | 每任期新建；补投扫描和 listener 在 S8b-2 起 | 实现 | 2 |
+| `pipe_event_service` | `:136` | `PipeEventService::new(ControlEventEmitter)`（`cc-panes-daemon/src/control_notifier.rs:49`）；`ORCHESTRATION_PIPE_EVENT` 在白名单里 | 实现 | 1 |
+| `ai_panels` | `:139` | 新建、为空。AI 面板工具是 (b)，注册表归桌面（§4.3） | 闲置 | 1 |
+| `ai_panel_repo` | `:141` | core，只读（`list_ai_panel_history`） | 实现 | R→1 |
+| `mcp_tool_call_stats_repo` | `:143` | core，follower 写；写失败只记日志（`handler.rs:20–24`） | 实现 | R→1 |
+| **新** `surface_policy: Arc<dyn HostSurfacePolicy>` | S8b-0 | 按工具名或 REST 路径返回 `Local` / `Unavailable{code, lifted_by}`。桌面实现 `AllLocal`；daemon 实现 `DaemonSurfacePolicy`，表见 §8.4.2 | — | 0 |
+| **新** `admission: Arc<dyn Admission>` | S8b-0 | `enter(kind) -> Option<Guard>`。桌面实现恒放行；daemon 实现包住 `InflightGate::enter`（`gate.rs:64`） | — | 0 |
+| **新** `desktop_tools: Arc<dyn DesktopToolHost>` | S8b-0 | 方法 `call(&self, state: &AppState, call: DesktopToolCall{tool, surface, args: Value, caller_launch_id}) -> BoxFuture<String>`。<br>桌面实现 `LocalDesktopTools`：今天这 36 个工具的函数体原样搬进来，按名字 `match`。<br>daemon 实现 `ForwardingDesktopTools`：`OrchestratorControl::providers().call(UiCallRequest{..})`（`cc-panes-daemon/src/ui_provider.rs:163`、`:430`），`Ok(text)` 原样返回，`Err(e)` 返回 `e.tool_error_text(tool)`，并标 `isError` | 转发 | 0/3 |
+
+`DesktopToolHost` 用 `&AppState` 作参数，而不是让实现自己持有 `AppState`：`AppState` 里本来就挂着这个端口，自己持有会形成 `Arc` 环。桌面转发执行时传的是「UI 提供者 `AppState`」（§8.4.4 D1）。
+
+#### 8.4.2 工具面：逐工具行为
+
+**`call_tool` 的顺序**（今天的拦截点在 `OS/mcp/handler.rs:10–28`，S6c 之后在 crate 里）：
+1. 调用计数。不变，fire-and-forget。
+2. `surface_policy.tool(name)`：返回 `Unavailable` 就直接回 `isError`，正文见下面的格式。不进门，也不进路由。
+3. `admission.enter(kind)`：`kind` 是 `Write` 或 `Exempt`，下面的表里标出哪些工具豁免。闸门关着时回 `isError` `{"code":"ORCHESTRATOR_HANDOVER","retryable":true,"tool":…}`，与 S8a 占位监听的 503 同码（`listener.rs:108–117`）。
+4. `tool_router.call(..)`。属于 D 集合的工具，函数体只做一件事：`self.state.desktop_tools.call(&self.state, DesktopToolCall{..})`，其中 `caller_launch_id` 取自 `caller_launch_id_from_extensions`（`OS.rs:353`）。
+
+为什么在 `call_tool` 里进门，而不是在 HTTP middleware 里：streamable-http 的 POST 先返回一个 SSE 响应体，工具结果之后才从这个流里出来。middleware 的 guard 在 handler 返回时就已经释放，排空等于没等。REST handler 都是同步出响应的，所以 REST 照样在 middleware 里进门（见下）。
+
+**错误正文（逐字约定）**
+- (c2) 以及 S8b-1 期间尚未开放的工具：`isError: true`，正文
+  `{"code":"NOT_YET_IN_DAEMON_HOST","retryable":false,"tool":"<name>","liftedBy":"S9","message":"the daemon is the orchestration host but this tool has not moved into it yet (route B); switch orchestrator.host to desktop to use it"}`。
+  - `liftedBy` 取 `S8b-2` / `S9` / `S11`，由策略表给出。
+  - 码与 `listener::NOT_YET_IN_DAEMON_HOST`（`listener.rs:28`）相同。常量搬进 crate，两边共用。
+- (b) / (c1) 在没有桌面、桌面未就绪、桌面忙、超时、断线时：S7 的 `UiError::tool_error_text(tool)`（`cc-panes-api/src/control/messages.rs:273`），即 `{"code","retryable","mayHaveExecuted","tool","message"}`。
+  - 没有桌面时 `code = DESKTOP_NOT_RUNNING`、`retryable = true`、`mayHaveExecuted = false`。
+  - 桌面在线但没声明 `ui_call_handshake_v1` 时，welcome 被拒（`accepted = false`，§8.2「S8 前置修复」），对调用方同样是 `DESKTOP_NOT_RUNNING`。
+- REST 的 (c2)：`503`，body 为 `{"code":"NOT_YET_IN_DAEMON_HOST","retryable":false,"path":…,"message":…}`，与 `listener.rs:119–128` 相同。闸门关着时是 `503` `ORCHESTRATOR_HANDOVER`。
+
+**(a) daemon 执行：86 个**
+
+只读的 43 个，S8b-1 开放：
+
+| 组 | 工具 | 说明 |
+|---|---|---|
+| 会话读 | `get_session_output`、`get_session_status`、`wait_for_session`、`list_sessions` | 后三个的状态来自 hook 状态机。S8b-2 之前 hook 还没进 daemon，状态只靠 PTY 推断。`wait_for_session` 是长轮询，**豁免进门**，否则排空会被它拖满 60 s。`list_sessions` 的标签补全靠 `answers_queries = false` 立即降级为不带 tabId（`tab_messaging.rs:30`、`:188–192` 原本等 2 s） |
+| 绑定 / plan 读 | `find_task_binding_by_session`、`get_task_dispatch`、`query_task_bindings`、`get_plan_collaboration`、`list_recent_plans`、`search_plans` | follower 读 |
+| memory / todo / skill 读 | `memory_search`、`memory_get`、`memory_stats`、`query_todos`、`list_skills`、`list_external_skills` | |
+| 工作空间 / 启动档 / MCP 配置读 | `list_projects`、`list_workspaces`、`get_workspace`、`scan_directory`、`list_launch_profiles`、`list_cli_launcher_overrides`、`list_mcp_servers`、`get_mcp_server`、`get_shared_mcp_config` | 文件类服务的缓存问题见风险 K4 |
+| runner 读 | `list_runner_profiles`、`list_workspace_port_reservations`、`list_active_runners`、`list_port_conflicts` | |
+| 历史 | `list_launch_history`、`list_resume_sessions`、`list_claude_sessions`、`list_ai_panel_history` | |
+| 工作台读 | `workbench_list_tasks`、`workbench_get_task` | `get_task` 的 `sessions[].pane` 立即降级为空（契约允许，§2.2） |
+| 状态 | `get_task_status`、`get_workflow_status` | `taskId` 路径读的是本任期的 `tasks` 表，S9 之前恒为空，回原有的未找到文本；`bindingId` 路径正常 |
+| SSH / GitHub 读 | `check_ssh_machine`、`list_ssh_machines`、`gh_pr_status`、`gh_ci_failed_logs`、`gh_issue_list`、`gh_issue_view` | |
+
+有写入或副作用的 43 个，S8b-2 开放；S8b-1 期间由策略表返回 `NOT_YET_IN_DAEMON_HOST`，`liftedBy: "S8b-2"`：
+
+| 组 | 工具 | 说明 |
+|---|---|---|
+| 会话 I/O | `write_to_session`、`submit_to_session`、`kill_session` | |
+| 绑定 / plan 写 | `create_task_binding`、`update_task_binding`、`delete_task_binding`、`register_plan_leader`、`register_plan_worker`、`register_plan_child`、`reconcile_plan_collaboration`、`set_plan_archived` | `reconcile` 的 panes 补全立即降级 |
+| 协作 | `report_to_leader`、`ask_leader`、`answer_worker_permission`、`send_to_worker` | 队列和 held 表在本任期 `AppState` 里；补投 listener 装在本任期的状态机上（§8.4.3） |
+| **跨面板（由 (b) 改为 (a)）** | `message_tab` | 如果转发给桌面，排队的 directive 会落进桌面「UI 提供者 `AppState`」的队列。可那里没有状态机 listener，没人补投。所以改成在 daemon 执行：标签解析走「前端不应答 → 后端会话档案」的既有回退（`tab_messaging.rs:409–411`），排队与补投都在宿主。代价是拿不到前端的实时标签布局（【待拍板】U4） |
+| memory / todo 写 | `memory_add`、`memory_update`、`memory_delete`、`create_todo`、`update_todo` | |
+| 工作空间 / 启动档 / MCP 配置写 | `create_workspace`、`add_project_to_workspace`、`set_workspace_archived`、`set_workspace_project_archived`、`update_workspace_path`、`create_runtime_config`、`delete_launch_profile`、`bind_workspace_launch_profile`、`set_cli_launcher_override`、`clear_cli_launcher_override`、`upsert_mcp_server`、`remove_mcp_server`、`import_shared_mcp_from_claude` | 写文件。桌面缓存的问题见 K4 |
+| runner 写 | `upsert_runner_profile`、`delete_runner_profile`、`plan_runner_launch`、`kill_runner_pid`、`stop_runner` | `plan_runner_launch` 会不会写端口预留没有核实，保守归入写 |
+| 工作台 / GitHub / 手机 | `workbench_create_task`、`gh_pr_create`、`gh_ci_rerun`、`send_to_phone` | `workbench_create_task` 的限流表在进程内，每任期新建。`send_to_phone` 需要 `transfer` / `device_tokens` |
+
+**(b) 经握手转发桌面 UI：24 个**（S8b-3）
+
+| 组 | 工具 | 转发期限 `deadline`（= 现有超时 + 2 s，按 S7 的定义） |
+|---|---|---|
+| 内置浏览器 | `open_browser_tab`、`browser_navigate`、`browser_evaluate`、`browser_screenshot`、`browser_click`、`browser_list_tabs`、`browser_snapshot`、`browser_click_element`、`browser_fill`、`browser_press_key`、`browser_scroll`、`browser_close` | 14 s：CDP 10 s（`browser_service.rs:32`）+ 前端宽限 1.5 s（`ui/browser_tools.rs:16`），再加 2 s 后取整 |
+| 编辑器 / 布局 | `open_folder`、`open_file`、`close_file`、`list_open_files`、`list_panes` | 7 s：`FRONTEND_QUERY_TIMEOUT` / `PANES_QUERY_TIMEOUT` 都是 5 s（`ui/files_panes.rs:6`、`tab_messaging.rs:28`） |
+| AI 面板 | `open_ai_panel`、`update_ai_panel`、`close_ai_panel`、`claim_ai_panel`、`get_ai_panel_events` | 4 s：投递超时 1.5 s（`ui/ai_panel.rs:509`）。有等待参数的工具取「参数上限 + 2 s」 |
+| 原生窗口 / 确认框 | `ccchan_say`、`gh_pr_merge` | `ccchan_say` 5 s；`gh_pr_merge` 185 s：确认框 180 s（`github_tools.rs:11`）+ gh 执行余量。原则上应该是 182 s，但合并本身也要时间，实施时按实测再定 |
+
+**(c) 21 个**
+
+(c1) 只有桌面有实现，转发桌面，**桌面不在时返回 `DESKTOP_NOT_RUNNING`**（S8b-3）。12 个：
+
+| 卡点（§2） | 工具 | 期限 | 说明 |
+|---|---|---|---|
+| C2 通知 | `trigger_notification` | 10 s | `NotificationService` 在 src-tauri |
+| C3 Bot / Mesh | `list_contacts`、`message_contact`、`create_bot`、`update_bot`、`get_bot` | 10 s；`message_contact` 为 `clamp(wait,1,1800)` + 10 s（`mesh_tools.rs:11`、`:115`） | 原定 S14 移植；转发不改语义，桌面那边的写入只涉及 Bot 配置，不碰编排表（【待拍板】U2） |
+| C4 共享 MCP 进程 | `get_shared_mcp_status`、`upsert_shared_mcp_server`、`remove_shared_mcp_server`、`start_shared_mcp_server`、`stop_shared_mcp_server`、`restart_shared_mcp_server` | 60 s | Q10 已拍板 |
+
+(c2) 启动类，**不管桌面在不在都返回 `NOT_YET_IN_DAEMON_HOST`**，`liftedBy: "S9"`。9 个：`dispatch_task`、`retry_task`、`launch_task`、`open_terminal_tab`、`start_runner`、`create_worktree`、`cursor_bridge`、`create_workflow`、`approve_stage`。
+- 理由：启动要 daemon 的 `LaunchEnvironment`（S9）。转给桌面执行也不行：桌面会写 `task_bindings`、进程内的 `tasks` 表和 announce，违反 §5.5 的写者独占。
+- workflow 的两个工具本身只写库，但 S8b 不起驱动器（§8.4.3），写进去的工作流不会推进，所以一并归入 (c2)。
+
+**转发的统一规则**（适用于 (b) 和 (c1)，D = 这 36 个）
+- `DESKTOP_OWNED_TOOLS`（crate 常量）就是 D。守卫测试检查：D ⊆ golden；D 与 `LocalDesktopTools` 的 `match` 分支逐一相等；每个 D 工具在 `FORWARD_DEADLINES` 里都有期限。
+- 桌面执行转发来的调用时，再做两项检查：
+  - `tool` ∈ D，否则回 `uiResult{error: UI_TOOL_FAILED "NOT_FORWARDABLE"}`，防止桌面在 daemon 当宿主时执行会写编排表的工具；
+  - `tool` 在 `uiCall.surface` 这个面上（core 面只认 `CORE_MCP_TOOLS`），防止越权扩面。
+- D 的函数体（今天的代码）不碰 `task_binding_service` 的写方法，也不碰 `WorkflowService`。用 `guard_scan` 扫 `LocalDesktopTools` 所在文件来钉住这一点。`ui/ai_panel.rs:418` 的 `find_by_session_id` 是读，允许。
+- 长时间的转发调用（`message_contact` 最长 30 分钟）会一直占着 primary 的在途名额（`MAX_IN_FLIGHT_PER_PROVIDER = 32`，`ui_provider.rs:43`）。这些调用**豁免进门**：它们不写本进程的编排表，排空不必等它们。
+- 只读的 (b) 调用同样豁免。有副作用的 (b) / (c1) 也豁免：它们在桌面执行，daemon 交接不影响结果的归属；daemon 侧 future 被丢时，drop guard 照 S7 发 `uiCancel{clientCancelled}`。
+
+**REST 22 条与挂载点 8 个**（REST 的进门与策略都放在一个 middleware 里，叠在 `mcp_auth_middleware` 之后）
+
+| 路由 | 类 | 片 | 说明 |
+|---|---|---|---|
+| `GET /api/health` | a | 1 | 不鉴权、不进门 |
+| `GET /api/projects`、`GET /api/task-status/{id}`、`GET /api/sessions`、`GET /api/session-status/{id}`、`GET /api/plan/recent`、`POST /api/plan/search`、`POST /api/memory/recall` | a | 1 | 只读；`task-status` 在 S9 之前恒为未找到 |
+| `POST /api/write-to-session`、`/submit-to-session`、`/kill-session` | a | 2 | |
+| `POST /api/terminal/session-started`、`/session-identity-cleared` | a | 2 | `history-updated` 走 `orchestratorEvent`（在白名单里） |
+| `POST /api/task-queue/permission-request` | a | 2 | |
+| `POST /api/task-queue/permission-request/wait` | a | 2 | 长轮询，**豁免进门** |
+| `POST /api/plan/tag`、`POST /api/plan/archive` | a | 2 | `plan-recorded` 走 `orchestratorEvent` |
+| **`POST /api/hook-event`** | **a**（§2 原为 c） | 2 | 驱动本任期状态机，见 §8.4.3。`heavy_command_recorder` / `session_index` 在 daemon 侧为 `None`，桌面镜像代做（§8.4.4 D2）。通知 listener 走 `DaemonNotifier`，S9 之前不投递（【待拍板】U1、U5） |
+| `POST /api/ccchan/say` | b | 3 | 经 `DaemonUi::ccchan_say` |
+| `POST /api/launch-task`、`POST /api/retry-dispatched-task` | c2 | — | S9 解除 |
+| `POST /api/notifications/trigger` | c2 | — | S9 解除（notifier 转发） |
+| 挂载 `/mcp`、`/mcp-full` | a | 1 | 工具按上面的表 |
+| 挂载 `/mcp-hub` | a | 2 | `McpHubService` + daemon 的 `SharedMcpService`，运行中的 URL 来自桌面推送 |
+| 挂载 `/api/heavy-jobs` | a（透传） | 1 | `heavy_job_gate_or_passthrough(None)`：daemon 上不限流，与桌面没有 gate 时的替身语义相同（§4.6）。S11 改为反代桌面 |
+| 挂载 `/acp`、`/mesh`、`/automations`、`/provider-export` | c2 | — | 每个挂载一个只回 `503 NOT_YET_IN_DAEMON_HOST`（`liftedBy: "S11"`）的小 router。`build_router` 照旧 nest 这 5 个前缀，`EXPECTED_NESTED_PREFIXES` 不变 |
+
+**计数**
+
+| | (a) | (b) | (c1) | (c2) | 合计 |
+|---|---|---|---|---|---|
+| MCP 工具 | 86（读 43 + 写 43） | 24 | 12 | 9 | 131 |
+| REST 路由 | 18 | 1 | 0 | 3 | 22 |
+| 挂载点 | 4 | 0 | 0 | 4 | 8 |
+
+与 §2.5 对账：
+- MCP：(a) 85 + `message_tab` = 86；(b) 25 − `message_tab` = 24；(c) 21 = C1 9 + C2 1 + C3 5 + C4 6，按 S8b 的处理拆成 c1 12 + c2 9。
+- REST：(a) 17 + `hook-event` = 18；(c) 4 − 1 = 3。
+- 挂载：`/api/heavy-jobs` 由 c 改为 a（透传）。
+
+**golden 怎么保证两个宿主一致**
+1. **同源。** S6c 之后 `McpToolHandler::router_for_surface` 在 crate 里。S8b-0 之后它不再接受宿主注入的路由：D 的声明也在 crate 里，两个宿主只是给 `desktop_tools` 端口不同的实现。`tools/list` 来自 `ToolRouter::list_all()`（`handler.rs:30–40`），所以按构造两边相同。
+2. **crate 里的 golden 测试**：`mcp_tool_catalog_matches_golden`（今天在 `refactor_guard_tests.rs:418`，S6c 把它和 golden 文件一起 `git mv` 进 crate）。它是唯一的目录断言，桌面和 daemon 共用。
+3. **daemon 端到端补一条**：`daemon_host_serves_the_golden_catalog`。真实的 daemon 宿主（supervisor 起任期）上，对 `/mcp` 和 `/mcp-full` 各走一遍 `initialize` → `tools/list`，结果与 golden 的 `core` / `full` 两段逐字节比对。这一条防的是挂载错误：挂错工具面、挂错 handler、漏挂。
+4. **策略不改目录**：`surface_policy` 只作用于 `call_tool`。测试 `policy_never_changes_the_listing`：对每一种策略（`AllLocal`、`DaemonSurfacePolicy` 在 S8b-1 时的样子、最终的样子）构造 handler，`list_all()` 都等于 golden。
+5. **策略表的覆盖面**：`daemon_policy_covers_every_tool_and_route`。
+   - 对 golden 里 131 个名字逐个断言 policy 结果与本节的表一致：表作为测试数据，(c2) 的名字必须恰好是那 9 个。
+   - 对 `EXPECTED_REST_ROUTES` / `EXPECTED_NESTED_PREFIXES`（`refactor_guard_tests.rs:597`、`:625`）逐条做同样的断言。
+   - 新增工具时测试失败，逼新工具的作者明确给出它在 daemon 上的类。
+
+#### 8.4.3 启动接线（daemon 任期内）
+
+在 `Supervisor::term`（`supervisor.rs:345`）现有顺序上插入下面这些步骤，S8a 的步骤保持不变：
+
+1. 申请租约，起 `TermHeartbeat`，记下 `inherited_clean = grant.allows_exclusive_startup()`（`supervisor.rs:388–400`）。（S8a）
+2. 解析绑定地址，带重试绑定（`:411–452`）。（S8a）
+3. 读会话 token，**先生成桥 token**，再写 manifest：recheck → publish → recheck（`:455–495`）。（S8a；桥 token 的生成时机改了）
+4. **新：构造任期工具面 `TermSurface::build(&host_services, TermIdentity{token, bridge_token, started_at, epoch, fence, inherited_clean})`。**
+   - 起一个**本任期专用**的 tokio runtime：2 worker，`thread_name = cc-panes-orchestrator-term`。
+   - 在这个 runtime 上组装 `AppState`（§8.4.1）、`DaemonSurfacePolicy`，以及 `build_router(state, daemon_bridge_subrouters)`。
+   - 失败时（例如 follower 服务构造失败）走 `end_unserved`，新增 `TermEnding::SurfaceFailed`：退役 manifest、按拿到时的状态释放，不 serve。
+5. **新（S8b-2）：在本任期的状态机上装 listener，起后台任务。**
+   - `install_transition_listeners`（`OS/hooks/transition_listeners.rs:8`），`spawn` 投到本任期 runtime；
+   - `worker_supervision::install`；
+   - `run_pending_report_level_scan`、`run_pending_directive_level_scan`、`run_pending_directive_transition_consumer`（桌面在 `lifecycle.rs:731–737` 起的那几个）。
+   - 全部挂在 `TermSurface.tasks: JoinSet` 和任期取消信号上。
+   - **状态机每任期新建**：listener 注册之后没有注销接口。如果状态机按进程只建一份，每个任期都会再装一遍，补投就会重复。
+6. **（S9，S8b 只留接缝）起驱动器。** 顺序同桌面：先起驱动器，再开门（`lifecycle.rs:689` 早于 `:729` / `:779`）。
+   - `WorkflowLease{service: 本任期租约服务, enforce: settings.orchestrator.lease_enforce, exclusive_startup: inherited_clean}`；
+   - `RecoveryMode = if inherited_clean { ExclusiveStartup } else { Shared }`，**不看 enforce**。daemon 和桌面会交替当宿主，「单实例即独占」的假设在 daemon 上从来不成立；
+   - S8b 里这一步是 `TermSurface.driver = None`。
+7. `gate.open()`，在本任期 runtime 上 serve（取代 `listener::router` 占位，`supervisor.rs:496–500`），状态置 `Hosting`。（S8a 改接线）
+
+**S4 留下的两条**（§8.2 S4 记录「留给 S8 / S9」）。这两条在 S8b-4 落地，作用于 core 和桌面 auto 任期。daemon 在 S9 起驱动器时直接复用。
+- **按 grant 选恢复模式。**
+  - `WorkflowLease` 增加 `exclusive_startup: bool`（`workflow_service.rs:64`）。
+  - `startup_recovery_mode`（`:549`）改为：enforce 且 `exclusive_startup` 时返回 `requested`，enforce 且非 clean 时返回 `Shared`；不 enforce 时维持原样。
+  - 桌面 auto 任期：`DesktopHostTerm`（`host_coordinator.rs:124`）补上 `exclusive_startup`（取自协调器申请时的 grant）；`term_workflow_lease`（`:345`）把它传进去；`spawn_workflow_driver`（`workflow_tools.rs:431`）不再写死 `ExclusiveStartup`（`:460`），改由调用方传入。auto 任期按第 6 步的规则传，**不看 enforce**；默认 `desktop` 路径照旧传 `ExclusiveStartup`，行为不变。
+  - S1 默认路径不 clean 释放，所以 `LeaseService` 只需要给 S1 心跳路径缓存「首次 grant 是否允许独占」，它恒为 `false`，行为不变。
+- **首次取得租约即唤醒驱动器。**
+  - `WorkflowService` 增加 `kick()`（一个 `Notify`）；`run_driver` 的 `select!`（`workflow_driver.rs:114`）多一个分支，收到 kick 就立刻跑一次 `on_tick`。
+  - S1 的 `LeaseHeartbeat` 在「之前没持有 → 本次 `Acquired`」时调 `kick()`。只在 `leaseEnforce` 开时有意义：首次申请没赶上 `FIRST_ATTEMPT_WAIT`（`lease.rs:30`）时，不必再等 `SAFETY_TICK` 的 60 s（`workflow_driver.rs:22`）。
+  - daemon 任期和桌面 auto 任期都是先拿到租约再起驱动器，`start_when_allowed` 第一次就能通过，这一条对它们自然成立，只需用测试钉住。
+
+**任期结束：拆除**（复用 S8a 的两条路径，`supervisor.rs:526–551`）
+
+- **让出 / 关停**，即 `ending != LeaseLost`：
+  1. 状态置 `draining`，`gate.close()`。之后新的工具调用和 REST 请求都拿到 `ORCHESTRATOR_HANDOVER`。
+  2. 取消驱动器（S9）和第 5 步的后台任务，在 5 s 上限内等 `JoinSet` 收齐。它们有自己的 DB 写入，不经闸门，所以必须先停。
+  3. `gate.drain(60 s)`（`gate.rs:77`）。
+  4. `serving.stop(listener_stop)`。
+  5. `TermSurface::shutdown`：在 `spawn_blocking` 里 `runtime.shutdown_timeout(LOST_TERM_DRAIN = 2 s)`（同桌面，`host_coordinator.rs:393`）。axum 的连接任务是 `tokio::spawn` 出来的，只有关掉整个 runtime 才能把它们一起收掉。daemon 的宿主 runtime 跨任期常驻，**所以工具面不能直接跑在宿主 runtime 上**。
+  6. 退役 manifest，然后释放。clean 的条件改成三者同时成立：`drained`、第 2 步按时收齐、`inherited_clean`。
+- **失去租约**，即 `LeaseLost`：
+  1. `gate.close()`；
+  2. 取消后台任务，不等；
+  3. `serving.stop`；
+  4. `TermSurface::shutdown`（2 s）；
+  5. 退役 manifest；
+  6. 释放（`NotOwned`）。
+  - 不排空。
+  - 已经进门、正在执行的写入在这 2 s 里仍可能与新宿主交错。这与 S8a 桌面 auto 任期的已知残留相同（§8.3「拿不准的」最后一条），编排表靠 S4 fence 和 S3 事务兜底。
+- 在途的转发调用（`uiCall`）挂在进程级的 `UiProviderRegistry` 上，不属于某个任期。它们的 MCP future 会随任期 runtime 一起被丢掉，drop guard 照 S7 发 `uiCancel{clientCancelled}`。不需要新增 `hostChanged` 的发送路径。
+
+#### 8.4.4 daemon 当宿主时的桌面
+
+| # | 桌面路径 | S8b 怎么做 | 归属 |
+|---|---|---|---|
+| D1 | `UiToolDispatcher` 仍是 `UnwiredUiToolDispatcher`（`ui_provider_link.rs:131`），对每个调用都回 `uiBusy` | **S8b-3**：协调器判定 daemon 当宿主（S8a 的「租约在别人手里且活着 → 不起监听」）时：<br>① 由 `OrchestratorService::ui_provider_state(..)` 构造一份「UI 提供者 `AppState`」。服务与 `start()` 相同；`pending_queries` / `ai_panels` 共用 `OrchestratorService` 上的同一个 `Arc`，所以 `respond_orchestrator_query` / `record_ai_panel_event` 照常落到它身上。**但不绑端口、不发 manifest，也不装 listener、驱动器、监督和扫描**。<br>② `set_ui_tool_dispatcher(LocalDesktopTools 适配器)`（`:151`）。<br>守卫测试：构造这份 `AppState` 后，状态机的订阅数为 0，也没有 spawn 任何任务 | S8b |
+| D2 | 桌面进程里的 `SessionStateMachine` 由 hook 驱动（`lib.rs:3240` 注入 `TerminalService`；`TaskQueueWorker`（`src-tauri/src/services/task_queue_worker.rs`）和 IM 桥（`lib.rs:3253–3266`）都订阅它）。hook 改打 daemon 之后，桌面的这份状态机就不再更新：排队的 prompt 不出队，IM 推送也停了 | **S8b-2：hook 镜像。**<br>daemon 的 `/api/hook-event` 处理完后，发一条 `orchestratorEvent{event:"session-hook-observed", payload:{sessionId, event, payload}}`。<br>桌面 control link 对这个名字**单独处理**：不进 `FORWARDED_EVENTS`，不转发给前端。处理内容是：桌面本地 `session_state_machine.on_event(..)`、`HeavyCommandRecorder::record_hook_event`、会话索引的更新。<br>这些都是桌面今天本来就在做的事，单写者不变。镜像只对**桌面自己的**状态机生效，桌面在这种模式下没有装编排 listener（见 D1），所以不会重复补投。<br>通道可丢：广播通道本来就可丢；状态机有 PTY 推断兜底 | S8b |
+| D3 | 桌面编排监听 | S8a 已做：daemon 当宿主时桌面不起监听 | S8a |
+| D4 | `task_binding_commands.rs:9–90`（UI 对 `task_bindings` 的增删改）、`workflow_commands.rs:17`（批准阶段） | **不动。** S8b 期间桌面与 daemon 同时写 `task_bindings`，S3 的事务化读改写兜底，不会丢更新、不会重复通知。只在 auto 下出现 | S10 |
+| D5 | PTY 退出回写：`lib.rs:2980–3012` 监听 `TERMINAL_EXIT` / `SESSION_KILLED`，调 `record_task_binding_terminal_exit`（`:881`） | **不动，桌面仍是唯一写者。** daemon 在 S8b 不做退出回写。S9 在 daemon 加 tee 时，**必须与 S10 关闭桌面这一路同一个 PR 合入**，否则会在中间某个版本出现两个写者，或者谁都不写 | S9 + S10 |
+| D6 | cc-panes-web `/api/task-bindings*` | 不动（S2b 已加写入门控） | S10 |
+| D7 | 「重试」按钮经 HTTP 打宿主（`OS/dispatch_retry.rs:45–70`） | 自动跟到 daemon，S8b 期间得到 (c2) 的 503，UI 照常显示失败 | S9 |
+| D8 | `rotate_token`、编排状态页、ctl 文案 | 不动 | S12 |
+| D9 | `TerminalService::set_orchestrator_info(port, token)`（`lib.rs:3236`） | 不用改。建会话前的 `healthy_orchestrator_info` 读 manifest，新会话自动拿到 daemon 的端口和 token（§3.4） | — |
+
+#### 8.4.5 开关
+
+- **daemon 侧**：S8b 的全部代码只在 `Supervisor::term` 里运行。任期只在下面这些条件同时成立时才会出现：
+  - daemon 以 `--orchestrator-host` 启动。只有设置是 `auto` 时，`snapshot_orchestrator_host_args` 才会加上这个参数；
+  - 不是硬关：`CC_PANES_DAEMON_ORCHESTRATOR=0`；
+  - 设置仍是 `auto`：每 2 s 重读一次，配置坏了按 `desktop` 处理；
+  - 有资格，且拿到了租约。
+  默认 `desktop` 下：daemon 命令行逐字节不变；不打开 follower；不构造 `HostServices`。§8.3「开关与默认行为」全部照旧。
+- **桌面 / crate 侧（S8b-0 的接缝）**：默认实现全部行为中性。`AllLocal` 策略、恒放行的 `Admission`、`LocalDesktopTools` 直接执行，`TauriUi::answers_queries() = true`。用 golden 字节相同、docs/121 §4.1i 的 launch 特征测试、REST 清单护栏、`app_state_holds_no_desktop_types` 这几项证明行为不变。
+- **桌面的 UI 提供者 `AppState` 与 hook 镜像消费者**：只在 `ui_provider_enabled`（`orchestrator.host != desktop`）且 welcome 被接受时才构造或生效。沿用 S7 的门控。
+- **回滚**：设置改回 `desktop`，或者 `CC_PANES_ORCHESTRATOR_HOST=desktop`，或者 daemon 环境变量硬关。三者都会让 daemon 在一个选举周期内让出（S8a 已测）。
+- **不新增** S8b 内部的开关（例如「退回占位工具面」）。占位已经被 (c2) 策略覆盖，多一个开关就多一行兼容矩阵。
+
+#### 8.4.6 测试计划
+
+**用什么跑**
+- daemon 端到端用 S8a 的 `orchestrator_host/supervisor_tests.rs`：
+  - 真实 data.db：先由「桌面」`Database::new` 迁移，再开 follower；
+  - 宿主跑在真实 supervisor 上；
+  - `http()` helper 在 `:263`。
+- 加上 `orchestrator_host_ws_tests.rs` 的 tokio-tungstenite 假桌面：它发 hello，声明 `ui_call_handshake_v1` 和 `host_coordination_v1`，按握手回 `uiAccept` / `uiResult`。
+- MCP 客户端：在 daemon 测试里写一个约 80 行的原始 JSON-RPC helper：`initialize` → 取 `Mcp-Session-Id` → `notifications/initialized` → `tools/list` / `tools/call`，解析 SSE 的 `data:` 行。这样不必给 rmcp 开 `client` feature。
+
+**怎么避开真实端口 47821 / 47822 / 18080**
+- 端口一律用 `reserve_port()`（`supervisor_tests.rs:52`）在 `127.0.0.1:0` 上占住，用之前才放开，再由绑定重试兜底（S8a 的做法）。数据目录用 tempdir，manifest、token、data.db 都在里面。测试不读 `CC_PANES_ORCHESTRATOR_PORT`。
+- **新增运行期护栏**：`listener::bind` 在 `cfg(test)` 下遇到端口 ∈ {47821, 47822, 18080} 时直接 panic。
+- **新增源码护栏**：`no_test_targets_a_production_port`。扫 daemon、crate、桌面编排测试源码里的这三个字面量，只允许出现在白名单文件里：`orchestrator_manifest.rs` 的常量测试，以及 mesh / web 里与绑定无关的 URL 夹具。
+- 桌面侧单测不起 Tauri，不碰端口。
+
+**测试清单**（按片）
+
+| 片 | 测试 | 断言 |
+|---|---|---|
+| 0 | crate `policy_hook_short_circuits_before_admission_and_router` | `Unavailable` 的正文逐字等于 §8.4.2；不进门；路由没被调用 |
+| 0 | crate `closed_admission_returns_orchestrator_handover`、`exempt_tools_do_not_enter_the_gate` | |
+| 0 | crate `desktop_owned_tools_go_through_the_port_with_the_caller_launch_id` | 假 `DesktopToolHost` 记录 `tool`、`surface`、`args`，以及取自 `?launchId=` 的 caller |
+| 0 | crate `policy_never_changes_the_listing`、golden（已有，搬家） | |
+| 0 | src-tauri `local_desktop_tools_cover_exactly_the_desktop_owned_set`、`forward_deadlines_cover_every_desktop_owned_tool` | 名字集合逐一相等 |
+| 0 | `query_frontend_fails_fast_when_the_ui_does_not_answer_queries` | `answers_queries = false` 时立即返回 `Emit`，不等到超时（虚拟时钟） |
+| R | 每个改造过的仓储：同一组用例分别在主库和 follower 上各跑一遍（参数化 fixture） | follower 上不再出现 `DB_FOLLOWER_RAW_CONNECTION`；窗口外写入返回 `DB_SCHEMA_OUT_OF_WINDOW`；SQL 闸门放行仓储用到的全部语句 |
+| R | 两进程写同一文件：桌面 `Database::new` + daemon follower 并发 `update_returning_previous_status` | 只通知一次（S3 的用例换成 follower） |
+| 1 | daemon `daemon_host_serves_the_golden_catalog` | §8.4.2 第 3 条 |
+| 1 | daemon `read_only_tools_answer_from_the_follower` | 桌面侧写入绑定 / todo / 工作空间后，daemon 的 `query_task_bindings`、`query_todos`、`list_workspaces` 能读到 |
+| 1 | daemon `write_tools_are_not_yet_until_s8b_2`、`launch_family_is_not_yet_in_daemon_host`（9 个工具 + 3 条 REST + 4 个挂载） | 正文、HTTP 状态、`liftedBy` |
+| 1 | daemon `health_identity_still_matches_the_manifest` | 换成真实工具面之后，`health_matches_manifest` 和 ctl `validate_identity` 仍然通过（S8a 用例重跑） |
+| 1 | daemon `each_term_gets_a_fresh_state` | 交接后再取得宿主：`tasks`、pending 队列都是空的；bridge token 与 manifest 一致且换了新值 |
+| 1 | daemon `term_runtime_shutdown_kills_open_streams` | 一条一直开着的 MCP SSE 流不拖住拆除；runtime 在 `LOST_TERM_DRAIN` 内结束（对应 S8a 的 `an_open_stream_does_not_hold_up_cleanup_after_the_lease_is_lost`） |
+| 1 | daemon `a_tool_call_in_flight_delays_a_clean_yield`、`a_lease_lost_mid_call_does_not_drain` | 让出时排空会等进了门的调用；失去租约时不等 |
+| 2 | daemon `hook_events_drive_the_term_state_machine` | `/api/hook-event` → `get_session_status` / `wait_for_session` 看到跃迁 |
+| 2 | daemon `queued_report_is_flushed_once_after_idle` | 补投只发生一次；换任期之后旧 listener 不再触发 |
+| 2 | daemon `background_writers_stop_before_drain_completes` | 拆除第 2 步：后台任务没收齐时，释放必须是 unclean |
+| 2 | daemon `hook_mirror_is_published_without_session_id`；桌面 `hook_mirror_feeds_the_local_state_machine_only` | 桌面镜像更新状态机与记录器，不 `app.emit` |
+| 3 | daemon + 假桌面 `ui_tool_round_trip_over_the_handshake` | `browser_list_tabs`：MCP 结果逐字节等于假桌面的 `uiResult.text` |
+| 3 | daemon `ui_tools_without_a_desktop_are_desktop_not_running`（24 + 12 个逐个） | `mayHaveExecuted = false` |
+| 3 | daemon `forward_deadline_is_per_tool` | 虚拟时钟：`message_contact` 的期限随 `wait` 变化；超时分类沿用 S7 |
+| 3 | 桌面 `forwarded_call_outside_the_set_is_refused`、`forwarded_call_outside_its_surface_is_refused` | |
+| 3 | 桌面 `ui_provider_state_installs_no_orchestration_side_effects` | D1 的守卫 |
+| 4 | core `startup_mode_follows_the_grant`（矩阵：enforce × clean） | |
+| 4 | core `first_acquire_kicks_the_driver` | 虚拟时钟：`Acquired` 之后的恢复不等 `SAFETY_TICK` |
+| 4 | 桌面 `an_auto_term_starts_shared_unless_inherited_clean` | |
+| 全部 | 矩阵 #3、#6 重跑（S8a 的 `supervisor_tests`），工具面换成真实的 | |
+
+**变异检查**（每片照 S8a 的做法，一次只改一处，跑完还原）：策略恒 `Local`；`call_tool` 跳过进门；进门放在 middleware 而不是 `call_tool`；豁免表为空；状态机按进程共用；拆除不关 runtime；拆除先排空、后停后台任务；桌面执行 D 之外的工具；桌面不查 surface；`answers_queries` 被忽略；恢复模式无视 grant；kick 不唤醒。
+
+**人工冒烟**（S13 之前，只用 dev 数据目录）：
+- 独立数据目录 + `CC_PANES_ORCHESTRATOR_PORT=<空闲端口，不用 47821 / 47822 / 18080>` + 设置 `auto`；
+- 用 dev 构建的 daemon；
+- 在 Claude 会话里分别调用 `list_workspaces`（a）、`browser_list_tabs`（b）、`dispatch_task`（c2），再关掉桌面后调一次 (b)。
+- 不替换已安装的 release。
+
+#### 8.4.7 分片与风险
+
+| 片 | 内容 | 依赖 | 行为变化 | 风险 |
+|---|---|---|---|---|
+| **S8b-0** 接缝 | crate：`HostSurfacePolicy` / `Admission` / `DesktopToolHost` 三个端口；`call_tool` 的顺序；`OrchestratorUi::answers_queries`；D 的 36 个声明和参数类型进 crate，函数体走端口；`DESKTOP_OWNED_TOOLS`、`FORWARD_DEADLINES`。桌面：`LocalDesktopTools`。`NOT_YET_IN_DAEMON_HOST` 常量进 crate | S6c | 无：默认实现中性，golden 字节相同 | 中（与 S6c 冲突，U3） |
+| **S8b-R** 仓储 follower 化 | 照 `LeaseRepository` 的写法（`orchestration_lease_repo.rs:32–104`），在 core 抽一层 `DbAccess`：`read(\|h\|..)` / `write(\|h\|..)`，主库走裸连接，follower 走 `follower_read` / `follower_write_tx`。逐个改造 (a) 用到的仓储：`history_repo` 24、`todo_repo` 21、`workflow_repo` 18、`workbench_repo` 18、`task_queue_repository` 16、`runner_repo` 15、`task_binding_repo` 10 + `task_binding_write_tx` 2 + `task_binding_service` 1、`project_repo` 9、`spec_repo` 8、`session_restore_repo` 7、`plan_repo` 6、`ai_panel_repo` 6、`mcp_tool_call_stats_repo` 3、`task_completion_repo` 3，共约 165 处。`unchecked_transaction` / `transaction()`（`workflow_repo.rs:99/183/235`、`runner_repo.rs:311`、`workbench_repo.rs:207`）改成整段 `follower_write_tx`。可以拆成 R1 读、R2 写 | S2 | 无（主库路径不变） | **高**（量大；SQL 闸门可能拒掉仓储里的个别语句） |
+| **S8b-1** 只读工具面 | `HostServices` / `HostSeed`；`TermSurface`（任期 runtime、`AppState`、`build_router`、拆除）；`DaemonUi` / `DaemonNotifier` / `DaemonSessionBackend` / `UnavailableBrowserControl`；策略表：读 43 个开放，其余 `NOT_YET`；REST 只读 7 条加 heavy-jobs 透传 | 0、R1 | 仅 auto | 中 |
+| **S8b-2** 写入与 hook | 写 43 个和 REST 写 10 条开放；hook-event、每任期状态机与 listener、补投扫描、监督；hook 镜像（daemon 发送 + 桌面消费）；`/mcp-hub` | 1、R2 | 仅 auto | 高 |
+| **S8b-3** (b) / (c1) 转发 | `ForwardingDesktopTools`；桌面 UI 提供者 `AppState` 与 `LocalDesktopTools` 分发器（替换 `UnwiredUiToolDispatcher`）；`ccchan/say` | 0、1（与 2 可以并行） | 仅 auto | 中 |
+| **S8b-4** S4 留下的两条 | `exclusive_startup`、`kick()`；桌面 auto 任期按 grant 选模式 | 无（随时可做） | 仅 auto 与 `leaseEnforce` | 低 |
+
+建议顺序：S8b-4 和 S8b-0 先做，S8b-4 可以立刻开始；然后 R1 → S8b-1；R2 → S8b-2，S8b-3 与 S8b-2 并行。S8b-3 合入之后，auto 模式下 daemon 宿主才算「工具面完整（启动类除外）」，S9 可以开始。
+
+**风险**
+- **K1 仓储量**：见 S8b-R。follower 的 SQL 闸门拒 DDL、PRAGMA、多语句和事务控制（`db_follower_handle.rs:1–15`）。任何在运行期建表、执行 `PRAGMA`、`execute_batch` 的仓储都要先改；在 R 片里逐个列出来。
+- **K2 S8b 期间 `task_bindings` 有两个写者**：桌面 UI 命令和桌面 PTY 退出回写（D4、D5）。只在 auto 下出现，靠 S3 兜底。S9 / S10 的合入顺序见 D5。
+- **K3 失去租约后的残留写入**：已经进门的调用在 2 s 内仍可能完成写入（§8.4.3）。与 S8a 桌面 auto 任期的残留相同，靠 S4 fence 和 S3 事务兜底。
+- **K4 文件类服务的进程内缓存**：`SettingsService`（`settings_service.rs:10`，`Mutex<AppSettings>`）、`SshMachineService`（`ssh_machine_service.rs:32`）在 daemon 和桌面各有一份。
+  - 读：daemon 的实例在每次 (a) 读之前都要按文件戳重读。`LaunchProfileService` 已经这样做了，照它的写法。
+  - 写：daemon 写设置类文件之后，桌面的内存副本是旧的；桌面下次整体保存时可能把它覆盖回去。
+  - 今天 MCP 写这些文件时也不发变更事件（§2.2 (a) 注意事项），但今天两边是同一个实例，所以不会互相覆盖。S8b-2 要给 `set_cli_launcher_override` 一类工具逐个确认写到哪个文件；会被桌面覆盖的，就发一条 `orchestratorEvent` 让桌面重读，或者暂时归入 (c2)。
+- **K5 通知**：S9 之前，daemon 当宿主时状态跃迁通知（轮次结束、等输入、报错、退出）**不投递**；`trigger_notification` 工具经 (c1) 转发照常可用。auto 不是默认值，可以接受（U5）。
+- **K6 hook 镜像可丢**：桌面状态机偶尔错过事件，由 PTY 推断兜底。`TaskQueueWorker` 的出队可能因此晚一些。
+- **K7 长转发调用占在途名额**：见 §8.4.2 转发规则。
+- **K8 每次工具调用都要一次 follower 写事务**（调用计数）：`BEGIN IMMEDIATE` 会与桌面的写入争锁（`busy_timeout` 5 s）。如果实测有影响，再把计数改成批量写入。
+
+**【待拍板】需要用户决定的问题**（每条附推荐答案）
+
+| # | 问题 | 推荐 | 理由 |
+|---|---|---|---|
+| **U1** | §8 把「hook、状态机、listener」放在 S9。S8b-2 要不要提前接 `/api/hook-event`？ | **提前**到 S8b-2 | 不接的话，`wait_for_session`、`get_session_status` 和协作补投这些 (a) 工具在 daemon 上语义是错的；桌面的状态机、`TaskQueueWorker`、IM 桥也一直是旧值（S8a 起 hook 就是 503） |
+| **U2** | C3（Bot / Mesh 5 个）和 C2 的 `trigger_notification`，是在 S8b 经握手转发桌面执行，还是 S9 / S14 之前一律 `NOT_YET`？ | **转发** | 转发是现成的机制，桌面侧执行的就是今天的函数体，也不碰编排表；与 Q10 对共享 MCP 的处理一致 |
+| **U3** | S6c 的 `DesktopTools`（声明留在 src-tauri，用 `ToolRoute::new_dyn` 重新包装）要不要改成「声明进 crate + `DesktopToolHost` 端口」？ | **改**，最好在 S6c 里直接这样做 | 否则 daemon 链接不到这 30 个工具的声明，`tools/list` 无法与 golden 一致；在 S8b-0 再改等于同一批工具搬两次 |
+| **U4** | `message_tab` 由 (b) 改为 (a)，在 daemon 执行，标签只能按后端会话档案解析，可以吗？ | **可以** | 转发给桌面的话，排队的消息没人补投，正确性问题比标签布局更重要 |
+| **U5** | S9 之前，daemon 当宿主时不投递状态跃迁通知，可以吗？还是在 S8b 就新增 `orchestratorNotify` 下行消息？ | **S9 之前不投递** | auto 不是默认值；新消息要改 S7 协议和金样，适合与 S9 的 notifier 转发、Q5 内存环一起做 |
+| **U6** | S8b 不在 daemon 里跑驱动器：daemon 当宿主期间工作流不推进，`create_workflow` / `approve_stage` 返回 `NOT_YET`，可以吗？ | **可以** | 驱动器的派发依赖 daemon 的 `LaunchEnvironment`（S9）。没有派发就跑恢复，会把在途任务判失败 |
+| **U7** | 仓储 follower 化原定在 S10（随 web），现在必须提前到 S8b-R，可以吗？ | **可以** | 这是 S8b 的硬前置。web 在 S10 直接复用这层抽象，工作量不会重复 |
+
 ---
 
 ## 9. 已拍板的问题
