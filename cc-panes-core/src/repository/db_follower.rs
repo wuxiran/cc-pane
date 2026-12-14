@@ -589,6 +589,9 @@ fn refresh_connection(
         }
         _ => {}
     }
+    // 不论是否换了句柄都重新确认 `query_only`：`CommittedButCleanupFailed` 之后留着的
+    // 句柄可能还是 `query_only = OFF`（Codex 第四轮）。
+    conn::assert_query_only(connection).map_err(AppError::from)?;
     let access = effective_access(connection, target).map_err(AppError::from)?;
     Ok((version, access))
 }

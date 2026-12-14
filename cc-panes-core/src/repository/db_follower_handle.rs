@@ -8,6 +8,11 @@
 //!
 //! 同一线程上的重入（回调里再调 `follower_write_tx` / `follower_read` / `refresh_follower`）
 //! 由线程局部的登记表检出并返回类型化错误，不会在 `Database::conn` 上自锁死。
+//!
+//! 句柄内的重入（Codex 第四轮）：rusqlite 在语句操作**里面**转换参数（`ToSql`）、调用行映射
+//! 闭包，这两处的用户代码能在外层检查之后、SQLite 执行之前再用同一个句柄跑语句。每个句柄
+//! 同一时刻只允许一个语句操作（`busy` 标志 + 随 `Drop` 复位的 [`OperationGuard`]），
+//! 嵌套调用返回 `DB_FOLLOWER_REENTRANT`，不执行。
 
 use super::sql::{self, SqlRejection, READ_KEYWORDS, WRITE_KEYWORDS};
 use crate::repository::Database;
@@ -18,6 +23,7 @@ use std::collections::HashMap;
 
 pub(super) const SQL_REJECTED: &str = "DB_FOLLOWER_SQL_REJECTED";
 pub(super) const TX_ENDED: &str = "DB_FOLLOWER_TX_ENDED";
+pub(super) const REENTRANT: &str = "DB_FOLLOWER_REENTRANT";
 
 thread_local! {
     /// 本线程上正在回调里的 follower（按 `Database` 地址）。
@@ -52,17 +58,46 @@ impl Drop for ReentryGuard {
 /// 且 SQLite 认定语句只读（`sqlite3_stmt_readonly`）。
 pub struct FollowerReader<'a> {
     conn: &'a Connection,
+    busy: Cell<bool>,
 }
 
 /// 写事务句柄（[`Database::follower_write_tx`]）：单条 DML / 查询，事务被提前结束后作废。
 pub struct FollowerTx<'a> {
     conn: &'a Connection,
     ended: Cell<bool>,
+    busy: Cell<bool>,
+}
+
+/// 句柄上「正在执行一个语句操作」的标记；离开作用域（含 panic 展开）时复位。
+struct OperationGuard<'h>(&'h Cell<bool>);
+
+impl<'h> OperationGuard<'h> {
+    /// 已有语句操作在进行（嵌套调用）时返回 `DB_FOLLOWER_REENTRANT`。
+    fn enter(busy: &'h Cell<bool>) -> Result<Self, AppError> {
+        if busy.replace(true) {
+            return Err(AppError::coded_with_params(
+                REENTRANT,
+                "nested statement on a follower handle (from a ToSql or row-mapping callback)"
+                    .to_string(),
+                HashMap::new(),
+            ));
+        }
+        Ok(Self(busy))
+    }
+}
+
+impl Drop for OperationGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl<'a> FollowerReader<'a> {
     pub(super) fn new(conn: &'a Connection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            busy: Cell::new(false),
+        }
     }
 
     pub fn query_row<T, P: Params>(
@@ -71,6 +106,7 @@ impl<'a> FollowerReader<'a> {
         params: P,
         map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, AppError> {
+        let _op = OperationGuard::enter(&self.busy)?;
         let mut stmt = prepare_read(self.conn, sql)?;
         stmt.query_row(params, map).map_err(sqlite)
     }
@@ -81,6 +117,7 @@ impl<'a> FollowerReader<'a> {
         params: P,
         map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<Option<T>, AppError> {
+        let _op = OperationGuard::enter(&self.busy)?;
         let mut stmt = prepare_read(self.conn, sql)?;
         stmt.query_row(params, map).optional().map_err(sqlite)
     }
@@ -91,6 +128,7 @@ impl<'a> FollowerReader<'a> {
         params: P,
         map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<Vec<T>, AppError> {
+        let _op = OperationGuard::enter(&self.busy)?;
         let mut stmt = prepare_read(self.conn, sql)?;
         let rows = stmt.query_map(params, map).map_err(sqlite)?;
         rows.collect::<rusqlite::Result<Vec<T>>>().map_err(sqlite)
@@ -102,6 +140,7 @@ impl<'a> FollowerTx<'a> {
         Self {
             conn,
             ended: Cell::new(false),
+            busy: Cell::new(false),
         }
     }
 
@@ -154,6 +193,7 @@ impl<'a> FollowerTx<'a> {
         sql: &str,
         op: impl FnOnce(&mut Statement<'_>) -> rusqlite::Result<T>,
     ) -> Result<T, AppError> {
+        let _op = OperationGuard::enter(&self.busy)?;
         if self.ended() {
             self.ended.set(true);
             return Err(tx_ended());

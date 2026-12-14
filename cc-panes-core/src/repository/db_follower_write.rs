@@ -54,14 +54,17 @@ pub enum FollowerWriteError {
 }
 
 impl FollowerWriteError {
-    pub fn code(&self) -> &'static str {
+    /// 错误码。`Writer` 取回调错误自己的码（没有码时为 `DB_FOLLOWER_WRITE_FAILED`），
+    /// 与转换成 [`AppError`] 后的码一致。
+    pub fn code(&self) -> &str {
         match self {
+            Self::Writer(inner) => inner.code().unwrap_or(WRITE_FAILED),
             Self::NotFollower => "DB_FOLLOWER_NOT_FOLLOWER",
             Self::Reentrant => "DB_FOLLOWER_REENTRANT",
             Self::Poisoned => "DB_FOLLOWER_POISONED",
             Self::NotWritable { .. } => "DB_FOLLOWER_READ_ONLY",
             Self::OutOfWindow { .. } => "DB_SCHEMA_OUT_OF_WINDOW",
-            Self::Begin(_) | Self::Writer(_) | Self::CommitFailed(_) => "DB_FOLLOWER_WRITE_FAILED",
+            Self::Begin(_) | Self::CommitFailed(_) => WRITE_FAILED,
             Self::TransactionEnded => super::handle::TX_ENDED,
             Self::CommittedButCleanupFailed(_) => "DB_FOLLOWER_CLEANUP_FAILED",
         }
@@ -110,9 +113,13 @@ impl std::error::Error for FollowerWriteError {}
 
 impl From<FollowerWriteError> for AppError {
     fn from(error: FollowerWriteError) -> Self {
-        let code = error.code();
+        let code = error.code().to_string();
+        let code = code.as_str();
         match error {
-            FollowerWriteError::Writer(inner) => inner,
+            FollowerWriteError::Writer(inner) if inner.code().is_some() => inner,
+            FollowerWriteError::Writer(inner) => {
+                AppError::coded_with_params(code, inner.to_string(), HashMap::new())
+            }
             FollowerWriteError::OutOfWindow { found, ref window } => AppError::coded_with_params(
                 code,
                 error.to_string(),
@@ -126,6 +133,8 @@ impl From<FollowerWriteError> for AppError {
         }
     }
 }
+
+const WRITE_FAILED: &str = "DB_FOLLOWER_WRITE_FAILED";
 
 impl Database {
     /// follower 的写事务。**follower 的每个写者（S8 的 daemon）都必须用它写库。**
@@ -256,18 +265,58 @@ impl Drop for WriteScope<'_> {
         if self.finished {
             return;
         }
-        if !self.connection.is_autocommit() {
-            let _ = self.connection.execute_batch("ROLLBACK");
-        }
+        // 回滚失败，或回滚后事务仍在（`!is_autocommit`），都按不可写处理（Codex 第四轮）。
+        let rolled_back = self.connection.is_autocommit()
+            || (rollback(self.connection).is_ok() && self.connection.is_autocommit());
         let restored = restore_query_only(self.connection).is_ok();
-        if std::thread::panicking() || !restored {
+        if std::thread::panicking() || !restored || !rolled_back {
             warn!(
                 panicking = std::thread::panicking(),
-                restored, "Follower write aborted abnormally; marking it not writable"
+                restored, rolled_back, "Follower write aborted abnormally; marking it not writable"
             );
             mark_read_only(self.state, None, ReadOnlyReason::VerificationFailed);
         }
     }
+}
+
+/// 回滚未结束的事务。测试可以用 [`fail_rollback_once`] 让它报错或假装成功。
+fn rollback(connection: &Connection) -> Result<(), String> {
+    #[cfg(test)]
+    match FAIL_ROLLBACK.with(|mode| mode.replace(None)) {
+        Some(RollbackFailure::ErrorAfterRollingBack) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err("injected rollback error".to_string());
+        }
+        Some(RollbackFailure::OkButStillActive) => return Ok(()),
+        None => {}
+    }
+    connection
+        .execute_batch("ROLLBACK")
+        .map_err(|e| format!("rollback: {e}"))
+}
+
+/// 测试注入的回滚失败方式。
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RollbackFailure {
+    /// 真的回滚了，但报错。
+    ErrorAfterRollingBack,
+    /// 报成功，但事务还在。
+    OkButStillActive,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_ROLLBACK: std::cell::Cell<Option<RollbackFailure>> = const { std::cell::Cell::new(None) };
+}
+
+/// 测试用：在 `f` 里让下一次回滚按 `mode` 失败。
+#[cfg(test)]
+pub(super) fn fail_rollback_once<T>(mode: RollbackFailure, f: impl FnOnce() -> T) -> T {
+    FAIL_ROLLBACK.with(|flag| flag.set(Some(mode)));
+    let result = f();
+    FAIL_ROLLBACK.with(|flag| flag.set(None));
+    result
 }
 
 /// 恢复 `query_only = ON`。测试可以用 [`fail_restore_once`] 让下一次恢复失败。

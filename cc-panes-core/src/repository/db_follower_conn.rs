@@ -48,6 +48,20 @@ pub(super) fn open_read_write(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// 重新设 `query_only = ON` 并读回核对（`refresh_follower` 用：提交后恢复失败的句柄、
+/// 或任何原因被关掉的 `query_only`，在报告读写之前都要恢复）。
+pub(super) fn assert_query_only(conn: &Connection) -> Result<(), String> {
+    conn.pragma_update(None, "query_only", "ON")
+        .map_err(|e| format!("query_only: {e}"))?;
+    let on: i64 = conn
+        .query_row("PRAGMA query_only", [], |row| row.get(0))
+        .map_err(|e| format!("query_only: {e}"))?;
+    if on != 1 {
+        return Err(format!("query_only is {on} after setting it ON"));
+    }
+    Ok(())
+}
+
 /// 句柄是否只读（含 SQLite 因文件不可写而静默退回只读的情况）。
 pub(super) fn is_read_only_handle(conn: &Connection) -> Result<bool, String> {
     conn.is_readonly(DatabaseName::Main)

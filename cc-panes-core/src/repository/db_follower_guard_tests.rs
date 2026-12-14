@@ -411,3 +411,161 @@ fn cleanup_failure_on_an_error_path_still_fails_closed() {
     assert!(todo_ids(&path).is_empty());
     assert_eq!(access(db), VERIFICATION_FAILED);
 }
+
+// ---- 第四轮：句柄内的重入、refresh 恢复 query_only、回滚失败、错误码一致 ----
+
+/// 在 `to_sql` 里用同一个写句柄再跑一条语句的参数（rusqlite 在语句操作里面才转换参数）。
+struct ReenteringParam<'a, 'b> {
+    tx: &'a FollowerTx<'b>,
+    nested: std::cell::RefCell<Option<Result<usize, AppError>>>,
+}
+
+impl rusqlite::ToSql for ReenteringParam<'_, '_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        *self.nested.borrow_mut() = Some(insert(self.tx, "nested-from-to-sql"));
+        Ok(rusqlite::types::ToSqlOutput::from("outer"))
+    }
+}
+
+fn assert_reentrant<T: std::fmt::Debug>(result: Option<Result<T, AppError>>) {
+    let error = result
+        .expect("nested call happened")
+        .expect_err("nested call refused");
+    assert_eq!(
+        error.code(),
+        Some("DB_FOLLOWER_REENTRANT"),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
+fn a_to_sql_impl_cannot_run_a_nested_statement_on_the_handle() {
+    let (_dir, path, follower) = writable_follower();
+    follower
+        .database
+        .follower_write_tx(|tx| {
+            let param = ReenteringParam {
+                tx,
+                nested: std::cell::RefCell::new(None),
+            };
+            tx.execute(INSERT, [&param as &dyn rusqlite::ToSql])?;
+            assert_reentrant(param.nested.take());
+            // 外层结束后句柄照常可用。
+            insert(tx, "after")
+        })
+        .expect("outer write commits");
+    assert_eq!(
+        todo_ids(&path),
+        vec!["after".to_string(), "outer".to_string()]
+    );
+}
+
+#[test]
+fn a_row_mapper_cannot_run_a_nested_statement_on_the_write_handle() {
+    let (_dir, path, follower) = writable_follower();
+    follower
+        .database
+        .follower_write_tx(|tx| {
+            let mut nested = None;
+            let one = tx.query_row("SELECT 1", [], |row| {
+                nested = Some(insert(tx, "nested-from-mapper"));
+                row.get::<_, i64>(0)
+            })?;
+            assert_eq!(one, 1);
+            assert_reentrant(nested);
+            Ok(())
+        })
+        .expect("outer write commits");
+    assert!(todo_ids(&path).is_empty());
+}
+
+#[test]
+fn a_row_mapper_cannot_run_a_nested_query_on_the_reader() {
+    let (_dir, _path, follower) = writable_follower();
+    follower
+        .database
+        .follower_read(|r| {
+            let mut nested = None;
+            let rows = r.query_rows("SELECT 1 UNION ALL SELECT 2", [], |row| {
+                nested = Some(r.query_row("SELECT 3", [], |inner| inner.get::<_, i64>(0)));
+                row.get::<_, i64>(0)
+            })?;
+            assert_eq!(rows, vec![1, 2]);
+            assert_reentrant(nested);
+            let mut nested_optional = None;
+            let found = r.query_row_optional("SELECT 5", [], |row| {
+                nested_optional =
+                    Some(r.query_rows("SELECT 6", [], |inner| inner.get::<_, i64>(0)));
+                row.get::<_, i64>(0)
+            })?;
+            assert_eq!(found, Some(5));
+            assert_reentrant(nested_optional);
+            // panic 的映射也会复位标记。
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                r.query_row("SELECT 1", [], |_| -> rusqlite::Result<i64> {
+                    panic!("mapper bug")
+                })
+            }));
+            assert!(panicked.is_err());
+            assert_eq!(r.query_row("SELECT 4", [], |row| row.get::<_, i64>(0))?, 4);
+            Ok(())
+        })
+        .expect("read");
+}
+
+/// `CommittedButCleanupFailed` 之后句柄还是 `query_only = OFF`；成功的 refresh 必须先恢复它
+/// 再报读写。
+#[test]
+fn refresh_after_a_cleanup_failure_restores_query_only() {
+    let (_dir, _path, follower) = writable_follower();
+    let db = &follower.database;
+    let error = super::write::fail_restore_once(|| db.follower_write_tx(|tx| insert(tx, "kept")))
+        .expect_err("cleanup failed");
+    assert!(error.committed());
+    assert_eq!(raw_query_only(db), 0, "cleanup really failed");
+    let status = db.refresh_follower().expect("refresh").expect("follower");
+    assert_eq!(status.access, FollowerAccess::ReadWrite);
+    assert_eq!(raw_query_only(db), 1, "refresh re-asserted query_only");
+}
+
+#[test]
+fn a_failed_rollback_marks_the_follower_not_writable() {
+    use super::write::{fail_rollback_once, RollbackFailure};
+    for mode in [
+        RollbackFailure::ErrorAfterRollingBack,
+        RollbackFailure::OkButStillActive,
+    ] {
+        let (_dir, _path, follower) = writable_follower();
+        let db = &follower.database;
+        let error = fail_rollback_once(mode, || {
+            db.follower_write_tx(|tx| -> Result<(), AppError> {
+                insert(tx, "x")?;
+                Err(AppError::from("writer gave up".to_string()))
+            })
+        })
+        .expect_err("writer error");
+        assert!(
+            matches!(error, FollowerWriteError::Writer(_)),
+            "{mode:?}: {error:?}"
+        );
+        assert_eq!(access(db), VERIFICATION_FAILED, "{mode:?}");
+    }
+}
+
+#[test]
+fn writer_error_codes_match_their_app_error_conversion() {
+    let coded = FollowerWriteError::Writer(AppError::coded("SPEC_NOT_FOUND", "gone"));
+    assert_eq!(coded.code(), "SPEC_NOT_FOUND");
+    assert_eq!(AppError::from(coded).code(), Some("SPEC_NOT_FOUND"));
+
+    let plain = FollowerWriteError::Writer(AppError::from("plain".to_string()));
+    assert_eq!(plain.code(), "DB_FOLLOWER_WRITE_FAILED");
+    let converted = AppError::from(plain);
+    assert_eq!(converted.code(), Some("DB_FOLLOWER_WRITE_FAILED"));
+    assert!(
+        converted.message().contains("plain"),
+        "{}",
+        converted.message()
+    );
+}
