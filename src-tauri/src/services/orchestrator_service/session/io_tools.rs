@@ -348,26 +348,6 @@ impl McpToolHandler {
     }
 }
 
-// MCP 参数在 cc-panes-orchestrator；`NotificationRequest` 是 src-tauri 类型，转换留在宿主。
-impl From<McpTriggerNotificationParams> for NotificationRequest {
-    fn from(value: McpTriggerNotificationParams) -> Self {
-        Self {
-            kind: value.kind,
-            title: value.title,
-            body: value.body,
-            source: value.source,
-            scope: value.scope,
-            dedupe_key: value.dedupe_key,
-            group_key: value.group_key,
-            only_when_unfocused: value.only_when_unfocused,
-            metadata: value.metadata,
-            session_id: value.session_id,
-            requires_input: value.requires_input,
-            input_placeholder: value.input_placeholder,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

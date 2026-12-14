@@ -182,21 +182,25 @@ fn desktop_session_backend_delegates_to_terminal_state_and_creator() {
 fn desktop_launch_environment_uses_the_app_state_ports() {
     let mut app = AppState::for_test(Arc::new(LaunchPromptTestBackend::default()));
     let creator = Arc::new(RecordingCreator::default());
-    app.state.session_creator = creator.clone();
+    app.state = app.state_with_creator(creator.clone());
     let env = DesktopLaunchEnvironment::from_app_state(&app.state);
 
     assert_eq!(
         data_ptr(&env.backend()),
         data_ptr(&app.state.terminal_backend.backend())
     );
-    assert_eq!(env.backend_kind(), app.state.terminal_backend.kind());
+    assert_eq!(env.backend_kind(), app.terminal.kind());
+    assert_eq!(
+        env.backend_kind(),
+        app.state.terminal_backend.backend_kind()
+    );
 
     env.create_session(launch_prompt_test_request())
         .expect("create");
     assert_eq!(
         creator.creates.lock().unwrap().clone(),
         [(
-            Arc::as_ptr(&app.state.terminal_backend) as usize,
+            Arc::as_ptr(&app.terminal) as usize,
             Some("launch-id".to_string())
         )]
     );

@@ -13,7 +13,7 @@ impl McpToolHandler {
         caller_launch_id: Option<String>,
     ) -> Option<String> {
         resolve_parent_session(
-            &DesktopSessionBackend::from_app_state(&self.state),
+            self.state.terminal_backend.as_ref(),
             &self.state.launch_history_service,
             caller_launch_id,
         )

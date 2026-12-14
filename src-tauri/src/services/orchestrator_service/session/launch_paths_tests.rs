@@ -346,8 +346,7 @@ async fn long_prompt_leftovers_per_failure_point() {
 async fn create_session_failure_shapes_per_surface() {
     let (app, backend, project) = launch_app();
     let creator = Arc::new(super::dispatch_tools_tests::FailingSessionCreator::default());
-    let mut state = app.state.clone();
-    state.session_creator = creator.clone();
+    let state = app.state_with_creator(creator.clone());
     let body = serde_json::json!({ "projectPath": project, "prompt": "doomed" });
 
     let router = rest_router(state.clone());
@@ -561,8 +560,7 @@ impl SessionCreator for BackfillRecorder {
 async fn history_resume_binding_and_codex_backfill_differ_between_surfaces() {
     let (app, backend, project) = launch_app();
     let recorder = Arc::new(BackfillRecorder::default());
-    let mut state = app.state.clone();
-    state.session_creator = recorder.clone();
+    let state = app.state_with_creator(recorder.clone());
     let router = rest_router(state.clone());
     let codex = serde_json::json!({ "projectPath": project, "prompt": "go", "cliTool": "codex" });
 

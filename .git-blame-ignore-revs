@@ -56,3 +56,6 @@ f2981381936d370be17b2d366c5d2c0e8a4d0a2e
 cbe110f092703b1759d11f9597fc7b6a83cb5ea5
 6d633b67ae9509b9d83194c3671ee235226a1cba
 99178da68f4874d6c5dc68ff0c6aa85900bf9e9d
+
+# Route B S6 slice 2: pure move of notification/browser DTOs into cc-panes-orchestrator
+03e006eaa20dfc416eb77985344583eaca7f5452

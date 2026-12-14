@@ -142,21 +142,19 @@ async fn leader_exit_clears_pending_reports_and_emits() {
 #[test]
 fn heavy_job_gate_prefers_managed_state_and_falls_back_to_passthrough() {
     let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
-    let fallback = heavy_job_gate_or_passthrough(&app.state);
-    let again = heavy_job_gate_or_passthrough(&app.state);
+    let missing = empty_desktop_late_services().heavy_job_gate;
+    let fallback = heavy_job_gate_or_passthrough(&missing, &app.state.token);
+    let again = heavy_job_gate_or_passthrough(&missing, &app.state.token);
     assert!(!Arc::ptr_eq(&fallback, &again), "替身每次现建，不缓存");
 
     let managed = Arc::new(crate::services::HeavyJobGateState::new(
         app.state.token.clone(),
         Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
     ));
-    let mut late = empty_late_services();
     let for_late = managed.clone();
-    late.heavy_job_gate = ports::Late::new(move || Some(for_late.clone()));
-    let app =
-        AppState::for_test_with_late_services(Arc::new(DirectiveTestBackend::default()), late);
+    let late = ports::Late::new(move || Some(for_late.clone()));
     assert!(Arc::ptr_eq(
-        &heavy_job_gate_or_passthrough(&app.state),
+        &heavy_job_gate_or_passthrough(&late, &app.state.token),
         &managed
     ));
 }
@@ -233,8 +231,10 @@ async fn idle_leader_flush_delivers_queued_report_to_its_leader() {
 #[tokio::test]
 async fn heavy_job_fallback_router_passes_through_and_follows_token_rotation() {
     let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
-    let router =
-        crate::services::heavy_job_routes::router(heavy_job_gate_or_passthrough(&app.state));
+    let router = crate::services::heavy_job_routes::router(heavy_job_gate_or_passthrough(
+        &empty_desktop_late_services().heavy_job_gate,
+        &app.state.token,
+    ));
     let acquire = |token: &'static str| {
         HttpCall::new("POST", "/acquire")
             .token(Some(token))

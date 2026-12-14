@@ -295,7 +295,9 @@ async fn slow_tool_recheck_requires_same_tool_use_id() {
 async fn notify_popup_registered_later_is_used_by_next_transition() {
     let slot: LateSlot<crate::services::NotifyPopupService> = LateSlot::default();
     let mut app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
-    app.state.late_services.notify_popup = slot.late();
+    app.state.late_services.notify_popup = slot
+        .late()
+        .erased(|popup| popup as Arc<dyn cc_panes_orchestrator::host_ports::TurnClock>);
     let handle = tokio::runtime::Handle::current();
     subscribe_status_notification_listener(
         &app.state,

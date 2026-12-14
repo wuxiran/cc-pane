@@ -10,7 +10,7 @@ use super::*;
 /// 协作（report / directive 投递与补投）所需的共享状态。`Clone` 只克隆 `Arc`。
 #[derive(Clone)]
 pub(super) struct CollabCtx {
-    pub(super) terminal_backend: Arc<TerminalBackendState>,
+    pub(super) terminal_backend: Arc<dyn LaunchSessionBackend>,
     pub(super) session_state_machine: Arc<cc_panes_core::services::SessionStateMachine>,
     pub(super) task_binding_service: Arc<crate::services::TaskBindingService>,
     pub(super) pipe_event_service: Arc<PipeEventService>,
@@ -72,7 +72,11 @@ pub struct AppState {
     pub bridge_token: crate::services::OrchestratorToken,
     pub started_at: u64,
     pub local_terminal_service: Arc<TerminalService>,
-    pub terminal_backend: Arc<TerminalBackendState>,
+    /// 终端后端 + 建会话边界（docs/123 S6 第二片，复用 S5 的 `LaunchSessionBackend` 端口）：
+    /// 工具经 `backend()` / `backend_kind()` 现读当前后端（daemon 晚到接管立刻可见），
+    /// 建会话经 `create_session`。桌面实现是 `DesktopSessionBackend`
+    /// （`TerminalBackendState` + `TauriSessionCreator`），由组合根 `start()` 组装。
+    pub terminal_backend: Arc<dyn LaunchSessionBackend>,
     /// launch_task / runner 创建的会话也必须写出生凭证，否则 app 重启后被
     /// identity-mismatch 永久拦下（实测缺凭证会话里绝大多数是 launch_task 派发的 worker）。
     pub session_restore_service: Arc<SessionRestoreService>,
@@ -92,8 +96,8 @@ pub struct AppState {
     pub external_skill_registry: Arc<ExternalSkillRegistry>,
     pub launch_history_service: Arc<LaunchHistoryService>,
     pub history_watch_manager: Arc<cc_panes_core::services::HistoryWatchManager>,
-    pub notification_service: Arc<NotificationService>,
-    pub ccchan_service: Arc<CCChanService>,
+    // `NotificationService` / `CCChanService` 不在这里（docs/123 S6 第二片）：工具只经
+    // `notifier` / `ui` 端口用到它们，具体服务由组合根 `start()` 交给端口实现。
     pub settings_service: Arc<SettingsService>,
     pub plan_archive_service: Arc<crate::services::PlanArchiveService>,
     /// Runner Registry：项目运行实例 + 端口/PID 跟踪
@@ -109,8 +113,8 @@ pub struct AppState {
     pub(crate) notifier: Arc<dyn ports::OrchestratorNotifier>,
     /// 惰性服务解析器（阶段 2.3），替代原来的 `AppHandle::try_state`。
     pub(crate) late_services: ports::LateServices,
-    /// 建会话 + launch-history backfill 的 Tauri 边界（阶段 2.4）。
-    pub(super) session_creator: Arc<dyn SessionCreator>,
+    /// 宿主专属值（docs/123 S6 第二片）：桌面放 `ports::DesktopLateServices`，宿主无关代码不读。
+    pub(crate) host: cc_panes_orchestrator::host_ports::HostExtensions,
     /// 内置浏览器（`BrowserTabManager` + 原生 webview）的 Tauri 边界（阶段 2.5）。
     pub(super) browser_control: Arc<dyn BrowserControl>,
     pub app_paths: Arc<AppPaths>,
@@ -140,7 +144,7 @@ pub struct AppState {
 }
 
 pub(super) async fn backend_call_for_state<T, F>(
-    terminal_backend: Arc<TerminalBackendState>,
+    terminal_backend: Arc<dyn LaunchSessionBackend>,
     operation: F,
 ) -> std::result::Result<T, String>
 where

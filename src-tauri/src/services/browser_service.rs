@@ -18,7 +18,10 @@ pub use presentation::{
 };
 #[cfg(target_os = "macos")]
 mod macos;
-pub use computer_use::{BrowserDomSnapshot, BrowserElement, BrowserTabInfo, BrowserViewport};
+// DTO 在 cc-panes-orchestrator（docs/123 S6：`BrowserControl` 端口宿主无关）。
+pub use cc_panes_orchestrator::browser::{
+    BrowserDomSnapshot, BrowserElement, BrowserTabInfo, BrowserViewport,
+};
 
 pub const CDP_SPIKE_METHODS: [&str; 2] = ["Runtime.evaluate", "Page.captureScreenshot"];
 const MAX_WEBVIEW_LABEL_LEN: usize = 64;
