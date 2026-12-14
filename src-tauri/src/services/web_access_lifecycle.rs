@@ -19,6 +19,11 @@ const WEB_BIN_ENV: &str = "CCPANES_WEB_BIN";
 const WEB_CONTROL_TOKEN_ENV: &str = "CCPANES_WEB_CONTROL_TOKEN";
 /// 随附 web 服务继承的桌面租约身份（cc-panes-web `--app-instance-id` 的 env 形式）。
 const APP_INSTANCE_ID_ENV: &str = "CCPANES_APP_INSTANCE_ID";
+/// 随附 web 标记。桌面拉起的 web **一律**带上，与 daemon manifest 在不在无关。
+/// 目前 cc-panes-web 不读它：web 以 follower 打开 data.db（docs/123 S2b）推迟到 S10，
+/// 届时用它区分随附与独立部署（不能用 `CCPANES_APP_INSTANCE_ID`：那个只在 manifest 存在时才设）。
+/// 它只设在 web 子进程的 `Command` 上，不改桌面自身环境。
+const WEB_COMPANION_ENV: &str = "CCPANES_WEB_COMPANION";
 
 /// `stop()` 等待 web 进程优雅退出的上限，超时即强杀。
 /// 有界是硬要求：`stop()` 会在 UI 线程和退出路径上跑，不能无限阻塞。
@@ -162,28 +167,8 @@ impl WebAccessLifecycle {
         command.env(WEB_CONTROL_TOKEN_ENV, &control_token);
 
         let daemon_manifest = app_paths.runtime_dir().join("daemon-manifest.json");
-        let mut daemon_addr = None;
-        if daemon_manifest.exists() {
-            daemon_addr =
-                cc_panes_core::services::TerminalDaemonClient::from_manifest_path(&daemon_manifest)
-                    .ok()
-                    .map(|client| client.addr().to_string());
-            command.arg("--daemon-manifest").arg(daemon_manifest);
-            // 随附 web 服务与本桌面实例是同一安装：让它以本进程的租约身份访问 daemon，
-            // 否则手机/浏览器写入会被判成「另一个 CC-Panes 实例」，单实例下自己抢自己。
-            // 走环境变量而非 CLI 参数：旧版 cc-panes-web 不认识的变量会被忽略，不会启动失败。
-            // 子进程由 ProcessGuard 绑定在本进程生命周期内，不会带着旧身份活过宿主。
-            command.env(
-                APP_INSTANCE_ID_ENV,
-                cc_panes_core::services::app_instance_id(),
-            );
-        } else if daemon_expected {
-            warn!(
-                manifest = %daemon_manifest.display(),
-                "terminal daemon enabled in settings but manifest missing; \
-                 Web server will use an isolated session pool (sessions won't match desktop)"
-            );
-        }
+        let daemon_addr =
+            configure_companion_command(&mut command, &daemon_manifest, daemon_expected);
 
         // Unix：把子进程放进自己的进程组，之后可整组收；Windows：spawn 后再挂 Job。
         // macOS：由本 app 直接 spawn（进程组不影响 TCC 归属），它拉起的会话的隐私授权
@@ -599,9 +584,84 @@ fn web_binary_name() -> &'static str {
     }
 }
 
+/// 随附身份：companion 标记无条件设置；daemon manifest 在时再加上 daemon 地址与租约身份。
+/// 返回拉起时连的 daemon 地址（用于之后判断 daemon 是否换代）。
+fn configure_companion_command(
+    command: &mut std::process::Command,
+    daemon_manifest: &Path,
+    daemon_expected: bool,
+) -> Option<String> {
+    command.env(WEB_COMPANION_ENV, "1");
+    let mut daemon_addr = None;
+    if daemon_manifest.exists() {
+        daemon_addr =
+            cc_panes_core::services::TerminalDaemonClient::from_manifest_path(daemon_manifest)
+                .ok()
+                .map(|client| client.addr().to_string());
+        command.arg("--daemon-manifest").arg(daemon_manifest);
+        // 随附 web 服务与本桌面实例是同一安装：让它以本进程的租约身份访问 daemon，
+        // 否则手机/浏览器写入会被判成「另一个 CC-Panes 实例」，单实例下自己抢自己。
+        // 走环境变量而非 CLI 参数：旧版 cc-panes-web 不认识的变量会被忽略，不会启动失败。
+        // 子进程由 ProcessGuard 绑定在本进程生命周期内，不会带着旧身份活过宿主。
+        command.env(
+            APP_INSTANCE_ID_ENV,
+            cc_panes_core::services::app_instance_id(),
+        );
+    } else if daemon_expected {
+        warn!(
+            manifest = %daemon_manifest.display(),
+            "terminal daemon enabled in settings but manifest missing; \
+             Web server will use an isolated session pool (sessions won't match desktop)"
+        );
+    }
+    daemon_addr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env_of(command: &std::process::Command, key: &str) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    fn has_arg(command: &std::process::Command, arg: &str) -> bool {
+        command.get_args().any(|value| value == arg)
+    }
+
+    /// 没有 daemon manifest（会话共享关闭或 daemon 还没起来）时，随附 web 也必须带 companion
+    /// 标记（Codex S2 审阅第 1 条）；S10 起 web 据此以 follower 打开共享库。
+    #[test]
+    fn companion_marker_is_set_even_without_a_daemon_manifest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest = dir.path().join("daemon-manifest.json");
+        for daemon_expected in [false, true] {
+            let mut command = std::process::Command::new("cc-panes-web");
+            let addr = configure_companion_command(&mut command, &manifest, daemon_expected);
+            assert_eq!(addr, None);
+            assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+            assert_eq!(env_of(&command, APP_INSTANCE_ID_ENV), None);
+            assert!(!has_arg(&command, "--daemon-manifest"));
+        }
+    }
+
+    #[test]
+    fn companion_marker_and_lease_identity_are_set_with_a_daemon_manifest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest = dir.path().join("daemon-manifest.json");
+        std::fs::write(&manifest, "{}").expect("manifest");
+        let mut command = std::process::Command::new("cc-panes-web");
+        configure_companion_command(&mut command, &manifest, true);
+        assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+        assert_eq!(
+            env_of(&command, APP_INSTANCE_ID_ENV).as_deref(),
+            Some(cc_panes_core::services::app_instance_id())
+        );
+        assert!(has_arg(&command, "--daemon-manifest"));
+    }
 
     #[test]
     fn web_restarts_only_when_running_against_a_different_daemon() {
