@@ -444,6 +444,8 @@ pub(crate) struct LateServices {
     pub(crate) heavy_command_recorder: Late<crate::services::HeavyCommandRecorder>,
     pub(crate) session_index: Late<cc_panes_core::services::SessionIndexService>,
     pub(crate) mcp_hub: Late<cc_panes_core::services::McpHubService>,
+    /// 工作台（docs/118）：hook 喂 prompt / clear / transcript，MCP 读写任务。
+    pub(crate) workbench: Late<cc_panes_core::services::WorkbenchService>,
 }
 
 impl LateServices {
@@ -462,6 +464,7 @@ impl LateServices {
             heavy_command_recorder: Late::from_tauri(app),
             session_index: Late::from_tauri(app),
             mcp_hub: Late::from_tauri(app),
+            workbench: Late::from_tauri(app),
         }
     }
 }

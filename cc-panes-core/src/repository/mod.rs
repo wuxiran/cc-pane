@@ -16,6 +16,7 @@ mod task_binding_repo;
 mod task_queue_repository;
 mod todo_repo;
 mod usage_stats_repo;
+mod workbench_repo;
 mod workflow_repo;
 
 pub use ai_panel_repo::AiPanelRepository;
@@ -36,4 +37,5 @@ pub use task_binding_repo::TaskBindingRepository;
 pub use task_queue_repository::TaskQueueRepository;
 pub use todo_repo::TodoRepository;
 pub use usage_stats_repo::UsageStatsRepository;
+pub use workbench_repo::WorkbenchRepository;
 pub use workflow_repo::{ClaimedTask, WorkflowRepository};

@@ -12,6 +12,40 @@ pub(super) fn install_transition_listeners(
 ) {
     subscribe_status_notification_listener(state, turn_notify_registry, spawn.clone());
     subscribe_worker_report_flush_listener(state, spawn);
+    subscribe_workbench_listener(state);
+}
+
+/// 工作台（docs/118 §5/§6.1）：一轮结束 / 等输入 / 报错 / 退出时更新会话段，并按需刷新
+/// fallback 摘要。摘要要读会话记录尾部，放到独立线程，不占 hook 线程也不占 `spawn`
+/// （`spawn` 的派发次数被补投测试当作观测点）。工作台未托管（测试 / 极早期）时什么都不做。
+pub(super) fn subscribe_workbench_listener(state: &AppState) {
+    let workbench = state.late_services.workbench.clone();
+    state.session_state_machine.subscribe(Arc::new(
+        move |transition: &cc_panes_core::services::StateTransition| {
+            let Some(service) = workbench.get() else {
+                return;
+            };
+            let session_id = transition.pty_session_id.clone();
+            match service.note_transition(&session_id, transition.from, transition.to) {
+                Ok(true) => {
+                    let spawned = std::thread::Builder::new()
+                        .name("workbench-digest".to_string())
+                        .spawn(move || {
+                            if let Err(error) = service.refresh_digest(&session_id, false) {
+                                tracing::debug!(%error, session_id, "[workbench] digest refresh failed");
+                            }
+                        });
+                    if let Err(error) = spawned {
+                        tracing::debug!(%error, "[workbench] digest thread spawn failed");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, session_id, "[workbench] note transition failed");
+                }
+            }
+        },
+    ));
 }
 
 /// 长工具复查定时器的派发方式：生产是 `tauri::async_runtime::spawn`（listener 在 hook/PTY 线程

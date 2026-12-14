@@ -191,6 +191,7 @@ fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServ
         heavy_command_recorder: late!("heavy_command_recorder"),
         session_index: late!("session_index"),
         mcp_hub: late!("mcp_hub"),
+        workbench: late!("workbench"),
     }
 }
 

@@ -2933,6 +2933,118 @@
       "name": "wait_for_session"
     },
     {
+      "description": "在工作台建一张任务卡（只建不启动）。parent 只能是你自己当前所在的那张卡；限频。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "follows": {
+            "default": null,
+            "description": "紧接在哪个任务之后（接续）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "goal": {
+            "default": null,
+            "description": "一句话目标",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "default": null,
+            "description": "父任务 id（最多两层）。agent 只能填自己当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectPath": {
+            "default": null,
+            "description": "项目路径；不传 = 调用方会话的项目",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "任务标题",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "McpWorkbenchCreateParams",
+        "type": "object"
+      },
+      "name": "workbench_create_task"
+    },
+    {
+      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "taskId": {
+            "default": null,
+            "description": "任务 id；不传 = 调用方会话当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchGetParams",
+        "type": "object"
+      },
+      "name": "workbench_get_task"
+    },
+    {
+      "description": "工作台任务表（docs/118）：每件事的状态（needs_you/running/parked）、在等你什么、停在哪。默认 brief、不含归档。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "detail": {
+            "default": null,
+            "description": "brief（默认：标题 / 状态 / 需要你 / 现在）| full（完整 task-thread/1）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeArchived": {
+            "default": false,
+            "description": "带上已归档的任务（默认不带）",
+            "type": "boolean"
+          },
+          "states": {
+            "default": null,
+            "description": "只看这些状态：needs_you | running | parked | done | archived",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workspace": {
+            "default": null,
+            "description": "只看这个工作空间",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchListParams",
+        "type": "object"
+      },
+      "name": "workbench_list_tasks"
+    },
+    {
       "description": "向会话原样写入文本或控制键（不补回车）。发命令 / prompt 用 submit_to_session。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7839,6 +7951,118 @@
         "type": "object"
       },
       "name": "wait_for_session"
+    },
+    {
+      "description": "在工作台建一张任务卡（只建不启动）。parent 只能是你自己当前所在的那张卡；限频。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "follows": {
+            "default": null,
+            "description": "紧接在哪个任务之后（接续）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "goal": {
+            "default": null,
+            "description": "一句话目标",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "default": null,
+            "description": "父任务 id（最多两层）。agent 只能填自己当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectPath": {
+            "default": null,
+            "description": "项目路径；不传 = 调用方会话的项目",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "任务标题",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "McpWorkbenchCreateParams",
+        "type": "object"
+      },
+      "name": "workbench_create_task"
+    },
+    {
+      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "taskId": {
+            "default": null,
+            "description": "任务 id；不传 = 调用方会话当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchGetParams",
+        "type": "object"
+      },
+      "name": "workbench_get_task"
+    },
+    {
+      "description": "工作台任务表（docs/118）：每件事的状态（needs_you/running/parked）、在等你什么、停在哪。默认 brief、不含归档。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "detail": {
+            "default": null,
+            "description": "brief（默认：标题 / 状态 / 需要你 / 现在）| full（完整 task-thread/1）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeArchived": {
+            "default": false,
+            "description": "带上已归档的任务（默认不带）",
+            "type": "boolean"
+          },
+          "states": {
+            "default": null,
+            "description": "只看这些状态：needs_you | running | parked | done | archived",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workspace": {
+            "default": null,
+            "description": "只看这个工作空间",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchListParams",
+        "type": "object"
+      },
+      "name": "workbench_list_tasks"
     },
     {
       "description": "向会话原样写入文本或控制键（不补回车）。发命令 / prompt 用 submit_to_session。",

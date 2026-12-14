@@ -1455,6 +1455,10 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "create_workflow",
     "approve_stage",
     "get_workflow_status",
+    // 工作台（docs/118、docs/119 §4）：所有会话可读自己的卡、建子任务
+    "workbench_list_tasks",
+    "workbench_get_task",
+    "workbench_create_task",
     "create_todo",
     "update_todo",
     "query_todos",

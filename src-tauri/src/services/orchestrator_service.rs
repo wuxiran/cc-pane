@@ -176,6 +176,8 @@ use launch_profile_tools::*;
 use launch_runtime::*;
 pub use lifecycle::*;
 use ports::events;
+#[path = "orchestrator_service/workbench_tools.rs"]
+mod workbench_tools;
 #[path = "orchestrator_service/workflow_tools.rs"]
 mod workflow_tools;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
@@ -721,6 +723,7 @@ impl McpToolHandler {
             + Self::session_io_tool_router()
             + Self::binding_tool_router()
             + Self::plan_tool_router()
+            + Self::workbench_tool_router()
     }
 }
 

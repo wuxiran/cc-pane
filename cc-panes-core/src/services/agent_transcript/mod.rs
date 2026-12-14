@@ -4,6 +4,9 @@
 mod claude_codex;
 mod grok;
 
+/// 逐行解码器：工作台 fallback 摘要只读记录尾部，直接按行解码（docs/118 §6.4）。
+pub use claude_codex::{decode_claude_line, decode_codex_line};
+
 pub use grok::{
     decode_grok_transcript_line, encode_uri_component, find_grok_chat_history_by_session_id,
     is_safe_grok_session_id, read_grok_transcript_messages, resolve_grok_chat_history_path_sync,

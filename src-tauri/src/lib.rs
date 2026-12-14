@@ -705,6 +705,11 @@ use commands::{
     write_terminal,
 };
 use commands::{approve_workflow_stage, list_workflows};
+use commands::{
+    workbench_attach_session, workbench_create_task, workbench_delete_task, workbench_get_task,
+    workbench_list_tasks, workbench_mark_seen, workbench_merge_tasks, workbench_refresh_digest,
+    workbench_update_task,
+};
 use repository::{
     Database, HistoryRepository, PlanRepository, ProjectRepository, SessionIndexRepository,
     SpecRepository, TaskBindingRepository, TaskQueueRepository, TodoRepository,
@@ -2140,6 +2145,28 @@ pub fn run() {
         ),
     );
     terminal_backend_state.set_remote_router(remote_session_router.clone());
+    // 工作台（docs/118）：会话上下文查 launch_history + TaskBinding，实时状态走终端后端
+    // （daemon 模式下状态在 daemon 地址空间，必须经 backend 取，不能读本进程 TerminalService）。
+    let workbench_service = {
+        let status_backend = terminal_backend_state.clone();
+        let statuses: cc_panes_core::services::workbench::StatusSource =
+            Arc::new(move || match status_backend.backend().get_all_status() {
+                Ok(statuses) => statuses,
+                Err(error) => {
+                    debug!("[workbench] live status unavailable: {error}");
+                    Vec::new()
+                }
+            });
+        let env = Arc::new(cc_panes_core::services::StandardWorkbenchEnvironment::new(
+            launch_history_service.clone(),
+            task_binding_service.clone(),
+            statuses,
+        ));
+        Arc::new(cc_panes_core::services::WorkbenchService::new(
+            cc_panes_core::repository::WorkbenchRepository::new(db.clone()),
+            env,
+        ))
+    };
     // 与 cc-panes-web 进程共用同一份 device-tokens.json（配对码由本进程生成、由 web 兑换）。
     let device_token_service = Arc::new(cc_panes_core::services::DeviceTokenService::in_data_dir(
         app_paths.data_dir(),
@@ -2295,6 +2322,7 @@ pub fn run() {
         .manage(ccchan_service)
         .manage(todo_service)
         .manage(task_binding_service)
+        .manage(workbench_service)
         .manage(workflow_service)
         .manage(task_verification_service)
         .manage(fork_review_service)
@@ -2806,6 +2834,8 @@ pub fn run() {
                 term_svc.set_emitter(tauri_emitter.clone());
                 let tb_svc = app.state::<Arc<TaskBindingService>>();
                 tb_svc.set_emitter(tauri_emitter.clone());
+                app.state::<Arc<cc_panes_core::services::WorkbenchService>>()
+                    .set_emitter(tauri_emitter.clone());
                 app.manage(Arc::new(PiRpcEventBridge::new(
                     app_handle.clone(),
                     app.state::<Arc<PiRpcService>>().inner().clone(),
@@ -3919,6 +3949,16 @@ pub fn run() {
             open_macos_full_disk_access_settings,
             open_macos_accessibility_settings,
             request_macos_accessibility_access,
+            // 工作台命令（docs/118）
+            workbench_list_tasks,
+            workbench_get_task,
+            workbench_create_task,
+            workbench_update_task,
+            workbench_delete_task,
+            workbench_merge_tasks,
+            workbench_attach_session,
+            workbench_mark_seen,
+            workbench_refresh_digest,
             // Todo 命令
             create_todo,
             get_todo,
