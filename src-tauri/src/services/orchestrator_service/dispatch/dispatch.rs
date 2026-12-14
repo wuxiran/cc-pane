@@ -1,36 +1,11 @@
 //! 持久化派发（docs/121 1.14）：dispatch_task / run_durable_dispatch 工具、派发计划与
 //! TaskBinding 状态写入、派发信封辅助与 pipe 事件。
 use super::*;
-
-/// 解析 `launch_task` 的 `cliTool` 参数。
-///
-/// 准入白名单不再硬编码在这里——改查 adapter 自己声明的
-/// `supports_orchestrated_launch`（`cc-cli-adapters`）。语义与此前一致：
-/// 已验证编排链路的 CLI 放行，已注册但未验证的报「暂不支持」，未注册的报「未知」。
-/// `none` 不是可编排的 CLI，与未注册同样拒绝。
-pub(super) fn parse_launch_cli_tool(
-    registry: &CliToolRegistry,
-    cli_tool: Option<&str>,
-) -> std::result::Result<CliTool, String> {
-    let raw = cli_tool.unwrap_or("claude").trim();
-    let normalized = raw.to_ascii_lowercase();
-    let parsed = CliTool::from_id(&normalized).filter(|tool| *tool != CliTool::None);
-    let Some(tool) = parsed else {
-        return Err(format!("Unknown cliTool '{}'", raw));
-    };
-    let orchestrated = registry
-        .get(tool.as_id())
-        .map(|adapter| adapter.capabilities().supports_orchestrated_launch)
-        .unwrap_or(false);
-    if orchestrated {
-        Ok(tool)
-    } else {
-        Err(format!(
-            "CLI tool '{}' is not supported by launch_task yet; use direct terminal launch instead",
-            raw
-        ))
-    }
-}
+use cc_panes_core::services::session_launch::dispatch_running_status;
+#[cfg(test)]
+pub(super) use cc_panes_core::services::session_launch::{
+    dispatch_task_environment, parse_launch_cli_tool,
+};
 
 /// 信封里的 parentTabId：现场解析到的派发方 tab 优先，其次重派时沿用的旧值，
 /// 最后是父 TaskBinding 记录的 tab。
@@ -201,26 +176,6 @@ pub(super) fn emit_pipe_event(service: &PipeEventService, spec: PipeEventSpec) {
     service.emit(spec.into_request());
 }
 
-pub(super) fn dispatch_task_environment(
-    binding_id: Option<&str>,
-    dispatch_task_id: Option<&str>,
-) -> Option<HashMap<String, String>> {
-    let mut env = HashMap::new();
-    if let Some(binding_id) = binding_id.filter(|value| !value.trim().is_empty()) {
-        env.insert(
-            "CC_PANES_TASK_BINDING_ID".to_string(),
-            binding_id.to_string(),
-        );
-    }
-    if let Some(dispatch_task_id) = dispatch_task_id.filter(|value| !value.trim().is_empty()) {
-        env.insert(
-            "CC_PANES_DISPATCH_TASK_ID".to_string(),
-            dispatch_task_id.to_string(),
-        );
-    }
-    (!env.is_empty()).then_some(env)
-}
-
 pub(super) fn dispatch_envelope_from_binding(
     binding: &TaskBinding,
 ) -> std::result::Result<TaskDispatchEnvelope, String> {
@@ -314,10 +269,14 @@ impl McpToolHandler {
                 .resume_id
                 .as_deref()
                 .or(plan.envelope.fork_session_id.as_deref()),
-            &self.state,
+            &LaunchCtx::from(&self.state),
         )?;
         if let Some(fork_session_id) = plan.envelope.fork_session_id.as_deref() {
-            validate_fork_runtime(&self.state, fork_session_id, &runtime)?;
+            validate_fork_runtime(
+                &self.state.launch_history_service,
+                fork_session_id,
+                &runtime,
+            )?;
         }
         let launch_profile_id = resolve_orchestrator_launch_profile(
             &self.state.launch_profile_service,
@@ -467,46 +426,6 @@ impl McpToolHandler {
             },
         ) {
             warn!(binding_id, err = %error, "mcp::dispatch_task failed to mark TaskBinding failed");
-        }
-    }
-}
-
-/// Attach the PTY as soon as the launcher has created it.
-///
-/// `dispatch_task` performs a second, metadata-complete update after
-/// `launch_task` returns. This earlier update closes the window in which a
-/// very short-lived worker could emit `terminal-exit` while its durable
-/// binding still had no session id.
-pub(super) fn mark_dispatch_binding_started(
-    state: &AppState,
-    binding_id: &str,
-    session_id: &str,
-) -> std::result::Result<TaskBinding, String> {
-    let existing = state
-        .task_binding_service
-        .get(binding_id)
-        .map_err(|error| format!("查询任务派发绑定失败: {}", error))?
-        .ok_or_else(|| format!("TaskBinding '{}' 不存在", binding_id))?;
-    state
-        .task_binding_service
-        .update(
-            binding_id,
-            UpdateTaskBindingRequest {
-                session_id: Some(session_id.to_string()),
-                status: dispatch_running_status(existing.status),
-                ..Default::default()
-            },
-        )
-        .map_err(|error| format!("提前回填任务派发会话失败: {}", error))
-}
-
-fn dispatch_running_status(status: TaskBindingStatus) -> Option<TaskBindingStatus> {
-    match status {
-        // A terminal lifecycle event may have won the race with the response
-        // path. Never resurrect a durable terminal outcome.
-        TaskBindingStatus::Completed | TaskBindingStatus::Failed => None,
-        TaskBindingStatus::Pending | TaskBindingStatus::Running | TaskBindingStatus::Waiting => {
-            Some(TaskBindingStatus::Running)
         }
     }
 }

@@ -407,7 +407,7 @@ pub(super) async fn start_runner_coordinator(
         None,
         Some(profile.runtime_kind.as_str()),
         None,
-        app_state,
+        &LaunchCtx::from(app_state),
     )?;
 
     let terminal = AppRunnerTerminal {

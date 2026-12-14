@@ -43,6 +43,25 @@ impl CollabCtx {
     }
 }
 
+/// 启动管线（`LaunchService`、运行时解析）的共享服务，全部取 `AppState` 那一份。
+impl From<&AppState> for LaunchCtx {
+    fn from(state: &AppState) -> Self {
+        Self {
+            project_service: state.project_service.clone(),
+            workspace_service: state.workspace_service.clone(),
+            launch_history_service: state.launch_history_service.clone(),
+            launch_profile_service: state.launch_profile_service.clone(),
+            settings_service: state.settings_service.clone(),
+            ssh_machine_service: state.ssh_machine_service.clone(),
+            session_restore_service: state.session_restore_service.clone(),
+            task_binding_service: state.task_binding_service.clone(),
+            history_watch_manager: state.history_watch_manager.clone(),
+            cli_registry: state.local_terminal_service.cli_registry().clone(),
+            tasks: state.tasks.clone(),
+        }
+    }
+}
+
 /// axum 路由共享状态
 #[derive(Clone)]
 pub struct AppState {
