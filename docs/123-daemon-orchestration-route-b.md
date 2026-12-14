@@ -1460,7 +1460,7 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 
 **问题**（上节 Codex 复审）：`deadlineMs` 是写出时的剩余预算。剩 100 ms 的 `uiCall` 已经序列化，随后 socket 写或桌面读卡住 3 s。daemon 在超时后向调用方报 `UI_CALL_TIMEOUT`、发 `uiCancel`；桌面之后先收到 `uiCall`，以新的 100 ms 预算执行，再收到 `uiCancel` 时工具可能已经做完了。相对期限解决了时钟偏差，但解决不了传输延迟：只要「开始执行」是桌面单方面决定的，daemon 就无法保证「报了超时 = 没执行」。
 
-**保证**：daemon 一旦向调用方报告超时（`UI_CALL_TIMEOUT`）或撤销（调用方取消），桌面就永远不会开始执行该调用。已经开始执行的调用另有自己的有界期限，超时报 `UI_CALL_EXECUTION_TIMEOUT`，类型上与「确定没执行」分开。
+**保证**：daemon 一旦向调用方报告**放行前**的超时（`UI_CALL_TIMEOUT`）或放行前的撤销（调用方在 `uiGo` 决定之前取消），桌面就永远不会开始执行该调用。放行（daemon 已决定发 `uiGo`）之后的取消是尽力而为：即使 `uiGo` 还在队列里，桌面仍可能执行，调用方收到的类型是「可能已执行」（见 `ui_provider_handshake_tests.rs` 的放行后取消用例）。已经开始执行的调用另有自己的有界期限，超时报 `UI_CALL_EXECUTION_TIMEOUT`，类型上与「确定没执行」分开。
 
 **设计：执行握手**（能力 `ui_call_handshake_v1`）
 
