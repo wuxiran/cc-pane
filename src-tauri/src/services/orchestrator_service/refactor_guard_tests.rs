@@ -13,14 +13,11 @@
 //!   （AppState::for_test 落地后、步骤 1.10 之前）补上。
 //! - 源码扫描辅助 [`orchestrator_production_source`]：只收集从 orchestrator_service.rs
 //!   经模块声明可达的文件，剔除注释与所有 `#[cfg(test)]` 项后拼接，函数搬到哪个文件都能找到。
-//!   扫描器见 `refactor_guard_scan.rs`（自带单元测试）。
+//!   扫描器见 `cc_panes_orchestrator::guard_scan`（自带单元测试）。
 use super::*;
 use std::path::Path;
 
-#[path = "refactor_guard_scan.rs"]
-mod scan;
-#[path = "refactor_guard_scan_tests.rs"]
-mod scan_tests;
+use cc_panes_orchestrator::guard_scan as scan;
 
 const GOLDEN_RELATIVE_PATH: &str =
     "src/services/orchestrator_service/testdata/mcp_tool_catalog.golden.json";
@@ -37,10 +34,29 @@ fn orchestrator_modules() -> Vec<scan::ScannedModule> {
     scan::scan_module_tree(&manifest_dir().join("src/services/orchestrator_service.rs"))
 }
 
-/// 可达文件的生产代码（无注释、无 `#[cfg(test)]` 项），按声明顺序拼接。
+/// docs/123 S6：宿主无关的编排代码搬进 `cc-panes-orchestrator`。护栏同时看两棵树，
+/// 代码搬过去以后单一归属、工具声明、REST 清单与源码扫描都还看得见它。
+const ORCHESTRATOR_CRATE_ROOT_FILE: &str = "../cc-panes-orchestrator/src/lib.rs";
+
+/// 新 crate 里 `crate::X` 相对的就是 crate 根。
+const ORCHESTRATOR_CRATE_ROOT_MODULE: &[&str] = &[];
+
+/// `cc-panes-orchestrator` 模块树（从 `lib.rs` 出发）的生产代码视图。
+fn orchestrator_crate_modules() -> Vec<scan::ScannedModule> {
+    scan::scan_module_tree(&manifest_dir().join(ORCHESTRATOR_CRATE_ROOT_FILE))
+}
+
+/// 两棵树合起来：src-tauri 的 orchestrator_service 在前，新 crate 在后。
+fn all_orchestrator_modules() -> Vec<scan::ScannedModule> {
+    let mut modules = orchestrator_modules();
+    modules.extend(orchestrator_crate_modules());
+    modules
+}
+
+/// 可达文件的生产代码（无注释、无 `#[cfg(test)]` 项），按声明顺序拼接；含新 crate。
 pub(super) fn orchestrator_production_source() -> String {
     let mut combined = String::new();
-    for module in orchestrator_modules() {
+    for module in all_orchestrator_modules() {
         combined.push_str(&module.production);
         combined.push('\n');
     }
@@ -98,7 +114,31 @@ fn scanned_tree_covers_declared_modules_only() {
         !files.iter().any(|f| f.contains("refactor_guard")),
         "{files:?}"
     );
+    // 新 crate 的树也被扫到（S6 搬过去的参数、DTO 与转换），且生产视图里看得见。
+    let crate_files: Vec<String> = orchestrator_crate_modules()
+        .iter()
+        .map(|module| module.path.display().to_string().replace('\\', "/"))
+        .collect();
+    for expected in [
+        "cc-panes-orchestrator/src/lib.rs",
+        "cc-panes-orchestrator/src/mcp/params_session.rs",
+        "cc-panes-orchestrator/src/mcp/params_dispatch.rs",
+        "cc-panes-orchestrator/src/mcp/params_collaboration.rs",
+        "cc-panes-orchestrator/src/launch_spec.rs",
+        "cc-panes-orchestrator/src/transport/rest_launch.rs",
+        "cc-panes-orchestrator/src/auth.rs",
+    ] {
+        assert!(
+            crate_files.iter().any(|f| f.ends_with(expected)),
+            "{expected} 未被扫描: {crate_files:?}"
+        );
+    }
     let production = orchestrator_production_source();
+    assert!(
+        production.contains("pub struct McpLaunchTaskParams")
+            && production.contains("fn from_rest(req: LaunchTaskRequest) -> Self"),
+        "源码扫描必须覆盖 cc-panes-orchestrator"
+    );
     assert!(
         !production.contains("fn browser_instruction_line_switches_on_setting_and_ego")
             && !production.contains("mod browser_instruction_tests"),
@@ -157,7 +197,7 @@ fn defined_identifiers(modules: &[scan::ScannedModule]) -> std::collections::BTr
 /// 测试辅助（`#[cfg(test)]`）不算生产代码，不受此限。
 #[test]
 fn moved_queue_and_wait_logic_has_a_single_home_in_core() {
-    let modules = orchestrator_modules();
+    let modules = all_orchestrator_modules();
     let defined = defined_identifiers(&modules);
     // 自检：标识符收集确实看到了泛型函数与 impl 方法。
     for known in ["backend_call_for_state", "from_app_state", "CollabCtx"] {
@@ -483,7 +523,7 @@ fn sub_tool_routers_have_disjoint_names() {
 /// 每块声明的工具名唯一，且声明数 == 该子路由运行时工具数。
 #[test]
 fn tool_declarations_are_unique_within_each_router() {
-    let declared = scan::declared_tools(&orchestrator_modules());
+    let declared = scan::declared_tools(&all_orchestrator_modules());
     let runtime: Vec<(&str, usize)> = sub_tool_routers()
         .iter()
         .map(|(label, router)| (*label, router.list_all().len()))
@@ -570,13 +610,14 @@ const HUB_PATH_EXPR: &str = "cc_panes_core::services::mcp_hub::HUB_PATH";
 fn resolve_route_path(
     call: &scan::RouteCall,
     consts: &std::collections::BTreeMap<String, String>,
+    crate_root: &[&str],
 ) -> String {
     match &call.path {
         scan::PathArg::Literal(value) => value.clone(),
         scan::PathArg::Path(path) => {
             let text: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             let text = text.join("::");
-            match scan::qualify_path(&call.module_path, path, ROOT_MODULE_IN_CRATE) {
+            match scan::qualify_path(&call.module_path, path, crate_root) {
                 Ok(qualified) => consts
                     .get(&qualified.join("::"))
                     .cloned()
@@ -588,12 +629,16 @@ fn resolve_route_path(
     }
 }
 
-fn rest_inventory(source_modules: &[scan::ScannedModule]) -> (Vec<String>, Vec<String>) {
+/// 一棵模块树的 REST 清单；常量只在本树内解析（`crate::` 相对 `crate_root`）。
+fn rest_inventory_of(
+    source_modules: &[scan::ScannedModule],
+    crate_root: &[&str],
+) -> (Vec<String>, Vec<String>) {
     let consts = scan::string_consts(source_modules);
     let mut routes = Vec::new();
     let mut nested = Vec::new();
     for call in scan::route_calls(source_modules) {
-        let path = resolve_route_path(&call, &consts);
+        let path = resolve_route_path(&call, &consts, crate_root);
         if call.call == "route" {
             routes.push(format!("{} {path}", call.methods.join(",")));
         } else {
@@ -605,10 +650,24 @@ fn rest_inventory(source_modules: &[scan::ScannedModule]) -> (Vec<String>, Vec<S
     (routes, nested)
 }
 
+/// src-tauri 的 orchestrator_service 与 `cc-panes-orchestrator` 两棵树合起来的 REST 清单：
+/// 路由搬到新 crate 以后仍然算数，同一路由在两边各挂一次会出现两遍（清单里只有一遍）。
+fn rest_inventory() -> (Vec<String>, Vec<String>) {
+    let (mut routes, mut nested) = rest_inventory_of(&orchestrator_modules(), ROOT_MODULE_IN_CRATE);
+    let (crate_routes, crate_nested) = rest_inventory_of(
+        &orchestrator_crate_modules(),
+        ORCHESTRATOR_CRATE_ROOT_MODULE,
+    );
+    routes.extend(crate_routes);
+    nested.extend(crate_nested);
+    routes.sort();
+    nested.sort();
+    (routes, nested)
+}
+
 #[test]
 fn rest_path_and_method_inventory_matches_source() {
-    let modules = orchestrator_modules();
-    let (routes, nested) = rest_inventory(&modules);
+    let (routes, nested) = rest_inventory();
     let mut expected: Vec<String> = EXPECTED_REST_ROUTES.iter().map(|s| s.to_string()).collect();
     expected.sort();
     assert_eq!(
@@ -701,7 +760,7 @@ fn workflow_driver_lives_in_core_without_tauri() {
 /// `record_launching_task`、`is_project_registered` 这类桌面方法 / 包装不在名单里。
 #[test]
 fn launch_pipeline_has_a_single_home_in_core() {
-    let modules = orchestrator_modules();
+    let modules = all_orchestrator_modules();
     let defined = defined_identifiers(&modules);
     for known in [
         "DesktopSessionBackend",

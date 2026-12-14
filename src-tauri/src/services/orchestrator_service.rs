@@ -85,14 +85,8 @@ mod memory_todo_skill_tools;
 mod mesh_tools;
 #[path = "orchestrator_service/open_terminal_tab.rs"]
 mod open_terminal_tab;
-#[path = "orchestrator_service/mcp/params_collaboration.rs"]
-mod params_collaboration;
-#[path = "orchestrator_service/mcp/params_dispatch.rs"]
-mod params_dispatch;
-#[path = "orchestrator_service/mcp/params_session.rs"]
-mod params_session;
-#[path = "orchestrator_service/pending_approval.rs"]
-pub(crate) mod pending_approval;
+use cc_panes_orchestrator::mcp::{params_collaboration, params_dispatch, params_session};
+pub(crate) use cc_panes_orchestrator::pending_approval;
 #[path = "orchestrator_service/collaboration/plan_tools.rs"]
 mod plan_tools;
 #[path = "orchestrator_service/ports.rs"]

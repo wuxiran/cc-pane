@@ -13,18 +13,18 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 /// 一个可达源文件的生产代码视图。
-pub(super) struct ScannedModule {
-    pub(super) path: PathBuf,
+pub struct ScannedModule {
+    pub path: PathBuf,
     /// 相对根模块的模块路径（根为空）。
-    pub(super) module_path: Vec<String>,
+    pub module_path: Vec<String>,
     /// 去掉注释和 `#[cfg(test)]` 项后的源码（保留原排版，行尾空白已裁掉）。
-    pub(super) production: String,
+    pub production: String,
     /// `production` 的 AST。
-    pub(super) ast: syn::File,
+    pub ast: syn::File,
 }
 
 /// 从 `root` 出发扫描整棵模块树，按声明顺序（深度优先）返回。
-pub(super) fn scan_module_tree(root: &Path) -> Vec<ScannedModule> {
+pub fn scan_module_tree(root: &Path) -> Vec<ScannedModule> {
     let mut out = Vec::new();
     scan_file(root, Vec::new(), child_dir_of(root, false), &mut out);
     out
@@ -32,7 +32,7 @@ pub(super) fn scan_module_tree(root: &Path) -> Vec<ScannedModule> {
 
 /// 从 `root` 出发经模块声明可达的**全部**文件，含 `#[cfg(test)]` 模块载入的文件
 /// （只去注释、不剔测试项）。用来区分「测试专用文件」与「目录里没被声明的游离文件」。
-pub(super) fn declared_files(root: &Path) -> Vec<PathBuf> {
+pub fn declared_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk_declared(root, child_dir_of(root, false), &mut out);
     out
@@ -172,7 +172,7 @@ fn collect_mod_decls(
 // ============ 注释与测试项剔除 ============
 
 /// 去注释 + 剔除 `#[cfg(test)]` 项，返回可再次解析的生产源码。
-pub(super) fn production_source(source: &str) -> syn::Result<String> {
+pub fn production_source(source: &str) -> syn::Result<String> {
     let mut text = blank_comments(source).into_bytes();
     let ast = syn::parse_file(std::str::from_utf8(&text).expect("utf8"))?;
     let mut ranges = Vec::new();
@@ -205,7 +205,7 @@ fn is_ident_byte(byte: u8) -> bool {
 
 /// 字节偏移不变地抹掉 `//` 行注释与（可嵌套的）`/* */` 块注释；
 /// 跳过字符串、原始字符串、字符字面量，区分字符字面量与生命周期。
-pub(super) fn blank_comments(source: &str) -> String {
+pub fn blank_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = bytes.to_vec();
     let len = bytes.len();
@@ -316,7 +316,7 @@ fn raw_string_prefix_ok(bytes: &[u8], i: usize) -> bool {
 }
 
 /// `#[cfg(test)]` 或 `#[cfg(all(.., test, ..))]`；`any`/`not` 不算测试专用。
-pub(super) fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+pub fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
     fn meta_is_test(meta: &syn::Meta) -> bool {
         match meta {
             syn::Meta::Path(path) => path.is_ident("test"),
@@ -404,7 +404,7 @@ fn collect_test_item_ranges(items: &[syn::Item], out: &mut Vec<std::ops::Range<u
 // ============ 字符串常量表 ============
 
 /// `模块路径::常量名` → 字符串值（只收 `const X: &str = "..."`，含内联子模块）。
-pub(super) fn string_consts(modules: &[ScannedModule]) -> BTreeMap<String, String> {
+pub fn string_consts(modules: &[ScannedModule]) -> BTreeMap<String, String> {
     fn walk(items: &[syn::Item], module_path: &[String], out: &mut BTreeMap<String, String>) {
         for item in items {
             match item {
@@ -440,7 +440,7 @@ pub(super) fn string_consts(modules: &[ScannedModule]) -> BTreeMap<String, Strin
 /// 把在 `in_module` 里出现的常量路径解析成相对根模块的全限定名。
 /// 支持 `self::`、`super::`、`crate::<crate_root>::`、相对子模块路径和同模块裸名；
 /// `use` 导入的别名不解析（解析不了时返回原文，由调用方判失败）。
-pub(super) fn qualify_path(
+pub fn qualify_path(
     in_module: &[String],
     path: &syn::Path,
     crate_root: &[&str],
@@ -476,19 +476,19 @@ pub(super) fn qualify_path(
 // ============ REST 路由与 #[tool] 声明 ============
 
 /// `.route(..)` / `.nest_service(..)` 调用的第一个参数。
-pub(super) enum PathArg {
+pub enum PathArg {
     Literal(String),
     Path(syn::Path),
     Other(String),
 }
 
-pub(super) struct RouteCall {
-    pub(super) module_path: Vec<String>,
+pub struct RouteCall {
+    pub module_path: Vec<String>,
     /// `route` 或 `nest_service`。
-    pub(super) call: String,
-    pub(super) path: PathArg,
+    pub call: String,
+    pub path: PathArg,
     /// `route` 第二个参数里的 HTTP 方法（大写，按出现顺序）；无法识别记 `?`。
-    pub(super) methods: Vec<String>,
+    pub methods: Vec<String>,
 }
 
 const HTTP_METHODS: &[&str] = &[
@@ -524,7 +524,7 @@ fn http_methods(expr: &syn::Expr) -> Vec<String> {
 
 /// 所有可达生产代码里的 `.route(..)` / `.nest_service(..)` 调用（AST 级，跨行写法、
 /// 注释掉的调用、测试代码都正确处理）。
-pub(super) fn route_calls(modules: &[ScannedModule]) -> Vec<RouteCall> {
+pub fn route_calls(modules: &[ScannedModule]) -> Vec<RouteCall> {
     struct Collector<'a> {
         module_path: &'a [String],
         out: Vec<RouteCall>,
@@ -580,7 +580,7 @@ fn describe_expr(expr: &syn::Expr) -> String {
 
 /// 每个 `#[tool_router(router = X)]` impl 块里声明的工具名（`#[tool(name = "..")]` 优先，
 /// 否则函数名），按声明顺序；router 缺省名为 `tool_router`。
-pub(super) fn declared_tools(modules: &[ScannedModule]) -> BTreeMap<String, Vec<String>> {
+pub fn declared_tools(modules: &[ScannedModule]) -> BTreeMap<String, Vec<String>> {
     fn attr_string_arg(attr: &syn::Attribute, key: &str) -> Option<String> {
         let syn::Meta::List(_) = &attr.meta else {
             return None;
