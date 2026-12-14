@@ -455,8 +455,11 @@ async fn rest_hook_event_resolves_late_services_per_request() {
             None
         })
     };
-    let app =
-        AppState::for_test_with_late_services(Arc::new(DirectiveTestBackend::default()), late);
+    let app = AppState::for_test_with_late_services(
+        Arc::new(DirectiveTestBackend::default()),
+        late,
+        empty_desktop_late_services(),
+    );
     let router = rest_router(app.state.clone());
     assert!(log.lock().unwrap().is_empty());
 

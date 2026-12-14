@@ -41,9 +41,23 @@ const ORCHESTRATOR_CRATE_ROOT_FILE: &str = "../cc-panes-orchestrator/src/lib.rs"
 /// 新 crate 里 `crate::X` 相对的就是 crate 根。
 const ORCHESTRATOR_CRATE_ROOT_MODULE: &[&str] = &[];
 
-/// `cc-panes-orchestrator` 模块树（从 `lib.rs` 出发）的生产代码视图。
+/// 新 crate 里只在测试 / `guard-scan` feature 下编译的文件。`cfg(any(test, feature = ..))`
+/// 不被 `is_cfg_test` 剔除，按文件显式排除（与新 crate 的 `crate_guard_tests` 同口径）。
+const ORCHESTRATOR_CRATE_TEST_ONLY_FILES: &[&str] = &["guard_scan.rs"];
+
+fn is_orchestrator_crate_test_only(path: &std::path::Path) -> bool {
+    let crate_src = manifest_dir().join("../cc-panes-orchestrator/src");
+    ORCHESTRATOR_CRATE_TEST_ONLY_FILES.iter().any(|file| {
+        std::fs::canonicalize(crate_src.join(file)).ok() == std::fs::canonicalize(path).ok()
+    })
+}
+
+/// `cc-panes-orchestrator` 模块树（从 `lib.rs` 出发）的生产代码视图（不含测试专用文件）。
 fn orchestrator_crate_modules() -> Vec<scan::ScannedModule> {
     scan::scan_module_tree(&manifest_dir().join(ORCHESTRATOR_CRATE_ROOT_FILE))
+        .into_iter()
+        .filter(|module| !is_orchestrator_crate_test_only(&module.path))
+        .collect()
 }
 
 /// 两棵树合起来：src-tauri 的 orchestrator_service 在前，新 crate 在后。
@@ -133,6 +147,20 @@ fn scanned_tree_covers_declared_modules_only() {
             "{expected} 未被扫描: {crate_files:?}"
         );
     }
+    // 扫描器本身（`cfg(any(test, feature = "guard-scan"))`）不在生产视图里，
+    // 但它确实在新 crate 的模块树上（否则排除是空操作）。
+    assert!(
+        !crate_files
+            .iter()
+            .any(|f| f.ends_with("cc-panes-orchestrator/src/guard_scan.rs")),
+        "guard_scan.rs 不该算生产代码: {crate_files:?}"
+    );
+    assert!(
+        scan::scan_module_tree(&manifest_dir().join(ORCHESTRATOR_CRATE_ROOT_FILE))
+            .iter()
+            .any(|module| is_orchestrator_crate_test_only(&module.path)),
+        "ORCHESTRATOR_CRATE_TEST_ONLY_FILES 过时：模块树里找不到 guard_scan.rs"
+    );
     let production = orchestrator_production_source();
     assert!(
         production.contains("pub struct McpLaunchTaskParams")
@@ -941,4 +969,135 @@ fn core_session_launch_production_is_free_of_desktop_dependencies() {
             file.display()
         );
     }
+}
+
+/// docs/123 S6 第二片：`AppState`、`LateServices`、`CollabCtx` 的字段类型里不得出现
+/// src-tauri / Tauri 专属类型——它们只能经端口 trait（`LaunchSessionBackend`、
+/// `host_ports::*`、`OrchestratorUi` …）或宿主无关类型到达工具与 handler。
+/// 只给桌面用的解析器在 `DesktopLateServices`（放在 `AppState.host` 类型表里）。
+///
+/// 规则（[`desktop_type_violations`]）：类型路径里任何一段
+/// - 以 `tauri` 开头（`tauri::WebviewWindow`、`tauri_plugin_*::..`）；
+/// - 以 `Tauri` 或 `Desktop` 开头（桌面端口实现：`TauriUi`、`TauriNotifier`、`TauriSessionCreator`、
+///   `TauriBrowserControl`、`DesktopSessionBackend`、`DesktopLaunchEnvironment`、
+///   `DesktopLateServices` …）；
+/// - 或在 [`APP_STATE_FORBIDDEN_TYPES`] 里（src-tauri 服务与经 `use` 引入的 Tauri 类型）。
+const APP_STATE_FORBIDDEN_TYPES: &[&str] = &[
+    "AppHandle",
+    "WebviewWindow",
+    "Webview",
+    "Window",
+    "TerminalBackendState",
+    "SessionCreator",
+    "NotificationService",
+    "CCChanService",
+    "BotService",
+    "AcpChatService",
+    "BotMeshService",
+    "NotifyPopupService",
+    "HeavyJobGateState",
+    "HeavyCommandRecorder",
+    "BrowserTabManager",
+];
+
+/// 一个字段类型里违规的路径段（空 = 合格）。
+fn desktop_type_violations(ty: &syn::Type) -> Vec<String> {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Idents(Vec<String>);
+    impl<'ast> Visit<'ast> for Idents {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            self.0.push(segment.ident.to_string());
+            syn::visit::visit_path_segment(self, segment);
+        }
+    }
+
+    let mut idents = Idents::default();
+    idents.visit_type(ty);
+    idents
+        .0
+        .into_iter()
+        .filter(|ident| {
+            ident.starts_with("tauri")
+                || ident.starts_with("Tauri")
+                || ident.starts_with("Desktop")
+                || APP_STATE_FORBIDDEN_TYPES.contains(&ident.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn desktop_type_rule_rejects_tauri_paths_and_desktop_adapters() {
+    let ty = |src: &str| syn::parse_str::<syn::Type>(src).expect(src);
+    for rejected in [
+        "Arc<tauri::WebviewWindow>",
+        "Arc<WebviewWindow>",
+        "tauri::AppHandle",
+        "Option<tauri_plugin_notification::NotificationBuilder>",
+        "Arc<DesktopSessionBackend>",
+        "Arc<DesktopLaunchEnvironment>",
+        "Arc<ports::TauriUi>",
+        "Arc<ports::TauriNotifier>",
+        "Arc<dyn Fn(&TauriBrowserControl) + Send>",
+        "ports::DesktopLateServices",
+        "Late<crate::services::BotMeshService>",
+        "Arc<TerminalBackendState>",
+        "HashMap<String, Arc<crate::services::HeavyJobGateState>>",
+    ] {
+        assert!(
+            !desktop_type_violations(&ty(rejected)).is_empty(),
+            "`{rejected}` 应被判违规"
+        );
+    }
+    for accepted in [
+        "Arc<dyn LaunchSessionBackend>",
+        "Arc<dyn ports::OrchestratorUi>",
+        "Late<dyn host_ports::TurnClock>",
+        "Late<cc_panes_core::services::WorkflowService>",
+        "cc_panes_orchestrator::host_ports::HostExtensions",
+        "Arc<TerminalService>",
+        "crate::services::OrchestratorToken",
+    ] {
+        assert_eq!(
+            desktop_type_violations(&ty(accepted)),
+            Vec::<String>::new(),
+            "`{accepted}` 是宿主无关类型"
+        );
+    }
+}
+
+#[test]
+fn app_state_holds_no_desktop_types() {
+    let mut checked = std::collections::BTreeSet::new();
+    for module in orchestrator_modules() {
+        for item in &module.ast.items {
+            let syn::Item::Struct(item) = item else {
+                continue;
+            };
+            let name = item.ident.to_string();
+            if !matches!(name.as_str(), "AppState" | "LateServices" | "CollabCtx") {
+                continue;
+            }
+            for field in &item.fields {
+                let violations = desktop_type_violations(&field.ty);
+                assert!(
+                    violations.is_empty(),
+                    "{name}.{} 的类型含 {violations:?}（{}）：桌面类型经端口 trait 进来",
+                    field
+                        .ident
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    module.path.display()
+                );
+            }
+            checked.insert(name);
+        }
+    }
+    assert_eq!(
+        checked.into_iter().collect::<Vec<_>>(),
+        ["AppState", "CollabCtx", "LateServices"],
+        "三个结构体都必须被扫到"
+    );
 }

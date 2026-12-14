@@ -144,8 +144,7 @@ async fn run_mcp_launch_task(
     creator: &Arc<RecordingSessionCreator>,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let mut state = app.state.clone();
-    state.session_creator = creator.clone();
+    let state = app.state_with_creator(creator.clone());
     let params: McpLaunchTaskParams = serde_json::from_value(params).expect("params");
     let output = McpToolHandler::new(state)
         .launch_task(Parameters(params), Extensions::default())

@@ -12,6 +12,7 @@
 //! （字段顺序按结构体声明；`serde_json::Value` 本就按键排序），同时让端口保持对象安全。
 use super::*;
 use crate::services::NotificationTriggerResult;
+use cc_panes_orchestrator::host_ports;
 
 /// 前端事件名（前端契约）。值与改造前散落在各处的字面量逐字节一致。
 pub(crate) mod events {
@@ -69,6 +70,10 @@ pub(crate) fn deliver_frontend_reply(
 
 /// 与 Tauri `emit(&payload)` 同序同文：先校验事件名（`EventName::new` 的规则与
 /// `IllegalEventName` 错误文本），再序列化（失败时为 `tauri::Error::Json` 的 `JSON error: …`）。
+///
+/// 错误文本按 tauri 2.11 `tauri::Error` 的 `#[error(..)]` 原样手写，不再借用 `tauri::Error`
+/// （docs/123 S6：端口宿主无关）；`ports_tests::emit_errors_match_tauri_text_and_order`
+/// 仍拿真实的 `tauri::Error` 文本比对，tauri 升级改了措辞会在那里失败。
 fn event_payload_json<S: Serialize + ?Sized>(
     event: &str,
     payload: &S,
@@ -77,9 +82,11 @@ fn event_payload_json<S: Serialize + ?Sized>(
         .chars()
         .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'));
     if !valid {
-        return Err(tauri::Error::IllegalEventName(event.to_string()).to_string());
+        return Err(format!(
+            "only alphanumeric, '-', '/', ':', '_' permitted for event names: {event:?}"
+        ));
     }
-    serde_json::to_string(payload).map_err(|error| tauri::Error::from(error).to_string())
+    serde_json::to_string(payload).map_err(|error| format!("JSON error: {error}"))
 }
 
 /// 编排器对前端的全部 UI 能力。实现必须线程安全：listener 闭包和多个 runtime 共用。
@@ -395,11 +402,11 @@ impl OrchestratorNotifier for TauriNotifier {
 /// 替代 `app_handle.try_state::<Arc<T>>()`：有些服务在 `setup` 期间甚至更晚才 manage，
 /// 编排器 `start()` 时可能还拿不到；一次性解析或缓存 `None` 都会改变初始化顺序下的行为。
 /// 拿不到时的回退（如 `McpHubService` 自建一份）仍由调用点在调用那一刻决定。
-pub(crate) struct Late<T: Send + Sync + 'static> {
+pub(crate) struct Late<T: ?Sized + Send + Sync + 'static> {
     resolve: Arc<dyn Fn() -> Option<Arc<T>> + Send + Sync>,
 }
 
-impl<T: Send + Sync + 'static> Clone for Late<T> {
+impl<T: ?Sized + Send + Sync + 'static> Clone for Late<T> {
     fn clone(&self) -> Self {
         Self {
             resolve: self.resolve.clone(),
@@ -407,13 +414,27 @@ impl<T: Send + Sync + 'static> Clone for Late<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> Late<T> {
+impl<T: ?Sized + Send + Sync + 'static> Late<T> {
     pub(crate) fn new(resolve: impl Fn() -> Option<Arc<T>> + Send + Sync + 'static) -> Self {
         Self {
             resolve: Arc::new(resolve),
         }
     }
 
+    pub(crate) fn get(&self) -> Option<Arc<T>> {
+        (self.resolve)()
+    }
+
+    /// 同一个解析器换个视图（如具体服务 → 端口 trait 对象）：每次 `get` 仍只现查一次，不缓存。
+    pub(crate) fn erased<U: ?Sized + Send + Sync + 'static>(
+        self,
+        erase: fn(Arc<T>) -> Arc<U>,
+    ) -> Late<U> {
+        Late::new(move || self.get().map(erase))
+    }
+}
+
+impl<T: Send + Sync + 'static> Late<T> {
     /// 从 Tauri 托管状态解析（`try_state::<Arc<T>>`），每次调用现查。
     pub(crate) fn from_tauri(app: &AppHandle) -> Self {
         let app = app.clone();
@@ -422,26 +443,26 @@ impl<T: Send + Sync + 'static> Late<T> {
                 .map(|shared| shared.inner().clone())
         })
     }
-
-    pub(crate) fn get(&self) -> Option<Arc<T>> {
-        (self.resolve)()
-    }
 }
 
-/// 编排器经 `try_state` 取用的全部服务（browser 的 `BrowserTabManager` 除外，归 2.5）。
+/// 编排器经 `try_state` 取用的、宿主无关代码会用到的服务（browser 的 `BrowserTabManager`
+/// 除外，归 2.5）：core 类型直接持有，src-tauri 的服务只经 `cc_panes_orchestrator::host_ports`
+/// 的窄 trait（docs/123 S6 第二片）。只给桌面工具 / 组合根用的见 [`DesktopLateServices`]。
 #[derive(Clone)]
 pub(crate) struct LateServices {
     pub(crate) workflow: Late<cc_panes_core::services::WorkflowService>,
-    pub(crate) bots: Late<crate::services::BotService>,
-    pub(crate) acp_chat: Late<crate::services::AcpChatService>,
-    pub(crate) bot_mesh: Late<crate::services::BotMeshService>,
+    /// 派发归属的 Bot 名（`BotService`）。
+    pub(crate) bot_names: Late<dyn host_ports::BotNameLookup>,
+    /// 派发归属的 Agent 对话标题（`AcpChatService`）。
+    pub(crate) acp_chat: Late<dyn host_ports::AgentChatTitles>,
     pub(crate) transfer: Late<cc_panes_core::services::TransferService>,
     pub(crate) device_tokens: Late<cc_panes_core::services::DeviceTokenService>,
     pub(crate) github_cli: Late<cc_panes_core::services::github_cli::GithubCliService>,
     pub(crate) cursor_bridge_hub: Late<CursorBridgeHub>,
-    pub(crate) notify_popup: Late<crate::services::NotifyPopupService>,
-    pub(crate) heavy_job_gate: Late<crate::services::HeavyJobGateState>,
-    pub(crate) heavy_command_recorder: Late<crate::services::HeavyCommandRecorder>,
+    /// 通知卡片的轮次计时（`NotifyPopupService`）。
+    pub(crate) notify_popup: Late<dyn host_ports::TurnClock>,
+    /// hook 热路径的重负载命令台账（`HeavyCommandRecorder`）。
+    pub(crate) heavy_command_recorder: Late<dyn host_ports::HookCommandRecorder>,
     pub(crate) session_index: Late<cc_panes_core::services::SessionIndexService>,
     pub(crate) mcp_hub: Late<cc_panes_core::services::McpHubService>,
     /// 工作台（docs/118）：hook 喂 prompt / clear / transcript，MCP 读写任务。
@@ -454,21 +475,91 @@ impl LateServices {
     pub(crate) fn from_tauri(app: &AppHandle) -> Self {
         Self {
             workflow: Late::from_tauri(app),
-            bots: Late::from_tauri(app),
-            acp_chat: Late::from_tauri(app),
-            bot_mesh: Late::from_tauri(app),
+            bot_names: Late::<crate::services::BotService>::from_tauri(app)
+                .erased(|bots| bots as Arc<dyn host_ports::BotNameLookup>),
+            acp_chat: Late::<crate::services::AcpChatService>::from_tauri(app)
+                .erased(|chats| chats as Arc<dyn host_ports::AgentChatTitles>),
             transfer: Late::from_tauri(app),
             device_tokens: Late::from_tauri(app),
             github_cli: Late::from_tauri(app),
             cursor_bridge_hub: Late::from_tauri(app),
-            notify_popup: Late::from_tauri(app),
-            heavy_job_gate: Late::from_tauri(app),
-            heavy_command_recorder: Late::from_tauri(app),
+            notify_popup: Late::<crate::services::NotifyPopupService>::from_tauri(app)
+                .erased(|popup| popup as Arc<dyn host_ports::TurnClock>),
+            heavy_command_recorder: Late::<crate::services::HeavyCommandRecorder>::from_tauri(app)
+                .erased(|recorder| recorder as Arc<dyn host_ports::HookCommandRecorder>),
             session_index: Late::from_tauri(app),
             mcp_hub: Late::from_tauri(app),
             workbench: Late::from_tauri(app),
             orchestration_lease: Late::from_tauri(app),
         }
+    }
+}
+
+/// 只给桌面工具（`create_bot` / `update_bot` / `get_bot`、`list_contacts` / `message_contact`）
+/// 与组合根（重负载门禁）用的 src-tauri 服务解析器（docs/123 S6 第二片）。不进 `LateServices`，
+/// 而是放进 `AppState.host`（[`host_ports::HostExtensions`]）由桌面代码自己取；解析时机与
+/// 原来相同（每次现查、不缓存）。
+#[derive(Clone)]
+pub(crate) struct DesktopLateServices {
+    pub(crate) bots: Late<crate::services::BotService>,
+    pub(crate) bot_mesh: Late<crate::services::BotMeshService>,
+    pub(crate) heavy_job_gate: Late<crate::services::HeavyJobGateState>,
+}
+
+impl DesktopLateServices {
+    pub(crate) fn from_tauri(app: &AppHandle) -> Self {
+        Self {
+            bots: Late::from_tauri(app),
+            bot_mesh: Late::from_tauri(app),
+            heavy_job_gate: Late::from_tauri(app),
+        }
+    }
+
+    /// 桌面工具取解析器：`AppState.host` 里没放（非桌面宿主）时为 `None`，按「服务未就绪」处理。
+    pub(crate) fn of(state: &AppState) -> Option<&Self> {
+        state.host.get::<Self>()
+    }
+}
+
+// ---- src-tauri 服务对窄端口的实现（只转发，不改语义）----
+
+impl host_ports::BotNameLookup for crate::services::BotService {
+    fn bot_name(&self, bot_id: &str) -> Option<String> {
+        crate::services::BotService::get(self, bot_id)
+            .ok()
+            .map(|bot| bot.name)
+    }
+}
+
+impl host_ports::AgentChatTitles for crate::services::AcpChatService {
+    fn chat_title<'a>(&'a self, chat_id: &'a str) -> host_ports::PortFuture<'a, Option<String>> {
+        Box::pin(crate::services::AcpChatService::chat_title(self, chat_id))
+    }
+}
+
+impl host_ports::TurnClock for crate::services::NotifyPopupService {
+    fn note_transition(&self, session_id: &str, from_continues_turn: bool, to_busy: bool) {
+        crate::services::NotifyPopupService::note_transition(
+            self,
+            session_id,
+            from_continues_turn,
+            to_busy,
+        );
+    }
+
+    fn forget_session(&self, session_id: &str) {
+        crate::services::NotifyPopupService::forget_session(self, session_id);
+    }
+}
+
+impl host_ports::HookCommandRecorder for crate::services::HeavyCommandRecorder {
+    fn record_hook_event(
+        &self,
+        session_id: &str,
+        event: &cc_cli_adapters::CcPaneEvent,
+        payload: &serde_json::Value,
+    ) {
+        crate::services::HeavyCommandRecorder::record_hook_event(self, session_id, event, payload);
     }
 }
 

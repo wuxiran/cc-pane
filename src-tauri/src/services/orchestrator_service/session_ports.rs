@@ -70,7 +70,8 @@ impl SessionCreator for TauriSessionCreator {
 
 // ---- 桌面端的启动端口实现（docs/121 3.3）----
 
-/// 桌面的建会话后端：`AppState` 的终端后端状态 + `SessionCreator`（Tauri 边界）。
+/// `AppState.terminal_backend` 的桌面实现：终端后端状态 + `SessionCreator`（Tauri 边界）。
+/// 由组合根 `start()` 组装一次；`backend()` / `backend_kind()` 每次现读 `TerminalBackendState`。
 #[derive(Clone)]
 pub(super) struct DesktopSessionBackend {
     terminal_backend: Arc<TerminalBackendState>,
@@ -86,13 +87,6 @@ impl DesktopSessionBackend {
             terminal_backend,
             session_creator,
         }
-    }
-
-    pub(super) fn from_app_state(state: &AppState) -> Self {
-        Self::new(
-            state.terminal_backend.clone(),
-            state.session_creator.clone(),
-        )
     }
 }
 
@@ -143,14 +137,14 @@ impl LaunchHistoryBackfill for CreatorBackfill<'_> {
 
 /// 桌面的 [`LaunchEnvironment`]：建会话后端 + `OrchestratorUi` 通告 + 测试构建里的步骤轨迹。
 pub(super) struct DesktopLaunchEnvironment {
-    sessions: DesktopSessionBackend,
+    sessions: Arc<dyn LaunchSessionBackend>,
     ui: Arc<dyn ports::OrchestratorUi>,
 }
 
 impl DesktopLaunchEnvironment {
     pub(super) fn from_app_state(state: &AppState) -> Self {
         Self {
-            sessions: DesktopSessionBackend::from_app_state(state),
+            sessions: state.terminal_backend.clone(),
             ui: state.ui.clone(),
         }
     }
@@ -194,8 +188,8 @@ impl LaunchEnvironment for DesktopLaunchEnvironment {
     }
 }
 
-// ---- 旧签名（`TerminalBackendState` + `SessionCreator`）的包装：open_terminal_tab 与
-// 2.4 特征测试照旧调用（只有测试用的放在 `#[cfg(test)]` 下）----
+// ---- 旧签名（`TerminalBackendState` + `SessionCreator`）的包装：只剩 2.4 特征测试调用
+// （open_terminal_tab 自 docs/123 S6 第二片起直接经 AppState 的端口调 `launch_session`）----
 
 #[cfg(test)]
 /// 见 [`launch_session_with_backfill_start`]。
@@ -251,6 +245,7 @@ pub(super) fn spawn_codex_launch_history_backfill_if_needed(
     )
 }
 
+#[cfg(test)]
 /// 见 [`launch_session`]。
 pub(super) async fn create_launch_session(
     terminal_backend: Arc<TerminalBackendState>,
@@ -1202,9 +1197,8 @@ mod tests {
         let state = Arc::new(TerminalBackendState::new(terminal));
         (
             super::super::runner_tools::AppRunnerTerminal {
-                backend: state.clone(),
+                backend: Arc::new(DesktopSessionBackend::new(state.clone(), creator)),
                 session_restore_service: restore,
-                session_creator: creator,
             },
             state,
         )

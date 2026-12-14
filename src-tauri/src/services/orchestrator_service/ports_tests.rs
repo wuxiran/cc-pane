@@ -102,6 +102,11 @@ fn emit_errors_match_tauri_text_and_order() {
     let illegal = "bad event!";
     let expected =
         r#"only alphanumeric, '-', '/', ':', '_' permitted for event names: "bad event!""#;
+    assert_eq!(
+        expected,
+        tauri::Error::IllegalEventName(illegal.to_string()).to_string(),
+        "手写的事件名错误文本必须与 tauri::Error 一致"
+    );
     assert_eq!(dyn_ui.emit(illegal, &bad), Err(expected.to_string()));
     assert_eq!(
         dyn_ui.emit_to(events::MAIN_WINDOW, illegal, &serde_json::Value::Null),

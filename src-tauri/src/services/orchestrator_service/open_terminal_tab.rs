@@ -3,7 +3,7 @@
 //! drive it with submit_to_session / get_session_output / wait_for_session / kill_session.
 //!
 //! Deliberately rides the launch_task pipeline (runtime resolution, birth anchors,
-//! create_launch_session + provenance, task status, launch history, parent session,
+//! launch_session + provenance, task status, launch history, parent session,
 //! `orchestrator-launch-task` event) instead of a parallel path. Only the CLI gate
 //! differs: launch_task / dispatch_task keep rejecting `none` via `parse_launch_cli_tool`;
 //! this tool never consults it because a plain shell is the whole point here.
@@ -200,7 +200,7 @@ impl ShellReadiness {
 /// its output has been non-empty and unchanged for `quiet` (daemon backends and ConPTY
 /// never surface DECSET 2004). An auth prompt as the last line never counts as ready.
 pub(super) async fn wait_for_shell_ready(
-    terminal_backend: Arc<TerminalBackendState>,
+    terminal_backend: Arc<dyn LaunchSessionBackend>,
     session_id: &str,
     timeout: std::time::Duration,
     quiet: std::time::Duration,
@@ -268,7 +268,7 @@ pub(super) async fn wait_for_shell_ready(
 /// Wait for the prompt, then submit with the same mechanism as submit_to_session.
 /// Returns whether the command went out and, if not, why.
 pub(super) async fn submit_command_when_ready(
-    terminal_backend: Arc<TerminalBackendState>,
+    terminal_backend: Arc<dyn LaunchSessionBackend>,
     session_id: &str,
     command: &str,
     timeout: std::time::Duration,
@@ -604,10 +604,9 @@ impl McpToolHandler {
             &runtime,
             &context,
         );
-        let session_id = match create_launch_session(
+        let session_id = match launch_session(
             self.state.terminal_backend.clone(),
             Some(self.state.session_restore_service.clone()),
-            self.state.session_creator.clone(),
             request,
             None,
             PASTE_READY_WAIT_TIMEOUT,

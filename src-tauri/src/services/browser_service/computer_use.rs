@@ -1,51 +1,6 @@
 use super::*;
 use serde_json::{json, Value};
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserViewport {
-    pub width: f64,
-    pub height: f64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserElement {
-    pub id: u32,
-    pub tag: String,
-    pub role: String,
-    pub name: String,
-    pub text: String,
-    pub disabled: bool,
-    pub editable: bool,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserDomSnapshot {
-    pub page_token: String,
-    pub document_id: String,
-    pub url: String,
-    pub title: String,
-    pub text: String,
-    pub elements: Vec<BrowserElement>,
-    pub truncated: bool,
-    pub viewport: BrowserViewport,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserTabInfo {
-    pub tab_id: String,
-    pub url: String,
-    pub title: String,
-    pub visible: bool,
-}
-
 impl BrowserTabManager {
     pub(super) fn automation(
         &self,

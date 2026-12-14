@@ -10,7 +10,7 @@
 ## 0. 结论摘要
 
 - **路线 B**：daemon 常驻，持有编排固定端口（release 47821 / dev 47822），作为 MCP、REST、hook 的唯一前门。桌面运行时通过 control WS 注册成 **UI 提供者**，daemon 只把 UI 类工具转发给它；桌面不在时，这类工具返回 `DESKTOP_NOT_RUNNING`，其余编排照常运行。
-- **盘点**：128 个 MCP 工具里，(a) daemon 原生 82、(b) 转发桌面 25、(c) 需先移植或搬迁 21。22 条 REST 路由加 8 个挂载点里，(a) 20、(b) 1、(c) 9（§2）。(a) 类全部依赖 daemon 能以 follower 身份打开 data.db（W2）。
+- **盘点**：131 个 MCP 工具里，(a) daemon 原生 85、(b) 转发桌面 25、(c) 需先移植或搬迁 21。22 条 REST 路由加 8 个挂载点里，(a) 20、(b) 1、(c) 9（§2）。(a) 类全部依赖 daemon 能以 follower 身份打开 data.db（W2）。
 - **「编排宿主」由三样东西一起定义**：DB 租约（W1）、端口、写者。三者必须属于同一个进程，切换顺序固定为**租约 → 排空 → 端口**。端口不能当互斥锁用（§3.3、§10）。
 - **桌面宿主路径不删**。它在整个兼容窗口里都是回退：旧 daemon、schema 超出 daemon 窗口、桌面比 daemon 新、开关关闭时，都由桌面驱动（§7）。
 - **3.3（`session_launch` + `LaunchEnvironment`）是 daemon 能派发的硬前置**（§6）。它排在 S5，必须先于 S9（daemon 派发）。
@@ -82,10 +82,10 @@
 - **(c) 需先移植或搬迁**：今天依赖 src-tauri 里的非 UI 实现（启动管线、通知、Tauri 绑定的服务），或者需要先定进程归属。
 
 依据有两个：
-- 工具目录 golden `OS/testdata/mcp_tool_catalog.golden.json`（`core` 78 个，`full` 128 个；`core` 是 `full` 的子集）；
+- 工具目录 golden `OS/testdata/mcp_tool_catalog.golden.json`（`core` 81 个，`full` 131 个；`core` 是 `full` 的子集。初版按 W0 基线 `ce79eb4d` 的 golden 写的 78 / 128 在当时是对的；工作台的 3 个工具是之后 `b1c2a909` 加的，S6 第二片按当前 golden 更新基线）；
 - REST 清单护栏 `EXPECTED_REST_ROUTES` / `EXPECTED_NESTED_PREFIXES`（`OS/refactor_guard_tests.rs:524–555`，断言在 `:604`）。
 
-工具位置用 `#[tool]` 修饰的 `async fn` 逐个核对过（全部 128 个都找到了）。
+工具位置用 `#[tool]` 修饰的 `async fn` 逐个核对过（全部 131 个都找到了）。
 
 今天所有 Tauri 依赖都经 `AppState`（`OS/context.rs:47–121`）上的 5 个端口字段访问：
 - `ui`（`:88`），实现是 `TauriUi`，`OS/ports.rs:207`；
@@ -98,9 +98,9 @@
 
 另外有一个**全局前提**：每次工具调用都会先写 `mcp_tool_call_stats_repo`（`OS/mcp/handler.rs:10–27`）。所以即使是最简单的 (a) 工具，也要求 daemon 能打开 data.db（W2）。
 
-### 2.2 MCP 工具（128）
+### 2.2 MCP 工具（131）
 
-#### (a) daemon 原生：82 个
+#### (a) daemon 原生：85 个
 
 | 依赖 | 工具（实现位置） |
 |---|---|
@@ -112,6 +112,7 @@
 | 工作空间、项目、启动档、MCP 配置（core；daemon 已有 Workspace / LaunchProfile / SharedMcp / Settings，`cc-panes-daemon/src/main.rs:340–351`） | `list_projects`（`OS/admin/workspace_tools.rs:205`）、`list_workspaces`（`:258`）、`get_workspace`（`:294`）、`create_workspace`（`:341`）、`add_project_to_workspace`（`:360`）、`set_workspace_archived`（`:383`）、`set_workspace_project_archived`（`:407`）、`update_workspace_path`（`:431`）、`scan_directory`（`:452`）、`list_launch_profiles`（`OS/admin/launch_profile_tools.rs:1059`）、`create_runtime_config`（`:1071`）、`delete_launch_profile`（`:1085`）、`bind_workspace_launch_profile`（`:1107`）、`list_cli_launcher_overrides`（`:1130`）、`set_cli_launcher_override`（`:1138`）、`clear_cli_launcher_override`（`:1152`）、`list_mcp_servers` / `get_mcp_server` / `upsert_mcp_server` / `remove_mcp_server`（`OS/admin/mcp_config_tools.rs:152/177/200/243`）、`get_shared_mcp_config`（`:271`）、`import_shared_mcp_from_claude`（`:417`） |
 | Runner（`RunnerService` 基于 data.db，但不建 PTY） | `list_runner_profiles` / `upsert_runner_profile` / `delete_runner_profile`（`OS/admin/runner_tools.rs:135/152/166`）、`plan_runner_launch`（`:179`）、`list_workspace_port_reservations`（`:208`）、`list_active_runners`（`:238`）、`list_port_conflicts`（`:255`）、`kill_runner_pid`（`:272`）、`stop_runner`（`:285`） |
 | 历史与会话档案（core，读 data.db 或 CLI 目录） | `list_launch_history`（`OS/session/history_tools.rs:47`）、`list_resume_sessions`（`:90`）、`list_claude_sessions`（`:269`）、`list_ai_panel_history`（`OS/ui/ai_panel.rs:867`，只读仓库） |
+| 工作台（`WorkbenchService`，core，data.db；docs/118） | `workbench_list_tasks`（`OS/workbench_tools.rs:187`）、`workbench_get_task`（`:239`）、`workbench_create_task`（`:295`；每个调用方 10 分钟内限 10 张，进程内表）。只有 `workbench_get_task` 经 UI 往返补齐 `sessions[].pane`，2 秒等不到就不填（契约允许为空），桌面不在时降级；list / create 不碰 UI |
 | 其他 core 服务 | `get_task_status`（`OS/dispatch/task_status.rs:39`；`taskId` 路径读的是进程内 `tasks` 表，由 launch 写入，`OS/session/launch.rs:61`，所以**必须与 launch 在同一进程**）、`get_workflow_status`（`OS/workflow_tools.rs:101`）、`check_ssh_machine`（`OS/ssh_machine_tools.rs:142`）、`list_ssh_machines`（`:134`）、`gh_pr_status` / `gh_pr_create` / `gh_ci_failed_logs` / `gh_ci_rerun` / `gh_issue_list` / `gh_issue_view`（`OS/github_tools.rs:271/277/289/295/301/307`；daemon 要自己构造 `GithubCliService`）、`send_to_phone`（`OS/session/io_tools.rs:288`；Transfer 和 DeviceToken 都在 core） |
 
 (a) 的注意事项：
@@ -201,9 +202,9 @@
 
 | | (a) | (b) | (c) | 合计 |
 |---|---|---|---|---|
-| MCP 工具（core 面 78） | 51 | 19 | 8 | 78 |
+| MCP 工具（core 面 81） | 54 | 19 | 8 | 81 |
 | MCP 工具（仅 full 面） | 31 | 6 | 13 | 50 |
-| **MCP 工具合计** | **82** | **25** | **21** | **128** |
+| **MCP 工具合计** | **85** | **25** | **21** | **131** |
 | REST 路由 | 17 | 1 | 4 | 22 |
 | 挂载点 | 3 | 0 | 5 | 8 |
 | **REST + 挂载合计** | **20** | **1** | **9** | **30** |
@@ -908,6 +909,79 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 - 扫描器在新 crate 里用 `cfg(any(test, feature = "guard-scan"))` 编译，`syn` / `proc-macro2` 是可选依赖。resolver 2 下 dev-dependency 打开的 feature 不进 src-tauri 的正常构建，但 `Cargo.lock` 里本 crate 的依赖列表会多出 `syn` / `proc-macro2`（无害，闭包护栏不受影响）。
 - `DesktopLaunchSpec` 这个名字现在在宿主无关的 crate 里，留到工具与 REST handler 搬完再改名，避免现在改调用点。
 - `pending_approval` 的可见性从 `pub(crate)` 放宽为 `pub`（跨 crate 必需），调用点没变。
+
+### 8.2 S6 记录（第二片）
+
+分支 `refactor/rb-s6b-appstate-ports`，基于 `dev/v0.13.10` @ `7c004c4f`（S1、S6 第一片、S7 已合入），收尾时合入 `08a2dc67`（S3）。**本片只改逻辑、不搬代码**：让 `AppState` 持有的每样东西都经端口 trait 或宿主无关类型到达 handler / 工具，下一片就能把 `McpToolHandler`、工具、REST handler、`build_router`、`mcp_auth_middleware`、`mcp/handler.rs` 纯搬移。行为不变；golden 与 `7c004c4f` 字节相同；REST 清单与单一归属护栏没放宽。
+
+门禁（`CARGO_TARGET_DIR` 独立）：`cargo clippy -p cc-panes -p cc-panes-core -p cc-panes-orchestrator -p cc-panes-daemon -- -D warnings` 干净；`--all-targets --keep-going` 在 `7c004c4f` 上是 0 error / 30 条 warning（按「文件 + 信息」去行号比），本片之后集合逐条相同；`cargo fmt --all --check`；测试数见下。
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 审阅修订 | `255ecb3f` | 第一片 Codex 审阅：①（should-fix）扫描器只剔 `cfg(test)` / `cfg(all(test, ..))`，`cfg(any(test, feature = "guard-scan"))` 的 `guard_scan.rs` 被当成生产代码扫——新 crate 护栏与 src-tauri 合并视图都按文件显式排除，并断言它不在生产视图、但确实在模块树上；②（nit）锁文件解析器自检里唯一通往 `tauri-runtime` 的路径改成经过两条带版本的依赖（`name ver (source)`、`name ver`） |
+| 事件名 | `f28a4584` | `event_payload_json` 不再借 `tauri::Error`：按 tauri 2.11 的 `#[error(..)]` 手写两条错误文本；`ports_tests` 仍拿真实 `tauri::Error` 的文本比对，升级改措辞会在那里失败 |
+| DTO | ★`03e006ea` | 纯搬移：`NotificationRequest` / `NotificationTriggerResult`（含 `From<McpTriggerNotificationParams>`）→ `cc_panes_orchestrator::notification`；`BrowserViewport` / `BrowserElement` / `BrowserDomSnapshot` / `BrowserTabInfo` → `cc_panes_orchestrator::browser`。serde 属性逐字未改；src-tauri 原路径 re-export。唯一的可见性变化：`NotificationTriggerResult::{sent, skipped}` 改 `pub`（跨 crate） |
+| 去字段 | `3927a96c` | `AppState` 去掉 `notification_service` / `ccchan_service`：没有工具读，`start()` 仍收这两个参数，直接交给 `TauriNotifier` / `TauriUi` |
+| 终端端口 | `84a7db6d` | `AppState.terminal_backend: Arc<TerminalBackendState>` + `session_creator: Arc<dyn SessionCreator>` 合成一个 `Arc<dyn LaunchSessionBackend>`（S5 的 core 端口，字段名不变）。桌面实现就是 S5 的 `DesktopSessionBackend`（`TerminalBackendState` + `TauriSessionCreator`），`start()` 组装一次；`backend()` / `backend_kind()` 仍每次现读 `TerminalBackendState`，daemon 晚到接管照样立即可见。`CollabCtx`、`backend_call_for_state`、`open_terminal_tab` 的就绪探测 / 发命令、`AppRunnerTerminal`（建会话改走端口）都收端口；`open_terminal_tab` 直接调 core `launch_session`，旧签名包装 `create_launch_session` 只剩测试用（`#[cfg(test)]`） |
+| 惰性服务 | `e90ee396` | `LateServices` 里 6 个 src-tauri 类型按用途拆开，见下 |
+| 护栏 | `e5ef1569` | `app_state_holds_no_desktop_types`，见下 |
+| 计数 | `e3565c5c` | §0 / §2 的基线更新为 131 / 81（第一片 Codex nit）：128 / 78 对 W0 基线 `ce79eb4d` 是对的，工作台的 `workbench_list_tasks` / `workbench_get_task` / `workbench_create_task` 是之后 `b1c2a909` 加的，现补进 §2.2 (a)，(a) 85、core 面 (a) 54。§8.2 第一片记录里的「128 个工具」是当时的原文，不改 |
+
+**成为端口的（宿主无关一侧都在 `cc-panes-orchestrator` 或 core，生产代码受新 crate 护栏约束）：**
+
+| `AppState` 里原来的东西 | 现在 | 桌面实现 |
+|---|---|---|
+| `terminal_backend: Arc<TerminalBackendState>`、`session_creator` | `terminal_backend: Arc<dyn LaunchSessionBackend>`（core `session_launch::ports`） | `DesktopSessionBackend` |
+| `late_services.bots`（工具侧只在派发归属里取 Bot 名） | `late_services.bot_names: Late<dyn host_ports::BotNameLookup>` | `BotService::get(id).name` |
+| `late_services.acp_chat` | `late_services.acp_chat: Late<dyn host_ports::AgentChatTitles>` | `AcpChatService::chat_title` |
+| `late_services.notify_popup` | `late_services.notify_popup: Late<dyn host_ports::TurnClock>` | `NotifyPopupService::{note_transition, forget_session}` |
+| `late_services.heavy_command_recorder` | `late_services.heavy_command_recorder: Late<dyn host_ports::HookCommandRecorder>` | `HeavyCommandRecorder::record_hook_event` |
+| `late_services.bots` / `.bot_mesh`（Bot / Mesh 工具，属 (c) C3，留在桌面）、`.heavy_job_gate`（只有组合根用） | 宿主侧 `ports::DesktopLateServices`，放在新字段 `AppState.host: host_ports::HostExtensions`（按 `TypeId` 存、构造后只读的类型表），桌面工具经 `DesktopLateServices::of(&state)` 取；没放（非桌面宿主）按「服务未就绪」回错，与解析器返回 `None` 同口径 | — |
+| `OrchestratorNotifier` / `BrowserControl` 的 DTO | 在新 crate（见上） | — |
+| `event_payload_json` 的 `tauri::Error` | 手写文本 | — |
+
+- `Late<T>` 放宽成 `T: ?Sized`，新增 `Late::erased(fn(Arc<T>) -> Arc<U>)`：同一个解析器换成 trait 对象视图，每次 `get` 仍只现查一次内层、不缓存，解析时机与原来逐次相同（`logging_late_services` / `logging_desktop_late_services` 两套记录器证明构造、克隆 `AppState` 都不解析，`build_router` 只解析 `mcp_hub` 一次）。
+- `build_router` 不再碰 `HeavyJobGateState`：`/api/heavy-jobs` 的子路由由 `start()` 构造好放进 `BridgeSubRouters.heavy_jobs`，挂载路径仍在 `build_router` 里（REST 清单护栏照旧看得到 `.nest_service("/api/heavy-jobs", ..)`）。`heavy_job_gate_or_passthrough` 改收解析器 + 令牌。
+- 新 crate 依赖 `cc-cli-adapters`（`HookCommandRecorder` 要 `CcPaneEvent`；它本来就在 core 的闭包里，闭包护栏不变）。
+
+**护栏 / 测试：**
+- src-tauri `app_state_holds_no_desktop_types`：按 AST 走 `AppState`、`LateServices`、`CollabCtx` 每个字段类型的路径段，三个结构体都必须被扫到。判定规则 `desktop_type_violations`（审阅后由精确名单改为规则）：任一段以 `tauri` 开头（`tauri::WebviewWindow`、`tauri_plugin_*`），或以 `Tauri` / `Desktop` 开头（`TauriUi`、`TauriNotifier`、`TauriSessionCreator`、`TauriBrowserControl`、`DesktopSessionBackend`、`DesktopLaunchEnvironment`、`DesktopLateServices` …），或在名单里（`AppHandle`、`WebviewWindow` / `Webview` / `Window`、`TerminalBackendState`、`SessionCreator`、`NotificationService`、`CCChanService`、`BotService`、`AcpChatService`、`BotMeshService`、`NotifyPopupService`、`HeavyJobGateState`、`HeavyCommandRecorder`、`BrowserTabManager`）。`desktop_type_rule_rejects_tauri_paths_and_desktop_adapters` 给规则配了 13 个反例与 7 个正例。
+- 新增：`Late::erased` 每次经内层现查、拿到托管的同一个对象；`AppState::for_test` 把 `DesktopLateServices` 放进 `host`，拿掉后 `get_bot` / `list_contacts` 回 `BOT_SERVICE_UNAVAILABLE` / `ACP_HOST_UNAVAILABLE`；`HostExtensions` 单测（新 crate）。审阅后补：晚注册正向用例 `desktop_bot_and_mesh_resolve_after_late_registration`（Bot 注册前「未就绪」，注册并保存后同一个 handler 的 `get_bot` 返回它；`BotMeshService::new` 要 `AppHandle`，单测造不出实例，Mesh 只锁「每次调用都经 `host` 里的解析器现查」）；`build_router_serves_heavy_jobs_acquire_with_auth_and_token_rotation`（经生产 `build_router` 打 `/api/heavy-jobs/acquire`：带令牌透传、无令牌 401、轮换后旧令牌 401 新令牌通过）。
+- 改写（断言不变）：换建会话边界的 5 处测试由 `state.session_creator = ..` 改为 `TestApp::state_with_creator(..)`（终端后端状态仍是同一份，指针断言改看 `TestApp::terminal`）；独立的就绪探测 / directive 夹具用 `test_session_backend(..)`；重负载门禁的回退测试直接给解析器。
+
+**变异检查**（每次只改一处，跑后还原），全部被杀死：
+
+| 变异 | 杀死它的测试 |
+|---|---|
+| 锁文件解析器对带 source 的依赖项把整串当包名 | `lock_parser_sees_transitive_and_versioned_entries`（旧 fixture 杀不死） |
+| 生产视图不再排除 `guard_scan.rs` | `production_source_is_free_of_desktop_dependencies` |
+| `AppState` 加一个 `#[cfg(any())]` 的 `Arc<TerminalBackendState>` 字段（编译期消失、扫描器看得见） | `app_state_holds_no_desktop_types` |
+| 同上，字段类型换成 `Arc<tauri::WebviewWindow>` / `Arc<DesktopSessionBackend>` / `Arc<ports::TauriUi>`（审阅指出旧名单漏掉，三种各一次） | `app_state_holds_no_desktop_types` |
+| 规则去掉 `tauri` 前缀 / `Tauri` 前缀 / `Desktop` 前缀（各一次） | `desktop_type_rule_rejects_tauri_paths_and_desktop_adapters` |
+
+**Codex 审阅（MERGEABLE，无 must-fix）后修订**：① should-fix：护栏的精确名单漏掉 `Arc<tauri::WebviewWindow>`、`Arc<DesktopSessionBackend>`、`Arc<ports::TauriUi>`，改为上面的规则并配反例；② nit：补 Bot / Mesh 晚注册正向用例；③ nit：经 `build_router` 测 `/api/heavy-jobs/acquire` 的鉴权与令牌轮换；④ nit：§2 的计数改写为「基线更新」（128 对 `ce79eb4d` 是对的，工作台工具来自 `b1c2a909`），并订正只有 `workbench_get_task` 走 2 秒 UI 补 pane。
+
+**测试数**（`7c004c4f` → 本片）：src-tauri lib 1207 → 1213（+3 端口 / 接线测试、+2 护栏；没有测试被删或迁走）；cc-panes-orchestrator 29 → 30（+1 `HostExtensions`）；cc-panes-daemon 133 通过（bin 测试，`--lib` 门禁不含它）；cc-panes-core 2602 通过 / 1 既知失败（`macos_privacy::spawned_child_inherits_our_responsibility`），集成测试 175，前后相同。没遇到 flaky。
+
+**还挡着纯搬移的东西**（都不含 Tauri 类型，属于「定义在 src-tauri 文件里」而不是「需要重新设计」）：
+1. **端口 trait 与 Tauri 实现同文件**：`ports.rs`（`OrchestratorUi` + `TauriUi`、`OrchestratorNotifier` + `TauriNotifier`、`Late` + `Late::from_tauri`、`LateServices::from_tauri`、`DesktopLateServices` 与 4 个窄端口的 src-tauri 实现）、`ui/browser_control.rs`（`BrowserControl` + `TauriBrowserControl`）、`session_ports.rs`（`SessionCreator` / `TauriSessionCreator` / `DesktopSessionBackend` / `DesktopLaunchEnvironment` 都留桌面）。下一片按文件拆：trait、`FrontendQuery` / `query_frontend` / `deliver_frontend_reply` / `events`、`Late`（不含 `from_tauri`，改成 src-tauri 的自由函数或扩展 trait）、`LateServices` 结构体进新 crate；Tauri 实现留下。
+2. **`AppState` 里定义在 src-tauri 的宿主无关类型**：`StartLocks`（`orchestrator_service.rs`）、`dispatch_retry::RetryGate`、`AiPanelRegistry`（`ui/ai_panel.rs`；AI 面板工具是 (b)，但注册表本身无 Tauri）、`ReportDeliveryLocks` / `DirectiveDeliveryLocks` 类型别名。随 `AppState` 一起搬。
+3. **(a) 代码引用的 src-tauri 小件**（都不碰 Tauri，纯搬移到 core 或新 crate）：`bot_service::BOT_CHAT_PREFIX`（`dispatch_attribution.rs`、`mesh_tools.rs`）、`session_prompt_service::{prompt_from_hook_payload, SESSION_LAST_PROMPT_EVENT}`（`rest_hooks.rs`、`ports::events`）、`TurnNotifyRegistry`（`start()` 交给状态 listener，做「本轮已富通知」去重）、`mcp_hub_handler::McpHubHandler`（`build_router` 的 `/mcp-hub`）、`bridge_auth::BridgeCredentials`（`bridge_credentials`，组合根用）。
+4. **`build_router` 还有一处要拆**：CORS 用 `local_origin::is_allowed_local_origin`，该文件其余部分有 Tauri 引用，要把这个纯函数单独抽出来。
+5. **`orchestrator_service.rs` 的 `use super::*` 星号导入**：工具文件经它拿到 `crate::services::*`、`crate::utils::*` 等；搬移时要换成显式 `use`（第一片的做法），工作量大但机械。
+
+**下一片的确切清单**（逻辑与搬移分开提交，golden / REST 清单 / `--color-moved` 照第一片做法核对）：
+1. 拆文件（逻辑不变）：`ports.rs` → 宿主无关部分 + `tauri_ports.rs`；`browser_control.rs` → trait + `tauri_browser_control.rs`；`Late::from_tauri` / `LateServices::from_tauri` / `DesktopLateServices::from_tauri` 改成 src-tauri 自由函数。
+2. 小件下沉：`BOT_CHAT_PREFIX`、`prompt_from_hook_payload` / `SESSION_LAST_PROMPT_EVENT`、`TurnNotifyRegistry`、`McpHubHandler`、`is_allowed_local_origin` 进 core（或新 crate），src-tauri 原路径 re-export。
+3. 纯搬移进新 crate：端口 trait、`events`、`FrontendQuery` 族、`Late` / `LateServices`、`AppState`、`CollabCtx`、`backend_call*`、`StartLocks`、`RetryGate`、`AiPanelRegistry`、两个 delivery-lock 别名。
+4. 纯搬移：`McpToolHandler`（`mcp/handler.rs`）+ (a) 工具 + REST handler + `build_router` / `BridgeSubRouters` + `mcp_auth_middleware`；(b) / (c) 工具（browser、files/panes、AI 面板、ccchan、`gh_pr_merge`、bot、mesh）改挂 `DesktopTools` 适配（第一片 §8.2 第 2 条的做法），Bot / Mesh 工具经 `DesktopLateServices::of` 不变。
+5. `refactor_guard_tests` 中只依赖源码的部分与 `app_state_holds_no_desktop_types` 随代码进新 crate；golden 测试跟 `McpToolHandler` 走，golden 文件 `git mv`。
+
+**拿不准的点：**
+- `AppState.host` 是类型表（`TypeId` → `Arc<dyn Any>`）：比给 `AppState` 加一个桌面专属字段更通用，但取值靠运行时类型，取不到时静默按「未就绪」处理。生产 `start()` 和 `for_test` 都放了 `DesktopLateServices`，新测试锁住「拿掉就回未就绪」。若下一片 `DesktopTools` 直接持有 `DesktopLateServices`，这个字段可以删掉。
+- `terminal_backend` 字段名没改（类型已是 `LaunchSessionBackend`），为了少碰 S4 正在改的派发文件；搬移时可以顺手改名 `sessions`。
+- 派发归属里的 Bot 名、Agent 对话标题原来就没有测试覆盖（测试里 `bots` / `acp_chat` 一直是未注册），本片的端口转发同样只靠类型检查与代码审阅。
+- `NotificationTriggerResult::{sent, skipped}` 现在是 `pub`，宿主无关代码理论上可以自造结果；目前只有 `NotificationService` 调用。
 
 ### 8.2 S1 记录（编排租约）
 

@@ -1136,6 +1136,7 @@ name = "cc-panes-orchestrator"
 version = "0.9.17"
 dependencies = [
  "axum",
+ "cc-cli-adapters",
  "cc-panes-core",
  "proc-macro2",
  "rmcp",
