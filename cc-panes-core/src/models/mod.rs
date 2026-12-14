@@ -49,6 +49,7 @@ pub mod terminal_recovery_dto;
 pub mod todo;
 pub mod transfer;
 pub mod usage_stats;
+pub mod workbench;
 pub mod workflow;
 mod workspace;
 pub mod workspace_snapshot;

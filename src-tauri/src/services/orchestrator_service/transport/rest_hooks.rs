@@ -273,6 +273,9 @@ pub(super) async fn handle_hook_event(
     if matches!(event, cc_cli_adapters::CcPaneEvent::PromptBefore) {
         record_live_prompt(&state, &req.pty_session_id, &req.payload);
     }
+    // 工作台（docs/118 §4/§7.8）：prompt 建任务 / 记轮次，`/clear` 切段。先于状态机，
+    // 这样跃迁 listener 看到的已经是归好组的会话。
+    feed_workbench(&state, &req.pty_session_id, &event, &req.payload);
 
     let (from, to) = state.session_state_machine.on_event(
         &req.pty_session_id,
@@ -298,6 +301,50 @@ pub(super) async fn handle_hook_event(
             "to": to,
         })),
     )
+}
+
+/// 工作台输入：hook 是唯一可信来源（不读终端文本）。失败只记日志，不影响 hook 主链路。
+fn feed_workbench(
+    state: &AppState,
+    pty_session_id: &str,
+    event: &cc_cli_adapters::CcPaneEvent,
+    payload: &serde_json::Value,
+) {
+    use cc_cli_adapters::CcPaneEvent;
+    let Some(workbench) = state.late_services.workbench.get() else {
+        return;
+    };
+    let result = match event {
+        CcPaneEvent::PromptBefore => {
+            let prompt = crate::services::prompt_from_hook_payload(payload);
+            workbench
+                .note_prompt(pty_session_id, prompt.as_deref())
+                .map(|_| ())
+        }
+        CcPaneEvent::SessionInit
+            if payload.get("source").and_then(serde_json::Value::as_str) == Some("clear") =>
+        {
+            workbench.note_session_cleared(pty_session_id).map(|_| ())
+        }
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        warn!(%error, pty_session_id, "[workbench] hook feed failed");
+    }
+    let tracks_transcript = matches!(
+        event,
+        CcPaneEvent::PromptBefore | CcPaneEvent::TurnEnd | CcPaneEvent::WaitingInput
+    );
+    if tracks_transcript {
+        if let Some(path) = payload
+            .get("transcript_path")
+            .and_then(serde_json::Value::as_str)
+        {
+            if let Err(error) = workbench.note_transcript_path(pty_session_id, path) {
+                warn!(%error, pty_session_id, "[workbench] transcript path update failed");
+            }
+        }
+    }
 }
 
 /// 用户刚提交的输入：落库（侧栏「最后提示」）并实时推给布局条气泡。

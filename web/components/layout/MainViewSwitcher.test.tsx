@@ -37,6 +37,11 @@ vi.mock("@/components/selfchat", () => ({
 }));
 vi.mock("@/components/home", () => ({
   HomeDashboard: () => <div data-testid="home-dashboard" />,
+  // 首页根：工作台 / 概览二选一，此处只验证 home 层挂载
+  HomeRoot: () => <div data-testid="home-dashboard" />,
+}));
+vi.mock("@/components/workbench/WorkbenchBackground", () => ({
+  default: () => null,
 }));
 vi.mock("@/components/providers", () => ({
   ProvidersPanel: () => <div data-testid="providers-panel" />,

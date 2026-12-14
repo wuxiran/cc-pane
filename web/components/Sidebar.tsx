@@ -11,6 +11,7 @@ import OrchestratorView from "@/components/sidebar/OrchestratorView";
 import FileBrowserView from "@/components/sidebar/FileBrowserView";
 import DevicesView from "@/components/devices/DevicesView";
 import BotContactsView from "@/components/bots/BotContactsView";
+import WorkbenchNeedsYouStrip from "@/components/workbench/WorkbenchNeedsYouStrip";
 import { usePanelResize } from "@/hooks/usePanelResize";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import {
@@ -74,6 +75,8 @@ export default function Sidebar({
     >
       {/* 侧边栏主体内容 */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+        {/* 「需要你」常驻条：不随侧栏视图切换消失（docs/118 §7.2） */}
+        <WorkbenchNeedsYouStrip onOpenTerminal={onOpenTerminal} />
         {/* 视图内容 — 条件渲染 */}
         {activeView === "explorer" && (
           <ExplorerView onOpenTerminal={onOpenTerminal} />

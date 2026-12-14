@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import packageJson from "../../../package.json";
-import { ArrowRight, Settings, SquareTerminal } from "lucide-react";
+import { ArrowRight, Network, Settings, SquareTerminal } from "lucide-react";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useDialogStore, useWorkspacesStore } from "@/stores";
 import { historyService, type LaunchRecord } from "@/services";
@@ -26,10 +26,13 @@ import type { OpenTerminalOptions } from "@/types";
 
 interface HomeDashboardProps {
   onOpenTerminal: (opts: OpenTerminalOptions) => void;
+  /** 回到首页工作台（概览是工作台旁的第二视图，docs/118 §7.1） */
+  onOpenWorkbench?: () => void;
 }
 
-export default function HomeDashboard({ onOpenTerminal }: HomeDashboardProps) {
+export default function HomeDashboard({ onOpenTerminal, onOpenWorkbench }: HomeDashboardProps) {
   const { t } = useTranslation("home");
+  const { t: wbT } = useTranslation("workbench");
   const setAppViewMode = useActivityBarStore((s) => s.setAppViewMode);
   const setSidebarVisible = useActivityBarStore((s) => s.setSidebarVisible);
   const workspaces = useWorkspacesStore((s) => s.workspaces);
@@ -125,6 +128,12 @@ export default function HomeDashboard({ onOpenTerminal }: HomeDashboardProps) {
             version={version}
             actions={
               <>
+                {onOpenWorkbench && (
+                  <Button variant="outline" size="sm" className="gap-1.5" onClick={onOpenWorkbench} data-testid="home-open-workbench">
+                    <Network aria-hidden="true" />
+                    {wbT("enterWorkbench")}
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" className="gap-1.5" onClick={handleNewTerminal} data-testid="home-new-terminal">
                   <SquareTerminal aria-hidden="true" />
                   {t("newTerminal")}

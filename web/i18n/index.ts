@@ -21,6 +21,7 @@ import zhCcchan from "./locales/zh-CN/ccchan.json";
 import zhSkillMarket from "./locales/zh-CN/skillMarket.json";
 import zhMobile from "./locales/zh-CN/mobile.json";
 import zhAgentRuntime from "./locales/zh-CN/agentRuntime.json";
+import zhWorkbench from "./locales/zh-CN/workbench.json";
 
 // en
 import enCommon from "./locales/en/common.json";
@@ -42,6 +43,7 @@ import enCcchan from "./locales/en/ccchan.json";
 import enSkillMarket from "./locales/en/skillMarket.json";
 import enMobile from "./locales/en/mobile.json";
 import enAgentRuntime from "./locales/en/agentRuntime.json";
+import enWorkbench from "./locales/en/workbench.json";
 
 export const defaultNS = "common";
 export const resources = {
@@ -65,6 +67,7 @@ export const resources = {
 	    skillMarket: zhSkillMarket,
     mobile: zhMobile,
     agentRuntime: zhAgentRuntime,
+    workbench: zhWorkbench,
     // Entry-point labels stay eager; panel copy loads with the corresponding lazy chunk.
     review: { title: "审阅更改" },
     browserTools: { title: "Computer Use" },
@@ -89,6 +92,7 @@ export const resources = {
 	    skillMarket: enSkillMarket,
     mobile: enMobile,
     agentRuntime: enAgentRuntime,
+    workbench: enWorkbench,
     review: { title: "Review changes" },
     browserTools: { title: "Computer Use" },
   },

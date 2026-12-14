@@ -1,0 +1,105 @@
+/**
+ * 「带我去」与「继续」（docs/118 §7.3）：跳到任务所在的布局与窗格；会话都关了就续上原会话。
+ * 只查找、不修改布局（docs/118 §8）。
+ */
+import i18n from "@/i18n";
+import { toast } from "@/components/ui/toast";
+import { focusNotificationSession } from "@/components/notifications/notificationActions";
+import { workbenchService } from "@/services/workbenchService";
+import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenchStore";
+import { resumableSession, targetSession } from "@/lib/workbench/threads";
+import type { OpenTerminalOptions } from "@/types";
+import type { TaskThread } from "@/types/workbench";
+
+export type OpenTerminal = (opts: OpenTerminalOptions) => void;
+
+export type TakeMeThereResult = "focused" | "resumed" | "unavailable";
+
+function reportError(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  toast.error(i18n.t("workbench:errors.actionFailed", { message }));
+}
+
+/** 标记看过（清「待验收」）。失败只记不弹，不打断跳转。 */
+export function markSeen(sessionId: string): void {
+  void workbenchService.markSeen(sessionId).catch(() => undefined);
+}
+
+/** 给 `openTerminal` 的 `onLaunchId`：把这次启动登记到卡上（10 分钟认领仍是兜底）。 */
+export function bindLaunchToTask(taskId: string): (launchId: string) => void {
+  return (launchId) => {
+    void workbenchService.expectLaunch(taskId, launchId).catch((error) => {
+      console.warn("[workbench] expect launch failed:", error);
+    });
+  };
+}
+
+/**
+ * 会话都关了：用最近一个可续接的会话 resume；没有就在原项目里用同一个 CLI 开新会话。
+ * 还没开始过的手建卡：先重开认领窗口，新会话提交第一句话时认领这张卡（而不是另建一张）。
+ */
+export async function continueTask(thread: TaskThread, openTerminal: OpenTerminal | undefined): Promise<TakeMeThereResult> {
+  if (!openTerminal) {
+    toast.error(i18n.t("workbench:errors.noLiveSession"));
+    return "unavailable";
+  }
+  const resumable = resumableSession(thread);
+  const last = thread.sessions[thread.sessions.length - 1];
+  const cliTool = resumable?.cli ?? last?.cli ?? thread.pendingCli ?? undefined;
+  if (thread.sessions.length === 0 && thread.pendingCli) {
+    const rearmed = await runWorkbenchAction(() => workbenchService.updateTask(thread.id, { pendingCli: thread.pendingCli! }));
+    if (!rearmed) return "unavailable";
+  }
+  openTerminal({
+    path: thread.project.path,
+    workspaceName: thread.project.workspace ?? undefined,
+    cliTool,
+    resumeId: resumable?.resumeId ?? undefined,
+    onLaunchId: bindLaunchToTask(thread.id),
+  });
+  useActivityBarStore.getState().setAppViewMode("panes");
+  return "resumed";
+}
+
+/** 带我去：聚焦任务正在用的窗格（跨布局 / 弹出窗口都能跳），并在那里显示回顾横幅。 */
+export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTerminal): Promise<TakeMeThereResult> {
+  const session = targetSession(thread);
+  if (session) {
+    try {
+      if (await focusNotificationSession(session.sessionId)) {
+        markSeen(session.sessionId);
+        useWorkbenchStore.getState().showRecap({
+          taskId: thread.id,
+          sessionId: session.sessionId,
+          title: thread.title,
+          stoppedAt: thread.digest?.stoppedAt ?? thread.progress.now ?? null,
+          question: thread.needsYou && !thread.needsYou.fromChild ? thread.needsYou.question || null : null,
+        });
+        return "focused";
+      }
+    } catch (error) {
+      reportError(error);
+      return "unavailable";
+    }
+  }
+  return continueTask(thread, openTerminal);
+}
+
+/** 打开首页工作台；给了任务就让画布飞到那张卡，给了视图就先切过去（例如切换图）。 */
+export function openWorkbench(taskId?: string, view?: WorkbenchFocusView): void {
+  const store = useWorkbenchStore.getState();
+  store.setHomeMode("workbench");
+  if (taskId) store.requestFocus(taskId, view);
+  useActivityBarStore.getState().setAppViewMode("home");
+}
+
+/** 统一的错误提示包装：工作台里的写操作失败都走它。 */
+export async function runWorkbenchAction<T>(action: () => Promise<T>): Promise<T | null> {
+  try {
+    return await action();
+  } catch (error) {
+    reportError(error);
+    return null;
+  }
+}

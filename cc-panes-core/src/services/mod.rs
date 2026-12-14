@@ -129,6 +129,7 @@ pub mod usage_activity;
 pub mod usage_stats_service;
 mod user_skill_service;
 mod wallpaper_service;
+pub mod workbench;
 pub mod workflow_driver;
 pub mod workflow_engine;
 mod workflow_service;
@@ -286,6 +287,10 @@ pub use user_skill_service::{
     USER_SKILL_METADATA_FILE,
 };
 pub use wallpaper_service::{WallpaperFileInfo, WallpaperService};
+pub use workbench::{
+    BindingContext, SessionContext, SessionHistory, StandardWorkbenchEnvironment,
+    WorkbenchEnvironment, WorkbenchService,
+};
 pub use workflow_service::{
     claim_age, claim_recovery, observe_binding, AdvanceOutcome, ClaimAge, ClaimRecovery,
     DispatchJob, RecoveryMode, RecoveryReport, WorkflowService, CLAIM_CLOCK_SKEW, STALE_CLAIM_AGE,

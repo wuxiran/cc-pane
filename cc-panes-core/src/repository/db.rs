@@ -1384,6 +1384,86 @@ const MIGRATIONS: &[Migration] = &[
              WHERE status = 'claimed' AND claimed_at IS NULL;
         ",
     },
+    Migration {
+        version: 52,
+        description: "workbench: tasks, task sessions (segments), timeline events, digests",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS workbench_tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                title_locked INTEGER NOT NULL DEFAULT 0,
+                title_placeholder INTEGER NOT NULL DEFAULT 0,
+                goal TEXT,
+                project_path TEXT NOT NULL,
+                workspace_name TEXT,
+                lifecycle TEXT NOT NULL DEFAULT 'active',
+                snooze_until TEXT,
+                todo_id TEXT,
+                parent_id TEXT,
+                follows_id TEXT,
+                split_json TEXT,
+                origin TEXT NOT NULL DEFAULT 'auto',
+                pending_cli TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_touched_at TEXT NOT NULL,
+                done_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_workbench_tasks_lifecycle ON workbench_tasks(lifecycle);
+            CREATE INDEX IF NOT EXISTS idx_workbench_tasks_parent ON workbench_tasks(parent_id);
+
+            CREATE TABLE IF NOT EXISTS workbench_task_sessions (
+                task_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                cli_tool TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'main',
+                binding_id TEXT,
+                resume_id TEXT,
+                transcript_path TEXT,
+                joined_at TEXT NOT NULL,
+                ended_at TEXT,
+                exit_code INTEGER,
+                last_seen_at TEXT,
+                last_turn_end_at TEXT,
+                needs_since TEXT,
+                range_from INTEGER NOT NULL DEFAULT 0,
+                range_to INTEGER,
+                turns INTEGER NOT NULL DEFAULT 0,
+                first_prompt TEXT,
+                last_prompt TEXT,
+                PRIMARY KEY (task_id, session_id, range_from)
+            );
+            CREATE INDEX IF NOT EXISTS idx_workbench_sessions_session
+                ON workbench_task_sessions(session_id, range_to);
+
+            CREATE TABLE IF NOT EXISTS workbench_task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                at TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                text TEXT NOT NULL DEFAULT '',
+                by_source TEXT NOT NULL DEFAULT 'system',
+                code TEXT,
+                session_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_workbench_events_task ON workbench_task_events(task_id, id);
+
+            CREATE TABLE IF NOT EXISTS workbench_digests (
+                task_id TEXT NOT NULL,
+                session_id TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL,
+                goal TEXT,
+                done TEXT,
+                stopped_at TEXT,
+                needs_you TEXT,
+                next_step TEXT,
+                suggest_done INTEGER NOT NULL DEFAULT 0,
+                generated_at TEXT NOT NULL,
+                input_cursor TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (task_id, session_id)
+            );
+        ",
+    },
 ];
 
 /// 数据库连接管理
@@ -2173,7 +2253,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51]);
+        assert_eq!(applied, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]);
     }
 
     #[test]
@@ -2265,7 +2345,7 @@ mod tests {
         // Rebuild workflow tables as V48 created them, i.e. a V50 database.
         conn.execute_batch(
             "DROP TABLE workflow_tasks; DROP TABLE workflow_stages; DROP TABLE workflows;
-             DELETE FROM schema_migrations WHERE version = 51;",
+             DELETE FROM schema_migrations WHERE version >= 51;",
         )
         .unwrap();
         let v48 = MIGRATIONS.iter().find(|m| m.version == 48).unwrap();

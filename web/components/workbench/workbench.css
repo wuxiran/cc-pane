@@ -1,0 +1,93 @@
+/* 工作台画布（docs/118 §7.1）。颜色一律走 --app-* token。 */
+
+.workbench-canvas .react-flow {
+  background: transparent;
+  --xy-selection-background-color: color-mix(in srgb, var(--app-accent) 12%, transparent);
+  --xy-selection-border: 1px dashed var(--app-accent);
+  --xy-edge-label-background-color: var(--app-panel-bg);
+  --xy-edge-label-color: var(--app-text-secondary);
+}
+
+.workbench-canvas[data-tool="hand"] .react-flow__pane {
+  cursor: grab;
+}
+
+.workbench-canvas[data-tool="hand"] .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+.workbench-canvas .react-flow__node-zone {
+  pointer-events: none;
+}
+
+.workbench-canvas .react-flow__node-zone .workbench-zone-handle {
+  pointer-events: auto;
+}
+
+.workbench-canvas .react-flow__node.selected,
+.workbench-canvas .react-flow__node:focus-visible {
+  outline: none;
+}
+
+/* 新卡出现 / 被飞到：闪三下（docs/118 §7.8） */
+@keyframes workbench-card-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-accent) 55%, transparent);
+  }
+}
+
+.workbench-card-flash {
+  animation: workbench-card-flash 0.6s ease-in-out 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-card-flash {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 55%, transparent);
+  }
+}
+
+/* 时间线：等你的那段画斜纹 */
+.workbench-waiting-stripes {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--app-status-warning) 45%, transparent) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+/* 手动区域框：本体不挡卡片，标题栏与缩放手柄可交互 */
+.workbench-canvas .react-flow__node-frame {
+  pointer-events: none;
+}
+
+.workbench-canvas .react-flow__node-frame .workbench-zone-handle,
+.workbench-canvas .react-flow__node-frame .react-flow__resize-control {
+  pointer-events: auto;
+}
+
+.workbench-canvas .workbench-frame-resize-line {
+  border-color: transparent;
+}
+
+.workbench-canvas .workbench-frame-resize-handle {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid var(--app-accent);
+  background: var(--app-panel-bg);
+  opacity: 0;
+}
+
+.workbench-canvas .react-flow__node-frame:hover .workbench-frame-resize-handle {
+  opacity: 1;
+}
+
+/* 拖进区域框时高亮落点 */
+.workbench-canvas [data-drop-target="true"] {
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent) !important;
+}
