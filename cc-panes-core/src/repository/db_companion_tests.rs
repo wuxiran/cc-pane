@@ -94,6 +94,8 @@ fn companion_open_rejects_memory_relative_missing_and_empty_paths() {
         PathBuf::from(":memory:"),
         PathBuf::from("file::memory:?cache=shared"),
         PathBuf::from("data.db"),
+        // 相对路径即使在 cwd 下真实存在也拒绝（测试的 cwd 是 crate 根目录）。
+        PathBuf::from("Cargo.toml"),
         dir.path().join("missing.db"),
         dir.path().join(":memory:"),
         dir.path().to_path_buf(),

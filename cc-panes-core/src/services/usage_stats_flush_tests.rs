@@ -48,6 +48,57 @@ fn failed_flush_keeps_the_deltas_for_the_next_flush() {
     assert_eq!(stored_chars(&db), 15, "flushed deltas are not re-applied");
 }
 
+/// 中途失败：已写进去的不放回（否则下次重复计数），没写的放回。HashMap 顺序随机，
+/// 失败项落在中间的轮次才区分「放回剩余」和「全部放回」，所以多跑几轮。
+#[test]
+fn partially_failed_flush_restores_only_the_unsaved_deltas() {
+    for round in 0..12 {
+        let (service, db) = service();
+        {
+            let mut pending = service.pending_inputs.lock().expect("pending");
+            for (index, cli) in ["a", "b", "c", "d", "e", "bad"].into_iter().enumerate() {
+                pending.insert(
+                    super::UsageKey {
+                        date: "2026-12-14".to_string(),
+                        cli_tool: cli.to_string(),
+                        workspace_name: "ws".to_string(),
+                    },
+                    10 + index as u64,
+                );
+            }
+        }
+        let expected: i64 = (10..16).sum();
+        let conn = db.connection().expect("conn");
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_bad BEFORE INSERT ON usage_stats
+             WHEN NEW.cli_tool = 'bad' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .expect("trigger");
+        drop(conn);
+        service.flush_pending().expect_err("bad delta fails");
+        db.connection()
+            .expect("conn")
+            .execute_batch("DROP TRIGGER fail_bad;")
+            .expect("drop trigger");
+        service.flush_pending().expect("retry");
+        assert_eq!(stored_chars(&db), expected, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn flush_cycle_respects_the_gate() {
+    let (service, db) = service();
+    service.record_input_chars("pty-a", 4).expect("record");
+    let open = Arc::new(AtomicBool::new(false));
+    let flag = open.clone();
+    service.set_background_write_gate(move || flag.load(Ordering::SeqCst));
+    service.clone().flush_cycle().await;
+    assert_eq!(stored_chars(&db), 0, "closed gate: nothing flushed");
+    open.store(true, Ordering::SeqCst);
+    service.clone().flush_cycle().await;
+    assert_eq!(stored_chars(&db), 4);
+}
+
 #[test]
 fn background_write_gate_defaults_open_and_follows_the_setter() {
     let (service, _db) = service();

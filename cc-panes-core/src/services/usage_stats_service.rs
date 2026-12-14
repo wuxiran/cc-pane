@@ -309,16 +309,7 @@ impl UsageStatsService {
         handle.spawn(async move {
             loop {
                 sleep(Duration::from_secs(30)).await;
-                if !flush_service.background_write_gate.allows_writes() {
-                    debug!("Usage input flush skipped: database writes are paused");
-                    continue;
-                }
-                let svc = flush_service.clone();
-                match tokio::task::spawn_blocking(move || svc.flush_pending()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => error!(err = %error, "Failed to flush usage input stats"),
-                    Err(error) => error!(err = %error, "Usage input flush task failed"),
-                }
+                flush_service.clone().flush_cycle().await;
             }
         });
 
@@ -373,6 +364,19 @@ impl UsageStatsService {
             .map_err(|_| AppError::from("Usage input accumulator lock poisoned"))?;
         *pending.entry(key).or_insert(0) += u64::from(char_count);
         Ok(())
+    }
+
+    /// 后台 flush 的一个周期：门关着（data.db 只读）时跳过，增量留在内存里。
+    async fn flush_cycle(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Usage input flush skipped: database writes are paused");
+            return;
+        }
+        match tokio::task::spawn_blocking(move || self.flush_pending()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => error!(err = %error, "Failed to flush usage input stats"),
+            Err(error) => error!(err = %error, "Usage input flush task failed"),
+        }
     }
 
     /// 后台写库的开关（docs/123 S2b）：返回 `false` 时 flush 和定时扫描跳过本周期，
