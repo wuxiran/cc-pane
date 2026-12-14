@@ -1749,6 +1749,19 @@ api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_n
 - 事务式放回依赖两张表同库。生产成立；若将来 workflow 库和 task binding 库分开（例如 daemon 用 follower 打开不同文件），`release_receiptless_on` 会在事务里报「no such table」，恢复把该工作流记为 incomplete（不会误放回）。
 - 拆除未确认但租约仍在手时，结果是普通的建会话失败（任务判失败、不重派），不是 unclean fenced：此时没有接管者，也就没有重派的竞争。
 
+#### 复审第三轮（Codex）与处理
+
+第三轮确认已关闭：事务式孤儿放回 / 回执 CAS、paste 超时拆除；enforce 关无回归（不带戳的子绑定保持 dev 的重试行为、不写元数据、热路径不多一次事务）；#263 后 fencing 与校验的顺序完好；无锁倒置（`publish_order → write_tx → connection`）。剩下两条只涉及 enforce 开。
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| HIGH 1 | 恢复归属元数据写失败会重新打开重复派发：`update_patch` 遇到瞬时 `SQLITE_BUSY`、只写状态的兜底却成功时，恢复仍看到 clean 摘要而重派，手动重试又因为没有元数据被放行 | 标记策略挪进 core 的 `record_failed_workflow_child`（桌面派发只调用它）：带戳且归恢复管的子绑定（真实 CAS 丢失或规范 fenced 头）**从不**在没有归属标记时被写成 Failed。那一次原子补丁（状态、摘要、`workflowTask.recovery`）最多试 `WORKFLOW_CHILD_MARK_ATTEMPTS`（3）次，每次本身已在 `busy_timeout` 里等过 BUSY；仍失败就 **fail closed**：没有只写状态的兜底，子绑定原样留着。恢复那边：回执已提交的，子绑定不是「Failed + 规范 clean 头 + 结构化 `launchFenced` 归属且 epoch 相同」就不放回，窗口后判失败、不重派；回执没提交的，由恢复自己的事务放回并标孤儿。干净重派规则 `fenced_without_session` 现在同时要求摘要与结构化归属 | core `a_recovery_owned_child_is_never_marked_failed_without_its_marker`（写入一直失败：尝试 3 次、从不兜底、结果 `LeftUnmarked`；第二次成功：一次原子写入带归属；不带戳 / 存储错误：走普通标记）、`a_clean_summary_without_recorded_ownership_is_not_redispatched`（只有摘要：窗口内等待、窗口后判失败） | R25 R26 |
+| MEDIUM 2 | 回执存储错误被当成 CAS 丢失：`bind_workflow_receipt` 对数据库错误和真实 CAS 丢失都返回 `Err`，两者都打上 `receiptNotCommitted` 归属；瞬时错误过去后 `dispatch_failed` 仍能结算自己的 claim，工作流结束了，手动重试却永远被拒。单宿主即可触发 | `bind_workflow_receipt` 返回类型化的 `ReceiptBindError { Lost, Storage(String) }`：只有 `bind_receipt` 的 `Some(false)`（claim 已被放回 / 重新 claim，或 enforce 时租约易主）是 `Lost`；工作流服务不可用、写库出错都是 `Storage`。派发只在 `Lost` 时传 `receipt_lost = true`；`Storage` 走普通失败标记（不写归属，可手动重试） | src-tauri `a_receipt_storage_error_is_an_ordinary_failure`（真实 `run_durable_dispatch`，工作流服务不可用：子绑定 Failed、无 `recovery`、不归恢复管、从未建会话） | R27 R28 |
+
+**变异（第四轮，按要求只查这两处守卫）**：R25–R28 全部被杀死。派发端本身不再有兜底分支（`LeftUnmarked` 只记日志），兜底与否完全由 core 的 `record_failed_workflow_child` 决定，R25 守着它。
+
+**门禁（第四轮，精简）**：定向测试（core `workflow` / `session_launch`，src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2753 通过 + 既知 `macos_privacy` 失败（本轮新增 2）；core `tests/it` 175；cc-panes lib 1233（本轮新增 1）；orchestrator 30；daemon 143。
+
 ---
 
 ## 9. 已拍板的问题

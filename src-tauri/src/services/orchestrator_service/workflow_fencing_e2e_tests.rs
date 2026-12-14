@@ -351,3 +351,40 @@ async fn a_lost_receipt_cas_hands_a_stamped_child_to_recovery_only() {
     );
     assert!(!cc_panes_core::services::is_workflow_recovery_owned(&plain));
 }
+
+/// Review round 3, item 2: a receipt *storage* error is not a lost CAS. The
+/// dispatcher fails the stamped child the ordinary way (no recovery ownership),
+/// so it stays manually retryable once the workflow settles the claim it owns.
+#[tokio::test]
+async fn a_receipt_storage_error_is_an_ordinary_failure() {
+    let mut d = driver_app();
+    // The workflow service is unavailable: binding the receipt is a storage error.
+    d.app.state.late_services.workflow = ports::Late::new(|| None);
+    let mut launch: McpLaunchTaskParams = serde_json::from_value(json!({
+        "projectPath": d.project, "prompt": "do x", "title": "storage", "placement": "tab",
+    }))
+    .expect("params");
+    launch.binding_metadata = Some(json!({"workflowTask": {
+        "workflowId": "wf-storage", "stageIndex": 0, "taskKey": "x",
+        "claimGeneration": 1, "leaseEpoch": 1
+    }}));
+    let response = McpToolHandler::new(d.app.state.clone())
+        .run_durable_dispatch(launch, Extensions::default())
+        .await;
+    assert!(response.starts_with("错误"), "{response}");
+    assert!(!response.contains("workflow claim lost"), "{response}");
+    let child = d
+        .app
+        .state
+        .task_binding_service
+        .find_workflow_receipts("workflowTask", "wf-storage", 0, "x", 1)
+        .expect("lookup")
+        .pop()
+        .expect("the child binding");
+    assert_eq!(child.status, TaskBindingStatus::Failed);
+    assert!(child.metadata.as_ref().unwrap()["workflowTask"]
+        .get("recovery")
+        .is_none());
+    assert!(!cc_panes_core::services::is_workflow_recovery_owned(&child));
+    assert_eq!(d.creates(), 0, "never launched");
+}

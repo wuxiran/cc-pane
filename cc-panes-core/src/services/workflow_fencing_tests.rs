@@ -82,7 +82,8 @@ impl TwoHosts {
             .remove(0);
         assert_eq!(job.lease_epoch, Some(1));
         assert!(self.f.workflows.renew_claim(&mut job).unwrap());
-        let child = binding(&self.f, Some(&self.parent), Some(job.receipt_metadata()));
+        let metadata = self.f.workflows.receipt_metadata(&job);
+        let child = binding(&self.f, Some(&self.parent), Some(metadata));
         let fence = self.f.workflows.launch_fence(&job).expect("launch fence");
         assert_eq!(
             self.f
@@ -131,6 +132,26 @@ impl TwoHosts {
                 },
             )
             .unwrap();
+    }
+
+    /// The child failed as the desktop dispatcher records a fenced launch: status,
+    /// summary and the structured ownership in one write.
+    fn fence_child(&self, child: &str, summary: &str, reason: RecoveryReason) {
+        let current = self.f.bindings.get(child).unwrap().unwrap();
+        let mark = record_failed_workflow_child(
+            current.metadata.as_ref(),
+            summary,
+            summary,
+            false,
+            |patch| {
+                self.f
+                    .bindings
+                    .update_patch(child, patch.clone())
+                    .map(|_| ())
+            },
+            || panic!("a stamped fenced child is never marked plain"),
+        );
+        assert_eq!(mark, FailedChildMark::Owned(reason));
     }
 
     fn launch_started(&self) -> DateTime<Utc> {
@@ -327,9 +348,10 @@ fn a_fenced_receipt_is_released_and_redispatched() {
     let h = two_hosts(true);
     let (_job, child) = h.a_launching();
     h.b_takes_over();
-    h.fail_child(
+    h.fence_child(
         &child.id,
         "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s1 killed and exited",
+        RecoveryReason::LaunchFenced,
     );
     let report =
         h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
@@ -829,4 +851,107 @@ fn the_recovery_settle_requires_the_expected_receipt() {
     assert!(!settle(None), "a receiptless release cannot wipe a receipt");
     assert!(!settle(Some("other")));
     assert!(settle(Some(child.id.as_str())));
+}
+
+/// Review round 3, item 1: the clean-redispatch rule needs the structured
+/// ownership, not only the summary. A canonical clean summary whose ownership
+/// write never landed (fail closed) is settled without a redispatch.
+#[test]
+fn a_clean_summary_without_recorded_ownership_is_not_redispatched() {
+    let h = two_hosts(true);
+    let (_job, child) = h.a_launching();
+    h.b_takes_over();
+    h.fail_child(
+        &child.id,
+        "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: lost; session s1 killed and exited",
+    );
+    h.b.recover_claims_at(&h.f.bindings, Utc::now(), RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(
+        h.task().status,
+        WorkflowTaskStatus::Claimed,
+        "waits, never released"
+    );
+    let after = Utc::now() + in_flight_launch_window();
+    h.b.recover_claims_at(&h.f.bindings, after, RecoveryMode::Shared)
+        .unwrap();
+    assert_eq!(h.task().status, WorkflowTaskStatus::Failed, "no redispatch");
+}
+
+/// Review round 3, item 1: a stamped child that belongs to recovery is never
+/// published Failed without its marker. The atomic write is retried a bounded
+/// number of times; there is no status-only fallback. Unstamped children keep
+/// dev's plain mark.
+#[test]
+fn a_recovery_owned_child_is_never_marked_failed_without_its_marker() {
+    let stamped = json!({"workflowTask": {"workflowId": "w", "leaseEpoch": 1}});
+    let plain = json!({"workflowTask": {"workflowId": "w"}});
+    let fenced = "错误: [LAUNCH_FENCED] epoch=1 launch fenced after_create: x";
+
+    let mut attempts = 0;
+    let mut fell_back = false;
+    let mark = record_failed_workflow_child(
+        Some(&stamped),
+        fenced,
+        fenced,
+        false,
+        |_| {
+            attempts += 1;
+            Err(AppError::from("database is locked"))
+        },
+        || fell_back = true,
+    );
+    assert_eq!(
+        mark,
+        FailedChildMark::LeftUnmarked(RecoveryReason::LaunchFenced)
+    );
+    assert_eq!(attempts, WORKFLOW_CHILD_MARK_ATTEMPTS);
+    assert!(
+        !fell_back,
+        "no status-only fallback for a recovery-owned child"
+    );
+
+    // A transient failure that clears inside the bound: one atomic write lands.
+    let mut attempts = 0;
+    let mut written = None;
+    let mark = record_failed_workflow_child(
+        Some(&stamped),
+        "workflow claim lost before launch",
+        "错误: workflow claim lost before launch",
+        true,
+        |patch| {
+            attempts += 1;
+            if attempts < 2 {
+                return Err(AppError::from("database is locked"));
+            }
+            written = Some(patch.clone());
+            Ok(())
+        },
+        || panic!("no fallback"),
+    );
+    assert_eq!(
+        mark,
+        FailedChildMark::Owned(RecoveryReason::ReceiptNotCommitted)
+    );
+    let written = written.unwrap();
+    assert_eq!(written["status"], json!("failed"));
+    assert_eq!(
+        written["metadata"]["workflowTask"]["recovery"]["reason"],
+        json!("receiptNotCommitted")
+    );
+
+    // Unstamped, or not recovery's (a storage error is not a lost CAS): plain.
+    for (metadata, lost) in [(&plain, true), (&stamped, false)] {
+        let mut plain_marked = false;
+        let mark = record_failed_workflow_child(
+            Some(metadata),
+            "workflow claim lost before launch",
+            "s",
+            lost,
+            |_| panic!("not an owned write"),
+            || plain_marked = true,
+        );
+        assert_eq!(mark, FailedChildMark::Plain);
+        assert!(plain_marked);
+    }
 }

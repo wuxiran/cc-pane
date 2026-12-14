@@ -269,11 +269,30 @@ pub(super) fn check_result_schema(launch: &McpLaunchTaskParams) -> Result<(), St
 /// Record a workflow job's receipt binding on its claimed task before any
 /// session starts (docs/121 3.1b), so the launch can never look receiptless
 /// later. No-op for launches that are not workflow jobs.
+/// Why a workflow receipt was not recorded (docs/123 S4 review round 3): only a
+/// real CAS loss proves the claim moved on; a storage error says nothing about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReceiptBindError {
+    /// The claim was released / re-claimed, or (enforcing) the lease moved.
+    Lost,
+    /// The receipt could not be written or the workflow service is unavailable.
+    Storage(String),
+}
+
+impl std::fmt::Display for ReceiptBindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReceiptBindError::Lost => f.write_str("workflow claim lost before launch"),
+            ReceiptBindError::Storage(error) => f.write_str(error),
+        }
+    }
+}
+
 pub(super) fn bind_workflow_receipt(
     state: &AppState,
     launch: &McpLaunchTaskParams,
     binding_id: &str,
-) -> Result<(), String> {
+) -> Result<(), ReceiptBindError> {
     let Some(metadata) = launch.binding_metadata.as_ref() else {
         return Ok(());
     };
@@ -283,11 +302,12 @@ pub(super) fn bind_workflow_receipt(
     {
         return Ok(());
     }
-    match workflow_service(state)?
+    match workflow_service(state)
+        .map_err(ReceiptBindError::Storage)?
         .bind_receipt(metadata, binding_id, launch.launch_fence.as_ref())
-        .map_err(|error| error.to_string())?
+        .map_err(|error| ReceiptBindError::Storage(error.to_string()))?
     {
-        Some(false) => Err("workflow claim lost before launch".into()),
+        Some(false) => Err(ReceiptBindError::Lost),
         Some(true) | None => Ok(()),
     }
 }

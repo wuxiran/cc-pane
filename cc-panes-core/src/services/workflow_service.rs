@@ -188,8 +188,9 @@ pub fn claim_recovery(receipt: Option<&TaskBinding>, age: ClaimAge) -> ClaimReco
 /// a session: its launcher created nothing, or killed what it created and saw it
 /// exit. The evidence must be the canonical clean head (never the unclean one, never
 /// the marker somewhere in free text) and carry the epoch recorded with this very
-/// receipt (`launch_epoch`, written by the generation CAS that bound it).
-/// Only consulted with `leaseEnforce` on.
+/// receipt (`launch_epoch`, written by the generation CAS that bound it), and the
+/// child must carry the matching structured ownership (`launchFenced`, same
+/// epoch) written atomically with Failed. Only consulted with `leaseEnforce` on.
 pub fn fenced_without_session(binding: &TaskBinding, launch_epoch: Option<i64>) -> bool {
     let Some(launch_epoch) = launch_epoch else {
         return false;
@@ -201,6 +202,22 @@ pub fn fenced_without_session(binding: &TaskBinding, launch_epoch: Option<i64>) 
             .as_deref()
             .and_then(clean_fenced_launch_epoch)
             == Some(launch_epoch)
+        && recorded_recovery(binding) == Some((RecoveryReason::LaunchFenced.as_str(), launch_epoch))
+}
+
+/// The structured recovery ownership recorded on a child:
+/// `(reason, leaseEpoch)` from `workflowTask.recovery` (S4 review round 3: the
+/// clean-redispatch rule needs it, not only the summary).
+fn recorded_recovery(binding: &TaskBinding) -> Option<(&str, i64)> {
+    let recovery = binding
+        .metadata
+        .as_ref()?
+        .get(WORKFLOW_TASK_METADATA_KEY)?
+        .get(RECOVERY_METADATA_KEY)?;
+    Some((
+        recovery.get("reason")?.as_str()?,
+        recovery.get("leaseEpoch")?.as_i64()?,
+    ))
 }
 
 /// The lease epoch a modern (S4, enforcing) dispatch stamped on its child binding
@@ -271,6 +288,60 @@ pub fn recovery_metadata_patch(metadata: Option<&Value>, reason: RecoveryReason)
             "leaseEpoch": epoch,
         }}}}),
     )
+}
+
+/// Attempts at the atomic "Failed + ownership" write of a stamped child.
+pub const WORKFLOW_CHILD_MARK_ATTEMPTS: u32 = 3;
+
+/// How [`record_failed_workflow_child`] left the child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedChildMark {
+    /// Unstamped or an ordinary failure: marked exactly as before S4.
+    Plain,
+    /// Failed and handed to recovery in one write.
+    Owned(RecoveryReason),
+    /// Stamped and recovery-owned, but the atomic write kept failing: left
+    /// unmarked on purpose (fail closed). Recovery settles it without a clean
+    /// redispatch: a sessionless receipt that is not cleanly fenced fails the task;
+    /// a receiptless claim is released and the orphan marked by recovery itself.
+    LeftUnmarked(RecoveryReason),
+}
+
+/// Mark a workflow child whose dispatch failed (docs/123 S4 review round 3).
+/// A stamped child that belongs to recovery (`receipt_lost` = a real CAS loss,
+/// or a canonical fenced-launch error) is **never** published Failed without its
+/// ownership marker: `write_owned` gets the one atomic patch (status, summary,
+/// `workflowTask.recovery`) up to [`WORKFLOW_CHILD_MARK_ATTEMPTS`] times and there
+/// is no status-only fallback. Everything else goes to `write_plain` (dev's mark).
+pub fn record_failed_workflow_child(
+    metadata: Option<&Value>,
+    error: &str,
+    summary: &str,
+    receipt_lost: bool,
+    mut write_owned: impl FnMut(&Value) -> AppResult<()>,
+    write_plain: impl FnOnce(),
+) -> FailedChildMark {
+    let Some((reason, mut patch)) = RecoveryReason::of_failed_dispatch(receipt_lost, error)
+        .and_then(|reason| Some((reason, recovery_metadata_patch(metadata, reason)?)))
+    else {
+        write_plain();
+        return FailedChildMark::Plain;
+    };
+    patch["status"] = json!("failed");
+    patch["completionSummary"] = json!(summary);
+    for attempt in 1..=WORKFLOW_CHILD_MARK_ATTEMPTS {
+        match write_owned(&patch) {
+            Ok(()) => return FailedChildMark::Owned(reason),
+            Err(error) => {
+                warn!(attempt, %error, "could not hand the workflow child to recovery")
+            }
+        }
+    }
+    warn!(
+        ?reason,
+        "workflow child left unmarked (fail closed); recovery settles it without a redispatch"
+    );
+    FailedChildMark::LeftUnmarked(reason)
 }
 
 /// A workflow child whose failure belongs to workflow recovery, not to a manual

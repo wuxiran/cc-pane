@@ -297,10 +297,11 @@ pub use workbench::{
 };
 pub use workflow_service::{
     claim_age, claim_recovery, fenced_without_session, in_flight_launch_window,
-    is_workflow_recovery_owned, launch_may_be_in_flight, observe_binding, recovery_metadata_patch,
-    AdvanceOutcome, ClaimAge, ClaimRecovery, DispatchJob, RecoveryMode, RecoveryReason,
-    RecoveryReport, WorkflowLease, WorkflowService, CLAIM_CLOCK_SKEW, LAUNCH_FENCE_GRACE,
-    STALE_CLAIM_AGE, WORKFLOW_TASK_METADATA_KEY,
+    is_workflow_recovery_owned, launch_may_be_in_flight, observe_binding,
+    record_failed_workflow_child, recovery_metadata_patch, AdvanceOutcome, ClaimAge, ClaimRecovery,
+    DispatchJob, FailedChildMark, RecoveryMode, RecoveryReason, RecoveryReport, WorkflowLease,
+    WorkflowService, CLAIM_CLOCK_SKEW, LAUNCH_FENCE_GRACE, STALE_CLAIM_AGE,
+    WORKFLOW_CHILD_MARK_ATTEMPTS, WORKFLOW_TASK_METADATA_KEY,
 };
 pub use workspace_health::{check_project_paths, classify_path, PathStatusKind, ProjectPathStatus};
 pub use workspace_service::{WorkspaceProjectIdentityMigrationReport, WorkspaceService};
