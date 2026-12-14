@@ -1462,7 +1462,6 @@ mod tests {
             default_cwd: "/default/project".to_string(),
             output_mode: crate::state::TerminalOutputMode::Emitter,
             acp_host: std::sync::Arc::new(crate::routes::acp::AcpHost::unavailable()),
-            schema_access: Default::default(),
         };
         (state, database)
     }

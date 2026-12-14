@@ -36,11 +36,8 @@ pub mod workflow;
 mod auth_tests;
 #[cfg(test)]
 mod delivery_tests;
-#[cfg(test)]
-mod schema_read_only_tests;
 
 use axum::{
-    extract::State,
     middleware,
     routing::{any, delete, get, patch, post, put},
     Router,
@@ -53,16 +50,8 @@ use crate::ws_handler::ws_upgrade;
 /// 退出后数据不会保存（详情见服务端 error 日志；公开探针不暴露路径/错误）。
 fn health_body(
     storage: &cc_panes_core::models::storage_health::StorageHealth,
-    schema: Option<&cc_panes_core::repository::FollowerStatus>,
 ) -> serde_json::Value {
-    let mut body = serde_json::json!({ "ok": true, "storageDegraded": storage.is_degraded() });
-    if let (Some(body), serde_json::Value::Object(fields)) = (
-        body.as_object_mut(),
-        crate::schema_guard::health_fields(schema),
-    ) {
-        body.extend(fields);
-    }
-    body
+    serde_json::json!({ "ok": true, "storageDegraded": storage.is_degraded() })
 }
 
 /// Build the axum router with all routes.
@@ -949,10 +938,7 @@ pub fn build_router(state: AppState) -> Router {
     let auth = Router::new()
         .route(
             "/api/health",
-            get(|State(state): State<AppState>| async move {
-                let schema = crate::schema_guard::health_status(&state.schema_access).await;
-                axum::Json(health_body(&crate::state::STORAGE_HEALTH, schema.as_ref()))
-            }),
+            get(|| async { axum::Json(health_body(&crate::state::STORAGE_HEALTH)) }),
         )
         .route("/api/device/pair", post(device::pair_device))
         .route("/api/device/challenge", post(device::mesh_challenge))
@@ -964,10 +950,6 @@ pub fn build_router(state: AppState) -> Router {
     let protected = Router::new()
         .merge(api)
         .merge(ws)
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::schema_guard::guard,
-        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::web_auth::read_only_guard,
@@ -996,14 +978,14 @@ mod health_body_tests {
     #[test]
     fn reports_storage_degraded_without_leaking_details() {
         let storage = StorageHealth::new();
-        assert_eq!(health_body(&storage, None)["storageDegraded"], false);
+        assert_eq!(health_body(&storage)["storageDegraded"], false);
 
         storage.record_fallback(
             StorageComponent::Memory,
             std::path::Path::new("/secret/memory.db"),
             "locked",
         );
-        let body = health_body(&storage, None);
+        let body = health_body(&storage);
         assert_eq!(body["ok"], true);
         assert_eq!(body["storageDegraded"], true);
         assert!(!body.to_string().contains("/secret/memory.db"));

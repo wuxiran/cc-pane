@@ -1,8 +1,6 @@
 mod browser_trust;
-mod db_open;
 mod push;
 mod routes;
-mod schema_guard;
 mod shutdown;
 mod state;
 mod web_auth;
@@ -16,13 +14,13 @@ use cc_cli_adapters::CliToolRegistry;
 use cc_panes_core::{
     events::{EventEmitter, NoopNotifier},
     repository::{
-        HistoryRepository, ProjectRepository, RunnerRepository, SessionIndexRepository,
+        Database, HistoryRepository, ProjectRepository, RunnerRepository, SessionIndexRepository,
         SpecRepository, TaskBindingRepository, TodoRepository, UsageStatsRepository,
     },
     services::{
         DaemonTerminalBackend, DeviceTokenService, FileSystemService, HistoryService,
         InProcessTerminalBackend, JournalService, LaunchHistoryService, LaunchProfileService,
-        LayoutSnapshotService, McpConfigService, PlanService, ProcessMonitorService,
+        LayoutSnapshotService, McpConfigService, MemoryService, PlanService, ProcessMonitorService,
         ProjectCliHooksService, ProjectService, ProviderService, QuickCommandService,
         RunnerService, SessionIndexService, SessionRestoreService, SettingsService,
         SharedMcpService, SkillService, SpecService, SshCredentialService, SshMachineService,
@@ -79,17 +77,6 @@ struct Args {
     /// same install instead of "another CC-Panes instance". Standalone servers leave it unset.
     #[arg(long, env = "CCPANES_APP_INSTANCE_ID")]
     app_instance_id: Option<String>,
-
-    /// Mark this process as the desktop app's companion web server. The desktop always sets
-    /// `CCPANES_WEB_COMPANION=1` instead; either one makes `--db-mode auto` open as follower.
-    #[arg(long)]
-    companion: bool,
-
-    /// How to open data.db (docs/123 S2b). `auto`: follower (never migrates) when spawned by
-    /// the desktop app, migrate-on-open when standalone. `migrate` is the fallback switch that
-    /// restores the old migrate-on-open behaviour; `follower` forces follower mode.
-    #[arg(long, env = db_open::DB_MODE_ENV, value_enum, default_value_t = db_open::DbMode::Auto)]
-    db_mode: db_open::DbMode,
 
     #[command(subcommand)]
     command: Option<CliCommand>,
@@ -207,17 +194,6 @@ fn resolve_data_dir(
         );
     }
     web_paths.default_data_dir.clone()
-}
-
-/// `--companion` 与环境里的随附标记任一成立即算随附。
-fn with_companion_marker(mut args: Args, env_marker: bool) -> Args {
-    args.companion |= env_marker;
-    args
-}
-
-/// `--db-mode` 加上「是不是桌面随附」得出实际打开方式（docs/123 S2b）。
-fn effective_db_mode(args: &Args) -> db_open::EffectiveDbMode {
-    args.db_mode.resolve(args.companion)
 }
 
 fn non_empty_path(value: Option<&str>) -> Option<&str> {
@@ -363,8 +339,7 @@ fn run_cli_command(command: CliCommand, data_dir: Option<&str>) -> anyhow::Resul
 fn main() -> anyhow::Result<()> {
     // 必须在 runtime（多线程）起来之前：读取并从环境里删掉桌面端下发的控制令牌。
     web_auth::install_control_token_from_env();
-    // 同样必须在 runtime 之前：读完即从环境删掉，不让 web 拉起的进程继承随附标记。
-    let args = with_companion_marker(Args::parse(), db_open::take_companion_marker_from_env());
+    let args = Args::parse();
     if let Some(command) = args.command {
         return run_cli_command(command, args.data_dir.as_deref());
     }
@@ -412,19 +387,10 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         source = web_paths.source,
         "CC-Panes Web data directory resolved"
     );
-    let opened_database = db_open::open_web_database(
-        &app_paths.database_path(),
-        effective_db_mode(&args),
-        cc_panes_core::repository::HostPlatform::detect(),
-    )?;
-    info!(
-        mode = ?opened_database.mode,
-        access = ?opened_database.access,
-        on_drvfs = opened_database.on_drvfs,
-        "CC-Panes Web database opened"
+    let database = Arc::new(
+        Database::new(app_paths.database_path())
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?,
     );
-    let database = opened_database.database;
-    let schema_access = schema_guard::SchemaAccess::for_database(&database);
     let project_repo = Arc::new(ProjectRepository::new(database.clone()));
     let todo_repo = Arc::new(TodoRepository::new(database.clone()));
     let spec_repo = Arc::new(SpecRepository::new(database.clone()));
@@ -493,11 +459,21 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let memory_db_path =
         app_paths.memory_db_path(loaded_settings.general.memory_db_path.as_deref());
     info!(path = %memory_db_path.display(), "memory db resolved");
-    let memory_service = Arc::new(db_open::open_memory_service(
-        &memory_db_path,
-        &app_paths.database_path(),
-        &state::STORAGE_HEALTH,
-    ));
+    let memory_service = Arc::new(
+        MemoryService::new(memory_db_path.clone()).unwrap_or_else(|error| {
+            tracing::error!(
+                path = %memory_db_path.display(),
+                "MemoryService init failed: {}, using IN-MEMORY fallback: memories will NOT be saved",
+                error
+            );
+            state::STORAGE_HEALTH.record_fallback(
+                cc_panes_core::models::storage_health::StorageComponent::Memory,
+                &memory_db_path,
+                &error,
+            );
+            MemoryService::new_memory().expect("MemoryService fallback failed")
+        }),
+    );
     let user_skill_service = Arc::new(UserSkillService::new(app_paths.user_skills_dir()));
     let skill_library_service = Arc::new(cc_panes_core::services::SkillLibraryService::new(
         &app_paths,
@@ -509,6 +485,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         provider_service.clone(),
         settings_service.clone(),
     ));
+    usage_stats_service.start_background_tasks();
     let session_index_service = Arc::new(SessionIndexService::new_with_settings(
         session_index_repo,
         launch_history_service.clone(),
@@ -518,19 +495,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     session_index_service.set_provider_service(provider_service.clone());
     // 会话列表（Claude / Codex 历史）也扫各登录账号目录。
     cc_panes_core::services::login_account::register_account_root_source(&provider_service);
-    // 只写库的后台任务（用量统计、会话索引）推迟到 data.db 可写之后（docs/123 S2b）：
-    // follower 只读期间不跑，桌面迁移完成后自动开始。非 follower 立即开始。
-    {
-        let access = schema_access.clone();
-        let usage = usage_stats_service.clone();
-        let index = session_index_service.clone();
-        tokio::spawn(async move {
-            schema_guard::wait_until_writable(access, schema_guard::BACKGROUND_RECHECK_INTERVAL)
-                .await;
-            usage.start_background_tasks();
-            index.start_background_tasks();
-        });
-    }
+    session_index_service.start_background_tasks();
 
     let device_tokens = Arc::new(DeviceTokenService::in_data_dir(app_paths.data_dir()));
     routes::attachments::init_dir(app_paths.data_dir());
@@ -613,7 +578,6 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         acp_host: Arc::new(routes::acp::AcpHost::from_data_dir(
             app_paths.data_dir().to_path_buf(),
         )),
-        schema_access: schema_access.clone(),
     };
 
     let app = routes::build_router(state);
@@ -843,62 +807,6 @@ mod tests {
 
     use super::*;
 
-    /// S2b 回退开关：`--db-mode migrate` 恢复打开即迁移；不传时默认 `auto`。
-    #[test]
-    fn db_mode_flag_parses_and_defaults_to_auto() {
-        let parse = |extra: &[&str]| {
-            let mut argv = vec!["cc-panes-web"];
-            argv.extend_from_slice(extra);
-            Args::try_parse_from(argv).expect("parse args").db_mode
-        };
-        assert_eq!(parse(&["--db-mode", "migrate"]), db_open::DbMode::Migrate);
-        assert_eq!(parse(&["--db-mode", "follower"]), db_open::DbMode::Follower);
-        assert_eq!(parse(&["--db-mode", "auto"]), db_open::DbMode::Auto);
-        assert!(Args::try_parse_from(["cc-panes-web", "--db-mode", "bogus"]).is_err());
-        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
-            assert_eq!(parse(&[]), db_open::DbMode::Auto);
-        }
-    }
-
-    /// 随附 web（带 app instance id）默认 follower；回退开关打开时恢复迁移。
-    #[test]
-    fn db_mode_companion_follows_unless_the_fallback_switch_is_on() {
-        let mode = |extra: &[&str]| {
-            let mut argv = vec!["cc-panes-web"];
-            argv.extend_from_slice(extra);
-            effective_db_mode(&Args::try_parse_from(argv).expect("parse args"))
-        };
-        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
-            // 随附但没有 daemon manifest / app instance id：仍是 follower。
-            assert_eq!(mode(&["--companion"]), db_open::EffectiveDbMode::Follower);
-            // 只有 app instance id 不再算随附（桌面只在 manifest 存在时才设它）。
-            assert_eq!(
-                mode(&["--app-instance-id", "app-1"]),
-                db_open::EffectiveDbMode::Migrate
-            );
-            assert_eq!(mode(&[]), db_open::EffectiveDbMode::Migrate);
-        }
-        assert_eq!(
-            mode(&["--companion", "--db-mode", "migrate"]),
-            db_open::EffectiveDbMode::Migrate
-        );
-        // 桌面设的环境标记（没有 manifest、没有 --companion）同样算随附。
-        let from_env = with_companion_marker(
-            Args::try_parse_from(["cc-panes-web"]).expect("parse args"),
-            true,
-        );
-        if std::env::var_os(db_open::DB_MODE_ENV).is_none() {
-            assert_eq!(
-                effective_db_mode(&from_env),
-                db_open::EffectiveDbMode::Follower
-            );
-        }
-        assert_eq!(
-            mode(&["--db-mode", "follower"]),
-            db_open::EffectiveDbMode::Follower
-        );
-    }
-
     fn test_dir(name: &str) -> String {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -916,7 +824,7 @@ mod tests {
         let external_skill_registry = Arc::new(
             cc_panes_core::services::ExternalSkillRegistry::new(cli_registry.clone()),
         );
-        let db = Arc::new(cc_panes_core::repository::Database::new_fallback().expect("db"));
+        let db = Arc::new(Database::new_fallback().expect("db"));
         let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(db.clone()))));
         BackendConfig {
             app_paths: app_paths.clone(),

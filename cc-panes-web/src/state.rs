@@ -69,8 +69,6 @@ pub struct AppState {
     pub output_mode: TerminalOutputMode,
     /// ACP 移动桥的上游（桌面 app 内 orchestrator，docs/112 §3）。
     pub acp_host: Arc<crate::routes::acp::AcpHost>,
-    /// data.db 是否因 schema 不在窗口内而只读（docs/123 S2b）。非 follower 恒可写。
-    pub schema_access: crate::schema_guard::SchemaAccess,
 }
 
 #[cfg(test)]

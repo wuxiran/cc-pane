@@ -19,9 +19,10 @@ const WEB_BIN_ENV: &str = "CCPANES_WEB_BIN";
 const WEB_CONTROL_TOKEN_ENV: &str = "CCPANES_WEB_CONTROL_TOKEN";
 /// 随附 web 服务继承的桌面租约身份（cc-panes-web `--app-instance-id` 的 env 形式）。
 const APP_INSTANCE_ID_ENV: &str = "CCPANES_APP_INSTANCE_ID";
-/// 随附 web 标记（cc-panes-web `db_open::COMPANION_ENV`）。桌面拉起的 web **一律**带上，
-/// 与 daemon manifest 在不在无关：web 的 `--db-mode auto` 据此以 follower 打开与桌面共享的
-/// data.db，不自己跑迁移（docs/123 S2b）。web 启动时读完即从自身环境删掉，不会传给它拉起的进程。
+/// 随附 web 标记。桌面拉起的 web **一律**带上，与 daemon manifest 在不在无关。
+/// 目前 cc-panes-web 不读它：web 以 follower 打开 data.db（docs/123 S2b）推迟到 S10，
+/// 届时用它区分随附与独立部署（不能用 `CCPANES_APP_INSTANCE_ID`：那个只在 manifest 存在时才设）。
+/// 它只设在 web 子进程的 `Command` 上，不改桌面自身环境。
 const WEB_COMPANION_ENV: &str = "CCPANES_WEB_COMPANION";
 
 /// `stop()` 等待 web 进程优雅退出的上限，超时即强杀。
@@ -632,7 +633,7 @@ mod tests {
     }
 
     /// 没有 daemon manifest（会话共享关闭或 daemon 还没起来）时，随附 web 也必须带 companion
-    /// 标记，否则它的 `--db-mode auto` 会退回迁移模式、自己迁移共享库（Codex S2 审阅第 1 条）。
+    /// 标记（Codex S2 审阅第 1 条）；S10 起 web 据此以 follower 打开共享库。
     #[test]
     fn companion_marker_is_set_even_without_a_daemon_manifest() {
         let dir = tempfile::tempdir().expect("temp dir");
