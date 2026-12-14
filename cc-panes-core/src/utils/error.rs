@@ -130,6 +130,14 @@ impl From<std::io::Error> for AppError {
 
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
+        // follower 受限句柄的闸门 / 重入错误经 `repository::db_access` 包在
+        // `UserFunctionError` 里（docs/123 §8.4a）：原样取回，保留错误码。
+        // 桌面的连接不会产生这种包装，行为不变。
+        if let rusqlite::Error::UserFunctionError(inner) = &err {
+            if let Some(app_error) = inner.downcast_ref::<Self>() {
+                return app_error.clone();
+            }
+        }
         Self::message_error(None, err.to_string(), None)
     }
 }
