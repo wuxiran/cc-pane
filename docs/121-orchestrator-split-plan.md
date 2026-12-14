@@ -903,6 +903,46 @@ Codex 的复现序列（启动成功 → `dispatch_succeeded` 落库失败 → �
 - core lib 2485，外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
 - `f205231a` 单独检出验证过：clippy 通过，core 的 `repository::` 和 `workflow` 测试都通过。
 
+#### 第四轮审阅（Codex）后的修改
+
+Codex 用分支上的 SQL 在内存 SQLite 里逐条复现，确认以下几项成立：已记录回执的路径、批准并发、非工作流派发。本轮提交：`7e7bd79b`（逻辑与测试）、`f1cbd184`（补测试，见变异检查），以及随后的文档提交。没有 schema 变更。
+
+**1. 旧回执仍可能被释放（MUST-FIX）。** 场景：V50 时代 claimed、子会话还活着的任务经过迁移。恢复通过 metadata 找到回执，但结算失败；之后普通更新覆盖了 metadata，下一次过期恢复就会释放 claim，造成二次启动。
+- 修法：metadata 兜底路径找到回执后，**先**用 `bind_receipt`（比世代、只写一次）把它记进 `receipt_binding_id`，**再**结算。以后的恢复都走已记录回执的路径，按第三轮第 1 条的规则只会接管或判失败，不会释放。
+- 记录失败（返回 false，表示 claim 已变）时什么都不结算，这个工作流记为 incomplete，下一次恢复重来。
+
+测试：
+- `a_legacy_receipt_is_pinned_before_settling`：Codex 的复现序列。V50 指针（不带世代）、有会话的子绑定；触发器让结算失败、但允许写回执列；然后覆盖 metadata、去掉触发器，过期恢复的结果是接管（Running），不是释放。
+- `a_legacy_receipt_that_cannot_be_pinned_settles_nothing`。
+
+**2. 兄弟绑定能赢得兜底查找（MUST-FIX）。**
+- 绑定自己的派发信封里有 `dispatchEnvelope.bindingId`、而且不是它自己的 id，就不是候选（不论它挂在哪个父任务下）。
+- 查找改为 `find_workflow_receipts`，按 `created_at, rowid` 返回最多 2 个候选，不再「有会话优先、最新优先」地挑一个。
+- **多于 1 个候选即视为歧义：既不接管也不释放**（独占启动也一样）。该工作流记为 incomplete 并打日志（列出候选绑定 id），驱动器照常扣住它，任务保持 claimed，不会被重复启动或错误接管。
+- **人工处理：** 看日志里的候选 id，把错误那个绑定的 `workflowTask` metadata 删掉（或删掉该绑定），下一次恢复就会按唯一回执处理。只有 V51 之前启动、还没记下回执的 claim 会走到这里。
+
+测试：
+- `a_sibling_whose_envelope_names_another_binding_is_not_a_receipt`：同一工作流下、拷贝了回执 metadata 和别人信封的兄弟绑定（有会话）不被采用，真正的回执（无会话）被采用，任务判失败。
+- `ambiguous_legacy_receipts_hold_the_workflow`：两个都合格的子绑定；独占启动、共享、以及超过 10 分钟后的共享恢复都不结算，任务保持 claimed，工作流在 `incomplete` 里。
+- 原 `legacy_receipt_lookup_accepts_its_own_envelope_and_prefers_live` 改名为 `legacy_receipt_lookup_accepts_its_own_envelope`：「优先有会话的」那一半现在属于歧义，由上一个测试覆盖。
+
+**3. 批量 claim 瞬时出错后唤醒丢失（MUST-FIX）。** 场景：一个恢复过的旧工作流排在 200 个更新的工作流之后；`claim_batch` 出错，全部回滚，什么都没 claim，`updated_at` 也没变，之后没有 tick 会再捡起它。
+- 修法：`advance_announcing` 返回这次推进是否成功；`advance` 出错时，驱动器把这个 id 放进 `deferred`，下一个 tick 的恢复之后重新入队（不再被扣的才入队，与第三轮第 3 条同一路径）。
+- 测试 `a_failed_pass_is_retried_on_the_next_tick`：旧工作流的阶段已 running、任务已回到 pending，`updated_at` 设为 2000 年，前面有 200 个更新的活跃工作流；触发器让 claim 失败，唤醒后什么都没派发；去掉触发器，第一个 tick 之后它被派发。
+
+**本轮变异检查**（在 `7e7bd79b` 上做，方法同上），共 8 种：
+- 第 1 条（3 种）：不记录旧回执；结算之后才记录；忽略记录失败。
+- 第 2 条（3 种）：接受信封指向别的绑定的候选；歧义时取一个；查找只取 1 个。
+- 第 3 条（2 种）：失败的推进不放进 `deferred`；推进出错报告为成功。
+
+第一轮有 1 种存活（忽略记录失败）：已有测试里没有让记录失败的场景。`f1cbd184` 补了 `a_legacy_receipt_that_cannot_be_pinned_settles_nothing`，重跑后它也被抓住，8 种全部被抓住。
+
+**本轮门禁**（在 `f1cbd184` 上跑完整一遍）：
+- clippy `-D warnings` 通过；all-targets 报错集合与基线相同（40 条）。
+- fmt 通过；golden 字节相同。
+- 桌面 lib 1211（无变化，本轮只改 core）。
+- core lib 2490（新增 5 个），外加已知的 `macos_privacy` 环境性失败；`tests/it` 175 个通过。
+
 ### 4.2 修订后的执行顺序
 
 阶段 2 的接缝和特征测试是 1.10、1.14、1.15 的**硬前置**，不能放在后面。顺序如下：
