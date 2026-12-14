@@ -1,4 +1,8 @@
 pub mod agent_edit_service;
+mod background_write_gate;
+pub use background_write_gate::{
+    BackgroundWriteGate, BackgroundWritePermit, BACKGROUND_WRITES_PAUSED,
+};
 mod fork_review_service;
 pub use fork_review_service::ForkReviewService;
 mod repository_snapshot;

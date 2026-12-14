@@ -1493,6 +1493,8 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+#[path = "db_companion.rs"]
+mod companion;
 #[path = "db_follower.rs"]
 mod follower;
 pub use follower::{

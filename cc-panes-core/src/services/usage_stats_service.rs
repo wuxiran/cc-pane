@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, Duration};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const GLOBAL_WORKSPACE: &str = "_global";
 const UNKNOWN_CLI: &str = "unknown";
@@ -158,6 +158,8 @@ pub struct UsageStatsService {
     native_scan_home: Option<PathBuf>,
     allow_wsl_scan: bool,
     use_scan_environment_overrides: bool,
+    /// 后台 flush / 扫描每个周期写库前问一次（docs/123 S2b）；桌面不设置，恒放行。
+    background_write_gate: crate::services::BackgroundWriteGate,
 }
 
 impl UsageStatsService {
@@ -211,6 +213,7 @@ impl UsageStatsService {
             session_costs: Mutex::new(HashMap::new()),
             session_cost_reads: Mutex::new(HashSet::new()),
             scan_failure_warned: Mutex::new(HashSet::new()),
+            background_write_gate: Default::default(),
             settings,
             native_scan_home,
             allow_wsl_scan,
@@ -306,12 +309,7 @@ impl UsageStatsService {
         handle.spawn(async move {
             loop {
                 sleep(Duration::from_secs(30)).await;
-                let svc = flush_service.clone();
-                match tokio::task::spawn_blocking(move || svc.flush_pending()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => error!(err = %error, "Failed to flush usage input stats"),
-                    Err(error) => error!(err = %error, "Usage input flush task failed"),
-                }
+                flush_service.clone().flush_cycle().await;
             }
         });
 
@@ -368,6 +366,30 @@ impl UsageStatsService {
         Ok(())
     }
 
+    /// 后台 flush 的一个周期：门关着（data.db 只读）时跳过，增量留在内存里。
+    async fn flush_cycle(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Usage input flush skipped: database writes are paused");
+            return;
+        }
+        match tokio::task::spawn_blocking(move || self.flush_pending()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => error!(err = %error, "Failed to flush usage input stats"),
+            Err(error) => error!(err = %error, "Usage input flush task failed"),
+        }
+    }
+
+    /// 后台写库的许可（docs/123 S2b）：flush 和扫描每次写库前取一个，取不到（返回 `None`）
+    /// 就跳过这次写——flush 把增量留在内存里，扫描就此停下。桌面不调用，恒放行。
+    pub fn set_background_write_gate(
+        &self,
+        gate: impl Fn() -> Option<crate::services::BackgroundWritePermit> + Send + Sync + 'static,
+    ) {
+        self.background_write_gate.set(gate);
+    }
+
+    /// 把累积的输入增量写库。写失败时，**没写进去的**增量放回累加器（Codex S2 第二轮 #10：
+    /// 原来先 `mem::take` 再写，写失败就丢了）；已经写进去的不放回，避免重复计数。
     pub fn flush_pending(&self) -> AppResult<()> {
         let pending = {
             let mut guard = self
@@ -377,24 +399,36 @@ impl UsageStatsService {
             std::mem::take(&mut *guard)
         };
 
-        if pending.is_empty() {
-            return Ok(());
-        }
-
-        let deltas = pending
-            .into_iter()
-            .map(|(key, char_count)| UsageStatsDelta {
-                date: key.date,
-                cli_tool: key.cli_tool,
-                workspace_name: key.workspace_name,
+        let mut remaining = pending.into_iter();
+        while let Some((key, char_count)) = remaining.next() {
+            let delta = UsageStatsDelta {
+                date: key.date.clone(),
+                cli_tool: key.cli_tool.clone(),
+                workspace_name: key.workspace_name.clone(),
                 char_count,
                 ..UsageStatsDelta::default()
-            })
-            .collect::<Vec<_>>();
-        self.repo
-            .upsert_pty_inputs(&deltas)
-            .map_err(AppError::from)?;
+            };
+            let Some(_permit) = self.background_write_gate.try_write() else {
+                debug!("Usage input flush paused: database writes are paused");
+                self.restore_pending(std::iter::once((key, char_count)).chain(remaining));
+                return Ok(());
+            };
+            if let Err(error) = self.repo.upsert_pty_input(&delta) {
+                self.restore_pending(std::iter::once((key, char_count)).chain(remaining));
+                return Err(AppError::from(error));
+            }
+        }
         Ok(())
+    }
+
+    fn restore_pending(&self, unsaved: impl Iterator<Item = (UsageKey, u64)>) {
+        let mut guard = self
+            .pending_inputs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, char_count) in unsaved {
+            *guard.entry(key).or_insert(0) += char_count;
+        }
     }
 
     pub async fn refresh_usage_stats(self: Arc<Self>) -> AppResult<()> {
@@ -421,7 +455,11 @@ impl UsageStatsService {
         }
         let _guard = ScanGuard(&self.scan_running);
 
-        self.ensure_scan_algo_version();
+        if !self.ensure_scan_algo_version() {
+            // 算法版本要重置但写库被暂停：按旧的 scan_state 扫会跳过本该重算的文件，整轮停下。
+            debug!("Usage scan stopped: algo-version reset deferred, database writes are paused");
+            return Ok(());
+        }
         self.scan_all_usage_files().map_err(AppError::from)
     }
 
@@ -925,6 +963,10 @@ impl UsageStatsService {
     }
 
     async fn refresh_usage_stats_from_cache_logged(self: Arc<Self>) {
+        if !self.background_write_gate.allows_writes() {
+            debug!("Usage stats background scan skipped: database writes are paused");
+            return;
+        }
         // A spawned async task still occupies a Tokio worker until it yields.
         // Directory walks, transcript parsing and SQLite belong on the blocking pool.
         match tokio::task::spawn_blocking(move || self.refresh_usage_stats_from_cache()).await {
@@ -965,17 +1007,22 @@ impl UsageStatsService {
     }
 
     /// 统计算法版本门：版本变更时清空 scan_state，强制全量重扫重算历史聚合。
-    fn ensure_scan_algo_version(&self) {
+    /// 需要重置却拿不到写库许可时返回 `false`，调用方必须停止本轮扫描。
+    fn ensure_scan_algo_version(&self) -> bool {
         match self.repo.get_scan_state(USAGE_SCAN_ALGO_VERSION_KEY) {
             Ok(Some(state)) if state.last_byte_offset == USAGE_SCAN_ALGO_VERSION => {}
             Ok(_) => {
+                let Some(_permit) = self.background_write_gate.try_write() else {
+                    debug!("Usage scan algo upgrade deferred: database writes are paused");
+                    return false;
+                };
                 info!(
                     version = USAGE_SCAN_ALGO_VERSION,
                     "Usage scan algorithm changed; forcing full rescan"
                 );
                 if let Err(error) = self.repo.clear_all_scan_states() {
                     warn!(err = %error, "Failed to clear usage scan states for algo upgrade");
-                    return;
+                    return true;
                 }
                 if let Err(error) = self.repo.upsert_scan_state(
                     USAGE_SCAN_ALGO_VERSION_KEY,
@@ -987,6 +1034,7 @@ impl UsageStatsService {
             }
             Err(error) => warn!(err = %error, "Failed to read usage scan algo version"),
         }
+        true
     }
 
     fn scan_all_usage_files(&self) -> Result<()> {
@@ -1009,12 +1057,16 @@ impl UsageStatsService {
             extend_with_login_account_roots(&mut roots, &providers.list_providers());
         }
         for root in roots {
-            self.scan_root(&root);
+            if !self.scan_root(&root) {
+                debug!("Usage scan stopped: database writes are paused");
+                break;
+            }
         }
         Ok(())
     }
 
-    fn scan_root(&self, root: &ScanRoot) {
+    /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
+    fn scan_root(&self, root: &ScanRoot) -> bool {
         let paths = match root.source {
             UsageScanSource::Jsonl => collect_jsonl_files(&root.path),
             UsageScanSource::Gemini => {
@@ -1037,6 +1089,9 @@ impl UsageStatsService {
                 continue;
             }
             if let Err(error) = self.scan_file(root.cli, root.source, &path) {
+                if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
+                    return false;
+                }
                 let first_failure = self
                     .scan_failure_warned
                     .lock()
@@ -1060,6 +1115,7 @@ impl UsageStatsService {
                 }
             }
         }
+        true
     }
 
     fn scan_file(&self, cli_tool: &str, source: UsageScanSource, path: &Path) -> Result<()> {
@@ -1108,21 +1164,33 @@ impl UsageStatsService {
         .map_err(|e| anyhow!(e))
         .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
 
-        // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
-        if scan.entries.is_empty() && scan.turn_dates.is_empty() {
-            self.repo
-                .delete_jsonl_stats(&path_string)
-                .map_err(|e| anyhow!(e))
-                .context("Failed to clear previous usage stats for file")?;
+        // 归属工作空间（Codex / Pi 会重新打开并解析会话文件）和聚合都在取许可之前做完：
+        // 许可只包住下面两次写，慢文件系统不挡只读切换（docs/123 S2b）。
+        let aggregated = if scan.entries.is_empty() && scan.turn_dates.is_empty() {
+            None
         } else {
             let workspace = self.resolve_session_workspace(cli_tool, path);
-            let deltas = usage_activity::aggregate_scan(cli_tool, &workspace, &scan);
-            let model_deltas = usage_activity::aggregate_models(cli_tool, &workspace, &scan);
-            let session = usage_activity::session_record(cli_tool, &workspace, &scan);
+            Some((
+                usage_activity::aggregate_scan(cli_tool, &workspace, &scan),
+                usage_activity::aggregate_models(cli_tool, &workspace, &scan),
+                usage_activity::session_record(cli_tool, &workspace, &scan),
+            ))
+        };
+        let _permit = self
+            .background_write_gate
+            .try_write()
+            .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
+        // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
+        if let Some((deltas, model_deltas, session)) = aggregated {
             self.repo
                 .replace_file_usage(&path_string, &deltas, &model_deltas, session.as_ref())
                 .map_err(|e| anyhow!(e))
                 .context("Failed to upsert usage stats")?;
+        } else {
+            self.repo
+                .delete_jsonl_stats(&path_string)
+                .map_err(|e| anyhow!(e))
+                .context("Failed to clear previous usage stats for file")?;
         }
 
         // scan_state 现在只是 "mtime + size 缓存"，下次靠它跳过未变文件
@@ -3172,3 +3240,7 @@ mod background_tests;
 #[cfg(test)]
 #[path = "usage_activity_scan_tests.rs"]
 mod activity_scan_tests;
+
+#[cfg(test)]
+#[path = "usage_stats_flush_tests.rs"]
+mod flush_tests;
