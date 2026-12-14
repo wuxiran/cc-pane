@@ -20,7 +20,11 @@ mod workbench_repo;
 mod workflow_repo;
 
 pub use ai_panel_repo::AiPanelRepository;
-pub use db::Database;
+pub use db::{
+    daemon_follower_window, parse_drvfs_mounts, Database, FollowerAccess, FollowerDatabase,
+    FollowerOpenError, FollowerOptions, HostPlatform, ReadOnlyReason, SchemaPosition, WhenOlder,
+    DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
+};
 pub use heavy_commands_repo::HeavyCommandsRepository;
 pub use history_file_repo::HistoryFileRepository;
 pub use history_repo::{HistoryRepository, LaunchRecord, SessionStartedUpsertResult};

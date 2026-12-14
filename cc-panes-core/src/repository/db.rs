@@ -1466,6 +1466,14 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+#[path = "db_follower.rs"]
+mod follower;
+pub use follower::{
+    daemon_follower_window, parse_drvfs_mounts, FollowerAccess, FollowerDatabase,
+    FollowerOpenError, FollowerOptions, HostPlatform, ReadOnlyReason, SchemaPosition, WhenOlder,
+    DAEMON_FOLLOWER_MIN_SCHEMA_VERSION, LATEST_SCHEMA_VERSION,
+};
+
 /// 数据库连接管理
 pub struct Database {
     conn: Mutex<Connection>,
