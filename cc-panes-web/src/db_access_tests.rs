@@ -148,3 +148,23 @@ fn health_fields_report_reason_without_paths() {
         .to_string()
         .contains(&fx.root.to_string_lossy().to_string()));
 }
+
+/// 库在窗口内，但进程写不了文件（SQLite 静默给只读句柄）：按只读处理，不放开写。
+#[cfg(unix)]
+#[test]
+fn in_window_but_unwritable_file_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = DesktopDb::new("unwritable");
+    let mut perms = std::fs::metadata(&fx.path).expect("meta").permissions();
+    perms.set_mode(0o444);
+    std::fs::set_permissions(&fx.path, perms).expect("chmod");
+    let opened = open(&fx);
+    assert_eq!(
+        access_of(&opened),
+        FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable)
+    );
+    assert!(!opened.access.is_writable());
+    let mut perms = std::fs::metadata(&fx.path).expect("meta").permissions();
+    perms.set_mode(0o644);
+    std::fs::set_permissions(&fx.path, perms).expect("chmod back");
+}

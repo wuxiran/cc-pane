@@ -501,7 +501,7 @@ CREATE TABLE IF NOT EXISTS orchestration_leases (
 ### 5.3 谁跑迁移
 
 - **只有桌面跑迁移，daemon 永远不跑。** 这保持 docs/121 §4.1l 的约定。
-- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。**S2 审阅后推迟到 S10**：web 的文件 / 进程副作用和 DB 写入混在一起，做不到原子；在那之前 web 照旧打开即迁移。见文末「S2 记录」。
+- **cc-panes-web 改用 follower 打开**（S2b）。web 和桌面同版本发布，不需要自己迁移。DB 比 web 旧时，web 降级为只读并提示「先启动桌面完成升级」。S2 审阅后曾推迟到 S10（web 的文件 / 进程副作用和 DB 写入混在一起，做不到原子；见文末「S2 记录」）。**S2b 已落地随附部分**：随附 web 不迁移、旧库只读降级、写路由 deny-by-default；仓储仍用一条不迁移的普通连接、写入门控，逐个仓储改 follower 句柄留给 S10。见 §8.2「S2b 记录」。
 
 ### 5.4 daemon 作为 follower 打开 data.db（W2）
 
@@ -762,7 +762,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | S0 | 本文（W0） | — | — | — |
 | S1 [前置] ∥ | V53 迁移（原写 V52，已被工作台占用）：`orchestration_leases`；core `LeaseRepository`（申请、心跳、释放、fence 子句）；桌面编排 `start()` 申请并心跳租约，作为唯一持有者，行为不变 | 无需开关（行为中性）；`orchestrator.leaseEnforce` 默认关，只记录不拦截 | 申请 / 过期接管 / clean 释放 / epoch 单调；V53 重放；两个服务实例在同一个文件 DB 上抢租约 | 低 |
 | S2 [前置] ∥ | `Database::open_follower` + schema 窗口 + drvfs 拒绝 | — | 窗口上下边界；不写 `schema_migrations`；`/mnt/c` 路径在 WSL 下拒绝 | 低 |
-| S2b ∥（**推迟到 S10**） | cc-panes-web 改用 follower 打开 | web 回退开关 | DB 旧于 web 时只读降级；写路由 deny-by-default | 中 |
+| S2b ∥（**随附部分已做，仓储 follower 化留 S10**，见 §8.2「S2b 记录」） | cc-panes-web 随附时以 follower 探测打开、不迁移；写入门控 | web 回退开关 `CCPANES_WEB_DB_MODE=migrate` | DB 旧于 web 时只读降级；写路由 deny-by-default | 中 |
 | S3 [前置] ∥ | TaskBinding 的读改写移进 SQL 事务，不再依赖进程内 `update_lock` | — | 两个 `TaskBindingService` 实例并发 `update_returning_previous_status`，只通知一次；report revision 并发 | 中 |
 | S4 [前置，依赖 S1] | 在途启动 fencing（§5.6）：V54 加 `launch_epoch` / `launch_started_at`；前检、后检、补偿；Shared 恢复的等待规则 | `leaseEnforce` | 双宿主竞态（内存 SQLite）；后检失败 kill 并补偿；变异检查沿用 §4.1l 的做法 | 高 |
 | **S5 = 3.3** [前置] ∥（与 S1–S4 并行，和 terminal_service 拆分错开） | core `session_launch` + `LaunchEnvironment`（§6.1）；桌面用 Tauri 实现，行为不变 | — | docs/121 §4.1i 列的 launch 特征测试全部照过；端口契约测试 | 高 |
@@ -1442,6 +1442,99 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 - **S8 前必须解决（should-fix）**：出队后超时竞态。剩 100 ms 的调用已序列化，随后 socket 写或桌面端读卡住 3 s；daemon 在 2 s 宽限后向调用方报超时，桌面端之后先收到 `uiCall` 再收到 `uiCancel`，仍会以新的 100 ms 预算执行。相对截止时间解决了时钟偏差，但解决不了传输延迟。今天不可达：生产中没有 daemon 调用方，`host=auto` 时桌面端 dispatcher 也返回 `uiBusy`。S8 需要的保证可选：桌面端执行前的确认握手，或调用方以「可能已执行」处理超时（幂等 / 结果对账）。
 - 已完成 id 表是 FIFO 而非 LRU；淘汰后理论上可重放旧的已取消 id，但当前 daemon id 唯一、不重试、连接有序，不可达。S8 若引入重试须改为带代际的去重。
 
+### 8.2 S2b 记录
+
+分支 `feat/rb-s2b-web-follower`，基于 `dev/v0.13.10` @ `1371e7a8`（S2 已合入）。S2 审阅后推迟的 S2b 在这里做完一部分：随附 web 不再迁移 data.db，库比 web 旧时只读降级，写路由改为 deny-by-default 的精确表；逐个仓储改成 follower 句柄仍留给 S10（理由见「仓储访问的决定」）。
+
+#### 做了什么
+
+- **随附 web 以 follower 打开**（`cc-panes-web/src/db_open.rs`）：
+  - 随附 = `--companion` 或桌面无条件设置的 `CCPANES_WEB_COMPANION=1`（S2 已在桌面侧就绪）。标记在 tokio runtime 起来之前读完并从 web 自身环境删掉，不传给 web 拉起的终端会话。
+  - 打开分三步：① `Database::open_follower_with(path, 窗口 = LATEST..=LATEST, WhenOlder::ReadOnly)` 探测，**不迁移、不建 `schema_migrations`、不建库**，drvfs / 库不存在 / 空主库 / 非 WAL 在这里拒绝；② 关掉探测连接，用新的 `Database::open_companion` 给现有仓储开普通连接（见下）；③ 核对这条连接打开的确实是 data.db 本身（`PRAGMA database_list` 的主库文件与路径比 (dev, inode)），内存库或别的文件直接报错。
+  - 窗口：web 和桌面同版本发布，下限 = 上限 = 本二进制的 `LATEST_SCHEMA_VERSION`。库比 web 旧 → 只读，原因 `SchemaOlder`，日志和 503 都提示「start the CC-Panes desktop app to finish upgrading the database」（先启动桌面完成升级）；库比 web 新 → 只读，提示升级 web。
+  - 独立部署（没有随附标记：Dockerfile、`--headless` 远程）照旧打开即迁移——S2 记录已说明它们没有桌面替它迁移。
+  - **回退开关**：`--db-mode` / `CCPANES_WEB_DB_MODE`，`auto`（默认，按随附标记选）/ `follower`（强制）/ `migrate`（恢复 S2b 之前的打开即迁移，不门控）。
+  - drvfs：follower 模式拒绝；migrate 模式只告警（WSL web 读 Windows 桌面数据目录是现有用法）。
+- **core 新增**（`cc-panes-core/src/repository/db_companion.rs`，`db.rs` 的子模块）：`Database::open_companion(path)`：只接受绝对路径、非空普通文件；`SQLITE_OPEN_READ_WRITE` 不带 `CREATE`、不带 `URI`；不迁移、不改 `journal_mode`；连接参数与 `Database::new` 相同；打开时 `query_only = ON`。另有 `set_query_only`（读回核对；follower 上返回 `DB_FOLLOWER_RAW_CONNECTION`）、`query_only`、`main_handle_is_read_only`、`main_database_file`。桌面不调用它们。
+- **写入门控**（`cc-panes-web/src/db_access.rs`，`DbAccess`）：
+  - 连接层：只读期间 `query_only = ON`，漏网的写在 SQLite 层被拒、不提交；
+  - 路由层：见下面的路由表；
+  - 两层之间的竞态用 `tokio::sync::RwLock`：每个 `DbWrite` 请求在**整个 handler 期间**持有读锁；权限切换（改 `query_only` 和缓存状态）要拿写锁，即等在途写请求全部结束。已放行的写请求从头到尾看到的都是可写连接。权限不变的重查不拿写锁，不阻塞写请求。
+  - 状态来源：每 5 秒重读 `MAX(schema_migrations.version)`；缓存为只读时，写请求当场再重查一次，桌面刚迁完就不用等下一个周期。可写 → 只读只在库变得比 web 新（或重查失败）时发生。
+  - migrate 模式是 `DbAccess::unrestricted()`：不加锁、不门控，与之前相同。
+  - `/api/health` 多了 `dbReadOnly` / `dbReadOnlyReason` / `schemaVersion`（公开探针，不带路径）。
+- **记忆库别名检查**（S2 记录要求 S10 带回来，这里带回）：随附模式下 `general.memoryDbPath` 与 data.db 是同一个文件（同路径、符号链接、硬链接；Unix 上比 (dev, inode)，否则 canonicalize）时拒绝，退回内存库并登记到 `StorageHealth`（前端会提示，不是静默）。随附模式下 data.db 本身拒绝 `:memory:`、空串、`file:` URI、相对路径（§5.4 / S2 记录没有规定这一条，按任务补的路径规范化检查）。
+
+#### 仓储访问的决定
+
+S2 的 follower 不交出裸连接（`connection()` 返回 `DB_FOLLOWER_RAW_CONNECTION`），而 web 用到的仓储和服务（`cc-panes-core/src/repository`、`services` 里 24 个非测试文件、约 208 处 `connection()`）全靠它。一次改成 `follower_read` / `follower_write_tx` 回调等于重写这些仓储，按任务说明**不做**。采用 S2 记录建议的折中：**web 继续用普通连接读写，但写入门控**——follower API 只用来做不迁移的打开探测；普通连接由 `open_companion` 打开，同样不迁移。逐个仓储的 follower 化留给 S10（届时 web 的编排写入按 Q9 本来就要改走宿主，剩下的本地写入再统一「先 DB（经 `follower_write_tx`）后外部效果」）。
+
+代价：随附 web 在库**可写**时仍是普通写者，写入不在 `follower_write_tx` 的「事务内重查窗口」保护下。库被更新的桌面迁到 web 之后的版本时，最多有一个重查周期（5 秒）web 的写会落到新 schema 上——与 S2b 之前（web 打开即迁移后照常写）相同，不更差。实际中随附 web 随桌面一起启停，新桌面会重新拉起同版本的 web。
+
+#### 路由表
+
+位置：`cc-panes-web/src/route_policy.rs` 的 `ROUTE_POLICY`，按「方法 + 路由模板」逐条登记；守卫是同文件的 `guard`，挂在受保护路由和免鉴权路由（`/api/health`、`/api/device/*`、`/api/auth/*`）两处，覆盖**每一条**注册路由。鉴权中间件在它外层，未鉴权请求拿到的是 401 而不是 503。
+
+- 计数：338 条 `.route(` 声明，341 个方法注册（与 Codex 审计一致），表里 341 条：`Read` 151、`WriteAllowed` 124、`DbWrite` 66。
+- `Read`：不写 data.db。所有 GET，以及按精确路径登记的 POST 查询：`/api/todos/query`、`/api/task-bindings/query`、`/api/git/diff`、`/api/terminal/path-link/resolve`、`/api/runner/ports/conflicts`、`/api/agent-transcript`、`/api/memories/search|session-context|format`、`/api/launch-profiles/preview`、两个 migration preview、`/api/providers/{id}/credentials`、`/api/skill-library/probe|check`。**没有任何前缀或后缀豁免**（S2 时的 `/query` 结尾豁免已去掉）。
+- `WriteAllowed`：有写操作但不写 data.db（文件、进程、git、钥匙串、memory.db、转给桌面的 `ANY` 代理），只读时照常放行。`POST /api/usage-stats/input` 也在这里：它只累加内存里的增量，写库由受门控的后台 flush 做，写失败时增量保留。
+- `DbWrite`：经 `ProjectService`、`TodoService`、`SpecService`、`TaskBindingService`、`TaskVerificationService`、`LaunchHistoryService`、`LayoutSnapshotService`、`SessionRestoreService`、`RunnerService`、`UsageStatsService`（refresh）、`SessionIndexService`（refresh）写库的非 GET 路由，外加 `POST /api/sessions`（#1）、`POST /api/sessions/{id}/adopt`（#2）、`POST /api/workspace-snapshots/{…}/restore`。只读时返回 `503`，体为 `{"code":"DB_READ_ONLY","reason":"schemaOlder|schemaNewer|notWal|fileNotWritable|verificationFailed","message":…,"schemaVersion","minSchemaVersion","maxSchemaVersion"}`。
+- **deny-by-default**：查不到的「方法 + 模板」、没有 `MatchedPath`、不认识的方法（如 `OPTIONS`）一律按 `DbWrite`。新路由默认受限。
+- 穷举测试（`route_policy_tests.rs`）：从 `routes/mod.rs` 的 `build_router`、`fork_review.rs`、`task_verification.rs`（挂在 `/api` 下）源码里解析出全部 `.route(...)` 和链式方法（`get(a).post(b)`、带 `.layer(...)`、闭包 handler），与表做双向比对（缺的、多的、重复的）；另外断言其他路由模块和 `main.rs` / `web_auth.rs` / `ws_handler.rs` 里没有 `.route(` / `.nest(` / `.route_service(`，`src/routes/` 下新增的源文件必须登记进扫描清单，`build_router` 只有那一个 `/api` nest。运行时测试（`routes/db_read_only_tests.rs`）对表里**每一条** `DbWrite` 路由发真实请求，确认只读时都是 `503 DB_READ_ONLY`。
+- 分类依据：对每个 handler 做了调用闭包扫描（handler 及同模块被调函数里出现的持库服务），再人工核对 `WriteAllowed` 清单（工作空间 / 迁移 / git / 技能等服务不持有 `Database`）。
+
+#### Codex S2 第二轮 #1、#2、#4、#10
+
+| # | 处理 | 测试 |
+|---|---|---|
+| #1 `POST /api/sessions` | **修复**：归 `DbWrite`，只读时在 spawn 之前拒绝；放行后 handler 期间持有写许可，`persist_created_session_or_cleanup` 不会因为中途变只读而失败 | `terminal::tests::read_only_db_rejects_create_and_adopt_before_touching_the_backend`：mock 后端 `created` 为空 |
+| #2 adopt | **修复**：归 `DbWrite`，普通和强制接管都在拿 claim 之前拒绝，不会顶掉别的 owner | 同上：`adopted`、`force_adopted`、`releases` 都为空；对照组（可写）确实走到后端 |
+| #4 预检与并发迁移 | **web 侧的竞态修复**：S2 时的问题是「预检通过 → 库变只读 → handler 的 DB 写被拒，文件副作用已发生」。现在库层面的拒写（`query_only`）只在没有在途 `DbWrite` 请求时切换，预检通过的请求不会在中途被拒。**core 服务里的顺序问题留给 S10**（它们与 follower 无关，桌面同样存在，见下） | `db_access_tests::read_only_transition_waits_for_in_flight_writes`；`db_read_only_tests::read_only_spec_mutations_have_no_file_side_effects`（只读时删 / 归档 / 改内容都 503，文件和记录都不变） |
+| #10 后台写者 | **修复**：core 新增 `BackgroundWriteGate`，用量统计的 flush 和定时扫描、会话索引扫描每个周期写库前问一次；web 随附模式接到 `DbAccess::is_writable`（只读时跳过本周期，恢复后自动继续），桌面不设置，恒放行。`flush_pending` 不再先 `mem::take` 后丢：逐条 upsert（每条单语句、原子），失败时把**没写进去的**增量放回累加器，已写的不放回 | core：`usage_stats_service::flush_tests` 4 个（整体失败保留、中途失败只放回未写的、`flush_cycle` 和扫描都看门），`session_index_service::background_gate_tests`；web：`db_access_tests::desktop_migration_makes_web_writable_without_restart`（gate 随状态变） |
+
+#### 留给 S10
+
+- **仓储 follower 化**：web 的仓储改走 `follower_read` / `follower_write_tx`（或编排写入改由宿主代理，Q9），去掉 `open_companion` 这条普通连接。在那之前，可写期间 web 的写不受「事务内重查窗口」保护（见上「代价」）。
+- **#4 的 core 顺序问题**（桌面和 web 共有，不随 follower 出现，本步不改以保持桌面行为不变）：
+  - `SpecService::delete_spec`（`spec_service.rs` `delete_spec`）先删关联 Todo、再删文件（错误只记日志）、最后删库记录：库删除失败时文件已经没了。修法：先在事务里删库记录，提交后删文件；删文件失败留下孤儿文件（可补偿、可重放），而不是孤儿记录。
+  - `SpecService::archive_spec_file` 先 rename 到 `archived/`，再 `let _ =` 吞掉 `file_name` 更新的错误：库写失败时记录指向不存在的文件。修法：更新失败时把文件 rename 回去并返回错误；或先改库、提交后 rename、rename 失败时把库改回。
+  - `RunnerService::kill_instance` 先杀进程再 `mark_instance_exited`：记录失败时进程已死、库里仍是运行中。进程不能「先记录后杀」，只能补偿：记录失败时返回错误并让下一次端口 / 进程扫描（`refresh_port_claims`、`mark_exited_by_session`）把它对账成已退出。
+  - spec 保存（`save_spec_content`）的独立 bug 仍按 S2 记录「spec 保存：独立 bug，待修」处理。
+- **非路由的写者**：web 进程里除了上面两类后台任务，其他不经路由的写库路径（例如 in-process 终端后端、push 监视器只读不写）在只读期间会撞上 `query_only` 报错并记日志，不会提交；没有逐一改成看门。
+- `/ws/*` 的消息通道不经路由守卫（升级请求是 GET，归 `Read`）；目前 WS 消息只转发终端 I/O，不写 data.db。S10 若在 WS 上加写库消息，需要在消息层复用 `DbAccess::begin_write`。
+
+#### 测试
+
+| 测试 | 基线 `1371e7a8` | 本分支 |
+|---|---|---|
+| `cargo test -p cc-panes-web` | 249 | 281 |
+| `cc-panes-core` lib | 2689（+1 已知失败） | 2702（+1 已知失败：`macos_privacy::spawned_child_inherits_our_responsibility`） |
+| `cc-panes-core` `tests/it` | 175 | 175 |
+| `cargo test -p cc-panes --lib` | 1215 | 1215（src-tauri 无改动，golden 随之字节相同） |
+
+- web 新增 32 个：`route_policy_tests.rs` 6 个（表与源码双向一致、只在扫描清单里注册路由、扫描器解析链式方法、精确分类与 deny-by-default、GET 全是 Read、`src/routes/` 新文件必须登记）；`db_open_tests.rs` 10 个（旧库不迁移且只读、窗口内经普通仓储可写、不建缺失的库、migrate 模式是旧行为、drvfs 拒绝、`:memory:` / URI / 相对路径拒绝、打开的文件核对、记忆库别名（同路径 / 符号链接 / 硬链接）、模式解析、标记只认 `1`）；`db_access_tests.rs` 8 个（桌面迁移后不重启即可写、写请求重查过期的只读缓存、**切换等在途写请求**、权限不变的重查不等、不受限不门控、拒绝 follower 库、健康字段、文件不可写时只读）；`routes/db_read_only_tests.rs` 5 个（**每一条** `DbWrite` 路由只读时 503、spec 删 / 归档 / 改内容无文件副作用、`WriteAllowed` 照常、迁移后恢复、`/api/health`）；`terminal.rs` 1 个（#1、#2）；`main.rs` 2 个（`--db-mode` 解析、随附判定与回退开关）。
+- core 新增 13 个：`db_companion_tests.rs` 6 个、`background_write_gate` 1 个、`usage_stats_flush_tests.rs` 5 个、`session_index_service::background_gate_tests` 1 个。
+
+#### 变异检查
+
+每次改一处、只跑相关测试，40 个，全部被杀：
+
+- 路由策略：守卫不查 `DbWrite`；未登记路由按 Read；没有 `MatchedPath` 按 Read；去掉 `ANY` 回退；加回 `/query` 结尾豁免；`POST /api/sessions`、adopt 改成 `WriteAllowed`；删掉表里一条；受保护路由不挂守卫。
+- 门控：写请求不重查；写请求不持有许可；切换不拿写锁；权限不变也拿写锁（「不等」测试抓到）；不设 `query_only`；旧库 / 新库按可写；只读句柄按可写（第一次存活，补了 `chmod 0444` 的测试后被杀）；接受 follower 库；后台 gate 恒开；健康字段丢失。
+- 打开：去掉路径检查；随附连接改成 `Database::new`（迁移）；探测改成拒绝旧库；打开文件核对恒通过；去掉记忆库别名检查；`same_file` 不比 inode；`auto` 不看随附标记；标记接受任意值；忽略环境标记。
+- core：companion 打开不设 `query_only`；会建文件；接受相对路径（测试用 cwd 下真实存在的 `Cargo.toml`）；接受空文件；内存库报成文件；flush 失败丢增量；flush 失败把已写的也放回（第一版变异写错编译不过，改正后被杀）；`flush_cycle`、用量扫描、索引扫描各自不看门；未设置的 gate 拒绝。
+- 没有单独测试的接线（说明，不是遗漏的守卫）：`main.rs` 里把 gate 接到两个服务、启动 5 秒重查任务——函数本身都有测试，`main` 的组装没有集成测试；`open_companion` 不带 `SQLITE_OPEN_URI` 与「只接受绝对路径」重叠（绝对路径不可能以 `file:` 开头），加回 URI 标志是等价变异。
+
+#### 门禁
+
+`CARGO_TARGET_DIR=/Volumes/wxr-2t/mac-offload/rust/cc-book-target-web`：
+
+- `cargo clippy -p cc-panes-web -p cc-panes-core -p cc-panes -p cc-panes-orchestrator -- -D warnings`：通过。
+- `--all-targets --keep-going`：错误集合（lint 文本 + 文件）与基线 `1371e7a8`（在 `git archive` 导出的干净副本上测）逐条相同，42 条，都是既有的。
+- `cargo fmt --all --check`：通过。
+- 生产代码没有新增 `std::thread::spawn`（`main.rs` 测试里那一处是既有的，在 42 条基线里）；core、web 不依赖 tauri；src-tauri 没有改动，桌面行为不变（core 的新入口桌面都不调用；唯一共用的行为变化是 `flush_pending` 写失败时不再丢增量）。
+
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
@@ -1613,6 +1706,8 @@ Codex 评审判为不可合并。`git merge --no-ff origin/dev/v0.13.10` 是空�
 - refresh 只为让状态及时；真正的窗口检查在 `follower_write_tx` 的事务里，不依赖轮询。
 
 ### S2b 推迟到 S10
+
+> 后续：S2b 的随附部分已在 `feat/rb-s2b-web-follower` 落地，见 §8.2「S2b 记录」；下面是推迟时的原文。
 
 Codex 第二轮结论：web 有 338 条路由，文件系统副作用和 DB 副作用混在一起（spec 文件、runner 杀进程、带强制 provenance 的会话创建 / 接管），本步做不到原子。S10 里 web 的编排写入按 Q9 本来就要走宿主，届时一起做。
 
