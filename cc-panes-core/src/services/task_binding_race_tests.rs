@@ -371,3 +371,85 @@ fn returned_row_and_event_are_this_writers_even_if_another_commits_right_after()
         (2, Some("b"))
     );
 }
+
+/// Review round 2: a panicking callback neither strands another writer's queued
+/// publications nor unwinds the writer that happens to be draining them.
+#[test]
+fn a_panicking_callback_does_not_strand_or_unwind_other_writers() {
+    let service = Arc::new(TaskBindingService::new(Arc::new(
+        TaskBindingRepository::new(Arc::new(Database::new_in_memory().unwrap())),
+    )));
+    let log = logged(&service);
+    let parent = create(&service, json!({}));
+    let a = create(&service, json!({ "parentId": parent.id }));
+    let b = create(
+        &service,
+        json!({ "parentId": parent.id, "sessionId": "pty-b" }),
+    );
+    service
+        .update(
+            &b.id,
+            UpdateTaskBindingRequest {
+                status: Some(TaskBindingStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let (in_callback_tx, in_callback_rx) = mpsc::channel::<()>();
+    let (b_returned_tx, b_returned_rx) = mpsc::channel::<()>();
+    let in_callback_tx = parking_lot::Mutex::new(Some(in_callback_tx));
+    let b_returned_rx = parking_lot::Mutex::new(b_returned_rx);
+    let a_id = a.id.clone();
+    // A's terminal callback holds A's drain open until B has queued and returned,
+    // then panics; B's own terminal callback (drained by A) panics too.
+    service.set_terminal_observer(Arc::new(move |done: &TaskBinding| {
+        if done.id == a_id {
+            if let Some(tx) = in_callback_tx.lock().take() {
+                tx.send(()).unwrap();
+                b_returned_rx.lock().recv().unwrap();
+            }
+        }
+        panic!("observer failure for {}", done.id);
+    }));
+    let unreported = log.clone();
+    service.set_unreported_exit_observer(
+        "test",
+        Arc::new(move |binding: &TaskBinding| {
+            unreported.lock().push(format!("unreported:{}", binding.id));
+        }),
+    );
+    log.lock().clear();
+
+    std::thread::scope(|scope| {
+        let writer_a = scope.spawn(|| {
+            service.update_returning_previous_status(
+                &a.id,
+                UpdateTaskBindingRequest {
+                    status: Some(TaskBindingStatus::Completed),
+                    ..Default::default()
+                },
+            )
+        });
+        in_callback_rx.recv().unwrap();
+        // B commits while A is draining: B only queues and returns.
+        let exited = service.record_terminal_exit("pty-b", 1).unwrap().unwrap();
+        assert_eq!(exited.status, TaskBindingStatus::Failed);
+        b_returned_tx.send(()).unwrap();
+        let (old, updated) = writer_a
+            .join()
+            .expect("writer A must not unwind")
+            .expect("writer A's commit succeeded");
+        assert_eq!(old, Some(TaskBindingStatus::Pending));
+        assert_eq!(updated.status, TaskBindingStatus::Completed);
+    });
+    // B's events arrived without any third write.
+    assert_eq!(
+        *log.lock(),
+        vec![
+            format!("update:{}:completed:1:-", a.id),
+            format!("update:{}:failed:2:-", b.id),
+            format!("unreported:{}", b.id),
+        ]
+    );
+}

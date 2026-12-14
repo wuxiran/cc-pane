@@ -14,6 +14,10 @@
 //! they still follow commit order. Such a nested call returns before its own
 //! publications are delivered.
 //!
+//! Each callback runs under `catch_unwind`: a panic is logged and the drain goes
+//! on, so publications another writer queued behind it are not stranded, and the
+//! draining writer still returns its committed result.
+//!
 //! `publish_order` only orders publications. Correctness of the read-modify-write
 //! itself (previous values, notify once, report revisions) comes from the SQL
 //! transaction and holds across processes.
@@ -22,7 +26,9 @@ use crate::models::task_binding::TaskBinding;
 use crate::repository::BindingTx;
 use crate::utils::error::AppResult;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{MutexGuard, TryLockError};
+use tracing::error;
 
 pub(super) enum Publication {
     Changed {
@@ -78,20 +84,6 @@ struct OutboxState {
     draining: bool,
 }
 
-/// Clears `draining` if a callback panics, so later writers can drain again.
-struct DrainReset<'a> {
-    outbox: &'a Outbox,
-    armed: bool,
-}
-
-impl Drop for DrainReset<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.outbox.0.lock().draining = false;
-        }
-    }
-}
-
 impl TaskBindingService {
     pub(super) fn write_and_publish<T>(
         &self,
@@ -133,10 +125,6 @@ impl TaskBindingService {
             }
             state.draining = true;
         }
-        let mut reset = DrainReset {
-            outbox: &self.outbox,
-            armed: true,
-        };
         loop {
             let next = {
                 let mut state = self.outbox.0.lock();
@@ -145,7 +133,6 @@ impl TaskBindingService {
                     // Cleared under the same lock as the empty check, so a writer
                     // that appends after this point drains its own publications.
                     state.draining = false;
-                    reset.armed = false;
                 }
                 next
             };
@@ -158,22 +145,38 @@ impl TaskBindingService {
 
     fn deliver(&self, publication: Publication) {
         match publication {
-            Publication::Changed { op, id, binding } => {
+            Publication::Changed { op, id, binding } => guarded("emitter", &id, || {
                 self.emit_changed(op, &id, binding.as_ref())
-            }
-            Publication::Terminal(binding) => self.notify_terminal_observer(&binding),
+            }),
+            Publication::Terminal(binding) => guarded("terminal observer", &binding.id, || {
+                self.notify_terminal_observer(&binding)
+            }),
             Publication::UnreportedExit(binding) => {
                 let observers: Vec<_> = self
                     .unreported_exit_observers
                     .read()
-                    .values()
-                    .cloned()
+                    .iter()
+                    .map(|(key, observer)| (*key, observer.clone()))
                     .collect();
-                for observer in observers {
-                    observer(&binding);
+                for (key, observer) in observers {
+                    guarded(key, &binding.id, || observer(&binding));
                 }
             }
         }
+    }
+}
+
+/// Run one callback; a panic is logged and contained. The drain keeps going, so
+/// publications other writers queued behind this one are still delivered, and the
+/// draining writer's own (already committed) call still returns normally.
+fn guarded(callback: &str, binding_id: &str, run: impl FnOnce()) {
+    if let Err(panic) = catch_unwind(AssertUnwindSafe(run)) {
+        let message = panic
+            .downcast_ref::<&str>()
+            .map(|message| message.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_string());
+        error!(callback, binding_id, %message, "task binding callback panicked");
     }
 }
 
