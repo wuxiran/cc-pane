@@ -1136,6 +1136,9 @@ dependencies = [
  "cc-panes-core",
  "proc-macro2",
  "rmcp",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
  "syn 2.0.114",
  "tempfile",
 ]

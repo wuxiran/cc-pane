@@ -13,6 +13,9 @@ edition = "2021"
 cc-panes-core = { path = "../cc-panes-core" }
 rmcp = { version = "1.3", features = ["server", "macros", "transport-streamable-http-server"] }
 axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
 # 拆分护栏扫描器（`guard_scan`）只在测试里用：src-tauri 以 dev-dependency 打开 `guard-scan`。
 # span-locations 用来按字节区间剔除测试项。两者都已在 Cargo.lock 中。
 syn = { version = "2", features = ["full", "visit"], optional = true }

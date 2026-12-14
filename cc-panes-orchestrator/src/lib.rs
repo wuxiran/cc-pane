@@ -10,6 +10,7 @@
 pub mod auth;
 #[cfg(test)]
 mod crate_guard_tests;
+pub mod dispatch_attribution;
 /// 拆分护栏的源码扫描器（仅测试 / `guard-scan` feature）：src-tauri 的
 /// `refactor_guard_tests` 与本 crate 的护栏共用。
 #[cfg(any(test, feature = "guard-scan"))]
@@ -17,5 +18,7 @@ mod crate_guard_tests;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod mcp;
+pub mod pending_approval;
 pub mod rest_rate_limit;
 pub mod token;
