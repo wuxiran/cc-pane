@@ -1762,6 +1762,16 @@ api：`timeouts_are_classified_by_whether_the_tool_may_have_run`；`wire_field_n
 
 **门禁（第四轮，精简）**：定向测试（core `workflow` / `session_launch`，src-tauri `fencing` / `retry_`）+ 一次全量。clippy `-D warnings` 干净；`--all-targets` 告警集与基线相同（39 条）；fmt 通过；golden 不变。core lib 2753 通过 + 既知 `macos_privacy` 失败（本轮新增 2）；core `tests/it` 175；cc-panes lib 1233（本轮新增 1）；orchestrator 30；daemon 143。
 
+#### 复审第四轮（Codex）与处理
+
+| # | 审阅意见 | 处理 | 守护测试 | 变异 |
+|---|---|---|---|---|
+| 1 | 带戳子绑定因存储错误失败后，在 `dispatch_failed` 结算它的 claim 之前就能手动重试。如果这次结算也失败，手动重试会启动一个替身，而原 claim 仍没有回执；同 epoch 的恢复随后把这条过期 claim 放回（`workflow_service.rs` 同 epoch 分支）并自动重派，任务跑两次 | 手动重试多一道守卫 `refuse_while_workflow_claim_outstanding`（`dispatch_retry.rs`，在 `retry_params` 之后、校验工作区之前）：只对带 `workflowTask.leaseEpoch` 戳的子绑定生效，按子绑定指针（`workflowId` / `stageIndex` / `taskKey` / `claimGeneration`）调用 `WorkflowService::retry_blocked_by_outstanding_claim`，后者查 `WorkflowRepository::claim_is_outstanding_without_receipt`：同一任务、`status = 'claimed'`、**同一代** `claim_generation`、`receipt_binding_id IS NULL`。只在这条 claim 仍未结算时拒绝；一旦被结算、放回或重新 claim（代数变了），普通存储失败照常可重试，不会被永久挡住。工作流服务未就绪时拒绝（稍后可重试）。不带戳的子绑定（enforce 关）不查工作流，保持 dev 行为 | src-tauri `manual_retry_waits_until_the_childs_claim_is_settled`（真实 claim + `receipt_metadata` 戳：claim 未结算时拒绝；`dispatch_failed` 结算后放行；去掉戳后不查工作流、直接放行） | R29 |
+
+**变异（第五轮，只查这一处守卫）**：R29（守卫恒不拒绝）被 `manual_retry_waits_until_the_childs_claim_is_settled` 杀死。
+
+**门禁（第五轮，精简）**：GATES_R4
+
 ---
 
 ## 9. 已拍板的问题

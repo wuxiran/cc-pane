@@ -502,6 +502,38 @@ impl WorkflowService {
         metadata
     }
 
+    /// S4 review round 4: a stamped child whose own claim (same workflow task and
+    /// generation) is still `claimed` with no receipt must not be retried by hand:
+    /// the claim may yet be released and re-dispatched by recovery. `false` for an
+    /// unstamped child (enforcement off: dev's retry), a malformed pointer, or once
+    /// the claim was settled, released or re-claimed.
+    pub fn retry_blocked_by_outstanding_claim(&self, binding: &TaskBinding) -> AppResult<bool> {
+        let Some(pointer) = binding
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(WORKFLOW_TASK_METADATA_KEY))
+        else {
+            return Ok(false);
+        };
+        if stamped_lease_epoch(binding).is_none() {
+            return Ok(false);
+        }
+        let (Some(id), Some(stage_index), Some(key), Some(generation)) = (
+            pointer.get("workflowId").and_then(Value::as_str),
+            pointer
+                .get("stageIndex")
+                .and_then(Value::as_u64)
+                .and_then(|index| u32::try_from(index).ok()),
+            pointer.get("taskKey").and_then(Value::as_str),
+            pointer.get("claimGeneration").and_then(Value::as_i64),
+        ) else {
+            return Ok(false);
+        };
+        self.repo
+            .claim_is_outstanding_without_receipt(id, stage_index, key, generation)
+            .map_err(AppError::from)
+    }
+
     /// Whether the driver may recover and dispatch now: always without enforcement;
     /// with it, only while this process holds the lease (cached fence).
     pub fn may_drive(&self) -> bool {

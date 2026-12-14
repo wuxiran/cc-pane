@@ -388,3 +388,57 @@ async fn a_receipt_storage_error_is_an_ordinary_failure() {
     assert!(!cc_panes_core::services::is_workflow_recovery_owned(&child));
     assert_eq!(d.creates(), 0, "never launched");
 }
+
+/// Review round 4: a stamped child that failed ordinarily (storage error) is not
+/// retryable by hand while its own claim is still outstanding without a receipt,
+/// and becomes retryable as soon as that claim is settled.
+#[tokio::test]
+async fn manual_retry_waits_until_the_childs_claim_is_settled() {
+    let r = race(true).await;
+    let mut job =
+        r.d.service
+            .advance(&r.wf, &r.d.app.state.task_binding_service)
+            .unwrap()
+            .unwrap()
+            .jobs
+            .remove(0);
+    assert!(r.d.service.renew_claim(&mut job).unwrap());
+    let metadata = r.d.service.receipt_metadata(&job);
+    assert!(metadata.pointer("/workflowTask/leaseEpoch").is_some());
+    let child: TaskBinding = serde_json::from_value(json!({
+        "id": "child", "title": "x", "role": "worker", "projectPath": r.d.project, "cliTool": "codex",
+        "status": "failed", "progress": 0, "sortOrder": 0, "createdAt": "now",
+        "updatedAt": "now", "completionSummary": "错误: database is locked",
+        "metadata": metadata,
+    }))
+    .unwrap();
+
+    let refused = crate::services::orchestrator_service::dispatch_retry::refuse_while_workflow_claim_outstanding(
+        &r.d.app.state,
+        &child,
+    )
+    .expect_err("claim still outstanding");
+    assert!(refused.contains("still unsettled"), "{refused}");
+
+    // The workflow settles its claim (dispatch failed): the retry is allowed.
+    r.d.service
+        .dispatch_failed(&job, "database is locked")
+        .unwrap();
+    crate::services::orchestrator_service::dispatch_retry::refuse_while_workflow_claim_outstanding(
+        &r.d.app.state,
+        &child,
+    )
+    .expect("settled claim: ordinary retry");
+
+    // Unstamped children never consult the workflow (enforcement off: dev).
+    let mut plain = child.clone();
+    plain.metadata.as_mut().unwrap()["workflowTask"]
+        .as_object_mut()
+        .unwrap()
+        .remove("leaseEpoch");
+    crate::services::orchestrator_service::dispatch_retry::refuse_while_workflow_claim_outstanding(
+        &r.d.app.state,
+        &plain,
+    )
+    .expect("unstamped");
+}

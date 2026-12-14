@@ -410,6 +410,27 @@ impl WorkflowRepository {
         Ok(changed == 1)
     }
 
+    /// Whether this exact claim (same generation) is still `claimed` and has no
+    /// receipt (docs/123 S4 review round 4).
+    pub fn claim_is_outstanding_without_receipt(
+        &self,
+        id: &str,
+        stage_index: u32,
+        key: &str,
+        generation: i64,
+    ) -> Result<bool, String> {
+        let conn = self.db.connection().map_err(err)?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workflow_tasks
+                WHERE workflow_id = ?1 AND stage_index = ?2 AND task_key = ?3
+                  AND status = 'claimed' AND claim_generation = ?4
+                  AND receipt_binding_id IS NULL)",
+            params![id, stage_index, key, generation],
+            |row| row.get(0),
+        )
+        .map_err(err)
+    }
+
     /// Every claimed task, in any workflow (active or terminal).
     pub fn claimed_tasks(&self) -> Result<Vec<ClaimedTask>, String> {
         let conn = self.db.connection().map_err(err)?;
