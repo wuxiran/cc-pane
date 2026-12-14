@@ -311,13 +311,6 @@ impl OrchestratorStatus {
     }
 }
 
-pub(super) fn unix_time_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 pub(super) fn update_orchestrator_status(
     status: &Arc<Mutex<OrchestratorStatus>>,
     ui: &dyn ports::OrchestratorUi,

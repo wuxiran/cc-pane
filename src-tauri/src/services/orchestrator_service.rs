@@ -26,6 +26,8 @@ mod binding_tools_tests;
 mod bot_tools;
 #[path = "orchestrator_service/ui/browser_control.rs"]
 mod browser_control;
+#[path = "orchestrator_service/ui/browser_instruction.rs"]
+mod browser_instruction;
 #[path = "orchestrator_service/ui/browser_tools.rs"]
 mod browser_tools;
 #[path = "orchestrator_service/context.rs"]
@@ -42,6 +44,8 @@ mod dispatch;
 mod dispatch_attribution;
 #[path = "orchestrator_service/dispatch_retry.rs"]
 mod dispatch_retry;
+#[path = "orchestrator_service/dispatch_retry_client.rs"]
+mod dispatch_retry_client;
 #[cfg(test)]
 #[path = "orchestrator_service/dispatch/dispatch_tools_tests.rs"]
 mod dispatch_tools_tests;
@@ -87,6 +91,8 @@ mod memory_todo_skill_tools;
 mod mesh_tools;
 #[path = "orchestrator_service/open_terminal_tab.rs"]
 mod open_terminal_tab;
+#[path = "orchestrator_service/ui/tauri_browser_control.rs"]
+mod tauri_browser_control;
 use cc_panes_orchestrator::mcp::{params_collaboration, params_dispatch, params_session};
 pub(crate) use cc_panes_orchestrator::pending_approval;
 #[path = "orchestrator_service/collaboration/plan_tools.rs"]
@@ -166,6 +172,8 @@ mod worker_supervision;
 mod workspace_tools;
 pub use ai_panel::*;
 use browser_control::*;
+use browser_instruction::*;
+#[cfg(test)]
 use browser_tools::*;
 pub use context::AppState;
 use context::*;
@@ -178,6 +186,7 @@ use launch_runtime::*;
 pub use lifecycle::*;
 use ports::events;
 use ports::FromTauri;
+use tauri_browser_control::*;
 #[path = "orchestrator_service/workbench_tools.rs"]
 mod workbench_tools;
 #[path = "orchestrator_service/workflow_tools.rs"]
@@ -557,6 +566,14 @@ impl OrchestratorService {
         let removed_live = registry.remove_any(panel_id);
         Ok(deleted || removed_live)
     }
+}
+
+/// 桥子路由的凭证：取自 AppState 的两枚令牌（同一份句柄，轮换可见）。
+fn bridge_credentials(state: &AppState) -> crate::services::bridge_auth::BridgeCredentials {
+    crate::services::bridge_auth::BridgeCredentials::new(
+        state.token.clone(),
+        state.bridge_token.clone(),
+    )
 }
 
 // ============ MCP Server 层 ============

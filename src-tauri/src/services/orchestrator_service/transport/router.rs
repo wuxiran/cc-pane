@@ -24,16 +24,6 @@ pub(super) struct BridgeSubRouters {
     pub(super) provider_export: Router,
 }
 
-/// 桥子路由的凭证：取自 AppState 的两枚令牌（同一份句柄，轮换可见）。
-pub(super) fn bridge_credentials(
-    state: &AppState,
-) -> crate::services::bridge_auth::BridgeCredentials {
-    crate::services::bridge_auth::BridgeCredentials::new(
-        state.token.clone(),
-        state.bridge_token.clone(),
-    )
-}
-
 pub(super) fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,

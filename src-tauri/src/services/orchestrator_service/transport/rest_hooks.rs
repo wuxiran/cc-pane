@@ -501,6 +501,13 @@ pub(super) async fn handle_session_identity_cleared(
     }
 }
 
+pub(super) fn unix_time_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

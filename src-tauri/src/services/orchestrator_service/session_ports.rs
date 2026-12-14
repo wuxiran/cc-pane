@@ -135,59 +135,6 @@ impl LaunchHistoryBackfill for CreatorBackfill<'_> {
     }
 }
 
-/// 桌面的 [`LaunchEnvironment`]：建会话后端 + `OrchestratorUi` 通告 + 测试构建里的步骤轨迹。
-pub(super) struct DesktopLaunchEnvironment {
-    sessions: Arc<dyn LaunchSessionBackend>,
-    ui: Arc<dyn ports::OrchestratorUi>,
-}
-
-impl DesktopLaunchEnvironment {
-    pub(super) fn from_app_state(state: &AppState) -> Self {
-        Self {
-            sessions: state.terminal_backend.clone(),
-            ui: state.ui.clone(),
-        }
-    }
-}
-
-impl LaunchHistoryBackfill for DesktopLaunchEnvironment {
-    fn spawn_launch_history_backfill(
-        &self,
-        launch_history_service: Arc<LaunchHistoryService>,
-        request: LaunchHistoryBackfillRequest,
-    ) {
-        self.sessions
-            .spawn_launch_history_backfill(launch_history_service, request);
-    }
-}
-
-impl LaunchSessionBackend for DesktopLaunchEnvironment {
-    fn backend(&self) -> Arc<dyn TerminalBackend> {
-        self.sessions.backend()
-    }
-
-    fn backend_kind(&self) -> TerminalBackendKind {
-        self.sessions.backend_kind()
-    }
-
-    fn create_session(
-        &self,
-        request: CoreCreateSessionRequest,
-    ) -> AppResult<CreatedTerminalSession> {
-        self.sessions.create_session(request)
-    }
-}
-
-impl LaunchEnvironment for DesktopLaunchEnvironment {
-    fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
-        self.ui.announce_launch(event)
-    }
-
-    fn observe_step(&self, step: &'static str) {
-        launch_service::trace_step(step);
-    }
-}
-
 // ---- 旧签名（`TerminalBackendState` + `SessionCreator`）的包装：只剩 2.4 特征测试调用
 // （open_terminal_tab 自 docs/123 S6 第二片起直接经 AppState 的端口调 `launch_session`）----
 
