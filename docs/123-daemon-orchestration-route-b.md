@@ -2500,6 +2500,92 @@ S8 拆成两片：**S8a**（本片）只做宿主身份——开关、选举、�
 | **U6** | S8b 不在 daemon 里跑驱动器：daemon 当宿主期间工作流不推进，`create_workflow` / `approve_stage` 返回 `NOT_YET`，可以吗？ | **可以** | 驱动器的派发依赖 daemon 的 `LaunchEnvironment`（S9）。没有派发就跑恢复，会把在途任务判失败 |
 | **U7** | 仓储 follower 化原定在 S10（随 web），现在必须提前到 S8b-R，可以吗？ | **可以** | 这是 S8b 的硬前置。web 在 S10 直接复用这层抽象，工作量不会重复 |
 
+### 8.4a S8b-R 记录（仓储 follower 化）
+
+分支 `feat/rb-s8b-r-follower-repos`，基于 `dev/v0.13.10` @ `fc678070`（S8b 设计 #268）。本片只做 §8.4.7 的 S8b-R：让 (a) 工具面用到的 data.db 仓储在主库（桌面）和 follower（daemon）`Database` 上都能跑。R1（读）和 R2（写、事务）没有拆成两个分支：一个仓储方法整体改成一种访问方式，按读写拆开反而要改两遍；提交按「访问层 → 全部仓储 → 测试 → 修复」分开。S8b-0/1/2 没有开始。
+
+#### 访问层（`cc-panes-core/src/repository/db_access.rs`，`db.rs` 的子模块）
+
+照 `LeaseRepository` 的分派写法，但不再每个仓储自己写宏，统一成 `Database` 上的四个入口：
+
+| 入口 | 主库（桌面） | follower（daemon） |
+|---|---|---|
+| `read(\|r: &DbRead\| ..)` | 拿连接锁后直接执行，与原来的 `connection()` 相同 | `follower_read`（读句柄、SQL 闸门） |
+| `write(\|w: &DbWrite\| ..)` | 拿连接锁，**不开事务**，逐条自动提交——与原来逐条 `execute` 完全相同 | `follower_write_tx`：整段一个 `BEGIN IMMEDIATE`，事务内重查窗口 |
+| `write_tx(behavior, \|w\| ..)` | `transaction_with_behavior(behavior)`，`Ok` 提交、`Err` 回滚——与原来的 `transaction()` / `unchecked_transaction()`（`Deferred`）、S3 的 `Immediate` 相同 | 同 `write` |
+| `read_snapshot(\|r\| ..)` | `Deferred` 读事务 | 新增 `Database::follower_read_snapshot`：`BEGIN DEFERRED` 读事务（读句柄结束不了它，结束时由 `ReadScope` 的 `Drop` 收尾，含 panic） |
+
+- **句柄**：`DbRead` / `DbWrite`（`DbWrite` 解引用成 `DbRead`），返回 `rusqlite::Result`，仓储里 `QueryReturnedNoRows`、`.optional()`、`e.to_string()` 的写法照旧。方法：`query_row`、`query_rows`、`with_statement`、`prepare`（只读语句，返回 `DbStatement`，解引用成 `Statement`）、`data_version`、`total_changes`；`DbWrite` 另有 `execute`、`last_insert_rowid`、`changes`、`execute_batch`（**只在主库可用**，follower 上直接 `DB_FOLLOWER_SQL_REJECTED`，不碰连接）。
+- **主库字节相同**：主库分支直接转给 `Connection` 的同名方法，同一条 SQL、同一组参数。唯一新增的检查是 `prepare` 拒绝写语句（`DB_ACCESS_WRITE_THROUGH_PREPARE`），两边一致，免得只在 follower 上暴露；写语句一律走 `execute` / `with_statement`。
+- **follower 不变量**：
+  - 没有裸连接：句柄只持有 `FollowerReader` / `FollowerTx` 的引用；`prepare` 交出的语句拿不到连接。
+  - 句柄忙标志：`FollowerReader` / `FollowerTx` 新增 `pub(crate)` 的 `with_statement_raw` / `prepare_held`，复用同一个 `OperationGuard`；`prepare_held` 交出的语句**持有期间**忙标志一直置位，同一回调里在它释放前再跑别的语句返回 `DB_FOLLOWER_REENTRANT`。写事务里只能持有只读语句（`sqlite3_stmt_readonly`），写语句每条之后照旧检查 `is_autocommit()`。
+  - 重入：回调里再调同一个库的入口照旧 `DB_FOLLOWER_REENTRANT`（主库上同样的嵌套会自锁死，所以现有仓储本来就没有）。
+  - 窗口：写入只经 `follower_write_tx`，事务内重查，没有别的写路径。
+- **错误**：闸门 / 重入 / 事务结束这类 follower 错误包在 `rusqlite::Error::UserFunctionError(AppError)` 里交给仓储；`AppError::from(rusqlite::Error)` 取回原 `AppError`，错误码不丢（桌面连接不会产生这种包装）。仓储自己的错误类型经 `FromDbAccess` 承载访问层错误：`AppError` 原样、`String` 等于原来的 `.map_err(|e| e.to_string())`、`anyhow::Error`。follower 写回调返回 `Err` 时，`follower_write_tx` 收到占位错误回滚，调用方拿到的是回调自己的错误。
+- **回调里不做非 DB 副作用**：本片改造的回调只有 SQL 和内存里的组装；`TaskBindingService` 的通知照旧在提交之后发（outbox）。唯一例外 `SpecRepository::touch_then`（见下）。
+
+#### 改造了哪些仓储
+
+全部 14 个（§8.4.7 表里的清单）：`todo_repo`、`history_repo`、`workflow_repo`、`workbench_repo`、`task_queue_repository`、`runner_repo`、`task_binding_repo` + `task_binding_write_tx` + `task_binding_query_snapshot` + `task_binding_service` 的 S4 guard、`project_repo`、`spec_repo`（含 #269 的 `update_then` / `delete_with_todo`）、`session_restore_repo`、`plan_repo`、`ai_panel_repo`、`mcp_tool_call_stats_repo`、`task_completion_repo`。非测试代码里的 `connection()` 一处不剩。
+
+- **事务**：设计里列的 5 处之外还有 `history_repo` 4 处、`task_queue_repository` 14 处、`project_repo`、`plan_repo`、`session_restore_repo`、`task_completion_repo` 2 处、`spec_repo` 1 处、S3 的 `task_binding_write_tx` 1 处，加上 #269 带来的 `spec_repo` 2 处，共 32 处，全部改成 `write_tx`（S3 的 `BindingTx` 是 `Immediate`，其余 `Deferred`，与原来相同）。逐个核对了「事务里提前 `return Ok`、原来不提交」的路径：只有 `WorkflowRepository::save_progress` 在冲突前已写过行，改成以私有错误类型 `SaveError::Conflict` 走出 `write_tx`（回滚）再转成 `Ok(false)`；其余几处（`touch_then` 0 行、`history_repo` 3 处只读或 0 行）提交与回滚等价。
+- **读写归类**：读方法进 `read`，有写的进 `write`。`WorkflowRepository::claim_task_fenced` / `refresh_claim_fenced` 用 `query_row` 跑 `UPDATE … RETURNING`，第一版误归 `read`（follower 读闸门拒掉，桌面因为裸连接照常），矩阵测试抓到，改为 `write`。之后扫过所有 `read` 闭包里的 `INSERT` / `UPDATE` / `DELETE` / `REPLACE` / `RETURNING`，没有别的。
+- **持有语句**：`TodoRepository::stats` 连续三次 `prepare` 用同一个变量名遮蔽，旧语句没释放，follower 上第二次 `prepare` 报 `DB_FOLLOWER_REENTRANT`；每次用完 `drop(stmt)`。
+- **写语句不再 `prepare` 一次多次执行**：`session_restore_repo::save_sessions`、`prune_generation` 改成每行一次 `execute`（同一条 SQL）；`plan_repo::bump_recall` 的 `INSERT … RETURNING` 改用 `with_statement`。
+- **闸门挡住的语句（K1）**，follower 上另走一条路径，主库 SQL 不变：
+  - `task_bindings` 分页查询（`query_snapshot`）：原来在 `Deferred` 事务里读 `PRAGMA main.data_version`。改成 `read_snapshot` + `DbRead::data_version`（follower 上是句柄内部的固定语句，不经闸门、仍占忙标志）。
+  - `SessionRestoreRepository::prune_generation`：原来建 TEMP 表暂存存活会话 id；follower 上改用 `json_each(?3)` 传 JSON 数组，删除条件相同（`prune_generation_follower`）。矩阵测试核对两条路径结果一致。
+- **不允许在 follower 上做的**：`SpecRepository::touch_then`（`save_spec_content` 的「先写文件、再提交」）和合并 #269 带来的 `update_then`（`archive_spec_file` 在事务里 rename 文件）都在写事务里回调做文件操作，是 follower 写事务里的非 DB 副作用，follower 上直接返回 `DB_FOLLOWER_SIDE_EFFECT_IN_TX`、不调回调（`refuse_side_effect_on_follower`）。daemon 上的 spec 保存 / 归档要先改成「先 DB 后文件」，留给 S8b-2。
+- **合并 #269**（spec 删除 / 归档顺序）：新增的 `SpecRepository::delete_with_todo`（删记录和关联 Todo）改成一个 `write_tx`；`update_on` / `TodoRepository::delete_on` 的参数由 `&Connection` 改成 `&DbWrite`；`update_then` 见上。本片没有改 service。
+
+**没有改造的**（不在 §8.4 的 (a) 工具面，或设计已定由桌面代做）：`orchestration_lease_repo`（S1 起就是 follower 可用的，保留它自己的 `LeaseSql`）、`heavy_commands_repo`、`session_index_repo`（§8.4.1：daemon 侧为 `None`，桌面镜像代做）、`usage_stats_repo`（只由桌面后台写）、`layout_snapshot_repo`、`mesh_peer_repo`（Bot / Mesh 经 `DesktopToolHost` 转发）、`history_file_repo`（另一个库文件），以及 `services/session_relocation`（桌面的迁移功能）。web（S10）直接复用这层抽象。
+
+#### 桌面行为的变化（都在失败路径上）
+
+- `touch_then`、`update_then`、`delete_with_todo`、`session_restore::prune_generation`、`task_bindings` 分页快照原来给「开事务 / 提交失败」配了自己的错误文字（如 `Failed to start terminal prune transaction`），现在开事务 / 提交失败时是 SQLite 原文。
+- `save_sessions` / `prune_generation` 的「预备语句失败」不再单独出现（SQL 是常量），出错时落在逐行执行的错误文字里。
+- follower 上 `write` 是一个事务：回调中途出错时前面的写入一起回滚；主库仍是逐条自动提交（与原来相同）。两边成功路径的结果相同。
+
+#### 测试
+
+- `repository/follower_matrix/`（`#[cfg(test)]`，38 个）：
+  - `on_both` 夹具：主库 = `Database::new`；follower = 先用 `Database::new` 建库迁移再关掉，`open_follower(path, daemon_follower_window())` 打开，另留一条桌面连接在同一文件上核对。全部在 `tempfile` 临时目录，不碰真实数据目录、不绑端口。
+  - 每个改造过的仓储都有覆盖（13 个文件，`task_completion_repo` 与 `task_binding_write_tx` 在 `task_binding.rs` 里），几乎调用每个公开方法，两边各跑一遍，最后经桌面连接核对 follower 写进去的数据；每个文件另有一个 follower 专属用例：桌面把库「迁」出窗口后写入返回 `DB_SCHEMA_OUT_OF_WINDOW`、不写任何东西。
+  - `access.rs` 10 个：读写两边都落盘；`QueryReturnedNoRows` 原样；`prepare` 拒写语句；follower 写回调出错整段回滚并交回回调的错误；主库 `write` 仍是自动提交、`write_tx` 回滚；窗口外不执行回调；嵌套与持有语句返回 `DB_FOLLOWER_REENTRANT`；闸门错误保留错误码；`read_snapshot` 两边都看到同一个快照（中途另一条连接提交）；`execute_batch` 只在主库。
+  - `guard.rs` 2 个：已改造仓储的非测试部分不得出现 `connection()`、`.transaction(`、`.unchecked_transaction(`、`.transaction_with_behavior(`、`rusqlite::Connection`、`&Connection`。
+- `task_binding_query_snapshot` 原有 3 个测试改成在真实 `Database` 上跑（第三个用 `write_tx` 里的写入模拟快照变化）。
+
+**变异检查**（每次改一处、只跑相关测试，全部被杀）：`read` 不分派 follower；`write` 不分派 follower；follower 写回调的错误被替换；主库 `prepare` 放行写语句；`prepare_held` 不占忙标志；`AppError::from` 不取回包装的错误码；主库 `write_tx` 出错也提交；`follower_read_snapshot` 不开读事务；在已改造仓储里植入 `connection()`（护栏）；`save_progress` 冲突时提交。另有一个变异写法（回调错误时改为提交）编译不过，由「回调错误被替换」那一条代替。
+
+#### 门禁
+
+最后一次合并 `origin/dev/v0.13.10`（`1285b51c`，含 #269、#270、#271）之后跑，`CARGO_TARGET_DIR=/Users/wuxiran/workspace/rust/target-rb-s8br`；基线是同一个 dev 提交（另一个工作树、另一个 target 目录）：
+
+- `cargo clippy -p cc-panes-core -p cc-panes -p cc-panes-web -p cc-panes-daemon -p cc-panes-orchestrator -- -D warnings`（逐个 crate）：通过。
+- `cargo clippy --workspace --all-targets --keep-going -- -D warnings`：报错集合（「文件 + 消息」去重）与 dev 逐条相同，44 条，都是既有报错。
+- `cargo fmt --all --check`：通过。
+- 本分支相对 dev 只改了 `cc-panes-core/` 和本文档；src-tauri、orchestrator、web、daemon 无差异，MCP golden（`mcp_tool_catalog.golden.json`）字节相同。
+- 测试数：
+
+| 测试 | dev `1285b51c` | 本分支 |
+|---|---|---|
+| `cc-panes-core` lib | 2797（+1 已知失败） | 2835（+38，全部是 `follower_matrix`；+1 同一已知失败 `macos_privacy::spawned_child_inherits_our_responsibility`） |
+| `cc-panes-core` `tests/it` | 175 | 175 |
+| `cargo test -p cc-panes --lib` | 1139（4 ignored） | 1139 |
+| `cargo test -p cc-panes-web` | 300 | 300 |
+| `cargo test -p cc-panes-daemon` | 191 | 191 |
+| `cargo test -p cc-panes-orchestrator` | 146（1 ignored） | 146 |
+
+  已知不稳定的 `task_verification` 超时用例这几轮没有失败。
+
+#### 留下的
+
+- **S8b-2**：daemon 上的 spec 保存 / 归档（`touch_then`、`update_then`）要改成「先 DB 后文件」再放开；`spec` / `runner` 的服务层顺序问题（S2b「留给 S10」#4）仍在另一个分支里处理。
+- `orchestration_lease_repo` 没有并入这层抽象（行为相同，只是两套写法）；之后改它时可以顺手统一。
+- 主库上 `write` 仍是逐条自动提交，没有借机改成事务——那是桌面行为变化，不在本片范围。
+- K8（每次工具调用一次 follower 写事务）没有变化。
+
 ---
 
 ### 8.4b S8b-4 记录
