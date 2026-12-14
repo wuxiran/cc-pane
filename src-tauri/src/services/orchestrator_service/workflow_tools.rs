@@ -13,7 +13,7 @@ use cc_panes_core::services::workflow_driver::{
     WorkflowNotifier, WORKFLOW_OWNED_KEY,
 };
 use cc_panes_core::services::{
-    json_schema_lite, workflow_engine, DispatchJob, RecoveryMode, WorkflowService,
+    json_schema_lite, workflow_engine, DispatchJob, RecoveryMode, WorkflowLease, WorkflowService,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -284,7 +284,7 @@ pub(super) fn bind_workflow_receipt(
         return Ok(());
     }
     match workflow_service(state)?
-        .bind_receipt(metadata, binding_id)
+        .bind_receipt(metadata, binding_id, launch.launch_fence.as_ref())
         .map_err(|error| error.to_string())?
     {
         Some(false) => Err("workflow claim lost before launch".into()),
@@ -406,14 +406,18 @@ fn binding_id_from_response(response: &str) -> Option<String> {
 }
 
 /// Install wakers and start the driver. Returns None when the service is not managed.
+/// `lease` is the host's orchestration lease (docs/123 §5.6, S4); `None` (no lease
+/// repository) fences nothing.
 pub(super) fn spawn_workflow_driver(
     state: AppState,
     cancel: tokio::sync::watch::Receiver<bool>,
+    lease: Option<WorkflowLease>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let Ok(service) = workflow_service(&state) else {
         warn!("[workflow] service not managed; staged workflows disabled");
         return None;
     };
+    service.set_lease(lease);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let waker = tx.clone();
     service.set_waker(Arc::new(move |id: &str| {
@@ -443,10 +447,11 @@ pub(super) fn desktop_workflow_driver(
     service: Arc<WorkflowService>,
 ) -> WorkflowDriver {
     WorkflowDriver {
-        workflows: service,
+        workflows: service.clone(),
         bindings: state.task_binding_service.clone(),
         dispatcher: Arc::new(DurableWorkflowDispatcher {
             state: state.clone(),
+            workflows: service.clone(),
         }),
         notifier: Arc::new(DesktopWorkflowNotifier {
             notifier: state.notifier.clone(),
@@ -455,15 +460,22 @@ pub(super) fn desktop_workflow_driver(
     }
 }
 
-/// Workflow jobs go through the same durable path as dispatch_task.
+/// Workflow jobs go through the same durable path as dispatch_task, carrying the
+/// claiming host's lease fence (docs/123 §5.6, S4): it is recorded with the
+/// receipt and checked by the core launch pipeline before and after the session
+/// is created. The checks live in the pipeline, not around this call, because a
+/// lost fence must be handled between creating the session and attaching it to
+/// the dispatch binding.
 struct DurableWorkflowDispatcher {
     state: AppState,
+    workflows: Arc<WorkflowService>,
 }
 
 impl WorkflowDispatcher for DurableWorkflowDispatcher {
     fn dispatch<'a>(&'a self, job: &'a DispatchJob) -> DispatchFuture<'a> {
         Box::pin(async move {
-            let launch = launch_params_for(job)?;
+            let mut launch = launch_params_for(job)?;
+            launch.launch_fence = self.workflows.launch_fence(job);
             let response = McpToolHandler::new(self.state.clone())
                 .run_durable_dispatch(launch, Extensions::default())
                 .await;
@@ -528,6 +540,7 @@ mod tests {
             prompt: "rendered".into(),
             spec,
             claim_generation: 1,
+            lease_epoch: None,
         }
     }
 

@@ -19,6 +19,8 @@ struct FakeBackend {
     live_launches: HashMap<String, String>,
     submits: Mutex<Vec<(String, String)>>,
     kills: Mutex<Vec<String>>,
+    /// kill 返回这个错误（S4：后检补偿失败）。
+    kill_error: Option<String>,
 }
 
 impl TerminalBackend for FakeBackend {
@@ -50,7 +52,10 @@ impl TerminalBackend for FakeBackend {
 
     fn kill(&self, session_id: &str) -> AppResult<()> {
         self.kills.lock().unwrap().push(session_id.to_string());
-        Ok(())
+        match &self.kill_error {
+            Some(error) => Err(AppError::from(error.as_str())),
+            None => Ok(()),
+        }
     }
 
     fn get_all_status(
@@ -95,6 +100,7 @@ impl TerminalBackend for FakeBackend {
 
 type AnnounceHook = Box<dyn Fn(&OrchestratorLaunchEvent) + Send + Sync>;
 type StepHook = Box<dyn Fn(&'static str) + Send + Sync>;
+type CreateHook = Box<dyn Fn() + Send + Sync>;
 
 /// 后端与种类都可换（模拟 daemon 晚到接管）；管线每次经端口读取都记进流水账
 /// （`backend` / `backend_kind`），所以「提前读」「构造时缓存」都看得见。
@@ -111,6 +117,8 @@ struct FakeEnv {
     journal: Mutex<Vec<String>>,
     on_announce: Option<AnnounceHook>,
     on_step: Option<StepHook>,
+    /// 在 create_session 里（阻塞线程上）调用：模拟建会话期间发生的事（S4：租约易主）。
+    on_create: Option<CreateHook>,
 }
 
 impl FakeEnv {
@@ -126,6 +134,7 @@ impl FakeEnv {
             journal: Mutex::new(Vec::new()),
             on_announce: None,
             on_step: None,
+            on_create: None,
         }
     }
 
@@ -203,6 +212,9 @@ impl LaunchSessionBackend for FakeEnv {
         request: CoreCreateSessionRequest,
     ) -> AppResult<CreatedTerminalSession> {
         self.log("create");
+        if let Some(hook) = &self.on_create {
+            hook();
+        }
         let attempt = {
             let mut creates = self.creates.lock().unwrap();
             creates.push(request.clone());
@@ -787,3 +799,6 @@ async fn backend_taken_over_after_construction_is_the_one_used() {
         Some("daemon-parent")
     );
 }
+
+#[path = "fence_tests.rs"]
+mod fence_tests;

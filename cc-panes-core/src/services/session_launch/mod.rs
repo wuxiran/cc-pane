@@ -57,6 +57,4 @@ pub use spec::*;
 pub use tasks::*;
 
 #[cfg(test)]
-mod fence_tests;
-#[cfg(test)]
 mod service_tests;

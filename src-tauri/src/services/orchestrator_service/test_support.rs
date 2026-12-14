@@ -37,6 +37,8 @@ pub(super) struct LaunchPromptTestBackend {
     pub(super) omit_provenance: AtomicBool,
     /// 后端里活着的会话的 launch_id → session_id（`find_session_id_by_launch_id` 的数据源）
     pub(super) live_launches: Mutex<HashMap<String, String>>,
+    /// 下一次 create_session 里（阻塞线程上）跑一次：让测试把启动停在建会话中途（S4）。
+    pub(super) on_next_create: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl TerminalBackend for LaunchPromptTestBackend {
@@ -44,6 +46,14 @@ impl TerminalBackend for LaunchPromptTestBackend {
         &self,
         request: CoreCreateSessionRequest,
     ) -> cc_panes_core::utils::AppResult<String> {
+        let hook = self
+            .on_next_create
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.creates
             .lock()
             .unwrap_or_else(|error| error.into_inner())

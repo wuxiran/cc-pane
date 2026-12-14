@@ -722,13 +722,22 @@ impl OrchestratorService {
                     let driver_gate = {
                         let state = state.clone();
                         let driver_cancel = cancel_rx.clone();
+                        let workflow_lease = host_lease
+                            .as_ref()
+                            .map(lease::DesktopLeaseRun::workflow_lease);
                         lease::spawn_gated_driver(
                             host_lease
                                 .as_ref()
                                 .map(lease::DesktopLeaseRun::first_attempt),
                             cancel_rx.clone(),
                             lease::FIRST_ATTEMPT_WAIT,
-                            move || workflow_tools::spawn_workflow_driver(state, driver_cancel),
+                            move || {
+                                workflow_tools::spawn_workflow_driver(
+                                    state,
+                                    driver_cancel,
+                                    workflow_lease,
+                                )
+                            },
                         )
                     };
                     let supervision =

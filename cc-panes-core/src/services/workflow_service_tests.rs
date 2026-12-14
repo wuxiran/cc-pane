@@ -1119,7 +1119,7 @@ fn a_recorded_receipt_survives_metadata_replacement() {
         let child = binding(&f, Some(&parent.id), Some(job.receipt_metadata()));
         assert_eq!(
             f.workflows
-                .bind_receipt(&job.receipt_metadata(), &child.id)
+                .bind_receipt(&job.receipt_metadata(), &child.id, None)
                 .unwrap(),
             Some(true)
         );
@@ -1139,7 +1139,7 @@ fn a_recorded_receipt_survives_metadata_replacement() {
     f.bindings.delete(&receipts[1].id).unwrap();
     assert_eq!(
         f.workflows
-            .bind_receipt(&json!({"other": 1}), &receipts[0].id)
+            .bind_receipt(&json!({"other": 1}), &receipts[0].id, None)
             .unwrap(),
         None
     );
@@ -1182,12 +1182,15 @@ fn bind_receipt_refuses_a_lost_claim() {
     assert!(f.workflows.renew_claim(&mut job).unwrap());
     let child = binding(&f, Some(&parent.id), Some(stale.clone()));
     assert_eq!(
-        f.workflows.bind_receipt(&stale, &child.id).unwrap(),
+        f.workflows.bind_receipt(&stale, &child.id, None).unwrap(),
         Some(false)
     );
     let mut malformed = stale.clone();
     malformed["workflowTask"]["stageIndex"] = json!("0");
-    assert!(f.workflows.bind_receipt(&malformed, &child.id).is_err());
+    assert!(f
+        .workflows
+        .bind_receipt(&malformed, &child.id, None)
+        .is_err());
 }
 
 /// Round 3 item 5: if a later claim of the batch errors, the earlier ones go
@@ -1356,3 +1359,6 @@ fn a_legacy_receipt_that_cannot_be_pinned_settles_nothing() {
         WorkflowTaskStatus::Claimed
     );
 }
+
+#[path = "workflow_fencing_tests.rs"]
+mod fencing;

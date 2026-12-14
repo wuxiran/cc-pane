@@ -598,7 +598,9 @@ impl WorkflowService {
                 "malformed workflow receipt pointer: {pointer}"
             )));
         };
-        let write_fence = fence.filter(|fence| fence.enforce()).map(LaunchFence::fence);
+        let write_fence = fence
+            .filter(|fence| fence.enforce())
+            .map(LaunchFence::fence);
         self.repo
             .bind_receipt_fenced(
                 id,

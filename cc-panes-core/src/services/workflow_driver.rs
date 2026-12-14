@@ -175,7 +175,9 @@ fn on_tick(driver: &WorkflowDriver, state: &mut LoopState) {
         return;
     }
     if !driver.workflows.may_drive() {
-        warn!("[workflow] orchestration lease not held (leaseEnforce); recovery and dispatch paused");
+        warn!(
+            "[workflow] orchestration lease not held (leaseEnforce); recovery and dispatch paused"
+        );
         return;
     }
     recover(driver, state, RecoveryMode::Shared);
