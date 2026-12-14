@@ -13,19 +13,23 @@ use crate::models::{
     CliTool, CreateSessionRequest as CoreCreateSessionRequest, LaunchProviderSelection,
     SshConnectionInfo, Workspace, WorkspaceLaunchEnvironment, WslLaunchInfo,
 };
+use crate::services::terminal_service::KillReason;
 use crate::services::{
-    resolve_dispatch_cwd, LaunchHistoryService, LaunchProfileService, ProjectService,
-    SessionRestoreService, SettingsService, SshMachineService, TerminalBackend, WorkspaceService,
+    dispatch_permission_yolo_mode, resolve_dispatch_cwd, LaunchHistoryService,
+    LaunchProfileService, ProjectService, SessionRestoreService, SettingsService,
+    SshMachineService, TerminalBackend, WorkspaceService,
 };
-use crate::utils::project_identity_key;
+use crate::utils::{mint_birth_anchors, project_identity_key};
+use axum::http::StatusCode;
 use cc_cli_adapters::CliToolRegistry;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 pub mod choices;
+pub mod create;
 pub mod dispatch_binding;
 pub mod event;
 pub mod lookup;
@@ -34,13 +38,18 @@ pub mod prompt;
 pub mod replay_account;
 pub mod rest_launch_history;
 pub mod runtime;
+pub mod service;
+pub mod spec;
 pub mod tasks;
 
 pub use choices::*;
+pub use create::*;
 pub use dispatch_binding::*;
 pub use event::*;
 pub use lookup::*;
 pub use ports::*;
 pub use prompt::*;
 pub use runtime::*;
+pub use service::*;
+pub use spec::*;
 pub use tasks::*;

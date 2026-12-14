@@ -2,8 +2,9 @@
 //! TaskBinding 状态写入、派发信封辅助与 pipe 事件。
 use super::*;
 use cc_panes_core::services::session_launch::dispatch_running_status;
+#[cfg(test)]
 pub(super) use cc_panes_core::services::session_launch::{
-    dispatch_task_environment, mark_dispatch_binding_started, parse_launch_cli_tool,
+    dispatch_task_environment, parse_launch_cli_tool,
 };
 
 /// 信封里的 parentTabId：现场解析到的派发方 tab 优先，其次重派时沿用的旧值，
