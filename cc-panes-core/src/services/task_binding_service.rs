@@ -14,6 +14,10 @@ const TASK_BINDING_MERGE_PATCH_MAX_DEPTH: usize = 16;
 #[path = "task_binding_leader_tests.rs"]
 mod leader_tests;
 
+#[cfg(test)]
+#[path = "task_binding_rmw_tests.rs"]
+mod rmw_tests;
+
 /// TaskBinding 业务逻辑层
 pub struct TaskBindingService {
     repo: Arc<TaskBindingRepository>,
