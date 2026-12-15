@@ -1,5 +1,5 @@
 //! Run with node scripts/accept-route-b.mjs --paired-only. These are real loopback
-//! protocols, not a claim about a physical Windows host or a second machine.
+//! protocols. Physical Windows and two-machine checks are separate.
 use cc_panes_api::control::{
     capabilities::*, ControlDownlink, ControlUplink, OrchestratorSnapshot, UiProviderHello,
     CONTROL_PROTOCOL_VERSION, ORCHESTRATOR_PROTOCOL_VERSION,
@@ -381,10 +381,30 @@ async fn paired_web_without_desktop() {
         .unwrap()
         .iter()
         .any(|v| v["sessionId"] == old));
-    let adopt = || mac.json(&format!("/api/sessions/{old}/adopt"), Some(json!({})));
-    assert_eq!(adopt(), false, "must respect the outstanding desktop lease");
-    client.release_session_claim(&old).unwrap();
-    assert_eq!(adopt(), true);
+    let adopt = || {
+        mac.json(&format!("/api/sessions/{old}/adopt"), Some(json!({})))
+            .as_bool()
+            .expect("ordinary adoption must return a boolean")
+    };
+    assert!(!adopt(), "must respect the outstanding desktop lease");
+    assert_eq!(
+        client.list_session_claims().unwrap()[&old],
+        client.instance_id()
+    );
+    // A crashed desktop cannot cooperate. Let its default 30 s claim lapse
+    // without renewing or releasing it, then adopt through the paired Web API.
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if adopt() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("ordinary adoption after desktop lease expiry");
+    println!("Ordinary adoption succeeded after {:?}", started.elapsed());
     let remote = mac.json("/api/sessions", Some(launch))["sessionId"]
         .as_str()
         .unwrap()
