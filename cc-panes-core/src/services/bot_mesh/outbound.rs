@@ -18,9 +18,22 @@ use crate::utils::{AppError, AppResult};
 
 const MAX_TRACKED: usize = 16;
 /// 回复跟踪的轮询间隔：有变化就回到最短，连续没变化逐次翻倍到上限。
+#[cfg(not(test))]
 const POLL_MIN: Duration = Duration::from_millis(1200);
+#[cfg(test)]
+const POLL_MIN: Duration = Duration::from_millis(50);
 const POLL_MAX: Duration = Duration::from_secs(10);
+/// Absolute: covers sleeps, retries and endpoint resolution.
+#[cfg(not(test))]
 const TRACK_LIMIT: Duration = Duration::from_secs(65 * 60);
+#[cfg(test)]
+const TRACK_LIMIT: Duration = Duration::from_millis(600);
+/// Endpoint resolution reads the credential store and may open an SSH forward
+/// (on a blocking thread); a stalled lookup must not hold hosted work forever.
+#[cfg(not(test))]
+const RESOLVE_LIMIT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const RESOLVE_LIMIT: Duration = Duration::from_millis(200);
 const MAX_POLL_FAILURES: u32 = 10;
 
 /// 谁在发：界面（人）或某个 Bot / agent 经 MCP。
@@ -134,7 +147,7 @@ impl BotMeshService {
                 (self.device_name(), bot_name, ack.prompt_id)
             }
             Some(device_id) => {
-                let endpoint = self.peers.endpoint(device_id).await?;
+                let endpoint = self.resolve(device_id).await?;
                 let body = serde_json::to_value(RemoteBody::from(&inbound)).unwrap_or(Value::Null);
                 let ack = peers::peer_post(
                     &endpoint,
@@ -252,7 +265,7 @@ impl BotMeshService {
         }
         let endpoint = match cached.take() {
             Some(endpoint) => endpoint,
-            None => self.peers.endpoint(&entry.device_id).await?,
+            None => self.resolve(&entry.device_id).await?,
         };
         let path = format!(
             "/api/bots/{}/messages/{}",
@@ -267,12 +280,44 @@ impl BotMeshService {
             .map_err(|e| AppError::coded("MESH_PEER_ERROR", format!("Bad status payload: {e}")))
     }
 
+    async fn resolve(&self, device_id: &str) -> AppResult<PeerEndpoint> {
+        tokio::time::timeout(RESOLVE_LIMIT, self.peers.endpoint(device_id))
+            .await
+            .unwrap_or_else(|_| {
+                Err(AppError::coded(
+                    "MESH_PEER_UNREACHABLE",
+                    "Timed out resolving the computer's address",
+                ))
+            })
+    }
+
+    /// Holds the hosted-work ticket until the entry is terminal, removed or
+    /// the absolute deadline passes (then it is published as timed out).
     async fn track(
         self: Arc<Self>,
         id: String,
         _work: Option<crate::services::hosted_work::WorkTicket>,
     ) {
         let deadline = tokio::time::Instant::now() + TRACK_LIMIT;
+        if tokio::time::timeout_at(deadline, self.clone().poll_replies(id.clone(), deadline))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        let Some(entry) = self.outbox.get(&id).filter(|e| !e.status.is_terminal()) else {
+            return;
+        };
+        let next = fail(
+            entry,
+            &AppError::coded("MESH_REPLY_TIMEOUT", "No reply in time"),
+        );
+        if self.outbox.replace_if_present(&id, next.clone()) {
+            self.emit(OUTBOX_CHANGED_EVENT, next);
+        }
+    }
+
+    async fn poll_replies(self: Arc<Self>, id: String, deadline: tokio::time::Instant) {
         let mut failures = 0;
         let mut endpoint: Option<PeerEndpoint> = None;
         let mut delay = POLL_MIN;
@@ -443,6 +488,171 @@ fn fail(mut entry: OutboxEntry, error: &AppError) -> OutboxEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::hosted_work::HostedWork;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A credential store whose reads hang while `stall` is set.
+    #[derive(Default)]
+    struct StallingTokens {
+        stall: AtomicBool,
+    }
+
+    impl crate::services::DeviceTokenStore for StallingTokens {
+        fn set(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+            while self.stall.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Some("token".into()))
+        }
+        fn delete(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        mesh: Arc<BotMeshService>,
+        tokens: Arc<StallingTokens>,
+        work: HostedWork,
+        device: String,
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            // Let the blocked lookup threads finish.
+            self.tokens.stall.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn harness(dir: &std::path::Path) -> Harness {
+        use crate::models::{DeviceAddRequest, DeviceConnection};
+        use crate::services::{
+            AcpChatService, BotService, DeviceService, DeviceTokenService, SshConnectionService,
+            SshCredentialService, SshMachineService,
+        };
+        let paths = Arc::new(crate::utils::AppPaths::with_config_dir(
+            dir.join("config"),
+            Some(dir.join("data").to_string_lossy().into_owned()),
+        ));
+        let acp = Arc::new(AcpChatService::new_daemon(
+            paths.data_dir().join("agent-chats"),
+        ));
+        let bots = Arc::new(BotService::new(
+            dir.join("bots"),
+            acp.clone(),
+            paths.clone(),
+        ));
+        let tokens = Arc::new(StallingTokens::default());
+        let credentials = Arc::new(SshCredentialService::new_memory());
+        let devices = Arc::new(DeviceService::new(
+            dir.join("devices.json"),
+            tokens.clone(),
+            Arc::new(SshMachineService::new(
+                dir.join("ssh-machines.json"),
+                credentials.clone(),
+            )),
+            Arc::new(SshConnectionService::new(
+                credentials,
+                dir.join("ssh-known-hosts"),
+            )),
+        ));
+        let device = devices
+            .add(DeviceAddRequest {
+                name: "Peer".into(),
+                connection: DeviceConnection::Direct {
+                    base_url: "http://127.0.0.1:9".into(),
+                },
+                token: None,
+            })
+            .unwrap()
+            .id;
+        let mesh = Arc::new(BotMeshService::new(
+            crate::services::bot_service::BotRuntime {
+                runtime: tokio::runtime::Handle::current(),
+                events: Arc::new(crate::events::NoopEmitter),
+                prepare_dsh: None,
+            },
+            bots,
+            acp,
+            peers::PeerDirectory::follower(devices),
+            Arc::new(DeviceTokenService::in_data_dir(paths.data_dir())),
+        ));
+        let work = HostedWork::default();
+        mesh.set_hosted_work(work.clone());
+        Harness {
+            mesh,
+            tokens,
+            work,
+            device,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_endpoint_lookup_at_send_releases_hosted_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness(dir.path());
+        h.tokens.stall.store(true, Ordering::SeqCst);
+        let request = SendRequest {
+            device_id: Some(h.device.clone()),
+            bot_id: "remote-bot".into(),
+            text: "hi".into(),
+            prompt_id: Some("p1".into()),
+        };
+        let sender = Sender {
+            label: "desktop".into(),
+            caller_bot: None,
+            agent: false,
+        };
+        let sent = tokio::time::timeout(Duration::from_secs(3), h.mesh.send(request, sender))
+            .await
+            .expect("endpoint resolution is bounded");
+        assert_eq!(sent.unwrap_err().code(), Some("MESH_PEER_UNREACHABLE"));
+        assert_eq!(h.work.inflight(), 0);
+        assert!(h.mesh.outbox_entry("p1").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_status_lookup_ends_tracking_at_the_absolute_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness(dir.path());
+        h.tokens.stall.store(true, Ordering::SeqCst);
+        let entry = OutboxEntry {
+            id: "p2".into(),
+            device_id: h.device.clone(),
+            device_name: "Peer".into(),
+            bot_id: "remote-bot".into(),
+            bot_name: "Remote".into(),
+            text: "hi".into(),
+            trace_id: "t".into(),
+            hops: 0,
+            sender: "desktop".into(),
+            status: MeshMessageStatus::Queued,
+            reply: None,
+            error: None,
+            pending_permissions: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        h.mesh.outbox.insert(entry.id.clone(), entry);
+        let ticket = h.work.admit().unwrap();
+        tokio::spawn(h.mesh.clone().track("p2".into(), Some(ticket)));
+        let work = h.work.clone();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while work.inflight() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("tracking ends at its deadline despite stalled lookups");
+        let finished = h.mesh.outbox_entry("p2").unwrap();
+        assert_eq!(finished.status, MeshMessageStatus::Failed);
+        assert_eq!(
+            finished.error.map(|e| e.code).as_deref(),
+            Some("MESH_REPLY_TIMEOUT")
+        );
+    }
 
     #[test]
     fn local_device_ids() {
