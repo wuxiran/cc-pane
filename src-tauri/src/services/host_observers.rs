@@ -70,9 +70,9 @@ pub(super) fn deliver_notice(app: &AppHandle, value: Value) {
             summary,
             group,
         } => {
-            if !app
+            if app
                 .try_state::<Arc<TurnNotifyRegistry>>()
-                .is_some_and(|turns| turns.is_marked(&session).is_some())
+                .is_none_or(|turns| turns.is_marked(&session).is_none())
             {
                 notifier.turn_end(&session, seq, summary.as_deref(), group);
             }
