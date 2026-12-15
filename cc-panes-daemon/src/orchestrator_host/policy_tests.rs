@@ -98,6 +98,17 @@ fn daemon_policy_covers_every_tool_and_route() {
         ToolDisposition::Unavailable(Unavailable::not_yet(UNCLASSIFIED))
     );
 
+    for name in [
+        "set_cli_launcher_override",
+        "clear_cli_launcher_override",
+        "import_shared_mcp_from_claude",
+    ] {
+        assert_eq!(
+            policy.for_tool(name),
+            ToolDisposition::ForwardToDesktop,
+            "{name} requires the writable desktop settings"
+        );
+    }
     // REST：编排端口上的 22 条路由与 8 个挂载点（与 src-tauri `EXPECTED_REST_ROUTES` /
     // `EXPECTED_NESTED_PREFIXES` + MCP 挂载 + `/mcp-hub` 同一份清单），每条都有分类。
     let routes = [

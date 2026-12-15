@@ -2,7 +2,7 @@
 //!
 //! - [`DaemonSurfacePolicy`]：每个 MCP 工具、每条 REST 路由 / 挂载点在 daemon 上怎么处理。
 //!   本地执行只读与写入工具，启动类
-//!   回同码（`liftedBy: "S9"`），桌面执行的 37 个（集合 D）由 `UiToolHost` 经 control 通道
+//!   回同码（`liftedBy: "S9"`），桌面执行的 39 个（集合 D）由 `UiToolHost` 经 control 通道
 //!   转发给主桌面。**没列出的名字一律拒绝**（`liftedBy:
 //!   "unclassified"`）：新工具 / 新路由在 daemon 上默认不开放，`policy_tests` 逼作者分类。
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，
@@ -80,7 +80,7 @@ pub const GITHUB_READ_TOOLS: [&str; 4] = [
 ];
 
 /// 宿主可以写入后启用的工具。共享 MCP 导入必须交给持有可写配置的桌面。
-pub const S8B2_TOOLS: [&str; 47] = [
+pub const S8B2_TOOLS: [&str; 45] = [
     "check_ssh_machine",
     "gh_pr_status",
     "gh_ci_failed_logs",
@@ -121,8 +121,6 @@ pub const S8B2_TOOLS: [&str; 47] = [
     "create_runtime_config",
     "delete_launch_profile",
     "bind_workspace_launch_profile",
-    "set_cli_launcher_override",
-    "clear_cli_launcher_override",
     "upsert_mcp_server",
     "remove_mcp_server",
     // runner 写
