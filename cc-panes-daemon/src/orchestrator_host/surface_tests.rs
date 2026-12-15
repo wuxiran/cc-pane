@@ -38,6 +38,8 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "bridge_proxy_tests.rs"]
+mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]
 mod forwarding_tests;
 
@@ -476,7 +478,7 @@ async fn write_tools_are_not_yet_until_s8b_2() {
     stop(running).await;
 }
 
-/// 启动类：9 个工具 + 3 条 REST + 4 个桥挂载点（+ 门禁），§8.4.6 第 1 片。
+/// 启动类：9 个工具 + 3 条 REST，§8.4.6 第 1 片。
 #[tokio::test]
 async fn launch_family_is_not_yet_in_daemon_host() {
     let env = Env::new();
@@ -499,11 +501,6 @@ async fn launch_family_is_not_yet_in_daemon_host() {
         ("POST", "/api/launch-task", "S9"),
         ("POST", "/api/retry-dispatched-task", "S9"),
         ("POST", "/api/notifications/trigger", "S9"),
-        ("GET", "/acp/anything", "S11"),
-        ("POST", "/mesh/contacts", "S11"),
-        ("GET", "/automations/list", "S11"),
-        ("POST", "/provider-export/x", "S11"),
-        ("GET", "/api/heavy-jobs/", "S11"),
         ("POST", "/mcp-hub", "S8b-2"),
     ] {
         let reply = request(

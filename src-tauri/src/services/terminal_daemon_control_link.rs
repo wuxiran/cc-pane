@@ -341,12 +341,20 @@ async fn run_control_link(
                         tokio::sync::mpsc::channel::<String>(ui_provider_link::OUTBOUND_CAPACITY);
                     let mut provider = ui_provider_enabled(&app_handle)
                         .then(|| ui_dispatcher.session(provider_tx.clone()));
+                    // Bind before hello, and retire the endpoint when this WS disconnects.
+                    let bridge = provider.as_ref().and_then(|_| {
+                        super::orchestrator_service::private_bridge::start(&app_handle)
+                            .map_err(|error| warn!(%error, "desktop private bridge unavailable"))
+                            .ok()
+                    });
                     if provider.is_some() {
                         use futures_util::SinkExt;
-                        let hello = cc_panes_api::control::ControlUplink::UiProviderHello(
-                            ui_provider_link::hello(cc_panes_core::services::app_instance_id()),
-                        )
-                        .to_json();
+                        let mut hello =
+                            ui_provider_link::hello(cc_panes_core::services::app_instance_id());
+                        hello.bridge_endpoint =
+                            bridge.as_ref().map(|bridge| bridge.endpoint.clone());
+                        let hello =
+                            cc_panes_api::control::ControlUplink::UiProviderHello(hello).to_json();
                         if let Err(error) = ws
                             .send(tokio_tungstenite::tungstenite::Message::Text(hello.into()))
                             .await

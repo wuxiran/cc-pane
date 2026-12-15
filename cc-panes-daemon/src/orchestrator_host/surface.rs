@@ -18,9 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::{Json, Router};
+use axum::Router;
 use cc_panes_core::events::EventEmitter;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use cc_panes_core::repository::{
@@ -41,9 +39,9 @@ use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::host_ports::HostExtensions;
 use cc_panes_orchestrator::rest_rate_limit::RestRateLimiter;
 use cc_panes_orchestrator::service::dispatch_retry::RetryGate;
-use cc_panes_orchestrator::service::host_surface::{HostSurface, Unavailable};
+use cc_panes_orchestrator::service::host_surface::HostSurface;
 use cc_panes_orchestrator::service::ports::{Late, LateServices};
-use cc_panes_orchestrator::service::transport_router::{build_router, BridgeSubRouters};
+use cc_panes_orchestrator::service::transport_router::build_router;
 use cc_panes_orchestrator::service::{AiPanelRegistry, AppState, StartLocks};
 use cc_panes_orchestrator::token::OrchestratorToken;
 use tokio::runtime::{Handle, Runtime};
@@ -144,7 +142,12 @@ impl TermSurface {
         };
         match built {
             Ok(state) => {
-                let router = build_router(state.clone(), unavailable_bridges());
+                let bridge = super::bridge_proxy::routes(
+                    seed.control.clone(),
+                    state.token.clone(),
+                    state.bridge_token.clone(),
+                );
+                let router = build_router(state.clone(), bridge);
                 #[cfg(not(test))]
                 drop(state);
                 Ok(Self {
@@ -253,27 +256,6 @@ impl Drop for TermSurface {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
-    }
-}
-
-/// `/acp`、`/mesh`、`/automations`、`/provider-export`、`/api/heavy-jobs` 的占位：策略在
-/// middleware 里已经回 503（S11），这些 router 只是兜底，回同一个码。
-fn unavailable_bridges() -> BridgeSubRouters {
-    fn not_yet(prefix: &'static str) -> Router {
-        Router::new().fallback(move || async move {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(Unavailable::not_yet("S11").route_error_body(prefix)),
-            )
-                .into_response()
-        })
-    }
-    BridgeSubRouters {
-        heavy_jobs: not_yet("/api/heavy-jobs"),
-        acp: not_yet("/acp"),
-        mesh: not_yet("/mesh"),
-        automations: not_yet("/automations"),
-        provider_export: not_yet("/provider-export"),
     }
 }
 

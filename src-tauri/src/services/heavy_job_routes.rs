@@ -24,12 +24,12 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use cc_panes_api::heavy_jobs::{AcquireBody, HeartbeatBody, ReleaseBody};
 use cc_panes_core::models::{ResourcePolicyStatus, SessionResourcePolicy};
 use cc_panes_core::services::heavy_job_gate::{
     AcquireOutcome, AcquireRequest, GateConfig, HeavyJobGate, Lease, QueuePositions,
 };
 use parking_lot::Mutex;
-use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,6 +64,7 @@ pub struct HeavyJobGateState {
     env: Arc<dyn HeavyJobEnvironment>,
     last_positions: Mutex<QueuePositions>,
     long_poll_max: Duration,
+    reaper: std::sync::Once,
 }
 
 impl HeavyJobGateState {
@@ -87,21 +88,26 @@ impl HeavyJobGateState {
             env,
             last_positions: Mutex::new(QueuePositions::new()),
             long_poll_max,
+            reaper: std::sync::Once::new(),
         }
     }
 
     /// 后台回收：ctl 全被 kill 时没人再来轮询，靠它清静默租约 / 失联等待者并发事件。
     pub fn spawn_reaper(self: &Arc<Self>) {
-        let state = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(REAPER_INTERVAL);
-            loop {
-                ticker.tick().await;
-                let Some(state) = state.upgrade() else {
-                    break;
-                };
-                state.reap_now();
-            }
+        // The public listener and successive private bridges share one gate.
+        // Use the app runtime so the reaper survives a host handover.
+        self.reaper.call_once(|| {
+            let state = Arc::downgrade(self);
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(REAPER_INTERVAL);
+                loop {
+                    ticker.tick().await;
+                    let Some(state) = state.upgrade() else {
+                        break;
+                    };
+                    state.reap_now();
+                }
+            });
         });
     }
 
@@ -228,36 +234,6 @@ pub fn router(state: Arc<HeavyJobGateState>) -> Router {
         .route("/release", post(handle_release))
         .route("/heartbeat", post(handle_heartbeat))
         .with_state(state)
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AcquireBody {
-    session_id: String,
-    cmd: String,
-    #[serde(default)]
-    wait: bool,
-    #[serde(default)]
-    label: Option<String>,
-    /// 小者优先；缺省 1。前台会话的判定留给调用方（目前 ctl 不传 → 全 1）。
-    #[serde(default)]
-    priority: Option<u8>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReleaseBody {
-    lease_id: String,
-    #[serde(default)]
-    exit_code: Option<i32>,
-    #[serde(default)]
-    duration_ms: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeartbeatBody {
-    lease_id: String,
 }
 
 fn unauthorized() -> axum::response::Response {

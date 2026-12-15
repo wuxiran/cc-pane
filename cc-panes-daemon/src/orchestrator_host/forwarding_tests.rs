@@ -12,7 +12,7 @@ use cc_panes_orchestrator::service::host_surface::{desktop_not_running_text, for
 use futures_util::FutureExt;
 use serde_json::{json, Value};
 
-struct Desktop<'a> {
+pub(super) struct Desktop<'a> {
     control: &'a OrchestratorControl,
     conn: ControlConnection,
     rx: DirectedReceiver,
@@ -20,6 +20,14 @@ struct Desktop<'a> {
 
 impl<'a> Desktop<'a> {
     async fn connect(control: &'a OrchestratorControl, forwards: bool) -> Self {
+        Self::connect_with_bridge(control, forwards, None).await
+    }
+
+    pub(super) async fn connect_with_bridge(
+        control: &'a OrchestratorControl,
+        forwards: bool,
+        bridge_endpoint: Option<cc_panes_api::control::BridgeEndpoint>,
+    ) -> Self {
         let conn_id = control.providers().next_connection_id();
         let (queue, rx) = DirectedQueue::channel(conn_id, 8);
         let conn = ControlConnection {
@@ -43,7 +51,7 @@ impl<'a> Desktop<'a> {
             capabilities: caps,
             orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
             app_version: "test".into(),
-            bridge_endpoint: None,
+            bridge_endpoint,
         }));
         let ControlDownlink::UiProviderWelcome(welcome) = desktop.next().await else {
             panic!("expected welcome");

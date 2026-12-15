@@ -61,6 +61,8 @@ mod lease;
 mod lifecycle;
 #[path = "orchestrator_service/mesh_tools.rs"]
 mod mesh_tools;
+#[path = "orchestrator_service/private_bridge.rs"]
+pub(crate) mod private_bridge;
 #[cfg(test)]
 #[path = "orchestrator_service/collaboration/reports_desktop_tests.rs"]
 mod reports_desktop_tests;

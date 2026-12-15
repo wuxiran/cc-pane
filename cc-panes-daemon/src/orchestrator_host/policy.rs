@@ -174,11 +174,19 @@ pub const LOCAL_ROUTES: [&str; 9] = [
     "/api/memory/recall",
 ];
 
-/// 本地执行的挂载点：两个 MCP 工具面（工具按上面的表）。
-pub const S8B1_MOUNTS: [&str; 2] = ["/mcp", "/mcp-full"];
+/// 交给真实路由的挂载点。工具按上面的表处理，桥交给 primary 桌面。
+pub const LOCAL_MOUNTS: [&str; 7] = [
+    "/mcp",
+    "/mcp-full",
+    "/acp",
+    "/mesh",
+    "/automations",
+    "/provider-export",
+    "/api/heavy-jobs",
+];
 
 /// 「尚未开放」的 REST 路由与挂载点，及解除它们的分片。
-pub const NOT_YET_ROUTES: [(&str, &str); 19] = [
+pub const NOT_YET_ROUTES: [(&str, &str); 14] = [
     // 写入（S8b-2）
     ("/api/write-to-session", "S8b-2"),
     ("/api/submit-to-session", "S8b-2"),
@@ -195,12 +203,6 @@ pub const NOT_YET_ROUTES: [(&str, &str); 19] = [
     ("/api/launch-task", "S9"),
     ("/api/retry-dispatched-task", "S9"),
     ("/api/notifications/trigger", "S9"),
-    // 桥子路由与重负载门禁（S11）。门禁的透传替身在 src-tauri，daemon 链接不到，见 §8.4d。
-    ("/api/heavy-jobs", "S11"),
-    ("/acp", "S11"),
-    ("/mesh", "S11"),
-    ("/automations", "S11"),
-    ("/provider-export", "S11"),
 ];
 
 /// 挂载点（`nest_service`）前缀。挂载点下的请求在 crate 的 middleware 里拿不到
@@ -257,7 +259,7 @@ impl HostSurfacePolicy for DaemonSurfacePolicy {
     /// axum 回 405。
     fn for_route(&self, _method: &Method, path: &str) -> RouteDisposition {
         let path = classify_path(path);
-        if LOCAL_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path) {
+        if LOCAL_ROUTES.contains(&path) || LOCAL_MOUNTS.contains(&path) {
             return RouteDisposition::Local;
         }
         let lifted_by = NOT_YET_ROUTES
