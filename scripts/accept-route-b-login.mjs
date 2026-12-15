@@ -8,7 +8,7 @@ import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, 
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const mac = process.platform === "darwin";
@@ -131,7 +131,11 @@ function processInfo(pid) {
 function ownedBy(pid, record) {
   if (!record?.desktop || record.closed || record.child.exitCode !== null) return false;
   const info = processInfo(pid);
-  return info?.parent === record.child.pid && info.command.startsWith(daemonExe + " ") &&
+  if (info?.parent !== record.child.pid) return false;
+  // The bootstrap passes e.g. Contents/MacOS/../Resources/binaries in argv[0].
+  // ps preserves that spelling. Compare its normalized absolute path, not the basename.
+  const separator = info.command.indexOf(" --runtime-dir ");
+  return separator > 0 && normalize(info.command.slice(0, separator)) === daemonExe &&
     info.command.includes("--data-dir " + data) && info.command.includes("--runtime-dir " + runtime) &&
     configs.some((path) => info.command.includes("--config-path " + path));
 }
