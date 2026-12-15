@@ -219,6 +219,19 @@ impl WebAccessLifecycle {
         op: Operation,
     ) -> AppResult<WebAccessStatus> {
         let mut link = self.lock();
+        self.activate_locked(&mut link, paths, resources, settings, expected, op)
+    }
+
+    /// The caller holds the lifecycle lock for the whole transition.
+    fn activate_locked(
+        &self,
+        link: &mut Link,
+        paths: &AppPaths,
+        resources: Option<&Path>,
+        settings: &WebAccessSettings,
+        expected: bool,
+        op: Operation,
+    ) -> AppResult<WebAccessStatus> {
         if link.closed {
             return Err(AppError::from("Web management is shutting down"));
         }
@@ -270,7 +283,9 @@ impl WebAccessLifecycle {
         expected: bool,
         addr: &str,
     ) -> AppResult<bool> {
-        let link = self.lock();
+        // One guard for the whole transition: a concurrent Stop must either
+        // finish before it or see (and stop) the restarted child.
+        let mut link = self.lock();
         if !settings.enabled || link.stopped || link.closed || link.remote.as_deref() == Some(addr)
         {
             return Ok(false);
@@ -281,11 +296,17 @@ impl WebAccessLifecycle {
                 .local
                 .restart_if_daemon_changed(paths, resources, settings, expected, addr);
         }
-        drop(link);
-        self.attach(paths, resources, settings, expected)?;
+        self.activate_locked(
+            &mut link,
+            paths,
+            resources,
+            settings,
+            expected,
+            Operation::Attach {},
+        )?;
         // A replacement that declines ownership leaves Web on the desktop, where
         // a reused child would still talk to the retired daemon.
-        if self.lock().remote.is_none() {
+        if link.remote.is_none() && !link.stopped && !link.closed {
             self.local
                 .restart_if_daemon_changed(paths, resources, settings, expected, addr)?;
         }

@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     process::{Child, Command, Stdio},
+    sync::Arc,
     thread,
     time::Instant,
 };
@@ -402,12 +403,185 @@ fn failed_remote_stop_is_reported_and_not_recorded_as_stopped() {
     assert!(!web.lock().stopped);
 }
 
+/// Every test that launches a local child shares one long-lived fake binary,
+/// so parallel tests never see the variable change or the file disappear.
+#[cfg(unix)]
+fn use_fake_web_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    static FAKE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let fake = FAKE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let fake = dir.join("fake-web");
+        fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("CCPANES_WEB_BIN", &fake);
+        fake
+    });
+    assert!(fake.exists());
+}
+
+/// Answers by path on any number of concurrent connections. Health requests
+/// call `on_health` first (it may block); the server stops when dropped.
+struct PathDaemon {
+    manifest: PathBuf,
+    done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PathDaemon {
+    fn start(dir: &Path, on_health: impl Fn() + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let manifest = dir.join("daemon-manifest.json");
+        fs::write(
+            &manifest,
+            serde_json::json!({"pid":std::process::id(),"startedAt":1,"addr":addr,"token":"fixture-only"})
+                .to_string(),
+        )
+        .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let on_health = Arc::new(on_health);
+        thread::Builder::new()
+            .spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    let Ok((stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    let on_health = on_health.clone();
+                    thread::Builder::new()
+                        .spawn(move || serve_by_path(stream, &*on_health))
+                        .unwrap();
+                }
+            })
+            .unwrap();
+        Self { manifest, done }
+    }
+}
+
+impl Drop for PathDaemon {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn serve_by_path(mut stream: TcpStream, on_health: &dyn Fn()) {
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut head = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+    let body = if head.starts_with("GET /api/health ") {
+        on_health();
+        r#"{"status":"ok"}"#.to_owned()
+    } else if head.starts_with("GET /api/daemon/status ") {
+        serde_json::json!({"status":"ok","pid":1,"addr":"127.0.0.1:1","version":"x","startedAt":1,"sessionCount":0,"capabilities":[CAPABILITY]}).to_string()
+    } else {
+        // Grant-aware, but declines Web: the desktop stays the host.
+        let status = WebChild::default().status(&WebAccessSettings::default());
+        serde_json::to_string(&Reply {
+            managed: false,
+            status,
+            control: None,
+        })
+        .unwrap()
+    };
+    let _ = write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body);
+}
+
+/// A Stop that arrives while a daemon replacement restarts the local child
+/// must not succeed and then be undone by that restart.
+#[cfg(unix)]
+#[test]
+fn a_stop_during_the_replacement_restart_is_not_undone() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let paths = Arc::new(AppPaths::with_config_dir(
+        root.join("config"),
+        Some(root.to_string_lossy().into_owned()),
+    ));
+    let runtime = paths.runtime_dir();
+    fs::create_dir_all(&runtime).unwrap();
+    use_fake_web_binary();
+    let settings = WebAccessSettings {
+        port: port(),
+        ..Default::default()
+    };
+    let web = Arc::new(WebAccessLifecycle::default());
+    // Launch against a first daemon, so the replacement must restart the child.
+    let first = PathDaemon::start(&runtime, || {});
+    assert!(web.attach(&paths, None, &settings, true).unwrap().running);
+    drop(first);
+    // The replacement holds the restart's health probe until released.
+    let (entered, in_restart) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let entered = Mutex::new(entered);
+    let second = PathDaemon::start(&runtime, move || {
+        let _ = entered.lock().unwrap().send(());
+        let _ = released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+    });
+    let addr = TerminalDaemonClient::from_manifest_path(&second.manifest)
+        .unwrap()
+        .addr()
+        .to_owned();
+    let replacing = {
+        let (web, paths, settings) = (web.clone(), paths.clone(), settings.clone());
+        thread::Builder::new()
+            .spawn(move || web.restart_if_daemon_changed(&paths, None, &settings, true, &addr))
+            .unwrap()
+    };
+    in_restart.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (stopped_tx, stopped) = std::sync::mpsc::channel();
+    let stopping = {
+        let (web, settings) = (web.clone(), settings.clone());
+        thread::Builder::new()
+            .spawn(move || {
+                let result = web.stop(&settings).map(|s| s.running);
+                let _ = stopped_tx.send(());
+                result
+            })
+            .unwrap()
+    };
+    // Give an unserialized Stop every chance to finish inside the window.
+    let raced = stopped.recv_timeout(Duration::from_secs(1)).is_ok();
+    release.send(()).unwrap();
+    assert!(replacing.join().unwrap().unwrap());
+    assert_eq!(stopping.join().unwrap().ok(), Some(false));
+    let running = web.local.status(&settings).running;
+    web.shutdown_desktop();
+    assert!(
+        !running,
+        "Web came back after a successful stop (raced: {raced})"
+    );
+}
+
 /// A replacement daemon that declines Web ownership must not leave the local
 /// child talking to the retired daemon.
 #[cfg(unix)]
 #[test]
 fn a_declining_replacement_daemon_restarts_the_local_child() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let paths = AppPaths::with_config_dir(
@@ -416,10 +590,7 @@ fn a_declining_replacement_daemon_restarts_the_local_child() {
     );
     let runtime = paths.runtime_dir();
     fs::create_dir_all(&runtime).unwrap();
-    let fake = root.join("fake-web");
-    fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("CCPANES_WEB_BIN", &fake);
+    use_fake_web_binary();
     let health: Step = Box::new(|r| {
         assert!(r.starts_with("GET /api/health "), "{r}");
         Some(r#"{"status":"ok"}"#.into())
@@ -462,7 +633,6 @@ fn a_declining_replacement_daemon_restarts_the_local_child() {
     new.join().unwrap();
     let second = web.status(&settings);
     web.shutdown_desktop();
-    std::env::remove_var("CCPANES_WEB_BIN");
     assert_ne!(first.pid, None);
     assert_ne!(second.map(|s| s.pid).ok().flatten(), first.pid);
 }
