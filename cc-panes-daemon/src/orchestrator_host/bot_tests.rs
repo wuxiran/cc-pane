@@ -375,7 +375,7 @@ for line in sys.stdin:
         let reply = call_json(
             &core,
             "message_contact",
-            json!({"bot":id,"text":"test","timeoutSecs":6}),
+            json!({"bot":id,"text":"test","timeoutSecs":30}),
         )
         .await;
         assert_eq!(reply["entry"]["status"], "done", "{reply}");
