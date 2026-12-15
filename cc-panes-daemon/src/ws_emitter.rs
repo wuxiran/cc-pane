@@ -63,9 +63,23 @@ pub struct WsEmitter {
     /// 刚启动那一两秒内建的会话（恢复流程恰好在这时批量建会话）身份事件必丢，
     /// 且丢了没有第二次机会。留存 + 桌面侧连上后补拉一次，把这个窗口堵死。
     identity_events: Arc<RwLock<IdentityEventStore>>,
+    exit_control: Arc<RwLock<std::sync::Weak<crate::orchestrator_control::OrchestratorControl>>>,
 }
 
 impl WsEmitter {
+    pub fn set_exit_control(
+        &self,
+        control: &Arc<crate::orchestrator_control::OrchestratorControl>,
+    ) {
+        *self.exit_control.write() = Arc::downgrade(control);
+    }
+
+    fn record_exit(&self, session_id: &str, code: i32) {
+        if let Some(control) = self.exit_control.read().upgrade() {
+            control.terminal_exit(session_id, code);
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -483,6 +497,7 @@ impl EventEmitter for WsEmitter {
                     .get("exitCode")
                     .and_then(|value| value.as_i64())
                     .unwrap_or(-1);
+                self.record_exit(session_id, exit_code as i32);
                 let delivered = self.publish_with(
                     session_id,
                     serde_json::json!({
@@ -507,6 +522,7 @@ impl EventEmitter for WsEmitter {
                 self.drop_session_subscribers(session_id);
             }
             "session-killed" => {
+                self.record_exit(session_id, -1);
                 // kill 事件必须到达前端：user/mcp 关标签，orphan-reclaim/daemon-reaper
                 // 保留标签显示退出。丢弃会导致 daemon 模式下 kill 对前端不可见。
                 let reason = payload

@@ -12,11 +12,11 @@ impl LayoutSnapshotRepository {
     }
 
     pub fn save_snapshot(&self, snapshot: &SaveLayoutSnapshotRequest) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let payload = serde_json::to_string(&snapshot.payload)
-            .map_err(|e| format!("Failed to serialize layout payload: {}", e))?;
-        conn.execute(
-            "INSERT INTO layout_snapshots (
+        self.db.write(|conn| {
+            let payload = serde_json::to_string(&snapshot.payload)
+                .map_err(|e| format!("Failed to serialize layout payload: {}", e))?;
+            conn.execute(
+                "INSERT INTO layout_snapshots (
                 profile_id, workspace_id, workspace_name, payload_json, saved_at, source
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(profile_id) DO UPDATE SET
@@ -25,22 +25,23 @@ impl LayoutSnapshotRepository {
                 payload_json = excluded.payload_json,
                 saved_at = excluded.saved_at,
                 source = excluded.source",
-            rusqlite::params![
-                snapshot.profile_id,
-                snapshot.workspace_id,
-                snapshot.workspace_name,
-                payload,
-                snapshot.saved_at,
-                snapshot.source,
-            ],
-        )
-        .map_err(|e| format!("Failed to save layout snapshot: {}", e))?;
-        Ok(())
+                rusqlite::params![
+                    snapshot.profile_id,
+                    snapshot.workspace_id,
+                    snapshot.workspace_name,
+                    payload,
+                    snapshot.saved_at,
+                    snapshot.source,
+                ],
+            )
+            .map_err(|e| format!("Failed to save layout snapshot: {}", e))?;
+            Ok(())
+        })
     }
 
     pub fn load_snapshot(&self, profile_id: &str) -> Result<Option<LayoutSnapshot>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
+        self.db.read(|conn| {
+            let mut stmt = conn
             .prepare(
                 "SELECT profile_id, workspace_id, workspace_name, payload_json, saved_at, source
                  FROM layout_snapshots
@@ -48,40 +49,42 @@ impl LayoutSnapshotRepository {
             )
             .map_err(|e| format!("Failed to prepare layout snapshot query: {}", e))?;
 
-        let result = stmt.query_row([profile_id], |row| {
-            let payload_json: String = row.get(3)?;
-            let payload = serde_json::from_str(&payload_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    3,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })?;
-            Ok(LayoutSnapshot {
-                profile_id: row.get(0)?,
-                workspace_id: row.get(1)?,
-                workspace_name: row.get(2)?,
-                payload,
-                saved_at: row.get(4)?,
-                source: row.get(5)?,
-            })
-        });
+            let result = stmt.query_row([profile_id], |row| {
+                let payload_json: String = row.get(3)?;
+                let payload = serde_json::from_str(&payload_json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(LayoutSnapshot {
+                    profile_id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    workspace_name: row.get(2)?,
+                    payload,
+                    saved_at: row.get(4)?,
+                    source: row.get(5)?,
+                })
+            });
 
-        match result {
-            Ok(snapshot) => Ok(Some(snapshot)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(format!("Failed to load layout snapshot: {}", e)),
-        }
+            match result {
+                Ok(snapshot) => Ok(Some(snapshot)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(format!("Failed to load layout snapshot: {}", e)),
+            }
+        })
     }
 
     pub fn clear_snapshot(&self, profile_id: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM layout_snapshots WHERE profile_id = ?1",
-            [profile_id],
-        )
-        .map_err(|e| format!("Failed to clear layout snapshot: {}", e))?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "DELETE FROM layout_snapshots WHERE profile_id = ?1",
+                [profile_id],
+            )
+            .map_err(|e| format!("Failed to clear layout snapshot: {}", e))?;
+            Ok(())
+        })
     }
 }
 

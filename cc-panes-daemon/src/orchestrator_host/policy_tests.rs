@@ -109,10 +109,11 @@ fn daemon_policy_covers_every_tool_and_route() {
             "{name} requires the writable desktop settings"
         );
     }
-    // REST：编排端口上的 22 条路由与 8 个挂载点（与 src-tauri `EXPECTED_REST_ROUTES` /
+    // REST：编排端口上的 23 条路由与 8 个挂载点（与 src-tauri `EXPECTED_REST_ROUTES` /
     // `EXPECTED_NESTED_PREFIXES` + MCP 挂载 + `/mcp-hub` 同一份清单），每条都有分类。
     let routes = [
         "/api/launch-task",
+        "/api/internal/orchestration-write",
         "/api/retry-dispatched-task",
         "/api/projects",
         "/api/task-status/{task_id}",

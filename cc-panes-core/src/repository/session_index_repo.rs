@@ -21,9 +21,9 @@ impl SessionIndexRepository {
     }
 
     pub fn upsert_session(&self, entry: &SessionIndexEntry) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        conn.execute(
-            "INSERT INTO session_index (
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO session_index (
                 session_id, cli_tool, file_path, cwd, project_path_norm, project_name,
                 workspace_name, first_prompt, last_summary, message_count, mtime_ms,
                 size, source, wsl_distro, updated_at, title
@@ -45,27 +45,28 @@ impl SessionIndexRepository {
                 wsl_distro = excluded.wsl_distro,
                 updated_at = excluded.updated_at,
                 title = excluded.title",
-            params![
-                entry.session_id,
-                entry.cli_tool,
-                entry.file_path,
-                entry.cwd,
-                entry.project_path_norm,
-                entry.project_name,
-                entry.workspace_name,
-                entry.first_prompt,
-                entry.last_summary,
-                entry.message_count as i64,
-                entry.mtime_ms,
-                entry.size as i64,
-                entry.source,
-                entry.wsl_distro,
-                entry.updated_at,
-                entry.title,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(())
+                params![
+                    entry.session_id,
+                    entry.cli_tool,
+                    entry.file_path,
+                    entry.cwd,
+                    entry.project_path_norm,
+                    entry.project_name,
+                    entry.workspace_name,
+                    entry.first_prompt,
+                    entry.last_summary,
+                    entry.message_count as i64,
+                    entry.mtime_ms,
+                    entry.size as i64,
+                    entry.source,
+                    entry.wsl_distro,
+                    entry.updated_at,
+                    entry.title,
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
     }
 
     pub fn list_sessions_indexed(
@@ -113,13 +114,14 @@ impl SessionIndexRepository {
         values.push((query.limit.clamp(1, 500) as i64).into());
         values.push((query.offset as i64).into());
 
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(values.iter()), map_session_entry)
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
+        self.db.read(|conn| {
+            let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map(params_from_iter(values.iter()), map_session_entry)
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// 按会话 id 精确取索引条目（侧栏会话卡按 resumeId 取标题/首条提问用）。
@@ -149,23 +151,24 @@ impl SessionIndexRepository {
     }
 
     pub fn get_scan_state(&self, file_path: &str) -> Result<Option<SessionScanState>, String> {
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        conn.query_row(
-            "SELECT file_path, mtime_ms, size, scanned_at
+        self.db.read(|conn| {
+            conn.query_row(
+                "SELECT file_path, mtime_ms, size, scanned_at
              FROM session_scan_state WHERE file_path = ?1",
-            [file_path],
-            |row| {
-                let size: i64 = row.get(2)?;
-                Ok(SessionScanState {
-                    file_path: row.get(0)?,
-                    mtime_ms: row.get(1)?,
-                    size: size.max(0) as u64,
-                    scanned_at: row.get(3)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|error| error.to_string())
+                [file_path],
+                |row| {
+                    let size: i64 = row.get(2)?;
+                    Ok(SessionScanState {
+                        file_path: row.get(0)?,
+                        mtime_ms: row.get(1)?,
+                        size: size.max(0) as u64,
+                        scanned_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+        })
     }
 
     pub fn upsert_scan_state(
@@ -174,44 +177,47 @@ impl SessionIndexRepository {
         mtime_ms: i64,
         size: u64,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        conn.execute(
-            "INSERT INTO session_scan_state (file_path, mtime_ms, size, scanned_at)
+        self.db.write(|conn| {
+            conn.execute(
+                "INSERT INTO session_scan_state (file_path, mtime_ms, size, scanned_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(file_path) DO UPDATE SET
                 mtime_ms = excluded.mtime_ms,
                 size = excluded.size,
                 scanned_at = excluded.scanned_at",
-            params![file_path, mtime_ms, size as i64, Utc::now().to_rfc3339()],
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(())
+                params![file_path, mtime_ms, size as i64, Utc::now().to_rfc3339()],
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
     }
 
     /// 记下一个从 hook 学到的转录根目录；返回 true 表示是新目录。
     pub fn learn_root(&self, cli_tool: &str, path: &str) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        let inserted = conn
-            .execute(
-                "INSERT OR IGNORE INTO session_learned_roots (path, cli_tool, learned_at)
+        self.db.write(|conn| {
+            let inserted = conn
+                .execute(
+                    "INSERT OR IGNORE INTO session_learned_roots (path, cli_tool, learned_at)
                  VALUES (?1, ?2, ?3)",
-                params![path, cli_tool, Utc::now().to_rfc3339()],
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(inserted > 0)
+                    params![path, cli_tool, Utc::now().to_rfc3339()],
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(inserted > 0)
+        })
     }
 
     /// 已学到的转录根目录：`(cli_tool, path)`。
     pub fn learned_roots(&self) -> Result<Vec<(String, String)>, String> {
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT cli_tool, path FROM session_learned_roots ORDER BY learned_at")
-            .map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT cli_tool, path FROM session_learned_roots ORDER BY learned_at")
+                .map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// 返回 true 表示版本未变；false 表示已清缓存、下轮必须全量重扫。
@@ -223,20 +229,21 @@ impl SessionIndexRepository {
             return Ok(true);
         }
 
-        let mut conn = self.db.connection().map_err(|error| error.to_string())?;
-        let tx = conn.transaction().map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM session_index", [])
-            .map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM session_scan_state", [])
-            .map_err(|error| error.to_string())?;
-        tx.execute(
-            "INSERT INTO session_scan_state (file_path, mtime_ms, size, scanned_at)
+        self.db
+            .write_tx(rusqlite::TransactionBehavior::Deferred, |tx| {
+                tx.execute("DELETE FROM session_index", [])
+                    .map_err(|error| error.to_string())?;
+                tx.execute("DELETE FROM session_scan_state", [])
+                    .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "INSERT INTO session_scan_state (file_path, mtime_ms, size, scanned_at)
              VALUES (?1, 0, ?2, ?3)",
-            params![ALGO_VERSION_KEY, version as i64, Utc::now().to_rfc3339()],
-        )
-        .map_err(|error| error.to_string())?;
-        tx.commit().map_err(|error| error.to_string())?;
-        Ok(false)
+                    params![ALGO_VERSION_KEY, version as i64, Utc::now().to_rfc3339()],
+                )
+                .map_err(|error| error.to_string())?;
+
+                Ok(false)
+            })
     }
 }
 

@@ -71,6 +71,8 @@ impl DaemonConfig {
         default_cwd: String,
     ) -> Self {
         let started_at = current_epoch_millis();
+        let orchestrator = Arc::new(OrchestratorControl::default());
+        ws_emitter.set_exit_control(&orchestrator);
         // Capture before the executable can be replaced, not on a later status call.
         let _ = cc_panes_core::utils::binary_identity::current_binary_sha256();
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -94,7 +96,7 @@ impl DaemonConfig {
                 restore_creation_locks: parking_lot::Mutex::new(HashMap::new()),
                 settings_reload: parking_lot::Mutex::new(SettingsReloadGate::default()),
                 keep_awake: parking_lot::Mutex::new(None),
-                orchestrator: Arc::new(OrchestratorControl::default()),
+                orchestrator,
             }),
         }
     }

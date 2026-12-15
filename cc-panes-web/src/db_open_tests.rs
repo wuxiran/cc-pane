@@ -42,12 +42,15 @@ fn companion_mode_never_migrates_an_older_database_and_opens_read_only() {
     );
     assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION - 1);
     assert!(!opened.access.is_writable());
-    assert!(opened.database.query_only().expect("query_only"));
-    // 仓储照常能读（connection() 可用）；写在 SQLite 层被拒。
-    let write = opened.database.connection().expect("conn").execute(
-        "INSERT INTO schema_migrations (version, description) VALUES (?1, 'x')",
-        [LATEST_SCHEMA_VERSION],
-    );
+    assert!(opened.database.is_follower());
+    assert!(opened.database.connection().is_err());
+    let write = opened.database.write::<_, String>(|tx| {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, description) VALUES (?1, 'x')",
+            [LATEST_SCHEMA_VERSION],
+        )
+        .map_err(|e| e.to_string())
+    });
     assert!(write.is_err());
     drop(opened);
     assert_eq!(max_version(&fx.path), LATEST_SCHEMA_VERSION - 1);
@@ -63,7 +66,8 @@ fn companion_mode_in_window_is_writable_through_repositories() {
         opened.access.status().expect("restricted").access,
         FollowerAccess::ReadWrite
     );
-    assert!(!opened.database.query_only().expect("query_only"));
+    assert!(opened.database.is_follower());
+    assert!(opened.database.connection().is_err());
     let todos = cc_panes_core::repository::TodoRepository::new(opened.database.clone());
     let service = cc_panes_core::services::TodoService::new(std::sync::Arc::new(todos));
     service
@@ -287,4 +291,61 @@ fn companion_marker_only_accepts_one() {
         assert!(!companion_marker_set(Some(OsStr::new(value))), "{value:?}");
     }
     assert!(!companion_marker_set(None));
+}
+
+/// A migration between request admission and commit must stop even an
+/// already-admitted write. A cached HTTP permit alone cannot enforce this.
+#[tokio::test]
+async fn companion_repositories_check_the_window_inside_the_transaction() {
+    use cc_panes_core::models::{SaveLayoutSnapshotRequest, UsageStatsDelta};
+    use cc_panes_core::repository::{
+        LayoutSnapshotRepository, SessionIndexRepository, UsageStatsRepository,
+    };
+    let fx = DesktopDb::new("web-repositories");
+    let opened =
+        open_web_database(&fx.path, EffectiveDbMode::Follower, HostPlatform::default()).unwrap();
+    let _permit = opened.access.begin_write().await.unwrap();
+    let db = opened.database;
+    let layout = LayoutSnapshotRepository::new(db.clone());
+    let index = SessionIndexRepository::new(db.clone());
+    let usage = UsageStatsRepository::new(db);
+    layout
+        .save_snapshot(&SaveLayoutSnapshotRequest {
+            profile_id: "profile".into(),
+            workspace_id: None,
+            workspace_name: None,
+            payload: serde_json::json!({"name":"one"}),
+            saved_at: "t0".into(),
+            source: "web".into(),
+        })
+        .unwrap();
+    index.ensure_scan_algo_version(1).unwrap();
+    index.upsert_scan_state("f", 5, 100).unwrap();
+    let delta = UsageStatsDelta {
+        date: "2026-11-30".into(),
+        cli_tool: "codex".into(),
+        workspace_name: "w".into(),
+        char_count: 0,
+        token_input: 100,
+        token_output: 0,
+        token_cache_read: 0,
+        token_cache_creation: 0,
+        turn_count: 1,
+    };
+    usage.replace_file_usage("f", &[delta], &[], None).unwrap();
+    super::fixtures::set_version(&fx.path, LATEST_SCHEMA_VERSION + 1);
+    assert!(layout.clear_snapshot("profile").is_err());
+    assert!(index.ensure_scan_algo_version(2).is_err());
+    assert!(usage.delete_jsonl_stats("f").is_err());
+    assert_eq!(
+        layout.load_snapshot("profile").unwrap().unwrap().payload["name"],
+        "one"
+    );
+    assert_eq!(index.get_scan_state("f").unwrap().unwrap().size, 100);
+    assert_eq!(
+        usage.query_rows("2026-11-01", None).unwrap()[0]
+            .totals
+            .token_input,
+        100
+    );
 }

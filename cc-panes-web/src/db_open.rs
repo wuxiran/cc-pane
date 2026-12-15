@@ -1,13 +1,8 @@
 //! cc-panes-web 打开 data.db 的方式（docs/123 §5.3，「S2b 记录」）。
 //!
 //! 桌面随附启动的 web 和桌面共用同一个 data.db、同版本发布，迁移归桌面。随附模式下：
-//! 1. 先以 follower 探测（`Database::open_follower_with`，窗口 = 本二进制的最新版本）：
-//!    不迁移、不建 `schema_migrations`、不建库；drvfs、库不存在、空主库、非 WAL 都在这里拒绝；
-//! 2. 再用 `Database::open_companion` 给现有仓储开一条普通连接（它们都调 `connection()`，
-//!    follower 不交出裸连接；逐个仓储改造留给 S10）：同样不迁移，打开时 `query_only = ON`；
-//! 3. 核对这条连接打开的确实是 data.db 本身（不是内存库、不是别的文件）；
-//! 4. 库在窗口内才放开写；库比 web 旧时只读，提示「先启动桌面完成升级」，
-//!    写路由由 [`crate::route_policy`] 拒绝，见 [`crate::db_access`]。
+//! 随附进程保留 follower 句柄，不迁移，不提供裸连接。每次写在 BEGIN IMMEDIATE
+//! 事务里重查版本，路由门控在只读时提前拒绝有副作用的请求。
 //!
 //! 回退开关 `CCPANES_WEB_DB_MODE` / `--db-mode`：
 //! - `auto`（默认）：随附（`--companion` 或桌面无条件设置的 `CCPANES_WEB_COMPANION=1`）时
@@ -156,7 +151,7 @@ pub fn open_web_database(
 fn open_companion_database(path: &Path, platform: HostPlatform) -> anyhow::Result<WebDatabase> {
     check_companion_db_path(path)?;
     let window = web_schema_window();
-    // follower 探测：窗口、drvfs、库不存在、空主库、非 WAL。不迁移；探测完就关掉。
+    // 只打开一次。保留通过检查的 follower，避免探测和另开普通连接之间的竞态。
     let probe = Database::open_follower_with(
         path,
         FollowerOptions {
@@ -172,11 +167,7 @@ fn open_companion_database(path: &Path, platform: HostPlatform) -> anyhow::Resul
         max: *window.end(),
         access: probe.access,
     };
-    drop(probe);
-
-    let database = Arc::new(
-        Database::open_companion(path).map_err(|error| anyhow::anyhow!(error.to_string()))?,
-    );
+    let database = Arc::new(probe.database);
     ensure_opened_file_is(&database, path)?;
     let access = DbAccess::companion(database.clone(), window, initial)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;

@@ -6,6 +6,18 @@ const CONVERTED: &[(&str, &str)] = &[
     ("ai_panel_repo.rs", include_str!("../ai_panel_repo.rs")),
     ("history_repo.rs", include_str!("../history_repo.rs")),
     (
+        "layout_snapshot_repo.rs",
+        include_str!("../layout_snapshot_repo.rs"),
+    ),
+    (
+        "session_index_repo.rs",
+        include_str!("../session_index_repo.rs"),
+    ),
+    (
+        "usage_stats_repo.rs",
+        include_str!("../usage_stats_repo.rs"),
+    ),
+    (
         "mcp_tool_call_stats_repo.rs",
         include_str!("../mcp_tool_call_stats_repo.rs"),
     ),

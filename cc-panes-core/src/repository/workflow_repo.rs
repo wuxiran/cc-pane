@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 pub struct WorkflowRepository {
     db: Arc<Database>,
+    pub(crate) writer: super::OrchestrationWriter,
 }
 
 fn err(error: impl std::fmt::Display) -> String {
@@ -111,57 +112,62 @@ const CLAIMABLE: &str = "EXISTS (SELECT 1 FROM workflows w
 
 impl WorkflowRepository {
     pub fn new(db: Arc<Database>) -> Self {
-        Self { db }
+        Self::with_writer(db, super::OrchestrationWriter::default())
+    }
+
+    pub fn with_writer(db: Arc<Database>, writer: super::OrchestrationWriter) -> Self {
+        Self { db, writer }
     }
 
     /// Insert a new workflow with all stages and tasks in one transaction.
     pub fn insert(&self, workflow: &Workflow) -> Result<(), String> {
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            let pools = serde_json::to_string(&workflow.pools).map_err(err)?;
-            tx.execute(
-                "INSERT INTO workflows (id, pools_json, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    workflow.id,
-                    pools,
-                    workflow.status.as_str(),
-                    workflow.created_at,
-                    workflow.updated_at
-                ],
-            )
-            .map_err(|error| match error {
-                rusqlite::Error::SqliteFailure(code, _)
-                    if code.code == rusqlite::ErrorCode::ConstraintViolation =>
-                {
-                    format!("workflow '{}' already exists", workflow.id)
-                }
-                other => other.to_string(),
-            })?;
-            for stage in &workflow.stages {
+        self.writer
+            .write_tx(&self.db, TransactionBehavior::Deferred, |tx| {
+                let pools = serde_json::to_string(&workflow.pools).map_err(err)?;
                 tx.execute(
-                    "INSERT INTO workflow_stages (workflow_id, stage_index, stage_key, title,
-                        requires_approval, status, approved_at, approved_via, error, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO workflows (id, pools_json, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         workflow.id,
-                        stage.index,
-                        stage.key,
-                        stage.title,
-                        stage.requires_approval,
-                        stage.status.as_str(),
-                        stage.approved_at,
-                        stage.approved_via,
-                        stage.error,
+                        pools,
+                        workflow.status.as_str(),
+                        workflow.created_at,
                         workflow.updated_at
                     ],
                 )
-                .map_err(err)?;
-                for task in &stage.tasks {
-                    insert_task(tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
+                .map_err(|error| match error {
+                    rusqlite::Error::SqliteFailure(code, _)
+                        if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+                    {
+                        format!("workflow '{}' already exists", workflow.id)
+                    }
+                    other => other.to_string(),
+                })?;
+                for stage in &workflow.stages {
+                    tx.execute(
+                        "INSERT INTO workflow_stages (workflow_id, stage_index, stage_key, title,
+                        requires_approval, status, approved_at, approved_via, error, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![
+                            workflow.id,
+                            stage.index,
+                            stage.key,
+                            stage.title,
+                            stage.requires_approval,
+                            stage.status.as_str(),
+                            stage.approved_at,
+                            stage.approved_via,
+                            stage.error,
+                            workflow.updated_at
+                        ],
+                    )
+                    .map_err(err)?;
+                    for task in &stage.tasks {
+                        insert_task(tx, &workflow.id, stage.index, task, &workflow.updated_at)?;
+                    }
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            })
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Workflow>, String> {
@@ -202,7 +208,7 @@ impl WorkflowRepository {
     pub fn save_progress(&self, before: &Workflow, after: &Workflow) -> Result<bool, String> {
         // A conflict must roll back the rows already written in this transaction,
         // so it travels as an error out of `write_tx` and becomes `Ok(false)` here.
-        let saved = self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+        let saved = self.writer.write_tx(&self.db, TransactionBehavior::Deferred, |tx| {
             let at = now();
             let changed = tx
                 .execute(
@@ -260,8 +266,9 @@ impl WorkflowRepository {
         approved_at: &str,
         via: &str,
     ) -> Result<bool, String> {
-        self.db.write_tx(TransactionBehavior::Deferred, |tx| {
-            let changed = tx
+        self.writer
+            .write_tx(&self.db, TransactionBehavior::Deferred, |tx| {
+                let changed = tx
                 .execute(
                     "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
                      WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
@@ -269,18 +276,18 @@ impl WorkflowRepository {
                     params![id, stage_index, approved_at, via],
                 )
                 .map_err(err)?;
-            if changed == 1 {
-                // Keep the workflow among the most recently updated (the driver's
-                // rescan lists active workflows by updated_at). Status is untouched, so
-                // conditional progress saves are unaffected.
-                tx.execute(
-                    "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
-                    params![id, now()],
-                )
-                .map_err(err)?;
-            }
-            Ok(changed == 1)
-        })
+                if changed == 1 {
+                    // Keep the workflow among the most recently updated (the driver's
+                    // rescan lists active workflows by updated_at). Status is untouched, so
+                    // conditional progress saves are unaffected.
+                    tx.execute(
+                        "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
+                        params![id, now()],
+                    )
+                    .map_err(err)?;
+                }
+                Ok(changed == 1)
+            })
     }
 
     /// Outbox claim: pending → claimed. Only one caller can win; the winner gets
@@ -297,7 +304,7 @@ impl WorkflowRepository {
         key: &str,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             let (epoch, owner) = fence_params(fence);
             conn.query_row(
                 &format!(
@@ -339,7 +346,7 @@ impl WorkflowRepository {
         generation: i64,
         fence: Option<&LeaseFence>,
     ) -> Result<Option<i64>, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             let (epoch, owner) = fence_params(fence);
             conn.query_row(
                 &format!(
@@ -386,7 +393,7 @@ impl WorkflowRepository {
         launch_epoch: Option<i64>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             let (epoch, owner) = fence_params(fence);
             let changed = conn
                 .execute(
@@ -429,7 +436,7 @@ impl WorkflowRepository {
         key: &str,
         generation: i64,
     ) -> Result<bool, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             let changed = conn
                 .execute(
                     "UPDATE workflow_tasks SET claimed_at = ?5
@@ -536,7 +543,7 @@ impl WorkflowRepository {
         error: Option<&str>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             settle_on(
                 conn,
                 (id, stage_index, key, generation),
@@ -564,7 +571,7 @@ impl WorkflowRepository {
         expected_receipt: Option<&str>,
         fence: Option<&LeaseFence>,
     ) -> Result<bool, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             settle_on(
                 conn,
                 (id, stage_index, key, generation),

@@ -290,8 +290,9 @@ fn assemble(
     let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(
         database.clone(),
     ))));
+    let writer = cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir());
     let task_binding_service = Arc::new(TaskBindingService::new(Arc::new(
-        TaskBindingRepository::new(database.clone()),
+        TaskBindingRepository::with_writer(database.clone(), writer.clone()),
     )));
     let launch_history_service = Arc::new(LaunchHistoryService::new(Arc::new(
         HistoryRepository::new(database.clone()),
@@ -320,9 +321,9 @@ fn assemble(
             ),
         ),
     ));
-    let workflow = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
-        database.clone(),
-    ))));
+    let workflow = Arc::new(WorkflowService::new(Arc::new(
+        WorkflowRepository::with_writer(database.clone(), writer),
+    )));
     let github_cli = Arc::new(GithubCliService::for_term(cancel_cli));
     let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
     let lease = Arc::new(db.lease_repository());

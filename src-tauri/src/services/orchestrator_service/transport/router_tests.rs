@@ -26,6 +26,11 @@ fn rest_route_samples() -> Vec<(&'static str, &'static str, Option<serde_json::V
             "/api/retry-dispatched-task",
             Some(json!({ "bindingId": "b1" })),
         ),
+        (
+            "POST",
+            "/api/internal/orchestration-write",
+            Some(json!({"op":"delete","input":"binding"})),
+        ),
         ("GET", "/api/projects", None),
         ("GET", "/api/task-status/t1", None),
         ("GET", "/api/sessions", None),
@@ -129,7 +134,7 @@ async fn every_rest_route_rejects_missing_or_wrong_token() {
     let samples = rest_route_samples();
     assert_eq!(
         samples.len() + 1,
-        22,
+        23,
         "与 EXPECTED_REST_ROUTES（含 health）同步"
     );
     for (method, path, body) in &samples {

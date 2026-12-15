@@ -150,7 +150,7 @@ pub const LAUNCH_FAMILY_TOOLS: [&str; 9] = [
 ];
 
 /// 交给 REST handler 的路由。ccchan 在鉴权、限流、参数归一化后经 UI 工具端口转发。
-pub const LOCAL_ROUTES: [&str; 20] = [
+pub const LOCAL_ROUTES: [&str; 21] = [
     "/api/notifications/trigger",
     "/api/write-to-session",
     "/api/submit-to-session",
@@ -162,6 +162,7 @@ pub const LOCAL_ROUTES: [&str; 20] = [
     "/api/plan/tag",
     "/api/plan/archive",
     "/api/hook-event",
+    "/api/internal/orchestration-write",
     "/api/ccchan/say",
     "/api/health",
     "/api/projects",

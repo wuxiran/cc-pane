@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::repository::Database;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use std::sync::Arc;
 use tracing::error;
 
@@ -28,8 +28,8 @@ impl UsageStatsRepository {
         source_path: &str,
         delta: &UsageStatsDelta,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        upsert_jsonl_stats_on(&conn, source_path, delta, &Utc::now().to_rfc3339())
+        self.db
+            .write(|conn| upsert_jsonl_stats_on(conn, source_path, delta, &Utc::now().to_rfc3339()))
     }
 
     /// 用一份文件的完整扫描结果整体替换它在三张表里的数据（单事务）：
@@ -41,12 +41,11 @@ impl UsageStatsRepository {
         model_deltas: &[UsageModelDelta],
         session: Option<&UsageSessionRecord>,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        self.db.write_tx(rusqlite::TransactionBehavior::Deferred, |tx| {
         let now = Utc::now().to_rfc3339();
-        delete_file_rows_on(&tx, source_path)?;
+        delete_file_rows_on(tx, source_path)?;
         for delta in deltas {
-            upsert_jsonl_stats_on(&tx, source_path, delta, &now)?;
+            upsert_jsonl_stats_on(tx, source_path, delta, &now)?;
         }
         for delta in model_deltas {
             if delta.token_total() == 0 {
@@ -105,7 +104,8 @@ impl UsageStatsRepository {
                 e.to_string()
             })?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        Ok(())
+        })
     }
 
     /// 批量覆盖某 jsonl 文件的多个日期聚合。
@@ -122,8 +122,7 @@ impl UsageStatsRepository {
 
     /// 删除某 jsonl 文件在所有统计表里的行（重扫前先清空再写，保证与文件当前状态一致）。
     pub fn delete_jsonl_stats(&self, source_path: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        delete_file_rows_on(&conn, source_path)
+        self.db.write(|conn| delete_file_rows_on(conn, source_path))
     }
 
     /// PTY 字符输入累加（30s flush 调用）。source_path 固定 `_pty`，
@@ -133,7 +132,7 @@ impl UsageStatsRepository {
             return Ok(());
         }
 
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.write(|conn| {
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO usage_stats (
@@ -159,6 +158,7 @@ impl UsageStatsRepository {
             e.to_string()
         })?;
         Ok(())
+        })
     }
 
     /// 批量 PTY 输入累加。
@@ -174,13 +174,13 @@ impl UsageStatsRepository {
         start_date: &str,
         workspace_filter: Option<&str>,
     ) -> Result<Vec<UsageStatsRow>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut rows = Vec::new();
+        self.db.read(|conn| {
+            let mut rows = Vec::new();
 
-        if let Some(workspace) = workspace_filter {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT date, cli_tool,
+            if let Some(workspace) = workspace_filter {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT date, cli_tool,
                         SUM(char_count),
                         SUM(token_input),
                         SUM(token_output),
@@ -190,18 +190,18 @@ impl UsageStatsRepository {
                      WHERE date >= ?1 AND workspace_name = ?2
                      GROUP BY date, cli_tool
                      ORDER BY date ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let mapped = stmt
-                .query_map(params![start_date, workspace], row_to_usage_stats_row)
-                .map_err(|e| e.to_string())?;
-            for row in mapped {
-                rows.push(row.map_err(|e| e.to_string())?);
-            }
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT date, cli_tool,
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mapped = stmt
+                    .query_map(params![start_date, workspace], row_to_usage_stats_row)
+                    .map_err(|e| e.to_string())?;
+                for row in mapped {
+                    rows.push(row.map_err(|e| e.to_string())?);
+                }
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT date, cli_tool,
                         SUM(char_count),
                         SUM(token_input),
                         SUM(token_output),
@@ -211,17 +211,18 @@ impl UsageStatsRepository {
                      WHERE date >= ?1
                      GROUP BY date, cli_tool
                      ORDER BY date ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let mapped = stmt
-                .query_map(params![start_date], row_to_usage_stats_row)
-                .map_err(|e| e.to_string())?;
-            for row in mapped {
-                rows.push(row.map_err(|e| e.to_string())?);
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mapped = stmt
+                    .query_map(params![start_date], row_to_usage_stats_row)
+                    .map_err(|e| e.to_string())?;
+                for row in mapped {
+                    rows.push(row.map_err(|e| e.to_string())?);
+                }
             }
-        }
 
-        Ok(rows)
+            Ok(rows)
+        })
     }
 
     /// 热力图：每日 token 合计与用户提问数（含 PTY 行，它们 token/turn 为 0 不影响结果）。
@@ -230,29 +231,30 @@ impl UsageStatsRepository {
         start_date: &str,
         workspace_filter: Option<&str>,
     ) -> Result<Vec<UsageActivityDay>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT date,
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT date,
                     SUM(token_input + token_output + token_cache_read + token_cache_creation),
                     SUM(turn_count)
                  FROM usage_stats
                  WHERE date >= ?1 AND (?2 IS NULL OR workspace_name = ?2)
                  GROUP BY date
                  ORDER BY date ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![start_date, workspace_filter], |row| {
-                Ok(UsageActivityDay {
-                    date: row.get(0)?,
-                    tokens: i64_to_u64(row.get(1)?),
-                    turns: i64_to_u64(row.get(2)?),
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![start_date, workspace_filter], |row| {
+                    Ok(UsageActivityDay {
+                        date: row.get(0)?,
+                        tokens: i64_to_u64(row.get(1)?),
+                        turns: i64_to_u64(row.get(2)?),
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// 模型趋势：每日每模型 token 合计（稀疏）。
@@ -261,28 +263,29 @@ impl UsageStatsRepository {
         start_date: &str,
         workspace_filter: Option<&str>,
     ) -> Result<Vec<UsageModelDayPoint>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT date, model,
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT date, model,
                     SUM(token_input + token_output + token_cache_read + token_cache_creation)
                  FROM usage_model_stats
                  WHERE date >= ?1 AND (?2 IS NULL OR workspace_name = ?2)
                  GROUP BY date, model
                  ORDER BY date ASC, model ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![start_date, workspace_filter], |row| {
-                Ok(UsageModelDayPoint {
-                    date: row.get(0)?,
-                    model: row.get(1)?,
-                    tokens: i64_to_u64(row.get(2)?),
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![start_date, workspace_filter], |row| {
+                    Ok(UsageModelDayPoint {
+                        date: row.get(0)?,
+                        model: row.get(1)?,
+                        tokens: i64_to_u64(row.get(2)?),
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// 会话统计：区间内结束的会话数，以及其中跨度最长的一次。
@@ -291,85 +294,89 @@ impl UsageStatsRepository {
         start_date: &str,
         workspace_filter: Option<&str>,
     ) -> Result<(u64, Option<UsageLongestSession>), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM usage_sessions
+        self.db.read(|conn| {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM usage_sessions
                  WHERE end_date >= ?1 AND (?2 IS NULL OR workspace_name = ?2)",
-                params![start_date, workspace_filter],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let longest = conn
-            .query_row(
-                "SELECT cli_tool, started_at_ms, ended_at_ms FROM usage_sessions
+                    params![start_date, workspace_filter],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let longest = conn
+                .query_row(
+                    "SELECT cli_tool, started_at_ms, ended_at_ms FROM usage_sessions
                  WHERE end_date >= ?1 AND (?2 IS NULL OR workspace_name = ?2)
                  ORDER BY (ended_at_ms - started_at_ms) DESC, ended_at_ms DESC
                  LIMIT 1",
-                params![start_date, workspace_filter],
+                    params![start_date, workspace_filter],
+                    |row| {
+                        let started_at_ms: i64 = row.get(1)?;
+                        let ended_at_ms: i64 = row.get(2)?;
+                        Ok(UsageLongestSession {
+                            cli_tool: row.get(0)?,
+                            started_at_ms,
+                            ended_at_ms,
+                            duration_ms: (ended_at_ms - started_at_ms).max(0),
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok((i64_to_u64(count), longest))
+        })
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<String>, String> {
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT workspace_name
+                 FROM usage_stats
+                 ORDER BY CASE WHEN workspace_name = '_global' THEN 0 ELSE 1 END, workspace_name",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn get_scan_state(&self, jsonl_path: &str) -> Result<Option<UsageScanState>, String> {
+        self.db.read(|conn| {
+            conn.query_row(
+                "SELECT jsonl_path, last_byte_offset, last_mtime_ms, scanned_at
+             FROM usage_scan_state
+             WHERE jsonl_path = ?1",
+                params![jsonl_path],
                 |row| {
-                    let started_at_ms: i64 = row.get(1)?;
-                    let ended_at_ms: i64 = row.get(2)?;
-                    Ok(UsageLongestSession {
-                        cli_tool: row.get(0)?,
-                        started_at_ms,
-                        ended_at_ms,
-                        duration_ms: (ended_at_ms - started_at_ms).max(0),
+                    let offset: i64 = row.get(1)?;
+                    Ok(UsageScanState {
+                        jsonl_path: row.get(0)?,
+                        last_byte_offset: offset.max(0) as u64,
+                        last_mtime_ms: row.get(2)?,
+                        scanned_at: row.get(3)?,
                     })
                 },
             )
             .optional()
-            .map_err(|e| e.to_string())?;
-        Ok((i64_to_u64(count), longest))
-    }
-
-    pub fn list_workspaces(&self) -> Result<Vec<String>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT DISTINCT workspace_name
-                 FROM usage_stats
-                 ORDER BY CASE WHEN workspace_name = '_global' THEN 0 ELSE 1 END, workspace_name",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-    }
-
-    pub fn get_scan_state(&self, jsonl_path: &str) -> Result<Option<UsageScanState>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT jsonl_path, last_byte_offset, last_mtime_ms, scanned_at
-             FROM usage_scan_state
-             WHERE jsonl_path = ?1",
-            params![jsonl_path],
-            |row| {
-                let offset: i64 = row.get(1)?;
-                Ok(UsageScanState {
-                    jsonl_path: row.get(0)?,
-                    last_byte_offset: offset.max(0) as u64,
-                    last_mtime_ms: row.get(2)?,
-                    scanned_at: row.get(3)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        })
     }
 
     /// 清空全部扫描状态：统计算法变更时强制下一轮全量重扫，
     /// usage_stats 行随重扫被 REPLACE 重算（幂等设计兜底，无需数据迁移）。
     pub fn clear_all_scan_states(&self) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM usage_scan_state", [])
+        self.db.write(|conn| {
+            conn.execute("DELETE FROM usage_scan_state", [])
             .map_err(|e| {
                 error!(table = "usage_scan_state", err = %e, "SQL clear_all_scan_states failed");
                 e.to_string()
             })?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn upsert_scan_state(
@@ -378,7 +385,7 @@ impl UsageStatsRepository {
         last_byte_offset: u64,
         last_mtime_ms: i64,
     ) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.write(|conn| {
         let scanned_at = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO usage_scan_state (
@@ -401,11 +408,12 @@ impl UsageStatsRepository {
             e.to_string()
         })?;
         Ok(())
+        })
     }
 }
 
 fn upsert_jsonl_stats_on(
-    conn: &Connection,
+    conn: &crate::repository::DbWrite<'_>,
     source_path: &str,
     delta: &UsageStatsDelta,
     now: &str,
@@ -448,7 +456,10 @@ fn upsert_jsonl_stats_on(
     Ok(())
 }
 
-fn delete_file_rows_on(conn: &Connection, source_path: &str) -> Result<(), String> {
+fn delete_file_rows_on(
+    conn: &crate::repository::DbWrite<'_>,
+    source_path: &str,
+) -> Result<(), String> {
     for sql in [
         "DELETE FROM usage_stats WHERE source_path = ?1",
         "DELETE FROM usage_model_stats WHERE source_path = ?1",

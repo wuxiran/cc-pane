@@ -848,8 +848,17 @@ fn coordinate_orchestrator_host(app: &tauri::AppHandle) {
         let orch_svc = orch_svc.clone();
         move |fence| {
             let term = host_coordinator::DesktopHostTerm::acquired(lease, fence);
+            let write_fence = term.fence.clone();
             // 与 shutdown() 互斥：关停之后不会再起。
             orch_svc.start_host_term(term, || {
+                if let Err(error) = app
+                    .state::<Arc<TaskBindingService>>()
+                    .writer()
+                    .install(write_fence)
+                {
+                    error!(%error, "cannot install orchestration writer for this term");
+                    return;
+                }
                 orch_svc.adopt_manifest_token(&data_dir);
                 start_desktop_orchestrator(&app);
             })
@@ -876,6 +885,11 @@ fn record_task_binding_terminal_exit(
     payload: &str,
     event_name: &'static str,
 ) {
+    // In auto mode the daemon records exits at the PTY source. A desktop
+    // without its own term must never write a mirrored exit (or proxy it back).
+    if !service.writer().has_local_writer() {
+        return;
+    }
     let payload = match serde_json::from_str::<TerminalLifecycleEventPayload>(payload) {
         Ok(payload) if !payload.session_id.trim().is_empty() => payload,
         Ok(_) => {
@@ -2002,7 +2016,15 @@ pub fn run() {
     let history_repo = Arc::new(HistoryRepository::new(db.clone()));
     let todo_repo = Arc::new(TodoRepository::new(db.clone()));
     let spec_repo = Arc::new(SpecRepository::new(db.clone()));
-    let task_binding_repo = Arc::new(TaskBindingRepository::new(db.clone()));
+    let orchestration_writer = if settings.orchestrator.desktop_is_host() {
+        cc_panes_core::repository::OrchestrationWriter::default()
+    } else {
+        cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir())
+    };
+    let task_binding_repo = Arc::new(TaskBindingRepository::with_writer(
+        db.clone(),
+        orchestration_writer.clone(),
+    ));
     let task_queue_repo = Arc::new(TaskQueueRepository::new(db.clone()));
     let plan_repo = Arc::new(PlanRepository::new(db.clone()));
     let usage_stats_repo = Arc::new(UsageStatsRepository::new(db.clone()));
@@ -2028,7 +2050,10 @@ pub fn run() {
     let todo_service = Arc::new(TodoService::new(todo_repo));
     let task_binding_service = Arc::new(TaskBindingService::new(task_binding_repo));
     let workflow_service = Arc::new(cc_panes_core::services::WorkflowService::new(Arc::new(
-        cc_panes_core::repository::WorkflowRepository::new(db.clone()),
+        cc_panes_core::repository::WorkflowRepository::with_writer(
+            db.clone(),
+            orchestration_writer,
+        ),
     )));
     // 编排宿主租约（docs/123 §5.2，S1）：编排 `start()` 经 LateServices 取用。
     let orchestration_lease_repo =

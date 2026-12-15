@@ -834,3 +834,5 @@ async fn drain_keeps_hook_listener_until_inflight_work_finishes() {
         TermTeardown::Finished
     );
 }
+#[path = "write_tests.rs"]
+mod write_tests;
