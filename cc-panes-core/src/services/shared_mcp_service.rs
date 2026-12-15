@@ -36,6 +36,9 @@ type RunningChangedHook = Box<dyn Fn(HashMap<String, String>) + Send + Sync>;
 /// 共享 MCP Server 管理服务
 pub struct SharedMcpService {
     owner: Ownership,
+    // A retired daemon instance remains referenced by old surfaces and terminal
+    // services. It must never reacquire the lock, even after the desktop exits.
+    revoked: AtomicBool,
     /// 配置文件路径
     config_path: PathBuf,
     /// 持久化配置
@@ -201,7 +204,16 @@ struct LoadedConfig {
 }
 
 impl SharedMcpService {
+    fn ensure_not_revoked(&self) -> Result<(), String> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err("shared MCP daemon ownership has been revoked".into());
+        }
+        Ok(())
+    }
+
     pub fn claim_processes(&self) -> Result<(), String> {
+        let _serial = self.owner.serial.lock();
+        self.ensure_not_revoked()?;
         if self.disk_follower.is_some() {
             return Err("read-only MCP follower".into());
         }
@@ -209,7 +221,20 @@ impl SharedMcpService {
     }
 
     pub fn owns_processes(&self) -> bool {
-        self.owner.is_local()
+        !self.revoked.load(Ordering::Acquire) && self.owner.is_local()
+    }
+
+    /// Retire only this service's children. Keep the file lock through reaping
+    /// and serialize with configuration writes and the entire health-check pass.
+    pub fn revoke_daemon_ownership(&self) {
+        let _serial = self.owner.serial.lock();
+        if !self.owns_processes() {
+            return;
+        }
+        self.revoked.store(true, Ordering::Release);
+        self.stop_health_check();
+        self.stop_local_children();
+        self.owner.release();
     }
 
     /// After a daemon replacement only a process holding the OS lock can
@@ -219,12 +244,15 @@ impl SharedMcpService {
             return Err("read-only MCP follower".into());
         }
         let _serial = self.owner.serial.lock();
+        self.ensure_not_revoked()?;
         self.owner.acquire_local(&self.config_path)?;
         self.load_config();
         Ok(())
     }
 
     pub fn use_daemon(&self, remote: Remote) -> Result<(), String> {
+        let _serial = self.owner.serial.lock();
+        self.ensure_not_revoked()?;
         self.owner.follow(remote)
     }
 
@@ -234,6 +262,7 @@ impl SharedMcpService {
 
         Self {
             owner: Ownership::default(),
+            revoked: AtomicBool::new(false),
             config_path,
             config: Mutex::new(loaded.config.unwrap_or_default()),
             save_blocked: Mutex::new(loaded.save_blocked),
@@ -256,6 +285,7 @@ impl SharedMcpService {
         let disk_follower = Some(DiskFollower::new(config_path.clone(), interval));
         Self {
             owner: Ownership::default(),
+            revoked: AtomicBool::new(false),
             config_path,
             config: Mutex::new(initial.unwrap_or_default()),
             save_blocked: Mutex::new(Some(
@@ -303,6 +333,10 @@ impl SharedMcpService {
     /// 加载配置。读失败时保留内存里的现有配置并进入「加载失败」状态（拒绝保存），
     /// 返回的是内存中的配置。
     pub fn load_config(&self) -> SharedMcpConfig {
+        let _serial = self.owner.serial.lock();
+        if self.revoked.load(Ordering::Acquire) {
+            return self.get_config();
+        }
         if self.disk_follower.is_some() {
             // 只读实例：不隔离、不改文件（见 [`Self::new_following_disk`]）。
             if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
@@ -383,6 +417,8 @@ impl SharedMcpService {
 
     /// 保存配置到磁盘。最近一次加载没能保住原文件时拒绝（见 `save_blocked`）。
     pub fn save_config(&self) -> Result<(), String> {
+        let _serial = self.owner.serial.lock();
+        self.ensure_not_revoked()?;
         if self.owner.remote().is_some() {
             return Err("shared MCP config is managed by the daemon".into());
         }
@@ -528,6 +564,9 @@ impl SharedMcpService {
 
     /// 获取当前配置
     pub fn get_config(&self) -> SharedMcpConfig {
+        if self.revoked.load(Ordering::Acquire) {
+            return Self::read_config_without_side_effects(&self.config_path).unwrap_or_default();
+        }
         if self.owner.remote().is_some() {
             if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
                 return config;
@@ -631,15 +670,21 @@ impl SharedMcpService {
         }
         let _serial = self.owner.serial.lock();
 
+        self.stop_local_children();
+    }
+
+    fn stop_local_children(&self) {
         let names: Vec<String> = self
             .running
             .lock()
-            .map(|g| g.keys().cloned().collect())
-            .unwrap_or_default();
+            .unwrap_or_else(|err| err.into_inner())
+            .keys()
+            .cloned()
+            .collect();
 
         info!("[shared-mcp] Stopping {} shared servers", names.len());
         for name in names {
-            self.stop_server(&name);
+            self.stop_local_server(&name);
         }
     }
 
@@ -717,20 +762,23 @@ impl SharedMcpService {
         }
         let _serial = self.owner.serial.lock();
         self.claim_processes()?;
-        let mut stopped = false;
-        if let Ok(mut running) = self.running.lock() {
-            if let Some(mut runtime) = running.remove(name) {
-                stopped = true;
-                let pid = runtime.child.id();
-                let _ = runtime.child.kill();
-                let _ = runtime.child.wait();
-                info!("[shared-mcp] Stopped '{}' (pid={})", name, pid);
-            }
-        }
-        if stopped {
+        self.stop_local_server(name);
+        Ok(())
+    }
+
+    fn stop_local_server(&self, name: &str) {
+        let runtime = self
+            .running
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(name);
+        if let Some(mut runtime) = runtime {
+            let pid = runtime.child.id();
+            let _ = runtime.child.kill();
+            let _ = runtime.child.wait();
+            info!("[shared-mcp] Stopped '{}' (pid={})", name, pid);
             self.notify_running_changed();
         }
-        Ok(())
     }
 
     /// 重启单个 server
@@ -747,6 +795,10 @@ impl SharedMcpService {
 
     /// 获取所有 server 的运行时信息
     pub fn get_all_status(&self) -> Vec<SharedMcpServerInfo> {
+        // A hub from the old term must not route to cached local or remote targets.
+        if self.revoked.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let owner = self
             .owner
             .remote()
@@ -818,6 +870,9 @@ impl SharedMcpService {
     /// 获取所有运行中 server 的 URL 映射（name → url）
     /// 用于注入到 CliAdapterContext
     pub fn get_running_servers_urls(&self) -> HashMap<String, String> {
+        if self.revoked.load(Ordering::Acquire) {
+            return HashMap::new();
+        }
         if self.owner.remote().is_some() {
             return self
                 .get_all_status()
@@ -864,6 +919,7 @@ impl SharedMcpService {
 
     /// 启动后台健康检查线程
     pub fn start_health_check(self: &Arc<Self>) {
+        let _serial = self.owner.serial.lock();
         if self.owner.remote().is_some() || self.claim_processes().is_err() {
             return;
         }
@@ -1370,6 +1426,78 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let paths = AppPaths::new(Some(dir.path().to_string_lossy().to_string()));
         (dir, paths) // TempDir 必须持有以防目录被提前删除
+    }
+
+    #[test]
+    fn revoked_owner_cannot_resume_or_modify_its_successor() {
+        let (_dir, paths) = test_paths();
+        let daemon = Arc::new(SharedMcpService::new(&paths));
+        let mut fixture = sample_server();
+        fixture.shared = true;
+        fixture.remote = Some(SharedMcpRemote {
+            url: "https://fixture.invalid/mcp".into(),
+            transport: "http".into(),
+            headers: HashMap::new(),
+        });
+        daemon.upsert_server("fixture", fixture).unwrap();
+        daemon.start_health_check();
+        assert!(daemon.owns_processes());
+        assert!(daemon.get_running_servers_urls().contains_key("fixture"));
+
+        let desktop = SharedMcpService::new(&paths);
+        assert!(desktop.take_local_ownership().is_err());
+        daemon.revoke_daemon_ownership();
+        assert!(!daemon.owns_processes());
+        assert!(daemon.get_all_status().is_empty());
+        assert!(daemon.get_running_servers_urls().is_empty());
+        desktop.take_local_ownership().unwrap();
+        desktop.remove_server("fixture").unwrap();
+        daemon.revoke_daemon_ownership();
+        assert!(desktop.owns_processes());
+        assert!(daemon.save_config().is_err());
+        assert!(daemon.get_config().servers.is_empty());
+        assert!(SharedMcpService::new(&paths).claim_processes().is_err());
+
+        // Even after the new owner exits, a queued command or supervisor cannot
+        // revive the retired owner or acquire the OS lock again.
+        drop(desktop);
+        daemon.start_health_check();
+        assert!(daemon.health_check_stop.load(Ordering::Acquire));
+        daemon.run_health_check();
+        assert!(daemon.claim_processes().is_err());
+        assert!(daemon.take_local_ownership().is_err());
+        assert!(daemon.upsert_server("late", sample_server()).is_err());
+        assert!(daemon.restart_server("fixture").is_err());
+        SharedMcpService::new(&paths).claim_processes().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revocation_reaps_only_local_children_before_giving_up_the_lock() {
+        let (_dir, paths) = test_paths();
+        let daemon = SharedMcpService::new(&paths);
+        let desktop = Arc::new(SharedMcpService::new(&paths));
+        let mut fixture = sample_server();
+        fixture.command = "/bin/sleep".into();
+        fixture.args = vec!["60".into()];
+        fixture.bridge_mode = BridgeMode::NativeHttp;
+        fixture.shared = true;
+        daemon.upsert_server("fixture", fixture).unwrap();
+        daemon.start_server("fixture").unwrap();
+        let competing = desktop.clone();
+        daemon.set_on_running_changed(move |urls| {
+            assert!(urls.is_empty());
+            assert!(competing.claim_processes().is_err());
+        });
+        daemon.revoke_daemon_ownership();
+        assert!(daemon.running.lock().unwrap().is_empty());
+        desktop.take_local_ownership().unwrap();
+        desktop.start_server("fixture").unwrap();
+        let pid = desktop.get_all_status()[0].pid.unwrap();
+        daemon.revoke_daemon_ownership();
+        daemon.stop_all();
+        assert_eq!(desktop.get_all_status()[0].pid, Some(pid));
+        desktop.stop_all();
     }
 
     #[test]
