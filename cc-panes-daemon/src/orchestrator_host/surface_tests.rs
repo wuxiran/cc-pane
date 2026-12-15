@@ -37,6 +37,8 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "acp_tests.rs"]
+mod acp_tests;
 #[path = "bridge_proxy_tests.rs"]
 mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]

@@ -6,6 +6,8 @@
 //! Currently a placeholder — routes will be incrementally migrated from
 //! src-tauri's OrchestratorService.
 
+pub mod acp_bridge_routes;
+mod acp_bridge_ws;
 pub mod control;
 pub mod error;
 pub mod heavy_jobs;

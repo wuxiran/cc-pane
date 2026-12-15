@@ -557,13 +557,54 @@ fn worker(
                 let _ = reply.send(outcome);
             }
             Job::List(filter, reply) => {
-                let _ = reply.send(result.and_then(|conn| list(conn, filter, &faults)));
+                let _ = reply.send(result.and_then(|conn| {
+                    visible_history(&directory, conn, |reader| list(reader, filter, &faults))
+                }));
             }
             Job::Read(id, after, reply) => {
-                let _ = reply.send(result.and_then(|conn| read(conn, &id, after)));
+                let _ = reply.send(result.and_then(|conn| {
+                    visible_history(&directory, conn, |reader| read(reader, &id, after))
+                }));
             }
         }
     }
+}
+
+/// The two writers have independent crash recovery. The desktop reads both
+/// through a temporary, read-only union so filtering and pagination remain global.
+fn visible_history<T>(
+    directory: &Path,
+    local: &Connection,
+    read_page: impl FnOnce(&Connection) -> AppResult<T>,
+) -> AppResult<T> {
+    if directory.file_name() != Some(std::ffi::OsStr::new("runtime-records")) {
+        return read_page(local);
+    }
+    let other = directory
+        .with_file_name("runtime-records-daemon")
+        .join("runs.sqlite3");
+    if !other.is_file() {
+        return read_page(local);
+    }
+    if other.is_symlink() || other.parent().is_some_and(|path| path.is_symlink()) {
+        return Err(storage_error("journal must not be a symbolic link"));
+    }
+    let reader = Connection::open_in_memory().map_err(storage_error)?;
+    for (schema, path) in [
+        ("desktop", directory.join("runs.sqlite3")),
+        ("daemon", other),
+    ] {
+        let mut uri = url::Url::from_file_path(path.canonicalize().map_err(storage_error)?)
+            .map_err(|_| storage_error("invalid journal path"))?;
+        uri.set_query(Some("mode=ro"));
+        reader
+            .execute(&format!("ATTACH DATABASE ?1 AS {schema}"), [uri.as_str()])
+            .map_err(storage_error)?;
+    }
+    reader.execute_batch("CREATE TEMP VIEW runs AS SELECT * FROM desktop.runs UNION ALL SELECT * FROM daemon.runs;
+        CREATE TEMP VIEW events AS SELECT * FROM desktop.events UNION ALL SELECT * FROM daemon.events;
+        PRAGMA query_only = ON;").map_err(storage_error)?;
+    read_page(&reader)
 }
 
 fn list(

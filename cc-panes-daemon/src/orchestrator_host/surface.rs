@@ -161,11 +161,14 @@ impl TermSurface {
         };
         match built {
             Ok(state) => {
-                let bridge = super::bridge_proxy::routes(
+                let mut bridge = super::bridge_proxy::routes(
                     seed.control.clone(),
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
+                if let Some(service) = seed.acp_service() {
+                    bridge.acp = super::acp::router(seed, &state, service, bridge.acp);
+                }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
                     runtime: Some(runtime),

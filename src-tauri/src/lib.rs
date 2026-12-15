@@ -2434,6 +2434,7 @@ pub fn run() {
         .manage(pi_rpc_service)
         .manage(acp_chat_service.checkpoint_service())
         .manage(acp_chat_service)
+        .manage(commands::AcpSubscriptions::default())
         .manage(automation_service.clone())
         .manage(bot_service.clone())
         .manage(mesh_peer_repo)

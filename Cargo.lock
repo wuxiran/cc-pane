@@ -1006,11 +1006,14 @@ version = "0.9.17"
 dependencies = [
  "axum",
  "cc-panes-core",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
  "tower-http",
  "tracing",
+ "urlencoding",
+ "uuid",
 ]
 
 [[package]]
@@ -1135,6 +1138,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "urlencoding",
 ]
 
 [[package]]
