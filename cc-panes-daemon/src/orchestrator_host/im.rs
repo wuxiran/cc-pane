@@ -42,6 +42,18 @@ pub(super) fn start(
         Arc::new(TurnNotifyRegistry::default()),
         state.session_state_machine.subscribe_transitions(),
     )];
+    let mut notices = seed.control.pty_notices.subscribe();
+    let raw = bridge.clone();
+    tasks.push(surface.handle().spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match notices.recv().await {
+                Ok((sid, status)) => im_bridge::dispatch_pty_notice(&raw, &sid, status),
+                Err(RecvError::Closed) => break,
+                Err(RecvError::Lagged(count)) => tracing::warn!(count, "IM PTY notices lagged"),
+            }
+        }
+    }));
     if let Some(mesh) = seed.bots.get() {
         let runtime = Arc::new(BotRuntime {
             runtime: seed.acp_runtime.clone(),

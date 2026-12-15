@@ -85,6 +85,10 @@ pub struct OrchestratorControl {
     pub(crate) heavy: std::sync::OnceLock<crate::orchestrator_host::heavy::DaemonGate>,
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
+    pub(crate) pty_notices: tokio::sync::broadcast::Sender<(
+        String,
+        cc_panes_core::services::terminal_service::SessionStatus,
+    )>,
     pub(crate) notices: crate::orchestrator_host::notices::DigestQueue,
     pub(crate) exits:
         std::sync::OnceLock<std::sync::Arc<crate::orchestrator_host::exit_writer::ExitQueue>>,
@@ -107,6 +111,7 @@ impl OrchestratorControl {
             shared_mcp: Default::default(),
             heavy: Default::default(),
             outbox: LaunchOutbox::default(),
+            pty_notices: tokio::sync::broadcast::channel(128).0,
             notices: Default::default(),
             exits: std::sync::OnceLock::new(),
             host: RwLock::new(OrchestratorHostState::vacant()),

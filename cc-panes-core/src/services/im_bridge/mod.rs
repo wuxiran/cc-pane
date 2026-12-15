@@ -10,7 +10,7 @@ mod inbound;
 mod outbound;
 
 pub use inbound::spawn_im_inbound;
-pub use outbound::spawn_im_transition_consumer;
+pub use outbound::{dispatch_pty_notice, spawn_im_transition_consumer};
 
 use crate::events::EventEmitter;
 use crate::models::settings::ImSettings;

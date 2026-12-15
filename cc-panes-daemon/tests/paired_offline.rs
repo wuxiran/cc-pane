@@ -64,7 +64,11 @@ fn reserve() -> TcpListener {
     }
 }
 
-fn launch(root: &Path, project: &Path) -> (Guard, TerminalDaemonClient, u16, u16) {
+fn launch(
+    root: &Path,
+    project: &Path,
+    webhook: &TcpListener,
+) -> (Guard, TerminalDaemonClient, u16, u16) {
     let web = std::env::var_os("CCPANES_TEST_WEB_BINARY").expect("run the acceptance script");
     assert!(Path::new(&web).is_absolute() && Path::new(&web).is_file());
     let (host, web_guard) = (reserve(), reserve());
@@ -73,6 +77,16 @@ fn launch(root: &Path, project: &Path) -> (Guard, TerminalDaemonClient, u16, u16
     let settings = SettingsService::new_with_config_path(root.join("config.toml"));
     let mut cfg = settings.get_settings();
     assert!(!cfg.web_access.allow_devices && !cfg.web_access.allow_remote_force_adopt);
+    assert!(!cfg.im.enabled);
+    cfg.im.enabled = true;
+    cfg.im.channels.push(
+        serde_json::from_value(json!({
+            "id":"isolated", "name":"mock", "channelType":"webhook", "enabled":true,
+            "url":format!("http://{}/exit", webhook.local_addr().unwrap()),
+            "events":["session_exited"]
+        }))
+        .unwrap(),
+    );
     cfg.orchestrator.host = "auto".into();
     cfg.orchestrator.bind_mode = "loopback".into();
     cfg.terminal.daemon_enabled = true;
@@ -138,6 +152,7 @@ fn launch(root: &Path, project: &Path) -> (Guard, TerminalDaemonClient, u16, u16
     );
     let runtime = root.join("runtime");
     command
+        .env("CC_PANES_DAEMON_IM", "1")
         .env("CCPANES_WEB_BIN", web)
         .env("CCPANES_WEB_LOOPBACK_ONLY", "1")
         .env("CCPANES_CONFIG_DIR", root.join("config"))
@@ -331,6 +346,38 @@ fn snapshot(client: &TerminalDaemonClient) -> OrchestratorSnapshot {
     serde_json::from_value(client.orchestrator_snapshot().unwrap().unwrap()).unwrap()
 }
 
+fn receive_exit(listener: &TcpListener) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut stream = wait("offline IM webhook", || listener.accept().ok()).0;
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut stream);
+    let mut headers = reader.by_ref().lines().map(Result::unwrap);
+    assert!(headers.next().unwrap().starts_with("POST /exit "));
+    let len = headers
+        .take_while(|v| !v.is_empty())
+        .filter_map(|h| {
+            h.to_ascii_lowercase()
+                .strip_prefix("content-length:")?
+                .trim()
+                .parse::<usize>()
+                .ok()
+        })
+        .last()
+        .unwrap();
+    assert!(len < 65536);
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).unwrap();
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["kind"], "session_exited");
+    payload["sessionId"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run node scripts/accept-route-b.mjs --paired-only with the companion binary"]
 async fn paired_web_without_desktop() {
@@ -347,7 +394,9 @@ async fn paired_web_without_desktop() {
         .create_workspace(WORKSPACE, None)
         .unwrap();
     let tokens = DeviceTokenService::in_data_dir(root);
-    let (mut guard, client, port, web_port) = launch(root, &project);
+    let webhook = reserve();
+    webhook.set_nonblocking(true).unwrap();
+    let (mut guard, client, port, web_port) = launch(root, &project, &webhook);
     let pid = web_pid(&client, web_port);
     wait("listening companion socket", || {
         TcpStream::connect(("127.0.0.1", web_port)).ok()
@@ -457,6 +506,12 @@ async fn paired_web_without_desktop() {
     );
     assert!(pending.iter().all(|n| n.count == 1 && n.body.is_none()));
     assert_eq!(client.status().unwrap().desktop_client_count, Some(0));
+    let mut sent = [receive_exit(&webhook), receive_exit(&webhook)];
+    let mut expected = [old.clone(), remote.clone()];
+    sent.sort();
+    expected.sort();
+    assert_eq!(sent, expected);
+    println!("Local IM webhook received one exit for each PTY");
     let mut ws = desktop(&client).await;
     let digest = tokio::time::timeout(WAIT, notice(&mut ws)).await.unwrap();
     assert_eq!(

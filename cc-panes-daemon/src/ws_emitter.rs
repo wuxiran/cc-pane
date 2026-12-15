@@ -80,6 +80,12 @@ impl WsEmitter {
                 control
                     .notices
                     .offline_exit(control.providers(), session_id);
+                if control.host_link().desktop_absent() {
+                    let _ = control.pty_notices.send((
+                        session_id.to_owned(),
+                        cc_panes_core::services::terminal_service::SessionStatus::Exited,
+                    ));
+                }
             }
             control.terminal_exit(session_id, code);
         }
@@ -386,6 +392,12 @@ impl WsEmitter {
                     control
                         .notices
                         .offline_waiting(control.providers(), session_id);
+                    if control.host_link().desktop_absent() {
+                        let _ = control.pty_notices.send((
+                            session_id.to_owned(),
+                            cc_panes_core::services::terminal_service::SessionStatus::WaitingInput,
+                        ));
+                    }
                 }
             }
         }

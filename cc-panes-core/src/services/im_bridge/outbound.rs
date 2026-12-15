@@ -65,14 +65,8 @@ fn handle_transition(
                 &format!("im:turn_end:{sid}:{}", transition.turn_seq),
             );
         }
-        SessionStatus::WaitingInput => {
-            bridge.dispatch(
-                "waiting_input",
-                "🟡 Action Required",
-                "Terminal is waiting for input confirmation",
-                Some(sid),
-                &format!("im:waiting_input:{sid}"),
-            );
+        SessionStatus::WaitingInput | SessionStatus::Exited => {
+            dispatch_pty_notice(bridge, sid, transition.to);
         }
         SessionStatus::Error => {
             let etype = transition.error_type.as_deref().unwrap_or("unknown");
@@ -82,6 +76,24 @@ fn handle_transition(
                 &format!("Error: {etype}"),
                 Some(sid),
                 &format!("im:error:{sid}:{etype}"),
+            );
+        }
+        // slow_tool（ToolRunning ≥60s timer）批次4 补齐；其余中间态不外推
+        _ => {}
+    }
+}
+
+/// A raw PTY may never have produced a hook or entered the state machine.
+/// Both paths intentionally use the same deduplication key.
+pub fn dispatch_pty_notice(bridge: &ImBridgeService, sid: &str, status: SessionStatus) {
+    match status {
+        SessionStatus::WaitingInput => {
+            bridge.dispatch(
+                "waiting_input",
+                "🟡 Action Required",
+                "Terminal is waiting for input confirmation",
+                Some(sid),
+                &format!("im:waiting_input:{sid}"),
             );
         }
         SessionStatus::Exited => {
@@ -94,7 +106,6 @@ fn handle_transition(
                 &format!("im:session_exited:{sid}"),
             );
         }
-        // slow_tool（ToolRunning ≥60s timer）批次4 补齐；其余中间态不外推
         _ => {}
     }
 }
