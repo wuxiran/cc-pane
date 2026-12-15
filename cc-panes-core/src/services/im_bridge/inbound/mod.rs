@@ -398,9 +398,11 @@ async fn run_poller(ctx: Arc<Context>) {
         return;
     }
     skip_backlog(&ctx.api, &ctx.state, &ctx.state_path).await;
-    let dropped = std::mem::take(&mut ctx.state.lock().await.pending);
-    if let Some(notice) = dropped_notice(&dropped) {
-        ctx.update_state(|_| {}).await;
+    let Some(dropped) = ctx.state.lock().await.take_pending(&ctx.state_path) else {
+        warn!(channel = %ctx.channel.id, "im inbound: could not clear pending messages");
+        return;
+    };
+    if let Some(notice) = dropped_notice(dropped, ctx.chat) {
         ctx.send(&notice).await;
     }
     let (tx, rx) = mpsc::channel::<PendingMessage>(QUEUE_CAPACITY);
@@ -470,7 +472,16 @@ async fn handle_update(ctx: &Arc<Context>, update: &Value, tx: &mpsc::Sender<Pen
         InboundCommand::Message(text) if text.is_empty() => {}
         InboundCommand::Message(text) => {
             let update_id = update["update_id"].as_i64().unwrap_or_default();
-            enqueue(ctx, tx, PendingMessage { update_id, text }).await;
+            enqueue(
+                ctx,
+                tx,
+                PendingMessage {
+                    update_id,
+                    chat_id: Some(ctx.chat),
+                    text,
+                },
+            )
+            .await;
         }
         InboundCommand::Help => ctx.send(&help_text()).await,
         InboundCommand::Unknown(command) => {
