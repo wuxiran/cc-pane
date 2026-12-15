@@ -350,6 +350,30 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         None
     };
 
+    if shared_owner.is_some() {
+        // Reaping shared children must not block the lease heartbeat. The
+        // supervisor refreshes the settings snapshot on every election cycle.
+        let daemon = config.clone();
+        let prefs = settings_service.clone();
+        let mut shutdown = config.shutdown_signal();
+        tokio::spawn(async move {
+            while crate::shared_mcp_owner::active(&daemon) {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                let daemon = daemon.clone();
+                let prefs = prefs.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if prefs.reload_from_disk().is_ok() {
+                        shared_mcp_owner::revoke_if_disabled(&daemon, &prefs);
+                    }
+                })
+                .await;
+            }
+        });
+    }
+
     let web_owner = if host_launch.static_ineligibility().is_none() {
         args.runtime_dir.as_deref().map(|runtime| {
             web_companion::install(

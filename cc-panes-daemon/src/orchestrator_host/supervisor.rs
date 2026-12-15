@@ -499,6 +499,7 @@ impl Supervisor {
         // **之前**组装：组装不起来就不发布、不 serve（S8b-1 记录，§8.4d）。
         let bridge_token = manifest::generate_token();
         let term_seed = self.ctx.seed.for_current_term();
+        let mcp_owner = crate::shared_mcp_owner::active(&term_seed.daemon);
         let surface = {
             let seed = term_seed.clone();
             let surface_db = db.clone();
@@ -653,7 +654,8 @@ impl Supervisor {
         // 当宿主：续租失败立即结束；每个周期对数据库核对 fence 与选举。
         let ending = self
             .monitor(
-                &db, &service, &fence, &serving, &term_seed, shutdown, changes, &mut lost,
+                &db, &service, &fence, &serving, &term_seed, mcp_owner, shutdown, changes,
+                &mut lost,
             )
             .await;
         drop(exit_writer);
@@ -845,6 +847,7 @@ impl Supervisor {
         fence: &LeaseFence,
         serving: &ServeHandle,
         term_seed: &super::surface::HostSeed,
+        mcp_owner: bool,
         shutdown: &mut watch::Receiver<bool>,
         changes: &mut watch::Receiver<u64>,
         lost: &mut watch::Receiver<bool>,
@@ -878,7 +881,9 @@ impl Supervisor {
             if let Err(ending) = self.recheck(db, service, fence).await {
                 return ending;
             }
-            if !term_seed.same_routes(&self.ctx.seed.for_current_term()) {
+            if mcp_owner != crate::shared_mcp_owner::active(&term_seed.daemon)
+                || !term_seed.same_routes(&self.ctx.seed.for_current_term())
+            {
                 return TermEnding::Yielded("backgroundSettingsChanged".into());
             }
             let now = Instant::now();

@@ -401,8 +401,9 @@ fn assemble(
         workflow.clone(),
     );
 
-    let owns_shared_mcp = seed.control.shared_mcp.get().is_some();
-    let shared_mcp_service = seed.control.shared_mcp.get().cloned().unwrap_or_else(|| {
+    let owned = seed.control.shared_mcp.get().filter(|s| s.owns_processes());
+    let owns_shared_mcp = owned.is_some();
+    let shared_mcp_service = owned.cloned().unwrap_or_else(|| {
         Arc::new(SharedMcpService::new_following_disk(
             &app_paths,
             DISK_FOLLOW_INTERVAL,
@@ -512,7 +513,7 @@ fn assemble(
         host_surface: HostSurface::new(
             Arc::new(DaemonSurfacePolicy {
                 memory_degraded,
-                owns_shared_mcp,
+                shared_mcp_owner: owned.map(Arc::downgrade),
             }),
             Arc::new(GateAdmission::new(gate)),
         ),
