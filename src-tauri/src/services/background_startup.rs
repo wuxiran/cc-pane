@@ -1,6 +1,6 @@
 //! Per-user login registration only. The desktop bootstrap re-reads the saved
 //! opt-in and connects to the daemon. Never start, stop or supervise it here.
-use cc_panes_core::utils::{AppError, AppResult};
+use cc_panes_core::utils::{app_config_dir, AppError, AppResult, APP_DIR_NAME};
 use std::path::Path;
 
 pub(crate) const LOGIN_STARTUP_ARG: &str = "--background-startup";
@@ -11,11 +11,42 @@ const ENTRY_ID: &str = if cfg!(debug_assertions) {
     "com.ccpanes.app.background"
 };
 
+/// Call before opening settings in the login bootstrap as well as when
+/// registering. A login item cannot reproduce a custom process environment.
+pub(crate) fn ensure_default_login_profile() -> AppResult<()> {
+    check_profile(dirs::home_dir().as_deref(), &app_config_dir())
+}
+
+fn check_profile(home: Option<&Path>, configured: &Path) -> AppResult<()> {
+    // Compare paths only. Do not resolve links or inspect another profile.
+    if home.is_some_and(|dir| dir.is_absolute() && dir.join(APP_DIR_NAME) == configured) {
+        return Ok(());
+    }
+    Err(AppError::coded(
+        "LOGIN_STARTUP_NONDEFAULT_PROFILE",
+        "Login startup requires the default CC-Panes configuration directory. Custom CCPANES_CONFIG_DIR profiles are not supported.",
+    ))
+}
+
 /// Call on an explicit setting change. Missing/default false needs no call.
-/// A removal does not need the old executable to still exist.
 pub(crate) fn sync_login_startup(enabled: bool) -> AppResult<()> {
-    let exe = enabled.then(login_executable).transpose()?;
-    platform_sync(exe.as_deref())
+    sync_profile(enabled, ensure_default_login_profile(), || {
+        let exe = enabled.then(login_executable).transpose()?;
+        platform_sync(exe.as_deref())
+    })
+}
+
+fn sync_profile(
+    enabled: bool,
+    profile: AppResult<()>,
+    apply: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    if let Err(error) = profile {
+        // A custom profile may clear its saved opt-in, but never remove the
+        // default profile's registration.
+        return if enabled { Err(error) } else { Ok(()) };
+    }
+    apply()
 }
 
 fn login_executable() -> AppResult<String> {
@@ -275,6 +306,31 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn only_the_default_profile_can_change_login_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let default = home.join(APP_DIR_NAME);
+        let custom = home.join("other-profile").join(APP_DIR_NAME);
+        let reject_call = || -> AppResult<()> { panic!("must not touch login registration") };
+        let denied =
+            sync_profile(true, check_profile(Some(home), &custom), reject_call).unwrap_err();
+        assert_eq!(denied.code(), Some("LOGIN_STARTUP_NONDEFAULT_PROFILE"));
+        sync_profile(false, check_profile(Some(home), &custom), reject_call).unwrap();
+        assert!(check_profile(None, &default).is_err());
+        assert!(check_profile(Some(home), Path::new(APP_DIR_NAME)).is_err());
+        let mut applied = 0;
+        for enabled in [true, false] {
+            sync_profile(enabled, check_profile(Some(home), &default), || {
+                applied += 1;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(applied, 2);
+        assert!(!custom.exists() && !default.exists());
+    }
+
+    #[test]
     fn login_files_are_idempotent_and_removed_without_the_executable() {
         let root = tempfile::tempdir().unwrap();
         for (relative, render) in [
@@ -363,6 +419,44 @@ mod tests {
             linux_executable(native.clone(), Some(&mount), Some(&image)).unwrap(),
             native
         );
+    }
+
+    #[test]
+    fn nsis_uninstall_matches_only_this_installations_full_run_command() {
+        // Read the actual hook as text. Neither NSIS nor the registry is invoked.
+        let source = include_str!("../../nsis/installer-hooks.nsh");
+        let (before, uninstall) = source.split_once("!macro NSIS_HOOK_POSTUNINSTALL").unwrap();
+        assert!(!before.contains("DeleteRegValue"));
+        let run =
+            r#"HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background""#;
+        let lines: Vec<_> = uninstall.lines().map(str::trim).collect();
+        let read = format!("ReadRegStr $0 {run}");
+        let delete = format!("DeleteRegValue {run}");
+        let index = lines.iter().position(|line| *line == read).unwrap();
+        assert!(lines[..index].contains(&"StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
+        assert_eq!(lines[index + 1], "IfErrors ccpanes_login_checked");
+        let literal = lines[index + 2]
+            .strip_prefix("StrCmpS $0 '")
+            .unwrap()
+            .strip_suffix("' 0 ccpanes_login_checked")
+            .unwrap();
+        assert_eq!(lines[index + 3], delete);
+        assert_eq!(uninstall.matches("DeleteRegValue").count(), 1);
+        assert!(lines[index + 4..].contains(&"ccpanes_login_checked:"));
+        let dir = r"C:\Apps\A B\用户";
+        let expected = literal
+            .replace("$INSTDIR", dir)
+            .replace("${MAINBINARYNAME}", "cc-panes");
+        let installed = format!(r"{dir}\cc-panes.exe");
+        let mut registered = String::new();
+        sync_run_entry(None, Some(&installed), |command| {
+            registered = command.unwrap().to_owned();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(expected, registered);
+        assert_ne!(expected, registered.replace(dir, r"D:\Apps\Other"));
+        assert_ne!(expected, format!("{registered} --other"));
     }
 
     #[test]
