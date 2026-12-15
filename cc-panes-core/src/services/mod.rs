@@ -2,6 +2,7 @@ pub mod acp_chat_service;
 mod acp_client_ops;
 pub mod acp_engine;
 pub mod process_guard;
+pub mod web_companion;
 pub use acp_chat_service::edits::UndoAcpFileEdit;
 pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
 pub use acp_chat_service::remote as acp_remote;

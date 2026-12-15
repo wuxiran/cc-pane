@@ -356,6 +356,22 @@ impl TerminalDaemonClient {
         self.get_json("/api/daemon/status", true)
     }
 
+    pub fn web_companion(
+        &self,
+        operation: super::web_companion::Operation,
+    ) -> AppResult<super::web_companion::Reply> {
+        let body = serde_json::to_string(&operation)
+            .map_err(|error| AppError::from(error.to_string()))?;
+        let response = self.request_with_timeout(
+            "POST",
+            super::web_companion::PATH,
+            true,
+            Some(&body),
+            std::time::Duration::from_secs(7),
+        )?;
+        parse_json_response(&response)
+    }
+
     pub fn shared_mcp_operation(
         &self,
         request: super::shared_mcp_owner::Operation,

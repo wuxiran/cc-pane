@@ -11,6 +11,7 @@ mod session_output_store;
 mod session_reaper;
 mod shared_mcp_owner;
 mod ui_provider;
+mod web_companion;
 mod ws_emitter;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -320,6 +321,13 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         None
     };
 
+    let web_owner = if host_launch.static_ineligibility().is_none() {
+        args.runtime_dir.as_deref().map(|runtime| {
+            web_companion::install(&config, app_paths.clone(), settings_service.clone(), runtime)
+        })
+    } else {
+        None
+    };
     if let Some(runtime_dir) = args.runtime_dir {
         let manifest = write_manifest(&runtime_dir, &config)?;
         info!(path = %manifest.display(), "daemon manifest written");
@@ -384,6 +392,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         tokio_workers = worker_threads,
         "CC-Panes daemon listening"
     );
+    if let Some(web) = &web_owner {
+        web.supervise();
+    }
     let serve_result = axum::serve(listener, server::router(config))
         .with_graceful_shutdown(server::wait_for_shutdown(shutdown_rx))
         .await;
@@ -391,6 +402,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     // 不在这里落盘，下次启动就没有任何可重放的历史。
     // 必须先于 `?` 传播 serve 错误：serve 异常退出恰恰是最需要保住历史的场景。
     output_store.persist_all();
+    if let Some(web) = web_owner {
+        web.shutdown().await;
+    }
     // 宿主先按 §3.3 排空、关编排监听、退役 manifest、释放租约，进程才退出。
     if let Some(host) = orchestrator_host {
         host.join(

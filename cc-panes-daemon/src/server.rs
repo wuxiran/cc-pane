@@ -60,6 +60,7 @@ fn summarize_terminal_input(data: &str) -> serde_json::Value {
 
 #[derive(Clone)]
 pub struct DaemonConfig {
+    pub(crate) web: Arc<std::sync::OnceLock<Arc<crate::web_companion::Owner>>>,
     inner: Arc<DaemonState>,
 }
 
@@ -79,6 +80,7 @@ impl DaemonConfig {
         let _ = cc_panes_core::utils::binary_identity::current_binary_sha256();
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
+            web: Default::default(),
             inner: Arc::new(DaemonState {
                 token,
                 addr,
@@ -218,6 +220,9 @@ impl DaemonConfig {
                 let mut caps = vec![DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string()];
                 if self.orchestrator().heavy.get().is_some() {
                     caps.push(cc_panes_core::services::heavy_job_wire::OWNER_CAPABILITY.into());
+                }
+                if self.web.get().is_some() {
+                    caps.push(cc_panes_core::services::web_companion::CAPABILITY.into());
                 }
                 if self.orchestrator().shared_mcp.get().is_some() {
                     caps.push(cc_panes_core::services::shared_mcp_owner::CAPABILITY.into());
@@ -763,6 +768,10 @@ pub fn router(config: DaemonConfig) -> Router {
     app.route("/api/health", get(health))
         .route("/api/daemon/status", get(status))
         .route("/api/daemon/shutdown", post(shutdown))
+        .route(
+            cc_panes_core::services::web_companion::PATH,
+            post(crate::web_companion::dispatch),
+        )
         .route(
             "/api/ssh-credentials/temporary",
             post(set_temporary_ssh_password),

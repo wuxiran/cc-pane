@@ -2878,7 +2878,7 @@ pub fn run() {
                 let web_access = app.state::<Arc<WebAccessLifecycle>>();
                 let paths = app.state::<Arc<AppPaths>>();
                 let resource_dir = app.path().resource_dir().ok();
-                match web_access.start(
+                match web_access.attach(
                     paths.inner().as_ref(),
                     resource_dir.as_deref(),
                     &settings,
@@ -4383,7 +4383,7 @@ pub fn run() {
                 terminal_cleanup.cleanup_all();
                 history_cleanup.stop_all_watching();
                 workspace_cleanup.stop_watcher();
-                web_access_cleanup.stop();
+                web_access_cleanup.shutdown_desktop();
             }
         });
 }

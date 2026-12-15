@@ -7,6 +7,7 @@ mod route_policy;
 mod routes;
 mod shutdown;
 mod state;
+mod managed_companion;
 mod web_auth;
 mod websocket_access;
 mod ws_emitter;
@@ -61,6 +62,10 @@ struct Args {
     /// Data directory for cc-panes config/db. Defaults to the desktop dev/release data dir.
     #[arg(long, global = true)]
     data_dir: Option<String>,
+
+    /// Daemon-managed companion only. Use the same policy file as the desktop.
+    #[arg(long, hide = true, requires = "daemon_manifest")]
+    managed_config: Option<PathBuf>,
 
     /// Server mode for remote machines: binds loopback only (reach it through an SSH tunnel)
     /// and implies --require-token. See docs/111-multi-device.md.
@@ -401,11 +406,23 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     );
     let cwd_str = cwd.to_string_lossy().to_string();
 
-    let web_paths = resolve_web_paths(args.data_dir.as_deref());
+    let mut web_paths = resolve_web_paths(args.data_dir.as_deref());
+    if let Some(config) = &args.managed_config {
+        managed_companion::watch_parent(args.companion, config)?;
+        web_paths.config_path = Some(config.clone());
+    }
     let settings_service = Arc::new(match &web_paths.config_path {
         Some(path) => SettingsService::new_with_config_path(path.clone()),
         None => SettingsService::new(),
     });
+    if args.managed_config.is_some() {
+        settings_service.reload_from_disk()?;
+        let settings = settings_service.get_settings();
+        anyhow::ensure!(
+            !settings.orchestrator.desktop_is_host() && settings.web_access.enabled,
+            "background Web access is disabled"
+        );
+    }
     let loaded_settings = settings_service.get_settings();
     let settings_data_dir = loaded_settings.general.data_dir.clone();
     let data_dir = resolve_data_dir(args.data_dir.as_deref(), settings_data_dir, &web_paths);
