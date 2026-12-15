@@ -8,10 +8,9 @@ fn select(
     svc: &Arc<SharedMcpService>,
     backend: &Arc<TerminalBackendState>,
 ) -> Result<bool, String> {
-    if svc.owns_processes() {
-        return Ok(true);
-    }
-    if let Some(client) = backend.daemon_client() {
+    // A user command may have acquired the local lock between retries.
+    // Complete initialization even in that case.
+    if let Some(client) = backend.daemon_client().filter(|_| !svc.owns_processes()) {
         let status = client
             .with_timeout(Duration::from_secs(2))
             .status()

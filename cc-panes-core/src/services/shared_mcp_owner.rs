@@ -185,8 +185,13 @@ mod tests {
         assert_eq!(second.remove_server("x").unwrap_err(), "offline");
         assert_eq!(second.try_stop_server("x").unwrap_err(), "offline");
         assert!(second.claim_processes().is_err());
+        assert!(second.take_local_ownership().is_err());
+        assert_eq!(second.try_stop_server("x").unwrap_err(), "offline");
         drop(owner);
-        SharedMcpService::new(&paths).claim_processes().unwrap();
+        second.take_local_ownership().unwrap();
+        assert!(second.owns_processes());
+        second.try_stop_server("x").unwrap();
+        assert!(SharedMcpService::new(&paths).claim_processes().is_err());
     }
 
     #[cfg(unix)]
