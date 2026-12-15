@@ -1,8 +1,11 @@
-//! Tap the original PTY events, not the best-effort WS broadcast. The weak
-//! registration cannot keep an old term, its runtime or its database alive.
+//! Exit delivery lives on the daemon runtime, independently of a hosting term
+//! and of the lossy WS broadcast. No database handle survives in this queue.
 use super::gate::InflightGate;
-use cc_panes_core::services::TaskBindingService;
-use std::sync::Arc;
+use cc_panes_core::services::{orchestration_write::relay_exit, TaskBindingService};
+use parking_lot::{Mutex, RwLock};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tracing::warn;
@@ -25,35 +28,91 @@ impl ExitWriter {
             bindings,
         })
     }
+}
 
-    pub(crate) fn record(&self, session_id: &str, exit_code: i32) {
-        let Some(admission) = self.gate.enter() else {
-            return;
-        };
-        let bindings = self.bindings.clone();
-        let session = session_id.to_owned();
-        self.runtime.spawn(async move {
-            // A very short-lived child may exit before launch attaches its
-            // session id. Retry lookup only, never repeat a committed change.
-            let _admission = admission;
-            for delay_ms in [0, 50, 200, 750, 2000] {
-                if delay_ms != 0 {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                }
-                let service = bindings.clone();
-                let id = session.clone();
-                match tokio::task::spawn_blocking(move || {
-                    service.record_terminal_exit(&id, exit_code)
-                })
-                .await
-                {
-                    Ok(Ok(Some(_))) => return,
-                    Ok(Ok(None)) => continue,
-                    Ok(Err(error)) => warn!(%session, %error, "could not record terminal exit"),
-                    Err(error) => warn!(%session, %error, "terminal exit task failed"),
-                }
-                return;
+pub(crate) struct ExitQueue {
+    runtime: Handle,
+    data_dir: PathBuf,
+    pub(super) writer: RwLock<Weak<ExitWriter>>,
+    pending: Mutex<HashMap<String, i32>>,
+}
+
+impl ExitQueue {
+    pub(super) fn new(data_dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            runtime: Handle::current(),
+            data_dir,
+            writer: RwLock::default(),
+            pending: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn record(self: &Arc<Self>, session: &str, code: i32) {
+        let mut pending = self.pending.lock();
+        if let Some(existing) = pending.get_mut(session) {
+            if code != -1 {
+                *existing = code;
             }
-        });
+            return;
+        }
+        let id = session.to_owned();
+        pending.insert(id.clone(), code);
+        self.runtime.spawn(self.clone().deliver(id));
+    }
+
+    async fn deliver(self: Arc<Self>, id: String) {
+        let mut misses = 0;
+        let mut delay = Duration::from_millis(50);
+        loop {
+            let code = self.pending.lock()[&id];
+            let done = match self.attempt(&id, code).await {
+                Ok(true) => true,
+                // Very short-lived sessions can exit before launch attaches the
+                // binding. Only count successful lookups, not a handover gap.
+                Ok(false) => {
+                    misses += 1;
+                    misses >= 8
+                }
+                Err(error) => {
+                    if delay == Duration::from_millis(50) {
+                        warn!(session = %id, %error, "terminal exit retained for the next host");
+                    }
+                    false
+                }
+            };
+            if done {
+                let mut pending = self.pending.lock();
+                if pending.get(&id) == Some(&code) {
+                    pending.remove(&id);
+                    return;
+                }
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(2));
+        }
+    }
+
+    async fn attempt(&self, session: &str, code: i32) -> Result<bool, String> {
+        let local = self.writer.read().upgrade();
+        if let Some(writer) = local {
+            let guard = writer.gate.enter().ok_or("handover")?;
+            let bindings = writer.bindings.clone();
+            let id = session.to_owned();
+            let write = writer.runtime.spawn_blocking(move || {
+                let _guard = guard;
+                bindings.record_terminal_exit(&id, code)
+            });
+            drop(writer);
+            return write
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|binding| binding.is_some())
+                .map_err(|e| e.to_string());
+        }
+        // The desktop may take over instead of the next daemon term. The same
+        // S3 idempotent transition handles a concurrently delivered mirror event.
+        relay_exit(&self.data_dir, session.to_owned(), code)
+            .await
+            .map_err(|e| e.to_string())
     }
 }

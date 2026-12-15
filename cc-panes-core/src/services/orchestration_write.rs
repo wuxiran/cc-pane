@@ -22,7 +22,7 @@ pub enum OrchestrationWrite {
     RegisterLeader(RegisterPlanLeaderRequest),
     RegisterWorker(RegisterPlanWorkerRequest),
     RegisterChild(RegisterPlanChildRequest),
-    Reconcile(PlanCollaborationKey, Vec<PlanLiveSession>, bool),
+    Reconcile(PlanCollaborationKey, bool),
     Approve(String, u32),
     RecordExit(String, i32),
 }
@@ -37,6 +37,7 @@ impl OrchestrationWrite {
         self,
         bindings: &TaskBindingService,
         workflows: Option<&WorkflowService>,
+        live: Option<Vec<PlanLiveSession>>,
     ) -> AppResult<Value> {
         match self {
             Self::Create(req) => encode(bindings.create(req)?),
@@ -47,7 +48,8 @@ impl OrchestrationWrite {
             Self::RegisterLeader(req) => encode(bindings.register_plan_leader(req)?),
             Self::RegisterWorker(req) => encode(bindings.register_plan_worker(req)?),
             Self::RegisterChild(req) => encode(bindings.register_plan_child(req)?),
-            Self::Reconcile(key, live, verbose) => {
+            Self::Reconcile(key, verbose) => {
+                let live = live.ok_or_else(|| unavailable("terminal backend unavailable"))?;
                 encode(bindings.reconcile_plan_collaboration(key, live, verbose)?)
             }
             Self::Approve(id, index) => encode(
@@ -121,7 +123,27 @@ fn unavailable(reason: &str) -> AppError {
     AppError::coded("ORCHESTRATOR_HANDOVER", reason)
 }
 
+/// Retries are safe only for this idempotent exit operation.
+pub async fn relay_exit(dir: &Path, session: String, code: i32) -> AppResult<bool> {
+    OrchestrationWrite::RecordExit(session, code)
+        .send::<Option<TaskBinding>>(dir)
+        .await
+        .map(|binding| binding.is_some())
+}
+
 impl TaskBindingService {
+    pub async fn reconcile_from_client(
+        &self,
+        key: PlanCollaborationKey,
+        verbose: bool,
+        local: impl FnOnce() -> AppResult<Vec<PlanLiveSession>>,
+    ) -> AppResult<PlanCollaboration> {
+        if let Some(dir) = self.writer().proxy_dir() {
+            return OrchestrationWrite::Reconcile(key, verbose).send(dir).await;
+        }
+        self.reconcile_plan_collaboration(key, local()?, verbose)
+    }
+
     /// Called by UI and web adapters, never recursively by the host handler.
     pub async fn submit_write<T: DeserializeOwned>(
         &self,
@@ -130,7 +152,7 @@ impl TaskBindingService {
         if let Some(dir) = self.writer().proxy_dir() {
             return write.send(dir).await;
         }
-        serde_json::from_value(write.execute(self, None)?)
+        serde_json::from_value(write.execute(self, None, None)?)
             .map_err(|e| AppError::from(e.to_string()))
     }
 }
