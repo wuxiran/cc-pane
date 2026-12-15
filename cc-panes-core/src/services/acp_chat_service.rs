@@ -277,6 +277,7 @@ pub struct AcpLaunchSpec {
 type PendingResult = Result<Value, Value>;
 
 struct AcpChatSession {
+    prepared: Option<prepared::Grant>,
     allow_auth: bool,
     owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
@@ -730,7 +731,7 @@ impl AcpChatService {
                 "This engine requires the desktop launch environment",
             ));
         }
-        self.start_resolved(app, chat_id, spec).await
+        self.start_resolved(app, chat_id, spec, None).await
     }
 
     // Only the normal guarded entry point and the sealed, local preparation
@@ -740,6 +741,7 @@ impl AcpChatService {
         app: Arc<dyn EventEmitter>,
         chat_id: String,
         spec: AcpLaunchSpec,
+        prepared: Option<prepared::Grant>,
     ) -> AppResult<AcpChatSnapshot> {
         let chat_id_trimmed = chat_id.trim();
         if chat_id_trimmed.is_empty() {
@@ -830,6 +832,10 @@ impl AcpChatService {
         }
         process_guard::configure_command(command.as_std_mut());
 
+        // Resolution and the lifecycle lock may both have taken time.
+        if let Some(grant) = &prepared {
+            grant.check().await?;
+        }
         let mut child = command.spawn().map_err(|error| {
             AppError::coded(
                 "ACP_SPAWN_FAILED",
@@ -856,6 +862,7 @@ impl AcpChatService {
         })?;
 
         let session = Arc::new(AcpChatSession {
+            prepared,
             allow_auth: self.allow_auth,
             owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id_trimmed.to_string(),
@@ -1176,8 +1183,9 @@ impl AcpChatService {
                 (id, new_session)
             };
 
-        if !self.allow_auth && crate::services::acp_engine::desktop_required(&spec.engine_id) {
+        if let Some(grant) = &session.prepared {
             prepared::check_initial_mode(&response)?;
+            grant.check().await?;
         }
         {
             let mut snapshot = session.snapshot.write().await;
@@ -2074,6 +2082,9 @@ async fn route_message(session: &Arc<AcpChatSession>, message: Value) {
             } else if method == "session/update" {
                 // agent 可以自主换模式（例如 plan 模式跑完自动切回）；快照要跟上，
                 // 否则头部的模式选择器显示陈旧值。
+                if let Some(grant) = &session.prepared {
+                    grant.observe_update(&params["update"]);
+                }
                 sync_mode_update_into_snapshot(session, &params).await;
                 sync_config_options_into_snapshot(session, &params).await;
                 remember_tool_kind(session, &params);
