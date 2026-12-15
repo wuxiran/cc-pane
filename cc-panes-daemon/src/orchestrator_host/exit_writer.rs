@@ -12,6 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tracing::warn;
 
 pub(crate) struct ExitWriter {
@@ -42,7 +43,8 @@ pub(crate) const MAX_RETAINED_EXITS: usize = 1024;
 /// short-lived sessions can exit before launch attaches the binding.
 const MAX_MISSES: u32 = 8;
 const FIRST_DELAY: Duration = Duration::from_millis(50);
-/// Pacing of the retries that wait for a binding to appear.
+/// Per-exit pacing of the lookups that wait for its binding to appear
+/// (~0, 50, 150, 350 ms … then every 2 s), independent of other arrivals.
 const MAX_MISS_DELAY: Duration = Duration::from_secs(2);
 /// Back-off ceiling while no host accepts exits (a new writer wakes it early).
 const MAX_BLOCKED_DELAY: Duration = Duration::from_secs(10);
@@ -55,6 +57,10 @@ type Attempt = Box<dyn Fn(&ExitQueue, String, i32) -> AttemptFuture + Send + Syn
 struct Entry {
     code: i32,
     misses: u32,
+    /// When this exit may next be tried; misses push it out, so other arrivals
+    /// waking the drain never spend its lookup budget early.
+    next_at: Instant,
+    miss_delay: Duration,
     /// Arrival order, for dropping the oldest when full (`order` is rotated by
     /// failed attempts, so it is only the delivery order).
     seq: u64,
@@ -153,6 +159,8 @@ impl ExitQueue {
                 Entry {
                     code,
                     misses: 0,
+                    next_at: Instant::now(),
+                    miss_delay: FIRST_DELAY,
                     seq,
                 },
             );
@@ -164,34 +172,54 @@ impl ExitQueue {
     }
 
     async fn drain(self: Arc<Self>) {
-        let mut delay = FIRST_DELAY;
+        let _reset = DrainingReset(self.clone());
+        // Host back-off: while set, no exit is tried until it passes or a writer
+        // is installed. Misses (no binding yet) are paced per exit instead.
+        let mut blocked_until: Option<Instant> = None;
+        let mut blocked_delay = FIRST_DELAY;
         loop {
-            let batch: Vec<(String, i32)> = {
+            let now = Instant::now();
+            let (batch, next_at): (Vec<(String, i32)>, Option<Instant>) = {
                 let pending = self.pending.lock();
-                pending
+                let batch = pending
                     .order
                     .iter()
+                    .filter(|id| pending.entries[*id].next_at <= now)
                     .map(|id| (id.clone(), pending.entries[id].code))
-                    .collect()
+                    .collect();
+                let next_at = pending.entries.values().map(|e| e.next_at).min();
+                (batch, next_at)
             };
-            if batch.is_empty() {
-                delay = FIRST_DELAY;
+            let Some(next_at) = next_at else {
                 self.arrived.notified().await;
                 continue;
+            };
+            if let Some(until) = blocked_until.filter(|until| *until > now) {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(until) => {}
+                    _ = self.installed.notified() => {}
+                }
+                blocked_until = None;
+                continue;
             }
-            let mut blocked = false;
+            if batch.is_empty() {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(next_at) => {}
+                    _ = self.arrived.notified() => {}
+                }
+                continue;
+            }
             for (id, code) in batch {
                 match (self.attempt)(&self, id.clone(), code).await {
                     Ok(delivered) => {
-                        if delivered {
-                            delay = FIRST_DELAY;
-                        }
+                        blocked_delay = FIRST_DELAY;
                         self.settle(&id, code, delivered);
                     }
                     Err(error) => {
                         // No host accepts exits right now: the rest would fail the
-                        // same way. Rotate so one bad exit cannot starve the others.
-                        if delay == FIRST_DELAY {
+                        // same way. Rotate so one bad exit cannot starve the others;
+                        // a host error spends no lookup budget.
+                        if blocked_delay == FIRST_DELAY {
                             warn!(session = %id, %error, "terminal exit retained for the next host");
                         }
                         let mut pending = self.pending.lock();
@@ -199,26 +227,11 @@ impl ExitQueue {
                             pending.order.retain(|queued| queued != &id);
                             pending.order.push_back(id);
                         }
-                        blocked = true;
+                        blocked_until = Some(Instant::now() + blocked_delay);
+                        blocked_delay = (blocked_delay * 2).min(MAX_BLOCKED_DELAY);
                         break;
                     }
                 }
-            }
-            if self.pending.lock().entries.is_empty() {
-                continue;
-            }
-            if blocked {
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = self.installed.notified() => {}
-                }
-                delay = (delay * 2).min(MAX_BLOCKED_DELAY);
-            } else {
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = self.arrived.notified() => {}
-                }
-                delay = (delay * 2).min(MAX_MISS_DELAY);
             }
         }
     }
@@ -231,13 +244,26 @@ impl ExitQueue {
         if !delivered {
             entry.misses += 1;
             if entry.misses < MAX_MISSES {
+                entry.next_at = Instant::now() + entry.miss_delay;
+                entry.miss_delay = (entry.miss_delay * 2).min(MAX_MISS_DELAY);
                 return;
             }
         }
-        // A newer code arrived meanwhile: deliver that one too.
+        // A newer code arrived meanwhile: deliver that one too (it stays
+        // eligible now).
         if entry.code == code {
             pending.remove(id);
         }
+    }
+}
+
+/// Lets the next [`ExitQueue::record`] start a new drain if this one ends
+/// (a panic, or runtime shutdown), instead of leaving `draining` stuck.
+struct DrainingReset(Arc<ExitQueue>);
+
+impl Drop for DrainingReset {
+    fn drop(&mut self) {
+        self.0.draining.store(false, Ordering::Release);
     }
 }
 
@@ -355,6 +381,86 @@ mod tests {
         assert!(
             (total - MAX_RETAINED_EXITS..total).all(|i| delivered.contains(&format!("s{i}"))),
             "the newest exits were retained and delivered"
+        );
+    }
+
+    /// Unrelated arrivals wake the drain but must not spend another exit's
+    /// binding-lookup budget: an exit whose binding attaches 100 ms later, after
+    /// seven other exits arrived 10 ms apart, is still delivered, exactly once.
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_arrivals_do_not_spend_a_waiting_exits_lookups() {
+        let start = Instant::now();
+        let attached_at = start + Duration::from_millis(100);
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+        let queue = {
+            let (lookups, delivered) = (lookups.clone(), delivered.clone());
+            ExitQueue::with_attempt(
+                PathBuf::new(),
+                Box::new(move |_, session, _| {
+                    let (lookups, delivered) = (lookups.clone(), delivered.clone());
+                    Box::pin(async move {
+                        if session == "late" {
+                            lookups.fetch_add(1, Ordering::SeqCst);
+                            if Instant::now() < attached_at {
+                                return Ok(false);
+                            }
+                        }
+                        delivered.lock().push(session);
+                        Ok(true)
+                    })
+                }),
+            )
+        };
+        queue.record("late", 0);
+        for i in 0..7 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            queue.record(&format!("other{i}"), 0);
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let delivered = delivered.lock();
+        assert_eq!(
+            delivered.iter().filter(|s| *s == "late").count(),
+            1,
+            "delivered exactly once after its binding attached: {delivered:?}"
+        );
+        assert_eq!(delivered.len(), 8, "{delivered:?}");
+        assert!(queue.pending.lock().entries.is_empty());
+        let lookups = lookups.load(Ordering::SeqCst);
+        assert!(lookups <= 4, "paced per exit (~0/50/150 ms): {lookups}");
+    }
+
+    /// A drain that dies (here a panicking attempt) does not leave the queue
+    /// without one: the next exit starts a new drain, which delivers both.
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_drain_is_replaced_by_the_next_exit() {
+        let panicked = Arc::new(AtomicBool::new(false));
+        let delivered = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let queue = {
+            let (panicked, delivered) = (panicked.clone(), delivered.clone());
+            ExitQueue::with_attempt(
+                PathBuf::new(),
+                Box::new(move |_, session, _| {
+                    let (panicked, delivered) = (panicked.clone(), delivered.clone());
+                    Box::pin(async move {
+                        if !panicked.swap(true, Ordering::SeqCst) {
+                            panic!("attempt blew up");
+                        }
+                        delivered.lock().insert(session);
+                        Ok(true)
+                    })
+                }),
+            )
+        };
+        queue.record("first", 0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(panicked.load(Ordering::SeqCst), "the first drain died");
+        queue.record("second", 0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let delivered = delivered.lock();
+        assert!(
+            delivered.contains("first") && delivered.contains("second"),
+            "{delivered:?}"
         );
     }
 }
