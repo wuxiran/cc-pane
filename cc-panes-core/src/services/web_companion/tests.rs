@@ -154,3 +154,38 @@ fn host_lock_spans_ports_and_releases_on_shutdown() {
 fn local_url_uses_loopback() {
     assert_eq!(local_url(18080), "http://127.0.0.1:18080/");
 }
+
+#[test]
+fn no_implicit_background_listener_or_extra_remote_permission() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    assert!(Policy::read(&path).is_err());
+    std::fs::write(&path, "[orchestrator]\nhost='auto'\n").unwrap();
+    let defaults = Policy::read(&path).unwrap();
+    assert!(defaults.web.enabled);
+    assert!(!defaults.explicit);
+    assert!(!defaults.web.allow_devices && !defaults.web.allow_remote_force_adopt);
+    std::fs::write(&path, "[webAccess]\nenabled=true\nport=1\n").unwrap();
+    let explicit = Policy::read(&path).unwrap();
+    assert!(explicit.explicit && explicit.web.enabled);
+    assert_eq!(desired_bind_host(&explicit.web), "127.0.0.1");
+    std::fs::write(&path, "[webAccess]\nenabled=false\nallowDevices=true\n").unwrap();
+    assert!(!Policy::read(&path).unwrap().web.enabled);
+    std::fs::write(&path, "[webAccess]\nenabled=[]\n").unwrap();
+    assert!(Policy::read(&path).is_err());
+}
+
+#[test]
+fn management_api_never_accepts_lease_identity_or_bind_policy() {
+    for body in [
+        serde_json::json!({"op":"start","appInstanceId":"stale-desktop"}),
+        serde_json::json!({"op":"start","allowDevices":true}),
+        serde_json::json!({"op":"start","port":2}),
+    ] {
+        assert!(serde_json::from_value::<Operation>(body).is_err());
+    }
+    assert_eq!(
+        serde_json::to_value(Operation::Status).unwrap(),
+        serde_json::json!({"op":"status"})
+    );
+}

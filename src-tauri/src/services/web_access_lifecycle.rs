@@ -235,3 +235,7 @@ impl WebAccessLifecycle {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "web_access_lifecycle_tests.rs"]
+mod tests;
