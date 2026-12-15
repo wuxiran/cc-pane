@@ -927,11 +927,11 @@ async fn background_term_can_lose_grants_but_cannot_exceed_startup_permissions()
     cfg.orchestrator.background.im = true;
     cfg.orchestrator.background.bots = true;
     cfg.orchestrator.background.automations = true;
-    seed.settings.update_settings(cfg.clone()).unwrap();
+    seed.settings.replace_settings_verbatim(cfg.clone()).unwrap();
     let initial = seed.for_current_term();
     assert!(initial.im_enabled && initial.bots_enabled && !initial.automations_enabled);
     cfg.orchestrator.background.im = false;
-    seed.settings.update_settings(cfg).unwrap();
+    seed.settings.replace_settings_verbatim(cfg).unwrap();
     let next = seed.for_current_term();
     assert!(!initial.same_routes(&next));
     assert!(!next.im_enabled && next.bots_enabled);

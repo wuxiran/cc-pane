@@ -428,7 +428,7 @@ mod switch_tests {
         let settings = Arc::new(SettingsService::new_with_config_path(path.clone()));
         let mut current = settings.get_settings();
         current.orchestrator.host = "auto".to_string();
-        settings.update_settings(current).expect("save auto");
+        settings.replace_settings_verbatim(current).expect("save auto");
         std::fs::write(&path, "this is [not toml").expect("corrupt");
         assert_eq!(settings.get_settings().orchestrator.host, "auto");
         let mode = settings_host_mode(settings.clone());

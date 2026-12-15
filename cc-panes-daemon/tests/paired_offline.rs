@@ -131,7 +131,7 @@ fn launch(
             },
         );
     }
-    settings.update_settings(cfg).unwrap();
+    settings.replace_settings_verbatim(cfg).unwrap();
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_cc-panes-daemon"));
     command
