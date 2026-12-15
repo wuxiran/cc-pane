@@ -70,7 +70,9 @@ impl TerminalDaemonLifecycle {
         let mut child = start_daemon_process(&binary, paths, config)?;
         let client = wait_for_manifest(&manifest, Duration::from_secs(10))?;
         if client.status()?.pid != child.id() {
-            return Err(AppError::from("Another daemon published a different manifest during login"));
+            return Err(AppError::from(
+                "Another daemon published a different manifest during login",
+            ));
         }
         drop(lock);
         // Keep Linux autostart cgroups and AppImage mounts alive. The launch
@@ -489,7 +491,11 @@ fn wait_for_manifest(manifest_path: &Path, timeout: Duration) -> AppResult<Termi
 
 fn startup_lock(paths: &AppPaths) -> AppResult<std::fs::File> {
     std::fs::create_dir_all(paths.runtime_dir())?;
-    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
         .open(paths.runtime_dir().join("daemon-start.lock"))?;
     lock.lock()?;
     Ok(lock)
@@ -497,14 +503,19 @@ fn startup_lock(paths: &AppPaths) -> AppResult<std::fs::File> {
 
 fn installed_daemon_binary(resources: Option<&Path>) -> AppResult<PathBuf> {
     let name = daemon_binary_name();
-    if let Some(binary) = resources.map(|base| base.join("binaries").join(name)).filter(|p| p.is_file()) {
+    if let Some(binary) = resources
+        .map(|base| base.join("binaries").join(name))
+        .filter(|p| p.is_file())
+    {
         return Ok(binary);
     }
     let peer = std::env::current_exe()?.with_file_name(name);
     if peer.is_file() {
         return Ok(peer);
     }
-    Err(AppError::from("No installed CC-Panes daemon for login startup"))
+    Err(AppError::from(
+        "No installed CC-Panes daemon for login startup",
+    ))
 }
 
 fn resolve_daemon_binary(resource_dir: Option<&Path>) -> AppResult<PathBuf> {

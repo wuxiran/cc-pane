@@ -79,7 +79,10 @@ impl BackgroundSettings {
             ("CC_PANES_DAEMON_SHARED_MCP", &mut self.shared_mcp),
             ("CC_PANES_DAEMON_HEAVY_JOBS", &mut self.heavy_jobs),
             ("CC_PANES_DAEMON_MESH_DISCOVERY", &mut self.mesh_discovery),
-            ("CC_PANES_DAEMON_PREPARED_ENGINES", &mut self.prepared_engines),
+            (
+                "CC_PANES_DAEMON_PREPARED_ENGINES",
+                &mut self.prepared_engines,
+            ),
         ] {
             if let Some(value) = read(key) {
                 *field = value;
@@ -183,11 +186,16 @@ mod tests {
         assert!(!toml::to_string(&old).unwrap().contains("background"));
         let selected: OrchestratorSettings = serde_json::from_value(serde_json::json!({
             "background":{"im":true,"sharedMcp":true,"heavyJobs":true,"preparedEngines":true}
-        })).unwrap();
+        }))
+        .unwrap();
         let stored = toml::to_string(&selected).unwrap();
-        let restored = toml::from_str::<OrchestratorSettings>(&stored).unwrap().background;
+        let restored = toml::from_str::<OrchestratorSettings>(&stored)
+            .unwrap()
+            .background;
         assert_eq!(restored, selected.background);
-        assert!(restored.im && restored.shared_mcp && restored.heavy_jobs && restored.prepared_engines);
+        assert!(
+            restored.im && restored.shared_mcp && restored.heavy_jobs && restored.prepared_engines
+        );
         assert!(!restored.acp && !restored.login_startup && !restored.remote_approval);
         let effective = restored.resolve(|key| match key {
             "CC_PANES_DAEMON_SHARED_MCP" => Some(false),
@@ -197,7 +205,9 @@ mod tests {
         assert!(effective.bots && effective.im && !effective.shared_mcp);
         assert!(restored.shared_mcp && !restored.bots);
         let forced = BackgroundSettings::default().resolve(|_| Some(true));
-        assert!(forced.mesh_discovery && forced.prepared_engines && forced.acp && forced.automations);
+        assert!(
+            forced.mesh_discovery && forced.prepared_engines && forced.acp && forced.automations
+        );
         assert!(!forced.login_startup && !forced.remote_approval);
     }
 

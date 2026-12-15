@@ -322,9 +322,15 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             .as_deref(),
         running_under_wsl(),
     );
-    let background = settings_service.get_settings().orchestrator.background.effective();
+    let background = settings_service
+        .get_settings()
+        .orchestrator
+        .background
+        .effective();
     if host_launch.static_ineligibility().is_none() {
-        config.orchestrator().enable_notice_store(app_paths.data_dir());
+        config
+            .orchestrator()
+            .enable_notice_store(app_paths.data_dir());
     }
     let shared_owner = if host_launch.static_ineligibility().is_none()
         && !settings_service

@@ -88,8 +88,11 @@ impl SettingsService {
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = std::fs::OpenOptions::new().read(true).write(true)
-            .create(true).truncate(false)
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
             .open(self.config_path.with_extension("toml.write-lock"))?;
         file.lock()?;
         Ok(file)
@@ -114,7 +117,8 @@ impl SettingsService {
     /// Check the current on-disk grant at the point of use, without replacing
     /// any in-memory settings. Missing or malformed files are not grants.
     pub fn remote_approval_enabled(&self) -> bool {
-        Self::load_from_file(&self.config_path).is_ok_and(|s| s.orchestrator.background.remote_approval)
+        Self::load_from_file(&self.config_path)
+            .is_ok_and(|s| s.orchestrator.background.remote_approval)
     }
 
     fn save_update(&self, mut next: AppSettings, preserve_background: bool) -> Result<()> {
@@ -211,7 +215,10 @@ mod tests {
         granted.orchestrator.background.login_startup = true;
         web.update_web_settings(granted.clone()).unwrap();
         assert_eq!(web.get_settings().orchestrator.host, "desktop");
-        assert_eq!(web.get_settings().orchestrator.background, Default::default());
+        assert_eq!(
+            web.get_settings().orchestrator.background,
+            Default::default()
+        );
         local.update_settings(granted.clone()).unwrap();
         assert!(web.remote_approval_enabled());
         web.update_web_settings(web.get_settings()).unwrap();
@@ -221,7 +228,10 @@ mod tests {
         web.update_preserving_background(granted.clone()).unwrap();
         assert!(!web.remote_approval_enabled());
         web.update_web_settings(granted).unwrap();
-        assert_eq!(web.get_settings().orchestrator.background, Default::default());
+        assert_eq!(
+            web.get_settings().orchestrator.background,
+            Default::default()
+        );
         std::fs::write(&path, "invalid = [").unwrap();
         assert!(!web.remote_approval_enabled());
         assert!(web.update_web_settings(AppSettings::default()).is_err());

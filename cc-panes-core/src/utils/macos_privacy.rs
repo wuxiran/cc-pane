@@ -112,7 +112,8 @@ pub fn responsibility_differs_from_self(other_pid: u32) -> bool {
 /// alive for the process lifetime so Security.framework cannot open dialogs
 /// while resolving credentials on behalf of a disconnected desktop.
 #[cfg(target_os = "macos")]
-pub fn suppress_background_keychain_ui() -> anyhow::Result<security_framework::os::macos::keychain::KeychainUserInteractionLock> {
+pub fn suppress_background_keychain_ui(
+) -> anyhow::Result<security_framework::os::macos::keychain::KeychainUserInteractionLock> {
     use security_framework::os::macos::keychain::SecKeychain;
     Ok(SecKeychain::disable_user_interaction()?)
 }

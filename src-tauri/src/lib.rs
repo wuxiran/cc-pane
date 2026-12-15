@@ -142,13 +142,13 @@ use commands::{
     device_access_revoke,
     device_access_revoke_others,
     device_add,
-    device_attach_session,
-    device_pending_approvals,
     device_approve_stage,
+    device_attach_session,
     device_create_session,
     device_deploy,
     device_list,
     device_pair,
+    device_pending_approvals,
     device_remove,
     device_rename,
     device_set_token,
@@ -1881,7 +1881,10 @@ fn main_context() -> tauri::Context<tauri::Wry> {
 }
 
 pub fn run() {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == services::background_startup::LOGIN_STARTUP_ARG) {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == services::background_startup::LOGIN_STARTUP_ARG)
+    {
         if let Err(error) = services::background_boot::run() {
             eprintln!("CC-Panes login startup failed: {error}");
             std::process::exit(1);

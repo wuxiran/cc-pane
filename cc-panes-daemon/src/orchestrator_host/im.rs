@@ -22,7 +22,14 @@ pub(super) fn start(
     seed: &HostSeed,
     gate: Arc<super::gate::InflightGate>,
 ) -> Option<OfflineIm> {
-    if !seed.settings.get_settings().orchestrator.background.effective().im {
+    if !seed
+        .settings
+        .get_settings()
+        .orchestrator
+        .background
+        .effective()
+        .im
+    {
         return None;
     }
     let control = seed.control.clone();

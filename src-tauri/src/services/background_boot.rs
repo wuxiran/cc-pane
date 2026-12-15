@@ -13,13 +13,16 @@ fn requested(settings: &AppSettings) -> bool {
 }
 
 fn blocked() -> bool {
-    std::env::var("CC_PANES_DAEMON_ORCHESTRATOR").is_ok_and(|value|
-        matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
-        || (cfg!(target_os="linux") && std::fs::read_to_string("/proc/sys/kernel/osrelease")
-            .is_ok_and(|value| {
-                let name = value.to_ascii_lowercase();
-                name.contains("microsoft") || name.contains("wsl")
-            }))
+    std::env::var("CC_PANES_DAEMON_ORCHESTRATOR").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    }) || (cfg!(target_os = "linux")
+        && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|value| {
+            let name = value.to_ascii_lowercase();
+            name.contains("microsoft") || name.contains("wsl")
+        }))
 }
 
 // Tauri is not running yet. Only consider resources under the installed
@@ -45,7 +48,9 @@ pub(crate) fn run() -> AppResult<()> {
     let paths = AppPaths::new(prefs.general.data_dir);
     // A new profile requires the normal desktop migration first.
     if !paths.database_path().is_file() {
-        return Err(AppError::from("Open CC-Panes once to initialize the background service"));
+        return Err(AppError::from(
+            "Open CC-Panes once to initialize the background service",
+        ));
     }
     TerminalDaemonLifecycle::snapshot_orchestrator_host_args(&prefs.orchestrator);
     TerminalDaemonLifecycle::start_at_login(&paths, resources().as_deref(), service.config_path())
@@ -69,7 +74,9 @@ fn save_with_registration(
     sync: impl Fn(bool) -> AppResult<()>,
     save: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<()> {
-    if old == new { return save(); }
+    if old == new {
+        return save();
+    }
     sync(new)?;
     if let Err(error) = save() {
         if let Err(rollback) = sync(old) {
@@ -100,13 +107,24 @@ mod tests {
     #[test]
     fn login_registration_is_explicit_and_rolled_back_on_save_failure() {
         let calls = RefCell::new(Vec::new());
-        let register = |enabled| { calls.borrow_mut().push(enabled); Ok(()) };
+        let register = |enabled| {
+            calls.borrow_mut().push(enabled);
+            Ok(())
+        };
         save_with_registration(false, false, register, || Ok(())).unwrap();
         assert!(calls.borrow().is_empty());
-        assert!(save_with_registration(false, true, register, || Err("cannot save".into())).is_err());
-        assert_eq!(&*calls.borrow(), &[true,false]);
-        assert!(save_with_registration(true, false, |_|Err("denied".into()), || panic!("must not persist")).is_err());
+        assert!(
+            save_with_registration(false, true, register, || Err("cannot save".into())).is_err()
+        );
+        assert_eq!(&*calls.borrow(), &[true, false]);
+        assert!(save_with_registration(
+            true,
+            false,
+            |_| Err("denied".into()),
+            || panic!("must not persist")
+        )
+        .is_err());
         save_with_registration(true, false, register, || Ok(())).unwrap();
-        assert_eq!(&*calls.borrow(), &[true,false,false]);
+        assert_eq!(&*calls.borrow(), &[true, false, false]);
     }
 }
