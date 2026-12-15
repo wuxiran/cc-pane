@@ -1117,6 +1117,7 @@ dependencies = [
  "cc-panes-api",
  "cc-panes-core",
  "cc-panes-ctl",
+ "cc-panes-orchestrator",
  "clap",
  "dirs",
  "futures-util",

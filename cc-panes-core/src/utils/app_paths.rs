@@ -37,8 +37,13 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn new(data_dir: Option<String>) -> Self {
-        let config_dir = app_config_dir();
+        Self::with_config_dir(app_config_dir(), data_dir)
+    }
 
+    /// 同 [`Self::new`]，但配置目录由调用方给定、不看环境变量与 home：测试把配置目录和数据
+    /// 目录都放进 tempdir，不碰（也不创建）真实的 `~/.cc-panes*`；测试并行，不能靠改进程
+    /// 环境变量 `CCPANES_CONFIG_DIR`。
+    pub fn with_config_dir(config_dir: PathBuf, data_dir: Option<String>) -> Self {
         let data_dir = match data_dir {
             Some(ref dir) if !dir.is_empty() => PathBuf::from(dir),
             _ => config_dir.clone(),
@@ -446,6 +451,19 @@ mod tests {
 
     fn make_paths(tmp: &TempDir) -> AppPaths {
         AppPaths::new(Some(tmp.path().to_string_lossy().to_string()))
+    }
+
+    #[test]
+    fn an_explicit_config_dir_never_touches_the_real_one() {
+        let tmp = TempDir::new().unwrap();
+        let config = tmp.path().join("config");
+        let data = tmp.path().join("data");
+        let paths =
+            AppPaths::with_config_dir(config.clone(), Some(data.to_string_lossy().to_string()));
+        assert_eq!(paths.default_data_dir(), config.as_path());
+        assert_eq!(paths.data_dir(), data.as_path());
+        assert!(config.is_dir() && data.is_dir());
+        assert!(paths.workspaces_dir().starts_with(&data));
     }
 
     #[test]

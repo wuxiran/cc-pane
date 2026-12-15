@@ -1,0 +1,446 @@
+//! 任期工具面（docs/123 §8.4.1、§8.4.3 第 4 步，S8b-1）：daemon 当宿主的每个任期，在一个
+//! **本任期专用**的 tokio runtime 上组装一份 `AppState`，用 crate 的 `build_router` 出路由。
+//!
+//! - 进程级的对象（终端、CLI 注册表、启动档、工作空间、设置 …）来自 [`HostSeed`]，由
+//!   `main.rs` 构造一次、跨任期共用。
+//! - data.db 上的服务全部建在本任期的 follower `Database`（[`HostDb`]）上（S8b-R 之后仓储都
+//!   能在 follower 上跑）；进程内的表（`tasks`、pending 队列、delivery 锁、`ai_panels` …）与
+//!   状态机**每个任期新建**，上一任期的在途状态不带进下一任期（§3.3）。
+//! - 拆除：先停监听，再 [`TermSurface::shutdown`] 关掉整个 runtime——axum 的连接任务是
+//!   `tokio::spawn` 出来的，只有关 runtime 才能把一直开着的 MCP 流一起收掉。宿主 runtime
+//!   跨任期常驻，所以工具面不能跑在它上面。
+//!
+//! 默认 `desktop` 下这里一行都不会执行：只有 supervisor 进入任期才构造。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::{Json, Router};
+use cc_panes_core::events::EventEmitter;
+use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
+use cc_panes_core::repository::{
+    AiPanelRepository, HistoryRepository, McpToolCallStatsRepository, PlanRepository,
+    ProjectRepository, RunnerRepository, SpecRepository, TaskBindingRepository,
+    TaskQueueRepository, TodoRepository, WorkbenchRepository, WorkflowRepository,
+};
+use cc_panes_core::services::{
+    CursorBridgeHub, DshService, ExternalSkillRegistry, GithubCliService, HistoryService,
+    HistoryWatchManager, LaunchHistoryService, LaunchProfileService, McpConfigService,
+    MemoryService, PipeEventService, PlanArchiveService, ProcessMonitorService, ProjectService,
+    ProviderService, RunnerService, SessionRestoreService, SessionStateMachine, SettingsService,
+    SharedMcpService, SkillService, SpecService, SshCredentialService, SshMachineService,
+    TaskBindingService, TaskQueueService, TerminalBackend, TerminalService, TodoService,
+    WorkbenchService, WorkflowService, WorkspaceService,
+};
+use cc_panes_core::utils::AppPaths;
+use cc_panes_orchestrator::host_ports::HostExtensions;
+use cc_panes_orchestrator::rest_rate_limit::RestRateLimiter;
+use cc_panes_orchestrator::service::dispatch_retry::RetryGate;
+use cc_panes_orchestrator::service::host_surface::{HostSurface, NoUiTools, Unavailable};
+use cc_panes_orchestrator::service::ports::{Late, LateServices};
+use cc_panes_orchestrator::service::transport_router::{build_router, BridgeSubRouters};
+use cc_panes_orchestrator::service::{AiPanelRegistry, AppState, StartLocks};
+use cc_panes_orchestrator::token::OrchestratorToken;
+use tokio::runtime::{Handle, Runtime};
+use tracing::{info, warn};
+
+use super::db::HostDb;
+use super::gate::InflightGate;
+use super::host_ports::{
+    DaemonNotifier, DaemonSessionBackend, DaemonUi, DaemonWorkbenchEnvironment,
+    UnavailableBrowserControl,
+};
+use super::policy::{DaemonSurfacePolicy, GateAdmission};
+
+/// 任期 runtime 的拆除上限（同桌面 auto 任期的 `LOST_TERM_DRAIN`）。
+pub const LOST_TERM_DRAIN: Duration = Duration::from_secs(2);
+
+/// 任期 runtime 关掉之后，最多再等多久让还在跑的阻塞工作结束（Codex S8b-1 第二轮）。daemon
+/// 上开放的阻塞工作正常是毫秒级；10 秒内没结束就当它卡住了（FIFO、挂住的网络盘、不带超时的
+/// `wsl.exe`），本进程不再当宿主。加上 `LOST_TERM_DRAIN`，拆除最多 12 秒，小于租约 TTL（30 秒）。
+pub const TERM_WORK_DEADLINE: Duration = Duration::from_secs(10);
+
+/// 「跟随磁盘」的配置服务多久看一次文件（同 `LaunchProfileService` 的节流）。
+const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
+
+/// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
+pub struct HostSeed {
+    pub app_paths: Arc<AppPaths>,
+    /// 与开关共用同一份：生产里开关每 2 秒重读 config.toml（`settings_host_mode`），当宿主期间
+    /// 每个周期都会读开关，所以只读工具看到的设置最多晚 2 秒（K4）。
+    pub settings: Arc<SettingsService>,
+    pub terminal_service: Arc<TerminalService>,
+    /// 本进程的 `InProcessTerminalBackend`。
+    pub terminal_backend: Arc<dyn TerminalBackend>,
+    pub provider_service: Arc<ProviderService>,
+    /// 读路径按文件指纹热重载（跨进程安全）。
+    pub launch_profile_service: Arc<LaunchProfileService>,
+    pub external_skill_registry: Arc<ExternalSkillRegistry>,
+    pub workspace_service: Arc<WorkspaceService>,
+    pub ssh_credentials: Arc<SshCredentialService>,
+    /// 编排事件出口：生产是 control 下行 `orchestratorEvent`（`ControlEventEmitter`）。
+    pub events: Arc<dyn EventEmitter>,
+}
+
+/// 本任期的身份（§8.4.3 第 4 步）。
+#[derive(Debug, Clone)]
+pub struct TermIdentity {
+    /// 会话 token（沿用上一任 manifest）。
+    pub token: String,
+    /// 本任期新生成的桥 token，与 manifest 里的是同一枚。
+    pub bridge_token: String,
+    /// 取得宿主身份的时刻；`/api/health` 与 manifest 报同一个值。
+    pub started_at: u64,
+}
+
+/// 拆除时等残留线程退出期间，多久报一次还剩几个。
+const LINGERING_THREAD_REPORT: Duration = Duration::from_secs(5);
+
+/// 一个任期的工具面。
+pub struct TermSurface {
+    runtime: Option<Runtime>,
+    /// 本任期 runtime 当前活着的线程数：worker 与阻塞池（`spawn_blocking`）都算，
+    /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
+    live_threads: Arc<AtomicUsize>,
+    router: Router,
+    /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
+    #[cfg(test)]
+    state: AppState,
+}
+
+impl TermSurface {
+    /// 起本任期的 runtime，在它上面组装 `AppState` 和路由。阻塞（打开 memory.db、读配置），
+    /// 调用方放在 `spawn_blocking` 里。
+    pub fn build(
+        seed: &HostSeed,
+        db: &HostDb,
+        gate: Arc<InflightGate>,
+        identity: TermIdentity,
+    ) -> Result<Self, String> {
+        let live_threads = Arc::new(AtomicUsize::new(0));
+        let (started, stopped) = (live_threads.clone(), live_threads.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("cc-panes-orchestrator-term")
+            .on_thread_start(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+            .on_thread_stop(move || {
+                stopped.fetch_sub(1, Ordering::SeqCst);
+            })
+            .enable_all()
+            .build()
+            .map_err(|error| format!("cannot create the term runtime: {error}"))?;
+        // 构造期间 `tokio::spawn` 的东西（如果有）落在本任期 runtime 上，随它一起结束。
+        let built = {
+            let _entered = runtime.enter();
+            assemble(seed, db, gate, identity)
+        };
+        match built {
+            Ok(state) => {
+                let router = build_router(state.clone(), unavailable_bridges());
+                #[cfg(not(test))]
+                drop(state);
+                Ok(Self {
+                    runtime: Some(runtime),
+                    live_threads,
+                    router,
+                    #[cfg(test)]
+                    state,
+                })
+            }
+            Err(error) => {
+                runtime.shutdown_background();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.handle().clone())
+            .expect("the term runtime lives until shutdown")
+    }
+
+    pub fn router(&self) -> Router {
+        self.router.clone()
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// 关掉本任期 runtime，再**有上限地**等本任期的线程全部退出（Codex S8b-1 第一、二轮）。
+    ///
+    /// - 异步任务（一直开着的 MCP 流、长轮询）：最多等 `bound`，之后在下一个 await 点丢掉。
+    /// - 已经在跑的阻塞工作（`spawn_blocking` 里的 follower 读、调用计数写、扫目录、WSL 子
+    ///   进程，以及 worker 线程上正在执行的同步代码）取消不了：`shutdown_timeout` 到点就返回、
+    ///   线程还在跑。接着等 `live_threads` 归零，最多到 `work_deadline`。还没开始跑的阻塞任务
+    ///   随 runtime 丢掉，不会再碰库。
+    /// - 到点还有线程活着：回 [`TermTeardown::Stuck`]。调用方（supervisor）据此**不**释放租约、
+    ///   本进程永不再当宿主（见 `Supervisor::wedge`）；阻塞解除后线程可自行退出。
+    ///
+    /// 在阻塞线程上做（runtime 不能在异步上下文里阻塞关闭）。
+    pub async fn shutdown(mut self, bound: Duration, work_deadline: Duration) -> TermTeardown {
+        let Some(runtime) = self.runtime.take() else {
+            return TermTeardown::Finished;
+        };
+        let live_threads = self.live_threads.clone();
+        let started = std::time::Instant::now();
+        let teardown = tokio::task::spawn_blocking(move || {
+            runtime.shutdown_timeout(bound);
+            wait_for_term_threads(&live_threads, work_deadline)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "[orchestrator-term] term runtime shutdown task failed");
+            // 不知道线程还在不在：按卡住处理（失败安全）。
+            TermTeardown::Stuck { live_threads: 0 }
+        });
+        info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            ?teardown,
+            "[orchestrator-term] term surface shut down"
+        );
+        teardown
+    }
+}
+
+/// 任期工具面拆除的结局。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermTeardown {
+    /// 本任期 runtime 的线程全部退出了。
+    Finished,
+    /// 到 `work_deadline` 还有线程在跑（取消不了的阻塞工作）。
+    Stuck { live_threads: usize },
+}
+
+/// 阻塞等本任期 runtime 的线程数归零（runtime 已经关了，不会再起新线程），最多到 `deadline`。
+fn wait_for_term_threads(live_threads: &AtomicUsize, deadline: Duration) -> TermTeardown {
+    let waiting = std::time::Instant::now();
+    let mut next_report = LINGERING_THREAD_REPORT;
+    loop {
+        let live = live_threads.load(Ordering::SeqCst);
+        if live == 0 {
+            return TermTeardown::Finished;
+        }
+        if waiting.elapsed() >= deadline {
+            return TermTeardown::Stuck { live_threads: live };
+        }
+        if waiting.elapsed() >= next_report {
+            warn!(
+                live,
+                waited_ms = waiting.elapsed().as_millis() as u64,
+                "[orchestrator-term] term work still running after shutdown; waiting for it"
+            );
+            next_report += LINGERING_THREAD_REPORT;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Drop for TermSurface {
+    /// 漏掉 [`Self::shutdown`] 的路径（panic 展开等）：不阻塞地关掉 runtime。
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// `/acp`、`/mesh`、`/automations`、`/provider-export`、`/api/heavy-jobs` 的占位：策略在
+/// middleware 里已经回 503（S11），这些 router 只是兜底，回同一个码。
+fn unavailable_bridges() -> BridgeSubRouters {
+    fn not_yet(prefix: &'static str) -> Router {
+        Router::new().fallback(move || async move {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(Unavailable::not_yet("S11").route_error_body(prefix)),
+            )
+                .into_response()
+        })
+    }
+    BridgeSubRouters {
+        heavy_jobs: not_yet("/api/heavy-jobs"),
+        acp: not_yet("/acp"),
+        mesh: not_yet("/mesh"),
+        automations: not_yet("/automations"),
+        provider_export: not_yet("/provider-export"),
+    }
+}
+
+/// 组装本任期的 `AppState`（§8.4.1 字段表）。
+fn assemble(
+    seed: &HostSeed,
+    db: &HostDb,
+    gate: Arc<InflightGate>,
+    identity: TermIdentity,
+) -> Result<AppState, String> {
+    let database = db.database();
+    let app_paths = seed.app_paths.clone();
+    let settings = seed.settings.get_settings();
+
+    let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(
+        database.clone(),
+    ))));
+    let task_binding_service = Arc::new(TaskBindingService::new(Arc::new(
+        TaskBindingRepository::new(database.clone()),
+    )));
+    let launch_history_service = Arc::new(LaunchHistoryService::new(Arc::new(
+        HistoryRepository::new(database.clone()),
+    )));
+    let memory_db_path = app_paths.memory_db_path(settings.general.memory_db_path.as_deref());
+    // 与桌面、cc-panes-web 相同：memory.db 打不开时退回内存库（memory 读返回空），不让整个
+    // 工具面起不来。
+    let memory_service = Arc::new(MemoryService::new(memory_db_path.clone()).unwrap_or_else(
+        |error| {
+            warn!(%error, path = %memory_db_path.display(), "[orchestrator-term] memory.db unavailable; memory tools answer from an empty in-memory store");
+            MemoryService::new_memory().expect("in-memory MemoryService")
+        },
+    ));
+    let workbench = Arc::new(WorkbenchService::new(
+        WorkbenchRepository::new(database.clone()),
+        Arc::new(DaemonWorkbenchEnvironment::new(
+            seed.terminal_backend.clone(),
+        )),
+    ));
+    let workflow = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
+        database.clone(),
+    ))));
+    let github_cli = Arc::new(GithubCliService::system());
+    let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
+    let lease = Arc::new(db.lease_repository());
+    let ui = Arc::new(DaemonUi::new(seed.events.clone()));
+
+    let late_services = LateServices {
+        // S8b 只读（`get_workflow_status`）：不装唤醒器、不起驱动器（§8.4.3 第 6 步）。
+        workflow: late(Some(workflow)),
+        // 只有派发路径用（S9）。
+        bot_names: Late::new(|| None),
+        acp_chat: Late::new(|| None),
+        // `send_to_phone` 是 S8b-2。
+        transfer: Late::new(|| None),
+        device_tokens: Late::new(|| None),
+        github_cli: late(Some(github_cli)),
+        cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
+        // 桌面镜像代做（§8.4.4 D2，S8b-2）。
+        notify_popup: Late::new(|| None),
+        heavy_command_recorder: Late::new(|| None),
+        session_index: Late::new(|| None),
+        // `/mcp-hub` 是 S8b-2。
+        mcp_hub: Late::new(|| None),
+        workbench: late(Some(workbench)),
+        orchestration_lease: late(Some(lease)),
+    };
+
+    Ok(AppState {
+        retry_gate: Arc::new(RetryGate::default()),
+        token: OrchestratorToken::new(identity.token),
+        bridge_token: OrchestratorToken::new(identity.bridge_token),
+        started_at: identity.started_at,
+        local_terminal_service: seed.terminal_service.clone(),
+        terminal_backend: Arc::new(DaemonSessionBackend::new(seed.terminal_backend.clone())),
+        session_restore_service: Arc::new(SessionRestoreService::new(
+            database.clone(),
+            app_paths.clone(),
+        )),
+        provider_service: seed.provider_service.clone(),
+        launch_profile_service: seed.launch_profile_service.clone(),
+        // 本任期自己的一份，只读、跟随磁盘（K4）。daemon 进程里给终端用的那份不动。
+        shared_mcp_service: Arc::new(SharedMcpService::new_following_disk(
+            &app_paths,
+            DISK_FOLLOW_INTERVAL,
+        )),
+        mcp_config_service: Arc::new(McpConfigService::new()),
+        project_service: Arc::new(ProjectService::new(Arc::new(ProjectRepository::new(
+            database.clone(),
+        )))),
+        workspace_service: seed.workspace_service.clone(),
+        ssh_machine_service: Arc::new(
+            SshMachineService::new(
+                app_paths.data_dir().join("ssh-machines.json"),
+                seed.ssh_credentials.clone(),
+            )
+            .following_disk(DISK_FOLLOW_INTERVAL),
+        ),
+        todo_service: todo_service.clone(),
+        memory_service,
+        task_binding_service,
+        task_queue_service: Arc::new(TaskQueueService::new(
+            Arc::new(TaskQueueRepository::new(database.clone())),
+            app_paths.task_queue_images_dir(),
+            screenshots_dir(&seed.app_paths),
+        )),
+        spec_service: Arc::new(SpecService::new(
+            Arc::new(SpecRepository::new(database.clone())),
+            todo_service,
+        )),
+        skill_service: Arc::new(SkillService::new()),
+        external_skill_registry: seed.external_skill_registry.clone(),
+        launch_history_service,
+        history_watch_manager: Arc::new(HistoryWatchManager::new(Arc::new(HistoryService::new()))),
+        settings_service: seed.settings.clone(),
+        plan_archive_service: Arc::new(PlanArchiveService::new(Arc::new(PlanRepository::new(
+            database.clone(),
+        )))),
+        runner_service: Arc::new(RunnerService::new(
+            Arc::new(RunnerRepository::new(database.clone())),
+            Arc::new(ProcessMonitorService::new()),
+        )),
+        dsh_service: Arc::new(DshService::new(&app_paths)),
+        start_locks: Arc::new(StartLocks::default()),
+        // 每任期新建：listener 注册之后没有注销接口（§8.4.3 第 5 步）。
+        session_state_machine: Arc::new(SessionStateMachine::new()),
+        pending_queries: cc_panes_orchestrator::service::ports::OrchestratorUi::pending_queries(
+            ui.as_ref(),
+        )
+        .clone(),
+        ui,
+        notifier: Arc::new(DaemonNotifier),
+        late_services,
+        // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
+        // 桌面的快路径，每次调用都过策略表和在途闸门。
+        host_surface: HostSurface::new(
+            Arc::new(DaemonSurfacePolicy),
+            Arc::new(GateAdmission::new(gate)),
+        ),
+        // S8b-3 换成经握手转发桌面的实现；在那之前 D 一律 `DESKTOP_NOT_RUNNING`。
+        ui_tools: Arc::new(NoUiTools),
+        // `DesktopLateServices`（bots / bot_mesh / heavy_job_gate）不放：用它们的工具在 D 里。
+        host: HostExtensions::new(),
+        browser_control: Arc::new(UnavailableBrowserControl),
+        app_paths,
+        // 只有 launch 往里写（S9）：S8b-1 恒为空。
+        tasks: Arc::new(Mutex::new(HashMap::new())),
+        last_request_times: Arc::new(RestRateLimiter::new()),
+        pending_worker_reports: Arc::new(Mutex::new(HashMap::new())),
+        report_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
+        sent_report_keys: Arc::new(Mutex::new(SentReportCache::default())),
+        failed_report_events: Arc::new(Mutex::new(FailedReportCache::default())),
+        pending_directives: Arc::new(Mutex::new(HashMap::new())),
+        directive_delivery_locks: Arc::new(Mutex::new(HashMap::new())),
+        pipe_event_service: Arc::new(PipeEventService::new(seed.events.clone())),
+        cursor_bridge_hub,
+        ai_panels: Arc::new(Mutex::new(AiPanelRegistry::default())),
+        ai_panel_repo: Arc::new(AiPanelRepository::new(database.clone())),
+        mcp_tool_call_stats_repo: Arc::new(McpToolCallStatsRepository::new(database)),
+    })
+}
+
+fn late<T: ?Sized + Send + Sync + 'static>(value: Option<Arc<T>>) -> Late<T> {
+    Late::new(move || value.clone())
+}
+
+/// 与桌面 `ScreenshotService::screenshots_dir()` 同一个目录（只取路径，不建目录）。只有任务
+/// 队列的写入路径用到它（S8b-2）。取 `AppPaths` 的配置目录（生产就是 `app_config_dir()`），
+/// 测试里它在 tempdir 下。
+fn screenshots_dir(app_paths: &AppPaths) -> PathBuf {
+    app_paths.default_data_dir().join("screenshots")
+}

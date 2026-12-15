@@ -1,8 +1,9 @@
 //! daemon 作为编排宿主的骨架（docs/123 route B，S8a）。
 //!
 //! 「编排宿主」= 持有 W1 租约 + 监听固定端口并发布 manifest + 编排表的唯一写者，三者
-//! 同属一个进程（§1.3）。S8a 让 daemon 能完整地取得、持有、交出前两样；工具面
-//! （MCP / REST）还在 src-tauri，编排监听上一律回 `NOT_YET_IN_DAEMON_HOST`（S8b 接上）。
+//! 同属一个进程（§1.3）。S8a 让 daemon 能完整地取得、持有、交出前两样；S8b-1 起任期里
+//! serve 真实的工具面（crate 的 `build_router`，[`surface`]），只读的工具与路由在本地执行，
+//! 其余按 [`policy`] 回错误码（写入 S8b-2、转发桌面 S8b-3、启动类 S9）。
 //!
 //! 开关（§8 S8 行）：
 //! - `--orchestrator-host`：允许当宿主；没有它 daemon 永不打开 data.db、不碰租约和端口。
@@ -18,14 +19,19 @@
 pub mod db;
 pub mod election;
 pub mod gate;
+pub mod host_ports;
 pub mod link;
 pub mod listener;
 pub mod manifest;
+pub mod policy;
 pub mod routes;
 pub mod supervisor;
+pub mod surface;
 
 #[cfg(test)]
 mod supervisor_tests;
+#[cfg(test)]
+mod surface_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,6 +48,7 @@ use crate::orchestrator_control::OrchestratorControl;
 use election::Ineligible;
 use gate::InflightGate;
 pub use supervisor::Supervisor;
+pub use surface::HostSeed;
 
 /// 硬关开关（daemon 侧）。
 pub const DAEMON_ORCHESTRATOR_ENV: &str = "CC_PANES_DAEMON_ORCHESTRATOR";
@@ -145,6 +152,9 @@ pub struct HostTimings {
     pub heartbeat: Duration,
     /// 交接请求的保持期：期间不再申请，留给请求方去拿租约。
     pub handover_hold: Duration,
+    /// 任期 runtime 关掉之后，等还在跑的阻塞工作结束的上限；过了就当卡住，本进程不再当
+    /// 宿主（`surface::TERM_WORK_DEADLINE`，§8.4d）。
+    pub term_work_deadline: Duration,
 }
 
 impl HostTimings {
@@ -159,6 +169,7 @@ impl HostTimings {
             release_wait: Duration::from_secs(7),
             heartbeat: cc_panes_core::models::orchestration_lease::LEASE_HEARTBEAT_INTERVAL,
             handover_hold: Duration::from_secs(30),
+            term_work_deadline: surface::TERM_WORK_DEADLINE,
         }
     }
 }
@@ -181,13 +192,21 @@ pub struct HostContext {
     pub pid: u32,
     /// 测试在任期的两个窗口里插入动作（例如接管租约）；生产为空。
     pub hooks: TermHooks,
+    /// 任期工具面用到的进程级对象（S8b-1）。只在任期里使用；默认 `desktop` 下不碰。
+    pub seed: Arc<HostSeed>,
 }
+
+#[cfg(test)]
+type ServingHook = Arc<dyn Fn(&tokio::runtime::Handle) + Send + Sync>;
 
 /// 任期里两个容易漏核对的窗口：端口绑上之后、发布 manifest 之前；发布之后、开门之前。
 #[derive(Default, Clone)]
 pub struct TermHooks {
     pub after_bind: Option<Arc<dyn Fn() + Send + Sync>>,
     pub after_publish: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 开始 serve 之后，拿到本任期 runtime 的句柄（测试在上面放一个卡住的阻塞读）。
+    #[cfg(test)]
+    pub while_serving: Option<ServingHook>,
 }
 
 /// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。重读失败时
@@ -286,8 +305,7 @@ pub fn start(
     launch: HostLaunch,
     data_dir: PathBuf,
     db_path: PathBuf,
-    settings: Arc<SettingsService>,
-    workspaces: Arc<WorkspaceService>,
+    seed: Arc<HostSeed>,
     control: Arc<OrchestratorControl>,
     shutdown: watch::Receiver<bool>,
 ) -> Option<HostHandle> {
@@ -303,7 +321,7 @@ pub fn start(
         timings: HostTimings::production(),
         data_dir: data_dir.clone(),
         db_path,
-        host_mode: settings_host_mode(settings),
+        host_mode: settings_host_mode(seed.settings.clone()),
         control,
         gate: InflightGate::new(),
         probe: Arc::new(|port, dir| {
@@ -311,9 +329,10 @@ pub fn start(
                 port, dir,
             )
         }),
-        bind_host: production_bind_host(workspaces),
+        bind_host: production_bind_host(seed.workspace_service.clone()),
         pid: std::process::id(),
         hooks: TermHooks::default(),
+        seed,
     });
     let supervisor = Supervisor::new(ctx);
     let (done_tx, done) = oneshot::channel();

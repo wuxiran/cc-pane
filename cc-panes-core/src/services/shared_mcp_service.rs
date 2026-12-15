@@ -7,6 +7,7 @@ use crate::models::shared_mcp::{
     BridgeMode, SharedMcpConfig, SharedMcpRemote, SharedMcpServerConfig, SharedMcpServerInfo,
     SharedMcpServerStatus,
 };
+use crate::utils::disk_follower::DiskFollower;
 use crate::utils::AppPaths;
 use cc_cli_adapters::no_window_command;
 use std::collections::HashMap;
@@ -51,6 +52,8 @@ pub struct SharedMcpService {
     health_check_stop: Arc<AtomicBool>,
     /// 健康检查线程句柄，stop 时 unpark 让它不必等满一个检查间隔。
     health_check_thread: Mutex<Option<std::thread::Thread>>,
+    /// 跟随磁盘（docs/123 K4）：daemon 宿主的只读实例；桌面为 `None`。
+    disk_follower: Option<DiskFollower>,
 }
 
 /// Agent 自己配置文件里的一条 MCP（只读展示用）
@@ -209,6 +212,58 @@ impl SharedMcpService {
             health_check_running: AtomicBool::new(false),
             health_check_stop: Arc::new(AtomicBool::new(false)),
             health_check_thread: Mutex::new(None),
+            disk_follower: None,
+        }
+    }
+
+    /// daemon 编排宿主用的只读实例（docs/123 §8.4.7 K4）：[`Self::get_config`] 之前按文件
+    /// 指纹重读，看得到桌面写进 `shared-mcp.json` 的改动。**只读、不动文件**：读失败或解析失败
+    /// 时保留最后一份好配置，不像 [`Self::new`] 那样把坏文件隔离成备份（那是写者的事）；
+    /// 同时拒绝保存。桌面不用它，行为不变。
+    pub fn new_following_disk(app_paths: &AppPaths, interval: std::time::Duration) -> Self {
+        let config_path = app_paths.data_dir().join("shared-mcp.json");
+        let initial = Self::read_config_without_side_effects(&config_path);
+        let disk_follower = Some(DiskFollower::new(config_path.clone(), interval));
+        Self {
+            config_path,
+            config: Mutex::new(initial.unwrap_or_default()),
+            save_blocked: Mutex::new(Some(
+                "this shared MCP service only follows the file on disk".to_string(),
+            )),
+            running: Mutex::new(HashMap::new()),
+            on_running_changed: Mutex::new(None),
+            health_check_running: AtomicBool::new(false),
+            health_check_stop: Arc::new(AtomicBool::new(false)),
+            health_check_thread: Mutex::new(None),
+            disk_follower,
+        }
+    }
+
+    /// 只读、不改文件：不存在 → 默认值；读或解析失败 → `None`（调用方保留现有值）。
+    fn read_config_without_side_effects(path: &std::path::Path) -> Option<SharedMcpConfig> {
+        match std::fs::read_to_string(path) {
+            Ok(content) => match serde_json::from_str(&content) {
+                Ok(config) => Some(config),
+                Err(error) => {
+                    warn!(
+                        "[shared-mcp] {} failed to parse ({}); keeping the last good config",
+                        path.display(),
+                        error
+                    );
+                    None
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Some(SharedMcpConfig::default())
+            }
+            Err(error) => {
+                warn!(
+                    "[shared-mcp] {} could not be read ({}); keeping the last good config",
+                    path.display(),
+                    error
+                );
+                None
+            }
         }
     }
 
@@ -217,6 +272,13 @@ impl SharedMcpService {
     /// 加载配置。读失败时保留内存里的现有配置并进入「加载失败」状态（拒绝保存），
     /// 返回的是内存中的配置。
     pub fn load_config(&self) -> SharedMcpConfig {
+        if self.disk_follower.is_some() {
+            // 只读实例：不隔离、不改文件（见 [`Self::new_following_disk`]）。
+            if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
+                *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+            }
+            return self.get_config();
+        }
         let loaded = Self::load_config_from_path(&self.config_path);
         *self.save_blocked.lock().unwrap_or_else(|e| e.into_inner()) = loaded.save_blocked;
         let mut guard = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -402,6 +464,13 @@ impl SharedMcpService {
 
     /// 获取当前配置
     pub fn get_config(&self) -> SharedMcpConfig {
+        if let Some(follower) = &self.disk_follower {
+            if follower.changed_since_last_look() {
+                if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
+                    *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+                }
+            }
+        }
         self.config.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
@@ -1094,6 +1163,48 @@ impl Drop for SharedMcpService {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// docs/123 K4：daemon 宿主的只读实例看得到桌面写进文件的改动；坏文件保留最后一份好
+    /// 配置，并且**不**被隔离改名（那是写者的事）。
+    #[test]
+    fn a_disk_following_instance_reads_changes_and_never_quarantines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app_paths = AppPaths::with_config_dir(
+            dir.path().join("config"),
+            Some(dir.path().to_string_lossy().to_string()),
+        );
+        let path = dir.path().join("shared-mcp.json");
+        let following = SharedMcpService::new_following_disk(&app_paths, std::time::Duration::ZERO);
+        assert!(following.get_config().servers.is_empty());
+        let desktop = SharedMcpService::new(&app_paths);
+        desktop
+            .upsert_server(
+                "tool",
+                SharedMcpServerConfig {
+                    command: "true".to_string(),
+                    args: Vec::new(),
+                    env: HashMap::new(),
+                    shared: false,
+                    port: 39_999,
+                    bridge_mode: BridgeMode::McpProxy,
+                    remote: None,
+                },
+            )
+            .expect("desktop writes");
+        assert!(following.get_config().servers.contains_key("tool"));
+        std::fs::write(&path, "{not json").expect("corrupt");
+        assert!(
+            following.get_config().servers.contains_key("tool"),
+            "a broken file keeps the last good config"
+        );
+        assert!(following.load_config().servers.contains_key("tool"));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("file kept in place"),
+            "{not json",
+            "the follower never renames or rewrites the file"
+        );
+        assert!(following.save_config().is_err(), "the follower never saves");
+    }
 
     fn test_paths() -> (TempDir, AppPaths) {
         let dir = TempDir::new().unwrap();

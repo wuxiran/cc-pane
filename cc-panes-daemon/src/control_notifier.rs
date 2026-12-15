@@ -44,13 +44,11 @@ impl SessionNotifier for ControlSessionNotifier {
 
 /// 宿主侧编排服务（`TaskBindingService`、`PipeEventService`、驱动器……）的事件出口：
 /// 转成 control 下行 `orchestratorEvent`，桌面按原事件名、原 payload 转给前端
-/// （docs/123 §4.4）。S8 / S9 在 daemon 当宿主时装上；S7 只提供实现与契约测试。
-#[cfg_attr(not(test), allow(dead_code))]
+/// （docs/123 §4.4）。daemon 当宿主时由任期工具面使用（S8b-1 起）。
 pub struct ControlEventEmitter {
     emitter: Arc<WsEmitter>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl ControlEventEmitter {
     pub fn new(emitter: Arc<WsEmitter>) -> Self {
         Self { emitter }

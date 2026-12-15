@@ -46,6 +46,11 @@ impl HostDb {
         }
     }
 
+    /// 本任期工具面的仓储都建在这个 follower 上（S8b-1）。
+    pub fn database(&self) -> Arc<Database> {
+        self.db.clone()
+    }
+
     pub fn lease_repository(&self) -> LeaseRepository {
         LeaseRepository::new(self.db.clone())
     }

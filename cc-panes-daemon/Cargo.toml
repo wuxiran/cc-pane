@@ -12,6 +12,8 @@ axum = { version = "0.8", features = ["ws"] }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
 cc-panes-api = { path = "../cc-panes-api" }
 cc-panes-core = { path = "../cc-panes-core" }
+# docs/123 S8b：daemon 当编排宿主时链接与桌面同一份 MCP / REST 工具面。
+cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
 rand = "0.9"

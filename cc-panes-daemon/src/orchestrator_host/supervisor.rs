@@ -15,12 +15,13 @@ use cc_panes_core::models::orchestration_lease::{
 use cc_panes_core::models::orchestrator_settings::OrchestratorHostMode;
 use cc_panes_core::services::{DaemonOrchestratorStatus, LeaseService, TermHeartbeat};
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::db::HostDb;
 use super::election::{decide, ElectionInputs, Ineligible, StandReason, Verdict};
 use super::listener::{self, ServeHandle};
 use super::manifest::{self, HostIdentity};
+use super::surface::{TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::HostContext;
 
 /// supervisor 此刻在做什么（测试与日志用；`/api/daemon/status` 用它的投影）。
@@ -41,6 +42,9 @@ pub enum HostPhase {
     Draining {
         epoch: i64,
     },
+    /// 一个任期的工作在上限内没结束（§8.4d）：租约没释放、留给 TTL，本进程永不再当宿主；
+    /// daemon 照常服务终端。
+    Wedged,
     Stopped,
 }
 
@@ -54,6 +58,7 @@ impl HostPhase {
             Self::BindFailed => "bindFailed",
             Self::Hosting { .. } => "hosting",
             Self::Draining { .. } => "draining",
+            Self::Wedged => "wedged",
             Self::Stopped => "stopped",
         }
     }
@@ -74,6 +79,8 @@ pub enum TermEnding {
     ListenerDied,
     /// manifest 写不进去。
     ManifestFailed,
+    /// 任期工具面组装不起来（S8b-1）：不发布、不 serve，按拿到时的状态释放。
+    SurfaceFailed,
 }
 
 /// 释放租约的结局。
@@ -83,6 +90,8 @@ pub enum Release {
     Unclean,
     /// 释放时租约已不是我们的。
     NotOwned,
+    /// 任期工作卡住（§8.4d）：心跳已停、**不释放**，租约留给 TTL 过期，下一任按不干净接管。
+    Abandoned,
     Failed(String),
 }
 
@@ -119,6 +128,8 @@ pub struct Supervisor {
 enum Next {
     Continue,
     Cooldown(Duration),
+    /// 本进程永不再参选（§8.4d）：只等 daemon 关停。
+    Wedged,
     Stop,
 }
 
@@ -218,6 +229,15 @@ impl Supervisor {
             match next {
                 Next::Continue => {}
                 Next::Stop => break,
+                Next::Wedged => {
+                    // 不再选举、不再打开库；状态一直报 wedged，直到 daemon 关停。
+                    while !*shutdown.borrow() {
+                        if shutdown.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    break;
+                }
                 Next::Cooldown(delay) => {
                     if !wait_event(
                         &mut shutdown,
@@ -231,6 +251,12 @@ impl Supervisor {
                     }
                 }
             }
+        }
+        if self.status.borrow().phase == HostPhase::Wedged {
+            // 不改成 stopped：状态要一直报「卡住、不再参选」，直到进程退出。
+            self.set_host_state(HostRole::Vacant, None, None, "wedged");
+            info!("[orchestrator-host] supervisor stopped; this process never hosts again");
+            return;
         }
         self.set_host_state(HostRole::Vacant, None, None, "stopped");
         self.set_phase(HostPhase::Stopped);
@@ -320,6 +346,14 @@ impl Supervisor {
                 };
                 match self.term(current_db, db, shutdown, changes).await {
                     None => Next::Cooldown(self.ctx.timings.poll),
+                    Some(report) if report.release == Release::Abandoned => {
+                        // 本进程永不再参选（§8.4d）：卡住的线程还拿着这份库。
+                        self.set_eligible(false);
+                        self.set_phase(HostPhase::Wedged);
+                        self.status
+                            .send_modify(|snapshot| snapshot.terms.push(report));
+                        Next::Wedged
+                    }
                     Some(report) => {
                         let ending = report.ending.clone();
                         // 任期已结束：状态立刻离开 hosting / draining（桌面据此判断）。
@@ -393,7 +427,7 @@ impl Supervisor {
             took_over_expired = grant.took_over_expired,
             "[orchestrator-host] orchestration lease acquired"
         );
-        // 从这里起本任期持有租约：每条退出路径都要释放。只续这一个 fence（不重新申请）：
+        // 从这里起本任期持有租约：正常结束时释放，工作卡住则让租约过期。只续这一个 fence（不重新申请）：
         // 任何一次续租失败本任期就结束，释放也只针对这个 fence（§5.2）。
         let heartbeat =
             TermHeartbeat::spawn(service.clone(), grant.fence.clone(), timings.heartbeat);
@@ -461,15 +495,44 @@ impl Supervisor {
         };
         let actual_port = bound.local_addr().map(|addr| addr.port()).unwrap_or(port);
         report.port = Some(actual_port);
+        // 任期工具面（§8.4.3 第 4 步）：桥 token 先生成好，同时交给工具面和 manifest。在发布
+        // **之前**组装：组装不起来就不发布、不 serve（S8b-1 记录，§8.4d）。
+        let bridge_token = manifest::generate_token();
+        let surface = {
+            let seed = self.ctx.seed.clone();
+            let surface_db = db.clone();
+            let gate = self.ctx.gate.clone();
+            let term_identity = TermIdentity {
+                token: token.clone(),
+                bridge_token: bridge_token.clone(),
+                started_at: identity.started_at,
+            };
+            blocking(move || TermSurface::build(&seed, &surface_db, gate, term_identity))
+                .await
+                .and_then(|built| built)
+        };
+        let surface = match surface {
+            Ok(surface) => surface,
+            Err(error) => {
+                warn!(%error, "[orchestrator-host] the term surface could not be built; not hosting");
+                drop(bound);
+                return Some(
+                    self.end_unserved(report, heartbeat, TermEnding::SurfaceFailed, None)
+                        .await,
+                );
+            }
+        };
         if let Some(hook) = &self.ctx.hooks.after_bind {
             hook();
         }
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);
-            return Some(self.end_unserved(report, heartbeat, ending, None).await);
+            return Some(
+                self.end_unserved(report, heartbeat, ending, Some((surface, None)))
+                    .await,
+            );
         }
-        let value =
-            manifest::manifest_value(actual_port, &token, &manifest::generate_token(), identity);
+        let value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
         let publish_dir = data_dir.clone();
         let published =
             blocking(move || manifest::publish(&publish_dir, value).map_err(|e| e.to_string()))
@@ -479,8 +542,13 @@ impl Supervisor {
             warn!(%error, "[orchestrator-host] manifest publication failed");
             drop(bound);
             return Some(
-                self.end_unserved(report, heartbeat, TermEnding::ManifestFailed, None)
-                    .await,
+                self.end_unserved(
+                    report,
+                    heartbeat,
+                    TermEnding::ManifestFailed,
+                    Some((surface, None)),
+                )
+                .await,
             );
         }
         if let Some(hook) = &self.ctx.hooks.after_publish {
@@ -489,22 +557,25 @@ impl Supervisor {
         if let Err(ending) = self.recheck(&db, &service, &fence).await {
             drop(bound);
             return Some(
-                self.end_unserved(report, heartbeat, ending, Some(identity))
+                self.end_unserved(report, heartbeat, ending, Some((surface, Some(identity))))
                     .await,
             );
         }
         self.ctx.gate.open();
-        let serving = match ServeHandle::spawn(
-            bound,
-            listener::router(&token, identity, self.ctx.gate.clone()),
-        ) {
+        // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
+        let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
                 return Some(
-                    self.end_unserved(report, heartbeat, TermEnding::ListenerDied, Some(identity))
-                        .await,
+                    self.end_unserved(
+                        report,
+                        heartbeat,
+                        TermEnding::ListenerDied,
+                        Some((surface, Some(identity))),
+                    )
+                    .await,
                 );
             }
         };
@@ -515,6 +586,10 @@ impl Supervisor {
             started_at: identity.started_at,
         });
         info!(epoch, port = actual_port, bind_host = %bind_host, "[orchestrator-host] daemon is the orchestration host");
+        #[cfg(test)]
+        if let Some(hook) = &self.ctx.hooks.while_serving {
+            hook(&surface.handle());
+        }
 
         // 当宿主：续租失败立即结束；每个周期对数据库核对 fence 与选举。
         let ending = self
@@ -524,12 +599,13 @@ impl Supervisor {
             .await;
         report.ending = ending.clone();
         if ending == TermEnding::LeaseLost {
-            // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。
+            // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的
+            // runtime 连同还开着的连接（MCP 流、长轮询）在 `LOST_TERM_DRAIN` 内收掉（§8.4.3）。
             self.ctx.gate.close();
-            serving.stop(timings.listener_stop).await;
-            self.retire(identity).await;
+            serving
+                .stop(timings.listener_stop.min(LOST_TERM_DRAIN))
+                .await;
             report.drained = false;
-            report.release = self.release(heartbeat, false).await;
         } else {
             // §3.3：停接新的 → 排空 → 关监听 → 退役 manifest → 释放。
             self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "draining");
@@ -539,20 +615,62 @@ impl Supervisor {
             if !report.drained {
                 warn!(
                     inflight = self.ctx.gate.inflight(),
-                    "[orchestrator-host] drain deadline passed; releasing the lease unclean"
+                    "[orchestrator-host] drain deadline passed; clean release is no longer possible"
                 );
             }
             serving.stop(timings.listener_stop).await;
-            self.retire(identity).await;
-            // 只有排空了、且拿到时就是 clean 的，才能告诉下一任「可以独占启动」。
-            report.release = self
-                .release(heartbeat, report.drained && inherited_clean)
-                .await;
         }
+        // 排空期间一直续租（排空上限 60 秒 > TTL 30 秒，在途请求还需要租约）；从这里起
+        // 不再续：停心跳 → 退役 manifest → 有上限地等任期工作结束。
+        if let TermTeardown::Stuck { live_threads } =
+            self.tear_down(surface, &heartbeat, Some(identity)).await
+        {
+            return Some(self.wedge(report, ending, live_threads));
+        }
+        // 只有排空了、且拿到时就是 clean 的，才能告诉下一任「可以独占启动」。
+        report.release = self
+            .release(heartbeat, report.drained && inherited_clean)
+            .await;
         self.set_host_state(HostRole::Vacant, None, None, "stopped");
         info!(epoch, ending = ?report.ending, release = ?report.release, drained = report.drained,
             "[orchestrator-host] hosting term ended");
         Some(report)
+    }
+
+    /// 拆任期工具面（§8.4d）：先停心跳（不再续租，但不释放）、立刻退役已发布的 manifest
+    /// （都不碰任期工作的共享状态），再有上限地等任期工作结束。`Stuck` 时调用方走
+    /// [`Self::wedge`]：不释放租约、本进程不再参选。
+    async fn tear_down(
+        &self,
+        surface: TermSurface,
+        heartbeat: &TermHeartbeat,
+        published: Option<HostIdentity>,
+    ) -> TermTeardown {
+        heartbeat.stop_renewing();
+        if let Some(identity) = published {
+            self.retire(identity).await;
+        }
+        surface
+            .shutdown(LOST_TERM_DRAIN, self.ctx.timings.term_work_deadline)
+            .await
+    }
+
+    /// 任期工作在上限内没结束：租约**不**释放（心跳已停，留给 TTL 过期，下一任按不干净
+    /// 接管，S4 / S8a 的路径），本进程永不再当宿主。不退出进程：daemon 拥有用户的 PTY 会话，
+    /// 退出会杀掉所有终端（§8.4d）。卡住的线程最迟随进程退出回收。
+    fn wedge(&self, mut report: TermReport, ending: TermEnding, live_threads: usize) -> TermReport {
+        error!(
+            epoch = report.epoch,
+            live_threads,
+            ending = ?ending,
+            "[orchestrator-host] term work did not finish in time; the lease is left to expire \
+             and this process will not host again"
+        );
+        report.ending = ending;
+        report.drained = false;
+        report.release = Release::Abandoned;
+        self.set_host_state(HostRole::Vacant, None, None, "wedged");
+        report
     }
 
     /// 还没开始服务就结束的任期：退役已发布的 manifest，按拿到时的状态释放
@@ -562,13 +680,17 @@ impl Supervisor {
         mut report: TermReport,
         heartbeat: TermHeartbeat,
         ending: TermEnding,
-        published: Option<HostIdentity>,
+        built: Option<(TermSurface, Option<HostIdentity>)>,
     ) -> TermReport {
         if ending == TermEnding::BindFailed {
             self.set_phase(HostPhase::BindFailed);
         }
-        if let Some(identity) = published {
-            self.retire(identity).await;
+        if let Some((surface, published)) = built {
+            if let TermTeardown::Stuck { live_threads } =
+                self.tear_down(surface, &heartbeat, published).await
+            {
+                return self.wedge(report, ending, live_threads);
+            }
         }
         let clean = report.inherited_clean && ending != TermEnding::LeaseLost;
         report.drained = ending != TermEnding::LeaseLost;

@@ -32,7 +32,7 @@ use crate::ui_provider::{DirectedQueue, DirectedReceiver};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn test_timings() -> HostTimings {
+pub(super) fn test_timings() -> HostTimings {
     HostTimings {
         poll: Duration::from_millis(20),
         hello_timeout: Duration::from_millis(150),
@@ -43,13 +43,14 @@ fn test_timings() -> HostTimings {
         release_wait: Duration::from_secs(5),
         heartbeat: Duration::from_millis(100),
         handover_hold: Duration::from_millis(300),
+        term_work_deadline: Duration::from_secs(5),
     }
 }
 
 /// 系统分配的临时端口，**连同占位的监听一起**返回：端口在真正要用之前一直被占着，
 /// 别的测试（进程）拿不到它。用之前 [`Env::unreserve`]；之后的冲突由 supervisor 的绑定
 /// 重试兜住。
-fn reserve_port() -> (u16, std::net::TcpListener) {
+pub(super) fn reserve_port() -> (u16, std::net::TcpListener) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
     (listener.local_addr().expect("addr").port(), listener)
 }
@@ -58,21 +59,21 @@ fn free_port() -> u16 {
     reserve_port().0
 }
 
-fn port_is_free(port: u16) -> bool {
+pub(super) fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// 一个独立的数据目录 + 桌面视角的 data.db。
-struct Env {
+pub(super) struct Env {
     dir: tempfile::TempDir,
-    db_path: PathBuf,
-    desktop_db: Arc<Database>,
-    port: u16,
+    pub(super) db_path: PathBuf,
+    pub(super) desktop_db: Arc<Database>,
+    pub(super) port: u16,
     reservation: Mutex<Option<std::net::TcpListener>>,
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("data.db");
         // 桌面打开即迁移（到 V53，租约种子行）。daemon 从不迁移。
@@ -92,11 +93,11 @@ impl Env {
         self.reservation.lock().take();
     }
 
-    fn data_dir(&self) -> &Path {
+    pub(super) fn data_dir(&self) -> &Path {
         self.dir.path()
     }
 
-    fn lease_row(&self) -> LeaseRow {
+    pub(super) fn lease_row(&self) -> LeaseRow {
         LeaseRepository::new(self.desktop_db.clone())
             .read(ORCHESTRATION_LEASE_NAME)
             .expect("read lease")
@@ -116,7 +117,7 @@ impl Env {
         )
     }
 
-    fn manifest(&self) -> Option<serde_json::Value> {
+    pub(super) fn manifest(&self) -> Option<serde_json::Value> {
         let text = std::fs::read_to_string(
             self.data_dir()
                 .join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE),
@@ -126,20 +127,20 @@ impl Env {
     }
 }
 
-struct Running {
-    control: Arc<OrchestratorControl>,
-    gate: Arc<InflightGate>,
-    mode: Arc<Mutex<OrchestratorHostMode>>,
-    shutdown: watch::Sender<bool>,
-    status: watch::Receiver<HostSnapshot>,
-    task: JoinHandle<()>,
+pub(super) struct Running {
+    pub(super) control: Arc<OrchestratorControl>,
+    pub(super) gate: Arc<InflightGate>,
+    pub(super) mode: Arc<Mutex<OrchestratorHostMode>>,
+    pub(super) shutdown: watch::Sender<bool>,
+    pub(super) status: watch::Receiver<HostSnapshot>,
+    pub(super) task: JoinHandle<()>,
 }
 
-fn spawn_with(env: &Env, mode: OrchestratorHostMode, timings: HostTimings) -> Running {
+pub(super) fn spawn_with(env: &Env, mode: OrchestratorHostMode, timings: HostTimings) -> Running {
     spawn_on(env, mode, timings, Arc::new(OrchestratorControl::default()))
 }
 
-fn spawn_on(
+pub(super) fn spawn_on(
     env: &Env,
     mode: OrchestratorHostMode,
     timings: HostTimings,
@@ -148,7 +149,7 @@ fn spawn_on(
     spawn_hooked(env, mode, timings, control, TermHooks::default())
 }
 
-fn spawn_hooked(
+pub(super) fn spawn_hooked(
     env: &Env,
     mode: OrchestratorHostMode,
     timings: HostTimings,
@@ -181,6 +182,7 @@ fn spawn_hooked(
         bind_host: Arc::new(|_, _| "127.0.0.1".to_string()),
         pid: std::process::id(),
         hooks,
+        seed: super::surface_tests::test_seed(env.data_dir()).0,
     });
     let supervisor = Supervisor::new(ctx);
     let status = supervisor.subscribe();
@@ -196,11 +198,11 @@ fn spawn_hooked(
     }
 }
 
-fn spawn(env: &Env) -> Running {
+pub(super) fn spawn(env: &Env) -> Running {
     spawn_with(env, OrchestratorHostMode::Auto, test_timings())
 }
 
-async fn until(
+pub(super) async fn until(
     status: &mut watch::Receiver<HostSnapshot>,
     what: &str,
     mut pred: impl FnMut(&HostSnapshot) -> bool,
@@ -237,18 +239,18 @@ async fn never_hosts_within(status: &mut watch::Receiver<HostSnapshot>, window: 
     );
 }
 
-fn hosting(snapshot: &HostSnapshot) -> Option<(i64, u16)> {
+pub(super) fn hosting(snapshot: &HostSnapshot) -> Option<(i64, u16)> {
     match snapshot.phase {
         HostPhase::Hosting { epoch, port, .. } => Some((epoch, port)),
         _ => None,
     }
 }
 
-async fn wait_hosting(status: &mut watch::Receiver<HostSnapshot>) -> (i64, u16) {
+pub(super) async fn wait_hosting(status: &mut watch::Receiver<HostSnapshot>) -> (i64, u16) {
     hosting(&until(status, "hosting", |s| hosting(s).is_some()).await).expect("hosting")
 }
 
-async fn stop(running: Running) -> HostSnapshot {
+pub(super) async fn stop(running: Running) -> HostSnapshot {
     running.shutdown.send(true).expect("supervisor alive");
     tokio::time::timeout(WAIT, running.task)
         .await
@@ -260,7 +262,12 @@ async fn stop(running: Running) -> HostSnapshot {
 }
 
 /// 最小 HTTP/1.0 客户端：(状态码, 响应体)。
-async fn http(port: u16, method: &str, path: &str, token: Option<&str>) -> (u16, String) {
+pub(super) async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+) -> (u16, String) {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
@@ -403,9 +410,7 @@ async fn switching_to_desktop_while_hosting_yields() {
 #[tokio::test]
 async fn static_kill_switches_never_start_the_supervisor() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let settings = Arc::new(SettingsService::new_with_config_path(
-        dir.path().join("config.toml"),
-    ));
+    let (seed, _) = super::surface_tests::test_seed(dir.path());
     let full = HostArgs {
         orchestrator_host: true,
         orchestrator_port: Some(free_port()),
@@ -441,8 +446,7 @@ async fn static_kill_switches_never_start_the_supervisor() {
             launch,
             dir.path().to_path_buf(),
             dir.path().join("data.db"),
-            settings.clone(),
-            Arc::new(WorkspaceService::new(dir.path().join("workspaces"))),
+            seed.clone(),
             control.clone(),
             rx,
         );
@@ -515,19 +519,26 @@ async fn without_a_desktop_the_daemon_hosts_with_a_verifiable_identity() {
     );
     assert_eq!(discovered.token, token);
 
-    // 工具面占位：鉴权在前，然后 NOT_YET_IN_DAEMON_HOST。
-    let (status, _) = http(port, "POST", "/mcp", None).await;
-    assert_eq!(status, 401);
+    // 真实工具面（S8b-1，取代 S8a 的占位）：鉴权在前；只读路由本地执行，启动类仍是
+    // NOT_YET_IN_DAEMON_HOST。
+    for path in ["/mcp", "/mcp-full", "/api/launch-task"] {
+        let (status, _) = http(port, "POST", path, None).await;
+        assert_eq!(status, 401, "{path} without a token");
+    }
     let (status, _) = http(port, "POST", "/mcp?token=wrong", None).await;
     assert_eq!(status, 401);
-    for path in ["/mcp", "/mcp-full", "/api/launch-task", "/api/sessions"] {
-        let (status, body) = http(port, "POST", path, Some(&token)).await;
-        assert_eq!(status, 503, "{path}");
-        let body: serde_json::Value = serde_json::from_str(&body).expect("json");
-        assert_eq!(body["code"], listener::NOT_YET_IN_DAEMON_HOST, "{path}");
-    }
+    let (status, body) = http(port, "POST", "/api/launch-task", Some(&token)).await;
+    assert_eq!(status, 503);
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(body["code"], listener::NOT_YET_IN_DAEMON_HOST);
+    assert_eq!(body["liftedBy"], "S9");
+    let (status, body) = http(port, "GET", "/api/sessions", Some(&token)).await;
+    assert_eq!(status, 200, "read-only routes run in the daemon: {body}");
     let (status, _) = http(port, "POST", &format!("/mcp?token={token}"), None).await;
-    assert_eq!(status, 503, "query token is accepted like the desktop's");
+    assert!(
+        status != 401 && status != 503,
+        "query token is accepted like the desktop's (got {status})"
+    );
 
     // control 快照与 status 细节报 daemon 宿主。
     let host = running.control.host_state();
@@ -793,7 +804,18 @@ async fn a_live_foreign_manifest_is_respected() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", env.port))
         .await
         .expect("foreign bind");
-    let router = listener::router("foreign-token", foreign, InflightGate::new());
+    // 只答 health 的冒充宿主（S8a 的占位监听已被真实工具面取代）。
+    let router = axum::Router::new().route(
+        "/api/health",
+        axum::routing::get(move || async move {
+            axum::Json(serde_json::json!({
+                "status": "ok",
+                "service": super::manifest::ORCHESTRATOR_SERVICE,
+                "pid": foreign.pid,
+                "startedAt": foreign.started_at,
+            }))
+        }),
+    );
     let foreign_server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
@@ -989,7 +1011,7 @@ async fn a_handover_request_yields_and_holds_off_for_the_hold() {
 }
 
 /// 模拟别的进程按过期规则接管（epoch + 1，心跳是现在）。
-fn steal(env: &Env, thief: &str) {
+pub(super) fn steal(env: &Env, thief: &str) {
     env.desktop_db
         .connection()
         .expect("conn")
@@ -1182,7 +1204,8 @@ async fn release_waits_for_in_flight_work_and_is_clean_after_the_drain() {
     let row = env.lease_row();
     assert_eq!(row.owner_kind.as_deref(), Some("daemon"));
     assert_eq!(env.manifest().expect("manifest")["lifecycle"], "ready");
-    let (status, body) = http(port, "POST", "/mcp", Some(&token)).await;
+    // 工具调用在 `call_tool` 里进门（MCP 挂载点在 HTTP 层豁免），REST 在 middleware 里进门。
+    let (status, body) = http(port, "GET", "/api/projects", Some(&token)).await;
     assert_eq!(status, 503);
     assert!(body.contains(listener::ORCHESTRATOR_HANDOVER), "{body}");
     let (status, _) = http(port, "GET", "/api/health", None).await;
@@ -1336,4 +1359,195 @@ async fn a_failed_renewal_ends_the_term_without_waiting_for_a_poll() {
     assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
     assert!(port_is_free(port));
     stop(running).await;
+}
+
+// ---------------------------------------------------------------------------
+// 任期工作卡住（§8.4d，Codex S8b-1 第二轮）
+// ---------------------------------------------------------------------------
+
+/// 任期里一个永远不结束的阻塞读：交接时心跳停了、manifest 退役了，租约**没有**被释放
+/// （既不 clean 也不 unclean，留给 TTL），本进程不再参选，状态报 wedged。
+#[tokio::test]
+async fn a_stuck_term_leaves_the_lease_to_expire_and_never_hosts_again() {
+    let env = Env::new();
+    let (release, barrier) = std::sync::mpsc::channel::<()>();
+    let barrier = Arc::new(parking_lot::Mutex::new(Some(barrier)));
+    let (began_tx, began_rx) = std::sync::mpsc::channel::<()>();
+    let began_tx = Arc::new(parking_lot::Mutex::new(Some(began_tx)));
+    let hooks = TermHooks {
+        while_serving: Some(Arc::new(move |handle: &tokio::runtime::Handle| {
+            let (Some(barrier), Some(began)) = (barrier.lock().take(), began_tx.lock().take())
+            else {
+                return;
+            };
+            drop(handle.spawn_blocking(move || {
+                let _ = began.send(());
+                let _ = barrier.recv();
+            }));
+        })),
+        ..TermHooks::default()
+    };
+    let timings = HostTimings {
+        term_work_deadline: Duration::from_millis(300),
+        ..test_timings()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        timings,
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    wait_hosting(&mut running.status).await;
+    began_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the stuck read is running");
+    running.control.host_link().request_handover();
+    let snapshot = until(&mut running.status, "wedged", |s| {
+        s.phase == HostPhase::Wedged
+    })
+    .await;
+    assert_eq!(snapshot.terms.len(), 1);
+    assert_eq!(snapshot.terms[0].release, Release::Abandoned);
+    assert!(!snapshot.terms[0].drained);
+    assert_eq!(
+        env.manifest().expect("manifest")["lifecycle"],
+        "stopped",
+        "the manifest is retired right away"
+    );
+    assert!(port_is_free(env.port));
+    // 租约：还是本进程的（没释放），不是 clean；心跳停了（几个周期都不再更新）。
+    let held = env.lease_row();
+    assert!(
+        held.owner_id
+            .as_deref()
+            .is_some_and(|owner| owner.starts_with("daemon-")),
+        "{held:?}"
+    );
+    assert!(!held.released_clean, "never released as clean");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        env.lease_row().heartbeat_at,
+        held.heartbeat_at,
+        "the heartbeat has stopped"
+    );
+    // 交接保持期过了仍然不当宿主。下方饱和测试另验 TTL 接管和再次空出的租约。
+    never_hosts_within(&mut running.status, Duration::from_millis(600)).await;
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+    assert_eq!(running.status.borrow().terms.len(), 1);
+    drop(release);
+    // 关停照常结束 supervisor；状态保持 wedged（不是 stopped）。
+    running.shutdown.send(true).expect("supervisor alive");
+    tokio::time::timeout(WAIT, running.task)
+        .await
+        .expect("supervisor stops in time")
+        .expect("supervisor task");
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+}
+
+/// 快路径不变：正常交接时拆除立刻完成，租约 clean 释放，接着还能再当宿主。
+#[tokio::test]
+async fn a_normal_handover_still_releases_clean_and_hosts_again() {
+    let env = Env::new();
+    let mut running = spawn(&env);
+    let (epoch, _) = wait_hosting(&mut running.status).await;
+    let started = std::time::Instant::now();
+    running.control.host_link().request_handover();
+    let snapshot = until(&mut running.status, "yielded", |s| s.terms.len() == 1).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "teardown did not wait for anything: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(snapshot.terms[0].release, Release::Clean);
+    let (next, _) = wait_hosting(&mut running.status).await;
+    assert_eq!(next, epoch + 1);
+    stop(running).await;
+}
+
+/// 同步读会直接卡住 worker（不同于 spawn_blocking）。即使 axum 的 accept 任务连
+/// abort 都处理不了，supervisor 也必须能撤下监听、停续约并交给下一任。
+#[tokio::test]
+async fn saturated_term_workers_cannot_keep_the_port_or_renew_the_lease() {
+    let env = Env::new();
+    let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = Arc::new(Mutex::new(blocked));
+    let hooks = TermHooks {
+        while_serving: Some(Arc::new(move |handle| {
+            for _ in 0..2 {
+                let started = started.clone();
+                let blocked = blocked.clone();
+                drop(handle.spawn(async move {
+                    let _ = started.send(());
+                    let _ = blocked.lock().recv_timeout(Duration::from_secs(20));
+                }));
+            }
+        })),
+        ..TermHooks::default()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        HostTimings {
+            listener_stop: Duration::from_millis(100),
+            // 首次续约晚于停监听，且拆除期间足够容纳多次错误的续约。
+            heartbeat: Duration::from_millis(500),
+            term_work_deadline: Duration::from_millis(200),
+            ..test_timings()
+        },
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    let (epoch, _) = wait_hosting(&mut running.status).await;
+    for _ in 0..2 {
+        tokio::time::timeout(WAIT, ready.recv())
+            .await
+            .expect("worker scheduled")
+            .expect("worker started");
+    }
+    running.control.host_link().request_handover();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while env.manifest().expect("manifest")["lifecycle"] != "stopped" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("manifest retired before waiting for term threads");
+    let rebound = std::net::TcpListener::bind(("127.0.0.1", env.port)).expect("listener released");
+    let last = env.lease_row();
+    let desktop = env.desktop_lease("app-successor");
+    assert!(matches!(
+        desktop.acquire().unwrap(),
+        AcquireOutcome::HeldByOther(_)
+    ));
+    let snapshot = until(&mut running.status, "wedged", |s| {
+        s.phase == HostPhase::Wedged && !s.terms.is_empty()
+    })
+    .await;
+    assert!(!snapshot.eligible);
+    assert!(!running.control.host_link().detail().eligible);
+    assert_eq!(snapshot.terms[0].release, Release::Abandoned);
+    assert_eq!(env.lease_row(), last, "no renewal during teardown");
+    // 只回拨临时库的心跳时间，让桌面走真实的 TTL 接管逻辑。
+    env.desktop_db.connection().unwrap().execute(
+        "UPDATE orchestration_leases SET heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') WHERE name = 'orchestration'",
+        [],
+    ).unwrap();
+    let AcquireOutcome::Acquired(grant) = desktop.acquire().unwrap() else {
+        panic!("an expired term must yield to the desktop");
+    };
+    assert_eq!(grant.fence.epoch, epoch + 1);
+    assert!(grant.took_over_expired);
+    assert!(!grant.allows_exclusive_startup());
+    drop(rebound);
+    assert!(desktop.release_fence(&grant.fence, true).unwrap());
+    drop(release);
+    never_hosts_within(&mut running.status, Duration::from_millis(500)).await;
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+    running.shutdown.send(true).expect("supervisor alive");
+    tokio::time::timeout(WAIT, running.task)
+        .await
+        .expect("shutdown")
+        .expect("supervisor");
 }

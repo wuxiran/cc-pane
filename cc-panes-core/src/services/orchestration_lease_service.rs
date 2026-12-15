@@ -432,10 +432,17 @@ impl TermHeartbeat {
         self.lost.clone()
     }
 
+    /// Stop scheduling renewals without releasing the fence. An in-flight renewal can
+    /// finish, but cannot delay listener or manifest retirement. Dropping the stopped
+    /// heartbeat leaves the lease to expire for an unclean takeover.
+    pub fn stop_renewing(&self) {
+        let _ = self.stop.send(true);
+    }
+
     /// Stop renewing (waits for an in-flight renewal), then release the captured fence.
     /// `Ok(false)` = it was not ours any more.
     pub async fn stop_and_release(self, clean: bool) -> AppResult<bool> {
-        let _ = self.stop.send(true);
+        self.stop_renewing();
         let _ = self.task.await;
         let service = self.service;
         let fence = self.fence;

@@ -1,44 +1,31 @@
 //! daemon 的编排监听（docs/123 §3.2 第 1 条）：固定端口、编排 token，与 daemon 私有 API
 //! 的监听（随机端口、daemon token）**分开**，编排 token 拿不到 daemon API 的任何权限。
 //!
-//! S8a 只挂：
-//! - `GET /api/health`：`service = cc-panes-orchestrator`、daemon pid、本任期 `startedAt`；
-//! - 其余一切路径（`/mcp`、`/mcp-full`、`/api/*`、桥子路由）先鉴权，再过在途闸门，然后回
-//!   `503 NOT_YET_IN_DAEMON_HOST`：工具面随 S6 第三片进 `cc-panes-orchestrator` 之后由
-//!   S8b 接上。闸门关着（交接 / 关停中）时回 `503 ORCHESTRATOR_HANDOVER`（可重试）。
+//! 监听上挂的是任期工具面（`surface::TermSurface`，S8b-1）：crate 的 `build_router`，在本任期
+//! 专用的 runtime 上 serve。S8a 的占位路由（一律 `503 NOT_YET_IN_DAEMON_HOST`）已被策略表
+//! （`policy::DaemonSurfacePolicy`）取代：两个错误码现在用 crate 的常量，与桌面共用。
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::json;
+use axum::Router;
+use parking_lot::Mutex;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use super::gate::InflightGate;
-use super::manifest::{HostIdentity, ORCHESTRATOR_SERVICE};
+#[cfg(test)]
+pub use cc_panes_orchestrator::service::host_surface::{
+    NOT_YET_IN_DAEMON_HOST, ORCHESTRATOR_HANDOVER,
+};
 
-pub const NOT_YET_IN_DAEMON_HOST: &str = "NOT_YET_IN_DAEMON_HOST";
-pub const ORCHESTRATOR_HANDOVER: &str = "ORCHESTRATOR_HANDOVER";
-
-#[derive(Clone)]
-struct ListenerState {
-    token: Arc<str>,
-    identity: HostIdentity,
-    gate: Arc<InflightGate>,
-}
-
-#[derive(Deserialize)]
-struct TokenQuery {
-    token: Option<String>,
-}
+/// 测试不得绑定的端口：release / dev 编排固定端口、cc-panes-web。
+#[cfg(test)]
+pub const PRODUCTION_PORTS: [u16; 3] = [47821, 47822, 18080];
 
 /// 绑定。**不回退 `:0`**：端口来自桌面显式传入的 `--orchestrator-port`（测试除外）。
 ///
@@ -46,6 +33,12 @@ struct TokenQuery {
 /// daemon 拉起的 PTY 子进程不会继承这个监听句柄（桌面 `bind_non_inheritable_listener`
 /// 修过的同一类问题）。
 pub fn bind(host: &str, port: u16) -> Result<tokio::net::TcpListener, String> {
+    // docs/123 §8.4.6：测试绝不能碰用户真实在用的端口（release / dev 编排、cc-panes-web）。
+    #[cfg(test)]
+    assert!(
+        !PRODUCTION_PORTS.contains(&port),
+        "a test tried to bind the production port {port}; use a reserved ephemeral port"
+    );
     let addr: SocketAddr = format!("{host}:{port}")
         .parse()
         .map_err(|error| format!("invalid orchestrator listen address {host}:{port}: {error}"))?;
@@ -58,89 +51,69 @@ pub fn bind(host: &str, port: u16) -> Result<tokio::net::TcpListener, String> {
         .map_err(|error| format!("cannot register orchestrator listener: {error}"))
 }
 
-pub fn router(token: &str, identity: HostIdentity, gate: Arc<InflightGate>) -> Router {
-    Router::new()
-        .route("/api/health", get(health))
-        .fallback(not_yet_in_daemon_host)
-        .with_state(ListenerState {
-            token: Arc::from(token),
-            identity,
-            gate,
-        })
-}
+/// accept 与各连接都跑在任期 runtime 上。supervisor 必须能在所有 worker 都被同步读
+/// 占住时收回端口，不依赖 accept 任务被调度。锁只跨一次非阻塞 poll，不跨 await。
+#[derive(Clone)]
+struct TermListener(Arc<Mutex<Option<TcpListener>>>);
 
-async fn health(State(state): State<ListenerState>) -> Json<serde_json::Value> {
-    Json(json!({
-        "status": "ok",
-        "service": ORCHESTRATOR_SERVICE,
-        "pid": state.identity.pid,
-        "startedAt": state.identity.started_at,
-    }))
-}
+impl axum::serve::Listener for TermListener {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
 
-fn authorized(state: &ListenerState, headers: &HeaderMap, query: &TokenQuery) -> bool {
-    let bearer = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let candidate = bearer.or(query.token.as_deref());
-    candidate.is_some_and(|candidate| {
-        cc_panes_core::services::device_token_service::constant_time_eq(
-            candidate.as_bytes(),
-            state.token.as_bytes(),
-        )
-    })
-}
-
-async fn not_yet_in_daemon_host(
-    State(state): State<ListenerState>,
-    Query(query): Query<TokenQuery>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
-    if !authorized(&state, &headers, &query) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        loop {
+            let result = std::future::poll_fn(|cx| match self.0.lock().as_ref() {
+                Some(listener) => listener.poll_accept(cx),
+                // stop 同时触发 graceful shutdown，axum 会取消这个 accept。
+                None => Poll::Pending,
+            })
+            .await;
+            match result {
+                Ok(connection) => return connection,
+                Err(error) => {
+                    use std::io::ErrorKind::*;
+                    if !matches!(
+                        error.kind(),
+                        ConnectionRefused | ConnectionAborted | ConnectionReset
+                    ) {
+                        warn!(%error, "[orchestrator-host] accept failed; retrying");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        }
     }
-    let Some(_inflight) = state.gate.enter() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": ORCHESTRATOR_HANDOVER,
-                "retryable": true,
-                "message": "the orchestration host is handing over; retry shortly",
-            })),
-        )
-            .into_response();
-    };
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({
-            "code": NOT_YET_IN_DAEMON_HOST,
-            "retryable": false,
-            "path": uri.path(),
-            "message": "the daemon is the orchestration host but this surface has not moved \
-                        into it yet (route B S8b); switch orchestrator.host to desktop to use it",
-        })),
-    )
-        .into_response()
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0
+            .lock()
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotConnected)?
+            .local_addr()
+    }
 }
 
 /// 正在 serve 的编排监听。
 pub struct ServeHandle {
-    stop: Option<oneshot::Sender<()>>,
+    listener: TermListener,
+    stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
 
 impl ServeHandle {
-    pub fn spawn(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<Self> {
+    /// 在 `runtime`（本任期 runtime）上 serve：连接任务都落在它上面，任期结束关 runtime
+    /// 时一起收掉。
+    pub fn spawn_on(
+        runtime: &Handle,
+        listener: tokio::net::TcpListener,
+        router: Router,
+    ) -> std::io::Result<Self> {
         let port = listener.local_addr()?.port();
         let (stop, stop_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let result = axum::serve(listener, router)
+        let listener = TermListener(Arc::new(Mutex::new(Some(listener))));
+        let accepting = listener.clone();
+        let task = runtime.spawn(async move {
+            let result = axum::serve(accepting, router)
                 .with_graceful_shutdown(async move {
                     let _ = stop_rx.await;
                 })
@@ -151,7 +124,8 @@ impl ServeHandle {
         });
         info!(port, "[orchestrator-host] orchestrator listener serving");
         Ok(Self {
-            stop: Some(stop),
+            listener,
+            stop,
             task,
         })
     }
@@ -161,19 +135,34 @@ impl ServeHandle {
         self.task.is_finished()
     }
 
-    /// axum graceful 关闭，最多等 `deadline`，超时 abort。返回时监听 socket 一定已关闭
-    /// （任务已结束），下一个宿主可以立即绑定同一端口。
+    /// 先释放监听 socket，再给 axum 一段优雅关闭时间。超时后不等 abort 完成，
+    /// 卡住的 worker 由 TermSurface 统一限时等待。
     pub async fn stop(mut self, deadline: Duration) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.listener.0.lock().take();
+        let _ = self.stop.send(());
         if tokio::time::timeout(deadline, &mut self.task)
             .await
             .is_err()
         {
             warn!("[orchestrator-host] listener did not stop gracefully in time; aborting");
             self.task.abort();
-            let _ = (&mut self.task).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "production port")]
+    fn binding_a_production_port_in_a_test_panics() {
+        let _ = bind("127.0.0.1", PRODUCTION_PORTS[0]);
+    }
+
+    #[test]
+    fn the_production_ports_are_the_ones_users_run() {
+        assert!(PRODUCTION_PORTS
+            .contains(&cc_panes_core::utils::orchestrator_manifest::ORCHESTRATOR_FIXED_PORT));
     }
 }

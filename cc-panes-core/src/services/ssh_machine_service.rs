@@ -5,6 +5,7 @@ use crate::services::ssh_machine_probe::{
     detect_remote_cc_panes, detect_remote_os, http_probe_host, RemoteCcPanes,
 };
 use crate::services::{SshConnectionService, SshCredentialService};
+use crate::utils::disk_follower::DiskFollower;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,8 @@ pub struct SshMachineService {
     config: Arc<Mutex<SshMachineConfig>>,
     credential_service: Arc<SshCredentialService>,
     connection_service: Arc<SshConnectionService>,
+    /// 跟随磁盘（docs/123 K4）：daemon 宿主的实例在每次读之前按文件指纹重读；桌面为 `None`。
+    disk_follower: Option<DiskFollower>,
 }
 
 impl SshMachineService {
@@ -58,6 +61,31 @@ impl SshMachineService {
             config: Arc::new(Mutex::new(config)),
             credential_service,
             connection_service,
+            disk_follower: None,
+        }
+    }
+
+    /// 读之前按文件指纹重读配置（docs/123 §8.4.7 K4）：桌面与 daemon 宿主各持有一份
+    /// 内存副本，daemon 的只读工具要看到桌面写进文件的改动。解析失败时保留最后一份好配置。
+    /// 只给 daemon 宿主用；桌面的实例不调用它，行为不变。
+    pub fn following_disk(mut self, interval: std::time::Duration) -> Self {
+        self.disk_follower = Some(DiskFollower::new(self.config_path.clone(), interval));
+        self
+    }
+
+    fn refresh_from_disk(&self) {
+        let Some(follower) = &self.disk_follower else {
+            return;
+        };
+        if !follower.changed_since_last_look() {
+            return;
+        }
+        match Self::load_from_file(&self.config_path) {
+            Ok(config) => *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config,
+            Err(error) => warn!(
+                error = %format!("{error:#}"),
+                "ssh-machines.json changed on disk but failed to load; keeping the last good config"
+            ),
         }
     }
 
@@ -93,6 +121,7 @@ impl SshMachineService {
 
     /// 列出所有 SSH 机器
     pub fn list(&self) -> Vec<SshMachine> {
+        self.refresh_from_disk();
         let machines = self
             .config
             .lock()
@@ -107,6 +136,7 @@ impl SshMachineService {
 
     /// 获取指定 SSH 机器
     pub fn get(&self, id: &str) -> Option<SshMachine> {
+        self.refresh_from_disk();
         let machine = self
             .config
             .lock()
@@ -592,6 +622,33 @@ mod tests {
             proxy_password_input: None,
             clear_stored_proxy_password: false,
         }
+    }
+
+    /// docs/123 K4：跟随磁盘的实例（daemon 宿主）看得到另一个实例（桌面）写进文件的改动；
+    /// 不跟随的实例（桌面默认）照旧只看自己的内存副本。
+    #[test]
+    fn a_disk_following_instance_sees_another_writer_and_keeps_the_last_good_config() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("ssh-machines.json");
+        let desktop = SshMachineService::new_with_memory_credentials(path.clone());
+        let following = SshMachineService::new_with_memory_credentials(path.clone())
+            .following_disk(std::time::Duration::ZERO);
+        let plain = SshMachineService::new_with_memory_credentials(path.clone());
+        desktop
+            .add(fixture_request(fixture_machine("m1", AuthMethod::Key)))
+            .expect("add");
+        assert_eq!(following.list().len(), 1, "the follower re-reads the file");
+        assert!(following.get("m1").is_some());
+        assert!(
+            plain.list().is_empty(),
+            "a plain instance keeps its own copy"
+        );
+        std::fs::write(&path, "{not json").expect("corrupt");
+        assert_eq!(
+            following.list().len(),
+            1,
+            "a file that fails to parse keeps the last good config"
+        );
     }
 
     #[test]
