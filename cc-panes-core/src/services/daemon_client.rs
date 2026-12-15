@@ -390,6 +390,20 @@ impl TerminalDaemonClient {
         )
     }
 
+    pub const IDLE_SHUTDOWN_CAPABILITY: &'static str = "idle_shutdown_v1";
+    pub const IDLE_SHUTDOWN_PATH: &'static str = "/api/daemon/shutdown-if-idle";
+
+    /// A refusal leaves this daemon in service. Never retry a refused or failed
+    /// conditional request via the unconditional stop endpoint.
+    pub fn shutdown_if_idle(&self) -> AppResult<bool> {
+        #[derive(Deserialize)]
+        struct Reply {
+            accepted: bool,
+        }
+        let response = self.request("POST", Self::IDLE_SHUTDOWN_PATH, true, None)?;
+        Ok(parse_json_response::<Reply>(&response)?.accepted)
+    }
+
     pub fn shutdown(&self) -> AppResult<()> {
         self.request_empty("POST", "/api/daemon/shutdown", true, None)
     }
@@ -2468,6 +2482,25 @@ mod tests {
         let request = rx.recv().expect("captured request");
         assert!(request.starts_with("GET /api/daemon/status HTTP/1.1"));
         assert!(request.contains("Authorization: Bearer secret"));
+    }
+
+    #[test]
+    fn idle_shutdown_uses_a_separate_authenticated_route_and_requires_explicit_acceptance() {
+        for (status, body, expected) in [
+            ("200 OK", r#"{"accepted":true}"#, Some(true)),
+            ("200 OK", r#"{"accepted":false}"#, Some(false)),
+            ("200 OK", "{}", None),
+            ("404 Not Found", "{}", None),
+        ] {
+            let (addr, rx) = spawn_response_server(http_json_response(status, body));
+            let client =
+                TerminalDaemonClient::new(addr.to_string(), "secret").with_instance_id("desktop-a");
+            assert_eq!(client.shutdown_if_idle().ok(), expected);
+            let request = rx.recv().unwrap();
+            assert!(request.starts_with("POST /api/daemon/shutdown-if-idle HTTP/1.1"));
+            assert!(request.contains("Authorization: Bearer secret"));
+            assert!(request.contains("X-CC-Panes-Instance: desktop-a"));
+        }
     }
 
     #[test]

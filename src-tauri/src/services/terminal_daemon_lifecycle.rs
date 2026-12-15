@@ -160,12 +160,17 @@ fn pending_daemon_upgrade(
     daemon_binary: &Path,
     client: &TerminalDaemonClient,
     current_desktop_connected: bool,
-) -> Option<String> {
+) -> Option<(String, bool)> {
+    // Keep even the legacy status check after the potentially slow binary hash.
+    let installed_sha256 = binary_sha256(daemon_binary).ok()?;
     let status = client.status().ok()?;
+    let guarded = status
+        .capabilities
+        .iter()
+        .any(|cap| cap == TerminalDaemonClient::IDLE_SHUTDOWN_CAPABILITY);
     let attribution_drifted =
         cc_panes_core::utils::macos_privacy::responsibility_differs_from_self(status.pid);
     DAEMON_ATTRIBUTION_DRIFTED.store(attribution_drifted, Ordering::Relaxed);
-    let installed_sha256 = binary_sha256(daemon_binary).ok()?;
     let missing_host = needs_host_restart(
         !orchestrator_host_args().is_empty(),
         status.orchestrator.as_ref(),
@@ -187,6 +192,7 @@ fn pending_daemon_upgrade(
         status.desktop_client_count,
         current_desktop_connected,
     )
+    .map(|reason| (reason, guarded))
 }
 
 // An idle daemon launched in desktop mode has the same binary identity but
@@ -278,16 +284,22 @@ fn upgrade_if_idle_and_unshared(
     client: &TerminalDaemonClient,
     current_desktop_connected: bool,
 ) -> AppResult<Option<TerminalDaemonClient>> {
-    let Some(reason) = pending_daemon_upgrade(daemon_binary, client, current_desktop_connected)
+    let Some((reason, guarded)) =
+        pending_daemon_upgrade(daemon_binary, client, current_desktop_connected)
     else {
         return Ok(None);
     };
-    info!(reason = %reason, "terminal daemon upgrade pending; retiring idle daemon");
-    client.shutdown().map_err(|error| {
-        AppError::from(format!(
-            "graceful shutdown of old daemon failed; keeping it: {error}"
-        ))
-    })?;
+    if guarded {
+        if !client.shutdown_if_idle()? {
+            info!("terminal daemon became busy during upgrade; deferring replacement");
+            return Ok(None);
+        }
+    } else {
+        // Only pre-capability daemons use the old best-effort shutdown. A busy
+        // response, 404 or transport error above must never reach this path.
+        client.shutdown()?;
+    }
+    info!(reason = %reason, "terminal daemon accepted shutdown for replacement");
     if !wait_for_daemon_exit(client, Duration::from_secs(5)) {
         return Err(AppError::from(
             "old terminal daemon did not exit within timeout; replacement was not started",
