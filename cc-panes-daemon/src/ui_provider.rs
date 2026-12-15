@@ -174,7 +174,6 @@ pub struct UiCallRequest {
 
 struct Provider {
     conn_id: u64,
-    #[cfg(test)]
     instance_id: String,
     forwarding: bool,
     hello_seq: u64,
@@ -356,7 +355,6 @@ impl UiProviderRegistry {
             state.providers.retain(|p| p.conn_id != conn_id);
             state.providers.push(Provider {
                 conn_id,
-                #[cfg(test)]
                 instance_id: hello.instance_id.clone(),
                 forwarding,
                 hello_seq,
