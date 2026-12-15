@@ -1999,9 +1999,13 @@ async fn handle_control_ws(
                 // 本连接自己持有发送端，接收端不会先于循环关闭。已撤销 / 已过期的
                 // uiCall 在 next() 里被压下，不会写上线。
                 let Some(message) = message else { break };
-                if ws_tx.send(Message::Text(message.into())).await.is_err() {
+                let frame = axum::extract::ws::Utf8Bytes::from(message);
+                if ws_tx.send(Message::Text(frame.clone())).await.is_err() {
                     break;
                 }
+                orchestrator.notices.written(
+                    protocol_conn.conn_id, frame.as_str(), orchestrator.providers(),
+                );
             }
             message = ws_rx.next() => {
                 let Some(Ok(message)) = message else { break };

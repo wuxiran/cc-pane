@@ -435,6 +435,15 @@ impl UiProviderRegistry {
         sent
     }
 
+    /// Queue a tracked notice and return its exact recipient under the same
+    /// registry lock. A later primary change must not settle the wrong batch.
+    pub(crate) fn enqueue_notice(&self, frame: &ControlDownlink) -> Option<u64> {
+        let state = self.state.lock();
+        let provider = state.primary().filter(|provider| provider.host_events)?;
+        provider.queue.try_push(frame).ok()?;
+        Some(provider.conn_id)
+    }
+
     /// Never use a secondary desktop when the primary is old or failed to bind.
     /// A stream stays on its original provider until that connection is retired.
     pub fn primary_bridge(

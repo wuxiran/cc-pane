@@ -273,6 +273,7 @@ impl OrchestratorControl {
     pub fn connection_closed(&self, conn: &ControlConnection) {
         let primary = self.providers.is_primary(conn.conn_id);
         self.providers.unregister(conn.conn_id);
+        self.notices.disconnected(conn.conn_id, self.providers());
         self.host_link.connection_closed(conn.conn_id);
         if primary {
             self.replay_pending_launches();

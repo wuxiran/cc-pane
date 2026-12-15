@@ -380,6 +380,15 @@ impl WsEmitter {
         session_id: &str,
         exit_code: Option<i32>,
     ) {
+        if event == "waitingInput" {
+            if let Some(control) = self.exit_control.read().upgrade() {
+                if control.host_link().detail().host {
+                    control
+                        .notices
+                        .offline_waiting(control.providers(), session_id);
+                }
+            }
+        }
         self.publish_control(
             serde_json::json!({
                 "type": "notifier",

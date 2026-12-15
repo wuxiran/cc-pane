@@ -360,8 +360,8 @@ impl TerminalDaemonClient {
         &self,
         operation: super::web_companion::Operation,
     ) -> AppResult<super::web_companion::Reply> {
-        let body = serde_json::to_string(&operation)
-            .map_err(|error| AppError::from(error.to_string()))?;
+        let body =
+            serde_json::to_string(&operation).map_err(|error| AppError::from(error.to_string()))?;
         let response = self.request_with_timeout(
             "POST",
             super::web_companion::PATH,

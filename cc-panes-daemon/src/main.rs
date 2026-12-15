@@ -323,7 +323,12 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
 
     let web_owner = if host_launch.static_ineligibility().is_none() {
         args.runtime_dir.as_deref().map(|runtime| {
-            web_companion::install(&config, app_paths.clone(), settings_service.clone(), runtime)
+            web_companion::install(
+                &config,
+                app_paths.clone(),
+                settings_service.clone(),
+                runtime,
+            )
         })
     } else {
         None
