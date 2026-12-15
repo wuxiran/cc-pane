@@ -6,9 +6,13 @@
 //! （`policy::DaemonSurfacePolicy`）取代：两个错误码现在用 crate 的常量，与桌面共用。
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
+use parking_lot::Mutex;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -47,9 +51,52 @@ pub fn bind(host: &str, port: u16) -> Result<tokio::net::TcpListener, String> {
         .map_err(|error| format!("cannot register orchestrator listener: {error}"))
 }
 
+/// accept 与各连接都跑在任期 runtime 上。supervisor 必须能在所有 worker 都被同步读
+/// 占住时收回端口，不依赖 accept 任务被调度。锁只跨一次非阻塞 poll，不跨 await。
+#[derive(Clone)]
+struct TermListener(Arc<Mutex<Option<TcpListener>>>);
+
+impl axum::serve::Listener for TermListener {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        loop {
+            let result = std::future::poll_fn(|cx| match self.0.lock().as_ref() {
+                Some(listener) => listener.poll_accept(cx),
+                // stop 同时触发 graceful shutdown，axum 会取消这个 accept。
+                None => Poll::Pending,
+            })
+            .await;
+            match result {
+                Ok(connection) => return connection,
+                Err(error) => {
+                    use std::io::ErrorKind::*;
+                    if !matches!(
+                        error.kind(),
+                        ConnectionRefused | ConnectionAborted | ConnectionReset
+                    ) {
+                        warn!(%error, "[orchestrator-host] accept failed; retrying");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0
+            .lock()
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotConnected)?
+            .local_addr()
+    }
+}
+
 /// 正在 serve 的编排监听。
 pub struct ServeHandle {
-    stop: Option<oneshot::Sender<()>>,
+    listener: TermListener,
+    stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
 
@@ -63,8 +110,10 @@ impl ServeHandle {
     ) -> std::io::Result<Self> {
         let port = listener.local_addr()?.port();
         let (stop, stop_rx) = oneshot::channel::<()>();
+        let listener = TermListener(Arc::new(Mutex::new(Some(listener))));
+        let accepting = listener.clone();
         let task = runtime.spawn(async move {
-            let result = axum::serve(listener, router)
+            let result = axum::serve(accepting, router)
                 .with_graceful_shutdown(async move {
                     let _ = stop_rx.await;
                 })
@@ -75,7 +124,8 @@ impl ServeHandle {
         });
         info!(port, "[orchestrator-host] orchestrator listener serving");
         Ok(Self {
-            stop: Some(stop),
+            listener,
+            stop,
             task,
         })
     }
@@ -85,19 +135,17 @@ impl ServeHandle {
         self.task.is_finished()
     }
 
-    /// axum graceful 关闭，最多等 `deadline`，超时 abort。返回时监听 socket 一定已关闭
-    /// （任务已结束），下一个宿主可以立即绑定同一端口。
+    /// 先释放监听 socket，再给 axum 一段优雅关闭时间。超时后不等 abort 完成，
+    /// 卡住的 worker 由 TermSurface 统一限时等待。
     pub async fn stop(mut self, deadline: Duration) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.listener.0.lock().take();
+        let _ = self.stop.send(());
         if tokio::time::timeout(deadline, &mut self.task)
             .await
             .is_err()
         {
             warn!("[orchestrator-host] listener did not stop gracefully in time; aborting");
             self.task.abort();
-            let _ = (&mut self.task).await;
         }
     }
 }

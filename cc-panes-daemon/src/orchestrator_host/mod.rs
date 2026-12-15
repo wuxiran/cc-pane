@@ -152,6 +152,9 @@ pub struct HostTimings {
     pub heartbeat: Duration,
     /// 交接请求的保持期：期间不再申请，留给请求方去拿租约。
     pub handover_hold: Duration,
+    /// 任期 runtime 关掉之后，等还在跑的阻塞工作结束的上限；过了就当卡住，本进程不再当
+    /// 宿主（`surface::TERM_WORK_DEADLINE`，§8.4d）。
+    pub term_work_deadline: Duration,
 }
 
 impl HostTimings {
@@ -166,6 +169,7 @@ impl HostTimings {
             release_wait: Duration::from_secs(7),
             heartbeat: cc_panes_core::models::orchestration_lease::LEASE_HEARTBEAT_INTERVAL,
             handover_hold: Duration::from_secs(30),
+            term_work_deadline: surface::TERM_WORK_DEADLINE,
         }
     }
 }
@@ -192,11 +196,17 @@ pub struct HostContext {
     pub seed: Arc<HostSeed>,
 }
 
+#[cfg(test)]
+type ServingHook = Arc<dyn Fn(&tokio::runtime::Handle) + Send + Sync>;
+
 /// 任期里两个容易漏核对的窗口：端口绑上之后、发布 manifest 之前；发布之后、开门之前。
 #[derive(Default, Clone)]
 pub struct TermHooks {
     pub after_bind: Option<Arc<dyn Fn() + Send + Sync>>,
     pub after_publish: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 开始 serve 之后，拿到本任期 runtime 的句柄（测试在上面放一个卡住的阻塞读）。
+    #[cfg(test)]
+    pub while_serving: Option<ServingHook>,
 }
 
 /// 生产用的开关来源：最多每 2 秒重读一次 config.toml，再套环境变量覆盖。重读失败时

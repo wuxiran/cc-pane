@@ -43,6 +43,7 @@ pub(super) fn test_timings() -> HostTimings {
         release_wait: Duration::from_secs(5),
         heartbeat: Duration::from_millis(100),
         handover_hold: Duration::from_millis(300),
+        term_work_deadline: Duration::from_secs(5),
     }
 }
 
@@ -1358,4 +1359,195 @@ async fn a_failed_renewal_ends_the_term_without_waiting_for_a_poll() {
     assert_eq!(snapshot.terms[0].ending, TermEnding::LeaseLost);
     assert!(port_is_free(port));
     stop(running).await;
+}
+
+// ---------------------------------------------------------------------------
+// 任期工作卡住（§8.4d，Codex S8b-1 第二轮）
+// ---------------------------------------------------------------------------
+
+/// 任期里一个永远不结束的阻塞读：交接时心跳停了、manifest 退役了，租约**没有**被释放
+/// （既不 clean 也不 unclean，留给 TTL），本进程不再参选，状态报 wedged。
+#[tokio::test]
+async fn a_stuck_term_leaves_the_lease_to_expire_and_never_hosts_again() {
+    let env = Env::new();
+    let (release, barrier) = std::sync::mpsc::channel::<()>();
+    let barrier = Arc::new(parking_lot::Mutex::new(Some(barrier)));
+    let (began_tx, began_rx) = std::sync::mpsc::channel::<()>();
+    let began_tx = Arc::new(parking_lot::Mutex::new(Some(began_tx)));
+    let hooks = TermHooks {
+        while_serving: Some(Arc::new(move |handle: &tokio::runtime::Handle| {
+            let (Some(barrier), Some(began)) = (barrier.lock().take(), began_tx.lock().take())
+            else {
+                return;
+            };
+            drop(handle.spawn_blocking(move || {
+                let _ = began.send(());
+                let _ = barrier.recv();
+            }));
+        })),
+        ..TermHooks::default()
+    };
+    let timings = HostTimings {
+        term_work_deadline: Duration::from_millis(300),
+        ..test_timings()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        timings,
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    wait_hosting(&mut running.status).await;
+    began_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the stuck read is running");
+    running.control.host_link().request_handover();
+    let snapshot = until(&mut running.status, "wedged", |s| {
+        s.phase == HostPhase::Wedged
+    })
+    .await;
+    assert_eq!(snapshot.terms.len(), 1);
+    assert_eq!(snapshot.terms[0].release, Release::Abandoned);
+    assert!(!snapshot.terms[0].drained);
+    assert_eq!(
+        env.manifest().expect("manifest")["lifecycle"],
+        "stopped",
+        "the manifest is retired right away"
+    );
+    assert!(port_is_free(env.port));
+    // 租约：还是本进程的（没释放），不是 clean；心跳停了（几个周期都不再更新）。
+    let held = env.lease_row();
+    assert!(
+        held.owner_id
+            .as_deref()
+            .is_some_and(|owner| owner.starts_with("daemon-")),
+        "{held:?}"
+    );
+    assert!(!held.released_clean, "never released as clean");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        env.lease_row().heartbeat_at,
+        held.heartbeat_at,
+        "the heartbeat has stopped"
+    );
+    // 交接保持期过了仍然不当宿主。下方饱和测试另验 TTL 接管和再次空出的租约。
+    never_hosts_within(&mut running.status, Duration::from_millis(600)).await;
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+    assert_eq!(running.status.borrow().terms.len(), 1);
+    drop(release);
+    // 关停照常结束 supervisor；状态保持 wedged（不是 stopped）。
+    running.shutdown.send(true).expect("supervisor alive");
+    tokio::time::timeout(WAIT, running.task)
+        .await
+        .expect("supervisor stops in time")
+        .expect("supervisor task");
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+}
+
+/// 快路径不变：正常交接时拆除立刻完成，租约 clean 释放，接着还能再当宿主。
+#[tokio::test]
+async fn a_normal_handover_still_releases_clean_and_hosts_again() {
+    let env = Env::new();
+    let mut running = spawn(&env);
+    let (epoch, _) = wait_hosting(&mut running.status).await;
+    let started = std::time::Instant::now();
+    running.control.host_link().request_handover();
+    let snapshot = until(&mut running.status, "yielded", |s| s.terms.len() == 1).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "teardown did not wait for anything: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(snapshot.terms[0].release, Release::Clean);
+    let (next, _) = wait_hosting(&mut running.status).await;
+    assert_eq!(next, epoch + 1);
+    stop(running).await;
+}
+
+/// 同步读会直接卡住 worker（不同于 spawn_blocking）。即使 axum 的 accept 任务连
+/// abort 都处理不了，supervisor 也必须能撤下监听、停续约并交给下一任。
+#[tokio::test]
+async fn saturated_term_workers_cannot_keep_the_port_or_renew_the_lease() {
+    let env = Env::new();
+    let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = Arc::new(Mutex::new(blocked));
+    let hooks = TermHooks {
+        while_serving: Some(Arc::new(move |handle| {
+            for _ in 0..2 {
+                let started = started.clone();
+                let blocked = blocked.clone();
+                drop(handle.spawn(async move {
+                    let _ = started.send(());
+                    let _ = blocked.lock().recv_timeout(Duration::from_secs(20));
+                }));
+            }
+        })),
+        ..TermHooks::default()
+    };
+    let mut running = spawn_hooked(
+        &env,
+        OrchestratorHostMode::Auto,
+        HostTimings {
+            listener_stop: Duration::from_millis(100),
+            // 首次续约晚于停监听，且拆除期间足够容纳多次错误的续约。
+            heartbeat: Duration::from_millis(500),
+            term_work_deadline: Duration::from_millis(200),
+            ..test_timings()
+        },
+        Arc::new(OrchestratorControl::default()),
+        hooks,
+    );
+    let (epoch, _) = wait_hosting(&mut running.status).await;
+    for _ in 0..2 {
+        tokio::time::timeout(WAIT, ready.recv())
+            .await
+            .expect("worker scheduled")
+            .expect("worker started");
+    }
+    running.control.host_link().request_handover();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while env.manifest().expect("manifest")["lifecycle"] != "stopped" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("manifest retired before waiting for term threads");
+    let rebound = std::net::TcpListener::bind(("127.0.0.1", env.port)).expect("listener released");
+    let last = env.lease_row();
+    let desktop = env.desktop_lease("app-successor");
+    assert!(matches!(
+        desktop.acquire().unwrap(),
+        AcquireOutcome::HeldByOther(_)
+    ));
+    let snapshot = until(&mut running.status, "wedged", |s| {
+        s.phase == HostPhase::Wedged && !s.terms.is_empty()
+    })
+    .await;
+    assert!(!snapshot.eligible);
+    assert!(!running.control.host_link().detail().eligible);
+    assert_eq!(snapshot.terms[0].release, Release::Abandoned);
+    assert_eq!(env.lease_row(), last, "no renewal during teardown");
+    // 只回拨临时库的心跳时间，让桌面走真实的 TTL 接管逻辑。
+    env.desktop_db.connection().unwrap().execute(
+        "UPDATE orchestration_leases SET heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') WHERE name = 'orchestration'",
+        [],
+    ).unwrap();
+    let AcquireOutcome::Acquired(grant) = desktop.acquire().unwrap() else {
+        panic!("an expired term must yield to the desktop");
+    };
+    assert_eq!(grant.fence.epoch, epoch + 1);
+    assert!(grant.took_over_expired);
+    assert!(!grant.allows_exclusive_startup());
+    drop(rebound);
+    assert!(desktop.release_fence(&grant.fence, true).unwrap());
+    drop(release);
+    never_hosts_within(&mut running.status, Duration::from_millis(500)).await;
+    assert_eq!(running.status.borrow().phase, HostPhase::Wedged);
+    running.shutdown.send(true).expect("supervisor alive");
+    tokio::time::timeout(WAIT, running.task)
+        .await
+        .expect("shutdown")
+        .expect("supervisor");
 }

@@ -35,7 +35,7 @@ use super::supervisor::{HostPhase, Release, TermEnding};
 use super::supervisor_tests::{
     port_is_free, spawn, spawn_with, steal, stop, test_timings, until, wait_hosting, Env,
 };
-use super::surface::{HostSeed, TermIdentity, TermSurface, LOST_TERM_DRAIN};
+use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -726,10 +726,55 @@ async fn term_shutdown_waits_for_running_blocking_work() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let started = std::time::Instant::now();
-    surface.shutdown(Duration::from_millis(50)).await;
+    let teardown = surface.shutdown(Duration::from_millis(50), WAIT).await;
+    assert_eq!(teardown, TermTeardown::Finished);
     assert!(
         finished.load(Ordering::SeqCst),
         "shutdown returned after {:?} while term work was still running",
         started.elapsed()
     );
+}
+
+/// 卡住的阻塞读（一道永远不放行的闸）：等到 `work_deadline` 就回 `Stuck`，不无限等下去
+/// （Codex S8b-1 第二轮）。测试结束时才放行，好让线程退出。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_blocking_read_is_reported_at_the_deadline() {
+    let env = Env::new();
+    let (seed, _) = test_seed(env.data_dir());
+    let db = super::db::HostDb::open(&env.db_path).expect("follower");
+    let surface = TermSurface::build(
+        &seed,
+        &db,
+        super::gate::InflightGate::new(),
+        TermIdentity {
+            token: "t".to_string(),
+            bridge_token: "b".to_string(),
+            started_at: 1,
+        },
+    )
+    .expect("surface");
+    let (release, barrier) = std::sync::mpsc::channel::<()>();
+    let (began_tx, began_rx) = std::sync::mpsc::channel::<()>();
+    drop(surface.handle().spawn_blocking(move || {
+        let _ = began_tx.send(());
+        let _ = barrier.recv();
+    }));
+    began_rx.recv_timeout(WAIT).expect("the stuck read starts");
+    let started = std::time::Instant::now();
+    let teardown = tokio::time::timeout(
+        Duration::from_secs(5),
+        surface.shutdown(Duration::from_millis(50), Duration::from_millis(300)),
+    )
+    .await
+    .expect("teardown gives up at the deadline instead of waiting forever");
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(teardown, TermTeardown::Stuck { live_threads } if live_threads >= 1),
+        "{teardown:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the wait is bounded: {elapsed:?}"
+    );
+    drop(release);
 }

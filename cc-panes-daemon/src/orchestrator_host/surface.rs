@@ -60,6 +60,11 @@ use super::policy::{DaemonSurfacePolicy, GateAdmission};
 /// 任期 runtime 的拆除上限（同桌面 auto 任期的 `LOST_TERM_DRAIN`）。
 pub const LOST_TERM_DRAIN: Duration = Duration::from_secs(2);
 
+/// 任期 runtime 关掉之后，最多再等多久让还在跑的阻塞工作结束（Codex S8b-1 第二轮）。daemon
+/// 上开放的阻塞工作正常是毫秒级；10 秒内没结束就当它卡住了（FIFO、挂住的网络盘、不带超时的
+/// `wsl.exe`），本进程不再当宿主。加上 `LOST_TERM_DRAIN`，拆除最多 12 秒，小于租约 TTL（30 秒）。
+pub const TERM_WORK_DEADLINE: Duration = Duration::from_secs(10);
+
 /// 「跟随磁盘」的配置服务多久看一次文件（同 `LaunchProfileService` 的节流）。
 const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -100,7 +105,7 @@ const LINGERING_THREAD_REPORT: Duration = Duration::from_secs(5);
 pub struct TermSurface {
     runtime: Option<Runtime>,
     /// 本任期 runtime 当前活着的线程数：worker 与阻塞池（`spawn_blocking`）都算，
-    /// `on_thread_start` / `on_thread_stop` 维护。拆除要等它归零（见 [`Self::shutdown`]）。
+    /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
     live_threads: Arc<AtomicUsize>,
     router: Router,
     /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
@@ -172,47 +177,62 @@ impl TermSurface {
         &self.state
     }
 
-    /// 关掉本任期 runtime，并且**等本任期的线程全部退出才返回**（Codex S8b-1 第一轮第 1 条）。
+    /// 关掉本任期 runtime，再**有上限地**等本任期的线程全部退出（Codex S8b-1 第一、二轮）。
     ///
     /// - 异步任务（一直开着的 MCP 流、长轮询）：最多等 `bound`，之后在下一个 await 点丢掉。
-    /// - 已经在跑的阻塞工作（`spawn_blocking` 里的 follower 读、调用计数写、终端后端调用，
-    ///   以及 worker 线程上正在执行的同步代码）取消不了：`shutdown_timeout` 到点就返回、线程
-    ///   还在跑。这里接着等 `live_threads` 归零，所以调用方（supervisor）在本任期的工作全部
-    ///   结束之前不会退役 manifest、不会释放租约，下一个任期也不会在这份库上开始。还没开始
-    ///   跑的阻塞任务随 runtime 丢掉，不会再碰库。
-    /// - 不设上限：daemon 上开放的阻塞工作都是进程内的短操作（能跑 90 s 的 `gh` 子进程不开放，
-    ///   见 `policy::GITHUB_READ_TOOLS`）；每 [`LINGERING_THREAD_REPORT`] 记一条 warn。
+    /// - 已经在跑的阻塞工作（`spawn_blocking` 里的 follower 读、调用计数写、扫目录、WSL 子
+    ///   进程，以及 worker 线程上正在执行的同步代码）取消不了：`shutdown_timeout` 到点就返回、
+    ///   线程还在跑。接着等 `live_threads` 归零，最多到 `work_deadline`。还没开始跑的阻塞任务
+    ///   随 runtime 丢掉，不会再碰库。
+    /// - 到点还有线程活着：回 [`TermTeardown::Stuck`]。调用方（supervisor）据此**不**释放租约、
+    ///   本进程永不再当宿主（见 `Supervisor::wedge`）；阻塞解除后线程可自行退出。
     ///
     /// 在阻塞线程上做（runtime 不能在异步上下文里阻塞关闭）。
-    pub async fn shutdown(mut self, bound: Duration) {
+    pub async fn shutdown(mut self, bound: Duration, work_deadline: Duration) -> TermTeardown {
         let Some(runtime) = self.runtime.take() else {
-            return;
+            return TermTeardown::Finished;
         };
         let live_threads = self.live_threads.clone();
         let started = std::time::Instant::now();
-        if let Err(error) = tokio::task::spawn_blocking(move || {
+        let teardown = tokio::task::spawn_blocking(move || {
             runtime.shutdown_timeout(bound);
-            wait_for_term_threads(&live_threads);
+            wait_for_term_threads(&live_threads, work_deadline)
         })
         .await
-        {
+        .unwrap_or_else(|error| {
             warn!(%error, "[orchestrator-term] term runtime shutdown task failed");
-        }
+            // 不知道线程还在不在：按卡住处理（失败安全）。
+            TermTeardown::Stuck { live_threads: 0 }
+        });
         info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
+            ?teardown,
             "[orchestrator-term] term surface shut down"
         );
+        teardown
     }
 }
 
-/// 阻塞等本任期 runtime 的线程数归零（runtime 已经关了，不会再起新线程）。
-fn wait_for_term_threads(live_threads: &AtomicUsize) {
+/// 任期工具面拆除的结局。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermTeardown {
+    /// 本任期 runtime 的线程全部退出了。
+    Finished,
+    /// 到 `work_deadline` 还有线程在跑（取消不了的阻塞工作）。
+    Stuck { live_threads: usize },
+}
+
+/// 阻塞等本任期 runtime 的线程数归零（runtime 已经关了，不会再起新线程），最多到 `deadline`。
+fn wait_for_term_threads(live_threads: &AtomicUsize, deadline: Duration) -> TermTeardown {
     let waiting = std::time::Instant::now();
     let mut next_report = LINGERING_THREAD_REPORT;
     loop {
         let live = live_threads.load(Ordering::SeqCst);
         if live == 0 {
-            return;
+            return TermTeardown::Finished;
+        }
+        if waiting.elapsed() >= deadline {
+            return TermTeardown::Stuck { live_threads: live };
         }
         if waiting.elapsed() >= next_report {
             warn!(
