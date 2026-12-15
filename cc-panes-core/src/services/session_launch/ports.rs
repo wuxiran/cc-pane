@@ -45,6 +45,18 @@ pub trait LaunchSessionBackend: LaunchHistoryBackfill {
     /// （daemon 掉线重连后会换成新后端）。
     fn backend(&self) -> Arc<dyn TerminalBackend>;
 
+    /// Additional host authority for unattended queue decisions. The desktop
+    /// already checks its TerminalBackend write claim. The daemon must also
+    /// check its orchestration term and the control connection's session claim.
+    /// The caller runs this on a blocking thread.
+    fn may_authorize_unattended(
+        &self,
+        _session_id: &str,
+        _lease: Option<&crate::repository::LeaseRepository>,
+    ) -> bool {
+        true
+    }
+
     /// 决定多行 prompt 能否等终端就绪后粘贴（只有进程内后端读得到 paste-ready）。
     fn backend_kind(&self) -> TerminalBackendKind;
 
