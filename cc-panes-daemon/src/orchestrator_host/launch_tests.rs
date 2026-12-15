@@ -103,7 +103,6 @@ fn launches_and_drives_a_workflow_without_a_desktop() {
 #[cfg(unix)]
 async fn run_isolated(cli: String) {
     use cc_panes_core::models::settings::CliLauncherOverride;
-    use cc_panes_core::models::task_binding::{TaskBindingStatus, UpdateTaskBindingRequest};
     use cc_panes_core::models::workflow::{WorkflowStatus, WorkflowTaskStatus};
     use cc_panes_core::repository::{HistoryRepository, ProjectRepository};
     use cc_panes_core::services::{live_resume_session, LaunchHistoryService, ProjectService};
@@ -207,17 +206,15 @@ async fn run_isolated(cli: String) {
         TaskBindingService::new(Arc::new(TaskBindingRepository::new(env.desktop_db.clone())));
     let child_session = bindings.get(&child).unwrap().unwrap().session_id.unwrap();
     assert!(running.control.outbox().contains(&child_session));
-    bindings
-        .update(
-            &child,
-            UpdateTaskBindingRequest {
-                status: Some(TaskBindingStatus::Completed),
-                completion_summary: Some("done".into()),
-                ..Default::default()
-            },
+    // Report through the worker's real MCP route. A separate writer plus an
+    // explicit wake would hide a missing host-side observer or a stale fence.
+    let (failed, text) = core
+        .call(
+            "update_task_binding",
+            json!({"id":child,"status":"completed","completionSummary":"done"}),
         )
-        .unwrap();
-    workflows.wake(id);
+        .await;
+    assert!(!failed && !text.starts_with("错误"), "{text}");
     tokio::time::timeout(WAIT, async {
         while current().status != WorkflowStatus::Done {
             tokio::time::sleep(Duration::from_millis(10)).await;
