@@ -5,10 +5,12 @@ use cc_panes_api::control::{
     CONTROL_PROTOCOL_VERSION, ORCHESTRATOR_PROTOCOL_VERSION,
 };
 use cc_panes_core::{
-    models::settings::CliLauncherOverride,
+    models::{settings::CliLauncherOverride, DeviceAddRequest, DeviceConnection},
     repository::{Database, HostPlatform, ProjectRepository},
     services::{
-        DeviceTokenService, ProjectService, SettingsService, TerminalDaemonClient,
+        remote_terminal::RemoteSessionRouter, DeviceService, DeviceTokenService,
+        MemoryDeviceTokenStore, ProjectService, SettingsService, SshConnectionService,
+        SshCredentialService, SshMachineService, TerminalBackend, TerminalDaemonClient,
         TerminalDaemonManifest, WorkspaceService,
     },
     utils::orchestrator_manifest::read_active_endpoint,
@@ -346,6 +348,37 @@ fn snapshot(client: &TerminalDaemonClient) -> OrchestratorSnapshot {
     serde_json::from_value(client.orchestrator_snapshot().unwrap().unwrap()).unwrap()
 }
 
+// Use the same device adapter as the Mac UI with an in-memory token store.
+// No credentials, tunnels or device records from the user's machine.
+fn paired_client(dir: &Path, port: u16, token: &str) -> (RemoteSessionRouter, String) {
+    let credentials = Arc::new(SshCredentialService::new_memory());
+    let devices = Arc::new(DeviceService::new(
+        dir.join("devices.json"),
+        Arc::new(MemoryDeviceTokenStore::default()),
+        Arc::new(SshMachineService::new(
+            dir.join("ssh.json"),
+            credentials.clone(),
+        )),
+        Arc::new(SshConnectionService::new(
+            credentials,
+            dir.join("known-hosts"),
+        )),
+    ));
+    let device = devices
+        .add(DeviceAddRequest {
+            name: "fixture host".into(),
+            connection: DeviceConnection::Direct {
+                base_url: format!("http://127.0.0.1:{port}"),
+            },
+            token: Some(token.to_owned()),
+        })
+        .unwrap();
+    (
+        RemoteSessionRouter::new(dir.join("routes.json"), devices),
+        device.id,
+    )
+}
+
 fn receive_exit(listener: &TcpListener) -> String {
     use std::io::{BufRead, BufReader};
     let mut stream = wait("offline IM webhook", || listener.accept().ok()).0;
@@ -418,6 +451,10 @@ async fn paired_web_without_desktop() {
     assert!(client.claim_session(&old, None).unwrap());
     disconnected(&client, ws);
     assert_eq!(web_pid(&client, web_port), pid);
+    let peer = tempfile::tempdir().unwrap();
+    let (router, device) = paired_client(peer.path(), web_port, mac.1);
+    let backend = router.device_backend(&device);
+    assert!(mac.json("/api/device/info", None).is_object());
     let workspaces = mac.json("/api/workspaces", None);
     assert!(workspaces
         .as_array()
@@ -430,12 +467,14 @@ async fn paired_web_without_desktop() {
         .unwrap()
         .iter()
         .any(|v| v["sessionId"] == old));
-    let adopt = || {
-        mac.json(&format!("/api/sessions/{old}/adopt"), Some(json!({})))
-            .as_bool()
-            .expect("ordinary adoption must return a boolean")
+    assert!(backend.get_session_status(&old).unwrap().is_some());
+    let adopt = || match router.attach_session(&old, &device) {
+        Ok(()) => true,
+        Err(err) if err.code() == Some("SESSION_CLAIMED") => false,
+        Err(err) => panic!("device attach failed: {err}"),
     };
     assert!(!adopt(), "must respect the outstanding desktop lease");
+    assert!(router.device_of(&old).is_none());
     assert_eq!(
         client.list_session_claims().unwrap()[&old],
         client.instance_id()
@@ -454,10 +493,11 @@ async fn paired_web_without_desktop() {
     .await
     .expect("ordinary adoption after desktop lease expiry");
     println!("Ordinary adoption succeeded after {:?}", started.elapsed());
-    let remote = mac.json("/api/sessions", Some(launch))["sessionId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let remote = backend
+        .create_session(serde_json::from_value(launch).unwrap())
+        .unwrap();
+    assert_eq!(router.device_of(&old).as_ref(), Some(&device));
+    router.register(&remote, &device);
     assert_ne!(old, remote);
     let claims = client.list_session_claims().unwrap();
     assert_ne!(claims[&old], client.instance_id());
@@ -468,10 +508,38 @@ async fn paired_web_without_desktop() {
                 .to_string()
         };
         wait("mock CLI", || output().contains("MOCK-READY").then_some(()));
-        mac.json(
-            &format!("/api/sessions/{sid}/write"),
-            Some(json!({"data":"PING\r"})),
-        );
+        let url = backend.event_stream_url(sid).expect("device stream");
+        let (mut output_ws, _) = connect_async(url).await.expect("paired WS handshake");
+        // The Web-to-daemon subscription may still be opening when the first
+        // client handshake completes. Only repeat the fixture's inert ping.
+        tokio::time::timeout(WAIT, async {
+            let mut data = String::new();
+            let mut ping = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    _ = ping.tick() => backend.write(sid, "PING\r").unwrap(),
+                    message = output_ws.next() => {
+                        let msg = message.expect("open device stream").expect("stream frame");
+                        if let Message::Text(text) = msg {
+                            let event: Value = serde_json::from_str(&text).unwrap();
+                            if event["type"] == "output" {
+                                data.push_str(event["data"].as_str().unwrap());
+                                if data.contains("MOCK-RECEIVED") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("live terminal output on paired WS");
+        output_ws.close(None).await.unwrap();
+        assert!(backend
+            .get_session_recovery_snapshot(sid)
+            .unwrap()
+            .is_some());
         wait("paired PTY echo", || {
             output().contains("MOCK-RECEIVED").then_some(())
         });
@@ -535,6 +603,7 @@ async fn paired_web_without_desktop() {
     assert_eq!(web_pid(&client, web_port), pid);
     assert_eq!(tokens.revoke("fixture Mac").unwrap(), 1);
     assert_eq!(mac.request("/api/workspaces", None, "").0, 401);
+    assert!(backend.get_session_status(&old).is_err());
     assert_eq!(mac.request("/api/sessions", Some(json!({})), "").0, 401);
     for session in client.list_sessions().unwrap() {
         client.kill_session(&session.session_id).unwrap();
