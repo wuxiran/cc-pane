@@ -1,7 +1,22 @@
 /** Orchestrator（HTTP+MCP server）绑定模式 */
 export type OrchestratorBindMode = "auto" | "loopback" | "all";
 
+/** Saved opt-ins. An omitted field is off. Runtime overrides stay in the host. */
+export interface OrchestratorBackgroundSettings {
+  acp?: boolean;
+  bots?: boolean;
+  automations?: boolean;
+  im?: boolean;
+  sharedMcp?: boolean;
+  heavyJobs?: boolean;
+  loginStartup?: boolean;
+  meshDiscovery?: boolean;
+  remoteApproval?: boolean;
+  preparedEngines?: boolean;
+}
+
 export interface OrchestratorSettings {
+  background?: OrchestratorBackgroundSettings;
   host?: "desktop" | "auto";
   bindMode: OrchestratorBindMode;
   /** 允许 agent 创建、绑定或显式启动带危险权限参数的 YOLO profile */

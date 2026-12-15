@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { createSettingsDraft, resetSettingsSection } from "./settingsDraft";
+import { applySettingsEdits, collectSettingsEdits } from "./settingsEdits";
 
 // Match the settings store unit tests: draft reset needs defaults, not live services.
 vi.mock("@/services", () => ({ settingsService: {} }));
@@ -17,6 +18,22 @@ function fixture() {
 }
 
 describe("settings section reset ownership", () => {
+  it("merges the first background opt-in with newer settings and resets all opt-ins", () => {
+    const legacy = structuredClone(useSettingsStore.getState().getDefaults());
+    delete legacy.orchestrator.background;
+    const before = createSettingsDraft(legacy);
+    const edited = structuredClone(before);
+    edited.orchestrator.background = { acp: true };
+    const edits = collectSettingsEdits(before, edited, 1);
+    expect(edits).toEqual([{ path: ["orchestrator", "background", "acp"], value: true, revision: 1 }]);
+    const latest = createSettingsDraft(legacy);
+    latest.orchestrator.background = { sharedMcp: true };
+    const saved = applySettingsEdits(latest, edits);
+    expect(saved.orchestrator.background).toEqual({ acp: true, sharedMcp: true });
+    expect(resetSettingsSection(saved, before, "web-access").orchestrator.background).toEqual({});
+    expect(legacy.orchestrator.background).toBeUndefined();
+  });
+
   it("resets both performance-backed and terminal-backed performance controls", () => {
     const { defaults, draft } = fixture();
     const next = resetSettingsSection(draft, defaults, "performance");
