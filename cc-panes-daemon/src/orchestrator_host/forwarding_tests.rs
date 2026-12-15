@@ -290,3 +290,46 @@ async fn rest_ccchan_say_checks_auth_and_forwards_normalized_args_to_the_primary
     drop(desktop);
     stop(running).await;
 }
+
+/// 用户在桌面接单之前取消 MCP 请求。保留原 POST 连接，避免把断线导致的
+/// future drop 当成 notifications/cancelled 已经生效。
+#[tokio::test]
+async fn mcp_cancellation_withdraws_the_call_before_a_late_accept() {
+    let env = Env::new();
+    let (running, port, token) = host(&env).await;
+    let mut desktop = Desktop::connect(&running.control, true).await;
+    let mcp = Mcp::open(port, "/mcp", &token).await;
+    let request_id = 41;
+    let rpc = json!({
+        "jsonrpc":"2.0", "id":request_id, "method":"tools/call",
+        "params":{"name":"ccchan_say", "arguments":{"text":"cancel before accept"}}
+    });
+    let cancel = json!({
+        "jsonrpc":"2.0", "method":"notifications/cancelled",
+        "params":{"requestId":request_id,"reason":"user cancelled"}
+    });
+    let (response, ()) = tokio::join!(mcp.post(&rpc), async {
+        let ControlDownlink::UiCall(call) = desktop.next().await else {
+            panic!("expected uiCall");
+        };
+        assert_eq!(call.tool, "ccchan_say");
+        let ack = mcp.post(&cancel).await;
+        assert_eq!(ack.status, 202, "{}", ack.body);
+        let ControlDownlink::UiCancel(withdrawn) = desktop.next().await else {
+            panic!("expected uiCancel before uiGo");
+        };
+        assert_eq!(withdrawn.call_id, call.call_id);
+        assert_eq!(
+            withdrawn.reason,
+            cc_panes_api::control::UiCancelReason::ClientCancelled
+        );
+        desktop.send(ControlUplink::UiAccept(UiAccept {
+            call_id: call.call_id,
+        }));
+        desktop.assert_idle();
+    });
+    // rmcp 收到取消后会摘掉该请求的 SSE 路由，原 POST 不保证再有 JSON-RPC 响应体。
+    assert_eq!(response.status, 200);
+    drop(desktop);
+    stop(running).await;
+}
