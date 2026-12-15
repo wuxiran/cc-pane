@@ -83,6 +83,7 @@ pub async fn finish_cli_turn_checkpoint(
 
 #[tauri::command]
 pub async fn restore_turn_checkpoint(
+    app: tauri::AppHandle,
     service: State<'_, Arc<TurnCheckpointService>>,
     chats: State<'_, Arc<crate::services::AcpChatService>>,
     terminals: State<'_, Arc<TerminalBackendState>>,
@@ -93,9 +94,10 @@ pub async fn restore_turn_checkpoint(
     let probe = service.inner().clone();
     let probe_id = id.clone();
     let review = run_checkpoint_job(move || probe.review(&probe_id)).await?;
-    if chats
-        .has_background_tools_in(std::path::Path::new(&review.record.cwd))
-        .await
+    if super::acp_chat_commands::daemon::active_in(&app, &review.record.cwd).await?
+        || chats
+            .has_background_tools_in(std::path::Path::new(&review.record.cwd))
+            .await
     {
         return Err(AppError::coded(
             "CHECKPOINT_BACKGROUND_TOOLS",

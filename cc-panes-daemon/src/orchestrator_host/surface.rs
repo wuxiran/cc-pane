@@ -180,6 +180,9 @@ impl TermSurface {
                 if let Some(scheduler) = &automations {
                     bridge.automations = scheduler.routes(&state, bridge.automations);
                 }
+                if let Some(service) = seed.acp_service() {
+                    bridge.acp = super::acp::router(seed, &state, service, bridge.acp);
+                }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
                     automations,

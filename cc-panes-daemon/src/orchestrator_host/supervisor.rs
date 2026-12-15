@@ -537,6 +537,9 @@ impl Supervisor {
             value[cc_panes_core::services::automation_service::AUTOMATION_HOST_FIELD] =
                 serde_json::json!("daemon");
         }
+        if self.ctx.seed.acp_enabled {
+            value["daemonAcp"] = true.into();
+        }
         let publish_dir = data_dir.clone();
         let published =
             blocking(move || manifest::publish(&publish_dir, value).map_err(|e| e.to_string()))

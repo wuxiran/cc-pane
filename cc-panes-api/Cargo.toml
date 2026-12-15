@@ -8,7 +8,10 @@ edition = "2021"
 
 [dependencies]
 cc-panes-core = { path = "../cc-panes-core" }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 serde = { version = "1", features = ["derive"] }

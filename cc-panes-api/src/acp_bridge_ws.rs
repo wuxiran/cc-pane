@@ -10,10 +10,10 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::services::acp_chat_service::event_log::{
+use cc_panes_core::services::acp_chat_service::event_log::{
     AcpEventHub, LoggedEvent, ReplayPlan, Subscription,
 };
-use crate::services::AcpChatService;
+use cc_panes_core::services::AcpChatService;
 
 /// 事件来源：生产用 `AcpChatService`，测试直接用 `AcpEventHub`。
 pub trait AcpEventSource: Send + Sync {

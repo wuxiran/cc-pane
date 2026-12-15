@@ -17,6 +17,7 @@
 //! 才以 clean 释放（否则会把上一任没恢复的在途工作「洗白」）。
 
 mod automations;
+mod acp;
 mod background;
 mod bots;
 mod bridge_proxy;

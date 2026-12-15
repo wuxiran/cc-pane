@@ -2429,6 +2429,7 @@ pub fn run() {
         .manage(pi_rpc_service)
         .manage(acp_chat_service.checkpoint_service())
         .manage(acp_chat_service)
+        .manage(commands::AcpSubscriptions::default())
         .manage(bot_service.clone())
         .manage(mesh_peer_repo)
         .manage(terminal_backend_state)

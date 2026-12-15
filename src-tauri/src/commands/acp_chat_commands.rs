@@ -17,7 +17,10 @@ use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
 use cc_panes_core::utils::AppPaths;
 
+pub(super) mod daemon;
+pub(crate) use daemon::AcpSubscriptions;
 mod dsh;
+use cc_panes_api::acp_bridge_routes::{CreateChatBody, DesktopAction};
 mod launch;
 
 pub use dsh::{
@@ -158,6 +161,28 @@ pub async fn start_acp_chat(
         launch_profile_id.as_deref(),
         resume_meta.launch_profile_id.as_deref(),
     );
+    if machine_id.is_none()
+        && profile_id.is_none()
+        && !cc_panes_core::services::acp_engine::desktop_required(&engine_id)
+        && !["mobile-", "bot-", "auto-"]
+            .iter()
+            .any(|p| chat_id.starts_with(p))
+    {
+        if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+            let action = DesktopAction::Start {
+                launch: CreateChatBody {
+                    engine_id,
+                    cwd,
+                    resume_acp_session_id,
+                    auto_approve_kinds,
+                },
+            };
+            return client
+                .attach(&app, &chat_id, action)
+                .await?
+                .ok_or_else(|| AppError::from("The daemon did not return the started chat"));
+        }
+    }
     let overlay = match profile_id.as_deref() {
         None => None,
         Some(_) if machine_id.is_some() => {
@@ -382,11 +407,18 @@ pub async fn save_acp_chat_transcript(
 
 #[tauri::command]
 pub async fn prompt_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     blocks: Vec<Value>,
     prompt_id: Option<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Prompt { blocks, prompt_id })
+            .await?;
+        return Ok(());
+    }
     let user = crate::services::UserPrompt::new(prompt_id, "desktop");
     service.prompt_from(&chat_id, blocks, user).await
 }
@@ -460,27 +492,46 @@ pub async fn compute_text_diff(old_text: String, new_text: String) -> AppResult<
 
 #[tauri::command]
 pub async fn cancel_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client.send(&chat_id, DesktopAction::Cancel).await?;
+        return Ok(());
+    }
     service.cancel(&chat_id).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_mode(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     mode_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Mode { mode_id })
+            .await?;
+        return Ok(());
+    }
     service.set_mode(&chat_id, mode_id).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_model(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     model_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Model { model_id })
+            .await?;
+        return Ok(());
+    }
     service.set_model(&chat_id, model_id).await
 }
 
@@ -488,30 +539,57 @@ pub async fn set_acp_chat_model(
 /// agent 在 `configOptions` 里声明）。
 #[tauri::command]
 pub async fn set_acp_chat_config_option(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     config_id: String,
     value: serde_json::Value,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Config { config_id, value })
+            .await?;
+        return Ok(());
+    }
     service.set_config_option(&chat_id, config_id, value).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_auto_approve(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     kinds: Vec<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Approvals { kinds })
+            .await?;
+        return Ok(());
+    }
     service.set_auto_approve(&chat_id, kinds).await
 }
 
 #[tauri::command]
 pub async fn respond_acp_permission(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     request_key: String,
     option_id: Option<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(
+                &chat_id,
+                DesktopAction::Permission {
+                    request_key,
+                    option_id,
+                },
+            )
+            .await?;
+        return Ok(());
+    }
     service
         .respond_permission(&chat_id, request_key, option_id)
         .await
@@ -519,11 +597,24 @@ pub async fn respond_acp_permission(
 
 #[tauri::command]
 pub async fn respond_acp_elicitation(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     request_key: String,
     response: serde_json::Value,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(
+                &chat_id,
+                DesktopAction::Elicitation {
+                    request_key,
+                    response,
+                },
+            )
+            .await?;
+        return Ok(());
+    }
     service
         .respond_elicitation(&chat_id, request_key, response)
         .await
@@ -531,17 +622,27 @@ pub async fn respond_acp_elicitation(
 
 #[tauri::command]
 pub async fn get_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<Option<AcpChatSnapshot>> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return client.attach(&app, &chat_id, DesktopAction::Get).await;
+    }
     Ok(service.snapshot(&chat_id).await)
 }
 
 #[tauri::command]
 pub async fn stop_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client.send(&chat_id, DesktopAction::Stop).await?;
+        daemon::detach(&app, &chat_id);
+        return Ok(());
+    }
     service.stop(&chat_id).await
 }
 
@@ -563,9 +664,8 @@ pub async fn fork_acp_chat(
             "Fork requires a new chat ID",
         ));
     }
-    let source = service
-        .snapshot(&source_chat_id)
-        .await
+    let source = get_acp_chat(app.clone(), service.clone(), source_chat_id)
+        .await?
         .ok_or_else(|| AppError::from("Source chat is unavailable"))?;
     if !matches!(source.phase, crate::services::AcpChatPhase::Ready) {
         return Err(AppError::from(

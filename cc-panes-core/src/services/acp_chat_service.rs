@@ -276,6 +276,7 @@ pub struct AcpLaunchSpec {
 type PendingResult = Result<Value, Value>;
 
 struct AcpChatSession {
+    allow_auth: bool,
     owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
     app: Arc<dyn EventEmitter>,
@@ -570,6 +571,7 @@ pub struct AcpTurnNotice {
 pub type AcpTurnNotifier = Box<dyn Fn(AcpTurnNotice) + Send + Sync>;
 
 pub struct AcpChatService {
+    allow_auth: bool,
     lifecycles: std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     native_sessions: RwLock<HashMap<String, Arc<native::Session>>>,
     sessions: RwLock<HashMap<String, Arc<AcpChatSession>>>,
@@ -596,7 +598,8 @@ impl AcpChatService {
 
     /// Separate journal owners, shared history and per-conversation locks.
     pub fn new_daemon(chats_dir: PathBuf) -> Self {
-        let service = Self::with_journal(chats_dir, "runtime-records-daemon");
+        let mut service = Self::with_journal(chats_dir, "runtime-records-daemon");
+        service.allow_auth = false;
         service.set_event_log_enabled(true);
         service
     }
@@ -607,6 +610,7 @@ impl AcpChatService {
             chats_dir.parent().unwrap_or(&chats_dir).to_path_buf(),
         ));
         Self {
+            allow_auth: true,
             sessions: RwLock::new(HashMap::new()),
             native_sessions: RwLock::new(HashMap::new()),
             lifecycles: std::sync::Mutex::new(HashMap::new()),
@@ -719,6 +723,12 @@ impl AcpChatService {
         chat_id: String,
         spec: AcpLaunchSpec,
     ) -> AppResult<AcpChatSnapshot> {
+        if !self.allow_auth && crate::services::acp_engine::desktop_required(&spec.engine_id) {
+            return Err(AppError::coded(
+                "ACP_DESKTOP_REQUIRED",
+                "This engine requires the desktop launch environment",
+            ));
+        }
         let chat_id_trimmed = chat_id.trim();
         if chat_id_trimmed.is_empty() {
             return Err(AppError::coded(
@@ -740,6 +750,19 @@ impl AcpChatService {
             ));
         }
         let _lifecycle = self.lock_chat_lifecycle(&chat_id).await;
+        if !self.allow_auth
+            && self
+                .snapshot(chat_id_trimmed)
+                .await
+                .is_some_and(|snapshot| {
+                    !matches!(snapshot.phase, AcpChatPhase::Exited | AcpChatPhase::Failed)
+                })
+        {
+            return Err(AppError::coded(
+                "ACP_CHAT_OWNED",
+                "This daemon chat is already active. Attach or stop it before restarting.",
+            ));
+        }
         if spec.engine_id == native::ENGINE && spec.remote.is_some() {
             return Err(AppError::coded(
                 "ACP_REMOTE_UNSUPPORTED",
@@ -821,6 +844,7 @@ impl AcpChatService {
         })?;
 
         let session = Arc::new(AcpChatSession {
+            allow_auth: self.allow_auth,
             owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id_trimmed.to_string(),
             app,

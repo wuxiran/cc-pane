@@ -397,3 +397,44 @@ async fn dropping_a_shutdown_waiter_does_not_cancel_the_shared_close_barrier() {
     );
     reopened.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn desktop_reads_both_journals_without_recovering_the_live_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = RunJournal::new(dir.path().join("runtime-records"));
+    let peer = RunJournal::new(dir.path().join("runtime-records-daemon"));
+    local.begin(record("desktop"), &json!({})).await.unwrap();
+    let mut other = record("daemon");
+    other.started_at += 1;
+    peer.begin(other, &json!({})).await.unwrap();
+    peer.event("daemon", "update", &json!({"text":"hello"}));
+    peer.list(RunFilter::default()).await.unwrap();
+    let page = local.list(RunFilter::default()).await.unwrap();
+    assert_eq!(page.runs.len(), 2);
+    assert_eq!(page.runs[0].id, "daemon");
+    assert_eq!(page.runs[0].status, "running");
+    let page = local
+        .list(RunFilter {
+            offset: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.runs[0].id, "desktop");
+    assert!(local
+        .read("daemon".into(), 0)
+        .await
+        .unwrap()
+        .events
+        .iter()
+        .any(|event| event.kind == "update"));
+    peer.finish("daemon".into(), "completed".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        local.list(RunFilter::default()).await.unwrap().runs[0].status,
+        "completed"
+    );
+    shutdown(local).await;
+    shutdown(peer).await;
+}

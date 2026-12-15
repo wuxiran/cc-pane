@@ -10,7 +10,7 @@ const MAX_CALLS: usize = 64;
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A required JSON value: explicit null means a new file; omitted text is invalid.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum OriginalText {
     Text(String),
@@ -26,7 +26,7 @@ impl OriginalText {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoAcpFileEdit {
     pub acp_session_id: String,

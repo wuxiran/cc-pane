@@ -5,12 +5,15 @@ use super::*;
 pub(super) async fn retry<T, F, Fut>(
     session: &AcpChatSession,
     initialize: &Value,
-    request: F,
+    mut request: F,
 ) -> AppResult<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = AppResult<T>>,
 {
+    if !session.allow_auth {
+        return request().await;
+    }
     retry_operation(request, |error| authenticate(session, initialize, error)).await
 }
 

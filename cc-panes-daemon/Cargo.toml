@@ -16,6 +16,7 @@ cc-panes-core = { path = "../cc-panes-core" }
 cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+urlencoding = "2"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
@@ -28,6 +29,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 parking_lot = "0.12"
+
+tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
 cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }

@@ -39,6 +39,8 @@ use super::*;
 
 #[path = "bot_tests.rs"]
 mod bot_tests;
+#[path = "acp_tests.rs"]
+mod acp_tests;
 #[path = "bridge_proxy_tests.rs"]
 mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]

@@ -3,7 +3,6 @@ pub use cc_panes_core::services::*;
 
 // Tauri-specific services (kept in src-tauri)
 pub mod acp_bridge_routes;
-pub(crate) mod acp_bridge_ws;
 #[path = "automation_service.rs"]
 pub(crate) mod automation_desktop;
 pub mod automation_routes;

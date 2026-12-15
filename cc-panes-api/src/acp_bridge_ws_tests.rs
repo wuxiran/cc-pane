@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::acp_chat_service::event_log::RingLimits;
+use cc_panes_core::services::acp_chat_service::event_log::RingLimits;
 use tokio::sync::{mpsc, oneshot};
 
 struct ChannelSink(mpsc::UnboundedSender<Value>);
@@ -161,7 +161,7 @@ async fn after_seq_beyond_last_seq_resets_from_floor() {
 #[test]
 fn plan_frames_skips_already_sent() {
     let mut ring =
-        crate::services::acp_chat_service::event_log::EventRing::new(RingLimits::default());
+        cc_panes_core::services::acp_chat_service::event_log::EventRing::new(RingLimits::default());
     for index in 0..3 {
         ring.push("update", json!(index));
     }

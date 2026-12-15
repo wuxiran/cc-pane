@@ -7,7 +7,18 @@ use std::{
     path::Path,
 };
 
-fn lock(dir: &Path, kind: &str, id: &str) -> AppResult<File> {
+#[derive(Debug)]
+struct Claim(File);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a duplicate descriptor until exec. Unlock
+        // explicitly so a normal restart need not wait for that unrelated child.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(dir: &Path, kind: &str, id: &str) -> AppResult<Claim> {
     let dir = dir.join("owners");
     std::fs::create_dir_all(&dir).map_err(|e| AppError::from(e.to_string()))?;
     let key = Sha256::digest(id.trim().as_bytes());
@@ -23,7 +34,7 @@ fn lock(dir: &Path, kind: &str, id: &str) -> AppResult<File> {
         .open(path)
         .map_err(|e| AppError::from(e.to_string()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Claim(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(AppError::coded(
             "ACP_CHAT_OWNED",
             "Another chat host is already running this conversation",
@@ -42,8 +53,8 @@ pub fn chat_is_owned(chats_dir: &Path, chat_id: &str) -> AppResult<bool> {
 }
 
 pub(super) struct Ownership {
-    _chat: File,
-    session: Option<(String, File)>,
+    _chat: Claim,
+    session: Option<(String, Claim)>,
 }
 
 impl Ownership {
