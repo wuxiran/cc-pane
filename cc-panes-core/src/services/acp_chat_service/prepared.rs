@@ -4,7 +4,7 @@
 use super::{AcpChatService, AcpChatSnapshot, AcpLaunchSpec, AppError, AppResult};
 use crate::{
     events::NoopEmitter,
-    models::settings::AppSettings,
+    models::{orchestrator_settings::BackgroundSettings, settings::AppSettings},
     services::{
         acp_engine::{ccpanes_mcp_servers, CLAUDE_ACP_PACKAGE},
         dsh_service::{resolve_dsh_command, DshCommand},
@@ -16,12 +16,20 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 /// Opaque so a caller cannot substitute an arbitrary command, profile or env
 /// for a successfully prepared engine.
 pub struct PreparedEngine {
+    adapter: Adapter,
+    grant: Grant,
+}
+
+struct Adapter {
     id: &'static str,
     command: String,
     args: Vec<String>,
@@ -30,23 +38,23 @@ pub struct PreparedEngine {
 
 impl PreparedEngine {
     /// Blocking. Both discovery and launch check local readiness, independently.
-    pub fn resolve(
-        enabled: bool,
-        id: &str,
-        paths: &AppPaths,
-        settings: &AppSettings,
-    ) -> Option<Self> {
+    pub fn resolve(enabled: bool, id: &str, paths: &AppPaths, config_path: &Path) -> Option<Self> {
         if !enabled {
             return None;
         }
-        match id {
-            "claude" if !settings.privacy.redact_gateway => {
+        let source = GrantSource {
+            path: config_path.to_path_buf(),
+            effective: BackgroundSettings::effective,
+        };
+        let settings = source.read(id)?;
+        let adapter = match id {
+            "claude" => {
                 let entry = local_claude_entry()?;
                 let node = cc_cli_adapters::resolve_executable("node").ok()?;
                 if cfg!(windows) && !node.extension()?.to_str()?.eq_ignore_ascii_case("exe") {
                     return None;
                 }
-                Self::claude(&node, &entry)
+                Adapter::claude(&node, &entry)
             }
             "dsh" => {
                 let dsh = DshService::new(paths);
@@ -54,12 +62,18 @@ impl PreparedEngine {
                 let profile = installed_profile(home)?;
                 let command =
                     resolve_dsh_command(settings.cli_launchers.command_for("dsh")).ok()?;
-                Self::dsh(home, profile, command)
+                Adapter::dsh(home, profile, command)
             }
             _ => None,
-        }
+        }?;
+        Some(Self {
+            grant: Grant::new(source, adapter.id),
+            adapter,
+        })
     }
+}
 
+impl Adapter {
     fn claude(node: &Path, entry: &Path) -> Option<Self> {
         if !node.is_absolute() || !node.is_file() || !entry.is_absolute() || !entry.is_file() {
             return None;
@@ -113,7 +127,9 @@ impl PreparedEngine {
             transport_fallback: None,
         }
     }
+}
 
+impl PreparedEngine {
     pub async fn start(
         self,
         service: &AcpChatService,
@@ -129,11 +145,72 @@ impl PreparedEngine {
         {
             return Err(desktop_required());
         }
-        let mut spec = self.into_spec(cwd, resume);
+        let mut spec = self.adapter.into_spec(cwd, resume);
         spec.mcp_servers = ccpanes_mcp_servers(paths, &chat_id);
         service
-            .start_resolved(Arc::new(NoopEmitter), chat_id, spec)
+            .start_resolved(Arc::new(NoopEmitter), chat_id, spec, Some(self.grant))
             .await
+    }
+}
+
+// The daemon only creates a grant when both startup flags were enabled.
+// A new disk setting cannot expand that ceiling. Do not mutate SettingsService
+// or use its last good snapshot when a desktop has revoked access.
+#[derive(Clone)]
+struct GrantSource {
+    path: PathBuf,
+    effective: fn(BackgroundSettings) -> BackgroundSettings,
+}
+
+impl GrantSource {
+    fn read(&self, engine: &str) -> Option<AppSettings> {
+        let settings: AppSettings = toml::from_str(&fs::read_to_string(&self.path).ok()?).ok()?;
+        let current = (self.effective)(settings.orchestrator.background);
+        (current.acp
+            && current.prepared_engines
+            && !(engine == "claude" && settings.privacy.redact_gateway))
+            .then_some(settings)
+    }
+}
+
+pub(super) struct Grant {
+    source: GrantSource,
+    engine: &'static str,
+    mode_changed: AtomicBool,
+}
+
+impl Grant {
+    fn new(source: GrantSource, engine: &'static str) -> Self {
+        Self {
+            source,
+            engine,
+            mode_changed: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) async fn check(&self) -> AppResult<()> {
+        let source = self.source.clone();
+        let engine = self.engine;
+        let enabled = tokio::task::spawn_blocking(move || source.read(engine).is_some())
+            .await
+            .unwrap_or(false);
+        if !enabled || self.mode_changed.load(Ordering::Acquire) {
+            return Err(desktop_required());
+        }
+        Ok(())
+    }
+
+    // The adapter can change its own mode even while the host refuses changes.
+    // Do not interrupt the running turn. An unsafe update retires this session
+    // for future prompts, even if the adapter later advertises a safe mode.
+    pub(super) fn observe_update(&self, update: &Value) {
+        if matches!(
+            update["sessionUpdate"].as_str(),
+            Some("current_mode_update" | "config_option_update")
+        ) && check_initial_mode(update).is_err()
+        {
+            self.mode_changed.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -162,11 +239,16 @@ pub(super) fn check_initial_mode(response: &Value) -> AppResult<()> {
             Some("bypassPermissions" | "dontAsk" | "yolo" | "auto" | "acceptEdits")
         )
     };
-    if unsafe_mode(&response["modes"]["currentModeId"])
+    if unsafe_mode(&response["currentModeId"])
+        || unsafe_mode(&response["modes"]["currentModeId"])
         || response["configOptions"].as_array().is_some_and(|options| {
             options.iter().any(|opt| {
-                (opt["category"] == "mode" || opt["configId"] == "mode" || opt["id"] == "mode")
-                    && unsafe_mode(&opt["currentValue"])
+                ["category", "configId", "id"].into_iter().any(|field| {
+                    matches!(
+                        opt[field].as_str(),
+                        Some("mode" | "permission-mode" | "permissionMode" | "permission_mode")
+                    )
+                }) && unsafe_mode(&opt["currentValue"])
             })
         })
     {

@@ -1,18 +1,24 @@
 use super::*;
+use crate::services::{AcpChatPhase, UserPrompt};
 use serde_json::json;
+
+fn save_grant(path: &Path, acp: bool, prepared: bool, redact: bool) {
+    fs::write(path, format!("[orchestrator.background]\nacp={acp}\npreparedEngines={prepared}\n[privacy]\nredactGateway={redact}\n")).unwrap();
+}
 
 #[test]
 fn daemon_acp_prepared_is_opt_in_and_does_not_skip_privacy_settings() {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_config_dir(temp.path().to_owned(), None);
-    let mut settings = AppSettings::default();
+    let config = temp.path().join("config.toml");
+    save_grant(&config, true, true, false);
     for engine in ["claude", "dsh"] {
-        assert!(PreparedEngine::resolve(false, engine, &paths, &settings).is_none());
+        assert!(PreparedEngine::resolve(false, engine, &paths, &config).is_none());
     }
-    settings.privacy.redact_gateway = true;
-    assert!(PreparedEngine::resolve(true, "claude", &paths, &settings).is_none());
-    assert!(PreparedEngine::resolve(true, "dsh", &paths, &settings).is_none());
-    assert!(PreparedEngine::resolve(true, "other", &paths, &settings).is_none());
+    save_grant(&config, true, true, true);
+    assert!(PreparedEngine::resolve(true, "claude", &paths, &config).is_none());
+    assert!(PreparedEngine::resolve(true, "dsh", &paths, &config).is_none());
+    assert!(PreparedEngine::resolve(true, "other", &paths, &config).is_none());
     assert!(!paths.data_dir().join("dsh-home").exists());
 }
 
@@ -44,7 +50,7 @@ fn daemon_acp_prepared_claude_uses_pinned_local_entry_without_auth_overrides() {
     assert!(claude_entry(&root).is_none());
     manifest(version, "adapter.js");
     let entry = claude_entry(&root).unwrap();
-    let spec = PreparedEngine::claude(&node, &entry)
+    let spec = Adapter::claude(&node, &entry)
         .unwrap()
         .into_spec("project".into(), Some("saved".into()));
     assert_eq!(spec.command, node.to_str().unwrap());
@@ -84,11 +90,11 @@ fn daemon_acp_prepared_dsh_requires_installed_bundles_and_a_local_entry() {
         node_version: None,
         dsh_version: None,
     };
-    assert!(PreparedEngine::dsh(home, profile, command.clone()).is_none());
+    assert!(Adapter::dsh(home, profile, command.clone()).is_none());
     let entry = home.join("bin.js");
     fs::write(&entry, "").unwrap();
     command.prefix_args.push(entry.to_str().unwrap().into());
-    let spec = PreparedEngine::dsh(home, profile, command)
+    let spec = Adapter::dsh(home, profile, command)
         .unwrap()
         .into_spec("project".into(), None);
     assert_eq!(spec.args, [entry.to_str().unwrap(), "--profile", "acp"]);
@@ -107,6 +113,7 @@ fn daemon_acp_prepared_rejects_bypass_modes_before_ready() {
     for response in [
         json!({"modes":{"currentModeId":"bypassPermissions"}}),
         json!({"configOptions":[{"id":"mode","currentValue":"bypassPermissions"}]}),
+        json!({"configOptions":[{"configId":"permission-mode","currentValue":"acceptEdits"}]}),
     ] {
         assert_eq!(
             check_initial_mode(&response).unwrap_err().code(),
@@ -117,13 +124,17 @@ fn daemon_acp_prepared_rejects_bypass_modes_before_ready() {
 
 // Like the daemon ACP tests, only a temporary Python JSON-RPC fixture is
 // started. The fixture is never resolved through the real engine registry.
-fn fixture(id: &'static str, login_required: bool) -> PreparedEngine {
+fn fixture(config: &Path, id: &'static str, login_required: bool) -> PreparedEngine {
     let program = r#"
 import json,sys
 def respond(**args):
  print(json.dumps(dict(jsonrpc='2.0',id=req['id'],**args)),flush=True)
+pending=None
 for line in sys.stdin:
  req=json.loads(line)
+ if req.get('method')=='session/cancel' and pending is not None:
+  print(json.dumps(dict(jsonrpc='2.0',id=pending,result=dict(stopReason='cancelled'))),flush=True)
+  pending=None
  if 'id' not in req: continue
  method=req['method']
  if method=='initialize':
@@ -132,30 +143,50 @@ for line in sys.stdin:
   respond(error={'code':-32000,'message':'fixture requires login'})
  elif method=='session/new':
   respond(result={'sessionId':'fixture-'+sys.argv[2],'modes':{'currentModeId':'default'}})
+ elif method=='session/prompt':
+  text=req['params']['prompt'][0]['text']
+  with open('received','a') as log: print(text,file=log)
+  if text=='wait':
+   pending=req['id']
+   continue
+  if text in ('mode','config'):
+   update=({'sessionUpdate':'current_mode_update','currentModeId':'bypassPermissions'} if text=='mode'
+    else {'sessionUpdate':'config_option_update','configOptions':[{'category':'mode','currentValue':'auto'}]})
+   print(json.dumps(dict(jsonrpc='2.0',method='session/update',params=dict(update=update))),flush=True)
+  respond(result={'stopReason':'end_turn'})
  else:
   open('unexpected-request','w').write(method)
   respond(result={})
 "#;
     PreparedEngine {
-        id,
-        command: if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        },
-        args: vec![
-            "-I".into(),
-            "-u".into(),
-            "-c".into(),
-            program.into(),
-            if login_required {
-                "yes".into()
-            } else {
-                "no".into()
+        grant: Grant::new(
+            GrantSource {
+                path: config.to_owned(),
+                effective: std::convert::identity,
             },
-            id.into(),
-        ],
-        env: vec![],
+            id,
+        ),
+        adapter: Adapter {
+            id,
+            command: if cfg!(windows) {
+                "python".into()
+            } else {
+                "python3".into()
+            },
+            args: vec![
+                "-I".into(),
+                "-u".into(),
+                "-c".into(),
+                program.into(),
+                if login_required {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+                id.into(),
+            ],
+            env: vec![],
+        },
     }
 }
 
@@ -165,20 +196,24 @@ async fn daemon_acp_prepared_cannot_authenticate_or_enable_approvals_after_start
     let paths = AppPaths::with_config_dir(temp.path().to_owned(), None);
     let service = AcpChatService::new_daemon(paths.data_dir().join("agent-chats"));
     let cwd = temp.path().to_str().unwrap().to_string();
+    let config = temp.path().join("config.toml");
+    save_grant(&config, true, true, false);
     for engine in ["claude", "dsh"] {
-        let raw = fixture(engine, false).into_spec(cwd.clone(), None);
+        let raw = fixture(&config, engine, false)
+            .adapter
+            .into_spec(cwd.clone(), None);
         let error = service
             .start(Arc::new(NoopEmitter), "raw".into(), raw)
             .await
             .unwrap_err();
         assert_eq!(error.code(), Some("ACP_DESKTOP_REQUIRED"));
 
-        let error = fixture(engine, true)
+        let error = fixture(&config, engine, true)
             .start(&service, &paths, "auth".into(), cwd.clone(), None)
             .await
             .unwrap_err();
         assert_eq!(error.code(), Some("ACP_DESKTOP_REQUIRED"));
-        let started = fixture(engine, false)
+        let started = fixture(&config, engine, false)
             .start(&service, &paths, engine.into(), cwd.clone(), None)
             .await
             .unwrap();
@@ -201,4 +236,159 @@ async fn daemon_acp_prepared_cannot_authenticate_or_enable_approvals_after_start
         assert!(!temp.path().join("unexpected-request").exists());
         service.stop(engine).await.unwrap();
     }
+}
+
+fn blocks(text: &str) -> Vec<Value> {
+    vec![json!({"type":"text", "text":text})]
+}
+
+#[tokio::test]
+async fn daemon_acp_prepared_rechecks_before_spawn_and_each_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(temp.path().to_owned(), None);
+    let service = Arc::new(AcpChatService::new_daemon(
+        paths.data_dir().join("agent-chats"),
+    ));
+    let cwd = temp.path().join("project");
+    fs::create_dir(&cwd).unwrap();
+    let project = cwd.to_str().unwrap().to_owned();
+    let config = temp.path().join("config.toml");
+    save_grant(&config, true, true, false);
+    let adapter = fixture(&config, "claude", false);
+    save_grant(&config, true, false, false);
+    assert_eq!(
+        adapter
+            .start(&service, &paths, "held".into(), project.clone(), None)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("ACP_DESKTOP_REQUIRED")
+    );
+    assert!(service.snapshot("held").await.is_none());
+
+    save_grant(&config, true, true, false);
+    fixture(&config, "claude", false)
+        .start(&service, &paths, "held".into(), project, None)
+        .await
+        .unwrap();
+    let rejected = service
+        .prompt_and_wait_with(
+            "held",
+            blocks("blocked"),
+            None,
+            UserPrompt::desktop(),
+            Some(vec!["*".into()]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code(), Some("ACP_DESKTOP_REQUIRED"));
+    for (acp, prepared, redact) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        save_grant(&config, acp, prepared, redact);
+        for origin in ["mobile", "desktop"] {
+            let user = UserPrompt::new(Some("rejected".into()), origin);
+            let error = service
+                .prompt_from("held", blocks("blocked"), user)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), Some("ACP_DESKTOP_REQUIRED"));
+            assert!(!service.has_prompt("held", "rejected"));
+        }
+    }
+    fs::write(&config, "[").unwrap();
+    assert!(service
+        .prompt_and_wait("held", blocks("bad file"))
+        .await
+        .is_err());
+    fs::remove_file(&config).unwrap();
+    assert!(service.prompt("held", blocks("no file")).await.is_err());
+    assert_eq!(
+        service.snapshot("held").await.unwrap().phase,
+        AcpChatPhase::Ready
+    );
+    assert!(!cwd.join("received").exists());
+
+    save_grant(&config, true, true, false);
+    service.prompt("held", blocks("wait")).await.unwrap();
+    save_grant(&config, false, false, false);
+    assert!(service.prompt("held", blocks("blocked")).await.is_err());
+    assert_eq!(
+        service.snapshot("held").await.unwrap().phase,
+        AcpChatPhase::Generating
+    );
+    service.cancel("held").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while service.snapshot("held").await.unwrap().phase != AcpChatPhase::Ready {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd.join("received")).unwrap().trim(),
+        "wait"
+    );
+    service.stop("held").await.unwrap();
+}
+
+#[tokio::test]
+async fn daemon_acp_prepared_adapter_mode_update_only_blocks_future_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(temp.path().to_owned(), None);
+    let service = Arc::new(AcpChatService::new_daemon(
+        paths.data_dir().join("agent-chats"),
+    ));
+    let config = temp.path().join("config.toml");
+    save_grant(&config, true, true, false);
+    for (engine, update) in [("claude", "mode"), ("dsh", "config")] {
+        let cwd = temp.path().join(engine);
+        fs::create_dir(&cwd).unwrap();
+        fixture(&config, engine, false)
+            .start(
+                &service,
+                &paths,
+                engine.into(),
+                cwd.to_str().unwrap().into(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .prompt_and_wait(engine, blocks(update))
+                .await
+                .unwrap(),
+            "end_turn"
+        );
+        let error = service.prompt(engine, blocks("blocked")).await.unwrap_err();
+        assert_eq!(error.code(), Some("ACP_DESKTOP_REQUIRED"));
+        assert_eq!(
+            fs::read_to_string(cwd.join("received")).unwrap().trim(),
+            update
+        );
+        service.stop(engine).await.unwrap();
+    }
+}
+
+#[test]
+fn daemon_acp_prepared_effective_grant_does_not_override_privacy_or_malformed_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let source = GrantSource {
+        path: path.clone(),
+        effective: |mut settings| {
+            settings.prepared_engines = true;
+            settings
+        },
+    };
+    save_grant(&path, true, false, true);
+    assert!(source.read("claude").is_none());
+    assert!(source.read("dsh").is_some());
+    save_grant(&path, false, true, false);
+    assert!(source.read("dsh").is_none());
+    fs::write(path, "[").unwrap();
+    assert!(source.read("dsh").is_none());
 }

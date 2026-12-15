@@ -25,6 +25,18 @@ impl AcpChatService {
                 .map(str::to_string)
         });
         let turn = session.turn_control.lock().await;
+        let override_kinds = admission.take_auto_approve_override();
+        if let Some(grant) = &session.prepared {
+            if override_kinds
+                .as_ref()
+                .is_some_and(|kinds| !kinds.is_empty())
+            {
+                return Err(prepared::desktop_required());
+            }
+            // Check after waiting for the previous turn and before changing
+            // phase, consuming a preamble, journaling or sending a prompt.
+            grant.check().await?;
+        }
         let acp_session_id = claim_ready_turn(&session.snapshot).await?;
         // 占到回合之后才取前言；被拒绝（含下面的记录失败）时 admission drop 放回。
         admission.apply(&mut blocks);
@@ -33,8 +45,18 @@ impl AcpChatService {
             session.emit_state().await;
             return Err(error);
         }
+        // A checkpoint can be slow. If the grant changed meanwhile, close
+        // that record without announcing a prompt or writing to the adapter.
+        if let Some(grant) = &session.prepared {
+            if let Err(error) = grant.check().await {
+                session.finish_recorded_turn("failed").await;
+                session.set_phase(AcpChatPhase::Ready).await;
+                session.emit_state().await;
+                return Err(error);
+            }
+        }
         // 回合级权限覆盖：在 turn_control 下挂上，run_turn 收尾时清掉。
-        session.set_turn_auto_approve(admission.take_auto_approve_override());
+        session.set_turn_auto_approve(override_kinds);
         session.pending_permissions.begin_turn().await;
         session.pending_elicitations.begin_turn().await;
         if let Some(text) = title {

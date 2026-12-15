@@ -71,7 +71,7 @@ impl AcpBridgeHost for Host {
     fn engines(&self) -> BoxFuture<'static, AppResult<Vec<AcpEngineInfo>>> {
         let paths = self.paths.clone();
         let prepared = self.prepared_engines;
-        let settings = self.settings.get_settings();
+        let config_path = self.settings.config_path().to_path_buf();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut engines: Vec<_> = acp_engine::resolved_engines(&paths)
@@ -80,7 +80,7 @@ impl AcpBridgeHost for Host {
                     .map(|engine| {
                         let desktop = acp_engine::desktop_required(&engine.id);
                         let available = if desktop {
-                            PreparedEngine::resolve(prepared, &engine.id, &paths, &settings)
+                            PreparedEngine::resolve(prepared, &engine.id, &paths, &config_path)
                                 .is_some()
                         } else {
                             cc_cli_adapters::resolve_executable(&engine.executable).is_ok()
@@ -116,8 +116,8 @@ impl AcpBridgeHost for Host {
         let paths = self.paths.clone();
         let service = self.service.clone();
         let prepared = self.prepared_engines;
-        let settings = self.settings.get_settings();
-        let force_acp = settings.agent_chat.codex_force_acp;
+        let config_path = self.settings.config_path().to_path_buf();
+        let force_acp = self.settings.get_settings().agent_chat.codex_force_acp;
         Box::pin(async move {
             let cwd = api::validate_cwd(&request.cwd)?;
             let id = request.engine_id.trim();
@@ -149,7 +149,7 @@ impl AcpBridgeHost for Host {
                 let engine = id.to_owned();
                 let local_paths = paths.clone();
                 let adapter = tokio::task::spawn_blocking(move || {
-                    PreparedEngine::resolve(prepared, &engine, &local_paths, &settings)
+                    PreparedEngine::resolve(prepared, &engine, &local_paths, &config_path)
                 })
                 .await
                 .map_err(|e| AppError::from(e.to_string()))?
@@ -297,7 +297,7 @@ pub(super) fn router(
         session: state.token.clone(),
         bridge: state.bridge_token.clone(),
         settings: seed.settings.clone(),
-        prepared_engines: seed.prepared_engines,
+        prepared_engines: seed.acp_enabled && seed.prepared_engines,
     });
     let desktop = Router::new()
         .route("/desktop", get(capability))
