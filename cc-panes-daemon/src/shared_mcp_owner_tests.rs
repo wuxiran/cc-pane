@@ -75,3 +75,55 @@ async fn private_service_requires_an_owner_and_does_not_echo_config() {
     owner.stop_health_check();
     owner.stop_all();
 }
+
+#[test]
+fn failed_manifest_publication_stops_shared_mcp_and_releases_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(
+        dir.path().join("config"),
+        Some(dir.path().to_string_lossy().into_owned()),
+    );
+    let blocked = dir.path().join("not-a-directory");
+    std::fs::write(&blocked, b"fixture").unwrap();
+    let cfg = crate::server::tests::test_config(
+        "private",
+        "127.0.0.1:0",
+        Arc::new(crate::server::tests::MockTerminalBackend::default()),
+    );
+    let service = Arc::new(SharedMcpService::new(&paths));
+    #[cfg(unix)]
+    {
+        let fixture = serde_json::from_value(json!({
+            "command": "/bin/sleep",
+            "args": ["60"],
+            "shared": true,
+            "port": 53521,
+            "bridgeMode": "native-http"
+        }))
+        .unwrap();
+        service.upsert_server("fixture", fixture).unwrap();
+    }
+
+    let publish = || -> anyhow::Result<()> {
+        let _owner = crate::SharedMcpOwnerGuard::enable(&cfg, service.clone()).unwrap();
+        #[cfg(unix)]
+        assert!(service.get_all_status()[0].pid.is_some());
+        crate::server::write_manifest(&blocked, &cfg)?;
+        Ok(())
+    };
+    let error = publish().unwrap_err();
+    assert!(error.is::<std::io::Error>());
+    // Even while the config still references the service, its children are gone.
+    #[cfg(unix)]
+    assert!(service.get_all_status()[0].pid.is_none());
+    drop(cfg);
+    drop(service);
+
+    // The health thread releases its Arc asynchronously after being unparked.
+    let next = SharedMcpService::new(&paths);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Err(error) = next.claim_processes() {
+        assert!(std::time::Instant::now() < deadline, "{error}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
