@@ -252,6 +252,33 @@ async fn run_isolated(cli: String) {
         running.seed.daemon.status().started_at
     );
 
+    // Runners use a separate coordinator. It must also publish off the async worker
+    // and only announce a new runner once, even if the profile is started again.
+    use cc_panes_core::repository::RunnerRepository;
+    use cc_panes_core::services::{ProcessMonitorService, RunnerService};
+    let runners = RunnerService::new(
+        Arc::new(RunnerRepository::new(env.desktop_db.clone())),
+        Arc::new(ProcessMonitorService::new()),
+    );
+    let profile = runners.upsert_profile(serde_json::from_value(json!({
+        "projectPath":project,"cwd":project,"runtimeKind":"local","name":"runner","command":"echo hello"
+    })).unwrap()).unwrap();
+    let full = Mcp::open(port, "/mcp-full", &token).await;
+    let (_, result) = full
+        .call("start_runner", json!({"profileId":profile.id}))
+        .await;
+    let launched: Value = serde_json::from_str(&result).unwrap_or_else(|_| panic!("{result}"));
+    let runner_id = launched["sessionId"].as_str().unwrap();
+    assert!(running.control.outbox().contains(runner_id));
+    let (_, again) = full
+        .call("start_runner", json!({"profileId":profile.id}))
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&again).unwrap()["sessionId"],
+        runner_id
+    );
+    assert_eq!(running.control.outbox().list().len(), 4);
+
     // A failed provenance write must reap the newly registered shell and never announce it.
     env.desktop_db.connection().unwrap().execute_batch(
         "CREATE TRIGGER deny_birth BEFORE INSERT ON terminal_session_provenance BEGIN SELECT RAISE(ABORT,'refused birth'); END;"
@@ -269,10 +296,10 @@ async fn run_isolated(cli: String) {
             .iter()
             .filter(|s| !s.status.is_terminal())
             .count(),
-        3
+        4
     );
 
-    for id in [sid, &resumed, &child_session] {
+    for id in [sid, &resumed, &child_session, runner_id] {
         backend.kill(id).unwrap();
     }
     stop(running).await;
