@@ -78,27 +78,14 @@ fn paired_device(
     if !(0..PROOF_LIFETIME_MS).contains(&now.timestamp_millis().saturating_sub(at)) {
         return None;
     }
-    state
+    let record = state
         .late_services
         .device_tokens
         .get()?
-        .list()
-        .into_iter()
-        .find(|record| {
-            record.id == id
-                && !record.is_expired_at(now)
-                && constant_time_eq(
-                    record
-                        .workflow_approval_proof(
-                            bridge,
-                            payload.is_some(),
-                            at,
-                            payload.unwrap_or_default(),
-                        )
-                        .as_bytes(),
-                    mac.as_bytes(),
-                )
-        })
+        .current_workflow_approver(id)?;
+    let expected =
+        record.workflow_approval_proof(bridge, payload.is_some(), at, payload.unwrap_or_default());
+    constant_time_eq(expected.as_bytes(), mac.as_bytes()).then_some(record)
 }
 
 struct Issuer<'a> {
