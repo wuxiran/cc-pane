@@ -1,4 +1,4 @@
-//! S13. The binary comes from this Cargo invocation, never PATH or a user's app.
+//! S13. Normal runs use Cargo artifacts. An explicit, ignored compatibility test can use an older binary.
 //! Exercise the actual process, including the CLI flags and config-file refresh.
 use cc_panes_core::{
     repository::{Database, HostPlatform, LeaseRepository},
@@ -54,8 +54,16 @@ fn isolated_port() -> u16 {
 }
 
 fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
+    launch_binary(dir, Path::new(EXE), Some(port))
+}
+
+fn launch_binary(
+    dir: &Path,
+    executable: &Path,
+    port: Option<u16>,
+) -> (ChildGuard, TerminalDaemonClient) {
     let runtime = dir.join("runtime");
-    let mut command = Command::new(EXE);
+    let mut command = Command::new(executable);
     command
         .env_clear()
         .current_dir(dir)
@@ -88,14 +96,17 @@ fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
         .arg("--cwd")
         .arg(dir)
         .arg("--config-path")
-        .arg(dir.join("config.toml"))
-        .args([
-            "--orchestrator-host",
-            "--orchestrator-bind-mode",
-            "loopback",
-            "--orchestrator-port",
-        ])
-        .arg(port.to_string());
+        .arg(dir.join("config.toml"));
+    if let Some(port) = port {
+        command
+            .args([
+                "--orchestrator-host",
+                "--orchestrator-bind-mode",
+                "loopback",
+                "--orchestrator-port",
+            ])
+            .arg(port.to_string());
+    }
     let mut child = ChildGuard(command.spawn().expect("launch test daemon"));
     let manifest: TerminalDaemonManifest = wait_for("private manifest", || {
         assert!(child.0.try_wait().unwrap().is_none(), "test daemon stopped");
@@ -111,8 +122,10 @@ fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
     assert_eq!(status.started_at, manifest.started_at);
     assert_eq!(status.addr, manifest.addr);
     assert_eq!(status.session_count, 0);
-    let sha = binary_sha256(Path::new(EXE)).unwrap();
-    assert_eq!(status.binary_sha256.as_deref(), Some(sha.as_str()));
+    let sha = binary_sha256(executable).unwrap();
+    if port.is_some() || status.binary_sha256.is_some() {
+        assert_eq!(status.binary_sha256.as_deref(), Some(sha.as_str()));
+    }
     println!("Test daemon pid={} binary_sha256={sha}", child.0.id());
     (child, client)
 }
@@ -238,4 +251,32 @@ fn isolated_daemon_process_respects_host_eligibility_and_handover() {
     println!(
         "Native: verified host, legacy yield, re-election, token rotation and desktop rollback"
     );
+}
+
+/// Verify the current discovery/client path against an explicitly supplied,
+/// pre-Route-B daemon. Never connect to any pre-existing instance.
+#[test]
+#[ignore = "requires CC_PANES_TEST_LEGACY_DAEMON pointing to an older build"]
+fn current_client_falls_back_with_a_real_legacy_daemon() {
+    let binary = std::path::PathBuf::from(
+        std::env::var_os("CC_PANES_TEST_LEGACY_DAEMON").expect("path to a legacy daemon"),
+    );
+    assert!(binary.is_absolute() && binary.is_file());
+    let dir = tempfile::tempdir().unwrap();
+    set_mode(dir.path(), "auto");
+    let (child, client) = launch_binary(dir.path(), &binary, None);
+    let endpoint = cc_panes_ctl::discovery::discover_daemon_endpoint(dir.path()).unwrap();
+    assert_eq!(endpoint.pid, child.0.id());
+    let status = client.status().unwrap();
+    assert!(!status
+        .capabilities
+        .iter()
+        .any(|cap| cap == "orchestrator_host_v1"));
+    assert!(status.orchestrator.is_none());
+    assert!(client.orchestrator_snapshot().unwrap().is_none());
+    assert!(!dir
+        .path()
+        .join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE)
+        .exists());
+    shutdown(child, client);
 }
