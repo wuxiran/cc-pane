@@ -357,6 +357,12 @@ fn ccpanes_mcp_server(port: u16, token: &str, chat_id: &str) -> Value {
     })
 }
 
+/// Native profile resolution and desktop sign-in are kept on the desktop.
+/// The daemon never changes a Claude login or reads the DSH provider store.
+pub fn desktop_required(id: &str) -> bool {
+    matches!(id, "claude" | "dsh")
+}
+
 #[cfg(test)]
 mod ccpanes_mcp_server_tests {
     use super::ccpanes_mcp_server;
