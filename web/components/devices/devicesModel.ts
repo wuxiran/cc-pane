@@ -7,6 +7,10 @@ import type {
   DeviceSummary,
 } from "@/types/device";
 
+export function remoteProjectName(path: string, alias?: string | null) {
+  return alias || path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
 export type DeviceStatus =
   | "unknown" //  还没拉过快照
   | "online"
@@ -66,6 +70,7 @@ export interface DeviceSessionRow {
   sessionId: string;
   status: string;
   lastOutputAt: number;
+  workspaceName: string | null;
   projectName: string | null;
   projectPath: string | null;
   cliTool: string | null;
@@ -89,6 +94,7 @@ export function joinSessions(
         sessionId: session.sessionId,
         status: session.status,
         lastOutputAt: session.lastOutputAt,
+        workspaceName: launch?.workspaceName ?? null,
         projectName: launch?.projectName ?? null,
         projectPath: launch?.projectPath ?? null,
         cliTool: launch?.cliTool ?? null,

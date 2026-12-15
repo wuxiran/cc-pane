@@ -1,0 +1,104 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Folder, Loader2, Plus, SquareTerminal } from "lucide-react";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { toast } from "@/components/ui/toast";
+import type { DeviceCliTool, DeviceSummary, DeviceWorkspace, DeviceWorkspaceProject } from "@/types/device";
+import { getErrorMessage } from "@/utils";
+import { remoteProjectName, type DeviceSessionRow } from "./devicesModel";
+import { openRemoteSession, startRemoteSession } from "./openRemoteSession";
+
+// 设备页和工作空间侧栏共用远程入口。路径属于对端，不能走本机 launcher。
+export function useDeviceSessionActions(device: DeviceSummary) {
+  const { t } = useTranslation("sidebar");
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const run = async (key: string, action: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(key);
+    try {
+      await action();
+    } catch (error) {
+      toast.error(t("devices.openFailed", { error: getErrorMessage(error) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return {
+    busy,
+    attach: (session: DeviceSessionRow, fallbackPath: string) =>
+      run(`open:${session.sessionId}`, () => openRemoteSession(device, session.sessionId, {
+        projectPath: session.projectPath ?? fallbackPath,
+        projectName: session.projectName,
+        cliTool: session.cliTool,
+      })),
+    launch: (workspace: DeviceWorkspace, project: DeviceWorkspaceProject, cli: string) =>
+      run(`new:${project.id}`, () => startRemoteSession(
+        device, { path: project.path, name: remoteProjectName(project.path, project.alias) },
+        { name: workspace.name, path: workspace.path }, cli,
+      )),
+  };
+}
+
+type Actions = ReturnType<typeof useDeviceSessionActions>;
+
+export function RemoteProjectRow({ workspace, project, tools, actions }: {
+  workspace: DeviceWorkspace;
+  project: DeviceWorkspaceProject;
+  tools: DeviceCliTool[];
+  actions: Actions;
+}) {
+  const { t } = useTranslation("sidebar");
+  const name = remoteProjectName(project.path, project.alias);
+  return (
+    <div className="group/project flex min-w-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-[var(--app-hover)]" title={project.path}>
+      {actions.busy === `new:${project.id}`
+        ? <Loader2 className="size-3 shrink-0 animate-spin" />
+        : <Folder className="size-3 shrink-0 text-[var(--app-text-tertiary)]" />}
+      <span className="truncate text-[var(--app-text-secondary)]">{name}</span>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" title={t("devices.newSession")} aria-label={t("devices.launchProject", { name })}
+            disabled={actions.busy !== null}
+            className="ml-auto flex size-5 shrink-0 items-center justify-center rounded text-[var(--app-text-secondary)] hover:bg-[var(--app-active)] disabled:opacity-50">
+            <Plus className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {tools.map((tool) => (
+            <DropdownMenuItem key={tool.id} onSelect={() => void actions.launch(workspace, project, tool.id)}>
+              {tool.displayName ?? tool.id}
+            </DropdownMenuItem>
+          ))}
+          {tools.length > 0 && <DropdownMenuSeparator />}
+          <DropdownMenuItem onSelect={() => void actions.launch(workspace, project, "none")}>
+            {t("devices.shell")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+export function RemoteSessionButton({ session, fallbackPath, actions }: {
+  session: DeviceSessionRow;
+  fallbackPath: string;
+  actions: Actions;
+}) {
+  const { t } = useTranslation("sidebar");
+  return (
+    <button type="button" title={t("devices.open")} disabled={actions.busy !== null}
+      onClick={() => void actions.attach(session, fallbackPath)}
+      className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] text-[var(--app-text-tertiary)] hover:bg-[var(--app-active)] disabled:opacity-60">
+      {actions.busy === `open:${session.sessionId}`
+        ? <Loader2 className="size-3 shrink-0 animate-spin" />
+        : <SquareTerminal className="size-3 shrink-0" />}
+      <span className="truncate text-[var(--app-text-primary)]">{session.projectName || t("devices.unknownProject")}</span>
+      {session.cliTool && <span className="shrink-0">{session.cliTool}</span>}
+      <span className="ml-auto shrink-0">{session.status}</span>
+    </button>
+  );
+}

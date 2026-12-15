@@ -23,6 +23,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { usePanesStore, useWorkspacesStore } from "@/stores";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { useDevicesStore } from "@/stores/useDevicesStore";
 import { useDialogStore } from "@/stores/useDialogStore";
 import { useLayoutUiStore } from "@/stores/useLayoutUiStore";
 import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
@@ -122,6 +123,8 @@ function SortableWorkspaceItem(props: SortableWorkspaceItemProps) {
 
 export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, collapsed = false }: WorkspaceTreeProps) {
   const { t } = useTranslation(["sidebar", "common"]);
+  const hasDevices = useDevicesStore((s) => s.devices.length > 0);
+  const sectionTitle = hasDevices && isTauriRuntime() ? t("devices.localWorkspaces") : t("workspaces");
   const workspaces = useWorkspacesStore((s) => s.workspaces);
   const loading = useWorkspacesStore((s) => s.loading);
   const showLoadingSkeleton = useDelayedLoading(loading && workspaces.length === 0);
@@ -314,7 +317,7 @@ export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, col
       <>
       <div className={sidebarSectionHeaderClass}>
         <button type="button" aria-expanded={!sectionCollapsed} onClick={toggleSection} className={`${sidebarSectionTitleClass} -ml-1 flex items-center rounded px-1 hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]`}>
-          {t("workspaces")}
+          {sectionTitle}
         </button>
         <div className="flex items-center gap-0.5">
           <IconTooltipButton
@@ -341,7 +344,7 @@ export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, col
           {/* 折叠箭头放最右：标题本身也可点击折叠 */}
           <button
             type="button"
-            aria-label={t("workspaces")}
+            aria-label={sectionTitle}
             aria-expanded={!sectionCollapsed}
             onClick={toggleSection}
             className="-mr-4 flex size-5 items-center justify-center rounded text-[var(--app-text-tertiary)] hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
