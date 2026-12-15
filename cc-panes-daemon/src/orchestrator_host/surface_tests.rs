@@ -915,8 +915,8 @@ async fn memory_storage_failure_rejects_only_writes_and_recovers_next_term() {
 #[path = "automation_tests.rs"]
 mod automation_tests;
 
-#[test]
-fn background_term_can_lose_grants_but_cannot_exceed_startup_permissions() {
+#[tokio::test]
+async fn background_term_can_lose_grants_but_cannot_exceed_startup_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let (mut seed, _) = test_seed(dir.path());
     let s = Arc::get_mut(&mut seed).unwrap();

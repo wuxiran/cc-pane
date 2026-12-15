@@ -142,6 +142,7 @@ fn now_millis() -> u64 {
 
 impl Supervisor {
     pub fn new(ctx: Arc<HostContext>) -> Self {
+        ctx.control.host_link().observe_gate(&ctx.gate);
         let (status, _) = watch::channel(HostSnapshot {
             phase: HostPhase::Starting,
             terms: Vec::new(),
