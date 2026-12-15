@@ -22,6 +22,7 @@ pub mod dsh_workspace_sync;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod heavy_jobs;
 pub mod host_ports;
 pub mod launch_spec;
 pub mod mcp;

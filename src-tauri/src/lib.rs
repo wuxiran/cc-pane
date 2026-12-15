@@ -2786,12 +2786,12 @@ pub fn run() {
             // W8 重负载门禁状态：orchestrator 启动时取走挂到 /api/heavy-jobs。
             // 首次 control hello 之前就要就绪，供桌面私有监听与公开监听共用。
             {
+                let backend = app.state::<Arc<TerminalBackendState>>().inner().clone();
+                let ledger = app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>().inner().clone();
                 let heavy_env = services::AppHeavyJobEnvironment::new(
                     app.state::<Arc<SettingsService>>().inner().clone(),
-                    app.state::<Arc<TerminalBackendState>>().inner().clone(),
-                    app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>()
-                        .inner()
-                        .clone(),
+                    Arc::new(move || backend.backend()),
+                    Arc::new(move || Some(ledger.clone())),
                     tauri_emitter.clone(),
                 );
                 let token = app.state::<Arc<OrchestratorService>>().shared_token();

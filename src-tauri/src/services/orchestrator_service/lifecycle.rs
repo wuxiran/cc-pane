@@ -543,7 +543,7 @@ impl OrchestratorService {
                     let directive_transitions = state.session_state_machine.subscribe_transitions();
                     let heavy_jobs =
                         heavy_job_gate_or_passthrough(&desktop_late.heavy_job_gate, &state.token);
-                    heavy_jobs.spawn_reaper();
+                    crate::services::heavy_job_routes::spawn_reaper(&heavy_jobs);
                     // 租约并发申请，不推迟 serve；只有驱动器等第一次申请结束
                     // （docs/123 S1：行为中性，拿不到也照常起驱动器；等待中 cancel 就不起）。
                     // auto 任期不走 S1 的租约任务（它只记日志、失去后会重新申请），改由

@@ -23,6 +23,7 @@ pub mod election;
 pub(crate) mod exit_writer;
 mod forwarding;
 pub mod gate;
+pub(crate) mod heavy;
 pub mod host_ports;
 mod launch;
 pub mod link;

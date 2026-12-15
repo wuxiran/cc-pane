@@ -140,11 +140,14 @@ impl TermSurface {
         };
         match built {
             Ok(state) => {
-                let bridge = super::bridge_proxy::routes(
+                let mut bridge = super::bridge_proxy::routes(
                     seed.control.clone(),
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
+                if std::env::var("CC_PANES_DAEMON_HEAVY_JOBS").as_deref() == Ok("1") {
+                    bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
+                }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
                     runtime: Some(runtime),

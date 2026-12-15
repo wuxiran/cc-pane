@@ -46,6 +46,7 @@ pub(crate) const WORKFLOW_CHANGED_EVENT: &str =
 /// daemon 不能借这条通道冒充任意前端事件（比如往返查询、确认框）。
 pub(crate) const FORWARDED_EVENTS: &[&str] = &[
     WORKFLOW_CHANGED_EVENT,
+    cc_panes_core::services::heavy_job_runtime::HEAVY_QUEUE_CHANGED_EVENT,
     LAUNCH_TASK_EVENT,
     "task-binding-changed",
     cc_panes_core::events::ORCHESTRATION_PIPE_EVENT,

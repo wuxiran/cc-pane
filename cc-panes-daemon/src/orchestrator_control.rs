@@ -80,6 +80,7 @@ impl LaunchOutbox {
 }
 
 pub struct OrchestratorControl {
+    pub(crate) heavy: std::sync::OnceLock<crate::orchestrator_host::heavy::DaemonGate>,
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
     pub(crate) notices: crate::orchestrator_host::notices::DigestQueue,
@@ -101,6 +102,7 @@ impl OrchestratorControl {
     pub fn with_providers(providers: UiProviderRegistry) -> Self {
         Self {
             providers,
+            heavy: Default::default(),
             outbox: LaunchOutbox::default(),
             notices: Default::default(),
             exits: std::sync::OnceLock::new(),
