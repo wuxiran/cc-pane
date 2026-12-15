@@ -181,6 +181,7 @@ fn state_file_names_are_sanitized_and_round_trip() {
             current_bot_id: Some("b".into()),
             pending: vec![PendingMessage {
                 update_id: 41,
+                chat_id: Some(-10042),
                 text: "hi".into(),
             }],
             unfinished: None,
@@ -190,6 +191,7 @@ fn state_file_names_are_sanitized_and_round_trip() {
     assert_eq!(loaded.offset, Some(42));
     assert_eq!(loaded.current_bot_id.as_deref(), Some("b"));
     assert_eq!(loaded.pending.len(), 1);
+    assert_eq!(loaded.pending[0].chat_id, Some(-10042));
     assert!(!path.with_extension("json.tmp").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -214,14 +216,15 @@ fn offset_is_persisted_before_each_update_is_handled() {
 
 #[test]
 fn unprocessed_messages_are_reported_not_replayed() {
-    assert!(dropped_notice(&[]).is_none());
+    assert!(dropped_notice(Vec::new(), 42).is_none());
     let pending: Vec<PendingMessage> = (0..12)
         .map(|n| PendingMessage {
             update_id: n,
+            chat_id: Some(42),
             text: format!("msg {n}"),
         })
         .collect();
-    let notice = dropped_notice(&pending).unwrap();
+    let notice = dropped_notice(pending, 42).unwrap();
     assert!(notice.contains("12 条"));
     assert!(notice.contains("msg 0"));
     assert!(notice.contains("另有 2 条"));
@@ -502,6 +505,7 @@ fn reconnect_preserves_poller_lock_until_last_owner_exits() {
 fn started_turn(path: &std::path::Path) -> ChannelState {
     let message = PendingMessage {
         update_id: 10,
+        chat_id: Some(42),
         text: "private prompt".into(),
     };
     let mut state = ChannelState {
@@ -561,6 +565,7 @@ async fn failed_reply_preserves_marker_and_success_keeps_later_updates() {
     let mut state = started_turn(&path);
     let queued = PendingMessage {
         update_id: 11,
+        chat_id: Some(42),
         text: "later".into(),
     };
     state.advance(11);
@@ -604,12 +609,46 @@ async fn delivered_reply_and_reconfigured_chat_do_not_recover_to_another_recipie
 }
 
 #[test]
-fn legacy_pending_state_survives_failed_marker_write() {
+fn changed_chat_and_legacy_pending_never_contribute_text_or_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_path(dir.path(), "same-channel");
+    std::fs::write(
+        &path,
+        r#"{"offset":14,"pending":[
+        {"updateId":10,"text":"legacy private"},
+        {"updateId":11,"chatId":42,"text":"old private"},
+        {"updateId":12,"chatId":-123,"text":"group message"}
+    ]}"#,
+    )
+    .unwrap();
+    let mut state = load_state(&path);
+    assert_eq!(state.offset, Some(14));
+    assert_eq!(state.pending.len(), 3);
+    let notice = dropped_notice(state.pending.clone(), -123).unwrap();
+    assert!(notice.contains("1 条消息"));
+    assert!(notice.contains("group message"));
+    assert!(!notice.contains("private"));
+    let original = state.pending.clone();
+    for message in &original[..2] {
+        assert!(!state.start_turn(&path, message, -123));
+    }
+    assert!(state.unfinished.is_none());
+    assert!(state.take_pending(dir.path()).is_none());
+    assert_eq!(state.pending, original);
+    let dropped = state.take_pending(&path).unwrap();
+    assert!(dropped_notice(dropped, 999).is_none());
+    let saved = load_state(&path);
+    assert!(saved.pending.is_empty());
+    assert_eq!(saved.offset, Some(14));
+}
+
+#[test]
+fn pending_state_survives_failed_marker_write() {
     let dir = tempfile::tempdir().unwrap();
     let path = state_path(dir.path(), "c");
     std::fs::write(
         &path,
-        r#"{"offset":11,"pending":[{"updateId":10,"text":"legacy"}]}"#,
+        r#"{"offset":11,"pending":[{"updateId":10,"chatId":42,"text":"pending"}]}"#,
     )
     .unwrap();
     let mut state = load_state(&path);

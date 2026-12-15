@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub(super) struct PendingMessage {
     pub(super) update_id: i64,
+    /// 已通过发送者校验的来源。旧记录没有此字段，不能推断为当前配置的收件人。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) chat_id: Option<i64>,
     pub(super) text: String,
 }
 
@@ -46,7 +49,10 @@ impl ChannelState {
         message: &PendingMessage,
         chat_id: i64,
     ) -> bool {
-        if self.unfinished.is_some() || !self.pending.contains(message) {
+        if message.chat_id != Some(chat_id)
+            || self.unfinished.is_some()
+            || !self.pending.contains(message)
+        {
             return false;
         }
         let mut next = self.clone();
@@ -60,6 +66,16 @@ impl ChannelState {
         }
         *self = next;
         true
+    }
+
+    /// 启动时丢弃全部旧队列。先持久化清理，再按当前收件人决定是否发送预览。
+    pub(super) fn take_pending(&mut self, path: &Path) -> Option<Vec<PendingMessage>> {
+        let pending = std::mem::take(&mut self.pending);
+        if !pending.is_empty() && !save_state(path, self) {
+            self.pending = pending;
+            return None;
+        }
+        Some(pending)
     }
 
     /// 推进 offset（只进不退）。
@@ -97,8 +113,9 @@ pub(super) fn save_state(path: &Path, state: &ChannelState) -> bool {
     crate::utils::atomic_file::write_atomic(path, raw).is_ok()
 }
 
-/// 启动时告诉用户上次没来得及处理的消息（不执行）。
-pub(super) fn dropped_notice(pending: &[PendingMessage]) -> Option<String> {
+/// 渠道 ID 不随 Chat ID 修改。按消息来源过滤后再计数、截断和生成预览。
+pub(super) fn dropped_notice(mut pending: Vec<PendingMessage>, chat_id: i64) -> Option<String> {
+    pending.retain(|message| message.chat_id == Some(chat_id));
     if pending.is_empty() {
         return None;
     }
