@@ -59,6 +59,23 @@ pub(super) fn routes(
     }
 }
 
+/// A native-only bot is still served by the desktop. Reuse the same
+/// validated endpoint and the same role/header rewriting as the other mounts.
+pub(super) async fn native_mesh(
+    control: Arc<OrchestratorControl>,
+    session: OrchestratorToken,
+    bridge: OrchestratorToken,
+    request: Request,
+) -> Response {
+    Proxy {
+        control,
+        session,
+        bridge,
+    }
+    .handle("/mesh", request)
+    .await
+}
+
 fn unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,

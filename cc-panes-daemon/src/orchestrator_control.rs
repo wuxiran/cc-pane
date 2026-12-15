@@ -80,8 +80,15 @@ impl LaunchOutbox {
 }
 
 pub struct OrchestratorControl {
+    pub(crate) shared_mcp:
+        std::sync::OnceLock<std::sync::Arc<cc_panes_core::services::SharedMcpService>>,
+    pub(crate) heavy: std::sync::OnceLock<crate::orchestrator_host::heavy::DaemonGate>,
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
+    pub(crate) pty_notices: tokio::sync::broadcast::Sender<(
+        String,
+        cc_panes_core::services::terminal_service::SessionStatus,
+    )>,
     pub(crate) notices: crate::orchestrator_host::notices::DigestQueue,
     pub(crate) exits:
         std::sync::OnceLock<std::sync::Arc<crate::orchestrator_host::exit_writer::ExitQueue>>,
@@ -101,7 +108,10 @@ impl OrchestratorControl {
     pub fn with_providers(providers: UiProviderRegistry) -> Self {
         Self {
             providers,
+            shared_mcp: Default::default(),
+            heavy: Default::default(),
             outbox: LaunchOutbox::default(),
+            pty_notices: tokio::sync::broadcast::channel(128).0,
             notices: Default::default(),
             exits: std::sync::OnceLock::new(),
             host: RwLock::new(OrchestratorHostState::vacant()),
@@ -195,11 +205,13 @@ impl OrchestratorControl {
                 }
                 // 宿主选举（§3.4）只看 hello 是否声明了 `host_coordination_v1`，不管是否被接受为
                 // 提供者：没声明的桌面会无条件起自己的监听，按旧桌面让出。
-                self.host_link.hello(
+                self.host_link.hello_with_services(
                     conn.conn_id,
                     hello.orchestrator_protocol,
                     hello.has_capability(capabilities::HOST_COORDINATION_V1),
                     hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
+                    hello.has_capability(capabilities::AUTOMATION_HOST_V1),
+                    hello.has_capability(capabilities::TASK_QUEUE_HOST_V1),
                 );
                 if self
                     .providers
@@ -266,6 +278,7 @@ impl OrchestratorControl {
     pub fn connection_closed(&self, conn: &ControlConnection) {
         let primary = self.providers.is_primary(conn.conn_id);
         self.providers.unregister(conn.conn_id);
+        self.notices.disconnected(conn.conn_id, self.providers());
         self.host_link.connection_closed(conn.conn_id);
         if primary {
             self.replay_pending_launches();

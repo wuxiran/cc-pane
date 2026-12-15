@@ -1,3 +1,6 @@
+#[path = "remote_device_api.rs"]
+mod remote_device_api;
+
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -356,12 +359,52 @@ impl TerminalDaemonClient {
         self.get_json("/api/daemon/status", true)
     }
 
+    pub fn web_companion(
+        &self,
+        operation: super::web_companion::Operation,
+    ) -> AppResult<super::web_companion::Reply> {
+        let body =
+            serde_json::to_string(&operation).map_err(|error| AppError::from(error.to_string()))?;
+        let response = self.request_with_timeout(
+            "POST",
+            super::web_companion::PATH,
+            true,
+            Some(&body),
+            std::time::Duration::from_secs(7),
+        )?;
+        parse_json_response(&response)
+    }
+
+    pub fn shared_mcp_operation(
+        &self,
+        request: super::shared_mcp_owner::Operation,
+    ) -> AppResult<super::shared_mcp_owner::Reply> {
+        let body =
+            serde_json::to_string(&request).map_err(|error| AppError::from(error.to_string()))?;
+        let response = self.request("POST", super::shared_mcp_owner::PATH, true, Some(&body))?;
+        parse_json_response(&response)
+    }
+
     pub fn rotate_host_token(&self, epoch: i64) -> AppResult<()> {
         self.post_empty(
             "/api/orchestrator/rotate-token",
             true,
             &serde_json::json!({"epoch":epoch}),
         )
+    }
+
+    pub const IDLE_SHUTDOWN_CAPABILITY: &'static str = "idle_shutdown_v1";
+    pub const IDLE_SHUTDOWN_PATH: &'static str = "/api/daemon/shutdown-if-idle";
+
+    /// A refusal leaves this daemon in service. Never retry a refused or failed
+    /// conditional request via the unconditional stop endpoint.
+    pub fn shutdown_if_idle(&self) -> AppResult<bool> {
+        #[derive(Deserialize)]
+        struct Reply {
+            accepted: bool,
+        }
+        let response = self.request("POST", Self::IDLE_SHUTDOWN_PATH, true, None)?;
+        Ok(parse_json_response::<Reply>(&response)?.accepted)
     }
 
     pub fn shutdown(&self) -> AppResult<()> {
@@ -975,6 +1018,15 @@ impl TerminalDaemonClient {
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalRecoverySnapshot>> {
+        self.read_recovery_snapshot(session_id)
+    }
+
+    // Web and daemon use different wire types for 64-bit checkpoint epochs.
+    // Share HTTP handling (including the legacy 404/405 distinction) only.
+    fn read_recovery_snapshot<T: serde::de::DeserializeOwned>(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Option<T>> {
         let response = self.request(
             "GET",
             &session_path(session_id, "/recovery-snapshot"),
@@ -2145,6 +2197,22 @@ mod tests {
     // **所有**会话永久关掉 checkpoint 恢复，退回全量重放。
 
     #[test]
+    fn paired_web_recovery_preserves_exact_string_epochs_and_resize_history() {
+        let response = http_json_response(
+            "200 OK",
+            r#"{"checkpoint":{"checkpointEpoch":"18446744073709551615","anchorSeq":5,"snapshotAnsi":"PHOTO","bufferMode":"normal","cols":80,"rows":24,"checkpointedAtMs":1},"delta":"TAIL","bufferMode":"normal","endSeq":9,"checkpointEpoch":"18446744073709551615","deltaGeometry":{"cols":80,"rows":24},"deltaResizes":[{"offset":2,"cols":93,"rows":26}]}"#,
+        );
+        let (addr, _rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "fixture");
+        let snapshot = client.web_recovery_snapshot("s").unwrap().unwrap();
+        assert_eq!(snapshot.checkpoint_epoch, u64::MAX);
+        assert_eq!(snapshot.checkpoint.unwrap().checkpoint_epoch, u64::MAX);
+        assert_eq!(snapshot.delta, "TAIL");
+        assert_eq!(snapshot.delta_geometry.unwrap().cols, 80);
+        assert_eq!(snapshot.delta_resizes[0].cols, 93);
+    }
+
+    #[test]
     fn recovery_snapshot_parses_checkpoint_and_delta() {
         let response = http_json_response(
             "200 OK",
@@ -2442,6 +2510,25 @@ mod tests {
         let request = rx.recv().expect("captured request");
         assert!(request.starts_with("GET /api/daemon/status HTTP/1.1"));
         assert!(request.contains("Authorization: Bearer secret"));
+    }
+
+    #[test]
+    fn idle_shutdown_uses_a_separate_authenticated_route_and_requires_explicit_acceptance() {
+        for (status, body, expected) in [
+            ("200 OK", r#"{"accepted":true}"#, Some(true)),
+            ("200 OK", r#"{"accepted":false}"#, Some(false)),
+            ("200 OK", "{}", None),
+            ("404 Not Found", "{}", None),
+        ] {
+            let (addr, rx) = spawn_response_server(http_json_response(status, body));
+            let client =
+                TerminalDaemonClient::new(addr.to_string(), "secret").with_instance_id("desktop-a");
+            assert_eq!(client.shutdown_if_idle().ok(), expected);
+            let request = rx.recv().unwrap();
+            assert!(request.starts_with("POST /api/daemon/shutdown-if-idle HTTP/1.1"));
+            assert!(request.contains("Authorization: Bearer secret"));
+            assert!(request.contains("X-CC-Panes-Instance: desktop-a"));
+        }
     }
 
     #[test]

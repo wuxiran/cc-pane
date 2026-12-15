@@ -2070,11 +2070,6 @@ pub fn run() {
     let acp_chat_service = Arc::new(services::AcpChatService::new(
         app_paths.data_dir().join("agent-chats"),
     ));
-    let automation_service = Arc::new(services::AutomationService::new(
-        app_paths.data_dir().join("automations"),
-        acp_chat_service.clone(),
-        app_paths.clone(),
-    ));
     let bot_service = Arc::new(services::BotService::new(
         app_paths.data_dir().join("bots"),
         acp_chat_service.clone(),
@@ -2434,7 +2429,7 @@ pub fn run() {
         .manage(pi_rpc_service)
         .manage(acp_chat_service.checkpoint_service())
         .manage(acp_chat_service)
-        .manage(automation_service.clone())
+        .manage(commands::AcpSubscriptions::default())
         .manage(bot_service.clone())
         .manage(mesh_peer_repo)
         .manage(terminal_backend_state)
@@ -2586,7 +2581,7 @@ pub fn run() {
             }
 
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
-            automation_service.start_scheduler(app.handle().clone());
+            services::automation_desktop::install(app.handle());
 
             // ACP chat 回合结束/失败 → 桌面通知（走通用 trigger 闸门：
             // enabled / only_when_unfocused / 10s dedupe）。
@@ -2786,12 +2781,12 @@ pub fn run() {
             // W8 重负载门禁状态：orchestrator 启动时取走挂到 /api/heavy-jobs。
             // 首次 control hello 之前就要就绪，供桌面私有监听与公开监听共用。
             {
+                let backend = app.state::<Arc<TerminalBackendState>>().inner().clone();
+                let ledger = app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>().inner().clone();
                 let heavy_env = services::AppHeavyJobEnvironment::new(
                     app.state::<Arc<SettingsService>>().inner().clone(),
-                    app.state::<Arc<TerminalBackendState>>().inner().clone(),
-                    app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>()
-                        .inner()
-                        .clone(),
+                    Arc::new(move || backend.backend()),
+                    Arc::new(move || Some(ledger.clone())),
                     tauri_emitter.clone(),
                 );
                 let token = app.state::<Arc<OrchestratorService>>().shared_token();
@@ -2883,7 +2878,7 @@ pub fn run() {
                 let web_access = app.state::<Arc<WebAccessLifecycle>>();
                 let paths = app.state::<Arc<AppPaths>>();
                 let resource_dir = app.path().resource_dir().ok();
-                match web_access.start(
+                match web_access.attach(
                     paths.inner().as_ref(),
                     resource_dir.as_deref(),
                     &settings,
@@ -3273,9 +3268,14 @@ pub fn run() {
                 app.manage(queue_worker);
 
                 // IM 外推桥：订阅状态机 broadcast，把会话事件推送到钉钉/企微/飞书。
-                // 挂 app 进程侧（不进 daemon），不涉及 boundary_events 契约表。
+                // Native focus is read only on the desktop. The daemon consumes transitions
+                // only when an elected host has no connected desktop.
+                let focus_app = app.handle().clone();
+                let im_runtime = tauri::async_runtime::handle().inner().clone();
                 let im_bridge = Arc::new(services::im_bridge::ImBridgeService::new(
-                    app.handle().clone(),
+                    Arc::new(emitter::TauriEmitter::new(app.handle().clone())),
+                    Arc::new(move || focus_app.get_webview_window("main").and_then(|window|window.is_focused().ok()).unwrap_or(false)),
+                    Arc::new(||true), im_runtime,
                     settings_svc.inner().clone(),
                     tb_svc.inner().clone(),
                 ));
@@ -3308,7 +3308,7 @@ pub fn run() {
                 }
                 // IM 入站（批次2）：Telegram 长轮询，把消息交给 Bot 联系人。
                 services::im_bridge::spawn_im_inbound(
-                    app.handle().clone(),
+                    Arc::new(services::bot_service::runtime(app.handle())),Arc::new(||true),
                     settings_svc.inner().clone(),
                     app.state::<Arc<services::BotService>>().inner().clone(),
                     app.state::<Arc<services::AcpChatService>>().inner().clone(),
@@ -3325,10 +3325,8 @@ pub fn run() {
             {
                 let svc = app.state::<Arc<SharedMcpService>>().inner().clone();
                 let term_svc = app.state::<Arc<TerminalService>>().inner().clone();
-                svc.set_on_running_changed(TerminalDaemonControlLink::report_shared_mcp_urls);
-                svc.start_all();
-                svc.start_health_check();
-                TerminalDaemonControlLink::report_shared_mcp_urls(svc.get_running_servers_urls());
+                let backend = app.state::<Arc<TerminalBackendState>>().inner().clone();
+                services::shared_mcp_ownership::start(svc.clone(),backend);
                 // 注入到 TerminalService
                 term_svc.set_shared_mcp_service(svc);
             }
@@ -4385,7 +4383,7 @@ pub fn run() {
                 terminal_cleanup.cleanup_all();
                 history_cleanup.stop_all_watching();
                 workspace_cleanup.stop_watcher();
-                web_access_cleanup.stop();
+                web_access_cleanup.shutdown_desktop();
             }
         });
 }

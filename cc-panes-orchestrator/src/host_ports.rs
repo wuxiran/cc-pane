@@ -20,9 +20,25 @@ pub trait BotNameLookup: Send + Sync {
     fn bot_name(&self, bot_id: &str) -> Option<String>;
 }
 
+impl BotNameLookup for cc_panes_core::services::BotService {
+    fn bot_name(&self, bot_id: &str) -> Option<String> {
+        cc_panes_core::services::BotService::get(self, bot_id)
+            .ok()
+            .map(|bot| bot.name)
+    }
+}
+
 /// 派发归属里 Agent 对话的标题（桌面实现：`AcpChatService::chat_title`）。
 pub trait AgentChatTitles: Send + Sync {
     fn chat_title<'a>(&'a self, chat_id: &'a str) -> PortFuture<'a, Option<String>>;
+}
+
+impl AgentChatTitles for cc_panes_core::services::AcpChatService {
+    fn chat_title<'a>(&'a self, chat_id: &'a str) -> PortFuture<'a, Option<String>> {
+        Box::pin(cc_panes_core::services::AcpChatService::chat_title(
+            self, chat_id,
+        ))
+    }
 }
 
 /// 通知卡片的「本轮耗时」时钟（桌面实现：`NotifyPopupService`）。状态机 listener 每次跃迁调用。

@@ -42,8 +42,8 @@ describe("openRemoteSession", () => {
       .find((item) => item.id === tabId);
     expect(tab?.title).toBe("gpu-box · api");
     const leaf = tab?.terminalRootPane;
-    // 写成待重连的 savedSession，由恢复路径接到对端 PTY，而不是新建
-    expect(leaf?.type === "leaf" ? leaf.savedSessionId : null).toBe("remote-1");
+    // 对端已确认。直接走 live PTY 的恢复路径，不能再让本机判断这个路径。
+    expect(leaf?.type === "leaf" ? leaf.sessionId : null).toBe("remote-1");
   });
 
   it("focuses the matching device tab instead of reattaching the same live session", async () => {
@@ -57,6 +57,35 @@ describe("openRemoteSession", () => {
     expect(await openRemoteSession(device, "win-live", { projectPath: path })).toBe(id);
     expect(attachDeviceSession).not.toHaveBeenCalled();
     expect(usePanesStore.getState().activePane()?.activeTabId).toBe(id);
+  });
+
+  it("leaves an occupied PTY unopened and retries ordinary attachment on the next click", async () => {
+    const session = "claimed-old";
+    const meta = { projectPath: "D:\\code\\old" };
+    vi.mocked(attachDeviceSession).mockRejectedValueOnce({ code: "SESSION_CLAIMED" });
+    await expect(openRemoteSession(device, session, meta)).rejects.toMatchObject({ code: "SESSION_CLAIMED" });
+    expect(useTerminalStatusStore.getState().statusMap.has(session)).toBe(false);
+    expect(usePanesStore.getState().findTabBySessionAcrossLayouts(session)).toBeFalsy();
+    expect(await openRemoteSession(device, session, meta)).toBeTruthy();
+    expect(attachDeviceSession).toHaveBeenCalledTimes(2);
+    expect(createDeviceSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps a read-only tab locked until an explicit device retry succeeds", async () => {
+    const session = "claimed-tab";
+    const meta = { projectPath: "D:\\code\\readonly" };
+    const state = usePanesStore.getState();
+    state.addTab(state.rootPane.id, { ...meta, projectId: "device:dev-1:" + meta.projectPath, sessionId: session });
+    state.setSessionLeaseReadOnly(session, true);
+    const current = () => usePanesStore.getState().findTabBySessionAcrossLayouts(session)!.tab;
+    const initial = current().id;
+    vi.mocked(attachDeviceSession).mockRejectedValueOnce({ code: "SESSION_CLAIMED" });
+    await expect(openRemoteSession(device, session, meta)).rejects.toMatchObject({ code: "SESSION_CLAIMED" });
+    expect(current().leaseReadOnly).toBe(true);
+    expect(await openRemoteSession(device, session, meta)).toBe(initial);
+    expect(current().leaseReadOnly).toBe(false);
+    expect(attachDeviceSession).toHaveBeenCalledTimes(2);
+    expect(createDeviceSession).not.toHaveBeenCalled();
   });
 
   it("creates the session on the device before opening it", async () => {

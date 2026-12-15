@@ -15,6 +15,7 @@ import { useTabViewStateStore, viewKey } from "@/stores/useTabViewStateStore";
 import { launchProfileIdForLaunch } from "@/lib/launchProfileSnapshot";
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
 import { classifyTerminalLaunchPath } from "@/utils";
+import DeviceSessionReconnect from "@/components/devices/DeviceSessionReconnect";
 import AgentChatView, { type TerminalViewMode } from "./AgentChatView";
 import LeaseReadOnlyBanner from "./LeaseReadOnlyBanner";
 import SplitView from "./SplitView";
@@ -97,6 +98,11 @@ export default memo(function TerminalTabContent({
   const renderNode = useCallback((node: TerminalPaneNode): ReactNode => {
     if (node.type === "leaf") {
       const leaf = node;
+      const deviceId = tab.projectId?.match(/^device:([^:]+):/)?.[1];
+      if (deviceId && !leaf.sessionId && leaf.savedSessionId) {
+        return <DeviceSessionReconnect key={leaf.id} deviceId={deviceId} sessionId={leaf.savedSessionId}
+          tabId={tab.id} leafId={leaf.id} title={tab.title} />;
+      }
       const viewMode = viewModes[leaf.id] ?? "terminal";
       const preflightError = !leaf.sessionId && hasProjectPath
         ? classifyTerminalLaunchPath({

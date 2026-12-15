@@ -162,19 +162,9 @@ pub async fn device_attach_session(
     router: State<'_, Arc<RemoteSessionRouter>>,
 ) -> AppResult<()> {
     let router = router.inner().clone();
-    let backend = router.device_backend(&id);
-    let probe_id = session_id.clone();
-    let status =
-        tauri::async_runtime::spawn_blocking(move || backend.get_session_status(&probe_id))
-            .await
-            .map_err(|error| AppError::from(error.to_string()))??;
-    if status.is_none() {
-        return Err(AppError::from(format!(
-            "Session {session_id} no longer exists on this device"
-        )));
-    }
-    router.register(&session_id, &id);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || router.attach_session(&session_id, &id))
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?
 }
 
 #[tauri::command]

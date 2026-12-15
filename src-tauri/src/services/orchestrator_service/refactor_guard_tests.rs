@@ -627,6 +627,23 @@ const EXPECTED_REST_ROUTES: &[&str] = &[
     "GET /api/health",
 ];
 
+// These two routers moved into the scanned crate in S14. Pin their
+// complete paths separately from the existing top-level inventory.
+const EXPECTED_CHILD_ROUTES: &[&str] = &[
+    "GET /api/heavy-jobs/",
+    "POST /api/heavy-jobs/acquire",
+    "POST /api/heavy-jobs/release",
+    "POST /api/heavy-jobs/heartbeat",
+    "GET /mesh/bots",
+    "PATCH /mesh/bots/{bot_id}",
+    "POST /mesh/bots/{bot_id}/messages",
+    "GET /mesh/bots/{bot_id}/messages/{prompt_id}",
+    "GET /mesh/contacts",
+    "POST /mesh/contacts/{device_id}/{bot_id}/messages",
+    "GET /mesh/contacts/{device_id}/{bot_id}/messages/{prompt_id}",
+    "POST /mesh/contacts/{device_id}/{bot_id}/permission",
+];
+
 /// 挂在编排端口上的子路由前缀（`nest_service`，字面量或本树常量）。`/mcp`、`/mcp-full` 由
 /// [`MCP_SURFACE_MOUNTS`] 循环挂载，见 `mcp_surface_mounts_are_pinned` 与下方 build_router 检查；
 /// 共享 MCP 聚合入口用 cc-panes-core 的常量，单独断言。
@@ -676,7 +693,12 @@ fn rest_inventory_of(
     for call in scan::route_calls(source_modules) {
         let path = resolve_route_path(&call, &consts, crate_root);
         if call.call == "route" {
-            routes.push(format!("{} {path}", call.methods.join(",")));
+            let prefix = match call.module_path.last().map(String::as_str) {
+                Some("heavy_jobs") => "/api/heavy-jobs",
+                Some("mesh_routes") => "/mesh",
+                _ => "",
+            };
+            routes.push(format!("{} {prefix}{path}", call.methods.join(",")));
         } else {
             nested.push(path);
         }
@@ -704,7 +726,11 @@ fn rest_inventory() -> (Vec<String>, Vec<String>) {
 #[test]
 fn rest_path_and_method_inventory_matches_source() {
     let (routes, nested) = rest_inventory();
-    let mut expected: Vec<String> = EXPECTED_REST_ROUTES.iter().map(|s| s.to_string()).collect();
+    let mut expected: Vec<String> = EXPECTED_REST_ROUTES
+        .iter()
+        .chain(EXPECTED_CHILD_ROUTES)
+        .map(|s| s.to_string())
+        .collect();
     expected.sort();
     assert_eq!(
         routes, expected,

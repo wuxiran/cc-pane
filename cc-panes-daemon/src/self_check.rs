@@ -96,11 +96,15 @@ pub fn spawn_manifest_self_check(runtime_dir: PathBuf, config: DaemonConfig) {
                     rewrite_failures = 0;
                 }
                 ManifestAction::Shutdown => {
+                    // The network probe may outlive a new desktop or PTY start.
+                    if !config.shutdown_if_idle(None) {
+                        rewrite_failures = 0;
+                        continue;
+                    }
                     info!(
                         manifest_pid = manifest.map(|m| m.pid).unwrap_or_default(),
                         "manifest points to a live newer daemon; shutting down to avoid orphan"
                     );
-                    config.request_shutdown();
                     return;
                 }
                 ManifestAction::Rewrite => match write_manifest(&runtime_dir, &config) {
@@ -123,8 +127,11 @@ pub fn spawn_manifest_self_check(runtime_dir: PathBuf, config: DaemonConfig) {
                                 rewrite_failures = 0;
                                 continue;
                             }
+                            if !config.shutdown_if_idle(None) {
+                                rewrite_failures = 0;
+                                continue;
+                            }
                             warn!("manifest unrecoverable; shutting down");
-                            config.request_shutdown();
                             return;
                         }
                     }

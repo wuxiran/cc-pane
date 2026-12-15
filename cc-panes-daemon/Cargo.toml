@@ -16,8 +16,10 @@ cc-panes-core = { path = "../cc-panes-core" }
 cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+urlencoding = "2"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,12 +30,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 parking_lot = "0.12"
 
+
 [dev-dependencies]
 cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }
 # test-util：`#[tokio::test(start_paused = true)]` + `time::advance`，UI 调用握手的竞态测试
 # 用虚拟时钟精确推进到接单窗口 / 执行期限的边界，不靠 sleep。
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.27"
-tower = "0.5"
 tempfile = "3"
 cc-panes-ctl = { path = "../cc-panes-ctl", default-features = false }

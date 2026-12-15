@@ -553,6 +553,21 @@ pub async fn find_live_session_for_resume(
     .map_err(|error| AppError::from(error.to_string()))?
 }
 
+// Web transfers the remote observation owner on the host. A routed backend's
+// global snapshot describes the local daemon. Use the device backend directly.
+fn adoption_backend(
+    service: &TerminalBackendState,
+    session_id: &str,
+) -> Arc<dyn crate::services::TerminalBackend> {
+    if let Some(remote) = service
+        .remote_router()
+        .and_then(|router| router.backend_for_session(session_id))
+    {
+        return remote;
+    }
+    service.local_backend()
+}
+
 #[tauri::command]
 pub async fn adopt_terminal_session(
     service: State<'_, Arc<TerminalBackendState>>,
@@ -560,7 +575,7 @@ pub async fn adopt_terminal_session(
     session_id: String,
 ) -> AppResult<bool> {
     adopt_terminal_session_inner(
-        service.backend(),
+        adoption_backend(&service, &session_id),
         session_restore_service.inner().clone(),
         session_id,
         false,
@@ -579,7 +594,7 @@ pub async fn force_adopt_terminal_session(
     session_id: String,
 ) -> AppResult<bool> {
     adopt_terminal_session_inner(
-        service.backend(),
+        adoption_backend(&service, &session_id),
         session_restore_service.inner().clone(),
         session_id,
         true,

@@ -51,73 +51,130 @@ fn replay_snapshot_delta_mismatch_is_desync_not_full_resend() {
     );
 }
 
-/// 基线重置不变式（行为侧）：Mismatch 之后基线必须换成**新**快照。
-///
-/// 漏掉这一步的话基线永远停在断裂前的旧内容，之后**每一轮**轮询都判
-/// Mismatch → 每 100ms 发一次 desync → 前端每轮 reset+全量重放，画面持续
-/// 闪烁且永不收敛。症状看着像「daemon 一直在丢数据」，实际是基线卡住了。
-/// 判据：连续两轮同一快照，第二轮必须 Unchanged 而不是再发一次 desync。
-#[test]
-fn mismatch_baseline_reset_makes_a_repeated_snapshot_unchanged() {
-    // 模拟轮询循环：非 Unchanged 即重置基线（两侧实现的共同规格）。
-    let mut baseline = String::new();
-    let mut round = |current: &str| {
-        let outcome = replay_snapshot_delta(&baseline, current);
-        if !matches!(outcome, SnapshotDelta::Unchanged) {
-            baseline = current.to_string();
-        }
-        outcome
-    };
+fn recovery(epoch: u64, end_seq: u64, text: &str) -> TerminalRecoverySnapshot {
+    TerminalRecoverySnapshot {
+        checkpoint: None,
+        checkpoint_epoch: epoch,
+        end_seq,
+        delta: text.into(),
+        buffer_mode: cc_panes_core::models::TerminalBufferMode::Normal,
+        delta_geometry: None,
+        delta_resizes: Vec::new(),
+    }
+}
 
+#[test]
+fn wrapped_legacy_snapshot_uses_the_replay_baseline_without_emitting_zero_seq() {
+    let mut state = SessionBridgeState {
+        last_snapshot: "old".into(),
+        ..Default::default()
+    };
+    let mut poll = |text: &str| state.recover(recovery(0, 0, text));
     assert_eq!(
-        round("old prefix"),
-        SnapshotDelta::Delta("old prefix".to_string()),
-        "首轮空基线 = 全量增量"
+        poll("old suffix"),
+        (CursorDelta::Data(" suffix".into()), None, None)
+    );
+    assert_eq!(poll("old suffix"), (CursorDelta::Unchanged, None, None));
+    // A rolling window breaks the prefix. The new baseline must stick even on mismatch.
+    assert_eq!(poll("suffix tail"), (CursorDelta::Resync, None, None));
+    assert_eq!(poll("suffix tail"), (CursorDelta::Unchanged, None, None));
+    assert_eq!(
+        poll("suffix tail!"),
+        (CursorDelta::Data("!".into()), None, None)
+    );
+    assert!(!state.legacy_snapshots);
+    assert_eq!(
+        state.recover(recovery(3, 0, "")),
+        (CursorDelta::Resync, Some(0), None)
     );
     assert_eq!(
-        round("new buffer"),
-        SnapshotDelta::Mismatch,
-        "前缀断裂 = 失配"
-    );
-    assert_eq!(
-        round("new buffer"),
-        SnapshotDelta::Unchanged,
-        "基线没重置：同一快照被反复判 Mismatch，desync 风暴"
-    );
-    assert_eq!(
-        round("new buffer tail"),
-        SnapshotDelta::Delta(" tail".to_string()),
-        "重置后的基线必须能继续做前缀增量"
+        state.recover(recovery(3, 1, "x")),
+        (CursorDelta::Data("x".into()), Some(1), None)
     );
 }
 
-/// 基线重置不变式（接线侧）。
-///
-/// 上面那条锁的是规格，这条锁的是**本文件真的照规格接了线**——
-/// `apply_snapshot_delta` 依赖 `AppHandle<Wry>`，`tauri::test::mock_app()`
-/// 只给得出 `MockRuntime` 句柄，构造不出来，所以行为测试够不到它。
-/// 删掉 Mismatch 分支的基线赋值不会有任何测试变红，这条扫源码补上缺口
-/// （与 boundary_events / daemonEventContract 的扫源码守卫同款手法）。
 #[test]
-fn apply_snapshot_delta_resets_baseline_on_non_unchanged_outcomes() {
-    let source = include_str!("terminal_daemon_event_bridge.rs");
-    // 只看生产代码段，避免扫到本测试自己的文本而自证。
-    let production = source
-        .split("#[cfg(test)]")
-        .next()
-        .expect("production section");
-    let body = production
-        .split("fn apply_snapshot_delta")
-        .nth(1)
-        .expect("apply_snapshot_delta must exist")
-        .split("\n    fn ")
-        .next()
-        .expect("function body");
-
-    assert!(
-        body.contains("SnapshotDelta::Unchanged") && body.contains("state.last_snapshot ="),
-        "Mismatch/Delta 之后必须重置基线，否则每轮都重发 desync"
+fn unsequenced_stream_to_legacy_poll_resyncs_once_instead_of_duplicating_output() {
+    let mut state = SessionBridgeState::default();
+    assert_eq!(
+        state.stream_output(None, "visible".into(), None),
+        CursorDelta::Data("visible".into())
     );
+    assert_eq!(
+        state.recover(recovery(0, 0, "visible plus")).0,
+        CursorDelta::Resync
+    );
+    assert_eq!(
+        state.apply_snapshot_delta("visible plus".into()),
+        CursorDelta::Unchanged
+    );
+    assert_eq!(
+        state.apply_snapshot_delta("visible plus more".into()),
+        CursorDelta::Data(" more".into())
+    );
+}
+
+fn grid(cols: u16) -> TerminalGeometry {
+    TerminalGeometry { cols, rows: 24 }
+}
+
+fn resize(offset: u64, cols: u16) -> cc_panes_core::models::TerminalDeltaResize {
+    cc_panes_core::models::TerminalDeltaResize {
+        offset,
+        cols,
+        rows: 24,
+    }
+}
+
+#[test]
+fn poll_uses_utf16_resize_offsets_and_byte_sequences_for_the_new_suffix() {
+    let mut state = SessionBridgeState::default();
+    state.stream_output(Some(7), "中🙂".into(), Some(grid(80)));
+    let mut snap = recovery(1, 9, "中🙂ab");
+    snap.delta_geometry = Some(grid(80));
+    // Three UTF-16 units (seven UTF-8 bytes) have already been displayed.
+    snap.delta_resizes = vec![resize(1, 90), resize(3, 120)];
+    assert_eq!(
+        state.recover(snap.clone()),
+        (CursorDelta::Data("ab".into()), Some(9), Some(grid(120)))
+    );
+    // An overlapping WebSocket frame cannot undo the newer geometry.
+    assert_eq!(
+        state.stream_output(Some(8), "a".into(), Some(grid(90))),
+        CursorDelta::Unchanged
+    );
+    assert_eq!(state.recover(snap).0, CursorDelta::Unchanged);
+}
+
+#[test]
+fn resize_within_or_after_missed_output_requests_one_ordered_replay() {
+    for offset in [4, 5] {
+        let mut state = SessionBridgeState::default();
+        state.stream_output(Some(7), "中🙂".into(), Some(grid(80)));
+        let mut snap = recovery(1, 9, "中🙂ab");
+        snap.delta_geometry = Some(grid(80));
+        snap.delta_resizes = vec![resize(3, 100), resize(offset, 120)];
+        assert_eq!(state.recover(snap.clone()).0, CursorDelta::Resync);
+        assert_eq!(state.recover(snap.clone()).0, CursorDelta::Unchanged);
+        snap.delta.push('c');
+        snap.end_seq += 1;
+        assert_eq!(
+            state.recover(snap),
+            (CursorDelta::Data("c".into()), Some(10), Some(grid(120)))
+        );
+    }
+}
+
+#[test]
+fn resize_without_new_bytes_recovers_once_even_if_the_cursor_is_unchanged() {
+    let mut state = SessionBridgeState::default();
+    let mut snap = recovery(7, 3, "abc");
+    snap.delta_geometry = Some(grid(80));
+    assert_eq!(state.recover(snap.clone()).0, CursorDelta::Resync);
+    assert_eq!(state.recover(snap.clone()).0, CursorDelta::Unchanged);
+    snap.delta_resizes.push(resize(3, 100));
+    assert_eq!(state.recover(snap.clone()).0, CursorDelta::Resync);
+    assert_eq!(state.recover(snap).0, CursorDelta::Unchanged);
 }
 
 #[test]

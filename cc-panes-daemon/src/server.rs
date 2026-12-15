@@ -3,7 +3,7 @@ mod host_launch;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +23,7 @@ use cc_panes_core::services::keep_awake::{KeepAwakeService, KeepAwakeStatus};
 use cc_panes_core::services::terminal_service::{KillReason, SessionOutput, SessionStatus};
 use cc_panes_core::services::{
     DaemonOrchestratorStatus, ProviderSecretStore, SessionStatusInfo, SettingsService,
-    SshCredentialService, TerminalAdoptionSnapshot, TerminalBackend,
+    SshCredentialService, TerminalAdoptionSnapshot, TerminalBackend, TerminalDaemonClient,
     DAEMON_CAPABILITY_ORCHESTRATOR_HOST,
 };
 use cc_panes_core::utils::error::AppError;
@@ -60,6 +60,7 @@ fn summarize_terminal_input(data: &str) -> serde_json::Value {
 
 #[derive(Clone)]
 pub struct DaemonConfig {
+    pub(crate) web: Arc<std::sync::OnceLock<Arc<crate::web_companion::Owner>>>,
     inner: Arc<DaemonState>,
 }
 
@@ -79,6 +80,7 @@ impl DaemonConfig {
         let _ = cc_panes_core::utils::binary_identity::current_binary_sha256();
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
+            web: Default::default(),
             inner: Arc::new(DaemonState {
                 token,
                 addr,
@@ -90,7 +92,7 @@ impl DaemonConfig {
                 ws_emitter,
                 default_cwd,
                 last_activity: parking_lot::RwLock::new(HashMap::new()),
-                desktop_control_clients: AtomicUsize::new(0),
+                admission: Default::default(),
                 session_claims: parking_lot::RwLock::new(HashMap::new()),
                 session_provenance: parking_lot::RwLock::new(HashMap::new()),
                 restore_replacements: parking_lot::RwLock::new(HashMap::new()),
@@ -214,7 +216,22 @@ impl DaemonConfig {
             desktop_client_count: self.desktop_client_count(),
             claims_supported: true,
             keep_awake: self.keep_awake_status(),
-            capabilities: vec![DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string()],
+            capabilities: {
+                let mut caps = vec![
+                    DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string(),
+                    TerminalDaemonClient::IDLE_SHUTDOWN_CAPABILITY.into(),
+                ];
+                if self.orchestrator().heavy.get().is_some() {
+                    caps.push(cc_panes_core::services::heavy_job_wire::OWNER_CAPABILITY.into());
+                }
+                if self.web.get().is_some() {
+                    caps.push(cc_panes_core::services::web_companion::CAPABILITY.into());
+                }
+                if self.orchestrator().shared_mcp.get().is_some() {
+                    caps.push(cc_panes_core::services::shared_mcp_owner::CAPABILITY.into());
+                }
+                caps
+            },
             orchestrator: Some(self.inner.orchestrator.host_link().detail()),
         }
     }
@@ -222,7 +239,7 @@ impl DaemonConfig {
     /// 当前保持控制 WS 连接的桌面客户端数。前端孤儿对账据此 fail-closed：
     /// >1 说明多个桌面实例共享本 daemon，任何单实例的"引用全集"都是残缺视图。
     pub(crate) fn desktop_client_count(&self) -> usize {
-        self.inner.desktop_control_clients.load(Ordering::SeqCst)
+        self.inner.admission.lock().desktops.len()
     }
 
     /// 申请或续租一条会话的写权限。
@@ -346,13 +363,51 @@ impl DaemonConfig {
             .collect()
     }
 
-    fn register_desktop_client(&self) -> DesktopClientGuard {
-        self.inner
-            .desktop_control_clients
-            .fetch_add(1, Ordering::SeqCst);
-        DesktopClientGuard {
-            config: self.clone(),
+    fn register_desktop_client(&self, instance: Option<String>) -> Option<DesktopClientGuard> {
+        let mut admission = self.inner.admission.lock();
+        if admission.stopping {
+            return None;
         }
+        admission.desktops.push(instance.clone());
+        Some(DesktopClientGuard {
+            config: self.clone(),
+            instance,
+        })
+    }
+
+    fn begin_create(&self) -> Result<CreateGuard, AppError> {
+        let mut admission = self.inner.admission.lock();
+        if admission.stopping {
+            return Err(AppError::coded(
+                "DAEMON_STOPPING",
+                "Terminal daemon is shutting down",
+            ));
+        }
+        admission.creating += 1;
+        Ok(CreateGuard(self.clone()))
+    }
+
+    /// Keep the last registry check and the decision to stop in the same critical
+    /// section as both PTY admission paths and desktop control upgrades.
+    pub(crate) fn shutdown_if_idle(&self, caller: Option<&str>) -> bool {
+        let mut admission = self.inner.admission.lock();
+        if admission.stopping || admission.creating != 0 {
+            return false;
+        }
+        match admission.desktops.as_slice() {
+            [] => {}
+            [Some(id)] if Some(id.as_str()) == caller => {}
+            _ => return false,
+        }
+        // Unlike the informational status endpoint, a failed read is never idle.
+        if !matches!(self.terminal_backend().get_all_status(), Ok(sessions) if sessions.is_empty())
+        {
+            return false;
+        }
+        admission.stopping = true;
+        drop(admission);
+        self.inner.shutdown_tx.send_replace(true);
+        true
     }
 
     /// 路线 B 的 control 协议状态（UI 提供者、outbox、快照）。
@@ -365,7 +420,8 @@ impl DaemonConfig {
     }
 
     pub(crate) fn request_shutdown(&self) {
-        let _ = self.inner.shutdown_tx.send(true);
+        self.inner.admission.lock().stopping = true;
+        self.inner.shutdown_tx.send_replace(true);
     }
 
     pub(crate) fn terminal_backend(&self) -> &dyn TerminalBackend {
@@ -428,9 +484,7 @@ struct DaemonState {
     /// 会话最后活跃时间（HTTP 访问 / WS 连接 / WS 入站输入均刷新），
     /// 供 session_reaper 做孤儿过期判定。
     last_activity: parking_lot::RwLock<HashMap<String, Instant>>,
-    /// 活跃桌面控制 WS 连接数（`/ws/control?kind=desktop`）。
-    /// 连接存活 = 该桌面实例仍可能发起 kill；web 客户端不计入。
-    desktop_control_clients: AtomicUsize,
+    admission: parking_lot::Mutex<Admission>,
     /// 会话写权限租约（docs/61 阶段 2）。
     ///
     /// daemon 是唯一同时持有 PTY、连接生命周期与全部客户端视图的一方，
@@ -494,17 +548,37 @@ const CLAIM_TTL_MAX_MS: u64 = 300_000;
 /// 调用方声明自身实例身份的请求头。缺失 = 匿名客户端（旧版本）。
 const INSTANCE_HEADER: &str = "x-cc-panes-instance";
 
-/// RAII：控制 WS handler 退出（连接断开）即减一，实例崩溃也不会留下 stale 计数。
+#[derive(Default)]
+struct Admission {
+    stopping: bool,
+    creating: usize,
+    // One entry per control socket, including anonymous legacy desktops.
+    desktops: Vec<Option<String>>,
+}
+
+struct CreateGuard(DaemonConfig);
+
+impl Drop for CreateGuard {
+    fn drop(&mut self) {
+        self.0.inner.admission.lock().creating -= 1;
+    }
+}
+
 struct DesktopClientGuard {
     config: DaemonConfig,
+    instance: Option<String>,
 }
 
 impl Drop for DesktopClientGuard {
     fn drop(&mut self) {
-        self.config
-            .inner
-            .desktop_control_clients
-            .fetch_sub(1, Ordering::SeqCst);
+        let mut admission = self.config.inner.admission.lock();
+        if let Some(index) = admission
+            .desktops
+            .iter()
+            .position(|id| id == &self.instance)
+        {
+            admission.desktops.swap_remove(index);
+        }
     }
 }
 
@@ -744,10 +818,24 @@ pub struct ControlWsQuery {
 }
 
 pub fn router(config: DaemonConfig) -> Router {
-    Router::new()
-        .route("/api/health", get(health))
+    let mut app = Router::new();
+    if let Some(gate) = config.orchestrator().heavy.get() {
+        app = app.nest_service(
+            cc_panes_core::services::heavy_job_wire::PRIVATE_PATH,
+            gate.private_router(config.token()),
+        );
+    }
+    app.route("/api/health", get(health))
         .route("/api/daemon/status", get(status))
         .route("/api/daemon/shutdown", post(shutdown))
+        .route(
+            TerminalDaemonClient::IDLE_SHUTDOWN_PATH,
+            post(shutdown_if_idle),
+        )
+        .route(
+            cc_panes_core::services::web_companion::PATH,
+            post(crate::web_companion::dispatch),
+        )
         .route(
             "/api/ssh-credentials/temporary",
             post(set_temporary_ssh_password),
@@ -819,6 +907,10 @@ pub fn router(config: DaemonConfig) -> Router {
             "/api/orchestrator/handover",
             post(crate::orchestrator_host::routes::handover),
         )
+        .route(
+            cc_panes_core::services::shared_mcp_owner::PATH,
+            post(crate::shared_mcp_owner::dispatch),
+        )
         .route("/ws/control", get(ws_control))
         .route("/ws/{id}", get(ws_session))
         .with_state(config)
@@ -864,6 +956,23 @@ async fn status(
 ) -> Result<Json<DaemonStatus>, (StatusCode, Json<serde_json::Value>)> {
     authorize(&headers, config.token())?;
     Ok(Json(config.status()))
+}
+
+async fn shutdown_if_idle(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+) -> Result<Json<ShutdownResponse>, (StatusCode, Json<serde_json::Value>)> {
+    authorize(&headers, config.token())?;
+    let accepted = config.shutdown_if_idle(caller_instance(&headers).as_deref());
+    Ok(Json(ShutdownResponse { accepted }))
+}
+
+fn stopping() -> (StatusCode, Json<serde_json::Value>) {
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "DAEMON_STOPPING",
+        "Terminal daemon is shutting down",
+    )
 }
 
 async fn shutdown(
@@ -1051,6 +1160,7 @@ async fn create_session(
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), (StatusCode, Json<serde_json::Value>)> {
     authorize(&headers, config.token())?;
+    let creation = config.begin_create().map_err(|_| stopping())?;
     if req.core.ssh.is_some() && req.core.wsl.is_some() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1218,6 +1328,8 @@ async fn create_session(
         Ok(())
     };
     let mut create_task = tokio::task::spawn_blocking(move || {
+        // The blocking launch can outlive an HTTP timeout or disconnected caller.
+        let _creation = creation;
         backend.create_session_published(core_request, &publisher)
     });
     let outcome = match tokio::time::timeout(DAEMON_CREATE_DEADLINE, &mut create_task).await {
@@ -1867,8 +1979,18 @@ async fn ws_control(
     }
 
     let is_desktop = query.kind.as_deref().unwrap_or("desktop") == "desktop";
-    let instance_id = query.instance_id.clone();
-    Ok(ws.on_upgrade(move |socket| handle_control_ws(socket, config, is_desktop, instance_id)))
+    let instance_id = query.instance_id;
+    // Reserve the desktop before sending 101. Failed upgrades drop the reservation.
+    let desktop = if is_desktop {
+        Some(
+            config
+                .register_desktop_client(instance_id.clone())
+                .ok_or_else(stopping)?,
+        )
+    } else {
+        None
+    };
+    Ok(ws.on_upgrade(move |socket| handle_control_ws(socket, config, desktop, instance_id)))
 }
 
 /// control 通道的入站消息（客户端 → daemon）。
@@ -1923,10 +2045,10 @@ enum ControlInboundMessage {
 async fn handle_control_ws(
     socket: WebSocket,
     config: DaemonConfig,
-    is_desktop: bool,
+    desktop: Option<DesktopClientGuard>,
     instance_id: Option<String>,
 ) {
-    let _guard = is_desktop.then(|| config.register_desktop_client());
+    let is_desktop = desktop.is_some();
     // hidden 按连接记账。**优先用客户端自报的 instanceId**——它与该实例全部
     // per-session WS 的 instanceId 同源，闸门靠这个同源性把「control 上报的
     // hidden 集合」关联到「会话订阅」。旧客户端缺失时退回进程内计数（此时
@@ -1971,9 +2093,13 @@ async fn handle_control_ws(
                 // 本连接自己持有发送端，接收端不会先于循环关闭。已撤销 / 已过期的
                 // uiCall 在 next() 里被压下，不会写上线。
                 let Some(message) = message else { break };
-                if ws_tx.send(Message::Text(message.into())).await.is_err() {
+                let frame = axum::extract::ws::Utf8Bytes::from(message);
+                if ws_tx.send(Message::Text(frame.clone())).await.is_err() {
                     break;
                 }
+                orchestrator.notices.written(
+                    protocol_conn.conn_id, frame.as_str(), orchestrator.providers(),
+                );
             }
             message = ws_rx.next() => {
                 let Some(Ok(message)) = message else { break };
@@ -2014,7 +2140,7 @@ async fn handle_control_ws(
                                 }
                             }
                             Ok(ControlInboundMessage::SharedMcpUrls { servers }) => {
-                                if is_desktop {
+                                if is_desktop && config.orchestrator().shared_mcp.get().is_none() {
                                     let urls = servers
                                         .into_iter()
                                         .map(|entry| (entry.name, entry.url))
@@ -2343,6 +2469,7 @@ mod tests {
     #[derive(Default)]
     pub(super) struct MockTerminalBackend {
         created: Mutex<Vec<CoreCreateSessionRequest>>,
+        status_unavailable: AtomicBool,
         preparation_gate:
             Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
         resolved_model_id: Mutex<Option<String>>,
@@ -2438,6 +2565,9 @@ mod tests {
         }
 
         fn get_all_status(&self) -> AppResult<Vec<SessionStatusInfo>> {
+            if self.status_unavailable.load(Ordering::Relaxed) {
+                return Err(AppError::from("mock status unavailable".to_string()));
+            }
             if self.created.lock().unwrap().is_empty() {
                 return Ok(Vec::new());
             }
@@ -3813,14 +3943,125 @@ mod tests {
 
         assert_eq!(config.status().desktop_client_count, 0);
 
-        let guard_a = config.register_desktop_client();
-        let guard_b = config.register_desktop_client();
+        let guard_a = config.register_desktop_client(Some("a".into())).unwrap();
+        let guard_b = config.register_desktop_client(None).unwrap();
         assert_eq!(config.status().desktop_client_count, 2);
 
         drop(guard_a);
         assert_eq!(config.status().desktop_client_count, 1);
         drop(guard_b);
         assert_eq!(config.status().desktop_client_count, 0);
+    }
+
+    async fn idle_request(config: &DaemonConfig, caller: &str) -> bool {
+        let response = router(config.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/daemon/shutdown-if-idle")
+                    .header(header::AUTHORIZATION, "Bearer secret")
+                    .header(INSTANCE_HEADER, caller)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice::<ShutdownResponse>(&bytes)
+            .unwrap()
+            .accepted
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_rechecks_desktop_identity_and_closes_admission() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18083", backend.clone());
+        let signal = config.shutdown_signal();
+        let response = router(config.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/daemon/shutdown-if-idle")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let a = config.register_desktop_client(Some("a".into())).unwrap();
+        assert_eq!(config.status().desktop_client_count, 1);
+        let b = config.register_desktop_client(Some("b".into())).unwrap();
+        assert!(!idle_request(&config, "a").await);
+        drop(a);
+        // Same count as at preflight, but now a different desktop owns the socket.
+        assert!(!idle_request(&config, "a").await);
+        drop(b);
+        let legacy = config.register_desktop_client(None).unwrap();
+        assert!(!idle_request(&config, "a").await);
+        drop(legacy);
+        let _own = config.register_desktop_client(Some("a".into())).unwrap();
+        assert!(!*signal.borrow());
+        assert!(idle_request(&config, "a").await);
+        assert!(*signal.borrow());
+        assert!(config.register_desktop_client(Some("b".into())).is_none());
+        assert!(!idle_request(&config, "a").await);
+        let response = router(config)
+            .oneshot(expected_session_create_request("old", "a", "/repo"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(backend.created.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_waits_for_detached_creation_and_protects_published_session() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *backend.preparation_gate.lock().unwrap() = Some((started_tx, release_rx));
+        let config = test_config("secret", "127.0.0.1:18083", backend.clone());
+        let signal = config.shutdown_signal();
+        assert_eq!(config.status().session_count, 0);
+        let create = tokio::spawn(
+            router(config.clone()).oneshot(expected_session_create_request("old", "web", "/repo")),
+        );
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .unwrap();
+        create.abort();
+        let _ = create.await;
+        // The HTTP handler is gone, while its blocking task has not registered a PTY yet.
+        let accepted = idle_request(&config, "desktop").await;
+        release_tx.send(()).unwrap();
+        assert!(!accepted);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while config.inner.admission.lock().creating != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(config.status().session_count, 1);
+        assert!(!idle_request(&config, "desktop").await);
+        assert!(!*signal.borrow());
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_refuses_unreadable_registry_and_releases_failed_create_slots() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18083", backend.clone());
+        backend.status_unavailable.store(true, Ordering::Relaxed);
+        assert!(!idle_request(&config, "a").await);
+        backend.status_unavailable.store(false, Ordering::Relaxed);
+        let first = config.begin_create().unwrap();
+        let second = config.begin_create().unwrap();
+        drop(first);
+        assert!(!idle_request(&config, "a").await);
+        drop(second);
+        assert!(idle_request(&config, "a").await);
     }
 
     #[tokio::test]
@@ -3831,6 +4072,11 @@ mod tests {
             Arc::new(MockTerminalBackend::default()),
         );
         let mut shutdown_rx = config.shutdown_signal();
+        // Explicit stop remains unconditional even while an upgrade would be refused.
+        let _desktop = config
+            .register_desktop_client(Some("other".into()))
+            .unwrap();
+        let _creation = config.begin_create().unwrap();
         let app = router(config);
 
         let unauthorized = app
@@ -4224,3 +4470,7 @@ mod orchestrator_control_ws_tests;
 #[cfg(test)]
 #[path = "orchestrator_host_ws_tests.rs"]
 mod orchestrator_host_ws_tests;
+
+#[cfg(test)]
+#[path = "shared_mcp_owner_tests.rs"]
+mod shared_mcp_owner_tests;

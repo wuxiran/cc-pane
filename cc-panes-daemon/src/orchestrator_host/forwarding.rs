@@ -18,16 +18,26 @@ pub(super) struct ForwardingDesktopTools(pub Arc<OrchestratorControl>);
 impl ForwardingDesktopTools {
     async fn send(
         &self,
+        state: &AppState,
         call: UiToolCall,
         cancel: Option<CancellationToken>,
     ) -> Result<String, ForwardError> {
-        let tool = call.tool;
+        let tool = call.tool.clone();
         let refused = |reason: String| {
             ForwardError::Tool(
                 UiError::new(codes::UI_TOOL_NOT_FORWARDABLE, reason).tool_error_text(&tool),
             )
         };
         check_forwarded_call(&tool, call.surface).map_err(refused)?;
+        if let Some(text) = super::bots::execute(
+            state,
+            &call,
+            self.0.providers().primary_instance().is_some(),
+        )
+        .await?
+        {
+            return Ok(text);
+        }
         let deadline = forward_deadline(&tool, &call.args)
             .ok_or_else(|| refused("no forwarding deadline for this tool".into()))?;
         let offline = (tool == "trigger_notification").then(|| call.args.clone());
@@ -78,18 +88,20 @@ impl ForwardingDesktopTools {
 impl UiToolHost for ForwardingDesktopTools {
     fn forward<'a>(
         &'a self,
-        _state: &'a AppState,
+        state: &'a AppState,
         call: UiToolCall,
         cancel: Option<CancellationToken>,
     ) -> ForwardFuture<'a> {
-        Box::pin(self.send(call, cancel))
+        Box::pin(self.send(state, call, cancel))
     }
 
-    fn call<'a>(&'a self, _state: &'a AppState, call: UiToolCall) -> UiToolFuture<'a> {
+    fn call<'a>(&'a self, state: &'a AppState, call: UiToolCall) -> UiToolFuture<'a> {
         Box::pin(async move {
-            self.send(call, None).await.map_err(|error| match error {
-                ForwardError::Tool(text) | ForwardError::InvalidParams(text) => text,
-            })
+            self.send(state, call, None)
+                .await
+                .map_err(|error| match error {
+                    ForwardError::Tool(text) | ForwardError::InvalidParams(text) => text,
+                })
         })
     }
 }

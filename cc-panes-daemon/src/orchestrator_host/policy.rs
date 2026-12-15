@@ -210,6 +210,7 @@ pub const UNCLASSIFIED: &str = "unclassified";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DaemonSurfacePolicy {
     pub(super) memory_degraded: bool,
+    pub(super) owns_shared_mcp: bool,
 }
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
@@ -217,6 +218,19 @@ impl HostSurfacePolicy for DaemonSurfacePolicy {
         if self.memory_degraded && matches!(name, "memory_add" | "memory_update" | "memory_delete")
         {
             return ToolDisposition::Unavailable(Unavailable::memory_storage());
+        }
+        if self.owns_shared_mcp
+            && matches!(
+                name,
+                "get_shared_mcp_status"
+                    | "upsert_shared_mcp_server"
+                    | "remove_shared_mcp_server"
+                    | "start_shared_mcp_server"
+                    | "stop_shared_mcp_server"
+                    | "restart_shared_mcp_server"
+            )
+        {
+            return ToolDisposition::Local;
         }
         if S8B1_READ_TOOLS.contains(&name)
             || LAUNCH_FAMILY_TOOLS.contains(&name)

@@ -44,7 +44,7 @@ pub(crate) fn start(app: &AppHandle) -> std::io::Result<PrivateBridge> {
         gate.clone(),
     );
     let bridge = serve(creds, routes)?;
-    gate.spawn_reaper();
+    crate::services::heavy_job_routes::spawn_reaper(&gate);
     Ok(bridge)
 }
 

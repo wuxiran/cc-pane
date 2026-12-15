@@ -36,34 +36,36 @@ impl MeshPeerRepository {
     }
 
     pub fn list(&self) -> Result<Vec<MeshPeerRecord>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM mesh_peers ORDER BY device_id"
-            ))
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], from_row)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(rows)
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM mesh_peers ORDER BY device_id"
+                ))
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], from_row)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(rows)
+        })
     }
 
     pub fn get(&self, device_id: &str) -> Result<Option<MeshPeerRecord>, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.query_row(
-            &format!("SELECT {COLUMNS} FROM mesh_peers WHERE device_id = ?1"),
-            params![device_id],
-            from_row,
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        self.db.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {COLUMNS} FROM mesh_peers WHERE device_id = ?1"),
+                params![device_id],
+                from_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        })
     }
 
     /// 整行写入（不存在则插入）。`updated_at` 由仓库填。
     pub fn upsert(&self, record: &MeshPeerRecord) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
+        self.db.write(|conn| {
         let addresses = serde_json::to_string(&record.addresses).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO mesh_peers (device_id, instance_id, hostname, addresses_json, preferred_url, last_seen_at, last_error, updated_at)
@@ -92,16 +94,18 @@ impl MeshPeerRepository {
             e.to_string()
         })?;
         Ok(())
+        })
     }
 
     pub fn delete(&self, device_id: &str) -> Result<(), String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM mesh_peers WHERE device_id = ?1",
-            params![device_id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        self.db.write(|conn| {
+            conn.execute(
+                "DELETE FROM mesh_peers WHERE device_id = ?1",
+                params![device_id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
 }
 

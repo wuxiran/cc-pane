@@ -1,4 +1,4 @@
-//! S13. The binary comes from this Cargo invocation, never PATH or a user's app.
+//! S13. Normal runs use Cargo artifacts. An explicit, ignored compatibility test can use an older binary.
 //! Exercise the actual process, including the CLI flags and config-file refresh.
 use cc_panes_core::{
     repository::{Database, HostPlatform, LeaseRepository},
@@ -54,8 +54,17 @@ fn isolated_port() -> u16 {
 }
 
 fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
+    launch_binary(dir, Path::new(EXE), Some(port), false)
+}
+
+fn launch_binary(
+    dir: &Path,
+    executable: &Path,
+    port: Option<u16>,
+    headless_services: bool,
+) -> (ChildGuard, TerminalDaemonClient) {
     let runtime = dir.join("runtime");
-    let mut command = Command::new(EXE);
+    let mut command = Command::new(executable);
     command
         .env_clear()
         .current_dir(dir)
@@ -88,14 +97,22 @@ fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
         .arg("--cwd")
         .arg(dir)
         .arg("--config-path")
-        .arg(dir.join("config.toml"))
-        .args([
-            "--orchestrator-host",
-            "--orchestrator-bind-mode",
-            "loopback",
-            "--orchestrator-port",
-        ])
-        .arg(port.to_string());
+        .arg(dir.join("config.toml"));
+    if headless_services {
+        for feature in ["ACP", "AUTOMATIONS", "BOTS", "SHARED_MCP", "HEAVY_JOBS"] {
+            command.env(format!("CC_PANES_DAEMON_{feature}"), "1");
+        }
+    }
+    if let Some(port) = port {
+        command
+            .args([
+                "--orchestrator-host",
+                "--orchestrator-bind-mode",
+                "loopback",
+                "--orchestrator-port",
+            ])
+            .arg(port.to_string());
+    }
     let mut child = ChildGuard(command.spawn().expect("launch test daemon"));
     let manifest: TerminalDaemonManifest = wait_for("private manifest", || {
         assert!(child.0.try_wait().unwrap().is_none(), "test daemon stopped");
@@ -111,8 +128,10 @@ fn launch(dir: &Path, port: u16) -> (ChildGuard, TerminalDaemonClient) {
     assert_eq!(status.started_at, manifest.started_at);
     assert_eq!(status.addr, manifest.addr);
     assert_eq!(status.session_count, 0);
-    let sha = binary_sha256(Path::new(EXE)).unwrap();
-    assert_eq!(status.binary_sha256.as_deref(), Some(sha.as_str()));
+    let sha = binary_sha256(executable).unwrap();
+    if port.is_some() || status.binary_sha256.is_some() {
+        assert_eq!(status.binary_sha256.as_deref(), Some(sha.as_str()));
+    }
     println!("Test daemon pid={} binary_sha256={sha}", child.0.id());
     (child, client)
 }
@@ -238,4 +257,146 @@ fn isolated_daemon_process_respects_host_eligibility_and_handover() {
     println!(
         "Native: verified host, legacy yield, re-election, token rotation and desktop rollback"
     );
+}
+
+/// Verify the current discovery/client path against an explicitly supplied,
+/// pre-Route-B daemon. Never connect to any pre-existing instance.
+#[test]
+#[ignore = "requires CC_PANES_TEST_LEGACY_DAEMON pointing to an older build"]
+fn current_client_falls_back_with_a_real_legacy_daemon() {
+    let binary = std::path::PathBuf::from(
+        std::env::var_os("CC_PANES_TEST_LEGACY_DAEMON").expect("path to a legacy daemon"),
+    );
+    assert!(binary.is_absolute() && binary.is_file());
+    let dir = tempfile::tempdir().unwrap();
+    set_mode(dir.path(), "auto");
+    let (child, client) = launch_binary(dir.path(), &binary, None, false);
+    let endpoint = cc_panes_ctl::discovery::discover_daemon_endpoint(dir.path()).unwrap();
+    assert_eq!(endpoint.pid, child.0.id());
+    let status = client.status().unwrap();
+    assert!(!status
+        .capabilities
+        .iter()
+        .any(|cap| cap == "orchestrator_host_v1"));
+    assert!(status.orchestrator.is_none());
+    assert!(client.orchestrator_snapshot().unwrap().is_none());
+    assert!(!dir
+        .path()
+        .join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE)
+        .exists());
+    shutdown(child, client);
+}
+
+fn local_json(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    bearer: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    use std::io::Read;
+    assert!(addr.ip().is_loopback());
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let body = if method == "GET" {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    write!(stream,"{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, raw) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.lines().next().unwrap().contains(" 200 "),
+        "{method} {path}: {}",
+        head.lines().next().unwrap()
+    );
+    serde_json::from_str(raw).unwrap()
+}
+
+#[test]
+fn isolated_headless_services_share_a_single_process_and_one_slot_table() {
+    use cc_panes_core::services::{heavy_job_wire, shared_mcp_owner};
+    use serde_json::json;
+    if HostPlatform::detect().under_wsl {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("config.toml"),"[orchestrator]\nhost = \"auto\"\n[performance]\nheavyGateEnabled = true\nheavyGateSlots = 1\n").unwrap();
+    let _db = Database::new(root.join("data.db")).unwrap();
+    let port = isolated_port();
+    let (child, client) = launch_binary(root, Path::new(EXE), Some(port), true);
+    expect_host(&client, true, None);
+    let status = client.status().unwrap();
+    for capability in [
+        heavy_job_wire::OWNER_CAPABILITY,
+        shared_mcp_owner::CAPABILITY,
+    ] {
+        assert!(
+            status.capabilities.iter().any(|c| c == capability),
+            "{capability}"
+        );
+    }
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let (_, token) = orchestrator_manifest::read_active_endpoint(root).unwrap();
+    for path in ["/mesh/bots", "/automations"] {
+        local_json(address, "GET", path, &token, json!(null));
+    }
+    let request = |id: &str| json!({"sessionId":id,"cmd":"cargo test"});
+    let grant = local_json(
+        address,
+        "POST",
+        "/api/heavy-jobs/acquire",
+        &token,
+        request("one"),
+    );
+    assert_eq!(grant["outcome"], "granted");
+    let private = |path: &str, body| {
+        local_json(
+            client.addr().parse().unwrap(),
+            "POST",
+            &format!("{}/{path}", heavy_job_wire::PRIVATE_PATH),
+            client.token(),
+            body,
+        )
+    };
+    assert_eq!(private("acquire", request("two"))["outcome"], "queued");
+    assert_eq!(
+        private("release", json!({"leaseId":grant["leaseId"]}))["released"],
+        true
+    );
+    let second = local_json(
+        address,
+        "POST",
+        "/api/heavy-jobs/acquire",
+        &token,
+        request("two"),
+    );
+    assert_eq!(second["outcome"], "granted");
+    assert_eq!(
+        private("release", json!({"leaseId":second["leaseId"]}))["released"],
+        true
+    );
+    let config = serde_json::from_value(
+        json!({"command":"test-not-started","shared":false,"port":isolated_port()}),
+    )
+    .unwrap();
+    client
+        .shared_mcp_operation(shared_mcp_owner::Operation::Upsert {
+            name: "fixture".into(),
+            config,
+        })
+        .unwrap();
+    let reply = client
+        .shared_mcp_operation(shared_mcp_owner::Operation::Status)
+        .unwrap();
+    assert!(reply.servers.contains_key("fixture"));
+    client
+        .shared_mcp_operation(shared_mcp_owner::Operation::Remove {
+            name: "fixture".into(),
+        })
+        .unwrap();
+    shutdown(child, client);
 }

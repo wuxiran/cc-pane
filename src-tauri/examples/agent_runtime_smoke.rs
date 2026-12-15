@@ -174,7 +174,11 @@ mod smoke {
         mode: &str,
     ) -> AppResult<()> {
         let ready = service
-            .start(app.clone(), chat.into(), fixture.spec(chat, mode))
+            .start(
+                Arc::new(cc_panes_lib::emitter::TauriEmitter::new(app.clone())),
+                chat.into(),
+                fixture.spec(chat, mode),
+            )
             .await?;
         ensure(
             ready.phase == AcpChatPhase::Ready && ready.protocol_version == Some(1),

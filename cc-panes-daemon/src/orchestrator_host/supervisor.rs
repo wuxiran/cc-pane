@@ -532,7 +532,15 @@ impl Supervisor {
                     .await,
             );
         }
-        let value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
+        let mut value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
+        if surface.automations.is_some() {
+            value[cc_panes_core::services::automation_service::AUTOMATION_HOST_FIELD] =
+                serde_json::json!("daemon");
+        }
+        if self.ctx.seed.acp_enabled {
+            value["daemonAcp"] = true.into();
+        }
+        value["daemonTaskQueue"] = true.into();
         let publish_dir = data_dir.clone();
         let published =
             blocking(move || manifest::publish(&publish_dir, value).map_err(|e| e.to_string()))
@@ -593,11 +601,20 @@ impl Supervisor {
             self.ctx.gate.clone(),
         );
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
+        let queue = super::queue::start(
+            &surface,
+            &self.ctx.seed,
+            service.clone(),
+            self.ctx.gate.clone(),
+        );
+        let offline_im = super::im::start(&surface, &self.ctx.seed, self.ctx.gate.clone());
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
+                drop(queue);
+                drop(offline_im);
                 drop(background);
                 driver.abort();
                 report.inherited_clean = false;
@@ -621,6 +638,9 @@ impl Supervisor {
             data_dir: self.ctx.data_dir.clone(),
             serial: Default::default(),
         }));
+        if let Some(automations) = &surface.automations {
+            automations.activate(service.clone(), fence.clone());
+        }
         self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "ready");
         self.set_phase(HostPhase::Hosting {
             epoch,
@@ -643,6 +663,8 @@ impl Supervisor {
         report.ending = ending.clone();
         self.ctx.gate.close();
         self.ctx.control.host_link().rotation.write().take();
+        drop(queue);
+        drop(offline_im);
         surface.cancel_commands();
         if ending == TermEnding::LeaseLost {
             drop(background);

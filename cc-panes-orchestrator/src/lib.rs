@@ -8,6 +8,7 @@
 //! `crate_guard_tests`）。搬移进度与尚未搬走的部分见 docs/123 §8.2「S6 记录」。
 
 pub mod auth;
+pub mod bot_operations;
 pub mod browser;
 #[cfg(test)]
 mod catalog_golden_tests;
@@ -22,10 +23,12 @@ pub mod dsh_workspace_sync;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod heavy_jobs;
 pub mod host_ports;
 pub mod launch_spec;
 pub mod mcp;
 pub mod mcp_hub_handler;
+pub mod mesh_routes;
 pub mod notification;
 pub mod pending_approval;
 pub mod rest_rate_limit;

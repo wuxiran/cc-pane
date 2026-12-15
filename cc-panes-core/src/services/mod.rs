@@ -1,3 +1,15 @@
+pub mod acp_chat_service;
+mod acp_client_ops;
+pub mod acp_engine;
+pub mod process_guard;
+pub mod web_companion;
+pub use acp_chat_service::edits::UndoAcpFileEdit;
+pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
+pub use acp_chat_service::remote as acp_remote;
+pub use acp_chat_service::{
+    AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot, AcpLaunchSpec, ChatEventStream,
+    PermissionBinding, PromptAnnouncement, UserPrompt, AUTO_APPROVE_ALL,
+};
 pub mod agent_edit_service;
 mod background_write_gate;
 pub use background_write_gate::{
@@ -12,6 +24,10 @@ pub use turn_checkpoint_service::TurnCheckpointService;
 mod task_verification_service;
 pub use task_verification_service::TaskVerificationService;
 pub mod agent_transcript;
+pub mod bot_mesh;
+pub mod bot_service;
+pub use bot_mesh::BotMeshService;
+pub use bot_service::{Bot, BotService, BotSummary};
 pub mod boundary_events;
 pub mod chat_handoff;
 pub mod claude_account_migration;
@@ -24,6 +40,8 @@ pub mod sidecar_resource;
 pub mod terminal_output_cursor;
 // ACP 聊天会话与 PTY 终端共用同一条 CC_PANES_CTL 注入链（src-tauri 侧也要用）。
 pub use ctl_sidecar::{session_ctl_env_value, SESSION_CTL_ENV_KEY};
+pub mod automation_engine;
+pub mod automation_service;
 pub mod builtin_skill_sets;
 mod cc_switch_import;
 pub mod claude_trust_service;
@@ -47,7 +65,11 @@ pub mod freehand_session_service;
 mod git_service;
 pub mod github_cli;
 pub mod heavy_command_normalize;
+pub mod heavy_job_environment;
 pub mod heavy_job_gate;
+mod heavy_job_policy_queue;
+pub mod heavy_job_runtime;
+pub mod heavy_job_wire;
 mod history_service;
 mod history_watch_manager;
 mod journal_service;
@@ -105,6 +127,7 @@ pub mod session_relocation;
 mod session_restore_service;
 pub mod session_state_machine;
 mod settings_service;
+pub mod shared_mcp_owner;
 mod shared_mcp_service;
 pub mod skill_library_service;
 pub mod skill_repo_fetcher;
@@ -125,6 +148,7 @@ mod task_binding_service;
 mod task_dispatch_service;
 mod task_queue_dispatcher;
 mod task_queue_service;
+pub mod task_queue_worker;
 mod terminal_backend;
 pub mod terminal_output_flow;
 mod terminal_path_link_service;
@@ -318,3 +342,7 @@ pub use workspace_skill_service::{
 };
 pub use worktree_service::{WorktreeInfo, WorktreeService};
 pub use worktree_setup::{WorktreeSetupPlan, WorktreeSetupService};
+
+pub mod im_bridge;
+mod turn_notify_registry;
+pub use turn_notify_registry::{TurnMark, TurnNotifyRegistry};

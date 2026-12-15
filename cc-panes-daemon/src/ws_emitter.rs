@@ -80,6 +80,12 @@ impl WsEmitter {
                 control
                     .notices
                     .offline_exit(control.providers(), session_id);
+                if control.host_link().desktop_absent() {
+                    let _ = control.pty_notices.send((
+                        session_id.to_owned(),
+                        cc_panes_core::services::terminal_service::SessionStatus::Exited,
+                    ));
+                }
             }
             control.terminal_exit(session_id, code);
         }
@@ -380,6 +386,21 @@ impl WsEmitter {
         session_id: &str,
         exit_code: Option<i32>,
     ) {
+        if event == "waitingInput" {
+            if let Some(control) = self.exit_control.read().upgrade() {
+                if control.host_link().detail().host {
+                    control
+                        .notices
+                        .offline_waiting(control.providers(), session_id);
+                    if control.host_link().desktop_absent() {
+                        let _ = control.pty_notices.send((
+                            session_id.to_owned(),
+                            cc_panes_core::services::terminal_service::SessionStatus::WaitingInput,
+                        ));
+                    }
+                }
+            }
+        }
         self.publish_control(
             serde_json::json!({
                 "type": "notifier",

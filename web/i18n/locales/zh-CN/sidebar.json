@@ -879,6 +879,7 @@
     "open": "打开",
     "newSession": "在此新建会话",
     "shell": "终端（Shell）",
+    "sessionClaimed": "另一实例仍持有写权限。若它刚刚退出，请等待最多 30 秒，再次点击该会话。",
     "openFailed": "打开失败：{{error}}",
     "access": {
       "title": "允许其他设备连接",

@@ -7,19 +7,20 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use crate::services::{AcpChatService, AcpChatSnapshot, AcpLaunchSpec};
 use crate::utils::{AppError, AppResult};
-use cc_cli_adapters::{resolve_executable, rewrite_windows_npm_shim};
+use cc_cli_adapters::resolve_executable;
 use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
-use cc_panes_core::utils::orchestrator_manifest;
 use cc_panes_core::utils::AppPaths;
 
+pub(super) mod daemon;
+pub(crate) use daemon::AcpSubscriptions;
 mod dsh;
+use cc_panes_api::acp_bridge_routes::{CreateChatBody, DesktopAction};
 mod launch;
 
 pub use dsh::{
@@ -27,330 +28,12 @@ pub use dsh::{
     skill_dirs as dsh_skill_dirs,
 };
 
-struct AcpEngineSpec {
-    id: &'static str,
-    label: &'static str,
-    /// Executable resolved through the standard CLI resolution chain.
-    executable: &'static str,
-    args: &'static [&'static str],
-    /// What the user must install for this engine to become available.
-    requirement: &'static str,
-    /// Extra environment variables the adapter needs (e.g. Muse's ACP opt-in).
-    env: &'static [(&'static str, &'static str)],
-}
-
-/// 用户自定义引擎（`<data>/agent-chats/engines.json`）：接任何 ACP agent 的
-/// 零维护逃生阀——ACP 注册表 40+ 家，差别只剩启动命令，不值得硬编码成表。
-/// 与内置同 id 时忽略自定义（内置的 pin 版本与说明是被验证过的）。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CustomAcpEngine {
-    id: String,
-    label: String,
-    executable: String,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    requirement: Option<String>,
-    #[serde(default)]
-    env: std::collections::BTreeMap<String, String>,
-}
-
-/// 内置 + 自定义合并后的统一形态。pub 是给 automation_service 复用引擎解析
-/// 链（同一份注册表、同一条 npm shim 改写路径）。
-#[derive(Debug, Clone)]
-pub struct ResolvedEngine {
-    pub id: String,
-    pub label: String,
-    pub executable: String,
-    pub args: Vec<String>,
-    pub requirement: String,
-    pub env: Vec<(String, String)>,
-}
-
-fn custom_engines_path(app_paths: &AppPaths) -> std::path::PathBuf {
-    app_paths
-        .data_dir()
-        .join("agent-chats")
-        .join("engines.json")
-}
-
-fn load_custom_engines(app_paths: &AppPaths) -> Vec<CustomAcpEngine> {
-    let path = custom_engines_path(app_paths);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    match serde_json::from_str::<Vec<CustomAcpEngine>>(&raw) {
-        Ok(engines) => engines
-            .into_iter()
-            .filter(|engine| !engine.id.trim().is_empty() && !engine.executable.trim().is_empty())
-            .collect(),
-        Err(error) => {
-            // 配置写坏不能让整个引擎列表消失——忽略并落日志。
-            tracing::warn!(error = %error, path = %path.display(), "invalid agent-chats/engines.json");
-            Vec::new()
-        }
-    }
-}
-
-pub fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
-    let mut engines: Vec<ResolvedEngine> = ACP_ENGINES
-        .iter()
-        .map(|engine| ResolvedEngine {
-            id: engine.id.to_string(),
-            label: engine.label.to_string(),
-            executable: engine.executable.to_string(),
-            args: engine.args.iter().map(|arg| arg.to_string()).collect(),
-            requirement: engine.requirement.to_string(),
-            env: engine
-                .env
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        })
-        .collect();
-    for custom in load_custom_engines(app_paths) {
-        if engines.iter().any(|engine| engine.id == custom.id) {
-            continue;
-        }
-        engines.push(ResolvedEngine {
-            requirement: custom
-                .requirement
-                .unwrap_or_else(|| format!("custom engine: {}", custom.executable)),
-            id: custom.id,
-            label: custom.label,
-            executable: custom.executable,
-            args: custom.args,
-            env: custom.env.into_iter().collect(),
-        });
-    }
-    engines
-}
-
-// 引擎清单原则：只收 CC-Panes 用户环境里真实出现过的 CLI（适配器体系同款），
-// 不搞启动表数量竞赛（docs/55 H6）。原生 ACP 的解析本地二进制即可用；
-// 桥接型（npx 包）pin 版本防远端发布改协议。
-const ACP_ENGINES: &[AcpEngineSpec] = &[
-    AcpEngineSpec {
-        // 引擎列表里唯一的「Codex」：原生 App Server 优先，起不来自动改走下面的
-        // `codex`（ACP 桥）。id 兼容决策见 acp_chat_commands/launch.rs 文件头。
-        id: "codex-app-server",
-        label: "Codex",
-        executable: "codex",
-        args: &["app-server", "--listen", "stdio://"],
-        requirement: "Logged-in Codex CLI",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "claude",
-        label: "Claude Code",
-        executable: "npx",
-        args: &["-y", "@agentclientprotocol/claude-agent-acp@0.70.0"],
-        requirement: "npm (npx) + logged-in Claude Code",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "codex",
-        label: "Codex (ACP)",
-        executable: "npx",
-        args: &["-y", "@agentclientprotocol/codex-acp@2.2.2"],
-        requirement: "npm (npx) + logged-in Codex CLI",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "grok",
-        label: "Grok Build",
-        executable: "grok",
-        args: &["agent", "stdio"],
-        requirement: "xAI Grok CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "gemini",
-        label: "Gemini CLI",
-        executable: "gemini",
-        args: &["--acp"],
-        requirement: "Google Gemini CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "qwen",
-        label: "Qwen Code",
-        executable: "qwen",
-        args: &["--acp"],
-        requirement: "Qwen Code CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "opencode",
-        label: "OpenCode",
-        executable: "opencode",
-        args: &["acp"],
-        requirement: "OpenCode CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "copilot",
-        label: "GitHub Copilot",
-        executable: "copilot",
-        args: &["--acp", "--stdio"],
-        requirement: "GitHub Copilot CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "cursor",
-        label: "Cursor Agent",
-        executable: "cursor-agent",
-        args: &["acp"],
-        requirement: "Cursor CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "kimi",
-        label: "Kimi CLI",
-        executable: "kimi",
-        args: &["acp"],
-        requirement: "Kimi CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "pi",
-        label: "Pi",
-        executable: "npx",
-        args: &["-y", "pi-acp@0.0.33"],
-        requirement: "npm (npx) + configured Pi",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "jcode",
-        label: "Jcode",
-        executable: "jcode",
-        args: &["acp"],
-        requirement: "Jcode CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "kiro",
-        label: "Kiro",
-        executable: "kiro-cli",
-        // V3 引擎才说 ACP；`--auth-method=cli` 让访问令牌留在 Kiro 自己手里（同 T3 Code）。
-        args: &["acp", "--agent-engine=v3", "--auth-method=cli"],
-        requirement: "Kiro CLI (curl -fsSL https://cli.kiro.dev/install | bash; kiro-cli login)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "fx",
-        label: "fx",
-        executable: "fx",
-        args: &["acp"],
-        requirement: "fx >= 0.0.13 (curl -fsSL https://fx.sh/setup.sh | bash; fx login)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "muse",
-        label: "Muse Code",
-        executable: "muse",
-        args: &["acp"],
-        requirement: "Meta Muse Code CLI (muse login)",
-        // Muse 的 ACP 仍是实验开关（ACP 官方注册表条目同样注入它）。
-        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
-    },
-    // `agy acp`：官方文档 antigravity.google/docs/cli/acp 的原生 ACP 服务端
-    // （stdin/stdout JSON-RPC，复用交互 agy 的登录态，未登录时 `agy acp --login`）。
-    AcpEngineSpec {
-        id: "antigravity",
-        label: "Antigravity",
-        executable: "agy",
-        args: &["acp"],
-        requirement: "Antigravity CLI (native ACP, signed in)",
-        env: &[],
-    },
-    // DeepSeek Harness：`acp` 是随包 profile（ACP stdio）。真正的启动描述
-    // （合格的 Node、隔离的 $DSH_HOME、Provider / skills 注入）由 `dsh::prepare` 补齐。
-    AcpEngineSpec {
-        id: dsh::DSH_ENGINE,
-        label: "DeepSeek Harness",
-        executable: "dsh",
-        args: &["--profile", "acp"],
-        requirement:
-            "DeepSeek Harness (npm i -g @deepseek-ai/dsh; Node per its engines.node, >= 24.9)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "openclaw",
-        label: "OpenClaw",
-        executable: "openclaw",
-        args: &["acp"],
-        requirement: "OpenClaw CLI (native ACP)",
-        env: &[],
-    },
-];
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpEngineInfo {
-    pub id: String,
-    pub label: String,
-    pub available: bool,
-    pub requirement: String,
-    /// 可接收哪个 CLI 的运行配置（`codex` / `claude`）；缺失 = 此引擎不支持运行配置。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub launch_profile_cli: Option<String>,
-}
-
-/// 内置引擎 id（ACP 注册表测试用它校验「内置别名」都指向真实引擎）。
 #[cfg(test)]
-pub(crate) fn built_in_engine_ids() -> impl Iterator<Item = &'static str> {
-    ACP_ENGINES.iter().map(|engine| engine.id)
-}
-
-pub fn engine_spec(app_paths: &AppPaths, engine_id: &str) -> AppResult<ResolvedEngine> {
-    resolved_engines(app_paths)
-        .into_iter()
-        .find(|engine| engine.id == engine_id)
-        .ok_or_else(|| {
-            AppError::coded(
-                "ACP_ENGINE_UNKNOWN",
-                format!("Unknown ACP engine: {engine_id}"),
-            )
-        })
-}
-
-pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<AcpLaunchSpec> {
-    let executable = match resolve_executable(&engine.executable) {
-        Ok(executable) => executable,
-        // dsh 的程序由 `dsh::prepare` 另行解析（可能来自 cliLaunchers 覆盖、
-        // 且要换成合格的 Node），PATH 上找不到不代表起不来。
-        Err(_) if engine.id == dsh::DSH_ENGINE => std::path::PathBuf::from(&engine.executable),
-        Err(error) => {
-            return Err(AppError::coded(
-                "ACP_ENGINE_UNAVAILABLE",
-                format!(
-                    "{} is not available ({}): {error}",
-                    engine.label, engine.requirement
-                ),
-            ))
-        }
-    };
-    let args = engine.args.clone();
-    let (command, args) = rewrite_windows_npm_shim(executable.to_string_lossy().into_owned(), args);
-    Ok(AcpLaunchSpec {
-        engine_id: engine.id.clone(),
-        command,
-        args,
-        cwd: cwd.to_string(),
-        // 由 start 命令按 orchestrator 存活状态补充。
-        mcp_servers: Vec::new(),
-        resume_acp_session_id: None,
-        fork_acp_session_id: None,
-        auto_approve_kinds: Vec::new(),
-        remote: None,
-        env: engine.env.clone(),
-        env_remove: Vec::new(),
-        launch_profile_id: None,
-        transport_fallback: None,
-    })
-}
+pub(crate) use cc_panes_core::services::acp_engine::built_in_engine_ids;
+pub use cc_panes_core::services::acp_engine::{
+    ccpanes_mcp_servers, engine_spec, resolve_engine_launch, resolved_engines, AcpEngineInfo,
+    ResolvedEngine,
+};
 
 /// 把本机启动描述改写成「在 SSH 机器上跑」：远端解析绝对 cwd，再用 ssh 包住引擎命令。
 /// 远端会话不注入 MCP（本机 orchestrator 地址对方连不到）。
@@ -448,34 +131,6 @@ pub async fn list_acp_engines(
     .map_err(|error| AppError::from(error.to_string()))
 }
 
-/// CC-Panes 自己的 orchestrator MCP（http 形态）。orchestrator 未运行时返回
-/// 空——chat 照常可用，只是 agent 拿不到 ccpanes 工具面。
-///
-/// 地址带上 `acpChatId=<chat_id>`：chat 没有 PTY / launchId，orchestrator 只能凭它
-/// 认出调用方是哪个对话（dispatch_task 据此把对话记成 worker 的 master；Bot 组网
-/// 工具据此接力 traceId / hops，docs/112 §5.4）。
-pub fn ccpanes_mcp_servers(app_paths: &AppPaths, chat_id: &str) -> Vec<Value> {
-    match orchestrator_manifest::read_endpoint(app_paths.data_dir()) {
-        Some((port, token)) => vec![ccpanes_mcp_server(port, &token, chat_id)],
-        None => Vec::new(),
-    }
-}
-
-fn ccpanes_mcp_server(port: u16, token: &str, chat_id: &str) -> Value {
-    let mut url = format!("http://127.0.0.1:{port}/mcp?token={token}");
-    let chat_id = chat_id.trim();
-    if !chat_id.is_empty() {
-        url.push_str("&acpChatId=");
-        url.push_str(&urlencoding::encode(chat_id));
-    }
-    json!({
-        "type": "http",
-        "name": "ccpanes",
-        "url": url,
-        "headers": [],
-    })
-}
-
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_acp_chat(
@@ -506,6 +161,28 @@ pub async fn start_acp_chat(
         launch_profile_id.as_deref(),
         resume_meta.launch_profile_id.as_deref(),
     );
+    if machine_id.is_none()
+        && profile_id.is_none()
+        && !cc_panes_core::services::acp_engine::desktop_required(&engine_id)
+        && !["mobile-", "bot-", "auto-"]
+            .iter()
+            .any(|p| chat_id.starts_with(p))
+    {
+        if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+            let action = DesktopAction::Start {
+                launch: CreateChatBody {
+                    engine_id,
+                    cwd,
+                    resume_acp_session_id,
+                    auto_approve_kinds,
+                },
+            };
+            return client
+                .attach(&app, &chat_id, action)
+                .await?
+                .ok_or_else(|| AppError::from("The daemon did not return the started chat"));
+        }
+    }
     let overlay = match profile_id.as_deref() {
         None => None,
         Some(_) if machine_id.is_some() => {
@@ -685,7 +362,11 @@ async fn start_engine(
         .map(|overlay| overlay.profile_id.clone());
     spec.transport_fallback = transport_fallback.map(str::to_string);
     service
-        .start(app.clone(), request.chat_id.clone(), spec)
+        .start(
+            Arc::new(crate::emitter::TauriEmitter::new(app.clone())),
+            request.chat_id.clone(),
+            spec,
+        )
         .await
 }
 
@@ -726,11 +407,18 @@ pub async fn save_acp_chat_transcript(
 
 #[tauri::command]
 pub async fn prompt_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     blocks: Vec<Value>,
     prompt_id: Option<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Prompt { blocks, prompt_id })
+            .await?;
+        return Ok(());
+    }
     let user = crate::services::UserPrompt::new(prompt_id, "desktop");
     service.prompt_from(&chat_id, blocks, user).await
 }
@@ -804,27 +492,46 @@ pub async fn compute_text_diff(old_text: String, new_text: String) -> AppResult<
 
 #[tauri::command]
 pub async fn cancel_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client.send(&chat_id, DesktopAction::Cancel).await?;
+        return Ok(());
+    }
     service.cancel(&chat_id).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_mode(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     mode_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Mode { mode_id })
+            .await?;
+        return Ok(());
+    }
     service.set_mode(&chat_id, mode_id).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_model(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     model_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Model { model_id })
+            .await?;
+        return Ok(());
+    }
     service.set_model(&chat_id, model_id).await
 }
 
@@ -832,30 +539,57 @@ pub async fn set_acp_chat_model(
 /// agent 在 `configOptions` 里声明）。
 #[tauri::command]
 pub async fn set_acp_chat_config_option(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     config_id: String,
     value: serde_json::Value,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Config { config_id, value })
+            .await?;
+        return Ok(());
+    }
     service.set_config_option(&chat_id, config_id, value).await
 }
 
 #[tauri::command]
 pub async fn set_acp_chat_auto_approve(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     kinds: Vec<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(&chat_id, DesktopAction::Approvals { kinds })
+            .await?;
+        return Ok(());
+    }
     service.set_auto_approve(&chat_id, kinds).await
 }
 
 #[tauri::command]
 pub async fn respond_acp_permission(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     request_key: String,
     option_id: Option<String>,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(
+                &chat_id,
+                DesktopAction::Permission {
+                    request_key,
+                    option_id,
+                },
+            )
+            .await?;
+        return Ok(());
+    }
     service
         .respond_permission(&chat_id, request_key, option_id)
         .await
@@ -863,11 +597,24 @@ pub async fn respond_acp_permission(
 
 #[tauri::command]
 pub async fn respond_acp_elicitation(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
     request_key: String,
     response: serde_json::Value,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client
+            .send(
+                &chat_id,
+                DesktopAction::Elicitation {
+                    request_key,
+                    response,
+                },
+            )
+            .await?;
+        return Ok(());
+    }
     service
         .respond_elicitation(&chat_id, request_key, response)
         .await
@@ -875,17 +622,27 @@ pub async fn respond_acp_elicitation(
 
 #[tauri::command]
 pub async fn get_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<Option<AcpChatSnapshot>> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return client.attach(&app, &chat_id, DesktopAction::Get).await;
+    }
     Ok(service.snapshot(&chat_id).await)
 }
 
 #[tauri::command]
 pub async fn stop_acp_chat(
+    app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
     chat_id: String,
 ) -> AppResult<()> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        client.send(&chat_id, DesktopAction::Stop).await?;
+        daemon::detach(&app, &chat_id);
+        return Ok(());
+    }
     service.stop(&chat_id).await
 }
 
@@ -907,9 +664,8 @@ pub async fn fork_acp_chat(
             "Fork requires a new chat ID",
         ));
     }
-    let source = service
-        .snapshot(&source_chat_id)
-        .await
+    let source = get_acp_chat(app.clone(), service.clone(), source_chat_id)
+        .await?
         .ok_or_else(|| AppError::from("Source chat is unavailable"))?;
     if !matches!(source.phase, crate::services::AcpChatPhase::Ready) {
         return Err(AppError::from(
@@ -941,21 +697,11 @@ pub async fn fork_acp_chat(
     spec.mcp_servers = ccpanes_mcp_servers(&app_paths, &chat_id);
     spec.fork_acp_session_id = Some(session_id);
     spec.auto_approve_kinds = source.auto_approve_kinds;
-    service.start(app, chat_id, spec).await
-}
-
-#[cfg(test)]
-mod ccpanes_mcp_server_tests {
-    use super::ccpanes_mcp_server;
-
-    #[test]
-    fn chat_mcp_url_names_the_calling_chat() {
-        let server = ccpanes_mcp_server(4000, "tok", "tab-1 /x");
-        assert_eq!(
-            server["url"],
-            "http://127.0.0.1:4000/mcp?token=tok&acpChatId=tab-1%20%2Fx"
-        );
-        let anonymous = ccpanes_mcp_server(4000, "tok", "  ");
-        assert_eq!(anonymous["url"], "http://127.0.0.1:4000/mcp?token=tok");
-    }
+    service
+        .start(
+            Arc::new(crate::emitter::TauriEmitter::new(app)),
+            chat_id,
+            spec,
+        )
+        .await
 }

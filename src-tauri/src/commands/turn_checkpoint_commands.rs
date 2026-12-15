@@ -6,28 +6,10 @@ use cc_panes_core::models::turn_checkpoint::*;
 use cc_panes_core::repository::LaunchRecord;
 use cc_panes_core::services::TurnCheckpointService;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tauri::State;
 
-/// Also used by ACP lifecycle hooks. The permit stays with the blocking worker
-/// if its caller is cancelled, so abandoned requests cannot bypass the bound.
-pub(crate) async fn run_checkpoint_job<T: Send + 'static>(
-    operation: impl FnOnce() -> AppResult<T> + Send + 'static,
-) -> AppResult<T> {
-    static GATE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    let permit = GATE
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|error| AppError::from(error.to_string()))?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
-        operation()
-    })
-    .await
-    .map_err(|error| AppError::from(error.to_string()))?
-}
+pub(crate) use cc_panes_core::services::acp_chat_service::run_checkpoint_job;
 
 #[tauri::command]
 pub async fn list_turn_checkpoints(
@@ -101,6 +83,7 @@ pub async fn finish_cli_turn_checkpoint(
 
 #[tauri::command]
 pub async fn restore_turn_checkpoint(
+    app: tauri::AppHandle,
     service: State<'_, Arc<TurnCheckpointService>>,
     chats: State<'_, Arc<crate::services::AcpChatService>>,
     terminals: State<'_, Arc<TerminalBackendState>>,
@@ -111,9 +94,10 @@ pub async fn restore_turn_checkpoint(
     let probe = service.inner().clone();
     let probe_id = id.clone();
     let review = run_checkpoint_job(move || probe.review(&probe_id)).await?;
-    if chats
-        .has_background_tools_in(std::path::Path::new(&review.record.cwd))
-        .await
+    if super::acp_chat_commands::daemon::active_in(&app, &review.record.cwd).await?
+        || chats
+            .has_background_tools_in(std::path::Path::new(&review.record.cwd))
+            .await
     {
         return Err(AppError::coded(
             "CHECKPOINT_BACKGROUND_TOOLS",

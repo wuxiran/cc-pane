@@ -125,6 +125,10 @@ jobs:
       - name: Run tests
         run: cargo nextest run --workspace --no-fail-fast
 
+      - name: Paired Web access after desktop disconnect (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/accept-route-b.mjs --paired-only
+
       # nextest 不跑 doctest，单独补上以保持与原 cargo test --workspace 同等覆盖。
       - name: Run doctests
         run: cargo test --workspace --doc --no-fail-fast

@@ -16,20 +16,26 @@
 //! 退役 manifest → 释放租约**。只有排空成功、且本任期拿到的租约本身是 clean 交接来的，
 //! 才以 clean 释放（否则会把上一任没恢复的在途工作「洗白」）。
 
+mod acp;
+mod automations;
 mod background;
+mod bots;
 mod bridge_proxy;
 pub mod db;
 pub mod election;
 pub(crate) mod exit_writer;
 mod forwarding;
 pub mod gate;
+pub(crate) mod heavy;
 pub mod host_ports;
+mod im;
 mod launch;
 pub mod link;
 pub mod listener;
 pub mod manifest;
 pub(crate) mod notices;
 pub mod policy;
+mod queue;
 pub mod routes;
 pub mod supervisor;
 pub mod surface;
@@ -321,6 +327,13 @@ pub fn start(
             .set_detail(DaemonOrchestratorStatus::disabled(&reason.code()));
         info!(reason = %reason.code(), "[orchestrator-host] orchestration hosting disabled");
         return None;
+    }
+    // Allocate a single gate for this daemon generation even if the desktop
+    // wins the first term. The desktop then proxies to this same allocator.
+    if std::env::var("CC_PANES_DAEMON_HEAVY_JOBS").as_deref() == Ok("1")
+        && !seed.settings.get_settings().orchestrator.desktop_is_host()
+    {
+        control.heavy.get_or_init(|| heavy::DaemonGate::new(&seed));
     }
     let ctx = Arc::new(HostContext {
         launch,

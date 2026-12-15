@@ -9,7 +9,9 @@ mod self_check;
 mod server;
 mod session_output_store;
 mod session_reaper;
+mod shared_mcp_owner;
 mod ui_provider;
+mod web_companion;
 mod ws_emitter;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -224,6 +226,24 @@ fn main() -> anyhow::Result<()> {
     runtime.block_on(async_main(worker_threads))
 }
 
+// The health thread holds its own Arc. Dropping the local service handle on
+// an early return (including a failed manifest write) cannot stop the children.
+struct SharedMcpOwnerGuard(Arc<SharedMcpService>);
+
+impl SharedMcpOwnerGuard {
+    fn enable(config: &DaemonConfig, service: Arc<SharedMcpService>) -> Result<Self, String> {
+        shared_mcp_owner::enable(config, service.clone())?;
+        Ok(Self(service))
+    }
+}
+
+impl Drop for SharedMcpOwnerGuard {
+    fn drop(&mut self) {
+        self.0.stop_health_check();
+        self.0.stop_all();
+    }
+}
+
 async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     let args = Args::parse();
     let _log_guard = logging::init(args.data_dir.as_deref(), args.runtime_dir.as_deref())?;
@@ -293,7 +313,43 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         cwd_str.clone(),
     );
     let shutdown_rx = config.shutdown_signal();
+    let host_launch = orchestrator_host::HostLaunch::from_args(
+        &args.orchestrator,
+        std::env::var(orchestrator_host::DAEMON_ORCHESTRATOR_ENV)
+            .ok()
+            .as_deref(),
+        running_under_wsl(),
+    );
+    let shared_owner = if host_launch.static_ineligibility().is_none()
+        && !settings_service
+            .get_settings()
+            .orchestrator
+            .desktop_is_host()
+        && std::env::var("CC_PANES_DAEMON_SHARED_MCP").as_deref() == Ok("1")
+    {
+        match SharedMcpOwnerGuard::enable(&config, host_seed.shared_mcp.clone()) {
+            Ok(owner) => Some(owner),
+            Err(error) => {
+                tracing::warn!(%error,"shared MCP ownership unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
+    let web_owner = if host_launch.static_ineligibility().is_none() {
+        args.runtime_dir.as_deref().map(|runtime| {
+            web_companion::install(
+                &config,
+                app_paths.clone(),
+                settings_service.clone(),
+                runtime,
+            )
+        })
+    } else {
+        None
+    };
     if let Some(runtime_dir) = args.runtime_dir {
         let manifest = write_manifest(&runtime_dir, &config)?;
         info!(path = %manifest.display(), "daemon manifest written");
@@ -306,19 +362,24 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     config.set_settings_service(settings_service.clone());
     // 编排宿主（route B S8a）：默认 `desktop` 下桌面不传 `--orchestrator-host`，这里只记
     // 「disabled」，不打开 data.db、不碰租约和端口。
+    let acp = Arc::new(std::sync::OnceLock::new());
     let orchestrator_host = orchestrator_host::start(
-        orchestrator_host::HostLaunch::from_args(
-            &args.orchestrator,
-            std::env::var(orchestrator_host::DAEMON_ORCHESTRATOR_ENV)
-                .ok()
-                .as_deref(),
-            running_under_wsl(),
-        ),
+        host_launch,
         app_paths.data_dir().to_path_buf(),
         app_paths.database_path(),
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
         // supervisor 不起，它们一次也不会被任期用到。
         Arc::new(orchestrator_host::HostSeed {
+            bots_enabled: std::env::var("CC_PANES_DAEMON_BOTS").as_deref() == Ok("1"),
+            bots: Default::default(),
+            automations_enabled: std::env::var(
+                cc_panes_core::services::automation_service::DAEMON_AUTOMATIONS_ENV,
+            )
+            .as_deref()
+                == Ok("1"),
+            acp_runtime: tokio::runtime::Handle::current(),
+            acp: acp.clone(),
+            acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),
             daemon: config.clone(),
             control: config.orchestrator().clone(),
             app_paths: app_paths.clone(),
@@ -353,6 +414,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         tokio_workers = worker_threads,
         "CC-Panes daemon listening"
     );
+    if let Some(web) = &web_owner {
+        web.supervise();
+    }
     let serve_result = axum::serve(listener, server::router(config))
         .with_graceful_shutdown(server::wait_for_shutdown(shutdown_rx))
         .await;
@@ -360,6 +424,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     // 不在这里落盘，下次启动就没有任何可重放的历史。
     // 必须先于 `?` 传播 serve 错误：serve 异常退出恰恰是最需要保住历史的场景。
     output_store.persist_all();
+    if let Some(web) = web_owner {
+        web.shutdown().await;
+    }
     // 宿主先按 §3.3 排空、关编排监听、退役 manifest、释放租约，进程才退出。
     if let Some(host) = orchestrator_host {
         host.join(
@@ -367,6 +434,10 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         )
         .await;
     }
+    if let Some(service) = acp.get() {
+        service.cleanup_all().await;
+    }
+    drop(shared_owner);
     serve_result?;
     Ok(())
 }
@@ -374,6 +445,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
 /// 编排宿主任期要用、在 `create_terminal_backend` 里顺手构造好的进程级对象（docs/123 §8.4.1
 /// `HostSeed`）。
 struct HostSeedParts {
+    shared_mcp: Arc<SharedMcpService>,
     provider_service: Arc<ProviderService>,
     launch_profile_service: Arc<LaunchProfileService>,
     external_skill_registry: Arc<ExternalSkillRegistry>,
@@ -414,13 +486,14 @@ fn create_terminal_backend(
         app_paths.launch_profiles_path(),
         external_skill_registry.clone(),
     ));
+    let shared_mcp_service = Arc::new(SharedMcpService::new(&app_paths));
     let host_seed = HostSeedParts {
+        shared_mcp: shared_mcp_service.clone(),
         provider_service: provider_service.clone(),
         launch_profile_service: launch_profile_service.clone(),
         external_skill_registry,
     };
     let workspace_service = Arc::new(WorkspaceService::new(app_paths.workspaces_dir()));
-    let shared_mcp_service = Arc::new(SharedMcpService::new(&app_paths));
     let project_cli_hooks_service = Arc::new(ProjectCliHooksService::new(cli_registry.clone()));
     let ssh_credential_service = Arc::new(SshCredentialService::new());
 

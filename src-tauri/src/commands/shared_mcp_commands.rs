@@ -75,8 +75,7 @@ pub fn stop_shared_mcp_server(
     name: String,
     service: State<'_, Arc<SharedMcpService>>,
 ) -> AppResult<()> {
-    service.stop_server(&name);
-    Ok(())
+    service.try_stop_server(&name).map_err(|e| e.into())
 }
 
 #[tauri::command]

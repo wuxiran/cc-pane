@@ -43,6 +43,17 @@ pub fn update_settings(
     let skill_gate_changed =
         crate::services::bundled_skills::skill_gate_changed(&previous_settings, &settings);
     service.update_settings(settings)?;
+    if let Err(error) = app
+        .state::<Arc<crate::services::WebAccessLifecycle>>()
+        .settings_changed(
+            app.state::<Arc<AppPaths>>().inner().as_ref(),
+            app.path().resource_dir().ok().as_deref(),
+            &previous_settings,
+            &service.get_settings(),
+        )
+    {
+        tracing::warn!(%error, "Web companion reconfiguration failed");
+    }
     // 门控 skill（heavy-run）随「重负载门禁」开关出现 / 消失，无需重启：重物化 managed 目录。
     // 失败只记日志——设置本身已保存，skill 目录下次启动还会再物化一遍。
     if skill_gate_changed {

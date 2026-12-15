@@ -157,11 +157,22 @@ pub(super) fn spawn_hooked(
     control: Arc<OrchestratorControl>,
     hooks: TermHooks,
 ) -> Running {
+    let seed = super::surface_tests::test_seed(env.data_dir()).0;
+    spawn_with_seed(env, mode, timings, control, hooks, seed)
+}
+
+pub(super) fn spawn_with_seed(
+    env: &Env,
+    mode: OrchestratorHostMode,
+    timings: HostTimings,
+    control: Arc<OrchestratorControl>,
+    hooks: TermHooks,
+    mut seed: Arc<HostSeed>,
+) -> Running {
     env.unreserve();
     let mode = Arc::new(Mutex::new(mode));
     let gate = InflightGate::new();
     let reading = mode.clone();
-    let mut seed = super::surface_tests::test_seed(env.data_dir()).0;
     Arc::get_mut(&mut seed).expect("fresh seed").control = control.clone();
     let ctx = Arc::new(HostContext {
         launch: HostLaunch {

@@ -11,6 +11,7 @@ impl DaemonConfig {
         restore: &SessionRestoreService,
         check: impl Fn() -> AppResult<()> + Send + Sync + 'static,
     ) -> AppResult<CreateSessionOutcome> {
+        let _creation = self.begin_create()?;
         let anchors = mint_birth_anchors();
         request.origin_tab_id.get_or_insert(anchors.tab_id);
         request

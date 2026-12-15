@@ -9,246 +9,41 @@
 //! - 不开放删除：Bot 没有可逆的归档，删除会连家目录一起清掉（CLAUDE.md「给 MCP 开放
 //!   删除前先问能不能换成可逆操作」），继续只留在 UI。
 use super::*;
-use crate::services::bot_mesh::RemotePolicy;
-use crate::services::bot_service::bot_chat_id;
-use crate::services::{Bot, BotService};
-use crate::utils::AppError;
+use crate::services::BotService;
+use cc_panes_orchestrator::bot_operations as ops;
 pub(super) use cc_panes_orchestrator::service::bot_tools::{
     McpCreateBotParams, McpGetBotParams, McpUpdateBotParams,
 };
-
-const AVATAR_MAX_CHARS: usize = 16;
-const COLOR_MAX_CHARS: usize = 32;
-const PET_ID_MAX_CHARS: usize = 64;
+#[cfg(test)]
+pub(super) use ops::create_draft;
 
 fn bot_service(state: &AppState) -> Option<Arc<BotService>> {
     ports::DesktopLateServices::of(state)?.bots.get()
 }
 
-fn error_json(code: &str, message: &str) -> String {
-    serde_json::json!({"error": {"code": code, "message": message}}).to_string()
-}
-
-fn app_error_json(error: &AppError) -> String {
-    error_json(error.code().unwrap_or("BOT_ERROR"), error.message())
-}
-
-fn check_len(field: &str, value: Option<&str>, max: usize) -> std::result::Result<(), String> {
-    match value {
-        Some(value) if value.trim().chars().count() > max => {
-            Err(format!("{field} 过长（上限 {max} 字）"))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn check_cosmetics(
-    avatar: Option<&str>,
-    color: Option<&str>,
-    pet_id: Option<&str>,
-) -> std::result::Result<(), String> {
-    check_len("avatar", avatar, AVATAR_MAX_CHARS)?;
-    check_len("color", color, COLOR_MAX_CHARS)?;
-    check_len("petId", pet_id, PET_ID_MAX_CHARS)
-}
-
-fn trimmed(value: Option<String>) -> String {
-    value.map(|v| v.trim().to_string()).unwrap_or_default()
-}
-
-/// 新建草稿：权限相关字段固定为最保守值（与「@引擎」自动建 Bot 同口径：不共享）。
-pub(super) fn create_draft(params: McpCreateBotParams) -> std::result::Result<Bot, String> {
-    check_cosmetics(
-        params.avatar.as_deref(),
-        params.color.as_deref(),
-        params.pet_id.as_deref(),
-    )?;
-    Ok(Bot {
-        id: String::new(),
-        name: params.name,
-        avatar: trimmed(params.avatar),
-        color: trimmed(params.color),
-        persona: params.persona.unwrap_or_default(),
-        engine_id: params.engine_id.trim().to_string(),
-        cwd: params.cwd,
-        auto_approve_kinds: Vec::new(),
-        acp_session_id: None,
-        remote_shared: false,
-        remote_policy: RemotePolicy::AskOrigin,
-        remote_allow_kinds: Vec::new(),
-        created_at: 0,
-        updated_at: 0,
-        auto_created: false,
-        pet_id: params.pet_id,
-    })
-}
-
-/// 更新草稿：只覆盖传了的展示 / 人设字段；权限相关字段原样取磁盘值
-/// （`BotService::save` 对远程设置也以磁盘为准，这里再守一层，自动放行同理）。
-pub(super) fn apply_update(
-    existing: &Bot,
-    params: McpUpdateBotParams,
-) -> std::result::Result<Bot, String> {
-    check_cosmetics(
-        params.avatar.as_deref(),
-        params.color.as_deref(),
-        params.pet_id.as_deref(),
-    )?;
-    let mut bot = existing.clone();
-    if let Some(name) = params.name {
-        bot.name = name;
-    }
-    if let Some(engine_id) = params.engine_id {
-        bot.engine_id = engine_id.trim().to_string();
-    }
-    if let Some(persona) = params.persona {
-        bot.persona = persona;
-    }
-    if let Some(cwd) = params.cwd {
-        bot.cwd = Some(cwd.trim().to_string()).filter(|cwd| !cwd.is_empty());
-    }
-    if let Some(avatar) = params.avatar {
-        bot.avatar = avatar.trim().to_string();
-    }
-    if let Some(color) = params.color {
-        bot.color = color.trim().to_string();
-    }
-    if let Some(pet_id) = params.pet_id {
-        bot.pet_id = Some(pet_id);
-    }
-    bot.auto_approve_kinds = existing.auto_approve_kinds.clone();
-    bot.remote_shared = existing.remote_shared;
-    bot.remote_policy = existing.remote_policy;
-    bot.remote_allow_kinds = existing.remote_allow_kinds.clone();
-    Ok(bot)
-}
-
-/// 改引擎 / 目录会停掉 Bot 正在跑的会话——调用方就是这个 Bot 时等于把自己杀掉。
-pub(super) fn resets_own_thread(caller_bot: Option<&str>, existing: &Bot, draft: &Bot) -> bool {
-    fn normalized(cwd: Option<&str>) -> Option<&str> {
-        cwd.map(str::trim).filter(|c| !c.is_empty())
-    }
-    caller_bot == Some(existing.id.as_str())
-        && (existing.engine_id.trim() != draft.engine_id.trim()
-            || normalized(existing.cwd.as_deref()) != normalized(draft.cwd.as_deref()))
-}
-
-/// 返回给调用方的摘要（不含线程 id 等内部字段）。
-fn bot_view(service: &BotService, bot: &Bot) -> serde_json::Value {
-    let effective_cwd = bot
-        .cwd
-        .clone()
-        .or_else(|| {
-            service
-                .home_dir(&bot.id)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .unwrap_or_default();
-    serde_json::json!({
-        "botId": bot.id,
-        "chatId": bot_chat_id(&bot.id),
-        "name": bot.name,
-        "engineId": bot.engine_id,
-        "persona": bot.persona,
-        "cwd": bot.cwd,
-        "effectiveCwd": effective_cwd,
-        "avatar": bot.avatar,
-        "color": bot.color,
-        "petId": bot.pet_id,
-        "remoteShared": bot.remote_shared,
-        "remotePolicy": bot.remote_policy.as_str(),
-        "autoApproveKinds": bot.auto_approve_kinds,
-    })
-}
-
-fn save_error_json(service: &BotService, error: &AppError) -> String {
-    if error.code() == Some("ACP_ENGINE_UNKNOWN") {
-        let ids = service.engine_ids().join(", ");
-        return error_json(
-            "ACP_ENGINE_UNKNOWN",
-            &format!("{}（可用引擎：{ids}）", error.message()),
-        );
-    }
-    app_error_json(error)
-}
-
-/// `create_bot` 的函数体（`LocalDesktopTools` 调用）。
 pub(super) async fn create_bot(state: &AppState, params: McpCreateBotParams) -> String {
-    let Some(service) = bot_service(state) else {
-        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-    };
-    let draft = match create_draft(params) {
-        Ok(draft) => draft,
-        Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
-    };
-    match service.save(draft).await {
-        Ok(bot) => {
-            info!(bot = %bot.id, engine = %bot.engine_id, "mcp::create_bot");
-            emit_bots_changed(state.ui.as_ref());
-            let mut view = bot_view(&service, &bot);
-            view["note"] = serde_json::Value::String(
-                "新建 Bot 默认不共享给其他设备、不自动放行工具；远程权限只能在桌面 UI 调整".into(),
-            );
-            view.to_string()
-        }
-        Err(error) => save_error_json(&service, &error),
-    }
+    ops::create_bot(bot_service(state), params, || {
+        emit_bots_changed(state.ui.as_ref())
+    })
+    .await
 }
 
-/// `update_bot` 的函数体；`caller_bot` 取自 MCP URL 的 `acpChatId`。
 pub(super) async fn update_bot(
     state: &AppState,
     params: McpUpdateBotParams,
     caller_bot: Option<&str>,
 ) -> String {
-    let Some(service) = bot_service(state) else {
-        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-    };
-    let Some(existing) = service.find(&params.bot) else {
-        return error_json(
-            "BOT_NOT_FOUND",
-            &format!(
-                "找不到 Bot '{}'（先用 list_contacts 查）",
-                params.bot.trim()
-            ),
-        );
-    };
-    let draft = match apply_update(&existing, params) {
-        Ok(draft) => draft,
-        Err(message) => return error_json("BOT_INVALID_PARAMS", &message),
-    };
-    if resets_own_thread(caller_bot, &existing, &draft) {
-        return error_json(
-            "BOT_SELF_RESET",
-            "不能在自己的会话里改自己的引擎或工作目录（会结束当前会话）；请让用户或其他会话来改",
-        );
-    }
-    match service.save(draft).await {
-        Ok(bot) => {
-            info!(bot = %bot.id, "mcp::update_bot");
-            emit_bots_changed(state.ui.as_ref());
-            bot_view(&service, &bot).to_string()
-        }
-        Err(error) => save_error_json(&service, &error),
-    }
+    ops::update_bot(
+        bot_service(state),
+        params,
+        || emit_bots_changed(state.ui.as_ref()),
+        caller_bot,
+    )
+    .await
 }
 
-/// `get_bot` 的函数体。
 pub(super) fn get_bot(state: &AppState, params: McpGetBotParams) -> String {
-    let Some(service) = bot_service(state) else {
-        return error_json("BOT_SERVICE_UNAVAILABLE", "Bot service is not ready");
-    };
-    match service.find(&params.bot) {
-        Some(bot) => bot_view(&service, &bot).to_string(),
-        None => error_json(
-            "BOT_NOT_FOUND",
-            &format!(
-                "找不到 Bot '{}'（先用 list_contacts 查）",
-                params.bot.trim()
-            ),
-        ),
-    }
+    ops::get_bot(bot_service(state), params)
 }
 
 /// 经端口发 `bots-changed`；门控、事件名、payload、忽略错误都由
@@ -260,6 +55,8 @@ pub(super) fn emit_bots_changed(ui: &dyn ports::OrchestratorUi) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::{bot_mesh::RemotePolicy, Bot};
+    use ops::{apply_update, resets_own_thread};
 
     fn existing() -> Bot {
         let mut bot = create_draft(
@@ -336,12 +133,12 @@ mod tests {
     #[test]
     fn cosmetic_fields_are_bounded() {
         let params: McpCreateBotParams = serde_json::from_value(serde_json::json!({
-            "name": "x", "engineId": "claude", "avatar": "a".repeat(AVATAR_MAX_CHARS + 1)
+            "name": "x", "engineId": "claude", "avatar": "a".repeat(17)
         }))
         .unwrap();
         assert!(create_draft(params).is_err());
         let params: McpUpdateBotParams = serde_json::from_value(serde_json::json!({
-            "bot": "b1", "color": "c".repeat(COLOR_MAX_CHARS + 1)
+            "bot": "b1", "color": "c".repeat(33)
         }))
         .unwrap();
         assert!(apply_update(&existing(), params).is_err());
@@ -371,7 +168,10 @@ mod tests {
         let service = BotService::new(
             temp.path().join("bots"),
             acp,
-            Arc::new(AppPaths::new(Some(data))),
+            Arc::new(AppPaths::with_config_dir(
+                temp.path().join("config"),
+                Some(data),
+            )),
         );
 
         let bad_cwd: McpCreateBotParams = serde_json::from_value(serde_json::json!({

@@ -104,10 +104,10 @@ impl HeavyCommandsRepository {
         target: &str,
         offloaded_reason: Option<&str>,
     ) -> Result<bool, String> {
-        let conn = self.db.connection().map_err(|e| e.to_string())?;
-        let changed = conn
-            .execute(
-                "UPDATE heavy_commands
+        self.db.write(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE heavy_commands
                  SET target = ?3, offloaded_reason = ?4
                  WHERE id = (
                      SELECT id FROM heavy_commands
@@ -115,10 +115,11 @@ impl HeavyCommandsRepository {
                      ORDER BY started_at DESC
                      LIMIT 1
                  )",
-                params![session_id, cmd_normalized, target, offloaded_reason],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(changed > 0)
+                    params![session_id, cmd_normalized, target, offloaded_reason],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(changed > 0)
+        })
     }
 
     /// 采样器封账：与同会话、时间重叠的 hook 行合并（source → both），否则新插一行

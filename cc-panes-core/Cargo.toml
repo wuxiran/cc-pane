@@ -16,8 +16,10 @@ serde_json = "1"
 serde_yaml = "0.9"
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
+tempfile = "3"
 dunce = "1"
 chrono = { version = "0.4", features = ["serde"] }
+cron = "0.17.0"
 anyhow = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 which = "7"
@@ -37,7 +39,7 @@ unicode-width = "0.2"
 trash = "5"
 portable-pty = "0.8"
 parking_lot = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "fs"] }
 rand = "0.8"
 sysinfo = "0.33"
 netstat2 = "0.11"
@@ -67,7 +69,7 @@ default = ["secret-service"]
 secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 
 [dev-dependencies]
-tempfile = "3"
+axum = { version = "0.8", default-features = false, features = ["json"] }
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
 # 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证
 # （src-tauri 的 dev-dependencies 已开同一 feature，锁文件不变）。

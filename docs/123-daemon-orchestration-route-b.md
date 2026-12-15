@@ -788,7 +788,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 | S11 [依赖 S7、S8] | 桥子路由反代（§4.6）和 heavy-jobs 反代 | 随 S8 开关 | web 代理链路 `/api/acp`、WS 推流；无桌面时返回 503 | 中 |
 | S12 [依赖 S8] | token 轮换、编排状态 UI 改为查询宿主；更新 ctl 文案（`cc-panes-ctl/src/discovery.rs:158–162`）；CLAUDE.md:354 的能力分层 | — | 轮换后新会话拿到新 token，旧会话 401 | 低 |
 | S13 [依赖全部] | 灰度：参照 docs/61 的生产前置清单，独立 dev 数据目录 + 独立 daemon；Windows / macOS / WSL 都要验收；之后默认值切到 `auto` | 开关回到 `desktop` 即回滚 | 矩阵全部行 | — |
-| S14（另行排期） | C3 / C4 移植：Bot、Mesh、ACP、Automation 进 core；共享 MCP 进程归属（Q10）；HeavyJobGate 进 core | 各自开关 | — | — |
+| S14（分项启用） | C3 / C4 移植：Bot、Mesh、ACP、Automation 进 core；共享 MCP 进程归属（Q10）；HeavyJobGate 进 core | 各自开关 | — | — |
 
 关键路径：S1 → S4 → (S5) → S8 → S9 → S13。S2、S3、S6、S7 和它们并行。
 **3.3 的位置**：它就是 S5，是 S9 的硬前置。S6 搬 launch 区域必须排在 S5 之后，避免同一段代码搬两次。
@@ -3080,7 +3080,7 @@ S11 的 HTTP 与 WebSocket 转发见文末记录。设置页按当前活动宿�
 
 #### 验收与默认值
 
-按 [隔离验收清单](route-b-acceptance.md) 执行 S13。无桌面工作流测试使用临时 HOME、真实本地 PTY 和模拟 CLI，不调用真实模型。macOS 钥匙串弹窗归属、原生 Windows、WSL 和历史版本组合需要相应环境独立验证。按 Q11，默认值切换留到灰度验收通过后的下一个版本。S14 中列出的原生服务移植仍按 §1 的范围单独排期。
+按 [隔离验收清单](route-b-acceptance.md) 执行 S13。无桌面工作流测试使用临时 HOME、真实本地 PTY 和模拟 CLI，不调用真实模型。macOS 钥匙串弹窗归属、原生 Windows、WSL 和历史版本组合需要相应环境独立验证。按 Q11，默认值切换留到灰度验收通过后的下一个版本。S14 已按增补范围实施。实际启用方式、交接条件和隔离测试见[后台服务与设备接管](route-b-acceptance.md#后台服务与设备接管)。
 
 ## 9. 已拍板的问题
 

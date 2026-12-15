@@ -29,6 +29,13 @@ pub enum TaskQueueSubmitFailure {
 pub trait TaskQueueDispatchGateway: Send + Sync {
     fn readiness(&self, session_id: &str) -> AppResult<TaskQueueReadiness>;
     fn submit_text(&self, session_id: &str, prompt: &str) -> Result<(), TaskQueueSubmitFailure>;
+    fn submit_claim(
+        &self,
+        claim: &TaskQueueClaim,
+        prompt: &str,
+    ) -> Result<(), TaskQueueSubmitFailure> {
+        self.submit_text(&claim.item.session_id, prompt)
+    }
     fn mark_submit_started(&self, session_id: &str);
 }
 
@@ -51,6 +58,10 @@ impl TaskQueueDispatchGateway for BackendTaskQueueDispatchGateway {
         let Some(status) = self.backend.get_session_status(session_id)? else {
             return Ok(TaskQueueReadiness::SessionExited);
         };
+        // Never let an old idle hook override a live approval request.
+        if status.status == SessionStatus::WaitingInput {
+            return Ok(TaskQueueReadiness::WaitingInput);
+        }
         let effective = self.state_machine.status_for_automatic_submit(
             session_id,
             status.status,
@@ -224,7 +235,7 @@ impl TaskQueueDispatcher {
 
         // From this point on, transport/acknowledgement errors must never cause automatic replay.
         *delivery_possible = true;
-        match self.gateway.submit_text(session_id, &prompt) {
+        match self.gateway.submit_claim(claim, &prompt) {
             Ok(()) => {
                 self.gateway.mark_submit_started(session_id);
                 if !self

@@ -170,6 +170,7 @@ fn hello_declares_only_implemented_capabilities() {
     assert!(hello.has_capability(capabilities::HOST_COORDINATION_V1));
     assert!(hello.has_capability(capabilities::UI_TOOL_FORWARD_V1));
     assert!(hello.has_capability(capabilities::WORKFLOW_LEASE_V1));
+    assert!(hello.has_capability(capabilities::AUTOMATION_HOST_V1));
     let wire = ControlUplink::UiProviderHello(hello).to_json();
     let parsed: serde_json::Value = serde_json::from_str(&wire).unwrap();
     assert_eq!(parsed["type"], "uiProviderHello");
