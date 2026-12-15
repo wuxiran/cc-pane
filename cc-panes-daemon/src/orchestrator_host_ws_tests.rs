@@ -152,7 +152,7 @@ async fn status_reports_the_host_capability_and_handover_is_authenticated() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["capabilities"],
-        serde_json::json!(["orchestrator_host_v1"])
+        serde_json::json!(["orchestrator_host_v1", "idle_shutdown_v1"])
     );
     // supervisor 没起（默认 desktop 下的样子）：disabled。
     assert_eq!(body["orchestrator"]["enabled"], false);
