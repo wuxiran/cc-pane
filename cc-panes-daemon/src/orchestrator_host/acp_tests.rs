@@ -221,7 +221,8 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
     .expect("idle after the cancelled turn");
     let third = json!({"op":"prompt","blocks":[{"type":"text","text":"third"}],"promptId":"p3"});
     let refused = request(port, "POST", &desktop, &auth, Some(&third)).await;
-    assert!(refused.body.contains("HOST_STOPPING"), "{}", refused.body);
+    assert_eq!(refused.status, 503, "{}", refused.body);
+    assert_eq!(refused.json()["code"], "HOST_STOPPING");
     assert_eq!(
         request(port, "DELETE", &path, &auth, None).await.status,
         200

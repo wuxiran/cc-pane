@@ -743,7 +743,6 @@ impl AcpChatService {
                 "This engine requires the desktop launch environment",
             ));
         }
-        let _work = self.admit_work()?;
         self.start_resolved(app, chat_id, spec, None).await
     }
 
@@ -756,6 +755,9 @@ impl AcpChatService {
         spec: AcpLaunchSpec,
         prepared: Option<prepared::Grant>,
     ) -> AppResult<AcpChatSnapshot> {
+        // Every start (guarded or prepared) counts as hosted work through the
+        // handshake, and is refused once an idle shutdown has begun.
+        let _work = self.admit_work()?;
         let chat_id_trimmed = chat_id.trim();
         if chat_id_trimmed.is_empty() {
             return Err(AppError::coded(

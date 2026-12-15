@@ -161,11 +161,7 @@ impl BotMeshService {
             ));
         }
         // Before the record and the ack: refused (retryable) once shutdown began.
-        let work = self
-            .hosted_work
-            .get()
-            .map(|work| work.admit())
-            .transpose()?;
+        let work = self.admit_work()?;
         self.guard.enter(&trace_id, &bot.id)?;
         let policy = cap.as_ref().map(|cap| cap.policy);
         let record = MeshMessage {

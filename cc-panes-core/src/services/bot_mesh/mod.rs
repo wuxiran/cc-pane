@@ -198,6 +198,13 @@ impl BotMeshService {
         let _ = self.hosted_work.set(work);
     }
 
+    /// Refused (retryable) once the daemon's idle shutdown has begun.
+    pub(crate) fn admit_work(
+        &self,
+    ) -> crate::utils::AppResult<Option<crate::services::hosted_work::WorkTicket>> {
+        self.hosted_work.get().map(|work| work.admit()).transpose()
+    }
+
     pub fn instance_id(&self) -> Option<String> {
         self.tokens.instance_id()
     }

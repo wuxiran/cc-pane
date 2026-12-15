@@ -138,6 +138,11 @@ for line in sys.stdin:
  if 'id' not in req: continue
  method=req['method']
  if method=='initialize':
+  import os,time
+  hold=os.environ.get('FIXTURE_HOLD')
+  if hold:
+   open('initializing','w').close()
+   while not os.path.exists(hold): time.sleep(0.02)
   respond(result={'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':'fake'}]})
  elif method=='session/new' and sys.argv[1]=='yes':
   respond(error={'code':-32000,'message':'fixture requires login'})
@@ -391,4 +396,77 @@ fn daemon_acp_prepared_effective_grant_does_not_override_privacy_or_malformed_se
     assert!(source.read("dsh").is_none());
     fs::write(path, "[").unwrap();
     assert!(source.read("dsh").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_acp_prepared_start_counts_as_hosted_work() {
+    use crate::services::hosted_work::{HostedWork, HOST_STOPPING};
+    let temp = tempfile::tempdir().unwrap();
+    let paths = Arc::new(AppPaths::with_config_dir(temp.path().to_owned(), None));
+    let service = Arc::new(AcpChatService::new_daemon(
+        paths.data_dir().join("agent-chats"),
+    ));
+    let work = HostedWork::default();
+    service.set_hosted_work(work.clone());
+    let config = temp.path().join("config.toml");
+    save_grant(&config, true, true, false);
+    let project = |name: &str| {
+        let cwd = temp.path().join(name);
+        fs::create_dir(&cwd).unwrap();
+        cwd
+    };
+
+    // Handshake in progress: the start holds a ticket, shutdown is excluded.
+    let held = project("held");
+    let release = temp.path().join("release");
+    let mut adapter = fixture(&config, "claude", false);
+    adapter
+        .adapter
+        .env
+        .push(("FIXTURE_HOLD".into(), release.to_str().unwrap().into()));
+    let starting = {
+        let (service, paths) = (service.clone(), paths.clone());
+        let cwd = held.to_str().unwrap().to_owned();
+        tokio::spawn(async move {
+            adapter
+                .start(&service, &paths, "held".into(), cwd, None)
+                .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !held.join("initializing").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fixture reached its handshake");
+    assert_eq!(work.inflight(), 1);
+    assert!(!work.stop_if_idle(|| true));
+    fs::write(&release, "").unwrap();
+    starting.await.unwrap().unwrap();
+    assert_eq!(work.inflight(), 0);
+
+    // Shutdown began: a prepared start is refused before anything spawns.
+    assert!(work.stop_if_idle(|| true));
+    let late = project("late");
+    let mut adapter = fixture(&config, "dsh", false);
+    // Would leave a marker (and continue at once) if it were ever spawned.
+    adapter
+        .adapter
+        .env
+        .push(("FIXTURE_HOLD".into(), release.to_str().unwrap().into()));
+    let error = adapter
+        .start(
+            &service,
+            &paths,
+            "late".into(),
+            late.to_str().unwrap().into(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Some(HOST_STOPPING));
+    assert!(service.snapshot("late").await.is_none());
+    assert!(!late.join("initializing").exists());
+    service.stop("held").await.unwrap();
 }

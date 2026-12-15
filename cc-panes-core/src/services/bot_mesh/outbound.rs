@@ -88,6 +88,9 @@ impl BotMeshService {
                 "Too many messages waiting for replies; retry later",
             ));
         }
+        // Before any delivery: the ack and the reply tracking below count as
+        // hosted work until tracking ends (terminal, removed or timed out).
+        let work = self.admit_work()?;
         let Hop {
             trace_id,
             hops,
@@ -175,7 +178,9 @@ impl BotMeshService {
         self.emit(OUTBOX_CHANGED_EVENT, entry.clone());
         let this = self.clone();
         let id = entry.id.clone();
-        self.app.runtime.spawn(async move { this.track(id).await });
+        self.app
+            .runtime
+            .spawn(async move { this.track(id, work).await });
         Ok(entry)
     }
 
@@ -262,7 +267,11 @@ impl BotMeshService {
             .map_err(|e| AppError::coded("MESH_PEER_ERROR", format!("Bad status payload: {e}")))
     }
 
-    async fn track(self: Arc<Self>, id: String) {
+    async fn track(
+        self: Arc<Self>,
+        id: String,
+        _work: Option<crate::services::hosted_work::WorkTicket>,
+    ) {
         let deadline = tokio::time::Instant::now() + TRACK_LIMIT;
         let mut failures = 0;
         let mut endpoint: Option<PeerEndpoint> = None;
