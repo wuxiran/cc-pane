@@ -121,6 +121,15 @@ fn run_hook(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Winsock needs the system directory even in a clean subprocess. Preserve
+    // only OS paths and keep config, user data and proxy settings isolated.
+    #[cfg(windows)]
+    for key in ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.env("TMP", home.path()).env("TEMP", home.path());
     for (key, value) in extra_env {
         command.env(key, value);
     }
@@ -138,6 +147,10 @@ fn run_hook(
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+    // A hook may report a transport failure on stderr and still exit successfully.
+    if !output.stderr.is_empty() {
+        eprintln!("hook stderr: {}", String::from_utf8_lossy(&output.stderr));
+    }
     HookRun {
         stdout: String::from_utf8(output.stdout).unwrap(),
     }
