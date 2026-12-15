@@ -195,7 +195,14 @@ impl SettingsService {
             next.merge_missing_defaults();
             Ok(next)
         } else {
-            Ok(current.clone())
+            // A missing file grants nothing: keep the cached business
+            // settings but never restore protected fields from memory.
+            let mut next = current.clone();
+            let defaults = AppSettings::default();
+            next.orchestrator.background = defaults.orchestrator.background;
+            next.orchestrator.host = defaults.orchestrator.host;
+            next.terminal.daemon_enabled = defaults.terminal.daemon_enabled;
+            Ok(next)
         }
     }
 
@@ -334,6 +341,46 @@ mod tests {
         assert!(!background.login_startup);
         assert_eq!(disk.cli_launchers.command_for("pi"), Some("pi-test"));
         assert!(!daemon.remote_approval_enabled());
+    }
+
+    #[test]
+    fn partial_writes_after_config_deletion_do_not_restore_grants() {
+        let partial_writes: [fn(&SettingsService); 2] = [
+            |s| s.update_main_window(|w| w.width = Some(900.0)).unwrap(),
+            |s| {
+                s.update_ccchan(|c| c.window_visible = !c.window_visible)
+                    .unwrap()
+            },
+        ];
+        for write in partial_writes {
+            let dir = tempfile::tempdir().unwrap();
+            let path = temp_config_path(&dir);
+            let service = SettingsService::new_with_config_path(path.clone());
+            let mut granted = service.get_settings();
+            granted.orchestrator.host = "auto".into();
+            granted.orchestrator.background.remote_approval = true;
+            granted.orchestrator.background.login_startup = true;
+            granted.orchestrator.background.im = true;
+            granted.terminal.daemon_enabled = !AppSettings::default().terminal.daemon_enabled;
+            service.replace_settings_verbatim(granted).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            write(&service);
+            let defaults = AppSettings::default();
+            for settings in [
+                service.get_settings(),
+                SettingsService::new_with_config_path(path.clone()).get_settings(),
+            ] {
+                assert_eq!(
+                    settings.orchestrator.background,
+                    defaults.orchestrator.background
+                );
+                assert_eq!(settings.orchestrator.host, defaults.orchestrator.host);
+                assert_eq!(
+                    settings.terminal.daemon_enabled,
+                    defaults.terminal.daemon_enabled
+                );
+            }
+        }
     }
 
     #[test]
