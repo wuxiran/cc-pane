@@ -5,9 +5,7 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use cc_panes_api::acp_bridge_routes::DesktopAction;
 use cc_panes_core::{
     events::EventEmitter,
-    services::{
-        acp_chat_service::ACP_CHAT_EVENT, AcpChatService, AcpChatSnapshot, SettingsService,
-    },
+    services::{acp_chat_service::ACP_CHAT_EVENT, AcpChatService, AcpChatSnapshot},
     utils::{orchestrator_manifest, AppError, AppPaths, AppResult},
 };
 use futures_util::StreamExt;
@@ -15,6 +13,39 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+/// Host mode captured once when this desktop process started. Changing
+/// `orchestrator.host` requires a restart, so ACP chat routing must not
+/// follow the live setting: flipping `auto` -> `desktop` mid-run would stop
+/// routing to chats the daemon still owns and let the desktop create a
+/// second chat with the same id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartupHostMode {
+    desktop_is_host: bool,
+}
+
+impl StartupHostMode {
+    pub(crate) fn capture(
+        orchestrator: &cc_panes_core::models::orchestrator_settings::OrchestratorSettings,
+    ) -> Self {
+        Self {
+            desktop_is_host: orchestrator.desktop_is_host(),
+        }
+    }
+
+    pub(crate) fn desktop_is_host(self) -> bool {
+        self.desktop_is_host
+    }
+}
+
+fn startup_desktop_is_host(app: &AppHandle) -> bool {
+    desktop_is_host_for_routing(app.try_state::<StartupHostMode>().map(|mode| *mode))
+}
+
+fn desktop_is_host_for_routing(mode: Option<StartupHostMode>) -> bool {
+    // Not captured (never expected): fail safe to local-only routing.
+    mode.is_none_or(StartupHostMode::desktop_is_host)
+}
 
 #[derive(Default)]
 pub(crate) struct AcpSubscriptions(parking_lot::Mutex<HashMap<String, oneshot::Sender<()>>>);
@@ -43,13 +74,7 @@ pub(crate) async fn for_chat(
     service: &AcpChatService,
     chat: &str,
 ) -> Option<Client> {
-    if app
-        .state::<Arc<SettingsService>>()
-        .get_settings()
-        .orchestrator
-        .desktop_is_host()
-        || service.snapshot(chat).await.is_some()
-    {
+    if startup_desktop_is_host(app) || service.snapshot(chat).await.is_some() {
         return None;
     }
     endpoint(app.state::<Arc<AppPaths>>().data_dir())
@@ -238,12 +263,7 @@ fn project(id: &str, seq: &mut u64, frame: &Value) -> Option<Value> {
 }
 
 pub(crate) async fn active_in(app: &AppHandle, cwd: &str) -> AppResult<bool> {
-    if app
-        .state::<Arc<SettingsService>>()
-        .get_settings()
-        .orchestrator
-        .desktop_is_host()
-    {
+    if startup_desktop_is_host(app) {
         return Ok(false);
     }
     let Some(client) = endpoint(app.state::<Arc<AppPaths>>().data_dir()) else {
@@ -259,6 +279,36 @@ pub(crate) async fn active_in(app: &AppHandle, cwd: &str) -> AppResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_routing_keeps_the_startup_host_mode_until_restart() {
+        if std::env::var_os("CC_PANES_ORCHESTRATOR_HOST").is_some() {
+            return; // The env override pins both sides; nothing to compare.
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let settings = cc_panes_core::services::SettingsService::new_with_config_path(
+            dir.path().join("config.toml"),
+        );
+        let auto = serde_json::from_str(r#"{"host":"auto"}"#).unwrap();
+        settings
+            .update_desktop_settings(settings.get_settings(), auto, |_| Ok(()))
+            .unwrap();
+        let mode = StartupHostMode::capture(&settings.get_settings().orchestrator);
+        assert!(!desktop_is_host_for_routing(Some(mode)));
+        // The user switches back to desktop; the UI says a restart is required.
+        let desktop = serde_json::from_str(r#"{"host":"desktop"}"#).unwrap();
+        settings
+            .update_desktop_settings(settings.get_settings(), desktop, |_| Ok(()))
+            .unwrap();
+        assert!(settings.get_settings().orchestrator.desktop_is_host());
+        // Chats the daemon owns must stay routed to it until restart.
+        assert!(!desktop_is_host_for_routing(Some(mode)));
+        assert!(desktop_is_host_for_routing(None));
+        // Every routing decision in this module must use the captured mode.
+        let source = include_str!("daemon.rs");
+        let body = &source[..source.find("#[cfg(test)]").unwrap()];
+        assert!(!body.contains(".get_settings()"));
+    }
     #[test]
     fn acp_remote_replay_filters_duplicates_and_handles_a_reset() {
         let mut seq = 4;

@@ -89,6 +89,8 @@
   "PROVIDER_ACCOUNT_LAST": "这是该供应商唯一的账号，不能删除：供应商至少要有一个账号。不再需要这个供应商的话，请直接删除供应商。",
   "PROVIDER_ACCOUNT_INCOMPATIBLE": "账号「{{accountId}}」是 {{accountCliTool}} 的登录账号，不能用来启动 {{cliTool}}。请为 {{cliTool}} 换一个密钥账号或它自己的登录账号。",
   "PROVIDER_ACCOUNT_NOT_LOGIN": "账号「{{accountId}}」是密钥账号，不是登录账号，没有登录状态和登录命令。",
+  "LOGIN_STARTUP_NONDEFAULT_PROFILE": "开机启动只支持默认的 CC-Panes 配置目录，不支持自定义 CCPANES_CONFIG_DIR。",
+  "LOGIN_STARTUP_UNSTABLE_LOCATION": "开机启动需要 CC-Panes 安装在固定位置。请把 CC-Panes.app 移到「应用程序」(/Applications 或 ~/Applications)，从那里打开后再开启此项。",
   "PROVIDER_LOGIN_ACCOUNT_LOCAL_ONLY": "登录账号「{{accountId}}」的登录信息存在本机的目录里，不能用在 WSL / SSH 会话中。请改用「默认登录」或密钥账号，或者在 WSL / SSH 那一侧自己登录。",
   "PROVIDER_SECRET_UNAVAILABLE": "这个供应商保存的密钥在系统钥匙串里读不到了（可能被删除、钥匙串被重置或拒绝了访问），所以没有启动。请到供应商设置里重新填写该账号的密钥后再试。",
   "PROVIDER_SECRETS_UNAVAILABLE": "后台终端服务没有接收密钥的通道，无法用供应商启动。请重启 CC-Panes 后再试。",

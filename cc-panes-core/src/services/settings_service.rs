@@ -99,7 +99,20 @@ impl SettingsService {
         Ok(file)
     }
 
+    /// Generic whole-settings write. Callers usually hold a snapshot that may
+    /// be seconds old (e.g. the daemon refreshes every ~2s), so it must never
+    /// be authority over the background grants, host mode or daemon switch:
+    /// those are re-read from disk under the write lock. Only the desktop's
+    /// explicit grant-editing path (`update_desktop_settings`) changes them.
     pub fn update_settings(&self, settings: AppSettings) -> Result<()> {
+        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+    }
+
+    /// Write every field verbatim, including background grants and host mode,
+    /// without consulting the disk. Seeding only (fixtures, tests, first-run
+    /// setup); never call it with a snapshot that another writer may have
+    /// superseded.
+    pub fn replace_settings_verbatim(&self, settings: AppSettings) -> Result<()> {
         self.save_update(settings, None, |_| Ok(()))
     }
 
@@ -286,6 +299,44 @@ mod tests {
     }
 
     #[test]
+    fn stale_snapshot_update_cannot_resurrect_a_revoked_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_config_path(&dir);
+        let desktop = SettingsService::new_with_config_path(path.clone());
+        // The daemon's copy refreshes from disk only every ~2s.
+        let daemon = SettingsService::new_with_config_path(path.clone());
+        let keys = r#"{"remoteApproval":B,"preparedEngines":B,"acp":B,"loginStartup":B}"#;
+        let grant = serde_json::from_str(&keys.replace('B', "true")).unwrap();
+        desktop
+            .update_desktop_settings(desktop.get_settings(), grant, |_| Ok(()))
+            .unwrap();
+        daemon.reload_from_disk().unwrap();
+        let stale = daemon.get_settings();
+        assert!(stale.orchestrator.background.remote_approval);
+        let revoke = serde_json::from_str(&keys.replace('B', "false")).unwrap();
+        desktop
+            .update_desktop_settings(desktop.get_settings(), revoke, |_| Ok(()))
+            .unwrap();
+        // Within the refresh window the daemon saves an unrelated change.
+        let mut next = stale;
+        next.cli_launchers.overrides.insert(
+            "pi".into(),
+            crate::models::settings::CliLauncherOverride {
+                command: "pi-test".into(),
+            },
+        );
+        daemon.update_settings(next).unwrap();
+        let disk = SettingsService::new_with_config_path(path).get_settings();
+        let background = &disk.orchestrator.background;
+        assert!(!background.remote_approval);
+        assert!(!background.prepared_engines);
+        assert!(!background.acp);
+        assert!(!background.login_startup);
+        assert_eq!(disk.cli_launchers.command_for("pi"), Some("pi-test"));
+        assert!(!daemon.remote_approval_enabled());
+    }
+
+    #[test]
     fn web_cannot_grant_or_resurrect_background_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_config_path(&dir);
@@ -301,11 +352,13 @@ mod tests {
             web.get_settings().orchestrator.background,
             Default::default()
         );
-        local.update_settings(granted.clone()).unwrap();
+        local.replace_settings_verbatim(granted.clone()).unwrap();
         assert!(web.remote_approval_enabled());
         web.update_web_settings(web.get_settings()).unwrap();
         assert!(web.get_settings().orchestrator.background.remote_approval);
-        local.update_settings(AppSettings::default()).unwrap();
+        local
+            .replace_settings_verbatim(AppSettings::default())
+            .unwrap();
         assert!(!web.remote_approval_enabled());
         web.update_preserving_background(granted.clone()).unwrap();
         assert!(!web.remote_approval_enabled());

@@ -2029,7 +2029,10 @@ pub fn run() {
     let history_repo = Arc::new(HistoryRepository::new(db.clone()));
     let todo_repo = Arc::new(TodoRepository::new(db.clone()));
     let spec_repo = Arc::new(SpecRepository::new(db.clone()));
-    let orchestration_writer = if settings.orchestrator.desktop_is_host() {
+    // Host mode takes effect on restart only; every startup-time routing
+    // decision reads this one capture instead of the live setting.
+    let startup_host_mode = commands::StartupHostMode::capture(&settings.orchestrator);
+    let orchestration_writer = if startup_host_mode.desktop_is_host() {
         cc_panes_core::repository::OrchestrationWriter::default()
     } else {
         cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir())
@@ -2442,6 +2445,7 @@ pub fn run() {
         .manage(acp_chat_service.checkpoint_service())
         .manage(acp_chat_service)
         .manage(commands::AcpSubscriptions::default())
+        .manage(startup_host_mode)
         .manage(bot_service.clone())
         .manage(mesh_peer_repo)
         .manage(terminal_backend_state)

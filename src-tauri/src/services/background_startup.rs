@@ -67,7 +67,26 @@ fn login_executable() -> AppResult<String> {
     if text.chars().any(char::is_control) {
         return Err(AppError::from("Invalid character in login executable path"));
     }
+    #[cfg(target_os = "macos")]
+    check_macos_stable_location(text)?;
     Ok(text.to_owned())
+}
+
+/// Gatekeeper runs a quarantined app opened from Downloads or a DMG from a
+/// randomized, read-only AppTranslocation mount that vanishes on logout (and
+/// a DMG mount goes away when ejected). A login item pointing there would
+/// silently stop working, so refuse to register until the app is moved.
+#[cfg(any(target_os = "macos", test))]
+fn check_macos_stable_location(exe: &str) -> AppResult<()> {
+    let translocated = exe.contains("/AppTranslocation/");
+    let disk_image = exe.starts_with("/Volumes/") && exe.contains(".app/Contents/MacOS/");
+    if translocated || disk_image {
+        return Err(AppError::coded(
+            "LOGIN_STARTUP_UNSTABLE_LOCATION",
+            "Login startup needs CC-Panes installed in a stable location. Move CC-Panes.app into /Applications, open it from there, then enable login startup again.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -306,6 +325,24 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn macos_login_item_refuses_a_translocated_or_disk_image_executable() {
+        for unstable in [
+            "/private/var/folders/x1/abc/T/AppTranslocation/0A1B-2C3D/d/CC-Panes.app/Contents/MacOS/cc-panes",
+            "/Volumes/CC-Panes 0.13.10/CC-Panes.app/Contents/MacOS/cc-panes",
+        ] {
+            let error = check_macos_stable_location(unstable).unwrap_err();
+            assert_eq!(error.code(), Some("LOGIN_STARTUP_UNSTABLE_LOCATION"));
+        }
+        for stable in [
+            "/Applications/CC-Panes.app/Contents/MacOS/cc-panes",
+            "/Users/me/Applications/CC-Panes.app/Contents/MacOS/cc-panes",
+            "/Users/me/code/cc-pane/target/debug/cc-panes",
+        ] {
+            check_macos_stable_location(stable).unwrap();
+        }
+    }
+
+    #[test]
     fn only_the_default_profile_can_change_login_registration() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
@@ -427,6 +464,7 @@ mod tests {
         let source = include_str!("../../nsis/installer-hooks.nsh");
         let (before, uninstall) = source.split_once("!macro NSIS_HOOK_POSTUNINSTALL").unwrap();
         assert!(!before.contains("DeleteRegValue"));
+        assert!(!uninstall.contains("StrCmpS $0"));
         let run =
             r#"HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background""#;
         let lines: Vec<_> = uninstall.lines().map(str::trim).collect();
@@ -436,7 +474,8 @@ mod tests {
         assert!(lines[..index].contains(&"StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
         assert_eq!(lines[index + 1], "IfErrors ccpanes_login_checked");
         let literal = lines[index + 2]
-            .strip_prefix("StrCmpS $0 '")
+            // Case-insensitive: Windows paths compare without case.
+            .strip_prefix("StrCmp $0 '")
             .unwrap()
             .strip_suffix("' 0 ccpanes_login_checked")
             .unwrap();

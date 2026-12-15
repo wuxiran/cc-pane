@@ -3,6 +3,7 @@ import { emitTo } from "@tauri-apps/api/event";
 import i18n from "@/i18n";
 import { isTauriRuntime } from "@/services/runtime";
 import { toastErr } from "@/lib/feedback";
+import { translateError } from "@/utils/errorTranslation";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useCCChanStore } from "@/stores/useCCChanStore";
 import { createSettingsDraft, type SettingsDraft } from "./settingsDraft";
@@ -71,7 +72,9 @@ export function useSettingsAutosave(open: boolean) {
           }
         } catch (error) {
           clearTimer();
-          toastErr(i18n.t("saveFailed", { ns: "common", error }));
+          // Show the backend's coded reason (e.g. LOGIN_STARTUP_NONDEFAULT_PROFILE),
+          // not "[object Object]" from the serialized AppError.
+          toastErr(i18n.t("saveFailed", { ns: "common", error: translateError(error) }));
           return false;
         }
       }

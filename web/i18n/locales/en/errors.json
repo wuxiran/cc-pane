@@ -88,6 +88,8 @@
   "PROVIDER_ACCOUNT_LAST": "This is the provider's only account and cannot be deleted: a provider needs at least one account. If you no longer need the provider, delete the provider instead.",
   "PROVIDER_ACCOUNT_INCOMPATIBLE": "Account \"{{accountId}}\" is a {{accountCliTool}} login and cannot launch {{cliTool}}. Pick a key account or a {{cliTool}} login account instead.",
   "PROVIDER_ACCOUNT_NOT_LOGIN": "Account \"{{accountId}}\" is a key account, not a login account, so it has no login status or login command.",
+  "LOGIN_STARTUP_NONDEFAULT_PROFILE": "Login startup requires the default CC-Panes configuration directory. Custom CCPANES_CONFIG_DIR profiles are not supported.",
+  "LOGIN_STARTUP_UNSTABLE_LOCATION": "Login startup needs CC-Panes installed in a stable location. Move CC-Panes.app into /Applications (or ~/Applications), open it from there, then turn this on again.",
   "PROVIDER_LOGIN_ACCOUNT_LOCAL_ONLY": "Login account \"{{accountId}}\" keeps its sign-in in a directory on this machine and cannot be used in a WSL / SSH session. Use the default login or a key account, or sign in on the WSL / SSH side.",
   "PROVIDER_SECRET_UNAVAILABLE": "A saved secret for this provider can no longer be read from the system keychain (it may have been deleted, the keychain reset, or access denied), so nothing was launched. Re-enter the account's key in Provider settings and try again.",
   "PROVIDER_SECRETS_UNAVAILABLE": "The background terminal service has no channel for receiving secrets, so it cannot launch with a provider. Restart CC-Panes and try again.",
