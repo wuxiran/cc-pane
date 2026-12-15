@@ -174,7 +174,6 @@ pub struct UiCallRequest {
 
 struct Provider {
     conn_id: u64,
-    #[cfg(test)]
     instance_id: String,
     forwarding: bool,
     host_events: bool,
@@ -365,7 +364,6 @@ impl UiProviderRegistry {
             state.providers.retain(|p| p.conn_id != conn_id);
             state.providers.push(Provider {
                 conn_id,
-                #[cfg(test)]
                 instance_id: hello.instance_id.clone(),
                 forwarding,
                 host_events: hello.has_capability(capabilities::HOST_EVENTS_V1),
