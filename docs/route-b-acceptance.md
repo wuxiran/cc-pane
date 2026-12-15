@@ -39,14 +39,22 @@ node scripts/accept-route-b.mjs
 
 设备仍需有效配对。原写租约尚未到期时，普通接管会返回冲突。默认租约约 30 秒，等待到期后再试，未放宽强制接管权限。新宿主消费待发队列前核对任期、写权限、暂停状态和输入等待状态。遇到不确定的发送结果时不自动重发。其他桌面持有写权时保守暂停自动写入。
 
-普通 Claude 终端通过原生 PTY 运行。Agent Chat 中的 Claude 和 DSH 需要桌面准备，不能据此推断无界面登录或授权可用。工作流有待批阶段时继续等待，重连摘要不代表用户已看到或批准。摘要仅存于当前 daemon 内存，最多 50 条，按对应 WebSocket 帧写入成功确认。审批按钮、表单和操作系统通知仍取决于各自的客户端。旧任期被强制让出时，未完成的 IM 回合在下次同渠道启动时提示结果未确认，不重放指令。
+普通 Claude 终端通过原生 PTY 运行。Agent Chat 的 Claude 和 DSH 可选择使用已在本机准备好的适配器，仍需在桌面完成首次准备与交互式登录。工作流有待批阶段时继续等待，重连摘要不代表用户已看到或批准。最多保留 50 条摘要，待审优先。数据目录下的 `runtime/offline-notices-v1.json` 只保存类别、去重哈希、次数与时间，重启后重建通用摘要。对应 WebSocket 帧写入成功后清理。写入失败会重试，崩溃时最后一次异步写入可能尚未完成。审批按钮、表单和操作系统通知仍取决于各自的客户端。旧任期被强制让出时，未完成的 IM 回合在下次同渠道启动时提示结果未确认，不重放指令。
 
-以下能力需要显式给新 daemon 进程设置环境变量。桌面重开不会改写存活进程的环境。各项仍受相应服务和渠道的原设置限制。
+在桌面「设置 → 设备与访问 → Web 访问」中，可逐项选择后台能力。所有新增开关默认关闭。对应的 `orchestrator.background` 配置保存在当前配置目录。旧的进程环境变量优先，有明确覆盖时仅 `1` 开启。环境变量不控制登录启动或远程审批。Web 和无关的桌面设置保存均不改变这些授权。
+
+新能力按新 daemon 启动时的配置开放。已有 daemon 会在重读设置后收回已关闭的聊天、Bot、自动化、IM、Mesh 广播及共享 MCP 能力。撤销后可能触发宿主交接，不强制关闭用户 PTY。重任务名额仍按当前进程维护，下一代 daemon 重新选择所有者。保留会话时不要为使开关生效而强制终止进程。
+
+- **登录启动** 只注册当前用户的启动项。登录时重新核对默认配置目录、已初始化的数据库、终端共享和自动宿主，复用存活的进程。支持 Windows HKCU Run、macOS LaunchAgent 和 Linux XDG Autostart。自定义 `CCPANES_CONFIG_DIR` 不注册登录项。关闭开关不会终止当前会话。系统注销期间不保证可用。
+- **远程审批** 在宿主桌面保存后生效。配对设备在「设备」页查看待审批的工作流阶段，逐项确认。审批票据限签发设备、任期、阶段和版本，120 秒到期。写入时核对当前权限、设备与租约。重复相同决定只返回原结果。断线后先刷新，禁止自动重发。该入口不代理 CLI 权限问题或账号登录。
+
 
 | 开关 | 生效范围 |
 |---|---|
 | `CC_PANES_DAEMON_ACP=1` | [ACP 会话和重连](route-b-acp.md)，不代替桌面登录 |
-| `CC_PANES_DAEMON_BOTS=1` | Bot 和 Mesh 请求，保留现有共享与审批策略，设备发现仍由桌面负责 |
+| `CC_PANES_DAEMON_PREPARED_ENGINES=1` | 配合 ACP 使用已准备的 Claude / DSH，引擎、权限和脱敏配置不满足时要求桌面处理 |
+| `CC_PANES_DAEMON_MESH_DISCOVERY=1` | 仅在允许设备连接且 Web 已对局域网监听时广播本机，不会自动开启局域网或完成配对 |
+| `CC_PANES_DAEMON_BOTS=1` | Bot 和 Mesh 请求，保留现有共享与审批策略，设备浏览仍由桌面负责 |
 | `CC_PANES_DAEMON_AUTOMATIONS=1` | 由活动宿主独占自动化调度，旧桌面连接时避让 |
 | `CC_PANES_DAEMON_IM=1` | 无桌面时转发订阅事件。Telegram 入站另需 Bot 开关、已启用的入站渠道和原发送者授权 |
 | `CC_PANES_DAEMON_SHARED_MCP=1` | 跨任期持有共享 MCP 进程，锁交接限时 2 秒，超时保留桌面回退 |
@@ -54,7 +62,17 @@ node scripts/accept-route-b.mjs
 
 ### 专项隔离测试
 
-- `node scripts/accept-route-b.mjs --paired-only` 使用一次性配对、本机回环地址、当前测试程序充当的原生 PTY 子进程和临时 Webhook。通过设备端的路由核对断连前后空间、旧会话租约到期、新会话、实时输出和恢复快照。还要检查补报后工作流保持待审、未绑定任务，撤销后令牌失效。Windows 请使用临时用户或隔离的 CI runner，避免继承日常账户的注册表环境。此场景使用真实 daemon 和 Web 进程，桌面控制连接由测试代替，不能证明两台机器间的网络或防火墙设置。
+- `node scripts/accept-route-b-macos-privacy.mjs` 仅运行模拟的凭证、权限和临时凭证覆盖测试，不触发真实授权弹窗。
+- `node scripts/accept-route-b-wsl.mjs` 仅在真实 WSL 内核和独立 Linux 临时文件系统执行。其他环境直接退出，不能代替真实 WSL。
+- macOS 或 Linux 上验证无窗口登录入口可用下面的隔离脚本。它只操作测试目录和自己创建的进程，不写系统登录项。
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/../cc-book-target}"
+cargo build --offline --locked -p cc-panes -p cc-panes-daemon --bin cc-panes --bin cc-panes-daemon --example login_fixture
+node scripts/accept-route-b-login.mjs "$CARGO_TARGET_DIR/debug/cc-panes" "$CARGO_TARGET_DIR/debug/cc-panes-daemon" "$CARGO_TARGET_DIR/debug/examples/login_fixture"
+```
+
+- `node scripts/accept-route-b.mjs --paired-only` 使用一次性配对、本机回环地址、当前测试程序充当的原生 PTY 子进程和临时 Webhook。通过设备端的路由核对断连前后空间、旧会话租约到期、新会话、实时输出和恢复快照。检查补报后工作流保持待审、未绑定任务，再显式启用、确认指定阶段并检查重复提交、改错阶段和撤销权限后的行为。Windows 请使用临时用户或隔离的 CI runner，避免继承日常账户的注册表环境。此场景使用真实 daemon 和 Web 进程，桌面控制连接由测试代替，不能证明两台机器间的网络或防火墙设置。
 - `node scripts/accept-route-b-macos.mjs` 使用临时标识、非持久 WebKit 和两个先后退出的 Tauri 进程，验证菜单、状态面板及同一条 PTY 重连。需要图形会话。该测试不调用真实模型或钥匙串授权。
 - 将 `CC_PANES_TEST_LEGACY_DAEMON` 指向可用的历史二进制，再执行 `cargo test --locked -p cc-panes-daemon --test route_b_acceptance current_client_falls_back_with_a_real_legacy_daemon -- --ignored --exact`。只在临时目录启动新的历史进程，不连接已运行的用户服务。
 
