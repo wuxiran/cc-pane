@@ -830,3 +830,66 @@ async fn rotation_changes_the_serving_term_and_preserves_the_bridge() {
     stop(running).await;
     assert!(!owner.apply(epoch).unwrap());
 }
+
+/// A degraded memory store must not acknowledge temporary writes, block unrelated
+/// tools or initialize the memory schema in the main follower database.
+#[tokio::test]
+async fn memory_storage_failure_rejects_only_writes_and_recovers_next_term() {
+    let env = Env::new();
+    let settings = SettingsService::new_with_config_path(env.data_dir().join("config.toml"));
+    let configure = |path: &Path| {
+        let mut config = settings.get_settings();
+        config.general.memory_db_path = Some(path.to_string_lossy().into_owned());
+        settings.update_settings(config).unwrap();
+    };
+    let write = json!({"title":"remember me","content":"persist across handover","scope":"global"});
+    for path in [env.db_path.as_path(), env.data_dir(), Path::new(":memory:")] {
+        configure(path);
+        let (running, port, token) = host(&env).await;
+        let client = Mcp::open(port, "/mcp-full", &token).await;
+        for (tool, args) in [
+            ("memory_add", write.clone()),
+            ("memory_update", json!({"id":"absent","title":"updated"})),
+            ("memory_delete", json!({"id":"absent"})),
+        ] {
+            let (failed, text) = client.call(tool, args).await;
+            assert!(failed, "{tool} unexpectedly succeeded: {text}");
+            let error: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(error["code"], "MEMORY_STORAGE_UNAVAILABLE");
+            assert_eq!(error["tool"], tool);
+        }
+        let (failed, stats) = client.call("memory_stats", json!({})).await;
+        assert!(!failed);
+        assert!(serde_json::from_str::<Value>(&stats).is_ok(), "{stats}");
+        assert!(!client.call("list_workspaces", json!({})).await.0);
+        stop(running).await;
+        let tables: i64 = env
+            .desktop_db
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='memories'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+    configure(&env.data_dir().join("real-memory.db"));
+    let (running, port, token) = host(&env).await;
+    let client = Mcp::open(port, "/mcp-full", &token).await;
+    let (failed, stored) = client.call("memory_add", write).await;
+    assert!(!failed, "{stored}");
+    let id = serde_json::from_str::<Value>(&stored).unwrap()["id"].clone();
+    assert!(id.is_string());
+    stop(running).await;
+    let (running, port, token) = host(&env).await;
+    let client = Mcp::open(port, "/mcp-full", &token).await;
+    let (failed, read) = client.call("memory_get", json!({"id":id})).await;
+    assert!(!failed, "{read}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&read).unwrap()["content"],
+        "persist across handover"
+    );
+    stop(running).await;
+}
