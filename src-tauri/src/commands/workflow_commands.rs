@@ -1,6 +1,6 @@
 //! Staged workflows (docs/114): desktop list + approval.
 use crate::utils::AppResult;
-use cc_panes_core::models::workflow::{StageSelector, Workflow};
+use cc_panes_core::models::workflow::Workflow;
 use cc_panes_core::services::WorkflowService;
 use std::sync::Arc;
 use tauri::State;
@@ -14,10 +14,10 @@ pub fn list_workflows(
 }
 
 #[tauri::command]
-pub fn approve_workflow_stage(
+pub async fn approve_workflow_stage(
     service: State<'_, Arc<WorkflowService>>,
     workflow_id: String,
     stage_index: u32,
 ) -> AppResult<Workflow> {
-    service.approve_stage(&workflow_id, StageSelector::Index(stage_index), "desktop")
+    service.approve_from_desktop(workflow_id, stage_index).await
 }

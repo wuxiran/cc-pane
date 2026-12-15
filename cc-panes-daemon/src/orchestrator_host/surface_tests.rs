@@ -24,13 +24,12 @@ use cc_panes_core::services::{
 use cc_panes_core::utils::orchestrator_manifest;
 use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::service::host_surface::{
-    desktop_not_running_text, handover_tool_error_text, Unavailable, DESKTOP_OWNED_TOOLS,
+    desktop_not_running_text, handover_tool_error_text, DESKTOP_OWNED_TOOLS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::policy::{LAUNCH_FAMILY_TOOLS, S8B2_TOOLS};
 use super::supervisor::{HostPhase, Release, TermEnding};
 use super::supervisor_tests::{
     port_is_free, spawn, spawn_with, steal, stop, test_timings, until, wait_hosting, Env,
@@ -38,8 +37,12 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "bridge_proxy_tests.rs"]
+mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]
 mod forwarding_tests;
+#[path = "launch_tests.rs"]
+mod launch_tests;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -88,12 +91,27 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         external_skill_registry.clone(),
     ));
     let events = Arc::new(RecordingEvents::default());
+    terminal_service.set_emitter(events.clone());
+    terminal_service.set_launch_profile_service(launch_profile_service.clone());
+    let terminal_backend = Arc::new(InProcessTerminalBackend::new(terminal_service.clone()));
+    let daemon = crate::server::DaemonConfig::new(
+        "test-token".into(),
+        "127.0.0.1:0".parse().unwrap(),
+        terminal_backend.clone(),
+        ssh_credentials.clone(),
+        Arc::new(crate::ws_emitter::WsEmitter::new()),
+        data_dir.to_string_lossy().into_owned(),
+    );
+    terminal_service.set_notifier(Arc::new(
+        crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
+    ));
     let seed = Arc::new(HostSeed {
-        control: Default::default(),
+        control: daemon.orchestrator().clone(),
+        daemon,
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
         app_paths,
         settings,
-        terminal_backend: Arc::new(InProcessTerminalBackend::new(terminal_service.clone())),
+        terminal_backend,
         terminal_service,
         provider_service,
         launch_profile_service,
@@ -406,124 +424,78 @@ async fn read_only_tools_answer_from_the_follower() {
     stop(running).await;
 }
 
-fn not_yet_text(tool: &str, lifted_by: &'static str) -> String {
-    Unavailable::not_yet(lifted_by).tool_error_text(tool)
-}
-
-/// S8b-1 不开放的工具：写入类 `NOT_YET_IN_DAEMON_HOST`（S8b-2），而且**真的没写**；
-/// 桌面执行的 36 个在没有桌面时是 `DESKTOP_NOT_RUNNING`。正文逐字按 §8.4.2。
 #[tokio::test]
-async fn write_tools_are_not_yet_until_s8b_2() {
+async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
     let env = Env::new();
     let (running, port, token) = host(&env).await;
     let mcp = Mcp::open(port, "/mcp-full", &token).await;
-    for tool in S8B2_TOOLS {
-        let (is_error, text) = mcp.call(tool, json!({})).await;
-        assert!(is_error, "{tool}");
-        assert_eq!(text, not_yet_text(tool, "S8b-2"), "{tool}");
-    }
-    // 参数合法的写入同样被拒，库里什么都没有（拒绝发生在进路由之前）。
-    let (is_error, _) = mcp
-        .call("create_todo", json!({"title": "must-not-land"}))
+    let (failed, text) = mcp
+        .call("create_todo", json!({"title":"from-daemon"}))
         .await;
-    assert!(is_error);
-    let (is_error, _) = mcp
+    assert!(!failed, "{text}");
+    let (failed, text) = mcp
         .call(
             "create_task_binding",
-            json!({"title": "must-not-land", "projectPath": "/tmp/p"}),
+            json!({
+                "title":"from-daemon", "projectPath":env.data_dir(),"sessionId":"test-worker"
+            }),
         )
         .await;
-    assert!(is_error);
+    assert!(!failed, "{text}");
     let todos = TodoService::new(Arc::new(TodoRepository::new(env.desktop_db.clone())));
-    let all = todos
-        .query_todos(Default::default())
-        .expect("desktop reads todos");
-    assert_eq!(all.total, 0, "the refused write never reached data.db");
     let bindings =
         TaskBindingService::new(Arc::new(TaskBindingRepository::new(env.desktop_db.clone())));
-    assert!(bindings
-        .find_by_session_id("must-not-land")
-        .expect("query")
-        .is_none());
-    for tool in DESKTOP_OWNED_TOOLS {
+    assert_eq!(
+        bindings
+            .find_by_session_id("test-worker")
+            .unwrap()
+            .expect("binding")
+            .title,
+        "from-daemon"
+    );
+    assert_eq!(todos.query_todos(Default::default()).unwrap().total, 1);
+    let (error, body) = mcp
+        .call(
+            "trigger_notification",
+            json!({"kind":"info","title":"offline"}),
+        )
+        .await;
+    assert!(!error && body.contains("queued_for_desktop"), "{body}");
+    assert_eq!(running.control.snapshot().pending_notifications.len(), 1);
+    for tool in DESKTOP_OWNED_TOOLS
+        .into_iter()
+        .filter(|t| *t != "trigger_notification")
+    {
         let (is_error, text) = mcp.call(tool, json!({})).await;
         assert!(is_error, "{tool}");
         assert_eq!(text, desktop_not_running_text(tool), "{tool}");
     }
-    // REST 写入路由：503，码与解除分片。
     let bearer = format!("Bearer {token}");
-    for path in [
-        "/api/write-to-session",
-        "/api/kill-session",
-        "/api/hook-event",
-        "/api/plan/tag",
-    ] {
-        let reply = request(
-            port,
-            "POST",
-            path,
-            &[("Authorization", &bearer)],
-            Some(&json!({})),
-        )
-        .await;
-        assert_eq!(reply.status, 503, "{path}");
-        assert_eq!(
-            reply.json(),
-            Unavailable::not_yet("S8b-2").route_error_body(path),
-            "{path}"
-        );
-    }
-    stop(running).await;
-}
-
-/// 启动类：9 个工具 + 3 条 REST + 4 个桥挂载点（+ 门禁），§8.4.6 第 1 片。
-#[tokio::test]
-async fn launch_family_is_not_yet_in_daemon_host() {
-    let env = Env::new();
-    let (running, port, token) = host(&env).await;
-    let mcp = Mcp::open(port, "/mcp-full", &token).await;
-    for tool in LAUNCH_FAMILY_TOOLS {
-        let (is_error, text) = mcp.call(tool, json!({})).await;
-        assert!(is_error, "{tool}");
-        assert_eq!(text, not_yet_text(tool, "S9"), "{tool}");
-    }
-    let core = Mcp::open(port, "/mcp", &token).await;
-    let (is_error, text) = core.call("dispatch_task", json!({})).await;
-    assert!(is_error);
-    assert_eq!(text, not_yet_text("dispatch_task", "S9"));
-
-    let bearer = format!("Bearer {token}");
-    // 挂载点下的请求，正文里的 `path` 是请求路径（middleware 拿不到挂载点的 `MatchedPath`），
-    // 分类按挂载前缀。
-    for (method, path, lifted_by) in [
-        ("POST", "/api/launch-task", "S9"),
-        ("POST", "/api/retry-dispatched-task", "S9"),
-        ("POST", "/api/notifications/trigger", "S9"),
-        ("GET", "/acp/anything", "S11"),
-        ("POST", "/mesh/contacts", "S11"),
-        ("GET", "/automations/list", "S11"),
-        ("POST", "/provider-export/x", "S11"),
-        ("GET", "/api/heavy-jobs/", "S11"),
-        ("POST", "/mcp-hub", "S8b-2"),
-    ] {
-        let reply = request(
-            port,
-            method,
-            path,
-            &[("Authorization", &bearer)],
-            Some(&json!({})),
-        )
-        .await;
-        assert_eq!(reply.status, 503, "{path}: {}", reply.body);
-        assert_eq!(
-            reply.json(),
-            Unavailable::not_yet(lifted_by).route_error_body(path),
-            "{path}"
-        );
-        // 鉴权在前：不带令牌先 401。
-        let reply = request(port, method, path, &[], Some(&json!({}))).await;
-        assert_eq!(reply.status, 401, "{path} without a token");
-    }
+    let auth = [("Authorization", bearer.as_str())];
+    let event = json!({"ccPaneEvent":"prompt-before","ptySessionId":"test-worker","payload":{"prompt":"test"}});
+    let path = "/api/hook-event";
+    assert_eq!(
+        request(port, "POST", path, &[], Some(&event)).await.status,
+        401
+    );
+    let reply = request(port, "POST", path, &auth, Some(&event)).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["success"], true);
+    let hub = Mcp::open(port, "/mcp-hub", &token).await;
+    assert!(!hub.list_tools().await.as_array().unwrap().is_empty());
+    running.gate.close();
+    assert_eq!(
+        mcp.call("create_todo", json!({"title":"must-not-land"}))
+            .await,
+        (true, handover_tool_error_text("create_todo"))
+    );
+    assert_eq!(todos.query_todos(Default::default()).unwrap().total, 1);
+    assert_eq!(
+        request(port, "POST", path, &auth, Some(&event))
+            .await
+            .status,
+        503
+    );
     stop(running).await;
 }
 
@@ -781,4 +753,143 @@ async fn a_stuck_blocking_read_is_reported_at_the_deadline() {
         "the wait is bounded: {elapsed:?}"
     );
     drop(release);
+}
+
+#[tokio::test]
+async fn drain_keeps_hook_listener_until_inflight_work_finishes() {
+    let env = Env::new();
+    let (seed, _) = test_seed(env.data_dir());
+    let db = super::db::HostDb::open(&env.db_path).unwrap();
+    let gate = super::gate::InflightGate::new();
+    let surface = TermSurface::build(
+        &seed,
+        &db,
+        gate.clone(),
+        TermIdentity {
+            token: "t".into(),
+            bridge_token: "b".into(),
+            started_at: 1,
+        },
+    )
+    .unwrap();
+    let mut bg = super::background::Background::start(&surface);
+    let sm = surface.state().session_state_machine.clone();
+    gate.open();
+    let guard = gate.enter().unwrap();
+    gate.close();
+    assert!(bg.stop_tasks().await);
+    sm.on_event(
+        "during",
+        &cc_cli_adapters::CcPaneEvent::WaitingInput,
+        None,
+        &json!({}),
+    );
+    assert_eq!(seed.control.snapshot().pending_notifications.len(), 1);
+    drop(guard);
+    drop(bg);
+    sm.on_event(
+        "after",
+        &cc_cli_adapters::CcPaneEvent::WaitingInput,
+        None,
+        &json!({}),
+    );
+    assert_eq!(seed.control.snapshot().pending_notifications.len(), 1);
+    assert_eq!(
+        surface.shutdown(LOST_TERM_DRAIN, WAIT).await,
+        TermTeardown::Finished
+    );
+}
+#[path = "write_tests.rs"]
+mod write_tests;
+
+#[tokio::test]
+async fn rotation_changes_the_serving_term_and_preserves_the_bridge() {
+    let env = Env::new();
+    let (running, port, old) = host(&env).await;
+    let before = env.manifest().unwrap();
+    let owner = running.control.host_link().rotation.read().clone().unwrap();
+    let epoch = owner.fence.epoch;
+    assert!(!owner.apply(epoch + 1).unwrap());
+    assert!(owner.apply(epoch).unwrap());
+    let (same, new) = orchestrator_manifest::read_active_endpoint(env.data_dir()).unwrap();
+    assert_eq!(same, port);
+    assert_ne!(old, new);
+    assert_eq!(env.manifest().unwrap()["bridge"], before["bridge"]);
+    for (token, expected) in [(&old, 401), (&new, 200)] {
+        let bearer = format!("Bearer {token}");
+        let reply = request(
+            port,
+            "GET",
+            "/api/sessions",
+            &[("Authorization", &bearer)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, expected);
+    }
+    stop(running).await;
+    assert!(!owner.apply(epoch).unwrap());
+}
+
+/// A degraded memory store must not acknowledge temporary writes, block unrelated
+/// tools or initialize the memory schema in the main follower database.
+#[tokio::test]
+async fn memory_storage_failure_rejects_only_writes_and_recovers_next_term() {
+    let env = Env::new();
+    let settings = SettingsService::new_with_config_path(env.data_dir().join("config.toml"));
+    let configure = |path: &Path| {
+        let mut config = settings.get_settings();
+        config.general.memory_db_path = Some(path.to_string_lossy().into_owned());
+        settings.update_settings(config).unwrap();
+    };
+    let write = json!({"title":"remember me","content":"persist across handover","scope":"global"});
+    for path in [env.db_path.as_path(), env.data_dir(), Path::new(":memory:")] {
+        configure(path);
+        let (running, port, token) = host(&env).await;
+        let client = Mcp::open(port, "/mcp-full", &token).await;
+        for (tool, args) in [
+            ("memory_add", write.clone()),
+            ("memory_update", json!({"id":"absent","title":"updated"})),
+            ("memory_delete", json!({"id":"absent"})),
+        ] {
+            let (failed, text) = client.call(tool, args).await;
+            assert!(failed, "{tool} unexpectedly succeeded: {text}");
+            let error: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(error["code"], "MEMORY_STORAGE_UNAVAILABLE");
+            assert_eq!(error["tool"], tool);
+        }
+        let (failed, stats) = client.call("memory_stats", json!({})).await;
+        assert!(!failed);
+        assert!(serde_json::from_str::<Value>(&stats).is_ok(), "{stats}");
+        assert!(!client.call("list_workspaces", json!({})).await.0);
+        stop(running).await;
+        let tables: i64 = env
+            .desktop_db
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='memories'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+    configure(&env.data_dir().join("real-memory.db"));
+    let (running, port, token) = host(&env).await;
+    let client = Mcp::open(port, "/mcp-full", &token).await;
+    let (failed, stored) = client.call("memory_add", write).await;
+    assert!(!failed, "{stored}");
+    let id = serde_json::from_str::<Value>(&stored).unwrap()["id"].clone();
+    assert!(id.is_string());
+    stop(running).await;
+    let (running, port, token) = host(&env).await;
+    let client = Mcp::open(port, "/mcp-full", &token).await;
+    let (failed, read) = client.call("memory_get", json!({"id":id})).await;
+    assert!(!failed, "{read}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&read).unwrap()["content"],
+        "persist across handover"
+    );
+    stop(running).await;
 }

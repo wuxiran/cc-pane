@@ -7,13 +7,25 @@ export function useOrchestratorStatus(): OrchestratorStatus | null {
 
   useEffect(() => {
     let cancelled = false;
-    let receivedEvent = false;
+    let revision = 0;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      const before = revision;
+      try {
+        const current = await mcpService.getOrchestratorStatus();
+        if (!cancelled && before === revision) setStatus(current);
+      } catch (error) {
+        console.error("[orchestrator] Failed to refresh host status", error);
+      } finally {
+        if (!cancelled) poll = setTimeout(refresh, 5000);
+      }
+    };
     let unlisten: (() => void) | undefined;
 
     void (async () => {
       try {
         const stopListening = await mcpService.onOrchestratorStatusChanged((nextStatus) => {
-          receivedEvent = true;
+          revision += 1;
           if (!cancelled) setStatus(nextStatus);
         });
         if (cancelled) {
@@ -22,8 +34,11 @@ export function useOrchestratorStatus(): OrchestratorStatus | null {
         }
         unlisten = stopListening;
 
+        const before = revision;
         const currentStatus = await mcpService.getOrchestratorStatus();
-        if (!cancelled && !receivedEvent) setStatus(currentStatus);
+        if (!cancelled && before === 0 && revision === 0) setStatus(currentStatus);
+        // A daemon handover need not produce a local desktop bind event.
+        if (!cancelled && currentStatus?.coordinated) poll = setTimeout(refresh, 5000);
       } catch (error) {
         console.error("[orchestrator] Failed to observe service status", error);
       }
@@ -31,6 +46,7 @@ export function useOrchestratorStatus(): OrchestratorStatus | null {
 
     return () => {
       cancelled = true;
+      if (poll !== undefined) clearTimeout(poll);
       unlisten?.();
     };
   }, []);

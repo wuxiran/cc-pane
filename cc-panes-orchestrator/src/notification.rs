@@ -77,3 +77,53 @@ impl From<McpTriggerNotificationParams> for NotificationRequest {
         }
     }
 }
+
+/// Private control events for participating desktops. Neither event goes to the WebView.
+pub const HOOK_OBSERVED: &str = "session-hook-observed";
+pub const HOST_NOTICE: &str = "host-notification";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookObservation {
+    pub session_id: String,
+    pub event: String,
+    pub task_binding_id: Option<String>,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HostNotice {
+    Request(NotificationRequest),
+    TurnEnd {
+        session: String,
+        seq: u64,
+        summary: Option<String>,
+        group: Option<String>,
+    },
+    Waiting {
+        session: String,
+        group: Option<String>,
+    },
+    Error {
+        session: String,
+        error: Option<String>,
+        group: Option<String>,
+    },
+    Exited {
+        session: String,
+        exit: i32,
+        group: Option<String>,
+    },
+    Slow {
+        session: String,
+        tool: String,
+        id: Option<String>,
+        seconds: u64,
+        group: Option<String>,
+    },
+    Digest {
+        count: u64,
+        latest: String,
+    },
+}

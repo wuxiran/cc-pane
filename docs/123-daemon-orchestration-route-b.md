@@ -1,6 +1,6 @@
 # 123 · 编排迁入 daemon：路线 B（W0 决策与设计，基于 `dev/v0.13.10` @ `ce79eb4d`）
 
-> **实施进度（截至 S8b-3b）**  默认仍由桌面担任编排宿主。选择 `auto` 且 daemon 当选后，已可在 daemon 执行 38 个只读工具，并经控制通道把 36 个工具转给桌面。见 §8.4d–§8.4f 的实现与验证记录。写入及 hook（S8b-2）、派发与启动（S9）尚未接通，暂不能依靠关闭桌面来验证完整工作流。
+> **实施进度（S8b-2 至 S13）**  默认宿主为桌面。选择自动模式后，兼容的 daemon 当选时可在桌面关闭后继续推进工作流。工具目录保留 131 项，其中 92 项由宿主处理，39 项由桌面执行。实际接线见 §8.5 和文末 S11 记录。[隔离验收清单](route-b-acceptance.md) 列出了自动覆盖与仍需实机验收的边界。
 >
 > 下文保留 W0 的原始设计与基线，阶段性变更以各节实施记录为准。
 > 基线：`dev/v0.13.10` @ `ce79eb4d`。orchestrator 拆分阶段 1–2、3.1（驱动器进 core）、3.1b（V51 claim 世代与持久回执）、3.2 都已合入（docs/121 §4.1k、§4.1l）。
@@ -3053,6 +3053,35 @@ daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None
 - `orchestrator_control_ws_tests.rs` 另用真实 WebSocket 验证握手、身份和错误原文。`ui_provider_handshake_tests.rs` 用虚拟时钟与手动 poll 固定取消时序。
 - 未用原生桌面逐项操作浏览器、Bot 或窗口。没有改变用户设置，没有开启写入或启动类工具。
 
+### 8.5 S8b-2、S9、S10、S12 集成记录
+
+#### 运行方式
+
+在设置的「设备与访问」里选择编排宿主，重启应用后生效。现有 daemon 如果早于本版本或启动时没有启用宿主功能，会继续持有原来的终端，桌面负责回退。要使用新能力，须等后台服务正常换代。切勿为了切换宿主而强杀有活跃会话的进程。
+
+#### 工具、Hook 和通知
+
+- 38 个读取、45 个原计划暂缓的工具、9 个启动类工具在 daemon 宿主任期里运行。3 个配置写入（共享 MCP 导入、设置或清除 CLI 启动命令）与原有 36 个桌面工具一起转发。由持有可写设置实例的桌面修改文件，避免旧缓存覆盖桌面设置。共享 MCP 子进程仍由桌面管理，Hub 仅采用桌面确认仍在运行且与配置端口相符的本机条目。
+- 任期接收 Hook、更新终端状态、补投报告和指令并运行 worker 监督。PTY 读线程和退出线程查询当前任期的状态机，退出时移除本任期引用。关闭准入后先取消扫描，排空期间保留同步监听，已接纳的 Hook 仍能完成状态回写。GitHub 子命令也检查任期取消信号。
+- 桌面通过专用 control 队列接收 Hook，更新重负载命令记录、转录索引及任务队列和 IM 的状态订阅。镜像跳过宿主同步监听，原始 Hook 数据不送入 WebView。
+- 桌面在线时通知交主桌面处理。离线时内存最多保留 50 个去重键，桌面恢复后汇总投递一次。自然退出且没有桌面接收时也记入摘要。中途断开的非幂等操作不会自动重放。
+- 记忆库路径与 data.db 重合、指向内存或无法持久化时拒绝写入，其他工具保持服务。打开失败时的空库只可读。
+
+#### 无桌面启动与交接
+
+- `launch.rs` 使用当前 daemon 的终端注册表和出生凭证，复用 core 启动管线。启动前、发布及保存凭证时检查任期。正常交接允许已接纳的启动收尾，失去租约或排空到期后不再发布迟到的 PTY。
+- 只有持有租约且每个桌面都支持工作流租约时才驱动任务。恢复模式来自取得租约时的交接记录。审批、报告和退出通过同一份绑定服务唤醒工作流。Runner 使用相同的启动期限及回收路径。
+- 启动事件进入与 daemon 同寿的内存 outbox，主桌面完成认领、按 sessionId 去重并落位后回执。未收到回执的事件在重新连接、主桌面变化或周期检查时重送。会话退出会移除事件。
+- S9 和 S10 必须一同交付。桌面与随附 Web 的绑定、审批和协作写入通过宿主内部接口提交。只有桥身份可以调用该接口。写事务获取 SQLite 写锁后检查 owner 与 epoch。旧任期不能写入，非宿主不得在请求失败后回退成本地写。退出事件在 daemon 进程内跨任期保留到成功处理。独立部署的 Web 保留原有迁移方式。
+
+#### 桥和令牌
+
+S11 的 HTTP 与 WebSocket 转发见文末记录。设置页按当前活动宿主显示状态。令牌由实际宿主轮换，daemon 私有端点还检查任期，桌面与 daemon 在写入 manifest 的文件锁内核对 pid 和 startedAt。新会话读取新令牌，旧会话原有的编排请求会收到 401，桥令牌不随会话令牌轮换。
+
+#### 验收与默认值
+
+按 [隔离验收清单](route-b-acceptance.md) 执行 S13。无桌面工作流测试使用临时 HOME、真实本地 PTY 和模拟 CLI，不调用真实模型。macOS 钥匙串弹窗归属、原生 Windows、WSL 和历史版本组合需要相应环境独立验证。按 Q11，默认值切换留到灰度验收通过后的下一个版本。S14 中列出的原生服务移植仍按 §1 的范围单独排期。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
@@ -3424,3 +3453,23 @@ The implementation waits for writability once, then starts permanent background 
 This is acknowledged in the S2 record, but the impact is more than logging: `flush_pending()` removes accumulated input statistics with `mem::take` before attempting persistence. A rejected flush loses those deltas.
 
 **Fix:** Recheck access before background write cycles and retain pending deltas when persistence fails.
+
+## S11 记录
+
+基线为 `7e3a915c`。本片实现 §4.6 和 Q7 的桌面私有桥。默认 `orchestrator.host = desktop` 继续使用原来的公开监听，不注册 UI 提供者，不开启私有端口。
+
+- **桌面。** `terminal_daemon_control_link` 只在启用 UI 提供者时为本次连接绑定 `127.0.0.1:0`，生成独立随机凭证，经 `uiProviderHello.bridgeEndpoint` 交给 daemon。断开时关闭监听，重连重新绑定。监听失败时仍可发送不含端点的 hello。端点不写 manifest，也不传给 CLI。
+- **挂载。** `mount_bridge_routes` 和 `desktop_bridge_routes` 让两个监听共用同一份路径与子路由实现。私有监听只挂 `/acp`、`/mesh`、`/automations`、`/provider-export`、`/api/heavy-jobs`。门禁在 control link 启动前注册，公开与私有监听使用同一个门禁对象，回收任务在 app 运行时只启动一次，交接不会丢失租约计时。
+- **授权。** daemon 在每次请求中按任期共享句柄核对公开 Bearer。私有一跳只带该端点的独立 Bearer 和 daemon 判定的角色。会话请求不转发来源头，只有桥请求保留 `x-ccpanes-origin`。桌面校验私有 Bearer 后，按角色恢复本地令牌，再交给既有 `BridgeCredentials` 或门禁做原样检查。门禁只接受会话令牌。这样跨进程时不要求桌面的桥令牌与 daemon 这一任的桥令牌相同。
+- **传输。** 每次选当前 primary，不向次席补发。只接受字面量回环地址和非零端口。HTTP/1 每次连接一次，直连上限 3 秒，等待响应头上限 235 秒，请求体上限 10 MiB。保留原方法、编码路径、查询串和上游状态，不自动跳转或重试。ACP WS 升级前的失败按 HTTP 返回，升级成功后双向复制字节流，提供者断开或重新登记即结束该连接上的推流。
+- **离线。** 旧桌面未上报端点、无 primary 或端点无效时，四个桥返回 `503 HOST_UNAVAILABLE`。门禁按关闭状态应答，申请返回 `passthrough`，归还与心跳分别返回 `released: false` 和 `alive: false`，快照为空。两端共用 `cc_panes_api::heavy_jobs` 请求类型。已向桌面发送后发生断线，结果不确定，返回 503，避免重复申请。
+
+**验证方法**
+
+`bridge_proxy_tests` 在临时数据目录启动真实 daemon 编排监听，给 control 登记临时桌面服务，覆盖五个挂载点、主次切换、来源信任、无桌面、升级前 404、WS 文本与二进制帧、断线清理。桌面 `private_bridge` 测试独立绑定回环端口，使用真实凭证分类与门禁，桌面业务处理器由测试替身代替。额外的跨进程测试要先构建 web 二进制，测试会自行启动隔离的 headless web，监听随机端口并读取临时 manifest。
+
+```sh
+cargo build --locked -p cc-panes-web
+CCPANES_TEST_WEB_BINARY="$CARGO_TARGET_DIR/debug/cc-panes-web" \
+  cargo test --locked -p cc-panes-daemon real_web_companion -- --ignored
+```

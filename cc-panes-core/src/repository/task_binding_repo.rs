@@ -27,20 +27,27 @@ const SELECT_FIELDS: &str = "\
 /// TaskBinding 数据访问层
 pub struct TaskBindingRepository {
     db: Arc<Database>,
+    pub(crate) writer: super::OrchestrationWriter,
     query_epoch: String,
 }
 
 impl TaskBindingRepository {
     pub fn new(db: Arc<Database>) -> Self {
+        Self::with_writer(db, super::OrchestrationWriter::default())
+    }
+
+    pub fn with_writer(db: Arc<Database>, writer: super::OrchestrationWriter) -> Self {
         Self {
             db,
+            writer,
             query_epoch: uuid::Uuid::new_v4().to_string(),
         }
     }
 
     /// 插入新 TaskBinding
     pub fn insert(&self, binding: &TaskBinding) -> Result<(), String> {
-        self.db.write(|conn| Self::insert_on(conn, binding))
+        self.writer
+            .write(&self.db, |conn| Self::insert_on(conn, binding))
     }
 
     fn insert_on(conn: &DbWrite<'_>, binding: &TaskBinding) -> Result<(), String> {
@@ -310,8 +317,9 @@ impl TaskBindingRepository {
         req: &UpdateTaskBindingRequest,
         reset_result: bool,
     ) -> Result<bool, String> {
-        self.db
-            .write(|conn| Self::update_on(conn, id, req, reset_result, None))
+        self.writer.write(&self.db, |conn| {
+            Self::update_on(conn, id, req, reset_result, None)
+        })
     }
 
     fn update_on(
@@ -435,7 +443,8 @@ impl TaskBindingRepository {
 
     /// 删除 TaskBinding
     pub fn delete(&self, id: &str) -> Result<bool, String> {
-        self.db.write(|conn| Self::delete_on(conn, id))
+        self.writer
+            .write(&self.db, |conn| Self::delete_on(conn, id))
     }
 
     fn delete_on(conn: &DbWrite<'_>, id: &str) -> Result<bool, String> {

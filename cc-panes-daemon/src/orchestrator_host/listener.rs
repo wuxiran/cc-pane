@@ -19,9 +19,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 #[cfg(test)]
-pub use cc_panes_orchestrator::service::host_surface::{
-    NOT_YET_IN_DAEMON_HOST, ORCHESTRATOR_HANDOVER,
-};
+pub use cc_panes_orchestrator::service::host_surface::ORCHESTRATOR_HANDOVER;
 
 /// 测试不得绑定的端口：release / dev 编排固定端口、cc-panes-web。
 #[cfg(test)]

@@ -22,6 +22,23 @@ impl MemoryService {
         Ok(Self { core })
     }
 
+    /// The follower must check the destination before MemoryDatabase creates tables.
+    pub fn open_for_follower(memory: &Path, main: &Path) -> Result<Self, String> {
+        crate::utils::sqlite_path::check_memory_path(memory, main)?;
+        Self::new(memory.to_path_buf())
+    }
+
+    /// Keep read endpoints available without acknowledging volatile writes.
+    pub fn empty_read_only() -> Result<Self, String> {
+        let db = MemoryDatabase::new_memory()?;
+        db.conn()
+            .execute_batch("PRAGMA query_only = ON")
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            core: CoreMemoryService::new(MemoryRepository::new(db)),
+        })
+    }
+
     /// 内存数据库（降级 / 测试用）
     pub fn new_memory() -> Result<Self, String> {
         let db = MemoryDatabase::new_memory()?;

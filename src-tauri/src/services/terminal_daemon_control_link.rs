@@ -33,6 +33,12 @@ pub struct TerminalDaemonControlLink {
     client_tx: watch::Sender<Option<TerminalDaemonClient>>,
     connected: Arc<AtomicBool>,
     pub(crate) ui_dispatcher: Arc<UiToolDispatcherSlot>,
+    launches: tokio::sync::mpsc::Sender<LaunchReport>,
+}
+
+enum LaunchReport {
+    ListenerReady,
+    Placed(String),
 }
 
 impl TerminalDaemonControlLink {
@@ -40,17 +46,35 @@ impl TerminalDaemonControlLink {
         let (client_tx, client_rx) = watch::channel(None);
         let connected = Arc::new(AtomicBool::new(false));
         let ui_dispatcher = Arc::new(UiToolDispatcherSlot::default());
+        let (launches, launch_rx) = tokio::sync::mpsc::channel(ui_provider_link::OUTBOUND_CAPACITY);
         tauri::async_runtime::spawn(run_control_link(
             client_rx,
             app_handle,
             connected.clone(),
             ui_dispatcher.clone(),
+            launch_rx,
         ));
         Self {
             client_tx,
             connected,
             ui_dispatcher,
+            launches,
         }
+    }
+
+    /// Before the first connection, the welcome snapshot already covers readiness.
+    /// If the connection drops, the outbox is still present and replay is idempotent.
+    pub async fn report_launch(&self, session_id: Option<String>, tab_id: Option<String>) {
+        if !self.is_connected() {
+            return;
+        }
+        let report = match session_id {
+            None => LaunchReport::ListenerReady,
+            Some(id) => {
+                LaunchReport::Placed(ui_provider_link::launch_ack_message(&id, tab_id.as_deref()))
+            }
+        };
+        let _ = self.launches.send(report).await;
     }
 
     pub fn replace_client(&self, client: TerminalDaemonClient) {
@@ -251,6 +275,7 @@ async fn run_control_link(
     app_handle: tauri::AppHandle,
     connected: Arc<AtomicBool>,
     ui_dispatcher: Arc<UiToolDispatcherSlot>,
+    mut launches: tokio::sync::mpsc::Receiver<LaunchReport>,
 ) {
     // 跨重连保留：已补拉过的身份事件不再重复应用，notifier 的去重与待投队列
     // 也不能随断线清零。
@@ -341,12 +366,20 @@ async fn run_control_link(
                         tokio::sync::mpsc::channel::<String>(ui_provider_link::OUTBOUND_CAPACITY);
                     let mut provider = ui_provider_enabled(&app_handle)
                         .then(|| ui_dispatcher.session(provider_tx.clone()));
+                    // Bind before hello, and retire the endpoint when this WS disconnects.
+                    let bridge = provider.as_ref().and_then(|_| {
+                        super::orchestrator_service::private_bridge::start(&app_handle)
+                            .map_err(|error| warn!(%error, "desktop private bridge unavailable"))
+                            .ok()
+                    });
                     if provider.is_some() {
                         use futures_util::SinkExt;
-                        let hello = cc_panes_api::control::ControlUplink::UiProviderHello(
-                            ui_provider_link::hello(cc_panes_core::services::app_instance_id()),
-                        )
-                        .to_json();
+                        let mut hello =
+                            ui_provider_link::hello(cc_panes_core::services::app_instance_id());
+                        hello.bridge_endpoint =
+                            bridge.as_ref().map(|bridge| bridge.endpoint.clone());
+                        let hello =
+                            cc_panes_api::control::ControlUplink::UiProviderHello(hello).to_json();
                         if let Err(error) = ws
                             .send(tokio_tungstenite::tungstenite::Message::Text(hello.into()))
                             .await
@@ -356,6 +389,24 @@ async fn run_control_link(
                     }
                     loop {
                         let message = tokio::select! {
+                            Some(report) = launches.recv() => {
+                                use futures_util::SinkExt;
+                                if let Some(session) = &provider {
+                                    match report {
+                                        LaunchReport::ListenerReady => {
+                                            if let Some(action) = session.replay_after_mount() {
+                                                apply_provider_action(&app_handle, &client, action);
+                                            }
+                                        }
+                                        LaunchReport::Placed(ack) => {
+                                            if ws.send(tokio_tungstenite::tungstenite::Message::Text(ack.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
                             frame = provider_rx.recv() => {
                                 // provider_tx 活在本作用域里，recv 不会返回 None。
                                 if let Some(frame) = frame {
@@ -573,6 +624,8 @@ fn apply_provider_action(
     action: ProviderAction,
 ) {
     match action {
+        ProviderAction::Hook(value) => host_observers::observe_hook(app_handle, value),
+        ProviderAction::Notice(value) => host_observers::deliver_notice(app_handle, value),
         ProviderAction::Emit { event, payload } => {
             emit_orchestrator_event(app_handle, &event, payload)
         }
@@ -1214,3 +1267,6 @@ mod tests {
         assert_eq!(taken.get("merge-session"), Some(&250));
     }
 }
+
+#[path = "host_observers.rs"]
+mod host_observers;

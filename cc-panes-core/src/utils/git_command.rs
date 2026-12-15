@@ -142,6 +142,21 @@ pub fn output_with_timeout_limit(
     timeout: Duration,
     max_output_bytes: usize,
 ) -> io::Result<Output> {
+    output_until_cancelled(cmd, timeout, max_output_bytes, || false)
+}
+
+pub(crate) fn output_until_cancelled(
+    cmd: &mut Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Output> {
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "command cancelled",
+        ));
+    }
     // 阻止 git 弹出交互式认证提示（GUI 子进程中无法交互）
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 
@@ -158,7 +173,7 @@ pub fn output_with_timeout_limit(
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let result = capture_output(&mut child, timeout, max_output_bytes);
+    let result = capture_output(&mut child, timeout, max_output_bytes, cancelled);
     if result.is_err() {
         // capture_output has already closed both read ends. Only reap our child;
         // an inherited pipe is not permission to kill unrelated daemon processes.
@@ -172,6 +187,7 @@ fn capture_output(
     child: &mut Child,
     timeout: Duration,
     max_output_bytes: usize,
+    cancelled: impl Fn() -> bool,
 ) -> io::Result<Output> {
     let stdout = child
         .stdout
@@ -187,6 +203,12 @@ fn capture_output(
     let mut status = None;
     let mut idle_delay = Duration::from_millis(1);
     loop {
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "command cancelled",
+            ));
+        }
         // At most one chunk per stream before checking the child and deadline.
         // A continuously writing stdout cannot starve stderr or timeout handling.
         let progress = drain_pipes(&mut stdout, &mut stderr, max_output_bytes)?;

@@ -414,7 +414,7 @@ impl McpToolHandler {
 
     /// 从 ~/.claude.json 导入 stdio MCP Server 到共享 MCP 配置。
     #[tool]
-    async fn import_shared_mcp_from_claude(&self) -> String {
+    pub(crate) async fn import_shared_mcp_from_claude(&self) -> String {
         info!("mcp::import_shared_mcp_from_claude");
         match self.state.shared_mcp_service.import_from_claude_json() {
             Ok(imported) => serde_json::json!({ "imported": imported }).to_string(),

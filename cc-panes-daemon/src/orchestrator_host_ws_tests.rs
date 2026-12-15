@@ -176,3 +176,28 @@ async fn status_reports_the_host_capability_and_handover_is_authenticated() {
         .host_link()
         .handover_pending(Instant::now(), LONG));
 }
+
+#[tokio::test]
+async fn rotation_is_private_and_needs_an_active_term() {
+    let cfg = test_config(
+        "secret",
+        "127.0.0.1:18099",
+        Arc::new(MockTerminalBackend::default()),
+    );
+    for (auth, expected) in [
+        ("Bearer session", StatusCode::UNAUTHORIZED),
+        ("Bearer secret", StatusCode::CONFLICT),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/orchestrator/rotate-token")
+            .header(header::AUTHORIZATION, auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"epoch":1}"#))
+            .unwrap();
+        assert_eq!(
+            router(cfg.clone()).oneshot(req).await.unwrap().status(),
+            expected
+        );
+    }
+}

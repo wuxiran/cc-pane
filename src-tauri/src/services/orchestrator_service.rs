@@ -61,6 +61,8 @@ mod lease;
 mod lifecycle;
 #[path = "orchestrator_service/mesh_tools.rs"]
 mod mesh_tools;
+#[path = "orchestrator_service/private_bridge.rs"]
+pub(crate) mod private_bridge;
 #[cfg(test)]
 #[path = "orchestrator_service/collaboration/reports_desktop_tests.rs"]
 mod reports_desktop_tests;
@@ -237,6 +239,7 @@ pub struct OrchestratorService {
 /// 关停之后协调器不可能再起编排监听。
 #[derive(Default)]
 struct HostCoordinatorSlot {
+    registered: bool,
     handle: Option<host_coordinator::CoordinatorHandle>,
     shut_down: bool,
 }
@@ -320,6 +323,7 @@ impl OrchestratorService {
             handle.cancel();
             return false;
         }
+        slot.registered = true;
         slot.handle = Some(handle);
         true
     }
@@ -353,6 +357,26 @@ impl OrchestratorService {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
+    }
+
+    /// The configured mode can change before restart. Use the actual coordinator
+    /// installed at boot when deciding which process owns the endpoint.
+    pub(crate) fn coordinated(&self) -> bool {
+        self.host_coordinator
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .registered
+    }
+
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.host_coordinator
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .shut_down
+    }
+
+    pub(crate) fn manifest_identity(&self) -> (u32, u64) {
+        (std::process::id(), self.started_at)
     }
 
     /// 获取服务器端口
@@ -421,12 +445,24 @@ impl OrchestratorService {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let next = generate_token();
-        cc_panes_core::utils::orchestrator_manifest_lifecycle::rotate_token(data_dir, &next)
+        if self.shutting_down() {
+            return Err(crate::utils::AppError::from("Orchestrator shutting down"));
+        }
+        let expected = Some(self.manifest_identity());
+        let written =
+            cc_panes_core::utils::orchestrator_manifest_lifecycle::rotate_token_for_owner(
+                data_dir, &next, expected,
+            )
             .map_err(|error| {
                 crate::utils::AppError::from(format!(
                     "failed to persist orchestrator token: {error:#}"
                 ))
             })?;
+        if !written {
+            return Err(crate::utils::AppError::from(
+                "Orchestrator changed during token rotation",
+            ));
+        }
         self.token.replace(next.clone());
         info!("[orchestrator] bearer token rotated");
         Ok(next)

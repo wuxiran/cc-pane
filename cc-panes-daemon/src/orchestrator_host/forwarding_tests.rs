@@ -12,7 +12,7 @@ use cc_panes_orchestrator::service::host_surface::{desktop_not_running_text, for
 use futures_util::FutureExt;
 use serde_json::{json, Value};
 
-struct Desktop<'a> {
+pub(super) struct Desktop<'a> {
     control: &'a OrchestratorControl,
     conn: ControlConnection,
     rx: DirectedReceiver,
@@ -20,6 +20,14 @@ struct Desktop<'a> {
 
 impl<'a> Desktop<'a> {
     async fn connect(control: &'a OrchestratorControl, forwards: bool) -> Self {
+        Self::connect_with_bridge(control, forwards, None).await
+    }
+
+    pub(super) async fn connect_with_bridge(
+        control: &'a OrchestratorControl,
+        forwards: bool,
+        bridge_endpoint: Option<cc_panes_api::control::BridgeEndpoint>,
+    ) -> Self {
         let conn_id = control.providers().next_connection_id();
         let (queue, rx) = DirectedQueue::channel(conn_id, 8);
         let conn = ControlConnection {
@@ -31,6 +39,7 @@ impl<'a> Desktop<'a> {
         let mut desktop = Self { control, conn, rx };
         let mut caps = vec![
             capabilities::HOST_COORDINATION_V1.to_owned(),
+            capabilities::HOST_EVENTS_V1.to_owned(),
             capabilities::UI_PROVIDER_V1.to_owned(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_owned(),
         ];
@@ -43,7 +52,7 @@ impl<'a> Desktop<'a> {
             capabilities: caps,
             orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
             app_version: "test".into(),
-            bridge_endpoint: None,
+            bridge_endpoint,
         }));
         let ControlDownlink::UiProviderWelcome(welcome) = desktop.next().await else {
             panic!("expected welcome");
@@ -331,5 +340,54 @@ async fn mcp_cancellation_withdraws_the_call_before_a_late_accept() {
     // rmcp 收到取消后会摘掉该请求的 SSE 路由，原 POST 不保证再有 JSON-RPC 响应体。
     assert_eq!(response.status, 200);
     drop(desktop);
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn hook_observations_reach_desktops_but_notifications_only_reach_primary() {
+    use cc_panes_orchestrator::notification::{HOOK_OBSERVED, HOST_NOTICE};
+    let env = Env::new();
+    let (running, port, token) = host(&env).await;
+    let mut a = Desktop::connect(&running.control, true).await;
+    let mut b = Desktop::connect(&running.control, true).await;
+    let auth = format!("Bearer {token}");
+    let event =
+        json!({"ccPaneEvent":"prompt-before","ptySessionId":"s1","payload":{"prompt":"test"}});
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/api/hook-event",
+            &[("Authorization", &auth)],
+            Some(&event)
+        )
+        .await
+        .status,
+        200
+    );
+    for desktop in [&mut a, &mut b] {
+        let ControlDownlink::OrchestratorEvent(observed) = desktop.next().await else {
+            panic!("expected observation")
+        };
+        assert_eq!(observed.event, HOOK_OBSERVED);
+        assert_eq!(observed.payload["sessionId"], "s1");
+    }
+    let notification = json!({"kind":"info","title":"update"});
+    let response = request(
+        port,
+        "POST",
+        "/api/notifications/trigger",
+        &[("Authorization", &auth)],
+        Some(&notification),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let ControlDownlink::OrchestratorEvent(observed) = b.next().await else {
+        panic!("expected notification")
+    };
+    assert_eq!(observed.event, HOST_NOTICE);
+    assert_eq!(observed.payload["title"], "update");
+    a.assert_idle();
+    drop((a, b));
     stop(running).await;
 }

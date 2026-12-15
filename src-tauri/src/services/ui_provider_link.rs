@@ -10,7 +10,7 @@
 //! **工具分发**：经 [`UiToolDispatcher`] 端口接入。默认的 [`UnwiredUiToolDispatcher`] 对每个
 //! 调用回 `uiBusy`，daemon 侧得到 `DESKTOP_NOT_READY`（可重试），不会假装执行成功。
 //! S8b-3a 起，`orchestrator.host != desktop` 时组合根装上真实分发
-//! （`orchestrator_service::ForwardedToolDispatcher`：「桌面执行」的 36 个工具在本地执行，
+//! （`orchestrator_service::ForwardedToolDispatcher`：「桌面执行」的 39 个工具在本地执行，
 //! 结果与本地调用逐字相同）。真实分发只在 welcome 也声明了 `ui_tool_forward_v1` 时才用；
 //! 没声明（S7 的 daemon）时照旧当 [`UnwiredUiToolDispatcher`]，行为与 S7 相同。
 //!
@@ -84,8 +84,7 @@ pub(crate) fn ui_provider_enabled_with_env(
         != cc_panes_core::models::orchestrator_settings::OrchestratorHostMode::Desktop
 }
 
-/// 本桌面的 hello。**不声明 `workflow_lease_v1`**：租约语义（S1）落地前声明它，
-/// daemon 就会以为可以安全地驱动工作流。
+/// S10：桌面支持受租约约束的唯一写者，宿主可按能力决定是否驱动工作流。
 pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
     UiProviderHello {
         protocol: CONTROL_PROTOCOL_VERSION,
@@ -95,7 +94,9 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::ORCHESTRATOR_EVENT_V1.to_string(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
+            capabilities::WORKFLOW_LEASE_V1.to_string(),
             capabilities::UI_TOOL_FORWARD_V1.to_string(),
+            capabilities::HOST_EVENTS_V1.to_string(),
         ],
         orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -103,8 +104,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
     }
 }
 
-/// 前端建好标签后回执（§6.3）。前端接线随 S9。
-#[allow(dead_code)]
+/// 前端建好标签后回执（§6.3）。
 pub(crate) fn launch_ack_message(session_id: &str, tab_id: Option<&str>) -> String {
     ControlUplink::LaunchAck(LaunchAck {
         session_id: session_id.to_string(),
@@ -174,8 +174,13 @@ impl UiToolDispatcher for UiToolDispatcherSlot {
 /// 交给 I/O 层去做的事。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ProviderAction {
+    Hook(Value),
+    Notice(Value),
     /// 以原事件名、原 payload 发本地事件（受 WebView 门禁约束）。
-    Emit { event: String, payload: Value },
+    Emit {
+        event: String,
+        payload: Value,
+    },
     /// welcome 之后拉一次 `/api/orchestrator/snapshot`（§4.5）。拉回来的结果只有在
     /// 票据仍是最新的时候才能补播（[`SnapshotTicket::apply_if_current`]）。
     PullSnapshot(SnapshotTicket),
@@ -347,6 +352,14 @@ impl UiProviderSession {
         self.calls.lock().awaiting.len()
     }
 
+    /// Setup can connect before the WebView registers its launch listener.
+    pub(crate) fn replay_after_mount(&self) -> Option<ProviderAction> {
+        self.welcome
+            .as_ref()
+            .filter(|welcome| welcome.accepted)
+            .map(|_| ProviderAction::PullSnapshot(self.snapshots.issue()))
+    }
+
     pub(crate) fn handle(&mut self, message: ControlDownlink) -> Vec<ProviderAction> {
         match message {
             ControlDownlink::UiProviderWelcome(welcome) => {
@@ -391,6 +404,14 @@ impl UiProviderSession {
                 Vec::new()
             }
             ControlDownlink::OrchestratorEvent(event) => {
+                use cc_panes_orchestrator::notification::{HOOK_OBSERVED, HOST_NOTICE};
+                if self.welcome.as_ref().is_some_and(|w| w.accepted) {
+                    match event.event.as_str() {
+                        HOOK_OBSERVED => return vec![ProviderAction::Hook(event.payload)],
+                        HOST_NOTICE => return vec![ProviderAction::Notice(event.payload)],
+                        _ => {}
+                    }
+                }
                 if !FORWARDED_EVENTS.contains(&event.event.as_str()) {
                     warn!(event = %event.event, "orchestratorEvent with a name outside the allowlist dropped");
                     return Vec::new();

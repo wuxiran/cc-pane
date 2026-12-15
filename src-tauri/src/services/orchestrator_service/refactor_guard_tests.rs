@@ -604,6 +604,7 @@ fn tool_declarations_are_unique_within_each_router() {
 const EXPECTED_REST_ROUTES: &[&str] = &[
     "POST /api/launch-task",
     "POST /api/retry-dispatched-task",
+    "POST /api/internal/orchestration-write",
     "GET /api/projects",
     "GET /api/task-status/{task_id}",
     "GET /api/sessions",

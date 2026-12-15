@@ -356,6 +356,14 @@ impl TerminalDaemonClient {
         self.get_json("/api/daemon/status", true)
     }
 
+    pub fn rotate_host_token(&self, epoch: i64) -> AppResult<()> {
+        self.post_empty(
+            "/api/orchestrator/rotate-token",
+            true,
+            &serde_json::json!({"epoch":epoch}),
+        )
+    }
+
     pub fn shutdown(&self) -> AppResult<()> {
         self.request_empty("POST", "/api/daemon/shutdown", true, None)
     }

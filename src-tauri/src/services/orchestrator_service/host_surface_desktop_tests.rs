@@ -232,7 +232,7 @@ async fn desktop_owned_tools_go_through_the_port_with_the_caller_launch_id() {
     assert_eq!(host.calls().len(), before);
 }
 
-/// 桌面的 `LocalDesktopTools` 执行的恰好是 `DESKTOP_OWNED_TOOLS`（S8b-3a 起从 17 个扩到 36 个）：
+/// 桌面的 `LocalDesktopTools` 执行的恰好是 `DESKTOP_OWNED_TOOLS`（S8b-3a 起从 17 个扩到 39 个）：
 /// 全量目录里每个名字，不在集合里的回「不是本端口的工具」，在集合里的都有分支（空参数时
 /// 解析失败或照常执行；前端往返查询由假前端立即应答）。
 #[tokio::test]
@@ -243,6 +243,12 @@ async fn local_desktop_tools_cover_exactly_the_desktop_owned_set() {
     let mut handled = Vec::new();
     for tool in catalog.list_all() {
         let name = tool.name.to_string();
+        // 导入会访问真实用户配置。只核对它走共享工具分发，禁止在这里执行。
+        if name == "import_shared_mcp_from_claude" {
+            assert!(host_surface::CRATE_BODIED_DESKTOP_TOOLS.contains(&name.as_str()));
+            handled.push(name);
+            continue;
+        }
         let outcome = super::desktop_tools::LocalDesktopTools
             .call(
                 &app.state,

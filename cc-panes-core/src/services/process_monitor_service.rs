@@ -181,6 +181,25 @@ impl ProcessMonitorService {
         }
     }
 
+    /// Use a fresh snapshot, not the cached entry for a possibly recycled PID.
+    pub(crate) fn kill_registered_process(&self, pid: u32, start: u64) -> AppResult<bool> {
+        if pid == 0 || pid == Self::self_pid() || start == 0 {
+            return Ok(false);
+        }
+        let mut sys = System::new();
+        let pid = Pid::from_u32(pid);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let process = sys
+            .process(pid)
+            .filter(|p| p.start_time() == start)
+            .ok_or("runner process changed or could not be verified")?;
+        Ok(Self::kill_process_cross_platform(process))
+    }
+
     /// 批量终止进程
     pub fn kill_processes(&self, pids: Vec<u32>) -> AppResult<Vec<(u32, bool)>> {
         let self_pid = Self::self_pid();

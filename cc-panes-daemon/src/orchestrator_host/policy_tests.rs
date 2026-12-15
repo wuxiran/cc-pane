@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cc_panes_orchestrator::service::host_surface::{
     Admission, AdmissionKind, HostSurfacePolicy, RouteDisposition, ToolDisposition, Unavailable,
-    DESKTOP_OWNED_TOOLS, NOT_YET_IN_DAEMON_HOST,
+    DESKTOP_OWNED_TOOLS,
 };
 
 use super::*;
@@ -50,16 +50,12 @@ fn daemon_policy_covers_every_tool_and_route() {
     }
     assert_eq!(seen.len(), full.len(), "every golden tool is classified");
 
-    let policy = DaemonSurfacePolicy;
+    let policy = DaemonSurfacePolicy::default();
     for name in &full {
-        let expected = if S8B1_READ_TOOLS.contains(&name.as_str()) {
-            ToolDisposition::Local
-        } else if DESKTOP_OWNED_TOOLS.contains(&name.as_str()) {
+        let expected = if DESKTOP_OWNED_TOOLS.contains(&name.as_str()) {
             ToolDisposition::ForwardToDesktop
-        } else if LAUNCH_FAMILY_TOOLS.contains(&name.as_str()) {
-            ToolDisposition::Unavailable(Unavailable::not_yet("S9"))
         } else {
-            ToolDisposition::Unavailable(Unavailable::not_yet("S8b-2"))
+            ToolDisposition::Local
         };
         assert_eq!(policy.for_tool(name), expected, "{name}");
     }
@@ -85,13 +81,9 @@ fn daemon_policy_covers_every_tool_and_route() {
     for tool in GITHUB_READ_TOOLS {
         assert!(
             S8B2_TOOLS.contains(&tool) && !S8B1_READ_TOOLS.contains(&tool),
-            "{tool}: an uncancellable subprocess stays out of the daemon term"
+            "{tool}: a term-scoped runner handles GitHub reads"
         );
-        assert_eq!(
-            policy.for_tool(tool),
-            ToolDisposition::Unavailable(Unavailable::not_yet("S8b-2")),
-            "{tool}"
-        );
+        assert_eq!(policy.for_tool(tool), ToolDisposition::Local, "{tool}");
     }
     assert!(
         S8B2_TOOLS.contains(&"message_tab"),
@@ -102,10 +94,22 @@ fn daemon_policy_covers_every_tool_and_route() {
         ToolDisposition::Unavailable(Unavailable::not_yet(UNCLASSIFIED))
     );
 
-    // REST：编排端口上的 22 条路由与 8 个挂载点（与 src-tauri `EXPECTED_REST_ROUTES` /
+    for name in [
+        "set_cli_launcher_override",
+        "clear_cli_launcher_override",
+        "import_shared_mcp_from_claude",
+    ] {
+        assert_eq!(
+            policy.for_tool(name),
+            ToolDisposition::ForwardToDesktop,
+            "{name} requires the writable desktop settings"
+        );
+    }
+    // REST：编排端口上的 23 条路由与 8 个挂载点（与 src-tauri `EXPECTED_REST_ROUTES` /
     // `EXPECTED_NESTED_PREFIXES` + MCP 挂载 + `/mcp-hub` 同一份清单），每条都有分类。
     let routes = [
         "/api/launch-task",
+        "/api/internal/orchestration-write",
         "/api/retry-dispatched-task",
         "/api/projects",
         "/api/task-status/{task_id}",
@@ -138,54 +142,26 @@ fn daemon_policy_covers_every_tool_and_route() {
         "/mcp",
         "/mcp-full",
     ];
-    let classified: BTreeSet<&str> = LOCAL_ROUTES
-        .iter()
-        .chain(S8B1_MOUNTS.iter())
-        .copied()
-        .chain(NOT_YET_ROUTES.iter().map(|(path, _)| *path))
-        .collect();
+    let classified: BTreeSet<&str> = LOCAL_ROUTES.iter().chain(MOUNTS.iter()).copied().collect();
     let expected: BTreeSet<&str> = routes.iter().chain(mounts.iter()).copied().collect();
     assert_eq!(classified, expected);
     assert_eq!(
-        LOCAL_ROUTES.len() + S8B1_MOUNTS.len() + NOT_YET_ROUTES.len(),
+        LOCAL_ROUTES.len() + MOUNTS.len(),
         expected.len(),
         "no route is classified twice"
     );
     for path in expected {
         let disposition = policy.for_route(&Method::GET, path);
-        let local = LOCAL_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path);
-        assert_eq!(disposition == RouteDisposition::Local, local, "{path}");
-        if let RouteDisposition::Unavailable(unavailable) = disposition {
-            assert_eq!(unavailable.code, NOT_YET_IN_DAEMON_HOST);
-            assert_ne!(unavailable.lifted_by, UNCLASSIFIED, "{path}");
-        }
-    }
-    for (path, lifted_by) in [
-        ("/api/launch-task", "S9"),
-        ("/api/retry-dispatched-task", "S9"),
-        ("/api/notifications/trigger", "S9"),
-        ("/acp", "S11"),
-        ("/mesh", "S11"),
-        ("/automations", "S11"),
-        ("/provider-export", "S11"),
-        ("/api/hook-event", "S8b-2"),
-    ] {
-        assert_eq!(
-            policy.for_route(&Method::POST, path),
-            RouteDisposition::Unavailable(Unavailable::not_yet(lifted_by)),
-            "{path}"
-        );
+        assert_eq!(disposition, RouteDisposition::Local, "{path}");
     }
     // 挂载点下的原始路径按前缀归类；前缀相同但不在挂载点下的不算（`/mcp-fullx`）。
     for (path, expected) in [
-        (
-            "/acp/anything",
-            RouteDisposition::Unavailable(Unavailable::not_yet("S11")),
-        ),
-        (
-            "/mcp-hub/x",
-            RouteDisposition::Unavailable(Unavailable::not_yet("S8b-2")),
-        ),
+        ("/acp/anything", RouteDisposition::Local),
+        ("/mesh/bots", RouteDisposition::Local),
+        ("/automations/", RouteDisposition::Local),
+        ("/provider-export/redeem", RouteDisposition::Local),
+        ("/api/heavy-jobs/acquire", RouteDisposition::Local),
+        ("/mcp-hub/x", RouteDisposition::Local),
         ("/mcp/", RouteDisposition::Local),
         ("/mcp-full/x", RouteDisposition::Local),
         (

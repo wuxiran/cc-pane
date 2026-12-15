@@ -106,6 +106,7 @@ describe("useOrchestratorListener layout placement", () => {
     vi.mocked(toastInfo).mockClear();
     vi.mocked(getCurrentWebview().listen).mockReset();
     mockTauriInvoke({
+      report_orchestrator_launch: undefined,
       exit_fullscreen: undefined,
       browser_close: undefined,
       stop_dsh_instance: true,
@@ -162,6 +163,32 @@ describe("useOrchestratorListener layout placement", () => {
     const tabs = allTabs().filter((tab) => tab.sessionId === "session-duplicate");
     expect(tabs).toHaveLength(1);
     expect(tabs[0]?.id).toBe("tab-duplicate");
+  });
+
+  it("daemon 补播先认领已有 PTY，缺失的布局回退，落位后才确认，重复补播不重建", async () => {
+    mockTauriInvoke({ report_orchestrator_launch: undefined, adopt_terminal_session: true });
+    const listeners = await mountListener();
+    const payload = {
+      ...BASE_LAUNCH_PAYLOAD, taskId: "t", sessionId: "s", tabId: "birth-tab", terminalPaneId: "birth-leaf",
+      daemonLaunch: true, replayed: true, layoutId: "removed", paneId: "gone",
+    };
+    await fire(listeners, LAUNCH_EVENT, payload);
+    await fire(listeners, LAUNCH_EVENT, payload);
+    expect(invoke).toHaveBeenCalledWith("adopt_terminal_session", { sessionId: "s" });
+    expect(invoke).toHaveBeenCalledWith("report_orchestrator_launch", { sessionId: "s", tabId: "birth-tab" });
+    expect(invoke).not.toHaveBeenCalledWith("create_terminal_session", expect.anything());
+    const tabs = allTabs().filter(tab => tab.sessionId === "s");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]?.terminalRootPane).toMatchObject({ id: "birth-leaf", sessionId: "s" });
+    expect(usePanesStore.getState().currentLayoutId).toBe("layout-1");
+  });
+
+  it("daemon 会话已被另一个实例持有时不建标签、不确认", async () => {
+    mockTauriInvoke({ report_orchestrator_launch: undefined, adopt_terminal_session: false });
+    await fireLaunch({ taskId: "t", sessionId: "s", daemonLaunch: true });
+    expect(invoke).toHaveBeenCalledWith("adopt_terminal_session", { sessionId: "s" });
+    expect(allTabs().some(tab => tab.sessionId === "s")).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("report_orchestrator_launch", expect.anything());
   });
 
   it("listen 尚未返回卸载函数时 effect 清理仍会移除全部监听", async () => {

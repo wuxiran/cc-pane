@@ -212,15 +212,40 @@ pub async fn orchestrator_rotation_impact(
 /// 之后新开的会话（本机 / daemon / WSL 都按 manifest 取令牌）拿到新值；已在运行的会话不会。
 #[tauri::command]
 pub async fn rotate_orchestrator_token(
+    backend: State<'_, Arc<TerminalBackendState>>,
     orchestrator: State<'_, Arc<OrchestratorService>>,
     terminal: State<'_, Arc<TerminalService>>,
     app_paths: State<'_, Arc<AppPaths>>,
 ) -> AppResult<()> {
     debug!("cmd::rotate_orchestrator_token");
+    let backend = backend.inner().clone();
     let orchestrator = orchestrator.inner().clone();
     let terminal = terminal.inner().clone();
     let data_dir = app_paths.data_dir().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
+        if orchestrator.shutting_down() {
+            return Err(AppError::from("Orchestrator shutting down"));
+        }
+        if orchestrator.coordinated() && orchestrator.port().is_none() {
+            // A stale desktop must never update the manifest on behalf of a remote host.
+            let client = backend
+                .daemon_client()
+                .ok_or_else(|| AppError::from("No active daemon host"))?;
+            let detail = client
+                .status()?
+                .orchestrator
+                .filter(|detail| detail.host && detail.phase == "hosting")
+                .ok_or_else(|| AppError::from("Rotate the token on the active desktop host"))?;
+            let epoch = detail
+                .lease_epoch
+                .ok_or_else(|| AppError::from("The host does not support rotation"))?;
+            client.rotate_host_token(epoch)?;
+            let (port, token) =
+                cc_panes_core::utils::orchestrator_manifest::read_active_endpoint(&data_dir)
+                    .ok_or_else(|| AppError::from("Orchestrator changed during rotation"))?;
+            terminal.set_orchestrator_info(port, token);
+            return Ok(());
+        }
         let token = orchestrator.rotate_token(&data_dir)?;
         if let Some(port) = orchestrator.port() {
             terminal.set_orchestrator_info(port, token);

@@ -1,8 +1,7 @@
 //! 在途工作的闸门（docs/123 §3.3 第 2–3 步）：交接 / 关停时先「停止接新的」，再
 //! 「排空在途的」，之后才关监听、退役 manifest、释放租约。
 //!
-//! S8a 的宿主还没有启动管线（工具都返回 `NOT_YET_IN_DAEMON_HOST`），在途的只有编排监听上
-//! 正在处理的请求；S9 的 daemon 启动管线在建会话期间同样持一个 [`InflightGuard`]。
+//! HTTP 请求、工作流派发和阻塞的建会话阶段都持有 [`InflightGuard`]。
 //! 计数放在 `watch` 里：排空方 `wait_for(inflight == 0)`，不会丢唤醒。
 
 use std::sync::Arc;
@@ -13,6 +12,7 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GateState {
     open: bool,
+    retired: bool,
     inflight: usize,
 }
 
@@ -40,18 +40,40 @@ impl InflightGate {
     pub fn new() -> Arc<Self> {
         let (state, _) = watch::channel(GateState {
             open: false,
+            retired: true,
             inflight: 0,
         });
         Arc::new(Self { state })
     }
 
     pub fn open(&self) {
-        self.state.send_modify(|state| state.open = true);
+        self.state.send_modify(|state| {
+            state.open = true;
+            state.retired = false;
+        });
+    }
+
+    /// Closing the gate leaves admitted launches alone until drain finishes.
+    /// After retirement even an already-running blocking launch must roll back,
+    /// including while an abandoned lease is still live in SQLite.
+    pub fn retire(&self) {
+        self.state.send_modify(|state| {
+            state.open = false;
+            state.retired = true;
+        });
+    }
+
+    pub fn retired(&self) -> bool {
+        self.state.borrow().retired
     }
 
     /// 停止接新的工作；已经在途的不受影响。
     pub fn close(&self) {
         self.state.send_modify(|state| state.open = false);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state.borrow().open
     }
 
     pub fn inflight(&self) -> usize {
@@ -99,6 +121,12 @@ mod tests {
         gate.close();
         assert!(gate.enter().is_none(), "closing stops new work");
         assert_eq!(gate.inflight(), 2, "closing does not cancel in-flight work");
+        assert!(
+            !gate.retired(),
+            "draining still allows admitted publication"
+        );
+        gate.retire();
+        assert!(gate.retired());
         drop(first);
         drop(second);
         assert_eq!(gate.inflight(), 0);

@@ -623,33 +623,7 @@ impl OrchestratorService {
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
                     // AppState 的两枚令牌（同一份 Arc，轮换可见）。
                     let bridge_creds = bridge_credentials(&state);
-                    let bridge = BridgeSubRouters {
-                        heavy_jobs: crate::services::heavy_job_routes::router(heavy_jobs),
-                        acp: crate::services::acp_bridge_routes::router(
-                            crate::services::acp_bridge_routes::AcpBridgeState::new(
-                                bridge_creds.clone(),
-                                app_handle.clone(),
-                            ),
-                        ),
-                        mesh: crate::services::bot_mesh::routes::router(
-                            crate::services::bot_mesh::routes::MeshRouteState::new(
-                                bridge_creds.clone(),
-                                app_handle.clone(),
-                            ),
-                        ),
-                        automations: crate::services::automation_routes::router(
-                            crate::services::automation_routes::AutomationRouteState::new(
-                                bridge_creds.clone(),
-                                app_handle.clone(),
-                            ),
-                        ),
-                        provider_export: crate::services::provider_export_routes::router(
-                            crate::services::provider_export_routes::ProviderExportRouteState::new(
-                                bridge_creds,
-                                app_handle,
-                            ),
-                        ),
-                    };
+                    let bridge = desktop_bridge_routes(app_handle, bridge_creds, heavy_jobs);
                     let app = build_router(state, bridge);
 
                     tokio::spawn(run_pending_report_level_scan(level_scan_state));
@@ -891,4 +865,39 @@ pub(super) fn heavy_job_gate_or_passthrough(
             Arc::new(crate::services::heavy_job_routes::DisabledHeavyJobEnvironment),
         ))
     })
+}
+
+/// Both desktop listeners use the managed services and the same route bodies.
+pub(super) fn desktop_bridge_routes(
+    app_handle: AppHandle,
+    bridge_creds: crate::services::bridge_auth::BridgeCredentials,
+    heavy_jobs: Arc<crate::services::HeavyJobGateState>,
+) -> BridgeSubRouters {
+    BridgeSubRouters {
+        heavy_jobs: crate::services::heavy_job_routes::router(heavy_jobs),
+        acp: crate::services::acp_bridge_routes::router(
+            crate::services::acp_bridge_routes::AcpBridgeState::new(
+                bridge_creds.clone(),
+                app_handle.clone(),
+            ),
+        ),
+        mesh: crate::services::bot_mesh::routes::router(
+            crate::services::bot_mesh::routes::MeshRouteState::new(
+                bridge_creds.clone(),
+                app_handle.clone(),
+            ),
+        ),
+        automations: crate::services::automation_routes::router(
+            crate::services::automation_routes::AutomationRouteState::new(
+                bridge_creds.clone(),
+                app_handle.clone(),
+            ),
+        ),
+        provider_export: crate::services::provider_export_routes::router(
+            crate::services::provider_export_routes::ProviderExportRouteState::new(
+                bridge_creds,
+                app_handle,
+            ),
+        ),
+    }
 }

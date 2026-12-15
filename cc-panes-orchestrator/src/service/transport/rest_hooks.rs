@@ -284,6 +284,12 @@ pub async fn handle_hook_event(
         &req.payload,
     );
 
+    state.ui.observe_hook(
+        &req.pty_session_id,
+        &req.cc_pane_event,
+        req.task_binding_id.as_deref(),
+        &req.payload,
+    );
     debug!(
         pty_session_id = %req.pty_session_id,
         event = %req.cc_pane_event,

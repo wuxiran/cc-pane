@@ -1088,7 +1088,7 @@ impl McpToolHandler {
 
     /// 设置某个 CLI 工具的新本地会话启动命令覆盖。传空字符串会清除覆盖。
     #[tool]
-    async fn set_cli_launcher_override(
+    pub(crate) async fn set_cli_launcher_override(
         &self,
         Parameters(params): Parameters<McpSetCliLauncherOverrideParams>,
     ) -> String {
@@ -1102,7 +1102,7 @@ impl McpToolHandler {
 
     /// 清除某个 CLI 工具的新本地会话启动命令覆盖，恢复使用默认命令。
     #[tool]
-    async fn clear_cli_launcher_override(
+    pub(crate) async fn clear_cli_launcher_override(
         &self,
         Parameters(params): Parameters<McpCliLauncherToolParams>,
     ) -> String {

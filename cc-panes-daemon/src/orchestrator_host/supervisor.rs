@@ -561,13 +561,46 @@ impl Supervisor {
                     .await,
             );
         }
+        let bindings = surface.state().task_binding_service.clone();
+        if let Err(error) = bindings.writer().install(fence.clone()) {
+            warn!(%error, "cannot activate orchestration writer");
+            drop(bound);
+            return Some(
+                self.end_unserved(
+                    report,
+                    heartbeat,
+                    TermEnding::SurfaceFailed,
+                    Some((surface, Some(identity))),
+                )
+                .await,
+            );
+        }
+        let exit_writer =
+            super::exit_writer::ExitWriter::new(surface.handle(), self.ctx.gate.clone(), bindings);
+        let exits = self
+            .ctx
+            .control
+            .exits
+            .get_or_init(|| super::exit_writer::ExitQueue::new(self.ctx.data_dir.clone()));
+        *exits.writer.write() = Arc::downgrade(&exit_writer);
+        let mut background = super::background::Background::start(&surface);
         self.ctx.gate.open();
+        let driver = super::launch::Driver::start(
+            &surface,
+            service.clone(),
+            inherited_clean,
+            self.ctx.control.clone(),
+            self.ctx.gate.clone(),
+        );
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
+                drop(background);
+                driver.abort();
+                report.inherited_clean = false;
                 return Some(
                     self.end_unserved(
                         report,
@@ -579,6 +612,15 @@ impl Supervisor {
                 );
             }
         };
+        *self.ctx.control.host_link().rotation.write() = Some(Arc::new(super::routes::Rotation {
+            service: service.clone(),
+            fence: fence.clone(),
+            identity,
+            token: surface.state().token.clone(),
+            gate: self.ctx.gate.clone(),
+            data_dir: self.ctx.data_dir.clone(),
+            serial: Default::default(),
+        }));
         self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "ready");
         self.set_phase(HostPhase::Hosting {
             epoch,
@@ -597,11 +639,16 @@ impl Supervisor {
                 &db, &service, &fence, &serving, shutdown, changes, &mut lost,
             )
             .await;
+        drop(exit_writer);
         report.ending = ending.clone();
+        self.ctx.gate.close();
+        self.ctx.control.host_link().rotation.write().take();
+        surface.cancel_commands();
         if ending == TermEnding::LeaseLost {
+            drop(background);
             // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的
             // runtime 连同还开着的连接（MCP 流、长轮询）在 `LOST_TERM_DRAIN` 内收掉（§8.4.3）。
-            self.ctx.gate.close();
+            driver.abort();
             serving
                 .stop(timings.listener_stop.min(LOST_TERM_DRAIN))
                 .await;
@@ -610,8 +657,11 @@ impl Supervisor {
             // §3.3：停接新的 → 排空 → 关监听 → 退役 manifest → 释放。
             self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "draining");
             self.set_phase(HostPhase::Draining { epoch });
-            self.ctx.gate.close();
-            report.drained = self.ctx.gate.drain(timings.drain_deadline).await;
+            driver.cancel();
+            let stopped = background.stop_tasks().await;
+            report.drained = self.ctx.gate.drain(timings.drain_deadline).await && stopped;
+            drop(background);
+            driver.abort();
             if !report.drained {
                 warn!(
                     inflight = self.ctx.gate.inflight(),

@@ -1,13 +1,8 @@
 //! cc-panes-web 打开 data.db 的方式（docs/123 §5.3，「S2b 记录」）。
 //!
 //! 桌面随附启动的 web 和桌面共用同一个 data.db、同版本发布，迁移归桌面。随附模式下：
-//! 1. 先以 follower 探测（`Database::open_follower_with`，窗口 = 本二进制的最新版本）：
-//!    不迁移、不建 `schema_migrations`、不建库；drvfs、库不存在、空主库、非 WAL 都在这里拒绝；
-//! 2. 再用 `Database::open_companion` 给现有仓储开一条普通连接（它们都调 `connection()`，
-//!    follower 不交出裸连接；逐个仓储改造留给 S10）：同样不迁移，打开时 `query_only = ON`；
-//! 3. 核对这条连接打开的确实是 data.db 本身（不是内存库、不是别的文件）；
-//! 4. 库在窗口内才放开写；库比 web 旧时只读，提示「先启动桌面完成升级」，
-//!    写路由由 [`crate::route_policy`] 拒绝，见 [`crate::db_access`]。
+//! 随附进程保留 follower 句柄，不迁移，不提供裸连接。每次写在 BEGIN IMMEDIATE
+//! 事务里重查版本，路由门控在只读时提前拒绝有副作用的请求。
 //!
 //! 回退开关 `CCPANES_WEB_DB_MODE` / `--db-mode`：
 //! - `auto`（默认）：随附（`--companion` 或桌面无条件设置的 `CCPANES_WEB_COMPANION=1`）时
@@ -15,7 +10,8 @@
 //! - `follower`：强制随附方式；
 //! - `migrate`：回退到 S2b 之前的行为（`Database::new`，打开即迁移，不门控）。
 
-use std::path::{Path, PathBuf};
+pub(crate) use cc_panes_core::utils::sqlite_path::{same_file, same_identity};
+use std::path::Path;
 use std::sync::Arc;
 
 use cc_panes_core::models::storage_health::{StorageComponent, StorageHealth};
@@ -156,7 +152,7 @@ pub fn open_web_database(
 fn open_companion_database(path: &Path, platform: HostPlatform) -> anyhow::Result<WebDatabase> {
     check_companion_db_path(path)?;
     let window = web_schema_window();
-    // follower 探测：窗口、drvfs、库不存在、空主库、非 WAL。不迁移；探测完就关掉。
+    // 只打开一次。保留通过检查的 follower，避免探测和另开普通连接之间的竞态。
     let probe = Database::open_follower_with(
         path,
         FollowerOptions {
@@ -172,11 +168,7 @@ fn open_companion_database(path: &Path, platform: HostPlatform) -> anyhow::Resul
         max: *window.end(),
         access: probe.access,
     };
-    drop(probe);
-
-    let database = Arc::new(
-        Database::open_companion(path).map_err(|error| anyhow::anyhow!(error.to_string()))?,
-    );
+    let database = Arc::new(probe.database);
     ensure_opened_file_is(&database, path)?;
     let access = DbAccess::companion(database.clone(), window, initial)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -226,80 +218,17 @@ pub fn follower_open_hint(error: &FollowerOpenError) -> String {
     }
 }
 
-/// 两个路径是否指向同一个文件：两者都存在时比文件身份，硬链接也算；否则解析符号链接和
-/// `..`（文件不存在时按父目录解析）后比较。
-///
-/// **Unix 上绝不打开文件**（Codex S2b 第二轮 CRITICAL）：随附连接打开之后还会用它比较
-/// data.db，而 POSIX 记录锁按进程计，关闭本进程对 data.db 的**任何** fd 都会丢掉 SQLite
-/// 连接持有的锁（sqlite.org/howtocorrupt.html §2.2），桌面就可能在随附连接还活着时
-/// checkpoint 并删掉 `-wal`。所以 Unix 上只用 `stat`（`std::fs::metadata`）比 (dev, inode)。
-/// Windows 的锁（`LockFileEx`）按句柄计，没有这个问题，用 `same-file` 比（卷序列号, 文件索引）。
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    if let Some(same) = same_identity(a, b) {
-        return same;
-    }
-    match (resolve_path(a), resolve_path(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// 两者都存在时按文件身份比较；任一不存在（或取不到身份）时 `None`。
-#[cfg(unix)]
-pub(crate) fn same_identity(a: &Path, b: &Path) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let (ma, mb) = (std::fs::metadata(a).ok()?, std::fs::metadata(b).ok()?);
-    Some(ma.dev() == mb.dev() && ma.ino() == mb.ino())
-}
-
-#[cfg(windows)]
-pub(crate) fn same_identity(a: &Path, b: &Path) -> Option<bool> {
-    same_file::is_same_file(a, b).ok()
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn same_identity(_a: &Path, _b: &Path) -> Option<bool> {
-    None
-}
-
-fn resolve_path(path: &Path) -> Option<PathBuf> {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return Some(real);
-    }
-    let parent = std::fs::canonicalize(path.parent()?).ok()?;
-    Some(parent.join(path.file_name()?))
-}
-
-/// SQLite 会不会把这个文件名当成 URI：`MemoryDatabase::new` 用 `Connection::open`，
-/// 默认开着 URI 解析，`file:` 开头的名字会被解析成 URI（可以指向 data.db 本身），
-/// 文件系统层面的比较对它无效，所以随附模式下直接拒绝。
-fn is_sqlite_uri(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case("file:"))
-}
-
 /// 打开记忆库。随附模式下 `general.memoryDbPath` 是 SQLite URI（`file:`），或解析到 data.db
 /// 本身（直接、经符号链接或硬链接）时拒绝：那会对 data.db 开第二条不受门控的可写连接、在里面建记忆表。
-/// 打不开或被拒时退回内存库，并登记到 `health`（前端存储告警）——这与今天记忆库打不开时
-/// 的退路相同，且会被明确上报，不是静默的。
+/// 失败时登记到 `health`。随附模式只提供空库读取，避免向调用者确认未落盘的写入。
 pub fn open_memory_service(
     memory_db_path: &Path,
     data_db_path: &Path,
     mode: EffectiveDbMode,
     health: &StorageHealth,
 ) -> MemoryService {
-    let opened = if mode == EffectiveDbMode::Follower && is_sqlite_uri(memory_db_path) {
-        Err(
-            "memory db path is a SQLite URI; companion mode only accepts a plain \
-             file path for the memory db"
-                .to_string(),
-        )
-    } else if mode == EffectiveDbMode::Follower && same_file(memory_db_path, data_db_path) {
-        Err(format!(
-            "memory db path resolves to the main database {}; refusing to open it as the memory db",
-            data_db_path.display()
-        ))
+    let opened = if mode == EffectiveDbMode::Follower {
+        MemoryService::open_for_follower(memory_db_path, data_db_path)
     } else {
         MemoryService::new(memory_db_path.to_path_buf())
     };
@@ -310,7 +239,11 @@ pub fn open_memory_service(
             error
         );
         health.record_fallback(StorageComponent::Memory, memory_db_path, &error);
-        MemoryService::new_memory().expect("MemoryService fallback failed")
+        if mode == EffectiveDbMode::Follower {
+            MemoryService::empty_read_only().expect("read-only memory fallback")
+        } else {
+            MemoryService::new_memory().expect("MemoryService fallback failed")
+        }
     })
 }
 

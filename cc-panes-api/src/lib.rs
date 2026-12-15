@@ -8,4 +8,5 @@
 
 pub mod control;
 pub mod error;
+pub mod heavy_jobs;
 pub mod routes;

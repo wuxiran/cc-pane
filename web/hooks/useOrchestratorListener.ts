@@ -14,6 +14,8 @@ import {
   useSettingsStore,
   useTerminalStatusStore,
 } from "@/stores";
+import { waitForTerminalRestoreBarrier } from "@/services/terminalRestoreBarrier";
+import { terminalService } from "@/services/terminalService";
 import { isTauriRuntime } from "@/services/runtime";
 import { buildPanesQueryPayload } from "./orchestratorPanesQuery";
 import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
@@ -58,10 +60,11 @@ export function useOrchestratorListener() {
     const webview = getCurrentWebview();
     const register = (pending: Promise<UnlistenFn>) => registerAsyncListener(pending, unlisteners, () => disposed);
 
-    register(webview
+    const pending = new Set<string>();
+    const launchListener = webview
       .listen<OrchestratorLaunchPayload>(
         "orchestrator-launch-task",
-        (event) => {
+        async (event) => {
           const {
             sessionId,
             projectPath,
@@ -93,7 +96,37 @@ export function useOrchestratorListener() {
             return;
           }
 
-          if (focusExistingLaunch(event.payload)) return;
+          const fromDaemon = event.payload.daemonLaunch === true;
+          if (fromDaemon && !sessionId?.trim()) return;
+          if (fromDaemon) {
+            if (pending.has(sessionId)) return;
+            pending.add(sessionId);
+            try {
+              await waitForTerminalRestoreBarrier();
+              if (disposed || !(await terminalService.adoptSession(sessionId))) return;
+              if (disposed) {
+                if (!usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId)) {
+                  await terminalService.releaseSession(sessionId);
+                }
+                return;
+              }
+            } catch (error) {
+              console.warn("[Orchestrator] Could not adopt pending launch", error);
+              return;
+            } finally {
+              pending.delete(sessionId);
+            }
+          }
+          const acknowledge = (tabId: string) => {
+            if (fromDaemon) void invoke("report_orchestrator_launch", { sessionId, tabId })
+              .catch((error: unknown) => console.warn("[Orchestrator] Launch acknowledgement failed", error));
+          };
+          if (focusExistingLaunch(event.payload)) {
+            const existing = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
+            if (existing) acknowledge(existing.tab.id);
+            else if (fromDaemon) await terminalService.releaseSession(sessionId);
+            return;
+          }
 
           const placement = event.payload.placement;
           // silent 与重连补播（replayed）都只落位：不切布局 / 视图、不改选中、不弹落位提示。
@@ -233,7 +266,12 @@ export function useOrchestratorListener() {
           else place();
           // PTY 由后端派发时建好，不走 TerminalView 的建会话链路：落位后在这里拍运行配置快照。
           const landed = sessionId ? usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId) : null;
-          if (landed) void usePanesStore.getState().captureTerminalLaunchProfileSnapshot(landed.tab.id, tabOpts.terminalPaneId);
+          if (landed) {
+            acknowledge(landed.tab.id);
+            void usePanesStore.getState().captureTerminalLaunchProfileSnapshot(landed.tab.id, tabOpts.terminalPaneId);
+          } else if (fromDaemon) {
+            await terminalService.releaseSession(sessionId);
+          }
 
           if (writeLayoutId && !silent && targetLayoutEntry) {
             toastInfo(
@@ -258,8 +296,11 @@ export function useOrchestratorListener() {
             toastInfo(notice);
           }
         }
-      )
-    );
+      );
+    register(launchListener);
+    void launchListener.then(() => {
+      if (!disposed) return invoke("report_orchestrator_launch");
+    }).catch((error: unknown) => console.warn("[Orchestrator] Could not request pending launches", error));
 
     register(webview
       .listen<{ path: string }>("orchestrator-open-folder", (event) => {

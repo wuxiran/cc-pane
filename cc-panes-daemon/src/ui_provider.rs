@@ -174,11 +174,19 @@ pub struct UiCallRequest {
 
 struct Provider {
     conn_id: u64,
-    #[cfg(test)]
     instance_id: String,
     forwarding: bool,
+    host_events: bool,
+    bridge: Option<cc_panes_api::control::BridgeEndpoint>,
+    disconnected: CancellationToken,
     hello_seq: u64,
     queue: DirectedQueue,
+}
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.disconnected.cancel();
+    }
 }
 
 struct PendingCall {
@@ -356,9 +364,11 @@ impl UiProviderRegistry {
             state.providers.retain(|p| p.conn_id != conn_id);
             state.providers.push(Provider {
                 conn_id,
-                #[cfg(test)]
                 instance_id: hello.instance_id.clone(),
                 forwarding,
+                host_events: hello.has_capability(capabilities::HOST_EVENTS_V1),
+                bridge: hello.bridge_endpoint.clone(),
+                disconnected: CancellationToken::new(),
                 hello_seq,
                 queue: queue.clone(),
             });
@@ -406,6 +416,35 @@ impl UiProviderRegistry {
         }
     }
 
+    /// Keep raw hook payloads on registered desktop queues only. Notifications
+    /// go to a single primary; observations are needed by every desktop queue.
+    pub(crate) fn host_event(&self, event: &str, payload: Value, primary_only: bool) -> bool {
+        let frame = ControlDownlink::OrchestratorEvent(cc_panes_api::control::OrchestratorEvent {
+            event: event.to_owned(),
+            payload,
+        });
+        let state = self.state.lock();
+        let deliver = |p: &Provider| p.host_events && p.queue.try_push(&frame).is_ok();
+        if primary_only {
+            return state.primary().is_some_and(deliver);
+        }
+        let mut sent = false;
+        for provider in &state.providers {
+            sent |= deliver(provider);
+        }
+        sent
+    }
+
+    /// Never use a secondary desktop when the primary is old or failed to bind.
+    /// A stream stays on its original provider until that connection is retired.
+    pub fn primary_bridge(
+        &self,
+    ) -> Option<(cc_panes_api::control::BridgeEndpoint, CancellationToken)> {
+        let state = self.state.lock();
+        let primary = state.primary()?;
+        Some((primary.bridge.clone()?, primary.disconnected.clone()))
+    }
+
     pub fn is_primary(&self, conn_id: u64) -> bool {
         self.state
             .lock()
@@ -413,8 +452,15 @@ impl UiProviderRegistry {
             .is_some_and(|p| p.conn_id == conn_id)
     }
 
-    /// 当前 primary 的 instanceId（诊断与测试用）。
-    #[cfg(test)]
+    /// Deliver a launch only to the primary. A full queue leaves it in the outbox.
+    pub fn send_to_primary(&self, message: &ControlDownlink) -> bool {
+        self.state
+            .lock()
+            .primary()
+            .is_some_and(|p| p.queue.try_push(message).is_ok())
+    }
+
+    /// 当前 primary 的 instanceId。
     pub fn primary_instance(&self) -> Option<String> {
         self.state.lock().primary().map(|p| p.instance_id.clone())
     }

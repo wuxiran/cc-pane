@@ -1,3 +1,5 @@
+mod host_launch;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
@@ -71,6 +73,8 @@ impl DaemonConfig {
         default_cwd: String,
     ) -> Self {
         let started_at = current_epoch_millis();
+        let orchestrator = Arc::new(OrchestratorControl::default());
+        ws_emitter.set_exit_control(&orchestrator);
         // Capture before the executable can be replaced, not on a later status call.
         let _ = cc_panes_core::utils::binary_identity::current_binary_sha256();
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -94,7 +98,7 @@ impl DaemonConfig {
                 restore_creation_locks: parking_lot::Mutex::new(HashMap::new()),
                 settings_reload: parking_lot::Mutex::new(SettingsReloadGate::default()),
                 keep_awake: parking_lot::Mutex::new(None),
-                orchestrator: Arc::new(OrchestratorControl::default()),
+                orchestrator,
             }),
         }
     }
@@ -808,6 +812,10 @@ pub fn router(config: DaemonConfig) -> Router {
             get(crate::orchestrator_control::get_snapshot),
         )
         .route(
+            "/api/orchestrator/rotate-token",
+            post(crate::orchestrator_host::routes::rotate),
+        )
+        .route(
             "/api/orchestrator/handover",
             post(crate::orchestrator_host::routes::handover),
         )
@@ -1448,7 +1456,7 @@ async fn resize_session(
 }
 
 /// 读取调用方声明的实例身份。缺失即匿名（旧版客户端）。
-fn caller_instance(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn caller_instance(headers: &HeaderMap) -> Option<String> {
     headers
         .get(INSTANCE_HEADER)
         .and_then(|value| value.to_str().ok())

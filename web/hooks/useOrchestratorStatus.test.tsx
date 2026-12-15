@@ -63,3 +63,23 @@ describe("useOrchestratorStatus", () => {
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });
+
+it("refreshes the elected host without a desktop bind event and stops on unmount", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(mcpService.onOrchestratorStatusChanged).mockResolvedValue(vi.fn());
+    vi.mocked(mcpService.getOrchestratorStatus).mockReset()
+      .mockResolvedValueOnce({ ...readyStatus, host: "daemon", coordinated: true })
+      .mockResolvedValue({ ...readyStatus, host: "desktop", coordinated: true });
+    const view = renderHook(() => useOrchestratorStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(view.result.current?.host).toBe("daemon");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(view.result.current?.host).toBe("desktop");
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mcpService.getOrchestratorStatus).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -14,13 +14,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::{Json, Router};
+use axum::Router;
 use cc_panes_core::events::EventEmitter;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use cc_panes_core::repository::{
@@ -41,9 +39,9 @@ use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::host_ports::HostExtensions;
 use cc_panes_orchestrator::rest_rate_limit::RestRateLimiter;
 use cc_panes_orchestrator::service::dispatch_retry::RetryGate;
-use cc_panes_orchestrator::service::host_surface::{HostSurface, Unavailable};
+use cc_panes_orchestrator::service::host_surface::HostSurface;
 use cc_panes_orchestrator::service::ports::{Late, LateServices};
-use cc_panes_orchestrator::service::transport_router::{build_router, BridgeSubRouters};
+use cc_panes_orchestrator::service::transport_router::build_router;
 use cc_panes_orchestrator::service::{AiPanelRegistry, AppState, StartLocks};
 use cc_panes_orchestrator::token::OrchestratorToken;
 use tokio::runtime::{Handle, Runtime};
@@ -51,10 +49,7 @@ use tracing::{info, warn};
 
 use super::db::HostDb;
 use super::gate::InflightGate;
-use super::host_ports::{
-    DaemonNotifier, DaemonSessionBackend, DaemonUi, DaemonWorkbenchEnvironment,
-    UnavailableBrowserControl,
-};
+use super::host_ports::{DaemonUi, UnavailableBrowserControl};
 use super::policy::{DaemonSurfacePolicy, GateAdmission};
 
 /// 任期 runtime 的拆除上限（同桌面 auto 任期的 `LOST_TERM_DRAIN`）。
@@ -70,6 +65,7 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub daemon: crate::server::DaemonConfig,
     pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
     /// 与开关共用同一份：生产里开关每 2 秒重读 config.toml（`settings_host_mode`），当宿主期间
@@ -109,8 +105,7 @@ pub struct TermSurface {
     /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
     live_threads: Arc<AtomicUsize>,
     router: Router,
-    /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
-    #[cfg(test)]
+    cancel_cli: Arc<AtomicBool>,
     state: AppState,
 }
 
@@ -138,20 +133,24 @@ impl TermSurface {
             .build()
             .map_err(|error| format!("cannot create the term runtime: {error}"))?;
         // 构造期间 `tokio::spawn` 的东西（如果有）落在本任期 runtime 上，随它一起结束。
+        let cancel_cli = Arc::new(AtomicBool::new(false));
         let built = {
             let _entered = runtime.enter();
-            assemble(seed, db, gate, identity)
+            assemble(seed, db, gate, identity, cancel_cli.clone())
         };
         match built {
             Ok(state) => {
-                let router = build_router(state.clone(), unavailable_bridges());
-                #[cfg(not(test))]
-                drop(state);
+                let bridge = super::bridge_proxy::routes(
+                    seed.control.clone(),
+                    state.token.clone(),
+                    state.bridge_token.clone(),
+                );
+                let router = build_router(state.clone(), bridge);
                 Ok(Self {
                     runtime: Some(runtime),
                     live_threads,
                     router,
-                    #[cfg(test)]
+                    cancel_cli,
                     state,
                 })
             }
@@ -173,7 +172,10 @@ impl TermSurface {
         self.router.clone()
     }
 
-    #[cfg(test)]
+    pub fn cancel_commands(&self) {
+        self.cancel_cli.store(true, Ordering::Release);
+    }
+
     pub fn state(&self) -> &AppState {
         &self.state
     }
@@ -256,33 +258,13 @@ impl Drop for TermSurface {
     }
 }
 
-/// `/acp`、`/mesh`、`/automations`、`/provider-export`、`/api/heavy-jobs` 的占位：策略在
-/// middleware 里已经回 503（S11），这些 router 只是兜底，回同一个码。
-fn unavailable_bridges() -> BridgeSubRouters {
-    fn not_yet(prefix: &'static str) -> Router {
-        Router::new().fallback(move || async move {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(Unavailable::not_yet("S11").route_error_body(prefix)),
-            )
-                .into_response()
-        })
-    }
-    BridgeSubRouters {
-        heavy_jobs: not_yet("/api/heavy-jobs"),
-        acp: not_yet("/acp"),
-        mesh: not_yet("/mesh"),
-        automations: not_yet("/automations"),
-        provider_export: not_yet("/provider-export"),
-    }
-}
-
 /// 组装本任期的 `AppState`（§8.4.1 字段表）。
 fn assemble(
     seed: &HostSeed,
     db: &HostDb,
     gate: Arc<InflightGate>,
     identity: TermIdentity,
+    cancel_cli: Arc<AtomicBool>,
 ) -> Result<AppState, String> {
     let database = db.database();
     let app_paths = seed.app_paths.clone();
@@ -291,52 +273,85 @@ fn assemble(
     let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(
         database.clone(),
     ))));
+    let writer = cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir());
     let task_binding_service = Arc::new(TaskBindingService::new(Arc::new(
-        TaskBindingRepository::new(database.clone()),
+        TaskBindingRepository::with_writer(database.clone(), writer.clone()),
     )));
     let launch_history_service = Arc::new(LaunchHistoryService::new(Arc::new(
         HistoryRepository::new(database.clone()),
     )));
     let memory_db_path = app_paths.memory_db_path(settings.general.memory_db_path.as_deref());
-    // 与桌面、cc-panes-web 相同：memory.db 打不开时退回内存库（memory 读返回空），不让整个
-    // 工具面起不来。
-    let memory_service = Arc::new(MemoryService::new(memory_db_path.clone()).unwrap_or_else(
-        |error| {
-            warn!(%error, path = %memory_db_path.display(), "[orchestrator-term] memory.db unavailable; memory tools answer from an empty in-memory store");
-            MemoryService::new_memory().expect("in-memory MemoryService")
-        },
-    ));
+    let (memory_service, memory_degraded) =
+        match MemoryService::open_for_follower(&memory_db_path, db.path()) {
+            Ok(memory) => (Arc::new(memory), false),
+            Err(error) => {
+                warn!(%error, path = %memory_db_path.display(),
+                    "[orchestrator-term] memory storage unavailable; refusing memory writes");
+                (Arc::new(MemoryService::empty_read_only()?), true)
+            }
+        };
+    task_binding_service.set_emitter(seed.events.clone());
+    let backend = seed.terminal_backend.clone();
     let workbench = Arc::new(WorkbenchService::new(
         WorkbenchRepository::new(database.clone()),
-        Arc::new(DaemonWorkbenchEnvironment::new(
-            seed.terminal_backend.clone(),
-        )),
+        Arc::new(
+            cc_panes_core::services::workbench::StandardWorkbenchEnvironment::new(
+                launch_history_service.clone(),
+                task_binding_service.clone(),
+                Arc::new(cc_panes_core::repository::SessionIndexRepository::new(
+                    database.clone(),
+                )),
+                Arc::new(move || backend.get_all_status().unwrap_or_default()),
+            ),
+        ),
     ));
-    let workflow = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
-        database.clone(),
-    ))));
-    let github_cli = Arc::new(GithubCliService::system());
+    let workflow = Arc::new(WorkflowService::new(Arc::new(
+        WorkflowRepository::with_writer(database.clone(), writer),
+    )));
+    let github_cli = Arc::new(GithubCliService::for_term(cancel_cli));
     let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
     let lease = Arc::new(db.lease_repository());
-    let ui = Arc::new(DaemonUi::new(seed.events.clone()));
+    let ui = Arc::new(DaemonUi::new(
+        seed.events.clone(),
+        seed.control.clone(),
+        seed.terminal_backend.clone(),
+    ));
+    let restore = Arc::new(SessionRestoreService::new(
+        database.clone(),
+        app_paths.clone(),
+    ));
+    let sessions = super::launch::DaemonSessionBackend::new(
+        seed,
+        restore.clone(),
+        gate.clone(),
+        workflow.clone(),
+    );
 
+    let shared_mcp_service = Arc::new(SharedMcpService::new_following_disk(
+        &app_paths,
+        DISK_FOLLOW_INTERVAL,
+    ));
+    let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone())
+        .following_desktop(&seed.terminal_service);
     let late_services = LateServices {
-        // S8b 只读（`get_workflow_status`）：不装唤醒器、不起驱动器（§8.4.3 第 6 步）。
+        // supervisor 在最终核对租约后启动本任期的工作流驱动器。
         workflow: late(Some(workflow)),
         // 只有派发路径用（S9）。
         bot_names: Late::new(|| None),
         acp_chat: Late::new(|| None),
-        // `send_to_phone` 是 S8b-2。
-        transfer: Late::new(|| None),
-        device_tokens: Late::new(|| None),
+        transfer: late(Some(Arc::new(
+            cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
+        ))),
+        device_tokens: late(Some(Arc::new(
+            cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
+        ))),
         github_cli: late(Some(github_cli)),
         cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
         // 桌面镜像代做（§8.4.4 D2，S8b-2）。
         notify_popup: Late::new(|| None),
         heavy_command_recorder: Late::new(|| None),
         session_index: Late::new(|| None),
-        // `/mcp-hub` 是 S8b-2。
-        mcp_hub: Late::new(|| None),
+        mcp_hub: late(Some(Arc::new(hub))),
         workbench: late(Some(workbench)),
         orchestration_lease: late(Some(lease)),
     };
@@ -347,18 +362,12 @@ fn assemble(
         bridge_token: OrchestratorToken::new(identity.bridge_token),
         started_at: identity.started_at,
         local_terminal_service: seed.terminal_service.clone(),
-        terminal_backend: Arc::new(DaemonSessionBackend::new(seed.terminal_backend.clone())),
-        session_restore_service: Arc::new(SessionRestoreService::new(
-            database.clone(),
-            app_paths.clone(),
-        )),
+        terminal_backend: Arc::new(sessions),
+        session_restore_service: restore,
         provider_service: seed.provider_service.clone(),
         launch_profile_service: seed.launch_profile_service.clone(),
         // 本任期自己的一份，只读、跟随磁盘（K4）。daemon 进程里给终端用的那份不动。
-        shared_mcp_service: Arc::new(SharedMcpService::new_following_disk(
-            &app_paths,
-            DISK_FOLLOW_INTERVAL,
-        )),
+        shared_mcp_service,
         mcp_config_service: Arc::new(McpConfigService::new()),
         project_service: Arc::new(ProjectService::new(Arc::new(ProjectRepository::new(
             database.clone(),
@@ -404,12 +413,12 @@ fn assemble(
         )
         .clone(),
         ui,
-        notifier: Arc::new(DaemonNotifier),
+        notifier: Arc::new(super::notices::DaemonNotifier(seed.control.clone())),
         late_services,
         // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
         // 桌面的快路径，每次调用都过策略表和在途闸门。
         host_surface: HostSurface::new(
-            Arc::new(DaemonSurfacePolicy),
+            Arc::new(DaemonSurfacePolicy { memory_degraded }),
             Arc::new(GateAdmission::new(gate)),
         ),
         ui_tools: Arc::new(super::forwarding::ForwardingDesktopTools(
@@ -419,7 +428,7 @@ fn assemble(
         host: HostExtensions::new(),
         browser_control: Arc::new(UnavailableBrowserControl),
         app_paths,
-        // 只有 launch 往里写（S9）：S8b-1 恒为空。
+        // 只在本任期追踪启动任务，持久状态由数据库记录。
         tasks: Arc::new(Mutex::new(HashMap::new())),
         last_request_times: Arc::new(RestRateLimiter::new()),
         pending_worker_reports: Arc::new(Mutex::new(HashMap::new())),

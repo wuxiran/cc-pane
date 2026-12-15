@@ -199,6 +199,54 @@ impl RunnerRepository {
         })
     }
 
+    /// Commit the set to check on retry before sending a signal. The caller
+    /// must not signal if a concurrent update or a schema change rejected it.
+    pub(crate) fn prepare_stop(
+        &self,
+        instance: &RunnerInstance,
+        pids: &[u32],
+    ) -> Result<bool, String> {
+        let before = instance.metadata.as_ref().map(|m| m.to_string());
+        let mut metadata = instance
+            .metadata
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let map = metadata.as_object_mut().ok_or("invalid runner metadata")?;
+        map.insert("pendingStopPids".to_string(), serde_json::json!(pids));
+        self.db.write(|conn| {
+            conn.execute(
+                "UPDATE runner_instances SET metadata=?1
+                 WHERE id=?2 AND root_pid=?3 AND status='running' AND metadata IS ?4",
+                params![metadata.to_string(), instance.id, instance.root_pid, before],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Only the outstanding request read by the caller may be settled. Never
+    /// overwrite an exit code supplied by a concurrent PTY hook.
+    pub(crate) fn finish_stop(&self, instance: &RunnerInstance, now: &str) -> Result<bool, String> {
+        let before = instance.metadata.as_ref().map(|m| m.to_string());
+        self.db.write_tx(TransactionBehavior::Immediate, |tx| {
+            let n = tx
+                .execute(
+                    "UPDATE runner_instances SET exited_at=?1, status='exited'
+                 WHERE id=?2 AND root_pid=?3 AND status='running' AND metadata IS ?4",
+                    params![now, instance.id, instance.root_pid, before],
+                )
+                .map_err(|e| e.to_string())?;
+            if n == 1 {
+                tx.execute(
+                    "DELETE FROM port_claims WHERE instance_id=?1",
+                    [instance.id.as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(n == 1)
+        })
+    }
+
     pub fn mark_instance_exited(
         &self,
         id: &str,
@@ -321,6 +369,14 @@ impl RunnerRepository {
         claims: &[PortClaim],
     ) -> Result<(), String> {
         self.db.write_tx(TransactionBehavior::Deferred, |tx| {
+            // Do not resurrect a snapshot after concurrent stop reconciliation.
+            let running: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runner_instances WHERE id=?1 AND status='running')",
+                [instance_id], |row| row.get(0)
+            ).map_err(|e| e.to_string())?;
+            if !running {
+                return Ok(());
+            }
             tx.execute(
                 "DELETE FROM port_claims WHERE instance_id = ?1",
                 params![instance_id],

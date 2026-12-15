@@ -30,6 +30,7 @@ impl ForwardingDesktopTools {
         check_forwarded_call(&tool, call.surface).map_err(refused)?;
         let deadline = forward_deadline(&tool, &call.args)
             .ok_or_else(|| refused("no forwarding deadline for this tool".into()))?;
+        let offline = (tool == "trigger_notification").then(|| call.args.clone());
         let request = UiCallRequest {
             tool: tool.clone(),
             surface: match call.surface {
@@ -49,6 +50,22 @@ impl ForwardingDesktopTools {
                 Err(ForwardError::InvalidParams(error.message))
             }
             Err(error) if error.code == codes::DESKTOP_NOT_RUNNING => {
+                // Only a definite no-provider result can be queued. Never replay an
+                // operation whose outcome is unknown after a disconnect.
+                if let Some(args) = offline {
+                    use cc_panes_orchestrator::mcp::params_session::McpTriggerNotificationParams;
+                    use cc_panes_orchestrator::service::{
+                        host_surface::INVALID_PARAMS_PREFIX, io_tools::mcp_trigger_notification,
+                    };
+                    let params: McpTriggerNotificationParams = serde_json::from_value(args)
+                        .map_err(|e| {
+                            ForwardError::InvalidParams(format!("{INVALID_PARAMS_PREFIX}{e}"))
+                        })?;
+                    return Ok(mcp_trigger_notification(
+                        &super::notices::DaemonNotifier(self.0.clone()),
+                        params.into(),
+                    ));
+                }
                 Err(ForwardError::Tool(desktop_not_running_text(&tool)))
             }
             Ok(UiReply::Failed(error)) | Err(error) => {

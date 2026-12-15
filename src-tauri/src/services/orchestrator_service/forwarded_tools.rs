@@ -8,7 +8,7 @@
 //! - **先查后跑**：工具必须在 `DESKTOP_OWNED_TOOLS` 里、且在 `uiCall.surface` 这个工具面上，
 //!   否则回 `UI_TOOL_NOT_FORWARDABLE`（确定没执行）。拒绝的调用连「UI 提供者 `AppState`」都不构造。
 //! - **同一个函数体**：通过的调用交给 [`LocalDesktopTools`]，执行的是本地调用时的同一个函数体
-//!   （17 个桌面函数体 + crate 里 19 个 `#[tool]` 方法）。`Ok` → `uiResult.text`，
+//!   （17 个桌面函数体 + crate 里 22 个 `#[tool]` 方法）。`Ok` → `uiResult.text`，
 //!   `Err` → `uiResult.isError`（正文原样），与本地调用的结果与 `isError` 逐字相同。参数解析
 //!   失败是例外：本地调用时 rmcp 回 JSON-RPC `invalid_params`，这里回 `UI_TOOL_INVALID_PARAMS`
 //!   （正文逐字相同），由转发方还原成同一个协议错误。

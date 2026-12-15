@@ -432,7 +432,12 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let project_repo = Arc::new(ProjectRepository::new(database.clone()));
     let todo_repo = Arc::new(TodoRepository::new(database.clone()));
     let spec_repo = Arc::new(SpecRepository::new(database.clone()));
-    let task_binding_repo = Arc::new(TaskBindingRepository::new(database.clone()));
+    let writer = if args.companion || db_mode == db_open::EffectiveDbMode::Follower {
+        cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir())
+    } else {
+        cc_panes_core::repository::OrchestrationWriter::default()
+    };
+    let task_binding_repo = Arc::new(TaskBindingRepository::with_writer(database.clone(), writer));
     let history_repo = Arc::new(HistoryRepository::new(database.clone()));
     let runner_repo = Arc::new(RunnerRepository::new(database.clone()));
     let usage_stats_repo = Arc::new(UsageStatsRepository::new(database.clone()));

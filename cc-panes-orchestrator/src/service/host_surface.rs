@@ -46,8 +46,22 @@ impl Unavailable {
         }
     }
 
+    /// Storage failure is not a migration phase. The catalog stays available.
+    pub const fn memory_storage() -> Self {
+        Self {
+            code: "MEMORY_STORAGE_UNAVAILABLE",
+            lifted_by: "memory.db",
+        }
+    }
+
     /// MCP 工具的 `isError` 正文。
     pub fn tool_error_text(&self, tool: &str) -> String {
+        if *self == Self::memory_storage() {
+            return serde_json::json!({
+                "code": self.code, "tool": tool, "retryable": false,
+                "message": "Persistent memory storage is unavailable. No changes were saved. Check the memory database path and start a new host term.",
+            }).to_string();
+        }
         serde_json::json!({
             "code": self.code,
             "retryable": false,
@@ -399,9 +413,9 @@ fn mount_or_route(matched: &str) -> &str {
 
 // ============ UiToolHost（规格名 DesktopToolHost） ============
 
-/// 「桌面执行」工具（§8.4.2 的 D，36 个）：(b) 24 个 + (c1) 12 个。daemon 宿主把它们
+/// 「桌面执行」工具（§8.4.2 的 D，39 个）：(b) 24 个 + (c1) 12 个。daemon 宿主把它们
 /// 经握手转发给桌面；桌面执行转发来的调用时只认这个集合。
-pub const DESKTOP_OWNED_TOOLS: [&str; 36] = [
+pub const DESKTOP_OWNED_TOOLS: [&str; 39] = [
     // (b) 内置浏览器
     "open_browser_tab",
     "browser_navigate",
@@ -439,6 +453,9 @@ pub const DESKTOP_OWNED_TOOLS: [&str; 36] = [
     "update_bot",
     "get_bot",
     // (c1) C4 共享 MCP 进程
+    "set_cli_launcher_override",
+    "clear_cli_launcher_override",
+    "import_shared_mcp_from_claude",
     "get_shared_mcp_status",
     "upsert_shared_mcp_server",
     "remove_shared_mcp_server",
@@ -481,6 +498,9 @@ pub fn is_desktop_owned(name: &str) -> bool {
             | "create_bot"
             | "update_bot"
             | "get_bot"
+            | "set_cli_launcher_override"
+            | "clear_cli_launcher_override"
+            | "import_shared_mcp_from_claude"
             | "get_shared_mcp_status"
             | "upsert_shared_mcp_server"
             | "remove_shared_mcp_server"
@@ -491,7 +511,7 @@ pub fn is_desktop_owned(name: &str) -> bool {
 }
 
 /// D 里函数体只在桌面进程有的 17 个（Bot 3、Mesh 2、浏览器 12）：crate 里只有声明，
-/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 19 个的函数体在
+/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 22 个的函数体在
 /// crate 里，经 `OrchestratorUi` 等端口；daemon 上由策略 [`ToolDisposition::ForwardToDesktop`]
 /// 整体转发。
 pub const DESKTOP_HOSTED_TOOLS: [&str; 17] = [
@@ -535,7 +555,7 @@ const fn secs(value: u64) -> std::time::Duration {
 }
 
 /// D 里每个工具的转发期限。守卫测试：键集合与 [`DESKTOP_OWNED_TOOLS`] 逐一相等。
-pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 36] = [
+pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 39] = [
     // 浏览器：CDP 10 s + 前端宽限 1.5 s + 2 s，取整
     ("open_browser_tab", ForwardDeadline::Fixed(secs(14))),
     ("browser_navigate", ForwardDeadline::Fixed(secs(14))),
@@ -581,6 +601,18 @@ pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 36] = [
     ("create_bot", ForwardDeadline::Fixed(secs(10))),
     ("update_bot", ForwardDeadline::Fixed(secs(10))),
     ("get_bot", ForwardDeadline::Fixed(secs(10))),
+    (
+        "import_shared_mcp_from_claude",
+        ForwardDeadline::Fixed(secs(60)),
+    ),
+    (
+        "set_cli_launcher_override",
+        ForwardDeadline::Fixed(secs(10)),
+    ),
+    (
+        "clear_cli_launcher_override",
+        ForwardDeadline::Fixed(secs(10)),
+    ),
     ("get_shared_mcp_status", ForwardDeadline::Fixed(secs(60))),
     ("upsert_shared_mcp_server", ForwardDeadline::Fixed(secs(60))),
     ("remove_shared_mcp_server", ForwardDeadline::Fixed(secs(60))),
@@ -783,10 +815,10 @@ pub fn check_forwarded_call(tool: &str, surface: McpSurface) -> std::result::Res
     Ok(())
 }
 
-/// D 里函数体在本 crate 的 19 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
+/// D 里函数体在本 crate 的 22 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
 /// 路由里执行；转发来的调用经 [`McpToolHandler::run_crate_bodied_desktop_tool`] 按名执行
 /// **同一个方法**。守卫测试：与 `DESKTOP_HOSTED_TOOLS` 不相交、并集恰好是 D。
-pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 19] = [
+pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 22] = [
     "open_folder",
     "open_file",
     "close_file",
@@ -800,6 +832,9 @@ pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 19] = [
     "ccchan_say",
     "gh_pr_merge",
     "trigger_notification",
+    "set_cli_launcher_override",
+    "clear_cli_launcher_override",
+    "import_shared_mcp_from_claude",
     "get_shared_mcp_status",
     "upsert_shared_mcp_server",
     "remove_shared_mcp_server",
@@ -836,8 +871,8 @@ impl McpToolHandler {
     }
 
     /// 按名执行 [`CRATE_BODIED_DESKTOP_TOOLS`] 里的一个：调的就是 `#[tool]` 方法本身，
-    /// 结果与本地经路由调用逐字相同（这 19 个都回 `String`，即都不是 `isError`）；调用方
-    /// 身份取 `call.caller_launch_id`。不是这 19 个时回 `None`。
+    /// 结果与本地经路由调用逐字相同（这 22 个都回 `String`，即都不是 `isError`）；调用方
+    /// 身份取 `call.caller_launch_id`。不是这 22 个时回 `None`。
     pub async fn run_crate_bodied_desktop_tool(&self, call: UiToolCall) -> Option<UiToolOutcome> {
         if !CRATE_BODIED_DESKTOP_TOOLS.contains(&call.tool.as_str()) {
             return None;
@@ -875,7 +910,17 @@ impl McpToolHandler {
             "gh_pr_merge" => self.gh_pr_merge(forwarded_params(args)?).await,
             // C2 通知（1）
             "trigger_notification" => self.trigger_notification(forwarded_params(args)?).await,
-            // C4 共享 MCP（6）
+            // 配置写入跟随桌面持有的设置实例，避免旧缓存覆盖同一文件。
+            "set_cli_launcher_override" => {
+                self.set_cli_launcher_override(forwarded_params(args)?)
+                    .await
+            }
+            "clear_cli_launcher_override" => {
+                self.clear_cli_launcher_override(forwarded_params(args)?)
+                    .await
+            }
+            // C4 共享 MCP
+            "import_shared_mcp_from_claude" => self.import_shared_mcp_from_claude().await,
             "get_shared_mcp_status" => self.get_shared_mcp_status().await,
             "upsert_shared_mcp_server" => {
                 self.upsert_shared_mcp_server(forwarded_params(args)?).await

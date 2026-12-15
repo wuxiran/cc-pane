@@ -437,6 +437,8 @@ pub struct WorkflowService {
     repo: Arc<WorkflowRepository>,
     waker: parking_lot::RwLock<Option<Waker>>,
     lease: parking_lot::RwLock<Option<WorkflowLease>>,
+    /// A route B daemon must pause the driver while any desktop lacks lease support.
+    drive_guard: parking_lot::RwLock<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     /// Wakes the driver for an immediate pass (S8b-4: the lease was just acquired).
     kick: Arc<tokio::sync::Notify>,
     /// Test seam: runs once right before the next progress save (a concurrent writer).
@@ -445,11 +447,16 @@ pub struct WorkflowService {
 }
 
 impl WorkflowService {
+    pub fn writer(&self) -> &crate::repository::OrchestrationWriter {
+        &self.repo.writer
+    }
+
     pub fn new(repo: Arc<WorkflowRepository>) -> Self {
         Self {
             repo,
             waker: parking_lot::RwLock::new(None),
             lease: parking_lot::RwLock::new(None),
+            drive_guard: parking_lot::RwLock::new(None),
             kick: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
             before_save: parking_lot::Mutex::new(None),
@@ -575,9 +582,21 @@ impl WorkflowService {
             .map_err(AppError::from)
     }
 
-    /// Whether the driver may recover and dispatch now: always without enforcement;
-    /// with it, only while this process holds the lease (cached fence).
+    /// Install a host-specific readiness check before starting the driver.
+    pub fn set_drive_guard(&self, check: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.drive_guard.write() = Some(check);
+    }
+
+    /// In addition to the cached fence, a daemon checks its live desktop membership.
     pub fn may_drive(&self) -> bool {
+        if self
+            .drive_guard
+            .read()
+            .as_ref()
+            .is_some_and(|check| !check())
+        {
+            return false;
+        }
         match self.enforced_lease() {
             None => true,
             Some(lease) => lease.service.fence().is_some(),
