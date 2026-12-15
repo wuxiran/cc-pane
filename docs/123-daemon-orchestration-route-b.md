@@ -3082,6 +3082,27 @@ S11 的 HTTP 与 WebSocket 转发见文末记录。设置页按当前活动宿�
 
 按 [隔离验收清单](route-b-acceptance.md) 执行 S13。无桌面工作流测试使用临时 HOME、真实本地 PTY 和模拟 CLI，不调用真实模型。macOS 钥匙串弹窗归属、原生 Windows、WSL 和历史版本组合需要相应环境独立验证。按 Q11，默认值切换留到灰度验收通过后的下一个版本。S14 已按增补范围实施。实际启用方式、交接条件和隔离测试见[后台服务与设备接管](route-b-acceptance.md#后台服务与设备接管)。
 
+### 8.6 合入后独立审查（#274–#281 → #282–#285）
+
+#274–#281 合入后，由另一组 reviewer 逐个 PR 独立审查。dev `be893735` 上六套 Rust 测试和前端测试全过（`macos_privacy::spawned_child_inherits_our_responsibility` 在本机启动方式下必挂，CI 通过），找到的都是测试未覆盖的逻辑问题。修复四个 PR，均经 Codex 复审到 MERGEABLE：
+
+- **#284 交接**：正常交接时，已接纳的工作流启动被 `create_session` 第二次 `gate.enter()` 拒绝，任务判失败、整条工作流失败。现在已接纳的工作用 `enter_admitted()`，交接拒绝变成干净的 `[LAUNCH_FENCED]`，留给恢复重派。daemon 启动即建退出队列（上限 1024、单 drain、逐条退避）。桌面转发工具在闸门关闭后拒绝、计入排空（`message_contact` 拒绝但不计入）。
+- **#283 daemon**：`shutdown_if_idle` 计入 ACP、bot、自动化、出站 mesh 跟踪（`HostedWork` 准入票据，与 stopping 同锁）。重负载账本写入在事务内校验租约。共享 MCP 在 daemon 失联时回退本地所有权。远程端点解析放在分离线程上，按 peer 单飞、20 秒超时，跟踪有 65 分钟硬上限。
+- **#285 设置**：`update_settings` 从磁盘保留 `orchestrator.background`、宿主模式和 daemon 开关，旧快照不能恢复已撤销授权。config.toml 缺失时受保护字段取默认值。登录自启动错误码透传到前端。ACP 路由的宿主模式在启动时定格。
+- **#282 Web**：无桌面 Web 改为显式授权 `orchestrator.background.web`（默认关），通过 `web_companion_v2` 协商；对只认 v1 的旧 daemon 不委托，请它停掉自己的 Web。残留或失效的 manifest 不再传给子进程。归属不明时按 `web-companion.lock` 判断能否本地启停。
+
+**留给后续**：
+
+- 出站 mesh 解析线程只按 peer 有界：follower 连接或凭证库长期卡住，同时又频繁增删、重新配对设备时，线程会累积。
+- mesh 状态轮询仍同步读 `devices.json`；`fetch_peer_group` 可达路径仍同步读 record（均为既有问题）。
+- 「已回执仍在跟踪」的 mesh 测试依赖 1.2 秒首轮询时机；peer detach 测试用 200ms sleep，不是严格屏障。
+- 首次共享 MCP 归属选择仍在 setup 路径上同步执行（daemon 卡住时最多拖 2 秒）。
+- 桌面只有一次持有写入者任期的机会：任期因续约失败结束后，旧 fence 留在一次性槽里，直到重启（#277 审查）。
+- Windows 卸载只按 `binaries\cc-panes-daemon.exe` 匹配，换代留下的 `.old` daemon 卸载后仍在运行。
+- 新旧版本混跑时，旧写入方不加 `device_tokens.json.write-lock`，会丢掉 `paired` 字段（失败方向是关闭）。
+- 空间侧栏只显示 `workspaceName` 匹配可见工作空间、且在最近 50 条启动历史里的远程会话，与设备页不一致（#278）。
+- `cargo clippy --workspace --all-targets -D warnings` 在 dev 上已有约 70 条存量 lint（测试代码、cc-cli-adapters、cc-wechat-mcp、cc-panes-ctl 等）；CI 只跑不带 `--all-targets` 的版本。
+
 ## 9. 已拍板的问题
 
 > 2026-12-14：用户确认 Q1–Q11 全部采用下表「推荐答案」。Q3 仍以 macOS 实测为前提，实测出现记在 daemon/CLI 名下的钥匙串弹窗就按表中方案 fail-closed。本文的 Codex 审阅意见将以后续 PR 修订。
