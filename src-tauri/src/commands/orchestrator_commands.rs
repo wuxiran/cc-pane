@@ -53,35 +53,64 @@ pub async fn get_orchestrator_status(
     if !status.coordinated {
         return Ok(status);
     }
-    if status.status.port.is_some() {
-        status.host = Some("desktop");
-        return Ok(status);
-    }
+    let (pid, started_at) = orchestrator.manifest_identity();
     let client = backend.daemon_client();
     let dir = app_paths.data_dir().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some((port, _)) = orchestrator_manifest::read_active_endpoint(&dir) {
-            if cc_panes_core::services::terminal_service::local_orchestrator_endpoint_reachable(
+        // An obsolete ready event is not proof that this desktop still owns the port.
+        if status.status.port.is_some() {
+            status.status = OrchestratorStatus::default();
+        }
+        let file = dir.join(orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE);
+        let Some(raw) = std::fs::read_to_string(&file).ok() else {
+            return status;
+        };
+        let Some((port, _)) = orchestrator_manifest::parse_endpoint(&raw) else {
+            return status;
+        };
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return status;
+        };
+        if manifest["lifecycle"] == "stopped"
+            || !cc_panes_core::services::terminal_service::local_orchestrator_endpoint_reachable(
                 port, &dir,
-            ) {
-                let detail = client
-                    .and_then(|client| {
-                        client
-                            .with_timeout(std::time::Duration::from_secs(1))
-                            .status()
-                            .ok()
-                    })
-                    .and_then(|s| s.orchestrator)
-                    .filter(|d| d.host && d.port == Some(port) && d.phase == "hosting");
-                status.host = Some(if detail.is_some() { "daemon" } else { "peer" });
-                status.epoch = detail.and_then(|d| d.lease_epoch);
-                status.status = OrchestratorStatus {
-                    lifecycle: OrchestratorLifecycle::Ready,
-                    port: Some(port),
-                    ..Default::default()
+            )
+        {
+            return status;
+        }
+        let local = manifest["pid"] == pid && manifest["startedAt"] == started_at;
+        if local {
+            status.host = Some("desktop");
+        } else {
+            let remote = client.and_then(|client| {
+                client
+                    .with_timeout(std::time::Duration::from_secs(1))
+                    .status()
+                    .ok()
+            });
+            if let Some(daemon) = remote.filter(|s| manifest["pid"] == s.pid) {
+                let Some(detail) = daemon
+                    .orchestrator
+                    .filter(|h| h.host && h.phase == "hosting" && h.port == Some(port))
+                else {
+                    return status;
                 };
+                status.epoch = detail.lease_epoch;
+                status.host = Some("daemon");
+            } else {
+                status.host = Some("peer");
             }
         }
+        if std::fs::read_to_string(file).ok().as_ref() != Some(&raw) {
+            status.host = None;
+            status.epoch = None;
+            return status;
+        }
+        status.status = OrchestratorStatus {
+            lifecycle: OrchestratorLifecycle::Ready,
+            port: Some(port),
+            ..Default::default()
+        };
         status
     })
     .await
