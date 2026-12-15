@@ -1,8 +1,7 @@
 //! daemon 侧的路线 B control 协议 v1（docs/123 §4）：UI 提供者注册、launch outbox、
 //! `GET /api/orchestrator/snapshot`。
 //!
-//! S7 只搭协议与骨架：daemon 还不是宿主（S8），所以快照里的宿主状态恒为「无」、
-//! 工作流列表为空；outbox 有完整的增删语义，等 S9 的 daemon `announce_launch` 往里放。
+//! 工作流快照读本任期的 follower，launch outbox 与 daemon 进程同寿。
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -11,8 +10,10 @@ use cc_panes_api::control::{
     capabilities, ControlUplink, OrchestratorHostState, OrchestratorSnapshot, PendingLaunch,
     CONTROL_PROTOCOL_VERSION,
 };
+use cc_panes_core::services::WorkflowService;
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
+use std::sync::Weak;
 use tracing::{debug, warn};
 
 use crate::orchestrator_host::link::HostLink;
@@ -66,6 +67,13 @@ impl LaunchOutbox {
         before != entries.len()
     }
 
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries
+            .lock()
+            .iter()
+            .any(|launch| launch.session_id == id)
+    }
+
     pub fn list(&self) -> Vec<PendingLaunch> {
         self.entries.lock().clone()
     }
@@ -80,6 +88,7 @@ pub struct OrchestratorControl {
     host: RwLock<OrchestratorHostState>,
     /// 与宿主 supervisor 共享：桌面连接分类、交接请求、状态细节（S8）。
     host_link: HostLink,
+    workflows: RwLock<Weak<WorkflowService>>,
 }
 
 impl Default for OrchestratorControl {
@@ -97,6 +106,7 @@ impl OrchestratorControl {
             exit_writer: RwLock::default(),
             host: RwLock::new(OrchestratorHostState::vacant()),
             host_link: HostLink::default(),
+            workflows: RwLock::default(),
         }
     }
 
@@ -108,7 +118,6 @@ impl OrchestratorControl {
         &self.providers
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn outbox(&self) -> &LaunchOutbox {
         &self.outbox
     }
@@ -129,12 +138,31 @@ impl OrchestratorControl {
         *self.host.write() = host;
     }
 
+    #[cfg(test)]
+    pub fn workflows(&self) -> std::sync::Arc<WorkflowService> {
+        self.workflows.read().upgrade().expect("active term driver")
+    }
+
+    pub fn set_workflows(&self, workflows: Weak<WorkflowService>) {
+        *self.workflows.write() = workflows;
+    }
+
     pub fn snapshot(&self) -> OrchestratorSnapshot {
         OrchestratorSnapshot {
             protocol: CONTROL_PROTOCOL_VERSION,
             host: self.host_state(),
-            // S8：宿主从 follower DB 读活跃工作流 {id, updatedAt}。
-            workflows: Vec::new(),
+            workflows: self
+                .workflows
+                .read()
+                .upgrade()
+                .and_then(|service| service.list(true, 1000).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|workflow| cc_panes_api::control::WorkflowStamp {
+                    id: workflow.id,
+                    updated_at: workflow.updated_at,
+                })
+                .collect(),
             pending_launches: self.outbox.list(),
             pending_notifications: self.notices.snapshot(),
         }
@@ -171,6 +199,7 @@ impl OrchestratorControl {
                     conn.conn_id,
                     hello.orchestrator_protocol,
                     hello.has_capability(capabilities::HOST_COORDINATION_V1),
+                    hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
                 );
                 if self
                     .providers
@@ -209,10 +238,38 @@ impl OrchestratorControl {
             .connection_opened(conn.conn_id, conn.is_desktop);
     }
 
+    /// Primary can change without a new hello on the promoted connection.
+    /// Re-use the directed queue so a secondary never opens these tabs.
+    pub fn replay_pending_launches(&self) {
+        if self.providers.primary_instance().is_none() {
+            return;
+        }
+        for launch in self.outbox.list() {
+            let mut payload = launch.payload;
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("replayed".into(), true.into());
+            }
+            if !self.providers.send_to_primary(
+                &cc_panes_api::control::ControlDownlink::OrchestratorEvent(
+                    cc_panes_api::control::OrchestratorEvent {
+                        event: cc_panes_orchestrator::service::ports::events::LAUNCH_TASK.into(),
+                        payload,
+                    },
+                ),
+            ) {
+                break;
+            }
+        }
+    }
+
     /// 连接结束。
     pub fn connection_closed(&self, conn: &ControlConnection) {
+        let primary = self.providers.is_primary(conn.conn_id);
         self.providers.unregister(conn.conn_id);
         self.host_link.connection_closed(conn.conn_id);
+        if primary {
+            self.replay_pending_launches();
+        }
     }
 }
 
@@ -222,7 +279,23 @@ pub async fn get_snapshot(
     headers: HeaderMap,
 ) -> Result<Json<OrchestratorSnapshot>, (StatusCode, Json<Value>)> {
     authorize(&headers, config.token())?;
-    Ok(Json(config.orchestrator().snapshot()))
+    let instance = crate::server::caller_instance(&headers);
+    let control = config.orchestrator().clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        let mut snapshot = control.snapshot();
+        if instance.is_some() && instance != control.providers().primary_instance() {
+            snapshot.pending_launches.clear();
+        }
+        snapshot
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error":"snapshot unavailable"})),
+        )
+    })?;
+    Ok(Json(snapshot))
 }
 
 #[cfg(test)]

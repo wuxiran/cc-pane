@@ -1,8 +1,7 @@
 //! daemon 宿主的工具面策略与进门（docs/123 §8.4.1–8.4.2，S8b-1）。
 //!
 //! - [`DaemonSurfacePolicy`]：每个 MCP 工具、每条 REST 路由 / 挂载点在 daemon 上怎么处理。
-//!   本地执行只读与写入工具，启动类
-//!   回同码（`liftedBy: "S9"`），桌面执行的 39 个（集合 D）由 `UiToolHost` 经 control 通道
+//!   只读与启动工具使用本任期的服务；桌面执行的 39 个（集合 D）由 `UiToolHost` 经 control 通道
 //!   转发给主桌面。**没列出的名字一律拒绝**（`liftedBy:
 //!   "unclassified"`）：新工具 / 新路由在 daemon 上默认不开放，`policy_tests` 逼作者分类。
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，
@@ -136,7 +135,7 @@ pub const S8B2_TOOLS: [&str; 45] = [
     "send_to_phone",
 ];
 
-/// (c2) 启动类：不管桌面在不在都 `NOT_YET_IN_DAEMON_HOST`，S9 解除（§8.4.2）。
+/// S9 启动类在本任期通过共享启动管线执行。
 pub const LAUNCH_FAMILY_TOOLS: [&str; 9] = [
     "dispatch_task",
     "retry_task",
@@ -150,7 +149,7 @@ pub const LAUNCH_FAMILY_TOOLS: [&str; 9] = [
 ];
 
 /// 交给 REST handler 的路由。ccchan 在鉴权、限流、参数归一化后经 UI 工具端口转发。
-pub const LOCAL_ROUTES: [&str; 21] = [
+pub const LOCAL_ROUTES: [&str; 23] = [
     "/api/notifications/trigger",
     "/api/write-to-session",
     "/api/submit-to-session",
@@ -163,6 +162,8 @@ pub const LOCAL_ROUTES: [&str; 21] = [
     "/api/plan/archive",
     "/api/hook-event",
     "/api/internal/orchestration-write",
+    "/api/launch-task",
+    "/api/retry-dispatched-task",
     "/api/ccchan/say",
     "/api/health",
     "/api/projects",
@@ -178,10 +179,7 @@ pub const LOCAL_ROUTES: [&str; 21] = [
 pub const LOCAL_MOUNTS: [&str; 3] = ["/mcp", "/mcp-full", "/mcp-hub"];
 
 /// 「尚未开放」的 REST 路由与挂载点，及解除它们的分片。
-pub const NOT_YET_ROUTES: [(&str, &str); 7] = [
-    // 启动类（S9）
-    ("/api/launch-task", "S9"),
-    ("/api/retry-dispatched-task", "S9"),
+pub const NOT_YET_ROUTES: [(&str, &str); 5] = [
     // 桥子路由与重负载门禁（S11）。门禁的透传替身在 src-tauri，daemon 链接不到，见 §8.4d。
     ("/api/heavy-jobs", "S11"),
     ("/acp", "S11"),
@@ -227,12 +225,10 @@ pub struct DaemonSurfacePolicy;
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
     fn for_tool(&self, name: &str) -> ToolDisposition {
-        if S8B1_READ_TOOLS.contains(&name) {
+        if S8B1_READ_TOOLS.contains(&name) || LAUNCH_FAMILY_TOOLS.contains(&name) {
             ToolDisposition::Local
         } else if DESKTOP_OWNED_TOOLS.contains(&name) {
             ToolDisposition::ForwardToDesktop
-        } else if LAUNCH_FAMILY_TOOLS.contains(&name) {
-            ToolDisposition::Unavailable(Unavailable::not_yet("S9"))
         } else if S8B2_TOOLS.contains(&name) {
             ToolDisposition::Local
         } else {

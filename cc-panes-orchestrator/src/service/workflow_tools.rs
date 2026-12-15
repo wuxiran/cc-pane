@@ -451,8 +451,7 @@ pub fn spawn_workflow_driver(
             }
         }));
     let driver = desktop_workflow_driver(&state, service);
-    // The desktop is the only driver on its database: single-instance guard,
-    // one orchestrator loop, receipts persisted before sessions start.
+    // A hosting term derives the effective startup mode from its lease grant.
     Some(tokio::spawn(run_driver(
         driver,
         rx,
@@ -491,6 +490,14 @@ struct DurableWorkflowDispatcher {
 impl WorkflowDispatcher for DurableWorkflowDispatcher {
     fn dispatch<'a>(&'a self, job: &'a DispatchJob) -> DispatchFuture<'a> {
         Box::pin(async move {
+            // Driver dispatch does not enter through HTTP or MCP. Hold the term's
+            // admission through the entire dispatch, including receipt and announcement.
+            let _admission = self
+                .state
+                .host_surface
+                .admission()
+                .enter(super::host_surface::AdmissionKind::Write)
+                .ok_or_else(|| "ORCHESTRATOR_HANDOVER".to_string())?;
             let mut launch = launch_params_for(job)?;
             launch.binding_metadata = Some(self.workflows.receipt_metadata(job));
             launch.launch_fence = self.workflows.launch_fence(job);

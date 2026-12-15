@@ -30,7 +30,6 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::policy::LAUNCH_FAMILY_TOOLS;
 use super::supervisor::{HostPhase, Release, TermEnding};
 use super::supervisor_tests::{
     port_is_free, spawn, spawn_with, steal, stop, test_timings, until, wait_hosting, Env,
@@ -40,6 +39,8 @@ use super::*;
 
 #[path = "forwarding_tests.rs"]
 mod forwarding_tests;
+#[path = "launch_tests.rs"]
+mod launch_tests;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -88,12 +89,27 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         external_skill_registry.clone(),
     ));
     let events = Arc::new(RecordingEvents::default());
+    terminal_service.set_emitter(events.clone());
+    terminal_service.set_launch_profile_service(launch_profile_service.clone());
+    let terminal_backend = Arc::new(InProcessTerminalBackend::new(terminal_service.clone()));
+    let daemon = crate::server::DaemonConfig::new(
+        "test-token".into(),
+        "127.0.0.1:0".parse().unwrap(),
+        terminal_backend.clone(),
+        ssh_credentials.clone(),
+        Arc::new(crate::ws_emitter::WsEmitter::new()),
+        data_dir.to_string_lossy().into_owned(),
+    );
+    terminal_service.set_notifier(Arc::new(
+        crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
+    ));
     let seed = Arc::new(HostSeed {
-        control: Default::default(),
+        control: daemon.orchestrator().clone(),
+        daemon,
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
         app_paths,
         settings,
-        terminal_backend: Arc::new(InProcessTerminalBackend::new(terminal_service.clone())),
+        terminal_backend,
         terminal_service,
         provider_service,
         launch_profile_service,
@@ -406,10 +422,6 @@ async fn read_only_tools_answer_from_the_follower() {
     stop(running).await;
 }
 
-fn not_yet_text(tool: &str, lifted_by: &'static str) -> String {
-    Unavailable::not_yet(lifted_by).tool_error_text(tool)
-}
-
 #[tokio::test]
 async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
     let env = Env::new();
@@ -485,28 +497,15 @@ async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
     stop(running).await;
 }
 
-/// 启动类：9 个工具 + 3 条 REST + 4 个桥挂载点（+ 门禁），§8.4.6 第 1 片。
+/// 尚未迁移的桥挂载点等保留原有的拒绝语义。
 #[tokio::test]
-async fn launch_family_is_not_yet_in_daemon_host() {
+async fn unavailable_routes_in_daemon_host() {
     let env = Env::new();
     let (running, port, token) = host(&env).await;
-    let mcp = Mcp::open(port, "/mcp-full", &token).await;
-    for tool in LAUNCH_FAMILY_TOOLS {
-        let (is_error, text) = mcp.call(tool, json!({})).await;
-        assert!(is_error, "{tool}");
-        assert_eq!(text, not_yet_text(tool, "S9"), "{tool}");
-    }
-    let core = Mcp::open(port, "/mcp", &token).await;
-    let (is_error, text) = core.call("dispatch_task", json!({})).await;
-    assert!(is_error);
-    assert_eq!(text, not_yet_text("dispatch_task", "S9"));
-
     let bearer = format!("Bearer {token}");
     // 挂载点下的请求，正文里的 `path` 是请求路径（middleware 拿不到挂载点的 `MatchedPath`），
     // 分类按挂载前缀。
     for (method, path, lifted_by) in [
-        ("POST", "/api/launch-task", "S9"),
-        ("POST", "/api/retry-dispatched-task", "S9"),
         ("GET", "/acp/anything", "S11"),
         ("POST", "/mesh/contacts", "S11"),
         ("GET", "/automations/list", "S11"),

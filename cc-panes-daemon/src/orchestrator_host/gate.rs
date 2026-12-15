@@ -1,8 +1,7 @@
 //! 在途工作的闸门（docs/123 §3.3 第 2–3 步）：交接 / 关停时先「停止接新的」，再
 //! 「排空在途的」，之后才关监听、退役 manifest、释放租约。
 //!
-//! S8a 的宿主还没有启动管线（工具都返回 `NOT_YET_IN_DAEMON_HOST`），在途的只有编排监听上
-//! 正在处理的请求；S9 的 daemon 启动管线在建会话期间同样持一个 [`InflightGuard`]。
+//! HTTP 请求、工作流派发和阻塞的建会话阶段都持有 [`InflightGuard`]。
 //! 计数放在 `watch` 里：排空方 `wait_for(inflight == 0)`，不会丢唤醒。
 
 use std::sync::Arc;
@@ -52,6 +51,10 @@ impl InflightGate {
     /// 停止接新的工作；已经在途的不受影响。
     pub fn close(&self) {
         self.state.send_modify(|state| state.open = false);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state.borrow().open
     }
 
     pub fn inflight(&self) -> usize {

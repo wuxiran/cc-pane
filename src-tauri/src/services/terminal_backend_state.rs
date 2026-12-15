@@ -1,15 +1,14 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::models::{AuthMethod, CliTool, CreateSessionRequest};
+use crate::models::{AuthMethod, CreateSessionRequest};
 use crate::services::{
     DaemonTerminalBackend, InProcessTerminalBackend, LaunchProfileService, ProviderService,
     SettingsService, SshMachineService, TerminalBackend, TerminalDaemonClient,
     TerminalDaemonControlLink, TerminalDaemonLifecycle, TerminalService, WorkspaceService,
 };
 use crate::utils::{AppError, AppPaths, AppResult};
-use cc_panes_core::services::claude_trust_service::{self, TrustWriteOutcome};
+use cc_panes_core::services::claude_trust_service::trust_registered_claude_directories;
 use cc_panes_core::services::remote_terminal::{RemoteSessionRouter, RoutingTerminalBackend};
 pub use cc_panes_core::services::session_launch::{CreatedTerminalSession, TerminalBackendKind};
 use tauri::Manager;
@@ -230,7 +229,12 @@ impl TerminalBackendState {
         if self.kind() == TerminalBackendKind::Daemon {
             pin_effective_yolo_from_app(app_handle, &mut request);
         }
-        trust_registered_claude_directories(app_handle, &request);
+        trust_registered_claude_directories(
+            &app_handle.state::<Arc<SettingsService>>(),
+            &app_handle.state::<Arc<WorkspaceService>>(),
+            &app_handle.state::<Arc<ProviderService>>(),
+            &request,
+        );
         let ssh_password = load_ssh_connection_password(app_handle, &request)?;
         // 供应商密钥和 SSH 密码走同一条路：主程序读钥匙串，推给 daemon 的内存。
         let provider_secrets = if self.kind() == TerminalBackendKind::Daemon {
@@ -357,94 +361,6 @@ impl TerminalBackendState {
             .unwrap_or_else(|error| error.into_inner())
             .daemon_client
             .clone()
-    }
-}
-
-/// 只处理本地 Claude 会话；任何失败都不影响启动，最坏情况是 CLI 照常弹一次确认。
-fn trust_registered_claude_directories(
-    app_handle: &tauri::AppHandle,
-    request: &CreateSessionRequest,
-) {
-    let is_claude = request.launch_claude || matches!(request.cli_tool, CliTool::Claude);
-    if !is_claude || request.ssh.is_some() || request.wsl.is_some() {
-        return;
-    }
-    let settings = app_handle.state::<Arc<SettingsService>>().get_settings();
-    if !settings.terminal.auto_trust_registered_projects {
-        return;
-    }
-    let Some(home) = dirs::home_dir() else {
-        return;
-    };
-    let workspaces = match app_handle
-        .state::<Arc<WorkspaceService>>()
-        .list_workspaces()
-    {
-        Ok(workspaces) => workspaces,
-        Err(error) => {
-            warn!(error = %error, "Skipping Claude auto-trust: cannot list workspaces");
-            return;
-        }
-    };
-    let registered: Vec<PathBuf> = workspaces
-        .iter()
-        .flat_map(|workspace| {
-            let projects = workspace
-                .projects
-                .iter()
-                .map(|project| PathBuf::from(&project.path));
-            projects.chain(workspace.path.iter().map(PathBuf::from))
-        })
-        .collect();
-
-    let keys: Vec<String> = [
-        request.launch_cwd.as_deref(),
-        request.workspace_path.as_deref(),
-        Some(request.project_path.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(Path::new)
-    .filter(|path| claude_trust_service::is_registered(path, &registered))
-    .flat_map(claude_trust_service::trust_keys_for)
-    .collect();
-    if keys.is_empty() {
-        return;
-    }
-
-    let mut config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .into_iter()
-        .collect();
-    let providers = app_handle.state::<Arc<ProviderService>>();
-    let provider = request
-        .provider_id
-        .as_deref()
-        .and_then(|id| providers.get_provider(id))
-        .or_else(|| providers.get_default_provider_for_cli("claude"));
-    // 这条供应商下所有 Claude 登录账号的目录（各自有一份 .claude.json）。
-    config_dirs.extend(provider.into_iter().flat_map(|provider| {
-        provider
-            .accounts
-            .iter()
-            .filter(|account| account.cli_tool.as_deref() == Some("claude"))
-            .filter_map(|account| account.login_dir().map(PathBuf::from))
-            .collect::<Vec<_>>()
-    }));
-
-    for file in claude_trust_service::existing_config_files(&home, &config_dirs) {
-        match claude_trust_service::ensure_trusted(&file, &keys) {
-            Ok(TrustWriteOutcome::Written) => {
-                info!(config = %file.display(), "Recorded Claude directory trust");
-            }
-            Ok(TrustWriteOutcome::AlreadyTrusted) => {}
-            Ok(TrustWriteOutcome::LockBusy) => {
-                warn!(config = %file.display(), "Skipped Claude auto-trust: config is locked");
-            }
-            Err(error) => {
-                warn!(config = %file.display(), error = %error, "Skipped Claude auto-trust");
-            }
-        }
     }
 }
 

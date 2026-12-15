@@ -122,6 +122,11 @@ pub trait OrchestratorUi: Send + Sync {
         true
     }
 
+    /// 不在桌面上直接落位时，标签是否仍在等待桌面接管。
+    fn launch_pending(&self, _session_id: &str) -> bool {
+        false
+    }
+
     /// 新会话已建好，通知前端开标签（`orchestrator-launch-task`）。
     fn announce_launch(&self, event: &OrchestratorLaunchEvent) -> std::result::Result<(), String> {
         self.emit_json(

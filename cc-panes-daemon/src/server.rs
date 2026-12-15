@@ -1,3 +1,5 @@
+mod host_launch;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
@@ -1450,7 +1452,7 @@ async fn resize_session(
 }
 
 /// 读取调用方声明的实例身份。缺失即匿名（旧版客户端）。
-fn caller_instance(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn caller_instance(headers: &HeaderMap) -> Option<String> {
     headers
         .get(INSTANCE_HEADER)
         .and_then(|value| value.to_str().ok())

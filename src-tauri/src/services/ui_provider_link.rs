@@ -104,8 +104,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
     }
 }
 
-/// 前端建好标签后回执（§6.3）。前端接线随 S9。
-#[allow(dead_code)]
+/// 前端建好标签后回执（§6.3）。
 pub(crate) fn launch_ack_message(session_id: &str, tab_id: Option<&str>) -> String {
     ControlUplink::LaunchAck(LaunchAck {
         session_id: session_id.to_string(),
@@ -351,6 +350,14 @@ impl UiProviderSession {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn awaiting_go_count(&self) -> usize {
         self.calls.lock().awaiting.len()
+    }
+
+    /// Setup can connect before the WebView registers its launch listener.
+    pub(crate) fn replay_after_mount(&self) -> Option<ProviderAction> {
+        self.welcome
+            .as_ref()
+            .filter(|welcome| welcome.accepted)
+            .map(|_| ProviderAction::PullSnapshot(self.snapshots.issue()))
     }
 
     pub(crate) fn handle(&mut self, message: ControlDownlink) -> Vec<ProviderAction> {

@@ -30,6 +30,17 @@ pub fn get_orchestrator_token(
     Ok(orchestrator.token().to_string())
 }
 
+/// 无 sessionId 表示前端监听已就绪，请求补播；有 sessionId 表示已落位。
+#[tauri::command]
+pub async fn report_orchestrator_launch(
+    link: State<'_, Arc<crate::services::TerminalDaemonControlLink>>,
+    session_id: Option<String>,
+    tab_id: Option<String>,
+) -> AppResult<()> {
+    link.report_launch(session_id, tab_id).await;
+    Ok(())
+}
+
 /// 前端响应 MCP 查询请求
 #[tauri::command]
 pub fn respond_orchestrator_query(

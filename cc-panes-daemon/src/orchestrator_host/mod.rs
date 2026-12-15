@@ -3,7 +3,7 @@
 //! 「编排宿主」= 持有 W1 租约 + 监听固定端口并发布 manifest + 编排表的唯一写者，三者
 //! 同属一个进程（§1.3）。S8a 让 daemon 能完整地取得、持有、交出前两样；S8b-1 起任期里
 //! serve 真实的工具面（crate 的 `build_router`，[`surface`]），只读的工具与路由在本地执行，
-//! 桌面工具通过 control 通道转发，写入与启动按 [`policy`] 回错误码。
+//! 桌面工具通过 control 通道转发，启动与工作流由本任期负责。
 //!
 //! 开关（§8 S8 行）：
 //! - `--orchestrator-host`：允许当宿主；没有它 daemon 永不打开 data.db、不碰租约和端口。
@@ -23,6 +23,7 @@ pub(crate) mod exit_writer;
 mod forwarding;
 pub mod gate;
 pub mod host_ports;
+mod launch;
 pub mod link;
 pub mod listener;
 pub mod manifest;

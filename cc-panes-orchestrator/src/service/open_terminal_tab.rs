@@ -665,7 +665,7 @@ impl McpToolHandler {
             warn!(session_id = %session_id, err = %error, "mcp::open_terminal_tab command not sent");
         }
 
-        serde_json::json!({
+        let mut response = serde_json::json!({
             "success": true,
             "sessionId": session_id,
             "taskId": task_id,
@@ -681,8 +681,11 @@ impl McpToolHandler {
             "commandSent": command_sent,
             "commandError": command_error,
             "notice": runtime.notice,
-        })
-        .to_string()
+        });
+        if self.state.ui.launch_pending(&session_id) {
+            response["tabPending"] = true.into();
+        }
+        response.to_string()
     }
 
     /// Same launch_history row the frontend writes for a "terminal only" tab (cliTool none),

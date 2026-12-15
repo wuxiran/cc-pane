@@ -789,6 +789,28 @@ pub fn list_all_wsl_sessions(
     collect_wsl_sessions(limit, distro)
 }
 
+/// Resolve an optional legacy backfill using the same candidate order in both hosts.
+pub fn detect_launch_session(
+    project_path: &str,
+    workspace_path: Option<&str>,
+    runtime_kind: &str,
+    wsl_distro: Option<&str>,
+    after_ts: &str,
+) -> Result<Option<String>, String> {
+    let after = chrono::DateTime::parse_from_rfc3339(after_ts)
+        .map_err(|e| format!("Invalid timestamp: {e}"))?
+        .with_timezone(&chrono::Utc);
+    let candidates = workspace_path
+        .into_iter()
+        .chain([project_path])
+        .collect::<Vec<_>>();
+    if runtime_kind == "wsl" {
+        detect_wsl_session(&candidates, after, wsl_distro)
+    } else {
+        detect_session(&candidates, after)
+    }
+}
+
 pub fn detect_session(
     cli_project_paths: &[&str],
     after: chrono::DateTime<chrono::Utc>,
