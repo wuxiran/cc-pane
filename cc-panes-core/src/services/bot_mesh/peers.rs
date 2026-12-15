@@ -320,10 +320,12 @@ impl PeerDirectory {
     pub fn record(&self, device_id: &str) -> MeshPeerRecord {
         let existing = match &self.records {
             PeerRecords::Desktop(repo) => repo.get(device_id).ok().flatten(),
-            PeerRecords::Follower(slot) => slot
-                .read()
-                .upgrade()
-                .and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten()),
+            PeerRecords::Follower(slot) => {
+                // Release the slot guard before any I/O: a read blocked on the
+                // follower connection must not hold up `detach()` at term end.
+                let db = { slot.read().upgrade() };
+                db.and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten())
+            }
         };
         let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
             device_id: device_id.to_string(),
@@ -502,6 +504,76 @@ impl PeerDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detach_does_not_wait_for_a_blocked_follower_read() {
+        use crate::services::{
+            MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
+        };
+        use std::sync::mpsc;
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        let _desktop = crate::repository::Database::new(path.clone()).unwrap();
+        let follower = Arc::new(
+            crate::repository::Database::open_follower(
+                &path,
+                crate::repository::daemon_follower_window(),
+            )
+            .unwrap()
+            .database,
+        );
+        let credentials = Arc::new(SshCredentialService::new_memory());
+        let devices = Arc::new(DeviceService::new(
+            dir.path().join("devices.json"),
+            Arc::new(MemoryDeviceTokenStore::default()),
+            Arc::new(SshMachineService::new(
+                dir.path().join("ssh-machines.json"),
+                credentials.clone(),
+            )),
+            Arc::new(SshConnectionService::new(
+                credentials,
+                dir.path().join("ssh-known-hosts"),
+            )),
+        ));
+        let peers = Arc::new(PeerDirectory::follower(devices));
+        peers.attach(&follower);
+
+        // Hold the follower connection so the next peer lookup blocks on it.
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let db = follower.clone();
+            thread::spawn(move || {
+                db.follower_read(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(())
+                })
+            })
+        };
+        locked_rx.recv().unwrap();
+        let reader = {
+            let peers = peers.clone();
+            thread::spawn(move || peers.record("dev-1"))
+        };
+        thread::sleep(Duration::from_millis(200));
+
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let peers = peers.clone();
+            thread::spawn(move || {
+                peers.detach();
+                let _ = done_tx.send(());
+            });
+        }
+        let detached = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        assert_eq!(reader.join().unwrap().device_id, "dev-1");
+        assert!(detached, "detach waited for a blocked follower read");
+    }
 
     #[test]
     fn unsupported_peer_statuses() {

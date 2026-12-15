@@ -24,11 +24,19 @@ pub const OPEN_ROW_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub struct HeavyCommandsRepository {
     db: Arc<Database>,
+    /// Gate writes from a daemon term: the term's lease fence is checked inside
+    /// the same write transaction, so a release queued before a takeover cannot
+    /// commit into the successor's ledger.
+    writer: super::OrchestrationWriter,
 }
 
 impl HeavyCommandsRepository {
     pub fn new(db: Arc<Database>) -> Self {
-        Self { db }
+        Self::with_writer(db, super::OrchestrationWriter::default())
+    }
+
+    pub fn with_writer(db: Arc<Database>, writer: super::OrchestrationWriter) -> Self {
+        Self { db, writer }
     }
 
     /// 查会话上下文（`terminal_sessions` 由 session_restore 周期落盘，跨实例共享）。
@@ -104,7 +112,7 @@ impl HeavyCommandsRepository {
         target: &str,
         offloaded_reason: Option<&str>,
     ) -> Result<bool, String> {
-        self.db.write(|conn| {
+        self.writer.write(&self.db, |conn| {
             let changed = conn
                 .execute(
                     "UPDATE heavy_commands

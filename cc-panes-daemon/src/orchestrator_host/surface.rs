@@ -226,7 +226,12 @@ impl TermSurface {
                     state.bridge_token.clone(),
                 );
                 if seed.control.heavy.get().is_some() {
-                    bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
+                    bridge.heavy_jobs = super::heavy::routes(
+                        seed,
+                        db,
+                        state.task_binding_service.writer(),
+                        state.token.clone(),
+                    );
                 }
                 if let Some(mesh) = super::bots::routes(&state, seed) {
                     bridge.mesh = mesh;
