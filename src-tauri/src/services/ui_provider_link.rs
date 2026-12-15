@@ -30,7 +30,7 @@ use cc_panes_api::control::{
 };
 use cc_panes_core::models::settings::OrchestratorSettings;
 use futures_util::future::BoxFuture;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -145,18 +145,30 @@ impl UiToolDispatcher for UnwiredUiToolDispatcher {
     }
 }
 
-fn dispatcher_slot() -> &'static RwLock<Arc<dyn UiToolDispatcher>> {
-    static SLOT: OnceLock<RwLock<Arc<dyn UiToolDispatcher>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(Arc::new(UnwiredUiToolDispatcher)))
+/// control WS 可能在 setup 装好分发器之前就连上。会话共享这个槽，收到 uiGo
+/// 才取实现，避免让早连上的会话一直回 uiBusy。安装前的调用不排队、不重放。
+#[derive(Default)]
+pub(crate) struct UiToolDispatcherSlot(OnceLock<Arc<dyn UiToolDispatcher>>);
+
+impl UiToolDispatcherSlot {
+    pub(crate) fn session(self: &Arc<Self>, outbound: mpsc::Sender<String>) -> UiProviderSession {
+        UiProviderSession::new(self.clone(), outbound)
+    }
+
+    pub(crate) fn install(&self, dispatcher: Arc<dyn UiToolDispatcher>) {
+        if self.0.set(dispatcher).is_err() {
+            warn!("UI tool dispatcher already installed on this control link");
+        }
+    }
 }
 
-/// 装上真实的 UI 工具分发（S8b-3a：组合根在 `orchestrator.host != desktop` 时调用）。
-pub(crate) fn set_ui_tool_dispatcher(dispatcher: Arc<dyn UiToolDispatcher>) {
-    *dispatcher_slot().write() = dispatcher;
-}
-
-pub(crate) fn current_ui_tool_dispatcher() -> Arc<dyn UiToolDispatcher> {
-    dispatcher_slot().read().clone()
+impl UiToolDispatcher for UiToolDispatcherSlot {
+    fn dispatch(&self, call: UiCall) -> BoxFuture<'static, UiDispatchOutcome> {
+        match self.0.get() {
+            Some(dispatcher) => dispatcher.dispatch(call),
+            None => UnwiredUiToolDispatcher.dispatch(call),
+        }
+    }
 }
 
 /// 交给 I/O 层去做的事。

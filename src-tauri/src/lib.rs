@@ -809,12 +809,13 @@ fn start_desktop_orchestrator(app: &tauri::AppHandle) {
 /// `orchestrator.host != desktop` 时调（与 S7 UI 提供者同一个开关）。「UI 提供者
 /// `AppState`」在第一次真有转发调用时才构造（`ui_provider_state`：不绑端口、不装 listener）。
 fn install_forwarded_tool_dispatcher(app: &tauri::AppHandle) {
+    let link = app.state::<Arc<TerminalDaemonControlLink>>();
     let app = app.clone();
     let dispatcher = services::orchestrator_service::ForwardedToolDispatcher::lazy(move || {
         app.state::<Arc<OrchestratorService>>()
             .ui_provider_state(&orchestrator_state_inputs(&app))
     });
-    services::ui_provider_link::set_ui_tool_dispatcher(Arc::new(dispatcher));
+    link.ui_dispatcher.install(Arc::new(dispatcher));
 }
 
 /// `orchestrator.host = auto`：daemon 可能是编排宿主。起协调线程，租约空出来（且 daemon

@@ -2856,8 +2856,14 @@ daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None
 **与 §8.4 规格的偏差**
 1. 规格写的拒绝是 `uiResult{error: UI_TOOL_FAILED "NOT_FORWARDABLE"}`。`UI_TOOL_FAILED` 被 S7 归为「可能已执行」，对拒绝来说不对，所以新加 `UI_TOOL_NOT_FORWARDABLE`（确定没执行）；正文仍以 `NOT_FORWARDABLE` / `NOT_ON_SURFACE` 开头。
 2. 新加能力 `ui_tool_forward_v1` 与 `UI_TOOL_INVALID_PARAMS`、`isError`：规格没写，但「结果与 `isError` 原样」「调用方 Bot 身份」「参数错与本地相同」都需要协议多带一点东西，按「增量 + 能力门控」加。
-3. 规格 D1 说协调器「判定 daemon 当宿主时」构造 `AppState`、装分发器。这里改成：setup 在非 `desktop` 分支装分发器，`AppState` 第一次真有转发调用时才构造。原因：control link 每次连上时取当前分发器建会话，等协调器判定再装会有先后竞态；懒构造则把代价推到真有调用时，桌面自己当宿主时（daemon 不会转发）永远不构造。
+3. 规格 D1 说协调器「判定 daemon 当宿主时」构造 `AppState`、装分发器。这里改成：setup 在非 `desktop` 分支装分发器，`AppState` 第一次真有转发调用时才构造。懒构造把代价推到真有调用时，桌面自己当宿主时（daemon 不会转发）永远不构造。control link 每次连上时共享同一个分发器槽，在收到 `uiGo` 时才读取槽里的实现。
 4. 19 个 crate 函数体没有「拆出可调用的函数」，而是把 `#[tool]` 方法本身改成 `pub(crate)`（参数类型同）直接按名调，6 个用 `CallerLaunchId` 提取器代替 `Extensions`。这样本地与转发执行的是同一个方法，不会漂移。
+
+**第一轮审查后的修复（P2，桌面启动顺序）**
+
+启动时 control WS 可能在 setup 安装真实分发器前完成连接。原先会话保存的是连接那一刻的分发器，先连上的会话会一直回 `uiBusy`，直到断线重连。现在每个 `TerminalDaemonControlLink` 持有一个 `UiToolDispatcherSlot`，首次连接和重连都共享这个槽。setup 仍在非 `desktop` 分支安装一次，不提前读取 Tauri 托管状态。已协商转发的会话在收到 `uiGo` 时读取分发器，尚未安装时回 `uiBusy`，安装后同一连接立即可用。已回忙的调用不会重放。旧 daemon 仍走 S7 路径。
+
+回归测试 `an_early_connection_picks_up_the_dispatcher_without_reconnecting` 使用 control link 的实际会话构造方法，覆盖安装前放行回忙、接单后到放行前安装成功、重连后复用同一个分发器，检查两次有效调用各执行一次。没有启动原生窗口或真实 WebSocket。
 
 **测试**（全部不绑端口；本地调用经生产 `build_router` + `tower::oneshot`）
 - src-tauri `forwarded_tools_tests`（9 个）：
@@ -2875,7 +2881,7 @@ daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None
 - `cc-panes-api`：`tool_error_result_carries_the_raw_body_and_degrades_to_a_failure`、`caller_bot_id_is_optional_on_the_wire`；两个分类测试加上两个新码。
 
 **变异检查**（一次改一处，跑对应用例，然后还原）
-11 个全部被杀死（都是测试失败，不是编译失败）：
+原先的 11 个和修复后新增的 M12 均被测试捕获，编译全部通过。
 
 | # | 变异 | 杀死它的测试 |
 |---|---|---|
@@ -2890,12 +2896,13 @@ daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None
 | M9 | `uiGo` 之前的 `uiCancel` 不丢掉等放行的调用（S7 保证） | `timed_out_or_cancelled_calls_never_execute_with_the_real_dispatcher` |
 | M10 | `ui_provider_state` 装状态机 listener | `ui_provider_state_installs_no_orchestration_side_effects` |
 | M11 | `desktop` 模式下也装真实分发 | `ui_provider_state_installs_no_orchestration_side_effects` |
+| M12 | 建会话时就取出当时的分发器，忽略之后的安装 | `an_early_connection_picks_up_the_dispatcher_without_reconnecting`（收到 `uiBusy`，应为 `uiResult`） |
 
 **门禁**（`CARGO_TARGET_DIR` 独立；基线在另一个 worktree 里跑 `33b3dbcf`）
 - `cargo clippy -p cc-panes -p cc-panes-orchestrator -p cc-panes-core -p cc-panes-daemon -p cc-panes-api -p cc-panes-web -- -D warnings`：干净。`cargo fmt --all --check`：通过。
 - `--all-targets --keep-going`，按包跑，按「文件 + 信息」去行号比：与基线逐条相同（cc-panes 10 条、cc-panes-core 21 条、cc-panes-web 2 条，其余 0 条，都是既有的）。
 - golden：`cc-panes-orchestrator/testdata/mcp_tool_catalog.golden.json` sha1 `dfe5dbe7…` 与基线相同；control 协议金样（`cc-panes-api` fixtures）没动。
-- 测试：cc-panes lib 1156 通过 / 4 忽略；cc-panes-orchestrator 167 / 1；cc-panes-core lib 2840 通过 + 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（第一次全量跑时 `dsh_service::sync::a_session_whose_lease_is_held_is_left_alone` 在机器高负载下失败过一次，单跑 3 次、全量重跑都通过；core 本片没改）；core `tests/it` 175；cc-panes-daemon 191；cc-panes-api 18；cc-panes-web 300。
+- 测试：cc-panes lib 修复后重跑 1157 通过 / 4 忽略；其余包为修复前结果，cc-panes-orchestrator 167 / 1；cc-panes-core lib 2840 通过 + 既知失败 `macos_privacy::spawned_child_inherits_our_responsibility`（第一次全量跑时 `dsh_service::sync::a_session_whose_lease_is_held_is_left_alone` 在机器高负载下失败过一次，单跑 3 次、全量重跑都通过；core 本片没改）；core `tests/it` 175；cc-panes-daemon 191；cc-panes-api 18；cc-panes-web 300。
 
 **留给 S8b-3b（daemon 一半）的**
 1. `ForwardingDesktopTools`：只在 primary 桌面的 hello 声明了 `ui_tool_forward_v1` 时转发（否则回 `DESKTOP_NOT_RUNNING` 或 `DESKTOP_NOT_READY`），welcome 声明它；`UiCallRequest` 加 `caller_bot_id` 并填进 `UiCall`。

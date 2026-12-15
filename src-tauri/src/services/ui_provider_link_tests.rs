@@ -273,6 +273,47 @@ async fn tool_error_is_returned_verbatim_with_the_is_error_flag() {
     assert!(result.is_error);
 }
 
+#[tokio::test]
+async fn an_early_connection_picks_up_the_dispatcher_without_reconnecting() {
+    let slot = Arc::new(UiToolDispatcherSlot::default());
+    let (tx, mut rx) = mpsc::channel(OUTBOUND_CAPACITY);
+    let mut session = slot.session(tx);
+    session.handle(handshake_welcome());
+    run(&mut session, &mut rx, "early", "ok", 5_000).await;
+    assert!(matches!(
+        next_uplink(&mut rx).await,
+        ControlUplink::UiBusy(_)
+    ));
+
+    // 接单时还没装，放行前装好。同一连接不必再次 hello。
+    session.handle(call("pending", "ok", 5_000));
+    assert_eq!(
+        next_uplink(&mut rx).await,
+        ControlUplink::UiAccept(UiAccept {
+            call_id: "pending".to_string()
+        })
+    );
+    let dispatcher = Arc::new(FakeDispatcher::default());
+    slot.install(dispatcher.clone());
+    assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 0);
+    session.handle(go("pending", 5_000));
+    assert_eq!(
+        next_uplink(&mut rx).await,
+        ControlUplink::UiResult(UiResult::ok("pending", "ran 7"))
+    );
+    drop(session);
+
+    let (tx, mut rx) = mpsc::channel(OUTBOUND_CAPACITY);
+    let mut reconnected = slot.session(tx);
+    reconnected.handle(handshake_welcome());
+    run(&mut reconnected, &mut rx, "new", "ok", 5_000).await;
+    assert_eq!(
+        next_uplink(&mut rx).await,
+        ControlUplink::UiResult(UiResult::ok("new", "ran 7"))
+    );
+    assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 2);
+}
+
 /// S8b-3a 的门控：welcome 声明了握手、但没声明 `ui_tool_forward_v1`（S7 的 daemon）时，
 /// 放行之后也不交给真实分发，照 S7 回 `uiBusy`；握手本身照旧。
 #[tokio::test]
