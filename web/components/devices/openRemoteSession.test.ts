@@ -46,6 +46,19 @@ describe("openRemoteSession", () => {
     expect(leaf?.type === "leaf" ? leaf.savedSessionId : null).toBe("remote-1");
   });
 
+  it("focuses the matching device tab instead of reattaching the same live session", async () => {
+    const store = usePanesStore.getState();
+    const pane = store.rootPane.id;
+    const path = "D:\\code\\api";
+    store.addTab(pane, { projectId: "device:dev-1:" + path, projectPath: path, sessionId: "win-live" });
+    const id = usePanesStore.getState().findTabBySessionAcrossLayouts("win-live")!.tab.id;
+    store.addTab(pane, { projectId: "local", projectPath: path, sessionId: "local-live" });
+
+    expect(await openRemoteSession(device, "win-live", { projectPath: path })).toBe(id);
+    expect(attachDeviceSession).not.toHaveBeenCalled();
+    expect(usePanesStore.getState().activePane()?.activeTabId).toBe(id);
+  });
+
   it("creates the session on the device before opening it", async () => {
     await startRemoteSession(device, { path: "/srv/web", name: "web" }, { name: "prod", path: "/srv" }, "codex");
 

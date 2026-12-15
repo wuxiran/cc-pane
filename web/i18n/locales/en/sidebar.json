@@ -805,6 +805,9 @@
     "osWindows": "Windows"
   },
   "devices": {
+    "localWorkspaces": "Local workspaces",
+    "launchProject": "New session in {{name}}",
+    "workspacesUnavailable": "Could not load workspaces",
     "refresh": "Refresh",
     "status": {
       "unknown": "Checking…",

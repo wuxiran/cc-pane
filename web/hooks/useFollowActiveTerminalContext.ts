@@ -53,6 +53,7 @@ export function selectActiveTerminalKey(state: PanesContextState): string | null
 function getActiveTerminalContext(state: PanesContextState): TerminalContext | null {
   const active = getActiveTab(state);
   if (!active || active.tab.contentType !== "terminal") return null;
+  if (active.tab.projectId?.startsWith("device:")) return null;
   return {
     projectPath: active.tab.projectPath,
     workspaceName: active.tab.workspaceName,

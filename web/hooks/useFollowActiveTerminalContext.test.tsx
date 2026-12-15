@@ -62,6 +62,13 @@ describe("useFollowActiveTerminalContext", () => {
     });
   });
 
+  it("设备会话路径与本机相同时不展开本机项目", () => {
+    const tab = makeTab("remote", workspaceA.projects[0].path, workspaceA.name);
+    setActivePanel(makePanel([{ ...tab, projectId: "device:win:alpha" }], tab.id));
+    renderHook(() => useFollowActiveTerminalContext());
+    expect(useWorkspacesStore.getState().expandedWorkspaceId).toBeNull();
+  });
+
   it("SSH 终端 tab 不跟随工作空间选中", () => {
     setActivePanel(makePanel([
       {

@@ -57,6 +57,13 @@ function slice(layouts: LayoutEntry[], currentLayoutId: string, workingCopy?: Pa
 }
 
 describe("deriveWorkspaceTerminals", () => {
+  it("does not put a remote tab under a local workspace with the same name and path", () => {
+    const remote = makeTab({ projectId: "device:win:alpha" });
+    const layouts = [layout("l1", panel([remote]))];
+    const grouped = deriveWorkspaceTerminals(slice(layouts, "l1"), [wsAlpha], new Map());
+    expect(grouped.get(wsAlpha.id) ?? []).toHaveLength(0);
+  });
+
   it("groups running terminals by workspaceName", () => {
     const tabA = makeTab({ workspaceName: "ws-alpha" });
     const tabB = makeTab({ workspaceName: "ws-beta", projectPath: "D:\\repo\\beta" });
