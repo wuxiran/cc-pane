@@ -38,6 +38,9 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "forwarding_tests.rs"]
+mod forwarding_tests;
+
 const WAIT: Duration = Duration::from_secs(10);
 
 // ============ 夹具 ============
@@ -86,6 +89,7 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
     ));
     let events = Arc::new(RecordingEvents::default());
     let seed = Arc::new(HostSeed {
+        control: Default::default(),
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
         app_paths,
         settings,
@@ -407,7 +411,7 @@ fn not_yet_text(tool: &str, lifted_by: &'static str) -> String {
 }
 
 /// S8b-1 不开放的工具：写入类 `NOT_YET_IN_DAEMON_HOST`（S8b-2），而且**真的没写**；
-/// 桌面执行的 36 个在 S8b-3 之前是 `DESKTOP_NOT_RUNNING`。正文逐字按 §8.4.2。
+/// 桌面执行的 36 个在没有桌面时是 `DESKTOP_NOT_RUNNING`。正文逐字按 §8.4.2。
 #[tokio::test]
 async fn write_tools_are_not_yet_until_s8b_2() {
     let env = Env::new();
