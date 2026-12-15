@@ -205,7 +205,8 @@ mod tests {
         let db = Database::new(path.clone()).unwrap();
         let timeout = Duration::from_millis(300);
         db.connection().unwrap().busy_timeout(timeout).unwrap();
-        let repo = TaskBindingRepository::new(Arc::new(db));
+        let db = Arc::new(db);
+        let repo = TaskBindingRepository::new(db.clone());
         let blocker = rusqlite::Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut ran = false;
@@ -216,10 +217,29 @@ mod tests {
                 Ok(())
             })
             .unwrap_err();
-        // One busy_timeout, no retry rounds on top (each would add another 300 ms).
-        assert!(started.elapsed() < timeout * 2, "{:?}", started.elapsed());
+        // A loaded runner can deschedule us for longer than the busy timeout.
+        // Verify that SQLite waited, then count attempts directly below.
+        assert!(started.elapsed() >= timeout, "lock wait returned early");
         assert!(!ran);
         assert!(error.to_string().contains("locked"), "{error}");
+        // SQLite restarts the callback count at zero for each new BEGIN.
+        // Permit one internal retry, then refuse. Any repository-level retry
+        // would add another [0, 1] pair. The connection is synchronous.
+        thread_local! {
+            static BUSY_CALLS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        db.connection()
+            .unwrap()
+            .busy_handler(Some(|count| {
+                BUSY_CALLS.with(|calls| calls.borrow_mut().push(count));
+                count == 0
+            }))
+            .unwrap();
+        let error = repo
+            .write_tx::<()>(|_| panic!("busy transaction ran"))
+            .unwrap_err();
+        assert!(error.to_string().contains("locked"), "{error}");
+        BUSY_CALLS.with(|calls| assert_eq!(calls.take(), [0, 1]));
         blocker.execute_batch("COMMIT").unwrap();
         repo.write_tx(|_| Ok(())).unwrap();
     }

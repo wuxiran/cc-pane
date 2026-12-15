@@ -347,6 +347,7 @@ mod tests {
     fn mcp_sync_writes_project_omp_config() {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = context(None);
+        ctx.data_dir = dir.path().join("isolated-data");
         ctx.project_path = dir.path().to_string_lossy().into_owned();
         ctx.orchestrator_port = Some(3100);
         ctx.orchestrator_token = Some("tok".to_string());
@@ -402,10 +403,16 @@ mod tests {
     fn skip_mcp_removes_previously_injected_entries() {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = context(None);
+        ctx.data_dir = dir.path().join("isolated-data");
         ctx.project_path = dir.path().to_string_lossy().into_owned();
         ctx.workspace_mcp_servers =
             BTreeMap::from([("ctx7".to_string(), json!({"command":"npx"}))]);
         OmpAdapter::new().build_command(&ctx).unwrap();
+        let receipt = crate::mcp_file_injection::receipt_path(dir.path(), "omp");
+        assert!(
+            crate::mcp_file_injection::read_receipt(&receipt).contains("ctx7"),
+            "first sync must record ownership before testing cleanup"
+        );
         assert!(dir.path().join(".omp").join("mcp.json").exists());
 
         ctx.skip_mcp = true;
@@ -432,6 +439,7 @@ mod tests {
         )
         .unwrap();
         let mut ctx = context(None);
+        ctx.data_dir = dir.path().join("isolated-data");
         ctx.project_path = dir.path().to_string_lossy().into_owned();
         ctx.workspace_mcp_servers =
             BTreeMap::from([("ctx7".to_string(), json!({"command":"ccpanes-version"}))]);
