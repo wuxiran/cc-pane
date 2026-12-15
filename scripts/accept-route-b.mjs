@@ -1,4 +1,4 @@
-// Route B S13. Build from this checkout and run only explicitly named tests.
+// Route B S13/S14. Build from this checkout and run only explicitly named tests.
 // Cargo's JSON artifacts are the sole source of executable paths.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -60,6 +60,7 @@ function run(target, names, { ignored = false, web = false } = {}) {
     if (web) {
       assert(products.has("cc-panes-web"), "Missing freshly built web binary");
       env.CCPANES_TEST_WEB_BINARY = products.get("cc-panes-web").exe;
+      env.CCPANES_TEST_DAEMON_BINARY = products.get("cc-panes-daemon").exe;
     }
     const invoke = (args) => {
       const run = spawnSync(artifact.exe, args, {
@@ -91,7 +92,7 @@ function run(target, names, { ignored = false, web = false } = {}) {
   }
 }
 
-console.log("S13 platform", process.platform, process.arch, release(), scope);
+console.log("Route B platform", process.platform, process.arch, release(), scope);
 if (scope === "--paired-only") {
   cargo(["build", "-p", "cc-panes-web", "-p", "cc-panes-daemon"]);
   cargo(["test", "--no-run", "-p", "cc-panes-daemon", "--test", "paired_offline"]);
@@ -102,7 +103,8 @@ if (scope === "--paired-only") {
     "--bin", "cc-panes-daemon", "--bin", "cc-panes-web"]);
   cargo(["test", "--no-run", "-p", "cc-panes-core", "-p", "cc-panes-api", "-p", "cc-panes-daemon",
     ...(!wsl ? ["-p", "cc-panes-web", "--bin", "cc-panes-web"] : []),
-    ...desktop, "--lib", "--bin", "cc-panes-daemon", "--test", "route_b_acceptance"]);
+    ...desktop, "--lib", "--bin", "cc-panes-daemon", "--test", "route_b_acceptance",
+    ...(!wsl ? ["--test", "paired_offline"] : [])]);
   run("route_b_acceptance", ["isolated_daemon_process_respects_host_eligibility_and_handover"]);
   run("cc_panes_core", [
     "legacy_daemon_status_without_binary_identity_remains_readable",
@@ -110,6 +112,12 @@ if (scope === "--paired-only") {
     "open_follower_refuses_drvfs_before_touching_the_file",
     "orchestrator_host_round_trips_and_invalid_values_fall_back_to_desktop",
     "genuine_v50_db_is_rejected_by_the_daemon_window_without_migrating",
+    "no_recovery_behind_a_live_writer_or_without_a_term",
+    "epoch_loss_or_pause_at_final_readiness_never_writes",
+    "unknown_delivery_is_never_replayed_by_a_new_term",
+    "live_approval_beats_stale_idle_and_next_turn_submits_once",
+    "reconnect_drains_accepted_turn_and_blocks_new_claims",
+    "interrupted_reply_recovers_once_without_replaying_the_prompt",
   ]);
   run("cc_panes_api", [
     "hello_from_a_minimal_or_newer_peer_degrades_instead_of_failing",
@@ -117,7 +125,12 @@ if (scope === "--paired-only") {
     "unknown_enum_values_from_newer_peers_degrade",
   ]);
   if (!wsl) {
+    run("route_b_acceptance", ["isolated_headless_services_share_a_single_process_and_one_slot_table"]);
+    run("paired_offline", ["paired_web_without_desktop"], { ignored: true, web: true });
     run("cc-panes-daemon", [
+      "approval_is_summarized_once_after_failed_write_then_primary_promotion",
+      "full_queue_retries_only_after_room_and_preserves_new_arrivals",
+      "unattended_permission_requires_the_live_queue_host_and_the_current_session_claim",
       "static_kill_switches_never_start_the_supervisor",
       "rotation_changes_the_serving_term_and_preserves_the_bridge",
       "memory_storage_failure_rejects_only_writes_and_recovers_next_term",
@@ -151,6 +164,8 @@ if (scope === "--paired-only") {
 if (scope === "--all" || scope === "--desktop-only") {
   if (scope === "--desktop-only") cargo(["test", "--no-run", "--lib", "-p", "cc-panes"]);
   run("cc_panes_lib", [
+    "old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallback",
+    "auto_replaces_only_idle_unshared_non_host_daemon",
     "daemon_hints_are_read_from_the_status",
     "without_a_daemon_host_the_desktop_starts_at_once",
     "real_lease_handover_from_a_daemon_host_to_the_desktop",
@@ -159,6 +174,10 @@ if (scope === "--all" || scope === "--desktop-only") {
     "private_bridge_reconnect_uses_a_new_secret_and_retires_the_old_listener",
     "rest_path_and_method_inventory_matches_source",
   ]);
+  if (scope === "--all") {
+    run("cc_panes_lib", ["real_companion_outlives_desktop_and_obeys_explicit_stop_and_settings"],
+      { ignored: true, web: true });
+  }
 }
 assert(passed > 0);
-console.log("S13 automated checks passed:", passed, "Manual and cross-platform release gates remain separate.");
+console.log("Route B automated checks passed:", passed, "Manual and cross-platform release gates remain separate.");
