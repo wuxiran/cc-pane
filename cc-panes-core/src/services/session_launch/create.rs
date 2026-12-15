@@ -72,7 +72,18 @@ pub async fn launch_session_fenced(
         request.clone(),
     )
     .await
-    .map_err(LaunchSessionError::Failed)?;
+    .map_err(|error| match fence {
+        // The host refused before creating anything (its term is draining or
+        // over): an enforced launch is cleanly fenced, so recovery re-dispatches.
+        Some(fence) if fence.enforce() && error.starts_with(HANDOVER_REFUSED_BEFORE_CREATE) => {
+            LaunchSessionError::Fenced {
+                stage: FenceStage::BeforeCreate,
+                reason: error,
+                live: None,
+            }
+        }
+        _ => LaunchSessionError::Failed(error),
+    })?;
 
     let Some(prompt) = deferred_prompt else {
         return Ok((session_id, resolved_model_id, resolved_provider));
@@ -157,7 +168,21 @@ pub async fn launch_session_fenced(
     let (session_id, _, _, resolved_model_id, resolved_provider) =
         create_session_with_deadline(sessions, session_restore_service, request)
             .await
-            .map_err(LaunchSessionError::Failed)?;
+            .map_err(|error| match fence {
+                // As for the first create: the host refused before creating the
+                // retry session, and the first one is confirmed dead above, so
+                // nothing of this launch is alive.
+                Some(fence)
+                    if fence.enforce() && error.starts_with(HANDOVER_REFUSED_BEFORE_CREATE) =>
+                {
+                    LaunchSessionError::Fenced {
+                        stage: FenceStage::BeforeRetry,
+                        reason: format!("{error} (first session {session_id} confirmed dead)"),
+                        live: None,
+                    }
+                }
+                _ => LaunchSessionError::Failed(error),
+            })?;
     Ok((session_id, resolved_model_id, resolved_provider))
 }
 

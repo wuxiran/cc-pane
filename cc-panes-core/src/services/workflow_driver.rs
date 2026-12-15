@@ -22,6 +22,18 @@ pub const WORKFLOW_CHANGED_EVENT: &str = "workflow-changed";
 const SAFETY_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 pub const WORKFLOW_OWNED_KEY: &str = "workflowOwned";
 
+/// A dispatcher's refusal before anything was created because its host is
+/// draining or handing over (docs/123 §3.3). The claim is left to recovery.
+pub const DISPATCH_REFUSED_HANDOVER: &str = "ORCHESTRATOR_HANDOVER";
+
+/// A failed dispatch that must not settle the task `Failed`: a handover refusal
+/// (nothing created) or a cleanly fenced launch (no session survives). Both leave
+/// the claim for recovery, which releases and re-dispatches it.
+pub fn dispatch_left_for_recovery(error: &str) -> bool {
+    error == DISPATCH_REFUSED_HANDOVER
+        || crate::services::session_launch::clean_fenced_launch_epoch(error).is_some()
+}
+
 /// Result of one dispatch: the receipt binding id, or the reason recorded on the task.
 pub type DispatchFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 
@@ -285,6 +297,10 @@ async fn dispatch_job(driver: &WorkflowDriver, mut job: DispatchJob) {
     info!(workflow_id = %job.workflow_id, stage = job.stage_index, task = %job.task_key, "[workflow] dispatch");
     let settled = match driver.dispatcher.dispatch(&job).await {
         Ok(binding_id) => driver.workflows.dispatch_succeeded(&job, &binding_id),
+        Err(error) if dispatch_left_for_recovery(&error) => {
+            warn!(workflow_id = %job.workflow_id, task = %job.task_key, %error, "[workflow] dispatch refused by handover or fence; claim left for recovery");
+            return;
+        }
         Err(error) => driver.workflows.dispatch_failed(&job, &error),
     };
     if let Err(error) = settled {

@@ -235,5 +235,23 @@ async fn isolated() {
         .lock()
         .iter()
         .any(|(name, _)| name == "automations-changed"));
+    // Once an idle shutdown has begun, no run is admitted: no adapter prompt,
+    // no run record.
+    let work = running.seed.daemon.hosted_work();
+    tokio::time::timeout(WAIT, async {
+        while !work.stop_if_idle(|| true) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("no automation run in flight");
+    let refused = request(port, "POST", "/automations/sample/run", &headers, None).await;
+    assert_eq!(refused.status, 503, "{}", refused.body);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_count(3).await;
+    assert_eq!(
+        fs::read_to_string(env.data_dir().join("prompts.txt")).unwrap(),
+        "one\none\none\n"
+    );
     stop(running).await;
 }

@@ -188,6 +188,51 @@ async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate()
     stop(running).await;
 }
 
+#[tokio::test]
+async fn mesh_messages_are_refused_not_acked_once_idle_shutdown_began() {
+    let env = Env::new();
+    let (running, port, token, bridge) = bot_host(&env).await;
+    let full = Mcp::open(port, "/mcp-full", &token).await;
+    let bot = call_json(
+        &full,
+        "create_bot",
+        json!({"name":"Helper","engineId":"codex"}),
+    )
+    .await;
+    let id = bot["botId"].as_str().unwrap();
+    let primary = format!("Bearer {bridge}");
+    let trusted = [("Authorization", primary.as_str())];
+    let patch = json!({"remotePolicy":"full","confirmFull":true,"remoteShared":true});
+    let shared = request(
+        port,
+        "PATCH",
+        &format!("/mesh/bots/{id}"),
+        &trusted,
+        Some(&patch),
+    )
+    .await;
+    assert_eq!(shared.status, 200, "{}", shared.body);
+    assert!(running.seed.daemon.hosted_work().stop_if_idle(|| true));
+    let message = json!({"text":"late","promptId":"late-1"});
+    let reply = request(
+        port,
+        "POST",
+        &format!("/mesh/bots/{id}/messages"),
+        &trusted,
+        Some(&message),
+    )
+    .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.json()["code"], "HOST_STOPPING");
+    let mesh = running.seed.bots.get().unwrap();
+    assert!(
+        mesh.inbound_message(id, "late-1").is_err(),
+        "never recorded"
+    );
+    assert_eq!(running.seed.daemon.hosted_work().inflight(), 0);
+    stop(running).await;
+}
+
 #[cfg(unix)]
 #[test]
 fn mesh_turn_uses_a_real_fixture_process_and_reuses_one_bot_thread() {
@@ -223,6 +268,67 @@ fn mesh_turn_uses_a_real_fixture_process_and_reuses_one_bot_thread() {
         .build()
         .unwrap()
         .block_on(isolated_turn());
+}
+
+/// An acked outbound message keeps the daemon busy until its reply tracking
+/// ends; once shutdown began, a send is refused before any delivery.
+#[cfg(unix)]
+async fn outbound_tracking_is_hosted_work(running: &Running, id: &str) {
+    use cc_panes_core::services::bot_mesh::outbound::{SendRequest, Sender};
+    use cc_panes_core::services::hosted_work::HOST_STOPPING;
+    let mesh = running.seed.bots.get().unwrap().clone();
+    let work = running.seed.daemon.hosted_work();
+    let sender = || Sender {
+        label: "desktop".into(),
+        caller_bot: None,
+        agent: false,
+    };
+    let send = |device: Option<&str>, prompt: &str| SendRequest {
+        device_id: device.map(str::to_owned),
+        bot_id: id.to_owned(),
+        text: "tracked".into(),
+        prompt_id: Some(prompt.to_owned()),
+    };
+    let entry = mesh.send(send(None, "tracked-1"), sender()).await.unwrap();
+    let poll = |done: Box<dyn Fn() -> bool + Send>| async move {
+        tokio::time::timeout(WAIT, async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok()
+    };
+    let (inbound, key) = (mesh.clone(), entry.id.clone());
+    let bot = id.to_owned();
+    assert!(
+        poll(Box::new(move || inbound
+            .inbound_message(&bot, &key)
+            .is_ok_and(|m| m.status.is_terminal())))
+        .await
+    );
+    // The inbound turn's own ticket is released right after it publishes.
+    let counter = work.clone();
+    assert!(poll(Box::new(move || counter.inflight() <= 1)).await);
+    assert!(
+        !mesh.outbox_entry(&entry.id).unwrap().status.is_terminal(),
+        "reply tracking has not polled yet"
+    );
+    assert_eq!(work.inflight(), 1, "acked and still tracking");
+    assert!(!work.stop_if_idle(|| true));
+    let counter = work.clone();
+    assert!(poll(Box::new(move || counter.inflight() == 0)).await);
+    assert!(mesh.outbox_entry(&entry.id).unwrap().status.is_terminal());
+
+    // Shutdown first: refused before even resolving the (unpaired) peer.
+    assert!(work.stop_if_idle(|| true));
+    let refused = mesh
+        .send(send(Some("unpaired-device"), "late-2"), sender())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some(HOST_STOPPING));
+    assert!(mesh.outbox_entry("late-2").is_none());
+    assert_eq!(work.inflight(), 0);
 }
 
 #[cfg(unix)]
@@ -275,6 +381,7 @@ for line in sys.stdin:
         assert_eq!(reply["entry"]["status"], "done", "{reply}");
         assert_eq!(reply["entry"]["reply"], "local fixture reply");
     }
+    outbound_tracking_is_hosted_work(&running, id).await;
     // A separate desktop service sees the same files, but does not own the engine.
     let other = cc_panes_core::services::BotService::new(
         env.data_dir().join("bots"),

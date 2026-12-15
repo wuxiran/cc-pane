@@ -82,7 +82,7 @@ impl Owner {
                 }
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Err(error) = owner.execute(None) {
-                        tracing::warn!(%error,"background Web companion unavailable");
+                        tracing::debug!(%error,"background Web companion unavailable");
                     }
                 })
                 .await;

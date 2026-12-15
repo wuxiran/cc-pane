@@ -22,6 +22,24 @@ pub const LAUNCH_FENCED_MARKER: &str = "[LAUNCH_FENCED]";
 /// 后检失败但 kill 没成功：会话可能还活着，恢复不得据此重派。
 pub const LAUNCH_FENCED_UNCLEAN_MARKER: &str = "[LAUNCH_FENCED_UNCLEAN]";
 
+/// Display head of a host's refusal to create a launch's session because its
+/// orchestration term is draining or has ended (docs/123 §3.3). The refusal
+/// happens before anything is created, so an enforced workflow launch reports it
+/// as a clean `before_create` fence and recovery re-dispatches the task instead
+/// of failing it.
+pub const HANDOVER_REFUSED_BEFORE_CREATE: &str =
+    "[ORCHESTRATOR_HANDOVER] launch refused before create:";
+
+/// The retryable `ORCHESTRATOR_HANDOVER` error a hosting backend returns when it
+/// refuses a launch before creating any session. Its `Display` starts with
+/// [`HANDOVER_REFUSED_BEFORE_CREATE`].
+pub fn handover_refused_before_create(detail: &str) -> crate::utils::AppError {
+    crate::utils::AppError::coded(
+        "ORCHESTRATOR_HANDOVER",
+        format!("launch refused before create: {detail}"),
+    )
+}
+
 /// How long a fenced launch waits for its killed session's exit to be observed
 /// before calling the compensation unclean (docs/123 S4 review, MUST-FIX 2).
 pub const FENCED_KILL_CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

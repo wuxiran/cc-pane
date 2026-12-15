@@ -233,6 +233,10 @@ impl Session {
     pub(super) async fn snapshot(&self) -> AcpChatSnapshot {
         self.snapshot.read().await.clone()
     }
+    /// None while the snapshot is being written.
+    pub(super) fn try_phase(&self) -> Option<AcpChatPhase> {
+        self.snapshot.try_read().ok().map(|s| s.phase)
+    }
     pub(super) fn cwd(&self) -> &Path {
         &self.cwd
     }

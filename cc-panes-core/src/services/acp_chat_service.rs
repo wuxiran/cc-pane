@@ -591,6 +591,9 @@ pub struct AcpChatService {
     /// chatId → 下一条 prompt 的隐藏前言（Bot 人设在项目 cwd 模式下的注入口；
     /// ACP 没有 system prompt 字段）。回合被接纳时才取走。
     preambles: Arc<Preambles>,
+    /// Daemon only: chat starts and turns hold a ticket so an idle shutdown
+    /// cannot begin between its check and a new turn.
+    hosted_work: std::sync::OnceLock<crate::services::hosted_work::HostedWork>,
 }
 
 impl AcpChatService {
@@ -623,7 +626,16 @@ impl AcpChatService {
             checkpoints,
             event_tap: EventTap::default(),
             preambles: Arc::new(Preambles::default()),
+            hosted_work: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn set_hosted_work(&self, work: crate::services::hosted_work::HostedWork) {
+        let _ = self.hosted_work.set(work);
+    }
+
+    fn admit_work(&self) -> AppResult<Option<crate::services::hosted_work::WorkTicket>> {
+        self.hosted_work.get().map(|work| work.admit()).transpose()
     }
 
     /// 订阅某个 chat 的事件（与 `acp-chat-event` 同载荷，但不经 webview）。
@@ -743,6 +755,9 @@ impl AcpChatService {
         spec: AcpLaunchSpec,
         prepared: Option<prepared::Grant>,
     ) -> AppResult<AcpChatSnapshot> {
+        // Every start (guarded or prepared) counts as hosted work through the
+        // handshake, and is refused once an idle shutdown has begun.
+        let _work = self.admit_work()?;
         let chat_id_trimmed = chat_id.trim();
         if chat_id_trimmed.is_empty() {
             return Err(AppError::coded(
@@ -1240,6 +1255,7 @@ impl AcpChatService {
         blocks: Vec<Value>,
         user: UserPrompt,
     ) -> AppResult<()> {
+        let work = self.admit_work()?;
         let admission = self.admission(chat_id, None, user);
         if let Some(session) = self.native_session(chat_id).await {
             if let (Some(id), Some(text)) = (
@@ -1253,6 +1269,7 @@ impl AcpChatService {
             }
             let (ack, accepted) = oneshot::channel();
             tokio::spawn(async move {
+                let _work = work;
                 match session.admit(blocks, admission).await {
                     Ok(done) => {
                         let _ = ack.send(Ok(()));
@@ -1271,6 +1288,7 @@ impl AcpChatService {
         let session = self.session(chat_id).await?;
         let (ack, accepted) = oneshot::channel();
         tokio::spawn(async move {
+            let _work = work;
             match service.prepare_turn(session, blocks, admission).await {
                 Ok((session, response)) => {
                     let _ = ack.send(Ok(()));
@@ -1331,11 +1349,13 @@ impl AcpChatService {
         user: UserPrompt,
         auto_approve_override: Option<Vec<String>>,
     ) -> AppResult<String> {
+        let work = self.admit_work()?;
         let admission = self
             .admission(chat_id, announce, user)
             .with_auto_approve_override(auto_approve_override);
         if let Some(session) = self.native_session(chat_id).await {
             return tokio::spawn(async move {
+                let _work = work;
                 session
                     .admit(blocks, admission)
                     .await?
@@ -1348,6 +1368,7 @@ impl AcpChatService {
         let service = self.clone();
         let session = self.session(chat_id).await?;
         tokio::spawn(async move {
+            let _work = work;
             let (session, response) = service.prepare_turn(session, blocks, admission).await?;
             run_turn(&session, response).await
         })

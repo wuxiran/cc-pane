@@ -72,6 +72,7 @@ pub mod heavy_job_runtime;
 pub mod heavy_job_wire;
 mod history_service;
 mod history_watch_manager;
+pub mod hosted_work;
 mod journal_service;
 pub mod json_schema_lite;
 pub mod keep_awake;

@@ -593,7 +593,7 @@ impl Supervisor {
             .control
             .exits
             .get_or_init(|| super::exit_writer::ExitQueue::new(self.ctx.data_dir.clone()));
-        *exits.writer.write() = Arc::downgrade(&exit_writer);
+        exits.install_writer(&exit_writer);
         let mut background = super::background::Background::start(&surface);
         self.ctx.gate.open();
         let driver = super::launch::Driver::start(
@@ -667,6 +667,8 @@ impl Supervisor {
         drop(offline_im);
         surface.cancel_commands();
         if ending == TermEnding::LeaseLost {
+            // Another process holds the fence now: no further writes from this term.
+            self.ctx.seed.detach_term_database();
             drop(background);
             // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的
             // runtime 连同还开着的连接（MCP 流、长轮询）在 `LOST_TERM_DRAIN` 内收掉（§8.4.3）。
@@ -719,6 +721,7 @@ impl Supervisor {
         published: Option<HostIdentity>,
     ) -> TermTeardown {
         heartbeat.stop_renewing();
+        self.ctx.seed.detach_term_database();
         if let Some(identity) = published {
             self.retire(identity).await;
         }

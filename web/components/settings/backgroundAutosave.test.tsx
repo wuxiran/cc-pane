@@ -8,9 +8,14 @@ import { mockTauriInvoke, resetTauriInvoke } from "@/test/utils/mockTauriInvoke"
 import BackgroundCapabilitiesBlock from "./BackgroundCapabilitiesBlock";
 import { createSettingsDraft, resetSettingsSection } from "./settingsDraft";
 import { useSettingsAutosave } from "./useSettingsAutosave";
+import { toastErr } from "@/lib/feedback";
 
 // Keep the real settings client while excluding unrelated service startup hooks.
 vi.mock("@/services", () => import("@/services/settingsService"));
+vi.mock("@/lib/feedback", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feedback")>()),
+  toastErr: vi.fn(),
+}));
 
 function BackgroundForm() {
   const { draft, updateDraft, flush } = useSettingsAutosave(true);
@@ -166,5 +171,28 @@ describe("explicit background changes from settings to IPC", () => {
     expect(useSettingsStore.getState().settings?.orchestrator.background).toBeUndefined();
     expect(writes()).toHaveLength(3);
     for (const args of writes()) expect(args).not.toHaveProperty("backgroundChanges");
+  });
+
+  it("surfaces a coded login-startup rejection and does not mark the edit saved", async () => {
+    vi.mocked(toastErr).mockClear();
+    vi.mocked(invoke).mockRejectedValueOnce({
+      code: "LOGIN_STARTUP_NONDEFAULT_PROFILE",
+      message: "Login startup requires the default CC-Panes configuration directory.",
+    });
+    const { result } = renderHook(() => useSettingsAutosave(true));
+    act(() => {
+      const { draft } = result.current;
+      const background = { ...draft.orchestrator.background, loginStartup: true };
+      result.current.updateDraft({ ...draft, orchestrator: { ...draft.orchestrator, background } });
+    });
+    let ok = true;
+    await act(async () => { ok = await result.current.flush(); });
+    expect(ok).toBe(false);
+    expect(result.current.lastSavedAt).toBeNull();
+    expect(toastErr).toHaveBeenCalledTimes(1);
+    const shown = String(vi.mocked(toastErr).mock.calls[0][0]);
+    expect(shown).toContain("CCPANES_CONFIG_DIR");
+    expect(shown).not.toContain("[object Object]");
+    expect(useSettingsStore.getState().settings?.orchestrator.background?.loginStartup).toBeFalsy();
   });
 });

@@ -160,6 +160,8 @@ impl BotMeshService {
                 "Too many bot messages in flight; retry later",
             ));
         }
+        // Before the record and the ack: refused (retryable) once shutdown began.
+        let work = self.admit_work()?;
         self.guard.enter(&trace_id, &bot.id)?;
         let policy = cap.as_ref().map(|cap| cap.policy);
         let record = MeshMessage {
@@ -193,6 +195,7 @@ impl BotMeshService {
             allow_kinds: cap.allow_kinds.clone(),
         });
         let job = InboundJob {
+            work,
             admission: cap
                 .as_ref()
                 .map(|_| crate::services::bot_service::RemoteAdmission::capture(&bot)),
@@ -231,6 +234,7 @@ impl BotMeshService {
     }
 
     async fn run_inbound(self: Arc<Self>, job: InboundJob) {
+        let _work = job.work;
         let chat_id = bot_chat_id(&job.bot_id);
         let key = inbound_key(&job.bot_id, &job.prompt_id);
         // 先订阅再提交：审批事件一个不漏。接力用的 active trace 在回合真正被接纳时
@@ -411,6 +415,8 @@ impl BotMeshService {
 }
 
 struct InboundJob {
+    /// Held until `run_inbound` returns.
+    work: Option<crate::services::hosted_work::WorkTicket>,
     admission: Option<crate::services::bot_service::RemoteAdmission>,
     bot_id: String,
     /// 生效的远程策略（None = 纯本机回合）。

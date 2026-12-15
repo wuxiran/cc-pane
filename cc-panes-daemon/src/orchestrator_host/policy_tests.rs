@@ -218,3 +218,27 @@ fn gate_admission_counts_writes_and_lets_exempt_calls_through() {
     drop(write);
     assert_eq!(gate.inflight(), 0, "dropping the guard leaves the gate");
 }
+
+/// Forwarded desktop calls: refused once the gate closes (no new side effect the
+/// teardown could cancel mid-way) and counted in drain; the long reply wait is
+/// refused once closed but not counted.
+#[test]
+fn gate_admission_refuses_and_counts_forwarded_calls() {
+    let gate = InflightGate::new();
+    let admission = GateAdmission::new(gate.clone());
+    gate.open();
+    let forwarded = admission
+        .enter(AdmissionKind::Forwarded)
+        .expect("open gate admits a forwarded call");
+    let waiting = admission
+        .enter(AdmissionKind::ForwardedWait)
+        .expect("open gate admits a reply wait");
+    assert_eq!(gate.inflight(), 1, "the forwarded call is drained");
+    gate.close();
+    assert!(admission.enter(AdmissionKind::Forwarded).is_none());
+    assert!(admission.enter(AdmissionKind::ForwardedWait).is_none());
+    drop(waiting);
+    assert_eq!(gate.inflight(), 1);
+    drop(forwarded);
+    assert_eq!(gate.inflight(), 0);
+}

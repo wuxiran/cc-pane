@@ -162,6 +162,15 @@ impl HostSurfacePolicy for AllLocal {
 pub enum AdmissionKind {
     Write,
     Exempt,
+    /// A desktop-owned call forwarded to the desktop. Refused once the gate closes
+    /// (retryable `ORCHESTRATOR_HANDOVER`) and counted in drain: tearing the term
+    /// down cancels a pending forward mid-side-effect, and the caller's retry would
+    /// repeat it.
+    Forwarded,
+    /// A forwarded call that may wait long for a reply ([`FORWARDED_WAIT_TOOLS`]):
+    /// refused once the gate closes, but not counted, so it cannot hold every
+    /// drain to its deadline.
+    ForwardedWait,
 }
 
 /// 进门凭证：drop 即离开。桌面的凭证什么也不持有。
@@ -279,6 +288,19 @@ pub fn tool_admission_kind(name: &str) -> AdmissionKind {
     }
 }
 
+/// Forwarded tools that may wait long for a reply (`message_contact` with
+/// `waitReply`, up to 30 minutes): [`AdmissionKind::ForwardedWait`].
+pub const FORWARDED_WAIT_TOOLS: &[&str] = &["message_contact"];
+
+/// The admission kind of a call the policy forwards to the desktop.
+pub fn forwarded_admission_kind(name: &str) -> AdmissionKind {
+    if FORWARDED_WAIT_TOOLS.contains(&name) {
+        AdmissionKind::ForwardedWait
+    } else {
+        AdmissionKind::Forwarded
+    }
+}
+
 /// 豁免进门的 REST 路由：健康检查与权限请求的长轮询。
 pub const EXEMPT_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/health"),
@@ -326,7 +348,12 @@ pub fn tool_preflight(
             ]));
         }
     };
-    match admission.enter(tool_admission_kind(name)) {
+    let kind = if forward {
+        forwarded_admission_kind(name)
+    } else {
+        tool_admission_kind(name)
+    };
+    match admission.enter(kind) {
         Some(guard) => ToolPreflight::Proceed { forward, guard },
         None => ToolPreflight::Reject(rmcp::model::CallToolResult::error(vec![
             rmcp::model::Content::text(handover_tool_error_text(name)),

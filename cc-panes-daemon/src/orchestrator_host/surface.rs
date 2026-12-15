@@ -128,11 +128,36 @@ impl HostSeed {
     pub fn shared_acp(&self) -> Arc<cc_panes_core::services::AcpChatService> {
         self.acp
             .get_or_init(|| {
-                Arc::new(cc_panes_core::services::AcpChatService::new_daemon(
+                let acp = cc_panes_core::services::AcpChatService::new_daemon(
                     self.app_paths.data_dir().join("agent-chats"),
-                ))
+                );
+                acp.set_hosted_work(self.daemon.hosted_work());
+                Arc::new(acp)
             })
             .clone()
+    }
+
+    /// ACP chats, bot mesh turns and automation runs all live on the shared
+    /// process-lifetime ACP service. An idle shutdown (desktop upgrade, manifest
+    /// self-check) must not stop one of them mid-turn.
+    pub fn register_busy_probes(&self) {
+        let (acp, bots) = (self.acp.clone(), self.bots.clone());
+        self.daemon.add_busy_probe(Arc::new(move || {
+            acp.get().is_some_and(|acp| acp.has_active_turns_now())
+                || bots.get().is_some_and(|mesh| mesh.has_active_turns())
+        }));
+    }
+
+    /// The heavy gate and the mesh peer directory outlive a term but only hold
+    /// that term's follower database weakly. Clear them when the term ends so
+    /// a lingering holder cannot make them write without the lease.
+    pub(super) fn detach_term_database(&self) {
+        if let Some(gate) = self.control.heavy.get() {
+            gate.detach();
+        }
+        if let Some(mesh) = self.bots.get() {
+            mesh.peers().detach();
+        }
     }
 
     pub fn acp_service(&self) -> Option<Arc<cc_panes_core::services::AcpChatService>> {
@@ -203,7 +228,12 @@ impl TermSurface {
                     state.bridge_token.clone(),
                 );
                 if seed.control.heavy.get().is_some() {
-                    bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
+                    bridge.heavy_jobs = super::heavy::routes(
+                        seed,
+                        db,
+                        state.task_binding_service.writer(),
+                        state.token.clone(),
+                    );
                 }
                 if let Some(mesh) = super::bots::routes(&state, seed) {
                     bridge.mesh = mesh;

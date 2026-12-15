@@ -107,12 +107,14 @@ ccpanes_rename_done:
   ; Run after a completed uninstall, including /S, but never during an update.
   ; Compare the full literal command written by background_startup.rs. Another
   ; installation may have registered the same per-user value since this install.
+  ; Windows paths are case-insensitive ($INSTDIR casing can differ from the
+  ; current_exe() spelling written at registration), so use StrCmp, not StrCmpS.
   StrCmp $UpdateMode 1 ccpanes_keep_user_data
   Push $0
   ClearErrors
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background"
   IfErrors ccpanes_login_checked
-  StrCmpS $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --background-startup' 0 ccpanes_login_checked
+  StrCmp $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --background-startup' 0 ccpanes_login_checked
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background"
   IfErrors 0 ccpanes_login_checked
   DetailPrint "Could not remove the CC-Panes login startup entry."

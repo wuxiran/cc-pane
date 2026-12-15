@@ -127,3 +127,31 @@ fn failed_manifest_publication_stops_shared_mcp_and_releases_ownership() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn handover_retries_do_not_block_the_daemon_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(
+        dir.path().join("config"),
+        Some(dir.path().to_string_lossy().into_owned()),
+    );
+    let cfg = crate::server::tests::test_config(
+        "private",
+        "127.0.0.1:0",
+        Arc::new(crate::server::tests::MockTerminalBackend::default()),
+    );
+    let old = SharedMcpService::new(&paths);
+    old.claim_processes().unwrap();
+    // The previous owner releases on this (only) runtime thread mid-handover.
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(old);
+    });
+    let service = Arc::new(SharedMcpService::new(&paths));
+    let owner = crate::SharedMcpOwnerGuard::enable_blocking(&cfg, service.clone())
+        .await
+        .expect("handover completes while the runtime keeps running");
+    release.await.unwrap();
+    assert!(service.owns_processes());
+    drop(owner);
+}

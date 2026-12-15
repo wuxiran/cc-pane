@@ -60,8 +60,9 @@ fn update_settings_blocking(
         settings,
         background_changes.unwrap_or_default(),
         |enabled| {
-            crate::services::background_startup::sync_login_startup(enabled)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))
+            login_registration(crate::services::background_startup::sync_login_startup(
+                enabled,
+            ))
         },
     )?;
     if let Err(error) = app
@@ -100,6 +101,12 @@ fn update_settings_blocking(
         history_watch_manager.set_enabled(is_enabled);
     }
     Ok(service.get_settings())
+}
+
+/// Keep the `AppError` (and its code) inside the anyhow chain so the command's
+/// `From<anyhow::Error>` can recover it for the frontend's i18n lookup.
+fn login_registration(result: AppResult<()>) -> anyhow::Result<()> {
+    result.map_err(anyhow::Error::new)
 }
 
 fn rematerialize_bundled_skills(app: &AppHandle, settings: &AppSettings) {
@@ -838,6 +845,30 @@ fn verify_copy(src: &Path, dst: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::repository::{Database, TaskQueueRepository};
+
+    #[test]
+    fn login_startup_error_code_survives_into_the_serialized_command_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = SettingsService::new_with_config_path(dir.path().join("config.toml"));
+        let enable = serde_json::from_str(r#"{"loginStartup":true}"#).unwrap();
+        let error = service
+            .update_desktop_settings(service.get_settings(), enable, |_| {
+                login_registration(Err(cc_panes_core::utils::AppError::coded(
+                    "LOGIN_STARTUP_NONDEFAULT_PROFILE",
+                    "custom profile",
+                )))
+            })
+            .unwrap_err();
+        // Same conversion as the command's `?` into `AppResult`.
+        let command_error = crate::utils::AppError::from(error);
+        assert_eq!(
+            serde_json::to_value(&command_error).unwrap(),
+            serde_json::json!({
+                "code": "LOGIN_STARTUP_NONDEFAULT_PROFILE",
+                "message": "custom profile",
+            })
+        );
+    }
 
     #[test]
     fn first_non_empty_skips_blank_values() {

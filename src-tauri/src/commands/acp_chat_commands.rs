@@ -18,7 +18,7 @@ use cc_panes_core::repository::HistoryFileRepository;
 use cc_panes_core::utils::AppPaths;
 
 pub(super) mod daemon;
-pub(crate) use daemon::AcpSubscriptions;
+pub(crate) use daemon::{AcpSubscriptions, StartupHostMode};
 mod dsh;
 use cc_panes_api::acp_bridge_routes::{CreateChatBody, DesktopAction};
 mod launch;
