@@ -495,6 +495,7 @@ mod tests {
     #[derive(Default)]
     struct StallingTokens {
         stall: AtomicBool,
+        entered: AtomicBool,
     }
 
     impl crate::services::DeviceTokenStore for StallingTokens {
@@ -502,6 +503,7 @@ mod tests {
             Ok(())
         }
         fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+            self.entered.store(true, Ordering::SeqCst);
             while self.stall.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -517,16 +519,11 @@ mod tests {
         tokens: Arc<StallingTokens>,
         work: HostedWork,
         device: String,
+        /// Attached follower database (kept alive here; the directory holds it weakly).
+        db: Option<Arc<crate::repository::Database>>,
     }
 
-    impl Drop for Harness {
-        fn drop(&mut self) {
-            // Let the blocked lookup threads finish.
-            self.tokens.stall.store(false, Ordering::SeqCst);
-        }
-    }
-
-    fn harness(dir: &std::path::Path) -> Harness {
+    fn harness(dir: &std::path::Path, follower: bool) -> Harness {
         use crate::models::{DeviceAddRequest, DeviceConnection};
         use crate::services::{
             AcpChatService, BotService, DeviceService, DeviceTokenService, SshConnectionService,
@@ -568,6 +565,22 @@ mod tests {
             })
             .unwrap()
             .id;
+        let db = follower.then(|| {
+            let path = dir.join("mesh.db");
+            drop(crate::repository::Database::new(path.clone()).unwrap());
+            Arc::new(
+                crate::repository::Database::open_follower(
+                    &path,
+                    crate::repository::daemon_follower_window(),
+                )
+                .unwrap()
+                .database,
+            )
+        });
+        let peers = peers::PeerDirectory::follower(devices);
+        if let Some(db) = &db {
+            peers.attach(db);
+        }
         let mesh = Arc::new(BotMeshService::new(
             crate::services::bot_service::BotRuntime {
                 runtime: tokio::runtime::Handle::current(),
@@ -576,7 +589,7 @@ mod tests {
             },
             bots,
             acp,
-            peers::PeerDirectory::follower(devices),
+            peers,
             Arc::new(DeviceTokenService::in_data_dir(paths.data_dir())),
         ));
         let work = HostedWork::default();
@@ -586,13 +599,95 @@ mod tests {
             tokens,
             work,
             device,
+            db,
         }
+    }
+
+    fn remote(h: &Harness, prompt: &str) -> (SendRequest, Sender) {
+        (
+            SendRequest {
+                device_id: Some(h.device.clone()),
+                bot_id: "remote-bot".into(),
+                text: "hi".into(),
+                prompt_id: Some(prompt.into()),
+            },
+            Sender {
+                label: "desktop".into(),
+                caller_bot: None,
+                agent: false,
+            },
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blocked_follower_record_read_does_not_hold_hosted_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness(dir.path(), true);
+        let db = h.db.clone().unwrap();
+        let (locked_tx, locked) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::Builder::new()
+            .spawn(move || {
+                db.follower_read(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(())
+                })
+            })
+            .unwrap();
+        locked.recv().unwrap();
+        let (request, sender) = remote(&h, "p3");
+        let mesh = h.mesh.clone();
+        let sending = tokio::spawn(async move { mesh.send(request, sender).await });
+        let outcome = tokio::time::timeout(Duration::from_secs(3), sending).await;
+        let inflight = h.work.inflight();
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        let sent = outcome.expect("resolution is bounded while the follower is held");
+        assert_eq!(
+            sent.unwrap().unwrap_err().code(),
+            Some("MESH_PEER_UNREACHABLE")
+        );
+        assert_eq!(inflight, 0, "released before the follower connection");
+    }
+
+    #[test]
+    fn runtime_teardown_does_not_wait_for_a_stalled_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let h = runtime.block_on(async { harness(dir.path(), false) });
+        h.tokens.stall.store(true, Ordering::SeqCst);
+        let (request, sender) = remote(&h, "p4");
+        let mesh = h.mesh.clone();
+        runtime.spawn(async move {
+            let _ = mesh.send(request, sender).await;
+        });
+        let started = std::time::Instant::now();
+        while !h.tokens.entered.load(Ordering::SeqCst) {
+            assert!(started.elapsed() < Duration::from_secs(3), "lookup started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The lookup stays stalled for the whole teardown.
+        let (dropped_tx, dropped) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                drop(runtime);
+                let _ = dropped_tx.send(());
+            })
+            .unwrap();
+        let returned = dropped.recv_timeout(Duration::from_secs(3)).is_ok();
+        h.tokens.stall.store(false, Ordering::SeqCst);
+        assert!(returned, "runtime drop waited for a stalled address lookup");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_endpoint_lookup_at_send_releases_hosted_work() {
         let dir = tempfile::tempdir().unwrap();
-        let h = harness(dir.path());
+        let h = harness(dir.path(), false);
         h.tokens.stall.store(true, Ordering::SeqCst);
         let request = SendRequest {
             device_id: Some(h.device.clone()),
@@ -611,12 +706,13 @@ mod tests {
         assert_eq!(sent.unwrap_err().code(), Some("MESH_PEER_UNREACHABLE"));
         assert_eq!(h.work.inflight(), 0);
         assert!(h.mesh.outbox_entry("p1").is_none());
+        h.tokens.stall.store(false, Ordering::SeqCst);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_status_lookup_ends_tracking_at_the_absolute_deadline() {
         let dir = tempfile::tempdir().unwrap();
-        let h = harness(dir.path());
+        let h = harness(dir.path(), false);
         h.tokens.stall.store(true, Ordering::SeqCst);
         let entry = OutboxEntry {
             id: "p2".into(),
@@ -652,6 +748,7 @@ mod tests {
             finished.error.map(|e| e.code).as_deref(),
             Some("MESH_REPLY_TIMEOUT")
         );
+        h.tokens.stall.store(false, Ordering::SeqCst);
     }
 
     #[test]

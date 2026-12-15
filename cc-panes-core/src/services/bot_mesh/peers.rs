@@ -7,7 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::models::{DeviceConnection, DeviceSummary, MeshAddressSource, MeshPeerRecord};
+use crate::models::{
+    Device, DeviceConnection, DeviceEndpoint, DeviceSummary, MeshAddressSource, MeshPeerRecord,
+};
 use crate::repository::MeshPeerRepository;
 use crate::services::DeviceService;
 use serde::Serialize;
@@ -272,6 +274,55 @@ pub fn peer_kind(device: &DeviceSummary) -> &'static str {
     }
 }
 
+const MAX_LOOKUPS: usize = 4;
+static LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One of [`MAX_LOOKUPS`] concurrent blocking address lookups (process-wide).
+struct LookupSlot;
+
+impl LookupSlot {
+    fn take() -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        LOOKUPS
+            .fetch_update(SeqCst, SeqCst, |n| (n < MAX_LOOKUPS).then_some(n + 1))
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LookupSlot {
+    fn drop(&mut self) {
+        LOOKUPS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+enum RecordSource {
+    Desktop(Arc<MeshPeerRepository>),
+    Follower(std::sync::Weak<crate::repository::Database>),
+}
+
+impl RecordSource {
+    /// Blocking: may wait on the follower connection.
+    fn record(&self, devices: &DeviceService, device_id: &str) -> MeshPeerRecord {
+        let existing = match self {
+            Self::Desktop(repo) => repo.get(device_id).ok().flatten(),
+            Self::Follower(db) => db
+                .upgrade()
+                .and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten()),
+        };
+        let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
+            device_id: device_id.to_string(),
+            ..Default::default()
+        });
+        if let Some(device) = devices.get(device_id) {
+            if let DeviceConnection::Direct { base_url } = &device.connection {
+                record.merge_address(base_url, MeshAddressSource::Manual);
+            }
+        }
+        record
+    }
+}
+
 /// 设备注册表 + 组网附加信息。
 pub struct PeerDirectory {
     devices: Arc<DeviceService>,
@@ -318,25 +369,17 @@ impl PeerDirectory {
     }
 
     pub fn record(&self, device_id: &str) -> MeshPeerRecord {
-        let existing = match &self.records {
-            PeerRecords::Desktop(repo) => repo.get(device_id).ok().flatten(),
-            PeerRecords::Follower(slot) => {
-                // Release the slot guard before any I/O: a read blocked on the
-                // follower connection must not hold up `detach()` at term end.
-                let db = { slot.read().upgrade() };
-                db.and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten())
-            }
-        };
-        let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
-            device_id: device_id.to_string(),
-            ..Default::default()
-        });
-        if let Some(device) = self.devices.get(device_id) {
-            if let DeviceConnection::Direct { base_url } = &device.connection {
-                record.merge_address(base_url, MeshAddressSource::Manual);
-            }
+        self.record_source().record(&self.devices, device_id)
+    }
+
+    /// Owned handles for a record lookup. Taking the follower slot's guard is
+    /// brief: a read blocked on the follower connection must not hold up
+    /// `detach()` at term end.
+    fn record_source(&self) -> RecordSource {
+        match &self.records {
+            PeerRecords::Desktop(repo) => RecordSource::Desktop(repo.clone()),
+            PeerRecords::Follower(slot) => RecordSource::Follower(slot.read().clone()),
         }
-        record
     }
 
     pub fn save(&self, record: &MeshPeerRecord) {
@@ -424,22 +467,11 @@ impl PeerDirectory {
 
     /// 解析可用端点。直连设备按地址候选择优；SSH 设备走 DeviceService 的转发（阻塞）。
     pub async fn endpoint(&self, device_id: &str) -> AppResult<PeerEndpoint> {
-        let device = self.devices.get(device_id).ok_or_else(|| {
-            AppError::coded(
-                "MESH_PEER_NOT_FOUND",
-                format!("Unknown computer: {device_id}"),
-            )
-        })?;
-        let devices = self.devices.clone();
-        let id = device_id.to_string();
-        let resolved = tokio::task::spawn_blocking(move || devices.endpoint(&id))
-            .await
-            .map_err(|error| AppError::from(error.to_string()))?
-            .map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")))?;
+        let (device, resolved, record) = self.blocking_lookup(device_id).await?;
         let base_url = match device.connection {
             DeviceConnection::Ssh { .. } => resolved.base_url,
             DeviceConnection::Direct { .. } => {
-                let mut record = self.record(device_id);
+                let mut record = record.unwrap_or_default();
                 match pick_reachable(&record, resolved.token.as_deref()).await {
                     Some(url) => {
                         let now = chrono::Utc::now();
@@ -478,6 +510,49 @@ impl PeerDirectory {
             base_url,
             token: resolved.token,
         })
+    }
+
+    /// Every blocking step of a resolution (device config, credential store,
+    /// SSH forward, follower record read) on one detached thread. A caller's
+    /// timeout abandons it; runtime teardown never waits for it; at most
+    /// [`MAX_LOOKUPS`] run at once (each thread holds its slot until it ends).
+    async fn blocking_lookup(
+        &self,
+        device_id: &str,
+    ) -> AppResult<(Device, DeviceEndpoint, Option<MeshPeerRecord>)> {
+        let slot = LookupSlot::take().ok_or_else(|| {
+            AppError::coded(
+                "MESH_PEER_UNREACHABLE",
+                "Too many computer address lookups are still running",
+            )
+        })?;
+        let (devices, source, id) = (
+            self.devices.clone(),
+            self.record_source(),
+            device_id.to_string(),
+        );
+        let (reply, result) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("mesh-peer-lookup".into())
+            .spawn(move || {
+                let _slot = slot;
+                let looked_up = (|| {
+                    let device = devices.get(&id).ok_or_else(|| {
+                        AppError::coded("MESH_PEER_NOT_FOUND", format!("Unknown computer: {id}"))
+                    })?;
+                    let resolved = devices.endpoint(&id).map_err(|error| {
+                        AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}"))
+                    })?;
+                    let record = matches!(device.connection, DeviceConnection::Direct { .. })
+                        .then(|| source.record(&devices, &id));
+                    Ok((device, resolved, record))
+                })();
+                let _ = reply.send(looked_up);
+            })
+            .map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", error.to_string()))?;
+        result
+            .await
+            .map_err(|_| AppError::coded("MESH_PEER_UNREACHABLE", "Address lookup ended"))?
     }
 
     /// 探测成功后记下对方身份（实例 id / 主机名），供日后归并发现到的地址。
