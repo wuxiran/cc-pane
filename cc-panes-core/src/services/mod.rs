@@ -148,6 +148,7 @@ mod task_binding_service;
 mod task_dispatch_service;
 mod task_queue_dispatcher;
 mod task_queue_service;
+pub mod task_queue_worker;
 mod terminal_backend;
 pub mod terminal_output_flow;
 mod terminal_path_link_service;

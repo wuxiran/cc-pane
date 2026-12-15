@@ -41,7 +41,8 @@ mod skill_market_service;
 pub(crate) mod tailscale_api;
 pub(crate) mod tailscale_credentials;
 pub(crate) mod tailscale_service;
-mod task_queue_worker;
+#[path = "task_queue_worker.rs"]
+mod desktop_queue_worker;
 mod terminal_backend_state;
 mod terminal_daemon_bridge_reliability;
 mod terminal_daemon_control_link;
@@ -100,7 +101,7 @@ pub use tailscale_service::{
     detect_tailscale, tailscale_serve_disable, tailscale_serve_enable, tailscale_serve_status,
     TailscaleServeError, TailscaleServeStatus, TailscaleStatus,
 };
-pub use task_queue_worker::TaskQueueWorker;
+pub use desktop_queue_worker::TaskQueueWorker;
 pub use terminal_backend_state::{TerminalBackendKind, TerminalBackendState};
 pub use terminal_daemon_bridge_reliability::BridgeStats;
 pub use terminal_daemon_control_link::TerminalDaemonControlLink;

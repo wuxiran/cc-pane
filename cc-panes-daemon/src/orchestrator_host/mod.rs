@@ -35,6 +35,7 @@ pub mod listener;
 pub mod manifest;
 pub(crate) mod notices;
 pub mod policy;
+mod queue;
 pub mod routes;
 pub mod supervisor;
 pub mod surface;
