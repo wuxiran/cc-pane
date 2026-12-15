@@ -7,9 +7,10 @@
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，
 //!   `Write` 进门计入排空，`Exempt`（长轮询、转发给桌面的调用）不计入、闸门关着也放行。
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use axum::http::Method;
+use cc_panes_core::services::SharedMcpService;
 use cc_panes_orchestrator::service::host_surface::{
     Admission, AdmissionGuard, AdmissionKind, HostSurfacePolicy, RouteDisposition, ToolDisposition,
     Unavailable, DESKTOP_OWNED_TOOLS,
@@ -207,10 +208,10 @@ fn classify_path(path: &str) -> &str {
 pub const UNCLASSIFIED: &str = "unclassified";
 
 /// 未分类的工具和路由保持关闭，存储降级时单独拒绝记忆库写入。
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct DaemonSurfacePolicy {
     pub(super) memory_degraded: bool,
-    pub(super) owns_shared_mcp: bool,
+    pub(super) shared_mcp_owner: Option<Weak<SharedMcpService>>,
 }
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
@@ -219,16 +220,19 @@ impl HostSurfacePolicy for DaemonSurfacePolicy {
         {
             return ToolDisposition::Unavailable(Unavailable::memory_storage());
         }
-        if self.owns_shared_mcp
-            && matches!(
-                name,
-                "get_shared_mcp_status"
-                    | "upsert_shared_mcp_server"
-                    | "remove_shared_mcp_server"
-                    | "start_shared_mcp_server"
-                    | "stop_shared_mcp_server"
-                    | "restart_shared_mcp_server"
-            )
+        if matches!(
+            name,
+            "get_shared_mcp_status"
+                | "upsert_shared_mcp_server"
+                | "remove_shared_mcp_server"
+                | "start_shared_mcp_server"
+                | "stop_shared_mcp_server"
+                | "restart_shared_mcp_server"
+        ) && self
+            .shared_mcp_owner
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|owner| owner.owns_processes())
         {
             return ToolDisposition::Local;
         }
@@ -274,6 +278,33 @@ impl Admission for GateAdmission {
             AdmissionKind::Write => self.gate.enter().map(AdmissionGuard::holding),
         }
     }
+}
+
+#[test]
+fn retired_shared_mcp_tools_follow_the_desktop_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = cc_panes_core::utils::AppPaths::with_config_dir(
+        dir.path().join("config"),
+        Some(dir.path().to_string_lossy().into_owned()),
+    );
+    let owner = Arc::new(SharedMcpService::new(&paths));
+    let policy = DaemonSurfacePolicy {
+        shared_mcp_owner: Some(Arc::downgrade(&owner)),
+        ..Default::default()
+    };
+    let tool = "start_shared_mcp_server";
+    assert_eq!(policy.for_tool(tool), ToolDisposition::ForwardToDesktop);
+    owner.claim_processes().unwrap();
+    assert_eq!(policy.for_tool(tool), ToolDisposition::Local);
+    let old_term = policy.clone();
+    owner.revoke_daemon_ownership();
+    assert_eq!(old_term.for_tool(tool), ToolDisposition::ForwardToDesktop);
+    assert_eq!(
+        old_term.for_tool("get_shared_mcp_config"),
+        ToolDisposition::Local
+    );
+    drop(owner);
+    assert_eq!(policy.for_tool(tool), ToolDisposition::ForwardToDesktop);
 }
 
 #[cfg(test)]
