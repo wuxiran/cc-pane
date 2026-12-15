@@ -13,6 +13,13 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
 }));
 
+vi.mock("@/services/deviceService", () => ({
+  listDevices: vi.fn(async () => [{
+    id: "win", name: "Windows 5090", connection: { kind: "direct", baseUrl: "https://studio.ts.net" },
+    targetLabel: "studio.ts.net", hasToken: true, createdAt: "",
+  }]),
+}));
+
 // --- WorkspaceTree stub ---
 vi.mock("@/components/sidebar/WorkspaceTree", () => ({
   default: () => <div>workspace-tree-stub</div>,
@@ -70,6 +77,14 @@ describe("ExplorerView", () => {
       message: null,
     });
     useExplorerSectionsStore.setState({ explorerMode: "workspaces" });
+  });
+
+  it("shows device groups beside the local tree only in workspaces mode", async () => {
+    renderView();
+    const device = await screen.findByText("Windows 5090");
+    expect(device).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "explorer.modeTasks" }));
+    expect(device).not.toBeVisible();
   });
 
   it("defaults to workspaces mode: mode switch, search button, tree and recent", () => {

@@ -3,6 +3,9 @@
 // 后端先把会话 id 登记到远程路由，前端再用 adoptSession 建一个"待重连"的标签：
 // 它走的是重连本机既有会话的同一条恢复路径（recovery snapshot + 事件桥），
 // 写入 / 调整大小 / 关闭都由后端按会话 id 透明转发到对端。
+import { remoteProjectName } from "./devicesModel";
+import { focusTab } from "@/hooks/useFocusTab";
+import { asTabId } from "@/types/ids";
 import { attachDeviceSession, createDeviceSession } from "@/services/deviceService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { usePanesStore } from "@/stores/usePanesStore";
@@ -15,10 +18,6 @@ export interface RemoteSessionMeta {
   cliTool?: string | null;
 }
 
-function projectLabel(meta: RemoteSessionMeta): string {
-  return meta.projectName || meta.projectPath.split("/").filter(Boolean).pop() || meta.projectPath;
-}
-
 function openTab(device: DeviceSummary, sessionId: string, meta: RemoteSessionMeta): string | null {
   // 恢复路径据此判断"会话活着、直接接上"，而不是走新建（新建会把对端路径当成本机路径）。
   useTerminalStatusStore.getState().markSessionLive(sessionId);
@@ -26,7 +25,7 @@ function openTab(device: DeviceSummary, sessionId: string, meta: RemoteSessionMe
     projectPath: meta.projectPath,
     projectId: `device:${device.id}:${meta.projectPath}`,
     cliTool: meta.cliTool ?? undefined,
-    customTitle: `${device.name} · ${projectLabel(meta)}`,
+    customTitle: `${device.name} · ${remoteProjectName(meta.projectPath, meta.projectName)}`,
   });
   const activity = useActivityBarStore.getState();
   if (activity.appViewMode !== "panes") activity.setAppViewMode("panes");
@@ -38,6 +37,10 @@ export async function openRemoteSession(
   sessionId: string,
   meta: RemoteSessionMeta,
 ): Promise<string | null> {
+  const existing = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
+  if (existing?.tab.projectId?.startsWith(`device:${device.id}:`) && focusTab(asTabId(existing.tab.id), { focusContent: true })) {
+    return existing.tab.id;
+  }
   await attachDeviceSession(device.id, sessionId);
   return openTab(device, sessionId, meta);
 }
