@@ -64,12 +64,38 @@ export default function WebAccessOrchestratorBlock({
           </Select>
         )}
       />
+      <SettingsRow
+        title={t("orchestratorStatus.hostMode")}
+        description={t("orchestratorStatus.hostHint")}
+        htmlFor="orchestrator-host-mode"
+        control={(
+          <Select value={orchestrator.host === "auto" ? "auto" : "desktop"}
+            onValueChange={(host) => onOrchestratorChange({ ...orchestrator, host: host === "auto" ? "auto" : "desktop" })}>
+            <SelectTrigger id="orchestrator-host-mode" aria-label={t("orchestratorStatus.hostMode")}
+              className="w-44 shrink-0 bg-[var(--app-content)] text-[length:var(--text-row)]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="desktop">{t("orchestratorStatus.desktop")}</SelectItem>
+              <SelectItem value="auto">{t("orchestratorStatus.auto")}</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+      />
       <McpYoloProfilesToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <LeaderReviewsPermissionsToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <FollowAgentLaunchToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <OrchestratorTokenRotateRow />
       {orchestratorStatus && (
         <SettingsBlock className="flex flex-col gap-1 py-3">
+          {orchestratorStatus.host && (
+            <p className={STATUS_LINE_CLASS} style={{ color: "var(--app-text-secondary)" }}>
+              {t("orchestratorStatus.servedBy", {
+                host: t(`orchestratorStatus.${orchestratorStatus.host}`),
+                port: orchestratorStatus.port,
+              })}
+            </p>
+          )}
           {orchestratorStatus.bind && (
             <p className={STATUS_LINE_CLASS} style={{ color: "var(--app-text-secondary)" }}>
               {t("webAccessSection.orchestrator.currentListen", {

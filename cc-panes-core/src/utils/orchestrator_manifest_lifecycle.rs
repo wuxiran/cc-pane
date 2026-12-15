@@ -70,6 +70,16 @@ pub fn retire(data_dir: &Path, pid: u32, started_at: u64) -> Result<bool> {
 /// 与 lifecycle 原样保留。manifest 不存在时不创建（下次启动 publish 会写入内存中的新令牌），
 /// 返回是否改写了文件。
 pub fn rotate_token(data_dir: &Path, new_token: &str) -> Result<bool> {
+    rotate_token_for_owner(data_dir, new_token, None)
+}
+
+/// Enforce the captured host identity under the same cross-process lock as publication.
+/// An old term cannot rotate the successor's credentials after a handover.
+pub fn rotate_token_for_owner(
+    data_dir: &Path,
+    new_token: &str,
+    owner: Option<(u32, u64)>,
+) -> Result<bool> {
     let _lock = acquire_lock(data_dir)?;
     let path = data_dir.join(ORCHESTRATOR_MANIFEST_FILE);
     let content = match std::fs::read(&path) {
@@ -79,6 +89,14 @@ pub fn rotate_token(data_dir: &Path, new_token: &str) -> Result<bool> {
     };
     let mut manifest: Value =
         serde_json::from_slice(&content).context("invalid orchestrator manifest")?;
+    if let Some((pid, started_at)) = owner {
+        if manifest["lifecycle"] != "ready"
+            || manifest["pid"] != pid
+            || manifest["startedAt"] != started_at
+        {
+            return Ok(false);
+        }
+    }
     let Some(server) = manifest.pointer_mut("/mcpServers/ccpanes") else {
         bail!("orchestrator manifest has no mcpServers.ccpanes entry");
     };
@@ -132,6 +150,19 @@ mod tests {
         assert!(!retire(dir.path(), 1, 10).unwrap());
         assert!(!retire(dir.path(), 2, 10).unwrap());
         assert!(read_active_endpoint(dir.path()).is_some());
+    }
+
+    #[test]
+    fn late_rotation_does_not_change_a_new_or_retired_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        publish(dir.path(), manifest(7, 11)).unwrap();
+        assert!(!rotate_token_for_owner(dir.path(), "stale", Some((7, 10))).unwrap());
+        assert!(!rotate_token_for_owner(dir.path(), "foreign", Some((8, 11))).unwrap());
+        assert_eq!(read_endpoint(dir.path()).unwrap().1, "test-token");
+        assert!(rotate_token_for_owner(dir.path(), "rotated", Some((7, 11))).unwrap());
+        retire(dir.path(), 7, 11).unwrap();
+        assert!(!rotate_token_for_owner(dir.path(), "late", Some((7, 11))).unwrap());
+        assert_eq!(read_endpoint(dir.path()).unwrap().1, "rotated");
     }
 
     #[test]

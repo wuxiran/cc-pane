@@ -355,6 +355,16 @@ impl OrchestratorService {
             .take()
     }
 
+    /// The configured mode can change before restart. Use the actual coordinator
+    /// installed at boot when deciding which process owns the endpoint.
+    pub(crate) fn coordinated(&self) -> bool {
+        self.host_coordinator
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .handle
+            .is_some()
+    }
+
     /// 获取服务器端口
     pub fn port(&self) -> Option<u16> {
         self.status
@@ -421,12 +431,23 @@ impl OrchestratorService {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let next = generate_token();
-        cc_panes_core::utils::orchestrator_manifest_lifecycle::rotate_token(data_dir, &next)
+        let expected = self
+            .coordinated()
+            .then_some((std::process::id(), self.started_at));
+        let written =
+            cc_panes_core::utils::orchestrator_manifest_lifecycle::rotate_token_for_owner(
+                data_dir, &next, expected,
+            )
             .map_err(|error| {
                 crate::utils::AppError::from(format!(
                     "failed to persist orchestrator token: {error:#}"
                 ))
             })?;
+        if expected.is_some() && !written {
+            return Err(crate::utils::AppError::from(
+                "Orchestrator changed during token rotation",
+            ));
+        }
         self.token.replace(next.clone());
         info!("[orchestrator] bearer token rotated");
         Ok(next)

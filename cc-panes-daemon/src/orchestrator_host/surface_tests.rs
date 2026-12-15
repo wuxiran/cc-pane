@@ -789,3 +789,32 @@ async fn a_stuck_blocking_read_is_reported_at_the_deadline() {
     );
     drop(release);
 }
+
+#[tokio::test]
+async fn rotation_changes_the_serving_term_and_preserves_the_bridge() {
+    let env = Env::new();
+    let (running, port, old) = host(&env).await;
+    let before = env.manifest().unwrap();
+    let owner = running.control.host_link().rotation.read().clone().unwrap();
+    let epoch = owner.fence.epoch;
+    assert!(!owner.apply(epoch + 1).unwrap());
+    assert!(owner.apply(epoch).unwrap());
+    let (same, new) = orchestrator_manifest::read_active_endpoint(env.data_dir()).unwrap();
+    assert_eq!(same, port);
+    assert_ne!(old, new);
+    assert_eq!(env.manifest().unwrap()["bridge"], before["bridge"]);
+    for (token, expected) in [(&old, 401), (&new, 200)] {
+        let bearer = format!("Bearer {token}");
+        let reply = request(
+            port,
+            "GET",
+            "/api/sessions",
+            &[("Authorization", &bearer)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, expected);
+    }
+    stop(running).await;
+    assert!(!owner.apply(epoch).unwrap());
+}

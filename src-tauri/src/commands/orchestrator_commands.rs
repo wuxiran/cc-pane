@@ -6,28 +6,101 @@ use cc_panes_core::repository::AiPanelRepository;
 use std::sync::Arc;
 use tauri::State;
 
-/// 获取 Orchestrator 服务器端口
+use crate::services::{orchestrator_service::OrchestratorLifecycle, TerminalBackendState};
+use crate::utils::AppPaths;
+use cc_panes_core::utils::orchestrator_manifest;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveHostStatus {
+    #[serde(flatten)]
+    status: OrchestratorStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    coordinated: bool,
+}
+
 #[tauri::command]
 pub fn get_orchestrator_port(
     orchestrator: State<'_, Arc<OrchestratorService>>,
+    app_paths: State<'_, Arc<AppPaths>>,
 ) -> AppResult<Option<u16>> {
+    if orchestrator.coordinated() {
+        return Ok(
+            orchestrator_manifest::read_active_endpoint(app_paths.data_dir()).map(|(port, _)| port),
+        );
+    }
     Ok(orchestrator.port())
 }
 
-/// 获取 Orchestrator 运行状态，供全局报警与设置页展示。
+/// Query the serving process. Do not use a dormant desktop's local listener
+/// status or assume a manifest remaining on disk is proof of liveness.
 #[tauri::command]
-pub fn get_orchestrator_status(
+pub async fn get_orchestrator_status(
     orchestrator: State<'_, Arc<OrchestratorService>>,
-) -> AppResult<OrchestratorStatus> {
-    Ok(orchestrator.status())
+    backend: State<'_, Arc<TerminalBackendState>>,
+    app_paths: State<'_, Arc<AppPaths>>,
+) -> AppResult<ActiveHostStatus> {
+    let mut status = ActiveHostStatus {
+        status: orchestrator.status(),
+        host: None,
+        epoch: None,
+        coordinated: orchestrator.coordinated(),
+    };
+    if !status.coordinated {
+        return Ok(status);
+    }
+    if status.status.port.is_some() {
+        status.host = Some("desktop");
+        return Ok(status);
+    }
+    let client = backend.daemon_client();
+    let dir = app_paths.data_dir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some((port, _)) = orchestrator_manifest::read_active_endpoint(&dir) {
+            if cc_panes_core::services::terminal_service::local_orchestrator_endpoint_reachable(
+                port, &dir,
+            ) {
+                let detail = client
+                    .and_then(|client| {
+                        client
+                            .with_timeout(std::time::Duration::from_secs(1))
+                            .status()
+                            .ok()
+                    })
+                    .and_then(|s| s.orchestrator)
+                    .filter(|d| d.host && d.port == Some(port) && d.phase == "hosting");
+                status.host = Some(if detail.is_some() { "daemon" } else { "peer" });
+                status.epoch = detail.and_then(|d| d.lease_epoch);
+                status.status = OrchestratorStatus {
+                    lifecycle: OrchestratorLifecycle::Ready,
+                    port: Some(port),
+                    ..Default::default()
+                };
+            }
+        }
+        status
+    })
+    .await
+    .map_err(|e| AppError::from(e.to_string()))
 }
 
-/// 获取 Orchestrator 认证 Token
 #[tauri::command]
 pub fn get_orchestrator_token(
     orchestrator: State<'_, Arc<OrchestratorService>>,
+    app_paths: State<'_, Arc<AppPaths>>,
 ) -> AppResult<String> {
-    Ok(orchestrator.token().to_string())
+    if orchestrator.coordinated() {
+        return Ok(
+            orchestrator_manifest::read_active_endpoint(app_paths.data_dir())
+                .map(|(_, token)| token)
+                .unwrap_or_default(),
+        );
+    }
+    Ok(orchestrator.token())
 }
 
 /// 前端响应 MCP 查询请求

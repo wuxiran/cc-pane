@@ -808,6 +808,10 @@ pub fn router(config: DaemonConfig) -> Router {
             get(crate::orchestrator_control::get_snapshot),
         )
         .route(
+            "/api/orchestrator/rotate-token",
+            post(crate::orchestrator_host::routes::rotate),
+        )
+        .route(
             "/api/orchestrator/handover",
             post(crate::orchestrator_host::routes::handover),
         )

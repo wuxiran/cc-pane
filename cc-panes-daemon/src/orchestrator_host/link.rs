@@ -29,6 +29,7 @@ struct DesktopConn {
 }
 
 pub struct HostLink {
+    pub(super) rotation: RwLock<Option<std::sync::Arc<super::routes::Rotation>>>,
     desktops: Mutex<HashMap<u64, DesktopConn>>,
     handover_requested_at: Mutex<Option<Instant>>,
     detail: RwLock<DaemonOrchestratorStatus>,
@@ -38,6 +39,7 @@ pub struct HostLink {
 impl Default for HostLink {
     fn default() -> Self {
         Self {
+            rotation: RwLock::new(None),
             desktops: Mutex::new(HashMap::new()),
             handover_requested_at: Mutex::new(None),
             detail: RwLock::new(DaemonOrchestratorStatus::disabled("notRequested")),
