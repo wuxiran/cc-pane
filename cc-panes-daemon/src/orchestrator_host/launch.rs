@@ -26,6 +26,7 @@ use super::gate::InflightGate;
 use super::surface::{HostSeed, TermSurface};
 
 pub(super) struct Driver {
+    gate: Arc<InflightGate>,
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
     membership: JoinHandle<()>,
@@ -43,8 +44,9 @@ impl Driver {
         let workflows = state.late_services.workflow.get().expect("term workflows");
         let mut changes = control.host_link().subscribe();
         let membership = control.clone();
+        let admission = gate.clone();
         workflows.set_drive_guard(Arc::new(move || {
-            gate.is_open() && membership.host_link().may_drive()
+            admission.is_open() && membership.host_link().may_drive()
         }));
         let lease = WorkflowLease {
             service,
@@ -72,6 +74,7 @@ impl Driver {
             }
         });
         Self {
+            gate,
             cancel,
             task,
             membership,
@@ -84,6 +87,7 @@ impl Driver {
     }
 
     pub fn abort(self) {
+        self.gate.retire();
         self.cancel();
         self.task.abort();
     }
@@ -122,10 +126,10 @@ impl DaemonSessionBackend {
     }
 }
 
-fn require_term(workflows: &WorkflowService) -> AppResult<()> {
+fn require_term(workflows: &WorkflowService, gate: &InflightGate) -> AppResult<()> {
     if let Some(lease) = workflows.lease() {
         if let Some(fence) = lease.service.fence() {
-            if lease.service.holds_fence(&fence)? {
+            if lease.service.holds_fence(&fence)? && !gate.retired() {
                 return Ok(());
             }
         }
@@ -153,7 +157,7 @@ impl LaunchSessionBackend for DaemonSessionBackend {
             .gate
             .enter()
             .ok_or_else(|| AppError::coded("ORCHESTRATOR_HANDOVER", "the host is draining"))?;
-        require_term(&self.workflows)?;
+        require_term(&self.workflows, &self.gate)?;
         self.daemon.reload_settings_if_due();
         let workspace = request
             .workspace_name
@@ -171,9 +175,12 @@ impl LaunchSessionBackend for DaemonSessionBackend {
         }
         // Provider, SSH and privacy settings are resolved inside this same TerminalService.
         let workflows = self.workflows.clone();
+        let gate = self.gate.clone();
         let outcome = self
             .daemon
-            .create_host_session(request, &self.restore, move || require_term(&workflows))?;
+            .create_host_session(request, &self.restore, move || {
+                require_term(&workflows, &gate)
+            })?;
         Ok(CreatedTerminalSession {
             session_id: outcome.session_id,
             backend: self.backend(),
@@ -214,6 +221,7 @@ impl LaunchHistoryBackfill for DaemonSessionBackend {
                     workflows.clone(),
                     events.clone(),
                 );
+                let admission = gate.clone();
                 let done = tokio::task::spawn_blocking(move || {
                     let _guard = guard;
                     if !matches!(history.find_by_launch_id(&request.launch_id), Ok(Some(row)) if row.resume_session_id.is_none()) {
@@ -222,7 +230,7 @@ impl LaunchHistoryBackfill for DaemonSessionBackend {
                     let Ok(Some(id)) = codex_session_service::detect_launch_session(
                         &request.project_path, request.workspace_path.as_deref(), &request.runtime_kind, request.wsl_distro.as_deref(), &request.after_ts,
                     ) else { return false };
-                    if require_term(&workflows).is_err() { return true; }
+                    if require_term(&workflows, &admission).is_err() { return true; }
                     if let Ok(Some(selected)) = history.update_resume_session_with_source_by_pty_with_result(&request.pty_session_id, &id, "backfill") {
                         let _ = events.emit("history-updated", serde_json::json!({
                             "source": "launch-backfill", "recordId": selected.record_id,

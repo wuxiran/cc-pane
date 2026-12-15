@@ -1428,6 +1428,10 @@ async fn a_stuck_term_leaves_the_lease_to_expire_and_never_hosts_again() {
         "{held:?}"
     );
     assert!(!held.released_clean, "never released as clean");
+    assert!(
+        running.gate.retired(),
+        "a late PTY must not publish under the unexpired fence"
+    );
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(
         env.lease_row().heartbeat_at,
