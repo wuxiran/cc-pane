@@ -16,9 +16,7 @@ use cc_panes_core::utils::{AppError, AppResult};
 use cc_panes_orchestrator::browser::{BrowserDomSnapshot, BrowserTabInfo};
 use cc_panes_orchestrator::notification::{HookObservation, HOOK_OBSERVED};
 use cc_panes_orchestrator::service::browser_control::{BrowserControl, BrowserFuture};
-use cc_panes_orchestrator::service::host_surface::{
-    desktop_not_running_text, DESKTOP_NOT_RUNNING,
-};
+use cc_panes_orchestrator::service::host_surface::{desktop_not_running_text, DESKTOP_NOT_RUNNING};
 use cc_panes_orchestrator::service::ports::{OrchestratorUi, PendingQueryMap};
 
 // ============ OrchestratorUi ============
@@ -124,9 +122,6 @@ impl OrchestratorUi for DaemonUi {
 
     fn answers_queries(&self) -> bool {
         false
-    }
-}
-
     }
 }
 

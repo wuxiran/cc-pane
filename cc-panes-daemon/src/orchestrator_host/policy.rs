@@ -173,7 +173,7 @@ pub const LOCAL_ROUTES: [&str; 23] = [
     "/api/plan/recent",
     "/api/plan/search",
     "/api/memory/recall",
- ];
+];
 
 /// 挂载点（`nest_service`）前缀。挂载点下的请求在 crate 的 middleware 里拿不到
 /// `MatchedPath`，传进来的是原始路径（`/acp/anything`），按前缀归到挂载点再分类。
@@ -212,7 +212,10 @@ pub struct DaemonSurfacePolicy;
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
     fn for_tool(&self, name: &str) -> ToolDisposition {
-        if S8B1_READ_TOOLS.contains(&name) || LAUNCH_FAMILY_TOOLS.contains(&name) || S8B2_TOOLS.contains(&name) {
+        if S8B1_READ_TOOLS.contains(&name)
+            || LAUNCH_FAMILY_TOOLS.contains(&name)
+            || S8B2_TOOLS.contains(&name)
+        {
             ToolDisposition::Local
         } else if DESKTOP_OWNED_TOOLS.contains(&name) {
             ToolDisposition::ForwardToDesktop

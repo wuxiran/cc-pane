@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cc_panes_orchestrator::service::host_surface::{
     Admission, AdmissionKind, HostSurfacePolicy, RouteDisposition, ToolDisposition, Unavailable,
-    DESKTOP_OWNED_TOOLS, 
+    DESKTOP_OWNED_TOOLS,
 };
 
 use super::*;
@@ -142,11 +142,7 @@ fn daemon_policy_covers_every_tool_and_route() {
         "/mcp",
         "/mcp-full",
     ];
-    let classified: BTreeSet<&str> = LOCAL_ROUTES
-        .iter()
-        .chain(MOUNTS.iter())
-        .copied()
-        .collect();
+    let classified: BTreeSet<&str> = LOCAL_ROUTES.iter().chain(MOUNTS.iter()).copied().collect();
     let expected: BTreeSet<&str> = routes.iter().chain(mounts.iter()).copied().collect();
     assert_eq!(classified, expected);
     assert_eq!(
