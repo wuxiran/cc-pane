@@ -16,6 +16,7 @@ import { useTaskQueueStore } from "@/stores/useTaskQueueStore";
 import { useTaskQueuePopoverStore } from "@/stores/useTaskQueuePopoverStore";
 import type { StagedTaskQueueImage, TaskQueueItem, TaskQueueSnapshot } from "@/types/taskQueue";
 import { clipboardHasImage } from "./terminalClipboard";
+import { useTaskQueueRefresh } from "./useTaskQueueRefresh";
 
 const QUICK_TASKS = ["Continue", "yes", "OK, continue", "/compact"] as const;
 const MAX_DRAFT_IMAGES = 10;
@@ -88,7 +89,6 @@ export default function TaskQueuePopover({ sessionId }: { sessionId: string }) {
   const loading = useTaskQueueStore((state) => state.loadingSessions.has(sessionId));
   const busy = useTaskQueueStore((state) => state.mutatingSessions.has(sessionId));
   const requestError = useTaskQueueStore((state) => state.errors.get(sessionId));
-  const load = useTaskQueueStore((state) => state.load);
   const addItem = useTaskQueueStore((state) => state.addItem);
   const deleteItem = useTaskQueueStore((state) => state.deleteItem);
   const clear = useTaskQueueStore((state) => state.clear);
@@ -96,9 +96,7 @@ export default function TaskQueuePopover({ sessionId }: { sessionId: string }) {
   const retry = useTaskQueueStore((state) => state.retry);
   const stageClipboardImage = useTaskQueueStore((state) => state.stageClipboardImage);
 
-  useEffect(() => {
-    void load(sessionId).catch(() => undefined);
-  }, [load, sessionId]);
+  useTaskQueueRefresh(sessionId, open, Boolean(snapshot?.items.length));
 
   // 入口在终端右键菜单：登记本会话可开，并响应打开请求
   const requested = useTaskQueuePopoverStore((s) => s.requested === sessionId);
@@ -155,6 +153,8 @@ export default function TaskQueuePopover({ sessionId }: { sessionId: string }) {
   const itemCount = snapshot?.items.length ?? 0;
   const state = snapshot?.state ?? "running";
   const stateLabel = t(`taskQueue.states.${state}`);
+  const writeBlocked = snapshot?.reason === "automaticWriteUnavailable" || snapshot?.reason === "sessionClaimLost";
+  const canEnable = Boolean(snapshot?.unattendedSupported) && !writeBlocked && !busy;
   const visibleReason = snapshot?.reason
     ?? (snapshot && !snapshot.unattendedSupported ? "unattendedUnsupported" : null);
   const triggerLabel = t("taskQueue.triggerLabel", { count: itemCount, state: stateLabel });
@@ -221,7 +221,7 @@ export default function TaskQueuePopover({ sessionId }: { sessionId: string }) {
             <label className="flex items-center gap-2 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
               {t("taskQueue.unattended")}
               <Switch aria-label={t("taskQueue.unattended")} checked={snapshot?.unattended ?? false}
-                disabled={!snapshot?.unattendedSupported || busy}
+                disabled={snapshot?.unattended ? busy : !canEnable}
                 onCheckedChange={(checked) => checked
                   ? setConfirmUnattended(true)
                   : void run(() => update(sessionId, { unattended: false }))} />
@@ -302,7 +302,7 @@ export default function TaskQueuePopover({ sessionId }: { sessionId: string }) {
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmUnattended(false)}>{t("taskQueue.cancel")}</Button>
-            <Button onClick={() => {
+            <Button disabled={!canEnable} onClick={() => {
               setConfirmUnattended(false);
               void run(() => update(sessionId, { unattended: true }));
             }}>{t("taskQueue.enableUnattended")}</Button>
