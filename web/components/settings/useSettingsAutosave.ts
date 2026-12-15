@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import i18n from "@/i18n";
+import { isTauriRuntime } from "@/services/runtime";
 import { toastErr } from "@/lib/feedback";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useCCChanStore } from "@/stores/useCCChanStore";
 import { createSettingsDraft, type SettingsDraft } from "./settingsDraft";
-import { applySettingsEdits, collectSettingsEdits, type SettingsEdit } from "./settingsEdits";
+import { applySettingsEdits, backgroundChangesForSave, collectSettingsEdits, type SettingsEdit } from "./settingsEdits";
 
 export function useSettingsAutosave(open: boolean) {
   const settings = useSettingsStore((state) => state.settings);
@@ -25,7 +26,8 @@ export function useSettingsAutosave(open: boolean) {
   }, []);
 
   const liveDraft = useCallback(() => {
-    const live = createSettingsDraft(useSettingsStore.getState().settings ?? draftRef.current);
+    const store = useSettingsStore.getState();
+    const live = createSettingsDraft(store.settings ?? store.getDefaults());
     const companion = useCCChanStore.getState();
     return companion.loaded ? { ...live, ccchan: structuredClone(companion.settings) } : live;
   }, []);
@@ -53,7 +55,10 @@ export function useSettingsAutosave(open: boolean) {
           const latest = liveDraft();
           if (companionChanged) latest.ccchan = useCCChanStore.getState().settings;
           const next = applySettingsEdits(latest, changes);
-          await useSettingsStore.getState().saveSettings(next);
+          const backgroundChanges = backgroundChangesForSave(latest, next);
+          const { saveSettings } = useSettingsStore.getState();
+          if (backgroundChanges) await saveSettings(next, backgroundChanges);
+          else await saveSettings(next);
           for (const [key, saved] of batch) {
             if (edits.current.get(key)?.revision === saved.revision) edits.current.delete(key);
           }
@@ -78,7 +83,13 @@ export function useSettingsAutosave(open: boolean) {
   flushRef.current = flush;
 
   const updateDraft = useCallback((next: SettingsDraft) => {
-    const changes = collectSettingsEdits(draftRef.current, next, ++revision.current);
+    // Section resets must respect the same desktop-only fields as the switches.
+    const desktop = isTauriRuntime();
+    const changes = collectSettingsEdits(draftRef.current, next, ++revision.current)
+      .filter(({ path: [section, key] }) => desktop || !(
+        (section === "orchestrator" && (key === "host" || key === "background"))
+        || (section === "terminal" && key === "daemonEnabled")
+      ));
     for (const change of changes) edits.current.set(JSON.stringify(change.path), change);
     syncDraft();
     if (changes.length === 0) return;

@@ -315,6 +315,9 @@ describe("WebAccessSection", () => {
     view.rerender(<WebAccessSection {...props} />);
     expect(screen.queryByRole("switch", { name: "允许远程审批" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "后台能力" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "编排宿主" })).not.toBeInTheDocument();
+    await user.click(document.getElementById("web-access-enabled")!);
+    expect(props.onChange).toHaveBeenCalledWith({ ...props.value, enabled: true });
   });
 
   it("keeps the desktop default and preserves unrelated settings when opting in to a host", async () => {

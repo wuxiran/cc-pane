@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { settingsService } from "@/services";
 import { broadcastSettingsChanged } from "@/services/settingsWindowService";
 import type { AppSettings } from "@/types";
+import type { BackgroundChanges } from "@/types/orchestratorSettings";
 import { DEFAULT_PERFORMANCE_SETTINGS } from "@/types/performanceSettings";
 import { DEFAULT_PRIVACY_SETTINGS } from "@/types/settings";
 import { handleErrorSilent } from "@/utils";
@@ -40,7 +41,7 @@ interface SettingsState {
   settings: AppSettings | null;
   loading: boolean;
   loadSettings: () => Promise<void>;
-  saveSettings: (newSettings: AppSettings) => Promise<void>;
+  saveSettings: (newSettings: AppSettings, backgroundChanges?: BackgroundChanges) => Promise<void>;
   /**
    * 终端字号的高频入口（Ctrl+滚轮缩放）。
    * 立刻更新内存态让终端跟手，落盘防抖——滚轮一次能触发几十个事件，
@@ -264,11 +265,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
 
-  saveSettings: async (newSettings) => {
+  saveSettings: async (newSettings, backgroundChanges) => {
     try {
       const normalized = withCCChanSettings(newSettings);
-      await settingsService.updateSettings(normalized);
-      set({ settings: normalized });
+      const saved = backgroundChanges
+        ? await settingsService.updateSettings(normalized, backgroundChanges)
+        : await settingsService.updateSettings(normalized);
+      // The desktop merges protected fields under its config lock. A Web
+      // endpoint or an older desktop can still acknowledge with no body.
+      set({ settings: saved ? withCCChanSettings(saved) : normalized });
       broadcastSettingsChanged();
     } catch (e) {
       handleErrorSilent(e, "save settings");
@@ -294,6 +299,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       if (!latest) return;
       void settingsService
         .updateSettings(withCCChanSettings(latest))
+        .then((saved) => {
+          if (saved && get().settings === latest) set({ settings: withCCChanSettings(saved) });
+        })
         .catch((e) => handleErrorSilent(e, "persist terminal font size"));
     }, FONT_SIZE_PERSIST_DEBOUNCE_MS);
   },

@@ -2,6 +2,7 @@
  * 设置服务 - 与后端设置交互
  */
 
+import type { BackgroundChanges } from "@/types/orchestratorSettings";
 import type {
   AppSettings,
   DataDirInfo,
@@ -20,8 +21,9 @@ export const settingsService = {
     );
   },
 
-  async updateSettings(settings: AppSettings): Promise<void> {
-    return invokeOrApi<void>("update_settings", { settings }, () =>
+  async updateSettings(settings: AppSettings, backgroundChanges?: BackgroundChanges): Promise<AppSettings | void> {
+    const args = backgroundChanges ? { settings, backgroundChanges } : { settings };
+    return invokeOrApi<AppSettings | void>("update_settings", args, () =>
       apiJson<void>("/api/settings", "PUT", settings),
     );
   },

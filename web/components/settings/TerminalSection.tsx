@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { terminalService } from "@/services/terminalService";
+import { isTauriRuntime } from "@/services/runtime";
 import {
   TERMINAL_SCROLLBACK_MAX,
   TERMINAL_SCROLLBACK_MIN,
@@ -59,6 +60,7 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
   // 当前值不在探测列表里（历史遗留的自定义路径等）也要保留为可选项，避免打开设置就把它冲掉
   const shellIsCustom = !!value.shell && !shells.some((s) => s.id === value.shell);
   const daemonEnabled = value.daemonEnabled ?? true;
+  const desktop = isTauriRuntime();
 
   return (
     <>
@@ -279,8 +281,9 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
         <SettingsSwitchRow
           id="terminal-daemon-enabled"
           title={t("terminalDaemon")}
-          description={t("terminalDaemonHint")}
+          description={t(desktop ? "terminalDaemonHint" : "terminalDaemonDesktopOnly")}
           checked={daemonEnabled}
+          disabled={!desktop}
           onCheckedChange={(checked) => update("daemonEnabled", checked)}
         />
       </SettingsSection>
