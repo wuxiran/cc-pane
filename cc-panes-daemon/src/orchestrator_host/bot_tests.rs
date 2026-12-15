@@ -145,6 +145,28 @@ async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate()
             "{unavailable}"
         );
     }
+    // Native-only engines still travel over the private desktop bridge. This
+    // isolated echo endpoint verifies forwarding without ever starting a native CLI.
+    let endpoint = super::bridge_proxy_tests::desktop_server().await;
+    let desktop = super::forwarding_tests::Desktop::connect_with_bridge(
+        &running.control,
+        true,
+        Some(endpoint),
+    )
+    .await;
+    let native = call_json(&full, "get_bot", json!({"bot":"claude"})).await;
+    let path = format!("/mesh/bots/{}/messages", native["botId"].as_str().unwrap());
+    let response = request(
+        port,
+        "POST",
+        &path,
+        &trusted,
+        Some(&json!({"text":"fixture"})),
+    )
+    .await;
+    assert_eq!(response.status, 202, "{}", response.body);
+    assert_eq!(response.json()["uri"], path);
+    drop(desktop);
     stop(running).await;
 }
 

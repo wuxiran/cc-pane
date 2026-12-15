@@ -86,11 +86,19 @@ pub(super) fn for_term(seed: &HostSeed, db: &Arc<Database>) -> Option<Arc<BotMes
     Some(mesh.clone())
 }
 
-pub(super) fn routes(state: &AppState) -> Option<axum::Router> {
+pub(super) fn routes(state: &AppState, seed: &HostSeed) -> Option<axum::Router> {
+    use axum::{
+        extract::Request,
+        middleware::{self, Next},
+    };
     let mesh = state.host.get::<Arc<BotMeshService>>()?.clone();
     let session = state.token.clone();
     let bridge = state.bridge_token.clone();
-    Some(mesh_routes::router(MeshRouteState {
+    let control = seed.control.clone();
+    let native_bots = mesh.bots().clone();
+    let primary = bridge.clone();
+    let public = session.clone();
+    let routes = mesh_routes::router(MeshRouteState {
         runtime: mesh.runtime(),
         service: Arc::new(move || Some(mesh.clone())),
         authorize: Arc::new(move |request| {
@@ -120,7 +128,45 @@ pub(super) fn routes(state: &AppState) -> Option<axum::Router> {
             request.headers_mut().remove("x-ccpanes-origin");
             true
         }),
-    }))
+    });
+    Some(
+        routes.layer(middleware::from_fn(move |request: Request, next: Next| {
+            let session = public.clone();
+            let bridge = primary.clone();
+            let control = control.clone();
+            let path = request.uri().path().split('/').collect::<Vec<_>>();
+            let local = match path.as_slice() {
+                ["", "bots", id, "messages", ..] => Some(*id),
+                ["", "contacts", "local", id, "messages", ..] => Some(*id),
+                ["", "contacts", "local", id, "permission"] => Some(*id),
+                _ => None,
+            };
+            let native = local.is_some_and(|id| {
+                // Only a confirmed web bridge can send privileged interactions.
+                let Some(token) = request
+                    .headers()
+                    .get(AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                else {
+                    return false;
+                };
+                !token.is_empty()
+                    && bridge.matches(token)
+                    && control.providers().primary_bridge().is_some()
+                    && native_bots.get(id).is_ok_and(|bot| {
+                        cc_panes_core::services::acp_engine::desktop_required(&bot.engine_id)
+                    })
+            });
+            async move {
+                if native {
+                    super::bridge_proxy::native_mesh(control, session, bridge, request).await
+                } else {
+                    next.run(request).await
+                }
+            }
+        })),
+    )
 }
 
 pub(super) async fn execute(

@@ -168,7 +168,7 @@ impl TermSurface {
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
-                if let Some(mesh) = super::bots::routes(&state) {
+                if let Some(mesh) = super::bots::routes(&state, seed) {
                     bridge.mesh = mesh;
                 }
                 let router = build_router(state.clone(), bridge);

@@ -5,6 +5,7 @@
 const CONVERTED: &[(&str, &str)] = &[
     ("ai_panel_repo.rs", include_str!("../ai_panel_repo.rs")),
     ("history_repo.rs", include_str!("../history_repo.rs")),
+    ("mesh_peer_repo.rs", include_str!("../mesh_peer_repo.rs")),
     (
         "layout_snapshot_repo.rs",
         include_str!("../layout_snapshot_repo.rs"),
