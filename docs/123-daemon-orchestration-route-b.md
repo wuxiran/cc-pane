@@ -3424,3 +3424,23 @@ The implementation waits for writability once, then starts permanent background 
 This is acknowledged in the S2 record, but the impact is more than logging: `flush_pending()` removes accumulated input statistics with `mem::take` before attempting persistence. A rejected flush loses those deltas.
 
 **Fix:** Recheck access before background write cycles and retain pending deltas when persistence fails.
+
+## S11 记录
+
+基线为 `7e3a915c`。本片实现 §4.6 和 Q7 的桌面私有桥。默认 `orchestrator.host = desktop` 继续使用原来的公开监听，不注册 UI 提供者，不开启私有端口。
+
+- **桌面。** `terminal_daemon_control_link` 只在启用 UI 提供者时为本次连接绑定 `127.0.0.1:0`，生成独立随机凭证，经 `uiProviderHello.bridgeEndpoint` 交给 daemon。断开时关闭监听，重连重新绑定。监听失败时仍可发送不含端点的 hello。端点不写 manifest，也不传给 CLI。
+- **挂载。** `mount_bridge_routes` 和 `desktop_bridge_routes` 让两个监听共用同一份路径与子路由实现。私有监听只挂 `/acp`、`/mesh`、`/automations`、`/provider-export`、`/api/heavy-jobs`。门禁在 control link 启动前注册，公开与私有监听使用同一个门禁对象，回收任务在 app 运行时只启动一次，交接不会丢失租约计时。
+- **授权。** daemon 在每次请求中按任期共享句柄核对公开 Bearer。私有一跳只带该端点的独立 Bearer 和 daemon 判定的角色。会话请求不转发来源头，只有桥请求保留 `x-ccpanes-origin`。桌面校验私有 Bearer 后，按角色恢复本地令牌，再交给既有 `BridgeCredentials` 或门禁做原样检查。门禁只接受会话令牌。这样跨进程时不要求桌面的桥令牌与 daemon 这一任的桥令牌相同。
+- **传输。** 每次选当前 primary，不向次席补发。只接受字面量回环地址和非零端口。HTTP/1 每次连接一次，直连上限 3 秒，等待响应头上限 235 秒，请求体上限 10 MiB。保留原方法、编码路径、查询串和上游状态，不自动跳转或重试。ACP WS 升级前的失败按 HTTP 返回，升级成功后双向复制字节流，提供者断开或重新登记即结束该连接上的推流。
+- **离线。** 旧桌面未上报端点、无 primary 或端点无效时，四个桥返回 `503 HOST_UNAVAILABLE`。门禁按关闭状态应答，申请返回 `passthrough`，归还与心跳分别返回 `released: false` 和 `alive: false`，快照为空。两端共用 `cc_panes_api::heavy_jobs` 请求类型。已向桌面发送后发生断线，结果不确定，返回 503，避免重复申请。
+
+**验证方法**
+
+`bridge_proxy_tests` 在临时数据目录启动真实 daemon 编排监听，给 control 登记临时桌面服务，覆盖五个挂载点、主次切换、来源信任、无桌面、升级前 404、WS 文本与二进制帧、断线清理。桌面 `private_bridge` 测试独立绑定回环端口，使用真实凭证分类与门禁，桌面业务处理器由测试替身代替。额外的跨进程测试要先构建 web 二进制，测试会自行启动隔离的 headless web，监听随机端口并读取临时 manifest。
+
+```sh
+cargo build --locked -p cc-panes-web
+CCPANES_TEST_WEB_BINARY="$CARGO_TARGET_DIR/debug/cc-panes-web" \
+  cargo test --locked -p cc-panes-daemon real_web_companion -- --ignored
+```

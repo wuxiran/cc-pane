@@ -178,8 +178,16 @@ struct Provider {
     instance_id: String,
     forwarding: bool,
     host_events: bool,
+    bridge: Option<cc_panes_api::control::BridgeEndpoint>,
+    disconnected: CancellationToken,
     hello_seq: u64,
     queue: DirectedQueue,
+}
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.disconnected.cancel();
+    }
 }
 
 struct PendingCall {
@@ -361,6 +369,8 @@ impl UiProviderRegistry {
                 instance_id: hello.instance_id.clone(),
                 forwarding,
                 host_events: hello.has_capability(capabilities::HOST_EVENTS_V1),
+                bridge: hello.bridge_endpoint.clone(),
+                disconnected: CancellationToken::new(),
                 hello_seq,
                 queue: queue.clone(),
             });
@@ -425,6 +435,16 @@ impl UiProviderRegistry {
             sent |= deliver(provider);
         }
         sent
+    }
+
+    /// Never use a secondary desktop when the primary is old or failed to bind.
+    /// A stream stays on its original provider until that connection is retired.
+    pub fn primary_bridge(
+        &self,
+    ) -> Option<(cc_panes_api::control::BridgeEndpoint, CancellationToken)> {
+        let state = self.state.lock();
+        let primary = state.primary()?;
+        Some((primary.bridge.clone()?, primary.disconnected.clone()))
     }
 
     pub fn is_primary(&self, conn_id: u64) -> bool {

@@ -24,7 +24,7 @@ use cc_panes_core::services::{
 use cc_panes_core::utils::orchestrator_manifest;
 use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::service::host_surface::{
-    desktop_not_running_text, handover_tool_error_text, Unavailable, DESKTOP_OWNED_TOOLS,
+    desktop_not_running_text, handover_tool_error_text, DESKTOP_OWNED_TOOLS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -37,6 +37,8 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "bridge_proxy_tests.rs"]
+mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]
 mod forwarding_tests;
 #[path = "launch_tests.rs"]
@@ -494,42 +496,6 @@ async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
             .status,
         503
     );
-    stop(running).await;
-}
-
-/// 尚未迁移的桥挂载点等保留原有的拒绝语义。
-#[tokio::test]
-async fn unavailable_routes_in_daemon_host() {
-    let env = Env::new();
-    let (running, port, token) = host(&env).await;
-    let bearer = format!("Bearer {token}");
-    // 挂载点下的请求，正文里的 `path` 是请求路径（middleware 拿不到挂载点的 `MatchedPath`），
-    // 分类按挂载前缀。
-    for (method, path, lifted_by) in [
-        ("GET", "/acp/anything", "S11"),
-        ("POST", "/mesh/contacts", "S11"),
-        ("GET", "/automations/list", "S11"),
-        ("POST", "/provider-export/x", "S11"),
-        ("GET", "/api/heavy-jobs/", "S11"),
-    ] {
-        let reply = request(
-            port,
-            method,
-            path,
-            &[("Authorization", &bearer)],
-            Some(&json!({})),
-        )
-        .await;
-        assert_eq!(reply.status, 503, "{path}: {}", reply.body);
-        assert_eq!(
-            reply.json(),
-            Unavailable::not_yet(lifted_by).route_error_body(path),
-            "{path}"
-        );
-        // 鉴权在前：不带令牌先 401。
-        let reply = request(port, method, path, &[], Some(&json!({}))).await;
-        assert_eq!(reply.status, 401, "{path} without a token");
-    }
     stop(running).await;
 }
 

@@ -16,10 +16,12 @@ cc-panes-core = { path = "../cc-panes-core" }
 cc-panes-orchestrator = { path = "../cc-panes-orchestrator" }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

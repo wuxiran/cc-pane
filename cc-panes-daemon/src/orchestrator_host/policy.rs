@@ -173,20 +173,7 @@ pub const LOCAL_ROUTES: [&str; 23] = [
     "/api/plan/recent",
     "/api/plan/search",
     "/api/memory/recall",
-];
-
-/// 本地执行的挂载点：两个 MCP 工具面与共享 MCP 聚合入口。
-pub const LOCAL_MOUNTS: [&str; 3] = ["/mcp", "/mcp-full", "/mcp-hub"];
-
-/// 「尚未开放」的 REST 路由与挂载点，及解除它们的分片。
-pub const NOT_YET_ROUTES: [(&str, &str); 5] = [
-    // 桥子路由与重负载门禁（S11）。门禁的透传替身在 src-tauri，daemon 链接不到，见 §8.4d。
-    ("/api/heavy-jobs", "S11"),
-    ("/acp", "S11"),
-    ("/mesh", "S11"),
-    ("/automations", "S11"),
-    ("/provider-export", "S11"),
-];
+ ];
 
 /// 挂载点（`nest_service`）前缀。挂载点下的请求在 crate 的 middleware 里拿不到
 /// `MatchedPath`，传进来的是原始路径（`/acp/anything`），按前缀归到挂载点再分类。
@@ -203,7 +190,7 @@ pub const MOUNTS: [&str; 8] = [
 
 /// 路由模板或挂载前缀：精确命中优先，否则落在哪个挂载点下就算哪个。
 fn classify_path(path: &str) -> &str {
-    if LOCAL_ROUTES.contains(&path) || NOT_YET_ROUTES.iter().any(|(route, _)| *route == path) {
+    if LOCAL_ROUTES.contains(&path) {
         return path;
     }
     MOUNTS
@@ -225,12 +212,10 @@ pub struct DaemonSurfacePolicy;
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
     fn for_tool(&self, name: &str) -> ToolDisposition {
-        if S8B1_READ_TOOLS.contains(&name) || LAUNCH_FAMILY_TOOLS.contains(&name) {
+        if S8B1_READ_TOOLS.contains(&name) || LAUNCH_FAMILY_TOOLS.contains(&name) || S8B2_TOOLS.contains(&name) {
             ToolDisposition::Local
         } else if DESKTOP_OWNED_TOOLS.contains(&name) {
             ToolDisposition::ForwardToDesktop
-        } else if S8B2_TOOLS.contains(&name) {
-            ToolDisposition::Local
         } else {
             ToolDisposition::Unavailable(Unavailable::not_yet(UNCLASSIFIED))
         }
@@ -240,14 +225,10 @@ impl HostSurfacePolicy for DaemonSurfacePolicy {
     /// axum 回 405。
     fn for_route(&self, _method: &Method, path: &str) -> RouteDisposition {
         let path = classify_path(path);
-        if LOCAL_ROUTES.contains(&path) || LOCAL_MOUNTS.contains(&path) {
+        if LOCAL_ROUTES.contains(&path) || MOUNTS.contains(&path) {
             return RouteDisposition::Local;
         }
-        let lifted_by = NOT_YET_ROUTES
-            .iter()
-            .find(|(route, _)| *route == path)
-            .map_or(UNCLASSIFIED, |(_, lifted_by)| *lifted_by);
-        RouteDisposition::Unavailable(Unavailable::not_yet(lifted_by))
+        RouteDisposition::Unavailable(Unavailable::not_yet(UNCLASSIFIED))
     }
 }
 

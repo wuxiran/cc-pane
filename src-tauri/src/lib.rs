@@ -2781,6 +2781,26 @@ pub fn run() {
                 boot_t0.elapsed().as_millis()
             );
 
+            let tauri_emitter: std::sync::Arc<dyn cc_panes_core::events::EventEmitter> =
+                Arc::new(emitter::TauriEmitter::new(app.handle().clone()));
+            // W8 重负载门禁状态：orchestrator 启动时取走挂到 /api/heavy-jobs。
+            // 首次 control hello 之前就要就绪，供桌面私有监听与公开监听共用。
+            {
+                let heavy_env = services::AppHeavyJobEnvironment::new(
+                    app.state::<Arc<SettingsService>>().inner().clone(),
+                    app.state::<Arc<TerminalBackendState>>().inner().clone(),
+                    app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>()
+                        .inner()
+                        .clone(),
+                    tauri_emitter.clone(),
+                );
+                let token = app.state::<Arc<OrchestratorService>>().shared_token();
+                app.manage(Arc::new(services::HeavyJobGateState::new(
+                    token,
+                    Arc::new(heavy_env),
+                )));
+            }
+
             let daemon_control_link = Arc::new(TerminalDaemonControlLink::new(app.handle().clone()));
             app.manage(daemon_control_link.clone());
 
@@ -2910,7 +2930,7 @@ pub fn run() {
 
             // ---- 注入 EventEmitter 和 SessionNotifier（setup 中才有 AppHandle）----
             {
-                use emitter::{TauriEmitter, TauriSessionNotifier};
+                use emitter::TauriSessionNotifier;
                 let app_handle = app.handle().clone();
                 let claim_event_handle = app_handle.clone();
                 cc_panes_core::services::set_claim_lost_hook(Box::new(move |session_id| {
@@ -2957,26 +2977,6 @@ pub fn run() {
                     app.manage(heavy_recorder);
                     app.manage(heavy_sampler);
                 }
-                let tauri_emitter: std::sync::Arc<dyn cc_panes_core::events::EventEmitter> =
-                    Arc::new(TauriEmitter::new(app_handle.clone()));
-                // W8 重负载门禁状态：orchestrator 启动时取走挂到 /api/heavy-jobs。
-                // 必须在 orch_svc.start 之前 manage，否则路由退化为永远透传。
-                {
-                    let heavy_env = services::AppHeavyJobEnvironment::new(
-                        app.state::<Arc<SettingsService>>().inner().clone(),
-                        app.state::<Arc<TerminalBackendState>>().inner().clone(),
-                        app.state::<Arc<cc_panes_core::repository::HeavyCommandsRepository>>()
-                            .inner()
-                            .clone(),
-                        tauri_emitter.clone(),
-                    );
-                    let token = app.state::<Arc<OrchestratorService>>().shared_token();
-                    app.manage(Arc::new(services::HeavyJobGateState::new(
-                        token,
-                        Arc::new(heavy_env),
-                    )));
-                }
-
                 // 注入到 TerminalService
                 let term_svc = app.state::<Arc<TerminalService>>();
                 term_svc.set_emitter(tauri_emitter.clone());

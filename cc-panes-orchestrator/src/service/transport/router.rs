@@ -27,6 +27,25 @@ pub struct BridgeSubRouters {
     pub provider_export: Router,
 }
 
+/// The desktop private listener shares only these five subrouters with the
+/// public orchestrator. Do not mount REST, MCP or the MCP hub on that listener.
+pub fn mount_bridge_routes<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    bridge: BridgeSubRouters,
+) -> Router<S> {
+    router
+        // W8 重负载门禁：独立小路由，自带 Bearer 校验；WSL 会话也只能到这里（到不了 daemon）
+        .nest_service("/api/heavy-jobs", bridge.heavy_jobs)
+        // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
+        .nest_service("/acp", bridge.acp)
+        // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
+        .nest_service("/mesh", bridge.mesh)
+        // 定时任务（docs/95）：同上，独立小路由 + Bearer；web 的 /api/automations* 代理到这里
+        .nest_service("/automations", bridge.automations)
+        // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
+        .nest_service("/provider-export", bridge.provider_export)
+}
+
 pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpService,
@@ -64,7 +83,7 @@ pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
     );
 
     // M2: MCP 路由通过 auth middleware 校验 Bearer token
-    let mut router = Router::new()
+    let router = Router::new()
         .route("/api/launch-task", post(handle_launch_task))
         .route(
             "/api/internal/orchestration-write",
@@ -111,17 +130,8 @@ pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
         .route("/api/plan/recent", get(handle_plan_recent))
         .route("/api/plan/search", post(handle_plan_search))
         .route("/api/plan/archive", post(handle_plan_set_archived))
-        .route("/api/health", get(handle_health))
-        // W8 重负载门禁：独立小路由，自带 Bearer 校验；WSL 会话也只能到这里（到不了 daemon）
-        .nest_service("/api/heavy-jobs", bridge.heavy_jobs)
-        // ACP 移动桥（docs/112 §3）：独立小路由，自带 Bearer 校验；cc-panes-web 反向代理到这里
-        .nest_service("/acp", bridge.acp)
-        // Bot 组网（docs/112 §5）：同上，独立小路由 + Bearer；web 的 /api/bots*、/api/contacts* 代理到这里
-        .nest_service("/mesh", bridge.mesh)
-        // 定时任务（docs/95）：同上，独立小路由 + Bearer；web 的 /api/automations* 代理到这里
-        .nest_service("/automations", bridge.automations)
-        // 「导出到手机」（docs/112 §6）：web 的 POST /api/providers/export 核实设备令牌后转发到这里
-        .nest_service("/provider-export", bridge.provider_export)
+        .route("/api/health", get(handle_health));
+    let mut router = mount_bridge_routes(router, bridge)
         .nest_service(cc_panes_core::services::mcp_hub::HUB_PATH, mcp_hub_service);
     for (path, service) in mcp_surface_services {
         router = router.nest_service(path, service);

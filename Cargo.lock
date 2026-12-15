@@ -1121,6 +1121,8 @@ dependencies = [
  "clap",
  "dirs",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "parking_lot",
  "rand 0.9.2",
  "serde",
@@ -8051,6 +8053,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

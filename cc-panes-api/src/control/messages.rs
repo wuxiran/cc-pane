@@ -87,7 +87,7 @@ pub struct UiProviderHello {
     pub orchestrator_protocol: u32,
     #[serde(default)]
     pub app_version: String,
-    /// 桥子路由的私有 loopback 监听（§4.6，S11 才用）。
+    /// 桥子路由的私有 loopback 监听（§4.6）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_endpoint: Option<BridgeEndpoint>,
 }
@@ -104,6 +104,10 @@ pub struct BridgeEndpoint {
     pub url: String,
     pub token: String,
 }
+
+/// Private hop only. The daemon derives this role from the public Bearer token
+/// and the desktop checks the independent loopback credential first.
+pub const BRIDGE_ROLE_HEADER: &str = "x-ccpanes-bridge-role";
 
 /// 谁是编排宿主。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
