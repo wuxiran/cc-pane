@@ -156,6 +156,7 @@ pub struct BotMeshService {
     peers: peers::PeerDirectory,
     tokens: Arc<DeviceTokenService>,
     guard: trace::TraceGuard,
+    admission: parking_lot::Mutex<()>,
     inbound: records::BoundedMap<MeshMessage>,
     outbox: records::BoundedMap<OutboxEntry>,
     /// botId → 它**正在跑**的那条组网消息（回合被接纳时写入、按 promptId 配对清除），
@@ -179,6 +180,7 @@ impl BotMeshService {
             peers,
             tokens,
             guard: trace::TraceGuard::default(),
+            admission: Default::default(),
             inbound: records::inbound_store(),
             outbox: records::outbox_store(),
             active_traces: ActiveTraces::default(),

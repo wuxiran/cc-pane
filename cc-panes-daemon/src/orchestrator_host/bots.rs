@@ -173,7 +173,7 @@ pub(super) async fn execute(
             let params: cc_panes_orchestrator::service::mesh_tools::McpMessageContactParams =
                 params!();
             // A relay from a desktop-owned turn must keep that desktop's trace
-            // and policy. A local DSH target needs native launch preparation.
+            // and policy. Claude and DSH targets need native desktop preparation.
             if desktop_connected {
                 if let Some(caller) = &call.caller_bot_id {
                     if !bots.is_running_here(caller).await {
@@ -183,7 +183,9 @@ pub(super) async fn execute(
                     .device
                     .as_deref()
                     .is_none_or(|id| matches!(id.trim(), "" | "local"))
-                    && bots.find(&params.bot).is_some_and(|b| b.engine_id == "dsh")
+                    && bots.find(&params.bot).is_some_and(|b| {
+                        cc_panes_core::services::acp_engine::desktop_required(&b.engine_id)
+                    })
                 {
                     return Ok(None);
                 }

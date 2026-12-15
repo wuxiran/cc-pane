@@ -301,3 +301,27 @@ async fn cross_process_edits_are_serialized_and_cannot_restore_a_stale_policy() 
     assert_eq!(reloaded.name, "Test");
     assert_eq!(reloaded.remote_policy, RemotePolicy::Deny);
 }
+
+#[tokio::test]
+async fn queued_remote_turn_is_rejected_when_the_owner_revokes_sharing() {
+    let (_temp, service) = service();
+    let mut original = bot("Queued", "");
+    original.remote_shared = true;
+    service.write(&original).unwrap();
+    let admission = RemoteAdmission::capture(&original);
+    admission.check(&service).unwrap();
+    let mut next = original.clone();
+    next.remote_policy = RemotePolicy::Deny;
+    let mut next = service.save_remote_settings(next).await.unwrap();
+    assert_eq!(
+        admission.check(&service).unwrap_err().code(),
+        Some("BOT_REMOTE_DENIED")
+    );
+    let refreshed = RemoteAdmission::capture(&next);
+    next.remote_shared = false;
+    service.save_remote_settings(next).await.unwrap();
+    assert_eq!(
+        refreshed.check(&service).unwrap_err().code(),
+        Some("BOT_REMOTE_DENIED")
+    );
+}

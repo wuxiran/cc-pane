@@ -155,9 +155,56 @@ impl BotMessageOrigin {
     }
 }
 
+/// A request admitted before the user revokes sharing must not later run
+/// over a different policy, engine or working directory.
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteAdmission {
+    id: String,
+    engine: String,
+    cwd: Option<String>,
+    policy: RemotePolicy,
+    kinds: Vec<String>,
+}
+
+impl RemoteAdmission {
+    pub fn capture(bot: &Bot) -> Self {
+        Self {
+            id: bot.id.clone(),
+            engine: bot.engine_id.clone(),
+            cwd: bot.cwd.clone(),
+            policy: bot.remote_policy,
+            kinds: bot.remote_allow_kinds.clone(),
+        }
+    }
+    pub fn check(&self, service: &BotService) -> AppResult<()> {
+        let latest = service.get(&self.id)?;
+        if !latest.remote_shared
+            || latest.engine_id != self.engine
+            || latest.cwd != self.cwd
+            || latest.remote_policy != self.policy
+            || latest.remote_allow_kinds != self.kinds
+        {
+            return Err(AppError::coded(
+                "BOT_REMOTE_DENIED",
+                "Bot sharing or execution policy changed during admission",
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct BotFileLock(std::fs::File);
+impl Drop for BotFileLock {
+    fn drop(&mut self) {
+        // Closing the handle alone may be delayed by a concurrent fork.
+        let _ = self.0.unlock();
+    }
+}
+
 /// 外部回合的附加选项（组网投递用）。
 #[derive(Debug, Clone, Default)]
 pub struct ExternalTurnOptions {
+    pub(crate) admission: Option<RemoteAdmission>,
     /// `user_prompt.origin`；None = 按 `BotMessageOrigin` 的默认值。
     pub prompt_origin: Option<String>,
     /// 本回合专用的自动放行集合（远程权限策略）：挂在被接纳的回合上，随回合结束
@@ -342,7 +389,7 @@ impl BotService {
 
     // Lock a stable sibling, never the JSON file that is replaced by rename.
     // Locks also cover asynchronous thread resets and persistence after ACP startup.
-    fn file_lock(&self, bot_id: &str) -> AppResult<std::fs::File> {
+    fn file_lock(&self, bot_id: &str) -> AppResult<BotFileLock> {
         self.bot_dir(bot_id)?;
         let path = self.dir.join(".locks");
         std::fs::create_dir_all(&path)?;
@@ -355,7 +402,7 @@ impl BotService {
         lock.try_lock().map_err(|e| {
             AppError::coded("BOT_BUSY", format!("Bot is in use by another host: {e}"))
         })?;
-        Ok(lock)
+        Ok(BotFileLock(lock))
     }
 
     fn lifecycle_lock(&self, bot_id: &str) -> Arc<Mutex<()>> {
@@ -630,7 +677,9 @@ impl BotService {
         let mut bot = self.get(bot_id)?;
         self.stop_chat(&chat_id).await;
         bot.acp_session_id = None;
-        bot.updated_at = Utc::now().timestamp_millis();
+        bot.updated_at = Utc::now()
+            .timestamp_millis()
+            .max(bot.updated_at.saturating_add(1));
         self.write(&bot)?;
         Ok(bot)
     }
@@ -679,6 +728,14 @@ impl BotService {
         if bot.cwd.is_none() {
             self.write_home(&bot)?;
         }
+        if app.prepare_dsh.is_none()
+            && crate::services::acp_engine::desktop_required(&bot.engine_id)
+        {
+            return Err(AppError::coded(
+                "DESKTOP_REQUIRED",
+                "This bot requires desktop authentication or launch preparation",
+            ));
+        }
         let engine = engine_spec(&self.app_paths, &bot.engine_id)?;
         let mut spec = tokio::task::spawn_blocking({
             let cwd = cwd.clone();
@@ -714,7 +771,9 @@ impl BotService {
                 // 历史列表里显示 Bot 名（user 来源，agent 标题不会覆盖）。
                 let _ = self.acp.rename_chat_history(&id, &bot.name);
                 bot.acp_session_id = Some(id);
-                bot.updated_at = Utc::now().timestamp_millis();
+                bot.updated_at = Utc::now()
+                    .timestamp_millis()
+                    .max(bot.updated_at.saturating_add(1));
                 self.write(&bot)?;
                 app.emit_changed();
             }

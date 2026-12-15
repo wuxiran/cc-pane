@@ -126,23 +126,25 @@ async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate()
             .json()[0]["name"],
         "New"
     );
-    let dsh = call_json(
-        &full,
-        "create_bot",
-        json!({"name":"NativeDSH","engineId":"dsh"}),
-    )
-    .await;
-    assert!(dsh["botId"].is_string(), "{dsh}");
-    let unavailable = call_json(
-        &core,
-        "message_contact",
-        json!({"bot":"NativeDSH","text":"offline"}),
-    )
-    .await;
-    assert_eq!(
-        unavailable["error"]["code"], "DESKTOP_REQUIRED",
-        "{unavailable}"
-    );
+    for engine in ["dsh", "claude"] {
+        let dsh = call_json(
+            &full,
+            "create_bot",
+            json!({"name":engine,"engineId":engine}),
+        )
+        .await;
+        assert!(dsh["botId"].is_string(), "{dsh}");
+        let unavailable = call_json(
+            &core,
+            "message_contact",
+            json!({"bot":engine,"text":"offline"}),
+        )
+        .await;
+        assert_eq!(
+            unavailable["error"]["code"], "DESKTOP_REQUIRED",
+            "{unavailable}"
+        );
+    }
     stop(running).await;
 }
 

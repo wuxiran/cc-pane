@@ -96,12 +96,6 @@ impl BotMeshService {
             .bots
             .get(bot_id)
             .map_err(|_| AppError::coded("BOT_NOT_FOUND", format!("Bot not found: {bot_id}")))?;
-        if self.app.prepare_dsh.is_none() && bot.engine_id == "dsh" {
-            return Err(AppError::coded(
-                "DESKTOP_REQUIRED",
-                "This bot requires desktop DSH launch preparation",
-            ));
-        }
         let relay = sanitize_relay(request.relay.clone());
         // 链路最严：本跳来源 + 上游原始来源 + 上游策略（本机接力也算远程回合）。
         let cap = policy::resolve(
@@ -114,6 +108,14 @@ impl BotMeshService {
             return Err(AppError::coded(
                 "BOT_REMOTE_DENIED",
                 "This bot does not accept messages from other devices",
+            ));
+        }
+        if self.app.prepare_dsh.is_none()
+            && crate::services::acp_engine::desktop_required(&bot.engine_id)
+        {
+            return Err(AppError::coded(
+                "DESKTOP_REQUIRED",
+                "This bot requires desktop authentication or launch preparation",
             ));
         }
         if let Some(cap) = cap.as_ref().filter(|c| c.policy != RemotePolicy::Full) {
@@ -133,6 +135,7 @@ impl BotMeshService {
             .filter(|id| !id.trim().is_empty() && id.len() <= 128)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let chat_id = bot_chat_id(&bot.id);
+        let admission = self.admission.lock();
         // 网络重试幂等：同一 (Bot, promptId) 已受理过就回原回执。
         if let Some(existing) = self.inbound.get(&inbound_key(&bot.id, &prompt_id)) {
             return Ok(DeliverAck {
@@ -177,6 +180,7 @@ impl BotMeshService {
         };
         self.inbound
             .insert(inbound_key(&bot.id, &prompt_id), record);
+        drop(admission);
         info!(bot = %bot.id, trace = %trace_id, hops, origin = %origin, policy = ?policy, "bot mesh: message accepted");
         let this = self.clone();
         // 接力给下游时带的「原始来源」：上游已有就沿用，否则本跳来源（若是远程）。
@@ -189,6 +193,9 @@ impl BotMeshService {
             allow_kinds: cap.allow_kinds.clone(),
         });
         let job = InboundJob {
+            admission: cap
+                .as_ref()
+                .map(|_| crate::services::bot_service::RemoteAdmission::capture(&bot)),
             bot_id: bot.id.clone(),
             cap,
             prompt_id: prompt_id.clone(),
@@ -245,6 +252,7 @@ impl BotMeshService {
             },
         ));
         let options = ExternalTurnOptions {
+            admission: job.admission,
             prompt_origin: Some(job.origin.clone()),
             auto_approve_override: job
                 .cap
@@ -403,6 +411,7 @@ impl BotMeshService {
 }
 
 struct InboundJob {
+    admission: Option<crate::services::bot_service::RemoteAdmission>,
     bot_id: String,
     /// 生效的远程策略（None = 纯本机回合）。
     cap: Option<PolicyCap>,
