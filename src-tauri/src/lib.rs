@@ -508,6 +508,7 @@ use commands::{
     reorder_todos,
     reorder_workspaces,
     report_notify_watch_state,
+    report_orchestrator_launch,
     request_macos_accessibility_access,
     resize_notify_popup,
     resize_terminal,
@@ -4145,6 +4146,7 @@ pub fn run() {
             read_clipboard_file_paths,
             set_macos_terminal_focused,
             // Orchestrator 命令
+            report_orchestrator_launch,
             get_orchestrator_port,
             get_orchestrator_status,
             get_storage_health,

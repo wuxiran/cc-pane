@@ -128,6 +128,7 @@ impl Env {
 }
 
 pub(super) struct Running {
+    pub(super) seed: Arc<HostSeed>,
     pub(super) control: Arc<OrchestratorControl>,
     pub(super) gate: Arc<InflightGate>,
     pub(super) mode: Arc<Mutex<OrchestratorHostMode>>,
@@ -184,13 +185,14 @@ pub(super) fn spawn_hooked(
         bind_host: Arc::new(|_, _| "127.0.0.1".to_string()),
         pid: std::process::id(),
         hooks,
-        seed,
+        seed: seed.clone(),
     });
     let supervisor = Supervisor::new(ctx);
     let status = supervisor.subscribe();
     let (shutdown, shutdown_rx) = watch::channel(false);
     let task = tokio::spawn(supervisor.run(shutdown_rx));
     Running {
+        seed,
         control,
         gate,
         mode,
@@ -521,19 +523,18 @@ async fn without_a_desktop_the_daemon_hosts_with_a_verifiable_identity() {
     );
     assert_eq!(discovered.token, token);
 
-    // 真实工具面（S8b-1，取代 S8a 的占位）：鉴权在前；只读路由本地执行，启动类仍是
-    // NOT_YET_IN_DAEMON_HOST。
-    for path in ["/mcp", "/mcp-full", "/api/launch-task"] {
+    // REST launch 鉴权用合法 JSON 在 launch_tests 中验证。缺少 JSON 在提取参数时即被拒绝。
+    for path in ["/mcp", "/mcp-full"] {
         let (status, _) = http(port, "POST", path, None).await;
         assert_eq!(status, 401, "{path} without a token");
     }
     let (status, _) = http(port, "POST", "/mcp?token=wrong", None).await;
     assert_eq!(status, 401);
     let (status, body) = http(port, "POST", "/api/launch-task", Some(&token)).await;
-    assert_eq!(status, 503);
-    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(body["code"], listener::NOT_YET_IN_DAEMON_HOST);
-    assert_eq!(body["liftedBy"], "S9");
+    assert!(
+        matches!(status, 400 | 415 | 422),
+        "request without JSON should reach launch validation: {status} {body}"
+    );
     let (status, body) = http(port, "GET", "/api/sessions", Some(&token)).await;
     assert_eq!(status, 200, "read-only routes run in the daemon: {body}");
     let (status, _) = http(port, "POST", &format!("/mcp?token={token}"), None).await;

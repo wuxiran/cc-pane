@@ -28,6 +28,93 @@ pub enum TrustWriteOutcome {
     LockBusy,
 }
 
+/// 只处理本地 Claude 会话；任何失败都不影响启动，最坏情况是 CLI 照常弹一次确认。
+pub fn trust_registered_claude_directories(
+    settings: &crate::services::SettingsService,
+    workspaces: &crate::services::WorkspaceService,
+    providers: &crate::services::ProviderService,
+    request: &crate::models::CreateSessionRequest,
+) {
+    let is_claude =
+        request.launch_claude || matches!(request.cli_tool, crate::models::CliTool::Claude);
+    if !is_claude || request.ssh.is_some() || request.wsl.is_some() {
+        return;
+    }
+    let settings = settings.get_settings();
+    if !settings.terminal.auto_trust_registered_projects {
+        return;
+    }
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let workspaces = match workspaces.list_workspaces() {
+        Ok(workspaces) => workspaces,
+        Err(error) => {
+            tracing::warn!(error = %error, "Skipping Claude auto-trust: cannot list workspaces");
+            return;
+        }
+    };
+    let registered: Vec<PathBuf> = workspaces
+        .iter()
+        .flat_map(|workspace| {
+            let projects = workspace
+                .projects
+                .iter()
+                .map(|project| PathBuf::from(&project.path));
+            projects.chain(workspace.path.iter().map(PathBuf::from))
+        })
+        .collect();
+
+    let keys: Vec<String> = [
+        request.launch_cwd.as_deref(),
+        request.workspace_path.as_deref(),
+        Some(request.project_path.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(Path::new)
+    .filter(|path| is_registered(path, &registered))
+    .flat_map(trust_keys_for)
+    .collect();
+    if keys.is_empty() {
+        return;
+    }
+
+    let mut config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    let provider = request
+        .provider_id
+        .as_deref()
+        .and_then(|id| providers.get_provider(id))
+        .or_else(|| providers.get_default_provider_for_cli("claude"));
+    // 这条供应商下所有 Claude 登录账号的目录（各自有一份 .claude.json）。
+    config_dirs.extend(provider.into_iter().flat_map(|provider| {
+        provider
+            .accounts
+            .iter()
+            .filter(|account| account.cli_tool.as_deref() == Some("claude"))
+            .filter_map(|account| account.login_dir().map(PathBuf::from))
+            .collect::<Vec<_>>()
+    }));
+
+    for file in existing_config_files(&home, &config_dirs) {
+        match ensure_trusted(&file, &keys) {
+            Ok(TrustWriteOutcome::Written) => {
+                tracing::info!(config = %file.display(), "Recorded Claude directory trust");
+            }
+            Ok(TrustWriteOutcome::AlreadyTrusted) => {}
+            Ok(TrustWriteOutcome::LockBusy) => {
+                tracing::warn!(config = %file.display(), "Skipped Claude auto-trust: config is locked");
+            }
+            Err(error) => {
+                tracing::warn!(config = %file.display(), error = %error, "Skipped Claude auto-trust");
+            }
+        }
+    }
+}
+
 /// 启动目录对应的全部信任键：目录本身、所在 git 仓库根，以及 worktree 所属的主仓库根。
 ///
 /// CLI 对 git 仓库内的目录按仓库根查找信任，worktree 还可能归到主仓库，多写的键无害。

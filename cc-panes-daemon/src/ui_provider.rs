@@ -413,8 +413,15 @@ impl UiProviderRegistry {
             .is_some_and(|p| p.conn_id == conn_id)
     }
 
-    /// 当前 primary 的 instanceId（诊断与测试用）。
-    #[cfg(test)]
+    /// Deliver a launch only to the primary. A full queue leaves it in the outbox.
+    pub fn send_to_primary(&self, message: &ControlDownlink) -> bool {
+        self.state
+            .lock()
+            .primary()
+            .is_some_and(|p| p.queue.try_push(message).is_ok())
+    }
+
+    /// 当前 primary 的 instanceId。
     pub fn primary_instance(&self) -> Option<String> {
         self.state.lock().primary().map(|p| p.instance_id.clone())
     }

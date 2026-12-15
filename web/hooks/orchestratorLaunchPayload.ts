@@ -5,6 +5,8 @@
 import type { LaunchProviderSelection, SshConnectionInfo, WslLaunchInfo } from "@/types";
 
 export interface OrchestratorLaunchPayload {
+  /** The daemon owns this PTY until a desktop claims and acknowledges it. */
+  daemonLaunch?: boolean;
   taskId: string;
   sessionId: string;
   projectPath: string;

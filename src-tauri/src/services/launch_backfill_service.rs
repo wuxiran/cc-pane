@@ -48,28 +48,13 @@ pub(crate) fn detect_resume_session(
 ) -> Result<Option<String>, String> {
     match cli_tool {
         "claude" => detect_claude_session(project_path, workspace_path, after_ts),
-        "codex" => {
-            let after: DateTime<Utc> = DateTime::parse_from_rfc3339(&after_ts)
-                .map_err(|e| format!("Invalid timestamp: {}", e))?
-                .with_timezone(&Utc);
-
-            let mut paths_to_try = Vec::new();
-            if let Some(ref workspace_path) = workspace_path {
-                paths_to_try.push(workspace_path.as_str());
-            }
-            paths_to_try.push(project_path.as_str());
-
-            let runtime_kind = runtime_kind.unwrap_or("local");
-            if runtime_kind == "wsl" {
-                cc_panes_core::services::codex_session_service::detect_wsl_session(
-                    &paths_to_try,
-                    after,
-                    wsl_distro,
-                )
-            } else {
-                cc_panes_core::services::codex_session_service::detect_session(&paths_to_try, after)
-            }
-        }
+        "codex" => cc_panes_core::services::codex_session_service::detect_launch_session(
+            &project_path,
+            workspace_path.as_deref(),
+            runtime_kind.unwrap_or("local"),
+            wsl_distro,
+            &after_ts,
+        ),
         _ => Ok(None),
     }
 }

@@ -26,6 +26,7 @@ struct DesktopConn {
     hello_protocol: Option<u32>,
     /// 发了 hello 但没声明 `host_coordination_v1`：它会无条件起自己的监听，按旧桌面算。
     uncoordinated: bool,
+    workflow_lease: bool,
 }
 
 pub struct HostLink {
@@ -67,6 +68,7 @@ impl HostLink {
                 opened: Instant::now(),
                 hello_protocol: None,
                 uncoordinated: false,
+                workflow_lease: false,
             },
         );
         self.bump();
@@ -76,15 +78,30 @@ impl HostLink {
     /// route B）。只认已登记的桌面连接。
     /// `coordinates` = hello 声明了 `host_coordination_v1`。没声明的立即按旧桌面算
     /// （不必等 hello 超时）。
-    pub fn hello(&self, conn_id: u64, orchestrator_protocol: u32, coordinates: bool) {
+    pub fn hello(
+        &self,
+        conn_id: u64,
+        orchestrator_protocol: u32,
+        coordinates: bool,
+        workflow_lease: bool,
+    ) {
         let mut desktops = self.desktops.lock();
         let Some(conn) = desktops.get_mut(&conn_id) else {
             return;
         };
         conn.hello_protocol = Some(orchestrator_protocol);
         conn.uncoordinated = !coordinates;
+        conn.workflow_lease = workflow_lease && coordinates;
         drop(desktops);
         self.bump();
+    }
+
+    /// 未发 hello 的连接同样不能假设支持租约。无桌面时允许独立驱动。
+    pub fn may_drive(&self) -> bool {
+        self.desktops
+            .lock()
+            .values()
+            .all(|conn| conn.workflow_lease)
     }
 
     pub fn connection_closed(&self, conn_id: u64) {
@@ -159,8 +176,8 @@ mod tests {
         link.connection_opened(1, true);
         link.connection_opened(2, true);
         link.connection_opened(3, false);
-        link.hello(2, 1, true);
-        link.hello(3, 9, true); // web 连接：没登记，hello 不算
+        link.hello(2, 1, true, false);
+        link.hello(3, 9, true, false); // web 连接：没登记，hello 不算
         let now = Instant::now();
         let (view, deadline) = link.desktops(now, timeout);
         assert_eq!(view.awaiting_hello, 1);
@@ -187,7 +204,7 @@ mod tests {
         let link = HostLink::default();
         let timeout = Duration::from_secs(5);
         link.connection_opened(1, true);
-        link.hello(1, 9, false);
+        link.hello(1, 9, false, false);
         let (view, deadline) = link.desktops(Instant::now(), timeout);
         assert_eq!(view.legacy, 1);
         assert_eq!(view.awaiting_hello, 0);
@@ -201,7 +218,7 @@ mod tests {
         let rx = link.subscribe();
         let before = *rx.borrow();
         link.connection_opened(7, true);
-        link.hello(7, 1, true);
+        link.hello(7, 1, true, false);
         link.request_handover();
         link.connection_closed(7);
         assert_eq!(*rx.borrow(), before + 4);

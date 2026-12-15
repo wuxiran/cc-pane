@@ -1,0 +1,235 @@
+//! S9. The shared launch pipeline owns request validation, deadlines, receipts and
+//! compensation. This adapter owns the in-process PTY and the term's workflow driver.
+use std::sync::Arc;
+use std::time::Duration;
+
+use cc_panes_core::events::EventEmitter;
+use cc_panes_core::models::CreateSessionRequest;
+use cc_panes_core::services::session_launch::{
+    CreatedTerminalSession, LaunchHistoryBackfill, LaunchHistoryBackfillRequest,
+    LaunchSessionBackend, TerminalBackendKind,
+};
+use cc_panes_core::services::{
+    claude_trust_service, codex_session_service, LaunchHistoryService, LaunchProfileService,
+    LeaseService, LeaseStartup, ProviderService, SessionRestoreService, SettingsService,
+    TerminalBackend, WorkflowLease, WorkflowService, WorkspaceService,
+};
+use cc_panes_core::utils::{AppError, AppResult};
+use cc_panes_orchestrator::service::workflow_tools::spawn_workflow_driver;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::orchestrator_control::OrchestratorControl;
+use crate::server::DaemonConfig;
+
+use super::gate::InflightGate;
+use super::surface::{HostSeed, TermSurface};
+
+pub(super) struct Driver {
+    cancel: watch::Sender<bool>,
+    task: JoinHandle<()>,
+    membership: JoinHandle<()>,
+}
+
+impl Driver {
+    pub fn start(
+        surface: &TermSurface,
+        service: Arc<LeaseService>,
+        exclusive_startup: bool,
+        control: Arc<OrchestratorControl>,
+        gate: Arc<InflightGate>,
+    ) -> Self {
+        let state = surface.state();
+        let workflows = state.late_services.workflow.get().expect("term workflows");
+        let mut changes = control.host_link().subscribe();
+        let membership = control.clone();
+        workflows.set_drive_guard(Arc::new(move || {
+            gate.is_open() && membership.host_link().may_drive()
+        }));
+        let lease = WorkflowLease {
+            service,
+            enforce: true,
+            startup: LeaseStartup::Term { exclusive_startup },
+        };
+        let handle = surface.handle();
+        let _entered = handle.enter();
+        let (cancel, rx) = watch::channel(false);
+        let task = spawn_workflow_driver(state.clone(), rx, Some(lease)).expect("term workflows");
+        control.set_workflows(Arc::downgrade(&workflows));
+        let membership = handle.spawn(async move {
+            while changes.changed().await.is_ok() {
+                if control.host_link().may_drive() {
+                    workflows.kick();
+                }
+            }
+        });
+        Self {
+            cancel,
+            task,
+            membership,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.membership.abort();
+        self.cancel.send_replace(true);
+    }
+
+    pub fn abort(self) {
+        self.cancel();
+        self.task.abort();
+    }
+}
+
+pub(super) struct DaemonSessionBackend {
+    daemon: DaemonConfig,
+    profiles: Arc<LaunchProfileService>,
+    workspaces: Arc<WorkspaceService>,
+    settings: Arc<SettingsService>,
+    providers: Arc<ProviderService>,
+    restore: Arc<SessionRestoreService>,
+    workflows: Arc<WorkflowService>,
+    gate: Arc<InflightGate>,
+    events: Arc<dyn EventEmitter>,
+}
+
+impl DaemonSessionBackend {
+    pub fn new(
+        seed: &HostSeed,
+        restore: Arc<SessionRestoreService>,
+        gate: Arc<InflightGate>,
+        workflows: Arc<WorkflowService>,
+    ) -> Self {
+        Self {
+            daemon: seed.daemon.clone(),
+            profiles: seed.launch_profile_service.clone(),
+            workspaces: seed.workspace_service.clone(),
+            settings: seed.settings.clone(),
+            providers: seed.provider_service.clone(),
+            restore,
+            workflows,
+            gate,
+            events: seed.events.clone(),
+        }
+    }
+}
+
+fn require_term(workflows: &WorkflowService) -> AppResult<()> {
+    if let Some(lease) = workflows.lease() {
+        if let Some(fence) = lease.service.fence() {
+            if lease.service.holds_fence(&fence)? {
+                return Ok(());
+            }
+        }
+    }
+    Err(AppError::coded(
+        "ORCHESTRATOR_HANDOVER",
+        "the orchestration term has ended",
+    ))
+}
+
+impl LaunchSessionBackend for DaemonSessionBackend {
+    fn backend(&self) -> Arc<dyn TerminalBackend> {
+        self.daemon.terminal_backend_arc()
+    }
+
+    fn backend_kind(&self) -> TerminalBackendKind {
+        TerminalBackendKind::InProcess
+    }
+
+    fn create_session(
+        &self,
+        mut request: CreateSessionRequest,
+    ) -> AppResult<CreatedTerminalSession> {
+        let _in_flight = self
+            .gate
+            .enter()
+            .ok_or_else(|| AppError::coded("ORCHESTRATOR_HANDOVER", "the host is draining"))?;
+        require_term(&self.workflows)?;
+        self.daemon.reload_settings_if_due();
+        let workspace = request
+            .workspace_name
+            .as_deref()
+            .and_then(|name| self.workspaces.get_workspace(name).ok());
+        self.profiles
+            .pin_effective_yolo_mode(&mut request, workspace.as_ref());
+        if request.effective_cli_tool() == cc_panes_core::models::CliTool::Claude {
+            claude_trust_service::trust_registered_claude_directories(
+                &self.settings,
+                &self.workspaces,
+                &self.providers,
+                &request,
+            );
+        }
+        // Provider, SSH and privacy settings are resolved inside this same TerminalService.
+        let workflows = self.workflows.clone();
+        let outcome = self
+            .daemon
+            .create_host_session(request, &self.restore, move || require_term(&workflows))?;
+        Ok(CreatedTerminalSession {
+            session_id: outcome.session_id,
+            backend: self.backend(),
+            reused_existing: false,
+            resolved_model_id: outcome.resolved_model_id,
+            resolved_account_id: outcome.resolved_account_id,
+            resolved_provider_id: outcome.resolved_provider_id,
+        })
+    }
+}
+
+impl LaunchHistoryBackfill for DaemonSessionBackend {
+    fn spawn_launch_history_backfill(
+        &self,
+        history: Arc<LaunchHistoryService>,
+        request: LaunchHistoryBackfillRequest,
+    ) {
+        if request.cli_tool != "codex"
+            || !self
+                .settings
+                .get_settings()
+                .terminal
+                .resume_id_backfill_enabled
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let events = self.events.clone();
+        let workflows = self.workflows.clone();
+        let gate = self.gate.clone();
+        let request = Arc::new(request);
+        tokio::spawn(async move {
+            for attempt in 0..15 {
+                let Some(guard) = gate.enter() else { break };
+                let (history, request, workflows, events) = (
+                    history.clone(),
+                    request.clone(),
+                    workflows.clone(),
+                    events.clone(),
+                );
+                let done = tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    if !matches!(history.find_by_launch_id(&request.launch_id), Ok(Some(row)) if row.resume_session_id.is_none()) {
+                        return true;
+                    }
+                    let Ok(Some(id)) = codex_session_service::detect_launch_session(
+                        &request.project_path, request.workspace_path.as_deref(), &request.runtime_kind, request.wsl_distro.as_deref(), &request.after_ts,
+                    ) else { return false };
+                    if require_term(&workflows).is_err() { return true; }
+                    if let Ok(Some(selected)) = history.update_resume_session_with_source_by_pty_with_result(&request.pty_session_id, &id, "backfill") {
+                        let _ = events.emit("history-updated", serde_json::json!({
+                            "source": "launch-backfill", "recordId": selected.record_id,
+                            "launchId": request.launch_id, "ptySessionId": request.pty_session_id,
+                            "resumeSessionId": selected.resume_session_id, "resumeSource": selected.resume_source
+                        }));
+                    }
+                    true
+                }).await.unwrap_or(true);
+                if done {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(if attempt < 4 { 500 } else { 2000 }))
+                    .await;
+            }
+        });
+    }
+}

@@ -57,7 +57,7 @@ fn daemon_policy_covers_every_tool_and_route() {
         } else if DESKTOP_OWNED_TOOLS.contains(&name.as_str()) {
             ToolDisposition::ForwardToDesktop
         } else if LAUNCH_FAMILY_TOOLS.contains(&name.as_str()) {
-            ToolDisposition::Unavailable(Unavailable::not_yet("S9"))
+            ToolDisposition::Local
         } else {
             ToolDisposition::Unavailable(Unavailable::not_yet("S8b-2"))
         };
@@ -161,8 +161,6 @@ fn daemon_policy_covers_every_tool_and_route() {
         }
     }
     for (path, lifted_by) in [
-        ("/api/launch-task", "S9"),
-        ("/api/retry-dispatched-task", "S9"),
         ("/api/notifications/trigger", "S9"),
         ("/acp", "S11"),
         ("/mesh", "S11"),

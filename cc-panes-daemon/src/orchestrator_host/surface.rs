@@ -52,8 +52,7 @@ use tracing::{info, warn};
 use super::db::HostDb;
 use super::gate::InflightGate;
 use super::host_ports::{
-    DaemonNotifier, DaemonSessionBackend, DaemonUi, DaemonWorkbenchEnvironment,
-    UnavailableBrowserControl,
+    DaemonNotifier, DaemonUi, DaemonWorkbenchEnvironment, UnavailableBrowserControl,
 };
 use super::policy::{DaemonSurfacePolicy, GateAdmission};
 
@@ -70,6 +69,7 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub daemon: crate::server::DaemonConfig,
     pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
     /// 与开关共用同一份：生产里开关每 2 秒重读 config.toml（`settings_host_mode`），当宿主期间
@@ -109,8 +109,6 @@ pub struct TermSurface {
     /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
     live_threads: Arc<AtomicUsize>,
     router: Router,
-    /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
-    #[cfg(test)]
     state: AppState,
 }
 
@@ -145,13 +143,10 @@ impl TermSurface {
         match built {
             Ok(state) => {
                 let router = build_router(state.clone(), unavailable_bridges());
-                #[cfg(not(test))]
-                drop(state);
                 Ok(Self {
                     runtime: Some(runtime),
                     live_threads,
                     router,
-                    #[cfg(test)]
                     state,
                 })
             }
@@ -173,7 +168,6 @@ impl TermSurface {
         self.router.clone()
     }
 
-    #[cfg(test)]
     pub fn state(&self) -> &AppState {
         &self.state
     }
@@ -318,10 +312,24 @@ fn assemble(
     let github_cli = Arc::new(GithubCliService::system());
     let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
     let lease = Arc::new(db.lease_repository());
-    let ui = Arc::new(DaemonUi::new(seed.events.clone()));
+    let ui = Arc::new(DaemonUi::new(
+        seed.events.clone(),
+        seed.control.clone(),
+        seed.terminal_backend.clone(),
+    ));
+    let restore = Arc::new(SessionRestoreService::new(
+        database.clone(),
+        app_paths.clone(),
+    ));
+    let sessions = super::launch::DaemonSessionBackend::new(
+        seed,
+        restore.clone(),
+        gate.clone(),
+        workflow.clone(),
+    );
 
     let late_services = LateServices {
-        // S8b 只读（`get_workflow_status`）：不装唤醒器、不起驱动器（§8.4.3 第 6 步）。
+        // supervisor 在最终核对租约后启动本任期的工作流驱动器。
         workflow: late(Some(workflow)),
         // 只有派发路径用（S9）。
         bot_names: Late::new(|| None),
@@ -347,11 +355,8 @@ fn assemble(
         bridge_token: OrchestratorToken::new(identity.bridge_token),
         started_at: identity.started_at,
         local_terminal_service: seed.terminal_service.clone(),
-        terminal_backend: Arc::new(DaemonSessionBackend::new(seed.terminal_backend.clone())),
-        session_restore_service: Arc::new(SessionRestoreService::new(
-            database.clone(),
-            app_paths.clone(),
-        )),
+        terminal_backend: Arc::new(sessions),
+        session_restore_service: restore,
         provider_service: seed.provider_service.clone(),
         launch_profile_service: seed.launch_profile_service.clone(),
         // 本任期自己的一份，只读、跟随磁盘（K4）。daemon 进程里给终端用的那份不动。
