@@ -46,12 +46,16 @@ export interface DeviceEnvironment {
 }
 
 export interface DeviceWorkspaceProject {
+  archivedAt?: string | null;
   id: string;
   path: string;
   alias?: string | null;
 }
 
 export interface DeviceWorkspace {
+  archivedAt?: string | null;
+  isDefault?: boolean;
+  isAgentChat?: boolean;
   id: string;
   name: string;
   alias?: string | null;

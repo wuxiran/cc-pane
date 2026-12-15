@@ -805,6 +805,9 @@
     "osWindows": "Windows"
   },
   "devices": {
+    "localWorkspaces": "本机工作空间",
+    "launchProject": "在 {{name}} 新建会话",
+    "workspacesUnavailable": "无法获取远程工作空间",
     "refresh": "刷新",
     "status": {
       "unknown": "检查中…",

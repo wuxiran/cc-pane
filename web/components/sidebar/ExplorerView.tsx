@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { Search } from "lucide-react";
 import { useRowTypeAhead } from "@/hooks/useTypeAhead";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import RemoteWorkspaceSections from "./RemoteWorkspaceSections";
 import WorkspaceTree from "@/components/sidebar/WorkspaceTree";
 import RecentSessionsSection from "@/components/sidebar/RecentSessionsSection";
 import TaskBoardView from "@/components/sidebar/TaskBoardView";
@@ -71,6 +72,7 @@ export default function ExplorerView({ onOpenTerminal }: ExplorerViewProps) {
         style={tasks ? { display: "none" } : undefined}
       >
         <WorkspaceTree onOpenTerminal={onOpenTerminal} />
+        <RemoteWorkspaceSections active={!tasks} />
       </div>
 
       {/* 下半部分：最近的会话（点一下恢复，悬浮看详情） */}

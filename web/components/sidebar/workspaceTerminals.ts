@@ -158,6 +158,8 @@ function terminalEngines(
 }
 
 export function resolveWorkspaceId(tab: Tab, workspaces: Workspace[]): string | null {
+  // 远程 tab 的名称和路径只在其设备上有意义。
+  if (tab.projectId?.startsWith("device:")) return null;
   // 精确：tab 记录的 workspaceName
   const byName = tab.workspaceName
     ? workspaces.find((workspace) => workspace.name === tab.workspaceName)
