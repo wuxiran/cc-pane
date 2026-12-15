@@ -1260,7 +1260,7 @@
     },
     "preparedEngines": {
       "title": "使用本机已准备的 Claude 和 DSH",
-      "description": "仅使用你已在本机手动准备好的引擎。未准备时仍需桌面处理，后台不会自动下载、登录或授权。"
+      "description": "需开启 Agent Chat（ACP）。仅使用你已在本机手动准备好的引擎。未准备时仍需桌面处理，后台不会自动下载、登录或授权。"
     },
     "bots": {
       "title": "Bot 与 Mesh 请求",
@@ -1268,7 +1268,7 @@
     },
     "meshDiscovery": {
       "title": "Mesh 设备发现",
-      "description": "允许后台服务发现其他 Mesh 设备。发现设备不会自动授予访问权限。"
+      "description": "仅当 Web 服务允许设备接入并正在监听局域网时，后台服务才会在局域网内广播本机。其他设备仍需配对才能接入。"
     },
     "im": {
       "title": "即时消息（IM）",

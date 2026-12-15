@@ -1260,7 +1260,7 @@
     },
     "preparedEngines": {
       "title": "Locally prepared Claude and DSH engines",
-      "description": "Use only engines you prepared manually on this device. Other setups still need the desktop app. The daemon never downloads engines, signs in, or grants access automatically."
+      "description": "Requires Agent Chat (ACP). Only engines you prepared manually on this device can run in the background. Other setups still need the desktop app. The daemon never downloads engines, signs in, or grants access automatically."
     },
     "bots": {
       "title": "Bots and Mesh requests",
@@ -1268,7 +1268,7 @@
     },
     "meshDiscovery": {
       "title": "Mesh device discovery",
-      "description": "Let the daemon discover other Mesh devices. Discovery does not grant access."
+      "description": "The daemon advertises this device on the local network only when the Web service allows device access and is listening on the LAN. Other devices must still pair to connect."
     },
     "im": {
       "title": "Instant messaging (IM)",
