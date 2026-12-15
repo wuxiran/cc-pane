@@ -94,6 +94,7 @@ impl Driver {
 }
 
 pub(super) struct DaemonSessionBackend {
+    control: Arc<OrchestratorControl>,
     daemon: DaemonConfig,
     profiles: Arc<LaunchProfileService>,
     workspaces: Arc<WorkspaceService>,
@@ -113,6 +114,7 @@ impl DaemonSessionBackend {
         workflows: Arc<WorkflowService>,
     ) -> Self {
         Self {
+            control: seed.control.clone(),
             daemon: seed.daemon.clone(),
             profiles: seed.launch_profile_service.clone(),
             workspaces: seed.workspace_service.clone(),
@@ -143,6 +145,29 @@ fn require_term(workflows: &WorkflowService, gate: &InflightGate) -> AppResult<(
 impl LaunchSessionBackend for DaemonSessionBackend {
     fn backend(&self) -> Arc<dyn TerminalBackend> {
         self.daemon.terminal_backend_arc()
+    }
+
+    fn may_authorize_unattended(
+        &self,
+        session_id: &str,
+        lease: Option<&cc_panes_core::repository::LeaseRepository>,
+    ) -> bool {
+        let Some(fence) = self.workflows.lease().and_then(|term| term.service.fence()) else {
+            return false;
+        };
+        let Some(row) = lease.and_then(cc_panes_core::services::task_queue_worker::active_lease)
+        else {
+            return false;
+        };
+        row.epoch == fence.epoch
+            && row.owner_id.as_deref() == Some(fence.owner_id.as_str())
+            && self.gate.is_open()
+            && !self.gate.retired()
+            && self.control.host_link().may_consume_task_queue()
+            && self.daemon.may_write_session(
+                session_id,
+                self.control.providers().primary_instance().as_deref(),
+            )
     }
 
     fn backend_kind(&self) -> TerminalBackendKind {
@@ -249,3 +274,7 @@ impl LaunchHistoryBackfill for DaemonSessionBackend {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "queue_permission_tests.rs"]
+mod queue_permission_tests;

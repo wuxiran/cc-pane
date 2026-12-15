@@ -126,6 +126,27 @@ where
     }
 }
 
+/// A stale automatic grant degrades to the existing manual review path.
+/// Recheck even when a previous decision was found in the deduplication table.
+fn unattended_while_owned(
+    permitted: impl Fn() -> bool,
+    decide: impl FnOnce() -> std::result::Result<
+        cc_panes_core::services::UnattendedPermissionDecision,
+        String,
+    >,
+) -> std::result::Result<cc_panes_core::services::UnattendedPermissionDecision, String> {
+    use cc_panes_core::services::UnattendedPermissionDecision::NoDecision;
+    if !permitted() {
+        return Ok(NoDecision);
+    }
+    let decision = decide()?;
+    Ok(if decision == NoDecision || permitted() {
+        decision
+    } else {
+        NoDecision
+    })
+}
+
 pub async fn handle_task_queue_permission_request(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -154,22 +175,29 @@ pub async fn handle_task_queue_permission_request(
     };
 
     let service = state.task_queue_service.clone();
-    let backend = state.terminal_backend.backend();
+    let owner = state.terminal_backend.clone();
+    let lease = state.late_services.orchestration_lease.get();
+    let backend = owner.backend();
     let session_id = req.pty_session_id;
     let payload = req.payload;
     let route_payload = payload.clone();
     let route_cli_tool = cli_tool.clone();
     let responder_session_id = session_id.clone();
     let decision = tokio::task::spawn_blocking(move || {
-        service
-            .authorize_unattended_permission_request(
-                &responder_session_id,
-                &cli_tool,
-                &payload,
-                backend.as_ref(),
-                unix_time_millis() as i64,
-            )
-            .map_err(|error| error.to_string())
+        unattended_while_owned(
+            || owner.may_authorize_unattended(&responder_session_id, lease.as_deref()),
+            || {
+                service
+                    .authorize_unattended_permission_request(
+                        &responder_session_id,
+                        &cli_tool,
+                        &payload,
+                        backend.as_ref(),
+                        unix_time_millis() as i64,
+                    )
+                    .map_err(|error| error.to_string())
+            },
+        )
     })
     .await
     .map_err(|error| error.to_string())
@@ -517,6 +545,33 @@ pub fn unix_time_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_queue_ownership_never_returns_an_unattended_allow() {
+        use cc_panes_core::services::UnattendedPermissionDecision::*;
+        use std::cell::Cell;
+        let allowed = Cell::new(false);
+        let check = || allowed.get();
+        assert_eq!(
+            unattended_while_owned(check, || panic!("must not record without authority")).unwrap(),
+            NoDecision
+        );
+        for decision in [AllowNew, AllowExisting] {
+            allowed.set(true);
+            assert_eq!(
+                unattended_while_owned(check, || Ok(decision)).unwrap(),
+                decision
+            );
+            assert_eq!(
+                unattended_while_owned(check, || {
+                    allowed.set(false);
+                    Ok(decision)
+                })
+                .unwrap(),
+                NoDecision
+            );
+        }
+    }
 
     #[tokio::test]
     async fn task_queue_permission_request_http_contract_requires_bearer_and_exact_allow() {
