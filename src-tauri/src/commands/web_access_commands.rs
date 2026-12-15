@@ -13,7 +13,7 @@ pub fn get_web_access_status(
     web_access: State<'_, Arc<WebAccessLifecycle>>,
 ) -> AppResult<WebAccessStatus> {
     let settings = settings_service.get_settings().web_access;
-    Ok(web_access.status(&settings))
+    web_access.status(&settings)
 }
 
 #[tauri::command]
@@ -61,10 +61,10 @@ pub fn stop_web_access(
     web_access: State<'_, Arc<WebAccessLifecycle>>,
 ) -> AppResult<WebAccessStatus> {
     debug!("cmd::stop_web_access");
-    web_access.stop();
-    crate::commands::sync_mesh_advertisement(&app);
     let settings = settings_service.get_settings().web_access;
-    Ok(web_access.status(&settings))
+    let status = web_access.stop(&settings)?;
+    crate::commands::sync_mesh_advertisement(&app);
+    Ok(status)
 }
 
 /// 停止终端 daemon（`cc-panes-daemon.exe`）——更新前调用，释放其对

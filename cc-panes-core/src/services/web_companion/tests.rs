@@ -1,0 +1,156 @@
+use super::*;
+
+fn env_of(command: &std::process::Command, key: &str) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == key)
+        .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+}
+
+fn has_arg(command: &std::process::Command, arg: &str) -> bool {
+    command.get_args().any(|value| value == arg)
+}
+
+/// 没有 daemon manifest（会话共享关闭或 daemon 还没起来）时，随附 web 也必须带 companion
+/// 标记（Codex S2 审阅第 1 条）；S10 起 web 据此以 follower 打开共享库。
+#[test]
+fn companion_marker_is_set_even_without_a_daemon_manifest() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest = dir.path().join("daemon-manifest.json");
+    for daemon_expected in [false, true] {
+        let mut command = std::process::Command::new("cc-panes-web");
+        let addr = configure_companion_command(&mut command, &manifest, daemon_expected);
+        assert_eq!(addr, None);
+        assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+        assert_eq!(env_of(&command, APP_INSTANCE_ID_ENV), None);
+        assert!(!has_arg(&command, "--daemon-manifest"));
+    }
+}
+
+#[test]
+fn companion_marker_and_lease_identity_are_set_with_a_daemon_manifest() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest = dir.path().join("daemon-manifest.json");
+    std::fs::write(&manifest, "{}").expect("manifest");
+    let mut command = std::process::Command::new("cc-panes-web");
+    configure_companion_command(&mut command, &manifest, true);
+    assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+    assert_eq!(
+        env_of(&command, APP_INSTANCE_ID_ENV).as_deref(),
+        Some(crate::services::app_instance_id())
+    );
+    assert!(has_arg(&command, "--daemon-manifest"));
+}
+
+#[test]
+fn web_restarts_only_when_running_against_a_different_daemon() {
+    // 没在跑：不管 daemon 怎么变都不用重启
+    assert!(!web_needs_restart_for_daemon(
+        false,
+        Some("127.0.0.1:1"),
+        "127.0.0.1:2"
+    ));
+    // 还连着同一个 daemon
+    assert!(!web_needs_restart_for_daemon(
+        true,
+        Some("127.0.0.1:2"),
+        "127.0.0.1:2"
+    ));
+    // daemon 换了地址（v0.13.6 的现场：54758 → 54807）
+    assert!(web_needs_restart_for_daemon(
+        true,
+        Some("127.0.0.1:54758"),
+        "127.0.0.1:54807"
+    ));
+    // 拉起时还没有 daemon，现在有了
+    assert!(web_needs_restart_for_daemon(true, None, "127.0.0.1:2"));
+}
+
+#[test]
+fn lan_binding_requires_auth_to_be_configured() {
+    let mut settings = WebAccessSettings {
+        allow_lan: true,
+        auth_enabled: true,
+        ..WebAccessSettings::default()
+    };
+    assert_eq!(desired_bind_host(&settings), "127.0.0.1");
+
+    settings.password_salt = Some("00".into());
+    settings.password_hash = Some("hash".into());
+    assert_eq!(desired_bind_host(&settings), "0.0.0.0");
+}
+
+#[test]
+fn allow_devices_binds_all_interfaces_without_password() {
+    let settings = WebAccessSettings {
+        allow_devices: true,
+        ..WebAccessSettings::default()
+    };
+    assert_eq!(desired_bind_host(&settings), "0.0.0.0");
+}
+
+#[test]
+fn early_exit_message_keeps_last_stderr_lines() {
+    let lines: Vec<String> = ["", "a", "b", "c", "Error: refusing to bind", "  "]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        early_exit_message("exit status: 1", lines.iter()),
+        "Web access server exited during startup (exit status: 1): b | c | Error: refusing to bind"
+    );
+    assert_eq!(
+        early_exit_message("exit status: 1", std::iter::empty()),
+        "Web access server exited during startup (exit status: 1)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_reports_child_that_exits_immediately() {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "echo 'Error: boom' >&2; exit 3"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let tail = spawn_stderr_drain(&mut child);
+    let error = probe_early_exit(&mut child, &tail).expect("must report early exit");
+    assert!(error.contains("Error: boom"), "{error}");
+    assert!(error.contains('3'), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_passes_child_that_keeps_running() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("5")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let tail = spawn_stderr_drain(&mut child);
+    assert!(probe_early_exit(&mut child, &tail).is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn host_lock_spans_ports_and_releases_on_shutdown() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(root.path().to_owned(), None);
+    let first = Ownership::try_acquire(&paths).unwrap();
+    assert_eq!(
+        Ownership::try_acquire(&paths).err().unwrap().code(),
+        Some("WEB_BUSY")
+    );
+    drop(first);
+    assert!(Ownership::try_acquire(&paths).is_ok());
+}
+
+#[test]
+fn local_url_uses_loopback() {
+    assert_eq!(local_url(18080), "http://127.0.0.1:18080/");
+}
