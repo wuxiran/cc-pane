@@ -314,6 +314,39 @@ impl Drop for LookupDone {
     }
 }
 
+/// The blocking body of a lookup. Direct addresses are picked from the stored
+/// record, so it is read for them. SSH never needs it: there it is read only
+/// as fallback metadata after a failure, so a contended follower connection
+/// cannot delay a working SSH forward.
+fn run_lookup(
+    id: &str,
+    device: Option<Device>,
+    resolve: impl FnOnce() -> anyhow::Result<DeviceEndpoint>,
+    read_record: impl FnOnce() -> MeshPeerRecord,
+) -> Lookup {
+    let Some(device) = device else {
+        return Lookup {
+            device: None,
+            resolved: Err(AppError::coded(
+                "MESH_PEER_NOT_FOUND",
+                format!("Unknown computer: {id}"),
+            )),
+            record: None,
+        };
+    };
+    let resolved =
+        resolve().map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")));
+    let record = match (&device.connection, &resolved) {
+        (DeviceConnection::Ssh { .. }, Ok(_)) => None,
+        _ => Some(read_record()),
+    };
+    Lookup {
+        device: Some(device),
+        resolved,
+        record,
+    }
+}
+
 fn lookup_failed(message: impl Into<String>) -> Lookup {
     Lookup {
         device: None,
@@ -605,22 +638,13 @@ impl PeerDirectory {
             .name("mesh-peer-lookup".into())
             .spawn(move || {
                 let _done = done;
-                let device = devices.get(&id);
-                let record = device.as_ref().map(|_| source.record(&devices, &id));
-                let resolved = match &device {
-                    None => Err(AppError::coded(
-                        "MESH_PEER_NOT_FOUND",
-                        format!("Unknown computer: {id}"),
-                    )),
-                    Some(_) => devices.endpoint(&id).map_err(|error| {
-                        AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}"))
-                    }),
-                };
-                let _ = publish.send(Some(Arc::new(Lookup {
-                    device,
-                    resolved,
-                    record,
-                })));
+                let looked_up = run_lookup(
+                    &id,
+                    devices.get(&id),
+                    || devices.endpoint(&id),
+                    || source.record(&devices, &id),
+                );
+                let _ = publish.send(Some(Arc::new(looked_up)));
             });
         match spawned {
             Ok(_) => receiver,
@@ -660,6 +684,90 @@ mod tests {
         work: impl FnOnce() -> T + Send + 'static,
     ) -> std::thread::JoinHandle<T> {
         std::thread::Builder::new().spawn(work).unwrap()
+    }
+
+    #[test]
+    fn a_held_follower_connection_never_delays_a_working_ssh_endpoint() {
+        use crate::services::{
+            MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
+        };
+        use std::sync::mpsc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(crate::repository::Database::new(path.clone()).unwrap());
+        let follower = Arc::new(
+            crate::repository::Database::open_follower(
+                &path,
+                crate::repository::daemon_follower_window(),
+            )
+            .unwrap()
+            .database,
+        );
+        let credentials = Arc::new(SshCredentialService::new_memory());
+        let devices = Arc::new(DeviceService::new(
+            dir.path().join("devices.json"),
+            Arc::new(MemoryDeviceTokenStore::default()),
+            Arc::new(SshMachineService::new(
+                dir.path().join("ssh-machines.json"),
+                credentials.clone(),
+            )),
+            Arc::new(SshConnectionService::new(
+                credentials,
+                dir.path().join("ssh-known-hosts"),
+            )),
+        ));
+        let (locked_tx, locked) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let db = follower.clone();
+            spawn_thread(move || {
+                db.follower_read(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(())
+                })
+            })
+        };
+        locked.recv().unwrap();
+        // An SSH device whose forward is already up (the resolver is the
+        // fake part); the record read goes to the held follower connection.
+        let source = RecordSource::Follower(Arc::downgrade(&follower));
+        let device = Device {
+            id: "ssh-1".into(),
+            name: "Box".into(),
+            connection: DeviceConnection::Ssh {
+                machine_id: "machine".into(),
+                remote_port: 4100,
+            },
+            created_at: String::new(),
+        };
+        let (done_tx, done) = mpsc::channel();
+        {
+            let devices = devices.clone();
+            spawn_thread(move || {
+                let looked_up = run_lookup(
+                    "ssh-1",
+                    Some(device),
+                    || {
+                        Ok(DeviceEndpoint {
+                            base_url: "http://127.0.0.1:4100".into(),
+                            token: Some("token".into()),
+                        })
+                    },
+                    || source.record(&devices, "ssh-1"),
+                );
+                let _ = done_tx.send(looked_up);
+            });
+        }
+        let looked_up = done.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        let looked_up = looked_up.expect("SSH resolution waited on the follower connection");
+        assert_eq!(
+            looked_up.resolved.unwrap().base_url,
+            "http://127.0.0.1:4100"
+        );
+        assert!(looked_up.record.is_none());
     }
 
     #[test]
