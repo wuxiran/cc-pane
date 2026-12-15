@@ -117,6 +117,31 @@ fn exempt_tools_do_not_enter_the_gate() {
     }
 }
 
+/// Calls the policy forwards to the desktop are admitted as `Forwarded` (the
+/// long reply wait as `ForwardedWait`), so a draining host refuses new ones.
+#[test]
+fn forwarded_calls_use_the_forwarded_admission_kinds() {
+    let policy = FixedPolicy(ToolDisposition::ForwardToDesktop, RouteDisposition::Local);
+    let closed = CountingAdmission::new(false);
+    for tool in ["gh_pr_merge", "ccchan_say", "message_contact"] {
+        let ToolPreflight::Reject(result) = tool_preflight(&policy, &closed, tool) else {
+            panic!("{tool}: a closed gate refuses a new forwarded call");
+        };
+        assert!(
+            result_text(&result).contains(ORCHESTRATOR_HANDOVER),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        closed.entered(),
+        vec![
+            AdmissionKind::Forwarded,
+            AdmissionKind::Forwarded,
+            AdmissionKind::ForwardedWait,
+        ]
+    );
+}
+
 #[test]
 fn forward_disposition_skips_the_router() {
     let policy = FixedPolicy(ToolDisposition::ForwardToDesktop, RouteDisposition::Local);

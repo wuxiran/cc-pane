@@ -38,7 +38,7 @@ pub(crate) struct ExitQueue {
 }
 
 impl ExitQueue {
-    pub(super) fn new(data_dir: PathBuf) -> Arc<Self> {
+    pub(crate) fn new(data_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             runtime: Handle::current(),
             data_dir,
@@ -114,5 +114,21 @@ impl ExitQueue {
         relay_exit(&self.data_dir, session.to_owned(), code)
             .await
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::orchestrator_control::OrchestratorControl;
+
+    /// An exit seen before any term installed a writer is buffered, not dropped.
+    #[tokio::test]
+    async fn exits_before_the_first_term_are_buffered() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = OrchestratorControl::default();
+        control.enable_exit_queue(dir.path());
+        control.terminal_exit("early", 3);
+        let queue = control.exits.get().expect("queue exists before any term");
+        assert_eq!(queue.pending.lock().get("early"), Some(&3));
     }
 }

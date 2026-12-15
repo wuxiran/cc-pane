@@ -497,7 +497,9 @@ impl WorkflowDispatcher for DurableWorkflowDispatcher {
                 .host_surface
                 .admission()
                 .enter(super::host_surface::AdmissionKind::Write)
-                .ok_or_else(|| "ORCHESTRATOR_HANDOVER".to_string())?;
+                .ok_or_else(|| {
+                    cc_panes_core::services::workflow_driver::DISPATCH_REFUSED_HANDOVER.to_string()
+                })?;
             let mut launch = launch_params_for(job)?;
             launch.binding_metadata = Some(self.workflows.receipt_metadata(job));
             launch.launch_fence = self.workflows.launch_fence(job);

@@ -95,6 +95,23 @@ impl InflightGate {
         admitted.then(|| InflightGuard { gate: self.clone() })
     }
 
+    /// Count a step of work that an outer admission already let in (a workflow
+    /// dispatch or a tool call / request holding its own guard) — the blocking
+    /// session create underneath it. Closing the gate only stops *new* work, so
+    /// this still admits while draining; it refuses once the term is retired, or
+    /// when nothing is in flight (no outer admission can be holding the gate).
+    pub fn enter_admitted(self: &Arc<Self>) -> Option<InflightGuard> {
+        let mut admitted = false;
+        self.state.send_if_modified(|state| {
+            if state.open || (!state.retired && state.inflight > 0) {
+                state.inflight += 1;
+                admitted = true;
+            }
+            admitted
+        });
+        admitted.then(|| InflightGuard { gate: self.clone() })
+    }
+
     /// 等在途工作清零，最多等 `deadline`。`true` = 排空了。调用方应先 [`Self::close`]。
     pub async fn drain(&self, deadline: Duration) -> bool {
         let mut rx = self.state.subscribe();
@@ -154,6 +171,30 @@ mod tests {
         release_tx.send(()).expect("holder alive");
         assert!(draining.await.expect("drain task"));
         holder.await.expect("holder task");
+    }
+
+    #[tokio::test]
+    async fn admitted_work_continues_while_draining_until_retired() {
+        let gate = InflightGate::new();
+        assert!(gate.enter_admitted().is_none(), "a new gate starts closed");
+        gate.open();
+        let outer = gate.enter().expect("admitted");
+        gate.close();
+        assert!(gate.enter().is_none(), "no new work while draining");
+        let inner = gate
+            .enter_admitted()
+            .expect("already admitted work may finish during drain");
+        assert_eq!(gate.inflight(), 2, "the continuation is counted in drain");
+        drop(inner);
+        gate.retire();
+        assert!(gate.enter_admitted().is_none(), "retired: roll back");
+        drop(outer);
+        gate.open();
+        gate.close();
+        assert!(
+            gate.enter_admitted().is_none(),
+            "nothing in flight: no outer admission to continue"
+        );
     }
 
     #[tokio::test]

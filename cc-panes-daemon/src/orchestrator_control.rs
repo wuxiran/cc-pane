@@ -126,6 +126,16 @@ impl OrchestratorControl {
         self.notices.enable_store(self, data_dir);
     }
 
+    /// Create the exit queue before any term installs a writer, so a PTY that
+    /// exits while no daemon term is writing (startup, between terms) is buffered
+    /// and relayed instead of dropped: a desktop without its own term skips
+    /// mirrored exits, which would leave the binding running forever.
+    pub(crate) fn enable_exit_queue(&self, data_dir: &std::path::Path) {
+        self.exits.get_or_init(|| {
+            crate::orchestrator_host::exit_writer::ExitQueue::new(data_dir.to_path_buf())
+        });
+    }
+
     pub fn host_link(&self) -> &HostLink {
         &self.host_link
     }

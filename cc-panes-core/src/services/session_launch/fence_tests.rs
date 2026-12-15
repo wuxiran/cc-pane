@@ -636,3 +636,58 @@ async fn an_unconfirmed_retry_teardown_never_ends_clean() {
     assert_eq!(clean_fenced_launch_epoch(&message), None);
     assert_eq!(env.creates().len(), 1);
 }
+
+/// A host that refuses before creating anything because its term is draining or
+/// over reports an enforced launch as a clean `before_create` fence, so workflow
+/// recovery re-dispatches it instead of failing the task. Unenforced launches and
+/// other create errors keep the ordinary failure.
+#[tokio::test]
+async fn a_handover_refusal_before_create_is_a_clean_fence() {
+    let refusal = handover_refused_before_create("the host is draining").to_string();
+    assert!(
+        refusal.starts_with(HANDOVER_REFUSED_BEFORE_CREATE),
+        "{refusal}"
+    );
+    let fx = fixture();
+    let hosts = Hosts::new();
+    let binding = dispatch_binding(&fx);
+    let env = in_process_env();
+    env.outcomes.lock().unwrap().push_back(Err(refusal.clone()));
+    let error = launch(
+        &fx,
+        &env,
+        fenced_spec(&fx, &binding, hosts.fence_of_a(true)),
+    )
+    .await
+    .expect_err("refused");
+    assert!(
+        matches!(
+            &error,
+            LaunchError::Fenced {
+                stage: FenceStage::BeforeCreate,
+                session_id: None,
+                kill_error: None,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let epoch = hosts.a.fence().expect("held").epoch;
+    assert_eq!(clean_fenced_launch_epoch(&error.mcp_message()), Some(epoch));
+
+    for (enforce, outcome) in [(false, refusal.clone()), (true, "spawn failed".to_string())] {
+        let env = in_process_env();
+        env.outcomes.lock().unwrap().push_back(Err(outcome));
+        let error = launch(
+            &fx,
+            &env,
+            fenced_spec(&fx, &dispatch_binding(&fx), hosts.fence_of_a(enforce)),
+        )
+        .await
+        .expect_err("failed");
+        assert!(
+            matches!(error, LaunchError::CreateSession { .. }),
+            "{error:?}"
+        );
+    }
+}
