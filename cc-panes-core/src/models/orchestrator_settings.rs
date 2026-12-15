@@ -58,6 +58,47 @@ pub struct BackgroundSettings {
     pub prepared_engines: bool,
 }
 
+/// Only preferences edited in the local settings panel are authoritative.
+/// Unrelated saves carry no patch, even if the window has a stale full draft.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub struct BackgroundChanges {
+    pub host: Option<String>,
+    pub daemon_enabled: Option<bool>,
+    pub acp: Option<bool>,
+    pub bots: Option<bool>,
+    pub automations: Option<bool>,
+    pub im: Option<bool>,
+    pub shared_mcp: Option<bool>,
+    pub heavy_jobs: Option<bool>,
+    pub login_startup: Option<bool>,
+    pub mesh_discovery: Option<bool>,
+    pub remote_approval: Option<bool>,
+    pub prepared_engines: Option<bool>,
+}
+
+impl BackgroundChanges {
+    pub(crate) fn apply(self, settings: &mut super::settings::AppSettings) -> anyhow::Result<()> {
+        if let Some(host) = self.host {
+            anyhow::ensure!(matches!(host.as_str(), "desktop" | "auto"), "Invalid host mode");
+            settings.orchestrator.host = host;
+        }
+        if let Some(enabled) = self.daemon_enabled { settings.terminal.daemon_enabled = enabled; }
+        let background = &mut settings.orchestrator.background;
+        if let Some(enabled) = self.acp { background.acp = enabled; }
+        if let Some(enabled) = self.bots { background.bots = enabled; }
+        if let Some(enabled) = self.automations { background.automations = enabled; }
+        if let Some(enabled) = self.im { background.im = enabled; }
+        if let Some(enabled) = self.shared_mcp { background.shared_mcp = enabled; }
+        if let Some(enabled) = self.heavy_jobs { background.heavy_jobs = enabled; }
+        if let Some(enabled) = self.login_startup { background.login_startup = enabled; }
+        if let Some(enabled) = self.mesh_discovery { background.mesh_discovery = enabled; }
+        if let Some(enabled) = self.remote_approval { background.remote_approval = enabled; }
+        if let Some(enabled) = self.prepared_engines { background.prepared_engines = enabled; }
+        Ok(())
+    }
+}
+
 impl BackgroundSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()

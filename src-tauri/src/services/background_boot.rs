@@ -1,6 +1,6 @@
 //! The login item only bootstraps an existing installation. It must never
 //! invoke onboarding, open a webview, migrate a database, or replace a daemon.
-use super::{background_startup::sync_login_startup, SettingsService, TerminalDaemonLifecycle};
+use super::{SettingsService, TerminalDaemonLifecycle};
 use crate::models::settings::AppSettings;
 use crate::utils::{AppError, AppPaths, AppResult};
 use std::path::PathBuf;
@@ -40,6 +40,7 @@ fn resources() -> Option<PathBuf> {
 }
 
 pub(crate) fn run() -> AppResult<()> {
+    super::background_startup::ensure_default_login_profile()?;
     let service = SettingsService::new();
     let prefs = service.get_settings();
     if !requested(&prefs) || blocked() {
@@ -56,41 +57,9 @@ pub(crate) fn run() -> AppResult<()> {
     TerminalDaemonLifecycle::start_at_login(&paths, resources().as_deref(), service.config_path())
 }
 
-pub(crate) fn save(service: &SettingsService, next: AppSettings) -> AppResult<()> {
-    // Serialize a registration and its rollback relative to concurrent UI saves.
-    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = SAVE.lock().unwrap_or_else(|err| err.into_inner());
-    let previous = service.get_settings();
-    let old = previous.orchestrator.background.login_startup;
-    let new = next.orchestrator.background.login_startup;
-    save_with_registration(old, new, sync_login_startup, || {
-        service.update_settings(next).map_err(AppError::from)
-    })
-}
-
-fn save_with_registration(
-    old: bool,
-    new: bool,
-    sync: impl Fn(bool) -> AppResult<()>,
-    save: impl FnOnce() -> AppResult<()>,
-) -> AppResult<()> {
-    if old == new {
-        return save();
-    }
-    sync(new)?;
-    if let Err(error) = save() {
-        if let Err(rollback) = sync(old) {
-            return Err(AppError::from(format!("Failed to save background settings ({error}); login item rollback failed ({rollback})")));
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     #[test]
     fn login_requires_explicit_auto_and_enabled_daemon() {
@@ -104,27 +73,4 @@ mod tests {
         assert!(!requested(&prefs));
     }
 
-    #[test]
-    fn login_registration_is_explicit_and_rolled_back_on_save_failure() {
-        let calls = RefCell::new(Vec::new());
-        let register = |enabled| {
-            calls.borrow_mut().push(enabled);
-            Ok(())
-        };
-        save_with_registration(false, false, register, || Ok(())).unwrap();
-        assert!(calls.borrow().is_empty());
-        assert!(
-            save_with_registration(false, true, register, || Err("cannot save".into())).is_err()
-        );
-        assert_eq!(&*calls.borrow(), &[true, false]);
-        assert!(save_with_registration(
-            true,
-            false,
-            |_| Err("denied".into()),
-            || panic!("must not persist")
-        )
-        .is_err());
-        save_with_registration(true, false, register, || Ok(())).unwrap();
-        assert_eq!(&*calls.borrow(), &[true, false, false]);
-    }
 }
