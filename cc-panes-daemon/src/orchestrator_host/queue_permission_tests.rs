@@ -114,3 +114,6 @@ async fn unattended_permission_requires_the_live_queue_host_and_the_current_sess
         .shutdown(Duration::from_secs(2), Duration::from_secs(2))
         .await;
 }
+
+#[path = "offline_queue_tests.rs"]
+mod offline_queue_tests;
