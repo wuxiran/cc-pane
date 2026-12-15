@@ -166,14 +166,46 @@ fn pending_daemon_upgrade(
         cc_panes_core::utils::macos_privacy::responsibility_differs_from_self(status.pid);
     DAEMON_ATTRIBUTION_DRIFTED.store(attribution_drifted, Ordering::Relaxed);
     let installed_sha256 = binary_sha256(daemon_binary).ok()?;
+    let missing_host = needs_host_restart(
+        !orchestrator_host_args().is_empty(),
+        status.orchestrator.as_ref(),
+        std::env::var("CC_PANES_DAEMON_ORCHESTRATOR")
+            .ok()
+            .as_deref(),
+        cfg!(target_os = "linux")
+            && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|release| {
+                let release = release.to_ascii_lowercase();
+                release.contains("microsoft") || release.contains("wsl")
+            }),
+    );
     decide_daemon_upgrade(
         &installed_sha256,
         status.binary_sha256.as_deref(),
         attribution_drifted,
+        missing_host,
         status.session_count,
         status.desktop_client_count,
         current_desktop_connected,
     )
+}
+
+// An idle daemon launched in desktop mode has the same binary identity but
+// lacks the host supervisor. Never restart for an unknown or ineligible mode.
+fn needs_host_restart(
+    requested: bool,
+    status: Option<&cc_panes_core::services::DaemonOrchestratorStatus>,
+    switch: Option<&str>,
+    under_wsl: bool,
+) -> bool {
+    requested
+        && !under_wsl
+        && !switch.is_some_and(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        && status.is_some_and(|s| !s.enabled && s.reason.as_deref() == Some("notRequested"))
 }
 
 /// 换代判定的纯函数部分，抽出来便于直接断言边界（构造真 daemon 太贵）。
@@ -186,12 +218,13 @@ fn decide_daemon_upgrade(
     installed_sha256: &str,
     running_sha256: Option<&str>,
     attribution_drifted: bool,
+    missing_host: bool,
     session_count: usize,
     desktop_client_count: Option<usize>,
     current_desktop_connected: bool,
 ) -> Option<String> {
     let identity_differs = Some(installed_sha256) != running_sha256;
-    if !identity_differs && !attribution_drifted {
+    if !identity_differs && !attribution_drifted && !missing_host {
         return None;
     }
     if attribution_drifted && session_count > 0 {
@@ -206,7 +239,7 @@ fn decide_daemon_upgrade(
         // 不是错误：这是我们**选择**保住会话。等用户把会话关完，下次启动自然换代。
         info!(
             session_count,
-            "terminal daemon replacement pending (newer binary or privacy attribution drift), but sessions are live; deferring"
+            "terminal daemon replacement pending (binary, host mode or privacy attribution), but sessions are live; deferring"
         );
         return None;
     }
@@ -227,6 +260,8 @@ fn decide_daemon_upgrade(
     }
     let reason = if identity_differs {
         "installed terminal daemon identity differs"
+    } else if missing_host {
+        "desktop now requests an orchestration host"
     } else {
         "terminal daemon privacy attribution (TCC responsible process) drifted from this app"
     };
@@ -543,21 +578,73 @@ mod tests {
     }
 
     #[test]
+    fn auto_replaces_only_idle_unshared_non_host_daemon() {
+        use cc_panes_core::services::DaemonOrchestratorStatus as Status;
+        let status = Status::disabled("notRequested");
+        let can_start = needs_host_restart(true, Some(&status), None, false);
+        assert!(can_start);
+        assert!(!needs_host_restart(false, Some(&status), None, false));
+        assert!(!needs_host_restart(true, Some(&status), None, true));
+        assert!(!needs_host_restart(true, Some(&status), Some("OFF"), false));
+        assert!(!needs_host_restart(true, None, None, false));
+        for reason in ["hardOff", "underWsl", "noPort", "unknown"] {
+            assert!(!needs_host_restart(
+                true,
+                Some(&Status::disabled(reason)),
+                None,
+                false
+            ));
+        }
+        let check = |sessions, clients| {
+            decide_daemon_upgrade(
+                "a",
+                Some("a"),
+                false,
+                can_start,
+                sessions,
+                Some(clients),
+                false,
+            )
+        };
+        assert!(check(0, 0).is_some());
+        assert!(check(1, 0).is_none());
+        assert!(check(0, 1).is_none());
+    }
+
+    #[test]
     fn daemon_upgrade_compares_binary_identity_and_preserves_live_clients() {
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(0), false).is_some());
-        assert!(decide_daemon_upgrade("new", Some("new"), false, 0, Some(0), false).is_none());
+        assert!(
+            decide_daemon_upgrade("new", Some("old"), false, false, 0, Some(0), false).is_some()
+        );
+        assert!(
+            decide_daemon_upgrade("new", Some("new"), false, false, 0, Some(0), false).is_none()
+        );
         // Legacy identity must not be mistaken for "current", regardless of mtimes.
-        assert!(decide_daemon_upgrade("new", None, false, 0, Some(0), false).is_some());
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 1, Some(1), true).is_none());
-        assert!(decide_daemon_upgrade("new", None, false, 1, Some(1), true).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(1), false).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(2), true).is_none());
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, Some(1), true).is_some());
-        assert!(decide_daemon_upgrade("new", Some("old"), false, 0, None, false).is_some());
+        assert!(decide_daemon_upgrade("new", None, false, false, 0, Some(0), false).is_some());
+        assert!(
+            decide_daemon_upgrade("new", Some("old"), false, false, 1, Some(1), true).is_none()
+        );
+        assert!(decide_daemon_upgrade("new", None, false, false, 1, Some(1), true).is_none());
+        assert!(
+            decide_daemon_upgrade("new", Some("old"), false, false, 0, Some(1), false).is_none()
+        );
+        assert!(
+            decide_daemon_upgrade("new", Some("old"), false, false, 0, Some(2), true).is_none()
+        );
+        assert!(
+            decide_daemon_upgrade("new", Some("old"), false, false, 0, Some(1), true).is_some()
+        );
+        assert!(decide_daemon_upgrade("new", Some("old"), false, false, 0, None, false).is_some());
         // macOS TCC 归属漂移：同一份二进制也要在空闲时换掉，但有活会话/其他桌面实例时保住。
-        assert!(decide_daemon_upgrade("new", Some("new"), true, 0, Some(0), false).is_some());
-        assert!(decide_daemon_upgrade("new", Some("new"), true, 2, Some(0), false).is_none());
-        assert!(decide_daemon_upgrade("new", Some("new"), true, 0, Some(1), false).is_none());
+        assert!(
+            decide_daemon_upgrade("new", Some("new"), true, false, 0, Some(0), false).is_some()
+        );
+        assert!(
+            decide_daemon_upgrade("new", Some("new"), true, false, 2, Some(0), false).is_none()
+        );
+        assert!(
+            decide_daemon_upgrade("new", Some("new"), true, false, 0, Some(1), false).is_none()
+        );
     }
 
     /// daemon 起不来时失败会连续到来。没有节流就会每次操作都 spawn 一个进程，
