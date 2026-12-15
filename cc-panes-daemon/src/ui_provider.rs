@@ -15,18 +15,14 @@
 //! 选主（§4.3）：primary = 最近一次发 hello 的 route-B 桌面；primary 断开后按 hello
 //! 时间顺延到下一个。在途调用不迁移，以 `DESKTOP_DISCONNECTED` 结束（结果未知）。
 
-// 生产二进制里还没有 `call()` 的调用方：daemon 的 MCP `call_tool` 拦截点随 S8（宿主骨架）
-// 才接上。在那之前这些项只被本模块与 control 连接的测试使用。
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cc_panes_api::control::{
     capabilities, codes, ControlDownlink, OrchestratorHostState, ToolSurface, UiAccept, UiBusy,
-    UiCall, UiCancel, UiCancelReason, UiError, UiGo, UiProviderHello, UiProviderWelcome, UiResult,
-    CONTROL_PROTOCOL_VERSION,
+    UiCall, UiCancel, UiCancelReason, UiError, UiGo, UiProviderHello, UiProviderWelcome, UiReply,
+    UiResult, CONTROL_PROTOCOL_VERSION,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -165,6 +161,7 @@ pub struct UiCallRequest {
     pub surface: ToolSurface,
     pub args: Value,
     pub caller_launch_id: Option<String>,
+    pub caller_bot_id: Option<String>,
     /// 「工具现有前端超时 + 2 秒」，由调用方按工具给。它同时是：
     /// - 接单窗口：从入队起算，窗口内没放行 → `UI_CALL_TIMEOUT`（确定没执行）；
     /// - 执行预算：放行时整段交给桌面（`uiGo.deadlineMs`），daemon 再加宽限等结果，
@@ -174,7 +171,9 @@ pub struct UiCallRequest {
 
 struct Provider {
     conn_id: u64,
+    #[cfg(test)]
     instance_id: String,
+    forwarding: bool,
     hello_seq: u64,
     queue: DirectedQueue,
 }
@@ -190,7 +189,7 @@ struct PendingCall {
     exec_budget: Duration,
     /// 放行（`uiGo` 已入队）之后的执行期限；`None` = 还没放行，桌面保证没在执行。
     executing_until: Option<Instant>,
-    reply: oneshot::Sender<Result<String, UiError>>,
+    reply: oneshot::Sender<Result<UiResult, UiError>>,
 }
 
 /// [`UiProviderRegistry::on_accept`] 的处置。
@@ -207,7 +206,7 @@ pub enum AcceptOutcome {
     Ignored,
 }
 
-/// 等待中的 `call()` 醒来时的判定。
+/// 等待中的 `round_trip()` 醒来时的判定。
 enum Wake {
     /// 还没到期：睡到这个时刻再看。
     Sleep(Instant),
@@ -319,6 +318,14 @@ impl UiProviderRegistry {
             .map(|missing| format!("missing capability {missing}"))
         };
         let accepted = reason.is_none();
+        let forwarding = accepted && hello.has_capability(capabilities::UI_TOOL_FORWARD_V1);
+        let mut negotiated = vec![
+            capabilities::UI_PROVIDER_V1.to_string(),
+            capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
+        ];
+        if forwarding {
+            negotiated.push(capabilities::UI_TOOL_FORWARD_V1.to_string());
+        }
 
         let mut state = self.state.lock();
         // 被接受的 hello 拿到最大的 hello_seq，所以它就是新的 primary。
@@ -328,10 +335,7 @@ impl UiProviderRegistry {
             primary: accepted,
             host: host.role,
             lease_epoch: host.epoch,
-            capabilities: vec![
-                capabilities::UI_PROVIDER_V1.to_string(),
-                capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
-            ],
+            capabilities: negotiated,
             reason,
         };
         if let Err(error) = queue.try_push(&ControlDownlink::UiProviderWelcome(welcome.clone())) {
@@ -348,7 +352,9 @@ impl UiProviderRegistry {
             state.providers.retain(|p| p.conn_id != conn_id);
             state.providers.push(Provider {
                 conn_id,
+                #[cfg(test)]
                 instance_id: hello.instance_id.clone(),
+                forwarding,
                 hello_seq,
                 queue: queue.clone(),
             });
@@ -404,16 +410,32 @@ impl UiProviderRegistry {
     }
 
     /// 当前 primary 的 instanceId（诊断与测试用）。
+    #[cfg(test)]
     pub fn primary_instance(&self) -> Option<String> {
         self.state.lock().primary().map(|p| p.instance_id.clone())
     }
 
+    #[cfg(test)]
     pub fn provider_count(&self) -> usize {
         self.state.lock().providers.len()
     }
 
+    #[cfg(test)]
     pub fn pending_count(&self) -> usize {
         self.state.lock().pending.len()
+    }
+
+    /// S7 的握手测试入口。生产转发一律走 `forward`，不能绕过能力检查。
+    #[cfg(test)]
+    pub async fn call(&self, request: UiCallRequest) -> Result<String, UiError> {
+        self.round_trip(request, false).await?.into_outcome()
+    }
+
+    /// 转发给协商了 ui_tool_forward_v1 的 primary，保留 MCP 工具正文、isError 和协议错误。
+    pub async fn forward(&self, request: UiCallRequest) -> Result<UiReply, UiError> {
+        self.round_trip(request, true)
+            .await
+            .map(UiResult::into_reply)
     }
 
     /// 把一个 UI 工具调用转发给 primary 桌面并等结果。
@@ -427,7 +449,11 @@ impl UiProviderRegistry {
     /// - 连接断开 → `DESKTOP_DISCONNECTED`。不自动重试。
     ///
     /// 撤销：还没写上线的调用由写端直接压下；已写上线的经优先通道发 `uiCancel`。
-    pub async fn call(&self, request: UiCallRequest) -> Result<String, UiError> {
+    async fn round_trip(
+        &self,
+        request: UiCallRequest,
+        require_forwarding: bool,
+    ) -> Result<UiResult, UiError> {
         let call_id = format!("ui-{}", self.call_seq.fetch_add(1, Ordering::Relaxed) + 1);
         let (reply_tx, reply_rx) = oneshot::channel();
         let expires_at = Instant::now() + request.deadline;
@@ -439,6 +465,13 @@ impl UiProviderRegistry {
                     "no desktop UI provider is connected",
                 ));
             };
+            // 和选 primary、入队用同一把锁。旧桌面仍能走 S7，不能把转发改投给次席。
+            if require_forwarding && !primary.forwarding {
+                return Err(UiError::new(
+                    codes::DESKTOP_NOT_READY,
+                    "primary desktop did not negotiate ui_tool_forward_v1",
+                ));
+            }
             let conn_id = primary.conn_id;
             let in_flight = state.in_flight(conn_id);
             if in_flight >= self.max_in_flight {
@@ -451,7 +484,6 @@ impl UiProviderRegistry {
                     ),
                 ));
             }
-            let primary = state.provider(conn_id).expect("primary present");
             let tool = request.tool.clone();
             let call = UiCall {
                 call_id: call_id.clone(),
@@ -459,8 +491,7 @@ impl UiProviderRegistry {
                 surface: request.surface,
                 args: request.args,
                 caller_launch_id: request.caller_launch_id,
-                // 只在协商了 `ui_tool_forward_v1` 时有意义；daemon 侧转发（S8b-3 daemon 半）接上。
-                caller_bot_id: None,
+                caller_bot_id: request.caller_bot_id,
                 // 写出时按剩余预算改写（`prepare_call`）。
                 deadline_ms: duration_ms(request.deadline),
             };
@@ -518,7 +549,7 @@ impl UiProviderRegistry {
         outcome
     }
 
-    /// `call()` 的计时器到点：在锁里决定是继续等，还是撤销并报哪一种超时。
+    /// `round_trip()` 的计时器到点：在锁里决定是继续等，还是撤销并报哪一种超时。
     fn wake(&self, call_id: &str) -> Wake {
         let mut state = self.state.lock();
         let Some(pending) = state.pending.get(call_id) else {
@@ -606,7 +637,7 @@ impl UiProviderRegistry {
         }
         let remaining = expires_at.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            // 交给 `call()` 的超时去收尾；它看到 `sent = false` 就不发 uiCancel。
+            // 交给 `round_trip()` 的超时去收尾；它看到 `sent = false` 就不发 uiCancel。
             debug!(call_id = %call.call_id, "uiCall expired in the queue; suppressed");
             return None;
         }
@@ -669,7 +700,7 @@ impl UiProviderRegistry {
     /// 语义同 `deliver_frontend_reply`。返回是否命中了在途调用。
     pub fn on_result(&self, conn_id: u64, result: UiResult) -> bool {
         let call_id = result.call_id.clone();
-        self.complete(conn_id, &call_id, || result.into_outcome())
+        self.complete(conn_id, &call_id, Ok(result))
     }
 
     /// 桌面拒绝执行 → `DESKTOP_NOT_READY`。
@@ -677,22 +708,19 @@ impl UiProviderRegistry {
         let reason = busy
             .reason
             .unwrap_or_else(|| "desktop declined the call".to_string());
-        self.complete(conn_id, &busy.call_id, || {
-            Err(UiError::new(codes::DESKTOP_NOT_READY, reason))
-        })
+        self.complete(
+            conn_id,
+            &busy.call_id,
+            Err(UiError::new(codes::DESKTOP_NOT_READY, reason)),
+        )
     }
 
-    fn complete(
-        &self,
-        conn_id: u64,
-        call_id: &str,
-        outcome: impl FnOnce() -> Result<String, UiError>,
-    ) -> bool {
+    fn complete(&self, conn_id: u64, call_id: &str, outcome: Result<UiResult, UiError>) -> bool {
         let mut state = self.state.lock();
         match state.pending.get(call_id) {
             Some(call) if call.conn_id == conn_id => {
                 let call = state.pending.remove(call_id).expect("present");
-                let _ = call.reply.send(outcome());
+                let _ = call.reply.send(outcome);
                 true
             }
             Some(call) => {

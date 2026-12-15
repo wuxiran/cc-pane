@@ -30,6 +30,7 @@ fn request(tool: &str, deadline: Duration) -> UiCallRequest {
         surface: ToolSurface::Core,
         args: json!({ "k": 1 }),
         caller_launch_id: Some("launch-1".to_string()),
+        caller_bot_id: None,
         deadline,
     }
 }
