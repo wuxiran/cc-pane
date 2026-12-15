@@ -315,9 +315,9 @@ impl Drop for LookupDone {
 }
 
 /// The blocking body of a lookup. Direct addresses are picked from the stored
-/// record, so it is read for them. SSH never needs it: there it is read only
-/// as fallback metadata after a failure, so a contended follower connection
-/// cannot delay a working SSH forward.
+/// record, so it is read for them. SSH never reads it here (success or
+/// failure): a contended follower connection must not keep this shared lookup
+/// registered. See [`PeerDirectory::endpoint_with_record`] for the fallback.
 fn run_lookup(
     id: &str,
     device: Option<Device>,
@@ -336,9 +336,9 @@ fn run_lookup(
     };
     let resolved =
         resolve().map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")));
-    let record = match (&device.connection, &resolved) {
-        (DeviceConnection::Ssh { .. }, Ok(_)) => None,
-        _ => Some(read_record()),
+    let record = match &device.connection {
+        DeviceConnection::Direct { .. } => Some(read_record()),
+        DeviceConnection::Ssh { .. } => None,
     };
     Lookup {
         device: Some(device),
@@ -539,10 +539,34 @@ impl PeerDirectory {
         device_id: &str,
     ) -> (AppResult<PeerEndpoint>, Option<MeshPeerRecord>) {
         let lookup = self.blocking_lookup(device_id).await;
-        (
-            self.finish_endpoint(device_id, &lookup).await,
-            lookup.record.clone(),
-        )
+        let endpoint = self.finish_endpoint(device_id, &lookup).await;
+        let record = match lookup.record.clone() {
+            None if endpoint.is_err() => self.fallback_record(device_id).await,
+            record => record,
+        };
+        (endpoint, record)
+    }
+
+    /// Display-only metadata for an unreachable peer: its own detached read
+    /// (never part of the shared lookup), skipped if not available in time.
+    async fn fallback_record(&self, device_id: &str) -> Option<MeshPeerRecord> {
+        #[cfg(not(test))]
+        const LIMIT: Duration = Duration::from_secs(2);
+        #[cfg(test)]
+        const LIMIT: Duration = Duration::from_millis(100);
+        let (devices, source, id) = (
+            self.devices.clone(),
+            self.record_source(),
+            device_id.to_string(),
+        );
+        let (reply, record) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("mesh-peer-record".into())
+            .spawn(move || {
+                let _ = reply.send(source.record(&devices, &id));
+            })
+            .ok()?;
+        tokio::time::timeout(LIMIT, record).await.ok()?.ok()
     }
 
     async fn finish_endpoint(&self, device_id: &str, lookup: &Lookup) -> AppResult<PeerEndpoint> {
@@ -687,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_follower_connection_never_delays_a_working_ssh_endpoint() {
+    fn a_held_follower_connection_never_delays_ssh_resolution_or_its_retry() {
         use crate::services::{
             MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
         };
@@ -741,33 +765,37 @@ mod tests {
             },
             created_at: String::new(),
         };
+        // First the forward is down, then it recovers; the follower stays held.
         let (done_tx, done) = mpsc::channel();
         {
             let devices = devices.clone();
             spawn_thread(move || {
-                let looked_up = run_lookup(
-                    "ssh-1",
-                    Some(device),
-                    || {
-                        Ok(DeviceEndpoint {
-                            base_url: "http://127.0.0.1:4100".into(),
-                            token: Some("token".into()),
-                        })
-                    },
-                    || source.record(&devices, "ssh-1"),
-                );
-                let _ = done_tx.send(looked_up);
+                for up in [false, true] {
+                    let looked_up = run_lookup(
+                        "ssh-1",
+                        Some(device.clone()),
+                        || match up {
+                            true => Ok(DeviceEndpoint {
+                                base_url: "http://127.0.0.1:4100".into(),
+                                token: Some("token".into()),
+                            }),
+                            false => Err(anyhow::anyhow!("forward is down")),
+                        },
+                        || source.record(&devices, "ssh-1"),
+                    );
+                    let _ = done_tx.send(looked_up);
+                }
             });
         }
-        let looked_up = done.recv_timeout(Duration::from_secs(2));
+        let failed = done.recv_timeout(Duration::from_secs(2));
+        let retried = done.recv_timeout(Duration::from_secs(2));
         release.send(()).unwrap();
         holder.join().unwrap().unwrap();
-        let looked_up = looked_up.expect("SSH resolution waited on the follower connection");
-        assert_eq!(
-            looked_up.resolved.unwrap().base_url,
-            "http://127.0.0.1:4100"
-        );
-        assert!(looked_up.record.is_none());
+        let failed = failed.expect("a failed SSH lookup waited on the follower connection");
+        assert!(failed.resolved.is_err() && failed.record.is_none());
+        let retried = retried.expect("the retry waited on the follower connection");
+        assert_eq!(retried.resolved.unwrap().base_url, "http://127.0.0.1:4100");
+        assert!(retried.record.is_none());
     }
 
     #[test]
