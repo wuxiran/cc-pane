@@ -173,7 +173,7 @@ impl TermSurface {
                 if seed.control.heavy.get().is_some() {
                     bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
                 }
-                if let Some(mesh) = super::bots::routes(&state) {
+                if let Some(mesh) = super::bots::routes(&state, seed) {
                     bridge.mesh = mesh;
                 }
                 let automations = super::automations::Automations::new(seed, gate);

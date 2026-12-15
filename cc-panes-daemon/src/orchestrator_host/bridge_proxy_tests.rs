@@ -70,7 +70,7 @@ async fn ws(headers: HeaderMap, uri: Uri, ws: WebSocketUpgrade) -> Response {
     })
 }
 
-async fn desktop_server() -> BridgeEndpoint {
+pub(super) async fn desktop_server() -> BridgeEndpoint {
     let router = Router::new().route("/acp/ws/{id}", get(ws)).fallback(echo);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
