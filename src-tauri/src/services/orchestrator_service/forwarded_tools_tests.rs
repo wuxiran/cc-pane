@@ -72,7 +72,7 @@ async fn forwarded(
 }
 
 /// 每组一个代表：Bot、Mesh、内置浏览器（17 个桌面函数体）；编辑器 / 布局（前端往返）、
-/// AI 面板（带调用方 `launchId`）、cc酱、共享 MCP、通知（19 个 crate 函数体）。
+/// AI 面板（带调用方 `launchId`）、cc酱、共享 MCP、通知（22 个 crate 函数体）。
 /// 转发执行的正文与 `isError` 与本地 MCP 调用逐字相同，副作用也相同。
 #[tokio::test]
 async fn forwarded_calls_match_local_calls_in_every_group() {
@@ -135,7 +135,7 @@ async fn forwarded_bad_params_match_the_local_invalid_params_error() {
             "create_bot",
             json!({"name": "n", "engineId": "claude", "remotePolicy": "full"}),
         ),
-        // crate 函数体（19 个之一）
+        // crate 函数体（22 个之一）
         ("ccchan_say", json!({})),
     ] {
         let path = "/mcp-full";

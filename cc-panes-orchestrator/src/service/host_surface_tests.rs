@@ -530,7 +530,7 @@ fn forwarded_calls_are_checked_against_the_set_and_the_surface() {
     assert!(check_forwarded_call("no_such_tool", McpSurface::Full).is_err());
 }
 
-/// 函数体在 crate 的 19 个：与 `DESKTOP_HOSTED_TOOLS` 不相交，并集恰好是 D。
+/// 函数体在 crate 的 22 个：与 `DESKTOP_HOSTED_TOOLS` 不相交，并集恰好是 D。
 #[test]
 fn crate_bodied_and_desktop_hosted_partition_the_desktop_owned_set() {
     for tool in CRATE_BODIED_DESKTOP_TOOLS {

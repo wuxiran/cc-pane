@@ -1,6 +1,6 @@
-//! crate 端口的 daemon 实现（docs/123 §8.4.1 字段表，S8b-1）。
+//! crate 端口的 daemon 实现（docs/123 §8.4.1 字段表）。
 //!
-//! | 端口 | 实现 | S8b-1 的行为 |
+//! | 端口 | 实现 | 宿主行为 |
 //! |---|---|---|
 //! | `OrchestratorUi` | [`DaemonUi`] | 事件 → control 下行 `orchestratorEvent`（桌面按白名单转发前端）；**不应答往返查询**（`answers_queries = false`，`query_frontend` 立即降级）；ccchan 的同步兜底为 `DESKTOP_NOT_RUNNING`，REST 和 MCP 都通过异步 UI 工具端口转发 |
 //! | `BrowserControl` | [`UnavailableBrowserControl`] | 一律 `DESKTOP_NOT_RUNNING`（浏览器工具在 D 里，daemon 上根本调不到，这是兜底） |

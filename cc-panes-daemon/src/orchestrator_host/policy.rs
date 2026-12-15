@@ -206,7 +206,7 @@ fn classify_path(path: &str) -> &str {
 /// 没列出的工具 / 路由：拒绝，并标明它没有被分类。
 pub const UNCLASSIFIED: &str = "unclassified";
 
-/// daemon 宿主在 S8b-1 的策略。
+/// 未分类的工具和路由保持关闭，存储降级时单独拒绝记忆库写入。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DaemonSurfacePolicy {
     pub(super) memory_degraded: bool,

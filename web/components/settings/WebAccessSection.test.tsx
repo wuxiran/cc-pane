@@ -295,6 +295,31 @@ describe("WebAccessSection", () => {
     expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
   });
 
+  it("keeps the desktop default and preserves unrelated settings when opting in to a host", async () => {
+    const user = userEvent.setup();
+    const change = vi.fn();
+    const config = { bindMode: "loopback" as const, allowMcpYoloProfiles: false, followAgentLaunch: true };
+    const props = { value: createValue(), onChange: vi.fn(), onOrchestratorChange: change };
+    const view = render(<WebAccessSection {...props} orchestrator={config} />);
+    await act(async () => {});
+    const host = () => screen.getByRole("combobox", { name: "编排宿主" });
+    expect(host()).toHaveTextContent("桌面端");
+    expect(change).not.toHaveBeenCalled();
+    await user.click(host());
+    await user.click(await screen.findByRole("option", { name: "自动（预览）" }));
+    expect(change).toHaveBeenCalledWith({ ...config, host: "auto" });
+
+    vi.mocked(useOrchestratorStatus).mockReturnValue({
+      host: "daemon", coordinated: true, epoch: 7, port: 57001, bind: null,
+      lifecycle: "ready", attempt: null, lastError: null, nextRetryAt: null,
+    });
+    view.rerender(<WebAccessSection {...props} orchestrator={{ ...config, host: "auto" }} />);
+    expect(screen.getByText("本地后台服务 · 端口 57001")).toBeInTheDocument();
+    await user.click(host());
+    await user.click(await screen.findByRole("option", { name: "桌面端" }));
+    expect(change).toHaveBeenLastCalledWith({ ...config, host: "desktop" });
+  });
+
   it("shows orchestrator lifecycle, retry timing, and the last bind error", async () => {
     vi.mocked(useOrchestratorStatus).mockReturnValue({
       port: null,

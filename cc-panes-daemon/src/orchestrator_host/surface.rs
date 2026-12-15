@@ -428,7 +428,7 @@ fn assemble(
         host: HostExtensions::new(),
         browser_control: Arc::new(UnavailableBrowserControl),
         app_paths,
-        // 只有 launch 往里写（S9）：S8b-1 恒为空。
+        // 只在本任期追踪启动任务，持久状态由数据库记录。
         tasks: Arc::new(Mutex::new(HashMap::new())),
         last_request_times: Arc::new(RestRateLimiter::new()),
         pending_worker_reports: Arc::new(Mutex::new(HashMap::new())),

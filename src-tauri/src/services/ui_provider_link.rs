@@ -10,7 +10,7 @@
 //! **工具分发**：经 [`UiToolDispatcher`] 端口接入。默认的 [`UnwiredUiToolDispatcher`] 对每个
 //! 调用回 `uiBusy`，daemon 侧得到 `DESKTOP_NOT_READY`（可重试），不会假装执行成功。
 //! S8b-3a 起，`orchestrator.host != desktop` 时组合根装上真实分发
-//! （`orchestrator_service::ForwardedToolDispatcher`：「桌面执行」的 36 个工具在本地执行，
+//! （`orchestrator_service::ForwardedToolDispatcher`：「桌面执行」的 39 个工具在本地执行，
 //! 结果与本地调用逐字相同）。真实分发只在 welcome 也声明了 `ui_tool_forward_v1` 时才用；
 //! 没声明（S7 的 daemon）时照旧当 [`UnwiredUiToolDispatcher`]，行为与 S7 相同。
 //!
