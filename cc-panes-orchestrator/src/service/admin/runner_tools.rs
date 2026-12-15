@@ -313,42 +313,49 @@ pub struct AppRunnerTerminal {
     pub session_restore_service: Arc<SessionRestoreService>,
 }
 
+fn runner_request(
+    profile: &RunnerProfile,
+    runtime: &ResolvedLaunchRuntime,
+) -> CoreCreateSessionRequest {
+    CoreCreateSessionRequest {
+        launch_id: None,
+        project_path: profile.cwd.clone(),
+        launch_cwd: None,
+        cols: 120,
+        rows: 30,
+        workspace_name: profile.workspace_name.clone(),
+        provider_id: None,
+        provider_account_id: None,
+        model_id: None,
+        provider_selection: LaunchProviderSelection::None,
+        launch_profile_id: None,
+        workspace_path: None,
+        workspace_snapshot_id: None,
+        origin_layout_id: None,
+        origin_tab_id: None,
+        origin_terminal_pane_id: None,
+        expected_saved_session_id: None,
+        launch_claude: false,
+        cli_tool: CliTool::None,
+        resume_id: None,
+        skip_mcp: true,
+        append_system_prompt: None,
+        initial_prompt: None,
+        yolo_mode: None,
+        adapter_options: None,
+        extra_env: Some(profile.env.clone()),
+        ssh: runtime.ssh.clone(),
+        wsl: runtime.wsl.clone(),
+    }
+}
+
 impl RunnerTerminal for AppRunnerTerminal {
     fn create_shell_session(
         &self,
         profile: &RunnerProfile,
         runtime: &ResolvedLaunchRuntime,
     ) -> std::result::Result<String, String> {
-        let request = CoreCreateSessionRequest {
-            launch_id: None,
-            project_path: profile.cwd.clone(),
-            launch_cwd: None,
-            cols: 120,
-            rows: 30,
-            workspace_name: profile.workspace_name.clone(),
-            provider_id: None,
-            provider_account_id: None,
-            model_id: None,
-            provider_selection: LaunchProviderSelection::None,
-            launch_profile_id: None,
-            workspace_path: None,
-            workspace_snapshot_id: None,
-            origin_layout_id: None,
-            origin_tab_id: None,
-            origin_terminal_pane_id: None,
-            expected_saved_session_id: None,
-            launch_claude: false,
-            cli_tool: CliTool::None,
-            resume_id: None,
-            skip_mcp: true,
-            append_system_prompt: None,
-            initial_prompt: None,
-            yolo_mode: None,
-            adapter_options: None,
-            extra_env: Some(profile.env.clone()),
-            ssh: runtime.ssh.clone(),
-            wsl: runtime.wsl.clone(),
-        };
+        let request = runner_request(profile, runtime);
         let created = self
             .backend
             .create_session(request.clone())
@@ -414,12 +421,13 @@ pub async fn start_runner_coordinator(
         backend: app_state.terminal_backend.clone(),
         session_restore_service: app_state.session_restore_service.clone(),
     };
-    start_runner_coordinator_with_terminal(
+    start_runner(
         profile,
         app_state.runner_service.as_ref(),
         &terminal,
         &runtime,
         start_locks,
+        (!app_state.host_surface.is_passthrough()).then_some(app_state),
     )
     .await
 }
@@ -430,6 +438,25 @@ pub async fn start_runner_coordinator_with_terminal<T: RunnerTerminal + ?Sized>(
     terminal: &T,
     runtime: &ResolvedLaunchRuntime,
     start_locks: &StartLocks,
+) -> std::result::Result<RunnerStartResult, String> {
+    start_runner(
+        profile,
+        runner_service,
+        terminal,
+        runtime,
+        start_locks,
+        None,
+    )
+    .await
+}
+
+async fn start_runner<T: RunnerTerminal + ?Sized>(
+    profile: RunnerProfile,
+    runner_service: &cc_panes_core::services::RunnerService,
+    terminal: &T,
+    runtime: &ResolvedLaunchRuntime,
+    start_locks: &StartLocks,
+    host: Option<&AppState>,
 ) -> std::result::Result<RunnerStartResult, String> {
     let _guard = start_locks.acquire(&profile.id).await;
 
@@ -457,10 +484,33 @@ pub async fn start_runner_coordinator_with_terminal<T: RunnerTerminal + ?Sized>(
         });
     }
 
-    let session_id = terminal.create_shell_session(&profile, runtime)?;
-    let root_pid = match wait_for_session_root_pid(terminal, &session_id).await? {
-        Some(pid) => pid,
-        None => {
+    // Daemon publication takes a blocking visibility lock. Run that work through the
+    // shared deadline/cleanup path and retain the same anchors for desktop adoption.
+    let (session_id, announcement) = if let Some(state) = host {
+        let mut request = runner_request(&profile, runtime);
+        let anchors = mint_birth_anchors();
+        let launch_id = format!("runner-{}", uuid::Uuid::new_v4());
+        request.launch_id = Some(launch_id.clone());
+        request.origin_tab_id = Some(anchors.tab_id.clone());
+        request.origin_terminal_pane_id = Some(anchors.terminal_pane_id.clone());
+        let (session_id, ..) =
+            cc_panes_core::services::session_launch::create_session_with_deadline(
+                state.terminal_backend.clone(),
+                Some(state.session_restore_service.clone()),
+                request,
+            )
+            .await?;
+        (session_id, Some((state, anchors, launch_id)))
+    } else {
+        (terminal.create_shell_session(&profile, runtime)?, None)
+    };
+    let root_pid = match wait_for_session_root_pid(terminal, &session_id).await {
+        Ok(Some(pid)) => pid,
+        Err(error) => {
+            let _ = terminal.kill_session(&session_id);
+            return Err(error);
+        }
+        Ok(None) => {
             let _ = terminal.kill_session(&session_id);
             return Err(format!(
                 "Failed to resolve root pid for runner session {}",
@@ -469,16 +519,20 @@ pub async fn start_runner_coordinator_with_terminal<T: RunnerTerminal + ?Sized>(
         }
     };
 
-    let instance = runner_service.register_instance(
-        Some(&profile.id),
-        &profile.project_path,
-        profile.workspace_name.as_deref(),
-        Some(&session_id),
-        root_pid,
-        runtime.kind.as_str(),
-        &profile.command,
-        &profile.cwd,
-    )?;
+    let instance = runner_service
+        .register_instance(
+            Some(&profile.id),
+            &profile.project_path,
+            profile.workspace_name.as_deref(),
+            Some(&session_id),
+            root_pid,
+            runtime.kind.as_str(),
+            &profile.command,
+            &profile.cwd,
+        )
+        .inspect_err(|_| {
+            let _ = terminal.kill_session(&session_id);
+        })?;
 
     if let Err(error) = terminal
         .submit_text_to_session(&session_id, &profile.command)
@@ -490,6 +544,29 @@ pub async fn start_runner_coordinator_with_terminal<T: RunnerTerminal + ?Sized>(
         return Err(format!("Failed to submit runner command: {}", error));
     }
 
+    if let Some((state, anchors, launch_id)) = announcement {
+        let event = open_terminal_tab::build_open_terminal_event(
+            open_terminal_tab::OpenTerminalEventInput {
+                task_id: &instance.id,
+                session_id: &session_id,
+                project_id: &launch_id,
+                project_path: &profile.cwd,
+                launch_cwd: &profile.cwd,
+                context: &ProjectLaunchContext {
+                    workspace_name: profile.workspace_name.clone(),
+                    workspace_path: None,
+                    launch_profile_id: None,
+                },
+                params: &open_terminal_tab::McpOpenTerminalTabParams::default(),
+                title: &profile.name,
+                placement: "background",
+                anchors: &anchors,
+                runtime,
+                parent_session_id: None,
+            },
+        );
+        let _ = state.ui.announce_launch(&event);
+    }
     Ok(RunnerStartResult {
         status: RunnerStartStatus::Launched,
         instance_id: Some(instance.id),
