@@ -6,6 +6,7 @@
 //! Currently a placeholder — routes will be incrementally migrated from
 //! src-tauri's OrchestratorService.
 
+pub mod automation_routes;
 pub mod control;
 pub mod error;
 pub mod heavy_jobs;

@@ -200,11 +200,12 @@ impl OrchestratorControl {
                 }
                 // 宿主选举（§3.4）只看 hello 是否声明了 `host_coordination_v1`，不管是否被接受为
                 // 提供者：没声明的桌面会无条件起自己的监听，按旧桌面让出。
-                self.host_link.hello(
+                self.host_link.hello_with_automations(
                     conn.conn_id,
                     hello.orchestrator_protocol,
                     hello.has_capability(capabilities::HOST_COORDINATION_V1),
                     hello.has_capability(capabilities::WORKFLOW_LEASE_V1),
+                    hello.has_capability(capabilities::AUTOMATION_HOST_V1),
                 );
                 if self
                     .providers

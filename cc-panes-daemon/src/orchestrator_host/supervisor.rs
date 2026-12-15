@@ -532,7 +532,11 @@ impl Supervisor {
                     .await,
             );
         }
-        let value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
+        let mut value = manifest::manifest_value(actual_port, &token, &bridge_token, identity);
+        if surface.automations.is_some() {
+            value[cc_panes_core::services::automation_service::AUTOMATION_HOST_FIELD] =
+                serde_json::json!("daemon");
+        }
         let publish_dir = data_dir.clone();
         let published =
             blocking(move || manifest::publish(&publish_dir, value).map_err(|e| e.to_string()))
@@ -621,6 +625,9 @@ impl Supervisor {
             data_dir: self.ctx.data_dir.clone(),
             serial: Default::default(),
         }));
+        if let Some(automations) = &surface.automations {
+            automations.activate(service.clone(), fence.clone());
+        }
         self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "ready");
         self.set_phase(HostPhase::Hosting {
             epoch,

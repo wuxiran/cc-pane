@@ -47,6 +47,7 @@ pub(crate) const WORKFLOW_CHANGED_EVENT: &str =
 pub(crate) const FORWARDED_EVENTS: &[&str] = &[
     WORKFLOW_CHANGED_EVENT,
     cc_panes_core::services::heavy_job_runtime::HEAVY_QUEUE_CHANGED_EVENT,
+    cc_panes_core::services::automation_service::AUTOMATIONS_CHANGED_EVENT,
     LAUNCH_TASK_EVENT,
     cc_panes_core::services::bot_service::BOTS_CHANGED_EVENT,
     "task-binding-changed",
@@ -97,6 +98,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
             capabilities::WORKFLOW_LEASE_V1.to_string(),
+            capabilities::AUTOMATION_HOST_V1.to_string(),
             capabilities::UI_TOOL_FORWARD_V1.to_string(),
             capabilities::HOST_EVENTS_V1.to_string(),
         ],

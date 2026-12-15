@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use crate::services::{AutomationDef, AutomationRun, AutomationService};
 use crate::utils::AppResult;
@@ -32,11 +32,10 @@ pub async fn delete_automation(
 
 #[tauri::command]
 pub async fn run_automation_now(
-    app: AppHandle,
     service: State<'_, Arc<AutomationService>>,
     automation_id: String,
 ) -> AppResult<()> {
-    service.run_now(app, &automation_id).await
+    service.run_from_desktop(&automation_id).await
 }
 
 #[tauri::command]

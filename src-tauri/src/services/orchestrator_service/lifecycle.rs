@@ -894,10 +894,8 @@ pub(super) fn desktop_bridge_routes(
             ),
         ),
         automations: crate::services::automation_routes::router(
-            crate::services::automation_routes::AutomationRouteState::new(
-                bridge_creds.clone(),
-                app_handle.clone(),
-            ),
+            bridge_creds.clone(),
+            app_handle.clone(),
         ),
         provider_export: crate::services::provider_export_routes::router(
             crate::services::provider_export_routes::ProviderExportRouteState::new(

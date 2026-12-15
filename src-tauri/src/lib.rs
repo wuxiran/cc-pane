@@ -2070,11 +2070,6 @@ pub fn run() {
     let acp_chat_service = Arc::new(services::AcpChatService::new(
         app_paths.data_dir().join("agent-chats"),
     ));
-    let automation_service = Arc::new(services::AutomationService::new(
-        app_paths.data_dir().join("automations"),
-        acp_chat_service.clone(),
-        app_paths.clone(),
-    ));
     let bot_service = Arc::new(services::BotService::new(
         app_paths.data_dir().join("bots"),
         acp_chat_service.clone(),
@@ -2434,7 +2429,6 @@ pub fn run() {
         .manage(pi_rpc_service)
         .manage(acp_chat_service.checkpoint_service())
         .manage(acp_chat_service)
-        .manage(automation_service.clone())
         .manage(bot_service.clone())
         .manage(mesh_peer_repo)
         .manage(terminal_backend_state)
@@ -2586,7 +2580,7 @@ pub fn run() {
             }
 
             // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
-            automation_service.start_scheduler(app.handle().clone());
+            services::automation_desktop::install(app.handle());
 
             // ACP chat 回合结束/失败 → 桌面通知（走通用 trigger 闸门：
             // enabled / only_when_unfocused / 10s dedupe）。

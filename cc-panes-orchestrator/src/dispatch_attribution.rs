@@ -3,7 +3,7 @@ use cc_panes_core::models::TaskDispatchEnvelope;
 
 pub use cc_panes_core::services::acp_chat_service::bridge::BOT_CHAT_PREFIX;
 /// Automation 运行时的 chat id 前缀（`auto-<automationId>-<ms>`）；派发归属据此认出来源。
-pub const AUTOMATION_CHAT_PREFIX: &str = "auto-";
+pub use cc_panes_core::services::automation_service::AUTOMATION_CHAT_PREFIX;
 
 /// 重派（重试）时从旧信封带过来的归属；这类派发没有调用方身份。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

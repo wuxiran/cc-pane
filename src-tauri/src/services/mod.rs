@@ -4,8 +4,9 @@ pub use cc_panes_core::services::*;
 // Tauri-specific services (kept in src-tauri)
 pub mod acp_bridge_routes;
 pub(crate) mod acp_bridge_ws;
+#[path = "automation_service.rs"]
+pub(crate) mod automation_desktop;
 pub mod automation_routes;
-mod automation_service;
 pub mod bot_mesh;
 pub mod bot_service;
 pub mod bridge_auth;
@@ -59,13 +60,15 @@ pub mod voice_service;
 mod web_access_lifecycle;
 pub mod wechat_component;
 
-pub use automation_service::{AutomationDef, AutomationRun, AutomationService};
 pub use bot_mesh::BotMeshService;
 pub use bot_service::{Bot, BotService, BotSummary};
 pub use browser_service::{
     BrowserBounds, BrowserDomSnapshot, BrowserElement, BrowserHostState, BrowserOpenTabEvent,
     BrowserSpikeReport, BrowserTabInfo, BrowserTabManager, BrowserViewport, BrowserViewportRequest,
     BrowserViewportResult, BrowserWindowMode,
+};
+pub use cc_panes_core::services::automation_service::{
+    AutomationDef, AutomationRun, AutomationService,
 };
 pub use cc_panes_core::services::session_launch::rest_launch_history;
 pub use heavy_command_recorder::HeavyCommandRecorder;

@@ -342,6 +342,11 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         Arc::new(orchestrator_host::HostSeed {
             bots_enabled: std::env::var("CC_PANES_DAEMON_BOTS").as_deref() == Ok("1"),
             bots: Default::default(),
+            automations_enabled: std::env::var(
+                cc_panes_core::services::automation_service::DAEMON_AUTOMATIONS_ENV,
+            )
+            .as_deref()
+                == Ok("1"),
             acp_runtime: tokio::runtime::Handle::current(),
             acp: acp.clone(),
             acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),
