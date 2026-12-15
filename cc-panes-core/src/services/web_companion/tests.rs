@@ -40,7 +40,7 @@ fn healthy_daemon_manifest(dir: &Path) -> (PathBuf, std::thread::JoinHandle<()>)
     .unwrap();
     // Never hang the suite: give up if nobody probes within a few seconds.
     listener.set_nonblocking(true).unwrap();
-    let peer = std::thread::spawn(move || {
+    let peer = std::thread::Builder::new().spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut stream = loop {
             match listener.accept() {
@@ -60,7 +60,8 @@ fn healthy_daemon_manifest(dir: &Path) -> (PathBuf, std::thread::JoinHandle<()>)
         assert!(request.starts_with("GET /api/health "));
         let body = r#"{"status":"ok"}"#;
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-    });
+    })
+    .unwrap();
     (manifest, peer)
 }
 
@@ -285,6 +286,8 @@ fn a_generic_settings_save_is_never_a_headless_web_request() {
         .update_preserving_background(settings.clone())
         .unwrap();
     assert!(!Policy::read(&path).unwrap().auto);
+    service.update_settings(settings.clone()).unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
     let grant: BackgroundChanges = serde_json::from_str(r#"{"web":true}"#).unwrap();
     service
         .update_desktop_settings(service.get_settings(), grant, |_| Ok(()))
@@ -294,6 +297,9 @@ fn a_generic_settings_save_is_never_a_headless_web_request() {
     service
         .update_desktop_settings(service.get_settings(), revoke, |_| Ok(()))
         .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    // A stale snapshot that still holds the grant cannot resurrect it.
+    service.update_settings(settings).unwrap();
     assert!(!Policy::read(&path).unwrap().auto);
 }
 

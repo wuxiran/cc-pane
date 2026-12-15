@@ -76,6 +76,9 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
         .is_err());
 }
 
+/// One fake daemon exchange: raw request in, JSON body out (None drops it).
+type Step = Box<dyn FnOnce(&str) -> Option<String> + Send>;
+
 fn exited_pid() -> u32 {
     let mut child = if cfg!(windows) {
         Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
@@ -108,10 +111,7 @@ fn dead_manifest(dir: &Path) -> PathBuf {
 
 /// Serves one connection per step. Each step sees the raw request and returns
 /// a JSON body, or None to drop the connection without replying.
-fn fake_daemon(
-    dir: &Path,
-    steps: Vec<Box<dyn FnOnce(&str) -> Option<String> + Send>>,
-) -> (PathBuf, thread::JoinHandle<()>) {
+fn fake_daemon(dir: &Path, steps: Vec<Step>) -> (PathBuf, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let path = dir.join("daemon-manifest.json");
@@ -123,7 +123,7 @@ fn fake_daemon(
     .unwrap();
     // Never hang the suite when a step is not reached.
     listener.set_nonblocking(true).unwrap();
-    let peer = thread::spawn(move || {
+    let peer = thread::Builder::new().spawn(move || {
         for step in steps {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut stream = loop {
@@ -158,18 +158,19 @@ fn fake_daemon(
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
             }
         }
-    });
+    })
+    .unwrap();
     (path, peer)
 }
 
-fn status_with(capability: &'static str) -> Box<dyn FnOnce(&str) -> Option<String> + Send> {
+fn status_with(capability: &'static str) -> Step {
     Box::new(move |request| {
         assert!(request.starts_with("GET /api/daemon/status "), "{request}");
         Some(serde_json::json!({"status":"ok","pid":1,"addr":"127.0.0.1:1","version":"x","startedAt":1,"sessionCount":0,"capabilities":[capability]}).to_string())
     })
 }
 
-fn web_reply(op: &'static str, managed: bool) -> Box<dyn FnOnce(&str) -> Option<String> + Send> {
+fn web_reply(op: &'static str, managed: bool) -> Step {
     Box::new(move |request| {
         assert!(
             request.starts_with("POST /api/daemon/web-companion "),
