@@ -128,9 +128,11 @@ impl HostSeed {
     pub fn shared_acp(&self) -> Arc<cc_panes_core::services::AcpChatService> {
         self.acp
             .get_or_init(|| {
-                Arc::new(cc_panes_core::services::AcpChatService::new_daemon(
+                let acp = cc_panes_core::services::AcpChatService::new_daemon(
                     self.app_paths.data_dir().join("agent-chats"),
-                ))
+                );
+                acp.set_hosted_work(self.daemon.hosted_work());
+                Arc::new(acp)
             })
             .clone()
     }

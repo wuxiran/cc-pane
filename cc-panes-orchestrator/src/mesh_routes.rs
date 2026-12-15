@@ -107,6 +107,7 @@ pub fn status_for_code(code: &str) -> StatusCode {
         "MESH_LOOP_DETECTED" => StatusCode::CONFLICT,
         "ACP_PERMISSION_NOT_PENDING" => StatusCode::CONFLICT,
         "MESH_BUSY" => StatusCode::TOO_MANY_REQUESTS,
+        "HOST_STOPPING" => StatusCode::SERVICE_UNAVAILABLE,
         "MESH_PEER_UNREACHABLE" | "MESH_PEER_UNAUTHORIZED" | "MESH_PEER_ERROR" => {
             StatusCode::BAD_GATEWAY
         }

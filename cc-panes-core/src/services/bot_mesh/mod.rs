@@ -165,6 +165,9 @@ pub struct BotMeshService {
     /// MCP `message_contact` 接力 trace / hops / 原始来源用。
     active_traces: ActiveTraces,
     contacts_cache: Mutex<HashMap<String, (Instant, ContactGroup)>>,
+    /// Daemon only: an accepted message counts as hosted work from before its
+    /// ack until its turn finishes (idle shutdown must not drop it).
+    hosted_work: std::sync::OnceLock<crate::services::hosted_work::HostedWork>,
 }
 
 impl BotMeshService {
@@ -187,7 +190,12 @@ impl BotMeshService {
             outbox: records::outbox_store(),
             active_traces: ActiveTraces::default(),
             contacts_cache: Mutex::new(HashMap::new()),
+            hosted_work: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn set_hosted_work(&self, work: crate::services::hosted_work::HostedWork) {
+        let _ = self.hosted_work.set(work);
     }
 
     pub fn instance_id(&self) -> Option<String> {

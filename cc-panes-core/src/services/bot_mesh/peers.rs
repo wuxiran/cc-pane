@@ -505,6 +505,12 @@ impl PeerDirectory {
 mod tests {
     use super::*;
 
+    fn spawn_thread<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        std::thread::Builder::new().spawn(work).unwrap()
+    }
+
     #[test]
     fn detach_does_not_wait_for_a_blocked_follower_read() {
         use crate::services::{
@@ -545,7 +551,7 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let holder = {
             let db = follower.clone();
-            thread::spawn(move || {
+            spawn_thread(move || {
                 db.follower_read(|_| {
                     locked_tx.send(()).unwrap();
                     let _ = release_rx.recv();
@@ -556,14 +562,14 @@ mod tests {
         locked_rx.recv().unwrap();
         let reader = {
             let peers = peers.clone();
-            thread::spawn(move || peers.record("dev-1"))
+            spawn_thread(move || peers.record("dev-1"))
         };
         thread::sleep(Duration::from_millis(200));
 
         let (done_tx, done_rx) = mpsc::channel();
         {
             let peers = peers.clone();
-            thread::spawn(move || {
+            spawn_thread(move || {
                 peers.detach();
                 let _ = done_tx.send(());
             });

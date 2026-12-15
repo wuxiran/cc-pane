@@ -188,6 +188,51 @@ async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate()
     stop(running).await;
 }
 
+#[tokio::test]
+async fn mesh_messages_are_refused_not_acked_once_idle_shutdown_began() {
+    let env = Env::new();
+    let (running, port, token, bridge) = bot_host(&env).await;
+    let full = Mcp::open(port, "/mcp-full", &token).await;
+    let bot = call_json(
+        &full,
+        "create_bot",
+        json!({"name":"Helper","engineId":"codex"}),
+    )
+    .await;
+    let id = bot["botId"].as_str().unwrap();
+    let primary = format!("Bearer {bridge}");
+    let trusted = [("Authorization", primary.as_str())];
+    let patch = json!({"remotePolicy":"full","confirmFull":true,"remoteShared":true});
+    let shared = request(
+        port,
+        "PATCH",
+        &format!("/mesh/bots/{id}"),
+        &trusted,
+        Some(&patch),
+    )
+    .await;
+    assert_eq!(shared.status, 200, "{}", shared.body);
+    assert!(running.seed.daemon.hosted_work().stop_if_idle(|| true));
+    let message = json!({"text":"late","promptId":"late-1"});
+    let reply = request(
+        port,
+        "POST",
+        &format!("/mesh/bots/{id}/messages"),
+        &trusted,
+        Some(&message),
+    )
+    .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.json()["code"], "HOST_STOPPING");
+    let mesh = running.seed.bots.get().unwrap();
+    assert!(
+        mesh.inbound_message(id, "late-1").is_err(),
+        "never recorded"
+    );
+    assert_eq!(running.seed.daemon.hosted_work().inflight(), 0);
+    stop(running).await;
+}
+
 #[cfg(unix)]
 #[test]
 fn mesh_turn_uses_a_real_fixture_process_and_reuses_one_bot_thread() {

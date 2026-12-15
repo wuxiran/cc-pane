@@ -156,6 +156,8 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
     // A desktop upgrade or manifest self-check must not stop a turn in flight.
     running.seed.register_busy_probes();
     assert!(running.seed.shared_acp().has_active_turns_now());
+    // The turn holds its admission ticket until it ends.
+    assert_eq!(running.seed.daemon.hosted_work().inflight(), 1);
     assert!(!running.seed.daemon.shutdown_if_idle(None));
     assert!(!*running.seed.daemon.shutdown_signal().borrow());
     let req = json!({"op":"permission","requestKey":permission["payload"]["requestKey"],"optionId":"allow"});
@@ -173,6 +175,14 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
     })
     .await
     .expect("an idle chat between turns is not active work");
+    let work = running.seed.daemon.hosted_work();
+    timeout(WAIT, async {
+        while work.inflight() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a finished turn releases its ticket");
     let duplicate = request(
         port,
         "POST",
@@ -200,6 +210,18 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
         200
     );
     next(&mut socket, "turn_ended").await;
+    // Once an idle shutdown has begun, a new turn is refused (retryable), not
+    // started and then cut off.
+    timeout(WAIT, async {
+        while !work.stop_if_idle(|| true) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("idle after the cancelled turn");
+    let third = json!({"op":"prompt","blocks":[{"type":"text","text":"third"}],"promptId":"p3"});
+    let refused = request(port, "POST", &desktop, &auth, Some(&third)).await;
+    assert!(refused.body.contains("HOST_STOPPING"), "{}", refused.body);
     assert_eq!(
         request(port, "DELETE", &path, &auth, None).await.status,
         200

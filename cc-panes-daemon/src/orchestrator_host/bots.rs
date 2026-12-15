@@ -74,13 +74,15 @@ pub(super) fn for_term(seed: &HostSeed, db: &Arc<Database>) -> Option<Arc<BotMes
             )
             .following_desktop(),
         );
-        Arc::new(BotMeshService::new(
+        let mesh = BotMeshService::new(
             runtime,
             bots,
             acp,
             PeerDirectory::follower(devices),
             Arc::new(DeviceTokenService::in_data_dir(data)),
-        ))
+        );
+        mesh.set_hosted_work(seed.daemon.hosted_work());
+        Arc::new(mesh)
     });
     mesh.peers().attach(db);
     Some(mesh.clone())

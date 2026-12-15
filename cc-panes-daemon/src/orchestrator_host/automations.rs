@@ -32,6 +32,7 @@ impl Automations {
         let active = term.clone();
         let permissions = seed.follow_background.then(|| seed.settings.clone());
         let control = seed.control.clone();
+        let hosted = seed.daemon.hosted_work();
         let engine = AcpAutomationEngine {
             paths: seed.app_paths.clone(),
             acp: seed.shared_acp(),
@@ -59,7 +60,10 @@ impl Automations {
                 if !control.host_link().may_schedule_automations() || !lease.holds_fence(fence)? {
                     return Err(unavailable());
                 }
-                Ok(Box::new(permit))
+                // Held with the permit for the whole run; refused once an idle
+                // shutdown has begun (the occurrence is not advanced).
+                let work = hosted.admit().map_err(|_| unavailable())?;
+                Ok(Box::new((permit, work)))
             },
         ));
         Some(Self { term, service })
