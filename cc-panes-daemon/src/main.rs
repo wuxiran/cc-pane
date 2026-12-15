@@ -320,12 +320,16 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             .as_deref(),
         running_under_wsl(),
     );
+    let background = settings_service.get_settings().orchestrator.background.effective();
+    if host_launch.static_ineligibility().is_none() {
+        config.orchestrator().enable_notice_store(app_paths.data_dir());
+    }
     let shared_owner = if host_launch.static_ineligibility().is_none()
         && !settings_service
             .get_settings()
             .orchestrator
             .desktop_is_host()
-        && std::env::var("CC_PANES_DAEMON_SHARED_MCP").as_deref() == Ok("1")
+        && background.shared_mcp
     {
         match SharedMcpOwnerGuard::enable(&config, host_seed.shared_mcp.clone()) {
             Ok(owner) => Some(owner),
@@ -370,16 +374,13 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
         // supervisor 不起，它们一次也不会被任期用到。
         Arc::new(orchestrator_host::HostSeed {
-            bots_enabled: std::env::var("CC_PANES_DAEMON_BOTS").as_deref() == Ok("1"),
+            bots_enabled: background.bots,
             bots: Default::default(),
-            automations_enabled: std::env::var(
-                cc_panes_core::services::automation_service::DAEMON_AUTOMATIONS_ENV,
-            )
-            .as_deref()
-                == Ok("1"),
+            automations_enabled: background.automations,
+            prepared_engines: background.prepared_engines,
             acp_runtime: tokio::runtime::Handle::current(),
             acp: acp.clone(),
-            acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),
+            acp_enabled: background.acp,
             daemon: config.clone(),
             control: config.orchestrator().clone(),
             app_paths: app_paths.clone(),

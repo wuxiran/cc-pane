@@ -37,6 +37,56 @@ pub struct OrchestratorSettings {
     /// `"auto"`：桌面经 control WS 注册成 UI 提供者，由选举决定宿主。
     #[serde(default = "default_orchestrator_host")]
     pub host: String,
+    /// Each background capability is opt-in. Deserializing an older settings
+    /// file must not enable unattended access or register a login item.
+    #[serde(default, skip_serializing_if = "BackgroundSettings::is_default")]
+    pub background: BackgroundSettings,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BackgroundSettings {
+    pub acp: bool,
+    pub bots: bool,
+    pub automations: bool,
+    pub im: bool,
+    pub shared_mcp: bool,
+    pub heavy_jobs: bool,
+    pub login_startup: bool,
+    pub mesh_discovery: bool,
+    pub remote_approval: bool,
+    pub prepared_engines: bool,
+}
+
+impl BackgroundSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Preserve the original process flags, including an explicit disable.
+    /// Login registration and approval grants cannot be enabled by environment.
+    pub fn effective(self) -> Self {
+        self.resolve(|key| std::env::var_os(key).map(|v| v == "1"))
+    }
+
+    fn resolve(mut self, read: impl Fn(&str) -> Option<bool>) -> Self {
+        use crate::services::automation_service::DAEMON_AUTOMATIONS_ENV;
+        for (key, field) in [
+            ("CC_PANES_DAEMON_ACP", &mut self.acp),
+            ("CC_PANES_DAEMON_BOTS", &mut self.bots),
+            (DAEMON_AUTOMATIONS_ENV, &mut self.automations),
+            ("CC_PANES_DAEMON_IM", &mut self.im),
+            ("CC_PANES_DAEMON_SHARED_MCP", &mut self.shared_mcp),
+            ("CC_PANES_DAEMON_HEAVY_JOBS", &mut self.heavy_jobs),
+            ("CC_PANES_DAEMON_MESH_DISCOVERY", &mut self.mesh_discovery),
+            ("CC_PANES_DAEMON_PREPARED_ENGINES", &mut self.prepared_engines),
+        ] {
+            if let Some(value) = read(key) {
+                *field = value;
+            }
+        }
+        self
+    }
 }
 
 impl Default for OrchestratorSettings {
@@ -48,6 +98,7 @@ impl Default for OrchestratorSettings {
             leader_reviews_worker_permissions: false,
             lease_enforce: false,
             host: default_orchestrator_host(),
+            background: BackgroundSettings::default(),
         }
     }
 }
@@ -124,6 +175,31 @@ fn default_orchestrator_bind_mode() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_is_opt_in_and_round_trips_without_creating_grants() {
+        let old: OrchestratorSettings = toml::from_str("host='auto'").unwrap();
+        assert!(old.background.is_default());
+        assert!(!toml::to_string(&old).unwrap().contains("background"));
+        let selected: OrchestratorSettings = serde_json::from_value(serde_json::json!({
+            "background":{"im":true,"sharedMcp":true,"heavyJobs":true,"preparedEngines":true}
+        })).unwrap();
+        let stored = toml::to_string(&selected).unwrap();
+        let restored = toml::from_str::<OrchestratorSettings>(&stored).unwrap().background;
+        assert_eq!(restored, selected.background);
+        assert!(restored.im && restored.shared_mcp && restored.heavy_jobs && restored.prepared_engines);
+        assert!(!restored.acp && !restored.login_startup && !restored.remote_approval);
+        let effective = restored.resolve(|key| match key {
+            "CC_PANES_DAEMON_SHARED_MCP" => Some(false),
+            "CC_PANES_DAEMON_BOTS" => Some(true),
+            _ => None,
+        });
+        assert!(effective.bots && effective.im && !effective.shared_mcp);
+        assert!(restored.shared_mcp && !restored.bots);
+        let forced = BackgroundSettings::default().resolve(|_| Some(true));
+        assert!(forced.mesh_discovery && forced.prepared_engines && forced.acp && forced.automations);
+        assert!(!forced.login_startup && !forced.remote_approval);
+    }
 
     #[test]
     fn missing_fields_fall_back_to_defaults() {

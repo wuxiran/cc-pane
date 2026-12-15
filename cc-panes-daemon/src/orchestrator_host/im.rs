@@ -22,7 +22,7 @@ pub(super) fn start(
     seed: &HostSeed,
     gate: Arc<super::gate::InflightGate>,
 ) -> Option<OfflineIm> {
-    if std::env::var("CC_PANES_DAEMON_IM").as_deref() != Ok("1") {
+    if !seed.settings.get_settings().orchestrator.background.effective().im {
         return None;
     }
     let control = seed.control.clone();

@@ -114,6 +114,7 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         acp_runtime: tokio::runtime::Handle::current(),
         acp: Arc::default(),
         acp_enabled: false,
+        prepared_engines: false,
         bots_enabled: false,
         bots: Default::default(),
         control: daemon.orchestrator().clone(),

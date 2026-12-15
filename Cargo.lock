@@ -1058,6 +1058,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "mdns-sd",
  "mime_guess",
  "netstat2",
  "notify",

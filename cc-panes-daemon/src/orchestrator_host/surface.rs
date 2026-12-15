@@ -71,6 +71,7 @@ pub struct HostSeed {
     pub acp_runtime: Handle,
     pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
     pub acp_enabled: bool,
+    pub prepared_engines: bool,
     pub daemon: crate::server::DaemonConfig,
     pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
