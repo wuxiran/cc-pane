@@ -12,52 +12,57 @@ use cc_panes_orchestrator::notification::{
 use cc_panes_orchestrator::service::ports::OrchestratorNotifier;
 use parking_lot::Mutex;
 
+use cc_panes_api::control::{ControlDownlink, OrchestratorEvent};
+const LIMIT: usize = 50;
+
 #[derive(Default)]
-pub(crate) struct DigestQueue(Mutex<VecDeque<NotificationDigest>>);
+pub(crate) struct DigestQueue(Mutex<Pending>);
 
-impl DigestQueue {
-    pub(crate) fn snapshot(&self) -> Vec<NotificationDigest> {
-        self.0.lock().iter().cloned().collect()
-    }
+#[derive(Default)]
+struct Pending {
+    items: VecDeque<NotificationDigest>,
+    flight: Option<Delivery>,
+    delivered_approvals: VecDeque<String>,
+}
 
-    fn deliver(
-        &self,
-        providers: &UiProviderRegistry,
-        notice: HostNotice,
-        key: String,
-        title: &str,
-    ) -> bool {
-        let mut queue = self.0.lock();
-        if providers.host_event(HOST_NOTICE, serde_json::json!(notice), true) {
-            return true;
-        }
-        Self::record(&mut queue, key, title);
-        false
-    }
+struct Delivery {
+    owner: u64,
+    // Keep a fingerprint only, never the raw approval payload.
+    fingerprint: String,
+    batch: Vec<(String, u32)>,
+}
 
-    /// Natural PTY exits already use the live terminal notifier. Only remember the
-    /// exit for an absent desktop, and never duplicate a preceding session-end hook.
-    pub(crate) fn offline_exit(&self, providers: &UiProviderRegistry, session: &str) {
-        let mut queue = self.0.lock();
-        let key = format!("exit:{session}");
-        if providers.primary_instance().is_none()
-            && !queue.iter().any(|item| item.dedupe_key == key)
-        {
-            Self::record(&mut queue, key, "Session exited");
-        }
-    }
+fn fingerprint(frame: &str) -> String {
+    cc_panes_core::services::device_token_service::sha256_hex(frame)
+}
 
-    fn record(queue: &mut VecDeque<NotificationDigest>, key: String, title: &str) {
+fn approval(key: &str) -> bool {
+    key.starts_with("workflow_approval:")
+}
+
+impl Pending {
+    fn record(&mut self, key: String, title: &str) {
         let key: String = key.chars().take(256).collect();
-        let count = queue
+        let count = self
+            .items
             .iter()
             .position(|item| item.dedupe_key == key)
-            .and_then(|i| queue.remove(i))
+            .and_then(|i| self.items.remove(i))
             .map_or(1, |old| old.count.saturating_add(1));
-        if queue.len() == 50 {
-            queue.pop_front();
+        if self.items.len() == LIMIT {
+            if let Some(i) = self
+                .items
+                .iter()
+                .position(|item| !approval(&item.dedupe_key))
+            {
+                self.items.remove(i);
+            } else if approval(&key) {
+                self.items.pop_front();
+            } else {
+                return;
+            }
         }
-        queue.push_back(NotificationDigest {
+        self.items.push_back(NotificationDigest {
             dedupe_key: key,
             title: title.chars().take(160).collect(),
             body: None,
@@ -69,18 +74,143 @@ impl DigestQueue {
         });
     }
 
-    pub(crate) fn flush(&self, providers: &UiProviderRegistry) {
-        let mut queue = self.0.lock();
-        let Some(last) = queue.back() else {
+    fn send(&mut self, providers: &UiProviderRegistry, notice: HostNotice) -> bool {
+        let frame = ControlDownlink::OrchestratorEvent(OrchestratorEvent {
+            event: HOST_NOTICE.into(),
+            payload: serde_json::json!(notice),
+        });
+        let Some(owner) = providers.enqueue_notice(&frame) else {
+            return false;
+        };
+        self.flight = Some(Delivery {
+            owner,
+            fingerprint: fingerprint(&frame.to_json()),
+            batch: self
+                .items
+                .iter()
+                .map(|entry| (entry.dedupe_key.clone(), entry.count))
+                .collect(),
+        });
+        true
+    }
+
+    fn flush(&mut self, providers: &UiProviderRegistry) {
+        if self.flight.is_some() {
+            return;
+        }
+        let Some(latest) = self
+            .items
+            .iter()
+            .rev()
+            .find(|item| approval(&item.dedupe_key))
+            .or_else(|| self.items.back())
+        else {
             return;
         };
-        let digest = HostNotice::Digest {
-            count: queue.iter().map(|item| u64::from(item.count)).sum(),
-            latest: last.title.clone(),
-        };
-        if providers.host_event(HOST_NOTICE, serde_json::json!(digest), true) {
-            queue.clear();
+        self.send(
+            providers,
+            HostNotice::Digest {
+                count: self.items.iter().map(|item| u64::from(item.count)).sum(),
+                latest: latest.title.clone(),
+            },
+        );
+    }
+}
+
+impl DigestQueue {
+    pub(crate) fn snapshot(&self) -> Vec<NotificationDigest> {
+        self.0.lock().items.iter().cloned().collect()
+    }
+
+    fn deliver(
+        &self,
+        providers: &UiProviderRegistry,
+        notice: HostNotice,
+        key: String,
+        title: &str,
+    ) -> bool {
+        let mut pending = self.0.lock();
+        let key: String = key.chars().take(256).collect();
+        if approval(&key) {
+            if pending.delivered_approvals.contains(&key)
+                || pending.items.iter().any(|item| item.dedupe_key == key)
+            {
+                return false;
+            }
+            let immediate = pending.items.is_empty() && pending.flight.is_none();
+            pending.record(key, title);
+            if immediate {
+                return pending.send(providers, notice);
+            }
+            pending.flush(providers);
+            return false;
         }
+        if providers.host_event(HOST_NOTICE, serde_json::json!(notice), true) {
+            return true;
+        }
+        if !(key.starts_with("exit:") && pending.items.iter().any(|item| item.dedupe_key == key)) {
+            pending.record(key, title);
+        }
+        false
+    }
+
+    pub(crate) fn offline_exit(&self, providers: &UiProviderRegistry, session: &str) {
+        self.offline(providers, format!("exit:{session}"), "Session exited");
+    }
+
+    pub(crate) fn offline_waiting(&self, providers: &UiProviderRegistry, session: &str) {
+        self.offline(providers, format!("waiting:{session}"), "Waiting for input");
+    }
+
+    fn offline(&self, providers: &UiProviderRegistry, key: String, title: &str) {
+        let mut pending = self.0.lock();
+        if providers.primary_instance().is_none()
+            && !pending.items.iter().any(|item| item.dedupe_key == key)
+        {
+            pending.record(key, title);
+        }
+    }
+
+    pub(crate) fn flush(&self, providers: &UiProviderRegistry) {
+        self.0.lock().flush(providers);
+    }
+
+    /// A successful enqueue only reserves the batch. Confirm the matching
+    /// WebSocket write, retaining concurrent arrivals for the next digest.
+    pub(crate) fn written(&self, conn: u64, frame: &str, providers: &UiProviderRegistry) {
+        let mut pending = self.0.lock();
+        if let Some(flight) = &pending.flight {
+            if flight.owner != conn || flight.fingerprint != fingerprint(frame) {
+                return;
+            }
+            let sent = pending.flight.take().expect("matching batch");
+            for (key, count) in sent.batch {
+                if approval(&key) {
+                    if pending.delivered_approvals.len() == LIMIT {
+                        pending.delivered_approvals.pop_front();
+                    }
+                    pending.delivered_approvals.push_back(key.clone());
+                }
+                if let Some(entry) = pending.items.iter_mut().find(|item| item.dedupe_key == key) {
+                    entry.count = entry.count.saturating_sub(count);
+                }
+            }
+            pending.items.retain(|entry| entry.count != 0);
+        }
+        // A previous attempt may have found the directed queue full.
+        pending.flush(providers);
+    }
+
+    pub(crate) fn disconnected(&self, conn: u64, providers: &UiProviderRegistry) {
+        let mut pending = self.0.lock();
+        if pending
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.owner == conn)
+        {
+            pending.flight = None;
+        }
+        pending.flush(providers);
     }
 }
 
@@ -207,7 +337,7 @@ mod tests {
         assert_eq!(pending.len(), 50);
         assert_eq!(pending[0].dedupe_key, "waiting:20");
         assert_eq!(pending[49].count, 2);
-        let (queue, _rx) = crate::ui_provider::DirectedQueue::channel(1, 4);
+        let (queue, mut rx) = crate::ui_provider::DirectedQueue::channel(1, 4);
         let hello:cc_panes_api::control::UiProviderHello=serde_json::from_value(serde_json::json!({
             "instanceId":"desk","protocol":1,"capabilities":["ui_provider_v1","ui_call_handshake_v1","host_events_v1"],"appVersion":"test","orchestratorProtocol":1
         })).unwrap();
@@ -216,7 +346,103 @@ mod tests {
             .register(1, &hello, &queue, &control.host_state())
             .unwrap();
         control.notices.flush(control.providers());
+        assert_eq!(control.notices.snapshot().len(), 50);
+        use futures_util::FutureExt;
+        for _ in 0..2 {
+            let frame = rx
+                .next(control.providers())
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            control.notices.written(1, &frame, control.providers());
+        }
         control.notices.offline_exit(control.providers(), "online");
         assert!(control.snapshot().pending_notifications.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::ui_provider::{DirectedQueue, DirectedReceiver};
+    use cc_panes_api::control::UiProviderHello;
+    use futures_util::FutureExt;
+
+    fn desktop(control: &OrchestratorControl, conn: u64, capacity: usize) -> DirectedReceiver {
+        let (queue, rx) = DirectedQueue::channel(conn, capacity);
+        let hello:UiProviderHello=serde_json::from_value(serde_json::json!({
+            "instanceId":format!("desk-{conn}"),"protocol":1,"capabilities":["ui_provider_v1","ui_call_handshake_v1","host_events_v1"],"appVersion":"test","orchestratorProtocol":1
+        })).unwrap();
+        control
+            .providers()
+            .register(conn, &hello, &queue, &control.host_state())
+            .unwrap();
+        rx
+    }
+    fn next(rx: &mut DirectedReceiver, control: &OrchestratorControl) -> String {
+        rx.next(control.providers())
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    }
+    fn ask(notifier: &DaemonNotifier) {
+        let req=serde_json::from_value(serde_json::json!({
+            "title":"Workflow approval needed","kind":"workflow_approval","dedupeKey":"workflow_approval:w:1","body":"private detail"
+        })).unwrap();
+        notifier.trigger(req).unwrap();
+    }
+
+    #[test]
+    fn approval_is_summarized_once_after_failed_write_then_primary_promotion() {
+        let control = Arc::new(OrchestratorControl::default());
+        let notifier = DaemonNotifier(control.clone());
+        let providers = control.providers();
+        ask(&notifier);
+        ask(&notifier);
+        control.notices.offline_exit(providers, "one");
+        notifier.session_exited("one", 0, None);
+        let mut standby = desktop(&control, 1, 2);
+        let mut active = desktop(&control, 2, 2);
+        control.notices.flush(providers);
+        let _welcome = next(&mut active, &control);
+        let lost = next(&mut active, &control);
+        assert!(!lost.contains("private detail"));
+        providers.unregister(2);
+        control.notices.disconnected(2, providers);
+        let _welcome = next(&mut standby, &control);
+        let replay = next(&mut standby, &control);
+        assert_eq!(lost, replay);
+        let Some(ControlDownlink::OrchestratorEvent(event)) =
+            ControlDownlink::parse(&replay).unwrap()
+        else {
+            panic!("digest expected")
+        };
+        assert_eq!(event.payload["latest"], "Workflow approval needed");
+        assert_eq!(event.payload["count"], 2);
+        control.notices.written(2, &lost, providers);
+        assert_eq!(control.notices.snapshot().len(), 2);
+        control.notices.written(1, &replay, providers);
+        ask(&notifier);
+        assert!(control.notices.snapshot().is_empty());
+        assert!(standby.next(providers).now_or_never().is_none());
+    }
+
+    #[test]
+    fn full_queue_retries_only_after_room_and_preserves_new_arrivals() {
+        let control = Arc::new(OrchestratorControl::default());
+        let providers = control.providers();
+        let notifier = DaemonNotifier(control.clone());
+        control.notices.offline_waiting(providers, "s");
+        let mut rx = desktop(&control, 1, 1);
+        control.notices.flush(providers);
+        let welcome = next(&mut rx, &control);
+        control.notices.written(1, &welcome, providers);
+        notifier.waiting_input("s", None);
+        let first = next(&mut rx, &control);
+        control.notices.written(1, &first, providers);
+        assert_eq!(control.notices.snapshot()[0].count, 1);
+        let second = next(&mut rx, &control);
+        control.notices.written(1, &second, providers);
+        assert!(control.notices.snapshot().is_empty());
     }
 }
