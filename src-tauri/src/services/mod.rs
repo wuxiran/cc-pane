@@ -36,13 +36,13 @@ pub(crate) mod screenshot_events;
 pub mod screenshot_overlay;
 mod screenshot_service;
 use cc_panes_orchestrator::session_prompt as session_prompt_service;
+#[path = "task_queue_worker.rs"]
+mod desktop_queue_worker;
 mod skill_market_catalog;
 mod skill_market_service;
 pub(crate) mod tailscale_api;
 pub(crate) mod tailscale_credentials;
 pub(crate) mod tailscale_service;
-#[path = "task_queue_worker.rs"]
-mod desktop_queue_worker;
 mod terminal_backend_state;
 mod terminal_daemon_bridge_reliability;
 mod terminal_daemon_control_link;
@@ -69,6 +69,7 @@ pub use cc_panes_core::services::automation_service::{
     AutomationDef, AutomationRun, AutomationService,
 };
 pub use cc_panes_core::services::session_launch::rest_launch_history;
+pub use desktop_queue_worker::TaskQueueWorker;
 pub use heavy_command_recorder::HeavyCommandRecorder;
 pub use heavy_command_sampler::HeavyCommandSampler;
 pub use heavy_job_routes::{AppHeavyJobEnvironment, HeavyJobGateState};
@@ -101,7 +102,6 @@ pub use tailscale_service::{
     detect_tailscale, tailscale_serve_disable, tailscale_serve_enable, tailscale_serve_status,
     TailscaleServeError, TailscaleServeStatus, TailscaleStatus,
 };
-pub use desktop_queue_worker::TaskQueueWorker;
 pub use terminal_backend_state::{TerminalBackendKind, TerminalBackendState};
 pub use terminal_daemon_bridge_reliability::BridgeStats;
 pub use terminal_daemon_control_link::TerminalDaemonControlLink;

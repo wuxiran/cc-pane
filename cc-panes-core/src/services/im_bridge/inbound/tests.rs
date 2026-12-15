@@ -475,3 +475,25 @@ fn one_poller_per_data_directory_and_handoff_releases_it() {
     drop(owner);
     assert!(acquire_poller_lock(dir.path()).is_some());
 }
+
+#[test]
+fn reconnect_drains_accepted_turn_and_blocks_new_claims() {
+    let turn = Semaphore::new(1);
+    let submitted = turn.try_acquire().unwrap();
+    assert!(draining(&turn));
+    assert!(draining(&turn));
+    drop(submitted);
+    assert!(!draining(&turn));
+    assert!(turn.try_acquire().is_err());
+}
+
+#[test]
+fn reconnect_preserves_poller_lock_until_last_owner_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Arc::new(acquire_poller_lock(dir.path()).unwrap());
+    let watcher = owner.clone();
+    drop(owner);
+    assert!(acquire_poller_lock(dir.path()).is_none());
+    drop(watcher);
+    assert!(acquire_poller_lock(dir.path()).is_some());
+}

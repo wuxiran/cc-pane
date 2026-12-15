@@ -29,7 +29,7 @@ use crate::services::bot_service::BotRuntime;
 use crate::services::SettingsService;
 use cc_notify::{ChannelConfig, ChannelType};
 use serde_json::Value;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Semaphore};
 use tracing::{info, warn};
 
 use crate::services::bot_service::{bot_chat_id, is_own_external_prompt, BotMessageOrigin};
@@ -132,22 +132,33 @@ pub fn spawn_im_inbound(
 ) -> tokio::task::JoinHandle<()> {
     let handle = app.runtime.clone();
     handle.spawn(async move {
-        let mut running: HashMap<String, AbortOnDrop> = HashMap::new();
+        let mut running: HashMap<String, Poller> = HashMap::new();
         let mut owner = None;
         let mut reported: HashMap<String, String> = HashMap::new();
         loop {
             let all = settings.get_settings();
             let proxy_key = serde_json::to_string(&all.proxy).unwrap_or_default();
             let (run, refused) = select_pollers(all.im.channels);
-            if run.is_empty() || !active() {
-                running.clear();
+            let desired: HashMap<String, ChannelConfig> = run
+                .into_iter()
+                .map(|channel| (poller_key(&channel, &proxy_key), channel))
+                .collect();
+            let accepting = active();
+            // Reconfiguration/revocation takes effect immediately. A desktop
+            // reconnect alone must not cancel a turn after pending was consumed.
+            running.retain(|key, poller| {
+                desired.contains_key(key)
+                    && !poller.task.0.is_finished()
+                    && (accepting || draining(&poller.turn))
+            });
+            if running.is_empty() && (!accepting || desired.is_empty()) {
                 owner.take();
-                if !active() || refused.is_empty() {
-                    tokio::time::sleep(SUPERVISOR_TICK).await;
-                    continue;
-                }
             }
-            if !run.is_empty() && owner.is_none() {
+            if !accepting {
+                tokio::time::sleep(SUPERVISOR_TICK).await;
+                continue;
+            }
+            if !desired.is_empty() && owner.is_none() {
                 owner = acquire_poller_lock(&state_dir).map(Arc::new);
                 if owner.is_none() {
                     tokio::time::sleep(SUPERVISOR_TICK).await;
@@ -164,18 +175,6 @@ pub fn spawn_im_inbound(
                 }
             }
             reported.retain(|id, _| still_refused.contains(id));
-            let desired: HashMap<String, ChannelConfig> = run
-                .into_iter()
-                .map(|channel| (poller_key(&channel, &proxy_key), channel))
-                .collect();
-            running.retain(|key, handle| {
-                let keep = desired.contains_key(key) && !handle.0.is_finished();
-                if !keep {
-                    // poller 持有 worker 的 AbortOnDrop：一起停。
-                    handle.0.abort();
-                }
-                keep
-            });
             for (key, channel) in desired {
                 if running.contains_key(&key) {
                     continue;
@@ -197,7 +196,9 @@ pub fn spawn_im_inbound(
                     token: channel.token.clone().unwrap_or_default(),
                 };
                 let path = state_path(&state_dir, &channel.id);
+                let turn = Arc::new(Semaphore::new(1));
                 let ctx = Arc::new(Context {
+                    turn: turn.clone(),
                     app: app.clone(),
                     active: active.clone(),
                     _owner: owner
@@ -215,7 +216,13 @@ pub fn spawn_im_inbound(
                     running_bot: Mutex::new(None),
                 });
                 info!(channel = %ctx.channel.id, "im inbound: telegram poller started");
-                running.insert(key, AbortOnDrop(tokio::spawn(run_poller(ctx))));
+                running.insert(
+                    key,
+                    Poller {
+                        task: AbortOnDrop(tokio::spawn(run_poller(ctx))),
+                        turn,
+                    },
+                );
             }
             tokio::time::sleep(SUPERVISOR_TICK).await;
         }
@@ -239,7 +246,24 @@ fn acquire_poller_lock(dir: &std::path::Path) -> Option<std::fs::File> {
 // 运行时
 // ---------------------------------------------------------------------------
 
+struct Poller {
+    task: AbortOnDrop,
+    turn: Arc<Semaphore>,
+}
+
+// Acquire and retire the single idle slot atomically. If a worker owns it,
+// keep its approval channel, reply path and process lock until send completes.
+fn draining(turn: &Semaphore) -> bool {
+    if let Ok(permit) = turn.try_acquire() {
+        permit.forget();
+        false
+    } else {
+        true
+    }
+}
+
 struct Context {
+    turn: Arc<Semaphore>,
     _owner: Arc<std::fs::File>,
     app: Arc<BotRuntime>,
     active: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -345,15 +369,19 @@ async fn run_poller(ctx: Arc<Context>) {
         ctx.send(&notice).await;
     }
     let (tx, rx) = mpsc::channel::<PendingMessage>(QUEUE_CAPACITY);
-    let _worker = AbortOnDrop(tokio::spawn(run_worker(ctx.clone(), rx)));
+    let mut worker = AbortOnDrop(tokio::spawn(run_worker(ctx.clone(), rx)));
     let mut backoff = Duration::from_secs(1);
     loop {
         let offset = ctx.state.lock().await.offset.unwrap_or(0);
-        match ctx.api.get_updates(offset, LONG_POLL_SECS).await {
+        let response = tokio::select! {
+            _ = &mut worker.0 => return,
+            response = ctx.api.get_updates(offset, LONG_POLL_SECS) => response,
+        };
+        match response {
             Ok(updates) => {
                 backoff = Duration::from_secs(1);
                 for update in updates {
-                    if !(ctx.active)() {
+                    if !(ctx.active)() && ctx.turn.available_permits() > 0 {
                         return;
                     }
                     let fresh = {
@@ -397,7 +425,13 @@ async fn handle_update(ctx: &Arc<Context>, update: &Value, tx: &mpsc::Sender<Pen
         ctx.send("目前只支持文字消息。").await;
         return;
     };
-    match parse_command(text) {
+    let command = parse_command(text);
+    if !(ctx.active)() && !matches!(command, InboundCommand::Stop) {
+        ctx.send("正在交接到桌面，这条消息没有处理，请稍后重发。")
+            .await;
+        return;
+    }
+    match command {
         InboundCommand::Message(text) if text.is_empty() => {}
         InboundCommand::Message(text) => {
             let update_id = update["update_id"].as_i64().unwrap_or_default();
@@ -550,7 +584,12 @@ async fn handle_callback(ctx: &Arc<Context>, callback: &Value) {
 
 async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
     while let Some(message) = rx.recv().await {
+        let Ok(_turn) = ctx.turn.try_acquire() else {
+            return;
+        };
         if !(ctx.active)() {
+            // Leave this and any queued entries in the persisted pending list.
+            // End the poller too, so a rapid role reversal creates a new worker.
             return;
         }
         // 交给 Bot 之前出账（至多一次）：中途退出不会在重启后再执行一遍。
