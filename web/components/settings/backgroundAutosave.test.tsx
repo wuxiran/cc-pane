@@ -32,7 +32,7 @@ function writes() {
 
 const getDefaults = () => useSettingsStore.getState().getDefaults();
 const keys = [
-  "acp", "preparedEngines", "bots", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
+  "acp", "preparedEngines", "bots", "web", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
   "loginStartup", "remoteApproval",
 ];
 
@@ -44,10 +44,10 @@ describe("explicit background changes from settings to IPC", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("round-trips all ten switch edits from a legacy form and sends explicit revocations", async () => {
+  it("round-trips all eleven switch edits from a legacy form and sends explicit revocations", async () => {
     render(<BackgroundForm />);
     const toggles = screen.getAllByRole("switch");
-    expect(toggles).toHaveLength(10);
+    expect(toggles).toHaveLength(11);
     for (const enabled of [true, false]) {
       for (const toggle of toggles) fireEvent.click(toggle);
       await act(async () => { fireEvent.click(screen.getByText("flush")); });

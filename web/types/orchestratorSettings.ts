@@ -3,7 +3,7 @@ export type OrchestratorBindMode = "auto" | "loopback" | "all";
 
 /** Saved opt-ins. An omitted field is off. Runtime overrides stay in the host. */
 export const BACKGROUND_SERVICE_KEYS = [
-  "acp", "preparedEngines", "bots", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
+  "acp", "preparedEngines", "bots", "web", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
 ] as const;
 export const BACKGROUND_CONTROL_KEYS = ["loginStartup", "remoteApproval"] as const;
 

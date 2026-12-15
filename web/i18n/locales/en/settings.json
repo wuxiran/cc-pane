@@ -62,7 +62,7 @@
     "deviceMcp": "MCP external apps token endpoint",
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
-    "backgroundServices": "daemon ACP Agent Chat Claude DSH prepared engines Bots Mesh device discovery instant messaging IM Telegram automation scheduling shared MCP servers heavy jobs concurrency",
+    "backgroundServices": "daemon ACP Agent Chat Claude DSH prepared engines Bots Web service headless Mesh device discovery instant messaging IM Telegram automation scheduling shared MCP servers heavy jobs concurrency",
     "backgroundControls": "daemon login startup autostart launch at login remote approvals",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
     "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC accessibility system permissions control desktop"
@@ -1266,6 +1266,10 @@
     "bots": {
       "title": "Bots and Mesh requests",
       "description": "Handle bot messages and Mesh requests while the desktop app is closed. Existing sharing and approval rules still apply."
+    },
+    "web": {
+      "title": "Keep the Web service running without the desktop",
+      "description": "Let the daemon run the Web service, start it with the daemon and keep it after you close the desktop app. Off: the Web service runs only while the desktop app is open. Environment variables do not override this switch."
     },
     "meshDiscovery": {
       "title": "Mesh device discovery",

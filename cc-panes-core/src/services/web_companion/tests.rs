@@ -27,19 +27,127 @@ fn companion_marker_is_set_even_without_a_daemon_manifest() {
     }
 }
 
+fn env_removed(command: &std::process::Command, key: &str) -> bool {
+    command
+        .get_envs()
+        .any(|(name, value)| name == key && value.is_none())
+}
+
+/// A minimal daemon that answers `/api/health`, then `/api/daemon/status` with
+/// `status_ok` deciding between 200 and 500, like a legacy daemon would.
+fn probed_daemon_manifest(dir: &Path, status_ok: bool) -> (PathBuf, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let manifest = dir.join("daemon-manifest.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({"pid":1,"startedAt":1,"addr":addr,"token":"fixture-only"}).to_string(),
+    )
+    .unwrap();
+    // Never hang the suite: give up if nobody probes within a few seconds.
+    listener.set_nonblocking(true).unwrap();
+    let peer = std::thread::Builder::new()
+        .spawn(move || {
+            for (path, ok) in [("/api/health", true), ("/api/daemon/status", status_ok)] {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(_) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(20))
+                        }
+                        Err(error) => panic!("{path} was never probed: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut request).unwrap() > 0);
+                }
+                assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+                let (code, body) = if !ok {
+                    ("500 Internal Server Error", r#"{"error":"gone"}"#.to_owned())
+                } else if path == "/api/health" {
+                    ("200 OK", r#"{"status":"ok"}"#.to_owned())
+                } else {
+                    ("200 OK", serde_json::json!({"status":"ok","pid":1,"addr":addr,"version":"legacy","startedAt":1,"sessionCount":0}).to_string())
+                };
+                write!(stream, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        })
+        .unwrap();
+    (manifest, peer)
+}
+
 #[test]
 fn companion_marker_and_lease_identity_are_set_with_a_daemon_manifest() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let manifest = dir.path().join("daemon-manifest.json");
-    std::fs::write(&manifest, "{}").expect("manifest");
+    let (manifest, peer) = probed_daemon_manifest(dir.path(), true);
     let mut command = std::process::Command::new("cc-panes-web");
-    configure_companion_command(&mut command, &manifest, true);
+    assert!(configure_companion_command(&mut command, &manifest, true).is_some());
+    peer.join().unwrap();
     assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
     assert_eq!(
         env_of(&command, APP_INSTANCE_ID_ENV).as_deref(),
         Some(crate::services::app_instance_id())
     );
     assert!(has_arg(&command, "--daemon-manifest"));
+    assert!(!env_removed(&command, DAEMON_MANIFEST_ENV));
+}
+
+/// cc-panes-web exits unless its daemon passes both the health and the status
+/// probe. A manifest left behind by a dead daemon, an unreadable one, or one
+/// whose endpoint only half answers must not reach the child, not even through
+/// an inherited environment variable.
+#[test]
+fn stale_or_unreadable_daemon_manifest_is_not_handed_to_the_child() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest = dir.path().join("daemon-manifest.json");
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let check = |command: &std::process::Command| {
+        assert_eq!(env_of(command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+        assert_eq!(env_of(command, APP_INSTANCE_ID_ENV), None);
+        assert!(!has_arg(command, "--daemon-manifest"));
+        assert!(env_removed(command, DAEMON_MANIFEST_ENV));
+    };
+    for content in [
+        serde_json::json!({"pid":1,"startedAt":1,"addr":dead,"token":"fixture-only"}).to_string(),
+        "{}".to_owned(),
+    ] {
+        std::fs::write(&manifest, content).unwrap();
+        let mut command = std::process::Command::new("cc-panes-web");
+        command.env(DAEMON_MANIFEST_ENV, &manifest);
+        assert_eq!(
+            configure_companion_command(&mut command, &manifest, true),
+            None
+        );
+        check(&command);
+    }
+    let half = tempfile::tempdir().expect("temp dir");
+    let (manifest, peer) = probed_daemon_manifest(half.path(), false);
+    let mut command = std::process::Command::new("cc-panes-web");
+    assert_eq!(
+        configure_companion_command(&mut command, &manifest, true),
+        None
+    );
+    peer.join().unwrap();
+    check(&command);
+}
+
+#[test]
+fn the_web_ownership_lock_reports_whether_anyone_runs_web() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_config_dir(root.path().to_owned(), None);
+    assert!(ownership_free(&paths.runtime_dir()));
+    let held = Ownership::try_acquire(&paths).unwrap();
+    assert!(!ownership_free(&paths.runtime_dir()));
+    drop(held);
+    assert!(ownership_free(&paths.runtime_dir()));
 }
 
 #[test]
@@ -163,16 +271,80 @@ fn no_implicit_background_listener_or_extra_remote_permission() {
     std::fs::write(&path, "[orchestrator]\nhost='auto'\n").unwrap();
     let defaults = Policy::read(&path).unwrap();
     assert!(defaults.web.enabled);
-    assert!(!defaults.explicit);
+    assert!(!defaults.auto);
     assert!(!defaults.web.allow_devices && !defaults.web.allow_remote_force_adopt);
-    std::fs::write(&path, "[webAccess]\nenabled=true\nport=1\n").unwrap();
-    let explicit = Policy::read(&path).unwrap();
-    assert!(explicit.explicit && explicit.web.enabled);
-    assert_eq!(desired_bind_host(&explicit.web), "127.0.0.1");
+    // Hand-written raw keys, even remote access, are not the background grant.
+    std::fs::write(
+        &path,
+        "[orchestrator]\nhost='auto'\n[webAccess]\nenabled=true\nallowDevices=true\nallowLan=true\n",
+    )
+    .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    std::fs::write(
+        &path,
+        "[orchestrator]\nhost='auto'\n[orchestrator.background]\nweb=true\n[webAccess]\nenabled=true\nport=1\n",
+    )
+    .unwrap();
+    let granted = Policy::read(&path).unwrap();
+    assert!(granted.auto && granted.web.enabled);
+    assert_eq!(desired_bind_host(&granted.web), "127.0.0.1");
+    std::fs::write(
+        &path,
+        "[orchestrator.background]\nweb=true\n[webAccess]\nenabled=true\n",
+    )
+    .unwrap();
+    assert!(
+        !Policy::read(&path).unwrap().auto,
+        "desktop host never delegates"
+    );
     std::fs::write(&path, "[webAccess]\nenabled=false\nallowDevices=true\n").unwrap();
     assert!(!Policy::read(&path).unwrap().web.enabled);
     std::fs::write(&path, "[webAccess]\nenabled=[]\n").unwrap();
     assert!(Policy::read(&path).is_err());
+}
+
+#[test]
+fn a_generic_settings_save_is_never_a_headless_web_request() {
+    use crate::models::orchestrator_settings::BackgroundChanges;
+    use crate::services::SettingsService;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let service = SettingsService::new_with_config_path(path.clone());
+    let mut settings = service.get_settings();
+    settings.orchestrator.host = "auto".into();
+    settings.orchestrator.background.web = true;
+    settings.web_access.allow_devices = true;
+    // Host is a desktop preference, granted only through an explicit change.
+    service
+        .update_desktop_settings(
+            settings.clone(),
+            serde_json::from_str(r#"{"host":"auto"}"#).unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("enabled = true"));
+    assert!(!Policy::read(&path).unwrap().auto);
+    service
+        .update_preserving_background(settings.clone())
+        .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    service.update_settings(settings.clone()).unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    let grant: BackgroundChanges = serde_json::from_str(r#"{"web":true}"#).unwrap();
+    service
+        .update_desktop_settings(service.get_settings(), grant, |_| Ok(()))
+        .unwrap();
+    assert!(Policy::read(&path).unwrap().auto);
+    let revoke: BackgroundChanges = serde_json::from_str(r#"{"web":false}"#).unwrap();
+    service
+        .update_desktop_settings(service.get_settings(), revoke, |_| Ok(()))
+        .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    // A stale snapshot that still holds the grant cannot resurrect it.
+    service.update_settings(settings).unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
 }
 
 #[test]

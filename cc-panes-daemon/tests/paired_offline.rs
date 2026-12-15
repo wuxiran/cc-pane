@@ -105,6 +105,8 @@ fn launch(
     assert!(!cfg.im.enabled);
     cfg.im.enabled = true;
     cfg.orchestrator.background.im = true;
+    // Headless Web needs its own explicit grant (enabled=true alone is the default).
+    cfg.orchestrator.background.web = true;
     cfg.im.channels.push(
         serde_json::from_value(json!({
             "id":"isolated", "name":"mock", "channelType":"webhook", "enabled":true,

@@ -5,19 +5,30 @@ use tauri::{AppHandle, Manager, State};
 use tracing::debug;
 
 use crate::services::{SettingsService, TerminalDaemonClient, WebAccessLifecycle, WebAccessStatus};
-use crate::utils::{AppPaths, AppResult};
+use crate::utils::{AppError, AppPaths, AppResult};
+
+/// Web management may call the local daemon over HTTP. Keep that blocking I/O
+/// off the main thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?
+}
 
 #[tauri::command]
-pub fn get_web_access_status(
+pub async fn get_web_access_status(
     settings_service: State<'_, Arc<SettingsService>>,
     web_access: State<'_, Arc<WebAccessLifecycle>>,
 ) -> AppResult<WebAccessStatus> {
     let settings = settings_service.get_settings().web_access;
-    web_access.status(&settings)
+    let web_access = web_access.inner().clone();
+    blocking(move || web_access.status(&settings)).await
 }
 
 #[tauri::command]
-pub fn start_web_access(
+pub async fn start_web_access(
     app: AppHandle,
     app_paths: State<'_, Arc<AppPaths>>,
     settings_service: State<'_, Arc<SettingsService>>,
@@ -27,16 +38,20 @@ pub fn start_web_access(
     crate::commands::sync_mesh_advertisement(&app);
     let all_settings = settings_service.get_settings();
     let resource_dir = app.path().resource_dir().ok();
-    web_access.start(
-        app_paths.inner().as_ref(),
-        resource_dir.as_deref(),
-        &all_settings.web_access,
-        all_settings.terminal.daemon_enabled,
-    )
+    let (paths, web_access) = (app_paths.inner().clone(), web_access.inner().clone());
+    blocking(move || {
+        web_access.start(
+            &paths,
+            resource_dir.as_deref(),
+            &all_settings.web_access,
+            all_settings.terminal.daemon_enabled,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn restart_web_access(
+pub async fn restart_web_access(
     app: AppHandle,
     app_paths: State<'_, Arc<AppPaths>>,
     settings_service: State<'_, Arc<SettingsService>>,
@@ -46,23 +61,28 @@ pub fn restart_web_access(
     crate::commands::sync_mesh_advertisement(&app);
     let all_settings = settings_service.get_settings();
     let resource_dir = app.path().resource_dir().ok();
-    web_access.restart(
-        app_paths.inner().as_ref(),
-        resource_dir.as_deref(),
-        &all_settings.web_access,
-        all_settings.terminal.daemon_enabled,
-    )
+    let (paths, web_access) = (app_paths.inner().clone(), web_access.inner().clone());
+    blocking(move || {
+        web_access.restart(
+            &paths,
+            resource_dir.as_deref(),
+            &all_settings.web_access,
+            all_settings.terminal.daemon_enabled,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn stop_web_access(
+pub async fn stop_web_access(
     app: AppHandle,
     settings_service: State<'_, Arc<SettingsService>>,
     web_access: State<'_, Arc<WebAccessLifecycle>>,
 ) -> AppResult<WebAccessStatus> {
     debug!("cmd::stop_web_access");
     let settings = settings_service.get_settings().web_access;
-    let status = web_access.stop(&settings)?;
+    let web_access = web_access.inner().clone();
+    let status = blocking(move || web_access.stop(&settings)).await?;
     crate::commands::sync_mesh_advertisement(&app);
     Ok(status)
 }
