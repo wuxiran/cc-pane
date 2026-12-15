@@ -18,7 +18,7 @@ use cc_panes_core::{
         },
         resolve_terminal_path_link as resolve_core_terminal_path_link,
         session_provenance_persist::persist_created_session_or_cleanup,
-        terminal_service::SessionOutput,
+        terminal_service::{KillReason, SessionOutput},
         CreateSessionOutcome, CreatedLaunchHistory, ResolvedTerminalPathLink, SessionStatusInfo,
         TerminalAdoptionSnapshot, TerminalBackend, FORCE_CLAIM_UNSUPPORTED,
     },
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::state::AppState;
-use crate::web_auth::RequestOrigin;
+use crate::web_auth::{DeviceTokenAuth, RequestOrigin};
 
 /// 远程来源请求强制抢占被拒（设置「允许远程强制抢占」未开启）。前端据此给出可读提示。
 pub const FORCE_ADOPT_REMOTE_DENIED: &str = "FORCE_ADOPT_REMOTE_DENIED";
@@ -42,10 +42,7 @@ fn cleanup_late_session(
     if outcome.reused_existing {
         backend.release_session(&outcome.session_id)
     } else {
-        backend.kill_with_reason(
-            &outcome.session_id,
-            cc_panes_core::services::terminal_service::KillReason::LaunchTimeout,
-        )
+        backend.kill_with_reason(&outcome.session_id, KillReason::LaunchTimeout)
     }
 }
 
@@ -1094,16 +1091,29 @@ pub async fn get_session_recovery_snapshot(
         .ok_or_else(|| recovery_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Session not found"))
 }
 
+#[derive(Deserialize)]
+pub struct KillQuery {
+    reason: Option<String>,
+}
+
 /// DELETE /api/sessions/:id — kill terminal session
 pub async fn kill_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    device: Option<Extension<DeviceTokenAuth>>,
+    Query(query): Query<KillQuery>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    state
-        .terminal_backend
-        .kill(&id)
-        .map_err(terminal_operation_error)?;
-
+    // Only paired desktops can report these UI actions. The reason controls
+    // mirrored tab handling, never authorization or PTY lease checks. Backend
+    // sources (MCP, reaper and launch timeout) cannot be asserted by clients.
+    let result = match (device, KillReason::parse(query.reason.as_deref())) {
+        (
+            Some(_),
+            reason @ (KillReason::UserClose | KillReason::Relaunch | KillReason::OrphanReclaim),
+        ) => state.terminal_backend.kill_with_reason(&id, reason),
+        _ => state.terminal_backend.kill(&id),
+    };
+    result.map_err(terminal_operation_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1140,6 +1150,8 @@ mod tests {
         submits: Mutex<Vec<(String, String)>>,
         resizes: Mutex<Vec<(String, u16, u16)>>,
         kills: Mutex<Vec<String>>,
+        kill_reasons: Mutex<Vec<KillReason>>,
+        kill_error: Mutex<Option<AppError>>,
         output_requests: Mutex<Vec<(String, usize)>>,
         snapshot_requests: Mutex<Vec<String>>,
         /// None = 走 trait 默认实现（不支持 checkpoint）；Some(v) = 返回 Ok(v)。
@@ -1213,7 +1225,15 @@ mod tests {
         }
 
         fn kill(&self, session_id: &str) -> AppResult<()> {
+            self.kill_with_reason(session_id, KillReason::Unknown)
+        }
+
+        fn kill_with_reason(&self, session_id: &str, reason: KillReason) -> AppResult<()> {
             self.kills.lock().unwrap().push(session_id.to_string());
+            self.kill_reasons.lock().unwrap().push(reason);
+            if let Some(error) = self.kill_error.lock().unwrap().clone() {
+                return Err(error);
+            }
             Ok(())
         }
 
@@ -1964,6 +1984,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kill_route_only_forwards_paired_ui_reasons_and_respects_lease_conflicts() {
+        use axum::{body::Body, http::Request, routing::delete, Router};
+        use tower::ServiceExt;
+
+        let backend = Arc::new(MockTerminalBackend::default());
+        let app = Router::new()
+            .route("/api/sessions/{id}", delete(kill_session))
+            .with_state(test_state(backend.clone()));
+        for (paired, query, expected) in [
+            (true, "?reason=user-close", KillReason::UserClose),
+            (true, "?reason=relaunch", KillReason::Relaunch),
+            (true, "?reason=orphan-reclaim", KillReason::OrphanReclaim),
+            (true, "?reason=mcp", KillReason::Unknown),
+            (true, "?reason=daemon-reaper", KillReason::Unknown),
+            (true, "?reason=launch-timeout", KillReason::Unknown),
+            (true, "?reason=future", KillReason::Unknown),
+            (true, "", KillReason::Unknown),
+            (false, "?reason=relaunch", KillReason::Unknown),
+        ] {
+            let mut request = Request::delete(format!("/api/sessions/session-1{query}"));
+            if paired {
+                request = request.extension(DeviceTokenAuth("fixture".into()));
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(backend.kill_reasons.lock().unwrap().pop(), Some(expected));
+        }
+        *backend.kill_error.lock().unwrap() = Some(AppError::coded("SESSION_CLAIMED", "busy"));
+        let response = app
+            .oneshot(
+                Request::delete("/api/sessions/session-1?reason=relaunch")
+                    .extension(DeviceTokenAuth("fixture".into()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            *backend.kill_reasons.lock().unwrap(),
+            [KillReason::Relaunch]
+        );
+    }
+
+    #[tokio::test]
     async fn terminal_operation_handlers_delegate_to_backend() {
         let backend = Arc::new(MockTerminalBackend::default());
         let state = test_state(backend.clone());
@@ -2022,9 +2091,14 @@ mod tests {
                 .await
                 .expect("snapshot");
         assert_eq!(
-            kill_session(State(state), Path("session-1".to_string()))
-                .await
-                .expect("kill"),
+            kill_session(
+                State(state),
+                Path("session-1".to_string()),
+                None,
+                Query(KillQuery { reason: None })
+            )
+            .await
+            .expect("kill"),
             StatusCode::NO_CONTENT
         );
 
