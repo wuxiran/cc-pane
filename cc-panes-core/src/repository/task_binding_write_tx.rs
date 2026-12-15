@@ -135,9 +135,10 @@ impl TaskBindingRepository {
     ) -> AppResult<T> {
         // Desktop: `BEGIN IMMEDIATE` on the connection, as before. Follower: one
         // `follower_write_tx` (also `BEGIN IMMEDIATE`, window re-checked inside).
-        self.db.write_tx(TransactionBehavior::Immediate, |tx| {
-            work(&BindingTx { conn: tx })
-        })
+        self.writer
+            .write_tx(&self.db, TransactionBehavior::Immediate, |tx| {
+                work(&BindingTx { conn: tx })
+            })
     }
 }
 

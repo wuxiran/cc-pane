@@ -1,14 +1,5 @@
-//! 桌面随附进程（cc-panes-web 随附模式）打开 data.db 的方式（docs/123「S2b 记录」）。
-//!
-//! follower（[`Database::open_follower`]）不交出裸连接，而 web 用的现有仓储（24 个文件、
-//! 约 200 处 `connection()`）全靠裸连接，一次改不完。S2b 的折中：
-//! - 先用 follower 探测（窗口、drvfs、库不存在、空主库、非 WAL），**不迁移**；
-//! - 再用 [`Database::open_companion`] 给仓储开一条普通连接：不建库、不跑迁移、
-//!   不改 `journal_mode`、不走 URI 解析，打开时 `query_only = ON`；
-//! - 写入由调用方门控：只读期间保持 `query_only = ON`，路由层拒绝写路由；
-//!   确认可写后调用方用 [`Database::set_query_only`] 放开。
-//!
-//! 逐个仓储改成 `follower_read` / `follower_write_tx` 留给 S10。
+//! Legacy no-migration connection used by database fixtures. Companion web
+//! now retains its follower handle. main_database_file also works on followers.
 
 use super::Database;
 use crate::utils::error::AppError;
@@ -114,15 +105,16 @@ impl Database {
     /// 主库实际打开的文件（`PRAGMA database_list`）。内存库、临时库返回 `None`。
     /// 随附进程用它核对「打开的确实是 data.db 本身，而不是内存库或别的文件」。
     pub fn main_database_file(&self) -> Result<Option<PathBuf>, AppError> {
-        let conn = self.connection()?;
-        let file: String = conn
-            .query_row(
-                "SELECT file FROM pragma_database_list WHERE name = 'main'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| AppError::from(format!("database_list: {e}")))?;
-        Ok((!file.is_empty()).then(|| PathBuf::from(file)))
+        self.read(|conn| {
+            let file: String = conn
+                .query_row(
+                    "SELECT file FROM pragma_database_list WHERE name = 'main'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| AppError::from(format!("database_list: {e}")))?;
+            Ok((!file.is_empty()).then(|| PathBuf::from(file)))
+        })
     }
 }
 

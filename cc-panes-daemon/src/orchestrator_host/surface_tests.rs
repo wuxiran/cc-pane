@@ -782,3 +782,6 @@ async fn a_stuck_blocking_read_is_reported_at_the_deadline() {
     );
     drop(release);
 }
+
+#[path = "write_tests.rs"]
+mod write_tests;

@@ -67,6 +67,7 @@ pub mod mesh_proof;
 pub mod native_config;
 pub mod opencode_session_service;
 pub mod orchestration_lease_service;
+pub mod orchestration_write;
 pub mod pi_rpc_service;
 pub(crate) mod pi_session_service;
 pub mod pipe_event_service;

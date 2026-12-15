@@ -1,14 +1,8 @@
 //! data.db 写入门控（docs/123「S2b 记录」）。
 //!
-//! 随附模式下 web 的仓储用一条普通连接（`Database::open_companion`），写入靠两层门控：
-//! - **连接层**：只读期间连接保持 `query_only = ON`，漏网的写入在 SQLite 层被拒、不会提交；
-//! - **路由层**：[`crate::route_policy`] 把会写 data.db 的路由（`DbWrite`）在 handler 之前拒掉
-//!   （`503 DB_READ_ONLY`），避免「文件已删、库记录还在」这类半截操作。
-//!
-//! 两层之间的竞态（Codex S2 第二轮 #4：预检通过、handler 跑到一半库变只读）用一把
-//! `tokio::sync::RwLock` 消掉：每个 `DbWrite` 请求在整个 handler 期间持有读锁（[`WritePermit`]）；
-//! 把连接切成 `query_only` 要拿写锁，也就是**等在途的写请求全部结束**。
-//! 所以一个已放行的写请求从头到尾看到的都是可写的连接。
+//! 随附 web 始终使用受限的 follower 连接。写入门控提前拒绝只读时的副作用请求，
+//! 切换前等待在途请求。最终写入权限由 follower 在事务内核对，迁移即使先于
+//! 后台重查发生也不能绕过版本窗口。
 //!
 //! 「待只读」（Codex S2b 复审 MUST-FIX 2）：发现库该变只读时，**先**把缓存状态改成只读
 //! 再去等写锁。从这一刻起新的 `DbWrite` 请求直接 503、后台写库任务直接跳过，不会排在
@@ -49,7 +43,7 @@ struct Inner {
     database: Arc<Database>,
     window: RangeInclusive<i64>,
     status: Mutex<FollowerStatus>,
-    /// 连接现在是否真的可写（`query_only = OFF`）。「待只读」期间缓存已是只读、这里还是 `true`。
+    /// 当前应用到 follower 的访问模式。「待只读」期间缓存已是只读、这里还是 `true`。
     applied_writable: AtomicBool,
     /// 读锁 = 在途的 `DbWrite` 请求；写锁 = 权限切换。
     transition: Arc<RwLock<()>>,
@@ -100,16 +94,19 @@ impl DbAccess {
         Self { inner: None }
     }
 
-    /// 随附模式：`database` 是 `Database::open_companion` 打开的连接（初始 `query_only = ON`）。
-    /// 立即在这条连接上重查一次并套用（探测连接关掉之后库可能已经变了）。
+    /// 使用同一份经过 schema 和文件身份核验的 follower 句柄。
     pub fn companion(
         database: Arc<Database>,
         window: RangeInclusive<i64>,
         initial: FollowerStatus,
     ) -> Result<Self, AppError> {
-        if database.follower_status().is_some() {
+        if database.follower_status() != Some(initial)
+            || window != crate::db_open::web_schema_window()
+            || initial.min != *window.start()
+            || initial.max != *window.end()
+        {
             return Err(AppError::from(
-                "DbAccess::companion needs the companion connection, not a follower",
+                "web companion requires its exact follower window",
             ));
         }
         let inner = Arc::new(Inner {
@@ -231,7 +228,12 @@ impl DbAccess {
 async fn refresh_serialized(inner: &Arc<Inner>, wait: bool) -> FollowerStatus {
     let probed = run_blocking(inner, Inner::probe).await;
     let writable = probed.access == FollowerAccess::ReadWrite;
-    if writable == inner.applied_writable.load(Ordering::SeqCst) {
+    if writable == inner.applied_writable.load(Ordering::SeqCst)
+        && inner
+            .database
+            .follower_status()
+            .is_some_and(|current| current.access == probed.access)
+    {
         inner.set_cached(probed);
         return probed;
     }
@@ -341,32 +343,25 @@ impl Inner {
         let access = match SchemaPosition::classify(version, &self.window) {
             SchemaPosition::Older => FollowerAccess::ReadOnly(ReadOnlyReason::SchemaOlder),
             SchemaPosition::Newer => FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer),
-            SchemaPosition::InWindow => match self.database.main_handle_is_read_only() {
-                Ok(false) => FollowerAccess::ReadWrite,
-                Ok(true) => FollowerAccess::ReadOnly(ReadOnlyReason::FileNotWritable),
-                Err(error) => {
-                    warn!(err = %error, "Failed to inspect the data.db handle");
-                    FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed)
-                }
-            },
+            SchemaPosition::InWindow => FollowerAccess::ReadWrite,
         };
         status(version, access)
     }
 
-    /// 把 `status` 套到连接上（`query_only`）并写进缓存（阻塞）。调用方持有切换写锁，
-    /// 或者还在构造期（没有任何请求）。`query_only` 设不上时按只读处理并再尝试关死。
-    fn apply(&self, mut status: FollowerStatus) -> FollowerStatus {
-        let writable = status.access == FollowerAccess::ReadWrite;
-        match self.database.set_query_only(!writable) {
-            Ok(()) => self.applied_writable.store(writable, Ordering::SeqCst),
-            Err(error) => {
-                warn!(err = %error, writable, "Failed to switch data.db query_only; treating it as read-only");
-                // 关不死时按「可能仍可写」记，下次重查会再试。
-                let closed = self.database.set_query_only(true).is_ok();
-                self.applied_writable.store(!closed, Ordering::SeqCst);
-                status.access = FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed);
+    /// 更新句柄并验证 WAL、文件权限及 schema，失败时保持只读。
+    fn apply(&self, probed: FollowerStatus) -> FollowerStatus {
+        let status = match self.database.refresh_follower() {
+            Ok(Some(status)) => status,
+            other => {
+                warn!(?other, "failed to refresh companion follower");
+                FollowerStatus {
+                    access: FollowerAccess::ReadOnly(ReadOnlyReason::VerificationFailed),
+                    ..probed
+                }
             }
-        }
+        };
+        self.applied_writable
+            .store(status.access == FollowerAccess::ReadWrite, Ordering::SeqCst);
         self.publish(status);
         status
     }

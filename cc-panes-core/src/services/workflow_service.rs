@@ -445,6 +445,10 @@ pub struct WorkflowService {
 }
 
 impl WorkflowService {
+    pub fn writer(&self) -> &crate::repository::OrchestrationWriter {
+        &self.repo.writer
+    }
+
     pub fn new(repo: Arc<WorkflowRepository>) -> Self {
         Self {
             repo,

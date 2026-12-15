@@ -95,12 +95,13 @@ async fn send(router: &Router, request: Request<Body>) -> (StatusCode, Value) {
 }
 
 fn spec_rows(db: &Database, id: &str) -> i64 {
-    db.connection()
-        .expect("conn")
-        .query_row("SELECT COUNT(*) FROM specs WHERE id = ?1", [id], |row| {
+    db.read::<_, String>(|conn| {
+        conn.query_row("SELECT COUNT(*) FROM specs WHERE id = ?1", [id], |row| {
             row.get(0)
         })
-        .expect("count")
+        .map_err(|e| e.to_string())
+    })
+    .expect("count")
 }
 
 fn assert_read_only_rejection(status: StatusCode, body: &Value, what: &str) {

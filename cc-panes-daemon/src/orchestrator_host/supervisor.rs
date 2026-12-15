@@ -561,6 +561,23 @@ impl Supervisor {
                     .await,
             );
         }
+        let bindings = surface.state().task_binding_service.clone();
+        if let Err(error) = bindings.writer().install(fence.clone()) {
+            warn!(%error, "cannot activate orchestration writer");
+            drop(bound);
+            return Some(
+                self.end_unserved(
+                    report,
+                    heartbeat,
+                    TermEnding::SurfaceFailed,
+                    Some((surface, Some(identity))),
+                )
+                .await,
+            );
+        }
+        let exit_writer =
+            super::exit_writer::ExitWriter::new(surface.handle(), self.ctx.gate.clone(), bindings);
+        *self.ctx.control.exit_writer.write() = Arc::downgrade(&exit_writer);
         self.ctx.gate.open();
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
@@ -597,6 +614,7 @@ impl Supervisor {
                 &db, &service, &fence, &serving, shutdown, changes, &mut lost,
             )
             .await;
+        drop(exit_writer);
         report.ending = ending.clone();
         if ending == TermEnding::LeaseLost {
             // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的

@@ -41,7 +41,10 @@ pub async fn start_pi_rpc_session(
     let snapshot = rpc_service.start(spec).await?;
 
     if let Some(binding_id) = binding_id.as_deref() {
-        if let Err(error) = event_bridge.attach_task_binding(binding_id, &snapshot.rpc_session_id) {
+        if let Err(error) = event_bridge
+            .attach_task_binding(binding_id, &snapshot.rpc_session_id)
+            .await
+        {
             let _ = rpc_service.stop(&snapshot.rpc_session_id).await;
             return Err(error);
         }

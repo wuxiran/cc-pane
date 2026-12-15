@@ -109,8 +109,6 @@ pub struct TermSurface {
     /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
     live_threads: Arc<AtomicUsize>,
     router: Router,
-    /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
-    #[cfg(test)]
     state: AppState,
 }
 
@@ -145,13 +143,10 @@ impl TermSurface {
         match built {
             Ok(state) => {
                 let router = build_router(state.clone(), unavailable_bridges());
-                #[cfg(not(test))]
-                drop(state);
                 Ok(Self {
                     runtime: Some(runtime),
                     live_threads,
                     router,
-                    #[cfg(test)]
                     state,
                 })
             }
@@ -173,7 +168,6 @@ impl TermSurface {
         self.router.clone()
     }
 
-    #[cfg(test)]
     pub fn state(&self) -> &AppState {
         &self.state
     }
@@ -291,9 +285,11 @@ fn assemble(
     let todo_service = Arc::new(TodoService::new(Arc::new(TodoRepository::new(
         database.clone(),
     ))));
+    let writer = cc_panes_core::repository::OrchestrationWriter::managed(app_paths.data_dir());
     let task_binding_service = Arc::new(TaskBindingService::new(Arc::new(
-        TaskBindingRepository::new(database.clone()),
+        TaskBindingRepository::with_writer(database.clone(), writer.clone()),
     )));
+    task_binding_service.set_emitter(seed.events.clone());
     let launch_history_service = Arc::new(LaunchHistoryService::new(Arc::new(
         HistoryRepository::new(database.clone()),
     )));
@@ -312,9 +308,9 @@ fn assemble(
             seed.terminal_backend.clone(),
         )),
     ));
-    let workflow = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
-        database.clone(),
-    ))));
+    let workflow = Arc::new(WorkflowService::new(Arc::new(
+        WorkflowRepository::with_writer(database.clone(), writer),
+    )));
     let github_cli = Arc::new(GithubCliService::system());
     let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
     let lease = Arc::new(db.lease_repository());

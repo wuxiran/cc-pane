@@ -134,7 +134,7 @@ async fn cancelled_request_keeps_its_permit_until_the_handler_finishes() {
         "transition waits for the still-running handler"
     );
     assert!(
-        !h.opened.database.query_only().expect("query_only"),
+        h.opened.database.follower_status().unwrap().access == FollowerAccess::ReadWrite,
         "connection stays writable for the in-flight handler"
     );
 
@@ -145,7 +145,7 @@ async fn cancelled_request_keeps_its_permit_until_the_handler_finishes() {
         .expect("join")
         .expect("restricted");
     assert_eq!(status.access, NEWER);
-    assert!(h.opened.database.query_only().expect("query_only"));
+    assert!(h.opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite);
 }
 
 /// MUST-FIX 2：许可在读完请求体之后才取；请求体一直传不完的请求不挡切换。
@@ -161,7 +161,7 @@ async fn slow_request_body_does_not_hold_the_write_permit() {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(transition_within_2s(&h).await, Some(NEWER));
-    assert!(h.opened.database.query_only().expect("query_only"));
+    assert!(h.opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite);
     call.abort();
 }
 
@@ -229,5 +229,5 @@ async fn pending_read_only_rejects_new_writes_immediately() {
         .await
         .expect("transition completes")
         .expect("join");
-    assert!(h.opened.database.query_only().expect("query_only"));
+    assert!(h.opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite);
 }

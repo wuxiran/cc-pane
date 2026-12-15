@@ -110,6 +110,13 @@ pub struct PlanCollaborationQuery {
     pub verbose: Option<bool>,
 }
 
+fn write_error(error: cc_panes_core::utils::AppError) -> (StatusCode, String) {
+    if error.code() == Some("ORCHESTRATOR_HANDOVER") {
+        return (StatusCode::SERVICE_UNAVAILABLE, error.to_string());
+    }
+    service_error(error)
+}
+
 fn service_error(error: impl ToString) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, error.to_string())
 }
@@ -366,14 +373,17 @@ pub async fn sync_spec_tasks(
     Ok(StatusCode::NO_CONTENT)
 }
 
+use cc_panes_core::services::orchestration_write::OrchestrationWrite as Write;
+
 pub async fn create_task_binding(
     State(state): State<AppState>,
     Json(req): Json<CreateTaskBindingRequest>,
 ) -> Result<(StatusCode, Json<TaskBinding>), (StatusCode, String)> {
     let binding = state
         .task_binding_service
-        .create(req)
-        .map_err(service_error)?;
+        .submit_write(Write::Create(req))
+        .await
+        .map_err(write_error)?;
     Ok((StatusCode::CREATED, Json(binding)))
 }
 
@@ -406,9 +416,10 @@ pub async fn update_task_binding(
 ) -> Result<Json<TaskBinding>, (StatusCode, String)> {
     state
         .task_binding_service
-        .update(&id, req)
+        .submit_write(Write::Update(id, req))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn update_task_binding_patch(
@@ -418,9 +429,10 @@ pub async fn update_task_binding_patch(
 ) -> Result<Json<TaskBinding>, (StatusCode, String)> {
     state
         .task_binding_service
-        .update_patch(&id, patch)
+        .submit_write(Write::Patch(id, patch))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn delete_task_binding(
@@ -429,9 +441,10 @@ pub async fn delete_task_binding(
 ) -> Result<Json<bool>, (StatusCode, String)> {
     state
         .task_binding_service
-        .delete(&id)
+        .submit_write(Write::Delete(id))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn delete_task_binding_cascade(
@@ -440,9 +453,10 @@ pub async fn delete_task_binding_cascade(
 ) -> Result<Json<bool>, (StatusCode, String)> {
     state
         .task_binding_service
-        .delete_cascade(&id)
+        .submit_write(Write::DeleteCascade(id))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn query_task_bindings(
@@ -462,9 +476,10 @@ pub async fn register_plan_leader(
 ) -> Result<Json<TaskBinding>, (StatusCode, String)> {
     state
         .task_binding_service
-        .register_plan_leader(req)
+        .submit_write(Write::RegisterLeader(req))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn register_plan_worker(
@@ -473,9 +488,10 @@ pub async fn register_plan_worker(
 ) -> Result<Json<TaskBinding>, (StatusCode, String)> {
     state
         .task_binding_service
-        .register_plan_worker(req)
+        .submit_write(Write::RegisterWorker(req))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn register_plan_child(
@@ -484,9 +500,10 @@ pub async fn register_plan_child(
 ) -> Result<Json<TaskBinding>, (StatusCode, String)> {
     state
         .task_binding_service
-        .register_plan_child(req.inner)
+        .submit_write(Write::RegisterChild(req.inner))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 pub async fn get_plan_collaboration(
@@ -513,7 +530,7 @@ pub async fn reconcile_plan_collaboration(
 ) -> Result<Json<PlanCollaboration>, (StatusCode, String)> {
     state
         .task_binding_service
-        .reconcile_plan_collaboration(
+        .submit_write(Write::Reconcile(
             PlanCollaborationKey {
                 leader_id: query.leader_id,
                 plan_path: query.plan_path,
@@ -521,9 +538,10 @@ pub async fn reconcile_plan_collaboration(
             },
             Vec::new(),
             query.verbose.unwrap_or(false),
-        )
+        ))
+        .await
         .map(Json)
-        .map_err(service_error)
+        .map_err(write_error)
 }
 
 #[cfg(test)]

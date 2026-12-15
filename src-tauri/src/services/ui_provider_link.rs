@@ -84,8 +84,7 @@ pub(crate) fn ui_provider_enabled_with_env(
         != cc_panes_core::models::orchestrator_settings::OrchestratorHostMode::Desktop
 }
 
-/// 本桌面的 hello。**不声明 `workflow_lease_v1`**：租约语义（S1）落地前声明它，
-/// daemon 就会以为可以安全地驱动工作流。
+/// S10：桌面支持受租约约束的唯一写者，宿主可按能力决定是否驱动工作流。
 pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
     UiProviderHello {
         protocol: CONTROL_PROTOCOL_VERSION,
@@ -95,6 +94,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::ORCHESTRATOR_EVENT_V1.to_string(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
+            capabilities::WORKFLOW_LEASE_V1.to_string(),
             capabilities::UI_TOOL_FORWARD_V1.to_string(),
         ],
         orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,

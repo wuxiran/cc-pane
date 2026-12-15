@@ -35,7 +35,7 @@ async fn desktop_migration_makes_web_writable_without_restart() {
     let status = opened.access.refresh().await.expect("restricted");
     assert_eq!(status.access, FollowerAccess::ReadWrite);
     assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
-    assert!(!opened.database.query_only().expect("query_only"));
+    assert!(opened.database.follower_status().unwrap().access == FollowerAccess::ReadWrite);
     assert!(gate().is_some(), "background writers resume");
 }
 
@@ -69,7 +69,7 @@ async fn read_only_transition_waits_for_in_flight_writes() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!refresh.is_finished(), "transition waits for the permit");
     assert!(
-        !opened.database.query_only().expect("query_only"),
+        opened.database.follower_status().unwrap().access == FollowerAccess::ReadWrite,
         "connection stays writable for the in-flight request"
     );
     // 「待只读」已发布：新请求、后台任务立刻看到只读，不排在切换后面。
@@ -93,12 +93,12 @@ async fn read_only_transition_waits_for_in_flight_writes() {
         status.access,
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
-    assert!(opened.database.query_only().expect("query_only"));
+    assert!(opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite);
     assert!(opened.access.begin_write().await.is_err());
 }
 
 /// 切换在等写锁时被取消（重查任务被丢弃）：「待只读」留在缓存里，但连接还可写。
-/// 下一次重查必须按连接的实际状态补上 `query_only`，不能因为缓存已是只读就跳过。
+/// 下一次重查必须按连接的实际状态补上 `follower access`，不能因为缓存已是只读就跳过。
 #[tokio::test]
 async fn abandoned_transition_is_completed_by_the_next_refresh() {
     let fx = DesktopDb::new("abandoned");
@@ -114,7 +114,7 @@ async fn abandoned_transition_is_completed_by_the_next_refresh() {
         access_of(&opened),
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
-    assert!(!opened.database.query_only().expect("query_only"));
+    assert!(opened.database.follower_status().unwrap().access == FollowerAccess::ReadWrite);
     // 写请求的当场重查不等在途写请求：拿不到写锁就按「待只读」立刻拒绝。
     let rejected = tokio::time::timeout(Duration::from_secs(1), opened.access.begin_write())
         .await
@@ -131,8 +131,8 @@ async fn abandoned_transition_is_completed_by_the_next_refresh() {
         FollowerAccess::ReadOnly(ReadOnlyReason::SchemaNewer)
     );
     assert!(
-        opened.database.query_only().expect("query_only"),
-        "query_only applied"
+        opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite,
+        "follower access applied"
     );
 }
 
@@ -206,13 +206,13 @@ async fn background_permit_holds_off_the_read_only_switch() {
         !refresh.is_finished(),
         "switch waits for the background write"
     );
-    assert!(!opened.database.query_only().expect("query_only"));
+    assert!(opened.database.follower_status().unwrap().access == FollowerAccess::ReadWrite);
     drop(permit);
     tokio::time::timeout(Duration::from_secs(5), refresh)
         .await
         .expect("switch completes")
         .expect("join");
-    assert!(opened.database.query_only().expect("query_only"));
+    assert!(opened.database.follower_status().unwrap().access != FollowerAccess::ReadWrite);
 }
 
 #[tokio::test]
@@ -241,7 +241,7 @@ async fn unrestricted_access_never_gates() {
 }
 
 #[test]
-fn companion_access_refuses_a_follower_database() {
+fn companion_access_refuses_a_broader_follower_window() {
     let fx = DesktopDb::new("not-follower");
     let follower = cc_panes_core::repository::Database::open_follower_with(
         &fx.path,

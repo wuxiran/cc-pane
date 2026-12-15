@@ -18,6 +18,7 @@
 
 pub mod db;
 pub mod election;
+pub(crate) mod exit_writer;
 mod forwarding;
 pub mod gate;
 pub mod host_ports;

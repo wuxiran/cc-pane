@@ -2,6 +2,9 @@
 //! 以及 REST 统一错误体 `ApiError`。
 use super::*;
 
+#[path = "host_write.rs"]
+mod host_write;
+
 /// API 错误响应
 #[derive(Debug, Serialize)]
 pub struct ApiError {
@@ -63,6 +66,10 @@ pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
     // M2: MCP 路由通过 auth middleware 校验 Bearer token
     let mut router = Router::new()
         .route("/api/launch-task", post(handle_launch_task))
+        .route(
+            "/api/internal/orchestration-write",
+            post(host_write::handle),
+        )
         .route(
             super::dispatch_retry::RETRY_PATH,
             post(dispatch_retry::handle_retry),

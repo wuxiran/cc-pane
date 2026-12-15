@@ -4,11 +4,12 @@
 //! events to the WebView and keeps an explicitly attached TaskBinding durable
 //! while a background task runs.
 
-use crate::models::task_binding::{TaskBindingStatus, UpdateTaskBindingRequest};
+use crate::models::task_binding::{TaskBinding, TaskBindingStatus, UpdateTaskBindingRequest};
 use crate::services::{
     PiRpcEvent, PiRpcService, PiRpcSessionPhase, PiRpcSessionSnapshot, TaskBindingService,
 };
 use crate::utils::{AppError, AppResult};
+use cc_panes_core::services::orchestration_write::OrchestrationWrite as Write;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
@@ -45,7 +46,11 @@ impl PiRpcEventBridge {
     }
 
     /// Attach a pre-existing Pi TaskBinding to a newly created RPC process.
-    pub fn attach_task_binding(&self, binding_id: &str, rpc_session_id: &str) -> AppResult<()> {
+    pub async fn attach_task_binding(
+        &self,
+        binding_id: &str,
+        rpc_session_id: &str,
+    ) -> AppResult<()> {
         let binding_id = binding_id.trim();
         if binding_id.is_empty() {
             return Err(AppError::coded(
@@ -78,17 +83,19 @@ impl PiRpcEventBridge {
             Value::String(rpc_session_id.to_string()),
         );
 
-        self.task_binding_service.update(
-            binding_id,
-            UpdateTaskBindingRequest {
-                session_id: Some(rpc_session_id.to_string()),
-                status: Some(TaskBindingStatus::Running),
-                progress: Some(0),
-                completion_summary: Some("Pi RPC session started".to_string()),
-                metadata: Some(metadata),
-                ..Default::default()
-            },
-        )?;
+        self.task_binding_service
+            .submit_write::<TaskBinding>(Write::Update(
+                binding_id.to_string(),
+                UpdateTaskBindingRequest {
+                    session_id: Some(rpc_session_id.to_string()),
+                    status: Some(TaskBindingStatus::Running),
+                    progress: Some(0),
+                    completion_summary: Some("Pi RPC session started".to_string()),
+                    metadata: Some(metadata),
+                    ..Default::default()
+                },
+            ))
+            .await?;
         Ok(())
     }
 
@@ -127,7 +134,9 @@ impl PiRpcEventBridge {
                                 task_binding_id.as_deref(),
                                 &mut latest_outcome,
                                 event,
-                            ) {
+                            )
+                            .await
+                            {
                                 return;
                             }
                         }
@@ -148,7 +157,8 @@ impl PiRpcEventBridge {
                         task_binding_id.as_deref(),
                         &mut latest_outcome,
                         event,
-                    );
+                    )
+                    .await;
                 }
                 return;
             }
@@ -162,7 +172,9 @@ impl PiRpcEventBridge {
                             task_binding_id.as_deref(),
                             &mut latest_outcome,
                             event,
-                        ) {
+                        )
+                        .await
+                        {
                             return;
                         }
                     }
@@ -177,7 +189,7 @@ impl PiRpcEventBridge {
     }
 }
 
-fn process_rpc_event(
+async fn process_rpc_event(
     app_handle: &AppHandle,
     task_binding_service: &TaskBindingService,
     task_binding_id: Option<&str>,
@@ -187,16 +199,16 @@ fn process_rpc_event(
     let event_type = event.payload.get("type").and_then(Value::as_str);
     match event_type {
         Some("agent_start") => {
-            update_running(task_binding_service, task_binding_id);
+            update_running(task_binding_service, task_binding_id).await;
         }
         Some("agent_end") => {
             *latest_outcome = task_outcome_from_agent_end(&event.payload);
         }
         Some("agent_settled") => {
-            update_settled(task_binding_service, task_binding_id, latest_outcome.take());
+            update_settled(task_binding_service, task_binding_id, latest_outcome.take()).await;
         }
         Some(PI_RPC_SESSION_FINISHED_EVENT) => {
-            record_process_exit(task_binding_service, task_binding_id, &event.payload);
+            record_process_exit(task_binding_service, task_binding_id, &event.payload).await;
         }
         _ => {}
     }
@@ -244,24 +256,27 @@ fn emit_rpc_event(app_handle: &AppHandle, event: &PiRpcEvent) {
     }
 }
 
-fn update_running(service: &TaskBindingService, binding_id: Option<&str>) {
+async fn update_running(service: &TaskBindingService, binding_id: Option<&str>) {
     let Some(binding_id) = binding_id else {
         return;
     };
-    if let Err(error) = service.update(
-        binding_id,
-        UpdateTaskBindingRequest {
-            status: Some(TaskBindingStatus::Running),
-            progress: Some(0),
-            completion_summary: Some("Pi agent is running".to_string()),
-            ..Default::default()
-        },
-    ) {
+    if let Err(error) = service
+        .submit_write::<TaskBinding>(Write::Update(
+            binding_id.to_string(),
+            UpdateTaskBindingRequest {
+                status: Some(TaskBindingStatus::Running),
+                progress: Some(0),
+                completion_summary: Some("Pi agent is running".to_string()),
+                ..Default::default()
+            },
+        ))
+        .await
+    {
         warn!(binding_id, error = %error, "Pi RPC could not mark TaskBinding running");
     }
 }
 
-fn update_settled(
+async fn update_settled(
     service: &TaskBindingService,
     binding_id: Option<&str>,
     outcome: Option<PiRpcTaskOutcome>,
@@ -270,20 +285,27 @@ fn update_settled(
         return;
     };
     let outcome = outcome.unwrap_or_else(PiRpcTaskOutcome::completed_without_message);
-    if let Err(error) = service.update(
-        binding_id,
-        UpdateTaskBindingRequest {
-            status: Some(outcome.status.clone()),
-            progress: Some(if outcome.is_completed() { 100 } else { 0 }),
-            completion_summary: Some(outcome.summary),
-            ..Default::default()
-        },
-    ) {
+    if let Err(error) = service
+        .submit_write::<TaskBinding>(Write::Update(
+            binding_id.to_string(),
+            UpdateTaskBindingRequest {
+                status: Some(outcome.status.clone()),
+                progress: Some(if outcome.is_completed() { 100 } else { 0 }),
+                completion_summary: Some(outcome.summary),
+                ..Default::default()
+            },
+        ))
+        .await
+    {
         warn!(binding_id, error = %error, "Pi RPC could not persist TaskBinding result");
     }
 }
 
-fn record_process_exit(service: &TaskBindingService, binding_id: Option<&str>, payload: &Value) {
+async fn record_process_exit(
+    service: &TaskBindingService,
+    binding_id: Option<&str>,
+    payload: &Value,
+) {
     let Some(binding_id) = binding_id else {
         return;
     };
@@ -306,7 +328,13 @@ fn record_process_exit(service: &TaskBindingService, binding_id: Option<&str>, p
     else {
         return;
     };
-    if let Err(error) = service.record_terminal_exit(rpc_session_id, exit_code) {
+    if let Err(error) = service
+        .submit_write::<Option<TaskBinding>>(Write::RecordExit(
+            rpc_session_id.to_string(),
+            exit_code,
+        ))
+        .await
+    {
         warn!(binding_id, rpc_session_id, exit_code, error = %error, "Pi RPC could not persist process exit");
     }
 }
