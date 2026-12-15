@@ -11,6 +11,9 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+#[path = "runner_stop.rs"]
+mod stop;
+
 /// Runner Registry 业务编排：profile CRUD + 启动预演 + 端口快照刷新 + 进程清理
 pub struct RunnerService {
     repo: Arc<RunnerRepository>,
@@ -210,7 +213,7 @@ impl RunnerService {
             exited_at: None,
             exit_code: None,
             status: RunnerInstanceStatus::Running,
-            metadata: None,
+            metadata: stop::registration_identity(root_pid),
         };
         self.repo.record_instance_start(&instance)?;
         if let Some(pid) = profile_id {
@@ -248,25 +251,6 @@ impl RunnerService {
         Ok(true)
     }
 
-    /// 杀掉 instance 的根进程树（委托 ProcessMonitorService）
-    ///
-    /// 进程不能「先记录后杀」：先杀、再记录。记录失败时返回错误（进程已死、库里仍是运行中），
-    /// 不报成功。把这种记录对账成已退出留给 S10（docs/123「留给 S10」）。
-    pub fn kill_instance(&self, instance_id: &str) -> Result<bool, String> {
-        let inst = self
-            .repo
-            .get_instance(instance_id)?
-            .ok_or_else(|| format!("RunnerInstance not found: {}", instance_id))?;
-        let killed = self
-            .process_monitor
-            .kill_process(inst.root_pid)
-            .map_err(|e| e.to_string())?;
-        if killed {
-            self.mark_instance_exited(instance_id, None, RunnerInstanceStatus::Exited)?;
-        }
-        Ok(killed)
-    }
-
     pub fn list_active_instances(
         &self,
         project_path: Option<&str>,
@@ -296,6 +280,10 @@ impl RunnerService {
             .ok_or_else(|| format!("RunnerInstance not found: {}", instance_id))?;
         if inst.status != RunnerInstanceStatus::Running {
             return Ok(Vec::new());
+        }
+
+        if let Some(pids) = stop::pending_pids(&inst)? {
+            return self.reconcile_stop(&inst, &pids);
         }
 
         let pids = self.descendant_pids_including_root(inst.root_pid);
@@ -380,7 +368,7 @@ impl RunnerService {
         let mut sys = self.sys.lock();
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
-            false,
+            true,
             ProcessRefreshKind::nothing(),
         );
 
@@ -759,7 +747,7 @@ mod tests {
         drop(listener);
     }
 
-    /// 杀掉之后记录失败：返回错误，不报成功（docs/123「留给 S10」）。
+    /// 记录失败必须在发送信号之前返回，进程仍然存活。
     #[cfg(unix)]
     #[test]
     fn kill_whose_exit_record_fails_returns_the_error() {
@@ -792,6 +780,7 @@ mod tests {
             )
             .expect("trigger");
         let result = svc.kill_instance(&inst.id);
+        assert!(child.try_wait().unwrap().is_none());
         let _ = child.kill();
         let _ = child.wait();
         let error = result.expect_err("a failed exit record must not report success");
