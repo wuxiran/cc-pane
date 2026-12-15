@@ -208,6 +208,10 @@ async fn bridge_disabled_heavy_job_contract_when_the_desktop_is_absent() {
     let list = request(port, "GET", "/api/heavy-jobs", &auth, None).await;
     assert_eq!(list.status, 200);
     assert_eq!(list.json()["enabled"], false);
+    // The desktop uses axum get(handle_list), which also supports HEAD.
+    let head = request(port, "HEAD", "/api/heavy-jobs", &auth, None).await;
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty());
     for (path, args, result) in [
         (
             "acquire",
