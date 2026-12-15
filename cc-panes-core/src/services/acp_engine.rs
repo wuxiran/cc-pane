@@ -108,6 +108,8 @@ pub fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
 // 引擎清单原则：只收 CC-Panes 用户环境里真实出现过的 CLI（适配器体系同款），
 // 不搞启动表数量竞赛（docs/55 H6）。原生 ACP 的解析本地二进制即可用；
 // 桥接型（npx 包）pin 版本防远端发布改协议。
+pub(crate) const CLAUDE_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.70.0";
+
 const ACP_ENGINES: &[AcpEngineSpec] = &[
     AcpEngineSpec {
         // 引擎列表里唯一的「Codex」：原生 App Server 优先，起不来自动改走下面的
@@ -123,7 +125,7 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         id: "claude",
         label: "Claude Code",
         executable: "npx",
-        args: &["-y", "@agentclientprotocol/claude-agent-acp@0.70.0"],
+        args: &["-y", CLAUDE_ACP_PACKAGE],
         requirement: "npm (npx) + logged-in Claude Code",
         env: &[],
     },
