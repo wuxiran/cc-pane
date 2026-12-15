@@ -505,7 +505,13 @@ async fn workflow_approvals_require_a_live_device_and_current_local_grant() {
         "approval-tokens",
     )));
     state.web_auth = Arc::new(WebAuthStore::with_device_tokens(tokens.clone(), false));
-    let (record, token) = tokens.create("paired").unwrap();
+    let (_, manual) = tokens.create("manual").unwrap();
+    let (code, _) = tokens.create_pairing_code().unwrap();
+    let cc_panes_core::services::PairingOutcome::Paired { record, token } =
+        tokens.redeem_pairing_code(&code, "paired").unwrap()
+    else {
+        panic!("fixture not paired");
+    };
     super::enable_auth(&state);
     let app = super::super::build_router(state.clone());
     let cookie = super::login_cookie(app.clone()).await;
@@ -545,6 +551,10 @@ async fn workflow_approvals_require_a_live_device_and_current_local_grant() {
         assert_eq!(
             call(post, None).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(post, Some(&manual)).await.unwrap().status(),
+            StatusCode::FORBIDDEN
         );
         // Isolated fixture has no orchestrator.
         assert_eq!(

@@ -823,7 +823,7 @@
       "alreadyApproved": "This stage was already approved.",
       "disabled": "Remote approval is disabled on the other device.",
       "unsupported": "The other device does not support remote approvals.",
-      "forbidden": "Approval access denied. Check pairing and device access settings.",
+      "forbidden": "Approval access denied. Pair again with a pairing code if using a legacy or manually issued token.",
       "stale": "The stage changed or the approval expired. Refresh and review it again.",
       "offline": "Could not load approvals. Check the connection and refresh.",
       "unavailable": "The workflow service is temporarily unavailable. Refresh later to check the status.",

@@ -121,7 +121,7 @@ describe("paired workflow approvals", () => {
   });
 
   it.each([
-    ["APPROVAL_STALE", "stale"], ["DEVICE_APPROVAL_UNAVAILABLE", "uncertain"],
+    ["APPROVAL_STALE", "stale"], ["DEVICE_APPROVAL_UNAVAILABLE", "uncertain"], ["HOST_UNAVAILABLE", "uncertain"],
     ["DEVICE_TOKEN_REQUIRED", "forbidden"], ["ORCHESTRATOR_HANDOVER", "unavailable"],
   ] as const)("discards a failed ticket and does not retry the write on refresh (%s)", async (code, key) => {
     const user = await review();

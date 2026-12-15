@@ -20,7 +20,7 @@ function approvalError(error: unknown, submitting: boolean) {
     case "DEVICE_APPROVAL_UNSUPPORTED": return "unsupported";
     case "DEVICE_TOKEN_REQUIRED":
     case "DEVICE_APPROVAL_FORBIDDEN": return "forbidden";
-    case "HOST_UNAVAILABLE":
+    case "HOST_UNAVAILABLE": return submitting ? "uncertain" : "unavailable";
     case "ORCHESTRATOR_HANDOVER": return "unavailable";
     default: return submitting ? "uncertain" : "offline";
   }

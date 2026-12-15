@@ -115,6 +115,7 @@ if (scope === "--paired-only") {
     "remote_approval_is_exact_idempotent_and_never_targets_the_next_gate",
     "remote_approval_requires_fresh_sql_lease_even_if_enforcement_is_off",
     "workflow_approver_does_not_reuse_cached_identity_after_replacement",
+    "only_pairing_redemption_can_issue_an_approval_identity",
     "revoked_owner_cannot_resume_or_modify_its_successor",
     "disabled_discovery_does_not_touch_identity_or_announce_ownership",
     "same_listener_keeps_registration_and_device_revocation_withdraws_it",

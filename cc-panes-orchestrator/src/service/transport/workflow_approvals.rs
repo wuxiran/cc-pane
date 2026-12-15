@@ -175,6 +175,14 @@ async fn handle(state: AppState, headers: HeaderMap, payload: Option<Bytes>) -> 
             let Ok(pending) = service.pending_approvals() else {
                 return unavailable();
             };
+            // A writer can have delayed the list past a device revocation,
+            // bridge rotation or shutdown of the remote approval control.
+            if !state.settings_service.remote_approval_enabled()
+                || state.bridge_token.current() != bridge
+                || paired_device(&state, &headers, &bridge, None).as_ref() != Some(&device)
+            {
+                return error(StatusCode::FORBIDDEN, "DEVICE_APPROVAL_FORBIDDEN");
+            }
             let expires = Utc::now().timestamp_millis() + LIFETIME_MS;
             let approvals: Vec<_> = pending
                 .into_iter()
@@ -229,6 +237,7 @@ mod tests {
     #[test]
     fn ticket_binds_device_term_expiry_stage_and_version() {
         let device = DeviceTokenRecord {
+            paired: true,
             id: "a".into(),
             name: "shared".into(),
             hint: String::new(),

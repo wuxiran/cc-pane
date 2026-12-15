@@ -44,6 +44,9 @@ async fn forward(
     }) else {
         return error(StatusCode::UNAUTHORIZED, "DEVICE_TOKEN_REQUIRED");
     };
+    if !record.paired {
+        return error(StatusCode::FORBIDDEN, "DEVICE_PAIRING_REQUIRED");
+    }
     if !state.settings_service.remote_approval_enabled() {
         return error(StatusCode::FORBIDDEN, "REMOTE_APPROVAL_DISABLED");
     }
