@@ -342,7 +342,7 @@ pub fn migrate_data_dir(
         Some(target_dir)
     };
     settings_service
-        .update_settings(current_settings)
+        .update_preserving_background(current_settings)
         .map_err(|e| format!("Failed to update config: {}", e))?;
 
     Ok(())

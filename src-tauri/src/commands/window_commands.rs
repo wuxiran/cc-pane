@@ -242,7 +242,7 @@ pub fn save_layout_switcher_state(
     app_settings.layout_switcher.window_x = x;
     app_settings.layout_switcher.window_y = y;
     app_settings.layout_switcher.pinned = pinned;
-    settings_service.update_settings(app_settings)?;
+    settings_service.update_preserving_background(app_settings)?;
     Ok(())
 }
 
