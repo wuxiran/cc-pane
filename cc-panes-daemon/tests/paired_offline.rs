@@ -330,10 +330,18 @@ async fn desktop(client: &TerminalDaemonClient) -> Desktop {
         ws.send(Message::Text(hello.to_json().into()))
             .await
             .unwrap();
-        assert!(matches!(
-            frame(&mut ws).await,
-            ControlDownlink::UiProviderWelcome(_)
-        ));
+        // Broadcasts and directed replies use separate queues. Host changes
+        // can arrive first, but no directed call or digest may precede welcome.
+        loop {
+            match frame(&mut ws).await {
+                ControlDownlink::UiProviderWelcome(welcome) => {
+                    assert!(welcome.accepted && welcome.primary);
+                    break;
+                }
+                ControlDownlink::OrchestratorEvent(event) if event.event != HOST_NOTICE => {}
+                _ => panic!("received a directed message before provider welcome"),
+            }
+        }
         assert_eq!(client.status().unwrap().desktop_client_count, Some(1));
         ws
     })
