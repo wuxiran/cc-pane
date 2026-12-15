@@ -183,6 +183,7 @@ fn state_file_names_are_sanitized_and_round_trip() {
                 update_id: 41,
                 text: "hi".into(),
             }],
+            unfinished: None,
         },
     );
     let loaded = load_state(&path);
@@ -403,7 +404,7 @@ async fn serve(bodies: Vec<&'static str>) -> (String, Arc<std::sync::Mutex<Vec<S
 
 fn api(base: String) -> TelegramApi {
     TelegramApi {
-        client: reqwest::Client::new(),
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
         base,
         token: "T".into(),
     }
@@ -496,4 +497,125 @@ fn reconnect_preserves_poller_lock_until_last_owner_exits() {
     assert!(acquire_poller_lock(dir.path()).is_none());
     drop(watcher);
     assert!(acquire_poller_lock(dir.path()).is_some());
+}
+
+fn started_turn(path: &std::path::Path) -> ChannelState {
+    let message = PendingMessage {
+        update_id: 10,
+        text: "private prompt".into(),
+    };
+    let mut state = ChannelState {
+        offset: Some(11),
+        pending: vec![message.clone()],
+        ..Default::default()
+    };
+    assert!(save_state(path, &state));
+    assert!(state.start_turn(path, &message, 42));
+    let raw = std::fs::read_to_string(path).unwrap();
+    assert!(!raw.contains("private prompt"));
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(stored["unfinished"], json!({"updateId":10,"chatId":42}));
+    assert!(load_state(path).pending.is_empty());
+    state
+}
+
+#[tokio::test]
+async fn interrupted_reply_recovers_once_without_replaying_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_path(dir.path(), "c");
+    let state = Mutex::new(started_turn(&path));
+    // 模拟交接：请求已发出但 Telegram 还没返回时中止 worker。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let blocked = api(format!("http://{}", listener.local_addr().unwrap()));
+    tokio::select! {
+        result = finish_turn(&blocked, 42, &state, &path, Some("private reply")) => {
+            panic!("unexpected completion: {result}");
+        }
+        connected = tokio::time::timeout(Duration::from_secs(5), listener.accept()) => {
+            let _ = connected.unwrap().unwrap();
+        }
+    }
+    let mut restarted = load_state(&path);
+    assert!(restarted.unfinished.is_some());
+    assert!(!begin_update(
+        &mut restarted,
+        &path,
+        &json!({"update_id":10})
+    ));
+    let (base, seen) = serve(vec![r#"{"ok":true,"result":{"message_id":1}}"#]).await;
+    let api = api(base);
+    assert!(finish_turn(&api, 42, &Mutex::new(restarted), &path, None).await);
+    assert!(load_state(&path).unfinished.is_none());
+    assert!(finish_turn(&api, 42, &Mutex::new(load_state(&path)), &path, None).await);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].contains("上一回合的结果不确定"));
+    assert!(seen[0].contains("不会自动重试"));
+    assert!(!seen[0].contains("private"));
+}
+
+#[tokio::test]
+async fn failed_reply_preserves_marker_and_success_keeps_later_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_path(dir.path(), "c");
+    let mut state = started_turn(&path);
+    let queued = PendingMessage {
+        update_id: 11,
+        text: "later".into(),
+    };
+    state.advance(11);
+    state.pending.push(queued.clone());
+    assert!(!state.start_turn(&path, &queued, 42));
+    assert!(save_state(&path, &state));
+    let state = Mutex::new(state);
+    let (base, seen) = serve(vec![
+        r#"{"ok":false,"description":"temporarily unavailable"}"#,
+        r#"{"ok":true,"result":{"message_id":2}}"#,
+    ])
+    .await;
+    let api = api(base);
+    assert!(!finish_turn(&api, 42, &state, &path, Some("answer")).await);
+    assert!(load_state(&path).unfinished.is_some());
+    assert!(finish_turn(&api, 42, &state, &path, None).await);
+    let saved = load_state(&path);
+    assert_eq!(saved.offset, Some(12));
+    assert_eq!(saved.pending, vec![queued]);
+    assert!(saved.unfinished.is_none());
+    let requests = seen.lock().unwrap();
+    assert!(requests[0].contains("answer"));
+    assert!(!requests[1].contains("answer"));
+    assert!(requests[1].contains("结果不确定"));
+}
+
+#[tokio::test]
+async fn delivered_reply_and_reconfigured_chat_do_not_recover_to_another_recipient() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_path(dir.path(), "c");
+    let (base, seen) = serve(vec![r#"{"ok":true,"result":{"message_id":1}}"#]).await;
+    let api = api(base);
+    let state = Mutex::new(started_turn(&path));
+    assert!(finish_turn(&api, 42, &state, &path, Some("answer")).await);
+    assert!(load_state(&path).unfinished.is_none());
+    assert!(finish_turn(&api, 42, &Mutex::new(load_state(&path)), &path, None).await);
+    let changed = Mutex::new(started_turn(&path));
+    assert!(finish_turn(&api, 123, &changed, &path, None).await);
+    assert!(load_state(&path).unfinished.is_none());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn legacy_pending_state_survives_failed_marker_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_path(dir.path(), "c");
+    std::fs::write(
+        &path,
+        r#"{"offset":11,"pending":[{"updateId":10,"text":"legacy"}]}"#,
+    )
+    .unwrap();
+    let mut state = load_state(&path);
+    assert!(state.unfinished.is_none());
+    let message = state.pending[0].clone();
+    assert!(!state.start_turn(dir.path(), &message, 42));
+    assert_eq!(state.pending, vec![message]);
+    assert!(state.unfinished.is_none());
 }

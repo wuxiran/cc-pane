@@ -3,7 +3,8 @@
 //! 语义是「至多一次」：每条 update 在处理**之前**就把 offset 推进并落盘，
 //! 中途退出不会重放（不会重复执行 prompt、重复开新话题）。已排队还没交给
 //! Bot 的消息记在 `pending` 里；下次启动不再执行（可能已经过时），只告诉
-//! 用户哪几条被丢下了。
+//! 用户哪几条被丢下了。交给 Bot 时，消息正文换成单个未完成标记；
+//! 未确认送达最终回复就退出的回合，恢复时只报告结果不确定。
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,14 @@ pub(super) struct PendingMessage {
     pub(super) text: String,
 }
 
+/// 同一渠道只有一个串行 worker。不要在标记中存 prompt、回复或审批内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UnfinishedTurn {
+    pub(super) update_id: i64,
+    pub(super) chat_id: i64,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ChannelState {
@@ -25,9 +34,34 @@ pub(super) struct ChannelState {
     pub(super) current_bot_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) pending: Vec<PendingMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) unfinished: Option<UnfinishedTurn>,
 }
 
 impl ChannelState {
+    /// 先原子出账并记下回合，再允许调用 Bot。落盘失败不提交。
+    pub(super) fn start_turn(
+        &mut self,
+        path: &Path,
+        message: &PendingMessage,
+        chat_id: i64,
+    ) -> bool {
+        if self.unfinished.is_some() || !self.pending.contains(message) {
+            return false;
+        }
+        let mut next = self.clone();
+        next.pending.retain(|item| item != message);
+        next.unfinished = Some(UnfinishedTurn {
+            update_id: message.update_id,
+            chat_id,
+        });
+        if !save_state(path, &next) {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
     /// 推进 offset（只进不退）。
     pub(super) fn advance(&mut self, update_id: i64) {
         self.offset = Some(self.offset.unwrap_or(0).max(update_id + 1));
@@ -56,17 +90,11 @@ pub(super) fn load_state(path: &Path) -> ChannelState {
 }
 
 /// 先写临时文件再改名，崩溃时不会留下半截 JSON（那会让 offset 丢失、重放积压）。
-pub(super) fn save_state(path: &Path, state: &ChannelState) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let Ok(raw) = serde_json::to_string(state) else {
-        return;
+pub(super) fn save_state(path: &Path, state: &ChannelState) -> bool {
+    let Ok(raw) = serde_json::to_vec(state) else {
+        return false;
     };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, raw).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    crate::utils::atomic_file::write_atomic(path, raw).is_ok()
 }
 
 /// 启动时告诉用户上次没来得及处理的消息（不执行）。

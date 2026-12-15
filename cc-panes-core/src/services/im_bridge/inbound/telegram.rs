@@ -58,16 +58,17 @@ impl TelegramApi {
         Ok(result.as_array().cloned().unwrap_or_default())
     }
 
-    pub(super) async fn send_text(&self, chat_id: i64, text: &str) {
+    pub(super) async fn send_text(&self, chat_id: i64, text: &str) -> bool {
         for part in split_message(text, MESSAGE_LIMIT) {
             if let Err(error) = self
                 .call("sendMessage", json!({"chat_id": chat_id, "text": part}))
                 .await
             {
                 warn!(error = %error, "im inbound: sendMessage failed");
-                return;
+                return false;
             }
         }
+        true
     }
 
     /// 发带按钮的消息，返回 message_id（撤按钮用）。

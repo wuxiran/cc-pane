@@ -361,7 +361,42 @@ fn begin_update(state: &mut ChannelState, path: &std::path::Path, update: &Value
     true
 }
 
+/// 恢复只发不确定提示；上次 Bot 调用可能已经生效，绝不重新提交。
+/// 发送时不持状态锁，回写时保留 poller 并发收到的新消息和 offset。
+async fn finish_turn(
+    api: &TelegramApi,
+    chat: i64,
+    state: &Mutex<ChannelState>,
+    path: &std::path::Path,
+    reply: Option<&str>,
+) -> bool {
+    let Some(turn) = state.lock().await.unfinished else {
+        return true;
+    };
+    let text = reply.unwrap_or(
+        "CC-Panes 上一回合的结果不确定，操作可能已经执行。不会自动重试，请先查看 Bot 会话，避免重复执行。",
+    );
+    // 配置已换到另一个 chat 时不要把原会话的消息发过去。
+    if turn.chat_id == chat && !api.send_text(chat, text).await {
+        return false;
+    }
+    let mut current = state.lock().await;
+    if current.unfinished != Some(turn) {
+        return false;
+    }
+    current.unfinished = None;
+    if !save_state(path, &current) {
+        current.unfinished = Some(turn);
+        return false;
+    }
+    true
+}
+
 async fn run_poller(ctx: Arc<Context>) {
+    if !finish_turn(&ctx.api, ctx.chat, &ctx.state, &ctx.state_path, None).await {
+        // 保留标记，等待监督循环重启，避免后续回合覆盖它。
+        return;
+    }
     skip_backlog(&ctx.api, &ctx.state, &ctx.state_path).await;
     let dropped = std::mem::take(&mut ctx.state.lock().await.pending);
     if let Some(notice) = dropped_notice(&dropped) {
@@ -592,15 +627,23 @@ async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
             // End the poller too, so a rapid role reversal creates a new worker.
             return;
         }
-        // 交给 Bot 之前出账（至多一次）：中途退出不会在重启后再执行一遍。
-        ctx.update_state(|state| state.pending.retain(|item| item != &message))
-            .await;
         let Some(bot) = ctx.current_bot().await else {
+            ctx.update_state(|state| state.pending.retain(|item| item != &message))
+                .await;
             ctx.send("还没有 Bot。先在 CC-Panes 桌面端「联系人」里新建一个。")
                 .await;
             continue;
         };
         ctx.api.typing(ctx.chat).await;
+        if !ctx
+            .state
+            .lock()
+            .await
+            .start_turn(&ctx.state_path, &message, ctx.chat)
+        {
+            warn!(channel = %ctx.channel.id, "im inbound: could not persist turn, skipped submission");
+            return;
+        }
         let prompt_id = uuid::Uuid::new_v4().to_string();
         let chat_id = bot_chat_id(&bot.id);
         // 先订阅再提交：watcher 只从本条消息的 external_prompt 之后开始转发。
@@ -639,7 +682,17 @@ async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
         } else {
             reply
         };
-        ctx.send(&reply).await;
+        if !finish_turn(
+            &ctx.api,
+            ctx.chat,
+            &ctx.state,
+            &ctx.state_path,
+            Some(&reply),
+        )
+        .await
+        {
+            return;
+        }
     }
 }
 
