@@ -1,14 +1,11 @@
-// 把设备上的会话开成本机窗格里的标签（docs/111-multi-device.md 阶段 3）。
-//
-// 后端先把会话 id 登记到远程路由，前端再用 adoptSession 建一个"待重连"的标签：
-// 它走的是重连本机既有会话的同一条恢复路径（recovery snapshot + 事件桥），
-// 写入 / 调整大小 / 关闭都由后端按会话 id 透明转发到对端。
+// 设备会话只能通过对端的创建或普通接管确认，不能交给本机的启动路径。
 import { remoteProjectName } from "./devicesModel";
 import { focusTab } from "@/hooks/useFocusTab";
-import { collectTerminalLeaves } from "@/lib/paneTree";
+import { collectPanels, collectTerminalLeaves } from "@/lib/paneTree";
+import { eachLayoutTree } from "@/stores/paneLayoutHelpers";
+import type { TerminalPaneLeaf } from "@/types";
 import { asTabId } from "@/types/ids";
 import { attachDeviceSession, createDeviceSession } from "@/services/deviceService";
-import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import type { DeviceSummary } from "@/types/device";
@@ -19,18 +16,80 @@ export interface RemoteSessionMeta {
   cliTool?: string | null;
 }
 
-function openTab(device: DeviceSummary, sessionId: string, meta: RemoteSessionMeta): string | null {
-  // 恢复路径据此判断"会话活着、直接接上"，而不是走新建（新建会把对端路径当成本机路径）。
-  useTerminalStatusStore.getState().markSessionLive(sessionId);
-  const tabId = usePanesStore.getState().adoptSession(sessionId, {
-    projectPath: meta.projectPath,
-    projectId: `device:${device.id}:${meta.projectPath}`,
-    cliTool: meta.cliTool ?? undefined,
-    customTitle: `${device.name} · ${remoteProjectName(meta.projectPath, meta.projectName)}`,
+interface DeviceTarget {
+  paneId: string;
+  tabId: string;
+  leaf: TerminalPaneLeaf;
+}
+
+// Rehydration moves sessionId to savedSessionId. Search the working copy and
+// inactive layouts, matching the device as well as the PTY.
+function findTarget(deviceId: string, sessionId: string): DeviceTarget | null {
+  let target: DeviceTarget | null = null;
+  eachLayoutTree(usePanesStore.getState(), (_, tree) => {
+    if (target) return;
+    for (const pane of collectPanels(tree)) {
+      for (const tab of pane.tabs) {
+        if (tab.contentType !== "terminal" || !tab.projectId?.startsWith(`device:${deviceId}:`)) continue;
+        const leaf = collectTerminalLeaves(tab.terminalRootPane).find(
+          (item) => (item.sessionId ?? item.savedSessionId) === sessionId,
+        );
+        if (leaf) {
+          target = { paneId: pane.id, tabId: tab.id, leaf };
+          return;
+        }
+      }
+    }
   });
-  const activity = useActivityBarStore.getState();
-  if (activity.appViewMode !== "panes") activity.setAppViewMode("panes");
-  return tabId;
+  return target;
+}
+
+const attaching = new Map<string, Promise<void>>();
+
+function requestAttachment(deviceId: string, sessionId: string): Promise<void> {
+  const key = JSON.stringify([deviceId, sessionId]);
+  const pending = attaching.get(key);
+  if (pending) return pending;
+  const request = attachDeviceSession(deviceId, sessionId).finally(() => attaching.delete(key));
+  attaching.set(key, request);
+  return request;
+}
+
+function bindConfirmed(target: DeviceTarget, sessionId: string) {
+  const { paneId, tabId, leaf } = target;
+  const store = usePanesStore.getState();
+  useTerminalStatusStore.getState().markSessionLive(sessionId);
+  // A live prop sends TerminalView straight to recovery. The local daemon's
+  // startup snapshot and OS-specific path checks cannot validate a remote PTY.
+  if (!leaf.sessionId) store.updateTabSession(paneId, tabId, sessionId, leaf.id);
+  if (leaf.disconnected) store.setTabDisconnected(paneId, tabId, false, leaf.id);
+  store.clearRestoring(paneId, tabId, leaf.id);
+}
+
+export async function reconnectSavedDeviceSession(
+  deviceId: string, sessionId: string, tabId: string, leafId: string,
+): Promise<void> {
+  await requestAttachment(deviceId, sessionId);
+  const target = findTarget(deviceId, sessionId);
+  if (target?.tabId === tabId && target.leaf.id === leafId) bindConfirmed(target, sessionId);
+}
+
+function openTab(device: DeviceSummary, sessionId: string, meta: RemoteSessionMeta): string | null {
+  // Another click or a window restore may have inserted the tab while awaiting IPC.
+  let target = findTarget(device.id, sessionId);
+  if (!target) {
+    usePanesStore.getState().adoptSession(sessionId, {
+      projectPath: meta.projectPath,
+      projectId: `device:${device.id}:${meta.projectPath}`,
+      cliTool: meta.cliTool ?? undefined,
+      customTitle: `${device.name} · ${remoteProjectName(meta.projectPath, meta.projectName)}`,
+    });
+    target = findTarget(device.id, sessionId);
+  }
+  if (!target) return null;
+  bindConfirmed(target, sessionId);
+  focusTab(asTabId(target.tabId), { focusContent: true });
+  return target.tabId;
 }
 
 export async function openRemoteSession(
@@ -38,21 +97,12 @@ export async function openRemoteSession(
   sessionId: string,
   meta: RemoteSessionMeta,
 ): Promise<string | null> {
-  const existing = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
-  const matching = existing?.tab.projectId?.startsWith(`device:${device.id}:`) ? existing.tab : null;
-  const readOnly = matching?.terminalRootPane && collectTerminalLeaves(matching.terminalRootPane).some(
-    (leaf) => leaf.leaseReadOnly && (leaf.sessionId === sessionId || leaf.savedSessionId === sessionId),
-  );
-  if (matching && !readOnly && focusTab(asTabId(matching.id), { focusContent: true })) {
-    return matching.id;
+  const existing = findTarget(device.id, sessionId);
+  if (existing?.leaf.sessionId && !existing.leaf.leaseReadOnly && !existing.leaf.disconnected
+    && focusTab(asTabId(existing.tabId), { focusContent: true })) {
+    return existing.tabId;
   }
-  // A fresh click on a read-only session retries ordinary Web adoption.
-  // Rejection leaves the current tab read-only and never creates another tab.
-  await attachDeviceSession(device.id, sessionId);
-  if (matching && readOnly) {
-    usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
-    if (focusTab(asTabId(matching.id), { focusContent: true })) return matching.id;
-  }
+  await requestAttachment(device.id, sessionId);
   return openTab(device, sessionId, meta);
 }
 

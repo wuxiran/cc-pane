@@ -42,8 +42,8 @@ describe("openRemoteSession", () => {
       .find((item) => item.id === tabId);
     expect(tab?.title).toBe("gpu-box · api");
     const leaf = tab?.terminalRootPane;
-    // 写成待重连的 savedSession，由恢复路径接到对端 PTY，而不是新建
-    expect(leaf?.type === "leaf" ? leaf.savedSessionId : null).toBe("remote-1");
+    // 对端已确认。直接走 live PTY 的恢复路径，不能再让本机判断这个路径。
+    expect(leaf?.type === "leaf" ? leaf.sessionId : null).toBe("remote-1");
   });
 
   it("focuses the matching device tab instead of reattaching the same live session", async () => {

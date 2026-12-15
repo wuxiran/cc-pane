@@ -237,6 +237,8 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
           for (const panel of collectPanels(tree)) {
             for (const tab of panel.tabs) {
               if (tab.contentType !== "terminal" || !tab.terminalRootPane) continue;
+              // A local status snapshot cannot prove ownership on another device.
+              if (tab.projectId?.startsWith("device:")) continue;
               let changed = false;
               for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
                 const savedSessionId = leaf.savedSessionId;
@@ -278,7 +280,9 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
       eachLayoutTree(get(), (layout, tree) => {
         for (const panel of collectPanels(tree)) {
           for (const tab of panel.tabs) {
-            if (tab.contentType === "terminal" && tab.projectPath) {
+            // Keep device tabs in the layout snapshot. Never record them as
+            // local PTYs or schedule local background launches for their paths.
+            if (tab.contentType === "terminal" && tab.projectPath && !tab.projectId?.startsWith("device:")) {
               result.push({ tab, paneId: panel.id, layoutId: layout.id });
             }
           }
