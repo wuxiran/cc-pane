@@ -1,8 +1,7 @@
 //! Native desktop discovery around the shared mesh service.
-mod bonjour;
 pub mod discovery;
 pub mod routes;
-use crate::services::{AcpChatService, BotService};
+use crate::services::{AcpChatService, BotService, WebAccessLifecycle};
 use cc_panes_core::models::MeshAddressSource;
 use cc_panes_core::repository::MeshPeerRepository;
 pub use cc_panes_core::services::bot_mesh::*;
@@ -10,12 +9,14 @@ use cc_panes_core::services::{
     BotMeshService as Mesh, DeviceService, DeviceTokenService, SettingsService,
 };
 use std::sync::Arc;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub struct BotMeshService {
     mesh: Arc<Mesh>,
     settings: Arc<SettingsService>,
     mdns: discovery::MdnsHub,
+    data_dir: std::path::PathBuf,
+    web_access: Option<Arc<WebAccessLifecycle>>,
 }
 
 impl std::ops::Deref for BotMeshService {
@@ -40,6 +41,14 @@ impl BotMeshService {
         settings: Arc<SettingsService>,
     ) -> Self {
         Self {
+            data_dir: tokens
+                .path()
+                .parent()
+                .expect("device token data directory")
+                .to_owned(),
+            web_access: app
+                .try_state::<Arc<WebAccessLifecycle>>()
+                .map(|state| state.inner().clone()),
             mesh: Arc::new(Mesh::new(
                 crate::services::bot_service::runtime(&app),
                 bots,
@@ -51,23 +60,43 @@ impl BotMeshService {
             mdns: discovery::MdnsHub::default(),
         }
     }
-    /// 本机该不该广播 mDNS：Web 访问开启 + 允许其他设备连接。
-    pub fn wanted_advertisement(&self) -> Option<discovery::Advertisement> {
-        let web = self.settings.get_settings().web_access;
-        if !(web.enabled && web.allow_devices) {
-            return None;
-        }
-        Some(discovery::Advertisement {
-            instance_id: self.instance_id()?,
-            name: self.device_name(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            port: web.port,
-        })
-    }
-
     /// 对齐 mDNS 广播（启动、改 Web 访问设置后调用）。阻塞，放 spawn_blocking。
     pub fn sync_advertisement(&self) {
-        self.mdns.sync(self.wanted_advertisement());
+        self.refresh_advertisement();
+    }
+
+    fn refresh_advertisement(&self) -> bool {
+        let web = self.settings.get_settings().web_access;
+        if !web.enabled || !web.allow_devices {
+            self.mdns.stop();
+            return false;
+        }
+        // Follow the running companion's decision, not a setting saved for
+        // the next daemon. An older daemon has no meshAdvertising field.
+        if let Some(lifecycle) = &self.web_access {
+            let Ok(status) = lifecycle.status(&web) else {
+                self.mdns.stop();
+                return false;
+            };
+            if let Some(advertising) = status.mesh_advertising {
+                self.mdns.stop();
+                return advertising;
+            }
+            if status.bind_host != "0.0.0.0" {
+                self.mdns.stop();
+                return false;
+            }
+        }
+        let wanted = self
+            .instance_id()
+            .map(|instance_id| discovery::Advertisement {
+                instance_id,
+                name: self.device_name(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                port: web.port,
+            });
+        self.mdns.sync(&self.data_dir, wanted);
+        self.mdns.advertising()
     }
 
     /// 按需发现：mDNS 浏览 + Tailscale 节点探测；标出哪些地址已属于已配对对端、
@@ -75,11 +104,16 @@ impl BotMeshService {
     pub async fn discover(self: &Arc<Self>) -> discovery::DiscoveryReport {
         let this = self.clone();
         let own = self.instance_id();
-        let (mdns, tailnet) = tauri::async_runtime::spawn_blocking(move || {
-            (this.mdns.browse(own.as_deref()), discovery::tailnet_peers())
+        let (mdns, tailnet, advertising) = tauri::async_runtime::spawn_blocking(move || {
+            let advertising = this.refresh_advertisement();
+            (
+                this.mdns.browse(own.as_deref()),
+                discovery::tailnet_peers(),
+                advertising,
+            )
         })
         .await
-        .unwrap_or((Err("join error".into()), Err("error")));
+        .unwrap_or((Err("join error".into()), Err("error"), false));
         let mut nodes = Vec::new();
         let mdns_state = match mdns {
             Ok(found) => {
@@ -121,7 +155,7 @@ impl BotMeshService {
             nodes,
             tailscale: tailscale_state,
             mdns: mdns_state,
-            advertising: self.mdns.advertising(),
+            advertising,
         }
     }
 

@@ -8,9 +8,11 @@
 //! - 防环：`hops ≤ 3` + 同一 traceId 不得回到已经过的 Bot。
 //!
 //! 资源边界（CLAUDE.md：不给每个对端起常驻轮询）：探测 / 联系人汇总都在被调用
-//! 时做并短暂缓存；唯一的后台任务是「每条在途发件」的回复跟踪，有总数上限。
+//! 时做并短暂缓存；回复跟踪有总数上限。后台发现只广播本机，不扫描对端。
 
+mod bonjour;
 pub mod deliver;
+pub mod mdns;
 pub mod outbound;
 pub mod peers;
 pub mod policy;
