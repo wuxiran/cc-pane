@@ -593,6 +593,49 @@ async fn an_enforced_paste_retry_confirms_teardown_and_rechecks_before_creating(
     assert_eq!(*env.fake_backend().kills.lock().unwrap(), ["sess-1"]);
 }
 
+/// A handover refusal of the paste-timeout retry create, after the first session
+/// was confirmed dead, is a clean `before_retry` fence like the first create's.
+#[tokio::test]
+async fn a_handover_refusal_of_the_retry_create_is_a_clean_fence() {
+    let refusal = handover_refused_before_create("the host is draining").to_string();
+    for (enforce, clean) in [(true, true), (false, false)] {
+        let hosts = Hosts::new();
+        let env = in_process_env();
+        {
+            let mut outcomes = env.outcomes.lock().unwrap();
+            outcomes.push_back(Ok("sess-1".into()));
+            outcomes.push_back(Err(refusal.clone()));
+        }
+        let fence = hosts.fence_of_a(enforce);
+        let error = launch_session_fenced(
+            env.clone(),
+            None,
+            bare_request(),
+            Some("a\nb".into()),
+            std::time::Duration::from_millis(20),
+            Some(&fence),
+        )
+        .await
+        .expect_err("retry refused");
+        if clean {
+            assert!(
+                matches!(
+                    &error,
+                    LaunchSessionError::Fenced {
+                        stage: FenceStage::BeforeRetry,
+                        live: None,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        } else {
+            assert!(matches!(&error, LaunchSessionError::Failed(_)), "{error:?}");
+        }
+        assert_eq!(env.creates().len(), 2);
+    }
+}
+
 /// Review round 2, MUST-FIX 3, through the pipeline: teardown unconfirmed and the
 /// lease moved meanwhile ends UNCLEAN, never with a clean head.
 #[tokio::test]

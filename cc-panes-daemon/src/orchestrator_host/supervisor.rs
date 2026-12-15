@@ -593,7 +593,7 @@ impl Supervisor {
             .control
             .exits
             .get_or_init(|| super::exit_writer::ExitQueue::new(self.ctx.data_dir.clone()));
-        *exits.writer.write() = Arc::downgrade(&exit_writer);
+        exits.install_writer(&exit_writer);
         let mut background = super::background::Background::start(&surface);
         self.ctx.gate.open();
         let driver = super::launch::Driver::start(
