@@ -5,8 +5,12 @@ use cc_panes_api::control::{
     CONTROL_PROTOCOL_VERSION, ORCHESTRATOR_PROTOCOL_VERSION,
 };
 use cc_panes_core::{
-    models::{settings::CliLauncherOverride, DeviceAddRequest, DeviceConnection},
-    repository::{Database, HostPlatform, ProjectRepository},
+    models::{
+        settings::CliLauncherOverride,
+        workflow::{WorkflowStageStatus, WorkflowStatus, WorkflowTaskStatus},
+        DeviceAddRequest, DeviceConnection,
+    },
+    repository::{Database, HostPlatform, ProjectRepository, WorkflowRepository},
     services::{
         remote_terminal::RemoteSessionRouter, DeviceService, DeviceTokenService,
         MemoryDeviceTokenStore, ProjectService, SettingsService, SshConnectionService,
@@ -66,6 +70,25 @@ fn reserve() -> TcpListener {
     }
 }
 
+// Run the fixture as a native PTY child on both Windows and Unix. Avoid
+// shell startup files, .cmd quoting, and CLI-specific profile migrations.
+#[test]
+#[ignore = "interactive child of the isolated paired Web test"]
+fn fixture_echo() {
+    use std::io::BufRead;
+    assert_eq!(std::env::var("CCPANES_FIXTURE_ECHO").as_deref(), Ok("1"));
+    println!("MOCK-READY");
+    std::io::stdout().flush().unwrap();
+    for line in std::io::stdin().lock().lines() {
+        match line.unwrap().trim() {
+            "EXIT-FIXTURE" => std::process::exit(7),
+            "PING" => println!("MOCK-RECEIVED"),
+            _ => continue,
+        }
+        std::io::stdout().flush().unwrap();
+    }
+}
+
 fn launch(
     root: &Path,
     project: &Path,
@@ -98,21 +121,15 @@ fn launch(
     cfg.web_access.port = web_port;
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
-    let cli = bin.join(if cfg!(windows) { "codex.cmd" } else { "codex" });
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(&cli, "#!/bin/sh\necho MOCK-READY\nwhile IFS= read -r line; do case \"$line\" in *EXIT-FIXTURE*) exit 7;; *) echo MOCK-RECEIVED;; esac; done\n").unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let fixture = std::env::current_exe().unwrap();
+    for tool in ["fx", "codex"] {
+        cfg.cli_launchers.overrides.insert(
+            tool.into(),
+            CliLauncherOverride {
+                command: fixture.to_str().unwrap().to_owned(),
+            },
+        );
     }
-    #[cfg(windows)]
-    fs::write(&cli, "@echo off\r\necho MOCK-READY\r\n:read\r\nset /p line=\r\nif \"%line%\"==\"EXIT-FIXTURE\" exit /b 7\r\necho MOCK-RECEIVED\r\ngoto read\r\n").unwrap();
-    cfg.cli_launchers.overrides.insert(
-        "codex".into(),
-        CliLauncherOverride {
-            command: cli.to_str().unwrap().to_string(),
-        },
-    );
     settings.update_settings(cfg).unwrap();
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_cc-panes-daemon"));
@@ -269,10 +286,7 @@ impl Endpoint<'_> {
         assert_ne!(result["result"]["isError"], true);
         let created: Value =
             serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        format!(
-            "workflow_approval:{}:0",
-            created["workflowId"].as_str().unwrap()
-        )
+        created["workflowId"].as_str().unwrap().to_owned()
     }
 }
 
@@ -420,6 +434,7 @@ async fn paired_web_without_desktop() {
     let project = root.join("fixture");
     fs::create_dir(&project).unwrap();
     let db = Arc::new(Database::new(root.join("data.db")).unwrap());
+    let workflows = WorkflowRepository::new(db.clone());
     ProjectService::new(Arc::new(ProjectRepository::new(db)))
         .add_project(project.to_str().unwrap())
         .unwrap();
@@ -444,7 +459,9 @@ async fn paired_web_without_desktop() {
     assert!(!mac.1.is_empty());
     assert_eq!(paired["instanceId"], tokens.instance_id().unwrap());
     let launch = json!({"projectPath":project,"cols":90,"rows":25,"workspaceName":WORKSPACE,
-        "cliTool":"codex","providerSelection":"none","skipMcp":true});
+        "cliTool":"fx","providerSelection":"none","skipMcp":true,
+        "extraEnv":{"CCPANES_FIXTURE_ECHO":"1"},
+        "adapterOptions":{"extraArgs":["--ignored","--exact","fixture_echo","--nocapture","--color=never"]}});
     let old = client
         .create_session(serde_json::from_value(launch.clone()).unwrap())
         .unwrap();
@@ -547,7 +564,21 @@ async fn paired_web_without_desktop() {
     println!("Paired before disconnect, found workspace, respected prior lease, wrote both PTYs");
     let (host_port, token) = read_active_endpoint(root).unwrap();
     assert_eq!(host_port, port);
-    let approval = Endpoint(port, &token).create_approval(&project);
+    let workflow_id = Endpoint(port, &token).create_approval(&project);
+    let approval = format!("workflow_approval:{workflow_id}:0");
+    let assert_still_waiting = || {
+        let workflow = workflows
+            .get(&workflow_id)
+            .unwrap()
+            .expect("workflow retained");
+        assert_eq!(workflow.status, WorkflowStatus::WaitingApproval);
+        let stage = workflow.stage_by_key("approval").unwrap();
+        assert_eq!(stage.status, WorkflowStageStatus::WaitingApproval);
+        assert!(stage.approved_at.is_none() && stage.approved_via.is_none());
+        assert_eq!(stage.tasks.len(), 1);
+        assert_eq!(stage.tasks[0].status, WorkflowTaskStatus::Pending);
+        assert!(stage.tasks[0].binding_id.is_none());
+    };
     wait("real workflow approval", || {
         snapshot(&client)
             .pending_notifications
@@ -555,6 +586,7 @@ async fn paired_web_without_desktop() {
             .any(|n| n.dedupe_key == approval)
             .then_some(())
     });
+    assert_still_waiting();
     for sid in [&old, &remote] {
         mac.json(
             &format!("/api/sessions/{sid}/write"),
@@ -592,6 +624,7 @@ async fn paired_web_without_desktop() {
             .is_empty()
             .then_some(())
     });
+    assert_still_waiting();
     disconnected(&client, ws);
     let mut ws = desktop(&client).await;
     assert!(
@@ -601,6 +634,10 @@ async fn paired_web_without_desktop() {
     );
     disconnected(&client, ws);
     assert_eq!(web_pid(&client, web_port), pid);
+    assert_still_waiting();
+    println!(
+        "Workflow persisted as waiting without a task binding before and after both reconnects"
+    );
     assert_eq!(tokens.revoke("fixture Mac").unwrap(), 1);
     assert_eq!(mac.request("/api/workspaces", None, "").0, 401);
     assert!(backend.get_session_status(&old).is_err());
