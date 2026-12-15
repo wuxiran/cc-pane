@@ -156,6 +156,7 @@ fn wsl_rejects_hosting_with_all_services_requested() {
     let has = |cap: &str| status.capabilities.iter().any(|name| name == cap);
     assert!(has(DAEMON_CAPABILITY_ORCHESTRATOR_HOST));
     assert!(!has(web_companion::CAPABILITY));
+    assert!(!has(web_companion::LEGACY_CAPABILITY));
     assert!(!has(shared_mcp_owner::CAPABILITY));
     assert!(!has(heavy_job_wire::OWNER_CAPABILITY));
     assert_no_host_files(dir);

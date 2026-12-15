@@ -55,7 +55,11 @@ pub struct WebAccessStatus {
     pub mesh_advertising: Option<bool>,
 }
 
-pub const CAPABILITY: &str = "web_companion_v1";
+/// v2: the daemon owns Web only with the explicit `background.web` grant.
+pub const CAPABILITY: &str = "web_companion_v2";
+/// Pre-grant daemons started Web from the default `webAccess.enabled`. The
+/// desktop never delegates to them; it only asks them to stop their child.
+pub const LEGACY_CAPABILITY: &str = "web_companion_v1";
 pub const PATH: &str = "/api/daemon/web-companion";
 
 // Struct variants make deny_unknown_fields effective even when the body
@@ -693,20 +697,25 @@ fn configure_companion_command(
 ) -> Option<String> {
     command.env(WEB_COMPANION_ENV, "1");
     let mut daemon_addr = None;
-    if daemon_manifest.exists() {
-        daemon_addr = crate::services::TerminalDaemonClient::from_manifest_path(daemon_manifest)
-            .ok()
-            .map(|client| client.addr().to_string());
+    // The daemon never removes its manifest, and cc-panes-web exits when the
+    // daemon fails its health probe. Only hand over a manifest that answers now
+    // (legacy daemons included); otherwise fall back to an isolated pool.
+    let reachable = crate::services::TerminalDaemonClient::from_manifest_path(daemon_manifest)
+        .ok()
+        .map(|client| client.with_timeout(std::time::Duration::from_secs(2)))
+        .filter(|client| client.health().is_ok());
+    if let Some(client) = reachable {
+        daemon_addr = Some(client.addr().to_string());
         command.arg("--daemon-manifest").arg(daemon_manifest);
         // 随附 web 服务与本桌面实例是同一安装：让它以本进程的租约身份访问 daemon，
         // 否则手机/浏览器写入会被判成「另一个 CC-Panes 实例」，单实例下自己抢自己。
         // 走环境变量而非 CLI 参数：旧版 cc-panes-web 不认识的变量会被忽略，不会启动失败。
         // 子进程由 ProcessGuard 绑定在本进程生命周期内，不会带着旧身份活过宿主。
         command.env(APP_INSTANCE_ID_ENV, crate::services::app_instance_id());
-    } else if daemon_expected {
+    } else if daemon_expected || daemon_manifest.exists() {
         warn!(
             manifest = %daemon_manifest.display(),
-            "terminal daemon enabled in settings but manifest missing; \
+            "terminal daemon expected but its manifest is missing or unreachable; \
              Web server will use an isolated session pool (sessions won't match desktop)"
         );
     }

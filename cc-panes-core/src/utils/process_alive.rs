@@ -2,7 +2,7 @@
 ///
 /// 判不清时一律当作还在（权限不足等）：误判「还在」的代价是多等一会儿，
 /// 误判「已退出」会抢走别人正持有的锁。
-pub(crate) fn process_alive(pid: u32) -> bool {
+pub fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: kill(pid, 0) 只做存在性探测，不投递信号。

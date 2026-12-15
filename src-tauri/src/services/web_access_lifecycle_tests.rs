@@ -76,7 +76,18 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
         .is_err());
 }
 
-fn dead_manifest(dir: &Path) -> PathBuf {
+fn exited_pid() -> u32 {
+    let mut child = if cfg!(windows) {
+        Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
+    } else {
+        Command::new("true").spawn().unwrap()
+    };
+    child.wait().unwrap();
+    child.id()
+}
+
+/// A manifest whose address has no listener, written by process `pid`.
+fn unreachable_manifest(dir: &Path, pid: u32) -> PathBuf {
     // Bind then drop so nothing listens on the recorded address.
     let addr = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -85,10 +96,171 @@ fn dead_manifest(dir: &Path) -> PathBuf {
     let path = dir.join("daemon-manifest.json");
     fs::write(
         &path,
-        serde_json::json!({"pid":42,"startedAt":1,"addr":addr,"token":"fixture-only"}).to_string(),
+        serde_json::json!({"pid":pid,"startedAt":1,"addr":addr,"token":"fixture-only"}).to_string(),
     )
     .unwrap();
     path
+}
+
+fn dead_manifest(dir: &Path) -> PathBuf {
+    unreachable_manifest(dir, exited_pid())
+}
+
+/// Serves one connection per step. Each step sees the raw request and returns
+/// a JSON body, or None to drop the connection without replying.
+fn fake_daemon(
+    dir: &Path,
+    steps: Vec<Box<dyn FnOnce(&str) -> Option<String> + Send>>,
+) -> (PathBuf, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let path = dir.join("daemon-manifest.json");
+    fs::write(
+        &path,
+        serde_json::json!({"pid":std::process::id(),"startedAt":1,"addr":addr,"token":"fixture-only"})
+            .to_string(),
+    )
+    .unwrap();
+    // Never hang the suite when a step is not reached.
+    listener.set_nonblocking(true).unwrap();
+    let peer = thread::spawn(move || {
+        for step in steps {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                    Err(error) => panic!("expected daemon request never arrived: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            if let Some(body) = step(&request) {
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        }
+    });
+    (path, peer)
+}
+
+fn status_with(capability: &'static str) -> Box<dyn FnOnce(&str) -> Option<String> + Send> {
+    Box::new(move |request| {
+        assert!(request.starts_with("GET /api/daemon/status "), "{request}");
+        Some(serde_json::json!({"status":"ok","pid":1,"addr":"127.0.0.1:1","version":"x","startedAt":1,"sessionCount":0,"capabilities":[capability]}).to_string())
+    })
+}
+
+fn web_reply(op: &'static str, managed: bool) -> Box<dyn FnOnce(&str) -> Option<String> + Send> {
+    Box::new(move |request| {
+        assert!(
+            request.starts_with("POST /api/daemon/web-companion "),
+            "{request}"
+        );
+        assert!(
+            request.ends_with(&format!(r#"{{"op":"{op}"}}"#)),
+            "{request}"
+        );
+        let status = WebChild::default().status(&WebAccessSettings::default());
+        Some(
+            serde_json::to_string(&Reply {
+                managed,
+                status,
+                control: None,
+            })
+            .unwrap(),
+        )
+    })
+}
+
+#[test]
+fn unreachable_live_daemon_is_unknown_ownership_not_local() {
+    let temp = tempfile::tempdir().unwrap();
+    let web = WebAccessLifecycle {
+        link: Mutex::new(Link {
+            manifest: Some(unreachable_manifest(temp.path(), std::process::id())),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let settings = WebAccessSettings::default();
+    assert!(web.status(&settings).is_err());
+    assert!(web.stop(&settings).is_err());
+    assert!(!web.lock().stopped);
+}
+
+#[test]
+fn a_lost_attach_reply_keeps_the_daemon_as_presumed_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, peer) = fake_daemon(
+        temp.path(),
+        vec![
+            status_with(CAPABILITY),
+            web_reply("status", true),
+            Box::new(|_| None),
+        ],
+    );
+    let mut link = Link {
+        manifest: Some(path),
+        ..Default::default()
+    };
+    assert!(link
+        .remote(&WebChild::default(), Operation::Attach {})
+        .is_err());
+    peer.join().unwrap();
+    assert!(link.remote.is_some());
+    let web = WebAccessLifecycle {
+        link: Mutex::new(link),
+        ..Default::default()
+    };
+    assert!(web.stop(&WebAccessSettings::default()).is_err());
+    assert!(!web.lock().stopped);
+}
+
+#[test]
+fn a_pre_grant_daemon_is_never_delegated_to_and_is_asked_to_stop() {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, peer) = fake_daemon(
+        temp.path(),
+        vec![
+            status_with(LEGACY_CAPABILITY),
+            status_with(LEGACY_CAPABILITY),
+            web_reply("stop", true),
+        ],
+    );
+    let mut link = Link {
+        manifest: Some(path),
+        ..Default::default()
+    };
+    // Status only looks; activation releases the legacy copy and stays local.
+    assert!(link
+        .remote(&WebChild::default(), Operation::Status {})
+        .unwrap()
+        .is_none());
+    assert!(link
+        .remote(&WebChild::default(), Operation::Attach {})
+        .unwrap()
+        .is_none());
+    peer.join().unwrap();
+    assert!(link.remote.is_none());
 }
 
 #[test]
@@ -105,7 +277,7 @@ fn stale_manifest_of_a_dead_daemon_falls_back_to_the_desktop() {
     ] {
         assert!(link.remote(&WebChild::default(), op).unwrap().is_none());
     }
-    assert!(link.client().unwrap().is_none());
+    assert!(matches!(link.client().unwrap(), Daemon::None));
     let web = WebAccessLifecycle {
         link: Mutex::new(link),
         ..Default::default()

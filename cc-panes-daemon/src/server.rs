@@ -225,7 +225,9 @@ impl DaemonConfig {
                     caps.push(cc_panes_core::services::heavy_job_wire::OWNER_CAPABILITY.into());
                 }
                 if self.web.get().is_some() {
+                    // v1 too: an older desktop may still delegate; the grant applies either way.
                     caps.push(cc_panes_core::services::web_companion::CAPABILITY.into());
+                    caps.push(cc_panes_core::services::web_companion::LEGACY_CAPABILITY.into());
                 }
                 if crate::shared_mcp_owner::active(self) {
                     caps.push(cc_panes_core::services::shared_mcp_owner::CAPABILITY.into());

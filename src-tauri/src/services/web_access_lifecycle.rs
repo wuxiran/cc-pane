@@ -10,10 +10,10 @@ pub use cc_panes_core::services::web_companion::{local_url, resolve_web_binary, 
 use cc_panes_core::{
     models::settings::{AppSettings, WebAccessSettings},
     services::{
-        web_companion::{Operation, Reply, WebChild, CAPABILITY},
-        TerminalDaemonClient,
+        web_companion::{Operation, Reply, WebChild, CAPABILITY, LEGACY_CAPABILITY},
+        TerminalDaemonClient, TerminalDaemonManifest,
     },
-    utils::{AppError, AppPaths, AppResult},
+    utils::{process_alive::process_alive, AppError, AppPaths, AppResult},
 };
 
 #[derive(Default)]
@@ -32,50 +32,84 @@ pub struct WebAccessLifecycle {
     link: Mutex<Link>,
 }
 
+/// What the manifest currently points at, as far as Web ownership goes.
+enum Daemon {
+    /// No usable daemon: the desktop hosts Web locally.
+    None,
+    /// A grant-aware daemon the desktop may delegate to.
+    Current(TerminalDaemonClient),
+    /// A pre-grant daemon. It may still run Web from the implicit default, so
+    /// it is only ever asked to stop; the desktop hosts Web itself.
+    Legacy(TerminalDaemonClient),
+}
+
 impl Link {
-    fn client(&self) -> AppResult<Option<TerminalDaemonClient>> {
+    fn client(&self) -> AppResult<Daemon> {
         let Some(path) = self.manifest.as_ref() else {
-            return Ok(None);
+            return Ok(Daemon::None);
         };
         if !path.exists() && self.remote.is_none() {
-            return Ok(None);
+            return Ok(Daemon::None);
         }
-        // The daemon never removes its manifest. Until a daemon has actually
-        // taken the Web companion, an unreadable or unreachable one is only a
-        // stale file: the desktop keeps hosting locally. Once it is the owner,
-        // losing it must not spawn a second copy.
+        let manifest = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<TerminalDaemonManifest>(&raw).ok());
         let probe = || {
             let client = TerminalDaemonClient::from_manifest_path(path)?
                 .with_timeout(Duration::from_secs(2));
-            if !client
-                .addr()
-                .parse::<std::net::SocketAddr>()
-                .is_ok_and(|addr| addr.ip().is_loopback())
-            {
-                return Err(AppError::from("Web management requires a local daemon"));
-            }
             let status = client.status()?;
-            Ok((client, status))
+            Ok::<_, AppError>((client, status))
         };
+        if manifest.as_ref().is_some_and(|m| !is_loopback(&m.addr)) {
+            // Never delegate to a daemon outside this machine.
+            return match self.remote {
+                Some(_) => Err(AppError::from("Web management requires a local daemon")),
+                None => Ok(Daemon::None),
+            };
+        }
         let (client, status) = match probe() {
             Ok(found) => found,
+            // An established owner that stops answering must not get a second copy.
             Err(error) if self.remote.is_some() => return Err(error),
+            // The daemon never removes its manifest. An unreadable file or a
+            // dead process is only a stale leftover: host locally.
+            Err(_) if manifest.as_ref().is_none_or(|m| !process_alive(m.pid)) => {
+                return Ok(Daemon::None)
+            }
+            // A live daemon that does not answer may own Web without this
+            // desktop knowing. Ownership is unknown, not confirmed local.
             Err(error) => {
-                tracing::debug!(%error, "daemon unavailable; Web stays on the desktop");
-                return Ok(None);
+                return Err(AppError::from(format!(
+                    "Web ownership unknown: the background service is not responding ({})",
+                    error.message()
+                )))
             }
         };
-        Ok(status
-            .capabilities
-            .iter()
-            .any(|s| s == CAPABILITY)
-            .then_some(client))
+        let has = |cap: &str| status.capabilities.iter().any(|s| s == cap);
+        Ok(if has(CAPABILITY) {
+            Daemon::Current(client)
+        } else if has(LEGACY_CAPABILITY) {
+            Daemon::Legacy(client)
+        } else {
+            Daemon::None
+        })
     }
 
     fn remote(&mut self, local: &WebChild, operation: Operation) -> AppResult<Option<Reply>> {
-        let Some(client) = self.client()? else {
-            self.remote = None;
-            return Ok(None);
+        let client = match self.client()? {
+            Daemon::None => {
+                self.remote = None;
+                return Ok(None);
+            }
+            Daemon::Legacy(client) => {
+                if !matches!(operation, Operation::Status {} | Operation::Control {}) {
+                    // Release any copy a pre-grant daemon started on its own.
+                    client.web_companion(Operation::Stop {})?;
+                }
+                self.remote = None;
+                return Ok(None);
+            }
+            Daemon::Current(client) => client,
         };
         if matches!(
             operation,
@@ -86,12 +120,20 @@ impl Link {
                 self.remote = None;
                 return Ok(None);
             }
+            // From here the daemon is the presumed owner: a lost reply must not
+            // turn into a confirmed local state.
+            self.remote = Some(client.addr().to_owned());
             local.stop();
         }
         let reply = client.web_companion(operation)?;
         self.remote = reply.managed.then(|| client.addr().to_owned());
         Ok(reply.managed.then_some(reply))
     }
+}
+
+fn is_loopback(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|addr| addr.ip().is_loopback())
 }
 
 impl WebAccessLifecycle {
@@ -214,7 +256,7 @@ impl WebAccessLifecycle {
             return Ok(false);
         }
         let remote = link.remote.is_some();
-        if !remote && link.client()?.is_none() {
+        if !remote && !matches!(link.client()?, Daemon::Current(_)) {
             return self
                 .local
                 .restart_if_daemon_changed(paths, resources, settings, expected, addr);

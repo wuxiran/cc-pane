@@ -27,19 +27,82 @@ fn companion_marker_is_set_even_without_a_daemon_manifest() {
     }
 }
 
+/// A minimal daemon that answers `/api/health` once, like a legacy daemon would.
+fn healthy_daemon_manifest(dir: &Path) -> (PathBuf, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let manifest = dir.join("daemon-manifest.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({"pid":1,"startedAt":1,"addr":addr,"token":"fixture-only"}).to_string(),
+    )
+    .unwrap();
+    // Never hang the suite: give up if nobody probes within a few seconds.
+    listener.set_nonblocking(true).unwrap();
+    let peer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(error) => panic!("daemon health was never probed: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut request).unwrap() > 0);
+        }
+        assert!(request.starts_with("GET /api/health "));
+        let body = r#"{"status":"ok"}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+    });
+    (manifest, peer)
+}
+
 #[test]
 fn companion_marker_and_lease_identity_are_set_with_a_daemon_manifest() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let manifest = dir.path().join("daemon-manifest.json");
-    std::fs::write(&manifest, "{}").expect("manifest");
+    let (manifest, peer) = healthy_daemon_manifest(dir.path());
     let mut command = std::process::Command::new("cc-panes-web");
-    configure_companion_command(&mut command, &manifest, true);
+    assert!(configure_companion_command(&mut command, &manifest, true).is_some());
+    peer.join().unwrap();
     assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
     assert_eq!(
         env_of(&command, APP_INSTANCE_ID_ENV).as_deref(),
         Some(crate::services::app_instance_id())
     );
     assert!(has_arg(&command, "--daemon-manifest"));
+}
+
+/// cc-panes-web exits when its daemon fails the health probe. A manifest left
+/// behind by a dead daemon (or an unreadable one) must not reach the child.
+#[test]
+fn stale_or_unreadable_daemon_manifest_is_not_handed_to_the_child() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest = dir.path().join("daemon-manifest.json");
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    for content in [
+        serde_json::json!({"pid":1,"startedAt":1,"addr":dead,"token":"fixture-only"}).to_string(),
+        "{}".to_owned(),
+    ] {
+        std::fs::write(&manifest, content).unwrap();
+        let mut command = std::process::Command::new("cc-panes-web");
+        assert_eq!(
+            configure_companion_command(&mut command, &manifest, true),
+            None
+        );
+        assert_eq!(env_of(&command, WEB_COMPANION_ENV).as_deref(), Some("1"));
+        assert_eq!(env_of(&command, APP_INSTANCE_ID_ENV), None);
+        assert!(!has_arg(&command, "--daemon-manifest"));
+    }
 }
 
 #[test]
