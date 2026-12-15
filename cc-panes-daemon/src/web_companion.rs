@@ -9,6 +9,7 @@ use axum::{
 };
 use cc_panes_core::{
     services::{
+        bot_mesh::mdns::MdnsHub,
         web_companion::{ManagedLaunch, Operation, Policy, Reply, WebChild},
         SettingsService,
     },
@@ -30,12 +31,14 @@ pub(crate) struct Owner {
     runtime: PathBuf,
     addr: String,
     child: WebChild,
+    mesh_discovery: bool,
     closing: AtomicBool,
     state: Mutex<Lifecycle>,
 }
 
 #[derive(Default)]
 struct Lifecycle {
+    discovery: MdnsHub,
     manual: Option<bool>,
     active: Option<Vec<u8>>,
     retry_at: Option<Instant>,
@@ -53,6 +56,14 @@ pub(crate) fn install(
         runtime: runtime.to_owned(),
         addr: config.addr().to_string(),
         child: WebChild::default(),
+        // Ownership is chosen once per daemon generation. Web permissions,
+        // listener address, port and manual stops are checked on every tick.
+        mesh_discovery: settings
+            .get_settings()
+            .orchestrator
+            .background
+            .effective()
+            .mesh_discovery,
         closing: AtomicBool::new(false),
         state: Mutex::default(),
     });
@@ -83,7 +94,8 @@ impl Owner {
     pub(crate) async fn shutdown(self: Arc<Self>) {
         self.closing.store(true, Ordering::Release);
         let _ = tokio::task::spawn_blocking(move || {
-            let _lock = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.discovery.stop();
             self.child.stop();
         })
         .await;
@@ -105,8 +117,8 @@ impl Owner {
             explicit,
         }) = policy
         else {
-            self.child.stop();
             *state = Lifecycle::default();
+            self.child.stop();
             let settings = policy.ok().map(|s| s.web).unwrap_or_default();
             return Ok(Reply {
                 managed: false,
@@ -115,6 +127,7 @@ impl Owner {
             });
         };
         if !current {
+            state.discovery.stop();
             self.child.stop();
             state.active = None;
             return Err(AppError::from("Web companion daemon was replaced"));
@@ -144,6 +157,7 @@ impl Owner {
         }
         let wanted = web.enabled && state.manual.unwrap_or(explicit);
         if !wanted || changed || op == Some(Operation::Restart {}) {
+            state.discovery.stop();
             self.child.stop();
             state.active = None;
             state.retry_at = None;
@@ -159,6 +173,7 @@ impl Owner {
                 .retry_at
                 .is_none_or(|deadline| Instant::now() >= deadline)
         {
+            state.discovery.stop();
             state.retry_at = Some(Instant::now() + Duration::from_secs(5));
             self.child.launch(
                 &self.paths,
@@ -172,9 +187,16 @@ impl Owner {
             )?;
             state.active = Some(policy_bytes);
         }
+        let mut status = self.child.status(&web);
+        status.mesh_advertising = state.discovery.sync_background(
+            self.paths.data_dir(),
+            self.mesh_discovery,
+            &web,
+            &status,
+        );
         Ok(Reply {
             managed: true,
-            status: self.child.status(&web),
+            status,
             control: if op == Some(Operation::Control {}) {
                 self.child.control_endpoint()
             } else {
