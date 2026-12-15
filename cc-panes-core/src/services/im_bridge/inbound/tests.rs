@@ -466,3 +466,12 @@ async fn permission_prompt_keeps_message_id_and_clearing_removes_buttons() {
     assert!(seen[1].contains("/botT/editMessageReplyMarkup"));
     assert!(seen[1].contains("\"message_id\":321") && seen[1].contains("\"inline_keyboard\":[]"));
 }
+
+#[test]
+fn one_poller_per_data_directory_and_handoff_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = acquire_poller_lock(dir.path()).unwrap();
+    assert!(acquire_poller_lock(dir.path()).is_none());
+    drop(owner);
+    assert!(acquire_poller_lock(dir.path()).is_some());
+}

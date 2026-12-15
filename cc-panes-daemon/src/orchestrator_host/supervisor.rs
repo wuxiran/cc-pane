@@ -600,11 +600,13 @@ impl Supervisor {
             self.ctx.gate.clone(),
         );
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
+        let offline_im = super::im::start(&surface, &self.ctx.seed, self.ctx.gate.clone());
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
                 warn!(%error, "[orchestrator-host] listener could not start");
                 self.ctx.gate.close();
+                drop(offline_im);
                 drop(background);
                 driver.abort();
                 report.inherited_clean = false;
@@ -653,6 +655,7 @@ impl Supervisor {
         report.ending = ending.clone();
         self.ctx.gate.close();
         self.ctx.control.host_link().rotation.write().take();
+        drop(offline_im);
         surface.cancel_commands();
         if ending == TermEnding::LeaseLost {
             drop(background);

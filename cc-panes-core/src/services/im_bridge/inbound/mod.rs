@@ -25,10 +25,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::services::bot_service::BotRuntime;
+use crate::services::SettingsService;
 use cc_notify::{ChannelConfig, ChannelType};
-use cc_panes_core::services::SettingsService;
 use serde_json::Value;
-use tauri::AppHandle;
 use tokio::sync::{mpsc, Mutex};
 use tracing::{info, warn};
 
@@ -122,20 +122,38 @@ fn poller_key(channel: &ChannelConfig, proxy_key: &str) -> String {
 
 /// 启动入站监督循环：按设置增删每个渠道的 poller（配置改动 5 秒内生效）。
 pub fn spawn_im_inbound(
-    app: AppHandle,
+    app: Arc<BotRuntime>,
+    active: Arc<dyn Fn() -> bool + Send + Sync>,
     settings: Arc<SettingsService>,
     bots: Arc<BotService>,
     acp: Arc<AcpChatService>,
     state_dir: PathBuf,
     status: InboundStatusSink,
-) {
-    tauri::async_runtime::spawn(async move {
-        let mut running: HashMap<String, tauri::async_runtime::JoinHandle<()>> = HashMap::new();
+) -> tokio::task::JoinHandle<()> {
+    let handle = app.runtime.clone();
+    handle.spawn(async move {
+        let mut running: HashMap<String, AbortOnDrop> = HashMap::new();
+        let mut owner = None;
         let mut reported: HashMap<String, String> = HashMap::new();
         loop {
             let all = settings.get_settings();
             let proxy_key = serde_json::to_string(&all.proxy).unwrap_or_default();
             let (run, refused) = select_pollers(all.im.channels);
+            if run.is_empty() || !active() {
+                running.clear();
+                owner.take();
+                if !active() || refused.is_empty() {
+                    tokio::time::sleep(SUPERVISOR_TICK).await;
+                    continue;
+                }
+            }
+            if !run.is_empty() && owner.is_none() {
+                owner = acquire_poller_lock(&state_dir).map(Arc::new);
+                if owner.is_none() {
+                    tokio::time::sleep(SUPERVISOR_TICK).await;
+                    continue;
+                }
+            }
             let mut still_refused = HashSet::new();
             for (channel, reason) in refused {
                 still_refused.insert(channel.id.clone());
@@ -151,10 +169,10 @@ pub fn spawn_im_inbound(
                 .map(|channel| (poller_key(&channel, &proxy_key), channel))
                 .collect();
             running.retain(|key, handle| {
-                let keep = desired.contains_key(key);
+                let keep = desired.contains_key(key) && !handle.0.is_finished();
                 if !keep {
                     // poller 持有 worker 的 AbortOnDrop：一起停。
-                    handle.abort();
+                    handle.0.abort();
                 }
                 keep
             });
@@ -181,6 +199,11 @@ pub fn spawn_im_inbound(
                 let path = state_path(&state_dir, &channel.id);
                 let ctx = Arc::new(Context {
                     app: app.clone(),
+                    active: active.clone(),
+                    _owner: owner
+                        .as_ref()
+                        .expect("lock acquired for active channel")
+                        .clone(),
                     bots: bots.clone(),
                     acp: acp.clone(),
                     api,
@@ -192,11 +215,24 @@ pub fn spawn_im_inbound(
                     running_bot: Mutex::new(None),
                 });
                 info!(channel = %ctx.channel.id, "im inbound: telegram poller started");
-                running.insert(key, tauri::async_runtime::spawn(run_poller(ctx)));
+                running.insert(key, AbortOnDrop(tokio::spawn(run_poller(ctx))));
             }
             tokio::time::sleep(SUPERVISOR_TICK).await;
         }
-    });
+    })
+}
+
+fn acquire_poller_lock(dir: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("poller.lock"))
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +240,9 @@ pub fn spawn_im_inbound(
 // ---------------------------------------------------------------------------
 
 struct Context {
-    app: AppHandle,
+    _owner: Arc<std::fs::File>,
+    app: Arc<BotRuntime>,
+    active: Arc<dyn Fn() -> bool + Send + Sync>,
     bots: Arc<BotService>,
     acp: Arc<AcpChatService>,
     api: TelegramApi,
@@ -248,7 +286,7 @@ impl Context {
 }
 
 /// poller 被 abort（渠道关闭 / 改配置 / 退出）时 worker 跟着停，不会有孤儿回合。
-struct AbortOnDrop(tauri::async_runtime::JoinHandle<()>);
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -307,7 +345,7 @@ async fn run_poller(ctx: Arc<Context>) {
         ctx.send(&notice).await;
     }
     let (tx, rx) = mpsc::channel::<PendingMessage>(QUEUE_CAPACITY);
-    let _worker = AbortOnDrop(tauri::async_runtime::spawn(run_worker(ctx.clone(), rx)));
+    let _worker = AbortOnDrop(tokio::spawn(run_worker(ctx.clone(), rx)));
     let mut backoff = Duration::from_secs(1);
     loop {
         let offset = ctx.state.lock().await.offset.unwrap_or(0);
@@ -315,6 +353,9 @@ async fn run_poller(ctx: Arc<Context>) {
             Ok(updates) => {
                 backoff = Duration::from_secs(1);
                 for update in updates {
+                    if !(ctx.active)() {
+                        return;
+                    }
                     let fresh = {
                         let mut state = ctx.state.lock().await;
                         begin_update(&mut state, &ctx.state_path, &update)
@@ -371,7 +412,7 @@ async fn handle_update(ctx: &Arc<Context>, update: &Value, tx: &mpsc::Sender<Pen
         InboundCommand::SwitchBot(name) => switch_bot(ctx, &name).await,
         // 要等 Bot 生命周期锁、要停进程：放到独立任务，poller 继续收 /stop 和审批。
         InboundCommand::NewThread => {
-            tauri::async_runtime::spawn(new_thread(ctx.clone()));
+            tokio::spawn(new_thread(ctx.clone()));
         }
         InboundCommand::Stop => {
             let running = ctx.running_bot.lock().await.clone();
@@ -447,7 +488,7 @@ async fn new_thread(ctx: Arc<Context>) {
     };
     match ctx.bots.new_thread(&bot.id).await {
         Ok(_) => {
-            crate::services::bot_service::emit_changed(&ctx.app);
+            ctx.app.emit_changed();
             ctx.send(&format!("{} 已开新话题。", bot.name)).await
         }
         Err(error) => {
@@ -509,6 +550,9 @@ async fn handle_callback(ctx: &Arc<Context>, callback: &Value) {
 
 async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
     while let Some(message) = rx.recv().await {
+        if !(ctx.active)() {
+            return;
+        }
         // 交给 Bot 之前出账（至多一次）：中途退出不会在重启后再执行一遍。
         ctx.update_state(|state| state.pending.retain(|item| item != &message))
             .await;
@@ -522,7 +566,7 @@ async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
         let chat_id = bot_chat_id(&bot.id);
         // 先订阅再提交：watcher 只从本条消息的 external_prompt 之后开始转发。
         let events = ctx.acp.subscribe_chat(&chat_id);
-        let watcher = AbortOnDrop(tauri::async_runtime::spawn(watch_turn(
+        let watcher = AbortOnDrop(tokio::spawn(watch_turn(
             ctx.clone(),
             chat_id.clone(),
             prompt_id.clone(),
@@ -532,7 +576,7 @@ async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
         let result = ctx
             .bots
             .submit_external(
-                &crate::services::bot_service::runtime(&ctx.app),
+                ctx.app.as_ref(),
                 &bot.id,
                 &prompt_id,
                 &message.text,

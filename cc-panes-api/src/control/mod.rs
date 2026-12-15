@@ -41,6 +41,7 @@ pub mod capabilities {
     pub const WORKFLOW_LEASE_V1: &str = "workflow_lease_v1";
     /// This desktop yields its local scheduler when a daemon advertises ownership.
     pub const AUTOMATION_HOST_V1: &str = "automation_host_v1";
+    pub const TASK_QUEUE_HOST_V1: &str = "task_queue_host_v1";
     /// 桌面认识 `orchestratorEvent` 下行，会按原事件名转成本地事件。
     pub const ORCHESTRATOR_EVENT_V1: &str = "orchestrator_event_v1";
     /// 执行握手（docs/123 §4.2「执行握手」）：`uiCall` → `uiAccept` → `uiGo` / `uiCancel`，

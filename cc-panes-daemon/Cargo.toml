@@ -30,7 +30,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 parking_lot = "0.12"
 
-tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
 cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }

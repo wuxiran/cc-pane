@@ -6,9 +6,9 @@
 //! 两条通道各自独立判闸。
 
 use super::ImBridgeService;
+use crate::services::terminal_service::SessionStatus;
+use crate::services::StateTransition;
 use crate::services::TurnNotifyRegistry;
-use cc_panes_core::services::terminal_service::SessionStatus;
-use cc_panes_core::services::StateTransition;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
@@ -17,8 +17,8 @@ pub fn spawn_im_transition_consumer(
     bridge: Arc<ImBridgeService>,
     turn_notify: Arc<TurnNotifyRegistry>,
     mut rx: broadcast::Receiver<StateTransition>,
-) {
-    tauri::async_runtime::spawn(async move {
+) -> tokio::task::JoinHandle<()> {
+    bridge.runtime.clone().spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(transition) => handle_transition(&bridge, &turn_notify, &transition),
@@ -29,7 +29,7 @@ pub fn spawn_im_transition_consumer(
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
-    });
+    })
 }
 
 fn handle_transition(

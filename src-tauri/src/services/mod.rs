@@ -18,7 +18,6 @@ pub mod heavy_command_recorder;
 pub mod heavy_command_sampler;
 mod heavy_job_relay;
 pub mod heavy_job_routes;
-pub mod im_bridge;
 pub mod keep_awake_runtime;
 mod launch_backfill_service;
 mod mcp_market;
@@ -52,7 +51,6 @@ mod terminal_daemon_output_cursor;
 pub(crate) mod transfer_watch;
 pub mod tray_menu;
 mod tray_refresh;
-mod turn_notify_registry;
 pub(crate) mod ui_provider_link;
 pub mod voice_local;
 pub mod voice_service;
@@ -109,7 +107,6 @@ pub use terminal_daemon_control_link::TerminalDaemonControlLink;
 pub use terminal_daemon_control_link::{report_hidden_sessions, report_output_ack};
 pub use terminal_daemon_event_bridge::TerminalDaemonEventBridge;
 pub use terminal_daemon_lifecycle::{daemon_attribution_drifted, TerminalDaemonLifecycle};
-pub use turn_notify_registry::{TurnMark, TurnNotifyRegistry};
 pub use web_access_lifecycle::{
     local_url as web_access_local_url, resolve_web_binary, WebAccessLifecycle, WebAccessStatus,
 };

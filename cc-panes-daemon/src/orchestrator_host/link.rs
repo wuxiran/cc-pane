@@ -28,6 +28,7 @@ struct DesktopConn {
     uncoordinated: bool,
     workflow_lease: bool,
     automation_host: bool,
+    task_queue_host: bool,
 }
 
 pub struct HostLink {
@@ -73,6 +74,7 @@ impl HostLink {
                 uncoordinated: false,
                 workflow_lease: false,
                 automation_host: false,
+                task_queue_host: false,
             },
         );
         self.bump();
@@ -84,16 +86,17 @@ impl HostLink {
     /// （不必等 hello 超时）。
     #[cfg(test)]
     pub fn hello(&self, conn_id: u64, protocol: u32, coordinates: bool, lease: bool) {
-        self.hello_with_automations(conn_id, protocol, coordinates, lease, false);
+        self.hello_with_services(conn_id, protocol, coordinates, lease, false, false);
     }
 
-    pub fn hello_with_automations(
+    pub fn hello_with_services(
         &self,
         conn_id: u64,
         orchestrator_protocol: u32,
         coordinates: bool,
         workflow_lease: bool,
         automation_host: bool,
+        task_queue_host: bool,
     ) {
         let mut desktops = self.desktops.lock();
         let Some(conn) = desktops.get_mut(&conn_id) else {
@@ -103,6 +106,7 @@ impl HostLink {
         conn.uncoordinated = !coordinates;
         conn.workflow_lease = workflow_lease && coordinates;
         conn.automation_host = automation_host && coordinates;
+        conn.task_queue_host = task_queue_host && coordinates;
         drop(desktops);
         self.bump();
     }
@@ -124,6 +128,15 @@ impl HostLink {
             .all(|conn| conn.automation_host)
     }
 
+    pub fn desktop_absent(&self) -> bool {
+        self.desktops.lock().is_empty()
+    }
+    pub fn may_consume_task_queue(&self) -> bool {
+        self.desktops
+            .lock()
+            .values()
+            .all(|conn| conn.task_queue_host)
+    }
     pub fn connection_closed(&self, conn_id: u64) {
         if self.desktops.lock().remove(&conn_id).is_some() {
             self.bump();
@@ -195,7 +208,7 @@ mod tests {
         assert!(link.may_schedule_automations());
         link.connection_opened(1, true);
         assert!(!link.may_schedule_automations());
-        link.hello_with_automations(1, 1, true, true, true);
+        link.hello_with_services(1, 1, true, true, true, true);
         assert!(link.may_schedule_automations());
         link.connection_opened(2, true);
         link.hello(2, 1, true, true);
@@ -279,4 +292,18 @@ mod tests {
         assert!(link.handover_pending(now, hold));
         assert!(!link.handover_pending(now + hold, hold));
     }
+}
+
+#[test]
+fn offline_im_and_queue_wait_for_desktop_handoff() {
+    let link = HostLink::default();
+    assert!(link.desktop_absent() && link.may_consume_task_queue());
+    link.connection_opened(12, true);
+    assert!(!link.desktop_absent() && !link.may_consume_task_queue());
+    link.hello_with_services(12, 1, true, true, true, false);
+    assert!(!link.may_consume_task_queue());
+    link.hello_with_services(12, 1, true, true, true, true);
+    assert!(link.may_consume_task_queue() && !link.desktop_absent());
+    link.connection_closed(12);
+    assert!(link.desktop_absent());
 }

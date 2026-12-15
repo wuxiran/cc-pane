@@ -3268,9 +3268,14 @@ pub fn run() {
                 app.manage(queue_worker);
 
                 // IM 外推桥：订阅状态机 broadcast，把会话事件推送到钉钉/企微/飞书。
-                // 挂 app 进程侧（不进 daemon），不涉及 boundary_events 契约表。
+                // Native focus is read only on the desktop. The daemon consumes transitions
+                // only when an elected host has no connected desktop.
+                let focus_app = app.handle().clone();
+                let im_runtime = tauri::async_runtime::handle().inner().clone();
                 let im_bridge = Arc::new(services::im_bridge::ImBridgeService::new(
-                    app.handle().clone(),
+                    Arc::new(emitter::TauriEmitter::new(app.handle().clone())),
+                    Arc::new(move || focus_app.get_webview_window("main").and_then(|window|window.is_focused().ok()).unwrap_or(false)),
+                    Arc::new(||true), im_runtime,
                     settings_svc.inner().clone(),
                     tb_svc.inner().clone(),
                 ));
@@ -3303,7 +3308,7 @@ pub fn run() {
                 }
                 // IM 入站（批次2）：Telegram 长轮询，把消息交给 Bot 联系人。
                 services::im_bridge::spawn_im_inbound(
-                    app.handle().clone(),
+                    Arc::new(services::bot_service::runtime(app.handle())),Arc::new(||true),
                     settings_svc.inner().clone(),
                     app.state::<Arc<services::BotService>>().inner().clone(),
                     app.state::<Arc<services::AcpChatService>>().inner().clone(),

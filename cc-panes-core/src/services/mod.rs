@@ -340,3 +340,7 @@ pub use workspace_skill_service::{
 };
 pub use worktree_service::{WorktreeInfo, WorktreeService};
 pub use worktree_setup::{WorktreeSetupPlan, WorktreeSetupService};
+
+pub mod im_bridge;
+mod turn_notify_registry;
+pub use turn_notify_registry::{TurnMark, TurnNotifyRegistry};

@@ -12,14 +12,14 @@ mod outbound;
 pub use inbound::spawn_im_inbound;
 pub use outbound::spawn_im_transition_consumer;
 
+use crate::events::EventEmitter;
+use crate::models::settings::ImSettings;
+use crate::services::{SettingsService, TaskBindingService};
 use cc_notify::{BuiltRequest, NotifyPayload};
-use cc_panes_core::models::settings::ImSettings;
-use cc_panes_core::services::{SettingsService, TaskBindingService};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
 const SEND_TIMEOUT_SECS: u64 = 10;
@@ -39,7 +39,10 @@ pub struct ImChannelStatus {
 }
 
 pub struct ImBridgeService {
-    app: AppHandle,
+    events: Arc<dyn EventEmitter>,
+    focused: Arc<dyn Fn() -> bool + Send + Sync>,
+    active: Arc<dyn Fn() -> bool + Send + Sync>,
+    runtime: tokio::runtime::Handle,
     settings: Arc<SettingsService>,
     task_bindings: Arc<TaskBindingService>,
     recent: Mutex<HashMap<String, Instant>>,
@@ -49,12 +52,18 @@ pub struct ImBridgeService {
 
 impl ImBridgeService {
     pub fn new(
-        app: AppHandle,
+        events: Arc<dyn EventEmitter>,
+        focused: Arc<dyn Fn() -> bool + Send + Sync>,
+        active: Arc<dyn Fn() -> bool + Send + Sync>,
+        runtime: tokio::runtime::Handle,
         settings: Arc<SettingsService>,
         task_bindings: Arc<TaskBindingService>,
     ) -> Self {
         Self {
-            app,
+            events,
+            focused,
+            active,
+            runtime,
             settings,
             task_bindings,
             recent: Mutex::new(HashMap::new()),
@@ -73,7 +82,7 @@ impl ImBridgeService {
         dedupe_key: &str,
     ) {
         let im = self.settings.get_settings().im;
-        if !im.enabled {
+        if !im.enabled || !(self.active)() {
             return;
         }
         if !im.push_when_focused && self.is_window_focused() {
@@ -100,10 +109,10 @@ impl ImBridgeService {
         let payload = self.build_payload(kind, title, body, session_id);
         let proxy = self.settings.get_settings().proxy;
         let results_store = ResultsHandle {
-            app: self.app.clone(),
+            events: self.events.clone(),
             store: self.last_results.clone(),
         };
-        tauri::async_runtime::spawn(async move {
+        self.runtime.spawn(async move {
             let client = match build_http_client(&proxy) {
                 Ok(client) => client,
                 Err(e) => {
@@ -138,7 +147,7 @@ impl ImBridgeService {
         let client = build_http_client(&proxy)?;
         let outcome = send_to_channel(&client, &channel, &payload).await;
         ResultsHandle {
-            app: self.app.clone(),
+            events: self.events.clone(),
             store: self.last_results.clone(),
         }
         .record(&channel, "test", outcome.clone());
@@ -156,7 +165,7 @@ impl ImBridgeService {
     /// 入站轮询的状态落账口（渠道被拒绝接收时，Settings 里能看到原因）。
     pub fn inbound_status(&self) -> InboundStatusSink {
         InboundStatusSink(ResultsHandle {
-            app: self.app.clone(),
+            events: self.events.clone(),
             store: self.last_results.clone(),
         })
     }
@@ -198,10 +207,7 @@ impl ImBridgeService {
     }
 
     fn is_window_focused(&self) -> bool {
-        self.app
-            .get_webview_window("main")
-            .and_then(|window| window.is_focused().ok())
-            .unwrap_or(false)
+        (self.focused)()
     }
 
     fn is_task_muted(&self, session_id: &str) -> bool {
@@ -238,7 +244,7 @@ impl ImBridgeService {
 /// 发送结果落账 + 广播（异步任务里持有的最小句柄）
 #[derive(Clone)]
 struct ResultsHandle {
-    app: AppHandle,
+    events: Arc<dyn EventEmitter>,
     store: Arc<Mutex<HashMap<String, ImChannelStatus>>>,
 }
 
@@ -262,7 +268,9 @@ impl ResultsHandle {
             let mut map = self.store.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(status.channel_id.clone(), status.clone());
         }
-        let _ = self.app.emit("im-channel-result", &status);
+        let _ = self
+            .events
+            .emit("im-channel-result", serde_json::json!(status));
     }
 }
 
@@ -279,14 +287,14 @@ impl InboundStatusSink {
 /// 按用户 ProxySettings 构建 reqwest client。
 /// 应用自身 HTTP 走用户代理的第一个消费者——ProxySettings 此前只注入子进程 env。
 fn build_http_client(
-    proxy: &cc_panes_core::models::settings::ProxySettings,
+    proxy: &crate::models::settings::ProxySettings,
 ) -> Result<reqwest::Client, String> {
     build_http_client_with_timeout(proxy, SEND_TIMEOUT_SECS)
 }
 
 /// 同上，自定超时（入站长轮询要比服务端 hold 的时长更久）。
 fn build_http_client_with_timeout(
-    proxy: &cc_panes_core::models::settings::ProxySettings,
+    proxy: &crate::models::settings::ProxySettings,
     timeout_secs: u64,
 ) -> Result<reqwest::Client, String> {
     let mut builder =
@@ -420,7 +428,7 @@ mod tests {
 
     #[test]
     fn proxy_settings_build_client() {
-        let mut proxy = cc_panes_core::models::settings::ProxySettings {
+        let mut proxy = crate::models::settings::ProxySettings {
             enabled: true,
             proxy_type: "socks5".into(),
             host: "127.0.0.1".into(),
