@@ -639,10 +639,30 @@ pub struct UiToolCall {
 pub type UiToolOutcome = std::result::Result<String, String>;
 pub type UiToolFuture<'a> = Pin<Box<dyn Future<Output = UiToolOutcome> + Send + 'a>>;
 
+/// 参数反序列化失败属于 JSON-RPC 层。工具本身的错误文本可以是任意内容，不能靠前缀区分。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ForwardError {
+    InvalidParams(String),
+    Tool(String),
+}
+
+pub type ForwardFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<String, ForwardError>> + Send + 'a>>;
+
 /// 「桌面执行」工具的函数体端口（规格名 `DesktopToolHost`，§8.4.1）。`state` 由调用方传入，
 /// 实现不持有 `AppState`（`AppState` 里挂着这个端口，持有会成 `Arc` 环）。
 pub trait UiToolHost: Send + Sync {
     fn call<'a>(&'a self, state: &'a AppState, call: UiToolCall) -> UiToolFuture<'a>;
+
+    /// daemon 直接转发原始参数，反序列化在桌面完成。默认实现沿用本地调用的结果。
+    fn forward<'a>(
+        &'a self,
+        state: &'a AppState,
+        call: UiToolCall,
+        _cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> ForwardFuture<'a> {
+        Box::pin(async move { self.call(state, call).await.map_err(ForwardError::Tool) })
+    }
 }
 
 /// 没有桌面工具体的宿主（测试桩、尚未接转发的宿主）：一律 `DESKTOP_NOT_RUNNING`，

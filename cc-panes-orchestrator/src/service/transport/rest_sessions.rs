@@ -77,12 +77,11 @@ impl From<TriggerNotificationRequest> for NotificationRequest {
 fn normalize_ccchan_say(
     text: &str,
     duration_ms: Option<u64>,
-) -> std::result::Result<(String, u64), String> {
+) -> std::result::Result<(&str, u64), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("text is required".to_string());
     }
-    let text = text.chars().take(240).collect::<String>();
     let duration_ms = duration_ms.unwrap_or(5_400).clamp(1_200, 30_000);
     Ok((text, duration_ms))
 }
@@ -93,6 +92,9 @@ pub fn emit_ccchan_say(
     duration_ms: Option<u64>,
 ) -> std::result::Result<serde_json::Value, String> {
     let (text, duration_ms) = normalize_ccchan_say(text, duration_ms)?;
+    // Truncate exactly once, at delivery. Trimming again after truncation would
+    // remove whitespace that was inside the original message at character 240.
+    let text = text.chars().take(240).collect::<String>();
     ui.ccchan_say(text.clone(), duration_ms)
         .map_err(|error| format!("Failed to deliver ccchan message: {error}"))?;
     Ok(serde_json::json!({
@@ -391,11 +393,64 @@ pub async fn handle_ccchan_say(
         );
     }
 
+    // The REST middleware already admitted this request. Route the UI action over
+    // the asynchronous desktop channel without blocking a term worker.
+    if !state.host_surface.is_passthrough()
+        && state.host_surface.policy().for_tool("ccchan_say")
+            == host_surface::ToolDisposition::ForwardToDesktop
+    {
+        return forward_ccchan_say(&state, req).await;
+    }
+
     match emit_ccchan_say(state.ui.as_ref(), &req.text, req.duration_ms) {
         Ok(result) => (StatusCode::OK, Json(result)),
         Err(error) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!(ApiError { error })),
         ),
+    }
+}
+
+async fn forward_ccchan_say(
+    state: &AppState,
+    req: CcChanSayRequest,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let (text, duration_ms) = match normalize_ccchan_say(&req.text, req.duration_ms) {
+        Ok(args) => args,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!(ApiError { error })),
+            )
+        }
+    };
+    let call = host_surface::UiToolCall {
+        tool: "ccchan_say".into(),
+        surface: McpSurface::Full,
+        args: serde_json::json!({"text": text, "durationMs": duration_ms}),
+        caller_launch_id: None,
+        caller_bot_id: None,
+    };
+    match state.ui_tools.forward(state, call, None).await {
+        Ok(body) => match serde_json::from_str::<serde_json::Value>(&body) {
+            Ok(value) if value["success"] == true => (StatusCode::OK, Json(value)),
+            _ => {
+                // The local ccchan_say tool returns delivery failures as plain text.
+                let error = body.strip_prefix("错误: ").unwrap_or(&body).to_owned();
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!(ApiError { error })),
+                )
+            }
+        },
+        Err(host_surface::ForwardError::InvalidParams(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!(ApiError { error })),
+        ),
+        Err(host_surface::ForwardError::Tool(error)) => {
+            let body = serde_json::from_str(&error)
+                .unwrap_or_else(|_| serde_json::json!(ApiError { error }));
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body))
+        }
     }
 }

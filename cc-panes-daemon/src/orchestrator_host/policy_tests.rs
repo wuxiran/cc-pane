@@ -138,7 +138,7 @@ fn daemon_policy_covers_every_tool_and_route() {
         "/mcp",
         "/mcp-full",
     ];
-    let classified: BTreeSet<&str> = S8B1_ROUTES
+    let classified: BTreeSet<&str> = LOCAL_ROUTES
         .iter()
         .chain(S8B1_MOUNTS.iter())
         .copied()
@@ -147,13 +147,13 @@ fn daemon_policy_covers_every_tool_and_route() {
     let expected: BTreeSet<&str> = routes.iter().chain(mounts.iter()).copied().collect();
     assert_eq!(classified, expected);
     assert_eq!(
-        S8B1_ROUTES.len() + S8B1_MOUNTS.len() + NOT_YET_ROUTES.len(),
+        LOCAL_ROUTES.len() + S8B1_MOUNTS.len() + NOT_YET_ROUTES.len(),
         expected.len(),
         "no route is classified twice"
     );
     for path in expected {
         let disposition = policy.for_route(&Method::GET, path);
-        let local = S8B1_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path);
+        let local = LOCAL_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path);
         assert_eq!(disposition == RouteDisposition::Local, local, "{path}");
         if let RouteDisposition::Unavailable(unavailable) = disposition {
             assert_eq!(unavailable.code, NOT_YET_IN_DAEMON_HOST);

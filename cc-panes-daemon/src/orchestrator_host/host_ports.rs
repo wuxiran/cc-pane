@@ -2,7 +2,7 @@
 //!
 //! | 端口 | 实现 | S8b-1 的行为 |
 //! |---|---|---|
-//! | `OrchestratorUi` | [`DaemonUi`] | 事件 → control 下行 `orchestratorEvent`（桌面按白名单转发前端）；**不应答往返查询**（`answers_queries = false`，`query_frontend` 立即降级）；ccchan 气泡 `DESKTOP_NOT_RUNNING`（转发是 S8b-3） |
+//! | `OrchestratorUi` | [`DaemonUi`] | 事件 → control 下行 `orchestratorEvent`（桌面按白名单转发前端）；**不应答往返查询**（`answers_queries = false`，`query_frontend` 立即降级）；ccchan 的同步兜底为 `DESKTOP_NOT_RUNNING`，REST 和 MCP 都通过异步 UI 工具端口转发 |
 //! | `OrchestratorNotifier` | [`DaemonNotifier`] | `trigger` 回 `NOT_YET_IN_DAEMON_HOST`；跃迁通知只记 debug（U5：S9 之前不投递） |
 //! | `LaunchSessionBackend` | [`DaemonSessionBackend`] | 终端读写走本进程的 `InProcessTerminalBackend`；建会话 `NOT_YET_IN_DAEMON_HOST`（S9） |
 //! | `BrowserControl` | [`UnavailableBrowserControl`] | 一律 `DESKTOP_NOT_RUNNING`（浏览器工具在 D 里，daemon 上根本调不到，这是兜底） |

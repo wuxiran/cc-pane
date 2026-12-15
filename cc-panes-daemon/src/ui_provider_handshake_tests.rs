@@ -471,3 +471,30 @@ async fn forwarding_preserves_protocol_failures_and_suppresses_late_go() {
     assert!(registry.on_result(desktop.conn_id, UiResult::err(&wire.call_id, error.clone())));
     assert_eq!(call.await, Ok(UiReply::Failed(error)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_before_accept_wins_even_if_the_caller_has_not_polled_again() {
+    let registry = UiProviderRegistry::default();
+    let mut desktop = Desktop::connect(&registry, 8);
+    negotiate_forwarding(&mut desktop, &registry);
+    let ct = CancellationToken::new();
+    let mut req = request("browser_click", Duration::from_secs(5));
+    req.cancel = Some(ct.clone());
+    let mut call = Box::pin(registry.forward(req));
+    assert!(poll!(call.as_mut()).is_pending());
+    let wire = serialize_call(&mut desktop, &registry);
+    ct.cancel();
+    assert_eq!(
+        registry.on_accept(desktop.conn_id, accept(&wire.call_id)),
+        AcceptOutcome::Refused
+    );
+    drop(call);
+    assert_eq!(
+        drain(&mut desktop, &registry),
+        vec![ControlDownlink::UiCancel(cancel(
+            &wire.call_id,
+            UiCancelReason::ClientCancelled
+        ))]
+    );
+    assert_eq!(registry.pending_count(), 0);
+}

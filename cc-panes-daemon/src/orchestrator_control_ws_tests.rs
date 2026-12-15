@@ -89,6 +89,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 
 fn ui_request(deadline: Duration) -> UiCallRequest {
     UiCallRequest {
+        cancel: None,
         tool: "list_panes".to_string(),
         surface: ToolSurface::Core,
         args: serde_json::json!({}),

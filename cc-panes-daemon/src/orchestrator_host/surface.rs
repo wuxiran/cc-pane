@@ -41,7 +41,7 @@ use cc_panes_core::utils::AppPaths;
 use cc_panes_orchestrator::host_ports::HostExtensions;
 use cc_panes_orchestrator::rest_rate_limit::RestRateLimiter;
 use cc_panes_orchestrator::service::dispatch_retry::RetryGate;
-use cc_panes_orchestrator::service::host_surface::{HostSurface, NoUiTools, Unavailable};
+use cc_panes_orchestrator::service::host_surface::{HostSurface, Unavailable};
 use cc_panes_orchestrator::service::ports::{Late, LateServices};
 use cc_panes_orchestrator::service::transport_router::{build_router, BridgeSubRouters};
 use cc_panes_orchestrator::service::{AiPanelRegistry, AppState, StartLocks};
@@ -70,6 +70,7 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
     /// 与开关共用同一份：生产里开关每 2 秒重读 config.toml（`settings_host_mode`），当宿主期间
     /// 每个周期都会读开关，所以只读工具看到的设置最多晚 2 秒（K4）。
@@ -411,8 +412,9 @@ fn assemble(
             Arc::new(DaemonSurfacePolicy),
             Arc::new(GateAdmission::new(gate)),
         ),
-        // S8b-3 换成经握手转发桌面的实现；在那之前 D 一律 `DESKTOP_NOT_RUNNING`。
-        ui_tools: Arc::new(NoUiTools),
+        ui_tools: Arc::new(super::forwarding::ForwardingDesktopTools(
+            seed.control.clone(),
+        )),
         // `DesktopLateServices`（bots / bot_mesh / heavy_job_gate）不放：用它们的工具在 D 里。
         host: HostExtensions::new(),
         browser_control: Arc::new(UnavailableBrowserControl),

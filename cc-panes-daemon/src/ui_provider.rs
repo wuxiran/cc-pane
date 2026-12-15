@@ -29,6 +29,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 // 统一用 tokio 的时钟：测试可以 `start_paused` 推进虚拟时间，而不是靠 sleep 赌调度。
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// 每条连接的定向队列容量。`uiCall` 是人/agent 节奏的低频调用，64 条排队已经说明桌面卡住了。
@@ -162,6 +163,8 @@ pub struct UiCallRequest {
     pub args: Value,
     pub caller_launch_id: Option<String>,
     pub caller_bot_id: Option<String>,
+    /// Local MCP request cancellation. Never serialized on the wire.
+    pub cancel: Option<CancellationToken>,
     /// 「工具现有前端超时 + 2 秒」，由调用方按工具给。它同时是：
     /// - 接单窗口：从入队起算，窗口内没放行 → `UI_CALL_TIMEOUT`（确定没执行）；
     /// - 执行预算：放行时整段交给桌面（`uiGo.deadlineMs`），daemon 再加宽限等结果，
@@ -179,6 +182,7 @@ struct Provider {
 }
 
 struct PendingCall {
+    cancel: Option<CancellationToken>,
     conn_id: u64,
     tool: String,
     /// 是否已经写上线。没写上线的调用撤销时不需要（也不该）发 `uiCancel`。
@@ -511,6 +515,7 @@ impl UiProviderRegistry {
             state.pending.insert(
                 call_id.clone(),
                 PendingCall {
+                    cancel: request.cancel,
                     conn_id,
                     tool,
                     sent: false,
@@ -591,6 +596,16 @@ impl UiProviderRegistry {
         if !pending.sent || pending.executing_until.is_some() {
             warn!(%call_id, conn_id, sent = pending.sent, "unexpected uiAccept ignored");
             return AcceptOutcome::Ignored;
+        }
+        // The MCP handler may still be waiting to run its drop guard. Never
+        // grant execution if cancellation already won the race with uiAccept.
+        if pending
+            .cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            self.withdraw_locked(&mut state, &call_id, UiCancelReason::ClientCancelled, None);
+            return AcceptOutcome::Refused;
         }
         let now = Instant::now();
         if now >= pending.expires_at {
@@ -764,7 +779,7 @@ fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// MCP 客户端取消时 rmcp 丢弃 future；这时要告诉桌面别再做了（§4.2「取消」）。
+/// MCP handler 收到取消通知后丢弃转发 future，由这个 guard 负责撤销调用。
 struct CancelOnDrop<'a> {
     registry: &'a UiProviderRegistry,
     call_id: &'a str,
