@@ -1,3 +1,6 @@
+#[path = "remote_device_api.rs"]
+mod remote_device_api;
+
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
