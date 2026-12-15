@@ -532,7 +532,7 @@ async fn run_worker(ctx: Arc<Context>, mut rx: mpsc::Receiver<PendingMessage>) {
         let result = ctx
             .bots
             .submit_external(
-                &ctx.app,
+                &crate::services::bot_service::runtime(&ctx.app),
                 &bot.id,
                 &prompt_id,
                 &message.text,

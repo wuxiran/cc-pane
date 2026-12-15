@@ -2,8 +2,8 @@
 //!
 //! Owns adapter subprocesses (claude-agent-acp / codex-acp / grok agent stdio)
 //! speaking newline-delimited JSON-RPC 2.0 over stdio. One session per chat
-//! tab. This is deliberately app-process-only: no PTY, no daemon boundary —
-//! the frontend renders `session/update` payloads as chat bubbles and tool
+//! tab. The desktop and daemon both use this service.
+//! The frontend renders `session/update` payloads as chat bubbles and tool
 //! cards, and conversation continuity across app restarts is a later batch
 //! (`session/load`).
 //!
@@ -11,17 +11,20 @@
 
 mod admission;
 mod auth;
-pub(crate) mod bridge;
-pub(crate) mod edits;
+pub mod bridge;
+pub mod edits;
 mod elicitation;
-pub(crate) mod event_log;
+pub mod event_log;
 mod event_tap;
 mod fork;
 mod handoff;
-pub(crate) mod journal;
+pub mod journal;
 mod launch_meta;
 mod native;
-pub(crate) mod remote;
+mod ownership;
+pub use ownership::chat_is_owned;
+use ownership::Ownership;
+pub mod remote;
 mod runtime;
 mod transcript;
 
@@ -32,9 +35,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::events::EventEmitter;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, Mutex, RwLock};
@@ -46,8 +49,8 @@ pub use event_tap::ChatEventStream;
 use event_tap::EventTap;
 
 use crate::services::process_guard::{self, ProcessGuard};
+use crate::utils::no_window_tokio_command;
 use crate::utils::{AppError, AppResult};
-use cc_panes_core::utils::no_window_tokio_command;
 
 #[path = "acp_chat_service/permissions.rs"]
 mod permissions;
@@ -59,6 +62,26 @@ use process::AcpProcess;
 mod replay;
 #[path = "acp_chat_service/turn.rs"]
 mod turn;
+
+/// Also used by ACP lifecycle hooks. The permit stays with the blocking worker
+/// if its caller is cancelled, so abandoned requests cannot bypass the bound.
+pub async fn run_checkpoint_job<T: Send + 'static>(
+    operation: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    static GATE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let permit = GATE
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation()
+    })
+    .await
+    .map_err(|error| AppError::from(error.to_string()))?
+}
 
 pub const ACP_CHAT_EVENT: &str = "acp-chat-event";
 
@@ -253,8 +276,9 @@ pub struct AcpLaunchSpec {
 type PendingResult = Result<Value, Value>;
 
 struct AcpChatSession {
+    owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
-    app: AppHandle,
+    app: Arc<dyn EventEmitter>,
     snapshot: RwLock<AcpChatSnapshot>,
     stdin: Mutex<ChildStdin>,
     process: AcpProcess,
@@ -289,7 +313,7 @@ struct AcpChatSession {
     /// 远端会话：本机文件读写、终端、检查点、撤销编辑一律不可用。
     remote: bool,
     journal: journal::RunJournal,
-    checkpoints: Arc<cc_panes_core::services::TurnCheckpointService>,
+    checkpoints: Arc<crate::services::TurnCheckpointService>,
     active_run: std::sync::Mutex<Option<runtime::ActiveRun>>,
     client_writes: Arc<RwLock<()>>,
     /// 进程内事件旁路（服务级共享）：Bot 运行时据此收集回复，不依赖 webview。
@@ -520,10 +544,7 @@ impl AcpChatSession {
         if !self.event_tap.send(&event) {
             return;
         }
-        if !crate::webview_reliability::webview_emits_allowed() {
-            return;
-        }
-        if let Err(error) = self.app.emit(ACP_CHAT_EVENT, &event) {
+        if let Err(error) = self.app.emit(ACP_CHAT_EVENT, json!(event)) {
             debug!(chat_id = %self.chat_id, error = %error, "ACP chat event emit failed");
         }
     }
@@ -561,7 +582,7 @@ pub struct AcpChatService {
     /// 解析 cc-panes-ctl 路径用——CC_PANES_CTL 注入与 http MCP 降级 stdio 都靠它。
     sidecar_resource_dir: std::sync::RwLock<Option<PathBuf>>,
     journal: journal::RunJournal,
-    checkpoints: Arc<cc_panes_core::services::TurnCheckpointService>,
+    checkpoints: Arc<crate::services::TurnCheckpointService>,
     event_tap: EventTap,
     /// chatId → 下一条 prompt 的隐藏前言（Bot 人设在项目 cwd 模式下的注入口；
     /// ACP 没有 system prompt 字段）。回合被接纳时才取走。
@@ -570,8 +591,19 @@ pub struct AcpChatService {
 
 impl AcpChatService {
     pub fn new(chats_dir: PathBuf) -> Self {
-        let journal = Self::create_journal(&chats_dir);
-        let checkpoints = Arc::new(cc_panes_core::services::TurnCheckpointService::new(
+        Self::with_journal(chats_dir, "runtime-records")
+    }
+
+    /// Separate journal owners, shared history and per-conversation locks.
+    pub fn new_daemon(chats_dir: PathBuf) -> Self {
+        let service = Self::with_journal(chats_dir, "runtime-records-daemon");
+        service.set_event_log_enabled(true);
+        service
+    }
+
+    fn with_journal(chats_dir: PathBuf, journal_dir: &str) -> Self {
+        let journal = journal::RunJournal::new(chats_dir.join(journal_dir));
+        let checkpoints = Arc::new(crate::services::TurnCheckpointService::new(
             chats_dir.parent().unwrap_or(&chats_dir).to_path_buf(),
         ));
         Self {
@@ -667,7 +699,7 @@ impl AcpChatService {
             .read()
             .ok()
             .and_then(|guard| guard.clone());
-        cc_panes_core::services::session_ctl_env_value(dir.as_deref(), false)
+        crate::services::session_ctl_env_value(dir.as_deref(), false)
     }
 
     /// 注入桌面通知钩子（setup 阶段一次）。Automations 的 headless 会话
@@ -683,7 +715,7 @@ impl AcpChatService {
     /// return the ready snapshot. On any failure the child is torn down.
     pub async fn start(
         &self,
-        app: AppHandle,
+        app: Arc<dyn EventEmitter>,
         chat_id: String,
         spec: AcpLaunchSpec,
     ) -> AppResult<AcpChatSnapshot> {
@@ -731,6 +763,7 @@ impl AcpChatService {
             self.stop_locked(chat_id_trimmed).await?;
         }
 
+        let owner = Ownership::acquire(&self.chats_dir, chat_id_trimmed, &spec)?;
         let mut command = no_window_tokio_command(&spec.command);
         // 远端会话的 cwd 在对方机器上；本机 ssh 进程放在家目录跑即可。
         let local_cwd = match &spec.remote {
@@ -758,7 +791,7 @@ impl AcpChatService {
         // 控制通道缺失绝不该阻断会话启动。
         let ctl_path = spec.remote.is_none().then(|| self.ctl_env_path()).flatten();
         if let Some(ctl) = &ctl_path {
-            command.env(cc_panes_core::services::SESSION_CTL_ENV_KEY, ctl);
+            command.env(crate::services::SESSION_CTL_ENV_KEY, ctl);
         }
         process_guard::configure_command(command.as_std_mut());
 
@@ -788,6 +821,7 @@ impl AcpChatService {
         })?;
 
         let session = Arc::new(AcpChatSession {
+            owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id_trimmed.to_string(),
             app,
             snapshot: RwLock::new(AcpChatSnapshot {
@@ -1092,6 +1126,12 @@ impl AcpChatService {
 
         {
             let mut snapshot = session.snapshot.write().await;
+            session
+                .owner
+                .lock()
+                .as_mut()
+                .ok_or_else(|| AppError::from("Chat ended during handshake"))?
+                .bind(&self.chats_dir, &acp_session_id)?;
             snapshot.acp_session_id = Some(acp_session_id.clone());
             snapshot.modes = response.get("modes").filter(|v| !v.is_null()).cloned();
             snapshot.models = response.get("models").filter(|v| !v.is_null()).cloned();
@@ -1564,6 +1604,7 @@ impl AcpChatService {
             let _turn = session.turn_control.lock().await;
             session.finish_recorded_turn("interrupted").await;
         }
+        session.owner.lock().take();
         // Drop the map entry if it still points at this session (start() may
         // have already replaced it).
         let mut sessions = self.sessions.write().await;
@@ -2407,6 +2448,7 @@ async fn finish_after_stdout_closed(session: Arc<AcpChatSession>, stdout_error: 
         .await;
     let _turn = session.turn_control.lock().await;
     session.finish_recorded_turn("interrupted").await;
+    session.owner.lock().take();
 }
 
 async fn read_stderr(session: Arc<AcpChatSession>, stderr: ChildStderr) {

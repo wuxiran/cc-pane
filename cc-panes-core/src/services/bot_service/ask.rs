@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::BotRuntime;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::AppHandle;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -142,6 +142,7 @@ fn valid_ask_id(id: &str) -> bool {
 
 /// 一轮外部提交要发出的内容（重试占回合时原样复用）。
 struct TurnRequest<'a> {
+    admission: Option<&'a super::RemoteAdmission>,
     prompt_id: &'a str,
     blocks: Vec<Value>,
     announce: PromptAnnouncement,
@@ -177,7 +178,7 @@ impl BotService {
     /// 「本条消息这一轮」的事件。
     pub async fn submit_external(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,
@@ -197,7 +198,7 @@ impl BotService {
     /// [`Self::submit_external`] + 组网选项（来源、临时权限策略、公告附加字段）。
     pub async fn submit_external_with(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,
@@ -217,7 +218,7 @@ impl BotService {
     /// promptId（界面据此把 Bot 对话里的公告对上卡片）与取消句柄。
     pub async fn ask(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         ask_id: &str,
         bot_id: &str,
         text: &str,
@@ -264,7 +265,7 @@ impl BotService {
     #[allow(clippy::too_many_arguments)]
     async fn submit_turn(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,
@@ -285,6 +286,9 @@ impl BotService {
             _ = cancelled(&mut cancel) => return Err(ask_cancelled()),
         };
         // 启动过程不打断（中途丢弃会留下半启动的进程），启动完再看是否已取消。
+        if let Some(admission) = &options.admission {
+            admission.check(self)?;
+        }
         self.ensure_started(app, bot_id).await?;
         if is_cancelled(&cancel) {
             return Err(ask_cancelled());
@@ -309,6 +313,7 @@ impl BotService {
             .prompt_origin
             .unwrap_or_else(|| origin.as_prompt_origin().to_string());
         let turn = TurnRequest {
+            admission: options.admission.as_ref(),
             prompt_id,
             blocks: vec![json!({"type": "text", "text": text})],
             announce,
@@ -338,6 +343,9 @@ impl BotService {
                 Some(AcpChatPhase::Ready) => {
                     // 远程策略挂在被接纳的这一回合上（Admission），随回合结束失效：
                     // 不改会话级设置，超时取消后剩下的那段回合也仍受约束。
+                    if let Some(admission) = turn.admission {
+                        admission.check(self)?;
+                    }
                     let attempt = self.drive_turn(chat_id, turn, tap, cancel).await;
                     match attempt {
                         Err(error) if error.code() == Some("ACP_TURN_IN_PROGRESS") => {}

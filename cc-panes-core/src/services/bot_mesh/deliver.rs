@@ -110,6 +110,14 @@ impl BotMeshService {
                 "This bot does not accept messages from other devices",
             ));
         }
+        if self.app.prepare_dsh.is_none()
+            && crate::services::acp_engine::desktop_required(&bot.engine_id)
+        {
+            return Err(AppError::coded(
+                "DESKTOP_REQUIRED",
+                "This bot requires desktop authentication or launch preparation",
+            ));
+        }
         if let Some(cap) = cap.as_ref().filter(|c| c.policy != RemotePolicy::Full) {
             if let Some(reason) = policy::unenforceable_reason(&bot.engine_id) {
                 return Err(AppError::coded(
@@ -127,6 +135,7 @@ impl BotMeshService {
             .filter(|id| !id.trim().is_empty() && id.len() <= 128)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let chat_id = bot_chat_id(&bot.id);
+        let admission = self.admission.lock();
         // 网络重试幂等：同一 (Bot, promptId) 已受理过就回原回执。
         if let Some(existing) = self.inbound.get(&inbound_key(&bot.id, &prompt_id)) {
             return Ok(DeliverAck {
@@ -171,6 +180,7 @@ impl BotMeshService {
         };
         self.inbound
             .insert(inbound_key(&bot.id, &prompt_id), record);
+        drop(admission);
         info!(bot = %bot.id, trace = %trace_id, hops, origin = %origin, policy = ?policy, "bot mesh: message accepted");
         let this = self.clone();
         // 接力给下游时带的「原始来源」：上游已有就沿用，否则本跳来源（若是远程）。
@@ -183,6 +193,9 @@ impl BotMeshService {
             allow_kinds: cap.allow_kinds.clone(),
         });
         let job = InboundJob {
+            admission: cap
+                .as_ref()
+                .map(|_| crate::services::bot_service::RemoteAdmission::capture(&bot)),
             bot_id: bot.id.clone(),
             cap,
             prompt_id: prompt_id.clone(),
@@ -193,7 +206,9 @@ impl BotMeshService {
             from: request.from,
             chain,
         };
-        tauri::async_runtime::spawn(async move { this.run_inbound(job).await });
+        self.app
+            .runtime
+            .spawn(async move { this.run_inbound(job).await });
         Ok(DeliverAck {
             chat_id,
             prompt_id,
@@ -221,7 +236,7 @@ impl BotMeshService {
         // 先订阅再提交：审批事件一个不漏。接力用的 active trace 在回合真正被接纳时
         // （enforce 看到本条公告）才写入，排队期间不占位。
         let events = self.acp.subscribe_chat(&chat_id);
-        let enforcer = tauri::async_runtime::spawn(self.clone().enforce(
+        let enforcer = self.app.runtime.spawn(self.clone().enforce(
             events,
             EnforceJob {
                 chat_id: chat_id.clone(),
@@ -237,6 +252,7 @@ impl BotMeshService {
             },
         ));
         let options = ExternalTurnOptions {
+            admission: job.admission,
             prompt_origin: Some(job.origin.clone()),
             auto_approve_override: job
                 .cap
@@ -395,6 +411,7 @@ impl BotMeshService {
 }
 
 struct InboundJob {
+    admission: Option<crate::services::bot_service::RemoteAdmission>,
     bot_id: String,
     /// 生效的远程策略（None = 纯本机回合）。
     cap: Option<PolicyCap>,

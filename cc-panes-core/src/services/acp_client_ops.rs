@@ -15,7 +15,7 @@
 
 use super::acp_chat_service::process::AcpProcess;
 use crate::services::process_guard;
-use cc_panes_core::utils::no_window_tokio_command;
+use crate::utils::no_window_tokio_command;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -65,6 +65,11 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub bots_enabled: bool,
+    pub bots: std::sync::OnceLock<Arc<cc_panes_core::services::BotMeshService>>,
+    pub acp_runtime: Handle,
+    pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
+    pub acp_enabled: bool,
     pub daemon: crate::server::DaemonConfig,
     pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
@@ -82,6 +87,24 @@ pub struct HostSeed {
     pub ssh_credentials: Arc<SshCredentialService>,
     /// 编排事件出口：生产是 control 下行 `orchestratorEvent`（`ControlEventEmitter`）。
     pub events: Arc<dyn EventEmitter>,
+}
+
+impl HostSeed {
+    /// Shared by independently enabled ACP, Bot and Automation hosts. The private
+    /// journal is opened lazily, never on a default desktop-only daemon.
+    pub fn shared_acp(&self) -> Arc<cc_panes_core::services::AcpChatService> {
+        self.acp
+            .get_or_init(|| {
+                Arc::new(cc_panes_core::services::AcpChatService::new_daemon(
+                    self.app_paths.data_dir().join("agent-chats"),
+                ))
+            })
+            .clone()
+    }
+
+    pub fn acp_service(&self) -> Option<Arc<cc_panes_core::services::AcpChatService>> {
+        self.acp_enabled.then(|| self.shared_acp())
+    }
 }
 
 /// 本任期的身份（§8.4.3 第 4 步）。
@@ -147,6 +170,9 @@ impl TermSurface {
                 );
                 if seed.control.heavy.get().is_some() {
                     bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
+                }
+                if let Some(mesh) = super::bots::routes(&state) {
+                    bridge.mesh = mesh;
                 }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
@@ -343,28 +369,39 @@ fn assemble(
     } else {
         hub.following_desktop(&seed.terminal_service)
     };
-    let late_services = LateServices {
-        // supervisor 在最终核对租约后启动本任期的工作流驱动器。
-        workflow: late(Some(workflow)),
-        // 只有派发路径用（S9）。
-        bot_names: Late::new(|| None),
-        acp_chat: Late::new(|| None),
-        transfer: late(Some(Arc::new(
-            cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
-        ))),
-        device_tokens: late(Some(Arc::new(
-            cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
-        ))),
-        github_cli: late(Some(github_cli)),
-        cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
-        // 桌面镜像代做（§8.4.4 D2，S8b-2）。
-        notify_popup: Late::new(|| None),
-        heavy_command_recorder: Late::new(|| None),
-        session_index: Late::new(|| None),
-        mcp_hub: late(Some(Arc::new(hub))),
-        workbench: late(Some(workbench)),
-        orchestration_lease: late(Some(lease)),
+    let (host, bot_names) = match super::bots::for_term(seed, &database) {
+        Some(mesh) => {
+            let names =
+                mesh.bots().clone() as Arc<dyn cc_panes_orchestrator::host_ports::BotNameLookup>;
+            (HostExtensions::new().with(mesh), Some(names))
+        }
+        None => (HostExtensions::new(), None),
     };
+    let late_services =
+        LateServices {
+            // supervisor 在最终核对租约后启动本任期的工作流驱动器。
+            workflow: late(Some(workflow)),
+            // 只有派发路径用（S9）。
+            bot_names: late(bot_names),
+            acp_chat: late(seed.acp_service().map(|service| {
+                service as Arc<dyn cc_panes_orchestrator::host_ports::AgentChatTitles>
+            })),
+            transfer: late(Some(Arc::new(
+                cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
+            ))),
+            device_tokens: late(Some(Arc::new(
+                cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
+            ))),
+            github_cli: late(Some(github_cli)),
+            cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
+            // 桌面镜像代做（§8.4.4 D2，S8b-2）。
+            notify_popup: Late::new(|| None),
+            heavy_command_recorder: Late::new(|| None),
+            session_index: Late::new(|| None),
+            mcp_hub: late(Some(Arc::new(hub))),
+            workbench: late(Some(workbench)),
+            orchestration_lease: late(Some(lease)),
+        };
 
     Ok(AppState {
         retry_gate: Arc::new(RetryGate::default()),
@@ -438,7 +475,7 @@ fn assemble(
             seed.control.clone(),
         )),
         // `DesktopLateServices`（bots / bot_mesh / heavy_job_gate）不放：用它们的工具在 D 里。
-        host: HostExtensions::new(),
+        host,
         browser_control: Arc::new(UnavailableBrowserControl),
         app_paths,
         // 只在本任期追踪启动任务，持久状态由数据库记录。

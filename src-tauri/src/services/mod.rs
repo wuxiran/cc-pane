@@ -4,8 +4,6 @@ pub use cc_panes_core::services::*;
 // Tauri-specific services (kept in src-tauri)
 pub mod acp_bridge_routes;
 pub(crate) mod acp_bridge_ws;
-mod acp_chat_service;
-mod acp_client_ops;
 pub mod automation_routes;
 mod automation_service;
 pub mod bot_mesh;
@@ -32,7 +30,6 @@ pub mod orchestrator_service;
 mod orchestrator_token;
 pub mod performance_recorder;
 mod pi_rpc_event_bridge;
-pub(crate) mod process_guard;
 pub mod provider_export_routes;
 pub(crate) use cc_panes_orchestrator::rest_rate_limit;
 mod resume_binding_service;
@@ -62,13 +59,6 @@ pub mod voice_service;
 mod web_access_lifecycle;
 pub mod wechat_component;
 
-pub use acp_chat_service::edits::UndoAcpFileEdit;
-pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
-pub(crate) use acp_chat_service::remote as acp_remote;
-pub use acp_chat_service::{
-    AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot, AcpLaunchSpec, ChatEventStream,
-    PermissionBinding, PromptAnnouncement, UserPrompt, AUTO_APPROVE_ALL,
-};
 pub use automation_service::{AutomationDef, AutomationRun, AutomationService};
 pub use bot_mesh::BotMeshService;
 pub use bot_service::{Bot, BotService, BotSummary};

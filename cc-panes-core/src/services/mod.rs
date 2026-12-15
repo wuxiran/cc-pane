@@ -1,3 +1,14 @@
+pub mod acp_chat_service;
+mod acp_client_ops;
+pub mod acp_engine;
+pub mod process_guard;
+pub use acp_chat_service::edits::UndoAcpFileEdit;
+pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
+pub use acp_chat_service::remote as acp_remote;
+pub use acp_chat_service::{
+    AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot, AcpLaunchSpec, ChatEventStream,
+    PermissionBinding, PromptAnnouncement, UserPrompt, AUTO_APPROVE_ALL,
+};
 pub mod agent_edit_service;
 mod background_write_gate;
 pub use background_write_gate::{
@@ -12,6 +23,10 @@ pub use turn_checkpoint_service::TurnCheckpointService;
 mod task_verification_service;
 pub use task_verification_service::TaskVerificationService;
 pub mod agent_transcript;
+pub mod bot_mesh;
+pub mod bot_service;
+pub use bot_mesh::BotMeshService;
+pub use bot_service::{Bot, BotService, BotSummary};
 pub mod boundary_events;
 pub mod chat_handoff;
 pub mod claude_account_migration;

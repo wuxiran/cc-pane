@@ -1,7 +1,7 @@
 //! Only complete, observed ACP edits can be undone; frontend text is not authority.
 use super::{AcpChatPhase, AcpChatService};
+use crate::services::agent_edit_service::{undo_agent_text_edit, MAX_AGENT_EDIT_BYTES};
 use crate::utils::{AppError, AppResult};
-use cc_panes_core::services::agent_edit_service::{undo_agent_text_edit, MAX_AGENT_EDIT_BYTES};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::VecDeque;

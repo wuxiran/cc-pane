@@ -9,7 +9,7 @@
 //! 远端会话的边界：客户端文件读写、终端、MCP 注入、检查点/运行记录、撤销编辑
 //! 都只对本机路径成立，远端一律关闭——agent 在对方机器上用它自己的工具干活。
 
-use cc_panes_core::models::ssh_machine::{AuthMethod, SshMachine};
+use crate::models::ssh_machine::{AuthMethod, SshMachine};
 use std::time::Duration;
 
 const CWD_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -163,7 +163,7 @@ pub fn launch_script(
 
 /// 在远端解析出绝对工作目录；目录不存在或连不上时报错（不让 agent 跑在错误目录）。
 pub async fn resolve_remote_cwd(target: &AcpRemoteTarget, cwd: &str) -> Result<String, String> {
-    let mut command = cc_panes_core::utils::no_window_tokio_command("ssh");
+    let mut command = crate::utils::no_window_tokio_command("ssh");
     command
         .args(&target.ssh_args)
         .arg(cwd_probe_script(target, cwd))

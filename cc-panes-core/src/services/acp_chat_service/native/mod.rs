@@ -1,7 +1,7 @@
 //! Native Codex thread/turn sessions behind the same Agent Chat facade.
 use super::*;
-use crate::commands::turn_checkpoint_commands::run_checkpoint_job;
-use cc_panes_core::services::codex_app_server::{
+use crate::services::acp_chat_service::run_checkpoint_job;
+use crate::services::codex_app_server::{
     CodexAppServer, CodexAppServerEvent, CodexAppServerOptions,
 };
 mod approvals;
@@ -25,13 +25,14 @@ struct ActiveTurn {
 }
 
 pub(super) struct Session {
+    owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
     client: CodexAppServer,
     snapshot: RwLock<AcpChatSnapshot>,
     control: Mutex<()>,
     active: std::sync::Mutex<Option<ActiveTurn>>,
     journal: journal::RunJournal,
-    checkpoints: Arc<cc_panes_core::services::TurnCheckpointService>,
+    checkpoints: Arc<crate::services::TurnCheckpointService>,
     cwd: PathBuf,
     chats_dir: PathBuf,
     sink: EventSink,
@@ -53,7 +54,7 @@ struct Selections {
 impl AcpChatService {
     pub(super) async fn start_native(
         &self,
-        app: AppHandle,
+        app: Arc<dyn EventEmitter>,
         chat_id: &str,
         spec: AcpLaunchSpec,
     ) -> AppResult<AcpChatSnapshot> {
@@ -62,10 +63,8 @@ impl AcpChatService {
             if !tap.send(&event) {
                 return;
             }
-            if crate::webview_reliability::webview_emits_allowed() {
-                if let Err(error) = app.emit(ACP_CHAT_EVENT, event) {
-                    tracing::debug!(%error, "Native Agent event delivery failed");
-                }
+            if let Err(error) = app.emit(ACP_CHAT_EVENT, json!(event)) {
+                tracing::debug!(%error, "Native Agent event delivery failed");
             }
         });
         self.start_native_inner(chat_id, spec, sink).await
@@ -103,15 +102,27 @@ impl AcpChatService {
         }
         spec.cwd = cwd.to_string_lossy().into_owned();
         self.stop_locked(chat_id).await?;
+        let owner = Ownership::acquire(&self.chats_dir, chat_id, &spec)?;
         let (client, events) = CodexAppServer::spawn(self.native_options(&spec)).await?;
-        let session = Arc::new(Session::new(self, chat_id, &spec, client, sink));
+        let session = Arc::new(Session::new(self, chat_id, &spec, client, sink, owner));
         self.native_sessions
             .write()
             .await
             .insert(chat_id.into(), session.clone());
         tokio::spawn(Session::read_events(session.clone(), events));
         session.emit_state().await;
-        match session.handshake(&spec).await {
+        let result = session.handshake(&spec).await.and_then(|snapshot| {
+            if let Some(id) = snapshot.acp_session_id.as_ref() {
+                session
+                    .owner
+                    .lock()
+                    .as_mut()
+                    .ok_or_else(|| AppError::from("Chat ended during handshake"))?
+                    .bind(&self.chats_dir, id)?;
+            }
+            Ok(snapshot)
+        });
+        match result {
             Ok(snapshot) => {
                 let id = snapshot.acp_session_id.as_deref().unwrap_or_default();
                 self.write_chat_meta(id, ENGINE, &spec.cwd, None);
@@ -154,7 +165,7 @@ impl AcpChatService {
         if let Some(ctl) = self.ctl_env_path() {
             options
                 .env
-                .insert(cc_panes_core::services::SESSION_CTL_ENV_KEY.into(), ctl);
+                .insert(crate::services::SESSION_CTL_ENV_KEY.into(), ctl);
         }
         options
     }
@@ -175,6 +186,7 @@ impl Session {
         spec: &AcpLaunchSpec,
         client: CodexAppServer,
         sink: EventSink,
+        owner: Ownership,
     ) -> Self {
         let snapshot = AcpChatSnapshot {
             chat_id: chat_id.into(),
@@ -194,6 +206,7 @@ impl Session {
             transport_fallback: spec.transport_fallback.clone(),
         };
         Self {
+            owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id.into(),
             client,
             snapshot: RwLock::new(snapshot),
@@ -468,6 +481,7 @@ impl Session {
                     );
                 }
                 CodexAppServerEvent::Exited { code } => {
+                    session.owner.lock().take();
                     let _control = session.control.lock().await;
                     if matches!(
                         session.snapshot.read().await.phase,

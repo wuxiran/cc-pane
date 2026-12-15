@@ -393,7 +393,7 @@ async fn native_live_read_only_facade_smoke() {
         .unwrap()
         .success());
     let service = Arc::new(AcpChatService::new(temp.path().join("data/agent-chats")));
-    let engine = crate::commands::ResolvedEngine {
+    let engine = crate::services::acp_engine::ResolvedEngine {
         id: ENGINE.into(),
         label: "Codex App Server".into(),
         executable: "codex".into(),
@@ -401,7 +401,8 @@ async fn native_live_read_only_facade_smoke() {
         requirement: "Logged-in Codex CLI".into(),
         env: Vec::new(),
     };
-    let spec = crate::commands::resolve_engine_launch(&engine, cwd.to_str().unwrap()).unwrap();
+    let spec =
+        crate::services::acp_engine::resolve_engine_launch(&engine, cwd.to_str().unwrap()).unwrap();
     let events = Arc::new(SyncMutex::new(Vec::new()));
     let observed = events.clone();
     let snapshot = service

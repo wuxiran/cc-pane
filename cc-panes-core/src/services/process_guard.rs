@@ -2,7 +2,7 @@
 //! tree — is reclaimed when this (parent) process goes away, regardless of how
 //! the parent dies (clean exit, panic, crash, or `taskkill /F`).
 //!
-//! The cooperative `stop()` path in [`super::web_access_lifecycle`] still does a
+//! The cooperative `stop()` path in the desktop web access lifecycle still does a
 //! best-effort graceful shutdown, but it only runs when the parent exits
 //! normally. This guard is the backstop that covers the abnormal paths:
 //!
@@ -28,7 +28,7 @@
 
 use std::process::{Child, Command};
 
-use cc_panes_core::utils::AppResult;
+use crate::utils::AppResult;
 
 #[cfg(windows)]
 use crate::utils::AppError;

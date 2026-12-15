@@ -7,9 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cc_panes_core::models::{DeviceConnection, DeviceSummary, MeshAddressSource, MeshPeerRecord};
-use cc_panes_core::repository::MeshPeerRepository;
-use cc_panes_core::services::DeviceService;
+use crate::models::{DeviceConnection, DeviceSummary, MeshAddressSource, MeshPeerRecord};
+use crate::repository::MeshPeerRepository;
+use crate::services::DeviceService;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -169,7 +169,7 @@ pub async fn health_ok(base_url: &str) -> bool {
     }
 }
 
-/// 持有证明的结果（[`cc_panes_core::services::mesh_proof`]）。
+/// 持有证明的结果（[`crate::services::mesh_proof`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofOutcome {
     /// 对端证明了它签发过这枚令牌。
@@ -182,7 +182,7 @@ pub enum ProofOutcome {
 
 /// 向 `base_url` 要一次持有证明。
 pub async fn prove_possession(base_url: &str, token: &str) -> ProofOutcome {
-    use cc_panes_core::services::mesh_proof::{expected_proof, proof_matches};
+    use crate::services::mesh_proof::{expected_proof, proof_matches};
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let (key_id, expected) = expected_proof(token, &nonce);
     let response = shared_client()
@@ -275,12 +275,35 @@ pub fn peer_kind(device: &DeviceSummary) -> &'static str {
 /// 设备注册表 + 组网附加信息。
 pub struct PeerDirectory {
     devices: Arc<DeviceService>,
-    repo: Arc<MeshPeerRepository>,
+    records: PeerRecords,
+}
+
+enum PeerRecords {
+    Desktop(Arc<MeshPeerRepository>),
+    // The UI remains the sole writer of discovery metadata. Never retain a
+    // follower database across terms just to keep a pending message alive.
+    Follower(parking_lot::RwLock<std::sync::Weak<crate::repository::Database>>),
 }
 
 impl PeerDirectory {
     pub fn new(devices: Arc<DeviceService>, repo: Arc<MeshPeerRepository>) -> Self {
-        Self { devices, repo }
+        Self {
+            devices,
+            records: PeerRecords::Desktop(repo),
+        }
+    }
+
+    pub fn follower(devices: Arc<DeviceService>) -> Self {
+        Self {
+            devices,
+            records: PeerRecords::Follower(Default::default()),
+        }
+    }
+
+    pub fn attach(&self, db: &Arc<crate::repository::Database>) {
+        if let PeerRecords::Follower(slot) = &self.records {
+            *slot.write() = Arc::downgrade(db);
+        }
     }
 
     pub fn devices(&self) -> &Arc<DeviceService> {
@@ -288,15 +311,17 @@ impl PeerDirectory {
     }
 
     pub fn record(&self, device_id: &str) -> MeshPeerRecord {
-        let mut record =
-            self.repo
-                .get(device_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| MeshPeerRecord {
-                    device_id: device_id.to_string(),
-                    ..Default::default()
-                });
+        let existing = match &self.records {
+            PeerRecords::Desktop(repo) => repo.get(device_id).ok().flatten(),
+            PeerRecords::Follower(slot) => slot
+                .read()
+                .upgrade()
+                .and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten()),
+        };
+        let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
+            device_id: device_id.to_string(),
+            ..Default::default()
+        });
         if let Some(device) = self.devices.get(device_id) {
             if let DeviceConnection::Direct { base_url } = &device.connection {
                 record.merge_address(base_url, MeshAddressSource::Manual);
@@ -306,13 +331,18 @@ impl PeerDirectory {
     }
 
     pub fn save(&self, record: &MeshPeerRecord) {
-        if let Err(error) = self.repo.upsert(record) {
+        let PeerRecords::Desktop(repo) = &self.records else {
+            return;
+        };
+        if let Err(error) = repo.upsert(record) {
             tracing::warn!(device = %record.device_id, error = %error, "mesh peer save failed");
         }
     }
 
     pub fn forget(&self, device_id: &str) {
-        let _ = self.repo.delete(device_id);
+        if let PeerRecords::Desktop(repo) = &self.records {
+            let _ = repo.delete(device_id);
+        }
     }
 
     /// 读 keyring（`has_token`）：必须在阻塞线程上调用。
@@ -336,7 +366,7 @@ impl PeerDirectory {
     /// 对上但地址是新的回 `Candidate`，由用户在「其他电脑」里确认
     /// （[`Self::confirm_address`]）。主机名不参与匹配。
     pub fn attach_address(&self, instance_id: Option<&str>, url: &str) -> AttachOutcome {
-        let Some(url) = cc_panes_core::models::normalize_mesh_url(url) else {
+        let Some(url) = crate::models::normalize_mesh_url(url) else {
             return AttachOutcome::None;
         };
         let mut candidate = None;
@@ -371,7 +401,7 @@ impl PeerDirectory {
             ));
         }
         let mut record = self.record(device_id);
-        if cc_panes_core::models::normalize_mesh_url(url).is_none() {
+        if crate::models::normalize_mesh_url(url).is_none() {
             return Err(AppError::coded(
                 "MESH_BAD_REQUEST",
                 "Address must be http(s)",
@@ -393,7 +423,7 @@ impl PeerDirectory {
         })?;
         let devices = self.devices.clone();
         let id = device_id.to_string();
-        let resolved = tauri::async_runtime::spawn_blocking(move || devices.endpoint(&id))
+        let resolved = tokio::task::spawn_blocking(move || devices.endpoint(&id))
             .await
             .map_err(|error| AppError::from(error.to_string()))?
             .map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")))?;
@@ -532,8 +562,7 @@ mod tests {
                 post(move |Json(body): Json<Value>| async move {
                     let nonce = body["nonce"].as_str().unwrap_or_default().to_string();
                     let proof = if challenge == Challenge::Honest {
-                        cc_panes_core::services::mesh_proof::expected_proof("ccp_dev_peer", &nonce)
-                            .1
+                        crate::services::mesh_proof::expected_proof("ccp_dev_peer", &nonce).1
                     } else {
                         "00".repeat(32)
                     };
@@ -546,8 +575,8 @@ mod tests {
     }
 
     fn directory_with_device(dir: &tempfile::TempDir, manual_url: &str) -> (PeerDirectory, String) {
-        use cc_panes_core::models::{DeviceAddRequest, DeviceConnection};
-        use cc_panes_core::services::{
+        use crate::models::{DeviceAddRequest, DeviceConnection};
+        use crate::services::{
             MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
         };
         let credentials = Arc::new(SshCredentialService::new_memory());
@@ -572,8 +601,7 @@ mod tests {
                 token: Some("ccp_dev_peer".into()),
             })
             .unwrap();
-        let db =
-            Arc::new(cc_panes_core::repository::Database::new(dir.path().join("data.db")).unwrap());
+        let db = Arc::new(crate::repository::Database::new(dir.path().join("data.db")).unwrap());
         let directory = PeerDirectory::new(devices, Arc::new(MeshPeerRepository::new(db)));
         let mut record = directory.record(&device.id);
         record.instance_id = Some("inst-b".into());

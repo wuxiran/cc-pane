@@ -37,6 +37,8 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "bot_tests.rs"]
+mod bot_tests;
 #[path = "bridge_proxy_tests.rs"]
 mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]
@@ -106,6 +108,11 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
     ));
     let seed = Arc::new(HostSeed {
+        acp_runtime: tokio::runtime::Handle::current(),
+        acp: Arc::default(),
+        acp_enabled: false,
+        bots_enabled: false,
+        bots: Default::default(),
         control: daemon.orchestrator().clone(),
         daemon,
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
@@ -534,6 +541,11 @@ async fn a_closed_gate_answers_tool_calls_with_handover() {
 /// 每个任期一份新的进程内状态（§8.4.1）；桥 token 与身份逐个交进去。
 #[test]
 fn each_term_gets_a_fresh_state() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
     let env = Env::new();
     let (seed, _) = test_seed(env.data_dir());
     assert!(

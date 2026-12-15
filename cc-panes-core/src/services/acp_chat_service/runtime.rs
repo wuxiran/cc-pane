@@ -1,8 +1,8 @@
 //! Durable turn admission/completion and repository checkpoints share one run ID.
-use super::journal::{RunJournal, RunRecord};
+use super::journal::RunRecord;
 use super::*;
-use crate::commands::turn_checkpoint_commands::run_checkpoint_job;
-use cc_panes_core::services::TurnCheckpointService;
+use crate::services::acp_chat_service::run_checkpoint_job;
+use crate::services::TurnCheckpointService;
 
 pub(super) struct ActiveRun {
     id: String,
@@ -175,8 +175,5 @@ impl AcpChatService {
     }
     pub fn checkpoint_service(&self) -> Arc<TurnCheckpointService> {
         self.checkpoints.clone()
-    }
-    pub(super) fn create_journal(chats_dir: &Path) -> RunJournal {
-        RunJournal::new(chats_dir.join("runtime-records"))
     }
 }

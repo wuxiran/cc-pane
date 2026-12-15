@@ -332,6 +332,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     config.set_settings_service(settings_service.clone());
     // 编排宿主（route B S8a）：默认 `desktop` 下桌面不传 `--orchestrator-host`，这里只记
     // 「disabled」，不打开 data.db、不碰租约和端口。
+    let acp = Arc::new(std::sync::OnceLock::new());
     let orchestrator_host = orchestrator_host::start(
         host_launch,
         app_paths.data_dir().to_path_buf(),
@@ -339,6 +340,11 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
         // supervisor 不起，它们一次也不会被任期用到。
         Arc::new(orchestrator_host::HostSeed {
+            bots_enabled: std::env::var("CC_PANES_DAEMON_BOTS").as_deref() == Ok("1"),
+            bots: Default::default(),
+            acp_runtime: tokio::runtime::Handle::current(),
+            acp: acp.clone(),
+            acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),
             daemon: config.clone(),
             control: config.orchestrator().clone(),
             app_paths: app_paths.clone(),
@@ -386,6 +392,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             orchestrator_host::HostTimings::production().drain_deadline + Duration::from_secs(15),
         )
         .await;
+    }
+    if let Some(service) = acp.get() {
+        service.cleanup_all().await;
     }
     if let Some(owner) = shared_owner {
         owner.stop_health_check();

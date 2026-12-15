@@ -42,7 +42,9 @@ pub async fn start_bot_chat(
     service: State<'_, Arc<BotService>>,
     bot_id: String,
 ) -> AppResult<AcpChatSnapshot> {
-    service.ensure_started(&app, &bot_id).await
+    service
+        .ensure_started(&crate::services::bot_service::runtime(&app), &bot_id)
+        .await
 }
 
 #[tauri::command]
@@ -69,7 +71,13 @@ pub async fn ask_bot(
 ) -> AppResult<BotAskReply> {
     let service = service.inner().clone();
     service
-        .ask(&app, &ask_id, &bot_id, &text, &from_chat_id)
+        .ask(
+            &crate::services::bot_service::runtime(&app),
+            &ask_id,
+            &bot_id,
+            &text,
+            &from_chat_id,
+        )
         .await
 }
 

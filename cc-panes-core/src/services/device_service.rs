@@ -105,6 +105,7 @@ impl DeviceTokenStore for MemoryDeviceTokenStore {
 
 pub struct DeviceService {
     config_path: PathBuf,
+    follow_desktop: bool,
     config: Mutex<DeviceConfig>,
     tokens: Arc<dyn DeviceTokenStore>,
     ssh_machines: Arc<SshMachineService>,
@@ -127,6 +128,7 @@ impl DeviceService {
             .unwrap_or_default();
         Self {
             config_path,
+            follow_desktop: false,
             config: Mutex::new(config),
             tokens,
             ssh_machines,
@@ -136,7 +138,25 @@ impl DeviceService {
         }
     }
 
+    /// A daemon may outlive many pairing edits. Resolve only actually requested
+    /// devices from the current registry, never retain a revoked desktop token.
+    pub fn following_desktop(mut self) -> Self {
+        self.follow_desktop = true;
+        self
+    }
+
+    fn current_devices(&self) -> Vec<Device> {
+        std::fs::read_to_string(&self.config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DeviceConfig>(&raw).ok())
+            .map(|cfg| cfg.devices)
+            .unwrap_or_default()
+    }
+
     fn token(&self, id: &str) -> Result<Option<String>> {
+        if self.follow_desktop {
+            return self.tokens.get(id);
+        }
         if let Some(cached) = self
             .token_cache
             .lock()
@@ -181,6 +201,9 @@ impl DeviceService {
 
     /// 设备清单本身（不碰 keyring，可在异步线程上调用；`list()` 会逐台读令牌）。
     pub fn devices(&self) -> Vec<Device> {
+        if self.follow_desktop {
+            return self.current_devices();
+        }
         self.config
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -189,6 +212,12 @@ impl DeviceService {
     }
 
     pub fn get(&self, id: &str) -> Option<Device> {
+        if self.follow_desktop {
+            return self
+                .current_devices()
+                .into_iter()
+                .find(|device| device.id == id);
+        }
         self.config
             .lock()
             .unwrap_or_else(|err| err.into_inner())
