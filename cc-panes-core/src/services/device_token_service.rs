@@ -221,6 +221,17 @@ impl DeviceTokenService {
         self.load()
     }
 
+    /// Reload the grant, including after waiting for the workflow writer.
+    /// A replacement file can have the same size and modification time on
+    /// filesystems with coarse timestamp resolution.
+    pub fn current_workflow_approver(&self, id: &str) -> Option<DeviceTokenRecord> {
+        let records = self.read_file().ok()?.tokens;
+        let now = chrono::Utc::now();
+        records
+            .into_iter()
+            .find(|record| record.id == id && !record.is_expired_at(now))
+    }
+
     pub fn has_tokens(&self) -> bool {
         !self.load().is_empty()
     }
@@ -627,6 +638,33 @@ mod tests {
 
         assert_eq!(service.revoke(&record.id).expect("revoke"), 1);
         assert!(service.verify(&token).is_none());
+    }
+
+    #[test]
+    fn workflow_approver_does_not_reuse_cached_identity_after_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let service = DeviceTokenService::in_data_dir(root.path());
+        let (old, _) = service.create("fixture").unwrap();
+        let previous = std::fs::metadata(service.path())
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(service.list(), [old.clone()]);
+        assert_eq!(
+            service.current_workflow_approver(&old.id),
+            Some(old.clone())
+        );
+        let changed = std::fs::read_to_string(service.path())
+            .unwrap()
+            .replace(&old.id, &uuid::Uuid::new_v4().to_string());
+        std::fs::write(service.path(), changed).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(service.path())
+            .unwrap()
+            .set_modified(previous)
+            .unwrap();
+        assert!(service.current_workflow_approver(&old.id).is_none());
     }
 
     #[test]
