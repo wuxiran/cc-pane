@@ -102,7 +102,8 @@ pub fn status_for_code(code: &str) -> StatusCode {
         | "ACP_BAD_SESSION_ID"
         | "ACP_PROMPT_REQUIRED"
         | "ACP_INVALID_ANSWER" => StatusCode::BAD_REQUEST,
-        "ACP_DESKTOP_REQUIRED" => StatusCode::SERVICE_UNAVAILABLE,
+        // Retryable: the daemon is shutting down and admits no new work.
+        "ACP_DESKTOP_REQUIRED" | "HOST_STOPPING" => StatusCode::SERVICE_UNAVAILABLE,
         "ACP_CHAT_OWNED"
         | "ACP_ENGINE_UNAVAILABLE"
         | "ACP_TURN_IN_PROGRESS"
@@ -568,6 +569,10 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(status_for_code("ACP_CWD_INVALID"), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status_for_code("HOST_STOPPING"),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert_eq!(
             status_for_code("ACP_TURN_IN_PROGRESS"),
             StatusCode::CONFLICT

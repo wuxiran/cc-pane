@@ -7,7 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::models::{DeviceConnection, DeviceSummary, MeshAddressSource, MeshPeerRecord};
+use crate::models::{
+    Device, DeviceConnection, DeviceEndpoint, DeviceSummary, MeshAddressSource, MeshPeerRecord,
+};
 use crate::repository::MeshPeerRepository;
 use crate::services::DeviceService;
 use serde::Serialize;
@@ -272,10 +274,119 @@ pub fn peer_kind(device: &DeviceSummary) -> &'static str {
     }
 }
 
+/// A stalled lookup must not hold hosted work (or a caller) forever.
+#[cfg(not(test))]
+const RESOLVE_LIMIT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const RESOLVE_LIMIT: Duration = Duration::from_millis(200);
+
+/// Outcome of one blocking lookup, shared by every caller that joined it.
+struct Lookup {
+    device: Option<Device>,
+    resolved: AppResult<DeviceEndpoint>,
+    /// The stored record before this resolution (any device kind).
+    record: Option<MeshPeerRecord>,
+}
+
+type LookupReceiver = tokio::sync::watch::Receiver<Option<Arc<Lookup>>>;
+
+/// Per-peer single flight: while a lookup thread for a peer is alive, new
+/// resolutions join it (even after earlier callers timed out), so a stalled
+/// peer holds at most one thread and never affects other peers.
+#[derive(Default, Clone)]
+struct RunningLookups(Arc<std::sync::Mutex<std::collections::HashMap<String, LookupReceiver>>>);
+
+impl RunningLookups {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, LookupReceiver>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Removes the peer's entry when its lookup thread ends (also on panic).
+struct LookupDone {
+    running: RunningLookups,
+    id: String,
+}
+
+impl Drop for LookupDone {
+    fn drop(&mut self) {
+        self.running.lock().remove(&self.id);
+    }
+}
+
+/// The blocking body of a lookup. Direct addresses are picked from the stored
+/// record, so it is read for them. SSH never reads it here (success or
+/// failure): a contended follower connection must not keep this shared lookup
+/// registered. See [`PeerDirectory::endpoint_with_record`] for the fallback.
+fn run_lookup(
+    id: &str,
+    device: Option<Device>,
+    resolve: impl FnOnce() -> anyhow::Result<DeviceEndpoint>,
+    read_record: impl FnOnce() -> MeshPeerRecord,
+) -> Lookup {
+    let Some(device) = device else {
+        return Lookup {
+            device: None,
+            resolved: Err(AppError::coded(
+                "MESH_PEER_NOT_FOUND",
+                format!("Unknown computer: {id}"),
+            )),
+            record: None,
+        };
+    };
+    let resolved =
+        resolve().map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")));
+    let record = match &device.connection {
+        DeviceConnection::Direct { .. } => Some(read_record()),
+        DeviceConnection::Ssh { .. } => None,
+    };
+    Lookup {
+        device: Some(device),
+        resolved,
+        record,
+    }
+}
+
+fn lookup_failed(message: impl Into<String>) -> Lookup {
+    Lookup {
+        device: None,
+        resolved: Err(AppError::coded("MESH_PEER_UNREACHABLE", message.into())),
+        record: None,
+    }
+}
+
+enum RecordSource {
+    Desktop(Arc<MeshPeerRepository>),
+    Follower(std::sync::Weak<crate::repository::Database>),
+}
+
+impl RecordSource {
+    /// Blocking: may wait on the follower connection.
+    fn record(&self, devices: &DeviceService, device_id: &str) -> MeshPeerRecord {
+        let existing = match self {
+            Self::Desktop(repo) => repo.get(device_id).ok().flatten(),
+            Self::Follower(db) => db
+                .upgrade()
+                .and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten()),
+        };
+        let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
+            device_id: device_id.to_string(),
+            ..Default::default()
+        });
+        if let Some(device) = devices.get(device_id) {
+            if let DeviceConnection::Direct { base_url } = &device.connection {
+                record.merge_address(base_url, MeshAddressSource::Manual);
+            }
+        }
+        record
+    }
+}
+
 /// 设备注册表 + 组网附加信息。
 pub struct PeerDirectory {
     devices: Arc<DeviceService>,
     records: PeerRecords,
+    lookups: RunningLookups,
 }
 
 enum PeerRecords {
@@ -290,6 +401,7 @@ impl PeerDirectory {
         Self {
             devices,
             records: PeerRecords::Desktop(repo),
+            lookups: Default::default(),
         }
     }
 
@@ -297,6 +409,7 @@ impl PeerDirectory {
         Self {
             devices,
             records: PeerRecords::Follower(Default::default()),
+            lookups: Default::default(),
         }
     }
 
@@ -306,28 +419,29 @@ impl PeerDirectory {
         }
     }
 
+    /// Forget the term's follower database when that term ends.
+    pub fn detach(&self) {
+        if let PeerRecords::Follower(slot) = &self.records {
+            *slot.write() = std::sync::Weak::new();
+        }
+    }
+
     pub fn devices(&self) -> &Arc<DeviceService> {
         &self.devices
     }
 
     pub fn record(&self, device_id: &str) -> MeshPeerRecord {
-        let existing = match &self.records {
-            PeerRecords::Desktop(repo) => repo.get(device_id).ok().flatten(),
-            PeerRecords::Follower(slot) => slot
-                .read()
-                .upgrade()
-                .and_then(|db| MeshPeerRepository::new(db).get(device_id).ok().flatten()),
-        };
-        let mut record = existing.unwrap_or_else(|| MeshPeerRecord {
-            device_id: device_id.to_string(),
-            ..Default::default()
-        });
-        if let Some(device) = self.devices.get(device_id) {
-            if let DeviceConnection::Direct { base_url } = &device.connection {
-                record.merge_address(base_url, MeshAddressSource::Manual);
-            }
+        self.record_source().record(&self.devices, device_id)
+    }
+
+    /// Owned handles for a record lookup. Taking the follower slot's guard is
+    /// brief: a read blocked on the follower connection must not hold up
+    /// `detach()` at term end.
+    fn record_source(&self) -> RecordSource {
+        match &self.records {
+            PeerRecords::Desktop(repo) => RecordSource::Desktop(repo.clone()),
+            PeerRecords::Follower(slot) => RecordSource::Follower(slot.read().clone()),
         }
-        record
     }
 
     pub fn save(&self, record: &MeshPeerRecord) {
@@ -415,22 +529,56 @@ impl PeerDirectory {
 
     /// 解析可用端点。直连设备按地址候选择优；SSH 设备走 DeviceService 的转发（阻塞）。
     pub async fn endpoint(&self, device_id: &str) -> AppResult<PeerEndpoint> {
-        let device = self.devices.get(device_id).ok_or_else(|| {
-            AppError::coded(
-                "MESH_PEER_NOT_FOUND",
-                format!("Unknown computer: {device_id}"),
-            )
-        })?;
-        let devices = self.devices.clone();
-        let id = device_id.to_string();
-        let resolved = tokio::task::spawn_blocking(move || devices.endpoint(&id))
-            .await
-            .map_err(|error| AppError::from(error.to_string()))?
-            .map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}")))?;
+        self.endpoint_with_record(device_id).await.0
+    }
+
+    /// Same as [`Self::endpoint`], plus the stored record read off the async
+    /// worker (for callers that show it when the peer is unreachable).
+    pub async fn endpoint_with_record(
+        &self,
+        device_id: &str,
+    ) -> (AppResult<PeerEndpoint>, Option<MeshPeerRecord>) {
+        let lookup = self.blocking_lookup(device_id).await;
+        let endpoint = self.finish_endpoint(device_id, &lookup).await;
+        let record = match lookup.record.clone() {
+            None if endpoint.is_err() => self.fallback_record(device_id).await,
+            record => record,
+        };
+        (endpoint, record)
+    }
+
+    /// Display-only metadata for an unreachable peer: its own detached read
+    /// (never part of the shared lookup), skipped if not available in time.
+    async fn fallback_record(&self, device_id: &str) -> Option<MeshPeerRecord> {
+        #[cfg(not(test))]
+        const LIMIT: Duration = Duration::from_secs(2);
+        #[cfg(test)]
+        const LIMIT: Duration = Duration::from_millis(100);
+        let (devices, source, id) = (
+            self.devices.clone(),
+            self.record_source(),
+            device_id.to_string(),
+        );
+        let (reply, record) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("mesh-peer-record".into())
+            .spawn(move || {
+                let _ = reply.send(source.record(&devices, &id));
+            })
+            .ok()?;
+        tokio::time::timeout(LIMIT, record).await.ok()?.ok()
+    }
+
+    async fn finish_endpoint(&self, device_id: &str, lookup: &Lookup) -> AppResult<PeerEndpoint> {
+        let resolved = lookup.resolved.clone()?;
+        let device = lookup
+            .device
+            .clone()
+            .ok_or_else(|| lookup_failed("Address lookup ended").resolved.unwrap_err())?;
         let base_url = match device.connection {
             DeviceConnection::Ssh { .. } => resolved.base_url,
             DeviceConnection::Direct { .. } => {
-                let mut record = self.record(device_id);
+                let mut record = lookup.record.clone().unwrap_or_default();
                 match pick_reachable(&record, resolved.token.as_deref()).await {
                     Some(url) => {
                         let now = chrono::Utc::now();
@@ -471,6 +619,66 @@ impl PeerDirectory {
         })
     }
 
+    /// Every blocking step of a resolution (device config, credential store,
+    /// SSH forward, follower record read) runs on one detached thread per
+    /// peer. Callers wait at most [`RESOLVE_LIMIT`]; runtime teardown never
+    /// waits for the thread.
+    async fn blocking_lookup(&self, device_id: &str) -> Arc<Lookup> {
+        let mut running = self.lookup(device_id);
+        let waited = tokio::time::timeout(RESOLVE_LIMIT, async {
+            running
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|done| done.clone())
+        })
+        .await;
+        match waited {
+            Ok(Some(done)) => done,
+            Ok(None) => Arc::new(lookup_failed("Address lookup ended")),
+            Err(_) => Arc::new(lookup_failed("Timed out resolving the computer's address")),
+        }
+    }
+
+    /// Joins the peer's running lookup, or starts one.
+    fn lookup(&self, device_id: &str) -> LookupReceiver {
+        let mut running = self.lookups.lock();
+        if let Some(joined) = running.get(device_id) {
+            return joined.clone();
+        }
+        let (publish, receiver) = tokio::sync::watch::channel(None);
+        running.insert(device_id.to_string(), receiver.clone());
+        drop(running);
+        let done = LookupDone {
+            running: self.lookups.clone(),
+            id: device_id.to_string(),
+        };
+        let (devices, source, id) = (
+            self.devices.clone(),
+            self.record_source(),
+            device_id.to_string(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("mesh-peer-lookup".into())
+            .spawn(move || {
+                let _done = done;
+                let looked_up = run_lookup(
+                    &id,
+                    devices.get(&id),
+                    || devices.endpoint(&id),
+                    || source.record(&devices, &id),
+                );
+                let _ = publish.send(Some(Arc::new(looked_up)));
+            });
+        match spawned {
+            Ok(_) => receiver,
+            // The closure (and its `LookupDone`) was dropped: the entry is gone.
+            Err(error) => {
+                tokio::sync::watch::channel(Some(Arc::new(lookup_failed(error.to_string())))).1
+            }
+        }
+    }
+
     /// 探测成功后记下对方身份（实例 id / 主机名），供日后归并发现到的地址。
     pub fn remember_identity(&self, device_id: &str, info: &Value) {
         let mut record = self.record(device_id);
@@ -495,6 +703,170 @@ impl PeerDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spawn_thread<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        std::thread::Builder::new().spawn(work).unwrap()
+    }
+
+    #[test]
+    fn a_held_follower_connection_never_delays_ssh_resolution_or_its_retry() {
+        use crate::services::{
+            MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
+        };
+        use std::sync::mpsc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(crate::repository::Database::new(path.clone()).unwrap());
+        let follower = Arc::new(
+            crate::repository::Database::open_follower(
+                &path,
+                crate::repository::daemon_follower_window(),
+            )
+            .unwrap()
+            .database,
+        );
+        let credentials = Arc::new(SshCredentialService::new_memory());
+        let devices = Arc::new(DeviceService::new(
+            dir.path().join("devices.json"),
+            Arc::new(MemoryDeviceTokenStore::default()),
+            Arc::new(SshMachineService::new(
+                dir.path().join("ssh-machines.json"),
+                credentials.clone(),
+            )),
+            Arc::new(SshConnectionService::new(
+                credentials,
+                dir.path().join("ssh-known-hosts"),
+            )),
+        ));
+        let (locked_tx, locked) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let db = follower.clone();
+            spawn_thread(move || {
+                db.follower_read(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(())
+                })
+            })
+        };
+        locked.recv().unwrap();
+        // An SSH device whose forward is already up (the resolver is the
+        // fake part); the record read goes to the held follower connection.
+        let source = RecordSource::Follower(Arc::downgrade(&follower));
+        let device = Device {
+            id: "ssh-1".into(),
+            name: "Box".into(),
+            connection: DeviceConnection::Ssh {
+                machine_id: "machine".into(),
+                remote_port: 4100,
+            },
+            created_at: String::new(),
+        };
+        // First the forward is down, then it recovers; the follower stays held.
+        let (done_tx, done) = mpsc::channel();
+        {
+            let devices = devices.clone();
+            spawn_thread(move || {
+                for up in [false, true] {
+                    let looked_up = run_lookup(
+                        "ssh-1",
+                        Some(device.clone()),
+                        || match up {
+                            true => Ok(DeviceEndpoint {
+                                base_url: "http://127.0.0.1:4100".into(),
+                                token: Some("token".into()),
+                            }),
+                            false => Err(anyhow::anyhow!("forward is down")),
+                        },
+                        || source.record(&devices, "ssh-1"),
+                    );
+                    let _ = done_tx.send(looked_up);
+                }
+            });
+        }
+        let failed = done.recv_timeout(Duration::from_secs(2));
+        let retried = done.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        let failed = failed.expect("a failed SSH lookup waited on the follower connection");
+        assert!(failed.resolved.is_err() && failed.record.is_none());
+        let retried = retried.expect("the retry waited on the follower connection");
+        assert_eq!(retried.resolved.unwrap().base_url, "http://127.0.0.1:4100");
+        assert!(retried.record.is_none());
+    }
+
+    #[test]
+    fn detach_does_not_wait_for_a_blocked_follower_read() {
+        use crate::services::{
+            MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
+        };
+        use std::sync::mpsc;
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        let _desktop = crate::repository::Database::new(path.clone()).unwrap();
+        let follower = Arc::new(
+            crate::repository::Database::open_follower(
+                &path,
+                crate::repository::daemon_follower_window(),
+            )
+            .unwrap()
+            .database,
+        );
+        let credentials = Arc::new(SshCredentialService::new_memory());
+        let devices = Arc::new(DeviceService::new(
+            dir.path().join("devices.json"),
+            Arc::new(MemoryDeviceTokenStore::default()),
+            Arc::new(SshMachineService::new(
+                dir.path().join("ssh-machines.json"),
+                credentials.clone(),
+            )),
+            Arc::new(SshConnectionService::new(
+                credentials,
+                dir.path().join("ssh-known-hosts"),
+            )),
+        ));
+        let peers = Arc::new(PeerDirectory::follower(devices));
+        peers.attach(&follower);
+
+        // Hold the follower connection so the next peer lookup blocks on it.
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let db = follower.clone();
+            spawn_thread(move || {
+                db.follower_read(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(())
+                })
+            })
+        };
+        locked_rx.recv().unwrap();
+        let reader = {
+            let peers = peers.clone();
+            spawn_thread(move || peers.record("dev-1"))
+        };
+        thread::sleep(Duration::from_millis(200));
+
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let peers = peers.clone();
+            spawn_thread(move || {
+                peers.detach();
+                let _ = done_tx.send(());
+            });
+        }
+        let detached = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        assert_eq!(reader.join().unwrap().device_id, "dev-1");
+        assert!(detached, "detach waited for a blocked follower read");
+    }
 
     #[test]
     fn unsupported_peer_statuses() {

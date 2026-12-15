@@ -165,6 +165,9 @@ pub struct BotMeshService {
     /// MCP `message_contact` 接力 trace / hops / 原始来源用。
     active_traces: ActiveTraces,
     contacts_cache: Mutex<HashMap<String, (Instant, ContactGroup)>>,
+    /// Daemon only: an accepted message counts as hosted work from before its
+    /// ack until its turn finishes (idle shutdown must not drop it).
+    hosted_work: std::sync::OnceLock<crate::services::hosted_work::HostedWork>,
 }
 
 impl BotMeshService {
@@ -187,7 +190,19 @@ impl BotMeshService {
             outbox: records::outbox_store(),
             active_traces: ActiveTraces::default(),
             contacts_cache: Mutex::new(HashMap::new()),
+            hosted_work: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn set_hosted_work(&self, work: crate::services::hosted_work::HostedWork) {
+        let _ = self.hosted_work.set(work);
+    }
+
+    /// Refused (retryable) once the daemon's idle shutdown has begun.
+    pub(crate) fn admit_work(
+        &self,
+    ) -> crate::utils::AppResult<Option<crate::services::hosted_work::WorkTicket>> {
+        self.hosted_work.get().map(|work| work.admit()).transpose()
     }
 
     pub fn instance_id(&self) -> Option<String> {
@@ -214,6 +229,11 @@ impl BotMeshService {
         if let Ok(value) = serde_json::to_value(payload) {
             let _ = self.app.events.emit(event, value);
         }
+    }
+
+    /// True while any accepted mesh turn has not finished.
+    pub fn has_active_turns(&self) -> bool {
+        !self.active_traces.lock().is_empty()
     }
 
     pub fn active_trace(&self, bot_id: &str) -> Option<ActiveTrace> {
@@ -343,11 +363,13 @@ impl BotMeshService {
             last_seen_at: None,
             bots: Vec::new(),
         };
-        let endpoint = match self.peers.endpoint(device_id).await {
+        let (endpoint, stored) = self.peers.endpoint_with_record(device_id).await;
+        let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 group.error = Some(error.message().to_string());
-                let record = self.peers.record(device_id);
+                // Read on the lookup thread, never on this async worker.
+                let record = stored.unwrap_or_default();
                 group.instance_id = record.instance_id;
                 group.last_seen_at = record.last_seen_at;
                 return group;

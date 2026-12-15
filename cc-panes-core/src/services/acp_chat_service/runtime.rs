@@ -143,6 +143,27 @@ impl AcpChatSession {
 }
 
 impl AcpChatService {
+    /// Non-blocking probe for an idle shutdown: true while any chat is starting
+    /// or generating. A contended lock counts as busy, never as idle.
+    pub fn has_active_turns_now(&self) -> bool {
+        let busy = |phase: Option<AcpChatPhase>| {
+            phase.is_none_or(|p| matches!(p, AcpChatPhase::Starting | AcpChatPhase::Generating))
+        };
+        let Ok(native) = self.native_sessions.try_read() else {
+            return true;
+        };
+        if native.values().any(|s| busy(s.try_phase())) {
+            return true;
+        }
+        drop(native);
+        let Ok(sessions) = self.sessions.try_read() else {
+            return true;
+        };
+        sessions
+            .values()
+            .any(|s| busy(s.snapshot.try_read().ok().map(|snapshot| snapshot.phase)))
+    }
+
     pub async fn has_background_tools_in(&self, repository: &Path) -> bool {
         let native = self
             .native_sessions

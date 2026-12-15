@@ -100,6 +100,8 @@ impl DaemonConfig {
                 restore_creation_locks: parking_lot::Mutex::new(HashMap::new()),
                 settings_reload: parking_lot::Mutex::new(SettingsReloadGate::default()),
                 keep_awake: parking_lot::Mutex::new(None),
+                busy_probes: parking_lot::Mutex::new(Vec::new()),
+                hosted_work: Default::default(),
                 orchestrator,
             }),
         }
@@ -375,6 +377,18 @@ impl DaemonConfig {
         })
     }
 
+    /// Register daemon-hosted work that an idle shutdown must not interrupt.
+    /// Probes must be non-blocking and should report busy when unsure.
+    pub(crate) fn add_busy_probe(&self, probe: BusyProbe) {
+        self.inner.busy_probes.lock().push(probe);
+    }
+
+    /// Admission for non-PTY work hosted by this process; shared with the ACP,
+    /// bot mesh and automation services.
+    pub(crate) fn hosted_work(&self) -> HostedWork {
+        self.inner.hosted_work.clone()
+    }
+
     fn begin_create(&self) -> Result<CreateGuard, AppError> {
         let mut admission = self.inner.admission.lock();
         if admission.stopping {
@@ -404,6 +418,19 @@ impl DaemonConfig {
         {
             return false;
         }
+        // An upgrade or self-check must not stop a daemon-hosted ACP, bot or
+        // automation turn (main.rs cleans those up on exit). The probes run
+        // under the admission lock for that work: a new message or turn is
+        // either counted here or refused as HOST_STOPPING, never lost.
+        let probes = self.inner.busy_probes.lock();
+        if !self
+            .inner
+            .hosted_work
+            .stop_if_idle(|| !probes.iter().any(|probe| probe()))
+        {
+            return false;
+        }
+        drop(probes);
         admission.stopping = true;
         drop(admission);
         self.inner.shutdown_tx.send_replace(true);
@@ -470,6 +497,9 @@ impl DaemonConfig {
     }
 }
 
+pub(crate) type BusyProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+use cc_panes_core::services::hosted_work::HostedWork;
+
 struct DaemonState {
     token: String,
     addr: SocketAddr,
@@ -485,6 +515,10 @@ struct DaemonState {
     /// 供 session_reaper 做孤儿过期判定。
     last_activity: parking_lot::RwLock<HashMap<String, Instant>>,
     admission: parking_lot::Mutex<Admission>,
+    /// Non-PTY work hosted by this process (ACP turns, bot mesh turns, automation
+    /// runs). Any probe returning true makes the daemon non-idle.
+    busy_probes: parking_lot::Mutex<Vec<BusyProbe>>,
+    hosted_work: HostedWork,
     /// 会话写权限租约（docs/61 阶段 2）。
     ///
     /// daemon 是唯一同时持有 PTY、连接生命周期与全部客户端视图的一方，
@@ -4062,6 +4096,69 @@ mod tests {
         assert!(!idle_request(&config, "a").await);
         drop(second);
         assert!(idle_request(&config, "a").await);
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_refuses_while_daemon_hosted_work_is_busy() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18083", backend);
+        let busy = Arc::new(AtomicBool::new(true));
+        let probe = busy.clone();
+        config.add_busy_probe(Arc::new(move || probe.load(Ordering::SeqCst)));
+        let signal = config.shutdown_signal();
+        assert!(!idle_request(&config, "a").await);
+        assert!(!*signal.borrow());
+        busy.store(false, Ordering::SeqCst);
+        assert!(idle_request(&config, "a").await);
+        assert!(*signal.borrow());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_shutdown_and_hosted_work_admission_are_one_decision() {
+        use cc_panes_core::services::hosted_work::HOST_STOPPING;
+        use std::sync::{mpsc, Barrier};
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:0", backend);
+
+        // Work admitted first (e.g. a mesh message acked, its worker not yet
+        // running): every probe says idle, the shutdown is still refused.
+        let ticket = config.hosted_work().admit().unwrap();
+        assert!(!config.shutdown_if_idle(None));
+        assert!(!*config.shutdown_signal().borrow());
+        drop(ticket);
+
+        // Shutdown deciding first: an admission arriving mid-decision waits for
+        // it and is refused with a retryable error instead of being acked.
+        let deciding = Arc::new(Barrier::new(2));
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = parking_lot::Mutex::new(wait);
+        {
+            let deciding = deciding.clone();
+            config.add_busy_probe(Arc::new(move || {
+                deciding.wait();
+                wait.lock().recv().unwrap();
+                false
+            }));
+        }
+        let stopper = {
+            let config = config.clone();
+            std::thread::Builder::new()
+                .spawn(move || config.shutdown_if_idle(None))
+                .unwrap()
+        };
+        deciding.wait();
+        let admitter = {
+            let work = config.hosted_work();
+            std::thread::Builder::new()
+                .spawn(move || work.admit().map(drop))
+                .unwrap()
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert!(stopper.join().unwrap());
+        assert!(*config.shutdown_signal().borrow());
+        let refused = admitter.join().unwrap().unwrap_err();
+        assert_eq!(refused.code(), Some(HOST_STOPPING));
     }
 
     #[tokio::test]
