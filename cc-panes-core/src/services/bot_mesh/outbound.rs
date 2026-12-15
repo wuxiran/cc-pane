@@ -28,12 +28,6 @@ const POLL_MAX: Duration = Duration::from_secs(10);
 const TRACK_LIMIT: Duration = Duration::from_secs(65 * 60);
 #[cfg(test)]
 const TRACK_LIMIT: Duration = Duration::from_millis(600);
-/// Endpoint resolution reads the credential store and may open an SSH forward
-/// (on a blocking thread); a stalled lookup must not hold hosted work forever.
-#[cfg(not(test))]
-const RESOLVE_LIMIT: Duration = Duration::from_secs(20);
-#[cfg(test)]
-const RESOLVE_LIMIT: Duration = Duration::from_millis(200);
 const MAX_POLL_FAILURES: u32 = 10;
 
 /// 谁在发：界面（人）或某个 Bot / agent 经 MCP。
@@ -280,15 +274,9 @@ impl BotMeshService {
             .map_err(|e| AppError::coded("MESH_PEER_ERROR", format!("Bad status payload: {e}")))
     }
 
+    /// Bounded: `endpoint()` waits at most its resolve limit for the lookup.
     async fn resolve(&self, device_id: &str) -> AppResult<PeerEndpoint> {
-        tokio::time::timeout(RESOLVE_LIMIT, self.peers.endpoint(device_id))
-            .await
-            .unwrap_or_else(|_| {
-                Err(AppError::coded(
-                    "MESH_PEER_UNREACHABLE",
-                    "Timed out resolving the computer's address",
-                ))
-            })
+        self.peers.endpoint(device_id).await
     }
 
     /// Holds the hosted-work ticket until the entry is terminal, removed or
@@ -492,17 +480,41 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A credential store whose reads hang while `stall` is set.
+    /// Reads of the harness device hang while `stall` is set; `healthy`
+    /// devices answer after a short delay. Every read is counted per device.
     #[derive(Default)]
     struct StallingTokens {
         stall: AtomicBool,
         entered: AtomicBool,
+        healthy: std::sync::Mutex<Vec<String>>,
+        gets: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    }
+
+    impl StallingTokens {
+        fn gets(&self, id: &str) -> usize {
+            self.gets.lock().unwrap().get(id).copied().unwrap_or(0)
+        }
+    }
+
+    /// Panic-safe release of stalled lookup threads.
+    struct Unstall(Arc<StallingTokens>);
+
+    impl Drop for Unstall {
+        fn drop(&mut self) {
+            self.0.stall.store(false, Ordering::SeqCst);
+        }
     }
 
     impl crate::services::DeviceTokenStore for StallingTokens {
         fn set(&self, _: &str, _: &str) -> anyhow::Result<()> {
             Ok(())
         }
-        fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+        fn get(&self, id: &str) -> anyhow::Result<Option<String>> {
+            *self.gets.lock().unwrap().entry(id.into()).or_default() += 1;
+            if self.healthy.lock().unwrap().iter().any(|h| h == id) {
+                std::thread::sleep(Duration::from_millis(100));
+                return Ok(Some("token".into()));
+            }
             self.entered.store(true, Ordering::SeqCst);
             while self.stall.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -603,6 +615,74 @@ mod tests {
         }
     }
 
+    async fn healthy_peer() -> String {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
+            .route(
+                "/api/bots",
+                get(|| async { Json(json!([{"id": "r1", "name": "Remote"}])) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    fn add_healthy(h: &Harness, url: &str, name: &str) -> String {
+        let id = h
+            .mesh
+            .peers()
+            .devices()
+            .add(crate::models::DeviceAddRequest {
+                name: name.into(),
+                connection: crate::models::DeviceConnection::Direct {
+                    base_url: url.into(),
+                },
+                token: None,
+            })
+            .unwrap()
+            .id;
+        h.tokens.healthy.lock().unwrap().push(id.clone());
+        id
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_peer_holds_one_lookup_thread_and_spares_healthy_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness(dir.path(), false);
+        h.tokens.stall.store(true, Ordering::SeqCst);
+        let _unstall = Unstall(h.tokens.clone());
+        let url = healthy_peer().await;
+        let healthy = add_healthy(&h, &url, "Healthy");
+        for _ in 0..5 {
+            let error = h.mesh.resolve(&h.device).await.unwrap_err();
+            assert!(error.message().contains("Timed out"), "{error:?}");
+        }
+        assert!(h.tokens.entered.load(Ordering::SeqCst));
+        assert_eq!(
+            h.tokens.gets(&h.device),
+            1,
+            "later lookups joined the stalled one"
+        );
+        assert_eq!(h.mesh.resolve(&healthy).await.unwrap().base_url, url);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn contacts_with_many_healthy_peers_marks_none_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = harness(dir.path(), false);
+        let url = healthy_peer().await;
+        let ids: Vec<String> = (0..6)
+            .map(|i| add_healthy(&h, &url, &format!("Peer {i}")))
+            .collect();
+        let view = h.mesh.contacts(true, false).await;
+        for id in &ids {
+            let group = view.groups.iter().find(|g| &g.device_id == id).unwrap();
+            assert!(group.online, "{id}: {:?}", group.error);
+        }
+    }
+
     fn remote(h: &Harness, prompt: &str) -> (SendRequest, Sender) {
         (
             SendRequest {
@@ -644,10 +724,9 @@ mod tests {
         release.send(()).unwrap();
         holder.join().unwrap().unwrap();
         let sent = outcome.expect("resolution is bounded while the follower is held");
-        assert_eq!(
-            sent.unwrap().unwrap_err().code(),
-            Some("MESH_PEER_UNREACHABLE")
-        );
+        let error = sent.unwrap().unwrap_err();
+        assert_eq!(error.code(), Some("MESH_PEER_UNREACHABLE"));
+        assert!(error.message().contains("Timed out"), "{error:?}");
         assert_eq!(inflight, 0, "released before the follower connection");
     }
 
@@ -689,6 +768,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let h = harness(dir.path(), false);
         h.tokens.stall.store(true, Ordering::SeqCst);
+        let _unstall = Unstall(h.tokens.clone());
         let request = SendRequest {
             device_id: Some(h.device.clone()),
             bot_id: "remote-bot".into(),
@@ -703,10 +783,12 @@ mod tests {
         let sent = tokio::time::timeout(Duration::from_secs(3), h.mesh.send(request, sender))
             .await
             .expect("endpoint resolution is bounded");
-        assert_eq!(sent.unwrap_err().code(), Some("MESH_PEER_UNREACHABLE"));
+        let error = sent.unwrap_err();
+        assert_eq!(error.code(), Some("MESH_PEER_UNREACHABLE"));
+        assert!(error.message().contains("Timed out"), "{error:?}");
+        assert!(h.tokens.entered.load(Ordering::SeqCst));
         assert_eq!(h.work.inflight(), 0);
         assert!(h.mesh.outbox_entry("p1").is_none());
-        h.tokens.stall.store(false, Ordering::SeqCst);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -714,6 +796,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let h = harness(dir.path(), false);
         h.tokens.stall.store(true, Ordering::SeqCst);
+        let _unstall = Unstall(h.tokens.clone());
         let entry = OutboxEntry {
             id: "p2".into(),
             device_id: h.device.clone(),
@@ -748,7 +831,6 @@ mod tests {
             finished.error.map(|e| e.code).as_deref(),
             Some("MESH_REPLY_TIMEOUT")
         );
-        h.tokens.stall.store(false, Ordering::SeqCst);
     }
 
     #[test]

@@ -363,11 +363,13 @@ impl BotMeshService {
             last_seen_at: None,
             bots: Vec::new(),
         };
-        let endpoint = match self.peers.endpoint(device_id).await {
+        let (endpoint, stored) = self.peers.endpoint_with_record(device_id).await;
+        let endpoint = match endpoint {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 group.error = Some(error.message().to_string());
-                let record = self.peers.record(device_id);
+                // Read on the lookup thread, never on this async worker.
+                let record = stored.unwrap_or_default();
                 group.instance_id = record.instance_id;
                 group.last_seen_at = record.last_seen_at;
                 return group;

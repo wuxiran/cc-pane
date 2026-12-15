@@ -274,25 +274,51 @@ pub fn peer_kind(device: &DeviceSummary) -> &'static str {
     }
 }
 
-const MAX_LOOKUPS: usize = 4;
-static LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A stalled lookup must not hold hosted work (or a caller) forever.
+#[cfg(not(test))]
+const RESOLVE_LIMIT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const RESOLVE_LIMIT: Duration = Duration::from_millis(200);
 
-/// One of [`MAX_LOOKUPS`] concurrent blocking address lookups (process-wide).
-struct LookupSlot;
+/// Outcome of one blocking lookup, shared by every caller that joined it.
+struct Lookup {
+    device: Option<Device>,
+    resolved: AppResult<DeviceEndpoint>,
+    /// The stored record before this resolution (any device kind).
+    record: Option<MeshPeerRecord>,
+}
 
-impl LookupSlot {
-    fn take() -> Option<Self> {
-        use std::sync::atomic::Ordering::SeqCst;
-        LOOKUPS
-            .fetch_update(SeqCst, SeqCst, |n| (n < MAX_LOOKUPS).then_some(n + 1))
-            .ok()
-            .map(|_| Self)
+type LookupReceiver = tokio::sync::watch::Receiver<Option<Arc<Lookup>>>;
+
+/// Per-peer single flight: while a lookup thread for a peer is alive, new
+/// resolutions join it (even after earlier callers timed out), so a stalled
+/// peer holds at most one thread and never affects other peers.
+#[derive(Default, Clone)]
+struct RunningLookups(Arc<std::sync::Mutex<std::collections::HashMap<String, LookupReceiver>>>);
+
+impl RunningLookups {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, LookupReceiver>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
-impl Drop for LookupSlot {
+/// Removes the peer's entry when its lookup thread ends (also on panic).
+struct LookupDone {
+    running: RunningLookups,
+    id: String,
+}
+
+impl Drop for LookupDone {
     fn drop(&mut self) {
-        LOOKUPS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.running.lock().remove(&self.id);
+    }
+}
+
+fn lookup_failed(message: impl Into<String>) -> Lookup {
+    Lookup {
+        device: None,
+        resolved: Err(AppError::coded("MESH_PEER_UNREACHABLE", message.into())),
+        record: None,
     }
 }
 
@@ -327,6 +353,7 @@ impl RecordSource {
 pub struct PeerDirectory {
     devices: Arc<DeviceService>,
     records: PeerRecords,
+    lookups: RunningLookups,
 }
 
 enum PeerRecords {
@@ -341,6 +368,7 @@ impl PeerDirectory {
         Self {
             devices,
             records: PeerRecords::Desktop(repo),
+            lookups: Default::default(),
         }
     }
 
@@ -348,6 +376,7 @@ impl PeerDirectory {
         Self {
             devices,
             records: PeerRecords::Follower(Default::default()),
+            lookups: Default::default(),
         }
     }
 
@@ -467,11 +496,32 @@ impl PeerDirectory {
 
     /// 解析可用端点。直连设备按地址候选择优；SSH 设备走 DeviceService 的转发（阻塞）。
     pub async fn endpoint(&self, device_id: &str) -> AppResult<PeerEndpoint> {
-        let (device, resolved, record) = self.blocking_lookup(device_id).await?;
+        self.endpoint_with_record(device_id).await.0
+    }
+
+    /// Same as [`Self::endpoint`], plus the stored record read off the async
+    /// worker (for callers that show it when the peer is unreachable).
+    pub async fn endpoint_with_record(
+        &self,
+        device_id: &str,
+    ) -> (AppResult<PeerEndpoint>, Option<MeshPeerRecord>) {
+        let lookup = self.blocking_lookup(device_id).await;
+        (
+            self.finish_endpoint(device_id, &lookup).await,
+            lookup.record.clone(),
+        )
+    }
+
+    async fn finish_endpoint(&self, device_id: &str, lookup: &Lookup) -> AppResult<PeerEndpoint> {
+        let resolved = lookup.resolved.clone()?;
+        let device = lookup
+            .device
+            .clone()
+            .ok_or_else(|| lookup_failed("Address lookup ended").resolved.unwrap_err())?;
         let base_url = match device.connection {
             DeviceConnection::Ssh { .. } => resolved.base_url,
             DeviceConnection::Direct { .. } => {
-                let mut record = record.unwrap_or_default();
+                let mut record = lookup.record.clone().unwrap_or_default();
                 match pick_reachable(&record, resolved.token.as_deref()).await {
                     Some(url) => {
                         let now = chrono::Utc::now();
@@ -513,46 +563,72 @@ impl PeerDirectory {
     }
 
     /// Every blocking step of a resolution (device config, credential store,
-    /// SSH forward, follower record read) on one detached thread. A caller's
-    /// timeout abandons it; runtime teardown never waits for it; at most
-    /// [`MAX_LOOKUPS`] run at once (each thread holds its slot until it ends).
-    async fn blocking_lookup(
-        &self,
-        device_id: &str,
-    ) -> AppResult<(Device, DeviceEndpoint, Option<MeshPeerRecord>)> {
-        let slot = LookupSlot::take().ok_or_else(|| {
-            AppError::coded(
-                "MESH_PEER_UNREACHABLE",
-                "Too many computer address lookups are still running",
-            )
-        })?;
+    /// SSH forward, follower record read) runs on one detached thread per
+    /// peer. Callers wait at most [`RESOLVE_LIMIT`]; runtime teardown never
+    /// waits for the thread.
+    async fn blocking_lookup(&self, device_id: &str) -> Arc<Lookup> {
+        let mut running = self.lookup(device_id);
+        let waited = tokio::time::timeout(RESOLVE_LIMIT, async {
+            running
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|done| done.clone())
+        })
+        .await;
+        match waited {
+            Ok(Some(done)) => done,
+            Ok(None) => Arc::new(lookup_failed("Address lookup ended")),
+            Err(_) => Arc::new(lookup_failed("Timed out resolving the computer's address")),
+        }
+    }
+
+    /// Joins the peer's running lookup, or starts one.
+    fn lookup(&self, device_id: &str) -> LookupReceiver {
+        let mut running = self.lookups.lock();
+        if let Some(joined) = running.get(device_id) {
+            return joined.clone();
+        }
+        let (publish, receiver) = tokio::sync::watch::channel(None);
+        running.insert(device_id.to_string(), receiver.clone());
+        drop(running);
+        let done = LookupDone {
+            running: self.lookups.clone(),
+            id: device_id.to_string(),
+        };
         let (devices, source, id) = (
             self.devices.clone(),
             self.record_source(),
             device_id.to_string(),
         );
-        let (reply, result) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("mesh-peer-lookup".into())
             .spawn(move || {
-                let _slot = slot;
-                let looked_up = (|| {
-                    let device = devices.get(&id).ok_or_else(|| {
-                        AppError::coded("MESH_PEER_NOT_FOUND", format!("Unknown computer: {id}"))
-                    })?;
-                    let resolved = devices.endpoint(&id).map_err(|error| {
+                let _done = done;
+                let device = devices.get(&id);
+                let record = device.as_ref().map(|_| source.record(&devices, &id));
+                let resolved = match &device {
+                    None => Err(AppError::coded(
+                        "MESH_PEER_NOT_FOUND",
+                        format!("Unknown computer: {id}"),
+                    )),
+                    Some(_) => devices.endpoint(&id).map_err(|error| {
                         AppError::coded("MESH_PEER_UNREACHABLE", format!("{error:#}"))
-                    })?;
-                    let record = matches!(device.connection, DeviceConnection::Direct { .. })
-                        .then(|| source.record(&devices, &id));
-                    Ok((device, resolved, record))
-                })();
-                let _ = reply.send(looked_up);
-            })
-            .map_err(|error| AppError::coded("MESH_PEER_UNREACHABLE", error.to_string()))?;
-        result
-            .await
-            .map_err(|_| AppError::coded("MESH_PEER_UNREACHABLE", "Address lookup ended"))?
+                    }),
+                };
+                let _ = publish.send(Some(Arc::new(Lookup {
+                    device,
+                    resolved,
+                    record,
+                })));
+            });
+        match spawned {
+            Ok(_) => receiver,
+            // The closure (and its `LookupDone`) was dropped: the entry is gone.
+            Err(error) => {
+                tokio::sync::watch::channel(Some(Arc::new(lookup_failed(error.to_string())))).1
+            }
+        }
     }
 
     /// 探测成功后记下对方身份（实例 id / 主机名），供日后归并发现到的地址。
