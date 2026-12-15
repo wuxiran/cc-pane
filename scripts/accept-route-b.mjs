@@ -118,6 +118,10 @@ if (scope === "--paired-only") {
     "live_approval_beats_stale_idle_and_next_turn_submits_once",
     "reconnect_drains_accepted_turn_and_blocks_new_claims",
     "interrupted_reply_recovers_once_without_replaying_the_prompt",
+    "changed_chat_and_legacy_pending_never_contribute_text_or_counts",
+    "lost_write_response_resets_client_without_replaying_the_command",
+    "paired_web_recovery_preserves_exact_string_epochs_and_resize_history",
+    "paired_attach_requires_ordinary_web_adoption_and_retries_after_conflict",
   ]);
   run("cc_panes_api", [
     "hello_from_a_minimal_or_newer_peer_degrades_instead_of_failing",
@@ -131,6 +135,9 @@ if (scope === "--paired-only") {
       "approval_is_summarized_once_after_failed_write_then_primary_promotion",
       "full_queue_retries_only_after_room_and_preserves_new_arrivals",
       "unattended_permission_requires_the_live_queue_host_and_the_current_session_claim",
+      "offline_queue_holds_for_input_then_submits_once_across_host_terms",
+      "idle_shutdown_waits_for_detached_creation_and_protects_published_session",
+      "failed_manifest_publication_stops_shared_mcp_and_releases_ownership",
       "static_kill_switches_never_start_the_supervisor",
       "rotation_changes_the_serving_term_and_preserves_the_bridge",
       "memory_storage_failure_rejects_only_writes_and_recovers_next_term",
@@ -156,6 +163,7 @@ if (scope === "--paired-only") {
     run("cc-panes-web", [
       "companion_repositories_check_the_window_inside_the_transaction",
       "every_db_write_route_is_rejected_while_read_only",
+      "kill_route_only_forwards_paired_ui_reasons_and_respects_lease_conflicts",
     ]);
     run("cc-panes-daemon", ["real_web_companion_reaches_the_private_bridge_over_http_and_ws"],
       { ignored: true, web: true });
@@ -173,6 +181,9 @@ if (scope === "--all" || scope === "--desktop-only") {
     "real_dispatch_requires_the_forward_capability_in_the_welcome",
     "private_bridge_reconnect_uses_a_new_secret_and_retires_the_old_listener",
     "rest_path_and_method_inventory_matches_source",
+    "wrapped_legacy_snapshot_uses_the_replay_baseline_without_emitting_zero_seq",
+    "poll_uses_utf16_resize_offsets_and_byte_sequences_for_the_new_suffix",
+    "resize_within_or_after_missed_output_requests_one_ordered_replay",
   ]);
   if (scope === "--all") {
     run("cc_panes_lib", ["real_companion_outlives_desktop_and_obeys_explicit_stop_and_settings"],

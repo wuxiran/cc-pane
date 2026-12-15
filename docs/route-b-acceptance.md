@@ -54,7 +54,7 @@ node scripts/accept-route-b.mjs
 
 ### 专项隔离测试
 
-- `node scripts/accept-route-b.mjs --paired-only` 使用一次性配对、本机回环地址、模拟 CLI 和临时 Webhook。核对断连前后空间、旧会话租约到期、新会话、审批摘要和撤销。此场景使用真实 daemon 和 Web 进程，桌面控制连接由测试代替，不能证明两台机器间的网络或防火墙设置。
+- `node scripts/accept-route-b.mjs --paired-only` 使用一次性配对、本机回环地址、当前测试程序充当的原生 PTY 子进程和临时 Webhook。通过设备端的路由核对断连前后空间、旧会话租约到期、新会话、实时输出和恢复快照。还要检查补报后工作流保持待审、未绑定任务，撤销后令牌失效。Windows 请使用临时用户或隔离的 CI runner，避免继承日常账户的注册表环境。此场景使用真实 daemon 和 Web 进程，桌面控制连接由测试代替，不能证明两台机器间的网络或防火墙设置。
 - `node scripts/accept-route-b-macos.mjs` 使用临时标识、非持久 WebKit 和两个先后退出的 Tauri 进程，验证菜单、状态面板及同一条 PTY 重连。需要图形会话。该测试不调用真实模型或钥匙串授权。
 - 将 `CC_PANES_TEST_LEGACY_DAEMON` 指向可用的历史二进制，再执行 `cargo test --locked -p cc-panes-daemon --test route_b_acceptance current_client_falls_back_with_a_real_legacy_daemon -- --ignored --exact`。只在临时目录启动新的历史进程，不连接已运行的用户服务。
 
