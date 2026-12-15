@@ -53,6 +53,24 @@ async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate()
     let own = Mcp::open(port, &format!("/mcp-full?acpChatId=bot-{id}"), &token).await;
     let denied = call_json(&own, "update_bot", json!({"bot":id,"engineId":"claude"})).await;
     assert_eq!(denied["error"]["code"], "BOT_SELF_RESET");
+    // Lost desktop control link: never restart a remote relay as a fresh local message.
+    let args = json!({"bot":"unknown","text":"offline"});
+    assert_eq!(
+        own.call("message_contact", args.clone()).await,
+        (true, desktop_not_running_text("message_contact"))
+    );
+    // A replacement desktop also uses this common handler. It cannot reconstruct
+    // the caller's original policy, so reject before even resolving a contact.
+    let reply = cc_panes_orchestrator::bot_operations::message_contact(
+        running.seed.bots.get().cloned(),
+        serde_json::from_value(args).unwrap(),
+        Some(id.into()),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"],
+        "BOT_CALLER_UNAVAILABLE"
+    );
     let updated = call_json(
         &full,
         "update_bot",
@@ -257,6 +275,17 @@ for line in sys.stdin:
         assert_eq!(reply["entry"]["status"], "done", "{reply}");
         assert_eq!(reply["entry"]["reply"], "local fixture reply");
     }
+    // A separate desktop service sees the same files, but does not own the engine.
+    let other = cc_panes_core::services::BotService::new(
+        env.data_dir().join("bots"),
+        Arc::new(cc_panes_core::services::AcpChatService::new(chats)),
+        running.seed.app_paths.clone(),
+    );
+    assert_eq!(
+        other.new_thread(id).await.unwrap_err().code(),
+        Some("BOT_BUSY")
+    );
+    assert_eq!(other.delete(id).await.unwrap_err().code(), Some("BOT_BUSY"));
     let starts = env
         .data_dir()
         .join("bots")
