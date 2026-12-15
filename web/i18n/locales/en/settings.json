@@ -62,6 +62,8 @@
     "deviceMcp": "MCP external apps token endpoint",
     "tailscale": "Tailscale remote tailnet",
     "webService": "web service start stop restart open browser",
+    "backgroundServices": "daemon ACP Agent Chat Claude DSH prepared engines Bots Mesh device discovery instant messaging IM Telegram automation scheduling shared MCP servers heavy jobs concurrency",
+    "backgroundControls": "daemon login startup autostart launch at login remote approvals",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
     "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC accessibility system permissions control desktop"
   },
@@ -1231,6 +1233,7 @@
   "lowerSessionPriority": "Lower session process priority",
   "lowerSessionPriorityHint": "Runs each session's process tree (the CLI and everything it spawns — cargo, rg, npm) at below-normal priority so a busy pane can't starve the UI. Idle cores are still used fully, so build throughput is unaffected. Applies to newly started sessions.",
   "terminalDaemon": "Terminal session sharing (daemon)",
+  "terminalDaemonDesktopOnly": "Change terminal session sharing in the desktop app.",
   "terminalDaemonHint": "Host PTYs in a standalone daemon so desktop, Web and mobile attach to the same live sessions. Takes effect after app restart.",
   "daemonOrphanTtl": "Unwatched session expiry (minutes)",
   "daemonOrphanTtlHint": "Idle sessions with no viewer and no recent output are reclaimed oldest-first after this duration (default 24 hours). Applies within ~1 minute, no restart needed.",
@@ -1247,6 +1250,56 @@
   "leaderReviewsWorkerPermissionsHint": "When a dispatched Claude worker needs permission, its leader decides first: allow it, or deny with guidance. If the leader doesn't answer within 2 minutes, you get the normal prompt. Turning this on lets an agent approve permissions for you.",
   "followAgentLaunch": "Follow agent launches to their layout",
   "followAgentLaunchHint": "When off (default), workers a leader launches are still created in the target layout, but the view stays where you are — a toast with a jump link is shown instead. Turn on to restore automatic switching.",
+  "backgroundCapabilities": {
+    "services": {
+      "title": "Background capabilities",
+      "description": "Requires terminal session sharing under Terminal & Shortcuts and an Automatic orchestration host. All switches default to off. The next daemon reads these settings at startup. Environment variables take priority. Reopening the desktop alone may not restart the daemon."
+    },
+    "acp": {
+      "title": "Agent Chat (ACP)",
+      "description": "Let the daemon keep supported conversations running after you close the desktop app."
+    },
+    "preparedEngines": {
+      "title": "Locally prepared Claude and DSH engines",
+      "description": "Requires Agent Chat (ACP). Only engines you prepared manually on this device can run in the background. Other setups still need the desktop app. The daemon never downloads engines, signs in, or grants access automatically."
+    },
+    "bots": {
+      "title": "Bots and Mesh requests",
+      "description": "Handle bot messages and Mesh requests while the desktop app is closed. Existing sharing and approval rules still apply."
+    },
+    "meshDiscovery": {
+      "title": "Mesh device discovery",
+      "description": "The daemon advertises this device on the local network only when the Web service allows device access and is listening on the LAN. Other devices must still pair to connect."
+    },
+    "im": {
+      "title": "Instant messaging (IM)",
+      "description": "Forward subscribed notifications while the desktop app is closed. Incoming Telegram messages also require Bots, an inbound channel, and authorized senders."
+    },
+    "automations": {
+      "title": "Automation scheduling",
+      "description": "Let the active orchestration host run enabled automations on schedule."
+    },
+    "sharedMcp": {
+      "title": "Shared MCP servers",
+      "description": "Let the daemon manage configured shared MCP processes and keep them running after the desktop app closes."
+    },
+    "heavyJobs": {
+      "title": "Heavy job concurrency",
+      "description": "Let the daemon allocate slots for heavy jobs. Performance settings still control whether limits apply and how many jobs may run at once."
+    },
+    "controls": {
+      "title": "Background service startup and approvals",
+      "description": "Both switches default to off. Saving updates the login item and immediately applies the remote approval permission. Environment variables cannot override these two preferences."
+    },
+    "loginStartup": {
+      "title": "Start the daemon at login",
+      "description": "Register a login item for the current user. Turning this off removes it. At login, the daemon uses only that user’s default configuration path. Requires terminal session sharing and an Automatic orchestration host."
+    },
+    "remoteApproval": {
+      "title": "Allow remote approvals",
+      "description": "Allow paired devices to review and approve pending workflow stages. Each stage requires explicit confirmation. Turning this off immediately revokes approval access."
+    }
+  },
   "orchestratorStatus": {
     "hostMode": "Orchestration host",
     "hostHint": "Restart the app after changing this setting. Automatic mode lets a compatible local daemon continue workflows while the desktop is closed. Tools that need a window still require the desktop.",

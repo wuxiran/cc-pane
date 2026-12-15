@@ -268,25 +268,95 @@ impl WorkflowRepository {
     ) -> Result<bool, String> {
         self.writer
             .write_tx(&self.db, TransactionBehavior::Deferred, |tx| {
-                let changed = tx
-                .execute(
-                    "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
-                     WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
-                       AND status = 'waiting_approval'",
-                    params![id, stage_index, approved_at, via],
+                record_approval(tx, id, stage_index, approved_at, via)
+            })
+    }
+
+    /// Select current gates directly. Scanning the first N active workflows would
+    /// hide older approvals whenever enough running workflows stay busy.
+    pub(crate) fn pending_approvals(&self) -> Result<Vec<PendingWorkflowApproval>, String> {
+        self.db.read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT w.id, w.updated_at, s.stage_index, s.stage_key, s.title,
+                        (SELECT count(*) FROM workflow_tasks t
+                         WHERE t.workflow_id = w.id AND t.stage_index = s.stage_index)
+                 FROM workflows w JOIN workflow_stages s ON s.workflow_id = w.id
+                 WHERE w.status = 'waiting_approval' AND s.status = 'waiting_approval'
+                   AND s.requires_approval = 1 AND s.approved_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM workflow_stages prev
+                       WHERE prev.workflow_id = w.id AND prev.stage_index < s.stage_index
+                       AND prev.status <> 'done')
+                 ORDER BY w.updated_at DESC, w.id",
                 )
                 .map_err(err)?;
-                if changed == 1 {
-                    // Keep the workflow among the most recently updated (the driver's
-                    // rescan lists active workflows by updated_at). Status is untouched, so
-                    // conditional progress saves are unaffected.
-                    tx.execute(
-                        "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
-                        params![id, now()],
-                    )
-                    .map_err(err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let stage_key: String = row.get(3)?;
+                    Ok(PendingWorkflowApproval {
+                        title: row
+                            .get::<_, Option<String>>(4)?
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| stage_key.clone()),
+                        task_count: row.get(5)?,
+                        target: WorkflowApprovalTarget {
+                            workflow_id: row.get(0)?,
+                            workflow_updated_at: row.get(1)?,
+                            stage_index: row.get(2)?,
+                            stage_key,
+                        },
+                    })
+                })
+                .map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    /// Take the SQLite write lock before checking the snapshot, host, expiry
+    /// and approval. A competing desktop approval or takeover cannot slip
+    /// between those checks and the normal approval write.
+    pub(crate) fn approve_current(
+        &self,
+        target: &WorkflowApprovalTarget,
+        fence: &LeaseFence,
+        via: &str,
+        approve: impl FnOnce(&mut Workflow, &str) -> bool,
+    ) -> Result<Option<bool>, String> {
+        self.writer
+            .write_tx(&self.db, TransactionBehavior::Immediate, |tx| {
+                let Some(mut workflow) = load(tx, &target.workflow_id)? else {
+                    return Ok(None);
+                };
+                let Some(stage) = workflow.stages.iter().find(|s| {
+                    s.index == target.stage_index
+                        && s.key == target.stage_key
+                        && s.requires_approval
+                }) else {
+                    return Ok(None);
+                };
+                let retry = stage.approved_at.is_some();
+                if retry {
+                    // A retry may arrive after the driver has already moved on.
+                    if stage.approved_via.as_deref() != Some(via) {
+                        return Ok(None);
+                    }
+                } else if workflow.status != WorkflowStatus::WaitingApproval
+                    || workflow.updated_at != target.workflow_updated_at
+                    || workflow.stages.iter().any(|s| {
+                        s.index < target.stage_index && s.status != WorkflowStageStatus::Done
+                    })
+                {
+                    return Ok(None);
                 }
-                Ok(changed == 1)
+                let at = now();
+                if !approve(&mut workflow, &at) || !approval_lease_live(tx, fence)? {
+                    return Ok(None);
+                }
+                if retry {
+                    return Ok(Some(false));
+                }
+                record_approval(tx, &target.workflow_id, target.stage_index, &at, via)
+                    .map(|changed| changed.then_some(true))
             })
     }
 
@@ -722,6 +792,56 @@ fn insert_task(
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Called under BEGIN IMMEDIATE, after any wait for the database writer.
+fn approval_lease_live(tx: &DbWrite<'_>, fence: &LeaseFence) -> Result<bool, String> {
+    use crate::models::orchestration_lease::{
+        LEASE_CLOCK_SKEW, LEASE_TTL, ORCHESTRATION_LEASE_NAME,
+    };
+    let heartbeat: Option<String> = tx
+        .query_row(
+            "SELECT heartbeat_at FROM orchestration_leases
+         WHERE name = ?1 AND epoch = ?2 AND owner_id = ?3",
+            params![ORCHESTRATION_LEASE_NAME, fence.epoch, fence.owner_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some(heartbeat) = heartbeat.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+    else {
+        return Ok(false);
+    };
+    let age = chrono::Utc::now() - heartbeat.with_timezone(&chrono::Utc);
+    Ok(age < LEASE_TTL && age >= -LEASE_CLOCK_SKEW)
+}
+
+fn record_approval(
+    tx: &DbWrite<'_>,
+    id: &str,
+    stage_index: u32,
+    approved_at: &str,
+    via: &str,
+) -> Result<bool, String> {
+    let changed = tx
+        .execute(
+            "UPDATE workflow_stages SET approved_at = ?3, approved_via = ?4, updated_at = ?3
+                     WHERE workflow_id = ?1 AND stage_index = ?2 AND approved_at IS NULL
+                       AND status = 'waiting_approval'",
+            params![id, stage_index, approved_at, via],
+        )
+        .map_err(err)?;
+    if changed == 1 {
+        // Keep the workflow among the most recently updated (the driver's
+        // rescan lists active workflows by updated_at). Status is untouched, so
+        // conditional progress saves are unaffected.
+        tx.execute(
+            "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )
+        .map_err(err)?;
+    }
+    Ok(changed == 1)
 }
 
 fn load(conn: &DbRead<'_>, id: &str) -> Result<Option<Workflow>, String> {

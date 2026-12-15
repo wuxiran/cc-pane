@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellInfo, TerminalSettings } from "@/types";
 import TerminalSection from "./TerminalSection";
 import { terminalService } from "@/services/terminalService";
+import * as runtime from "@/services/runtime";
 
 vi.mock("@/services/terminalService", () => ({
   terminalService: {
@@ -145,6 +146,24 @@ describe("TerminalSection", () => {
     render(<TerminalSection value={createValue()} onChange={onChange} />);
     fireEvent.change(screen.getByLabelText(/^(光标颜色|Cursor color)$/i), { target: { value: "#ffffff" } });
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ cursorColor: "#ffffff" }));
+  });
+
+  it("keeps session sharing read-only on Web without disabling independent switches", async () => {
+    const desktop = vi.spyOn(runtime, "isTauriRuntime").mockReturnValue(false);
+    try {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(<TerminalSection value={createValue({ daemonEnabled: true })} onChange={onChange} />);
+      const shared = document.getElementById("terminal-daemon-enabled")!;
+      expect(shared).toBeChecked();
+      expect(shared).toBeDisabled();
+      await user.click(shared);
+      expect(onChange).not.toHaveBeenCalled();
+      await user.click(document.getElementById("terminal-auto-close-completed")!);
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ autoCloseCompletedTasks: true }));
+    } finally {
+      desktop.mockRestore();
+    }
   });
 
   it("disables orphan reaper controls while the daemon is off", () => {

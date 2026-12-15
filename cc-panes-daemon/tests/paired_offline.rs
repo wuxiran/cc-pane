@@ -104,6 +104,7 @@ fn launch(
     assert!(!cfg.web_access.allow_devices && !cfg.web_access.allow_remote_force_adopt);
     assert!(!cfg.im.enabled);
     cfg.im.enabled = true;
+    cfg.orchestrator.background.im = true;
     cfg.im.channels.push(
         serde_json::from_value(json!({
             "id":"isolated", "name":"mock", "channelType":"webhook", "enabled":true,
@@ -171,7 +172,6 @@ fn launch(
     );
     let runtime = root.join("runtime");
     command
-        .env("CC_PANES_DAEMON_IM", "1")
         .env("CCPANES_WEB_BIN", web)
         .env("CCPANES_WEB_LOOPBACK_ONLY", "1")
         .env("CCPANES_CONFIG_DIR", root.join("config"))
@@ -646,7 +646,63 @@ async fn paired_web_without_desktop() {
     println!(
         "Workflow persisted as waiting without a task binding before and after both reconnects"
     );
+    // The paired grant does not itself give approval rights. The CLI
+    // session credential also remains insufficient at the internal endpoint.
+    const LIST: &str = "/api/workflow-approvals";
+    const APPROVE: &str = "/api/workflow-approvals/approve";
+    assert_eq!(mac.request(LIST, None, "").0, 403);
+    assert_eq!(Endpoint(port, &token).request(LIST, None, "").0, 401);
+    let local = SettingsService::new_with_config_path(root.join("config.toml"));
+    let allow = |enabled| {
+        let mut settings = local.get_settings();
+        settings.orchestrator.background.remote_approval = enabled;
+        local.update_settings(settings).unwrap();
+    };
+    allow(true);
+    let pending = mac.json(LIST, None);
+    let entry = pending["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["workflowId"] == workflow_id)
+        .expect("paired pending workflow");
+    assert_eq!(entry["taskCount"], 1);
+    assert!(!pending.to_string().contains("never dispatched"));
+    let mut decision = json!({});
+    for field in [
+        "workflowId",
+        "stageKey",
+        "stageIndex",
+        "workflowUpdatedAt",
+        "approvalId",
+    ] {
+        decision[field] = entry[field].clone();
+    }
+    let mut stale = decision.clone();
+    stale["stageKey"] = json!("wrong-stage");
+    assert_eq!(mac.request(APPROVE, Some(stale), "").0, 409);
+    allow(false);
+    assert_eq!(mac.request(APPROVE, Some(decision.clone()), "").0, 403);
+    assert_still_waiting();
+    allow(true);
+    let accepted = mac.json(APPROVE, Some(decision.clone()));
+    assert_eq!(accepted["approved"], true);
+    assert_eq!(accepted["changed"], true);
+    let again = mac.json(APPROVE, Some(decision.clone()));
+    assert_eq!(again["changed"], false);
+    let approved = workflows.get(&workflow_id).unwrap().unwrap();
+    assert!(approved.stages[0]
+        .approved_via
+        .as_deref()
+        .unwrap()
+        .starts_with("device:"));
+    assert!(mac.json(LIST, None)["approvals"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(tokens.revoke("fixture Mac").unwrap(), 1);
+    assert_eq!(mac.request(APPROVE, Some(decision), "").0, 401);
+    println!("An explicit paired decision approved one stage exactly once; stale, disabled and revoked decisions were refused");
     assert_eq!(mac.request("/api/workspaces", None, "").0, 401);
     assert!(backend.get_session_status(&old).is_err());
     assert_eq!(mac.request("/api/sessions", Some(json!({})), "").0, 401);

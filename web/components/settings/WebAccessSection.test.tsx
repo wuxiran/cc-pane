@@ -295,6 +295,31 @@ describe("WebAccessSection", () => {
     expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
   });
 
+  it("edits background settings only on the desktop, independently of Web access", async () => {
+    const user = userEvent.setup();
+    const props = {
+      value: createValue({ enabled: false }),
+      onChange: vi.fn(),
+      orchestrator: { bindMode: "loopback" as const, allowMcpYoloProfiles: false, followAgentLaunch: false },
+      onOrchestratorChange: vi.fn(),
+    };
+    const view = render(<WebAccessSection {...props} />);
+    await user.click(screen.getByRole("switch", { name: "允许远程审批" }));
+    expect(props.onOrchestratorChange).toHaveBeenCalledWith({
+      ...props.orchestrator,
+      background: { remoteApproval: true },
+    });
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(settingsService.startWebAccess).not.toHaveBeenCalled();
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
+    view.rerender(<WebAccessSection {...props} />);
+    expect(screen.queryByRole("switch", { name: "允许远程审批" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "后台能力" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "编排宿主" })).not.toBeInTheDocument();
+    await user.click(document.getElementById("web-access-enabled")!);
+    expect(props.onChange).toHaveBeenCalledWith({ ...props.value, enabled: true });
+  });
+
   it("keeps the desktop default and preserves unrelated settings when opting in to a host", async () => {
     const user = userEvent.setup();
     const change = vi.fn();

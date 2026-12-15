@@ -229,6 +229,7 @@ async fn upload_stream_error_is_400_and_cleans_partial() {
 #[test]
 fn upload_record_carries_device_identity() {
     let device = DeviceTokenRecord {
+        paired: true,
         id: "dev-1".into(),
         name: "wu 的 iPhone".into(),
         hint: "ccp_dev_ab".into(),

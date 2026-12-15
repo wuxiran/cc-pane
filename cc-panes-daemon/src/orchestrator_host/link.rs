@@ -36,6 +36,7 @@ pub struct HostLink {
     desktops: Mutex<HashMap<u64, DesktopConn>>,
     handover_requested_at: Mutex<Option<Instant>>,
     detail: RwLock<DaemonOrchestratorStatus>,
+    live_gate: RwLock<std::sync::Weak<super::gate::InflightGate>>,
     changed: watch::Sender<u64>,
 }
 
@@ -43,6 +44,7 @@ impl Default for HostLink {
     fn default() -> Self {
         Self {
             rotation: RwLock::new(None),
+            live_gate: Default::default(),
             desktops: Mutex::new(HashMap::new()),
             handover_requested_at: Mutex::new(None),
             detail: RwLock::new(DaemonOrchestratorStatus::disabled("notRequested")),
@@ -189,8 +191,18 @@ impl HostLink {
             .is_some_and(|at| now.saturating_duration_since(at) < hold)
     }
 
+    pub(super) fn observe_gate(&self, gate: &std::sync::Arc<super::gate::InflightGate>) {
+        *self.live_gate.write() = std::sync::Arc::downgrade(gate);
+    }
+
     pub fn detail(&self) -> DaemonOrchestratorStatus {
-        self.detail.read().clone()
+        let mut current = self.detail.read().clone();
+        // Queue scans also hold a short-lived permit. The count can change
+        // between phase transitions, in particular after draining has begun.
+        if let Some(gate) = self.live_gate.read().upgrade() {
+            current.inflight_launches = u32::try_from(gate.inflight()).unwrap_or(u32::MAX);
+        }
+        current
     }
 
     pub fn set_detail(&self, detail: DaemonOrchestratorStatus) {
@@ -201,6 +213,22 @@ impl HostLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_tracks_permits_without_waiting_for_a_phase_change() {
+        let link = HostLink::default();
+        let gate = super::super::gate::InflightGate::new();
+        link.observe_gate(&gate);
+        gate.open();
+        let user = gate.enter().unwrap();
+        let queue = gate.enter().unwrap();
+        gate.close();
+        assert_eq!(link.detail().inflight_launches, 2);
+        drop(queue);
+        assert_eq!(link.detail().inflight_launches, 1);
+        drop(user);
+        assert_eq!(link.detail().inflight_launches, 0);
+    }
 
     #[test]
     fn automation_scheduling_defers_to_pre_s14_desktops() {

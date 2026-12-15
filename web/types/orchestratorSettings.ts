@@ -1,7 +1,24 @@
 /** Orchestrator（HTTP+MCP server）绑定模式 */
 export type OrchestratorBindMode = "auto" | "loopback" | "all";
 
+/** Saved opt-ins. An omitted field is off. Runtime overrides stay in the host. */
+export const BACKGROUND_SERVICE_KEYS = [
+  "acp", "preparedEngines", "bots", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
+] as const;
+export const BACKGROUND_CONTROL_KEYS = ["loginStartup", "remoteApproval"] as const;
+
+export type OrchestratorBackgroundSettings = Partial<Record<
+  typeof BACKGROUND_SERVICE_KEYS[number] | typeof BACKGROUND_CONTROL_KEYS[number], boolean
+>>;
+
+/** Only the settings form can supply an explicit change to these desktop preferences. */
+export type BackgroundChanges = OrchestratorBackgroundSettings & {
+  host?: "desktop" | "auto";
+  daemonEnabled?: boolean;
+};
+
 export interface OrchestratorSettings {
+  background?: OrchestratorBackgroundSettings;
   host?: "desktop" | "auto";
   bindMode: OrchestratorBindMode;
   /** 允许 agent 创建、绑定或显式启动带危险权限参数的 YOLO profile */

@@ -104,6 +104,22 @@ ccpanes_rename_done:
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Run after a completed uninstall, including /S, but never during an update.
+  ; Compare the full literal command written by background_startup.rs. Another
+  ; installation may have registered the same per-user value since this install.
+  StrCmp $UpdateMode 1 ccpanes_keep_user_data
+  Push $0
+  ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background"
+  IfErrors ccpanes_login_checked
+  StrCmpS $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --background-startup' 0 ccpanes_login_checked
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background"
+  IfErrors 0 ccpanes_login_checked
+  DetailPrint "Could not remove the CC-Panes login startup entry."
+ccpanes_login_checked:
+  ClearErrors
+  Pop $0
+
   ; Passive updater and /S uninstall paths must never delete user data.
   IfSilent ccpanes_keep_user_data 0
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "是否同时删除应用数据（设置、工作空间、会话历史）？此操作不可恢复。" IDNO ccpanes_keep_user_data

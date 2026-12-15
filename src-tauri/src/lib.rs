@@ -142,11 +142,13 @@ use commands::{
     device_access_revoke,
     device_access_revoke_others,
     device_add,
+    device_approve_stage,
     device_attach_session,
     device_create_session,
     device_deploy,
     device_list,
     device_pair,
+    device_pending_approvals,
     device_remove,
     device_rename,
     device_set_token,
@@ -1879,6 +1881,16 @@ fn main_context() -> tauri::Context<tauri::Wry> {
 }
 
 pub fn run() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == services::background_startup::LOGIN_STARTUP_ARG)
+    {
+        if let Err(error) = services::background_boot::run() {
+            eprintln!("CC-Panes login startup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let boot_t0 = std::time::Instant::now();
     // 早期启动打点收集（log 插件尚未初始化，先存到 Vec，setup 后 replay 到 info!）
     let mut boot_marks: Vec<(u128, String)> = Vec::new();
@@ -4218,6 +4230,8 @@ pub fn run() {
             device_deploy,
             device_create_session,
             device_attach_session,
+    device_pending_approvals,
+    device_approve_stage,
             device_pair,
             device_access_pairing_start,
             device_access_pairing_cancel,

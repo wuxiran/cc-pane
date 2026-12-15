@@ -37,6 +37,11 @@ describe("settings registry", () => {
     const windowsDesktop = getVisibleSettingsPanes({ isMac: false, isTauri: true });
     const macDesktop = getVisibleSettingsPanes({ isMac: true, isTauri: true });
 
+    const targets = (panes: SettingsPaneDefinition[]) => getSettingsCommandTargets(panes)
+      .filter(({ entry }) => entry.targetSectionId.startsWith("web-access-background"));
+    expect(targets(web)).toHaveLength(0);
+    expect(targets(windowsDesktop)).toHaveLength(2);
+    expect(targets(macDesktop)).toHaveLength(2);
     expect(web.map((pane) => pane.id)).not.toContain("wallpaper");
     expect(windowsDesktop.map((pane) => pane.id)).toContain("wallpaper");
     expect(windowsDesktop.map((pane) => pane.id)).toContain("screenshot");
@@ -124,6 +129,8 @@ describe("settings registry", () => {
       "web-access-clients",
       "web-access-mcp",
       "web-access-orchestrator",
+      "web-access-background",
+      "web-access-background-controls",
       "web-access-service",
     ]],
     ["performance", [

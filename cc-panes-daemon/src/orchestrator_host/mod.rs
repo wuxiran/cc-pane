@@ -330,7 +330,13 @@ pub fn start(
     }
     // Allocate a single gate for this daemon generation even if the desktop
     // wins the first term. The desktop then proxies to this same allocator.
-    if std::env::var("CC_PANES_DAEMON_HEAVY_JOBS").as_deref() == Ok("1")
+    if seed
+        .settings
+        .get_settings()
+        .orchestrator
+        .background
+        .effective()
+        .heavy_jobs
         && !seed.settings.get_settings().orchestrator.desktop_is_host()
     {
         control.heavy.get_or_init(|| heavy::DaemonGate::new(&seed));

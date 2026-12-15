@@ -1,3 +1,4 @@
+use crate::models::orchestrator_settings::BackgroundChanges;
 use crate::models::settings::{AppSettings, MainWindowSettings};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -82,22 +83,114 @@ impl SettingsService {
             .clone()
     }
 
-    /// 更新设置
-    pub fn update_settings(&self, mut new_settings: AppSettings) -> Result<()> {
+    // Keep the lock on a stable sibling. Replacing config.toml atomically
+    // changes its inode and would otherwise invalidate a read/modify/write lock.
+    fn write_lock(&self) -> Result<std::fs::File> {
+        if let Some(parent) = self.config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.config_path.with_extension("toml.write-lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub fn update_settings(&self, settings: AppSettings) -> Result<()> {
+        self.save_update(settings, None, |_| Ok(()))
+    }
+
+    /// Only a local desktop can configure unattended capabilities. Never use
+    /// a stale in-memory snapshot to restore a grant revoked by another writer.
+    pub fn update_web_settings(&self, settings: AppSettings) -> Result<()> {
+        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+    }
+
+    /// Partial desktop updates (tray, window, Web password) are never
+    /// authority to change the background capabilities.
+    pub fn update_preserving_background(&self, settings: AppSettings) -> Result<()> {
+        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+    }
+
+    /// Check the current on-disk grant at the point of use, without replacing
+    /// any in-memory settings. Missing or malformed files are not grants.
+    pub fn remote_approval_enabled(&self) -> bool {
+        Self::load_from_file(&self.config_path)
+            .is_ok_and(|s| s.orchestrator.background.remote_approval)
+    }
+
+    pub fn update_desktop_settings(
+        &self,
+        settings: AppSettings,
+        changes: BackgroundChanges,
+        register: impl Fn(bool) -> Result<()>,
+    ) -> Result<()> {
+        self.save_update(settings, Some(changes), register)
+    }
+
+    fn save_update(
+        &self,
+        mut next: AppSettings,
+        changes: Option<BackgroundChanges>,
+        register: impl Fn(bool) -> Result<()>,
+    ) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        new_settings.main_window = current.main_window.clone();
-        new_settings.wallpaper.keep_legacy_from(&current.wallpaper);
-        new_settings.merge_missing_defaults();
-        self.save_to_file(&new_settings)?;
+        let _lock = self.write_lock()?;
+        let mut registration = None;
+        if let Some(changes) = changes {
+            let disk = if self.config_path.try_exists()? {
+                Self::load_from_file(&self.config_path)?
+            } else {
+                AppSettings::default()
+            };
+            next.orchestrator.background = disk.orchestrator.background;
+            next.orchestrator.host = disk.orchestrator.host;
+            next.terminal.daemon_enabled = disk.terminal.daemon_enabled;
+            let old = next.orchestrator.background.login_startup;
+            changes.apply(&mut next)?;
+            let new = next.orchestrator.background.login_startup;
+            if old != new {
+                registration = Some((old, new));
+            }
+        }
+        next.main_window = current.main_window.clone();
+        next.wallpaper.keep_legacy_from(&current.wallpaper);
+        next.merge_missing_defaults();
+        // Hold the same cross-process lock across the OS change, atomic
+        // config replacement and possible rollback. Never register on reload.
+        if let Some((_, new)) = registration {
+            register(new)?;
+        }
+        if let Err(error) = self.save_to_file(&next) {
+            if let Some((old, _)) = registration {
+                register(old)
+                    .with_context(|| format!("Failed to roll back login item after {error}"))?;
+            }
+            return Err(error);
+        }
         info!("Settings updated and saved");
-        *current = new_settings;
+        *current = next;
         Ok(())
+    }
+
+    fn latest_for_partial_write(&self, current: &AppSettings) -> Result<AppSettings> {
+        if self.config_path.try_exists()? {
+            let mut next = Self::load_from_file(&self.config_path)?;
+            next.merge_missing_defaults();
+            Ok(next)
+        } else {
+            Ok(current.clone())
+        }
     }
 
     /// 原子更新主窗口几何，避免与前端整份设置保存互相覆盖。
     pub fn update_main_window(&self, update: impl FnOnce(&mut MainWindowSettings)) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = current.clone();
+        let _lock = self.write_lock()?;
+        let mut next = self.latest_for_partial_write(&current)?;
         update(&mut next.main_window);
         self.save_to_file(&next)?;
         *current = next;
@@ -110,7 +203,8 @@ impl SettingsService {
         update: impl FnOnce(&mut crate::models::settings::CCChanSettings),
     ) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = current.clone();
+        let _lock = self.write_lock()?;
+        let mut next = self.latest_for_partial_write(&current)?;
         update(&mut next.ccchan);
         next.ccchan.merge_missing_defaults();
         self.save_to_file(&next)?;
@@ -140,6 +234,90 @@ mod tests {
 
     fn temp_config_path(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("config.toml")
+    }
+
+    #[test]
+    fn explicit_background_changes_merge_under_the_disk_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_config_path(&dir);
+        let a = SettingsService::new_with_config_path(path.clone());
+        let b = SettingsService::new_with_config_path(path.clone());
+        let calls = std::cell::RefCell::new(Vec::new());
+        let register = |on| {
+            calls.borrow_mut().push(on);
+            Ok(())
+        };
+        let grant =
+            serde_json::from_str(r#"{"host":"auto","loginStartup":true,"remoteApproval":true}"#)
+                .unwrap();
+        a.update_desktop_settings(a.get_settings(), grant, register)
+            .unwrap();
+        b.update_desktop_settings(b.get_settings(), Default::default(), register)
+            .unwrap();
+        assert!(b.get_settings().orchestrator.background.login_startup);
+        let revoke =
+            serde_json::from_str(r#"{"loginStartup":false,"remoteApproval":false}"#).unwrap();
+        a.update_desktop_settings(a.get_settings(), revoke, register)
+            .unwrap();
+        let im_only = serde_json::from_str(r#"{"im":true}"#).unwrap();
+        b.update_desktop_settings(b.get_settings(), im_only, register)
+            .unwrap();
+        let actual = b.get_settings().orchestrator;
+        assert_eq!(actual.host, "auto");
+        assert!(
+            actual.background.im
+                && !actual.background.remote_approval
+                && !actual.background.login_startup
+        );
+        assert_eq!(*calls.borrow(), [true, false]);
+        let enable = serde_json::from_str(r#"{"loginStartup":true}"#).unwrap();
+        assert!(a
+            .update_desktop_settings(a.get_settings(), enable, |_| anyhow::bail!(
+                "registration failed"
+            ))
+            .is_err());
+        assert!(
+            !SettingsService::new_with_config_path(path)
+                .get_settings()
+                .orchestrator
+                .background
+                .login_startup
+        );
+    }
+
+    #[test]
+    fn web_cannot_grant_or_resurrect_background_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_config_path(&dir);
+        let local = SettingsService::new_with_config_path(path.clone());
+        let web = SettingsService::new_with_config_path(path.clone());
+        let mut granted = local.get_settings();
+        granted.orchestrator.host = "auto".into();
+        granted.orchestrator.background.remote_approval = true;
+        granted.orchestrator.background.login_startup = true;
+        web.update_web_settings(granted.clone()).unwrap();
+        assert_eq!(web.get_settings().orchestrator.host, "desktop");
+        assert_eq!(
+            web.get_settings().orchestrator.background,
+            Default::default()
+        );
+        local.update_settings(granted.clone()).unwrap();
+        assert!(web.remote_approval_enabled());
+        web.update_web_settings(web.get_settings()).unwrap();
+        assert!(web.get_settings().orchestrator.background.remote_approval);
+        local.update_settings(AppSettings::default()).unwrap();
+        assert!(!web.remote_approval_enabled());
+        web.update_preserving_background(granted.clone()).unwrap();
+        assert!(!web.remote_approval_enabled());
+        web.update_web_settings(granted).unwrap();
+        assert_eq!(
+            web.get_settings().orchestrator.background,
+            Default::default()
+        );
+        std::fs::write(&path, "invalid = [").unwrap();
+        assert!(!web.remote_approval_enabled());
+        assert!(web.update_web_settings(AppSettings::default()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid = [");
     }
 
     #[test]

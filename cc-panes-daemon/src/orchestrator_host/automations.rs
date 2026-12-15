@@ -30,6 +30,7 @@ impl Automations {
         }
         let term = Arc::new(OnceLock::<Term>::new());
         let active = term.clone();
+        let permissions = seed.follow_background.then(|| seed.settings.clone());
         let control = seed.control.clone();
         let engine = AcpAutomationEngine {
             paths: seed.app_paths.clone(),
@@ -43,6 +44,16 @@ impl Automations {
             Arc::new(engine),
             seed.events.clone(),
             move || {
+                if permissions.as_ref().is_some_and(|prefs| {
+                    !prefs
+                        .get_settings()
+                        .orchestrator
+                        .background
+                        .effective()
+                        .automations
+                }) {
+                    return Err(unavailable());
+                }
                 let (lease, fence) = active.get().ok_or_else(unavailable)?;
                 let permit = gate.enter().ok_or_else(unavailable)?;
                 if !control.host_link().may_schedule_automations() || !lease.holds_fence(fence)? {

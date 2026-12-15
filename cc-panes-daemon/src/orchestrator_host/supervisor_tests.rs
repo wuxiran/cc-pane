@@ -1224,6 +1224,15 @@ async fn release_waits_for_in_flight_work_and_is_clean_after_the_drain() {
     assert!(body.contains(listener::ORCHESTRATOR_HANDOVER), "{body}");
     let (status, _) = http(port, "GET", "/api/health", None).await;
     assert_eq!(status, 200);
+    // A level scan can already have been admitted. Let it finish before
+    // verifying the exact count held by our request. The gate stays closed.
+    tokio::time::timeout(WAIT, async {
+        while running.gate.inflight() > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background permits drain");
     assert_eq!(running.control.host_link().detail().inflight_launches, 1);
 
     drop(in_flight);

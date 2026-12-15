@@ -215,6 +215,8 @@ fn windows_path_to_wsl_path(path: &str) -> Option<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    let _keychain_ui = cc_panes_core::utils::macos_privacy::suppress_background_keychain_ui()?;
     // 不用 `#[tokio::main]`：默认 worker = 逻辑核数，32 核机器上这个只做 I/O 转发的
     // 进程白起 32 条线程。收口到 2..=8（默认 4，`CC_PANES_TOKIO_WORKERS` 可调）。
     let worker_threads = tokio_worker_threads_from_env();
@@ -320,12 +322,22 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             .as_deref(),
         running_under_wsl(),
     );
+    let background = settings_service
+        .get_settings()
+        .orchestrator
+        .background
+        .effective();
+    if host_launch.static_ineligibility().is_none() {
+        config
+            .orchestrator()
+            .enable_notice_store(app_paths.data_dir());
+    }
     let shared_owner = if host_launch.static_ineligibility().is_none()
         && !settings_service
             .get_settings()
             .orchestrator
             .desktop_is_host()
-        && std::env::var("CC_PANES_DAEMON_SHARED_MCP").as_deref() == Ok("1")
+        && background.shared_mcp
     {
         match SharedMcpOwnerGuard::enable(&config, host_seed.shared_mcp.clone()) {
             Ok(owner) => Some(owner),
@@ -337,6 +349,30 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     } else {
         None
     };
+
+    if shared_owner.is_some() {
+        // Reaping shared children must not block the lease heartbeat. The
+        // supervisor refreshes the settings snapshot on every election cycle.
+        let daemon = config.clone();
+        let prefs = settings_service.clone();
+        let mut shutdown = config.shutdown_signal();
+        tokio::spawn(async move {
+            while crate::shared_mcp_owner::active(&daemon) {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                let daemon = daemon.clone();
+                let prefs = prefs.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if prefs.reload_from_disk().is_ok() {
+                        shared_mcp_owner::revoke_if_disabled(&daemon, &prefs);
+                    }
+                })
+                .await;
+            }
+        });
+    }
 
     let web_owner = if host_launch.static_ineligibility().is_none() {
         args.runtime_dir.as_deref().map(|runtime| {
@@ -370,16 +406,15 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
         // supervisor 不起，它们一次也不会被任期用到。
         Arc::new(orchestrator_host::HostSeed {
-            bots_enabled: std::env::var("CC_PANES_DAEMON_BOTS").as_deref() == Ok("1"),
+            follow_background: true,
+            im_enabled: background.im,
+            bots_enabled: background.bots,
             bots: Default::default(),
-            automations_enabled: std::env::var(
-                cc_panes_core::services::automation_service::DAEMON_AUTOMATIONS_ENV,
-            )
-            .as_deref()
-                == Ok("1"),
+            automations_enabled: background.automations,
+            prepared_engines: background.prepared_engines,
             acp_runtime: tokio::runtime::Handle::current(),
             acp: acp.clone(),
-            acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),
+            acp_enabled: background.acp,
             daemon: config.clone(),
             control: config.orchestrator().clone(),
             app_paths: app_paths.clone(),

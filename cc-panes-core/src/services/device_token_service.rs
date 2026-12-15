@@ -33,6 +33,10 @@ const ACTIVITY_WRITE_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceTokenRecord {
+    /// Only an actual pairing-code redemption grants this provenance.
+    /// Legacy and manually issued tokens keep their existing access.
+    #[serde(default)]
+    pub paired: bool,
     pub id: String,
     /// 使用该令牌的设备名（通常是对端桌面机的主机名）
     pub name: String,
@@ -46,6 +50,25 @@ pub struct DeviceTokenRecord {
 }
 
 impl DeviceTokenRecord {
+    /// Authenticated assertion from the Web companion to the current host.
+    /// Bind the verb, body and bridge instance. The device bearer is never
+    /// forwarded, and a public mesh challenge uses a different HMAC domain.
+    pub fn workflow_approval_proof(
+        &self,
+        bridge: &str,
+        approve: bool,
+        at_ms: i64,
+        body: &[u8],
+    ) -> String {
+        let mut message = format!(
+            "ccpanes-workflow-request/v1\n{}\n{bridge}\n{approve}\n{at_ms}\n",
+            self.id
+        )
+        .into_bytes();
+        message.extend_from_slice(body);
+        super::mesh_proof::hmac_sha256_hex(&self.token_sha256, &message)
+    }
+
     /// 是否已过期。`expires_at` 无法解析时按已过期处理（fail-closed）。
     pub fn is_expired_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         self.expires_at.as_deref().is_some_and(|value| {
@@ -202,6 +225,17 @@ impl DeviceTokenService {
         self.load()
     }
 
+    /// Reload the grant, including after waiting for the workflow writer.
+    /// A replacement file can have the same size and modification time on
+    /// filesystems with coarse timestamp resolution.
+    pub fn current_workflow_approver(&self, id: &str) -> Option<DeviceTokenRecord> {
+        let records = self.read_file().ok()?.tokens;
+        let now = chrono::Utc::now();
+        records
+            .into_iter()
+            .find(|record| record.paired && record.id == id && !record.is_expired_at(now))
+    }
+
     pub fn has_tokens(&self) -> bool {
         !self.load().is_empty()
     }
@@ -222,6 +256,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         file.tokens.push(record.clone());
         self.write_file(&file)?;
@@ -245,6 +280,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         file.pairing = Some(PairingCode {
             code_sha256: sha256_hex(&code),
@@ -261,6 +297,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         if file.pairing.take().is_some() {
             self.write_file(&file)?;
@@ -284,6 +321,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         let Some(mut pairing) = file.pairing.take() else {
             return Ok(PairingOutcome::Rejected(PairingRejection::Expired));
@@ -308,7 +346,8 @@ impl DeviceTokenService {
             self.write_file(&file)?;
             return Ok(PairingOutcome::Rejected(reason));
         }
-        let (record, token) = new_record(device_name, pairing.token_ttl_days);
+        let (mut record, token) = new_record(device_name, pairing.token_ttl_days);
+        record.paired = true;
         file.tokens.push(record.clone());
         self.write_file(&file)?;
         Ok(PairingOutcome::Paired { record, token })
@@ -320,6 +359,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         let before = file.tokens.len();
         file.tokens
@@ -337,6 +377,7 @@ impl DeviceTokenService {
             .write_lock
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        let _disk = self.lock_updates()?;
         let mut file = self.read_file()?;
         let before = file.tokens.len();
         file.tokens
@@ -492,6 +533,23 @@ impl DeviceTokenService {
         cache.tokens.clone()
     }
 
+    // Atomic rename protects readers from partial files, but two processes
+    // must also serialize read/modify/write so an older list cannot overwrite
+    // a revocation or redeem the same pairing code a second time.
+    fn lock_updates(&self) -> Result<std::fs::File> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.with_extension("json.write-lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
     fn read_file(&self) -> Result<DeviceTokenFile> {
         match std::fs::read_to_string(&self.path) {
             Ok(text) if text.trim().is_empty() => Ok(DeviceTokenFile::default()),
@@ -530,6 +588,7 @@ fn new_record(name: &str, ttl_days: Option<u32>) -> (DeviceTokenRecord, String) 
     let token = generate_token();
     let now = chrono::Utc::now();
     let record = DeviceTokenRecord {
+        paired: false,
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
         hint: token.chars().take(DEVICE_TOKEN_PREFIX.len() + 6).collect(),
@@ -608,6 +667,90 @@ mod tests {
 
         assert_eq!(service.revoke(&record.id).expect("revoke"), 1);
         assert!(service.verify(&token).is_none());
+    }
+
+    #[test]
+    fn independent_device_writers_serialize_redemption_and_revoke() {
+        let root = tempfile::tempdir().unwrap();
+        let desktop = DeviceTokenService::in_data_dir(root.path());
+        let (old, _) = desktop.create("retiring").unwrap();
+        let (code, _) = desktop.create_pairing_code().unwrap();
+        let barrier = std::sync::Barrier::new(3);
+        let redeem = || {
+            let web = DeviceTokenService::in_data_dir(root.path());
+            barrier.wait();
+            matches!(
+                web.redeem_pairing_code(&code, "fixture").unwrap(),
+                PairingOutcome::Paired { .. }
+            )
+        };
+        std::thread::scope(|scope| {
+            let a = scope.spawn(redeem);
+            let b = scope.spawn(redeem);
+            barrier.wait();
+            assert_eq!(desktop.revoke(&old.id).unwrap(), 1);
+            assert_ne!(a.join().unwrap(), b.join().unwrap());
+        });
+        let records = DeviceTokenService::in_data_dir(root.path()).list();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].paired && records[0].id != old.id);
+    }
+
+    #[test]
+    fn only_pairing_redemption_can_issue_an_approval_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let service = DeviceTokenService::in_data_dir(root.path());
+        let (manual, bearer) = service.create_with_ttl("test", Some(90)).unwrap();
+        assert!(service.verify(&bearer).is_some());
+        assert!(service.current_workflow_approver(&manual.id).is_none());
+        let (code, _) = service.create_pairing_code_with_ttl(None).unwrap();
+        let PairingOutcome::Paired { record, token } =
+            service.redeem_pairing_code(&code, "fixture").unwrap()
+        else {
+            panic!("test pairing rejected");
+        };
+        assert!(service.current_workflow_approver(&record.id).is_some());
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(service.path()).unwrap()).unwrap();
+        for item in raw["tokens"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("paired");
+        }
+        std::fs::write(service.path(), serde_json::to_vec(&raw).unwrap()).unwrap();
+        let reopened = DeviceTokenService::in_data_dir(root.path());
+        assert!(reopened.verify(&token).is_some());
+        assert!(reopened.current_workflow_approver(&record.id).is_none());
+    }
+
+    #[test]
+    fn workflow_approver_does_not_reuse_cached_identity_after_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let service = DeviceTokenService::in_data_dir(root.path());
+        let (code, _) = service.create_pairing_code().unwrap();
+        let PairingOutcome::Paired { record: old, .. } =
+            service.redeem_pairing_code(&code, "fixture").unwrap()
+        else {
+            panic!("test pairing rejected");
+        };
+        let previous = std::fs::metadata(service.path())
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(service.list(), [old.clone()]);
+        assert_eq!(
+            service.current_workflow_approver(&old.id),
+            Some(old.clone())
+        );
+        let changed = std::fs::read_to_string(service.path())
+            .unwrap()
+            .replace(&old.id, &uuid::Uuid::new_v4().to_string());
+        std::fs::write(service.path(), changed).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(service.path())
+            .unwrap()
+            .set_modified(previous)
+            .unwrap();
+        assert!(service.current_workflow_approver(&old.id).is_none());
     }
 
     #[test]

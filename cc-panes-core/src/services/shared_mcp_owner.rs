@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     path::Path,
-    sync::OnceLock,
 };
 
 pub const CAPABILITY: &str = "shared_mcp_owner_v1";
@@ -67,7 +66,7 @@ pub type Remote = Box<dyn Fn(Operation) -> Result<Reply, String> + Send + Sync>;
 pub(super) struct Ownership {
     remote: parking_lot::RwLock<Option<std::sync::Arc<Remote>>>,
     pub serial: parking_lot::ReentrantMutex<()>,
-    guard: OnceLock<File>,
+    guard: parking_lot::Mutex<Option<File>>,
 }
 
 impl Ownership {
@@ -75,7 +74,7 @@ impl Ownership {
         self.remote.read().clone()
     }
     pub fn is_local(&self) -> bool {
-        self.guard.get().is_some()
+        self.guard.lock().is_some()
     }
     pub fn acquire_local(&self, config: &Path) -> Result<(), String> {
         let _serial = self.serial.lock();
@@ -92,7 +91,7 @@ impl Ownership {
         self.lock_file(config)
     }
     fn lock_file(&self, config: &Path) -> Result<(), String> {
-        if self.guard.get().is_some() {
+        if self.guard.lock().is_some() {
             return Ok(());
         }
         let path = config.with_extension("owner.lock");
@@ -108,14 +107,20 @@ impl Ownership {
             .map_err(|e| e.to_string())?;
         file.try_lock()
             .map_err(|e| format!("Shared MCP is already managed by another process: {e}"))?;
-        self.guard
-            .set(file)
-            .map_err(|_| "shared MCP owner already initialized".to_string())
+        *self.guard.lock() = Some(file);
+        Ok(())
+    }
+
+    /// Only the owning service releases its handle, after closing admission
+    /// and stopping its children. Never unlink a lock file another owner uses.
+    pub(super) fn release(&self) {
+        let _serial = self.serial.lock();
+        drop(self.guard.lock().take());
     }
 
     pub fn follow(&self, remote: Remote) -> Result<(), String> {
         let _serial = self.serial.lock();
-        if self.guard.get().is_some() {
+        if self.guard.lock().is_some() {
             return Err("cannot transfer live shared servers".into());
         }
         *self.remote.write() = Some(std::sync::Arc::new(remote));

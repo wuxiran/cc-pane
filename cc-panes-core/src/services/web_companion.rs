@@ -49,6 +49,10 @@ pub struct WebAccessStatus {
     pub lan_active: bool,
     pub auth_required: bool,
     pub password_configured: bool,
+    /// Present only when the daemon owns Mesh discovery. False means it
+    /// deliberately withdrew the announcement or has not registered it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_advertising: Option<bool>,
 }
 
 pub const CAPABILITY: &str = "web_companion_v1";
@@ -177,6 +181,7 @@ impl WebChild {
             lan_active: settings.allow_lan && settings.auth_required(),
             auth_required: settings.auth_required(),
             password_configured: settings.password_configured(),
+            mesh_advertising: None,
         }
     }
 
@@ -714,6 +719,7 @@ mod tests;
 /// Read a single consistent settings snapshot. The default enabled=true is the
 /// desktop's existing behaviour. It is not by itself a headless startup request.
 pub struct Policy {
+    pub mesh_discovery: bool,
     pub auto: bool,
     pub explicit: bool,
     pub web: WebAccessSettings,
@@ -733,6 +739,7 @@ impl Policy {
         settings.merge_missing_defaults();
         let web = settings.web_access;
         Ok(Self {
+            mesh_discovery: settings.orchestrator.background.effective().mesh_discovery,
             auto: !settings.orchestrator.desktop_is_host() && settings.terminal.daemon_enabled,
             explicit: enabled == Some(true) || web.allow_devices || web.allow_lan,
             web,

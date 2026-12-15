@@ -13,6 +13,7 @@ use cc_panes_api::acp_bridge_routes::{self as api, AcpBridgeHost, CreateChatBody
 use cc_panes_core::{
     events::NoopEmitter,
     services::{
+        acp_chat_service::prepared::PreparedEngine,
         acp_engine::{self, AcpEngineInfo},
         AcpChatService, AcpChatSnapshot, SettingsService, UserPrompt,
     },
@@ -32,6 +33,7 @@ struct Host {
     session: OrchestratorToken,
     bridge: OrchestratorToken,
     settings: Arc<SettingsService>,
+    prepared_engines: bool,
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -68,6 +70,8 @@ impl AcpBridgeHost for Host {
 
     fn engines(&self) -> BoxFuture<'static, AppResult<Vec<AcpEngineInfo>>> {
         let paths = self.paths.clone();
+        let prepared = self.prepared_engines;
+        let config_path = self.settings.config_path().to_path_buf();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut engines: Vec<_> = acp_engine::resolved_engines(&paths)
@@ -75,13 +79,20 @@ impl AcpBridgeHost for Host {
                     .filter(|engine| engine.id != "codex")
                     .map(|engine| {
                         let desktop = acp_engine::desktop_required(&engine.id);
+                        let available = if desktop {
+                            PreparedEngine::resolve(prepared, &engine.id, &paths, &config_path)
+                                .is_some()
+                        } else {
+                            cc_cli_adapters::resolve_executable(&engine.executable).is_ok()
+                        };
                         AcpEngineInfo {
-                            available: !desktop
-                                && cc_cli_adapters::resolve_executable(&engine.executable).is_ok(),
-                            requirement: if desktop {
-                                "Desktop launch required".to_string()
-                            } else {
-                                engine.requirement
+                            available,
+                            requirement: match (desktop, available) {
+                                (true, false) => "Desktop launch required".to_string(),
+                                (true, true) => {
+                                    "Locally prepared adapter, no automatic login".to_string()
+                                }
+                                _ => engine.requirement,
                             },
                             id: engine.id,
                             label: engine.label,
@@ -104,6 +115,8 @@ impl AcpBridgeHost for Host {
     ) -> BoxFuture<'static, AppResult<AcpChatSnapshot>> {
         let paths = self.paths.clone();
         let service = self.service.clone();
+        let prepared = self.prepared_engines;
+        let config_path = self.settings.config_path().to_path_buf();
         let force_acp = self.settings.get_settings().agent_chat.codex_force_acp;
         Box::pin(async move {
             let cwd = api::validate_cwd(&request.cwd)?;
@@ -112,13 +125,46 @@ impl AcpBridgeHost for Host {
                 .resume_acp_session_id
                 .as_deref()
                 .map(|session| service.chat_launch_meta(session));
-            if acp_engine::desktop_required(id)
-                || meta.as_ref().is_some_and(|m| m.launch_profile_id.is_some())
-            {
+            if meta.as_ref().is_some_and(|m| m.launch_profile_id.is_some()) {
                 return Err(AppError::coded(
                     "ACP_DESKTOP_REQUIRED",
                     "The selected engine or launch profile requires the desktop",
                 ));
+            }
+            if acp_engine::desktop_required(id) {
+                // Native desktop routing has priority. Never replay a failed
+                // local launch through it, or give a remote request an
+                // automatic approval policy for a prepared adapter.
+                if !prepared
+                    || request
+                        .auto_approve_kinds
+                        .as_ref()
+                        .is_some_and(|k| !k.is_empty())
+                {
+                    return Err(AppError::coded(
+                        "ACP_DESKTOP_REQUIRED",
+                        "Desktop launch required",
+                    ));
+                }
+                let engine = id.to_owned();
+                let local_paths = paths.clone();
+                let adapter = tokio::task::spawn_blocking(move || {
+                    PreparedEngine::resolve(prepared, &engine, &local_paths, &config_path)
+                })
+                .await
+                .map_err(|e| AppError::from(e.to_string()))?
+                .ok_or_else(|| {
+                    AppError::coded("ACP_DESKTOP_REQUIRED", "Desktop launch required")
+                })?;
+                return adapter
+                    .start(
+                        &service,
+                        &paths,
+                        chat_id,
+                        cwd,
+                        request.resume_acp_session_id,
+                    )
+                    .await;
             }
             let use_acp = id == "codex-app-server"
                 && meta
@@ -251,6 +297,7 @@ pub(super) fn router(
         session: state.token.clone(),
         bridge: state.bridge_token.clone(),
         settings: seed.settings.clone(),
+        prepared_engines: seed.acp_enabled && seed.prepared_engines,
     });
     let desktop = Router::new()
         .route("/desktop", get(capability))

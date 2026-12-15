@@ -22,6 +22,7 @@ pub mod journal;
 mod launch_meta;
 mod native;
 mod ownership;
+pub mod prepared;
 pub use ownership::chat_is_owned;
 use ownership::Ownership;
 pub mod remote;
@@ -276,6 +277,7 @@ pub struct AcpLaunchSpec {
 type PendingResult = Result<Value, Value>;
 
 struct AcpChatSession {
+    prepared: Option<prepared::Grant>,
     allow_auth: bool,
     owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
@@ -729,6 +731,18 @@ impl AcpChatService {
                 "This engine requires the desktop launch environment",
             ));
         }
+        self.start_resolved(app, chat_id, spec, None).await
+    }
+
+    // Only the normal guarded entry point and the sealed, local preparation
+    // path below may start a process. Both retain the same daemon auth policy.
+    async fn start_resolved(
+        &self,
+        app: Arc<dyn EventEmitter>,
+        chat_id: String,
+        spec: AcpLaunchSpec,
+        prepared: Option<prepared::Grant>,
+    ) -> AppResult<AcpChatSnapshot> {
         let chat_id_trimmed = chat_id.trim();
         if chat_id_trimmed.is_empty() {
             return Err(AppError::coded(
@@ -818,6 +832,10 @@ impl AcpChatService {
         }
         process_guard::configure_command(command.as_std_mut());
 
+        // Resolution and the lifecycle lock may both have taken time.
+        if let Some(grant) = &prepared {
+            grant.check().await?;
+        }
         let mut child = command.spawn().map_err(|error| {
             AppError::coded(
                 "ACP_SPAWN_FAILED",
@@ -844,6 +862,7 @@ impl AcpChatService {
         })?;
 
         let session = Arc::new(AcpChatSession {
+            prepared,
             allow_auth: self.allow_auth,
             owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id_trimmed.to_string(),
@@ -900,6 +919,22 @@ impl AcpChatService {
 
         match self.handshake(&session, &spec).await {
             Ok(snapshot) => Ok(snapshot),
+            Err(error)
+                if !self.allow_auth
+                    && crate::services::acp_engine::desktop_required(&spec.engine_id) =>
+            {
+                // Never surface adapter stderr or an interactive sign-in link to
+                // a mobile caller when local preparation proves insufficient.
+                let failure =
+                    if is_auth_required(&error) || error.code() == Some("ACP_DESKTOP_REQUIRED") {
+                        prepared::desktop_required()
+                    } else {
+                        AppError::coded("ACP_HANDSHAKE_FAILED", "Local adapter handshake failed")
+                    };
+                self.teardown(&session, AcpChatPhase::Failed, Some(failure.to_string()))
+                    .await;
+                Err(failure)
+            }
             Err(error) => {
                 warn!(chat_id = %chat_id_trimmed, engine = %spec.engine_id, error = %error, "ACP handshake failed");
                 let stderr_tail = session.stderr_tail().await;
@@ -1148,6 +1183,10 @@ impl AcpChatService {
                 (id, new_session)
             };
 
+        if let Some(grant) = &session.prepared {
+            prepared::check_initial_mode(&response)?;
+            grant.check().await?;
+        }
         {
             let mut snapshot = session.snapshot.write().await;
             session
@@ -1354,6 +1393,7 @@ impl AcpChatService {
             return session.set_option("mode", json!(mode_id)).await;
         }
         let session = self.session(chat_id).await?;
+        prepared::check_policy_change(&session).await?;
         let acp_session_id = session
             .snapshot
             .read()
@@ -1433,6 +1473,7 @@ impl AcpChatService {
             return session.set_option(&config_id, value).await;
         }
         let session = self.session(chat_id).await?;
+        prepared::check_policy_change(&session).await?;
         let acp_session_id = session
             .snapshot
             .read()
@@ -1484,6 +1525,9 @@ impl AcpChatService {
             return session.set_auto_approve(kinds).await;
         }
         let session = self.session(chat_id).await?;
+        if !kinds.is_empty() {
+            prepared::check_policy_change(&session).await?;
+        }
         let kinds: Vec<String> = kinds
             .into_iter()
             .map(|kind| kind.trim().to_string())
@@ -2038,6 +2082,9 @@ async fn route_message(session: &Arc<AcpChatSession>, message: Value) {
             } else if method == "session/update" {
                 // agent 可以自主换模式（例如 plan 模式跑完自动切回）；快照要跟上，
                 // 否则头部的模式选择器显示陈旧值。
+                if let Some(grant) = &session.prepared {
+                    grant.observe_update(&params["update"]);
+                }
                 sync_mode_update_into_snapshot(session, &params).await;
                 sync_config_options_into_snapshot(session, &params).await;
                 remember_tool_kind(session, &params);

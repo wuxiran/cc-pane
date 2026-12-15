@@ -8,7 +8,7 @@ use axum::{
 };
 use cc_panes_core::services::{
     shared_mcp_owner::{Operation, Reply},
-    SharedMcpService,
+    SettingsService, SharedMcpService,
 };
 use serde_json::{json, Value};
 use std::{
@@ -68,21 +68,54 @@ pub fn enable(config: &DaemonConfig, service: Arc<SharedMcpService>) -> Result<(
     Ok(())
 }
 
+// The registration lives for the process, even after its service is retired.
+// Only the live owner advertises the capability or accepts management requests.
+pub fn active(config: &DaemonConfig) -> bool {
+    config
+        .orchestrator()
+        .shared_mcp
+        .get()
+        .is_some_and(|owner| owner.owns_processes())
+}
+
+/// Invoked after settings have been successfully reloaded. Revocation affects
+/// only the process owner, never the desktop or an individual host term.
+pub fn revoke_if_disabled(config: &DaemonConfig, settings: &SettingsService) {
+    let Some(owner) = config.orchestrator().shared_mcp.get() else {
+        return;
+    };
+    if !settings
+        .get_settings()
+        .orchestrator
+        .background
+        .effective()
+        .shared_mcp
+    {
+        owner.revoke_daemon_ownership();
+    }
+}
+
 pub async fn dispatch(
     State(config): State<DaemonConfig>,
     headers: HeaderMap,
     Json(operation): Json<Operation>,
 ) -> Result<Json<Reply>, (StatusCode, Json<Value>)> {
     authorize(&headers, config.token())?;
-    let Some(owner) = config.orchestrator().shared_mcp.get().cloned() else {
-        return Err((
+    // Recheck at execution time too: a queued operation can outlive the owner.
+    let owner = config.orchestrator().shared_mcp.get().cloned();
+    match tokio::task::spawn_blocking(move || {
+        owner
+            .filter(|s| s.owns_processes())
+            .map(|s| operation.execute(&s))
+    })
+    .await
+    {
+        Ok(None) => Err((
             StatusCode::CONFLICT,
             Json(json!({"error":"daemon does not own shared MCP"})),
-        ));
-    };
-    match tokio::task::spawn_blocking(move || operation.execute(&owner)).await {
-        Ok(Ok(result)) => Ok(Json(result)),
-        Ok(Err(error)) => Err((StatusCode::BAD_REQUEST, Json(json!({"error":error})))),
+        )),
+        Ok(Some(Ok(result))) => Ok(Json(result)),
+        Ok(Some(Err(error))) => Err((StatusCode::BAD_REQUEST, Json(json!({"error":error})))),
         Err(_) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":"shared MCP operation interrupted"})),

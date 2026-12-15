@@ -227,7 +227,7 @@ impl DaemonConfig {
                 if self.web.get().is_some() {
                     caps.push(cc_panes_core::services::web_companion::CAPABILITY.into());
                 }
-                if self.orchestrator().shared_mcp.get().is_some() {
+                if crate::shared_mcp_owner::active(self) {
                     caps.push(cc_panes_core::services::shared_mcp_owner::CAPABILITY.into());
                 }
                 caps
@@ -2140,7 +2140,7 @@ async fn handle_control_ws(
                                 }
                             }
                             Ok(ControlInboundMessage::SharedMcpUrls { servers }) => {
-                                if is_desktop && config.orchestrator().shared_mcp.get().is_none() {
+                                if is_desktop && !crate::shared_mcp_owner::active(&config) {
                                     let urls = servers
                                         .into_iter()
                                         .map(|entry| (entry.name, entry.url))

@@ -497,3 +497,111 @@ async fn mesh_challenge_proves_token_possession_without_auth() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn workflow_approvals_require_a_live_device_and_current_local_grant() {
+    let mut state = super::test_state("paired-approval");
+    let tokens = Arc::new(DeviceTokenService::in_data_dir(&super::test_dir(
+        "approval-tokens",
+    )));
+    state.web_auth = Arc::new(WebAuthStore::with_device_tokens(tokens.clone(), false));
+    let (_, manual) = tokens.create("manual").unwrap();
+    let (code, _) = tokens.create_pairing_code().unwrap();
+    let cc_panes_core::services::PairingOutcome::Paired { record, token } =
+        tokens.redeem_pairing_code(&code, "paired").unwrap()
+    else {
+        panic!("fixture not paired");
+    };
+    super::enable_auth(&state);
+    let app = super::super::build_router(state.clone());
+    let cookie = super::login_cookie(app.clone()).await;
+    let call = |post, bearer: Option<&str>| {
+        let mut req = request(
+            if post {
+                "/api/workflow-approvals/approve"
+            } else {
+                "/api/workflow-approvals"
+            },
+            bearer,
+            [127, 0, 0, 1],
+        );
+        if post {
+            *req.method_mut() = axum::http::Method::POST;
+        }
+        req.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        req.headers_mut()
+            .insert("x-ccpanes-approval", "forged".parse().unwrap());
+        app.clone().oneshot(req)
+    };
+    let desktop = cc_panes_core::services::SettingsService::new_with_config_path(
+        state.settings_service.config_path().to_owned(),
+    );
+    let mut settings = desktop.get_settings();
+    assert!(!settings.orchestrator.background.remote_approval);
+    for post in [false, true] {
+        assert_eq!(
+            call(post, Some(&token)).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    settings.orchestrator.background.remote_approval = true;
+    desktop.update_settings(settings.clone()).unwrap();
+    for post in [false, true] {
+        assert_eq!(
+            call(post, None).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(post, Some(&manual)).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        // Isolated fixture has no orchestrator.
+        assert_eq!(
+            call(post, Some(&token)).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    settings.orchestrator.background.remote_approval = false;
+    desktop.update_settings(settings).unwrap();
+    assert_eq!(
+        call(true, Some(&token)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    tokens.revoke(&record.id).unwrap();
+    assert_eq!(
+        call(true, Some(&token)).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn web_settings_never_grant_or_disclose_background_permissions() {
+    let (state, tokens) = headless_state("workflow-grant");
+    let (_, token) = tokens.create("fixture").unwrap();
+    let app = super::super::build_router(state.clone());
+    let mut settings = state.settings_service.get_settings();
+    settings.orchestrator.background.remote_approval = true;
+    let mut req = request("/api/settings", Some(&token), [127, 0, 0, 1]);
+    *req.method_mut() = axum::http::Method::PUT;
+    req.headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    *req.body_mut() = Body::from(serde_json::to_vec(&settings).unwrap());
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!state.settings_service.remote_approval_enabled());
+    state.settings_service.update_settings(settings).unwrap();
+    assert!(state.settings_service.remote_approval_enabled());
+    let response = app
+        .oneshot(request("/api/settings", Some(&token), [127, 0, 0, 1]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(data["orchestrator"].get("background").is_none());
+}

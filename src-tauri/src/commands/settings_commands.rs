@@ -31,7 +31,8 @@ pub fn update_settings(
     task_queue_service: State<'_, Arc<TaskQueueService>>,
     terminal_backend: State<'_, Arc<TerminalBackendState>>,
     settings: AppSettings,
-) -> AppResult<()> {
+    background_changes: Option<cc_panes_core::models::orchestrator_settings::BackgroundChanges>,
+) -> AppResult<AppSettings> {
     debug!("cmd::update_settings");
     let previous_settings = service.get_settings();
     let was_enabled = previous_settings.local_history.enabled;
@@ -42,7 +43,14 @@ pub fn update_settings(
     let scrollback = settings.terminal.scrollback;
     let skill_gate_changed =
         crate::services::bundled_skills::skill_gate_changed(&previous_settings, &settings);
-    service.update_settings(settings)?;
+    service.update_desktop_settings(
+        settings,
+        background_changes.unwrap_or_default(),
+        |enabled| {
+            crate::services::background_startup::sync_login_startup(enabled)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
+    )?;
     if let Err(error) = app
         .state::<Arc<crate::services::WebAccessLifecycle>>()
         .settings_changed(
@@ -78,7 +86,7 @@ pub fn update_settings(
     if was_enabled != is_enabled {
         history_watch_manager.set_enabled(is_enabled);
     }
-    Ok(())
+    Ok(service.get_settings())
 }
 
 fn rematerialize_bundled_skills(app: &AppHandle, settings: &AppSettings) {
@@ -342,7 +350,7 @@ pub fn migrate_data_dir(
         Some(target_dir)
     };
     settings_service
-        .update_settings(current_settings)
+        .update_preserving_background(current_settings)
         .map_err(|e| format!("Failed to update config: {}", e))?;
 
     Ok(())

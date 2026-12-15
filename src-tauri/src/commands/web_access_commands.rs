@@ -116,6 +116,6 @@ pub fn set_web_access_password(
     debug!("cmd::set_web_access_password");
     let mut settings = settings_service.get_settings();
     settings.web_access.set_password(&password)?;
-    settings_service.update_settings(settings)?;
+    settings_service.update_preserving_background(settings)?;
     Ok(())
 }

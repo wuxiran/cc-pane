@@ -844,11 +844,11 @@ impl TrayMenuController {
         self.refresh();
     }
 
-    /// 设置子菜单项：整份读改写（与前端 update_settings 同通道），广播后重建菜单。
+    /// 设置子菜单项只改通用偏好，保留磁盘上最新的后台授权。
     fn update_general(self: &Arc<Self>, mutate: impl FnOnce(&mut GeneralSettings)) {
         let mut settings = self.settings.get_settings();
         mutate(&mut settings.general);
-        if let Err(error) = self.settings.update_settings(settings) {
+        if let Err(error) = self.settings.update_preserving_background(settings) {
             warn!(%error, "[tray] failed to persist settings toggle");
             return;
         }

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SearchableSetting } from "./SettingsSearchContext";
+import BackgroundCapabilitiesBlock from "./BackgroundCapabilitiesBlock";
 import WebAccessOrchestratorBlock from "./WebAccessOrchestratorBlock";
 import DeviceAccessPanel from "@/components/devices/DeviceAccessPanel";
 import CcpanesMcpCard from "./CcpanesMcpCard";
@@ -275,6 +276,10 @@ export default function WebAccessSection({
         orchestrator={orchestrator}
         onOrchestratorChange={onOrchestratorChange}
       />
+
+      {isTauriRuntime() && orchestrator && onOrchestratorChange && (
+        <BackgroundCapabilitiesBlock orchestrator={orchestrator} onChange={onOrchestratorChange} />
+      )}
 
       <WebAccessServiceSection
         status={status}

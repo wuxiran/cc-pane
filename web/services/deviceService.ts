@@ -119,3 +119,34 @@ export function listDeviceAccess(): Promise<DeviceAccessRecord[]> {
 export function revokeDeviceAccess(id: string): Promise<void> {
   return invokeOrApi<void>("device_access_revoke", { id }, DESKTOP_ONLY);
 }
+
+/** Short-lived ticket for one stage on one paired device. Keep it in memory. */
+export interface DeviceApprovalRequest {
+  workflowId: string;
+  stageIndex: number;
+  stageKey: string;
+  workflowUpdatedAt: string;
+  approvalId: string;
+}
+
+export interface PendingDeviceApproval extends DeviceApprovalRequest {
+  title: string;
+  taskCount: number;
+  expiresAtMs: number;
+}
+
+export function getDevicePendingApprovals(id: string): Promise<PendingDeviceApproval[]> {
+  return invokeOrApi<PendingDeviceApproval[]>("device_pending_approvals", { id }, DESKTOP_ONLY);
+}
+
+/** Only call from the explicit final confirmation action. No retries. */
+export function approveDeviceStage(
+  id: string,
+  { workflowId, stageIndex, stageKey, workflowUpdatedAt, approvalId }: DeviceApprovalRequest,
+  confirmed: true,
+): Promise<{ changed: boolean }> {
+  return invokeOrApi("device_approve_stage", {
+    id, confirmed,
+    request: { workflowId, stageIndex, stageKey, workflowUpdatedAt, approvalId },
+  }, DESKTOP_ONLY);
+}

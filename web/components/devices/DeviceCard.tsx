@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDevicesStore } from "@/stores/useDevicesStore";
 import type { DeviceSummary } from "@/types/device";
+import DeviceApprovals from "./DeviceApprovals";
 import { RemoteProjectRow, RemoteSessionButton, useDeviceSessionActions } from "./RemoteWorkspaceRows";
 import {
   deviceStatus,
@@ -228,6 +229,8 @@ export default function DeviceCard({
               ))}
             </div>
           )}
+
+          {device.hasToken && <DeviceApprovals key={device.id} device={device} />}
 
           <div>
             <div className="mb-0.5 text-[10px] font-medium" style={{ color: "var(--app-text-tertiary)" }}>

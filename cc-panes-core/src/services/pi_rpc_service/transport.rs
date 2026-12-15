@@ -7,6 +7,7 @@ use tracing::{debug, warn};
 
 use super::{PiRpcCommandResponse, PiRpcEvent, PiRpcSession, PiRpcSessionPhase};
 
+#[cfg(not(windows))]
 const PROCESS_EXIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 pub(super) async fn read_stdout(session: Arc<PiRpcSession>, stdout: ChildStdout) {
@@ -48,6 +49,7 @@ pub(super) async fn read_stdout(session: Arc<PiRpcSession>, stdout: ChildStdout)
 /// An RPC child is allowed to close stdout before it exits. Keep polling the
 /// process with short, unlocked intervals so `stop()` can still acquire the
 /// child handle and force a shutdown while the stdout reader is waiting.
+#[cfg(not(windows))]
 async fn wait_for_child_exit(session: &PiRpcSession) -> Result<Option<i32>, String> {
     loop {
         let poll: Result<Option<Option<i32>>, String> = {
@@ -70,6 +72,7 @@ async fn wait_for_child_exit(session: &PiRpcSession) -> Result<Option<i32>, Stri
 
 /// A stdout read failure leaves the child state unknown, so force termination
 /// and reap it before its adapter-owned state becomes eligible for cleanup.
+#[cfg(not(windows))]
 async fn terminate_and_reap_child(session: &PiRpcSession) -> Result<Option<i32>, String> {
     let mut child_guard = session.child.lock().await;
     let Some(child) = child_guard.as_mut() else {
@@ -96,6 +99,13 @@ async fn terminate_and_reap_child(session: &PiRpcSession) -> Result<Option<i32>,
 }
 
 async fn finish_after_stdout_closed(session: Arc<PiRpcSession>, stdout_error: Option<String>) {
+    #[cfg(windows)]
+    let exit_result = if stdout_error.is_some() {
+        session.process.stop().await
+    } else {
+        session.process.wait().await
+    };
+    #[cfg(not(windows))]
     let exit_result = if stdout_error.is_some() {
         terminate_and_reap_child(&session).await
     } else {

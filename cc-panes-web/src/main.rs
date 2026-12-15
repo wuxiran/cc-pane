@@ -369,6 +369,8 @@ fn run_cli_command(command: CliCommand, data_dir: Option<&str>) -> anyhow::Resul
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    let _keychain_ui = cc_panes_core::utils::macos_privacy::suppress_background_keychain_ui()?;
     // 必须在 runtime（多线程）起来之前：读取并从环境里删掉桌面端下发的控制令牌。
     web_auth::install_control_token_from_env();
     // 同样必须在 runtime 之前：读完即从环境删掉，不让 web 拉起的进程继承随附标记。

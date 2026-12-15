@@ -649,6 +649,46 @@ impl WorkflowService {
             .map_err(AppError::from)
     }
 
+    pub fn pending_approvals(&self) -> AppResult<Vec<PendingWorkflowApproval>> {
+        self.repo.pending_approvals().map_err(AppError::from)
+    }
+
+    /// Apply the ordinary engine rules to an exact remote snapshot, under the
+    /// current lease. None = stale/unauthorized, Some(false) = same receipt.
+    /// The final authorization check must not call back into the database.
+    pub fn approve_current_stage(
+        &self,
+        target: &WorkflowApprovalTarget,
+        fence: &LeaseFence,
+        via: &str,
+        authorized: impl FnOnce() -> bool,
+    ) -> AppResult<Option<bool>> {
+        let changed = self
+            .repo
+            .approve_current(target, fence, via, |workflow, at| {
+                self.may_drive()
+                    && self
+                        .lease()
+                        .and_then(|lease| lease.service.fence())
+                        .as_ref()
+                        == Some(fence)
+                    && authorized()
+                    && workflow_engine::approve(
+                        workflow,
+                        &StageSelector::Index(target.stage_index),
+                        via,
+                        at,
+                    )
+                    .is_ok()
+            })
+            .map_err(AppError::from)?;
+        if changed == Some(true) {
+            info!(workflow_id = %target.workflow_id, stage_index = target.stage_index, via, "workflow stage approved");
+            self.wake(&target.workflow_id);
+        }
+        Ok(changed)
+    }
+
     /// Approve a stage waiting for approval. Repeating is a no-op.
     pub fn approve_stage(
         &self,

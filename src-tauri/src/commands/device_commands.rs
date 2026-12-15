@@ -5,6 +5,8 @@
 //! - SSH 设备：`DeviceService` 建本地端口转发，访问 `http://127.0.0.1:<转发端口>`
 //! - 直连设备：访问用户填写的地址（局域网 / Tailscale）
 
+mod approvals;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -165,6 +167,24 @@ pub async fn device_attach_session(
     tauri::async_runtime::spawn_blocking(move || router.attach_session(&session_id, &id))
         .await
         .map_err(|error| AppError::from(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn device_pending_approvals(
+    id: String,
+    service: State<'_, Arc<DeviceService>>,
+) -> AppResult<Vec<approvals::Pending>> {
+    approvals::list(service.inner().clone(), id).await
+}
+
+#[tauri::command]
+pub async fn device_approve_stage(
+    id: String,
+    request: approvals::Decision,
+    confirmed: bool,
+    service: State<'_, Arc<DeviceService>>,
+) -> AppResult<approvals::Receipt> {
+    approvals::approve(service.inner().clone(), id, request, confirmed).await
 }
 
 #[tauri::command]
