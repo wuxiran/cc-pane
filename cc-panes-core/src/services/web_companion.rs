@@ -22,6 +22,8 @@ const WEB_CONTROL_TOKEN_ENV: &str = "CCPANES_WEB_CONTROL_TOKEN";
 const APP_INSTANCE_ID_ENV: &str = "CCPANES_APP_INSTANCE_ID";
 /// Companion mode always opens the shared database as a follower.
 const WEB_COMPANION_ENV: &str = "CCPANES_WEB_COMPANION";
+/// cc-panes-web `--daemon-manifest` in environment form.
+const DAEMON_MANIFEST_ENV: &str = "CCPANES_TERMINAL_DAEMON_MANIFEST";
 
 /// `stop()` 等待 web 进程优雅退出的上限，超时即强杀。
 /// 有界是硬要求：`stop()` 会在 UI 线程和退出路径上跑，不能无限阻塞。
@@ -91,8 +93,11 @@ pub struct Reply {
 struct Ownership(std::fs::File);
 impl Ownership {
     fn try_acquire(paths: &AppPaths) -> AppResult<Self> {
-        let dir = paths.runtime_dir();
-        std::fs::create_dir_all(&dir)?;
+        Self::try_acquire_in(&paths.runtime_dir())
+    }
+
+    fn try_acquire_in(dir: &Path) -> AppResult<Self> {
+        std::fs::create_dir_all(dir)?;
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -103,6 +108,12 @@ impl Ownership {
             .map_err(|_| AppError::coded("WEB_BUSY", "Another host owns Web access"))?;
         Ok(Self(file))
     }
+}
+
+/// True only if no process (this one included) holds the Web ownership lock for
+/// this runtime directory, i.e. nobody is running a Web server for it now.
+pub fn ownership_free(runtime_dir: &Path) -> bool {
+    Ownership::try_acquire_in(runtime_dir).is_ok()
 }
 
 impl Drop for Ownership {
@@ -703,7 +714,8 @@ fn configure_companion_command(
     let reachable = crate::services::TerminalDaemonClient::from_manifest_path(daemon_manifest)
         .ok()
         .map(|client| client.with_timeout(std::time::Duration::from_secs(2)))
-        .filter(|client| client.health().is_ok());
+        // The same two requests cc-panes-web makes before it accepts a daemon.
+        .filter(|client| client.health().is_ok() && client.status().is_ok());
     if let Some(client) = reachable {
         daemon_addr = Some(client.addr().to_string());
         command.arg("--daemon-manifest").arg(daemon_manifest);
@@ -712,7 +724,12 @@ fn configure_companion_command(
         // 走环境变量而非 CLI 参数：旧版 cc-panes-web 不认识的变量会被忽略，不会启动失败。
         // 子进程由 ProcessGuard 绑定在本进程生命周期内，不会带着旧身份活过宿主。
         command.env(APP_INSTANCE_ID_ENV, crate::services::app_instance_id());
-    } else if daemon_expected || daemon_manifest.exists() {
+    } else {
+        // clap also reads the manifest from the environment: an inherited value
+        // must not bring back the manifest this launch just rejected.
+        command.env_remove(DAEMON_MANIFEST_ENV);
+    }
+    if daemon_addr.is_none() && (daemon_expected || daemon_manifest.exists()) {
         warn!(
             manifest = %daemon_manifest.display(),
             "terminal daemon expected but its manifest is missing or unreachable; \

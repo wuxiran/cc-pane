@@ -71,12 +71,33 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
         .is_none());
     peer.join().unwrap();
     link.remote = Some(addr.to_string());
+    let held = hold_web_lock(temp.path());
     assert!(link
         .remote(&WebChild::default(), Operation::Attach {})
         .is_err());
+    // Once nobody holds the Web lock, the lost owner is gone: host locally.
+    drop(held);
+    assert!(link
+        .remote(&WebChild::default(), Operation::Attach {})
+        .unwrap()
+        .is_none());
+    assert!(link.remote.is_none());
 }
 
 /// One fake daemon exchange: raw request in, JSON body out (None drops it).
+/// Stands in for another process (e.g. a daemon) running Web for this dir.
+fn hold_web_lock(dir: &Path) -> fs::File {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("web-companion.lock"))
+        .unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
 type Step = Box<dyn FnOnce(&str) -> Option<String> + Send>;
 
 fn exited_pid() -> u32 {
@@ -195,6 +216,7 @@ fn web_reply(op: &'static str, managed: bool) -> Step {
 #[test]
 fn unreachable_live_daemon_is_unknown_ownership_not_local() {
     let temp = tempfile::tempdir().unwrap();
+    // A live pid that does not answer: a hung daemon, or a reused pid.
     let web = WebAccessLifecycle {
         link: Mutex::new(Link {
             manifest: Some(unreachable_manifest(temp.path(), std::process::id())),
@@ -203,9 +225,44 @@ fn unreachable_live_daemon_is_unknown_ownership_not_local() {
         ..Default::default()
     };
     let settings = WebAccessSettings::default();
+    let held = hold_web_lock(temp.path());
     assert!(web.status(&settings).is_err());
     assert!(web.stop(&settings).is_err());
     assert!(!web.lock().stopped);
+    // Nobody runs Web (e.g. the pid was reused): the desktop can recover.
+    drop(held);
+    assert!(!web.status(&settings).unwrap().running);
+    assert!(web
+        .lock()
+        .remote(&web.local, Operation::Start {})
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_non_loopback_daemon_is_unknown_ownership_while_web_is_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("daemon-manifest.json");
+    fs::write(
+        &path,
+        serde_json::json!({"pid":std::process::id(),"startedAt":1,"addr":"192.0.2.1:9","token":"fixture-only"}).to_string(),
+    )
+    .unwrap();
+    let web = WebAccessLifecycle {
+        link: Mutex::new(Link {
+            manifest: Some(path),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let settings = WebAccessSettings::default();
+    // That daemon runs Web, so a local start would fail with WEB_BUSY.
+    let held = hold_web_lock(temp.path());
+    assert!(web.stop(&settings).is_err());
+    assert!(!web.lock().stopped);
+    drop(held);
+    assert!(!web.stop(&settings).unwrap().running);
+    assert!(web.lock().stopped);
 }
 
 #[test]
@@ -232,8 +289,40 @@ fn a_lost_attach_reply_keeps_the_daemon_as_presumed_owner() {
         link: Mutex::new(link),
         ..Default::default()
     };
+    let held = hold_web_lock(temp.path());
     assert!(web.stop(&WebAccessSettings::default()).is_err());
     assert!(!web.lock().stopped);
+    // The presumed owner died and nobody holds Web any more.
+    drop(held);
+    assert!(web.stop(&WebAccessSettings::default()).is_ok());
+    assert!(web.lock().remote.is_none());
+}
+
+#[test]
+fn a_failed_legacy_retirement_is_retried_and_reported_until_confirmed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, peer) = fake_daemon(
+        temp.path(),
+        vec![
+            status_with(LEGACY_CAPABILITY),
+            Box::new(|_| None),
+            status_with(LEGACY_CAPABILITY),
+            web_reply("stop", true),
+            status_with(LEGACY_CAPABILITY),
+        ],
+    );
+    let mut link = Link {
+        manifest: Some(path),
+        ..Default::default()
+    };
+    let local = WebChild::default();
+    assert!(link.remote(&local, Operation::Attach {}).is_err());
+    // Status retries the retirement instead of silently showing local state.
+    assert!(link.remote(&local, Operation::Status {}).unwrap().is_none());
+    assert!(link.legacy_retired.is_some());
+    // Confirmed: later polls only look.
+    assert!(link.remote(&local, Operation::Status {}).unwrap().is_none());
+    peer.join().unwrap();
 }
 
 #[test]
@@ -243,6 +332,7 @@ fn a_pre_grant_daemon_is_never_delegated_to_and_is_asked_to_stop() {
         temp.path(),
         vec![
             status_with(LEGACY_CAPABILITY),
+            web_reply("stop", true),
             status_with(LEGACY_CAPABILITY),
             web_reply("stop", true),
         ],
@@ -251,7 +341,7 @@ fn a_pre_grant_daemon_is_never_delegated_to_and_is_asked_to_stop() {
         manifest: Some(path),
         ..Default::default()
     };
-    // Status only looks; activation releases the legacy copy and stays local.
+    // The first look retires the legacy copy; activation always re-asks, then stays local.
     assert!(link
         .remote(&WebChild::default(), Operation::Status {})
         .unwrap()
@@ -278,7 +368,10 @@ fn stale_manifest_of_a_dead_daemon_falls_back_to_the_desktop() {
     ] {
         assert!(link.remote(&WebChild::default(), op).unwrap().is_none());
     }
-    assert!(matches!(link.client().unwrap(), Daemon::None));
+    assert!(matches!(
+        link.client(&WebChild::default()).unwrap(),
+        Daemon::None
+    ));
     let web = WebAccessLifecycle {
         link: Mutex::new(link),
         ..Default::default()
@@ -304,8 +397,74 @@ fn failed_remote_stop_is_reported_and_not_recorded_as_stopped() {
         }),
         ..Default::default()
     };
+    let _held = hold_web_lock(temp.path());
     assert!(web.stop(&WebAccessSettings::default()).is_err());
     assert!(!web.lock().stopped);
+}
+
+/// A replacement daemon that declines Web ownership must not leave the local
+/// child talking to the retired daemon.
+#[cfg(unix)]
+#[test]
+fn a_declining_replacement_daemon_restarts_the_local_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let paths = AppPaths::with_config_dir(
+        root.join("config"),
+        Some(root.to_string_lossy().into_owned()),
+    );
+    let runtime = paths.runtime_dir();
+    fs::create_dir_all(&runtime).unwrap();
+    let fake = root.join("fake-web");
+    fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("CCPANES_WEB_BIN", &fake);
+    let health: Step = Box::new(|r| {
+        assert!(r.starts_with("GET /api/health "), "{r}");
+        Some(r#"{"status":"ok"}"#.into())
+    });
+    // Old daemon: no Web capability; the local child is launched against it.
+    let (_, old) = fake_daemon(
+        &runtime,
+        vec![status_with("none"), health, status_with("none")],
+    );
+    let settings = WebAccessSettings {
+        port: port(),
+        ..Default::default()
+    };
+    let web = WebAccessLifecycle::default();
+    let first = web.attach(&paths, None, &settings, true).unwrap();
+    old.join().unwrap();
+    assert!(first.running);
+    // Replacement: grant-aware but declines (no background.web grant).
+    let health: Step = Box::new(|r| {
+        assert!(r.starts_with("GET /api/health "), "{r}");
+        Some(r#"{"status":"ok"}"#.into())
+    });
+    let (path, new) = fake_daemon(
+        &runtime,
+        vec![
+            status_with(CAPABILITY),
+            status_with(CAPABILITY),
+            web_reply("status", false),
+            health,
+            status_with(CAPABILITY),
+        ],
+    );
+    let addr = TerminalDaemonClient::from_manifest_path(&path)
+        .unwrap()
+        .addr()
+        .to_owned();
+    assert!(web
+        .restart_if_daemon_changed(&paths, None, &settings, true, &addr)
+        .unwrap());
+    new.join().unwrap();
+    let second = web.status(&settings);
+    web.shutdown_desktop();
+    std::env::remove_var("CCPANES_WEB_BIN");
+    assert_ne!(first.pid, None);
+    assert_ne!(second.map(|s| s.pid).ok().flatten(), first.pid);
 }
 
 struct ChildGuard(Child);

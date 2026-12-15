@@ -10,7 +10,9 @@ pub use cc_panes_core::services::web_companion::{local_url, resolve_web_binary, 
 use cc_panes_core::{
     models::settings::{AppSettings, WebAccessSettings},
     services::{
-        web_companion::{Operation, Reply, WebChild, CAPABILITY, LEGACY_CAPABILITY},
+        web_companion::{
+            ownership_free, Operation, Reply, WebChild, CAPABILITY, LEGACY_CAPABILITY,
+        },
         TerminalDaemonClient, TerminalDaemonManifest,
     },
     utils::{process_alive::process_alive, AppError, AppPaths, AppResult},
@@ -20,6 +22,8 @@ use cc_panes_core::{
 struct Link {
     manifest: Option<PathBuf>,
     remote: Option<String>,
+    /// The pre-grant daemon (by address) confirmed to have stopped its own Web.
+    legacy_retired: Option<String>,
     stopped: bool,
     closed: bool,
 }
@@ -44,7 +48,7 @@ enum Daemon {
 }
 
 impl Link {
-    fn client(&self) -> AppResult<Daemon> {
+    fn client(&self, local: &WebChild) -> AppResult<Daemon> {
         let Some(path) = self.manifest.as_ref() else {
             return Ok(Daemon::None);
         };
@@ -60,29 +64,36 @@ impl Link {
             let status = client.status()?;
             Ok::<_, AppError>((client, status))
         };
+        // The daemon cannot tell us who owns Web. The OS ownership lock can:
+        // free, or held by our own child, means no daemon runs Web right now.
+        let unknown = |reason: &str| {
+            if local.control_endpoint().is_some() || path.parent().is_some_and(ownership_free) {
+                Ok(Daemon::None)
+            } else {
+                Err(AppError::from(format!("Web ownership unknown: {reason}")))
+            }
+        };
         if manifest.as_ref().is_some_and(|m| !is_loopback(&m.addr)) {
-            // Never delegate to a daemon outside this machine.
-            return match self.remote {
-                Some(_) => Err(AppError::from("Web management requires a local daemon")),
-                None => Ok(Daemon::None),
-            };
+            // Never manage a daemon outside this machine.
+            return unknown("Web management requires a local daemon");
         }
         let (client, status) = match probe() {
             Ok(found) => found,
-            // An established owner that stops answering must not get a second copy.
-            Err(error) if self.remote.is_some() => return Err(error),
             // The daemon never removes its manifest. An unreadable file or a
             // dead process is only a stale leftover: host locally.
-            Err(_) if manifest.as_ref().is_none_or(|m| !process_alive(m.pid)) => {
+            Err(_)
+                if self.remote.is_none()
+                    && manifest.as_ref().is_none_or(|m| !process_alive(m.pid)) =>
+            {
                 return Ok(Daemon::None)
             }
-            // A live daemon that does not answer may own Web without this
-            // desktop knowing. Ownership is unknown, not confirmed local.
+            // A live (or reused) pid that does not answer, or an established
+            // owner that stopped answering: never start a second copy.
             Err(error) => {
-                return Err(AppError::from(format!(
-                    "Web ownership unknown: the background service is not responding ({})",
+                return unknown(&format!(
+                    "the background service is not responding ({})",
                     error.message()
-                )))
+                ))
             }
         };
         let has = |cap: &str| status.capabilities.iter().any(|s| s == cap);
@@ -96,15 +107,24 @@ impl Link {
     }
 
     fn remote(&mut self, local: &WebChild, operation: Operation) -> AppResult<Option<Reply>> {
-        let client = match self.client()? {
+        let client = match self.client(local)? {
             Daemon::None => {
                 self.remote = None;
                 return Ok(None);
             }
             Daemon::Legacy(client) => {
-                if !matches!(operation, Operation::Status {} | Operation::Control {}) {
-                    // Release any copy a pre-grant daemon started on its own.
+                // Release any copy a pre-grant daemon started on its own. Status
+                // keeps retrying (and reporting failure) until that is confirmed.
+                let addr = client.addr().to_owned();
+                let retire = match operation {
+                    Operation::Control {} => false,
+                    Operation::Status {} => self.legacy_retired.as_deref() != Some(addr.as_str()),
+                    _ => true,
+                };
+                if retire {
+                    self.legacy_retired = None;
                     client.web_companion(Operation::Stop {})?;
+                    self.legacy_retired = Some(addr);
                 }
                 self.remote = None;
                 return Ok(None);
@@ -256,13 +276,19 @@ impl WebAccessLifecycle {
             return Ok(false);
         }
         let remote = link.remote.is_some();
-        if !remote && !matches!(link.client()?, Daemon::Current(_)) {
+        if !remote && !matches!(link.client(&self.local)?, Daemon::Current(_)) {
             return self
                 .local
                 .restart_if_daemon_changed(paths, resources, settings, expected, addr);
         }
         drop(link);
         self.attach(paths, resources, settings, expected)?;
+        // A replacement that declines ownership leaves Web on the desktop, where
+        // a reused child would still talk to the retired daemon.
+        if self.lock().remote.is_none() {
+            self.local
+                .restart_if_daemon_changed(paths, resources, settings, expected, addr)?;
+        }
         Ok(true)
     }
 
