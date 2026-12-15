@@ -175,7 +175,7 @@ impl BotMeshService {
         self.emit(OUTBOX_CHANGED_EVENT, entry.clone());
         let this = self.clone();
         let id = entry.id.clone();
-        tauri::async_runtime::spawn(async move { this.track(id).await });
+        self.app.runtime.spawn(async move { this.track(id).await });
         Ok(entry)
     }
 
@@ -238,6 +238,12 @@ impl BotMeshService {
     ) -> AppResult<MeshMessage> {
         if entry.device_id == LOCAL_DEVICE {
             return self.inbound_message(&entry.bot_id, &entry.id);
+        }
+        if self.peers.devices().get(&entry.device_id).is_none() {
+            return Err(AppError::coded(
+                "MESH_PEER_NOT_FOUND",
+                "Computer no longer paired",
+            ));
         }
         let endpoint = match cached.take() {
             Some(endpoint) => endpoint,

@@ -1,0 +1,262 @@
+//! HTTP entry points with no desktop, no device credentials and no external endpoints.
+use super::super::supervisor_tests::{spawn_with_seed, Running};
+use super::*;
+
+async fn bot_host(env: &Env) -> (Running, u16, String, String) {
+    let (mut seed, _) = test_seed(env.data_dir());
+    Arc::get_mut(&mut seed).unwrap().bots_enabled = true;
+    let mut running = spawn_with_seed(
+        env,
+        OrchestratorHostMode::Auto,
+        test_timings(),
+        seed.control.clone(),
+        TermHooks::default(),
+        seed,
+    );
+    let (_, port) = wait_hosting(&mut running.status).await;
+    let token = orchestrator_manifest::read_active_endpoint(env.data_dir())
+        .unwrap()
+        .1;
+    let bridge = env.manifest().unwrap()["bridge"]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (running, port, token, bridge)
+}
+
+async fn call_json(mcp: &Mcp, tool: &str, args: Value) -> Value {
+    let (failed, text) = mcp.call(tool, args).await;
+    assert!(!failed, "{tool}: {text}");
+    serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: {text}"))
+}
+
+#[tokio::test]
+async fn bot_tools_and_mesh_work_without_desktop_and_keep_permissions_separate() {
+    let env = Env::new();
+    let (running, port, token, bridge) = bot_host(&env).await;
+    let full = Mcp::open(port, "/mcp-full", &token).await;
+    let core = Mcp::open(port, "/mcp", &token).await;
+    let bot = call_json(
+        &full,
+        "create_bot",
+        json!({"name":"Helper","engineId":"codex"}),
+    )
+    .await;
+    assert_eq!(bot["remoteShared"], false, "{bot}");
+    assert_eq!(bot["remotePolicy"], "ask_origin");
+    assert_eq!(bot["autoApproveKinds"], json!([]));
+    let id = bot["botId"].as_str().unwrap();
+    let (failed, _) = core.call("get_bot", json!({"bot":id})).await;
+    assert!(failed, "core cannot invoke a full-only tool");
+    let contacts = call_json(&core, "list_contacts", json!({})).await;
+    assert_eq!(contacts["groups"][0]["bots"][0]["id"], id);
+    let own = Mcp::open(port, &format!("/mcp-full?acpChatId=bot-{id}"), &token).await;
+    let denied = call_json(&own, "update_bot", json!({"bot":id,"engineId":"claude"})).await;
+    assert_eq!(denied["error"]["code"], "BOT_SELF_RESET");
+    let updated = call_json(
+        &full,
+        "update_bot",
+        json!({"bot":id,"name":"Editor","persona":"hi"}),
+    )
+    .await;
+    assert_eq!(updated["name"], "Editor");
+    let saved = call_json(&full, "get_bot", json!({"bot":"Editor"})).await;
+    assert_eq!(saved["persona"], "hi");
+
+    let session = format!("Bearer {token}");
+    let primary = format!("Bearer {bridge}");
+    let ordinary = [("Authorization", session.as_str())];
+    let trusted = [("Authorization", primary.as_str())];
+    assert_eq!(
+        request(port, "GET", "/mesh/bots", &[], None).await.status,
+        401
+    );
+    assert_eq!(
+        request(port, "GET", "/mesh/bots", &ordinary, None)
+            .await
+            .json(),
+        json!([])
+    );
+    let message = format!("/mesh/bots/{id}/messages");
+    let reply = request(
+        port,
+        "POST",
+        &message,
+        &ordinary,
+        Some(&json!({"text":"not shared"})),
+    )
+    .await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(reply.json()["code"], "BOT_REMOTE_DENIED");
+    let path = format!("/mesh/bots/{id}");
+    let patch = json!({"remotePolicy":"full","confirmFull":true,"remoteShared":true});
+    assert_eq!(
+        request(port, "PATCH", &path, &ordinary, Some(&patch))
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        request(
+            port,
+            "PATCH",
+            &path,
+            &trusted,
+            Some(&json!({"remotePolicy":"full"}))
+        )
+        .await
+        .status,
+        400
+    );
+    let shared = request(
+        port,
+        "PATCH",
+        &path,
+        &trusted,
+        Some(&json!({"remoteShared":true,"remotePolicy":"deny"})),
+    )
+    .await;
+    assert_eq!(shared.status, 200, "{}", shared.body);
+    let renamed = call_json(&full, "update_bot", json!({"bot":id,"name":"New"})).await;
+    assert_eq!(renamed["remotePolicy"], "deny");
+    assert_eq!(renamed["remoteShared"], true);
+    assert_eq!(
+        request(port, "GET", "/mesh/bots", &ordinary, None)
+            .await
+            .json()[0]["name"],
+        "New"
+    );
+    let dsh = call_json(
+        &full,
+        "create_bot",
+        json!({"name":"NativeDSH","engineId":"dsh"}),
+    )
+    .await;
+    assert!(dsh["botId"].is_string(), "{dsh}");
+    let unavailable = call_json(
+        &core,
+        "message_contact",
+        json!({"bot":"NativeDSH","text":"offline"}),
+    )
+    .await;
+    assert_eq!(
+        unavailable["error"]["code"], "DESKTOP_REQUIRED",
+        "{unavailable}"
+    );
+    stop(running).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn mesh_turn_uses_a_real_fixture_process_and_reuses_one_bot_thread() {
+    const FLAG: &str = "CCPANES_BOT_FIXTURE";
+    if std::env::var_os(FLAG).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .current_dir(dir.path())
+            .env_clear()
+            .env(FLAG, "1")
+            .env("HOME", dir.path())
+            .env("CCPANES_CONFIG_DIR", dir.path().join("config"))
+            .env("TMPDIR", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(isolated_turn());
+}
+
+#[cfg(unix)]
+async fn isolated_turn() {
+    let env = Env::new();
+    let chats = env.data_dir().join("agent-chats");
+    std::fs::create_dir_all(&chats).unwrap();
+    let script = r#"
+import json,sys
+def emit(data):
+    print(json.dumps(dict(jsonrpc="2.0",**data)),flush=True)
+for line in sys.stdin:
+    msg=json.loads(line)
+    if "id" not in msg: continue
+    method=msg.get("method")
+    result={}
+    if method=="initialize":
+        result={"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":True}}}
+    if method=="session/new":
+        with open("fixture-starts","a") as f: f.write("1")
+        result={"sessionId":"test-only-bot-thread"}
+    if method=="session/prompt":
+        update={"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"local fixture reply"}}
+        emit({"method":"session/update","params":{"sessionId":"test-only-bot-thread","update":update}})
+        result={"stopReason":"end_turn"}
+    emit({"id":msg["id"],"result":result})
+"#;
+    let engines = json!([{
+        "id":"test-only","label":"Test only","executable":"python3",
+        "args":["-I","-S","-u","-c",script],"env":{"HOME":env.data_dir()}
+    }]);
+    std::fs::write(chats.join("engines.json"), engines.to_string()).unwrap();
+    let (running, port, token, _) = bot_host(&env).await;
+    let full = Mcp::open(port, "/mcp-full", &token).await;
+    let bot = call_json(
+        &full,
+        "create_bot",
+        json!({"name":"Fixture","engineId":"test-only"}),
+    )
+    .await;
+    let id = bot["botId"].as_str().unwrap();
+    let core = Mcp::open(port, "/mcp", &token).await;
+    for _ in 0..2 {
+        let reply = call_json(
+            &core,
+            "message_contact",
+            json!({"bot":id,"text":"test","timeoutSecs":6}),
+        )
+        .await;
+        assert_eq!(reply["entry"]["status"], "done", "{reply}");
+        assert_eq!(reply["entry"]["reply"], "local fixture reply");
+    }
+    let starts = env
+        .data_dir()
+        .join("bots")
+        .join(id)
+        .join("home/fixture-starts");
+    assert_eq!(std::fs::read_to_string(starts).unwrap(), "1");
+    assert_eq!(
+        running
+            .seed
+            .bots
+            .get()
+            .unwrap()
+            .bots()
+            .get(id)
+            .unwrap()
+            .acp_session_id
+            .as_deref(),
+        Some("test-only-bot-thread")
+    );
+    running
+        .seed
+        .shared_acp()
+        .stop(&format!("bot-{id}"))
+        .await
+        .unwrap();
+    stop(running).await;
+}

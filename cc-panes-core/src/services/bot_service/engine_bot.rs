@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::{normalized_cwd, Bot, BotService, NAME_MAX};
-use crate::commands::engine_spec;
+use crate::services::acp_engine::engine_spec;
 use crate::utils::AppResult;
 
 /// 自动 Bot 的身份：同引擎 + 同 cwd（无 cwd = 家目录模式）。
@@ -27,6 +27,7 @@ impl BotService {
         let engine_id = engine_id.trim();
         let cwd = normalized_cwd(cwd).filter(|cwd| Path::new(cwd).is_dir());
         let _guard = self.auto_create_lock.lock().await;
+        let _file = self.file_lock("auto-create")?;
         if let Some(bot) = self
             .list_bots()
             .into_iter()
@@ -64,7 +65,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::services::AcpChatService;
-    use cc_panes_core::utils::AppPaths;
+    use crate::utils::AppPaths;
 
     fn service() -> (tempfile::TempDir, BotService) {
         let temp = tempfile::tempdir().unwrap();
@@ -73,7 +74,10 @@ mod tests {
         let service = BotService::new(
             temp.path().join("bots"),
             acp,
-            Arc::new(AppPaths::new(Some(data))),
+            Arc::new(AppPaths::with_config_dir(
+                temp.path().join("config"),
+                Some(data),
+            )),
         );
         (temp, service)
     }

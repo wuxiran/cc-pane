@@ -65,6 +65,8 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub bots_enabled: bool,
+    pub bots: std::sync::OnceLock<Arc<cc_panes_core::services::BotMeshService>>,
     pub acp_runtime: Handle,
     pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
     pub acp_enabled: bool,
@@ -161,11 +163,14 @@ impl TermSurface {
         };
         match built {
             Ok(state) => {
-                let bridge = super::bridge_proxy::routes(
+                let mut bridge = super::bridge_proxy::routes(
                     seed.control.clone(),
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
+                if let Some(mesh) = super::bots::routes(&state) {
+                    bridge.mesh = mesh;
+                }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
                     runtime: Some(runtime),
@@ -354,12 +359,20 @@ fn assemble(
     ));
     let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone())
         .following_desktop(&seed.terminal_service);
+    let (host, bot_names) = match super::bots::for_term(seed, &database) {
+        Some(mesh) => {
+            let names =
+                mesh.bots().clone() as Arc<dyn cc_panes_orchestrator::host_ports::BotNameLookup>;
+            (HostExtensions::new().with(mesh), Some(names))
+        }
+        None => (HostExtensions::new(), None),
+    };
     let late_services =
         LateServices {
             // supervisor 在最终核对租约后启动本任期的工作流驱动器。
             workflow: late(Some(workflow)),
             // 只有派发路径用（S9）。
-            bot_names: Late::new(|| None),
+            bot_names: late(bot_names),
             acp_chat: late(seed.acp_service().map(|service| {
                 service as Arc<dyn cc_panes_orchestrator::host_ports::AgentChatTitles>
             })),
@@ -449,7 +462,7 @@ fn assemble(
             seed.control.clone(),
         )),
         // `DesktopLateServices`（bots / bot_mesh / heavy_job_gate）不放：用它们的工具在 D 里。
-        host: HostExtensions::new(),
+        host,
         browser_control: Arc::new(UnavailableBrowserControl),
         app_paths,
         // 只在本任期追踪启动任务，持久状态由数据库记录。

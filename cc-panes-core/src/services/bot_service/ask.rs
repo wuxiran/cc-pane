@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::BotRuntime;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::AppHandle;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -177,7 +177,7 @@ impl BotService {
     /// 「本条消息这一轮」的事件。
     pub async fn submit_external(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,
@@ -197,7 +197,7 @@ impl BotService {
     /// [`Self::submit_external`] + 组网选项（来源、临时权限策略、公告附加字段）。
     pub async fn submit_external_with(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,
@@ -217,7 +217,7 @@ impl BotService {
     /// promptId（界面据此把 Bot 对话里的公告对上卡片）与取消句柄。
     pub async fn ask(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         ask_id: &str,
         bot_id: &str,
         text: &str,
@@ -264,7 +264,7 @@ impl BotService {
     #[allow(clippy::too_many_arguments)]
     async fn submit_turn(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &BotRuntime,
         bot_id: &str,
         prompt_id: &str,
         text: &str,

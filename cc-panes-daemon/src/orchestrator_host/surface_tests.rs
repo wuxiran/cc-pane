@@ -37,6 +37,8 @@ use super::supervisor_tests::{
 use super::surface::{HostSeed, TermIdentity, TermSurface, TermTeardown, LOST_TERM_DRAIN};
 use super::*;
 
+#[path = "bot_tests.rs"]
+mod bot_tests;
 #[path = "bridge_proxy_tests.rs"]
 mod bridge_proxy_tests;
 #[path = "forwarding_tests.rs"]
@@ -109,6 +111,8 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         acp_runtime: tokio::runtime::Handle::current(),
         acp: Arc::default(),
         acp_enabled: false,
+        bots_enabled: false,
+        bots: Default::default(),
         control: daemon.orchestrator().clone(),
         daemon,
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),

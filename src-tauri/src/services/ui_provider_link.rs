@@ -47,6 +47,7 @@ pub(crate) const WORKFLOW_CHANGED_EVENT: &str =
 pub(crate) const FORWARDED_EVENTS: &[&str] = &[
     WORKFLOW_CHANGED_EVENT,
     LAUNCH_TASK_EVENT,
+    cc_panes_core::services::bot_service::BOTS_CHANGED_EVENT,
     "task-binding-changed",
     cc_panes_core::events::ORCHESTRATION_PIPE_EVENT,
     "history-updated",

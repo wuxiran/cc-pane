@@ -221,14 +221,6 @@ impl DesktopLateServices {
 
 // ---- src-tauri 服务对窄端口的实现（只转发，不改语义）----
 
-impl host_ports::BotNameLookup for crate::services::BotService {
-    fn bot_name(&self, bot_id: &str) -> Option<String> {
-        crate::services::BotService::get(self, bot_id)
-            .ok()
-            .map(|bot| bot.name)
-    }
-}
-
 impl host_ports::TurnClock for crate::services::NotifyPopupService {
     fn note_transition(&self, session_id: &str, from_continues_turn: bool, to_busy: bool) {
         crate::services::NotifyPopupService::note_transition(

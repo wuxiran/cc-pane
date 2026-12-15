@@ -96,6 +96,12 @@ impl BotMeshService {
             .bots
             .get(bot_id)
             .map_err(|_| AppError::coded("BOT_NOT_FOUND", format!("Bot not found: {bot_id}")))?;
+        if self.app.prepare_dsh.is_none() && bot.engine_id == "dsh" {
+            return Err(AppError::coded(
+                "DESKTOP_REQUIRED",
+                "This bot requires desktop DSH launch preparation",
+            ));
+        }
         let relay = sanitize_relay(request.relay.clone());
         // 链路最严：本跳来源 + 上游原始来源 + 上游策略（本机接力也算远程回合）。
         let cap = policy::resolve(
@@ -193,7 +199,9 @@ impl BotMeshService {
             from: request.from,
             chain,
         };
-        tauri::async_runtime::spawn(async move { this.run_inbound(job).await });
+        self.app
+            .runtime
+            .spawn(async move { this.run_inbound(job).await });
         Ok(DeliverAck {
             chat_id,
             prompt_id,
@@ -221,7 +229,7 @@ impl BotMeshService {
         // 先订阅再提交：审批事件一个不漏。接力用的 active trace 在回合真正被接纳时
         // （enforce 看到本条公告）才写入，排队期间不占位。
         let events = self.acp.subscribe_chat(&chat_id);
-        let enforcer = tauri::async_runtime::spawn(self.clone().enforce(
+        let enforcer = self.app.runtime.spawn(self.clone().enforce(
             events,
             EnforceJob {
                 chat_id: chat_id.clone(),

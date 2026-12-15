@@ -68,6 +68,7 @@ default = ["secret-service"]
 secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["json"] }
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
 # 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证
 # （src-tauri 的 dev-dependencies 已开同一 feature，锁文件不变）。
