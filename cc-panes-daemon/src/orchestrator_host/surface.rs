@@ -354,28 +354,31 @@ fn assemble(
     ));
     let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone())
         .following_desktop(&seed.terminal_service);
-    let late_services = LateServices {
-        // supervisor 在最终核对租约后启动本任期的工作流驱动器。
-        workflow: late(Some(workflow)),
-        // 只有派发路径用（S9）。
-        bot_names: Late::new(|| None),
-        acp_chat: Late::new(|| None),
-        transfer: late(Some(Arc::new(
-            cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
-        ))),
-        device_tokens: late(Some(Arc::new(
-            cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
-        ))),
-        github_cli: late(Some(github_cli)),
-        cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
-        // 桌面镜像代做（§8.4.4 D2，S8b-2）。
-        notify_popup: Late::new(|| None),
-        heavy_command_recorder: Late::new(|| None),
-        session_index: Late::new(|| None),
-        mcp_hub: late(Some(Arc::new(hub))),
-        workbench: late(Some(workbench)),
-        orchestration_lease: late(Some(lease)),
-    };
+    let late_services =
+        LateServices {
+            // supervisor 在最终核对租约后启动本任期的工作流驱动器。
+            workflow: late(Some(workflow)),
+            // 只有派发路径用（S9）。
+            bot_names: Late::new(|| None),
+            acp_chat: late(seed.acp_service().map(|service| {
+                service as Arc<dyn cc_panes_orchestrator::host_ports::AgentChatTitles>
+            })),
+            transfer: late(Some(Arc::new(
+                cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
+            ))),
+            device_tokens: late(Some(Arc::new(
+                cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
+            ))),
+            github_cli: late(Some(github_cli)),
+            cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
+            // 桌面镜像代做（§8.4.4 D2，S8b-2）。
+            notify_popup: Late::new(|| None),
+            heavy_command_recorder: Late::new(|| None),
+            session_index: Late::new(|| None),
+            mcp_hub: late(Some(Arc::new(hub))),
+            workbench: late(Some(workbench)),
+            orchestration_lease: late(Some(lease)),
+        };
 
     Ok(AppState {
         retry_gate: Arc::new(RetryGate::default()),

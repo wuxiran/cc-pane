@@ -25,6 +25,14 @@ pub trait AgentChatTitles: Send + Sync {
     fn chat_title<'a>(&'a self, chat_id: &'a str) -> PortFuture<'a, Option<String>>;
 }
 
+impl AgentChatTitles for cc_panes_core::services::AcpChatService {
+    fn chat_title<'a>(&'a self, chat_id: &'a str) -> PortFuture<'a, Option<String>> {
+        Box::pin(cc_panes_core::services::AcpChatService::chat_title(
+            self, chat_id,
+        ))
+    }
+}
+
 /// 通知卡片的「本轮耗时」时钟（桌面实现：`NotifyPopupService`）。状态机 listener 每次跃迁调用。
 pub trait TurnClock: Send + Sync {
     fn note_transition(&self, session_id: &str, from_continues_turn: bool, to_busy: bool);

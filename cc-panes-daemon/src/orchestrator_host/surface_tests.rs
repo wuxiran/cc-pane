@@ -537,6 +537,11 @@ async fn a_closed_gate_answers_tool_calls_with_handover() {
 /// 每个任期一份新的进程内状态（§8.4.1）；桥 token 与身份逐个交进去。
 #[test]
 fn each_term_gets_a_fresh_state() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
     let env = Env::new();
     let (seed, _) = test_seed(env.data_dir());
     assert!(
