@@ -1,4 +1,4 @@
-// Route B S13/S14. Build from this checkout and run only explicitly named tests.
+// Route B S13–S15. Build from this checkout and run only explicitly named tests.
 // Cargo's JSON artifacts are the sole source of executable paths.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -107,6 +107,17 @@ if (scope === "--paired-only") {
     ...(!wsl ? ["--test", "paired_offline"] : [])]);
   run("route_b_acceptance", ["isolated_daemon_process_respects_host_eligibility_and_handover"]);
   run("cc_panes_core", [
+    "background_is_opt_in_and_round_trips_without_creating_grants",
+    "explicit_background_changes_merge_under_the_disk_lock",
+    "web_cannot_grant_or_resurrect_background_access",
+    "daemon_acp_prepared_rejects_bypass_modes_before_ready",
+    "daemon_acp_prepared_effective_grant_does_not_override_privacy_or_malformed_settings",
+    "remote_approval_is_exact_idempotent_and_never_targets_the_next_gate",
+    "remote_approval_requires_fresh_sql_lease_even_if_enforcement_is_off",
+    "workflow_approver_does_not_reuse_cached_identity_after_replacement",
+    "revoked_owner_cannot_resume_or_modify_its_successor",
+    "disabled_discovery_does_not_touch_identity_or_announce_ownership",
+    "same_listener_keeps_registration_and_device_revocation_withdraws_it",
     "legacy_daemon_status_without_binary_identity_remains_readable",
     "late_rotation_does_not_change_a_new_or_retired_manifest",
     "open_follower_refuses_drvfs_before_touching_the_file",
@@ -132,6 +143,11 @@ if (scope === "--paired-only") {
     run("route_b_acceptance", ["isolated_headless_services_share_a_single_process_and_one_slot_table"]);
     run("paired_offline", ["paired_web_without_desktop"], { ignored: true, web: true });
     run("cc-panes-daemon", [
+      "persisted_digest_survives_process_exit",
+      "free_form_values_and_bodies_never_reach_disk_or_a_recovered_frame",
+      "restart_keeps_unwritten_approvals_and_drops_only_confirmed_delivery",
+      "background_term_can_lose_grants_but_cannot_exceed_startup_permissions",
+      "retired_shared_mcp_tools_follow_the_desktop_again",
       "approval_is_summarized_once_after_failed_write_then_primary_promotion",
       "full_queue_retries_only_after_room_and_preserves_new_arrivals",
       "unattended_permission_requires_the_live_queue_host_and_the_current_session_claim",
@@ -162,6 +178,8 @@ if (scope === "--paired-only") {
     ]);
     run("cc-panes-web", [
       "companion_repositories_check_the_window_inside_the_transaction",
+      "workflow_approvals_require_a_live_device_and_current_local_grant",
+      "web_settings_never_grant_or_disclose_background_permissions",
       "every_db_write_route_is_rejected_while_read_only",
       "kill_route_only_forwards_paired_ui_reasons_and_respects_lease_conflicts",
     ]);
@@ -173,6 +191,12 @@ if (scope === "--all" || scope === "--desktop-only") {
   if (scope === "--desktop-only") cargo(["test", "--no-run", "--lib", "-p", "cc-panes"]);
   run("cc_panes_lib", [
     "old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallback",
+    "missing_confirmation_or_ticket_never_authorizes_a_request",
+    "require_a_matching_success_and_distinguish_disabled_from_stale",
+    "only_the_default_profile_can_change_login_registration",
+    "login_files_are_idempotent_and_removed_without_the_executable",
+    "windows_run_is_idempotent_and_removes_only_a_managed_command",
+    "login_requires_explicit_auto_and_enabled_daemon",
     "auto_replaces_only_idle_unshared_non_host_daemon",
     "daemon_hints_are_read_from_the_status",
     "without_a_daemon_host_the_desktop_starts_at_once",
