@@ -131,7 +131,7 @@ fn launch(
             },
         );
     }
-    settings.update_settings(cfg).unwrap();
+    settings.replace_settings_verbatim(cfg).unwrap();
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_cc-panes-daemon"));
     command
@@ -656,7 +656,7 @@ async fn paired_web_without_desktop() {
     let allow = |enabled| {
         let mut settings = local.get_settings();
         settings.orchestrator.background.remote_approval = enabled;
-        local.update_settings(settings).unwrap();
+        local.replace_settings_verbatim(settings).unwrap();
     };
     allow(true);
     let pending = mac.json(LIST, None);

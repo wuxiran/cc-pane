@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
                 command: root.join("bin/codex").to_string_lossy().into_owned(),
             },
         );
-        settings.update_settings(config)?;
+        settings.replace_settings_verbatim(config)?;
         ProjectService::new(Arc::new(ProjectRepository::new(db)))
             .add_project(root.join("project").to_str().unwrap())
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;

@@ -67,7 +67,41 @@ fn login_executable() -> AppResult<String> {
     if text.chars().any(char::is_control) {
         return Err(AppError::from("Invalid character in login executable path"));
     }
+    #[cfg(target_os = "macos")]
+    check_macos_stable_location(text, on_read_only_mount)?;
     Ok(text.to_owned())
+}
+
+/// Gatekeeper runs a quarantined app opened from Downloads or a DMG from a
+/// randomized, read-only AppTranslocation mount that vanishes on logout (and
+/// a DMG mount goes away when ejected). A login item pointing there would
+/// silently stop working, so refuse to register until the app is moved.
+/// Writable volumes under /Volumes (permanently mounted external disks) are
+/// fine; disk images mount read-only.
+#[cfg(any(target_os = "macos", test))]
+fn check_macos_stable_location(exe: &str, read_only: impl Fn(&str) -> bool) -> AppResult<()> {
+    let translocated = exe.contains("/AppTranslocation/");
+    let disk_image = exe.starts_with("/Volumes/") && read_only(exe);
+    if translocated || disk_image {
+        return Err(AppError::coded(
+            "LOGIN_STARTUP_UNSTABLE_LOCATION",
+            "Login startup needs CC-Panes installed in a stable location. Move CC-Panes.app into /Applications, open it from there, then enable login startup again.",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `path` lives on a read-only mount. Unknown counts as writable so a
+/// failed probe never blocks registration on its own.
+#[cfg(target_os = "macos")]
+fn on_read_only_mount(path: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(path) else {
+        return false;
+    };
+    // SAFETY: `path` is NUL-terminated and `stat` is a valid out pointer.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0;
+    ok && stat.f_flag & libc::ST_RDONLY != 0
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -305,6 +339,34 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn read_only_probe_tells_the_sealed_system_volume_from_a_writable_dir() {
+        assert!(on_read_only_mount("/"));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!on_read_only_mount(dir.path().to_str().unwrap()));
+        assert!(!on_read_only_mount("/nonexistent/cc-panes"));
+    }
+
+    #[test]
+    fn macos_login_item_refuses_a_translocated_or_disk_image_executable() {
+        let translocated = "/private/var/folders/x1/abc/T/AppTranslocation/0A1B-2C3D/d/CC-Panes.app/Contents/MacOS/cc-panes";
+        let volume = "/Volumes/CC-Panes 0.13.10/CC-Panes.app/Contents/MacOS/cc-panes";
+        for (exe, read_only) in [(translocated, false), (volume, true)] {
+            let error = check_macos_stable_location(exe, |_| read_only).unwrap_err();
+            assert_eq!(error.code(), Some("LOGIN_STARTUP_UNSTABLE_LOCATION"));
+        }
+        // A writable external disk under /Volumes is a stable install location.
+        check_macos_stable_location(volume, |_| false).unwrap();
+        for stable in [
+            "/Applications/CC-Panes.app/Contents/MacOS/cc-panes",
+            "/Users/me/Applications/CC-Panes.app/Contents/MacOS/cc-panes",
+            "/Users/me/code/cc-pane/target/debug/cc-panes",
+        ] {
+            check_macos_stable_location(stable, |_| true).unwrap();
+        }
+    }
+
     #[test]
     fn only_the_default_profile_can_change_login_registration() {
         let root = tempfile::tempdir().unwrap();
@@ -427,6 +489,7 @@ mod tests {
         let source = include_str!("../../nsis/installer-hooks.nsh");
         let (before, uninstall) = source.split_once("!macro NSIS_HOOK_POSTUNINSTALL").unwrap();
         assert!(!before.contains("DeleteRegValue"));
+        assert!(!uninstall.contains("StrCmpS $0"));
         let run =
             r#"HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background""#;
         let lines: Vec<_> = uninstall.lines().map(str::trim).collect();
@@ -436,7 +499,8 @@ mod tests {
         assert!(lines[..index].contains(&"StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
         assert_eq!(lines[index + 1], "IfErrors ccpanes_login_checked");
         let literal = lines[index + 2]
-            .strip_prefix("StrCmpS $0 '")
+            // Case-insensitive: Windows paths compare without case.
+            .strip_prefix("StrCmp $0 '")
             .unwrap()
             .strip_suffix("' 0 ccpanes_login_checked")
             .unwrap();

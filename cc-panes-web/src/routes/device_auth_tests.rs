@@ -546,7 +546,7 @@ async fn workflow_approvals_require_a_live_device_and_current_local_grant() {
         );
     }
     settings.orchestrator.background.remote_approval = true;
-    desktop.update_settings(settings.clone()).unwrap();
+    desktop.replace_settings_verbatim(settings.clone()).unwrap();
     for post in [false, true] {
         assert_eq!(
             call(post, None).await.unwrap().status(),
@@ -563,7 +563,7 @@ async fn workflow_approvals_require_a_live_device_and_current_local_grant() {
         );
     }
     settings.orchestrator.background.remote_approval = false;
-    desktop.update_settings(settings).unwrap();
+    desktop.replace_settings_verbatim(settings).unwrap();
     assert_eq!(
         call(true, Some(&token)).await.unwrap().status(),
         StatusCode::FORBIDDEN
@@ -592,7 +592,10 @@ async fn web_settings_never_grant_or_disclose_background_permissions() {
         StatusCode::NO_CONTENT
     );
     assert!(!state.settings_service.remote_approval_enabled());
-    state.settings_service.update_settings(settings).unwrap();
+    state
+        .settings_service
+        .replace_settings_verbatim(settings)
+        .unwrap();
     assert!(state.settings_service.remote_approval_enabled());
     let response = app
         .oneshot(request("/api/settings", Some(&token), [127, 0, 0, 1]))
