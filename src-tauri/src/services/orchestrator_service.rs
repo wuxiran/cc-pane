@@ -237,6 +237,7 @@ pub struct OrchestratorService {
 /// 关停之后协调器不可能再起编排监听。
 #[derive(Default)]
 struct HostCoordinatorSlot {
+    registered: bool,
     handle: Option<host_coordinator::CoordinatorHandle>,
     shut_down: bool,
 }
@@ -320,6 +321,7 @@ impl OrchestratorService {
             handle.cancel();
             return false;
         }
+        slot.registered = true;
         slot.handle = Some(handle);
         true
     }
@@ -360,9 +362,19 @@ impl OrchestratorService {
     pub(crate) fn coordinated(&self) -> bool {
         self.host_coordinator
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .handle
-            .is_some()
+            .unwrap_or_else(|error| error.into_inner())
+            .registered
+    }
+
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.host_coordinator
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .shut_down
+    }
+
+    pub(crate) fn manifest_identity(&self) -> (u32, u64) {
+        (std::process::id(), self.started_at)
     }
 
     /// 获取服务器端口
@@ -431,9 +443,10 @@ impl OrchestratorService {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let next = generate_token();
-        let expected = self
-            .coordinated()
-            .then_some((std::process::id(), self.started_at));
+        if self.shutting_down() {
+            return Err(crate::utils::AppError::from("Orchestrator shutting down"));
+        }
+        let expected = Some(self.manifest_identity());
         let written =
             cc_panes_core::utils::orchestrator_manifest_lifecycle::rotate_token_for_owner(
                 data_dir, &next, expected,
@@ -443,7 +456,7 @@ impl OrchestratorService {
                     "failed to persist orchestrator token: {error:#}"
                 ))
             })?;
-        if expected.is_some() && !written {
+        if !written {
             return Err(crate::utils::AppError::from(
                 "Orchestrator changed during token rotation",
             ));

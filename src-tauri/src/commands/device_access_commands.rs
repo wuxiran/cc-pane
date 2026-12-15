@@ -223,6 +223,9 @@ pub async fn rotate_orchestrator_token(
     let terminal = terminal.inner().clone();
     let data_dir = app_paths.data_dir().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
+        if orchestrator.shutting_down() {
+            return Err(AppError::from("Orchestrator shutting down"));
+        }
         if orchestrator.coordinated() && orchestrator.port().is_none() {
             // A stale desktop must never update the manifest on behalf of a remote host.
             let client = backend
