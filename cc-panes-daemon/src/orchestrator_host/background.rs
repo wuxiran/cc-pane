@@ -153,10 +153,11 @@ impl Background {
         }
     }
 
-    pub(super) async fn stop(mut self, lost: bool) -> bool {
-        self.cancel();
-        if lost {
-            return false;
+    /// Stop autonomous writers before draining. Keep the synchronous listener
+    /// installed until the last admitted hook has finished.
+    pub(super) async fn stop_tasks(&mut self) -> bool {
+        for task in &self.tasks {
+            task.abort();
         }
         let wait = async {
             for task in self.tasks.drain(..) {

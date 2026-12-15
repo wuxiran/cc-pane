@@ -561,7 +561,7 @@ impl Supervisor {
                     .await,
             );
         }
-        let background = super::background::Background::start(&surface);
+        let mut background = super::background::Background::start(&surface);
         self.ctx.gate.open();
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
@@ -602,8 +602,8 @@ impl Supervisor {
         report.ending = ending.clone();
         self.ctx.gate.close();
         surface.cancel_commands();
-        let stopped = background.stop(ending == TermEnding::LeaseLost).await;
         if ending == TermEnding::LeaseLost {
+            drop(background);
             // 别人已是宿主：不排空，立刻停服务；释放只会落空（不是我们的了）。工具面的
             // runtime 连同还开着的连接（MCP 流、长轮询）在 `LOST_TERM_DRAIN` 内收掉（§8.4.3）。
             serving
@@ -614,7 +614,9 @@ impl Supervisor {
             // §3.3：停接新的 → 排空 → 关监听 → 退役 manifest → 释放。
             self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "draining");
             self.set_phase(HostPhase::Draining { epoch });
+            let stopped = background.stop_tasks().await;
             report.drained = self.ctx.gate.drain(timings.drain_deadline).await && stopped;
+            drop(background);
             if !report.drained {
                 warn!(
                     inflight = self.ctx.gate.inflight(),

@@ -789,3 +789,48 @@ async fn a_stuck_blocking_read_is_reported_at_the_deadline() {
     );
     drop(release);
 }
+
+#[tokio::test]
+async fn drain_keeps_hook_listener_until_inflight_work_finishes() {
+    let env = Env::new();
+    let (seed, _) = test_seed(env.data_dir());
+    let db = super::db::HostDb::open(&env.db_path).unwrap();
+    let gate = super::gate::InflightGate::new();
+    let surface = TermSurface::build(
+        &seed,
+        &db,
+        gate.clone(),
+        TermIdentity {
+            token: "t".into(),
+            bridge_token: "b".into(),
+            started_at: 1,
+        },
+    )
+    .unwrap();
+    let mut bg = super::background::Background::start(&surface);
+    let sm = surface.state().session_state_machine.clone();
+    gate.open();
+    let guard = gate.enter().unwrap();
+    gate.close();
+    assert!(bg.stop_tasks().await);
+    sm.on_event(
+        "during",
+        &cc_cli_adapters::CcPaneEvent::WaitingInput,
+        None,
+        &json!({}),
+    );
+    assert_eq!(seed.control.snapshot().pending_notifications.len(), 1);
+    drop(guard);
+    drop(bg);
+    sm.on_event(
+        "after",
+        &cc_cli_adapters::CcPaneEvent::WaitingInput,
+        None,
+        &json!({}),
+    );
+    assert_eq!(seed.control.snapshot().pending_notifications.len(), 1);
+    assert_eq!(
+        surface.shutdown(LOST_TERM_DRAIN, WAIT).await,
+        TermTeardown::Finished
+    );
+}
