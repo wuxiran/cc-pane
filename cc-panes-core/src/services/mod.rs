@@ -109,6 +109,7 @@ pub mod session_relocation;
 mod session_restore_service;
 pub mod session_state_machine;
 mod settings_service;
+pub mod shared_mcp_owner;
 mod shared_mcp_service;
 pub mod skill_library_service;
 pub mod skill_repo_fetcher;

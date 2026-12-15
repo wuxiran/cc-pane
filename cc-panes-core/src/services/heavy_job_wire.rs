@@ -30,3 +30,6 @@ pub struct ReleaseBody {
 pub struct HeartbeatBody {
     pub lease_id: String,
 }
+
+pub const OWNER_CAPABILITY: &str = "heavy_job_owner_v1";
+pub const PRIVATE_PATH: &str = "/api/internal/heavy-jobs";

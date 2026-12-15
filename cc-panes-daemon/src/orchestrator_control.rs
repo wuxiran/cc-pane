@@ -80,6 +80,8 @@ impl LaunchOutbox {
 }
 
 pub struct OrchestratorControl {
+    pub(crate) shared_mcp:
+        std::sync::OnceLock<std::sync::Arc<cc_panes_core::services::SharedMcpService>>,
     pub(crate) heavy: std::sync::OnceLock<crate::orchestrator_host::heavy::DaemonGate>,
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
@@ -102,6 +104,7 @@ impl OrchestratorControl {
     pub fn with_providers(providers: UiProviderRegistry) -> Self {
         Self {
             providers,
+            shared_mcp: Default::default(),
             heavy: Default::default(),
             outbox: LaunchOutbox::default(),
             notices: Default::default(),

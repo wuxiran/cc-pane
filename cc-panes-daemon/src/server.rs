@@ -214,7 +214,16 @@ impl DaemonConfig {
             desktop_client_count: self.desktop_client_count(),
             claims_supported: true,
             keep_awake: self.keep_awake_status(),
-            capabilities: vec![DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string()],
+            capabilities: {
+                let mut caps = vec![DAEMON_CAPABILITY_ORCHESTRATOR_HOST.to_string()];
+                if self.orchestrator().heavy.get().is_some() {
+                    caps.push(cc_panes_core::services::heavy_job_wire::OWNER_CAPABILITY.into());
+                }
+                if self.orchestrator().shared_mcp.get().is_some() {
+                    caps.push(cc_panes_core::services::shared_mcp_owner::CAPABILITY.into());
+                }
+                caps
+            },
             orchestrator: Some(self.inner.orchestrator.host_link().detail()),
         }
     }
@@ -744,8 +753,14 @@ pub struct ControlWsQuery {
 }
 
 pub fn router(config: DaemonConfig) -> Router {
-    Router::new()
-        .route("/api/health", get(health))
+    let mut app = Router::new();
+    if let Some(gate) = config.orchestrator().heavy.get() {
+        app = app.nest_service(
+            cc_panes_core::services::heavy_job_wire::PRIVATE_PATH,
+            gate.private_router(config.token()),
+        );
+    }
+    app.route("/api/health", get(health))
         .route("/api/daemon/status", get(status))
         .route("/api/daemon/shutdown", post(shutdown))
         .route(
@@ -818,6 +833,10 @@ pub fn router(config: DaemonConfig) -> Router {
         .route(
             "/api/orchestrator/handover",
             post(crate::orchestrator_host::routes::handover),
+        )
+        .route(
+            cc_panes_core::services::shared_mcp_owner::PATH,
+            post(crate::shared_mcp_owner::dispatch),
         )
         .route("/ws/control", get(ws_control))
         .route("/ws/{id}", get(ws_session))
@@ -2014,7 +2033,7 @@ async fn handle_control_ws(
                                 }
                             }
                             Ok(ControlInboundMessage::SharedMcpUrls { servers }) => {
-                                if is_desktop {
+                                if is_desktop && config.orchestrator().shared_mcp.get().is_none() {
                                     let urls = servers
                                         .into_iter()
                                         .map(|entry| (entry.name, entry.url))
@@ -4224,3 +4243,7 @@ mod orchestrator_control_ws_tests;
 #[cfg(test)]
 #[path = "orchestrator_host_ws_tests.rs"]
 mod orchestrator_host_ws_tests;
+
+#[cfg(test)]
+#[path = "shared_mcp_owner_tests.rs"]
+mod shared_mcp_owner_tests;

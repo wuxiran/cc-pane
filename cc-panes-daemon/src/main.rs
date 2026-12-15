@@ -9,6 +9,7 @@ mod self_check;
 mod server;
 mod session_output_store;
 mod session_reaper;
+mod shared_mcp_owner;
 mod ui_provider;
 mod ws_emitter;
 
@@ -293,6 +294,31 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         cwd_str.clone(),
     );
     let shutdown_rx = config.shutdown_signal();
+    let host_launch = orchestrator_host::HostLaunch::from_args(
+        &args.orchestrator,
+        std::env::var(orchestrator_host::DAEMON_ORCHESTRATOR_ENV)
+            .ok()
+            .as_deref(),
+        running_under_wsl(),
+    );
+    let shared_owner = if host_launch.static_ineligibility().is_none()
+        && !settings_service
+            .get_settings()
+            .orchestrator
+            .desktop_is_host()
+        && std::env::var("CC_PANES_DAEMON_SHARED_MCP").as_deref() == Ok("1")
+    {
+        let service = host_seed.shared_mcp.clone();
+        match shared_mcp_owner::enable(&config, service.clone()) {
+            Ok(()) => Some(service),
+            Err(error) => {
+                tracing::warn!(%error,"shared MCP ownership unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     if let Some(runtime_dir) = args.runtime_dir {
         let manifest = write_manifest(&runtime_dir, &config)?;
@@ -307,13 +333,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     // 编排宿主（route B S8a）：默认 `desktop` 下桌面不传 `--orchestrator-host`，这里只记
     // 「disabled」，不打开 data.db、不碰租约和端口。
     let orchestrator_host = orchestrator_host::start(
-        orchestrator_host::HostLaunch::from_args(
-            &args.orchestrator,
-            std::env::var(orchestrator_host::DAEMON_ORCHESTRATOR_ENV)
-                .ok()
-                .as_deref(),
-            running_under_wsl(),
-        ),
+        host_launch,
         app_paths.data_dir().to_path_buf(),
         app_paths.database_path(),
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
@@ -367,6 +387,10 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         )
         .await;
     }
+    if let Some(owner) = shared_owner {
+        owner.stop_health_check();
+        owner.stop_all();
+    }
     serve_result?;
     Ok(())
 }
@@ -374,6 +398,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
 /// 编排宿主任期要用、在 `create_terminal_backend` 里顺手构造好的进程级对象（docs/123 §8.4.1
 /// `HostSeed`）。
 struct HostSeedParts {
+    shared_mcp: Arc<SharedMcpService>,
     provider_service: Arc<ProviderService>,
     launch_profile_service: Arc<LaunchProfileService>,
     external_skill_registry: Arc<ExternalSkillRegistry>,
@@ -414,13 +439,14 @@ fn create_terminal_backend(
         app_paths.launch_profiles_path(),
         external_skill_registry.clone(),
     ));
+    let shared_mcp_service = Arc::new(SharedMcpService::new(&app_paths));
     let host_seed = HostSeedParts {
+        shared_mcp: shared_mcp_service.clone(),
         provider_service: provider_service.clone(),
         launch_profile_service: launch_profile_service.clone(),
         external_skill_registry,
     };
     let workspace_service = Arc::new(WorkspaceService::new(app_paths.workspaces_dir()));
-    let shared_mcp_service = Arc::new(SharedMcpService::new(&app_paths));
     let project_cli_hooks_service = Arc::new(ProjectCliHooksService::new(cli_registry.clone()));
     let ssh_credential_service = Arc::new(SshCredentialService::new());
 

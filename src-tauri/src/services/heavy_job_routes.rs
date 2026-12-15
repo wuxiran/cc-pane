@@ -1,4 +1,5 @@
 //! Both hosts serve the same HTTP protocol. Desktop reaping uses the long-lived app runtime.
+pub use super::heavy_job_relay::desktop_router;
 pub use cc_panes_core::services::{
     heavy_job_environment::AppHeavyJobEnvironment, heavy_job_runtime::DisabledHeavyJobEnvironment,
 };
@@ -315,14 +316,5 @@ mod tests {
         *env.config.lock() = enabled(1);
         let (_, json) = post(&app, "/acquire", Some(TOKEN), acquire("a", false)).await;
         assert_eq!(json["outcome"], "granted");
-    }
-    #[test]
-    fn overlapping_lease_effects_restore_only_after_last_release() {
-        let escalations = GateEscalations::default();
-        escalations.begin("s", "old");
-        escalations.begin("s", "new");
-        assert!(!escalations.finish("s", "old"));
-        assert!(escalations.finish("s", "new"));
-        assert!(escalations.active.lock().is_empty());
     }
 }

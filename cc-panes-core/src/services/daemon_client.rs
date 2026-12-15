@@ -356,6 +356,16 @@ impl TerminalDaemonClient {
         self.get_json("/api/daemon/status", true)
     }
 
+    pub fn shared_mcp_operation(
+        &self,
+        request: super::shared_mcp_owner::Operation,
+    ) -> AppResult<super::shared_mcp_owner::Reply> {
+        let body =
+            serde_json::to_string(&request).map_err(|error| AppError::from(error.to_string()))?;
+        let response = self.request("POST", super::shared_mcp_owner::PATH, true, Some(&body))?;
+        parse_json_response(&response)
+    }
+
     pub fn rotate_host_token(&self, epoch: i64) -> AppResult<()> {
         self.post_empty(
             "/api/orchestrator/rotate-token",

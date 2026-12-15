@@ -42,7 +42,7 @@ impl HeavyJobGateState {
     ) {
         self.runtime.spawn_reaper(spawn);
     }
-    fn authorized(&self, headers: &HeaderMap) -> bool {
+    pub fn authorized(&self, headers: &HeaderMap) -> bool {
         headers
             .get("authorization")
             .and_then(|value| value.to_str().ok())

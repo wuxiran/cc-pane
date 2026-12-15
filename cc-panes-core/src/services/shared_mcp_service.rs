@@ -3,6 +3,7 @@
 //! 将无状态 MCP server 从 stdio 模式桥接为 HTTP 共享端点，
 //! 由 CC-Panes 统一管理子进程的启动/停止/健康检查。
 
+use super::shared_mcp_owner::{Operation, Ownership, Remote};
 use crate::models::shared_mcp::{
     BridgeMode, SharedMcpConfig, SharedMcpRemote, SharedMcpServerConfig, SharedMcpServerInfo,
     SharedMcpServerStatus,
@@ -34,6 +35,7 @@ type RunningChangedHook = Box<dyn Fn(HashMap<String, String>) + Send + Sync>;
 
 /// 共享 MCP Server 管理服务
 pub struct SharedMcpService {
+    owner: Ownership,
     /// 配置文件路径
     config_path: PathBuf,
     /// 持久化配置
@@ -199,11 +201,39 @@ struct LoadedConfig {
 }
 
 impl SharedMcpService {
+    pub fn claim_processes(&self) -> Result<(), String> {
+        if self.disk_follower.is_some() {
+            return Err("read-only MCP follower".into());
+        }
+        self.owner.claim(&self.config_path)
+    }
+
+    pub fn owns_processes(&self) -> bool {
+        self.owner.is_local()
+    }
+
+    /// After a daemon replacement only a process holding the OS lock can
+    /// switch back to local writes. An old connection error never starts children.
+    pub fn take_local_ownership(&self) -> Result<(), String> {
+        if self.disk_follower.is_some() {
+            return Err("read-only MCP follower".into());
+        }
+        let _serial = self.owner.serial.lock();
+        self.owner.acquire_local(&self.config_path)?;
+        self.load_config();
+        Ok(())
+    }
+
+    pub fn use_daemon(&self, remote: Remote) -> Result<(), String> {
+        self.owner.follow(remote)
+    }
+
     pub fn new(app_paths: &AppPaths) -> Self {
         let config_path = app_paths.data_dir().join("shared-mcp.json");
         let loaded = Self::load_config_from_path(&config_path);
 
         Self {
+            owner: Ownership::default(),
             config_path,
             config: Mutex::new(loaded.config.unwrap_or_default()),
             save_blocked: Mutex::new(loaded.save_blocked),
@@ -225,6 +255,7 @@ impl SharedMcpService {
         let initial = Self::read_config_without_side_effects(&config_path);
         let disk_follower = Some(DiskFollower::new(config_path.clone(), interval));
         Self {
+            owner: Ownership::default(),
             config_path,
             config: Mutex::new(initial.unwrap_or_default()),
             save_blocked: Mutex::new(Some(
@@ -352,6 +383,10 @@ impl SharedMcpService {
 
     /// 保存配置到磁盘。最近一次加载没能保住原文件时拒绝（见 `save_blocked`）。
     pub fn save_config(&self) -> Result<(), String> {
+        if self.owner.remote().is_some() {
+            return Err("shared MCP config is managed by the daemon".into());
+        }
+
         if let Some(reason) = self
             .save_blocked
             .lock()
@@ -379,6 +414,16 @@ impl SharedMcpService {
 
     /// 添加或更新一个 server 配置
     pub fn upsert_server(&self, name: &str, server: SharedMcpServerConfig) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Upsert {
+                name: name.into(),
+                config: server,
+            })
+            .map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         let involves_remote = {
             let mut config = self
                 .config
@@ -406,6 +451,19 @@ impl SharedMcpService {
         args: Vec<String>,
         env: std::collections::HashMap<String, String>,
     ) -> Result<u16, String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Import {
+                name: name.into(),
+                command,
+                args,
+                env,
+            })?
+            .port
+            .ok_or_else(|| "daemon returned no port".into());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         let port = {
             let mut config = self
                 .config
@@ -446,6 +504,12 @@ impl SharedMcpService {
 
     /// 删除一个 server 配置（先停止运行中的进程）
     pub fn remove_server(&self, name: &str) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Remove { name: name.into() }).map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         self.stop_server(name);
         let removed = {
             let mut config = self
@@ -464,6 +528,12 @@ impl SharedMcpService {
 
     /// 获取当前配置
     pub fn get_config(&self) -> SharedMcpConfig {
+        if self.owner.remote().is_some() {
+            if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
+                return config;
+            }
+        }
+
         if let Some(follower) = &self.disk_follower {
             if follower.changed_since_last_look() {
                 if let Some(config) = Self::read_config_without_side_effects(&self.config_path) {
@@ -501,6 +571,18 @@ impl SharedMcpService {
         health_check_interval_secs: u64,
         max_restarts: u32,
     ) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Settings {
+                start: port_range_start,
+                end: port_range_end,
+                interval: health_check_interval_secs,
+                restarts: max_restarts,
+            })
+            .map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         {
             let mut config = self
                 .config
@@ -518,6 +600,14 @@ impl SharedMcpService {
 
     /// 启动所有已启用共享的 server
     pub fn start_all(&self) {
+        if self.owner.remote().is_some() {
+            return;
+        }
+        if let Err(error) = self.claim_processes() {
+            warn!(%error,"shared MCP startup skipped");
+            return;
+        }
+
         let config = self.get_config();
         let names: Vec<String> = config
             .servers
@@ -536,6 +626,11 @@ impl SharedMcpService {
 
     /// 停止所有运行中的 server
     pub fn stop_all(&self) {
+        if self.owner.remote().is_some() {
+            return;
+        }
+        let _serial = self.owner.serial.lock();
+
         let names: Vec<String> = self
             .running
             .lock()
@@ -550,6 +645,12 @@ impl SharedMcpService {
 
     /// 启动单个 server
     pub fn start_server(&self, name: &str) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Start { name: name.into() }).map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         // 已在跑就拒绝；但健康检查标成 Failed / 进程已退出的残留 runtime 要回收，
         // 否则用户手点「启动」永远得到 "already running"。
         if let Ok(mut running) = self.running.lock() {
@@ -605,6 +706,17 @@ impl SharedMcpService {
 
     /// 停止单个 server
     pub fn stop_server(&self, name: &str) {
+        if let Err(error) = self.try_stop_server(name) {
+            warn!(%error,"shared MCP stop failed");
+        }
+    }
+
+    pub fn try_stop_server(&self, name: &str) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Stop { name: name.into() }).map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
         let mut stopped = false;
         if let Ok(mut running) = self.running.lock() {
             if let Some(mut runtime) = running.remove(name) {
@@ -618,16 +730,28 @@ impl SharedMcpService {
         if stopped {
             self.notify_running_changed();
         }
+        Ok(())
     }
 
     /// 重启单个 server
     pub fn restart_server(&self, name: &str) -> Result<(), String> {
+        if let Some(remote) = self.owner.remote() {
+            return remote(Operation::Restart { name: name.into() }).map(|_| ());
+        }
+        let _serial = self.owner.serial.lock();
+        self.claim_processes()?;
+
         self.stop_server(name);
         self.start_server(name)
     }
 
     /// 获取所有 server 的运行时信息
     pub fn get_all_status(&self) -> Vec<SharedMcpServerInfo> {
+        let owner = self
+            .owner
+            .remote()
+            .map(|remote| remote(Operation::Status))
+            .transpose();
         let config = self.get_config();
         let running = self.running.lock().ok();
 
@@ -650,11 +774,28 @@ impl SharedMcpService {
                     };
                 }
 
-                let (status, pid, restart_count) = running
+                let (status, pid, restart_count) = if let Err(error) = &owner {
+                    (
+                        SharedMcpServerStatus::Failed {
+                            message: error.clone(),
+                        },
+                        None,
+                        0,
+                    )
+                } else if let Some(meta) = owner
                     .as_ref()
-                    .and_then(|r| r.get(name))
-                    .map(|rt| (rt.status.clone(), Some(rt.child.id()), rt.restart_count))
-                    .unwrap_or((SharedMcpServerStatus::Stopped, None, 0));
+                    .ok()
+                    .and_then(|r| r.as_ref())
+                    .and_then(|r| r.servers.get(name))
+                {
+                    (meta.status.clone(), meta.pid, meta.restarts)
+                } else {
+                    running
+                        .as_ref()
+                        .and_then(|r| r.get(name))
+                        .map(|rt| (rt.status.clone(), Some(rt.child.id()), rt.restart_count))
+                        .unwrap_or((SharedMcpServerStatus::Stopped, None, 0))
+                };
 
                 let url = if status == SharedMcpServerStatus::Running {
                     Some(format!("http://127.0.0.1:{}/mcp", server_config.port))
@@ -677,6 +818,17 @@ impl SharedMcpService {
     /// 获取所有运行中 server 的 URL 映射（name → url）
     /// 用于注入到 CliAdapterContext
     pub fn get_running_servers_urls(&self) -> HashMap<String, String> {
+        if self.owner.remote().is_some() {
+            return self
+                .get_all_status()
+                .into_iter()
+                .filter(|server| {
+                    server.status == SharedMcpServerStatus::Running && server.config.shared
+                })
+                .filter_map(|server| server.url.map(|url| (server.name, url)))
+                .collect();
+        }
+
         let config = self.get_config();
         let running = self.running.lock().ok();
 
@@ -712,6 +864,10 @@ impl SharedMcpService {
 
     /// 启动后台健康检查线程
     pub fn start_health_check(self: &Arc<Self>) {
+        if self.owner.remote().is_some() || self.claim_processes().is_err() {
+            return;
+        }
+
         if self.health_check_running.load(Ordering::SeqCst) {
             return;
         }
@@ -775,6 +931,10 @@ impl SharedMcpService {
 
     /// 执行一次健康检查
     fn run_health_check(&self) {
+        let _serial = self.owner.serial.lock();
+        if self.health_check_stop.load(Ordering::Acquire) {
+            return;
+        }
         let config = self.get_config();
         let max_restarts = config.max_restarts;
 

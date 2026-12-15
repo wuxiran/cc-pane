@@ -395,7 +395,9 @@ impl McpToolHandler {
             .get_all_status()
             .iter()
             .any(|info| info.name == params.name && info.status == SharedMcpServerStatus::Running);
-        self.state.shared_mcp_service.stop_server(&params.name);
+        if let Err(error) = self.state.shared_mcp_service.try_stop_server(&params.name) {
+            return format!("错误: {error}");
+        }
         serde_json::json!({ "name": params.name, "stopped": was_running }).to_string()
     }
 

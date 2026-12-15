@@ -18,6 +18,7 @@ pub mod channel_purity;
 pub mod feishu_cli;
 pub mod heavy_command_recorder;
 pub mod heavy_command_sampler;
+mod heavy_job_relay;
 pub mod heavy_job_routes;
 pub mod im_bridge;
 pub mod keep_awake_runtime;
@@ -120,3 +121,5 @@ pub use turn_notify_registry::{TurnMark, TurnNotifyRegistry};
 pub use web_access_lifecycle::{
     local_url as web_access_local_url, resolve_web_binary, WebAccessLifecycle, WebAccessStatus,
 };
+
+pub(crate) mod shared_mcp_ownership;

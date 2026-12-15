@@ -352,4 +352,13 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn overlapping_lease_effects_restore_only_after_last_release() {
+        let escalations = GateEscalations::default();
+        escalations.begin("s", "old");
+        escalations.begin("s", "new");
+        assert!(!escalations.finish("s", "old"));
+        assert!(escalations.finish("s", "new"));
+        assert!(escalations.active.lock().is_empty());
+    }
 }

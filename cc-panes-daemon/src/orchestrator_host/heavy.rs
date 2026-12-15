@@ -22,7 +22,14 @@ pub(crate) struct DaemonGate {
 }
 
 impl DaemonGate {
-    fn new(seed: &HostSeed) -> Self {
+    pub(crate) fn private_router(&self, token: &str) -> Router {
+        router(Arc::new(HeavyJobGateState::for_runtime(
+            token.into(),
+            self.runtime.clone(),
+        )))
+    }
+
+    pub(super) fn new(seed: &HostSeed) -> Self {
         let database = Arc::new(RwLock::new(Weak::<Database>::new()));
         let current = database.clone();
         let backend = seed.terminal_backend.clone();
@@ -95,6 +102,21 @@ mod tests {
         drop(one);
         drop(db);
         let db = HostDb::open(&env.db_path).unwrap();
+        let private = seed.control.heavy.get().unwrap().private_router("private");
+        assert_eq!(
+            post(&private, "/heartbeat", "one", lease.clone()).await.0,
+            401
+        );
+        assert_eq!(
+            post(&private, "/heartbeat", "private", lease.clone())
+                .await
+                .1["alive"],
+            true
+        );
+        assert_eq!(
+            post(&private, "/acquire", "private", req("b")).await.1["outcome"],
+            "queued"
+        );
         let two = routes(&seed, &db, "two".into());
         assert_eq!(post(&two, "/heartbeat", "one", lease.clone()).await.0, 401);
         assert_eq!(

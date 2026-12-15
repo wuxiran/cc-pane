@@ -874,7 +874,13 @@ pub(super) fn desktop_bridge_routes(
     heavy_jobs: Arc<crate::services::HeavyJobGateState>,
 ) -> BridgeSubRouters {
     BridgeSubRouters {
-        heavy_jobs: crate::services::heavy_job_routes::router(heavy_jobs),
+        heavy_jobs: crate::services::heavy_job_routes::desktop_router(
+            heavy_jobs,
+            app_handle
+                .state::<Arc<crate::services::TerminalBackendState>>()
+                .inner()
+                .clone(),
+        ),
         acp: crate::services::acp_bridge_routes::router(
             crate::services::acp_bridge_routes::AcpBridgeState::new(
                 bridge_creds.clone(),

@@ -145,7 +145,7 @@ impl TermSurface {
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
-                if std::env::var("CC_PANES_DAEMON_HEAVY_JOBS").as_deref() == Ok("1") {
+                if seed.control.heavy.get().is_some() {
                     bridge.heavy_jobs = super::heavy::routes(seed, db, state.token.clone());
                 }
                 let router = build_router(state.clone(), bridge);
@@ -330,12 +330,19 @@ fn assemble(
         workflow.clone(),
     );
 
-    let shared_mcp_service = Arc::new(SharedMcpService::new_following_disk(
-        &app_paths,
-        DISK_FOLLOW_INTERVAL,
-    ));
-    let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone())
-        .following_desktop(&seed.terminal_service);
+    let owns_shared_mcp = seed.control.shared_mcp.get().is_some();
+    let shared_mcp_service = seed.control.shared_mcp.get().cloned().unwrap_or_else(|| {
+        Arc::new(SharedMcpService::new_following_disk(
+            &app_paths,
+            DISK_FOLLOW_INTERVAL,
+        ))
+    });
+    let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone());
+    let hub = if owns_shared_mcp {
+        hub
+    } else {
+        hub.following_desktop(&seed.terminal_service)
+    };
     let late_services = LateServices {
         // supervisor 在最终核对租约后启动本任期的工作流驱动器。
         workflow: late(Some(workflow)),
@@ -421,7 +428,10 @@ fn assemble(
         // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
         // 桌面的快路径，每次调用都过策略表和在途闸门。
         host_surface: HostSurface::new(
-            Arc::new(DaemonSurfacePolicy { memory_degraded }),
+            Arc::new(DaemonSurfacePolicy {
+                memory_degraded,
+                owns_shared_mcp,
+            }),
             Arc::new(GateAdmission::new(gate)),
         ),
         ui_tools: Arc::new(super::forwarding::ForwardingDesktopTools(
