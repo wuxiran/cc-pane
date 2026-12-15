@@ -64,10 +64,10 @@ impl Link {
         };
         if matches!(
             operation,
-            Operation::Start | Operation::Restart | Operation::Attach
+            Operation::Start {} | Operation::Restart {} | Operation::Attach {}
         ) {
             // Query current eligibility before releasing an existing local child.
-            if !client.web_companion(Operation::Status)?.managed {
+            if !client.web_companion(Operation::Status {})?.managed {
                 self.remote = None;
                 return Ok(None);
             }
@@ -86,7 +86,7 @@ impl WebAccessLifecycle {
 
     pub fn status(&self, settings: &WebAccessSettings) -> AppResult<WebAccessStatus> {
         let mut link = self.lock();
-        if let Some(reply) = link.remote(&self.local, Operation::Status)? {
+        if let Some(reply) = link.remote(&self.local, Operation::Status {})? {
             if reply.status.running || self.local.control_endpoint().is_none() {
                 return Ok(reply.status);
             }
@@ -97,7 +97,7 @@ impl WebAccessLifecycle {
     pub fn control_endpoint(&self) -> Option<(u16, String)> {
         self.local.control_endpoint().or_else(|| {
             self.lock()
-                .remote(&self.local, Operation::Control)
+                .remote(&self.local, Operation::Control {})
                 .ok()??
                 .control
         })
@@ -110,7 +110,7 @@ impl WebAccessLifecycle {
         settings: &WebAccessSettings,
         expected: bool,
     ) -> AppResult<WebAccessStatus> {
-        self.activate(paths, resources, settings, expected, Operation::Start)
+        self.activate(paths, resources, settings, expected, Operation::Start {})
     }
 
     pub fn attach(
@@ -120,7 +120,7 @@ impl WebAccessLifecycle {
         settings: &WebAccessSettings,
         expected: bool,
     ) -> AppResult<WebAccessStatus> {
-        self.activate(paths, resources, settings, expected, Operation::Attach)
+        self.activate(paths, resources, settings, expected, Operation::Attach {})
     }
 
     pub fn restart(
@@ -130,7 +130,7 @@ impl WebAccessLifecycle {
         settings: &WebAccessSettings,
         expected: bool,
     ) -> AppResult<WebAccessStatus> {
-        self.activate(paths, resources, settings, expected, Operation::Restart)
+        self.activate(paths, resources, settings, expected, Operation::Restart {})
     }
 
     fn activate(
@@ -149,7 +149,7 @@ impl WebAccessLifecycle {
         let operation = if settings.enabled {
             op
         } else {
-            Operation::Stop
+            Operation::Stop {}
         };
         if !settings.enabled {
             self.local.stop();
@@ -159,7 +159,7 @@ impl WebAccessLifecycle {
             return Ok(reply.status);
         }
         link.stopped = false;
-        if op == Operation::Restart {
+        if matches!(op, Operation::Restart {}) {
             self.local.restart(paths, resources, settings, expected)
         } else {
             self.local.start(paths, resources, settings, expected)
@@ -170,7 +170,7 @@ impl WebAccessLifecycle {
         let mut link = self.lock();
         self.local.stop();
         link.stopped = true;
-        if let Some(reply) = link.remote(&self.local, Operation::Stop)? {
+        if let Some(reply) = link.remote(&self.local, Operation::Stop {})? {
             return Ok(reply.status);
         }
         Ok(self.local.status(settings))

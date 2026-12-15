@@ -130,12 +130,12 @@ impl Owner {
             state.retry_at = None;
         } else {
             match op {
-                Some(Operation::Stop) => state.manual = Some(false),
-                Some(Operation::Attach) if state.manual != Some(false) => {
+                Some(Operation::Stop {}) => state.manual = Some(false),
+                Some(Operation::Attach {}) if state.manual != Some(false) => {
                     state.manual = Some(true);
                     state.retry_at = None;
                 }
-                Some(Operation::Start | Operation::Restart) => {
+                Some(Operation::Start {} | Operation::Restart {}) => {
                     state.manual = Some(true);
                     state.retry_at = None;
                 }
@@ -143,7 +143,7 @@ impl Owner {
             }
         }
         let wanted = web.enabled && state.manual.unwrap_or(explicit);
-        if !wanted || changed || op == Some(Operation::Restart) {
+        if !wanted || changed || op == Some(Operation::Restart {}) {
             self.child.stop();
             state.active = None;
             state.retry_at = None;
@@ -152,7 +152,7 @@ impl Owner {
             && (op.is_none()
                 || matches!(
                     op,
-                    Some(Operation::Start | Operation::Restart | Operation::Attach)
+                    Some(Operation::Start {} | Operation::Restart {} | Operation::Attach {})
                 ))
             && !self.child.status(&web).running
             && state
@@ -175,7 +175,7 @@ impl Owner {
         Ok(Reply {
             managed: true,
             status: self.child.status(&web),
-            control: if op == Some(Operation::Control) {
+            control: if op == Some(Operation::Control {}) {
                 self.child.control_endpoint()
             } else {
                 None

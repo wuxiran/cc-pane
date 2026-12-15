@@ -54,15 +54,17 @@ pub struct WebAccessStatus {
 pub const CAPABILITY: &str = "web_companion_v1";
 pub const PATH: &str = "/api/daemon/web-companion";
 
+// Struct variants make deny_unknown_fields effective even when the body
+// should have no parameters. Serde's unit variants otherwise skip extra fields.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
-    Status,
-    Control,
-    Attach,
-    Start,
-    Restart,
-    Stop,
+    Status {},
+    Control {},
+    Attach {},
+    Start {},
+    Restart {},
+    Stop {},
 }
 
 #[derive(Serialize, Deserialize)]

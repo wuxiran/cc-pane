@@ -66,13 +66,13 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
         ..Default::default()
     };
     assert!(link
-        .remote(&WebChild::default(), Operation::Attach)
+        .remote(&WebChild::default(), Operation::Attach {})
         .unwrap()
         .is_none());
     peer.join().unwrap();
     link.remote = Some(addr.to_string());
     assert!(link
-        .remote(&WebChild::default(), Operation::Attach)
+        .remote(&WebChild::default(), Operation::Attach {})
         .is_err());
 }
 
@@ -184,7 +184,7 @@ fn real_companion_outlives_desktop_and_obeys_explicit_stop_and_settings() {
         assert!(status.capabilities.iter().any(|s| s == CAPABILITY));
         Some(client)
     });
-    let status = || client.web_companion(Operation::Status).unwrap().status;
+    let status = || client.web_companion(Operation::Status {}).unwrap().status;
     let initial = wait("background companion", || {
         let state = status();
         (state.running && endpoint_is_up(web_port)).then_some(state)
