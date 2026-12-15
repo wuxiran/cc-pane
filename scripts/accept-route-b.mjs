@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const wsl = process.platform === "linux" && /microsoft|wsl/i.test(release());
 const [scope = wsl ? "--daemon-only" : "--all", ...extra] = process.argv.slice(2);
-assert(["--all", "--daemon-only", "--desktop-only"].includes(scope) && !extra.length,
-  "Usage: node scripts/accept-route-b.mjs [--all|--daemon-only|--desktop-only]");
+assert(["--all", "--daemon-only", "--desktop-only", "--paired-only"].includes(scope) && !extra.length,
+  "Usage: node scripts/accept-route-b.mjs [--all|--daemon-only|--desktop-only|--paired-only]");
 assert(!wsl || scope === "--daemon-only", "Under WSL only run the non-host acceptance checks");
 const tests = new Map();
 const products = new Map();
@@ -92,7 +92,11 @@ function run(target, names, { ignored = false, web = false } = {}) {
 }
 
 console.log("S13 platform", process.platform, process.arch, release(), scope);
-if (scope !== "--desktop-only") {
+if (scope === "--paired-only") {
+  cargo(["build", "-p", "cc-panes-web", "-p", "cc-panes-daemon"]);
+  cargo(["test", "--no-run", "-p", "cc-panes-daemon", "--test", "paired_offline"]);
+  run("paired_offline", ["paired_web_without_desktop"], { ignored: true, web: true });
+} else if (scope !== "--desktop-only") {
   const desktop = scope === "--all" ? ["-p", "cc-panes"] : [];
   if (!wsl) cargo(["build", "-p", "cc-panes-daemon", "-p", "cc-panes-web", ...desktop,
     "--bin", "cc-panes-daemon", "--bin", "cc-panes-web"]);
@@ -144,7 +148,7 @@ if (scope !== "--desktop-only") {
       { ignored: true, web: true });
   }
 }
-if (scope !== "--daemon-only") {
+if (scope === "--all" || scope === "--desktop-only") {
   if (scope === "--desktop-only") cargo(["test", "--no-run", "--lib", "-p", "cc-panes"]);
   run("cc_panes_lib", [
     "daemon_hints_are_read_from_the_status",
