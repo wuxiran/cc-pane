@@ -55,6 +55,7 @@ export interface SettingsSearchEntry {
   titleKey: string;
   descriptionKey?: string;
   keywordsKey?: string;
+  desktopOnly?: boolean;
   targetSectionId: string;
 }
 
@@ -345,6 +346,8 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     { id: "clients", titleKey: "deviceAccess.clientsTitle", descriptionKey: "deviceAccess.clientsDescription", keywordsKey: "searchKeywords.deviceClients", targetSectionId: "web-access-clients" },
     { id: "mcp", titleKey: "deviceAccess.mcpTitle", descriptionKey: "sharedMcp.selfHint", keywordsKey: "searchKeywords.deviceMcp", targetSectionId: "web-access-mcp" },
     { id: "orchestrator", titleKey: "webAccessSection.orchestrator.title", descriptionKey: "webAccessSection.orchestrator.description", keywordsKey: "searchKeywords.orchestrator", targetSectionId: "web-access-orchestrator" },
+    { id: "background", titleKey: "backgroundCapabilities.services.title", descriptionKey: "backgroundCapabilities.services.description", keywordsKey: "searchKeywords.backgroundServices", targetSectionId: "web-access-background", desktopOnly: true },
+    { id: "background-controls", titleKey: "backgroundCapabilities.controls.title", descriptionKey: "backgroundCapabilities.controls.description", keywordsKey: "searchKeywords.backgroundControls", targetSectionId: "web-access-background-controls", desktopOnly: true },
     { id: "service", titleKey: "webAccessGroups.service", descriptionKey: "webAccessSection.restartHint", keywordsKey: "searchKeywords.webService", targetSectionId: "web-access-service" },
   ] },
   { id: "browser", icon: Compass, titleKey: "browserImport.title", descriptionKey: "browserImport.description", page: "system", availability: "tauri", searchEntries: [
@@ -444,7 +447,12 @@ export function isSettingsPaneAvailable(
 export function getVisibleSettingsPanes(
   environment: SettingsEnvironment,
 ): SettingsPaneDefinition[] {
-  return SETTINGS_PANES.filter((pane) => isSettingsPaneAvailable(pane, environment));
+  const panes = SETTINGS_PANES.filter((pane) => isSettingsPaneAvailable(pane, environment));
+  if (environment.isTauri) return panes;
+  return panes.map((pane) => ({
+    ...pane,
+    searchEntries: pane.searchEntries.filter((entry) => !entry.desktopOnly),
+  }));
 }
 
 export function getVisibleSettingsPages(

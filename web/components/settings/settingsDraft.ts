@@ -37,6 +37,11 @@ export function createSettingsDraft(value: AppSettings): SettingsDraft {
   const maybeWithCCChan = value as Partial<SettingsDraft>;
   return {
     ...value,
+    // Keep even the first edit to legacy settings at the individual switch path.
+    orchestrator: {
+      ...value.orchestrator,
+      background: value.orchestrator?.background ?? {},
+    },
     localHistory: {
       enabled: true,
       ...maybeWithCCChan.localHistory,
