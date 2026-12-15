@@ -879,6 +879,7 @@
     "open": "Open",
     "newSession": "New session here",
     "shell": "Terminal (shell)",
+    "sessionClaimed": "Another app still holds write access. If it just closed, wait up to 30 seconds and click the session again.",
     "openFailed": "Could not open: {{error}}",
     "access": {
       "title": "Allow other devices",

@@ -7,6 +7,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import type { DeviceCliTool, DeviceSummary, DeviceWorkspace, DeviceWorkspaceProject } from "@/types/device";
 import { getErrorMessage } from "@/utils";
+import { getErrorCode } from "@/utils/errorTranslation";
 import { remoteProjectName, type DeviceSessionRow } from "./devicesModel";
 import { openRemoteSession, startRemoteSession } from "./openRemoteSession";
 
@@ -21,7 +22,11 @@ export function useDeviceSessionActions(device: DeviceSummary) {
     try {
       await action();
     } catch (error) {
-      toast.error(t("devices.openFailed", { error: getErrorMessage(error) }));
+      if (getErrorCode(error) === "SESSION_CLAIMED") {
+        toast.warning(t("devices.sessionClaimed"));
+      } else {
+        toast.error(t("devices.openFailed", { error: getErrorMessage(error) }));
+      }
     } finally {
       setBusy(null);
     }

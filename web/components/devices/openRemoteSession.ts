@@ -5,6 +5,7 @@
 // 写入 / 调整大小 / 关闭都由后端按会话 id 透明转发到对端。
 import { remoteProjectName } from "./devicesModel";
 import { focusTab } from "@/hooks/useFocusTab";
+import { collectTerminalLeaves } from "@/lib/paneTree";
 import { asTabId } from "@/types/ids";
 import { attachDeviceSession, createDeviceSession } from "@/services/deviceService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
@@ -38,10 +39,20 @@ export async function openRemoteSession(
   meta: RemoteSessionMeta,
 ): Promise<string | null> {
   const existing = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
-  if (existing?.tab.projectId?.startsWith(`device:${device.id}:`) && focusTab(asTabId(existing.tab.id), { focusContent: true })) {
-    return existing.tab.id;
+  const matching = existing?.tab.projectId?.startsWith(`device:${device.id}:`) ? existing.tab : null;
+  const readOnly = matching?.terminalRootPane && collectTerminalLeaves(matching.terminalRootPane).some(
+    (leaf) => leaf.leaseReadOnly && (leaf.sessionId === sessionId || leaf.savedSessionId === sessionId),
+  );
+  if (matching && !readOnly && focusTab(asTabId(matching.id), { focusContent: true })) {
+    return matching.id;
   }
+  // A fresh click on a read-only session retries ordinary Web adoption.
+  // Rejection leaves the current tab read-only and never creates another tab.
   await attachDeviceSession(device.id, sessionId);
+  if (matching && readOnly) {
+    usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
+    if (focusTab(asTabId(matching.id), { focusContent: true })) return matching.id;
+  }
   return openTab(device, sessionId, meta);
 }
 

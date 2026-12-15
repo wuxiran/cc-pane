@@ -59,6 +59,35 @@ describe("openRemoteSession", () => {
     expect(usePanesStore.getState().activePane()?.activeTabId).toBe(id);
   });
 
+  it("leaves an occupied PTY unopened and retries ordinary attachment on the next click", async () => {
+    const session = "claimed-old";
+    const meta = { projectPath: "D:\\code\\old" };
+    vi.mocked(attachDeviceSession).mockRejectedValueOnce({ code: "SESSION_CLAIMED" });
+    await expect(openRemoteSession(device, session, meta)).rejects.toMatchObject({ code: "SESSION_CLAIMED" });
+    expect(useTerminalStatusStore.getState().statusMap.has(session)).toBe(false);
+    expect(usePanesStore.getState().findTabBySessionAcrossLayouts(session)).toBeFalsy();
+    expect(await openRemoteSession(device, session, meta)).toBeTruthy();
+    expect(attachDeviceSession).toHaveBeenCalledTimes(2);
+    expect(createDeviceSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps a read-only tab locked until an explicit device retry succeeds", async () => {
+    const session = "claimed-tab";
+    const meta = { projectPath: "D:\\code\\readonly" };
+    const state = usePanesStore.getState();
+    state.addTab(state.rootPane.id, { ...meta, projectId: "device:dev-1:" + meta.projectPath, sessionId: session });
+    state.setSessionLeaseReadOnly(session, true);
+    const current = () => usePanesStore.getState().findTabBySessionAcrossLayouts(session)!.tab;
+    const initial = current().id;
+    vi.mocked(attachDeviceSession).mockRejectedValueOnce({ code: "SESSION_CLAIMED" });
+    await expect(openRemoteSession(device, session, meta)).rejects.toMatchObject({ code: "SESSION_CLAIMED" });
+    expect(current().leaseReadOnly).toBe(true);
+    expect(await openRemoteSession(device, session, meta)).toBe(initial);
+    expect(current().leaseReadOnly).toBe(false);
+    expect(attachDeviceSession).toHaveBeenCalledTimes(2);
+    expect(createDeviceSession).not.toHaveBeenCalled();
+  });
+
   it("creates the session on the device before opening it", async () => {
     await startRemoteSession(device, { path: "/srv/web", name: "web" }, { name: "prod", path: "/srv" }, "codex");
 

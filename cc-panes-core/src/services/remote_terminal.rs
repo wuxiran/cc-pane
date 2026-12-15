@@ -2,7 +2,7 @@
 //!
 //! 对端 cc-panes-web 的会话 API 与 cc-panes-daemon 同构（`/api/sessions*`、`/ws/{id}`，
 //! WS 消息同为 output/exit/killed/desync），所以远程会话直接复用
-//! `DaemonTerminalBackend` + 桌面端现有的 daemon 事件桥，只是地址换成设备的
+//! `TerminalDaemonClient` + 桌面端现有的 daemon 事件桥，只是地址换成设备的
 //! 端口转发、令牌换成设备令牌。
 //!
 //! - `DeviceTerminalBackend`：某台设备的会话后端；每次调用解析设备端点，SSH 隧道重建
@@ -23,9 +23,9 @@ use crate::models::{ResourcePolicyStatus, SessionResourcePolicy};
 use crate::services::terminal_output_flow::OutputFlowDiagnostics;
 use crate::services::terminal_service::{KillReason, SessionOutput, SessionStatus};
 use crate::services::{
-    AutomaticWriteAuthority, CreateSessionOutcome, DaemonTerminalBackend, DeviceService,
-    SessionPublisher, SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend,
-    TerminalDaemonClient, TerminalLinkContext,
+    AutomaticWriteAuthority, CreateSessionOutcome, DeviceService, SessionPublisher,
+    SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend, TerminalDaemonClient,
+    TerminalLinkContext,
 };
 use crate::utils::atomic_file::write_atomic;
 use crate::utils::error::AppError;
@@ -37,7 +37,7 @@ pub const REMOTE_SESSIONS_FILE: &str = "remote-sessions.json";
 pub struct DeviceTerminalBackend {
     device_id: String,
     devices: Arc<DeviceService>,
-    current: Mutex<Option<(String, String, Arc<DaemonTerminalBackend>)>>,
+    current: Mutex<Option<Arc<TerminalDaemonClient>>>,
     /// 最近一次拿到的会话状态。事件桥会定期按会话查状态，这里顺手记下，
     /// 让全局状态查询（`get_all_status`）不必为远程会话打网络。
     last_status: Mutex<HashMap<String, SessionStatusInfo>>,
@@ -80,7 +80,7 @@ impl DeviceTerminalBackend {
         &self.device_id
     }
 
-    fn inner(&self) -> AppResult<Arc<DaemonTerminalBackend>> {
+    fn inner(&self) -> AppResult<Arc<TerminalDaemonClient>> {
         let endpoint = self
             .devices
             .endpoint(&self.device_id)
@@ -99,17 +99,17 @@ impl DeviceTerminalBackend {
             .token
             .ok_or_else(|| AppError::from("This device has no access token yet"))?;
         let mut current = self.current.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some((cached_addr, cached_token, backend)) = current.as_ref() {
-            if *cached_addr == addr && *cached_token == token {
-                return Ok(backend.clone());
+        if let Some(client) = current.as_ref() {
+            if client.addr() == addr && client.token() == token {
+                return Ok(client.clone());
             }
         }
-        let backend = Arc::new(DaemonTerminalBackend::new(TerminalDaemonClient::new(
-            addr.clone(),
-            token.clone(),
-        )));
-        *current = Some((addr, token, backend.clone()));
-        Ok(backend)
+        // The companion already claims new PTYs in its daemon. Wrapping this
+        // in DaemonTerminalBackend would also start a client-side /claim loop
+        // against Web (whose 404 is treated as success on legacy daemons).
+        let client = Arc::new(TerminalDaemonClient::new(addr, token));
+        *current = Some(client.clone());
+        Ok(client)
     }
 
     /// 网络错误后调用：丢掉隧道和 client，下次重建。
@@ -118,7 +118,7 @@ impl DeviceTerminalBackend {
         *self.current.lock().unwrap_or_else(|err| err.into_inner()) = None;
     }
 
-    fn with<T>(&self, call: impl Fn(&DaemonTerminalBackend) -> AppResult<T>) -> AppResult<T> {
+    fn with<T>(&self, call: impl Fn(&TerminalDaemonClient) -> AppResult<T>) -> AppResult<T> {
         let backend = self.inner()?;
         match call(&backend) {
             Err(error) if is_transport_error(&error) => {
@@ -157,25 +157,25 @@ impl TerminalBackend for DeviceTerminalBackend {
         self.inner()?.create_session_with_outcome(request)
     }
     fn write(&self, session_id: &str, data: &str) -> AppResult<()> {
-        self.with(|backend| backend.write(session_id, data))
+        self.with(|backend| backend.write_session(session_id, data))
     }
     fn write_reply(&self, session_id: &str, data: &str) -> AppResult<()> {
-        self.with(|backend| backend.write_reply(session_id, data))
+        self.with(|backend| backend.write_session_with_source(session_id, data, Some("system")))
     }
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         self.with(|backend| backend.submit_text_to_session(session_id, text))
     }
     fn resize(&self, session_id: &str, cols: u16, rows: u16) -> AppResult<()> {
-        self.with(|backend| backend.resize(session_id, cols, rows))
+        self.with(|backend| backend.resize_session(session_id, cols, rows))
     }
     fn kill(&self, session_id: &str) -> AppResult<()> {
-        self.with(|backend| backend.kill(session_id))
+        self.with(|backend| backend.kill_session(session_id))
     }
     fn kill_with_reason(&self, session_id: &str, reason: KillReason) -> AppResult<()> {
-        self.with(|backend| backend.kill_with_reason(session_id, reason))
+        self.with(|backend| backend.kill_session_with_reason(session_id, reason))
     }
     fn get_all_status(&self) -> AppResult<Vec<SessionStatusInfo>> {
-        self.with(|backend| backend.get_all_status())
+        self.with(TerminalDaemonClient::list_sessions)
     }
     fn get_session_status(&self, session_id: &str) -> AppResult<Option<SessionStatusInfo>> {
         let status = self.with(|backend| backend.get_session_status(session_id))?;
@@ -198,8 +198,24 @@ impl TerminalBackend for DeviceTerminalBackend {
         self.with(|backend| backend.get_session_recovery_snapshot(session_id))
     }
     fn event_stream_url(&self, session_id: &str) -> Option<String> {
-        self.inner().ok()?.event_stream_url(session_id)
+        Some(self.inner().ok()?.websocket_url(session_id))
     }
+
+    fn adopt_session(&self, session_id: &str) -> AppResult<bool> {
+        // Only an explicit true confirms ownership. A failed request can be
+        // retried by clicking the session again, never by forcing a claim.
+        self.inner()?.adopt_web_session(session_id)
+    }
+
+    fn force_adopt_session(&self, _session_id: &str) -> AppResult<bool> {
+        Err(AppError::coded(
+            "FORCE_ADOPT_REMOTE_DENIED",
+            "Remote sessions only support ordinary adoption. Retry after the previous lease expires.",
+        ))
+    }
+
+    // release_session intentionally stays a no-op. Other device and browser
+    // clients can be using the same Web process and its daemon lease.
 }
 
 /// 会话 id → 设备 id 登记表。
@@ -275,6 +291,28 @@ impl RemoteSessionRouter {
         // 设备已被移除：登记作废，交回本地后端（会得到"会话不存在"）。
         self.devices.get(&device_id)?;
         Some(self.device_backend(&device_id))
+    }
+
+    /// Opening another device's existing PTY must not publish a writable
+    /// local tab until that device confirms an ordinary Web lease.
+    pub fn attach_session(&self, session_id: &str, device_id: &str) -> AppResult<()> {
+        let backend = self.device_backend(device_id);
+        if backend
+            .get_session_status(session_id)?
+            .is_none_or(|status| status.status.is_terminal())
+        {
+            return Err(AppError::from(format!(
+                "Session {session_id} no longer exists on this device"
+            )));
+        }
+        if !backend.adopt_session(session_id)? {
+            return Err(AppError::coded(
+                "SESSION_CLAIMED",
+                "Another instance holds this session. Retry after its lease expires.",
+            ));
+        }
+        self.register(session_id, device_id);
+        Ok(())
     }
 
     pub fn register(&self, session_id: &str, device_id: &str) {
@@ -533,6 +571,88 @@ mod tests {
                 dir.join("ssh-known-hosts"),
             )),
         ))
+    }
+
+    #[tokio::test]
+    async fn paired_attach_requires_ordinary_web_adoption_and_retries_after_conflict() {
+        use axum::http::{HeaderMap, Method, StatusCode, Uri};
+        use axum::{Json, Router};
+        use serde_json::json;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = Router::new().fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
+                let seen = seen.clone();
+                async move {
+                    let mut requests = seen.lock().unwrap();
+                    requests.push(format!("{method} {}", uri.path()));
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
+                    if auth != Some("Bearer ccp_dev_fixture") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!(null)));
+                    }
+                    let value = match uri.path() {
+                        "/api/sessions/old/status" => json!({
+                            "sessionId": "old", "status": "idle", "lastOutputAt": 1, "updatedAt": 1
+                        }),
+                        "/api/sessions/old/adopt" if body == "{}" => json!(requests.len() == 4),
+                        "/api/sessions" => json!({"sessionId":"new"}),
+                        _ => return (StatusCode::NOT_FOUND, Json(json!(null))),
+                    };
+                    (StatusCode::OK, Json(value))
+                }
+            },
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::spawn_blocking(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let devices = devices(dir.path());
+            let device = devices
+                .add(DeviceAddRequest {
+                    name: "paired".into(),
+                    connection: DeviceConnection::Direct {
+                        base_url: format!("http://{addr}"),
+                    },
+                    token: Some("ccp_dev_fixture".into()),
+                })
+                .unwrap();
+            let router = RemoteSessionRouter::new(dir.path().join(REMOTE_SESSIONS_FILE), devices);
+            let conflict = router.attach_session("old", &device.id).unwrap_err();
+            assert_eq!(conflict.code(), Some("SESSION_CLAIMED"));
+            assert!(router.is_empty());
+            router.attach_session("old", &device.id).unwrap();
+            let remote = router.backend_for_session("old").unwrap();
+            let ws = remote.event_stream_url("old").unwrap();
+            assert!(ws.starts_with(&format!("ws://{addr}/ws/old?token=ccp_dev_fixture&instanceId=")));
+            assert_eq!(
+                remote.force_adopt_session("old").unwrap_err().code(),
+                Some("FORCE_ADOPT_REMOTE_DENIED")
+            );
+            remote.release_session("old").unwrap();
+            let request = serde_json::from_value(json!({
+                "projectPath":"D:/fixture","workspaceName":"test","cols":120,"rows":32,"cliTool":"none"
+            }))
+            .unwrap();
+            assert_eq!(remote.create_session(request).unwrap(), "new");
+            // A missing Web route cannot be interpreted as a successful legacy daemon claim.
+            assert!(remote.adopt_session("missing").is_err());
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "GET /api/sessions/old/status",
+                "POST /api/sessions/old/adopt",
+                "GET /api/sessions/old/status",
+                "POST /api/sessions/old/adopt",
+                "POST /api/sessions",
+                "POST /api/sessions/missing/adopt",
+            ]
+        );
     }
 
     #[test]

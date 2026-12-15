@@ -2,6 +2,7 @@ import "@/i18n";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useSshMachineDialogStore, useSshMachinesStore } from "@/stores";
 import type { SshMachine } from "@/types";
@@ -168,6 +169,20 @@ describe("DevicesView", () => {
       projectPath: "/srv/api",
       cliTool: "claude",
     }));
+  });
+
+  it("explains the lease conflict and leaves the session button available for retry", async () => {
+    vi.mocked(deviceService.listDevices).mockResolvedValue([sshDevice]);
+    vi.mocked(deviceService.getDeviceSnapshot).mockResolvedValue(online);
+    vi.mocked(openRemoteSession).mockRejectedValueOnce({ code: "SESSION_CLAIMED", message: "held" });
+    const user = userEvent.setup();
+    renderView();
+    const button = await screen.findByRole("button", { name: /api\s*claude\s*idle/ });
+    await user.click(button);
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringMatching(/30/));
+    expect(button).toBeEnabled();
+    await user.click(button);
+    expect(openRemoteSession).toHaveBeenCalledTimes(2);
   });
 
   it("offers deploy when the server is not running and reports the result", async () => {
