@@ -227,7 +227,7 @@ async fn offline(prefix: &str, request: Request) -> Response {
         return unavailable();
     }
     let path = request.uri().path();
-    if path == "/" && *request.method() == Method::GET {
+    if path == "/" && matches!(*request.method(), Method::GET | Method::HEAD) {
         let gate = HeavyJobGate::new(GateConfig::disabled());
         return Json(gate.snapshot(std::time::Instant::now())).into_response();
     }
