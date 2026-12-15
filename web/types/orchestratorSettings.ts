@@ -2,18 +2,20 @@
 export type OrchestratorBindMode = "auto" | "loopback" | "all";
 
 /** Saved opt-ins. An omitted field is off. Runtime overrides stay in the host. */
-export interface OrchestratorBackgroundSettings {
-  acp?: boolean;
-  bots?: boolean;
-  automations?: boolean;
-  im?: boolean;
-  sharedMcp?: boolean;
-  heavyJobs?: boolean;
-  loginStartup?: boolean;
-  meshDiscovery?: boolean;
-  remoteApproval?: boolean;
-  preparedEngines?: boolean;
-}
+export const BACKGROUND_SERVICE_KEYS = [
+  "acp", "preparedEngines", "bots", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs",
+] as const;
+export const BACKGROUND_CONTROL_KEYS = ["loginStartup", "remoteApproval"] as const;
+
+export type OrchestratorBackgroundSettings = Partial<Record<
+  typeof BACKGROUND_SERVICE_KEYS[number] | typeof BACKGROUND_CONTROL_KEYS[number], boolean
+>>;
+
+/** Only the settings form can supply an explicit change to these desktop preferences. */
+export type BackgroundChanges = OrchestratorBackgroundSettings & {
+  host?: "desktop" | "auto";
+  daemonEnabled?: boolean;
+};
 
 export interface OrchestratorSettings {
   background?: OrchestratorBackgroundSettings;

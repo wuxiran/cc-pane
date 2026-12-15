@@ -1,5 +1,8 @@
 import { useTranslation } from "react-i18next";
-import type { OrchestratorBackgroundSettings, OrchestratorSettings } from "@/types/orchestratorSettings";
+import {
+  BACKGROUND_CONTROL_KEYS, BACKGROUND_SERVICE_KEYS,
+  type OrchestratorBackgroundSettings, type OrchestratorSettings,
+} from "@/types/orchestratorSettings";
 import { SettingsSection, SettingsSwitchRow } from "./layout";
 import { SearchableSetting } from "./SettingsSearchContext";
 
@@ -7,12 +10,12 @@ const groups = [
   {
     id: "web-access-background",
     name: "services",
-    keys: ["acp", "preparedEngines", "bots", "meshDiscovery", "im", "automations", "sharedMcp", "heavyJobs"],
+    keys: BACKGROUND_SERVICE_KEYS,
   },
   {
     id: "web-access-background-controls",
     name: "controls",
-    keys: ["loginStartup", "remoteApproval"],
+    keys: BACKGROUND_CONTROL_KEYS,
   },
 ] as const satisfies readonly {
   id: string;

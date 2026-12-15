@@ -1233,6 +1233,7 @@
   "lowerSessionPriority": "Lower session process priority",
   "lowerSessionPriorityHint": "Runs each session's process tree (the CLI and everything it spawns — cargo, rg, npm) at below-normal priority so a busy pane can't starve the UI. Idle cores are still used fully, so build throughput is unaffected. Applies to newly started sessions.",
   "terminalDaemon": "Terminal session sharing (daemon)",
+  "terminalDaemonDesktopOnly": "Change terminal session sharing in the desktop app.",
   "terminalDaemonHint": "Host PTYs in a standalone daemon so desktop, Web and mobile attach to the same live sessions. Takes effect after app restart.",
   "daemonOrphanTtl": "Unwatched session expiry (minutes)",
   "daemonOrphanTtlHint": "Idle sessions with no viewer and no recent output are reclaimed oldest-first after this duration (default 24 hours). Applies within ~1 minute, no restart needed.",
@@ -1288,15 +1289,15 @@
     },
     "controls": {
       "title": "Background service startup and approvals",
-      "description": "Both switches default to off and take effect as soon as you save. Environment variables cannot override them."
+      "description": "Both switches default to off. Saving updates the login item and immediately applies the remote approval permission. Environment variables cannot override these two preferences."
     },
     "loginStartup": {
       "title": "Start the daemon at login",
-      "description": "Register a login item for the current system user. Turning this off removes the registration."
+      "description": "Register a login item for the current user. Turning this off removes it. At login, the daemon uses only that user’s default configuration path. Requires terminal session sharing and an Automatic orchestration host."
     },
     "remoteApproval": {
       "title": "Allow remote approvals",
-      "description": "Allow authorized remote clients to respond to pending requests. Each request still needs an explicit decision."
+      "description": "Allow paired devices to review and approve pending workflow stages. Each stage requires explicit confirmation. Turning this off immediately revokes approval access."
     }
   },
   "orchestratorStatus": {

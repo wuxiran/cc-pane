@@ -1,3 +1,6 @@
+import {
+  BACKGROUND_CONTROL_KEYS, BACKGROUND_SERVICE_KEYS, type BackgroundChanges,
+} from "@/types/orchestratorSettings";
 import type { SettingsDraft } from "./settingsDraft";
 
 export interface SettingsEdit {
@@ -39,4 +42,19 @@ export function applySettingsEdits(base: SettingsDraft, edits: Iterable<Settings
     else Object.defineProperty(target, key, { value: structuredClone(value), enumerable: true, writable: true, configurable: true });
   }
   return result;
+}
+
+/** Compare only the settings form's patch against its live base. Empty legacy
+ * fields and section resets use the same effective defaults as the switches. */
+export function backgroundChangesForSave(before: SettingsDraft, after: SettingsDraft): BackgroundChanges | undefined {
+  const changes: BackgroundChanges = {};
+  for (const key of [...BACKGROUND_SERVICE_KEYS, ...BACKGROUND_CONTROL_KEYS]) {
+    const enabled = after.orchestrator.background?.[key] === true;
+    if ((before.orchestrator.background?.[key] === true) !== enabled) changes[key] = enabled;
+  }
+  const host = after.orchestrator.host ?? "desktop";
+  if ((before.orchestrator.host ?? "desktop") !== host) changes.host = host;
+  const daemonEnabled = after.terminal.daemonEnabled ?? true;
+  if ((before.terminal.daemonEnabled ?? true) !== daemonEnabled) changes.daemonEnabled = daemonEnabled;
+  return Object.keys(changes).length ? changes : undefined;
 }
