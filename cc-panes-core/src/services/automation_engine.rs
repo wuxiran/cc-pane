@@ -1,7 +1,7 @@
 //! One-shot ACP conversations shared by desktop and daemon automations.
 use crate::events::EventEmitter;
 use crate::services::{
-    acp_engine::{ccpanes_mcp_servers, engine_spec, resolve_engine_launch},
+    acp_engine::{ccpanes_mcp_servers, desktop_required, engine_spec, resolve_engine_launch},
     automation_service::{AutomationDef, AutomationEngine},
     AcpChatService, AcpLaunchSpec, AUTO_APPROVE_ALL,
 };
@@ -28,12 +28,22 @@ impl AutomationEngine for AcpAutomationEngine {
         engine_spec(&self.paths, engine).map(|_| ())
     }
 
+    fn supports(&self, engine: &str) -> bool {
+        !desktop_required(engine) || self.dsh.is_some()
+    }
+
     fn execute<'a>(
         &'a self,
         chat: &'a str,
         def: &'a AutomationDef,
     ) -> BoxFuture<'a, AppResult<String>> {
         Box::pin(async move {
+            if !self.supports(&def.engine_id) {
+                return Err(AppError::coded(
+                    "AUTOMATION_DESKTOP_REQUIRED",
+                    "This engine requires desktop preparation",
+                ));
+            }
             let engine = engine_spec(&self.paths, &def.engine_id)?;
             let mut spec = resolve_engine_launch(&engine, &def.cwd)?;
             spec.mcp_servers = ccpanes_mcp_servers(&self.paths, chat);

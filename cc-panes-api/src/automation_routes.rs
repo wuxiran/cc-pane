@@ -84,7 +84,9 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
 /// 服务层错误码 → HTTP 状态码。
 pub fn status_for_code(code: &str) -> StatusCode {
     match code {
-        "AUTOMATION_HOST_UNAVAILABLE" | "AUTOMATION_BUSY" => StatusCode::SERVICE_UNAVAILABLE,
+        "AUTOMATION_DESKTOP_REQUIRED" | "AUTOMATION_HOST_UNAVAILABLE" | "AUTOMATION_BUSY" => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         "AUTOMATION_NOT_FOUND" => StatusCode::NOT_FOUND,
         "AUTOMATION_BAD_ID"
         | "AUTOMATION_BAD_REQUEST"

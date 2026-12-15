@@ -54,7 +54,15 @@ impl Automations {
         Some(Self { term, service })
     }
 
-    pub(super) fn routes(&self, state: &AppState) -> axum::Router {
+    pub(super) fn routes(&self, state: &AppState, desktop: axum::Router) -> axum::Router {
+        use axum::{
+            extract::Request,
+            middleware::{self, Next},
+        };
+        use tower::ServiceExt;
+        let defs = self.service.clone();
+        let desktop_token = state.bridge_token.clone();
+        let public = state.token.clone();
         let session = state.token.clone();
         let bridge = state.bridge_token.clone();
         cc_panes_api::automation_routes::router(self.service.clone(), move |request| {
@@ -68,6 +76,33 @@ impl Automations {
                     axum::http::Method::GET | axum::http::Method::HEAD
                 ) && verify_token(request.headers(), &session.current()))
         })
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let desktop = desktop.clone();
+            let token = desktop_token.current();
+            let use_desktop = request.method() == axum::http::Method::POST
+                && !token.is_empty()
+                && token != public.current()
+                && verify_token(request.headers(), &token)
+                && request
+                    .uri()
+                    .path()
+                    .strip_prefix('/')
+                    .and_then(|p| p.strip_suffix("/run"))
+                    .and_then(|id| defs.get(id).ok())
+                    .is_some_and(|def| {
+                        cc_panes_core::services::acp_engine::desktop_required(&def.engine_id)
+                    });
+            async move {
+                if use_desktop {
+                    desktop
+                        .oneshot(request)
+                        .await
+                        .expect("infallible desktop bridge")
+                } else {
+                    next.run(request).await
+                }
+            }
+        }))
     }
 
     pub(super) fn activate(&self, lease: Arc<LeaseService>, fence: LeaseFence) {

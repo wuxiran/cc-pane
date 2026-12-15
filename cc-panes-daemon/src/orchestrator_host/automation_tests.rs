@@ -131,6 +131,27 @@ async fn isolated() {
         401
     );
     let headers = [("Authorization", bridge.as_str())];
+    // The daemon must not touch a subscription login or the DSH provider store.
+    for engine in ["claude", "dsh"] {
+        let mut only = def.clone();
+        only["id"] = json!(engine);
+        only["engineId"] = json!(engine);
+        fs::write(defs.join(format!("{engine}.json")), only.to_string()).unwrap();
+        let offline = request(
+            port,
+            "POST",
+            &format!("/automations/{engine}/run"),
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(offline.status, 503);
+        assert_eq!(offline.json()["code"], "HOST_UNAVAILABLE");
+        assert!(!env
+            .data_dir()
+            .join(format!("automations/runs/{engine}.jsonl"))
+            .exists());
+    }
     let wait_count = |n| async move {
         tokio::time::timeout(WAIT, async {
             loop {

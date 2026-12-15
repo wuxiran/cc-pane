@@ -170,7 +170,7 @@ impl TermSurface {
                 );
                 let automations = super::automations::Automations::new(seed, gate);
                 if let Some(scheduler) = &automations {
-                    bridge.automations = scheduler.routes(&state);
+                    bridge.automations = scheduler.routes(&state, bridge.automations);
                 }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {

@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use super::acp_engine::desktop_required;
 use crate::events::EventEmitter;
 use crate::utils::{atomic_file, orchestrator_manifest, AppError, AppResult};
 
@@ -38,7 +39,7 @@ const RUNS_KEEP: usize = 50;
 const DEFAULT_GRACE_MINUTES: u32 = 10;
 const DEFAULT_TIMEOUT_MINUTES: u32 = 30;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationDef {
     #[serde(default)]
@@ -144,7 +145,7 @@ pub fn plan_tick(def: &AutomationDef, now_millis: i64) -> TickAction {
         return TickAction::Wait;
     }
     let grace_millis = i64::from(def.grace_minutes) * 60_000;
-    if now_millis - next_run_at <= grace_millis {
+    if now_millis.saturating_sub(next_run_at) <= grace_millis {
         TickAction::Dispatch {
             scheduled_for: next_run_at,
         }
@@ -159,6 +160,9 @@ pub fn plan_tick(def: &AutomationDef, now_millis: i64) -> TickAction {
 /// always stopped by the scheduler on completion, timeout or term cancellation.
 pub trait AutomationEngine: Send + Sync {
     fn validate(&self, engine: &str) -> AppResult<()>;
+    fn supports(&self, _engine: &str) -> bool {
+        true
+    }
     fn execute<'a>(
         &'a self,
         chat: &'a str,
@@ -168,6 +172,7 @@ pub trait AutomationEngine: Send + Sync {
 }
 
 pub type Permit = Box<dyn Send + 'static>;
+type Accepted = tokio::sync::oneshot::Sender<AppResult<()>>;
 type Admit = dyn Fn() -> AppResult<Permit> + Send + Sync;
 
 pub struct AutomationService {
@@ -437,14 +442,18 @@ impl AutomationService {
     }
 
     fn tick(self: &Arc<Self>) {
-        if *self.shutdown.borrow() || self.daemon_endpoint().is_some() {
+        if *self.shutdown.borrow() {
             return;
         }
+        let delegated = self.daemon_endpoint().is_some();
         for def in self.list() {
-            if plan_tick(&def, unix_millis()) == TickAction::Wait {
+            if (delegated && !desktop_required(&def.engine_id))
+                || !self.engine.supports(&def.engine_id)
+                || plan_tick(&def, unix_millis()) == TickAction::Wait
+            {
                 continue;
             }
-            if let Err(error) = self.dispatch(&def.id, false) {
+            if let Err(error) = self.dispatch(&def.id, None) {
                 warn!(automation = %def.id, %error, "could not claim automation");
             }
         }
@@ -453,7 +462,9 @@ impl AutomationService {
     /// Only a desktop UI command follows the advertised endpoint. A REST
     /// handler must never proxy back into itself.
     pub async fn run_from_desktop(self: &Arc<Self>, id: &str) -> AppResult<()> {
-        self.def_path(id)?;
+        if desktop_required(&self.get(id)?.engine_id) {
+            return self.run_now(id).await;
+        }
         if let Some((port, token)) = self.daemon_endpoint() {
             let client = reqwest::Client::builder()
                 .no_proxy()
@@ -490,13 +501,25 @@ impl AutomationService {
     pub async fn run_now(self: &Arc<Self>, id: &str) -> AppResult<()> {
         let service = self.clone();
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || service.dispatch(&id, true))
+        let (ready, accepted) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || service.dispatch(&id, Some(ready)))
             .await
-            .map_err(|e| AppError::from(e.to_string()))?
+            .map_err(|e| AppError::from(e.to_string()))??;
+        accepted
+            .await
+            .map_err(|_| AppError::from("Automation host stopped before admission"))?
     }
 
-    fn admit(&self) -> AppResult<Permit> {
-        if *self.shutdown.borrow() || self.daemon_endpoint().is_some() {
+    fn admit(&self, engine: &str) -> AppResult<Permit> {
+        if !self.engine.supports(engine) {
+            return Err(AppError::coded(
+                "AUTOMATION_DESKTOP_REQUIRED",
+                "This engine requires the desktop",
+            ));
+        }
+        if *self.shutdown.borrow()
+            || (!desktop_required(engine) && self.daemon_endpoint().is_some())
+        {
             return Err(AppError::coded(
                 "AUTOMATION_HOST_UNAVAILABLE",
                 "This host is not accepting automation runs",
@@ -508,7 +531,8 @@ impl AutomationService {
     /// Re-read under the cross-process lock. The old and new host may both
     /// observe a due entry but only one can advance that occurrence. If the
     /// atomic write fails, no headless session is started.
-    fn dispatch(self: &Arc<Self>, id: &str, manual: bool) -> AppResult<()> {
+    fn dispatch(self: &Arc<Self>, id: &str, mut ready: Option<Accepted>) -> AppResult<()> {
+        let manual = ready.is_some();
         let lock = self.mutation_lock()?;
         let mut def = self.get(id)?;
         if def.id != id || id != id.trim() {
@@ -529,7 +553,7 @@ impl AutomationService {
                 scheduled_for
             }
         };
-        let permit = self.admit()?;
+        let permit = self.admit(&def.engine_id)?;
         let run_lock = try_lock(&self.dir.join("locks").join(format!("run-{id}.lock")))?;
         if !manual {
             match next_occurrence_millis(&def.schedule, Local::now()) {
@@ -567,6 +591,9 @@ impl AutomationService {
             run.status = status.into();
             run.detail = Some(reason);
             self.append_run(&run)?;
+            if let Some(tx) = ready {
+                let _ = tx.send(Ok(()));
+            }
             self.emit_changed();
             return Ok(());
         }
@@ -577,7 +604,17 @@ impl AutomationService {
         self.runtime.spawn(async move {
             let _guard = (permit, run_lock);
             info!(automation = %def.id, manual, "automation dispatch begin");
-            match service.execute(&def).await {
+            let mut started = false;
+            let result = service.execute(&def, &mut ready, &mut started).await;
+            if !started {
+                if let Some(tx) = ready {
+                    let _ = tx.send(result.map(|_| ()));
+                } else if let Err(error) = service.restore_unstarted(&def, scheduled_for) {
+                    warn!(%error, automation = %def.id, "failed to restore unstarted automation");
+                }
+                return;
+            }
+            match result {
                 Ok(reason) => {
                     run.status = "completed".into();
                     run.stop_reason = Some(reason);
@@ -591,24 +628,51 @@ impl AutomationService {
             if let Err(error) = service.append_run(&run) {
                 warn!(automation = %def.id, %error, "failed to record automation result");
             }
+            drop(_guard);
             service.emit_changed();
         });
         Ok(())
     }
 
-    async fn execute(&self, def: &AutomationDef) -> AppResult<String> {
+    /// Only a run whose engine future was never polled is eligible. Never
+    /// overwrite an intervening edit, deletion, or a later occurrence.
+    fn restore_unstarted(&self, claimed: &AutomationDef, due: i64) -> AppResult<()> {
+        let lock = self.mutation_lock()?;
+        let mut latest = self.get(&claimed.id)?;
+        if &latest == claimed {
+            latest.enabled = true;
+            latest.next_run_at = Some(due);
+            self.write_def(&latest)?;
+            drop(lock);
+            self.emit_changed();
+        }
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        def: &AutomationDef,
+        ready: &mut Option<Accepted>,
+        started: &mut bool,
+    ) -> AppResult<String> {
         let mut cancelled = self.shutdown.subscribe();
-        self.admit()?;
+        self.admit(&def.engine_id)?;
         let chat = format!("{AUTOMATION_CHAT_PREFIX}{}-{}", def.id, unix_millis());
         let timeout = Duration::from_secs(u64::from(def.timeout_minutes.max(1)) * 60);
         let outcome = tokio::select! {
             biased;
             _ = cancelled.changed() => Err(AppError::coded("AUTOMATION_HANDOVER", "Automation host changed")),
-            result = tokio::time::timeout(timeout, self.engine.execute(&chat, def)) =>
-                result.unwrap_or_else(|_| Err(AppError::coded(
+            result = async {
+                *started = true;
+                if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); }
+                tokio::time::timeout(timeout, self.engine.execute(&chat, def)).await
+            } => result.unwrap_or_else(|_| Err(AppError::coded(
                     "AUTOMATION_TIMEOUT", format!("Run exceeded {} minutes", def.timeout_minutes)
                 ))),
         };
+        if !*started {
+            return outcome;
+        }
         if let Err(error) = self.engine.stop(&chat).await {
             warn!(automation = %def.id, %error, "failed to stop automation chat session");
         }
@@ -624,12 +688,14 @@ fn unix_millis() -> i64 {
 /// Never remove a lock file while a competing process may still have it open.
 fn try_lock(path: &Path) -> AppResult<Option<File>> {
     std::fs::create_dir_all(path.parent().expect("managed lock directory"))?;
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

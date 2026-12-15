@@ -130,7 +130,7 @@ async fn two_schedulers_consume_one_due_occurrence_and_ignore_stale_scans() {
         let start = start.clone();
         tokio::task::spawn_blocking(move || {
             start.wait();
-            svc.dispatch("a", false).unwrap();
+            svc.dispatch("a", None).unwrap();
         })
     };
     let (first, second) = tokio::join!(compete(a.clone()), compete(b.clone()));
@@ -142,7 +142,7 @@ async fn two_schedulers_consume_one_due_occurrence_and_ignore_stale_scans() {
     assert_eq!(engine.started.load(Ordering::SeqCst), 1);
     assert!(a.get("a").unwrap().next_run_at.unwrap() > scheduled);
     a.write_def(&def(false, Some(scheduled), 10)).unwrap();
-    b.dispatch("a", false).unwrap();
+    b.dispatch("a", None).unwrap();
     assert_eq!(engine.started.load(Ordering::SeqCst), 1);
 }
 
@@ -202,13 +202,46 @@ async fn desktop_yields_only_to_a_live_automation_host() {
     let save = |m: &serde_json::Value| std::fs::write(&manifest, m.to_string()).unwrap();
     save(&value);
     assert!(
-        service.admit().is_ok(),
+        service.admit("codex").is_ok(),
         "old daemon leaves scheduling local"
     );
     value[AUTOMATION_HOST_FIELD] = json!("daemon");
     save(&value);
-    assert!(service.admit().is_err());
+    assert!(service.admit("codex").is_err());
+    assert!(
+        service.admit("dsh").is_ok() && service.admit("claude").is_ok(),
+        "desktop-only engine stays local"
+    );
     value["lifecycle"] = json!("stopped");
     save(&value);
-    assert!(service.admit().is_ok());
+    assert!(service.admit("codex").is_ok());
+}
+
+#[tokio::test]
+async fn handover_before_first_poll_restores_only_the_unstarted_occurrence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Arc::new(Engine::default());
+    let mut scheduler = service(tmp.path(), &engine);
+    let checks = AtomicUsize::new(0);
+    Arc::get_mut(&mut scheduler).unwrap().admit = Arc::new(move || {
+        if checks.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+            Ok(Box::new(()))
+        } else {
+            Err("handover".into())
+        }
+    });
+    let scheduled = unix_millis() - 5000;
+    scheduler
+        .write_def(&def(true, Some(scheduled), 10))
+        .unwrap();
+    scheduler.tick();
+    until(|| scheduler.get("a").unwrap().next_run_at == Some(scheduled)).await;
+    assert!(scheduler.run_now("a").await.is_err());
+    assert_eq!(engine.started.load(Ordering::SeqCst), 0);
+    assert!(scheduler.runs("a").is_empty());
+    let claimed = def(true, Some(scheduled + 50000), 10);
+    scheduler.write_def(&claimed).unwrap();
+    scheduler.set_enabled("a", false).unwrap();
+    scheduler.restore_unstarted(&claimed, scheduled).unwrap();
+    assert!(!scheduler.get("a").unwrap().enabled);
 }
