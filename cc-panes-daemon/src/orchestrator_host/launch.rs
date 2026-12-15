@@ -57,9 +57,17 @@ impl Driver {
         let task = spawn_workflow_driver(state.clone(), rx, Some(lease)).expect("term workflows");
         control.set_workflows(Arc::downgrade(&workflows));
         let membership = handle.spawn(async move {
-            while changes.changed().await.is_ok() {
-                if control.host_link().may_drive() {
-                    workflows.kick();
+            let mut retry = tokio::time::interval(Duration::from_secs(15));
+            retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            retry.tick().await;
+            loop {
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() { break; }
+                        if control.host_link().may_drive() { workflows.kick(); }
+                    }
+                    // A missed WebView event, a full queue or a refused claim is not an ack.
+                    _ = retry.tick() => control.replay_pending_launches(),
                 }
             }
         });

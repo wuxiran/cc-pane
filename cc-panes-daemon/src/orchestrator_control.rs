@@ -226,10 +226,38 @@ impl OrchestratorControl {
             .connection_opened(conn.conn_id, conn.is_desktop);
     }
 
+    /// Primary can change without a new hello on the promoted connection.
+    /// Re-use the directed queue so a secondary never opens these tabs.
+    pub fn replay_pending_launches(&self) {
+        if self.providers.primary_instance().is_none() {
+            return;
+        }
+        for launch in self.outbox.list() {
+            let mut payload = launch.payload;
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("replayed".into(), true.into());
+            }
+            if !self.providers.send_to_primary(
+                &cc_panes_api::control::ControlDownlink::OrchestratorEvent(
+                    cc_panes_api::control::OrchestratorEvent {
+                        event: cc_panes_orchestrator::service::ports::events::LAUNCH_TASK.into(),
+                        payload,
+                    },
+                ),
+            ) {
+                break;
+            }
+        }
+    }
+
     /// 连接结束。
     pub fn connection_closed(&self, conn: &ControlConnection) {
+        let primary = self.providers.is_primary(conn.conn_id);
         self.providers.unregister(conn.conn_id);
         self.host_link.connection_closed(conn.conn_id);
+        if primary {
+            self.replay_pending_launches();
+        }
     }
 }
 

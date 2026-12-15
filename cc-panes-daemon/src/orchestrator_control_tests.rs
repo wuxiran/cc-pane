@@ -173,6 +173,37 @@ fn launch_ack_only_counts_from_the_primary() {
 }
 
 #[test]
+fn pending_launch_is_replayed_to_a_promoted_primary_until_ack() {
+    let control = OrchestratorControl::default();
+    let (a, mut ra) = connection(&control, true);
+    let (b, mut rb) = connection(&control, true);
+    control.handle_text(&a, &hello_text("app-a"));
+    control.handle_text(&b, &hello_text("app-b"));
+    drain_one(&control, &mut ra).unwrap();
+    drain_one(&control, &mut rb).unwrap();
+    control
+        .outbox()
+        .push("s", json!({"sessionId":"s","daemonLaunch":true}));
+    control.replay_pending_launches();
+    assert!(drain_one(&control, &mut ra).is_none());
+    assert!(drain_one(&control, &mut rb).is_some());
+    control.connection_closed(&b);
+    let replay = drain_one(&control, &mut ra).unwrap();
+    let Some(ControlDownlink::OrchestratorEvent(event)) = ControlDownlink::parse(&replay).unwrap()
+    else {
+        panic!("promoted desktop did not get an event");
+    };
+    assert_eq!(event.event, "orchestrator-launch-task");
+    assert_eq!(
+        event.payload,
+        json!({"sessionId":"s","daemonLaunch":true,"replayed":true})
+    );
+    control.handle_text(&a, r#"{"type":"launchAck","sessionId":"s","tabId":"t"}"#);
+    control.replay_pending_launches();
+    assert!(drain_one(&control, &mut ra).is_none());
+}
+
+#[test]
 fn snapshot_reflects_host_state_and_outbox() {
     let control = OrchestratorControl::default();
     let empty = control.snapshot();
