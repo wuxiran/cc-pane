@@ -46,6 +46,7 @@ pub(crate) const WORKFLOW_CHANGED_EVENT: &str =
 /// daemon 不能借这条通道冒充任意前端事件（比如往返查询、确认框）。
 pub(crate) const FORWARDED_EVENTS: &[&str] = &[
     WORKFLOW_CHANGED_EVENT,
+    cc_panes_core::services::automation_service::AUTOMATIONS_CHANGED_EVENT,
     LAUNCH_TASK_EVENT,
     "task-binding-changed",
     cc_panes_core::events::ORCHESTRATION_PIPE_EVENT,
@@ -95,6 +96,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
             capabilities::WORKFLOW_LEASE_V1.to_string(),
+            capabilities::AUTOMATION_HOST_V1.to_string(),
             capabilities::UI_TOOL_FORWARD_V1.to_string(),
             capabilities::HOST_EVENTS_V1.to_string(),
         ],

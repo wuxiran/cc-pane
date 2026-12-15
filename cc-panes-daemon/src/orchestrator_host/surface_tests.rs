@@ -106,6 +106,7 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
     ));
     let seed = Arc::new(HostSeed {
+        automations_enabled: false,
         acp_runtime: tokio::runtime::Handle::current(),
         acp: Arc::default(),
         acp_enabled: false,
@@ -901,3 +902,6 @@ async fn memory_storage_failure_rejects_only_writes_and_recovers_next_term() {
     );
     stop(running).await;
 }
+
+#[path = "automation_tests.rs"]
+mod automation_tests;

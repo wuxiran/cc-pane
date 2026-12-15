@@ -19,6 +19,7 @@ dirs = "6"
 tempfile = "3"
 dunce = "1"
 chrono = { version = "0.4", features = ["serde"] }
+cron = "0.17.0"
 anyhow = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 which = "7"

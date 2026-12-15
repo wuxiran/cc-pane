@@ -320,6 +320,11 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
         // supervisor 不起，它们一次也不会被任期用到。
         Arc::new(orchestrator_host::HostSeed {
+            automations_enabled: std::env::var(
+                cc_panes_core::services::automation_service::DAEMON_AUTOMATIONS_ENV,
+            )
+            .as_deref()
+                == Ok("1"),
             acp_runtime: tokio::runtime::Handle::current(),
             acp: acp.clone(),
             acp_enabled: std::env::var("CC_PANES_DAEMON_ACP").as_deref() == Ok("1"),

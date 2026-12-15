@@ -27,6 +27,7 @@ struct DesktopConn {
     /// 发了 hello 但没声明 `host_coordination_v1`：它会无条件起自己的监听，按旧桌面算。
     uncoordinated: bool,
     workflow_lease: bool,
+    automation_host: bool,
 }
 
 pub struct HostLink {
@@ -71,6 +72,7 @@ impl HostLink {
                 hello_protocol: None,
                 uncoordinated: false,
                 workflow_lease: false,
+                automation_host: false,
             },
         );
         self.bump();
@@ -80,12 +82,18 @@ impl HostLink {
     /// route B）。只认已登记的桌面连接。
     /// `coordinates` = hello 声明了 `host_coordination_v1`。没声明的立即按旧桌面算
     /// （不必等 hello 超时）。
-    pub fn hello(
+    #[cfg(test)]
+    pub fn hello(&self, conn_id: u64, protocol: u32, coordinates: bool, lease: bool) {
+        self.hello_with_automations(conn_id, protocol, coordinates, lease, false);
+    }
+
+    pub fn hello_with_automations(
         &self,
         conn_id: u64,
         orchestrator_protocol: u32,
         coordinates: bool,
         workflow_lease: bool,
+        automation_host: bool,
     ) {
         let mut desktops = self.desktops.lock();
         let Some(conn) = desktops.get_mut(&conn_id) else {
@@ -94,6 +102,7 @@ impl HostLink {
         conn.hello_protocol = Some(orchestrator_protocol);
         conn.uncoordinated = !coordinates;
         conn.workflow_lease = workflow_lease && coordinates;
+        conn.automation_host = automation_host && coordinates;
         drop(desktops);
         self.bump();
     }
@@ -104,6 +113,15 @@ impl HostLink {
             .lock()
             .values()
             .all(|conn| conn.workflow_lease)
+    }
+
+    /// A pre-S14 desktop still has an independent timer. Pause even if it
+    /// supports workflow leases and does not otherwise force a handover.
+    pub fn may_schedule_automations(&self) -> bool {
+        self.desktops
+            .lock()
+            .values()
+            .all(|conn| conn.automation_host)
     }
 
     pub fn connection_closed(&self, conn_id: u64) {
@@ -170,6 +188,24 @@ impl HostLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automation_scheduling_defers_to_pre_s14_desktops() {
+        let link = HostLink::default();
+        assert!(link.may_schedule_automations());
+        link.connection_opened(1, true);
+        assert!(!link.may_schedule_automations());
+        link.hello_with_automations(1, 1, true, true, true);
+        assert!(link.may_schedule_automations());
+        link.connection_opened(2, true);
+        link.hello(2, 1, true, true);
+        assert!(link.may_drive());
+        assert!(!link.may_schedule_automations());
+        link.connection_closed(2);
+        assert!(link.may_schedule_automations());
+        link.hello(1, 1, true, true);
+        assert!(!link.may_schedule_automations());
+    }
 
     #[test]
     fn desktops_are_classified_by_hello_and_age() {

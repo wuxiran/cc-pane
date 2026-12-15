@@ -65,6 +65,7 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub automations_enabled: bool,
     pub acp_runtime: Handle,
     pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
     pub acp_enabled: bool,
@@ -121,6 +122,7 @@ const LINGERING_THREAD_REPORT: Duration = Duration::from_secs(5);
 
 /// 一个任期的工具面。
 pub struct TermSurface {
+    pub(super) automations: Option<super::automations::Automations>,
     runtime: Option<Runtime>,
     /// 本任期 runtime 当前活着的线程数：worker 与阻塞池（`spawn_blocking`）都算，
     /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
@@ -157,17 +159,22 @@ impl TermSurface {
         let cancel_cli = Arc::new(AtomicBool::new(false));
         let built = {
             let _entered = runtime.enter();
-            assemble(seed, db, gate, identity, cancel_cli.clone())
+            assemble(seed, db, gate.clone(), identity, cancel_cli.clone())
         };
         match built {
             Ok(state) => {
-                let bridge = super::bridge_proxy::routes(
+                let mut bridge = super::bridge_proxy::routes(
                     seed.control.clone(),
                     state.token.clone(),
                     state.bridge_token.clone(),
                 );
+                let automations = super::automations::Automations::new(seed, gate);
+                if let Some(scheduler) = &automations {
+                    bridge.automations = scheduler.routes(&state);
+                }
                 let router = build_router(state.clone(), bridge);
                 Ok(Self {
+                    automations,
                     runtime: Some(runtime),
                     live_threads,
                     router,
@@ -194,6 +201,9 @@ impl TermSurface {
     }
 
     pub fn cancel_commands(&self) {
+        if let Some(scheduler) = &self.automations {
+            scheduler.stop();
+        }
         self.cancel_cli.store(true, Ordering::Release);
     }
 

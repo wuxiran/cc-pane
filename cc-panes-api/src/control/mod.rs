@@ -39,6 +39,8 @@ pub mod capabilities {
     /// **只有真的实现了租约语义的桌面才能声明**——daemon 只在所有在线桌面都声明了
     /// 它时才驱动（docs/121 §4.5 W6）。S7 的桌面不声明。
     pub const WORKFLOW_LEASE_V1: &str = "workflow_lease_v1";
+    /// This desktop yields its local scheduler when a daemon advertises ownership.
+    pub const AUTOMATION_HOST_V1: &str = "automation_host_v1";
     /// 桌面认识 `orchestratorEvent` 下行，会按原事件名转成本地事件。
     pub const ORCHESTRATOR_EVENT_V1: &str = "orchestrator_event_v1";
     /// 执行握手（docs/123 §4.2「执行握手」）：`uiCall` → `uiAccept` → `uiGo` / `uiCancel`，
