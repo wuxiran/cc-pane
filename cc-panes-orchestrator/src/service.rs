@@ -125,6 +125,7 @@ use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
 use dispatch::*;
 use files_panes::*;
+use host_surface::CallerLaunchId;
 use io_tools::*;
 use launch::*;
 use launch_ports::*;

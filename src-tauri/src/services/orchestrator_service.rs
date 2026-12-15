@@ -42,6 +42,8 @@ mod dispatch_retry_client;
 #[cfg(test)]
 #[path = "orchestrator_service/dispatch/dispatch_tools_tests.rs"]
 mod dispatch_tools_tests;
+#[path = "orchestrator_service/forwarded_tools.rs"]
+mod forwarded_tools;
 #[path = "orchestrator_service/host_coordinator.rs"]
 pub(crate) mod host_coordinator;
 #[cfg(test)]
@@ -161,6 +163,7 @@ mod transport_rest_tests;
 mod transport_router_tests;
 use cc_panes_core::orchestration::report_delivery_cache::{FailedReportCache, SentReportCache};
 use desktop_tools::*;
+pub(crate) use forwarded_tools::ForwardedToolDispatcher;
 pub use lifecycle::*;
 use ports::events;
 use ports::FromTauri;

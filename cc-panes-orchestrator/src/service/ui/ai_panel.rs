@@ -574,7 +574,7 @@ pub async fn emit_ai_panel_change_and_await_delivery(
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct McpOpenAiPanelParams {
+pub(crate) struct McpOpenAiPanelParams {
     title: String,
     format: AiPanelFormat,
     content: String,
@@ -584,7 +584,7 @@ struct McpOpenAiPanelParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct McpUpdateAiPanelParams {
+pub(crate) struct McpUpdateAiPanelParams {
     panel_id: String,
     content: String,
     title: Option<String>,
@@ -593,13 +593,13 @@ struct McpUpdateAiPanelParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct McpAiPanelIdParams {
+pub(crate) struct McpAiPanelIdParams {
     panel_id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct McpGetAiPanelEventsParams {
+pub(crate) struct McpGetAiPanelEventsParams {
     panel_id: String,
     after_seq: Option<u64>,
 }
@@ -609,16 +609,19 @@ impl McpToolHandler {
     /// 打开（或按 panelId 替换）本会话的 AI 面板。display: auto / dialog / dock / silent。
     /// 返回值 delivery 才是真实投递结果，别把调用成功当成用户已看见。
     #[tool]
-    async fn open_ai_panel(
+    pub(crate) async fn open_ai_panel(
         &self,
         Parameters(params): Parameters<McpOpenAiPanelParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
-        let owner_session_id =
-            match resolve_caller_session_id_for(&self.state, &extensions, "open_ai_panel") {
-                Ok(session_id) => session_id,
-                Err(error) => return format!("错误: {}", error),
-            };
+        let owner_session_id = match resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "open_ai_panel",
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return format!("错误: {}", error),
+        };
         let scope = resolve_ai_panel_scope(&self.state, &owner_session_id);
         let driver_name = scope.driver_name.clone();
         let panel = {
@@ -665,16 +668,19 @@ impl McpToolHandler {
 
     /// 整块替换本会话 AI 面板内容；display 与 open_ai_panel 相同，同样看 delivery。
     #[tool]
-    async fn update_ai_panel(
+    pub(crate) async fn update_ai_panel(
         &self,
         Parameters(params): Parameters<McpUpdateAiPanelParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
-        let owner_session_id =
-            match resolve_caller_session_id_for(&self.state, &extensions, "update_ai_panel") {
-                Ok(session_id) => session_id,
-                Err(error) => return format!("错误: {}", error),
-            };
+        let owner_session_id = match resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "update_ai_panel",
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return format!("错误: {}", error),
+        };
         let panel = self
             .state
             .ai_panels
@@ -717,16 +723,19 @@ impl McpToolHandler {
 
     /// 关闭本会话的 AI 面板；内容保留在历史里。
     #[tool]
-    async fn close_ai_panel(
+    pub(crate) async fn close_ai_panel(
         &self,
         Parameters(params): Parameters<McpAiPanelIdParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
-        let owner_session_id =
-            match resolve_caller_session_id_for(&self.state, &extensions, "close_ai_panel") {
-                Ok(session_id) => session_id,
-                Err(error) => return format!("错误: {}", error),
-            };
+        let owner_session_id = match resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "close_ai_panel",
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return format!("错误: {}", error),
+        };
         let result = self
             .state
             .ai_panels
@@ -757,16 +766,19 @@ impl McpToolHandler {
 
     /// 认领一个历史 AI 面板接着用；仍被活会话持有时会拒绝。
     #[tool]
-    async fn claim_ai_panel(
+    pub(crate) async fn claim_ai_panel(
         &self,
         Parameters(params): Parameters<McpAiPanelIdParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
-        let caller_session_id =
-            match resolve_caller_session_id_for(&self.state, &extensions, "claim_ai_panel") {
-                Ok(session_id) => session_id,
-                Err(error) => return format!("错误: {}", error),
-            };
+        let caller_session_id = match resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "claim_ai_panel",
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return format!("错误: {}", error),
+        };
 
         let stored = match self.state.ai_panel_repo.get(&params.panel_id) {
             Ok(Some(stored)) => stored,
@@ -877,16 +889,19 @@ impl McpToolHandler {
 
     /// 拉取调用会话自己面板中的用户操作事件。
     #[tool]
-    async fn get_ai_panel_events(
+    pub(crate) async fn get_ai_panel_events(
         &self,
         Parameters(params): Parameters<McpGetAiPanelEventsParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
-        let owner_session_id =
-            match resolve_caller_session_id_for(&self.state, &extensions, "get_ai_panel_events") {
-                Ok(session_id) => session_id,
-                Err(error) => return format!("错误: {}", error),
-            };
+        let owner_session_id = match resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "get_ai_panel_events",
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return format!("错误: {}", error),
+        };
         match self
             .state
             .ai_panels

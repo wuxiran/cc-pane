@@ -49,6 +49,12 @@ pub mod capabilities {
     /// 编排监听，daemon 是宿主时不起。**没声明它的桌面会无条件 `start()`**（S7 首版、
     /// S8a 之前的 dev），daemon 必须把它当旧桌面让出——发了 hello 不等于会协调。
     pub const HOST_COORDINATION_V1: &str = "host_coordination_v1";
+    /// 桌面真的执行转发来的「桌面执行」工具（docs/123 §8.4 S8b-3）。hello 与 welcome
+    /// **双方都声明**才算协商成功，协商成功后才有这几样（缺一方就是 S7 的行为：放行后回 `uiBusy`）：
+    /// - `uiCall.callerBotId`：调用方 Bot 身份随调用带过来（`update_bot` / `message_contact` 要用）；
+    /// - `uiResult.isError`：工具执行了、按 MCP 语义回了 `isError`，`text` 是工具原始正文；
+    /// - 桌面拒绝集合外 / 工具面外的工具（[`super::codes::UI_TOOL_NOT_FORWARDABLE`]）。
+    pub const UI_TOOL_FORWARD_V1: &str = "ui_tool_forward_v1";
 }
 
 /// UI 工具转发失败时返回给 MCP 调用方的错误码（docs/123 §4.2）。
@@ -69,6 +75,13 @@ pub mod codes {
     pub const UI_CALL_EXECUTION_TIMEOUT: &str = "UI_CALL_EXECUTION_TIMEOUT";
     /// 桌面执行了工具但工具本身报错（`uiResult.ok = false` 且没带错误体时的兜底码）。
     pub const UI_TOOL_FAILED: &str = "UI_TOOL_FAILED";
+    /// 桌面拒绝执行：工具不在「桌面执行」集合里，或不在 `uiCall.surface` 这个工具面上
+    /// （`ui_tool_forward_v1`）。**确定没有执行**，重试也一样。
+    pub const UI_TOOL_NOT_FORWARDABLE: &str = "UI_TOOL_NOT_FORWARDABLE";
+    /// 转发来的参数按工具的参数类型解析失败（`ui_tool_forward_v1`）。`message` 与 rmcp 本地
+    /// 解析失败时的正文逐字相同（`failed to deserialize parameters: …`）；本地调用时这是
+    /// JSON-RPC `invalid_params`，转发方应回同样的协议错误。**确定没有执行。**
+    pub const UI_TOOL_INVALID_PARAMS: &str = "UI_TOOL_INVALID_PARAMS";
 }
 
 /// 取出 JSON 文本的 `type` 字段，用来判断消息属不属于本协议。

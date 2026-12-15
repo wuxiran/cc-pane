@@ -7,10 +7,12 @@
 //! **开关**：只有 `orchestrator.host != "desktop"` 时桌面才发 hello、才处理本协议的
 //! 下行；默认 `desktop` 下行为与旧桌面完全一样（本协议消息一律忽略）。
 //!
-//! **工具分发**：真正的 (b) 类 UI 工具实现在 `McpToolHandler` 里，S6 正把它搬进
-//! `cc-panes-orchestrator`。这里经 [`UiToolDispatcher`] 端口接入；在 S8 装上真实实现
-//! 之前，默认的 [`UnwiredUiToolDispatcher`] 对每个调用回 `uiBusy`，daemon 侧得到
-//! `DESKTOP_NOT_READY`（可重试），不会假装执行成功。
+//! **工具分发**：经 [`UiToolDispatcher`] 端口接入。默认的 [`UnwiredUiToolDispatcher`] 对每个
+//! 调用回 `uiBusy`，daemon 侧得到 `DESKTOP_NOT_READY`（可重试），不会假装执行成功。
+//! S8b-3a 起，`orchestrator.host != desktop` 时组合根装上真实分发
+//! （`orchestrator_service::ForwardedToolDispatcher`：「桌面执行」的 36 个工具在本地执行，
+//! 结果与本地调用逐字相同）。真实分发只在 welcome 也声明了 `ui_tool_forward_v1` 时才用；
+//! 没声明（S7 的 daemon）时照旧当 [`UnwiredUiToolDispatcher`]，行为与 S7 相同。
 //!
 //! **执行握手**（`ui_call_handshake_v1`，docs/123 §4.2）：`uiCall` 只是「请接单」。桌面回
 //! `uiAccept`，**收到 `uiGo` 才执行**；收到 `uiCancel`（daemon 已判超时 / 已撤销）就永不执行。
@@ -28,7 +30,7 @@ use cc_panes_api::control::{
 };
 use cc_panes_core::models::settings::OrchestratorSettings;
 use futures_util::future::BoxFuture;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -93,6 +95,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::ORCHESTRATOR_EVENT_V1.to_string(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
+            capabilities::UI_TOOL_FORWARD_V1.to_string(),
         ],
         orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -110,12 +113,13 @@ pub(crate) fn launch_ack_message(session_id: &str, tab_id: Option<&str>) -> Stri
     .to_json()
 }
 
-/// 一次 UI 工具执行的结果。`Text` / `Failed` 由真实分发（S8）构造。
-#[cfg_attr(not(test), allow(dead_code))]
+/// 一次 UI 工具执行的结果。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum UiDispatchOutcome {
     /// 工具原始返回字符串，原样回传。
     Text(String),
+    /// 工具执行了、按 MCP 语义回了 `isError`：原始正文，原样回传（`uiResult.isError`）。
+    ToolError(String),
     /// 工具执行了但报错。
     Failed(UiError),
     /// 桌面现在不能执行（前端未就绪等）→ `uiBusy`。
@@ -141,19 +145,30 @@ impl UiToolDispatcher for UnwiredUiToolDispatcher {
     }
 }
 
-fn dispatcher_slot() -> &'static RwLock<Arc<dyn UiToolDispatcher>> {
-    static SLOT: OnceLock<RwLock<Arc<dyn UiToolDispatcher>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(Arc::new(UnwiredUiToolDispatcher)))
+/// control WS 可能在 setup 装好分发器之前就连上。会话共享这个槽，收到 uiGo
+/// 才取实现，避免让早连上的会话一直回 uiBusy。安装前的调用不排队、不重放。
+#[derive(Default)]
+pub(crate) struct UiToolDispatcherSlot(OnceLock<Arc<dyn UiToolDispatcher>>);
+
+impl UiToolDispatcherSlot {
+    pub(crate) fn session(self: &Arc<Self>, outbound: mpsc::Sender<String>) -> UiProviderSession {
+        UiProviderSession::new(self.clone(), outbound)
+    }
+
+    pub(crate) fn install(&self, dispatcher: Arc<dyn UiToolDispatcher>) {
+        if self.0.set(dispatcher).is_err() {
+            warn!("UI tool dispatcher already installed on this control link");
+        }
+    }
 }
 
-/// 装上真实的 UI 工具分发（S8 在组合根里调用）。
-#[allow(dead_code)]
-pub(crate) fn set_ui_tool_dispatcher(dispatcher: Arc<dyn UiToolDispatcher>) {
-    *dispatcher_slot().write() = dispatcher;
-}
-
-pub(crate) fn current_ui_tool_dispatcher() -> Arc<dyn UiToolDispatcher> {
-    dispatcher_slot().read().clone()
+impl UiToolDispatcher for UiToolDispatcherSlot {
+    fn dispatch(&self, call: UiCall) -> BoxFuture<'static, UiDispatchOutcome> {
+        match self.0.get() {
+            Some(dispatcher) => dispatcher.dispatch(call),
+            None => UnwiredUiToolDispatcher.dispatch(call),
+        }
+    }
 }
 
 /// 交给 I/O 层去做的事。
@@ -295,6 +310,9 @@ pub(crate) struct UiProviderSession {
     welcome: Option<UiProviderWelcome>,
     /// daemon 在被接受的 welcome 里声明了 `ui_call_handshake_v1`。否则不执行任何 `uiCall`。
     handshake: bool,
+    /// daemon 在被接受的 welcome 里也声明了 `ui_tool_forward_v1`（S8b-3a）。否则放行后不交给
+    /// `dispatcher`，照 S7 回 `uiBusy`（[`UnwiredUiToolDispatcher`]）。
+    forwarding: bool,
 }
 
 impl UiProviderSession {
@@ -309,6 +327,7 @@ impl UiProviderSession {
             snapshots: Arc::new(SnapshotFence::default()),
             welcome: None,
             handshake: false,
+            forwarding: false,
         }
     }
 
@@ -345,6 +364,11 @@ impl UiProviderSession {
                 if accepted && !self.handshake {
                     warn!("daemon does not support the UI call handshake; uiCall will be declined");
                 }
+                self.forwarding = self.handshake
+                    && welcome
+                        .capabilities
+                        .iter()
+                        .any(|c| c == capabilities::UI_TOOL_FORWARD_V1);
                 self.welcome = Some(welcome);
                 if accepted {
                     vec![ProviderAction::PullSnapshot(self.snapshots.issue())]
@@ -448,7 +472,12 @@ impl UiProviderSession {
     fn execute(&self, calls: &mut CallTable, call: UiCall, deadline: Duration) {
         let call_id = call.call_id.clone();
         // 调用方持锁到登记完成：任务即使立刻跑完，也要等登记之后才能从表里摘掉自己。
-        let dispatch = self.dispatcher.dispatch(call);
+        // 没协商 `ui_tool_forward_v1` 的 daemon：照 S7 不执行（回 uiBusy）。
+        let dispatch = if self.forwarding {
+            self.dispatcher.dispatch(call)
+        } else {
+            UnwiredUiToolDispatcher.dispatch(call)
+        };
         // 执行期限从收到 uiGo 时起算。
         let deadline_at = tokio::time::Instant::now() + deadline;
         let outbound = self.outbound.clone();
@@ -458,6 +487,9 @@ impl UiProviderSession {
             let frame = match tokio::time::timeout_at(deadline_at, dispatch).await {
                 Ok(UiDispatchOutcome::Text(text)) => {
                     ControlUplink::UiResult(UiResult::ok(&id, text))
+                }
+                Ok(UiDispatchOutcome::ToolError(text)) => {
+                    ControlUplink::UiResult(UiResult::tool_error(&id, text))
                 }
                 Ok(UiDispatchOutcome::Failed(error)) => {
                     ControlUplink::UiResult(UiResult::err(&id, error))

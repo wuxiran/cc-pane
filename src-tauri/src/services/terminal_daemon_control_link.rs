@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 
 use cc_panes_core::constants::events as EV;
 
-use crate::services::ui_provider_link::{self, ProviderAction, UiProviderSession};
+use crate::services::ui_provider_link::{self, ProviderAction, UiToolDispatcherSlot};
 use crate::services::TerminalDaemonClient;
 
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
@@ -32,16 +32,24 @@ const RECONNECT_MAX: Duration = Duration::from_secs(60);
 pub struct TerminalDaemonControlLink {
     client_tx: watch::Sender<Option<TerminalDaemonClient>>,
     connected: Arc<AtomicBool>,
+    pub(crate) ui_dispatcher: Arc<UiToolDispatcherSlot>,
 }
 
 impl TerminalDaemonControlLink {
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         let (client_tx, client_rx) = watch::channel(None);
         let connected = Arc::new(AtomicBool::new(false));
-        tauri::async_runtime::spawn(run_control_link(client_rx, app_handle, connected.clone()));
+        let ui_dispatcher = Arc::new(UiToolDispatcherSlot::default());
+        tauri::async_runtime::spawn(run_control_link(
+            client_rx,
+            app_handle,
+            connected.clone(),
+            ui_dispatcher.clone(),
+        ));
         Self {
             client_tx,
             connected,
+            ui_dispatcher,
         }
     }
 
@@ -242,6 +250,7 @@ async fn run_control_link(
     mut client_rx: watch::Receiver<Option<TerminalDaemonClient>>,
     app_handle: tauri::AppHandle,
     connected: Arc<AtomicBool>,
+    ui_dispatcher: Arc<UiToolDispatcherSlot>,
 ) {
     // 跨重连保留：已补拉过的身份事件不再重复应用，notifier 的去重与待投队列
     // 也不能随断线清零。
@@ -330,12 +339,8 @@ async fn run_control_link(
                     // 行为与旧桌面一致。设置改动在下次（重）连时生效。
                     let (provider_tx, mut provider_rx) =
                         tokio::sync::mpsc::channel::<String>(ui_provider_link::OUTBOUND_CAPACITY);
-                    let mut provider = ui_provider_enabled(&app_handle).then(|| {
-                        UiProviderSession::new(
-                            ui_provider_link::current_ui_tool_dispatcher(),
-                            provider_tx.clone(),
-                        )
-                    });
+                    let mut provider = ui_provider_enabled(&app_handle)
+                        .then(|| ui_dispatcher.session(provider_tx.clone()));
                     if provider.is_some() {
                         use futures_util::SinkExt;
                         let hello = cc_panes_api::control::ControlUplink::UiProviderHello(
