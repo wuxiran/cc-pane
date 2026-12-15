@@ -716,33 +716,28 @@ fn configure_companion_command(
 #[cfg(test)]
 mod tests;
 
-/// Read a single consistent settings snapshot. The default enabled=true is the
-/// desktop's existing behaviour. It is not by itself a headless startup request.
+/// Read a single consistent settings snapshot. `webAccess.enabled` defaults to
+/// true and every settings save persists it, so it is never a headless request.
+/// The daemon owns the Web companion only with the dedicated `background.web`
+/// grant, which only an explicit change in the local settings form can write.
 pub struct Policy {
     pub mesh_discovery: bool,
     pub auto: bool,
-    pub explicit: bool,
     pub web: WebAccessSettings,
 }
 impl Policy {
     pub fn read(path: &Path) -> AppResult<Self> {
         let raw = std::fs::read_to_string(path)?;
-        let value = toml::from_str::<toml::Value>(&raw)
-            .map_err(|_| AppError::from("Cannot parse Web configuration"))?;
-        let enabled = value
-            .get("webAccess")
-            .and_then(|w| w.get("enabled"))
-            .and_then(toml::Value::as_bool);
-        let mut settings = value
-            .try_into::<crate::models::settings::AppSettings>()
+        let mut settings = toml::from_str::<crate::models::settings::AppSettings>(&raw)
             .map_err(|_| AppError::from("Invalid Web configuration"))?;
         settings.merge_missing_defaults();
-        let web = settings.web_access;
+        let background = settings.orchestrator.background;
         Ok(Self {
-            mesh_discovery: settings.orchestrator.background.effective().mesh_discovery,
-            auto: !settings.orchestrator.desktop_is_host() && settings.terminal.daemon_enabled,
-            explicit: enabled == Some(true) || web.allow_devices || web.allow_lan,
-            web,
+            mesh_discovery: background.effective().mesh_discovery,
+            auto: !settings.orchestrator.desktop_is_host()
+                && settings.terminal.daemon_enabled
+                && background.web,
+            web: settings.web_access,
         })
     }
 }

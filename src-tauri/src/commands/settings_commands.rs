@@ -24,16 +24,29 @@ pub fn get_settings(service: State<'_, Arc<SettingsService>>) -> AppResult<AppSe
 
 /// 更新设置
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
     app: AppHandle,
-    service: State<'_, Arc<SettingsService>>,
-    history_watch_manager: State<'_, Arc<HistoryWatchManager>>,
-    task_queue_service: State<'_, Arc<TaskQueueService>>,
-    terminal_backend: State<'_, Arc<TerminalBackendState>>,
     settings: AppSettings,
     background_changes: Option<cc_panes_core::models::orchestrator_settings::BackgroundChanges>,
 ) -> AppResult<AppSettings> {
     debug!("cmd::update_settings");
+    // Saving may reconfigure the Web companion through the daemon (blocking HTTP).
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings_blocking(&app, settings, background_changes)
+    })
+    .await
+    .map_err(|error| crate::utils::AppError::from(error.to_string()))?
+}
+
+fn update_settings_blocking(
+    app: &AppHandle,
+    settings: AppSettings,
+    background_changes: Option<cc_panes_core::models::orchestrator_settings::BackgroundChanges>,
+) -> AppResult<AppSettings> {
+    let service = app.state::<Arc<SettingsService>>();
+    let history_watch_manager = app.state::<Arc<HistoryWatchManager>>();
+    let task_queue_service = app.state::<Arc<TaskQueueService>>();
+    let terminal_backend = app.state::<Arc<TerminalBackendState>>();
     let previous_settings = service.get_settings();
     let was_enabled = previous_settings.local_history.enabled;
     let task_queue_was_enabled = previous_settings.terminal.task_queue_enabled;
@@ -65,7 +78,7 @@ pub fn update_settings(
     // 门控 skill（heavy-run）随「重负载门禁」开关出现 / 消失，无需重启：重物化 managed 目录。
     // 失败只记日志——设置本身已保存，skill 目录下次启动还会再物化一遍。
     if skill_gate_changed {
-        rematerialize_bundled_skills(&app, &service.get_settings());
+        rematerialize_bundled_skills(app, &service.get_settings());
     }
     // replay 上限跟随 scrollback（docs/71 §9.2）：调小立刻 front-drop 到新上限，
     // 调大只抬上限。仅在真变了时才扫全表——它要逐个上 replay 锁，而那把锁正被

@@ -62,7 +62,7 @@
     "deviceMcp": "MCP 外部 应用 token 端点",
     "tailscale": "Tailscale 远程 tailnet",
     "webService": "Web 服务 启动 停止 重启 打开 浏览器",
-    "backgroundServices": "后台服务 daemon 守护进程 ACP Agent Chat Claude DSH 本机引擎 Bot 机器人 Mesh 设备发现 即时消息 IM Telegram 自动化调度 共享 MCP 服务 重任务并发管理",
+    "backgroundServices": "后台服务 daemon 守护进程 ACP Agent Chat Claude DSH 本机引擎 Bot 机器人 Web 服务 Mesh 设备发现 即时消息 IM Telegram 自动化调度 共享 MCP 服务 重任务并发管理",
     "backgroundControls": "登录系统 启动项 登录自启 开机自启 远程审批 后台服务",
     "orchestrator": "编排器 MCP 端点 监听 YOLO",
     "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 辅助功能 操作桌面 系统权限 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC"
@@ -1266,6 +1266,10 @@
     "bots": {
       "title": "Bot 与 Mesh 请求",
       "description": "关闭桌面后继续处理 Bot 消息和 Mesh 请求，沿用已有的共享和审批设置。"
+    },
+    "web": {
+      "title": "关闭桌面后保持 Web 服务",
+      "description": "由后台服务托管 Web 服务，随后台服务启动，关闭桌面后继续运行。关闭时 Web 服务只在桌面打开期间运行。此开关不受环境变量影响。"
     },
     "meshDiscovery": {
       "title": "Mesh 设备发现",

@@ -20,7 +20,7 @@ describe("background capability preferences", () => {
   it("defaults every missing switch to off without emitting a change", () => {
     const change = vi.fn();
     render(<BackgroundCapabilitiesBlock orchestrator={legacy} onChange={change} />);
-    expect(screen.getAllByRole("switch")).toHaveLength(10);
+    expect(screen.getAllByRole("switch")).toHaveLength(11);
     for (const toggle of screen.getAllByRole("switch")) expect(toggle).not.toBeChecked();
     expect(screen.getByText(/环境变量优先/)).toBeInTheDocument();
     expect(screen.getByText(/环境变量不能覆盖/)).toBeInTheDocument();
@@ -32,6 +32,7 @@ describe("background capability preferences", () => {
     ["Agent Chat（ACP）", "acp"],
     ["使用本机已准备的 Claude 和 DSH", "preparedEngines"],
     ["Bot 与 Mesh 请求", "bots"],
+    ["关闭桌面后保持 Web 服务", "web"],
     ["Mesh 设备发现", "meshDiscovery"],
     ["即时消息（IM）", "im"],
     ["自动化调度", "automations"],

@@ -56,6 +56,10 @@ pub struct BackgroundSettings {
     pub mesh_discovery: bool,
     pub remote_approval: bool,
     pub prepared_engines: bool,
+    /// Let the daemon own the Web companion, so it keeps running (and starts
+    /// at daemon boot) without the desktop. `webAccess.enabled` defaults to
+    /// true and is written by every settings save, so it is never this grant.
+    pub web: bool,
 }
 
 /// Only preferences edited in the local settings panel are authoritative.
@@ -75,6 +79,7 @@ pub struct BackgroundChanges {
     pub mesh_discovery: Option<bool>,
     pub remote_approval: Option<bool>,
     pub prepared_engines: Option<bool>,
+    pub web: Option<bool>,
 }
 
 impl BackgroundChanges {
@@ -119,6 +124,9 @@ impl BackgroundChanges {
         }
         if let Some(enabled) = self.prepared_engines {
             background.prepared_engines = enabled;
+        }
+        if let Some(enabled) = self.web {
+            background.web = enabled;
         }
         Ok(())
     }

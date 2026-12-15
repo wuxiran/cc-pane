@@ -115,7 +115,6 @@ impl Owner {
             auto: true,
             mesh_discovery,
             web,
-            explicit,
         }) = policy
         else {
             *state = Lifecycle::default();
@@ -156,7 +155,9 @@ impl Owner {
                 _ => {}
             }
         }
-        let wanted = web.enabled && state.manual.unwrap_or(explicit);
+        // Ownership already requires the dedicated background grant (Policy.auto),
+        // so a saved enable is the startup request unless explicitly stopped.
+        let wanted = web.enabled && state.manual.unwrap_or(true);
         if !wanted || changed || op == Some(Operation::Restart {}) {
             state.discovery.stop();
             self.child.stop();

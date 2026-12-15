@@ -40,16 +40,31 @@ impl Link {
         if !path.exists() && self.remote.is_none() {
             return Ok(None);
         }
-        let client =
-            TerminalDaemonClient::from_manifest_path(path)?.with_timeout(Duration::from_secs(2));
-        if !client
-            .addr()
-            .parse::<std::net::SocketAddr>()
-            .is_ok_and(|addr| addr.ip().is_loopback())
-        {
-            return Err(AppError::from("Web management requires a local daemon"));
-        }
-        let status = client.status()?;
+        // The daemon never removes its manifest. Until a daemon has actually
+        // taken the Web companion, an unreadable or unreachable one is only a
+        // stale file: the desktop keeps hosting locally. Once it is the owner,
+        // losing it must not spawn a second copy.
+        let probe = || {
+            let client = TerminalDaemonClient::from_manifest_path(path)?
+                .with_timeout(Duration::from_secs(2));
+            if !client
+                .addr()
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| addr.ip().is_loopback())
+            {
+                return Err(AppError::from("Web management requires a local daemon"));
+            }
+            let status = client.status()?;
+            Ok((client, status))
+        };
+        let (client, status) = match probe() {
+            Ok(found) => found,
+            Err(error) if self.remote.is_some() => return Err(error),
+            Err(error) => {
+                tracing::debug!(%error, "daemon unavailable; Web stays on the desktop");
+                return Ok(None);
+            }
+        };
         Ok(status
             .capabilities
             .iter()
@@ -169,8 +184,11 @@ impl WebAccessLifecycle {
     pub fn stop(&self, settings: &WebAccessSettings) -> AppResult<WebAccessStatus> {
         let mut link = self.lock();
         self.local.stop();
+        // Only record the stop once the owner confirmed it. A failed remote stop
+        // leaves the daemon's child running, so it must not look stopped here.
+        let reply = link.remote(&self.local, Operation::Stop {})?;
         link.stopped = true;
-        if let Some(reply) = link.remote(&self.local, Operation::Stop {})? {
+        if let Some(reply) = reply {
             return Ok(reply.status);
         }
         Ok(self.local.status(settings))
@@ -218,6 +236,7 @@ impl WebAccessLifecycle {
         }
         if old.orchestrator.desktop_is_host() == new.orchestrator.desktop_is_host()
             && old.terminal.daemon_enabled == new.terminal.daemon_enabled
+            && old.orchestrator.background.web == new.orchestrator.background.web
             && serde_json::to_value(&old.web_access).ok()
                 == serde_json::to_value(&new.web_access).ok()
         {

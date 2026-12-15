@@ -76,6 +76,65 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
         .is_err());
 }
 
+fn dead_manifest(dir: &Path) -> PathBuf {
+    // Bind then drop so nothing listens on the recorded address.
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let path = dir.join("daemon-manifest.json");
+    fs::write(
+        &path,
+        serde_json::json!({"pid":42,"startedAt":1,"addr":addr,"token":"fixture-only"}).to_string(),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn stale_manifest_of_a_dead_daemon_falls_back_to_the_desktop() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut link = Link {
+        manifest: Some(dead_manifest(temp.path())),
+        ..Default::default()
+    };
+    for op in [
+        Operation::Status {},
+        Operation::Attach {},
+        Operation::Stop {},
+    ] {
+        assert!(link.remote(&WebChild::default(), op).unwrap().is_none());
+    }
+    assert!(link.client().unwrap().is_none());
+    let web = WebAccessLifecycle {
+        link: Mutex::new(link),
+        ..Default::default()
+    };
+    let settings = WebAccessSettings::default();
+    assert!(!web.status(&settings).unwrap().running);
+    assert!(!web.stop(&settings).unwrap().running);
+}
+
+#[test]
+fn failed_remote_stop_is_reported_and_not_recorded_as_stopped() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = dead_manifest(temp.path());
+    let addr = TerminalDaemonClient::from_manifest_path(&path)
+        .unwrap()
+        .addr()
+        .to_owned();
+    let web = WebAccessLifecycle {
+        link: Mutex::new(Link {
+            manifest: Some(path),
+            remote: Some(addr),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(web.stop(&WebAccessSettings::default()).is_err());
+    assert!(!web.lock().stopped);
+}
+
 struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -170,7 +229,7 @@ fn real_companion_outlives_desktop_and_obeys_explicit_stop_and_settings() {
     let policy = root.join("config/config.toml");
     let web_port = port();
     let configure = |enabled: bool| {
-        write_atomic(&policy, format!("[orchestrator]\nhost='auto'\n[webAccess]\nenabled={enabled}\nport={web_port}\nallowDevices=true\n")).unwrap()
+        write_atomic(&policy, format!("[orchestrator]\nhost='auto'\n[orchestrator.background]\nweb=true\n[webAccess]\nenabled={enabled}\nport={web_port}\nallowDevices=true\n")).unwrap()
     };
     configure(true);
     let mut guard = start_daemon(root, &policy, web_port);

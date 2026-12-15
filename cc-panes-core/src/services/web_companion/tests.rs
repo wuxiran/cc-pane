@@ -163,16 +163,75 @@ fn no_implicit_background_listener_or_extra_remote_permission() {
     std::fs::write(&path, "[orchestrator]\nhost='auto'\n").unwrap();
     let defaults = Policy::read(&path).unwrap();
     assert!(defaults.web.enabled);
-    assert!(!defaults.explicit);
+    assert!(!defaults.auto);
     assert!(!defaults.web.allow_devices && !defaults.web.allow_remote_force_adopt);
-    std::fs::write(&path, "[webAccess]\nenabled=true\nport=1\n").unwrap();
-    let explicit = Policy::read(&path).unwrap();
-    assert!(explicit.explicit && explicit.web.enabled);
-    assert_eq!(desired_bind_host(&explicit.web), "127.0.0.1");
+    // Hand-written raw keys, even remote access, are not the background grant.
+    std::fs::write(
+        &path,
+        "[orchestrator]\nhost='auto'\n[webAccess]\nenabled=true\nallowDevices=true\nallowLan=true\n",
+    )
+    .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    std::fs::write(
+        &path,
+        "[orchestrator]\nhost='auto'\n[orchestrator.background]\nweb=true\n[webAccess]\nenabled=true\nport=1\n",
+    )
+    .unwrap();
+    let granted = Policy::read(&path).unwrap();
+    assert!(granted.auto && granted.web.enabled);
+    assert_eq!(desired_bind_host(&granted.web), "127.0.0.1");
+    std::fs::write(
+        &path,
+        "[orchestrator.background]\nweb=true\n[webAccess]\nenabled=true\n",
+    )
+    .unwrap();
+    assert!(
+        !Policy::read(&path).unwrap().auto,
+        "desktop host never delegates"
+    );
     std::fs::write(&path, "[webAccess]\nenabled=false\nallowDevices=true\n").unwrap();
     assert!(!Policy::read(&path).unwrap().web.enabled);
     std::fs::write(&path, "[webAccess]\nenabled=[]\n").unwrap();
     assert!(Policy::read(&path).is_err());
+}
+
+#[test]
+fn a_generic_settings_save_is_never_a_headless_web_request() {
+    use crate::models::orchestrator_settings::BackgroundChanges;
+    use crate::services::SettingsService;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let service = SettingsService::new_with_config_path(path.clone());
+    let mut settings = service.get_settings();
+    settings.orchestrator.host = "auto".into();
+    settings.orchestrator.background.web = true;
+    settings.web_access.allow_devices = true;
+    // Host is a desktop preference, granted only through an explicit change.
+    service
+        .update_desktop_settings(
+            settings.clone(),
+            serde_json::from_str(r#"{"host":"auto"}"#).unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("enabled = true"));
+    assert!(!Policy::read(&path).unwrap().auto);
+    service
+        .update_preserving_background(settings.clone())
+        .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
+    let grant: BackgroundChanges = serde_json::from_str(r#"{"web":true}"#).unwrap();
+    service
+        .update_desktop_settings(service.get_settings(), grant, |_| Ok(()))
+        .unwrap();
+    assert!(Policy::read(&path).unwrap().auto);
+    let revoke: BackgroundChanges = serde_json::from_str(r#"{"web":false}"#).unwrap();
+    service
+        .update_desktop_settings(service.get_settings(), revoke, |_| Ok(()))
+        .unwrap();
+    assert!(!Policy::read(&path).unwrap().auto);
 }
 
 #[test]
