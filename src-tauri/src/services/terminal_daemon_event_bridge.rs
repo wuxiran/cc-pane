@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use cc_panes_core::constants::events as EV;
 use cc_panes_core::models::{
-    TerminalExit, TerminalGeometry, TerminalOutput, TerminalReplaySnapshot,
+    TerminalExit, TerminalGeometry, TerminalOutput, TerminalRecoverySnapshot,
+    TerminalReplaySnapshot,
 };
 use cc_panes_core::services::terminal_service::{SessionStatus, SessionStatusInfo};
 use cc_panes_core::services::{HistoryWatchManager, TerminalBackend};
@@ -46,6 +47,9 @@ struct SessionBridgeState {
     mode: BridgeMode,
     output_cursor: OutputCursor,
     legacy_snapshots: bool,
+    // WebSocket output has no reliable offset in a legacy replay string.
+    legacy_baseline_stale: bool,
+    last_geometry: Option<TerminalGeometry>,
 }
 
 impl SessionBridgeState {
@@ -55,6 +59,91 @@ impl SessionBridgeState {
 
     fn enter_polling(&mut self) {
         self.mode.enter_polling();
+    }
+
+    fn stream_output(
+        &mut self,
+        end_seq: Option<u64>,
+        data: String,
+        geometry: Option<TerminalGeometry>,
+    ) -> CursorDelta {
+        let delta = match end_seq {
+            Some(seq) => self.output_cursor.stream(seq, &data),
+            None => {
+                self.output_cursor.reset();
+                CursorDelta::Data(data)
+            }
+        };
+        if !matches!(delta, CursorDelta::Unchanged) {
+            self.legacy_baseline_stale = true;
+            self.last_geometry = geometry.or(self.last_geometry);
+        }
+        delta
+    }
+
+    fn apply_snapshot_delta(&mut self, current: String) -> CursorDelta {
+        self.output_cursor.reset();
+        self.last_geometry = None;
+        // A preceding stream may already have delivered part of this suffix.
+        // Without sequence numbers, recover once instead of appending it twice.
+        let outcome = if std::mem::take(&mut self.legacy_baseline_stale) {
+            SnapshotDelta::Mismatch
+        } else {
+            replay_snapshot_delta(&self.last_snapshot, &current)
+        };
+        if !matches!(outcome, SnapshotDelta::Unchanged) {
+            self.last_snapshot = current;
+        }
+        match outcome {
+            SnapshotDelta::Delta(data) => CursorDelta::Data(data),
+            SnapshotDelta::Mismatch => CursorDelta::Resync,
+            SnapshotDelta::Unchanged => CursorDelta::Unchanged,
+        }
+    }
+
+    fn recover(
+        &mut self,
+        snapshot: TerminalRecoverySnapshot,
+    ) -> (CursorDelta, Option<u64>, Option<TerminalGeometry>) {
+        // New Web can wrap an old daemon's replay in a successful recovery
+        // response. Consume it directly without disabling recovery for later epochs.
+        if snapshot.checkpoint_epoch == 0 && snapshot.end_seq == 0 && snapshot.checkpoint.is_none()
+        {
+            return (self.apply_snapshot_delta(snapshot.delta), None, None);
+        }
+        let delta = self.output_cursor.recovery(
+            snapshot.checkpoint_epoch,
+            snapshot.end_seq,
+            &snapshot.delta,
+        );
+        self.legacy_baseline_stale = true;
+        let last = snapshot.delta_resizes.last();
+        let geometry = last
+            .map(|r| TerminalGeometry {
+                cols: r.cols,
+                rows: r.rows,
+            })
+            .or(snapshot.delta_geometry)
+            .or_else(|| {
+                snapshot.checkpoint.as_ref().map(|cp| TerminalGeometry {
+                    cols: cp.cols,
+                    rows: cp.rows,
+                })
+            });
+        // One output frame can express only one grid. If the missing suffix
+        // crosses a resize (including a trailing one), use the existing full
+        // replay path, which applies every resize between awaited writes.
+        let replay = match &delta {
+            CursorDelta::Data(data) => last.is_some_and(|mark| {
+                let prefix = &snapshot.delta[..snapshot.delta.len() - data.len()];
+                mark.offset > prefix.encode_utf16().count() as u64
+            }),
+            CursorDelta::Unchanged => geometry.is_some() && geometry != self.last_geometry,
+            CursorDelta::Resync => true,
+        };
+        self.last_geometry = geometry;
+        let delta = if replay { CursorDelta::Resync } else { delta };
+        (delta, Some(snapshot.end_seq), geometry)
     }
 }
 
@@ -133,6 +222,7 @@ impl TerminalDaemonEventBridge {
             let state = sessions.entry(session_id.clone()).or_default();
             if let Some(snapshot) = initial_snapshot {
                 state.last_snapshot = snapshot;
+                state.legacy_baseline_stale = false;
             }
             if state.started {
                 false
@@ -340,13 +430,7 @@ impl TerminalDaemonEventBridge {
                     let Some(state) = sessions.get_mut(session_id) else {
                         return Ok(false);
                     };
-                    match end_seq {
-                        Some(seq) => state.output_cursor.stream(seq, &data),
-                        None => {
-                            state.output_cursor.reset();
-                            CursorDelta::Data(data)
-                        }
-                    }
+                    state.stream_output(end_seq, data, geometry)
                 };
                 self.emit_cursor_delta(session_id, delta, end_seq, geometry)?;
                 Ok(false)
@@ -496,18 +580,14 @@ impl TerminalDaemonEventBridge {
         let Some(snapshot) = snapshot else {
             return Ok(());
         };
-        let delta = {
+        let (delta, end_seq, geometry) = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
             let Some(state) = sessions.get_mut(session_id) else {
                 return Ok(());
             };
-            state.output_cursor.recovery(
-                snapshot.checkpoint_epoch,
-                snapshot.end_seq,
-                &snapshot.delta,
-            )
+            state.recover(snapshot)
         };
-        self.emit_cursor_delta(session_id, delta, Some(snapshot.end_seq), None)
+        self.emit_cursor_delta(session_id, delta, end_seq, geometry)
     }
 
     fn emit_cursor_delta(
@@ -558,29 +638,14 @@ impl TerminalDaemonEventBridge {
             return Ok(());
         };
 
-        match self.apply_snapshot_delta(session_id, &snapshot) {
-            SnapshotDelta::Delta(delta) => {
-                self.emit_to_webview(
-                    EV::TERMINAL_OUTPUT,
-                    serde_json::to_value(TerminalOutput {
-                        session_id: session_id.to_string(),
-                        data: delta,
-                        // 轮询降级路径按快照差分产出，坐标系与 raw seq 无关，不产 seq。
-                        end_seq: None,
-                        geometry: None,
-                    })?,
-                )?;
-            }
-            SnapshotDelta::Mismatch => {
-                self.emit_to_webview(
-                    EV::TERMINAL_DESYNC,
-                    serde_json::json!({ "sessionId": session_id }),
-                )?;
-            }
-            SnapshotDelta::Unchanged => {}
-        }
-
-        Ok(())
+        let delta = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            let Some(state) = sessions.get_mut(session_id) else {
+                return Ok(());
+            };
+            state.apply_snapshot_delta(snapshot.data)
+        };
+        self.emit_cursor_delta(session_id, delta, None, None)
     }
 
     async fn poll_status(
@@ -613,22 +678,6 @@ impl TerminalDaemonEventBridge {
         }
 
         Ok(poll_status)
-    }
-
-    fn apply_snapshot_delta(
-        &self,
-        session_id: &str,
-        snapshot: &TerminalReplaySnapshot,
-    ) -> SnapshotDelta {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
-        let state = sessions.entry(session_id.to_string()).or_default();
-        let outcome = replay_snapshot_delta(&state.last_snapshot, &snapshot.data);
-        // Mismatch 也要重置基线：desync 恢复后前端画面 == 当前快照，
-        // 下一轮轮询从此处继续前缀比对。
-        if !matches!(outcome, SnapshotDelta::Unchanged) {
-            state.last_snapshot = snapshot.data.clone();
-        }
-        outcome
     }
 
     fn should_emit_status(&self, session_id: &str, status: &SessionStatusInfo) -> bool {
