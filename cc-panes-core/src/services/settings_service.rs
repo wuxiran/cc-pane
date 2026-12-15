@@ -131,7 +131,12 @@ impl SettingsService {
         self.save_update(settings, Some(changes), register)
     }
 
-    fn save_update(&self, mut next: AppSettings, changes: Option<BackgroundChanges>, register: impl Fn(bool) -> Result<()>) -> Result<()> {
+    fn save_update(
+        &self,
+        mut next: AppSettings,
+        changes: Option<BackgroundChanges>,
+        register: impl Fn(bool) -> Result<()>,
+    ) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.write_lock()?;
         let mut registration = None;
@@ -147,17 +152,22 @@ impl SettingsService {
             let old = next.orchestrator.background.login_startup;
             changes.apply(&mut next)?;
             let new = next.orchestrator.background.login_startup;
-            if old != new { registration = Some((old, new)); }
+            if old != new {
+                registration = Some((old, new));
+            }
         }
         next.main_window = current.main_window.clone();
         next.wallpaper.keep_legacy_from(&current.wallpaper);
         next.merge_missing_defaults();
         // Hold the same cross-process lock across the OS change, atomic
         // config replacement and possible rollback. Never register on reload.
-        if let Some((_, new)) = registration { register(new)?; }
+        if let Some((_, new)) = registration {
+            register(new)?;
+        }
         if let Err(error) = self.save_to_file(&next) {
             if let Some((old, _)) = registration {
-                register(old).with_context(|| format!("Failed to roll back login item after {error}"))?;
+                register(old)
+                    .with_context(|| format!("Failed to roll back login item after {error}"))?;
             }
             return Err(error);
         }
@@ -233,22 +243,46 @@ mod tests {
         let a = SettingsService::new_with_config_path(path.clone());
         let b = SettingsService::new_with_config_path(path.clone());
         let calls = std::cell::RefCell::new(Vec::new());
-        let register = |on| { calls.borrow_mut().push(on); Ok(()) };
-        let grant = serde_json::from_str(r#"{"host":"auto","loginStartup":true,"remoteApproval":true}"#).unwrap();
-        a.update_desktop_settings(a.get_settings(),grant,register).unwrap();
-        b.update_desktop_settings(b.get_settings(), Default::default(), register).unwrap();
+        let register = |on| {
+            calls.borrow_mut().push(on);
+            Ok(())
+        };
+        let grant =
+            serde_json::from_str(r#"{"host":"auto","loginStartup":true,"remoteApproval":true}"#)
+                .unwrap();
+        a.update_desktop_settings(a.get_settings(), grant, register)
+            .unwrap();
+        b.update_desktop_settings(b.get_settings(), Default::default(), register)
+            .unwrap();
         assert!(b.get_settings().orchestrator.background.login_startup);
-        let revoke = serde_json::from_str(r#"{"loginStartup":false,"remoteApproval":false}"#).unwrap();
-        a.update_desktop_settings(a.get_settings(), revoke,register).unwrap();
+        let revoke =
+            serde_json::from_str(r#"{"loginStartup":false,"remoteApproval":false}"#).unwrap();
+        a.update_desktop_settings(a.get_settings(), revoke, register)
+            .unwrap();
         let im_only = serde_json::from_str(r#"{"im":true}"#).unwrap();
-        b.update_desktop_settings(b.get_settings(), im_only,register).unwrap();
+        b.update_desktop_settings(b.get_settings(), im_only, register)
+            .unwrap();
         let actual = b.get_settings().orchestrator;
-        assert_eq!(actual.host,"auto");
-        assert!(actual.background.im && !actual.background.remote_approval && !actual.background.login_startup);
-        assert_eq!(*calls.borrow(), [true,false]);
+        assert_eq!(actual.host, "auto");
+        assert!(
+            actual.background.im
+                && !actual.background.remote_approval
+                && !actual.background.login_startup
+        );
+        assert_eq!(*calls.borrow(), [true, false]);
         let enable = serde_json::from_str(r#"{"loginStartup":true}"#).unwrap();
-        assert!(a.update_desktop_settings(a.get_settings(), enable, |_|anyhow::bail!("registration failed")).is_err());
-        assert!(!SettingsService::new_with_config_path(path).get_settings().orchestrator.background.login_startup);
+        assert!(a
+            .update_desktop_settings(a.get_settings(), enable, |_| anyhow::bail!(
+                "registration failed"
+            ))
+            .is_err());
+        assert!(
+            !SettingsService::new_with_config_path(path)
+                .get_settings()
+                .orchestrator
+                .background
+                .login_startup
+        );
     }
 
     #[test]

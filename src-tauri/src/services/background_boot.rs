@@ -72,5 +72,4 @@ mod tests {
         prefs.terminal.daemon_enabled = false;
         assert!(!requested(&prefs));
     }
-
 }

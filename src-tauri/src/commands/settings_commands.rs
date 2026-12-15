@@ -43,10 +43,14 @@ pub fn update_settings(
     let scrollback = settings.terminal.scrollback;
     let skill_gate_changed =
         crate::services::bundled_skills::skill_gate_changed(&previous_settings, &settings);
-    service.update_desktop_settings(settings, background_changes.unwrap_or_default(), |enabled| {
-        crate::services::background_startup::sync_login_startup(enabled)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))
-    })?;
+    service.update_desktop_settings(
+        settings,
+        background_changes.unwrap_or_default(),
+        |enabled| {
+            crate::services::background_startup::sync_login_startup(enabled)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
+    )?;
     if let Err(error) = app
         .state::<Arc<crate::services::WebAccessLifecycle>>()
         .settings_changed(
