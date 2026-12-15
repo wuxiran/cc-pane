@@ -306,6 +306,13 @@ impl PeerDirectory {
         }
     }
 
+    /// Forget the term's follower database when that term ends.
+    pub fn detach(&self) {
+        if let PeerRecords::Follower(slot) = &self.records {
+            *slot.write() = std::sync::Weak::new();
+        }
+    }
+
     pub fn devices(&self) -> &Arc<DeviceService> {
         &self.devices
     }

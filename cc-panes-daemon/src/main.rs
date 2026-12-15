@@ -237,6 +237,18 @@ impl SharedMcpOwnerGuard {
         shared_mcp_owner::enable(config, service.clone())?;
         Ok(Self(service))
     }
+
+    /// The handover retries sleep and starting children blocks: keep both off
+    /// the async workers that serve the daemon.
+    async fn enable_blocking(
+        config: &DaemonConfig,
+        service: Arc<SharedMcpService>,
+    ) -> Result<Self, String> {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || Self::enable(&config, service))
+            .await
+            .map_err(|error| format!("shared MCP ownership task failed: {error}"))?
+    }
 }
 
 impl Drop for SharedMcpOwnerGuard {
@@ -339,7 +351,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             .desktop_is_host()
         && background.shared_mcp
     {
-        match SharedMcpOwnerGuard::enable(&config, host_seed.shared_mcp.clone()) {
+        match SharedMcpOwnerGuard::enable_blocking(&config, host_seed.shared_mcp.clone()).await {
             Ok(owner) => Some(owner),
             Err(error) => {
                 tracing::warn!(%error,"shared MCP ownership unavailable");
@@ -399,37 +411,39 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     // 编排宿主（route B S8a）：默认 `desktop` 下桌面不传 `--orchestrator-host`，这里只记
     // 「disabled」，不打开 data.db、不碰租约和端口。
     let acp = Arc::new(std::sync::OnceLock::new());
+    // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
+    // supervisor 不起，它们一次也不会被任期用到。
+    let seed = Arc::new(orchestrator_host::HostSeed {
+        follow_background: true,
+        im_enabled: background.im,
+        bots_enabled: background.bots,
+        bots: Default::default(),
+        automations_enabled: background.automations,
+        prepared_engines: background.prepared_engines,
+        acp_runtime: tokio::runtime::Handle::current(),
+        acp: acp.clone(),
+        acp_enabled: background.acp,
+        daemon: config.clone(),
+        control: config.orchestrator().clone(),
+        app_paths: app_paths.clone(),
+        settings: settings_service.clone(),
+        terminal_service: _terminal_service_guard.clone(),
+        terminal_backend,
+        provider_service: host_seed.provider_service,
+        launch_profile_service: host_seed.launch_profile_service,
+        external_skill_registry: host_seed.external_skill_registry,
+        workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
+        ssh_credentials: ssh_credential_service_for_host,
+        events: Arc::new(control_notifier::ControlEventEmitter::new(
+            config.ws_emitter(),
+        )),
+    });
+    seed.register_busy_probes();
     let orchestrator_host = orchestrator_host::start(
         host_launch,
         app_paths.data_dir().to_path_buf(),
         app_paths.database_path(),
-        // 任期工具面的进程级对象（S8b-1）：只是把已构造好的 `Arc` 收拢起来；默认 `desktop` 下
-        // supervisor 不起，它们一次也不会被任期用到。
-        Arc::new(orchestrator_host::HostSeed {
-            follow_background: true,
-            im_enabled: background.im,
-            bots_enabled: background.bots,
-            bots: Default::default(),
-            automations_enabled: background.automations,
-            prepared_engines: background.prepared_engines,
-            acp_runtime: tokio::runtime::Handle::current(),
-            acp: acp.clone(),
-            acp_enabled: background.acp,
-            daemon: config.clone(),
-            control: config.orchestrator().clone(),
-            app_paths: app_paths.clone(),
-            settings: settings_service.clone(),
-            terminal_service: _terminal_service_guard.clone(),
-            terminal_backend,
-            provider_service: host_seed.provider_service,
-            launch_profile_service: host_seed.launch_profile_service,
-            external_skill_registry: host_seed.external_skill_registry,
-            workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
-            ssh_credentials: ssh_credential_service_for_host,
-            events: Arc::new(control_notifier::ControlEventEmitter::new(
-                config.ws_emitter(),
-            )),
-        }),
+        seed,
         config.orchestrator().clone(),
         config.shutdown_signal(),
     );

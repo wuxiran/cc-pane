@@ -216,6 +216,11 @@ impl BotMeshService {
         }
     }
 
+    /// True while any accepted mesh turn has not finished.
+    pub fn has_active_turns(&self) -> bool {
+        !self.active_traces.lock().is_empty()
+    }
+
     pub fn active_trace(&self, bot_id: &str) -> Option<ActiveTrace> {
         self.active_traces.get(bot_id)
     }

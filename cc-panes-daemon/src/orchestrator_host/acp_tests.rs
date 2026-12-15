@@ -153,6 +153,11 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
     let observed = next(&mut socket, "user_prompt").await;
     assert_eq!(observed["payload"]["origin"], "device:Phone");
     let permission = next(&mut socket, "permission_request").await;
+    // A desktop upgrade or manifest self-check must not stop a turn in flight.
+    running.seed.register_busy_probes();
+    assert!(running.seed.shared_acp().has_active_turns_now());
+    assert!(!running.seed.daemon.shutdown_if_idle(None));
+    assert!(!*running.seed.daemon.shutdown_signal().borrow());
     let req = json!({"op":"permission","requestKey":permission["payload"]["requestKey"],"optionId":"allow"});
     let approved = request(port, "POST", &desktop, &auth, Some(&req)).await;
     assert_eq!(approved.status, 200, "{}", approved.body);
@@ -161,6 +166,13 @@ async fn daemon_acp_headless_chat_web_replay_permission_and_desktop_cancel() {
         .to_string()
         .contains("fixture-ok"));
     next(&mut socket, "turn_ended").await;
+    timeout(WAIT, async {
+        while running.seed.shared_acp().has_active_turns_now() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("an idle chat between turns is not active work");
     let duplicate = request(
         port,
         "POST",

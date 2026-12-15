@@ -100,6 +100,7 @@ impl DaemonConfig {
                 restore_creation_locks: parking_lot::Mutex::new(HashMap::new()),
                 settings_reload: parking_lot::Mutex::new(SettingsReloadGate::default()),
                 keep_awake: parking_lot::Mutex::new(None),
+                busy_probes: parking_lot::Mutex::new(Vec::new()),
                 orchestrator,
             }),
         }
@@ -375,6 +376,12 @@ impl DaemonConfig {
         })
     }
 
+    /// Register daemon-hosted work that an idle shutdown must not interrupt.
+    /// Probes must be non-blocking and should report busy when unsure.
+    pub(crate) fn add_busy_probe(&self, probe: BusyProbe) {
+        self.inner.busy_probes.lock().push(probe);
+    }
+
     fn begin_create(&self) -> Result<CreateGuard, AppError> {
         let mut admission = self.inner.admission.lock();
         if admission.stopping {
@@ -402,6 +409,11 @@ impl DaemonConfig {
         // Unlike the informational status endpoint, a failed read is never idle.
         if !matches!(self.terminal_backend().get_all_status(), Ok(sessions) if sessions.is_empty())
         {
+            return false;
+        }
+        // An upgrade or self-check must not stop a daemon-hosted ACP, bot or
+        // automation turn (main.rs cleans those up on exit).
+        if self.inner.busy_probes.lock().iter().any(|probe| probe()) {
             return false;
         }
         admission.stopping = true;
@@ -470,6 +482,8 @@ impl DaemonConfig {
     }
 }
 
+pub(crate) type BusyProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct DaemonState {
     token: String,
     addr: SocketAddr,
@@ -485,6 +499,9 @@ struct DaemonState {
     /// 供 session_reaper 做孤儿过期判定。
     last_activity: parking_lot::RwLock<HashMap<String, Instant>>,
     admission: parking_lot::Mutex<Admission>,
+    /// Non-PTY work hosted by this process (ACP turns, bot mesh turns, automation
+    /// runs). Any probe returning true makes the daemon non-idle.
+    busy_probes: parking_lot::Mutex<Vec<BusyProbe>>,
     /// 会话写权限租约（docs/61 阶段 2）。
     ///
     /// daemon 是唯一同时持有 PTY、连接生命周期与全部客户端视图的一方，
@@ -4062,6 +4079,21 @@ mod tests {
         assert!(!idle_request(&config, "a").await);
         drop(second);
         assert!(idle_request(&config, "a").await);
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_refuses_while_daemon_hosted_work_is_busy() {
+        let backend = Arc::new(MockTerminalBackend::default());
+        let config = test_config("secret", "127.0.0.1:18083", backend);
+        let busy = Arc::new(AtomicBool::new(true));
+        let probe = busy.clone();
+        config.add_busy_probe(Arc::new(move || probe.load(Ordering::SeqCst)));
+        let signal = config.shutdown_signal();
+        assert!(!idle_request(&config, "a").await);
+        assert!(!*signal.borrow());
+        busy.store(false, Ordering::SeqCst);
+        assert!(idle_request(&config, "a").await);
+        assert!(*signal.borrow());
     }
 
     #[tokio::test]

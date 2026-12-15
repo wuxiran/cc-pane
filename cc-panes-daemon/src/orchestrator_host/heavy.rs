@@ -51,6 +51,12 @@ impl DaemonGate {
         });
         Self { runtime, database }
     }
+
+    /// Called when a term ends: a thread that still holds the old term's
+    /// `Database` must not let the process-lifetime gate write without a lease.
+    pub(super) fn detach(&self) {
+        *self.database.write() = Weak::new();
+    }
 }
 
 pub(super) fn routes(seed: &HostSeed, db: &HostDb, token: OrchestratorToken) -> Router {
@@ -135,5 +141,20 @@ mod tests {
             post(&two, "/acquire", "two", req("b")).await.1["outcome"],
             "granted"
         );
+    }
+
+    #[tokio::test]
+    async fn ending_a_term_detaches_its_database_even_while_something_keeps_it_alive() {
+        let env = Env::new();
+        let (seed, _) = test_seed(env.data_dir());
+        let db = HostDb::open(&env.db_path).unwrap();
+        let _router = routes(&seed, &db, "one".into());
+        let gate = seed.control.heavy.get().unwrap();
+        assert!(gate.database.read().upgrade().is_some());
+        // A lingering term thread still holds the Database after the lease is lost.
+        let lingering = db.database();
+        seed.detach_term_database();
+        assert!(gate.database.read().upgrade().is_none());
+        drop(lingering);
     }
 }
