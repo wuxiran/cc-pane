@@ -3,6 +3,9 @@ use super::transport::{
 };
 use super::*;
 
+#[cfg(windows)]
+mod windows_fixture;
+
 fn managed_launch_spec_for_test(
     data_dir: &std::path::Path,
     session_id: &str,
@@ -17,6 +20,9 @@ fn managed_launch_spec_for_test(
             command,
             args,
             cwd: data_dir.to_string_lossy().into_owned(),
+            #[cfg(windows)]
+            env: HashMap::from([(windows_fixture::MODE.to_owned(), session_id.to_owned())]),
+            #[cfg(not(windows))]
             env: HashMap::new(),
             env_remove: Vec::new(),
             managed_state_cleanup: Some(PiManagedStateCleanup::new(
@@ -45,12 +51,7 @@ fn short_lived_command() -> (String, Vec<String>) {
 }
 
 #[cfg(windows)]
-fn long_running_command() -> (String, Vec<String>) {
-    (
-        "cmd".to_string(),
-        vec!["/C".to_string(), "ping -n 30 127.0.0.1 > NUL".to_string()],
-    )
-}
+use windows_fixture::command as long_running_command;
 
 #[cfg(not(windows))]
 fn long_running_command() -> (String, Vec<String>) {
@@ -61,9 +62,7 @@ fn long_running_command() -> (String, Vec<String>) {
 }
 
 #[cfg(windows)]
-fn stdout_closed_long_running_command() -> (String, Vec<String>) {
-    long_running_command()
-}
+use windows_fixture::command as stdout_closed_long_running_command;
 
 #[cfg(not(windows))]
 fn stdout_closed_long_running_command() -> (String, Vec<String>) {
@@ -77,15 +76,7 @@ fn stdout_closed_long_running_command() -> (String, Vec<String>) {
 }
 
 #[cfg(windows)]
-fn marker_long_running_command() -> (String, Vec<String>) {
-    (
-        "cmd".to_string(),
-        vec![
-            "/C".to_string(),
-            "echo started > started & ping -n 30 127.0.0.1 > NUL".to_string(),
-        ],
-    )
-}
+use windows_fixture::command as marker_long_running_command;
 
 #[cfg(not(windows))]
 fn marker_long_running_command() -> (String, Vec<String>) {
@@ -233,11 +224,15 @@ async fn stop_cleans_managed_pi_state() {
         .start(launch)
         .await
         .expect("start long-lived process");
+    #[cfg(windows)]
+    let tree = windows_fixture::Tree::running(temp_dir.path()).await;
     let stopped = service
         .stop(&snapshot.rpc_session_id)
         .await
         .expect("stop process");
 
+    #[cfg(windows)]
+    tree.assert_exited().await;
     assert_eq!(stopped.phase, PiRpcSessionPhase::Exited);
     wait_for_path_state(&state_dir, false).await;
 }
@@ -274,6 +269,8 @@ async fn stdout_closure_does_not_clean_state_while_process_is_running() {
         .start(launch)
         .await
         .expect("start long-lived process");
+    #[cfg(windows)]
+    wait_for_path_state(&temp_dir.path().join("closed"), true).await;
     let premature_cleanup = tokio::time::timeout(Duration::from_millis(250), async {
         loop {
             if !state_dir.exists() {
@@ -306,11 +303,15 @@ async fn cancellation_before_session_registration_cleans_managed_state() {
     let start_service = service.clone();
     let start_task = tokio::spawn(async move { start_service.start(launch).await });
 
-    let started_marker = temp_dir.path().join("started");
-    wait_for_path_state(&started_marker, true).await;
+    #[cfg(not(windows))]
+    wait_for_path_state(&temp_dir.path().join("started"), true).await;
+    #[cfg(windows)]
+    let tree = windows_fixture::Tree::running(temp_dir.path()).await;
     start_task.abort();
-    assert!(start_task.await.is_err());
+    assert!(start_task.await.unwrap_err().is_cancelled());
     drop(session_lock);
+    #[cfg(windows)]
+    tree.assert_exited().await;
 
     wait_for_path_state(&state_dir, false).await;
 }
@@ -327,7 +328,34 @@ async fn cleanup_all_stops_and_cleans_managed_pi_state() {
         .start(launch)
         .await
         .expect("start long-lived process");
+    #[cfg(windows)]
+    let tree = windows_fixture::Tree::running(temp_dir.path()).await;
     service.cleanup_all().await;
+    #[cfg(windows)]
+    tree.assert_exited().await;
 
     wait_for_path_state(&state_dir, false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn shim_exit_closes_inherited_pipes_and_cleans_managed_state() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (command, args) = windows_fixture::command();
+    let (launch, state_dir) =
+        managed_launch_spec_for_test(temp_dir.path(), "shim-exit", command, args);
+    let service = PiRpcService::new();
+    let snapshot = service.start(launch).await.unwrap();
+    let tree = windows_fixture::Tree::running(temp_dir.path()).await;
+    std::fs::write(temp_dir.path().join("release"), b"").unwrap();
+    tree.assert_exited().await;
+    wait_for_path_state(&state_dir, false).await;
+    assert_eq!(
+        service
+            .snapshot(&snapshot.rpc_session_id)
+            .await
+            .unwrap()
+            .phase,
+        PiRpcSessionPhase::Exited
+    );
 }

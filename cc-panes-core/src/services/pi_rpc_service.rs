@@ -15,7 +15,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, ChildStdin};
+#[cfg(not(windows))]
+use tokio::process::Child;
+use tokio::process::ChildStdin;
 use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
 use tracing::warn;
 use uuid::Uuid;
@@ -29,6 +31,8 @@ const FINISHED_SESSION_RETENTION: Duration = Duration::from_secs(5 * 60);
 const STDERR_TAIL_LINES: usize = 80;
 
 mod transport;
+#[cfg(windows)]
+mod windows_process;
 
 /// Identifies the isolated Pi-family configuration created for one managed
 /// launch. Native launches never create this value, so their user-owned state
@@ -190,7 +194,10 @@ struct PiRpcSession {
     session_registry: Weak<RwLock<HashMap<String, Arc<PiRpcSession>>>>,
     snapshot: RwLock<PiRpcSessionSnapshot>,
     stdin: Mutex<ChildStdin>,
+    #[cfg(not(windows))]
     child: Mutex<Option<Child>>,
+    #[cfg(windows)]
+    process: windows_process::Process,
     pending: Mutex<HashMap<String, oneshot::Sender<PendingResult>>>,
     events: broadcast::Sender<PiRpcEvent>,
     stderr_tail: Mutex<VecDeque<String>>,
@@ -405,6 +412,8 @@ impl PiRpcService {
         }
         command.envs(&launch.env);
 
+        #[cfg(windows)]
+        windows_process::configure(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -445,6 +454,18 @@ impl PiRpcService {
             }
         };
 
+        #[cfg(windows)]
+        let (process, monitor) = match windows_process::attach(&child) {
+            Ok(job) => windows_process::Process::supervise(child, job),
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(AppError::coded(
+                    "PI_RPC_SPAWN_FAILED",
+                    format!("Unable to supervise Pi RPC: {error}"),
+                ));
+            }
+        };
+
         let rpc_session_id = Uuid::new_v4().to_string();
         let snapshot = PiRpcSessionSnapshot::starting(rpc_session_id.clone());
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
@@ -453,7 +474,10 @@ impl PiRpcService {
             session_registry: Arc::downgrade(&self.sessions),
             snapshot: RwLock::new(snapshot.clone()),
             stdin: Mutex::new(stdin),
+            #[cfg(not(windows))]
             child: Mutex::new(Some(child)),
+            #[cfg(windows)]
+            process,
             pending: Mutex::new(HashMap::new()),
             events,
             stderr_tail: Mutex::new(VecDeque::new()),
@@ -467,6 +491,8 @@ impl PiRpcService {
             .await
             .insert(rpc_session_id, session.clone());
         pending_managed_state_cleanup.disarm();
+        #[cfg(windows)]
+        tokio::spawn(monitor);
         tokio::spawn(transport::read_stdout(session.clone(), stdout));
         tokio::spawn(transport::read_stderr(session, stderr));
 
@@ -613,13 +639,23 @@ impl PiRpcService {
         let session = self.session(rpc_session_id).await?;
         // Best effort protocol abort first. Do not wait for its response here:
         // a wedged extension or provider must still be killable.
-        let _ = session
-            .write_value(&serde_json::json!({
-                "id": Uuid::new_v4().to_string(),
-                "type": "abort"
-            }))
-            .await;
+        let abort = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "type": "abort"
+        });
+        #[cfg(windows)]
+        let _ = tokio::time::timeout(Duration::from_millis(250), session.write_value(&abort)).await;
+        #[cfg(not(windows))]
+        let _ = session.write_value(&abort).await;
 
+        #[cfg(windows)]
+        let exit_code = session.process.stop().await.map_err(|error| {
+            AppError::coded(
+                "PI_RPC_STOP_FAILED",
+                format!("Unable to stop Pi RPC: {error}"),
+            )
+        })?;
+        #[cfg(not(windows))]
         let exit_result: AppResult<Option<i32>> = {
             let mut child_guard = session.child.lock().await;
             match child_guard.as_mut() {
@@ -640,6 +676,7 @@ impl PiRpcService {
                 },
             }
         };
+        #[cfg(not(windows))]
         let exit_code = match exit_result {
             Ok(exit_code) => exit_code,
             Err(error) => {
