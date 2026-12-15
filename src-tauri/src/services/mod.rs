@@ -6,6 +6,8 @@ pub mod acp_bridge_routes;
 #[path = "automation_service.rs"]
 pub(crate) mod automation_desktop;
 pub mod automation_routes;
+pub(crate) mod background_boot;
+pub(crate) mod background_startup;
 pub mod bot_mesh;
 pub mod bot_service;
 pub mod bridge_auth;

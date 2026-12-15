@@ -215,6 +215,8 @@ fn windows_path_to_wsl_path(path: &str) -> Option<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    let _keychain_ui = cc_panes_core::utils::macos_privacy::suppress_background_keychain_ui()?;
     // 不用 `#[tokio::main]`：默认 worker = 逻辑核数，32 核机器上这个只做 I/O 转发的
     // 进程白起 32 条线程。收口到 2..=8（默认 4，`CC_PANES_TOKIO_WORKERS` 可调）。
     let worker_threads = tokio_worker_threads_from_env();

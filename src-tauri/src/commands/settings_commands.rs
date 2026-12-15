@@ -42,7 +42,7 @@ pub fn update_settings(
     let scrollback = settings.terminal.scrollback;
     let skill_gate_changed =
         crate::services::bundled_skills::skill_gate_changed(&previous_settings, &settings);
-    service.update_settings(settings)?;
+    crate::services::background_boot::save(&service, settings)?;
     if let Err(error) = app
         .state::<Arc<crate::services::WebAccessLifecycle>>()
         .settings_changed(

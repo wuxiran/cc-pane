@@ -56,11 +56,35 @@ impl TerminalDaemonLifecycle {
         let _ = ORCHESTRATOR_HOST_ARGS.set(args);
     }
 
+    pub(crate) fn start_at_login(
+        paths: &AppPaths,
+        resources: Option<&Path>,
+        config: &Path,
+    ) -> AppResult<()> {
+        let lock = startup_lock(paths)?;
+        let manifest = paths.runtime_dir().join(MANIFEST_FILE);
+        if try_connect_manifest(&manifest).is_some() {
+            return Ok(());
+        }
+        let binary = installed_daemon_binary(resources)?;
+        let mut child = start_daemon_process(&binary, paths, config)?;
+        let client = wait_for_manifest(&manifest, Duration::from_secs(10))?;
+        if client.status()?.pid != child.id() {
+            return Err(AppError::from("Another daemon published a different manifest during login"));
+        }
+        drop(lock);
+        // Keep Linux autostart cgroups and AppImage mounts alive. The launch
+        // agent on macOS also stays responsible for its own process tree.
+        child.wait()?;
+        Ok(())
+    }
+
     pub fn connect_or_start(
         app_paths: &AppPaths,
         resource_dir: Option<&Path>,
         config_path: &Path,
     ) -> AppResult<TerminalDaemonClient> {
+        let _startup = startup_lock(app_paths)?;
         let manifest_path = app_paths.runtime_dir().join(MANIFEST_FILE);
         let daemon_binary = resolve_daemon_binary(resource_dir);
 
@@ -368,7 +392,7 @@ fn start_daemon_process(
     daemon_binary: &Path,
     app_paths: &AppPaths,
     config_path: &Path,
-) -> AppResult<()> {
+) -> AppResult<std::process::Child> {
     std::fs::create_dir_all(app_paths.runtime_dir())?;
     DAEMON_ATTRIBUTION_DRIFTED.store(false, Ordering::Relaxed);
 
@@ -404,7 +428,7 @@ fn start_daemon_process(
         }
     }
 
-    command.spawn().map_err(|error| {
+    let child = command.spawn().map_err(|error| {
         AppError::from(format!(
             "failed to start terminal daemon {}: {}",
             daemon_binary.display(),
@@ -413,7 +437,7 @@ fn start_daemon_process(
     })?;
 
     info!(binary = %daemon_binary.display(), "terminal daemon start requested");
-    Ok(())
+    Ok(child)
 }
 
 /// 启动时由桌面按自己的设置快照写一次（`lib.rs`，连 daemon 之前）；之后每次拉起 daemon
@@ -461,6 +485,26 @@ fn wait_for_manifest(manifest_path: &Path, timeout: Duration) -> AppResult<Termi
         timeout.as_millis(),
         manifest_path.display()
     )))
+}
+
+fn startup_lock(paths: &AppPaths) -> AppResult<std::fs::File> {
+    std::fs::create_dir_all(paths.runtime_dir())?;
+    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
+        .open(paths.runtime_dir().join("daemon-start.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn installed_daemon_binary(resources: Option<&Path>) -> AppResult<PathBuf> {
+    let name = daemon_binary_name();
+    if let Some(binary) = resources.map(|base| base.join("binaries").join(name)).filter(|p| p.is_file()) {
+        return Ok(binary);
+    }
+    let peer = std::env::current_exe()?.with_file_name(name);
+    if peer.is_file() {
+        return Ok(peer);
+    }
+    Err(AppError::from("No installed CC-Panes daemon for login startup"))
 }
 
 fn resolve_daemon_binary(resource_dir: Option<&Path>) -> AppResult<PathBuf> {

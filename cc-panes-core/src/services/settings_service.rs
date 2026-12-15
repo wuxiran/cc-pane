@@ -105,10 +105,22 @@ impl SettingsService {
         self.save_update(settings, true)
     }
 
-    fn save_update(&self, mut next: AppSettings, from_web: bool) -> Result<()> {
+    /// Partial desktop updates (tray, window, Web password) are never
+    /// authority to change the background capabilities.
+    pub fn update_preserving_background(&self, settings: AppSettings) -> Result<()> {
+        self.save_update(settings, true)
+    }
+
+    /// Check the current on-disk grant at the point of use, without replacing
+    /// any in-memory settings. Missing or malformed files are not grants.
+    pub fn remote_approval_enabled(&self) -> bool {
+        Self::load_from_file(&self.config_path).is_ok_and(|s| s.orchestrator.background.remote_approval)
+    }
+
+    fn save_update(&self, mut next: AppSettings, preserve_background: bool) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.write_lock()?;
-        if from_web {
+        if preserve_background {
             let disk = if self.config_path.try_exists()? {
                 Self::load_from_file(&self.config_path)?
             } else {
@@ -129,7 +141,9 @@ impl SettingsService {
 
     fn latest_for_partial_write(&self, current: &AppSettings) -> Result<AppSettings> {
         if self.config_path.try_exists()? {
-            Self::load_from_file(&self.config_path)
+            let mut next = Self::load_from_file(&self.config_path)?;
+            next.merge_missing_defaults();
+            Ok(next)
         } else {
             Ok(current.clone())
         }
@@ -199,12 +213,17 @@ mod tests {
         assert_eq!(web.get_settings().orchestrator.host, "desktop");
         assert_eq!(web.get_settings().orchestrator.background, Default::default());
         local.update_settings(granted.clone()).unwrap();
+        assert!(web.remote_approval_enabled());
         web.update_web_settings(web.get_settings()).unwrap();
         assert!(web.get_settings().orchestrator.background.remote_approval);
         local.update_settings(AppSettings::default()).unwrap();
+        assert!(!web.remote_approval_enabled());
+        web.update_preserving_background(granted.clone()).unwrap();
+        assert!(!web.remote_approval_enabled());
         web.update_web_settings(granted).unwrap();
         assert_eq!(web.get_settings().orchestrator.background, Default::default());
         std::fs::write(&path, "invalid = [").unwrap();
+        assert!(!web.remote_approval_enabled());
         assert!(web.update_web_settings(AppSettings::default()).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid = [");
     }

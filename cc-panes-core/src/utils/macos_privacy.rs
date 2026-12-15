@@ -108,6 +108,15 @@ pub fn responsibility_differs_from_self(other_pid: u32) -> bool {
     responsible_pid(other_pid).is_some_and(|theirs| theirs != mine)
 }
 
+/// Only for a standalone, non-interactive process. Keep the returned guard
+/// alive for the process lifetime so Security.framework cannot open dialogs
+/// while resolving credentials on behalf of a disconnected desktop.
+#[cfg(target_os = "macos")]
+pub fn suppress_background_keychain_ui() -> anyhow::Result<security_framework::os::macos::keychain::KeychainUserInteractionLock> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    Ok(SecKeychain::disable_user_interaction()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
