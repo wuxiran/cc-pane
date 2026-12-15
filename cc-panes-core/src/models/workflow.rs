@@ -191,3 +191,23 @@ pub enum ChildObservation {
         reason: Option<String>,
     },
 }
+
+/// Exact snapshot selected by a remote approver. No implicit "next stage".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowApprovalTarget {
+    pub workflow_id: String,
+    pub stage_index: u32,
+    pub stage_key: String,
+    pub workflow_updated_at: String,
+}
+
+/// Deliberately excludes task prompts, results, environments and launch options.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWorkflowApproval {
+    #[serde(flatten)]
+    pub target: WorkflowApprovalTarget,
+    pub title: String,
+    pub task_count: u32,
+}

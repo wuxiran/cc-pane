@@ -605,6 +605,8 @@ const EXPECTED_REST_ROUTES: &[&str] = &[
     "POST /api/launch-task",
     "POST /api/retry-dispatched-task",
     "POST /api/internal/orchestration-write",
+    "GET /api/workflow-approvals",
+    "POST /api/workflow-approvals/approve",
     "GET /api/projects",
     "GET /api/task-status/{task_id}",
     "GET /api/sessions",

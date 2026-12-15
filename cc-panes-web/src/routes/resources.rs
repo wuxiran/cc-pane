@@ -750,7 +750,16 @@ pub async fn set_default_provider(
 }
 
 pub async fn get_settings(State(state): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(state.settings_service.get_settings()).unwrap_or(Value::Null))
+    let mut settings =
+        serde_json::to_value(state.settings_service.get_settings()).unwrap_or(Value::Null);
+    // Background grants are local settings. Web updates also preserve them.
+    if let Some(host) = settings
+        .get_mut("orchestrator")
+        .and_then(Value::as_object_mut)
+    {
+        host.remove("background");
+    }
+    Json(settings)
 }
 
 pub async fn update_settings(
@@ -760,7 +769,7 @@ pub async fn update_settings(
     let settings = serde_json::from_value(settings).map_err(service_error)?;
     state
         .settings_service
-        .update_settings(settings)
+        .update_web_settings(settings)
         .map_err(service_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -782,7 +791,7 @@ pub async fn set_web_access_password(
         .map_err(service_error)?;
     state
         .settings_service
-        .update_settings(settings)
+        .update_web_settings(settings)
         .map_err(service_error)?;
     Ok(StatusCode::NO_CONTENT)
 }

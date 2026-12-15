@@ -93,6 +93,10 @@ const ALL_ROUTE_MODULES: &[(&str, &str)] = &[
         include_str!("routes/web_sessions.rs"),
     ),
     ("routes/workflow.rs", include_str!("routes/workflow.rs")),
+    (
+        "routes/workflow_approvals.rs",
+        include_str!("routes/workflow_approvals.rs"),
+    ),
     ("main.rs", include_str!("main.rs")),
     ("web_auth.rs", include_str!("web_auth.rs")),
     ("ws_handler.rs", include_str!("ws_handler.rs")),

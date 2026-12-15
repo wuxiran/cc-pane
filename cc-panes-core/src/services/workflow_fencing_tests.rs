@@ -1065,3 +1065,101 @@ fn startup_mode_follows_the_grant() {
     assert!(clean.release_unclean().unwrap());
     assert_eq!(f.workflows.startup_recovery_mode(Exclusive), Shared);
 }
+
+fn waiting_pair(h: &TwoHosts) -> WorkflowApprovalTarget {
+    let parent = binding(&h.f, None, None);
+    create(
+        &h.f,
+        &parent.id,
+        json!([
+            {"key":"first","requiresApproval":true,"tasks":[{"key":"a","prompt":"private"}]},
+            {"key":"second","requiresApproval":true,"tasks":[{"key":"b","prompt":"private"}]}
+        ]),
+    );
+    h.f.workflows
+        .advance(&parent.id, &h.f.bindings)
+        .unwrap()
+        .unwrap();
+    let mut pending = h.f.workflows.pending_approvals().unwrap();
+    assert_eq!(pending.len(), 1);
+    let first = pending.pop().unwrap();
+    assert_eq!(first.title, "first");
+    assert_eq!(first.task_count, 1);
+    assert!(!serde_json::to_string(&first).unwrap().contains("private"));
+    h.f.woken.lock().unwrap().clear();
+    first.target
+}
+
+#[test]
+fn remote_approval_is_exact_idempotent_and_never_targets_the_next_gate() {
+    let h = two_hosts(true);
+    let t = waiting_pair(&h);
+    let service = &h.f.workflows;
+    let fence = h.lease_a.fence().unwrap();
+    let apply = |target: &WorkflowApprovalTarget, via: &str, allowed: bool| {
+        service
+            .approve_current_stage(target, &fence, via, || allowed)
+            .unwrap()
+    };
+    let mut stale = t.clone();
+    stale.workflow_updated_at.push('0');
+    assert_eq!(apply(&stale, "device:1", true), None);
+    let mut future = t.clone();
+    future.stage_index = 1;
+    future.stage_key = "second".into();
+    assert_eq!(apply(&future, "device:1", true), None);
+    assert_eq!(apply(&t, "device:1", false), None);
+    assert!(h.f.woken.lock().unwrap().is_empty());
+    assert_eq!(apply(&t, "device:1", true), Some(true));
+    assert_eq!(apply(&t, "device:1", true), Some(false));
+    assert_eq!(apply(&t, "device:1", false), None);
+    assert_eq!(apply(&t, "device:2", true), None);
+    assert_eq!(h.f.woken.lock().unwrap().len(), 1);
+    assert!(service.pending_approvals().unwrap().is_empty());
+    let out = service
+        .advance(&t.workflow_id, &h.f.bindings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.jobs.len(), 1);
+    let child = run_job(&h.f, &out.jobs[0], true);
+    complete(&h.f, &child.id, None);
+    let second = service
+        .advance(&t.workflow_id, &h.f.bindings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.entered_approval, Some(1));
+    assert_eq!(apply(&t, "device:1", true), Some(false));
+    assert_eq!(apply(&future, "device:1", true), None);
+    let pending = service.pending_approvals().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].target.stage_key, "second");
+}
+
+#[test]
+fn remote_approval_requires_fresh_sql_lease_even_if_enforcement_is_off() {
+    let h = two_hosts(false);
+    let t = waiting_pair(&h);
+    let fence = h.lease_a.fence().unwrap();
+    let apply = || {
+        h.f.workflows
+            .approve_current_stage(&t, &fence, "device:1", || true)
+            .unwrap()
+    };
+    h.f.db
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE orchestration_leases SET heartbeat_at=?1",
+            [minutes_ago(2)],
+        )
+        .unwrap();
+    assert_eq!(apply(), None);
+    assert!(matches!(
+        h.lease_b.acquire().unwrap(),
+        AcquireOutcome::Acquired(_)
+    ));
+    assert_eq!(h.lease_a.fence(), Some(fence.clone()));
+    assert_eq!(apply(), None);
+    assert_eq!(h.f.workflows.pending_approvals().unwrap()[0].target, t);
+    assert!(h.f.woken.lock().unwrap().is_empty());
+}

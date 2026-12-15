@@ -46,6 +46,25 @@ pub struct DeviceTokenRecord {
 }
 
 impl DeviceTokenRecord {
+    /// Authenticated assertion from the Web companion to the current host.
+    /// Bind the verb, body and bridge instance. The device bearer is never
+    /// forwarded, and a public mesh challenge uses a different HMAC domain.
+    pub fn workflow_approval_proof(
+        &self,
+        bridge: &str,
+        approve: bool,
+        at_ms: i64,
+        body: &[u8],
+    ) -> String {
+        let mut message = format!(
+            "ccpanes-workflow-request/v1\n{}\n{bridge}\n{approve}\n{at_ms}\n",
+            self.id
+        )
+        .into_bytes();
+        message.extend_from_slice(body);
+        super::mesh_proof::hmac_sha256_hex(&self.token_sha256, &message)
+    }
+
     /// 是否已过期。`expires_at` 无法解析时按已过期处理（fail-closed）。
     pub fn is_expired_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         self.expires_at.as_deref().is_some_and(|value| {

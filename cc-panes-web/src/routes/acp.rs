@@ -95,7 +95,7 @@ impl AcpHost {
     }
 
     /// 每次请求重读 manifest：app 重启 / 换令牌后 web 不能缓存旧值。
-    fn endpoint(&self) -> Option<(String, String)> {
+    pub(super) fn endpoint(&self) -> Option<(String, String)> {
         if let Some(fixed) = &self.fixed {
             return Some(fixed.clone());
         }
