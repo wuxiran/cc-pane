@@ -160,6 +160,7 @@ impl Session {
         // Shutdown must interrupt a stalled turn/start before waiting on the
         // admission lock. Waiting for that lock first can make Stop hang.
         self.client.shutdown().await?;
+        self.owner.lock().take();
         let _control = self.control.lock().await;
         self.finish_turn("interrupted", error.clone(), true).await;
         let mut snapshot = self.snapshot.write().await;

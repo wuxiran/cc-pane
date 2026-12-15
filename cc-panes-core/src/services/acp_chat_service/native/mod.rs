@@ -25,6 +25,7 @@ struct ActiveTurn {
 }
 
 pub(super) struct Session {
+    owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
     client: CodexAppServer,
     snapshot: RwLock<AcpChatSnapshot>,
@@ -101,15 +102,27 @@ impl AcpChatService {
         }
         spec.cwd = cwd.to_string_lossy().into_owned();
         self.stop_locked(chat_id).await?;
+        let owner = Ownership::acquire(&self.chats_dir, chat_id, &spec)?;
         let (client, events) = CodexAppServer::spawn(self.native_options(&spec)).await?;
-        let session = Arc::new(Session::new(self, chat_id, &spec, client, sink));
+        let session = Arc::new(Session::new(self, chat_id, &spec, client, sink, owner));
         self.native_sessions
             .write()
             .await
             .insert(chat_id.into(), session.clone());
         tokio::spawn(Session::read_events(session.clone(), events));
         session.emit_state().await;
-        match session.handshake(&spec).await {
+        let result = session.handshake(&spec).await.and_then(|snapshot| {
+            if let Some(id) = snapshot.acp_session_id.as_ref() {
+                session
+                    .owner
+                    .lock()
+                    .as_mut()
+                    .ok_or_else(|| AppError::from("Chat ended during handshake"))?
+                    .bind(&self.chats_dir, id)?;
+            }
+            Ok(snapshot)
+        });
+        match result {
             Ok(snapshot) => {
                 let id = snapshot.acp_session_id.as_deref().unwrap_or_default();
                 self.write_chat_meta(id, ENGINE, &spec.cwd, None);
@@ -173,6 +186,7 @@ impl Session {
         spec: &AcpLaunchSpec,
         client: CodexAppServer,
         sink: EventSink,
+        owner: Ownership,
     ) -> Self {
         let snapshot = AcpChatSnapshot {
             chat_id: chat_id.into(),
@@ -192,6 +206,7 @@ impl Session {
             transport_fallback: spec.transport_fallback.clone(),
         };
         Self {
+            owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id.into(),
             client,
             snapshot: RwLock::new(snapshot),
@@ -466,6 +481,7 @@ impl Session {
                     );
                 }
                 CodexAppServerEvent::Exited { code } => {
+                    session.owner.lock().take();
                     let _control = session.control.lock().await;
                     if matches!(
                         session.snapshot.read().await.phase,

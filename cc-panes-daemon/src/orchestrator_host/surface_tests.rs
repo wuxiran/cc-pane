@@ -106,6 +106,9 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
     ));
     let seed = Arc::new(HostSeed {
+        acp_runtime: tokio::runtime::Handle::current(),
+        acp: Arc::default(),
+        acp_enabled: false,
         control: daemon.orchestrator().clone(),
         daemon,
         workspace_service: Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),

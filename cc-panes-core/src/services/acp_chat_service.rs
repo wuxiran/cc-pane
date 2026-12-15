@@ -21,6 +21,9 @@ mod handoff;
 pub mod journal;
 mod launch_meta;
 mod native;
+mod ownership;
+pub use ownership::chat_is_owned;
+use ownership::Ownership;
 pub mod remote;
 mod runtime;
 mod transcript;
@@ -273,6 +276,7 @@ pub struct AcpLaunchSpec {
 type PendingResult = Result<Value, Value>;
 
 struct AcpChatSession {
+    owner: parking_lot::Mutex<Option<Ownership>>,
     chat_id: String,
     app: Arc<dyn EventEmitter>,
     snapshot: RwLock<AcpChatSnapshot>,
@@ -587,7 +591,18 @@ pub struct AcpChatService {
 
 impl AcpChatService {
     pub fn new(chats_dir: PathBuf) -> Self {
-        let journal = Self::create_journal(&chats_dir);
+        Self::with_journal(chats_dir, "runtime-records")
+    }
+
+    /// Separate journal owners, shared history and per-conversation locks.
+    pub fn new_daemon(chats_dir: PathBuf) -> Self {
+        let service = Self::with_journal(chats_dir, "runtime-records-daemon");
+        service.set_event_log_enabled(true);
+        service
+    }
+
+    fn with_journal(chats_dir: PathBuf, journal_dir: &str) -> Self {
+        let journal = journal::RunJournal::new(chats_dir.join(journal_dir));
         let checkpoints = Arc::new(crate::services::TurnCheckpointService::new(
             chats_dir.parent().unwrap_or(&chats_dir).to_path_buf(),
         ));
@@ -748,6 +763,7 @@ impl AcpChatService {
             self.stop_locked(chat_id_trimmed).await?;
         }
 
+        let owner = Ownership::acquire(&self.chats_dir, chat_id_trimmed, &spec)?;
         let mut command = no_window_tokio_command(&spec.command);
         // 远端会话的 cwd 在对方机器上；本机 ssh 进程放在家目录跑即可。
         let local_cwd = match &spec.remote {
@@ -805,6 +821,7 @@ impl AcpChatService {
         })?;
 
         let session = Arc::new(AcpChatSession {
+            owner: parking_lot::Mutex::new(Some(owner)),
             chat_id: chat_id_trimmed.to_string(),
             app,
             snapshot: RwLock::new(AcpChatSnapshot {
@@ -1109,6 +1126,12 @@ impl AcpChatService {
 
         {
             let mut snapshot = session.snapshot.write().await;
+            session
+                .owner
+                .lock()
+                .as_mut()
+                .ok_or_else(|| AppError::from("Chat ended during handshake"))?
+                .bind(&self.chats_dir, &acp_session_id)?;
             snapshot.acp_session_id = Some(acp_session_id.clone());
             snapshot.modes = response.get("modes").filter(|v| !v.is_null()).cloned();
             snapshot.models = response.get("models").filter(|v| !v.is_null()).cloned();
@@ -1581,6 +1604,7 @@ impl AcpChatService {
             let _turn = session.turn_control.lock().await;
             session.finish_recorded_turn("interrupted").await;
         }
+        session.owner.lock().take();
         // Drop the map entry if it still points at this session (start() may
         // have already replaced it).
         let mut sessions = self.sessions.write().await;
@@ -2424,6 +2448,7 @@ async fn finish_after_stdout_closed(session: Arc<AcpChatSession>, stdout_error: 
         .await;
     let _turn = session.turn_control.lock().await;
     session.finish_recorded_turn("interrupted").await;
+    session.owner.lock().take();
 }
 
 async fn read_stderr(session: Arc<AcpChatSession>, stderr: ChildStderr) {

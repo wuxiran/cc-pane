@@ -65,6 +65,9 @@ const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
 pub struct HostSeed {
+    pub acp_runtime: Handle,
+    pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
+    pub acp_enabled: bool,
     pub daemon: crate::server::DaemonConfig,
     pub control: Arc<crate::orchestrator_control::OrchestratorControl>,
     pub app_paths: Arc<AppPaths>,
@@ -82,6 +85,24 @@ pub struct HostSeed {
     pub ssh_credentials: Arc<SshCredentialService>,
     /// 编排事件出口：生产是 control 下行 `orchestratorEvent`（`ControlEventEmitter`）。
     pub events: Arc<dyn EventEmitter>,
+}
+
+impl HostSeed {
+    /// Shared by independently enabled ACP, Bot and Automation hosts. The private
+    /// journal is opened lazily, never on a default desktop-only daemon.
+    pub fn shared_acp(&self) -> Arc<cc_panes_core::services::AcpChatService> {
+        self.acp
+            .get_or_init(|| {
+                Arc::new(cc_panes_core::services::AcpChatService::new_daemon(
+                    self.app_paths.data_dir().join("agent-chats"),
+                ))
+            })
+            .clone()
+    }
+
+    pub fn acp_service(&self) -> Option<Arc<cc_panes_core::services::AcpChatService>> {
+        self.acp_enabled.then(|| self.shared_acp())
+    }
 }
 
 /// 本任期的身份（§8.4.3 第 4 步）。
