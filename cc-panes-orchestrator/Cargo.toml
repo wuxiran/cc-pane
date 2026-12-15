@@ -19,6 +19,7 @@ serde_json = "1"
 schemars = "1"
 # docs/123 S6 第三片：`service`（McpToolHandler、工具、REST、路由）随代码搬入的依赖。
 cc-memory = { path = "../cc-memory" }
+tokio-util = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"

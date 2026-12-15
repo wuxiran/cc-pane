@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use cc_panes_api::control::{
-    codes, ControlDownlink, ControlUplink, OrchestratorSnapshot, ToolSurface, UiAccept,
-    UiProviderHello, UiResult, ORCHESTRATOR_SNAPSHOT_PATH,
+    capabilities, codes, ControlDownlink, ControlUplink, OrchestratorSnapshot, ToolSurface,
+    UiAccept, UiProviderHello, UiReply, UiResult, ORCHESTRATOR_SNAPSHOT_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -41,20 +41,24 @@ async fn connect(addr: SocketAddr, kind: &str, instance: &str) -> Client {
 
 fn hello_frame(instance: &str) -> WsMessage {
     WsMessage::Text(
-        ControlUplink::UiProviderHello(UiProviderHello {
-            protocol: 1,
-            instance_id: instance.to_string(),
-            capabilities: vec![
-                "ui_provider_v1".to_string(),
-                "ui_call_handshake_v1".to_string(),
-            ],
-            orchestrator_protocol: 1,
-            app_version: "test".to_string(),
-            bridge_endpoint: None,
-        })
-        .to_json()
-        .into(),
+        ControlUplink::UiProviderHello(hello(instance))
+            .to_json()
+            .into(),
     )
+}
+
+fn hello(instance: &str) -> UiProviderHello {
+    UiProviderHello {
+        protocol: 1,
+        instance_id: instance.to_string(),
+        capabilities: vec![
+            "ui_provider_v1".to_string(),
+            "ui_call_handshake_v1".to_string(),
+        ],
+        orchestrator_protocol: 1,
+        app_version: "test".to_string(),
+        bridge_endpoint: None,
+    }
 }
 
 /// 读下一条协议 v1 下行；其他 control 帧（终端事件）跳过。
@@ -85,10 +89,12 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 
 fn ui_request(deadline: Duration) -> UiCallRequest {
     UiCallRequest {
+        cancel: None,
         tool: "list_panes".to_string(),
         surface: ToolSurface::Core,
         args: serde_json::json!({}),
         caller_launch_id: None,
+        caller_bot_id: None,
         deadline,
     }
 }
@@ -119,6 +125,72 @@ fn config() -> DaemonConfig {
     )
 }
 
+async fn accept_and_wait_for_go(ws: &mut Client, call_id: &str) {
+    // 执行握手：先接单，拿到 uiGo 才执行。
+    ws.send(WsMessage::Text(
+        ControlUplink::UiAccept(UiAccept {
+            call_id: call_id.to_string(),
+        })
+        .to_json()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let Some(ControlDownlink::UiGo(go)) = next_protocol(ws, Duration::from_secs(5)).await else {
+        panic!("uiGo expected");
+    };
+    assert_eq!(go.call_id, call_id);
+    assert_eq!(go.deadline_ms, 5_000);
+}
+
+#[tokio::test]
+async fn forwarded_call_carries_both_identities_and_returns_the_raw_tool_error() {
+    let config = config();
+    let addr = serve(config.clone()).await;
+    let mut ws = connect(addr, "desktop", "forwarder").await;
+    let mut message = hello("forwarder");
+    message
+        .capabilities
+        .push(capabilities::UI_TOOL_FORWARD_V1.to_string());
+    ws.send(WsMessage::Text(
+        ControlUplink::UiProviderHello(message).to_json().into(),
+    ))
+    .await
+    .unwrap();
+    let Some(ControlDownlink::UiProviderWelcome(welcome)) =
+        next_protocol(&mut ws, Duration::from_secs(5)).await
+    else {
+        panic!("welcome expected");
+    };
+    assert!(welcome.accepted && welcome.primary);
+    assert!(welcome
+        .capabilities
+        .iter()
+        .any(|c| c == capabilities::UI_TOOL_FORWARD_V1));
+
+    let orchestrator = config.orchestrator().clone();
+    let mut request = ui_request(Duration::from_secs(5));
+    request.caller_bot_id = Some("bot-1".into());
+    request.caller_launch_id = Some("launch-1".into());
+    let call = tokio::spawn(async move { orchestrator.providers().forward(request).await });
+    let Some(ControlDownlink::UiCall(wire)) = next_protocol(&mut ws, Duration::from_secs(5)).await
+    else {
+        panic!("uiCall expected");
+    };
+    assert_eq!(wire.caller_launch_id.as_deref(), Some("launch-1"));
+    assert_eq!(wire.caller_bot_id.as_deref(), Some("bot-1"));
+    accept_and_wait_for_go(&mut ws, &wire.call_id).await;
+    let text = " 原始正文\n☃ ";
+    ws.send(WsMessage::Text(
+        ControlUplink::UiResult(UiResult::tool_error(&wire.call_id, text))
+            .to_json()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(call.await.unwrap(), Ok(UiReply::ToolError(text.into())));
+}
+
 #[tokio::test]
 async fn desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket() {
     let config = config();
@@ -145,22 +217,7 @@ async fn desktop_hello_is_welcomed_and_serves_a_ui_call_over_the_socket() {
     else {
         panic!("uiCall expected");
     };
-    // 执行握手：先接单，拿到 uiGo 才执行。
-    ws.send(WsMessage::Text(
-        ControlUplink::UiAccept(UiAccept {
-            call_id: ui_call.call_id.clone(),
-        })
-        .to_json()
-        .into(),
-    ))
-    .await
-    .unwrap();
-    let Some(ControlDownlink::UiGo(go)) = next_protocol(&mut ws, Duration::from_secs(5)).await
-    else {
-        panic!("uiGo expected");
-    };
-    assert_eq!(go.call_id, ui_call.call_id);
-    assert_eq!(go.deadline_ms, 5_000);
+    accept_and_wait_for_go(&mut ws, &ui_call.call_id).await;
     ws.send(WsMessage::Text(
         ControlUplink::UiResult(UiResult::ok(&ui_call.call_id, "[]"))
             .to_json()

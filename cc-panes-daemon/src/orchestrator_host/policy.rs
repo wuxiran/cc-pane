@@ -2,8 +2,8 @@
 //!
 //! - [`DaemonSurfacePolicy`]：每个 MCP 工具、每条 REST 路由 / 挂载点在 daemon 上怎么处理。
 //!   S8b-1 只开放只读的部分；写入类回 `NOT_YET_IN_DAEMON_HOST`（`liftedBy: "S8b-2"`），启动类
-//!   回同码（`liftedBy: "S9"`），桌面执行的 36 个（集合 D）交给 `UiToolHost`——S8b-3 之前那是
-//!   `NoUiTools`，一律 `DESKTOP_NOT_RUNNING`。**没列出的名字一律拒绝**（`liftedBy:
+//!   回同码（`liftedBy: "S9"`），桌面执行的 36 个（集合 D）由 `UiToolHost` 经 control 通道
+//!   转发给主桌面。**没列出的名字一律拒绝**（`liftedBy:
 //!   "unclassified"`）：新工具 / 新路由在 daemon 上默认不开放，`policy_tests` 逼作者分类。
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，
 //!   `Write` 进门计入排空，`Exempt`（长轮询、转发给桌面的调用）不计入、闸门关着也放行。
@@ -161,8 +161,9 @@ pub const LAUNCH_FAMILY_TOOLS: [&str; 9] = [
     "approve_stage",
 ];
 
-/// 本地执行的 REST 路由（路由模板）：健康检查与只读的 7 条（§8.4.2 REST 表的 S8b-1 行）。
-pub const S8B1_ROUTES: [&str; 8] = [
+/// 交给 REST handler 的路由。ccchan 在鉴权、限流、参数归一化后经 UI 工具端口转发。
+pub const LOCAL_ROUTES: [&str; 9] = [
+    "/api/ccchan/say",
     "/api/health",
     "/api/projects",
     "/api/task-status/{task_id}",
@@ -177,7 +178,7 @@ pub const S8B1_ROUTES: [&str; 8] = [
 pub const S8B1_MOUNTS: [&str; 2] = ["/mcp", "/mcp-full"];
 
 /// 「尚未开放」的 REST 路由与挂载点，及解除它们的分片。
-pub const NOT_YET_ROUTES: [(&str, &str); 20] = [
+pub const NOT_YET_ROUTES: [(&str, &str); 19] = [
     // 写入（S8b-2）
     ("/api/write-to-session", "S8b-2"),
     ("/api/submit-to-session", "S8b-2"),
@@ -190,8 +191,6 @@ pub const NOT_YET_ROUTES: [(&str, &str); 20] = [
     ("/api/plan/archive", "S8b-2"),
     ("/api/hook-event", "S8b-2"),
     ("/mcp-hub", "S8b-2"),
-    // 经 UI 提供者（S8b-3）
-    ("/api/ccchan/say", "S8b-3"),
     // 启动类（S9）
     ("/api/launch-task", "S9"),
     ("/api/retry-dispatched-task", "S9"),
@@ -219,7 +218,7 @@ pub const MOUNTS: [&str; 8] = [
 
 /// 路由模板或挂载前缀：精确命中优先，否则落在哪个挂载点下就算哪个。
 fn classify_path(path: &str) -> &str {
-    if S8B1_ROUTES.contains(&path) || NOT_YET_ROUTES.iter().any(|(route, _)| *route == path) {
+    if LOCAL_ROUTES.contains(&path) || NOT_YET_ROUTES.iter().any(|(route, _)| *route == path) {
         return path;
     }
     MOUNTS
@@ -258,7 +257,7 @@ impl HostSurfacePolicy for DaemonSurfacePolicy {
     /// axum 回 405。
     fn for_route(&self, _method: &Method, path: &str) -> RouteDisposition {
         let path = classify_path(path);
-        if S8B1_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path) {
+        if LOCAL_ROUTES.contains(&path) || S8B1_MOUNTS.contains(&path) {
             return RouteDisposition::Local;
         }
         let lifted_by = NOT_YET_ROUTES

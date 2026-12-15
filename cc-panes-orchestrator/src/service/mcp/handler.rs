@@ -38,10 +38,26 @@ impl ServerHandler for McpToolHandler {
                 &context.extensions,
             );
             let content = |text| vec![rmcp::model::Content::text(text)];
-            return Ok(match self.run_ui_tool(invocation).await {
-                Ok(text) => rmcp::model::CallToolResult::success(content(text)),
-                Err(text) => rmcp::model::CallToolResult::error(content(text)),
-            });
+            let call = invocation.into_call(self.surface);
+            // rmcp sets ct on notifications/cancelled but keeps polling the handler.
+            // Drop the round trip to withdraw it, and pass ct through so uiAccept can
+            // observe cancellation even before this task gets scheduled again.
+            let reply = tokio::select! {
+                biased;
+                _ = context.ct.cancelled() => return Err(rmcp::ErrorData::new(
+                    rmcp::model::ErrorCode(-32800), "Request cancelled", None,
+                )),
+                reply = self.state.ui_tools.forward(&self.state, call, Some(context.ct.clone())) => reply,
+            };
+            return match reply {
+                Ok(text) => Ok(rmcp::model::CallToolResult::success(content(text))),
+                Err(host_surface::ForwardError::Tool(text)) => {
+                    Ok(rmcp::model::CallToolResult::error(content(text)))
+                }
+                Err(host_surface::ForwardError::InvalidParams(message)) => {
+                    Err(rmcp::ErrorData::invalid_params(message, None))
+                }
+            };
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         self.tool_router.call(tcc).await

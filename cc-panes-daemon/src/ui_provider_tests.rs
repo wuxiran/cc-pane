@@ -26,10 +26,12 @@ fn hello(instance_id: &str) -> UiProviderHello {
 
 fn request(tool: &str, deadline: Duration) -> UiCallRequest {
     UiCallRequest {
+        cancel: None,
         tool: tool.to_string(),
         surface: ToolSurface::Core,
         args: json!({ "k": 1 }),
         caller_launch_id: Some("launch-1".to_string()),
+        caller_bot_id: None,
         deadline,
     }
 }

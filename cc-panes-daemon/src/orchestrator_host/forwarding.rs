@@ -1,0 +1,78 @@
+//! Send desktop-owned tools through the same control registry that accepted the
+//! desktop's hello. Each call targets one primary and is never retried here.
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+use cc_panes_api::control::{codes, ToolSurface, UiError, UiReply};
+use cc_panes_orchestrator::service::host_surface::{
+    check_forwarded_call, desktop_not_running_text, forward_deadline, ForwardError, ForwardFuture,
+    UiToolCall, UiToolFuture, UiToolHost,
+};
+use cc_panes_orchestrator::service::{AppState, McpSurface};
+
+use crate::orchestrator_control::OrchestratorControl;
+use crate::ui_provider::UiCallRequest;
+
+pub(super) struct ForwardingDesktopTools(pub Arc<OrchestratorControl>);
+
+impl ForwardingDesktopTools {
+    async fn send(
+        &self,
+        call: UiToolCall,
+        cancel: Option<CancellationToken>,
+    ) -> Result<String, ForwardError> {
+        let tool = call.tool;
+        let refused = |reason: String| {
+            ForwardError::Tool(
+                UiError::new(codes::UI_TOOL_NOT_FORWARDABLE, reason).tool_error_text(&tool),
+            )
+        };
+        check_forwarded_call(&tool, call.surface).map_err(refused)?;
+        let deadline = forward_deadline(&tool, &call.args)
+            .ok_or_else(|| refused("no forwarding deadline for this tool".into()))?;
+        let request = UiCallRequest {
+            tool: tool.clone(),
+            surface: match call.surface {
+                McpSurface::Core => ToolSurface::Core,
+                McpSurface::Full => ToolSurface::Full,
+            },
+            args: call.args,
+            caller_launch_id: call.caller_launch_id,
+            caller_bot_id: call.caller_bot_id,
+            deadline,
+            cancel,
+        };
+        match self.0.providers().forward(request).await {
+            Ok(UiReply::Text(text)) => Ok(text),
+            Ok(UiReply::ToolError(text)) => Err(ForwardError::Tool(text)),
+            Ok(UiReply::Failed(error)) if error.code == codes::UI_TOOL_INVALID_PARAMS => {
+                Err(ForwardError::InvalidParams(error.message))
+            }
+            Err(error) if error.code == codes::DESKTOP_NOT_RUNNING => {
+                Err(ForwardError::Tool(desktop_not_running_text(&tool)))
+            }
+            Ok(UiReply::Failed(error)) | Err(error) => {
+                Err(ForwardError::Tool(error.tool_error_text(&tool)))
+            }
+        }
+    }
+}
+
+impl UiToolHost for ForwardingDesktopTools {
+    fn forward<'a>(
+        &'a self,
+        _state: &'a AppState,
+        call: UiToolCall,
+        cancel: Option<CancellationToken>,
+    ) -> ForwardFuture<'a> {
+        Box::pin(self.send(call, cancel))
+    }
+
+    fn call<'a>(&'a self, _state: &'a AppState, call: UiToolCall) -> UiToolFuture<'a> {
+        Box::pin(async move {
+            self.send(call, None).await.map_err(|error| match error {
+                ForwardError::Tool(text) | ForwardError::InvalidParams(text) => text,
+            })
+        })
+    }
+}

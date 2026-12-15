@@ -1,6 +1,8 @@
 # 123 · 编排迁入 daemon：路线 B（W0 决策与设计，基于 `dev/v0.13.10` @ `ce79eb4d`）
 
-> 状态：W0（ADR + 设计），只有文档，不改生产代码。路线由用户拍板为 **B**；本文回答「B 具体怎么落」。
+> **实施进度（截至 S8b-3b）**  默认仍由桌面担任编排宿主。选择 `auto` 且 daemon 当选后，已可在 daemon 执行 38 个只读工具，并经控制通道把 36 个工具转给桌面。见 §8.4d–§8.4f 的实现与验证记录。写入及 hook（S8b-2）、派发与启动（S9）尚未接通，暂不能依靠关闭桌面来验证完整工作流。
+>
+> 下文保留 W0 的原始设计与基线，阶段性变更以各节实施记录为准。
 > 基线：`dev/v0.13.10` @ `ce79eb4d`。orchestrator 拆分阶段 1–2、3.1（驱动器进 core）、3.1b（V51 claim 世代与持久回执）、3.2 都已合入（docs/121 §4.1k、§4.1l）。
 > 下文所有 `file:line` 都在该提交上核对过。缩写：`OS/` = `src-tauri/src/services/orchestrator_service/`，`OS.rs` = `src-tauri/src/services/orchestrator_service.rs`。S6 第三片（§8.2）之后，搬走的文件在 `cc-panes-orchestrator/src/service/` 下的同名相对路径（`OS/X` → `cc-panes-orchestrator/src/service/X`；`mcp_hub_handler.rs`、`session_prompt_service.rs` → crate 根的 `mcp_hub_handler.rs`、`session_prompt.rs`），下文按提交核对的 `file:line` 不改。
 > 上游文档：docs/121 §3.2（crate 边界）、§4.1k / §4.1l（3.1 / 3.1b 及其留给 W1 / W6 的前提）、§4.5（W0–W6 子计划）；docs/17（daemon）；docs/61（无主会话接管）。
@@ -410,7 +412,7 @@ daemon 的应答是下行消息 `uiProviderWelcome {accepted, primary, host: "da
 - `isError` 文本带 `mayHaveExecuted`（`UiError::never_executed` 的取反），调用方据此决定能否重试；
 - 迟到的 `uiResult` 直接丢弃，语义同 `deliver_frontend_reply`：没有 pending 就丢（`OS/ports.rs:56–68`）。
 
-**取消**：MCP 客户端取消请求，rmcp 丢弃 future 时，daemon 的 drop guard 发 `uiCancel {clientCancelled}`。桌面能中止的就中止（前端往返），不能中止的执行完就丢弃结果。
+**取消**：rmcp 收到 MCP 客户端的取消通知后只设置请求令牌。转发 handler 监听该令牌并丢弃转发 future，daemon 的 drop guard 对已发出的调用发送 `uiCancel {clientCancelled}`。若桌面此时接单，注册表在放行前也会检查同一令牌。桌面能中止的就中止（前端往返），不能中止的执行完就丢弃结果。
 
 **幂等**：`uiCall` **不自动重试**。连接在调用中途断开时返回 `DESKTOP_DISCONNECTED`，文本注明「结果未知」，因为 `browser_click` 之类的操作不幂等。
 
@@ -3029,6 +3031,27 @@ daemon 的 `ui_provider.rs` 只给 `UiCall` 字面量补了 `caller_bot_id: None
 - `gh_pr_merge` 的确认框弹在桌面主窗口，转发执行时也一样；期限 185 s 仍是规格的估计值，没实测。
 - `UiToolDispatcher::dispatch` 在会话持着在途表锁时同步调用；本实现在那里只做纯检查，`AppState` 的构造（取 Tauri 托管状态）放在返回的 future 里，不在锁内。
 - 运行期改 `orchestrator.host`（不重启）时：S8a 的协调器本来就只在 setup 时起，本片沿用；从 `desktop` 切到 `auto` 不重启的话，hello 会声明 `ui_tool_forward_v1` 但分发器仍是 `Unwired`，调用方拿到可重试的 `DESKTOP_NOT_READY`，不会误执行。
+
+### 8.4f S8b-3b 记录（daemon 发起转发）
+
+`feat/rb-s8b3b-forward` 接通 §8.4d 的宿主与 §8.4e 的桌面执行端。默认 `host = desktop` 仍在本地路由。选择 `auto` 且 daemon 当选后，38 个只读工具在本地执行，36 个桌面工具经控制连接执行。其余 48 个暂缓工具和 9 个启动工具继续按策略拒绝。
+
+**请求路径**
+
+- 各任期的 `ForwardingDesktopTools` 复用 daemon 的 `OrchestratorControl`。检查工具归属与 Core / Full 可见性，按 `forward_deadline` 确定预算，保留原始参数和 URL 提取的调用方身份。桌面在执行前独立复核。
+- `UiProviderRegistry::forward` 在同一把锁内选主、核对能力并入队。只有双方协商了握手与 `ui_tool_forward_v1` 才能执行。无桌面返回 `DESKTOP_NOT_RUNNING`，旧主桌面返回 `DESKTOP_NOT_READY`。不改投其他桌面，不自动重试。
+- 保留工具返回值和 `isError` 原文。单独处理 `UI_TOOL_INVALID_PARAMS`，还原 JSON-RPC `-32602`。其他转发错误仍携带 `retryable` 和 `mayHaveExecuted`。
+- `POST /api/ccchan/say` 保留 REST 鉴权、限流和参数校验，经同一个异步工具端口转发，避免在任期 worker 上阻塞等待同步 UI 回调。只在桌面交付时截到 240 个字符。无桌面时返回结构化 503，桌面投递失败时沿用 400。
+
+**取消**
+
+复审确认 rmcp 1.3 处理 `notifications/cancelled` 时只取消令牌。旧实现即使接到通知仍会等待接单，真实 HTTP 回归收到的是 `Timeout`。修复后 handler 优先响应令牌，丢弃转发 future。即使 handler 尚未再次调度，`on_accept` 在注册表锁内也会检查令牌，已取消就摘表并通知桌面。放行之后仍然只能尽力取消，不能撤回已发生的 UI 操作。
+
+**验证范围**
+
+- `forwarding_tests.rs` 用真实任期、临时端口、HTTP MCP 和 REST，加生产 control 队列与模拟桌面回执。覆盖全部 36 个工具、跨面拒绝、两种身份、参数错误、旧主桌面、断线恢复及取消后迟到的接单。
+- `orchestrator_control_ws_tests.rs` 另用真实 WebSocket 验证握手、身份和错误原文。`ui_provider_handshake_tests.rs` 用虚拟时钟与手动 poll 固定取消时序。
+- 未用原生桌面逐项操作浏览器、Bot 或窗口。没有改变用户设置，没有开启写入或启动类工具。
 
 ## 9. 已拍板的问题
 

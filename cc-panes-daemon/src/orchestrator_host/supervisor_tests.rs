@@ -160,6 +160,8 @@ pub(super) fn spawn_hooked(
     let mode = Arc::new(Mutex::new(mode));
     let gate = InflightGate::new();
     let reading = mode.clone();
+    let mut seed = super::surface_tests::test_seed(env.data_dir()).0;
+    Arc::get_mut(&mut seed).expect("fresh seed").control = control.clone();
     let ctx = Arc::new(HostContext {
         launch: HostLaunch {
             requested: true,
@@ -182,7 +184,7 @@ pub(super) fn spawn_hooked(
         bind_host: Arc::new(|_, _| "127.0.0.1".to_string()),
         pid: std::process::id(),
         hooks,
-        seed: super::surface_tests::test_seed(env.data_dir()).0,
+        seed,
     });
     let supervisor = Supervisor::new(ctx);
     let status = supervisor.subscribe();

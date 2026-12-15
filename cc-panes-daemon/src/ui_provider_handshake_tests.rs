@@ -360,3 +360,141 @@ async fn unsent_go_holds_an_in_flight_slot() {
         "slot returned once the go was written"
     );
 }
+
+fn negotiate_forwarding(desktop: &mut Desktop, registry: &UiProviderRegistry) {
+    let mut message = hello("forwarder");
+    message
+        .capabilities
+        .push(capabilities::UI_TOOL_FORWARD_V1.to_string());
+    let welcome = registry
+        .register(
+            desktop.conn_id,
+            &message,
+            &desktop.queue,
+            &OrchestratorHostState::vacant(),
+        )
+        .unwrap();
+    assert!(welcome.accepted && welcome.primary);
+    assert!(welcome
+        .capabilities
+        .iter()
+        .any(|c| c == capabilities::UI_TOOL_FORWARD_V1));
+    assert_eq!(
+        desktop.next(registry),
+        Some(ControlDownlink::UiProviderWelcome(welcome))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn forwarding_requires_the_current_primary_to_negotiate_even_after_rehello() {
+    let registry = UiProviderRegistry::default();
+    let mut standby = Desktop::connect(&registry, 8);
+    let mut current = Desktop::connect(&registry, 8);
+    negotiate_forwarding(&mut standby, &registry);
+    negotiate_forwarding(&mut current, &registry);
+
+    // 同一连接重发旧版 hello，仍可当 S7 primary，但不能转发，也不改投给支持转发的次席。
+    let welcome = current.hello(&registry, "forwarder");
+    assert!(welcome.accepted && welcome.primary);
+    assert!(!welcome
+        .capabilities
+        .iter()
+        .any(|c| c == capabilities::UI_TOOL_FORWARD_V1));
+    assert_eq!(
+        current.next(&registry),
+        Some(ControlDownlink::UiProviderWelcome(welcome))
+    );
+    let error = registry
+        .forward(request("list_panes", Duration::from_secs(5)))
+        .now_or_never()
+        .expect("reject before queuing")
+        .unwrap_err();
+    assert_eq!(error.code, codes::DESKTOP_NOT_READY);
+    assert!(error.retryable && error.never_executed());
+    assert_eq!(registry.pending_count(), 0);
+    assert!(current.next(&registry).is_none());
+    assert!(standby.next(&registry).is_none());
+
+    registry.unregister(current.conn_id);
+    let mut call = Box::pin(registry.forward(request("list_panes", Duration::from_secs(5))));
+    assert!(poll!(call.as_mut()).is_pending());
+    let wire = serialize_call(&mut standby, &registry);
+    drop(call);
+    assert_eq!(
+        registry.on_accept(standby.conn_id, accept(&wire.call_id)),
+        AcceptOutcome::Unknown
+    );
+    assert_eq!(
+        drain(&mut standby, &registry),
+        vec![ControlDownlink::UiCancel(cancel(
+            &wire.call_id,
+            UiCancelReason::ClientCancelled
+        ))]
+    );
+    assert_eq!(registry.pending_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn forwarding_preserves_protocol_failures_and_suppresses_late_go() {
+    let registry = UiProviderRegistry::default();
+    let mut desktop = Desktop::connect(&registry, 8);
+    negotiate_forwarding(&mut desktop, &registry);
+    let request = request("list_panes", Duration::from_millis(100));
+    let mut call = Box::pin(registry.forward(request.clone()));
+    assert!(poll!(call.as_mut()).is_pending());
+    let wire = serialize_call(&mut desktop, &registry);
+    advance(Duration::from_millis(100)).await;
+    assert_eq!(
+        registry.on_accept(desktop.conn_id, accept(&wire.call_id)),
+        AcceptOutcome::Refused
+    );
+    assert_eq!(call.await.unwrap_err().code, codes::UI_CALL_TIMEOUT);
+    assert_eq!(
+        drain(&mut desktop, &registry),
+        vec![ControlDownlink::UiCancel(cancel(
+            &wire.call_id,
+            UiCancelReason::Timeout
+        ))]
+    );
+
+    let mut call = Box::pin(registry.forward(request));
+    assert!(poll!(call.as_mut()).is_pending());
+    let wire = serialize_call(&mut desktop, &registry);
+    assert_eq!(
+        registry.on_accept(desktop.conn_id, accept(&wire.call_id)),
+        AcceptOutcome::Go
+    );
+    assert!(
+        matches!(desktop.next(&registry), Some(ControlDownlink::UiGo(go)) if go.call_id == wire.call_id)
+    );
+    let error = UiError::new(codes::UI_TOOL_INVALID_PARAMS, "bad params");
+    assert!(registry.on_result(desktop.conn_id, UiResult::err(&wire.call_id, error.clone())));
+    assert_eq!(call.await, Ok(UiReply::Failed(error)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_before_accept_wins_even_if_the_caller_has_not_polled_again() {
+    let registry = UiProviderRegistry::default();
+    let mut desktop = Desktop::connect(&registry, 8);
+    negotiate_forwarding(&mut desktop, &registry);
+    let ct = CancellationToken::new();
+    let mut req = request("browser_click", Duration::from_secs(5));
+    req.cancel = Some(ct.clone());
+    let mut call = Box::pin(registry.forward(req));
+    assert!(poll!(call.as_mut()).is_pending());
+    let wire = serialize_call(&mut desktop, &registry);
+    ct.cancel();
+    assert_eq!(
+        registry.on_accept(desktop.conn_id, accept(&wire.call_id)),
+        AcceptOutcome::Refused
+    );
+    drop(call);
+    assert_eq!(
+        drain(&mut desktop, &registry),
+        vec![ControlDownlink::UiCancel(cancel(
+            &wire.call_id,
+            UiCancelReason::ClientCancelled
+        ))]
+    );
+    assert_eq!(registry.pending_count(), 0);
+}
