@@ -50,7 +50,7 @@ fn daemon_policy_covers_every_tool_and_route() {
     }
     assert_eq!(seen.len(), full.len(), "every golden tool is classified");
 
-    let policy = DaemonSurfacePolicy;
+    let policy = DaemonSurfacePolicy::default();
     for name in &full {
         let expected = if S8B1_READ_TOOLS.contains(&name.as_str()) {
             ToolDisposition::Local

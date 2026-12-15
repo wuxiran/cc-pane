@@ -184,7 +184,8 @@ fn same_file_on_unix_never_opens_the_file() {
 fn memory_db_aliasing_data_db_falls_back_loudly_in_companion_mode() {
     let fx = DesktopDb::new("memory-alias");
     let health = StorageHealth::new();
-    let _memory = open_memory_service(&fx.path, &fx.path, EffectiveDbMode::Follower, &health);
+    let memory = open_memory_service(&fx.path, &fx.path, EffectiveDbMode::Follower, &health);
+    assert!(memory.delete("absent").is_err(), "fallback rejects writes");
     assert!(health.is_degraded(), "alias refused and reported");
     #[cfg(unix)]
     {

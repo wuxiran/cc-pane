@@ -297,14 +297,15 @@ fn assemble(
         HistoryRepository::new(database.clone()),
     )));
     let memory_db_path = app_paths.memory_db_path(settings.general.memory_db_path.as_deref());
-    // 与桌面、cc-panes-web 相同：memory.db 打不开时退回内存库（memory 读返回空），不让整个
-    // 工具面起不来。
-    let memory_service = Arc::new(MemoryService::new(memory_db_path.clone()).unwrap_or_else(
-        |error| {
-            warn!(%error, path = %memory_db_path.display(), "[orchestrator-term] memory.db unavailable; memory tools answer from an empty in-memory store");
-            MemoryService::new_memory().expect("in-memory MemoryService")
-        },
-    ));
+    let (memory_service, memory_degraded) =
+        match MemoryService::open_for_follower(&memory_db_path, db.path()) {
+            Ok(memory) => (Arc::new(memory), false),
+            Err(error) => {
+                warn!(%error, path = %memory_db_path.display(),
+                    "[orchestrator-term] memory storage unavailable; refusing memory writes");
+                (Arc::new(MemoryService::empty_read_only()?), true)
+            }
+        };
     task_binding_service.set_emitter(seed.events.clone());
     let backend = seed.terminal_backend.clone();
     let workbench = Arc::new(WorkbenchService::new(
@@ -422,7 +423,7 @@ fn assemble(
         // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
         // 桌面的快路径，每次调用都过策略表和在途闸门。
         host_surface: HostSurface::new(
-            Arc::new(DaemonSurfacePolicy),
+            Arc::new(DaemonSurfacePolicy { memory_degraded }),
             Arc::new(GateAdmission::new(gate)),
         ),
         ui_tools: Arc::new(super::forwarding::ForwardingDesktopTools(

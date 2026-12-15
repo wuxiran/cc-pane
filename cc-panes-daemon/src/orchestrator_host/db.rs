@@ -16,6 +16,7 @@ use super::election::Ineligible;
 
 #[derive(Clone)]
 pub struct HostDb {
+    path: std::path::PathBuf,
     db: Arc<Database>,
 }
 
@@ -26,6 +27,7 @@ impl HostDb {
         let opened = Database::open_follower(path, daemon_follower_window())
             .map_err(|error| Ineligible::Database(error.code().to_string()))?;
         Ok(Self {
+            path: path.to_owned(),
             db: Arc::new(opened.database),
         })
     }
@@ -44,6 +46,10 @@ impl HostDb {
             }),
             FollowerAccess::ReadOnly(reason) => Err(Ineligible::NotWritable(format!("{reason:?}"))),
         }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// 本任期工具面的仓储都建在这个 follower 上（S8b-1）。

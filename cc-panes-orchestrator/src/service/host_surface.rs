@@ -46,8 +46,22 @@ impl Unavailable {
         }
     }
 
+    /// Storage failure is not a migration phase. The catalog stays available.
+    pub const fn memory_storage() -> Self {
+        Self {
+            code: "MEMORY_STORAGE_UNAVAILABLE",
+            lifted_by: "memory.db",
+        }
+    }
+
     /// MCP 工具的 `isError` 正文。
     pub fn tool_error_text(&self, tool: &str) -> String {
+        if *self == Self::memory_storage() {
+            return serde_json::json!({
+                "code": self.code, "tool": tool, "retryable": false,
+                "message": "Persistent memory storage is unavailable. No changes were saved. Check the memory database path and start a new host term.",
+            }).to_string();
+        }
         serde_json::json!({
             "code": self.code,
             "retryable": false,

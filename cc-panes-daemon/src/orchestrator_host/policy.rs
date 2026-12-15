@@ -222,10 +222,16 @@ pub const UNCLASSIFIED: &str = "unclassified";
 
 /// daemon 宿主在 S8b-1 的策略。
 #[derive(Debug, Default, Clone, Copy)]
-pub struct DaemonSurfacePolicy;
+pub struct DaemonSurfacePolicy {
+    pub(super) memory_degraded: bool,
+}
 
 impl HostSurfacePolicy for DaemonSurfacePolicy {
     fn for_tool(&self, name: &str) -> ToolDisposition {
+        if self.memory_degraded && matches!(name, "memory_add" | "memory_update" | "memory_delete")
+        {
+            return ToolDisposition::Unavailable(Unavailable::memory_storage());
+        }
         if S8B1_READ_TOOLS.contains(&name) {
             ToolDisposition::Local
         } else if DESKTOP_OWNED_TOOLS.contains(&name) {

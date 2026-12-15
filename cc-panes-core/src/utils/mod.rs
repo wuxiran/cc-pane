@@ -20,6 +20,7 @@ pub mod path_validator;
 pub mod perf_env;
 pub mod project_dirs;
 pub mod project_identity;
+pub mod sqlite_path;
 pub mod text_encoding;
 pub mod tokio_runtime;
 
