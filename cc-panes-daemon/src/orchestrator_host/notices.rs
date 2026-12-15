@@ -31,6 +31,23 @@ impl DigestQueue {
         if providers.host_event(HOST_NOTICE, serde_json::json!(notice), true) {
             return true;
         }
+        Self::record(&mut queue, key, title);
+        false
+    }
+
+    /// Natural PTY exits already use the live terminal notifier. Only remember the
+    /// exit for an absent desktop, and never duplicate a preceding session-end hook.
+    pub(crate) fn offline_exit(&self, providers: &UiProviderRegistry, session: &str) {
+        let mut queue = self.0.lock();
+        let key = format!("exit:{session}");
+        if providers.primary_instance().is_none()
+            && !queue.iter().any(|item| item.dedupe_key == key)
+        {
+            Self::record(&mut queue, key, "Session exited");
+        }
+    }
+
+    fn record(queue: &mut VecDeque<NotificationDigest>, key: String, title: &str) {
         let key: String = key.chars().take(256).collect();
         let count = queue
             .iter()
@@ -50,7 +67,6 @@ impl DigestQueue {
                 .unwrap_or_default()
                 .as_millis() as u64,
         });
-        false
     }
 
     pub(crate) fn flush(&self, providers: &UiProviderRegistry) {
@@ -180,6 +196,9 @@ mod tests {
     fn offline_notifications_are_bounded_and_aggregate_by_key() {
         let control = Arc::new(OrchestratorControl::default());
         let notifier = DaemonNotifier(control.clone());
+        control.notices.offline_exit(control.providers(), "short");
+        control.notices.offline_exit(control.providers(), "short");
+        assert_eq!(control.snapshot().pending_notifications[0].count, 1);
         for i in 0..70 {
             notifier.waiting_input(&i.to_string(), None);
         }
@@ -197,6 +216,7 @@ mod tests {
             .register(1, &hello, &queue, &control.host_state())
             .unwrap();
         control.notices.flush(control.providers());
+        control.notices.offline_exit(control.providers(), "online");
         assert!(control.snapshot().pending_notifications.is_empty());
     }
 }

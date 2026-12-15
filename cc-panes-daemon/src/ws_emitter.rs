@@ -74,8 +74,13 @@ impl WsEmitter {
         *self.exit_control.write() = Arc::downgrade(control);
     }
 
-    fn record_exit(&self, session_id: &str, code: i32) {
+    fn record_exit(&self, session_id: &str, code: i32, natural: bool) {
         if let Some(control) = self.exit_control.read().upgrade() {
+            if natural && control.host_link().detail().host {
+                control
+                    .notices
+                    .offline_exit(control.providers(), session_id);
+            }
             control.terminal_exit(session_id, code);
         }
     }
@@ -497,7 +502,7 @@ impl EventEmitter for WsEmitter {
                     .get("exitCode")
                     .and_then(|value| value.as_i64())
                     .unwrap_or(-1);
-                self.record_exit(session_id, exit_code as i32);
+                self.record_exit(session_id, exit_code as i32, true);
                 let delivered = self.publish_with(
                     session_id,
                     serde_json::json!({
@@ -522,7 +527,7 @@ impl EventEmitter for WsEmitter {
                 self.drop_session_subscribers(session_id);
             }
             "session-killed" => {
-                self.record_exit(session_id, -1);
+                self.record_exit(session_id, -1, false);
                 // kill 事件必须到达前端：user/mcp 关标签，orphan-reclaim/daemon-reaper
                 // 保留标签显示退出。丢弃会导致 daemon 模式下 kill 对前端不可见。
                 let reason = payload
