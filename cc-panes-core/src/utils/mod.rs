@@ -18,6 +18,7 @@ pub mod orchestrator_manifest_lifecycle;
 pub mod path_normalize;
 pub mod path_validator;
 pub mod perf_env;
+pub(crate) mod process_alive;
 pub mod project_dirs;
 pub mod project_identity;
 pub mod text_encoding;
