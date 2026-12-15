@@ -120,6 +120,12 @@ impl OrchestratorControl {
         }
     }
 
+    /// Load the per-installation digest before starting the host or admitting
+    /// control connections. A previous daemon may still be draining.
+    pub(crate) fn enable_notice_store(self: &std::sync::Arc<Self>, data_dir: &std::path::Path) {
+        self.notices.enable_store(self, data_dir);
+    }
+
     pub fn host_link(&self) -> &HostLink {
         &self.host_link
     }

@@ -13,6 +13,10 @@ use cc_panes_orchestrator::service::ports::OrchestratorNotifier;
 use parking_lot::Mutex;
 
 use cc_panes_api::control::{ControlDownlink, OrchestratorEvent};
+#[cfg(test)]
+mod persistence_tests;
+mod store;
+use store::{Entry, Store};
 const LIMIT: usize = 50;
 
 #[derive(Default)]
@@ -20,7 +24,8 @@ pub(crate) struct DigestQueue(Mutex<Pending>);
 
 #[derive(Default)]
 struct Pending {
-    items: VecDeque<NotificationDigest>,
+    items: VecDeque<Entry>,
+    store: Option<Store>,
     flight: Option<Delivery>,
     delivered_approvals: VecDeque<String>,
 }
@@ -29,7 +34,7 @@ struct Delivery {
     owner: u64,
     // Keep a fingerprint only, never the raw approval payload.
     fingerprint: String,
-    batch: Vec<(String, u32)>,
+    batch: Vec<(String, u32, bool)>,
 }
 
 fn fingerprint(frame: &str) -> String {
@@ -42,39 +47,66 @@ fn approval(key: &str) -> bool {
 
 impl Pending {
     fn record(&mut self, key: String, title: &str) {
-        let key: String = key.chars().take(256).collect();
-        let count = self
-            .items
-            .iter()
-            .position(|item| item.dedupe_key == key)
-            .and_then(|i| self.items.remove(i))
-            .map_or(1, |old| old.count.saturating_add(1));
-        if self.items.len() == LIMIT {
-            if let Some(i) = self
-                .items
-                .iter()
-                .position(|item| !approval(&item.dedupe_key))
-            {
-                self.items.remove(i);
-            } else if approval(&key) {
-                self.items.pop_front();
-            } else {
-                return;
-            }
-        }
-        self.items.push_back(NotificationDigest {
+        let entry = Entry::new(NotificationDigest {
             dedupe_key: key,
             title: title.chars().take(160).collect(),
             body: None,
-            count,
+            count: 1,
             last_at_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64,
         });
+        if self.merge(entry) {
+            self.persist();
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.items.iter().any(|entry| entry.id == id)
+    }
+
+    fn merge(&mut self, mut entry: Entry) -> bool {
+        if entry.is_approval() && self.delivered_approvals.contains(&entry.id) {
+            return false;
+        }
+        if let Some(index) = self.items.iter().position(|item| item.id == entry.id) {
+            if entry.is_approval() || entry.digest.dedupe_key.starts_with("exit:") {
+                return false;
+            }
+            if let Some(previous) = self.items.remove(index) {
+                entry.digest.count = entry.digest.count.saturating_add(previous.digest.count);
+            }
+        }
+        if self.items.len() == LIMIT {
+            if let Some(i) = self.items.iter().position(|item| !item.is_approval()) {
+                self.items.remove(i);
+            } else if entry.is_approval() {
+                self.items.pop_front();
+            } else {
+                return false;
+            }
+        }
+        self.items.push_back(entry);
+        true
+    }
+
+    fn remember_approval(&mut self, id: String) {
+        if self.delivered_approvals.contains(&id) {
+            return;
+        }
+        if self.delivered_approvals.len() == LIMIT {
+            self.delivered_approvals.pop_front();
+        }
+        self.delivered_approvals.push_back(id);
     }
 
     fn send(&mut self, providers: &UiProviderRegistry, notice: HostNotice) -> bool {
+        // Wait for the retiring generation's last delivery confirmation before
+        // replaying an approval that may already have been acknowledged.
+        if self.awaiting_history() {
+            return false;
+        }
         let frame = ControlDownlink::OrchestratorEvent(OrchestratorEvent {
             event: HOST_NOTICE.into(),
             payload: serde_json::json!(notice),
@@ -88,7 +120,7 @@ impl Pending {
             batch: self
                 .items
                 .iter()
-                .map(|entry| (entry.dedupe_key.clone(), entry.count))
+                .map(|entry| (entry.id.clone(), entry.digest.count, entry.is_approval()))
                 .collect(),
         });
         true
@@ -102,7 +134,7 @@ impl Pending {
             .items
             .iter()
             .rev()
-            .find(|item| approval(&item.dedupe_key))
+            .find(|item| item.is_approval())
             .or_else(|| self.items.back())
         else {
             return;
@@ -110,8 +142,12 @@ impl Pending {
         self.send(
             providers,
             HostNotice::Digest {
-                count: self.items.iter().map(|item| u64::from(item.count)).sum(),
-                latest: latest.title.clone(),
+                count: self
+                    .items
+                    .iter()
+                    .map(|item| u64::from(item.digest.count))
+                    .sum(),
+                latest: latest.digest.title.clone(),
             },
         );
     }
@@ -119,7 +155,12 @@ impl Pending {
 
 impl DigestQueue {
     pub(crate) fn snapshot(&self) -> Vec<NotificationDigest> {
-        self.0.lock().items.iter().cloned().collect()
+        self.0
+            .lock()
+            .items
+            .iter()
+            .map(|e| e.digest.clone())
+            .collect()
     }
 
     fn deliver(
@@ -132,14 +173,13 @@ impl DigestQueue {
         let mut pending = self.0.lock();
         let key: String = key.chars().take(256).collect();
         if approval(&key) {
-            if pending.delivered_approvals.contains(&key)
-                || pending.items.iter().any(|item| item.dedupe_key == key)
-            {
+            let id = fingerprint(&key);
+            if pending.delivered_approvals.contains(&id) || pending.contains(&id) {
                 return false;
             }
             let immediate = pending.items.is_empty() && pending.flight.is_none();
             pending.record(key, title);
-            if immediate {
+            if immediate && pending.items.len() == 1 && pending.contains(&id) {
                 return pending.send(providers, notice);
             }
             pending.flush(providers);
@@ -148,9 +188,7 @@ impl DigestQueue {
         if providers.host_event(HOST_NOTICE, serde_json::json!(notice), true) {
             return true;
         }
-        if !(key.starts_with("exit:") && pending.items.iter().any(|item| item.dedupe_key == key)) {
-            pending.record(key, title);
-        }
+        pending.record(key, title);
         false
     }
 
@@ -164,9 +202,8 @@ impl DigestQueue {
 
     fn offline(&self, providers: &UiProviderRegistry, key: String, title: &str) {
         let mut pending = self.0.lock();
-        if providers.primary_instance().is_none()
-            && !pending.items.iter().any(|item| item.dedupe_key == key)
-        {
+        let key: String = key.chars().take(256).collect();
+        if providers.primary_instance().is_none() && !pending.contains(&fingerprint(&key)) {
             pending.record(key, title);
         }
     }
@@ -184,18 +221,16 @@ impl DigestQueue {
                 return;
             }
             let sent = pending.flight.take().expect("matching batch");
-            for (key, count) in sent.batch {
-                if approval(&key) {
-                    if pending.delivered_approvals.len() == LIMIT {
-                        pending.delivered_approvals.pop_front();
-                    }
-                    pending.delivered_approvals.push_back(key.clone());
+            for (id, count, is_approval) in sent.batch {
+                if is_approval {
+                    pending.remember_approval(id.clone());
                 }
-                if let Some(entry) = pending.items.iter_mut().find(|item| item.dedupe_key == key) {
-                    entry.count = entry.count.saturating_sub(count);
+                if let Some(entry) = pending.items.iter_mut().find(|item| item.id == id) {
+                    entry.digest.count = entry.digest.count.saturating_sub(count);
                 }
             }
-            pending.items.retain(|entry| entry.count != 0);
+            pending.items.retain(|entry| entry.digest.count != 0);
+            pending.persist();
         }
         // A previous attempt may have found the directed queue full.
         pending.flush(providers);
@@ -368,7 +403,11 @@ mod delivery_tests {
     use cc_panes_api::control::UiProviderHello;
     use futures_util::FutureExt;
 
-    fn desktop(control: &OrchestratorControl, conn: u64, capacity: usize) -> DirectedReceiver {
+    pub(super) fn desktop(
+        control: &OrchestratorControl,
+        conn: u64,
+        capacity: usize,
+    ) -> DirectedReceiver {
         let (queue, rx) = DirectedQueue::channel(conn, capacity);
         let hello:UiProviderHello=serde_json::from_value(serde_json::json!({
             "instanceId":format!("desk-{conn}"),"protocol":1,"capabilities":["ui_provider_v1","ui_call_handshake_v1","host_events_v1"],"appVersion":"test","orchestratorProtocol":1
@@ -379,13 +418,13 @@ mod delivery_tests {
             .unwrap();
         rx
     }
-    fn next(rx: &mut DirectedReceiver, control: &OrchestratorControl) -> String {
+    pub(super) fn next(rx: &mut DirectedReceiver, control: &OrchestratorControl) -> String {
         rx.next(control.providers())
             .now_or_never()
             .unwrap()
             .unwrap()
     }
-    fn ask(notifier: &DaemonNotifier) {
+    pub(super) fn ask(notifier: &DaemonNotifier) {
         let req=serde_json::from_value(serde_json::json!({
             "title":"Workflow approval needed","kind":"workflow_approval","dedupeKey":"workflow_approval:w:1","body":"private detail"
         })).unwrap();
