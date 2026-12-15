@@ -178,9 +178,57 @@ async fn isolated() {
         202
     );
     wait_count(2).await;
+    // The real Tauri command uses this client. Rejecting local admission makes
+    // this fail if it ever launches a second adapter instead of forwarding.
+    use cc_panes_core::services::{
+        automation_engine::AcpAutomationEngine, automation_service::AutomationService,
+    };
+    let engine = AcpAutomationEngine {
+        paths: running.seed.app_paths.clone(),
+        acp: running.seed.shared_acp(),
+        events: events.clone(),
+        dsh: None,
+    };
+    let ui = Arc::new(
+        AutomationService::new(
+            env.data_dir().join("automations"),
+            tokio::runtime::Handle::current(),
+            Arc::new(engine),
+            events.clone(),
+            || Err("unexpected desktop execution".into()),
+        )
+        .follow_host(env.data_dir().to_owned()),
+    );
+    ui.run_from_desktop("sample").await.unwrap();
+    wait_count(3).await;
     assert_eq!(
         fs::read_to_string(env.data_dir().join("prompts.txt")).unwrap(),
-        "one\none\n"
+        "one\none\none\n"
+    );
+    let mut disabled = def.clone();
+    disabled["id"] = json!("");
+    disabled["enabled"] = json!(false);
+    let create = request(port, "POST", "/automations", &headers, Some(&disabled)).await;
+    assert_eq!(create.status, 200, "{}", create.body);
+    let saved = create.json();
+    let path = format!("/automations/{}", saved["id"].as_str().unwrap());
+    let detail = request(port, "GET", &path, &headers, None).await;
+    assert_eq!(detail.json(), saved);
+    assert_eq!(
+        request(port, "DELETE", &path, &headers, None).await.status,
+        405
+    );
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            &format!("{path}/enabled"),
+            &headers,
+            Some(&json!({"enabled":true}))
+        )
+        .await
+        .json()["enabled"],
+        true
     );
     assert!(events
         .events
