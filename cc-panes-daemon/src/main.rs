@@ -226,6 +226,24 @@ fn main() -> anyhow::Result<()> {
     runtime.block_on(async_main(worker_threads))
 }
 
+// The health thread holds its own Arc. Dropping the local service handle on
+// an early return (including a failed manifest write) cannot stop the children.
+struct SharedMcpOwnerGuard(Arc<SharedMcpService>);
+
+impl SharedMcpOwnerGuard {
+    fn enable(config: &DaemonConfig, service: Arc<SharedMcpService>) -> Result<Self, String> {
+        shared_mcp_owner::enable(config, service.clone())?;
+        Ok(Self(service))
+    }
+}
+
+impl Drop for SharedMcpOwnerGuard {
+    fn drop(&mut self) {
+        self.0.stop_health_check();
+        self.0.stop_all();
+    }
+}
+
 async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     let args = Args::parse();
     let _log_guard = logging::init(args.data_dir.as_deref(), args.runtime_dir.as_deref())?;
@@ -309,9 +327,8 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             .desktop_is_host()
         && std::env::var("CC_PANES_DAEMON_SHARED_MCP").as_deref() == Ok("1")
     {
-        let service = host_seed.shared_mcp.clone();
-        match shared_mcp_owner::enable(&config, service.clone()) {
-            Ok(()) => Some(service),
+        match SharedMcpOwnerGuard::enable(&config, host_seed.shared_mcp.clone()) {
+            Ok(owner) => Some(owner),
             Err(error) => {
                 tracing::warn!(%error,"shared MCP ownership unavailable");
                 None
@@ -420,10 +437,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
     if let Some(service) = acp.get() {
         service.cleanup_all().await;
     }
-    if let Some(owner) = shared_owner {
-        owner.stop_health_check();
-        owner.stop_all();
-    }
+    drop(shared_owner);
     serve_result?;
     Ok(())
 }
