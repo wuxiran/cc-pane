@@ -512,7 +512,7 @@ async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
     stop(running).await;
 }
 
-/// 让出（关停）时：闸门一关，只读工具回 `ORCHESTRATOR_HANDOVER`（可重试），健康检查照常。
+/// 让出（关停）时：闸门一关，只读工具与转发给桌面的调用都回 `ORCHESTRATOR_HANDOVER`（可重试），健康检查照常。
 #[tokio::test]
 async fn a_closed_gate_answers_tool_calls_with_handover() {
     let env = Env::new();
@@ -533,8 +533,8 @@ async fn a_closed_gate_answers_tool_calls_with_handover() {
     assert!(is_error);
     assert_eq!(
         text,
-        desktop_not_running_text("get_bot"),
-        "exempt (desktop-owned) calls pass the closed gate"
+        handover_tool_error_text("get_bot"),
+        "forwarded (desktop-owned) calls are refused once the gate closes"
     );
     drop(in_flight);
     tokio::time::timeout(WAIT, running.task)

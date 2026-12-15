@@ -5,7 +5,8 @@
 //!   转发给主桌面。**没列出的名字一律拒绝**（`liftedBy:
 //!   "unclassified"`）：新工具 / 新路由在 daemon 上默认不开放，`policy_tests` 逼作者分类。
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，
-//!   `Write` 进门计入排空，`Exempt`（长轮询、转发给桌面的调用）不计入、闸门关着也放行。
+//!   `Write` 与 `Forwarded`（转发给桌面的调用）进门计入排空、闸门关着就拒；`ForwardedWait`
+//!   闸门关着就拒、不计入；`Exempt`（长轮询）不计入、闸门关着也放行。
 
 use std::sync::{Arc, Weak};
 
@@ -275,9 +276,17 @@ impl GateAdmission {
 impl Admission for GateAdmission {
     fn enter(&self, kind: AdmissionKind) -> Option<AdmissionGuard> {
         match kind {
-            // 不计入排空：长轮询、在桌面执行的转发调用（§8.4.2 转发规则）。
+            // 不计入排空：长轮询（§8.4.2）。
             AdmissionKind::Exempt => Some(AdmissionGuard::unheld()),
-            AdmissionKind::Write => self.gate.enter().map(AdmissionGuard::holding),
+            // Forwarded calls run their side effect in the desktop. Teardown cancels a
+            // pending forward, so new ones stop at the closed gate and admitted ones
+            // are drained like writes (within the same drain budget).
+            AdmissionKind::Write | AdmissionKind::Forwarded => {
+                self.gate.enter().map(AdmissionGuard::holding)
+            }
+            // A long reply wait would hold every drain to its deadline: refused once
+            // closed, not counted.
+            AdmissionKind::ForwardedWait => self.gate.is_open().then(AdmissionGuard::unheld),
         }
     }
 }

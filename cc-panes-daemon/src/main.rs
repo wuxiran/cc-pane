@@ -331,6 +331,9 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
         config
             .orchestrator()
             .enable_notice_store(app_paths.data_dir());
+        config
+            .orchestrator()
+            .enable_exit_queue(app_paths.data_dir());
     }
     let shared_owner = if host_launch.static_ineligibility().is_none()
         && !settings_service

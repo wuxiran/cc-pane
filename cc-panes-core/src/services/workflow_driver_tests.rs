@@ -507,6 +507,37 @@ async fn dispatch_failure_settles_only_the_task_in_its_own_pass() {
     assert_eq!(f.events(), [changed(&wf)]);
 }
 
+/// A handover refusal (nothing created) and a cleanly fenced launch do not fail
+/// the task: the claim stays for recovery, which re-dispatches it.
+#[tokio::test]
+async fn handover_refusals_leave_the_claim_for_recovery() {
+    let f = fixture();
+    f.fail_dispatch("drained", DISPATCH_REFUSED_HANDOVER);
+    f.fail_dispatch(
+        "fenced",
+        "错误: [LAUNCH_FENCED] epoch=3 launch fenced before_create: [ORCHESTRATOR_HANDOVER] launch refused before create: x; no session created",
+    );
+    let wf = f.create(
+        true,
+        "Handover",
+        json!({ "stages": [{ "key": "s", "tasks": [
+            { "key": "drained", "prompt": "x" },
+            { "key": "fenced", "prompt": "x" },
+        ] }] }),
+    );
+    f.advance(&wf).await;
+    for key in ["drained", "fenced"] {
+        let task = f.task(&wf, 0, key);
+        assert_eq!(task.status, WorkflowTaskStatus::Claimed, "{key}: {task:?}");
+        assert!(task.error.is_none(), "{key}");
+    }
+    assert_eq!(f.workflow(&wf).status, WorkflowStatus::Running);
+    assert!(!dispatch_left_for_recovery("no runtime"));
+    assert!(!dispatch_left_for_recovery(
+        "错误: [LAUNCH_FENCED_UNCLEAN] epoch=3 launch fenced after_create: x"
+    ));
+}
+
 /// The running loop alone carries a dispatch failure to a failed workflow and
 /// parent: nothing advances it by hand.
 #[tokio::test]

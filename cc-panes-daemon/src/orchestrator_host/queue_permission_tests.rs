@@ -12,6 +12,7 @@ use cc_panes_api::control::{capabilities, UiProviderHello};
 use cc_panes_core::models::orchestration_lease::{
     AcquireOutcome, LeaseOwner, LeaseOwnerKind, ORCHESTRATOR_PROTOCOL,
 };
+use cc_panes_core::services::session_launch::HANDOVER_REFUSED_BEFORE_CREATE;
 
 #[tokio::test]
 async fn unattended_permission_requires_the_live_queue_host_and_the_current_session_claim() {
@@ -110,6 +111,66 @@ async fn unattended_permission_requires_the_live_queue_host_and_the_current_sess
     gate.open();
     steal(&env, "other");
     assert!(!allowed(), "another epoch owns the lease");
+    surface
+        .shutdown(Duration::from_secs(2), Duration::from_secs(2))
+        .await;
+}
+
+/// A graceful handover lets already-admitted launches finish: the blocking create
+/// under a held admission is not refused just because the gate closed. Without an
+/// outer admission, or once retired, it is refused before creating anything.
+#[tokio::test]
+async fn an_admitted_launch_is_not_refused_by_a_draining_gate() {
+    let env = Env::new();
+    let (seed, _) = test_seed(env.data_dir());
+    let gate = InflightGate::new();
+    let db = HostDb::open(&env.db_path).expect("follower");
+    let surface = TermSurface::build(
+        &seed,
+        &db,
+        gate.clone(),
+        TermIdentity {
+            token: "test-token".into(),
+            bridge_token: "test-bridge".into(),
+            started_at: 1,
+        },
+    )
+    .expect("term surface");
+    let backend = surface.state().terminal_backend.clone();
+    let request = || -> CreateSessionRequest {
+        serde_json::from_value(serde_json::json!({
+            "projectPath": env.data_dir().join("missing").to_string_lossy(),
+            "cols": 80,
+            "rows": 24,
+        }))
+        .expect("request")
+    };
+    let create = |request| {
+        let backend = backend.clone();
+        async move {
+            tokio::task::spawn_blocking(move || backend.create_session(request))
+                .await
+                .unwrap()
+                .err()
+                .expect("no lease is held in this test")
+                .to_string()
+        }
+    };
+    gate.open();
+    let outer = gate.enter().expect("dispatch admitted");
+    gate.close();
+    let error = create(request()).await;
+    assert!(
+        error.starts_with(HANDOVER_REFUSED_BEFORE_CREATE) && error.contains("term has ended"),
+        "the admitted launch passed the draining gate and reached the term check: {error}"
+    );
+    gate.retire();
+    let error = create(request()).await;
+    assert!(
+        error.starts_with(HANDOVER_REFUSED_BEFORE_CREATE) && error.contains("draining"),
+        "{error}"
+    );
+    drop(outer);
     surface
         .shutdown(Duration::from_secs(2), Duration::from_secs(2))
         .await;

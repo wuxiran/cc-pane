@@ -6,8 +6,8 @@ use std::time::Duration;
 use cc_panes_core::events::EventEmitter;
 use cc_panes_core::models::CreateSessionRequest;
 use cc_panes_core::services::session_launch::{
-    CreatedTerminalSession, LaunchHistoryBackfill, LaunchHistoryBackfillRequest,
-    LaunchSessionBackend, TerminalBackendKind,
+    handover_refused_before_create, CreatedTerminalSession, LaunchHistoryBackfill,
+    LaunchHistoryBackfillRequest, LaunchSessionBackend, TerminalBackendKind,
 };
 use cc_panes_core::services::{
     claude_trust_service, codex_session_service, LaunchHistoryService, LaunchProfileService,
@@ -178,11 +178,21 @@ impl LaunchSessionBackend for DaemonSessionBackend {
         &self,
         mut request: CreateSessionRequest,
     ) -> AppResult<CreatedTerminalSession> {
+        // Every launch reaching this backend was already admitted (tool call, REST
+        // request, workflow dispatch, queue or automation permit). A graceful
+        // handover lets admitted work finish, so this is a counted continuation of
+        // that admission, not a new one; it refuses only once the term retired.
         let _in_flight = self
             .gate
-            .enter()
-            .ok_or_else(|| AppError::coded("ORCHESTRATOR_HANDOVER", "the host is draining"))?;
-        require_term(&self.workflows, &self.gate)?;
+            .enter_admitted()
+            .ok_or_else(|| handover_refused_before_create("the host is draining"))?;
+        require_term(&self.workflows, &self.gate).map_err(|error| {
+            if error.code() == Some("ORCHESTRATOR_HANDOVER") {
+                handover_refused_before_create(error.message())
+            } else {
+                error
+            }
+        })?;
         self.daemon.reload_settings_if_due();
         let workspace = request
             .workspace_name
