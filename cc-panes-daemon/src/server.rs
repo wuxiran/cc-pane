@@ -389,7 +389,7 @@ impl DaemonConfig {
 
     /// Keep the last registry check and the decision to stop in the same critical
     /// section as both PTY admission paths and desktop control upgrades.
-    fn shutdown_if_idle(&self, caller: Option<&str>) -> bool {
+    pub(crate) fn shutdown_if_idle(&self, caller: Option<&str>) -> bool {
         let mut admission = self.inner.admission.lock();
         if admission.stopping || admission.creating != 0 {
             return false;

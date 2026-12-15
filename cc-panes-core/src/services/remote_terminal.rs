@@ -118,7 +118,19 @@ impl DeviceTerminalBackend {
         *self.current.lock().unwrap_or_else(|err| err.into_inner()) = None;
     }
 
-    fn with<T>(&self, call: impl Fn(&TerminalDaemonClient) -> AppResult<T>) -> AppResult<T> {
+    // A reset or timeout after a POST/DELETE is not evidence of non-delivery.
+    // Refresh a broken tunnel for the next action, never replay this one.
+    fn mutate<T>(&self, call: impl FnOnce(&TerminalDaemonClient) -> AppResult<T>) -> AppResult<T> {
+        let result = call(self.inner()?.as_ref());
+        if let Err(error) = &result {
+            if error.code() == Some("DAEMON_REQUEST_OUTCOME_UNKNOWN") || is_transport_error(error) {
+                self.reset();
+            }
+        }
+        result
+    }
+
+    fn read<T>(&self, call: impl Fn(&TerminalDaemonClient) -> AppResult<T>) -> AppResult<T> {
         let backend = self.inner()?;
         match call(&backend) {
             Err(error) if is_transport_error(&error) => {
@@ -148,54 +160,54 @@ fn is_transport_error(error: &AppError) -> bool {
 impl TerminalBackend for DeviceTerminalBackend {
     fn create_session(&self, request: CreateSessionRequest) -> AppResult<String> {
         // 创建不重试：失败时无法确定对端是否已经起了进程。
-        self.inner()?.create_session(request)
+        self.mutate(|backend| backend.create_session(request))
     }
     fn create_session_with_outcome(
         &self,
         request: CreateSessionRequest,
     ) -> AppResult<CreateSessionOutcome> {
-        self.inner()?.create_session_with_outcome(request)
+        self.mutate(|backend| backend.create_session_with_outcome(request))
     }
     fn write(&self, session_id: &str, data: &str) -> AppResult<()> {
-        self.with(|backend| backend.write_session(session_id, data))
+        self.mutate(|backend| backend.write_session(session_id, data))
     }
     fn write_reply(&self, session_id: &str, data: &str) -> AppResult<()> {
-        self.with(|backend| backend.write_session_with_source(session_id, data, Some("system")))
+        self.mutate(|backend| backend.write_session_with_source(session_id, data, Some("system")))
     }
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
-        self.with(|backend| backend.submit_text_to_session(session_id, text))
+        self.mutate(|backend| backend.submit_text_to_session(session_id, text))
     }
     fn resize(&self, session_id: &str, cols: u16, rows: u16) -> AppResult<()> {
-        self.with(|backend| backend.resize_session(session_id, cols, rows))
+        self.mutate(|backend| backend.resize_session(session_id, cols, rows))
     }
     fn kill(&self, session_id: &str) -> AppResult<()> {
-        self.with(|backend| backend.kill_session(session_id))
+        self.mutate(|backend| backend.kill_session(session_id))
     }
     fn kill_with_reason(&self, session_id: &str, reason: KillReason) -> AppResult<()> {
-        self.with(|backend| backend.kill_session_with_reason(session_id, reason))
+        self.mutate(|backend| backend.kill_session_with_reason(session_id, reason))
     }
     fn get_all_status(&self) -> AppResult<Vec<SessionStatusInfo>> {
-        self.with(TerminalDaemonClient::list_sessions)
+        self.read(TerminalDaemonClient::list_sessions)
     }
     fn get_session_status(&self, session_id: &str) -> AppResult<Option<SessionStatusInfo>> {
-        let status = self.with(|backend| backend.get_session_status(session_id))?;
+        let status = self.read(|backend| backend.get_session_status(session_id))?;
         self.remember_status(session_id, &status);
         Ok(status)
     }
     fn get_session_output(&self, session_id: &str, lines: usize) -> AppResult<SessionOutput> {
-        self.with(|backend| backend.get_session_output(session_id, lines))
+        self.read(|backend| backend.get_session_output(session_id, lines))
     }
     fn get_session_replay_snapshot(
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalReplaySnapshot>> {
-        self.with(|backend| backend.get_session_replay_snapshot(session_id))
+        self.read(|backend| backend.get_session_replay_snapshot(session_id))
     }
     fn get_session_recovery_snapshot(
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalRecoverySnapshot>> {
-        self.with(|backend| backend.web_recovery_snapshot(session_id))
+        self.read(|backend| backend.web_recovery_snapshot(session_id))
     }
     fn event_stream_url(&self, session_id: &str) -> Option<String> {
         Some(self.inner().ok()?.websocket_url(session_id))
@@ -204,7 +216,7 @@ impl TerminalBackend for DeviceTerminalBackend {
     fn adopt_session(&self, session_id: &str) -> AppResult<bool> {
         // Only an explicit true confirms ownership. A failed request can be
         // retried by clicking the session again, never by forcing a claim.
-        self.inner()?.adopt_web_session(session_id)
+        self.mutate(|backend| backend.adopt_web_session(session_id))
     }
 
     fn force_adopt_session(&self, _session_id: &str) -> AppResult<bool> {
@@ -571,6 +583,49 @@ mod tests {
                 dir.join("ssh-known-hosts"),
             )),
         ))
+    }
+
+    #[test]
+    fn lost_write_response_resets_client_without_replaying_the_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = devices(tmp.path());
+        let device = saved
+            .add(DeviceAddRequest {
+                name: "offline test".into(),
+                connection: DeviceConnection::Direct {
+                    base_url: "http://127.0.0.1:1".into(),
+                },
+                token: Some("ccp_dev_fixture".into()),
+            })
+            .unwrap();
+        let remote = DeviceTerminalBackend::new(device.id, saved);
+        let first = remote.inner().unwrap();
+        let mut sent = 0;
+        let response: AppResult<()> = remote.mutate(|_| {
+            sent += 1;
+            Err(AppError::coded(
+                "DAEMON_REQUEST_OUTCOME_UNKNOWN",
+                "connection reset",
+            ))
+        });
+        assert_eq!(
+            response.unwrap_err().code(),
+            Some("DAEMON_REQUEST_OUTCOME_UNKNOWN")
+        );
+        assert_eq!(sent, 1);
+        assert!(!Arc::ptr_eq(&first, &remote.inner().unwrap()));
+        let attempts = std::cell::Cell::new(0);
+        remote
+            .read(|_| {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(AppError::from("connection reset"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts.get(), 2);
     }
 
     #[tokio::test]
