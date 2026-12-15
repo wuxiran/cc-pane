@@ -100,3 +100,42 @@ async fn daemon_exit_tee_persists_without_subscribers_and_clears_launch_outbox()
     }
     stop(running).await;
 }
+
+#[tokio::test]
+async fn exit_during_handover_is_applied_by_the_next_term() {
+    use super::super::supervisor::HostPhase;
+    use super::super::supervisor_tests::{until, wait_hosting};
+    let env = Env::new();
+    let (mut running, _, _) = host(&env).await;
+    let emitter = WsEmitter::new();
+    emitter.set_exit_control(&running.control);
+    let client = client(&env);
+    let binding: TaskBinding = client.submit_write(create("handover")).await.unwrap();
+    let in_flight = running.gate.enter().unwrap();
+    running.control.host_link().request_handover();
+    until(&mut running.status, "draining", |s| {
+        matches!(s.phase, HostPhase::Draining { .. })
+    })
+    .await;
+    emitter
+        .emit(EV::SESSION_KILLED, json!({"sessionId":"handover"}))
+        .unwrap();
+    emitter
+        .emit(
+            EV::TERMINAL_EXIT,
+            json!({"sessionId":"handover", "exitCode":41}),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(client.get(&binding.id).unwrap().unwrap().exit_code, None);
+    drop(in_flight);
+    wait_hosting(&mut running.status).await;
+    tokio::time::timeout(WAIT, async {
+        while client.get(&binding.id).unwrap().unwrap().exit_code != Some(41) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("replayed on next term");
+    stop(running).await;
+}

@@ -577,7 +577,12 @@ impl Supervisor {
         }
         let exit_writer =
             super::exit_writer::ExitWriter::new(surface.handle(), self.ctx.gate.clone(), bindings);
-        *self.ctx.control.exit_writer.write() = Arc::downgrade(&exit_writer);
+        let exits = self
+            .ctx
+            .control
+            .exits
+            .get_or_init(|| super::exit_writer::ExitQueue::new(self.ctx.data_dir.clone()));
+        *exits.writer.write() = Arc::downgrade(&exit_writer);
         self.ctx.gate.open();
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {

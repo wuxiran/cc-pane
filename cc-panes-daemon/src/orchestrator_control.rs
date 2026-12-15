@@ -74,8 +74,8 @@ impl LaunchOutbox {
 pub struct OrchestratorControl {
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
-    pub(crate) exit_writer:
-        RwLock<std::sync::Weak<crate::orchestrator_host::exit_writer::ExitWriter>>,
+    pub(crate) exits:
+        std::sync::OnceLock<std::sync::Arc<crate::orchestrator_host::exit_writer::ExitQueue>>,
     host: RwLock<OrchestratorHostState>,
     /// 与宿主 supervisor 共享：桌面连接分类、交接请求、状态细节（S8）。
     host_link: HostLink,
@@ -92,7 +92,7 @@ impl OrchestratorControl {
         Self {
             providers,
             outbox: LaunchOutbox::default(),
-            exit_writer: RwLock::default(),
+            exits: std::sync::OnceLock::new(),
             host: RwLock::new(OrchestratorHostState::vacant()),
             host_link: HostLink::default(),
         }
@@ -113,8 +113,8 @@ impl OrchestratorControl {
 
     pub fn terminal_exit(&self, session_id: &str, code: i32) {
         self.outbox().remove(session_id);
-        if let Some(writer) = self.exit_writer.read().upgrade() {
-            writer.record(session_id, code);
+        if let Some(queue) = self.exits.get() {
+            queue.record(session_id, code);
         }
     }
 

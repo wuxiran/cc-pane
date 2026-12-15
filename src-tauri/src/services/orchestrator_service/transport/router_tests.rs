@@ -524,3 +524,51 @@ fn bridge_credentials_share_the_state_token_handles() {
     assert_eq!(classify("rotated-session"), Some(BridgeCaller::Session));
     assert_eq!(classify("rotated-bridge"), Some(BridgeCaller::Proxy));
 }
+
+#[tokio::test]
+async fn bridge_reconcile_uses_the_host_backend_to_keep_live_workers_running() {
+    use cc_panes_core::services::orchestration_write::WRITE_PATH;
+    use serde_json::json;
+    let backend = Arc::new(DirectiveTestBackend::default());
+    backend.set_status("active", SessionStatus::Idle);
+    let app = AppState::for_test(backend);
+    let service = &app.state.task_binding_service;
+    let leader = service
+        .register_plan_leader(
+            serde_json::from_value(json!({
+                "planPath": "/project/plan.md", "projectPath": "/project", "sessionId": "leader"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    for id in ["active", "gone"] {
+        service
+            .register_plan_worker(
+                serde_json::from_value(json!({
+                    "leaderId": leader.id, "projectPath": "/project", "sessionId": id
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let router = rest_router(app.state.clone());
+    let reply = http(
+        &router,
+        HttpCall::new("POST", WRITE_PATH)
+            .token(Some("test-bridge"))
+            .json(json!({"op":"reconcile","input":[{"leaderId":leader.id},false]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for (id, expected) in [("active", "running"), ("gone", "waiting")] {
+        assert_eq!(
+            service
+                .find_by_session_id(id)
+                .unwrap()
+                .unwrap()
+                .status
+                .as_str(),
+            expected
+        );
+    }
+}

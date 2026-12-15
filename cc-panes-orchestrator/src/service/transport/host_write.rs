@@ -18,9 +18,32 @@ pub(super) async fn handle(
         )
             .into_response();
     }
+    let live = if matches!(write, OrchestrationWrite::Reconcile(..)) {
+        match backend_call(&state, |backend| backend.get_all_status()).await {
+            Ok(statuses) => Some(
+                statuses
+                    .into_iter()
+                    .map(
+                        |status| cc_panes_core::models::task_binding::PlanLiveSession {
+                            session_id: status.session_id,
+                            pane_id: None,
+                            tab_id: None,
+                        },
+                    )
+                    .collect(),
+            ),
+            Err(error) => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(AppError::from(error)))
+                    .into_response()
+            }
+        }
+    } else {
+        None
+    };
     let bindings = state.task_binding_service;
     let workflows = state.late_services.workflow.get();
-    match tokio::task::spawn_blocking(move || write.execute(&bindings, workflows.as_deref())).await
+    match tokio::task::spawn_blocking(move || write.execute(&bindings, workflows.as_deref(), live))
+        .await
     {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(error)) => (StatusCode::CONFLICT, Json(error)).into_response(),

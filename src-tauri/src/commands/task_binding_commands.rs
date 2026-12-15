@@ -121,20 +121,17 @@ pub async fn reconcile_plan_collaboration(
     key: PlanCollaborationKey,
     verbose: Option<bool>,
 ) -> AppResult<PlanCollaboration> {
-    let live_sessions = terminal_service
-        .get_all_status()?
-        .into_iter()
-        .map(|status| PlanLiveSession {
-            session_id: status.session_id,
-            pane_id: None,
-            tab_id: None,
-        })
-        .collect();
     task_binding_service
-        .submit_write(Write::Reconcile(
-            key,
-            live_sessions,
-            verbose.unwrap_or(false),
-        ))
+        .reconcile_from_client(key, verbose.unwrap_or(false), || {
+            Ok(terminal_service
+                .get_all_status()?
+                .into_iter()
+                .map(|status| PlanLiveSession {
+                    session_id: status.session_id,
+                    pane_id: None,
+                    tab_id: None,
+                })
+                .collect())
+        })
         .await
 }

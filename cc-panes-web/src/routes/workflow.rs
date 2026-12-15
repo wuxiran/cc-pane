@@ -530,15 +530,28 @@ pub async fn reconcile_plan_collaboration(
 ) -> Result<Json<PlanCollaboration>, (StatusCode, String)> {
     state
         .task_binding_service
-        .submit_write(Write::Reconcile(
+        .reconcile_from_client(
             PlanCollaborationKey {
                 leader_id: query.leader_id,
                 plan_path: query.plan_path,
                 normalized_plan_path: query.normalized_plan_path,
             },
-            Vec::new(),
             query.verbose.unwrap_or(false),
-        ))
+            || {
+                Ok(state
+                    .terminal_backend
+                    .get_all_status()?
+                    .into_iter()
+                    .map(
+                        |status| cc_panes_core::models::task_binding::PlanLiveSession {
+                            session_id: status.session_id,
+                            pane_id: None,
+                            tab_id: None,
+                        },
+                    )
+                    .collect())
+            },
+        )
         .await
         .map(Json)
         .map_err(write_error)
