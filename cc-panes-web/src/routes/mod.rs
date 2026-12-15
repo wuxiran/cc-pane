@@ -31,6 +31,7 @@ pub mod transfers;
 pub mod usage_stats;
 pub mod web_sessions;
 pub mod workflow;
+mod workflow_approvals;
 
 #[cfg(test)]
 mod auth_tests;
@@ -946,6 +947,13 @@ pub fn build_router(state: AppState) -> Router {
             get(automations::root).post(automations::root),
         )
         .route("/api/automations/{*rest}", any(automations::rest));
+    let api = api
+        .route("/api/workflow-approvals", get(workflow_approvals::list))
+        .route(
+            "/api/workflow-approvals/approve",
+            post(workflow_approvals::approve)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        );
     let ws = Router::new()
         .route("/ws/{session_id}", get(ws_upgrade))
         .route("/ws/acp/{chat_id}", get(acp::ws_upgrade));

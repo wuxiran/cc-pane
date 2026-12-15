@@ -434,6 +434,9 @@ pub const ROUTE_POLICY: &[RoutePolicy] = &[
     r(GET, "/api/automations", Read),
     r(POST, "/api/automations", WriteAllowed),
     r(ANY, "/api/automations/{*rest}", WriteAllowed),
+    r(GET, "/api/workflow-approvals", Read),
+    // This process never writes the workflow DB. Only the active host can.
+    r(POST, "/api/workflow-approvals/approve", WriteAllowed),
     r(GET, "/ws/{session_id}", Read),
     r(GET, "/ws/acp/{chat_id}", Read),
     r(GET, "/api/health", Read),

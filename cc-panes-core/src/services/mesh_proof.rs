@@ -62,7 +62,13 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 /// `HMAC-SHA256(token_sha256, CONTEXT \n nonce)`，十六进制。
 pub fn mesh_proof(token_sha256_hex: &str, nonce: &str) -> String {
     let message = format!("{MESH_PROOF_CONTEXT}\n{nonce}");
-    hmac_sha256(token_sha256_hex.as_bytes(), message.as_bytes())
+    hmac_sha256_hex(token_sha256_hex, message.as_bytes())
+}
+
+/// Shared with paired workflow approvals. Each protocol includes its own
+/// context in the message and never exposes the token digest as a credential.
+pub fn hmac_sha256_hex(key: &str, message: &[u8]) -> String {
+    hmac_sha256(key.as_bytes(), message)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()

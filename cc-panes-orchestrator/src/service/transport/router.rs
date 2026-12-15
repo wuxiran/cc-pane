@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "host_write.rs"]
 mod host_write;
+#[path = "workflow_approvals.rs"]
+mod workflow_approvals;
 
 /// API 错误响应
 #[derive(Debug, Serialize)]
@@ -92,6 +94,11 @@ pub fn build_router(state: AppState, bridge: BridgeSubRouters) -> Router {
         .route(
             super::dispatch_retry::RETRY_PATH,
             post(dispatch_retry::handle_retry),
+        )
+        .route("/api/workflow-approvals", get(workflow_approvals::list))
+        .route(
+            "/api/workflow-approvals/approve",
+            post(workflow_approvals::approve),
         )
         .route("/api/projects", get(handle_list_projects))
         .route("/api/task-status/{task_id}", get(handle_task_status))
