@@ -573,6 +573,8 @@ fn apply_provider_action(
     action: ProviderAction,
 ) {
     match action {
+        ProviderAction::Hook(value) => host_observers::observe_hook(app_handle, value),
+        ProviderAction::Notice(value) => host_observers::deliver_notice(app_handle, value),
         ProviderAction::Emit { event, payload } => {
             emit_orchestrator_event(app_handle, &event, payload)
         }
@@ -1214,3 +1216,6 @@ mod tests {
         assert_eq!(taken.get("merge-session"), Some(&250));
     }
 }
+
+#[path = "host_observers.rs"]
+mod host_observers;

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,10 +51,7 @@ use tracing::{info, warn};
 
 use super::db::HostDb;
 use super::gate::InflightGate;
-use super::host_ports::{
-    DaemonNotifier, DaemonSessionBackend, DaemonUi, DaemonWorkbenchEnvironment,
-    UnavailableBrowserControl,
-};
+use super::host_ports::{DaemonSessionBackend, DaemonUi, UnavailableBrowserControl};
 use super::policy::{DaemonSurfacePolicy, GateAdmission};
 
 /// 任期 runtime 的拆除上限（同桌面 auto 任期的 `LOST_TERM_DRAIN`）。
@@ -109,8 +106,7 @@ pub struct TermSurface {
     /// `on_thread_start` / `on_thread_stop` 维护。拆除时限时等待它归零（见 [`Self::shutdown`]）。
     live_threads: Arc<AtomicUsize>,
     router: Router,
-    /// 测试检查本任期 `AppState` 的进程内表（每任期新建）。
-    #[cfg(test)]
+    cancel_cli: Arc<AtomicBool>,
     state: AppState,
 }
 
@@ -138,20 +134,19 @@ impl TermSurface {
             .build()
             .map_err(|error| format!("cannot create the term runtime: {error}"))?;
         // 构造期间 `tokio::spawn` 的东西（如果有）落在本任期 runtime 上，随它一起结束。
+        let cancel_cli = Arc::new(AtomicBool::new(false));
         let built = {
             let _entered = runtime.enter();
-            assemble(seed, db, gate, identity)
+            assemble(seed, db, gate, identity, cancel_cli.clone())
         };
         match built {
             Ok(state) => {
                 let router = build_router(state.clone(), unavailable_bridges());
-                #[cfg(not(test))]
-                drop(state);
                 Ok(Self {
                     runtime: Some(runtime),
                     live_threads,
                     router,
-                    #[cfg(test)]
+                    cancel_cli,
                     state,
                 })
             }
@@ -173,7 +168,10 @@ impl TermSurface {
         self.router.clone()
     }
 
-    #[cfg(test)]
+    pub fn cancel_commands(&self) {
+        self.cancel_cli.store(true, Ordering::Release);
+    }
+
     pub fn state(&self) -> &AppState {
         &self.state
     }
@@ -283,6 +281,7 @@ fn assemble(
     db: &HostDb,
     gate: Arc<InflightGate>,
     identity: TermIdentity,
+    cancel_cli: Arc<AtomicBool>,
 ) -> Result<AppState, String> {
     let database = db.database();
     let app_paths = seed.app_paths.clone();
@@ -306,37 +305,54 @@ fn assemble(
             MemoryService::new_memory().expect("in-memory MemoryService")
         },
     ));
+    task_binding_service.set_emitter(seed.events.clone());
+    let backend = seed.terminal_backend.clone();
     let workbench = Arc::new(WorkbenchService::new(
         WorkbenchRepository::new(database.clone()),
-        Arc::new(DaemonWorkbenchEnvironment::new(
-            seed.terminal_backend.clone(),
-        )),
+        Arc::new(
+            cc_panes_core::services::workbench::StandardWorkbenchEnvironment::new(
+                launch_history_service.clone(),
+                task_binding_service.clone(),
+                Arc::new(cc_panes_core::repository::SessionIndexRepository::new(
+                    database.clone(),
+                )),
+                Arc::new(move || backend.get_all_status().unwrap_or_default()),
+            ),
+        ),
     ));
     let workflow = Arc::new(WorkflowService::new(Arc::new(WorkflowRepository::new(
         database.clone(),
     ))));
-    let github_cli = Arc::new(GithubCliService::system());
+    let github_cli = Arc::new(GithubCliService::for_term(cancel_cli));
     let cursor_bridge_hub = Arc::new(CursorBridgeHub::new(app_paths.clone()));
     let lease = Arc::new(db.lease_repository());
-    let ui = Arc::new(DaemonUi::new(seed.events.clone()));
+    let ui = Arc::new(DaemonUi::new(seed.events.clone(), seed.control.clone()));
 
+    let shared_mcp_service = Arc::new(SharedMcpService::new_following_disk(
+        &app_paths,
+        DISK_FOLLOW_INTERVAL,
+    ));
+    let hub = cc_panes_core::services::McpHubService::new(shared_mcp_service.clone())
+        .following_desktop(&seed.terminal_service);
     let late_services = LateServices {
         // S8b 只读（`get_workflow_status`）：不装唤醒器、不起驱动器（§8.4.3 第 6 步）。
         workflow: late(Some(workflow)),
         // 只有派发路径用（S9）。
         bot_names: Late::new(|| None),
         acp_chat: Late::new(|| None),
-        // `send_to_phone` 是 S8b-2。
-        transfer: Late::new(|| None),
-        device_tokens: Late::new(|| None),
+        transfer: late(Some(Arc::new(
+            cc_panes_core::services::TransferService::in_data_dir(app_paths.data_dir()),
+        ))),
+        device_tokens: late(Some(Arc::new(
+            cc_panes_core::services::DeviceTokenService::in_data_dir(app_paths.data_dir()),
+        ))),
         github_cli: late(Some(github_cli)),
         cursor_bridge_hub: late(Some(cursor_bridge_hub.clone())),
         // 桌面镜像代做（§8.4.4 D2，S8b-2）。
         notify_popup: Late::new(|| None),
         heavy_command_recorder: Late::new(|| None),
         session_index: Late::new(|| None),
-        // `/mcp-hub` 是 S8b-2。
-        mcp_hub: Late::new(|| None),
+        mcp_hub: late(Some(Arc::new(hub))),
         workbench: late(Some(workbench)),
         orchestration_lease: late(Some(lease)),
     };
@@ -355,10 +371,7 @@ fn assemble(
         provider_service: seed.provider_service.clone(),
         launch_profile_service: seed.launch_profile_service.clone(),
         // 本任期自己的一份，只读、跟随磁盘（K4）。daemon 进程里给终端用的那份不动。
-        shared_mcp_service: Arc::new(SharedMcpService::new_following_disk(
-            &app_paths,
-            DISK_FOLLOW_INTERVAL,
-        )),
+        shared_mcp_service,
         mcp_config_service: Arc::new(McpConfigService::new()),
         project_service: Arc::new(ProjectService::new(Arc::new(ProjectRepository::new(
             database.clone(),
@@ -404,7 +417,7 @@ fn assemble(
         )
         .clone(),
         ui,
-        notifier: Arc::new(DaemonNotifier),
+        notifier: Arc::new(super::notices::DaemonNotifier(seed.control.clone())),
         late_services,
         // 策略与进门（§8.4.1）。两者都不是 passthrough（trait 默认 `false`）：daemon 永远不走
         // 桌面的快路径，每次调用都过策略表和在途闸门。

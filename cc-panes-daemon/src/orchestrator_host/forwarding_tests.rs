@@ -31,6 +31,7 @@ impl<'a> Desktop<'a> {
         let mut desktop = Self { control, conn, rx };
         let mut caps = vec![
             capabilities::HOST_COORDINATION_V1.to_owned(),
+            capabilities::HOST_EVENTS_V1.to_owned(),
             capabilities::UI_PROVIDER_V1.to_owned(),
             capabilities::UI_CALL_HANDSHAKE_V1.to_owned(),
         ];
@@ -331,5 +332,54 @@ async fn mcp_cancellation_withdraws_the_call_before_a_late_accept() {
     // rmcp 收到取消后会摘掉该请求的 SSE 路由，原 POST 不保证再有 JSON-RPC 响应体。
     assert_eq!(response.status, 200);
     drop(desktop);
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn hook_observations_reach_desktops_but_notifications_only_reach_primary() {
+    use cc_panes_orchestrator::notification::{HOOK_OBSERVED, HOST_NOTICE};
+    let env = Env::new();
+    let (running, port, token) = host(&env).await;
+    let mut a = Desktop::connect(&running.control, true).await;
+    let mut b = Desktop::connect(&running.control, true).await;
+    let auth = format!("Bearer {token}");
+    let event =
+        json!({"ccPaneEvent":"prompt-before","ptySessionId":"s1","payload":{"prompt":"test"}});
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/api/hook-event",
+            &[("Authorization", &auth)],
+            Some(&event)
+        )
+        .await
+        .status,
+        200
+    );
+    for desktop in [&mut a, &mut b] {
+        let ControlDownlink::OrchestratorEvent(observed) = desktop.next().await else {
+            panic!("expected observation")
+        };
+        assert_eq!(observed.event, HOOK_OBSERVED);
+        assert_eq!(observed.payload["sessionId"], "s1");
+    }
+    let notification = json!({"kind":"info","title":"update"});
+    let response = request(
+        port,
+        "POST",
+        "/api/notifications/trigger",
+        &[("Authorization", &auth)],
+        Some(&notification),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let ControlDownlink::OrchestratorEvent(observed) = b.next().await else {
+        panic!("expected notification")
+    };
+    assert_eq!(observed.event, HOST_NOTICE);
+    assert_eq!(observed.payload["title"], "update");
+    a.assert_idle();
+    drop((a, b));
     stop(running).await;
 }

@@ -1514,7 +1514,7 @@ pub struct TerminalService {
     /// Orchestrator 连接信息，setup 阶段设置
     orchestrator_info: Mutex<Option<OrchestratorInfo>>,
     /// hook 驱动的会话状态机（阶段 2.8 setter 注入；用于 ANSI 推断降级判定）
-    state_machine: Mutex<Option<Arc<crate::services::SessionStateMachine>>>,
+    state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
     /// Spec 服务（终端启动时自动注入 active spec prompt）
     spec_service: Mutex<Option<Arc<SpecService>>>,
     /// CLI 工具适配器注册表
@@ -2208,7 +2208,7 @@ impl TerminalService {
             emitter: parking_lot::RwLock::new(None),
             app_paths,
             orchestrator_info: Mutex::new(None),
-            state_machine: Mutex::new(None),
+            state_machine: Arc::new(Mutex::new(None)),
             spec_service: Mutex::new(None),
             cli_registry,
             project_cli_hooks_service,
@@ -4865,23 +4865,18 @@ impl TerminalService {
         let reader_pid = session_pid;
         let read_ssh_auth_runtime = ssh_auth_runtime.clone();
         // 阶段 2.8：把状态机引用 clone 进 read 线程，用于"ANSI 推断降级"判定
-        let read_state_machine = self
-            .state_machine
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().cloned());
+        let read_machines = self.state_machine.clone();
         // F5：OSC 9;4 徽章旁路存储 clone 进 read 线程（Progress 信号落盘点）
         let read_osc_store = Arc::clone(&self.osc_progress_store);
         let read_policy_store = Arc::clone(&self.resource_policy_store);
         let read_memory_store = Arc::clone(&self.job_memory_warning_store);
         let read_runtime_kind = runtime_kind.to_string();
         let read_wsl_distro = effective_wsl_distro.clone();
-        let osc_state_machine = read_state_machine.clone().unwrap_or_else(|| {
-            osc_fallback_state_machine(
-                read_status.clone(),
-                read_hook_updated_at.clone(),
-                read_notifier.clone(),
-            )
+        let osc_status = read_status.clone();
+        let osc_hook_at = read_hook_updated_at.clone();
+        let osc_notifier = read_notifier.clone();
+        let osc_fallback = std::sync::LazyLock::new(move || {
+            osc_fallback_state_machine(osc_status, osc_hook_at, osc_notifier)
         });
         let reader_thread = crate::pty::thread::spawn_named("cc-panes-pty-reader", move || {
             let _reader_scope = read_watch.reader_scope();
@@ -5025,9 +5020,12 @@ impl TerminalService {
                         // on_event_with_channel 内跨通道去重）；Progress 走独立
                         // 旁路存储，**不进状态机**（F5.1），所以处理不被 sm 门控——
                         // OSC-only CLI（无 hook）也要能显示进度徽章。
+                        // A PTY can outlive many daemon host terms. Never retain a previous
+                        // term's listener set in the reader or waiter.
+                        let read_state_machine = read_machines.lock().ok().and_then(|slot| slot.clone());
                         osc_detector.process(data.as_bytes(), |signal| {
                             apply_osc_progress_signal(&read_osc_store, &sid, &signal);
-                            apply_osc_signal(&osc_state_machine, &sid, signal);
+                            apply_osc_signal(read_state_machine.as_ref().unwrap_or_else(|| &osc_fallback), &sid, signal);
                         });
 
                         read_watch.processing("status-inference");
@@ -5282,11 +5280,7 @@ impl TerminalService {
         let wait_exit_code = exit_code.clone();
         let wait_spawned_at = Instant::now();
         let wait_data_dir = self.app_paths.data_dir().to_path_buf();
-        let wait_state_machine = self
-            .state_machine
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().cloned());
+        let wait_machines = self.state_machine.clone();
         // F5：徽章旁路存储 clone 进 wait 线程（退出时清条目 + 最终状态注入）
         let wait_osc_store = Arc::clone(&self.osc_progress_store);
         let wait_policy_store = Arc::clone(&self.resource_policy_store);
@@ -5450,6 +5444,7 @@ impl TerminalService {
                 });
                 *s = SessionStatus::Exited;
             }
+            let wait_state_machine = wait_machines.lock().ok().and_then(|slot| slot.clone());
             if let Some(sm) = wait_state_machine.as_ref() {
                 sm.force_exited(&sid);
             }
@@ -7093,6 +7088,22 @@ impl TerminalService {
             *guard = Some(sm);
             info!("[terminal] SessionStateMachine reference injected");
         }
+    }
+
+    /// Only the ending term may detach its machine. A later term may have replaced it.
+    pub fn detach_state_machine(&self, sm: &Arc<crate::services::SessionStateMachine>) {
+        if let Ok(mut current) = self.state_machine.lock() {
+            if current
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, sm))
+            {
+                *current = None;
+            }
+        }
+    }
+
+    pub fn desktop_mcp_urls(&self) -> Option<HashMap<String, String>> {
+        self.shared_mcp_url_override.read().clone()
     }
 
     /// 由 SessionStateMachine listener 调用，把 hook 决定的新 status 写回

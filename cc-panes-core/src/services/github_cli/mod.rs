@@ -129,6 +129,10 @@ impl GithubCliService {
         }
     }
 
+    pub fn for_term(cancelled: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self::new(Arc::new(runner::TermRunner(cancelled)))
+    }
+
     pub fn system() -> Self {
         Self::new(Arc::new(SystemCliRunner))
     }

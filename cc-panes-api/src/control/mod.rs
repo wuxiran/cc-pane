@@ -31,6 +31,8 @@ pub const ORCHESTRATOR_PROTOCOL_VERSION: u32 = 1;
 
 /// hello / welcome 里声明的能力。
 pub mod capabilities {
+    /// Private hook observations and native notifications, never emitted to webviews.
+    pub const HOST_EVENTS_V1: &str = "host_events_v1";
     /// 桌面能执行 `uiCall`（docs/123 §4.2）。
     pub const UI_PROVIDER_V1: &str = "ui_provider_v1";
     /// 桌面认识 W1 租约：没有租约时不自己驱动、把编排写入交给宿主（§5.5）。

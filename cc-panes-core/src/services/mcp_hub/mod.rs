@@ -95,6 +95,7 @@ pub struct HubServerStatus {
 
 pub struct McpHubService {
     shared: Arc<SharedMcpService>,
+    desktop: Option<std::sync::Weak<crate::services::TerminalService>>,
     /// name → (指纹, 条目)。指纹放在条目锁外面，比对时不必等正在拉清单的那把锁。
     entries: AsyncMutex<HashMap<String, (String, SharedEntry)>>,
 }
@@ -103,17 +104,41 @@ impl McpHubService {
     pub fn new(shared: Arc<SharedMcpService>) -> Self {
         Self {
             shared,
+            desktop: None,
             entries: AsyncMutex::new(HashMap::new()),
         }
+    }
+
+    /// A follower does not own the local MCP children. Treat the desktop map
+    /// only as a liveness signal for the exact configured loopback endpoint.
+    pub fn following_desktop(mut self, terminal: &Arc<crate::services::TerminalService>) -> Self {
+        self.desktop = Some(Arc::downgrade(terminal));
+        self
     }
 
     /// 当前可代转的服务器，按 `allowed`（URL 上的 `servers`）过滤。
     fn targets(&self, allowed: Option<&[String]>) -> Vec<Target> {
         let config = self.shared.get_config();
+        let desktop = self
+            .desktop
+            .as_ref()
+            .and_then(|svc| svc.upgrade())
+            .and_then(|svc| svc.desktop_mcp_urls());
         let mut targets: Vec<Target> = self
             .shared
             .get_all_status()
             .into_iter()
+            .map(|mut info| {
+                if info.config.remote.is_none() {
+                    if let Some(url) = desktop.as_ref().and_then(|urls| urls.get(&info.name)) {
+                        if url == &format!("http://127.0.0.1:{}/mcp", info.config.port) {
+                            info.status = SharedMcpServerStatus::Running;
+                            info.url = Some(url.clone());
+                        }
+                    }
+                }
+                info
+            })
             .filter(|info| info.config.shared && info.status == SharedMcpServerStatus::Running)
             .filter(|info| hub_can_route(&info.config))
             .filter(|info| allowed.is_none_or(|names| names.contains(&info.name)))
@@ -207,7 +232,7 @@ impl McpHubService {
                 }
             }
             rows.push(HubServerStatus {
-                running: info.status == SharedMcpServerStatus::Running,
+                running: target.is_some() || info.status == SharedMcpServerStatus::Running,
                 routable: hub_can_route(&info.config),
                 tool_count,
                 name: info.name,

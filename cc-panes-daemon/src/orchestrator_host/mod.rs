@@ -16,6 +16,7 @@
 //! 退役 manifest → 释放租约**。只有排空成功、且本任期拿到的租约本身是 clean 交接来的，
 //! 才以 clean 释放（否则会把上一任没恢复的在途工作「洗白」）。
 
+mod background;
 pub mod db;
 pub mod election;
 mod forwarding;
@@ -24,6 +25,7 @@ pub mod host_ports;
 pub mod link;
 pub mod listener;
 pub mod manifest;
+pub(crate) mod notices;
 pub mod policy;
 pub mod routes;
 pub mod supervisor;

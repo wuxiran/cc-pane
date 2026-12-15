@@ -177,6 +177,7 @@ struct Provider {
     #[cfg(test)]
     instance_id: String,
     forwarding: bool,
+    host_events: bool,
     hello_seq: u64,
     queue: DirectedQueue,
 }
@@ -359,6 +360,7 @@ impl UiProviderRegistry {
                 #[cfg(test)]
                 instance_id: hello.instance_id.clone(),
                 forwarding,
+                host_events: hello.has_capability(capabilities::HOST_EVENTS_V1),
                 hello_seq,
                 queue: queue.clone(),
             });
@@ -404,6 +406,25 @@ impl UiProviderRegistry {
                 "ui provider removed"
             );
         }
+    }
+
+    /// Keep raw hook payloads on registered desktop queues only. Notifications
+    /// go to a single primary; observations are needed by every desktop queue.
+    pub(crate) fn host_event(&self, event: &str, payload: Value, primary_only: bool) -> bool {
+        let frame = ControlDownlink::OrchestratorEvent(cc_panes_api::control::OrchestratorEvent {
+            event: event.to_owned(),
+            payload,
+        });
+        let state = self.state.lock();
+        let deliver = |p: &Provider| p.host_events && p.queue.try_push(&frame).is_ok();
+        if primary_only {
+            return state.primary().is_some_and(deliver);
+        }
+        let mut sent = false;
+        for provider in &state.providers {
+            sent |= deliver(provider);
+        }
+        sent
     }
 
     pub fn is_primary(&self, conn_id: u64) -> bool {

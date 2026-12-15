@@ -96,6 +96,7 @@ pub(crate) fn hello(instance_id: &str) -> UiProviderHello {
             capabilities::UI_CALL_HANDSHAKE_V1.to_string(),
             capabilities::HOST_COORDINATION_V1.to_string(),
             capabilities::UI_TOOL_FORWARD_V1.to_string(),
+            capabilities::HOST_EVENTS_V1.to_string(),
         ],
         orchestrator_protocol: ORCHESTRATOR_PROTOCOL_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -174,8 +175,13 @@ impl UiToolDispatcher for UiToolDispatcherSlot {
 /// 交给 I/O 层去做的事。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ProviderAction {
+    Hook(Value),
+    Notice(Value),
     /// 以原事件名、原 payload 发本地事件（受 WebView 门禁约束）。
-    Emit { event: String, payload: Value },
+    Emit {
+        event: String,
+        payload: Value,
+    },
     /// welcome 之后拉一次 `/api/orchestrator/snapshot`（§4.5）。拉回来的结果只有在
     /// 票据仍是最新的时候才能补播（[`SnapshotTicket::apply_if_current`]）。
     PullSnapshot(SnapshotTicket),
@@ -391,6 +397,14 @@ impl UiProviderSession {
                 Vec::new()
             }
             ControlDownlink::OrchestratorEvent(event) => {
+                use cc_panes_orchestrator::notification::{HOOK_OBSERVED, HOST_NOTICE};
+                if self.welcome.as_ref().is_some_and(|w| w.accepted) {
+                    match event.event.as_str() {
+                        HOOK_OBSERVED => return vec![ProviderAction::Hook(event.payload)],
+                        HOST_NOTICE => return vec![ProviderAction::Notice(event.payload)],
+                        _ => {}
+                    }
+                }
                 if !FORWARDED_EVENTS.contains(&event.event.as_str()) {
                     warn!(event = %event.event, "orchestratorEvent with a name outside the allowlist dropped");
                     return Vec::new();

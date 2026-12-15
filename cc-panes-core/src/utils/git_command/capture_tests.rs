@@ -137,3 +137,24 @@ fn output_limit_counts_both_streams_together() {
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
 }
+
+#[test]
+fn cancelled_term_never_starts_another_command() {
+    let mut cmd = Command::new("must-not-exist-cc-panes");
+    let err = output_until_cancelled(&mut cmd, Duration::from_secs(1), 1024, || true).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_reaps_a_running_term_command() {
+    let mut cmd = Command::new("/bin/sleep");
+    cmd.arg("20");
+    let started = Instant::now();
+    let err = output_until_cancelled(&mut cmd, Duration::from_secs(10), 1024, || {
+        started.elapsed() > Duration::from_millis(100)
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

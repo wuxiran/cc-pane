@@ -138,13 +138,14 @@ impl SessionIndexRepository {
         let sql = format!(
             "SELECT {SESSION_COLUMNS} FROM session_index WHERE session_id IN ({placeholders})"
         );
-        let conn = self.db.connection().map_err(|error| error.to_string())?;
-        let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(ids.iter()), map_session_entry)
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
+        self.db.read(|conn| {
+            let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
+            let rows = stmt
+                .query_map(params_from_iter(ids.iter()), map_session_entry)
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        })
     }
 
     pub fn get_scan_state(&self, file_path: &str) -> Result<Option<SessionScanState>, String> {

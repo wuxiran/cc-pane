@@ -688,3 +688,26 @@ async fn reconnect_starts_a_fresh_session_that_pulls_the_snapshot_again() {
 
 #[path = "ui_provider_link_handshake_tests.rs"]
 mod handshake;
+
+#[tokio::test]
+async fn host_events_require_an_accepted_welcome_and_are_not_webview_events() {
+    use cc_panes_orchestrator::notification::{HOOK_OBSERVED, HOST_NOTICE};
+    let (mut session, _rx) = session_with(Arc::new(FakeDispatcher::default()));
+    let event = |name: &str| {
+        ControlDownlink::OrchestratorEvent(cc_panes_api::control::OrchestratorEvent {
+            event: name.into(),
+            payload: json!({"sessionId":"s"}),
+        })
+    };
+    assert!(session.handle(event(HOOK_OBSERVED)).is_empty());
+    assert!(session.handle(event(HOST_NOTICE)).is_empty());
+    session.handle(handshake_welcome());
+    assert!(matches!(
+        session.handle(event(HOOK_OBSERVED)).as_slice(),
+        [ProviderAction::Hook(_)]
+    ));
+    assert!(matches!(
+        session.handle(event(HOST_NOTICE)).as_slice(),
+        [ProviderAction::Notice(_)]
+    ));
+}

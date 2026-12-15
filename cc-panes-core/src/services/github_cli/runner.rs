@@ -3,7 +3,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::utils::{no_window_command, output_with_timeout_limit, AppError, AppResult};
+use crate::utils::{git_command::output_until_cancelled, no_window_command, AppError, AppResult};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 /// 要执行的程序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,26 +68,45 @@ impl CliRunner for SystemCliRunner {
     }
 
     fn run(&self, program: CliProgram, cwd: &Path, args: &[String]) -> AppResult<CliOutput> {
-        let executable = cc_cli_adapters::resolve_executable(program.executable())
-            .map_err(|_| AppError::from(format!("未找到 {}", program.executable())))?;
-        let mut command = no_window_command(executable);
-        command
-            .current_dir(cwd)
-            .args(args)
-            // 非交互：GUI 子进程里没有终端可答提示，宁可报错。
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GH_SPINNER_DISABLED", "1")
-            .env("NO_COLOR", "1")
-            .env("CLICOLOR", "0");
-        let output = output_with_timeout_limit(&mut command, RUN_TIMEOUT, MAX_OUTPUT_BYTES)
-            .map_err(|error| {
-                AppError::from(format!("执行 {} 失败: {error}", program.executable()))
-            })?;
-        Ok(CliOutput {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        run_command(program, cwd, args, || false)
     }
+}
+
+pub(super) struct TermRunner(pub Arc<AtomicBool>);
+
+impl CliRunner for TermRunner {
+    fn is_installed(&self, program: CliProgram) -> bool {
+        SystemCliRunner.is_installed(program)
+    }
+
+    fn run(&self, program: CliProgram, cwd: &Path, args: &[String]) -> AppResult<CliOutput> {
+        run_command(program, cwd, args, || self.0.load(Ordering::Acquire))
+    }
+}
+
+fn run_command(
+    program: CliProgram,
+    cwd: &Path,
+    args: &[String],
+    cancelled: impl Fn() -> bool,
+) -> AppResult<CliOutput> {
+    let executable = cc_cli_adapters::resolve_executable(program.executable())
+        .map_err(|_| AppError::from(format!("未找到 {}", program.executable())))?;
+    let mut command = no_window_command(executable);
+    command
+        .current_dir(cwd)
+        .args(args)
+        // 非交互：GUI 子进程里没有终端可答提示，宁可报错。
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_SPINNER_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR", "0");
+    let output = output_until_cancelled(&mut command, RUN_TIMEOUT, MAX_OUTPUT_BYTES, cancelled)
+        .map_err(|error| AppError::from(format!("执行 {} 失败: {error}", program.executable())))?;
+    Ok(CliOutput {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }

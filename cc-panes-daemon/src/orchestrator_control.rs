@@ -74,6 +74,7 @@ impl LaunchOutbox {
 pub struct OrchestratorControl {
     providers: UiProviderRegistry,
     outbox: LaunchOutbox,
+    pub(crate) notices: crate::orchestrator_host::notices::DigestQueue,
     host: RwLock<OrchestratorHostState>,
     /// 与宿主 supervisor 共享：桌面连接分类、交接请求、状态细节（S8）。
     host_link: HostLink,
@@ -90,6 +91,7 @@ impl OrchestratorControl {
         Self {
             providers,
             outbox: LaunchOutbox::default(),
+            notices: Default::default(),
             host: RwLock::new(OrchestratorHostState::vacant()),
             host_link: HostLink::default(),
         }
@@ -124,8 +126,7 @@ impl OrchestratorControl {
             // S8：宿主从 follower DB 读活跃工作流 {id, updatedAt}。
             workflows: Vec::new(),
             pending_launches: self.outbox.list(),
-            // Q5 的通知摘要随 S9 的 notifier 转发一起做。
-            pending_notifications: Vec::new(),
+            pending_notifications: self.notices.snapshot(),
         }
     }
 
@@ -169,6 +170,7 @@ impl OrchestratorControl {
                     // welcome 没能入队：登记已撤销，关掉连接让桌面重连后重新 hello。
                     return UplinkOutcome::Close;
                 }
+                self.notices.flush(self.providers());
             }
             ControlUplink::UiAccept(accept) => {
                 self.providers.on_accept(conn.conn_id, accept);

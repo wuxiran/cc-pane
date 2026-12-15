@@ -220,6 +220,44 @@ impl SessionStateMachine {
         payload: &serde_json::Value,
         channel: EventChannel,
     ) -> (SessionStatus, SessionStatus) {
+        self.process_event(
+            pty_session_id,
+            event,
+            task_binding_id,
+            payload,
+            channel,
+            false,
+        )
+    }
+
+    /// Update desktop queue and IM subscribers without re-running host-side
+    /// terminal writes, report delivery or workbench effects.
+    pub fn on_mirrored_event(
+        &self,
+        pty_session_id: &str,
+        event: &CcPaneEvent,
+        task_binding_id: Option<String>,
+        payload: &serde_json::Value,
+    ) -> (SessionStatus, SessionStatus) {
+        self.process_event(
+            pty_session_id,
+            event,
+            task_binding_id,
+            payload,
+            EventChannel::Http,
+            true,
+        )
+    }
+
+    fn process_event(
+        &self,
+        pty_session_id: &str,
+        event: &CcPaneEvent,
+        task_binding_id: Option<String>,
+        payload: &serde_json::Value,
+        channel: EventChannel,
+        mirror: bool,
+    ) -> (SessionStatus, SessionStatus) {
         let mut entries = match self.entries.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -357,7 +395,11 @@ impl SessionStateMachine {
                 event = %transition.trigger_event,
                 "session state transition"
             );
-            self.notify_listeners(&transition);
+            if mirror {
+                let _ = self.transition_tx.send(transition);
+            } else {
+                self.notify_listeners(&transition);
+            }
         } else {
             debug!(
                 pty_session_id = pty_session_id,
@@ -1312,4 +1354,27 @@ mod tests {
             Some("/tmp/a-very-long-file-name-that-will-be-")
         );
     }
+}
+
+#[test]
+fn mirrored_hook_wakes_queue_subscribers_without_replaying_host_listeners() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let machine = SessionStateMachine::new();
+    let mut receiver = machine.subscribe_transitions();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    machine.subscribe(Arc::new(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+    }));
+    machine.on_mirrored_event(
+        "s",
+        &CcPaneEvent::PromptBefore,
+        Some("b".into()),
+        &serde_json::json!({}),
+    );
+    assert_eq!(receiver.try_recv().unwrap().to, SessionStatus::Thinking);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    machine.on_event("s", &CcPaneEvent::TurnEnd, None, &serde_json::json!({}));
+    assert_eq!(receiver.try_recv().unwrap().to, SessionStatus::Idle);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

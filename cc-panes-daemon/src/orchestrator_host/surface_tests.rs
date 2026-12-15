@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::policy::{LAUNCH_FAMILY_TOOLS, S8B2_TOOLS};
+use super::policy::LAUNCH_FAMILY_TOOLS;
 use super::supervisor::{HostPhase, Release, TermEnding};
 use super::supervisor_tests::{
     port_is_free, spawn, spawn_with, steal, stop, test_timings, until, wait_hosting, Env,
@@ -410,69 +410,78 @@ fn not_yet_text(tool: &str, lifted_by: &'static str) -> String {
     Unavailable::not_yet(lifted_by).tool_error_text(tool)
 }
 
-/// S8b-1 不开放的工具：写入类 `NOT_YET_IN_DAEMON_HOST`（S8b-2），而且**真的没写**；
-/// 桌面执行的 36 个在没有桌面时是 `DESKTOP_NOT_RUNNING`。正文逐字按 §8.4.2。
 #[tokio::test]
-async fn write_tools_are_not_yet_until_s8b_2() {
+async fn daemon_writes_are_visible_on_desktop_and_close_with_the_gate() {
     let env = Env::new();
     let (running, port, token) = host(&env).await;
     let mcp = Mcp::open(port, "/mcp-full", &token).await;
-    for tool in S8B2_TOOLS {
-        let (is_error, text) = mcp.call(tool, json!({})).await;
-        assert!(is_error, "{tool}");
-        assert_eq!(text, not_yet_text(tool, "S8b-2"), "{tool}");
-    }
-    // 参数合法的写入同样被拒，库里什么都没有（拒绝发生在进路由之前）。
-    let (is_error, _) = mcp
-        .call("create_todo", json!({"title": "must-not-land"}))
+    let (failed, text) = mcp
+        .call("create_todo", json!({"title":"from-daemon"}))
         .await;
-    assert!(is_error);
-    let (is_error, _) = mcp
+    assert!(!failed, "{text}");
+    let (failed, text) = mcp
         .call(
             "create_task_binding",
-            json!({"title": "must-not-land", "projectPath": "/tmp/p"}),
+            json!({
+                "title":"from-daemon", "projectPath":env.data_dir(),"sessionId":"test-worker"
+            }),
         )
         .await;
-    assert!(is_error);
+    assert!(!failed, "{text}");
     let todos = TodoService::new(Arc::new(TodoRepository::new(env.desktop_db.clone())));
-    let all = todos
-        .query_todos(Default::default())
-        .expect("desktop reads todos");
-    assert_eq!(all.total, 0, "the refused write never reached data.db");
     let bindings =
         TaskBindingService::new(Arc::new(TaskBindingRepository::new(env.desktop_db.clone())));
-    assert!(bindings
-        .find_by_session_id("must-not-land")
-        .expect("query")
-        .is_none());
-    for tool in DESKTOP_OWNED_TOOLS {
+    assert_eq!(
+        bindings
+            .find_by_session_id("test-worker")
+            .unwrap()
+            .expect("binding")
+            .title,
+        "from-daemon"
+    );
+    assert_eq!(todos.query_todos(Default::default()).unwrap().total, 1);
+    let (error, body) = mcp
+        .call(
+            "trigger_notification",
+            json!({"kind":"info","title":"offline"}),
+        )
+        .await;
+    assert!(!error && body.contains("queued_for_desktop"), "{body}");
+    assert_eq!(running.control.snapshot().pending_notifications.len(), 1);
+    for tool in DESKTOP_OWNED_TOOLS
+        .into_iter()
+        .filter(|t| *t != "trigger_notification")
+    {
         let (is_error, text) = mcp.call(tool, json!({})).await;
         assert!(is_error, "{tool}");
         assert_eq!(text, desktop_not_running_text(tool), "{tool}");
     }
-    // REST 写入路由：503，码与解除分片。
     let bearer = format!("Bearer {token}");
-    for path in [
-        "/api/write-to-session",
-        "/api/kill-session",
-        "/api/hook-event",
-        "/api/plan/tag",
-    ] {
-        let reply = request(
-            port,
-            "POST",
-            path,
-            &[("Authorization", &bearer)],
-            Some(&json!({})),
-        )
-        .await;
-        assert_eq!(reply.status, 503, "{path}");
-        assert_eq!(
-            reply.json(),
-            Unavailable::not_yet("S8b-2").route_error_body(path),
-            "{path}"
-        );
-    }
+    let auth = [("Authorization", bearer.as_str())];
+    let event = json!({"ccPaneEvent":"prompt-before","ptySessionId":"test-worker","payload":{"prompt":"test"}});
+    let path = "/api/hook-event";
+    assert_eq!(
+        request(port, "POST", path, &[], Some(&event)).await.status,
+        401
+    );
+    let reply = request(port, "POST", path, &auth, Some(&event)).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["success"], true);
+    let hub = Mcp::open(port, "/mcp-hub", &token).await;
+    assert!(!hub.list_tools().await.as_array().unwrap().is_empty());
+    running.gate.close();
+    assert_eq!(
+        mcp.call("create_todo", json!({"title":"must-not-land"}))
+            .await,
+        (true, handover_tool_error_text("create_todo"))
+    );
+    assert_eq!(todos.query_todos(Default::default()).unwrap().total, 1);
+    assert_eq!(
+        request(port, "POST", path, &auth, Some(&event))
+            .await
+            .status,
+        503
+    );
     stop(running).await;
 }
 
@@ -498,13 +507,11 @@ async fn launch_family_is_not_yet_in_daemon_host() {
     for (method, path, lifted_by) in [
         ("POST", "/api/launch-task", "S9"),
         ("POST", "/api/retry-dispatched-task", "S9"),
-        ("POST", "/api/notifications/trigger", "S9"),
         ("GET", "/acp/anything", "S11"),
         ("POST", "/mesh/contacts", "S11"),
         ("GET", "/automations/list", "S11"),
         ("POST", "/provider-export/x", "S11"),
         ("GET", "/api/heavy-jobs/", "S11"),
-        ("POST", "/mcp-hub", "S8b-2"),
     ] {
         let reply = request(
             port,

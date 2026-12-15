@@ -243,6 +243,12 @@ async fn local_desktop_tools_cover_exactly_the_desktop_owned_set() {
     let mut handled = Vec::new();
     for tool in catalog.list_all() {
         let name = tool.name.to_string();
+        // 导入会访问真实用户配置。只核对它走共享工具分发，禁止在这里执行。
+        if name == "import_shared_mcp_from_claude" {
+            assert!(host_surface::CRATE_BODIED_DESKTOP_TOOLS.contains(&name.as_str()));
+            handled.push(name);
+            continue;
+        }
         let outcome = super::desktop_tools::LocalDesktopTools
             .call(
                 &app.state,

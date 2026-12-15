@@ -87,6 +87,16 @@ pub fn event_payload_json<S: Serialize + ?Sized>(
 
 /// 编排器对前端的全部 UI 能力。实现必须线程安全：listener 闭包和多个 runtime 共用。
 pub trait OrchestratorUi: Send + Sync {
+    /// Only a remote host mirrors a successfully processed hook to desktop observers.
+    fn observe_hook(
+        &self,
+        _session_id: &str,
+        _event: &str,
+        _binding: Option<&str>,
+        _payload: &serde_json::Value,
+    ) {
+    }
+
     /// 广播事件；`payload_json` 是已序列化的 JSON 文本。
     fn emit_json(&self, event: &str, payload_json: String) -> std::result::Result<(), String>;
     /// 只发给指定窗口（如 [`events::MAIN_WINDOW`]）。
