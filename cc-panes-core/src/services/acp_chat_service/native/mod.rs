@@ -1,7 +1,7 @@
 //! Native Codex thread/turn sessions behind the same Agent Chat facade.
 use super::*;
-use crate::commands::turn_checkpoint_commands::run_checkpoint_job;
-use cc_panes_core::services::codex_app_server::{
+use crate::services::acp_chat_service::run_checkpoint_job;
+use crate::services::codex_app_server::{
     CodexAppServer, CodexAppServerEvent, CodexAppServerOptions,
 };
 mod approvals;
@@ -31,7 +31,7 @@ pub(super) struct Session {
     control: Mutex<()>,
     active: std::sync::Mutex<Option<ActiveTurn>>,
     journal: journal::RunJournal,
-    checkpoints: Arc<cc_panes_core::services::TurnCheckpointService>,
+    checkpoints: Arc<crate::services::TurnCheckpointService>,
     cwd: PathBuf,
     chats_dir: PathBuf,
     sink: EventSink,
@@ -53,7 +53,7 @@ struct Selections {
 impl AcpChatService {
     pub(super) async fn start_native(
         &self,
-        app: AppHandle,
+        app: Arc<dyn EventEmitter>,
         chat_id: &str,
         spec: AcpLaunchSpec,
     ) -> AppResult<AcpChatSnapshot> {
@@ -62,10 +62,8 @@ impl AcpChatService {
             if !tap.send(&event) {
                 return;
             }
-            if crate::webview_reliability::webview_emits_allowed() {
-                if let Err(error) = app.emit(ACP_CHAT_EVENT, event) {
-                    tracing::debug!(%error, "Native Agent event delivery failed");
-                }
+            if let Err(error) = app.emit(ACP_CHAT_EVENT, json!(event)) {
+                tracing::debug!(%error, "Native Agent event delivery failed");
             }
         });
         self.start_native_inner(chat_id, spec, sink).await
@@ -154,7 +152,7 @@ impl AcpChatService {
         if let Some(ctl) = self.ctl_env_path() {
             options
                 .env
-                .insert(cc_panes_core::services::SESSION_CTL_ENV_KEY.into(), ctl);
+                .insert(crate::services::SESSION_CTL_ENV_KEY.into(), ctl);
         }
         options
     }

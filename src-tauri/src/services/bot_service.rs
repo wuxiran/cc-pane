@@ -606,7 +606,14 @@ impl BotService {
         spec.resume_acp_session_id = bot.acp_session_id.clone();
         spec.auto_approve_kinds = bot.auto_approve_kinds.clone();
         let requested = bot.acp_session_id.clone();
-        let snapshot = self.acp.start(app.clone(), chat_id.clone(), spec).await?;
+        let snapshot = self
+            .acp
+            .start(
+                Arc::new(crate::emitter::TauriEmitter::new(app.clone())),
+                chat_id.clone(),
+                spec,
+            )
+            .await?;
 
         let fresh = requested.is_none() || snapshot.acp_session_id != requested;
         if fresh {

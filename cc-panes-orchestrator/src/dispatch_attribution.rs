@@ -1,7 +1,7 @@
 //! 派发归属里与宿主无关的部分（docs/123 S6 自 src-tauri `dispatch_attribution.rs` 搬入）。
 use cc_panes_core::models::TaskDispatchEnvelope;
 
-pub const BOT_CHAT_PREFIX: &str = "bot-";
+pub use cc_panes_core::services::acp_chat_service::bridge::BOT_CHAT_PREFIX;
 /// Automation 运行时的 chat id 前缀（`auto-<automationId>-<ms>`）；派发归属据此认出来源。
 pub const AUTOMATION_CHAT_PREFIX: &str = "auto-";
 

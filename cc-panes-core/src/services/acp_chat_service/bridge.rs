@@ -5,7 +5,7 @@
 
 use super::event_log::{ReplayPlan, Subscription};
 use super::*;
-use crate::services::bot_service::BOT_CHAT_PREFIX;
+pub const BOT_CHAT_PREFIX: &str = "bot-";
 
 /// 手机端新建的 chat id 前缀（`origin=mobile` 的判据）。
 pub const MOBILE_CHAT_PREFIX: &str = "mobile-";

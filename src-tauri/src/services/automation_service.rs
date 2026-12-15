@@ -473,7 +473,13 @@ impl AutomationService {
             spec.auto_approve_kinds = vec![crate::services::AUTO_APPROVE_ALL.to_string()];
         }
 
-        self.acp.start(app.clone(), chat_id.clone(), spec).await?;
+        self.acp
+            .start(
+                Arc::new(crate::emitter::TauriEmitter::new(app.clone())),
+                chat_id.clone(),
+                spec,
+            )
+            .await?;
         let timeout = Duration::from_secs(u64::from(def.timeout_minutes.max(1)) * 60);
         let turn = tokio::time::timeout(
             timeout,
