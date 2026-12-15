@@ -273,6 +273,16 @@ pub async fn message_contact(
     let Some(mesh) = mesh else {
         return error_text("ACP_HOST_UNAVAILABLE", "Bot mesh is not ready");
     };
+    // A forwarded call can reach a new primary desktop after a handover.
+    // Only the caller's own process knows the original relay restrictions.
+    if let Some(caller) = &caller_bot {
+        if !mesh.bots().is_running_here(caller).await {
+            return error_text(
+                "BOT_CALLER_UNAVAILABLE",
+                "Calling bot is not running on this host",
+            );
+        }
+    }
     // Sending to a local bot never needs to resolve an unrelated paired device.
     let local = params
         .device

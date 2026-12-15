@@ -220,21 +220,21 @@ pub(super) async fn execute(
                 params!();
             // A relay from a desktop-owned turn must keep that desktop's trace
             // and policy. Claude and DSH targets need native desktop preparation.
-            if desktop_connected {
-                if let Some(caller) = &call.caller_bot_id {
-                    if !bots.is_running_here(caller).await {
-                        return Ok(None);
-                    }
-                } else if params
+            if let Some(caller) = &call.caller_bot_id {
+                // Never clear a remote trace just because the desktop link dropped.
+                if !bots.is_running_here(caller).await {
+                    return Ok(None);
+                }
+            } else if desktop_connected
+                && params
                     .device
                     .as_deref()
                     .is_none_or(|id| matches!(id.trim(), "" | "local"))
-                    && bots.find(&params.bot).is_some_and(|b| {
-                        cc_panes_core::services::acp_engine::desktop_required(&b.engine_id)
-                    })
-                {
-                    return Ok(None);
-                }
+                && bots.find(&params.bot).is_some_and(|b| {
+                    cc_panes_core::services::acp_engine::desktop_required(&b.engine_id)
+                })
+            {
+                return Ok(None);
             }
             ops::message_contact(Some(mesh), params, call.caller_bot_id.clone()).await
         }
