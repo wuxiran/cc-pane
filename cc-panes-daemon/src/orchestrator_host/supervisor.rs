@@ -612,6 +612,15 @@ impl Supervisor {
                 );
             }
         };
+        *self.ctx.control.host_link().rotation.write() = Some(Arc::new(super::routes::Rotation {
+            service: service.clone(),
+            fence: fence.clone(),
+            identity,
+            token: surface.state().token.clone(),
+            gate: self.ctx.gate.clone(),
+            data_dir: self.ctx.data_dir.clone(),
+            serial: Default::default(),
+        }));
         self.set_host_state(HostRole::Daemon, Some(epoch), Some(actual_port), "ready");
         self.set_phase(HostPhase::Hosting {
             epoch,
@@ -633,6 +642,7 @@ impl Supervisor {
         drop(exit_writer);
         report.ending = ending.clone();
         self.ctx.gate.close();
+        self.ctx.control.host_link().rotation.write().take();
         surface.cancel_commands();
         if ending == TermEnding::LeaseLost {
             drop(background);

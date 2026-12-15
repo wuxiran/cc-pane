@@ -353,6 +353,7 @@ export type TailscaleCredentialMode = "none" | "guided" | "authKey" | "api";
 export type OrchestratorBindMode = "auto" | "loopback" | "all";
 
 export interface OrchestratorSettings {
+  host?: "desktop" | "auto";
   bindMode: OrchestratorBindMode;
   /** 允许 agent 创建、绑定或显式启动带危险权限参数的 YOLO profile */
   allowMcpYoloProfiles: boolean;
@@ -377,6 +378,9 @@ export interface OrchestratorBindDecision {
 export type OrchestratorLifecycle = "binding" | "ready" | "failed";
 
 export interface OrchestratorStatus {
+  coordinated?: boolean;
+  host?: "desktop" | "daemon" | "peer";
+  epoch?: number;
   port: number | null;
   bind: OrchestratorBindDecision | null;
   lifecycle: OrchestratorLifecycle;

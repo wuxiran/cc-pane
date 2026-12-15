@@ -159,7 +159,7 @@ pub fn discover_orchestrator_endpoint(data_dir: &Path) -> Result<ServiceEndpoint
     })?;
     if manifest.lifecycle.as_deref() == Some("stopped") {
         return Err(DiscoveryError::new(
-            "orchestrator 已停止；请启动 CC-Panes 以恢复 MCP 服务",
+            "编排宿主已停止，请检查 CC-Panes 桌面端与本地 daemon 的宿主状态",
         ));
     }
     let server = manifest
