@@ -185,7 +185,7 @@ fn management_api_never_accepts_lease_identity_or_bind_policy() {
         assert!(serde_json::from_value::<Operation>(body).is_err());
     }
     assert_eq!(
-        serde_json::to_value(Operation::Status).unwrap(),
+        serde_json::to_value(Operation::Status {}).unwrap(),
         serde_json::json!({"op":"status"})
     );
 }
