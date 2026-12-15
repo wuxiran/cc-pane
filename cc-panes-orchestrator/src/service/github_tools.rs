@@ -280,7 +280,10 @@ impl McpToolHandler {
 
     /// 合并当前分支的 PR。不可逆：会弹窗请用户确认，用户不确认则拒绝。
     #[tool]
-    async fn gh_pr_merge(&self, Parameters(params): Parameters<McpGhPrMergeParams>) -> String {
+    pub(crate) async fn gh_pr_merge(
+        &self,
+        Parameters(params): Parameters<McpGhPrMergeParams>,
+    ) -> String {
         self.gh_pr_merge_impl(params).await
     }
 

@@ -6,13 +6,13 @@ use super::*;
 pub const FRONTEND_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct McpOpenFolderParams {
+pub(crate) struct McpOpenFolderParams {
     /// 要在文件浏览器中打开的目录路径
     path: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct McpOpenFileParams {
+pub(crate) struct McpOpenFileParams {
     /// 文件完整路径
     #[serde(rename = "filePath")]
     file_path: String,
@@ -22,7 +22,7 @@ struct McpOpenFileParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct McpCloseFileParams {
+pub(crate) struct McpCloseFileParams {
     /// 要关闭的文件路径
     #[serde(rename = "filePath")]
     file_path: String,
@@ -34,7 +34,10 @@ impl McpToolHandler {
 
     /// 在 CC-Panes 文件浏览器中导航到指定目录，自动切换到 Files 视图模式
     #[tool]
-    async fn open_folder(&self, Parameters(params): Parameters<McpOpenFolderParams>) -> String {
+    pub(crate) async fn open_folder(
+        &self,
+        Parameters(params): Parameters<McpOpenFolderParams>,
+    ) -> String {
         info!(path = %params.path, "mcp::open_folder");
         let path = std::path::Path::new(&params.path);
         if !path.exists() {
@@ -57,14 +60,18 @@ impl McpToolHandler {
     /// 在 CC-Panes 编辑器中打开文件标签页。projectPath 可选，不传则自动推断。
     /// 默认落在**调用方自己所在的布局**；文件已在别的布局打开时聚焦原处，不切走用户视图。
     #[tool]
-    async fn open_file(
+    pub(crate) async fn open_file(
         &self,
         Parameters(params): Parameters<McpOpenFileParams>,
-        extensions: Extensions,
+        CallerLaunchId(caller_launch_id): CallerLaunchId,
     ) -> String {
         // 与 open_browser_tab 同：调用方身份是软依赖，解析不出就退回当前布局。
-        let caller_session_id =
-            resolve_caller_session_id_for(&self.state, &extensions, "open_file").ok();
+        let caller_session_id = resolve_caller_session_id_for_launch_id(
+            &self.state,
+            caller_launch_id.as_deref(),
+            "open_file",
+        )
+        .ok();
         info!(file = %params.file_path, caller = ?caller_session_id, "mcp::open_file");
         let file_path = std::path::Path::new(&params.file_path);
         if !file_path.exists() {
@@ -131,7 +138,10 @@ impl McpToolHandler {
 
     /// 关闭 CC-Panes 编辑器中匹配的文件标签页
     #[tool]
-    async fn close_file(&self, Parameters(params): Parameters<McpCloseFileParams>) -> String {
+    pub(crate) async fn close_file(
+        &self,
+        Parameters(params): Parameters<McpCloseFileParams>,
+    ) -> String {
         info!(file = %params.file_path, "mcp::close_file");
         // open_file 发给前端的是 canonicalize 后的路径，前端按字符串精确匹配 tab；
         // 这里必须做同样的规范化，否则分隔符/大小写/相对路径差异会导致关不掉。
@@ -153,7 +163,7 @@ impl McpToolHandler {
 
     /// 查询 CC-Panes 编辑器中当前打开的所有文件标签页信息
     #[tool]
-    async fn list_open_files(&self) -> String {
+    pub(crate) async fn list_open_files(&self) -> String {
         debug!("mcp::list_open_files");
         query_open_files(self.state.ui.as_ref()).await
     }
@@ -161,7 +171,7 @@ impl McpToolHandler {
     /// 列出布局与面板（layoutId / paneId / tabs[].id）。tab 带 sessionId 与 sessionState：
     /// 非当前布局里后台存活的会话报 detached，未恢复的 sessionId 为 null 并给出原因。
     #[tool]
-    async fn list_panes(&self) -> String {
+    pub(crate) async fn list_panes(&self) -> String {
         debug!("mcp::list_panes");
         match tab_messaging::query_frontend(
             self.state.ui.as_ref(),

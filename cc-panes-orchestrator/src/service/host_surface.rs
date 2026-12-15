@@ -724,6 +724,158 @@ impl McpToolHandler {
     }
 }
 
+/// 工具方法的提取器：MCP URL 上的 `launchId`（调用方会话身份）。与直接拿 `Extensions`
+/// 再 `caller_launch_id_from_extensions` 等价；好处是方法也能不经 rmcp 调用——转发来的调用
+/// 没有 `Extensions`，同一个值由 [`UiToolCall::caller_launch_id`] 给出
+/// （[`McpToolHandler::run_crate_bodied_desktop_tool`]）。不影响参数 schema。
+pub struct CallerLaunchId(pub Option<String>);
+
+impl<S> FromContextPart<ToolCallContext<'_, S>> for CallerLaunchId {
+    fn from_context_part(
+        context: &mut ToolCallContext<'_, S>,
+    ) -> std::result::Result<Self, rmcp::ErrorData> {
+        Ok(Self(caller_launch_id_from_extensions(
+            &context.request_context.extensions,
+        )))
+    }
+}
+
+// ============ 执行转发来的调用（S8b-3a，桌面侧） ============
+
+/// 桌面执行转发来的调用前的两项检查（§8.4.2「转发的统一规则」）：
+/// - `tool ∈ D`：daemon 当宿主时桌面不执行会写编排表的工具；
+/// - `tool` 在 `surface` 这个工具面上（core 面只认 `CORE_MCP_TOOLS`）：防止越权扩面。
+///
+/// `Err` 是拒绝原因（`NOT_FORWARDABLE` / `NOT_ON_SURFACE` 开头），调用方按
+/// `UI_TOOL_NOT_FORWARDABLE` 回 daemon。
+pub fn check_forwarded_call(tool: &str, surface: McpSurface) -> std::result::Result<(), String> {
+    if !is_desktop_owned(tool) {
+        return Err(format!(
+            "NOT_FORWARDABLE: {tool} is not a desktop-owned tool; the desktop only runs forwarded calls for the {} tools in DESKTOP_OWNED_TOOLS",
+            DESKTOP_OWNED_TOOLS.len()
+        ));
+    }
+    if surface == McpSurface::Core && !CORE_MCP_TOOLS.contains(&tool) {
+        return Err(format!(
+            "NOT_ON_SURFACE: {tool} is not exposed on the core MCP surface"
+        ));
+    }
+    Ok(())
+}
+
+/// D 里函数体在本 crate 的 19 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
+/// 路由里执行；转发来的调用经 [`McpToolHandler::run_crate_bodied_desktop_tool`] 按名执行
+/// **同一个方法**。守卫测试：与 `DESKTOP_HOSTED_TOOLS` 不相交、并集恰好是 D。
+pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 19] = [
+    "open_folder",
+    "open_file",
+    "close_file",
+    "list_open_files",
+    "list_panes",
+    "open_ai_panel",
+    "update_ai_panel",
+    "close_ai_panel",
+    "claim_ai_panel",
+    "get_ai_panel_events",
+    "ccchan_say",
+    "gh_pr_merge",
+    "trigger_notification",
+    "get_shared_mcp_status",
+    "upsert_shared_mcp_server",
+    "remove_shared_mcp_server",
+    "start_shared_mcp_server",
+    "stop_shared_mcp_server",
+    "restart_shared_mcp_server",
+];
+
+/// rmcp 的 `Parameters` 提取失败时 `invalid_params` 正文的前缀（rmcp 1.3 `handler/server/tool.rs`）。
+/// 不经 rmcp 解析参数的地方（[`forwarded_params`]、桌面 `LocalDesktopTools`）用同一个前缀，
+/// 执行转发来的调用的一方据此把它认成「参数错」（本地是 JSON-RPC `invalid_params`），
+/// 而不是工具的 `isError`。
+pub const INVALID_PARAMS_PREFIX: &str = "failed to deserialize parameters: ";
+
+/// 转发来的参数按工具的参数类型解析。错误正文与 rmcp 的 `Parameters` 提取失败时逐字相同
+/// （[`INVALID_PARAMS_PREFIX`]）。
+pub fn forwarded_params<T: serde::de::DeserializeOwned>(
+    args: serde_json::Value,
+) -> std::result::Result<rmcp::handler::server::wrapper::Parameters<T>, String> {
+    serde_json::from_value(args)
+        .map(rmcp::handler::server::wrapper::Parameters)
+        .map_err(|error| format!("{INVALID_PARAMS_PREFIX}{error}"))
+}
+
+impl McpToolHandler {
+    /// 只为按名执行某个工具方法构造的 handler：路由是空的（不为 131 个工具生成 schema），
+    /// 方法体只用 `state` 与 `surface`。不要拿它服务 `tools/list`。
+    pub fn for_direct_call(state: AppState, surface: McpSurface) -> Self {
+        Self {
+            state,
+            tool_router: ToolRouter::new(),
+            surface,
+        }
+    }
+
+    /// 按名执行 [`CRATE_BODIED_DESKTOP_TOOLS`] 里的一个：调的就是 `#[tool]` 方法本身，
+    /// 结果与本地经路由调用逐字相同（这 19 个都回 `String`，即都不是 `isError`）；调用方
+    /// 身份取 `call.caller_launch_id`。不是这 19 个时回 `None`。
+    pub async fn run_crate_bodied_desktop_tool(&self, call: UiToolCall) -> Option<UiToolOutcome> {
+        if !CRATE_BODIED_DESKTOP_TOOLS.contains(&call.tool.as_str()) {
+            return None;
+        }
+        Some(self.run_crate_bodied(call).await)
+    }
+
+    async fn run_crate_bodied(&self, call: UiToolCall) -> UiToolOutcome {
+        let UiToolCall {
+            tool,
+            args,
+            caller_launch_id,
+            caller_bot_id: _,
+            surface: _,
+        } = call;
+        let caller = CallerLaunchId(caller_launch_id);
+        Ok(match tool.as_str() {
+            // 编辑器 / 布局（5）
+            "open_folder" => self.open_folder(forwarded_params(args)?).await,
+            "open_file" => self.open_file(forwarded_params(args)?, caller).await,
+            "close_file" => self.close_file(forwarded_params(args)?).await,
+            "list_open_files" => self.list_open_files().await,
+            "list_panes" => self.list_panes().await,
+            // AI 面板（5）
+            "open_ai_panel" => self.open_ai_panel(forwarded_params(args)?, caller).await,
+            "update_ai_panel" => self.update_ai_panel(forwarded_params(args)?, caller).await,
+            "close_ai_panel" => self.close_ai_panel(forwarded_params(args)?, caller).await,
+            "claim_ai_panel" => self.claim_ai_panel(forwarded_params(args)?, caller).await,
+            "get_ai_panel_events" => {
+                self.get_ai_panel_events(forwarded_params(args)?, caller)
+                    .await
+            }
+            // 原生窗口 / 确认框（2）
+            "ccchan_say" => self.ccchan_say(forwarded_params(args)?).await,
+            "gh_pr_merge" => self.gh_pr_merge(forwarded_params(args)?).await,
+            // C2 通知（1）
+            "trigger_notification" => self.trigger_notification(forwarded_params(args)?).await,
+            // C4 共享 MCP（6）
+            "get_shared_mcp_status" => self.get_shared_mcp_status().await,
+            "upsert_shared_mcp_server" => {
+                self.upsert_shared_mcp_server(forwarded_params(args)?).await
+            }
+            "remove_shared_mcp_server" => {
+                self.remove_shared_mcp_server(forwarded_params(args)?).await
+            }
+            "start_shared_mcp_server" => {
+                self.start_shared_mcp_server(forwarded_params(args)?).await
+            }
+            "stop_shared_mcp_server" => self.stop_shared_mcp_server(forwarded_params(args)?).await,
+            "restart_shared_mcp_server" => {
+                self.restart_shared_mcp_server(forwarded_params(args)?)
+                    .await
+            }
+            other => return Err(format!("{other} has no crate body for forwarded calls")),
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "host_surface_tests.rs"]
 mod tests;

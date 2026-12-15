@@ -274,7 +274,7 @@ impl McpToolHandler {
 
     /// 发桌面通知 + 右下角卡片。requiresInput=true 时卡片带输入框，回复写回 sessionId 会话。
     #[tool]
-    async fn trigger_notification(
+    pub(crate) async fn trigger_notification(
         &self,
         Parameters(params): Parameters<McpTriggerNotificationParams>,
     ) -> String {
@@ -295,7 +295,10 @@ impl McpToolHandler {
 
     /// 让 cc酱浮窗说一句话（轻量提醒）。
     #[tool]
-    async fn ccchan_say(&self, Parameters(params): Parameters<McpCcChanSayParams>) -> String {
+    pub(crate) async fn ccchan_say(
+        &self,
+        Parameters(params): Parameters<McpCcChanSayParams>,
+    ) -> String {
         match self.ccchan_say_impl(&params.text, params.duration_ms) {
             Ok(result) => result.to_string(),
             Err(error) => format!("错误: {}", error),

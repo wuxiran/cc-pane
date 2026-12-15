@@ -490,3 +490,71 @@ fn is_desktop_owned_matches_the_set() {
     assert_eq!(checked, DESKTOP_OWNED_TOOLS.len());
     assert!(!is_desktop_owned("not_a_tool"));
 }
+
+// ============ S8b-3a：执行转发来的调用 ============
+
+/// 集合检查与工具面检查：D 以外一律 `NOT_FORWARDABLE`；core 面上不存在的 D 工具
+/// `NOT_ON_SURFACE`，同一个工具在 full 面上放行。
+#[test]
+fn forwarded_calls_are_checked_against_the_set_and_the_surface() {
+    for tool in DESKTOP_OWNED_TOOLS {
+        assert_eq!(
+            check_forwarded_call(tool, McpSurface::Full),
+            Ok(()),
+            "{tool}"
+        );
+        let on_core = check_forwarded_call(tool, McpSurface::Core);
+        if CORE_MCP_TOOLS.contains(&tool) {
+            assert_eq!(on_core, Ok(()), "{tool}");
+        } else {
+            assert!(on_core.unwrap_err().starts_with("NOT_ON_SURFACE"), "{tool}");
+        }
+    }
+    let catalog = McpToolHandler::router_for_surface(McpSurface::Full);
+    let mut refused = 0;
+    for tool in catalog.list_all() {
+        let name = tool.name.to_string();
+        if is_desktop_owned(&name) {
+            continue;
+        }
+        refused += 1;
+        for surface in [McpSurface::Core, McpSurface::Full] {
+            let error = check_forwarded_call(&name, surface).unwrap_err();
+            assert!(error.starts_with("NOT_FORWARDABLE"), "{name}: {error}");
+        }
+    }
+    assert_eq!(
+        refused,
+        catalog.list_all().len() - DESKTOP_OWNED_TOOLS.len()
+    );
+    assert!(check_forwarded_call("no_such_tool", McpSurface::Full).is_err());
+}
+
+/// 函数体在 crate 的 19 个：与 `DESKTOP_HOSTED_TOOLS` 不相交，并集恰好是 D。
+#[test]
+fn crate_bodied_and_desktop_hosted_partition_the_desktop_owned_set() {
+    for tool in CRATE_BODIED_DESKTOP_TOOLS {
+        assert!(is_desktop_owned(tool), "{tool} ∉ D");
+        assert!(
+            !DESKTOP_HOSTED_TOOLS.contains(&tool),
+            "{tool} has two bodies"
+        );
+    }
+    assert_eq!(
+        CRATE_BODIED_DESKTOP_TOOLS.len() + DESKTOP_HOSTED_TOOLS.len(),
+        DESKTOP_OWNED_TOOLS.len()
+    );
+}
+
+/// 参数错的正文与 rmcp 的 `Parameters` 提取失败时同一个前缀。
+#[test]
+fn forwarded_params_errors_use_the_rmcp_wording() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Needs {
+        #[allow(dead_code)]
+        text: String,
+    }
+    let error = forwarded_params::<Needs>(serde_json::json!({})).unwrap_err();
+    assert!(error.starts_with(INVALID_PARAMS_PREFIX), "{error}");
+    assert_eq!(INVALID_PARAMS_PREFIX, "failed to deserialize parameters: ");
+}

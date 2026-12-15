@@ -459,6 +459,8 @@ impl UiProviderRegistry {
                 surface: request.surface,
                 args: request.args,
                 caller_launch_id: request.caller_launch_id,
+                // 只在协商了 `ui_tool_forward_v1` 时有意义；daemon 侧转发（S8b-3 daemon 半）接上。
+                caller_bot_id: None,
                 // 写出时按剩余预算改写（`prepare_call`）。
                 deadline_ms: duration_ms(request.deadline),
             };

@@ -118,7 +118,7 @@ struct McpUpsertProjectMcpServerParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct McpUpsertSharedMcpServerParams {
+pub(crate) struct McpUpsertSharedMcpServerParams {
     /// 共享 MCP Server 名称
     name: String,
     /// 原始启动命令，例如 npx、node、python
@@ -140,7 +140,7 @@ struct McpUpsertSharedMcpServerParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct McpSharedMcpServerNameParams {
+pub(crate) struct McpSharedMcpServerNameParams {
     /// 共享 MCP Server 名称
     name: String,
 }
@@ -278,7 +278,7 @@ impl McpToolHandler {
 
     /// 获取共享 MCP Server 运行状态。
     #[tool]
-    async fn get_shared_mcp_status(&self) -> String {
+    pub(crate) async fn get_shared_mcp_status(&self) -> String {
         debug!("mcp::get_shared_mcp_status");
         serde_json::json!({
             "servers": to_masked_mcp_json(&self.state.shared_mcp_service.get_all_status())
@@ -288,7 +288,7 @@ impl McpToolHandler {
 
     /// 添加或更新共享 MCP Server 配置，可选立即启动或重启。
     #[tool]
-    async fn upsert_shared_mcp_server(
+    pub(crate) async fn upsert_shared_mcp_server(
         &self,
         Parameters(params): Parameters<McpUpsertSharedMcpServerParams>,
     ) -> String {
@@ -349,7 +349,7 @@ impl McpToolHandler {
 
     /// 删除共享 MCP Server 配置（会先停止运行中的进程）。
     #[tool]
-    async fn remove_shared_mcp_server(
+    pub(crate) async fn remove_shared_mcp_server(
         &self,
         Parameters(params): Parameters<McpSharedMcpServerNameParams>,
     ) -> String {
@@ -362,7 +362,7 @@ impl McpToolHandler {
 
     /// 启动共享 MCP Server。
     #[tool]
-    async fn start_shared_mcp_server(
+    pub(crate) async fn start_shared_mcp_server(
         &self,
         Parameters(params): Parameters<McpSharedMcpServerNameParams>,
     ) -> String {
@@ -375,7 +375,7 @@ impl McpToolHandler {
 
     /// 停止共享 MCP Server。
     #[tool]
-    async fn stop_shared_mcp_server(
+    pub(crate) async fn stop_shared_mcp_server(
         &self,
         Parameters(params): Parameters<McpSharedMcpServerNameParams>,
     ) -> String {
@@ -401,7 +401,7 @@ impl McpToolHandler {
 
     /// 重启共享 MCP Server。
     #[tool]
-    async fn restart_shared_mcp_server(
+    pub(crate) async fn restart_shared_mcp_server(
         &self,
         Parameters(params): Parameters<McpSharedMcpServerNameParams>,
     ) -> String {
