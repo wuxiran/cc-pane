@@ -64,9 +64,12 @@ pub const TERM_WORK_DEADLINE: Duration = Duration::from_secs(10);
 const DISK_FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// daemon 进程已经构造好的对象（§8.4.1 `HostSeed`）：跨任期共用。
+#[derive(Clone)]
 pub struct HostSeed {
+    pub follow_background: bool,
+    pub im_enabled: bool,
     pub bots_enabled: bool,
-    pub bots: std::sync::OnceLock<Arc<cc_panes_core::services::BotMeshService>>,
+    pub bots: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::BotMeshService>>>,
     pub automations_enabled: bool,
     pub acp_runtime: Handle,
     pub acp: Arc<std::sync::OnceLock<Arc<cc_panes_core::services::AcpChatService>>>,
@@ -92,6 +95,34 @@ pub struct HostSeed {
 }
 
 impl HostSeed {
+    /// New grants never exceed the options chosen at process start. Revoke
+    /// these routes by handing off the term, without killing PTYs or ACP.
+    pub(super) fn for_current_term(&self) -> Self {
+        let mut term = self.clone();
+        if self.follow_background {
+            let now = self
+                .settings
+                .get_settings()
+                .orchestrator
+                .background
+                .effective();
+            term.acp_enabled &= now.acp;
+            term.bots_enabled &= now.bots;
+            term.automations_enabled &= now.automations;
+            term.im_enabled &= now.im;
+            term.prepared_engines &= now.prepared_engines && term.acp_enabled;
+        }
+        term
+    }
+
+    pub(super) fn same_routes(&self, other: &Self) -> bool {
+        self.acp_enabled == other.acp_enabled
+            && self.bots_enabled == other.bots_enabled
+            && self.automations_enabled == other.automations_enabled
+            && self.im_enabled == other.im_enabled
+            && self.prepared_engines == other.prepared_engines
+    }
+
     /// Shared by independently enabled ACP, Bot and Automation hosts. The private
     /// journal is opened lazily, never on a default desktop-only daemon.
     pub fn shared_acp(&self) -> Arc<cc_panes_core::services::AcpChatService> {

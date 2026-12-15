@@ -719,6 +719,7 @@ mod tests;
 /// Read a single consistent settings snapshot. The default enabled=true is the
 /// desktop's existing behaviour. It is not by itself a headless startup request.
 pub struct Policy {
+    pub mesh_discovery: bool,
     pub auto: bool,
     pub explicit: bool,
     pub web: WebAccessSettings,
@@ -738,6 +739,7 @@ impl Policy {
         settings.merge_missing_defaults();
         let web = settings.web_access;
         Ok(Self {
+            mesh_discovery: settings.orchestrator.background.effective().mesh_discovery,
             auto: !settings.orchestrator.desktop_is_host() && settings.terminal.daemon_enabled,
             explicit: enabled == Some(true) || web.allow_devices || web.allow_lan,
             web,

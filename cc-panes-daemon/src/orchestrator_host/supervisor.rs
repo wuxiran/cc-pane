@@ -498,8 +498,9 @@ impl Supervisor {
         // 任期工具面（§8.4.3 第 4 步）：桥 token 先生成好，同时交给工具面和 manifest。在发布
         // **之前**组装：组装不起来就不发布、不 serve（S8b-1 记录，§8.4d）。
         let bridge_token = manifest::generate_token();
+        let term_seed = self.ctx.seed.for_current_term();
         let surface = {
-            let seed = self.ctx.seed.clone();
+            let seed = term_seed.clone();
             let surface_db = db.clone();
             let gate = self.ctx.gate.clone();
             let term_identity = TermIdentity {
@@ -537,7 +538,7 @@ impl Supervisor {
             value[cc_panes_core::services::automation_service::AUTOMATION_HOST_FIELD] =
                 serde_json::json!("daemon");
         }
-        if self.ctx.seed.acp_enabled {
+        if term_seed.acp_enabled {
             value["daemonAcp"] = true.into();
         }
         value["daemonTaskQueue"] = true.into();
@@ -601,13 +602,9 @@ impl Supervisor {
             self.ctx.gate.clone(),
         );
         // 在本任期 runtime 上 serve 真实工具面（取代 S8a 的占位，§8.4.3 第 7 步）。
-        let queue = super::queue::start(
-            &surface,
-            &self.ctx.seed,
-            service.clone(),
-            self.ctx.gate.clone(),
-        );
-        let offline_im = super::im::start(&surface, &self.ctx.seed, self.ctx.gate.clone());
+        let queue =
+            super::queue::start(&surface, &term_seed, service.clone(), self.ctx.gate.clone());
+        let offline_im = super::im::start(&surface, &term_seed, self.ctx.gate.clone());
         let serving = match ServeHandle::spawn_on(&surface.handle(), bound, surface.router()) {
             Ok(serving) => serving,
             Err(error) => {
@@ -656,7 +653,7 @@ impl Supervisor {
         // 当宿主：续租失败立即结束；每个周期对数据库核对 fence 与选举。
         let ending = self
             .monitor(
-                &db, &service, &fence, &serving, shutdown, changes, &mut lost,
+                &db, &service, &fence, &serving, &term_seed, shutdown, changes, &mut lost,
             )
             .await;
         drop(exit_writer);
@@ -847,6 +844,7 @@ impl Supervisor {
         service: &Arc<LeaseService>,
         fence: &LeaseFence,
         serving: &ServeHandle,
+        term_seed: &super::surface::HostSeed,
         shutdown: &mut watch::Receiver<bool>,
         changes: &mut watch::Receiver<u64>,
         lost: &mut watch::Receiver<bool>,
@@ -879,6 +877,9 @@ impl Supervisor {
             }
             if let Err(ending) = self.recheck(db, service, fence).await {
                 return ending;
+            }
+            if !term_seed.same_routes(&self.ctx.seed.for_current_term()) {
+                return TermEnding::Yielded("backgroundSettingsChanged".into());
             }
             let now = Instant::now();
             next_deadline = self

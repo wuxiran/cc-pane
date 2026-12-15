@@ -113,6 +113,7 @@ impl Owner {
         let policy = Policy::read(&self.config);
         let Ok(Policy {
             auto: true,
+            mesh_discovery,
             web,
             explicit,
         }) = policy
@@ -190,7 +191,7 @@ impl Owner {
         let mut status = self.child.status(&web);
         status.mesh_advertising = state.discovery.sync_background(
             self.paths.data_dir(),
-            self.mesh_discovery,
+            self.mesh_discovery && mesh_discovery,
             &web,
             &status,
         );

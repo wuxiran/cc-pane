@@ -22,19 +22,21 @@ pub(super) fn start(
     seed: &HostSeed,
     gate: Arc<super::gate::InflightGate>,
 ) -> Option<OfflineIm> {
-    if !seed
-        .settings
-        .get_settings()
-        .orchestrator
-        .background
-        .effective()
-        .im
-    {
+    if !seed.im_enabled {
         return None;
     }
     let control = seed.control.clone();
-    let active: Arc<dyn Fn() -> bool + Send + Sync> =
-        Arc::new(move || gate.is_open() && control.host_link().desktop_absent());
+    let outbound = seed.settings.clone();
+    let active: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        gate.is_open()
+            && control.host_link().desktop_absent()
+            && outbound
+                .get_settings()
+                .orchestrator
+                .background
+                .effective()
+                .im
+    });
     let state = surface.state();
     let bridge = Arc::new(ImBridgeService::new(
         seed.events.clone(),
@@ -61,7 +63,8 @@ pub(super) fn start(
             }
         }
     }));
-    if let Some(mesh) = seed.bots.get() {
+    if let Some(mesh) = seed.bots.get().filter(|_| seed.bots_enabled) {
+        let inbound = seed.settings.clone();
         let runtime = Arc::new(BotRuntime {
             runtime: seed.acp_runtime.clone(),
             events: Arc::new(cc_panes_core::events::NoopEmitter),
@@ -69,7 +72,15 @@ pub(super) fn start(
         });
         tasks.push(im_bridge::spawn_im_inbound(
             runtime,
-            active,
+            Arc::new(move || {
+                active()
+                    && inbound
+                        .get_settings()
+                        .orchestrator
+                        .background
+                        .effective()
+                        .bots
+            }),
             seed.settings.clone(),
             mesh.bots().clone(),
             seed.shared_acp(),

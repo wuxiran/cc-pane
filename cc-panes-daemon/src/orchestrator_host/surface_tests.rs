@@ -110,6 +110,8 @@ pub(super) fn test_seed(data_dir: &Path) -> (Arc<HostSeed>, Arc<RecordingEvents>
         crate::control_notifier::ControlSessionNotifier::new(daemon.ws_emitter()),
     ));
     let seed = Arc::new(HostSeed {
+        follow_background: false,
+        im_enabled: false,
         automations_enabled: false,
         acp_runtime: tokio::runtime::Handle::current(),
         acp: Arc::default(),
@@ -912,3 +914,27 @@ async fn memory_storage_failure_rejects_only_writes_and_recovers_next_term() {
 
 #[path = "automation_tests.rs"]
 mod automation_tests;
+
+#[test]
+fn background_term_can_lose_grants_but_cannot_exceed_startup_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut seed, _) = test_seed(dir.path());
+    let s = Arc::get_mut(&mut seed).unwrap();
+    s.follow_background = true;
+    s.im_enabled = true;
+    s.bots_enabled = true;
+    let mut cfg = seed.settings.get_settings();
+    cfg.orchestrator.background.im = true;
+    cfg.orchestrator.background.bots = true;
+    cfg.orchestrator.background.automations = true;
+    seed.settings.update_settings(cfg.clone()).unwrap();
+    let initial = seed.for_current_term();
+    assert!(initial.im_enabled && initial.bots_enabled && !initial.automations_enabled);
+    cfg.orchestrator.background.im = false;
+    seed.settings.update_settings(cfg).unwrap();
+    let next = seed.for_current_term();
+    assert!(!initial.same_routes(&next));
+    assert!(!next.im_enabled && next.bots_enabled);
+    assert!(Arc::ptr_eq(&initial.bots, &next.bots));
+    assert!(Arc::ptr_eq(&initial.acp, &next.acp));
+}
