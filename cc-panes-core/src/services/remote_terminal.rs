@@ -195,7 +195,7 @@ impl TerminalBackend for DeviceTerminalBackend {
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalRecoverySnapshot>> {
-        self.with(|backend| backend.get_session_recovery_snapshot(session_id))
+        self.with(|backend| backend.web_recovery_snapshot(session_id))
     }
     fn event_stream_url(&self, session_id: &str) -> Option<String> {
         Some(self.inner().ok()?.websocket_url(session_id))

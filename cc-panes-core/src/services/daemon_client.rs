@@ -1018,6 +1018,15 @@ impl TerminalDaemonClient {
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalRecoverySnapshot>> {
+        self.read_recovery_snapshot(session_id)
+    }
+
+    // Web and daemon use different wire types for 64-bit checkpoint epochs.
+    // Share HTTP handling (including the legacy 404/405 distinction) only.
+    fn read_recovery_snapshot<T: serde::de::DeserializeOwned>(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Option<T>> {
         let response = self.request(
             "GET",
             &session_path(session_id, "/recovery-snapshot"),
@@ -2186,6 +2195,22 @@ mod tests {
     // 无 code 的 404/405 = 旧 daemon 缺路由（CHECKPOINT_UNSUPPORTED，能力关断）。
     // 两者搞混的后果不对称——把「会话没了」错判成「能力不支持」会让 app 对
     // **所有**会话永久关掉 checkpoint 恢复，退回全量重放。
+
+    #[test]
+    fn paired_web_recovery_preserves_exact_string_epochs_and_resize_history() {
+        let response = http_json_response(
+            "200 OK",
+            r#"{"checkpoint":{"checkpointEpoch":"18446744073709551615","anchorSeq":5,"snapshotAnsi":"PHOTO","bufferMode":"normal","cols":80,"rows":24,"checkpointedAtMs":1},"delta":"TAIL","bufferMode":"normal","endSeq":9,"checkpointEpoch":"18446744073709551615","deltaGeometry":{"cols":80,"rows":24},"deltaResizes":[{"offset":2,"cols":93,"rows":26}]}"#,
+        );
+        let (addr, _rx) = spawn_response_server(response);
+        let client = TerminalDaemonClient::new(addr.to_string(), "fixture");
+        let snapshot = client.web_recovery_snapshot("s").unwrap().unwrap();
+        assert_eq!(snapshot.checkpoint_epoch, u64::MAX);
+        assert_eq!(snapshot.checkpoint.unwrap().checkpoint_epoch, u64::MAX);
+        assert_eq!(snapshot.delta, "TAIL");
+        assert_eq!(snapshot.delta_geometry.unwrap().cols, 80);
+        assert_eq!(snapshot.delta_resizes[0].cols, 93);
+    }
 
     #[test]
     fn recovery_snapshot_parses_checkpoint_and_delta() {
