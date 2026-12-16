@@ -125,7 +125,7 @@ export async function runBackgroundLayoutRestore(): Promise<void> {
           // 归属规则：别的格子仍拥有/引用它（S→R 去重还回的 R）时绝不杀。
           if (
             sessionId !== expectedSavedSessionId
-            && !isSessionHeldElsewhere(usePanesStore.getState(), sessionId, { tabId: tab.id, leafId: leaf.id })
+            && !isSessionHeldElsewhere(usePanesStore.getState(), sessionId, { layoutId, tabId: tab.id, leafId: leaf.id })
           ) {
             await terminalService.killSession(sessionId).catch(() => {});
           }

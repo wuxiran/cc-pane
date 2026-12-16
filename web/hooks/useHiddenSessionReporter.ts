@@ -34,9 +34,15 @@ const REPORT_DEBOUNCE_MS = 100;
  * 3. 会话取自树（含 savedSessionId，与销毁口径一致），并且**会话级**判定：只有在
  *    没有任何可见的真实视图引用它时才算隐藏。同一 PTY 被两个 tab 引用时（事故
  *    770cae85），隐藏的那个曾把会话报成 hidden，可见那个一帧都收不到。指针视图
- *    （isPointerLeaf，归属规则下不挂 TerminalView 的格子）不算真实视图；
+ *    （isPointerLeaf，归属规则下不挂 TerminalView 的格子）和被阻断 / 启动失败的格子
+ *    （只显示阻断面板，同样不挂 TerminalView）都不算真实视图；
  * 4. selfchat: 前缀的 owner 不在 pane 树里，本上报不覆盖。
  */
+/** 被阻断 / 启动失败的格子只渲染阻断面板，不挂 TerminalView、不消费输出。 */
+function rendersTerminal(leaf: TerminalPaneLeaf): boolean {
+  return !leaf.restoreBlockedReason && !leaf.launchError;
+}
+
 export function deriveHiddenSessions(
   aggregate: Record<string, ViewAggregate>,
   layouts: Array<Pick<LayoutEntry, "id" | "rootPane">>,
@@ -44,7 +50,7 @@ export function deriveHiddenSessions(
   currentRootPane: PaneNode,
   isPoppedOut: (tabId: string) => boolean,
   forceAllHidden = false,
-  isPointerLeaf: (tabId: string, leaf: TerminalPaneLeaf) => boolean = () => false,
+  isPointerLeaf: (layoutId: string, tabId: string, leaf: TerminalPaneLeaf) => boolean = () => false,
 ): string[] {
   const isTabHidden = (tabId: string): boolean => {
     if (isPoppedOut(tabId)) return false;
@@ -64,7 +70,8 @@ export function deriveHiddenSessions(
         continue;
       }
       for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-        if (!hidden && isPointerLeaf(tab.id, leaf)) continue;
+        if (!hidden && !rendersTerminal(leaf)) continue;
+        if (!hidden && isPointerLeaf(layout.id, tab.id, leaf)) continue;
         for (const sid of [leaf.sessionId, leaf.savedSessionId]) {
           if (sid) (hidden ? sessions : visibleSessions).add(sid);
         }
@@ -95,7 +102,7 @@ export function useHiddenSessionReporter(): void {
         panes.rootPane,
         (tabId) => panes.poppedOutTabs.has(tabId),
         document.visibilityState === "hidden",
-        (tabId, leaf) => findSessionPointer(panes, { tabId, leafId: leaf.id }, leaf, owners) !== null,
+        (layoutId, tabId, leaf) => findSessionPointer(panes, { layoutId, tabId, leafId: leaf.id }, leaf, owners) !== null,
       );
     };
 

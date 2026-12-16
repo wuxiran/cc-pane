@@ -387,7 +387,7 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
 
         // 归属规则（sessionReferences）：已归别的格子所有 → 拒绝；否则认领给锚点格子。
         // 其他只是引用它（savedSessionId）的格子不阻止挂载——它们成为指针视图。
-        if (!claimSessionOwnership(state, anchor.sessionId, { tabId: tab.id, leafId: leaf.id })) return;
+        if (!claimSessionOwnership(state, anchor.sessionId, { layoutId, tabId: tab.id, leafId: leaf.id })) return;
 
         leaf.savedSessionId = anchor.sessionId;
         leaf.restoring = true;

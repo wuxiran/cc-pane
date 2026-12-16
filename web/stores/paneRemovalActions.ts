@@ -232,9 +232,11 @@ export function createPaneRemovalActions(
           if (leaves.length <= 1) return;
           const leaf = leaves.find((l) => l.id === terminalPaneId);
           const sessionId = leaf?.sessionId ?? leaf?.savedSessionId;
-          // 另一格仍挂着同一 PTY：只摘这一格，不 kill、不 detach。
+          // 另一格仍挂着同一 PTY：只摘这一格，不 kill、不 detach。排除只限**本布局**
+          // 这一副本——与下面树操作摘除的是同一个位置（同遍历顺序的第一个匹配）；
+          // 跨布局同 id 副本仍在树上引用它，必须留在保护集里。
           const sharedElsewhere = sessionId
-            ? collectSessionsReferencedElsewhere(state, new Set(), { tabId, leafId: terminalPaneId }).has(sessionId)
+            ? collectSessionsReferencedElsewhere(state, new Set(), { layoutId: layout.id, tabId, leafId: terminalPaneId }).has(sessionId)
             : false;
           if (sessionId && !sharedElsewhere) {
             terminalService.detachOutput(sessionId);

@@ -12,20 +12,32 @@
 //   前往」。拥有者关掉后登记自动失效，指针格子重新挂载、认领、挂接——所有权转移；
 // - 只有在没有任何格子再引用它时才允许 kill（关闭/删布局/创建回滚同口径）。
 //
-// 星标镜像与原件同 tabId + leafId，视为同一个格子。
+// 格子身份 = layoutId + tabId + leafId（跨布局同 id 副本是不同格子）；星标布局只有
+// 镜像（drivesBackendPty=false），不参与归属。
 import { collectPanels, findSessionInTab, syncTabTerminalState } from "@/lib/paneTree";
-import { collectTerminalLeaves } from "@/lib/paneSessions";
+import { collectTerminalLeaves, collectTerminalSessionIdsWithSaved } from "@/lib/paneSessions";
 import { eachLayoutTree } from "../paneLayoutHelpers";
 import type { PanesDraft, PanesState, TabAcrossLayoutsLocation } from "../panesStoreTypes";
 import type { Tab, TerminalPaneLeaf, TerminalStatusInfo } from "@/types";
-import { useSessionOwnershipStore } from "../useSessionOwnershipStore";
+import {
+  hasLiveMountFor,
+  isMountLive,
+  STORE_CLAIM_INSTANCE,
+  useSessionOwnershipStore,
+  type SessionOwnerClaim,
+} from "../useSessionOwnershipStore";
 import { findTabAcrossLayouts, findTabBySessionAcrossLayouts } from "./crossLayoutSearch";
 import { eachLayout } from "./layoutTraversal";
 
-/** 某个终端格子的身份。 */
+/**
+ * 某个终端格子的身份。layoutId 是身份的一部分：历史快照互覆盖留下的跨布局同
+ * tabId + leafId 副本是**不同**格子（各自挂载、各自关闭）。缺省时按「当前布局优先，
+ * 否则第一个含该格子的布局」解析。
+ */
 export interface TerminalLeafRef {
   tabId: string;
   leafId: string;
+  layoutId?: string | null;
 }
 
 export interface SessionOwnerLocation extends TerminalLeafRef {
@@ -35,23 +47,20 @@ export interface SessionOwnerLocation extends TerminalLeafRef {
 }
 
 type AnyPanesState = PanesState | PanesDraft;
+type OwnerRegistry = Readonly<Record<string, SessionOwnerClaim>>;
 
-export function terminalLeafKey(ref: TerminalLeafRef): string {
-  return `${ref.tabId}::${ref.leafId}`;
+function leafKeyOf(layoutId: string, tabId: string, leafId: string): string {
+  return `${layoutId}::${tabId}::${leafId}`;
 }
 
-function sameLeaf(a: TerminalLeafRef, b: TerminalLeafRef): boolean {
-  return a.tabId === b.tabId && a.leafId === b.leafId;
-}
-
-/** 遍历全部布局（含星标）的全部终端格子；fn 返回 true 提前结束。 */
+/** 遍历全部普通布局的全部终端格子；fn 返回 true 提前结束。星标布局只有镜像，不含格子。 */
 function eachTerminalLeaf(
   state: AnyPanesState,
   fn: (layout: { id: string; name: string }, tab: Tab, leaf: TerminalPaneLeaf) => boolean | void,
 ): void {
   let stop = false;
   eachLayout((state.layouts ?? []) as PanesState["layouts"], (layout) => {
-    if (stop) return;
+    if (stop || layout.kind === "starred") return;
     const tree = layout.id === state.currentLayoutId ? state.rootPane : layout.rootPane;
     if (!tree) return;
     for (const panel of collectPanels(tree as PanesState["rootPane"])) {
@@ -68,6 +77,33 @@ function eachTerminalLeaf(
   });
 }
 
+/** 补全 layoutId：当前布局优先，否则第一个含该格子的布局；找不到原样返回。 */
+function resolveLeafRef(state: AnyPanesState, ref: TerminalLeafRef): TerminalLeafRef {
+  if (ref.layoutId) return ref;
+  let first: string | null = null;
+  let current: string | null = null;
+  eachTerminalLeaf(state, (layout, tab, leaf) => {
+    if (tab.id !== ref.tabId || leaf.id !== ref.leafId) return false;
+    first ??= layout.id;
+    if (layout.id === state.currentLayoutId) current = layout.id;
+    return current !== null;
+  });
+  const layoutId = current ?? first;
+  return layoutId ? { ...ref, layoutId } : ref;
+}
+
+/** 归属登记 / 存活挂载用的格子键（layoutId::tabId::leafId）。 */
+export function terminalLeafKey(state: AnyPanesState, ref: TerminalLeafRef): string {
+  const resolved = resolveLeafRef(state, ref);
+  return leafKeyOf(resolved.layoutId ?? "?", resolved.tabId, resolved.leafId);
+}
+
+function sameLeaf(owner: SessionOwnerLocation, self: TerminalLeafRef): boolean {
+  return owner.tabId === self.tabId
+    && owner.leafId === self.leafId
+    && (!self.layoutId || owner.layoutId === self.layoutId);
+}
+
 function locationOf(layout: { id: string; name: string }, tab: Tab, leaf: TerminalPaneLeaf): SessionOwnerLocation {
   return {
     tabId: tab.id,
@@ -79,7 +115,7 @@ function locationOf(layout: { id: string; name: string }, tab: Tab, leaf: Termin
 }
 
 /** 被阻断 / 启动失败的格子不能当拥有者（它挂不出任何画面）。 */
-function canOwn(leaf: TerminalPaneLeaf): boolean {
+export function canOwn(leaf: Pick<TerminalPaneLeaf, "restoreBlockedReason" | "launchError">): boolean {
   return !leaf.restoreBlockedReason && !leaf.launchError;
 }
 
@@ -90,13 +126,13 @@ function canOwn(leaf: TerminalPaneLeaf): boolean {
 export function resolveSessionOwner(
   state: AnyPanesState,
   sessionId: string,
-  owners: Readonly<Record<string, string>> = useSessionOwnershipStore.getState().owners,
+  owners: OwnerRegistry = useSessionOwnershipStore.getState().owners,
 ): SessionOwnerLocation | null {
-  const registered = owners[sessionId];
+  const registered = owners[sessionId]?.leafKey;
   let found: SessionOwnerLocation | null = null;
   if (registered) {
     eachTerminalLeaf(state, (layout, tab, leaf) => {
-      if (terminalLeafKey({ tabId: tab.id, leafId: leaf.id }) !== registered) return false;
+      if (leafKeyOf(layout.id, tab.id, leaf.id) !== registered) return false;
       if (canOwn(leaf) && (!leaf.sessionId || leaf.sessionId === sessionId)) {
         found = locationOf(layout, tab, leaf);
       }
@@ -115,20 +151,42 @@ export function resolveSessionOwner(
 /**
  * 唯一的认领入口：没有别的有效拥有者时把会话登记给 self 并返回 true；
  * 已归别的格子则返回 false——调用方不得挂接，本格成为指针视图。
+ *
+ * instance 是认领方的挂载实例（店内动作用 STORE_CLAIM_INSTANCE）：
+ * - 已卸载的挂载实例永远认领失败（它晚到的创建结果只能走回滚守卫）；
+ * - 同一格子已被**存活**挂载实例认领时，店内认领不覆盖它（返回 true，不改登记）。
  */
 export function claimSessionOwnership(
   state: AnyPanesState,
   sessionId: string,
   self: TerminalLeafRef,
+  instance: string = STORE_CLAIM_INSTANCE,
 ): boolean {
+  if (instance !== STORE_CLAIM_INSTANCE && !isMountLive(instance)) return false;
+  const resolved = resolveLeafRef(state, self);
   const owner = resolveSessionOwner(state, sessionId);
-  if (owner && !sameLeaf(owner, self)) return false;
-  useSessionOwnershipStore.getState().setOwner(sessionId, terminalLeafKey(self));
+  if (owner && !sameLeaf(owner, resolved)) return false;
+  const key = terminalLeafKey(state, resolved);
+  const current = useSessionOwnershipStore.getState().owners[sessionId];
+  if (
+    instance === STORE_CLAIM_INSTANCE
+    && current?.leafKey === key
+    && isMountLive(current.instance)
+  ) {
+    return true;
+  }
+  useSessionOwnershipStore.getState().setOwner(sessionId, key, instance);
   return true;
 }
 
-export function releaseSessionOwnership(sessionId: string, self: TerminalLeafRef): void {
-  useSessionOwnershipStore.getState().clearOwner(sessionId, terminalLeafKey(self));
+/** 只释放 self 这一次认领（instance 不同 = 别的挂载实例的认领，不动）。 */
+export function releaseSessionOwnership(
+  state: AnyPanesState,
+  sessionId: string,
+  self: TerminalLeafRef,
+  instance?: string,
+): void {
+  useSessionOwnershipStore.getState().clearOwner(sessionId, terminalLeafKey(state, self), instance);
 }
 
 /**
@@ -139,18 +197,23 @@ export function findSessionPointer(
   state: AnyPanesState,
   self: TerminalLeafRef,
   leaf: Pick<TerminalPaneLeaf, "sessionId" | "savedSessionId" | "restoreBlockedReason" | "launchError">,
-  owners?: Readonly<Record<string, string>>,
+  owners?: OwnerRegistry,
 ): SessionOwnerLocation | null {
   const sessionId = leaf.sessionId ?? leaf.savedSessionId;
-  if (!sessionId || !canOwn(leaf as TerminalPaneLeaf)) return null;
+  if (!sessionId || !canOwn(leaf)) return null;
   const owner = resolveSessionOwner(state, sessionId, owners);
-  return owner && !sameLeaf(owner, self) ? owner : null;
+  return owner && !sameLeaf(owner, resolveLeafRef(state, self)) ? owner : null;
 }
 
 /**
- * 除 `excludeTabIds` 之外（以及 `excludeLeaf` 这一格之外）仍被任何格子引用的会话
- * （sessionId 或 savedSessionId）。关闭路径用它做保护集：别的格子还引用着的
- * PTY 不得 kill，也不得 detach（detachOutput 会清掉该会话的**全部**订阅者）。
+ * 除 `excludeTabIds` 之外（以及 `excludeLeaf` 这一格之外）仍被任何格子引用的会话。
+ * 关闭路径用它做保护集：别的格子还引用着的 PTY 不得 kill，也不得 detach
+ * （detachOutput 会清掉该会话的**全部**订阅者）。
+ *
+ * 口径与销毁收集（collectTerminalSessionIdsWithSaved）逐 tab 一致：有分屏树的
+ * tab 只看 leaf；tab 级 sessionId / savedSessionId 仅对无树的 legacy 形态有效
+ * （有树时那是快照残留的陈旧拷贝——拿它保护会让 PTY 两头都不进杀集）。
+ * excludeLeaf 带 layoutId 时只排除那一个布局里的副本。
  */
 export function collectSessionsReferencedElsewhere(
   state: AnyPanesState,
@@ -158,19 +221,24 @@ export function collectSessionsReferencedElsewhere(
   excludeLeaf?: TerminalLeafRef,
 ): Set<string> {
   const referenced = new Set<string>();
+  const excluded = excludeLeaf ? resolveLeafRef(state, excludeLeaf) : null;
   eachLayout((state.layouts ?? []) as PanesState["layouts"], (layout) => {
     const tree = layout.id === state.currentLayoutId ? state.rootPane : layout.rootPane;
     if (!tree) return;
     for (const panel of collectPanels(tree as PanesState["rootPane"])) {
       for (const tab of panel.tabs) {
-        if (tab.contentType !== "terminal" || excludeTabIds.has(tab.id)) continue;
-        if (!tab.terminalRootPane) {
-          if (tab.sessionId) referenced.add(tab.sessionId);
-          if (tab.savedSessionId) referenced.add(tab.savedSessionId);
+        if (excludeTabIds.has(tab.id)) continue;
+        if (!tab.terminalRootPane || tab.contentType !== "terminal") {
+          for (const sid of collectTerminalSessionIdsWithSaved(tab)) referenced.add(sid);
           continue;
         }
         for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-          if (excludeLeaf && sameLeaf(excludeLeaf, { tabId: tab.id, leafId: leaf.id })) continue;
+          if (
+            excluded
+            && excluded.tabId === tab.id
+            && excluded.leafId === leaf.id
+            && (!excluded.layoutId || excluded.layoutId === layout.id)
+          ) continue;
           if (leaf.sessionId) referenced.add(leaf.sessionId);
           if (leaf.savedSessionId) referenced.add(leaf.savedSessionId);
         }
@@ -180,7 +248,10 @@ export function collectSessionsReferencedElsewhere(
   return referenced;
 }
 
-/** 删除整个布局时仍需保留的会话：其他布局里还有格子引用它们。 */
+/**
+ * 删除整个布局时仍需保留的会话：其他布局里还有格子引用它们。逐 tab 与销毁收集
+ * 同口径（collectTerminalSessionIdsWithSaved），保护集 = 别处真实会被销毁收集到的集合。
+ */
 export function collectSessionsReferencedOutsideLayout(state: AnyPanesState, layoutId: string): Set<string> {
   const referenced = new Set<string>();
   eachLayout((state.layouts ?? []) as PanesState["layouts"], (layout) => {
@@ -189,13 +260,7 @@ export function collectSessionsReferencedOutsideLayout(state: AnyPanesState, lay
     if (!tree) return;
     for (const panel of collectPanels(tree as PanesState["rootPane"])) {
       for (const tab of panel.tabs) {
-        if (tab.contentType !== "terminal") continue;
-        if (tab.sessionId) referenced.add(tab.sessionId);
-        if (tab.savedSessionId) referenced.add(tab.savedSessionId);
-        for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-          if (leaf.sessionId) referenced.add(leaf.sessionId);
-          if (leaf.savedSessionId) referenced.add(leaf.savedSessionId);
-        }
+        for (const sid of collectTerminalSessionIdsWithSaved(tab)) referenced.add(sid);
       }
     }
   });
@@ -203,7 +268,7 @@ export function collectSessionsReferencedOutsideLayout(state: AnyPanesState, lay
 }
 
 /**
- * 创建回滚 / 卸载回滚前的守卫：该会话是否仍被别的格子拥有或引用。
+ * 回滚守卫（后台恢复等店外路径）：该会话是否仍被别的格子拥有或引用。
  * 是 → 绝不能杀（典型：daemon 的 S→R 冷恢复去重把别的格子已拥有的 R 还给了本格）。
  */
 export function isSessionHeldElsewhere(
@@ -211,9 +276,33 @@ export function isSessionHeldElsewhere(
   sessionId: string,
   self: TerminalLeafRef,
 ): boolean {
+  const resolved = resolveLeafRef(state, self);
   const owner = resolveSessionOwner(state, sessionId);
-  if (owner && !sameLeaf(owner, self)) return true;
-  return collectSessionsReferencedElsewhere(state, new Set(), self).has(sessionId);
+  if (owner && !sameLeaf(owner, resolved)) return true;
+  return collectSessionsReferencedElsewhere(state, new Set(), resolved).has(sessionId);
+}
+
+/**
+ * 挂载实例创建回滚的 kill 守卫（同一格子的新旧挂载实例）。同时满足才允许杀：
+ * - 没有任何格子（**含本格**——新挂载实例可能已把它绑到本格）引用该会话；
+ * - 登记里它没被别的实例认领；
+ * - 若这是可被 daemon 去重共享的恢复创建（expectedSavedSessionId），且本实例已卸载，
+ *   同一格子没有存活的新挂载实例（新实例的在途请求会拿到同一个 R）。
+ */
+export function mayRollbackKillSession(
+  state: AnyPanesState,
+  sessionId: string,
+  self: TerminalLeafRef,
+  instance: string,
+  sharedRestore: boolean,
+): boolean {
+  if (collectSessionsReferencedElsewhere(state, new Set()).has(sessionId)) return false;
+  const claim = useSessionOwnershipStore.getState().owners[sessionId];
+  if (claim && claim.instance !== instance) return false;
+  if (sharedRestore && !isMountLive(instance) && hasLiveMountFor(terminalLeafKey(state, self), instance)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -261,14 +350,14 @@ export function findTabReferencingSessionAcrossLayouts(
 export function reviveSessionReference(state: PanesDraft, sessionId: string): string | null {
   const owner = resolveSessionOwner(state, sessionId);
   if (owner) return owner.tabId;
-  let revived: { tab: Tab; leaf: TerminalPaneLeaf } | null = null;
-  eachTerminalLeaf(state, (_layout, tab, leaf) => {
+  let revived: { layoutId: string; tab: Tab; leaf: TerminalPaneLeaf } | null = null;
+  eachTerminalLeaf(state, (layout, tab, leaf) => {
     if (leaf.sessionId !== sessionId && leaf.savedSessionId !== sessionId) return false;
-    revived = { tab, leaf };
+    revived = { layoutId: layout.id, tab, leaf };
     return true;
   });
   if (!revived) return null;
-  const { tab, leaf } = revived as { tab: Tab; leaf: TerminalPaneLeaf };
+  const { layoutId: revivedLayoutId, tab, leaf } = revived as { layoutId: string; tab: Tab; leaf: TerminalPaneLeaf };
   if (leaf.sessionId !== sessionId) {
     leaf.savedSessionId = sessionId;
     leaf.sessionId = null;
@@ -278,7 +367,7 @@ export function reviveSessionReference(state: PanesDraft, sessionId: string): st
   leaf.restoreBlockedSessionId = undefined;
   leaf.launchError = undefined;
   syncTabTerminalState(tab);
-  useSessionOwnershipStore.getState().setOwner(sessionId, terminalLeafKey({ tabId: tab.id, leafId: leaf.id }));
+  claimSessionOwnership(state, sessionId, { layoutId: revivedLayoutId, tabId: tab.id, leafId: leaf.id });
   return tab.id;
 }
 
@@ -296,7 +385,7 @@ export function adoptLiveSavedSessions(
   if (liveSessionIds.size === 0) return 0;
   const claimed = new Set<string>();
   let restored = 0;
-  eachLayoutTree(state, (_layout, tree) => {
+  eachLayoutTree(state, (layout, tree) => {
     for (const panel of collectPanels(tree)) {
       for (const tab of panel.tabs) {
         if (tab.contentType !== "terminal" || !tab.terminalRootPane) continue;
@@ -307,7 +396,7 @@ export function adoptLiveSavedSessions(
           const savedSessionId = leaf.savedSessionId;
           if (!leaf.restoring || !savedSessionId || !liveSessionIds.has(savedSessionId)) continue;
           if (claimed.has(savedSessionId)) continue;
-          if (!claimSessionOwnership(state, savedSessionId, { tabId: tab.id, leafId: leaf.id })) continue;
+          if (!claimSessionOwnership(state, savedSessionId, { layoutId: layout.id, tabId: tab.id, leafId: leaf.id })) continue;
           claimed.add(savedSessionId);
           leaf.sessionId = savedSessionId;
           leaf.restoring = false;

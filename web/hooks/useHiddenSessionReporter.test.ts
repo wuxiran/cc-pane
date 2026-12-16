@@ -79,9 +79,32 @@ describe("deriveHiddenSessions", () => {
     const hidden = deriveHiddenSessions(
       { "t-owner": agg(false), "t-pointer": agg(true) },
       [{ id: "l1", rootPane: p1 }], "l1", p1, () => false, false,
-      (tabId) => tabId === "t-pointer",
+      (_layoutId, tabId) => tabId === "t-pointer",
     );
     expect(hidden).toEqual(["s-shared"]);
+  });
+
+  it("可见的阻断格子（canOwn=false）不算真实视图：真实终端隐藏时会话照样隐藏", () => {
+    const blocked = tab("t-blocked", "", "s-shared");
+    (blocked.terminalRootPane as { restoreBlockedReason?: string }).restoreBlockedReason = "missing-provenance";
+    const p1 = panel("p1", [tab("t-owner", "s-shared"), blocked]);
+    const hidden = deriveHiddenSessions(
+      { "t-owner": agg(false), "t-blocked": agg(true) },
+      [{ id: "l1", rootPane: p1 }], "l1", p1, () => false,
+    );
+    expect(hidden).toEqual(["s-shared"]);
+  });
+
+  it("指针判定带布局：跨布局同 id 副本按各自布局判", () => {
+    const pa = panel("pa", [tab("t-dup", "", "s-dup")]);
+    const pb = panel("pb", [tab("t-dup", "", "s-dup")]);
+    const seen: string[] = [];
+    deriveHiddenSessions(
+      { "t-dup": agg(true) },
+      [{ id: "la", rootPane: pa }, { id: "lb", rootPane: pb }], "la", pa, () => false, false,
+      (layoutId) => { seen.push(layoutId); return false; },
+    );
+    expect(seen).toEqual(["la", "lb"]);
   });
 
   it("**无聚合记录的 owner 不进隐藏集**——安全默认，宁可多推流也不错杀", () => {

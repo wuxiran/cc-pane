@@ -1,7 +1,7 @@
 // 指针视图：该格子引用的会话归另一个格子所有（归属规则见
 // stores/panes/sessionReferences.ts）。不挂 TerminalView、不订阅输出，只告诉用户
 // 会话在哪儿并提供「前往」。拥有者关闭后本格自动变回普通格子并接管会话。
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { ExternalLink, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -12,15 +12,17 @@ import { useSessionOwnershipStore } from "@/stores/useSessionOwnershipStore";
 import { asTabId } from "@/types/ids";
 import type { Tab, TerminalPaneLeaf } from "@/types";
 import { collectTerminalLeaves } from "@/lib/paneSessions";
+import { LayoutIdContext } from "@/contexts/LayoutVisibilityContext";
 
 /** leafId → 拥有者位置（仅指针格子有条目）。选择器返回字符串，避免无关变化触发重渲染。 */
 export function useSessionPointers(tab: Tab): ReadonlyMap<string, SessionOwnerLocation> {
   const owners = useSessionOwnershipStore((s) => s.owners);
+  const layoutId = useContext(LayoutIdContext);
   const serialized = usePanesStore((state) => {
     if (tab.contentType !== "terminal" || !tab.terminalRootPane) return "";
     const entries: Array<[string, SessionOwnerLocation]> = [];
     for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-      const owner = findSessionPointer(state, { tabId: tab.id, leafId: leaf.id }, leaf, owners);
+      const owner = findSessionPointer(state, { layoutId, tabId: tab.id, leafId: leaf.id }, leaf, owners);
       if (owner) entries.push([leaf.id, owner]);
     }
     return entries.length > 0 ? JSON.stringify(entries) : "";

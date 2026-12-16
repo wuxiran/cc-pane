@@ -124,8 +124,8 @@ export interface UseTerminalInstanceInitParams {
   debugLog: (event: string, payload?: Record<string, unknown>) => void;
   logRestoreEvent: (event: string, extra?: Record<string, unknown>) => void;
   reportRestoreLaunchState: (state: RestoreLaunchState) => void;
-  /** 创建竞态回滚杀点（本体在白名单文件 TerminalView.tsx，注入至此）。 */
-  killDuplicateSessionAfterCreate: (sessionId: string) => Promise<void>;
+  ownershipViewRef: { current: import("./sessionOwnershipGuard").OwnershipView | null }; // 归属身份（布局+格子+挂载实例）
+  killDuplicateSessionAfterCreate: (sessionId: string) => Promise<void>; // 创建竞态回滚杀点（本体在白名单文件 TerminalView.tsx）
   killSessionOnUnmounted: (sessionId: string) => void;
 }
 
@@ -200,8 +200,7 @@ export function useTerminalInstanceInit({
   debugLog,
   logRestoreEvent,
   reportRestoreLaunchState,
-  killDuplicateSessionAfterCreate,
-  killSessionOnUnmounted,
+  killDuplicateSessionAfterCreate, killSessionOnUnmounted, ownershipViewRef,
 }: UseTerminalInstanceInitParams): void {
   useEffect(() => {
     if (!terminalRef.current) return;
@@ -480,7 +479,7 @@ export function useTerminalInstanceInit({
         bindSessionCallbacks,
         unbindSessionCallbacks,
         killDuplicateSessionAfterCreate,
-        killSessionOnUnmounted,
+        killSessionOnUnmounted, ownershipViewRef,
       });
     };
 

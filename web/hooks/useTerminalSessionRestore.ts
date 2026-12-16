@@ -414,9 +414,10 @@ export async function reconcileTerminalSessions(
   for (const leaf of unanchoredLive) {
     const sessionId = leaf.leaf.savedSessionId!;
     const owner = resolveSessionOwner(usePanesStore.getState(), sessionId);
-    if (owner && (owner.tabId !== leaf.tabId || owner.leafId !== leaf.leaf.id)) {
+    if (owner && (owner.layoutId !== leaf.layoutId || owner.tabId !== leaf.tabId || owner.leafId !== leaf.leaf.id)) {
       writeRestoreLog(leaf.tabId, leaf.leaf.id, "candidate.pointer", {
         sessionId,
+        ownerLayoutId: owner.layoutId,
         ownerTabId: owner.tabId,
         ownerPaneId: owner.leafId,
       });

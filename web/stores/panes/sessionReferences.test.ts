@@ -7,6 +7,7 @@ import { useTerminalStatusStore } from "../useTerminalStatusStore";
 import { useSessionOwnershipStore } from "../useSessionOwnershipStore";
 import { terminalService } from "@/services/terminalService";
 import type { Panel, Tab, TerminalPaneLeaf } from "@/types";
+import { collectTerminalLeaves } from "@/lib/paneSessions";
 import {
   claimSessionOwnership,
   collectSessionsReferencedElsewhere,
@@ -14,8 +15,10 @@ import {
   findSessionPointer,
   findTabReferencingSessionAcrossLayouts,
   isSessionHeldElsewhere,
+  mayRollbackKillSession,
   resolveSessionOwner,
 } from "./sessionReferences";
+import { markMountDead, markMountLive } from "../useSessionOwnershipStore";
 
 vi.mock("@/services/terminalService", () => ({
   killedSessions: new Set<string>(),
@@ -110,7 +113,7 @@ describe("ownership resolution", () => {
       [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true, restoreBlockedReason: "attach-rejected" })])],
       [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
-    useSessionOwnershipStore.getState().setOwner(S, "tab-a::a");
+    useSessionOwnershipStore.getState().setOwner(S, "l1::tab-a::a");
     expect(resolveSessionOwner(usePanesStore.getState(), S)).toBeNull();
     expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-b", leafId: "b" })).toBe(true);
   });
@@ -286,5 +289,108 @@ describe("reference collectors", () => {
     const keep = collectSessionsReferencedOutsideLayout(usePanesStore.getState(), "l2");
     expect(keep.has(S)).toBe(true);
     expect(keep.has("only-b")).toBe(false);
+  });
+});
+
+describe("re-review P1-2: layoutId is part of the leaf identity", () => {
+  // 历史快照互覆盖：两个普通布局里有同 tabId + leafId 的副本，都引用 S。
+  function installDuplicates(otherLeaf: Partial<TerminalPaneLeaf> = { savedSessionId: S, restoring: true }) {
+    install(
+      [terminalTab("tab-dup", [leaf("x", { savedSessionId: S, restoring: true }), leaf("y", { sessionId: "solo" })])],
+      [terminalTab("tab-dup", [leaf("x", otherLeaf), leaf("y2", { sessionId: "solo2" })])],
+    );
+  }
+
+  it("the copy in the other layout cannot claim and becomes a pointer", () => {
+    installDuplicates();
+    const state = usePanesStore.getState();
+    expect(claimSessionOwnership(state, S, { layoutId: "l1", tabId: "tab-dup", leafId: "x" })).toBe(true);
+    expect(claimSessionOwnership(state, S, { layoutId: "l2", tabId: "tab-dup", leafId: "x" })).toBe(false);
+    const other = findSessionPointer(state, { layoutId: "l2", tabId: "tab-dup", leafId: "x" }, { savedSessionId: S, sessionId: null });
+    expect(other).toMatchObject({ layoutId: "l1", tabId: "tab-dup", leafId: "x" });
+    expect(findSessionPointer(state, { layoutId: "l1", tabId: "tab-dup", leafId: "x" }, { savedSessionId: S, sessionId: null })).toBeNull();
+  });
+
+  it("closing the split in one layout protects the same-id copy in the other", () => {
+    installDuplicates();
+    const state = usePanesStore.getState();
+    expect(collectSessionsReferencedElsewhere(state, new Set(), { layoutId: "l1", tabId: "tab-dup", leafId: "x" }).has(S)).toBe(true);
+    usePanesStore.getState().removeTerminalLeafInternal("tab-dup", "x", "user-close");
+    expect(terminalService.killSession).not.toHaveBeenCalled();
+    expect(terminalService.detachOutput).not.toHaveBeenCalled();
+    // 摘掉的正是被排除的那一份（当前布局 l1），l2 的副本仍在树上引用 S。
+    const after = usePanesStore.getState();
+    const ids = (panel: Panel) => collectTerminalLeaves(panel.tabs[0].terminalRootPane).map((l) => l.id);
+    expect(ids(after.rootPane as Panel)).toEqual(["y"]);
+    expect(ids(after.layouts.find((layout) => layout.id === "l2")!.rootPane as Panel)).toEqual(["x", "y2"]);
+  });
+
+  it("a bound copy in another layout is a different leaf: rollback for the l1 copy may not kill it", () => {
+    installDuplicates({ sessionId: S });
+    const state = usePanesStore.getState();
+    expect(isSessionHeldElsewhere(state, S, { layoutId: "l1", tabId: "tab-dup", leafId: "x" })).toBe(true);
+  });
+});
+
+describe("re-review P1-1: rollback identity is the mount instance", () => {
+  const R = "replacement-r";
+  const key = "l1::tab-b::b";
+
+  it("never kills R bound to the same leaf by a newer mount", () => {
+    install([terminalTab("tab-b", [leaf("b", { sessionId: R })])], []);
+    expect(mayRollbackKillSession(usePanesStore.getState(), R, { layoutId: "l1", tabId: "tab-b", leafId: "b" }, "old", false)).toBe(false);
+  });
+
+  it("never kills R claimed by another instance of the same leaf", () => {
+    install([terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])], []);
+    markMountLive("new", key);
+    useSessionOwnershipStore.getState().setOwner(R, key, "new");
+    expect(mayRollbackKillSession(usePanesStore.getState(), R, { layoutId: "l1", tabId: "tab-b", leafId: "b" }, "old", true)).toBe(false);
+    markMountDead("new");
+  });
+
+  it("a stale shared-restore create is kept while a newer live mount of the leaf may still receive it", () => {
+    install([terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])], []);
+    markMountLive("new", key);
+    const ref = { layoutId: "l1", tabId: "tab-b", leafId: "b" };
+    expect(mayRollbackKillSession(usePanesStore.getState(), R, ref, "old", true)).toBe(false);
+    // 非恢复创建（不会被 daemon 去重共享）照常回滚。
+    expect(mayRollbackKillSession(usePanesStore.getState(), "fresh", ref, "old", false)).toBe(true);
+    markMountDead("new");
+    expect(mayRollbackKillSession(usePanesStore.getState(), R, ref, "old", true)).toBe(true);
+  });
+
+  it("an unmounted instance cannot claim, and cannot release a newer instance's claim", () => {
+    install([terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])], []);
+    markMountLive("new", key);
+    const state = usePanesStore.getState();
+    const ref = { layoutId: "l1", tabId: "tab-b", leafId: "b" };
+    expect(claimSessionOwnership(state, R, ref, "new")).toBe(true);
+    expect(claimSessionOwnership(state, R, ref, "old")).toBe(false);
+    useSessionOwnershipStore.getState().clearOwner(R, key, "old");
+    expect(useSessionOwnershipStore.getState().owners[R]).toEqual({ leafKey: key, instance: "new" });
+    markMountDead("new");
+  });
+});
+
+describe("re-review P2-5: protect set has the destroy collector's semantics", () => {
+  it("a stale tab-level savedSessionId on a tab with a leaf tree protects nothing", () => {
+    const stale = terminalTab("tab-b", [leaf("b", { sessionId: "Z" })]);
+    stale.savedSessionId = "R";
+    install([terminalTab("tab-a", [leaf("a", { sessionId: "R" })])], [stale]);
+    const state = usePanesStore.getState();
+    const keep = collectSessionsReferencedOutsideLayout(state, "l1");
+    expect(keep.has("R")).toBe(false);
+    expect(keep.has("Z")).toBe(true);
+    expect(collectSessionsReferencedElsewhere(state, new Set(["tab-a"])).has("R")).toBe(false);
+  });
+
+  it("legacy tabs without a leaf tree still count their tab-level ids", () => {
+    const legacy: Tab = {
+      id: "tab-legacy", title: "legacy", contentType: "terminal", projectId: "p", projectPath: "/ws/p",
+      sessionId: null, savedSessionId: "R",
+    };
+    install([terminalTab("tab-a", [leaf("a", { sessionId: "R" })])], [legacy]);
+    expect(collectSessionsReferencedOutsideLayout(usePanesStore.getState(), "l1").has("R")).toBe(true);
   });
 });

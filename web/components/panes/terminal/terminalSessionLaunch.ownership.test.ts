@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import { usePanesStore } from "@/stores";
-import { useSessionOwnershipStore } from "@/stores/useSessionOwnershipStore";
+import { markMountDead, markMountLive, useSessionOwnershipStore } from "@/stores/useSessionOwnershipStore";
 import { createTerminalSlotHolder } from "@/lib/terminalSlot";
 import { findSessionPointer } from "@/stores/panes/sessionReferences";
 import type { Panel, Tab, TerminalPaneLeaf } from "@/types";
@@ -44,9 +44,11 @@ function install(tabs: Tab[]) {
   });
 }
 
-function deps(tabId: string) {
+function deps(tabId: string, instance = `inst-${tabId}`) {
   const ref = <T,>(current: T) => ({ current });
+  markMountLive(instance, `l1::${tabId}::${tabId}-leaf`);
   return {
+    ownershipViewRef: ref({ layoutId: "l1", tabId, leafId: `${tabId}-leaf`, instance }),
     props: { projectPath: "/ws/p", tabId, paneId: `${tabId}-leaf` },
     term: { cols: 80, rows: 24, write: (_d: string, cb?: () => void) => cb?.() } as unknown as Terminal,
     slot: createTerminalSlotHolder(),
@@ -116,6 +118,62 @@ describe("launchOrAttachTerminalSession ownership", () => {
     await launchOrAttachTerminalSession(d as never);
     expect(d.onSessionCreatedRef.current).toHaveBeenCalledWith("fresh");
     expect(d.bindSessionCallbacks).toHaveBeenCalledWith("fresh");
-    expect(useSessionOwnershipStore.getState().owners.fresh).toBe("tab-b::tab-b-leaf");
+    expect(useSessionOwnershipStore.getState().owners.fresh).toEqual({ leafKey: "l1::tab-b::tab-b-leaf", instance: "inst-tab-b" });
+  });
+
+  // P1-1（re-review）：同一格子 remount。旧实例的冷恢复请求晚到，daemon 去重返回的 R
+  // 已被新实例绑定——旧实例不认领、不改树，回滚也绝不能杀 R。
+  it("stale mount never kills R that the same leaf's new mount already bound", async () => {
+    install([tab("tab-b", {})]);
+    const old = deps("tab-b", "inst-old");
+    let mounted = true;
+    old.isMounted = () => mounted;
+    createSession.mockImplementation(async () => {
+      // remount：旧实例卸载，新实例认领并绑定 R（同 tabId + leafId）
+      mounted = false;
+      markMountDead("inst-old");
+      markMountLive("inst-new", "l1::tab-b::tab-b-leaf");
+      useSessionOwnershipStore.getState().setOwner(R, "l1::tab-b::tab-b-leaf", "inst-new");
+      usePanesStore.getState().updateTabSession("p1", "tab-b", R, "tab-b-leaf");
+      return R;
+    });
+    await launchOrAttachTerminalSession(old as never);
+    expect(old.killSessionOnUnmounted).not.toHaveBeenCalled();
+    expect(old.killDuplicateSessionAfterCreate).not.toHaveBeenCalled();
+    expect(old.bindSessionCallbacks).not.toHaveBeenCalled();
+    const leaf = usePanesStore.getState().findTabAcrossLayouts("tab-b")!.tab.terminalRootPane as TerminalPaneLeaf;
+    expect(leaf.sessionId).toBe(R);
+    expect(useSessionOwnershipStore.getState().owners[R]).toEqual({ leafKey: "l1::tab-b::tab-b-leaf", instance: "inst-new" });
+  });
+
+  it("stale mount never kills R the new mount has claimed but not yet bound", async () => {
+    install([tab("tab-b", {})]);
+    const old = deps("tab-b", "inst-old");
+    let mounted = true;
+    old.isMounted = () => mounted;
+    createSession.mockImplementation(async () => {
+      mounted = false;
+      markMountDead("inst-old");
+      markMountLive("inst-new", "l1::tab-b::tab-b-leaf");
+      useSessionOwnershipStore.getState().setOwner(R, "l1::tab-b::tab-b-leaf", "inst-new");
+      return R;
+    });
+    await launchOrAttachTerminalSession(old as never);
+    expect(old.killSessionOnUnmounted).not.toHaveBeenCalled();
+  });
+
+  it("a genuinely orphaned create from an unmounted view is still rolled back", async () => {
+    install([tab("tab-b", {})]);
+    const old = deps("tab-b", "inst-old");
+    let mounted = true;
+    old.isMounted = () => mounted;
+    createSession.mockImplementation(async () => {
+      mounted = false;
+      markMountDead("inst-old");
+      return "orphan";
+    });
+    await launchOrAttachTerminalSession(old as never);
+    expect(old.killSessionOnUnmounted).toHaveBeenCalledWith("orphan");
+    expect(useSessionOwnershipStore.getState().owners.orphan).toBeUndefined();
   });
 });

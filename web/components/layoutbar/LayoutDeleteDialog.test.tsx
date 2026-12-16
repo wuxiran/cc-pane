@@ -220,3 +220,52 @@ describe("杀集口径（坏味道审计 D 的 bug 修复）", () => {
     expect(summary.sessionIds).toContain("sess-restoring");
   });
 });
+
+describe("删当前布局读实时树（re-review P2-4）", () => {
+  function terminalPanel(sessionId: string) {
+    const panel = createPanel();
+    panel.tabs = [{
+      id: "t-live", title: "live", contentType: "terminal", projectId: "p", projectPath: "/tmp/p",
+      sessionId, terminalRootPane: { type: "leaf", id: "leaf-live", sessionId },
+      activeTerminalPaneId: "leaf-live",
+    }];
+    panel.activeTabId = "t-live";
+    return panel;
+  }
+
+  beforeEach(() => {
+    callOrder.length = 0;
+    killSession.mockClear();
+    getPoppedTabs.mockImplementation(() => new Map<string, string>());
+  });
+
+  it("冷恢复把 S 换成 R 后删当前布局：摘要取 state.rootPane（R），不取滞后的 layout.rootPane（S）", async () => {
+    const { summarizeLayoutDelete } = await import("./LayoutDeleteDialog");
+    const stale = terminalPanel("S");
+    const live = terminalPanel("R");
+    const layout = { id: "l-cur", name: "Cur", kind: "normal" as const, rootPane: stale, activePaneId: stale.id };
+    usePanesStore.setState({
+      rootPane: live, activePaneId: live.id, currentLayoutId: "l-cur",
+      layouts: [layout, { id: "l-other", name: "Other", kind: "normal", rootPane: createPanel(), activePaneId: "x" }],
+    });
+    expect(summarizeLayoutDelete(layout).sessionIds).toEqual(["R"]);
+  });
+
+  it("对话框打开后才发生的 S→R：确认时并上实时树，R 也进杀集", async () => {
+    const live = terminalPanel("S");
+    const layout = { id: "l-cur", name: "Cur", kind: "normal" as const, rootPane: live, activePaneId: live.id };
+    usePanesStore.setState({
+      rootPane: live, activePaneId: live.id, currentLayoutId: "l-cur",
+      layouts: [layout, { id: "l-other", name: "Other", kind: "normal", rootPane: createPanel(), activePaneId: "x" }],
+      deleteLayout: vi.fn(() => callOrder.push("deleteLayout")),
+    });
+    const summary = makeSummary({ layout, sessionIds: ["S"], poppedTabIds: [] });
+    usePanesStore.setState({ rootPane: terminalPanel("R") });
+    const user = userEvent.setup();
+    render(<LayoutDeleteDialog summary={summary} onClose={() => {}} t={t} />);
+    await user.click(screen.getByText("confirmDeleteLayout"));
+    await waitFor(() => expect(callOrder).toContain("deleteLayout"));
+    expect(killSession).toHaveBeenCalledWith("S");
+    expect(killSession).toHaveBeenCalledWith("R");
+  });
+});
