@@ -47,7 +47,7 @@ ccpanes 编排器（port+token / ctl proxy*） ─┘   ↓
 - 幂等：解析后的 JSON 语义不变 → 零写入（不刷 mtime、不产生 .bak）。
 - 损坏即停：目标文件解析失败 → 原样保留只 warn；收据损坏 → 视为空（保守：既有
   条目全部按用户所有处理，宁可不更新也不覆盖）。
-- 原子写 + 改动前 `.bak` 单槽备份。
+- 原子写 + 改动前备份到 `.bak`；已有 `.bak`（可能是用户自己的）不覆盖。
 - **skip_mcp / 策略关闭 = 用空集合同步** → 收据内条目全部移除。omp/jcode 实时读
   文件，残留 = 继续注入，必须清。
 - gitignore 守卫：`.omp/.gitignore`、`.jcode/.gitignore` 落 `mcp.json`/`mcp.json.bak`

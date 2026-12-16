@@ -376,7 +376,7 @@ impl GrokAdapter {
         let Some(path) = Self::user_config_path() else {
             return;
         };
-        match Self::remove_legacy_entries_at(&path, &ctx.shared_mcp_urls) {
+        match Self::remove_legacy_entries_at(&path, &ctx.shared_mcp_urls, Some(&ctx.data_dir)) {
             Ok(changed) => {
                 if changed {
                     info!(config = %path.display(), "grok: removed legacy user-level MCP entries");
@@ -388,7 +388,11 @@ impl GrokAdapter {
         }
     }
 
-    fn remove_legacy_entries_at(path: &Path, shared: &HashMap<String, String>) -> Result<bool> {
+    fn remove_legacy_entries_at(
+        path: &Path,
+        shared: &HashMap<String, String>,
+        data_dir: Option<&Path>,
+    ) -> Result<bool> {
         if !path.exists() {
             return Ok(false);
         }
@@ -439,7 +443,10 @@ impl GrokAdapter {
         for (position, comment) in orphaned_comments {
             reattach_comment(&mut document, position, &comment);
         }
-        let _ = fs::copy(path, Self::sibling_path_with_suffix(path, ".bak"));
+        let backup = Self::sibling_path_with_suffix(path, ".bak");
+        if let Err(error) = crate::config_backup::back_up_once(path, &backup, data_dir) {
+            warn!(%error, "grok: failed to back up user config before migration");
+        }
         crate::fs_atomic::write_atomic(path, document.to_string())?;
         Ok(true)
     }
@@ -703,7 +710,7 @@ impl CliToolAdapter for GrokAdapter {
     }
 
     fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {
-        vec![crate::UninstallResidue::host_backup(
+        vec![crate::UninstallResidue::host_recorded_backup(
             ".grok/config.toml.bak",
         )]
     }
@@ -1143,7 +1150,19 @@ url = "http://127.0.0.1:3000/mcp"
                 "http://127.0.0.1:41001/mcp".to_string(),
             ),
         ]);
-        assert!(GrokAdapter::remove_legacy_entries_at(&path, &shared).unwrap());
+        // 用户已有的备份不被迁移覆盖，也不登记成我们的；没有时才写并登记。
+        let data = tempdir().unwrap();
+        let backup = dir.path().join("config.toml.bak");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&backup, "# mine\n").unwrap();
+        assert!(GrokAdapter::remove_legacy_entries_at(&path, &shared, Some(data.path())).unwrap());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "# mine\n");
+        assert!(!crate::config_backup::remove_own_backup(data.path(), &backup).unwrap());
+        fs::remove_file(&backup).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(GrokAdapter::remove_legacy_entries_at(&path, &shared, Some(data.path())).unwrap());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert!(crate::config_backup::remove_own_backup(data.path(), &backup).unwrap());
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("# my grok config"));
         assert!(!content.contains("[mcp_servers.ccpanes]"));
@@ -1151,7 +1170,7 @@ url = "http://127.0.0.1:3000/mcp"
         // 用户改过（多了键）的同名条目不是我们写的原样，保留
         assert!(content.contains("[mcp_servers.shared-b]"));
         assert!(content.contains("[mcp_servers.fetch]"));
-        assert!(!GrokAdapter::remove_legacy_entries_at(&path, &shared).unwrap());
+        assert!(!GrokAdapter::remove_legacy_entries_at(&path, &shared, None).unwrap());
     }
 
     #[test]

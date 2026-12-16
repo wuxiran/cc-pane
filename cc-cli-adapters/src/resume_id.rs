@@ -89,7 +89,8 @@ impl ResumeIdStrategy {
 
     /// 能拿到 id 的运行时。
     ///
-    /// 预发号与标题依赖启动参数，远端 SSH 命令目前不带这些参数，所以 SSH 不在内。
+    /// 预发号与标题依赖启动参数，远端 SSH 命令目前不带这些参数，所以 SSH 不在内；
+    /// 终端服务据此决定要不要发号。
     pub const fn runtimes(self) -> ResumeIdRuntimes {
         match self {
             Self::Issued => ResumeIdRuntimes::LOCAL_AND_WSL,

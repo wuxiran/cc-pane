@@ -18,7 +18,7 @@ pub struct UninstallCleanupReport {
 pub struct UninstallCleanupService {
     cli_registry: Arc<CliToolRegistry>,
     /// 本实例的数据目录：数据目录里登记的、项目之外写过的东西（agy hooks 缓存目录、
-    /// 崩溃遗留的每会话 staging）从这里找。
+    /// 崩溃遗留的每会话 staging、我们写的配置备份）从这里找。
     data_dir: Option<PathBuf>,
 }
 
@@ -156,7 +156,7 @@ impl UninstallCleanupService {
                 let Some((_, root)) = roots.iter().find(|(base, _)| *base == residue.base) else {
                     continue;
                 };
-                Self::cleanup_residue(
+                self.cleanup_residue(
                     adapter.as_ref(),
                     residue.kind,
                     &join_residue(root, residue.path),
@@ -180,7 +180,7 @@ impl UninstallCleanupService {
         };
         for (adapter, residue) in residues {
             match residue.base {
-                ResidueBase::Home => Self::cleanup_residue(
+                ResidueBase::Home => self.cleanup_residue(
                     adapter.as_ref(),
                     residue.kind,
                     &join_residue(home, residue.path),
@@ -198,6 +198,7 @@ impl UninstallCleanupService {
 
     /// 回收一处残留。技能 / 命令根目录本身属于用户，只删 CC-Panes 命名空间内的部分。
     fn cleanup_residue(
+        &self,
         adapter: &dyn CliToolAdapter,
         kind: ResidueKind,
         path: &Path,
@@ -212,6 +213,30 @@ impl UninstallCleanupService {
                     path.to_path_buf(),
                     std::fs::remove_file(path)
                         .map(|()| vec![path.to_path_buf()])
+                        .map_err(|error| error.to_string()),
+                )
+            }
+            ResidueKind::RecordedBackup => {
+                if !path.exists() {
+                    return;
+                }
+                let removed = match self.data_dir.as_deref() {
+                    Some(data_dir) => {
+                        cc_cli_adapters::config_backup::remove_own_backup(data_dir, path)
+                    }
+                    None => Ok(false),
+                };
+                if matches!(removed, Ok(false)) {
+                    report.skipped.push(format!(
+                        "{}: kept, not confirmed as an unmodified CC-Panes backup",
+                        path.to_string_lossy()
+                    ));
+                    return;
+                }
+                (
+                    path.to_path_buf(),
+                    removed
+                        .map(|_| vec![path.to_path_buf()])
                         .map_err(|error| error.to_string()),
                 )
             }
@@ -568,7 +593,7 @@ mod tests {
                 ResidueBase::Home => root.to_path_buf(),
                 ResidueBase::WslCliHome { default_dir, .. } => root.join(default_dir),
             };
-            UninstallCleanupService::cleanup_residue(
+            builtin_service().cleanup_residue(
                 adapter.as_ref(),
                 residue.kind,
                 &join_residue(&base, residue.path),
@@ -585,14 +610,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&config).unwrap(), user_config);
     }
 
+    /// `config.toml.bak` 没有归属登记（旧版本写的，或用户自己的）时保留并在报告里点名；
+    /// 只有名字带 ccpanes 的那份按名字删。
     #[test]
-    fn host_residues_are_only_the_declared_backups() {
+    fn host_residues_keep_backups_that_are_not_provably_ours() {
         let home = tempdir().unwrap();
-        let backups = [
-            ".claude.json.ccpanes.bak",
-            ".codex/config.toml.bak",
-            ".grok/config.toml.bak",
-        ];
+        let data = tempdir().unwrap();
+        let unconfirmed = [".codex/config.toml.bak", ".grok/config.toml.bak"];
         let kept = [
             ".claude.json",
             ".codex/config.toml",
@@ -600,27 +624,75 @@ mod tests {
             ".grok/config.toml",
             ".cursor/mcp.json.bak",
         ];
-        for file in backups.iter().chain(&kept) {
+        for file in [".claude.json.ccpanes.bak"]
+            .iter()
+            .chain(&unconfirmed)
+            .chain(&kept)
+        {
             let path = join_residue(home.path(), file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x").unwrap();
         }
 
-        let mut report = UninstallCleanupReport::default();
-        builtin_service().cleanup_host_residues(Some(home.path()), &mut report);
+        for service in [
+            builtin_service(),
+            builtin_service().with_data_dir(data.path().to_path_buf()),
+        ] {
+            let claude_backup = home.path().join(".claude.json.ccpanes.bak");
+            fs::write(&claude_backup, "x").unwrap();
+            let mut report = UninstallCleanupReport::default();
+            service.cleanup_host_residues(Some(home.path()), &mut report);
 
-        assert_eq!(report.cleaned.len(), backups.len());
-        assert!(report.failed.is_empty());
-        for file in backups {
-            assert!(!join_residue(home.path(), file).exists(), "{file}");
-        }
-        for file in kept {
-            assert!(join_residue(home.path(), file).is_file(), "{file}");
+            assert_eq!(report.cleaned, [claude_backup.to_string_lossy()]);
+            assert!(!claude_backup.exists());
+            assert!(report.failed.is_empty());
+            assert_eq!(report.skipped.len(), unconfirmed.len());
+            for file in unconfirmed {
+                let path = join_residue(home.path(), file);
+                let display = path.to_string_lossy().into_owned();
+                assert!(report.skipped.iter().any(|item| item.starts_with(&display)));
+            }
+            for file in unconfirmed.iter().chain(&kept) {
+                assert!(join_residue(home.path(), file).is_file(), "{file}");
+            }
         }
 
         let mut report = UninstallCleanupReport::default();
         builtin_service().cleanup_host_residues(None, &mut report);
         assert_eq!(report.failed.len(), 1);
+    }
+
+    /// 登记过且没动过的备份删掉；登记过但用户后来改过的保留并点名。
+    #[test]
+    fn recorded_backups_are_removed_only_while_unchanged() {
+        let home = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        for dir in [".codex", ".grok"] {
+            let config = home.path().join(dir).join("config.toml");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(&config, "model = \"x\"\n").unwrap();
+            cc_cli_adapters::config_backup::back_up_once(
+                &config,
+                &config.with_file_name("config.toml.bak"),
+                Some(data.path()),
+            )
+            .unwrap();
+        }
+        let untouched = join_residue(home.path(), ".codex/config.toml.bak");
+        let edited = join_residue(home.path(), ".grok/config.toml.bak");
+        fs::write(&edited, "# mine\n").unwrap();
+
+        let mut report = UninstallCleanupReport::default();
+        builtin_service()
+            .with_data_dir(data.path().to_path_buf())
+            .cleanup_host_residues(Some(home.path()), &mut report);
+
+        assert_eq!(report.cleaned, [untouched.to_string_lossy()]);
+        assert!(!untouched.exists());
+        assert_eq!(report.skipped.len(), 1);
+        assert!(report.skipped[0].starts_with(&*edited.to_string_lossy()));
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "# mine\n");
+        assert!(report.failed.is_empty());
     }
 
     #[test]

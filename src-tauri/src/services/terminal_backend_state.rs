@@ -235,7 +235,6 @@ impl TerminalBackendState {
             &app_handle.state::<Arc<WorkspaceService>>(),
             &app_handle.state::<Arc<ProviderService>>(),
             &request,
-            &[request.effective_cli_tool(), request.legacy_cli_tool()],
         );
         let ssh_password = load_ssh_connection_password(app_handle, &request)?;
         // 供应商密钥和 SSH 密码走同一条路：主程序读钥匙串，推给 daemon 的内存。
