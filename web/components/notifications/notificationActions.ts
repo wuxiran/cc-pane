@@ -66,6 +66,30 @@ function sessionLeafId(tab: Tab, sessionId: string): string | undefined {
   return findSessionInTab(tab, sessionId)?.id;
 }
 
+/**
+ * 确认弹出窗口已不存在才自愈回收。先记下弹出代号再查：查询是异步的，期间同一 tab 若被
+ * 重新弹出（新窗口同 label），旧查询的「不存在」不能清掉新窗口的归属——代号变了就放弃。
+ */
+async function reclaimIfPopupAbsent(tabId: string): Promise<boolean> {
+  const generation = getPopupGeneration(tabId);
+  if (!(await isPopupWindowAbsent(tabId))) return false;
+  if (getPopupGeneration(tabId) !== generation) return false;
+  usePanesStore.getState().markTabReclaimed(tabId);
+  if (generation == null) markTabReclaimed(tabId);
+  else markTabReclaimed(tabId, generation);
+  return true;
+}
+
+/**
+ * 占位符「收回」按钮：与「去布局」同一条确认式回收——先关弹出窗口、确认销毁后才在主窗口重挂；
+ * 关不掉 / 状态不明就保留弹出归属，把弹出窗口唤到前台。
+ */
+export async function reclaimPoppedOutTabFromPlaceholder(tabId: string): Promise<boolean> {
+  if (await reclaimPoppedOutTab(tabId)) return true;
+  await focusPoppedOutTab(tabId);
+  return false;
+}
+
 /** 弹出窗口里是否正是这条会话（承载会话未知时按旧行为视为是）。 */
 function popupHoldsSession(tabId: string, sessionId: string): boolean {
   const held = getPoppedOutSessionId(tabId);
@@ -100,9 +124,7 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
     }
     // 聚焦失败不等于窗口没了：只有确认窗口不存在才自愈回收（store 弹出态 + service 映射，
     // reclaimKey 递增让 TerminalView 在主窗口重挂）；状态不明就保留弹出归属，如实返回 false。
-    if (!(await isPopupWindowAbsent(tabId))) return false;
-    usePanesStore.getState().markTabReclaimed(tabId);
-    markTabReclaimed(tabId);
+    if (!(await reclaimIfPopupAbsent(tabId))) return false;
   }
 
   return focusTab(asTabId(tabId), {
@@ -136,10 +158,7 @@ export async function popOutNotificationSession(sessionId: string): Promise<bool
     }
     if (await focusPoppedOutTab(tab.id)) return true;
     // 窗口确认已不在才回收（同 focusNotificationSession）；聚焦失败但状态不明则保留归属。
-    if (await isPopupWindowAbsent(tab.id)) {
-      usePanesStore.getState().markTabReclaimed(tab.id);
-      markTabReclaimed(tab.id);
-    }
+    await reclaimIfPopupAbsent(tab.id);
     return false;
   }
   // 动态加载：popOutTerminalTab 经 services 桶文件拖进 i18n 等重依赖，本模块也跑在 node 环境的测试里。

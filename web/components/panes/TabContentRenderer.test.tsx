@@ -4,9 +4,12 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Tab } from "@/types";
-import { usePanesStore } from "@/stores";
-import { markTabReclaimed } from "@/services";
 import TabContentRenderer from "./TabContentRenderer";
+
+const reclaimPoppedOutTabFromPlaceholder = vi.fn();
+vi.mock("@/components/notifications/notificationActions", () => ({
+  reclaimPoppedOutTabFromPlaceholder: (...args: unknown[]) => reclaimPoppedOutTabFromPlaceholder(...args),
+}));
 
 vi.mock("./TerminalTabContent", () => ({
   default: ({ tab, showStatusBar }: {
@@ -100,10 +103,9 @@ describe("TabContentRenderer", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the popped-out placeholder and reclaims via store and service", async () => {
+  it("shows the popped-out placeholder and reclaims via the confirmed close path", async () => {
     const user = userEvent.setup();
-    const storeMarkTabReclaimed = vi.fn();
-    usePanesStore.setState({ markTabReclaimed: storeMarkTabReclaimed });
+    reclaimPoppedOutTabFromPlaceholder.mockResolvedValue(true);
 
     renderContent(makeTab(), { isPoppedOut: true });
 
@@ -112,8 +114,8 @@ describe("TabContentRenderer", () => {
 
     await user.click(screen.getByRole("button", { name: new RegExp(i18n.t("reclaimTab", { ns: "panes" })) }));
 
-    expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
-    expect(vi.mocked(markTabReclaimed)).toHaveBeenCalledWith("tab-1");
+    // 不再直接回收：交给确认式路径（关窗 → 确认销毁 → 回收；不明则唤起弹出窗口）。
+    expect(reclaimPoppedOutTabFromPlaceholder).toHaveBeenCalledWith("tab-1");
   });
 
   it("renders the file explorer for a file-explorer tab", async () => {

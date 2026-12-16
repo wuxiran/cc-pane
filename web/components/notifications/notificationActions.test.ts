@@ -97,6 +97,7 @@ import {
   locateNotificationSession,
   popOutNotificationSession,
   popOutOrFocusNotificationSession,
+  reclaimPoppedOutTabFromPlaceholder,
 } from "./notificationActions";
 import { useQuickTerminalSessionStore } from "@/stores/useQuickTerminalSessionStore";
 
@@ -126,6 +127,7 @@ beforeEach(() => {
   focusTab.mockReturnValue(true);
   // 默认：弹出窗口承载会话未知（按旧行为视为就是目标会话）、窗口存在性查不到。
   getPoppedOutSessionId.mockReturnValue(null);
+  getPopupGeneration.mockReturnValue(null);
   isPopupWindowAbsent.mockResolvedValue(false);
   mirroredRecord.current = null;
   useQuickTerminalSessionStore.getState().resetForTest();
@@ -187,6 +189,19 @@ describe("focusNotificationSession (F7.3 弹出窗口)", () => {
     isTabPoppedOut.mockReturnValue(true);
     focusPoppedOutTab.mockResolvedValue(false);
     isPopupWindowAbsent.mockResolvedValue(false);
+
+    await expect(focusNotificationSession("s-1")).resolves.toBe(false);
+    expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(serviceMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(focusTab).not.toHaveBeenCalled();
+  });
+
+  it("缺席查询期间同一 tab 被重新弹出（代号变了）：旧查询的「不存在」不清新窗口归属", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    focusPoppedOutTab.mockResolvedValue(false);
+    getPopupGeneration.mockReturnValueOnce(1).mockReturnValue(2);
+    isPopupWindowAbsent.mockResolvedValue(true);
 
     await expect(focusNotificationSession("s-1")).resolves.toBe(false);
     expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
@@ -452,10 +467,23 @@ describe("popOutNotificationSession (通知卡片窗口「弹出终端」)", () 
     isTabPoppedOut.mockReturnValue(true);
     focusPoppedOutTab.mockResolvedValue(false);
     isPopupWindowAbsent.mockResolvedValue(true);
+    getPopupGeneration.mockReturnValue(null);
     await expect(popOutNotificationSession("s-1")).resolves.toBe(false);
     expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
     expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
     expect(popOutTerminalTab).not.toHaveBeenCalled();
+  });
+
+  it("缺席查询期间被重新弹出：pop out 也不清新窗口归属", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    focusPoppedOutTab.mockResolvedValue(false);
+    getPopupGeneration.mockReturnValueOnce(1).mockReturnValue(2);
+    isPopupWindowAbsent.mockResolvedValue(true);
+
+    await expect(popOutNotificationSession("s-1")).resolves.toBe(false);
+    expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(serviceMarkTabReclaimed).not.toHaveBeenCalled();
   });
 
   it("聚焦失败但窗口存在性不明：不回收，返回 false", async () => {
@@ -659,5 +687,29 @@ describe("popOutOrFocusNotificationSession (主窗口通知卡「弹出终端」
     await expect(popOutOrFocusNotificationSession("s-1", t)).resolves.toBe(true);
     expect(toastErr).toHaveBeenCalledWith("notifyPopup.popOutFailed");
     expect(focusTab).toHaveBeenCalled();
+  });
+});
+
+describe("reclaimPoppedOutTabFromPlaceholder (占位符「收回」)", () => {
+  beforeEach(() => {
+    getPopupGeneration.mockReturnValue(5);
+    focusPoppedOutTab.mockResolvedValue(true);
+  });
+
+  it("关窗确认后才回收（store + 带代号的 service）", async () => {
+    closePoppedOutTabWindow.mockResolvedValue(true);
+    await expect(reclaimPoppedOutTabFromPlaceholder("tab-1")).resolves.toBe(true);
+    expect(closePoppedOutTabWindow).toHaveBeenCalledWith("tab-1");
+    expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
+    expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1", 5);
+    expect(focusPoppedOutTab).not.toHaveBeenCalled();
+  });
+
+  it("关窗未确认：不回收（主窗口不重挂），把弹出窗口唤到前台", async () => {
+    closePoppedOutTabWindow.mockResolvedValue(false);
+    await expect(reclaimPoppedOutTabFromPlaceholder("tab-1")).resolves.toBe(false);
+    expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(serviceMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
   });
 });
