@@ -18,12 +18,13 @@ import NotifyPopupCard from "./NotifyPopupCard";
 import {
   dismissCard,
   dismissCards,
+  goToLayoutCard,
   popOutCard,
   replyToCard,
   requestDirectory,
   viewCard,
 } from "./notifyPopupActions";
-import { RESPONDED_DISMISS_MS, splitVisibleCards } from "./notifyPopupModel";
+import { cardTurnPrompt, RESPONDED_DISMISS_MS, splitVisibleCards } from "./notifyPopupModel";
 
 function logFailure(action: string) {
   return (error: unknown) => console.warn(`[notify-popup] ${action} failed:`, error);
@@ -79,10 +80,38 @@ function useReportHeight(ref: React.RefObject<HTMLDivElement | null>): void {
   }, [ref]);
 }
 
+/**
+ * 每张卡的「你的输入」快照：只收属于这张卡那一轮的输入（见 cardTurnPrompt），一旦记下
+ * 就不再变；还没等到时，后续目录更新里同一轮的输入（补读）仍可补上，之后某轮的永远不收。
+ * 卡片消失即丢弃。
+ */
+function useCardPrompts(
+  cards: readonly PopupCard[],
+  directory: ReadonlyMap<string, SessionDirectoryEntry>,
+): Readonly<Record<string, string>> {
+  const [prompts, setPrompts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setPrompts((current) => {
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const card of cards) {
+        const kept = current[card.id];
+        const prompt = kept ?? cardTurnPrompt(card, directory.get(card.sessionId));
+        if (prompt) next[card.id] = prompt;
+        if (prompt !== kept) changed = true;
+      }
+      if (Object.keys(current).length !== Object.keys(next).length) changed = true;
+      return changed ? next : current;
+    });
+  }, [cards, directory]);
+  return prompts;
+}
+
 export default function NotifyPopupApp() {
   const { t } = useTranslation("notifications");
   const cards = useCards();
   const directory = useSessionDirectory();
+  const cardPrompts = useCardPrompts(cards, directory);
   const [responded, setResponded] = useState<Record<string, number>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   useReportHeight(containerRef);
@@ -106,8 +135,10 @@ export default function NotifyPopupApp() {
             card={card}
             entry={directory.get(card.sessionId)}
             respondedAt={responded[card.id]}
+            lastPrompt={cardPrompts[card.id]}
             onView={(target) => void viewCard(target).catch(logFailure("view"))}
             onPopOut={(target) => void popOutCard(target).catch(logFailure("pop out"))}
+            onGoToLayout={(target) => void goToLayoutCard(target).catch(logFailure("go to layout"))}
             onDismiss={(target) => void dismissCard(target).catch(logFailure("dismiss"))}
             onReply={reply}
           />

@@ -65,6 +65,16 @@ export interface SessionDirectoryEntry {
   active?: boolean;
   /** 会话在主窗口某个布局的终端标签里（通知卡片窗口据此决定是否给「弹出终端」）。 */
   inLayout?: boolean;
+  /** 会话所在布局名（通知卡片窗口「去布局」提示用；不在布局时缺省）。 */
+  layoutName?: string | null;
+  /** 会话所在窗格在该布局里的 1 起序号（同上）。 */
+  paneIndex?: number | null;
+  /** 该会话最后一次用户输入（≤300 字符；通知卡片「你的输入」用）。拿不到时缺省。 */
+  lastPrompt?: string | null;
+  /** 这句输入归属的时刻（与 lastPrompt 配套；缺省 = 来源不明，卡片不采用）。 */
+  lastPromptAt?: number | null;
+  /** 该会话最近一轮的开始时刻（卡片没有耗时信息时用来判断输入属于哪一轮）。 */
+  turnStartedAt?: number | null;
 }
 
 export interface SessionDirectoryPayload {

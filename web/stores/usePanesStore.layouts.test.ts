@@ -560,6 +560,19 @@ describe("usePanesStore layouts", () => {
     );
   });
 
+  it("markTabReclaimed 幂等：未弹出的 tab 不再递增 reclaimKey（P2-3）", () => {
+    const tab = makeTerminalTab("hidden-tab", "session-hidden");
+    usePanesStore.setState((state) => {
+      state.poppedOutTabs = new Set(["hidden-tab"]);
+      state.layouts.push(makeLayout("layout-hidden", "隐藏", tab));
+    });
+
+    usePanesStore.getState().markTabReclaimed("hidden-tab");
+    usePanesStore.getState().markTabReclaimed("hidden-tab");
+
+    expect(panel(hiddenLayout().rootPane).tabs[0].reclaimKey).toBe(1);
+  });
+
   it("updateTabAgentResumeId、markTabReclaimed、getRestorableTabs 能命中隐藏布局", () => {
     const tab = makeTerminalTab("hidden-tab", "session-hidden");
     usePanesStore.setState((state) => {

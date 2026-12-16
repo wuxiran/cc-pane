@@ -112,7 +112,7 @@ export {
   triggerUpdate,
 } from "./updaterService";
 export type { UpdateInstallProgress } from "./updaterService";
-export { popOutTab, isTabPoppedOut, markTabReclaimed, getPoppedTabs, focusPoppedOutTab } from "./popupWindowService";
+export { popOutTab, isTabPoppedOut, markTabReclaimed, getPoppedTabs, focusPoppedOutTab, closePoppedOutTabWindow, getPopupGeneration, getPoppedOutSessionId, isPopupWindowAbsent } from "./popupWindowService";
 export type { PopupTabData } from "./popupWindowService";
 export * as sshMachineService from "./sshMachineService";
 export { processService } from "./processService";

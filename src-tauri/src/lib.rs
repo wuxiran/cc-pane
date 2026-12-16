@@ -3605,7 +3605,8 @@ pub fn run() {
                             window.app_handle().exit(0);
                         }
                     } else if window.label().starts_with("popup-") {
-                        // 弹出窗口关闭 → 通知主窗口回收标签（不阻止关闭）
+                        // 弹出窗口正在关闭（不阻止关闭）。仅作状态提示：回收标签要等
+                        // WindowEvent::Destroyed 发出的 popup-window-destroyed。
                         let label = window.label().to_string();
                         let _ = window.app_handle().emit("popup-window-closing", &label);
                         // 快捷终端窗口关掉后「哪条会话住在快捷窗口里」这条映射就失效了
@@ -3614,6 +3615,13 @@ pub fn run() {
                             commands::clear_quick_terminal_session(window.app_handle());
                         }
                     }
+                }
+                // 弹出窗口真正销毁后才通知主窗口回收标签：CloseRequested 只是关闭请求，
+                // 窗口（及其中的终端视图）此时还活着，在那时回收会让主窗口与弹出窗口
+                // 同时挂着同一条 PTY。
+                WindowEvent::Destroyed if window.label().starts_with("popup-") => {
+                    let label = window.label().to_string();
+                    let _ = window.app_handle().emit("popup-window-destroyed", &label);
                 }
                 #[cfg(target_os = "macos")]
                 WindowEvent::Focused(true) if window.label() == "main" => {

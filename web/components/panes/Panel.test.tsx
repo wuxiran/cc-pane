@@ -39,6 +39,7 @@ interface TabContentProps {
   tab: Tab;
   isVisible: boolean;
   showTerminalStatusBar?: boolean;
+  isPoppedOut?: boolean;
   onSessionExited?: (exitCode: number, terminalPaneId?: string) => void;
 }
 
@@ -196,6 +197,19 @@ describe("Panel", () => {
     expect(viewOf("t2")).toBe("hidden");
     // B2-08：收不到可见性 props 的非终端 tab 也由 Panel 统一写入记录
     expect(viewOf("e1")).toBe("hidden");
+  });
+
+  it("弹出 / 收回只改 poppedOutTabs 时也重渲染，渲染器拿到最新 isPoppedOut", () => {
+    const pane = makePane([makeTab("t1")], "t1");
+    setPanesState(pane);
+    render(<Panel pane={pane} />);
+    expect(tabContentPropsByTab.get("t1")?.isPoppedOut).toBe(false);
+
+    act(() => usePanesStore.setState({ poppedOutTabs: new Set(["t1"]) } as never));
+    expect(tabContentPropsByTab.get("t1")?.isPoppedOut).toBe(true);
+
+    act(() => usePanesStore.setState({ poppedOutTabs: new Set<string>() } as never));
+    expect(tabContentPropsByTab.get("t1")?.isPoppedOut).toBe(false);
   });
 
   it("requests the add-machine dialog from the new SSH action", () => {

@@ -14,12 +14,19 @@ const TRANSCRIPT_READ_DELAY_MS = 2_000;
 /** 这么短之内收到过实时推送就不再读转录。 */
 const LIVE_FRESH_MS = 15_000;
 
-export async function fetchSessionPrompt(sessionId: string): Promise<void> {
+/**
+ * 从转录补读最后一次输入。`turnStartedAt`：为哪一轮补读——读回来时若已开始了新一轮，
+ * 读到的可能是新一轮的句子，丢弃；否则把这句归到那一轮（通知卡「你的输入」据此归属）。
+ */
+export async function fetchSessionPrompt(sessionId: string, turnStartedAt?: number): Promise<void> {
   try {
     const prompt = await invokeIfTauri<string | null>("get_session_last_prompt", {
       ptySessionId: sessionId,
     });
-    if (prompt) useSessionPromptStore.getState().setPrompt(sessionId, prompt);
+    if (!prompt) return;
+    const store = useSessionPromptStore.getState();
+    if (turnStartedAt !== undefined && store.turnStartedAt[sessionId] !== turnStartedAt) return;
+    store.setPrompt(sessionId, prompt, false, turnStartedAt);
   } catch {
     // 读不到就继续显示状态文案，不打扰
   }
@@ -35,7 +42,12 @@ export function useSessionPromptBridge(): void {
     let unlisten: (() => void) | null = null;
     void listenIfTauri<{ ptySessionId: string; prompt: string }>("session-last-prompt", (event) => {
       const { ptySessionId, prompt } = event.payload;
-      if (ptySessionId && prompt) useSessionPromptStore.getState().setPrompt(ptySessionId, prompt, true);
+      if (!ptySessionId || !prompt) return;
+      // 用户提交了一句 = 新一轮开始（含「等你输入」后的回复）；这句即归属这一轮。
+      const now = Date.now();
+      const store = useSessionPromptStore.getState();
+      store.markTurnStarted(ptySessionId, now);
+      store.setPrompt(ptySessionId, prompt, true, now);
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -57,10 +69,15 @@ export function useSessionPromptBridge(): void {
         if (before?.status === info.status) continue;
         if (isRunning(info) && !isRunning(before)) {
           store.clearUnseen([sessionId]);
+          // 从「等你输入」恢复运行多半是批准权限后继续，仍是同一轮，不算新一轮；
+          // 那种情况下的补读不归属任何一轮（不给通知卡张冠李戴）。
+          const newTurn = before?.status !== "waitingInput";
+          const turnStartedAt = newTurn ? Date.now() : undefined;
+          if (turnStartedAt !== undefined) store.markTurnStarted(sessionId, turnStartedAt);
           const timer = setTimeout(() => {
             timers.delete(timer);
             const liveAt = useSessionPromptStore.getState().liveAt[sessionId] ?? 0;
-            if (Date.now() - liveAt > LIVE_FRESH_MS) void fetchSessionPrompt(sessionId);
+            if (Date.now() - liveAt > LIVE_FRESH_MS) void fetchSessionPrompt(sessionId, turnStartedAt);
           }, TRANSCRIPT_READ_DELAY_MS);
           timers.add(timer);
           continue;

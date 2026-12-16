@@ -4,8 +4,16 @@
 import { toastErr, toastOk } from "@/lib/feedback";
 import type { TFunction } from "i18next";
 import { focusTab } from "@/hooks/useFocusTab";
-import { collectPanels } from "@/lib/paneTree";
-import { focusPoppedOutTab, markTabReclaimed } from "@/services/popupWindowService";
+import { collectPanels, findSessionInTab } from "@/lib/paneTree";
+import {
+  closePoppedOutTabWindow,
+  focusPoppedOutTab,
+  getPopupGeneration,
+  getPoppedOutSessionId,
+  isPopupWindowAbsent,
+  markTabReclaimed,
+} from "@/services/popupWindowService";
+import type { Tab } from "@/types";
 import {
   destroyQuickTerminal,
   focusQuickTerminalWindow,
@@ -50,6 +58,45 @@ export function locateNotificationSession(
 }
 
 /**
+ * 分屏终端 tab 里承载该会话的 leaf id：通知指向的会话不一定是 tab 当前激活的 leaf，
+ * 定位 / 弹出都要落到这一格，否则用户可能对着另一条会话输入。
+ */
+function sessionLeafId(tab: Tab, sessionId: string): string | undefined {
+  if (tab.contentType !== "terminal" || !tab.terminalRootPane) return undefined;
+  return findSessionInTab(tab, sessionId)?.id;
+}
+
+/**
+ * 确认弹出窗口已不存在才自愈回收。先记下弹出代号再查：查询是异步的，期间同一 tab 若被
+ * 重新弹出（新窗口同 label），旧查询的「不存在」不能清掉新窗口的归属——代号变了就放弃。
+ */
+async function reclaimIfPopupAbsent(tabId: string): Promise<boolean> {
+  const generation = getPopupGeneration(tabId);
+  if (!(await isPopupWindowAbsent(tabId))) return false;
+  if (getPopupGeneration(tabId) !== generation) return false;
+  usePanesStore.getState().markTabReclaimed(tabId);
+  if (generation == null) markTabReclaimed(tabId);
+  else markTabReclaimed(tabId, generation);
+  return true;
+}
+
+/**
+ * 占位符「收回」按钮：与「去布局」同一条确认式回收——先关弹出窗口、确认销毁后才在主窗口重挂；
+ * 关不掉 / 状态不明就保留弹出归属，把弹出窗口唤到前台。
+ */
+export async function reclaimPoppedOutTabFromPlaceholder(tabId: string): Promise<boolean> {
+  if (await reclaimPoppedOutTab(tabId)) return true;
+  await focusPoppedOutTab(tabId);
+  return false;
+}
+
+/** 弹出窗口里是否正是这条会话（承载会话未知时按旧行为视为是）。 */
+function popupHoldsSession(tabId: string, sessionId: string): boolean {
+  const held = getPoppedOutSessionId(tabId);
+  return held === null || held === sessionId;
+}
+
+/**
  * 与 OrchestratorTaskCard.focusSessionTab 同款：找到 tab 即聚焦并切回分屏视图。
  *
  * docs/105 F7.3：tab 若已弹出成独立系统窗口，主窗口里那个面板只剩「已弹出」占位符，
@@ -67,18 +114,24 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
   const tabId = location.tab.id;
 
   if (usePanesStore.getState().isTabPoppedOut(tabId)) {
+    // 分屏 tab 只弹出了另一格：弹出窗口里没有这条会话，聚焦它是假成功。
+    // 这条会话只能在主窗口布局里看到 → 走「去布局」（确认关窗后收回并定位到那一格）。
+    if (!popupHoldsSession(tabId, sessionId)) return goToNotificationLayout(sessionId);
     if (await focusPoppedOutTab(tabId)) {
       // 主窗口内也切到那个面板：用户从弹出窗口切回来时停在同一个 tab 上。
-      focusTab(asTabId(tabId), { switchAppView: true });
+      focusTab(asTabId(tabId), { switchAppView: true, terminalLeafId: sessionLeafId(location.tab, sessionId) });
       return true;
     }
-    // 窗口已不存在：两份真相一起回收（store 弹出态 + service label 映射），
-    // reclaimKey 递增让 TerminalView 在主窗口重新挂载。
-    usePanesStore.getState().markTabReclaimed(tabId);
-    markTabReclaimed(tabId);
+    // 聚焦失败不等于窗口没了：只有确认窗口不存在才自愈回收（store 弹出态 + service 映射，
+    // reclaimKey 递增让 TerminalView 在主窗口重挂）；状态不明就保留弹出归属，如实返回 false。
+    if (!(await reclaimIfPopupAbsent(tabId))) return false;
   }
 
-  return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
+  return focusTab(asTabId(tabId), {
+    switchAppView: true,
+    focusContent: true,
+    terminalLeafId: sessionLeafId(location.tab, sessionId),
+  });
 }
 
 /**
@@ -97,19 +150,102 @@ export async function popOutNotificationSession(sessionId: string): Promise<bool
   if (!location) return isQuickTerminalSession(sessionId) && focusQuickTerminalWindow();
   const tab = location.tab;
   if (panes.isTabPoppedOut(tab.id)) {
+    // 分屏 tab 弹出的是另一格：唤起那个窗口是假成功。确认关窗后收回，交给调用方回退
+    // （聚焦会话 → 主窗口里定位到这一格）；收回后紧接着重弹会和主窗口重挂抢同一条会话，故不重弹。
+    if (!popupHoldsSession(tab.id, sessionId)) {
+      await reclaimPoppedOutTab(tab.id);
+      return false;
+    }
     if (await focusPoppedOutTab(tab.id)) return true;
-    // 窗口已不在：回收回主窗口（同 focusNotificationSession）。回收会让主窗口重新挂载
-    // 终端视图，紧接着再弹出会和重挂抢同一条会话，所以这次不重弹，交给调用方回退。
-    usePanesStore.getState().markTabReclaimed(tab.id);
-    markTabReclaimed(tab.id);
+    // 窗口确认已不在才回收（同 focusNotificationSession）；聚焦失败但状态不明则保留归属。
+    await reclaimIfPopupAbsent(tab.id);
     return false;
   }
   // 动态加载：popOutTerminalTab 经 services 桶文件拖进 i18n 等重依赖，本模块也跑在 node 环境的测试里。
   const { canPopOutTerminalTab, popOutTerminalTab } = await import("@/components/panes/popOutTerminalTab");
   if (!canPopOutTerminalTab(tab)) return false;
-  await popOutTerminalTab(tab, location.panel.id);
+  // 显式传会话：分屏 tab 里要弹的是通知指向的那一格，而不是当前激活的 leaf。
+  await popOutTerminalTab(tab, location.panel.id, sessionId);
   await focusPoppedOutTab(tab.id);
   return true;
+}
+
+/**
+ * 「去布局」：回到主窗口里该会话所在的布局，选中那个窗格 + 标签并把键盘焦点移进去。
+ *
+ * 与 `focusNotificationSession` 的区别在弹出态：那边唤起弹出窗口（终端留在外面），
+ * 这里把终端收回布局——关掉 `popup-<tabId>` 窗口，走与「关闭弹出窗口 / 占位符『收回』」
+ * 同一条回收路径（store markTabReclaimed 递增 reclaimKey 让主窗口重挂终端 + service
+ * 映射清理），再在主窗口内定位。
+ *
+ * 快捷终端会话没有布局，返回 false：它们走已有的「在主窗口打开」（接管）动作，
+ * 那才是把它放进布局的正确路径（需要 claim 写租约、建 tab），这里不代办。
+ * 唤主窗口到前台由调用方负责（通知卡片窗口经桥调用时先 focus_ccchan_main）。
+ */
+export async function goToNotificationLayout(sessionId: string): Promise<boolean> {
+  const location = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
+  if (!location) return false;
+  const tabId = location.tab.id;
+  if (usePanesStore.getState().isTabPoppedOut(tabId)) {
+    const reclaimed = await reclaimPoppedOutTab(tabId);
+    // 没能确认弹出窗口已关：保留弹出归属（主窗口不重挂终端，免得两边同挂一条 PTY），
+    // 弹出窗口里正是这条会话才退而唤起它；装的是同 tab 另一格就如实失败，不假装定位到了。
+    if (!reclaimed) return popupHoldsSession(tabId, sessionId) && focusPoppedOutTab(tabId);
+  }
+  return focusTab(asTabId(tabId), {
+    switchAppView: true,
+    focusContent: true,
+    terminalLeafId: sessionLeafId(location.tab, sessionId),
+  });
+}
+
+/** 同一 tab 的回收去重：连点、桥与卡片同时触发时共用一次关窗 + 回收。 */
+const inflightReclaims = new Map<string, Promise<boolean>>();
+
+/**
+ * 把弹出的 tab 收回主窗口：关窗并**确认窗口已消失**后才回收（store 弹出态 + reclaimKey、
+ * service 映射）。返回 true = 已回收（或期间已被别的路径回收），false = 窗口状态不明，未回收。
+ *
+ * - 确认销毁：`closePoppedOutTabWindow` 轮询到窗口消失才返回 true；close 报错 / 超时一律 false。
+ * - 幂等：窗口销毁会触发 `popup-window-destroyed`，主窗口监听可能先一步回收；store 的
+ *   markTabReclaimed 对未弹出 tab 是 no-op，reclaimKey 只跳一次。
+ * - 身份：await 期间同一 tab 若被重新弹出（新窗口同 label），弹出代号会变，放弃清理新窗口的归属。
+ */
+export function reclaimPoppedOutTab(tabId: string): Promise<boolean> {
+  const existing = inflightReclaims.get(tabId);
+  if (existing) return existing;
+  const run = (async () => {
+    const generation = getPopupGeneration(tabId);
+    const closed = await closePoppedOutTabWindow(tabId);
+    if (!closed) return false;
+    const currentGeneration = getPopupGeneration(tabId);
+    // 已被重新弹出成一个新窗口：那是新归属，不能清。
+    if (currentGeneration !== null && currentGeneration !== generation) return false;
+    usePanesStore.getState().markTabReclaimed(tabId);
+    if (generation !== null) markTabReclaimed(tabId, generation);
+    return true;
+  })().finally(() => {
+    inflightReclaims.delete(tabId);
+  });
+  inflightReclaims.set(tabId, run);
+  return run;
+}
+
+/**
+ * 主窗口内通知卡的「弹出终端」：弹不出（不是活终端 / 弹出窗口丢失刚自愈回收）就退回
+ * 聚焦会话，让这一下点击总有结果（与通知卡片窗口经桥走的 popOutSessionFromPopup 同口径）。
+ */
+export async function popOutOrFocusNotificationSession(
+  sessionId: string,
+  t: TFunction<"notifications">,
+): Promise<boolean> {
+  let popped = false;
+  try {
+    popped = await popOutNotificationSession(sessionId);
+  } catch (error) {
+    toastErr(t("notifyPopup.popOutFailed", { error: String(error) }));
+  }
+  return popped || focusNotificationSession(sessionId);
 }
 
 export function jumpToNotificationTask(taskBindingId: string): void {

@@ -16,11 +16,16 @@ export interface FocusTabOptions {
    * 侧栏里的重命名输入框等焦点。
    */
   focusContent?: boolean;
+  /**
+   * 分屏终端 tab 里要激活的那个终端 leaf（按会话定位时传：通知指向的可能不是当前激活的 leaf）。
+   * 不传 = 保持 tab 当前激活的 leaf。
+   */
+  terminalLeafId?: string;
 }
 
 /** 跨布局定位 tab 并聚焦：切布局 → 激活 pane → 选中 tab。非 hook，可在事件回调直接调用。 */
 export function focusTab(tabId: TabId, options: FocusTabOptions = {}): boolean {
-  const { switchAppView = true, focusContent = false } = options;
+  const { switchAppView = true, focusContent = false, terminalLeafId } = options;
   const store = usePanesStore.getState();
   const location = store.findTabAcrossLayouts(tabId);
   if (!location) return false;
@@ -30,8 +35,18 @@ export function focusTab(tabId: TabId, options: FocusTabOptions = {}): boolean {
   if (location.layoutId !== store.currentLayoutId) {
     store.switchLayout(location.layoutId);
   }
+  // 布局内 zoom 只留被放大的那格可见，其余挤到 0 宽：目标不是那格就得先退出 zoom，
+  // 否则「定位」到的是一个看不见的面板。
+  const zoomedPaneId = usePanesStore.getState().zoomedPaneId;
+  if (zoomedPaneId && zoomedPaneId !== location.panel.id) {
+    usePanesStore.getState().togglePaneZoom(zoomedPaneId);
+  }
   store.setActivePane(location.panel.id);
   store.selectTab(location.panel.id, location.tab.id);
+  if (terminalLeafId && location.tab.contentType === "terminal" && location.tab.terminalRootPane) {
+    // 切布局后 tab 才在 rootPane 里，setActiveTerminalPane 只认当前布局。
+    usePanesStore.getState().setActiveTerminalPane(location.tab.id, terminalLeafId);
+  }
   if (focusContent) {
     requestPaneContentFocus(location.panel.id, { tabId: location.tab.id });
   } else {

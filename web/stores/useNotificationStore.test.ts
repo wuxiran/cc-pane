@@ -6,6 +6,8 @@ import {
   type NotificationRecord,
 } from "./useNotificationStore";
 import { useTerminalStatusStore } from "./useTerminalStatusStore";
+import { useSessionPromptStore } from "./useSessionPromptStore";
+import { normalizeNotification } from "./useNotificationStore";
 
 const NOTIFICATION_STORAGE_KEY = "cc-panes-orchestration-notifications";
 
@@ -35,6 +37,64 @@ function makeNotification(overrides?: Partial<NotificationRecord>): Notification
     ...overrides,
   };
 }
+
+describe("「你的输入」快照（只认同一轮）", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    useNotificationStore.setState({ notifications: [], activeToastIds: [] });
+    useSessionPromptStore.setState({ prompts: {}, promptAt: {}, turnStartedAt: {} });
+  });
+
+  function turn(sessionId: string, startedAt: number, prompt?: string, promptAt = startedAt) {
+    useSessionPromptStore.getState().markTurnStarted(sessionId, startedAt);
+    if (prompt) useSessionPromptStore.getState().setPrompt(sessionId, prompt, false, promptAt);
+  }
+
+  it("本轮输入入库时快照；之后新一轮的输入不改写这张卡", () => {
+    turn("s1", 1_000, "  修一下登录页  ");
+    useNotificationStore.getState().add(makeNotification({ id: "a", sessionId: "s1", timestamp: 5_000 }));
+    turn("s1", 6_000, "下一句");
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBe("修一下登录页");
+  });
+
+  it("缓存的是上一轮的输入（本轮补读还没回来）：不收", () => {
+    turn("s1", 1_000, "上一轮的");
+    turn("s1", 10_000); // 新一轮开始，补读未到
+    useNotificationStore.getState().add(makeNotification({ id: "b", sessionId: "s1", timestamp: 12_000 }));
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBeUndefined();
+  });
+
+  it("同一轮的输入晚到（转录补读）：补填", () => {
+    turn("s1", 10_000);
+    useNotificationStore.getState().add(makeNotification({ id: "b", sessionId: "s1", timestamp: 12_000 }));
+    useSessionPromptStore.getState().setPrompt("s1", "补读到的", false, 10_000);
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBe("补读到的");
+  });
+
+  it("晚到的是之后某轮的输入：永不收", () => {
+    turn("s1", 10_000);
+    useNotificationStore.getState().add(makeNotification({ id: "b", sessionId: "s1", timestamp: 12_000 }));
+    turn("s1", 20_000, "后来的一句");
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBeUndefined();
+  });
+
+  it("没有会话 / 轮次不明 / 来源时刻不明：不带这一行", () => {
+    useSessionPromptStore.getState().setPrompt("s2", "时刻不明的");
+    useNotificationStore.getState().add(makeNotification({ id: "a" }));
+    useNotificationStore.getState().add(makeNotification({ id: "b", sessionId: "s-unknown" }));
+    useSessionPromptStore.getState().markTurnStarted("s2", 500);
+    useNotificationStore.getState().add(makeNotification({ id: "c", sessionId: "s2", timestamp: 1_000 }));
+    expect(useNotificationStore.getState().notifications.every((n) => n.lastPrompt === undefined)).toBe(true);
+  });
+
+  it("载荷自带 lastPrompt 优先，并截到 300 字符", () => {
+    turn("s1", 500, "store 里的");
+    const record = normalizeNotification({ id: "a", sessionId: "s1", lastPrompt: "x".repeat(400), timestamp: 1_000 });
+    expect(record.lastPrompt).toBe(`${"x".repeat(300)}…`);
+    useNotificationStore.getState().add(record);
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBe(`${"x".repeat(300)}…`);
+  });
+});
 
 describe("useNotificationStore", () => {
   beforeEach(() => {

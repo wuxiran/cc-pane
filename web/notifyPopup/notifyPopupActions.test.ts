@@ -11,6 +11,7 @@ import type { NotifyPopupCard } from "@/services/notifyPopupService";
 import {
   dismissCard,
   dismissCards,
+  goToLayoutCard,
   popOutCard,
   replyToCard,
   requestDirectory,
@@ -42,6 +43,12 @@ describe("notify-popup 卡片按钮", () => {
   it("弹出终端：请主窗口弹出该会话所在标签，然后关闭这张卡", async () => {
     await popOutCard(card);
     expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:pop-out", { sessionId: "s1" });
+    expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "n1" });
+  });
+
+  it("去布局：请主窗口切到该会话所在布局（已弹出则收回），然后关闭这张卡", async () => {
+    await goToLayoutCard(card);
+    expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:go-to-layout", { sessionId: "s1" });
     expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "n1" });
   });
 

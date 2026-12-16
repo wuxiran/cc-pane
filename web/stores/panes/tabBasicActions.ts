@@ -213,6 +213,8 @@ export function createTabBasicActions({ set, get }: PanesStoreAccess): TabBasicA
     },
 
     markTabReclaimed: (tabId) => {
+      // 幂等：未弹出就没有可回收的东西。重复回收会让 reclaimKey 多跳一次，触发多余的终端重挂/重放。
+      if (!get().poppedOutTabs.has(tabId)) return;
       const next = new Set(get().poppedOutTabs);
       next.delete(tabId);
       set({ poppedOutTabs: next });
