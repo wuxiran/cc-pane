@@ -4,6 +4,18 @@
 // control client. The regular desktop run() entrypoint is deliberately unused.
 include!("../src/lib.rs");
 
+use app_menu::{with_macos_app_menu, APP_MENU_PASTE_ID};
+use commands::get_orchestrator_status;
+use repository::{Database, HistoryRepository, ProjectRepository};
+use services::{
+    LaunchHistoryService, OrchestratorService, ProjectService, SettingsService,
+    TerminalBackendState, TerminalDaemonControlLink,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::Manager;
+use utils::AppPaths;
+
 #[tauri::command]
 fn gui_receipt(
     app: tauri::AppHandle,
