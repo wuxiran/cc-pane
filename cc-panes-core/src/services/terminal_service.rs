@@ -1,5 +1,5 @@
 use crate::constants::events as EV;
-use crate::events::{EventEmitter, SessionNotifier};
+use crate::events::{EventEmitter, SessionNotifier, TurnSignal};
 use crate::models::shared_mcp::SharedMcpConfig;
 use crate::models::{
     CliTool, CreateSessionRequest, JobMemoryWarning, LaunchProfile, LaunchProfileMcpMode,
@@ -1940,7 +1940,7 @@ fn build_session_status_info(
     let job_memory_warning = memory_store.and_then(|store| store.read().get(&session_id).copied());
     let snapshot = state_machine.and_then(|sm| sm.snapshot(&session_id));
     let effective_status = state_machine
-        .map(|sm| sm.status_for_query(&session_id, status))
+        .map(|sm| sm.status_for_query(&session_id, status, last_output_at))
         .unwrap_or(status);
     let stale_busy_fallback = status.is_busy() && effective_status == SessionStatus::Idle;
     // F5：OSC 9;4 徽章注入（含 TTL 衰减）。独立于 effective_status，只叠加视觉。
@@ -4877,8 +4877,16 @@ impl TerminalService {
         let osc_status = read_status.clone();
         let osc_hook_at = read_hook_updated_at.clone();
         let osc_notifier = read_notifier.clone();
+        // OSC 7501 按 PTY 的 CLI 限定来源（任何程序都能吐出这个格式）。
+        let read_osc7501_scope =
+            osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_tool.as_id());
+        // 自报终端状态的 CLI 才把一轮的开始 / 结束转给桌面；有 hook 的走 HTTP，不重复报。
+        let osc_reports_turns = self
+            .cli_registry
+            .get(cli_tool.as_id())
+            .is_some_and(|adapter| adapter.terminal_state().is_some());
         let osc_fallback = std::sync::LazyLock::new(move || {
-            osc_fallback_state_machine(osc_status, osc_hook_at, osc_notifier)
+            osc_fallback_state_machine(osc_status, osc_hook_at, osc_notifier, osc_reports_turns)
         });
         let reader_thread = crate::pty::thread::spawn_named("cc-panes-pty-reader", move || {
             let _reader_scope = read_watch.reader_scope();
@@ -4898,10 +4906,8 @@ impl TerminalService {
             let mut read_window_start = Instant::now();
             #[cfg(windows)]
             let mut sanitize_state = WindowsOutputSanitizeState::default();
-            // OSC 7501（agy 终端状态）按 PTY 的 CLI 限定来源：agy 会话收全部、shell 标签页只收
-            // `app=antigravity`、别的 CLI 一概不收（审阅：任何程序都能吐出这个格式）。
             let mut osc_detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
-                osc_state_detect::Osc7501Scope::for_cli_tool(cli_tool.as_id()),
+                read_osc7501_scope,
             );
             let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
             loop {
@@ -7277,6 +7283,7 @@ fn osc_fallback_state_machine(
     status: Arc<Mutex<SessionStatus>>,
     hook_updated_at: Arc<Mutex<Option<Instant>>>,
     notifier: Arc<dyn SessionNotifier>,
+    reports_turns: bool,
 ) -> Arc<crate::services::SessionStateMachine> {
     let machine = Arc::new(crate::services::SessionStateMachine::new());
     machine.subscribe(Arc::new(move |transition| {
@@ -7286,6 +7293,15 @@ fn osc_fallback_state_machine(
         drop(current);
         if transition.to == SessionStatus::WaitingInput && transition.from != transition.to {
             notifier.notify_waiting_input(&transition.pty_session_id);
+        }
+        let signal = match transition.to {
+            SessionStatus::Thinking => Some(TurnSignal::Started),
+            SessionStatus::Idle if transition.interrupted => Some(TurnSignal::Interrupted),
+            SessionStatus::Idle => Some(TurnSignal::Ended),
+            _ => None,
+        };
+        if let (true, Some(signal)) = (reports_turns, signal) {
+            notifier.notify_turn_signal(&transition.pty_session_id, signal);
         }
     }));
     machine
@@ -7348,6 +7364,7 @@ fn apply_osc_signal(
             serde_json::json!({
                 "source": "osc",
                 "agyIdle": true,
+                crate::services::session_state_machine::INTERRUPTED_KEY: turn_ended,
                 crate::services::session_state_machine::PRESERVE_ERROR_KEY: true,
             }),
         ),

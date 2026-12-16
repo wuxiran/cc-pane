@@ -42,6 +42,9 @@ struct HookDef {
     label: &'static str,
     supported: bool,
     reason: Option<&'static str>,
+    /// 用户没设置过时是否写入。新增事件必须是 `false`：hooks.json 一变，Codex 就停在
+    /// 「Hooks need review」等人确认，无人值守的派工会卡死（0.177.4 实测）。
+    default_enabled: bool,
 }
 
 const HOOK_DEFS: &[HookDef] = &[
@@ -54,6 +57,7 @@ const HOOK_DEFS: &[HookDef] = &[
         label: "Context Inject",
         supported: true,
         reason: None,
+        default_enabled: true,
     },
     HookDef {
         name: "plan-archive",
@@ -66,6 +70,31 @@ const HOOK_DEFS: &[HookDef] = &[
         label: "Tool After",
         supported: true,
         reason: None,
+        default_enabled: true,
+    },
+    // 可选：开始 / 结束平时由 Codex 自报的终端状态给出（`terminal_state`），
+    // 这两个 hook 只多带 prompt 与回复原文。
+    HookDef {
+        name: "prompt-submit",
+        subcommand: "prompt-before",
+        event: "UserPromptSubmit",
+        matcher: "",
+        timeout: 5,
+        label: "Prompt Submit",
+        supported: true,
+        reason: None,
+        default_enabled: false,
+    },
+    HookDef {
+        name: "turn-end",
+        subcommand: "turn-end",
+        event: "Stop",
+        matcher: "",
+        timeout: 5,
+        label: "Turn End",
+        supported: true,
+        reason: None,
+        default_enabled: false,
     },
 ];
 
@@ -1775,7 +1804,11 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                 continue;
             }
 
-            if desired.get(def.name).copied().unwrap_or(true) {
+            if desired
+                .get(def.name)
+                .copied()
+                .unwrap_or(def.default_enabled)
+            {
                 let shell = if allow_windows_host || !cfg!(windows) {
                     HookCommandShell::Posix
                 } else {
@@ -1786,8 +1819,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                     def,
                     shell,
                 );
-                let entry = serde_json::json!({
-                    "matcher": def.matcher,
+                let mut entry = serde_json::json!({
                     "hooks": [{
                         "type": "command",
                         "command": command,
@@ -1795,6 +1827,9 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                         "statusMessage": "CC-Panes hook"
                     }]
                 });
+                if !def.matcher.is_empty() {
+                    entry["matcher"] = def.matcher.into();
+                }
                 Self::merge_hook_entry(hooks_obj, def.event, entry);
             } else {
                 Self::remove_hook_entries(hooks_obj, def.event);
@@ -2100,17 +2135,32 @@ impl CliToolAdapter for CodexAdapter {
 
     // ============ cc-pane 抽象事件映射 ============
     //
-    // Codex 目前只暴露 SessionStart / PostToolUse 两个事件，其余 cc-pane 事件
-    // 一律返回 None，由前端展示 unsupported_reason。
+    // 只映射实测过载荷的事件（0.177.4），其余返回 None，由前端展示 unsupported_reason。
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn terminal_state(&self) -> Option<crate::TerminalStateProtocol> {
+        Some(crate::TerminalStateProtocol {
+            app: "codex",
+            accepts_untagged: false,
+        })
+    }
+
+    fn project_hook_default_enabled(&self, hook_name: &str) -> bool {
+        HOOK_DEFS
+            .iter()
+            .find(|def| def.name == hook_name)
+            .is_none_or(|def| def.default_enabled)
+    }
+
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: None,
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {
@@ -2126,15 +2176,19 @@ impl CliToolAdapter for CodexAdapter {
                 self.render_cc_pane_tool_matcher(matcher).as_deref(),
                 5,
             )),
+            CcPaneEvent::PromptBefore => Some(NativeHookBinding::new("UserPromptSubmit", None, 5)),
+            CcPaneEvent::TurnEnd => Some(NativeHookBinding::new("Stop", None, 5)),
             _ => None,
         }
     }
 
     fn unsupported_cc_pane_event_reason(&self, event: &CcPaneEvent) -> Option<&'static str> {
         match event {
-            CcPaneEvent::SessionInit | CcPaneEvent::SessionResume | CcPaneEvent::ToolAfter(_) => {
-                None
-            }
+            CcPaneEvent::SessionInit
+            | CcPaneEvent::SessionResume
+            | CcPaneEvent::ToolAfter(_)
+            | CcPaneEvent::PromptBefore
+            | CcPaneEvent::TurnEnd => None,
             _ => Some(CC_PANE_EVENT_UNSUPPORTED),
         }
     }
@@ -2594,6 +2648,38 @@ mod tests {
         assert!(config.contains("hooks = true"));
         assert!(hooks.contains("/mnt/c/Users/wuxiran"));
         assert!(hooks.contains("session-init"));
+    }
+
+    /// 默认不写提交 / 结束两个 hook（写了会触发 Codex 的信任界面）；打开才写，关掉就删。
+    #[test]
+    fn turn_hooks_are_opt_in() {
+        let dir = tempdir().unwrap();
+        let adapter = CodexAdapter::new();
+        let binary = PathBuf::from("/opt/cc-panes-cli-hook");
+        let sync = |desired: HashMap<String, bool>| {
+            adapter
+                .sync_project_hooks_for_wsl_launch(dir.path(), &binary, &desired)
+                .unwrap();
+            CodexAdapter::read_hooks_json(dir.path()).unwrap()["hooks"].clone()
+        };
+        let hooks = sync(HashMap::new());
+        assert!(hooks["SessionStart"].is_array());
+        assert!(hooks["UserPromptSubmit"].is_null() && hooks["Stop"].is_null());
+
+        let hooks = sync(HashMap::from([
+            ("prompt-submit".to_string(), true),
+            ("turn-end".to_string(), true),
+        ]));
+        assert!(hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("prompt-before"));
+        assert!(hooks["Stop"][0]["matcher"].is_null());
+
+        let hooks = sync(HashMap::from([("turn-end".to_string(), false)]));
+        assert!(hooks["Stop"].is_null());
+        assert!(!adapter.project_hook_default_enabled("turn-end"));
+        assert!(adapter.project_hook_default_enabled("session-inject"));
     }
 
     #[test]
@@ -3528,7 +3614,7 @@ bearer_token_env_var = "USER_TOKEN"
     // ============ cc-pane 抽象事件映射测试 ============
 
     #[test]
-    fn map_cc_pane_event_only_supports_session_and_tool_after() {
+    fn map_cc_pane_event_covers_only_verified_events() {
         let a = CodexAdapter::new();
         // 支持的事件
         assert!(a.map_cc_pane_event(&CcPaneEvent::SessionInit).is_some());
@@ -3536,14 +3622,14 @@ bearer_token_env_var = "USER_TOKEN"
         assert!(a
             .map_cc_pane_event(&CcPaneEvent::ToolAfter(ToolMatcher::any()))
             .is_some());
+        assert!(a.map_cc_pane_event(&CcPaneEvent::PromptBefore).is_some());
+        assert!(a.map_cc_pane_event(&CcPaneEvent::TurnEnd).is_some());
 
         // 不支持的事件应返回 None
         assert!(a.map_cc_pane_event(&CcPaneEvent::SessionEnd).is_none());
-        assert!(a.map_cc_pane_event(&CcPaneEvent::PromptBefore).is_none());
         assert!(a
             .map_cc_pane_event(&CcPaneEvent::ToolBefore(ToolMatcher::any()))
             .is_none());
-        assert!(a.map_cc_pane_event(&CcPaneEvent::TurnEnd).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::BeforeCompact).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::WaitingInput).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::Error).is_none());
@@ -3557,7 +3643,7 @@ bearer_token_env_var = "USER_TOKEN"
             .unsupported_cc_pane_event_reason(&CcPaneEvent::SessionInit)
             .is_none());
         // 不支持的事件 reason 应非空
-        let reason = a.unsupported_cc_pane_event_reason(&CcPaneEvent::TurnEnd);
+        let reason = a.unsupported_cc_pane_event_reason(&CcPaneEvent::SessionEnd);
         assert!(reason.is_some() && !reason.unwrap().is_empty());
     }
 

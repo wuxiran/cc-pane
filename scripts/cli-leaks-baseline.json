@@ -1,7 +1,5 @@
 {
   "cc-panes-cli-hook/src/common/env.rs": 2,
-  "cc-panes-cli-hook/src/events/dispatch.rs": 1,
-  "cc-panes-cli-hook/src/permission_request.rs": 1,
   "cc-panes-core/src/models/external_skill.rs": 2,
   "cc-panes-core/src/models/provider.rs": 5,
   "cc-panes-core/src/models/session_index.rs": 3,
@@ -33,7 +31,6 @@
   "cc-panes-core/src/services/terminal_service.rs": 61,
   "cc-panes-core/src/services/terminal_service/agent_chat_launch.rs": 4,
   "cc-panes-core/src/services/terminal_service/hooks_sync.rs": 1,
-  "cc-panes-core/src/services/terminal_service/osc_state_detect.rs": 1,
   "cc-panes-core/src/services/terminal_service/windows_codex.rs": 1,
   "cc-panes-core/src/services/terminal_service/wsl_codex.rs": 46,
   "cc-panes-core/src/services/usage_stats_service.rs": 40,

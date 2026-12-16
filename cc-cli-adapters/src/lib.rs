@@ -27,7 +27,7 @@ mod fx;
 mod gemini;
 mod grok;
 mod hook_turn;
-pub use hook_turn::HookTurnInfo;
+pub use hook_turn::HookInfo;
 pub mod injection_profile;
 mod jcode;
 mod kimi;
@@ -1103,11 +1103,26 @@ pub trait CliToolAdapter: Send + Sync {
         None
     }
 
-    /// 从该 CLI 的 hook 载荷里读出 prompt / 转录路径 / 最后回复（字段名各家不同）。
+    /// hook 在 stdout 返回 `{"terminalSequence": …}` 时，该 CLI 是否会把它写进终端。
+    fn hook_stdout_writes_terminal(&self) -> bool {
+        false
+    }
+
+    /// 把该 CLI 的 hook 载荷归一成标准字段：prompt、回复、转录路径、工具、错误类型（字段名各家不同）。
     ///
     /// 默认全空：没有核实过字段名的 CLI 不猜，调用方按「拿不到」处理。
-    fn hook_turn_info(&self, _payload: &serde_json::Value) -> HookTurnInfo {
-        HookTurnInfo::default()
+    fn decode_hook(&self, _payload: &serde_json::Value) -> HookInfo {
+        HookInfo::default()
+    }
+
+    /// 该 CLI 自己往终端写的状态协议（OSC 7501）；不会写的返回 `None`。
+    fn terminal_state(&self) -> Option<TerminalStateProtocol> {
+        None
+    }
+
+    /// 用户没设置过时，这个项目级 hook 是否默认开启。
+    fn project_hook_default_enabled(&self, _hook_name: &str) -> bool {
+        true
     }
 
     /// 当某个 cc-pane 事件不被支持时，给出原因（前端展示）。
@@ -1257,6 +1272,15 @@ impl std::fmt::Display for PermissionRequestValidationError {
 }
 
 impl std::error::Error for PermissionRequestValidationError {}
+
+/// CLI 经 `OSC 7501;state=…[:app=<app>]` 自报会话状态（开始 / 完成 / 等待 / 空闲）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalStateProtocol {
+    /// `app=` 字段的值
+    pub app: &'static str,
+    /// 它自己的 PTY 里，不带 `app` 的序列是否也算它的
+    pub accepts_untagged: bool,
+}
 
 /// 项目级 hook 定义
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2531,6 +2555,11 @@ impl CliToolRegistry {
     /// 按 id 查找适配器
     pub fn get(&self, id: &str) -> Option<&Arc<dyn CliToolAdapter>> {
         self.adapters.get(id)
+    }
+
+    /// 按注册顺序遍历适配器
+    pub fn adapters(&self) -> impl Iterator<Item = &Arc<dyn CliToolAdapter>> {
+        self.order.iter().filter_map(|id| self.adapters.get(id))
     }
 
     /// 列出所有工具的元信息（保持注册顺序）
