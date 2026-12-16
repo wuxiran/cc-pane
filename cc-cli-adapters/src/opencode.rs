@@ -794,6 +794,33 @@ impl Default for OpenCodeAdapter {
     }
 }
 
+/// `mcp.<name>`（1.x）与 `mcp.servers.<name>`（2.0，opencode.ai/docs/mcp-servers）两种形态都收。
+/// 条目必须带 `type`：没有的是只写 `enabled` / `disabled` 的局部覆盖，不是一个 server。
+fn parse_opencode_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    let root = crate::discovery::parse_json(content)?;
+    let is_server = |entry: &serde_json::Value| {
+        matches!(
+            entry.get("type").and_then(|kind| kind.as_str()),
+            Some("local" | "remote")
+        )
+    };
+    let Some(mcp) = root.get("mcp").and_then(|value| value.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let nested = mcp
+        .get("servers")
+        .filter(|entry| !is_server(entry))
+        .and_then(|value| value.as_object());
+    Ok(mcp
+        .iter()
+        .chain(nested.into_iter().flatten())
+        .filter(|(_, entry)| is_server(entry))
+        .map(|(name, entry)| {
+            crate::discovery::parse_entry(name, entry, &crate::discovery::CLAUDE_SHAPE)
+        })
+        .collect())
+}
+
 impl CliToolAdapter for OpenCodeAdapter {
     fn info(&self) -> &CliToolInfo {
         &self.info
@@ -801,6 +828,24 @@ impl CliToolAdapter for OpenCodeAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$XDG_CONFIG_HOME/opencode/skills`（默认 `~/.config/opencode/skills`；1.17.11
+    /// `opencode debug skill` 实测）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::xdg_config_dir("opencode").map(|dir| dir.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".claude/skills", ".opencode/skills"]
+    }
+
+    /// 与 MCP 隔离用的是同一份用户级文件清单（[`crate::opencode_isolation`]）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        Some(crate::discovery::UserMcpConfig::new(
+            crate::opencode_isolation::user_config_files(),
+            parse_opencode_user_mcp,
+        ))
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。

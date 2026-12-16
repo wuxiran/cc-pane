@@ -518,6 +518,13 @@ impl PiFamilyAdapter {
         })
     }
 
+    /// 用户自己的 agent 目录：`$PI_CODING_AGENT_DIR`（原生启动不改它），否则 `~/<.pi|.omp>/agent`。
+    pub(crate) fn user_agent_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_dir(PI_CODING_AGENT_DIR_ENV).or_else(|| {
+            dirs::home_dir().map(|home| home.join(self.config.agent_home_dir).join("agent"))
+        })
+    }
+
     pub(crate) fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         let config = &self.config;
         let uses_pi_options = config.supports_transport_option
@@ -865,6 +872,20 @@ impl CliToolAdapter for PiAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         self.family.capabilities()
+    }
+
+    /// `$PI_CODING_AGENT_DIR/skills`（默认 `~/.pi/agent/skills`）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        self.family.user_agent_dir().map(|dir| dir.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".pi/skills"]
+    }
+
+    /// Pi 没有 MCP 客户端（见模块头），自然没有用户级 MCP 配置可读。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        None
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。

@@ -31,6 +31,7 @@ use crate::{
     CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// effort 档位透传的 env（anthropic 通道与 openai 通道各一个，jcode 按
@@ -102,6 +103,20 @@ impl Default for JcodeAdapter {
     }
 }
 
+/// 顶层键 `servers`，`mcpServers` 是它的别名（crates/jcode-base/src/mcp/protocol.rs）。
+fn parse_jcode_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &["mcpServers", "servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for JcodeAdapter {
     fn info(&self) -> &CliToolInfo {
         &self.info
@@ -109,6 +124,23 @@ impl CliToolAdapter for JcodeAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$JCODE_HOME/skills`（默认 `~/.jcode/skills`；jcode crates/jcode-storage `jcode_dir`）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_or_home("JCODE_HOME", ".jcode").map(|home| home.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".claude/skills", ".jcode/skills"]
+    }
+
+    /// `$JCODE_HOME/mcp.json`（1jehuang/jcode docs/MCP_REMOTE.md；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            crate::discovery::env_or_home("JCODE_HOME", ".jcode").map(|home| home.join("mcp.json")),
+            parse_jcode_user_mcp,
+        )
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。

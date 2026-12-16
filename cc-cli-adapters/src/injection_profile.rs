@@ -85,6 +85,14 @@ pub enum NativeSkillSource {
     Plugin,
 }
 
+impl NativeSkillSource {
+    /// 技能来源 id（`claude` / `codex` / `plugin`，即序列化后的名字）对应哪个启动档开关；
+    /// 其余来源没有开关，返回 None。
+    pub fn from_source_id(id: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
+    }
+}
+
 /// 某个运行时下的可用程度，相对本机描述而言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

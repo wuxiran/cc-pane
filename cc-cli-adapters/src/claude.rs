@@ -1003,6 +1003,27 @@ impl CliToolAdapter for ClaudeAdapter {
         &self.caps
     }
 
+    /// `$CLAUDE_CONFIG_DIR/skills`（默认 `~/.claude/skills`，code.claude.com/docs/en/env-vars、skills）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_or_home("CLAUDE_CONFIG_DIR", ".claude")
+            .map(|home| home.join("skills"))
+    }
+
+    /// 不读 `.agents/skills`（docs/110 §3）。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".claude/skills"]
+    }
+
+    /// `.claude.json` 顶层 `mcpServers`（用户级）。设了 `CLAUDE_CONFIG_DIR` 时文件在那个目录里
+    /// （2.1.x 实测 `claude mcp list`），否则是 `~/.claude.json`，不在 `~/.claude/` 下。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        let path = Self::global_claude_config_path_for(
+            crate::discovery::env_dir("CLAUDE_CONFIG_DIR"),
+            dirs::home_dir(),
+        );
+        crate::discovery::UserMcpConfig::at(path, crate::discovery::parse_claude_shape)
+    }
+
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
     /// - MCP：每会话 `--mcp-config`；隔离时加 `--strict-mcp-config`，且只合并启动档允许的
     ///   `~/.claude.json` server（docs/110 批 3）。

@@ -22,7 +22,7 @@ use crate::{
     SkillDeliveryMode,
 };
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct OmpAdapter {
     family: PiFamilyAdapter,
@@ -67,6 +67,19 @@ fn omp_capabilities() -> CliToolCapabilities {
     }
 }
 
+impl OmpAdapter {
+    /// 比 Pi 多认一个 `PI_CONFIG_DIR`：替换 `~/.omp` 的目录名，优先级低于 `PI_CODING_AGENT_DIR`
+    /// （can1357/oh-my-pi docs/environment-variables.md）。
+    fn user_agent_dir(&self) -> Option<PathBuf> {
+        match crate::discovery::env_dir("PI_CONFIG_DIR") {
+            Some(name) if std::env::var_os("PI_CODING_AGENT_DIR").is_none_or(|v| v.is_empty()) => {
+                dirs::home_dir().map(|home| home.join(name).join("agent"))
+            }
+            _ => self.family.user_agent_dir(),
+        }
+    }
+}
+
 impl CliToolAdapter for OmpAdapter {
     fn info(&self) -> &CliToolInfo {
         self.family.info()
@@ -74,6 +87,25 @@ impl CliToolAdapter for OmpAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         self.family.capabilities()
+    }
+
+    /// `<agent 目录>/skills`（默认 `~/.omp/agent/skills`）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        self.user_agent_dir().map(|dir| dir.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".claude/skills", ".omp/skills"]
+    }
+
+    /// 默认 profile 的 `<agent 目录>/mcp.json`，兼容的 `.mcp.json` 优先级更低
+    /// （can1357/oh-my-pi docs/mcp-config.md；具名 profile 不读；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        let dir = self.user_agent_dir()?;
+        Some(crate::discovery::UserMcpConfig::new(
+            vec![dir.join(".mcp.json"), dir.join("mcp.json")],
+            crate::discovery::parse_claude_shape,
+        ))
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。

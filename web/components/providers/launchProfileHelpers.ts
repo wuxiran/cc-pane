@@ -33,6 +33,7 @@ export const BUILTIN_SKILLS = [
   "ccpanes-admin",
 ];
 
+/** 启动档里有开关的来源；其余来源只在资源库里列出 */
 export type ExternalSkillSourceKind = "claude" | "codex" | "plugin";
 
 export const EXTERNAL_SKILL_GROUPS: Array<{
@@ -180,16 +181,17 @@ export function selectedUserSkillCount(policy: LaunchProfileDraft["skillPolicy"]
   return skills.filter((skill) => isUserSkillSelected(policy, skill.id)).length;
 }
 
-export function externalSkillSourceKind(skill: DiscoveredExternalSkill): ExternalSkillSourceKind {
-  return skill.source.kind;
+/** 该技能归哪个启动档开关管；没有开关的来源（pi、omp 等）返回 null。 */
+export function externalSkillSourceKind(skill: DiscoveredExternalSkill): ExternalSkillSourceKind | null {
+  return EXTERNAL_SKILL_GROUPS.find((group) => group.kind === skill.source.kind)?.kind ?? null;
 }
 
 export function isExternalSourceIncluded(
   policy: LaunchProfileDraft["skillPolicy"],
-  kind: ExternalSkillSourceKind,
+  kind: ExternalSkillSourceKind | null,
 ): boolean {
   const group = EXTERNAL_SKILL_GROUPS.find((item) => item.kind === kind);
-  return group ? policy[group.policyKey] ?? true : true;
+  return group ? policy[group.policyKey] ?? true : false;
 }
 
 export function isExternalSkillSelected(policy: LaunchProfileDraft["skillPolicy"], skill: DiscoveredExternalSkill): boolean {

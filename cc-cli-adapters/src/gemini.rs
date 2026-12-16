@@ -4,6 +4,7 @@ use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 pub struct GeminiAdapter {
@@ -76,6 +77,27 @@ impl Default for GeminiAdapter {
     }
 }
 
+/// Gemini CLI 的用户目录。
+fn gemini_user_dir() -> Option<PathBuf> {
+    crate::discovery::env_dir("GEMINI_CLI_HOME")
+        .or_else(dirs::home_dir)
+        .map(|home| home.join(".gemini"))
+}
+
+/// `httpUrl` = Streamable HTTP，`url` 没写类型时 = SSE；两个都有时 `httpUrl` 优先。
+fn parse_gemini_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &["mcpServers"],
+            url_keys: &[("httpUrl", "http"), ("url", "sse")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for GeminiAdapter {
     fn info(&self) -> &CliToolInfo {
         &self.info
@@ -83,6 +105,24 @@ impl CliToolAdapter for GeminiAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `~/.gemini/skills`；`GEMINI_CLI_HOME` 换的是 `.gemini` 的**父目录**
+    /// （gemini-cli docs/reference/configuration.md，0.72.0 `gemini skills list` 实测）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        gemini_user_dir().map(|dir| dir.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".gemini/skills"]
+    }
+
+    /// `.gemini/settings.json` 的 `mcpServers`（0.72.0 `gemini mcp list` 实测）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            gemini_user_dir().map(|dir| dir.join("settings.json")),
+            parse_gemini_user_mcp,
+        )
     }
 
     /// docs/110：
