@@ -26,11 +26,16 @@
 //!   jcode 会话落盘在 `~/.jcode/sessions/`（含 sessions-index.json），
 //!   cc-pane 尚无对应 session index parser，没有 resume id 来源。
 
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
-    effort_from_options, extra_args_from_options, push_model_arg, CliAdapterContext,
-    CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
+    effort_from_options, extra_args_from_options, CliAdapterContext, CliCommandResult,
+    CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
+use std::collections::BTreeMap;
 use tracing::{info, warn};
 
 /// effort 档位透传的 env（anthropic 通道与 openai 通道各一个，jcode 按
@@ -152,6 +157,44 @@ impl CliToolAdapter for JcodeAdapter {
         dirs::home_dir().map(|home| home.join(".jcode").join("skills"))
     }
 
+    /// initial_prompt / append_system_prompt / yolo 不消费：jcode TUI 没有对应的启动面
+    /// （见模块头），上报为已丢弃好过启动即崩。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = vec!["--no-update".to_string()];
+        let mut unsupported = vec![
+            LaunchOption::Prompt,
+            LaunchOption::SystemPrompt,
+            LaunchOption::Yolo,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+        ];
+        if Self::pins_anthropic_api(input.provider) {
+            if input.runtime == LaunchRuntime::Ssh {
+                // SSH 启动面未开放（injection_profile），只裸启动
+                unsupported.push(LaunchOption::ProviderSelection);
+            } else {
+                push_flag(&mut args, "--provider", "anthropic-api");
+            }
+        }
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            push_flag(&mut args, "--resume", resume_id);
+        }
+        push_model(&mut args, input);
+        args.extend(extra_args_from_options(input.adapter_options));
+
+        // effort → jcode 推理档位 env（六档取值与 jcode 档位一一同名）
+        let mut env = BTreeMap::new();
+        if let Some(effort) = effort_from_options(input.adapter_options) {
+            env.insert(JCODE_ANTHROPIC_EFFORT_ENV.to_string(), effort.clone());
+            env.insert(JCODE_OPENAI_EFFORT_ENV.to_string(), effort);
+        }
+        Ok(LaunchArgs {
+            args,
+            env,
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // MCP 注入（docs/104 → docs/110 批 2）：jcode 启动后实时读取 <项目>/.jcode/mcp.json。
         // ccpanes 内置走 ctl mcp-proxy 的 stdio 包装（任何版本都认 stdio），参数里不带 launchId /
@@ -171,38 +214,11 @@ impl CliToolAdapter for JcodeAdapter {
         let mcp =
             crate::project_mcp::sync_for_launch(ctx, &crate::project_mcp_dialects::JCODE, &ccpanes);
 
-        let mut args = vec!["--no-update".to_string()];
-
-        if Self::pins_anthropic_api(ctx.provider.as_ref()) {
-            args.push("--provider".to_string());
-            args.push("anthropic-api".to_string());
-        }
-
-        if let Some(resume_id) = ctx
-            .resume_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            args.push("--resume".to_string());
-            args.push(resume_id.to_string());
-        }
-
-        push_model_arg(&mut args, ctx);
-
-        // effort → jcode 推理档位 env（六档取值与 jcode 档位一一同名）
+        let launch = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?;
         let mut env_inject = mcp.env;
-        if let Some(effort) = effort_from_options(&ctx.adapter_options) {
-            env_inject.insert(JCODE_ANTHROPIC_EFFORT_ENV.to_string(), effort.clone());
-            env_inject.insert(JCODE_OPENAI_EFFORT_ENV.to_string(), effort);
-        }
+        env_inject.extend(launch.env);
 
-        args.extend(extra_args_from_options(&ctx.adapter_options));
-
-        // initial_prompt / append_system_prompt / yolo_mode 有意不消费：
-        // jcode TUI 没有对应的启动面（见模块头），静默丢弃好过启动即崩。
-
-        let (command, args) = ctx.resolve_launch("jcode", args)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
 
         info!(
             session_id = %ctx.session_id,

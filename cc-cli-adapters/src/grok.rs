@@ -35,12 +35,16 @@
 //!   `--reasoning-effort`、`--max-turns` 在 1.0.92 顶层 `--help` 里都还在；MCP 仍读项目
 //!   `.grok/config.toml`（`grok inspect` 实测列出 `${VAR}` 形式的条目）。
 
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     CcPaneEvent, CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities,
     CliToolInfo, NativeHookBinding, ToolKind, ToolMatcher,
 };
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -476,9 +480,6 @@ impl GrokAdapter {
     ) -> Result<CliCommandResult> {
         // Wallpaper transparency is handled by the terminal renderer; keep
         // Grok's native full TUI behavior.
-        let mut args = Vec::new();
-
-        crate::push_model_arg(&mut args, ctx);
 
         // MCP：项目级 `.grok/config.toml`（见模块头）。隔离请求只能声明：per-launch disable
         // 做不到，写进项目文件的 enabled=false 会影响同项目的其他会话（由写入器统一 warn）。
@@ -489,78 +490,25 @@ impl GrokAdapter {
             &crate::project_mcp::ccpanes_http(ctx),
         );
 
-        // Resume 优先；新会话由 CC-Panes 预发确定性 id（同 Claude 模式）
-        if let Some(ref rid) = ctx.resume_id {
-            args.push("--resume".to_string());
-            args.push(rid.clone());
-        } else if let Some(ref issued) = ctx.issued_session_id {
-            args.push("--session-id".to_string());
-            args.push(issued.clone());
-        }
-
-        if ctx.yolo_mode {
-            args.push("--always-approve".to_string());
-        }
-
-        // `--rules`：追加到 system prompt（Grok 的 --append-system-prompt 等价物）
-        if let Some(prompt) = ctx
-            .append_system_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|prompt| !prompt.is_empty())
-        {
-            args.push("--rules".to_string());
-            args.push(prompt.to_string());
-        }
-
+        let mut input = LaunchArgsInput::local(ctx);
         // 技能挂载（docs/110 批 1）：按版本分流（见模块头）。旧版顶层 `--plugin-dir <PATH>`
         // 可重复、挂载根直接传；1.0.x 顶层没有这个参数（传了 clap 直接拒绝启动），改链接进项目。
         match skill_channel {
             GrokSkillChannel::PluginDirFlag => {
-                for plugin_dir in &ctx.skill_mount_paths {
-                    if Path::new(plugin_dir).is_dir() {
-                        args.push("--plugin-dir".to_string());
-                        args.push(plugin_dir.clone());
-                    }
-                }
+                input.skill_mounts = ctx
+                    .skill_mount_paths
+                    .iter()
+                    .filter(|dir| Path::new(dir).is_dir())
+                    .cloned()
+                    .collect();
             }
             GrokSkillChannel::ProjectSkillLinks => Self::link_project_skills(ctx),
         }
 
-        // effort → `--reasoning-effort <v>`（实机 --help 确认该 flag 存在，别名 --effort）。
-        // 与 codex 不同：Grok 未在 --help 里声明取值枚举，实测传非法值也不被 clap 拒绝
-        // （先撞的是未登录错误），故按自由字符串透传 CC-Panes 的档位名，不做映射收窄。
-        if let Some(effort) = crate::effort_from_options(&ctx.adapter_options) {
-            args.push("--reasoning-effort".to_string());
-            args.push(effort);
-        }
-
-        // maxTurns → `--max-turns <N>`（实机 --help 确认）
-        if let Some(max_turns) = crate::max_turns_from_options(&ctx.adapter_options) {
-            args.push("--max-turns".to_string());
-            args.push(max_turns.to_string());
-        }
-
-        // verbose 无对应 flag（Grok 只有 --debug / --debug-file，语义是写调试日志而非
-        // 终端详细输出），故不映射；能力位 supports_verbose_flag=false 让前端置灰。
-
-        // extraArgs 追加在位置参数 prompt 之前（逃生阀：用户可自行补任何 flag）
-        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
-
-        // [PROMPT] 位置参数（必须在所有 --option 之后）
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("grok", args)?;
-
-        // Grok 的托管会话默认使用 fullscreen；滚轮是否可用由终端的
-        // alternate-buffer / mouse-report / viewport 链路独立决定。
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
         let mut env_inject = mcp.env;
-        let screen_mode = screen_mode_from_options(&ctx.adapter_options);
-        if screen_mode != "inherit" {
-            env_inject.insert(GROK_SCREEN_MODE_ENV.to_string(), screen_mode);
-        }
+        env_inject.extend(launch.env);
 
         info!(
             session_id = %ctx.session_id,
@@ -682,6 +630,64 @@ impl CliToolAdapter for GrokAdapter {
         } else {
             Ok(Vec::new())
         }
+    }
+
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let options = input.adapter_options;
+        let mut args = Vec::new();
+        push_model(&mut args, input);
+
+        // Resume 优先；新会话由 CC-Panes 预发确定性 id（同 Claude 模式）
+        if let Some(resume_id) = input.resume_id {
+            push_flag(&mut args, "--resume", resume_id);
+        } else if let Some(issued) = input.issued_session_id {
+            push_flag(&mut args, "--session-id", issued);
+        }
+        if input.yolo_mode {
+            args.push("--always-approve".to_string());
+        }
+        // `--rules`：追加到 system prompt（Grok 的 --append-system-prompt 等价物）
+        if let Some(prompt) = input.append_system_prompt.and_then(nonblank) {
+            push_flag(&mut args, "--rules", prompt);
+        }
+        for plugin_dir in &input.skill_mounts {
+            push_flag(&mut args, "--plugin-dir", plugin_dir);
+        }
+        // effort → `--reasoning-effort <v>`（实机 --help 确认该 flag 存在，别名 --effort）。
+        // 与 codex 不同：Grok 未在 --help 里声明取值枚举，实测传非法值也不被 clap 拒绝
+        // （先撞的是未登录错误），故按自由字符串透传 CC-Panes 的档位名，不做映射收窄。
+        if let Some(effort) = crate::effort_from_options(options) {
+            push_flag(&mut args, "--reasoning-effort", effort);
+        }
+        // maxTurns → `--max-turns <N>`（实机 --help 确认）
+        if let Some(max_turns) = crate::max_turns_from_options(options) {
+            push_flag(&mut args, "--max-turns", max_turns.to_string());
+        }
+        // extraArgs 追加在位置参数 prompt 之前（逃生阀：用户可自行补任何 flag）
+        args.extend(crate::extra_args_from_options(options));
+        // [PROMPT] 位置参数（必须在所有 --option 之后）
+        args.extend(input.initial_prompt.map(str::to_string));
+
+        // verbose 无对应 flag（Grok 只有 --debug / --debug-file，语义是写调试日志而非
+        // 终端详细输出）；能力位 supports_verbose_flag=false 让前端置灰。
+        let mut unsupported = vec![LaunchOption::Verbose];
+        // Grok 的托管会话默认使用 fullscreen；滚轮是否可用由终端的
+        // alternate-buffer / mouse-report / viewport 链路独立决定。
+        let mut env = BTreeMap::new();
+        if input.runtime == LaunchRuntime::Local {
+            let screen_mode = screen_mode_from_options(options);
+            if screen_mode != "inherit" {
+                env.insert(GROK_SCREEN_MODE_ENV.to_string(), screen_mode);
+            }
+        } else {
+            // WSL / SSH 一直没有下发屏幕模式，沿用对端 Grok 自己的设置
+            unsupported.push(LaunchOption::ScreenMode);
+        }
+        Ok(LaunchArgs {
+            args,
+            env,
+            dropped: input.dropped(&unsupported),
+        })
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {

@@ -21,8 +21,9 @@ use crate::services::{
 use crate::utils::error::{AppError, AppResult};
 use crate::utils::{orchestrator_manifest, validate_launch_cwd, AppPaths, LaunchRuntime};
 use anyhow::{anyhow, Result};
+use cc_cli_adapters::launch_args::{self, LaunchArgsInput, LaunchOption};
 use cc_cli_adapters::{
-    CliAdapterContext, CliProvider, CliToolRegistry, PiAdapterOptions, PiTransport,
+    CliAdapterContext, CliProvider, CliToolAdapter, CliToolRegistry, PiAdapterOptions, PiTransport,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -67,6 +68,24 @@ use super::terminal_output_flow::{
     OutputFlowDiagnostics, OutputFlowGate, ParkOutcome, FAILSAFE_TIMEOUTS_BEFORE_DESYNC,
     PRODUCER_PAUSE_FAILSAFE,
 };
+
+/// SSH 启动链没有接上的选项：参数本身多半能传，但续接 id、模型、提示词这些此前一直不经 SSH
+/// 下发。请求了就记日志，不静默忽略（docs/124 约定 2）。
+const SSH_UNFORWARDED_OPTIONS: &[LaunchOption] = &[
+    LaunchOption::Resume,
+    LaunchOption::Fork,
+    LaunchOption::Prompt,
+    LaunchOption::SystemPrompt,
+    LaunchOption::Model,
+    LaunchOption::Effort,
+    LaunchOption::Verbose,
+    LaunchOption::MaxTurns,
+    LaunchOption::ExtraArgs,
+    LaunchOption::ScreenMode,
+    LaunchOption::ReadOnly,
+    LaunchOption::Headless,
+    LaunchOption::NativeSettings,
+];
 
 /// 供会话历史在恢复 Codex 前复用现有 rollout 预检，不改变捕获链行为。
 pub fn codex_rollout_exists(session_id: &str, distro: Option<&str>) -> Option<bool> {
@@ -3707,7 +3726,7 @@ impl TerminalService {
         let mut resolved_wsl_distro: Option<String> = None;
         let (cwd, command, args, env_remove, ssh_remote_command) = if let Some(ssh_info) = ssh {
             // 新连接走应用内 SSH2 channel；旧配置缺少认证元数据时保留系统 ssh 回退。
-            // 跳过 MCP 注入、Orchestrator 信息注入、--add-dir、--resume、--append-system-prompt
+            // 跳过 MCP 注入、Orchestrator 信息注入；续接、初始 prompt 等也没有接到 SSH（下面逐个上报）
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
             let mut remote_launch = ssh_info.clone();
             if let Some(cwd) = launch_cwd {
@@ -3728,16 +3747,47 @@ impl TerminalService {
                     "Managed providers over SSH need the built-in SSH connection; this machine falls back to the system ssh, which would expose credentials in process arguments. Re-save the SSH machine with its authentication method to enable the built-in connection.",
                 )));
             }
-            let (remote_command, ssh_secret_env) = Self::build_ssh_remote_command_with_native(
+            let adapter = match cli_tool {
+                CliTool::None => None,
+                _ => Some(
+                    self.cli_registry
+                        .get(cli_tool.as_id())
+                        .ok_or_else(|| anyhow!("Unknown CLI tool: {}", cli_tool.as_id()))?
+                        .as_ref(),
+                ),
+            };
+            if adapter.is_some() {
+                let requested = LaunchArgsInput {
+                    resume_id,
+                    append_system_prompt: launch_append_system_prompt.as_deref(),
+                    initial_prompt,
+                    ..LaunchArgsInput::new(
+                        launch_args::LaunchRuntime::Ssh,
+                        &remote_launch.remote_path,
+                        &adapter_options,
+                    )
+                };
+                let dropped = requested.dropped(SSH_UNFORWARDED_OPTIONS);
+                if !dropped.is_empty() {
+                    warn!(
+                        session_id = %session_id,
+                        cli_tool = cli_tool.as_id(),
+                        ?dropped,
+                        "create_session: these launch options are not forwarded over SSH"
+                    );
+                }
+            }
+            let (remote_command, ssh_secret_env) = Self::build_ssh_remote_command(
+                &session_id,
                 &remote_launch,
-                cli_tool,
+                adapter,
                 &provider_vars,
                 provider.as_ref(),
                 effective_yolo_mode,
                 &env_vars,
                 embedded,
-                &cc_cli_adapters::native_codex_config_args(&adapter_options),
-            );
+                &adapter_options,
+            )?;
             let (cmd, cmd_args) = if embedded {
                 (
                     format!("ssh2://{}:{}", ssh_info.host, ssh_info.port),
@@ -3937,13 +3987,8 @@ impl TerminalService {
                         &wsl_workspace_injection,
                     )?
                 }
-                // 其余 CLI 走同一个 builder。**这里的三态（shell / codex 专线 /
-                // 其余）只是「启动方式」这一个轴**——per-CLI 的差异分布在另外两张
-                // 独立的表里，轴不同，不要合并：
-                //   - `wsl_codex.rs` 的可执行名表：CLI id → WSL 内命令名（含
-                //     cursor→cursor-agent 这类别名）
-                //   - `wsl_codex.rs` 的参数分支：按 argv 方言划分，各 CLI 各不相同
-                // 新增一个 CLI 通常要动的是那两张表，而不是这里。
+                // 其余 CLI 走同一个 builder：可执行名与参数都由适配器给出（docs/124 launch 组），
+                // 这里的三态（shell / codex 专线 / 其余）只区分 WSL 侧的前置脚本。
                 CliTool::Claude
                 | CliTool::Gemini
                 | CliTool::Opencode
@@ -6859,89 +6904,27 @@ impl TerminalService {
                 .unwrap_or(false)
     }
 
-    /// 远端 CLI 启动命令（含 YOLO 语义）。
+    /// 拼远端启动命令。`adapter` 为 None 时是纯 shell 会话。
     ///
-    /// SSH 下 Codex 的语义需特别注意：
-    /// - 非 YOLO：`codex --full-auto`（自动批准，但仍受沙箱约束）。
-    /// - YOLO：`codex --dangerously-bypass-approvals-and-sandbox`（绕过审批与沙箱，
-    ///   已蕴含 full-auto 行为，故有意不叠加 `--full-auto`）。
+    /// 参数来自适配器的 `launch_args`（docs/124 launch 组），可执行名是适配器声明的**裸名**——
+    /// 这里跑的是远端机器上的命令，本机解析出的路径与用户的 executable override 都不适用。
     ///
-    /// Claude：非 YOLO 不加标志；YOLO 加 `--dangerously-skip-permissions`。
-    ///
-    /// **这张表刻意不下沉到 `CliToolAdapter`**（0.12.5 评估后否决）：adapter 承载的是
-    /// **本地**启动知识——`resolve_launch` 会做本地可执行解析、用户 `executable_override`、
-    /// Windows `.cmd` shim 改写、本地绝对路径。而这里跑的是**远端机器上**的命令，
-    /// 两者同名不同物。放进 adapter 后极易有人顺手返回本地解析出来的绝对路径，
-    /// 而那条路径在远端根本不存在；返回裸 `&str` 也会绕开调用方的统一转义。
-    /// 新增 CLI 在这里加一行即可，成本本来就低。
-    fn ssh_remote_cli_command(cli_tool: CliTool, yolo_mode: bool) -> &'static str {
-        match cli_tool {
-            CliTool::None => "exec $SHELL -l",
-            CliTool::Claude if yolo_mode => "claude --dangerously-skip-permissions",
-            CliTool::Claude => "claude",
-            CliTool::Codex if yolo_mode => "codex --dangerously-bypass-approvals-and-sandbox",
-            CliTool::Codex => "codex --full-auto",
-            CliTool::Gemini => "gemini",
-            CliTool::Kimi => "kimi",
-            CliTool::Opencode => "opencode",
-            CliTool::Cursor => "cursor-agent",
-            CliTool::Grok if yolo_mode => "grok --always-approve",
-            CliTool::Grok => "grok",
-            // create_session rejects the Pi family over SSH before this fallback is used.
-            CliTool::Pi => "pi",
-            CliTool::Omp => "omp",
-            // v1 未在启动菜单放开 SSH（supportsSsh: false），此行为穷举兜底。
-            CliTool::Jcode => "jcode --no-update",
-            // agy 官方 README 明确支持 SSH 远端会话（打印授权 URL 完成登录）。
-            CliTool::Antigravity if yolo_mode => "agy --dangerously-skip-permissions",
-            CliTool::Antigravity => "agy",
-            // 终端 CLI 未在启动菜单放开 SSH（supportsSsh: false），裸启动兜底。
-            CliTool::Kiro => "kiro-cli",
-            CliTool::Fx => "fx",
-            CliTool::Muse => "muse",
-            // v1 未在启动菜单放开 SSH（injection profile ssh.launch = false），穷举兜底。
-            CliTool::Freehand => "freehand",
-        }
-    }
-
-    /// 拼远端启动命令。`secrets_out_of_band` 为真时（应用内 SSH2 通道），供应商环境变量
+    /// `secrets_out_of_band` 为真时（应用内 SSH2 通道），供应商环境变量
     /// **不进命令行**，作为第二个返回值交给 [`spawn_ssh_terminal`] 经独立通道写进远端 0600
     /// 临时文件——否则密钥会以明文出现在远端 shell 的 argv 里，同机其他用户 `ps` 可见。
     /// 系统 ssh 回退路径没有第二条通道，只能内联（托管供应商在该路径被拒，见 create_session）。
-    #[cfg(test)]
-    fn build_ssh_remote_command(
-        ssh: &SshConnectionInfo,
-        cli_tool: CliTool,
-        provider_env: &HashMap<String, String>,
-        provider: Option<&CliProvider>,
-        yolo_mode: bool,
-        session_env: &HashMap<String, String>,
-        secrets_out_of_band: bool,
-    ) -> (String, Vec<(String, String)>) {
-        Self::build_ssh_remote_command_with_native(
-            ssh,
-            cli_tool,
-            provider_env,
-            provider,
-            yolo_mode,
-            session_env,
-            secrets_out_of_band,
-            &[],
-        )
-    }
-
-    /// 同 [`Self::build_ssh_remote_command`]，额外带上分层原生配置的 Codex `-c` 参数。
     #[allow(clippy::too_many_arguments)]
-    fn build_ssh_remote_command_with_native(
+    fn build_ssh_remote_command(
+        session_id: &str,
         ssh: &SshConnectionInfo,
-        cli_tool: CliTool,
+        adapter: Option<&dyn CliToolAdapter>,
         provider_env: &HashMap<String, String>,
         provider: Option<&CliProvider>,
         yolo_mode: bool,
         session_env: &HashMap<String, String>,
         secrets_out_of_band: bool,
-        native_codex_args: &[String],
-    ) -> (String, Vec<(String, String)>) {
+        adapter_options: &HashMap<String, serde_json::Value>,
+    ) -> Result<(String, Vec<(String, String)>)> {
         let mut remote_parts: Vec<String> = Vec::new();
         // 并行度：只导出五个非路径键，且用 `${K:-v}` 形式——远端 profile 已设的值优先。
         remote_parts.extend(crate::utils::perf_env::remote_export_statements(
@@ -6949,19 +6932,36 @@ impl TerminalService {
             Self::shell_escape,
         ));
         let mut provider_env = provider_env.clone();
-        let mut codex_provider_args = Vec::new();
-        if cli_tool == CliTool::Codex {
-            cc_cli_adapters::CodexAdapter::push_provider_overrides(
-                &mut codex_provider_args,
-                &mut provider_env,
+        // exec：让 CLI 进程替换掉这层 shell，命令行只在启动瞬间存在，会话期间不留在进程表里
+        let mut remote_cli = "exec $SHELL -l".to_string();
+        if let Some(adapter) = adapter {
+            // 分层原生配置的 Codex `-c` 叶子是 SSH 唯一转发的启动选项，其余见 SSH_UNFORWARDED_OPTIONS
+            let forwarded = adapter_options
+                .iter()
+                .filter(|(key, _)| *key == cc_cli_adapters::NATIVE_CODEX_CONFIG_OPTION)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let input = LaunchArgsInput {
                 provider,
-            );
-            codex_provider_args.extend(native_codex_args.iter().cloned());
+                yolo_mode,
+                ..LaunchArgsInput::new(
+                    launch_args::LaunchRuntime::Ssh,
+                    &ssh.remote_path,
+                    &forwarded,
+                )
+            };
+            let launch = launch_args::build_launch_args(adapter, session_id, &input)?;
+            provider_env.extend(launch.env);
+            remote_cli = format!("exec {}", adapter.info().executable);
+            for arg in &launch.args {
+                remote_cli.push(' ');
+                remote_cli.push_str(&Self::shell_escape(arg));
+            }
         }
 
         // Provider 环境变量注入（白名单 key 格式 + value 转义）
         let mut secret_env = Vec::new();
-        if cli_tool != CliTool::None {
+        if adapter.is_some() {
             let mut keys: Vec<&String> = provider_env.keys().collect();
             keys.sort();
             for k in keys {
@@ -6981,19 +6981,8 @@ impl TerminalService {
             let escaped_path = Self::shell_escape(&ssh.remote_path);
             remote_parts.push(format!("cd {}", escaped_path));
         }
-        let base_cli = Self::ssh_remote_cli_command(cli_tool, yolo_mode);
-        // exec：让 CLI 进程替换掉这层 shell，命令行只在启动瞬间存在，会话期间不留在进程表里
-        let mut remote_cli = if base_cli.starts_with("exec ") {
-            base_cli.to_string()
-        } else {
-            format!("exec {base_cli}")
-        };
-        for arg in codex_provider_args {
-            remote_cli.push(' ');
-            remote_cli.push_str(&Self::shell_escape(&arg));
-        }
         remote_parts.push(remote_cli);
-        (remote_parts.join(" && "), secret_env)
+        Ok((remote_parts.join(" && "), secret_env))
     }
 
     /// 兼容旧 SSH 配置的系统 OpenSSH 回退命令。
@@ -8917,52 +8906,164 @@ mod tests {
             .is_none());
     }
 
+    /// 测试用：按 CLI 取内置适配器拼远端命令。
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_remote_command(
+        ssh: &SshConnectionInfo,
+        cli_tool: CliTool,
+        provider_env: &HashMap<String, String>,
+        provider: Option<&CliProvider>,
+        yolo_mode: bool,
+        session_env: &HashMap<String, String>,
+        secrets_out_of_band: bool,
+        adapter_options: &HashMap<String, serde_json::Value>,
+    ) -> (String, Vec<(String, String)>) {
+        let registry = CliToolRegistry::with_builtin_adapters();
+        TerminalService::build_ssh_remote_command(
+            "ssh-test",
+            ssh,
+            registry
+                .get(cli_tool.as_id())
+                .map(|adapter| adapter.as_ref()),
+            provider_env,
+            provider,
+            yolo_mode,
+            session_env,
+            secrets_out_of_band,
+            adapter_options,
+        )
+        .unwrap()
+    }
+
+    fn ssh_home_target() -> SshConnectionInfo {
+        SshConnectionInfo {
+            host: "example.com".to_string(),
+            port: 22,
+            user: Some("dev".to_string()),
+            remote_path: "~".to_string(),
+            identity_file: None,
+            machine_id: None,
+            auth_method: None,
+        }
+    }
+
+    /// 远端命令逐个 CLI 写明：(CLI, 普通, YOLO)。可执行名是裸名，不是工具 id。
     #[test]
-    fn ssh_remote_cli_command_applies_yolo_and_codex_semantics() {
-        // Claude：非 YOLO 不加标志；YOLO 加 skip-permissions。
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Claude, false),
-            "claude"
+    fn ssh_remote_command_applies_yolo_and_codex_semantics() {
+        let rows = [
+            (CliTool::None, "exec $SHELL -l", "exec $SHELL -l"),
+            (
+                CliTool::Claude,
+                "exec claude",
+                "exec claude '--dangerously-skip-permissions'",
+            ),
+            // 非 YOLO 用 --full-auto；YOLO 换成 bypass（已蕴含 full-auto，故有意不叠加）
+            (
+                CliTool::Codex,
+                "exec codex '--full-auto'",
+                "exec codex '--dangerously-bypass-approvals-and-sandbox'",
+            ),
+            (
+                CliTool::Gemini,
+                "exec gemini",
+                "exec gemini '--approval-mode=yolo'",
+            ),
+            (CliTool::Kimi, "exec kimi", "exec kimi '--yolo'"),
+            (
+                CliTool::Cursor,
+                "exec cursor-agent",
+                "exec cursor-agent '--force'",
+            ),
+            // YOLO 靠本机写的会话配置实现，SSH 送不过去：不带参数，由 launch_args 上报已丢弃
+            (CliTool::Opencode, "exec opencode", "exec opencode"),
+            (CliTool::Grok, "exec grok", "exec grok '--always-approve'"),
+            (
+                CliTool::Antigravity,
+                "exec agy",
+                "exec agy '--dangerously-skip-permissions'",
+            ),
+            (
+                CliTool::Jcode,
+                "exec jcode '--no-update'",
+                "exec jcode '--no-update'",
+            ),
+            (CliTool::Kiro, "exec kiro-cli", "exec kiro-cli"),
+            (CliTool::Fx, "exec fx", "exec fx"),
+            (CliTool::Muse, "exec muse", "exec muse"),
+            (CliTool::Freehand, "exec freehand", "exec freehand"),
+        ];
+        let none = HashMap::new();
+        for (cli_tool, plain, yolo) in rows {
+            for (yolo_mode, expected) in [(false, plain), (true, yolo)] {
+                let (command, _) = ssh_remote_command(
+                    &ssh_home_target(),
+                    cli_tool,
+                    &HashMap::new(),
+                    None,
+                    yolo_mode,
+                    &HashMap::new(),
+                    true,
+                    &none,
+                );
+                assert_eq!(command, expected, "{cli_tool:?} yolo={yolo_mode}");
+            }
+        }
+    }
+
+    /// 托管 Codex 经 SSH：密钥只在带外环境里，参数里只有变量名。
+    #[test]
+    fn ssh_managed_codex_keeps_the_key_out_of_the_command() {
+        let provider = CliProvider {
+            id: "relay".to_string(),
+            name: "Relay".to_string(),
+            provider_type: "open_ai".to_string(),
+            api_key: Some("sk-ssh-secret".to_string()),
+            base_url: Some("https://relay.example/v1".to_string()),
+            ..Default::default()
+        };
+        let (command, secrets) = ssh_remote_command(
+            &ssh_home_target(),
+            CliTool::Codex,
+            &HashMap::new(),
+            Some(&provider),
+            true,
+            &HashMap::new(),
+            true,
+            &HashMap::new(),
         );
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Claude, true),
-            "claude --dangerously-skip-permissions"
+        assert!(!command.contains("sk-ssh-secret"), "{command}");
+        assert!(command.contains("https://relay.example/v1"), "{command}");
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets[0].1, "sk-ssh-secret");
+        assert!(command.contains(&secrets[0].0), "{command}");
+    }
+
+    /// SSH 没接上的选项不进远端命令，但会出现在上报清单里。
+    #[test]
+    fn ssh_reports_options_it_does_not_forward() {
+        let options = HashMap::from([
+            ("effort".to_string(), serde_json::json!("high")),
+            ("extraArgs".to_string(), serde_json::json!(["--foo"])),
+        ]);
+        let (command, _) = ssh_remote_command(
+            &ssh_home_target(),
+            CliTool::Grok,
+            &HashMap::new(),
+            None,
+            false,
+            &HashMap::new(),
+            true,
+            &options,
         );
-        // Codex：非 YOLO 用 --full-auto；YOLO 换成 bypass（已蕴含 full-auto，故有意不叠加）。
+        assert_eq!(command, "exec grok");
+        let requested = LaunchArgsInput {
+            resume_id: Some("res-1"),
+            initial_prompt: Some("hello"),
+            ..LaunchArgsInput::new(launch_args::LaunchRuntime::Ssh, "~", &options)
+        };
         assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Codex, false),
-            "codex --full-auto"
-        );
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Codex, true),
-            "codex --dangerously-bypass-approvals-and-sandbox"
-        );
-        // None 走交互 shell；YOLO 对其他 CLI 不追加未知参数。
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::None, false),
-            "exec $SHELL -l"
-        );
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Gemini, true),
-            "gemini"
-        );
-        // Grok：非 YOLO 不加标志；YOLO 加 --always-approve。
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Grok, false),
-            "grok"
-        );
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Grok, true),
-            "grok --always-approve"
-        );
-        // Antigravity：可执行名是 agy（不是工具 id）；YOLO 加 --dangerously-skip-permissions。
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Antigravity, false),
-            "agy"
-        );
-        assert_eq!(
-            TerminalService::ssh_remote_cli_command(CliTool::Antigravity, true),
-            "agy --dangerously-skip-permissions"
+            requested.dropped(SSH_UNFORWARDED_OPTIONS),
+            ["resume", "prompt", "effort", "extraArgs"]
         );
     }
 
@@ -11597,8 +11698,11 @@ mod tests {
             machine_id: None,
             auth_method: None,
         };
-        let native = vec!["-c".to_string(), "service_tier=\"fast\"".to_string()];
-        let (command, _) = TerminalService::build_ssh_remote_command_with_native(
+        let native = HashMap::from([(
+            cc_cli_adapters::NATIVE_CODEX_CONFIG_OPTION.to_string(),
+            serde_json::json!(["service_tier=\"fast\""]),
+        )]);
+        let (command, _) = ssh_remote_command(
             &ssh,
             CliTool::Codex,
             &HashMap::new(),
@@ -11612,7 +11716,7 @@ mod tests {
             command.ends_with("'-c' 'service_tier=\"fast\"'"),
             "{command}"
         );
-        let (claude, _) = TerminalService::build_ssh_remote_command_with_native(
+        let (claude, _) = ssh_remote_command(
             &ssh,
             CliTool::Claude,
             &HashMap::new(),
@@ -11646,7 +11750,7 @@ mod tests {
         let mut session_env = HashMap::new();
         crate::utils::perf_env::apply_perf_env_with(&mut session_env, &plan, |_| false);
 
-        let (command, _) = TerminalService::build_ssh_remote_command(
+        let (command, _) = ssh_remote_command(
             &ssh,
             CliTool::Claude,
             &HashMap::new(),
@@ -11654,6 +11758,7 @@ mod tests {
             false,
             &session_env,
             true,
+            &HashMap::new(),
         );
 
         assert!(
@@ -11668,7 +11773,7 @@ mod tests {
         assert!(command.contains("cd '/srv/app'"), "{command}");
         assert!(command.ends_with("exec claude"), "{command}");
 
-        let (plain, _) = TerminalService::build_ssh_remote_command(
+        let (plain, _) = ssh_remote_command(
             &ssh,
             CliTool::Claude,
             &HashMap::new(),
@@ -11676,6 +11781,7 @@ mod tests {
             false,
             &HashMap::new(),
             true,
+            &HashMap::new(),
         );
         assert!(!plain.contains("CARGO_BUILD_JOBS"), "{plain}");
     }
@@ -11704,7 +11810,7 @@ mod tests {
             ),
         ]);
 
-        let (command, secrets) = TerminalService::build_ssh_remote_command(
+        let (command, secrets) = ssh_remote_command(
             &ssh,
             CliTool::Claude,
             &provider_env,
@@ -11712,6 +11818,7 @@ mod tests {
             false,
             &HashMap::new(),
             true,
+            &HashMap::new(),
         );
         assert!(!command.contains("sk-test-secret"), "{command}");
         assert!(!command.contains("ANTHROPIC_AUTH_TOKEN"), "{command}");
@@ -11731,7 +11838,7 @@ mod tests {
         );
 
         // 系统 ssh 回退没有第二条通道：只能内联（托管供应商在该路径已被 create_session 拒绝）
-        let (inline, none) = TerminalService::build_ssh_remote_command(
+        let (inline, none) = ssh_remote_command(
             &ssh,
             CliTool::Claude,
             &provider_env,
@@ -11739,12 +11846,13 @@ mod tests {
             false,
             &HashMap::new(),
             false,
+            &HashMap::new(),
         );
         assert!(none.is_empty());
         assert!(inline.contains("export ANTHROPIC_BASE_URL="), "{inline}");
 
         // 纯 shell 会话本身就是 exec，不能叠成 `exec exec`
-        let (shell, _) = TerminalService::build_ssh_remote_command(
+        let (shell, _) = ssh_remote_command(
             &ssh,
             CliTool::None,
             &HashMap::new(),
@@ -11752,6 +11860,7 @@ mod tests {
             false,
             &HashMap::new(),
             true,
+            &HashMap::new(),
         );
         assert!(shell.ends_with("exec $SHELL -l"), "{shell}");
         assert!(!shell.contains("exec exec"), "{shell}");

@@ -1,6 +1,9 @@
 //! OpenCode CLI 适配器
 
 use crate::atomic_file::{write_atomic, write_atomic_if_absent};
+use crate::launch_args::{
+    build_launch_args, push_flag, LaunchArgs, LaunchArgsInput, LaunchOption, LaunchRuntime,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
     ProjectHookDefinition, ProjectHookStatus,
@@ -71,13 +74,16 @@ impl OpenCodeAdapter {
         }
     }
 
-    fn qualified_model_id(ctx: &CliAdapterContext) -> Option<String> {
-        let model_id = ctx.model_id()?;
+    fn qualified_model_id(
+        provider: Option<&crate::CliProvider>,
+        model_id: Option<&str>,
+    ) -> Option<String> {
+        let model_id = model_id?;
         if model_id.contains('/') {
             return Some(model_id.to_string());
         }
 
-        let provider_key = match ctx.provider.as_ref()?.provider_type.as_str() {
+        let provider_key = match provider?.provider_type.as_str() {
             "open_ai" => "openai",
             "anthropic" => "anthropic",
             "opencode" => "opencode",
@@ -270,19 +276,6 @@ impl OpenCodeAdapter {
             serde_json::to_vec_pretty(&serde_json::Value::Object(config))?,
         )?;
         Ok(Some(config_path.to_string_lossy().into_owned()))
-    }
-
-    /// Write the per-session Provider override used by WSL launches. The caller
-    /// supplies a Provider-only context so Windows user config is never merged
-    /// into the Linux CLI's configuration.
-    pub fn write_managed_provider_config(&self, ctx: &CliAdapterContext) -> Result<String> {
-        if ctx.provider.is_none() {
-            return Err(anyhow!(
-                "Managed OpenCode configuration requires a selected Provider"
-            ));
-        }
-        self.write_session_config(ctx, None)?
-            .ok_or_else(|| anyhow!("Selected OpenCode Provider produced no session configuration"))
     }
 
     /// WSL 会话的每会话配置（docs/110 批 4）：MCP、`instructions`（提示词回退）与 Provider 都写进
@@ -722,23 +715,8 @@ impl OpenCodeAdapter {
         )?;
         // Wallpaper transparency is handled by the terminal renderer; keep
         // OpenCode's native full TUI and alternate-screen behavior.
-        let mut args = Vec::new();
-
-        if let Some(model_id) = Self::qualified_model_id(ctx) {
-            args.push("--model".to_string());
-            args.push(model_id);
-        }
-
-        if let Some(resume_id) = ctx.resume_id.as_ref() {
-            args.push("--session".to_string());
-            args.push(resume_id.clone());
-        }
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push("--prompt".to_string());
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("opencode", args)?;
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, args)?;
         info!(
             session_id = %ctx.session_id,
             command = %command,
@@ -912,6 +890,41 @@ impl CliToolAdapter for OpenCodeAdapter {
         }
         std::fs::remove_file(&plugin_path)?;
         Ok(vec![plugin_path])
+    }
+
+    /// YOLO、系统提示词与供应商都写在每会话 `OPENCODE_CONFIG` 里（本机与 WSL 由调用方写好）；
+    /// SSH 送不过去这份文件，只能报「已丢弃」。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = Vec::new();
+        if let Some(model_id) = Self::qualified_model_id(input.provider, input.model_id()) {
+            push_flag(&mut args, "--model", model_id);
+        }
+        if let Some(resume_id) = input.resume_id {
+            push_flag(&mut args, "--session", resume_id);
+        }
+        // 位置参数是 [project]（启动目录），prompt 必须走 --prompt，否则启动即报
+        // "Failed to change directory to <prompt>" 退出。
+        if let Some(prompt) = input.initial_prompt {
+            push_flag(&mut args, "--prompt", prompt);
+        }
+        let mut unsupported = vec![
+            LaunchOption::Effort,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+            LaunchOption::ExtraArgs,
+        ];
+        if input.runtime == LaunchRuntime::Ssh {
+            unsupported.extend([
+                LaunchOption::Yolo,
+                LaunchOption::SystemPrompt,
+                LaunchOption::ProviderSelection,
+            ]);
+        }
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&unsupported),
+        })
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {

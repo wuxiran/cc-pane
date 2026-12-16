@@ -133,7 +133,7 @@ fn interop_error(distro: &str) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::terminal_service::wsl_codex::append_codex_resume_args;
+    use cc_cli_adapters::launch_args::{LaunchArgsInput, LaunchRuntime};
 
     #[test]
     fn uses_direct_cmd_child_with_separate_arguments() {
@@ -198,10 +198,14 @@ mod tests {
             command: "/mnt/c/Windows/System32/cmd.exe".to_string(),
             args: vec!["/D".to_string(), "/C".to_string(), "call".to_string()],
         };
-        let mut args = Vec::new();
-
-        push_codex_overrides(&mut args, &proxy);
-        append_codex_resume_args(&mut args, Some("session-123"), None);
+        let options = std::collections::HashMap::new();
+        let mut input = LaunchArgsInput::new(LaunchRuntime::Wsl, "/home/u/app", &options);
+        push_codex_overrides(&mut input.mcp_args, &proxy);
+        input.resume_id = Some("session-123");
+        let adapter = cc_cli_adapters::CodexAdapter::new();
+        let args = cc_cli_adapters::CliToolAdapter::launch_args(&adapter, &input)
+            .unwrap()
+            .args;
 
         let resume = args.iter().position(|arg| arg == "resume").unwrap();
         assert!(args[..resume]

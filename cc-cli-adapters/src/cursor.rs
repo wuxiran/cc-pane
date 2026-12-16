@@ -19,11 +19,15 @@
 //!   真实值走本会话环境变量——同项目并发会话共用一份文件也各带各的身份。此前写用户级
 //!   `~/.cursor/mcp.json` 的旧条目在首次启动时清掉（[`CursorAdapter::migrate_legacy_user_mcp`]）。
 
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
@@ -198,18 +202,6 @@ impl CursorAdapter {
         }
         Ok(changed)
     }
-
-    fn print_mode_enabled(ctx: &CliAdapterContext) -> bool {
-        ctx.adapter_options
-            .get("print")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || ctx
-                .adapter_options
-                .get("headless")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-    }
 }
 
 fn read_only_from_options(options: &HashMap<String, serde_json::Value>) -> bool {
@@ -295,6 +287,78 @@ impl CliToolAdapter for CursorAdapter {
         }
     }
 
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = Vec::new();
+        push_model(&mut args, input);
+
+        // SSH 沿用裸启动：远端的工作区信任与 MCP 审批由用户在远端自己确认。
+        let managed_workspace = input.runtime != LaunchRuntime::Ssh;
+        if managed_workspace {
+            // 编排启动始终跳过 Workspace Trust
+            args.push("--trust".to_string());
+            let project_path = input.project_path.trim();
+            // WSL 以启动目录（工作空间根）为工作区；本机以项目为工作区、工作空间另行加入
+            let workspace_root = match input.runtime {
+                LaunchRuntime::Wsl => input.launch_dir.trim(),
+                _ => project_path,
+            };
+            if !workspace_root.is_empty() {
+                push_flag(&mut args, "--workspace", workspace_root);
+            }
+            if input.runtime == LaunchRuntime::Local && !project_path.is_empty() {
+                if let Some(workspace) = input
+                    .workspace_path
+                    .and_then(nonblank)
+                    .filter(|workspace| !paths_equal_loose(workspace, project_path))
+                {
+                    push_flag(&mut args, "--add-dir", workspace);
+                }
+            }
+        }
+
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            push_flag(&mut args, "--resume", resume_id);
+        }
+        if input.yolo_mode {
+            args.push("--force".to_string());
+        }
+        if managed_workspace {
+            // 自动批准项目 / 用户 mcp.json（含我们注入的 ccpanes）
+            args.push("--approve-mcps".to_string());
+        }
+        for plugin_dir in &input.skill_mounts {
+            push_flag(&mut args, "--plugin-dir", plugin_dir);
+        }
+        // 无交互 worker：print 模式（输出纯文本，适合 dispatch 轮询）
+        if input.requests(LaunchOption::Headless) {
+            args.push("--print".to_string());
+            push_flag(&mut args, "--output-format", "text");
+        }
+        args.extend(extra_args_with_read_only(input.adapter_options));
+        args.extend(input.initial_prompt.and_then(nonblank).map(str::to_string));
+
+        let mut env = BTreeMap::new();
+        if let Some(api_key) = input
+            .provider
+            .filter(|provider| provider.provider_type == "cursor")
+            .and_then(|provider| provider.api_key.as_deref())
+            .and_then(nonblank)
+        {
+            env.insert("CURSOR_API_KEY".to_string(), api_key.to_string());
+        }
+
+        Ok(LaunchArgs {
+            args,
+            env,
+            dropped: input.dropped(&[
+                LaunchOption::SystemPrompt,
+                LaunchOption::Effort,
+                LaunchOption::Verbose,
+                LaunchOption::MaxTurns,
+            ]),
+        })
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         Self::migrate_legacy_user_mcp(ctx);
         let mcp = crate::project_mcp::sync_for_launch(
@@ -303,48 +367,6 @@ impl CliToolAdapter for CursorAdapter {
             &crate::project_mcp::ccpanes_http(ctx),
         );
 
-        let mut args = Vec::new();
-
-        crate::push_model_arg(&mut args, ctx);
-
-        // 编排启动始终跳过 Workspace Trust
-        args.push("--trust".to_string());
-
-        let project_path = ctx.project_path.trim();
-        if !project_path.is_empty() {
-            args.push("--workspace".to_string());
-            args.push(project_path.to_string());
-        }
-
-        if let Some(workspace) = ctx
-            .workspace_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-        {
-            if !project_path.is_empty() && !paths_equal_loose(workspace, project_path) {
-                args.push("--add-dir".to_string());
-                args.push(workspace.to_string());
-            }
-        }
-
-        if let Some(resume_id) = ctx
-            .resume_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            args.push("--resume".to_string());
-            args.push(resume_id.to_string());
-        }
-
-        if ctx.yolo_mode {
-            args.push("--force".to_string());
-        }
-
-        // 自动批准项目 / 用户 mcp.json（含我们注入的 ccpanes）
-        args.push("--approve-mcps".to_string());
-
         // 技能挂载（docs/110 批 1）：`--plugin-dir <path>` 可重复（cursor.com/docs/cli/reference/
         // parameters）。Cursor 插件按清单位置识别（`.cursor-plugin/plugin.json`，skills/ 默认发现，
         // cursor.com/docs/reference/plugins），我们的挂载根是 Claude 插件布局，故先拼 staging。
@@ -352,56 +374,30 @@ impl CliToolAdapter for CursorAdapter {
             cursor_plugin: true,
             agents_skills: false,
         };
-        if let Some(staging) = crate::skill_mounts::stage_session_skills(
+        let staging = crate::skill_mounts::stage_session_skills(
             &ctx.data_dir,
             &ctx.session_id,
             &ctx.skill_mount_paths,
             layout,
-        ) {
-            args.push("--plugin-dir".to_string());
-            args.push(staging.to_string_lossy().into_owned());
-        }
-
-        // 无交互 worker：print 模式（输出纯文本，适合 dispatch 轮询）
-        if Self::print_mode_enabled(ctx) {
-            args.push("--print".to_string());
-            args.push("--output-format".to_string());
-            args.push("text".to_string());
-        }
-
-        args.extend(extra_args_with_read_only(&ctx.adapter_options));
-
-        if let Some(prompt) = ctx
-            .initial_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|prompt| !prompt.is_empty())
-        {
-            args.push(prompt.to_string());
-        }
-
+        );
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = staging
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect();
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
         let mut env_inject = mcp.env;
-        if let Some(provider) = ctx.provider.as_ref() {
-            if provider.provider_type == "cursor" {
-                if let Some(api_key) = provider
-                    .api_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|key| !key.is_empty())
-                {
-                    env_inject.insert("CURSOR_API_KEY".to_string(), api_key.to_string());
-                }
-            }
-        }
+        env_inject.extend(launch.env);
 
-        let (command, args) = ctx.resolve_launch_first_of(&["cursor-agent", "agent"], args)?;
+        let (command, args) =
+            ctx.resolve_launch_first_of(&["cursor-agent", "agent"], launch.args)?;
 
         info!(
             session_id = %ctx.session_id,
             command = %command,
             resume_id = ?ctx.resume_id,
             yolo = ctx.yolo_mode,
-            print = Self::print_mode_enabled(ctx),
+            print = input.requests(LaunchOption::Headless),
             args = ?crate::redact_args_for_log(&args),
             "cursor: build_command result"
         );
