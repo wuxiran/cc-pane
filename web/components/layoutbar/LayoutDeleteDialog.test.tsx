@@ -156,6 +156,41 @@ describe("LayoutDeleteDialog side effects", () => {
   });
 });
 
+describe("删布局不杀其他布局仍引用的会话（评审 P2）", () => {
+  beforeEach(() => {
+    callOrder.length = 0;
+    detachOutput.mockClear();
+    killSession.mockClear();
+    getPoppedTabs.mockImplementation(() => new Map<string, string>());
+  });
+
+  it("s1 仍被 layout-a 的终端显示：只杀、只 detach s2", async () => {
+    const keepPanel = createPanel();
+    keepPanel.tabs = [{
+      id: "tab-keep", title: "keep", contentType: "terminal", projectId: "p", projectPath: "/tmp/p",
+      sessionId: "s1", terminalRootPane: { type: "leaf", id: "leaf-keep", sessionId: "s1" },
+      activeTerminalPaneId: "leaf-keep",
+    }];
+    keepPanel.activeTabId = "tab-keep";
+    const summary = makeSummary({ poppedTabIds: [] });
+    usePanesStore.setState({
+      rootPane: keepPanel, activePaneId: keepPanel.id, currentLayoutId: "layout-a",
+      layouts: [
+        { id: "layout-a", name: "A", kind: "normal", rootPane: keepPanel, activePaneId: keepPanel.id },
+        summary.layout,
+      ],
+      deleteLayout: vi.fn(() => callOrder.push("deleteLayout")),
+    });
+    const user = userEvent.setup();
+    render(<LayoutDeleteDialog summary={summary} onClose={() => {}} t={t} />);
+    await user.click(screen.getByText("confirmDeleteLayout"));
+    await waitFor(() => expect(callOrder).toContain("deleteLayout"));
+    expect(killSession).toHaveBeenCalledTimes(1);
+    expect(killSession).toHaveBeenCalledWith("s2");
+    expect(detachOutput).not.toHaveBeenCalledWith("s1");
+  });
+});
+
 describe("杀集口径（坏味道审计 D 的 bug 修复）", () => {
   it("恢复中的会话（仅 savedSessionId）必须进杀集——窄口径会漏成孤儿", async () => {
     const { summarizeLayoutDelete } = await import("./LayoutDeleteDialog");
@@ -183,5 +218,54 @@ describe("杀集口径（坏味道审计 D 的 bug 修复）", () => {
 
     const summary = summarizeLayoutDelete(layout as never);
     expect(summary.sessionIds).toContain("sess-restoring");
+  });
+});
+
+describe("删当前布局读实时树（re-review P2-4）", () => {
+  function terminalPanel(sessionId: string) {
+    const panel = createPanel();
+    panel.tabs = [{
+      id: "t-live", title: "live", contentType: "terminal", projectId: "p", projectPath: "/tmp/p",
+      sessionId, terminalRootPane: { type: "leaf", id: "leaf-live", sessionId },
+      activeTerminalPaneId: "leaf-live",
+    }];
+    panel.activeTabId = "t-live";
+    return panel;
+  }
+
+  beforeEach(() => {
+    callOrder.length = 0;
+    killSession.mockClear();
+    getPoppedTabs.mockImplementation(() => new Map<string, string>());
+  });
+
+  it("冷恢复把 S 换成 R 后删当前布局：摘要取 state.rootPane（R），不取滞后的 layout.rootPane（S）", async () => {
+    const { summarizeLayoutDelete } = await import("./LayoutDeleteDialog");
+    const stale = terminalPanel("S");
+    const live = terminalPanel("R");
+    const layout = { id: "l-cur", name: "Cur", kind: "normal" as const, rootPane: stale, activePaneId: stale.id };
+    usePanesStore.setState({
+      rootPane: live, activePaneId: live.id, currentLayoutId: "l-cur",
+      layouts: [layout, { id: "l-other", name: "Other", kind: "normal", rootPane: createPanel(), activePaneId: "x" }],
+    });
+    expect(summarizeLayoutDelete(layout).sessionIds).toEqual(["R"]);
+  });
+
+  it("对话框打开后才发生的 S→R：确认时并上实时树，R 也进杀集", async () => {
+    const live = terminalPanel("S");
+    const layout = { id: "l-cur", name: "Cur", kind: "normal" as const, rootPane: live, activePaneId: live.id };
+    usePanesStore.setState({
+      rootPane: live, activePaneId: live.id, currentLayoutId: "l-cur",
+      layouts: [layout, { id: "l-other", name: "Other", kind: "normal", rootPane: createPanel(), activePaneId: "x" }],
+      deleteLayout: vi.fn(() => callOrder.push("deleteLayout")),
+    });
+    const summary = makeSummary({ layout, sessionIds: ["S"], poppedTabIds: [] });
+    usePanesStore.setState({ rootPane: terminalPanel("R") });
+    const user = userEvent.setup();
+    render(<LayoutDeleteDialog summary={summary} onClose={() => {}} t={t} />);
+    await user.click(screen.getByText("confirmDeleteLayout"));
+    await waitFor(() => expect(callOrder).toContain("deleteLayout"));
+    expect(killSession).toHaveBeenCalledWith("S");
+    expect(killSession).toHaveBeenCalledWith("R");
   });
 });

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { TFunction } from "i18next";
 import { toastOk } from "@/lib/feedback";
 import { usePanesStore } from "@/stores";
+import { collectSessionsReferencedOutsideLayout } from "@/stores/panes/sessionReferences";
 import { getPoppedTabs } from "@/services";
 import {
   collectTerminalLeaves,
@@ -19,7 +20,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { LayoutEntry } from "@/types";
+import type { LayoutEntry, PaneNode } from "@/types";
+
+/** 布局的实时树：当前布局的真源是 state.rootPane（layouts[i].rootPane 可能滞后）。 */
+function liveLayoutTree(layout: LayoutEntry): PaneNode {
+  const state = usePanesStore.getState();
+  return layout.id === state.currentLayoutId && state.rootPane ? state.rootPane : layout.rootPane;
+}
 
 export interface DeleteSummary {
   layout: LayoutEntry;
@@ -39,7 +46,8 @@ export function summarizeLayoutDelete(layout: LayoutEntry): DeleteSummary {
       restoringCount: 0,
     };
   }
-  const tabs = collectTerminalTabs(layout.rootPane);
+  const tree = liveLayoutTree(layout);
+  const tabs = collectTerminalTabs(tree);
   const poppedTabs = getPoppedTabs();
   const poppedTabIds = tabs
     .map((tab) => tab.id)
@@ -64,7 +72,7 @@ export function summarizeLayoutDelete(layout: LayoutEntry): DeleteSummary {
     layout,
     // 杀集必须用含 savedSessionId 的全量口径：恢复中的会话是真实 PTY，
     // 窄口径会让删布局漏杀它们成孤儿（销毁军规见 paneSessions.ts）
-    sessionIds: collectTerminalSessionIdsWithSavedFromTree(layout.rootPane),
+    sessionIds: collectTerminalSessionIdsWithSavedFromTree(tree),
     poppedTabIds,
     sshCount,
     restoringCount,
@@ -103,9 +111,18 @@ export default function LayoutDeleteDialog({
       // 附属清理），本组件不再自己编排顺序。整层删除的树操作仍由 deleteLayout
       // 一步完成——逐 tab splice 会制造 N 个中间树状态与 notify 风暴。
       //
-      // 传 summary.sessionIds 而不是重新遍历树：summary 是打开对话框那一刻
-      // 算好的（用户看到的数字就是它），重新遍历会与展示脱节。
-      await destroySessionsDirectly(summary.sessionIds, summary.poppedTabIds, "delete-layout");
+      // 杀集 = summary.sessionIds（打开对话框时的实时树，用户看到的数字）∪ 确认
+      // 时刻的实时树：对话框打开后冷恢复把 S 换成 R，R 也必须进杀集。
+      // 其他布局仍引用的会话（同一 PTY 被两处引用）：确认时刻重算，不杀、不 detach。
+      const keepAlive = collectSessionsReferencedOutsideLayout(usePanesStore.getState(), layout.id);
+      const sessionIds = [...new Set([
+        ...summary.sessionIds,
+        ...(layout.kind === "starred" ? [] : collectTerminalSessionIdsWithSavedFromTree(liveLayoutTree(layout))),
+      ])];
+      await destroySessionsDirectly(sessionIds, summary.poppedTabIds, "delete-layout", {
+        protectSessionIds: keepAlive,
+        keepAliveSessionIds: keepAlive,
+      });
       deleteLayout(layout.id);
       toastOk(t("layoutDeleted", { name: layout.name }));
     } finally {

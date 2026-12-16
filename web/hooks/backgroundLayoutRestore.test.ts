@@ -22,6 +22,11 @@ vi.mock("@/stores", () => ({
   useTerminalStatusStore: { getState: vi.fn() },
 }));
 
+const isSessionHeldElsewhere = vi.fn(() => false);
+vi.mock("@/stores/panes/sessionReferences", () => ({
+  isSessionHeldElsewhere: (...args: unknown[]) => isSessionHeldElsewhere(...(args as [])),
+}));
+
 vi.mock("@/services", () => ({
   terminalService: {
     createSession: vi.fn(),
@@ -183,6 +188,17 @@ describe("创建后复查回滚", () => {
     expect(terminalService.killSession).toHaveBeenCalledWith("dup-session");
     expect(setBackgroundRestoreSession).not.toHaveBeenCalled();
     expect(markSessionLive).not.toHaveBeenCalled();
+  });
+
+  it("复查失败、返回的 R 已归别的格子所有（S→R 去重）→ **不 kill**（评审 P1）", async () => {
+    mockState({ canCreateTerminalSession: rejectAfterCreate() });
+    vi.mocked(terminalService.createSession).mockResolvedValue("owned-r");
+    isSessionHeldElsewhere.mockReturnValueOnce(true);
+
+    await runBackgroundLayoutRestore();
+    await flush();
+
+    expect(terminalService.killSession).not.toHaveBeenCalled();
   });
 
   it("复查失败但 sessionId 等于 expectedSavedSessionId → **不 kill**（那是认领回来的同一条活会话）", async () => {

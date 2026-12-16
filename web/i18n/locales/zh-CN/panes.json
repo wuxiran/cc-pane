@@ -794,5 +794,10 @@
   "promptBubbleDone": "做完了，还没看",
   "promptBubbleFailed": "出错了",
   "promptBubbleOthers": "另有 {{count}} 个会话需要留意",
-  "promptBubbleDismiss": "收起气泡（悬停标签可再看）"
+  "promptBubbleDismiss": "收起气泡（悬停标签可再看）",
+  "sessionPointer": {
+    "openElsewhere": "此会话正在 {{layout}} / {{tab}} 中打开",
+    "hint": "同一个终端会话只在一个分屏里显示；那边关闭后这里会自动接管。",
+    "goTo": "前往"
+  }
 }

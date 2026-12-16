@@ -4,7 +4,7 @@
 import { useEffect, useMemo } from "react";
 import { PaneContainer } from "@/components/panes";
 import StarredPanel from "@/components/panes/StarredPanel";
-import { LayoutVisibilityContext } from "@/contexts/LayoutVisibilityContext";
+import { LayoutIdContext, LayoutVisibilityContext } from "@/contexts/LayoutVisibilityContext";
 import type { LayoutEntry, PaneNode } from "@/types";
 import { layoutsHaveAgentChat } from "./layoutMountPolicy";
 import { useLazyLayoutMount } from "./useLazyLayoutMount";
@@ -45,17 +45,19 @@ export default function LayoutStage({
         if (!isCurrent && !mounted.has(layout.id)) return null;
         return (
           <LayoutVisibilityContext.Provider key={layout.id} value={isCurrent && stageVisible}>
-            <div
-              className="h-full w-full"
-              data-layout-stage-id={layout.id}
-              style={{ display: isCurrent ? "block" : "none" }}
-            >
-              {layout.kind === "starred" ? (
-                <StarredPanel />
-              ) : (
-                <PaneContainer pane={isCurrent ? rootPane : layout.rootPane} />
-              )}
-            </div>
+            <LayoutIdContext.Provider value={layout.id}>
+              <div
+                className="h-full w-full"
+                data-layout-stage-id={layout.id}
+                style={{ display: isCurrent ? "block" : "none" }}
+              >
+                {layout.kind === "starred" ? (
+                  <StarredPanel />
+                ) : (
+                  <PaneContainer pane={isCurrent ? rootPane : layout.rootPane} />
+                )}
+              </div>
+            </LayoutIdContext.Provider>
           </LayoutVisibilityContext.Provider>
         );
       })}

@@ -1,3 +1,4 @@
+import { useOwnershipView } from "./terminal/sessionOwnershipGuard";
 import { useShallow } from "zustand/react/shallow";
 import { TERMINAL_REBUILD_DISPLAY_EVENT, TERMINAL_REPAIR_DISPLAY_EVENT } from "./terminalFitEvents";
 import { isSecondaryTerminalView } from "./terminalViewOwnership";
@@ -101,6 +102,8 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
   function TerminalView(props, ref) {
     const { t } = useTranslation("panes");
     const drivesBackendPty = props.drivesBackendPty ?? true;
+    // 归属身份：须先于 init / deferred-restore hook（effect 按声明顺序登记存活实例）。
+    const ownershipViewRef = useOwnershipView(drivesBackendPty ? props.tabId : undefined, drivesBackendPty ? props.paneId : undefined);
     const readOnlyRef = useRef(Boolean(props.readOnly)); const resizeBackendPtyRef = useRef(Boolean(props.resizeBackendPty));
     const isDark = useThemeStore((s) => s.isDark);
     const terminalThemeMode = useSettingsStore((s): TerminalThemeMode => s.settings?.terminal.themeMode ?? "followApp");
@@ -670,6 +673,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       reportRestoreLaunchState,
       killDuplicateSessionAfterCreate,
       killSessionOnUnmounted: killSessionOnUnmountedInit,
+      ownershipViewRef,
     });
 
     useTerminalAppearanceSync({
@@ -740,6 +744,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       reportRestoreLaunchState,
       killDuplicateSessionAfterCreate: killDuplicateSessionAfterDeferredCreate,
       killSessionOnUnmounted: killSessionOnUnmountedDeferredRestore,
+      ownershipViewRef,
     });
 
     const {

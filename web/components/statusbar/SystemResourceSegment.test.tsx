@@ -348,6 +348,17 @@ describe("SystemResourceSegment", () => {
     expect(setReadOnly).toHaveBeenCalledWith("session-1", false);
   });
 
+  it("接管返回的是别的布局里已有的 tab（归属规则不新建）时显式聚焦它（评审 P2）", async () => {
+    const panes = makeSessionOrphanedFromLayout();
+    vi.spyOn(panes, "adoptSession").mockReturnValue("tab-1");
+    vi.spyOn(panes, "setSessionLeaseReadOnly").mockImplementation(() => {});
+
+    await renderAndClickAdopt();
+
+    expect(panes.switchLayout).toHaveBeenCalledWith("layout-other");
+    expect(panes.selectTab).toHaveBeenCalledWith("pane-1", "tab-1");
+  });
+
   it("claim 后接管 tab 创建失败时释放租约", async () => {
     const panes = makeSessionOrphanedFromLayout();
     vi.spyOn(panes, "adoptSession").mockReturnValue(null);

@@ -5,6 +5,7 @@ import type { Panel } from "@/types";
 import { activeLayout, eachLayoutTree } from "../paneLayoutHelpers";
 import type { PanesState, StarredTabShortcut } from "../panesStoreTypes";
 import { findPaneAcrossLayouts, findTabAcrossLayouts, findTabBySessionAcrossLayouts } from "./crossLayoutSearch";
+import { findTabReferencingSessionAcrossLayouts } from "./sessionReferences";
 import type { PanesStoreAccess } from "./storeAccess";
 
 export type PaneQueryActions = Pick<
@@ -16,6 +17,7 @@ export type PaneQueryActions = Pick<
   | "findPaneAcrossLayouts"
   | "findTabAcrossLayouts"
   | "findTabBySessionAcrossLayouts"
+  | "findTabReferencingSessionAcrossLayouts"
   | "starredTabs"
 >;
 
@@ -44,6 +46,8 @@ export function createPaneQueryActions({ get }: PanesStoreAccess): PaneQueryActi
     findTabAcrossLayouts: (tabId) => findTabAcrossLayouts(get(), tabId),
 
     findTabBySessionAcrossLayouts: (sessionId) => findTabBySessionAcrossLayouts(get(), sessionId),
+
+    findTabReferencingSessionAcrossLayouts: (sessionId) => findTabReferencingSessionAcrossLayouts(get(), sessionId),
 
     starredTabs: () => {
       const shortcuts: StarredTabShortcut[] = [];

@@ -15,6 +15,7 @@ import { collectTerminalLeaves } from "@/lib/paneSessions";
 import { resolveRuntimeKind } from "@/utils/desktopRuntime";
 import { writeTerminalRestoreLog as writeRestoreLog } from "@/stores/useTerminalRestoreLogStore";
 import { recordAdoptionSnapshot } from "@/lib/adoptionSnapshotReuse";
+import { resolveSessionOwner } from "@/stores/panes/sessionReferences";
 import { verifyIdentity, type IdentityLeafFacts } from "./terminalIdentityVerification";
 export { runBackgroundLayoutRestore } from "./backgroundLayoutRestore";
 
@@ -252,6 +253,7 @@ export async function reconcileTerminalSessions(
     });
   }
 
+  const unanchoredLive: RestorableLeaf[] = [];
   for (const leaf of leaves) {
     if (leaf.leaf.sessionId) continue;
     const candidates = saved.filter(
@@ -264,11 +266,9 @@ export async function reconcileTerminalSessions(
 
     if (candidates.length === 0) {
       if (leaf.leaf.savedSessionId && liveIds.has(leaf.leaf.savedSessionId)) {
-        writeRestoreLog(leaf.tabId, leaf.leaf.id, "candidate.blocked", {
-          reason: "missing-provenance",
-        });
-        setBlocked(leaf, "missing-provenance", leaf.leaf.savedSessionId);
-        report.blocked += 1;
+        // 先别判 missing-provenance：同一会话可能被另一个带有效锚点的格子认领
+        // （旧版本留下的重复引用）。循环结束后按归属规则再决定。
+        unanchoredLive.push(leaf);
       } else {
         usePanesStore.getState().setTerminalRestoreBlocked(leaf.tabId, leaf.leaf.id, undefined);
       }
@@ -407,6 +407,28 @@ export async function reconcileTerminalSessions(
     });
     usePanesStore.getState().setSessionLeaseReadOnly(record.sessionId, false);
     report.attached += 1;
+  }
+
+  // 归属规则（stores/panes/sessionReferences）：会话已归别的（锚点核验通过的）格子
+  // 所有 → 本格是指针视图，不阻断；没有拥有者才是真的缺出生证据。
+  for (const leaf of unanchoredLive) {
+    const sessionId = leaf.leaf.savedSessionId!;
+    const owner = resolveSessionOwner(usePanesStore.getState(), sessionId);
+    if (owner && (owner.layoutId !== leaf.layoutId || owner.tabId !== leaf.tabId || owner.leafId !== leaf.leaf.id)) {
+      writeRestoreLog(leaf.tabId, leaf.leaf.id, "candidate.pointer", {
+        sessionId,
+        ownerLayoutId: owner.layoutId,
+        ownerTabId: owner.tabId,
+        ownerPaneId: owner.leafId,
+      });
+      usePanesStore.getState().setTerminalRestoreBlocked(leaf.tabId, leaf.leaf.id, undefined);
+      continue;
+    }
+    writeRestoreLog(leaf.tabId, leaf.leaf.id, "candidate.blocked", {
+      reason: "missing-provenance",
+    });
+    setBlocked(leaf, "missing-provenance", sessionId);
+    report.blocked += 1;
   }
 
   for (const leaf of leaves) {

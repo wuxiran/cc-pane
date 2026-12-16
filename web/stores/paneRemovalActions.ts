@@ -40,6 +40,7 @@ import {
 } from "@/lib/paneTree";
 import { closeTerminalLeafInTab } from "@/lib/paneTree";
 import { useFullscreenStore } from "./useFullscreenStore";
+import { collectSessionsReferencedElsewhere } from "./panes/sessionReferences";
 
 export interface PaneRemovalActions {
   removeTabsInternal: (
@@ -97,12 +98,16 @@ function relocateAndCollect(
   // commitResourceDestroy 内部按矩阵决定杀不杀（backend-close 的 PTY 已死，
   // kills=false 整步跳过）。
   if (doomedTabs.length > 0) {
-    const protect = pinnedProtected.size > 0
-      ? new Set([...(opts?.protectSessionIds ?? []), ...pinnedProtected])
+    // 别的 tab 仍引用的会话（同一 PTY 被两个 tab 挂着——事故 770cae85）：关掉
+    // 其中一个绝不能 kill 共享 PTY，也不能 detach（会清掉另一视图的订阅）。
+    const sharedElsewhere = collectSessionsReferencedElsewhere(state, new Set(tabIds));
+    const keepAlive = new Set([...pinnedProtected, ...sharedElsewhere]);
+    const protect = keepAlive.size > 0
+      ? new Set([...(opts?.protectSessionIds ?? []), ...keepAlive])
       : opts?.protectSessionIds;
     void commitResourceDestroy(doomedTabs, reason, {
       protectSessionIds: protect,
-      keepAliveSessionIds: pinnedProtected,
+      keepAliveSessionIds: keepAlive,
       keepAliveTabIds: pinnedOwners,
     });
   }
@@ -227,7 +232,13 @@ export function createPaneRemovalActions(
           if (leaves.length <= 1) return;
           const leaf = leaves.find((l) => l.id === terminalPaneId);
           const sessionId = leaf?.sessionId ?? leaf?.savedSessionId;
-          if (sessionId) {
+          // 另一格仍挂着同一 PTY：只摘这一格，不 kill、不 detach。排除只限**本布局**
+          // 这一副本——与下面树操作摘除的是同一个位置（同遍历顺序的第一个匹配）；
+          // 跨布局同 id 副本仍在树上引用它，必须留在保护集里。
+          const sharedElsewhere = sessionId
+            ? collectSessionsReferencedElsewhere(state, new Set(), { layoutId: layout.id, tabId, leafId: terminalPaneId }).has(sessionId)
+            : false;
+          if (sessionId && !sharedElsewhere) {
             terminalService.detachOutput(sessionId);
             terminalService.detachExit(sessionId);
             void terminalService

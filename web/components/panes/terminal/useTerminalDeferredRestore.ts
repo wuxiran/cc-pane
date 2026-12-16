@@ -22,6 +22,13 @@ import {
 } from "../terminalRestoreQueue";
 import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { findLiveSavedSessionId } from "../terminalViewHelpers";
+import {
+  claimViewSession,
+  mayKillCreatedSession,
+  pointViewAtOwnedSession,
+  releaseViewSession,
+  type OwnershipView,
+} from "./sessionOwnershipGuard";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { TerminalViewProps } from "./terminalViewTypes";
@@ -62,6 +69,8 @@ export interface UseTerminalDeferredRestoreParams {
   /** 创建竞态回滚杀点（本体在白名单文件 TerminalView.tsx，注入至此）。 */
   killDuplicateSessionAfterCreate: (sessionId: string) => Promise<void>;
   killSessionOnUnmounted: (sessionId: string) => void;
+  /** 本挂载实例的归属身份（布局 + 格子 + 实例 token）。 */
+  ownershipViewRef: { current: OwnershipView | null };
 }
 
 /**
@@ -116,6 +125,7 @@ export function useTerminalDeferredRestore({
   reportRestoreLaunchState,
   killDuplicateSessionAfterCreate,
   killSessionOnUnmounted,
+  ownershipViewRef,
 }: UseTerminalDeferredRestoreParams): void {
   useEffect(() => {
     debugLog("active.effect", {
@@ -174,6 +184,13 @@ export function useTerminalDeferredRestore({
             if (isUnmountedRef.current) return;
 
             const liveSavedSessionId = await findLiveSavedSessionId(props.savedSessionId);
+            if (
+              liveSavedSessionId
+              && !claimViewSession(liveSavedSessionId, ownershipViewRef.current, logRestoreEvent)
+            ) {
+              reportRestoreLaunchState("idle");
+              return;
+            }
             if (liveSavedSessionId) {
               currentSessionIdRef.current = liveSavedSessionId;
               debugLog("session.deferred-restore.attach-existing", {
@@ -284,6 +301,16 @@ export function useTerminalDeferredRestore({
               isCancelled: () => isUnmountedRef.current,
               onState: reportRestoreLaunchState,
             });
+            // S→R 去重还回别的格子已拥有的会话：不绑、不杀，改当指针。
+            const view = ownershipViewRef.current;
+            const sharedRestore = Boolean(props.savedSessionId);
+            // 已卸载的旧实例不认领、不改树：直接落到下方卸载回滚（守卫保护新实例绑定的 R）。
+            if (view && !isUnmountedRef.current && !claimViewSession(sessionId, view, logRestoreEvent)) {
+              slot.release();
+              reportRestoreLaunchState("idle");
+              pointViewAtOwnedSession(sessionId, view);
+              return;
+            }
             if (
               props.tabId
               && props.paneId
@@ -294,16 +321,17 @@ export function useTerminalDeferredRestore({
                 sessionId === props.savedSessionId,
               )
             ) {
-              if (sessionId !== props.savedSessionId) {
+              if (sessionId !== props.savedSessionId && mayKillCreatedSession(sessionId, view, sharedRestore)) {
                 await killDuplicateSessionAfterCreate(sessionId);
               }
+              releaseViewSession(sessionId, view);
               throw createRestoreLaunchCancelledError();
             }
             slot.release();
             reportRestoreLaunchState("idle");
 
             if (isUnmountedRef.current) {
-              if (sessionId !== props.savedSessionId) {
+              if (sessionId !== props.savedSessionId && mayKillCreatedSession(sessionId, view, sharedRestore)) {
                 killSessionOnUnmounted(sessionId);
               }
               return;

@@ -37,6 +37,8 @@ const MAP_STORE_EXEMPTIONS = {
     "request generations keyed by MCP workspace/project target, not ptySessionId; invalidated by clear",
   "orchestratorProjection.ts": "temporary task-binding tree node index, keyed by binding id rather than PTY sessionId",
   "useShortcutsStore.ts": "shortcut action registry, not keyed by sessionId",
+  "useSessionOwnershipStore.ts":
+    "live TerminalView mount instances keyed by mount token, not ptySessionId; each entry is removed on unmount",
   "useTodoStore.ts":
     "pending refresh generations keyed by todo ID, not ptySessionId; removed after completion or reset",
 } as const;

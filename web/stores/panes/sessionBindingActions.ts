@@ -13,7 +13,8 @@ import { useTerminalStatusStore } from "../useTerminalStatusStore";
 import type { PanesState } from "../panesStoreTypes";
 import { createTab } from "./createTab";
 import { findTabAcrossLayouts } from "./crossLayoutSearch";
-import { eachLayout, someLayout } from "./layoutTraversal";
+import { eachLayout } from "./layoutTraversal";
+import { adoptLiveSavedSessions, claimSessionOwnership, reviveSessionReference } from "./sessionReferences";
 import type { PanesStoreAccess } from "./storeAccess";
 
 export type SessionBindingActions = Pick<
@@ -224,42 +225,10 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
     },
 
     restoreLiveDaemonSessions: (statuses) => {
-      const liveSessionIds = new Set(
-        statuses
-          .filter((status) => status.status !== "exited")
-          .map((status) => status.sessionId)
-      );
-      if (liveSessionIds.size === 0) return 0;
-
       let restored = 0;
       set((state) => {
-        eachLayoutTree(state, (_layout, tree) => {
-          for (const panel of collectPanels(tree)) {
-            for (const tab of panel.tabs) {
-              if (tab.contentType !== "terminal" || !tab.terminalRootPane) continue;
-              // A local status snapshot cannot prove ownership on another device.
-              if (tab.projectId?.startsWith("device:")) continue;
-              let changed = false;
-              for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-                const savedSessionId = leaf.savedSessionId;
-                if (!leaf.restoring || !savedSessionId || !liveSessionIds.has(savedSessionId)) {
-                  continue;
-                }
-                leaf.sessionId = savedSessionId;
-                leaf.restoring = false;
-                leaf.savedSessionId = undefined;
-                leaf.restoreMode = "adopted";
-                changed = true;
-                restored += 1;
-              }
-              if (changed) {
-                syncTabTerminalState(tab);
-              }
-            }
-          }
-        });
+        restored = adoptLiveSavedSessions(state, statuses);
       });
-
       return restored;
     },
 
@@ -416,22 +385,9 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
         // 该格子已有活会话或另一个待恢复会话 → 不覆盖。
         if (leaf.sessionId || (leaf.savedSessionId && leaf.savedSessionId !== anchor.sessionId)) return;
 
-        // 同一 PTY 可以已由目标 leaf 的 savedSessionId 引用（应用重启后的正常形态），
-        // 但不得在任何其他 leaf/tab 中重复挂载。
-        const duplicateAnchored = someLayout(state.layouts, (layout) => {
-          const tree = layout.id === state.currentLayoutId ? state.rootPane : layout.rootPane;
-          if (!tree) return false;
-          return collectPanels(tree).some((panel) =>
-            panel.tabs.some((candidateTab) =>
-              candidateTab.contentType === "terminal"
-              && collectTerminalLeaves(candidateTab.terminalRootPane).some((candidateLeaf) =>
-                !(candidateTab.id === tab.id && candidateLeaf.id === leaf.id)
-                && (
-                  candidateLeaf.sessionId === anchor.sessionId
-                  || candidateLeaf.savedSessionId === anchor.sessionId
-                ))));
-        });
-        if (duplicateAnchored) return;
+        // 归属规则（sessionReferences）：已归别的格子所有 → 拒绝；否则认领给锚点格子。
+        // 其他只是引用它（savedSessionId）的格子不阻止挂载——它们成为指针视图。
+        if (!claimSessionOwnership(state, anchor.sessionId, { layoutId, tabId: tab.id, leafId: leaf.id })) return;
 
         leaf.savedSessionId = anchor.sessionId;
         leaf.restoring = true;
@@ -447,9 +403,15 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
     },
 
     adoptSession: (sessionId, meta) => {
-      // 已被本实例某个 tab 引用 → 不重复建，直接把既有 tab 交回给调用方聚焦。
-      const existing = get().findTabBySessionAcrossLayouts(sessionId);
-      if (existing) return existing.tab.id;
+      // 已被本实例某个 tab 引用（含未激活布局里待 reattach 的 savedSessionId）
+      // → 不重复建，直接把既有 tab 交回给调用方聚焦。一个 PTY 只挂一个格子。
+      // 归属规则：已有格子引用它 → 返回拥有者 tab；没有有效拥有者（引用全被阻断/待恢复）
+      // 则解除阻断并认领给其中一个格子，让它 reattach。只有完全无人引用才新建 tab。
+      let revivedTabId: string | null = null;
+      set((state) => {
+        revivedTabId = reviveSessionReference(state, sessionId);
+      });
+      if (revivedTabId) return revivedTabId;
 
       let adoptedTabId: string | null = null;
       set((state) => {

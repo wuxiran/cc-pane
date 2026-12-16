@@ -5,6 +5,7 @@ import { acquireTerminalSlot } from "@/lib/terminalSlot";
 import { terminalService } from "@/services";
 import { usePanesStore, useTerminalStatusStore } from "@/stores";
 import { writeTerminalRestoreLog } from "@/stores/useTerminalRestoreLogStore";
+import { isSessionHeldElsewhere } from "@/stores/panes/sessionReferences";
 
 function hasLiveSavedSession(savedSessionId?: string): boolean {
   if (!savedSessionId) return false;
@@ -121,7 +122,11 @@ export async function runBackgroundLayoutRestore(): Promise<void> {
           expectedSavedSessionId,
           sessionId === expectedSavedSessionId,
         )) {
-          if (sessionId !== expectedSavedSessionId) {
+          // 归属规则：别的格子仍拥有/引用它（S→R 去重还回的 R）时绝不杀。
+          if (
+            sessionId !== expectedSavedSessionId
+            && !isSessionHeldElsewhere(usePanesStore.getState(), sessionId, { layoutId, tabId: tab.id, leafId: leaf.id })
+          ) {
             await terminalService.killSession(sessionId).catch(() => {});
           }
           writeTerminalRestoreLog(tab.id, leaf.id, "background.create.cancelled-after-create", {

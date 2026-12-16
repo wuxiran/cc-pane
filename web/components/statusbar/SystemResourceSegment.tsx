@@ -345,9 +345,9 @@ export default function SystemResourceSegment() {
         return;
       }
       panes.setSessionLeaseReadOnly(sessionId, false);
-      // adoptSession 已把新 tab 落在当前布局并设为活动 tab；此时 leaf 上是
-      // savedSessionId（等 TerminalView reattach 后才变 sessionId），按 id 反查不到，
-      // 直接收起面板即可。
+      // adoptSession 可能返回**已有**的 tab（未激活布局里待 reattach 的引用，归属规则
+      // 不再新建第二个）——必须显式聚焦返回的 tab，不能假定它就是当前布局的新活动 tab。
+      focusTab(asTabId(adoptedTabId), { switchAppView: true, focusContent: true });
       setOpen(false);
       return;
     }

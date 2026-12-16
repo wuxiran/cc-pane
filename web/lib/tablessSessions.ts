@@ -134,8 +134,9 @@ export async function attachLiveSession(
   sessionId: string,
   hint?: { record?: LaunchRecord },
 ): Promise<AttachOutcome> {
-  const panes = usePanesStore.getState();
-  const location = panes.findTabBySessionAcrossLayouts(sessionId);
+  // 未激活布局里等待 reattach 的格子（只有 savedSessionId）也算已有标签：
+  // 聚焦它（切过去就会自行 reattach），绝不再接管出第二个标签。
+  const location = usePanesStore.getState().findTabReferencingSessionAcrossLayouts(sessionId);
   if (location) {
     focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
     return { kind: "focused", tabId: location.tab.id };
@@ -173,6 +174,8 @@ export async function attachLiveSession(
     return { kind: "failed" };
   }
   usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
+  // adoptSession 可能复活的是别的布局里已有的格子（归属规则不新建第二份）：显式聚焦。
+  focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
   return { kind: "adopted", tabId };
 }
 
