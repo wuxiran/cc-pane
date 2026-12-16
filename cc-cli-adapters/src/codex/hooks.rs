@@ -313,6 +313,32 @@ impl CodexAdapter {
         None
     }
 
+    /// hooks.json 里一条 CC-Panes hook；WSL 启动（`allow_windows_host`）总用 POSIX 写法。
+    fn build_hook_entry(
+        hook_binary_path: &Path,
+        def: &HookDef,
+        allow_windows_host: bool,
+    ) -> serde_json::Value {
+        let shell = if allow_windows_host || !cfg!(windows) {
+            HookCommandShell::Posix
+        } else {
+            HookCommandShell::Windows
+        };
+        let command = Self::build_hook_command(hook_binary_path, def, shell);
+        let mut entry = serde_json::json!({
+            "hooks": [{
+                "type": "command",
+                "command": command,
+                "timeout": def.timeout,
+                "statusMessage": "CC-Panes hook"
+            }]
+        });
+        if !def.matcher.is_empty() {
+            entry["matcher"] = def.matcher.into();
+        }
+        entry
+    }
+
     pub(super) fn sync_project_hooks_inner(
         &self,
         project_path: &Path,
@@ -357,27 +383,11 @@ impl CodexAdapter {
                 .copied()
                 .unwrap_or(def.default_enabled)
             {
-                let shell = if allow_windows_host || !cfg!(windows) {
-                    HookCommandShell::Posix
-                } else {
-                    HookCommandShell::Windows
-                };
-                let command = Self::build_hook_command(
+                let entry = Self::build_hook_entry(
                     hook_binary_path.expect("checked above when session hook enabled"),
                     def,
-                    shell,
+                    allow_windows_host,
                 );
-                let mut entry = serde_json::json!({
-                    "hooks": [{
-                        "type": "command",
-                        "command": command,
-                        "timeout": def.timeout,
-                        "statusMessage": "CC-Panes hook"
-                    }]
-                });
-                if !def.matcher.is_empty() {
-                    entry["matcher"] = def.matcher.into();
-                }
                 Self::merge_hook_entry(hooks_obj, def.event, entry);
             } else {
                 Self::remove_hook_entries(hooks_obj, def.event);

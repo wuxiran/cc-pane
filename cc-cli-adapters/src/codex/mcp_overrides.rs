@@ -67,10 +67,30 @@ impl CodexAdapter {
             .wants_ccpanes_mcp()
             .then(|| crate::mcp_proxy_invocation(ctx))
             .flatten();
+        Self::push_ccpanes_server_overrides(args, ctx, proxy.as_ref());
+        let workspace_injected = Self::push_workspace_server_overrides(args, ctx);
+        Self::push_shared_server_overrides(args, ctx);
+        Self::push_hub_covered_server_disables(args, ctx);
+
+        info!(
+            session_id = %ctx.session_id,
+            shared_mcp = ctx.shared_mcp_urls.len(),
+            workspace_mcp = workspace_injected,
+            ccpanes_mode = if proxy.is_some() { "stdio-proxy" } else { "http" },
+            "codex: MCP configured via per-launch CLI overrides"
+        );
+    }
+
+    /// ccpanes 自身：关闭时显式禁用，否则 stdio 代理优先、其次 HTTP 端点。
+    fn push_ccpanes_server_overrides(
+        args: &mut Vec<String>,
+        ctx: &CliAdapterContext,
+        proxy: Option<&crate::McpProxyInvocation>,
+    ) {
         if !ctx.wants_ccpanes_mcp() {
             // 启动档只关 ccpanes：显式禁用残留的全局 ccpanes 段，共享 / 工作空间层照常注入
             Self::push_mcp_enabled_override(args, "ccpanes", false);
-        } else if let Some(invocation) = proxy.as_ref() {
+        } else if let Some(invocation) = proxy {
             Self::push_mcp_stdio_override(args, "ccpanes", invocation);
             Self::push_mcp_enabled_override(args, "ccpanes", true);
             Self::push_ccpanes_enabled_tools_override(args);
@@ -92,7 +112,10 @@ impl CodexAdapter {
             Self::push_ccpanes_enabled_tools_override(args);
             Self::push_ccpanes_auto_approve_override(args, ctx.yolo_mode);
         }
+    }
 
+    /// 返回实际注入的工作空间 / 项目 server 数。
+    fn push_workspace_server_overrides(args: &mut Vec<String>, ctx: &CliAdapterContext) -> usize {
         // 工作空间层 + 项目覆盖层（docs/98）先于 shared 写入：同名时 shared 的 URL 后写覆盖。
         let mut workspace_injected = 0usize;
         for (name, config) in ctx.allowed_workspace_mcp_servers() {
@@ -106,7 +129,11 @@ impl CodexAdapter {
                 workspace_injected += 1;
             }
         }
+        workspace_injected
+    }
 
+    /// 共享 server 的 URL 与远程请求头。
+    fn push_shared_server_overrides(args: &mut Vec<String>, ctx: &CliAdapterContext) {
         for (name, url) in &ctx.shared_mcp_urls {
             Self::push_mcp_url_override(args, name, url);
             if let Some(remote) = ctx.shared_mcp_remote.get(name) {
@@ -132,7 +159,10 @@ impl CodexAdapter {
                 }
             }
         }
+    }
 
+    /// 禁用用户 config.toml 里已由 hub 代理的同名 server。
+    fn push_hub_covered_server_disables(args: &mut Vec<String>, ctx: &CliAdapterContext) {
         if !ctx.hub_covered_mcp_servers.is_empty() {
             for name in Self::hub_covered_names_to_disable(
                 &ctx.hub_covered_mcp_servers,
@@ -141,14 +171,6 @@ impl CodexAdapter {
                 Self::push_mcp_enabled_override(args, &name, false);
             }
         }
-
-        info!(
-            session_id = %ctx.session_id,
-            shared_mcp = ctx.shared_mcp_urls.len(),
-            workspace_mcp = workspace_injected,
-            ccpanes_mode = if proxy.is_some() { "stdio-proxy" } else { "http" },
-            "codex: MCP configured via per-launch CLI overrides"
-        );
     }
 
     /// Expand one Claude-shaped `mcpServers` entry into `-c mcp_servers.<name>.*` overrides.

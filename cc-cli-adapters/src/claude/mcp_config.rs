@@ -47,7 +47,36 @@ impl ClaudeAdapter {
 
         let ccpanes_server = if !wants_ccpanes {
             None
-        } else if let Some(proxy) = proxy {
+        } else {
+            Some(Self::ccpanes_server_entry(ctx, proxy, http_endpoint)?)
+        };
+
+        let mut mcp_servers = serde_json::Map::new();
+        if !cfg!(test) {
+            Self::cleanup_legacy_global_mcp_servers(ctx);
+        }
+
+        Self::merge_user_global_servers(ctx, &mut mcp_servers);
+        Self::merge_workspace_servers(ctx, &mut mcp_servers);
+        Self::merge_shared_servers(ctx, &mut mcp_servers);
+
+        // ccpanes 服务器（最高优先级，覆盖同名）
+        if let Some(ccpanes_server) = ccpanes_server {
+            mcp_servers.insert("ccpanes".to_string(), ccpanes_server);
+        } else if mcp_servers.is_empty() {
+            return None;
+        }
+
+        Self::write_mcp_config(&config_path, &mcp_servers)
+    }
+
+    /// ccpanes 服务器条目：stdio 代理优先，否则 HTTP 端点。
+    fn ccpanes_server_entry(
+        ctx: &CliAdapterContext,
+        proxy: Option<crate::McpProxyInvocation>,
+        http_endpoint: Option<(u16, &String)>,
+    ) -> Option<serde_json::Value> {
+        if let Some(proxy) = proxy {
             Some(serde_json::json!({
                 "type": "stdio",
                 "command": proxy.command,
@@ -69,13 +98,14 @@ impl ClaudeAdapter {
                     "Authorization": format!("Bearer {}", token)
                 }
             }))
-        };
-
-        let mut mcp_servers = serde_json::Map::new();
-        if !cfg!(test) {
-            Self::cleanup_legacy_global_mcp_servers(ctx);
         }
+    }
 
+    /// 用户全局 `mcpServers`，优先级最低。
+    fn merge_user_global_servers(
+        ctx: &CliAdapterContext,
+        mcp_servers: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
         // 合并用户全局 MCP 配置（低优先级）
         // 跳过已在 shared_mcp_urls 中的 server（它们将以 HTTP 模式注入）。
         // 隔离（docs/110 批 3）：只合并启动档显式允许的名字——会话带 `--strict-mcp-config`，
@@ -114,7 +144,13 @@ impl ClaudeAdapter {
                 total, merged, skipped
             );
         }
+    }
 
+    /// 工作空间层 + 项目覆盖层的 server。
+    fn merge_workspace_servers(
+        ctx: &CliAdapterContext,
+        mcp_servers: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
         // 工作空间层 + 项目覆盖层（docs/98）：覆盖用户全局同名，低于 shared / ccpanes
         let mut workspace_injected = 0usize;
         for (name, config) in ctx.allowed_workspace_mcp_servers() {
@@ -131,7 +167,13 @@ impl ClaudeAdapter {
                 workspace_injected
             );
         }
+    }
 
+    /// 共享 MCP Server。
+    fn merge_shared_servers(
+        ctx: &CliAdapterContext,
+        mcp_servers: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
         // 注入共享 MCP Server（HTTP 模式）
         for (name, url) in &ctx.shared_mcp_urls {
             if let Some(remote) = ctx.shared_mcp_remote.get(name) {
@@ -154,22 +196,21 @@ impl ClaudeAdapter {
                 ctx.shared_mcp_urls.len()
             );
         }
+    }
 
-        // ccpanes 服务器（最高优先级，覆盖同名）
-        if let Some(ccpanes_server) = ccpanes_server {
-            mcp_servers.insert("ccpanes".to_string(), ccpanes_server);
-        } else if mcp_servers.is_empty() {
-            return None;
-        }
-
+    /// 写出配置文件，返回它的路径；失败只记日志。
+    fn write_mcp_config(
+        config_path: &Path,
+        mcp_servers: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<String> {
         let config = serde_json::json!({ "mcpServers": mcp_servers });
 
-        if let Err(error) = crate::mcp_config_lifecycle::prepare_config(&config_path) {
+        if let Err(error) = crate::mcp_config_lifecycle::prepare_config(config_path) {
             tracing::error!(%error, "Failed to prepare Claude MCP config");
             return None;
         }
         match std::fs::write(
-            &config_path,
+            config_path,
             serde_json::to_string_pretty(&config).unwrap_or_default(),
         ) {
             Ok(_) => {
