@@ -10,6 +10,7 @@
 //! 都只对本机路径成立，远端一律关闭——agent 在对方机器上用它自己的工具干活。
 
 use crate::models::ssh_machine::{AuthMethod, SshMachine};
+use cc_panes_paths::posix_quote;
 use std::time::Duration;
 
 const CWD_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -80,14 +81,9 @@ fn expand_home(path: &str) -> String {
     }
 }
 
-/// POSIX 单引号转义。
-fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
 /// 用登录 shell 包一层：nvm / asdf 装的 CLI 只在登录 shell 的 PATH 里。
 fn posix_login(inner: &str) -> String {
-    format!("exec \"${{SHELL:-/bin/sh}}\" -lc {}", sh_quote(inner))
+    format!("exec \"${{SHELL:-/bin/sh}}\" -lc {}", posix_quote(inner))
 }
 
 fn windows_cwd_expr(cwd: &str) -> String {
@@ -142,11 +138,11 @@ pub fn launch_script(
             parts.join(" ")
         ))
     } else {
-        let mut parts = vec![sh_quote(executable)];
-        parts.extend(args.iter().map(|arg| sh_quote(arg)));
+        let mut parts = vec![posix_quote(executable)];
+        parts.extend(args.iter().map(|arg| posix_quote(arg)));
         posix_login(&format!(
             "cd {} && exec {}",
-            sh_quote(absolute_cwd),
+            posix_quote(absolute_cwd),
             parts.join(" ")
         ))
     }

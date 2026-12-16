@@ -15,6 +15,7 @@ secret-service = ["cc-panes-core/secret-service"]
 
 [dependencies]
 cc-panes-core = { path = "../cc-panes-core", default-features = false }
+cc-panes-paths = { path = "../cc-panes-paths" }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
 cc-memory = { path = "../cc-memory" }
 axum = { version = "0.8", features = ["ws"] }

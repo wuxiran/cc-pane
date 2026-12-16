@@ -153,11 +153,6 @@ pub struct DeleteAccountOutcome {
     pub logout_command: Option<String>,
 }
 
-/// POSIX shell 单引号转义（提示命令只在 macOS 上给出）。
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
 /// 一个登录账号的会话转录目录（会话索引 / 用量统计扫描用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginAccountRoot {
@@ -675,7 +670,12 @@ impl LoginAccountService {
         // 查不了（钥匙串不可用）时，macOS 上按「可能残留」提示
         let may_remain = probe.unwrap_or(cfg!(target_os = "macos"));
         let env_var = crate::models::provider::login_dir_env_var(cli_tool)?;
-        may_remain.then(|| format!("{env_var}={} {cli_tool} {logout_args}", shell_quote(dir)))
+        may_remain.then(|| {
+            format!(
+                "{env_var}={} {cli_tool} {logout_args}",
+                cc_panes_paths::posix_quote(dir)
+            )
+        })
     }
 
     fn marker_account_id(&self, dir: &Path) -> Option<String> {

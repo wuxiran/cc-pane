@@ -42,6 +42,15 @@ pub fn to_wsl_posix(path: &str, mount_root: &str) -> Option<String> {
     None
 }
 
+/// 只翻译 Windows 盘符路径：`D:\x` → `/mnt/d/x`。
+///
+/// 与 [`to_wsl_posix`] 不同，UNC 与 POSIX 路径返回 `None`，供「不是盘符路径就另作处理」的调用方用。
+pub fn drive_to_wsl_posix(path: &str) -> Option<String> {
+    let slashed = slashed_without_verbatim(path);
+    split_absolute_drive(&slashed)?;
+    to_wsl_posix(&slashed, DEFAULT_WSL_MOUNT_ROOT)
+}
+
 /// distro 内的 POSIX 路径 → Windows 侧 UNC 路径，统一用 `\\wsl.localhost\` 前缀。
 pub fn to_windows_unc(posix: &str, distro: &str) -> String {
     let tail = posix.trim_matches('/').replace('/', "\\");
@@ -193,6 +202,52 @@ mod tests {
         );
         assert_eq!(to_windows_unc("/", "Ubuntu"), r"\\wsl.localhost\Ubuntu");
         assert_eq!(to_windows_unc("", "Debian"), r"\\wsl.localhost\Debian");
+    }
+
+    #[test]
+    fn parse_wsl_unc_localhost() {
+        assert_eq!(
+            parse_wsl_unc(r"\\wsl.localhost\Ubuntu\home\dev\repo"),
+            Some(("Ubuntu".to_string(), "/home/dev/repo".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_wsl_unc_wsl_dollar_root() {
+        assert_eq!(
+            parse_wsl_unc(r"\\wsl$\Debian"),
+            Some(("Debian".to_string(), "/".to_string()))
+        );
+    }
+
+    #[test]
+    fn drive_to_wsl_posix_only_accepts_drive_paths() {
+        for (path, expected) in [
+            (r"D:\Work\repo", "/mnt/d/Work/repo"),
+            (
+                r"\\?\D:\04_workspace_rust\cc-book",
+                "/mnt/d/04_workspace_rust/cc-book",
+            ),
+            (r"C:\", "/mnt/c"),
+            ("C:", "/mnt/c"),
+            ("c:/Users/u/", "/mnt/c/Users/u"),
+        ] {
+            assert_eq!(
+                drive_to_wsl_posix(path).as_deref(),
+                Some(expected),
+                "{path}"
+            );
+        }
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home",
+            r"\\server\share",
+            "/home/u",
+            "C:relative",
+            "relative",
+            "",
+        ] {
+            assert_eq!(drive_to_wsl_posix(path), None, "{path}");
+        }
     }
 
     #[test]

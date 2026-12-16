@@ -113,12 +113,8 @@ fn hook_command(binary_path: &Path, subcommand: &str) -> String {
 /// POSIX `sh -c` 形态：单引号包路径（内部单引号写成 `'\''`），空格 / 括号 / `$` / Unicode
 /// 都不展开。`-x` 不成立时输出 `{}`。
 fn unix_hook_command(binary_path: &Path, subcommand: &str) -> String {
-    let quoted = sh_quote(&binary_path.to_string_lossy());
+    let quoted = cc_panes_paths::posix_quote(&binary_path.to_string_lossy());
     format!("if [ -x {quoted} ]; then {quoted} {subcommand}; else echo '{{}}'; fi")
-}
-
-fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Windows `cmd /c` 形态（**未在 Windows 主机上实机验证**，docs/122）：
@@ -435,7 +431,7 @@ pub(crate) fn stage_system_prompt(staging: &Path, prompt: &str) -> Result<(Strin
     let command = if cfg!(windows) {
         format!("type {}", cmd_quote(&path))
     } else {
-        format!("cat {}", sh_quote(&path))
+        format!("cat {}", cc_panes_paths::posix_quote(&path))
     };
     Ok((
         SYSTEM_PROMPT_HOOK.to_string(),

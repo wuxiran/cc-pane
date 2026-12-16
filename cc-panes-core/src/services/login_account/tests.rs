@@ -1105,8 +1105,3 @@ fn keychain_hint_follows_what_the_probe_can_tell() {
     );
     assert_eq!(outcome.logout_command.is_some(), cfg!(target_os = "macos"));
 }
-
-#[test]
-fn shell_quote_escapes_single_quotes() {
-    assert_eq!(super::shell_quote("/a b/it's"), r"'/a b/it'\''s'");
-}

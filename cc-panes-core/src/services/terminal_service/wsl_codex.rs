@@ -11,6 +11,7 @@ use crate::services::default_skill_service::VERSION_FILE_NAME;
 #[cfg(windows)]
 use crate::services::DefaultSkillService;
 use anyhow::{anyhow, Result};
+use cc_panes_paths::posix_quote;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -169,14 +170,14 @@ fn build_wsl_codex_workspace_skill_link_prelude(
         "mkdir -p \"$CCPANES_WSL_CODEX_SKILLS\"".to_string(),
         format!(
             "for CCPANES_WS_LINK in \"$CCPANES_WSL_CODEX_SKILLS\"/{}*; do if [ -L \"$CCPANES_WS_LINK\" ] && [ ! -e \"$CCPANES_WS_LINK\" ]; then rm -f -- \"$CCPANES_WS_LINK\"; fi; done",
-            shell_escape_posix(prefix)
+            posix_quote(prefix)
         ),
     ];
     for (name, target) in links {
         commands.push(format!(
             "if [ ! -e \"$CCPANES_WSL_CODEX_SKILLS\"/{name} ] || [ -L \"$CCPANES_WSL_CODEX_SKILLS\"/{name} ]; then ln -sfn {target} \"$CCPANES_WSL_CODEX_SKILLS\"/{name}; fi",
-            name = shell_escape_posix(name),
-            target = shell_escape_posix(target),
+            name = posix_quote(name),
+            target = posix_quote(target),
         ));
     }
     commands
@@ -772,10 +773,6 @@ fn rewrite_local_mcp_url_for_wsl(url: &str, windows_host: &str) -> String {
     url.to_string()
 }
 
-fn shell_escape_posix(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn sanitize_wsl_script_component(value: &str) -> String {
     let sanitized = value
         .chars()
@@ -1115,7 +1112,7 @@ fn build_wsl_codex_skill_link_prelude(source_wsl_path: &str, dir_names: &[String
     let mut commands = vec![
         format!(
             "CCPANES_WSL_CODEX_SRC={}",
-            shell_escape_posix(source_wsl_path)
+            posix_quote(source_wsl_path)
         ),
         "CCPANES_WSL_CODEX_DST=\"${CODEX_HOME:-$HOME/.codex}/skills\"".to_string(),
         format!(
@@ -1123,7 +1120,7 @@ fn build_wsl_codex_skill_link_prelude(source_wsl_path: &str, dir_names: &[String
         ),
         format!(
             "CCPANES_WSL_CODEX_EXPECTED={}",
-            shell_escape_posix(&expected_list)
+            posix_quote(&expected_list)
         ),
         "CCPANES_WSL_CODEX_PREVIOUS=\"$(cat \"$CCPANES_WSL_CODEX_MANAGED_LIST\" 2>/dev/null || true)\""
             .to_string(),
@@ -1132,14 +1129,14 @@ fn build_wsl_codex_skill_link_prelude(source_wsl_path: &str, dir_names: &[String
             .to_string(),
     ];
     for dir_name in dir_names {
-        let name = shell_escape_posix(dir_name);
+        let name = posix_quote(dir_name);
         commands.push(format!(
             "CCPANES_WSL_CODEX_LINK=\"$CCPANES_WSL_CODEX_DST\"/{name}; case \" $CCPANES_WSL_CODEX_PREVIOUS \" in *\" \"{name}\" \"*) CCPANES_WSL_CODEX_OURS=1 ;; *) CCPANES_WSL_CODEX_OURS=0 ;; esac; if [ -L \"$CCPANES_WSL_CODEX_LINK\" ] || [ ! -e \"$CCPANES_WSL_CODEX_LINK\" ] || [ \"$CCPANES_WSL_CODEX_OURS\" = 1 ]; then rm -rf -- \"$CCPANES_WSL_CODEX_LINK\"; ln -s \"$CCPANES_WSL_CODEX_SRC\"/{name} \"$CCPANES_WSL_CODEX_LINK\"; fi"
         ));
     }
     commands.push(format!(
         "rm -f -- \"$CCPANES_WSL_CODEX_DST\"/{}",
-        shell_escape_posix(VERSION_FILE_NAME)
+        posix_quote(VERSION_FILE_NAME)
     ));
     commands.push(
         "printf '%s' \"$CCPANES_WSL_CODEX_EXPECTED\" > \"$CCPANES_WSL_CODEX_MANAGED_LIST\""
@@ -1157,7 +1154,7 @@ fn build_wsl_pi_skill_sync_prelude(
     let mut commands = vec![
         format!(
             "CCPANES_WSL_PI_SRC={}",
-            shell_escape_posix(source_wsl_path)
+            posix_quote(source_wsl_path)
         ),
         format!(
             "CCPANES_WSL_PI_ROOT=\"${{PI_CODING_AGENT_DIR:-$HOME/{agent_home_dir}/agent}}\""
@@ -1166,7 +1163,7 @@ fn build_wsl_pi_skill_sync_prelude(
         "CCPANES_WSL_PI_DST=\"$CCPANES_WSL_PI_ROOT/skills\"".to_string(),
         format!(
             "CCPANES_WSL_DEFAULT_SKILLS_VERSION_FILE={}",
-            shell_escape_posix(VERSION_FILE_NAME)
+            posix_quote(VERSION_FILE_NAME)
         ),
         "CCPANES_WSL_NEEDS_SYNC=0".to_string(),
         "if [ ! -f \"$CCPANES_WSL_PI_DST/$CCPANES_WSL_DEFAULT_SKILLS_VERSION_FILE\" ]; then CCPANES_WSL_NEEDS_SYNC=1; fi".to_string(),
@@ -1360,7 +1357,7 @@ fn push_wsl_codex_mcp_isolation_prelude(
     remote_parts.push("CCPANES_CODEX_REAL_HOME=\"${CODEX_HOME:-$HOME/.codex}\"".to_string());
     remote_parts.push(format!(
         "CCPANES_CODEX_ALLOWED={}",
-        shell_escape_posix(&allowed_lines)
+        posix_quote(&allowed_lines)
     ));
     remote_parts.push(
         r#"if [ -f "$CCPANES_CODEX_REAL_HOME/config.toml" ]; then
@@ -1444,7 +1441,7 @@ if [ -z "$CCPANES_CLI_BIN" ]; then
   echo "[cc-panes] 请在该发行版内安装原生 Linux 版 '$CCPANES_CLI_NAME' 后重试。" >&2
   exit 127
 fi"#,
-        cmd = shell_escape_posix(command),
+        cmd = posix_quote(command),
         marker = WSL_NATIVE_CLI_MISSING_MARKER,
     ));
 }
@@ -1482,24 +1479,7 @@ pub(crate) fn native_cli_install_hint(cli_name: &str) -> String {
 
 #[cfg(windows)]
 pub(super) fn windows_path_to_wsl(path: &std::path::Path) -> Option<String> {
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    let normalized = normalized.strip_prefix("//?/").unwrap_or(&normalized);
-    let bytes = normalized.as_bytes();
-    if normalized.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
-        return None;
-    }
-
-    let mut suffix = normalized[2..].trim_start_matches('/').to_string();
-    if suffix.is_empty() {
-        return Some(format!("/mnt/{}", (bytes[0] as char).to_ascii_lowercase()));
-    }
-
-    suffix = suffix.replace('\\', "/");
-    Some(format!(
-        "/mnt/{}/{}",
-        (bytes[0] as char).to_ascii_lowercase(),
-        suffix
-    ))
+    cc_panes_paths::drive_to_wsl_posix(&path.to_string_lossy())
 }
 
 #[cfg(not(windows))]
