@@ -291,7 +291,7 @@ The dev build uses `--config src-tauri/tauri.dev.conf.json` to override settings
 1. **Model**: `src-tauri/src/models/` (Rust) + `web/types/` (TS)
 2. **Repository**: `src-tauri/src/repository/`
 3. **Service (Rust)**: `src-tauri/src/services/`
-4. **Command**: `src-tauri/src/commands/` + register in `lib.rs`
+4. **Command**: `src-tauri/src/commands/` + register in `src-tauri/src/invoke_handler.rs`
 5. **Service (TS)**: `web/services/`
 6. **Store**: `web/stores/` (Zustand + Immer)
 7. **Component**: `web/components/`
@@ -358,7 +358,7 @@ The CI pipeline (`.github/workflows/ci.yml`) runs:
 |------|---------|
 | `web/App.tsx` | React root component |
 | `web/stores/usePanesStore.ts` | Pane tree state management |
-| `src-tauri/src/lib.rs` | Tauri command registration |
+| `src-tauri/src/invoke_handler.rs` | Tauri command registration |
 | `src-tauri/tauri.conf.json` | Tauri app configuration |
 | `Cargo.toml` | Workspace definition |
 | `package.json` | Node.js dependencies and scripts |

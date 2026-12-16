@@ -126,7 +126,7 @@ cc-panes/
 ├── src-tauri/                     # Tauri Rust 后端（薄包装层）
 │   └── src/
 │       ├── main.rs                # 应用入口
-│       ├── lib.rs                 # 命令注册入口
+│       ├── lib.rs                 # 桌面端入口（启动步骤在 startup/，命令注册在 invoke_handler.rs）
 │       ├── commands/              # Tauri IPC 命令层
 │       ├── services/              # 业务逻辑层
 │       ├── repository/            # 数据访问层 (SQLite)
@@ -168,7 +168,8 @@ cc-panes/
 
 | 文件 | 说明 |
 |------|------|
-| `src-tauri/src/lib.rs` | 命令注册 + 服务初始化入口 |
+| `src-tauri/src/invoke_handler.rs` | Tauri 命令注册 |
+| `src-tauri/src/startup/` | 启动步骤、服务初始化（`startup/services/`） |
 | `src-tauri/src/commands/workspace_commands.rs` | 工作空间命令（Tauri Command 范例） |
 | `src-tauri/src/commands/project_commands.rs` | 项目命令 |
 | `src-tauri/src/commands/terminal_commands.rs` | 终端命令 |
@@ -249,7 +250,7 @@ flutter pub get && flutter analyze && flutter test
 1. **Model**: 在 `src-tauri/src/models/` 定义 Rust 数据模型，在 `web/types/` 定义 TS 类型
 2. **Repository**: 在 `src-tauri/src/repository/` 实现数据访问
 3. **Service (Rust)**: 在 `src-tauri/src/services/` 实现业务逻辑
-4. **Command**: 在 `src-tauri/src/commands/` 注册 Tauri 命令，在 `lib.rs` 添加到 `invoke_handler`
+4. **Command**: 在 `src-tauri/src/commands/` 注册 Tauri 命令，在 `src-tauri/src/invoke_handler.rs` 添加注册
 5. **Service (TS)**: 在 `web/services/` 封装 `invoke()` 调用
 6. **Store**: 在 `web/stores/` 创建或更新 Zustand store
 7. **Component**: 在 `web/components/` 实现 UI 组件
