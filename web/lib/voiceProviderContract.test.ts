@@ -7,7 +7,7 @@
 // 做法照抄 themeShapeRustContract.test.ts：真扫 Rust 源码，而不是抄一份常量自证。
 import { describe, it, expect } from "vitest";
 // Vite raw import 读源码，避开 node:fs（web 的 tsconfig 不含 node 类型）
-import rustSettings from "../../cc-panes-core/src/models/settings.rs?raw";
+import rustSettings from "../../cc-panes-core/src/models/settings/voice.rs?raw";
 import {
   DEFAULT_VOICE_CUSTOM_BASE_URL,
   DEFAULT_VOICE_CUSTOM_MODEL,
