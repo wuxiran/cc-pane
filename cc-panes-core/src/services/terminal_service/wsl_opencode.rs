@@ -269,4 +269,36 @@ mod tests {
         let fail = |_: &str| None;
         assert!(rewrite_opencode_config_for_wsl(&mut config, &fail, None).is_err());
     }
+
+    /// WSL 会话的 YOLO 与供应商都写进每会话配置（启动参数里没有），所以 `launch_args`
+    /// 不把它们算作已丢弃。
+    #[test]
+    fn session_config_carries_yolo_permission_and_managed_provider() {
+        let data = tempfile::tempdir().unwrap();
+        let env = HashMap::new();
+        let shared = HashMap::new();
+        let options = HashMap::new();
+        let provider = cc_cli_adapters::CliProvider {
+            id: "p".to_string(),
+            name: "P".to_string(),
+            provider_type: "opencode".to_string(),
+            api_key: Some("wsl-test-secret".to_string()),
+            base_url: Some("https://provider.example.test/v1".to_string()),
+            ..Default::default()
+        };
+        let mut inputs = inputs(&env, &shared, &[], None, &options);
+        inputs.provider = Some(&provider);
+        inputs.yolo_mode = true;
+        inputs.data_dir = data.path().to_path_buf();
+        let path = cc_cli_adapters::OpenCodeAdapter::new()
+            .write_wsl_session_config(&wsl_opencode_context(inputs))
+            .unwrap()
+            .expect("session config");
+        let config: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            config["provider"]["opencode"]["options"]["baseURL"],
+            "https://provider.example.test/v1"
+        );
+        assert_eq!(config["permission"], "allow");
+    }
 }

@@ -4,6 +4,7 @@ import type {
   KnownCliTool,
   WorkspaceLaunchEnvironment,
 } from "@/types";
+import { CLI_TOOL_TABS } from "@/types/provider";
 import { supportsSshLaunch } from "@/lib/cliInjectionRules";
 import { injectionProfileFor } from "@/stores/useCliInjectionProfilesStore";
 
@@ -34,29 +35,15 @@ export interface SidebarCliLaunchItem {
   label: string;
 }
 
+// 顺序与供应商页的 CLI tab 一致；文案 key 同后缀（`tabPi` → sidebar 的 `cliToolPi`）。
 // SSH 能否启动读 CLI 注入描述的 `runtimes.ssh.launch`（docs/110 单源），不在这里写死。
 export const SIDEBAR_LAUNCH_CLI_TOOLS: ReadonlyArray<{
   id: SidebarLaunchCliTool;
   labelKey: string;
-}> = [
-  { id: "claude", labelKey: "cliToolClaude" },
-  { id: "codex", labelKey: "cliToolCodex" },
-  { id: "pi", labelKey: "cliToolPi" },
-  { id: "omp", labelKey: "cliToolOmp" },
-  { id: "gemini", labelKey: "cliToolGemini" },
-  { id: "kimi", labelKey: "cliToolKimi" },
-  { id: "opencode", labelKey: "cliToolOpenCode" },
-  { id: "cursor", labelKey: "cliToolCursor" },
-  { id: "grok", labelKey: "cliToolGrok" },
-  { id: "jcode", labelKey: "cliToolJcode" },
-  { id: "antigravity", labelKey: "cliToolAntigravity" },
-  // 终端 CLI（裸启动）：SSH 是否可启动同样读注入描述（runtimes.ssh.launch=false）
-  { id: "kiro", labelKey: "cliToolKiro" },
-  { id: "fx", labelKey: "cliToolFx" },
-  { id: "muse", labelKey: "cliToolMuse" },
-  // Freehand：Provider / effort / resume；SSH 同样读注入描述（runtimes.ssh.launch=false）
-  { id: "freehand", labelKey: "cliToolFreehand" },
-];
+}> = CLI_TOOL_TABS.map(({ id, labelKey }) => ({
+  id,
+  labelKey: labelKey.replace(/^tab/, "cliTool"),
+}));
 
 const LEGACY_DEFAULT_FAVORITES = ["terminal-default", "claude-local", "codex-local"];
 

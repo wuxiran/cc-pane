@@ -43,13 +43,7 @@ pub fn sender_label(cli_tool: Option<&str>, project_name: Option<&str>) -> Strin
     let cli = cli_tool
         .map(str::trim)
         .filter(|c| !c.is_empty())
-        .map(|c| match c {
-            "claude" => "Claude Code",
-            "codex" => "Codex",
-            "gemini" => "Gemini CLI",
-            "opencode" => "OpenCode",
-            other => other,
-        });
+        .map(|c| cc_cli_adapters::descriptor_for(c).map_or(c, |cli| cli.product_name));
     let project = project_name.map(str::trim).filter(|p| !p.is_empty());
     match (cli, project) {
         (Some(cli), Some(project)) => format!("{cli} · {project}"),
@@ -148,6 +142,11 @@ mod tests {
             "Claude Code · cc-pane"
         );
         assert_eq!(sender_label(Some("codex"), None), "Codex");
+        assert_eq!(sender_label(Some("gemini"), None), "Gemini CLI");
+        assert_eq!(sender_label(Some("opencode"), None), "OpenCode");
+        // 以前只认上面四个，其余直接显示裸 id；现在取产品名，未登记的仍原样显示
+        assert_eq!(sender_label(Some("omp"), Some("p")), "Oh My Pi · p");
+        assert_eq!(sender_label(Some("custom"), None), "custom");
         assert_eq!(sender_label(None, Some("p")), "Agent · p");
         assert_eq!(sender_label(Some(" "), Some(" ")), "Agent");
     }

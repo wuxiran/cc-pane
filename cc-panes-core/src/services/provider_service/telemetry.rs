@@ -39,23 +39,9 @@ impl LaunchEnvOptions {
     }
 }
 
-const CLAUDE_OPT_OUT: &[(&str, &str)] =
-    &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")];
-const GEMINI_OPT_OUT: &[(&str, &str)] = &[("GEMINI_TELEMETRY_ENABLED", "false")];
-const GROK_OPT_OUT: &[(&str, &str)] = &[
-    ("GROK_TELEMETRY_ENABLED", "false"),
-    ("DISABLE_TELEMETRY", "1"),
-    ("DISABLE_ERROR_REPORTING", "1"),
-];
-
-/// 某个 CLI 官方的关遥测变量；没有已确认的环境变量机制时返回空。
+/// 某个 CLI 官方的关遥测变量（适配器声明，docs/124）；没有已确认的环境变量机制时返回空。
 pub fn telemetry_opt_out_vars(cli_tool: &str) -> &'static [(&'static str, &'static str)] {
-    match cli_tool {
-        "claude" => CLAUDE_OPT_OUT,
-        "gemini" => GEMINI_OPT_OUT,
-        "grok" => GROK_OPT_OUT,
-        _ => &[],
-    }
+    cc_cli_adapters::descriptor_for(cli_tool).map_or(&[], |cli| cli.provider_env.telemetry_opt_out)
 }
 
 /// 「这次确实带着 API key」：账号自己的密钥非空，或供应商 / 账号上填了非空的密钥类变量
@@ -118,17 +104,24 @@ mod tests {
     #[test]
     fn api_key_account_gets_cli_specific_vars() {
         let claude = telemetry_env_for_launch(ON, "p1", AccountKind::ApiKey, true, "claude");
-        assert_eq!(claude, CLAUDE_OPT_OUT);
+        assert_eq!(
+            claude,
+            [("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")]
+        );
         assert!(!claude
             .iter()
             .any(|(name, _)| *name == "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"));
         assert_eq!(
             telemetry_env_for_launch(ON, "p1", AccountKind::ApiKey, true, "gemini"),
-            GEMINI_OPT_OUT
+            [("GEMINI_TELEMETRY_ENABLED", "false")]
         );
         assert_eq!(
             telemetry_env_for_launch(ON, "p1", AccountKind::ApiKey, true, "grok"),
-            GROK_OPT_OUT
+            [
+                ("GROK_TELEMETRY_ENABLED", "false"),
+                ("DISABLE_TELEMETRY", "1"),
+                ("DISABLE_ERROR_REPORTING", "1"),
+            ]
         );
     }
 
