@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Terminal } from "@xterm/xterm";
-import { SerializeAddon } from "@xterm/addon-serialize";
+import { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import { serializeTerminalSnapshot, terminalSnapshotMouseEncoding } from "./terminalSnapshotModes";
 
 const terminals: Terminal[] = [];

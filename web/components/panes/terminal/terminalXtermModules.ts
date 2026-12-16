@@ -21,7 +21,7 @@ import type { createTerminalRendererController } from "../terminalRendererContro
 export interface XtermRuntime {
   Terminal: (typeof import("@xterm/xterm"))["Terminal"];
   FitAddon: (typeof import("@xterm/addon-fit"))["FitAddon"];
-  SerializeAddon: (typeof import("@xterm/addon-serialize"))["SerializeAddon"];
+  SerializeAddon: (typeof import("@/lib/vendor/xterm-serialize/SerializeAddon"))["SerializeAddon"];
   Unicode11Addon: (typeof import("@xterm/addon-unicode11"))["Unicode11Addon"];
   createTerminalRendererController: typeof createTerminalRendererController;
 }
@@ -33,7 +33,7 @@ export function loadXtermRuntime(): Promise<XtermRuntime> {
     runtimePromise = Promise.all([
       import("@xterm/xterm"),
       import("@xterm/addon-fit"),
-      import("@xterm/addon-serialize"),
+      import("@/lib/vendor/xterm-serialize/SerializeAddon"),
       import("@xterm/addon-unicode11"),
       // xterm.css 与 JS 同 chunk 取回并在构造 Terminal 前就绪——样式只作用于
       // xterm 自建 DOM，首屏有没有它对其余界面零影响，加载完成后逐像素一致。

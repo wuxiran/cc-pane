@@ -3,7 +3,7 @@
 import type { TerminalResyncTrigger } from "@/components/panes/terminalResync";
 import { useCallback, useMemo } from "react";
 import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import type { TerminalHiddenWriteBuffer } from "../terminalHiddenWriteBuffer";
 import {
   bindTerminalSessionCallbacks,
