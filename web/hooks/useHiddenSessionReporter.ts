@@ -10,11 +10,13 @@
 import { useEffect } from "react";
 import { usePanesStore } from "@/stores";
 import { useTabViewStateStore, type ViewAggregate } from "@/stores/useTabViewStateStore";
-import { collectTabs, collectTerminalSessionIdsWithSaved } from "@/lib/paneSessions";
+import { collectTabs, collectTerminalLeaves, collectTerminalSessionIdsWithSaved } from "@/lib/paneSessions";
+import { findSessionPointer } from "@/stores/panes/sessionReferences";
+import { useSessionOwnershipStore } from "@/stores/useSessionOwnershipStore";
 import { invokeIfTauri, isTauriRuntime } from "@/services/runtime";
 import { setHiddenTerminalOutputSessions } from "@/services/terminalService";
 import { handleErrorSilent } from "@/utils/errorHandler";
-import type { LayoutEntry, PaneNode } from "@/types";
+import type { LayoutEntry, PaneNode, TerminalPaneLeaf } from "@/types";
 
 // Keep the source-side gate close to the visibility edge. A long debounce lets a
 // newly hidden pane flood the renderer before the daemon stops that stream.
@@ -23,12 +25,17 @@ const REPORT_DEBOUNCE_MS = 100;
 /**
  * 从聚合表 + 布局树推导「当前不可见的会话全集」。纯函数，便于测试。
  *
- * 四条口径规则：
- * 1. 只算**有聚合记录且 anyVisible=false** 的 owner——从未上报过的 owner
- *    走安全默认（不上报隐藏），宁可多推流也不错杀；
- * 2. owner=tabId 时会话集取自当前树（含 savedSessionId，与销毁口径一致）；
- * 3. selfchat: 前缀的 owner 不在 pane 树里，它的会话由 SelfChat 自己的
- *    生命周期管，本上报不覆盖（它没有 daemon 镜像诉求）。
+ * 口径规则：
+ * 1. tab 隐藏 = 有聚合记录且 anyVisible=false（forceAllHidden 时：全部 tab）；
+ *    从未上报过的 tab 走安全默认（视为可见），宁可多推流也不错杀；
+ * 2. **弹出标签永远视为可见**：弹窗在独立 WebView、独立 store，它的视图上报主窗口
+ *    看不见；daemon 掐的是整个 app 连接（Rust 桥被两个 WebView 共用），判成隐藏
+ *    = 弹窗里正在看的终端冻结；
+ * 3. 会话取自树（含 savedSessionId，与销毁口径一致），并且**会话级**判定：只有在
+ *    没有任何可见的真实视图引用它时才算隐藏。同一 PTY 被两个 tab 引用时（事故
+ *    770cae85），隐藏的那个曾把会话报成 hidden，可见那个一帧都收不到。指针视图
+ *    （isPointerLeaf，归属规则下不挂 TerminalView 的格子）不算真实视图；
+ * 4. selfchat: 前缀的 owner 不在 pane 树里，本上报不覆盖。
  */
 export function deriveHiddenSessions(
   aggregate: Record<string, ViewAggregate>,
@@ -37,32 +44,30 @@ export function deriveHiddenSessions(
   currentRootPane: PaneNode,
   isPoppedOut: (tabId: string) => boolean,
   forceAllHidden = false,
+  isPointerLeaf: (tabId: string, leaf: TerminalPaneLeaf) => boolean = () => false,
 ): string[] {
-  const hiddenOwners = new Set<string>();
-  for (const [owner, agg] of Object.entries(aggregate)) {
-    if (owner.startsWith("selfchat:")) continue;
-    // **弹出标签必须排除**：弹窗在独立 WebView、
-    // 独立 store，它的 popup 视图上报主窗口永远看不见——主窗口切走后本
-    // 派生会把它判成 hidden，而 daemon 掐的是整个 app 连接（Rust 桥被两个
-    // WebView 共用），结果是**弹窗里正在看的终端冻结**。弹出期间一律视为
-    // 可见，宁可多推流。
-    if (isPoppedOut(owner)) continue;
-    if (forceAllHidden || !agg.anyVisible) hiddenOwners.add(owner);
-  }
-  if (hiddenOwners.size === 0) return [];
-
-  // 4. 会话只有在**所有**引用它的 tab 都隐藏时才算隐藏。同一 PTY 挂在两个
-  //    tab 上时（事故 770cae85：隐藏的那个把会话报成 hidden），daemon 掐的是
-  //    整条 app 连接上的该会话——可见的那个视图会一帧都收不到、看起来冻死。
+  const isTabHidden = (tabId: string): boolean => {
+    if (isPoppedOut(tabId)) return false;
+    if (forceAllHidden) return true;
+    const agg = aggregate[tabId];
+    return Boolean(agg && !agg.anyVisible);
+  };
   const sessions = new Set<string>();
   const visibleSessions = new Set<string>();
   for (const layout of layouts) {
     const tree = layout.id === currentLayoutId ? currentRootPane : layout.rootPane;
     if (!tree) continue;
     for (const tab of collectTabs(tree)) {
-      const target = hiddenOwners.has(tab.id) ? sessions : visibleSessions;
-      for (const sid of collectTerminalSessionIdsWithSaved(tab)) {
-        target.add(sid);
+      const hidden = isTabHidden(tab.id);
+      if (tab.contentType !== "terminal" || !tab.terminalRootPane) {
+        for (const sid of collectTerminalSessionIdsWithSaved(tab)) (hidden ? sessions : visibleSessions).add(sid);
+        continue;
+      }
+      for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
+        if (!hidden && isPointerLeaf(tab.id, leaf)) continue;
+        for (const sid of [leaf.sessionId, leaf.savedSessionId]) {
+          if (sid) (hidden ? sessions : visibleSessions).add(sid);
+        }
       }
     }
   }
@@ -80,21 +85,18 @@ export function useHiddenSessionReporter(): void {
 
     const computeHidden = (): string[] => {
       const panes = usePanesStore.getState();
-      return document.visibilityState === "hidden"
-        ? [...new Set(
-            panes.layouts.flatMap((layout) =>
-              collectTabs(layout.id === panes.currentLayoutId ? panes.rootPane : layout.rootPane)
-                .filter((tab) => !panes.poppedOutTabs.has(tab.id))
-                .flatMap((tab) => collectTerminalSessionIdsWithSaved(tab)),
-            ),
-          )].sort()
-        : deriveHiddenSessions(
-            useTabViewStateStore.getState().aggregate,
-            panes.layouts,
-            panes.currentLayoutId,
-            panes.rootPane,
-            (tabId) => panes.poppedOutTabs.has(tabId),
-          );
+      const owners = useSessionOwnershipStore.getState().owners;
+      // 文档隐藏（主窗口最小化/切走）= 全部 tab 隐藏，但弹出标签例外；两个分支同一
+      // 会话级口径：弹窗还显示着的会话不能因为主窗口里另一个引用而被掐断。
+      return deriveHiddenSessions(
+        useTabViewStateStore.getState().aggregate,
+        panes.layouts,
+        panes.currentLayoutId,
+        panes.rootPane,
+        (tabId) => panes.poppedOutTabs.has(tabId),
+        document.visibilityState === "hidden",
+        (tabId, leaf) => findSessionPointer(panes, { tabId, leafId: leaf.id }, leaf, owners) !== null,
+      );
     };
 
     const report = () => {
@@ -136,12 +138,15 @@ export function useHiddenSessionReporter(): void {
     // poppedOutTabs 的翻转也影响派生（弹出/收回不经过可见性聚合），
     // 同值去抖比较会吸收无关的 panes store 变化。
     const unsubscribePanes = usePanesStore.subscribe(() => schedule());
+    // 归属变化会把格子在真实视图/指针视图之间切换，影响会话级可见性。
+    const unsubscribeOwnership = useSessionOwnershipStore.subscribe(() => schedule());
     document.addEventListener("visibilitychange", onDocumentVisibilityChange);
     schedule();
 
     return () => {
       unsubscribe();
       unsubscribePanes();
+      unsubscribeOwnership();
       document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
       if (timer) clearTimeout(timer);
     };

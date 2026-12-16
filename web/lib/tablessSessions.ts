@@ -174,6 +174,8 @@ export async function attachLiveSession(
     return { kind: "failed" };
   }
   usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
+  // adoptSession 可能复活的是别的布局里已有的格子（归属规则不新建第二份）：显式聚焦。
+  focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
   return { kind: "adopted", tabId };
 }
 

@@ -156,6 +156,41 @@ describe("LayoutDeleteDialog side effects", () => {
   });
 });
 
+describe("删布局不杀其他布局仍引用的会话（评审 P2）", () => {
+  beforeEach(() => {
+    callOrder.length = 0;
+    detachOutput.mockClear();
+    killSession.mockClear();
+    getPoppedTabs.mockImplementation(() => new Map<string, string>());
+  });
+
+  it("s1 仍被 layout-a 的终端显示：只杀、只 detach s2", async () => {
+    const keepPanel = createPanel();
+    keepPanel.tabs = [{
+      id: "tab-keep", title: "keep", contentType: "terminal", projectId: "p", projectPath: "/tmp/p",
+      sessionId: "s1", terminalRootPane: { type: "leaf", id: "leaf-keep", sessionId: "s1" },
+      activeTerminalPaneId: "leaf-keep",
+    }];
+    keepPanel.activeTabId = "tab-keep";
+    const summary = makeSummary({ poppedTabIds: [] });
+    usePanesStore.setState({
+      rootPane: keepPanel, activePaneId: keepPanel.id, currentLayoutId: "layout-a",
+      layouts: [
+        { id: "layout-a", name: "A", kind: "normal", rootPane: keepPanel, activePaneId: keepPanel.id },
+        summary.layout,
+      ],
+      deleteLayout: vi.fn(() => callOrder.push("deleteLayout")),
+    });
+    const user = userEvent.setup();
+    render(<LayoutDeleteDialog summary={summary} onClose={() => {}} t={t} />);
+    await user.click(screen.getByText("confirmDeleteLayout"));
+    await waitFor(() => expect(callOrder).toContain("deleteLayout"));
+    expect(killSession).toHaveBeenCalledTimes(1);
+    expect(killSession).toHaveBeenCalledWith("s2");
+    expect(detachOutput).not.toHaveBeenCalledWith("s1");
+  });
+});
+
 describe("杀集口径（坏味道审计 D 的 bug 修复）", () => {
   it("恢复中的会话（仅 savedSessionId）必须进杀集——窄口径会漏成孤儿", async () => {
     const { summarizeLayoutDelete } = await import("./LayoutDeleteDialog");

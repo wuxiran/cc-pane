@@ -22,7 +22,12 @@ import {
 } from "../terminalRestoreQueue";
 import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { findLiveSavedSessionId } from "../terminalViewHelpers";
-import { blockIfSessionMountedElsewhere } from "./duplicateSessionGuard";
+import {
+  claimViewSession,
+  mayKillCreatedSession,
+  pointViewAtOwnedSession,
+  releaseViewSession,
+} from "./sessionOwnershipGuard";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { TerminalViewProps } from "./terminalViewTypes";
@@ -177,7 +182,7 @@ export function useTerminalDeferredRestore({
             const liveSavedSessionId = await findLiveSavedSessionId(props.savedSessionId);
             if (
               liveSavedSessionId
-              && blockIfSessionMountedElsewhere(liveSavedSessionId, props.tabId, props.paneId, logRestoreEvent)
+              && !claimViewSession(liveSavedSessionId, props.tabId, props.paneId, logRestoreEvent)
             ) {
               reportRestoreLaunchState("idle");
               return;
@@ -292,6 +297,13 @@ export function useTerminalDeferredRestore({
               isCancelled: () => isUnmountedRef.current,
               onState: reportRestoreLaunchState,
             });
+            // S→R 去重还回别的格子已拥有的会话：不绑、不杀，改当指针。
+            if (props.tabId && props.paneId && !claimViewSession(sessionId, props.tabId, props.paneId, logRestoreEvent)) {
+              slot.release();
+              reportRestoreLaunchState("idle");
+              pointViewAtOwnedSession(sessionId, props.tabId, props.paneId);
+              return;
+            }
             if (
               props.tabId
               && props.paneId
@@ -302,16 +314,17 @@ export function useTerminalDeferredRestore({
                 sessionId === props.savedSessionId,
               )
             ) {
-              if (sessionId !== props.savedSessionId) {
+              if (sessionId !== props.savedSessionId && mayKillCreatedSession(sessionId, props.tabId, props.paneId)) {
                 await killDuplicateSessionAfterCreate(sessionId);
               }
+              releaseViewSession(sessionId, props.tabId, props.paneId);
               throw createRestoreLaunchCancelledError();
             }
             slot.release();
             reportRestoreLaunchState("idle");
 
             if (isUnmountedRef.current) {
-              if (sessionId !== props.savedSessionId) {
+              if (sessionId !== props.savedSessionId && mayKillCreatedSession(sessionId, props.tabId, props.paneId)) {
                 killSessionOnUnmounted(sessionId);
               }
               return;

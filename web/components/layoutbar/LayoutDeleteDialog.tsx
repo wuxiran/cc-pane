@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { TFunction } from "i18next";
 import { toastOk } from "@/lib/feedback";
 import { usePanesStore } from "@/stores";
+import { collectSessionsReferencedOutsideLayout } from "@/stores/panes/sessionReferences";
 import { getPoppedTabs } from "@/services";
 import {
   collectTerminalLeaves,
@@ -105,7 +106,12 @@ export default function LayoutDeleteDialog({
       //
       // 传 summary.sessionIds 而不是重新遍历树：summary 是打开对话框那一刻
       // 算好的（用户看到的数字就是它），重新遍历会与展示脱节。
-      await destroySessionsDirectly(summary.sessionIds, summary.poppedTabIds, "delete-layout");
+      // 其他布局仍引用的会话（同一 PTY 被两处引用）：确认时刻重算，不杀、不 detach。
+      const keepAlive = collectSessionsReferencedOutsideLayout(usePanesStore.getState(), layout.id);
+      await destroySessionsDirectly(summary.sessionIds, summary.poppedTabIds, "delete-layout", {
+        protectSessionIds: keepAlive,
+        keepAliveSessionIds: keepAlive,
+      });
       deleteLayout(layout.id);
       toastOk(t("layoutDeleted", { name: layout.name }));
     } finally {

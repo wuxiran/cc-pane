@@ -794,5 +794,10 @@
   "promptBubbleDone": "Done, not viewed yet",
   "promptBubbleFailed": "Failed",
   "promptBubbleOthers": "{{count}} more sessions need attention",
-  "promptBubbleDismiss": "Hide bubble (hover the tab to see it again)"
+  "promptBubbleDismiss": "Hide bubble (hover the tab to see it again)",
+  "sessionPointer": {
+    "openElsewhere": "This session is open in {{layout}} / {{tab}}",
+    "hint": "One terminal session is shown in one pane. This pane takes over automatically when that one closes.",
+    "goTo": "Go there"
+  }
 }

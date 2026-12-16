@@ -13,7 +13,6 @@ const ALLOWED_LAYOUT_TRAVERSAL_FILES = {
   "components/layoutbar/layoutGroupModel.ts": "computes layout strip order and manual group membership from layout ids only",
   "components/layoutbar/layoutStripTestUtils.ts": "test helper that rebuilds strip order from layout ids",
   "stores/panes/layoutActions.ts": "setLayoutOrder reorders the layouts array by id; snapshot apply collects restored layout ids for group sync",
-  "hooks/useHiddenSessionReporter.ts": "reports hidden terminal sessions across every stored layout when the window is occluded",
   "hooks/useLayoutSwitcherSync.ts": "serializes layout switcher metadata",
   "hooks/useLayoutScopeSync.ts": "merges retired layout-scope snapshot payloads (full arrays, starred included) back into the live tree",
   "stores/useLayoutScopeStore.ts": "collects session ids across every stored scope payload; iterates the full array so starred mirrors are protected",

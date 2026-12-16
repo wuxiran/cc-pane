@@ -20,6 +20,7 @@ import AgentChatView, { type TerminalViewMode } from "./AgentChatView";
 import LeaseReadOnlyBanner from "./LeaseReadOnlyBanner";
 import SplitView from "./SplitView";
 import { BlockedRestorePanel, LaunchErrorPanel, RestoreProgressChip } from "./TerminalLeafPanels";
+import { SessionPointerPanel, useSessionPointers } from "./SessionPointerPanel";
 import TerminalView from "./TerminalView";
 import type { TerminalViewHandle } from "./TerminalView";
 import TerminalStatusBar from "./TerminalStatusBar";
@@ -89,6 +90,8 @@ export default memo(function TerminalTabContent({
     (s) => s.settings?.terminal.showStatusBar ?? true,
   );
   const hasProjectPath = Boolean(tab.projectPath);
+  // 归属规则：引用的会话归别的格子所有 → 指针视图，不挂 TerminalView。
+  const sessionPointers = useSessionPointers(tab);
   // per-leaf Terminal|Chat；仅 runtime，不进 layout 快照。
   const [viewModes, setViewModes] = useState<Record<string, TerminalViewMode>>({});
   const setLeafViewMode = useCallback((leafId: string, mode: TerminalViewMode) => {
@@ -113,6 +116,7 @@ export default memo(function TerminalTabContent({
           })
         : null;
       const launchError = leaf.launchError ?? preflightError;
+      const pointerOwner = sessionPointers.get(leaf.id);
       const restoreBlocked = !leaf.sessionId && leaf.restoreBlockedReason;
       const showPlaceholder = !leaf.sessionId && !leaf.restoring;
       const showRestorePlaceholder = !leaf.sessionId && !!leaf.restoring;
@@ -136,7 +140,9 @@ export default memo(function TerminalTabContent({
             )?.id}
             className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
           >
-          {restoreBlocked ? (
+          {pointerOwner ? (
+            <SessionPointerPanel owner={pointerOwner} leaf={leaf} />
+          ) : restoreBlocked ? (
             <BlockedRestorePanel
               tabId={tab.id}
               terminalPaneId={leaf.id}
@@ -264,7 +270,7 @@ export default memo(function TerminalTabContent({
               </div>
             </div>
           ) : null}
-          {!restoreBlocked && !launchError && !leaf.launchFailure && showPlaceholder ? (
+          {!pointerOwner && !restoreBlocked && !launchError && !leaf.launchFailure && showPlaceholder ? (
             // 启动中 / 待选项目：居中的一行状态，不再是左上角带边框和阴影的卡片
             <div
               role="status"
@@ -286,7 +292,7 @@ export default memo(function TerminalTabContent({
               </div>
             </div>
           ) : null}
-          {!restoreBlocked && !launchError && showRestorePlaceholder ? (
+          {!pointerOwner && !restoreBlocked && !launchError && showRestorePlaceholder ? (
             <RestoreProgressChip entries={leafRestoreLogs} />
           ) : null}
           {leaf.sessionId && leaf.leaseReadOnly ? (

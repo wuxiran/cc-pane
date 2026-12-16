@@ -1,16 +1,20 @@
-// 事故 770cae85 回归：一个 PTY 被两个 tab 同挂。
-// - 接管（adoptSession）必须认出未激活布局里只带 savedSessionId 的待恢复格子；
-// - restoreLiveDaemonSessions 同一会话只认领给一个格子；
-// - 关闭其中一个 tab / 一格时不得 kill、不得 detach 仍被别处引用的会话。
+// 归属规则回归（事故 770cae85 + PR #290 评审的各条复现）：
+// 任一会话只有一个格子拥有并挂接；其他引用它的格子是指针视图；拥有者关闭后转移；
+// 只有没有任何引用时才允许 kill。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePanesStore } from "../usePanesStore";
 import { useTerminalStatusStore } from "../useTerminalStatusStore";
+import { useSessionOwnershipStore } from "../useSessionOwnershipStore";
 import { terminalService } from "@/services/terminalService";
 import type { Panel, Tab, TerminalPaneLeaf } from "@/types";
 import {
+  claimSessionOwnership,
   collectSessionsReferencedElsewhere,
-  findOtherLeafBoundToSession,
+  collectSessionsReferencedOutsideLayout,
+  findSessionPointer,
   findTabReferencingSessionAcrossLayouts,
+  isSessionHeldElsewhere,
+  resolveSessionOwner,
 } from "./sessionReferences";
 
 vi.mock("@/services/terminalService", () => ({
@@ -22,7 +26,7 @@ vi.mock("@/services/terminalService", () => ({
   },
 }));
 
-const SID = "770cae85-504c-4065-af02-3ad91ec591de";
+const S = "770cae85-504c-4065-af02-3ad91ec591de";
 
 function leaf(id: string, fields: Partial<TerminalPaneLeaf>): TerminalPaneLeaf {
   return { type: "leaf", id, sessionId: null, ...fields };
@@ -53,6 +57,17 @@ function install(current: Tab[], other: Tab[]) {
   });
 }
 
+function leafOf(tabId: string, leafId?: string): TerminalPaneLeaf {
+  const root = usePanesStore.getState().findTabAcrossLayouts(tabId)?.tab.terminalRootPane;
+  if (!root) throw new Error(`missing ${tabId}`);
+  if (root.type === "leaf") return root;
+  return root.children.find((child) => child.id === leafId) as TerminalPaneLeaf;
+}
+
+function pointerOf(tabId: string, leafId: string) {
+  return findSessionPointer(usePanesStore.getState(), { tabId, leafId }, leafOf(tabId, leafId));
+}
+
 function allTabIds(): string[] {
   const state = usePanesStore.getState();
   return state.layouts.flatMap((layout) => {
@@ -64,116 +79,212 @@ function allTabIds(): string[] {
 beforeEach(() => {
   vi.clearAllMocks();
   useTerminalStatusStore.setState({ statusMap: new Map() });
+  useSessionOwnershipStore.setState({ owners: {} });
 });
 
-describe("findTabReferencingSessionAcrossLayouts", () => {
-  it("finds a pending (savedSessionId-only) leaf in an inactive layout", () => {
+describe("ownership resolution", () => {
+  it("first claim wins; the other reference becomes a pointer to the owner", () => {
     install(
-      [terminalTab("tab-other", [leaf("lo", { sessionId: "unrelated" })])],
-      [terminalTab("tab-99e38cb5", [leaf("terminal-pane-4a6eeece", { savedSessionId: SID, restoring: true })])],
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
-    const state = usePanesStore.getState();
-    // 旧查询只认 leaf.sessionId —— 正是它让接管又建了第二个 tab。
-    expect(state.findTabBySessionAcrossLayouts(SID)).toBeNull();
-    expect(findTabReferencingSessionAcrossLayouts(state, SID)?.tab.id).toBe("tab-99e38cb5");
-    expect(state.findTabReferencingSessionAcrossLayouts(SID)?.layoutId).toBe("l2");
+    expect(pointerOf("tab-a", "a")).toBeNull();
+    expect(pointerOf("tab-b", "b")).toBeNull();
+    expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-a", leafId: "a" })).toBe(true);
+    expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-b", leafId: "b" })).toBe(false);
+    expect(pointerOf("tab-b", "b")).toMatchObject({ tabId: "tab-a", leafId: "a", layoutName: "One" });
+    expect(pointerOf("tab-a", "a")).toBeNull();
   });
 
-  it("prefers the bound leaf over a pending reference", () => {
+  it("a bound leaf owns the session even without a registry entry", () => {
     install(
-      [terminalTab("tab-live", [leaf("a", { sessionId: SID })])],
-      [terminalTab("tab-pending", [leaf("b", { savedSessionId: SID, restoring: true })])],
+      [terminalTab("tab-a", [leaf("a", { sessionId: S })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
-    expect(findTabReferencingSessionAcrossLayouts(usePanesStore.getState(), SID)?.tab.id).toBe("tab-live");
-  });
-});
-
-describe("adoptSession", () => {
-  it("returns the pending tab instead of creating a duplicate tab for the same PTY", () => {
-    install(
-      [terminalTab("tab-other", [leaf("lo", { sessionId: "unrelated" })])],
-      [terminalTab("tab-99e38cb5", [leaf("terminal-pane-4a6eeece", { savedSessionId: SID, restoring: true })])],
-    );
-    const before = allTabIds();
-    const tabId = usePanesStore.getState().adoptSession(SID, { projectPath: "/ws/sub2api-product" });
-    expect(tabId).toBe("tab-99e38cb5");
-    expect(allTabIds()).toEqual(before);
-  });
-});
-
-describe("restoreLiveDaemonSessions", () => {
-  it("adopts a live saved session into only one leaf", () => {
-    install(
-      [terminalTab("tab-a", [leaf("a", { savedSessionId: SID, restoring: true })])],
-      [terminalTab("tab-b", [leaf("b", { savedSessionId: SID, restoring: true })])],
-    );
-    const restored = usePanesStore.getState().restoreLiveDaemonSessions([
-      { sessionId: SID, status: "idle", lastOutputAt: 0, updatedAt: 0 },
-    ]);
-    expect(restored).toBe(1);
-    const state = usePanesStore.getState();
-    expect(findOtherLeafBoundToSession(state, SID, { tabId: "none", leafId: "none" })).not.toBeNull();
-    const bound = ["tab-a", "tab-b"].filter((id) => {
-      const found = state.findTabAcrossLayouts(id)?.tab.terminalRootPane as TerminalPaneLeaf;
-      return found.sessionId === SID;
-    });
-    expect(bound).toHaveLength(1);
+    expect(resolveSessionOwner(usePanesStore.getState(), S)?.tabId).toBe("tab-a");
+    expect(pointerOf("tab-b", "b")?.tabId).toBe("tab-a");
   });
 
-  it("does not adopt a saved session that is already bound elsewhere", () => {
+  it("a blocked leaf cannot own; its stale registry entry no longer counts", () => {
     install(
-      [terminalTab("tab-a", [leaf("a", { sessionId: SID })])],
-      [terminalTab("tab-b", [leaf("b", { savedSessionId: SID, restoring: true })])],
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true, restoreBlockedReason: "attach-rejected" })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
-    const restored = usePanesStore.getState().restoreLiveDaemonSessions([
-      { sessionId: SID, status: "idle", lastOutputAt: 0, updatedAt: 0 },
-    ]);
-    expect(restored).toBe(0);
+    useSessionOwnershipStore.getState().setOwner(S, "tab-a::a");
+    expect(resolveSessionOwner(usePanesStore.getState(), S)).toBeNull();
+    expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-b", leafId: "b" })).toBe(true);
+  });
+
+  it("a starred mirror (same tab + leaf) is the same view, not a pointer", () => {
+    const mirrored = terminalTab("tab-x", [leaf("x", { sessionId: S })]);
+    install([mirrored], []);
+    usePanesStore.setState((state) => ({
+      layouts: [...state.layouts, {
+        id: "star", name: "Star", kind: "starred",
+        rootPane: { type: "panel", id: "ps", tabs: [mirrored], activeTabId: "tab-x" }, activePaneId: "ps",
+      }],
+    }));
+    expect(pointerOf("tab-x", "x")).toBeNull();
+    expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-x", leafId: "x" })).toBe(true);
   });
 });
 
-describe("closing one of two tabs that share a PTY", () => {
-  it("does not kill or detach the session the other tab still shows", async () => {
+describe("P2: ownership transfers when the owner closes (no stranded PTY)", () => {
+  it("closing the owning tab keeps the PTY and lets the pointer leaf claim and attach", async () => {
     install(
-      [terminalTab("tab-c386f262", [leaf("b8baf43c", { sessionId: SID })])],
-      [terminalTab("tab-99e38cb5", [leaf("4a6eeece", { sessionId: SID })])],
+      [terminalTab("tab-a", [leaf("a", { sessionId: S })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
-    usePanesStore.getState().removeTabsInternal(["tab-c386f262"], "user-close");
+    expect(pointerOf("tab-b", "b")?.tabId).toBe("tab-a");
+    usePanesStore.getState().removeTabsInternal(["tab-a"], "user-close");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(terminalService.killSession).not.toHaveBeenCalled();
     expect(terminalService.detachOutput).not.toHaveBeenCalled();
-    expect(allTabIds()).not.toContain("tab-c386f262");
-    expect(allTabIds()).toContain("tab-99e38cb5");
-  });
-
-  it("still kills the session when the closed tab is its only owner", async () => {
-    install(
-      [terminalTab("tab-c386f262", [leaf("b8baf43c", { sessionId: SID })])],
-      [terminalTab("tab-99e38cb5", [leaf("4a6eeece", { sessionId: "other" })])],
-    );
-    usePanesStore.getState().removeTabsInternal(["tab-c386f262"], "user-close");
-    await vi.waitFor(() => expect(terminalService.killSession).toHaveBeenCalledWith(SID, "user-close"));
-    expect(terminalService.killSession).not.toHaveBeenCalledWith("other", expect.anything());
+    // 不再是指针：TerminalView 挂载 → 认领成功 → reattach（restoring + savedSessionId 保留）。
+    expect(pointerOf("tab-b", "b")).toBeNull();
+    expect(leafOf("tab-b")).toMatchObject({ savedSessionId: S, restoring: true });
+    expect(claimSessionOwnership(usePanesStore.getState(), S, { tabId: "tab-b", leafId: "b" })).toBe(true);
+    // 最后一个引用关掉才杀。
+    usePanesStore.getState().removeTabsInternal(["tab-b"], "user-close");
+    await vi.waitFor(() => expect(terminalService.killSession).toHaveBeenCalledWith(S, "user-close"));
   });
 
   it("closing one split leaf keeps a PTY another tab still references", () => {
     install(
-      [terminalTab("tab-split", [leaf("x", { sessionId: SID }), leaf("y", { sessionId: "solo" })])],
-      [terminalTab("tab-99e38cb5", [leaf("4a6eeece", { savedSessionId: SID, restoring: true })])],
+      [terminalTab("tab-split", [leaf("x", { sessionId: S }), leaf("y", { sessionId: "solo" })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
     );
     usePanesStore.getState().removeTerminalLeafInternal("tab-split", "x", "user-close");
     expect(terminalService.killSession).not.toHaveBeenCalled();
     expect(terminalService.detachOutput).not.toHaveBeenCalled();
+    expect(pointerOf("tab-b", "b")).toBeNull();
   });
 
-  it("collectSessionsReferencedElsewhere ignores the excluded tab and leaf", () => {
+  it("still kills when the closed tab is the session's only reference", async () => {
     install(
-      [terminalTab("tab-split", [leaf("x", { sessionId: SID }), leaf("y", { sessionId: "solo" })])],
+      [terminalTab("tab-a", [leaf("a", { sessionId: S })])],
+      [terminalTab("tab-b", [leaf("b", { sessionId: "other" })])],
+    );
+    usePanesStore.getState().removeTabsInternal(["tab-a"], "user-close");
+    await vi.waitFor(() => expect(terminalService.killSession).toHaveBeenCalledWith(S, "user-close"));
+    expect(terminalService.killSession).not.toHaveBeenCalledWith("other", expect.anything());
+  });
+});
+
+describe("P1: rollback never kills a session another leaf owns", () => {
+  it("isSessionHeldElsewhere is true for an S→R replacement already owned by another leaf", () => {
+    const R = "replacement-r";
+    install(
+      [terminalTab("tab-a", [leaf("a", { sessionId: R })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
+    );
+    expect(isSessionHeldElsewhere(usePanesStore.getState(), R, { tabId: "tab-b", leafId: "b" })).toBe(true);
+    expect(isSessionHeldElsewhere(usePanesStore.getState(), "fresh", { tabId: "tab-b", leafId: "b" })).toBe(false);
+  });
+
+  it("an in-flight claim (owner leaf not bound yet) also protects the session", () => {
+    const R = "replacement-r";
+    install(
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
+    );
+    expect(claimSessionOwnership(usePanesStore.getState(), R, { tabId: "tab-a", leafId: "a" })).toBe(true);
+    expect(isSessionHeldElsewhere(usePanesStore.getState(), R, { tabId: "tab-b", leafId: "b" })).toBe(true);
+  });
+});
+
+describe("P1: reconciliation anchor attach with a competing saved reference", () => {
+  it("attaches the anchored leaf and turns the other reference into a pointer", () => {
+    install(
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
+    );
+    const attached = usePanesStore.getState().attachSessionToAnchor({
+      sessionId: S, layoutId: "l1", tabId: "tab-a", terminalPaneId: "a",
+      expectedProjectPath: "/ws/sub2api-product",
+    });
+    expect(attached).toBe(true);
+    expect(resolveSessionOwner(usePanesStore.getState(), S)?.tabId).toBe("tab-a");
+    expect(pointerOf("tab-b", "b")?.tabId).toBe("tab-a");
+  });
+
+  it("rejects the anchor when another leaf already owns the session", () => {
+    install(
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true })])],
+      [terminalTab("tab-b", [leaf("b", { sessionId: S })])],
+    );
+    expect(usePanesStore.getState().attachSessionToAnchor({
+      sessionId: S, layoutId: "l1", tabId: "tab-a", terminalPaneId: "a",
+      expectedProjectPath: "/ws/sub2api-product",
+    })).toBe(false);
+  });
+});
+
+describe("adoptSession / lookups", () => {
+  it("finds a pending (savedSessionId-only) leaf in an inactive layout", () => {
+    install(
+      [terminalTab("tab-other", [leaf("lo", { sessionId: "unrelated" })])],
+      [terminalTab("tab-99e38cb5", [leaf("terminal-pane-4a6eeece", { savedSessionId: S, restoring: true })])],
+    );
+    const state = usePanesStore.getState();
+    expect(state.findTabBySessionAcrossLayouts(S)).toBeNull();
+    expect(findTabReferencingSessionAcrossLayouts(state, S)?.tab.id).toBe("tab-99e38cb5");
+  });
+
+  it("returns the existing pending tab instead of creating a second tab for the same PTY", () => {
+    install(
+      [terminalTab("tab-other", [leaf("lo", { sessionId: "unrelated" })])],
+      [terminalTab("tab-99e38cb5", [leaf("terminal-pane-4a6eeece", { savedSessionId: S, restoring: true })])],
+    );
+    const before = allTabIds();
+    expect(usePanesStore.getState().adoptSession(S, { projectPath: "/ws/sub2api-product" })).toBe("tab-99e38cb5");
+    expect(allTabIds()).toEqual(before);
+  });
+
+  it("revives a blocked-only reference instead of focusing a dead panel or duplicating", () => {
+    install(
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true, restoreBlockedReason: "missing-provenance" })])],
       [],
     );
+    // 只剩被阻断的引用：查找返回 null，调用方走接管。
+    expect(findTabReferencingSessionAcrossLayouts(usePanesStore.getState(), S)).toBeNull();
+    const before = allTabIds();
+    expect(usePanesStore.getState().adoptSession(S, { projectPath: "/ws/sub2api-product" })).toBe("tab-a");
+    expect(allTabIds()).toEqual(before);
+    expect(leafOf("tab-a").restoreBlockedReason).toBeUndefined();
+    expect(resolveSessionOwner(usePanesStore.getState(), S)?.tabId).toBe("tab-a");
+  });
+
+  it("restoreLiveDaemonSessions binds a live saved session to one leaf; the other is a pointer", () => {
+    install(
+      [terminalTab("tab-a", [leaf("a", { savedSessionId: S, restoring: true })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })])],
+    );
+    expect(usePanesStore.getState().restoreLiveDaemonSessions([
+      { sessionId: S, status: "idle", lastOutputAt: 0, updatedAt: 0 },
+    ])).toBe(1);
+    expect(leafOf("tab-a").sessionId).toBe(S);
+    expect(leafOf("tab-b").sessionId).toBeNull();
+    expect(pointerOf("tab-b", "b")?.tabId).toBe("tab-a");
+  });
+});
+
+describe("reference collectors", () => {
+  it("collectSessionsReferencedElsewhere ignores the excluded tab and leaf", () => {
+    install([terminalTab("tab-split", [leaf("x", { sessionId: S }), leaf("y", { sessionId: "solo" })])], []);
     const state = usePanesStore.getState();
     expect([...collectSessionsReferencedElsewhere(state, new Set(["tab-split"]))]).toEqual([]);
     expect([...collectSessionsReferencedElsewhere(state, new Set(), { tabId: "tab-split", leafId: "x" })])
       .toEqual(["solo"]);
+  });
+
+  it("collectSessionsReferencedOutsideLayout keeps sessions other layouts still use", () => {
+    install(
+      [terminalTab("tab-a", [leaf("a", { sessionId: S })])],
+      [terminalTab("tab-b", [leaf("b", { savedSessionId: S, restoring: true })]), terminalTab("tab-c", [leaf("c", { sessionId: "only-b" })])],
+    );
+    const keep = collectSessionsReferencedOutsideLayout(usePanesStore.getState(), "l2");
+    expect(keep.has(S)).toBe(true);
+    expect(keep.has("only-b")).toBe(false);
   });
 });

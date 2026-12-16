@@ -64,6 +64,26 @@ describe("deriveHiddenSessions", () => {
     )).toEqual([]);
   });
 
+  it("文档隐藏（forceAllHidden）时弹出标签仍按会话级可见：共享会话不被掐（评审 P2）", () => {
+    const p1 = panel("p1", [tab("t-popped", "s-shared"), tab("t-normal", "s-shared"), tab("t-other", "s-other")]);
+    const hidden = deriveHiddenSessions(
+      {}, [{ id: "l1", rootPane: p1 }], "l1", p1,
+      (tabId) => tabId === "t-popped",
+      true,
+    );
+    expect(hidden).toEqual(["s-other"]);
+  });
+
+  it("可见的指针视图不算真实视图：拥有者隐藏时会话照样隐藏", () => {
+    const p1 = panel("p1", [tab("t-owner", "s-shared"), tab("t-pointer", "", "s-shared")]);
+    const hidden = deriveHiddenSessions(
+      { "t-owner": agg(false), "t-pointer": agg(true) },
+      [{ id: "l1", rootPane: p1 }], "l1", p1, () => false, false,
+      (tabId) => tabId === "t-pointer",
+    );
+    expect(hidden).toEqual(["s-shared"]);
+  });
+
   it("**无聚合记录的 owner 不进隐藏集**——安全默认，宁可多推流也不错杀", () => {
     const p1 = panel("p1", [tab("t-unknown", "s-x")]);
     expect(deriveHiddenSessions({}, [{ id: "l1", rootPane: p1 }], "l1", p1, () => false)).toEqual([]);

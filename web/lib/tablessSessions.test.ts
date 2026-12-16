@@ -101,6 +101,8 @@ describe("attachLiveSession", () => {
     }));
     expect(markSessionLive).toHaveBeenCalledWith("pty-phone");
     expect(panes.setSessionLeaseReadOnly).toHaveBeenCalledWith("pty-phone", false);
+    // adoptSession 可能返回别的布局里已有的格子：必须显式聚焦返回的 tab。
+    expect(focusTab).toHaveBeenCalledWith("tab-new", expect.objectContaining({ switchAppView: true }));
   });
 
   it("does not adopt a session another instance holds", async () => {

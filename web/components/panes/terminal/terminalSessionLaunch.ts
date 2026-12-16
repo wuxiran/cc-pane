@@ -28,7 +28,12 @@ import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { withTerminalReplayPresentation } from "../terminalReplayPresentation";
 import { runTerminalReplay } from "../terminalReplaySemaphore";
 import { resolveLiveSavedSession } from "../terminalViewHelpers";
-import { blockIfSessionMountedElsewhere } from "./duplicateSessionGuard";
+import {
+  claimViewSession,
+  mayKillCreatedSession,
+  pointViewAtOwnedSession,
+  releaseViewSession,
+} from "./sessionOwnershipGuard";
 import { takeRecoveryFloor } from "../terminalViewOwnership";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
@@ -121,12 +126,9 @@ export async function launchOrAttachTerminalSession({
           source: liveLookup?.source ?? null,
         });
       }
-      // 同一 PTY 已绑定在别的格子上：不挂第二份视图（见 duplicateSessionGuard）。
-      if (
-        liveSavedSessionId
-        && !wakeStateRef.current
-        && blockIfSessionMountedElsewhere(liveSavedSessionId, props.tabId, props.paneId, logRestoreEvent)
-      ) {
+      // 归属规则：要挂接的会话已归别的格子所有 → 不挂第二份视图，本格成为指针视图。
+      const intendedAttachId = wakeStateRef.current?.sessionId ?? props.sessionId ?? liveSavedSessionId;
+      if (intendedAttachId && !claimViewSession(intendedAttachId, props.tabId, props.paneId, logRestoreEvent)) {
         reportRestoreLaunchState("idle");
         return;
       }
@@ -306,6 +308,13 @@ export async function launchOrAttachTerminalSession({
               onState: reportRestoreLaunchState,
             })
           : await launchSession();
+        // daemon 的 S→R 冷恢复去重可能把别的格子已拥有的 R 还回来：不绑、不杀，改当指针。
+        if (props.tabId && props.paneId && !claimViewSession(sessionId, props.tabId, props.paneId, logRestoreEvent)) {
+          slot.release();
+          reportRestoreLaunchState("idle");
+          pointViewAtOwnedSession(sessionId, props.tabId, props.paneId);
+          return;
+        }
         if (
           props.tabId
           && props.paneId
@@ -316,9 +325,10 @@ export async function launchOrAttachTerminalSession({
             Boolean(props.restoring && sessionId === props.savedSessionId),
           )
         ) {
-          if (sessionId !== props.savedSessionId) {
+          if (sessionId !== props.savedSessionId && mayKillCreatedSession(sessionId, props.tabId, props.paneId)) {
             await killDuplicateSessionAfterCreate(sessionId);
           }
+          releaseViewSession(sessionId, props.tabId, props.paneId);
           if (props.restoring) {
             logRestoreEvent("init.create.cancelled-after-create", {
               sessionId,
@@ -355,7 +365,11 @@ export async function launchOrAttachTerminalSession({
       }
 
       if (!isMounted()) {
-        if (!attachSessionId && sessionId !== props.savedSessionId) {
+        if (
+          !attachSessionId
+          && sessionId !== props.savedSessionId
+          && mayKillCreatedSession(sessionId, props.tabId, props.paneId)
+        ) {
           console.warn(`[TerminalView] Component unmounted during init, killing session: ${sessionId}`);
           killSessionOnUnmounted(sessionId);
         }
