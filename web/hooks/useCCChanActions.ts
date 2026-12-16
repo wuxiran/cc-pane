@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
 import { collectPanels } from "@/lib/paneTree";
-import { currentSessionPrompt } from "@/lib/notificationPrompt";
+import { clampNotificationPrompt } from "@/lib/notificationPrompt";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import { navigateToSettings } from "@/components/settings/settingsNavigation";
 import { openBotChat, requestBotCreate } from "@/components/bots/openBotChat";
@@ -51,6 +51,7 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
   const bindings = useResumeBindingStore.getState().bindings;
   const workspaces = useWorkspacesStore.getState().workspaces;
   const activePanel = panes.activePane();
+  const promptState = useSessionPromptStore.getState();
   const entries: SessionDirectoryEntry[] = [];
   for (const sessionId of useTerminalStatusStore.getState().statusMap.keys()) {
     const location = panes.findTabBySessionAcrossLayouts(sessionId);
@@ -77,7 +78,9 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       inLayout: Boolean(tab),
       layoutName: location?.layoutName ?? null,
       paneIndex,
-      lastPrompt: currentSessionPrompt(sessionId) ?? null,
+      lastPrompt: clampNotificationPrompt(promptState.prompts[sessionId]) ?? null,
+      lastPromptAt: promptState.promptAt[sessionId] ?? null,
+      turnStartedAt: promptState.turnStartedAt[sessionId] ?? null,
     });
   }
   return entries;

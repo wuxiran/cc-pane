@@ -9,9 +9,18 @@ interface SessionPromptState {
   prompts: Record<string, string>;
   /** 最近一次收到 hook 实时推送的时间，有它就不必再去读转录。 */
   liveAt: Record<string, number>;
+  /**
+   * 这句输入归属的时刻（通知卡「你的输入」做轮次归属用）：hook 实时推送 = 收到时刻；
+   * 转录补读 = 发起补读的那一轮的开始时刻；来源不明（重启后补读等）= 不记，不参与归属。
+   */
+  promptAt: Record<string, number>;
+  /** 每个会话最近一轮开始（进入运行态）的时刻。 */
+  turnStartedAt: Record<string, number>;
   unseen: Record<string, UnseenKind>;
   dismissed: Record<string, string>;
-  setPrompt: (sessionId: string, prompt: string, live?: boolean) => void;
+  /** `at`：这句输入归属的时刻；live 缺省取当前时间，非 live 缺省不记（不参与轮次归属）。 */
+  setPrompt: (sessionId: string, prompt: string, live?: boolean, at?: number) => void;
+  markTurnStarted: (sessionId: string, at: number) => void;
   markUnseen: (sessionId: string, kind: UnseenKind) => void;
   clearUnseen: (sessionIds: readonly string[]) => void;
   dismiss: (layoutId: string, signature: string) => void;
@@ -20,16 +29,26 @@ interface SessionPromptState {
 export const useSessionPromptStore = create<SessionPromptState>((set) => ({
   prompts: {},
   liveAt: {},
+  promptAt: {},
+  turnStartedAt: {},
   unseen: {},
   dismissed: {},
-  setPrompt: (sessionId, prompt, live = false) =>
+  setPrompt: (sessionId, prompt, live = false, at) =>
     set((state) => {
-      if (state.prompts[sessionId] === prompt && !live) return state;
+      const stamp = at ?? (live ? Date.now() : undefined);
+      if (state.prompts[sessionId] === prompt && !live && stamp === undefined) return state;
+      const promptAt = { ...state.promptAt };
+      // 换了一句但来源时刻不明：旧时刻不能张冠李戴到新句子上。
+      if (stamp !== undefined) promptAt[sessionId] = stamp;
+      else if (state.prompts[sessionId] !== prompt) delete promptAt[sessionId];
       return {
         prompts: { ...state.prompts, [sessionId]: prompt },
         liveAt: live ? { ...state.liveAt, [sessionId]: Date.now() } : state.liveAt,
+        promptAt,
       };
     }),
+  markTurnStarted: (sessionId, at) =>
+    set((state) => ({ turnStartedAt: { ...state.turnStartedAt, [sessionId]: at } })),
   markUnseen: (sessionId, kind) =>
     set((state) =>
       state.unseen[sessionId] === kind ? state : { unseen: { ...state.unseen, [sessionId]: kind } },

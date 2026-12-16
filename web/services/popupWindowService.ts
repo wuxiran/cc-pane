@@ -34,6 +34,13 @@ const poppedTabs = new Map<string, string>();
  * 异步回收在 await 关窗期间若遇到重新弹出，凭代号变化放弃清理，不误伤新窗口的归属。
  */
 const popGenerations = new Map<string, number>();
+/** 弹出窗口里显示的那条会话：分屏 tab 只弹一格，同 tab 的其他会话不在窗口里。 */
+const popSessions = new Map<string, string | null>();
+
+/** 弹出窗口承载的会话 id；未弹出 / 未知返回 null。 */
+export function getPoppedOutSessionId(tabId: string): string | null {
+  return poppedTabs.has(tabId) ? popSessions.get(tabId) ?? null : null;
+}
 let popGenerationSeq = 0;
 
 /** 当前弹出代号；未弹出返回 null。 */
@@ -54,6 +61,7 @@ export async function popOutTab(data: PopupTabData): Promise<void> {
   });
   poppedTabs.set(data.tabId, label);
   popGenerations.set(data.tabId, ++popGenerationSeq);
+  popSessions.set(data.tabId, data.sessionId);
 }
 
 /** 检查标签是否已弹出 */
@@ -122,6 +130,21 @@ export async function closePoppedOutTabWindow(
     }
   } catch (err) {
     console.warn("[popupWindowService] Failed to close popup window:", err);
+    return false;
+  }
+}
+
+/**
+ * 弹出窗口是否**确认不存在**。只有成功查询且查不到才返回 true；查询报错 / 非桌面运行时
+ * 返回 false——聚焦失败不等于窗口没了，不能据此回收（否则会与仍活着的弹出窗口同挂 PTY）。
+ */
+export async function isPopupWindowAbsent(tabId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const label = poppedTabs.get(tabId) ?? `popup-${tabId}`;
+  try {
+    return (await WebviewWindow.getByLabel(label)) === null;
+  } catch (err) {
+    console.warn("[popupWindowService] Failed to query popup window:", err);
     return false;
   }
 }

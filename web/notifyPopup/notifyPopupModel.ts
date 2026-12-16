@@ -2,6 +2,7 @@
 import type { SessionDirectoryEntry } from "@/ccchan/types";
 import type { NotifyPopupCard } from "@/services/notifyPopupService";
 import type { NotificationRecord } from "@/stores/useNotificationStore";
+import { promptForTurn } from "@/lib/notificationPrompt";
 
 /** 窗口里最多叠放的卡片数，多出的折叠成「还有 N 条」。 */
 export const MAX_VISIBLE_CARDS = 4;
@@ -52,6 +53,24 @@ export function toNotificationRecord(
     respondedAt,
     lastPrompt,
   };
+}
+
+/**
+ * 这张卡那一轮的「你的输入」。轮次开始优先用卡片自带耗时反推（后端口径，与目录何时到无关），
+ * 没有耗时才用目录里的最近一轮开始（且必须不晚于卡片时刻）。输入时刻须落在这一轮之内。
+ */
+export function cardTurnPrompt(
+  card: NotifyPopupCard,
+  entry: SessionDirectoryEntry | undefined,
+): string | undefined {
+  if (!entry?.lastPrompt) return undefined;
+  const fromDuration = typeof card.durationMs === "number" && card.durationMs >= 0
+    ? card.timestamp - card.durationMs
+    : undefined;
+  const fromDirectory = entry.turnStartedAt != null && entry.turnStartedAt <= card.timestamp
+    ? entry.turnStartedAt
+    : undefined;
+  return promptForTurn(entry.lastPrompt, entry.lastPromptAt, fromDuration ?? fromDirectory, card.timestamp);
 }
 
 /**

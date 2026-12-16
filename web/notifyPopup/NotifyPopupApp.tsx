@@ -24,7 +24,7 @@ import {
   requestDirectory,
   viewCard,
 } from "./notifyPopupActions";
-import { RESPONDED_DISMISS_MS, splitVisibleCards } from "./notifyPopupModel";
+import { cardTurnPrompt, RESPONDED_DISMISS_MS, splitVisibleCards } from "./notifyPopupModel";
 
 function logFailure(action: string) {
   return (error: unknown) => console.warn(`[notify-popup] ${action} failed:`, error);
@@ -81,8 +81,9 @@ function useReportHeight(ref: React.RefObject<HTMLDivElement | null>): void {
 }
 
 /**
- * 每张卡的「你的输入」快照：卡片第一次遇到带输入的目录条目时记下，之后不随会话新输入变化——
- * 卡片说的是触发那一轮的那句。卡片消失即丢弃。
+ * 每张卡的「你的输入」快照：只收属于这张卡那一轮的输入（见 cardTurnPrompt），一旦记下
+ * 就不再变；还没等到时，后续目录更新里同一轮的输入（补读）仍可补上，之后某轮的永远不收。
+ * 卡片消失即丢弃。
  */
 function useCardPrompts(
   cards: readonly PopupCard[],
@@ -95,7 +96,7 @@ function useCardPrompts(
       let changed = false;
       for (const card of cards) {
         const kept = current[card.id];
-        const prompt = kept ?? directory.get(card.sessionId)?.lastPrompt?.trim();
+        const prompt = kept ?? cardTurnPrompt(card, directory.get(card.sessionId));
         if (prompt) next[card.id] = prompt;
         if (prompt !== kept) changed = true;
       }

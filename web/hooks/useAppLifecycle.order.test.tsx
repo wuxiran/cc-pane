@@ -112,7 +112,7 @@ describe("MainApp 生命周期 effect 顺序特征", () => {
       "webview:terminal-exit",
       "listen:history-updated",
       "keydown:recent-files",
-      "listen:popup-window-closing",
+      "listen:popup-window-destroyed",
       "listen:tauri://window-destroyed",
     ]);
 

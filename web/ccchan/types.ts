@@ -71,6 +71,10 @@ export interface SessionDirectoryEntry {
   paneIndex?: number | null;
   /** 该会话最后一次用户输入（≤300 字符；通知卡片「你的输入」用）。拿不到时缺省。 */
   lastPrompt?: string | null;
+  /** 这句输入归属的时刻（与 lastPrompt 配套；缺省 = 来源不明，卡片不采用）。 */
+  lastPromptAt?: number | null;
+  /** 该会话最近一轮的开始时刻（卡片没有耗时信息时用来判断输入属于哪一轮）。 */
+  turnStartedAt?: number | null;
 }
 
 export interface SessionDirectoryPayload {

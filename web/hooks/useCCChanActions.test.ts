@@ -62,15 +62,16 @@ it("builds the pet session directory from tab titles and view state", async () =
     .mockReturnValue({ type: "panel", id: "panel-1", tabs: [], activeTabId: "tab-1" });
   useTabViewStateStore.getState().reportView("tab-1", "primary", "active");
   expect(buildSessionDirectory(true)).toEqual([
-    { sessionId: "s1", title: "修复登录", projectName: null, cli: null, viewed: true, lastInputAt: null, active: true, inLayout: true, layoutName: "布局 A", paneIndex: 2, lastPrompt: null },
+    { sessionId: "s1", title: "修复登录", projectName: null, cli: null, viewed: true, lastInputAt: null, active: true, inLayout: true, layoutName: "布局 A", paneIndex: 2, lastPrompt: null, lastPromptAt: null, turnStartedAt: null },
     // 没有标签的会话也列出；没有任何元数据时才用 id 前缀
-    { sessionId: "orphan", title: "orphan", projectName: null, cli: null, viewed: false, lastInputAt: null, active: false, inLayout: false, layoutName: null, paneIndex: null, lastPrompt: null },
+    { sessionId: "orphan", title: "orphan", projectName: null, cli: null, viewed: false, lastInputAt: null, active: false, inLayout: false, layoutName: null, paneIndex: null, lastPrompt: null, lastPromptAt: null, turnStartedAt: null },
   ]);
   expect(buildSessionDirectory(false)[0].viewed).toBe(false);
   const { useSessionPromptStore } = await import("@/stores/useSessionPromptStore");
-  useSessionPromptStore.getState().setPrompt("s1", "修一下登录页");
-  expect(buildSessionDirectory(true)[0].lastPrompt).toBe("修一下登录页");
-  useSessionPromptStore.setState({ prompts: {} });
+  useSessionPromptStore.getState().markTurnStarted("s1", 100);
+  useSessionPromptStore.getState().setPrompt("s1", "修一下登录页", false, 100);
+  expect(buildSessionDirectory(true)[0]).toMatchObject({ lastPrompt: "修一下登录页", lastPromptAt: 100, turnStartedAt: 100 });
+  useSessionPromptStore.setState({ prompts: {}, promptAt: {}, turnStartedAt: {} });
   const { useTerminalInputActivityStore } = await import("@/stores/useTerminalInputActivityStore");
   useTerminalInputActivityStore.getState().recordInput("s1", "idle", 1234);
   expect(buildSessionDirectory(true)[0].lastInputAt).toBe(1234);

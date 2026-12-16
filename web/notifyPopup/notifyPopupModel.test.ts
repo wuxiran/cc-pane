@@ -5,6 +5,7 @@ import {
   MAX_VISIBLE_CARDS,
   canReply,
   cardHeadingSubject,
+  cardTurnPrompt,
   cardMetaParts,
   cardTaskTitle,
   formatDuration,
@@ -105,6 +106,26 @@ describe("你的输入：标题 / 元信息改排", () => {
   it("toNotificationRecord 带上快照的输入", () => {
     expect(toNotificationRecord(card(), undefined, "修一下登录").lastPrompt).toBe("修一下登录");
     expect(toNotificationRecord(card()).lastPrompt).toBeUndefined();
+  });
+});
+
+describe("cardTurnPrompt（只认这张卡那一轮）", () => {
+  const ended = card({ timestamp: 30_000, durationMs: 20_000 }); // 本轮 10s 开始、30s 结束
+
+  it("输入时刻落在本轮内：收", () => {
+    expect(cardTurnPrompt(ended, entry({ lastPrompt: "本轮", lastPromptAt: 10_500 }))).toBe("本轮");
+  });
+
+  it("上一轮的 / 之后某轮的 / 时刻不明：不收", () => {
+    expect(cardTurnPrompt(ended, entry({ lastPrompt: "上一轮", lastPromptAt: 2_000 }))).toBeUndefined();
+    expect(cardTurnPrompt(ended, entry({ lastPrompt: "下一轮", lastPromptAt: 31_000 }))).toBeUndefined();
+    expect(cardTurnPrompt(ended, entry({ lastPrompt: "不明" }))).toBeUndefined();
+  });
+
+  it("卡片没有耗时：用目录里的轮次开始，且不能晚于卡片时刻", () => {
+    const noDuration = card({ timestamp: 30_000 });
+    expect(cardTurnPrompt(noDuration, entry({ lastPrompt: "本轮", lastPromptAt: 12_000, turnStartedAt: 12_000 }))).toBe("本轮");
+    expect(cardTurnPrompt(noDuration, entry({ lastPrompt: "新一轮", lastPromptAt: 40_000, turnStartedAt: 40_000 }))).toBeUndefined();
   });
 });
 

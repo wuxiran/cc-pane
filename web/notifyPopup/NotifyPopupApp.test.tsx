@@ -96,16 +96,26 @@ describe("NotifyPopupApp", () => {
   });
 
   it("你的输入：标题改「任务完成 · 项目 (CLI)」，输入行快照后不随会话新输入变化", async () => {
-    await renderWith([makeCard("a", { durationMs: 23_000 })]);
+    const card = makeCard("a", { durationMs: 23_000 });
+    await renderWith([card]);
     await screen.findByText(/任务完成/);
-    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "修一下登录页" }]);
+    const turnStart = card.timestamp - 23_000;
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "修一下登录页", lastPromptAt: turnStart + 100 }]);
 
     expect(screen.getByText("任务完成 · cc-pane (Claude)")).toBeInTheDocument();
     expect(screen.getByTestId("notification-last-prompt")).toHaveTextContent("你的输入：修一下登录页");
     expect(screen.getByText(/^耗时 23s · /)).toBeInTheDocument();
 
-    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "下一句" }]);
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "下一句", lastPromptAt: card.timestamp + 5_000 }]);
     expect(screen.getByTestId("notification-last-prompt")).toHaveTextContent("你的输入：修一下登录页");
+  });
+
+  it("卡片还没输入时，之后某轮的输入不会被收成这张卡的输入", async () => {
+    const card = makeCard("a", { durationMs: 10_000 });
+    await renderWith([card]);
+    await screen.findByText(/任务完成/);
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Codex", viewed: false, lastPrompt: "后来的", lastPromptAt: card.timestamp + 1_000 }]);
+    expect(screen.queryByTestId("notification-last-prompt")).not.toBeInTheDocument();
   });
 
   it("拿不到输入（旧主窗口 / 其他 CLI）：不显示输入行，标题仍是任务标题", async () => {

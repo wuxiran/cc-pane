@@ -6,7 +6,12 @@ import { listenIfTauri } from "@/services/runtime";
 // 测试 vi.mock 桶文件时直连 import 会绕过 mock，这里从一开始就走具体路径。
 import { terminalService } from "@/services/terminalService";
 import { useTerminalStatusStore } from "./useTerminalStatusStore";
-import { clampNotificationPrompt, currentSessionPrompt } from "@/lib/notificationPrompt";
+import {
+  clampNotificationPrompt,
+  sessionPromptForTurn,
+  turnStartedBefore,
+} from "@/lib/notificationPrompt";
+import { useSessionPromptStore } from "./useSessionPromptStore";
 
 const NOTIFICATION_STORAGE_KEY = "cc-panes-orchestration-notifications";
 const MAX_NOTIFICATIONS = 100;
@@ -41,6 +46,8 @@ export interface NotificationRecord {
    * 载荷自带优先；否则取 useSessionPromptStore（hook 实时推送 / 转录补读）。拿不到就不显示。
    */
   lastPrompt?: string;
+  /** 这条通知所属那一轮的开始时刻（「你的输入」归属用；输入晚到时据此补填，只认同一轮）。 */
+  turnStartedAt?: number;
 }
 
 interface NotificationStoreState {
@@ -173,13 +180,30 @@ export function selectUnreadCount(state: Pick<NotificationStoreState, "notificat
 }
 
 /**
- * 入库时给会话通知快照「你的输入」：通知在一轮结束时到，此刻的最后输入就是触发这一轮的那句；
- * 之后用户再输入也不会改写这张卡上的内容。
+ * 入库时给会话通知快照「你的输入」：只收**属于这一轮**的那句（输入时刻落在本轮开始与
+ * 通知时刻之间）。上一轮的缓存（如 Codex 新一轮的转录补读还没回来）不收；之后某轮的更不收。
+ * 记下本轮开始时刻，输入晚到（补读）时由 backfillTurnPrompts 只按同一轮补填。
  */
 function withPromptSnapshot(notification: NotificationRecord): NotificationRecord {
-  if (notification.lastPrompt || !notification.sessionId) return notification;
-  const lastPrompt = currentSessionPrompt(notification.sessionId);
-  return lastPrompt ? { ...notification, lastPrompt } : notification;
+  const { sessionId } = notification;
+  if (notification.lastPrompt || !sessionId) return notification;
+  const turnStartedAt = turnStartedBefore(sessionId, notification.timestamp);
+  if (turnStartedAt === undefined) return notification;
+  const lastPrompt = sessionPromptForTurn(sessionId, turnStartedAt, notification.timestamp);
+  return { ...notification, turnStartedAt, ...(lastPrompt ? { lastPrompt } : {}) };
+}
+
+/** 输入晚到：给还没拿到输入、且这句确属它那一轮的通知补上。 */
+function backfillTurnPrompts(notifications: NotificationRecord[]): NotificationRecord[] | null {
+  let changed = false;
+  const next = notifications.map((item) => {
+    if (item.lastPrompt || !item.sessionId || item.turnStartedAt === undefined) return item;
+    const lastPrompt = sessionPromptForTurn(item.sessionId, item.turnStartedAt, item.timestamp);
+    if (!lastPrompt) return item;
+    changed = true;
+    return { ...item, lastPrompt };
+  });
+  return changed ? next : null;
 }
 
 export const useNotificationStore = create<NotificationStoreState>((set, get) => ({
@@ -318,3 +342,12 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     set({ notifications: [], activeToastIds: [] });
   },
 }));
+
+// 输入（尤其是转录补读）可能比通知晚到：只为同一轮的通知补填，见 withPromptSnapshot。
+useSessionPromptStore.subscribe((state, prev) => {
+  if (state.promptAt === prev.promptAt) return;
+  const next = backfillTurnPrompts(useNotificationStore.getState().notifications);
+  if (!next) return;
+  writeStoredNotifications(next);
+  useNotificationStore.setState({ notifications: next });
+});

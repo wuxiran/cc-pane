@@ -123,11 +123,13 @@ export function useAppLifecycleLate(): {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // 监听 Rust 侧 popup 窗口关闭通知（on_window_event 发射）
+  // 监听 Rust 侧 popup 窗口**已销毁**通知（on_window_event 的 WindowEvent::Destroyed 发射）。
+  // 不能在 popup-window-closing（CloseRequested）时回收：那只是关闭请求，弹出窗口里的终端
+  // 视图还挂着，此时主窗口重挂会让两边同挂一条 PTY。
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
-    listenIfTauri<string>("popup-window-closing", (e) => {
+    listenIfTauri<string>("popup-window-destroyed", (e) => {
       if (cancelled) return;
       const label = e.payload;
       const poppedTabs = getPoppedTabs();

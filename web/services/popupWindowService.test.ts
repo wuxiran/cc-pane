@@ -146,6 +146,31 @@ describe("popupWindowService", () => {
     });
   });
 
+  describe("getPoppedOutSessionId / isPopupWindowAbsent", () => {
+    beforeEach(() => getByLabel.mockReset());
+
+    it("记录弹出窗口承载的会话；回收后清空", async () => {
+      const service = await importService();
+      mockTauriInvoke({ create_popup_terminal_window: undefined });
+      await service.popOutTab(createTabData({ sessionId: "B" }));
+      expect(service.getPoppedOutSessionId("tab-1")).toBe("B");
+      service.markTabReclaimed("tab-1");
+      expect(service.getPoppedOutSessionId("tab-1")).toBeNull();
+    });
+
+    it("只有查询成功且查不到才算确认缺席；查询报错不算", async () => {
+      const service = await importService();
+      getByLabel.mockResolvedValueOnce(null);
+      await expect(service.isPopupWindowAbsent("tab-1")).resolves.toBe(true);
+      getByLabel.mockResolvedValueOnce({});
+      await expect(service.isPopupWindowAbsent("tab-1")).resolves.toBe(false);
+      getByLabel.mockRejectedValueOnce(new Error("ipc"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await expect(service.isPopupWindowAbsent("tab-1")).resolves.toBe(false);
+      warn.mockRestore();
+    });
+  });
+
   describe("getPoppedTabs", () => {
     it("应该返回副本，修改副本不影响内部状态", async () => {
       const service = await importService();
