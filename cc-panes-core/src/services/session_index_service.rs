@@ -419,8 +419,7 @@ impl SessionIndexService {
             return Ok(());
         }
 
-        let reader = index_reader(root.cli_tool)
-            .ok_or_else(|| format!("Unsupported session CLI: {}", root.cli_tool))?;
+        let reader = index_reader(root.cli_tool)?;
         let mut parsed = reader.parse(path)?;
         if parsed.title.is_empty() {
             if let Some(name) = thread_names.get(&parsed.session_id) {
@@ -634,13 +633,15 @@ impl SessionIndexService {
     }
 }
 
-fn index_reader(cli_tool: &str) -> Option<&'static dyn IndexReader> {
-    store(cli_tool)?.index_reader()
+pub(super) fn index_reader(cli_tool: &str) -> Result<&'static dyn IndexReader, String> {
+    store(cli_tool)
+        .and_then(|store| store.index_reader())
+        .ok_or_else(|| format!("Unsupported session CLI: {cli_tool}"))
 }
 
 /// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体工具（reclaude、自定义
 /// `CLAUDE_CONFIG_DIR`、账号切换器……），hook 报了就记下来，之后的扫描一并覆盖。
-fn root_of_transcript(path: &Path) -> Option<(&'static str, PathBuf)> {
+pub(super) fn root_of_transcript(path: &Path) -> Option<(&'static str, PathBuf)> {
     if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
         return None;
     }

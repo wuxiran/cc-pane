@@ -267,23 +267,6 @@ pub fn fallback_fields(
 }
 
 #[cfg(test)]
-mod decoder_tests {
-    use super::last_assistant_in_lines;
-
-    /// 每个 CLI 用自己的格式解；认不出的 CLI（普通 shell）按 Claude 读。
-    #[test]
-    fn last_reply_uses_the_format_of_its_cli() {
-        let claude = r#"{"type":"assistant","uuid":"a","message":{"content":"from claude"}}"#;
-        let grok = r#"{"type":"assistant","id":"a1","content":"from grok"}"#;
-        let last = |cli: &str, line: &str| last_assistant_in_lines(cli, &[line, "not json"]);
-        assert_eq!(last("claude", claude).as_deref(), Some("from claude"));
-        assert_eq!(last("none", claude).as_deref(), Some("from claude"));
-        assert_eq!(last("grok", grok).as_deref(), Some("from grok"));
-        assert_eq!(last("grok", claude), None);
-    }
-}
-
-#[cfg(test)]
 mod preview_tests {
     use super::plain_preview;
 

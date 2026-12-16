@@ -56,6 +56,11 @@ pub(crate) trait CliSessionStore: Sync {
         roots
     }
 
+    /// 只剩历史记录、仍要计入用量的旧目录。排在所有 CLI 的现行目录之后扫。
+    fn legacy_usage_roots(&self, _home: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// 历史会话列表。
     fn lister(&self) -> Option<&dyn SessionLister> {
         None
@@ -198,6 +203,10 @@ pub(crate) trait IndexReader: Sync {
     fn root_of_transcript(&self, _path: &Path) -> Option<PathBuf> {
         None
     }
+    /// 能不能在自己的目录规则之外，再接受 hook 学到的根。
+    fn accepts_learned_roots(&self) -> bool {
+        false
+    }
     /// 会话文件之外另存的会话名（id → 名字）。
     fn thread_names(&self, _root: &Path) -> HashMap<String, String> {
         HashMap::new()
@@ -216,6 +225,13 @@ pub(crate) trait TranscriptReader: Sync {
     fn read(&self, path: &Path) -> Result<Vec<TranscriptMessage>, String>;
     /// 解一行（只读记录尾部时用）。
     fn decode_line(&self, raw: &str, line_no: usize) -> Vec<TranscriptMessage>;
+    /// 下面两句会显示给用户。
+    fn invalid_id_message(&self) -> &'static str {
+        "invalid session id"
+    }
+    fn not_found_message(&self, cli_tool: &str, session_id: &str) -> String {
+        format!("no {cli_tool} transcript for session {session_id}")
+    }
 }
 
 // ── 用量、费用与额度 ────────────────────────────────────────────────

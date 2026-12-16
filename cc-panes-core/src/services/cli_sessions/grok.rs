@@ -54,6 +54,12 @@ impl TranscriptReader for GrokSessions {
     fn read(&self, path: &Path) -> Result<Vec<TranscriptMessage>, String> {
         read_grok_transcript_messages(path)
     }
+    fn invalid_id_message(&self) -> &'static str {
+        "invalid Grok session id"
+    }
+    fn not_found_message(&self, _cli_tool: &str, session_id: &str) -> String {
+        format!("no Grok chat_history.jsonl for session {session_id}")
+    }
     fn decode_line(&self, raw: &str, line_no: usize) -> Vec<TranscriptMessage> {
         decode_grok_transcript_line(raw, &format!("L{line_no}"))
             .into_iter()

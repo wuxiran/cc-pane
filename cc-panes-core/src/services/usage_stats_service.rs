@@ -1622,16 +1622,29 @@ fn collect_scan_roots(
 }
 
 fn push_usage_roots(ctx: &RootContext, origin: ScanOrigin, roots: &mut Vec<ScanRoot>) {
-    for store in stores() {
-        let Some(scanner) = store.usage_scanner() else {
-            continue;
+    let mut push = |scanner, path: PathBuf| {
+        let root = ScanRoot {
+            scanner,
+            path,
+            origin: origin.clone(),
         };
+        if !roots.iter().any(|known| known.path == root.path) {
+            roots.push(root);
+        }
+    };
+    let scanners = || stores().filter_map(|store| Some((store, store.usage_scanner()?)));
+    for (store, scanner) in scanners() {
         for root in session_roots(store, ctx, RootPurpose::Usage) {
-            roots.push(ScanRoot {
-                scanner,
-                path: root.dir,
-                origin: origin.clone(),
-            });
+            push(scanner, root.dir);
+        }
+    }
+    for (store, scanner) in scanners() {
+        for path in ctx
+            .home()
+            .map(|home| store.legacy_usage_roots(home))
+            .unwrap_or_default()
+        {
+            push(scanner, path);
         }
     }
 }
@@ -2166,6 +2179,33 @@ mod tests {
         assert_eq!(snapshot.diagnostic_code, None);
     }
 
+    /// 可用窗口算下来是 0 时显示未知，不拿它当分母。窗口来自记录还是供应商都走这同一处判断；
+    /// 供应商配置里填 0 在 `ProviderService` 加载时就被拒绝，到不了这里。
+    #[test]
+    fn a_zero_window_is_reported_as_unknown() {
+        let service = provider_aware_service(None);
+        for (cli, window) in [("claude", 0), ("codex", 0), ("codex", 12_000)] {
+            let snapshot = service.context_observation_snapshot(
+                &context_request(cli, Some("claude-configured")),
+                Some(&ContextObservation {
+                    used_tokens: 80_000,
+                    window_tokens: Some(window),
+                    window_diagnostic: None,
+                    model: Some("claude-configured".to_string()),
+                }),
+                1,
+            );
+            assert_eq!(
+                snapshot.diagnostic_code.as_deref(),
+                Some("WINDOW_UNKNOWN"),
+                "{cli} {window}: {snapshot:?}"
+            );
+            assert_eq!(snapshot.used_tokens, Some(80_000));
+            assert_eq!(snapshot.window_tokens, None);
+            assert_eq!(snapshot.used_percentage, None);
+        }
+    }
+
     #[test]
     fn provider_fallback_preserves_an_invalid_jsonl_window_diagnostic() {
         let service = provider_aware_service(None);
@@ -2654,3 +2694,7 @@ mod activity_scan_tests;
 #[cfg(test)]
 #[path = "usage_stats_flush_tests.rs"]
 mod flush_tests;
+
+#[cfg(test)]
+#[path = "usage_store_contract_tests.rs"]
+mod store_contract_tests;

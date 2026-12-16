@@ -41,7 +41,8 @@ impl CliSessionStore for CodexSessions {
     }
 
     /// `CODEX_HOME`（没设则 `~/.codex`）+ 登录账号；查找时再加旧隔离目录。
-    /// 用量统计不看 `CODEX_HOME`、计入旧隔离目录：扩大范围会改变历史总数，保持原口径。
+    /// 用量统计不看 `CODEX_HOME`（扩大范围会改变历史总数，保持原口径），
+    /// 旧隔离目录由 `legacy_usage_roots` 单独给出。
     fn roots(&self, ctx: &RootContext, purpose: RootPurpose) -> Vec<SessionScanRoot> {
         let default_dir = ctx.home().map(|home| home.join(".codex"));
         let dir = match purpose {
@@ -50,10 +51,14 @@ impl CliSessionStore for CodexSessions {
         };
         let mut roots = plain(dir.iter().flat_map(|dir| self.dir_roots(dir)));
         roots.extend(ctx.account_roots(self.id(), |dir| self.dir_roots(dir)));
-        if matches!(purpose, RootPurpose::Lookup | RootPurpose::Usage) {
+        if purpose == RootPurpose::Lookup {
             roots.extend(ctx.home_roots(legacy_isolated_roots));
         }
         roots
+    }
+
+    fn legacy_usage_roots(&self, home: &Path) -> Vec<PathBuf> {
+        legacy_isolated_roots(home)
     }
 
     fn lister(&self) -> Option<&dyn SessionLister> {
@@ -129,6 +134,10 @@ impl IndexReader for CodexSessions {
     }
 
     /// `<home>/sessions/YYYY/MM/DD/rollout-*.jsonl` → `<home>/sessions`
+    fn accepts_learned_roots(&self) -> bool {
+        true
+    }
+
     fn root_of_transcript(&self, path: &Path) -> Option<PathBuf> {
         if !path.file_name()?.to_str()?.starts_with("rollout-") {
             return None;

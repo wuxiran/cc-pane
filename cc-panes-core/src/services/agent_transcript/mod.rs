@@ -47,13 +47,13 @@ pub fn read_agent_transcript(params: ReadAgentTranscriptParams) -> ReadAgentTran
     if !is_safe_grok_session_id(resume_id) {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::InvalidSessionId,
-            "invalid session id",
+            reader.invalid_id_message(),
         );
     }
     let Some(path) = locate(reader, resume_id, params.cwd.as_deref()) else {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::NotFound,
-            format!("no {cli} transcript for session {resume_id}"),
+            reader.not_found_message(&cli, resume_id),
         );
     };
     let messages = match reader.read(&path) {
@@ -157,6 +157,8 @@ fn page_messages(
 
 #[cfg(test)]
 mod pagination_tests;
+#[cfg(test)]
+mod store_contract_tests;
 
 #[cfg(test)]
 mod tests {
@@ -169,7 +171,7 @@ mod tests {
     /// GROK_HOME 进程级 env，并行测会互踩。
     static GROK_HOME_LOCK: Mutex<()> = Mutex::new(());
 
-    fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    pub(super) fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _guard = GROK_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("GROK_HOME");
         std::env::set_var("GROK_HOME", home);
@@ -284,11 +286,26 @@ mod tests {
         });
         let dest = dir.path().join("out.jsonl");
         let exported = export_agent_transcript("claude", sid, None, &dest);
+        // 记录目录外、但用 `..` 能拼到的文件（「读取最后回复」走的就是 native_transcript_file）。
+        fs::write(dir.path().join("config/outside.jsonl"), body).unwrap();
+        let found = native_transcript_file("claude", sid);
+        let escaped = [
+            "../../outside",
+            "..",
+            "a/b",
+            r"a\b",
+            r"..\..\outside",
+            " ",
+            "",
+        ]
+        .map(|id| ["claude", "codex", "grok"].map(|cli| native_transcript_file(cli, id)));
         match prev {
             Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
             None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
         }
 
+        assert_eq!(found, Some(project.join(format!("{sid}.jsonl"))));
+        assert!(escaped.iter().flatten().all(Option::is_none), "{escaped:?}");
         assert_eq!(result.error_code, None);
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].text, "你好");

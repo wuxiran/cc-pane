@@ -59,7 +59,11 @@ pub(super) fn collect_scan_roots(
         .collect();
     for (cli_tool, path) in learned {
         let path = PathBuf::from(path);
-        let Some(store) = store(&cli_tool).filter(|store| store.index_reader().is_some()) else {
+        let Some(store) = store(&cli_tool).filter(|store| {
+            store
+                .index_reader()
+                .is_some_and(|reader| reader.accepts_learned_roots())
+        }) else {
             continue;
         };
         if path.is_dir() && !roots.iter().any(|root| same_dir(&root.path, &path)) {
@@ -82,11 +86,15 @@ fn wsl_scan_roots(distro: &WslDistro) -> Vec<ScanRoot> {
     let home = PathBuf::from(format!(r"\\wsl$\{name}\home\{user}"));
     indexed_stores()
         .flat_map(|store| {
-            store.home_roots(&home).into_iter().map(|path| ScanRoot {
-                source: "wsl",
-                wsl_distro: Some(name.to_string()),
-                wsl_default_distro: distro.is_default,
-                ..ScanRoot::local(store.id(), path)
+            store.home_roots(&home).into_iter().map(|path| {
+                // UNC 路径统一用反斜杠，在哪个平台上拼都一样。
+                let path = PathBuf::from(path.to_string_lossy().replace('/', r"\"));
+                ScanRoot {
+                    source: "wsl",
+                    wsl_distro: Some(name.to_string()),
+                    wsl_default_distro: distro.is_default,
+                    ..ScanRoot::local(store.id(), path)
+                }
             })
         })
         .collect()

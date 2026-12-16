@@ -158,8 +158,16 @@ impl IndexReader for ClaudeSessions {
         session_index_parser::parse_claude_transcript(path)
     }
 
-    /// `<root>/projects/<project>/<session>.jsonl` → `<root>/projects`
+    fn accepts_learned_roots(&self) -> bool {
+        true
+    }
+
+    /// `<root>/projects/<project>/<session>.jsonl` → `<root>/projects`。
+    /// `rollout-` 开头的只可能是 Codex 的文件，碰巧放在 `projects/` 下也不认。
     fn root_of_transcript(&self, path: &Path) -> Option<PathBuf> {
+        if path.file_name()?.to_str()?.starts_with("rollout-") {
+            return None;
+        }
         let projects = path.parent()?.parent()?;
         (projects.file_name()?.to_str()? == "projects").then(|| projects.to_path_buf())
     }

@@ -106,8 +106,9 @@ fn codex_roots_by_purpose() {
     assert_eq!(roots("codex", &ctx, RootPurpose::List), current);
     assert_eq!(
         roots("codex", &ctx, RootPurpose::Usage),
-        vec![home.join(".codex/sessions"), account, legacy]
+        vec![home.join(".codex/sessions"), account]
     );
+    assert_eq!(store("codex").unwrap().legacy_usage_roots(home), [legacy]);
 }
 
 #[test]
