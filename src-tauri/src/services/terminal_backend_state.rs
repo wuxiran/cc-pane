@@ -8,7 +8,7 @@ use crate::services::{
     TerminalDaemonControlLink, TerminalDaemonLifecycle, TerminalService, WorkspaceService,
 };
 use crate::utils::{AppError, AppPaths, AppResult};
-use cc_panes_core::services::claude_trust_service::trust_registered_claude_directories;
+use cc_panes_core::services::launch_trust_service::prepare_registered_trust;
 use cc_panes_core::services::remote_terminal::{RemoteSessionRouter, RoutingTerminalBackend};
 pub use cc_panes_core::services::session_launch::{CreatedTerminalSession, TerminalBackendKind};
 use tauri::Manager;
@@ -229,11 +229,13 @@ impl TerminalBackendState {
         if self.kind() == TerminalBackendKind::Daemon {
             pin_effective_yolo_from_app(app_handle, &mut request);
         }
-        trust_registered_claude_directories(
+        prepare_registered_trust(
+            cc_cli_adapters::builtin_registry(),
             &app_handle.state::<Arc<SettingsService>>(),
             &app_handle.state::<Arc<WorkspaceService>>(),
             &app_handle.state::<Arc<ProviderService>>(),
             &request,
+            &[request.effective_cli_tool(), request.legacy_cli_tool()],
         );
         let ssh_password = load_ssh_connection_password(app_handle, &request)?;
         // 供应商密钥和 SSH 密码走同一条路：主程序读钥匙串，推给 daemon 的内存。

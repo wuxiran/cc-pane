@@ -1771,6 +1771,8 @@
     "externalClaude": "Claude Code 自带（~/.claude/skills）",
     "externalCodex": "Codex 自带（~/.codex/skills）",
     "externalPlugin": "Claude Code 插件",
+    "externalOther": "{{name}} 自带",
+    "externalOtherHint": "{{name}} 自己会读取，不受启动档控制；内容在原处管理",
     "found": {
       "hint": "不在资源库中 — 导入后可以开给任何启动档；原目录不会被改动",
       "importAll": "全部导入",

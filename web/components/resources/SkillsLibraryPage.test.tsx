@@ -10,6 +10,7 @@ import { SKILLS_CHECKED_AT_KEY, useSkillLibraryStore } from "@/stores/useSkillLi
 import { useWorkspacesStore } from "@/stores/useWorkspacesStore";
 import type { LaunchProfile, LaunchProfileDraft } from "@/types";
 import type { LibrarySkill } from "@/types/skillLibrary";
+import { skillService } from "@/services/skillService";
 import SkillsLibraryPage from "./SkillsLibraryPage";
 
 const lib = vi.hoisted(() => ({
@@ -280,6 +281,19 @@ describe("SkillsLibraryPage profile chips", () => {
     await user.click(within(row).getByTestId("profile-chip"));
     expect(updateProfile).not.toHaveBeenCalled();
     expect(within(row).getByRole("status")).toHaveTextContent("启动档「Main」已关闭技能");
+  });
+
+  it("lists skills of CLIs without a profile switch as a read-only group", async () => {
+    const external = (kind: string) => ({ id: `${kind}:demo`, name: `${kind}-demo`, source: { kind }, path: "/x", contentSha256: "h" });
+    vi.mocked(skillService.listExternalSkills).mockResolvedValueOnce([external("claude"), external("omp"), external("future-cli")]);
+    renderPage();
+    const groups = await screen.findAllByTestId("skill-external-group");
+    expect(groups).toHaveLength(3);
+    expect(within(groups[0]).getByTestId("profile-chip")).toBeInTheDocument();
+    expect(within(groups[1]).getByText("Oh My Pi 自带")).toBeInTheDocument();
+    expect(within(groups[1]).queryByTestId("profile-chip")).toBeNull();
+    expect(within(groups[1]).getByText("omp-demo")).toBeInTheDocument();
+    expect(within(groups[2]).getByText("future-cli 自带")).toBeInTheDocument();
   });
 
   it("shows builtin skills with per-skill chips", async () => {

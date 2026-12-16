@@ -11,104 +11,22 @@ use crate::utils::error::{AppError, AppResult};
 use crate::utils::error_codes as EC;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tracing::debug;
 
 pub const PROJECT_SKILL_FILE: &str = "SKILL.md";
 const MAX_SCAN_DEPTH: usize = 3;
 const MAX_NAME_LEN: usize = 64;
 
-/// A folder the CLIs look in for project skills, and which CLIs read it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectSkillRoot {
-    /// Relative to the project, forward slashes: `.claude/skills`
-    pub root: &'static str,
-    /// CLI ids that natively scan this root.
-    pub consumers: &'static [&'static str],
-    /// Vendor-neutral root recommended when the user has no preference.
-    pub recommended: bool,
-}
+/// A folder the CLIs look in for project skills, and which CLIs read it. Every adapter declares
+/// the roots it reads natively (`CliToolAdapter::project_skill_roots`); the registry inverts them.
+pub use cc_cli_adapters::discovery::ProjectSkillRoot;
 
-/// Order = display order. `.agents/skills` first because it is the cross-vendor location
-/// (agentskills.io) that every CLI except Claude Code scans; Claude Code still needs
-/// `.claude/skills`. Consumers follow each CLI's official docs (docs/110 §3, refreshed in
-/// 批 5): only roots a CLI reads **natively at the project level** are listed — user-level
-/// roots (`~/.agents/skills` for grok, `~/.gemini/config/skills` for antigravity) are not.
-pub const PROJECT_SKILL_ROOTS: &[ProjectSkillRoot] = &[
-    ProjectSkillRoot {
-        root: ".agents/skills",
-        consumers: &[
-            "codex",
-            "cursor",
-            "opencode",
-            "pi",
-            "omp",
-            "jcode",
-            "kimi",
-            "gemini",
-            "antigravity",
-            "freehand",
-        ],
-        recommended: true,
-    },
-    ProjectSkillRoot {
-        root: ".claude/skills",
-        consumers: &["claude", "cursor", "opencode", "omp", "jcode"],
-        recommended: true,
-    },
-    ProjectSkillRoot {
-        root: ".cursor/skills",
-        consumers: &["cursor"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".codex/skills",
-        consumers: &["cursor"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".gemini/skills",
-        consumers: &["gemini"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".opencode/skills",
-        consumers: &["opencode"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".grok/skills",
-        consumers: &["grok"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".pi/skills",
-        consumers: &["pi"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".omp/skills",
-        consumers: &["omp"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".jcode/skills",
-        consumers: &["jcode"],
-        recommended: false,
-    },
-    ProjectSkillRoot {
-        root: ".kimi-code/skills",
-        consumers: &["kimi"],
-        recommended: false,
-    },
-    // Freehand 只在用户信任过的目录里读项目技能（git 根与 cwd 的 `.agents/skills` /
-    // `.freehand/skills`，freehand-ai 0.1.3 `session.skill_dirs`）。
-    ProjectSkillRoot {
-        root: ".freehand/skills",
-        consumers: &["freehand"],
-        recommended: false,
-    },
-];
+fn project_skill_roots() -> &'static [ProjectSkillRoot] {
+    static ROOTS: LazyLock<Vec<ProjectSkillRoot>> =
+        LazyLock::new(|| cc_cli_adapters::builtin_registry().project_skill_roots());
+    &ROOTS
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -156,14 +74,14 @@ impl ProjectSkillService {
     }
 
     pub fn roots() -> &'static [ProjectSkillRoot] {
-        PROJECT_SKILL_ROOTS
+        project_skill_roots()
     }
 
     pub fn list(&self, project_path: &str) -> AppResult<Vec<ProjectSkill>> {
         debug!(project = %project_path, "svc::list_project_skills");
         let project = Path::new(project_path);
         let mut skills = Vec::new();
-        for root in PROJECT_SKILL_ROOTS {
+        for root in project_skill_roots() {
             let root_dir = project.join(root.root.replace('/', std::path::MAIN_SEPARATOR_STR));
             if !root_dir.is_dir() {
                 continue;
@@ -400,7 +318,7 @@ impl ProjectSkillService {
 }
 
 fn root_index(root: &str) -> usize {
-    PROJECT_SKILL_ROOTS
+    project_skill_roots()
         .iter()
         .position(|def| def.root == root)
         .unwrap_or(usize::MAX)
@@ -408,7 +326,7 @@ fn root_index(root: &str) -> usize {
 
 fn require_root(root: &str) -> AppResult<&'static ProjectSkillRoot> {
     let normalized = root.trim().trim_matches('/').replace('\\', "/");
-    PROJECT_SKILL_ROOTS
+    project_skill_roots()
         .iter()
         .find(|def| def.root == normalized)
         .ok_or_else(|| AppError::from(format!("Unknown project skill root '{}'", root)))
@@ -666,19 +584,36 @@ mod tests {
         std::fs::write(dir.join("SKILL.md"), content).unwrap();
     }
 
+    /// 改为从 adapter 声明反向生成之前，这张表是手写的；内容、顺序、推荐标记逐项对照。
     #[test]
-    fn roots_are_unique_and_include_the_two_recommended_ones() {
-        let mut seen = std::collections::HashSet::new();
-        for root in PROJECT_SKILL_ROOTS {
-            assert!(seen.insert(root.root));
-            assert!(!root.consumers.is_empty());
-        }
-        let recommended: Vec<_> = PROJECT_SKILL_ROOTS
+    fn roots_match_the_former_hand_written_table() {
+        let expected = [
+            (
+                ".agents/skills",
+                "codex cursor opencode pi omp jcode kimi gemini antigravity freehand",
+                true,
+            ),
+            (".claude/skills", "claude cursor opencode omp jcode", true),
+            (".cursor/skills", "cursor", false),
+            (".codex/skills", "cursor", false),
+            (".gemini/skills", "gemini", false),
+            (".opencode/skills", "opencode", false),
+            (".grok/skills", "grok", false),
+            (".pi/skills", "pi", false),
+            (".omp/skills", "omp", false),
+            (".jcode/skills", "jcode", false),
+            (".kimi-code/skills", "kimi", false),
+            (".freehand/skills", "freehand", false),
+        ];
+        let actual: Vec<(&str, String, bool)> = ProjectSkillService::roots()
             .iter()
-            .filter(|r| r.recommended)
-            .map(|r| r.root)
+            .map(|root| (root.root, root.consumers.join(" "), root.recommended))
             .collect();
-        assert_eq!(recommended, vec![".agents/skills", ".claude/skills"]);
+        let expected: Vec<(&str, String, bool)> = expected
+            .iter()
+            .map(|(root, consumers, recommended)| (*root, consumers.to_string(), *recommended))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

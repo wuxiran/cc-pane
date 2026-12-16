@@ -1771,6 +1771,8 @@
     "externalClaude": "Claude Code's own (~/.claude/skills)",
     "externalCodex": "Codex's own (~/.codex/skills)",
     "externalPlugin": "Claude Code plugins",
+    "externalOther": "{{name}}'s own",
+    "externalOtherHint": "{{name}} reads these itself; launch profiles don't control them. Manage them where they are",
     "found": {
       "hint": "Not in the library — bring one in to give it to any launch profile; the original folder is left as it is",
       "importAll": "Bring in all",

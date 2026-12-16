@@ -680,7 +680,7 @@ docs/121 §3.2 规定 core 要有 `services/session_launch/`。按路线 B，它
 
 1. **`LaunchEnvironment` 端口**。把 `create_session_with_recovery` 里依赖 `AppHandle` 的 6 件事拆成方法（`terminal_backend_state.rs:239–315`）：
    - `pin_effective_yolo`（`:634–646`；只用 LaunchProfile 和 Workspace，core 能做）；
-   - `trust_directories`（`:379–464`；核心逻辑已在 `cc-panes-core/src/services/claude_trust_service.rs`）；
+   - `trust_directories`（`:379–464`；核心逻辑已在 `cc-cli-adapters/src/claude_trust.rs`）；
    - `ssh_password`（`:466–494`）；
    - `provider_secrets`（`:496–512`）；
    - `redact_gateway_precheck`（`:531`）；

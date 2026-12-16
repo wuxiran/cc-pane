@@ -12,7 +12,7 @@
 | 组 | 内容 | 位置 |
 | --- | --- | --- |
 | descriptor | 可执行名、主目录与环境变量、共享 / 隔离条目、安装与升级、供应商冲突变量、接口类型、ACP 命令 | `cc-cli-adapters/src/descriptor.rs` |
-| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs` |
+| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs`、`resume_id.rs`、`lifecycle.rs`（信任与卸载残留） |
 | injection | MCP / Skills / 提示词注入 | 已有 `InjectionProfile`（docs/110） |
 | discovery | 读取用户已有的 Skills、MCP | `cc-cli-adapters/src/discovery.rs` |
 | events | hook 映射、hook 内容解析、终端状态、权限审批 | `cc-cli-adapters/src/hook_turn.rs` 等 |
@@ -60,6 +60,22 @@ pub struct LaunchArgs {
   SSH = `launch_args` + 远端 `exec`。
 - SSH 表此前刻意不下沉，理由是怕把本机解析出的绝对路径带到远端。`launch_args` 不含解析结果，
   可执行名取 descriptor 里的裸名，这个前提不再成立。
+
+### discovery
+
+只读用户已有的东西，绝不写。每个适配器声明三件事，`CliToolRegistry` 汇总，core 不认 CLI：
+
+| 方法 | 用处 |
+| --- | --- |
+| `user_skills_dir()` | 资源库「自带技能」的来源；`list_external_skills` 的 `source` 取值 = 声明了它的 CLI id + `plugin` |
+| `project_skill_roots()` | 反向生成「项目目录 → 哪些 CLI 读」；显示顺序在 `discovery.rs`，没列进去的排最后 |
+| `user_mcp_config(data_dir)` | 用户级 MCP 的文件（优先级从低到高）+ 解析器；`None` = 不支持 |
+
+- 目录尊重该 CLI 自己的主目录变量。依据写在各适配器的实现旁边。
+- 不复用 `global_skills_dir()`：它还决定技能投递方式与卸载清理范围。
+- 工作空间技能的消费方不另外声明，取 `injection_profile` 的 `skills.mount`。
+- 启动档的「Claude / Codex / Plugin 技能」开关只管 `NativeSkillSource` 那三种来源，其余来源只列出。
+- 解析错误不带原文（可能含密钥）；一家读不了不影响其他家。
 
 ### events
 

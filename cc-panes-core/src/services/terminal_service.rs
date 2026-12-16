@@ -49,6 +49,7 @@ mod output_archive;
 mod output_batch_clock;
 mod plain_output;
 mod redact_gateway_launch;
+mod resume_capture;
 #[cfg(test)]
 mod runtime_regression_tests;
 use plain_output::OutputBuffer;
@@ -3945,15 +3946,18 @@ impl TerminalService {
                 workspace_skill_name,
             );
 
+            if let Some(adapter) = self.cli_registry.get(cli_tool.as_id()) {
+                adapter.prepare_trust(&cc_cli_adapters::TrustRequest::Wsl {
+                    wsl_path: &resolved_wsl.wsl_path,
+                    distro: &resolved_wsl.distro,
+                    project_cwd: resolved_wsl.project_cwd(),
+                    yolo_mode: effective_yolo_mode,
+                });
+            }
+
             let (cmd, cmd_args) = match cli_tool {
                 CliTool::None => self.build_wsl_shell_command(&resolved_wsl)?,
                 CliTool::Codex => {
-                    cc_cli_adapters::CodexAdapter::ensure_yolo_wsl_project_trust(
-                        &resolved_wsl.wsl_path,
-                        &resolved_wsl.distro,
-                        resolved_wsl.project_cwd(),
-                        effective_yolo_mode,
-                    );
                     // 收口 #7：清掉 WSL 内 ~/.codex/config.toml 残留的旧 CC-Panes ccpanes 段
                     // （本地迁移只动 Windows 侧，够不到 WSL Linux 侧这份）。best-effort。
                     if !wsl_skip_mcp {
@@ -4830,68 +4834,26 @@ impl TerminalService {
         })
         .map_err(|error| launch_threads::spawn_error("output batcher", error))?;
 
-        // Codex 会话：从 PTY 输出的 OSC 标题序列捕获确定性 thread-id
-        // （配合 build_command 注入的 tui.terminal_title=["...","thread-id"]）
-        let mut osc_capture = (cli_tool == CliTool::Codex).then(|| {
-            osc_resume_capture::OscResumeCapture::new(
-                osc_resume_capture::OscCaptureContext {
-                    session_id: session_id.clone(),
-                    runtime_kind: runtime_kind.to_string(),
-                    launch_id: launch_id.map(str::to_string),
-                    project_path: project_path.to_string(),
-                    workspace_path: workspace_path.map(str::to_string),
-                    wsl_distro: effective_wsl_distro.clone(),
-                    rollout_cwds,
-                    launch_started_at,
-                    rollout_fallback: resume_id.is_none() && ssh.is_none(),
-                    codex_home: login_account_dir.clone(),
-                },
-                emitter.clone(),
-            )
-        });
-
-        // Cursor：无 OSC/issued id，后台扫 ~/.cursor/chats meta.json 落 resume id。
-        // resume 路径已有 id 时不扫（避免把同 cwd 新 chat 绑到旧会话）。
-        let _cursor_chat_capture =
-            (cli_tool == CliTool::Cursor && resume_id.is_none() && ssh.is_none()).then(|| {
-                cursor_chat_capture::CursorChatCapture::start(
-                    cursor_chat_capture::CursorChatCaptureContext {
-                        session_id: session_id.clone(),
-                        runtime_kind: runtime_kind.to_string(),
-                        launch_id: launch_id.map(str::to_string),
-                        project_path: project_path.to_string(),
-                        workspace_path: workspace_path.map(str::to_string),
-                        wsl_distro: effective_wsl_distro.clone(),
-                        launch_started_at,
-                        capture_cwd: Some(
-                            wsl_rollout_cwd
-                                .clone()
-                                .unwrap_or_else(|| local_cwd.to_string()),
-                        ),
-                    },
-                    emitter.clone(),
-                )
-            });
-
-        // Freehand：无发号 / OSC 标题，后台扫 $FREEHAND_HOME/sessions/*/session.json 落 resume id。
-        // 只做本机（WSL 会话在发行版的 ~/.freehand 下，v1 不采集）；resume 路径已有 id 时不扫。
-        if cli_tool == CliTool::Freehand
-            && resume_id.is_none()
-            && ssh.is_none()
-            && runtime_kind == "local"
-        {
-            freehand_session_capture::start(
-                freehand_session_capture::FreehandSessionCaptureContext {
-                    session_id: session_id.clone(),
-                    launch_id: launch_id.map(str::to_string),
-                    project_path: project_path.to_string(),
-                    workspace_path: workspace_path.map(str::to_string),
-                    launch_started_at,
-                    capture_cwd: local_cwd.to_string(),
-                },
-                emitter.clone(),
-            );
-        }
+        // 会话 id 捕获（终端标题 / 会话目录扫描）：方式由适配器声明。
+        let mut osc_capture = resume_capture::start(
+            self.resume_id_strategy(cli_tool),
+            resume_capture::ResumeCaptureContext {
+                session_id: session_id.clone(),
+                runtime_kind: runtime_kind.to_string(),
+                launch_id: launch_id.map(str::to_string),
+                project_path: project_path.to_string(),
+                workspace_path: workspace_path.map(str::to_string),
+                wsl_distro: effective_wsl_distro.clone(),
+                launch_started_at,
+                resuming: resume_id.is_some(),
+                capture_cwd: wsl_rollout_cwd
+                    .clone()
+                    .unwrap_or_else(|| local_cwd.to_string()),
+                rollout_cwds,
+                login_account_dir: login_account_dir.clone(),
+            },
+            &emitter,
+        );
 
         // 启动读取线程（含状态检测 + UTF-8 安全）
         let sid = session_id.clone();
@@ -6898,8 +6860,16 @@ impl TerminalService {
         }
     }
 
+    fn resume_id_strategy(&self, cli_tool: CliTool) -> cc_cli_adapters::ResumeIdStrategy {
+        self.cli_registry
+            .get(cli_tool.as_id())
+            .map_or(cc_cli_adapters::ResumeIdStrategy::Unsupported, |adapter| {
+                adapter.resume_id_strategy()
+            })
+    }
+
     /// 新会话是否由 CC-Panes 预发确定性 session id：由 adapter 的
-    /// `supports_issued_session_id` 能力决定（claude/grok = true），resume 场景不发号。
+    /// `resume_id_strategy` 决定（claude/grok 发号），resume 场景不发号。
     fn should_issue_session_id(
         registry: &CliToolRegistry,
         cli_tool: CliTool,
@@ -6908,7 +6878,7 @@ impl TerminalService {
         resume_id.is_none()
             && registry
                 .get(cli_tool.as_id())
-                .map(|adapter| adapter.capabilities().supports_issued_session_id)
+                .map(|adapter| adapter.resume_id_strategy().is_issued())
                 .unwrap_or(false)
     }
 
