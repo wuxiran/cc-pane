@@ -1,0 +1,189 @@
+//! 会话目录规则的公共部分：环境、用途、去重。每个 CLI 的具体目录在它自己的文件里。
+//!
+//! 同一个 CLI 的根按用途取不同的子集，差别只写在 store 的 `roots` 里：
+//!
+//! | 用途 | 取哪些 |
+//! | --- | --- |
+//! | [`RootPurpose::Lookup`] 按会话 id 找文件 | 所有可能的位置（id 精确匹配，多找不会认错） |
+//! | [`RootPurpose::Index`] 会话索引 | 所有现行位置 |
+//! | [`RootPurpose::List`] 列历史、迁移会话 | 当前生效的默认目录 + 登录账号目录 |
+//! | [`RootPurpose::Usage`] 用量统计 | 主目录下的默认目录 + 登录账号目录（+ Codex 旧隔离目录） |
+
+use super::CliSessionStore;
+use crate::models::provider::Provider;
+use crate::services::login_account::{
+    login_account_dirs, registered_account_dirs, LoginAccountDir, SessionScanRoot,
+};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// 会影响会话位置的环境变量。
+const DIR_ENV_VARS: [&str; 6] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GROK_HOME",
+    "OPENCODE_DATA_DIR",
+    "OPENCODE_DB",
+    "XDG_DATA_HOME",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootPurpose {
+    Lookup,
+    Index,
+    List,
+    Usage,
+}
+
+/// 算目录要用到的外部状态。测试直接构造，不读进程环境和真实主目录。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RootContext {
+    home: Option<PathBuf>,
+    env: HashMap<&'static str, OsString>,
+    provider_config_dir: Option<PathBuf>,
+    accounts: Vec<LoginAccountDir>,
+}
+
+impl RootContext {
+    /// 只看给定主目录，不看环境变量（WSL 主目录、隔离扫描、测试）。
+    pub fn for_home(home: &Path) -> Self {
+        Self {
+            home: Some(home.to_path_buf()),
+            ..Self::default()
+        }
+    }
+
+    /// 当前进程的主目录与环境变量，不含登录账号。
+    pub fn from_process() -> Self {
+        Self {
+            home: dirs::home_dir(),
+            ..Self::default()
+        }
+        .with_process_env()
+    }
+
+    pub fn with_process_env(self) -> Self {
+        DIR_ENV_VARS
+            .iter()
+            .fold(self, |ctx, name| match std::env::var_os(name) {
+                Some(value) => ctx.with_env(name, value),
+                None => ctx,
+            })
+    }
+
+    /// 同上，加上应用启动时注册的登录账号来源（给没有 `ProviderService` 的调用方）。
+    pub fn from_process_with_accounts() -> Self {
+        Self {
+            accounts: registered_account_dirs(),
+            ..Self::from_process()
+        }
+    }
+
+    pub fn with_env(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
+        self.env.insert(name, value.into());
+        self
+    }
+
+    /// 启动时选的供应商自带的配置目录。
+    pub fn with_provider_config_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.provider_config_dir = dir;
+        self
+    }
+
+    pub fn with_providers(mut self, providers: &[Provider]) -> Self {
+        self.accounts = login_account_dirs(providers);
+        self
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    /// 设了但为空等于没设。
+    pub fn env_dir(&self, name: &str) -> Option<PathBuf> {
+        self.env
+            .get(name)
+            .filter(|value| !value.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub fn provider_config_dir(&self) -> Option<&Path> {
+        self.provider_config_dir.as_deref()
+    }
+
+    pub(super) fn home_roots(
+        &self,
+        roots_of: impl Fn(&Path) -> Vec<PathBuf>,
+    ) -> Vec<SessionScanRoot> {
+        plain(self.home().map(roots_of).unwrap_or_default())
+    }
+
+    /// 登录账号目录里已经存在的会话根，带账号归属。
+    pub(super) fn account_roots(
+        &self,
+        cli_tool: &str,
+        roots_of: impl Fn(&Path) -> Vec<PathBuf>,
+    ) -> Vec<SessionScanRoot> {
+        self.accounts
+            .iter()
+            .filter(|account| account.cli_tool == cli_tool)
+            .flat_map(|account| {
+                roots_of(&account.dir)
+                    .into_iter()
+                    .filter(|dir| dir.is_dir())
+                    .map(|dir| SessionScanRoot {
+                        dir,
+                        account_id: Some(account.account_id.clone()),
+                        account_name: Some(account.account_name.clone()),
+                    })
+            })
+            .collect()
+    }
+}
+
+/// 不属于任何登录账号的根。
+pub(super) fn plain(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<SessionScanRoot> {
+    dirs.into_iter()
+        .map(|dir| SessionScanRoot {
+            dir,
+            account_id: None,
+            account_name: None,
+        })
+        .collect()
+}
+
+/// 取一个 CLI 的会话根。同一目录只出现一次，先出现的为准。
+pub(crate) fn session_roots(
+    store: &dyn CliSessionStore,
+    ctx: &RootContext,
+    purpose: RootPurpose,
+) -> Vec<SessionScanRoot> {
+    let mut seen = std::collections::HashSet::new();
+    store
+        .roots(ctx, purpose)
+        .into_iter()
+        .filter(|root| {
+            // 用量按文件路径落库：同一目录的两种写法一旦都统计过，中途改成合并会让其中一份
+            // 停在旧数字上。所以用量只按字面路径去重，数字与之前一致。
+            let key = match purpose {
+                RootPurpose::Usage => root.dir.clone(),
+                _ => std::fs::canonicalize(&root.dir).unwrap_or_else(|_| root.dir.clone()),
+            };
+            seen.insert(key)
+        })
+        .collect()
+}
+
+/// 列历史用的根（当前进程环境 + 已注册的登录账号）。
+pub(crate) fn listed_roots(cli_tool: &str) -> Vec<SessionScanRoot> {
+    super::store(cli_tool)
+        .map(|store| {
+            session_roots(
+                store,
+                &RootContext::from_process_with_accounts(),
+                RootPurpose::List,
+            )
+        })
+        .unwrap_or_default()
+}

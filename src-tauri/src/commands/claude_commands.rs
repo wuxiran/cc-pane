@@ -11,6 +11,7 @@ use tracing::debug;
 pub use crate::services::claude_session_service::ClaudeSession;
 
 use crate::utils::is_claude_project_match;
+use cc_panes_core::services::cli_sessions::default_session_roots;
 
 /// 列出项目的 Claude 会话历史
 #[tauri::command]
@@ -119,10 +120,13 @@ pub fn scan_broken_sessions(project_path: Option<String>) -> AppResult<Vec<Broke
 
     let home = dirs::home_dir().ok_or("Failed to get user home directory")?;
 
-    let claude_projects = home.join(".claude").join("projects");
-    if !claude_projects.exists() {
+    // 只看 `~/.claude`：清理命令（`clean_session_file`）只允许改这个目录里的文件。
+    let Some(claude_projects) = default_session_roots("claude", &home)
+        .into_iter()
+        .find(|root| root.exists())
+    else {
         return Ok(results);
-    }
+    };
 
     let entries = fs::read_dir(&claude_projects)?;
 

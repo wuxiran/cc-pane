@@ -42,31 +42,64 @@ struct BoundedJsonlLine {
     oversized: bool,
 }
 
-pub fn parse_session_transcript(
-    cli_tool: &str,
-    path: &Path,
-) -> Result<ParsedSessionTranscript, String> {
-    // Oh My Pi is a Pi fork and shares Pi's append-only session JSONL format.
-    if matches!(cli_tool, "pi" | "omp") {
-        return parse_pi_session_transcript(path);
-    }
+pub(crate) fn parse_claude_transcript(path: &Path) -> Result<ParsedSessionTranscript, String> {
+    let mut titles = ClaudeTitles::default();
+    let mut parsed = parse_linear_transcript(path, claude_summary, |json, parsed| {
+        titles.observe(json);
+        parse_claude_line(
+            json,
+            &mut parsed.cwd,
+            &mut parsed.first_prompt,
+            &mut parsed.message_count,
+        );
+    })?;
+    parsed.title = titles.resolve();
+    parsed.session_id = path
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    require_session_id(parsed)
+}
 
+pub(crate) fn parse_codex_transcript(path: &Path) -> Result<ParsedSessionTranscript, String> {
+    let parsed = parse_linear_transcript(path, codex_summary, |json, parsed| {
+        parse_codex_line(
+            json,
+            &mut parsed.session_id,
+            &mut parsed.cwd,
+            &mut parsed.first_prompt,
+            &mut parsed.message_count,
+        )
+    })?;
+    require_session_id(parsed)
+}
+
+fn require_session_id(parsed: ParsedSessionTranscript) -> Result<ParsedSessionTranscript, String> {
+    if parsed.session_id.is_empty() {
+        return Err("Session id is missing from transcript".to_string());
+    }
+    Ok(parsed)
+}
+
+/// 逐行追加的记录：`on_line` 累积字段，`summary_of` 从一行里取最后摘要（从文件尾往前找）。
+fn parse_linear_transcript(
+    path: &Path,
+    summary_of: fn(&Value) -> Option<String>,
+    mut on_line: impl FnMut(&Value, &mut ParsedSessionTranscript),
+) -> Result<ParsedSessionTranscript, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
-    let mut bytes_read = 0u64;
-    let mut session_id = (cli_tool == "claude")
-        .then(|| {
-            path.file_stem()
-                .map(|value| value.to_string_lossy().to_string())
-        })
-        .flatten()
-        .unwrap_or_default();
-    let mut cwd = String::new();
-    let mut first_prompt = String::new();
-    let mut titles = ClaudeTitles::default();
-    let mut message_count = 0u64;
-
+    let mut parsed = ParsedSessionTranscript {
+        session_id: String::new(),
+        cwd: String::new(),
+        header_timestamp: None,
+        first_prompt: String::new(),
+        title: String::new(),
+        last_summary: String::new(),
+        message_count: 0,
+        bytes_read: 0,
+    };
     loop {
         line.clear();
         let read = reader
@@ -75,46 +108,21 @@ pub fn parse_session_transcript(
         if read == 0 {
             break;
         }
-        bytes_read += read as u64;
-        let Ok(json) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        match cli_tool {
-            "claude" => {
-                titles.observe(&json);
-                parse_claude_line(&json, &mut cwd, &mut first_prompt, &mut message_count)
-            }
-            "codex" => parse_codex_line(
-                &json,
-                &mut session_id,
-                &mut cwd,
-                &mut first_prompt,
-                &mut message_count,
-            ),
-            _ => return Err(format!("Unsupported session CLI: {cli_tool}")),
+        parsed.bytes_read += read as u64;
+        if let Ok(json) = serde_json::from_str::<Value>(line.trim()) {
+            on_line(&json, &mut parsed);
         }
     }
-
-    if session_id.is_empty() {
-        return Err("Session id is missing from transcript".to_string());
-    }
-    let (last_summary, tail_bytes) = extract_last_summary(cli_tool, path)?;
-    Ok(ParsedSessionTranscript {
-        session_id,
-        cwd,
-        header_timestamp: None,
-        first_prompt,
-        title: titles.resolve(),
-        last_summary,
-        message_count,
-        bytes_read: bytes_read + tail_bytes,
-    })
+    let (last_summary, tail_bytes) = extract_last_summary(summary_of, path)?;
+    parsed.last_summary = last_summary;
+    parsed.bytes_read += tail_bytes;
+    Ok(parsed)
 }
 
 /// Pi persists an append-only tree rather than a linear transcript. Its last
 /// persisted entry is the active leaf, so summary fields must be resolved from
 /// that leaf's ancestry rather than from the last text anywhere in the file.
-fn parse_pi_session_transcript(path: &Path) -> Result<ParsedSessionTranscript, String> {
+pub(crate) fn parse_pi_session_transcript(path: &Path) -> Result<ParsedSessionTranscript, String> {
     parse_pi_session_transcript_with_limits(path, PI_TRANSCRIPT_LIMITS)
 }
 
@@ -476,7 +484,11 @@ fn parse_codex_line(
     }
 }
 
-fn extract_last_summary(cli_tool: &str, path: &Path) -> Result<(String, u64), String> {
+fn extract_last_summary(
+    summary_of: fn(&Value) -> Option<String>,
+    path: &Path,
+) -> Result<(String, u64), String> {
+    let summary_from_line = |raw: &[u8]| summary_of(&serde_json::from_slice::<Value>(raw).ok()?);
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let mut position = file.metadata().map_err(|error| error.to_string())?.len();
     let mut carry = Vec::new();
@@ -497,7 +509,7 @@ fn extract_last_summary(cli_tool: &str, path: &Path) -> Result<(String, u64), St
         let first = lines.next().unwrap_or_default().to_vec();
         let complete = lines.collect::<Vec<_>>();
         for raw in complete.into_iter().rev() {
-            if let Some(summary) = summary_from_line(cli_tool, raw) {
+            if let Some(summary) = summary_from_line(raw) {
                 return Ok((truncate_text(&summary), bytes_read));
             }
         }
@@ -505,35 +517,32 @@ fn extract_last_summary(cli_tool: &str, path: &Path) -> Result<(String, u64), St
     }
 
     Ok((
-        summary_from_line(cli_tool, &carry)
+        summary_from_line(&carry)
             .map(|summary| truncate_text(&summary))
             .unwrap_or_default(),
         bytes_read,
     ))
 }
 
-fn summary_from_line(cli_tool: &str, raw: &[u8]) -> Option<String> {
-    let json = serde_json::from_slice::<Value>(raw).ok()?;
-    match cli_tool {
-        "claude" => matches!(
-            json.get("type").and_then(Value::as_str),
+fn claude_summary(json: &Value) -> Option<String> {
+    matches!(
+        json.get("type").and_then(Value::as_str),
+        Some("user" | "assistant")
+    )
+    .then(|| claude_message_text(json))
+    .flatten()
+}
+
+fn codex_summary(json: &Value) -> Option<String> {
+    let payload = json.get("payload")?;
+    (json.get("type").and_then(Value::as_str) == Some("response_item")
+        && payload.get("type").and_then(Value::as_str) == Some("message")
+        && matches!(
+            payload.get("role").and_then(Value::as_str),
             Some("user" | "assistant")
-        )
-        .then(|| claude_message_text(&json))
-        .flatten(),
-        "codex" => {
-            let payload = json.get("payload")?;
-            (json.get("type").and_then(Value::as_str) == Some("response_item")
-                && payload.get("type").and_then(Value::as_str) == Some("message")
-                && matches!(
-                    payload.get("role").and_then(Value::as_str),
-                    Some("user" | "assistant")
-                ))
-            .then(|| codex_message_text(payload))
-            .flatten()
-        }
-        _ => None,
-    }
+        ))
+    .then(|| codex_message_text(payload))
+    .flatten()
 }
 
 fn claude_message_text(json: &Value) -> Option<String> {
@@ -621,7 +630,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let parsed = super::parse_session_transcript("claude", &path).unwrap();
+        let parsed = super::parse_claude_transcript(&path).unwrap();
         assert_eq!(parsed.title, "起草授权委托书");
         assert_eq!(parsed.first_prompt, "帮我做个空白的授权委托书");
 
@@ -629,9 +638,7 @@ mod tests {
         text.push_str("{\"type\":\"agent-name\",\"agentName\":\"我的命名\"}\n");
         std::fs::write(&path, text).unwrap();
         assert_eq!(
-            super::parse_session_transcript("claude", &path)
-                .unwrap()
-                .title,
+            super::parse_claude_transcript(&path).unwrap().title,
             "我的命名"
         );
 
@@ -640,9 +647,7 @@ mod tests {
         text.push_str("{\"type\":\"agent-name\",\"agentName\":\"之后的命名\"}\n");
         std::fs::write(&path, text).unwrap();
         assert_eq!(
-            super::parse_session_transcript("claude", &path)
-                .unwrap()
-                .title,
+            super::parse_claude_transcript(&path).unwrap().title,
             "手动改名"
         );
     }

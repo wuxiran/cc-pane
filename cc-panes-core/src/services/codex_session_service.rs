@@ -3,13 +3,13 @@
 //! 提供按项目或全局列举 Codex 会话的能力，并支持从会话文件中提取基本元数据。
 
 use crate::models::{SessionUsageScan, UsageEntry};
-use crate::services::login_account::{session_scan_roots, SessionScanRoot};
+use crate::services::login_account::SessionScanRoot;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 use tracing::warn;
 
@@ -218,14 +218,13 @@ pub fn list_sessions(project_path: &str, limit: usize) -> Result<Vec<CodexSessio
     ))
 }
 
-/// 默认 `sessions` 目录（`CODEX_HOME` 或 `~/.codex`）+ 各登录账号目录下的 `sessions`。
+/// 当前默认目录 + 各登录账号目录下的 `sessions`（规则见 `cli_sessions`）。
 pub fn codex_sessions_roots() -> Vec<SessionScanRoot> {
-    session_scan_roots("codex", codex_sessions_root().ok())
+    crate::services::cli_sessions::listed_roots("codex")
 }
 
 pub fn list_all_sessions(limit: usize) -> Result<Vec<CodexSession>, String> {
-    let default_root = codex_sessions_root().ok();
-    list_all_sessions_in(&session_scan_roots("codex", default_root), limit)
+    list_all_sessions_in(&codex_sessions_roots(), limit)
 }
 
 /// 在给定的若干 `sessions` 根下列出全部会话：各账号的条目带归属，同一会话 id 只留最新一条。
@@ -251,14 +250,6 @@ pub fn list_all_sessions_in(
     sessions.retain(|session| seen.insert(session.id.clone()));
     sessions.truncate(limit);
     Ok(sessions)
-}
-
-fn codex_sessions_root() -> Result<PathBuf, String> {
-    if let Some(codex_home) = std::env::var_os("CODEX_HOME").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(codex_home).join("sessions"));
-    }
-    let home = dirs::home_dir().ok_or_else(|| "Failed to get user home directory".to_string())?;
-    Ok(home.join(".codex").join("sessions"))
 }
 
 pub fn read_session_usage(

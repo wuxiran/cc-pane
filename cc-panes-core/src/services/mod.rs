@@ -46,6 +46,7 @@ pub mod builtin_skill_sets;
 mod cc_switch_import;
 #[cfg(test)]
 mod cli_descriptor_parity_tests;
+pub mod cli_sessions;
 pub mod cli_update_service;
 mod cursor_bridge_hub;
 pub mod cursor_bridge_prompts;
@@ -121,7 +122,8 @@ pub mod remote_terminal;
 pub mod resume_identity;
 mod runner_service;
 mod session_cost;
-mod session_index_learned;
+#[cfg(test)]
+mod session_index_contract_tests;
 mod session_index_parser;
 mod session_index_roots;
 mod session_index_service;

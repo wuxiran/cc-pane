@@ -27,32 +27,6 @@ pub fn collect_grok_usage_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-pub fn opencode_db_path(home: &Path, use_environment_override: bool) -> PathBuf {
-    if use_environment_override {
-        if let Some(path) = std::env::var_os("OPENCODE_DB").filter(|value| !value.is_empty()) {
-            let path = PathBuf::from(path);
-            if path.is_absolute() {
-                return path;
-            }
-            if let Some(data_home) =
-                std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty())
-            {
-                return PathBuf::from(data_home).join("opencode").join(path);
-            }
-        }
-        if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty())
-        {
-            return PathBuf::from(data_home)
-                .join("opencode")
-                .join("opencode.db");
-        }
-    }
-    home.join(".local")
-        .join("share")
-        .join("opencode")
-        .join("opencode.db")
-}
-
 pub fn read_gemini_session_usage(path: &Path) -> Result<Vec<UsageEntry>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() > MAX_SESSION_FILE_BYTES {

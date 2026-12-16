@@ -1,4 +1,7 @@
 use crate::models::{Workspace, WslDistro, WslDistroState};
+use crate::services::cli_sessions::{
+    session_roots, store, stores, CliSessionStore, RootContext, RootPurpose,
+};
 use crate::services::WorkspaceService;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,112 +26,86 @@ pub(super) struct RegisteredProject {
     pub wsl_distro: Option<String>,
 }
 
-pub(super) fn collect_scan_roots(wsl_distros: &[WslDistro], wsl_allowed: bool) -> Vec<ScanRoot> {
-    let mut roots = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        roots.push(ScanRoot {
-            cli_tool: "claude",
-            path: home.join(".claude").join("projects"),
+impl ScanRoot {
+    fn local(cli_tool: &'static str, path: PathBuf) -> Self {
+        Self {
+            cli_tool,
+            path,
             source: "local",
             wsl_distro: None,
             wsl_default_distro: false,
-        });
-        let codex_root = std::env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        roots.push(ScanRoot {
-            cli_tool: "codex",
-            path: codex_root.join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "pi",
-            path: home.join(".pi").join("agent").join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "omp",
-            path: home.join(".omp").join("agent").join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
+        }
     }
-    if !wsl_allowed {
-        return roots;
-    }
-    for distro in wsl_distros {
-        let Some(user) = distro
-            .default_user
-            .as_deref()
-            .map(str::trim)
-            .filter(|user| !user.is_empty())
-        else {
+}
+
+fn indexed_stores() -> impl Iterator<Item = &'static dyn CliSessionStore> {
+    stores().filter(|store| store.index_reader().is_some())
+}
+
+/// 要扫描的全部根：各 CLI 的目录规则 + hook 学到的目录（`learned`：CLI id 与路径）+ 在跑的 WSL。
+/// 同一目录只扫一次，不管写法（符号链接等）。
+pub(super) fn collect_scan_roots(
+    ctx: &RootContext,
+    learned: Vec<(String, String)>,
+    wsl_distros: &[WslDistro],
+    wsl_allowed: bool,
+) -> Vec<ScanRoot> {
+    let mut roots: Vec<ScanRoot> = indexed_stores()
+        .flat_map(|store| {
+            session_roots(store, ctx, RootPurpose::Index)
+                .into_iter()
+                .map(|root| ScanRoot::local(store.id(), root.dir))
+        })
+        .collect();
+    for (cli_tool, path) in learned {
+        let path = PathBuf::from(path);
+        let Some(store) = store(&cli_tool).filter(|store| {
+            store
+                .index_reader()
+                .is_some_and(|reader| reader.accepts_learned_roots())
+        }) else {
             continue;
         };
-        if distro.state != WslDistroState::Running || distro.name.trim().is_empty() {
-            continue;
+        if path.is_dir() && !roots.iter().any(|root| same_dir(&root.path, &path)) {
+            roots.push(ScanRoot::local(store.id(), path));
         }
-        roots.push(ScanRoot {
-            cli_tool: "codex",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.codex\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "pi",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.pi\agent\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "omp",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.omp\agent\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
+    }
+    if wsl_allowed {
+        roots.extend(wsl_distros.iter().flat_map(wsl_scan_roots));
     }
     roots
 }
 
-pub(super) fn collect_jsonl_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_jsonl_files_inner(root, &mut files);
-    files
+/// 一个在跑的发行版里各 CLI 的默认目录。
+fn wsl_scan_roots(distro: &WslDistro) -> Vec<ScanRoot> {
+    let name = distro.name.trim();
+    let user = distro.default_user.as_deref().map(str::trim).unwrap_or("");
+    if distro.state != WslDistroState::Running || name.is_empty() || user.is_empty() {
+        return Vec::new();
+    }
+    let home = PathBuf::from(format!(r"\\wsl$\{name}\home\{user}"));
+    indexed_stores()
+        .flat_map(|store| {
+            store.home_roots(&home).into_iter().map(|path| {
+                // UNC 路径统一用反斜杠，在哪个平台上拼都一样。
+                let path = PathBuf::from(path.to_string_lossy().replace('/', r"\"));
+                ScanRoot {
+                    source: "wsl",
+                    wsl_distro: Some(name.to_string()),
+                    wsl_default_distro: distro.is_default,
+                    ..ScanRoot::local(store.id(), path)
+                }
+            })
+        })
+        .collect()
 }
 
-fn collect_jsonl_files_inner(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files_inner(&path, files);
-        } else if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }
 
 pub(super) fn registered_projects(workspace_service: &WorkspaceService) -> Vec<RegisteredProject> {
@@ -271,6 +248,11 @@ mod tests {
         collect_scan_roots, match_registered_project, normalize_path, RegisteredProject, ScanRoot,
     };
     use crate::models::{WslDistro, WslDistroState};
+    use crate::services::cli_sessions::RootContext;
+
+    fn test_ctx() -> RootContext {
+        RootContext::for_home(std::path::Path::new("/nowhere/home"))
+    }
 
     fn running_distro() -> WslDistro {
         WslDistro {
@@ -285,17 +267,26 @@ mod tests {
 
     #[test]
     fn startup_gate_excludes_wsl_roots_even_when_cache_says_running() {
-        let roots = collect_scan_roots(&[running_distro()], false);
+        let roots = collect_scan_roots(&test_ctx(), Vec::new(), &[running_distro()], false);
         assert!(roots.iter().all(|root| root.source == "local"));
     }
 
     #[test]
     fn periodic_scan_includes_running_wsl_cli_roots_only_when_allowed() {
-        let roots = collect_scan_roots(&[running_distro()], true);
+        let roots = collect_scan_roots(&test_ctx(), Vec::new(), &[running_distro()], true);
         let codex = roots
             .iter()
             .find(|root| root.source == "wsl" && root.cli_tool == "codex")
             .expect("WSL Codex root");
+        let claude = roots
+            .iter()
+            .find(|root| root.source == "wsl" && root.cli_tool == "claude")
+            .expect("WSL Claude root");
+        assert!(claude
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("wsl$/Ubuntu/home/tester/.claude/projects"));
         let pi = roots
             .iter()
             .find(|root| root.source == "wsl" && root.cli_tool == "pi")
@@ -316,7 +307,7 @@ mod tests {
 
     #[test]
     fn local_scan_includes_pi_agent_sessions() {
-        let roots = collect_scan_roots(&[], false);
+        let roots = collect_scan_roots(&test_ctx(), Vec::new(), &[], false);
         let pi = roots
             .iter()
             .find(|root| root.source == "local" && root.cli_tool == "pi")
@@ -327,6 +318,46 @@ mod tests {
             .find(|root| root.source == "local" && root.cli_tool == "omp")
             .expect("local Oh My Pi root");
         assert!(omp.path.ends_with(".omp/agent/sessions"));
+    }
+
+    /// 同一目录经符号链接学到第二次也只扫一遍；真正的新目录照加；没有索引解析器的 CLI 不加。
+    #[test]
+    fn learned_roots_are_merged_once_per_real_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let reclaude = home.join(".rec/claude/accounts/a/config/projects");
+        let custom = home.join("custom/projects");
+        for dir in [&reclaude, &custom] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let learned = |cli: &str, path: &std::path::Path| {
+            (cli.to_string(), path.to_string_lossy().into_owned())
+        };
+        let mut reported = vec![
+            learned("claude", &reclaude),
+            learned("claude", &custom),
+            learned("gemini", home),
+            learned("claude", &home.join("gone/projects")),
+        ];
+        #[cfg(unix)]
+        {
+            let alias = home.join("alias");
+            std::os::unix::fs::symlink(home.join("custom"), &alias).unwrap();
+            reported.push(learned("claude", &alias.join("projects")));
+        }
+        reported.push(learned("claude", &custom));
+
+        let roots = collect_scan_roots(&RootContext::for_home(home), reported, &[], false);
+        let claude: Vec<_> = roots
+            .iter()
+            .filter(|root| root.cli_tool == "claude")
+            .map(|root| root.path.clone())
+            .collect();
+        assert_eq!(
+            claude,
+            vec![home.join(".claude/projects"), reclaude, custom]
+        );
+        assert!(roots.iter().all(|root| root.cli_tool != "gemini"));
     }
 
     fn wsl_root(distro: &str, is_default: bool) -> ScanRoot {

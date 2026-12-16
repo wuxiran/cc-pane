@@ -1,6 +1,18 @@
 //! 启动历史与会话恢复 MCP 工具（`history_tool_router`）：list_launch_history、
 //! list_resume_sessions、list_claude_sessions。
 use super::*;
+use cc_panes_core::services::cli_sessions::{
+    session_lister, ListRuntime, SessionListItem, SessionListQuery,
+};
+
+fn resume_session_json(session: SessionListItem) -> serde_json::Value {
+    serde_json::json!({
+        "sessionId": session.id,
+        "projectPath": session.project_path,
+        "modifiedAt": session.modified_at,
+        "description": session.description,
+    })
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpListLaunchHistoryParams {
@@ -96,178 +108,37 @@ impl McpToolHandler {
         debug!(cli_tool, runtime_kind, project_path = ?params.project_path, "mcp::list_resume_sessions");
         let limit = params.limit.unwrap_or(20).min(100);
 
-        let result: Result<Vec<serde_json::Value>, String> = match cli_tool {
-            "claude" => {
-                let sessions = if let Some(ref project_path) = params.project_path {
-                    cc_panes_core::services::claude_session_service::list_sessions(
-                        project_path,
-                        limit,
-                    )
-                } else {
-                    cc_panes_core::services::claude_session_service::list_all_sessions(limit)
-                };
-                sessions.map(|items| {
+        let query = SessionListQuery {
+            project_path: params.project_path.as_deref(),
+            limit,
+            runtime: match runtime_kind {
+                "wsl" => ListRuntime::Wsl {
+                    distro: params.wsl_distro.as_deref(),
+                },
+                _ => ListRuntime::Local,
+            },
+        };
+        let result = match session_lister(cli_tool) {
+            Some(lister) => {
+                let fields = lister.runtime_fields();
+                lister.list(&query).map(|items| {
                     items
                         .into_iter()
-                        .map(|session| {
-                            serde_json::json!({
-                                "sessionId": session.id,
-                                "projectPath": session.project_path,
-                                "modifiedAt": session.modified_at,
-                                "description": session.description,
-                                "cliTool": "claude",
-                            })
+                        .map(|item| {
+                            let mut value = resume_session_json(item);
+                            value["cliTool"] = cli_tool.into();
+                            if fields.runtime_kind {
+                                value["runtimeKind"] = runtime_kind.into();
+                            }
+                            if fields.wsl_distro {
+                                value["wslDistro"] = params.wsl_distro.clone().into();
+                            }
+                            value
                         })
-                        .collect()
+                        .collect::<Vec<_>>()
                 })
             }
-            "codex" => {
-                let sessions = if runtime_kind == "wsl" {
-                    if let Some(ref project_path) = params.project_path {
-                        cc_panes_core::services::codex_session_service::list_wsl_sessions(
-                            project_path,
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    } else {
-                        cc_panes_core::services::codex_session_service::list_all_wsl_sessions(
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    }
-                } else if let Some(ref project_path) = params.project_path {
-                    cc_panes_core::services::codex_session_service::list_sessions(
-                        project_path,
-                        limit,
-                    )
-                } else {
-                    cc_panes_core::services::codex_session_service::list_all_sessions(limit)
-                };
-                sessions.map(|items| {
-                    items
-                        .into_iter()
-                        .map(|session| {
-                            serde_json::json!({
-                                "sessionId": session.id,
-                                "projectPath": session.project_path,
-                                "modifiedAt": session.modified_at,
-                                "description": session.description,
-                                "cliTool": "codex",
-                                "runtimeKind": runtime_kind,
-                                "wslDistro": params.wsl_distro,
-                            })
-                        })
-                        .collect()
-                })
-            }
-            "opencode" => {
-                let sessions = if runtime_kind == "wsl" {
-                    if let Some(ref project_path) = params.project_path {
-                        cc_panes_core::services::opencode_session_service::list_wsl_sessions(
-                            project_path,
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    } else {
-                        cc_panes_core::services::opencode_session_service::list_all_wsl_sessions(
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    }
-                } else if let Some(ref project_path) = params.project_path {
-                    cc_panes_core::services::opencode_session_service::list_sessions(
-                        project_path,
-                        limit,
-                    )
-                } else {
-                    cc_panes_core::services::opencode_session_service::list_all_sessions(limit)
-                };
-                sessions.map(|items| {
-                    items
-                        .into_iter()
-                        .map(|session| {
-                            serde_json::json!({
-                                "sessionId": session.id,
-                                "projectPath": session.project_path,
-                                "modifiedAt": session.modified_at,
-                                "description": session.description,
-                                "cliTool": "opencode",
-                                "runtimeKind": runtime_kind,
-                                "wslDistro": params.wsl_distro,
-                            })
-                        })
-                        .collect()
-                })
-            }
-            "cursor" => {
-                let sessions = if runtime_kind == "wsl" {
-                    if let Some(ref project_path) = params.project_path {
-                        cc_panes_core::services::cursor_session_service::list_wsl_sessions(
-                            project_path,
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    } else {
-                        cc_panes_core::services::cursor_session_service::list_all_wsl_sessions(
-                            limit,
-                            params.wsl_distro.as_deref(),
-                        )
-                    }
-                } else if let Some(ref project_path) = params.project_path {
-                    cc_panes_core::services::cursor_session_service::list_sessions(
-                        project_path,
-                        limit,
-                    )
-                } else {
-                    cc_panes_core::services::cursor_session_service::list_all_sessions(limit)
-                };
-                sessions.map(|items| {
-                    items
-                        .into_iter()
-                        .map(|session| {
-                            serde_json::json!({
-                                "sessionId": session.id,
-                                "projectPath": session.project_path,
-                                "modifiedAt": session.modified_at,
-                                "description": session.description,
-                                "cliTool": "cursor",
-                                "runtimeKind": runtime_kind,
-                                "wslDistro": params.wsl_distro,
-                            })
-                        })
-                        .collect()
-                })
-            }
-            // Freehand：本机 `$FREEHAND_HOME/sessions/*/session.json`（docs/118）；WSL 未采集。
-            "freehand" => {
-                let sessions = if runtime_kind == "wsl" {
-                    Err("错误: Freehand 的 WSL 会话列表暂不支持（v1 只读本机 ~/.freehand/sessions）"
-                        .to_string())
-                } else if let Some(ref project_path) = params.project_path {
-                    cc_panes_core::services::freehand_session_service::list_sessions(
-                        project_path,
-                        limit,
-                    )
-                } else {
-                    cc_panes_core::services::freehand_session_service::list_all_sessions(limit)
-                };
-                sessions.map(|items| {
-                    items
-                        .into_iter()
-                        .map(|session| {
-                            serde_json::json!({
-                                "sessionId": session.id,
-                                "projectPath": session.project_path,
-                                "modifiedAt": session.modified_at,
-                                "description": session.description,
-                                "cliTool": "freehand",
-                                "runtimeKind": runtime_kind,
-                            })
-                        })
-                        .collect()
-                })
-            }
-            other => Err(format!("错误: 不支持的 cliTool: {}", other)),
+            None => Err(format!("错误: 不支持的 cliTool: {}", cli_tool)),
         };
 
         match result {
@@ -288,25 +159,19 @@ impl McpToolHandler {
         debug!(project_path = ?params.project_path, "mcp::list_claude_sessions");
 
         let limit = params.limit.unwrap_or(20).min(100);
-        let result = if let Some(ref project_path) = params.project_path {
-            cc_panes_core::services::claude_session_service::list_sessions(project_path, limit)
-        } else {
-            cc_panes_core::services::claude_session_service::list_all_sessions(limit)
+        let query = SessionListQuery {
+            project_path: params.project_path.as_deref(),
+            limit,
+            runtime: ListRuntime::Local,
         };
+        let result = session_lister("claude")
+            .ok_or_else(|| "unsupported".to_string())
+            .and_then(|lister| lister.list(&query));
 
         match result {
             Ok(sessions) => {
-                let items: Vec<serde_json::Value> = sessions
-                    .into_iter()
-                    .map(|s| {
-                        serde_json::json!({
-                            "sessionId": s.id,
-                            "projectPath": s.project_path,
-                            "modifiedAt": s.modified_at,
-                            "description": s.description,
-                        })
-                    })
-                    .collect();
+                let items: Vec<serde_json::Value> =
+                    sessions.into_iter().map(resume_session_json).collect();
                 serde_json::json!({ "sessions": items, "total": items.len() }).to_string()
             }
             Err(e) => format!("错误: 查询 Claude 会话失败: {}", e),
