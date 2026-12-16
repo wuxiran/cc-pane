@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CANVAS_STORAGE_KEY } from "@/lib/workbench/canvasLayout";
+import { resetCanvasModelSharedState } from "./canvas/useCanvasModel";
 import { CANVAS_BOOK_STORAGE_KEY } from "@/lib/workbench/canvasBook";
 import { iso, makeSession, makeThread, needsYouThread, T0 } from "@/test/utils/workbenchFixtures";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -23,12 +24,12 @@ const threads: TaskThread[] = [
   }),
 ];
 
-function renderView() {
+function renderView(compact = false) {
   const props = { onOpenTerminal: vi.fn(), onShowOverview: vi.fn() };
   render(
     <TooltipProvider>
       <div style={{ width: 1200, height: 800 }}>
-        <WorkbenchView {...props} />
+        <WorkbenchView {...props} compact={compact} />
       </div>
     </TooltipProvider>,
   );
@@ -40,6 +41,7 @@ describe("WorkbenchView", () => {
     localStorage.removeItem(CANVAS_STORAGE_KEY);
     localStorage.removeItem(CANVAS_BOOK_STORAGE_KEY);
     resetWorkbenchStoreForTests();
+    resetCanvasModelSharedState();
     mockInvoke.mockReset();
     mockInvoke.mockImplementation((cmd: string, args?: { id?: string; request?: { lifecycle?: string } }) => {
       if (cmd === "workbench_list_tasks") return Promise.resolve(threads);
@@ -224,5 +226,23 @@ describe("WorkbenchView", () => {
     act(() => useWorkbenchStore.getState().requestFocus("b", "switch"));
     expect(await screen.findByTestId("workbench-switch-row")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "切换图" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("右侧面板（紧凑）不沿用首页存下的相机（每次挂载 fitView）", async () => {
+    const saved = { version: 1, positions: {}, viewport: { x: 5000, y: 0, zoom: 1 }, panel: null };
+    localStorage.setItem(CANVAS_STORAGE_KEY, JSON.stringify(saved));
+    renderView(true);
+    await screen.findByText("Fix login flow");
+    const viewport = document.querySelector(".react-flow__viewport") as HTMLElement;
+    expect(viewport.style.transform).not.toContain("5000");
+  });
+
+  it("首页（宽）照常恢复存下的相机", async () => {
+    const saved = { version: 1, positions: {}, viewport: { x: 5000, y: 0, zoom: 1 }, panel: null };
+    localStorage.setItem(CANVAS_STORAGE_KEY, JSON.stringify(saved));
+    renderView();
+    await screen.findByText("Fix login flow");
+    const viewport = document.querySelector(".react-flow__viewport") as HTMLElement;
+    expect(viewport.style.transform).toContain("5000");
   });
 });

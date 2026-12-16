@@ -288,11 +288,64 @@ export function placeMissing(
       nextZoneX += width + ZONE_PAD * 2 + ZONE_GAP;
       continue;
     }
-    const minX = Math.min(...placed.map((thread) => positions[thread.id].x));
-    const bottom = Math.max(...placed.map((thread) => positions[thread.id].y + footprint(thread).height));
-    layoutZone(zoneMissing, { x: minX, y: bottom + GAP_Y }, out);
+    placeIntoZone(members, placed, zoneMissing, threads, out);
   }
   return out;
+}
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/**
+ * 已有成员的区域里放新卡。整理后区域是分行摆的，下方可能紧挨着别的区域，所以按顺序试：
+ * 区域内容下方 → 区域内容右侧 → 画布全部内容的最下方（兜底，卡片绝不压到别的卡上）。
+ * 前两种要求放完之后这个区域的外框不碰别的区域外框、也不压到任何别的卡。
+ */
+function placeIntoZone(
+  members: readonly TaskThread[],
+  placed: readonly TaskThread[],
+  zoneMissing: readonly TaskThread[],
+  threads: readonly TaskThread[],
+  out: Record<string, XY>,
+): void {
+  const at = (thread: TaskThread) => out[thread.id];
+  const minX = Math.min(...placed.map((thread) => at(thread).x));
+  const minY = Math.min(...placed.map((thread) => at(thread).y));
+  const maxX = Math.max(...placed.map((thread) => at(thread).x + footprint(thread).width));
+  const bottom = Math.max(...placed.map((thread) => at(thread).y + footprint(thread).height));
+
+  const memberIds = new Set(members.map((thread) => thread.id));
+  const others = threads.filter((thread) => !memberIds.has(thread.id) && out[thread.id]);
+  const otherZoneRects = groupZones(others)
+    .map((zone) => zoneRect(zone.taskIds.map((id) => others.find((thread) => thread.id === id)!), out))
+    .filter((rect): rect is Rect => rect !== null);
+  const otherCards = others.map((thread) => ({ ...out[thread.id], ...footprint(thread) }));
+
+  const fits = (candidate: Record<string, XY>): boolean => {
+    const merged = { ...out, ...candidate };
+    const frame = zoneRect([...placed, ...zoneMissing], merged);
+    if (!frame) return true;
+    if (otherZoneRects.some((rect) => rectsOverlap(frame, rect))) return false;
+    return !otherCards.some((card) => rectsOverlap(frame, card));
+  };
+
+  for (const origin of [{ x: minX, y: bottom + GAP_Y }, { x: maxX + GAP_X, y: minY }]) {
+    const candidate: Record<string, XY> = {};
+    layoutZone(zoneMissing, origin, candidate);
+    if (fits(candidate)) {
+      Object.assign(out, candidate);
+      return;
+    }
+  }
+
+  // 兜底：放到所有卡的最下方，至少不压卡。
+  let lowest = bottom;
+  for (const thread of threads) {
+    const pos = out[thread.id];
+    if (pos) lowest = Math.max(lowest, pos.y + footprint(thread).height);
+  }
+  layoutZone(zoneMissing, { x: minX, y: lowest + ZONE_PAD * 2 + ZONE_HEADER + GAP_Y }, out);
 }
 
 /** 区域外框：成员卡（含 worker 小条）的包围盒 + 内边距 + 标题栏。 */

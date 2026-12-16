@@ -286,6 +286,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
               selectedTaskId={selectedTaskId}
               onSelectTask={setSelectedTaskId}
               flyTo={flyTo}
+              ephemeralViewport={compact}
               onNewTask={openNewTask}
               onTakeMeThere={handleTakeMeThere}
               onSetParent={(thread, parentId) => void ops.setParent(thread, parentId)}

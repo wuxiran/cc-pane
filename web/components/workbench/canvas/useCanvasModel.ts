@@ -3,7 +3,7 @@
  * 详情面板位置、每张画布自己的撤销历史、新卡闪烁。
  * 任务本身来自后端；这里只管「摆在哪」这一层视图状态，不改布局（layout）数据。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { TaskThread } from "@/types/workbench";
 import { cardSize, placeMissing, prunePositions, type PanelRect, type Viewport, type XY } from "@/lib/workbench/canvasLayout";
 import {
@@ -25,15 +25,30 @@ import {
   type SheetView,
   type SizeOf,
 } from "@/lib/workbench/canvasBook";
-import { useCanvasHistory, type CanvasHistory } from "./useCanvasHistory";
+import { createHistoryStore, useCanvasHistory, type CanvasHistory } from "./useCanvasHistory";
 
 export type { CanvasCommand, CanvasHistory, HistoryEntry } from "./useCanvasHistory";
 export { HISTORY_LIMIT, useCanvasHistory } from "./useCanvasHistory";
 
 export const FLASH_MS = 1800;
 const SAVE_DEBOUNCE_MS = 300;
-/** 最近一份还在防抖、尚未写进 localStorage 的画布本（换挂载点交接用）。 */
+/**
+ * 换挂载点（首页 ↔ 右侧面板，见 workbenchDock.ts）时要跨实例保留的东西，放模块级：
+ * - unsavedBook：最近一份还没成功写进 localStorage 的画布本。只有写成功才清掉——存储满 / 隐私模式下
+ *   它就一直留在内存里，下一个实例接着用，改动不会因为换挂载点而丢。
+ * - historyStore：每张画布的撤销历史。历史里的命令通过 liveSetBook 改「当前挂着的那个实例」，
+ *   所以在首页做的操作到右侧面板里照样能撤销 / 重做。
+ */
 let unsavedBook: CanvasBook | null = null;
+let historyStore = createHistoryStore();
+let liveSetBook: Dispatch<SetStateAction<CanvasBook>> | null = null;
+
+/** 测试用：清掉跨实例共享的内存状态。 */
+export function resetCanvasModelSharedState(): void {
+  unsavedBook = null;
+  historyStore = createHistoryStore();
+  liveSetBook = null;
+}
 
 export interface CanvasModel {
   book: CanvasBook;
@@ -95,7 +110,16 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const [book, setBook] = useState<CanvasBook>(() => unsavedBook ?? loadBook());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
   const sheet = activeSheet(book);
-  const history = useCanvasHistory(sheet.id);
+  const history = useCanvasHistory(sheet.id, undefined, historyStore);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    liveSetBook = setBook;
+    return () => {
+      mounted.current = false;
+      if (liveSetBook === setBook) liveSetBook = null;
+    };
+  }, []);
   const knownIds = useRef<Set<string> | null>(null);
   const flashTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
@@ -110,8 +134,10 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const sizeRef = useRef(sizeOf);
   sizeRef.current = sizeOf;
 
+  // 已卸载的实例（撤销历史里留下的命令）转给当前挂着的实例改。
   const updateSheet = useCallback((id: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
-    setBook((current) => {
+    const target = mounted.current ? setBook : liveSetBook;
+    target?.((current) => {
       const target = current.sheets.find((item) => item.id === id);
       if (!target) return current;
       const next = mutate(target);
@@ -178,8 +204,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   useEffect(() => {
     unsavedBook = book;
     const timer = setTimeout(() => {
-      saveBook(book);
-      if (unsavedBook === book) unsavedBook = null;
+      if (saveBook(book) && unsavedBook === book) unsavedBook = null;
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [book]);
@@ -187,10 +212,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   bookRef.current = book;
   useEffect(() => () => {
     const latest = bookRef.current;
-    if (unsavedBook === latest) {
-      saveBook(latest);
-      unsavedBook = null;
-    }
+    if (unsavedBook === latest && saveBook(latest)) unsavedBook = null;
   }, []);
 
   const setSheet = useCallback((next: CanvasSheet) => updateSheet(next.id, () => next), [updateSheet]);

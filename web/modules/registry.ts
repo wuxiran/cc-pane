@@ -59,7 +59,8 @@ export interface ModuleDef {
 
 /**
  * 工作台：放在右侧面板时在面板里显示画布；否则（活动栏 / 隐藏后的命令面板入口）在主区打开首页的
- * 工作台画布——复用首页那一层而不是另起一个主区视图，主区里永远只有一块画布。再点一次回到分屏。
+ * 工作台画布——复用首页那一层而不是另起一个主区视图，主区里永远只有一块画布。
+ * 只有活动栏图标是开关（再点一次回到分屏）；命令面板等入口（"hidden"）永远是「打开」。
  */
 function openWorkbench(position: ModulePosition) {
   if (position === "rightDock") {
@@ -68,7 +69,7 @@ function openWorkbench(position: ModulePosition) {
   }
   const activity = useActivityBarStore.getState();
   const workbench = useWorkbenchStore.getState();
-  if (activity.appViewMode === "home" && workbench.homeMode === "workbench") {
+  if (position === "activityBar" && activity.appViewMode === "home" && workbench.homeMode === "workbench") {
     activity.setAppViewMode("panes");
     return;
   }

@@ -170,6 +170,10 @@ describe("module registry", () => {
 
     workbench?.open("hidden");
     expect(useActivityBarStore.getState().appViewMode).toBe("home");
+    // 命令面板（hidden）入口永远是「打开」：已经在看工作台时不会被关回分屏
+    workbench?.open("hidden");
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+    expect(useWorkbenchStore.getState().homeMode).toBe("workbench");
 
     useActivityBarStore.setState({ appViewMode: "panes" });
     workbench?.open("rightDock");

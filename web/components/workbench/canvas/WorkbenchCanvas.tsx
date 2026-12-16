@@ -48,6 +48,11 @@ export interface WorkbenchCanvasProps extends ForwardedHandlers {
   /** 飞到某张卡（nonce 变化即触发） */
   flyTo: { taskId: string; nonce: number } | null;
   onNewTask: (options: { at?: XY; parent?: TaskThread }) => void;
+  /**
+   * 相机不读也不写画布存档：每次挂载都 fitView。右侧面板用——首页存下的相机是按宽画布算的平移，
+   * 搬到窄面板里卡片会整体落在可见区外；面板里挪相机也不该改掉首页的相机。
+   */
+  ephemeralViewport?: boolean;
 }
 
 function frameIdOf(nodeId: string): string | null {
@@ -62,7 +67,8 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const threads = model.threads;
   const sheet = model.sheet;
   const [tool, setTool] = useState<CanvasTool>("select");
-  const [far, setFar] = useState(() => (model.viewport ? nextFarMode(false, model.viewport.zoom) : false));
+  const savedViewport = props.ephemeralViewport ? null : model.viewport;
+  const [far, setFar] = useState(() => (savedViewport ? nextFarMode(false, savedViewport.zoom) : false));
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
   const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
@@ -370,9 +376,11 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onPaneContextMenu={(event) => {
               setMenuTarget({ kind: "pane", at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
             }}
-            onMoveEnd={(_event, viewport) => model.setViewport(viewport)}
-            defaultViewport={model.viewport ?? undefined}
-            fitView={!model.viewport}
+            onMoveEnd={(_event, viewport) => {
+              if (!props.ephemeralViewport) model.setViewport(viewport);
+            }}
+            defaultViewport={savedViewport ?? undefined}
+            fitView={!savedViewport}
             fitViewOptions={{ padding: 0.15 }}
             minZoom={0.15}
             maxZoom={2}

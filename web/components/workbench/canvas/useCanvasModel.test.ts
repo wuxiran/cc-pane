@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeThread } from "@/test/utils/workbenchFixtures";
 import { CANVAS_STORAGE_KEY } from "@/lib/workbench/canvasLayout";
 import { ALL_CANVAS_ID, CANVAS_BOOK_STORAGE_KEY } from "@/lib/workbench/canvasBook";
-import { FLASH_MS, HISTORY_LIMIT, useCanvasHistory, useCanvasModel } from "./useCanvasModel";
+import { FLASH_MS, HISTORY_LIMIT, resetCanvasModelSharedState, useCanvasHistory, useCanvasModel } from "./useCanvasModel";
 
 const noop = { undo: () => undefined, redo: () => undefined };
 
@@ -60,8 +60,60 @@ describe("useCanvasModel", () => {
     vi.useFakeTimers();
     localStorage.removeItem(CANVAS_STORAGE_KEY);
     localStorage.removeItem(CANVAS_BOOK_STORAGE_KEY);
+    resetCanvasModelSharedState();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("落盘失败（存储满）时改动留在内存里，换挂载点后还在", () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    act(() => home.result.current.commitPositions(home.result.current.positions, { a: { x: 750, y: 10 } }, "移动"));
+    act(() => vi.advanceTimersByTime(400));
+    expect(JSON.parse(localStorage.getItem(CANVAS_BOOK_STORAGE_KEY)!).sheets[0].positions.a).toEqual({ x: 750, y: 10 });
+
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    act(() => home.result.current.commitPositions(home.result.current.positions, { a: { x: 999, y: 10 } }, "移动"));
+    act(() => vi.advanceTimersByTime(400));
+    home.unmount();
+    expect(setItem).toHaveBeenCalled();
+
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    expect(dock.result.current.positions.a).toEqual({ x: 999, y: 10 });
+
+    // 存储恢复后照常落盘
+    setItem.mockRestore();
+    act(() => dock.result.current.setPositions({ a: { x: 1000, y: 10 } }));
+    act(() => vi.advanceTimersByTime(400));
+    expect(JSON.parse(localStorage.getItem(CANVAS_BOOK_STORAGE_KEY)!).sheets[0].positions.a).toEqual({ x: 1000, y: 10 });
+    dock.unmount();
+  });
+
+  it("撤销历史跨挂载点：首页做的操作到右侧面板里能撤销 / 重做，再回首页也在", async () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    const before = home.result.current.positions;
+    act(() => home.result.current.commitPositions(before, { a: { x: 500, y: 500 } }, "移动"));
+    expect(home.result.current.history.canUndo).toBe(true);
+    home.unmount();
+
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    expect(dock.result.current.history.canUndo).toBe(true);
+    expect(dock.result.current.history.entries.map((entry) => entry.label)).toEqual(["移动"]);
+    await act(() => dock.result.current.history.undo());
+    expect(dock.result.current.positions.a).toEqual(before.a);
+    dock.unmount();
+
+    const back = renderHook(() => useCanvasModel(threads, true));
+    expect(back.result.current.history.canRedo).toBe(true);
+    await act(() => back.result.current.history.redo());
+    expect(back.result.current.positions.a).toEqual({ x: 500, y: 500 });
+    back.unmount();
+  });
 
   it("给新卡找位置、落盘；首次加载之后出现的新卡闪一下", () => {
     const first = [makeThread({ id: "a" })];

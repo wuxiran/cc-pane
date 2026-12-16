@@ -177,11 +177,14 @@ export function loadBook(storage: Pick<Storage, "getItem"> = localStorage): Canv
   }
 }
 
-export function saveBook(book: CanvasBook, storage: Pick<Storage, "setItem"> = localStorage): void {
+/** 落盘；返回是否写成功（存储满 / 隐私模式时为 false，调用方要把这份留在内存里）。 */
+export function saveBook(book: CanvasBook, storage: Pick<Storage, "setItem"> = localStorage): boolean {
   try {
     storage.setItem(CANVAS_BOOK_STORAGE_KEY, JSON.stringify(book));
+    return true;
   } catch {
     // 存储满 / 隐私模式：视图不持久化不影响功能
+    return false;
   }
 }
 

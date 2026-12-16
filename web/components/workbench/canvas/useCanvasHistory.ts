@@ -43,8 +43,17 @@ export interface CanvasHistory {
 
 let nextEntryId = 1;
 
-export function useCanvasHistory(scope = "default", now: () => number = Date.now): CanvasHistory {
-  const stacks = useRef(new Map<string, Stacks>());
+/** 每张画布（scope）一条历史的存放处。传给 useCanvasHistory 就能让历史活得比组件久（换挂载点不丢）。 */
+export type HistoryStore = Map<string, Stacks>;
+
+export function createHistoryStore(): HistoryStore {
+  return new Map();
+}
+
+export function useCanvasHistory(scope = "default", now: () => number = Date.now, store?: HistoryStore): CanvasHistory {
+  const ownStore = useRef<HistoryStore>(createHistoryStore());
+  const stacks = useRef(store ?? ownStore.current);
+  stacks.current = store ?? ownStore.current;
   const busy = useRef(false);
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((value) => value + 1), []);
