@@ -101,3 +101,13 @@ pub struct LaunchArgs {
 
 `scripts/check-cli-leaks.mjs` 在 CI 里逐文件比较 `scripts/cli-leaks-baseline.json`：增加即失败，减少放行。
 迁移完成后用 `--update` 收紧。`CliTool::None` / `ALL` 与测试代码不计入。
+
+「不支持」的默认值不会引起编译错误，所以每组另有一张逐 CLI 的表，新增 CLI 或能力变化时不更新就会失败：
+
+| 组 | 守护 |
+| --- | --- |
+| descriptor | `cc-cli-adapters/tests/cli_descriptors.rs` |
+| launch | `launch_args_tests.rs`、`resume_id.rs` |
+| injection | `cc-cli-adapters/tests/injection_profile_honesty.rs` |
+| discovery、events | `cc-cli-adapters/tests/capability_coverage.rs` |
+| sessions | `cc-panes-core/src/services/cli_sessions/coverage_tests.rs` |
