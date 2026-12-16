@@ -167,6 +167,20 @@ describe("NotificationCard 弹出终端 / 去布局", () => {
   });
 });
 
+describe("NotificationCard 你的输入", () => {
+  it("带 lastPrompt 时显示「你的输入：…」，悬停看全文", () => {
+    renderCard({ lastPrompt: "把通知卡改成两个按钮" });
+    const line = screen.getByTestId("notification-last-prompt");
+    expect(line).toHaveTextContent("你的输入：把通知卡改成两个按钮");
+    expect(line).toHaveAttribute("title", "你的输入：把通知卡改成两个按钮");
+  });
+
+  it("没有 lastPrompt 时不占位", () => {
+    renderCard();
+    expect(screen.queryByTestId("notification-last-prompt")).not.toBeInTheDocument();
+  });
+});
+
 describe("NotificationCard 定位提示随布局变化 (P2-6)", () => {
   it("布局改名后「去布局」提示跟着更新，不停在挂载那一刻", () => {
     locateNotificationSession.mockReturnValue({ kind: "layout", layoutName: "L", paneIndex: 1 });

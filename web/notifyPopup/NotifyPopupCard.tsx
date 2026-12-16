@@ -9,12 +9,14 @@ import { formatRelativeTime } from "@/components/notifications/notificationActio
 import SessionLocationActions from "@/components/notifications/SessionLocationActions";
 import { Button } from "@/components/ui/button";
 import type { NotifyPopupCard as PopupCard } from "@/services/notifyPopupService";
-import { canReply, cardMetaParts, cardTaskTitle, toNotificationRecord } from "./notifyPopupModel";
+import { canReply, cardHeadingSubject, cardMetaParts, toNotificationRecord } from "./notifyPopupModel";
 
 export interface NotifyPopupCardProps {
   card: PopupCard;
   entry: SessionDirectoryEntry | undefined;
   respondedAt?: number;
+  /** 这张卡快照下来的「你的输入」（卡片出现时会话的最后输入） */
+  lastPrompt?: string;
   onView: (card: PopupCard) => void;
   onPopOut: (card: PopupCard) => void;
   onGoToLayout: (card: PopupCard) => void;
@@ -26,6 +28,7 @@ export default function NotifyPopupCard({
   card,
   entry,
   respondedAt,
+  lastPrompt,
   onView,
   onPopOut,
   onGoToLayout,
@@ -33,9 +36,10 @@ export default function NotifyPopupCard({
   onReply,
 }: NotifyPopupCardProps) {
   const { t } = useTranslation("notifications");
-  const record = toNotificationRecord(card, respondedAt);
-  const heading = `${t(`notifyPopup.status.${card.category}` as never)} · ${cardTaskTitle(card, entry)}`;
-  const parts = cardMetaParts(card, entry, (value) => t("notifyPopup.duration", { value }));
+  const record = toNotificationRecord(card, respondedAt, lastPrompt);
+  const projectInHeading = Boolean(lastPrompt && entry?.projectName?.trim());
+  const heading = `${t(`notifyPopup.status.${card.category}` as never)} · ${cardHeadingSubject(card, entry, Boolean(lastPrompt))}`;
+  const parts = cardMetaParts(card, entry, (value) => t("notifyPopup.duration", { value }), projectInHeading);
   parts.push(formatRelativeTime(card.timestamp, t));
   const meta = parts.join(" · ");
   const dismiss = () => onDismiss(card);

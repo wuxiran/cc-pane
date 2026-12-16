@@ -4,6 +4,7 @@ import type { NotifyPopupCard } from "@/services/notifyPopupService";
 import {
   MAX_VISIBLE_CARDS,
   canReply,
+  cardHeadingSubject,
   cardMetaParts,
   cardTaskTitle,
   formatDuration,
@@ -84,6 +85,26 @@ describe("cardTaskTitle / cardMetaParts", () => {
       .toEqual(["cc-pane", "Claude", "耗时 3m12s"]);
     expect(cardMetaParts(card(), entry(), label)).toEqual([]);
     expect(cardMetaParts(card({ durationMs: 5_000 }), undefined, label)).toEqual(["耗时 5s"]);
+  });
+});
+
+describe("你的输入：标题 / 元信息改排", () => {
+  it("有输入且有项目：标题主语是「项目 (CLI)」，元信息不再重复项目 / CLI", () => {
+    const e = entry({ projectName: "cc-pane", cli: "Claude" });
+    expect(cardHeadingSubject(card(), e, true)).toBe("cc-pane (Claude)");
+    expect(cardHeadingSubject(card(), entry({ projectName: "cc-pane" }), true)).toBe("cc-pane");
+    const label = (value: string) => `耗时 ${value}`;
+    expect(cardMetaParts(card({ durationMs: 23_000 }), e, label, true)).toEqual(["耗时 23s"]);
+  });
+
+  it("没有输入或没有项目：仍用任务标题", () => {
+    expect(cardHeadingSubject(card(), entry({ projectName: "cc-pane" }), false)).toBe("修复登录");
+    expect(cardHeadingSubject(card(), entry(), true)).toBe("修复登录");
+  });
+
+  it("toNotificationRecord 带上快照的输入", () => {
+    expect(toNotificationRecord(card(), undefined, "修一下登录").lastPrompt).toBe("修一下登录");
+    expect(toNotificationRecord(card()).lastPrompt).toBeUndefined();
   });
 });
 

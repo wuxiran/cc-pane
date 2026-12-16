@@ -80,10 +80,37 @@ function useReportHeight(ref: React.RefObject<HTMLDivElement | null>): void {
   }, [ref]);
 }
 
+/**
+ * 每张卡的「你的输入」快照：卡片第一次遇到带输入的目录条目时记下，之后不随会话新输入变化——
+ * 卡片说的是触发那一轮的那句。卡片消失即丢弃。
+ */
+function useCardPrompts(
+  cards: readonly PopupCard[],
+  directory: ReadonlyMap<string, SessionDirectoryEntry>,
+): Readonly<Record<string, string>> {
+  const [prompts, setPrompts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setPrompts((current) => {
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const card of cards) {
+        const kept = current[card.id];
+        const prompt = kept ?? directory.get(card.sessionId)?.lastPrompt?.trim();
+        if (prompt) next[card.id] = prompt;
+        if (prompt !== kept) changed = true;
+      }
+      if (Object.keys(current).length !== Object.keys(next).length) changed = true;
+      return changed ? next : current;
+    });
+  }, [cards, directory]);
+  return prompts;
+}
+
 export default function NotifyPopupApp() {
   const { t } = useTranslation("notifications");
   const cards = useCards();
   const directory = useSessionDirectory();
+  const cardPrompts = useCardPrompts(cards, directory);
   const [responded, setResponded] = useState<Record<string, number>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   useReportHeight(containerRef);
@@ -107,6 +134,7 @@ export default function NotifyPopupApp() {
             card={card}
             entry={directory.get(card.sessionId)}
             respondedAt={responded[card.id]}
+            lastPrompt={cardPrompts[card.id]}
             onView={(target) => void viewCard(target).catch(logFailure("view"))}
             onPopOut={(target) => void popOutCard(target).catch(logFailure("pop out"))}
             onGoToLayout={(target) => void goToLayoutCard(target).catch(logFailure("go to layout"))}

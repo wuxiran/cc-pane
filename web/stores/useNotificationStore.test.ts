@@ -6,6 +6,8 @@ import {
   type NotificationRecord,
 } from "./useNotificationStore";
 import { useTerminalStatusStore } from "./useTerminalStatusStore";
+import { useSessionPromptStore } from "./useSessionPromptStore";
+import { normalizeNotification } from "./useNotificationStore";
 
 const NOTIFICATION_STORAGE_KEY = "cc-panes-orchestration-notifications";
 
@@ -35,6 +37,35 @@ function makeNotification(overrides?: Partial<NotificationRecord>): Notification
     ...overrides,
   };
 }
+
+describe("「你的输入」快照", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    useNotificationStore.setState({ notifications: [], activeToastIds: [] });
+    useSessionPromptStore.setState({ prompts: {} });
+  });
+
+  it("会话通知入库时快照会话最后一次输入；之后的新输入不改写这张卡", () => {
+    useSessionPromptStore.getState().setPrompt("s1", "  修一下登录页  ");
+    useNotificationStore.getState().add(makeNotification({ id: "a", sessionId: "s1" }));
+    useSessionPromptStore.getState().setPrompt("s1", "下一句");
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBe("修一下登录页");
+  });
+
+  it("没有会话 / 会话还没有已知输入：不带这一行", () => {
+    useNotificationStore.getState().add(makeNotification({ id: "a" }));
+    useNotificationStore.getState().add(makeNotification({ id: "b", sessionId: "s-unknown" }));
+    expect(useNotificationStore.getState().notifications.every((n) => n.lastPrompt === undefined)).toBe(true);
+  });
+
+  it("载荷自带 lastPrompt 优先，并截到 300 字符", () => {
+    useSessionPromptStore.getState().setPrompt("s1", "store 里的");
+    const record = normalizeNotification({ id: "a", sessionId: "s1", lastPrompt: "x".repeat(400) });
+    expect(record.lastPrompt).toBe(`${"x".repeat(300)}…`);
+    useNotificationStore.getState().add(record);
+    expect(useNotificationStore.getState().notifications[0].lastPrompt).toBe(`${"x".repeat(300)}…`);
+  });
+});
 
 describe("useNotificationStore", () => {
   beforeEach(() => {

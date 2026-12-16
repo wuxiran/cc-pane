@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
 import { collectPanels } from "@/lib/paneTree";
+import { currentSessionPrompt } from "@/lib/notificationPrompt";
+import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import { navigateToSettings } from "@/components/settings/settingsNavigation";
 import { openBotChat, requestBotCreate } from "@/components/bots/openBotChat";
 import { botService } from "@/services/botService";
@@ -75,6 +77,7 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       inLayout: Boolean(tab),
       layoutName: location?.layoutName ?? null,
       paneIndex,
+      lastPrompt: currentSessionPrompt(sessionId) ?? null,
     });
   }
   return entries;
@@ -153,6 +156,7 @@ function startDirectoryPublisher(): () => void {
     useTerminalInputActivityStore.subscribe(schedule),
     useResumeBindingStore.subscribe(schedule),
     useWorkspacesStore.subscribe(schedule),
+    useSessionPromptStore.subscribe(schedule),
   ];
   window.addEventListener("focus", schedule);
   window.addEventListener("blur", schedule);

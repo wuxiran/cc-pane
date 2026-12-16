@@ -25,6 +25,7 @@ import {
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
 import SessionLocationActions from "./SessionLocationActions";
+import NotificationPromptLine from "./NotificationPromptLine";
 import { useNotificationSessionLocation } from "./useNotificationSessionLocation";
 
 /** 正文超过此长度才出现「展开全文」；2 行 clamp 大约容纳 60 个中文字符 */
@@ -164,6 +165,11 @@ export default function NotificationCard({
             </IconTooltipButton>
           </div>
         </div>
+
+        {/* 「你的输入」：触发这一轮的那句，标题之下、元信息之上（拿不到就不占位）。 */}
+        {record.lastPrompt && (
+          <NotificationPromptLine prompt={record.lastPrompt} className="ml-7 mt-0.5" />
+        )}
 
         {/* 元信息一行收齐：位置 · 来源 · 时间。来源不再单独做胶囊，避免和标题抢视线。 */}
         <p className="ml-7 mt-0.5 truncate text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">

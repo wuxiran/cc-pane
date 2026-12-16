@@ -34,7 +34,11 @@ export function formatDuration(ms: number | null | undefined): string | null {
  * 卡片适配成通知卡骨架认识的 NotificationRecord。kind 保持后端原值（决定图标 / 配色），
  * 等待输入类标 requiresInput。
  */
-export function toNotificationRecord(card: NotifyPopupCard, respondedAt?: number): NotificationRecord {
+export function toNotificationRecord(
+  card: NotifyPopupCard,
+  respondedAt?: number,
+  lastPrompt?: string,
+): NotificationRecord {
   return {
     id: card.id,
     kind: card.kind,
@@ -46,6 +50,7 @@ export function toNotificationRecord(card: NotifyPopupCard, respondedAt?: number
     inputPlaceholder: card.inputPlaceholder ?? undefined,
     read: false,
     respondedAt,
+    lastPrompt,
   };
 }
 
@@ -58,15 +63,32 @@ export function cardTaskTitle(card: NotifyPopupCard, entry: SessionDirectoryEntr
   return title || card.sessionId.slice(0, 8);
 }
 
-/** 元信息片段：项目名 · CLI · 耗时（有才显示）。 */
+/**
+ * 有「你的输入」时标题改成「状态 · 项目 (CLI)」——输入那一行已经说明了在做什么，
+ * 任务标题让位；没有项目名时仍用任务标题。返回标题里状态之后的部分。
+ */
+export function cardHeadingSubject(
+  card: NotifyPopupCard,
+  entry: SessionDirectoryEntry | undefined,
+  hasPrompt: boolean,
+): string {
+  const project = entry?.projectName?.trim();
+  if (!hasPrompt || !project) return cardTaskTitle(card, entry);
+  return entry?.cli ? `${project} (${entry.cli})` : project;
+}
+
+/** 元信息片段：项目名 · CLI · 耗时（有才显示；项目 / CLI 已进标题时省略）。 */
 export function cardMetaParts(
   card: NotifyPopupCard,
   entry: SessionDirectoryEntry | undefined,
   formatDurationLabel: (value: string) => string,
+  projectInHeading = false,
 ): string[] {
   const parts: string[] = [];
-  if (entry?.projectName) parts.push(entry.projectName);
-  if (entry?.cli) parts.push(entry.cli);
+  if (!projectInHeading) {
+    if (entry?.projectName) parts.push(entry.projectName);
+    if (entry?.cli) parts.push(entry.cli);
+  }
   const duration = formatDuration(card.durationMs);
   if (duration) parts.push(formatDurationLabel(duration));
   return parts;

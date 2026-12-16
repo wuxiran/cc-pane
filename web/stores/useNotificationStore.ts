@@ -6,6 +6,7 @@ import { listenIfTauri } from "@/services/runtime";
 // 测试 vi.mock 桶文件时直连 import 会绕过 mock，这里从一开始就走具体路径。
 import { terminalService } from "@/services/terminalService";
 import { useTerminalStatusStore } from "./useTerminalStatusStore";
+import { clampNotificationPrompt, currentSessionPrompt } from "@/lib/notificationPrompt";
 
 const NOTIFICATION_STORAGE_KEY = "cc-panes-orchestration-notifications";
 const MAX_NOTIFICATIONS = 100;
@@ -35,6 +36,11 @@ export interface NotificationRecord {
   localSuppressed?: boolean;
   /** 后端已把这条送进独立通知卡片窗口：主窗口内不再重复弹 toast（仍进历史） */
   popupDelivered?: boolean;
+  /**
+   * 用户最后一次输入给该会话的内容（触发这一轮的那句），入库时快照，卡片显示「你的输入」。
+   * 载荷自带优先；否则取 useSessionPromptStore（hook 实时推送 / 转录补读）。拿不到就不显示。
+   */
+  lastPrompt?: string;
 }
 
 interface NotificationStoreState {
@@ -80,6 +86,7 @@ type NotificationSentPayload = {
   inputPlaceholder?: unknown;
   localSuppressed?: unknown;
   popupDelivered?: unknown;
+  lastPrompt?: unknown;
 };
 
 function readStoredNotifications(): NotificationRecord[] {
@@ -149,6 +156,7 @@ export function normalizeNotification(payload: NotificationSentPayload): Notific
     popupDelivered: payload.popupDelivered === true ? true : undefined,
     requiresInput: payload.requiresInput === true ? true : undefined,
     inputPlaceholder: optionalString(payload.inputPlaceholder),
+    lastPrompt: clampNotificationPrompt(optionalString(payload.lastPrompt)),
     metadata: metadata ?? undefined,
     read: false,
   };
@@ -162,6 +170,16 @@ export function isNotificationSessionAlive(sessionId: string | undefined): boole
 
 export function selectUnreadCount(state: Pick<NotificationStoreState, "notifications">): number {
   return state.notifications.reduce((count, n) => (n.read ? count : count + 1), 0);
+}
+
+/**
+ * 入库时给会话通知快照「你的输入」：通知在一轮结束时到，此刻的最后输入就是触发这一轮的那句；
+ * 之后用户再输入也不会改写这张卡上的内容。
+ */
+function withPromptSnapshot(notification: NotificationRecord): NotificationRecord {
+  if (notification.lastPrompt || !notification.sessionId) return notification;
+  const lastPrompt = currentSessionPrompt(notification.sessionId);
+  return lastPrompt ? { ...notification, lastPrompt } : notification;
 }
 
 export const useNotificationStore = create<NotificationStoreState>((set, get) => ({
@@ -186,7 +204,8 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     set({ _unlisten: null, _initialized: false });
   },
 
-  add: (notification) => {
+  add: (incoming) => {
+    const notification = withPromptSnapshot(incoming);
     set((state) => {
       const next = [notification, ...state.notifications].slice(0, MAX_NOTIFICATIONS);
       writeStoredNotifications(next);

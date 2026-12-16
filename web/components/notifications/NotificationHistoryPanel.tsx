@@ -27,6 +27,7 @@ import {
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
 import SessionLocationActions from "./SessionLocationActions";
+import NotificationPromptLine from "./NotificationPromptLine";
 import { useNotificationLocationVersion } from "./useNotificationSessionLocation";
 
 type HistoryFilter = "all" | "errors" | "completed" | "askInput" | "system";
@@ -195,6 +196,7 @@ export default function NotificationHistoryPanel() {
                       {latest.body ? ` — ${latest.body}` : ""}
                       {count > 1 ? ` ×${count}` : ""}
                     </span>
+                    {latest.lastPrompt && <NotificationPromptLine prompt={latest.lastPrompt} compact />}
                     <span className="block text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
                       {latest.source ? `${latest.source} · ` : ""}
                       {formatRelativeTime(latest.timestamp, t)}

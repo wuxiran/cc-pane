@@ -69,6 +69,8 @@ export interface SessionDirectoryEntry {
   layoutName?: string | null;
   /** 会话所在窗格在该布局里的 1 起序号（同上）。 */
   paneIndex?: number | null;
+  /** 该会话最后一次用户输入（≤300 字符；通知卡片「你的输入」用）。拿不到时缺省。 */
+  lastPrompt?: string | null;
 }
 
 export interface SessionDirectoryPayload {
