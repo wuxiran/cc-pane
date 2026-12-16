@@ -176,14 +176,5 @@ fn compact_text(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn path_segment_is_percent_encoded() {
-        assert_eq!(
-            path_with_segment(&["api", "sessions"], "a/b c", &["output"]),
-            "/api/sessions/a%2Fb%20c/output"
-        );
-    }
-}
+#[path = "api_tests.rs"]
+mod tests;
