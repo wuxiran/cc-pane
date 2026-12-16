@@ -10,6 +10,7 @@ import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenchStore";
+import { isUnseen } from "@/lib/workbench/seen";
 import { resumableSession, targetSession } from "@/lib/workbench/threads";
 import type { OpenTerminalOptions } from "@/types";
 import { isWorkbenchShownInDock } from "./workbenchDock";
@@ -27,6 +28,21 @@ function reportError(error: unknown): void {
 /** 标记看过（清「待验收」）。失败只记不弹，不打断跳转。 */
 export function markSeen(sessionId: string): void {
   void workbenchService.markSeen(sessionId).catch(() => undefined);
+}
+
+/**
+ * 「待验收」收掉：把撑着它的会话都标成看过。会话可能已经关了（没有窗格可聚焦），
+ * 父任务的待验收也可能来自子任务的会话，所以不能只标跳转到的那一个。
+ */
+export async function acknowledgeReview(thread: TaskThread): Promise<void> {
+  if (thread.needsYou?.kind !== "review") return;
+  const ids = new Set(
+    thread.sessions
+      .filter((session) => session.role === "main" && session.range.to === null && isUnseen(session))
+      .map((session) => session.sessionId),
+  );
+  if (thread.needsYou.sessionId) ids.add(thread.needsYou.sessionId);
+  await runWorkbenchAction(() => Promise.all([...ids].map((id) => workbenchService.markSeen(id))));
 }
 
 /** 给 `openTerminal` 的 `onLaunchId`：把这次启动登记到卡上（10 分钟认领仍是兜底）。 */
@@ -72,6 +88,7 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
     try {
       if (await focusNotificationSession(session.sessionId)) {
         markSeen(session.sessionId);
+        void acknowledgeReview(thread);
         useWorkbenchStore.getState().showRecap({
           taskId: thread.id,
           sessionId: session.sessionId,

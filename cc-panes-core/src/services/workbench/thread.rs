@@ -2,6 +2,7 @@
 use super::state::{
     aggregate_parent, derive_own_state, DerivedState, LiveSessionStatus, SessionView,
 };
+use super::title::display_title;
 use crate::models::workbench::{
     TaskThread, ThreadArtifacts, ThreadChildSummary, ThreadDigest, ThreadProgress, ThreadProject,
     ThreadRange, ThreadRelations, ThreadSession, ThreadTimelineEntry, WorkbenchDigest,
@@ -222,7 +223,16 @@ pub fn build_threads(
             TaskThread {
                 schema: TASK_THREAD_SCHEMA.to_string(),
                 id: task.id.clone(),
-                title: task.title.clone(),
+                title: if task.title_locked {
+                    task.title.clone()
+                } else {
+                    display_title(
+                        &task.title,
+                        rows.iter()
+                            .filter_map(|row| row.first_prompt.as_deref())
+                            .chain(rows.iter().filter_map(|row| row.last_prompt.as_deref())),
+                    )
+                },
                 goal: task
                     .goal
                     .clone()

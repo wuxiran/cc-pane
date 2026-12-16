@@ -16,9 +16,10 @@ export interface Rect extends XY {
 }
 
 export const CARD_W = 220;
-export const CARD_H = 96;
+/** 放得下：状态行 + 两行标题 + 一行摘要 + 底栏（父任务再加一行进度）。改卡片字号/行数时要同步。 */
+export const CARD_H = 116;
 export const PARENT_W = 260;
-export const PARENT_H = 112;
+export const PARENT_H = 136;
 export const WORKER_W = 132;
 export const WORKER_H = 24;
 export const WORKER_GAP = 8;

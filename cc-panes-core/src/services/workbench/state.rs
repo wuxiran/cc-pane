@@ -117,6 +117,22 @@ fn awaiting_review(view: &SessionView<'_>) -> bool {
     )
 }
 
+/// 会话已经结束，且同一段对话（resume id 相同）被后来的会话续上了：它留下的「没看过 / 报错」
+/// 已经没有窗格可看，用户面对的是续上的那个会话，再算进来就永远清不掉。
+fn superseded(view: &SessionView<'_>, current: &[&SessionView<'_>]) -> bool {
+    let ended = view
+        .live
+        .is_none_or(|live| live.status == SessionStatus::Exited);
+    let Some(resume_id) = view.row.resume_id.as_deref().filter(|_| ended) else {
+        return false;
+    };
+    current.iter().any(|other| {
+        other.row.session_id != view.row.session_id
+            && other.row.resume_id.as_deref() == Some(resume_id)
+            && later(Some(&other.row.joined_at), Some(&view.row.joined_at))
+    })
+}
+
 /// 单个任务自身（不看子任务）的状态。`question` 是摘要里「在等你什么」的原文。
 pub fn derive_own_state(
     task: &WorkbenchTask,
@@ -134,7 +150,10 @@ pub fn derive_own_state(
             return plain(WorkbenchState::Parked);
         }
     }
-    let current: Vec<&SessionView<'_>> = sessions.iter().filter(|v| v.row.is_current()).collect();
+    let mut current: Vec<&SessionView<'_>> =
+        sessions.iter().filter(|v| v.row.is_current()).collect();
+    let all_current = current.clone();
+    current.retain(|view| !superseded(view, &all_current));
 
     // 3. 等输入
     let waiting = current

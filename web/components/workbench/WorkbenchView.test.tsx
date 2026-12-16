@@ -77,6 +77,16 @@ describe("WorkbenchView", () => {
     expect(props.onShowOverview).toHaveBeenCalled();
   });
 
+  it("画布上滚轮 = 缩放（不是平移）", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    const canvas = screen.getByTestId("workbench-canvas");
+    const scale = () => Number(/scale\(([\d.]+)\)/.exec(canvas.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform)![1]);
+    const before = scale();
+    fireEvent.wheel(canvas.querySelector(".react-flow__pane")!, { deltaY: 120 });
+    await waitFor(() => expect(scale()).toBeLessThan(before));
+  });
+
   it("右键卡片：去布局 / 新建子任务 / 设为子任务 / 标记完成", async () => {
     renderView();
     const card = await screen.findByText("Write release notes");

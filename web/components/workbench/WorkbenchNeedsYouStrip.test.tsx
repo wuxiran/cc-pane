@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { MINUTE_MS } from "@/lib/workbench/threads";
-import { needsYouThread, makeThread, T0 } from "@/test/utils/workbenchFixtures";
+import { iso, makeSession, needsYouThread, makeThread, T0 } from "@/test/utils/workbenchFixtures";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import WorkbenchNeedsYouStrip from "./WorkbenchNeedsYouStrip";
@@ -66,5 +66,31 @@ describe("WorkbenchNeedsYouStrip", () => {
     expect(focusNotificationSession).toHaveBeenCalledWith("a-s");
     expect(mockInvoke).toHaveBeenCalledWith("workbench_mark_seen", { sessionId: "a-s" });
     expect(useWorkbenchStore.getState().recap).toMatchObject({ taskId: "a", sessionId: "a-s" });
+  });
+
+  it("待验收可以直接收掉：已经关掉的会话也标看过，且不跳转", async () => {
+    const ended = { lastTurnEndAt: iso(T0), lastSeenAt: null };
+    useWorkbenchStore.setState({
+      threads: [
+        needsYouThread("a", "review", T0, {
+          sessions: [
+            makeSession({ sessionId: "a-s", alive: false, ...ended }),
+            makeSession({ sessionId: "a-2", ...ended }),
+            makeSession({ sessionId: "seen", lastTurnEndAt: iso(T0), lastSeenAt: iso(T0 + 1) }),
+          ],
+        }),
+        needsYouThread("b", "reply", T0),
+      ],
+    });
+    render(<WorkbenchNeedsYouStrip />);
+    // 只有待验收能这样收；等回复得去回
+    const dismiss = screen.getAllByRole("button", { name: "知道了，不用再提醒" });
+    expect(dismiss).toHaveLength(1);
+    await act(async () => {
+      fireEvent.click(dismiss[0]);
+    });
+    const seen = mockInvoke.mock.calls.filter(([cmd]) => cmd === "workbench_mark_seen").map(([, args]) => args.sessionId);
+    expect(seen.sort()).toEqual(["a-2", "a-s"]);
+    expect(focusNotificationSession).not.toHaveBeenCalled();
   });
 });

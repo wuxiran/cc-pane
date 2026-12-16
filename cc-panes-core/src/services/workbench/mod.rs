@@ -15,6 +15,7 @@ mod signals;
 mod split;
 pub mod state;
 pub mod thread;
+mod title;
 
 #[cfg(test)]
 mod launches_tests;
@@ -41,6 +42,7 @@ use thread::Snapshot;
 
 pub use env::{is_agent_cli, StandardWorkbenchEnvironment, StatusSource};
 pub use launches::EXPECTED_LAUNCH_TTL_MINUTES;
+pub use title::title_from_prompt;
 
 /// 自动建任务时标题取 prompt 前多少字（docs/118 §4）。
 pub const AUTO_TITLE_CHARS: usize = 40;
@@ -116,15 +118,6 @@ fn now_string(now: DateTime<Utc>) -> String {
 
 fn new_task_id() -> String {
     format!("wt-{}", uuid::Uuid::new_v4().simple())
-}
-
-/// 标题：prompt 第一行非空文本的前 [`AUTO_TITLE_CHARS`] 字。
-pub fn title_from_prompt(prompt: &str) -> Option<String> {
-    let line = prompt
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
-    Some(digest::truncate_chars(line, AUTO_TITLE_CHARS))
 }
 
 fn project_name(path: &str) -> String {

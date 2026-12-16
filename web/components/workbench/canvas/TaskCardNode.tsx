@@ -115,7 +115,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-1 px-2.5 py-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[length:var(--text-caption)] font-semibold"
               style={{ color, background: stateBackground(thread.state, kind) }}
@@ -151,13 +151,16 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
               </span>
             )}
           </div>
-          <div className="line-clamp-2 text-[length:var(--text-small)] font-semibold leading-snug text-[var(--app-text-primary)]">
+          <div
+            title={thread.title}
+            className="line-clamp-2 shrink-0 break-words text-[length:var(--text-small)] font-semibold leading-snug text-[var(--app-text-primary)]"
+          >
             {thread.title}
           </div>
           {subtitle && (
-            <div className="truncate text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">{subtitle}</div>
+            <div className="shrink-0 truncate text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">{subtitle}</div>
           )}
-          <div className="mt-auto flex items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+          <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
             <span className="truncate">{projectName(thread.project.path)}</span>
             <span aria-hidden="true">·</span>
             <span className="shrink-0">
@@ -181,7 +184,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
             )}
           </div>
           {isParent && children && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <div className="h-1 flex-1 overflow-hidden rounded bg-[var(--app-hover)]">
                 <div className="h-full rounded bg-[var(--app-status-success)]" style={{ width: `${progress ?? 0}%` }} />
               </div>
