@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, develop, "release/*", "dev/*"]
+    branches: [main, develop, "release/*", "dev/*", "refactor/v0.*"]
   pull_request:
-    branches: [main, develop, "release/*", "dev/*"]
+    branches: [main, develop, "release/*", "dev/*", "refactor/v0.*"]
 
 # 同一个 PR 推了新提交就取消旧的那轮：旧结果已经没用，还占着名额有限的 macOS 机器。
 # push 每次单独成组、不取消——dev 的每次合并都要有结果，依赖缓存也靠它保存。
