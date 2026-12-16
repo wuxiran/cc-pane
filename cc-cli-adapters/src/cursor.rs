@@ -304,6 +304,29 @@ impl CliToolAdapter for CursorAdapter {
         &self.caps
     }
 
+    /// `~/.cursor/skills`（cursor.com/docs/skills；本机未装，未实机）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        dirs::home_dir().map(|home| home.join(".cursor").join("skills"))
+    }
+
+    /// 官方文档的兼容目录包含 `.claude/skills` 与 `.codex/skills`。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[
+            ".agents/skills",
+            ".claude/skills",
+            ".cursor/skills",
+            ".codex/skills",
+        ]
+    }
+
+    /// 用户级 `~/.cursor/mcp.json`（cursor.com/docs/mcp），Claude 同形，远程只写 `url`。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            Self::user_mcp_path(),
+            crate::discovery::parse_claude_shape,
+        )
+    }
+
     /// 没有发号参数，也不在标题里报 id；chat uuid 只在 `meta.json` 落盘后可见。
     fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
         crate::ResumeIdStrategy::DirectoryScan(crate::SessionScan {

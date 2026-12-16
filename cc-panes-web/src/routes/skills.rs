@@ -143,27 +143,11 @@ pub async fn list_external_skills(
     State(state): State<AppState>,
     Query(query): Query<ExternalSkillsQuery>,
 ) -> Result<Json<Vec<DiscoveredExternalSkill>>, (StatusCode, String)> {
-    let source = query
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-
-    let skills = match source.as_deref() {
-        None => state.external_skill_registry.list(),
-        Some("claude" | "codex" | "plugin") => state
-            .external_skill_registry
-            .list_by_source_filter(source.as_deref().unwrap()),
-        Some(other) => Err(format!(
-            "Unsupported external skill source '{}'; expected claude, codex, or plugin",
-            other
-        )
-        .into()),
-    }
-    .map_err(service_error)?;
-
-    Ok(Json(skills))
+    state
+        .external_skill_registry
+        .list_filtered(query.source.as_deref())
+        .map(Json)
+        .map_err(service_error)
 }
 
 pub async fn list_user_skills(

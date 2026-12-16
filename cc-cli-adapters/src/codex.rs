@@ -1860,6 +1860,19 @@ impl Default for CodexAdapter {
     }
 }
 
+fn parse_codex_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Toml,
+            servers_keys: &["mcp_servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["http_headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for CodexAdapter {
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
@@ -1883,6 +1896,24 @@ impl CliToolAdapter for CodexAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$CODEX_HOME/skills`（默认 `~/.codex/skills`；0.177.4 `codex debug prompt-input` 实测）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        Self::real_codex_home().map(|home| home.join("skills"))
+    }
+
+    /// 只读 `.agents/skills`，不读 `.codex/skills`（0.169.0 实测，docs/110 批 5）。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills"]
+    }
+
+    /// `$CODEX_HOME/config.toml` 的 `[mcp_servers.<name>]`，请求头键是 `http_headers`。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            Self::real_codex_home().map(|home| home.join("config.toml")),
+            parse_codex_user_mcp,
+        )
     }
 
     /// thread-id 写进终端标题（`tui.terminal_title`）；升版曾让标题链路失灵（docs/45），

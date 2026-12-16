@@ -661,6 +661,19 @@ impl Default for GrokAdapter {
     }
 }
 
+fn parse_grok_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Toml,
+            servers_keys: &["mcp_servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for GrokAdapter {
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
@@ -672,6 +685,21 @@ impl CliToolAdapter for GrokAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$GROK_HOME/skills`（默认 `~/.grok/skills`；1.0.92 `grok inspect` 实测列为 user）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        Self::real_grok_home().map(|home| home.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".grok/skills"]
+    }
+
+    /// `$GROK_HOME/config.toml` 的 `[mcp_servers.<name>]`（docs.x.ai/build/features/mcp-servers，
+    /// 1.0.92 `grok inspect` 实测），请求头键是 `headers`。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(Self::user_config_path(), parse_grok_user_mcp)
     }
 
     fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {

@@ -247,8 +247,7 @@ pub use project_cli_hooks_service::{ProjectCliHookGroupStatus, ProjectCliHooksSe
 pub use project_context_service::ProjectContextService;
 pub use project_service::ProjectService;
 pub use project_skill_service::{
-    ProjectSkill, ProjectSkillContent, ProjectSkillRoot, ProjectSkillService,
-    WorkspaceProjectSkill, PROJECT_SKILL_ROOTS,
+    ProjectSkill, ProjectSkillContent, ProjectSkillRoot, ProjectSkillService, WorkspaceProjectSkill,
 };
 pub use provider_export_service::{
     ExportCandidate, ExportPayload, ExportRejection, ExportStatus, ExportTicket,
@@ -340,9 +339,7 @@ pub use workflow_service::{
 };
 pub use workspace_health::{check_project_paths, classify_path, PathStatusKind, ProjectPathStatus};
 pub use workspace_service::{WorkspaceProjectIdentityMigrationReport, WorkspaceService};
-pub use workspace_skill_service::{
-    WorkspaceSkillService, WORKSPACE_SKILL_NATIVE_CONSUMERS, WORKSPACE_SKILL_ROOT,
-};
+pub use workspace_skill_service::{WorkspaceSkillService, WORKSPACE_SKILL_ROOT};
 pub use worktree_service::{WorktreeInfo, WorktreeService};
 pub use worktree_setup::{WorktreeSetupPlan, WorktreeSetupService};
 

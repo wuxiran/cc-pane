@@ -4,10 +4,11 @@
 //! CLIs have no notion of a workspace, so these can never be discovered natively. Instead
 //! the workspace owns a plugin-shaped folder (`<workspace>/skills`, see
 //! `AppPaths::workspace_skills_root`) that is mounted **per session** exactly like the
-//! bundled skills: Claude `--plugin-dir`, Codex per-skill links in the launch dir's `.agents/skills`
-//! (receipt + git exclude + session lease, removed after the last session). CLIs that cannot
-//! mount a folder get the skills inlined into the session prompt. Nothing is written to the
-//! user's CLI home.
+//! bundled skills: the folder goes into `CliAdapterContext::skill_mount_paths` and each adapter
+//! hands it over its own way (Claude `--plugin-dir`, Codex per-skill links in the launch dir's
+//! `.agents/skills`, …). Which CLIs do that comes from their `injection_profile`
+//! (`skills.mount`). CLIs that cannot mount a folder get the skills inlined into the session
+//! prompt when they have such a channel. Nothing is written to the user's CLI home.
 //!
 //! On-disk layout (a valid Claude plugin):
 //! ```text
@@ -30,8 +31,6 @@ use tracing::debug;
 
 /// Logical root label used in `ProjectSkill.root` / ids for workspace skills.
 pub const WORKSPACE_SKILL_ROOT: &str = "workspace";
-/// CLIs that receive the workspace plugin folder as a native mount.
-pub const WORKSPACE_SKILL_NATIVE_CONSUMERS: &[&str] = &["claude", "codex"];
 const PLUGIN_DIR: &str = ".claude-plugin";
 const PLUGIN_MANIFEST: &str = "plugin.json";
 const SKILLS_SUBDIR: &str = "skills";
@@ -237,11 +236,9 @@ impl WorkspaceSkillService {
     }
 }
 
+/// CLIs that receive the workspace plugin folder as a native mount (local launches).
 fn consumers() -> Vec<String> {
-    WORKSPACE_SKILL_NATIVE_CONSUMERS
-        .iter()
-        .map(|id| id.to_string())
-        .collect()
+    cc_cli_adapters::builtin_registry().skill_mount_consumers()
 }
 
 fn slug(value: &str) -> String {
@@ -292,7 +289,21 @@ mod tests {
         let saved = svc.save("alpha", "review", "").unwrap();
         assert_eq!(saved.root, WORKSPACE_SKILL_ROOT);
         assert_eq!(saved.id, "workspace::review");
-        assert_eq!(saved.consumers, vec!["claude", "codex"]);
+        assert_eq!(
+            saved.consumers,
+            vec![
+                "claude",
+                "codex",
+                "kimi",
+                "opencode",
+                "cursor",
+                "grok",
+                "pi",
+                "omp",
+                "antigravity",
+                "freehand"
+            ]
+        );
 
         let root = tmp.path().join("workspaces").join("alpha").join("skills");
         assert!(root.join(".claude-plugin").join("plugin.json").is_file());

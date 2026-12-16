@@ -266,6 +266,19 @@ impl FreehandAdapter {
     }
 }
 
+fn parse_freehand_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &["mcp_servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for FreehandAdapter {
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
@@ -277,6 +290,24 @@ impl CliToolAdapter for FreehandAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$FREEHAND_HOME/skills`（默认 `~/.freehand/skills`；0.1.3 `freehand skills` 实测）。
+    fn user_skills_dir(&self) -> Option<std::path::PathBuf> {
+        freehand_home().map(|home| home.join("skills"))
+    }
+
+    /// 只在用户信任过的目录里读：git 根与 cwd 的这两处（0.1.3 `session.skill_dirs`）。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".freehand/skills"]
+    }
+
+    /// `$FREEHAND_HOME/config.json` 的 `mcp_servers`（0.1.3 `mcp.py`，`freehand mcp list` 实测）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            freehand_home().map(|home| home.join("config.json")),
+            parse_freehand_user_mcp,
+        )
     }
 
     /// 没有发号参数，也不在标题里报 id。WSL 会话在发行版的 `~/.freehand` 下，不采集（docs/118）。

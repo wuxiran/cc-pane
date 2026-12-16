@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight } from "lucide-react";
-import { EXTERNAL_SKILL_GROUPS } from "@/components/providers/launchProfileHelpers";
+import { EXTERNAL_SKILL_GROUPS, TOOL_LABELS } from "@/components/providers/launchProfileHelpers";
 import { HintIcon } from "@/components/providers/launchProfileParts";
 import { useDescriptionLang } from "@/hooks/useDescriptionLang";
 import { skillService } from "@/services/skillService";
@@ -107,6 +107,28 @@ export default function SkillBuiltinSections({ workspaceName, selectedKey, onSel
     ...group,
     skills: external.filter((skill) => skill.source.kind === group.kind),
   })).filter((group) => group.skills.length > 0);
+  // 其余 CLI 自带的技能：启动档没有对应开关，只读列出
+  const otherGroups = [...new Set(external.map((skill) => skill.source.kind))]
+    .filter((kind) => !EXTERNAL_SKILL_GROUPS.some((group) => group.kind === kind))
+    .map((kind) => ({
+      kind,
+      name: (TOOL_LABELS as Record<string, string>)[kind] || kind,
+      skills: external.filter((skill) => skill.source.kind === kind),
+    }));
+  const externalRows = (skills: DiscoveredExternalSkill[]) => skills.map((skill) => {
+    const key = `ext:${skill.id}`;
+    return (
+      <SkillRow
+        key={skill.id}
+        rowKey={skill.id}
+        name={skill.name}
+        description={skill.description}
+        current={selectedKey === key}
+        onSelect={() => onSelect({ kind: "external", key, skill })}
+        testId="skill-external-row"
+      />
+    );
+  });
 
   return (
     <section className="mb-5 space-y-2" aria-label={t("skillLibrary.builtinTitle")}>
@@ -171,23 +193,22 @@ export default function SkillBuiltinSections({ workspaceName, selectedKey, onSel
             testId="skill-external-group"
             defaultOpen={false}
           >
-            {group.skills.map((skill) => {
-              const key = `ext:${skill.id}`;
-              return (
-                <SkillRow
-                  key={skill.id}
-                  rowKey={skill.id}
-                  name={skill.name}
-                  description={skill.description}
-                  current={selectedKey === key}
-                  onSelect={() => onSelect({ kind: "external", key, skill })}
-                  testId="skill-external-row"
-                />
-              );
-            })}
+            {externalRows(group.skills)}
           </GroupCard>
         );
       })}
+      {otherGroups.map((group) => (
+        <GroupCard
+          key={group.kind}
+          title={t("skillLibrary.externalOther", { name: group.name })}
+          hint={t("skillLibrary.externalOtherHint", { name: group.name })}
+          count={group.skills.length}
+          testId="skill-external-group"
+          defaultOpen={false}
+        >
+          {externalRows(group.skills)}
+        </GroupCard>
+      ))}
     </section>
   );
 }

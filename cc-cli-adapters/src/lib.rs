@@ -22,6 +22,7 @@ mod codex;
 pub mod context_size;
 mod cursor;
 pub mod descriptor;
+pub mod discovery;
 mod freehand;
 mod fs_atomic;
 mod fx;
@@ -1033,6 +1034,22 @@ pub trait CliToolAdapter: Send + Sync {
 
     /// 用户全局技能目录。None = 不支持技能注入
     fn global_skills_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// 用户级技能目录，只用来**读**用户已有的技能（docs/124 discovery）。None = 没有 / 未核实。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// 这个 CLI 原生读取的项目级技能目录（相对项目，正斜杠）。只列项目级，用户级的不算。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// 用户级 MCP 配置在哪、怎么读（docs/124 discovery）。None = 不支持读取。
+    /// `data_dir` 是 CC-Panes 数据目录，供会写用户级文件的 adapter 认出自己的条目。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<discovery::UserMcpConfig> {
         None
     }
 

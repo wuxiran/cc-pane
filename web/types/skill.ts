@@ -53,10 +53,12 @@ export interface InstalledUserSkill {
   filePath?: string | null;
 }
 
-export type ExternalSkillSource =
-  | { kind: "claude" }
-  | { kind: "codex" }
-  | { kind: "plugin"; pluginId: string };
+/** 来源：`plugin` 是 Claude Code 插件，其余 `kind` 是 CLI id（由后端 adapter 声明，不在这里枚举） */
+export interface ExternalSkillSource {
+  kind: string;
+  /** 仅 `plugin` 有 */
+  pluginId?: string;
+}
 
 export interface DiscoveredExternalSkill {
   id: string;
@@ -71,7 +73,7 @@ export interface DiscoveredExternalSkill {
 /** 项目里各 CLI 扫描的技能根目录（相对项目，正斜杠） */
 export interface ProjectSkillRoot {
   root: string;
-  /** 原生读取该根目录的 CLI id：claude / codex / cursor / gemini */
+  /** 原生读取该根目录的 CLI id */
   consumers: string[];
   recommended: boolean;
 }
