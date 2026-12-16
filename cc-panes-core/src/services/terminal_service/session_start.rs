@@ -1,0 +1,429 @@
+//! 起进程、登记会话、启动会话线程。
+
+use super::*;
+
+/// 会话与它的几个线程共享的状态。
+#[derive(Clone)]
+pub(super) struct SessionIo {
+    pub(super) status: Arc<Mutex<SessionStatus>>,
+    pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
+    pub(super) exit_code: ExitCodeSlot,
+    pub(super) last_output_at: Arc<Mutex<Instant>>,
+    pub(super) cancelled: Arc<AtomicBool>,
+    pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
+    pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
+    pub(super) paste_ready: Arc<AtomicBool>,
+    pub(super) output_flow: Arc<OutputFlowGate>,
+    pub(super) reader_watch: Arc<ReaderIoWatch>,
+}
+
+/// 已登记、等待启动读取与退出线程的会话。
+pub(super) struct SpawnedSession {
+    pub(super) session_id: String,
+    pub(super) issued_session_id: Option<String>,
+    pub(super) process: Arc<dyn PtyProcess>,
+    pub(super) reader: Box<dyn Read + Send>,
+    pub(super) writer_tx: mpsc::SyncSender<WriterCommand>,
+    pub(super) io: SessionIo,
+    pub(super) emitter: Arc<dyn EventEmitter>,
+    pub(super) notifier: Arc<dyn SessionNotifier>,
+    pub(super) wsl_distro: Option<String>,
+    pub(super) ssh_auth_runtime: Option<Arc<Mutex<SshAuthRuntime>>>,
+    pub(super) launch_started_at: std::time::SystemTime,
+    pub(super) wsl_rollout_cwd: Option<String>,
+    pub(super) login_account_dir: Option<PathBuf>,
+    pub(super) resume_diag: Option<(String, String, String)>,
+    pub(super) pi_state_cleanup: Option<PiManagedStateCleanup>,
+    pub(super) wsl_pi_state_cleanup: Option<WslManagedPiStateCleanup>,
+}
+
+/// CLI 可能把会话记录写在哪些目录下，供会话 id 捕获扫描。
+fn rollout_cwds(scope: &LaunchScope<'_>, wsl_rollout_cwd: Option<&str>) -> Vec<String> {
+    let LaunchScope {
+        local_cwd,
+        ssh,
+        wsl,
+        ..
+    } = *scope;
+    if let Some(wsl) = wsl {
+        let mut paths: Vec<String> = wsl_rollout_cwd.map(str::to_string).into_iter().collect();
+        if let Some(workspace_remote_path) = wsl
+            .workspace_remote_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+        {
+            paths.push(workspace_remote_path.to_string());
+        }
+        if !wsl.remote_path.trim().is_empty() && !paths.iter().any(|path| path == &wsl.remote_path)
+        {
+            paths.push(wsl.remote_path.clone());
+        }
+        paths
+    } else if ssh.is_none() {
+        vec![local_cwd.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+impl TerminalService {
+    /// 启动终端进程；失败时清理本次会话写下的 MCP 配置。
+    pub(super) fn spawn_session_process(
+        &self,
+        scope: &LaunchScope<'_>,
+        session_id: &str,
+        ssh_remote_command: Option<&(String, Vec<(String, String)>)>,
+        config: PtyConfig,
+        command_for_log: &str,
+        cwd_for_log: &str,
+    ) -> Result<crate::pty::PtySpawnResult> {
+        let LaunchScope { ssh, .. } = *scope;
+        let launch_claude = scope.cli_tool != CliTool::None;
+        let spawn_attempt = match (ssh, ssh_remote_command) {
+            (Some(connection), Some((remote_command, secret_env))) => spawn_ssh_terminal(
+                &self.ssh_connection_service,
+                SshTerminalConfig {
+                    connection,
+                    remote_command,
+                    secret_env,
+                    cols: config.cols,
+                    rows: config.rows,
+                },
+            ),
+            _ => spawn_pty(config),
+        };
+        match spawn_attempt {
+            Ok(result) => {
+                info!(
+                    session_id = %session_id,
+                    command = %command_for_log,
+                    launch_claude,
+                    "create_session: terminal spawned successfully"
+                );
+                scope.stage(Some(session_id), "launch.pty.spawned", "ok");
+                Ok(result)
+            }
+            Err(e) => {
+                scope.stage(Some(session_id), "launch.failed", "pty.spawn");
+                error!(
+                    session_id = %session_id,
+                    command = %command_for_log,
+                    cwd = %cwd_for_log,
+                    err = %e,
+                    "create_session: PTY spawn FAILED"
+                );
+                wsl_codex::cleanup_session_mcp_configs(self.app_paths.data_dir(), session_id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Claude 发号成功：广播确定性 resume id（后端监听写 launch_history 并转发前端）。
+    pub(super) fn announce_issued_session_id(
+        scope: &LaunchScope<'_>,
+        emitter: &Arc<dyn EventEmitter>,
+        session_id: &str,
+        issued: &str,
+        effective_wsl_distro: Option<&str>,
+    ) {
+        let LaunchScope {
+            launch_id,
+            project_path,
+            workspace_path,
+            cli_tool,
+            runtime_kind,
+            ..
+        } = *scope;
+        let _ = emitter.emit(
+            EV::TERMINAL_RESUME_ID_DETECTED,
+            serde_json::json!({
+                "sessionId": session_id,
+                "resumeSessionId": issued,
+                "source": "issued",
+                "cliTool": cli_tool.as_id(),
+                "runtimeKind": runtime_kind,
+                "launchId": launch_id,
+                "projectPath": project_path,
+                "workspacePath": workspace_path,
+                "wslDistro": effective_wsl_distro,
+            }),
+        );
+    }
+
+    /// 策略下发结果进状态（docs/45：只 warn 等于静默降级）。SSH 为 None，不写条目。
+    /// WSL：Job 管的只是 wsl.exe 壳，真正的配额是 Linux 侧 scope——以它的结果为准。
+    pub(super) fn record_launch_policy(
+        &self,
+        session_id: &str,
+        resource_policy: &SessionResourcePolicy,
+        spawn_outcome: Option<&PolicyOutcome>,
+        wsl_scope_outcome: Option<&PolicyOutcome>,
+        wsl_scope_summary: Option<String>,
+    ) {
+        if let Some(outcome) = wsl_scope_outcome.or(spawn_outcome) {
+            let mut status = ResourcePolicyStatus::from_outcome(outcome, resource_policy);
+            if matches!(wsl_scope_outcome, Some(PolicyOutcome::Applied)) {
+                // scope 真的建起来了：cgroup 读数可用，Applied 也要把限了什么说出来。
+                status.wsl_scope = true;
+                status.reason = wsl_scope_summary;
+            }
+            self.resource_policy_store
+                .write()
+                .insert(session_id.to_string(), status);
+        }
+    }
+
+    pub(super) fn new_session_io(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        is_ssh_session: bool,
+    ) -> SessionIo {
+        let status = Arc::new(Mutex::new(SessionStatus::Active));
+        let hook_updated_at = Arc::new(Mutex::new(None));
+        let exit_code = Arc::new(Mutex::new(None));
+        let last_output_at = Arc::new(Mutex::new(Instant::now()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let output_buffer = Arc::new(Mutex::new(OutputBuffer::with_size(
+            LIVE_OUTPUT_MAX_LINES,
+            LIVE_OUTPUT_MAX_BYTES,
+            cols,
+            rows,
+        )));
+        // replay 上限跟随用户的 scrollback 设置：把 scrollback 调到 50k 行的用户
+        // 不该在 attach/desync 重建时被 8MB 的硬编码窗口白白截史。
+        let replay_buffer = Arc::new(Mutex::new(ReplayBuffer::new(live_replay_max_bytes(
+            self.settings_service.get_settings().terminal.scrollback,
+        ))));
+        if let Ok(mut replay) = replay_buffer.lock() {
+            replay.record_geometry(cols, rows);
+        }
+        let paste_ready = Arc::new(AtomicBool::new(false));
+        let output_flow = Arc::new(if is_ssh_session {
+            OutputFlowGate::disabled()
+        } else {
+            OutputFlowGate::new()
+        });
+        output_flow.attach_session_id(session_id);
+        let reader_watch = Arc::new(ReaderIoWatch::new());
+        SessionIo {
+            status,
+            hook_updated_at,
+            exit_code,
+            last_output_at,
+            cancelled,
+            output_buffer,
+            replay_buffer,
+            paste_ready,
+            output_flow,
+            reader_watch,
+        }
+    }
+
+    /// 把会话放进会话表；启动已被取消时杀掉进程并报错。
+    pub(super) fn insert_launched_session(
+        &self,
+        launch_id: Option<&str>,
+        session_id: &str,
+        session: TerminalSession,
+    ) -> Result<()> {
+        // Cancellation and registration use one lock order so a timeout racing this block
+        // either consumes the marker here or observes and kills the inserted session.
+        let mut cancelled_launches = self
+            .cancelled_launches
+            .lock()
+            .map_err(|_| anyhow!("cancelled launches lock poisoned"))?;
+        if launch_id.is_some_and(|id| cancelled_launches.remove(id).is_some()) {
+            drop(cancelled_launches);
+            let _ = session.process.kill();
+            return Err(anyhow::Error::new(launch_cancelled_error(
+                launch_id,
+                "launch.session.register",
+            )));
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| anyhow!("sessions lock poisoned"))?;
+        sessions.insert(session_id.to_string(), session);
+        Ok(())
+    }
+
+    /// 依次启动合批、读取、等待退出三个线程。
+    pub(super) fn start_session_threads(
+        &self,
+        scope: &LaunchScope<'_>,
+        session: SpawnedSession,
+    ) -> Result<()> {
+        let LaunchScope {
+            launch_id,
+            project_path,
+            workspace_path,
+            local_cwd,
+            cli_tool,
+            resume_id,
+            runtime_kind,
+            wsl,
+            ..
+        } = *scope;
+        let SpawnedSession {
+            session_id,
+            issued_session_id,
+            process,
+            reader,
+            writer_tx,
+            io,
+            emitter,
+            notifier,
+            wsl_distro,
+            ssh_auth_runtime,
+            launch_started_at,
+            wsl_rollout_cwd,
+            login_account_dir,
+            resume_diag,
+            pi_state_cleanup,
+            wsl_pi_state_cleanup,
+        } = session;
+        let SessionIo {
+            status,
+            hook_updated_at,
+            exit_code,
+            last_output_at,
+            cancelled,
+            output_buffer,
+            replay_buffer,
+            paste_ready,
+            output_flow,
+            reader_watch,
+        } = io;
+        let session_pid = process.pid();
+        // sanitize 可开关兜底（默认关闭 — dwFlags=0 应该解决了根本问题）
+        #[cfg(windows)]
+        let disable_sanitize = self
+            .settings_service
+            .get_settings()
+            .terminal
+            .disable_conpty_sanitize
+            .unwrap_or(true);
+        // 启动输出批量合并线程（减少 IPC 事件频率，防止 WKWebView 主线程死锁）
+        // 策略：≥16KB 或固定截止时间刷出；普通输出 16ms，键盘交互期间 2ms。
+        // 每个 chunk 附带 ReplayBuffer 记账的 end seq（同一字节流同一计数，M3b-2）；
+        // 合批时取批内最后一个 chunk 的 end seq，emit 是整数个 read-chunk 拼接，
+        // 前端见到的任何 endSeq 必落 chunk 边界。
+        // 有界兜底（B-1）：生产者暂停是主机制，正常情况下根本触不到这个上限；
+        // 它只在 pause 被关掉、对端无回执能力、或洪流快过闸门反应时兜底。容量与
+        // WS 层对齐（ws_emitter.rs SESSION_CHANNEL_CAPACITY = 256）。
+        //
+        // **发送端必须 try_send 而非阻塞 send**：reader 线程一旦阻塞在 send() 里就
+        // 看不到 cancelled（terminal_service.rs 循环顶部才检查），kill 会话会挂起。
+        let (batch_tx, batch_rx) =
+            std::sync::mpsc::sync_channel::<(String, Option<u64>)>(OUTPUT_BATCH_CHANNEL_CAPACITY);
+        let batch_thread = output_batcher::OutputBatcher {
+            session_id: session_id.clone(),
+            emitter: emitter.clone(),
+            output_flow: output_flow.clone(),
+            receiver: batch_rx,
+        }
+        .spawn()?;
+
+        // 会话 id 捕获（终端标题 / 会话目录扫描）：方式由适配器声明。
+        let osc_capture = resume_capture::start(
+            self.resume_id_strategy(cli_tool),
+            resume_capture::ResumeCaptureContext {
+                session_id: session_id.clone(),
+                runtime_kind: runtime_kind.to_string(),
+                launch_id: launch_id.map(str::to_string),
+                project_path: project_path.to_string(),
+                workspace_path: workspace_path.map(str::to_string),
+                wsl_distro: wsl_distro.clone(),
+                launch_started_at,
+                resuming: resume_id.is_some(),
+                capture_cwd: wsl_rollout_cwd
+                    .clone()
+                    .unwrap_or_else(|| local_cwd.to_string()),
+                rollout_cwds: rollout_cwds(scope, wsl_rollout_cwd.as_deref()),
+                login_account_dir: login_account_dir.clone(),
+            },
+            &emitter,
+        );
+
+        // 启动读取线程（含状态检测 + UTF-8 安全）
+        let reader_thread = output_reader::OutputReader {
+            session_id: session_id.clone(),
+            cli_tool,
+            pid: session_pid,
+            reader,
+            batch_tx,
+            writer_tx,
+            emitter: emitter.clone(),
+            notifier: notifier.clone(),
+            status: status.clone(),
+            hook_updated_at: hook_updated_at.clone(),
+            last_output_at: last_output_at.clone(),
+            cancelled: cancelled.clone(),
+            output_buffer: output_buffer.clone(),
+            replay_buffer: replay_buffer.clone(),
+            paste_ready: paste_ready.clone(),
+            output_flow: output_flow.clone(),
+            watch: reader_watch.clone(),
+            ssh_auth_runtime: ssh_auth_runtime.clone(),
+            osc_capture,
+            osc7501_scope: osc_state_detect::Osc7501Scope::for_cli_tool(
+                &self.cli_registry,
+                cli_tool.as_id(),
+            ),
+            osc_reports_turns: self
+                .cli_registry
+                .get(cli_tool.as_id())
+                .is_some_and(|adapter| adapter.terminal_state().is_some()),
+            state_machine: self.state_machine.clone(),
+            osc_progress_store: Arc::clone(&self.osc_progress_store),
+            resource_policy_store: Arc::clone(&self.resource_policy_store),
+            job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: wsl_distro.clone(),
+            #[cfg(windows)]
+            disable_sanitize,
+        }
+        .spawn()?;
+
+        // 启动等待线程
+        exit_waiter::ExitWaiter {
+            session_id: session_id.clone(),
+            process,
+            pid: session_pid,
+            spawned_at: Instant::now(),
+            reader_thread,
+            batch_thread,
+            emitter,
+            notifier,
+            status,
+            exit_code: exit_code.clone(),
+            output_buffer: output_buffer.clone(),
+            paste_ready,
+            output_flow,
+            sessions: Arc::clone(&self.sessions),
+            dead_buffers: Arc::clone(&self.dead_buffers),
+            cold_replay_suppressed: Arc::clone(&self.cold_replay_suppressed),
+            input_mutexes: Arc::clone(&self.input_mutexes),
+            state_machine: self.state_machine.clone(),
+            osc_progress_store: Arc::clone(&self.osc_progress_store),
+            resource_policy_store: Arc::clone(&self.resource_policy_store),
+            job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: wsl_distro.clone(),
+            data_dir: self.app_paths.data_dir().to_path_buf(),
+            app_paths: self.app_paths.clone(),
+            pi_state_cleanup,
+            wsl_pi_state_cleanup,
+            resume_diag,
+            is_wsl: wsl.is_some(),
+            cli_tool_id: cli_tool.as_id().to_string(),
+            launch_id: launch_id.map(str::to_string),
+            issued_resume_id: issued_session_id.clone(),
+        }
+        .spawn()?;
+        Ok(())
+    }
+}

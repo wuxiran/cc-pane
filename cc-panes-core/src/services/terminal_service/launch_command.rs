@@ -6,22 +6,11 @@ use std::collections::BTreeMap;
 /// 一次启动里已经解析好的只读输入，三种运行环境共用。
 #[derive(Clone, Copy)]
 pub(super) struct LaunchInputs<'a> {
-    pub(super) launch_id: Option<&'a str>,
-    pub(super) project_path: &'a str,
-    pub(super) workspace_path: Option<&'a str>,
-    pub(super) launch_cwd: Option<&'a str>,
-    pub(super) local_cwd: &'a str,
-    pub(super) cli_tool: CliTool,
-    pub(super) resume_id: Option<&'a str>,
+    pub(super) scope: LaunchScope<'a>,
     pub(super) initial_prompt: Option<&'a str>,
-    pub(super) runtime_kind: &'a str,
-    pub(super) launch_trace_started_at: Instant,
     pub(super) session_id: &'a String,
     pub(super) issued_session_id: &'a Option<String>,
     pub(super) shell_id: &'a Option<String>,
-    pub(super) resolved_profile: &'a Option<LaunchProfile>,
-    pub(super) resolved_workspace: &'a Option<crate::models::Workspace>,
-    pub(super) workspace_skill_name: Option<&'a str>,
     pub(super) workspace_skill_mount_root: &'a Option<PathBuf>,
     pub(super) library_skill_mount:
         &'a Option<crate::services::library_skill_sets::LibrarySkillMount>,
@@ -85,9 +74,7 @@ impl TerminalService {
         adapter_options: &HashMap<String, serde_json::Value>,
     ) -> Result<LaunchCommand> {
         let LaunchInputs {
-            launch_cwd,
-            cli_tool,
-            resume_id,
+            scope,
             initial_prompt,
             session_id,
             provider,
@@ -97,6 +84,12 @@ impl TerminalService {
             effective_yolo_mode,
             ..
         } = inputs;
+        let LaunchScope {
+            launch_cwd,
+            cli_tool,
+            resume_id,
+            ..
+        } = scope;
         // 新连接走应用内 SSH2 channel；旧配置缺少认证元数据时保留系统 ssh 回退。
         // 跳过 MCP 注入、Orchestrator 信息注入；续接、初始 prompt 等也没有接到 SSH（下面逐个上报）
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -194,17 +187,10 @@ impl TerminalService {
         adapter_options: &mut HashMap<String, serde_json::Value>,
     ) -> Result<LaunchCommand> {
         let LaunchInputs {
-            launch_id,
-            project_path,
-            workspace_path,
-            launch_cwd,
-            cli_tool,
-            resume_id,
+            scope,
             initial_prompt,
             session_id,
             issued_session_id,
-            resolved_profile,
-            workspace_skill_name,
             workspace_skill_mount_root,
             provider,
             provider_plan,
@@ -221,6 +207,17 @@ impl TerminalService {
             selected_mcp_config_toml,
             ..
         } = inputs;
+        let LaunchScope {
+            launch_id,
+            project_path,
+            workspace_path,
+            launch_cwd,
+            cli_tool,
+            resume_id,
+            resolved_profile,
+            workspace_skill_name,
+            ..
+        } = scope;
         let mut outcome = WslLaunchOutcome::default();
         let cwd = match workspace_path {
             Some(ws_path) => PathBuf::from(ws_path),
@@ -471,21 +468,11 @@ impl TerminalService {
         adapter_options: &HashMap<String, serde_json::Value>,
     ) -> Result<LaunchCommand> {
         let LaunchInputs {
-            launch_id,
-            project_path,
-            workspace_path,
-            launch_cwd,
-            local_cwd,
-            cli_tool,
-            resume_id,
+            scope,
             initial_prompt,
-            runtime_kind,
-            launch_trace_started_at,
             session_id,
             issued_session_id,
             shell_id,
-            resolved_profile,
-            resolved_workspace,
             workspace_skill_mount_root,
             library_skill_mount,
             provider,
@@ -509,6 +496,19 @@ impl TerminalService {
             disable_unlisted_mcp_servers,
             ..
         } = inputs;
+        let LaunchScope {
+            launch_id,
+            project_path,
+            workspace_path,
+            launch_cwd,
+            local_cwd,
+            cli_tool,
+            resume_id,
+            runtime_kind,
+            resolved_profile,
+            resolved_workspace,
+            ..
+        } = scope;
         // Only the process cwd changes; project/workspace identity and add-dir stay intact.
         let cwd = PathBuf::from(local_cwd);
 
@@ -528,15 +528,7 @@ impl TerminalService {
                 .ok_or_else(|| anyhow!("Unknown CLI tool: {}", cli_tool_id))?;
 
             let hooks_project_path = workspace_path.unwrap_or(project_path);
-            log_launch_stage(
-                launch_id,
-                Some(session_id),
-                cli_tool,
-                runtime_kind,
-                launch_trace_started_at,
-                "launch.project_hooks.begin",
-                "started",
-            );
+            scope.stage(Some(session_id), "launch.project_hooks.begin", "started");
             let mut project_hooks_outcome = hooks_sync::HOOKS_OUTCOME_OK;
             if sync_project_hooks {
                 let result = self.sync_local_project_hooks_with_timeout(
@@ -562,12 +554,8 @@ impl TerminalService {
                     "create_session: launch profile disabled project skill hook sync"
                 );
             }
-            log_launch_stage(
-                launch_id,
+            scope.stage(
                 Some(session_id),
-                cli_tool,
-                runtime_kind,
-                launch_trace_started_at,
                 "launch.project_hooks.end",
                 project_hooks_outcome,
             );
@@ -714,15 +702,7 @@ impl TerminalService {
                 workspace_mcp_servers: workspace_mcp_servers.clone(),
             };
 
-            log_launch_stage(
-                launch_id,
-                Some(session_id),
-                cli_tool,
-                runtime_kind,
-                launch_trace_started_at,
-                "launch.config.begin",
-                "started",
-            );
+            scope.stage(Some(session_id), "launch.config.begin", "started");
             let mut result = adapter.build_command(&ctx)?;
             for notice in cc_cli_adapters::launch_notices::take(session_id) {
                 warn!(
@@ -749,15 +729,7 @@ impl TerminalService {
                     );
                 }
             }
-            log_launch_stage(
-                launch_id,
-                Some(session_id),
-                cli_tool,
-                runtime_kind,
-                launch_trace_started_at,
-                "launch.config.end",
-                "ok",
-            );
+            scope.stage(Some(session_id), "launch.config.end", "ok");
             if matches!(cli_tool, CliTool::Pi | CliTool::Omp)
                 && provider_plan.mode == ProviderMode::Managed
             {
@@ -770,15 +742,7 @@ impl TerminalService {
                     warn!(session_id = %session_id, "managed Pi-family launch did not provide an isolated agent root");
                 }
             }
-            log_launch_stage(
-                launch_id,
-                Some(session_id),
-                cli_tool,
-                runtime_kind,
-                launch_trace_started_at,
-                "launch.executable.resolved",
-                "ok",
-            );
+            scope.stage(Some(session_id), "launch.executable.resolved", "ok");
             if provider_plan.mode == ProviderMode::Managed {
                 result
                     .env_remove
