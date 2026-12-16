@@ -27,7 +27,7 @@
   "cc-panes-core/src/services/terminal_service/status_inference.rs": 1,
   "cc-panes-core/src/services/terminal_service/windows_codex.rs": 1,
   "cc-panes-core/src/services/terminal_service/wsl_codex.rs": 11,
-  "cc-panes-core/src/services/usage_stats_service.rs": 2,
+  "cc-panes-core/src/services/usage_stats_service/query.rs": 2,
   "cc-panes-daemon/src/orchestrator_host/acp.rs": 2,
   "cc-panes-orchestrator/src/service/worker_permissions.rs": 1,
   "src-tauri/src/commands/acp_chat_commands/launch.rs": 3,

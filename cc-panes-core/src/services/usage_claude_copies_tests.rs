@@ -1,9 +1,14 @@
 //! Claude 每日用量统计默认目录与额外账号目录：换账号会复制会话，每条消息只能算一次。
+use super::scan_roots::{collect_scan_roots, ScanOrigin};
 use super::*;
 use crate::models::provider::{AccountKind, Provider, ProviderAccount};
+use crate::models::WslDistroState;
 use crate::repository::{Database, HistoryRepository};
 use crate::services::account_dirs::claude_settings;
+use crate::services::cli_sessions::{store, RootContext};
 use serde_json::json;
+use std::fs;
+use std::path::Path;
 
 const A: &str = "accounts/a/config";
 const B: &str = "accounts/b/config";
