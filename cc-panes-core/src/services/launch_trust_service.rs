@@ -138,6 +138,9 @@ mod tests {
         fn capabilities(&self) -> &CliToolCapabilities {
             &self.caps
         }
+        fn descriptor(&self) -> &'static cc_cli_adapters::descriptor::CliDescriptor {
+            unreachable!("trust preparation never reads the descriptor")
+        }
         fn build_command(&self, _ctx: &CliAdapterContext) -> anyhow::Result<CliCommandResult> {
             unreachable!("trust preparation never builds a command")
         }
