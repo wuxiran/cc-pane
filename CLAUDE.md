@@ -70,6 +70,7 @@ React Component → Zustand Store → Service (invoke) → Tauri IPC → Command
 - **State 注入服务**：命令通过 `State<'_, Arc<XxxService>>` 获取服务
 - **分层架构**：Command → Service → Repository，职责分明
 - **内存 SQLite** 用于测试（`:memory:`）
+- **测试不写在代码文件里**：`foo.rs` 的测试放同目录 `foo_tests.rs`，源文件只留 `#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`（`mod.rs` 的放 `tests.rs`，不用 `#[path]`）。CI 用 `scripts/check-inline-tests.mjs` 检查
 
 ### 通用
 
