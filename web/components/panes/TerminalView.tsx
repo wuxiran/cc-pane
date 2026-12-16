@@ -7,7 +7,7 @@ import { useRef, useEffect, useCallback, useMemo, useState, forwardRef, useImper
 // xterm 只作类型引用；构造器与 css 经 terminal/terminalXtermModules 动态装载。
 import type { Terminal, IDisposable } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import { useTranslation } from "react-i18next";
 import { terminalService } from "@/services";
 import type { TerminalHiddenWriteBuffer } from "./terminalHiddenWriteBuffer";

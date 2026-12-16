@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import { BACKGROUND_PARK_DELAY_MS, BACKGROUND_TIER1_DELAY_MS } from "./terminalBackgroundLifecycle";
 import type { TerminalRendererController } from "./terminalRendererController";
 import { terminalParkingRegistry } from "./terminalParking";

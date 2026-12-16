@@ -3,7 +3,7 @@ import { useEffect } from "react";
 // xterm 类型静态导入，实例装配通过 loadXtermRuntime 懒加载。
 import type { Terminal, IDisposable } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import type { TFunction } from "i18next";
 import { terminalService } from "@/services";
 import { isTauriRuntime } from "@/services/runtime";

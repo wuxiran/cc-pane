@@ -2,7 +2,7 @@
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）；清理顺序与原 cleanup() 逐行一致。
 import type { IDisposable, Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import type { TerminalRendererController } from "../terminalRendererController";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { attachTerminalInputTrace } from "../terminalInputTrace";

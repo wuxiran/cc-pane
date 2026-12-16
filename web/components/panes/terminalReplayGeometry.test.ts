@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
-import { SerializeAddon } from "@xterm/addon-serialize";
+import { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import type { TerminalRecoverySnapshot } from "@/types";
 import { replayAttachedSession } from "./terminalReplay";
 import { resyncFromReplaySnapshot } from "./terminalResync";

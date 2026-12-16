@@ -4,7 +4,7 @@ import {
 } from "@/stores/useTerminalInputActivityStore";
 import { useCallback, useEffect, useRef } from "react";
 import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@xterm/addon-serialize";
+import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 
 import { getErrorMessage } from "@/utils";
 import { terminalService } from "@/services/terminalService";

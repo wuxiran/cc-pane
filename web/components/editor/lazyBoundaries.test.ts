@@ -76,7 +76,7 @@ describe("heavy dependency lazy boundaries", () => {
     const boundary = readWebFile("components/panes/terminal/terminalXtermModules.ts");
     expect(boundary).toContain('import("@xterm/xterm")');
     expect(boundary).toContain('import("@xterm/addon-fit")');
-    expect(boundary).toContain('import("@xterm/addon-serialize")');
+    expect(boundary).toContain('import("@/lib/vendor/xterm-serialize/SerializeAddon")');
     expect(boundary).toContain('import("@xterm/addon-unicode11")');
     // 渲染器控制器静态值引用 @xterm/addon-webgl，必须随边界一起动态装载。
     expect(boundary).toContain('import("../terminalRendererController")');
@@ -121,7 +121,7 @@ describe("heavy dependency lazy boundaries", () => {
     const xtermSpecifiers = [
       "@xterm/xterm",
       "@xterm/addon-fit",
-      "@xterm/addon-serialize",
+      "@/lib/vendor/xterm-serialize/SerializeAddon",
       "@xterm/addon-unicode11",
       "@xterm/addon-webgl",
       "@xterm/addon-image",
