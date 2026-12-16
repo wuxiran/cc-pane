@@ -124,7 +124,7 @@ pub(super) fn subscribe_status_notification_listener(
                     notifier.turn_end(
                         &transition.pty_session_id,
                         transition.turn_seq,
-                        None, // 摘要在未来阶段从 transcript 读取
+                        transition.last_message.as_deref(),
                         None,
                     );
                 }

@@ -15,6 +15,10 @@ use tracing::{info, warn};
 // DTO 在 cc-panes-orchestrator（docs/123 S6：`OrchestratorNotifier` 端口宿主无关）。
 pub use cc_panes_orchestrator::notification::{NotificationRequest, NotificationTriggerResult};
 
+/// 「任务完成」里 AI 回复预览的长度（字符）：系统通知 / 通知历史，与可展开的卡片。
+const TURN_SUMMARY_CHARS: usize = 160;
+const TURN_CARD_CHARS: usize = 600;
+
 #[derive(Debug, Clone)]
 struct PreparedNotificationRequest {
     kind: String,
@@ -267,7 +271,12 @@ impl NotificationService {
         if !settings.enabled || !settings.on_complete {
             return;
         }
-        let summary = summary.map(|s| s.chars().take(80).collect::<String>());
+        // 系统通知和历史只放一小段；卡片能展开，多放一些。
+        let preview = |max| {
+            summary.and_then(|s| cc_panes_core::services::workbench::digest::plain_preview(s, max))
+        };
+        let summary = preview(TURN_SUMMARY_CHARS);
+        let card_summary = preview(TURN_CARD_CHARS);
         self.notify_session(
             app,
             &settings,
@@ -279,7 +288,7 @@ impl NotificationService {
                 dedupe_key: format!("turn_end:{session_id}:{turn_seq}"),
                 session_id,
                 group_key,
-                card_body: summary.as_deref(),
+                card_body: card_summary.as_deref(),
                 session_scoped: true,
             },
         );

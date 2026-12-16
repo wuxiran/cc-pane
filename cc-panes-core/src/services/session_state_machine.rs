@@ -119,6 +119,8 @@ pub struct StateTransition {
     pub trigger_event: String,
     /// 原始 hook payload 中的可选错误类型（仅 Error 跃迁时填充）
     pub error_type: Option<String>,
+    /// TurnEnd payload 里这一轮最后的回复原文（Claude / Codex 的 Stop hook 带；其余为 None）
+    pub last_message: Option<String>,
 }
 
 /// 订阅状态跃迁的回调（阶段 2.6 NotificationService 实现）
@@ -369,6 +371,11 @@ impl SessionStateMachine {
         } else {
             None
         };
+        let last_message = if matches!(event, CcPaneEvent::TurnEnd) {
+            extract_last_message(payload)
+        } else {
+            None
+        };
         drop(entries);
 
         let transition = StateTransition {
@@ -381,6 +388,7 @@ impl SessionStateMachine {
             task_binding_id: task_binding_id_snapshot,
             trigger_event,
             error_type,
+            last_message,
         };
 
         // status 变化时广播；ToolBefore 即使仍是 ToolRunning 也广播，
@@ -442,6 +450,7 @@ impl SessionStateMachine {
             task_binding_id,
             trigger_event: "pty-exit".into(),
             error_type: None,
+            last_message: None,
         };
         info!(
             pty_session_id = pty_session_id,
@@ -675,6 +684,15 @@ fn extract_error_type(payload: &serde_json::Value) -> Option<String> {
     payload
         .get("error_type")
         .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn extract_last_message(payload: &serde_json::Value) -> Option<String> {
+    payload
+        .get("last_assistant_message")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
 }
 
