@@ -28,8 +28,9 @@ import SessionLocationActions from "./SessionLocationActions";
 import NotificationPromptLine from "./NotificationPromptLine";
 import { useNotificationSessionLocation } from "./useNotificationSessionLocation";
 
-/** 正文超过此长度才出现「展开全文」；2 行 clamp 大约容纳 60 个中文字符 */
-const EXPANDABLE_BODY_LENGTH = 56;
+/** 正文超过此长度或行数才出现「展开全文」；3 行 clamp 大约容纳 90 个中文字符 */
+const EXPANDABLE_BODY_LENGTH = 84;
+const COLLAPSED_BODY_LINES = 3;
 
 // 等级只靠标题前的淡底图标块表达：原来的左侧 3px 色条和圆角卡片边缘打架，显得粗糙。
 const SEVERITY_STYLE: Record<NotificationSeverity, { tone: string; Icon: LucideIcon }> = {
@@ -71,7 +72,9 @@ export default function NotificationCard({
   // 定位段与「去布局」提示不会停在卡片挂载那一刻。
   const location = useNotificationSessionLocation(record.sessionId);
   const body = record.body?.trim();
-  const expandable = Boolean(body && body.length > EXPANDABLE_BODY_LENGTH);
+  const expandable = Boolean(
+    body && (body.length > EXPANDABLE_BODY_LENGTH || body.split("\n").length > COLLAPSED_BODY_LINES),
+  );
   const canFocusSession = Boolean(record.sessionId && location);
   const canViewTask = Boolean(record.taskBindingId);
   // 只有住在快捷窗口的会话才给「在主窗口打开」：布局里的会话本来就在那儿。
@@ -193,7 +196,7 @@ export default function NotificationCard({
               className={
                 expanded
                   ? "ml-7 mt-1.5 max-h-[150px] overflow-y-auto whitespace-pre-wrap pr-1 text-[length:var(--text-row)] leading-5 text-[var(--app-text-secondary)]"
-                  : "ml-7 mt-1.5 line-clamp-2 whitespace-pre-wrap text-[length:var(--text-row)] leading-5 text-[var(--app-text-secondary)]"
+                  : "ml-7 mt-1.5 line-clamp-3 whitespace-pre-wrap text-[length:var(--text-row)] leading-5 text-[var(--app-text-secondary)]"
               }
             >
               {body}

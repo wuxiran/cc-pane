@@ -57,7 +57,7 @@ describe("NotificationCard a11y", () => {
       id: "n1",
       kind: "turn_end",
       title: "任务完成",
-      // 超过 EXPANDABLE_BODY_LENGTH（56）才渲染展开按钮
+      // 超过 EXPANDABLE_BODY_LENGTH（84）才渲染展开按钮
       body: "这是一段足够长的通知正文，用来触发展开全文按钮的出现。".repeat(4),
       timestamp: Date.now(),
       read: false,

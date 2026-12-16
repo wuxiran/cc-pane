@@ -88,6 +88,7 @@ async fn transitions_map_to_notifier_calls() {
             NotifierCall::TurnEnd {
                 session_id: SID.to_string(),
                 turn_seq: 1,
+                summary: None,
             },
             NotifierCall::WaitingInput(SID.to_string()),
             NotifierCall::Error {
@@ -237,12 +238,17 @@ async fn turn_end_fallback_is_skipped_once_rich_notification_was_sent() {
 
     hook(&app, "prompt-before", serde_json::json!({}));
     assert!(app.turn_notify.is_marked(SID).is_none(), "新一轮开始清标记");
-    hook(&app, "turn-end", serde_json::json!({}));
+    hook(
+        &app,
+        "turn-end",
+        serde_json::json!({ "last_assistant_message": "已停掉。" }),
+    );
     assert_eq!(
         calls(&app),
         vec![NotifierCall::TurnEnd {
             session_id: SID.to_string(),
             turn_seq: 2,
+            summary: Some("已停掉。".to_string()),
         }]
     );
 }

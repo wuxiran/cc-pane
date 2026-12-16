@@ -95,6 +95,58 @@ pub fn last_question(text: &str) -> Option<String> {
         .map(|sentence| truncate_chars(&sentence, FIELD_MAX_CHARS))
 }
 
+/// 回复开头的纯文本预览（通知卡用）：去掉 markdown 记号、代码块、表格分隔行和空行，保留换行。
+pub fn plain_preview(text: &str, max_chars: usize) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut in_fence = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        let is_rule = line
+            .chars()
+            .all(|ch| matches!(ch, '|' | '-' | ':' | ' ' | '*'));
+        if in_fence || is_rule {
+            continue;
+        }
+        let line = line.trim_start_matches(['#', '>']).trim_start();
+        let line = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            Some(item) => format!("• {item}"),
+            None => line.to_string(),
+        };
+        lines.push(strip_links(&line.replace("**", "").replace('`', "")));
+    }
+    let plain = lines.join("\n");
+    (!plain.trim().is_empty()).then(|| truncate_chars(&plain, max_chars))
+}
+
+/// `[文字](地址)` → `文字`。
+fn strip_links(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after
+            .find("](")
+            .and_then(|mid| after[mid..].find(')').map(|end| (mid, mid + end)));
+        match link {
+            Some((mid, end)) if !after[..mid].contains('[') => {
+                out.push_str(&rest[..open]);
+                out.push_str(&after[..mid]);
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 读会话记录尾部，返回最后一条主对话 assistant 正文。
 pub fn last_assistant_message(cli_tool: &str, transcript_path: &Path) -> Option<String> {
     let mut file = File::open(transcript_path).ok()?;
@@ -164,5 +216,21 @@ pub fn fallback_fields(
         } else {
             last_assistant.and_then(closing_question)
         },
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::plain_preview;
+
+    #[test]
+    fn preview_reads_as_plain_text() {
+        let reply = "## 结果\n\n**已停**，见 [#12](https://x.y/12) 和 `a.rs`。\n\n- 第一项\n\n```sh\nrm x\n```\n| 列 | 值 |\n|---|---|\n数组 a[0] 不动";
+        assert_eq!(
+            plain_preview(reply, 600).as_deref(),
+            Some("结果\n已停，见 #12 和 a.rs。\n• 第一项\n| 列 | 值 |\n数组 a[0] 不动")
+        );
+        assert_eq!(plain_preview("一二三四五", 4).as_deref(), Some("一二三…"));
+        assert_eq!(plain_preview("```\ncode\n```\n---", 10), None);
     }
 }

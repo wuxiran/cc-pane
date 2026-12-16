@@ -163,6 +163,7 @@ pub(super) enum NotifierCall {
     TurnEnd {
         session_id: String,
         turn_seq: u64,
+        summary: Option<String>,
     },
     WaitingInput(String),
     Error {
@@ -214,12 +215,13 @@ impl ports::OrchestratorNotifier for RecordingNotifier {
         &self,
         session_id: &str,
         turn_seq: u64,
-        _summary: Option<&str>,
+        summary: Option<&str>,
         _group_key: Option<String>,
     ) {
         self.calls.lock().unwrap().push(NotifierCall::TurnEnd {
             session_id: session_id.to_string(),
             turn_seq,
+            summary: summary.map(str::to_string),
         });
     }
 
