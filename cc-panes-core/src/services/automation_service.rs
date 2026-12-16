@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::acp_engine::desktop_required;
 use crate::events::EventEmitter;
-use crate::utils::{atomic_file, orchestrator_manifest, AppError, AppResult};
+use crate::utils::{atomic_file, file_lock::FileLock, orchestrator_manifest, AppError, AppResult};
 
 pub const AUTOMATIONS_CHANGED_EVENT: &str = "automations-changed";
 pub const AUTOMATION_CHAT_PREFIX: &str = "auto-";
@@ -229,7 +229,7 @@ impl AutomationService {
         (manifest["bridge"]["token"].as_str()? == endpoint.1).then_some(endpoint)
     }
 
-    fn mutation_lock(&self) -> AppResult<File> {
+    fn mutation_lock(&self) -> AppResult<FileLock> {
         let path = self.dir.join("locks").join("definitions.lock");
         for _ in 0..50 {
             if let Some(lock) = try_lock(&path)? {
@@ -684,9 +684,9 @@ fn unix_millis() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-/// The OS releases this cross-process lock on handle close, including crashes.
+/// Released when the guard drops; a crash releases it when the OS closes the handle.
 /// Never remove a lock file while a competing process may still have it open.
-fn try_lock(path: &Path) -> AppResult<Option<File>> {
+fn try_lock(path: &Path) -> AppResult<Option<FileLock>> {
     std::fs::create_dir_all(path.parent().expect("managed lock directory"))?;
     let mut options = File::options();
     options.read(true).write(true).create(true).truncate(false);
@@ -696,8 +696,8 @@ fn try_lock(path: &Path) -> AppResult<Option<File>> {
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+    match FileLock::try_acquire(file) {
+        Ok(lock) => Ok(Some(lock)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }

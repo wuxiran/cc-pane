@@ -1,5 +1,8 @@
 use super::*;
-use cc_panes_core::{repository::Database, utils::atomic_file::write_atomic};
+use cc_panes_core::{
+    repository::Database,
+    utils::{atomic_file::write_atomic, file_lock::FileLock},
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -85,9 +88,8 @@ fn old_daemon_retains_desktop_ownership_and_lost_status_does_not_trigger_fallbac
     assert!(link.remote.is_none());
 }
 
-/// One fake daemon exchange: raw request in, JSON body out (None drops it).
 /// Stands in for another process (e.g. a daemon) running Web for this dir.
-fn hold_web_lock(dir: &Path) -> fs::File {
+fn hold_web_lock(dir: &Path) -> FileLock {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -95,10 +97,12 @@ fn hold_web_lock(dir: &Path) -> fs::File {
         .write(true)
         .open(dir.join("web-companion.lock"))
         .unwrap();
-    file.try_lock().unwrap();
-    file
+    // Parallel tests spawn processes: the lock must end with this guard, not
+    // when the last forked copy of the descriptor closes.
+    FileLock::try_acquire(file).unwrap()
 }
 
+/// One fake daemon exchange: raw request in, JSON body out (None drops it).
 type Step = Box<dyn FnOnce(&str) -> Option<String> + Send>;
 
 fn exited_pid() -> u32 {
