@@ -1,13 +1,18 @@
+use cc_panes_core::services::agent_transcript::prompt_origin::{
+    find_prompt_origin, is_injected_prompt, labelled_origin, PromptOrigin,
+};
 use cc_panes_core::utils::is_claude_project_match;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn should_skip_prompt(text: &str) -> bool {
     text.starts_with("[Request interrupted")
         || text.starts_with("Implement the following plan")
         || text.len() < 5
+        || is_injected_prompt(text)
 }
 
 fn truncate_prompt(text: &str) -> String {
@@ -17,6 +22,14 @@ fn truncate_prompt(text: &str) -> String {
 /// 布局条气泡的实时推送事件：`{ ptySessionId, prompt }`。
 pub const SESSION_LAST_PROMPT_EVENT: &str = "session-last-prompt";
 
+/// 载荷文本一眼就能认出是 CLI 注入的（后台任务通知等），不用等转录。
+pub fn hook_prompt_is_injected(payload: &Value) -> bool {
+    payload
+        .get("prompt")
+        .and_then(Value::as_str)
+        .is_some_and(is_injected_prompt)
+}
+
 /// UserPromptSubmit hook 载荷里的用户输入（Claude / Grok 都放在 `prompt`）。
 /// 与转录提取同一套过滤和截断，气泡和侧栏「最后提示」看到的是同一句。
 pub fn prompt_from_hook_payload(payload: &Value) -> Option<String> {
@@ -25,6 +38,68 @@ pub fn prompt_from_hook_payload(payload: &Value) -> Option<String> {
         return None;
     }
     Some(truncate_prompt(text))
+}
+
+/// 等转录落盘的间隔与上限（实测 50–160ms 写到）。
+const ORIGIN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const ORIGIN_WAIT: Duration = Duration::from_secs(2);
+
+/// 去转录里核对「这句是不是人说的」所需的线索；在 hook 处理时取，此刻转录还没写到这一条。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptOriginProbe {
+    path: PathBuf,
+    offset: u64,
+    prompt_id: String,
+}
+
+impl PromptOriginProbe {
+    /// 载荷没带 prompt id（Grok、旧版 Claude）或转录不在本机可读位置（WSL / SSH）时返回 `None`。
+    pub fn from_hook_payload(payload: &Value) -> Option<Self> {
+        let prompt_id = payload.get("prompt_id")?.as_str()?.to_string();
+        let path = PathBuf::from(payload.get("transcript_path")?.as_str()?);
+        let offset = match fs::metadata(&path) {
+            Ok(meta) => meta.len(),
+            // 新会话的第一句：文件要等这句写入时才建，目录也可能还没有。
+            Err(_) if is_local_claude_dir(&path) => 0,
+            Err(_) => return None,
+        };
+        Some(Self {
+            path,
+            offset,
+            prompt_id,
+        })
+    }
+
+    /// 等到转录写出这条 prompt 为止。等不到按人说的算（文本名单在取 prompt 时已经筛过一遍）。
+    pub async fn is_human(self) -> bool {
+        let deadline = tokio::time::Instant::now() + ORIGIN_WAIT;
+        let mut read_len = self.offset;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(ORIGIN_POLL_INTERVAL).await;
+            let len = fs::metadata(&self.path).map_or(0, |meta| meta.len());
+            if len <= read_len {
+                continue;
+            }
+            read_len = len;
+            let probe = self.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                find_prompt_origin(&probe.path, probe.offset, &probe.prompt_id)
+            })
+            .await;
+            if let Ok(Some(origin)) = found {
+                return origin == PromptOrigin::Human;
+            }
+        }
+        true
+    }
+}
+
+/// `<配置目录>/projects/<项目>/<会话>.jsonl`：projects 目录在本机存在就算。
+fn is_local_claude_dir(transcript: &Path) -> bool {
+    transcript
+        .ancestors()
+        .nth(2)
+        .is_some_and(|projects| projects.is_dir())
 }
 
 pub fn extract_last_prompt(
@@ -93,7 +168,7 @@ fn extract_claude_prompt_from_content(content: &str) -> Option<String> {
         if json.get("type").and_then(|t| t.as_str()) != Some("user") {
             continue;
         }
-        if json.get("data").is_some() {
+        if json.get("data").is_some() || labelled_origin(&json) == Some(PromptOrigin::Injected) {
             continue;
         }
 
@@ -274,6 +349,54 @@ mod tests {
         assert_eq!(
             extract_claude_prompt_from_content(&content),
             Some("real prompt".to_string())
+        );
+    }
+
+    /// 后台任务跑完的通知不是用户说的：要跳过它，取真正的上一句。
+    #[test]
+    fn claude_skips_prompts_not_written_by_the_user() {
+        let injected = |kind: &str, text: &str| {
+            serde_json::json!({
+                "type": "user", "origin": {"kind": kind}, "message": {"content": text}
+            })
+            .to_string()
+        };
+        let content = [
+            claude_user_line("real prompt"),
+            injected("task-notification", "<task-notification>x"),
+            injected("kind-from-the-future", "some injected words"),
+            claude_user_line("<task-notification>unlabelled"),
+        ]
+        .join("\n");
+        assert_eq!(
+            extract_claude_prompt_from_content(&content),
+            Some("real prompt".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_waits_for_the_transcript_row_and_trusts_its_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects").join("p").join("s.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let payload = |id: &str| serde_json::json!({ "prompt_id": id, "transcript_path": path });
+        for (id, kind, human) in [("a", "human", true), ("b", "from-the-future", false)] {
+            let probe = PromptOriginProbe::from_hook_payload(&payload(id)).unwrap();
+            let waiting = tokio::spawn(probe.is_human());
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let row = serde_json::json!({
+                "type": "user", "promptId": id, "origin": {"kind": kind},
+                "message": {"content": "words"}
+            });
+            let mut content = std::fs::read_to_string(&path).unwrap_or_default();
+            content.push_str(&format!("{row}\n"));
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(waiting.await.unwrap(), human, "{kind}");
+        }
+        // 没有线索就不等
+        assert_eq!(
+            PromptOriginProbe::from_hook_payload(&serde_json::json!({ "prompt": "x" })),
+            None
         );
     }
 

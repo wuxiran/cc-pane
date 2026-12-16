@@ -4,6 +4,7 @@
 //! 一条工具结果可达数 MB，而消费方（对话视图、复制为 Markdown）都不需要完整内容；
 //! 要原始内容走「导出完整记录」。
 
+use super::prompt_origin::{is_injected_prompt, labelled_origin, PromptOrigin};
 use crate::models::{TranscriptMessage, TranscriptRole};
 use serde_json::Value;
 use std::fs;
@@ -11,13 +12,6 @@ use std::path::{Path, PathBuf};
 
 const MAX_TOOL_TEXT_CHARS: usize = 2_000;
 
-/// CLI 自动注入、不是用户亲手输入的内容。
-const CLAUDE_INJECTED_PREFIXES: &[&str] = &[
-    "<system-reminder>",
-    "<local-command-",
-    "<command-name>",
-    "<command-message>",
-];
 const CODEX_INJECTED_PREFIXES: &[&str] = &[
     "<environment_context>",
     "<user_instructions>",
@@ -85,7 +79,7 @@ fn decode_claude_block(
     match block.get("type").and_then(Value::as_str)? {
         "text" => {
             let text = text_of("text");
-            if text.trim().is_empty() || (is_user && is_injected(text, CLAUDE_INJECTED_PREFIXES)) {
+            if text.trim().is_empty() || (is_user && is_injected_prompt(text)) {
                 return None;
             }
             let role = if is_user {
@@ -141,6 +135,13 @@ pub fn decode_claude_line(raw: &str, line_no: usize) -> Vec<TranscriptMessage> {
     };
     let flag = |key: &str| line.get(key).and_then(Value::as_bool).unwrap_or(false);
     if flag("isMeta") || flag("isSidechain") {
+        return Vec::new();
+    }
+    // 后台任务通知、自动续跑也是 user 行，但不是用户说的（压缩摘要照旧显示）。
+    if is_user
+        && !flag("isCompactSummary")
+        && labelled_origin(&line) == Some(PromptOrigin::Injected)
+    {
         return Vec::new();
     }
     let timestamp = timestamp_ms(&line);

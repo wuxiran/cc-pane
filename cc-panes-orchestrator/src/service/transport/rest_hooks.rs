@@ -298,12 +298,12 @@ pub async fn handle_hook_event(
         }
     }
 
+    // 工作台（docs/118 §4/§7.8）：prompt 建任务 / 记轮次，`/clear` 切段。
     if matches!(event, cc_cli_adapters::CcPaneEvent::PromptBefore) {
-        record_live_prompt(&state, &req.pty_session_id, &req.payload);
+        note_submitted_prompt(&state, &req.pty_session_id, &req.payload);
+    } else {
+        feed_workbench(&state, &req.pty_session_id, &event, &req.payload);
     }
-    // 工作台（docs/118 §4/§7.8）：prompt 建任务 / 记轮次，`/clear` 切段。先于状态机，
-    // 这样跃迁 listener 看到的已经是归好组的会话。
-    feed_workbench(&state, &req.pty_session_id, &event, &req.payload);
 
     let (from, to) = state.session_state_machine.on_event(
         &req.pty_session_id,
@@ -335,6 +335,39 @@ pub async fn handle_hook_event(
             "to": to,
         })),
     )
+}
+
+/// 提交了一条 prompt：只有人说的才记（侧栏「最后提示」、气泡、通知卡「你的输入」、工作台轮次）。
+///
+/// 后台任务通知等也会触发这个 hook，载荷里没有来源，要等 hook 返回后转录落盘才知道
+/// （见 `PromptOriginProbe`），所以放到响应之后核对，通常晚 50–160ms。没有线索可核对时当场记。
+fn note_submitted_prompt(state: &AppState, pty_session_id: &str, payload: &serde_json::Value) {
+    use crate::session_prompt::{hook_prompt_is_injected, PromptOriginProbe};
+    let record = |state: &AppState, pty_session_id: &str, payload: &serde_json::Value| {
+        record_live_prompt(state, pty_session_id, payload);
+        feed_workbench(
+            state,
+            pty_session_id,
+            &cc_cli_adapters::CcPaneEvent::PromptBefore,
+            payload,
+        );
+    };
+    if hook_prompt_is_injected(payload) {
+        return;
+    }
+    let Some(probe) = PromptOriginProbe::from_hook_payload(payload) else {
+        record(state, pty_session_id, payload);
+        return;
+    };
+    let (state, pty_session_id, payload) =
+        (state.clone(), pty_session_id.to_string(), payload.clone());
+    tokio::spawn(async move {
+        if probe.is_human().await {
+            record(&state, &pty_session_id, &payload);
+        } else {
+            debug!(%pty_session_id, "hook_event: prompt was not written by the user, skipped");
+        }
+    });
 }
 
 /// 工作台输入：hook 是唯一可信来源（不读终端文本）。失败只记日志，不影响 hook 主链路。
