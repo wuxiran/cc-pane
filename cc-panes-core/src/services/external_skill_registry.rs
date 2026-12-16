@@ -1,11 +1,12 @@
 use crate::models::{DiscoveredExternalSkill, ExternalSkillSource};
-use crate::utils::AppResult;
+use crate::utils::{AppError, AppResult};
 use cc_cli_adapters::CliToolRegistry;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tracing::warn;
 
 const SKILL_FILE_NAME: &str = "SKILL.md";
 
@@ -47,14 +48,13 @@ impl ExternalSkillRegistry {
     pub fn list(&self) -> AppResult<Vec<DiscoveredExternalSkill>> {
         let mut skills = Vec::new();
         for (tool_id, root) in self.skill_roots() {
-            match tool_id.as_str() {
-                "claude" => {
-                    self.scan_cli_skill_dir(&mut skills, &root, ExternalSkillSource::Claude)?
-                }
-                "codex" => {
-                    self.scan_cli_skill_dir(&mut skills, &root, ExternalSkillSource::Codex)?
-                }
-                _ => {}
+            // 一个 CLI 的目录读不了不影响其他来源
+            if let Err(error) = self.scan_skill_dir(
+                &mut skills,
+                &root,
+                ExternalSkillSource::Cli(tool_id.clone()),
+            ) {
+                warn!(cli = %tool_id, root = %root.display(), %error, "external skills: cannot scan this CLI's skills directory, skipped");
             }
         }
         self.scan_plugin_skills(&mut skills)?;
@@ -62,23 +62,33 @@ impl ExternalSkillRegistry {
         Ok(skills)
     }
 
-    pub fn list_by_source(
-        &self,
-        source: ExternalSkillSource,
-    ) -> AppResult<Vec<DiscoveredExternalSkill>> {
-        Ok(self
-            .list()?
+    /// 能用来过滤的来源名：声明了用户级技能目录的 CLI，加上 `plugin`。
+    pub fn source_kinds(&self) -> Vec<String> {
+        self.skill_roots()
             .into_iter()
-            .filter(|skill| skill.source == source)
-            .collect())
+            .map(|(tool_id, _)| tool_id)
+            .chain([ExternalSkillSource::PLUGIN_KIND.to_string()])
+            .collect()
     }
 
-    pub fn list_by_source_filter(&self, source: &str) -> AppResult<Vec<DiscoveredExternalSkill>> {
-        Ok(self
-            .list()?
-            .into_iter()
-            .filter(|skill| skill.source.matches_filter(source))
-            .collect())
+    /// 按来源名过滤（不分大小写）；`None` 或空白 = 全部，不认识的来源报错。
+    /// Tauri 命令、HTTP 路由和 MCP 工具共用这一个判断。
+    pub fn list_filtered(&self, source: Option<&str>) -> AppResult<Vec<DiscoveredExternalSkill>> {
+        let Some(source) = source.map(str::trim).filter(|value| !value.is_empty()) else {
+            return self.list();
+        };
+        let source = source.to_ascii_lowercase();
+        let kinds = self.source_kinds();
+        if !kinds.contains(&source) {
+            return Err(AppError::from(format!(
+                "Unsupported external skill source '{}'; expected one of: {}",
+                source,
+                kinds.join(", ")
+            )));
+        }
+        let mut skills = self.list()?;
+        skills.retain(|skill| skill.source.kind() == source);
+        Ok(skills)
     }
 
     pub fn get(&self, id: &str) -> AppResult<Option<DiscoveredExternalSkill>> {
@@ -88,16 +98,7 @@ impl ExternalSkillRegistry {
     fn skill_roots(&self) -> Vec<(String, PathBuf)> {
         self.skill_roots_override
             .clone()
-            .unwrap_or_else(|| self.cli_registry.global_skills_dirs())
-    }
-
-    fn scan_cli_skill_dir(
-        &self,
-        skills: &mut Vec<DiscoveredExternalSkill>,
-        root: &Path,
-        source: ExternalSkillSource,
-    ) -> AppResult<()> {
-        self.scan_skill_dir(skills, root, source)
+            .unwrap_or_else(|| self.cli_registry.user_skills_dirs())
     }
 
     fn scan_plugin_skills(&self, skills: &mut Vec<DiscoveredExternalSkill>) -> AppResult<()> {
@@ -357,6 +358,57 @@ mod tests {
     }
 
     #[test]
+    fn every_declared_cli_is_listed_and_filterable_and_a_broken_one_is_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = |cli: &str| temp.path().join(cli).join("skills");
+        for cli in ["claude", "pi", "omp"] {
+            write_skill(&root(cli), "demo", "# Demo");
+        }
+        // 不是 UTF-8：这一家读失败，其他来源照常
+        let broken = root("jcode").join("bad");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(SKILL_FILE_NAME), [0xff, 0xfe, 0x00]).unwrap();
+        let registry = ExternalSkillRegistry::with_roots_for_test(
+            ["claude", "jcode", "pi", "omp"]
+                .map(|cli| (cli.to_string(), root(cli)))
+                .to_vec(),
+            temp.path().join("plugins"),
+        );
+        let ids = |source: Option<&str>| -> Vec<String> {
+            registry
+                .list_filtered(source)
+                .unwrap()
+                .into_iter()
+                .map(|skill| skill.id)
+                .collect()
+        };
+        assert_eq!(ids(None), vec!["claude:demo", "omp:demo", "pi:demo"]);
+        assert_eq!(ids(Some("  ")).len(), 3);
+        assert_eq!(ids(Some(" PI ")), vec!["pi:demo"]);
+        assert!(ids(Some("plugin")).is_empty());
+        let error = registry
+            .list_filtered(Some("nope"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("claude, jcode, pi, omp, plugin"), "{error}");
+    }
+
+    /// 以前接受的三个取值必须一直有效。
+    #[test]
+    fn builtin_registry_accepts_the_original_source_filters() {
+        let registry = ExternalSkillRegistry::with_plugins_root(
+            Arc::new(CliToolRegistry::with_builtin_adapters()),
+            PathBuf::from("/nonexistent"),
+        );
+        let kinds = registry.source_kinds();
+        for kind in [
+            "claude", "codex", "plugin", "pi", "omp", "jcode", "freehand",
+        ] {
+            assert!(kinds.iter().any(|item| item == kind), "{kind}");
+        }
+    }
+
+    #[test]
     fn parses_frontmatter_name_and_description() {
         let temp = tempfile::tempdir().unwrap();
         let claude_root = temp.path().join("claude").join("skills");
@@ -375,7 +427,7 @@ mod tests {
 
         assert_eq!(skill.name, "Idiomatic Rust");
         assert_eq!(skill.description.as_deref(), Some("Prefer type-safe Rust"));
-        assert_eq!(skill.source, ExternalSkillSource::Claude);
+        assert_eq!(skill.source, ExternalSkillSource::Cli("claude".to_string()));
         assert_eq!(skill.content_sha256.len(), 64);
         assert!(skill.installed_at.is_some());
     }

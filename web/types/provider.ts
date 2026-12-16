@@ -1,3 +1,4 @@
+import type { LoginAccountCliTool } from "@/lib/cliDescriptors";
 import type { ImportedProfileHints, NativeOverrides } from "./native-config";
 import type { ExternalRelayInfo, ExternalSkippedItem } from "./providerImport";
 import type { KnownCliTool, LaunchEffort } from "./terminal";
@@ -101,16 +102,7 @@ export type ProviderEndpointKind = "anthropic" | "chat" | "responses" | "gemini"
 /** 一条供应商的多个接口地址。哪种 CLI 用哪种接口，就取哪个地址。 */
 export type ProviderEndpoints = Partial<Record<ProviderEndpointKind, string | null>>;
 
-/** 支持登录账号的 CLI，以及各自指目录的环境变量（镜像后端 `login_dir_env_var`）。 */
-export const LOGIN_ACCOUNT_DIR_ENV = {
-  claude: "CLAUDE_CONFIG_DIR",
-  codex: "CODEX_HOME",
-  gemini: "GEMINI_CLI_HOME",
-  antigravity: "GEMINI_HOME",
-  grok: "GROK_HOME",
-} as const;
-
-export type LoginAccountCliTool = keyof typeof LOGIN_ACCOUNT_DIR_ENV;
+export type { LoginAccountCliTool };
 
 /** 供应商下的账号：一把密钥（`api_key`），或一套 CLI 自己的登录（`login`，对应一个独立目录）。 */
 export interface ProviderAccount {

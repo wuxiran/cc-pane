@@ -200,7 +200,7 @@ fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
             Arc::new(WorkspaceService::new(app_paths.workspaces_dir())),
         )),
         external_skill_registry: Arc::new(cc_panes_core::services::ExternalSkillRegistry::new(
-            Arc::new(cc_cli_adapters::CliToolRegistry::new()),
+            Arc::new(cc_cli_adapters::CliToolRegistry::with_builtin_adapters()),
         )),
         user_skill_service: Arc::new(cc_panes_core::services::UserSkillService::new(
             app_paths.user_skills_dir(),
@@ -378,7 +378,8 @@ async fn external_and_user_skill_routes_are_exposed() {
     )
     .await
     .expect("list external skills");
-    assert!(external.is_empty());
+    // 读的是本机真实目录，内容不定，只断言来源
+    assert!(external.iter().all(|skill| skill.source.kind() == "claude"));
 
     let invalid = list_external_skills(
         State(state.clone()),

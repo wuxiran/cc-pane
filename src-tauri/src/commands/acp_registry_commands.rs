@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 use crate::utils::{AppError, AppResult};
+use cc_panes_core::services::acp_engine::built_in_engine_for_registry_id;
 use cc_panes_core::utils::atomic_file::write_atomic;
 use cc_panes_core::utils::AppPaths;
 
@@ -28,23 +29,6 @@ const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 /// 注册表引擎 id 前缀：与内置 id、用户手写的自定义 id 隔开，卸载时只认这个前缀。
 const REGISTRY_ENGINE_PREFIX: &str = "acp-registry-";
-
-/// 注册表 id → 已内置的引擎 id。这些 agent 走内置条目，不从注册表重复装。
-const BUILT_IN_ALIASES: &[(&str, &str)] = &[
-    ("claude-acp", "claude"),
-    ("codex-acp", "codex"),
-    ("gemini", "gemini"),
-    ("qwen-code", "qwen"),
-    ("opencode", "opencode"),
-    ("github-copilot-cli", "copilot"),
-    ("cursor", "cursor"),
-    ("kimi", "kimi"),
-    ("pi-acp", "pi"),
-    ("grok-build", "grok"),
-    ("kiro", "kiro"),
-    ("muse-code", "muse"),
-    ("antigravity-acp", "antigravity"),
-];
 
 /// 置顶推荐：本地没有内置条目、但用户最可能要的（Antigravity 已内置为 `agy acp`）。
 const FEATURED: &[&str] = &["goose", "amp-acp", "factory-droid", "cline"];
@@ -270,10 +254,7 @@ pub async fn list_acp_registry_agents(
         .agents
         .iter()
         .map(|agent| AcpRegistryAgentInfo {
-            built_in_engine_id: BUILT_IN_ALIASES
-                .iter()
-                .find(|(registry_id, _)| *registry_id == agent.id)
-                .map(|(_, engine_id)| engine_id.to_string()),
+            built_in_engine_id: built_in_engine_for_registry_id(&agent.id).map(str::to_string),
             installed_version: installed.get(&agent.id).cloned(),
             distribution: pick_distribution(agent).map(str::to_string),
             featured: FEATURED.contains(&agent.id.as_str()),
@@ -469,7 +450,8 @@ pub async fn install_acp_registry_agent(
                 format!("Unknown agent: {agent_id}"),
             )
         })?;
-    if let Some((_, engine_id)) = BUILT_IN_ALIASES.iter().find(|(id, _)| *id == agent.id) {
+    // 内置引擎已覆盖的 agent 走内置条目，不从注册表重复装。
+    if let Some(engine_id) = built_in_engine_for_registry_id(&agent.id) {
         return Err(AppError::coded(
             "ACP_REGISTRY_BUILT_IN",
             format!("{} is already a built-in engine ({engine_id})", agent.name),
@@ -605,17 +587,5 @@ mod tests {
         assert!(verify_sha256(b"hello", Some(&digest.to_uppercase())).is_ok());
         assert!(verify_sha256(b"hello", None).is_ok());
         assert!(verify_sha256(b"tampered", Some(&digest)).is_err());
-    }
-
-    #[test]
-    fn built_in_aliases_point_at_real_engines() {
-        // 内置别名必须指向真实存在的内置 id，否则注册表里会把它标成「内置」却选不到。
-        let built_in: Vec<&str> = super::super::acp_chat_commands::built_in_engine_ids().collect();
-        for (_, engine_id) in BUILT_IN_ALIASES {
-            assert!(
-                built_in.contains(engine_id),
-                "{engine_id} is not a built-in ACP engine"
-            );
-        }
     }
 }

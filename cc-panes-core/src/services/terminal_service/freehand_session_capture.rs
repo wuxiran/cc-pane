@@ -15,7 +15,7 @@ use tracing::{info, warn};
 const MAX_ATTEMPTS: u32 = 60;
 const EARLY_DELAY_MS: u64 = 500;
 const LATE_DELAY_MS: u64 = 2_000;
-pub(super) const SOURCE: &str = "freehand-session-scan";
+pub(super) const SOURCE: &str = cc_cli_adapters::SessionStore::FreehandSessions.source();
 
 #[derive(Clone)]
 pub(super) struct FreehandSessionCaptureContext {

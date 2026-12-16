@@ -5415,12 +5415,12 @@
       "name": "list_contacts"
     },
     {
-      "description": "列出全局外部 Skill（Claude/Codex/plugin），不读取项目 .claude/commands",
+      "description": "列出各 CLI 用户级目录与 Claude 插件里的 Skill，不读取项目 .claude/commands",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "source": {
-            "description": "外部 Skill 来源：claude / codex / plugin；不传则返回全部",
+            "description": "来源：CLI id（claude / codex / pi / omp 等）或 plugin；不传则返回全部",
             "type": [
               "string",
               "null"

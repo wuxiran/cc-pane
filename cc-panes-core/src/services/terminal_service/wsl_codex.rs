@@ -1288,41 +1288,19 @@ pub(super) fn cleanup_session_mcp_configs(data_dir: &std::path::Path, session_id
     let _ = std::fs::remove_dir_all(opencode_session);
 }
 
-pub(super) fn append_codex_resume_args(
-    codex_args: &mut Vec<String>,
-    resume_id: Option<&str>,
-    initial_prompt: Option<&str>,
-) {
-    if let Some(resume_id) = resume_id {
-        codex_args.push("resume".to_string());
-        codex_args.push(resume_id.to_string());
+/// 通用 WSL 启动参数输入：路径都是 guest 形式；工作空间与项目同目录时视为没有工作空间。
+fn wsl_launch_args_input<'a>(
+    remote_path: &'a str,
+    workspace_remote_path: Option<&'a str>,
+    launch_dir: &'a str,
+    adapter_options: &'a HashMap<String, serde_json::Value>,
+) -> cc_cli_adapters::launch_args::LaunchArgsInput<'a> {
+    use cc_cli_adapters::launch_args::{LaunchArgsInput, LaunchRuntime};
+    LaunchArgsInput {
+        workspace_path: workspace_remote_path.filter(|workspace| *workspace != remote_path),
+        launch_dir,
+        ..LaunchArgsInput::new(LaunchRuntime::Wsl, remote_path, adapter_options)
     }
-
-    if let Some(initial_prompt) = initial_prompt {
-        codex_args.push(initial_prompt.to_string());
-    }
-}
-
-fn push_codex_developer_instructions_arg(
-    codex_args: &mut Vec<String>,
-    append_system_prompt: Option<&str>,
-) {
-    let Some(prompt) = append_system_prompt
-        .map(str::trim)
-        .filter(|prompt| !prompt.is_empty())
-    else {
-        return;
-    };
-
-    codex_args.push("-c".to_string());
-    codex_args.push(format!(
-        "developer_instructions={}",
-        format_toml_value_for_cli(&toml::Value::String(prompt.to_string()))
-    ));
-}
-
-fn push_codex_yolo_mode_arg(codex_args: &mut Vec<String>) {
-    codex_args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
 }
 
 /// 生成 WSL Codex 的 MCP 禁用前导脚本（**不再隔离 CODEX_HOME**）。
@@ -1467,17 +1445,13 @@ pub(crate) fn detect_native_cli_missing(output_tail: &[String]) -> Option<String
 }
 
 /// 给 `nativeCliMissing` 告警的一行修复命令（在 WSL 发行版内执行）。
-/// 只列有把握的官方安装方式；其余 CLI 给出通用提示，不猜包名。
+/// 命令由适配器声明（docs/124），没有声明的给出通用提示，不猜包名。
 pub(crate) fn native_cli_install_hint(cli_name: &str) -> String {
-    match cli_name {
-        "claude" => "npm i -g @anthropic-ai/claude-code".to_string(),
-        "codex" => "npm i -g @openai/codex".to_string(),
-        "gemini" => "npm i -g @google/gemini-cli".to_string(),
-        "opencode" => "npm i -g opencode-ai".to_string(),
-        "grok" => "npm i -g @vibe-kit/grok-cli".to_string(),
-        "cursor-agent" => "curl https://cursor.com/install -fsS | bash".to_string(),
-        other => format!("在该 WSL 发行版内安装原生 Linux 版 {other}（当前 PATH 只有 Windows 版）"),
-    }
+    cc_cli_adapters::descriptor_for_executable(cli_name)
+        .and_then(|cli| cli.wsl_install_command())
+        .unwrap_or_else(|| {
+            format!("在该 WSL 发行版内安装原生 Linux 版 {cli_name}（当前 PATH 只有 Windows 版）")
+        })
 }
 
 #[cfg(windows)]
@@ -1532,93 +1506,6 @@ fn translate_wsl_managed_env_value(key: &str, value: &str) -> Result<String> {
     } else {
         Ok(value.to_string())
     }
-}
-
-#[cfg(windows)]
-fn translate_wsl_adapter_arg(arg: &str, data_dir: &std::path::Path) -> Result<String> {
-    let path = std::path::Path::new(arg);
-    if path.starts_with(data_dir) {
-        translate_wsl_managed_path(arg)
-    } else {
-        Ok(arg.to_string())
-    }
-}
-
-/// managed 适配器计划：(可选的替换 argv, 追加的环境变量)
-#[cfg(windows)]
-type WslManagedAdapterPlan = (Option<Vec<String>>, HashMap<String, String>);
-
-#[cfg(windows)]
-fn build_wsl_managed_adapter_plan(
-    cli_tool: CliTool,
-    context: &cc_cli_adapters::CliAdapterContext,
-) -> Result<WslManagedAdapterPlan> {
-    let result = match cli_tool {
-        CliTool::Kimi => Some(cc_cli_adapters::CliToolAdapter::build_command(
-            &cc_cli_adapters::KimiAdapter::new(),
-            context,
-        )?),
-        CliTool::Opencode => {
-            let config_path =
-                cc_cli_adapters::OpenCodeAdapter::new().write_managed_provider_config(context)?;
-            return Ok((
-                None,
-                HashMap::from([(
-                    "OPENCODE_CONFIG".to_string(),
-                    translate_wsl_managed_path(&config_path)?,
-                )]),
-            ));
-        }
-        CliTool::Pi => Some(cc_cli_adapters::CliToolAdapter::build_command(
-            &cc_cli_adapters::PiAdapter::new(),
-            context,
-        )?),
-        CliTool::Omp => Some(cc_cli_adapters::CliToolAdapter::build_command(
-            &cc_cli_adapters::OmpAdapter::new(),
-            context,
-        )?),
-        _ => return Ok((None, HashMap::new())),
-    };
-
-    let Some(result) = result else {
-        return Ok((None, HashMap::new()));
-    };
-    let env = result
-        .env_inject
-        .into_iter()
-        .map(|(key, value)| {
-            translate_wsl_managed_env_value(&key, &value).map(|translated| (key, translated))
-        })
-        .collect::<Result<HashMap<_, _>>>()?;
-    let args = result
-        .args
-        .into_iter()
-        .map(|arg| translate_wsl_adapter_arg(&arg, &context.data_dir))
-        .collect::<Result<Vec<_>>>()?;
-    Ok((Some(args), env))
-}
-
-fn wsl_model_id(
-    cli_tool: CliTool,
-    provider: Option<&cc_cli_adapters::CliProvider>,
-    adapter_options: &HashMap<String, serde_json::Value>,
-) -> Option<String> {
-    let model_id = adapter_options
-        .get("__ccpanesModelId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if cli_tool != CliTool::Opencode || model_id.contains('/') {
-        return Some(model_id.to_string());
-    }
-
-    let provider_key = match provider?.provider_type.as_str() {
-        "open_ai" => "openai",
-        "anthropic" => "anthropic",
-        "opencode" => "opencode",
-        _ => return Some(model_id.to_string()),
-    };
-    Some(format!("{provider_key}/{model_id}"))
 }
 
 fn is_simple_toml_key_segment(segment: &str) -> bool {
@@ -2062,28 +1949,11 @@ impl TerminalService {
         shared_mcp_urls: &HashMap<String, String>,
         workspace_injection: &WslWorkspaceInjection,
     ) -> Result<(String, Vec<String>)> {
-        let command = match cli_tool {
-            CliTool::Claude => "claude",
-            CliTool::Gemini => "gemini",
-            CliTool::Kimi => "kimi",
-            CliTool::Opencode => "opencode",
-            CliTool::Cursor => "cursor-agent",
-            CliTool::Grok => "grok",
-            CliTool::Pi => "pi",
-            CliTool::Omp => "omp",
-            CliTool::Jcode => "jcode",
-            CliTool::Antigravity => "agy",
-            CliTool::Kiro => "kiro-cli",
-            CliTool::Fx => "fx",
-            CliTool::Muse => "muse",
-            CliTool::Freehand => cc_cli_adapters::FREEHAND_EXECUTABLE,
-            other => {
-                return Err(anyhow!(
-                    "WSL generic launch does not support CLI tool {:?}",
-                    other
-                ));
-            }
-        };
+        let adapter = self
+            .cli_registry
+            .get(cli_tool.as_id())
+            .ok_or_else(|| anyhow!("WSL launch: unknown CLI tool {}", cli_tool.as_id()))?;
+        let command = adapter.info().executable.as_str();
         // The Pi family shares one launch contract; only the state roots differ.
         let (pi_managed_base, pi_agent_home_dir): (&'static str, &'static str) = match cli_tool {
             CliTool::Pi => (
@@ -2104,7 +1974,6 @@ impl TerminalService {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let launch_cwd = wsl.cli_cwd();
-        let mut adapter_args = None;
         // The Pi family has a provider-specific environment contract. Do not
         // carry the generic CC-Panes Provider map into its launch: it can
         // contain values such as CODEX_API_KEY or OPENAI_BASE_URL that these
@@ -2130,73 +1999,58 @@ impl TerminalService {
             );
         }
 
-        // The Pi family always goes through its adapter in WSL, including
-        // native mode: provider/model/thinking are command arguments, while
-        // the native Linux binary is resolved later by the WSL prelude.
-        // OpenCode 不走这里：它的 Provider 与 MCP、提示词写进同一份每会话配置（见下）。
-        if (provider.is_some() && cli_tool != CliTool::Opencode) || pi_family {
-            let provider_context = cc_cli_adapters::CliAdapterContext {
-                session_id: session_id.to_string(),
-                project_path: wsl.remote_path.clone(),
-                workspace_path: workspace_remote_path.map(str::to_string),
-                provider: provider.cloned(),
-                // Do not resolve a Windows executable while preparing a Linux
-                // command. The generated command is discarded here; only
-                // adapter-owned args/env are retained.
-                executable_override: pi_family.then(|| format!("__ccpanes_wsl_{command}__")),
-                adapter_options: adapter_options.clone(),
-                resume_id: resume_id.map(str::to_string),
-                issued_session_id: issued_session_id.map(str::to_string),
-                skip_mcp: true,
-                skip_ccpanes_mcp: true,
-                yolo_mode,
-                append_system_prompt: pi_family
-                    .then(|| append_system_prompt.map(str::to_string))
-                    .flatten(),
-                initial_prompt: initial_prompt.map(str::to_string),
-                orchestrator_port: None,
-                orchestrator_token: None,
-                launch_id: None,
-                data_dir: self.app_paths.data_dir().to_path_buf(),
-                shared_mcp_urls: HashMap::new(),
-                shared_mcp_stdio: Default::default(),
-                shared_mcp_remote: Default::default(),
-                hub_covered_mcp_servers: Vec::new(),
-                allowed_mcp_server_ids: Vec::new(),
-                disable_unlisted_mcp_servers: false,
-                // 该 context 只用于解析 provider 环境变量，不产出启动参数
-                skill_mount_paths: Vec::new(),
-                workspace_mcp_servers: Default::default(),
-            };
-
-            let (args, mut env) = build_wsl_managed_adapter_plan(cli_tool, &provider_context)?;
-            adapter_args = args;
-            if pi_family {
-                if provider.is_some() {
-                    // The adapter is built on Windows, so replace its local
-                    // state paths with Linux paths before forwarding the
-                    // managed environment to WSL.
-                    configure_managed_pi_wsl_state(
-                        &mut env,
-                        session_id,
-                        pi_managed_base,
-                        pi_agent_home_dir,
-                    );
-                }
-                // Pi-family adapter credentials must reach bash as process
-                // environment values, never as `export KEY='secret'` lines in
-                // the persisted launch script. WSLENV /u keeps the value out
-                // of argv too.
-                pi_forwarded_env_keys = env.keys().cloned().collect();
-                for (key, value) in env {
-                    env_vars.insert(key, value);
-                }
-                forward_wsl_env_vars(env_vars, &pi_forwarded_env_keys);
-            } else {
-                for (key, value) in env {
-                    managed_env.insert(key, value);
-                }
+        // 参数与环境变量由适配器的 launch_args 统一给出（docs/124 launch 组），路径已是 guest 形式。
+        // 这里只补 WSL 自己的事：MCP 配置文件、凭据转发、登录 shell 前置脚本。
+        let mut input = wsl_launch_args_input(
+            &wsl.remote_path,
+            workspace_remote_path,
+            launch_cwd,
+            adapter_options,
+        );
+        input.provider = provider;
+        input.resume_id = resume_id;
+        input.issued_session_id = issued_session_id;
+        input.yolo_mode = yolo_mode;
+        input.append_system_prompt = append_system_prompt;
+        input.initial_prompt = initial_prompt;
+        if cli_tool == CliTool::Claude {
+            if !skip_mcp {
+                input.mcp_config_path = self.write_wsl_claude_mcp_config(
+                    session_id,
+                    wsl,
+                    env_vars,
+                    adapter_options,
+                    shared_mcp_urls,
+                    &workspace_injection.mcp_http_servers,
+                )?;
             }
+            // 隔离：与本机同口径（docs/110 批 3）。guest 自己 `~/.claude.json` 里被启动档选中的
+            // server 在宿主侧合并不进来，会随 strict 一起被挡掉（docs/110 批 4 记录的降级）。
+            input.isolate_mcp = workspace_injection.isolate_mcp;
+            // 内置 + 工作空间 skill：宿主目录对 WSL 直接可读（/mnt/…），与本机一样按会话挂载。
+            input.skill_mounts = workspace_injection.claude_plugin_dirs.clone();
+        }
+        let launch =
+            cc_cli_adapters::launch_args::build_launch_args(adapter.as_ref(), session_id, &input)?;
+        if pi_family {
+            let mut env: HashMap<String, String> = launch.env.into_iter().collect();
+            if provider.is_some() {
+                configure_managed_pi_wsl_state(
+                    &mut env,
+                    session_id,
+                    pi_managed_base,
+                    pi_agent_home_dir,
+                );
+            }
+            // Pi-family adapter credentials must reach bash as process
+            // environment values, never as `export KEY='secret'` lines in
+            // the persisted launch script. WSLENV /u keeps the value out
+            // of argv too.
+            pi_forwarded_env_keys = env.keys().cloned().collect();
+            env_vars.extend(env);
+            forward_wsl_env_vars(env_vars, &pi_forwarded_env_keys);
+        } else {
+            managed_env.extend(launch.env);
         }
 
         if cli_tool == CliTool::Opencode {
@@ -2260,27 +2114,6 @@ impl TerminalService {
                 pi_managed_base,
             ));
         }
-        if cli_tool == CliTool::Claude {
-            // effort → 思考预算（与本地 claude.rs 的 env_inject 通道对齐；WSL 分支
-            // 不走 CliAdapterContext，改为 remote 端 export 注入）
-            if let Some(tokens) = cc_cli_adapters::effort_from_options(adapter_options)
-                .and_then(|effort| cc_cli_adapters::claude_max_thinking_tokens(&effort))
-            {
-                remote_parts.push(format!("export MAX_THINKING_TOKENS={tokens}"));
-            }
-            // 旧版本会把 ~/.claude/commands/ccpanes 的 .md 拷进发行版内。宿主侧已停止
-            // 生成该目录（内置能力改为 skill + 按会话挂载），源不复存在，故同步取消。
-            // 内置 / 工作空间 skill 现在通过 `--plugin-dir /mnt/...` 挂载（见下方 cli_args）。
-        }
-        if cli_tool == CliTool::Jcode {
-            // effort → jcode 推理档位（与本地 jcode.rs 的 env_inject 通道对齐；
-            // WSL 分支改为 remote 端 export 注入）。取值经 effort_from_options
-            // 白名单过滤（low..max），无需再转义。
-            if let Some(effort) = cc_cli_adapters::effort_from_options(adapter_options) {
-                remote_parts.push(format!("export JCODE_ANTHROPIC_REASONING_EFFORT={effort}"));
-                remote_parts.push(format!("export JCODE_OPENAI_REASONING_EFFORT={effort}"));
-            }
-        }
         if matches!(cli_tool, CliTool::Pi | CliTool::Omp) {
             match self.build_wsl_pi_skill_sync_commands(cli_tool) {
                 Ok(mut commands) => remote_parts.append(&mut commands),
@@ -2295,263 +2128,24 @@ impl TerminalService {
             remote_parts.push(format!("cd {}", Self::shell_escape(launch_cwd)));
         }
 
-        // 需要 `$CCPANES_CLI_BIN` 的前置命令：登记在此，待解析前置块下发后再 push。
+        // MCP：Grok 在 WSL 里由它自带的 `grok mcp add`（实机 0.2.101 确认）写 guest 的
+        // ~/.grok/config.toml——比宿主侧 wslpath + UNC 写文件干净得多，且避开了跨系统路径
+        // 转换与文件锁。命令引用 `$CCPANES_CLI_BIN`，必须等解析前置块下发后再 push，此处只登记。
         let mut mcp_register_command: Option<String> = None;
-        let mut cli_args = adapter_args.unwrap_or_default();
-        if !cli_args.iter().any(|arg| arg == "--model") {
-            if let Some(model_id) = wsl_model_id(cli_tool, provider, adapter_options) {
-                cli_args.push("--model".to_string());
-                cli_args.push(model_id);
-            }
-        }
-        if cli_tool == CliTool::Claude {
-            cc_cli_adapters::push_claude_session_args(
-                &mut cli_args,
-                adapter_options,
-                resume_id,
-                issued_session_id,
-            )?;
-            if workspace_remote_path.is_some()
-                && workspace_remote_path != Some(wsl.remote_path.as_str())
-            {
-                cli_args.push("--add-dir".to_string());
-                cli_args.push(wsl.remote_path.clone());
-            }
-            if !skip_mcp {
-                if let Some(config_path) = self.write_wsl_claude_mcp_config(
-                    session_id,
-                    wsl,
-                    env_vars,
-                    adapter_options,
-                    shared_mcp_urls,
-                    &workspace_injection.mcp_http_servers,
-                )? {
-                    cli_args.push("--mcp-config".to_string());
-                    cli_args.push(config_path);
-                }
-            }
-            // 隔离：与本机 claude.rs 同口径（docs/110 批 3）。guest 自己 `~/.claude.json` 里被启动档
-            // 选中的 server 在宿主侧合并不进来，会随 strict 一起被挡掉（docs/110 批 4 记录的降级）。
-            if workspace_injection.isolate_mcp {
-                cli_args.push("--strict-mcp-config".to_string());
-            }
-            // 内置 + 工作空间 skill：宿主目录对 WSL 直接可读（/mnt/…），与本机一样按会话挂载。
-            for plugin_dir in &workspace_injection.claude_plugin_dirs {
-                cli_args.push("--plugin-dir".to_string());
-                cli_args.push(plugin_dir.clone());
-            }
-            if let Some(prompt) = append_system_prompt {
-                cli_args.push("--append-system-prompt".to_string());
-                cli_args.push(prompt.to_string());
-            }
-            if yolo_mode {
-                cli_args.push("--dangerously-skip-permissions".to_string());
-            }
-            // adapter_options：verbose / maxTurns / extraArgs（与本地 claude.rs 对齐，
-            // extraArgs 必须在 `--` 分隔符之前）
-            if cc_cli_adapters::verbose_from_options(adapter_options) {
-                cli_args.push("--verbose".to_string());
-            }
-            if let Some(max_turns) = cc_cli_adapters::max_turns_from_options(adapter_options) {
-                cli_args.push("--max-turns".to_string());
-                cli_args.push(max_turns.to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-            if let Some(prompt) = initial_prompt {
-                cli_args.push("--".to_string());
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Pi {
-            // Pi's adapter already owns provider/model/thinking/trust/session,
-            // system prompt, extra args, and the initial prompt.
-        } else if cli_tool == CliTool::Kimi && provider.is_none() {
-            if workspace_remote_path.is_some()
-                && workspace_remote_path != Some(wsl.remote_path.as_str())
-            {
-                cli_args.push("--add-dir".to_string());
-                cli_args.push(wsl.remote_path.clone());
-            }
-            if let Some(prompt) = initial_prompt {
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Opencode {
-            // opencode 的位置参数是 [project]（启动目录）：prompt 必须走 --prompt，
-            // 否则启动即报 "Failed to change directory to <prompt>" 退出。
-            // resume 与本地 opencode.rs 对齐（--session <id>）。
-            if let Some(resume_id) = resume_id {
-                cli_args.push("--session".to_string());
-                cli_args.push(resume_id.to_string());
-            }
-            if let Some(prompt) = initial_prompt {
-                cli_args.push("--prompt".to_string());
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Cursor {
-            // 与本地 cursor.rs 对齐：trust / workspace / yolo(--force) / extraArgs / prompt
-            if !cli_args.iter().any(|arg| arg == "--trust") {
-                cli_args.push("--trust".to_string());
-            }
-            if !cli_args.iter().any(|arg| arg == "--workspace") {
-                cli_args.push("--workspace".to_string());
-                cli_args.push(launch_cwd.to_string());
-            }
-            if !cli_args.iter().any(|arg| arg == "--approve-mcps") {
-                cli_args.push("--approve-mcps".to_string());
-            }
-            if let Some(resume_id) = resume_id {
-                cli_args.push("--resume".to_string());
-                cli_args.push(resume_id.to_string());
-            }
-            if yolo_mode
-                && !cli_args
-                    .iter()
-                    .any(|arg| arg == "--force" || arg == "--yolo")
-            {
-                cli_args.push("--force".to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-            if let Some(prompt) = initial_prompt {
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Grok {
-            // MCP：Grok 无 per-launch override 通道，注入面只有 config.toml。
-            // 但它自带 `grok mcp add`（实机 0.2.101 确认），由 CLI 自己写 WSL 内的
-            // ~/.grok/config.toml——比宿主侧 wslpath + UNC 写文件干净得多，
-            // 且避开了跨系统路径转换与文件锁。作为启动前置命令下发。
-            if !skip_mcp {
-                // 注意：这条命令引用 `$CCPANES_CLI_BIN`，而该变量由后面的
-                // push_wsl_native_cli_resolution_prelude 才定义——必须**延后**到
-                // 解析前置块之后再下发，此处只登记。
-                mcp_register_command =
-                    wsl_grok_mcp_register_command(wsl.windows_host.as_deref(), env_vars);
-                if mcp_register_command.is_none() {
-                    warn!(
-                        session_id = %session_id,
-                        distro = %wsl.distro,
-                        "wsl grok: incomplete MCP context, session starts without ccpanes MCP"
-                    );
-                }
-            }
-            if let Some(resume_id) = resume_id {
-                cli_args.push("--resume".to_string());
-                cli_args.push(resume_id.to_string());
-            } else if let Some(issued) = issued_session_id {
-                // 新会话由 CC-Panes 发号（与本地 grok.rs build_command 一致）
-                cli_args.push("--session-id".to_string());
-                cli_args.push(issued.to_string());
-            }
-            if let Some(prompt) = append_system_prompt {
-                cli_args.push("--rules".to_string());
-                cli_args.push(prompt.to_string());
-            }
-            if yolo_mode {
-                cli_args.push("--always-approve".to_string());
-            }
-            // per-launch 参数：与本地 grok.rs build_command 同口径
-            // （effort/maxTurns 有原生 flag，verbose 无对应项故不映射）
-            if let Some(effort) = cc_cli_adapters::effort_from_options(adapter_options) {
-                cli_args.push("--reasoning-effort".to_string());
-                cli_args.push(effort);
-            }
-            if let Some(max_turns) = cc_cli_adapters::max_turns_from_options(adapter_options) {
-                cli_args.push("--max-turns".to_string());
-                cli_args.push(max_turns.to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-            // [PROMPT] 位置参数必须排在所有 option 之后
-            if let Some(prompt) = initial_prompt {
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Jcode {
-            // 与本地 jcode.rs build_command 同口径：--no-update 确定性启动；
-            // managed anthropic/proxy 钉 anthropic-api 通道（凭证走前面已
-            // export 的通用 Provider env）。TUI 不接受位置参数 prompt，
-            // initial_prompt 显式忽略；effort 已在 remote_parts 以 export 注入。
-            cli_args.push("--no-update".to_string());
-            if provider.is_some_and(|provider| {
-                matches!(provider.provider_type.as_str(), "anthropic" | "proxy")
-            }) {
-                cli_args.push("--provider".to_string());
-                cli_args.push("anthropic-api".to_string());
-            }
-            if let Some(resume_id) = resume_id {
-                cli_args.push("--resume".to_string());
-                cli_args.push(resume_id.to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-        } else if cli_tool == CliTool::Antigravity {
-            // 本机 antigravity.rs build_command 的子集：供应商 / 续接 / YOLO / extraArgs / 初始 prompt。
-            // 系统提示词、项目 hooks、推理强度、多目录、详细输出只在本机生效（每会话 staging 与
-            // 设置读取都在宿主侧），这里显式丢弃并记日志（docs/122「运行时」）。
-            let dropped: Vec<&str> = [
-                (append_system_prompt.is_some(), "systemPrompt"),
-                (
-                    cc_cli_adapters::effort_from_options(adapter_options).is_some(),
-                    "effort",
-                ),
-                (
-                    cc_cli_adapters::verbose_from_options(adapter_options),
-                    "verbose",
-                ),
-            ]
-            .into_iter()
-            .filter_map(|(present, name)| present.then_some(name))
-            .collect();
-            if !dropped.is_empty() {
-                tracing::info!(
-                    dropped = ?dropped,
-                    "antigravity: WSL launch ignores local-only options"
+        if cli_tool == CliTool::Grok && !skip_mcp {
+            mcp_register_command =
+                wsl_grok_mcp_register_command(wsl.windows_host.as_deref(), env_vars);
+            if mcp_register_command.is_none() {
+                warn!(
+                    session_id = %session_id,
+                    distro = %wsl.distro,
+                    "wsl grok: incomplete MCP context, session starts without ccpanes MCP"
                 );
             }
-            // 初始 prompt 必须走 --prompt-interactive：位置参数语义未文档化，
-            // 而 -p 是 headless print 模式，跑完即退。
-            // 密钥账号：`GEMINI_API_KEY` 已随通用 Provider env export，这里打开 Gemini API 直连；
-            // 登录账号在 WSL 下已被 `validate_provider_runtime` 拒绝。
-            cli_args.extend(cc_cli_adapters::antigravity_provider_args(provider));
-            if let Some(resume_id) = resume_id {
-                cli_args.push(cc_cli_adapters::ANTIGRAVITY_RESUME_FLAG.to_string());
-                cli_args.push(resume_id.to_string());
-            }
-            if yolo_mode {
-                cli_args.push(cc_cli_adapters::ANTIGRAVITY_YOLO_FLAG.to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-            if let Some(prompt) = initial_prompt.filter(|prompt| !prompt.trim().is_empty()) {
-                cli_args.push(cc_cli_adapters::ANTIGRAVITY_INITIAL_PROMPT_FLAG.to_string());
-                cli_args.push(prompt.to_string());
-            }
-        } else if cli_tool == CliTool::Freehand {
-            // 与本地 freehand.rs 同一个参数构造（`freehand_launch_args`）：resume / provider
-            // （--provider/--api-base/--api-key-env，密钥走前面已 export 的通用 Provider env）→
-            // model → effort → extraArgs → 位置参数首条消息。上面通用逻辑推的 `--model` 由它
-            // 重新给出，这里整体替换，避免出现两次。Windows 上 Freehand 只能跑在 WSL 里。
-            let model = wsl_model_id(cli_tool, provider, adapter_options);
-            cli_args = cc_cli_adapters::freehand_launch_args(
-                provider,
-                model.as_deref(),
-                adapter_options,
-                resume_id,
-                initial_prompt,
-            )?;
-        } else if matches!(cli_tool, CliTool::Kiro | CliTool::Fx | CliTool::Muse) {
-            // 与本地 kiro.rs / fx.rs / muse.rs 同口径：裸启动 + extraArgs 透传；
-            // initial_prompt 只走官方文档给出的交互入口（kiro `chat <INPUT>`），
-            // fx / muse 没有该入口则忽略。
-            let initial_prompt = initial_prompt
-                .map(str::trim)
-                .filter(|prompt| !prompt.is_empty());
-            if cli_tool == CliTool::Kiro && initial_prompt.is_some() {
-                cli_args.push("chat".to_string());
-            }
-            cli_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-            if let Some(prompt) = initial_prompt.filter(|_| cli_tool == CliTool::Kiro) {
-                cli_args.push(prompt.to_string());
-            }
-        } else if let Some(prompt) = initial_prompt {
-            cli_args.push(prompt.to_string());
         }
 
-        let escaped_cli_args = cli_args
+        let escaped_cli_args = launch
+            .args
             .iter()
             .map(|arg| Self::shell_escape(arg))
             .collect::<Vec<_>>()
@@ -2731,16 +2325,130 @@ impl TerminalService {
         adapter_options: &HashMap<String, serde_json::Value>,
         workspace_injection: &WslWorkspaceInjection,
     ) -> Result<(String, Vec<String>)> {
-        let mut remote_parts = Vec::new();
+        let adapter = self
+            .cli_registry
+            .get(CliTool::Codex.as_id())
+            .ok_or_else(|| anyhow!("WSL launch: Codex adapter is not registered"))?;
+        // 登录目录启动不传 `-C`
+        let launch_dir = if is_wsl_home_path(wsl.project_cwd()) {
+            ""
+        } else {
+            wsl.project_cwd()
+        };
+        let mut input = wsl_launch_args_input(&wsl.remote_path, None, launch_dir, adapter_options);
+        input.provider = provider;
+        input.yolo_mode = yolo_mode;
+        input.append_system_prompt = append_system_prompt;
+        input.initial_prompt = initial_prompt;
+
+        if !skip_mcp {
+            let proxy = super::wsl_mcp_proxy::invocation(
+                adapter_options,
+                self.app_paths.data_dir(),
+                env_vars.get("CC_PANES_LAUNCH_ID").map(String::as_str),
+            )?;
+            let mut ccpanes_configured = true;
+            if let Some(proxy) = proxy.as_ref() {
+                super::wsl_mcp_proxy::push_codex_overrides(&mut input.mcp_args, proxy);
+            } else if let (Some(port), Some(token), Some(windows_host)) = (
+                env_vars.get("CC_PANES_API_PORT"),
+                env_vars.get("CC_PANES_API_TOKEN"),
+                wsl.windows_host.as_deref(),
+            ) {
+                // token 不进 argv：URL 不带 `?token=`，改由 Codex 从环境变量读 bearer
+                // （`bearer_token_env_var`，0.161 实机 `codex mcp add --help` 已列出）。
+                // 变量本身由 terminal_service 经 WSLENV 透传进 guest。
+                let _ = token;
+                push_codex_ccpanes_mcp_overrides(
+                    &mut input.mcp_args,
+                    windows_host,
+                    port,
+                    env_vars.get("CC_PANES_LAUNCH_ID").map(String::as_str),
+                );
+            } else {
+                ccpanes_configured = false;
+                warn!(
+                    distro = %wsl.distro,
+                    has_port = env_vars.contains_key("CC_PANES_API_PORT"),
+                    has_token = env_vars.contains_key("CC_PANES_API_TOKEN"),
+                    has_windows_host = wsl.windows_host.is_some(),
+                    "build_wsl_command: skipping ccpanes MCP CLI override because WSL MCP context is incomplete"
+                );
+            }
+            if ccpanes_configured && yolo_mode {
+                input.mcp_args.push("-c".to_string());
+                input
+                    .mcp_args
+                    .push(cc_cli_adapters::CCPANES_TOOLS_AUTO_APPROVE_OVERRIDE.to_string());
+            }
+
+            // 共享 MCP 在前、工作空间 / 项目层 HTTP MCP 在后：同名时后者覆盖（越窄越赢）。
+            let http_servers = shared_mcp_urls
+                .iter()
+                .map(|(name, url)| (name.as_str(), url.as_str()))
+                .chain(
+                    workspace_injection
+                        .mcp_http_servers
+                        .iter()
+                        .map(|(name, url)| (name.as_str(), url.as_str())),
+                );
+            for (name, url) in http_servers {
+                let mcp_url = wsl
+                    .windows_host
+                    .as_deref()
+                    .map(|host| rewrite_local_mcp_url_for_wsl(url, host))
+                    .unwrap_or_else(|| url.to_string());
+                input.mcp_args.push("-c".to_string());
+                input.mcp_args.push(format!(
+                    "mcp_servers.{}.url={}",
+                    format_toml_key_segment_for_cli(name),
+                    format_toml_value_for_cli(&toml::Value::String(mcp_url))
+                ));
+            }
+
+            // 关闭用户全局未列出的 plugins（plugins 是 stable feature，默认开）。
+            // marketplaces 非 config section、用户 config 通常无此段，无需处理。
+            if disable_unlisted_mcp_servers {
+                input.mcp_isolation_args.push("--disable".to_string());
+                input.mcp_isolation_args.push("plugins".to_string());
+            }
+        } else {
+            input.mcp_args.push("-c".to_string());
+            input
+                .mcp_args
+                .push("mcp_servers.ccpanes.enabled=false".to_string());
+        }
+
+        // resume 前预检：codex 会话库里若已无该 id 的 rollout 文件（被存错/从未落盘/v4 抓错），
+        // 拿它去 `codex resume <id>` 会被 codex 拒绝并秒退 → pane 半残。此时回退为开新会话。
+        // fail-open：仅在"确定不存在"时丢弃 resume；检查本身失败则保留，避免误伤。
+        input.resume_id = match resume_id {
+            Some(id)
+                if super::osc_resume_capture::codex_rollout_exists(
+                    id,
+                    Some(wsl.distro.as_str()),
+                ) == Some(false) =>
+            {
+                warn!(
+                    distro = %wsl.distro,
+                    resume_id = %id,
+                    "codex resume target missing in ~/.codex/sessions; launching fresh session"
+                );
+                if let Some(emitter) = self.emitter.read().clone() {
+                    super::osc_resume_capture::emit_resume_downgrade_warning(
+                        &emitter, session_id, id, "wsl",
+                    );
+                }
+                None
+            }
+            other => other,
+        };
+        let launch =
+            cc_cli_adapters::launch_args::build_launch_args(adapter.as_ref(), session_id, &input)?;
         let mut provider_env = provider_env.clone();
-        let mut codex_args = Vec::new();
-        cc_cli_adapters::CodexAdapter::push_provider_overrides(
-            &mut codex_args,
-            &mut provider_env,
-            provider,
-        );
-        // 分层原生配置：与本机 codex.rs 同一份 `-c` 叶子（core 已合并）
-        codex_args.extend(cc_cli_adapters::native_codex_config_args(adapter_options));
+        provider_env.extend(launch.env);
+
+        let mut remote_parts = Vec::new();
         push_wsl_provider_env_unsets(&mut remote_parts, CliTool::Codex, provider.is_some());
         push_wsl_env_exports(&mut remote_parts, &provider_env);
         push_wsl_ccpanes_env_exports(&mut remote_parts, env_vars);
@@ -2766,156 +2474,20 @@ impl TerminalService {
             ));
         }
 
-        let codex_path = "codex";
-
-        if !skip_mcp {
-            let proxy = super::wsl_mcp_proxy::invocation(
-                adapter_options,
-                self.app_paths.data_dir(),
-                env_vars.get("CC_PANES_LAUNCH_ID").map(String::as_str),
-            )?;
-            let mut ccpanes_configured = true;
-            if let Some(proxy) = proxy.as_ref() {
-                super::wsl_mcp_proxy::push_codex_overrides(&mut codex_args, proxy);
-            } else if let (Some(port), Some(token), Some(windows_host)) = (
-                env_vars.get("CC_PANES_API_PORT"),
-                env_vars.get("CC_PANES_API_TOKEN"),
-                wsl.windows_host.as_deref(),
-            ) {
-                // token 不进 argv：URL 不带 `?token=`，改由 Codex 从环境变量读 bearer
-                // （`bearer_token_env_var`，0.161 实机 `codex mcp add --help` 已列出）。
-                // 变量本身由 terminal_service 经 WSLENV 透传进 guest。
-                let _ = token;
-                push_codex_ccpanes_mcp_overrides(
-                    &mut codex_args,
-                    windows_host,
-                    port,
-                    env_vars.get("CC_PANES_LAUNCH_ID").map(String::as_str),
-                );
-            } else {
-                ccpanes_configured = false;
-                warn!(
-                    distro = %wsl.distro,
-                    has_port = env_vars.contains_key("CC_PANES_API_PORT"),
-                    has_token = env_vars.contains_key("CC_PANES_API_TOKEN"),
-                    has_windows_host = wsl.windows_host.is_some(),
-                    "build_wsl_command: skipping ccpanes MCP CLI override because WSL MCP context is incomplete"
-                );
-            }
-            if ccpanes_configured && yolo_mode {
-                codex_args.push("-c".to_string());
-                codex_args.push(cc_cli_adapters::CCPANES_TOOLS_AUTO_APPROVE_OVERRIDE.to_string());
-            }
-
-            // 共享 MCP 在前、工作空间 / 项目层 HTTP MCP 在后：同名时后者覆盖（越窄越赢）。
-            let http_servers = shared_mcp_urls
-                .iter()
-                .map(|(name, url)| (name.as_str(), url.as_str()))
-                .chain(
-                    workspace_injection
-                        .mcp_http_servers
-                        .iter()
-                        .map(|(name, url)| (name.as_str(), url.as_str())),
-                );
-            for (name, url) in http_servers {
-                let mcp_url = wsl
-                    .windows_host
-                    .as_deref()
-                    .map(|host| rewrite_local_mcp_url_for_wsl(url, host))
-                    .unwrap_or_else(|| url.to_string());
-                codex_args.push("-c".to_string());
-                codex_args.push(format!(
-                    "mcp_servers.{}.url={}",
-                    format_toml_key_segment_for_cli(name),
-                    format_toml_value_for_cli(&toml::Value::String(mcp_url))
-                ));
-            }
-
-            // 关闭用户全局未列出的 plugins（plugins 是 stable feature，默认开）。
-            // marketplaces 非 config section、用户 config 通常无此段，无需处理。
-            if disable_unlisted_mcp_servers {
-                codex_args.push("--disable".to_string());
-                codex_args.push("plugins".to_string());
-            }
-        } else {
-            codex_args.push("-c".to_string());
-            codex_args.push("mcp_servers.ccpanes.enabled=false".to_string());
-        }
-
         // CC_PANES_API_TOKEN 不再以 `export` 写进落盘的启动脚本：terminal_service 已把它
         // 列进 WSLENV（与 CC_PANES_API_PORT / BASE_URL 一起）直接透传进 guest 进程环境，
         // hook 与 bearer_token_env_var 都从那里读。脚本里留一份等于把 token 写到 NTFS 上
         // （chmod 600 在 drvfs 无效）。
 
-        if !is_wsl_home_path(wsl.project_cwd()) {
-            codex_args.push("-C".to_string());
-            codex_args.push(wsl.project_cwd().to_string());
-        }
-        push_codex_developer_instructions_arg(&mut codex_args, append_system_prompt);
-        // 标题带 thread-id：CC-Panes 从 PTY 输出的 OSC 标题序列解析确定性 resume id
-        // （与本地 codex.rs push_terminal_title_override 保持一致）
-        codex_args.push("-c".to_string());
-        codex_args.push(r#"tui.terminal_title=["activity","project","thread-id"]"#.to_string());
-        // 屏幕模式：与本地 codex.rs 对齐（默认 fullscreen，adapterOptions.screenMode 可覆盖）
-        cc_cli_adapters::CodexAdapter::push_screen_mode_override(&mut codex_args, adapter_options);
-        // 轻量 / 低配：与本地 codex.rs 对齐（开关由 terminal_service 从 [performance] 注入 options）
-        cc_cli_adapters::CodexAdapter::push_tui_perf_overrides(&mut codex_args, adapter_options);
-        // effort → `-c model_reasoning_effort=<v>`（max 映射 xhigh，与本地 codex.rs 对齐）。
-        // `-c` 必须在 resume 子命令之前 → 放在 append_codex_resume_args 前。
-        if let Some(effort) = cc_cli_adapters::effort_from_options(adapter_options)
-            .and_then(|effort| cc_cli_adapters::codex_reasoning_effort(&effort))
-        {
-            codex_args.push("-c".to_string());
-            codex_args.push(format!("model_reasoning_effort={effort}"));
-        }
-        if yolo_mode {
-            push_codex_yolo_mode_arg(&mut codex_args);
-        }
-        if let Some(model_id) = wsl_model_id(CliTool::Codex, provider, adapter_options) {
-            codex_args.push("--model".to_string());
-            codex_args.push(model_id);
-        }
-        // extraArgs 追加在 resume 子命令 / positional prompt 之前
-        codex_args.extend(cc_cli_adapters::extra_args_from_options(adapter_options));
-        // resume 前预检：codex 会话库里若已无该 id 的 rollout 文件（被存错/从未落盘/v4 抓错），
-        // 拿它去 `codex resume <id>` 会被 codex 拒绝并秒退 → pane 半残。此时回退为开新会话。
-        // fail-open：仅在"确定不存在"时丢弃 resume；检查本身失败则保留，避免误伤。
-        let effective_resume_id = match resume_id {
-            Some(id)
-                if super::osc_resume_capture::codex_rollout_exists(
-                    id,
-                    Some(wsl.distro.as_str()),
-                ) == Some(false) =>
-            {
-                warn!(
-                    distro = %wsl.distro,
-                    resume_id = %id,
-                    "codex resume target missing in ~/.codex/sessions; launching fresh session"
-                );
-                if let Some(emitter) = self.emitter.read().clone() {
-                    super::osc_resume_capture::emit_resume_downgrade_warning(
-                        &emitter, session_id, id, "wsl",
-                    );
-                }
-                None
-            }
-            other => other,
-        };
-        cc_cli_adapters::push_codex_session_args(
-            &mut codex_args,
-            adapter_options,
-            effective_resume_id,
-        )?;
-        append_codex_resume_args(&mut codex_args, None, initial_prompt);
-
-        let escaped_codex_args = codex_args
+        let escaped_codex_args = launch
+            .args
             .iter()
             .map(|arg| Self::shell_escape(arg))
             .collect::<Vec<_>>()
             .join(" ");
         // $CCPANES_CODEX_MCP_DISABLE 由 prelude 填充为「-c mcp_servers.X.enabled=false ...」，
         // 需未转义地展开（多个 token），且必须在 resume 子命令之前 → 紧跟 codex 之后。
-        push_wsl_native_cli_resolution_prelude(&mut remote_parts, codex_path);
+        push_wsl_native_cli_resolution_prelude(&mut remote_parts, &adapter.info().executable);
         remote_parts.push(format!(
             "exec \"$CCPANES_CLI_BIN\" $CCPANES_CODEX_MCP_DISABLE {}",
             escaped_codex_args
@@ -2977,20 +2549,10 @@ impl TerminalService {
 #[cfg(test)]
 mod tests {
     #[cfg(windows)]
-    use super::build_wsl_managed_adapter_plan;
-    #[cfg(windows)]
     use super::push_wsl_perf_env_exports;
     #[cfg(windows)]
     use super::wsl_host_probe_bash_arg;
     use super::WslHostProbeCache;
-    use super::{
-        append_codex_resume_args, detect_native_cli_missing, native_cli_install_hint,
-        push_codex_ccpanes_mcp_overrides, push_codex_developer_instructions_arg,
-        push_codex_yolo_mode_arg, push_wsl_codex_mcp_isolation_prelude,
-        push_wsl_native_cli_resolution_prelude, render_wsl_launch_script,
-        wsl_grok_mcp_register_command, wsl_host_probe_script, wsl_model_id,
-        WSL_NATIVE_CLI_MISSING_MARKER,
-    };
     #[cfg(windows)]
     use super::{
         build_wsl_managed_pi_cleanup_prelude, build_wsl_managed_pi_cleanup_script,
@@ -3000,11 +2562,18 @@ mod tests {
         WslManagedPiStateCleanup, VERSION_FILE_NAME,
     };
     use super::{
+        detect_native_cli_missing, native_cli_install_hint, push_codex_ccpanes_mcp_overrides,
+        push_wsl_codex_mcp_isolation_prelude, push_wsl_native_cli_resolution_prelude,
+        render_wsl_launch_script, wsl_grok_mcp_register_command, wsl_host_probe_script,
+        wsl_launch_args_input, WSL_NATIVE_CLI_MISSING_MARKER,
+    };
+    use super::{
         parse_systemd_scope_probe, plan_wsl_scope, WslScopeProbeCache, WslSystemdScope,
         WSL_SCOPE_PROBE_NEGATIVE_TTL, WSL_SCOPE_PROBE_POSITIVE_TTL, WSL_SYSTEMD_PROBE_SCRIPT,
     };
     #[cfg(windows)]
     use super::{windows_path_to_wsl, wsl_claude_mcp_config_paths};
+    #[cfg(windows)]
     use crate::models::CliTool;
     use cc_cli_adapters::CliProvider;
     use std::collections::HashMap;
@@ -3074,6 +2643,11 @@ mod tests {
             "npm i -g @anthropic-ai/claude-code"
         );
         assert_eq!(native_cli_install_hint("codex"), "npm i -g @openai/codex");
+        // xAI 官方包；`@vibe-kit/grok-cli` 是同名命令的第三方项目（docs/124）
+        assert_eq!(
+            native_cli_install_hint("grok"),
+            "npm i -g @xai-official/grok"
+        );
         assert!(native_cli_install_hint("kimi").contains("kimi"));
     }
 
@@ -3155,41 +2729,51 @@ mod tests {
         assert!(resolution_end > 0);
     }
 
+    /// 回归锁：WSL 启动参数与本机出自同一个适配器。prompt 不重复、YOLO 不丢。
     #[test]
-    fn wsl_model_id_uses_raw_id_for_standard_clis() {
-        let options = HashMap::from([(
-            "__ccpanesModelId".to_string(),
-            serde_json::json!("claude-sonnet-4-6"),
+    fn wsl_launch_args_pass_prompt_once_and_keep_yolo() {
+        let registry = cc_cli_adapters::CliToolRegistry::with_builtin_adapters();
+        let kimi = CliProvider {
+            provider_type: "kimi".to_string(),
+            api_key: Some("wsl-test-secret".to_string()),
+            ..Default::default()
+        };
+        let model = HashMap::from([(
+            cc_cli_adapters::MODEL_ID_OPTION.to_string(),
+            serde_json::json!("kimi-for-coding"),
         )]);
-
-        assert_eq!(
-            wsl_model_id(CliTool::Claude, None, &options).as_deref(),
-            Some("claude-sonnet-4-6")
-        );
+        let none = HashMap::new();
+        for (id, provider, options, expected) in [
+            ("omp", None, &none, &["--yolo", "go"][..]),
+            ("kimi", Some(&kimi), &model, &["--yolo", "go"]),
+            ("kimi", None, &none, &["--yolo", "go"]),
+            ("gemini", None, &none, &["--approval-mode=yolo", "go"]),
+        ] {
+            // 工作空间与项目同目录：不算多目录
+            let mut input =
+                wsl_launch_args_input("/home/u/app", Some("/home/u/app"), "/home/u/app", options);
+            input.provider = provider;
+            input.yolo_mode = true;
+            input.initial_prompt = Some("go");
+            let launch = cc_cli_adapters::launch_args::build_launch_args(
+                registry.get(id).unwrap().as_ref(),
+                "wsl-test",
+                &input,
+            )
+            .unwrap();
+            assert_eq!(launch.args, expected, "{id}");
+        }
     }
 
     #[test]
-    fn wsl_model_id_qualifies_opencode_once() {
-        let provider = CliProvider {
-            provider_type: "open_ai".to_string(),
-            ..Default::default()
-        };
-        let mut options =
-            HashMap::from([("__ccpanesModelId".to_string(), serde_json::json!("gpt-5.4"))]);
-
-        assert_eq!(
-            wsl_model_id(CliTool::Opencode, Some(&provider), &options).as_deref(),
-            Some("openai/gpt-5.4")
-        );
-
-        options.insert(
-            "__ccpanesModelId".to_string(),
-            serde_json::json!("custom/gpt-5.4"),
-        );
-        assert_eq!(
-            wsl_model_id(CliTool::Opencode, Some(&provider), &options).as_deref(),
-            Some("custom/gpt-5.4")
-        );
+    fn wsl_workspace_launch_adds_the_project_dir() {
+        let registry = cc_cli_adapters::CliToolRegistry::with_builtin_adapters();
+        let none = HashMap::new();
+        for id in ["claude", "kimi"] {
+            let input = wsl_launch_args_input("/srv/ws/app", Some("/srv/ws"), "/srv/ws", &none);
+            let launch = registry.get(id).unwrap().launch_args(&input).unwrap();
+            assert_eq!(launch.args, ["--add-dir", "/srv/ws/app"], "{id}");
+        }
     }
 
     /// 回归锁：WSL runtimeKind + Windows 数据目录时，写文件的路径与传给 CLI 的
@@ -3342,103 +2926,6 @@ mod tests {
         assert_eq!(windows_path_to_wsl(Path::new(r"C:\")).unwrap(), "/mnt/c");
         // 非盘符路径（UNC 主机名等）无法翻译 → None，调用方报错而不是拼出垃圾路径
         assert!(windows_path_to_wsl(Path::new(r"\\wsl.localhost\Ubuntu\home")).is_none());
-    }
-
-    #[cfg(windows)]
-    fn managed_adapter_context(
-        data_dir: PathBuf,
-        provider_type: &str,
-    ) -> cc_cli_adapters::CliAdapterContext {
-        cc_cli_adapters::CliAdapterContext {
-            session_id: format!("wsl-{provider_type}"),
-            project_path: "/home/test/project".to_string(),
-            workspace_path: None,
-            provider: Some(cc_cli_adapters::CliProvider {
-                id: format!("{provider_type}-provider"),
-                name: format!("{provider_type} Provider"),
-                provider_type: provider_type.to_string(),
-                api_key: Some("wsl-test-secret".to_string()),
-                base_url: Some("https://provider.example.test/v1".to_string()),
-                region: None,
-                project_id: None,
-                aws_profile: None,
-                config_dir: None,
-                codex_wire_api: None,
-                is_default: false,
-                disable_telemetry: false,
-            }),
-            executable_override: Some(format!("{provider_type}-test")),
-            adapter_options: HashMap::new(),
-            resume_id: None,
-            issued_session_id: None,
-            skip_mcp: true,
-            skip_ccpanes_mcp: true,
-            yolo_mode: false,
-            append_system_prompt: None,
-            initial_prompt: None,
-            orchestrator_port: None,
-            orchestrator_token: None,
-            launch_id: None,
-            data_dir,
-            shared_mcp_urls: HashMap::new(),
-            shared_mcp_stdio: Default::default(),
-            shared_mcp_remote: Default::default(),
-            hub_covered_mcp_servers: Vec::new(),
-            allowed_mcp_server_ids: Vec::new(),
-            disable_unlisted_mcp_servers: false,
-            skill_mount_paths: Vec::new(),
-            workspace_mcp_servers: Default::default(),
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn wsl_kimi_managed_plan_uses_kimi_model_env_without_config_file() {
-        // Kimi Code 没有 `--config-file`（docs/110 批 3）：托管 Provider 走 `KIMI_MODEL_*`。
-        let dir = unique_temp_dir("kimi-managed-plan");
-        let mut context = managed_adapter_context(dir.clone(), "kimi");
-        context.adapter_options.insert(
-            "__ccpanesModelId".to_string(),
-            serde_json::json!("kimi-for-coding"),
-        );
-
-        let (args, env) = build_wsl_managed_adapter_plan(CliTool::Kimi, &context).unwrap();
-        let args = args.unwrap();
-
-        assert!(!args.iter().any(|arg| arg == "--config-file"));
-        assert_eq!(
-            env.get("KIMI_MODEL_NAME").map(String::as_str),
-            Some("kimi-for-coding")
-        );
-        assert!(!env.contains_key("KIMI_SHARE_DIR"));
-        assert!(!args.iter().any(|arg| arg.contains("wsl-test-secret")));
-        remove_dir(&dir);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn wsl_opencode_managed_plan_writes_selected_provider_config() {
-        let dir = unique_temp_dir("opencode-managed-plan");
-        let context = managed_adapter_context(dir.clone(), "opencode");
-
-        let (args, env) = build_wsl_managed_adapter_plan(CliTool::Opencode, &context).unwrap();
-
-        assert!(args.is_none());
-        assert!(env
-            .get("OPENCODE_CONFIG")
-            .is_some_and(|path| path.starts_with("/mnt/")));
-        let content = fs::read_to_string(
-            dir.join("cli-adapters/opencode")
-                .join(&context.session_id)
-                .join("opencode.json"),
-        )
-        .unwrap();
-        let config: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(
-            config["provider"]["opencode"]["options"]["baseURL"],
-            "https://provider.example.test/v1"
-        );
-        remove_dir(&dir);
     }
 
     /// WSL 启动必须解析到**原生 Linux** CLI：PATH interop 会把 Windows 的 npm shim
@@ -3905,78 +3392,6 @@ mod tests {
         );
         // 命令参数只含 base64 安全字符 + 管道/空格，无引号 → 不受 wsl.exe 引号解析影响。
         assert!(!arg.contains('\'') && !arg.contains('"'));
-    }
-
-    #[test]
-    fn append_codex_resume_args_keeps_prompt_after_resume_id() {
-        let mut args = vec!["-C".to_string(), "/workspace/project".to_string()];
-
-        append_codex_resume_args(
-            &mut args,
-            Some("session-123"),
-            Some("continue fixing tests"),
-        );
-
-        assert_eq!(
-            args,
-            vec![
-                "-C",
-                "/workspace/project",
-                "resume",
-                "session-123",
-                "continue fixing tests",
-            ]
-        );
-    }
-
-    #[test]
-    fn append_codex_resume_args_keeps_prompt_without_resume_id() {
-        let mut args = vec![];
-
-        append_codex_resume_args(&mut args, None, Some("open the task"));
-
-        assert_eq!(args, vec!["open the task"]);
-    }
-
-    #[test]
-    fn codex_developer_instructions_arg_precedes_resume_and_prompt() {
-        let mut args = vec!["-C".to_string(), "/workspace/project".to_string()];
-
-        push_codex_developer_instructions_arg(&mut args, Some("profile skill"));
-        append_codex_resume_args(&mut args, Some("session-123"), Some("continue"));
-
-        assert_eq!(
-            args,
-            vec![
-                "-C",
-                "/workspace/project",
-                "-c",
-                "developer_instructions=\"profile skill\"",
-                "resume",
-                "session-123",
-                "continue",
-            ]
-        );
-    }
-
-    #[test]
-    fn codex_yolo_arg_precedes_resume_and_prompt() {
-        let mut args = vec!["-C".to_string(), "/workspace/project".to_string()];
-
-        push_codex_yolo_mode_arg(&mut args);
-        append_codex_resume_args(&mut args, Some("session-123"), Some("continue"));
-
-        assert_eq!(
-            args,
-            vec![
-                "-C",
-                "/workspace/project",
-                "--dangerously-bypass-approvals-and-sandbox",
-                "resume",
-                "session-123",
-                "continue",
-            ]
-        );
     }
 
     #[test]

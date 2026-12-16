@@ -28,78 +28,22 @@ pub enum TrustWriteOutcome {
     LockBusy,
 }
 
-/// 只处理本地 Claude 会话；任何失败都不影响启动，最坏情况是 CLI 照常弹一次确认。
-pub fn trust_registered_claude_directories(
-    settings: &crate::services::SettingsService,
-    workspaces: &crate::services::WorkspaceService,
-    providers: &crate::services::ProviderService,
-    request: &crate::models::CreateSessionRequest,
+/// 把落在 `registered` 之内的启动目录写进所有已存在的配置。任何失败都不影响启动。
+pub fn trust_registered(
+    home: &Path,
+    launch_dirs: &[PathBuf],
+    registered: &[PathBuf],
+    config_dirs: &[PathBuf],
 ) {
-    let is_claude =
-        request.launch_claude || matches!(request.cli_tool, crate::models::CliTool::Claude);
-    if !is_claude || request.ssh.is_some() || request.wsl.is_some() {
-        return;
-    }
-    let settings = settings.get_settings();
-    if !settings.terminal.auto_trust_registered_projects {
-        return;
-    }
-    let Some(home) = dirs::home_dir() else {
-        return;
-    };
-    let workspaces = match workspaces.list_workspaces() {
-        Ok(workspaces) => workspaces,
-        Err(error) => {
-            tracing::warn!(error = %error, "Skipping Claude auto-trust: cannot list workspaces");
-            return;
-        }
-    };
-    let registered: Vec<PathBuf> = workspaces
+    let keys: Vec<String> = launch_dirs
         .iter()
-        .flat_map(|workspace| {
-            let projects = workspace
-                .projects
-                .iter()
-                .map(|project| PathBuf::from(&project.path));
-            projects.chain(workspace.path.iter().map(PathBuf::from))
-        })
+        .filter(|path| is_registered(path, registered))
+        .flat_map(|path| trust_keys_for(path))
         .collect();
-
-    let keys: Vec<String> = [
-        request.launch_cwd.as_deref(),
-        request.workspace_path.as_deref(),
-        Some(request.project_path.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(Path::new)
-    .filter(|path| is_registered(path, &registered))
-    .flat_map(trust_keys_for)
-    .collect();
     if keys.is_empty() {
         return;
     }
-
-    let mut config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .into_iter()
-        .collect();
-    let provider = request
-        .provider_id
-        .as_deref()
-        .and_then(|id| providers.get_provider(id))
-        .or_else(|| providers.get_default_provider_for_cli("claude"));
-    // 这条供应商下所有 Claude 登录账号的目录（各自有一份 .claude.json）。
-    config_dirs.extend(provider.into_iter().flat_map(|provider| {
-        provider
-            .accounts
-            .iter()
-            .filter(|account| account.cli_tool.as_deref() == Some("claude"))
-            .filter_map(|account| account.login_dir().map(PathBuf::from))
-            .collect::<Vec<_>>()
-    }));
-
-    for file in existing_config_files(&home, &config_dirs) {
+    for file in existing_config_files(home, config_dirs) {
         match ensure_trusted(&file, &keys) {
             Ok(TrustWriteOutcome::Written) => {
                 tracing::info!(config = %file.display(), "Recorded Claude directory trust");
@@ -470,6 +414,42 @@ mod tests {
                 account.join(CONFIG_FILE_NAME),
             ]
         );
+    }
+
+    #[test]
+    fn only_registered_launch_directories_are_trusted_in_every_config() {
+        let dir = temp_dir();
+        let home = dir.path().join("home");
+        let account = dir.path().join("account");
+        let project = dir.path().join("project");
+        let stranger = dir.path().join("stranger");
+        for path in [&home, &account, &project, &stranger] {
+            fs::create_dir_all(path).unwrap();
+        }
+        write_config(&home.join(CONFIG_FILE_NAME), json!({}));
+        write_config(&account.join(CONFIG_FILE_NAME), json!({}));
+        let registered = [project.clone()];
+        let accounts = [account.clone()];
+
+        trust_registered(
+            &home,
+            std::slice::from_ref(&stranger),
+            &registered,
+            &accounts,
+        );
+        assert_eq!(read_json(&home.join(CONFIG_FILE_NAME)), json!({}));
+
+        trust_registered(
+            &home,
+            &[project.clone(), stranger.clone()],
+            &registered,
+            &accounts,
+        );
+        for config in [&home, &account] {
+            let projects = read_json(&config.join(CONFIG_FILE_NAME))["projects"].clone();
+            assert_eq!(projects[key(&project)]["hasTrustDialogAccepted"], true);
+            assert!(projects.get(key(&stranger)).is_none());
+        }
     }
 
     #[test]

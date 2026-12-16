@@ -1,10 +1,11 @@
 //! Engine registry and local launch resolution shared by both ACP hosts.
 use crate::services::AcpLaunchSpec;
 use crate::utils::{orchestrator_manifest, AppError, AppPaths, AppResult};
-use cc_cli_adapters::{resolve_executable, rewrite_windows_npm_shim};
+use cc_cli_adapters::{descriptor, resolve_executable, rewrite_windows_npm_shim};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// 没有适配器的内置引擎。有适配器的 CLI 在自己的 descriptor 里声明 ACP 命令（docs/124）。
 struct AcpEngineSpec {
     id: &'static str,
     label: &'static str,
@@ -13,8 +14,8 @@ struct AcpEngineSpec {
     args: &'static [&'static str],
     /// What the user must install for this engine to become available.
     requirement: &'static str,
-    /// Extra environment variables the adapter needs (e.g. Muse's ACP opt-in).
-    env: &'static [(&'static str, &'static str)],
+    /// ACP 官方注册表里的 id。
+    registry_id: Option<&'static str>,
 }
 
 /// 用户自定义引擎（`<data>/agent-chats/engines.json`）：接任何 ACP agent 的
@@ -72,20 +73,9 @@ fn load_custom_engines(app_paths: &AppPaths) -> Vec<CustomAcpEngine> {
 }
 
 pub fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
-    let mut engines: Vec<ResolvedEngine> = ACP_ENGINES
+    let mut engines: Vec<ResolvedEngine> = ENGINE_ORDER
         .iter()
-        .map(|engine| ResolvedEngine {
-            id: engine.id.to_string(),
-            label: engine.label.to_string(),
-            executable: engine.executable.to_string(),
-            args: engine.args.iter().map(|arg| arg.to_string()).collect(),
-            requirement: engine.requirement.to_string(),
-            env: engine
-                .env
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        })
+        .filter_map(|id| built_in_engine(id))
         .collect();
     for custom in load_custom_engines(app_paths) {
         if engines.iter().any(|engine| engine.id == custom.id) {
@@ -108,50 +98,40 @@ pub fn resolved_engines(app_paths: &AppPaths) -> Vec<ResolvedEngine> {
 // 引擎清单原则：只收 CC-Panes 用户环境里真实出现过的 CLI（适配器体系同款），
 // 不搞启动表数量竞赛（docs/55 H6）。原生 ACP 的解析本地二进制即可用；
 // 桥接型（npx 包）pin 版本防远端发布改协议。
-pub(crate) const CLAUDE_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.70.0";
+pub(crate) use cc_cli_adapters::CLAUDE_ACP_PACKAGE;
 
-const ACP_ENGINES: &[AcpEngineSpec] = &[
+/// 内置引擎的展示顺序。
+const ENGINE_ORDER: &[&str] = &[
+    "codex-app-server",
+    "claude",
+    "codex",
+    "grok",
+    "gemini",
+    "qwen",
+    "opencode",
+    "copilot",
+    "cursor",
+    "kimi",
+    "pi",
+    "jcode",
+    "kiro",
+    "fx",
+    "muse",
+    "antigravity",
+    "dsh",
+    "openclaw",
+];
+
+const EXTRA_ENGINES: &[AcpEngineSpec] = &[
     AcpEngineSpec {
-        // 引擎列表里唯一的「Codex」：原生 App Server 优先，起不来自动改走下面的
+        // 引擎列表里唯一的「Codex」：原生 App Server 优先，起不来自动改走
         // `codex`（ACP 桥）。id 兼容决策见 acp_chat_commands/launch.rs 文件头。
         id: "codex-app-server",
         label: "Codex",
         executable: "codex",
         args: &["app-server", "--listen", "stdio://"],
         requirement: "Logged-in Codex CLI",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "claude",
-        label: "Claude Code",
-        executable: "npx",
-        args: &["-y", CLAUDE_ACP_PACKAGE],
-        requirement: "npm (npx) + logged-in Claude Code",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "codex",
-        label: "Codex (ACP)",
-        executable: "npx",
-        args: &["-y", "@agentclientprotocol/codex-acp@2.2.2"],
-        requirement: "npm (npx) + logged-in Codex CLI",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "grok",
-        label: "Grok Build",
-        executable: "grok",
-        args: &["agent", "stdio"],
-        requirement: "xAI Grok CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "gemini",
-        label: "Gemini CLI",
-        executable: "gemini",
-        args: &["--acp"],
-        requirement: "Google Gemini CLI (native ACP)",
-        env: &[],
+        registry_id: None,
     },
     AcpEngineSpec {
         id: "qwen",
@@ -159,15 +139,7 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         executable: "qwen",
         args: &["--acp"],
         requirement: "Qwen Code CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "opencode",
-        label: "OpenCode",
-        executable: "opencode",
-        args: &["acp"],
-        requirement: "OpenCode CLI (native ACP)",
-        env: &[],
+        registry_id: Some("qwen-code"),
     },
     AcpEngineSpec {
         id: "copilot",
@@ -175,75 +147,7 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         executable: "copilot",
         args: &["--acp", "--stdio"],
         requirement: "GitHub Copilot CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "cursor",
-        label: "Cursor Agent",
-        executable: "cursor-agent",
-        args: &["acp"],
-        requirement: "Cursor CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "kimi",
-        label: "Kimi CLI",
-        executable: "kimi",
-        args: &["acp"],
-        requirement: "Kimi CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "pi",
-        label: "Pi",
-        executable: "npx",
-        args: &["-y", "pi-acp@0.0.33"],
-        requirement: "npm (npx) + configured Pi",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "jcode",
-        label: "Jcode",
-        executable: "jcode",
-        args: &["acp"],
-        requirement: "Jcode CLI (native ACP)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "kiro",
-        label: "Kiro",
-        executable: "kiro-cli",
-        // V3 引擎才说 ACP；`--auth-method=cli` 让访问令牌留在 Kiro 自己手里（同 T3 Code）。
-        args: &["acp", "--agent-engine=v3", "--auth-method=cli"],
-        requirement: "Kiro CLI (curl -fsSL https://cli.kiro.dev/install | bash; kiro-cli login)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "fx",
-        label: "fx",
-        executable: "fx",
-        args: &["acp"],
-        requirement: "fx >= 0.0.13 (curl -fsSL https://fx.sh/setup.sh | bash; fx login)",
-        env: &[],
-    },
-    AcpEngineSpec {
-        id: "muse",
-        label: "Muse Code",
-        executable: "muse",
-        args: &["acp"],
-        requirement: "Meta Muse Code CLI (muse login)",
-        // Muse 的 ACP 仍是实验开关（ACP 官方注册表条目同样注入它）。
-        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
-    },
-    // `agy acp`：官方文档 antigravity.google/docs/cli/acp 的原生 ACP 服务端
-    // （stdin/stdout JSON-RPC，复用交互 agy 的登录态，未登录时 `agy acp --login`）。
-    AcpEngineSpec {
-        id: "antigravity",
-        label: "Antigravity",
-        executable: "agy",
-        args: &["acp"],
-        requirement: "Antigravity CLI (native ACP, signed in)",
-        env: &[],
+        registry_id: Some("github-copilot-cli"),
     },
     // DeepSeek Harness：`acp` 是随包 profile（ACP stdio）。真正的启动描述
     // （合格的 Node、隔离的 $DSH_HOME、Provider / skills 注入）由 `dsh::prepare` 补齐。
@@ -254,7 +158,7 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         args: &["--profile", "acp"],
         requirement:
             "DeepSeek Harness (npm i -g @deepseek-ai/dsh; Node per its engines.node, >= 24.9)",
-        env: &[],
+        registry_id: None,
     },
     AcpEngineSpec {
         id: "openclaw",
@@ -262,9 +166,51 @@ const ACP_ENGINES: &[AcpEngineSpec] = &[
         executable: "openclaw",
         args: &["acp"],
         requirement: "OpenClaw CLI (native ACP)",
-        env: &[],
+        registry_id: None,
     },
 ];
+
+fn built_in_engine(id: &str) -> Option<ResolvedEngine> {
+    let owned = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect();
+    if let Some(engine) = EXTRA_ENGINES.iter().find(|engine| engine.id == id) {
+        return Some(ResolvedEngine {
+            id: engine.id.to_string(),
+            label: engine.label.to_string(),
+            executable: engine.executable.to_string(),
+            args: owned(engine.args),
+            requirement: engine.requirement.to_string(),
+            env: Vec::new(),
+        });
+    }
+    let cli = cc_cli_adapters::descriptor_for(id)?;
+    let acp = cli.acp.as_ref()?;
+    let (executable, args) = cli.acp_command()?;
+    Some(ResolvedEngine {
+        id: cli.id.to_string(),
+        label: acp.label.to_string(),
+        executable: executable.to_string(),
+        args: owned(&args),
+        requirement: acp.requirement.to_string(),
+        env: acp
+            .env
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+    })
+}
+
+/// ACP 官方注册表 id → 已内置的引擎 id。
+pub fn built_in_engine_for_registry_id(registry_id: &str) -> Option<&'static str> {
+    descriptor::ALL
+        .iter()
+        .filter_map(|cli| Some((cli.acp.as_ref()?.registry_id?, cli.id)))
+        .chain(
+            EXTRA_ENGINES
+                .iter()
+                .filter_map(|engine| Some((engine.registry_id?, engine.id))),
+        )
+        .find_map(|(registry, engine)| (registry == registry_id).then_some(engine))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,9 +224,9 @@ pub struct AcpEngineInfo {
     pub launch_profile_cli: Option<String>,
 }
 
-/// 内置引擎 id（ACP 注册表测试用它校验「内置别名」都指向真实引擎）。
+/// 内置引擎 id，按展示顺序。
 pub fn built_in_engine_ids() -> impl Iterator<Item = &'static str> {
-    ACP_ENGINES.iter().map(|engine| engine.id)
+    ENGINE_ORDER.iter().copied()
 }
 
 pub fn engine_spec(app_paths: &AppPaths, engine_id: &str) -> AppResult<ResolvedEngine> {
@@ -378,5 +324,50 @@ mod ccpanes_mcp_server_tests {
         );
         let anonymous = ccpanes_mcp_server(4000, "tok", "  ");
         assert_eq!(anonymous["url"], "http://127.0.0.1:4000/mcp?token=tok");
+    }
+}
+
+#[cfg(test)]
+mod engine_table_tests {
+    use super::*;
+
+    /// 新增引擎（适配器声明了 ACP，或加进 EXTRA_ENGINES）必须排进展示顺序，否则列表里看不到。
+    #[test]
+    fn every_engine_is_listed_exactly_once() {
+        let mut declared: Vec<&str> = descriptor::ALL
+            .iter()
+            .filter(|cli| cli.acp.is_some())
+            .map(|cli| cli.id)
+            .chain(EXTRA_ENGINES.iter().map(|engine| engine.id))
+            .collect();
+        let mut listed = ENGINE_ORDER.to_vec();
+        declared.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(declared, listed);
+    }
+
+    #[test]
+    fn registry_ids_map_to_built_in_engines() {
+        for (registry_id, engine) in [
+            ("claude-acp", "claude"),
+            ("codex-acp", "codex"),
+            ("gemini", "gemini"),
+            ("qwen-code", "qwen"),
+            ("opencode", "opencode"),
+            ("github-copilot-cli", "copilot"),
+            ("cursor", "cursor"),
+            ("kimi", "kimi"),
+            ("pi-acp", "pi"),
+            ("grok-build", "grok"),
+            ("kiro", "kiro"),
+            ("muse-code", "muse"),
+            ("antigravity-acp", "antigravity"),
+        ] {
+            assert_eq!(built_in_engine_for_registry_id(registry_id), Some(engine));
+        }
+        // 引擎 id 不等于注册表 id；没登记的不算内置
+        for other in ["claude", "jcode", "fx", "dsh", "goose"] {
+            assert_eq!(built_in_engine_for_registry_id(other), None, "{other}");
+        }
     }
 }

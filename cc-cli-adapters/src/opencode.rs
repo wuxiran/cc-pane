@@ -1,6 +1,13 @@
 //! OpenCode CLI 适配器
 
 use crate::atomic_file::{write_atomic, write_atomic_if_absent};
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, push_flag, LaunchArgs, LaunchArgsInput, LaunchOption, LaunchRuntime,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
     ProjectHookDefinition, ProjectHookStatus,
@@ -27,6 +34,51 @@ const CCPANES_THEME_NAME: &str = "ccpanes";
 const OPENCODE_PLUGIN_HOOK: &str = "ccpanes-plugin";
 const CONFIG_WRITE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "opencode",
+    display_name: "OpenCode",
+    product_name: "OpenCode",
+    short_name: "OpenCode",
+    executable: "opencode",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://opencode.ai/docs/"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://opencode.ai/install | bash", UNIX, Some("curl")),
+            InstallMethod::new("Homebrew", "brew install anomalyco/tap/opencode", UNIX, Some("brew")),
+            InstallMethod::new("Scoop", "scoop install opencode", WINDOWS, Some("scoop")),
+            InstallMethod::new("npm", "npm install -g opencode-ai", ANY_OS, Some("npm")),
+        ],
+        npm_package: Some("opencode-ai"),
+        pypi_package: None,
+        self_update: Some("opencode upgrade"),
+        wsl: Some(WslInstall::Npm),
+        missing_hint: Some("Install OpenCode with: npm install -g opencode-ai --registry=https://registry.npmjs.org"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "OPENCODE_CONFIG",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "OpenCode",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "OpenCode CLI (native ACP)",
+        env: &[],
+        registry_id: Some("opencode"),
+    }),
+};
+
 pub struct OpenCodeAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -35,16 +87,7 @@ pub struct OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "opencode".into(),
-                display_name: "OpenCode".into(),
-                executable: "opencode".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -71,13 +114,16 @@ impl OpenCodeAdapter {
         }
     }
 
-    fn qualified_model_id(ctx: &CliAdapterContext) -> Option<String> {
-        let model_id = ctx.model_id()?;
+    fn qualified_model_id(
+        provider: Option<&crate::CliProvider>,
+        model_id: Option<&str>,
+    ) -> Option<String> {
+        let model_id = model_id?;
         if model_id.contains('/') {
             return Some(model_id.to_string());
         }
 
-        let provider_key = match ctx.provider.as_ref()?.provider_type.as_str() {
+        let provider_key = match provider?.provider_type.as_str() {
             "open_ai" => "openai",
             "anthropic" => "anthropic",
             "opencode" => "opencode",
@@ -270,19 +316,6 @@ impl OpenCodeAdapter {
             serde_json::to_vec_pretty(&serde_json::Value::Object(config))?,
         )?;
         Ok(Some(config_path.to_string_lossy().into_owned()))
-    }
-
-    /// Write the per-session Provider override used by WSL launches. The caller
-    /// supplies a Provider-only context so Windows user config is never merged
-    /// into the Linux CLI's configuration.
-    pub fn write_managed_provider_config(&self, ctx: &CliAdapterContext) -> Result<String> {
-        if ctx.provider.is_none() {
-            return Err(anyhow!(
-                "Managed OpenCode configuration requires a selected Provider"
-            ));
-        }
-        self.write_session_config(ctx, None)?
-            .ok_or_else(|| anyhow!("Selected OpenCode Provider produced no session configuration"))
     }
 
     /// WSL 会话的每会话配置（docs/110 批 4）：MCP、`instructions`（提示词回退）与 Provider 都写进
@@ -722,23 +755,8 @@ impl OpenCodeAdapter {
         )?;
         // Wallpaper transparency is handled by the terminal renderer; keep
         // OpenCode's native full TUI and alternate-screen behavior.
-        let mut args = Vec::new();
-
-        if let Some(model_id) = Self::qualified_model_id(ctx) {
-            args.push("--model".to_string());
-            args.push(model_id);
-        }
-
-        if let Some(resume_id) = ctx.resume_id.as_ref() {
-            args.push("--session".to_string());
-            args.push(resume_id.clone());
-        }
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push("--prompt".to_string());
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("opencode", args)?;
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, args)?;
         info!(
             session_id = %ctx.session_id,
             command = %command,
@@ -794,13 +812,62 @@ impl Default for OpenCodeAdapter {
     }
 }
 
+/// `mcp.<name>`（1.x）与 `mcp.servers.<name>`（2.0，opencode.ai/docs/mcp-servers）两种形态都收。
+/// 条目必须带 `type`：没有的是只写 `enabled` / `disabled` 的局部覆盖，不是一个 server。
+fn parse_opencode_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    let root = crate::discovery::parse_json(content)?;
+    let is_server = |entry: &serde_json::Value| {
+        matches!(
+            entry.get("type").and_then(|kind| kind.as_str()),
+            Some("local" | "remote")
+        )
+    };
+    let Some(mcp) = root.get("mcp").and_then(|value| value.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let nested = mcp
+        .get("servers")
+        .filter(|entry| !is_server(entry))
+        .and_then(|value| value.as_object());
+    Ok(mcp
+        .iter()
+        .chain(nested.into_iter().flatten())
+        .filter(|(_, entry)| is_server(entry))
+        .map(|(name, entry)| {
+            crate::discovery::parse_entry(name, entry, &crate::discovery::CLAUDE_SHAPE)
+        })
+        .collect())
+}
+
 impl CliToolAdapter for OpenCodeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$XDG_CONFIG_HOME/opencode/skills`（默认 `~/.config/opencode/skills`；1.17.11
+    /// `opencode debug skill` 实测）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::xdg_config_dir("opencode").map(|dir| dir.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".claude/skills", ".opencode/skills"]
+    }
+
+    /// 与 MCP 隔离用的是同一份用户级文件清单（[`crate::opencode_isolation`]）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        Some(crate::discovery::UserMcpConfig::new(
+            crate::opencode_isolation::user_config_files(),
+            parse_opencode_user_mcp,
+        ))
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
@@ -920,6 +987,41 @@ impl CliToolAdapter for OpenCodeAdapter {
         }
         std::fs::remove_file(&plugin_path)?;
         Ok(vec![plugin_path])
+    }
+
+    /// YOLO、系统提示词与供应商都写在每会话 `OPENCODE_CONFIG` 里（本机与 WSL 由调用方写好）；
+    /// SSH 送不过去这份文件，只能报「已丢弃」。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = Vec::new();
+        if let Some(model_id) = Self::qualified_model_id(input.provider, input.model_id()) {
+            push_flag(&mut args, "--model", model_id);
+        }
+        if let Some(resume_id) = input.resume_id {
+            push_flag(&mut args, "--session", resume_id);
+        }
+        // 位置参数是 [project]（启动目录），prompt 必须走 --prompt，否则启动即报
+        // "Failed to change directory to <prompt>" 退出。
+        if let Some(prompt) = input.initial_prompt {
+            push_flag(&mut args, "--prompt", prompt);
+        }
+        let mut unsupported = vec![
+            LaunchOption::Effort,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+            LaunchOption::ExtraArgs,
+        ];
+        if input.runtime == LaunchRuntime::Ssh {
+            unsupported.extend([
+                LaunchOption::Yolo,
+                LaunchOption::SystemPrompt,
+                LaunchOption::ProviderSelection,
+            ]);
+        }
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&unsupported),
+        })
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {

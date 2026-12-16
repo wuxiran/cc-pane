@@ -22,6 +22,7 @@ use crate::utils::error::AppError;
 use crate::utils::{AppResult, LaunchRuntime};
 use anyhow::{Context, Result};
 use cc_cli_adapters::CliToolRegistry;
+use cc_cli_adapters::NativeSkillSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1226,7 +1227,7 @@ impl LaunchProfileService {
                 skills.push(ResolvedSkill {
                     id: skill.id,
                     name: skill.name,
-                    source: skill.source.resolved_source().to_string(),
+                    source: skill.source.resolved_source(),
                     enabled: true,
                     project_id: None,
                     project_path: None,
@@ -1305,12 +1306,12 @@ impl LaunchProfileService {
     }
 
     fn external_source_enabled(profile: &LaunchProfile, source: &ExternalSkillSource) -> bool {
-        match source {
-            ExternalSkillSource::Claude => profile.skill_policy.include_external_claude_skills,
-            ExternalSkillSource::Codex => profile.skill_policy.include_external_codex_skills,
-            ExternalSkillSource::Plugin { .. } => {
-                profile.skill_policy.include_external_plugin_skills
-            }
+        // 没有开关的来源只在资源库里列出，启动档不管它们
+        match NativeSkillSource::from_source_id(source.kind()) {
+            Some(NativeSkillSource::Claude) => profile.skill_policy.include_external_claude_skills,
+            Some(NativeSkillSource::Codex) => profile.skill_policy.include_external_codex_skills,
+            Some(NativeSkillSource::Plugin) => profile.skill_policy.include_external_plugin_skills,
+            None => false,
         }
     }
 
@@ -2690,8 +2691,14 @@ mod tests {
             "rust-patterns",
             "---\nname: Rust Patterns\n---\nUse Rust.",
         );
+        // 没有启动档开关的来源（pi）只在资源库里列出，不进启动档的解析结果
+        let pi_root = temp.path().join("pi").join("skills");
+        write_external_skill(&pi_root, "pi-only", "# Pi only");
         let service = test_service_with_external_roots(
-            vec![("claude".to_string(), claude_root)],
+            vec![
+                ("claude".to_string(), claude_root),
+                ("pi".to_string(), pi_root),
+            ],
             Some(temp.path().join("plugins")),
         );
         let profile = service
@@ -2738,7 +2745,7 @@ mod tests {
         assert!(!resolution
             .skills
             .iter()
-            .any(|skill| skill.id == "claude:rust-patterns"));
+            .any(|skill| skill.source.starts_with("external_")));
     }
 
     #[test]

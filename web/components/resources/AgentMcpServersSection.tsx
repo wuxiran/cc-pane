@@ -1,6 +1,7 @@
 // 「Agent 中已有」：Agent 自己配置里还没进资源库的 MCP。只读，导入后归资源库管，原文件不动。
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { TOOL_LABELS } from "@/components/providers/launchProfileHelpers";
 import { Button } from "@/components/ui/button";
 import { toastErr, toastOk } from "@/lib/feedback";
 import { sharedMcpService } from "@/services";
@@ -10,7 +11,7 @@ import { translateError } from "@/utils";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { commandLine } from "@/components/settings/mcpCommandLine";
 
-const AGENT_LABEL: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+const AGENT_LABEL: Record<string, string> = { ...TOOL_LABELS, claude: "Claude Code" };
 
 export default function AgentMcpServersSection({ active }: { active: boolean }) {
   const { t } = useTranslation("settings");

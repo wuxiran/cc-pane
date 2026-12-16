@@ -26,17 +26,81 @@
 //!   jcode 会话落盘在 `~/.jcode/sessions/`（含 sessions-index.json），
 //!   cc-pane 尚无对应 session index parser，没有 resume id 来源。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
-    effort_from_options, extra_args_from_options, push_model_arg, CliAdapterContext,
-    CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
+    effort_from_options, extra_args_from_options, CliAdapterContext, CliCommandResult,
+    CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// effort 档位透传的 env（anthropic 通道与 openai 通道各一个，jcode 按
 /// 当前 provider 家族取用；同时注入两个避免 managed provider 切换时漏配）。
 const JCODE_ANTHROPIC_EFFORT_ENV: &str = "JCODE_ANTHROPIC_REASONING_EFFORT";
 const JCODE_OPENAI_EFFORT_ENV: &str = "JCODE_OPENAI_REASONING_EFFORT";
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "jcode",
+    display_name: "Jcode",
+    product_name: "JCode",
+    short_name: "Jcode",
+    executable: "jcode",
+    // TUI 无审批层
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://jcode.sh"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://jcode.sh/install | bash", UNIX, Some("curl")),
+            InstallMethod::new(SCRIPT, "irm https://jcode.sh/install.ps1 | iex", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Jcode with: curl -fsSL https://jcode.sh/install | bash (macOS/Linux) or irm https://jcode.sh/install.ps1 | iex (Windows)"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // jcode 原生读取 ANTHROPIC_*（anthropic-api 通道）与 OPENAI_API_KEY，
+        // 且有自己的 JCODE_* 覆盖变量。managed 启动前清掉继承值，防止用户
+        // shell 里的凭证/端点覆盖本次托管 Provider；`-p`/`--model` flag 虽然
+        // 优先于 JCODE_PROVIDER/JCODE_MODEL，仍一并清除保持启动确定性。
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_OAUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY",
+            "JCODE_API_KEY",
+            "JCODE_API_BASE",
+            "JCODE_ANTHROPIC_API_BASE",
+            "JCODE_ANTHROPIC_AUTH",
+            "JCODE_PROVIDER",
+            "JCODE_MODEL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Anthropic,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Jcode",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Jcode CLI (native ACP)",
+        env: &[],
+        registry_id: None,
+    }),
+};
 
 pub struct JcodeAdapter {
     info: CliToolInfo,
@@ -46,16 +110,7 @@ pub struct JcodeAdapter {
 impl JcodeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "jcode".into(),
-                display_name: "Jcode".into(),
-                executable: "jcode".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 // flag 已接线但没有 resume id 来源（会话索引未接入，见模块头）
@@ -102,13 +157,48 @@ impl Default for JcodeAdapter {
     }
 }
 
+/// 顶层键 `servers`，`mcpServers` 是它的别名（crates/jcode-base/src/mcp/protocol.rs）。
+fn parse_jcode_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &["mcpServers", "servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for JcodeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$JCODE_HOME/skills`（默认 `~/.jcode/skills`；jcode crates/jcode-storage `jcode_dir`）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_or_home("JCODE_HOME", ".jcode").map(|home| home.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".claude/skills", ".jcode/skills"]
+    }
+
+    /// `$JCODE_HOME/mcp.json`（1jehuang/jcode docs/MCP_REMOTE.md；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            crate::discovery::env_or_home("JCODE_HOME", ".jcode").map(|home| home.join("mcp.json")),
+            parse_jcode_user_mcp,
+        )
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
@@ -152,6 +242,44 @@ impl CliToolAdapter for JcodeAdapter {
         dirs::home_dir().map(|home| home.join(".jcode").join("skills"))
     }
 
+    /// initial_prompt / append_system_prompt / yolo 不消费：jcode TUI 没有对应的启动面
+    /// （见模块头），上报为已丢弃好过启动即崩。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = vec!["--no-update".to_string()];
+        let mut unsupported = vec![
+            LaunchOption::Prompt,
+            LaunchOption::SystemPrompt,
+            LaunchOption::Yolo,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+        ];
+        if Self::pins_anthropic_api(input.provider) {
+            if input.runtime == LaunchRuntime::Ssh {
+                // SSH 启动面未开放（injection_profile），只裸启动
+                unsupported.push(LaunchOption::ProviderSelection);
+            } else {
+                push_flag(&mut args, "--provider", "anthropic-api");
+            }
+        }
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            push_flag(&mut args, "--resume", resume_id);
+        }
+        push_model(&mut args, input);
+        args.extend(extra_args_from_options(input.adapter_options));
+
+        // effort → jcode 推理档位 env（六档取值与 jcode 档位一一同名）
+        let mut env = BTreeMap::new();
+        if let Some(effort) = effort_from_options(input.adapter_options) {
+            env.insert(JCODE_ANTHROPIC_EFFORT_ENV.to_string(), effort.clone());
+            env.insert(JCODE_OPENAI_EFFORT_ENV.to_string(), effort);
+        }
+        Ok(LaunchArgs {
+            args,
+            env,
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // MCP 注入（docs/104 → docs/110 批 2）：jcode 启动后实时读取 <项目>/.jcode/mcp.json。
         // ccpanes 内置走 ctl mcp-proxy 的 stdio 包装（任何版本都认 stdio），参数里不带 launchId /
@@ -171,38 +299,11 @@ impl CliToolAdapter for JcodeAdapter {
         let mcp =
             crate::project_mcp::sync_for_launch(ctx, &crate::project_mcp_dialects::JCODE, &ccpanes);
 
-        let mut args = vec!["--no-update".to_string()];
-
-        if Self::pins_anthropic_api(ctx.provider.as_ref()) {
-            args.push("--provider".to_string());
-            args.push("anthropic-api".to_string());
-        }
-
-        if let Some(resume_id) = ctx
-            .resume_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            args.push("--resume".to_string());
-            args.push(resume_id.to_string());
-        }
-
-        push_model_arg(&mut args, ctx);
-
-        // effort → jcode 推理档位 env（六档取值与 jcode 档位一一同名）
+        let launch = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?;
         let mut env_inject = mcp.env;
-        if let Some(effort) = effort_from_options(&ctx.adapter_options) {
-            env_inject.insert(JCODE_ANTHROPIC_EFFORT_ENV.to_string(), effort.clone());
-            env_inject.insert(JCODE_OPENAI_EFFORT_ENV.to_string(), effort);
-        }
+        env_inject.extend(launch.env);
 
-        args.extend(extra_args_from_options(&ctx.adapter_options));
-
-        // initial_prompt / append_system_prompt / yolo_mode 有意不消费：
-        // jcode TUI 没有对应的启动面（见模块头），静默丢弃好过启动即崩。
-
-        let (command, args) = ctx.resolve_launch("jcode", args)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
 
         info!(
             session_id = %ctx.session_id,

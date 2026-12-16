@@ -34,7 +34,7 @@
 
 ## 映射与设计决策
 
-### A. 启动参数（`freehand_launch_args`，本机 adapter 与 WSL 共用）
+### A. 启动参数（适配器的 `launch_args`，本机 / WSL / SSH 共用，见 docs/124）
 
 顺序：`--resume <id>` **或** provider 三项 → `--model` → `--effort` → extraArgs → 位置参数首条消息。
 
@@ -100,10 +100,10 @@ freehand [--resume <id> | --provider … [--api-base …] [--api-key-env CODEX_A
 ### F. 平台 / 运行时
 
 - 本机：macOS / Linux。原生 Windows 本机启动在适配器里直接报错（提示改用 WSL），
-  WSL 运行时不经适配器，走 `wsl_codex.rs` 的 Freehand 分支（同一个 `freehand_launch_args`，
+  WSL 运行时不经 `build_command`，由 `wsl_codex.rs` 调同一个 `launch_args`（
   provider env 由通用 WSL 导出链路下发）。WSL 里技能 / resume 采集不做（`runtimes.wsl = launch_only`）。
 - SSH：未验证，不开放（`runtimes.ssh.launch = false`，前端菜单 / 启动器 / 启动档同步拦截）；
-  `ssh_remote_cli_command` 只有穷举兜底行。
+  命令构造仍能给出裸 `freehand`，供应商参数记为已丢弃。
 
 ### G. 实测（不登录、不调模型；`FREEHAND_HOME` 指到临时目录，在空目录里跑）
 
@@ -144,7 +144,7 @@ $ freehand --effort turbo --help                                              �
 
 | 文件 | 改动 |
 |------|------|
-| `src/freehand.rs` | **新建**：info / capabilities / injection_profile / `global_skills_dir` / build_command；`freehand_launch_args`、`freehand_prompt_arg`、`freehand_home` 供 WSL 复用；单测 |
+| `src/freehand.rs` | **新建**：info / capabilities / injection_profile / `global_skills_dir` / build_command；`launch_args`、`freehand_prompt_arg`、`freehand_home` 供 WSL 复用；单测 |
 | `src/lib.rs` | `mod freehand` + re-export；registry 注册（muse 之后）；守卫测试 id 清单 |
 | `src/project_skills.rs` | `skills_base("freehand") = ".freehand"` |
 | `tests/injection_profile_honesty.rs` | CLI 数 14 → 15 |
@@ -158,7 +158,7 @@ $ freehand --effort turbo --help                                              �
 | `src/models/provider.rs` | `endpoint_kinds_for_cli("freehand")` |
 | `src/services/provider_resolver.rs` | 冲突 env 表 Freehand arm |
 | `src/services/terminal_service.rs` | WSL 分发组、SSH 兜底行、启动后会话扫描、技能回退守卫测试 |
-| `src/services/terminal_service/wsl_codex.rs` | WSL 可执行名、Freehand 参数分支 |
+| `src/services/terminal_service/wsl_codex.rs` | 调用 `launch_args`（docs/124 起不再有单独的可执行名与参数分支） |
 | `src/services/terminal_service/freehand_session_capture.rs` | **新建**：启动后扫描线程 |
 | `src/services/freehand_session_service.rs` | **新建**：会话列表 / 启动后检测 |
 | `src/services/resume_identity.rs` | `freehand-session-scan` 优先级 |
