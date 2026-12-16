@@ -1,14 +1,78 @@
 //! Kimi CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
-    CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
+    CliAdapterContext, CliCommandResult, CliProvider, CliToolAdapter, CliToolCapabilities,
+    CliToolInfo,
 };
 use anyhow::{anyhow, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use tracing::info;
 
 const DEFAULT_KIMI_BASE_URL: &str = "https://api.moonshot.cn/v1";
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "kimi",
+    display_name: "Kimi CLI",
+    product_name: "Kimi Code",
+    short_name: "Kimi",
+    executable: "kimi",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://github.com/MoonshotAI/kimi-code"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "KIMI_API_KEY",
+            "KIMI_BASE_URL",
+            "KIMI_SHARE_DIR",
+            "KIMI_MODEL_NAME",
+            "KIMI_MODEL_API_KEY",
+            "KIMI_MODEL_PROVIDER_TYPE",
+            "KIMI_MODEL_BASE_URL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Chat,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Kimi CLI",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Kimi CLI (native ACP)",
+        env: &[],
+        registry_id: Some("kimi"),
+    }),
+};
 
 pub struct KimiAdapter {
     info: CliToolInfo,
@@ -18,16 +82,7 @@ pub struct KimiAdapter {
 impl KimiAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "kimi".into(),
-                display_name: "Kimi CLI".into(),
-                executable: "kimi".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: false,
@@ -53,6 +108,16 @@ impl KimiAdapter {
         }
     }
 
+    /// 带密钥的 kimi 供应商才是托管模式；其余用用户自己的登录态。
+    fn managed_key(provider: Option<&CliProvider>) -> Option<(&CliProvider, &str)> {
+        let provider = provider.filter(|provider| provider.provider_type == "kimi")?;
+        let api_key = provider
+            .api_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())?;
+        Some((provider, api_key))
+    }
+
     /// 托管 Provider（Kimi Code，moonshotai.github.io/kimi-code/en/configuration/env-vars）：
     /// `KIMI_MODEL_NAME` 设了就在内存里合成一个临时 provider + 模型别名，不写回 `config.toml`，
     /// 优先级高于 `default_model`。这是 Kimi Code 唯一按次启动指定凭证的通道——它没有
@@ -61,21 +126,14 @@ impl KimiAdapter {
     ///
     /// `KIMI_MODEL_NAME` 是必填的开关，所以托管模式必须选了模型；没选就拒绝启动并说明原因，
     /// 不静默退回用户自己的登录态（那会让会话用错账号）。
-    fn managed_provider_env(ctx: &CliAdapterContext) -> Result<Option<HashMap<String, String>>> {
-        let Some(provider) = ctx.provider.as_ref() else {
+    fn managed_provider_env(
+        provider: Option<&CliProvider>,
+        model: Option<&str>,
+    ) -> Result<Option<BTreeMap<String, String>>> {
+        let Some((provider, api_key)) = Self::managed_key(provider) else {
             return Ok(None);
         };
-        if provider.provider_type != "kimi" {
-            return Ok(None);
-        }
-        let Some(api_key) = provider
-            .api_key
-            .as_deref()
-            .filter(|key| !key.trim().is_empty())
-        else {
-            return Ok(None);
-        };
-        let Some(model) = ctx.model_id() else {
+        let Some(model) = model else {
             return Err(anyhow!(
                 "Kimi Code needs a model for a managed Provider (KIMI_MODEL_NAME); choose a model in the launch profile"
             ));
@@ -85,7 +143,7 @@ impl KimiAdapter {
             .as_deref()
             .filter(|url| !url.trim().is_empty())
             .unwrap_or(DEFAULT_KIMI_BASE_URL);
-        Ok(Some(HashMap::from([
+        Ok(Some(BTreeMap::from([
             ("KIMI_MODEL_NAME".to_string(), model.to_string()),
             ("KIMI_MODEL_API_KEY".to_string(), api_key.to_string()),
             ("KIMI_MODEL_PROVIDER_TYPE".to_string(), "kimi".to_string()),
@@ -99,10 +157,10 @@ impl KimiAdapter {
 /// 把它本来会扫的默认目录（存在的）连同挂载目录一起显式传入：项目级 `.kimi-code/skills`、
 /// `.agents/skills`（项目根 = 向上最近的含 `.git` 的目录），用户级 `$KIMI_CODE_HOME/skills`
 /// （默认 `~/.kimi-code/skills`）、`~/.agents/skills`（kimi-code/en/customization/skills）。
-fn push_skills_dir_args(args: &mut Vec<String>, ctx: &CliAdapterContext) {
+fn skills_dirs(ctx: &CliAdapterContext) -> Vec<String> {
     let mounts = crate::skill_mounts::mount_skill_roots(&ctx.skill_mount_paths);
     if mounts.is_empty() {
-        return;
+        return Vec::new();
     }
     let mut dirs = kimi_default_skill_dirs(Path::new(ctx.project_path.trim()));
     for mount in mounts {
@@ -110,10 +168,9 @@ fn push_skills_dir_args(args: &mut Vec<String>, ctx: &CliAdapterContext) {
             dirs.push(mount);
         }
     }
-    for dir in dirs {
-        args.push("--skills-dir".to_string());
-        args.push(dir.to_string_lossy().into_owned());
-    }
+    dirs.into_iter()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn kimi_default_skill_dirs(project_path: &Path) -> Vec<PathBuf> {
@@ -142,6 +199,10 @@ impl Default for KimiAdapter {
 }
 
 impl CliToolAdapter for KimiAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -183,33 +244,56 @@ impl CliToolAdapter for KimiAdapter {
         profile
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
         let mut args = Vec::new();
-        let managed_env = Self::managed_provider_env(ctx)?;
+        let mut unsupported = vec![
+            LaunchOption::Resume,
+            LaunchOption::SystemPrompt,
+            LaunchOption::Effort,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+            LaunchOption::ExtraArgs,
+        ];
+        let managed = Self::managed_key(input.provider).is_some();
+        // SSH 启动链目前只下发通用供应商环境变量、不带模型，合成不出 `KIMI_MODEL_*`：
+        // 报「已丢弃」，不拒绝启动。
+        let managed_env = if managed && input.runtime == LaunchRuntime::Ssh {
+            unsupported.extend([LaunchOption::ProviderSelection, LaunchOption::Model]);
+            None
+        } else {
+            Self::managed_provider_env(input.provider, input.model_id())?
+        };
 
-        if let Some(workspace_path) = ctx.workspace_path.as_deref() {
-            if workspace_path != ctx.project_path {
-                args.push("--add-dir".to_string());
-                args.push(ctx.project_path.clone());
+        if let Some(workspace_path) = input.workspace_path {
+            if workspace_path != input.project_path {
+                push_flag(&mut args, "--add-dir", input.project_path);
             }
         }
-
         // 托管时模型已由 `KIMI_MODEL_NAME` 合成为临时别名；`-m` 优先级更高，再传会去找一个
         // 用户 config 里未必存在的别名。
-        if managed_env.is_none() {
-            crate::push_model_arg(&mut args, ctx);
+        if !managed {
+            push_model(&mut args, input);
         }
-
-        if ctx.yolo_mode {
+        if input.yolo_mode {
             args.push("--yolo".to_string());
         }
-        push_skills_dir_args(&mut args, ctx);
-
-        if let Some(prompt) = ctx.initial_prompt.as_ref() {
-            args.push(prompt.clone());
+        for dir in &input.skill_mounts {
+            push_flag(&mut args, "--skills-dir", dir);
         }
+        args.extend(input.initial_prompt.map(str::to_string));
 
-        let mut env_inject = managed_env.unwrap_or_default();
+        Ok(LaunchArgs {
+            args,
+            env: managed_env.unwrap_or_default(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = skills_dirs(ctx);
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
+        let mut env_inject: HashMap<String, String> = launch.env.into_iter().collect();
         // MCP（docs/110 批 2）：Kimi Code 没有按次启动的 MCP 参数，项目级 `.kimi-code/mcp.json`
         // 是唯一注入面（kimi-code/en/customization/mcp）。ccpanes 走 ctl stdio 代理（不展开环境
         // 变量，代理从继承的环境里拿实例与 launchId），代理不可用时 HTTP + `bearerTokenEnvVar`。
@@ -225,7 +309,7 @@ impl CliToolAdapter for KimiAdapter {
         }
         env_inject.extend(mcp.env);
 
-        let (command, args) = ctx.resolve_launch("kimi", args)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
 
         info!(
             session_id = %ctx.session_id,

@@ -1,5 +1,8 @@
+use super::default_skill_service::BUNDLED_NAMESPACE;
 use super::DefaultSkillService;
-use cc_cli_adapters::CliToolRegistry;
+use cc_cli_adapters::{
+    CliToolAdapter, CliToolRegistry, ResidueBase, ResidueKind, ResidueScope, UninstallResidue,
+};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,9 +65,9 @@ impl UninstallCleanupService {
         }
 
         #[cfg(target_os = "windows")]
-        Self::cleanup_wsl_injections(&mut report);
+        self.cleanup_wsl_injections(&mut report);
 
-        self.cleanup_claude_backup(&mut report);
+        self.cleanup_host_residues(dirs::home_dir().as_deref(), &mut report);
         self.cleanup_projects(project_paths, &mut report);
         self.cleanup_data_dir_records(&mut report);
         report
@@ -90,9 +93,26 @@ impl UninstallCleanupService {
         report.failed.extend(failed);
     }
 
+    /// 适配器声明的、某一侧（宿主 / WSL）的全部残留。
+    fn residues(&self, scope: ResidueScope) -> Vec<(Arc<dyn CliToolAdapter>, UninstallResidue)> {
+        self.cli_registry
+            .list_tools()
+            .into_iter()
+            .filter_map(|tool| self.cli_registry.get(&tool.id))
+            .flat_map(|adapter| {
+                adapter
+                    .uninstall_residues()
+                    .into_iter()
+                    .filter(|residue| residue.scope == scope)
+                    .map(|residue| (adapter.clone(), residue))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// WSL 侧注入回收：trust（codex config.toml）与 skill（codex skills /
     /// claude commands）当初经 wslpath/UNC **精准写进发行版内**，上面按宿主
-    /// home 走的清理够不到——注入面与清理面必须对称。
+    /// home 走的清理够不到——注入面与清理面必须对称，位置由适配器声明。
     ///
     /// 卸载清理是用户显式发起的一次性操作，允许唤醒 WSL VM（平时「碰 wsl.exe
     /// 会保活 Vmmem」的零副作用纪律不适用于这里）。三态处置：
@@ -100,8 +120,12 @@ impl UninstallCleanupService {
     /// - 发行版不可达（未运行且起不来 / 无 bash）→ failed（可见，不静默吞掉）
     /// - 可达 → 逐项回收，只认 CC-Panes 标记 / 命名空间，与宿主同口径
     #[cfg(target_os = "windows")]
-    fn cleanup_wsl_injections(report: &mut UninstallCleanupReport) {
-        use cc_cli_adapters::CodexAdapter;
+    fn cleanup_wsl_injections(&self, report: &mut UninstallCleanupReport) {
+        let residues = self.residues(ResidueScope::Wsl);
+        if residues.is_empty() {
+            return;
+        }
+        let bases = wsl_bases(residues.iter().map(|(_, residue)| residue.base));
 
         let Some(distros) = wsl_cleanup::list_distros() else {
             report.skipped.push("wsl: unavailable".to_string());
@@ -122,67 +146,107 @@ impl UninstallCleanupService {
                     .push(format!("wsl [{distro}]: infrastructure distribution"));
                 continue;
             }
-            let Some(targets) = wsl_cleanup::resolve_targets(&distro) else {
+            let Some(roots) = wsl_cleanup::resolve_bases(&distro, &bases) else {
                 report.failed.push(format!(
                     "wsl [{distro}]: unable to resolve injection paths (distribution unreachable?)"
                 ));
                 continue;
             };
-
-            match CodexAdapter::cleanup_user_injections_at(&targets.codex_config) {
-                Ok(true) => Self::push_cleaned(report, &targets.codex_config),
-                Ok(false) => {}
-                Err(error) => report.failed.push(format!(
-                    "{}: {error}",
-                    targets.codex_config.to_string_lossy()
-                )),
-            }
-            match DefaultSkillService::cleanup_injected_skill_dirs(&targets.codex_skills) {
-                Ok(paths) => {
-                    for path in paths {
-                        Self::push_cleaned(report, &path);
-                    }
-                }
-                Err(error) => report.failed.push(format!(
-                    "{}: {error}",
-                    targets.codex_skills.to_string_lossy()
-                )),
-            }
-            let claude_namespace = &targets.claude_commands_namespace;
-            if claude_namespace.is_dir() {
-                match std::fs::remove_dir_all(claude_namespace) {
-                    Ok(()) => Self::push_cleaned(report, claude_namespace),
-                    Err(error) => report
-                        .failed
-                        .push(format!("{}: {error}", claude_namespace.to_string_lossy())),
-                }
+            for (adapter, residue) in &residues {
+                let Some((_, root)) = roots.iter().find(|(base, _)| *base == residue.base) else {
+                    continue;
+                };
+                Self::cleanup_residue(
+                    adapter.as_ref(),
+                    residue.kind,
+                    &join_residue(root, residue.path),
+                    report,
+                );
             }
         }
     }
 
-    fn cleanup_claude_backup(&self, report: &mut UninstallCleanupReport) {
-        let Some(home) = dirs::home_dir() else {
+    /// 宿主主目录下的残留（CC-Panes 在各 CLI 用户配置旁留的 .bak）。
+    fn cleanup_host_residues(&self, home: Option<&Path>, report: &mut UninstallCleanupReport) {
+        let residues = self.residues(ResidueScope::Host);
+        if residues.is_empty() {
+            return;
+        }
+        let Some(home) = home else {
             report
                 .failed
-                .push("~/.claude.json.ccpanes.bak: home directory unavailable".to_string());
+                .push("CLI configuration backups: home directory unavailable".to_string());
             return;
         };
-        // CC-Panes 在各 CLI 用户配置旁留的 .bak（首次改动前的留底），卸载时一并回收
-        let backups = [
-            home.join(".claude.json.ccpanes.bak"),
-            home.join(".codex").join("config.toml.bak"),
-            home.join(".grok").join("config.toml.bak"),
-        ];
-        for path in backups {
-            if !path.exists() {
-                continue;
+        for (adapter, residue) in residues {
+            match residue.base {
+                ResidueBase::Home => Self::cleanup_residue(
+                    adapter.as_ref(),
+                    residue.kind,
+                    &join_residue(home, residue.path),
+                    report,
+                ),
+                // 这个起点要靠发行版的登录 shell 展开，宿主侧没有对应目录，不能猜。
+                ResidueBase::WslCliHome { .. } => report.failed.push(format!(
+                    "{} [{}]: unsupported host location",
+                    residue.path,
+                    adapter.info().id
+                )),
             }
-            match std::fs::remove_file(&path) {
-                Ok(()) => Self::push_cleaned(report, &path),
-                Err(error) => report
-                    .failed
-                    .push(format!("{}: {error}", path.to_string_lossy())),
+        }
+    }
+
+    /// 回收一处残留。技能 / 命令根目录本身属于用户，只删 CC-Panes 命名空间内的部分。
+    fn cleanup_residue(
+        adapter: &dyn CliToolAdapter,
+        kind: ResidueKind,
+        path: &Path,
+        report: &mut UninstallCleanupReport,
+    ) {
+        let (target, result) = match kind {
+            ResidueKind::BackupFile => {
+                if !path.exists() {
+                    return;
+                }
+                (
+                    path.to_path_buf(),
+                    std::fs::remove_file(path)
+                        .map(|()| vec![path.to_path_buf()])
+                        .map_err(|error| error.to_string()),
+                )
             }
+            ResidueKind::ManagedConfig => (
+                path.to_path_buf(),
+                adapter
+                    .cleanup_user_config_at(path)
+                    .map(|changed| changed.then(|| path.to_path_buf()).into_iter().collect())
+                    .map_err(|error| error.to_string()),
+            ),
+            ResidueKind::SkillsRoot => (
+                path.to_path_buf(),
+                DefaultSkillService::cleanup_injected_skill_dirs(path)
+                    .map_err(|error| error.to_string()),
+            ),
+            ResidueKind::CommandsRoot => {
+                let namespace = path.join(BUNDLED_NAMESPACE);
+                if !namespace.is_dir() {
+                    return;
+                }
+                let result = std::fs::remove_dir_all(&namespace)
+                    .map(|()| vec![namespace.clone()])
+                    .map_err(|error| error.to_string());
+                (namespace, result)
+            }
+        };
+        match result {
+            Ok(paths) => {
+                for path in paths {
+                    Self::push_cleaned(report, &path);
+                }
+            }
+            Err(error) => report
+                .failed
+                .push(format!("{}: {error}", target.to_string_lossy())),
         }
     }
 
@@ -230,6 +294,64 @@ impl UninstallCleanupService {
 #[cfg(target_os = "windows")]
 use crate::services::wsl_discovery_service::is_infra_distro;
 
+/// 把 `/` 分隔的残留相对路径接到根目录后。
+fn join_residue(root: &Path, relative: &str) -> PathBuf {
+    root.join(relative.split('/').collect::<PathBuf>())
+}
+
+/// 需要在发行版内解析的起点：去重，主目录恒在首位。
+#[cfg(any(target_os = "windows", test))]
+fn wsl_bases(declared: impl Iterator<Item = ResidueBase>) -> Vec<ResidueBase> {
+    let mut bases = vec![ResidueBase::Home];
+    for base in declared {
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    bases
+}
+
+/// 打印 UNC 根与每个起点的 POSIX 路径，各占一行。路径口径与注入侧同源：CLI 主目录用
+/// `${ENV:-$HOME/默认目录}`，由 `bash -lc` 让登录 profile 里的环境变量生效
+/// （同 codex.rs `resolve_wsl_trust_paths`）。
+///
+/// 脚本里**一个双引号都不能有**：wsl.exe 的 Windows argv → Linux argv 转换
+/// 会搅坏内嵌双引号（实测 CreateProcess 正确转义后 bash 仍报 unexpected EOF，
+/// codex.rs 的 resolve_wsl_trust_paths 带引号脚本偶发 warn 疑为同源）。
+/// echo 不带 -e 不处理反斜杠，UNC 根的 `\\` 原样存活（实测验证）。
+#[cfg(any(target_os = "windows", test))]
+fn wsl_bases_script(bases: &[ResidueBase]) -> String {
+    let mut script = "wslpath -w /".to_string();
+    for base in bases {
+        match base {
+            ResidueBase::Home => script.push_str("; echo $HOME"),
+            ResidueBase::WslCliHome { env, default_dir } => {
+                script.push_str(&format!("; echo ${{{env}:-$HOME/{default_dir}}}"));
+            }
+        }
+    }
+    script
+}
+
+/// 解析 [`wsl_bases_script`] 的输出。任何一行不像绝对路径就整体放弃：宁可不清，不能清错地方。
+#[cfg(any(target_os = "windows", test))]
+fn parse_wsl_bases(stdout: &str, bases: &[ResidueBase]) -> Option<Vec<(ResidueBase, PathBuf)>> {
+    let mut lines = stdout.lines().map(str::trim);
+    let unc_root = lines.next()?;
+    if !unc_root.starts_with("\\\\") {
+        return None;
+    }
+    bases
+        .iter()
+        .map(|base| {
+            let posix = lines.next()?;
+            posix
+                .starts_with('/')
+                .then(|| (*base, wsl_windows_path(unc_root, posix)))
+        })
+        .collect()
+}
+
 /// 把发行版内 POSIX 绝对路径拼成宿主可达的 UNC 路径。
 /// `unc_root` 来自发行版内 `wslpath -w /`（如 `\\wsl.localhost\Ubuntu\`）——
 /// `wslpath -w` 对不存在的路径直接失败，所以只解析恒存在的根，其余宿主侧拼接。
@@ -246,7 +368,7 @@ fn wsl_windows_path(unc_root: &str, posix_path: &str) -> std::path::PathBuf {
 
 #[cfg(target_os = "windows")]
 mod wsl_cleanup {
-    use super::wsl_windows_path;
+    use super::{parse_wsl_bases, wsl_bases_script, ResidueBase};
     use crate::services::wsl_discovery_service::decode_utf16le;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -254,12 +376,6 @@ mod wsl_cleanup {
 
     /// 停止状态的发行版会被 wsl.exe 顺带拉起，冷启动数秒；30s 之外视为不可达。
     const WSL_TIMEOUT: Duration = Duration::from_secs(30);
-
-    pub(super) struct WslCleanupTargets {
-        pub codex_config: PathBuf,
-        pub codex_skills: PathBuf,
-        pub claude_commands_namespace: PathBuf,
-    }
 
     /// 带超时的 wsl.exe 调用：WSL 服务 wedged 时 `output()` 永不返回，
     /// 卸载清理不能被单个发行版拖死。
@@ -299,40 +415,19 @@ mod wsl_cleanup {
         )
     }
 
-    /// 解析发行版内三个注入位置的宿主 UNC 路径。路径口径与注入侧同源：
-    /// codex trust/skill 用 `${CODEX_HOME:-$HOME/.codex}`（bash -lc 让登录
-    /// profile 里的 CODEX_HOME 生效，同 `resolve_wsl_trust_paths`）、
-    /// claude commands 用 `$HOME/.claude/commands`（同 wsl_codex.rs sync prelude）。
-    pub(super) fn resolve_targets(distro: &str) -> Option<WslCleanupTargets> {
-        // 脚本里**一个双引号都不能有**：wsl.exe 的 Windows argv → Linux argv 转换
-        // 会搅坏内嵌双引号（实测 CreateProcess 正确转义后 bash 仍报 unexpected EOF，
-        // codex.rs 的 resolve_wsl_trust_paths 带引号脚本偶发 warn 疑为同源）。
-        // echo 不带 -e 不处理反斜杠，UNC 根的 `\\` 原样存活（实测验证）。
-        let script = r"wslpath -w /; echo $HOME; echo ${CODEX_HOME:-$HOME/.codex}";
+    /// 解析各残留起点在宿主侧可达的 UNC 路径；发行版不可达返回 None。
+    pub(super) fn resolve_bases(
+        distro: &str,
+        bases: &[ResidueBase],
+    ) -> Option<Vec<(ResidueBase, PathBuf)>> {
         let output = run_wsl(vec![
             "-d".into(),
             distro.into(),
             "bash".into(),
             "-lc".into(),
-            script.into(),
+            wsl_bases_script(bases),
         ])?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut lines = stdout.lines().map(|line| line.trim_end_matches('\r'));
-        let unc_root = lines.next()?.trim().to_string();
-        let home = lines.next()?.trim().to_string();
-        let codex_home = lines.next()?.trim().to_string();
-        if !unc_root.starts_with("\\\\") || !home.starts_with('/') || !codex_home.starts_with('/') {
-            return None;
-        }
-        let codex_home_win = wsl_windows_path(&unc_root, &codex_home);
-        Some(WslCleanupTargets {
-            codex_config: codex_home_win.join("config.toml"),
-            codex_skills: codex_home_win.join("skills"),
-            claude_commands_namespace: wsl_windows_path(&unc_root, &home)
-                .join(".claude")
-                .join("commands")
-                .join(super::super::default_skill_service::BUNDLED_NAMESPACE),
-        })
+        parse_wsl_bases(&String::from_utf8_lossy(&output.stdout), bases)
     }
 }
 
@@ -396,6 +491,136 @@ mod tests {
             wsl_windows_path("\\\\wsl.localhost\\Ubuntu", "/home//dev/"),
             Path::new("\\\\wsl.localhost\\Ubuntu\\home\\dev")
         );
+    }
+
+    fn builtin_service() -> UninstallCleanupService {
+        UninstallCleanupService::new(Arc::new(CliToolRegistry::with_builtin_adapters()))
+    }
+
+    const CODEX_WSL_HOME: ResidueBase = ResidueBase::WslCliHome {
+        env: "CODEX_HOME",
+        default_dir: ".codex",
+    };
+
+    #[test]
+    fn wsl_base_script_and_output_round_trip() {
+        let service = builtin_service();
+        let bases = wsl_bases(
+            service
+                .residues(ResidueScope::Wsl)
+                .iter()
+                .map(|(_, residue)| residue.base),
+        );
+        assert_eq!(bases, vec![ResidueBase::Home, CODEX_WSL_HOME]);
+        assert_eq!(
+            wsl_bases_script(&bases),
+            "wslpath -w /; echo $HOME; echo ${CODEX_HOME:-$HOME/.codex}"
+        );
+
+        let roots = parse_wsl_bases(
+            "\\\\wsl.localhost\\Ubuntu\\\r\n/home/dev\r\n/opt/codex\r\n",
+            &bases,
+        )
+        .unwrap();
+        assert_eq!(
+            roots,
+            vec![
+                (
+                    ResidueBase::Home,
+                    PathBuf::from("\\\\wsl.localhost\\Ubuntu\\home\\dev")
+                ),
+                (
+                    CODEX_WSL_HOME,
+                    PathBuf::from("\\\\wsl.localhost\\Ubuntu\\opt\\codex")
+                ),
+            ]
+        );
+        for broken in [
+            "",
+            "/\n/home/dev\n/opt/codex",
+            "\\\\wsl.localhost\\Ubuntu\\\n/home/dev",
+            "\\\\wsl.localhost\\Ubuntu\\\n/home/dev\nrelative",
+        ] {
+            assert_eq!(parse_wsl_bases(broken, &bases), None, "{broken:?}");
+        }
+    }
+
+    /// 用临时目录模拟发行版主目录：每种残留只删 CC-Panes 的部分，用户内容原样保留。
+    #[test]
+    fn wsl_residues_leave_user_content_alone() {
+        let home = tempdir().unwrap();
+        let root = home.path();
+        for dir in [
+            ".codex/skills/ccpanes-launch",
+            ".codex/skills/my-skill",
+            ".claude/commands/ccpanes",
+            ".claude/commands/mine",
+        ] {
+            fs::create_dir_all(join_residue(root, dir)).unwrap();
+        }
+        let config = root.join(".codex").join("config.toml");
+        let user_config = "[projects.\"/home/dev/app\"]\ntrust_level = \"trusted\"\n";
+        fs::write(&config, user_config).unwrap();
+
+        let mut report = UninstallCleanupReport::default();
+        for (adapter, residue) in builtin_service().residues(ResidueScope::Wsl) {
+            let base = match residue.base {
+                ResidueBase::Home => root.to_path_buf(),
+                ResidueBase::WslCliHome { default_dir, .. } => root.join(default_dir),
+            };
+            UninstallCleanupService::cleanup_residue(
+                adapter.as_ref(),
+                residue.kind,
+                &join_residue(&base, residue.path),
+                &mut report,
+            );
+        }
+
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.cleaned.len(), 2, "{:?}", report.cleaned);
+        assert!(!join_residue(root, ".codex/skills/ccpanes-launch").exists());
+        assert!(!join_residue(root, ".claude/commands/ccpanes").exists());
+        assert!(join_residue(root, ".codex/skills/my-skill").is_dir());
+        assert!(join_residue(root, ".claude/commands/mine").is_dir());
+        assert_eq!(fs::read_to_string(&config).unwrap(), user_config);
+    }
+
+    #[test]
+    fn host_residues_are_only_the_declared_backups() {
+        let home = tempdir().unwrap();
+        let backups = [
+            ".claude.json.ccpanes.bak",
+            ".codex/config.toml.bak",
+            ".grok/config.toml.bak",
+        ];
+        let kept = [
+            ".claude.json",
+            ".codex/config.toml",
+            ".codex/config.toml.bak-1700000000",
+            ".grok/config.toml",
+            ".cursor/mcp.json.bak",
+        ];
+        for file in backups.iter().chain(&kept) {
+            let path = join_residue(home.path(), file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+
+        let mut report = UninstallCleanupReport::default();
+        builtin_service().cleanup_host_residues(Some(home.path()), &mut report);
+
+        assert_eq!(report.cleaned.len(), backups.len());
+        assert!(report.failed.is_empty());
+        for file in backups {
+            assert!(!join_residue(home.path(), file).exists(), "{file}");
+        }
+        for file in kept {
+            assert!(join_residue(home.path(), file).is_file(), "{file}");
+        }
+
+        let mut report = UninstallCleanupReport::default();
+        builtin_service().cleanup_host_residues(None, &mut report);
+        assert_eq!(report.failed.len(), 1);
     }
 
     #[test]

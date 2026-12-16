@@ -9,6 +9,7 @@ import type {
 import type { KnownCliTool } from "@/types/terminal";
 import type { Workspace, WorkspaceLaunchEnvironment } from "@/types/workspace";
 import { CLI_TOOL_TABS } from "@/types/provider";
+import { mapCliDescriptors } from "@/lib/cliDescriptors";
 import { nativeSkillSources } from "@/lib/cliInjectionRules";
 import { injectionProfileFor } from "@/stores/useCliInjectionProfilesStore";
 
@@ -54,21 +55,7 @@ export function externalSkillGroupsFor(tool: KnownCliTool | string): typeof EXTE
 
 export const TOOL_LABELS: Record<KnownCliTool, string> = {
   none: "",
-  claude: "Claude",
-  codex: "Codex",
-  pi: "Pi",
-  omp: "Oh My Pi",
-  gemini: "Gemini",
-  kimi: "Kimi",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  grok: "Grok",
-  jcode: "Jcode",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  fx: "fx",
-  muse: "Muse Code",
-  freehand: "Freehand",
+  ...mapCliDescriptors((descriptor) => descriptor.shortName),
 };
 
 export const inputClass = "h-9 w-full rounded-md border bg-background px-3 text-sm disabled:opacity-70";

@@ -238,7 +238,7 @@ impl WorkspaceSkillService {
 
 /// CLIs that receive the workspace plugin folder as a native mount (local launches).
 fn consumers() -> Vec<String> {
-    cc_cli_adapters::discovery::builtin_registry().skill_mount_consumers()
+    cc_cli_adapters::builtin_registry().skill_mount_consumers()
 }
 
 fn slug(value: &str) -> String {

@@ -25,6 +25,13 @@
 //!   惰性，不影响用户在 CC-Panes 之外手动使用 pi。RPC 模式（`--mode rpc`）
 //!   同样加载扩展，但 RPC 启动链固定 skip_mcp=true（v1 不注入）。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, ANY_OS, GEMINI_API_BASE,
+};
+use crate::launch_args::{
+    build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+};
 use crate::mcp_file_injection::{self, CollectOptions};
 use crate::{
     CliAdapterContext, CliCommandResult, CliProvider, CliToolAdapter, CliToolCapabilities,
@@ -89,10 +96,87 @@ pub(crate) struct PiFamilyConfig {
     pub(crate) skill_mount: crate::SkillMount,
 }
 
-pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
+/// The Pi family (Pi and Oh My Pi) resolves credentials from documented
+/// provider environment variables. Remove inherited values before
+/// injecting the selected managed Provider (especially Anthropic
+/// auth-token precedence). Also clear generic CC-Panes Provider
+/// variables that the adapters do not support, so a managed custom
+/// endpoint cannot bypass adapter validation.
+pub(crate) const PI_FAMILY_CONFLICT_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CODEX_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GEMINI_API_BASE",
+    "XAI_API_KEY",
+    "XAI_BASE_URL",
+    "GROK_MODELS_BASE_URL",
+    "GROK_CLI_CHAT_PROXY_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "AWS_REGION",
+    "AWS_PROFILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLOUD_ML_REGION",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_CLOUD_PROJECT",
+    "GCLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+];
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
     id: "pi",
     display_name: "Pi Coding Agent",
+    product_name: "Pi",
+    short_name: "Pi",
     executable: "pi",
+    // 上游 README「No permission popups」
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://www.npmjs.com/package/@earendil-works/pi-coding-agent"),
+        methods: &[InstallMethod::new(
+            "npm",
+            "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            ANY_OS,
+            Some("npm"),
+        )],
+        npm_package: Some("@earendil-works/pi-coding-agent"),
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some(
+            "Install Pi with: npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+        ),
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: PI_FAMILY_CONFLICT_VARS,
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Pi",
+        program: AcpProgram::Npx("pi-acp@0.0.33"),
+        args: &[],
+        requirement: "npm (npx) + configured Pi",
+        env: &[],
+        registry_id: Some("pi-acp"),
+    }),
+};
+
+pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
+    id: DESCRIPTOR.id,
+    display_name: DESCRIPTOR.display_name,
+    executable: DESCRIPTOR.executable,
     agent_home_dir: ".pi",
     managed_state_dir_name: PI_MANAGED_STATE_DIR_NAME,
     supports_transport_option: true,
@@ -104,9 +188,9 @@ pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
 };
 
 pub(crate) const OMP_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
-    id: "omp",
-    display_name: "Oh My Pi",
-    executable: "omp",
+    id: crate::omp::DESCRIPTOR.id,
+    display_name: crate::omp::DESCRIPTOR.display_name,
+    executable: crate::omp::DESCRIPTOR.executable,
     agent_home_dir: ".omp",
     managed_state_dir_name: OMP_MANAGED_STATE_DIR_NAME,
     supports_transport_option: false,
@@ -461,21 +545,26 @@ fn validate_extra_args(
 /// 技能挂载（docs/110 批 1）。pi：`--skill <path>` 可重复，逐个传技能目录
 /// （pi docs/cli.md）；omp：`--plugin-dir <dir>` 可重复，挂载根本身是 Claude 插件
 /// （omp `discovery/plugin-dir-roots.ts`：与 ClaudePluginRoot 同形）。
-fn push_skill_mount_args(args: &mut Vec<String>, mount: crate::SkillMount, mounts: &[String]) {
+fn skill_mount_values(mount: crate::SkillMount, mounts: &[String]) -> Vec<String> {
     match mount {
-        crate::SkillMount::SkillFlag => {
-            for (_, dir) in crate::skill_mounts::mount_skill_dirs(mounts) {
-                args.push("--skill".to_string());
-                args.push(dir.to_string_lossy().into_owned());
-            }
-        }
-        crate::SkillMount::PluginDir => {
-            for plugin_dir in mounts.iter().filter(|path| Path::new(path).is_dir()) {
-                args.push("--plugin-dir".to_string());
-                args.push(plugin_dir.clone());
-            }
-        }
-        _ => {}
+        crate::SkillMount::SkillFlag => crate::skill_mounts::mount_skill_dirs(mounts)
+            .into_iter()
+            .map(|(_, dir)| dir.to_string_lossy().into_owned())
+            .collect(),
+        crate::SkillMount::PluginDir => mounts
+            .iter()
+            .filter(|path| Path::new(path).is_dir())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn skill_mount_flag(mount: crate::SkillMount) -> Option<&'static str> {
+    match mount {
+        crate::SkillMount::SkillFlag => Some("--skill"),
+        crate::SkillMount::PluginDir => Some("--plugin-dir"),
+        _ => None,
     }
 }
 
@@ -488,17 +577,11 @@ pub(crate) struct PiFamilyAdapter {
 }
 
 impl PiFamilyAdapter {
-    pub(crate) fn new(config: PiFamilyConfig, caps: CliToolCapabilities) -> Self {
-        let info = CliToolInfo {
-            id: config.id.into(),
-            display_name: config.display_name.into(),
-            executable: config.executable.into(),
-            version_args: vec!["--version".into()],
-            installed: false,
-            version: None,
-            path: None,
-            capabilities: None,
-        };
+    pub(crate) fn new(
+        config: PiFamilyConfig,
+        info: CliToolInfo,
+        caps: CliToolCapabilities,
+    ) -> Self {
         Self { config, info, caps }
     }
 
@@ -525,33 +608,112 @@ impl PiFamilyAdapter {
         })
     }
 
-    pub(crate) fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    /// 本机输入：技能挂载先换成这一族各自的参数取值（要读目录）。
+    pub(crate) fn local_input<'a>(&self, ctx: &'a CliAdapterContext) -> LaunchArgsInput<'a> {
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = skill_mount_values(self.config.skill_mount, &ctx.skill_mount_paths);
+        input
+    }
+
+    pub(crate) fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
         let config = &self.config;
         let uses_pi_options = config.supports_transport_option
             || config.supports_native_provider_options
             || config.supports_session_name
             || config.supports_project_trust;
-        let options = uses_pi_options
-            .then(|| PiAdapterOptions::from_context(ctx))
-            .transpose()?;
-
+        let options = if uses_pi_options {
+            PiAdapterOptions::from_adapter_options(input.adapter_options)?
+        } else {
+            PiAdapterOptions::default()
+        };
+        let mut unsupported = vec![LaunchOption::Verbose, LaunchOption::MaxTurns];
         let mut args = Vec::new();
-        let mut env_inject = HashMap::new();
-        let mut env_remove = Vec::new();
+        let mut env = HashMap::new();
 
-        if options
-            .as_ref()
-            .is_some_and(|options| options.transport == PiTransport::Rpc)
-        {
-            args.push("--mode".to_string());
-            args.push("rpc".to_string());
+        if options.transport == PiTransport::Rpc {
+            push_flag(&mut args, "--mode", "rpc");
         }
 
-        if let Some(provider) = ctx.provider.as_ref() {
+        if let Some(provider) = input.provider {
             let (pi_provider, provider_env) = managed_provider_plan(provider, config.display_name)?;
-            args.push("--provider".to_string());
-            args.push(pi_provider.to_string());
-            env_inject.extend(provider_env);
+            push_flag(&mut args, "--provider", pi_provider);
+            env.extend(provider_env);
+            push_model(&mut args, input);
+        } else {
+            // 原生模式的模型走 piNativeModel，不认通用的模型选择
+            unsupported.push(LaunchOption::Model);
+            if config.supports_native_provider_options {
+                if let Some(provider) = options.native_provider.as_ref() {
+                    push_flag(&mut args, "--provider", provider);
+                }
+                if let Some(model) = options.native_model.as_ref() {
+                    push_flag(&mut args, "--model", model);
+                }
+            }
+        }
+
+        if let Some(thinking) =
+            pi_thinking_from_options(input.adapter_options, config.display_name)?
+        {
+            push_flag(&mut args, "--thinking", thinking);
+        }
+        if let Some(system_prompt) = input.append_system_prompt {
+            push_flag(&mut args, "--append-system-prompt", system_prompt);
+        }
+        if let Some(resume_id) = input.resume_id {
+            push_flag(&mut args, "--session", resume_id);
+        }
+        if config.supports_session_name {
+            if let Some(session_name) = options.session_name.as_ref() {
+                push_flag(&mut args, "--name", session_name);
+            }
+        }
+        if config.supports_project_trust {
+            match options.project_trust {
+                PiProjectTrust::Inherit => {}
+                PiProjectTrust::Approve => args.push("--approve".to_string()),
+                PiProjectTrust::Deny => args.push("--no-approve".to_string()),
+            }
+        }
+        match config.yolo_flag {
+            Some(flag) if input.yolo_mode => args.push(flag.to_string()),
+            Some(_) => {}
+            None => unsupported.push(LaunchOption::Yolo),
+        }
+        if let Some(flag) = skill_mount_flag(config.skill_mount) {
+            for mount in &input.skill_mounts {
+                push_flag(&mut args, flag, mount);
+            }
+        }
+
+        args.extend(validate_extra_args(
+            input.adapter_options,
+            input.provider.is_some(),
+            config.display_name,
+        )?);
+
+        // Pi 0.84 does not support a `--` end-of-options delimiter. Its parser
+        // treats that token as an unknown extension flag, so the prompt must be
+        // passed directly after the documented options.
+        args.extend(input.initial_prompt.map(str::to_string));
+
+        Ok(LaunchArgs {
+            args,
+            env: env.into_iter().collect(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    /// 本机外层：托管状态目录（本机路径）+ 可执行解析。
+    pub(crate) fn finish_local_command(
+        &self,
+        ctx: &CliAdapterContext,
+        launch: LaunchArgs,
+    ) -> Result<CliCommandResult> {
+        let config = &self.config;
+        let mut env_inject: HashMap<String, String> = launch.env.into_iter().collect();
+        let mut env_remove = Vec::new();
+        if ctx.provider.is_some() {
             let state_dir = pi_family_managed_state_dir(
                 &ctx.data_dir,
                 &ctx.session_id,
@@ -569,78 +731,9 @@ impl PiFamilyAdapter {
             }
             env_remove.push(PI_CODING_AGENT_DIR_ENV.to_string());
             env_remove.push(PI_CODING_AGENT_SESSION_DIR_ENV.to_string());
-            if let Some(model_id) = ctx.model_id() {
-                args.push("--model".to_string());
-                args.push(model_id.to_string());
-            }
-        } else if config.supports_native_provider_options {
-            if let Some(options) = options.as_ref() {
-                if let Some(provider) = options.native_provider.as_ref() {
-                    args.push("--provider".to_string());
-                    args.push(provider.clone());
-                }
-                if let Some(model) = options.native_model.as_ref() {
-                    args.push("--model".to_string());
-                    args.push(model.clone());
-                }
-            }
         }
 
-        if let Some(thinking) = pi_thinking_from_options(&ctx.adapter_options, config.display_name)?
-        {
-            args.push("--thinking".to_string());
-            args.push(thinking);
-        }
-        if let Some(system_prompt) = ctx.append_system_prompt.as_ref() {
-            args.push("--append-system-prompt".to_string());
-            args.push(system_prompt.clone());
-        }
-        if let Some(resume_id) = ctx.resume_id.as_ref() {
-            args.push("--session".to_string());
-            args.push(resume_id.clone());
-        }
-        if config.supports_session_name {
-            if let Some(session_name) = options
-                .as_ref()
-                .and_then(|options| options.session_name.clone())
-            {
-                args.push("--name".to_string());
-                args.push(session_name);
-            }
-        }
-        if config.supports_project_trust {
-            match options
-                .as_ref()
-                .map(|options| options.project_trust)
-                .unwrap_or_default()
-            {
-                PiProjectTrust::Inherit => {}
-                PiProjectTrust::Approve => args.push("--approve".to_string()),
-                PiProjectTrust::Deny => args.push("--no-approve".to_string()),
-            }
-        }
-
-        if ctx.yolo_mode {
-            if let Some(flag) = config.yolo_flag {
-                args.push(flag.to_string());
-            }
-        }
-        push_skill_mount_args(&mut args, config.skill_mount, &ctx.skill_mount_paths);
-
-        args.extend(validate_extra_args(
-            &ctx.adapter_options,
-            ctx.provider.is_some(),
-            config.display_name,
-        )?);
-
-        // Pi 0.84 does not support a `--` end-of-options delimiter. Its parser
-        // treats that token as an unknown extension flag, so the prompt must be
-        // passed directly after the documented options.
-        if let Some(initial_prompt) = ctx.initial_prompt.as_ref() {
-            args.push(initial_prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch(config.executable, args)?;
+        let (command, args) = ctx.resolve_launch(config.executable, launch.args)?;
         info!(
             session_id = %ctx.session_id,
             command = %command,
@@ -665,7 +758,11 @@ pub struct PiAdapter {
 impl PiAdapter {
     pub fn new() -> Self {
         Self {
-            family: PiFamilyAdapter::new(PI_FAMILY_CONFIG, pi_capabilities()),
+            family: PiFamilyAdapter::new(
+                PI_FAMILY_CONFIG,
+                DESCRIPTOR.tool_info(),
+                pi_capabilities(),
+            ),
         }
     }
 }
@@ -866,6 +963,10 @@ fn inject_pi_mcp_bridge(ctx: &CliAdapterContext, result: &mut CliCommandResult) 
 }
 
 impl CliToolAdapter for PiAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         self.family.info()
     }
@@ -886,6 +987,13 @@ impl CliToolAdapter for PiAdapter {
     /// Pi 没有 MCP 客户端（见模块头），自然没有用户级 MCP 配置可读。
     fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
         None
+    }
+
+    /// 没有启动时的上报通道，由会话索引按目录 + 时间对账。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::SessionIndex {
+            runtimes: crate::ResumeIdRuntimes::LOCAL_AND_WSL,
+        }
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
@@ -933,8 +1041,13 @@ impl CliToolAdapter for PiAdapter {
         self.family.capabilities().supports_structured_result
     }
 
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        self.family.launch_args(input)
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        let mut result = self.family.build_command(ctx)?;
+        let launch = build_launch_args(self, &ctx.session_id, &self.family.local_input(ctx))?;
+        let mut result = self.family.finish_local_command(ctx, launch)?;
         // family 已决定是否托管（env_inject 里的 PI_CODING_AGENT_DIR），
         // 桥接注入依赖该结果选扩展落点，必须放在其后。
         inject_pi_mcp_bridge(ctx, &mut result);

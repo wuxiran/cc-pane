@@ -13,19 +13,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::{CliToolRegistry, SkillMount};
-
-/// 内置 adapter 的共享只读注册表，供没有注入 registry 的服务查声明用。
-pub fn builtin_registry() -> &'static CliToolRegistry {
-    static REGISTRY: LazyLock<CliToolRegistry> =
-        LazyLock::new(CliToolRegistry::with_builtin_adapters);
-    &REGISTRY
-}
 
 // ---------------------------------------------------------------------------
 // 目录

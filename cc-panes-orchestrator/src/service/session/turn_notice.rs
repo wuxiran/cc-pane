@@ -3,7 +3,7 @@
 //! 有 hook 的 CLI 把回复原文带在跃迁里，直接发。靠终端状态（OSC 7501）得知结束的 CLI（Codex）
 //! 没带内容，先从会话记录读这一轮的问答：补记「最后提示」，再带着回复发通知。
 use super::*;
-use cc_cli_adapters::HookTurnInfo;
+use cc_cli_adapters::HookInfo;
 use cc_panes_core::services::agent_transcript::native_transcript_file;
 use cc_panes_core::services::workbench::digest::last_turn_exchange;
 use cc_panes_core::services::StateTransition;
@@ -58,14 +58,14 @@ fn transcript_source(state: &AppState, session_id: &str) -> Option<(String, Stri
     Some((record.cli_tool, record.resume_session_id?))
 }
 
-fn read_turn(cli_tool: &str, resume_id: &str) -> HookTurnInfo {
+fn read_turn(cli_tool: &str, resume_id: &str) -> HookInfo {
     let Some(path) = native_transcript_file(cli_tool, resume_id) else {
-        return HookTurnInfo::default();
+        return HookInfo::default();
     };
     let (prompt, last_reply) = last_turn_exchange(cli_tool, &path);
-    HookTurnInfo {
+    HookInfo {
         prompt,
         last_reply,
-        ..HookTurnInfo::default()
+        ..HookInfo::default()
     }
 }

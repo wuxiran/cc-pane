@@ -1054,8 +1054,7 @@ impl SharedMcpService {
             .config_path
             .parent()
             .unwrap_or(std::path::Path::new(""));
-        let (configs, unsupported) =
-            cc_cli_adapters::discovery::builtin_registry().user_mcp_configs(data_dir);
+        let (configs, unsupported) = cc_cli_adapters::builtin_registry().user_mcp_configs(data_dir);
         debug!(
             "[shared-mcp] no readable user MCP config for: {}",
             unsupported.join(", ")
@@ -1118,7 +1117,7 @@ impl SharedMcpService {
 
     /// 从 ~/.claude.json 的 mcpServers 导入
     pub fn import_from_claude_json(&self) -> Result<Vec<String>, String> {
-        let claude_json_path = cc_cli_adapters::discovery::builtin_registry()
+        let claude_json_path = cc_cli_adapters::builtin_registry()
             .get("claude")
             .and_then(|adapter| adapter.user_mcp_config(std::path::Path::new("")))
             .and_then(|config| config.paths.into_iter().next())
@@ -1965,7 +1964,7 @@ mod tests {
 
     /// 用真实 adapter 的解析器读临时文件：覆盖 Claude（JSON）与 Codex（TOML）两种形态。
     fn agent_config(dir: &std::path::Path, cli: &str, content: &str) -> (String, UserMcpConfig) {
-        let (configs, _) = cc_cli_adapters::discovery::builtin_registry().user_mcp_configs(dir);
+        let (configs, _) = cc_cli_adapters::builtin_registry().user_mcp_configs(dir);
         let (id, mut config) = configs.into_iter().find(|(id, _)| id == cli).unwrap();
         let path = dir.join(cli);
         std::fs::write(&path, content).unwrap();

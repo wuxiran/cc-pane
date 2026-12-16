@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { mapCliDescriptors } from "@/lib/cliDescriptors";
 import { cn } from "@/lib/utils";
 import {
   Select,
@@ -24,24 +25,10 @@ interface CliToolSelectProps {
   disabled?: boolean;
 }
 
-/** 导出供穷举守卫测试核对：这是开放 Record，漏条目只会静默掉色。 */
-export const CLI_COLOR_VAR: Record<string, string> = {
-  claude: "var(--app-cli-claude)",
-  codex: "var(--app-cli-codex)",
-  pi: "var(--app-cli-pi)",
-  omp: "var(--app-cli-omp)",
-  gemini: "var(--app-cli-gemini)",
-  kimi: "var(--app-cli-kimi)",
-  opencode: "var(--app-cli-opencode)",
-  cursor: "var(--app-cli-cursor)",
-  grok: "var(--app-cli-grok)",
-  jcode: "var(--app-cli-jcode)",
-  antigravity: "var(--app-cli-antigravity)",
-  kiro: "var(--app-cli-kiro)",
-  fx: "var(--app-cli-fx)",
-  muse: "var(--app-cli-muse)",
-  freehand: "var(--app-cli-freehand)",
-};
+/** 导出供穷举守卫测试核对：CSS 里没有对应变量只会静默掉色。 */
+export const CLI_COLOR_VAR: Record<string, string> = mapCliDescriptors(
+  (_, id) => `var(--app-cli-${id})`,
+);
 
 export default function CliToolSelect({
   value,

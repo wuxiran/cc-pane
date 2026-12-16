@@ -44,7 +44,8 @@ pub mod automation_engine;
 pub mod automation_service;
 pub mod builtin_skill_sets;
 mod cc_switch_import;
-pub mod claude_trust_service;
+#[cfg(test)]
+mod cli_descriptor_parity_tests;
 pub mod cli_update_service;
 mod cursor_bridge_hub;
 pub mod cursor_bridge_prompts;
@@ -78,6 +79,7 @@ pub mod json_schema_lite;
 pub mod keep_awake;
 mod launch_history_service;
 mod launch_profile_service;
+pub mod launch_trust_service;
 mod layout_snapshot_service;
 pub mod library_skill_sets;
 pub mod live_resume_session;

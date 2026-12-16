@@ -41,7 +41,8 @@ pub(super) fn observe_hook(app: &AppHandle, value: Value) {
             index.inner().learn_transcript_path(path);
         }
     }
-    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, turn.last_reply) {
+    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, turn.last_reply.clone())
+    {
         orch.session_state_machine()
             .note_last_reply(&hook.session_id, reply);
     }
@@ -49,7 +50,7 @@ pub(super) fn observe_hook(app: &AppHandle, value: Value) {
         &hook.session_id,
         &event,
         hook.task_binding_id,
-        &hook.payload,
+        &turn,
     );
     if to.is_busy() {
         if let Some(turns) = app.try_state::<Arc<TurnNotifyRegistry>>() {

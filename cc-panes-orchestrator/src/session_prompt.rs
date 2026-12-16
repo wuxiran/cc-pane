@@ -1,4 +1,4 @@
-use cc_cli_adapters::{CliToolRegistry, HookTurnInfo};
+use cc_cli_adapters::{CliToolRegistry, HookInfo};
 use cc_panes_core::services::agent_transcript::prompt_origin::{
     find_prompt_origin, is_injected_prompt, labelled_origin, PromptOrigin,
 };
@@ -31,7 +31,7 @@ pub fn read_hook_turn(
     history: &LaunchHistoryService,
     pty_session_id: &str,
     payload: &Value,
-) -> HookTurnInfo {
+) -> HookInfo {
     let cli_tool = match history.find_by_pty_session_id(pty_session_id) {
         Ok(record) => record.map(|record| record.cli_tool),
         Err(error) => {
@@ -42,18 +42,18 @@ pub fn read_hook_turn(
     cli_tool
         .and_then(|cli_tool| registry.get(&cli_tool))
         .or_else(|| registry.get("claude"))
-        .map(|adapter| adapter.hook_turn_info(payload))
+        .map(|adapter| adapter.decode_hook(payload))
         .unwrap_or_default()
 }
 
 /// 一眼就能认出是 CLI 注入的（后台任务通知等），不用等转录。
-pub fn hook_prompt_is_injected(turn: &HookTurnInfo) -> bool {
+pub fn hook_prompt_is_injected(turn: &HookInfo) -> bool {
     turn.prompt.as_deref().is_some_and(is_injected_prompt)
 }
 
 /// 提交 prompt 的 hook 里的用户输入。
 /// 与转录提取同一套过滤和截断，气泡和侧栏「最后提示」看到的是同一句。
-pub fn prompt_from_hook_turn(turn: &HookTurnInfo) -> Option<String> {
+pub fn prompt_from_hook_turn(turn: &HookInfo) -> Option<String> {
     let text = turn.prompt.as_deref()?.trim();
     if text.is_empty() || should_skip_prompt(text) {
         return None;
@@ -75,7 +75,7 @@ pub struct PromptOriginProbe {
 
 impl PromptOriginProbe {
     /// 没有 prompt id（Grok、旧版 Claude）或转录不在本机可读位置（WSL / SSH）时返回 `None`。
-    pub fn from_hook_turn(turn: &HookTurnInfo) -> Option<Self> {
+    pub fn from_hook_turn(turn: &HookInfo) -> Option<Self> {
         let prompt_id = turn.prompt_id.clone()?;
         let path = PathBuf::from(turn.transcript_path.as_deref()?);
         let offset = match fs::metadata(&path) {
@@ -400,7 +400,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("projects").join("p").join("s.jsonl");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let turn = |id: &str| HookTurnInfo {
+        let turn = |id: &str| HookInfo {
             prompt_id: Some(id.to_string()),
             transcript_path: Some(path.to_string_lossy().into_owned()),
             ..Default::default()
@@ -420,7 +420,7 @@ mod tests {
         }
         // 没有线索就不等
         assert_eq!(
-            PromptOriginProbe::from_hook_turn(&HookTurnInfo::default()),
+            PromptOriginProbe::from_hook_turn(&HookInfo::default()),
             None
         );
     }
@@ -591,15 +591,14 @@ mod tests {
 
 #[cfg(test)]
 mod hook_payload_tests {
-    use super::{prompt_from_hook_turn, HookTurnInfo};
+    use super::{prompt_from_hook_turn, HookInfo};
 
-    fn turn(prompt: impl Into<String>) -> HookTurnInfo {
-        HookTurnInfo {
+    fn turn(prompt: impl Into<String>) -> HookInfo {
+        HookInfo {
             prompt: Some(prompt.into()),
             ..Default::default()
         }
     }
-    use serde_json::json;
 
     #[test]
     fn takes_trimmed_prompt_and_skips_noise() {
@@ -609,7 +608,7 @@ mod hook_payload_tests {
         );
         assert_eq!(prompt_from_hook_turn(&turn("   ")), None);
         assert_eq!(prompt_from_hook_turn(&turn("hi")), None);
-        assert_eq!(prompt_from_hook_turn(&HookTurnInfo::default()), None);
+        assert_eq!(prompt_from_hook_turn(&HookInfo::default()), None);
         let long = "字".repeat(300);
         let got = prompt_from_hook_turn(&turn(long)).unwrap();
         assert_eq!(got.chars().count(), 200);

@@ -1,5 +1,14 @@
 //! Codex CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    MAC,
+};
+use crate::launch_args::{
+    build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     build_guarded_hook_command, is_guarded_hook_command, resolve_executable, CcPaneEvent,
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -93,6 +102,72 @@ const HOOK_DEFS: &[HookDef] = &[
     },
 ];
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "codex",
+    display_name: "Codex CLI",
+    product_name: "Codex",
+    short_name: "Codex",
+    executable: "codex",
+    always_auto_approves: false,
+    home: Some(HomeDescriptor {
+        dir_env_var: "CODEX_HOME",
+        default_rel_home: ".codex",
+        data_subdir: None,
+        transcript_subdir: Some("sessions"),
+        shared: &[
+            "config.toml",
+            "AGENTS.md",
+            "AGENTS.override.md",
+            "skills",
+            "prompts",
+            "rules",
+        ],
+        isolated: &[
+            "auth.json",
+            "sessions",
+            "archived_sessions",
+            "history.jsonl",
+            "session_index.jsonl",
+            "memories",
+        ],
+        isolation_env: None,
+    }),
+    install: InstallDescriptor {
+        homepage: Some("https://github.com/openai/codex"),
+        methods: &[
+            InstallMethod::new("npm", "npm install -g @openai/codex", ANY_OS, Some("npm")),
+            InstallMethod::new("Homebrew", "brew install --cask codex", MAC, Some("brew")),
+        ],
+        npm_package: Some("@openai/codex"),
+        pypi_package: None,
+        self_update: None,
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "CODEX_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CCPANES_CODEX_API_KEY",
+        ],
+        // 没有环境变量，只有 config 的 `analytics.enabled`，由适配器追加 `-c`。
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::CodexWire,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    // 走 ACP 桥；引擎列表里默认的「Codex」是原生 App Server（core 的 `acp_engine`）。
+    acp: Some(AcpDescriptor {
+        label: "Codex (ACP)",
+        program: AcpProgram::Npx("@agentclientprotocol/codex-acp@2.2.2"),
+        args: &[],
+        requirement: "npm (npx) + logged-in Codex CLI",
+        env: &[],
+        registry_id: Some("codex-acp"),
+    }),
+};
+
 pub struct CodexAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -101,16 +176,7 @@ pub struct CodexAdapter {
 impl CodexAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "codex".into(),
-                display_name: "Codex CLI".into(),
-                executable: "codex".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -797,14 +863,6 @@ impl CodexAdapter {
             .unwrap_or(false)
     }
 
-    /// 供 WSL 卸载清理复用：对任意 config.toml（含 `\\wsl.localhost\...` UNC）
-    /// 执行与宿主 `cleanup_user_injections` 同口径的回收。
-    /// WSL 侧 trust 注入（`ensure_yolo_wsl_project_trust`）写的就是这份标记，
-    /// 注入面与清理面必须对称。
-    pub fn cleanup_user_injections_at(path: &Path) -> Result<bool> {
-        Self::remove_ccpanes_injections_at(path)
-    }
-
     /// 卸载清理：移除带标记的 trust 条目 + 签名匹配的 ccpanes MCP 段。
     /// 只认自己的标记/签名，用户手写的 trust 与同名段一律不碰。
     fn remove_ccpanes_injections_at(path: &Path) -> Result<bool> {
@@ -1106,7 +1164,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
     }
 
     #[cfg(windows)]
-    pub fn ensure_yolo_wsl_project_trust(
+    fn ensure_yolo_wsl_project_trust(
         wsl_path: &Path,
         distro: &str,
         project_path: &str,
@@ -1162,7 +1220,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
     }
 
     #[cfg(not(windows))]
-    pub fn ensure_yolo_wsl_project_trust(
+    fn ensure_yolo_wsl_project_trust(
         _wsl_path: &Path,
         _distro: &str,
         _project_path: &str,
@@ -1816,6 +1874,10 @@ fn parse_codex_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpSe
 }
 
 impl CliToolAdapter for CodexAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn cleanup_user_injections(&self) -> Result<Vec<PathBuf>> {
         let Some(home) = Self::real_codex_home() else {
             return Ok(Vec::new());
@@ -1852,6 +1914,49 @@ impl CliToolAdapter for CodexAdapter {
             Self::real_codex_home().map(|home| home.join("config.toml")),
             parse_codex_user_mcp,
         )
+    }
+
+    /// thread-id 写进终端标题（`tui.terminal_title`）；升版曾让标题链路失灵（docs/45），
+    /// 所以扫 rollout 兜底。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::TerminalTitle {
+            fallback: crate::SessionScan {
+                store: crate::SessionStore::CodexRollouts,
+                runtimes: crate::ResumeIdRuntimes::LOCAL_AND_WSL,
+            },
+        }
+    }
+
+    /// 只有 YOLO 启动才信任启动目录；不理会「已登记目录」。
+    fn prepare_trust(&self, request: &crate::TrustRequest<'_>) {
+        match request {
+            crate::TrustRequest::Wsl {
+                wsl_path,
+                distro,
+                project_cwd,
+                yolo_mode,
+            } => Self::ensure_yolo_wsl_project_trust(wsl_path, distro, project_cwd, *yolo_mode),
+            crate::TrustRequest::RegisteredLocal { .. } => {}
+        }
+    }
+
+    /// WSL 侧的 trust 与技能写在发行版内的 `$CODEX_HOME`，注入面与清理面必须对称。
+    fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {
+        use crate::{ResidueBase, ResidueKind, UninstallResidue};
+        const WSL_HOME: ResidueBase = ResidueBase::WslCliHome {
+            env: "CODEX_HOME",
+            default_dir: ".codex",
+        };
+        vec![
+            UninstallResidue::host_backup(".codex/config.toml.bak"),
+            UninstallResidue::wsl(WSL_HOME, "config.toml", ResidueKind::ManagedConfig),
+            UninstallResidue::wsl(WSL_HOME, "skills", ResidueKind::SkillsRoot),
+        ]
+    }
+
+    /// 与宿主 `cleanup_user_injections` 同口径，`path` 可以是 `\\wsl.localhost\...` UNC。
+    fn cleanup_user_config_at(&self, path: &Path) -> Result<bool> {
+        Self::remove_ccpanes_injections_at(path)
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
@@ -1998,12 +2103,85 @@ impl CliToolAdapter for CodexAdapter {
         Ok(vec![hooks_path])
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    /// 三种运行时的差异只有四处：
+    /// - MCP 与隔离片段由调用方生成（端点、要禁用的名字随机器不同）；
+    /// - SSH 非 YOLO 用 `--full-auto`（自动批准但仍受沙箱约束），YOLO 换成绕过审批与沙箱的
+    ///   参数——后者已蕴含 full-auto，有意不叠加；
+    /// - SSH 不注入标题 / 屏幕模式 / 轻量覆盖，沿用远端自己的 TUI 设置；
+    /// - `-C`：WSL 总是传启动目录，本机只有 fork 时传。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let options = input.adapter_options;
+        let ssh = input.runtime == LaunchRuntime::Ssh;
         let mut args = Vec::new();
-        let mut env_inject = HashMap::new();
+        let mut env = HashMap::new();
 
-        crate::push_model_arg(&mut args, ctx);
+        if ssh && input.yolo_mode {
+            Self::push_yolo_mode_arg(&mut args);
+        } else if ssh {
+            args.push("--full-auto".to_string());
+        }
+        push_model(&mut args, input);
+        Self::push_provider_overrides(&mut args, &mut env, input.provider);
+        // 分层原生配置（中转站片段 ← 运行配置片段，已在 core 深合并并拍平成叶子）。
+        // 托管键（路由 / MCP / model / effort / yolo）不会出现在这里，由下面各自注入。
+        args.extend(crate::native_codex_config_args(options));
+        args.extend(input.mcp_args.iter().cloned());
+        if let Some(prompt) = input.append_system_prompt {
+            Self::push_developer_instructions_override(&mut args, prompt);
+        }
+        args.extend(input.mcp_isolation_args.iter().cloned());
 
+        if !ssh {
+            // 标题带 thread-id：resume 与新会话都注入（resume 后活跃线程 id 同样经标题回报）
+            Self::push_terminal_title_override(&mut args);
+            // 屏幕模式：托管会话默认 fullscreen，`adapterOptions.screenMode` 可覆盖
+            Self::push_screen_mode_override(&mut args, options);
+            // 轻量 / 低配（[performance] 经 options 下发；缺键不注入）
+            Self::push_tui_perf_overrides(&mut args, options);
+        }
+        // effort → `-c model_reasoning_effort=<v>`（max 映射 xhigh）。
+        // `-c` 是全局 flag，必须在 resume 子命令之前。
+        if let Some(effort) = crate::effort_from_options(options)
+            .and_then(|effort| crate::codex_reasoning_effort(&effort))
+        {
+            push_flag(&mut args, "-c", format!("model_reasoning_effort={effort}"));
+        }
+        if input.yolo_mode && !ssh {
+            Self::push_yolo_mode_arg(&mut args);
+        }
+        // extraArgs 追加在 resume 子命令 / positional prompt 之前
+        args.extend(crate::extra_args_from_options(options));
+
+        let forks = crate::fork_source(options, input.resume_id)?.is_some();
+        match input.runtime {
+            LaunchRuntime::Local if forks => {
+                let cwd = options
+                    .get("forkCwd")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(input.workspace_path.unwrap_or(input.project_path));
+                push_flag(&mut args, "-C", cwd);
+            }
+            LaunchRuntime::Wsl if !input.launch_dir.is_empty() => {
+                push_flag(&mut args, "-C", input.launch_dir);
+            }
+            LaunchRuntime::Local | LaunchRuntime::Wsl | LaunchRuntime::Ssh => {}
+        }
+        crate::push_codex_session_args(&mut args, options, input.resume_id)?;
+        // [PROMPT] 位置参数（必须在所有 --option 之后）
+        args.extend(input.initial_prompt.map(str::to_string));
+
+        let mut unsupported = vec![LaunchOption::Verbose, LaunchOption::MaxTurns];
+        if ssh {
+            unsupported.push(LaunchOption::ScreenMode);
+        }
+        Ok(LaunchArgs {
+            args,
+            env: env.into_iter().collect(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // 不隔离 CODEX_HOME：Codex 直接使用真实 ~/.codex（与 Claude 一致），
         // 这样 `codex resume <id>` 能命中真实 sessions、ccswitch 换 provider 后历史不丢。
         // MCP 隔离改由 per-launch `-c` override 完成（见下），无需复制/sanitize home。
@@ -2012,75 +2190,25 @@ impl CliToolAdapter for CodexAdapter {
         Self::migrate_stale_global_ccpanes_mcp_config();
         Self::ensure_yolo_local_project_trust(ctx);
 
-        Self::push_provider_overrides(&mut args, &mut env_inject, ctx.provider.as_ref());
-
-        // 分层原生配置（中转站片段 ← 运行配置片段，已在 core 深合并并拍平成叶子）。
-        // 托管键（路由 / MCP / model / effort / yolo）不会出现在这里，由下面各自注入。
-        args.extend(crate::native_codex_config_args(&ctx.adapter_options));
-
+        let mut input = LaunchArgsInput::local(ctx);
         // MCP 注入使用 Codex 的 per-launch -c override，避免写入用户全局 config.toml。
         if ctx.skip_mcp {
             info!(
                 session_id = %ctx.session_id,
                 "codex: skip_mcp=true, skipping Codex MCP overrides"
             );
-            Self::push_mcp_enabled_override(&mut args, "ccpanes", false);
+            Self::push_mcp_enabled_override(&mut input.mcp_args, "ccpanes", false);
         } else {
-            self.push_mcp_overrides(&mut args, ctx);
+            self.push_mcp_overrides(&mut input.mcp_args, ctx);
         }
-
-        if let Some(ref prompt) = ctx.append_system_prompt {
-            Self::push_developer_instructions_override(&mut args, prompt);
-        }
-
-        Self::push_mcp_isolation_overrides(&mut args, ctx);
+        Self::push_mcp_isolation_overrides(&mut input.mcp_isolation_args, ctx);
 
         // CC-Panes 技能（内置 + 工作空间）：链接进启动目录的 `.agents/skills/`，不写 ~/.codex
         Self::link_project_skills(ctx);
 
-        // 标题带 thread-id：resume 与新会话都注入（resume 后活跃线程 id 同样经标题回报）
-        Self::push_terminal_title_override(&mut args);
-
-        // 屏幕模式：托管会话默认 fullscreen，`adapterOptions.screenMode` 可覆盖
-        Self::push_screen_mode_override(&mut args, &ctx.adapter_options);
-
-        // 轻量 / 低配（[performance] 经 options 下发；缺键不注入）
-        Self::push_tui_perf_overrides(&mut args, &ctx.adapter_options);
-
-        // effort → `-c model_reasoning_effort=<v>`（max 映射 xhigh）。
-        // `-c` 是全局 flag，必须在 resume 子命令之前。
-        if let Some(effort) = crate::effort_from_options(&ctx.adapter_options)
-            .and_then(|effort| crate::codex_reasoning_effort(&effort))
-        {
-            args.push("-c".to_string());
-            args.push(format!("model_reasoning_effort={effort}"));
-        }
-
-        if ctx.yolo_mode {
-            Self::push_yolo_mode_arg(&mut args);
-        }
-
-        // extraArgs 追加在 resume 子命令 / positional prompt 之前
-        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
-
-        if crate::fork_source(&ctx.adapter_options, ctx.resume_id.as_deref())?.is_some() {
-            args.extend([
-                "-C".into(),
-                ctx.adapter_options
-                    .get("forkCwd")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(ctx.workspace_path.as_deref().unwrap_or(&ctx.project_path))
-                    .to_owned(),
-            ]);
-        }
-        crate::push_codex_session_args(&mut args, &ctx.adapter_options, ctx.resume_id.as_deref())?;
-
-        // [PROMPT] 位置参数（必须在所有 --option 之后）
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("codex", args)?;
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
+        let env_inject = launch.env.into_iter().collect();
 
         info!(
             session_id = %ctx.session_id,
@@ -2116,14 +2244,16 @@ impl CliToolAdapter for CodexAdapter {
             .is_none_or(|def| def.default_enabled)
     }
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: None,
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {

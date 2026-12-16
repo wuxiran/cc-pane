@@ -1,18 +1,14 @@
-// 首页「安装其他 Agent」的推荐清单：每个 CLI 的官方安装方式。
-// 命令逐条核对过官方文档（2026-11）；改动前先去官网对一遍，不要凭记忆改包名。
-// 只列 CC-Panes 自己支持（能一键启动）的 CLI，id 与 KNOWN_CLI_TOOLS 对齐。
+// 首页「安装其他 Agent」的推荐清单：列哪些、什么顺序由这里定；
+// 名字、主页与安装命令来自适配器的 descriptor（docs/124），改命令去 cc-cli-adapters。
+import {
+  CLI_DESCRIPTORS,
+  type InstallMethod,
+  type InstallPlatform,
+  type LaunchableCliTool,
+} from "@/lib/cliDescriptors";
 import type { PackageManagerId } from "@/types";
 
-export type InstallPlatform = "mac" | "linux" | "windows";
-
-export interface InstallMethod {
-  /** 方式名（Homebrew / npm / 官方脚本…），专有名词不走 i18n；官方脚本用 i18n key 标记。 */
-  label: string;
-  command: string;
-  platforms: readonly InstallPlatform[];
-  /** 依赖的包管理器/工具；本机没有时这条排到后面并标「未检测到」。 */
-  requires?: PackageManagerId;
-}
+export type { InstallMethod, InstallPlatform };
 
 export interface AgentCatalogEntry {
   id: string;
@@ -24,131 +20,27 @@ export interface AgentCatalogEntry {
 /** label 取这个值时，UI 显示 i18n 的「官方脚本」。 */
 export const OFFICIAL_SCRIPT_LABEL = "script";
 
-const UNIX: readonly InstallPlatform[] = ["mac", "linux"];
-const WIN: readonly InstallPlatform[] = ["windows"];
-const ALL: readonly InstallPlatform[] = ["mac", "linux", "windows"];
-
-export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
-  {
-    id: "claude",
-    name: "Claude Code",
-    homepage: "https://code.claude.com/docs/en/setup",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://claude.ai/install.sh | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://claude.ai/install.ps1 | iex", platforms: WIN },
-      { label: "Homebrew", command: "brew install --cask claude-code", platforms: ["mac"], requires: "brew" },
-      { label: "npm", command: "npm install -g @anthropic-ai/claude-code", platforms: ALL, requires: "npm" },
-    ],
-  },
-  {
-    id: "codex",
-    name: "Codex",
-    homepage: "https://github.com/openai/codex",
-    methods: [
-      { label: "npm", command: "npm install -g @openai/codex", platforms: ALL, requires: "npm" },
-      { label: "Homebrew", command: "brew install --cask codex", platforms: ["mac"], requires: "brew" },
-    ],
-  },
-  {
-    id: "gemini",
-    name: "Gemini CLI",
-    homepage: "https://github.com/google-gemini/gemini-cli",
-    methods: [
-      { label: "Homebrew", command: "brew install gemini-cli", platforms: UNIX, requires: "brew" },
-      { label: "npm", command: "npm install -g @google/gemini-cli", platforms: ALL, requires: "npm" },
-    ],
-  },
-  {
-    id: "opencode",
-    name: "OpenCode",
-    homepage: "https://opencode.ai/docs/",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://opencode.ai/install | bash", platforms: UNIX, requires: "curl" },
-      { label: "Homebrew", command: "brew install anomalyco/tap/opencode", platforms: UNIX, requires: "brew" },
-      { label: "Scoop", command: "scoop install opencode", platforms: WIN, requires: "scoop" },
-      { label: "npm", command: "npm install -g opencode-ai", platforms: ALL, requires: "npm" },
-    ],
-  },
-  {
-    // Google 的终端 agent，二进制名 agy（2026-06 起取代个人版 Gemini CLI）。
-    id: "antigravity",
-    name: "Antigravity",
-    homepage: "https://github.com/google-antigravity/antigravity-cli",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://antigravity.google/cli/install.ps1 | iex", platforms: WIN },
-    ],
-  },
-  {
-    id: "cursor",
-    name: "Cursor Agent",
-    homepage: "https://cursor.com/cli",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl https://cursor.com/install -fsS | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm 'https://cursor.com/install?win32=true' | iex", platforms: WIN },
-    ],
-  },
-  {
-    id: "kimi",
-    name: "Kimi Code",
-    homepage: "https://github.com/MoonshotAI/kimi-code",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://code.kimi.com/kimi-code/install.ps1 | iex", platforms: WIN },
-    ],
-  },
-  {
-    id: "grok",
-    name: "Grok",
-    homepage: "https://docs.x.ai/build/overview",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://x.ai/cli/install.sh | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://x.ai/cli/install.ps1 | iex", platforms: WIN },
-      { label: "npm", command: "npm install -g @xai-official/grok", platforms: ALL, requires: "npm" },
-    ],
-  },
-  {
-    id: "pi",
-    name: "Pi",
-    homepage: "https://www.npmjs.com/package/@earendil-works/pi-coding-agent",
-    methods: [
-      { label: "npm", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent", platforms: ALL, requires: "npm" },
-    ],
-  },
-  {
-    id: "omp",
-    name: "Oh My Pi",
-    homepage: "https://omp.sh/docs/quickstart",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://omp.sh/install | sh", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://omp.sh/install.ps1 | iex", platforms: WIN },
-      { label: "Homebrew", command: "brew install can1357/tap/omp", platforms: UNIX, requires: "brew" },
-      { label: "Bun", command: "bun install -g @oh-my-pi/pi-coding-agent", platforms: ALL, requires: "bun" },
-    ],
-  },
-  {
-    id: "jcode",
-    name: "JCode",
-    homepage: "https://jcode.sh",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -fsSL https://jcode.sh/install | bash", platforms: UNIX, requires: "curl" },
-      { label: OFFICIAL_SCRIPT_LABEL, command: "irm https://jcode.sh/install.ps1 | iex", platforms: WIN },
-    ],
-  },
-  {
-    // Freehand（Microsoft Research，PyPI freehand-ai）只支持 macOS / Linux；Windows 只能装进
-    // WSL2，CC-Panes 也只经 WSL 启动它（docs/118）。
-    id: "freehand",
-    name: "Freehand",
-    homepage: "https://github.com/microsoft/FreeHand",
-    methods: [
-      { label: OFFICIAL_SCRIPT_LABEL, command: "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh", platforms: UNIX, requires: "curl" },
-      { label: "uv", command: "uv tool install freehand-ai", platforms: UNIX },
-      { label: "pip", command: "pip install freehand-ai", platforms: UNIX },
-      { label: "WSL2", command: "wsl -e sh -c \"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh\"", platforms: WIN },
-    ],
-  },
+/** 没有核实过主页的 CLI（Kiro / fx / Muse）不进推荐清单。 */
+const CATALOG_ORDER: readonly LaunchableCliTool[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "opencode",
+  "antigravity",
+  "cursor",
+  "kimi",
+  "grok",
+  "pi",
+  "omp",
+  "jcode",
+  "freehand",
 ];
+
+export const AGENT_CATALOG: readonly AgentCatalogEntry[] = CATALOG_ORDER.flatMap((id) => {
+  const { productName, install } = CLI_DESCRIPTORS[id];
+  if (!install.homepage) return [];
+  return [{ id, name: productName, homepage: install.homepage, methods: install.methods }];
+});
 
 export function currentInstallPlatform(): InstallPlatform {
   if (typeof navigator === "undefined") return "mac";

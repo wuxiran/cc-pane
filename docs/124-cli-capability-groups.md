@@ -12,7 +12,7 @@
 | 组 | 内容 | 位置 |
 | --- | --- | --- |
 | descriptor | 可执行名、主目录与环境变量、共享 / 隔离条目、安装与升级、供应商冲突变量、接口类型、ACP 命令 | `cc-cli-adapters/src/descriptor.rs` |
-| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs` |
+| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs`、`resume_id.rs`、`lifecycle.rs`（信任与卸载残留） |
 | injection | MCP / Skills / 提示词注入 | 已有 `InjectionProfile`（docs/110） |
 | discovery | 读取用户已有的 Skills、MCP | `cc-cli-adapters/src/discovery.rs` |
 | events | hook 映射、hook 内容解析、终端状态、权限审批 | `cc-cli-adapters/src/hook_turn.rs` 等 |
@@ -30,6 +30,13 @@
 3. **不猜**。没核实过的字段名、包名、路径按「未知」返回，并在注释里写依据。
 4. **行为不变优先**。迁移 PR 只改结构；顺带修的 bug 单列在 PR 说明里并配测试。
 5. **各 CLI 的配置格式留在各自适配器里**，`CliTool` 枚举与穷举 match 的保护作用保留。
+
+### descriptor
+
+每个适配器文件里一份 `DESCRIPTOR` 常量，登记进 `descriptor::ALL`；结构体没有 `Default`，加字段时每个 CLI 都要表态。
+后端按 id 查 `descriptor_for`；前端读 `web/lib/cliDescriptors.json`，改完用
+`UPDATE_CLI_DESCRIPTORS=1 cargo test -p cc-cli-adapters --test cli_descriptors` 重新生成，不手改。
+没有适配器的 ACP 引擎（qwen、copilot、dsh、openclaw）和 Codex 原生 App Server 留在 `acp_engine.rs`。
 
 ### launch
 
@@ -72,7 +79,7 @@ pub struct LaunchArgs {
 
 ### events
 
-由 `fix/notify-result-daemon` 起的 `hook_turn_info` 扩展而来：把一条 hook 内容解析为标准字段
+由 `fix/notify-result-daemon` 起的 `decode_hook` 扩展而来：把一条 hook 内容解析为标准字段
 （prompt、回复、记录路径、工具名 / id / 摘要、错误类型），状态机不认识任何一家的字段名。
 
 ## 防回退

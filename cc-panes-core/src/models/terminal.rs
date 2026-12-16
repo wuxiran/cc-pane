@@ -310,8 +310,17 @@ impl CreateSessionRequest {
     /// 兼容映射：优先使用 cli_tool，fallback 到 launch_claude
     pub fn effective_cli_tool(&self) -> CliTool {
         match self.cli_tool {
-            CliTool::None if self.launch_claude => CliTool::Claude,
+            CliTool::None => self.legacy_cli_tool(),
             other => other,
+        }
+    }
+
+    /// 旧字段 `launch_claude` 单独表达的 CLI，不看 `cli_tool`。
+    pub fn legacy_cli_tool(&self) -> CliTool {
+        if self.launch_claude {
+            CliTool::Claude
+        } else {
+            CliTool::None
         }
     }
 }

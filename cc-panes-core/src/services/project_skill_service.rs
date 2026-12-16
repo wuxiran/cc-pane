@@ -24,7 +24,7 @@ pub use cc_cli_adapters::discovery::ProjectSkillRoot;
 
 fn project_skill_roots() -> &'static [ProjectSkillRoot] {
     static ROOTS: LazyLock<Vec<ProjectSkillRoot>> =
-        LazyLock::new(|| cc_cli_adapters::discovery::builtin_registry().project_skill_roots());
+        LazyLock::new(|| cc_cli_adapters::builtin_registry().project_skill_roots());
     &ROOTS
 }
 

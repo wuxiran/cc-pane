@@ -27,6 +27,14 @@
 //!   不与 Codex 的 `.agents/skills` 链接互相踩。
 //! - 平台：macOS / Linux；Windows 只能 WSL2（Freehand 在原生 Windows 上直接拒绝运行）。
 
+use crate::descriptor::{
+    CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod, ProviderEnvDescriptor,
+    GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     effort_from_options, extra_args_from_options, CliAdapterContext, CliCommandResult, CliProvider,
     CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -48,6 +56,52 @@ const FREEHAND_SUBCOMMANDS: &[&str] = &[
     "doctor", "gc", "update", "check",
 ];
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "freehand",
+    display_name: "Freehand",
+    product_name: "Freehand",
+    short_name: "Freehand",
+    executable: FREEHAND_EXECUTABLE,
+    // 「commands run with your permissions: Freehand has no sandbox」
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        // Microsoft Research，PyPI freehand-ai，只支持 macOS / Linux；Windows 只能装进 WSL2，
+        // CC-Panes 也只经 WSL 启动它（docs/118）。`freehand update` 按安装它的工具升级。
+        homepage: Some("https://github.com/microsoft/FreeHand"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh", UNIX, Some("curl")),
+            InstallMethod::new("uv", "uv tool install freehand-ai", UNIX, None),
+            InstallMethod::new("pip", "pip install freehand-ai", UNIX, None),
+            InstallMethod::new("WSL2", "wsl -e sh -c \"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh\"", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: Some("freehand-ai"),
+        self_update: Some("freehand update"),
+        wsl: None,
+        missing_hint: Some("Install Freehand with: uv tool install freehand-ai (or pip install freehand-ai, or curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh); macOS/Linux, Windows via WSL2 only. Then run: freehand login"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 密钥来自 `--api-key-env` 指向的变量（缺省 ANTHROPIC_API_KEY / OPENAI_API_KEY，OpenAI 类
+        // 托管时指向 CODEX_API_KEY）；anthropic SDK 还会自己读 ANTHROPIC_AUTH_TOKEN 并同时发两种
+        // 认证头。托管启动前清掉继承值，防止用户 shell 里的凭证盖掉 / 混进本次托管 Provider
+        // （地址只走 `--api-base`，BASE_URL 一并清掉保持确定性）。
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CODEX_API_KEY",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimaryCodexWire,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: None,
+};
+
 pub struct FreehandAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -56,16 +110,7 @@ pub struct FreehandAdapter {
 impl FreehandAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "freehand".into(),
-                display_name: "Freehand".into(),
-                executable: FREEHAND_EXECUTABLE.into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 // resume id 来源：启动后扫 `$FREEHAND_HOME/sessions/*/session.json`
@@ -189,40 +234,6 @@ fn push_provider_args(
     Ok(())
 }
 
-/// 本机 adapter 与 WSL 启动链共用的参数构造（不含可执行文件）。
-///
-/// 顺序：resume / provider → model → effort → extraArgs → 位置参数 prompt（必须最后）。
-pub fn freehand_launch_args(
-    provider: Option<&CliProvider>,
-    model: Option<&str>,
-    adapter_options: &HashMap<String, serde_json::Value>,
-    resume_id: Option<&str>,
-    initial_prompt: Option<&str>,
-) -> Result<Vec<String>> {
-    let model = nonempty(model);
-    let mut args = Vec::new();
-    if let Some(resume_id) = nonempty(resume_id) {
-        // provider 绑定在会话里，恢复时 Freehand 忽略 provider 三项（只打印提示），不传
-        args.push("--resume".to_string());
-        args.push(resume_id.to_string());
-    } else if let Some(provider) = provider {
-        push_provider_args(&mut args, provider, model)?;
-    }
-    if let Some(model) = model {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(effort) = effort_from_options(adapter_options) {
-        args.push("--effort".to_string());
-        args.push(effort);
-    }
-    args.extend(extra_args_from_options(adapter_options));
-    if let Some(prompt) = initial_prompt.and_then(freehand_prompt_arg) {
-        args.push(prompt);
-    }
-    Ok(args)
-}
-
 impl FreehandAdapter {
     /// 把挂载根里的技能链接进启动目录的 `.freehand/skills/<name>`（与 Codex 同一套收据 /
     /// exclude / 会话租约）。会话结束由终端服务的 `project_skills::release_session` 收掉。
@@ -269,6 +280,10 @@ fn parse_freehand_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMc
 }
 
 impl CliToolAdapter for FreehandAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -293,6 +308,14 @@ impl CliToolAdapter for FreehandAdapter {
             freehand_home().map(|home| home.join("config.json")),
             parse_freehand_user_mcp,
         )
+    }
+
+    /// 没有发号参数，也不在标题里报 id。WSL 会话在发行版的 `~/.freehand` 下，不采集（docs/118）。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::DirectoryScan(crate::SessionScan {
+            store: crate::SessionStore::FreehandSessions,
+            runtimes: crate::ResumeIdRuntimes::LOCAL,
+        })
     }
 
     /// docs/118：当前代码的真实注入面。
@@ -320,6 +343,39 @@ impl CliToolAdapter for FreehandAdapter {
         freehand_home().map(|home| home.join("skills"))
     }
 
+    /// 顺序：resume / provider → model → effort → extraArgs → 位置参数 prompt（必须最后）。
+    /// append_system_prompt / yolo / MCP 没有对应的启动面（见模块头）。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = Vec::new();
+        let mut unsupported = vec![
+            LaunchOption::SystemPrompt,
+            LaunchOption::Yolo,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+        ];
+        let model = input.model_id();
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            // provider 绑定在会话里，恢复时 Freehand 忽略 provider 三项（只打印提示），不传
+            push_flag(&mut args, "--resume", resume_id);
+        } else if input.runtime == LaunchRuntime::Ssh {
+            // SSH 启动面未开放（injection_profile），只裸启动
+            unsupported.push(LaunchOption::ProviderSelection);
+        } else if let Some(provider) = input.provider {
+            push_provider_args(&mut args, provider, model)?;
+        }
+        push_model(&mut args, input);
+        if let Some(effort) = effort_from_options(input.adapter_options) {
+            push_flag(&mut args, "--effort", effort);
+        }
+        args.extend(extra_args_from_options(input.adapter_options));
+        args.extend(input.initial_prompt.and_then(freehand_prompt_arg));
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // Freehand 自己在原生 Windows 上直接拒绝运行（需要 POSIX bash）。本机启动走到这里时
         // 给出明确报错；WSL 运行时不经本函数（见 terminal_service/wsl_codex.rs）。
@@ -330,15 +386,7 @@ impl CliToolAdapter for FreehandAdapter {
         }
         Self::link_project_skills(ctx);
 
-        let args = freehand_launch_args(
-            ctx.provider.as_ref(),
-            ctx.model_id(),
-            &ctx.adapter_options,
-            ctx.resume_id.as_deref(),
-            ctx.initial_prompt.as_deref(),
-        )?;
-
-        // append_system_prompt / yolo_mode / MCP 有意不消费：Freehand 没有对应的启动面（见模块头）。
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
         let (command, args) = ctx.resolve_launch(FREEHAND_EXECUTABLE, args)?;
 
         info!(
