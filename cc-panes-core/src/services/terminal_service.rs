@@ -6984,8 +6984,8 @@ impl TerminalService {
 
         // ~ 或 ~/ 表示 home 目录，SSH 登录默认就在 home，跳过 cd
         if ssh.remote_path != "~" && ssh.remote_path != "~/" {
-            let escaped_path = Self::shell_escape(&ssh.remote_path);
-            remote_parts.push(format!("cd {}", escaped_path));
+            let target = cc_panes_paths::posix_cd_target(&ssh.remote_path);
+            remote_parts.push(format!("cd {target}"));
         }
         let base_cli = Self::ssh_remote_cli_command(cli_tool, yolo_mode);
         // exec：让 CLI 进程替换掉这层 shell，命令行只在启动瞬间存在，会话期间不留在进程表里
@@ -11640,6 +11640,35 @@ mod tests {
             &native,
         );
         assert!(!claude.contains("service_tier"), "{claude}");
+    }
+
+    /// 引号里的 `~` 不会展开：`~/x` 要改写成 `$HOME`，否则远端报目录不存在。
+    #[test]
+    fn ssh_remote_command_enters_home_relative_directories() {
+        let command = |remote_path: &str| {
+            let ssh = SshConnectionInfo {
+                host: "example.com".to_string(),
+                port: 22,
+                user: Some("dev".to_string()),
+                remote_path: remote_path.to_string(),
+                identity_file: None,
+                machine_id: None,
+                auth_method: None,
+            };
+            TerminalService::build_ssh_remote_command(
+                &ssh,
+                CliTool::Claude,
+                &HashMap::new(),
+                None,
+                false,
+                &HashMap::new(),
+                true,
+            )
+            .0
+        };
+        assert_eq!(command("~/my app"), "cd \"$HOME\"/'my app' && exec claude");
+        assert_eq!(command("/srv/app"), "cd '/srv/app' && exec claude");
+        assert_eq!(command("~"), "exec claude");
     }
 
     /// SSH 远端只导出五个非路径并行度键，`${K:-v}` 形式让远端 profile 已设的值优先；

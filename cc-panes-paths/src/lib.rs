@@ -23,6 +23,7 @@
 mod data_dir;
 mod identity;
 mod normalize;
+mod shell;
 mod wsl;
 
 pub use data_dir::{
@@ -34,6 +35,7 @@ pub use normalize::{
     comparison_key, comparison_path, normalize_project_path, path_starts_with, paths_equivalent,
     simplify_opt_path_str, simplify_path, simplify_path_str,
 };
+pub use shell::{posix_cd_target, posix_quote};
 pub use wsl::{
     mnt_drive_letter, parse_wsl_unc, to_windows_unc, to_wsl_posix, wsl_compare_key,
     DEFAULT_WSL_MOUNT_ROOT,
