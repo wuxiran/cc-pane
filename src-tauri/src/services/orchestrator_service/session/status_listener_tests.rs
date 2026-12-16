@@ -69,6 +69,17 @@ fn slow_tool(tool_use_id: &str) -> NotifierCall {
     }
 }
 
+/// 用户按 Esc 打断（终端状态 working → idle）不是「完成」。
+#[tokio::test(start_paused = true)]
+async fn interrupted_turn_sends_no_completion_notice() {
+    let app = listening_app();
+    hook(&app, "prompt-before", serde_json::json!({}));
+    hook(&app, "turn-end", serde_json::json!({ "interrupted": true }));
+    assert!(!calls(&app)
+        .iter()
+        .any(|call| matches!(call, NotifierCall::TurnEnd { .. })));
+}
+
 #[tokio::test(start_paused = true)]
 async fn transitions_map_to_notifier_calls() {
     let app = listening_app();

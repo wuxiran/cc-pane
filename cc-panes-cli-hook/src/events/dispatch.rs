@@ -27,6 +27,7 @@
 //!     `OSC 777;notify;CCPanes;<agent>;<event>` 写入终端，随 PTY 字节流到达后端。
 //!     WSL/SSH 运行时 HTTP 到不了后端，这是状态机唯一的信号来源。
 
+use cc_cli_adapters::CliToolRegistry;
 use serde_json::json;
 
 use crate::common::{
@@ -48,8 +49,8 @@ pub fn report(event_name: &str) -> Option<String> {
 /// 前置条件（不满足则静默跳过）：
 /// - `CC_PANES_PTY_SESSION_ID` 存在 —— 证明运行在 CC-Panes 受管终端里，
 ///   避免污染用户其他终端的 hook stdout 协议
-/// - CLI 是 claude —— terminalSequence 是 Claude Code 的机制，
-///   Codex/Gemini 的 hook stdout 语义不同
+/// - 该 CLI 的 adapter 声明了 `hook_stdout_writes_terminal` —— terminalSequence 是
+///   Claude Code 的机制，别家的 hook stdout 语义不同
 ///
 /// 调用方保证该子命令的 stdout 没有其他输出（JSON 必须独占 stdout）。
 pub fn emit_terminal_sequence(event_name: &str) {
@@ -57,7 +58,10 @@ pub fn emit_terminal_sequence(event_name: &str) {
         return;
     }
     let agent = optional_env("CC_PANES_CLI_TOOL").unwrap_or_else(|| "claude".to_string());
-    if agent != "claude" {
+    let writes_terminal = CliToolRegistry::with_builtin_adapters()
+        .get(&agent)
+        .is_some_and(|adapter| adapter.hook_stdout_writes_terminal());
+    if !writes_terminal {
         return;
     }
     let seq = format!("\x1b]777;notify;CCPanes;{agent};{event_name}\x1b\\");

@@ -25,6 +25,10 @@
 //!   惰性，不影响用户在 CC-Panes 之外手动使用 pi。RPC 模式（`--mode rpc`）
 //!   同样加载扩展，但 RPC 启动链固定 skip_mcp=true（v1 不注入）。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, ANY_OS, GEMINI_API_BASE,
+};
 use crate::launch_args::{
     build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
 };
@@ -92,10 +96,87 @@ pub(crate) struct PiFamilyConfig {
     pub(crate) skill_mount: crate::SkillMount,
 }
 
-pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
+/// The Pi family (Pi and Oh My Pi) resolves credentials from documented
+/// provider environment variables. Remove inherited values before
+/// injecting the selected managed Provider (especially Anthropic
+/// auth-token precedence). Also clear generic CC-Panes Provider
+/// variables that the adapters do not support, so a managed custom
+/// endpoint cannot bypass adapter validation.
+pub(crate) const PI_FAMILY_CONFLICT_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CODEX_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GEMINI_API_BASE",
+    "XAI_API_KEY",
+    "XAI_BASE_URL",
+    "GROK_MODELS_BASE_URL",
+    "GROK_CLI_CHAT_PROXY_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "AWS_REGION",
+    "AWS_PROFILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLOUD_ML_REGION",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_CLOUD_PROJECT",
+    "GCLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+];
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
     id: "pi",
     display_name: "Pi Coding Agent",
+    product_name: "Pi",
+    short_name: "Pi",
     executable: "pi",
+    // 上游 README「No permission popups」
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://www.npmjs.com/package/@earendil-works/pi-coding-agent"),
+        methods: &[InstallMethod::new(
+            "npm",
+            "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            ANY_OS,
+            Some("npm"),
+        )],
+        npm_package: Some("@earendil-works/pi-coding-agent"),
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some(
+            "Install Pi with: npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+        ),
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: PI_FAMILY_CONFLICT_VARS,
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Pi",
+        program: AcpProgram::Npx("pi-acp@0.0.33"),
+        args: &[],
+        requirement: "npm (npx) + configured Pi",
+        env: &[],
+        registry_id: Some("pi-acp"),
+    }),
+};
+
+pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
+    id: DESCRIPTOR.id,
+    display_name: DESCRIPTOR.display_name,
+    executable: DESCRIPTOR.executable,
     agent_home_dir: ".pi",
     managed_state_dir_name: PI_MANAGED_STATE_DIR_NAME,
     supports_transport_option: true,
@@ -107,9 +188,9 @@ pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
 };
 
 pub(crate) const OMP_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
-    id: "omp",
-    display_name: "Oh My Pi",
-    executable: "omp",
+    id: crate::omp::DESCRIPTOR.id,
+    display_name: crate::omp::DESCRIPTOR.display_name,
+    executable: crate::omp::DESCRIPTOR.executable,
     agent_home_dir: ".omp",
     managed_state_dir_name: OMP_MANAGED_STATE_DIR_NAME,
     supports_transport_option: false,
@@ -496,17 +577,11 @@ pub(crate) struct PiFamilyAdapter {
 }
 
 impl PiFamilyAdapter {
-    pub(crate) fn new(config: PiFamilyConfig, caps: CliToolCapabilities) -> Self {
-        let info = CliToolInfo {
-            id: config.id.into(),
-            display_name: config.display_name.into(),
-            executable: config.executable.into(),
-            version_args: vec!["--version".into()],
-            installed: false,
-            version: None,
-            path: None,
-            capabilities: None,
-        };
+    pub(crate) fn new(
+        config: PiFamilyConfig,
+        info: CliToolInfo,
+        caps: CliToolCapabilities,
+    ) -> Self {
         Self { config, info, caps }
     }
 
@@ -676,7 +751,11 @@ pub struct PiAdapter {
 impl PiAdapter {
     pub fn new() -> Self {
         Self {
-            family: PiFamilyAdapter::new(PI_FAMILY_CONFIG, pi_capabilities()),
+            family: PiFamilyAdapter::new(
+                PI_FAMILY_CONFIG,
+                DESCRIPTOR.tool_info(),
+                pi_capabilities(),
+            ),
         }
     }
 }
@@ -877,6 +956,10 @@ fn inject_pi_mcp_bridge(ctx: &CliAdapterContext, result: &mut CliCommandResult) 
 }
 
 impl CliToolAdapter for PiAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         self.family.info()
     }

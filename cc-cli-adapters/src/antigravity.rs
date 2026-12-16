@@ -60,6 +60,10 @@
 //! - ACP：agy 原生提供 `agy acp`，已在「对 agent 说」引擎表登记（src-tauri
 //!   acp_chat_commands.rs），与本适配器的终端启动面无关。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{
     build_launch_args, nonblank, push_flag, LaunchArgs, LaunchArgsInput, LaunchOption,
     LaunchRuntime, SelectedModel,
@@ -376,6 +380,81 @@ fn stage_session_hooks(
     Some(dir)
 }
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "antigravity",
+    display_name: "Antigravity",
+    product_name: "Antigravity",
+    short_name: "Antigravity",
+    executable: ANTIGRAVITY_EXECUTABLE,
+    always_auto_approves: false,
+    // 账号目录替换 `~/.gemini`。agy 1.5.14 实测不读 `GEMINI_HOME`，真正生效的是启动 / 登录命令里的
+    // `--gemini_dir <账号目录>`（适配器与 core 的 `login_command` 加）；`GEMINI_HOME` 仍随环境带上，
+    // 只作标记与兼容。只链接 T3 Code 验证过的技能目录和规则文件。
+    home: Some(HomeDescriptor {
+        dir_env_var: "GEMINI_HOME",
+        default_rel_home: ".gemini",
+        data_subdir: None,
+        transcript_subdir: None,
+        shared: &[
+            "AGENTS.md",
+            "GEMINI.md",
+            "config/skills.json",
+            "config/skills",
+            "antigravity-cli/skills",
+        ],
+        isolated: &[
+            "oauth_creds.json",
+            "google_accounts.json",
+            "antigravity-acp",
+            "antigravity-cli/conversations",
+        ],
+        // agy 把所有登录放进同一个钥匙串条目、不分目录；只有当它认为自己在远程连接里才改用目录里的
+        // 文件存凭据（T3 Code 的做法；agy 1.5.14 日志实测："Using file-based token storage because
+        // SSH session detected"）。所以它的登录账号在登录和启动时都带这个变量，否则换了目录
+        // （`--gemini_dir`）也还是同一个号。
+        isolation_env: Some(("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")),
+    }),
+    install: InstallDescriptor {
+        // Google 的终端 agent，二进制名 agy（2026-06 起取代个人版 Gemini CLI）。
+        homepage: Some("https://github.com/google-antigravity/antigravity-cli"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://antigravity.google/cli/install.sh | bash", UNIX, Some("curl")),
+            InstallMethod::new(SCRIPT, "irm https://antigravity.google/cli/install.ps1 | iex", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Antigravity CLI with: curl -fsSL https://antigravity.google/cli/install.sh | bash (macOS/Linux) or irm https://antigravity.google/cli/install.ps1 | iex (Windows)"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 只接 Gemini 类型：密钥账号用 `GEMINI_API_KEY`。两个都设时 agy 用 `GOOGLE_API_KEY`
+        // （1.5.14 二进制里的提示："Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using
+        // GOOGLE_API_KEY."），继承下来会盖掉托管密钥，所以清掉。
+        conflict_vars: &[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_API_BASE",
+            "GOOGLE_GEMINI_BASE_URL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Gemini,
+        // agy CHANGELOG：Gemini API 直连时 "point `GOOGLE_GEMINI_BASE_URL` at a custom endpoint"。
+        gemini_base_url_var: "GOOGLE_GEMINI_BASE_URL",
+    },
+    // `agy acp`：官方文档 antigravity.google/docs/cli/acp 的原生 ACP 服务端
+    // （stdin/stdout JSON-RPC，复用交互 agy 的登录态，未登录时 `agy acp --login`）。
+    acp: Some(AcpDescriptor {
+        label: "Antigravity",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Antigravity CLI (native ACP, signed in)",
+        env: &[],
+        registry_id: Some("antigravity-acp"),
+    }),
+};
+
 pub struct AntigravityAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -384,16 +463,7 @@ pub struct AntigravityAdapter {
 impl AntigravityAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "antigravity".into(),
-                display_name: "Antigravity".into(),
-                executable: ANTIGRAVITY_EXECUTABLE.into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 // 只接 Gemini 类型供应商（见模块头）：登录账号 `--gemini_dir`，
                 // 密钥账号 `GEMINI_API_KEY` + `--settings {"modelProvider":"gemini"}`。
@@ -436,6 +506,10 @@ impl Default for AntigravityAdapter {
 }
 
 impl CliToolAdapter for AntigravityAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -461,6 +535,13 @@ impl CliToolAdapter for AntigravityAdapter {
         // 系统提示词 / hooks / 推理强度 / 多目录 / 详细输出都只在本机生效（docs/122）。
         profile.skills.prompt_fallback = false;
         profile
+    }
+
+    fn terminal_state(&self) -> Option<crate::TerminalStateProtocol> {
+        Some(crate::TerminalStateProtocol {
+            app: "antigravity",
+            accepts_untagged: true,
+        })
     }
 
     fn project_hooks(&self) -> Vec<crate::ProjectHookDefinition> {

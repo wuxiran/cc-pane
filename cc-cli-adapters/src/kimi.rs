@@ -1,5 +1,9 @@
 //! Kimi CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{
     build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
     LaunchRuntime,
@@ -15,6 +19,61 @@ use tracing::info;
 
 const DEFAULT_KIMI_BASE_URL: &str = "https://api.moonshot.cn/v1";
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "kimi",
+    display_name: "Kimi CLI",
+    product_name: "Kimi Code",
+    short_name: "Kimi",
+    executable: "kimi",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://github.com/MoonshotAI/kimi-code"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "KIMI_API_KEY",
+            "KIMI_BASE_URL",
+            "KIMI_SHARE_DIR",
+            "KIMI_MODEL_NAME",
+            "KIMI_MODEL_API_KEY",
+            "KIMI_MODEL_PROVIDER_TYPE",
+            "KIMI_MODEL_BASE_URL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Chat,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Kimi CLI",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Kimi CLI (native ACP)",
+        env: &[],
+        registry_id: Some("kimi"),
+    }),
+};
+
 pub struct KimiAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -23,16 +82,7 @@ pub struct KimiAdapter {
 impl KimiAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "kimi".into(),
-                display_name: "Kimi CLI".into(),
-                executable: "kimi".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: false,
@@ -149,6 +199,10 @@ impl Default for KimiAdapter {
 }
 
 impl CliToolAdapter for KimiAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

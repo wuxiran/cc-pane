@@ -175,7 +175,11 @@ pub async fn query_directive_session_status(
                     {
                         SessionStatus::WaitingInput
                     } else {
-                        state_machine.status_for_query(&session_id, status.status)
+                        state_machine.status_for_query(
+                            &session_id,
+                            status.status,
+                            status.last_output_at,
+                        )
                     }
                 })
             })

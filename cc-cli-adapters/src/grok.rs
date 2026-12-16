@@ -35,6 +35,11 @@
 //!   `--reasoning-effort`、`--max-turns` 在 1.0.92 顶层 `--help` 里都还在；MCP 仍读项目
 //!   `.grok/config.toml`（`grok inspect` 实测列出 `${VAR}` 形式的条目）。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{
     build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
     LaunchRuntime,
@@ -176,6 +181,86 @@ fn top_level_plugin_dir_supported(command: &str, prefix_args: &[String]) -> Opti
     probed
 }
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "grok",
+    display_name: "Grok CLI",
+    product_name: "Grok",
+    short_name: "Grok",
+    executable: "grok",
+    always_auto_approves: false,
+    // `GROK_HOME` 替换 `~/.grok`。程序本体在默认目录的 `bin/` 下，不链接也不搬。
+    home: Some(HomeDescriptor {
+        dir_env_var: "GROK_HOME",
+        default_rel_home: ".grok",
+        data_subdir: None,
+        transcript_subdir: None,
+        shared: &[
+            "config.toml",
+            "AGENTS.md",
+            "skills",
+            "rules",
+            "agents",
+            "hooks",
+        ],
+        isolated: &["auth.json", "sessions", "bin"],
+        isolation_env: None,
+    }),
+    install: InstallDescriptor {
+        // xAI 官方包是 `@xai-official/grok`（npm 维护者 xai-security <security@x.ai>）；
+        // `@vibe-kit/grok-cli` 是同样提供 `grok` 命令的第三方项目，不是本适配器接的 Grok Build。
+        homepage: Some("https://docs.x.ai/build/overview"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://x.ai/cli/install.sh | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://x.ai/cli/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+            InstallMethod::new(
+                "npm",
+                "npm install -g @xai-official/grok",
+                ANY_OS,
+                Some("npm"),
+            ),
+        ],
+        npm_package: Some("@xai-official/grok"),
+        pypi_package: None,
+        self_update: None,
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "XAI_API_KEY",
+            "XAI_BASE_URL",
+            "GROK_MODELS_BASE_URL",
+            "GROK_CLI_CHAT_PROXY_BASE_URL",
+        ],
+        telemetry_opt_out: &[
+            ("GROK_TELEMETRY_ENABLED", "false"),
+            ("DISABLE_TELEMETRY", "1"),
+            ("DISABLE_ERROR_REPORTING", "1"),
+        ],
+        endpoint: EndpointPreference::Chat,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Grok Build",
+        program: AcpProgram::Native,
+        args: &["agent", "stdio"],
+        requirement: "xAI Grok CLI (native ACP)",
+        env: &[],
+        registry_id: Some("grok-build"),
+    }),
+};
+
 pub struct GrokAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -184,16 +269,7 @@ pub struct GrokAdapter {
 impl GrokAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "grok".into(),
-                display_name: "Grok CLI".into(),
-                executable: "grok".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -586,6 +662,10 @@ impl Default for GrokAdapter {
 }
 
 impl CliToolAdapter for GrokAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -700,14 +780,16 @@ impl CliToolAdapter for GrokAdapter {
     // UserPromptSubmit / Stop / Notification 等）。此层是纯映射，不依赖 hooks
     // 配置文件位置；`supports_project_hooks` 待实机确认配置面后再开启。
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: None,
             transcript_path: text_field(payload, &["transcriptPath", "transcript_path"]),
             last_reply: text_field(payload, &["lastAssistantMessage", "last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {

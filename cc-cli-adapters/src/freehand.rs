@@ -27,6 +27,10 @@
 //!   不与 Codex 的 `.agents/skills` 链接互相踩。
 //! - 平台：macOS / Linux；Windows 只能 WSL2（Freehand 在原生 Windows 上直接拒绝运行）。
 
+use crate::descriptor::{
+    CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod, ProviderEnvDescriptor,
+    GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{
     build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
     LaunchRuntime,
@@ -52,6 +56,52 @@ const FREEHAND_SUBCOMMANDS: &[&str] = &[
     "doctor", "gc", "update", "check",
 ];
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "freehand",
+    display_name: "Freehand",
+    product_name: "Freehand",
+    short_name: "Freehand",
+    executable: FREEHAND_EXECUTABLE,
+    // 「commands run with your permissions: Freehand has no sandbox」
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        // Microsoft Research，PyPI freehand-ai，只支持 macOS / Linux；Windows 只能装进 WSL2，
+        // CC-Panes 也只经 WSL 启动它（docs/118）。`freehand update` 按安装它的工具升级。
+        homepage: Some("https://github.com/microsoft/FreeHand"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh", UNIX, Some("curl")),
+            InstallMethod::new("uv", "uv tool install freehand-ai", UNIX, None),
+            InstallMethod::new("pip", "pip install freehand-ai", UNIX, None),
+            InstallMethod::new("WSL2", "wsl -e sh -c \"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh\"", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: Some("freehand-ai"),
+        self_update: Some("freehand update"),
+        wsl: None,
+        missing_hint: Some("Install Freehand with: uv tool install freehand-ai (or pip install freehand-ai, or curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh); macOS/Linux, Windows via WSL2 only. Then run: freehand login"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 密钥来自 `--api-key-env` 指向的变量（缺省 ANTHROPIC_API_KEY / OPENAI_API_KEY，OpenAI 类
+        // 托管时指向 CODEX_API_KEY）；anthropic SDK 还会自己读 ANTHROPIC_AUTH_TOKEN 并同时发两种
+        // 认证头。托管启动前清掉继承值，防止用户 shell 里的凭证盖掉 / 混进本次托管 Provider
+        // （地址只走 `--api-base`，BASE_URL 一并清掉保持确定性）。
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CODEX_API_KEY",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimaryCodexWire,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: None,
+};
+
 pub struct FreehandAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -60,16 +110,7 @@ pub struct FreehandAdapter {
 impl FreehandAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "freehand".into(),
-                display_name: "Freehand".into(),
-                executable: FREEHAND_EXECUTABLE.into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 // resume id 来源：启动后扫 `$FREEHAND_HOME/sessions/*/session.json`
@@ -226,6 +267,10 @@ impl FreehandAdapter {
 }
 
 impl CliToolAdapter for FreehandAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

@@ -13,6 +13,10 @@
 //! 无托管 Provider（凭证走 CLI 自己的登录态 / 环境变量）、无 resume 会话来源、
 //! 无 MCP / 系统提示 / YOLO 注入面。只做裸启动 + 用户显式填写的 `extraArgs` 透传。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{build_launch_args, LaunchArgs, LaunchArgsInput, LaunchOption};
 use crate::{
     extra_args_from_options, CliAdapterContext, CliCommandResult, CliToolAdapter,
@@ -22,6 +26,46 @@ use anyhow::Result;
 use std::collections::HashMap;
 use tracing::info;
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "muse",
+    display_name: "Muse Code",
+    product_name: "Muse Code",
+    short_name: "Muse Code",
+    executable: "muse",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: None,
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://dev.meta.ai/install.sh | bash", UNIX, Some("curl")),
+            InstallMethod::new(SCRIPT, "irm https://dev.meta.ai/install.ps1 | iex", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Muse Code with: curl -fsSL https://dev.meta.ai/install.sh | bash (macOS/Linux) or irm https://dev.meta.ai/install.ps1 | iex (Windows), then run: muse login"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 不接托管 Provider（compatible_provider_types 为空），凭证完全由 CLI 自身登录态或用户
+        // 环境变量提供，这里不清任何继承变量，避免误删用户的原生凭证。
+        conflict_vars: &[],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    // Muse 的 ACP 仍是实验开关（ACP 官方注册表条目同样注入 `MUSE_EXPERIMENTAL_ACP`）。
+    acp: Some(AcpDescriptor {
+        label: "Muse Code",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Meta Muse Code CLI (muse login)",
+        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
+        registry_id: Some("muse-code"),
+    }),
+};
+
 pub struct MuseAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -30,16 +74,7 @@ pub struct MuseAdapter {
 impl MuseAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "muse".into(),
-                display_name: "Muse Code".into(),
-                executable: "muse".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 // 凭证由 CLI 自身登录态 / 环境变量提供（见模块头），不接托管 Provider
                 supports_provider: false,
@@ -72,6 +107,10 @@ impl Default for MuseAdapter {
 }
 
 impl CliToolAdapter for MuseAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

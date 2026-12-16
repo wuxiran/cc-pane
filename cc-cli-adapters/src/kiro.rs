@@ -13,6 +13,10 @@
 //! 无托管 Provider（凭证走 CLI 自己的登录态 / 环境变量）、无 resume 会话来源、
 //! 无 MCP / 系统提示 / YOLO 注入面。只做裸启动 + 用户显式填写的 `extraArgs` 透传。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX,
+};
 use crate::launch_args::{build_launch_args, nonblank, LaunchArgs, LaunchArgsInput, LaunchOption};
 use crate::{
     extra_args_from_options, CliAdapterContext, CliCommandResult, CliToolAdapter,
@@ -22,6 +26,45 @@ use anyhow::Result;
 use std::collections::HashMap;
 use tracing::info;
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "kiro",
+    display_name: "Kiro CLI",
+    product_name: "Kiro CLI",
+    short_name: "Kiro",
+    executable: "kiro-cli",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: None,
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://cli.kiro.dev/install | bash", UNIX, Some("curl")),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Kiro CLI with: curl -fsSL https://cli.kiro.dev/install | bash, then run: kiro-cli login"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 不接托管 Provider（compatible_provider_types 为空），凭证完全由 CLI 自身登录态或用户
+        // 环境变量提供，这里不清任何继承变量，避免误删用户的原生凭证。
+        conflict_vars: &[],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    // V3 引擎才说 ACP；`--auth-method=cli` 让访问令牌留在 Kiro 自己手里（同 T3 Code）。
+    acp: Some(AcpDescriptor {
+        label: "Kiro",
+        program: AcpProgram::Native,
+        args: &["acp", "--agent-engine=v3", "--auth-method=cli"],
+        requirement: "Kiro CLI (curl -fsSL https://cli.kiro.dev/install | bash; kiro-cli login)",
+        env: &[],
+        registry_id: Some("kiro"),
+    }),
+};
+
 pub struct KiroAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -30,16 +73,7 @@ pub struct KiroAdapter {
 impl KiroAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "kiro".into(),
-                display_name: "Kiro CLI".into(),
-                executable: "kiro-cli".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 // 凭证由 CLI 自身登录态 / 环境变量提供（见模块头），不接托管 Provider
                 supports_provider: false,
@@ -72,6 +106,10 @@ impl Default for KiroAdapter {
 }
 
 impl CliToolAdapter for KiroAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

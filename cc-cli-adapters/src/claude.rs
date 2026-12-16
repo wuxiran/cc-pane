@@ -1,5 +1,10 @@
 //! Claude Code CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    MAC, SCRIPT, UNIX, WINDOWS,
+};
 use crate::launch_args::{
     build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
 };
@@ -153,6 +158,118 @@ const HOOK_DEFS: &[HookDef] = &[
     },
 ];
 
+/// Claude 的 ACP 桥（`npx -y` 的包与 pin 版本）。
+pub const CLAUDE_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.70.0";
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "claude",
+    display_name: "Claude Code",
+    product_name: "Claude Code",
+    short_name: "Claude",
+    executable: "claude",
+    always_auto_approves: false,
+    // `CLAUDE_CONFIG_DIR` 替换 `~/.claude`。换目录后全局状态文件是 `<目录>/.claude.json`
+    // （里面有账号邮箱，也有用户级 MCP——它不共享）。
+    home: Some(HomeDescriptor {
+        dir_env_var: "CLAUDE_CONFIG_DIR",
+        default_rel_home: ".claude",
+        data_subdir: None,
+        transcript_subdir: Some("projects"),
+        shared: &[
+            "settings.json",
+            "keybindings.json",
+            "CLAUDE.md",
+            "skills",
+            "commands",
+            "agents",
+            "rules",
+            "output-styles",
+            "hooks",
+            "plugins",
+            // 计划文件：不是凭据也不是会话历史，共享后各账号写的 plan 都落在默认目录一处
+            // （`settings.json` 里的 `plansDirectory` 本就是共享的）。账号里已有非空 plans 目录时保持不动。
+            "plans",
+        ],
+        isolated: &[
+            ".claude.json",
+            ".credentials.json",
+            "projects",
+            "history.jsonl",
+            "sessions",
+            "todos",
+            "shell-snapshots",
+            "session-env",
+            "file-history",
+        ],
+        isolation_env: None,
+    }),
+    install: InstallDescriptor {
+        homepage: Some("https://code.claude.com/docs/en/setup"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://claude.ai/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+            InstallMethod::new(
+                "Homebrew",
+                "brew install --cask claude-code",
+                MAC,
+                Some("brew"),
+            ),
+            InstallMethod::new(
+                "npm",
+                "npm install -g @anthropic-ai/claude-code",
+                ANY_OS,
+                Some("npm"),
+            ),
+        ],
+        npm_package: Some("@anthropic-ai/claude-code"),
+        pypi_package: None,
+        self_update: Some("claude update"),
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "AWS_REGION",
+            "AWS_PROFILE",
+            "CLOUD_ML_REGION",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "CLAUDE_CONFIG_DIR",
+        ],
+        telemetry_opt_out: &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")],
+        endpoint: EndpointPreference::Anthropic,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Claude Code",
+        program: AcpProgram::Npx(CLAUDE_ACP_PACKAGE),
+        args: &[],
+        requirement: "npm (npx) + logged-in Claude Code",
+        env: &[],
+        registry_id: Some("claude-acp"),
+    }),
+};
+
 pub struct ClaudeAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -170,16 +287,7 @@ fn validated_permission_string(payload: &serde_json::Value, key: &str) -> Option
 impl ClaudeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "claude".into(),
-                display_name: "Claude Code".into(),
-                executable: "claude".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -998,6 +1106,10 @@ impl Default for ClaudeAdapter {
 }
 
 impl CliToolAdapter for ClaudeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -1413,14 +1525,20 @@ impl CliToolAdapter for ClaudeAdapter {
     // Claude Code 几乎覆盖所有 cc-pane 事件（约 100% 继承），只 InstructionsLoaded /
     // PostToolBatch 等少数无对应。这里只声明 cc-pane 关心的 10 个事件。
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn hook_stdout_writes_terminal(&self) -> bool {
+        true
+    }
+
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: text_field(payload, &["prompt_id"]),
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {

@@ -1,6 +1,4 @@
-use cc_cli_adapters::{
-    ClaudeAdapter, CliToolAdapter, PermissionRequestCapability, StructuredPermissionRequest,
-};
+use cc_cli_adapters::{CliToolRegistry, StructuredPermissionRequest};
 use serde_json::{json, Value};
 
 use crate::common::{
@@ -104,23 +102,18 @@ where
     F: FnOnce(&Value) -> PermissionResponse,
     W: FnOnce(&Value) -> PermissionResponse,
 {
-    if context.cli_tool.as_deref() != Some("claude") {
-        return None;
-    }
+    let cli_tool = context.cli_tool.as_deref()?;
+    let registry = CliToolRegistry::with_builtin_adapters();
+    let adapter = registry.get(cli_tool)?;
+    adapter.permission_request_capability()?;
     let pty_session_id = context
         .pty_session_id
         .as_deref()
         .filter(|value| !value.is_empty())?;
 
     let payload: Value = serde_json::from_str(raw_stdin).ok()?;
-    let adapter = ClaudeAdapter::new();
-    if adapter.permission_request_capability()
-        != Some(PermissionRequestCapability::ClaudeSynchronousHook)
-    {
-        return None;
-    }
     let request = adapter.validate_permission_request(&payload).ok()?;
-    let body = backend_request_body(pty_session_id, context.task_binding_id, request);
+    let body = backend_request_body(cli_tool, pty_session_id, context.task_binding_id, request);
     let first = send(&body);
     if first.status == 202 {
         let request_id = serde_json::from_str::<Value>(&first.body)
@@ -168,6 +161,7 @@ fn leader_decision_response(response: PermissionResponse) -> Option<String> {
 }
 
 fn backend_request_body(
+    cli_tool: &str,
     pty_session_id: &str,
     task_binding_id: Option<String>,
     request: StructuredPermissionRequest,
@@ -175,7 +169,7 @@ fn backend_request_body(
     json!({
         "ptySessionId": pty_session_id,
         "taskBindingId": task_binding_id,
-        "cliTool": "claude",
+        "cliTool": cli_tool,
         "payload": {
             "hook_event_name": "PermissionRequest",
             "tool_use_id": request.tool_use_id,
