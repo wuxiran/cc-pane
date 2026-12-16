@@ -5,9 +5,9 @@
 //! - 停在哪 = 最后一条 assistant 消息的首句
 //! - 在等你什么 = 会话在等输入时，最后一条 assistant 消息里最后一个问句
 //!
-//! 只读会话记录尾部（最多 [`TAIL_BYTES`]），按行解码 Claude / Codex JSONL。
+//! 只读会话记录尾部（最多 [`TAIL_BYTES`]），按各 CLI 的记录格式逐行解码。
 use crate::models::{TranscriptMessage, TranscriptRole};
-use crate::services::agent_transcript::{decode_claude_line, decode_codex_line};
+use crate::services::cli_sessions::store;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -220,12 +220,13 @@ pub fn last_assistant_in_lines(cli_tool: &str, lines: &[&str]) -> Option<String>
     None
 }
 
+/// 认不出 CLI 时按 Claude 读：普通 shell 里手动跑的、又有 hook 上报记录路径的基本就是它。
 fn decode_line(cli_tool: &str, line: &str, index: usize) -> Vec<TranscriptMessage> {
-    if cli_tool == "codex" {
-        decode_codex_line(line, index).into_iter().collect()
-    } else {
-        decode_claude_line(line, index)
-    }
+    store(cli_tool)
+        .and_then(|store| store.transcript_reader())
+        .or_else(|| store("claude")?.transcript_reader())
+        .map(|reader| reader.decode_line(line, index))
+        .unwrap_or_default()
 }
 
 /// 一段会话的 fallback 摘要四字段。
@@ -262,6 +263,23 @@ pub fn fallback_fields(
         } else {
             last_assistant.and_then(closing_question)
         },
+    }
+}
+
+#[cfg(test)]
+mod decoder_tests {
+    use super::last_assistant_in_lines;
+
+    /// 每个 CLI 用自己的格式解；认不出的 CLI（普通 shell）按 Claude 读。
+    #[test]
+    fn last_reply_uses_the_format_of_its_cli() {
+        let claude = r#"{"type":"assistant","uuid":"a","message":{"content":"from claude"}}"#;
+        let grok = r#"{"type":"assistant","id":"a1","content":"from grok"}"#;
+        let last = |cli: &str, line: &str| last_assistant_in_lines(cli, &[line, "not json"]);
+        assert_eq!(last("claude", claude).as_deref(), Some("from claude"));
+        assert_eq!(last("none", claude).as_deref(), Some("from claude"));
+        assert_eq!(last("grok", grok).as_deref(), Some("from grok"));
+        assert_eq!(last("grok", claude), None);
     }
 }
 

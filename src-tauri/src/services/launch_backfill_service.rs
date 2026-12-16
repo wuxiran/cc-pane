@@ -13,13 +13,12 @@
 //!   mtime 早于 backfill 启动时间而被反查跳过。
 
 use crate::services::extract_last_prompt;
-use crate::utils::encode_claude_project_path;
-use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tracing::{debug, info, warn};
 
+use cc_panes_core::services::cli_sessions::{detect_launch_session, LaunchProbe};
 use cc_panes_core::services::LaunchHistoryService;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -46,78 +45,16 @@ pub(crate) fn detect_resume_session(
     workspace_path: Option<String>,
     after_ts: String,
 ) -> Result<Option<String>, String> {
-    match cli_tool {
-        "claude" => detect_claude_session(project_path, workspace_path, after_ts),
-        "codex" => cc_panes_core::services::codex_session_service::detect_launch_session(
-            &project_path,
-            workspace_path.as_deref(),
-            runtime_kind.unwrap_or("local"),
+    detect_launch_session(
+        cli_tool,
+        &LaunchProbe {
+            project_path: &project_path,
+            workspace_path: workspace_path.as_deref(),
+            runtime_kind: runtime_kind.unwrap_or("local"),
             wsl_distro,
-            &after_ts,
-        ),
-        _ => Ok(None),
-    }
-}
-
-/// 反查 Claude 会话 id：扫 `~/.claude/projects/<encoded>/*.jsonl`，按 cwd 候选 + mtime 取最新。
-fn detect_claude_session(
-    project_path: String,
-    workspace_path: Option<String>,
-    after_ts: String,
-) -> Result<Option<String>, String> {
-    let after: DateTime<Utc> = DateTime::parse_from_rfc3339(&after_ts)
-        .map_err(|e| format!("Invalid timestamp: {}", e))?
-        .with_timezone(&Utc);
-
-    let mut paths_to_try = Vec::new();
-    if let Some(ref ws) = workspace_path {
-        paths_to_try.push(ws.as_str());
-    }
-    paths_to_try.push(&project_path);
-
-    let home = dirs::home_dir().ok_or_else(|| "Cannot determine home directory".to_string())?;
-
-    for path in paths_to_try {
-        let encoded = encode_claude_project_path(path);
-        let sessions_dir = home.join(".claude").join("projects").join(&encoded);
-        if !sessions_dir.is_dir() {
-            continue;
-        }
-
-        let mut latest: Option<(String, std::time::SystemTime)> = None;
-        if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                let stem = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                if uuid::Uuid::parse_str(&stem).is_err() {
-                    continue;
-                }
-                if let Ok(meta) = entry.metadata() {
-                    if let Ok(modified) = meta.modified() {
-                        let modified_dt: DateTime<Utc> = modified.into();
-                        if modified_dt < after {
-                            continue;
-                        }
-                        if latest.as_ref().map(|(_, t)| modified > *t).unwrap_or(true) {
-                            latest = Some((stem, modified));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((id, _)) = latest {
-            return Ok(Some(id));
-        }
-    }
-
-    Ok(None)
+            after_ts: &after_ts,
+        },
+    )
 }
 
 /// 从项目路径取末段作 project_name（跨 POSIX/Windows 分隔符），供 upsert 无记录时 INSERT。

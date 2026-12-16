@@ -6,6 +6,12 @@ use crate::services::LaunchHistoryService;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+fn usage_scanner(cli: &str) -> &'static dyn super::UsageScanner {
+    super::store(cli)
+        .and_then(|store| store.usage_scanner())
+        .unwrap()
+}
+
 fn service() -> (Arc<UsageStatsService>, Arc<Database>) {
     let db = Arc::new(Database::new_in_memory().expect("db"));
     let history = Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
@@ -209,7 +215,7 @@ fn usage_scan_file_writes_nothing_without_a_permit() {
     let (service, db) = service();
     service.set_background_write_gate(|| None);
     let error = service
-        .scan_file("claude", super::UsageScanSource::Jsonl, &path)
+        .scan_file(usage_scanner("claude"), &path)
         .expect_err("paused");
     assert_eq!(error.to_string(), crate::services::BACKGROUND_WRITES_PAUSED);
     let rows: i64 = db
@@ -276,7 +282,7 @@ fn usage_scan_resolves_the_workspace_before_taking_the_permit() {
         Some(crate::services::BackgroundWritePermit::unrestricted())
     });
     service
-        .scan_file("codex", super::UsageScanSource::Jsonl, &path)
+        .scan_file(usage_scanner("codex"), &path)
         .expect("scan");
     let workspaces: Vec<String> = db
         .connection()
