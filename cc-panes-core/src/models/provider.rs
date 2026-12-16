@@ -1,3 +1,4 @@
+use cc_cli_adapters::descriptor::{descriptor_for, EndpointPreference};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -99,9 +100,6 @@ pub const DEFAULT_ACCOUNT_NAME: &str = "默认";
 /// 它只在读取时合成（见 [`Provider::resolve_account`]），`providers.json` 里不会出现。
 pub const DEFAULT_LOGIN_ACCOUNT_ID: &str = "__default_login__";
 pub const DEFAULT_LOGIN_ACCOUNT_NAME: &str = "默认登录";
-
-/// 支持登录账号的五个 CLI。
-pub const LOGIN_CLI_TOOLS: [&str; 5] = ["claude", "codex", "gemini", "antigravity", "grok"];
 
 /// 密钥 / 敏感值存在哪。文件里只留这个标记，不留明文（`File` 回退除外）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -330,38 +328,24 @@ impl ProviderAccount {
     }
 }
 
-/// 登录账号用哪个环境变量把 CLI 指到独立目录。只有这五个 CLI 支持登录账号。
+/// 登录账号用哪个环境变量把 CLI 指到独立目录。`None` = 这个 CLI 不支持登录账号。
 pub fn login_dir_env_var(cli_tool: &str) -> Option<&'static str> {
-    Some(match cli_tool {
-        "claude" => "CLAUDE_CONFIG_DIR",
-        "codex" => "CODEX_HOME",
-        "gemini" => "GEMINI_CLI_HOME",
-        "antigravity" => "GEMINI_HOME",
-        "grok" => "GROK_HOME",
-        _ => return None,
-    })
+    Some(descriptor_for(cli_tool)?.home?.dir_env_var)
 }
-
-/// Antigravity 把所有登录放进同一个钥匙串条目、不分目录；只有当它认为自己在远程连接里
-/// 才改用目录里的文件存凭据（T3 Code 的做法；agy 1.5.14 日志实测："Using file-based token
-/// storage because SSH session detected"）。所以它的登录账号在登录和启动时都带这个变量，
-/// 否则换了目录（`--gemini_dir`）也还是同一个号。
-pub const ANTIGRAVITY_FILE_STORAGE_ENV: (&str, &str) =
-    ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
-
-/// Gemini CLI 默认把 OAuth 凭据放在 `<目录>/.gemini/oauth_creds.json`（按目录分开）；
-/// 但环境里若有 `GEMINI_FORCE_ENCRYPTED_FILE_STORAGE=true`，它会改用系统钥匙串里
-/// 同一个条目（不分目录）。登录账号显式关掉它，保证各账号的凭据互不覆盖。
-pub const GEMINI_PER_DIR_STORAGE_ENV: (&str, &str) =
-    ("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", "false");
 
 /// 带目录的登录账号在登录和启动时额外要带的变量：让凭据确实按目录分开存。
 pub fn login_isolation_env(cli_tool: &str) -> Option<(&'static str, &'static str)> {
-    match cli_tool {
-        "antigravity" => Some(ANTIGRAVITY_FILE_STORAGE_ENV),
-        "gemini" => Some(GEMINI_PER_DIR_STORAGE_ENV),
-        _ => None,
+    descriptor_for(cli_tool)?.home?.isolation_env
+}
+
+/// 这个 CLI 取哪种接口地址；未登记的 CLI 跟随供应商类型的主接口。
+fn endpoint_preference(cli_tool: &str) -> EndpointPreference {
+    if cli_tool == "none" {
+        return EndpointPreference::None;
     }
+    descriptor_for(cli_tool).map_or(EndpointPreference::ProviderPrimary, |cli| {
+        cli.provider_env.endpoint
+    })
 }
 
 /// 供应商来源种类。
@@ -529,41 +513,29 @@ impl Provider {
 
     /// 某个 CLI 依次尝试哪些接口（第一个填了的生效）。
     ///
-    /// 规则：Claude / jcode 只认 Anthropic；Gemini / Antigravity 只认 Gemini；
-    /// Codex 认 Responses（`codex_wire_api = chat` 时先认 Chat）；Kimi / Grok 认 Chat；
-    /// OpenCode / Pi / Oh My Pi 是多协议客户端，跟随供应商类型的主接口；
-    /// Freehand 的 Anthropic 类只认 Anthropic、OpenAI 类与 Codex 同口径。
+    /// 认哪种接口由适配器声明（[`EndpointPreference`]）。
     /// Chat 与 Responses 互为回退（同一个 OpenAI 兼容地址通常两者都能用），
     /// Anthropic 与 Gemini 不回退：没填就不注入地址，CLI 用它自己的默认地址。
     pub fn endpoint_kinds_for_cli(&self, cli_tool: &str) -> Vec<EndpointKind> {
-        match cli_tool {
-            "claude" | "jcode" => vec![EndpointKind::Anthropic],
-            "gemini" | "antigravity" => vec![EndpointKind::Gemini],
-            "codex" => Self::with_openai_fallback(if self.codex_wire_is_chat() {
-                EndpointKind::Chat
-            } else {
-                EndpointKind::Responses
-            }),
-            "kimi" | "grok" => Self::with_openai_fallback(EndpointKind::Chat),
-            // Freehand：Anthropic 类只认 Anthropic 接口（`--provider anthropic --api-base`）；
-            // OpenAI 类与 Codex 同口径（Responses，wire = chat 时先认 Chat），
-            // 适配器按 `effective_codex_wire_api` 选 openai-responses / openai-chat。
-            "freehand" => match self.primary_endpoint_kind() {
-                EndpointKind::Responses | EndpointKind::Chat => {
-                    Self::with_openai_fallback(if self.codex_wire_is_chat() {
-                        EndpointKind::Chat
-                    } else {
-                        EndpointKind::Responses
-                    })
-                }
-                other => vec![other],
-            },
-            "cursor" | "none" => Vec::new(),
-            _ => Self::with_openai_fallback(match self.primary_endpoint_kind() {
-                EndpointKind::Responses => EndpointKind::Chat,
-                other => other,
-            }),
-        }
+        let codex_wire = if self.codex_wire_is_chat() {
+            EndpointKind::Chat
+        } else {
+            EndpointKind::Responses
+        };
+        let primary = self.primary_endpoint_kind();
+        let openai_primary = matches!(primary, EndpointKind::Responses | EndpointKind::Chat);
+        Self::with_openai_fallback(match endpoint_preference(cli_tool) {
+            EndpointPreference::None => return Vec::new(),
+            EndpointPreference::Anthropic => EndpointKind::Anthropic,
+            EndpointPreference::Gemini => EndpointKind::Gemini,
+            EndpointPreference::Chat => EndpointKind::Chat,
+            EndpointPreference::CodexWire => codex_wire,
+            EndpointPreference::ProviderPrimary if openai_primary => EndpointKind::Chat,
+            EndpointPreference::ProviderPrimaryCodexWire if openai_primary => codex_wire,
+            EndpointPreference::ProviderPrimary | EndpointPreference::ProviderPrimaryCodexWire => {
+                primary
+            }
+        })
     }
 
     /// 某个 CLI 实际用的接口地址；没填对应接口时返回 `None`（不注入地址）。
@@ -698,9 +670,9 @@ impl Provider {
 
         // 本机网关按目标 CLI 的原生协议生成；其余类型按自身类型生成。
         let effective = match self.provider_type {
-            ProviderType::LocalGateway => match cli_tool {
-                "codex" => ProviderType::OpenAI,
-                "gemini" | "antigravity" => ProviderType::Gemini,
+            ProviderType::LocalGateway => match endpoint_preference(cli_tool) {
+                EndpointPreference::CodexWire => ProviderType::OpenAI,
+                EndpointPreference::Gemini => ProviderType::Gemini,
                 _ => ProviderType::Anthropic,
             },
             other => other,
@@ -731,13 +703,9 @@ impl Provider {
             }
             ProviderType::Gemini => {
                 push_key(&mut vars, "GEMINI_API_KEY");
-                // Antigravity 读 `GOOGLE_GEMINI_BASE_URL`（agy CHANGELOG：Gemini API 直连时
-                // "point `GOOGLE_GEMINI_BASE_URL` at a custom endpoint"）。
-                let base_url_var = if cli_tool == "antigravity" {
-                    "GOOGLE_GEMINI_BASE_URL"
-                } else {
-                    "GEMINI_API_BASE"
-                };
+                let base_url_var = descriptor_for(cli_tool).map_or("GEMINI_API_BASE", |cli| {
+                    cli.provider_env.gemini_base_url_var
+                });
                 push(&mut vars, base_url_var, url);
             }
             ProviderType::Kimi => {

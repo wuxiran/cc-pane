@@ -1,7 +1,5 @@
 use super::*;
-use crate::models::provider::{
-    login_dir_env_var, ProviderType, DEFAULT_ACCOUNT_ID, LOGIN_CLI_TOOLS,
-};
+use crate::models::provider::{login_dir_env_var, ProviderType, DEFAULT_ACCOUNT_ID};
 use std::sync::Mutex;
 use tempfile::TempDir;
 
@@ -415,7 +413,7 @@ fn default_login_is_synthesized_without_dir_or_dir_variable() {
     let fixture = fixture();
     let before = fs::read_to_string(fixture.root.parent().unwrap().join("providers.json")).unwrap();
 
-    for cli in LOGIN_CLI_TOOLS {
+    for cli in all_layouts().iter().map(|layout| layout.cli_tool) {
         let provider_id = provider_id_for(cli);
         let views = fixture.service.list_login_accounts(&provider_id).unwrap();
         let default = views

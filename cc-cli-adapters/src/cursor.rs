@@ -19,6 +19,10 @@
 //!   真实值走本会话环境变量——同项目并发会话共用一份文件也各带各的身份。此前写用户级
 //!   `~/.cursor/mcp.json` 的旧条目在首次启动时清掉（[`CursorAdapter::migrate_legacy_user_mcp`]）。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, WslInstall, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
@@ -28,6 +32,55 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "cursor",
+    display_name: "Cursor CLI",
+    product_name: "Cursor Agent",
+    short_name: "Cursor",
+    executable: "cursor-agent",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://cursor.com/cli"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl https://cursor.com/install -fsS | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm 'https://cursor.com/install?win32=true' | iex",
+                WINDOWS,
+                None,
+            ),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: Some(WslInstall::Command(
+            "curl https://cursor.com/install -fsS | bash",
+        )),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &["CURSOR_API_KEY"],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::None,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Cursor Agent",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Cursor CLI (native ACP)",
+        env: &[],
+        registry_id: Some("cursor"),
+    }),
+};
+
 pub struct CursorAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -36,16 +89,7 @@ pub struct CursorAdapter {
 impl CursorAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "cursor".into(),
-                display_name: "Cursor CLI".into(),
-                executable: "cursor-agent".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -256,6 +300,10 @@ impl Default for CursorAdapter {
 }
 
 impl CliToolAdapter for CursorAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

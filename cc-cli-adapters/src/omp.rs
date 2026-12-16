@@ -16,13 +16,71 @@
 //! 隔离模式（disable_unlisted）v1 不支持：omp 还会从 .claude/.cursor 等
 //! 外部配置导入 server，没有逐源禁用通道，与 grok 同款 warn 降级。
 
-use crate::pi::{PiFamilyAdapter, OMP_FAMILY_CONFIG};
+use crate::descriptor::{
+    CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod, ProviderEnvDescriptor,
+    ANY_OS, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
+use crate::pi::{PiFamilyAdapter, OMP_FAMILY_CONFIG, PI_FAMILY_CONFLICT_VARS};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
     SkillDeliveryMode,
 };
 use anyhow::Result;
 use std::path::PathBuf;
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "omp",
+    display_name: "Oh My Pi",
+    product_name: "Oh My Pi",
+    short_name: "Oh My Pi",
+    executable: "omp",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://omp.sh/docs/quickstart"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://omp.sh/install | sh",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://omp.sh/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+            InstallMethod::new(
+                "Homebrew",
+                "brew install can1357/tap/omp",
+                UNIX,
+                Some("brew"),
+            ),
+            InstallMethod::new(
+                "Bun",
+                "bun install -g @oh-my-pi/pi-coding-agent",
+                ANY_OS,
+                Some("bun"),
+            ),
+        ],
+        npm_package: Some("@oh-my-pi/pi-coding-agent"),
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some(
+            "Install Oh My Pi with: irm https://omp.sh/install.ps1 | iex (Bun >= 1.3.14 required)",
+        ),
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: PI_FAMILY_CONFLICT_VARS,
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: None,
+};
 
 pub struct OmpAdapter {
     family: PiFamilyAdapter,
@@ -31,7 +89,11 @@ pub struct OmpAdapter {
 impl OmpAdapter {
     pub fn new() -> Self {
         Self {
-            family: PiFamilyAdapter::new(OMP_FAMILY_CONFIG, omp_capabilities()),
+            family: PiFamilyAdapter::new(
+                OMP_FAMILY_CONFIG,
+                DESCRIPTOR.tool_info(),
+                omp_capabilities(),
+            ),
         }
     }
 }
@@ -68,6 +130,10 @@ fn omp_capabilities() -> CliToolCapabilities {
 }
 
 impl CliToolAdapter for OmpAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         self.family.info()
     }

@@ -1467,17 +1467,13 @@ pub(crate) fn detect_native_cli_missing(output_tail: &[String]) -> Option<String
 }
 
 /// 给 `nativeCliMissing` 告警的一行修复命令（在 WSL 发行版内执行）。
-/// 只列有把握的官方安装方式；其余 CLI 给出通用提示，不猜包名。
+/// 命令由适配器声明（docs/124），没有声明的给出通用提示，不猜包名。
 pub(crate) fn native_cli_install_hint(cli_name: &str) -> String {
-    match cli_name {
-        "claude" => "npm i -g @anthropic-ai/claude-code".to_string(),
-        "codex" => "npm i -g @openai/codex".to_string(),
-        "gemini" => "npm i -g @google/gemini-cli".to_string(),
-        "opencode" => "npm i -g opencode-ai".to_string(),
-        "grok" => "npm i -g @vibe-kit/grok-cli".to_string(),
-        "cursor-agent" => "curl https://cursor.com/install -fsS | bash".to_string(),
-        other => format!("在该 WSL 发行版内安装原生 Linux 版 {other}（当前 PATH 只有 Windows 版）"),
-    }
+    cc_cli_adapters::descriptor_for_executable(cli_name)
+        .and_then(|cli| cli.wsl_install_command())
+        .unwrap_or_else(|| {
+            format!("在该 WSL 发行版内安装原生 Linux 版 {cli_name}（当前 PATH 只有 Windows 版）")
+        })
 }
 
 #[cfg(windows)]
@@ -3074,6 +3070,11 @@ mod tests {
             "npm i -g @anthropic-ai/claude-code"
         );
         assert_eq!(native_cli_install_hint("codex"), "npm i -g @openai/codex");
+        // xAI 官方包；`@vibe-kit/grok-cli` 是同名命令的第三方项目（docs/124）
+        assert_eq!(
+            native_cli_install_hint("grok"),
+            "npm i -g @xai-official/grok"
+        );
         assert!(native_cli_install_hint("kimi").contains("kimi"));
     }
 

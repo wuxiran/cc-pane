@@ -20,6 +20,7 @@ mod claude;
 mod codex;
 pub mod context_size;
 mod cursor;
+pub mod descriptor;
 mod freehand;
 mod fs_atomic;
 mod fx;
@@ -52,7 +53,7 @@ pub use antigravity::{
     ANTIGRAVITY_LAUNCH_CWD_ENV, ANTIGRAVITY_RESUME_FLAG, ANTIGRAVITY_SETTINGS_FLAG,
     ANTIGRAVITY_YOLO_FLAG,
 };
-pub use claude::ClaudeAdapter;
+pub use claude::{ClaudeAdapter, CLAUDE_ACP_PACKAGE};
 pub use codex::CodexAdapter;
 
 /// adapter option 键：Codex 轻量模式（`tui.animations=false` + `tui.auto_recap=false`）。
@@ -61,6 +62,7 @@ pub const CODEX_LIGHTWEIGHT_OPTION: &str = "codexLightweight";
 /// adapter option 键：Codex 低配模式（`agents.max_concurrent_threads_per_session=2`）。
 pub const CODEX_LOW_SPEC_OPTION: &str = "codexLowSpecMode";
 pub use cursor::CursorAdapter;
+pub use descriptor::{descriptor_for, descriptor_for_executable, CliDescriptor};
 pub use freehand::{
     freehand_home, freehand_launch_args, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE,
     FREEHAND_HOME_ENV,
@@ -976,6 +978,10 @@ pub enum SkillDeliveryMode {
 /// 每个 CLI 工具（Claude Code、Codex、Kilo 等）实现此 trait，
 /// 提供元信息、能力声明、命令构建逻辑。
 pub trait CliToolAdapter: Send + Sync {
+    /// 静态知识（docs/124 descriptor 组）。没有默认值：新适配器必须声明自己的一份，
+    /// 并登记进 [`descriptor::ALL`]。
+    fn descriptor(&self) -> &'static CliDescriptor;
+
     /// 工具元信息（缓存引用，避免每次堆分配）
     fn info(&self) -> &CliToolInfo;
 
@@ -2692,6 +2698,10 @@ mod registry_tests {
     }
 
     impl CliToolAdapter for SlowAdapter {
+        fn descriptor(&self) -> &'static CliDescriptor {
+            &crate::claude::DESCRIPTOR
+        }
+
         fn info(&self) -> &CliToolInfo {
             &self.info
         }
