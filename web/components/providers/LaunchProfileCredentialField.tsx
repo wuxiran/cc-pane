@@ -13,11 +13,11 @@ import { useProvidersStore } from "@/stores";
 import { useLoginStatuses, loginStatusKey, type LoginStatusRequest } from "@/hooks/useLoginStatuses";
 import {
   DEFAULT_LOGIN_ACCOUNT_ID,
-  LOGIN_ACCOUNT_DIR_ENV,
   SYSTEM_PROVIDER_ID,
   type LoginAccountCliTool,
   type LoginAccountStatus,
 } from "@/types/provider";
+import { cliDescriptorFor } from "@/lib/cliDescriptors";
 import { loginStatusSummary, type LoginSummaryTone } from "./accounts/loginStatusSummary";
 import { HintIcon } from "./launchProfileParts";
 import { useHideAccounts } from "@/hooks/useSensitive";
@@ -44,7 +44,7 @@ const TONE_COLOR: Record<LoginSummaryTone, string> = {
 };
 
 function isLoginCli(tool: string): tool is LoginAccountCliTool {
-  return Object.prototype.hasOwnProperty.call(LOGIN_ACCOUNT_DIR_ENV, tool);
+  return Boolean(cliDescriptorFor(tool)?.loginDirEnvVar);
 }
 
 /** 凭证字段下方的一行登录状态（邮箱打码）。还没查到时不占位。 */

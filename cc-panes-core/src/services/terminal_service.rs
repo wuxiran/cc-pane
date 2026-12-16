@@ -56,6 +56,8 @@ mod which_cache;
 #[cfg(windows)]
 mod windows_codex;
 mod wsl_codex;
+#[cfg(test)]
+pub(crate) use wsl_codex::native_cli_install_hint;
 mod wsl_mcp_proxy;
 #[cfg(any(windows, test))]
 mod wsl_opencode;

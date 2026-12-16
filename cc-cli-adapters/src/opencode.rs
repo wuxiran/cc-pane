@@ -1,6 +1,10 @@
 //! OpenCode CLI 适配器
 
 use crate::atomic_file::{write_atomic, write_atomic_if_absent};
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
     ProjectHookDefinition, ProjectHookStatus,
@@ -27,6 +31,51 @@ const CCPANES_THEME_NAME: &str = "ccpanes";
 const OPENCODE_PLUGIN_HOOK: &str = "ccpanes-plugin";
 const CONFIG_WRITE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "opencode",
+    display_name: "OpenCode",
+    product_name: "OpenCode",
+    short_name: "OpenCode",
+    executable: "opencode",
+    always_auto_approves: false,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://opencode.ai/docs/"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://opencode.ai/install | bash", UNIX, Some("curl")),
+            InstallMethod::new("Homebrew", "brew install anomalyco/tap/opencode", UNIX, Some("brew")),
+            InstallMethod::new("Scoop", "scoop install opencode", WINDOWS, Some("scoop")),
+            InstallMethod::new("npm", "npm install -g opencode-ai", ANY_OS, Some("npm")),
+        ],
+        npm_package: Some("opencode-ai"),
+        pypi_package: None,
+        self_update: Some("opencode upgrade"),
+        wsl: Some(WslInstall::Npm),
+        missing_hint: Some("Install OpenCode with: npm install -g opencode-ai --registry=https://registry.npmjs.org"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "OPENCODE_CONFIG",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::ProviderPrimary,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "OpenCode",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "OpenCode CLI (native ACP)",
+        env: &[],
+        registry_id: Some("opencode"),
+    }),
+};
+
 pub struct OpenCodeAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -35,16 +84,7 @@ pub struct OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "opencode".into(),
-                display_name: "OpenCode".into(),
-                executable: "opencode".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -795,6 +835,10 @@ impl Default for OpenCodeAdapter {
 }
 
 impl CliToolAdapter for OpenCodeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

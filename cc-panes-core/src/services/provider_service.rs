@@ -10,6 +10,8 @@ pub use env::{
     ProviderApiCredentials, ProviderEnvLayer, ProviderEnvPreviewEntry, ProviderLaunchEnv,
     ResolvedEnvVar, MASKED_SECRET,
 };
+#[cfg(test)]
+pub(crate) use telemetry::telemetry_opt_out_vars;
 pub use telemetry::LaunchEnvOptions;
 
 use crate::models::provider::{

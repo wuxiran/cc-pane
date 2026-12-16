@@ -31,6 +31,13 @@
 4. **行为不变优先**。迁移 PR 只改结构；顺带修的 bug 单列在 PR 说明里并配测试。
 5. **各 CLI 的配置格式留在各自适配器里**，`CliTool` 枚举与穷举 match 的保护作用保留。
 
+### descriptor
+
+每个适配器文件里一份 `DESCRIPTOR` 常量，登记进 `descriptor::ALL`；结构体没有 `Default`，加字段时每个 CLI 都要表态。
+后端按 id 查 `descriptor_for`；前端读 `web/lib/cliDescriptors.json`，改完用
+`UPDATE_CLI_DESCRIPTORS=1 cargo test -p cc-cli-adapters --test cli_descriptors` 重新生成，不手改。
+没有适配器的 ACP 引擎（qwen、copilot、dsh、openclaw）和 Codex 原生 App Server 留在 `acp_engine.rs`。
+
 ### launch
 
 本机 `build_command` 把「传什么参数」和「在本机找到程序、写配置文件」混在一起，WSL 因此在

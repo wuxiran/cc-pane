@@ -1,10 +1,88 @@
 //! Gemini CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    UNIX,
+};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
 use tracing::info;
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "gemini",
+    display_name: "Gemini CLI",
+    product_name: "Gemini CLI",
+    short_name: "Gemini",
+    executable: "gemini",
+    always_auto_approves: false,
+    // `GEMINI_CLI_HOME` 替换的是**用户主目录**，数据在它下面的 `.gemini` 里。
+    home: Some(HomeDescriptor {
+        dir_env_var: "GEMINI_CLI_HOME",
+        default_rel_home: "",
+        data_subdir: Some(".gemini"),
+        transcript_subdir: None,
+        shared: &[
+            ".gemini/settings.json",
+            ".gemini/GEMINI.md",
+            ".gemini/AGENTS.md",
+            ".gemini/skills",
+            ".gemini/commands",
+            ".gemini/extensions",
+            ".gemini/policies",
+            ".gemini/agents",
+            ".agents/skills",
+        ],
+        isolated: &[
+            ".gemini/oauth_creds.json",
+            ".gemini/google_accounts.json",
+            ".gemini/gemini-credentials.json",
+            ".gemini/mcp-oauth-tokens.json",
+            ".gemini/installation_id",
+            ".gemini/tmp",
+            ".gemini/history",
+            ".gemini/projects.json",
+        ],
+        // 默认把 OAuth 凭据放在 `<目录>/.gemini/oauth_creds.json`（按目录分开）；但环境里若有
+        // `GEMINI_FORCE_ENCRYPTED_FILE_STORAGE=true`，它会改用系统钥匙串里同一个条目（不分目录）。
+        // 登录账号显式关掉它，保证各账号的凭据互不覆盖。
+        isolation_env: Some(("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", "false")),
+    }),
+    install: InstallDescriptor {
+        homepage: Some("https://github.com/google-gemini/gemini-cli"),
+        methods: &[
+            InstallMethod::new("Homebrew", "brew install gemini-cli", UNIX, Some("brew")),
+            InstallMethod::new(
+                "npm",
+                "npm install -g @google/gemini-cli",
+                ANY_OS,
+                Some("npm"),
+            ),
+        ],
+        npm_package: Some("@google/gemini-cli"),
+        pypi_package: None,
+        self_update: None,
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_BASE"],
+        telemetry_opt_out: &[("GEMINI_TELEMETRY_ENABLED", "false")],
+        endpoint: EndpointPreference::Gemini,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Gemini CLI",
+        program: AcpProgram::Native,
+        args: &["--acp"],
+        requirement: "Google Gemini CLI (native ACP)",
+        env: &[],
+        registry_id: Some("gemini"),
+    }),
+};
 
 pub struct GeminiAdapter {
     info: CliToolInfo,
@@ -14,16 +92,7 @@ pub struct GeminiAdapter {
 impl GeminiAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "gemini".into(),
-                display_name: "Gemini CLI".into(),
-                executable: "gemini".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: false,
@@ -77,6 +146,10 @@ impl Default for GeminiAdapter {
 }
 
 impl CliToolAdapter for GeminiAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }

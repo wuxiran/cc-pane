@@ -26,6 +26,10 @@
 //!   jcode 会话落盘在 `~/.jcode/sessions/`（含 sessions-index.json），
 //!   cc-pane 尚无对应 session index parser，没有 resume id 来源。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
+    ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
+};
 use crate::{
     effort_from_options, extra_args_from_options, push_model_arg, CliAdapterContext,
     CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -38,6 +42,60 @@ use tracing::{info, warn};
 const JCODE_ANTHROPIC_EFFORT_ENV: &str = "JCODE_ANTHROPIC_REASONING_EFFORT";
 const JCODE_OPENAI_EFFORT_ENV: &str = "JCODE_OPENAI_REASONING_EFFORT";
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "jcode",
+    display_name: "Jcode",
+    product_name: "JCode",
+    short_name: "Jcode",
+    executable: "jcode",
+    // TUI 无审批层
+    always_auto_approves: true,
+    home: None,
+    install: InstallDescriptor {
+        homepage: Some("https://jcode.sh"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://jcode.sh/install | bash", UNIX, Some("curl")),
+            InstallMethod::new(SCRIPT, "irm https://jcode.sh/install.ps1 | iex", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Jcode with: curl -fsSL https://jcode.sh/install | bash (macOS/Linux) or irm https://jcode.sh/install.ps1 | iex (Windows)"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // jcode 原生读取 ANTHROPIC_*（anthropic-api 通道）与 OPENAI_API_KEY，
+        // 且有自己的 JCODE_* 覆盖变量。managed 启动前清掉继承值，防止用户
+        // shell 里的凭证/端点覆盖本次托管 Provider；`-p`/`--model` flag 虽然
+        // 优先于 JCODE_PROVIDER/JCODE_MODEL，仍一并清除保持启动确定性。
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_OAUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_API_KEY",
+            "JCODE_API_KEY",
+            "JCODE_API_BASE",
+            "JCODE_ANTHROPIC_API_BASE",
+            "JCODE_ANTHROPIC_AUTH",
+            "JCODE_PROVIDER",
+            "JCODE_MODEL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Anthropic,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Jcode",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Jcode CLI (native ACP)",
+        env: &[],
+        registry_id: None,
+    }),
+};
+
 pub struct JcodeAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -46,16 +104,7 @@ pub struct JcodeAdapter {
 impl JcodeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "jcode".into(),
-                display_name: "Jcode".into(),
-                executable: "jcode".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 // flag 已接线但没有 resume id 来源（会话索引未接入，见模块头）
@@ -103,6 +152,10 @@ impl Default for JcodeAdapter {
 }
 
 impl CliToolAdapter for JcodeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
