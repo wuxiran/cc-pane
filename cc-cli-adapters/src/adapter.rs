@@ -36,7 +36,7 @@ pub enum SkillDeliveryMode {
 /// 提供元信息、能力声明、命令构建逻辑。
 pub trait CliToolAdapter: Send + Sync {
     /// 静态知识（docs/124 descriptor 组）。没有默认值：新适配器必须声明自己的一份，
-    /// 并登记进 [`descriptor::ALL`]。
+    /// 并登记进 [`descriptor::ALL`](crate::descriptor::ALL)。
     fn descriptor(&self) -> &'static CliDescriptor;
 
     /// 工具元信息（缓存引用，避免每次堆分配）
@@ -198,7 +198,7 @@ pub trait CliToolAdapter: Send + Sync {
     }
 
     /// 从指定的用户配置里摘除 CC-Panes 的条目，返回是否改动。
-    /// 声明了 [`ResidueKind::ManagedConfig`] 的 adapter 必须实现。
+    /// 声明了 [`ResidueKind::ManagedConfig`](crate::ResidueKind::ManagedConfig) 的 adapter 必须实现。
     fn cleanup_user_config_at(&self, path: &Path) -> Result<bool> {
         Err(anyhow!(
             "{} cannot clean {}",
