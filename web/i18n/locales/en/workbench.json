@@ -183,7 +183,8 @@
     "title": "Needs you",
     "empty": "Nothing is waiting on you",
     "more": "+{{count}} in workbench",
-    "open": "Open workbench"
+    "open": "Open workbench",
+    "dismiss": "Got it, dismiss"
   },
   "recap": {
     "title": "Back to “{{title}}”",

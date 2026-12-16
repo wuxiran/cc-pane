@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Check } from "lucide-react";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -8,7 +8,7 @@ import { minutesSince, needsYouQueue, waitUrgency } from "@/lib/workbench/thread
 import type { OpenTerminalOptions } from "@/types";
 import type { TaskThread } from "@/types/workbench";
 import { needsYouText, stateColor, stateLabel, waitedLabel } from "./stateStyle";
-import { openWorkbench, takeMeThere } from "./workbenchActions";
+import { acknowledgeReview, openWorkbench, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 
 export const STRIP_MAX_ITEMS = 3;
@@ -52,6 +52,16 @@ function StripItem({ thread, now, onOpenTerminal }: { thread: TaskThread; now: n
           {waitedLabel(t, thread.needsYou?.since, now)}
         </span>
       </button>
+      {kind === "review" && (
+        <IconTooltipButton
+          label={t("strip.dismiss")}
+          side="right"
+          className="shrink-0"
+          onClick={() => void acknowledgeReview(thread)}
+        >
+          <Check className="size-3.5" />
+        </IconTooltipButton>
+      )}
       <IconTooltipButton
         label={t("strip.open")}
         side="right"

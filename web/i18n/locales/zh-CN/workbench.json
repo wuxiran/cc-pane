@@ -183,7 +183,8 @@
     "title": "需要你",
     "empty": "没有在等你的事",
     "more": "+{{count}} 去工作台",
-    "open": "打开工作台"
+    "open": "打开工作台",
+    "dismiss": "知道了，不用再提醒"
   },
   "recap": {
     "title": "回到「{{title}}」",

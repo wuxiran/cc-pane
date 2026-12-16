@@ -333,6 +333,48 @@ fn running_waiting_error_and_review_states() {
     assert!(!svc.mark_seen("s1").unwrap(), "second focus is a no-op");
 }
 
+/// app 重启后旧会话没了、同一段对话由新会话续上：旧会话那轮「没看过」不能一直挂着。
+#[test]
+fn review_of_a_dead_session_is_dropped_once_its_conversation_is_resumed() {
+    use super::state::{derive_own_state, SessionView};
+    let (svc, env) = service();
+    env.agent("old", "claude", "/repo/a");
+    let id = svc.note_prompt("old", Some("算账")).unwrap().unwrap();
+    env.status("old", SessionStatus::Idle);
+    svc.note_transition("old", SessionStatus::Thinking, SessionStatus::Idle)
+        .unwrap();
+    let task = svc.repo.get_task(&id).unwrap().unwrap();
+    let mut old = svc.repo.current_segment("old").unwrap().unwrap();
+    old.resume_id = Some("conv".into());
+    old.joined_at = "2026-12-16T04:00:00.000Z".into();
+    let mut resumed = old.clone();
+    resumed.session_id = "new".into();
+    resumed.joined_at = "2026-12-16T07:00:00.000Z".into();
+    resumed.last_turn_end_at = None;
+    let idle = env.live_statuses()["old"].clone();
+
+    let state_of = |old_live, resumed: &crate::models::workbench::WorkbenchTaskSession| {
+        let views = [
+            SessionView {
+                row: &old,
+                live: old_live,
+            },
+            SessionView {
+                row: resumed,
+                live: Some(&idle),
+            },
+        ];
+        derive_own_state(&task, &views, "", Utc::now()).state
+    };
+    assert_eq!(state_of(None, &resumed), WorkbenchState::Parked);
+    // 旧会话还活着：照常提醒
+    assert_eq!(state_of(Some(&idle), &resumed), WorkbenchState::NeedsYou);
+    // 不是同一段对话：旧会话没看过的结果仍要提醒
+    let mut other = resumed.clone();
+    other.resume_id = Some("another".into());
+    assert_eq!(state_of(None, &other), WorkbenchState::NeedsYou);
+}
+
 #[test]
 fn worker_turn_end_does_not_ask_for_review() {
     let (svc, env) = service();

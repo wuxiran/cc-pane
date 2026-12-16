@@ -387,7 +387,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             selectionOnDrag={tool === "select"}
             selectionMode={SelectionMode.Partial}
             panOnDrag={tool === "hand" ? true : [1]}
-            panOnScroll
+            zoomOnScroll
             zoomOnDoubleClick={false}
             nodesConnectable={false}
             deleteKeyCode={null}
