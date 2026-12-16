@@ -1,8 +1,14 @@
 //! 锁住用量 / 上下文占用对各 CLI 会话数据的读取行为：根目录及其顺序、解析结果、窗口规则。
 //! 只用临时目录，不碰真实的 ~/.claude、~/.codex。来自 #301：期望值在收口前的旧代码上写好并通过。
+use super::context::ContextRequest;
+use super::scan_roots::collect_scan_roots;
+use super::session_files::context_session_roots;
 use super::*;
 use crate::repository::{Database, HistoryRepository, LaunchRecord};
+use crate::services::cli_sessions::{store, RootContext};
 use serde_json::json;
+use std::fs;
+use std::path::Path;
 
 const RESUME: &str = "11111111-2222-3333-4444-555555555555";
 const PTY: &str = "pty-contract";

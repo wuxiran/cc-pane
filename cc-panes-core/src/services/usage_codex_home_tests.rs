@@ -1,7 +1,11 @@
 //! 每日用量同时统计 `~/.codex` 与 `CODEX_HOME`：不漏、不重复。环境值注入，不改进程环境。
+use super::scan_roots::{collect_scan_roots, ScanOrigin};
 use super::*;
+use crate::models::WslDistroState;
 use crate::repository::{Database, HistoryRepository};
+use crate::services::cli_sessions::RootContext;
 use serde_json::json;
+use std::fs;
 
 struct Fixture {
     _temp: tempfile::TempDir,

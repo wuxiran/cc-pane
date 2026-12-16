@@ -6,8 +6,8 @@ use crate::services::LaunchHistoryService;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-fn usage_scanner(cli: &str) -> &'static dyn super::UsageScanner {
-    super::store(cli)
+fn usage_scanner(cli: &str) -> &'static dyn crate::services::cli_sessions::UsageScanner {
+    crate::services::cli_sessions::store(cli)
         .and_then(|store| store.usage_scanner())
         .unwrap()
 }

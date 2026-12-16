@@ -1,5 +1,6 @@
 use super::*;
-use super::super::{file_identity, modified_mtime_ms, ContextFileCache};
+use super::super::file_meta::{file_identity, modified_mtime_ms};
+use super::super::ContextFileCache;
 
 fn service() -> UsageStatsService {
     let db = Arc::new(Database::new_in_memory().unwrap());

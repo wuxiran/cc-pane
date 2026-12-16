@@ -1,5 +1,7 @@
 use super::*;
 use crate::repository::{Database, HistoryRepository};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 #[tokio::test(flavor = "current_thread")]
 async fn background_scan_does_not_block_async_dispatch_when_database_is_busy() {
