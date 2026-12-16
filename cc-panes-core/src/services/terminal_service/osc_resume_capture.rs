@@ -205,7 +205,12 @@ impl OscResumeCapture {
                         if let Ok(mut fallback_id) = shared.fallback_id.lock() {
                             *fallback_id = Some(full_id.clone());
                         }
-                        emit_detected(&emitter, &ctx, &full_id, "rollout-scan");
+                        emit_detected(
+                            &emitter,
+                            &ctx,
+                            &full_id,
+                            cc_cli_adapters::SessionStore::CodexRollouts.source(),
+                        );
                         return;
                     }
                     Ok(None) => {}

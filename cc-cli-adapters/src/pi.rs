@@ -867,6 +867,13 @@ impl CliToolAdapter for PiAdapter {
         self.family.capabilities()
     }
 
+    /// 没有启动时的上报通道，由会话索引按目录 + 时间对账。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::SessionIndex {
+            runtimes: crate::ResumeIdRuntimes::LOCAL_AND_WSL,
+        }
+    }
+
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
     /// - MCP：扩展桥 + 每会话 `CCPANES_MCP_CONFIG`；ccpanes 条目带本会话 launchId（每会话文件，
     ///   不会被并发会话覆盖），远程共享 MCP 带请求头（桥原生支持，docs/110 批 2）；

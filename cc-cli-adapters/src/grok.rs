@@ -646,6 +646,12 @@ impl CliToolAdapter for GrokAdapter {
         &self.caps
     }
 
+    fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {
+        vec![crate::UninstallResidue::host_backup(
+            ".grok/config.toml.bak",
+        )]
+    }
+
     /// docs/110 当前注入面，守卫见 tests/injection_profile_honesty.rs。
     /// - MCP（批 2）：项目级 `.grok/config.toml`（同项目会话共享），ccpanes 与远程请求头都用
     ///   `${VAR}` 占位符，各会话展开成自己的端口 / token / launchId；没有 SSE；隔离只能声明。
