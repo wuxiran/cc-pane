@@ -31,6 +31,10 @@ use crate::descriptor::{
     CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod, ProviderEnvDescriptor,
     GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
 };
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     effort_from_options, extra_args_from_options, CliAdapterContext, CliCommandResult, CliProvider,
     CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -230,40 +234,6 @@ fn push_provider_args(
     Ok(())
 }
 
-/// 本机 adapter 与 WSL 启动链共用的参数构造（不含可执行文件）。
-///
-/// 顺序：resume / provider → model → effort → extraArgs → 位置参数 prompt（必须最后）。
-pub fn freehand_launch_args(
-    provider: Option<&CliProvider>,
-    model: Option<&str>,
-    adapter_options: &HashMap<String, serde_json::Value>,
-    resume_id: Option<&str>,
-    initial_prompt: Option<&str>,
-) -> Result<Vec<String>> {
-    let model = nonempty(model);
-    let mut args = Vec::new();
-    if let Some(resume_id) = nonempty(resume_id) {
-        // provider 绑定在会话里，恢复时 Freehand 忽略 provider 三项（只打印提示），不传
-        args.push("--resume".to_string());
-        args.push(resume_id.to_string());
-    } else if let Some(provider) = provider {
-        push_provider_args(&mut args, provider, model)?;
-    }
-    if let Some(model) = model {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(effort) = effort_from_options(adapter_options) {
-        args.push("--effort".to_string());
-        args.push(effort);
-    }
-    args.extend(extra_args_from_options(adapter_options));
-    if let Some(prompt) = initial_prompt.and_then(freehand_prompt_arg) {
-        args.push(prompt);
-    }
-    Ok(args)
-}
-
 impl FreehandAdapter {
     /// 把挂载根里的技能链接进启动目录的 `.freehand/skills/<name>`（与 Codex 同一套收据 /
     /// exclude / 会话租约）。会话结束由终端服务的 `project_skills::release_session` 收掉。
@@ -334,6 +304,39 @@ impl CliToolAdapter for FreehandAdapter {
         freehand_home().map(|home| home.join("skills"))
     }
 
+    /// 顺序：resume / provider → model → effort → extraArgs → 位置参数 prompt（必须最后）。
+    /// append_system_prompt / yolo / MCP 没有对应的启动面（见模块头）。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let mut args = Vec::new();
+        let mut unsupported = vec![
+            LaunchOption::SystemPrompt,
+            LaunchOption::Yolo,
+            LaunchOption::Verbose,
+            LaunchOption::MaxTurns,
+        ];
+        let model = input.model_id();
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            // provider 绑定在会话里，恢复时 Freehand 忽略 provider 三项（只打印提示），不传
+            push_flag(&mut args, "--resume", resume_id);
+        } else if input.runtime == LaunchRuntime::Ssh {
+            // SSH 启动面未开放（injection_profile），只裸启动
+            unsupported.push(LaunchOption::ProviderSelection);
+        } else if let Some(provider) = input.provider {
+            push_provider_args(&mut args, provider, model)?;
+        }
+        push_model(&mut args, input);
+        if let Some(effort) = effort_from_options(input.adapter_options) {
+            push_flag(&mut args, "--effort", effort);
+        }
+        args.extend(extra_args_from_options(input.adapter_options));
+        args.extend(input.initial_prompt.and_then(freehand_prompt_arg));
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // Freehand 自己在原生 Windows 上直接拒绝运行（需要 POSIX bash）。本机启动走到这里时
         // 给出明确报错；WSL 运行时不经本函数（见 terminal_service/wsl_codex.rs）。
@@ -344,15 +347,7 @@ impl CliToolAdapter for FreehandAdapter {
         }
         Self::link_project_skills(ctx);
 
-        let args = freehand_launch_args(
-            ctx.provider.as_ref(),
-            ctx.model_id(),
-            &ctx.adapter_options,
-            ctx.resume_id.as_deref(),
-            ctx.initial_prompt.as_deref(),
-        )?;
-
-        // append_system_prompt / yolo_mode / MCP 有意不消费：Freehand 没有对应的启动面（见模块头）。
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
         let (command, args) = ctx.resolve_launch(FREEHAND_EXECUTABLE, args)?;
 
         info!(

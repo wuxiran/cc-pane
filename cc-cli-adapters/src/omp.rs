@@ -20,6 +20,7 @@ use crate::descriptor::{
     CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod, ProviderEnvDescriptor,
     ANY_OS, GEMINI_API_BASE, SCRIPT, UNIX, WINDOWS,
 };
+use crate::launch_args::{build_launch_args, LaunchArgs, LaunchArgsInput};
 use crate::pi::{PiFamilyAdapter, OMP_FAMILY_CONFIG, PI_FAMILY_CONFLICT_VARS};
 use crate::{
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -177,6 +178,10 @@ impl CliToolAdapter for OmpAdapter {
         self.family.capabilities().supports_structured_result
     }
 
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        self.family.launch_args(input)
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // MCP 注入（docs/104 → docs/110 批 2）：omp 启动时原生读取 <项目>/.omp/mcp.json，并在
         // 发现期展开 `${VAR}`（omp docs/mcp-config.md）。ccpanes 的端口 / token / launchId 与远程
@@ -186,7 +191,8 @@ impl CliToolAdapter for OmpAdapter {
             &crate::project_mcp_dialects::OMP,
             &crate::project_mcp::ccpanes_http(ctx),
         );
-        let mut result = self.family.build_command(ctx)?;
+        let launch = build_launch_args(self, &ctx.session_id, &self.family.local_input(ctx))?;
+        let mut result = self.family.finish_local_command(ctx, launch)?;
         result.env_inject.extend(mcp.env);
         Ok(result)
     }

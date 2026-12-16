@@ -17,6 +17,7 @@ use crate::descriptor::{
     AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
     ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX,
 };
+use crate::launch_args::{build_launch_args, LaunchArgs, LaunchArgsInput, LaunchOption};
 use crate::{
     extra_args_from_options, CliAdapterContext, CliCommandResult, CliToolAdapter,
     CliToolCapabilities, CliToolInfo,
@@ -124,11 +125,28 @@ impl CliToolAdapter for FxAdapter {
         profile
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        // initial_prompt 有意不消费：文档没有交互模式的初始 prompt 入口（见模块头）
-        let args = extra_args_from_options(&ctx.adapter_options);
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        // initial_prompt 不消费：文档没有交互模式的初始 prompt 入口（见模块头）
+        Ok(LaunchArgs {
+            args: extra_args_from_options(input.adapter_options),
+            env: Default::default(),
+            dropped: input.dropped(&[
+                LaunchOption::Prompt,
+                LaunchOption::Resume,
+                LaunchOption::SystemPrompt,
+                LaunchOption::Yolo,
+                LaunchOption::Model,
+                LaunchOption::Effort,
+                LaunchOption::Verbose,
+                LaunchOption::MaxTurns,
+            ]),
+        })
+    }
 
-        let (command, args) = ctx.resolve_launch("fx", args)?;
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
+
+        let (command, args) = ctx.resolve_launch(&self.info.executable, args)?;
 
         info!(
             session_id = %ctx.session_id,

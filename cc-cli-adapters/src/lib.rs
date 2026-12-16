@@ -32,6 +32,7 @@ pub mod injection_profile;
 mod jcode;
 mod kimi;
 mod kiro;
+pub mod launch_args;
 pub mod launch_notices;
 pub mod mcp_config_lifecycle;
 pub mod mcp_file_injection;
@@ -64,8 +65,7 @@ pub const CODEX_LOW_SPEC_OPTION: &str = "codexLowSpecMode";
 pub use cursor::CursorAdapter;
 pub use descriptor::{descriptor_for, descriptor_for_executable, CliDescriptor};
 pub use freehand::{
-    freehand_home, freehand_launch_args, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE,
-    FREEHAND_HOME_ENV,
+    freehand_home, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE, FREEHAND_HOME_ENV,
 };
 pub use fx::FxAdapter;
 pub use gemini::GeminiAdapter;
@@ -1008,6 +1008,18 @@ pub trait CliToolAdapter: Send + Sync {
     /// 构建启动命令（核心方法，含 MCP 注入逻辑）
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult>;
 
+    /// 启动参数（docs/124 launch 组）：三种运行时共用的纯函数，见 [`launch_args`]。
+    /// 默认报错而不是返回空参数：没实现就不能静默裸启动。
+    fn launch_args(
+        &self,
+        _input: &launch_args::LaunchArgsInput<'_>,
+    ) -> Result<launch_args::LaunchArgs> {
+        Err(anyhow!(
+            "CLI adapter '{}' does not implement launch_args",
+            self.info().id
+        ))
+    }
+
     /// 用户全局命令目录。None = 不支持全局命令注入
     fn global_commands_dir(&self) -> Option<std::path::PathBuf> {
         None
@@ -1636,6 +1648,9 @@ mod core_mcp_tools_tests {
     }
 }
 
+/// Internal adapter option: the model id selected for this launch.
+pub const MODEL_ID_OPTION: &str = "__ccpanesModelId";
+
 /// Internal adapter option carrying the resolved managed Provider environment.
 /// The value may contain credentials and must never be logged or forwarded to CLI arguments.
 pub const MANAGED_PROVIDER_ENV_OPTION: &str = "__ccpanesProviderEnv";
@@ -1701,7 +1716,7 @@ impl CliAdapterContext {
 
     pub fn model_id(&self) -> Option<&str> {
         self.adapter_options
-            .get("__ccpanesModelId")
+            .get(MODEL_ID_OPTION)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -1806,13 +1821,6 @@ impl CliAdapterContext {
         }
         Err(last_err
             .unwrap_or_else(|| anyhow::anyhow!("CLI not found; tried: {}", executables.join(", "))))
-    }
-}
-
-pub(crate) fn push_model_arg(args: &mut Vec<String>, ctx: &CliAdapterContext) {
-    if let Some(model_id) = ctx.model_id() {
-        args.push("--model".to_string());
-        args.push(model_id.to_string());
     }
 }
 

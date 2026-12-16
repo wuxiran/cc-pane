@@ -17,6 +17,7 @@ use crate::descriptor::{
     AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
     ProviderEnvDescriptor, GEMINI_API_BASE, SCRIPT, UNIX,
 };
+use crate::launch_args::{build_launch_args, nonblank, LaunchArgs, LaunchArgsInput, LaunchOption};
 use crate::{
     extra_args_from_options, CliAdapterContext, CliCommandResult, CliToolAdapter,
     CliToolCapabilities, CliToolInfo,
@@ -125,23 +126,34 @@ impl CliToolAdapter for KiroAdapter {
         profile
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        let initial_prompt = ctx
-            .initial_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let initial_prompt = input.initial_prompt.and_then(nonblank);
         let mut args = Vec::new();
         if initial_prompt.is_some() {
             // 位置参数 INPUT 属于 `chat` 子命令（官方 CLI 命令参考）
             args.push("chat".to_string());
         }
-        args.extend(extra_args_from_options(&ctx.adapter_options));
-        if let Some(prompt) = initial_prompt {
-            args.push(prompt.to_string());
-        }
+        args.extend(extra_args_from_options(input.adapter_options));
+        args.extend(initial_prompt.map(str::to_string));
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&[
+                LaunchOption::Resume,
+                LaunchOption::SystemPrompt,
+                LaunchOption::Yolo,
+                LaunchOption::Model,
+                LaunchOption::Effort,
+                LaunchOption::Verbose,
+                LaunchOption::MaxTurns,
+            ]),
+        })
+    }
 
-        let (command, args) = ctx.resolve_launch("kiro-cli", args)?;
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+        let args = build_launch_args(self, &ctx.session_id, &LaunchArgsInput::local(ctx))?.args;
+
+        let (command, args) = ctx.resolve_launch(&self.info.executable, args)?;
 
         info!(
             session_id = %ctx.session_id,

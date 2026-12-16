@@ -29,6 +29,9 @@ use crate::descriptor::{
     AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, InstallDescriptor, InstallMethod,
     ProviderEnvDescriptor, ANY_OS, GEMINI_API_BASE,
 };
+use crate::launch_args::{
+    build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+};
 use crate::mcp_file_injection::{self, CollectOptions};
 use crate::{
     CliAdapterContext, CliCommandResult, CliProvider, CliToolAdapter, CliToolCapabilities,
@@ -542,21 +545,26 @@ fn validate_extra_args(
 /// 技能挂载（docs/110 批 1）。pi：`--skill <path>` 可重复，逐个传技能目录
 /// （pi docs/cli.md）；omp：`--plugin-dir <dir>` 可重复，挂载根本身是 Claude 插件
 /// （omp `discovery/plugin-dir-roots.ts`：与 ClaudePluginRoot 同形）。
-fn push_skill_mount_args(args: &mut Vec<String>, mount: crate::SkillMount, mounts: &[String]) {
+fn skill_mount_values(mount: crate::SkillMount, mounts: &[String]) -> Vec<String> {
     match mount {
-        crate::SkillMount::SkillFlag => {
-            for (_, dir) in crate::skill_mounts::mount_skill_dirs(mounts) {
-                args.push("--skill".to_string());
-                args.push(dir.to_string_lossy().into_owned());
-            }
-        }
-        crate::SkillMount::PluginDir => {
-            for plugin_dir in mounts.iter().filter(|path| Path::new(path).is_dir()) {
-                args.push("--plugin-dir".to_string());
-                args.push(plugin_dir.clone());
-            }
-        }
-        _ => {}
+        crate::SkillMount::SkillFlag => crate::skill_mounts::mount_skill_dirs(mounts)
+            .into_iter()
+            .map(|(_, dir)| dir.to_string_lossy().into_owned())
+            .collect(),
+        crate::SkillMount::PluginDir => mounts
+            .iter()
+            .filter(|path| Path::new(path).is_dir())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn skill_mount_flag(mount: crate::SkillMount) -> Option<&'static str> {
+    match mount {
+        crate::SkillMount::SkillFlag => Some("--skill"),
+        crate::SkillMount::PluginDir => Some("--plugin-dir"),
+        _ => None,
     }
 }
 
@@ -593,33 +601,112 @@ impl PiFamilyAdapter {
         })
     }
 
-    pub(crate) fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    /// 本机输入：技能挂载先换成这一族各自的参数取值（要读目录）。
+    pub(crate) fn local_input<'a>(&self, ctx: &'a CliAdapterContext) -> LaunchArgsInput<'a> {
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = skill_mount_values(self.config.skill_mount, &ctx.skill_mount_paths);
+        input
+    }
+
+    pub(crate) fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
         let config = &self.config;
         let uses_pi_options = config.supports_transport_option
             || config.supports_native_provider_options
             || config.supports_session_name
             || config.supports_project_trust;
-        let options = uses_pi_options
-            .then(|| PiAdapterOptions::from_context(ctx))
-            .transpose()?;
-
+        let options = if uses_pi_options {
+            PiAdapterOptions::from_adapter_options(input.adapter_options)?
+        } else {
+            PiAdapterOptions::default()
+        };
+        let mut unsupported = vec![LaunchOption::Verbose, LaunchOption::MaxTurns];
         let mut args = Vec::new();
-        let mut env_inject = HashMap::new();
-        let mut env_remove = Vec::new();
+        let mut env = HashMap::new();
 
-        if options
-            .as_ref()
-            .is_some_and(|options| options.transport == PiTransport::Rpc)
-        {
-            args.push("--mode".to_string());
-            args.push("rpc".to_string());
+        if options.transport == PiTransport::Rpc {
+            push_flag(&mut args, "--mode", "rpc");
         }
 
-        if let Some(provider) = ctx.provider.as_ref() {
+        if let Some(provider) = input.provider {
             let (pi_provider, provider_env) = managed_provider_plan(provider, config.display_name)?;
-            args.push("--provider".to_string());
-            args.push(pi_provider.to_string());
-            env_inject.extend(provider_env);
+            push_flag(&mut args, "--provider", pi_provider);
+            env.extend(provider_env);
+            push_model(&mut args, input);
+        } else {
+            // 原生模式的模型走 piNativeModel，不认通用的模型选择
+            unsupported.push(LaunchOption::Model);
+            if config.supports_native_provider_options {
+                if let Some(provider) = options.native_provider.as_ref() {
+                    push_flag(&mut args, "--provider", provider);
+                }
+                if let Some(model) = options.native_model.as_ref() {
+                    push_flag(&mut args, "--model", model);
+                }
+            }
+        }
+
+        if let Some(thinking) =
+            pi_thinking_from_options(input.adapter_options, config.display_name)?
+        {
+            push_flag(&mut args, "--thinking", thinking);
+        }
+        if let Some(system_prompt) = input.append_system_prompt {
+            push_flag(&mut args, "--append-system-prompt", system_prompt);
+        }
+        if let Some(resume_id) = input.resume_id {
+            push_flag(&mut args, "--session", resume_id);
+        }
+        if config.supports_session_name {
+            if let Some(session_name) = options.session_name.as_ref() {
+                push_flag(&mut args, "--name", session_name);
+            }
+        }
+        if config.supports_project_trust {
+            match options.project_trust {
+                PiProjectTrust::Inherit => {}
+                PiProjectTrust::Approve => args.push("--approve".to_string()),
+                PiProjectTrust::Deny => args.push("--no-approve".to_string()),
+            }
+        }
+        match config.yolo_flag {
+            Some(flag) if input.yolo_mode => args.push(flag.to_string()),
+            Some(_) => {}
+            None => unsupported.push(LaunchOption::Yolo),
+        }
+        if let Some(flag) = skill_mount_flag(config.skill_mount) {
+            for mount in &input.skill_mounts {
+                push_flag(&mut args, flag, mount);
+            }
+        }
+
+        args.extend(validate_extra_args(
+            input.adapter_options,
+            input.provider.is_some(),
+            config.display_name,
+        )?);
+
+        // Pi 0.84 does not support a `--` end-of-options delimiter. Its parser
+        // treats that token as an unknown extension flag, so the prompt must be
+        // passed directly after the documented options.
+        args.extend(input.initial_prompt.map(str::to_string));
+
+        Ok(LaunchArgs {
+            args,
+            env: env.into_iter().collect(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    /// 本机外层：托管状态目录（本机路径）+ 可执行解析。
+    pub(crate) fn finish_local_command(
+        &self,
+        ctx: &CliAdapterContext,
+        launch: LaunchArgs,
+    ) -> Result<CliCommandResult> {
+        let config = &self.config;
+        let mut env_inject: HashMap<String, String> = launch.env.into_iter().collect();
+        let mut env_remove = Vec::new();
+        if ctx.provider.is_some() {
             let state_dir = pi_family_managed_state_dir(
                 &ctx.data_dir,
                 &ctx.session_id,
@@ -637,78 +724,9 @@ impl PiFamilyAdapter {
             }
             env_remove.push(PI_CODING_AGENT_DIR_ENV.to_string());
             env_remove.push(PI_CODING_AGENT_SESSION_DIR_ENV.to_string());
-            if let Some(model_id) = ctx.model_id() {
-                args.push("--model".to_string());
-                args.push(model_id.to_string());
-            }
-        } else if config.supports_native_provider_options {
-            if let Some(options) = options.as_ref() {
-                if let Some(provider) = options.native_provider.as_ref() {
-                    args.push("--provider".to_string());
-                    args.push(provider.clone());
-                }
-                if let Some(model) = options.native_model.as_ref() {
-                    args.push("--model".to_string());
-                    args.push(model.clone());
-                }
-            }
         }
 
-        if let Some(thinking) = pi_thinking_from_options(&ctx.adapter_options, config.display_name)?
-        {
-            args.push("--thinking".to_string());
-            args.push(thinking);
-        }
-        if let Some(system_prompt) = ctx.append_system_prompt.as_ref() {
-            args.push("--append-system-prompt".to_string());
-            args.push(system_prompt.clone());
-        }
-        if let Some(resume_id) = ctx.resume_id.as_ref() {
-            args.push("--session".to_string());
-            args.push(resume_id.clone());
-        }
-        if config.supports_session_name {
-            if let Some(session_name) = options
-                .as_ref()
-                .and_then(|options| options.session_name.clone())
-            {
-                args.push("--name".to_string());
-                args.push(session_name);
-            }
-        }
-        if config.supports_project_trust {
-            match options
-                .as_ref()
-                .map(|options| options.project_trust)
-                .unwrap_or_default()
-            {
-                PiProjectTrust::Inherit => {}
-                PiProjectTrust::Approve => args.push("--approve".to_string()),
-                PiProjectTrust::Deny => args.push("--no-approve".to_string()),
-            }
-        }
-
-        if ctx.yolo_mode {
-            if let Some(flag) = config.yolo_flag {
-                args.push(flag.to_string());
-            }
-        }
-        push_skill_mount_args(&mut args, config.skill_mount, &ctx.skill_mount_paths);
-
-        args.extend(validate_extra_args(
-            &ctx.adapter_options,
-            ctx.provider.is_some(),
-            config.display_name,
-        )?);
-
-        // Pi 0.84 does not support a `--` end-of-options delimiter. Its parser
-        // treats that token as an unknown extension flag, so the prompt must be
-        // passed directly after the documented options.
-        if let Some(initial_prompt) = ctx.initial_prompt.as_ref() {
-            args.push(initial_prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch(config.executable, args)?;
+        let (command, args) = ctx.resolve_launch(config.executable, launch.args)?;
         info!(
             session_id = %ctx.session_id,
             command = %command,
@@ -995,8 +1013,13 @@ impl CliToolAdapter for PiAdapter {
         self.family.capabilities().supports_structured_result
     }
 
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        self.family.launch_args(input)
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        let mut result = self.family.build_command(ctx)?;
+        let launch = build_launch_args(self, &ctx.session_id, &self.family.local_input(ctx))?;
+        let mut result = self.family.finish_local_command(ctx, launch)?;
         // family 已决定是否托管（env_inject 里的 PI_CODING_AGENT_DIR），
         // 桥接注入依赖该结果选扩展落点，必须放在其后。
         inject_pi_mcp_bridge(ctx, &mut result);
