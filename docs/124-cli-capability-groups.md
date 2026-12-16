@@ -69,10 +69,10 @@ pub struct LaunchArgs {
 | 查找（按 id） | 供应商目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、reclaude 各账号、登录账号 | `CODEX_HOME` 或 `~/.codex`、登录账号、旧隔离目录 |
 | 索引 | 同上（无供应商目录） | `CODEX_HOME` 或 `~/.codex`、登录账号 |
 | 列表 / 迁移 | `CLAUDE_CONFIG_DIR` 或 `~/.claude`、登录账号 | 同索引 |
-| 用量 | `~/.claude`、登录账号 | `~/.codex`、登录账号、旧隔离目录 |
+| 用量 | `~/.claude`、登录账号 | `~/.codex`、`CODEX_HOME`、登录账号、旧隔离目录 |
 
-索引另加 hook 学到的目录和运行中 WSL 的默认目录。用量的范围比别处窄，是为了不改变已有总数，
-扩大它需要单独决定。
+索引另加 hook 学到的目录和运行中 WSL 的默认目录。用量的 `CODEX_HOME` 是在 `~/.codex` 之外加扫，
+两边相对路径相同的文件只算一次。Claude 用量不看 `CLAUDE_CONFIG_DIR` 与 reclaude 目录，扩大它需要单独决定。
 
 ## 防回退
 

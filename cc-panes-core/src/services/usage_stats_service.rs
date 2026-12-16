@@ -55,6 +55,17 @@ struct ScanRoot {
     scanner: &'static dyn UsageScanner,
     path: PathBuf,
     origin: ScanOrigin,
+    twin: Option<Twin>,
+}
+
+/// 默认目录与改过位置的目录（`CODEX_HOME`）里，相对路径相同的文件是同一个会话的两份。
+/// 只按默认目录里的路径记一次，内容取较长的那份（复制后可能在任一边续写）。
+#[derive(Clone)]
+enum Twin {
+    /// 本目录是默认目录，值为改过位置的目录。
+    Relocated(PathBuf),
+    /// 本目录改过位置，值为默认目录。
+    Default(PathBuf),
 }
 
 struct ContextRequest {
@@ -983,14 +994,17 @@ impl UsageStatsService {
         if let Some(providers) = self.provider_service.as_ref() {
             native = native.with_providers(&providers.list_providers());
         }
-        let roots = collect_scan_roots(&native, &wsl_distros, wsl_vm_running);
+        self.scan_roots(collect_scan_roots(&native, &wsl_distros, wsl_vm_running));
+        Ok(())
+    }
+
+    fn scan_roots(&self, roots: Vec<ScanRoot>) {
         for root in roots {
             if !self.scan_root(&root) {
                 debug!("Usage scan stopped: database writes are paused");
                 break;
             }
         }
-        Ok(())
     }
 
     /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
@@ -1008,7 +1022,7 @@ impl UsageStatsService {
             if !path.is_file() {
                 continue;
             }
-            if let Err(error) = self.scan_file(root.scanner, &path) {
+            if let Err(error) = self.scan_root_file(root, &path) {
                 if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
                     return false;
                 }
@@ -1038,8 +1052,69 @@ impl UsageStatsService {
         true
     }
 
+    fn scan_root_file(&self, root: &ScanRoot, path: &Path) -> Result<()> {
+        let relative = path.strip_prefix(&root.path).unwrap_or(path);
+        match &root.twin {
+            None => self.scan_file(root.scanner, path),
+            Some(Twin::Relocated(dir)) => {
+                let copy = dir.join(relative);
+                let source = if file_len(&copy) > file_len(path) {
+                    &copy
+                } else {
+                    path
+                };
+                self.scan_file_as(root.scanner, source, path)
+            }
+            Some(Twin::Default(dir)) => {
+                let original = dir.join(relative);
+                if original.is_file() {
+                    // 扫默认目录时已经算过；这份以前单独记过的话要撤掉。
+                    return self.forget_file(path);
+                }
+                let counted = self
+                    .repo
+                    .get_scan_state(&original.to_string_lossy())
+                    .map_err(|e| anyhow!(e))?
+                    .is_some();
+                if counted {
+                    // 默认目录里那份记过账后被删（例如整个目录搬走）：旧行还在，沿用它的路径。
+                    self.forget_file(path)?;
+                    return self.scan_file_as(root.scanner, path, &original);
+                }
+                self.scan_file(root.scanner, path)
+            }
+        }
+    }
+
+    /// 撤掉一份文件已落库的用量。扫描状态归零，以后再轮到它时会重扫。
+    fn forget_file(&self, path: &Path) -> Result<()> {
+        let key = path.to_string_lossy();
+        let state = self.repo.get_scan_state(&key).map_err(|e| anyhow!(e))?;
+        if state.is_none_or(|state| (state.last_byte_offset, state.last_mtime_ms) == (0, 0)) {
+            return Ok(());
+        }
+        let _permit = self
+            .background_write_gate
+            .try_write()
+            .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
+        self.repo
+            .delete_jsonl_stats(&key)
+            .and_then(|()| self.repo.upsert_scan_state(&key, 0, 0))
+            .map_err(|e| anyhow!(e))
+    }
+
     fn scan_file(&self, scanner: &dyn UsageScanner, path: &Path) -> Result<()> {
-        let path_string = path.to_string_lossy().to_string();
+        self.scan_file_as(scanner, path, path)
+    }
+
+    /// 读 `path`，以 `recorded_as` 的名义落库。
+    fn scan_file_as(
+        &self,
+        scanner: &dyn UsageScanner,
+        path: &Path,
+        recorded_as: &Path,
+    ) -> Result<()> {
+        let path_string = recorded_as.to_string_lossy().to_string();
         let metadata = fs::metadata(path)
             .with_context(|| format!("Failed to read usage jsonl metadata: {}", path.display()))?;
         let len = metadata.len();
@@ -1130,6 +1205,11 @@ impl UsageStatsService {
             }
         }
     }
+}
+
+/// 不存在时为 0。
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 fn now_millis() -> i64 {
@@ -1622,11 +1702,12 @@ fn collect_scan_roots(
 }
 
 fn push_usage_roots(ctx: &RootContext, origin: ScanOrigin, roots: &mut Vec<ScanRoot>) {
-    let mut push = |scanner, path: PathBuf| {
+    let mut push = |scanner, path: PathBuf, twin| {
         let root = ScanRoot {
             scanner,
             path,
             origin: origin.clone(),
+            twin,
         };
         if !roots.iter().any(|known| known.path == root.path) {
             roots.push(root);
@@ -1634,8 +1715,19 @@ fn push_usage_roots(ctx: &RootContext, origin: ScanOrigin, roots: &mut Vec<ScanR
     };
     let scanners = || stores().filter_map(|store| Some((store, store.usage_scanner()?)));
     for (store, scanner) in scanners() {
+        let relocated = store.relocated_usage_root(ctx);
+        let default_dir = ctx
+            .home()
+            .and_then(|home| store.home_roots(home).into_iter().next());
         for root in session_roots(store, ctx, RootPurpose::Usage) {
-            push(scanner, root.dir);
+            let twin = relocated
+                .clone()
+                .filter(|_| Some(&root.dir) == default_dir.as_ref())
+                .map(Twin::Relocated);
+            push(scanner, root.dir, twin);
+        }
+        if let Some(dir) = relocated {
+            push(scanner, dir, default_dir.map(Twin::Default));
         }
     }
     for (store, scanner) in scanners() {
@@ -1644,7 +1736,7 @@ fn push_usage_roots(ctx: &RootContext, origin: ScanOrigin, roots: &mut Vec<ScanR
             .map(|home| store.legacy_usage_roots(home))
             .unwrap_or_default()
         {
-            push(scanner, path);
+            push(scanner, path, None);
         }
     }
 }
@@ -2698,3 +2790,7 @@ mod flush_tests;
 #[cfg(test)]
 #[path = "usage_store_contract_tests.rs"]
 mod store_contract_tests;
+
+#[cfg(test)]
+#[path = "usage_codex_home_tests.rs"]
+mod codex_home_tests;

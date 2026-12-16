@@ -21,7 +21,7 @@ mod roots;
 mod tests;
 
 pub(crate) use files::{collect_jsonl_files, collect_jsonl_files_limited};
-pub(crate) use roots::{listed_roots, session_roots, RootContext, RootPurpose};
+pub(crate) use roots::{listed_roots, same_dir, session_roots, RootContext, RootPurpose};
 
 use crate::models::{
     ParsedSessionTranscript, RateLimitSnapshot, SessionUsageScan, TranscriptMessage,
@@ -54,6 +54,12 @@ pub(crate) trait CliSessionStore: Sync {
         let mut roots = ctx.home_roots(|home| self.home_roots(home));
         roots.extend(ctx.account_roots(self.id(), |dir| self.dir_roots(dir)));
         roots
+    }
+
+    /// 环境变量把配置目录改到别处时，除默认目录外还要计入用量的会话根。
+    /// 与其他用量根是同一个真实目录时返回 `None`。目录内的相对路径必须能认出同一个会话。
+    fn relocated_usage_root(&self, _ctx: &RootContext) -> Option<PathBuf> {
+        None
     }
 
     /// 只剩历史记录、仍要计入用量的旧目录。排在所有 CLI 的现行目录之后扫。

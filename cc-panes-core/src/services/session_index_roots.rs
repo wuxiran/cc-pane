@@ -1,10 +1,9 @@
 use crate::models::{Workspace, WslDistro, WslDistroState};
 use crate::services::cli_sessions::{
-    session_roots, store, stores, CliSessionStore, RootContext, RootPurpose,
+    same_dir, session_roots, store, stores, CliSessionStore, RootContext, RootPurpose,
 };
 use crate::services::WorkspaceService;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tracing::warn;
 
 #[derive(Debug, Clone)]
@@ -98,14 +97,6 @@ fn wsl_scan_roots(distro: &WslDistro) -> Vec<ScanRoot> {
             })
         })
         .collect()
-}
-
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (fs::canonicalize(a), fs::canonicalize(b)),
-            (Ok(x), Ok(y)) if x == y
-        )
 }
 
 pub(super) fn registered_projects(workspace_service: &WorkspaceService) -> Vec<RegisteredProject> {
