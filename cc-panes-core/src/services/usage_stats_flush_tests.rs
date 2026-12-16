@@ -209,7 +209,7 @@ fn usage_scan_file_writes_nothing_without_a_permit() {
     let (service, db) = service();
     service.set_background_write_gate(|| None);
     let error = service
-        .scan_file("claude", super::UsageScanSource::Jsonl, &path)
+        .scan_file(super::session_store::usage_source("claude").unwrap(), &path)
         .expect_err("paused");
     assert_eq!(error.to_string(), crate::services::BACKGROUND_WRITES_PAUSED);
     let rows: i64 = db
@@ -276,7 +276,7 @@ fn usage_scan_resolves_the_workspace_before_taking_the_permit() {
         Some(crate::services::BackgroundWritePermit::unrestricted())
     });
     service
-        .scan_file("codex", super::UsageScanSource::Jsonl, &path)
+        .scan_file(super::session_store::usage_source("codex").unwrap(), &path)
         .expect("scan");
     let workspaces: Vec<String> = db
         .connection()

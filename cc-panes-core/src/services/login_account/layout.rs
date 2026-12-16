@@ -4,6 +4,7 @@
 //! 这里只列「要链接的」（白名单）；没列的一律留在账号目录里，各账号各一份。
 //! `ISOLATED` 是给测试和文档用的反向清单：这些名字永远不许出现在白名单里。
 
+use crate::services::session_store;
 use std::path::{Path, PathBuf};
 
 /// 一个 CLI 的登录目录规则。
@@ -177,13 +178,11 @@ impl LoginCliLayout {
         }
     }
 
-    /// 会话转录所在目录（会话索引 / 用量统计扫描用）。只有 Claude 和 Codex 有索引解析器。
+    /// 会话转录所在目录（会话索引 / 用量统计扫描用）。没有索引能力的 CLI 返回 `None`。
     pub fn transcript_dir(&self, dir: &Path) -> Option<PathBuf> {
-        match self.cli_tool {
-            "claude" => Some(dir.join("projects")),
-            "codex" => Some(dir.join("sessions")),
-            _ => None,
-        }
+        session_store::index_source(self.cli_tool)
+            .ok()?
+            .account_root(dir)
     }
 }
 
@@ -245,5 +244,22 @@ mod tests {
                 .default_dir(home, Some(Path::new("/custom/codex"))),
             Path::new("/custom/codex")
         );
+    }
+
+    #[test]
+    fn only_claude_and_codex_have_a_transcript_dir() {
+        let dir = Path::new("/acct");
+        for cli in LOGIN_CLI_TOOLS {
+            let expected = match cli {
+                "claude" => Some(dir.join("projects")),
+                "codex" => Some(dir.join("sessions")),
+                _ => None,
+            };
+            assert_eq!(
+                layout_for(cli).unwrap().transcript_dir(dir),
+                expected,
+                "{cli}"
+            );
+        }
     }
 }

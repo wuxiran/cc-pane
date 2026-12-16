@@ -5,9 +5,10 @@
 //! - 停在哪 = 最后一条 assistant 消息的首句
 //! - 在等你什么 = 会话在等输入时，最后一条 assistant 消息里最后一个问句
 //!
-//! 只读会话记录尾部（最多 [`TAIL_BYTES`]），按行解码 Claude / Codex JSONL。
+//! 只读会话记录尾部（最多 [`TAIL_BYTES`]），用各 CLI 的逐行解码器解。
 use crate::models::TranscriptRole;
-use crate::services::agent_transcript::{decode_claude_line, decode_codex_line};
+use crate::services::agent_transcript::decode_claude_line;
+use crate::services::session_store::transcript_source;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -166,14 +167,13 @@ pub fn last_assistant_message(cli_tool: &str, transcript_path: &Path) -> Option<
 
 /// [`last_assistant_message`] 的纯逻辑部分（便于测试）。
 pub fn last_assistant_in_lines(cli_tool: &str, lines: &[&str]) -> Option<String> {
-    let is_codex = cli_tool == "codex";
+    // 没有逐行解码器的 CLI 按 Claude 的行格式试读：格式对不上时解不出消息，等于没有回复。
+    let decode = transcript_source(cli_tool)
+        .ok()
+        .and_then(|source| source.line_decoder())
+        .unwrap_or(decode_claude_line);
     for (index, line) in lines.iter().enumerate().rev() {
-        let messages = if is_codex {
-            decode_codex_line(line, index).into_iter().collect()
-        } else {
-            decode_claude_line(line, index)
-        };
-        if let Some(message) = messages.into_iter().rev().find(|message| {
+        if let Some(message) = decode(line, index).into_iter().rev().find(|message| {
             message.role == TranscriptRole::Assistant && !message.text.trim().is_empty()
         }) {
             return Some(message.text);

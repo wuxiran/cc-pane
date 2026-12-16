@@ -16,7 +16,7 @@
 | injection | MCP / Skills / 提示词注入 | 已有 `InjectionProfile`（docs/110） |
 | discovery | 读取用户已有的 Skills、MCP | `cc-cli-adapters/src/discovery.rs` |
 | events | hook 映射、hook 内容解析、终端状态、权限审批 | `cc-cli-adapters/src/hook_turn.rs` 等 |
-| sessions | 会话目录、列表、记录、用量、额度、登录状态 | `cc-panes-core/src/services/cli_sessions/` |
+| sessions | 会话目录、列表、记录、用量、额度、登录状态 | `cc-panes-core/src/services/session_store/` |
 
 `sessions` 与登录状态依赖账号、WSL 发现，实现放 core；其余放适配器 crate。
 适配器 crate 不得依赖 `cc-panes-core`。

@@ -121,7 +121,6 @@ mod session_cost;
 #[cfg(test)]
 mod session_index_contract_tests;
 mod session_index_learned;
-mod session_index_parser;
 mod session_index_roots;
 mod session_index_service;
 pub mod session_launch;

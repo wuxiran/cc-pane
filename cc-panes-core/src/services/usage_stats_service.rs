@@ -1,17 +1,14 @@
-#[cfg(test)]
-use crate::models::UsageEntry;
 use crate::models::{
-    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, SessionUsageScan,
-    UsageActivityResult, UsageDayPoint, UsageQueryResult, UsageStatsDelta, UsageTotals, WslDistro,
-    WslDistroState,
+    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, UsageActivityResult,
+    UsageDayPoint, UsageQueryResult, UsageStatsDelta, UsageTotals, WslDistro, WslDistroState,
 };
 use crate::repository::UsageStatsRepository;
 use crate::services::session_cost::{CostLedger, PRICING_AS_OF};
-use crate::services::usage_activity;
-use crate::services::{
-    claude_session_service, codex_session_service, external_usage_session_service,
-    pi_session_service, LaunchHistoryService, ProviderService,
+use crate::services::session_store::{
+    self, collect_jsonl_files_limited, ContextObservation, ContextSource, UsageSource,
 };
+use crate::services::usage_activity;
+use crate::services::{LaunchHistoryService, ProviderService};
 use crate::utils::{error::AppError, AppResult};
 use anyhow::{anyhow, Context, Result};
 use chrono::{Duration as ChronoDuration, Local};
@@ -34,15 +31,13 @@ const USAGE_SCAN_ALGO_VERSION: u64 = 5;
 /// 版本号伪装成一条 scan_state 记录存储（jsonl_path 用 sentinel，不会与真实路径冲突）
 const USAGE_SCAN_ALGO_VERSION_KEY: &str = "_algo_version";
 const CONTEXT_USAGE_PARSER_VERSION: &str = "context-v1";
-const CODEX_CONTEXT_BASELINE: u64 = 12_000;
 const MAX_CONTEXT_SCAN_FILES: usize = 20_000;
 const MAX_SESSION_COST_LEDGERS: usize = 64;
-const MAX_SESSION_SIDE_FILES: usize = 2_000;
 /// 兜底上下文窗口大小。Provider DB 三层 lookup 全 miss 时返回这个值，让状态栏
 /// `Ctx:` 段显示有效数字而非 `-%` / WINDOW_UNKNOWN。1M 贴近现代大模型上限
 /// （Sonnet-4 / Opus-4.5 都是 1M），避免错把真实 1M 模型显示成「200k 半满」。
-/// 仅对 claude 生效；codex 仍走 WINDOW_UNKNOWN 因为 `effective = window - 12_000`
-/// 没有真实 window 不能硬编。
+/// 仅对 claude 生效（由各 CLI 的 `ContextSource::default_window_tokens` 声明）；codex 仍走
+/// WINDOW_UNKNOWN 因为 `effective = window - 12_000` 没有真实 window 不能硬编。
 pub const DEFAULT_CLAUDE_CONTEXT_TOKENS: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -52,20 +47,10 @@ struct UsageKey {
     workspace_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct ScanRoot {
-    cli: &'static str,
     path: PathBuf,
     origin: ScanOrigin,
-    source: UsageScanSource,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UsageScanSource {
-    Jsonl,
-    Gemini,
-    OpenCode,
-    GrokBuild,
+    source: &'static dyn UsageSource,
 }
 
 struct ContextRequest {
@@ -73,14 +58,7 @@ struct ContextRequest {
     pty_session_id: String,
     cli: String,
     resume_id: String,
-}
-
-#[derive(Debug, Clone)]
-struct ContextObservation {
-    used_tokens: u64,
-    window_tokens: Option<u64>,
-    window_diagnostic: Option<String>,
-    model: Option<String>,
+    source: &'static dyn ContextSource,
 }
 
 /// `provider_window_for_request` 的解析结果。`ProviderModel` 命中 Provider DB
@@ -125,7 +103,6 @@ struct ContextFileCache {
     observation: Option<ContextObservation>,
 }
 
-#[derive(Debug)]
 struct SessionCostEntry {
     path: PathBuf,
     resume_id: String,
@@ -603,9 +580,7 @@ impl UsageStatsService {
         let path = self
             .cached_context_path(&request.pty_session_id, &request.resume_id)
             .filter(|path| path.is_file())
-            .or_else(|| {
-                find_context_session_file(self, &request.cli, &request.record, &request.resume_id)
-            });
+            .or_else(|| find_context_session_file(self, &request));
         let Some(path) = path else {
             self.invalidate_context_usage(pty_session_id);
             // resume id 由创建方预分配，CLI 在首轮对话前不会写 transcript：
@@ -671,13 +646,13 @@ impl UsageStatsService {
                 );
             }
         };
-        if !matches!(request.cli.as_str(), "claude" | "codex") {
+        let Ok(cost_source) = session_store::cost_source(&request.cli) else {
             return empty_session_cost(
                 ContextUsageStatus::Error,
                 "RUNTIME_UNSUPPORTED",
                 observed_at,
             );
-        }
+        };
         // 账本取出来处理：读大文件时不持锁，别的会话的轮询不用排队。
         let cached = self
             .session_costs
@@ -688,12 +663,7 @@ impl UsageStatsService {
         let mut entry = match cached {
             Some(entry) => entry,
             None => {
-                let Some(path) = find_context_session_file(
-                    self,
-                    &request.cli,
-                    &request.record,
-                    &request.resume_id,
-                ) else {
+                let Some(path) = find_context_session_file(self, &request) else {
                     // 同上：transcript 尚未落盘 = 新会话还没开始。
                     return empty_session_cost(
                         ContextUsageStatus::Waiting,
@@ -704,12 +674,12 @@ impl UsageStatsService {
                 SessionCostEntry {
                     path,
                     resume_id: request.resume_id.clone(),
-                    ledger: CostLedger::default(),
+                    ledger: CostLedger::new(cost_source),
                 }
             }
         };
-        let side_files = session_side_files(&request.cli, &entry.path);
-        if let Err(error) = entry.ledger.refresh(&request.cli, &entry.path, &side_files) {
+        let side_files = cost_source.side_files(&entry.path);
+        if let Err(error) = entry.ledger.refresh(&entry.path, &side_files) {
             warn!(path = %entry.path.display(), err = %error, "Failed to read session cost");
             return empty_session_cost(
                 ContextUsageStatus::Error,
@@ -792,14 +762,15 @@ impl UsageStatsService {
             }
         };
         let cli = record.cli_tool.trim().to_ascii_lowercase();
-        if !matches!(cli.as_str(), "claude" | "codex" | "pi" | "omp")
-            || record.runtime_kind.eq_ignore_ascii_case("ssh")
-        {
-            return Err(Box::new(ContextUsageSnapshot::error(
-                "RUNTIME_UNSUPPORTED",
-                observed_at,
-            )));
-        }
+        let source = match session_store::context_source(&cli) {
+            Ok(source) if !record.runtime_kind.eq_ignore_ascii_case("ssh") => source,
+            _ => {
+                return Err(Box::new(ContextUsageSnapshot::error(
+                    "RUNTIME_UNSUPPORTED",
+                    observed_at,
+                )))
+            }
+        };
         let Some(resume_id) = record
             .resume_session_id
             .as_deref()
@@ -829,6 +800,7 @@ impl UsageStatsService {
             pty_session_id: pty_session_id.to_string(),
             cli,
             resume_id,
+            source,
         })
     }
 
@@ -882,59 +854,7 @@ impl UsageStatsService {
                 && modified_at_ms >= entry.modified_at_ms
         });
         let from_offset = reusable.map(|entry| entry.byte_offset).unwrap_or(0);
-        let parsed =
-            match request.cli.as_str() {
-                "claude" => claude_session_service::read_latest_context_usage(path, from_offset)
-                    .map(|(latest, offset)| {
-                        (
-                            latest.map(|value| ContextObservation {
-                                used_tokens: value
-                                    .usage
-                                    .token_input
-                                    .saturating_add(value.usage.token_cache_read)
-                                    .saturating_add(value.usage.token_cache_creation),
-                                window_tokens: value.window_tokens,
-                                window_diagnostic: value.window_diagnostic,
-                                model: value.model,
-                            }),
-                            offset,
-                        )
-                    }),
-                "codex" => codex_session_service::read_latest_context_usage(path, from_offset).map(
-                    |(latest, offset)| {
-                        (
-                            latest.and_then(|value| {
-                                value.total_tokens.map(|used_tokens| ContextObservation {
-                                    used_tokens,
-                                    window_tokens: value.window_tokens,
-                                    window_diagnostic: value.window_diagnostic,
-                                    model: value.model,
-                                })
-                            }),
-                            offset,
-                        )
-                    },
-                ),
-                // Oh My Pi shares Pi's session JSONL format.
-                "pi" | "omp" => pi_session_service::read_latest_context_usage(path, from_offset)
-                    .map(|(latest, offset)| {
-                        (
-                            latest.map(|value| ContextObservation {
-                                used_tokens: value
-                                    .usage
-                                    .token_input
-                                    .saturating_add(value.usage.token_cache_read)
-                                    .saturating_add(value.usage.token_cache_creation),
-                                window_tokens: None,
-                                window_diagnostic: None,
-                                model: value.model,
-                            }),
-                            offset,
-                        )
-                    }),
-                _ => Err("unsupported CLI".to_string()),
-            };
-        let (new_observation, byte_offset) = match parsed {
+        let (new_observation, byte_offset) = match request.source.read_latest(path, from_offset) {
             Ok(value) => value,
             Err(error) => {
                 warn!(path = %path.display(), err = %error, "Failed to read context usage");
@@ -1067,18 +987,10 @@ impl UsageStatsService {
 
     /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
     fn scan_root(&self, root: &ScanRoot) -> bool {
-        let paths = match root.source {
-            UsageScanSource::Jsonl => collect_jsonl_files(&root.path),
-            UsageScanSource::Gemini => {
-                external_usage_session_service::collect_gemini_session_files(&root.path)
-            }
-            UsageScanSource::OpenCode => vec![root.path.clone()],
-            UsageScanSource::GrokBuild => {
-                external_usage_session_service::collect_grok_usage_files(&root.path)
-            }
-        };
+        let cli = root.source.label();
+        let paths = root.source.collect_files(&root.path);
         info!(
-            cli = root.cli,
+            cli,
             origin = ?root.origin,
             path = %root.path.display(),
             file_count = paths.len(),
@@ -1088,7 +1000,7 @@ impl UsageStatsService {
             if !path.is_file() {
                 continue;
             }
-            if let Err(error) = self.scan_file(root.cli, root.source, &path) {
+            if let Err(error) = self.scan_file(root.source, &path) {
                 if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
                     return false;
                 }
@@ -1099,7 +1011,7 @@ impl UsageStatsService {
                     .insert(path.clone());
                 if first_failure {
                     warn!(
-                        cli = root.cli,
+                        cli,
                         origin = ?root.origin,
                         path = %path.display(),
                         err = %error,
@@ -1107,7 +1019,7 @@ impl UsageStatsService {
                     );
                 } else {
                     tracing::debug!(
-                        cli = root.cli,
+                        cli,
                         path = %path.display(),
                         err = %error,
                         "Failed to scan usage file (repeat)"
@@ -1118,7 +1030,8 @@ impl UsageStatsService {
         true
     }
 
-    fn scan_file(&self, cli_tool: &str, source: UsageScanSource, path: &Path) -> Result<()> {
+    fn scan_file(&self, source: &'static dyn UsageSource, path: &Path) -> Result<()> {
+        let cli_tool = source.label();
         let path_string = path.to_string_lossy().to_string();
         let metadata = fs::metadata(path)
             .with_context(|| format!("Failed to read usage jsonl metadata: {}", path.display()))?;
@@ -1139,37 +1052,17 @@ impl UsageStatsService {
 
         // 全文件重读 + REPLACE 该文件在各统计表里的行（幂等）。
         // 不再用增量 byte_offset，因为 REPLACE 语义要求 deltas 是"文件当前完整状态的聚合"。
-        let entries_only = |entries| SessionUsageScan {
-            entries,
-            ..SessionUsageScan::default()
-        };
-        let scan = match source {
-            UsageScanSource::Jsonl => match cli_tool {
-                "claude" => claude_session_service::scan_session_usage(path),
-                "codex" => codex_session_service::scan_session_usage(path),
-                "pi" | "omp" => pi_session_service::read_session_usage(path, 0)
-                    .map(|(entries, _)| entries_only(entries)),
-                _ => Ok(SessionUsageScan::default()),
-            },
-            UsageScanSource::Gemini => {
-                external_usage_session_service::read_gemini_session_usage(path).map(entries_only)
-            }
-            UsageScanSource::OpenCode => {
-                external_usage_session_service::read_opencode_session_usage(path).map(entries_only)
-            }
-            UsageScanSource::GrokBuild => {
-                external_usage_session_service::read_grok_session_usage(path).map(entries_only)
-            }
-        }
-        .map_err(|e| anyhow!(e))
-        .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
+        let scan = source
+            .scan(path)
+            .map_err(|e| anyhow!(e))
+            .with_context(|| format!("Failed to parse usage jsonl: {}", path.display()))?;
 
         // 归属工作空间（Codex / Pi 会重新打开并解析会话文件）和聚合都在取许可之前做完：
         // 许可只包住下面两次写，慢文件系统不挡只读切换（docs/123 S2b）。
         let aggregated = if scan.entries.is_empty() && scan.turn_dates.is_empty() {
             None
         } else {
-            let workspace = self.resolve_session_workspace(cli_tool, path);
+            let workspace = self.resolve_session_workspace(source, path);
             Some((
                 usage_activity::aggregate_scan(cli_tool, &workspace, &scan),
                 usage_activity::aggregate_models(cli_tool, &workspace, &scan),
@@ -1215,8 +1108,8 @@ impl UsageStatsService {
         }
     }
 
-    fn resolve_session_workspace(&self, cli_tool: &str, path: &Path) -> String {
-        let session_id = match session_id_for_path(cli_tool, path) {
+    fn resolve_session_workspace(&self, source: &dyn UsageSource, path: &Path) -> String {
+        let session_id = match source.session_id(path) {
             Some(session_id) => session_id,
             None => return GLOBAL_WORKSPACE.to_string(),
         };
@@ -1241,72 +1134,6 @@ fn valid_context_session_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
-}
-
-#[cfg(test)]
-fn ready_claude_snapshot(
-    resume_id: &str,
-    usage: UsageEntry,
-    window_tokens: u64,
-    model: Option<String>,
-    observed_at: i64,
-) -> ContextUsageSnapshot {
-    let used = usage
-        .token_input
-        .saturating_add(usage.token_cache_read)
-        .saturating_add(usage.token_cache_creation);
-    ready_snapshot(
-        resume_id,
-        used,
-        used,
-        window_tokens,
-        window_tokens,
-        model,
-        "claude-jsonl",
-        "claude-jsonl",
-        observed_at,
-    )
-}
-
-#[cfg(test)]
-fn ready_codex_snapshot(
-    resume_id: &str,
-    _usage: UsageEntry,
-    total_tokens: Option<u64>,
-    window_tokens: Option<u64>,
-    model: Option<String>,
-    observed_at: i64,
-) -> ContextUsageSnapshot {
-    let Some(window) = window_tokens else {
-        return unknown_window_snapshot(
-            resume_id,
-            total_tokens.unwrap_or(0),
-            model,
-            "codex-jsonl",
-            observed_at,
-        );
-    };
-    let Some(raw_used) = total_tokens else {
-        return ContextUsageSnapshot::error("USAGE_INVALID", observed_at);
-    };
-    let Some(effective_window) = window.checked_sub(CODEX_CONTEXT_BASELINE) else {
-        return unknown_window_snapshot(resume_id, raw_used, model, "codex-jsonl", observed_at);
-    };
-    if effective_window == 0 {
-        return unknown_window_snapshot(resume_id, raw_used, model, "codex-jsonl", observed_at);
-    }
-    let effective_used = raw_used.saturating_sub(CODEX_CONTEXT_BASELINE);
-    ready_snapshot(
-        resume_id,
-        raw_used,
-        effective_used,
-        window,
-        effective_window,
-        model,
-        "codex-jsonl",
-        "codex-jsonl",
-        observed_at,
-    )
 }
 
 impl UsageStatsService {
@@ -1400,14 +1227,12 @@ impl UsageStatsService {
         }
 
         // 兜底：三层 lookup 全 miss 时给个保守值，让状态栏仍能显示百分比。
-        // 仅对 claude 生效（codex 需要 `effective = window - 12_000`，没有真实
-        // window 不能硬编，会走原 WINDOW_UNKNOWN 路径）。
-        if request.cli == "claude" {
-            return Some(WindowResolution::DefaultFallback(
-                DEFAULT_CLAUDE_CONTEXT_TOKENS,
-            ));
-        }
-        None
+        // 没声明兜底值的 CLI（codex 需要 `effective = window - 12_000`，没有真实
+        // window 不能硬编）走 WINDOW_UNKNOWN 路径。
+        request
+            .source
+            .default_window_tokens()
+            .map(WindowResolution::DefaultFallback)
     }
 
     fn context_observation_snapshot(
@@ -1421,123 +1246,37 @@ impl UsageStatsService {
             snapshot.agent_session_id = Some(request.resume_id.clone());
             return snapshot;
         };
-        match request.cli.as_str() {
-            "claude" => with_window_diagnostic(
-                if let Some(window) = observation.window_tokens {
-                    ready_snapshot(
-                        &request.resume_id,
-                        observation.used_tokens,
-                        observation.used_tokens,
-                        window,
-                        window,
-                        observation.model.clone(),
-                        "claude-jsonl",
-                        "claude-jsonl",
-                        observed_at,
-                    )
-                } else {
-                    match self.provider_window_for_request(request, observation.model.as_deref()) {
-                        Some(resolution) => {
-                            let window = resolution.tokens();
-                            ready_snapshot(
-                                &request.resume_id,
-                                observation.used_tokens,
-                                observation.used_tokens,
-                                window,
-                                window,
-                                observation.model.clone(),
-                                "claude-jsonl",
-                                resolution.source_label(),
-                                observed_at,
-                            )
-                        }
-                        None => unknown_window_snapshot(
-                            &request.resume_id,
-                            observation.used_tokens,
-                            observation.model.clone(),
-                            "claude-jsonl",
-                            observed_at,
-                        ),
-                    }
-                },
-                observation.window_diagnostic.as_deref(),
+        let source_tag = request.source.source_tag();
+        let baseline = request.source.baseline_tokens();
+        let used = observation.used_tokens;
+        let model = observation.model.clone();
+        let window = match observation.window_tokens {
+            Some(window) => Some((window, source_tag)),
+            None => self
+                .provider_window_for_request(request, observation.model.as_deref())
+                .map(|resolution| (resolution.tokens(), resolution.source_label())),
+        };
+        let usable = window.and_then(|(window, window_source)| {
+            let effective = window.checked_sub(baseline).filter(|value| *value > 0)?;
+            Some((window, effective, window_source))
+        });
+        let snapshot = match usable {
+            Some((window, effective_window, window_source)) => ready_snapshot(
+                &request.resume_id,
+                used,
+                used.saturating_sub(baseline),
+                window,
+                effective_window,
+                model,
+                source_tag,
+                window_source,
+                observed_at,
             ),
-            "codex" => {
-                let (window, window_source) = match observation.window_tokens {
-                    Some(window) => (Some(window), "codex-jsonl"),
-                    None => match self
-                        .provider_window_for_request(request, observation.model.as_deref())
-                    {
-                        Some(resolution) => (Some(resolution.tokens()), resolution.source_label()),
-                        None => (None, "unknown"),
-                    },
-                };
-                let effective_window = window.and_then(|window| {
-                    window
-                        .checked_sub(CODEX_CONTEXT_BASELINE)
-                        .filter(|effective| *effective > 0)
-                        .map(|effective| (window, effective))
-                });
-                with_window_diagnostic(
-                    if let Some((window, effective_window)) = effective_window {
-                        ready_snapshot(
-                            &request.resume_id,
-                            observation.used_tokens,
-                            observation
-                                .used_tokens
-                                .saturating_sub(CODEX_CONTEXT_BASELINE),
-                            window,
-                            effective_window,
-                            observation.model.clone(),
-                            "codex-jsonl",
-                            window_source,
-                            observed_at,
-                        )
-                    } else {
-                        unknown_window_snapshot(
-                            &request.resume_id,
-                            observation.used_tokens,
-                            observation.model.clone(),
-                            "codex-jsonl",
-                            observed_at,
-                        )
-                    },
-                    observation.window_diagnostic.as_deref(),
-                )
+            None => {
+                unknown_window_snapshot(&request.resume_id, used, model, source_tag, observed_at)
             }
-            // Oh My Pi shares Pi's session JSONL format; only the source tag differs.
-            "pi" | "omp" => {
-                let source_tag = if request.cli == "omp" {
-                    "omp-jsonl"
-                } else {
-                    "pi-jsonl"
-                };
-                match self.provider_window_for_request(request, observation.model.as_deref()) {
-                    Some(resolution) => {
-                        let window = resolution.tokens();
-                        ready_snapshot(
-                            &request.resume_id,
-                            observation.used_tokens,
-                            observation.used_tokens,
-                            window,
-                            window,
-                            observation.model.clone(),
-                            source_tag,
-                            resolution.source_label(),
-                            observed_at,
-                        )
-                    }
-                    None => unknown_window_snapshot(
-                        &request.resume_id,
-                        observation.used_tokens,
-                        observation.model.clone(),
-                        source_tag,
-                        observed_at,
-                    ),
-                }
-            }
-            _ => ContextUsageSnapshot::error("RUNTIME_UNSUPPORTED", observed_at),
-        }
+        };
+        with_window_diagnostic(snapshot, observation.window_diagnostic.as_deref())
     }
 }
 
@@ -1612,44 +1351,21 @@ fn ready_snapshot(
 
 fn find_context_session_file(
     service: &UsageStatsService,
-    cli: &str,
-    record: &crate::repository::LaunchRecord,
-    resume_id: &str,
+    request: &ContextRequest,
 ) -> Option<PathBuf> {
-    let roots = context_session_roots(service, cli, record);
-    for root in roots {
-        let mut files = Vec::new();
-        collect_jsonl_files_limited(&root, &mut files, MAX_CONTEXT_SCAN_FILES);
-        for path in files {
-            if cli == "claude"
-                && path.file_stem().and_then(|value| value.to_str()) == Some(resume_id)
-            {
-                return Some(path);
-            }
-            if cli == "codex" {
-                if path.file_stem().and_then(|value| value.to_str()) == Some(resume_id) {
-                    return Some(path);
-                }
-                if codex_session_service::read_session_meta(&path)
-                    .is_some_and(|(session_id, _)| session_id == resume_id)
-                {
-                    return Some(path);
-                }
-            }
-            if matches!(cli, "pi" | "omp")
-                && pi_session_service::read_session_metadata(&path)
-                    .is_some_and(|metadata| metadata.session_id == resume_id)
-            {
-                return Some(path);
-            }
-        }
-    }
-    None
+    context_session_roots(service, &request.cli, request.source, &request.record)
+        .into_iter()
+        .find_map(|root| {
+            collect_jsonl_files_limited(&root, MAX_CONTEXT_SCAN_FILES)
+                .into_iter()
+                .find(|path| request.source.is_session_file(path, &request.resume_id))
+        })
 }
 
 fn context_session_roots(
     service: &UsageStatsService,
     cli: &str,
+    source: &dyn ContextSource,
     record: &crate::repository::LaunchRecord,
 ) -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir() else {
@@ -1668,18 +1384,10 @@ fn context_session_roots(
                 .find(|entry| entry.name.eq_ignore_ascii_case(distro))
                 .and_then(|entry| entry.default_user.clone())
         });
-        if let Some(wsl_home) = wsl_home_from_cwd(distro, cwd)
+        return wsl_home_from_cwd(distro, cwd)
             .or_else(|| wsl_home_from_user(distro, cached_default_user.as_deref()))
-        {
-            return vec![match cli {
-                "claude" => wsl_home.join(".claude").join("projects"),
-                "codex" => wsl_home.join(".codex").join("sessions"),
-                "pi" => wsl_home.join(".pi").join("agent").join("sessions"),
-                "omp" => wsl_home.join(".omp").join("agent").join("sessions"),
-                _ => return Vec::new(),
-            }];
-        }
-        return Vec::new();
+            .map(|wsl_home| vec![source.wsl_root(&wsl_home)])
+            .unwrap_or_default();
     }
     // 会话可能跑在某个登录账号的目录里。文件名按 session UUID 精确匹配，
     // 多找几个账号目录不会认错会话。
@@ -1694,28 +1402,13 @@ fn context_session_roots(
                 .collect()
         })
         .unwrap_or_default();
-    if cli == "claude" {
-        let provider_dir = service.provider_service.as_ref().and_then(|providers| {
-            let provider_id = record.provider_id.as_deref()?.trim();
-            providers.get_provider(provider_id)?.config_dir
-        });
-        let mut roots = claude_project_roots(
-            &home,
-            std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
-            provider_dir.map(PathBuf::from),
-        );
-        push_unique_roots(&mut roots, account_roots);
-        return roots;
-    }
-    let mut roots = vec![match cli {
-        "codex" => std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"))
-            .join("sessions"),
-        "pi" => home.join(".pi").join("agent").join("sessions"),
-        "omp" => home.join(".omp").join("agent").join("sessions"),
-        _ => return Vec::new(),
-    }];
+    let provider_dir = || {
+        let providers = service.provider_service.as_ref()?;
+        let provider_id = record.provider_id.as_deref()?.trim();
+        let config_dir = providers.get_provider(provider_id)?.config_dir?;
+        Some(PathBuf::from(config_dir))
+    };
+    let mut roots = source.local_roots(&home, &provider_dir);
     push_unique_roots(&mut roots, account_roots);
     roots
 }
@@ -1728,121 +1421,32 @@ fn push_unique_roots(roots: &mut Vec<PathBuf>, extra: Vec<PathBuf>) {
     }
 }
 
-/// 把登录账号目录并进用量扫描：Claude / Codex 的转录目录、Gemini 的 `.gemini`、
-/// Grok 的会话目录。Antigravity 没有用量解析器。已在列表里的路径不重复加。
+/// 把登录账号目录并进用量扫描；没有用量解析器的 CLI（如 Antigravity）跳过。
+/// 已在列表里的路径不重复加。
 fn extend_with_login_account_roots(
     roots: &mut Vec<ScanRoot>,
     providers: &[crate::models::provider::Provider],
 ) {
-    let mut push = |cli: &'static str, path: PathBuf, source: UsageScanSource| {
-        if path.is_dir() && !roots.iter().any(|root| root.path == path) {
-            roots.push(ScanRoot {
-                cli,
-                path,
-                origin: ScanOrigin::Native,
-                source,
-            });
-        }
-    };
     for provider in providers {
         for account in &provider.accounts {
             let (Some(dir), Some(cli_tool)) = (account.login_dir(), account.cli_tool.as_deref())
             else {
                 continue;
             };
-            let dir = PathBuf::from(dir);
-            match cli_tool {
-                "claude" => push("claude", dir.join("projects"), UsageScanSource::Jsonl),
-                "codex" => push("codex", dir.join("sessions"), UsageScanSource::Jsonl),
-                "gemini" => push("gemini", dir.join(".gemini"), UsageScanSource::Gemini),
-                "grok" => {
-                    push(
-                        "grokbuild",
-                        dir.join("sessions"),
-                        UsageScanSource::GrokBuild,
-                    );
-                    push(
-                        "grokbuild",
-                        dir.join("archived_sessions"),
-                        UsageScanSource::GrokBuild,
-                    );
+            let Ok(source) = session_store::usage_source(cli_tool) else {
+                continue;
+            };
+            for path in source.account_roots(Path::new(dir)) {
+                if path.is_dir() && !roots.iter().any(|root| root.path == path) {
+                    roots.push(ScanRoot {
+                        path,
+                        origin: ScanOrigin::Native,
+                        source,
+                    });
                 }
-                _ => {}
             }
         }
     }
-}
-
-/// Claude 的 transcript 跟着会话自己的 `CLAUDE_CONFIG_DIR` 走，而这个变量可能只存在于
-/// CLI 进程里（账号切换工具 reclaude 就是这样），应用进程看不到。所以除默认目录外，
-/// 还要找 Provider 配置目录和 reclaude 的账号目录。按 session UUID 精确匹配文件名，
-/// 多找几个目录不会认错会话。
-pub(crate) fn claude_project_roots(
-    home: &Path,
-    env_config_dir: Option<PathBuf>,
-    provider_config_dir: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = provider_config_dir
-        .into_iter()
-        .chain(env_config_dir)
-        .map(|dir| dir.join("projects"))
-        .collect();
-    roots.push(home.join(".claude").join("projects"));
-    let reclaude_accounts = home.join(".rec").join("claude").join("accounts");
-    if let Ok(accounts) = fs::read_dir(reclaude_accounts) {
-        let mut account_roots: Vec<PathBuf> = accounts
-            .flatten()
-            .map(|account| account.path().join("config").join("projects"))
-            .collect();
-        account_roots.sort();
-        roots.extend(account_roots);
-    }
-    roots.dedup();
-    roots
-}
-
-/// 不绑定具体 Provider 时的 Claude 记录目录（Provider 专属 config_dir 需调用方自行补充）。
-pub(crate) fn claude_session_roots() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
-        return Vec::new();
-    };
-    claude_project_roots(
-        &home,
-        std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
-        None,
-    )
-}
-
-/// Codex 记录目录：当前 CODEX_HOME（或 `~/.codex`），加上旧版隔离目录里的历史记录。
-pub(crate) fn codex_session_roots() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
-        return Vec::new();
-    };
-    let mut roots = vec![std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"))
-        .join("sessions")];
-    let mut legacy = Vec::new();
-    collect_codex_home_scan_roots(&home, ScanOrigin::Native, &mut legacy);
-    roots.extend(legacy.into_iter().map(|root| root.path));
-    roots
-}
-
-/// Claude 把子 agent 记录放在 `<session>/subagents/*.jsonl`，费用要算进这个会话。
-fn session_side_files(cli: &str, main: &Path) -> Vec<PathBuf> {
-    if cli != "claude" {
-        return Vec::new();
-    }
-    let Some(stem) = main.file_stem() else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    collect_jsonl_files_limited(
-        &main.with_file_name(stem),
-        &mut files,
-        MAX_SESSION_SIDE_FILES,
-    );
-    files
 }
 
 fn empty_session_cost(
@@ -1918,41 +1522,6 @@ fn valid_wsl_distro(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn collect_jsonl_files_limited(root: &Path, files: &mut Vec<PathBuf>, limit: usize) {
-    let Ok(root) = fs::canonicalize(root) else {
-        return;
-    };
-    collect_jsonl_files_limited_inner(&root, &root, files, limit);
-}
-
-fn collect_jsonl_files_limited_inner(
-    root: &Path,
-    allowed_root: &Path,
-    files: &mut Vec<PathBuf>,
-    limit: usize,
-) {
-    if files.len() >= limit {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if files.len() >= limit {
-            break;
-        }
-        let path = match fs::canonicalize(entry.path()) {
-            Ok(path) if path.starts_with(allowed_root) => path,
-            _ => continue,
-        };
-        if path.is_dir() {
-            collect_jsonl_files_limited_inner(&path, allowed_root, files, limit);
-        } else if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
-}
-
 fn apply_row_to_day(day: &mut UsageDayPoint, cli_tool: &str, totals: &UsageTotals) {
     let by_cli = day.by_cli.entry(cli_tool.to_string()).or_default();
     by_cli.char_count += totals.char_count;
@@ -1961,6 +1530,7 @@ fn apply_row_to_day(day: &mut UsageDayPoint, cli_tool: &str, totals: &UsageTotal
     by_cli.token_cache_read += totals.token_cache_read;
     by_cli.token_cache_creation += totals.token_cache_creation;
 
+    // 这里按 CLI 分支是因为 IPC 返回的字段名固定为 claude_* / codex_*，与会话数据怎么读无关。
     match cli_tool {
         "claude" => {
             day.claude_chars += totals.char_count;
@@ -2051,120 +1621,20 @@ fn collect_home_scan_roots(
     use_environment_overrides: bool,
     roots: &mut Vec<ScanRoot>,
 ) {
-    roots.push(ScanRoot {
-        cli: "claude",
-        path: home.join(".claude").join("projects"),
-        origin: origin.clone(),
-        source: UsageScanSource::Jsonl,
-    });
-    roots.push(ScanRoot {
-        cli: "codex",
-        path: home.join(".codex").join("sessions"),
-        origin: origin.clone(),
-        source: UsageScanSource::Jsonl,
-    });
-    roots.push(ScanRoot {
-        cli: "pi",
-        path: home.join(".pi").join("agent").join("sessions"),
-        origin: origin.clone(),
-        source: UsageScanSource::Jsonl,
-    });
-    roots.push(ScanRoot {
-        cli: "omp",
-        path: home.join(".omp").join("agent").join("sessions"),
-        origin: origin.clone(),
-        source: UsageScanSource::Jsonl,
-    });
-    roots.push(ScanRoot {
-        cli: "gemini",
-        path: home.join(".gemini"),
-        origin: origin.clone(),
-        source: UsageScanSource::Gemini,
-    });
-    roots.push(ScanRoot {
-        cli: "opencode",
-        path: external_usage_session_service::opencode_db_path(home, use_environment_overrides),
-        origin: origin.clone(),
-        source: UsageScanSource::OpenCode,
-    });
-    roots.push(ScanRoot {
-        cli: "grokbuild",
-        path: home.join(".grok").join("sessions"),
-        origin: origin.clone(),
-        source: UsageScanSource::GrokBuild,
-    });
-    roots.push(ScanRoot {
-        cli: "grokbuild",
-        path: home.join(".grok").join("archived_sessions"),
-        origin: origin.clone(),
-        source: UsageScanSource::GrokBuild,
-    });
-    collect_codex_home_scan_roots(home, origin, roots);
-}
-
-/// 扫描旧隔离目录（legacy）的会话作为用量统计来源。
-///
-/// 历史上 CC-Panes 把 Codex 关进 `~/.cache/cc-panes/codex-home/<sessionId>`，其 sessions
-/// 子目录就是 `<sessionId>/sessions`（**不是** `<sessionId>/.codex/sessions`——原代码路径
-/// 拼错导致一直扫不到）。现已去隔离、不再新建此目录，但旧目录里仍有历史 jsonl，保留扫描
-/// 以免丢失既往用量统计。真实 `~/.codex/sessions` 已在 collect_scan_roots 中单独纳入。
-fn collect_codex_home_scan_roots(home: &Path, origin: ScanOrigin, roots: &mut Vec<ScanRoot>) {
-    let codex_home_root = home.join(".cache").join("cc-panes").join("codex-home");
-    let Ok(entries) = fs::read_dir(codex_home_root) else {
-        return;
+    let sources = || session_store::stores().filter_map(|store| store.usage().ok());
+    let mut push = |source: &'static dyn UsageSource, paths: Vec<PathBuf>| {
+        roots.extend(paths.into_iter().map(|path| ScanRoot {
+            path,
+            origin: origin.clone(),
+            source,
+        }));
     };
-
-    for entry in entries.flatten() {
-        let path = entry.path().join("sessions");
-        if path.is_dir() {
-            roots.push(ScanRoot {
-                cli: "codex",
-                path,
-                origin: origin.clone(),
-                source: UsageScanSource::Jsonl,
-            });
-        }
+    for source in sources() {
+        push(source, source.roots(home, use_environment_overrides));
     }
-}
-
-fn collect_jsonl_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_jsonl_files_inner(root, &mut files);
-    files
-}
-
-fn collect_jsonl_files_inner(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files_inner(&path, files);
-            continue;
-        }
-        if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
+    for source in sources() {
+        push(source, source.legacy_roots(home));
     }
-}
-
-fn session_id_for_path(cli_tool: &str, path: &Path) -> Option<String> {
-    match cli_tool {
-        "codex" => codex_session_service::read_session_meta(path)
-            .map(|(session_id, _)| session_id)
-            .or_else(|| file_stem(path)),
-        "claude" => file_stem(path),
-        "pi" | "omp" => {
-            pi_session_service::read_session_metadata(path).map(|metadata| metadata.session_id)
-        }
-        _ => None,
-    }
-}
-
-fn file_stem(path: &Path) -> Option<String> {
-    path.file_stem()
-        .map(|value| value.to_string_lossy().to_string())
 }
 
 fn normalize_cli(cli_tool: &str, fallback: &str) -> String {
@@ -2233,14 +1703,14 @@ fn should_count_input_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_codex_home_scan_roots, collect_scan_roots, count_input_chars,
-        ready_claude_snapshot, ready_codex_snapshot, ready_snapshot, valid_context_session_id,
+        collect_scan_roots, count_input_chars, ready_snapshot, valid_context_session_id,
         wsl_home_from_cwd, ContextObservation, ContextRequest, ScanOrigin, UsageStatsService,
         DEFAULT_CLAUDE_CONTEXT_TOKENS,
     };
     use crate::models::provider::{Provider, ProviderConfig, ProviderModel, ProviderType};
-    use crate::models::{ContextUsageStatus, UsageEntry, WslDistro, WslDistroState};
+    use crate::models::{ContextUsageStatus, WslDistro, WslDistroState};
     use crate::repository::{Database, HistoryRepository, LaunchRecord, UsageStatsRepository};
+    use crate::services::session_store::context_source;
     use crate::services::{LaunchHistoryService, ProviderService};
     use std::collections::HashMap;
     use std::fs;
@@ -2251,16 +1721,14 @@ mod tests {
     }
 
     mod session_cost_service {
-        use super::super::{
-            claude_project_roots, session_side_files, CostLedger, SessionCostEntry,
-            UsageStatsService,
-        };
+        use super::super::{CostLedger, SessionCostEntry, UsageStatsService};
         use crate::models::ContextUsageStatus;
         use crate::repository::{Database, HistoryRepository, UsageStatsRepository};
+        use crate::services::session_store::cost_source;
         use crate::services::LaunchHistoryService;
         use serde_json::json;
         use std::fs;
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
         use std::sync::Arc;
 
         const PTY: &str = "pty-cost";
@@ -2285,13 +1753,13 @@ mod tests {
             UsageStatsService::new(Arc::new(UsageStatsRepository::new(db)), history)
         }
 
-        fn seed_transcript(service: &UsageStatsService, path: &Path, resume: &str) {
+        fn seed_transcript(service: &UsageStatsService, cli: &str, path: &Path, resume: &str) {
             service.session_costs.lock().unwrap().insert(
                 PTY.to_string(),
                 SessionCostEntry {
                     path: path.to_path_buf(),
                     resume_id: resume.to_string(),
-                    ledger: CostLedger::default(),
+                    ledger: CostLedger::new(cost_source(cli).unwrap()),
                 },
             );
         }
@@ -2329,7 +1797,7 @@ mod tests {
             });
             fs::write(&rollout, format!("{limits_only}\n")).unwrap();
             let service = service_with_launch("codex", Some(RESUME));
-            seed_transcript(&service, &rollout, RESUME);
+            seed_transcript(&service, "codex", &rollout, RESUME);
 
             let waiting = service.session_cost_for_pty(PTY);
             assert_eq!(waiting.status, ContextUsageStatus::Waiting);
@@ -2347,65 +1815,10 @@ mod tests {
             let main = temp.path().join(format!("{RESUME}.jsonl"));
             fs::write(&main, assistant_line("msg_1", 10)).unwrap();
             let service = service_with_launch("claude", Some(RESUME));
-            seed_transcript(&service, &main, RESUME);
+            seed_transcript(&service, "claude", &main, RESUME);
             let snapshot = service.session_cost_for_pty(PTY);
             assert_eq!(snapshot.status, ContextUsageStatus::Ready);
             assert!(snapshot.rate_limits.is_none());
-        }
-
-        #[test]
-        fn claude_roots_include_every_place_a_transcript_can_live() {
-            let temp = tempfile::tempdir().unwrap();
-            let home = temp.path();
-            let account_b = home.join(".rec/claude/accounts/222/config/projects");
-            let account_a = home.join(".rec/claude/accounts/111/config/projects");
-            fs::create_dir_all(&account_a).unwrap();
-            fs::create_dir_all(&account_b).unwrap();
-
-            let roots = claude_project_roots(
-                home,
-                Some(PathBuf::from("/env-config")),
-                Some(PathBuf::from("/provider-config")),
-            );
-
-            assert_eq!(
-                roots,
-                vec![
-                    PathBuf::from("/provider-config/projects"),
-                    PathBuf::from("/env-config/projects"),
-                    home.join(".claude/projects"),
-                    account_a,
-                    account_b,
-                ]
-            );
-        }
-
-        #[test]
-        fn claude_roots_default_to_home_without_overrides() {
-            let temp = tempfile::tempdir().unwrap();
-            assert_eq!(
-                claude_project_roots(temp.path(), None, None),
-                vec![temp.path().join(".claude/projects")]
-            );
-        }
-
-        #[test]
-        fn side_files_are_the_subagent_transcripts_of_that_session_only() {
-            let temp = tempfile::tempdir().unwrap();
-            let main = temp.path().join("session-a.jsonl");
-            let subagents = temp.path().join("session-a/subagents");
-            let other = temp.path().join("session-b/subagents");
-            fs::create_dir_all(&subagents).unwrap();
-            fs::create_dir_all(&other).unwrap();
-            fs::write(&main, "").unwrap();
-            fs::write(subagents.join("agent-1.jsonl"), "").unwrap();
-            fs::write(subagents.join("agent-1.meta.json"), "").unwrap();
-            fs::write(other.join("agent-2.jsonl"), "").unwrap();
-
-            let files = session_side_files("claude", &main);
-            assert_eq!(files.len(), 1);
-            assert!(files[0].ends_with("session-a/subagents/agent-1.jsonl"));
-            assert!(session_side_files("codex", &main).is_empty());
         }
 
         #[test]
@@ -2421,7 +1834,7 @@ mod tests {
             )
             .unwrap();
             let service = service_with_launch("claude", Some(RESUME));
-            seed_transcript(&service, &main, RESUME);
+            seed_transcript(&service, "claude", &main, RESUME);
 
             let first = service.session_cost_for_pty(PTY);
             assert_eq!(first.status, ContextUsageStatus::Ready);
@@ -2441,7 +1854,7 @@ mod tests {
             let main = temp.path().join("old.jsonl");
             fs::write(&main, assistant_line("m1", 1_000_000)).unwrap();
             let service = service_with_launch("claude", Some(RESUME));
-            seed_transcript(&service, &main, "previous-resume-id");
+            seed_transcript(&service, "claude", &main, "previous-resume-id");
 
             // 缓存的账属于旧 resume id：丢弃，并且这个 UUID 在任何根目录下都找不到。
             let snapshot = service.session_cost_for_pty(PTY);
@@ -2459,7 +1872,7 @@ mod tests {
             let main = temp.path().join("session.jsonl");
             fs::write(&main, "").unwrap();
             let service = service_with_launch("claude", Some(RESUME));
-            seed_transcript(&service, &main, RESUME);
+            seed_transcript(&service, "claude", &main, RESUME);
             service.invalidate_context_usage(PTY);
             assert!(service.session_costs.lock().unwrap().is_empty());
         }
@@ -2470,7 +1883,7 @@ mod tests {
             let main = temp.path().join("session.jsonl");
             fs::write(&main, "{}\n").unwrap();
             let service = service_with_launch("claude", Some(RESUME));
-            seed_transcript(&service, &main, RESUME);
+            seed_transcript(&service, "claude", &main, RESUME);
             let snapshot = service.session_cost_for_pty(PTY);
             assert_eq!(snapshot.status, ContextUsageStatus::Waiting);
             assert_eq!(snapshot.cost_usd, None);
@@ -2545,20 +1958,25 @@ mod tests {
 
     #[test]
     fn claude_context_uses_input_and_cache_tokens_without_output() {
-        let snapshot = ready_claude_snapshot(
-            "claude-session",
-            UsageEntry {
-                date: "2026-01-01".to_string(),
-                token_input: 10,
-                token_output: 900,
-                token_cache_read: 30,
-                token_cache_creation: 40,
-                model: None,
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude-session.jsonl");
+        let line = serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "m",
+                "model": "claude-sonnet",
+                "context_window": 1_000_000,
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 900,
+                    "cache_read_input_tokens": 30,
+                    "cache_creation_input_tokens": 40,
+                },
             },
-            1_000_000,
-            Some("claude-sonnet".to_string()),
-            1,
-        );
+        });
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let service = provider_aware_service(None);
+        let snapshot = service.read_context_snapshot(&context_request("claude", None), &path, 1);
 
         assert_eq!(snapshot.status, ContextUsageStatus::Ready);
         assert_eq!(snapshot.used_tokens, Some(80));
@@ -2568,19 +1986,14 @@ mod tests {
 
     #[test]
     fn codex_context_applies_the_12k_effective_baseline() {
-        let snapshot = ready_codex_snapshot(
-            "codex-session",
-            UsageEntry {
-                date: "2026-01-01".to_string(),
-                token_input: 100_000,
-                token_output: 39_000,
-                token_cache_read: 0,
-                token_cache_creation: 0,
-                model: None,
-            },
-            Some(139_000),
-            Some(353_000),
-            Some("gpt-5.6-sol".to_string()),
+        let snapshot = provider_aware_service(None).context_observation_snapshot(
+            &context_request("codex", None),
+            Some(&ContextObservation {
+                used_tokens: 139_000,
+                window_tokens: Some(353_000),
+                window_diagnostic: None,
+                model: Some("gpt-5.6-sol".to_string()),
+            }),
             1,
         );
 
@@ -2639,6 +2052,7 @@ mod tests {
             pty_session_id: "pty".to_string(),
             cli: cli.to_string(),
             resume_id: "resume".to_string(),
+            source: context_source(cli).unwrap(),
         }
     }
 
@@ -3072,9 +2486,9 @@ mod tests {
         let roots = collect_scan_roots(&[], true);
 
         assert!(roots.len() >= 2);
-        assert!(roots.iter().any(|root| root.cli == "claude"));
-        assert!(roots.iter().any(|root| root.cli == "codex"));
-        assert!(roots.iter().any(|root| root.cli == "pi"));
+        assert!(roots.iter().any(|root| root.source.label() == "claude"));
+        assert!(roots.iter().any(|root| root.source.label() == "codex"));
+        assert!(roots.iter().any(|root| root.source.label() == "pi"));
         assert!(roots.iter().all(|root| root.origin == ScanOrigin::Native));
     }
 
@@ -3096,25 +2510,25 @@ mod tests {
         assert_eq!(wsl_roots.len(), 8);
         assert!(wsl_roots.iter().any(|root| {
             let path = root.path.to_string_lossy().replace('\\', "/");
-            root.cli == "claude"
+            root.source.label() == "claude"
                 && path.contains("//wsl$/Ubuntu/home/alice")
                 && path.contains(".claude/projects")
         }));
         assert!(wsl_roots.iter().any(|root| {
             let path = root.path.to_string_lossy().replace('\\', "/");
-            root.cli == "codex"
+            root.source.label() == "codex"
                 && path.contains("//wsl$/Ubuntu/home/alice")
                 && path.contains(".codex/sessions")
         }));
         assert!(wsl_roots.iter().any(|root| {
             let path = root.path.to_string_lossy().replace('\\', "/");
-            root.cli == "pi"
+            root.source.label() == "pi"
                 && path.contains("//wsl$/Ubuntu/home/alice")
                 && path.contains(".pi/agent/sessions")
         }));
         assert!(wsl_roots.iter().any(|root| {
             let path = root.path.to_string_lossy().replace('\\', "/");
-            root.cli == "omp"
+            root.source.label() == "omp"
                 && path.contains("//wsl$/Ubuntu/home/alice")
                 && path.contains(".omp/agent/sessions")
         }));
@@ -3188,7 +2602,7 @@ mod tests {
 
         let found: Vec<(&str, std::path::PathBuf)> = roots
             .iter()
-            .map(|root| (root.cli, root.path.clone()))
+            .map(|root| (root.source.label(), root.path.clone()))
             .collect();
         assert_eq!(
             found,
@@ -3200,36 +2614,6 @@ mod tests {
                 ("grokbuild", temp.path().join("grok-acct").join("sessions")),
             ]
         );
-    }
-
-    #[test]
-    fn collect_codex_home_scan_roots_discovers_legacy_isolated_sessions() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        // 旧隔离目录的真实结构：<sessionId>/sessions（不是 <sessionId>/.codex/sessions）。
-        let sessions = temp
-            .path()
-            .join(".cache")
-            .join("cc-panes")
-            .join("codex-home")
-            .join("session-123")
-            .join("sessions");
-        fs::create_dir_all(&sessions).expect("create isolated sessions dir");
-        fs::create_dir_all(
-            temp.path()
-                .join(".cache")
-                .join("cc-panes")
-                .join("codex-home")
-                .join("session-without-sessions"),
-        )
-        .expect("create unrelated isolated dir");
-
-        let mut roots = Vec::new();
-        collect_codex_home_scan_roots(temp.path(), ScanOrigin::Native, &mut roots);
-
-        assert_eq!(roots.len(), 1);
-        assert_eq!(roots[0].cli, "codex");
-        assert_eq!(roots[0].path, sessions);
-        assert_eq!(roots[0].origin, ScanOrigin::Native);
     }
 }
 

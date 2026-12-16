@@ -17,6 +17,7 @@ fn read(cli: &str, id: &str) -> (Option<AgentTranscriptErrorCode>, String) {
 #[test]
 fn error_codes_and_messages_stay_per_cli() {
     use AgentTranscriptErrorCode::*;
+    let empty = tempfile::tempdir().unwrap();
     let missing = "00000000-dead-beef-0000-000000000000";
     for (cli, id, code, message) in [
         (
@@ -45,15 +46,9 @@ fn error_codes_and_messages_stay_per_cli() {
         ),
         (
             " Claude ",
-            missing,
-            NotFound,
-            format!("no claude transcript for session {missing}"),
-        ),
-        (
-            "codex",
-            missing,
-            NotFound,
-            format!("no codex transcript for session {missing}"),
+            "../x",
+            InvalidSessionId,
+            "invalid session id".to_string(),
         ),
         (
             "grok",
@@ -80,7 +75,20 @@ fn error_codes_and_messages_stay_per_cli() {
             "unsupported cliTool: opencode".to_string(),
         ),
     ] {
-        assert_eq!(read(cli, id), (Some(code), message), "{cli} {id}");
+        let found = super::tests::with_grok_home(empty.path(), || read(cli, id));
+        assert_eq!(found, (Some(code), message), "{cli} {id}");
+    }
+}
+
+/// Claude / Codex 的「找不到」直接断言文案：走读取接口会去翻用户真实的会话目录。
+#[test]
+fn not_found_messages_name_the_cli() {
+    let missing = "00000000-dead-beef-0000-000000000000";
+    for cli in ["claude", "codex"] {
+        assert_eq!(
+            transcript_source(cli).unwrap().not_found_message(missing),
+            format!("no {cli} transcript for session {missing}")
+        );
     }
 }
 
@@ -93,12 +101,10 @@ fn export_errors_stay_per_cli() {
     assert_eq!(export("gemini", missing), "unsupported cliTool: gemini");
     assert_eq!(export("none", missing), "unsupported cliTool: none");
     assert_eq!(export("gemini", "../x"), "invalid session id");
-    for cli in ["claude", "codex", "grok"] {
-        assert_eq!(
-            export(cli, missing),
-            format!("no {cli} transcript for session {missing}")
-        );
-    }
+    assert_eq!(
+        super::tests::with_grok_home(dir.path(), || export("grok", missing)),
+        format!("no grok transcript for session {missing}")
+    );
 }
 
 /// Grok 的记录能看、能导出，但「最后一条回复」目前不读它。

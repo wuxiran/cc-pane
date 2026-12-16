@@ -1,7 +1,7 @@
 use crate::models::{Workspace, WslDistro, WslDistroState};
+use crate::services::session_store::stores;
 use crate::services::WorkspaceService;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tracing::warn;
 
 #[derive(Debug, Clone)]
@@ -23,41 +23,20 @@ pub(super) struct RegisteredProject {
     pub wsl_distro: Option<String>,
 }
 
+/// 本机根与 WSL 根各按注册表顺序排一轮；没有索引能力的 CLI 不出现。
 pub(super) fn collect_scan_roots(wsl_distros: &[WslDistro], wsl_allowed: bool) -> Vec<ScanRoot> {
+    let sources: Vec<_> = stores()
+        .filter_map(|store| Some((store.cli(), store.index().ok()?)))
+        .collect();
     let mut roots = Vec::new();
     if let Some(home) = dirs::home_dir() {
-        roots.push(ScanRoot {
-            cli_tool: "claude",
-            path: home.join(".claude").join("projects"),
+        roots.extend(sources.iter().map(|&(cli_tool, source)| ScanRoot {
+            cli_tool,
+            path: source.local_root(&home),
             source: "local",
             wsl_distro: None,
             wsl_default_distro: false,
-        });
-        let codex_root = std::env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        roots.push(ScanRoot {
-            cli_tool: "codex",
-            path: codex_root.join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "pi",
-            path: home.join(".pi").join("agent").join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "omp",
-            path: home.join(".omp").join("agent").join("sessions"),
-            source: "local",
-            wsl_distro: None,
-            wsl_default_distro: false,
-        });
+        }));
     }
     if !wsl_allowed {
         return roots;
@@ -71,64 +50,21 @@ pub(super) fn collect_scan_roots(wsl_distros: &[WslDistro], wsl_allowed: bool) -
         else {
             continue;
         };
-        if distro.state != WslDistroState::Running || distro.name.trim().is_empty() {
+        let name = distro.name.trim();
+        if distro.state != WslDistroState::Running || name.is_empty() {
             continue;
         }
-        roots.push(ScanRoot {
-            cli_tool: "codex",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.codex\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "pi",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.pi\agent\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
-        roots.push(ScanRoot {
-            cli_tool: "omp",
-            path: PathBuf::from(format!(
-                r"\\wsl$\{}\home\{}\.omp\agent\sessions",
-                distro.name.trim(),
-                user
-            )),
-            source: "wsl",
-            wsl_distro: Some(distro.name.trim().to_string()),
-            wsl_default_distro: distro.is_default,
-        });
+        roots.extend(sources.iter().filter_map(|&(cli_tool, source)| {
+            Some(ScanRoot {
+                cli_tool,
+                path: source.wsl_root(name, user)?,
+                source: "wsl",
+                wsl_distro: Some(name.to_string()),
+                wsl_default_distro: distro.is_default,
+            })
+        }));
     }
     roots
-}
-
-pub(super) fn collect_jsonl_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_jsonl_files_inner(root, &mut files);
-    files
-}
-
-fn collect_jsonl_files_inner(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files_inner(&path, files);
-        } else if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
 }
 
 pub(super) fn registered_projects(workspace_service: &WorkspaceService) -> Vec<RegisteredProject> {

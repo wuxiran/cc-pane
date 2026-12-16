@@ -1,5 +1,5 @@
 //! 只读 agent transcript（Terminal|Chat 互切）。
-//! Grok / Claude / Codex 都能读；对话视图是否开放由前端 TRANSCRIPT_SUPPORTED_CLI_TOOLS 决定。
+//! 哪些 CLI 能读由 `session_store` 声明；对话视图是否开放由前端 TRANSCRIPT_SUPPORTED_CLI_TOOLS 决定。
 
 pub(crate) mod claude_codex;
 mod grok;
@@ -16,9 +16,9 @@ pub use grok::{
 
 use crate::models::{
     AgentTranscriptErrorCode, ReadAgentTranscriptParams, ReadAgentTranscriptResult,
-    TranscriptMessage, DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
+    DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
 };
-use crate::services::usage_stats_service::{claude_session_roots, codex_session_roots};
+use crate::services::session_store::{transcript_source, TranscriptSource};
 use std::path::{Path, PathBuf};
 
 /// 读取 agent 对话 transcript（不经 PTY）。错误以 result.errorCode 返回，不抛 IPC 失败，
@@ -33,49 +33,50 @@ pub fn read_agent_transcript(params: ReadAgentTranscriptParams) -> ReadAgentTran
         );
     }
 
-    match cli.as_str() {
-        "grok" => read_grok(params),
-        "claude" => read_native(params, &cli, claude_codex::read_claude_messages),
-        "codex" => read_native(params, &cli, claude_codex::read_codex_messages),
-        "none" | "" => ReadAgentTranscriptResult::err(
+    // 普通终端没有 agent，单独给一句说得通的文案。
+    if matches!(cli.as_str(), "none" | "") {
+        return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::UnsupportedCli,
             "shell sessions have no agent transcript",
-        ),
-        other => ReadAgentTranscriptResult::err(
+        );
+    }
+    match transcript_source(&cli) {
+        Ok(source) => read_from(source, &params),
+        Err(_) => ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::UnsupportedCli,
-            format!("unsupported cliTool: {other}"),
+            format!("unsupported cliTool: {cli}"),
         ),
     }
 }
 
+/// 能逐行解码尾部的 CLI 的记录文件，供取「最后一条回复」用；`cli` 精确匹配。
 /// 只认「一个安全的 id + 已知目录」，文件路径绝不来自调用方。
+///
+/// Grok 有完整记录但没有逐行解码器，这里返回 `None`：否则调用方会拿 Claude 的行格式去读它。
 pub fn native_transcript_file(cli: &str, session_id: &str) -> Option<PathBuf> {
-    match cli {
-        "claude" => claude_codex::find_claude_file(session_id, &claude_session_roots()),
-        "codex" => claude_codex::find_codex_file(session_id, &codex_session_roots()),
-        _ => None,
-    }
+    let source = transcript_source(cli).ok()?;
+    source.line_decoder()?;
+    source.find_file(session_id, None)
 }
 
-fn read_native(
-    params: ReadAgentTranscriptParams,
-    cli: &str,
-    decode: fn(&Path) -> Result<Vec<TranscriptMessage>, String>,
+fn read_from(
+    source: &dyn TranscriptSource,
+    params: &ReadAgentTranscriptParams,
 ) -> ReadAgentTranscriptResult {
     let resume_id = params.resume_session_id.trim();
     if !is_safe_grok_session_id(resume_id) {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::InvalidSessionId,
-            "invalid session id",
+            source.invalid_id_message(),
         );
     }
-    let Some(path) = native_transcript_file(cli, resume_id) else {
+    let Some(path) = source.find_file(resume_id, non_empty(params.cwd.as_deref())) else {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::NotFound,
-            format!("no {cli} transcript for session {resume_id}"),
+            source.not_found_message(resume_id),
         );
     };
-    let messages = match decode(&path) {
+    let messages = match source.read(&path) {
         Ok(messages) => messages,
         Err(e) => {
             return ReadAgentTranscriptResult::err(
@@ -97,6 +98,10 @@ fn read_native(
     )
 }
 
+fn non_empty(cwd: Option<&str>) -> Option<&str> {
+    cwd.map(str::trim).filter(|cwd| !cwd.is_empty())
+}
+
 /// 把会话的原始记录文件复制到用户选定的位置（「导出完整记录」）。
 pub fn export_agent_transcript(
     cli_tool: &str,
@@ -109,12 +114,10 @@ pub fn export_agent_transcript(
     if !is_safe_grok_session_id(id) {
         return Err("invalid session id".to_string());
     }
-    let source = match cli.as_str() {
-        "grok" => resolve_grok_transcript_file(id, cwd.map(str::trim).filter(|c| !c.is_empty())),
-        "claude" | "codex" => native_transcript_file(&cli, id),
-        other => return Err(format!("unsupported cliTool: {other}")),
-    }
-    .ok_or_else(|| format!("no {cli} transcript for session {id}"))?;
+    let source = transcript_source(&cli)
+        .map_err(|_| format!("unsupported cliTool: {cli}"))?
+        .find_file(id, non_empty(cwd))
+        .ok_or_else(|| format!("no {cli} transcript for session {id}"))?;
     std::fs::copy(&source, destination).map_err(|e| {
         format!(
             "failed to copy {} to {}: {e}",
@@ -122,53 +125,6 @@ pub fn export_agent_transcript(
             destination.display()
         )
     })
-}
-
-fn read_grok(params: ReadAgentTranscriptParams) -> ReadAgentTranscriptResult {
-    let resume_id = params.resume_session_id.trim();
-    if !is_safe_grok_session_id(resume_id) {
-        return ReadAgentTranscriptResult::err(
-            AgentTranscriptErrorCode::InvalidSessionId,
-            "invalid Grok session id",
-        );
-    }
-
-    let cwd = params
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty());
-
-    let Some(path) = resolve_grok_transcript_file(resume_id, cwd) else {
-        return ReadAgentTranscriptResult::err(
-            AgentTranscriptErrorCode::NotFound,
-            format!("no Grok chat_history.jsonl for session {resume_id}"),
-        );
-    };
-
-    let messages = match read_grok_transcript_messages(&path) {
-        Ok(m) => m,
-        Err(e) => {
-            return ReadAgentTranscriptResult::err(
-                AgentTranscriptErrorCode::IoError,
-                format!("failed to read {}: {e}", path.display()),
-            );
-        }
-    };
-
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_TRANSCRIPT_LIMIT)
-        .clamp(1, MAX_TRANSCRIPT_LIMIT) as usize;
-    let offset_from_end = params.offset_from_end.unwrap_or(0) as usize;
-
-    page_messages(
-        messages,
-        &path,
-        limit,
-        offset_from_end,
-        params.before_message_id.as_deref(),
-    )
 }
 
 fn page_messages(

@@ -16,6 +16,8 @@ mod opencode;
 mod pi;
 
 pub(crate) use claude::claude_project_roots;
+pub(crate) use jsonl::collect_jsonl_files;
+pub(crate) use jsonl::collect_jsonl_files_limited;
 
 use crate::models::{
     ParsedSessionTranscript, RateLimitSnapshot, SessionUsageScan, TranscriptMessage,
@@ -146,8 +148,13 @@ pub(crate) struct ContextObservation {
 
 /// 正在运行的会话的上下文占用：按会话 id 找文件，从上次的偏移接着读。
 pub(crate) trait ContextSource: Send + Sync {
-    /// 本机查找顺序；`provider_config_dir` 是这次启动所用供应商的配置目录。
-    fn local_roots(&self, home: &Path, provider_config_dir: Option<PathBuf>) -> Vec<PathBuf>;
+    /// 本机查找顺序；`provider_config_dir` 给出这次启动所用供应商的配置目录，
+    /// 要读供应商配置文件，用得上的 CLI 才调用。
+    fn local_roots(
+        &self,
+        home: &Path,
+        provider_config_dir: &dyn Fn() -> Option<PathBuf>,
+    ) -> Vec<PathBuf>;
     fn wsl_root(&self, wsl_home: &Path) -> PathBuf;
     fn is_session_file(&self, path: &Path, session_id: &str) -> bool;
     /// 返回偏移之后最新的一条观测，以及已完整读到的字节偏移。
@@ -189,7 +196,7 @@ pub(crate) trait CostDecoder: Send + fmt::Debug {
 
 pub(crate) type LineDecoder = fn(&str, usize) -> Vec<TranscriptMessage>;
 
-/// 只读对话记录。调用方保证 `session_id` 不含路径分隔符。
+/// 只读对话记录。`session_id` 会拼进文件路径，这里不校验：来自外部输入的 id 由调用方先校验。
 pub(crate) trait TranscriptSource: Send + Sync {
     fn find_file(&self, session_id: &str, cwd: Option<&str>) -> Option<PathBuf>;
     fn read(&self, path: &Path) -> Result<Vec<TranscriptMessage>, String>;

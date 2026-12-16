@@ -1,9 +1,9 @@
-use super::session_index_learned::{codex_thread_names, merge_extra_roots, transcript_root};
-use super::session_index_parser::parse_session_transcript;
+use super::session_index_learned::{merge_extra_roots, transcript_root};
 use super::session_index_roots::{
-    collect_jsonl_files, collect_scan_roots, match_registered_project, normalize_path, path_name,
-    registered_projects, RegisteredProject, ScanRoot,
+    collect_scan_roots, match_registered_project, normalize_path, path_name, registered_projects,
+    RegisteredProject, ScanRoot,
 };
+use super::session_store::{collect_jsonl_files, index_source};
 use crate::models::{
     ParsedSessionTranscript, SessionIndexEntry, SessionIndexQuery, SessionIndexScanReport,
     SessionIndexScope, WslDistro,
@@ -231,6 +231,7 @@ impl SessionIndexService {
         }
     }
 
+    /// Codex 专用接口（`rollout-*.jsonl` 是它独有的），所以这里按名字取它的账号目录。
     pub fn codex_rollout_exists(&self, session_id: &str, wsl_distro: Option<&str>) -> Option<bool> {
         // 会话可能在某个登录账号的 `CODEX_HOME` 里：那些目录也算。
         let account_homes: Vec<std::path::PathBuf> = self
@@ -348,26 +349,24 @@ impl SessionIndexService {
         // 登录账号的目录（按路径去重：hook 学到过的同一个目录不重复扫）。
         merge_extra_roots(&mut roots, self.login_account_scan_roots());
         let registered = registered_projects(&self.workspace_service);
-        // Pi has no deterministic PTY hook. Load the launch candidates once
-        // for this refresh instead of issuing a full history query per JSONL.
-        let mut pi_launch_records = self.pi_launch_records();
+        // Some CLIs have no deterministic PTY hook. Load the launch candidates
+        // once for this refresh instead of issuing a full history query per JSONL.
+        let mut launch_records = self.launch_records();
         let mut report = SessionIndexScanReport::default();
         for root in roots {
             report.roots_scanned += 1;
-            let codex_names = if root.cli_tool == "codex" {
-                codex_thread_names(&root.path)
-            } else {
-                Default::default()
-            };
+            let titles = index_source(root.cli_tool)
+                .map(|source| source.titles(&root.path))
+                .unwrap_or_default();
             for path in collect_jsonl_files(&root.path) {
                 report.files_seen += 1;
-                if let Err(error) = self.scan_file_with_pi_launch_records(
+                if let Err(error) = self.scan_file_with_launch_records(
                     &root,
                     &path,
                     &registered,
                     &mut report,
-                    &mut pi_launch_records,
-                    &codex_names,
+                    &mut launch_records,
+                    &titles,
                 ) {
                     if error == crate::services::BACKGROUND_WRITES_PAUSED {
                         // 写库暂停（随附 web 的库变只读）：整轮停下，报告不更新。
@@ -388,25 +387,25 @@ impl SessionIndexService {
         registered: &[RegisteredProject],
         report: &mut SessionIndexScanReport,
     ) -> Result<(), String> {
-        let mut pi_launch_records = self.pi_launch_records();
-        self.scan_file_with_pi_launch_records(
+        let mut launch_records = self.launch_records();
+        self.scan_file_with_launch_records(
             root,
             path,
             registered,
             report,
-            &mut pi_launch_records,
+            &mut launch_records,
             &HashMap::new(),
         )
     }
 
-    fn scan_file_with_pi_launch_records(
+    fn scan_file_with_launch_records(
         &self,
         root: &ScanRoot,
         path: &Path,
         registered: &[RegisteredProject],
         report: &mut SessionIndexScanReport,
-        pi_launch_records: &mut [LaunchRecord],
-        codex_names: &HashMap<String, String>,
+        launch_records: &mut [LaunchRecord],
+        titles: &HashMap<String, String>,
     ) -> Result<(), String> {
         let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
         let mtime_ms = modified_mtime_ms(&metadata);
@@ -424,7 +423,7 @@ impl SessionIndexService {
 
         let mut parsed = parse_session_transcript(root.cli_tool, path)?;
         if parsed.title.is_empty() {
-            if let Some(name) = codex_names.get(&parsed.session_id) {
+            if let Some(name) = titles.get(&parsed.session_id) {
                 parsed.title = name.clone();
             }
         }
@@ -433,7 +432,7 @@ impl SessionIndexService {
         let paused = || crate::services::BACKGROUND_WRITES_PAUSED.to_string();
         {
             let _permit = self.background_write_gate.try_write().ok_or_else(paused)?;
-            self.backfill_pi_resume_session(root, &parsed, pi_launch_records);
+            self.bind_launch_by_session_file(root, &parsed, launch_records);
         }
         let identity = self.resolve_identity(&parsed.session_id, &parsed.cwd, registered, root);
         if parsed.cwd.is_empty() {
@@ -468,24 +467,24 @@ impl SessionIndexService {
         Ok(())
     }
 
-    fn pi_launch_records(&self) -> Vec<LaunchRecord> {
+    fn launch_records(&self) -> Vec<LaunchRecord> {
         self.launch_history.list(2_000).unwrap_or_else(|error| {
             warn!(err = %error, "Failed to list launch history for Pi session binding");
             Vec::new()
         })
     }
 
-    /// Bind a Pi session file to a launch record only when every available
-    /// identity dimension yields one and only one candidate. Pi does not emit
-    /// the deterministic PTY hook event used by Claude/Codex, so filename
-    /// matching is deliberately never a fallback here.
-    fn backfill_pi_resume_session(
+    /// Bind a session file to a launch record only when every available
+    /// identity dimension yields one and only one candidate. This is for CLIs
+    /// that do not emit a deterministic PTY hook event (`binds_launch_by_file`),
+    /// so filename matching is deliberately never a fallback here.
+    fn bind_launch_by_session_file(
         &self,
         root: &ScanRoot,
         parsed: &ParsedSessionTranscript,
         launch_records: &mut [LaunchRecord],
     ) {
-        if !matches!(root.cli_tool, "pi" | "omp") {
+        if !index_source(root.cli_tool).is_ok_and(|source| source.binds_launch_by_file()) {
             return;
         }
         let Some(header_timestamp) = parsed.header_timestamp.as_deref() else {
@@ -552,6 +551,7 @@ impl SessionIndexService {
             .update_resume_session_with_source_by_pty_with_result(
                 &pty_session_id,
                 &parsed.session_id,
+                // 已入库的来源标记，所有靠会话文件绑定的 CLI 共用，不能改名。
                 "pi-session-file",
             ) {
             Ok(Some(selected)) => {
@@ -613,6 +613,16 @@ impl SessionIndexService {
             wsl_distro: root.wsl_distro.clone(),
         }
     }
+}
+
+/// 按 CLI 解析一个转录文件。
+pub(super) fn parse_session_transcript(
+    cli: &str,
+    path: &Path,
+) -> Result<ParsedSessionTranscript, String> {
+    index_source(cli)
+        .map_err(|_| format!("Unsupported session CLI: {cli}"))?
+        .parse(path)
 }
 
 fn parse_rfc3339_utc(timestamp: &str) -> Option<DateTime<Utc>> {

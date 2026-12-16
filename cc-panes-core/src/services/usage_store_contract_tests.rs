@@ -48,7 +48,7 @@ fn scan_roots_keep_their_exact_order() {
     let found: Vec<(&str, PathBuf)> =
         collect_scan_roots_from_home(Some(home.path()), &[], false, false)
             .iter()
-            .map(|root| (root.cli, root.path.clone()))
+            .map(|root| (root.source.label(), root.path.clone()))
             .collect();
     let at = |path: &str| home.path().join(path);
     assert_eq!(
@@ -182,12 +182,14 @@ fn wsl_context_reads_only_the_home_inside_that_distro() {
         ("pi", ".pi/agent/sessions"),
         ("omp", ".omp/agent/sessions"),
     ] {
-        let roots = context_session_roots(&service, cli, &record);
+        let source = session_store::context_source(cli).unwrap();
+        let roots = context_session_roots(&service, cli, source, &record);
         assert_eq!(roots.len(), 1, "{cli}");
         let path = roots[0].to_string_lossy().replace('\\', "/");
         assert_eq!(path, format!("//wsl$/Ubuntu/home/alice/{tail}"));
     }
-    assert!(context_session_roots(&service, "gemini", &record).is_empty());
+    // 没有上下文能力的 CLI 拿不到 source，也就没有目录可找。
+    assert!(session_store::context_source("gemini").is_err());
 }
 
 /// 用量行归属工作空间时用的会话 id：各 CLI 从哪里取。
@@ -208,7 +210,7 @@ fn session_ids_come_from_where_each_cli_stores_them() {
         "p.jsonl",
         "{\"type\":\"session\",\"id\":\"pi-id\",\"cwd\":\"/r\"}\n",
     );
-    let id = |cli: &str, path: &Path| session_id_for_path(cli, path);
+    let id = |cli: &str, path: &Path| session_store::usage_source(cli).unwrap().session_id(path);
     assert_eq!(id("claude", &codex).as_deref(), Some("rollout-x"));
     assert_eq!(id("codex", &codex).as_deref(), Some("codex-id"));
     assert_eq!(id("codex", &broken).as_deref(), Some("rollout-y"));
@@ -216,5 +218,5 @@ fn session_ids_come_from_where_each_cli_stores_them() {
     assert_eq!(id("omp", &pi).as_deref(), Some("pi-id"));
     assert_eq!(id("pi", &broken), None);
     assert_eq!(id("gemini", &pi), None);
-    assert_eq!(id("grokbuild", &pi), None);
+    assert_eq!(id("grok", &pi), None);
 }

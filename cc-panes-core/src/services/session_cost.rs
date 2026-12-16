@@ -8,7 +8,7 @@
 //! - OpenAI: <https://developers.openai.com/api/docs/pricing>
 
 use crate::models::{RateLimitSnapshot, SessionCostModelEntry};
-use serde_json::Value;
+use crate::services::session_store::{CostDecoder, CostSource};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -256,48 +256,6 @@ pub(crate) struct RecordedCall {
     pub tokens: CallTokens,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct CodexTotals {
-    input: u64,
-    cached: u64,
-    write: u64,
-    output: u64,
-}
-
-impl CodexTotals {
-    fn from_usage(usage: &Value) -> Self {
-        Self {
-            input: u64_field(usage, "input_tokens"),
-            cached: u64_field(usage, "cached_input_tokens"),
-            write: u64_field(usage, "cache_write_input_tokens"),
-            output: u64_field(usage, "output_tokens"),
-        }
-    }
-
-    fn minus(self, earlier: Self) -> Self {
-        Self {
-            input: self.input.saturating_sub(earlier.input),
-            cached: self.cached.saturating_sub(earlier.cached),
-            write: self.write.saturating_sub(earlier.write),
-            output: self.output.saturating_sub(earlier.output),
-        }
-    }
-
-    fn to_call(self) -> CallTokens {
-        CallTokens {
-            // Codex 的 input_tokens 已包含缓存读取与写入。
-            input: self
-                .input
-                .saturating_sub(self.cached)
-                .saturating_sub(self.write),
-            write_short: self.write,
-            read: self.cached,
-            output: self.output,
-            ..CallTokens::default()
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct CostTotals {
     pub cost_usd: Option<f64>,
@@ -311,29 +269,29 @@ pub(crate) struct CostTotals {
 }
 
 /// 一个 agent 会话的累计用量。只读新增的字节，所以长会话每次轮询的代价和新增量成正比。
-#[derive(Debug, Default)]
 pub(crate) struct CostLedger {
+    source: &'static dyn CostSource,
+    decoder: Box<dyn CostDecoder>,
     /// 文件 -> 已完整解析到的字节偏移。
     offsets: HashMap<PathBuf, u64>,
-    /// Claude 的同一响应会写多行（流式），以后到的为准，所以按调用记录、读取时汇总。
+    /// 同一响应可能写多行（Claude 的流式记录），以后到的为准，所以按调用记录、读取时汇总。
     calls: HashMap<String, RecordedCall>,
-    codex_model: Option<String>,
-    codex_last_total: Option<CodexTotals>,
-    codex_events: u64,
-    /// 日志里最后一次出现的订阅额度（Codex 才有）。
-    rate_limits: Option<RateLimitSnapshot>,
 }
 
 impl CostLedger {
+    pub(crate) fn new(source: &'static dyn CostSource) -> Self {
+        Self {
+            source,
+            decoder: source.decoder(),
+            offsets: HashMap::new(),
+            calls: HashMap::new(),
+        }
+    }
+
     /// 读入主 transcript 和附属文件的新增内容。任一文件变短说明被替换或截断，
     /// 增量不再可信，整本账重算。附属文件读失败只跳过：宁可暂时少算子 agent，
     /// 也不让整个费用显示失败。
-    pub(crate) fn refresh(
-        &mut self,
-        cli: &str,
-        main: &Path,
-        side_files: &[PathBuf],
-    ) -> Result<(), String> {
+    pub(crate) fn refresh(&mut self, main: &Path, side_files: &[PathBuf]) -> Result<(), String> {
         let shrunk = std::iter::once(main)
             .chain(side_files.iter().map(PathBuf::as_path))
             .any(|path| {
@@ -341,18 +299,18 @@ impl CostLedger {
                 fs::metadata(path).is_ok_and(|metadata| metadata.len() < read_to)
             });
         if shrunk {
-            *self = Self::default();
+            *self = Self::new(self.source);
         }
-        self.ingest(cli, main)?;
+        self.ingest(main)?;
         for path in side_files {
-            if let Err(error) = self.ingest(cli, path) {
+            if let Err(error) = self.ingest(path) {
                 tracing::debug!(path = %path.display(), err = %error, "Skipping session cost side file");
             }
         }
         Ok(())
     }
 
-    fn ingest(&mut self, cli: &str, path: &Path) -> Result<(), String> {
+    fn ingest(&mut self, path: &Path) -> Result<(), String> {
         let mut file = File::open(path).map_err(|error| error.to_string())?;
         let start = self.offsets.get(path).copied().unwrap_or(0);
         file.seek(SeekFrom::Start(start))
@@ -372,114 +330,18 @@ impl CostLedger {
             let line_offset = offset;
             offset = offset.saturating_add(read as u64);
             if buffer.len() <= MAX_LINE_BYTES {
-                self.ingest_line(cli, path, line_offset, &buffer);
+                let line = String::from_utf8_lossy(&buffer);
+                if let Some((key, call)) = self.decoder.decode(&line, path, line_offset) {
+                    self.calls.insert(key, call);
+                }
             }
         }
         self.offsets.insert(path.to_path_buf(), offset);
         Ok(())
     }
 
-    fn ingest_line(&mut self, cli: &str, path: &Path, offset: u64, bytes: &[u8]) {
-        let line = String::from_utf8_lossy(bytes);
-        let relevant = match cli {
-            "claude" => line.contains("\"usage\""),
-            "codex" => line.contains("\"token_count\"") || line.contains("\"model\""),
-            _ => false,
-        };
-        if !relevant {
-            return;
-        }
-        let Ok(json) = serde_json::from_str::<Value>(&line) else {
-            return;
-        };
-        match cli {
-            "claude" => self.ingest_claude(&json, path, offset),
-            "codex" => self.ingest_codex(&json),
-            _ => {}
-        }
-    }
-
-    fn ingest_claude(&mut self, json: &Value, path: &Path, offset: u64) {
-        if json.get("type").and_then(Value::as_str) != Some("assistant") {
-            return;
-        }
-        let Some(message) = json.get("message") else {
-            return;
-        };
-        let Some(usage) = message.get("usage") else {
-            return;
-        };
-        let model = message
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or(UNKNOWN_MODEL);
-        // Claude Code 本地合成的错误消息，没有真实请求。
-        if model == "<synthetic>" {
-            return;
-        }
-        let key = match message.get("id").and_then(Value::as_str) {
-            Some(id) => format!(
-                "{id}:{}",
-                json.get("requestId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-            ),
-            None => format!("{}:{offset}", path.display()),
-        };
-        self.calls.insert(
-            key,
-            RecordedCall {
-                model: model.to_string(),
-                tokens: claude_call_tokens(usage),
-            },
-        );
-    }
-
-    fn ingest_codex(&mut self, json: &Value) {
-        if let Some(model) = crate::services::codex_session_service::codex_model(json) {
-            self.codex_model = Some(model);
-        }
-        let is_token_count = json.get("type").and_then(Value::as_str) == Some("event_msg")
-            && json.pointer("/payload/type").and_then(Value::as_str) == Some("token_count");
-        if !is_token_count {
-            return;
-        }
-        // 只更新额度的 token_count（info 为 null 或累计值不变）也要先取额度再判重。
-        if let Some(limits) =
-            crate::services::rate_limit_snapshot::codex_rate_limits_from_event(json)
-        {
-            self.rate_limits = Some(limits);
-        }
-        let Some(total) = json
-            .pointer("/payload/info/total_token_usage")
-            .map(CodexTotals::from_usage)
-        else {
-            return;
-        };
-        // Codex 会重复发 token_count（比如只更新限额），累计值没变就不是新请求。
-        if self.codex_last_total == Some(total) {
-            return;
-        }
-        let call = json
-            .pointer("/payload/info/last_token_usage")
-            .map(CodexTotals::from_usage)
-            .unwrap_or_else(|| total.minus(self.codex_last_total.unwrap_or_default()));
-        self.codex_last_total = Some(total);
-        self.codex_events += 1;
-        self.calls.insert(
-            format!("codex:{}", self.codex_events),
-            RecordedCall {
-                model: self
-                    .codex_model
-                    .clone()
-                    .unwrap_or_else(|| UNKNOWN_MODEL.to_string()),
-                tokens: call.to_call(),
-            },
-        );
-    }
-
     pub(crate) fn rate_limits(&self) -> Option<&RateLimitSnapshot> {
-        self.rate_limits.as_ref()
+        self.decoder.rate_limits()
     }
 
     pub(crate) fn totals(&self) -> CostTotals {
@@ -522,38 +384,11 @@ impl CostLedger {
     }
 }
 
-fn claude_call_tokens(usage: &Value) -> CallTokens {
-    let breakdown = usage.get("cache_creation");
-    let write_long = breakdown.map_or(0, |value| u64_field(value, "ephemeral_1h_input_tokens"));
-    let breakdown_short =
-        breakdown.map_or(0, |value| u64_field(value, "ephemeral_5m_input_tokens"));
-    // 旧版 transcript 没有 TTL 明细，未归类的写入按 5 分钟价算。
-    let unclassified = u64_field(usage, "cache_creation_input_tokens")
-        .saturating_sub(write_long)
-        .saturating_sub(breakdown_short);
-    CallTokens {
-        input: u64_field(usage, "input_tokens"),
-        write_short: breakdown_short.saturating_add(unclassified),
-        write_long,
-        read: u64_field(usage, "cache_read_input_tokens"),
-        output: u64_field(usage, "output_tokens"),
-        web_searches: usage
-            .pointer("/server_tool_use/web_search_requests")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        fast_mode: usage.get("speed").and_then(Value::as_str) == Some("fast"),
-        us_geo: usage.get("inference_geo").and_then(Value::as_str) == Some("us"),
-    }
-}
-
-fn u64_field(value: &Value, name: &str) -> u64 {
-    value.get(name).and_then(Value::as_u64).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::services::session_store::cost_source;
+    use serde_json::{json, Value};
     use std::io::Write;
 
     const EPSILON: f64 = 1e-9;
@@ -587,6 +422,20 @@ mod tests {
                 },
             })
         )
+    }
+
+    fn ledger(cli: &str) -> CostLedger {
+        CostLedger::new(cost_source(cli).unwrap())
+    }
+
+    /// 只有一次 Claude 调用的账。
+    fn single_claude_call(usage: Value) -> CostTotals {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session.jsonl");
+        append(&path, &claude_line("m1", "claude-opus-5-5", usage));
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
+        ledger.totals()
     }
 
     fn append(path: &Path, content: &str) {
@@ -644,7 +493,7 @@ mod tests {
 
     #[test]
     fn claude_call_uses_ttl_specific_write_prices() {
-        let call = claude_call_tokens(&json!({
+        let totals = single_claude_call(json!({
             "input_tokens": 1_000_000,
             "output_tokens": 1_000_000,
             "cache_read_input_tokens": 1_000_000,
@@ -655,17 +504,17 @@ mod tests {
             },
         }));
         // input 4 + output 20 + read 0.20 + 5m 5 + 1h 2*8
-        assert_close(price_call("claude-opus-5-5", &call).unwrap(), 45.20);
+        assert_close(totals.cost_usd.unwrap(), 45.20);
     }
 
     #[test]
     fn writes_without_a_ttl_breakdown_use_the_short_price() {
-        let call = claude_call_tokens(&json!({
+        let totals = single_claude_call(json!({
             "input_tokens": 0,
             "cache_creation_input_tokens": 1_000_000,
         }));
-        assert_eq!(call.write_short, 1_000_000);
-        assert_close(price_call("claude-opus-5-5", &call).unwrap(), 5.0);
+        assert_eq!(totals.cache_write_tokens, 1_000_000);
+        assert_close(totals.cost_usd.unwrap(), 5.0);
     }
 
     #[test]
@@ -712,13 +561,12 @@ mod tests {
             price_call("claude-haiku-5-5", &over_threshold).unwrap(),
             0.005 + 0.5 / 1_000_000.0,
         );
-        let codex_long = CodexTotals {
-            input: 300_000,
-            cached: 200_000,
-            write: 0,
+        let codex_long = CallTokens {
+            input: 100_000,
+            read: 200_000,
             output: 1_000,
-        }
-        .to_call();
+            ..CallTokens::default()
+        };
         // (100k * $20 + 200k * $2 + 1k * $75) / 1M
         assert_close(price_call("gpt-6-astra", &codex_long).unwrap(), 2.475);
     }
@@ -743,8 +591,8 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 500}),
             ),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 10);
@@ -755,7 +603,7 @@ mod tests {
     fn duplicate_lines_across_polls_still_replace_instead_of_adding() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session.jsonl");
-        let mut ledger = CostLedger::default();
+        let mut ledger = ledger("claude");
         append(
             &path,
             &claude_line(
@@ -764,7 +612,7 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 1}),
             ),
         );
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         append(
             &path,
             &claude_line(
@@ -773,7 +621,7 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 500}),
             ),
         );
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().output_tokens, 500);
     }
 
@@ -784,11 +632,11 @@ mod tests {
         let line = claude_line("m1", "claude-opus-5-5", json!({"input_tokens": 10}));
         let (head, tail) = line.split_at(line.len() / 2);
         append(&path, head);
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
         append(&path, tail);
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 1);
     }
 
@@ -804,14 +652,14 @@ mod tests {
             &path,
             &claude_line("old-2", "claude-opus-5-5", json!({"input_tokens": 10})),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         fs::write(
             &path,
             claude_line("new", "claude-opus-5-5", json!({"input_tokens": 7})),
         )
         .unwrap();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 7);
@@ -831,8 +679,8 @@ mod tests {
             &claude_line("s1", "claude-haiku-5-5", json!({"input_tokens": 1_000_000})),
         );
         let missing = temp.path().join("gone.jsonl");
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &main, &[side, missing]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&main, &[side, missing]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 2);
         // Haiku 超过 100k 走高价：$0.50/M
@@ -843,9 +691,9 @@ mod tests {
     #[test]
     fn missing_main_transcript_is_an_error() {
         let temp = tempfile::tempdir().unwrap();
-        let mut ledger = CostLedger::default();
+        let mut ledger = ledger("claude");
         assert!(ledger
-            .refresh("claude", &temp.path().join("nope.jsonl"), &[])
+            .refresh(&temp.path().join("nope.jsonl"), &[])
             .is_err());
     }
 
@@ -861,8 +709,8 @@ mod tests {
             &path,
             &claude_line("m2", "deepseek-v4-pro", json!({"input_tokens": 1_000_000})),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         let totals = ledger.totals();
         assert_close(totals.cost_usd.unwrap(), 4.0);
         assert!(totals.has_unpriced_usage);
@@ -878,8 +726,8 @@ mod tests {
             &path,
             &claude_line("m1", "deepseek-v4-pro", json!({"input_tokens": 5})),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().cost_usd, None);
     }
 
@@ -899,8 +747,8 @@ mod tests {
             ),
         );
         append(&path, "not json but mentions \"usage\"\n");
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
     }
 
@@ -923,8 +771,8 @@ mod tests {
         );
         append(&path, &token_count(usage.clone(), usage.clone()));
         append(&path, &token_count(usage.clone(), usage));
-        let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        let mut ledger = ledger("codex");
+        ledger.refresh(&path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 22_451 - 13_056);
@@ -953,8 +801,8 @@ mod tests {
                 ),
             );
         }
-        let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        let mut ledger = ledger("codex");
+        ledger.refresh(&path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 2);
         assert_eq!(totals.input_tokens, 300);
@@ -972,8 +820,8 @@ mod tests {
                 json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}})
             ),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        let mut ledger = ledger("codex");
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
     }
 
@@ -994,12 +842,12 @@ mod tests {
                 })
             )
         };
-        let mut ledger = CostLedger::default();
+        let mut ledger = ledger("codex");
         append(&path, &limits(10.0));
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         assert_eq!(ledger.rate_limits().unwrap().windows[0].used_percent, 10.0);
         append(&path, &limits(55.0));
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(&path, &[]).unwrap();
         let latest = ledger.rate_limits().unwrap();
         assert_eq!(latest.windows[0].used_percent, 55.0);
         assert_eq!(latest.windows[0].resets_at, Some(1_900_000_000_000));
@@ -1022,8 +870,8 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 5}),
             ),
         );
-        let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        let mut ledger = ledger("claude");
+        ledger.refresh(&path, &[]).unwrap();
         assert!(ledger.rate_limits().is_none());
     }
 }

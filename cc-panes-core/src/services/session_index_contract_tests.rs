@@ -1,7 +1,7 @@
 //! 锁住会话索引对各 CLI 的支持范围：扫描根及顺序、额外根目录、转录目录反推。
 use super::session_index_learned::{merge_extra_roots, transcript_root};
-use super::session_index_parser::parse_session_transcript;
 use super::session_index_roots::collect_scan_roots;
+use super::session_index_service::parse_session_transcript;
 use crate::models::{WslDistro, WslDistroState};
 use std::path::Path;
 
