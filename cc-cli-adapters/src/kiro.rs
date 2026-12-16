@@ -24,6 +24,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// 静态知识（docs/124 descriptor 组）。
@@ -116,6 +117,20 @@ impl CliToolAdapter for KiroAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `~/.kiro/skills`（kiro.dev/docs/skills；本机未装，未实机）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        dirs::home_dir().map(|home| home.join(".kiro").join("skills"))
+    }
+
+    /// `~/.kiro/settings/mcp.json`，IDE 与 CLI 共用，Claude 同形
+    /// （kiro.dev/docs/mcp/configuration；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            dirs::home_dir().map(|home| home.join(".kiro").join("settings").join("mcp.json")),
+            crate::discovery::parse_claude_shape,
+        )
     }
 
     /// 不注入 MCP / 技能；本机与 WSL 裸启动，SSH 启动面未实机验证，不放开

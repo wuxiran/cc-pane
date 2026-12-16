@@ -73,6 +73,7 @@ use crate::{
     CliToolCapabilities, CliToolInfo,
 };
 use anyhow::Result;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// 可执行文件名（官方安装器的落盘名，Windows 为 `agy.exe`）。
@@ -516,6 +517,28 @@ impl CliToolAdapter for AntigravityAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `~/.gemini/config/skills`（antigravity.google/docs/skills）。agy 不认目录环境变量。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::antigravity_mcp::gemini_dir(None).map(|dir| dir.join("config").join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills"]
+    }
+
+    /// 全局 `~/.gemini/config/mcp_config.json`（1.5.22 `agy mcp list` 实测）。这份文件 CC-Panes
+    /// 启动 agy 时也会写，按所有权收据扣掉我们自己的条目。
+    fn user_mcp_config(&self, data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::antigravity_mcp::user_mcp_config(data_dir)
+    }
+
+    /// SessionStart hook 的 `conversationId`；项目 hooks 只在本机同步（docs/122）。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::HookReport {
+            runtimes: crate::ResumeIdRuntimes::LOCAL,
+        }
     }
 
     /// docs/110：

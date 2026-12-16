@@ -210,6 +210,8 @@ const BIND_RETRY_DELAY_MS: u64 = 500;
 const REBIND_MAX_ATTEMPTS: u32 = 6;
 const REBIND_RETRY_DELAY_MS: u64 = 1_000;
 
+/// 载荷没带 `cliTool` 时（旧 daemon）按 UUID 版本反推，只用于建行兜底。v4 有多个 CLI 在用
+/// （预发号都是 v4），这里沿用历史约定归给 Claude。
 fn expected_cli_for_uuid(resume_session_id: &str) -> Option<&'static str> {
     let version = uuid::Uuid::parse_str(resume_session_id)
         .ok()?
@@ -221,6 +223,15 @@ fn expected_cli_for_uuid(resume_session_id: &str) -> Option<&'static str> {
     }
 }
 
+/// UUID 版本与该 CLI 声明的不符时返回（期望，实际）。只用于提示可能绑错，不拦截绑定。
+fn uuid_version_mismatch(resume_session_id: &str, cli_tool: &str) -> Option<(usize, usize)> {
+    let actual = uuid::Uuid::parse_str(resume_session_id)
+        .ok()?
+        .get_version_num();
+    let expected = cc_cli_adapters::resume_id_strategy_for(cli_tool).expected_uuid_version()?;
+    (expected != actual).then_some((expected, actual))
+}
+
 // 来源优先级判据下沉到 cc-panes-core，与 daemon 侧的留存共用同一套规则——
 // 两边各写一份必然漂移（daemon 若按"最后写入"留存就会降级 osc-title）。
 /// 将确定性获得的 resume id 绑定到 launch_history，并转发 history-updated。
@@ -229,18 +240,16 @@ pub async fn bind_resume_id(
     service: Arc<LaunchHistoryService>,
     payload: ResumeIdDetectedPayload,
 ) {
-    if let (Some(expected), Some(actual)) = (
-        expected_cli_for_uuid(&payload.resume_session_id),
-        payload.cli_tool.as_deref(),
-    ) {
-        if expected != actual {
-            warn!(
-                resume_session_id = %payload.resume_session_id,
-                expected_cli_tool = expected,
-                actual_cli_tool = actual,
-                "bind_resume_id: resume id UUID version does not match CLI tool"
-            );
-        }
+    if let Some((cli_tool, (expected, actual))) = payload.cli_tool.as_deref().and_then(|cli| {
+        uuid_version_mismatch(&payload.resume_session_id, cli).map(|versions| (cli, versions))
+    }) {
+        warn!(
+            resume_session_id = %payload.resume_session_id,
+            cli_tool,
+            expected_uuid_version = expected,
+            actual_uuid_version = actual,
+            "bind_resume_id: resume id UUID version does not match CLI tool"
+        );
     }
 
     let mut record_id: Option<i64> = None;
@@ -541,8 +550,8 @@ fn upsert_missing_row(
 #[cfg(test)]
 mod tests {
     use super::{
-        expected_cli_for_uuid, is_launch_failure_warning, upsert_missing_row, LaunchFailurePayload,
-        ResumeIdDetectedPayload, UpsertOutcome,
+        expected_cli_for_uuid, is_launch_failure_warning, upsert_missing_row,
+        uuid_version_mismatch, LaunchFailurePayload, ResumeIdDetectedPayload, UpsertOutcome,
     };
 
     /// 与 terminal_service pty-wait 线程 emit 的 `nativeCliMissing` JSON 对应；
@@ -764,14 +773,20 @@ mod tests {
 
     #[test]
     fn uuid_version_is_only_a_cli_sanity_signal() {
-        assert_eq!(
-            expected_cli_for_uuid("019f9057-c7cf-7f73-9fa9-44ae21234567"),
-            Some("codex")
-        );
-        assert_eq!(
-            expected_cli_for_uuid("7a1e2f64-6168-4cb2-9308-9adf0e2d91df"),
-            Some("claude")
-        );
+        const V7: &str = "019f9057-c7cf-7f73-9fa9-44ae21234567";
+        const V4: &str = "7a1e2f64-6168-4cb2-9308-9adf0e2d91df";
+        assert_eq!(uuid_version_mismatch(V7, "codex"), None);
+        assert_eq!(uuid_version_mismatch(V4, "codex"), Some((7, 4)));
+        // 预发号统一是 v4，Grok 与 Claude 同样不该告警。
+        for issued in ["claude", "grok"] {
+            assert_eq!(uuid_version_mismatch(V4, issued), None);
+            assert_eq!(uuid_version_mismatch(V7, issued), Some((4, 7)));
+        }
+        assert_eq!(uuid_version_mismatch(V4, "cursor"), None);
+        assert_eq!(uuid_version_mismatch("not-a-uuid", "codex"), None);
+
+        assert_eq!(expected_cli_for_uuid(V7), Some("codex"));
+        assert_eq!(expected_cli_for_uuid(V4), Some("claude"));
         assert_eq!(expected_cli_for_uuid("not-a-uuid"), None);
     }
 

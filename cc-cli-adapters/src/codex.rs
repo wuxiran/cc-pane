@@ -863,14 +863,6 @@ impl CodexAdapter {
             .unwrap_or(false)
     }
 
-    /// 供 WSL 卸载清理复用：对任意 config.toml（含 `\\wsl.localhost\...` UNC）
-    /// 执行与宿主 `cleanup_user_injections` 同口径的回收。
-    /// WSL 侧 trust 注入（`ensure_yolo_wsl_project_trust`）写的就是这份标记，
-    /// 注入面与清理面必须对称。
-    pub fn cleanup_user_injections_at(path: &Path) -> Result<bool> {
-        Self::remove_ccpanes_injections_at(path)
-    }
-
     /// 卸载清理：移除带标记的 trust 条目 + 签名匹配的 ccpanes MCP 段。
     /// 只认自己的标记/签名，用户手写的 trust 与同名段一律不碰。
     fn remove_ccpanes_injections_at(path: &Path) -> Result<bool> {
@@ -1172,7 +1164,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
     }
 
     #[cfg(windows)]
-    pub fn ensure_yolo_wsl_project_trust(
+    fn ensure_yolo_wsl_project_trust(
         wsl_path: &Path,
         distro: &str,
         project_path: &str,
@@ -1228,7 +1220,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
     }
 
     #[cfg(not(windows))]
-    pub fn ensure_yolo_wsl_project_trust(
+    fn ensure_yolo_wsl_project_trust(
         _wsl_path: &Path,
         _distro: &str,
         _project_path: &str,
@@ -1868,6 +1860,19 @@ impl Default for CodexAdapter {
     }
 }
 
+fn parse_codex_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Toml,
+            servers_keys: &["mcp_servers"],
+            url_keys: &[("url", "http")],
+            header_keys: &["http_headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for CodexAdapter {
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
@@ -1891,6 +1896,67 @@ impl CliToolAdapter for CodexAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `$CODEX_HOME/skills`（默认 `~/.codex/skills`；0.177.4 `codex debug prompt-input` 实测）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        Self::real_codex_home().map(|home| home.join("skills"))
+    }
+
+    /// 只读 `.agents/skills`，不读 `.codex/skills`（0.169.0 实测，docs/110 批 5）。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills"]
+    }
+
+    /// `$CODEX_HOME/config.toml` 的 `[mcp_servers.<name>]`，请求头键是 `http_headers`。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            Self::real_codex_home().map(|home| home.join("config.toml")),
+            parse_codex_user_mcp,
+        )
+    }
+
+    /// thread-id 写进终端标题（`tui.terminal_title`）；升版曾让标题链路失灵（docs/45），
+    /// 所以扫 rollout 兜底。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::TerminalTitle {
+            fallback: crate::SessionScan {
+                store: crate::SessionStore::CodexRollouts,
+                runtimes: crate::ResumeIdRuntimes::LOCAL_AND_WSL,
+            },
+        }
+    }
+
+    /// 只有 YOLO 启动才信任启动目录；不理会「已登记目录」。
+    fn prepare_trust(&self, request: &crate::TrustRequest<'_>) {
+        match request {
+            crate::TrustRequest::Wsl {
+                wsl_path,
+                distro,
+                project_cwd,
+                yolo_mode,
+            } => Self::ensure_yolo_wsl_project_trust(wsl_path, distro, project_cwd, *yolo_mode),
+            crate::TrustRequest::RegisteredLocal { .. } => {}
+        }
+    }
+
+    /// WSL 侧的 trust 与技能写在发行版内的 `$CODEX_HOME`，注入面与清理面必须对称。
+    fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {
+        use crate::{ResidueBase, ResidueKind, UninstallResidue};
+        const WSL_HOME: ResidueBase = ResidueBase::WslCliHome {
+            env: "CODEX_HOME",
+            default_dir: ".codex",
+        };
+        vec![
+            UninstallResidue::host_backup(".codex/config.toml.bak"),
+            UninstallResidue::wsl(WSL_HOME, "config.toml", ResidueKind::ManagedConfig),
+            UninstallResidue::wsl(WSL_HOME, "skills", ResidueKind::SkillsRoot),
+        ]
+    }
+
+    /// 与宿主 `cleanup_user_injections` 同口径，`path` 可以是 `\\wsl.localhost\...` UNC。
+    fn cleanup_user_config_at(&self, path: &Path) -> Result<bool> {
+        Self::remove_ccpanes_injections_at(path)
     }
 
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。

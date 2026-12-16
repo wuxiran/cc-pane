@@ -120,6 +120,14 @@ mod tests {
         assert!(!should_replace_source(Some("issued"), "pi-session-file"));
     }
 
+    /// 适配器声明的每种扫描来源都要在优先级表里，否则落库时会被当成未知来源（0）。
+    #[test]
+    fn every_declared_session_store_has_scan_priority() {
+        for store in cc_cli_adapters::SessionStore::ALL {
+            assert_eq!(source_priority(store.source()), 10, "{}", store.source());
+        }
+    }
+
     #[test]
     fn cursor_chat_scan_matches_rollout_scan_priority() {
         assert_eq!(
