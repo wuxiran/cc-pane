@@ -9,6 +9,7 @@ use tracing::{debug, info, warn};
 
 use crate::models::{settings::WebAccessSettings, MeshAddressSource};
 use crate::services::{web_companion::WebAccessStatus, DeviceTokenService};
+use crate::utils::file_lock::FileLock;
 
 pub const SERVICE_TYPE: &str = "_ccpanes._tcp.local.";
 const BROWSE_WINDOW: Duration = Duration::from_millis(2200);
@@ -55,7 +56,7 @@ pub struct MdnsHub {
 #[derive(Default)]
 struct MdnsState {
     daemon: Option<ServiceDaemon>,
-    advertised: Option<(Advertisement, Registration, File)>,
+    advertised: Option<(Advertisement, Registration, FileLock)>,
     browsers: usize,
 }
 
@@ -101,7 +102,7 @@ fn host_label(name: &str, instance_id: &str) -> String {
     format!("{label}.local.")
 }
 
-fn claim(data_dir: &Path) -> Option<File> {
+fn claim(data_dir: &Path) -> Option<FileLock> {
     let owner = File::options()
         .read(true)
         .write(true)
@@ -109,8 +110,7 @@ fn claim(data_dir: &Path) -> Option<File> {
         .truncate(false)
         .open(data_dir.join("mesh-discovery.lock"))
         .ok()?;
-    owner.try_lock().ok()?;
-    Some(owner)
+    FileLock::try_acquire(owner).ok()
 }
 
 impl MdnsState {

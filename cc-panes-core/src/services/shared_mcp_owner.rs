@@ -2,12 +2,9 @@
 //! façade while a compatible daemon manages children and serializes mutations.
 use super::SharedMcpService;
 use crate::models::shared_mcp::{SharedMcpServerConfig, SharedMcpServerStatus};
+use crate::utils::file_lock::FileLock;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    fs::{File, OpenOptions},
-    path::Path,
-};
+use std::{collections::HashMap, fs::OpenOptions, path::Path};
 
 pub const CAPABILITY: &str = "shared_mcp_owner_v1";
 pub const PATH: &str = "/api/shared-mcp/owner";
@@ -66,7 +63,7 @@ pub type Remote = Box<dyn Fn(Operation) -> Result<Reply, String> + Send + Sync>;
 pub(super) struct Ownership {
     remote: parking_lot::RwLock<Option<std::sync::Arc<Remote>>>,
     pub serial: parking_lot::ReentrantMutex<()>,
-    guard: parking_lot::Mutex<Option<File>>,
+    guard: parking_lot::Mutex<Option<FileLock>>,
 }
 
 impl Ownership {
@@ -105,14 +102,15 @@ impl Ownership {
             .truncate(false)
             .open(&path)
             .map_err(|e| e.to_string())?;
-        file.try_lock()
+        let lock = FileLock::try_acquire(file)
             .map_err(|e| format!("Shared MCP is already managed by another process: {e}"))?;
-        *self.guard.lock() = Some(file);
+        *self.guard.lock() = Some(lock);
         Ok(())
     }
 
     /// Only the owning service releases its handle, after closing admission
-    /// and stopping its children. Never unlink a lock file another owner uses.
+    /// and stopping its children. Dropping the guard unlocks explicitly, so a
+    /// concurrent spawn cannot delay the successor. Never unlink a lock file another owner uses.
     pub(super) fn release(&self) {
         let _serial = self.serial.lock();
         drop(self.guard.lock().take());

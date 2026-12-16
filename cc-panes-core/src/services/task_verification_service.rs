@@ -2,6 +2,8 @@ mod completion;
 mod observer;
 mod process_tree;
 mod runner;
+#[cfg(unix)]
+mod source_stamps;
 mod storage;
 #[cfg(unix)]
 mod unix_cleanup;

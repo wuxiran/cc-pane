@@ -149,7 +149,18 @@ fn round4_single_hop_probe_reaches_the_jump_endpoint() {
     let target = machine("target", Some("jump"));
     let (_dir, connection, _) = legacy_config(vec![target.clone(), jump]);
     connection.probe_machine(&target).unwrap();
-    let _accepted = listener
-        .accept()
-        .expect("probe must connect to the jump, not the target");
+    // connect() can return before the kernel moves the finished handshake into
+    // the accept queue, so a single non-blocking accept may still see nothing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match listener.accept() {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => assert!(
+                std::time::Instant::now() < deadline,
+                "probe must connect to the jump, not the target"
+            ),
+            Err(error) => panic!("accept failed: {error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

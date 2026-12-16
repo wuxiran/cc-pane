@@ -63,7 +63,9 @@ impl Fixture {
                 &self.task_id,
                 RunTaskVerificationRequest {
                     command: command.into(),
-                    timeout_secs: Some(5),
+                    // Every command passed here ends by itself; this only bounds
+                    // a hang. Timeout behavior has its own test.
+                    timeout_secs: Some(60),
                 },
             )
             .unwrap()
@@ -179,7 +181,12 @@ fn editing_then_reverting_during_check_is_stale_but_ignored_build_output_is_not(
             .count(),
         5000
     );
-    assert_eq!(report.evidence[0].freshness, VerificationFreshness::Current);
+    assert_eq!(
+        report.evidence[0].freshness,
+        VerificationFreshness::Current,
+        "{:?}",
+        report.evidence[0].observation_error
+    );
 }
 
 #[cfg(unix)]

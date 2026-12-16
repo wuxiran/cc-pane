@@ -46,6 +46,19 @@ fn observe(inst: &RunnerInstance) -> Root {
     }
 }
 
+/// Whether a socket can be the claimed listener, if that outlived its process.
+/// A port number alone is not enough: unrelated programs commonly use the same
+/// number over UDP, or over TCP on another local address.
+fn occupies(socket: &ListeningSocket, claim: &PortClaim) -> bool {
+    let transport = |protocol: &str| protocol.trim_end_matches('6').to_string();
+    socket.port == claim.port
+        && transport(&socket.protocol) == transport(&claim.protocol)
+        && claim
+            .listen_addr
+            .as_ref()
+            .is_none_or(|addr| *addr == socket.listen_addr)
+}
+
 impl RunnerService {
     pub fn kill_instance(&self, instance_id: &str) -> Result<bool, String> {
         let inst = self
@@ -101,8 +114,14 @@ impl RunnerService {
             return Ok(claims);
         }
         let ports: Vec<_> = claims.iter().map(|c| c.port).collect();
-        if !ports.is_empty() && !PortScanner::find_by_ports(&ports)?.is_empty() {
-            return Ok(claims);
+        if !ports.is_empty() {
+            let sockets = PortScanner::find_by_ports(&ports)?;
+            if claims
+                .iter()
+                .any(|c| sockets.iter().any(|s| occupies(s, c)))
+            {
+                return Ok(claims);
+            }
         }
         if !self.repo.finish_stop(inst, &Self::now())? {
             return self.repo.list_claims_by_instance(&inst.id);

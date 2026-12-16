@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::services::bot_service::BotRuntime;
 use crate::services::SettingsService;
+use crate::utils::file_lock::FileLock;
 use cc_notify::{ChannelConfig, ChannelType};
 use serde_json::Value;
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -229,7 +230,7 @@ pub fn spawn_im_inbound(
     })
 }
 
-fn acquire_poller_lock(dir: &std::path::Path) -> Option<std::fs::File> {
+fn acquire_poller_lock(dir: &std::path::Path) -> Option<FileLock> {
     std::fs::create_dir_all(dir).ok()?;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -238,8 +239,7 @@ fn acquire_poller_lock(dir: &std::path::Path) -> Option<std::fs::File> {
         .truncate(false)
         .open(dir.join("poller.lock"))
         .ok()?;
-    file.try_lock().ok()?;
-    Some(file)
+    FileLock::try_acquire(file).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +264,7 @@ fn draining(turn: &Semaphore) -> bool {
 
 struct Context {
     turn: Arc<Semaphore>,
-    _owner: Arc<std::fs::File>,
+    _owner: Arc<FileLock>,
     app: Arc<BotRuntime>,
     active: Arc<dyn Fn() -> bool + Send + Sync>,
     bots: Arc<BotService>,

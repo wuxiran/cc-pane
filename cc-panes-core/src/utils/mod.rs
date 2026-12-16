@@ -7,6 +7,7 @@ pub mod context_size;
 pub mod disk_follower;
 pub mod error;
 pub mod error_codes;
+pub mod file_lock;
 pub mod git_command;
 pub mod host_path;
 pub mod launch_request;
