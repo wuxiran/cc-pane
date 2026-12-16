@@ -46,12 +46,17 @@ fn observe(inst: &RunnerInstance) -> Root {
     }
 }
 
-/// TCP and UDP ports are separate spaces: an unrelated process using the same
-/// number for the other transport does not keep this claim alive. IPv4 and IPv6
-/// stay interchangeable, since one wildcard listener can serve both.
+/// Whether a socket can be the claimed listener, if that outlived its process.
+/// A port number alone is not enough: unrelated programs commonly use the same
+/// number over UDP, or over TCP on another local address.
 fn occupies(socket: &ListeningSocket, claim: &PortClaim) -> bool {
+    let transport = |protocol: &str| protocol.trim_end_matches('6').to_string();
     socket.port == claim.port
-        && socket.protocol.trim_end_matches('6') == claim.protocol.trim_end_matches('6')
+        && transport(&socket.protocol) == transport(&claim.protocol)
+        && claim
+            .listen_addr
+            .as_ref()
+            .is_none_or(|addr| *addr == socket.listen_addr)
 }
 
 impl RunnerService {
@@ -163,7 +168,7 @@ mod tests {
             pid,
             port,
             protocol: "tcp".into(),
-            listen_addr: None,
+            listen_addr: Some("127.0.0.1".into()),
             detected_at: "t".into(),
         };
         repo.replace_port_claims_for_instance(&inst.id, &[claim])
@@ -175,6 +180,20 @@ mod tests {
             "listener still present"
         );
         drop(listener);
+        // Children that parallel tests are spawning right now hold a copy of the
+        // listening socket until they exec, so it can outlive the drop.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while PortScanner::find_by_ports(&[port])
+            .unwrap()
+            .iter()
+            .any(|s| s.protocol == "tcp" && s.listen_addr == "127.0.0.1")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "listener never closed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(repo
             .prepare_stop(&running(), &[pid, std::process::id()])
             .unwrap());
