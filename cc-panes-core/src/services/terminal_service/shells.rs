@@ -1,5 +1,8 @@
 //! 本机可用 shell 的发现与选择。
 
+#[cfg(windows)]
+use super::cached_which;
+
 /// 进程级 which 结果缓存，避免每次调用遍历 PATH（macOS 含网络路径时可能阻塞 3-10 秒）
 /// 解析默认 Shell
 /// Windows: 优先 pwsh > powershell > cmd
