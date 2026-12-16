@@ -550,8 +550,8 @@ fn upsert_missing_row(
 #[cfg(test)]
 mod tests {
     use super::{
-        expected_cli_for_uuid, is_launch_failure_warning, upsert_missing_row, LaunchFailurePayload,
-        ResumeIdDetectedPayload, UpsertOutcome,
+        expected_cli_for_uuid, is_launch_failure_warning, upsert_missing_row,
+        uuid_version_mismatch, LaunchFailurePayload, ResumeIdDetectedPayload, UpsertOutcome,
     };
 
     /// 与 terminal_service pty-wait 线程 emit 的 `nativeCliMissing` JSON 对应；
