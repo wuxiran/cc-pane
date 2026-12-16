@@ -280,7 +280,12 @@ pub async fn get_session_last_prompt(
 pub fn debug_encode_path(path: String) -> AppResult<serde_json::Value> {
     let encoded = encode_claude_project_path(&path);
     let home = dirs::home_dir().ok_or_else(|| "Cannot determine home directory".to_string())?;
-    let expected_dir = home.join(".claude").join("projects").join(&encoded);
+    let expected_dir =
+        cc_panes_core::services::cli_sessions::default_session_roots("claude", &home)
+            .into_iter()
+            .next()
+            .unwrap_or(home)
+            .join(&encoded);
     let dir_exists = expected_dir.is_dir();
 
     Ok(serde_json::json!({

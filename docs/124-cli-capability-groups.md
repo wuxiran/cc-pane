@@ -82,6 +82,21 @@ pub struct LaunchArgs {
 由 `fix/notify-result-daemon` 起的 `decode_hook` 扩展而来：把一条 hook 内容解析为标准字段
 （prompt、回复、记录路径、工具名 / id / 摘要、错误类型），状态机不认识任何一家的字段名。
 
+### sessions
+
+每个 CLI 一个 `CliSessionStore`，按 id 用 `store(cli)` 取；列表、索引、记录、上下文、费用、用量各是一个
+可选的小能力，没有就返回 `None`。会话在哪些目录按用途取，同一真实目录只算一次：
+
+| 用途 | Claude | Codex |
+| --- | --- | --- |
+| 查找（按 id） | 供应商目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、reclaude 各账号、登录账号 | `CODEX_HOME` 或 `~/.codex`、登录账号、旧隔离目录 |
+| 索引 | 同上（无供应商目录） | `CODEX_HOME` 或 `~/.codex`、登录账号 |
+| 列表 / 迁移 | `CLAUDE_CONFIG_DIR` 或 `~/.claude`、登录账号 | 同索引 |
+| 用量 | `~/.claude`、登录账号 | `~/.codex`、登录账号、旧隔离目录 |
+
+索引另加 hook 学到的目录和运行中 WSL 的默认目录。用量的范围比别处窄，是为了不改变已有总数，
+扩大它需要单独决定。
+
 ## 防回退
 
 `scripts/check-cli-leaks.mjs` 在 CI 里逐文件比较 `scripts/cli-leaks-baseline.json`：增加即失败，减少放行。

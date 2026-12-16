@@ -9,16 +9,13 @@
 mod layout;
 mod links;
 mod registry;
-mod status;
+pub(crate) mod status;
 #[cfg(test)]
 mod tests;
 
 pub use layout::{all_layouts, layout_for, LoginCliLayout};
 pub use links::{SharedEntryOutcome, SharedEntryState};
-pub use registry::{
-    register_account_root_source, registered_account_roots, session_scan_roots,
-    session_scan_roots_from, SessionScanRoot,
-};
+pub use registry::{register_account_root_source, registered_account_dirs, SessionScanRoot};
 pub use status::{
     claude_keychain_service, codex_keychain_account, KeychainProbe, LoginAccountStatus, LoginState,
     SystemKeychainProbe, CODEX_KEYCHAIN_SERVICE,
@@ -691,31 +688,56 @@ impl LoginAccountService {
     }
 }
 
-/// 见 [`LoginAccountService::account_roots`]。不依赖账号目录根，外部手填目录的账号也算。
-pub fn login_account_roots(providers: &[Provider]) -> Vec<LoginAccountRoot> {
-    let mut roots = Vec::new();
-    for provider in providers {
-        for account in &provider.accounts {
-            let (Some(dir), Some(cli_tool)) = (account.login_dir(), account.cli_tool.as_deref())
-            else {
-                continue;
-            };
-            let dir = PathBuf::from(dir);
-            let Some(transcript_dir) = layout_for(cli_tool)
-                .and_then(|layout| layout.transcript_dir(&dir))
-                .filter(|_| dir.is_dir())
-            else {
-                continue;
-            };
-            roots.push(LoginAccountRoot {
-                cli_tool: cli_tool.to_string(),
+/// 一个登录账号的目录（目录变量指向的那一层），不限 CLI。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginAccountDir {
+    pub cli_tool: String,
+    pub provider_id: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub dir: PathBuf,
+}
+
+/// 所有目录已存在的登录账号。不依赖账号目录根，外部手填目录的账号也算。
+pub fn login_account_dirs(providers: &[Provider]) -> Vec<LoginAccountDir> {
+    providers
+        .iter()
+        .flat_map(|provider| {
+            provider
+                .accounts
+                .iter()
+                .map(move |account| (provider, account))
+        })
+        .filter_map(|(provider, account)| {
+            let dir = PathBuf::from(account.login_dir()?);
+            let cli_tool = account.cli_tool.clone()?;
+            dir.is_dir().then(|| LoginAccountDir {
+                cli_tool,
                 provider_id: provider.id.clone(),
                 account_id: account.id.clone(),
                 account_name: account.name.clone(),
                 dir,
+            })
+        })
+        .collect()
+}
+
+/// 见 [`LoginAccountService::account_roots`]。
+pub fn login_account_roots(providers: &[Provider]) -> Vec<LoginAccountRoot> {
+    login_account_dirs(providers)
+        .into_iter()
+        .filter_map(|account| {
+            let store = crate::services::cli_sessions::store(&account.cli_tool)?;
+            store.index_reader()?;
+            let transcript_dir = store.dir_roots(&account.dir).into_iter().next()?;
+            Some(LoginAccountRoot {
+                cli_tool: account.cli_tool,
+                provider_id: account.provider_id,
+                account_id: account.account_id,
+                account_name: account.account_name,
+                dir: account.dir,
                 transcript_dir,
-            });
-        }
-    }
-    roots
+            })
+        })
+        .collect()
 }

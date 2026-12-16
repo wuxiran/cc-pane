@@ -1,7 +1,7 @@
 //! 只读 agent transcript（Terminal|Chat 互切）。
 //! Grok / Claude / Codex 都能读；对话视图是否开放由前端 TRANSCRIPT_SUPPORTED_CLI_TOOLS 决定。
 
-mod claude_codex;
+pub(crate) mod claude_codex;
 mod grok;
 pub mod prompt_origin;
 
@@ -11,14 +11,14 @@ pub use claude_codex::{decode_claude_line, decode_codex_line};
 pub use grok::{
     decode_grok_transcript_line, encode_uri_component, find_grok_chat_history_by_session_id,
     is_safe_grok_session_id, read_grok_transcript_messages, resolve_grok_chat_history_path_sync,
-    resolve_grok_transcript_file, GROK_CHAT_HISTORY_FILE,
+    resolve_grok_transcript_file_in, GROK_CHAT_HISTORY_FILE,
 };
 
 use crate::models::{
     AgentTranscriptErrorCode, ReadAgentTranscriptParams, ReadAgentTranscriptResult,
-    TranscriptMessage, DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
+    DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
 };
-use crate::services::usage_stats_service::{claude_session_roots, codex_session_roots};
+use crate::services::cli_sessions::{store, RootContext, TranscriptReader};
 use std::path::{Path, PathBuf};
 
 /// 读取 agent 对话 transcript（不经 PTY）。错误以 result.errorCode 返回，不抛 IPC 失败，
@@ -32,50 +32,31 @@ pub fn read_agent_transcript(params: ReadAgentTranscriptParams) -> ReadAgentTran
             "resumeSessionId is empty",
         );
     }
-
-    match cli.as_str() {
-        "grok" => read_grok(params),
-        "claude" => read_native(params, &cli, claude_codex::read_claude_messages),
-        "codex" => read_native(params, &cli, claude_codex::read_codex_messages),
-        "none" | "" => ReadAgentTranscriptResult::err(
+    if cli.is_empty() || cli == "none" {
+        return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::UnsupportedCli,
             "shell sessions have no agent transcript",
-        ),
-        other => ReadAgentTranscriptResult::err(
+        );
+    }
+    let Some(reader) = transcript_reader(&cli) else {
+        return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::UnsupportedCli,
-            format!("unsupported cliTool: {other}"),
-        ),
-    }
-}
-
-/// 只认「一个安全的 id + 已知目录」，文件路径绝不来自调用方。
-pub fn native_transcript_file(cli: &str, session_id: &str) -> Option<PathBuf> {
-    match cli {
-        "claude" => claude_codex::find_claude_file(session_id, &claude_session_roots()),
-        "codex" => claude_codex::find_codex_file(session_id, &codex_session_roots()),
-        _ => None,
-    }
-}
-
-fn read_native(
-    params: ReadAgentTranscriptParams,
-    cli: &str,
-    decode: fn(&Path) -> Result<Vec<TranscriptMessage>, String>,
-) -> ReadAgentTranscriptResult {
-    let resume_id = params.resume_session_id.trim();
+            format!("unsupported cliTool: {cli}"),
+        );
+    };
     if !is_safe_grok_session_id(resume_id) {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::InvalidSessionId,
-            "invalid session id",
+            reader.invalid_id_message(),
         );
     }
-    let Some(path) = native_transcript_file(cli, resume_id) else {
+    let Some(path) = locate(reader, resume_id, params.cwd.as_deref()) else {
         return ReadAgentTranscriptResult::err(
             AgentTranscriptErrorCode::NotFound,
-            format!("no {cli} transcript for session {resume_id}"),
+            reader.not_found_message(&cli, resume_id),
         );
     };
-    let messages = match decode(&path) {
+    let messages = match reader.read(&path) {
         Ok(messages) => messages,
         Err(e) => {
             return ReadAgentTranscriptResult::err(
@@ -97,6 +78,23 @@ fn read_native(
     )
 }
 
+fn transcript_reader(cli: &str) -> Option<&'static dyn TranscriptReader> {
+    store(cli)?.transcript_reader()
+}
+
+fn locate(reader: &dyn TranscriptReader, session_id: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let cwd = cwd.map(str::trim).filter(|cwd| !cwd.is_empty());
+    reader.locate(&RootContext::from_process_with_accounts(), session_id, cwd)
+}
+
+/// 只认「一个安全的 id + 已知目录」，文件路径绝不来自调用方。
+pub fn native_transcript_file(cli: &str, session_id: &str) -> Option<PathBuf> {
+    if !is_safe_grok_session_id(session_id) {
+        return None;
+    }
+    locate(transcript_reader(cli)?, session_id, None)
+}
+
 /// 把会话的原始记录文件复制到用户选定的位置（「导出完整记录」）。
 pub fn export_agent_transcript(
     cli_tool: &str,
@@ -109,12 +107,9 @@ pub fn export_agent_transcript(
     if !is_safe_grok_session_id(id) {
         return Err("invalid session id".to_string());
     }
-    let source = match cli.as_str() {
-        "grok" => resolve_grok_transcript_file(id, cwd.map(str::trim).filter(|c| !c.is_empty())),
-        "claude" | "codex" => native_transcript_file(&cli, id),
-        other => return Err(format!("unsupported cliTool: {other}")),
-    }
-    .ok_or_else(|| format!("no {cli} transcript for session {id}"))?;
+    let reader = transcript_reader(&cli).ok_or_else(|| format!("unsupported cliTool: {cli}"))?;
+    let source =
+        locate(reader, id, cwd).ok_or_else(|| format!("no {cli} transcript for session {id}"))?;
     std::fs::copy(&source, destination).map_err(|e| {
         format!(
             "failed to copy {} to {}: {e}",
@@ -122,53 +117,6 @@ pub fn export_agent_transcript(
             destination.display()
         )
     })
-}
-
-fn read_grok(params: ReadAgentTranscriptParams) -> ReadAgentTranscriptResult {
-    let resume_id = params.resume_session_id.trim();
-    if !is_safe_grok_session_id(resume_id) {
-        return ReadAgentTranscriptResult::err(
-            AgentTranscriptErrorCode::InvalidSessionId,
-            "invalid Grok session id",
-        );
-    }
-
-    let cwd = params
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty());
-
-    let Some(path) = resolve_grok_transcript_file(resume_id, cwd) else {
-        return ReadAgentTranscriptResult::err(
-            AgentTranscriptErrorCode::NotFound,
-            format!("no Grok chat_history.jsonl for session {resume_id}"),
-        );
-    };
-
-    let messages = match read_grok_transcript_messages(&path) {
-        Ok(m) => m,
-        Err(e) => {
-            return ReadAgentTranscriptResult::err(
-                AgentTranscriptErrorCode::IoError,
-                format!("failed to read {}: {e}", path.display()),
-            );
-        }
-    };
-
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_TRANSCRIPT_LIMIT)
-        .clamp(1, MAX_TRANSCRIPT_LIMIT) as usize;
-    let offset_from_end = params.offset_from_end.unwrap_or(0) as usize;
-
-    page_messages(
-        messages,
-        &path,
-        limit,
-        offset_from_end,
-        params.before_message_id.as_deref(),
-    )
 }
 
 fn page_messages(
@@ -209,6 +157,8 @@ fn page_messages(
 
 #[cfg(test)]
 mod pagination_tests;
+#[cfg(test)]
+mod store_contract_tests;
 
 #[cfg(test)]
 mod tests {
@@ -221,7 +171,7 @@ mod tests {
     /// GROK_HOME 进程级 env，并行测会互踩。
     static GROK_HOME_LOCK: Mutex<()> = Mutex::new(());
 
-    fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    pub(super) fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _guard = GROK_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("GROK_HOME");
         std::env::set_var("GROK_HOME", home);
@@ -336,11 +286,26 @@ mod tests {
         });
         let dest = dir.path().join("out.jsonl");
         let exported = export_agent_transcript("claude", sid, None, &dest);
+        // 记录目录外、但用 `..` 能拼到的文件（「读取最后回复」走的就是 native_transcript_file）。
+        fs::write(dir.path().join("config/outside.jsonl"), body).unwrap();
+        let found = native_transcript_file("claude", sid);
+        let escaped = [
+            "../../outside",
+            "..",
+            "a/b",
+            r"a\b",
+            r"..\..\outside",
+            " ",
+            "",
+        ]
+        .map(|id| ["claude", "codex", "grok"].map(|cli| native_transcript_file(cli, id)));
         match prev {
             Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
             None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
         }
 
+        assert_eq!(found, Some(project.join(format!("{sid}.jsonl"))));
+        assert!(escaped.iter().flatten().all(Option::is_none), "{escaped:?}");
         assert_eq!(result.error_code, None);
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].text, "你好");

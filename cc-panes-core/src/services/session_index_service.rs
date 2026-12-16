@@ -1,21 +1,20 @@
-use super::session_index_learned::{codex_thread_names, merge_extra_roots, transcript_root};
-use super::session_index_parser::parse_session_transcript;
 use super::session_index_roots::{
-    collect_jsonl_files, collect_scan_roots, match_registered_project, normalize_path, path_name,
-    registered_projects, RegisteredProject, ScanRoot,
+    collect_scan_roots, match_registered_project, normalize_path, path_name, registered_projects,
+    RegisteredProject, ScanRoot,
 };
 use crate::models::{
     ParsedSessionTranscript, SessionIndexEntry, SessionIndexQuery, SessionIndexScanReport,
     SessionIndexScope, WslDistro,
 };
 use crate::repository::{LaunchRecord, SessionIndexRepository};
+use crate::services::cli_sessions::{collect_jsonl_files, store, stores, IndexReader, RootContext};
 use crate::services::login_account::{login_account_roots, LoginAccountRoot};
 use crate::services::{LaunchHistoryService, ProviderService, SettingsService, WorkspaceService};
 use crate::utils::{error::AppError, AppResult};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -89,24 +88,23 @@ impl SessionIndexService {
         }
     }
 
-    /// 各登录账号的转录目录（Claude 的 `projects`、Codex 的 `sessions`）。
-    fn login_account_roots(&self) -> Vec<LoginAccountRoot> {
+    fn provider_list(&self) -> Vec<crate::models::provider::Provider> {
         let providers = self.providers.lock().ok().and_then(|slot| slot.clone());
         providers
-            .map(|providers| login_account_roots(&providers.list_providers()))
+            .map(|providers| providers.list_providers())
             .unwrap_or_default()
     }
 
-    /// 登录账号目录作为额外扫描根：`(cli, 转录目录)`。
-    fn login_account_scan_roots(&self) -> Vec<(String, String)> {
+    /// 各登录账号的转录目录（Claude 的 `projects`、Codex 的 `sessions`）。
+    fn login_account_roots(&self) -> Vec<LoginAccountRoot> {
+        login_account_roots(&self.provider_list())
+    }
+
+    fn account_dirs_of(&self, cli_tool: &str) -> Vec<PathBuf> {
         self.login_account_roots()
             .into_iter()
-            .map(|root| {
-                (
-                    root.cli_tool,
-                    root.transcript_dir.to_string_lossy().into_owned(),
-                )
-            })
+            .filter(|root| root.cli_tool == cli_tool)
+            .map(|root| root.dir)
             .collect()
     }
 
@@ -198,7 +196,7 @@ impl SessionIndexService {
     /// hook 上报的 `transcript_path`：所在根目录若是第一次见，记下并在后台补扫一轮。
     /// 这样 reclaude / 自定义 `CLAUDE_CONFIG_DIR` / 自定义 `CODEX_HOME` 都不用写死路径。
     pub fn learn_transcript_path(self: &Arc<Self>, transcript_path: &str) {
-        let Some((cli_tool, root)) = transcript_root(Path::new(transcript_path.trim())) else {
+        let Some((cli_tool, root)) = root_of_transcript(Path::new(transcript_path.trim())) else {
             return;
         };
         let root_str = root.to_string_lossy().to_string();
@@ -233,12 +231,7 @@ impl SessionIndexService {
 
     pub fn codex_rollout_exists(&self, session_id: &str, wsl_distro: Option<&str>) -> Option<bool> {
         // 会话可能在某个登录账号的 `CODEX_HOME` 里：那些目录也算。
-        let account_homes: Vec<std::path::PathBuf> = self
-            .login_account_roots()
-            .into_iter()
-            .filter(|root| root.cli_tool == "codex")
-            .map(|root| root.dir)
-            .collect();
+        let account_homes = self.account_dirs_of("codex");
         crate::services::codex_rollout_exists_in(session_id, wsl_distro, &account_homes)
     }
 
@@ -343,10 +336,16 @@ impl SessionIndexService {
             .lock()
             .map_err(|_| "Session index WSL cache lock poisoned".to_string())?
             .clone();
-        let mut roots = collect_scan_roots(&cached_distros, self.wsl_scan_allowed());
-        merge_extra_roots(&mut roots, self.repo.learned_roots().unwrap_or_default());
-        // 登录账号的目录（按路径去重：hook 学到过的同一个目录不重复扫）。
-        merge_extra_roots(&mut roots, self.login_account_scan_roots());
+        let roots = collect_scan_roots(
+            &RootContext::from_process().with_providers(&self.provider_list()),
+            self.repo.learned_roots().unwrap_or_default(),
+            &cached_distros,
+            self.wsl_scan_allowed(),
+        );
+        self.scan_roots(roots)
+    }
+
+    fn scan_roots(&self, roots: Vec<ScanRoot>) -> Result<SessionIndexScanReport, String> {
         let registered = registered_projects(&self.workspace_service);
         // Pi has no deterministic PTY hook. Load the launch candidates once
         // for this refresh instead of issuing a full history query per JSONL.
@@ -354,11 +353,9 @@ impl SessionIndexService {
         let mut report = SessionIndexScanReport::default();
         for root in roots {
             report.roots_scanned += 1;
-            let codex_names = if root.cli_tool == "codex" {
-                codex_thread_names(&root.path)
-            } else {
-                Default::default()
-            };
+            let thread_names = index_reader(root.cli_tool)
+                .map(|reader| reader.thread_names(&root.path))
+                .unwrap_or_default();
             for path in collect_jsonl_files(&root.path) {
                 report.files_seen += 1;
                 if let Err(error) = self.scan_file_with_pi_launch_records(
@@ -367,7 +364,7 @@ impl SessionIndexService {
                     &registered,
                     &mut report,
                     &mut pi_launch_records,
-                    &codex_names,
+                    &thread_names,
                 ) {
                     if error == crate::services::BACKGROUND_WRITES_PAUSED {
                         // 写库暂停（随附 web 的库变只读）：整轮停下，报告不更新。
@@ -406,7 +403,7 @@ impl SessionIndexService {
         registered: &[RegisteredProject],
         report: &mut SessionIndexScanReport,
         pi_launch_records: &mut [LaunchRecord],
-        codex_names: &HashMap<String, String>,
+        thread_names: &HashMap<String, String>,
     ) -> Result<(), String> {
         let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
         let mtime_ms = modified_mtime_ms(&metadata);
@@ -422,9 +419,10 @@ impl SessionIndexService {
             return Ok(());
         }
 
-        let mut parsed = parse_session_transcript(root.cli_tool, path)?;
+        let reader = index_reader(root.cli_tool)?;
+        let mut parsed = reader.parse(path)?;
         if parsed.title.is_empty() {
-            if let Some(name) = codex_names.get(&parsed.session_id) {
+            if let Some(name) = thread_names.get(&parsed.session_id) {
                 parsed.title = name.clone();
             }
         }
@@ -433,7 +431,16 @@ impl SessionIndexService {
         let paused = || crate::services::BACKGROUND_WRITES_PAUSED.to_string();
         {
             let _permit = self.background_write_gate.try_write().ok_or_else(paused)?;
-            self.backfill_pi_resume_session(root, &parsed, pi_launch_records);
+            if reader.binds_launch_from_file() {
+                self.backfill_pi_resume_session(root, &parsed, pi_launch_records);
+            }
+        }
+        if self.newer_copy_is_indexed(&parsed.session_id, &file_path, mtime_ms) {
+            let _permit = self.background_write_gate.try_write().ok_or_else(paused)?;
+            self.repo.upsert_scan_state(&file_path, mtime_ms, size)?;
+            report.files_parsed += 1;
+            report.bytes_read += parsed.bytes_read;
+            return Ok(());
         }
         let identity = self.resolve_identity(&parsed.session_id, &parsed.cwd, registered, root);
         if parsed.cwd.is_empty() {
@@ -468,6 +475,20 @@ impl SessionIndexService {
         Ok(())
     }
 
+    /// 切换账号会把同一会话的记录复制到另一个账号目录：索引一个会话只有一行，
+    /// 已登记的那份还在而且更新时，不让旧副本盖掉它。
+    fn newer_copy_is_indexed(&self, session_id: &str, file_path: &str, mtime_ms: i64) -> bool {
+        self.repo
+            .get_sessions_by_ids(&[session_id.to_string()])
+            .unwrap_or_default()
+            .iter()
+            .any(|entry| {
+                entry.file_path != file_path
+                    && entry.mtime_ms > mtime_ms
+                    && Path::new(&entry.file_path).is_file()
+            })
+    }
+
     fn pi_launch_records(&self) -> Vec<LaunchRecord> {
         self.launch_history.list(2_000).unwrap_or_else(|error| {
             warn!(err = %error, "Failed to list launch history for Pi session binding");
@@ -485,9 +506,6 @@ impl SessionIndexService {
         parsed: &ParsedSessionTranscript,
         launch_records: &mut [LaunchRecord],
     ) {
-        if !matches!(root.cli_tool, "pi" | "omp") {
-            return;
-        }
         let Some(header_timestamp) = parsed.header_timestamp.as_deref() else {
             return;
         };
@@ -615,6 +633,24 @@ impl SessionIndexService {
     }
 }
 
+pub(super) fn index_reader(cli_tool: &str) -> Result<&'static dyn IndexReader, String> {
+    store(cli_tool)
+        .and_then(|store| store.index_reader())
+        .ok_or_else(|| format!("Unsupported session CLI: {cli_tool}"))
+}
+
+/// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体工具（reclaude、自定义
+/// `CLAUDE_CONFIG_DIR`、账号切换器……），hook 报了就记下来，之后的扫描一并覆盖。
+pub(super) fn root_of_transcript(path: &Path) -> Option<(&'static str, PathBuf)> {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+        return None;
+    }
+    stores().find_map(|store| {
+        let root = store.index_reader()?.root_of_transcript(path)?;
+        Some((store.id(), root))
+    })
+}
+
 fn parse_rfc3339_utc(timestamp: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(timestamp)
         .ok()
@@ -667,8 +703,8 @@ fn should_skip_file(state: Option<(i64, u64)>, mtime_ms: i64, size: u64) -> bool
 #[cfg(test)]
 mod tests {
     use super::{
-        merge_extra_roots, parse_session_transcript, should_skip_file, ScanRoot, SessionIndexQuery,
-        SessionIndexScanReport, SessionIndexService,
+        collect_scan_roots, index_reader, root_of_transcript, should_skip_file, RootContext,
+        ScanRoot, SessionIndexQuery, SessionIndexScanReport, SessionIndexService,
     };
     use crate::repository::{Database, HistoryRepository, SessionIndexRepository};
     use crate::services::{LaunchHistoryService, WorkspaceService};
@@ -688,7 +724,10 @@ mod tests {
         )
         .expect("write fixture");
 
-        let parsed = parse_session_transcript("claude", &path).expect("parse claude");
+        let parsed = index_reader("claude")
+            .unwrap()
+            .parse(&path)
+            .expect("parse claude");
         assert_eq!(parsed.session_id, "claude-session");
         assert_eq!(parsed.cwd, "/workspace/alpha");
         assert_eq!(parsed.first_prompt, "Investigate the session index");
@@ -706,7 +745,10 @@ mod tests {
         )
         .expect("write fixture");
 
-        let parsed = parse_session_transcript("codex", &path).expect("parse codex");
+        let parsed = index_reader("codex")
+            .unwrap()
+            .parse(&path)
+            .expect("parse codex");
         assert_eq!(parsed.session_id, "019f9550-2ba8-72e0-bb93-a41016243883");
         assert_eq!(parsed.cwd, "/workspace/beta");
         assert_eq!(parsed.first_prompt, "Build the indexed history view");
@@ -724,7 +766,7 @@ mod tests {
         )
         .expect("write fixture");
 
-        let parsed = parse_session_transcript("pi", &path).expect("parse Pi");
+        let parsed = index_reader("pi").unwrap().parse(&path).expect("parse Pi");
         assert_eq!(parsed.session_id, "pi-session-2026-08-18");
         assert_eq!(parsed.cwd, "/workspace/pi");
         assert_eq!(
@@ -846,27 +888,17 @@ mod tests {
             )))),
             Arc::new(WorkspaceService::new(base.join("workspaces"))),
         );
-        // 没接供应商服务：没有额外的扫描根。
-        assert!(service.login_account_scan_roots().is_empty());
+        // 没接供应商服务：没有账号目录。
+        assert!(service.login_account_roots().is_empty());
         service.set_provider_service(providers);
 
         // 账号目录出现在扫描根里。
         let account_projects = account_dir.join("projects");
-        assert_eq!(
-            service.login_account_scan_roots(),
-            vec![(
-                "claude".to_string(),
-                account_projects.to_string_lossy().into_owned()
-            )]
-        );
-        let mut roots = Vec::new();
-        merge_extra_roots(&mut roots, service.login_account_scan_roots());
-        // （进程环境里若设了 CLAUDE_CONFIG_DIR，`merge_extra_roots` 还会并进它那一个。）
-        let account_root = roots
-            .iter()
+        let ctx = RootContext::for_home(&base).with_providers(&service.provider_list());
+        let account_root = collect_scan_roots(&ctx, Vec::new(), &[], false)
+            .into_iter()
             .find(|root| root.path == account_projects)
-            .expect("the account dir is a scan root")
-            .clone();
+            .expect("the account dir is a scan root");
         assert_eq!(account_root.cli_tool, "claude");
 
         // 扫账号目录和（模拟的）默认目录各一个文件。
@@ -906,6 +938,69 @@ mod tests {
             .expect("default session is indexed");
         assert_eq!(in_default.provider_account_id, None);
         assert_eq!(in_default.provider_id, None);
+    }
+
+    #[test]
+    fn transcript_paths_reveal_their_cli_and_root() {
+        let root_of = |path: &str| root_of_transcript(Path::new(path));
+        assert_eq!(
+            root_of("/u/.rec/claude/accounts/1/config/projects/-Users-x-repo/abc.jsonl"),
+            Some(("claude", "/u/.rec/claude/accounts/1/config/projects".into()))
+        );
+        assert_eq!(
+            root_of("/u/.codex/sessions/2026/11/20/rollout-2026-11-20T01-02-03-abc.jsonl"),
+            Some(("codex", "/u/.codex/sessions".into()))
+        );
+        assert_eq!(root_of("/tmp/a/b/c.jsonl"), None);
+        assert_eq!(root_of("/u/projects/x/abc.json"), None);
+    }
+
+    /// 同一会话在两个账号目录各有一份：只算一条，用较新的那份，与扫描先后无关。
+    /// 再扫一遍什么都不重读。
+    #[test]
+    fn copies_of_one_session_are_indexed_once_from_the_newest_file() {
+        let dir = tempdir().expect("temp dir");
+        let home = fs::canonicalize(dir.path()).unwrap();
+        let fixture = include_str!("../../tests/fixtures/session_index/claude.jsonl");
+        let file = |account: &str, age_secs: u64| {
+            let path = home.join(format!(
+                ".rec/claude/accounts/{account}/config/projects/-workspace-app/same.jsonl"
+            ));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, fixture).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs),
+                )
+                .unwrap();
+            path
+        };
+        let newest = file("a", 10);
+        let stale = file("b", 1_000);
+        let roots = || collect_scan_roots(&RootContext::for_home(&home), Vec::new(), &[], false);
+        let reversed = || roots().into_iter().rev().collect::<Vec<_>>();
+        for order in [roots(), reversed()] {
+            let db = Arc::new(Database::new_in_memory().expect("db"));
+            let service = SessionIndexService::new(
+                Arc::new(SessionIndexRepository::new(db.clone())),
+                Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+                    db,
+                )))),
+                Arc::new(WorkspaceService::new(home.join("workspaces"))),
+            );
+            let report = service.scan_roots(order).expect("scan");
+            assert_eq!((report.files_seen, report.files_parsed), (2, 2));
+            let entries = service.list_sessions(SessionIndexQuery::default()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(Path::new(&entries[0].file_path), newest);
+
+            let again = service.scan_roots(roots()).expect("rescan");
+            assert_eq!((again.files_parsed, again.files_skipped), (0, 2));
+        }
+        assert!(stale.is_file());
     }
 
     #[test]

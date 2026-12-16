@@ -8,6 +8,7 @@
 //! - OpenAI: <https://developers.openai.com/api/docs/pricing>
 
 use crate::models::{RateLimitSnapshot, SessionCostModelEntry};
+use crate::services::cli_sessions::CostReader;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -330,7 +331,7 @@ impl CostLedger {
     /// 也不让整个费用显示失败。
     pub(crate) fn refresh(
         &mut self,
-        cli: &str,
+        format: &dyn CostReader,
         main: &Path,
         side_files: &[PathBuf],
     ) -> Result<(), String> {
@@ -343,16 +344,16 @@ impl CostLedger {
         if shrunk {
             *self = Self::default();
         }
-        self.ingest(cli, main)?;
+        self.ingest(format, main)?;
         for path in side_files {
-            if let Err(error) = self.ingest(cli, path) {
+            if let Err(error) = self.ingest(format, path) {
                 tracing::debug!(path = %path.display(), err = %error, "Skipping session cost side file");
             }
         }
         Ok(())
     }
 
-    fn ingest(&mut self, cli: &str, path: &Path) -> Result<(), String> {
+    fn ingest(&mut self, format: &dyn CostReader, path: &Path) -> Result<(), String> {
         let mut file = File::open(path).map_err(|error| error.to_string())?;
         let start = self.offsets.get(path).copied().unwrap_or(0);
         file.seek(SeekFrom::Start(start))
@@ -372,34 +373,29 @@ impl CostLedger {
             let line_offset = offset;
             offset = offset.saturating_add(read as u64);
             if buffer.len() <= MAX_LINE_BYTES {
-                self.ingest_line(cli, path, line_offset, &buffer);
+                self.ingest_line(format, path, line_offset, &buffer);
             }
         }
         self.offsets.insert(path.to_path_buf(), offset);
         Ok(())
     }
 
-    fn ingest_line(&mut self, cli: &str, path: &Path, offset: u64, bytes: &[u8]) {
+    fn ingest_line(&mut self, format: &dyn CostReader, path: &Path, offset: u64, bytes: &[u8]) {
         let line = String::from_utf8_lossy(bytes);
-        let relevant = match cli {
-            "claude" => line.contains("\"usage\""),
-            "codex" => line.contains("\"token_count\"") || line.contains("\"model\""),
-            _ => false,
-        };
-        if !relevant {
+        if !format.is_relevant(&line) {
             return;
         }
         let Ok(json) = serde_json::from_str::<Value>(&line) else {
             return;
         };
-        match cli {
-            "claude" => self.ingest_claude(&json, path, offset),
-            "codex" => self.ingest_codex(&json),
-            _ => {}
+        // 只更新额度的行（Codex 的 token_count 可能 info 为 null 或累计值不变）也要先取额度。
+        if let Some(limits) = format.rate_limits(&json) {
+            self.rate_limits = Some(limits);
         }
+        format.ingest(self, &json, path, offset);
     }
 
-    fn ingest_claude(&mut self, json: &Value, path: &Path, offset: u64) {
+    pub(crate) fn ingest_claude(&mut self, json: &Value, path: &Path, offset: u64) {
         if json.get("type").and_then(Value::as_str) != Some("assistant") {
             return;
         }
@@ -435,7 +431,7 @@ impl CostLedger {
         );
     }
 
-    fn ingest_codex(&mut self, json: &Value) {
+    pub(crate) fn ingest_codex(&mut self, json: &Value) {
         if let Some(model) = crate::services::codex_session_service::codex_model(json) {
             self.codex_model = Some(model);
         }
@@ -443,12 +439,6 @@ impl CostLedger {
             && json.pointer("/payload/type").and_then(Value::as_str) == Some("token_count");
         if !is_token_count {
             return;
-        }
-        // 只更新额度的 token_count（info 为 null 或累计值不变）也要先取额度再判重。
-        if let Some(limits) =
-            crate::services::rate_limit_snapshot::codex_rate_limits_from_event(json)
-        {
-            self.rate_limits = Some(limits);
         }
         let Some(total) = json
             .pointer("/payload/info/total_token_usage")
@@ -555,6 +545,12 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    fn reader(cli: &str) -> &'static dyn CostReader {
+        crate::services::cli_sessions::store(cli)
+            .and_then(|store| store.cost_reader())
+            .unwrap()
+    }
 
     const EPSILON: f64 = 1e-9;
 
@@ -744,7 +740,7 @@ mod tests {
             ),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 10);
@@ -764,7 +760,7 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 1}),
             ),
         );
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         append(
             &path,
             &claude_line(
@@ -773,7 +769,7 @@ mod tests {
                 json!({"input_tokens": 10, "output_tokens": 500}),
             ),
         );
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().output_tokens, 500);
     }
 
@@ -785,10 +781,10 @@ mod tests {
         let (head, tail) = line.split_at(line.len() / 2);
         append(&path, head);
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
         append(&path, tail);
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 1);
     }
 
@@ -805,13 +801,13 @@ mod tests {
             &claude_line("old-2", "claude-opus-5-5", json!({"input_tokens": 10})),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         fs::write(
             &path,
             claude_line("new", "claude-opus-5-5", json!({"input_tokens": 7})),
         )
         .unwrap();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 7);
@@ -832,7 +828,9 @@ mod tests {
         );
         let missing = temp.path().join("gone.jsonl");
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &main, &[side, missing]).unwrap();
+        ledger
+            .refresh(reader("claude"), &main, &[side, missing])
+            .unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 2);
         // Haiku 超过 100k 走高价：$0.50/M
@@ -845,7 +843,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut ledger = CostLedger::default();
         assert!(ledger
-            .refresh("claude", &temp.path().join("nope.jsonl"), &[])
+            .refresh(reader("claude"), &temp.path().join("nope.jsonl"), &[])
             .is_err());
     }
 
@@ -862,7 +860,7 @@ mod tests {
             &claude_line("m2", "deepseek-v4-pro", json!({"input_tokens": 1_000_000})),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         let totals = ledger.totals();
         assert_close(totals.cost_usd.unwrap(), 4.0);
         assert!(totals.has_unpriced_usage);
@@ -879,7 +877,7 @@ mod tests {
             &claude_line("m1", "deepseek-v4-pro", json!({"input_tokens": 5})),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().cost_usd, None);
     }
 
@@ -900,7 +898,7 @@ mod tests {
         );
         append(&path, "not json but mentions \"usage\"\n");
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
     }
 
@@ -924,7 +922,7 @@ mod tests {
         append(&path, &token_count(usage.clone(), usage.clone()));
         append(&path, &token_count(usage.clone(), usage));
         let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(reader("codex"), &path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 1);
         assert_eq!(totals.input_tokens, 22_451 - 13_056);
@@ -954,7 +952,7 @@ mod tests {
             );
         }
         let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(reader("codex"), &path, &[]).unwrap();
         let totals = ledger.totals();
         assert_eq!(totals.calls, 2);
         assert_eq!(totals.input_tokens, 300);
@@ -973,7 +971,7 @@ mod tests {
             ),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(reader("codex"), &path, &[]).unwrap();
         assert_eq!(ledger.totals().calls, 0);
     }
 
@@ -996,10 +994,10 @@ mod tests {
         };
         let mut ledger = CostLedger::default();
         append(&path, &limits(10.0));
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(reader("codex"), &path, &[]).unwrap();
         assert_eq!(ledger.rate_limits().unwrap().windows[0].used_percent, 10.0);
         append(&path, &limits(55.0));
-        ledger.refresh("codex", &path, &[]).unwrap();
+        ledger.refresh(reader("codex"), &path, &[]).unwrap();
         let latest = ledger.rate_limits().unwrap();
         assert_eq!(latest.windows[0].used_percent, 55.0);
         assert_eq!(latest.windows[0].resets_at, Some(1_900_000_000_000));
@@ -1023,7 +1021,7 @@ mod tests {
             ),
         );
         let mut ledger = CostLedger::default();
-        ledger.refresh("claude", &path, &[]).unwrap();
+        ledger.refresh(reader("claude"), &path, &[]).unwrap();
         assert!(ledger.rate_limits().is_none());
     }
 }
