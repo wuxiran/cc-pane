@@ -1996,7 +1996,7 @@ fn batch_end_seq_is_always_the_last_chunk_in_the_batch() {
 /// 少 take 一处，下一批会带着上一批的 seq 发出（陈旧 anchor）。
 #[test]
 fn all_three_batch_flush_paths_take_the_batch_end_seq() {
-    let source = include_str!("terminal_service.rs");
+    let source = include_str!("terminal_service/create_session.rs");
     let batching = source
         .split("let mut batch_end_seq: Option<u64> = None;")
         .nth(1)
