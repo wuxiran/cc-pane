@@ -88,11 +88,11 @@ fn registration_covers_project_subdirectories_and_worktrees_only() {
 }
 
 #[test]
-fn config_files_cover_home_extra_dirs_and_rec_accounts_but_only_existing() {
+fn config_files_cover_home_and_given_dirs_but_only_existing() {
     let dir = temp_dir();
     let home = dir.path();
-    let account = home.join(".rec/claude/accounts/1/config");
-    let empty_account = home.join(".rec/claude/accounts/2/config");
+    let account = home.join("accounts/1/config");
+    let empty_account = home.join("accounts/2/config");
     let profile = home.join("profile");
     fs::create_dir_all(&account).unwrap();
     fs::create_dir_all(&empty_account).unwrap();
@@ -106,7 +106,16 @@ fn config_files_cover_home_extra_dirs_and_rec_accounts_but_only_existing() {
     }
 
     assert_eq!(
-        existing_config_files(home, &[profile.clone(), home.join("missing")]),
+        existing_config_files(
+            home,
+            &[
+                profile.clone(),
+                home.join("missing"),
+                account.clone(),
+                empty_account,
+                profile.clone(),
+            ]
+        ),
         vec![
             home.join(CONFIG_FILE_NAME),
             profile.join(CONFIG_FILE_NAME),

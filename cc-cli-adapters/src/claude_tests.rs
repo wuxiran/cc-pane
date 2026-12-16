@@ -386,11 +386,11 @@ fn cleanup_project_hooks_removes_only_ccpanes_entries() {
 #[test]
 fn build_command_uses_executable_override_without_resolving_claude() {
     let adapter = ClaudeAdapter::new();
-    let ctx = test_context(Some(r"C:\Tools\reclaude.exe"));
+    let ctx = test_context(Some(r"C:\Tools\claude-wrapper.exe"));
 
     let result = adapter.build_command(&ctx).unwrap();
 
-    assert_eq!(result.command, r"C:\Tools\reclaude.exe");
+    assert_eq!(result.command, r"C:\Tools\claude-wrapper.exe");
     assert!(result
         .args
         .windows(2)

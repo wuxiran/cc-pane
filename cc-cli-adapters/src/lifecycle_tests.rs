@@ -77,7 +77,7 @@ fn only_claude_acts_on_registered_directory_trust() {
             home: home.path(),
             launch_dirs: &dirs,
             registered_dirs: &dirs,
-            login_dirs: &[],
+            config_dirs: &[],
         });
     }
     assert_eq!(

@@ -317,6 +317,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   },
   { id: "cli-launchers", icon: Cable, titleKey: "cliLaunchers", descriptionKey: "cliLaunchersDesc", page: "ai-tools", searchEntries: [
     { id: "commands", titleKey: "cliLaunchersTitle", descriptionKey: "cliLaunchersDesc", targetSectionId: "cli-launchers-root" },
+    { id: "account-dirs", titleKey: "accountDirs.title", descriptionKey: "accountDirs.description", targetSectionId: "cli-account-dirs" },
   ] },
   { id: "agent-chat", icon: MessageSquare, titleKey: "agentChat.title", descriptionKey: "agentChat.description", page: "ai-tools", searchEntries: [
     { id: "codex-acp", titleKey: "agentChat.codexForceAcp", descriptionKey: "agentChat.codexForceAcpDesc", keywordsKey: "searchKeywords.agentChat", targetSectionId: "agent-chat-root" },

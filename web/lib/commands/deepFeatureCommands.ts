@@ -78,7 +78,7 @@ export function buildDeepFeatureCommands(): CommandDescriptor[] {
       },
     },
     {
-      // 用 rec 切换 Claude 账号后，已运行的会话要重开才会落到新账号
+      // 切换 Claude 账号后，已运行的会话要重开才会落到新账号
       id: "relaunch-claude-sessions",
       titleKey: "relaunch-claude-sessions",
       icon: RotateCw,

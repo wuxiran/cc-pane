@@ -194,7 +194,7 @@ impl SessionIndexService {
     }
 
     /// hook 上报的 `transcript_path`：所在根目录若是第一次见，记下并在后台补扫一轮。
-    /// 这样 reclaude / 自定义 `CLAUDE_CONFIG_DIR` / 自定义 `CODEX_HOME` 都不用写死路径。
+    /// 这样自定义 `CLAUDE_CONFIG_DIR` / 自定义 `CODEX_HOME` 都不用写死路径。
     pub fn learn_transcript_path(self: &Arc<Self>, transcript_path: &str) {
         let Some((cli_tool, root)) = root_of_transcript(Path::new(transcript_path.trim())) else {
             return;
@@ -336,8 +336,15 @@ impl SessionIndexService {
             .lock()
             .map_err(|_| "Session index WSL cache lock poisoned".to_string())?
             .clone();
+        let extra_account_dirs = self
+            .settings
+            .as_ref()
+            .map(|settings| settings.get_settings().account_dirs)
+            .unwrap_or_default();
         let roots = collect_scan_roots(
-            &RootContext::from_process().with_providers(&self.provider_list()),
+            &RootContext::from_process()
+                .with_providers(&self.provider_list())
+                .with_extra_account_dirs(extra_account_dirs),
             self.repo.learned_roots().unwrap_or_default(),
             &cached_distros,
             self.wsl_scan_allowed(),
@@ -639,7 +646,7 @@ pub(super) fn index_reader(cli_tool: &str) -> Result<&'static dyn IndexReader, S
         .ok_or_else(|| format!("Unsupported session CLI: {cli_tool}"))
 }
 
-/// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体工具（reclaude、自定义
+/// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体来源（自定义
 /// `CLAUDE_CONFIG_DIR`、账号切换器……），hook 报了就记下来，之后的扫描一并覆盖。
 pub(super) fn root_of_transcript(path: &Path) -> Option<(&'static str, PathBuf)> {
     if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {

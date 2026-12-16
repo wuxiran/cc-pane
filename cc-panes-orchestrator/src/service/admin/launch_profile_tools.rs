@@ -844,7 +844,7 @@ pub struct McpSetCliLauncherOverrideParams {
     /// CLI 工具 ID，例如 claude、codex、gemini、kimi、opencode、cursor。
     #[serde(alias = "cli_tool_id", alias = "cliTool")]
     pub cli_tool_id: String,
-    /// 要用于新本地会话的可执行程序路径或命令名，例如 reclaude 或 C:\...\reclaude.exe。
+    /// 要用于新本地会话的可执行程序路径或命令名，例如 claude-wrapper 或 C:\...\claude-wrapper.exe。
     pub command: String,
 }
 

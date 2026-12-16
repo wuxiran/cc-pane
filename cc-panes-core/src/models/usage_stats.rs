@@ -96,6 +96,10 @@ pub struct UsageEntry {
 }
 
 impl UsageEntry {
+    pub fn token_total(&self) -> u64 {
+        self.token_input + self.token_output + self.token_cache_read + self.token_cache_creation
+    }
+
     pub fn is_empty(&self) -> bool {
         self.token_input == 0
             && self.token_output == 0

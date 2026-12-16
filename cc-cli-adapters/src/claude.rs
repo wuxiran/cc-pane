@@ -1150,12 +1150,12 @@ impl CliToolAdapter for ClaudeAdapter {
                 home,
                 launch_dirs,
                 registered_dirs,
-                login_dirs,
+                config_dirs,
             } => {
                 let config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
                     .map(PathBuf::from)
                     .into_iter()
-                    .chain(login_dirs.iter().cloned())
+                    .chain(config_dirs.iter().cloned())
                     .collect();
                 crate::claude_trust::trust_registered(
                     home,

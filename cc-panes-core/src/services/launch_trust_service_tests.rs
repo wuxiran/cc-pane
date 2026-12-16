@@ -5,8 +5,8 @@ use cc_cli_adapters::{
 };
 use std::sync::{Arc, Mutex};
 
-/// （CLI id，启动目录，已登记目录）
-type SeenRequest = (String, Vec<PathBuf>, Vec<PathBuf>);
+/// （CLI id，启动目录，已登记目录，配置目录）
+type SeenRequest = (String, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>);
 
 /// 只记录请求、不碰磁盘的适配器：真实适配器会写用户配置。
 struct RecordingAdapter {
@@ -36,6 +36,7 @@ impl CliToolAdapter for RecordingAdapter {
         if let TrustRequest::RegisteredLocal {
             launch_dirs,
             registered_dirs,
+            config_dirs,
             ..
         } = request
         {
@@ -43,6 +44,7 @@ impl CliToolAdapter for RecordingAdapter {
                 self.info.id.clone(),
                 launch_dirs.to_vec(),
                 registered_dirs.to_vec(),
+                config_dirs.to_vec(),
             ));
         }
     }
@@ -97,6 +99,10 @@ fn asks_only_declaring_adapters_for_enabled_local_launches() {
 
     let mut enabled = settings.get_settings();
     enabled.terminal.auto_trust_registered_projects = true;
+    let account = dir.path().join("accounts/a/config");
+    std::fs::create_dir_all(&account).unwrap();
+    let pattern = format!("{}/accounts/*/config", dir.path().display());
+    enabled.account_dirs = account_dirs::claude_settings(&[&pattern], None);
     settings.update_settings(enabled).unwrap();
 
     assert!(run(CliTool::Pi, false).is_empty(), "YOLO 不隐含项目信任");
@@ -106,6 +112,7 @@ fn asks_only_declaring_adapters_for_enabled_local_launches() {
     assert_eq!(asked[0].0, "claude");
     assert_eq!(asked[0].1, vec![PathBuf::from(&project)]);
     assert_eq!(asked[0].2.len(), 1);
+    assert_eq!(asked[0].3, vec![account], "额外账号目录由设置解析后传入");
 
     // 旧字段 `launch_claude` 只在没有 `cli_tool` 时代表 Claude；否则只看实际启动的 CLI。
     let ids = |asked: Vec<SeenRequest>| asked.into_iter().map(|(id, ..)| id).collect::<Vec<_>>();

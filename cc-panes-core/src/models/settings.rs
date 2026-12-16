@@ -52,6 +52,9 @@ pub struct AppSettings {
     pub ccchan: CCChanSettings,
     #[serde(default)]
     pub cli_launchers: CliLauncherSettings,
+    /// 额外账号目录，按 CLI id 存。
+    #[serde(default)]
+    pub account_dirs: AccountDirSettings,
     #[serde(default)]
     pub layout_switcher: LayoutSwitcherSettings,
     #[serde(default)]
@@ -195,6 +198,7 @@ impl AppSettings {
         self.voice.merge_missing_defaults();
         self.ccchan.merge_missing_defaults();
         self.cli_launchers.merge_missing_defaults();
+        self.account_dirs.normalize();
         self.web_access.merge_missing_defaults();
         self.orchestrator.merge_missing_defaults();
         self.wallpaper.merge_missing_defaults();
@@ -1018,6 +1022,56 @@ impl CliLauncherOverride {
     pub fn command(&self) -> Option<&str> {
         let command = self.command.trim();
         (!command.is_empty()).then_some(command)
+    }
+}
+
+/// 额外账号目录：默认位置之外，各 CLI 还有哪些配置目录。写法与校验见 `services::account_dirs`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDirSettings {
+    #[serde(default)]
+    pub clis: HashMap<String, CliAccountDirs>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliAccountDirs {
+    #[serde(default)]
+    pub dirs: Vec<String>,
+    /// 内容是当前账号名的文件；账号名替换 `dirs` 里的 `*` 得到当前账号目录。
+    #[serde(default)]
+    pub current_account_file: Option<String>,
+}
+
+impl AccountDirSettings {
+    /// 去掉首尾空白、空行、重复项和整条为空的 CLI。
+    fn normalize(&mut self) {
+        self.clis = self
+            .clis
+            .drain()
+            .filter_map(|(cli, config)| {
+                let cli = cli.trim().to_string();
+                let mut dirs: Vec<String> = Vec::new();
+                for dir in config.dirs {
+                    let dir = dir.trim();
+                    if !dir.is_empty() && !dirs.iter().any(|known| known == dir) {
+                        dirs.push(dir.to_string());
+                    }
+                }
+                let current_account_file = config
+                    .current_account_file
+                    .map(|file| file.trim().to_string())
+                    .filter(|file| !file.is_empty());
+                let empty = cli.is_empty() || (dirs.is_empty() && current_account_file.is_none());
+                (!empty).then_some((
+                    cli,
+                    CliAccountDirs {
+                        dirs,
+                        current_account_file,
+                    },
+                ))
+            })
+            .collect();
     }
 }
 

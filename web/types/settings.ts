@@ -38,6 +38,7 @@ export interface AppSettings {
   quickTerminal: QuickTerminalSettings;
   voice: VoiceSettings;
   cliLaunchers: CliLauncherSettings;
+  accountDirs: AccountDirSettings;
   layoutSwitcher: LayoutSwitcherSettings;
   mainWindow: MainWindowSettings;
   webAccess: WebAccessSettings;
@@ -316,6 +317,18 @@ export interface CliLauncherSettings {
 
 export interface CliLauncherOverride {
   command: string;
+}
+
+/** 额外账号目录，按 CLI id 存。 */
+export interface AccountDirSettings {
+  clis: Record<string, CliAccountDirs>;
+}
+
+export interface CliAccountDirs {
+  /** 配置目录；支持 `~` 和一个单层 `*`。 */
+  dirs: string[];
+  /** 内容是当前账号名的文件；账号名替换 `dirs` 里的 `*`。 */
+  currentAccountFile: string | null;
 }
 
 /** 主窗口几何状态。字段全部可空 = 从未记录过，按首启默认（最大化）。 */

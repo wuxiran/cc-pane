@@ -240,8 +240,8 @@ fn login_account_dirs_are_scanned_and_entries_carry_their_account() {
 fn transcript_paths_reveal_their_cli_and_root() {
     let root_of = |path: &str| root_of_transcript(Path::new(path));
     assert_eq!(
-        root_of("/u/.rec/claude/accounts/1/config/projects/-Users-x-repo/abc.jsonl"),
-        Some(("claude", "/u/.rec/claude/accounts/1/config/projects".into()))
+        root_of("/u/accounts/1/config/projects/-Users-x-repo/abc.jsonl"),
+        Some(("claude", "/u/accounts/1/config/projects".into()))
     );
     assert_eq!(
         root_of("/u/.codex/sessions/2026/11/20/rollout-2026-11-20T01-02-03-abc.jsonl"),
@@ -260,7 +260,7 @@ fn copies_of_one_session_are_indexed_once_from_the_newest_file() {
     let fixture = include_str!("../../tests/fixtures/session_index/claude.jsonl");
     let file = |account: &str, age_secs: u64| {
         let path = home.join(format!(
-            ".rec/claude/accounts/{account}/config/projects/-workspace-app/same.jsonl"
+            "accounts/{account}/config/projects/-workspace-app/same.jsonl"
         ));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, fixture).unwrap();
@@ -274,7 +274,9 @@ fn copies_of_one_session_are_indexed_once_from_the_newest_file() {
     };
     let newest = file("a", 10);
     let stale = file("b", 1_000);
-    let roots = || collect_scan_roots(&RootContext::for_home(&home), Vec::new(), &[], false);
+    let settings = crate::services::account_dirs::claude_settings(&["~/accounts/*/config"], None);
+    let ctx = RootContext::for_home(&home).with_extra_account_dirs(settings);
+    let roots = || collect_scan_roots(&ctx, Vec::new(), &[], false);
     let reversed = || roots().into_iter().rev().collect::<Vec<_>>();
     for order in [roots(), reversed()] {
         let db = Arc::new(Database::new_in_memory().expect("db"));
