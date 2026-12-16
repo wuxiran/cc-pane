@@ -723,6 +723,7 @@ impl CodexAdapter {
         path: &Path,
         trust_keys: &[String],
         yolo_mode: bool,
+        data_dir: Option<&Path>,
     ) -> Result<bool> {
         if !yolo_mode {
             return Ok(false);
@@ -764,14 +765,7 @@ impl CodexAdapter {
         // stale MCP 迁移路径的备份纪律（.bak 已存在则不覆盖——保留最早状态）
         if !content.trim().is_empty() {
             let backup_path = Self::sibling_path_with_suffix(path, ".bak");
-            if !backup_path.exists() {
-                fs::copy(path, &backup_path).with_context(|| {
-                    format!(
-                        "failed to write Codex config backup {}",
-                        backup_path.display()
-                    )
-                })?;
-            }
+            crate::config_backup::back_up_once(path, &backup_path, data_dir)?;
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| {
@@ -1113,7 +1107,12 @@ impl CodexAdapter {
         // 登录账号目录里的 config.toml 是指向默认目录的链接：写原件，否则「临时文件 +
         // rename」会把链接换成一份私有副本，设置从此不再共享。
         let config_path = crate::resolve_link_target(&home.join("config.toml"));
-        match Self::prewrite_trusted_projects_at(&config_path, &trust_keys, true) {
+        match Self::prewrite_trusted_projects_at(
+            &config_path,
+            &trust_keys,
+            true,
+            Some(&ctx.data_dir),
+        ) {
             Ok(true) => info!(
                 config = %config_path.display(),
                 project_path,
@@ -1200,7 +1199,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
         }
         let dot_git_content = fs::read_to_string(dot_git_path).ok();
         let trust_keys = Self::wsl_project_trust_keys(&project_path, dot_git_content.as_deref());
-        match Self::prewrite_trusted_projects_at(&config_path, &trust_keys, true) {
+        match Self::prewrite_trusted_projects_at(&config_path, &trust_keys, true, None) {
             Ok(true) => info!(
                 config = %config_path.display(),
                 distro,
@@ -1231,9 +1230,10 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
     // 同 atomic_file::replace_file：cfg(test) 下的 return 是结构性的，去掉会让
     // cfg(not(test)) 那段在测试构建里被执行。
     #[allow(clippy::needless_return)]
-    fn migrate_stale_global_ccpanes_mcp_config() {
+    fn migrate_stale_global_ccpanes_mcp_config(data_dir: &Path) {
         #[cfg(test)]
         {
+            let _ = data_dir;
             return;
         }
 
@@ -1243,7 +1243,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                 return;
             };
             let path = home.join("config.toml");
-            match Self::migrate_stale_global_ccpanes_mcp_config_at(&path) {
+            match Self::migrate_stale_global_ccpanes_mcp_config_at(&path, Some(data_dir)) {
                 Ok(true) => info!(
                     config = %path.display(),
                     "codex: removed stale global ccpanes MCP config"
@@ -1258,7 +1258,10 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
         }
     }
 
-    fn migrate_stale_global_ccpanes_mcp_config_at(path: &Path) -> Result<bool> {
+    fn migrate_stale_global_ccpanes_mcp_config_at(
+        path: &Path,
+        data_dir: Option<&Path>,
+    ) -> Result<bool> {
         if !path.exists() {
             return Ok(false);
         }
@@ -1280,12 +1283,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
         }
 
         let backup_path = Self::sibling_path_with_suffix(path, ".bak");
-        fs::copy(path, &backup_path).with_context(|| {
-            format!(
-                "failed to write Codex config backup {}",
-                backup_path.display()
-            )
-        })?;
+        crate::config_backup::back_up_once(path, &backup_path, data_dir)?;
 
         if let Some(servers) = document
             .get_mut("mcp_servers")
@@ -1313,7 +1311,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
         let Some(win_path) = Self::resolve_wsl_codex_config_windows_path(wsl_path, distro) else {
             return;
         };
-        match Self::migrate_stale_global_ccpanes_mcp_config_at(&win_path) {
+        match Self::migrate_stale_global_ccpanes_mcp_config_at(&win_path, None) {
             Ok(true) => info!(
                 config = %win_path.display(),
                 distro,
@@ -1948,7 +1946,7 @@ impl CliToolAdapter for CodexAdapter {
             default_dir: ".codex",
         };
         vec![
-            UninstallResidue::host_backup(".codex/config.toml.bak"),
+            UninstallResidue::host_recorded_backup(".codex/config.toml.bak"),
             UninstallResidue::wsl(WSL_HOME, "config.toml", ResidueKind::ManagedConfig),
             UninstallResidue::wsl(WSL_HOME, "skills", ResidueKind::SkillsRoot),
         ]
@@ -2187,7 +2185,7 @@ impl CliToolAdapter for CodexAdapter {
         // MCP 隔离改由 per-launch `-c` override 完成（见下），无需复制/sanitize home。
         // 一次性把历史遗留的隔离会话救回真实 home（带 marker，幂等、best-effort）。
         Self::migrate_legacy_isolated_sessions();
-        Self::migrate_stale_global_ccpanes_mcp_config();
+        Self::migrate_stale_global_ccpanes_mcp_config(&ctx.data_dir);
         Self::ensure_yolo_local_project_trust(ctx);
 
         let mut input = LaunchArgsInput::local(ctx);
@@ -2662,8 +2660,14 @@ mod tests {
         std::os::unix::fs::symlink(&shared, &link).unwrap();
         let mut ctx = login_account_context(account.path());
         ctx.yolo_mode = true;
+        let data = tempdir().unwrap();
+        ctx.data_dir = data.path().to_path_buf();
 
         CodexAdapter::ensure_yolo_local_project_trust(&ctx);
+
+        // 备份落在原件旁边，并登记为我们写的（卸载时可删）。
+        let backup = default_home.path().join("config.toml.bak");
+        assert!(crate::config_backup::remove_own_backup(data.path(), &backup).unwrap());
 
         assert!(
             fs::symlink_metadata(&link)
@@ -3063,6 +3067,7 @@ mod tests {
             &config_path,
             &["/workspace/project".to_string()],
             false,
+            None,
         )
         .unwrap();
 
@@ -3094,11 +3099,13 @@ url = "https://example.com/mcp"
         ];
 
         assert!(
-            CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true).unwrap()
+            CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true, None)
+                .unwrap()
         );
         let first_write = fs::read_to_string(&config_path).unwrap();
         assert!(
-            !CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true).unwrap()
+            !CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true, None)
+                .unwrap()
         );
         let second_write = fs::read_to_string(&config_path).unwrap();
 
@@ -3128,7 +3135,8 @@ url = "https://example.com/mcp"
         ];
 
         assert!(
-            CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true).unwrap()
+            CodexAdapter::prewrite_trusted_projects_at(&config_path, &trust_keys, true, None)
+                .unwrap()
         );
 
         let parsed = fs::read_to_string(config_path)
@@ -3161,6 +3169,7 @@ url = "https://example.com/mcp"
             &config_path,
             &["/workspace/project".to_string()],
             true,
+            None,
         )
         .unwrap());
 
@@ -3185,6 +3194,7 @@ url = "https://example.com/mcp"
             &config_path,
             &["/workspace/project".to_string()],
             true,
+            None,
         )
         .unwrap());
 
@@ -3202,6 +3212,7 @@ url = "https://example.com/mcp"
             &config_path,
             &["/workspace/project".to_string()],
             true,
+            None,
         )
         .unwrap());
         assert_eq!(
@@ -3224,6 +3235,7 @@ url = "https://example.com/mcp"
             &config_path,
             &["/workspace/ccpanes-added".to_string()],
             true,
+            None,
         )
         .unwrap());
 
@@ -3391,7 +3403,9 @@ url = "http://127.0.0.1:37123/mcp?token=redacted"
         )
         .unwrap();
 
-        assert!(CodexAdapter::migrate_stale_global_ccpanes_mcp_config_at(&config_path).unwrap());
+        assert!(
+            CodexAdapter::migrate_stale_global_ccpanes_mcp_config_at(&config_path, None).unwrap()
+        );
 
         let migrated = fs::read_to_string(&config_path).unwrap();
         assert!(migrated.contains("# keep root comment"));
@@ -3403,6 +3417,33 @@ url = "http://127.0.0.1:37123/mcp?token=redacted"
         let backup = fs::read_to_string(backup_path).unwrap();
         assert!(backup.contains("[mcp_servers.ccpanes]"));
         assert!(backup.contains("CC_PANES_API_TOKEN"));
+    }
+
+    /// 迁移以前会用 `fs::copy` 覆盖用户自己的 `config.toml.bak`。
+    #[test]
+    fn stale_migration_keeps_an_existing_user_backup() {
+        let dir = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let backup_path = dir.path().join("config.toml.bak");
+        fs::write(
+            &config_path,
+            "[mcp_servers.ccpanes]\nbearer_token_env_var = \"CC_PANES_API_TOKEN\"\n",
+        )
+        .unwrap();
+        fs::write(&backup_path, "# mine\n").unwrap();
+
+        assert!(CodexAdapter::migrate_stale_global_ccpanes_mcp_config_at(
+            &config_path,
+            Some(data.path())
+        )
+        .unwrap());
+
+        assert!(!fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("ccpanes"));
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), "# mine\n");
+        assert!(!crate::config_backup::remove_own_backup(data.path(), &backup_path).unwrap());
     }
 
     #[test]
@@ -3418,7 +3459,9 @@ bearer_token_env_var = "USER_TOKEN"
         )
         .unwrap();
 
-        assert!(!CodexAdapter::migrate_stale_global_ccpanes_mcp_config_at(&config_path).unwrap());
+        assert!(
+            !CodexAdapter::migrate_stale_global_ccpanes_mcp_config_at(&config_path, None).unwrap()
+        );
 
         let migrated = fs::read_to_string(&config_path).unwrap();
         assert!(migrated.contains("[mcp_servers.ccpanes]"));

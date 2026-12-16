@@ -19,6 +19,7 @@ mod atomic_file;
 mod claude;
 mod claude_trust;
 mod codex;
+pub mod config_backup;
 pub mod context_size;
 mod cursor;
 pub mod descriptor;

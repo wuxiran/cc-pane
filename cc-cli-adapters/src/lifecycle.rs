@@ -47,8 +47,11 @@ pub enum ResidueBase {
 /// 残留怎么清。每一种都只动 CC-Panes 写的内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResidueKind {
-    /// CC-Panes 改写用户配置前留的备份：删除该文件。
+    /// CC-Panes 改写用户配置前留的备份，文件名本身就标明是我们的：删除该文件。
     BackupFile,
+    /// 同上，但用的是用户也会用的常见名字（`config.toml.bak`）：只删
+    /// [`config_backup`](crate::config_backup) 登记过且内容没变的，其余保留并写进报告。
+    RecordedBackup,
     /// 用户与 CC-Panes 共用的配置：交给适配器的 `cleanup_user_config_at` 摘除我们的条目。
     ManagedConfig,
     /// 技能根目录：只删 CC-Panes 命名空间的子目录。
@@ -68,13 +71,23 @@ pub struct UninstallResidue {
 }
 
 impl UninstallResidue {
-    /// 宿主机主目录下的备份文件。
+    /// 宿主机主目录下、文件名带 CC-Panes 标识的备份。
     pub const fn host_backup(path: &'static str) -> Self {
         Self {
             scope: ResidueScope::Host,
             base: ResidueBase::Home,
             path,
             kind: ResidueKind::BackupFile,
+        }
+    }
+
+    /// 宿主机主目录下、用常见名字的备份：按登记而不是按名字认。
+    pub const fn host_recorded_backup(path: &'static str) -> Self {
+        Self {
+            scope: ResidueScope::Host,
+            base: ResidueBase::Home,
+            path,
+            kind: ResidueKind::RecordedBackup,
         }
     }
 
@@ -124,7 +137,7 @@ mod tests {
             ),
             (
                 "codex",
-                UninstallResidue::host_backup(".codex/config.toml.bak"),
+                UninstallResidue::host_recorded_backup(".codex/config.toml.bak"),
             ),
             (
                 "codex",
@@ -136,7 +149,7 @@ mod tests {
             ),
             (
                 "grok",
-                UninstallResidue::host_backup(".grok/config.toml.bak"),
+                UninstallResidue::host_recorded_backup(".grok/config.toml.bak"),
             ),
         ];
         assert_eq!(
