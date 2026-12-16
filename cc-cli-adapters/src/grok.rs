@@ -694,6 +694,16 @@ impl CliToolAdapter for GrokAdapter {
     // UserPromptSubmit / Stop / Notification 等）。此层是纯映射，不依赖 hooks
     // 配置文件位置；`supports_project_hooks` 待实机确认配置面后再开启。
 
+    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+        use crate::hook_turn::text_field;
+        crate::HookTurnInfo {
+            prompt: text_field(payload, &["prompt"]),
+            prompt_id: None,
+            transcript_path: text_field(payload, &["transcriptPath", "transcript_path"]),
+            last_reply: text_field(payload, &["lastAssistantMessage", "last_assistant_message"]),
+        }
+    }
+
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {
         match event {
             CcPaneEvent::SessionInit => {

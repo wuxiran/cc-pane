@@ -1,6 +1,7 @@
 //! REST hook 事件总线（docs/121 1.10）：`/api/hook-event`、task-queue 权限请求、
 //! `/api/terminal/session-started`、`/api/terminal/session-identity-cleared`。
 use super::*;
+use cc_cli_adapters::HookTurnInfo;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,11 +289,13 @@ pub async fn handle_hook_event(
 
     // 转录目录自动发现：hook 带的 transcript_path 告诉我们这个 CLI 实际把会话记录写在哪
     // （reclaude / 自定义 CLAUDE_CONFIG_DIR / CODEX_HOME），会话索引据此补扫，侧栏才拿得到标题。
-    if let Some(path) = req
-        .payload
-        .get("transcript_path")
-        .and_then(serde_json::Value::as_str)
-    {
+    let turn = crate::session_prompt::read_hook_turn(
+        state.local_terminal_service.cli_registry(),
+        &state.launch_history_service,
+        &req.pty_session_id,
+        &req.payload,
+    );
+    if let Some(path) = turn.transcript_path.as_deref() {
         if let Some(index) = state.late_services.session_index.get() {
             index.learn_transcript_path(path);
         }
@@ -300,9 +303,14 @@ pub async fn handle_hook_event(
 
     // 工作台（docs/118 §4/§7.8）：prompt 建任务 / 记轮次，`/clear` 切段。
     if matches!(event, cc_cli_adapters::CcPaneEvent::PromptBefore) {
-        note_submitted_prompt(&state, &req.pty_session_id, &req.payload);
+        note_submitted_prompt(&state, &req.pty_session_id, &turn, &req.payload);
     } else {
-        feed_workbench(&state, &req.pty_session_id, &event, &req.payload);
+        feed_workbench(&state, &req.pty_session_id, &event, &turn, &req.payload);
+    }
+    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, &turn.last_reply) {
+        state
+            .session_state_machine
+            .note_last_reply(&req.pty_session_id, reply.clone());
     }
 
     let (from, to) = state.session_state_machine.on_event(
@@ -341,29 +349,38 @@ pub async fn handle_hook_event(
 ///
 /// 后台任务通知等也会触发这个 hook，载荷里没有来源，要等 hook 返回后转录落盘才知道
 /// （见 `PromptOriginProbe`），所以放到响应之后核对，通常晚 50–160ms。没有线索可核对时当场记。
-fn note_submitted_prompt(state: &AppState, pty_session_id: &str, payload: &serde_json::Value) {
+fn note_submitted_prompt(
+    state: &AppState,
+    pty_session_id: &str,
+    turn: &HookTurnInfo,
+    payload: &serde_json::Value,
+) {
     use crate::session_prompt::{hook_prompt_is_injected, PromptOriginProbe};
-    let record = |state: &AppState, pty_session_id: &str, payload: &serde_json::Value| {
-        record_live_prompt(state, pty_session_id, payload);
+    let record = |state: &AppState,
+                  pty_session_id: &str,
+                  turn: &HookTurnInfo,
+                  payload: &serde_json::Value| {
+        record_live_prompt(state, pty_session_id, turn);
         feed_workbench(
             state,
             pty_session_id,
             &cc_cli_adapters::CcPaneEvent::PromptBefore,
+            turn,
             payload,
         );
     };
-    if hook_prompt_is_injected(payload) {
+    if hook_prompt_is_injected(turn) {
         return;
     }
-    let Some(probe) = PromptOriginProbe::from_hook_payload(payload) else {
-        record(state, pty_session_id, payload);
+    let Some(probe) = PromptOriginProbe::from_hook_turn(turn) else {
+        record(state, pty_session_id, turn, payload);
         return;
     };
-    let (state, pty_session_id, payload) =
-        (state.clone(), pty_session_id.to_string(), payload.clone());
+    let (state, pty_session_id) = (state.clone(), pty_session_id.to_string());
+    let (turn, payload) = (turn.clone(), payload.clone());
     tokio::spawn(async move {
         if probe.is_human().await {
-            record(&state, &pty_session_id, &payload);
+            record(&state, &pty_session_id, &turn, &payload);
         } else {
             debug!(%pty_session_id, "hook_event: prompt was not written by the user, skipped");
         }
@@ -375,6 +392,7 @@ fn feed_workbench(
     state: &AppState,
     pty_session_id: &str,
     event: &cc_cli_adapters::CcPaneEvent,
+    turn: &HookTurnInfo,
     payload: &serde_json::Value,
 ) {
     use cc_cli_adapters::CcPaneEvent;
@@ -383,7 +401,7 @@ fn feed_workbench(
     };
     let result = match event {
         CcPaneEvent::PromptBefore => {
-            let prompt = crate::session_prompt::prompt_from_hook_payload(payload);
+            let prompt = crate::session_prompt::prompt_from_hook_turn(turn);
             workbench
                 .note_prompt(pty_session_id, prompt.as_deref())
                 .map(|_| ())
@@ -403,10 +421,7 @@ fn feed_workbench(
         CcPaneEvent::PromptBefore | CcPaneEvent::TurnEnd | CcPaneEvent::WaitingInput
     );
     if tracks_transcript {
-        if let Some(path) = payload
-            .get("transcript_path")
-            .and_then(serde_json::Value::as_str)
-        {
+        if let Some(path) = turn.transcript_path.as_deref() {
             if let Err(error) = workbench.note_transcript_path(pty_session_id, path) {
                 warn!(%error, pty_session_id, "[workbench] transcript path update failed");
             }
@@ -415,8 +430,8 @@ fn feed_workbench(
 }
 
 /// 用户刚提交的输入：落库（侧栏「最后提示」）并实时推给布局条气泡。
-fn record_live_prompt(state: &AppState, pty_session_id: &str, payload: &serde_json::Value) {
-    let Some(prompt) = crate::session_prompt::prompt_from_hook_payload(payload) else {
+fn record_live_prompt(state: &AppState, pty_session_id: &str, turn: &HookTurnInfo) {
+    let Some(prompt) = crate::session_prompt::prompt_from_hook_turn(turn) else {
         return;
     };
     if let Err(error) = state

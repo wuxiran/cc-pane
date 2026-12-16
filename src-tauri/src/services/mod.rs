@@ -91,7 +91,7 @@ pub use resume_binding_service::{
 };
 pub use screenshot_service::{CaptureResult, ScreenshotService};
 pub use session_prompt_service::{
-    extract_last_prompt, prompt_from_hook_payload, SESSION_LAST_PROMPT_EVENT,
+    extract_last_prompt, prompt_from_hook_turn, read_hook_turn, SESSION_LAST_PROMPT_EVENT,
 };
 pub use skill_market_catalog::CATEGORY_IDS as SKILL_MARKET_CATEGORY_IDS;
 pub use skill_market_service::{SkillMarketEntry, SkillMarketService};

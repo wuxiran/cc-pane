@@ -173,7 +173,7 @@ impl McpToolHandler {
         }
     }
 
-    /// 查会话当前状态与最近输出时间；卡在审批框时 status=waitingInput 并带 pendingApproval。
+    /// 查会话当前状态与最近输出时间，带 lastPrompt（用户最后说的话）与 lastReply（AI 最后的回复，忙碌时可能是中途进展）；卡在审批框时 status=waitingInput 并带 pendingApproval。
     #[tool]
     async fn get_session_status(
         &self,
@@ -181,13 +181,17 @@ impl McpToolHandler {
     ) -> String {
         debug!(session_id = %params.session_id, "mcp::get_session_status");
         match query_session_status_detailed(&self.state, &params.session_id).await {
-            Ok(Some(status)) => session_status_json(&status).to_string(),
+            Ok(Some(status)) => {
+                let mut value = session_status_json(&status);
+                attach_session_exchange(&self.state, &params.session_id, &mut value).await;
+                value.to_string()
+            }
             Ok(None) => format!("错误: 会话 '{}' 不存在", params.session_id),
             Err(e) => format!("错误: 获取会话状态失败: {}", e),
         }
     }
 
-    /// 阻塞直到会话进入 waitFor 任一状态或超时；超时后再调即可续等。
+    /// 阻塞直到会话进入 waitFor 任一状态或超时，返回带 lastPrompt / lastReply；超时后再调即可续等。
     #[tool]
     async fn wait_for_session(
         &self,
@@ -223,6 +227,7 @@ impl McpToolHandler {
 
         let query_state = self.state.clone();
         let query_session_id = session_id.clone();
+        let exchange_session_id = session_id.clone();
         match wait_for_session_with_query(
             self.state.session_state_machine.clone(),
             session_id,
@@ -236,13 +241,18 @@ impl McpToolHandler {
         )
         .await
         {
-            Ok(result) => serde_json::to_string(&result)
-                .unwrap_or_else(|error| format!("错误: 序列化等待结果失败: {}", error)),
+            Ok(result) => match serde_json::to_value(&result) {
+                Ok(mut value) => {
+                    attach_session_exchange(&self.state, &exchange_session_id, &mut value).await;
+                    value.to_string()
+                }
+                Err(error) => format!("错误: 序列化等待结果失败: {}", error),
+            },
             Err(error) => format!("错误: 等待会话状态失败: {}", error),
         }
     }
 
-    /// 列出所有活跃终端会话：sessionId、status、lastOutputAt（卡审批框时带 pendingApproval），
+    /// 列出所有活跃终端会话：sessionId、status、lastOutputAt、lastPrompt / lastReply 预览（卡审批框时带 pendingApproval），
     /// 能定位到面板时另带 tabId、tabTitle、layoutId、layoutName、paneId、projectPath、cliTool。
     #[tool]
     async fn list_sessions(&self) -> String {

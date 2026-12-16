@@ -443,13 +443,33 @@ async fn rest_hook_event_drives_state_machine_and_listeners() {
         &router,
         post(
             "/api/hook-event",
-            serde_json::json!({ "ccPaneEvent": "turn-end", "ptySessionId": "pty-1" }),
+            serde_json::json!({
+                "ccPaneEvent": "turn-end",
+                "ptySessionId": "pty-1",
+                "payload": { "last_assistant_message": "**已修好**" },
+            }),
         ),
     )
     .await;
     assert_eq!(
         turn_end.json()["to"],
         serde_json::json!(SessionStatus::Idle)
+    );
+    let exchange = cc_panes_orchestrator::service::session_exchange::session_exchanges(
+        &app.state,
+        vec!["pty-1".into(), "nope".into()],
+        200,
+    )
+    .await;
+    assert_eq!(
+        exchange,
+        vec![
+            cc_panes_orchestrator::service::session_exchange::SessionExchange {
+                last_prompt: Some("fix the bug".into()),
+                last_reply: Some("已修好".into()),
+            },
+            cc_panes_orchestrator::service::session_exchange::SessionExchange::default(),
+        ]
     );
     let writes: Vec<SessionStatus> = backend
         .hook_status_writes

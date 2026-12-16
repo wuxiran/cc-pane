@@ -85,6 +85,8 @@ pub mod rest_plan;
 pub mod rest_sessions;
 #[path = "service/admin/runner_tools.rs"]
 pub mod runner_tools;
+#[path = "service/session/exchange.rs"]
+pub mod session_exchange;
 #[path = "service/ssh_machine_tools.rs"]
 pub mod ssh_machine_tools;
 #[path = "service/session/status_wait.rs"]
@@ -147,6 +149,7 @@ pub use rest_launch::{LaunchTaskRequest, LaunchTaskResponse, ProjectInfo, Projec
 use rest_memory::*;
 use rest_plan::*;
 use rest_sessions::*;
+use session_exchange::*;
 use status_wait::*;
 use tab_messaging::McpMessageTabParams;
 pub use task_status::TaskStatus;

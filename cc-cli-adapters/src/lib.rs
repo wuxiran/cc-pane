@@ -25,6 +25,8 @@ mod fs_atomic;
 mod fx;
 mod gemini;
 mod grok;
+mod hook_turn;
+pub use hook_turn::HookTurnInfo;
 pub mod injection_profile;
 mod jcode;
 mod kimi;
@@ -1093,6 +1095,13 @@ pub trait CliToolAdapter: Send + Sync {
     /// 同步层在写配置时会跳过返回 `None` 的事件，并把 `unsupported_reason` 暴露给前端展示。
     fn map_cc_pane_event(&self, _event: &CcPaneEvent) -> Option<NativeHookBinding> {
         None
+    }
+
+    /// 从该 CLI 的 hook 载荷里读出 prompt / 转录路径 / 最后回复（字段名各家不同）。
+    ///
+    /// 默认全空：没有核实过字段名的 CLI 不猜，调用方按「拿不到」处理。
+    fn hook_turn_info(&self, _payload: &serde_json::Value) -> HookTurnInfo {
+        HookTurnInfo::default()
     }
 
     /// 当某个 cc-pane 事件不被支持时，给出原因（前端展示）。

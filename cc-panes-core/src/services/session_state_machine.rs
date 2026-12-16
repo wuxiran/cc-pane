@@ -70,6 +70,8 @@ pub struct SessionStateEntry {
     pub current_tool_use_id: Option<String>,
     /// 当前轮序号（每个 TurnEnd 自增；用于通知 dedupe_key）
     pub turn_seq: u64,
+    /// 上一轮结束时的回复原文；新一轮开始即清空
+    pub last_message: Option<String>,
     /// task_binding_id（hook 上报时附带）
     pub task_binding_id: Option<String>,
     /// At startup a queue worker registers a baseline before any fresh hook event arrives.
@@ -90,6 +92,7 @@ impl SessionStateEntry {
             updated_at: current_epoch_millis(),
             current_tool_use_id: None,
             turn_seq: 0,
+            last_message: None,
             task_binding_id: None,
             automatic_submit_observed: true,
             automatic_submit_pty_guard: false,
@@ -119,7 +122,7 @@ pub struct StateTransition {
     pub trigger_event: String,
     /// 原始 hook payload 中的可选错误类型（仅 Error 跃迁时填充）
     pub error_type: Option<String>,
-    /// TurnEnd payload 里这一轮最后的回复原文（Claude / Codex 的 Stop hook 带；其余为 None）
+    /// TurnEnd 时这一轮最后的回复原文（见 [`SessionStateMachine::note_last_reply`]）
     pub last_message: Option<String>,
 }
 
@@ -143,6 +146,16 @@ impl SessionStateMachine {
             listeners: Mutex::new(Vec::new()),
             transition_tx,
         }
+    }
+
+    /// 记下这一轮最后的回复，随后的 TurnEnd 跃迁会带上它。原文由 adapter 从 hook 载荷读出
+    /// （`CliToolAdapter::hook_turn_info`），状态机不认识各 CLI 的字段名。
+    pub fn note_last_reply(&self, pty_session_id: &str, reply: String) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .entry(pty_session_id.to_string())
+            .or_insert_with(SessionStateEntry::new)
+            .last_message = Some(reply);
     }
 
     /// 订阅状态跃迁。阶段 2.6 NotificationService 会注册一个回调进来。
@@ -371,8 +384,12 @@ impl SessionStateMachine {
         } else {
             None
         };
+        // SessionEnd 也清：shell 标签里 agent 退出后的 OSC 133;D 会再报一次 TurnEnd。
+        if matches!(event, CcPaneEvent::PromptBefore | CcPaneEvent::SessionEnd) {
+            entry.last_message = None;
+        }
         let last_message = if matches!(event, CcPaneEvent::TurnEnd) {
-            extract_last_message(payload)
+            entry.last_message.clone()
         } else {
             None
         };
@@ -687,15 +704,6 @@ fn extract_error_type(payload: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn extract_last_message(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("last_assistant_message")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-}
-
 fn current_epoch_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -746,6 +754,31 @@ mod tests {
 
     fn empty_payload() -> serde_json::Value {
         json!({})
+    }
+
+    #[test]
+    fn last_reply_rides_only_the_turn_it_belongs_to() {
+        let sm = SessionStateMachine::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        sm.subscribe(Arc::new(move |t: &StateTransition| {
+            if matches!(t.to, SessionStatus::Idle) {
+                sink.lock().unwrap().push(t.last_message.clone());
+            }
+        }));
+        let fire = |event: CcPaneEvent| sm.on_event("s", &event, None, &empty_payload());
+        fire(CcPaneEvent::PromptBefore);
+        sm.note_last_reply("s", "done".into());
+        fire(CcPaneEvent::TurnEnd);
+        fire(CcPaneEvent::PromptBefore);
+        fire(CcPaneEvent::TurnEnd);
+        sm.note_last_reply("s", "bye".into());
+        fire(CcPaneEvent::SessionEnd);
+        fire(CcPaneEvent::TurnEnd);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some("done".to_string()), None, None]
+        );
     }
 
     #[test]

@@ -27,7 +27,12 @@ impl Listeners {
             .apply_hook_status(id, transition.to);
         let notifier = &state.notifier;
         match transition.to {
-            SessionStatus::Idle => notifier.turn_end(id, transition.turn_seq, None, None),
+            SessionStatus::Idle => notifier.turn_end(
+                id,
+                transition.turn_seq,
+                transition.last_message.as_deref(),
+                None,
+            ),
             SessionStatus::WaitingInput => notifier.waiting_input(id, None),
             SessionStatus::Error => notifier.error(id, transition.error_type.as_deref(), None),
             SessionStatus::Exited => {
