@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use cc_panes_core::events::{EventEmitter, SessionNotifier};
+use cc_panes_core::events::{EventEmitter, SessionNotifier, TurnSignal};
 
 use crate::ws_emitter::WsEmitter;
 
@@ -39,6 +39,11 @@ impl SessionNotifier for ControlSessionNotifier {
     fn cleanup_session(&self, session_id: &str) {
         self.emitter
             .publish_notifier_event("cleanup", session_id, None);
+    }
+
+    fn notify_turn_signal(&self, session_id: &str, signal: TurnSignal) {
+        self.emitter
+            .publish_notifier_event(signal.name(), session_id, None);
     }
 }
 
@@ -68,6 +73,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn turn_signals_reach_the_desktop_over_control() {
+        let ws = Arc::new(WsEmitter::new());
+        let mut control = ws.subscribe_control();
+        ControlSessionNotifier::new(ws.clone()).notify_turn_signal("s-1", TurnSignal::Ended);
+        let text = control.try_recv().expect("notifier on control");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["type"], "notifier");
+        assert_eq!(value["sessionId"], "s-1");
+        assert_eq!(
+            TurnSignal::parse(value["event"].as_str().unwrap()),
+            Some(TurnSignal::Ended)
+        );
+    }
 
     #[test]
     fn orchestrator_events_reach_control_subscribers_without_a_session_id() {

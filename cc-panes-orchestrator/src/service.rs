@@ -103,6 +103,8 @@ pub mod transfer_tools;
 pub mod transport_auth;
 #[path = "service/transport/router.rs"]
 pub mod transport_router;
+#[path = "service/session/turn_notice.rs"]
+pub mod turn_notice;
 #[path = "service/workbench_tools.rs"]
 pub mod workbench_tools;
 #[path = "service/worker_permissions.rs"]

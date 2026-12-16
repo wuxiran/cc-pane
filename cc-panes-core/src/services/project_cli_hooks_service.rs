@@ -347,14 +347,19 @@ impl ProjectCliHooksService {
         wsl_hook_binary_path: &Path,
     ) -> Result<(), String> {
         let state = Self::read_state(Path::new(state_project_path))?;
-        let session_enabled = state
-            .tools
-            .get("codex")
-            .and_then(|tool_state| tool_state.get("session-inject").copied())
-            .unwrap_or(true);
-        let desired = HashMap::from([("session-inject".to_string(), session_enabled)]);
+        let adapter = CodexAdapter::new();
+        let stored = state.tools.get("codex");
+        let desired = ["session-inject", "prompt-submit", "turn-end"]
+            .into_iter()
+            .map(|name| {
+                let enabled = stored
+                    .and_then(|tool_state| tool_state.get(name).copied())
+                    .unwrap_or_else(|| adapter.project_hook_default_enabled(name));
+                (name.to_string(), enabled)
+            })
+            .collect();
 
-        CodexAdapter::new()
+        adapter
             .sync_project_hooks_for_wsl_launch(
                 Path::new(target_project_path),
                 wsl_hook_binary_path,
@@ -460,7 +465,7 @@ impl ProjectCliHooksService {
                     .tools
                     .get(cli_tool)
                     .and_then(|tool_state| tool_state.get(&hook.name).copied())
-                    .unwrap_or(true);
+                    .unwrap_or_else(|| adapter.project_hook_default_enabled(&hook.name));
                 desired.insert(hook.name, enabled);
             }
         }

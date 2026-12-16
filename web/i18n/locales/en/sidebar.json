@@ -204,6 +204,8 @@
   "hooks": "Hooks",
   "hookSessionInject": "Context Inject",
   "hookPlanArchive": "Plan Archive",
+  "hookPromptSubmit": "Prompt submit (Codex asks for trust)",
+  "hookTurnEnd": "Turn end (Codex asks for trust)",
   "hookUnavailable": "Unavailable",
   "hookUnavailableReason": "Unavailable: {{reason}}",
   "launchProfileWorkspaceBinding": "Workspace binding: {{profile}}",

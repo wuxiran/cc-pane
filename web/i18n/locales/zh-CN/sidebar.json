@@ -204,6 +204,8 @@
   "hooks": "Hooks",
   "hookSessionInject": "上下文注入",
   "hookPlanArchive": "Plan 归档",
+  "hookPromptSubmit": "提交问题（需在 Codex 里确认信任）",
+  "hookTurnEnd": "本轮结束（需在 Codex 里确认信任）",
   "hookUnavailable": "不可用",
   "hookUnavailableReason": "不可用：{{reason}}",
   "launchProfileWorkspaceBinding": "工作空间绑定：{{profile}}",

@@ -1104,6 +1104,16 @@ pub trait CliToolAdapter: Send + Sync {
         HookTurnInfo::default()
     }
 
+    /// 该 CLI 自己往终端写的状态协议（OSC 7501）；不会写的返回 `None`。
+    fn terminal_state(&self) -> Option<TerminalStateProtocol> {
+        None
+    }
+
+    /// 用户没设置过时，这个项目级 hook 是否默认开启。
+    fn project_hook_default_enabled(&self, _hook_name: &str) -> bool {
+        true
+    }
+
     /// 当某个 cc-pane 事件不被支持时，给出原因（前端展示）。
     /// 默认 `None`，表示该 CLI 完全不支持 cc-pane 事件层。
     fn unsupported_cc_pane_event_reason(&self, _event: &CcPaneEvent) -> Option<&'static str> {
@@ -1251,6 +1261,15 @@ impl std::fmt::Display for PermissionRequestValidationError {
 }
 
 impl std::error::Error for PermissionRequestValidationError {}
+
+/// CLI 经 `OSC 7501;state=…[:app=<app>]` 自报会话状态（开始 / 完成 / 等待 / 空闲）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalStateProtocol {
+    /// `app=` 字段的值
+    pub app: &'static str,
+    /// 它自己的 PTY 里，不带 `app` 的序列是否也算它的
+    pub accepts_untagged: bool,
+}
 
 /// 项目级 hook 定义
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2525,6 +2544,11 @@ impl CliToolRegistry {
     /// 按 id 查找适配器
     pub fn get(&self, id: &str) -> Option<&Arc<dyn CliToolAdapter>> {
         self.adapters.get(id)
+    }
+
+    /// 按注册顺序遍历适配器
+    pub fn adapters(&self) -> impl Iterator<Item = &Arc<dyn CliToolAdapter>> {
+        self.order.iter().filter_map(|id| self.adapters.get(id))
     }
 
     /// 列出所有工具的元信息（保持注册顺序）

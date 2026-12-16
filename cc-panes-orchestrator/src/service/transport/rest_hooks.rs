@@ -430,7 +430,7 @@ fn feed_workbench(
 }
 
 /// 用户刚提交的输入：落库（侧栏「最后提示」）并实时推给布局条气泡。
-fn record_live_prompt(state: &AppState, pty_session_id: &str, turn: &HookTurnInfo) {
+pub(crate) fn record_live_prompt(state: &AppState, pty_session_id: &str, turn: &HookTurnInfo) {
     let Some(prompt) = crate::session_prompt::prompt_from_hook_turn(turn) else {
         return;
     };
