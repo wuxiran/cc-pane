@@ -125,6 +125,14 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   // 选中的卡跟随外部（详情面板 / 飞到）同步；只在外部选中变化时同步，不随框选回写。
   const externalSelected = props.selectedTaskId;
+  // 卡片被筛掉 / 切走画布 / 归档后，React Flow 不会再发取消选中：自己清掉，否则看着选了一张、实际算多张。
+  useEffect(() => {
+    setSelected((current) => {
+      const kept = [...current].filter((id) => byId.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [byId]);
+
   useEffect(() => {
     if (!externalSelected) return;
     setSelected((current) => (current.has(externalSelected) ? current : new Set([externalSelected])));
@@ -157,7 +165,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
       let next = latest.current;
-      let nextSelected: Set<string> | null = null;
+      const selectChanges: { id: string; selected: boolean }[] = [];
       for (const change of changes) {
         if (change.type === "position" && change.position) {
           const frameId = frameIdOf(change.id);
@@ -195,16 +203,24 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
           const zone = frameId ? next.zones.find((item) => item.id === frameId) : null;
           if (frameId && zone) next = resizeZone(next, frameId, { x: zone.x, y: zone.y, ...change.dimensions });
         } else if (change.type === "select" && byId.has(change.id)) {
-          nextSelected ??= new Set(selected);
-          if (change.selected) nextSelected.add(change.id);
-          else nextSelected.delete(change.id);
+          selectChanges.push({ id: change.id, selected: change.selected });
         }
       }
       if (next !== latest.current) {
         latest.current = next;
         model.setSheet(next);
       }
-      if (nextSelected) setSelected(nextSelected);
+      if (selectChanges.length > 0) {
+        // 一次点击可能连发两批变化，必须在最新值上改，不能用闭包里的旧选中
+        setSelected((current) => {
+          const next = new Set(current);
+          for (const change of selectChanges) {
+            if (change.selected) next.add(change.id);
+            else next.delete(change.id);
+          }
+          return next;
+        });
+      }
       // 拖卡时高亮放下会绑定的区域框
       const first = movedCards.current.values().next().value as string | undefined;
       if (first && dragBase.current && model.autoBind) {
@@ -214,7 +230,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         setDropZoneId(hit?.id ?? null);
       }
     },
-    [byId, graph, model, selected],
+    [byId, graph, model],
   );
 
   const onDragStart = useCallback(() => {
@@ -366,7 +382,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               }
               const thread = byId.get(node.id);
               if (!thread) return setMenuTarget(null);
-              const multi = selected.has(node.id) && selected.size > 1;
+              const multi = selected.has(node.id) && selectedThreads.length > 1;
               setMenuTarget(multi ? { kind: "selection", threads: selectedThreads } : { kind: "card", thread });
             }}
             onSelectionContextMenu={(_event, nodes) => {
@@ -449,6 +465,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         onTidy={tidy}
         onFit={fit}
         onTakeMeThere={props.onTakeMeThere}
+        onPopOut={props.onPopOut}
         onOpenDetail={(thread) => props.onSelectTask(thread.id)}
         onSetParent={props.onSetParent}
         onMarkDone={props.onMarkDone}

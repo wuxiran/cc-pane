@@ -59,6 +59,13 @@ fn stored_noise_titles_are_rederived_from_prompts() {
         "看看为什么"
     );
     assert_eq!(display_title(stored, std::iter::empty()), stored);
+    // 压缩续接的前言存进来时已被截断
+    let preamble = "This session is being continued from a previous conversation that ran out";
+    let cut = digest::truncate_chars(preamble, AUTO_TITLE_CHARS);
+    assert_eq!(
+        display_title(&cut, [preamble, "退出再打开"].into_iter()),
+        "退出再打开"
+    );
     assert_eq!(
         display_title("正常标题", ["别的话"].into_iter()),
         "正常标题"

@@ -18,11 +18,12 @@ static ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
+const CONTINUATION: &str = "This session is being continued from a previous conversation";
+
 /// 会话压缩后 CLI 自己写的前言，不是用户说的话。
 fn is_continuation_preamble(prompt: &str) -> bool {
     let start = prompt.trim_start();
-    start.starts_with("<artifact-content-authored-by-others")
-        || start.starts_with("This session is being continued from a previous conversation")
+    start.starts_with("<artifact-content-authored-by-others") || start.starts_with(CONTINUATION)
 }
 
 fn first_line(text: &str) -> Option<String> {
@@ -43,9 +44,20 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
     Some(digest::truncate_chars(&line, AUTO_TITLE_CHARS))
 }
 
+/// 存下的标题截到过 [`AUTO_TITLE_CHARS`] 字，前言只剩半句。
+fn is_truncated_preamble(title: &str) -> bool {
+    title
+        .trim()
+        .strip_suffix('…')
+        .is_some_and(|head| head.len() >= 20 && CONTINUATION.starts_with(head.trim_end()))
+}
+
 /// 旧版本存下的自动标题是不是上面那些噪音。
 fn is_noise(title: &str) -> bool {
-    is_continuation_preamble(title) || PASTE_TAG.is_match(title) || ATTACHMENT.is_match(title)
+    is_continuation_preamble(title)
+        || is_truncated_preamble(title)
+        || PASTE_TAG.is_match(title)
+        || ATTACHMENT.is_match(title)
 }
 
 /// 展示用标题：存下的自动标题是噪音时，从会话的 prompt 里重新挑一个；挑不出来就保持原样。
