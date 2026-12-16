@@ -39,6 +39,7 @@ use uuid::Uuid;
 mod create_session;
 mod exit_waiter;
 mod input;
+mod launch_command;
 mod launch_lifecycle;
 mod launch_options;
 mod osc_progress;
@@ -57,6 +58,7 @@ mod termination;
 
 // 子模块之间经由这里互相引用。
 use input::*;
+use launch_command::*;
 use launch_lifecycle::*;
 use launch_options::*;
 use osc_progress::*;
