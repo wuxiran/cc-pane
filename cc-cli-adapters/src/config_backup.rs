@@ -35,7 +35,7 @@ fn record_location(data_dir: &Path, backup: &Path) -> Result<(PathBuf, String)> 
 
 /// 把 `source` 备份到 `backup`。`backup` 已存在（多半是用户自己的）时不覆盖、不登记。
 ///
-/// `data_dir` 为 `None` 时只备份不登记（WSL 内的备份卸载时本来就不动）。
+/// `data_dir` 为 `None` 时只备份不登记：用于卸载时本来就不清的位置（WSL 内、Cursor、项目目录）。
 /// 登记失败只记日志：后果是卸载时保留这份备份。
 pub fn back_up_once(source: &Path, backup: &Path, data_dir: Option<&Path>) -> Result<()> {
     let content =

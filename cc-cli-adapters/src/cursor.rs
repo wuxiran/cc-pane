@@ -241,7 +241,11 @@ impl CursorAdapter {
             }
         }
         if changed {
-            let _ = fs::copy(path, path.with_extension("json.bak"));
+            // 卸载不清这份备份，不登记归属；只保证不覆盖用户已有的。
+            let backup = path.with_extension("json.bak");
+            if let Err(error) = crate::config_backup::back_up_once(path, &backup, None) {
+                warn!(%error, "cursor: failed to back up user config before migration");
+            }
             crate::fs_atomic::write_atomic(path, serde_json::to_string_pretty(&root)?)?;
         }
         Ok(changed)
@@ -647,7 +651,16 @@ mod tests {
                 "http://127.0.0.1:41001/mcp".to_string(),
             ),
         ]);
+        // 用户已有的备份不被迁移覆盖；没有时照常写。
+        let backup = path.with_extension("json.bak");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&backup, "mine").unwrap();
         assert!(CursorAdapter::remove_legacy_entries_at(&path, &shared).unwrap());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "mine");
+        fs::remove_file(&backup).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(CursorAdapter::remove_legacy_entries_at(&path, &shared).unwrap());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let servers = value["mcpServers"].as_object().unwrap();
