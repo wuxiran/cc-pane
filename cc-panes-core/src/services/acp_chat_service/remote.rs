@@ -85,18 +85,6 @@ fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-/// `~` / `~/x` 要在远端展开，其他原样加引号。
-fn posix_cwd_expr(cwd: &str) -> String {
-    let cwd = cwd.trim();
-    if cwd.is_empty() || cwd == "~" {
-        "\"$HOME\"".to_string()
-    } else if let Some(rest) = cwd.strip_prefix("~/") {
-        format!("\"$HOME\"/{}", sh_quote(rest))
-    } else {
-        sh_quote(cwd)
-    }
-}
-
 /// 用登录 shell 包一层：nvm / asdf 装的 CLI 只在登录 shell 的 PATH 里。
 fn posix_login(inner: &str) -> String {
     format!("exec \"${{SHELL:-/bin/sh}}\" -lc {}", sh_quote(inner))
@@ -131,7 +119,10 @@ pub fn cwd_probe_script(target: &AcpRemoteTarget, cwd: &str) -> String {
     if target.windows {
         windows_cmd(&format!("cd /d {} && cd", windows_cwd_expr(cwd)))
     } else {
-        posix_login(&format!("cd {} && pwd", posix_cwd_expr(cwd)))
+        posix_login(&format!(
+            "cd {} && pwd",
+            cc_panes_paths::posix_cd_target(cwd)
+        ))
     }
 }
 
