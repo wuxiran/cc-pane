@@ -23,7 +23,7 @@ const US_GEO_MULTIPLIER: f64 = 1.1;
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const OPENAI_LONG_CONTEXT_ABOVE: u64 = 272_000;
 const HAIKU_LONG_CONTEXT_ABOVE: u64 = 100_000;
-const UNKNOWN_MODEL: &str = "unknown";
+pub(crate) const UNKNOWN_MODEL: &str = "unknown";
 
 /// USD / 百万 token。OpenAI 没有 5 分钟 / 1 小时缓存，这两栏对应 30 分钟 / 12 小时写入。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,16 +208,16 @@ fn find_price(model: &str) -> Option<&'static ModelPrice> {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct CallTokens {
+pub(crate) struct CallTokens {
     /// 未命中缓存的输入。
-    input: u64,
-    write_short: u64,
-    write_long: u64,
-    read: u64,
-    output: u64,
-    web_searches: u64,
-    fast_mode: bool,
-    us_geo: bool,
+    pub input: u64,
+    pub write_short: u64,
+    pub write_long: u64,
+    pub read: u64,
+    pub output: u64,
+    pub web_searches: u64,
+    pub fast_mode: bool,
+    pub us_geo: bool,
 }
 
 impl CallTokens {
@@ -251,9 +251,9 @@ fn price_call(model: &str, call: &CallTokens) -> Option<f64> {
 }
 
 #[derive(Debug, Clone)]
-struct RecordedCall {
-    model: String,
-    tokens: CallTokens,
+pub(crate) struct RecordedCall {
+    pub model: String,
+    pub tokens: CallTokens,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

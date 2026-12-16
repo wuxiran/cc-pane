@@ -129,6 +129,7 @@ pub mod session_provenance_persist;
 pub mod session_relocation;
 mod session_restore_service;
 pub mod session_state_machine;
+pub mod session_store;
 mod settings_service;
 pub mod shared_mcp_owner;
 mod shared_mcp_service;

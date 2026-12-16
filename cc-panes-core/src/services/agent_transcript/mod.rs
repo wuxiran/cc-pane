@@ -1,7 +1,7 @@
 //! 只读 agent transcript（Terminal|Chat 互切）。
 //! Grok / Claude / Codex 都能读；对话视图是否开放由前端 TRANSCRIPT_SUPPORTED_CLI_TOOLS 决定。
 
-mod claude_codex;
+pub(crate) mod claude_codex;
 mod grok;
 pub mod prompt_origin;
 
