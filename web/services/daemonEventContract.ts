@@ -78,7 +78,7 @@ export const BOUNDARY_EVENTS: readonly BoundaryEventContract[] = [
     origin: "dedicated-api",
     channel: "control",
     appHandler: "terminal_daemon_control_link（Notify，带去重与未注册排队）",
-    rationale: "waitingInput / sessionExited / cleanup 三类，曾整族静默丢失。",
+    rationale: "waitingInput / sessionExited / cleanup / turnStarted·Ended·Interrupted，曾整族静默丢失。",
   },
   {
     name: "terminal-checkpoint-request",

@@ -78,7 +78,7 @@ export default function WorkspaceManageMenu({
   }, [rootPath, t]);
 
   const hookLabel = (hook: Pick<ProjectCliHookStatus, "name" | "label">) =>
-    ({ "session-inject": t("hookSessionInject"), "plan-archive": t("hookPlanArchive") } as Record<string, string>)[hook.name]
+    ({ "session-inject": t("hookSessionInject"), "plan-archive": t("hookPlanArchive"), "prompt-submit": t("hookPromptSubmit"), "turn-end": t("hookTurnEnd") } as Record<string, string>)[hook.name]
     || hook.label;
 
   return (

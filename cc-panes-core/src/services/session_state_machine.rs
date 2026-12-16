@@ -47,6 +47,10 @@ const CROSS_CHANNEL_DEDUP_WINDOW_SECS: u64 = 2;
 /// 事件 payload 里的标记：这个 TurnEnd / SessionInit 只是「CLI 回到空闲」的推断（agy OSC 7501 的
 /// `idle`），会话已经处于 Error 时不覆盖它——HTTP hook 报了 error、随后 OSC 才报 idle。
 pub const PRESERVE_ERROR_KEY: &str = "preserveError";
+/// payload 标记：这一轮是被用户打断的（终端状态 working → idle，没有 done）。
+pub const INTERRUPTED_KEY: &str = "interrupted";
+/// 最近这么久内还有输出，就不把没有心跳的忙碌状态当成陈旧（Codex 一轮中间没有事件）。
+const RECENT_OUTPUT_MS: u64 = 30_000;
 
 /// 去重记忆条数。单槽会被重排击穿：A(Http)→B(Http)→A(Osc) 序列里
 /// A 的 OSC 副本因记忆已被 B 覆盖而重复应用（如 turn_seq 多计）。
@@ -124,6 +128,8 @@ pub struct StateTransition {
     pub error_type: Option<String>,
     /// TurnEnd 时这一轮最后的回复原文（见 [`SessionStateMachine::note_last_reply`]）
     pub last_message: Option<String>,
+    /// 这一轮被用户打断（[`INTERRUPTED_KEY`]）：照常回到 Idle，但不发「完成」通知。
+    pub interrupted: bool,
 }
 
 /// 订阅状态跃迁的回调（阶段 2.6 NotificationService 实现）
@@ -406,6 +412,10 @@ impl SessionStateMachine {
             trigger_event,
             error_type,
             last_message,
+            interrupted: payload
+                .get(INTERRUPTED_KEY)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
 
         // status 变化时广播；ToolBefore 即使仍是 ToolRunning 也广播，
@@ -468,6 +478,7 @@ impl SessionStateMachine {
             trigger_event: "pty-exit".into(),
             error_type: None,
             last_message: None,
+            interrupted: false,
         };
         info!(
             pty_session_id = pty_session_id,
@@ -487,7 +498,11 @@ impl SessionStateMachine {
         &self,
         pty_session_id: &str,
         stored_status: SessionStatus,
+        last_output_at: u64,
     ) -> SessionStatus {
+        if current_epoch_millis().saturating_sub(last_output_at) < RECENT_OUTPUT_MS {
+            return stored_status;
+        }
         self.status_for_query_at(pty_session_id, stored_status, Instant::now())
     }
 
@@ -754,6 +769,32 @@ mod tests {
 
     fn empty_payload() -> serde_json::Value {
         json!({})
+    }
+
+    /// 一轮里没有心跳（Codex）但终端还在输出：不能被当成陈旧而显示空闲。
+    #[test]
+    fn recent_output_keeps_a_busy_session_busy() {
+        let sm = SessionStateMachine::new();
+        sm.on_event(
+            "s",
+            &CcPaneEvent::PromptBefore,
+            None,
+            &serde_json::json!({}),
+        );
+        let old = Instant::now()
+            - std::time::Duration::from_secs(
+                crate::constants::session_state::STALE_BUSY_TIMEOUT_SECS + 1,
+            );
+        sm.entries
+            .lock()
+            .unwrap()
+            .get_mut("s")
+            .unwrap()
+            .last_hook_event_at = old;
+        let now = current_epoch_millis();
+        let query = |at| sm.status_for_query("s", SessionStatus::Thinking, at);
+        assert_eq!(query(now), SessionStatus::Thinking);
+        assert_eq!(query(now - RECENT_OUTPUT_MS - 1), SessionStatus::Idle);
     }
 
     #[test]

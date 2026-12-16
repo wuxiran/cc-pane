@@ -35,7 +35,6 @@
   "cc-panes-core/src/services/terminal_service.rs": 61,
   "cc-panes-core/src/services/terminal_service/agent_chat_launch.rs": 4,
   "cc-panes-core/src/services/terminal_service/hooks_sync.rs": 1,
-  "cc-panes-core/src/services/terminal_service/osc_state_detect.rs": 1,
   "cc-panes-core/src/services/terminal_service/windows_codex.rs": 1,
   "cc-panes-core/src/services/terminal_service/wsl_codex.rs": 51,
   "cc-panes-core/src/services/usage_stats_service.rs": 40,

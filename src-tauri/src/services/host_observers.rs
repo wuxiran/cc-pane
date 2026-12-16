@@ -58,6 +58,37 @@ pub(super) fn observe_hook(app: &AppHandle, value: Value) {
     }
 }
 
+/// PTY 在 daemon、编排在桌面时，CLI 自报的一轮开始 / 结束经 control 到这里。
+/// 与 HTTP hook 重复的由状态机跨通道去重；hook 报过的 Error 不洗掉。
+pub(super) fn observe_turn_signal(
+    app: &AppHandle,
+    session_id: &str,
+    signal: cc_panes_core::events::TurnSignal,
+) {
+    use cc_panes_core::events::TurnSignal;
+    use cc_panes_core::services::session_state_machine::{
+        EventChannel, INTERRUPTED_KEY, PRESERVE_ERROR_KEY,
+    };
+    let Some(orch) = app.try_state::<Arc<OrchestratorService>>() else {
+        return;
+    };
+    let event = match signal {
+        TurnSignal::Started => cc_cli_adapters::CcPaneEvent::PromptBefore,
+        TurnSignal::Ended | TurnSignal::Interrupted => cc_cli_adapters::CcPaneEvent::TurnEnd,
+    };
+    orch.session_state_machine().on_event_with_channel(
+        session_id,
+        &event,
+        None,
+        &serde_json::json!({
+            "source": "osc",
+            PRESERVE_ERROR_KEY: true,
+            INTERRUPTED_KEY: signal == TurnSignal::Interrupted,
+        }),
+        EventChannel::Osc,
+    );
+}
+
 pub(super) fn deliver_notice(app: &AppHandle, value: Value) {
     let Ok(notice) = serde_json::from_value::<HostNotice>(value) else {
         return;

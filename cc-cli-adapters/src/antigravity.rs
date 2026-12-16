@@ -459,6 +459,13 @@ impl CliToolAdapter for AntigravityAdapter {
         profile
     }
 
+    fn terminal_state(&self) -> Option<crate::TerminalStateProtocol> {
+        Some(crate::TerminalStateProtocol {
+            app: "antigravity",
+            accepts_untagged: true,
+        })
+    }
+
     fn project_hooks(&self) -> Vec<crate::ProjectHookDefinition> {
         crate::antigravity_hooks::project_hook_definitions()
     }
