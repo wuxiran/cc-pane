@@ -9,7 +9,7 @@
 //!   `<项目>/.ccpanes/.cache/mcp-injected-<cli>.json`，机器本地、永不进库）。
 //!   用户自己的条目一律不碰；与 desired 同名时跳过并上报（foreign collision）。
 //! - **幂等**：语义（解析后的 JSON 值）没变化就零写入，不刷 mtime、不产生 .bak。
-//! - **原子写 + 备份**：目标文件已存在时先覆盖式备份 `<target>.bak`，再走
+//! - **原子写 + 备份**：目标文件已存在时先备份到 `<target>.bak`（已有 `.bak` 不覆盖），再走
 //!   [`crate::fs_atomic::write_atomic`]（temp + fsync + 重试 rename）。
 //! - **gitignore 守卫**：ccpanes 条目 URL 带 token，注入文件绝不能进库。工具目录
 //!   （`.omp/`、`.jcode/`）落一份守卫 `.gitignore`；用户已写过覆盖规则的不碰。
@@ -181,7 +181,7 @@ pub fn sync_project_mcp_json(
 
     if original_text.is_some() {
         let backup = target.with_extension("json.bak");
-        if let Err(error) = fs::copy(&target, &backup) {
+        if let Err(error) = crate::config_backup::back_up_once(&target, &backup, None) {
             warn!(
                 backup = %backup.display(),
                 %error,

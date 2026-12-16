@@ -2,26 +2,23 @@
 //!
 //! 这里只判断运行时与开关、收集登记信息；信任写到哪、怎么写由适配器的 `prepare_trust` 决定。
 
-use crate::models::{CliTool, CreateSessionRequest};
+use crate::models::CreateSessionRequest;
 use crate::services::{account_dirs, ProviderService, SettingsService, WorkspaceService};
 use cc_cli_adapters::{CliToolRegistry, TrustRequest};
 use std::path::{Path, PathBuf};
 
-/// 对 `cli_tools` 中支持按登记信任的每个 CLI 准备信任；任何失败都不影响启动。
+/// 只为这次实际启动的 CLI 准备信任（它支持按登记信任时）；任何失败都不影响启动。
 pub fn prepare_registered_trust(
     registry: &CliToolRegistry,
     settings: &SettingsService,
     workspaces: &WorkspaceService,
     providers: &ProviderService,
     request: &CreateSessionRequest,
-    cli_tools: &[CliTool],
 ) {
     let Some(home) = dirs::home_dir() else {
         return;
     };
-    prepare_registered_trust_at(
-        &home, registry, settings, workspaces, providers, request, cli_tools,
-    );
+    prepare_registered_trust_at(&home, registry, settings, workspaces, providers, request);
 }
 
 fn prepare_registered_trust_at(
@@ -31,28 +28,22 @@ fn prepare_registered_trust_at(
     workspaces: &WorkspaceService,
     providers: &ProviderService,
     request: &CreateSessionRequest,
-    cli_tools: &[CliTool],
 ) {
     if request.ssh.is_some() || request.wsl.is_some() {
         return;
     }
-    let mut adapters = Vec::new();
-    for cli_tool in cli_tools {
-        let id = cli_tool.as_id();
-        if adapters.iter().any(|(known, _)| *known == id) {
-            continue;
-        }
-        if let Some(adapter) = registry.get(id) {
-            if adapter.trusts_registered_directories() {
-                adapters.push((id, adapter));
-            }
-        }
-    }
-    if adapters.is_empty()
-        || !settings
-            .get_settings()
-            .terminal
-            .auto_trust_registered_projects
+    let cli_tool = request.effective_cli_tool();
+    let id = cli_tool.as_id();
+    let Some(adapter) = registry
+        .get(id)
+        .filter(|adapter| adapter.trusts_registered_directories())
+    else {
+        return;
+    };
+    if !settings
+        .get_settings()
+        .terminal
+        .auto_trust_registered_projects
     {
         return;
     }
@@ -83,17 +74,18 @@ fn prepare_registered_trust_at(
     .map(PathBuf::from)
     .collect();
 
-    let extra_account_dirs = settings.get_settings().account_dirs;
-    for (id, adapter) in adapters {
-        let mut config_dirs = login_dirs(providers, request, id);
-        config_dirs.extend(account_dirs::existing_dirs(&extra_account_dirs, id, home));
-        adapter.prepare_trust(&TrustRequest::RegisteredLocal {
-            home,
-            launch_dirs: &launch_dirs,
-            registered_dirs: &registered_dirs,
-            config_dirs: &config_dirs,
-        });
-    }
+    let mut config_dirs = login_dirs(providers, request, id);
+    config_dirs.extend(account_dirs::existing_dirs(
+        &settings.get_settings().account_dirs,
+        id,
+        home,
+    ));
+    adapter.prepare_trust(&TrustRequest::RegisteredLocal {
+        home,
+        launch_dirs: &launch_dirs,
+        registered_dirs: &registered_dirs,
+        config_dirs: &config_dirs,
+    });
 }
 
 /// 本次供应商下该 CLI 所有登录账号的目录（各自有一份用户配置）。
@@ -118,6 +110,7 @@ fn login_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::CliTool;
     use cc_cli_adapters::{
         CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
     };
@@ -181,7 +174,7 @@ mod tests {
         let providers = ProviderService::new(dir.path().join("providers.json"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut registry = CliToolRegistry::new();
-        for (id, trusts) in [("claude", true), ("pi", false)] {
+        for (id, trusts) in [("claude", true), ("codex", true), ("pi", false)] {
             registry.register(Arc::new(RecordingAdapter {
                 info: CliToolInfo {
                     id: id.into(),
@@ -196,21 +189,22 @@ mod tests {
             "projectPath": project, "cols": 80, "rows": 24, "yoloMode": true,
         }))
         .unwrap();
-        let run = |request: &CreateSessionRequest, tools: &[CliTool]| {
+        let mut run = |cli_tool: CliTool, launch_claude: bool| {
+            request.cli_tool = cli_tool;
+            request.launch_claude = launch_claude;
             prepare_registered_trust_at(
                 dir.path(),
                 &registry,
                 &settings,
                 &workspaces,
                 &providers,
-                request,
-                tools,
+                &request,
             );
             std::mem::take(&mut *seen.lock().unwrap())
         };
 
         assert!(
-            run(&request, &[CliTool::Claude]).is_empty(),
+            run(CliTool::Claude, false).is_empty(),
             "开关默认关闭时不写信任"
         );
 
@@ -222,22 +216,33 @@ mod tests {
         enabled.account_dirs = account_dirs::claude_settings(&[&pattern], None);
         settings.update_settings(enabled).unwrap();
 
-        assert!(
-            run(&request, &[CliTool::Pi, CliTool::None]).is_empty(),
-            "YOLO 不隐含项目信任"
-        );
-        let asked = run(&request, &[CliTool::Claude, CliTool::Claude]);
-        assert_eq!(asked.len(), 1, "同一个 CLI 只准备一次");
+        assert!(run(CliTool::Pi, false).is_empty(), "YOLO 不隐含项目信任");
+        assert!(run(CliTool::None, false).is_empty());
+        let asked = run(CliTool::Claude, false);
+        assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].0, "claude");
         assert_eq!(asked[0].1, vec![PathBuf::from(&project)]);
         assert_eq!(asked[0].2.len(), 1);
         assert_eq!(asked[0].3, vec![account], "额外账号目录由设置解析后传入");
 
+        // 旧字段 `launch_claude` 只在没有 `cli_tool` 时代表 Claude；否则只看实际启动的 CLI。
+        let ids =
+            |asked: Vec<SeenRequest>| asked.into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
+        assert_eq!(ids(run(CliTool::None, true)), ["claude"]);
+        assert_eq!(ids(run(CliTool::Codex, true)), ["codex"]);
+        assert!(run(CliTool::Pi, true).is_empty());
+
+        request.cli_tool = CliTool::Claude;
         request.wsl =
             Some(serde_json::from_value(serde_json::json!({"remotePath": "/p"})).unwrap());
-        assert!(
-            run(&request, &[CliTool::Claude]).is_empty(),
-            "WSL 启动不写宿主信任"
+        prepare_registered_trust_at(
+            dir.path(),
+            &registry,
+            &settings,
+            &workspaces,
+            &providers,
+            &request,
         );
+        assert!(seen.lock().unwrap().is_empty(), "WSL 启动不写宿主信任");
     }
 }

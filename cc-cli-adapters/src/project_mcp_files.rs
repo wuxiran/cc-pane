@@ -172,7 +172,10 @@ fn sync_toml(
     }
     if !unchanged {
         if original.is_some() {
-            let _ = fs::copy(path, path.with_extension("toml.bak"));
+            let backup = path.with_extension("toml.bak");
+            if let Err(error) = crate::config_backup::back_up_once(path, &backup, None) {
+                warn!(file = %path.display(), %error, "project MCP: failed to back up config before rewrite (continuing)");
+            }
         }
         crate::fs_atomic::write_atomic(path, updated)
             .with_context(|| format!("write {}", path.display()))?;

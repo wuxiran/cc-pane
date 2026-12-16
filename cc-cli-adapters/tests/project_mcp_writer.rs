@@ -205,6 +205,46 @@ fn toml_sync_keeps_user_content_and_only_touches_receipted_entries() {
     assert!(text.contains("command = \"user-own\"") && text.contains("# team grok settings"));
 }
 
+/// 项目里已有的 `.bak` 可能是用户自己的，改写配置时不覆盖；没有时照常备份，且不会成为
+/// 未被 git 忽略的新文件。
+#[test]
+fn rewriting_a_project_file_never_overwrites_an_existing_backup() {
+    let json = r#"{"mcpServers":{"mine":{"command":"x"}}}"#;
+    for (dialect, rel, original) in [
+        (&GROK, ".grok/config.toml", "model = \"grok-4\"\n"),
+        (&CURSOR, ".cursor/mcp.json", json),
+    ] {
+        for existing in [None, Some("mine")] {
+            let root = tempfile::tempdir().unwrap();
+            let (project, data) = (root.path().join("p"), root.path().join("d"));
+            let config = project.join(rel);
+            let backup = project.join(format!("{rel}.bak"));
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            git(&project, &["init", "-q"]);
+            fs::write(&config, original).unwrap();
+            if let Some(content) = existing {
+                fs::write(&backup, content).unwrap();
+            }
+
+            project_mcp::sync_for_launch(&ctx(&project, &data), dialect, &CcpanesEntry::Http);
+
+            assert!(fs::read_to_string(&config).unwrap().contains("ccpanes"));
+            assert_eq!(
+                fs::read_to_string(&backup).unwrap(),
+                existing.unwrap_or(original),
+                "{rel}"
+            );
+            let status = Command::new("git")
+                .args(["status", "--porcelain", "-uall"])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            let status = String::from_utf8_lossy(&status.stdout).into_owned();
+            assert!(!status.contains(".bak"), "{status}");
+        }
+    }
+}
+
 #[test]
 fn git_tracked_targets_are_left_alone_and_written_ones_are_excluded() {
     let root = tempfile::tempdir().unwrap();
