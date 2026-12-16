@@ -11751,30 +11751,36 @@ mod tests {
     /// 引号里的 `~` 不会展开：`~/x` 要改写成 `$HOME`，否则远端报目录不存在。
     #[test]
     fn ssh_remote_command_enters_home_relative_directories() {
-        let command = |remote_path: &str| {
+        let command = |cli_tool: CliTool, remote_path: &str| {
             let ssh = SshConnectionInfo {
-                host: "example.com".to_string(),
-                port: 22,
-                user: Some("dev".to_string()),
                 remote_path: remote_path.to_string(),
-                identity_file: None,
-                machine_id: None,
-                auth_method: None,
+                ..ssh_home_target()
             };
-            TerminalService::build_ssh_remote_command(
+            let none = HashMap::new();
+            ssh_remote_command(
                 &ssh,
-                CliTool::Claude,
-                &HashMap::new(),
+                cli_tool,
+                &none,
                 None,
                 false,
-                &HashMap::new(),
+                &none,
                 true,
+                &HashMap::new(),
             )
             .0
         };
-        assert_eq!(command("~/my app"), "cd \"$HOME\"/'my app' && exec claude");
-        assert_eq!(command("/srv/app"), "cd '/srv/app' && exec claude");
-        assert_eq!(command("~"), "exec claude");
+        for (path, expected) in [
+            ("~/my app", "cd \"$HOME\"/'my app' && exec claude"),
+            ("/srv/app", "cd '/srv/app' && exec claude"),
+            ("~", "exec claude"),
+        ] {
+            assert_eq!(command(CliTool::Claude, path), expected);
+        }
+        // `~` 只能出现在 cd 里并被展开；作为参数传给 CLI 时是字面值，指不到目录。
+        for cli_tool in CliTool::ALL {
+            let line = command(*cli_tool, "~/my app");
+            assert!(!line.contains('~'), "{cli_tool:?}: {line}");
+        }
     }
 
     /// SSH 远端只导出五个非路径并行度键，`${K:-v}` 形式让远端 profile 已设的值优先；
