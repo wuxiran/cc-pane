@@ -1,12 +1,10 @@
 // 工作台画布同一时刻只挂一份。
 //
-// 首页（主区 keep-alive 层）和右侧面板都能显示工作台，但 WorkbenchView 不是多实例安全的：
-// - 画布本（卡片位置 / 区域框 / 相机）在 useCanvasModel 里各持一份内存副本，挂载时读 localStorage、
-//   防抖写回，两份同时编辑会互相覆盖（后写的赢）；
+// 首页（主区 keep-alive 层）和右侧面板都能显示工作台。画布本与撤销历史已经是模块级的一份
+// （canvas/canvasStore.ts），两边看的是同一份数据；但两块画布同时挂着仍然没有意义且会打架：
 // - focusRequest（侧栏「去工作台」等入口）会让两块画布同时飞；
-// - 撤销历史按实例，两边各撤各的会把画布撤乱。
+// - 两个 xyflow 实例同时把拖动中的连续更新写进同一份画布本，互相抢位置。
 // 所以右侧面板正在显示工作台时，首页那一层只放占位（见 HomeRoot）；面板收起或切走，首页再挂回画布。
-// 两次挂载之间的画布本由 useCanvasModel 卸载时落盘 + 未落盘副本交接保证不丢改动。
 import { useModulePrefsStore, type ModulePreferences } from "@/stores/useModulePrefsStore";
 import { useRightDockStore, type RightDockView } from "@/stores/useRightDockStore";
 

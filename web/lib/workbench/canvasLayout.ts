@@ -272,20 +272,23 @@ export function placeMissing(
   if (missing.length === 0) return { ...positions };
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const out: Record<string, XY> = { ...positions };
-  let rightmost = -Infinity;
-  for (const thread of threads) {
-    const at = positions[thread.id];
-    if (at) rightmost = Math.max(rightmost, at.x + footprint(thread).width);
-  }
-  let nextZoneX = Number.isFinite(rightmost) ? rightmost + ZONE_PAD * 2 + ZONE_GAP : ZONE_PAD;
+  // 全新区域放到「当前所有卡」的最右边。每放一批都重新算——同一批里先放的卡（包括放在已有区域右侧的）
+  // 也算占地，后面的新区域不会压上去。
+  const nextZoneX = (): number => {
+    let rightmost = -Infinity;
+    for (const thread of threads) {
+      const at = out[thread.id];
+      if (at) rightmost = Math.max(rightmost, at.x + footprint(thread).width);
+    }
+    return Number.isFinite(rightmost) ? rightmost + ZONE_PAD * 2 + ZONE_GAP : ZONE_PAD;
+  };
   for (const zone of groupZones(threads)) {
     const members = zone.taskIds.map((id) => byId.get(id)!).filter(Boolean);
     const zoneMissing = members.filter((thread) => !positions[thread.id]);
     if (zoneMissing.length === 0) continue;
     const placed = members.filter((thread) => positions[thread.id]);
     if (placed.length === 0) {
-      const width = layoutZone(zoneMissing, { x: nextZoneX, y: ZONE_HEADER + ZONE_PAD }, out);
-      nextZoneX += width + ZONE_PAD * 2 + ZONE_GAP;
+      layoutZone(zoneMissing, { x: nextZoneX(), y: ZONE_HEADER + ZONE_PAD }, out);
       continue;
     }
     placeIntoZone(members, placed, zoneMissing, threads, out);
@@ -402,97 +405,5 @@ export function childSlot(
   return { x: right, y };
 }
 
-// ============ 画布视图持久化 ============
-
-export interface Viewport {
-  x: number;
-  y: number;
-  zoom: number;
-}
-
-export interface PanelRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface CanvasPersisted {
-  version: 1;
-  positions: Record<string, XY>;
-  viewport: Viewport | null;
-  panel: PanelRect | null;
-}
-
-export const CANVAS_STORAGE_KEY = "cc-panes:workbench-canvas";
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isXY(value: unknown): value is XY {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    isFiniteNumber((value as XY).x) &&
-    isFiniteNumber((value as XY).y)
-  );
-}
-
-export function emptyCanvas(): CanvasPersisted {
-  return { version: 1, positions: {}, viewport: null, panel: null };
-}
-
-/** 解析本地存档；任何字段坏了都按缺省处理，不抛。 */
-export function parseCanvas(raw: string | null): CanvasPersisted {
-  if (!raw) return emptyCanvas();
-  try {
-    const value = JSON.parse(raw) as Partial<CanvasPersisted>;
-    const positions: Record<string, XY> = {};
-    for (const [id, at] of Object.entries(value.positions ?? {})) {
-      if (isXY(at)) positions[id] = { x: at.x, y: at.y };
-    }
-    const viewport =
-      value.viewport && isXY(value.viewport) && isFiniteNumber(value.viewport.zoom) && value.viewport.zoom > 0
-        ? { x: value.viewport.x, y: value.viewport.y, zoom: value.viewport.zoom }
-        : null;
-    const panel =
-      value.panel &&
-      isXY(value.panel) &&
-      isFiniteNumber(value.panel.width) &&
-      isFiniteNumber(value.panel.height)
-        ? { ...value.panel }
-        : null;
-    return { version: 1, positions, viewport, panel };
-  } catch {
-    return emptyCanvas();
-  }
-}
-
-export function loadCanvas(storage: Pick<Storage, "getItem"> = localStorage): CanvasPersisted {
-  try {
-    return parseCanvas(storage.getItem(CANVAS_STORAGE_KEY));
-  } catch {
-    return emptyCanvas();
-  }
-}
-
-export function saveCanvas(state: CanvasPersisted, storage: Pick<Storage, "setItem"> = localStorage): void {
-  try {
-    storage.setItem(CANVAS_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // 存储满 / 隐私模式：视图不持久化不影响功能
-  }
-}
-
-/** 丢掉已经不存在的任务的位置，防止存档无限增长。 */
-export function prunePositions(
-  positions: Readonly<Record<string, XY>>,
-  liveIds: ReadonlySet<string>,
-): Record<string, XY> {
-  const out: Record<string, XY> = {};
-  for (const [id, at] of Object.entries(positions)) {
-    if (liveIds.has(id)) out[id] = at;
-  }
-  return out;
-}
+// 画布视图持久化（旧版单画布存档）拆在 canvasPersist.ts，这里原样转出，调用方不用改 import。
+export * from "./canvasPersist";

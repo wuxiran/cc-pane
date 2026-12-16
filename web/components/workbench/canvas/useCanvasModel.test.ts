@@ -132,7 +132,7 @@ describe("useCanvasModel", () => {
     expect(saved.sheets[0].positions.b).toBeDefined();
   });
 
-  it("换挂载点（首页 ↔ 右侧面板）不丢还在防抖的改动：新实例接过未落盘的画布本，旧实例卸载时落盘", () => {
+  it("换挂载点（首页 ↔ 右侧面板）不丢还在防抖的改动：画布本只有一份，卸载后照常落盘", () => {
     const threads = [makeThread({ id: "a" })];
     const home = renderHook(() => useCanvasModel(threads, true));
     act(() => home.result.current.commitPositions(home.result.current.positions, { a: { x: 777, y: 333 } }, "移动"));
@@ -142,8 +142,102 @@ describe("useCanvasModel", () => {
     expect(dock.result.current.positions.a).toEqual({ x: 777, y: 333 });
 
     home.unmount();
+    dock.unmount();
+    act(() => vi.advanceTimersByTime(400));
     const saved = JSON.parse(localStorage.getItem(CANVAS_BOOK_STORAGE_KEY)!);
     expect(saved.sheets[0].positions.a).toEqual({ x: 777, y: 333 });
+  });
+
+  it("撤销只回滚这一步动过的部分：换挂载点后加进来的卡不会被撤掉", async () => {
+    const threads = [makeThread({ id: "a" }), makeThread({ id: "b" }), makeThread({ id: "c" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    let sheetId = "";
+    act(() => {
+      sheetId = home.result.current.createSheet("自定义", ["a"]);
+    });
+    act(() => home.result.current.switchSheet(sheetId));
+    const before = home.result.current.positions;
+    act(() => home.result.current.commitPositions(before, { ...before, a: { x: 900, y: 900 } }, "移动"));
+    home.unmount();
+
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    // 在「全部任务」里把 b 加到这张画布（不进这张画布的历史）
+    act(() => dock.result.current.addToSheet(sheetId, ["b"]));
+    expect(dock.result.current.sheet.taskIds).toEqual(["a", "b"]);
+    const bAt = dock.result.current.positions.b;
+    expect(bAt).toBeDefined();
+
+    await act(() => dock.result.current.history.undo());
+    expect(dock.result.current.positions.a).toEqual(before.a);
+    expect(dock.result.current.sheet.taskIds).toEqual(["a", "b"]);
+    expect(dock.result.current.positions.b).toEqual(bAt);
+    await act(() => dock.result.current.history.redo());
+    expect(dock.result.current.positions.a).toEqual({ x: 900, y: 900 });
+    expect(dock.result.current.sheet.taskIds).toEqual(["a", "b"]);
+    dock.unmount();
+  });
+
+  it("异步撤销跨挂载点也互斥：首页开始的撤销没完成，面板里的重做被忽略", async () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    let release!: () => void;
+    const log: string[] = [];
+    act(() => home.result.current.history.push({
+      label: "改名",
+      undo: () => new Promise<void>((resolve) => { release = () => { log.push("undo"); resolve(); }; }),
+      redo: () => void log.push("redo"),
+    }));
+    let undoing!: Promise<void>;
+    act(() => {
+      undoing = home.result.current.history.undo();
+    });
+    home.unmount();
+
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    await act(() => dock.result.current.history.redo());
+    expect(log).toEqual([]);
+    release();
+    await act(() => undoing);
+    expect(log).toEqual(["undo"]);
+    expect(dock.result.current.history.canRedo).toBe(true);
+    dock.unmount();
+  });
+
+  it("没有画布挂着时完成的撤销照样改到画布本上（不会只记账不生效）", async () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    const before = home.result.current.positions;
+    act(() => home.result.current.commitPositions(before, { a: { x: 600, y: 600 } }, "移动"));
+    let release!: () => void;
+    act(() => home.result.current.history.push({
+      label: "改名",
+      undo: () => new Promise<void>((resolve) => { release = resolve; }),
+      redo: () => undefined,
+    }));
+    let undoing!: Promise<void>;
+    act(() => {
+      undoing = home.result.current.history.undoTo(home.result.current.history.entries[0].id);
+    });
+    home.unmount(); // 面板关了、首页在概览：没有画布挂着
+    release();
+    await act(() => undoing);
+
+    const back = renderHook(() => useCanvasModel(threads, true));
+    expect(back.result.current.positions.a).toEqual(before.a);
+    expect(back.result.current.history.entries.map((entry) => entry.undone)).toEqual([true, true]);
+    back.unmount();
+  });
+
+  it("换挂载点后才到的异步历史条目，新挂载点立刻看得到", async () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    act(() => home.result.current.commitPositions(home.result.current.positions, { a: { x: 1, y: 1 } }, "移动"));
+    const latePush = home.result.current.history.push;
+    home.unmount();
+
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    act(() => latePush({ label: "改名", undo: () => undefined, redo: () => undefined }));
+    expect(dock.result.current.history.entries.map((entry) => entry.label)).toEqual(["移动", "改名"]);
     dock.unmount();
   });
 

@@ -157,6 +157,28 @@ describe("workbench canvas layout", () => {
     expect(positions.B1).toEqual(tidyLayout([a1, b1], { aspect: 0.5 }).B1);
   });
 
+  it("同一批里既有放到已有区域右侧的卡、又有全新区域：新区域让开刚放的卡（A/B 竖排后一起加 A2 与 C）", () => {
+    const a1 = makeThread({ id: "A1", project: { workspace: "ws-a", path: "/repo/a" } });
+    const a2 = makeThread({ id: "A2", project: { workspace: "ws-a", path: "/repo/a" } });
+    const b1 = makeThread({ id: "B1", project: { workspace: "ws-b", path: "/repo/b" } });
+    const c1 = makeThread({ id: "C1", project: { workspace: "ws-c", path: "/repo/c" } });
+    const tidied = tidyLayout([a1, b1], { aspect: 0.5 });
+    expect(tidied.B1.y).toBeGreaterThan(tidied.A1.y);
+    const positions = placeMissing([a1, a2, b1, c1], tidied);
+    expect(positions.A2.x).toBeGreaterThan(positions.A1.x); // 下方被 B 挡住，放在右侧
+    const all = [a1, a2, b1, c1];
+    const boxes = all.map((thread) => ({ ...positions[thread.id], w: footprint(thread).width, h: footprint(thread).height }));
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) expect(overlaps(boxes[i], boxes[j])).toBe(false);
+    }
+    const rects = [zoneRect([a1, a2], positions)!, zoneRect([b1], positions)!, zoneRect([c1], positions)!];
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        expect(overlaps({ ...rects[i], w: rects[i].width, h: rects[i].height }, { ...rects[j], w: rects[j].width, h: rects[j].height })).toBe(false);
+      }
+    }
+  });
+
   it("下方和右侧都被挡住时放到最下方，卡片不重叠", () => {
     const a1 = makeThread({ id: "A1", project: { workspace: "ws-a", path: "/repo/a" } });
     const a2 = makeThread({ id: "A2", project: { workspace: "ws-a", path: "/repo/a" } });
