@@ -206,7 +206,6 @@ impl LaunchSessionBackend for DaemonSessionBackend {
             &self.workspaces,
             &self.providers,
             &request,
-            &[request.effective_cli_tool()],
         );
         // Provider, SSH and privacy settings are resolved inside this same TerminalService.
         let workflows = self.workflows.clone();
