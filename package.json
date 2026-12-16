@@ -30,6 +30,7 @@
     "build:plugins": "tsc -p plugins/tsconfig.json && node scripts/build-plugins.mjs",
     "check:theme-contrast": "node scripts/check-theme-contrast.mjs",
     "check:bundle": "node scripts/check-bundle-size.mjs",
+    "check:cli-leaks": "node scripts/check-cli-leaks.mjs",
     "perf:summarize": "node scripts/summarize-performance.mjs",
     "perf:compare": "node scripts/compare-performance.mjs",
     "perf:test": "node --test scripts/compare-performance.test.mjs scripts/summarize-performance.test.mjs",

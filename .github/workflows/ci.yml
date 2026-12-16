@@ -35,6 +35,9 @@ jobs:
       - name: Release metadata gates
         run: node --test .github/scripts/release-assets.test.mjs
 
+      - name: CLI knowledge stays in adapters (docs/124)
+        run: node --test scripts/check-cli-leaks.test.mjs && node scripts/check-cli-leaks.mjs
+
       - name: Build frontend
         run: npm run build
 
