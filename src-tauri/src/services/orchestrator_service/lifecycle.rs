@@ -279,16 +279,8 @@ pub(super) fn generate_token() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_generate_token_length() {
-        let token = generate_token();
-        assert_eq!(token.len(), 32);
-        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-}
+#[path = "lifecycle_tests.rs"]
+mod tests;
 
 /// [`OrchestratorService::start`] 与 [`OrchestratorService::ui_provider_state`] 共用的输入：
 /// 组合根（`lib.rs` 的 `orchestrator_state_inputs`）从 Tauri 托管状态里取出来的服务。

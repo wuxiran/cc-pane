@@ -8,6 +8,8 @@
 mod antigravity;
 mod claude;
 mod codex;
+#[cfg(test)]
+mod coverage_tests;
 mod cursor;
 mod files;
 mod freehand;

@@ -151,38 +151,9 @@ pub(super) fn oid(value: &str) -> AppResult<()> {
 }
 
 #[cfg(test)]
-mod spawn_failure_tests {
-    use super::*;
-
-    #[test]
-    fn thread_creation_failure_is_a_command_error_not_a_panic() {
-        crate::pty::thread::fail_next_spawn();
-        let receiver = background("fixture", || Ok(7));
-        let error = receive(receiver, Instant::now(), Duration::from_secs(1))
-            .expect_err("spawn failure must surface as an error");
-        assert!(error
-            .to_string()
-            .contains("injected thread creation failure"));
-        // The next spawn is unaffected.
-        let receiver = background("fixture", || Ok(7));
-        assert_eq!(
-            receive(receiver, Instant::now(), Duration::from_secs(1)).unwrap(),
-            7
-        );
-    }
-}
+#[path = "git_spawn_failure_tests.rs"]
+mod spawn_failure_tests;
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::process::CommandExt;
-
-    #[test]
-    fn timeout_also_covers_descendants_holding_output_pipes() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 5 & exit 0"]).process_group(0);
-        let started = Instant::now();
-        assert!(run_with_timeout(command, vec![], Duration::from_millis(100)).is_err());
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-}
+#[path = "git_tests.rs"]
+mod tests;
