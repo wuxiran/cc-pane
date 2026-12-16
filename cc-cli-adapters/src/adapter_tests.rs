@@ -1,4 +1,5 @@
 use super::*;
+use crate::{ClaudeAdapter, CodexAdapter, GrokAdapter, OpenCodeAdapter};
 
 fn valid_claude_permission_request() -> serde_json::Value {
     serde_json::json!({
