@@ -194,7 +194,7 @@ pub const INBOUND_CONTROL_MESSAGES: &[InboundControlMessage] = &[
         name: "hiddenSessions",
         channel: "control-ws",
         daemon_handler:
-            "server.rs ControlInboundMessage::HiddenSessions → clear/set_hidden_sessions",
+            "server/control_ws.rs ControlInboundMessage::HiddenSessions → clear/set_hidden_sessions",
         app_sender: "terminal_daemon_control_link（连接建立补发 + watch 变更推送）",
         rationale: "后台会话断流门（docs/78）。best-effort：旧 daemon 静默忽略、断线期间\
                     无投递——app 侧不得据此放松前端 512KB 积压兜底。",
@@ -203,7 +203,7 @@ pub const INBOUND_CONTROL_MESSAGES: &[InboundControlMessage] = &[
         name: "identityAck",
         channel: "control-ws",
         daemon_handler:
-            "server.rs ControlInboundMessage::IdentityAck → ws_emitter.ack_identity_events",
+            "server/control_ws.rs ControlInboundMessage::IdentityAck → ws_emitter.ack_identity_events",
         app_sender: "terminal_daemon_control_link（replay/live 绑定完成后经 ack 队列逐批发送）",
         rationale: "身份事件留存的 outbox ack（docs/86 3.1）：消费方确认后移除，消解 app \
                     每次重启全量重放历史事件的写风暴。只删 resumeId 一致的条目（换 id 的\
@@ -214,7 +214,7 @@ pub const INBOUND_CONTROL_MESSAGES: &[InboundControlMessage] = &[
         name: "outputAck",
         channel: "control-ws",
         daemon_handler:
-            "server.rs ControlInboundMessage::OutputAck → terminal_backend.ack_terminal_output",
+            "server/control_ws.rs ControlInboundMessage::OutputAck → terminal_backend.ack_terminal_output",
         app_sender: "terminal_daemon_control_link（watch 待发队列，链路空闲时排空推送）",
         rationale: "输出投递回执（docs/71 §9.2 B-5）：把「前端已消化到哪个累计 endSeq」报回\
                     产出侧，让上游第一次看得见下游的消费速度，作为生产者暂停的水位输入。\
@@ -228,7 +228,7 @@ pub const INBOUND_CONTROL_MESSAGES: &[InboundControlMessage] = &[
         name: "sharedMcpUrls",
         channel: "control-ws",
         daemon_handler:
-            "server.rs ControlInboundMessage::SharedMcpUrls → terminal_service.set_shared_mcp_url_override",
+            "server/control_ws.rs ControlInboundMessage::SharedMcpUrls → terminal_service.set_shared_mcp_url_override",
         app_sender: "terminal_daemon_control_link（连接建立补发 + 状态变化推送）",
         rationale: "共享 MCP running URL 表的跨界推送。server 子进程所有权在 app（start_all 只在\
                     lib.rs 调用），而会话由 daemon 创建、mcp-<sessionId>.json 由 daemon 地址空间的\
@@ -241,7 +241,7 @@ pub const INBOUND_CONTROL_MESSAGES: &[InboundControlMessage] = &[
     InboundControlMessage {
         name: "checkpointUpload",
         channel: "rest",
-        daemon_handler: "server.rs upload_session_checkpoint（POST /api/sessions/{id}/checkpoint）",
+        daemon_handler: "server/replay_routes.rs upload_session_checkpoint（POST /api/sessions/{id}/checkpoint）",
         app_sender:
             "terminal_commands::upload_terminal_checkpoint → daemon_client.upload_checkpoint",
         rationale: "照片是大 payload（数百 KB–4MB）的离散提交，需要应答（409 拒收可感知、\

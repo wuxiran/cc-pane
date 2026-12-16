@@ -1,6 +1,8 @@
 use super::*;
 use crate::repository::{Database, HistoryRepository};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use std::fs;
+use std::path::Path;
 
 fn service(home: &Path) -> UsageStatsService {
     let db = Arc::new(Database::new_in_memory().unwrap());

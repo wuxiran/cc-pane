@@ -41,7 +41,7 @@ model: opus
 1. **Model**: `src-tauri/src/models/` (Rust) + `src/types/` (TS)
 2. **Repository**: `src-tauri/src/repository/` (数据访问层)
 3. **Service (Rust)**: `src-tauri/src/services/` (业务逻辑)
-4. **Command**: `src-tauri/src/commands/` + 注册到 `lib.rs` 的 `invoke_handler`
+4. **Command**: `src-tauri/src/commands/` + 注册到 `src-tauri/src/invoke_handler.rs`
 5. **Service (TS)**: `src/services/` (封装 invoke 调用)
 6. **Store**: `src/stores/` (Zustand + Immer 状态管理)
 7. **Component**: `src/components/` (React UI)

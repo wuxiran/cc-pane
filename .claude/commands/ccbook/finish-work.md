@@ -53,7 +53,7 @@ cargo test --workspace
 - [ ] Rust Command 参数和返回值正确？
 - [ ] TS invoke 调用参数匹配？
 - [ ] 类型定义（Rust struct ↔ TS interface）同步？
-- [ ] `lib.rs` 的 `invoke_handler` 已注册新命令？
+- [ ] `src-tauri/src/invoke_handler.rs` 已注册新命令？
 
 ### 4. 数据库变更
 

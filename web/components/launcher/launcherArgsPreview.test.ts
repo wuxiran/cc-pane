@@ -1,4 +1,4 @@
-// 与后端语义对拍：claude 的 MAX_THINKING_TOKENS 数值对齐 cc-cli-adapters/src/lib.rs
+// 与后端语义对拍：claude 的 MAX_THINKING_TOKENS 数值对齐 cc-cli-adapters/src/launch_options.rs
 // claude_max_thinking_tokens；codex 的 max→xhigh 映射对齐 codex_reasoning_effort。
 import { describe, expect, it } from "vitest";
 import { buildArgsPreview } from "./launcherArgsPreview";

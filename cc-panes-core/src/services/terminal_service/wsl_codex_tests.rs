@@ -1,30 +1,46 @@
+use super::cleanup_session_mcp_configs;
 #[cfg(windows)]
-use super::push_wsl_perf_env_exports;
+use super::env::{
+    forward_wsl_env_vars, push_wsl_perf_env_exports, push_wsl_provider_env_unsets,
+    push_wsl_provider_env_unsets_except, remove_wsl_env_forwarding,
+};
 #[cfg(windows)]
-use super::wsl_host_probe_bash_arg;
-use super::WslHostProbeCache;
+use super::host_probe::wsl_host_probe_bash_arg;
+use super::host_probe::{wsl_host_probe_script, WslHostProbeCache};
+use super::launch_script::render_wsl_launch_script;
+use super::launch_target::wsl_launch_args_input;
 #[cfg(windows)]
-use super::{
+use super::launch_target::{resolve_wsl_launch_cwd, ResolvedWslLaunch};
+#[cfg(windows)]
+use super::mcp_config::wsl_claude_mcp_config_paths;
+use super::mcp_config::{
+    push_codex_ccpanes_mcp_overrides, push_wsl_codex_mcp_isolation_prelude,
+    wsl_grok_mcp_register_command,
+};
+use super::native_cli::{
+    detect_native_cli_missing, native_cli_install_hint, push_wsl_native_cli_resolution_prelude,
+    WSL_NATIVE_CLI_MISSING_MARKER,
+};
+#[cfg(windows)]
+use super::pi_state::{
     build_wsl_managed_pi_cleanup_prelude, build_wsl_managed_pi_cleanup_script,
-    build_wsl_pi_skill_sync_prelude, collect_wsl_codex_source_dirs, collect_wsl_pi_source_dirs,
-    configure_managed_pi_wsl_state, forward_wsl_env_vars, push_wsl_provider_env_unsets,
-    push_wsl_provider_env_unsets_except, remove_wsl_env_forwarding, ResolvedWslLaunch,
-    WslManagedPiStateCleanup, VERSION_FILE_NAME,
+    configure_managed_pi_wsl_state, WslManagedPiStateCleanup,
 };
-use super::{
-    detect_native_cli_missing, native_cli_install_hint, push_codex_ccpanes_mcp_overrides,
-    push_wsl_codex_mcp_isolation_prelude, push_wsl_native_cli_resolution_prelude,
-    render_wsl_launch_script, wsl_grok_mcp_register_command, wsl_host_probe_script,
-    wsl_launch_args_input, WSL_NATIVE_CLI_MISSING_MARKER,
-};
-use super::{
+use super::scope::{
     parse_systemd_scope_probe, plan_wsl_scope, WslScopeProbeCache, WslSystemdScope,
     WSL_SCOPE_PROBE_NEGATIVE_TTL, WSL_SCOPE_PROBE_POSITIVE_TTL, WSL_SYSTEMD_PROBE_SCRIPT,
 };
+use super::skill_sync::build_wsl_codex_skill_link_prelude;
 #[cfg(windows)]
-use super::{windows_path_to_wsl, wsl_claude_mcp_config_paths};
+use super::skill_sync::{
+    build_wsl_pi_skill_sync_prelude, collect_wsl_codex_source_dirs, collect_wsl_pi_source_dirs,
+};
+#[cfg(windows)]
+use super::windows_path_to_wsl;
 #[cfg(windows)]
 use crate::models::CliTool;
+#[cfg(windows)]
+use crate::services::default_skill_service::VERSION_FILE_NAME;
 use cc_cli_adapters::CliProvider;
 use std::collections::HashMap;
 use std::fs;
@@ -268,7 +284,7 @@ fn wsl_claude_mcp_config_paths_sanitizes_session_id() {
 
 #[test]
 fn codex_workspace_slug_is_safe_for_link_names() {
-    use super::codex_workspace_slug;
+    use super::workspace_injection::codex_workspace_slug;
     assert_eq!(codex_workspace_slug("ERP Workspace"), "erp-workspace");
     let chinese = codex_workspace_slug("化工平台");
     assert!(chinese.starts_with("u") && chinese.len() == 9, "{chinese}");
@@ -349,7 +365,7 @@ fn wsl_workspace_injection_keeps_http_only_and_translates_skill_dirs() {
 #[test]
 #[cfg(windows)]
 fn codex_workspace_skill_link_prelude_only_touches_symlinks() {
-    use super::build_wsl_codex_workspace_skill_link_prelude;
+    use super::skill_sync::build_wsl_codex_workspace_skill_link_prelude;
     let lines = build_wsl_codex_workspace_skill_link_prelude(
         "ccpanes-ws-erp-",
         &[(
@@ -417,15 +433,15 @@ fn native_cli_resolution_prelude_escapes_command_name() {
 #[cfg(windows)]
 fn launch_cwd_override_translates_paths_without_rewriting_identity() {
     assert_eq!(
-        super::resolve_wsl_launch_cwd(r"D:\repo with space", "Ubuntu").unwrap(),
+        resolve_wsl_launch_cwd(r"D:\repo with space", "Ubuntu").unwrap(),
         "/mnt/d/repo with space"
     );
     assert_eq!(
-        super::resolve_wsl_launch_cwd(r"\\wsl.localhost\Ubuntu\home\u\repo", "Ubuntu").unwrap(),
+        resolve_wsl_launch_cwd(r"\\wsl.localhost\Ubuntu\home\u\repo", "Ubuntu").unwrap(),
         "/home/u/repo"
     );
     assert_eq!(
-        super::resolve_wsl_launch_cwd("/tmp/has'quote$(literal)", "Ubuntu").unwrap(),
+        resolve_wsl_launch_cwd("/tmp/has'quote$(literal)", "Ubuntu").unwrap(),
         "/tmp/has'quote$(literal)"
     );
     for bad in [
@@ -437,10 +453,7 @@ fn launch_cwd_override_translates_paths_without_rewriting_identity() {
         "\n/tmp",
         r"\\wsl$\Debian\tmp",
     ] {
-        assert!(
-            super::resolve_wsl_launch_cwd(bad, "Ubuntu").is_err(),
-            "{bad}"
-        );
+        assert!(resolve_wsl_launch_cwd(bad, "Ubuntu").is_err(), "{bad}");
     }
     let mut wsl = ResolvedWslLaunch {
         wsl_path: PathBuf::from("wsl.exe"),
@@ -498,7 +511,7 @@ fn cleanup_session_mcp_configs_retires_claude_and_removes_own_launch_artifacts()
     fs::create_dir_all(&opencode_session).unwrap();
     fs::write(opencode_session.join("opencode.json"), "secret").unwrap();
 
-    super::cleanup_session_mcp_configs(&dir, sid);
+    cleanup_session_mcp_configs(&dir, sid);
 
     assert!(dir.join(format!("mcp-{}.json", sid)).exists());
     assert!(dir.join(format!("mcp-{}.json.retired", sid)).exists());
@@ -573,8 +586,8 @@ fn pi_managed_env_uses_wslenv_and_preserves_the_selected_key() {
 fn cleanup_session_mcp_configs_ignores_empty_or_hostile_session_id() {
     let dir = unique_temp_dir("mcp-cleanup-hostile");
     // 全部字符被 sanitize 过滤 → 空文件名，直接返回不动任何文件
-    super::cleanup_session_mcp_configs(&dir, "../..");
-    super::cleanup_session_mcp_configs(&dir, "");
+    cleanup_session_mcp_configs(&dir, "../..");
+    cleanup_session_mcp_configs(&dir, "");
     remove_dir(&dir);
 }
 
@@ -923,7 +936,7 @@ fn collect_wsl_pi_source_dirs_filters_to_bundled_dirs() {
 /// docs/110 批 4：Codex 内置 skill 在 WSL 里改为符号链接，不再拷贝。
 #[test]
 fn build_wsl_codex_skill_link_prelude_links_instead_of_copying() {
-    let commands = super::build_wsl_codex_skill_link_prelude(
+    let commands = build_wsl_codex_skill_link_prelude(
         "/mnt/c/Users/test/.cc-panes/skills/builtin/managed",
         &[String::from("ccpanes-launch-task")],
     );
@@ -947,7 +960,7 @@ fn build_wsl_codex_skill_link_prelude_links_instead_of_copying() {
 /// ccpanes- 前缀的条目。
 #[test]
 fn build_wsl_codex_skill_link_prelude_removes_only_previously_managed_dirs() {
-    let commands = super::build_wsl_codex_skill_link_prelude(
+    let commands = build_wsl_codex_skill_link_prelude(
         "/mnt/c/src",
         &[
             String::from("ccpanes-heavy-run"),
@@ -985,7 +998,7 @@ fn build_wsl_codex_skill_link_prelude_runs_in_a_real_shell() {
     }
     fs::write(dst.join(".ccpanes-managed-skills"), "ccpanes-a ccpanes-old").unwrap();
     fs::write(dst.join(VERSION_FILE_NAME_FOR_TEST), "1").unwrap();
-    let commands = super::build_wsl_codex_skill_link_prelude(
+    let commands = build_wsl_codex_skill_link_prelude(
         &src.to_string_lossy(),
         &[String::from("ccpanes-a"), String::from("ccpanes-b")],
     );

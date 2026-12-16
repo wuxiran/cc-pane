@@ -1,3 +1,4 @@
+use super::terminal::DEFAULT_TERMINAL_FONT_SIZE;
 use super::*;
 
 /// 隐私开关全部默认关闭，Dev 构建也一样；老配置没有这一节时读进来也是关的。

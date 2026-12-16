@@ -1,11 +1,12 @@
-use super::{
-    collect_scan_roots, count_input_chars, ready_claude_snapshot, ready_codex_snapshot,
-    ready_snapshot, valid_context_session_id, wsl_home_from_cwd, ContextObservation,
-    ContextRequest, RootContext, ScanOrigin, UsageStatsService, DEFAULT_CLAUDE_CONTEXT_TOKENS,
-};
+use super::context::{valid_context_session_id, ContextRequest};
+use super::context_window::{ready_claude_snapshot, ready_codex_snapshot, ready_snapshot};
+use super::scan_roots::{collect_scan_roots, ScanOrigin};
+use super::session_files::wsl_home_from_cwd;
+use super::{count_input_chars, UsageStatsService, DEFAULT_CLAUDE_CONTEXT_TOKENS};
 use crate::models::provider::{Provider, ProviderConfig, ProviderModel, ProviderType};
 use crate::models::{ContextUsageStatus, UsageEntry, WslDistro, WslDistroState};
 use crate::repository::{Database, HistoryRepository, LaunchRecord, UsageStatsRepository};
+use crate::services::cli_sessions::{ContextObservation, RootContext};
 use crate::services::{LaunchHistoryService, ProviderService};
 use std::collections::HashMap;
 use std::fs;
@@ -16,9 +17,11 @@ mod identity_regression {
 }
 
 mod session_cost_service {
-    use super::super::{cost_reader, CostLedger, SessionCostEntry, UsageStatsService};
+    use super::super::session_cost::cost_reader;
+    use super::super::{SessionCostEntry, UsageStatsService};
     use crate::models::ContextUsageStatus;
     use crate::repository::{Database, HistoryRepository, UsageStatsRepository};
+    use crate::services::session_cost::CostLedger;
     use crate::services::LaunchHistoryService;
     use serde_json::json;
     use std::fs;
@@ -337,7 +340,7 @@ fn percentage_overflow_returns_null_without_losing_raw_usage() {
 
 fn context_request(cli: &str, model_id: Option<&str>) -> ContextRequest {
     ContextRequest {
-        context: super::store(cli)
+        context: crate::services::cli_sessions::store(cli)
             .and_then(|store| store.context_reader())
             .unwrap(),
         record: LaunchRecord {

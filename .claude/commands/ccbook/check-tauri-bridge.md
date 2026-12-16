@@ -32,7 +32,7 @@ git diff --name-only | grep -E "(commands/|services/|models/|types/)"
 | 参数名匹配 | Rust `snake_case` ↔ TS `camelCase`（Tauri 自动转换） |
 | 参数类型匹配 | `String` ↔ `string`, `Vec<T>` ↔ `T[]`, `Option<T>` ↔ `T \| null` |
 | 返回类型匹配 | `AppResult<T>` ↔ `Promise<T>` |
-| lib.rs 注册 | 命令是否在 `invoke_handler` 中注册 |
+| invoke_handler.rs 注册 | 命令是否在 `src-tauri/src/invoke_handler.rs` 中注册 |
 
 ### 5. 检查类型定义
 

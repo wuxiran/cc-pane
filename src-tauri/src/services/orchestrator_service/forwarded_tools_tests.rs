@@ -485,7 +485,9 @@ fn ui_provider_state_installs_no_orchestration_side_effects() {
     // start() 自己装 listener：守卫看的确实是不同的函数体。
     assert!(fn_body(&lifecycle, "pub fn start").contains("install_transition_listeners"));
 
-    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).expect("read lib.rs");
+    // 组合根里装分发的函数是 orchestrator.rs 的私有函数，别的文件调不到，只看这一个文件即可。
+    let lib = std::fs::read_to_string(dir.join("src/startup/orchestrator.rs"))
+        .expect("read startup/orchestrator.rs");
     assert_eq!(
         lib.matches("install_forwarded_tool_dispatcher(app.handle())")
             .count(),

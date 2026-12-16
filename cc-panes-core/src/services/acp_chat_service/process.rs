@@ -3,6 +3,7 @@
 //! also terminates descendants and releases their inherited stdout/stderr pipes.
 
 use crate::services::process_guard::ProcessGuard;
+use crate::utils::{AppError, AppResult};
 use std::process::ExitStatus;
 use tokio::process::Child;
 use tokio::sync::watch;
@@ -75,6 +76,34 @@ impl AcpProcess {
                 return Err("ACP process monitor stopped before reporting exit".to_string());
             }
         }
+    }
+}
+
+pub(in crate::services) fn attach_guard(child: &Child) -> AppResult<Option<ProcessGuard>> {
+    #[cfg(windows)]
+    {
+        let Some(handle) = child.raw_handle() else {
+            return Err(AppError::coded(
+                "ACP_GUARD_FAILED",
+                "ACP agent process handle was unavailable for the job guard",
+            ));
+        };
+        ProcessGuard::attach_raw_handle(handle).map(Some)
+    }
+    #[cfg(unix)]
+    {
+        let Some(pid) = child.id() else {
+            return Err(AppError::coded(
+                "ACP_GUARD_FAILED",
+                "ACP agent pid was unavailable for the process-group guard",
+            ));
+        };
+        ProcessGuard::attach_pid(pid as i32).map(Some)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child;
+        Ok(None)
     }
 }
 

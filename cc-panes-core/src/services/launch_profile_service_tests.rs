@@ -1,8 +1,15 @@
+use super::preview::preview_cli_tool;
 use super::*;
-use crate::models::launch_profile::{LaunchProfileDraft, LaunchProviderSelection};
-use crate::models::provider::ProviderType;
+use crate::models::launch_profile::{
+    LaunchProfileDraft, LaunchProfileMcpMode, LaunchProfilePreviewRequest, LaunchProfileSkillMode,
+    LaunchProviderSelection,
+};
+use crate::models::provider::{Provider, ProviderType};
 use crate::models::shared_mcp::SharedMcpConfig;
 use crate::models::CliTool;
+use crate::services::UserSkillService;
+use cc_cli_adapters::CliToolRegistry;
+use std::collections::HashMap;
 
 fn provider(id: &str) -> Provider {
     // 归一成账号结构（与 `ProviderService::list_providers()` 的产出一致）。

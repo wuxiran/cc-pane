@@ -9,7 +9,8 @@ import rustContract from "../../cc-panes-core/src/services/boundary_events.rs?ra
 import rustConstants from "../../cc-panes-core/src/constants.rs?raw";
 import perSessionBridge from "../../src-tauri/src/services/terminal_daemon_event_bridge.rs?raw";
 import controlLink from "../../src-tauri/src/services/terminal_daemon_control_link.rs?raw";
-import daemonServer from "../../cc-panes-daemon/src/server.rs?raw";
+import daemonControlWs from "../../cc-panes-daemon/src/server/control_ws.rs?raw";
+import daemonReplayRoutes from "../../cc-panes-daemon/src/server/replay_routes.rs?raw";
 import terminalServiceSrc from "./terminalService.ts?raw";
 import {
   BOUNDARY_EVENTS,
@@ -163,7 +164,7 @@ describe("入站方向（app → daemon）契约", () => {
   });
 
   it("daemon 侧每条都有接收点（control-ws：非 Unknown 变体；rest：路由 handler）", () => {
-    const enumBlock = extractEnumBlock(daemonServer, "ControlInboundMessage");
+    const enumBlock = extractEnumBlock(daemonControlWs, "ControlInboundMessage");
     expect(enumBlock).toContain("#[serde(other)]");
     for (const message of INBOUND_CONTROL_MESSAGES) {
       if (message.channel === "control-ws") {
@@ -174,12 +175,15 @@ describe("入站方向（app → daemon）契约", () => {
         ).toContain(variant);
       } else {
         // rest 类没有 serde tag，配对物是路由：daemonHandler 里声明的
-        // handler fn 必须真的出现在 server.rs 的 route 表附近。
-        const fnMatch = message.daemonHandler.match(/^server\.rs (\w+)/);
-        expect(fnMatch, `${message.name} 的 daemonHandler 必须以 "server.rs <fn>" 开头`).toBeTruthy();
+        // handler fn 必须真的出现在 server/replay_routes.rs 里。
+        const fnMatch = message.daemonHandler.match(/^server\/replay_routes\.rs (\w+)/);
         expect(
-          daemonServer,
-          `${message.name} 在 server.rs 里缺 handler fn ${fnMatch![1]}`,
+          fnMatch,
+          `${message.name} 的 daemonHandler 必须以 "server/replay_routes.rs <fn>" 开头`,
+        ).toBeTruthy();
+        expect(
+          daemonReplayRoutes,
+          `${message.name} 在 server/replay_routes.rs 里缺 handler fn ${fnMatch![1]}`,
         ).toContain(`async fn ${fnMatch![1]}`);
       }
     }

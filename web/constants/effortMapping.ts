@@ -1,5 +1,5 @@
 // effort → 后端行为映射常量（仅前端展示 / Args 预览用，真实注入在 Rust 侧）。
-// 数值必须与 cc-cli-adapters/src/lib.rs 的 claude_max_thinking_tokens /
+// 数值必须与 cc-cli-adapters/src/launch_options.rs 的 claude_max_thinking_tokens /
 // codex_reasoning_effort 保持一致；launcherArgsPreview.test 与后端单测语义对拍。
 import type { LaunchEffort } from "@/types";
 
