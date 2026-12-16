@@ -1,6 +1,5 @@
 //! 每日用量同时统计 `~/.codex` 与 `CODEX_HOME`：不漏、不重复。环境值注入，不改进程环境。
 use super::*;
-use crate::models::provider::{AccountKind, Provider, ProviderAccount};
 use crate::repository::{Database, HistoryRepository};
 use serde_json::json;
 
@@ -127,6 +126,8 @@ fn wsl_homes_ignore_the_local_codex_home() {
 #[cfg(unix)]
 #[test]
 fn links_to_a_known_directory_are_counted_once() {
+    use crate::models::provider::{AccountKind, Provider, ProviderAccount};
+
     let f = Fixture::new();
     f.session(".codex", "a", &[100]);
     f.session("account", "b", &[10]);
