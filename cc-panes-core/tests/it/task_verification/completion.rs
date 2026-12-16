@@ -385,8 +385,19 @@ fn completion_criteria_and_acceptance_survive_database_reopen() {
 #[cfg(unix)]
 #[test]
 fn running_check_blocks_both_policy_edits_and_acceptance() {
+    /// Lets the command finish, also when an assertion fails first.
+    struct Release(std::path::PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, b"release");
+        }
+    }
+    let command = ": > build-output/started; \
+        while [ ! -f build-output/release ]; do sleep 0.01; done; echo ok";
     let fixture = Fixture::new();
-    fixture.criteria(&["sleep 1; echo ok"]);
+    let output = fixture.repo.join("build-output");
+    std::fs::create_dir(&output).unwrap();
+    fixture.criteria(&[command]);
     fixture.finish();
     let request = fixture.acceptance_request();
     let service = fixture.service.clone();
@@ -395,16 +406,21 @@ fn running_check_blocks_both_policy_edits_and_acceptance() {
         service.run(
             &task_id,
             RunTaskVerificationRequest {
-                command: "sleep 1; echo ok".into(),
-                timeout_secs: Some(5),
+                command: command.into(),
+                timeout_secs: Some(60),
             },
         )
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !fixture.service.list(&fixture.task_id).unwrap().running {
-        assert!(std::time::Instant::now() < deadline);
+    let release = Release(output.join("release"));
+    // Wait for the command itself, not through list(): that briefly takes the
+    // execution lock, and can outlast a command that ends on its own.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !output.join("started").exists() {
+        assert!(!running.is_finished(), "check ended before it started");
+        assert!(std::time::Instant::now() < deadline, "check never started");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    assert!(fixture.service.list(&fixture.task_id).unwrap().running);
     assert_eq!(
         fixture
             .service
@@ -427,6 +443,7 @@ fn running_check_blocks_both_policy_edits_and_acceptance() {
             .code(),
         Some("VERIFICATION_RUNNING")
     );
+    drop(release);
     assert!(running.join().unwrap().is_ok());
 }
 
