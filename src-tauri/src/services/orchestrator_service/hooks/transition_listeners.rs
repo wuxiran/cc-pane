@@ -76,6 +76,7 @@ pub(super) fn subscribe_status_notification_listener(
     let runner_svc_listener = state.runner_service.clone();
     let state_machine_for_timer = state.session_state_machine.clone();
     let turn_notify_for_listener = turn_notify_registry;
+    let state_for_turn_end = state.clone();
     state.session_state_machine.subscribe(Arc::new(
         move |transition: &cc_panes_core::services::StateTransition| {
             use cc_panes_core::services::terminal_service::SessionStatus;
@@ -121,12 +122,7 @@ pub(super) fn subscribe_status_notification_listener(
                         return;
                     }
                     // TurnEnd → Idle："✅ 完成"
-                    notifier.turn_end(
-                        &transition.pty_session_id,
-                        transition.turn_seq,
-                        transition.last_message.as_deref(),
-                        None,
-                    );
+                    turn_notice::notify_turn_end(&state_for_turn_end, transition);
                 }
                 SessionStatus::WaitingInput => {
                     // hook 上报 WaitingInput → "🟡 需授权"

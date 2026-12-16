@@ -28,6 +28,34 @@ pub trait SessionNotifier: Send + Sync {
     fn notify_waiting_input(&self, session_id: &str);
     fn notify_session_exited(&self, session_id: &str, exit_code: i32);
     fn cleanup_session(&self, session_id: &str);
+    /// CLI 自报的一轮开始 / 结束 / 打断。只有本进程没有编排状态机时（桌面当宿主、PTY 在
+    /// daemon）才会调用，由 daemon 转给桌面；其余实现不用管。
+    fn notify_turn_signal(&self, _session_id: &str, _signal: TurnSignal) {}
+}
+
+/// 见 [`SessionNotifier::notify_turn_signal`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnSignal {
+    Started,
+    Ended,
+    Interrupted,
+}
+
+impl TurnSignal {
+    /// 跨进程的事件名（control 通道 `notifier.event`）
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Started => "turnStarted",
+            Self::Ended => "turnEnded",
+            Self::Interrupted => "turnInterrupted",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Started, Self::Ended, Self::Interrupted]
+            .into_iter()
+            .find(|signal| signal.name() == name)
+    }
 }
 
 /// No-op notifier for testing or headless mode

@@ -13,6 +13,7 @@ import type {
   Workspace,
   WorkspaceLaunchEnvironment,
 } from "@/types";
+import { CLI_DESCRIPTORS } from "@/lib/cliDescriptors";
 import type { PendingLaunch } from "@/stores/useDialogStore";
 import type { LocalWorktreeDraft } from "@/types/localLaunch";
 import {
@@ -83,11 +84,12 @@ export function createDefaultDraft(partial?: Partial<LauncherDraft>): LauncherDr
 }
 
 /**
- * 本身没有权限确认、始终全自动的 CLI：Pi（上游「No permission popups」）、jcode（TUI 无审批层）、
- * Freehand（「commands run with your permissions: Freehand has no sandbox」）。
+ * 本身没有权限确认、始终全自动的 CLI（适配器声明，依据写在各适配器的 descriptor 里）。
  * 它们没有 YOLO flag 可传，启动器把 YOLO 显示为「始终开启」，草稿里不存 yolo。
  */
-export const YOLO_INHERENT_CLI_TOOLS: ReadonlySet<CliTool> = new Set<CliTool>(["pi", "jcode", "freehand"]);
+export const YOLO_INHERENT_CLI_TOOLS: ReadonlySet<CliTool> = new Set<CliTool>(
+  Object.entries(CLI_DESCRIPTORS).flatMap(([id, descriptor]) => (descriptor.alwaysAutoApproves ? [id] : [])),
+);
 
 /** 「禁 MCP」旧语义要清零的 CLI：Pi 家族 / jcode，以及根本没有 MCP 注入面的 Freehand。 */
 const PI_FAMILY_LIKE = (cliTool: CliTool) =>

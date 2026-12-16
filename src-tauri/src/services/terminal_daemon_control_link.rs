@@ -869,6 +869,10 @@ fn apply_notifier_event(
     session_id: &str,
     exit_code: Option<i32>,
 ) {
+    if let Some(signal) = cc_panes_core::events::TurnSignal::parse(event) {
+        host_observers::observe_turn_signal(app_handle, session_id, signal);
+        return;
+    }
     let notifier = app_handle
         .try_state::<std::sync::Arc<dyn cc_panes_core::events::SessionNotifier>>()
         .map(|handle| handle.inner().clone());

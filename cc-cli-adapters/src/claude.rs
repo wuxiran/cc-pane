@@ -1,5 +1,13 @@
 //! Claude Code CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    MAC, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+};
 use crate::{
     build_guarded_hook_command, is_guarded_hook_command, resolve_executable, CcPaneEvent,
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -8,7 +16,7 @@ use crate::{
     StructuredPermissionRequest, ToolKind, ToolMatcher,
 };
 use anyhow::{anyhow, Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -150,6 +158,118 @@ const HOOK_DEFS: &[HookDef] = &[
     },
 ];
 
+/// Claude 的 ACP 桥（`npx -y` 的包与 pin 版本）。
+pub const CLAUDE_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.70.0";
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "claude",
+    display_name: "Claude Code",
+    product_name: "Claude Code",
+    short_name: "Claude",
+    executable: "claude",
+    always_auto_approves: false,
+    // `CLAUDE_CONFIG_DIR` 替换 `~/.claude`。换目录后全局状态文件是 `<目录>/.claude.json`
+    // （里面有账号邮箱，也有用户级 MCP——它不共享）。
+    home: Some(HomeDescriptor {
+        dir_env_var: "CLAUDE_CONFIG_DIR",
+        default_rel_home: ".claude",
+        data_subdir: None,
+        transcript_subdir: Some("projects"),
+        shared: &[
+            "settings.json",
+            "keybindings.json",
+            "CLAUDE.md",
+            "skills",
+            "commands",
+            "agents",
+            "rules",
+            "output-styles",
+            "hooks",
+            "plugins",
+            // 计划文件：不是凭据也不是会话历史，共享后各账号写的 plan 都落在默认目录一处
+            // （`settings.json` 里的 `plansDirectory` 本就是共享的）。账号里已有非空 plans 目录时保持不动。
+            "plans",
+        ],
+        isolated: &[
+            ".claude.json",
+            ".credentials.json",
+            "projects",
+            "history.jsonl",
+            "sessions",
+            "todos",
+            "shell-snapshots",
+            "session-env",
+            "file-history",
+        ],
+        isolation_env: None,
+    }),
+    install: InstallDescriptor {
+        homepage: Some("https://code.claude.com/docs/en/setup"),
+        methods: &[
+            InstallMethod::new(
+                SCRIPT,
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                UNIX,
+                Some("curl"),
+            ),
+            InstallMethod::new(
+                SCRIPT,
+                "irm https://claude.ai/install.ps1 | iex",
+                WINDOWS,
+                None,
+            ),
+            InstallMethod::new(
+                "Homebrew",
+                "brew install --cask claude-code",
+                MAC,
+                Some("brew"),
+            ),
+            InstallMethod::new(
+                "npm",
+                "npm install -g @anthropic-ai/claude-code",
+                ANY_OS,
+                Some("npm"),
+            ),
+        ],
+        npm_package: Some("@anthropic-ai/claude-code"),
+        pypi_package: None,
+        self_update: Some("claude update"),
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "AWS_REGION",
+            "AWS_PROFILE",
+            "CLOUD_ML_REGION",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "CLAUDE_CONFIG_DIR",
+        ],
+        telemetry_opt_out: &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")],
+        endpoint: EndpointPreference::Anthropic,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    acp: Some(AcpDescriptor {
+        label: "Claude Code",
+        program: AcpProgram::Npx(CLAUDE_ACP_PACKAGE),
+        args: &[],
+        requirement: "npm (npx) + logged-in Claude Code",
+        env: &[],
+        registry_id: Some("claude-acp"),
+    }),
+};
+
 pub struct ClaudeAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -167,16 +287,7 @@ fn validated_permission_string(payload: &serde_json::Value, key: &str) -> Option
 impl ClaudeAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "claude".into(),
-                display_name: "Claude Code".into(),
-                executable: "claude".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -995,6 +1106,10 @@ impl Default for ClaudeAdapter {
 }
 
 impl CliToolAdapter for ClaudeAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -1299,27 +1414,82 @@ impl CliToolAdapter for ClaudeAdapter {
         Ok(vec![settings_path])
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let options = input.adapter_options;
         let mut args = Vec::new();
-
-        crate::push_model_arg(&mut args, ctx);
-        if let Some(settings_path) = Self::generate_provider_settings(ctx)? {
-            args.push("--settings".to_string());
-            args.push(settings_path);
+        push_model(&mut args, input);
+        if let Some(path) = input.settings_path.as_ref() {
+            push_flag(&mut args, "--settings", path);
         }
-
         crate::push_claude_session_args(
             &mut args,
-            &ctx.adapter_options,
-            ctx.resume_id.as_deref(),
-            ctx.issued_session_id.as_deref(),
+            options,
+            input.resume_id,
+            input.issued_session_id,
         )?;
-
         // 多目录模式：workspace_path 存在时 project_path 作为 --add-dir
-        if ctx.workspace_path.is_some() {
-            args.push("--add-dir".to_string());
-            args.push(ctx.project_path.clone());
+        if input.workspace_path.is_some() {
+            push_flag(&mut args, "--add-dir", input.project_path);
         }
+        if let Some(path) = input.mcp_config_path.as_ref() {
+            push_flag(&mut args, "--mcp-config", path);
+        }
+        // 隔离（docs/110 批 3）：`--strict-mcp-config` 让 Claude 只用 `--mcp-config` 里的 server，
+        // 忽略 `~/.claude.json`（user / local scope）、项目 `.mcp.json` 与其余来源。没有生成
+        // `--mcp-config`（启动档 MCP 全关）时同样要传——此时会话一个 MCP 都不加载，这正是全关。
+        if input.isolate_mcp {
+            args.push("--strict-mcp-config".to_string());
+        }
+        if let Some(prompt) = input.append_system_prompt {
+            push_flag(&mut args, "--append-system-prompt", prompt);
+        }
+        // CC-Panes 内置 skill 按会话挂载：每个根目录本身是一个合法 Claude 插件
+        // （`<root>/.claude-plugin/plugin.json` + `<root>/skills/<name>/SKILL.md`），
+        // 因此不需要向 ~/.claude/skills 复制任何东西。
+        for plugin_dir in input.skill_mounts.iter().filter_map(|dir| nonblank(dir)) {
+            push_flag(&mut args, "--plugin-dir", plugin_dir);
+        }
+        if input.yolo_mode {
+            Self::push_yolo_mode_arg(&mut args);
+        }
+        if crate::verbose_from_options(options) {
+            args.push("--verbose".to_string());
+        }
+        if let Some(max_turns) = crate::max_turns_from_options(options) {
+            push_flag(&mut args, "--max-turns", max_turns.to_string());
+        }
+        // extraArgs 必须插在 `--` 分隔符之前，否则会被当作 prompt 文本
+        args.extend(crate::extra_args_from_options(options));
+        // 位置参数：初始用户 prompt（必须在所有 --option 之后）
+        // 使用 `--` 分隔符防止 prompt 被误解析为 flag 值
+        if let Some(prompt) = input.initial_prompt {
+            push_flag(&mut args, "--", prompt);
+        }
+
+        // effort → 思考预算：Claude 无 --effort flag，经 MAX_THINKING_TOKENS 注入
+        let mut env = BTreeMap::new();
+        if let Some(tokens) = crate::effort_from_options(options)
+            .and_then(|effort| crate::claude_max_thinking_tokens(&effort))
+        {
+            env.insert("MAX_THINKING_TOKENS".to_string(), tokens.to_string());
+        }
+
+        let mut unsupported = Vec::new();
+        if input.settings_path.is_none() {
+            unsupported.push(LaunchOption::NativeSettings);
+        }
+        Ok(LaunchArgs {
+            args,
+            env,
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+        let mut input = LaunchArgsInput::local(ctx);
+        input.settings_path = Self::generate_provider_settings(ctx)?;
+        input.isolate_mcp = ctx.disable_unlisted_mcp_servers;
+        input.skill_mounts = ctx.skill_mount_paths.clone();
 
         // MCP 配置注入
         if ctx.skip_mcp {
@@ -1333,8 +1503,7 @@ impl CliToolAdapter for ClaudeAdapter {
                 mcp_config = %mcp_config_path,
                 "claude: MCP config injected"
             );
-            args.push("--mcp-config".to_string());
-            args.push(mcp_config_path);
+            input.mcp_config_path = Some(mcp_config_path);
         } else if ctx.wants_ccpanes_mcp()
             && (crate::mcp_proxy_invocation(ctx).is_some()
                 || (ctx.orchestrator_port.is_some() && ctx.orchestrator_token.is_some()))
@@ -1348,59 +1517,10 @@ impl CliToolAdapter for ClaudeAdapter {
                 "claude: no MCP config generated (orchestrator not running?)"
             );
         }
-        // 隔离（docs/110 批 3）：`--strict-mcp-config` 让 Claude 只用 `--mcp-config` 里的 server，
-        // 忽略 `~/.claude.json`（user / local scope）、项目 `.mcp.json` 与其余来源。没有生成
-        // `--mcp-config`（启动档 MCP 全关）时同样要传——此时会话一个 MCP 都不加载，这正是全关。
-        if ctx.disable_unlisted_mcp_servers {
-            args.push("--strict-mcp-config".to_string());
-        }
 
-        // --append-system-prompt
-        if let Some(ref prompt) = ctx.append_system_prompt {
-            args.push("--append-system-prompt".to_string());
-            args.push(prompt.clone());
-        }
-
-        // CC-Panes 内置 skill 按会话挂载：每个根目录本身是一个合法 Claude 插件
-        // （`<root>/.claude-plugin/plugin.json` + `<root>/skills/<name>/SKILL.md`），
-        // 因此不需要向 ~/.claude/skills 复制任何东西。
-        for plugin_dir in &ctx.skill_mount_paths {
-            let plugin_dir = plugin_dir.trim();
-            if !plugin_dir.is_empty() {
-                args.push("--plugin-dir".to_string());
-                args.push(plugin_dir.to_string());
-            }
-        }
-
-        if ctx.yolo_mode {
-            Self::push_yolo_mode_arg(&mut args);
-        }
-
-        // adapter_options：verbose / maxTurns / extraArgs（effort 走 env 注入，见下）
-        if crate::verbose_from_options(&ctx.adapter_options) {
-            args.push("--verbose".to_string());
-        }
-        if let Some(max_turns) = crate::max_turns_from_options(&ctx.adapter_options) {
-            args.push("--max-turns".to_string());
-            args.push(max_turns.to_string());
-        }
-        // extraArgs 必须插在 `--` 分隔符之前，否则会被当作 prompt 文本
-        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
-
-        // 位置参数：初始用户 prompt（必须在所有 --option 之后）
-        // 使用 `--` 分隔符防止 prompt 被误解析为 flag 值
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push("--".to_string());
-            args.push(prompt.clone());
-        }
-
-        // effort → 思考预算：Claude 无 --effort flag，经 MAX_THINKING_TOKENS 注入
-        let mut env_inject = HashMap::new();
-        if let Some(tokens) = crate::effort_from_options(&ctx.adapter_options)
-            .and_then(|effort| crate::claude_max_thinking_tokens(&effort))
-        {
-            env_inject.insert("MAX_THINKING_TOKENS".to_string(), tokens.to_string());
-        }
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
+        let args = launch.args;
+        let env_inject = launch.env.into_iter().collect();
 
         let command;
         #[cfg(windows)]
@@ -1419,7 +1539,7 @@ impl CliToolAdapter for ClaudeAdapter {
 
         #[cfg(not(windows))]
         {
-            command = ctx.resolve_command("claude")?;
+            command = ctx.resolve_command(&self.info.executable)?;
         }
 
         info!(
@@ -1447,14 +1567,20 @@ impl CliToolAdapter for ClaudeAdapter {
     // Claude Code 几乎覆盖所有 cc-pane 事件（约 100% 继承），只 InstructionsLoaded /
     // PostToolBatch 等少数无对应。这里只声明 cc-pane 关心的 10 个事件。
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn hook_stdout_writes_terminal(&self) -> bool {
+        true
+    }
+
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: text_field(payload, &["prompt_id"]),
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {

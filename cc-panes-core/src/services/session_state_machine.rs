@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cc_cli_adapters::CcPaneEvent;
+use cc_cli_adapters::{CcPaneEvent, HookInfo};
 use tracing::{debug, info, warn};
 
 use crate::services::terminal_service::SessionStatus;
@@ -47,6 +47,10 @@ const CROSS_CHANNEL_DEDUP_WINDOW_SECS: u64 = 2;
 /// 事件 payload 里的标记：这个 TurnEnd / SessionInit 只是「CLI 回到空闲」的推断（agy OSC 7501 的
 /// `idle`），会话已经处于 Error 时不覆盖它——HTTP hook 报了 error、随后 OSC 才报 idle。
 pub const PRESERVE_ERROR_KEY: &str = "preserveError";
+/// payload 标记：这一轮是被用户打断的（终端状态 working → idle，没有 done）。
+pub const INTERRUPTED_KEY: &str = "interrupted";
+/// 最近这么久内还有输出，就不把没有心跳的忙碌状态当成陈旧（Codex 一轮中间没有事件）。
+const RECENT_OUTPUT_MS: u64 = 30_000;
 
 /// 去重记忆条数。单槽会被重排击穿：A(Http)→B(Http)→A(Osc) 序列里
 /// A 的 OSC 副本因记忆已被 B 覆盖而重复应用（如 turn_seq 多计）。
@@ -107,6 +111,51 @@ impl SessionStateEntry {
     }
 }
 
+/// 一个事件里状态机用得到的内容。状态机不认识任何一家 CLI 的字段名：hook 载荷先由 adapter 的
+/// `decode_hook` 归一成 [`HookInfo`]，再转成它。
+#[derive(Debug, Clone, Default)]
+pub struct EventDetail {
+    pub tool_name: Option<String>,
+    pub tool_use_id: Option<String>,
+    pub tool_summary: Option<String>,
+    pub error_type: Option<String>,
+    preserve_error: bool,
+    interrupted: bool,
+}
+
+impl From<&HookInfo> for EventDetail {
+    fn from(info: &HookInfo) -> Self {
+        Self {
+            tool_name: info.tool_name.clone(),
+            tool_use_id: info.tool_use_id.clone(),
+            tool_summary: info.tool_summary.clone(),
+            error_type: info.error_type.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// CC-Panes 自己造的事件（OSC 通道、测试）用的标准字段，不要拿 CLI 的原始载荷走这里。
+impl From<&serde_json::Value> for EventDetail {
+    fn from(value: &serde_json::Value) -> Self {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let flag = |key: &str| value.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        Self {
+            tool_name: text("tool_name"),
+            tool_use_id: text("tool_use_id"),
+            tool_summary: text("tool_summary"),
+            error_type: text("error_type"),
+            preserve_error: flag(PRESERVE_ERROR_KEY),
+            interrupted: flag(INTERRUPTED_KEY),
+        }
+    }
+}
+
 /// 一次状态跃迁记录（送给 NotificationService 等订阅方）
 #[derive(Debug, Clone)]
 pub struct StateTransition {
@@ -124,6 +173,8 @@ pub struct StateTransition {
     pub error_type: Option<String>,
     /// TurnEnd 时这一轮最后的回复原文（见 [`SessionStateMachine::note_last_reply`]）
     pub last_message: Option<String>,
+    /// 这一轮被用户打断（[`INTERRUPTED_KEY`]）：照常回到 Idle，但不发「完成」通知。
+    pub interrupted: bool,
 }
 
 /// 订阅状态跃迁的回调（阶段 2.6 NotificationService 实现）
@@ -149,7 +200,7 @@ impl SessionStateMachine {
     }
 
     /// 记下这一轮最后的回复，随后的 TurnEnd 跃迁会带上它。原文由 adapter 从 hook 载荷读出
-    /// （`CliToolAdapter::hook_turn_info`），状态机不认识各 CLI 的字段名。
+    /// （`CliToolAdapter::decode_hook`），状态机不认识各 CLI 的字段名。
     pub fn note_last_reply(&self, pty_session_id: &str, reply: String) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries
@@ -211,13 +262,13 @@ impl SessionStateMachine {
         pty_session_id: &str,
         event: &CcPaneEvent,
         task_binding_id: Option<String>,
-        payload: &serde_json::Value,
+        detail: impl Into<EventDetail>,
     ) -> (SessionStatus, SessionStatus) {
         self.on_event_with_channel(
             pty_session_id,
             event,
             task_binding_id,
-            payload,
+            detail,
             EventChannel::Http,
         )
     }
@@ -232,14 +283,14 @@ impl SessionStateMachine {
         pty_session_id: &str,
         event: &CcPaneEvent,
         task_binding_id: Option<String>,
-        payload: &serde_json::Value,
+        detail: impl Into<EventDetail>,
         channel: EventChannel,
     ) -> (SessionStatus, SessionStatus) {
         self.process_event(
             pty_session_id,
             event,
             task_binding_id,
-            payload,
+            detail,
             channel,
             false,
         )
@@ -252,13 +303,13 @@ impl SessionStateMachine {
         pty_session_id: &str,
         event: &CcPaneEvent,
         task_binding_id: Option<String>,
-        payload: &serde_json::Value,
+        detail: impl Into<EventDetail>,
     ) -> (SessionStatus, SessionStatus) {
         self.process_event(
             pty_session_id,
             event,
             task_binding_id,
-            payload,
+            detail,
             EventChannel::Http,
             true,
         )
@@ -269,10 +320,11 @@ impl SessionStateMachine {
         pty_session_id: &str,
         event: &CcPaneEvent,
         task_binding_id: Option<String>,
-        payload: &serde_json::Value,
+        detail: impl Into<EventDetail>,
         channel: EventChannel,
         mirror: bool,
     ) -> (SessionStatus, SessionStatus) {
+        let detail = detail.into();
         let mut entries = match self.entries.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
@@ -314,10 +366,7 @@ impl SessionStateMachine {
         // agy OSC 7501 的 idle（[`PRESERVE_ERROR_KEY`]）：已经是 Error 时不洗掉、不加 turn。
         let preserve_error = matches!(from, SessionStatus::Error)
             && matches!(event, CcPaneEvent::TurnEnd | CcPaneEvent::SessionInit)
-            && payload
-                .get(PRESERVE_ERROR_KEY)
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
+            && detail.preserve_error;
 
         // 状态转移表（§4.2）
         let (next, tool_use_id_change, tool_name_change) = match event {
@@ -327,12 +376,11 @@ impl SessionStateMachine {
             }
             CcPaneEvent::PromptBefore => (SessionStatus::Thinking, None, None),
             CcPaneEvent::ToolBefore(_) => {
-                let tool_name = extract_tool_name(payload).unwrap_or_else(|| "tool".into());
-                let tool_use_id = extract_tool_use_id(payload);
-                let tool_summary = extract_tool_summary(payload);
+                let tool_name = detail.tool_name.unwrap_or_else(|| "tool".into());
+                let tool_use_id = detail.tool_use_id;
                 entry.current_tool_use_id = tool_use_id.clone();
                 entry.current_tool_name = Some(tool_name.clone());
-                entry.current_tool_summary = tool_summary;
+                entry.current_tool_summary = detail.tool_summary;
                 (SessionStatus::ToolRunning, tool_use_id, Some(tool_name))
             }
             CcPaneEvent::ToolAfter(_) => {
@@ -358,7 +406,7 @@ impl SessionStateMachine {
                 (SessionStatus::Compacting, None, None)
             }
             CcPaneEvent::WaitingInput => {
-                let tool_use_id = extract_tool_use_id(payload);
+                let tool_use_id = detail.tool_use_id;
                 entry.current_tool_name = None;
                 entry.current_tool_summary = None;
                 (SessionStatus::WaitingInput, tool_use_id, None)
@@ -380,7 +428,7 @@ impl SessionStateMachine {
         let task_binding_id_snapshot = entry.task_binding_id.clone();
         let trigger_event = cc_pane_event_name(event).to_string();
         let error_type = if matches!(event, CcPaneEvent::Error) {
-            extract_error_type(payload)
+            detail.error_type
         } else {
             None
         };
@@ -406,6 +454,7 @@ impl SessionStateMachine {
             trigger_event,
             error_type,
             last_message,
+            interrupted: detail.interrupted,
         };
 
         // status 变化时广播；ToolBefore 即使仍是 ToolRunning 也广播，
@@ -468,6 +517,7 @@ impl SessionStateMachine {
             trigger_event: "pty-exit".into(),
             error_type: None,
             last_message: None,
+            interrupted: false,
         };
         info!(
             pty_session_id = pty_session_id,
@@ -487,7 +537,11 @@ impl SessionStateMachine {
         &self,
         pty_session_id: &str,
         stored_status: SessionStatus,
+        last_output_at: u64,
     ) -> SessionStatus {
+        if current_epoch_millis().saturating_sub(last_output_at) < RECENT_OUTPUT_MS {
+            return stored_status;
+        }
         self.status_for_query_at(pty_session_id, stored_status, Instant::now())
     }
 
@@ -632,78 +686,6 @@ impl Default for SessionStateMachine {
 //
 // hook stdin JSON 字段不固定，状态机只挑感兴趣的几个；缺失时返回 None。
 
-fn extract_tool_name(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("tool_name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
-fn extract_tool_use_id(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("tool_use_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
-fn extract_tool_summary(payload: &serde_json::Value) -> Option<String> {
-    for key in ["tool_summary", "input_summary", "summary"] {
-        if let Some(summary) = payload.get(key).and_then(|v| v.as_str()) {
-            return trim_tool_summary(summary);
-        }
-    }
-
-    let input = payload.get("tool_input").or_else(|| payload.get("input"))?;
-    if let Some(object) = input.as_object() {
-        for key in [
-            "file_path",
-            "path",
-            "command",
-            "pattern",
-            "url",
-            "query",
-            "prompt",
-            "description",
-        ] {
-            if let Some(value) = object.get(key).and_then(summary_value_to_string) {
-                return trim_tool_summary(&value);
-            }
-        }
-        if let Some((_, value)) = object.iter().next() {
-            return summary_value_to_string(value).and_then(|value| trim_tool_summary(&value));
-        }
-    }
-
-    summary_value_to_string(input).and_then(|value| trim_tool_summary(&value))
-}
-
-fn summary_value_to_string(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(value) => Some(value.clone()),
-        serde_json::Value::Number(value) => Some(value.to_string()),
-        serde_json::Value::Bool(value) => Some(value.to_string()),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            serde_json::to_string(value).ok()
-        }
-    }
-}
-
-fn trim_tool_summary(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.chars().take(40).collect())
-}
-
-fn extract_error_type(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("error_type")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
 fn current_epoch_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -754,6 +736,32 @@ mod tests {
 
     fn empty_payload() -> serde_json::Value {
         json!({})
+    }
+
+    /// 一轮里没有心跳（Codex）但终端还在输出：不能被当成陈旧而显示空闲。
+    #[test]
+    fn recent_output_keeps_a_busy_session_busy() {
+        let sm = SessionStateMachine::new();
+        sm.on_event(
+            "s",
+            &CcPaneEvent::PromptBefore,
+            None,
+            &serde_json::json!({}),
+        );
+        let old = Instant::now()
+            - std::time::Duration::from_secs(
+                crate::constants::session_state::STALE_BUSY_TIMEOUT_SECS + 1,
+            );
+        sm.entries
+            .lock()
+            .unwrap()
+            .get_mut("s")
+            .unwrap()
+            .last_hook_event_at = old;
+        let now = current_epoch_millis();
+        let query = |at| sm.status_for_query("s", SessionStatus::Thinking, at);
+        assert_eq!(query(now), SessionStatus::Thinking);
+        assert_eq!(query(now - RECENT_OUTPUT_MS - 1), SessionStatus::Idle);
     }
 
     #[test]
@@ -1379,31 +1387,6 @@ mod tests {
             assert_eq!(cc_pane_event_name(&event), name);
         }
         assert!(parse_cc_pane_event_name("bogus").is_none());
-    }
-
-    #[test]
-    fn tool_before_captures_summary_from_tool_input() {
-        let sm = SessionStateMachine::new();
-        let sid = "pty-7";
-        sm.on_event(
-            sid,
-            &CcPaneEvent::ToolBefore(ToolMatcher::any()),
-            None,
-            &json!({
-                "tool_name": "Edit",
-                "tool_use_id": "tu-1",
-                "tool_input": {
-                    "file_path": "/tmp/a-very-long-file-name-that-will-be-trimmed.rs"
-                }
-            }),
-        );
-
-        let snap = sm.snapshot(sid).unwrap();
-        assert_eq!(snap.current_tool_name.as_deref(), Some("Edit"));
-        assert_eq!(
-            snap.current_tool_summary.as_deref(),
-            Some("/tmp/a-very-long-file-name-that-will-be-")
-        );
     }
 }
 

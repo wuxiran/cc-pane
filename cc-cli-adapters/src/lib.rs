@@ -21,17 +21,19 @@ mod claude_trust;
 mod codex;
 pub mod context_size;
 mod cursor;
+pub mod descriptor;
 mod freehand;
 mod fs_atomic;
 mod fx;
 mod gemini;
 mod grok;
 mod hook_turn;
-pub use hook_turn::HookTurnInfo;
+pub use hook_turn::HookInfo;
 pub mod injection_profile;
 mod jcode;
 mod kimi;
 mod kiro;
+pub mod launch_args;
 pub mod launch_notices;
 mod lifecycle;
 pub use lifecycle::{ResidueBase, ResidueKind, ResidueScope, TrustRequest, UninstallResidue};
@@ -59,7 +61,7 @@ pub use antigravity::{
     ANTIGRAVITY_LAUNCH_CWD_ENV, ANTIGRAVITY_RESUME_FLAG, ANTIGRAVITY_SETTINGS_FLAG,
     ANTIGRAVITY_YOLO_FLAG,
 };
-pub use claude::ClaudeAdapter;
+pub use claude::{ClaudeAdapter, CLAUDE_ACP_PACKAGE};
 pub use codex::CodexAdapter;
 
 /// adapter option 键：Codex 轻量模式（`tui.animations=false` + `tui.auto_recap=false`）。
@@ -68,9 +70,9 @@ pub const CODEX_LIGHTWEIGHT_OPTION: &str = "codexLightweight";
 /// adapter option 键：Codex 低配模式（`agents.max_concurrent_threads_per_session=2`）。
 pub const CODEX_LOW_SPEC_OPTION: &str = "codexLowSpecMode";
 pub use cursor::CursorAdapter;
+pub use descriptor::{descriptor_for, descriptor_for_executable, CliDescriptor};
 pub use freehand::{
-    freehand_home, freehand_launch_args, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE,
-    FREEHAND_HOME_ENV,
+    freehand_home, freehand_prompt_arg, FreehandAdapter, FREEHAND_EXECUTABLE, FREEHAND_HOME_ENV,
 };
 pub use fx::FxAdapter;
 pub use gemini::GeminiAdapter;
@@ -982,6 +984,10 @@ pub enum SkillDeliveryMode {
 /// 每个 CLI 工具（Claude Code、Codex、Kilo 等）实现此 trait，
 /// 提供元信息、能力声明、命令构建逻辑。
 pub trait CliToolAdapter: Send + Sync {
+    /// 静态知识（docs/124 descriptor 组）。没有默认值：新适配器必须声明自己的一份，
+    /// 并登记进 [`descriptor::ALL`]。
+    fn descriptor(&self) -> &'static CliDescriptor;
+
     /// 工具元信息（缓存引用，避免每次堆分配）
     fn info(&self) -> &CliToolInfo;
 
@@ -1007,6 +1013,18 @@ pub trait CliToolAdapter: Send + Sync {
 
     /// 构建启动命令（核心方法，含 MCP 注入逻辑）
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult>;
+
+    /// 启动参数（docs/124 launch 组）：三种运行时共用的纯函数，见 [`launch_args`]。
+    /// 默认报错而不是返回空参数：没实现就不能静默裸启动。
+    fn launch_args(
+        &self,
+        _input: &launch_args::LaunchArgsInput<'_>,
+    ) -> Result<launch_args::LaunchArgs> {
+        Err(anyhow!(
+            "CLI adapter '{}' does not implement launch_args",
+            self.info().id
+        ))
+    }
 
     /// 用户全局命令目录。None = 不支持全局命令注入
     fn global_commands_dir(&self) -> Option<std::path::PathBuf> {
@@ -1135,11 +1153,26 @@ pub trait CliToolAdapter: Send + Sync {
         None
     }
 
-    /// 从该 CLI 的 hook 载荷里读出 prompt / 转录路径 / 最后回复（字段名各家不同）。
+    /// hook 在 stdout 返回 `{"terminalSequence": …}` 时，该 CLI 是否会把它写进终端。
+    fn hook_stdout_writes_terminal(&self) -> bool {
+        false
+    }
+
+    /// 把该 CLI 的 hook 载荷归一成标准字段：prompt、回复、转录路径、工具、错误类型（字段名各家不同）。
     ///
     /// 默认全空：没有核实过字段名的 CLI 不猜，调用方按「拿不到」处理。
-    fn hook_turn_info(&self, _payload: &serde_json::Value) -> HookTurnInfo {
-        HookTurnInfo::default()
+    fn decode_hook(&self, _payload: &serde_json::Value) -> HookInfo {
+        HookInfo::default()
+    }
+
+    /// 该 CLI 自己往终端写的状态协议（OSC 7501）；不会写的返回 `None`。
+    fn terminal_state(&self) -> Option<TerminalStateProtocol> {
+        None
+    }
+
+    /// 用户没设置过时，这个项目级 hook 是否默认开启。
+    fn project_hook_default_enabled(&self, _hook_name: &str) -> bool {
+        true
     }
 
     /// 当某个 cc-pane 事件不被支持时，给出原因（前端展示）。
@@ -1289,6 +1322,15 @@ impl std::fmt::Display for PermissionRequestValidationError {
 }
 
 impl std::error::Error for PermissionRequestValidationError {}
+
+/// CLI 经 `OSC 7501;state=…[:app=<app>]` 自报会话状态（开始 / 完成 / 等待 / 空闲）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalStateProtocol {
+    /// `app=` 字段的值
+    pub app: &'static str,
+    /// 它自己的 PTY 里，不带 `app` 的序列是否也算它的
+    pub accepts_untagged: bool,
+}
 
 /// 项目级 hook 定义
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1644,6 +1686,9 @@ mod core_mcp_tools_tests {
     }
 }
 
+/// Internal adapter option: the model id selected for this launch.
+pub const MODEL_ID_OPTION: &str = "__ccpanesModelId";
+
 /// Internal adapter option carrying the resolved managed Provider environment.
 /// The value may contain credentials and must never be logged or forwarded to CLI arguments.
 pub const MANAGED_PROVIDER_ENV_OPTION: &str = "__ccpanesProviderEnv";
@@ -1709,7 +1754,7 @@ impl CliAdapterContext {
 
     pub fn model_id(&self) -> Option<&str> {
         self.adapter_options
-            .get("__ccpanesModelId")
+            .get(MODEL_ID_OPTION)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -1814,13 +1859,6 @@ impl CliAdapterContext {
         }
         Err(last_err
             .unwrap_or_else(|| anyhow::anyhow!("CLI not found; tried: {}", executables.join(", "))))
-    }
-}
-
-pub(crate) fn push_model_arg(args: &mut Vec<String>, ctx: &CliAdapterContext) {
-    if let Some(model_id) = ctx.model_id() {
-        args.push("--model".to_string());
-        args.push(model_id.to_string());
     }
 }
 
@@ -2571,6 +2609,11 @@ impl CliToolRegistry {
         self.adapters.get(id)
     }
 
+    /// 按注册顺序遍历适配器
+    pub fn adapters(&self) -> impl Iterator<Item = &Arc<dyn CliToolAdapter>> {
+        self.order.iter().filter_map(|id| self.adapters.get(id))
+    }
+
     /// 列出所有工具的元信息（保持注册顺序）
     pub fn list_tools(&self) -> Vec<&CliToolInfo> {
         self.order
@@ -2707,6 +2750,10 @@ mod registry_tests {
     }
 
     impl CliToolAdapter for SlowAdapter {
+        fn descriptor(&self) -> &'static CliDescriptor {
+            &crate::claude::DESCRIPTOR
+        }
+
         fn info(&self) -> &CliToolInfo {
             &self.info
         }

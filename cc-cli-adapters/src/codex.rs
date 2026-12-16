@@ -1,5 +1,14 @@
 //! Codex CLI 适配器
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, WslInstall, ANY_OS, GEMINI_API_BASE,
+    MAC,
+};
+use crate::launch_args::{
+    build_launch_args, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime,
+};
 use crate::{
     build_guarded_hook_command, is_guarded_hook_command, resolve_executable, CcPaneEvent,
     CliAdapterContext, CliCommandResult, CliToolAdapter, CliToolCapabilities, CliToolInfo,
@@ -37,6 +46,9 @@ struct HookDef {
     label: &'static str,
     supported: bool,
     reason: Option<&'static str>,
+    /// 用户没设置过时是否写入。新增事件必须是 `false`：hooks.json 一变，Codex 就停在
+    /// 「Hooks need review」等人确认，无人值守的派工会卡死（0.177.4 实测）。
+    default_enabled: bool,
 }
 
 const HOOK_DEFS: &[HookDef] = &[
@@ -49,6 +61,7 @@ const HOOK_DEFS: &[HookDef] = &[
         label: "Context Inject",
         supported: true,
         reason: None,
+        default_enabled: true,
     },
     HookDef {
         name: "plan-archive",
@@ -61,8 +74,99 @@ const HOOK_DEFS: &[HookDef] = &[
         label: "Tool After",
         supported: true,
         reason: None,
+        default_enabled: true,
+    },
+    // 可选：开始 / 结束平时由 Codex 自报的终端状态给出（`terminal_state`），
+    // 这两个 hook 只多带 prompt 与回复原文。
+    HookDef {
+        name: "prompt-submit",
+        subcommand: "prompt-before",
+        event: "UserPromptSubmit",
+        matcher: "",
+        timeout: 5,
+        label: "Prompt Submit",
+        supported: true,
+        reason: None,
+        default_enabled: false,
+    },
+    HookDef {
+        name: "turn-end",
+        subcommand: "turn-end",
+        event: "Stop",
+        matcher: "",
+        timeout: 5,
+        label: "Turn End",
+        supported: true,
+        reason: None,
+        default_enabled: false,
     },
 ];
+
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "codex",
+    display_name: "Codex CLI",
+    product_name: "Codex",
+    short_name: "Codex",
+    executable: "codex",
+    always_auto_approves: false,
+    home: Some(HomeDescriptor {
+        dir_env_var: "CODEX_HOME",
+        default_rel_home: ".codex",
+        data_subdir: None,
+        transcript_subdir: Some("sessions"),
+        shared: &[
+            "config.toml",
+            "AGENTS.md",
+            "AGENTS.override.md",
+            "skills",
+            "prompts",
+            "rules",
+        ],
+        isolated: &[
+            "auth.json",
+            "sessions",
+            "archived_sessions",
+            "history.jsonl",
+            "session_index.jsonl",
+            "memories",
+        ],
+        isolation_env: None,
+    }),
+    install: InstallDescriptor {
+        homepage: Some("https://github.com/openai/codex"),
+        methods: &[
+            InstallMethod::new("npm", "npm install -g @openai/codex", ANY_OS, Some("npm")),
+            InstallMethod::new("Homebrew", "brew install --cask codex", MAC, Some("brew")),
+        ],
+        npm_package: Some("@openai/codex"),
+        pypi_package: None,
+        self_update: None,
+        wsl: Some(WslInstall::Npm),
+        missing_hint: None,
+    },
+    provider_env: ProviderEnvDescriptor {
+        conflict_vars: &[
+            "CODEX_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CCPANES_CODEX_API_KEY",
+        ],
+        // 没有环境变量，只有 config 的 `analytics.enabled`，由适配器追加 `-c`。
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::CodexWire,
+        gemini_base_url_var: GEMINI_API_BASE,
+    },
+    // 走 ACP 桥；引擎列表里默认的「Codex」是原生 App Server（core 的 `acp_engine`）。
+    acp: Some(AcpDescriptor {
+        label: "Codex (ACP)",
+        program: AcpProgram::Npx("@agentclientprotocol/codex-acp@2.2.2"),
+        args: &[],
+        requirement: "npm (npx) + logged-in Codex CLI",
+        env: &[],
+        registry_id: Some("codex-acp"),
+    }),
+};
 
 pub struct CodexAdapter {
     info: CliToolInfo,
@@ -72,16 +176,7 @@ pub struct CodexAdapter {
 impl CodexAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "codex".into(),
-                display_name: "Codex CLI".into(),
-                executable: "codex".into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 supports_provider: true,
                 supports_resume: true,
@@ -1705,7 +1800,11 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                 continue;
             }
 
-            if desired.get(def.name).copied().unwrap_or(true) {
+            if desired
+                .get(def.name)
+                .copied()
+                .unwrap_or(def.default_enabled)
+            {
                 let shell = if allow_windows_host || !cfg!(windows) {
                     HookCommandShell::Posix
                 } else {
@@ -1716,8 +1815,7 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                     def,
                     shell,
                 );
-                let entry = serde_json::json!({
-                    "matcher": def.matcher,
+                let mut entry = serde_json::json!({
                     "hooks": [{
                         "type": "command",
                         "command": command,
@@ -1725,6 +1823,9 @@ printf '%s\n%s\n%s\n' "$(wslpath -w "$cfg")" "$cwd" "$(wslpath -w "$cwd/.git")""
                         "statusMessage": "CC-Panes hook"
                     }]
                 });
+                if !def.matcher.is_empty() {
+                    entry["matcher"] = def.matcher.into();
+                }
                 Self::merge_hook_entry(hooks_obj, def.event, entry);
             } else {
                 Self::remove_hook_entries(hooks_obj, def.event);
@@ -1760,6 +1861,10 @@ impl Default for CodexAdapter {
 }
 
 impl CliToolAdapter for CodexAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn cleanup_user_injections(&self) -> Result<Vec<PathBuf>> {
         let Some(home) = Self::real_codex_home() else {
             return Ok(Vec::new());
@@ -1967,12 +2072,85 @@ impl CliToolAdapter for CodexAdapter {
         Ok(vec![hooks_path])
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
+    /// 三种运行时的差异只有四处：
+    /// - MCP 与隔离片段由调用方生成（端点、要禁用的名字随机器不同）；
+    /// - SSH 非 YOLO 用 `--full-auto`（自动批准但仍受沙箱约束），YOLO 换成绕过审批与沙箱的
+    ///   参数——后者已蕴含 full-auto，有意不叠加；
+    /// - SSH 不注入标题 / 屏幕模式 / 轻量覆盖，沿用远端自己的 TUI 设置；
+    /// - `-C`：WSL 总是传启动目录，本机只有 fork 时传。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let options = input.adapter_options;
+        let ssh = input.runtime == LaunchRuntime::Ssh;
         let mut args = Vec::new();
-        let mut env_inject = HashMap::new();
+        let mut env = HashMap::new();
 
-        crate::push_model_arg(&mut args, ctx);
+        if ssh && input.yolo_mode {
+            Self::push_yolo_mode_arg(&mut args);
+        } else if ssh {
+            args.push("--full-auto".to_string());
+        }
+        push_model(&mut args, input);
+        Self::push_provider_overrides(&mut args, &mut env, input.provider);
+        // 分层原生配置（中转站片段 ← 运行配置片段，已在 core 深合并并拍平成叶子）。
+        // 托管键（路由 / MCP / model / effort / yolo）不会出现在这里，由下面各自注入。
+        args.extend(crate::native_codex_config_args(options));
+        args.extend(input.mcp_args.iter().cloned());
+        if let Some(prompt) = input.append_system_prompt {
+            Self::push_developer_instructions_override(&mut args, prompt);
+        }
+        args.extend(input.mcp_isolation_args.iter().cloned());
 
+        if !ssh {
+            // 标题带 thread-id：resume 与新会话都注入（resume 后活跃线程 id 同样经标题回报）
+            Self::push_terminal_title_override(&mut args);
+            // 屏幕模式：托管会话默认 fullscreen，`adapterOptions.screenMode` 可覆盖
+            Self::push_screen_mode_override(&mut args, options);
+            // 轻量 / 低配（[performance] 经 options 下发；缺键不注入）
+            Self::push_tui_perf_overrides(&mut args, options);
+        }
+        // effort → `-c model_reasoning_effort=<v>`（max 映射 xhigh）。
+        // `-c` 是全局 flag，必须在 resume 子命令之前。
+        if let Some(effort) = crate::effort_from_options(options)
+            .and_then(|effort| crate::codex_reasoning_effort(&effort))
+        {
+            push_flag(&mut args, "-c", format!("model_reasoning_effort={effort}"));
+        }
+        if input.yolo_mode && !ssh {
+            Self::push_yolo_mode_arg(&mut args);
+        }
+        // extraArgs 追加在 resume 子命令 / positional prompt 之前
+        args.extend(crate::extra_args_from_options(options));
+
+        let forks = crate::fork_source(options, input.resume_id)?.is_some();
+        match input.runtime {
+            LaunchRuntime::Local if forks => {
+                let cwd = options
+                    .get("forkCwd")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(input.workspace_path.unwrap_or(input.project_path));
+                push_flag(&mut args, "-C", cwd);
+            }
+            LaunchRuntime::Wsl if !input.launch_dir.is_empty() => {
+                push_flag(&mut args, "-C", input.launch_dir);
+            }
+            LaunchRuntime::Local | LaunchRuntime::Wsl | LaunchRuntime::Ssh => {}
+        }
+        crate::push_codex_session_args(&mut args, options, input.resume_id)?;
+        // [PROMPT] 位置参数（必须在所有 --option 之后）
+        args.extend(input.initial_prompt.map(str::to_string));
+
+        let mut unsupported = vec![LaunchOption::Verbose, LaunchOption::MaxTurns];
+        if ssh {
+            unsupported.push(LaunchOption::ScreenMode);
+        }
+        Ok(LaunchArgs {
+            args,
+            env: env.into_iter().collect(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
+
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // 不隔离 CODEX_HOME：Codex 直接使用真实 ~/.codex（与 Claude 一致），
         // 这样 `codex resume <id>` 能命中真实 sessions、ccswitch 换 provider 后历史不丢。
         // MCP 隔离改由 per-launch `-c` override 完成（见下），无需复制/sanitize home。
@@ -1981,75 +2159,25 @@ impl CliToolAdapter for CodexAdapter {
         Self::migrate_stale_global_ccpanes_mcp_config();
         Self::ensure_yolo_local_project_trust(ctx);
 
-        Self::push_provider_overrides(&mut args, &mut env_inject, ctx.provider.as_ref());
-
-        // 分层原生配置（中转站片段 ← 运行配置片段，已在 core 深合并并拍平成叶子）。
-        // 托管键（路由 / MCP / model / effort / yolo）不会出现在这里，由下面各自注入。
-        args.extend(crate::native_codex_config_args(&ctx.adapter_options));
-
+        let mut input = LaunchArgsInput::local(ctx);
         // MCP 注入使用 Codex 的 per-launch -c override，避免写入用户全局 config.toml。
         if ctx.skip_mcp {
             info!(
                 session_id = %ctx.session_id,
                 "codex: skip_mcp=true, skipping Codex MCP overrides"
             );
-            Self::push_mcp_enabled_override(&mut args, "ccpanes", false);
+            Self::push_mcp_enabled_override(&mut input.mcp_args, "ccpanes", false);
         } else {
-            self.push_mcp_overrides(&mut args, ctx);
+            self.push_mcp_overrides(&mut input.mcp_args, ctx);
         }
-
-        if let Some(ref prompt) = ctx.append_system_prompt {
-            Self::push_developer_instructions_override(&mut args, prompt);
-        }
-
-        Self::push_mcp_isolation_overrides(&mut args, ctx);
+        Self::push_mcp_isolation_overrides(&mut input.mcp_isolation_args, ctx);
 
         // CC-Panes 技能（内置 + 工作空间）：链接进启动目录的 `.agents/skills/`，不写 ~/.codex
         Self::link_project_skills(ctx);
 
-        // 标题带 thread-id：resume 与新会话都注入（resume 后活跃线程 id 同样经标题回报）
-        Self::push_terminal_title_override(&mut args);
-
-        // 屏幕模式：托管会话默认 fullscreen，`adapterOptions.screenMode` 可覆盖
-        Self::push_screen_mode_override(&mut args, &ctx.adapter_options);
-
-        // 轻量 / 低配（[performance] 经 options 下发；缺键不注入）
-        Self::push_tui_perf_overrides(&mut args, &ctx.adapter_options);
-
-        // effort → `-c model_reasoning_effort=<v>`（max 映射 xhigh）。
-        // `-c` 是全局 flag，必须在 resume 子命令之前。
-        if let Some(effort) = crate::effort_from_options(&ctx.adapter_options)
-            .and_then(|effort| crate::codex_reasoning_effort(&effort))
-        {
-            args.push("-c".to_string());
-            args.push(format!("model_reasoning_effort={effort}"));
-        }
-
-        if ctx.yolo_mode {
-            Self::push_yolo_mode_arg(&mut args);
-        }
-
-        // extraArgs 追加在 resume 子命令 / positional prompt 之前
-        args.extend(crate::extra_args_from_options(&ctx.adapter_options));
-
-        if crate::fork_source(&ctx.adapter_options, ctx.resume_id.as_deref())?.is_some() {
-            args.extend([
-                "-C".into(),
-                ctx.adapter_options
-                    .get("forkCwd")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(ctx.workspace_path.as_deref().unwrap_or(&ctx.project_path))
-                    .to_owned(),
-            ]);
-        }
-        crate::push_codex_session_args(&mut args, &ctx.adapter_options, ctx.resume_id.as_deref())?;
-
-        // [PROMPT] 位置参数（必须在所有 --option 之后）
-        if let Some(ref prompt) = ctx.initial_prompt {
-            args.push(prompt.clone());
-        }
-
-        let (command, args) = ctx.resolve_launch("codex", args)?;
+        let launch = build_launch_args(self, &ctx.session_id, &input)?;
+        let (command, args) = ctx.resolve_launch(&self.info.executable, launch.args)?;
+        let env_inject = launch.env.into_iter().collect();
 
         info!(
             session_id = %ctx.session_id,
@@ -2069,17 +2197,32 @@ impl CliToolAdapter for CodexAdapter {
 
     // ============ cc-pane 抽象事件映射 ============
     //
-    // Codex 目前只暴露 SessionStart / PostToolUse 两个事件，其余 cc-pane 事件
-    // 一律返回 None，由前端展示 unsupported_reason。
+    // 只映射实测过载荷的事件（0.177.4），其余返回 None，由前端展示 unsupported_reason。
 
-    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+    fn terminal_state(&self) -> Option<crate::TerminalStateProtocol> {
+        Some(crate::TerminalStateProtocol {
+            app: "codex",
+            accepts_untagged: false,
+        })
+    }
+
+    fn project_hook_default_enabled(&self, hook_name: &str) -> bool {
+        HOOK_DEFS
+            .iter()
+            .find(|def| def.name == hook_name)
+            .is_none_or(|def| def.default_enabled)
+    }
+
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
         use crate::hook_turn::text_field;
-        crate::HookTurnInfo {
+        crate::HookInfo {
             prompt: text_field(payload, &["prompt"]),
             prompt_id: None,
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            ..crate::HookInfo::default()
         }
+        .with_claude_style_tool(payload)
     }
 
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {
@@ -2095,15 +2238,19 @@ impl CliToolAdapter for CodexAdapter {
                 self.render_cc_pane_tool_matcher(matcher).as_deref(),
                 5,
             )),
+            CcPaneEvent::PromptBefore => Some(NativeHookBinding::new("UserPromptSubmit", None, 5)),
+            CcPaneEvent::TurnEnd => Some(NativeHookBinding::new("Stop", None, 5)),
             _ => None,
         }
     }
 
     fn unsupported_cc_pane_event_reason(&self, event: &CcPaneEvent) -> Option<&'static str> {
         match event {
-            CcPaneEvent::SessionInit | CcPaneEvent::SessionResume | CcPaneEvent::ToolAfter(_) => {
-                None
-            }
+            CcPaneEvent::SessionInit
+            | CcPaneEvent::SessionResume
+            | CcPaneEvent::ToolAfter(_)
+            | CcPaneEvent::PromptBefore
+            | CcPaneEvent::TurnEnd => None,
             _ => Some(CC_PANE_EVENT_UNSUPPORTED),
         }
     }
@@ -2563,6 +2710,38 @@ mod tests {
         assert!(config.contains("hooks = true"));
         assert!(hooks.contains("/mnt/c/Users/wuxiran"));
         assert!(hooks.contains("session-init"));
+    }
+
+    /// 默认不写提交 / 结束两个 hook（写了会触发 Codex 的信任界面）；打开才写，关掉就删。
+    #[test]
+    fn turn_hooks_are_opt_in() {
+        let dir = tempdir().unwrap();
+        let adapter = CodexAdapter::new();
+        let binary = PathBuf::from("/opt/cc-panes-cli-hook");
+        let sync = |desired: HashMap<String, bool>| {
+            adapter
+                .sync_project_hooks_for_wsl_launch(dir.path(), &binary, &desired)
+                .unwrap();
+            CodexAdapter::read_hooks_json(dir.path()).unwrap()["hooks"].clone()
+        };
+        let hooks = sync(HashMap::new());
+        assert!(hooks["SessionStart"].is_array());
+        assert!(hooks["UserPromptSubmit"].is_null() && hooks["Stop"].is_null());
+
+        let hooks = sync(HashMap::from([
+            ("prompt-submit".to_string(), true),
+            ("turn-end".to_string(), true),
+        ]));
+        assert!(hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("prompt-before"));
+        assert!(hooks["Stop"][0]["matcher"].is_null());
+
+        let hooks = sync(HashMap::from([("turn-end".to_string(), false)]));
+        assert!(hooks["Stop"].is_null());
+        assert!(!adapter.project_hook_default_enabled("turn-end"));
+        assert!(adapter.project_hook_default_enabled("session-inject"));
     }
 
     #[test]
@@ -3497,7 +3676,7 @@ bearer_token_env_var = "USER_TOKEN"
     // ============ cc-pane 抽象事件映射测试 ============
 
     #[test]
-    fn map_cc_pane_event_only_supports_session_and_tool_after() {
+    fn map_cc_pane_event_covers_only_verified_events() {
         let a = CodexAdapter::new();
         // 支持的事件
         assert!(a.map_cc_pane_event(&CcPaneEvent::SessionInit).is_some());
@@ -3505,14 +3684,14 @@ bearer_token_env_var = "USER_TOKEN"
         assert!(a
             .map_cc_pane_event(&CcPaneEvent::ToolAfter(ToolMatcher::any()))
             .is_some());
+        assert!(a.map_cc_pane_event(&CcPaneEvent::PromptBefore).is_some());
+        assert!(a.map_cc_pane_event(&CcPaneEvent::TurnEnd).is_some());
 
         // 不支持的事件应返回 None
         assert!(a.map_cc_pane_event(&CcPaneEvent::SessionEnd).is_none());
-        assert!(a.map_cc_pane_event(&CcPaneEvent::PromptBefore).is_none());
         assert!(a
             .map_cc_pane_event(&CcPaneEvent::ToolBefore(ToolMatcher::any()))
             .is_none());
-        assert!(a.map_cc_pane_event(&CcPaneEvent::TurnEnd).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::BeforeCompact).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::WaitingInput).is_none());
         assert!(a.map_cc_pane_event(&CcPaneEvent::Error).is_none());
@@ -3526,7 +3705,7 @@ bearer_token_env_var = "USER_TOKEN"
             .unsupported_cc_pane_event_reason(&CcPaneEvent::SessionInit)
             .is_none());
         // 不支持的事件 reason 应非空
-        let reason = a.unsupported_cc_pane_event_reason(&CcPaneEvent::TurnEnd);
+        let reason = a.unsupported_cc_pane_event_reason(&CcPaneEvent::SessionEnd);
         assert!(reason.is_some() && !reason.unwrap().is_empty());
     }
 

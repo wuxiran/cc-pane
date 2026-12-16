@@ -28,8 +28,11 @@
 //!   之后最多再跳过 [`OSC7501_SKIP_MAX`]（256 KiB）找结束符（BEL 或 ST），照常上报；更长的整条丢弃，
 //!   解析回到 Ground，后续序列不受影响。
 //!
-//! 来源限定（[`Osc7501Scope`]）：agy 自己的 PTY 收带 `app=antigravity` 或不带 app 的；shell
-//! 标签页只收带 `app=antigravity` 的；别的 CLI 的 PTY 一概不收。`133;D`（命令结束）清掉这次
+//! Codex 也报同一协议（0.177.4 在 PTY 里实录：`working` / `done` / `blocked:kind=permission` /
+//! `idle`，都带 `app=codex`；按 Esc 打断是 working → idle，没有 done），映射相同。
+//!
+//! 来源限定（[`Osc7501Scope`]，由 adapter 的 `terminal_state()` 声明）：CLI 自己的 PTY 只收它
+//! 自己的；shell 标签页收所有声明过的 app 但必须带标签；没声明的 CLI 一概不收。`133;D`（命令结束）清掉这次
 //! 运行的 7501 状态，同一个 shell 里再跑 agy 不继承上一次的去重记忆。
 //!
 //! `OSC 9;4`（ConEmu 进度协议）例外：识别其 running/paused/error/indeterminate
@@ -47,6 +50,8 @@
 
 use std::time::{Duration, Instant};
 
+use cc_cli_adapters::CliToolRegistry;
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const OSC_INTRO: u8 = b']';
@@ -59,8 +64,6 @@ const OSC_MAX: usize = 2048;
 /// 7501 只截断缓冲、继续找结束符，最多再跳过这么多字节（防止永不结束的序列吞掉输出）。
 const OSC7501_SKIP_MAX: usize = 256 * 1024;
 const OSC7501_PREFIX: &[u8] = b"7501;";
-/// agy 在 7501 里自报的 `app` 值（1.5.22 实录）。
-const AGY_APP: &str = "antigravity";
 /// `blocked:kind=auth` 在启动瞬间（登录态加载前）必闪一次；没工作过且持续超过这么久才算真的
 /// 在等登录。只在有新输出时判定（读线程没有定时器），登录页会持续输出提示 / 回显。
 const AGY_AUTH_PERSIST: Duration = Duration::from_secs(5);
@@ -125,24 +128,44 @@ enum AgyTerminalState {
     Failed,
 }
 
-/// 这个 PTY 接受哪些 OSC 7501（agy 终端状态）序列。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Osc7501Scope {
-    /// 别的 CLI 的 PTY：一概忽略（任何程序都能吐出这个格式，不能让它驱动会话状态）。
-    Ignore,
-    /// 普通 shell 标签页：只认带 `app=antigravity` 的（用户在 shell 里手动跑 agy）。
-    TaggedOnly,
-    /// agy 自己的 PTY：带 `app=antigravity` 或不带 app 字段的都认；别的 app 不认。
-    Any,
+/// 这个 PTY 接受哪些 OSC 7501 序列，由各 adapter 的 `terminal_state()` 决定。
+/// 任何程序都能吐出这个格式，所以只认声明过的来源。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(super) struct Osc7501Scope {
+    /// 接受的 `app=` 值
+    apps: Vec<&'static str>,
+    /// 不带 `app` 的是否也收（只在 CLI 自己的 PTY 里可能为真）
+    accepts_untagged: bool,
 }
 
 impl Osc7501Scope {
-    /// 按 PTY 启动的 CLI 选择：`antigravity` → Any，`none`（shell）→ TaggedOnly，其余 → Ignore。
-    pub(super) fn for_cli_tool(cli_tool_id: &str) -> Self {
-        match cli_tool_id {
-            "antigravity" => Self::Any,
-            "none" | "" => Self::TaggedOnly,
-            _ => Self::Ignore,
+    /// CLI 自己的 PTY 只收它自己的；普通 shell 标签页收所有已声明的 app（用户在里面手动跑），
+    /// 但必须带标签；没声明过的 CLI 一概不收。
+    pub(super) fn for_cli_tool(registry: &CliToolRegistry, cli_tool_id: &str) -> Self {
+        if matches!(cli_tool_id, "none" | "") {
+            return Self {
+                apps: registry
+                    .adapters()
+                    .filter_map(|adapter| adapter.terminal_state())
+                    .map(|state| state.app)
+                    .collect(),
+                accepts_untagged: false,
+            };
+        }
+        registry
+            .get(cli_tool_id)
+            .and_then(|adapter| adapter.terminal_state())
+            .map(|state| Self {
+                apps: vec![state.app],
+                accepts_untagged: state.accepts_untagged,
+            })
+            .unwrap_or_default()
+    }
+
+    fn accepts(&self, app: Option<&str>) -> bool {
+        match app {
+            Some(app) => self.apps.contains(&app),
+            None => self.accepts_untagged,
         }
     }
 }
@@ -174,7 +197,7 @@ impl OscStateDetector {
     pub(super) fn new() -> Self {
         Self {
             agents: DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
-            osc7501_scope: Osc7501Scope::TaggedOnly,
+            osc7501_scope: Osc7501Scope::default(),
             state: State::Ground,
             osc: Vec::new(),
             armed: false,
@@ -296,9 +319,6 @@ impl OscStateDetector {
         let Ok(text) = std::str::from_utf8(pt) else {
             return;
         };
-        if self.osc7501_scope == Osc7501Scope::Ignore {
-            return;
-        }
         let mut state = None;
         let mut kind = None;
         let mut app = None;
@@ -310,13 +330,7 @@ impl OscStateDetector {
                 _ => {}
             }
         }
-        // 来源判定（同 777 的 agent 白名单思路）：shell 标签页只认 agy 自报的 app 标签；
-        // agy 自己的 PTY 才接受不带 app 的变体；明确是别的 app 的一律不认。
-        let accepted = matches!(
-            (app, self.osc7501_scope),
-            (Some(AGY_APP), _) | (None, Osc7501Scope::Any)
-        );
-        if !accepted {
+        if !self.osc7501_scope.accepts(app) {
             return;
         }
         let next = match state {
@@ -512,6 +526,40 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    fn detector_for(cli_tool: &str) -> OscStateDetector {
+        let registry = CliToolRegistry::with_builtin_adapters();
+        OscStateDetector::new().with_osc7501_scope(Osc7501Scope::for_cli_tool(&registry, cli_tool))
+    }
+
+    /// shell 标签页
+    fn detector() -> OscStateDetector {
+        detector_for("none")
+    }
+
+    /// Codex 0.177.4 实录序列：一轮完成、审批、按 Esc 打断。
+    #[test]
+    fn codex_terminal_state_maps_to_turn_events() {
+        let mut d = detector_for("codex");
+        let mut feed = |state: &str| run(&mut d, &osc(&format!("7501;state={state}")));
+        assert!(feed("idle:app=codex").is_empty());
+        assert_eq!(feed("working:app=codex"), vec![event("prompt-before")]);
+        assert_eq!(
+            feed("blocked:app=codex:kind=permission"),
+            vec![event("waiting-input")]
+        );
+        assert_eq!(feed("working:app=codex"), vec![event("prompt-before")]);
+        assert_eq!(feed("done:app=codex"), vec![event("turn-end")]);
+        assert!(feed("idle:app=codex").is_empty());
+        assert_eq!(feed("working:app=codex"), vec![event("prompt-before")]);
+        assert_eq!(
+            feed("idle:app=codex"),
+            vec![OscSignal::AgyIdle { turn_ended: true }]
+        );
+        // 不带标签的、别家的都不收
+        assert!(feed("working").is_empty());
+        assert!(feed("working:app=antigravity").is_empty());
+    }
+
     fn run(d: &mut OscStateDetector, input: &[u8]) -> Vec<OscSignal> {
         let mut out = Vec::new();
         d.process(input, |s| out.push(s));
@@ -537,7 +585,7 @@ mod tests {
 
     #[test]
     fn arms_on_agent_command() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert_eq!(
             run(&mut d, &osc("133;C;claude -p hello")),
             vec![started("claude")]
@@ -546,17 +594,17 @@ mod tests {
 
     #[test]
     fn arms_on_pathed_wrapped_and_windows_commands() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert_eq!(
             run(&mut d, &osc("133;C;/usr/local/bin/codex exec")),
             vec![started("codex")]
         );
-        let mut d2 = OscStateDetector::new();
+        let mut d2 = detector();
         assert_eq!(
             run(&mut d2, &osc("133;C;npx claude")),
             vec![started("claude")]
         );
-        let mut d3 = OscStateDetector::new();
+        let mut d3 = detector();
         assert_eq!(
             run(&mut d3, &osc(r"133;C;C:\Users\x\AppData\npm\claude.cmd")),
             vec![started("claude")]
@@ -587,7 +635,7 @@ mod tests {
 
     #[test]
     fn agy_osc7501_recorded_session_maps_to_cc_pane_events() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let mut bytes = Vec::new();
         for (i, body) in AGY_RECORDED.iter().enumerate() {
             // 夹上 TUI 重绘噪声（CSI / SGR / 光标）与普通文本
@@ -613,7 +661,7 @@ mod tests {
 
     #[test]
     fn agy_osc7501_startup_auth_flash_then_idle_is_silent() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let input = [
             osc_bel("7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA=="),
             osc_bel("7501;state=idle:app=antigravity"),
@@ -624,7 +672,7 @@ mod tests {
 
     #[test]
     fn agy_osc7501_cancel_idle_ends_turn_and_failed_reports_error() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let input = [
             osc_bel("7501;state=working:app=antigravity"),
             osc_bel("7501;state=working:app=antigravity:msg=eA=="),
@@ -647,7 +695,7 @@ mod tests {
     /// done 的 msg 是 base64 的最终回复，长回复会超过 OSC_MAX：状态仍要报出来。
     #[test]
     fn agy_osc7501_long_done_message_still_ends_the_turn() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
         let long_msg = "QUJD".repeat(OSC_MAX);
         let done = osc_bel(&format!("7501;state=done:app=antigravity:msg={long_msg}"));
@@ -661,7 +709,7 @@ mod tests {
 
     #[test]
     fn agy_osc7501_query_split_chunks_and_unknown_states() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         // 能力查询与未知状态
         assert!(run(&mut d, &osc_bel("7501;?")).is_empty());
         assert!(run(&mut d, &osc_bel("7501;state=sleeping:app=antigravity")).is_empty());
@@ -676,7 +724,7 @@ mod tests {
     /// 审阅 #2：别的 CLI 的 PTY 上，7501（带不带 app 标签）一概不进状态机，也不武装。
     #[test]
     fn agy_osc7501_is_ignored_on_other_cli_ptys() {
-        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::Ignore);
+        let mut d = detector_for("claude");
         let input = [
             osc_bel("7501;state=working:app=antigravity"),
             osc_bel("7501;state=blocked:kind=permission"),
@@ -692,7 +740,7 @@ mod tests {
     /// 普通 shell 标签页：只认带 `app=antigravity` 的；不带标签或别的 app 一概忽略。
     #[test]
     fn agy_osc7501_shell_pty_requires_the_app_tag() {
-        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::TaggedOnly);
+        let mut d = detector();
         let untagged = [
             osc_bel("7501;state=working"),
             osc_bel("7501;state=blocked:kind=permission:app=other"),
@@ -710,7 +758,7 @@ mod tests {
     /// 不带 app 的变体只在 agy 自己的 PTY 上接受。
     #[test]
     fn agy_osc7501_app_less_variant_only_on_the_agy_pty() {
-        let mut d = OscStateDetector::new().with_osc7501_scope(Osc7501Scope::Any);
+        let mut d = detector_for("antigravity");
         assert_eq!(
             run(&mut d, &osc_bel("7501;state=working")),
             vec![event("prompt-before")]
@@ -726,7 +774,7 @@ mod tests {
     /// 同一个 shell 里第二次跑 agy：命令结束（133;D）要清掉上一次的去重状态。
     #[test]
     fn agy_osc7501_state_resets_between_runs() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         // 第一次：working 后被 Ctrl-C 打断，没有 done / idle
         assert_eq!(
             run(&mut d, &osc_bel("7501;state=working:app=antigravity")),
@@ -755,7 +803,7 @@ mod tests {
     /// 「完成」）；回到「启动中」。
     #[test]
     fn agy_osc7501_trust_prompt_then_idle_is_not_a_turn_end() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let input = [
             osc_bel("7501;state=blocked:kind=auth:app=antigravity"),
             osc_bel(
@@ -792,7 +840,7 @@ mod tests {
     #[test]
     fn agy_osc7501_persistent_auth_becomes_waiting_input() {
         let t0 = Instant::now();
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let auth = osc_bel("7501;state=blocked:kind=auth:app=antigravity");
         assert!(run_at(&mut d, &auth, t0).is_empty());
         // 阈值内的后续输出：仍按启动闪烁处理
@@ -805,7 +853,7 @@ mod tests {
         assert!(run_at(&mut d, &auth, t0 + AGY_AUTH_PERSIST * 2).is_empty());
 
         // 工作过之后的 auth（登录过期）立即算等待输入
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run_at(&mut d, &osc_bel("7501;state=working:app=antigravity"), t0);
         run_at(&mut d, &osc_bel("7501;state=done:app=antigravity"), t0);
         assert_eq!(run_at(&mut d, &auth, t0), vec![event("waiting-input")]);
@@ -815,7 +863,7 @@ mod tests {
     #[test]
     fn agy_osc7501_auth_flash_cleared_by_idle_never_reports_late() {
         let t0 = Instant::now();
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let input = [
             osc_bel("7501;state=blocked:kind=auth:app=antigravity"),
             osc_bel("7501;state=idle:app=antigravity"),
@@ -833,7 +881,7 @@ mod tests {
             let msg = "A".repeat(body_len.saturating_sub(header.len()));
             let body = format!("{header}{msg}");
             for seq in [osc_bel(&body), osc(&body)] {
-                let mut d = OscStateDetector::new();
+                let mut d = detector();
                 run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
                 // 拆成 4 KiB 的 chunk 喂（PTY 读线程的 buf 大小）
                 let mut got = Vec::new();
@@ -850,7 +898,7 @@ mod tests {
     /// 超过 2 KiB + 256 KiB 的 7501 整条丢弃，之后的序列照常解析（不会吞掉后续输出）。
     #[test]
     fn agy_osc7501_overflow_beyond_skip_limit_recovers() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc_bel("7501;state=working:app=antigravity"));
         let msg = "B".repeat(OSC_MAX + OSC7501_SKIP_MAX + 16);
         let runaway = osc_bel(&format!("7501;state=done:app=antigravity:msg={msg}"));
@@ -877,7 +925,7 @@ mod tests {
 
     #[test]
     fn does_not_arm_on_other_commands() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert!(run(&mut d, &osc("133;C;vim src/main.rs")).is_empty());
         assert!(run(&mut d, &osc("133;C;cat claude.txt")).is_empty());
         assert!(run(&mut d, &osc("133;C;claudexyz")).is_empty());
@@ -885,7 +933,7 @@ mod tests {
 
     #[test]
     fn ccpanes_marker_silently_arms_and_carries_event() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         // 自武装不发 Started（避免 SessionInit 闪烁），只发事件本身
         assert_eq!(
             run(&mut d, &osc("777;notify;CCPanes;claude;prompt-before")),
@@ -905,7 +953,7 @@ mod tests {
 
     #[test]
     fn ccpanes_marker_rejects_unknown_agent() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert!(run(&mut d, &osc("777;notify;CCPanes;evil;turn-end")).is_empty());
         // 同一 chunk 里合法 agent 仍生效
         assert_eq!(
@@ -917,7 +965,7 @@ mod tests {
     #[test]
     fn foreign_osc777_and_osc9_are_ignored() {
         // 第三方通知不映射状态：armed 与否都不产生信号（防误报 WaitingInput）
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert!(run(&mut d, &osc("777;notify;Other;ready")).is_empty());
         assert!(run(&mut d, &osc("9;needs you")).is_empty());
         run(&mut d, &osc("133;C;codex"));
@@ -932,7 +980,7 @@ mod tests {
     #[test]
     fn osc94_maps_progress_states() {
         // F5 徽章兜底通道：running/paused/error/indeterminate/none 各子状态
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert_eq!(
             run(&mut d, &osc("9;4;1;50")),
             vec![progress(ProgressState::Running, 50)]
@@ -958,7 +1006,7 @@ mod tests {
     #[test]
     fn osc94_does_not_arm_or_touch_state_machine() {
         // Progress 是独立通道：不武装（后续 133;D 仍无信号），不发 Started/Event
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert_eq!(
             run(&mut d, &osc("9;4;1;50")),
             vec![progress(ProgressState::Running, 50)]
@@ -970,7 +1018,7 @@ mod tests {
 
     #[test]
     fn osc94_clamps_and_rejects_bad_values() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         // progress > 100 钳制到 100
         assert_eq!(
             run(&mut d, &osc("9;4;1;255")),
@@ -987,7 +1035,7 @@ mod tests {
     #[test]
     fn osc94_bel_terminated_and_split_chunks() {
         // BEL 终止符同样解析
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let mut seq = vec![ESC, OSC_INTRO];
         seq.extend_from_slice(b"9;4;1;75");
         seq.push(BEL);
@@ -996,7 +1044,7 @@ mod tests {
             vec![progress(ProgressState::Running, 75)]
         );
         // 跨 chunk 分片
-        let mut d2 = OscStateDetector::new();
+        let mut d2 = detector();
         assert!(run(&mut d2, &[ESC, OSC_INTRO]).is_empty());
         assert!(run(&mut d2, b"9;4;2").is_empty());
         let mut out = run(&mut d2, b";30");
@@ -1006,7 +1054,7 @@ mod tests {
 
     #[test]
     fn command_exit_carries_exit_code_and_disarms() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc("133;C;claude"));
         assert_eq!(
             run(&mut d, &osc("133;D;0")),
@@ -1015,13 +1063,13 @@ mod tests {
         // 已解除武装：重复 D 无信号
         assert!(run(&mut d, &osc("133;D;0")).is_empty());
         // 未武装时 D 无信号（普通 shell 命令结束）
-        let mut d2 = OscStateDetector::new();
+        let mut d2 = detector();
         assert!(run(&mut d2, &osc("133;D;1")).is_empty());
     }
 
     #[test]
     fn exit_code_absent_is_none() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc("133;C;claude"));
         assert_eq!(
             run(&mut d, &osc("133;D")),
@@ -1031,7 +1079,7 @@ mod tests {
 
     #[test]
     fn ignores_bell_and_plain_output() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc("133;C;claude"));
         assert!(run(&mut d, &[BEL]).is_empty());
         assert!(run(&mut d, b"thinking...\x07more").is_empty());
@@ -1039,7 +1087,7 @@ mod tests {
 
     #[test]
     fn bel_terminated_osc_title_is_ignored() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc("133;C;claude"));
         let mut seq = vec![ESC, OSC_INTRO];
         seq.extend_from_slice(b"0;set title");
@@ -1050,7 +1098,7 @@ mod tests {
     #[test]
     fn bel_terminates_ccpanes_marker() {
         // BEL 与 ESC\ 一样是合法 OSC 终止符
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let mut seq = vec![ESC, OSC_INTRO];
         seq.extend_from_slice(b"777;notify;CCPanes;claude;turn-end");
         seq.push(BEL);
@@ -1059,7 +1107,7 @@ mod tests {
 
     #[test]
     fn sequence_split_across_chunks() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         assert!(run(&mut d, &[ESC, OSC_INTRO]).is_empty());
         assert!(run(&mut d, b"133;C;cla").is_empty());
         let mut out = run(&mut d, b"ude");
@@ -1069,7 +1117,7 @@ mod tests {
 
     #[test]
     fn oversized_osc_is_dropped_without_panic() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         run(&mut d, &osc("133;C;claude"));
         let mut seq = vec![ESC, OSC_INTRO];
         seq.extend(std::iter::repeat_n(b'x', OSC_MAX + 100));
@@ -1085,7 +1133,7 @@ mod tests {
     #[test]
     fn ground_skip_scan_handles_csi_flood() {
         // TUI 典型输出：大量 CSI/SGR 序列夹杂正文，其间的 OSC 标记仍被解析
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let mut stream = Vec::new();
         for _ in 0..50 {
             stream.extend_from_slice(b"\x1b[2K\x1b[38;5;208mspinner frame\x1b[0m\r");
@@ -1097,7 +1145,7 @@ mod tests {
 
     #[test]
     fn overlong_event_name_is_rejected() {
-        let mut d = OscStateDetector::new();
+        let mut d = detector();
         let long = "x".repeat(65);
         assert!(run(&mut d, &osc(&format!("777;notify;CCPanes;claude;{long}"))).is_empty());
     }
