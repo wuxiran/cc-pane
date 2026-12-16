@@ -26,12 +26,16 @@ impl CliSessionStore for ClaudeSessions {
     /// - 查找 / 索引：供应商配置目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、额外账号目录、登录账号。
     /// - 列表 / 迁移：`CLAUDE_CONFIG_DIR`（没设则 `~/.claude`）、登录账号。迁移会移动文件，
     ///   不去碰别的工具管理的额外账号目录。
-    /// - 用量：`~/.claude`、登录账号。扩大范围会改变历史总数，保持原口径。
+    /// - 用量：`~/.claude`、额外账号目录、登录账号。`CLAUDE_CONFIG_DIR` 不算：它随启动环境变，
+    ///   历史总数会跟着跳。
     fn roots(&self, ctx: &RootContext, purpose: RootPurpose) -> Vec<SessionScanRoot> {
         let env_dir = ctx.env_dir("CLAUDE_CONFIG_DIR");
         let default_dir = ctx.home().map(|home| home.join(".claude"));
         let dirs: Vec<PathBuf> = match purpose {
-            RootPurpose::Usage => default_dir.into_iter().collect(),
+            RootPurpose::Usage => default_dir
+                .into_iter()
+                .chain(ctx.extra_account_dirs(self.id()))
+                .collect(),
             RootPurpose::List => env_dir.or(default_dir).into_iter().collect(),
             RootPurpose::Lookup | RootPurpose::Index => ctx
                 .provider_config_dir()
@@ -234,7 +238,16 @@ impl UsageScanner for ClaudeSessions {
     fn scan(&self, path: &Path) -> Result<SessionUsageScan, String> {
         claude_session_service::scan_session_usage(path)
     }
+    fn copies(&self) -> Option<&dyn SessionCopies> {
+        Some(self)
+    }
     fn session_id(&self, path: &Path) -> Option<String> {
         file_stem(path)
+    }
+}
+
+impl SessionCopies for ClaudeSessions {
+    fn scan(&self, copies: &[PathBuf]) -> Result<SessionUsageScan, String> {
+        claude_session_service::scan_session_copies(copies)
     }
 }

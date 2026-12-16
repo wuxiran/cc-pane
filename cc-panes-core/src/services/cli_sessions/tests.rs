@@ -50,8 +50,8 @@ fn claude_roots_by_purpose() {
         PathBuf::from("/provider-config/projects"),
         env.clone(),
         default.clone(),
-        extra_a,
-        extra_b,
+        extra_a.clone(),
+        extra_b.clone(),
         account.clone(),
     ];
 
@@ -61,10 +61,10 @@ fn claude_roots_by_purpose() {
         roots("claude", &ctx, RootPurpose::List),
         vec![env, account.clone()]
     );
-    // 用量口径不随环境变量和额外账号目录变，否则历史总数会跳。
+    // 用量口径不随环境变量变，否则历史总数会跳。
     assert_eq!(
         roots("claude", &ctx, RootPurpose::Usage),
-        vec![default, account]
+        vec![default, extra_a, extra_b, account]
     );
 }
 

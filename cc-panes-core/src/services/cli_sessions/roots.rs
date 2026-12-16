@@ -7,7 +7,7 @@
 //! | [`RootPurpose::Lookup`] 按会话 id 找文件 | 所有可能的位置（id 精确匹配，多找不会认错） |
 //! | [`RootPurpose::Index`] 会话索引 | 所有现行位置 |
 //! | [`RootPurpose::List`] 列历史、迁移会话 | 当前生效的默认目录 + 登录账号目录 |
-//! | [`RootPurpose::Usage`] 用量统计 | 主目录下的默认目录 + 登录账号目录（+ Codex 的 `CODEX_HOME` 与旧隔离目录） |
+//! | [`RootPurpose::Usage`] 用量统计 | 主目录下的默认目录 + 登录账号目录（+ Claude 的额外账号目录、Codex 的 `CODEX_HOME` 与旧隔离目录） |
 
 use super::CliSessionStore;
 use crate::models::provider::Provider;

@@ -1,13 +1,14 @@
 #[cfg(test)]
 use crate::models::UsageEntry;
 use crate::models::{
-    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, UsageActivityResult,
-    UsageDayPoint, UsageQueryResult, UsageStatsDelta, UsageTotals, WslDistro, WslDistroState,
+    ContextUsageSnapshot, ContextUsageStatus, SessionCostSnapshot, SessionUsageScan,
+    UsageActivityResult, UsageDayPoint, UsageModelDelta, UsageQueryResult, UsageSessionRecord,
+    UsageStatsDelta, UsageTotals, WslDistro, WslDistroState,
 };
 use crate::repository::UsageStatsRepository;
 use crate::services::cli_sessions::{
     collect_jsonl_files_limited, session_roots, store, stores, ContextObservation, ContextReader,
-    CostReader, RootContext, RootPurpose, UsageScanner,
+    CostReader, RootContext, RootPurpose, SessionCopies, UsageScanner,
 };
 use crate::services::session_cost::{CostLedger, PRICING_AS_OF};
 use crate::services::usage_activity;
@@ -33,6 +34,10 @@ const WSL_DISCOVERY_REFRESH_TICKS: u32 = 10;
 const USAGE_SCAN_ALGO_VERSION: u64 = 5;
 /// 版本号伪装成一条 scan_state 记录存储（jsonl_path 用 sentinel，不会与真实路径冲突）
 const USAGE_SCAN_ALGO_VERSION_KEY: &str = "_algo_version";
+/// 同一会话的其他副本的扫描状态键前缀。
+const COPY_STATE_PREFIX: &str = "copy:";
+/// 一组副本上次合并时的批次号的键前缀，见 [`UsageStatsService::scan_copies`]。
+const COPY_BATCH_PREFIX: &str = "copies:";
 const CONTEXT_USAGE_PARSER_VERSION: &str = "context-v1";
 const MAX_CONTEXT_SCAN_FILES: usize = 20_000;
 const MAX_SESSION_COST_LEDGERS: usize = 64;
@@ -67,6 +72,13 @@ enum Twin {
     /// 本目录改过位置，值为默认目录。
     Default(PathBuf),
 }
+
+/// 按天、按模型的聚合与会话记录。
+type AggregatedUsage = (
+    Vec<UsageStatsDelta>,
+    Vec<UsageModelDelta>,
+    Option<UsageSessionRecord>,
+);
 
 struct ContextRequest {
     record: crate::repository::LaunchRecord,
@@ -1001,62 +1013,218 @@ impl UsageStatsService {
         if let Some(providers) = self.provider_service.as_ref() {
             native = native.with_providers(&providers.list_providers());
         }
+        native = native.with_extra_account_dirs(self.extra_account_dirs());
         self.scan_roots(collect_scan_roots(&native, &wsl_distros, wsl_vm_running));
         Ok(())
     }
 
     fn scan_roots(&self, roots: Vec<ScanRoot>) {
-        for root in roots {
-            if !self.scan_root(&root) {
+        let mut roots = std::collections::VecDeque::from(roots);
+        while let Some(root) = roots.pop_front() {
+            let finished = match root.scanner.copies() {
+                None => self.scan_root(&root),
+                Some(copies) => {
+                    // 同一环境下这个 CLI 的所有根一起扫：副本散在各个根里。
+                    let in_group = |other: &ScanRoot| {
+                        other.scanner.label() == root.scanner.label() && other.origin == root.origin
+                    };
+                    let mut group = vec![root.clone()];
+                    group.extend(roots.iter().filter(|other| in_group(other)).cloned());
+                    roots.retain(|other| !in_group(other));
+                    self.scan_copied_roots(copies, &group)
+                }
+            };
+            if !finished {
                 debug!("Usage scan stopped: database writes are paused");
                 break;
             }
         }
     }
 
-    /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
-    fn scan_root(&self, root: &ScanRoot) -> bool {
-        let cli = root.scanner.label();
-        let paths = root.scanner.files(&root.path);
+    fn list_root_files(&self, root: &ScanRoot) -> Vec<PathBuf> {
+        let mut paths = root.scanner.files(&root.path);
         info!(
-            cli,
+            cli = root.scanner.label(),
             origin = ?root.origin,
             path = %root.path.display(),
             file_count = paths.len(),
             "Scanning usage stats root"
         );
-        for path in paths {
-            if !path.is_file() {
-                continue;
-            }
-            if let Err(error) = self.scan_root_file(root, &path) {
-                if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
-                    return false;
-                }
-                let first_failure = self
-                    .scan_failure_warned
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(path.clone());
-                if first_failure {
-                    warn!(
-                        cli,
-                        origin = ?root.origin,
-                        path = %path.display(),
-                        err = %error,
-                        "Failed to scan usage file (further failures for this file are logged at debug)"
-                    );
-                } else {
-                    tracing::debug!(
-                        cli,
-                        path = %path.display(),
-                        err = %error,
-                        "Failed to scan usage file (repeat)"
-                    );
-                }
+        paths.retain(|path| path.is_file());
+        paths
+    }
+
+    /// 扫一个根目录；写库被暂停时返回 `false`，调用方停止整轮扫描。
+    fn scan_root(&self, root: &ScanRoot) -> bool {
+        self.list_root_files(root)
+            .iter()
+            .all(|path| self.may_continue(root, path, self.scan_root_file(root, path)))
+    }
+
+    /// 几个根里相对路径相同的文件合成一条记录，记在第一个根（默认目录）的路径下，不管那里有没有
+    /// 这个文件。这样会话复制、搬走、再搬回来，都还是同一条。返回值同 [`Self::scan_root`]。
+    fn scan_copied_roots(&self, copies: &dyn SessionCopies, roots: &[ScanRoot]) -> bool {
+        let Some(first) = roots.first() else {
+            return true;
+        };
+        let mut by_relative: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        for root in roots {
+            for path in self.list_root_files(root) {
+                let relative = path.strip_prefix(&root.path).unwrap_or(&path).to_path_buf();
+                by_relative.entry(relative).or_default().push(path);
             }
         }
+        by_relative.into_iter().all(|(relative, files)| {
+            let recorded_as = first.path.join(relative);
+            let result = self.scan_copies(first.scanner, copies, &files, &recorded_as);
+            self.may_continue(first, &recorded_as, result)
+        })
+    }
+
+    /// 记下单个文件的失败（不影响其他文件）；写库被暂停时返回 `false`。
+    fn may_continue(&self, root: &ScanRoot, path: &Path, result: Result<()>) -> bool {
+        let Err(error) = result else {
+            return true;
+        };
+        if error.to_string() == crate::services::BACKGROUND_WRITES_PAUSED {
+            return false;
+        }
+        let cli = root.scanner.label();
+        let first_failure = self
+            .scan_failure_warned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path.to_path_buf());
+        if first_failure {
+            warn!(
+                cli,
+                origin = ?root.origin,
+                path = %path.display(),
+                err = %error,
+                "Failed to scan usage file (further failures for this file are logged at debug)"
+            );
+        } else {
+            tracing::debug!(
+                cli,
+                path = %path.display(),
+                err = %error,
+                "Failed to scan usage file (repeat)"
+            );
+        }
         true
+    }
+
+    /// `files` 是同一会话的全部副本，合成一份以 `recorded_as` 的名义落库。
+    ///
+    /// 默认目录那份沿用以前的扫描状态，没有别的副本时与普通文件完全一样（升级后不重读）；
+    /// 其余副本的状态另存一个键，原键只说明「它以前单独记过账」，要撤掉。
+    ///
+    /// 副本的状态里带着合并批次：某份副本缺席时（目录从设置里移除、盘没挂上）若重算过，
+    /// 它回来后即使没变也要重新并进来。只是缺席、其余没变则不重算，已记下的用量保留。
+    fn scan_copies(
+        &self,
+        scanner: &dyn UsageScanner,
+        copies: &dyn SessionCopies,
+        files: &[PathBuf],
+        recorded_as: &Path,
+    ) -> Result<()> {
+        let mut sources: Vec<(PathBuf, String, u64, i64)> = Vec::new();
+        let mut recorded_alone: Vec<String> = Vec::new();
+        let mut real_paths = HashSet::new();
+        let mut changed = false;
+        let batch_key = format!("{COPY_BATCH_PREFIX}{}", recorded_as.to_string_lossy());
+        let batch = self.scan_state(&batch_key)?.map(|(batch, _)| batch);
+        for path in files {
+            let key = path.to_string_lossy().into_owned();
+            let state_key = if path == recorded_as {
+                key
+            } else {
+                if self.scan_state(&key)?.is_some_and(|state| state != (0, 0)) {
+                    recorded_alone.push(key.clone());
+                }
+                // 读不了的副本不能拖累其他副本。
+                if files.len() > 1 && fs::File::open(path).is_err() {
+                    continue;
+                }
+                format!("{COPY_STATE_PREFIX}{key}")
+            };
+            // 软链指向的是同一个文件。
+            if files.len() > 1
+                && !real_paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()))
+            {
+                continue;
+            }
+            let metadata = fs::metadata(path).with_context(|| {
+                format!("Failed to read usage jsonl metadata: {}", path.display())
+            })?;
+            let identity = (metadata.len(), modified_mtime_ms(&metadata));
+            let known = match batch {
+                Some(batch) if path != recorded_as => Some(in_batch(identity, batch)),
+                None if path != recorded_as => None,
+                _ => Some(identity),
+            };
+            changed |= known.is_none() || self.scan_state(&state_key)? != known;
+            sources.push((path.clone(), state_key, identity.0, identity.1));
+        }
+        if sources.is_empty() || (!changed && recorded_alone.is_empty()) {
+            return Ok(());
+        }
+
+        let paths: Vec<PathBuf> = sources.iter().map(|(path, ..)| path.clone()).collect();
+        let scan = copies
+            .scan(&paths)
+            .map_err(|e| anyhow!(e))
+            .with_context(|| format!("Failed to parse usage jsonl: {}", recorded_as.display()))?;
+        let aggregated = self.aggregate(scanner, &paths[0], &scan);
+        let _permit = self
+            .background_write_gate
+            .try_write()
+            .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
+        self.store_usage(&recorded_as.to_string_lossy(), aggregated)?;
+        for key in &recorded_alone {
+            self.repo
+                .delete_jsonl_stats(key)
+                .and_then(|()| self.repo.upsert_scan_state(key, 0, 0))
+                .map_err(|e| anyhow!(e))?;
+        }
+        // 状态最后写：中途失败的话下一轮会重来。
+        let save = |key: &str, (len, mtime_ms): (u64, i64)| {
+            self.repo
+                .upsert_scan_state(key, len, mtime_ms)
+                .map_err(|e| anyhow!(e))
+                .context("Failed to update usage scan state")
+        };
+        let default_key = recorded_as.to_string_lossy();
+        let only_default = sources.iter().all(|(path, ..)| path == recorded_as);
+        let new_batch = stable_hash(&sources);
+        if !only_default || batch.is_some() {
+            save(&batch_key, (new_batch, 0))?;
+        }
+        if sources.iter().all(|(path, ..)| path != recorded_as)
+            && self.scan_state(&default_key)?.is_some()
+        {
+            save(&default_key, (0, 0))?;
+        }
+        for (path, state_key, len, mtime_ms) in &sources {
+            let identity = (*len, *mtime_ms);
+            let state = if path == recorded_as {
+                identity
+            } else {
+                in_batch(identity, new_batch)
+            };
+            save(state_key, state)?;
+        }
+        Ok(())
+    }
+
+    /// 上次扫描时的（大小，修改时间）。
+    fn scan_state(&self, key: &str) -> Result<Option<(u64, i64)>> {
+        Ok(self
+            .repo
+            .get_scan_state(key)
+            .map_err(|e| anyhow!(e))
+            .with_context(|| format!("Failed to read scan state: {key}"))?
+            .map(|state| (state.last_byte_offset, state.last_mtime_ms)))
     }
 
     fn scan_root_file(&self, root: &ScanRoot, path: &Path) -> Result<()> {
@@ -1141,7 +1309,6 @@ impl UsageStatsService {
 
         // 全文件重读 + REPLACE 该文件在各统计表里的行（幂等）。
         // 不再用增量 byte_offset，因为 REPLACE 语义要求 deltas 是"文件当前完整状态的聚合"。
-        let cli_tool = scanner.label();
         let scan = scanner
             .scan(path)
             .map_err(|e| anyhow!(e))
@@ -1149,32 +1316,12 @@ impl UsageStatsService {
 
         // 归属工作空间（Codex / Pi 会重新打开并解析会话文件）和聚合都在取许可之前做完：
         // 许可只包住下面两次写，慢文件系统不挡只读切换（docs/123 S2b）。
-        let aggregated = if scan.entries.is_empty() && scan.turn_dates.is_empty() {
-            None
-        } else {
-            let workspace = self.resolve_session_workspace(scanner, path);
-            Some((
-                usage_activity::aggregate_scan(cli_tool, &workspace, &scan),
-                usage_activity::aggregate_models(cli_tool, &workspace, &scan),
-                usage_activity::session_record(cli_tool, &workspace, &scan),
-            ))
-        };
+        let aggregated = self.aggregate(scanner, path, &scan);
         let _permit = self
             .background_write_gate
             .try_write()
             .ok_or_else(|| anyhow!(crate::services::BACKGROUND_WRITES_PAUSED))?;
-        // 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据
-        if let Some((deltas, model_deltas, session)) = aggregated {
-            self.repo
-                .replace_file_usage(&path_string, &deltas, &model_deltas, session.as_ref())
-                .map_err(|e| anyhow!(e))
-                .context("Failed to upsert usage stats")?;
-        } else {
-            self.repo
-                .delete_jsonl_stats(&path_string)
-                .map_err(|e| anyhow!(e))
-                .context("Failed to clear previous usage stats for file")?;
-        }
+        self.store_usage(&path_string, aggregated)?;
 
         // scan_state 现在只是 "mtime + size 缓存"，下次靠它跳过未变文件
         self.repo
@@ -1182,6 +1329,42 @@ impl UsageStatsService {
             .map_err(|e| anyhow!(e))
             .context("Failed to update usage scan state")?;
         Ok(())
+    }
+
+    /// `path` 用来认会话属于哪个工作空间。没有任何用量与提问时返回 `None`。
+    fn aggregate(
+        &self,
+        scanner: &dyn UsageScanner,
+        path: &Path,
+        scan: &SessionUsageScan,
+    ) -> Option<AggregatedUsage> {
+        if scan.entries.is_empty() && scan.turn_dates.is_empty() {
+            return None;
+        }
+        let cli_tool = scanner.label();
+        let workspace = self.resolve_session_workspace(scanner, path);
+        Some((
+            usage_activity::aggregate_scan(cli_tool, &workspace, scan),
+            usage_activity::aggregate_models(cli_tool, &workspace, scan),
+            usage_activity::session_record(cli_tool, &workspace, scan),
+        ))
+    }
+
+    /// 先删该文件所有旧行再写新的（同一事务）→ 文件被截断 / 某 date 被删后不残留 stale 数据。
+    /// 调用方持有写库许可。
+    fn store_usage(&self, recorded_as: &str, aggregated: Option<AggregatedUsage>) -> Result<()> {
+        match aggregated {
+            Some((deltas, models, session)) => self
+                .repo
+                .replace_file_usage(recorded_as, &deltas, &models, session.as_ref())
+                .map_err(|e| anyhow!(e))
+                .context("Failed to upsert usage stats"),
+            None => self
+                .repo
+                .delete_jsonl_stats(recorded_as)
+                .map_err(|e| anyhow!(e))
+                .context("Failed to clear previous usage stats for file"),
+        }
     }
 
     fn resolve_pty_context(&self, session_id: &str) -> (String, String) {
@@ -1677,6 +1860,19 @@ fn apply_row_to_day(day: &mut UsageDayPoint, cli_tool: &str, totals: &UsageTotal
             day.unknown_chars += totals.char_count;
         }
     }
+}
+
+/// 存进扫描状态的哈希；去掉最高位，数据库里是有符号整数。
+fn stable_hash(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish() >> 1
+}
+
+/// 副本的扫描状态：大小里掺进合并批次，换了批次就对不上。
+fn in_batch((len, mtime_ms): (u64, i64), batch: u64) -> (u64, i64) {
+    (stable_hash(&(len, batch)), mtime_ms)
 }
 
 fn collect_scan_roots(
@@ -2797,6 +2993,10 @@ mod flush_tests;
 #[cfg(test)]
 #[path = "usage_store_contract_tests.rs"]
 mod store_contract_tests;
+
+#[cfg(test)]
+#[path = "usage_claude_copies_tests.rs"]
+mod claude_copies_tests;
 
 #[cfg(test)]
 #[path = "usage_codex_home_tests.rs"]

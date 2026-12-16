@@ -293,10 +293,20 @@ pub(crate) trait UsageScanner: Sync {
         collect_jsonl_files(root)
     }
     fn scan(&self, path: &Path) -> Result<SessionUsageScan, String>;
+    /// 各会话根里相对路径相同的文件是同一个会话的副本（可能各自续写），能合成一次扫描。
+    /// `None` = 每个文件各算各的。
+    fn copies(&self) -> Option<&dyn SessionCopies> {
+        None
+    }
     /// 文件对应的会话 id，用来归到工作空间；`None` 归到全局。
     fn session_id(&self, _path: &Path) -> Option<String> {
         None
     }
+}
+
+pub(crate) trait SessionCopies: Sync {
+    /// 每条消息只算一次。
+    fn scan(&self, copies: &[PathBuf]) -> Result<SessionUsageScan, String>;
 }
 
 fn file_stem(path: &Path) -> Option<String> {
