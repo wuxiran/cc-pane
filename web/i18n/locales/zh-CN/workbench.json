@@ -36,6 +36,7 @@
   "waitedJustNow": "刚刚",
   "staleDays": "{{count}} 天没动",
   "suggestDone": "看起来做完了？",
+  "youSaid": "你：",
   "parentTag": "父任务",
   "childProgress": "子任务 {{total}} · 完成 {{done}}",
   "fromChild": "子任务「{{title}}」在等你",
@@ -77,6 +78,7 @@
     "tidy": "整理画布",
     "fit": "适应窗口",
     "takeMeThere": "去布局",
+    "popOut": "弹出终端",
     "continue": "继续会话",
     "newChild": "新建子任务…",
     "setParent": "设为子任务",
@@ -170,21 +172,16 @@
     "goal": "目标（可选）",
     "goalPlaceholder": "一句话说清楚做成什么样",
     "prompt": "第一句话（可选）",
-    "promptPlaceholder": "填了就开一个会话，把这句话发给 agent",
+    "promptPlaceholder": "填了就开一个会话，把这句话发给 agent；可以拖入或粘贴文件、图片",
     "project": "项目",
     "projectPlaceholder": "选择项目",
     "cli": "Agent",
     "create": "创建",
     "createAndStart": "创建并开始",
     "cancel": "取消",
-    "noProjects": "还没有项目，先在侧栏添加一个"
-  },
-  "strip": {
-    "title": "需要你",
-    "empty": "没有在等你的事",
-    "more": "+{{count}} 去工作台",
-    "open": "打开工作台",
-    "dismiss": "知道了，不用再提醒"
+    "noProjects": "还没有项目，先在侧栏添加一个",
+    "attachRemote": "SSH 项目读不到本机文件，附件不会发过去",
+    "attach": "添加文件"
   },
   "recap": {
     "title": "回到「{{title}}」",

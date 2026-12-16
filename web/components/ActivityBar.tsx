@@ -1,7 +1,11 @@
 import { ArrowUpCircle, Boxes, CalendarClock, Cloud, Contact, FolderTree, House, Settings } from "lucide-react";
 import { ACTIVITY_ICON_ACTIVE, ACTIVITY_ICON_IDLE } from "@/components/activityBarIconStyle";
 import { openAutomationsDialog } from "@/stores/useAutomationsDialogStore";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { moveActivityItem, orderActivityItems } from "@/lib/activityBarOrder";
 import { useTranslation } from "react-i18next";
 import LayoutBar from "@/components/LayoutBar";
 import ModuleAddMenu from "@/components/modules/ModuleAddMenu";
@@ -269,6 +273,22 @@ function ModuleContextMenu() {
   );
 }
 
+/** 可拖动的图标外壳：只接指针拖动，不加 role / tabIndex，图标按钮自己的键盘行为不变。 */
+function SortableActivityItem({ id, children }: { id: string; children: ReactNode }) {
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      data-activity-item={id}
+      className={isDragging ? "relative z-10 opacity-60" : undefined}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      {...listeners}
+    >
+      {children}
+    </div>
+  );
+}
+
 export default function ActivityBar() {
   const { t } = useTranslation("sidebar");
   const layoutSwitcherMode = useLayoutUiStore((state) => state.switcherMode);
@@ -288,6 +308,10 @@ export default function ActivityBar() {
   const aiPanelUnreadCount = useAiPanelStore((state) => state.unreadPanelIds.length);
   const preferences = useModulePrefsStore((state) => state.preferences);
   const pluginViews = usePluginViewEntries();
+  const itemOrder = useActivityBarStore((state) => state.itemOrder);
+  const setItemOrder = useActivityBarStore((state) => state.setItemOrder);
+  // 移动几像素才算拖动，普通点击不受影响
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   const visibleModules = MODULE_CONSUMERS.activityBar.filter((module) => {
     const preference = preferences[module.id];
@@ -304,6 +328,71 @@ export default function ActivityBar() {
     if (id === "todo") return appViewMode === id && sidebarVisible;
     if (id === "workbench") return appViewMode === "home" && homeMode === "workbench";
     return activeView === id && sidebarVisible && appViewMode === "panes";
+  };
+
+  // 中段图标：默认顺序就是这里的书写顺序，用户可以拖动改排
+  const items = new Map<string, ReactNode>([
+    ["explorer",
+      <ActivityBarIcon
+        icon={<FolderTree className={ICON_CLASS} />}
+        label={t("workspaces")}
+        active={activeView === "explorer" && sidebarVisible && appViewMode === "panes"}
+        onClick={() => toggleView("explorer")}
+      />],
+    // 供应商 / 运行配置：独立入口，不再埋在设置里
+    ["providers",
+      <ActivityBarIcon
+        icon={<Cloud className={ICON_CLASS} />}
+        label={t("providers")}
+        active={appViewMode === "providers"}
+        onClick={useActivityBarStore.getState().toggleProvidersMode}
+      />],
+    // 通讯录：常驻、有人设的 Bot 联系人（原在资源管理器标题旁）
+    ["contacts",
+      <ActivityBarIcon
+        icon={<Contact className={ICON_CLASS} />}
+        label={t("bots.tab")}
+        active={activeView === "contacts" && sidebarVisible && appViewMode === "panes"}
+        onClick={() => toggleView("contacts")}
+      />],
+    ["resources",
+      <ActivityBarIcon
+        icon={<Boxes className={ICON_CLASS} />}
+        label={t("moduleNames.resources")}
+        active={appViewMode === "resources"}
+        onClick={toggleResourcesMode}
+      />],
+    // 界面插件登记的全屏视图（activitybar.view）
+    ...pluginViews.map(({ entry, title, active, open }): [string, ReactNode] => [
+      `plugin:${entry.key}`,
+      <ActivityBarIcon
+        icon={<PluginViewIcon icon={entry.spec.icon} className={ICON_CLASS} />}
+        label={title}
+        active={active}
+        onClick={open}
+        testId={`activity-plugin-view-${entry.pluginId}-${entry.spec.id}`}
+      />,
+    ]),
+    ...visibleModules.map((module): [string, ReactNode] => {
+      const Icon = module.icon;
+      return [
+        `module:${module.id}`,
+        <ActivityBarIcon
+          moduleId={module.id}
+          icon={<Icon className={ICON_CLASS} />}
+          label={t(module.titleKey as never)}
+          active={isModuleActive(module.id)}
+          onClick={() => module.open("activityBar")}
+          badge={module.badge?.({ bindings, aiPanelUnreadCount })}
+        />,
+      ];
+    }),
+  ]);
+  const defaultIds = [...items.keys()];
+  const orderedIds = orderActivityItems(itemOrder, defaultIds);
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    setItemOrder(moveActivityItem(itemOrder, defaultIds, String(active.id), String(over.id)));
   };
 
   return (
@@ -337,57 +426,15 @@ export default function ActivityBar() {
           </div>
 
           <div className="flex w-full flex-col gap-1.5">
-            <ActivityBarIcon
-              icon={<FolderTree className={ICON_CLASS} />}
-              label={t("workspaces")}
-              active={activeView === "explorer" && sidebarVisible && appViewMode === "panes"}
-              onClick={() => toggleView("explorer")}
-            />
-            {/* 供应商 / 运行配置：独立入口，不再埋在设置里 */}
-            <ActivityBarIcon
-              icon={<Cloud className={ICON_CLASS} />}
-              label={t("providers")}
-              active={appViewMode === "providers"}
-              onClick={useActivityBarStore.getState().toggleProvidersMode}
-            />
-            {/* 通讯录：常驻、有人设的 Bot 联系人（原在资源管理器标题旁） */}
-            <ActivityBarIcon
-              icon={<Contact className={ICON_CLASS} />}
-              label={t("bots.tab")}
-              active={activeView === "contacts" && sidebarVisible && appViewMode === "panes"}
-              onClick={() => toggleView("contacts")}
-            />
-            <ActivityBarIcon
-              icon={<Boxes className={ICON_CLASS} />}
-              label={t("moduleNames.resources")}
-              active={appViewMode === "resources"}
-              onClick={toggleResourcesMode}
-            />
-{/* 界面插件登记的全屏视图（activitybar.view） */}
-            {pluginViews.map(({ entry, title, active, open }) => (
-              <ActivityBarIcon
-                key={entry.key}
-                icon={<PluginViewIcon icon={entry.spec.icon} className={ICON_CLASS} />}
-                label={title}
-                active={active}
-                onClick={open}
-                testId={`activity-plugin-view-${entry.pluginId}-${entry.spec.id}`}
-              />
-            ))}
-            {visibleModules.map((module) => {
-              const Icon = module.icon;
-              return (
-                <ActivityBarIcon
-                  key={module.id}
-                  moduleId={module.id}
-                  icon={<Icon className={ICON_CLASS} />}
-                  label={t(module.titleKey as never)}
-                  active={isModuleActive(module.id)}
-                  onClick={() => module.open("activityBar")}
-                  badge={module.badge?.({ bindings, aiPanelUnreadCount })}
-                />
-              );
-            })}
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext items={orderedIds} strategy={verticalListSortingStrategy}>
+                {orderedIds.map((id) => (
+                  <SortableActivityItem key={id} id={id}>
+                    {items.get(id)}
+                  </SortableActivityItem>
+                ))}
+              </SortableContext>
+            </DndContext>
           </div>
 
           <div className="mt-auto flex w-full flex-col items-center gap-1.5 pb-2">

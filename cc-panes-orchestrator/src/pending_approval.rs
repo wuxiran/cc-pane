@@ -33,6 +33,11 @@ const QUESTION_MARKERS: &[&str] = &[
 
 const CHOICE_MARKERS: &[&str] = &["1. yes", "press enter to confirm", "esc to cancel", "(y/n)"];
 
+/// Codex's startup update menu. Its own choice line is required: other CLIs print
+/// "Update available" in a footer without blocking on it.
+const UPDATE_MARKER: &str = "update available";
+const UPDATE_CHOICE_MARKER: &str = "skip until next version";
+
 fn strip_frame(line: &str) -> &str {
     line.trim_matches(|c: char| {
         c.is_whitespace() || matches!(c, '│' | '┃' | '║' | '|' | '╭' | '╰' | '╮' | '╯' | '─')
@@ -60,6 +65,29 @@ pub fn detect_pending_approval(lines: &[String]) -> Option<String> {
         .take(MAX_PROMPT_CHARS)
         .collect();
     Some(prompt)
+}
+
+/// The text of whatever the CLI is blocked on right now: an approval question or
+/// the startup update menu. `None` when the screen shows neither.
+pub fn describe_waiting_prompt(lines: &[String]) -> Option<String> {
+    detect_pending_approval(lines).or_else(|| detect_update_menu(lines))
+}
+
+fn detect_update_menu(lines: &[String]) -> Option<String> {
+    let start = lines.len().saturating_sub(APPROVAL_SCAN_LINES);
+    let window = &lines[start..];
+    let heading = window
+        .iter()
+        .rposition(|line| line.to_lowercase().contains(UPDATE_MARKER))?;
+    window[heading..]
+        .iter()
+        .any(|line| line.to_lowercase().contains(UPDATE_CHOICE_MARKER))
+        .then(|| {
+            strip_frame(&window[heading])
+                .chars()
+                .take(MAX_PROMPT_CHARS)
+                .collect()
+        })
 }
 
 /// Only live, non-blocked states can be hiding a dialog. `waitingInput` is already

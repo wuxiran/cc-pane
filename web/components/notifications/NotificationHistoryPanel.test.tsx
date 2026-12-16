@@ -7,6 +7,7 @@ import {
   type NotificationRecord,
 } from "@/stores/useNotificationStore";
 import NotificationCard from "./NotificationCard";
+import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import NotificationHistoryPanel from "./NotificationHistoryPanel";
 
 describe("NotificationHistoryPanel a11y", () => {
@@ -76,5 +77,47 @@ describe("NotificationCard a11y", () => {
       "aria-expanded",
       "true",
     );
+  });
+});
+
+describe("NotificationHistoryPanel 内容", () => {
+  const note = (id: string, overrides: Partial<NotificationRecord>): NotificationRecord => ({
+    id, kind: "turn_end", title: "t", timestamp: Date.now(), read: false, ...overrides,
+  });
+  const renderPanel = () =>
+    render(<TooltipProvider><NotificationHistoryPanel /></TooltipProvider>);
+
+  afterEach(() => {
+    useNotificationStore.setState({ notifications: [] });
+    useTerminalStatusStore.setState({ statusMap: new Map() });
+  });
+
+  it("同一会话合成一行，其余可展开；占位英文不显示", () => {
+    useNotificationStore.setState({
+      notifications: [
+        note("1", { sessionId: "s1", body: "改好了登录页" }),
+        note("2", { sessionId: "s2", kind: "waiting_input", body: "Terminal is waiting for input confirmation" }),
+        note("3", { sessionId: "s1", kind: "error", body: "Error: rate_limit" }),
+      ],
+    });
+    renderPanel();
+    expect(screen.getAllByTestId("notification-history-group")).toHaveLength(2);
+    expect(screen.getByText(/改好了登录页/)).toBeInTheDocument();
+    expect(screen.queryByText(/Terminal is waiting/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/rate_limit/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "同会话还有 1 条" }));
+    expect(screen.getByText(/rate_limit/)).toBeInTheDocument();
+  });
+
+  it("正在等的会话列在「需要你」并写出原话，下面不再重复", () => {
+    useNotificationStore.setState({
+      notifications: [note("1", { sessionId: "s1", kind: "waiting_input", body: "Update available · 1 → 2" })],
+    });
+    useTerminalStatusStore.setState({
+      statusMap: new Map([["s1", { sessionId: "s1", status: "waitingInput", lastOutputAt: 1, updatedAt: 1 }]]),
+    });
+    renderPanel();
+    expect(screen.getByTestId("notification-pending-item")).toHaveTextContent("Update available · 1 → 2");
+    expect(screen.queryAllByTestId("notification-history-group")).toHaveLength(0);
   });
 });

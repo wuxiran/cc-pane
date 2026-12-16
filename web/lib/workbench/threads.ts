@@ -112,6 +112,18 @@ export function targetSession(thread: TaskThread): ThreadSession | null {
   return waiting ?? alive.find((session) => session.role === "main") ?? alive[0] ?? null;
 }
 
+/**
+ * 卡片上「你：…」那行：你最后对这个任务说的话。标题取自第一句话，聊久了就看不出现在在忙什么。
+ * 只说过一句时它就是标题，返回 null 不重复显示。
+ */
+export function latestPrompt(thread: TaskThread): string | null {
+  const session = targetSession(thread) ?? thread.sessions[thread.sessions.length - 1];
+  const prompt = session?.lastPrompt?.replace(/\s+/g, " ").trim();
+  if (!prompt) return null;
+  const title = thread.title.replace(/\s+/g, " ").replace(/(…|\.{3})$/, "").trim();
+  return title && prompt.startsWith(title) ? null : prompt;
+}
+
 /** 会话都关了时「继续」用哪一段：最近一个带 resumeId 的 main，否则最近一个带 resumeId 的。 */
 export function resumableSession(thread: TaskThread): ThreadSession | null {
   const ordered = thread.sessions.slice().reverse();

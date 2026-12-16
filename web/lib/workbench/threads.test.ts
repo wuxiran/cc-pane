@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeSession, makeThread, needsYouThread, T0, iso } from "@/test/utils/workbenchFixtures";
 import {
   countByState,
+  latestPrompt,
   matchesSearch,
   MINUTE_MS,
   minutesSince,
@@ -98,5 +99,15 @@ describe("workbench threads helpers", () => {
     const all = [parent, child, loner, archived];
     expect(parentCandidates(all, loner).map((thread) => thread.id)).toEqual(["p"]);
     expect(parentCandidates(all, parent)).toEqual([]);
+  });
+
+  it("latestPrompt：取最后一次输入；只说过一句（就是标题）时不重复", () => {
+    const thread = (title: string, lastPrompt: string | null) =>
+      makeThread({ title, sessions: [makeSession({ lastPrompt })] });
+    expect(latestPrompt(thread("算一下账", "再把\n剩下 10 个找出来"))).toBe("再把 剩下 10 个找出来");
+    expect(latestPrompt(thread("算一下账", "算一下账"))).toBeNull();
+    expect(latestPrompt(thread("很长的第一句…", "很长的第一句话后面还有"))).toBeNull();
+    expect(latestPrompt(thread("算一下账", null))).toBeNull();
+    expect(latestPrompt(makeThread())).toBeNull();
   });
 });

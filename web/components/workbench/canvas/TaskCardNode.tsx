@@ -3,7 +3,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { AlarmClock, Link2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { minutesSince, projectName, staleDays, waitUrgency } from "@/lib/workbench/threads";
+import { latestPrompt, minutesSince, projectName, staleDays, waitUrgency } from "@/lib/workbench/threads";
 import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
@@ -58,6 +58,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
   // 远景只留标题；「需要你」和选中的卡照样完整（不然拉远就看不到谁在等）。
   const compact = far && thread.state !== "needs_you" && !selected;
   const staleWarn = stale !== null && stale >= STALE_WARN_DAYS;
+  const prompt = latestPrompt(thread);
   const subtitle =
     thread.state === "needs_you"
       ? needsYouText(t, thread, titles)
@@ -72,7 +73,6 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
         "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
         "bg-[var(--app-panel-bg)] transition-[opacity,box-shadow] duration-[var(--dur-fast)]",
         selected && "ring-2 ring-[var(--app-accent)]",
-        thread.state === "parked" && !selected && "opacity-80",
         dimmed && "opacity-35",
         flash && "workbench-card-flash",
       )}
@@ -153,14 +153,27 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
           </div>
           <div
             title={thread.title}
-            className="line-clamp-2 shrink-0 break-words text-[length:var(--text-small)] font-semibold leading-snug text-[var(--app-text-primary)]"
+            className={cn(
+              "shrink-0 break-words text-[length:var(--text-row)] font-semibold leading-snug text-[var(--app-text-primary)]",
+              prompt ? "line-clamp-1" : "line-clamp-2",
+            )}
           >
             {thread.title}
           </div>
-          {subtitle && (
-            <div className="shrink-0 truncate text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">{subtitle}</div>
+          {prompt && (
+            <div
+              title={prompt}
+              data-testid="workbench-card-prompt"
+              className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-primary)]"
+            >
+              <span className="text-[var(--app-accent)]">{t("youSaid")}</span>
+              {prompt}
+            </div>
           )}
-          <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+          {subtitle && (
+            <div className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-secondary)]">{subtitle}</div>
+          )}
+          <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
             <span className="truncate">{projectName(thread.project.path)}</span>
             <span aria-hidden="true">·</span>
             <span className="shrink-0">

@@ -95,6 +95,7 @@ describe("WorkbenchView", () => {
     });
     const menu = await screen.findByTestId("workbench-card-menu");
     expect(within(menu).getByText("去布局")).toBeInTheDocument();
+    expect(within(menu).getByText("弹出终端")).toBeInTheDocument();
     expect(within(menu).getByText("新建子任务…")).toBeInTheDocument();
     expect(within(menu).getByText("设为子任务")).toBeInTheDocument();
     await act(async () => {
