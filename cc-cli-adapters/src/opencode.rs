@@ -840,6 +840,14 @@ impl CliToolAdapter for OpenCodeAdapter {
         }
     }
 
+    /// 载荷由我们自己的插件（`assets/opencode/ccpanes-plugin.js`）拼，只带工具名。
+    fn decode_hook(&self, payload: &serde_json::Value) -> crate::HookInfo {
+        crate::HookInfo {
+            tool_name: crate::hook_turn::text_field(payload, &["tool"]),
+            ..crate::HookInfo::default()
+        }
+    }
+
     fn project_hooks(&self) -> Vec<ProjectHookDefinition> {
         vec![ProjectHookDefinition {
             name: OPENCODE_PLUGIN_HOOK.to_string(),

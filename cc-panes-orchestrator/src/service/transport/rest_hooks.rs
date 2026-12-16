@@ -1,7 +1,7 @@
 //! REST hook 事件总线（docs/121 1.10）：`/api/hook-event`、task-queue 权限请求、
 //! `/api/terminal/session-started`、`/api/terminal/session-identity-cleared`。
 use super::*;
-use cc_cli_adapters::HookTurnInfo;
+use cc_cli_adapters::HookInfo;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -317,7 +317,7 @@ pub async fn handle_hook_event(
         &req.pty_session_id,
         &event,
         req.task_binding_id.clone(),
-        &req.payload,
+        &turn,
     );
 
     state.ui.observe_hook(
@@ -352,23 +352,21 @@ pub async fn handle_hook_event(
 fn note_submitted_prompt(
     state: &AppState,
     pty_session_id: &str,
-    turn: &HookTurnInfo,
+    turn: &HookInfo,
     payload: &serde_json::Value,
 ) {
     use crate::session_prompt::{hook_prompt_is_injected, PromptOriginProbe};
-    let record = |state: &AppState,
-                  pty_session_id: &str,
-                  turn: &HookTurnInfo,
-                  payload: &serde_json::Value| {
-        record_live_prompt(state, pty_session_id, turn);
-        feed_workbench(
-            state,
-            pty_session_id,
-            &cc_cli_adapters::CcPaneEvent::PromptBefore,
-            turn,
-            payload,
-        );
-    };
+    let record =
+        |state: &AppState, pty_session_id: &str, turn: &HookInfo, payload: &serde_json::Value| {
+            record_live_prompt(state, pty_session_id, turn);
+            feed_workbench(
+                state,
+                pty_session_id,
+                &cc_cli_adapters::CcPaneEvent::PromptBefore,
+                turn,
+                payload,
+            );
+        };
     if hook_prompt_is_injected(turn) {
         return;
     }
@@ -392,7 +390,7 @@ fn feed_workbench(
     state: &AppState,
     pty_session_id: &str,
     event: &cc_cli_adapters::CcPaneEvent,
-    turn: &HookTurnInfo,
+    turn: &HookInfo,
     payload: &serde_json::Value,
 ) {
     use cc_cli_adapters::CcPaneEvent;
@@ -430,7 +428,7 @@ fn feed_workbench(
 }
 
 /// 用户刚提交的输入：落库（侧栏「最后提示」）并实时推给布局条气泡。
-pub(crate) fn record_live_prompt(state: &AppState, pty_session_id: &str, turn: &HookTurnInfo) {
+pub(crate) fn record_live_prompt(state: &AppState, pty_session_id: &str, turn: &HookInfo) {
     let Some(prompt) = crate::session_prompt::prompt_from_hook_turn(turn) else {
         return;
     };

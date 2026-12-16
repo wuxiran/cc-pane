@@ -26,7 +26,7 @@ mod fx;
 mod gemini;
 mod grok;
 mod hook_turn;
-pub use hook_turn::HookTurnInfo;
+pub use hook_turn::HookInfo;
 pub mod injection_profile;
 mod jcode;
 mod kimi;
@@ -1097,11 +1097,16 @@ pub trait CliToolAdapter: Send + Sync {
         None
     }
 
-    /// 从该 CLI 的 hook 载荷里读出 prompt / 转录路径 / 最后回复（字段名各家不同）。
+    /// hook 在 stdout 返回 `{"terminalSequence": …}` 时，该 CLI 是否会把它写进终端。
+    fn hook_stdout_writes_terminal(&self) -> bool {
+        false
+    }
+
+    /// 把该 CLI 的 hook 载荷归一成标准字段：prompt、回复、转录路径、工具、错误类型（字段名各家不同）。
     ///
     /// 默认全空：没有核实过字段名的 CLI 不猜，调用方按「拿不到」处理。
-    fn hook_turn_info(&self, _payload: &serde_json::Value) -> HookTurnInfo {
-        HookTurnInfo::default()
+    fn decode_hook(&self, _payload: &serde_json::Value) -> HookInfo {
+        HookInfo::default()
     }
 
     /// 该 CLI 自己往终端写的状态协议（OSC 7501）；不会写的返回 `None`。
