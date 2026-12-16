@@ -1,7 +1,5 @@
 {
   "cc-panes-cli-hook/src/common/env.rs": 2,
-  "cc-panes-cli-hook/src/events/dispatch.rs": 1,
-  "cc-panes-cli-hook/src/permission_request.rs": 1,
   "cc-panes-core/src/models/external_skill.rs": 2,
   "cc-panes-core/src/models/provider.rs": 25,
   "cc-panes-core/src/models/session_index.rs": 3,

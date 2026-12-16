@@ -3,7 +3,7 @@
 //! list_sessions / get_session_status / wait_for_session 与 REST `/api/sessions*` 共用这一处，
 //! 调用方不必再去读终端输出猜「做到哪里了」。拿不到的字段省略。
 //! - `lastPrompt`：launch_history，只记人说的（见 `PromptOriginProbe`）。
-//! - `lastReply`：上一轮结束时 hook 带来的原文（adapter 的 `hook_turn_info`）；新一轮进行中、应用重启后或 CLI 没带时
+//! - `lastReply`：上一轮结束时 hook 带来的原文（adapter 的 `decode_hook`）；新一轮进行中、应用重启后或 CLI 没带时
 //!   读转录末尾，所以忙碌时它可能是这一轮的中途进展。
 use super::*;
 use cc_panes_core::services::agent_transcript::native_transcript_file;

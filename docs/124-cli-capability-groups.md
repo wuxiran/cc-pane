@@ -56,7 +56,7 @@ pub struct LaunchArgs {
 
 ### events
 
-由 `fix/notify-result-daemon` 起的 `hook_turn_info` 扩展而来：把一条 hook 内容解析为标准字段
+由 `fix/notify-result-daemon` 起的 `decode_hook` 扩展而来：把一条 hook 内容解析为标准字段
 （prompt、回复、记录路径、工具名 / id / 摘要、错误类型），状态机不认识任何一家的字段名。
 
 ## 防回退
