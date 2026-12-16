@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::usage_stats_service::claude_project_roots;
+use super::cli_sessions::{session_roots, store, RootContext, RootPurpose};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -156,7 +156,12 @@ pub fn migrate_transcripts(
     target_config_dir: &Path,
 ) -> Vec<TranscriptMigrationResult> {
     let target_projects = target_config_dir.join("projects");
-    let roots = claude_project_roots(home, None, None);
+    let roots: Vec<PathBuf> = store("claude")
+        .map(|store| session_roots(store, &RootContext::for_home(home), RootPurpose::Lookup))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|root| root.dir)
+        .collect();
     resume_ids
         .iter()
         .map(|resume_id| {

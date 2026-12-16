@@ -202,12 +202,16 @@ pub fn find_grok_chat_history_by_session_id(
     None
 }
 
-pub fn resolve_grok_transcript_file(session_id: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    let sessions = resolve_grok_sessions_dir();
-    if let Some(path) = resolve_grok_chat_history_path_sync(session_id, cwd, Some(&sessions)) {
+/// 在一个 `sessions` 根下找：先按 cwd 直达，未命中再按 id 扫。
+pub fn resolve_grok_transcript_file_in(
+    sessions: &Path,
+    session_id: &str,
+    cwd: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(path) = resolve_grok_chat_history_path_sync(session_id, cwd, Some(sessions)) {
         return Some(path);
     }
-    find_grok_chat_history_by_session_id(&sessions, session_id, GROK_SESSION_GROUP_SCAN_MAX_ENTRIES)
+    find_grok_chat_history_by_session_id(sessions, session_id, GROK_SESSION_GROUP_SCAN_MAX_ENTRIES)
 }
 
 // ── decode ──────────────────────────────────────────────────────────

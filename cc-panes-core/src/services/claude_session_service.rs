@@ -5,8 +5,8 @@
 //! 条目带上账号归属；同一会话 id 只保留最新的一条。
 
 use crate::models::{SessionUsageScan, UsageEntry};
-use crate::services::login_account::{session_scan_roots, SessionScanRoot};
-use crate::utils::is_claude_project_match;
+use crate::services::login_account::SessionScanRoot;
+use crate::utils::{encode_claude_project_path, is_claude_project_match};
 use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
@@ -138,14 +138,41 @@ fn parse_session_file(file_path: &PathBuf, project_path: &str) -> Option<ClaudeS
     })
 }
 
-/// 默认目录（进程里的 `CLAUDE_CONFIG_DIR` 或 `~/.claude`）+ 各登录账号目录下的 `projects`。
+/// 当前默认目录 + 各登录账号目录下的 `projects`（规则见 `cli_sessions`）。
 pub fn claude_projects_roots() -> Vec<SessionScanRoot> {
-    let default_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
-        .map(|dir| dir.join("projects"));
-    session_scan_roots("claude", default_dir)
+    crate::services::cli_sessions::listed_roots("claude")
+}
+
+/// 反查某次启动产生的会话 id：看 `<projects>/<编码后的路径>/*.jsonl`，工作空间路径优先，
+/// 取 `after_ts` 之后改动过的最新一个。
+pub(crate) fn detect_launch_session_in(
+    projects_root: &Path,
+    project_path: &str,
+    workspace_path: Option<&str>,
+    after_ts: &str,
+) -> Result<Option<String>, String> {
+    let after = DateTime::parse_from_rfc3339(after_ts)
+        .map_err(|error| format!("Invalid timestamp: {error}"))?;
+    let newest_in = |path: &str| {
+        fs::read_dir(projects_root.join(encode_claude_project_path(path)))
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.path();
+                let id = file.file_stem()?.to_str()?.to_string();
+                if file.extension()? != "jsonl" || uuid::Uuid::parse_str(&id).is_err() {
+                    return None;
+                }
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                (DateTime::<chrono::Utc>::from(modified) >= after).then_some((modified, id))
+            })
+            .max_by_key(|(modified, _)| *modified)
+            .map(|(_, id)| id)
+    };
+    Ok(workspace_path
+        .into_iter()
+        .chain([project_path])
+        .find_map(newest_in))
 }
 
 /// 列出指定项目的 Claude 会话历史

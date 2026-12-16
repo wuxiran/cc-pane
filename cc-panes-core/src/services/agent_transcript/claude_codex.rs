@@ -275,9 +275,12 @@ pub fn read_codex_messages(path: &Path) -> Result<Vec<TranscriptMessage>, String
 }
 
 /// `<root>/<encoded-project>/<session>.jsonl`。id 已由调用方校验不含路径分隔符。
-pub fn find_claude_file(session_id: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_claude_file<'a>(
+    session_id: &str,
+    roots: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
     let file_name = format!("{session_id}.jsonl");
-    roots.iter().find_map(|root| {
+    roots.into_iter().find_map(|root| {
         fs::read_dir(root)
             .ok()?
             .flatten()
@@ -305,10 +308,13 @@ fn find_codex_file_under(dir: &Path, suffix: &str) -> Option<PathBuf> {
 }
 
 /// `<sessions>/YYYY/MM/DD/rollout-<time>-<session>.jsonl`。
-pub fn find_codex_file(session_id: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_codex_file<'a>(
+    session_id: &str,
+    roots: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
     let suffix = format!("-{session_id}.jsonl");
     roots
-        .iter()
+        .into_iter()
         .find_map(|root| find_codex_file_under(root, &suffix))
 }
 
@@ -413,19 +419,28 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("abc.jsonl"), "").unwrap();
         fs::write(project.join("abcd.jsonl"), "").unwrap();
-        let roots = vec![dir.path().join("missing"), dir.path().join("claude")];
+        let roots = [dir.path().join("missing"), dir.path().join("claude")];
         assert_eq!(
-            find_claude_file("abc", &roots),
+            find_claude_file("abc", roots.iter().map(PathBuf::as_path)),
             Some(project.join("abc.jsonl"))
         );
-        assert_eq!(find_claude_file("ab", &roots), None);
+        assert_eq!(
+            find_claude_file("ab", roots.iter().map(PathBuf::as_path)),
+            None
+        );
 
         let day = dir.path().join("codex/2026/11/02");
         fs::create_dir_all(&day).unwrap();
         let rollout = day.join("rollout-2026-11-02T10-00-00-abc.jsonl");
         fs::write(&rollout, "").unwrap();
-        let roots = vec![dir.path().join("codex")];
-        assert_eq!(find_codex_file("abc", &roots), Some(rollout));
-        assert_eq!(find_codex_file("bc", &roots), None);
+        let roots = [dir.path().join("codex")];
+        assert_eq!(
+            find_codex_file("abc", roots.iter().map(PathBuf::as_path)),
+            Some(rollout)
+        );
+        assert_eq!(
+            find_codex_file("bc", roots.iter().map(PathBuf::as_path)),
+            None
+        );
     }
 }

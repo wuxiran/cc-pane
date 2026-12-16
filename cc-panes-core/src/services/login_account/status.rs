@@ -13,6 +13,7 @@
 //! Codex 的 `auth_mode`、`OPENAI_API_KEY` 是否非空（只留布尔）、身份令牌里的 `chatgpt_plan_type` 声明。
 
 use super::layout::LoginCliLayout;
+use crate::services::cli_sessions::{store, LoginProbe};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -174,16 +175,17 @@ pub fn login_status(
     home: &Path,
     keychain: &dyn KeychainProbe,
 ) -> LoginAccountStatus {
-    let effective = dir.unwrap_or(default_dir);
-    match layout.cli_tool {
-        "claude" => claude_status(dir, effective, home, keychain),
-        "codex" => codex_status(effective, keychain),
-        "gemini" => gemini_status(&layout.data_dir(effective)),
-        "grok" => grok_status(effective),
-        // Antigravity 登录后由 CLI 自己报告账号；它把凭据放在哪个文件里没有核实过，不猜。
-        "antigravity" => LoginAccountStatus::unknown("antigravity_reports_in_cli"),
-        _ => LoginAccountStatus::unknown("unsupported_cli"),
-    }
+    let probe = LoginProbe {
+        layout,
+        account_dir: dir,
+        effective_dir: dir.unwrap_or(default_dir),
+        home,
+        keychain,
+    };
+    store(layout.cli_tool).map_or_else(
+        || LoginAccountStatus::unknown("unsupported_cli"),
+        |store| store.login_status(&probe),
+    )
 }
 
 #[derive(Deserialize)]
@@ -245,7 +247,7 @@ fn claude_plan_label(subscription: Option<&str>, billing: Option<&str>) -> Optio
     billing.map(title_case).filter(|label| !label.is_empty())
 }
 
-fn claude_status(
+pub(crate) fn claude_status(
     account_dir: Option<&Path>,
     effective: &Path,
     home: &Path,
@@ -408,7 +410,7 @@ fn codex_plan(
     (None, None)
 }
 
-fn codex_status(home: &Path, keychain: &dyn KeychainProbe) -> LoginAccountStatus {
+pub(crate) fn codex_status(home: &Path, keychain: &dyn KeychainProbe) -> LoginAccountStatus {
     let auth_path = home.join("auth.json");
     if auth_path.is_file() {
         let Some(auth) = read_json::<CodexAuthFile>(&auth_path) else {
@@ -442,7 +444,7 @@ struct GoogleAccounts {
     active: Option<String>,
 }
 
-fn gemini_status(data_dir: &Path) -> LoginAccountStatus {
+pub(crate) fn gemini_status(data_dir: &Path) -> LoginAccountStatus {
     let identity = read_json::<GoogleAccounts>(&data_dir.join("google_accounts.json"))
         .and_then(|accounts| nonblank(accounts.active));
     if data_dir.join("oauth_creds.json").is_file() {
@@ -471,7 +473,7 @@ struct GrokCredential {
     expires_at: Option<String>,
 }
 
-fn grok_status(home: &Path) -> LoginAccountStatus {
+pub(crate) fn grok_status(home: &Path) -> LoginAccountStatus {
     let auth_path = home.join("auth.json");
     if !auth_path.is_file() {
         return LoginAccountStatus::not_logged_in();

@@ -3515,7 +3515,7 @@ impl TerminalService {
         // 是否支持发号由 adapter 能力声明决定；resume 场景复用原 id，无需发号；
         // 不支持发号的 CLI（如 codex）走各自的捕获通道。
         let issued_session_id =
-            Self::should_issue_session_id(&self.cli_registry, cli_tool, resume_id)
+            Self::should_issue_session_id(&self.cli_registry, cli_tool, runtime_kind, resume_id)
                 .then(|| Uuid::new_v4().to_string());
 
         // 注入终端环境变量（macOS Release .app 从 Finder 启动时不继承终端环境）
@@ -6870,16 +6870,19 @@ impl TerminalService {
 
     /// 新会话是否由 CC-Panes 预发确定性 session id：由 adapter 的
     /// `resume_id_strategy` 决定（claude/grok 发号），resume 场景不发号。
+    ///
+    /// 策略在该运行时无效时也不发：SSH 远端命令不带这个 id，记进历史只会是一个不存在的会话。
     fn should_issue_session_id(
         registry: &CliToolRegistry,
         cli_tool: CliTool,
+        runtime_kind: &str,
         resume_id: Option<&str>,
     ) -> bool {
         resume_id.is_none()
-            && registry
-                .get(cli_tool.as_id())
-                .map(|adapter| adapter.resume_id_strategy().is_issued())
-                .unwrap_or(false)
+            && registry.get(cli_tool.as_id()).is_some_and(|adapter| {
+                let strategy = adapter.resume_id_strategy();
+                strategy.is_issued() && strategy.runtimes().supports(runtime_kind)
+            })
     }
 
     /// 拼远端启动命令。`adapter` 为 None 时是纯 shell 会话。
@@ -9064,30 +9067,51 @@ mod tests {
         assert!(TerminalService::should_issue_session_id(
             &registry,
             CliTool::Claude,
+            "local",
             None
         ));
         assert!(TerminalService::should_issue_session_id(
             &registry,
             CliTool::Grok,
+            "local",
             None
         ));
         assert!(!TerminalService::should_issue_session_id(
             &registry,
             CliTool::Codex,
+            "local",
             None
         ));
         // resume 场景复用原 id，一律不发号。
         assert!(!TerminalService::should_issue_session_id(
             &registry,
             CliTool::Claude,
+            "local",
             Some("existing-id")
         ));
         // 未注册的 CLI（None）不发号。
         assert!(!TerminalService::should_issue_session_id(
             &registry,
             CliTool::None,
+            "local",
             None
         ));
+        // SSH 远端命令不带预发 id（也不转发 resume）：发了只会在历史里留下恢复不了的 id。
+        assert!(SSH_UNFORWARDED_OPTIONS.contains(&LaunchOption::Resume));
+        for cli_tool in [CliTool::Claude, CliTool::Grok] {
+            for (runtime_kind, issued) in [("local", true), ("wsl", true), ("ssh", false)] {
+                assert_eq!(
+                    TerminalService::should_issue_session_id(
+                        &registry,
+                        cli_tool,
+                        runtime_kind,
+                        None
+                    ),
+                    issued,
+                    "{cli_tool:?} {runtime_kind}"
+                );
+            }
+        }
     }
 
     /// `echo` = 「真 cooked（ECHO && ICANON）」。`None` 表示无从判断——非 Unix /

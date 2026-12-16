@@ -71,17 +71,12 @@ fn sqlite_limit(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
 }
 
-fn default_data_dir() -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os("OPENCODE_DATA_DIR").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(value));
-    }
-    dirs::home_dir()
-        .map(|home| home.join(".local").join("share").join("opencode"))
-        .ok_or_else(|| "Failed to get user home directory".to_string())
-}
-
 fn default_db_path() -> Result<PathBuf, String> {
-    Ok(default_data_dir()?.join("opencode.db"))
+    crate::services::cli_sessions::listed_roots("opencode")
+        .into_iter()
+        .next()
+        .map(|root| root.dir)
+        .ok_or_else(|| "Failed to get user home directory".to_string())
 }
 
 fn open_readonly_connection(path: &Path) -> Result<Connection, String> {
