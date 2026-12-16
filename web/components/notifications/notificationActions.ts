@@ -5,7 +5,11 @@ import { toastErr, toastOk } from "@/lib/feedback";
 import type { TFunction } from "i18next";
 import { focusTab } from "@/hooks/useFocusTab";
 import { collectPanels } from "@/lib/paneTree";
-import { focusPoppedOutTab, markTabReclaimed } from "@/services/popupWindowService";
+import {
+  closePoppedOutTabWindow,
+  focusPoppedOutTab,
+  markTabReclaimed,
+} from "@/services/popupWindowService";
 import {
   destroyQuickTerminal,
   focusQuickTerminalWindow,
@@ -110,6 +114,47 @@ export async function popOutNotificationSession(sessionId: string): Promise<bool
   await popOutTerminalTab(tab, location.panel.id);
   await focusPoppedOutTab(tab.id);
   return true;
+}
+
+/**
+ * 「去布局」：回到主窗口里该会话所在的布局，选中那个窗格 + 标签并把键盘焦点移进去。
+ *
+ * 与 `focusNotificationSession` 的区别在弹出态：那边唤起弹出窗口（终端留在外面），
+ * 这里把终端收回布局——关掉 `popup-<tabId>` 窗口，走与「关闭弹出窗口 / 占位符『收回』」
+ * 同一条回收路径（store markTabReclaimed 递增 reclaimKey 让主窗口重挂终端 + service
+ * 映射清理），再在主窗口内定位。
+ *
+ * 快捷终端会话没有布局，返回 false：它们走已有的「在主窗口打开」（接管）动作，
+ * 那才是把它放进布局的正确路径（需要 claim 写租约、建 tab），这里不代办。
+ * 唤主窗口到前台由调用方负责（通知卡片窗口经桥调用时先 focus_ccchan_main）。
+ */
+export async function goToNotificationLayout(sessionId: string): Promise<boolean> {
+  const location = usePanesStore.getState().findTabBySessionAcrossLayouts(sessionId);
+  if (!location) return false;
+  const tabId = location.tab.id;
+  if (usePanesStore.getState().isTabPoppedOut(tabId)) {
+    await closePoppedOutTabWindow(tabId);
+    usePanesStore.getState().markTabReclaimed(tabId);
+    markTabReclaimed(tabId);
+  }
+  return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
+}
+
+/**
+ * 主窗口内通知卡的「弹出终端」：弹不出（不是活终端 / 弹出窗口丢失刚自愈回收）就退回
+ * 聚焦会话，让这一下点击总有结果（与通知卡片窗口经桥走的 popOutSessionFromPopup 同口径）。
+ */
+export async function popOutOrFocusNotificationSession(
+  sessionId: string,
+  t: TFunction<"notifications">,
+): Promise<boolean> {
+  let popped = false;
+  try {
+    popped = await popOutNotificationSession(sessionId);
+  } catch (error) {
+    toastErr(t("notifyPopup.popOutFailed", { error: String(error) }));
+  }
+  return popped || focusNotificationSession(sessionId);
 }
 
 export function jumpToNotificationTask(taskBindingId: string): void {

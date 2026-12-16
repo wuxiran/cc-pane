@@ -21,8 +21,12 @@ import {
   displayTitle,
   focusNotificationSession,
   formatRelativeTime,
+  goToNotificationLayout,
   jumpToNotificationTask,
+  locateNotificationSession,
+  popOutOrFocusNotificationSession,
 } from "./notificationActions";
+import SessionLocationActions from "./SessionLocationActions";
 
 type HistoryFilter = "all" | "errors" | "completed" | "askInput" | "system";
 
@@ -100,6 +104,14 @@ export default function NotificationHistoryPanel() {
     }
   };
 
+  // 行尾的「弹出终端 / 去布局」：与点行（聚焦会话，弹出态唤起弹出窗口）并列的两个显式去向。
+  const runSessionAction = (record: NotificationRecord, action: () => Promise<boolean>) => {
+    markRead(record.id);
+    void action().then((done) => {
+      if (done) setHistoryOpen(false);
+    });
+  };
+
   return (
     <div
       id="notification-history-panel"
@@ -154,48 +166,64 @@ export default function NotificationHistoryPanel() {
         ) : (
           groups.map(({ key, latest, count }) => {
             const severity = classifyNotification(latest).severity;
+            const location = locateNotificationSession(latest.sessionId);
+            const sessionId = latest.sessionId;
             return (
-              <button
-                key={key}
-                type="button"
-                className="relative flex w-full gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
-                onClick={() => openRecord(latest)}
-              >
-                <span
-                  aria-hidden="true"
-                  className="mt-[5px] size-[7px] shrink-0 rounded-full"
-                  style={{ background: SEVERITY_DOT[severity] }}
-                />
-                <span className="min-w-0 flex-1">
-                  <span
-                    className={`block truncate text-[length:var(--text-row)] ${
-                      latest.read
-                        ? "text-[var(--app-text-secondary)]"
-                        : "font-medium text-[var(--app-text-primary)]"
-                    }`}
-                  >
-                    {displayTitle(latest.kind, latest.title, t)}
-                    {latest.body ? ` — ${latest.body}` : ""}
-                    {count > 1 ? ` ×${count}` : ""}
-                  </span>
-                  <span className="block text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
-                    {latest.source ? `${latest.source} · ` : ""}
-                    {formatRelativeTime(latest.timestamp, t)}
-                    {latest.respondedAt !== undefined && (
-                      <span className="text-[var(--app-status-success)]">
-                        {" · "}
-                        {t("center.respondedShort")}
-                      </span>
-                    )}
-                  </span>
-                </span>
-                {!latest.read && (
+              <div key={key} className="flex items-start gap-0.5">
+                <button
+                  type="button"
+                  className="relative flex min-w-0 flex-1 gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+                  onClick={() => openRecord(latest)}
+                >
                   <span
                     aria-hidden="true"
-                    className="absolute right-2.5 top-2.5 size-1.5 rounded-full bg-[var(--app-accent)]"
+                    className="mt-[5px] size-[7px] shrink-0 rounded-full"
+                    style={{ background: SEVERITY_DOT[severity] }}
                   />
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className={`block truncate text-[length:var(--text-row)] ${
+                        latest.read
+                          ? "text-[var(--app-text-secondary)]"
+                          : "font-medium text-[var(--app-text-primary)]"
+                      }`}
+                    >
+                      {displayTitle(latest.kind, latest.title, t)}
+                      {latest.body ? ` — ${latest.body}` : ""}
+                      {count > 1 ? ` ×${count}` : ""}
+                    </span>
+                    <span className="block text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+                      {latest.source ? `${latest.source} · ` : ""}
+                      {formatRelativeTime(latest.timestamp, t)}
+                      {latest.respondedAt !== undefined && (
+                        <span className="text-[var(--app-status-success)]">
+                          {" · "}
+                          {t("center.respondedShort")}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                  {!latest.read && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2.5 top-2.5 size-1.5 rounded-full bg-[var(--app-accent)]"
+                    />
+                  )}
+                </button>
+                {sessionId && location?.kind === "layout" && (
+                  <span className="flex shrink-0 items-center pt-1 text-[var(--app-text-tertiary)]">
+                    <SessionLocationActions
+                      variant="icon"
+                      layoutName={location.layoutName}
+                      paneIndex={location.paneIndex}
+                      onPopOut={() =>
+                        runSessionAction(latest, () => popOutOrFocusNotificationSession(sessionId, t))}
+                      onGoToLayout={() =>
+                        runSessionAction(latest, () => goToNotificationLayout(sessionId))}
+                    />
+                  </span>
                 )}
-              </button>
+              </div>
             );
           })
         )}

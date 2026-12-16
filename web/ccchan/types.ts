@@ -65,6 +65,10 @@ export interface SessionDirectoryEntry {
   active?: boolean;
   /** 会话在主窗口某个布局的终端标签里（通知卡片窗口据此决定是否给「弹出终端」）。 */
   inLayout?: boolean;
+  /** 会话所在布局名（通知卡片窗口「去布局」提示用；不在布局时缺省）。 */
+  layoutName?: string | null;
+  /** 会话所在窗格在该布局里的 1 起序号（同上）。 */
+  paneIndex?: number | null;
 }
 
 export interface SessionDirectoryPayload {

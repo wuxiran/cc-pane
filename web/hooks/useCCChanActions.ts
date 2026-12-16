@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
+import { collectPanels } from "@/lib/paneTree";
 import { navigateToSettings } from "@/components/settings/settingsNavigation";
 import { openBotChat, requestBotCreate } from "@/components/bots/openBotChat";
 import { botService } from "@/services/botService";
@@ -59,6 +60,10 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       labels,
       workspaces,
     });
+    // 与 locateNotificationSession 同口径的 1 起窗格序号（复用本次反查结果，不再查第二遍）。
+    const paneIndex = location
+      ? Math.max(collectPanels(location.tree).findIndex((panel) => panel.id === location.panel.id), 0) + 1
+      : null;
     entries.push({
       sessionId,
       title: naming.title,
@@ -68,6 +73,8 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       lastInputAt: inputs[sessionId]?.lastInputAt ?? null,
       active: Boolean(location && tab && activePanel?.id === location.panel.id && activePanel.activeTabId === tab.id),
       inLayout: Boolean(tab),
+      layoutName: location?.layoutName ?? null,
+      paneIndex,
     });
   }
   return entries;

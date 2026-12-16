@@ -19,10 +19,13 @@ import {
   displayTitle,
   focusNotificationSession,
   formatRelativeTime,
+  goToNotificationLayout,
   handleAdoptQuickTerminal,
   jumpToNotificationTask,
   locateNotificationSession,
+  popOutOrFocusNotificationSession,
 } from "./notificationActions";
+import SessionLocationActions from "./SessionLocationActions";
 import { useQuickTerminalSessionStore } from "@/stores/useQuickTerminalSessionStore";
 
 /** 正文超过此长度才出现「展开全文」；2 行 clamp 大约容纳 60 个中文字符 */
@@ -108,7 +111,22 @@ export default function NotificationCard({
           {t("center.adoptToMainWindow")}
         </Button>
       )}
-      {canFocusSession && (
+      {canFocusSession && location?.kind === "layout" && (
+        <SessionLocationActions
+          layoutName={location.layoutName}
+          paneIndex={location.paneIndex}
+          onPopOut={() => {
+            void popOutOrFocusNotificationSession(record.sessionId as string, t);
+            onDismiss(record.id);
+          }}
+          onGoToLayout={() => {
+            void goToNotificationLayout(record.sessionId as string);
+            onDismiss(record.id);
+          }}
+        />
+      )}
+      {/* 快捷终端会话没有布局：保留「聚焦会话」（唤出快捷窗口），放进布局走上面的「在主窗口打开」。 */}
+      {canFocusSession && location?.kind !== "layout" && (
         <Button
           size="sm"
           variant="secondary"

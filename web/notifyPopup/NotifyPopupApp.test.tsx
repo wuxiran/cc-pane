@@ -71,18 +71,25 @@ describe("NotifyPopupApp", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "6" }));
   });
 
-  it("查看 / 弹出终端 / 关闭 各发对应请求", async () => {
+  it("不在布局：只有「查看」；在布局：「弹出终端 / 去布局」替代「查看」，各发对应请求", async () => {
     await renderWith([makeCard("a")]);
     await screen.findByText(/任务完成/);
-    // 不在布局里的会话不给「弹出终端」
+    // 不在布局里的会话不给「弹出终端 / 去布局」，保留「查看」
     expect(screen.queryByRole("button", { name: "弹出终端" })).not.toBeInTheDocument();
-    pushDirectory([{ sessionId: "s-a", title: "T", viewed: false, inLayout: true }]);
+    expect(screen.queryByRole("button", { name: "去布局" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看" }));
+    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:view", { sessionId: "s-a" }));
+
+    pushDirectory([{ sessionId: "s-a", title: "T", viewed: false, inLayout: true, layoutName: "主布局", paneIndex: 3 }]);
+    expect(screen.queryByRole("button", { name: "查看" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "弹出终端" }));
     await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:pop-out", { sessionId: "s-a" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "查看" }));
-    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:view", { sessionId: "s-a" }));
+    const goToLayout = screen.getByRole("button", { name: "去布局" });
+    expect(goToLayout).toHaveAttribute("title", "去布局：主布局 · 窗格 3");
+    fireEvent.click(goToLayout);
+    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:go-to-layout", { sessionId: "s-a" }));
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "a" }));

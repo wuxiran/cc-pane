@@ -10,6 +10,8 @@ import type { NotificationRecord } from "@/stores/useNotificationStore";
 const locateNotificationSession = vi.fn();
 const focusNotificationSession = vi.fn();
 const handleAdoptQuickTerminal = vi.fn();
+const goToNotificationLayout = vi.fn();
+const popOutOrFocusNotificationSession = vi.fn();
 vi.mock("./notificationActions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./notificationActions")>();
   return {
@@ -17,6 +19,8 @@ vi.mock("./notificationActions", async (importOriginal) => {
     locateNotificationSession: (...args: unknown[]) => locateNotificationSession(...args),
     focusNotificationSession: (...args: unknown[]) => focusNotificationSession(...args),
     handleAdoptQuickTerminal: (...args: unknown[]) => handleAdoptQuickTerminal(...args),
+    goToNotificationLayout: (...args: unknown[]) => goToNotificationLayout(...args),
+    popOutOrFocusNotificationSession: (...args: unknown[]) => popOutOrFocusNotificationSession(...args),
   };
 });
 
@@ -52,6 +56,8 @@ beforeEach(() => {
   focusNotificationSession.mockResolvedValue(true);
   handleAdoptQuickTerminal.mockResolvedValue(true);
   locateNotificationSession.mockReturnValue(null);
+  goToNotificationLayout.mockResolvedValue(true);
+  popOutOrFocusNotificationSession.mockResolvedValue(true);
 });
 
 describe("NotificationCard 快捷终端定位 (F1.4)", () => {
@@ -65,7 +71,7 @@ describe("NotificationCard 快捷终端定位 (F1.4)", () => {
     expect(screen.getByRole("button", { name: "聚焦会话" })).toBeInTheDocument();
   });
 
-  it("布局内会话：显示布局/窗格，不出现「在主窗口打开」", () => {
+  it("布局内会话：显示布局/窗格，「弹出终端 / 去布局」两个按钮，不出现「在主窗口打开」", () => {
     locateNotificationSession.mockReturnValue({
       kind: "layout",
       layoutName: "Layout A",
@@ -76,7 +82,9 @@ describe("NotificationCard 快捷终端定位 (F1.4)", () => {
 
     expect(screen.getByText(/Layout A/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "在主窗口打开" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "聚焦会话" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "聚焦会话" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "弹出终端" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "去布局" })).toHaveAttribute("title", "去布局：Layout A · 窗格 2");
   });
 
   it("定位不到（无布局、无快捷终端登记）：既不显示定位文案也不显示「在主窗口打开」", () => {
@@ -130,6 +138,30 @@ describe("NotificationCard 接管交互 (F1.4)", () => {
     fireEvent.click(screen.getByRole("button", { name: "聚焦会话" }));
 
     expect(focusNotificationSession).toHaveBeenCalledWith("s-1");
+    expect(onDismiss).toHaveBeenCalledWith("n1");
+  });
+});
+
+describe("NotificationCard 弹出终端 / 去布局", () => {
+  beforeEach(() => {
+    locateNotificationSession.mockReturnValue({ kind: "layout", layoutName: "Layout A", paneIndex: 1 });
+  });
+
+  it("点「去布局」：走 goToNotificationLayout 并 dismiss", async () => {
+    const { onDismiss } = renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "去布局" }));
+    await vi.waitFor(() => expect(goToNotificationLayout).toHaveBeenCalledWith("s-1"));
+    expect(popOutOrFocusNotificationSession).not.toHaveBeenCalled();
+    expect(focusNotificationSession).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledWith("n1");
+  });
+
+  it("点「弹出终端」：走原有弹出路径并 dismiss", async () => {
+    const { onDismiss } = renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "弹出终端" }));
+    await vi.waitFor(() => expect(popOutOrFocusNotificationSession).toHaveBeenCalled());
+    expect(popOutOrFocusNotificationSession.mock.calls[0][0]).toBe("s-1");
+    expect(goToNotificationLayout).not.toHaveBeenCalled();
     expect(onDismiss).toHaveBeenCalledWith("n1");
   });
 });

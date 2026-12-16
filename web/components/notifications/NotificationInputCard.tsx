@@ -12,7 +12,13 @@ import {
 } from "@/stores/useNotificationStore";
 import { getErrorMessage } from "@/utils";
 import NotificationCard, { type NotificationCardProps } from "./NotificationCard";
-import { focusNotificationSession } from "./notificationActions";
+import {
+  focusNotificationSession,
+  goToNotificationLayout,
+  locateNotificationSession,
+  popOutOrFocusNotificationSession,
+} from "./notificationActions";
+import SessionLocationActions from "./SessionLocationActions";
 
 export interface NotificationInputCardProps {
   record: NotificationRecord;
@@ -107,6 +113,11 @@ export default function NotificationInputCard({
     </div>
   );
 
+  // 只在要渲染默认动作行时定位（调用方覆盖 actions 时——如通知卡片窗口——读不到主窗口布局）。
+  const location = actionsOverride === undefined && !responded
+    ? locateNotificationSession(record.sessionId)
+    : null;
+
   const defaultActions = responded ? null : (
     <>
       <Button
@@ -117,7 +128,21 @@ export default function NotificationInputCard({
       >
         {t("center.ignore")}
       </Button>
-      {record.sessionId && sessionAlive && (
+      {record.sessionId && sessionAlive && location?.kind === "layout" && (
+        <SessionLocationActions
+          layoutName={location.layoutName}
+          paneIndex={location.paneIndex}
+          onPopOut={() => {
+            void popOutOrFocusNotificationSession(record.sessionId as string, t);
+            onDismiss(record.id);
+          }}
+          onGoToLayout={() => {
+            void goToNotificationLayout(record.sessionId as string);
+            onDismiss(record.id);
+          }}
+        />
+      )}
+      {record.sessionId && sessionAlive && location?.kind !== "layout" && (
         <Button
           size="sm"
           variant="secondary"

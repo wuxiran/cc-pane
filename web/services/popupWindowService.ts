@@ -2,6 +2,7 @@
  * 弹出窗口服务 - 管理终端标签弹出为独立系统窗口
  */
 
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { CliTool, LaunchProviderSelection } from "@/types";
 import { invokeIfTauri, isTauriRuntime } from "./runtime";
 
@@ -71,6 +72,26 @@ export async function focusPoppedOutTab(tabId: string): Promise<boolean> {
 /** 标记标签已回收 */
 export function markTabReclaimed(tabId: string): void {
   poppedTabs.delete(tabId);
+}
+
+/**
+ * 关闭已弹出 tab 的独立窗口，把终端「放回」主窗口（通知卡「去布局」）。
+ *
+ * 只关窗，不碰回收态：调用方紧接着要同步做两份真相的回收（store `markTabReclaimed`
+ * 递增 reclaimKey 让主窗口重挂 TerminalView + 本服务的 label 映射），
+ * 先关窗再回收，主窗口重挂时弹出窗口那份视图已卸载，不会两边同时挂着同一条会话。
+ * 关窗触发的 `popup-window-closing` 事件随后到达时映射已清，监听方查不到即无操作。
+ * 关闭失败（窗口已不在等）只记录，不抛：回收照样进行。
+ */
+export async function closePoppedOutTabWindow(tabId: string): Promise<void> {
+  const label = poppedTabs.get(tabId);
+  if (!label || !isTauriRuntime()) return;
+  try {
+    const win = await WebviewWindow.getByLabel(label);
+    await win?.close();
+  } catch (err) {
+    console.warn("[popupWindowService] Failed to close popup window:", err);
+  }
 }
 
 /** 获取所有已弹出标签的 tabId -> windowLabel 映射副本 */

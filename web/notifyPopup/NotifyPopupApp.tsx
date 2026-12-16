@@ -18,6 +18,7 @@ import NotifyPopupCard from "./NotifyPopupCard";
 import {
   dismissCard,
   dismissCards,
+  goToLayoutCard,
   popOutCard,
   replyToCard,
   requestDirectory,
@@ -108,6 +109,7 @@ export default function NotifyPopupApp() {
             respondedAt={responded[card.id]}
             onView={(target) => void viewCard(target).catch(logFailure("view"))}
             onPopOut={(target) => void popOutCard(target).catch(logFailure("pop out"))}
+            onGoToLayout={(target) => void goToLayoutCard(target).catch(logFailure("go to layout"))}
             onDismiss={(target) => void dismissCard(target).catch(logFailure("dismiss"))}
             onReply={reply}
           />
