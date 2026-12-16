@@ -162,7 +162,7 @@ pub const BOUNDARY_EVENTS: &[BoundaryEvent] = &[
         channel: BoundaryChannel::Control,
         loss: LossSemantics::MustDeliver,
         legacy_app_behavior: "旧 app 走 Unknown 静默忽略",
-        rationale: "waitingInput / sessionExited / cleanup 三类。曾整族静默丢失。\
+        rationale: "waitingInput / sessionExited / cleanup / turnStarted·Ended·Interrupted。曾整族静默丢失。\
                     app 侧带去重与「未注册时排队」，所以必达但可延迟。",
     },
 ];

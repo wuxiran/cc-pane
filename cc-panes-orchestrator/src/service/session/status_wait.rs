@@ -12,7 +12,8 @@ pub fn adjust_session_status_info_for_query(
     state_machine: &cc_panes_core::services::SessionStateMachine,
     status: &mut SessionStatusInfo,
 ) {
-    let effective = state_machine.status_for_query(&status.session_id, status.status);
+    let effective =
+        state_machine.status_for_query(&status.session_id, status.status, status.last_output_at);
     if effective != status.status {
         status.status = effective;
         status.current_tool_name = None;

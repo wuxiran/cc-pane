@@ -39,6 +39,7 @@ fn handle_transition(
 ) {
     let sid = transition.pty_session_id.as_str();
     match transition.to {
+        SessionStatus::Idle if transition.interrupted => {}
         SessionStatus::Idle => {
             // turn_notify 去重查标位：IM 兜底只在富通知**实际通过了 IM 转发闸门**
             // （im_forwarded=true）时才跳过。当前（docs/88 批次1 现状）AI 富通知

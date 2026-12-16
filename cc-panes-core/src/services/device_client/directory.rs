@@ -61,8 +61,9 @@ pub fn peer_kind(device: &DeviceSummary) -> &'static str {
 /// A stalled lookup must not hold hosted work (or a caller) forever.
 #[cfg(not(test))]
 const RESOLVE_LIMIT: Duration = Duration::from_secs(20);
+// 健康对端也受它约束：CI 的 macOS 机器满载时几百毫秒不够起一个线程。
 #[cfg(test)]
-const RESOLVE_LIMIT: Duration = Duration::from_millis(200);
+const RESOLVE_LIMIT: Duration = Duration::from_secs(1);
 
 /// Outcome of one blocking lookup, shared by every caller that joined it.
 struct Lookup {

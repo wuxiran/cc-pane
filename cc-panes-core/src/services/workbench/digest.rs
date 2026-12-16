@@ -6,7 +6,7 @@
 //! - 在等你什么 = 会话在等输入时，最后一条 assistant 消息里最后一个问句
 //!
 //! 只读会话记录尾部（最多 [`TAIL_BYTES`]），按行解码 Claude / Codex JSONL。
-use crate::models::TranscriptRole;
+use crate::models::{TranscriptMessage, TranscriptRole};
 use crate::services::agent_transcript::{decode_claude_line, decode_codex_line};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -149,37 +149,83 @@ fn strip_links(line: &str) -> String {
 
 /// 读会话记录尾部，返回最后一条主对话 assistant 正文。
 pub fn last_assistant_message(cli_tool: &str, transcript_path: &Path) -> Option<String> {
+    let text = read_tail(transcript_path)?;
+    last_assistant_in_lines(cli_tool, &text.lines().collect::<Vec<_>>())
+}
+
+/// 最近一轮的（用户说的话，AI 最后的回复）。只看最后一条用户消息之后的回复，
+/// 这一轮没有回复就是 `None`，不拿上一轮的顶替。
+pub fn last_turn_exchange(
+    cli_tool: &str,
+    transcript_path: &Path,
+) -> (Option<String>, Option<String>) {
+    let Some(text) = read_tail(transcript_path) else {
+        return (None, None);
+    };
+    last_turn_in_lines(cli_tool, &text.lines().collect::<Vec<_>>())
+}
+
+/// [`last_turn_exchange`] 的纯逻辑部分（便于测试）。
+pub fn last_turn_in_lines(cli_tool: &str, lines: &[&str]) -> (Option<String>, Option<String>) {
+    let mut reply = None;
+    for (index, line) in lines.iter().enumerate().rev() {
+        for message in decode_line(cli_tool, line, index).into_iter().rev() {
+            if message.text.trim().is_empty() {
+                continue;
+            }
+            match message.role {
+                TranscriptRole::User => return (Some(message.text), reply),
+                TranscriptRole::Assistant if reply.is_none() => reply = Some(message.text),
+                _ => {}
+            }
+        }
+    }
+    (None, reply)
+}
+
+/// 读文件末尾 [`TAIL_BYTES`]，去掉开头可能的半行。
+fn read_tail(transcript_path: &Path) -> Option<String> {
     let mut file = File::open(transcript_path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines: Vec<&str> = text.lines().collect();
-    // 从文件中间截断时第一行多半是半行 JSON，丢掉。
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if start == 0 {
+        return Some(text);
     }
-    last_assistant_in_lines(cli_tool, &lines)
+    // 从文件中间截断时第一行多半是半行 JSON，丢掉。
+    Some(
+        text.split_once('\n')
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_default(),
+    )
 }
 
 /// [`last_assistant_message`] 的纯逻辑部分（便于测试）。
 pub fn last_assistant_in_lines(cli_tool: &str, lines: &[&str]) -> Option<String> {
-    let is_codex = cli_tool == "codex";
     for (index, line) in lines.iter().enumerate().rev() {
-        let messages = if is_codex {
-            decode_codex_line(line, index).into_iter().collect()
-        } else {
-            decode_claude_line(line, index)
-        };
-        if let Some(message) = messages.into_iter().rev().find(|message| {
-            message.role == TranscriptRole::Assistant && !message.text.trim().is_empty()
-        }) {
+        if let Some(message) =
+            decode_line(cli_tool, line, index)
+                .into_iter()
+                .rev()
+                .find(|message| {
+                    message.role == TranscriptRole::Assistant && !message.text.trim().is_empty()
+                })
+        {
             return Some(message.text);
         }
     }
     None
+}
+
+fn decode_line(cli_tool: &str, line: &str, index: usize) -> Vec<TranscriptMessage> {
+    if cli_tool == "codex" {
+        decode_codex_line(line, index).into_iter().collect()
+    } else {
+        decode_claude_line(line, index)
+    }
 }
 
 /// 一段会话的 fallback 摘要四字段。
@@ -222,6 +268,32 @@ pub fn fallback_fields(
 #[cfg(test)]
 mod preview_tests {
     use super::plain_preview;
+
+    /// 只认本轮：最后一条用户消息之后没有回复时，不拿上一轮的回复顶替。
+    #[test]
+    fn last_turn_never_borrows_the_previous_reply() {
+        let line = |role: &str, kind: &str, text: &str| {
+            serde_json::json!({
+                "type": "response_item",
+                "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}
+            })
+            .to_string()
+        };
+        let (u1, a1, a2, u2) = (
+            line("user", "input_text", "问一"),
+            line("assistant", "output_text", "进展"),
+            line("assistant", "output_text", "答一"),
+            line("user", "input_text", "问二"),
+        );
+        assert_eq!(
+            super::last_turn_in_lines("codex", &[&u1, &a1, &a2]),
+            (Some("问一".into()), Some("答一".into()))
+        );
+        assert_eq!(
+            super::last_turn_in_lines("codex", &[&u1, &a2, &u2]),
+            (Some("问二".into()), None)
+        );
+    }
 
     #[test]
     fn preview_reads_as_plain_text() {

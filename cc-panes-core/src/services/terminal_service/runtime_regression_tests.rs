@@ -82,6 +82,7 @@ fn issue64_daemon_osc_permission_survives_redraw_until_input_or_hook() {
         status.clone(),
         hook.clone(),
         Arc::new(crate::events::NoopNotifier),
+        false,
     );
     let mut detector = osc_state_detect::OscStateDetector::new();
     for fragment in ["\x1b]777;notify;CCPanes;codex;waiting-", "input\x07"] {
@@ -216,6 +217,7 @@ fn osc_hook_idle_survives_redraw_and_prompt_before_enters_thinking() {
         status.clone(),
         hook.clone(),
         Arc::new(crate::events::NoopNotifier),
+        false,
     );
     let mut detector = osc_state_detect::OscStateDetector::new();
     let mut feed = |marker: &str| {
@@ -385,8 +387,12 @@ fn sustained_output_streak_ignores_non_idle_status() {
 fn agy_osc7501_idle_paths_reach_the_state_machine_correctly() {
     let machine = crate::services::SessionStateMachine::new();
     let machine = Arc::new(machine);
-    let mut detector = osc_state_detect::OscStateDetector::new()
-        .with_osc7501_scope(osc_state_detect::Osc7501Scope::for_cli_tool("antigravity"));
+    let mut detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
+        osc_state_detect::Osc7501Scope::for_cli_tool(
+            &cc_cli_adapters::CliToolRegistry::with_builtin_adapters(),
+            "antigravity",
+        ),
+    );
     let mut feed = |body: &str| {
         let seq = format!("\x1b]7501;{body}\x07");
         detector.process(seq.as_bytes(), |signal| {
@@ -416,12 +422,76 @@ fn agy_osc7501_idle_paths_reach_the_state_machine_correctly() {
         SessionStatus::Error
     );
 
-    let mut other = osc_state_detect::OscStateDetector::new()
-        .with_osc7501_scope(osc_state_detect::Osc7501Scope::for_cli_tool("codex"));
+    let mut other = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
+        osc_state_detect::Osc7501Scope::for_cli_tool(
+            &cc_cli_adapters::CliToolRegistry::with_builtin_adapters(),
+            "codex",
+        ),
+    );
     let mut signals = Vec::new();
     other.process(
         b"\x1b]7501;state=working:app=antigravity\x07\x1b]7501;state=idle\x07",
         |signal| signals.push(signal),
     );
     assert!(signals.is_empty());
+}
+
+#[derive(Default)]
+struct TurnRecorder(Mutex<Vec<TurnSignal>>);
+
+impl SessionNotifier for TurnRecorder {
+    fn notify_waiting_input(&self, _session_id: &str) {}
+    fn notify_session_exited(&self, _session_id: &str, _exit_code: i32) {}
+    fn cleanup_session(&self, _session_id: &str) {}
+    fn notify_turn_signal(&self, _session_id: &str, signal: TurnSignal) {
+        self.0.lock().unwrap().push(signal);
+    }
+}
+
+fn replay_codex_output(bytes: &[u8], reports_turns: bool) -> Vec<TurnSignal> {
+    let recorder = Arc::new(TurnRecorder::default());
+    let machine = osc_fallback_state_machine(
+        Arc::new(Mutex::new(SessionStatus::Initializing)),
+        Arc::new(Mutex::new(None)),
+        recorder.clone(),
+        reports_turns,
+    );
+    let registry = cc_cli_adapters::CliToolRegistry::with_builtin_adapters();
+    let mut detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
+        osc_state_detect::Osc7501Scope::for_cli_tool(&registry, "codex"),
+    );
+    for chunk in bytes.chunks(7) {
+        detector.process(chunk, |signal| apply_osc_signal(&machine, "cx", signal));
+    }
+    let signals = recorder.0.lock().unwrap().clone();
+    signals
+}
+
+/// 本进程没有编排状态机（桌面当宿主、PTY 在 daemon）：Codex 自报的开始 / 完成 / 打断要转给
+/// 桌面，打断不能当成完成；没声明终端状态的 CLI 不转。
+#[test]
+fn codex_turns_are_forwarded_without_an_orchestrator_machine() {
+    let output = b"\x1b]7501;state=idle:app=codex\x07\x1b]7501;state=working:app=codex\x07text\
+\x1b]7501;state=done:app=codex\x07\x1b]7501;state=idle:app=codex\x07\
+\x1b]7501;state=working:app=codex\x07\x1b]7501;state=idle:app=codex\x07";
+    assert_eq!(
+        replay_codex_output(output, true),
+        vec![
+            TurnSignal::Started,
+            TurnSignal::Ended,
+            TurnSignal::Started,
+            TurnSignal::Interrupted
+        ]
+    );
+    assert!(replay_codex_output(output, false).is_empty());
+}
+
+/// 手动：`CODEX_PTY_DUMP=<真实 Codex 的 PTY 原始输出> cargo test … -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a recorded Codex PTY dump"]
+fn replay_recorded_codex_pty_dump() {
+    let path = std::env::var("CODEX_PTY_DUMP").expect("CODEX_PTY_DUMP");
+    let signals = replay_codex_output(&std::fs::read(path).unwrap(), true);
+    println!("signals: {signals:?}");
+    assert!(signals.contains(&TurnSignal::Started));
 }
