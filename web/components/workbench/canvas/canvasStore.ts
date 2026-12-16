@@ -140,8 +140,14 @@ function patchMembers(current: string[] | null, from: string[] | null, to: strin
  */
 export function applySheetDelta(current: CanvasSheet, from: CanvasSheet, to: CanvasSheet): CanvasSheet {
   const positions = patchRecord<XY>(current.positions, from.positions, to.positions);
-  const bindings = patchRecord<string>(current.bindings, from.bindings, to.bindings);
   const zones = patchZones(current.zones, from.zones, to.zones);
+  // 区域框被这一步去掉了（撤销「新建区域」/ 重做「删除区域」）：之后才绑到它上面的卡也一起解绑，不留悬空绑定。
+  let bindings = patchRecord<string>(current.bindings, from.bindings, to.bindings);
+  const zoneIds = new Set(zones.map((zone) => zone.id));
+  const removedZones = new Set(current.zones.filter((zone) => !zoneIds.has(zone.id)).map((zone) => zone.id));
+  if (removedZones.size > 0 && Object.values(bindings).some((zoneId) => removedZones.has(zoneId))) {
+    bindings = Object.fromEntries(Object.entries(bindings).filter(([, zoneId]) => !removedZones.has(zoneId)));
+  }
   const taskIds = patchMembers(current.taskIds, from.taskIds, to.taskIds);
   if (positions === current.positions && bindings === current.bindings && zones === current.zones && taskIds === current.taskIds) {
     return current;

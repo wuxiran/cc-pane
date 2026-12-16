@@ -177,6 +177,38 @@ describe("useCanvasModel", () => {
     dock.unmount();
   });
 
+  it("撤销新建区域 / 重做删除区域：之后绑到这个区域的卡一起解绑，无关绑定和后加的卡不动", async () => {
+    const threads = [makeThread({ id: "a" }), makeThread({ id: "b" }), makeThread({ id: "c" })];
+    const { result } = renderHook(() => useCanvasModel(threads, true));
+    const zone = (id: string) => ({ id, name: "", x: 0, y: 0, width: 400, height: 300 });
+    // 先有一个无关区域 z0，a 绑在上面（不进历史）
+    act(() => result.current.setSheet({ ...result.current.sheet, zones: [zone("z0")], bindings: { a: "z0" } }));
+
+    // 新建 z1（进历史），之后 b 被自动绑到 z1（不进历史）
+    act(() => result.current.editSheet("新建区域", (sheet) => ({ ...sheet, zones: [...sheet.zones, zone("z1")] })));
+    act(() => result.current.setSheet({ ...result.current.sheet, bindings: { ...result.current.sheet.bindings, b: "z1" } }));
+    const bAt = result.current.positions.b;
+
+    await act(() => result.current.history.undo());
+    expect(result.current.sheet.zones.map((item) => item.id)).toEqual(["z0"]);
+    expect(result.current.sheet.bindings).toEqual({ a: "z0" });
+    expect(result.current.positions.b).toEqual(bAt);
+
+    // 删除 z0（进历史）→ 撤销（z0 回来）→ 之后 c 绑到 z0 → 重做删除：a、c 都解绑
+    act(() => result.current.editSheet("删除区域", (sheet) => ({
+      ...sheet,
+      zones: sheet.zones.filter((item) => item.id !== "z0"),
+      bindings: Object.fromEntries(Object.entries(sheet.bindings).filter(([, zoneId]) => zoneId !== "z0")),
+    })));
+    await act(() => result.current.history.undo());
+    expect(result.current.sheet.bindings).toEqual({ a: "z0" });
+    act(() => result.current.setSheet({ ...result.current.sheet, bindings: { ...result.current.sheet.bindings, c: "z0" } }));
+    await act(() => result.current.history.redo());
+    expect(result.current.sheet.zones).toEqual([]);
+    expect(result.current.sheet.bindings).toEqual({});
+    expect(Object.keys(result.current.positions).sort()).toEqual(["a", "b", "c"]);
+  });
+
   it("异步撤销跨挂载点也互斥：首页开始的撤销没完成，面板里的重做被忽略", async () => {
     const threads = [makeThread({ id: "a" })];
     const home = renderHook(() => useCanvasModel(threads, true));
