@@ -211,6 +211,9 @@ fn page_messages(
 mod pagination_tests;
 
 #[cfg(test)]
+mod store_contract_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::TranscriptRole;
@@ -221,7 +224,7 @@ mod tests {
     /// GROK_HOME 进程级 env，并行测会互踩。
     static GROK_HOME_LOCK: Mutex<()> = Mutex::new(());
 
-    fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    pub(super) fn with_grok_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _guard = GROK_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("GROK_HOME");
         std::env::set_var("GROK_HOME", home);

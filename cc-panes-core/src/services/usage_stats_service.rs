@@ -3244,3 +3244,7 @@ mod activity_scan_tests;
 #[cfg(test)]
 #[path = "usage_stats_flush_tests.rs"]
 mod flush_tests;
+
+#[cfg(test)]
+#[path = "usage_store_contract_tests.rs"]
+mod store_contract_tests;
